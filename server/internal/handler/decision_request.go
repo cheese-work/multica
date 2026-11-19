@@ -591,6 +591,9 @@ func (handler *Handler) createDecisionRequestTx(request *http.Request, issue db.
 	if err := requireNoDuplicateParentDecision(ctx, queries, issue, input.EscalationClass, scopeKey); err != nil {
 		return empty, err
 	}
+	if err := handler.refuseDecidedAsk(ctx, queries, issue, located.TaskID, session.CreatorID, false, input); err != nil {
+		return empty, err
+	}
 	if _, err := queries.LockDecisionCallingTask(ctx, db.LockDecisionCallingTaskParams{WorkspaceID: issue.WorkspaceID, ID: located.TaskID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return empty, err
 	}
@@ -1031,6 +1034,9 @@ func (handler *Handler) singleCallDecisionIn(request *http.Request, queries *db.
 	} else if err := requireNoRecentReask(ctx, queries, issue, agentID, input.HumanUserID, input.askIdentity()); err != nil {
 		return empty, err
 	} else if err := requireNoDuplicateParentDecision(ctx, queries, issue, input.EscalationClass, effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed)); err != nil {
+		return empty, err
+	}
+	if err := handler.refuseDecidedAsk(ctx, queries, issue, task.ID, input.HumanUserID, dmSession.Valid, input); err != nil {
 		return empty, err
 	}
 	if err := handler.checkDecisionTarget(request, queries, issue, agent, input.HumanUserID); err != nil {
