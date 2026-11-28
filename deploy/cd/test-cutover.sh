@@ -392,8 +392,8 @@ if [ "\$1" = "compose" ]; then
       printf 'backend-blue=%s\nbackend-green=%s\nfrontend-blue=%s\nfrontend-green=%s\n' "\$bb" "\$bg" "\$fb" "\$fg" >"\$control_dir/rendered-ports"
       # image: what the service would start from under the caller's
       # environment (CHE-7486 N5b-2: the pinned reference).
-      bi="\${MULTICA_BACKEND_IMAGE:-ghcr.io/cheese-work/multica-backend}:\${MULTICA_IMAGE_TAG:-latest}"
-      wi="\${MULTICA_WEB_IMAGE:-ghcr.io/cheese-work/multica-web}:\${MULTICA_IMAGE_TAG:-latest}"
+      bi="\${MULTICA_BACKEND_IMAGE:-registry.example/multica-backend}:\${MULTICA_IMAGE_TAG:-latest}"
+      wi="\${MULTICA_WEB_IMAGE:-registry.example/multica-web}:\${MULTICA_IMAGE_TAG:-latest}"
       printf '{"services":{"backend-blue":{"image":"%s","ports":[{"target":8080,"published":"%s"}]},"backend-green":{"image":"%s","ports":[{"target":8080,"published":"%s"}]},"frontend-blue":{"image":"%s","environment":{"MULTICA_APP_URL":""},"ports":[{"target":3000,"published":"%s"}]},"frontend-green":{"image":"%s","environment":{"MULTICA_APP_URL":""},"ports":[{"target":3000,"published":"%s"}]}}}\n' "\$bi" "\$bb" "\$bi" "\$bg" "\$wi" "\$fb" "\$wi" "\$fg"
       exit 0
       ;;
@@ -2461,6 +2461,7 @@ echo "n5b1 contract guard scenarios passed"
 #   extra-container-<service>                      a second container for the service
 # ---------------------------------------------------------------------------
 n5b2_pin_tag="sha-n5b2-pin"
+n5b2_registry="registry.example"
 
 # n5b2_stopped COLOUR: the colour's two containers exist, stopped, and the
 # pinned reference resolves to the images they hold.
@@ -2495,7 +2496,7 @@ n5b2_rollback() {
   n5b2_mark="$(wc -l <"$n5b1_dir/control/docker-calls.log")"
   rm -f "$n5b1_dir/control/stop-calls.log" "$n5b1_dir/control/start-calls.log"
   set +e
-  n5b1_output="$(MULTICA_BACKEND_IMAGE=ghcr.io/cheese-work/multica-backend MULTICA_WEB_IMAGE=ghcr.io/cheese-work/multica-web \
+  n5b1_output="$(MULTICA_BACKEND_IMAGE="$n5b2_registry/multica-backend" MULTICA_WEB_IMAGE="$n5b2_registry/multica-web" \
     MULTICA_IMAGE_TAG="$n5b2_pin_tag" bash deploy/cd/cutover.sh rollback --compose-dir "$compose_dir" --state-dir "$n5b1_dir" 2>&1)"
   n5b1_status=$?
   set -e
@@ -2545,7 +2546,7 @@ n5b2_interrupted() {
   [ -f "$n5b1_dir/control/contract-row-$n5b1_version_2" ] || n5b1_fail "$name" "the migrator did not record the contract"
   [ ! -f "$n5b1_dir/cutover-state.json" ] || n5b1_fail "$name" "a state file was written"
   cat >"$n5b1_dir/cutover-state.json" <<JSON
-{"active_colour": "blue", "image_tuple": {"backend": "ghcr.io/cheese-work/multica-backend@$incumbent_backend_digest", "web": "ghcr.io/cheese-work/multica-web@$incumbent_web_digest"},
+{"active_colour": "blue", "image_tuple": {"backend": "$n5b2_registry/multica-backend@$incumbent_backend_digest", "web": "$n5b2_registry/multica-web@$incumbent_web_digest"},
  "migration_ledger_version": "$pre_cutover_baseline", "minimum_rollback_version": "$packet_minimum_rollback", "router_generation_colour": "blue"}
 JSON
   rm -f "$n5b1_dir/control/kill-controller-at-candidate-up"
@@ -2599,13 +2600,13 @@ n5b2_expect_refused n5b2-ledger-read-fails "contract state unreadable (cannot re
 n5b2_completed n5b2-repointed-backend
 printf 'imgid-repointed-backend' >"$n5b1_dir/control/ref-backend"
 n5b2_rollback
-n5b2_expect_refused n5b2-repointed-backend "backend-blue pinned reference ghcr.io/cheese-work/multica-backend:$n5b2_pin_tag resolves to imgid-repointed-backend, but the stopped container holds imgid-incumbent-backend-blue"
+n5b2_expect_refused n5b2-repointed-backend "backend-blue pinned reference $n5b2_registry/multica-backend:$n5b2_pin_tag resolves to imgid-repointed-backend, but the stopped container holds imgid-incumbent-backend-blue"
 grep -q 'proof-run role=incumbent' "$n5b1_dir/control/events.log" || n5b1_fail n5b2-repointed-backend "the proof did not pass first"
 
 n5b2_completed n5b2-repointed-web
 printf 'imgid-repointed-web' >"$n5b1_dir/control/ref-web"
 n5b2_rollback
-n5b2_expect_refused n5b2-repointed-web "frontend-blue pinned reference ghcr.io/cheese-work/multica-web:$n5b2_pin_tag resolves to imgid-repointed-web, but the stopped container holds imgid-incumbent-frontend-blue"
+n5b2_expect_refused n5b2-repointed-web "frontend-blue pinned reference $n5b2_registry/multica-web:$n5b2_pin_tag resolves to imgid-repointed-web, but the stopped container holds imgid-incumbent-frontend-blue"
 
 # A missing stopped container, and a second container for one service, refuse.
 n5b2_completed n5b2-container-missing
@@ -2617,6 +2618,12 @@ n5b2_completed n5b2-container-twice
 n5b2_ctl extra-container-backend-blue
 n5b2_rollback
 n5b2_expect_refused n5b2-container-twice "backend-blue has 2 containers (want exactly one)"
+
+# A target container that is running is not "the stopped predecessor".
+n5b2_completed n5b2-target-running
+n5b2_ctl running-frontend-blue
+n5b2_rollback
+n5b2_expect_refused n5b2-target-running "frontend-blue is running (want it stopped)"
 
 # Green: a completed cutover with the file in the predecessor's image: proven,
 # started with `compose start` (the exact containers), never `compose up`, and
@@ -2670,7 +2677,7 @@ n5b1_cutover
 expect_exit 0 "$n5b1_status" n5b2-none-applied-golden
 n5b2_rollback
 expect_exit 0 "$n5b1_status" n5b2-none-applied-golden
-n5b2_calls | grep -vE "to_regclass\('schema_contracts'\)|FROM schema_contracts|count\(\*\) FROM schema_migrations" | sed -E "s#$root_dir#<root>#g; s#-v [^ ]*/generations/[^ ]*:#-v <generation>:#" >"$n5b1_dir/rollback-calls.actual"
+n5b2_calls | grep -vE "to_regclass\('schema_contracts'\)|FROM schema_contracts|count\(\*\) FROM schema_migrations" | sed -E "s#$root_dir#<root>#g; s#-v [^ ]*/generations/[^ ]*:#-v <generation>:#; s#[a-z.]+/[a-z-]+/(multica-(backend|web):)#<registry>/\1#g" >"$n5b1_dir/rollback-calls.actual"
 diff -u "$real_root/deploy/cd/fixtures/rollback-no-contract-calls.golden" "$n5b1_dir/rollback-calls.actual" \
   || n5b1_fail n5b2-none-applied-golden "the docker calls differ from the golden file"
 echo "n5b2 rollback binding scenarios passed"

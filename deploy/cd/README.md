@@ -736,7 +736,7 @@ its bundle check) makes two reads, and an uncertain read refuses.
 With a contract applied, `rollback` starts only the exact stopped
 `backend-<to>` and `frontend-<to>` containers whose image it proved. Before the
 drain it reads the applied set, resolves exactly one stopped container per
-service (`compose ps --all -q`) and its image id, proves the backend image id
+service (`compose ps --all -q`; a running one refuses) and its image id, proves the backend image id
 holds every applied migration file, and checks that each service's pinned
 reference (`compose config` under the caller's `MULTICA_BACKEND_IMAGE`,
 `MULTICA_WEB_IMAGE`, `MULTICA_IMAGE_TAG`) resolves to that container's image

@@ -537,7 +537,7 @@ rollback_bound=0
 rollback_proven_backend_id=""
 rollback_proven_web_id=""
 rollback_contract_binding() {
-  local service cids count cid image_id reference config resolved proof_rc=0
+  local service cids count cid running image_id reference config resolved proof_rc=0
   rollback_bound=0
   contract_applied_read || rollback_refuse "contract state unreadable ($contract_read_error)"
   [ -n "$contract_applied" ] || return 0
@@ -551,6 +551,8 @@ rollback_contract_binding() {
       rollback_refuse "${service}-${to_colour} has $count containers (want exactly one)"
     fi
     cid="$cids"
+    running="$(compose ps -q "${service}-${to_colour}" 2>/dev/null)" || rollback_refuse "cannot read the running state of ${service}-${to_colour}"
+    [ -z "$running" ] || rollback_refuse "${service}-${to_colour} is running (want it stopped)"
     image_id="$(docker inspect --format '{{.Image}}' "$cid" 2>/dev/null | tr -d '[:space:]')" || image_id=""
     [ -n "$image_id" ] || rollback_refuse "cannot read the image id of the ${service}-${to_colour} container"
     if [ "$service" = backend ]; then rollback_proven_backend_id="$image_id"; else rollback_proven_web_id="$image_id"; fi

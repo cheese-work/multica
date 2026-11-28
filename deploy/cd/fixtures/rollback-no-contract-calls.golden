@@ -6,9 +6,9 @@ compose -f docker-compose.selfhost.yml -f <root>/deploy/cd/docker-compose.ab.yml
 compose -f docker-compose.selfhost.yml -f <root>/deploy/cd/docker-compose.ab.yml config --format json
 compose -f docker-compose.selfhost.yml -f <root>/deploy/cd/docker-compose.ab.yml config --format json
 compose -f docker-compose.selfhost.yml -f <root>/deploy/cd/docker-compose.ab.yml images backend-green --format json
-inspect --format {{if .RepoDigests}}{{index .RepoDigests 0}}{{end}} ghcr.io/cheese-work/multica-backend:sha-incumbent
+inspect --format {{if .RepoDigests}}{{index .RepoDigests 0}}{{end}} <registry>/multica-backend:sha-incumbent
 compose -f docker-compose.selfhost.yml -f <root>/deploy/cd/docker-compose.ab.yml images frontend-green --format json
-inspect --format {{if .RepoDigests}}{{index .RepoDigests 0}}{{end}} ghcr.io/cheese-work/multica-web:sha-incumbent
+inspect --format {{if .RepoDigests}}{{index .RepoDigests 0}}{{end}} <registry>/multica-web:sha-incumbent
 compose -f docker-compose.selfhost.yml -f <root>/deploy/cd/docker-compose.ab.yml ps -q backend-green
 inspect --format {{.Image}} cid-backend-green
 compose -f docker-compose.selfhost.yml -f <root>/deploy/cd/docker-compose.ab.yml ps -q frontend-green
@@ -24,6 +24,6 @@ run --rm -v <generation>:ro nginx:1.27-alpine nginx -t
 exec multica-ab-router nginx -s reload
 exec multica-ab-router nginx -T
 compose -f docker-compose.selfhost.yml -f <root>/deploy/cd/docker-compose.ab.yml images backend-blue --format json
-inspect --format {{if .RepoDigests}}{{index .RepoDigests 0}}{{end}} ghcr.io/cheese-work/multica-backend:sha-incumbent
+inspect --format {{if .RepoDigests}}{{index .RepoDigests 0}}{{end}} <registry>/multica-backend:sha-incumbent
 compose -f docker-compose.selfhost.yml -f <root>/deploy/cd/docker-compose.ab.yml images frontend-blue --format json
-inspect --format {{if .RepoDigests}}{{index .RepoDigests 0}}{{end}} ghcr.io/cheese-work/multica-web:sha-incumbent
+inspect --format {{if .RepoDigests}}{{index .RepoDigests 0}}{{end}} <registry>/multica-web:sha-incumbent
