@@ -103,7 +103,7 @@ const e5Claude = "f9bf31fd-157a-4bd9-87ce-14b4a1a75005"
 
 const e5Codex = "776f640b-8822-48d8-9122-df3e8d3548ad"
 
-// CHE-10663 (Cheese decision, 28 Nov 2026): the e5 runtimes are write-qualified
+// CHE-10663 (decision card, 28 Nov 2026): the e5 runtimes are write-qualified
 // on exactly these versions and nowhere else.
 func TestWF005QualifiesE5Runtimes(t *testing.T) {
 	at := func(provider, rt, version string) Env {

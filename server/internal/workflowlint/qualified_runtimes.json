@@ -8,7 +8,7 @@
     {
       "version": "2.1.332",
       "runtime_id": "f9bf31fd-157a-4bd9-87ce-14b4a1a75005",
-      "note": "CHE-10663 (Cheese decision, 28 Nov 2026, option Approve newer runtimes): e5 Claude Code runtime, write-qualified on this version for the Default (role agents) workflow (CHE-10587)"
+      "note": "CHE-10663 (decision card 28 Nov 2026, option Approve newer runtimes): e5 Claude Code runtime, write-qualified on this version for the Default (role agents) workflow (CHE-10587)"
     }
   ],
   "codex": [
@@ -20,7 +20,7 @@
     {
       "version": "0.172.0",
       "runtime_id": "776f640b-8822-48d8-9122-df3e8d3548ad",
-      "note": "CHE-10663 (Cheese decision, 28 Nov 2026, option Approve newer runtimes): e5 Codex runtime, write-qualified on this version for the Default (role agents) workflow (CHE-10587). Cheese accepted the conflict with the workspace rule that Codex writes only on 0.166.0; that rule is unchanged"
+      "note": "CHE-10663 (decision card 28 Nov 2026, option Approve newer runtimes): e5 Codex runtime, write-qualified on this version for the Default (role agents) workflow (CHE-10587). The conflict with the workspace rule that Codex writes only on 0.166.0 is accepted on that card; the rule is unchanged"
     }
   ]
 }
