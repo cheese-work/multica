@@ -156,17 +156,18 @@ func captureRouteLabel(ctx context.Context, q *db.Queries, params db.UpdateIssue
 func recordRouteLabel(ctx context.Context, q *db.Queries, params db.UpdateIssueParams, hook *routeCapture, rec *statusRecord, prior db.Issue, to string) error {
 	statusChanges := to != prior.Status
 	var def *issueworkflow.Definition
-	var scope string
+	var project db.Project
 	if prior.ProjectID.Valid {
-		project, err := q.GetProjectInWorkspace(ctx, db.GetProjectInWorkspaceParams{ID: prior.ProjectID, WorkspaceID: prior.WorkspaceID})
+		var err error
+		project, err = q.GetProjectInWorkspace(ctx, db.GetProjectInWorkspaceParams{ID: prior.ProjectID, WorkspaceID: prior.WorkspaceID})
 		if err != nil {
 			return fmt.Errorf("read project for route label: %w", err)
 		}
 		if def, err = issueworkflow.ForProjectRow(ctx, q, project); err != nil {
 			return fmt.Errorf("read workflow for route label: %w", err)
 		}
-		scope = service.WorkflowScope(ctx, q, project)
 	}
+	scope := service.WorkflowScope(ctx, q, prior.WorkflowID, project)
 	cfg, err := loadRoutingAgent(ctx, q, prior.WorkspaceID)
 	if err != nil {
 		return fmt.Errorf("read routing agent for route label: %w", err)

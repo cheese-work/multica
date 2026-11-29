@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 
 	"github.com/multica-ai/multica/server/internal/testutil"
@@ -44,7 +46,7 @@ func routedAgent(t *testing.T, wsID, status string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := routingAgentFor(context.Background(), testHandler.Queries, ws, db.Project{}, status)
+	id := routingAgentFor(context.Background(), testHandler.Queries, ws, pgtype.UUID{}, db.Project{}, status)
 	if !id.Valid {
 		return ""
 	}
@@ -231,6 +233,46 @@ func TestRoutingAgentOverrideIsPerWorkflowStep(t *testing.T) {
 	if got := handoff(map[string]string{otherWorkflowID + ":todo": scoped}); got != primary {
 		t.Fatalf("another workflow's override: handed to %s, want primary %s", got, primary)
 	}
+}
+
+// An issue bound to its own workflow (issue.workflow_id) is routed by that
+// workflow's override, not by the one its project follows (CHE-10742).
+func TestRoutingAgentOverrideFollowsTheIssuesWorkflow(t *testing.T) {
+	seedTestCatalog(t)
+	resetDefaultWorkflow(t)
+	stepAgent := seededReadyAgentID(t)
+	runtime := dbfx.Runtime(t, "ra-bound", testutil.Cols{"workspace_id": testWorkspaceID})
+	dbfx.Exec(t, `UPDATE agent_runtime SET status = 'online', last_seen_at = now() WHERE id=$1`, runtime)
+	agent := func(name string) string {
+		return dbfx.Agent(t, "ra-bound-"+name, runtime, testutil.Cols{"workspace_id": testWorkspaceID, "visibility": "workspace"})
+	}
+	primary, boundLeader, projectLeader := agent("primary"), agent("bound"), agent("project")
+	t.Cleanup(func() {
+		dbfx.Exec(t, `UPDATE workspace SET settings = settings - 'routing_agent' - 'background_agents' WHERE id=$1`, testWorkspaceID)
+	})
+	projectID := createWorkflowTestProject(t, "Routing bound project")
+	setColumnHandoff(t, projectID, "todo", handToAgent(stepAgent, "Do it.")).Want(http.StatusOK)
+	projectWorkflow := projectWorkflowID(t, projectID)
+	bound := createTestWorkflow(t, "Routing bound workflow "+workflowTestSuffix(), "todo").ID
+	setWorkflowHandoff(t, bound, "todo", handToAgent(stepAgent, "Do it.")).Want(http.StatusOK)
+	putRoutingAgent(t, testWorkspaceID, map[string]any{"agent_id": primary, "overrides": map[string]string{
+		bound + ":todo": boundLeader, projectWorkflow + ":todo": projectLeader,
+	}}, nil).Want(http.StatusOK)
+
+	t.Run("a bound issue moved to todo", func(t *testing.T) {
+		issue := createIssueForTest(t, map[string]any{"title": "bound move", "project_id": projectID, "status": "backlog"})
+		dbfx.Exec(t, `UPDATE issue SET workflow_id = $2 WHERE id = $1`, issue.ID, bound)
+		updateIssueForTest(t, issue.ID, map[string]any{"status": "todo"}).Want(http.StatusOK)
+		if _, _, assignee := issueStatusAndAssignee(t, issue.ID); assignee != boundLeader {
+			t.Fatalf("handed to %s, want the bound workflow's override %s", assignee, boundLeader)
+		}
+	})
+	t.Run("an unbound issue keeps the project's override", func(t *testing.T) {
+		issue := createIssueForTest(t, map[string]any{"title": "unbound", "project_id": projectID})
+		if issue.AssigneeID == nil || *issue.AssigneeID != projectLeader {
+			t.Fatalf("handed to %v, want the project workflow's override %s", issue.AssigneeID, projectLeader)
+		}
+	})
 }
 
 func TestRoutingAgentRejectsOverrideForUnknownWorkflow(t *testing.T) {
