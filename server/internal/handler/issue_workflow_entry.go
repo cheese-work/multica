@@ -417,6 +417,55 @@ func (h *Handler) deferHandoffRun(ctx context.Context, issue db.Issue, willRun b
 	return true, runReason
 }
 
+// assigneeHandlesStep reports whether the issue sits in a hands-off step of its
+// workflow that its current assignee handles.
+func (h *Handler) assigneeHandlesStep(ctx context.Context, issue db.Issue) bool {
+	if !issue.AssigneeID.Valid {
+		return false
+	}
+	def, _, err := issueworkflow.ForIssue(ctx, h.Queries, issue.WorkspaceID, issue.WorkflowID, issue.ProjectID)
+	if err != nil || def == nil {
+		return false
+	}
+	step, ok := def.Step(issue.Status)
+	return ok && step.HandsOff()
+}
+
+func assigneeOutcome(issue db.Issue, status DispatchStatus, reason DispatchReasonCode) CommentTriggerOutcome {
+	return CommentTriggerOutcome{TargetType: issue.AssigneeType.String, TargetID: uuidToString(issue.AssigneeID), Status: status, ReasonCode: reason}
+}
+
+// stageQueueDeferredOutcome tells the caller the handler's stage is full and the
+// run starts when a slot frees.
+func stageQueueDeferredOutcome(issue db.Issue) CommentTriggerOutcome {
+	return assigneeOutcome(issue, DispatchDeferred, ReasonStageQueueFull)
+}
+
+// stepRunOutcome says why naming the step's handler again starts no run: a run
+// for the step is already pending, or the PR head was already answered.
+func (h *Handler) stepRunOutcome(ctx context.Context, issue db.Issue) []CommentTriggerOutcome {
+	pending, answered := h.IssueService.StepRunCover(ctx, issue)
+	switch {
+	case pending:
+		return []CommentTriggerOutcome{assigneeOutcome(issue, DispatchCoalesced, ReasonCoalesced)}
+	case answered:
+		return []CommentTriggerOutcome{assigneeOutcome(issue, DispatchBlocked, ReasonReviewHeadAnswered)}
+	}
+	return nil
+}
+
+// reassertedRunOutcome is the caller's answer once the dispatch of a re-named
+// handler ran: queued, held by the stage queue, or failed.
+func (h *Handler) reassertedRunOutcome(ctx context.Context, issue db.Issue, started bool) []CommentTriggerOutcome {
+	if started {
+		return []CommentTriggerOutcome{assigneeOutcome(issue, DispatchQueued, ReasonQueued)}
+	}
+	if snap, err := service.LoadStageQueueSnapshot(ctx, h.Queries, issue); err == nil && snap.State == "queued" {
+		return []CommentTriggerOutcome{stageQueueDeferredOutcome(issue)}
+	}
+	return []CommentTriggerOutcome{assigneeOutcome(issue, DispatchBlocked, ReasonInternalError)}
+}
+
 // workflowStepMoved shares the step guard with the claim brief so a run is
 // never told to advance a step its status changes cannot act on.
 func workflowStepMoved(def *issueworkflow.Definition, status string, run *db.AgentTaskQueue) bool {
@@ -445,8 +494,8 @@ func workflowHandoffPayload(issue db.Issue, hand *workflowHandoff, note string, 
 
 // writeIssueWorkflowError answers a workflow rejection. It reports false when
 // err is not one, so the caller can fall through to its generic 500.
-func writeIssueWorkflowError(w http.ResponseWriter, err error) bool {
-	if writeReviewLoopError(w, err) {
+func writeIssueWorkflowError(ctx context.Context, w http.ResponseWriter, err error) bool {
+	if writeReviewLoopError(ctx, w, err) {
 		return true
 	}
 	if errors.Is(err, issueworkflow.ErrOverrideMissing) {
@@ -484,8 +533,9 @@ func writeIssueWorkflowError(w http.ResponseWriter, err error) bool {
 			"error":        notIndependent.Error(),
 			"code":         reviewIndependenceCode,
 			"reason":       notIndependent.Reason,
-			"author_labs":  notIndependent.AuthorLabs,
-			"reviewer_lab": notIndependent.ReviewerLab,
+			"attribute":    notIndependent.Attribute,
+			"author_labs":  notIndependent.AuthorValues,
+			"reviewer_lab": notIndependent.ReviewerValue,
 			"reviewer_id":  notIndependent.ReviewerID,
 		})
 		return true
@@ -801,6 +851,15 @@ func (h *Handler) workflowBriefInput(ctx context.Context, issue db.Issue, def is
 		StatusName: func(key string) string {
 			return resolver.Name(ctx, h.Queries, key)
 		},
+		EffectiveStatus: func(key string) string {
+			return resolver.Effective(ctx, h.Queries, key)
+		},
+		StatusCategory: func(key string) string {
+			return resolver.Category(ctx, h.Queries, key)
+		},
+		StatusDescription: func(key string) string {
+			return resolver.Description(ctx, h.Queries, key)
+		},
 		HandlerName: func(step issueworkflow.Step) string {
 			if !step.HandsOff() {
 				return ""
@@ -903,7 +962,12 @@ func (h *Handler) assigneeActiveRuns(ctx context.Context, q *db.Queries, issue d
 // no project, or Default with no handoffs and no run budget. The issue's assignee gets the
 // step's instructions and commands; any other agent working on the issue
 // gets the observer brief, so it does not move a step it does not own.
-func (h *Handler) claimProjectWorkflow(ctx context.Context, issue db.Issue, task *db.AgentTaskQueue) *TaskProjectWorkflowData {
+//
+// legacyRuntimeRules is true for a daemon that does not advertise
+// protocol.DaemonCapabilityWorkflowStatusRulesV1, and stepCommands for one
+// that does not advertise protocol.DaemonCapabilityWorkflowStatusMapV1; see
+// BriefInput.
+func (h *Handler) claimProjectWorkflow(ctx context.Context, issue db.Issue, task *db.AgentTaskQueue, legacyRuntimeRules, stepCommands bool) *TaskProjectWorkflowData {
 	def, project, err := issueworkflow.ForIssue(ctx, h.Queries, issue.WorkspaceID, issue.WorkflowID, issue.ProjectID)
 	if err != nil {
 		slog.Warn("task claim: failed to load project workflow for brief injection",
@@ -922,6 +986,8 @@ func (h *Handler) claimProjectWorkflow(ctx context.Context, issue db.Issue, task
 		return nil
 	}
 	in := h.workflowBriefInput(ctx, issue, *def, project)
+	in.LegacyRuntimeRules = legacyRuntimeRules
+	in.StepCommands = stepCommands
 	stepMoved := workflowStepMoved(def, issue.Status, task)
 	if stepMoved {
 		in.BoundStep = task.WorkflowStep.String
@@ -932,7 +998,11 @@ func (h *Handler) claimProjectWorkflow(ctx context.Context, issue db.Issue, task
 			in.AssigneeName = h.actorDisplayName(ctx, issue.WorkspaceID, issue.AssigneeType.String, issue.AssigneeID)
 		}
 	}
-	return &TaskProjectWorkflowData{Brief: issueworkflow.Brief(in) + h.runBudgetLine(ctx, issue, def), stepMoved: stepMoved}
+	return &TaskProjectWorkflowData{
+		Brief:     issueworkflow.Brief(in) + h.runBudgetLine(ctx, issue, def),
+		StatusMap: !legacyRuntimeRules && !stepCommands,
+		stepMoved: stepMoved,
+	}
 }
 
 // runBudgetLine tells the run how much of the issue's run budget is left
