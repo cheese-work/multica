@@ -34,6 +34,7 @@ coverage
 # Docs
 /docs/
 *.md
+!SELF_HOSTING_AI.md
 
 # Dockerfile.web needs the web workspace and root dependency patch inputs.
 # Default-exclude other app files so they do not enter the build context.

@@ -40,3 +40,27 @@ for (const dockerfile of ["Dockerfile.web", "Dockerfile.docs"]) {
     });
   }
 }
+
+// CHE-10703: the docs build reads workspace inputs outside apps/docs: `proxy.ts` imports
+// `@multica/core/ai-traffic`, and `self-hosting-ai.mdx` includes `SELF_HOSTING_AI.md`.
+// The builder stage must COPY both, and Dockerfile.docs.dockerignore must not drop them.
+{
+  const text = read("Dockerfile.docs");
+  const builder = text.slice(text.indexOf("AS builder"), text.indexOf("AS runner"));
+  const copied = [...builder.matchAll(/^COPY\s+(?!--from)(.+?)\s+\S+\s*$/gm)].flatMap((m) =>
+    m[1].split(/\s+/),
+  );
+  const ignore = read("Dockerfile.docs.dockerignore").split("\n");
+  for (const path of ["packages/core/", "SELF_HOSTING_AI.md"]) {
+    test(`Dockerfile.docs builder stage copies ${path}`, () => {
+      assert.ok(copied.includes(path), `builder stage does not COPY ${path}`);
+    });
+  }
+  test("Dockerfile.docs.dockerignore keeps SELF_HOSTING_AI.md in the build context", () => {
+    assert.ok(ignore.includes("*.md"), "expected the *.md rule this test guards");
+    assert.ok(
+      ignore.indexOf("!SELF_HOSTING_AI.md") > ignore.indexOf("*.md"),
+      "SELF_HOSTING_AI.md is excluded by *.md and not re-included after it",
+    );
+  });
+}
