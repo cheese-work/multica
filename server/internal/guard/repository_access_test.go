@@ -124,3 +124,86 @@ func TestPushUsesEffectiveDestination(t *testing.T) {
 		})
 	}
 }
+
+// gh stack is the github/gh-stack extension, never a built-in. Only
+// `gh stack link` is allowed, and only when every PR it names resolves to one
+// allowed repository (CHE-10757).
+func TestStackLinkRepositoryAccess(t *testing.T) {
+	const (
+		ok1    = "https://github.com/tevo-studio/sa039-astrology/pull/184"
+		ok2    = "https://github.com/tevo-studio/sa039-astrology/pull/185"
+		denied = "https://github.com/tevo-studio/sa041-downloader-5/pull/9"
+		other  = "https://github.com/cheese-work/multica/pull/9"
+	)
+	for _, tc := range []struct {
+		name        string
+		args        []string
+		defaultRepo string // repository `gh repo view` reports for the clone
+		repoFails   bool
+		aliases     map[string]string
+		deny        bool
+	}{
+		{name: "link URLs in an allowed repo", args: []string{"stack", "link", "--base", "main", ok1, ok2}},
+		{name: "link URLs, --base=value and --open", args: []string{"stack", "link", "--base=main", "--open", ok1, ok2}},
+		{name: "repository name case differs", args: []string{"stack", "link", ok1, "https://github.com/TEVO-STUDIO/SA039-Astrology/pull/186"}},
+		{name: "link PR numbers in an allowed clone", args: []string{"stack", "link", "7", "8"}, defaultRepo: "tevo-studio/sa039-astrology"},
+		{name: "stack number plus URL", args: []string{"stack", "link", "7", ok1}, defaultRepo: "tevo-studio/sa039-astrology"},
+		{name: "link in an unrestricted owner", args: []string{"stack", "link", other, other + "1"}},
+		{name: "bare gh stack", args: []string{"stack"}},
+		{name: "gh stack --help", args: []string{"stack", "--help"}},
+		{name: "gh stack link --help", args: []string{"stack", "link", "-h"}},
+
+		{name: "link URLs in a denied repo", args: []string{"stack", "link", denied, denied + "0"}, deny: true},
+		{name: "one denied URL among allowed", args: []string{"stack", "link", ok1, denied}, deny: true},
+		{name: "URLs in two repositories", args: []string{"stack", "link", ok1, other}, deny: true},
+		{name: "numbers in a denied clone", args: []string{"stack", "link", "7", "8"}, defaultRepo: "tevo-studio/sa041-downloader-5", deny: true},
+		{name: "URL and number in different repositories", args: []string{"stack", "link", "7", ok1}, defaultRepo: "cheese-work/multica", deny: true},
+		{name: "numbers with no resolvable repository", args: []string{"stack", "link", "7", "8"}, repoFails: true, deny: true},
+		{name: "link with no arguments", args: []string{"stack", "link"}, deny: true},
+		{name: "link with flags only", args: []string{"stack", "link", "--base", "main"}, deny: true},
+		{name: "branch names push to a remote", args: []string{"stack", "link", "auth-layer", "api-routes"}, deny: true},
+		{name: "remote flag", args: []string{"stack", "link", "--remote", "evil", ok1, ok2}, deny: true},
+		{name: "remote flag attached", args: []string{"stack", "link", "--remote=evil", ok1, ok2}, deny: true},
+		{name: "base flag without value", args: []string{"stack", "link", ok1, ok2, "--base"}, deny: true},
+		{name: "non-GitHub URL", args: []string{"stack", "link", "https://example.com/tevo-studio/sa039-astrology/pull/1", ok1}, deny: true},
+		{name: "URL that is not a PR", args: []string{"stack", "link", "https://github.com/tevo-studio/sa039-astrology/issues/1", ok1}, deny: true},
+		{name: "stack push", args: []string{"stack", "push"}, deny: true},
+		{name: "stack submit", args: []string{"stack", "submit"}, deny: true},
+		{name: "stack with a shell alias of that name", args: []string{"stack", "link", ok1, ok2}, aliases: map[string]string{"stack": "!echo hi"}, deny: true},
+		{name: "other extension stays refused", args: []string{"copilot-ish", "run"}, deny: true},
+		{name: "other unknown word stays refused", args: []string{"stackk", "link", ok1, ok2}, deny: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := DefaultPolicy()
+			if err := json.Unmarshal([]byte(`{"repository_allowlist":{"tevo-studio":["sa039-astrology"]}}`), p); err != nil {
+				t.Fatal(err)
+			}
+			f := newFake()
+			if tc.defaultRepo != "" {
+				f.defaultRepo = tc.defaultRepo
+			} else {
+				f.defaultRepo = "tevo-studio/sa039-astrology"
+			}
+			f.repoViewFails = tc.repoFails
+			for k, v := range tc.aliases {
+				f.aliases[k] = v
+			}
+			var out, errs, log bytes.Buffer
+			e := Engine{Policy: p, Runner: repositoryRunner{f}, Out: &out, Err: &errs, Log: &log}
+			code, err := e.Exec(context.Background(), "gh", tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.deny {
+				if code != 2 || len(f.streamed) != 0 || !strings.Contains(errs.String(), "allowlist") {
+					t.Fatalf("denied call ran: code=%d streamed=%v stderr=%q", code, f.streamed, errs.String())
+				}
+				if !strings.Contains(log.String(), `"action":"refused"`) {
+					t.Fatalf("missing refusal evidence: %s", &log)
+				}
+			} else if code != 0 || len(f.streamed) != 1 {
+				t.Fatalf("allowed call refused: code=%d stderr=%q", code, errs.String())
+			}
+		})
+	}
+}
