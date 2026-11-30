@@ -131,10 +131,12 @@ var stackSpec = flagSpec{
 
 // stackAccess applies the allowlist to a call of the github/gh-stack extension.
 // The extension can push branches and create PRs, so only `gh stack link` is
-// let through, and only when every argument is a PR URL or number that resolves
-// to one repository the allowlist permits. A PR number resolves against the
-// clone, as for gh itself. Branch names (the extension pushes them to a remote)
-// and --remote are refused. Help is read-only and passes.
+// let through. It takes only the PR number out of a PR URL and acts on the
+// repository of the clone, so the clone's repository is what must pass the
+// allowlist, and every URL must name that same repository. A bare number may be
+// a local branch, which gh-stack pushes to a remote before it looks the PR up,
+// and so may any other non-URL argument, so only PR URLs are accepted. --remote
+// is refused for the same reason. Help is read-only and passes.
 func (e *Engine) stackAccess(ctx context.Context, args []string) error {
 	flags, pos := stackSpec.scan(args)
 	if len(pos) == 0 || pos[0] != "stack" {
@@ -162,39 +164,26 @@ func (e *Engine) stackAccess(ctx context.Context, args []string) error {
 			return fmt.Errorf("gh stack link flag --%s is not supported by the allowlist", f.name)
 		}
 	}
-	repos := map[string]string{} // lower-case key -> name as written
-	needClone := false
+	if len(rest) < 2 {
+		return fmt.Errorf("cannot resolve the repository of gh stack link; pass PR URLs")
+	}
+	t, ok, why := e.target(ctx, nil)
+	if !ok {
+		return fmt.Errorf("%s", why)
+	}
 	for _, a := range rest[1:] {
-		switch {
-		case strings.Contains(a, "://"):
-			repo, err := prURLRepository(a)
-			if err != nil {
-				return err
-			}
-			repos[strings.ToLower(repo)] = repo
-		case a != "" && strings.Trim(a, "0123456789") == "":
-			needClone = true
-		default:
-			return fmt.Errorf("gh stack link argument %q is a branch name, which gh pushes to a remote; pass PR URLs or numbers", a)
+		if !strings.Contains(a, "://") {
+			return fmt.Errorf("gh stack link argument %q may be a branch, which gh pushes to a remote; pass PR URLs", a)
+		}
+		repo, err := prURLRepository(a)
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(repo, t.Repo) {
+			return fmt.Errorf("gh stack link acts on the clone's repository %s, but %s names %s", t.Repo, a, repo)
 		}
 	}
-	if needClone {
-		t, ok, why := e.target(ctx, nil)
-		if !ok {
-			return fmt.Errorf("%s", why)
-		}
-		repos[strings.ToLower(t.Repo)] = t.Repo
-	}
-	if len(repos) != 1 {
-		if len(repos) == 0 {
-			return fmt.Errorf("cannot resolve the repository of gh stack link")
-		}
-		return fmt.Errorf("gh stack link names more than one repository")
-	}
-	for _, repo := range repos {
-		return e.Policy.CheckRepository(repo)
-	}
-	return nil
+	return e.Policy.CheckRepository(t.Repo)
 }
 
 // pushAccess asks Git for effective push URLs (including pushurl and URL
