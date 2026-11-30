@@ -611,7 +611,7 @@ jobs:
     runs-on: ${{ vars.RUNNER_DOCS_TEST || 'ubuntu-24.04' }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup pnpm
         run: bash scripts/setup-pnpm.sh
@@ -670,10 +670,10 @@ jobs:
       FF_DOCS_V1: "true"
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "~1.27.4"
           check-latest: true
@@ -687,10 +687,10 @@ jobs:
           key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum') }}
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -751,7 +751,7 @@ jobs:
 
       - name: Upload logs and Playwright results
         if: ${{ failure() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-results
           path: |
@@ -1424,10 +1424,10 @@ jobs:
     runs-on: ${{ vars.RUNNER_BACKEND_DARWIN_VET || 'ubuntu-24.04' }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "~1.27.4"
           check-latest: true
