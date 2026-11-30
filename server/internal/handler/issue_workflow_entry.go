@@ -380,9 +380,9 @@ func (e *createHandoffError) Error() string { return e.message }
 // createHandoffResolver resolves a step's handler for a new issue and applies
 // the same permission gate a hand-picked assignee passes. IssueService.Create
 // calls it under the catalog and project locks.
-func (h *Handler) createHandoffResolver(r *http.Request, workspaceID, creatorType string, creatorID, requestedByID pgtype.UUID, title string) service.CreateHandoffResolver {
+func (h *Handler) createHandoffResolver(r *http.Request, workspaceID, creatorType string, creatorID, requestedByID, workflowID pgtype.UUID, title string) service.CreateHandoffResolver {
 	return func(ctx context.Context, step issueworkflow.Step, project db.Project) (pgtype.Text, pgtype.UUID, error) {
-		humans, err := h.workflowHumans(ctx, h.Queries, step, project, project.WorkspaceID, requestedByID, workflowSubject{Title: title, ProjectID: project.ID})
+		humans, err := h.workflowHumans(ctx, h.Queries, step, project, project.WorkspaceID, requestedByID, workflowSubject{Title: title, WorkflowID: workflowID, ProjectID: project.ID})
 		if err != nil {
 			return pgtype.Text{}, pgtype.UUID{}, err
 		}
@@ -834,7 +834,7 @@ func (h *Handler) workflowHandoffBrief(ctx context.Context, issue db.Issue, hand
 	}
 	in := h.workflowBriefInput(ctx, issue, hand.def, hand.project)
 	in.StatusKey = hand.step.StatusKey
-	in.Routing = h.routingStep(ctx, issue.WorkspaceID, hand.project, in.StatusKey)
+	in.Routing = h.routingStep(ctx, issue.WorkspaceID, issue.WorkflowID, hand.project, in.StatusKey)
 	return issueworkflow.Brief(in)
 }
 
@@ -846,7 +846,7 @@ func (h *Handler) workflowBriefInput(ctx context.Context, issue db.Issue, def is
 		Workflow:        def,
 		ProjectName:     project.Title,
 		StatusKey:       issue.Status,
-		Routing:         h.routingStep(ctx, issue.WorkspaceID, project, issue.Status),
+		Routing:         h.routingStep(ctx, issue.WorkspaceID, issue.WorkflowID, project, issue.Status),
 		IssueIdentifier: h.getIssuePrefix(ctx, issue.WorkspaceID) + "-" + strconv.Itoa(int(issue.Number)),
 		StatusName: func(key string) string {
 			return resolver.Name(ctx, h.Queries, key)
@@ -872,12 +872,12 @@ func (h *Handler) workflowBriefInput(ctx context.Context, issue db.Issue, def is
 // routingStep reports whether the workspace's routing agent handles status for
 // the project's workflow (decision 9's AgentFor test). A read error is not a
 // routing step: the brief then keeps the status commands.
-func (h *Handler) routingStep(ctx context.Context, ws pgtype.UUID, project db.Project, status string) bool {
+func (h *Handler) routingStep(ctx context.Context, ws, issueWorkflowID pgtype.UUID, project db.Project, status string) bool {
 	cfg, err := loadRoutingAgent(ctx, h.Queries, ws)
 	if err != nil {
 		return false
 	}
-	return cfg.AgentFor(service.WorkflowScope(ctx, h.Queries, project), status) != ""
+	return cfg.AgentFor(service.WorkflowScope(ctx, h.Queries, issueWorkflowID, project), status) != ""
 }
 
 // actorDisplayName names an agent, squad or member for a brief. It falls back
@@ -1071,7 +1071,7 @@ func (h *Handler) workflowHumans(ctx context.Context, q *db.Queries, step issuew
 		return h.sameAsHumans(ctx, q, step, project, workspaceID, requestedByID, subject)
 	}
 	if step.Handler.Type == issueworkflow.HandlerAgent {
-		return issueworkflow.Humans{RoutingAgent: routingAgentFor(ctx, q, workspaceID, project, step.StatusKey)}, nil
+		return issueworkflow.Humans{RoutingAgent: routingAgentFor(ctx, q, workspaceID, subject.WorkflowID, project, step.StatusKey)}, nil
 	}
 	if step.Handler.Type != issueworkflow.HandlerHumanByRole {
 		return issueworkflow.Humans{}, nil
