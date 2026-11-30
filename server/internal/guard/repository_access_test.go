@@ -124,3 +124,89 @@ func TestPushUsesEffectiveDestination(t *testing.T) {
 		})
 	}
 }
+
+// gh stack is the github/gh-stack extension, never a built-in. Only
+// `gh stack link` is allowed. The extension acts on the clone's repository and
+// takes only the PR number from a URL, so the clone's repository must pass the
+// allowlist and every PR URL must name it. Branch-like arguments, which gh
+// pushes, are refused (CHE-10757).
+func TestStackLinkRepositoryAccess(t *testing.T) {
+	const (
+		ok1    = "https://github.com/example-org/app-one/pull/184"
+		ok2    = "https://github.com/example-org/app-one/pull/185"
+		denied = "https://github.com/example-org/not-listed/pull/9"
+		other  = "https://github.com/other-org/tool/pull/9"
+	)
+	for _, tc := range []struct {
+		name      string
+		args      []string
+		clone     string // repository `gh repo view` reports for the clone; default app-one
+		repoFails bool
+		aliases   map[string]string
+		deny      bool
+	}{
+		{name: "link URLs in an allowed repo", args: []string{"stack", "link", "--base", "main", ok1, ok2}},
+		{name: "link URLs, --base=value and --open", args: []string{"stack", "link", "--base=main", "--open", ok1, ok2}},
+		{name: "repository name case differs", args: []string{"stack", "link", ok1, "https://github.com/EXAMPLE-ORG/App-One/pull/186"}},
+		{name: "unrestricted owner, URLs match the clone", args: []string{"stack", "link", other, other + "1"}, clone: "other-org/tool"},
+		{name: "bare gh stack", args: []string{"stack"}},
+		{name: "gh stack --help", args: []string{"stack", "--help"}},
+		{name: "gh stack link --help", args: []string{"stack", "link", "-h"}},
+
+		{name: "allowed URLs from a denied clone", args: []string{"stack", "link", ok1, ok2}, clone: "example-org/not-listed", deny: true},
+		{name: "allowed URLs from an unrelated clone", args: []string{"stack", "link", ok1, ok2}, clone: "other-org/tool", deny: true},
+		{name: "link URLs in a denied repo", args: []string{"stack", "link", denied, denied + "0"}, clone: "example-org/not-listed", deny: true},
+		{name: "denied URLs from an allowed clone", args: []string{"stack", "link", denied, denied + "0"}, deny: true},
+		{name: "one denied URL among allowed", args: []string{"stack", "link", ok1, denied}, deny: true},
+		{name: "URLs in two repositories", args: []string{"stack", "link", ok1, other}, deny: true},
+		{name: "clone repository unresolvable", args: []string{"stack", "link", ok1, ok2}, repoFails: true, deny: true},
+		{name: "PR numbers may be local branches", args: []string{"stack", "link", "7", "8"}, deny: true},
+		{name: "stack number plus URL", args: []string{"stack", "link", "7", ok1}, deny: true},
+		{name: "link with no arguments", args: []string{"stack", "link"}, deny: true},
+		{name: "link with flags only", args: []string{"stack", "link", "--base", "main"}, deny: true},
+		{name: "branch names push to a remote", args: []string{"stack", "link", "auth-layer", "api-routes"}, deny: true},
+		{name: "branch name among URLs", args: []string{"stack", "link", ok1, "api-routes"}, deny: true},
+		{name: "remote flag", args: []string{"stack", "link", "--remote", "evil", ok1, ok2}, deny: true},
+		{name: "remote flag attached", args: []string{"stack", "link", "--remote=evil", ok1, ok2}, deny: true},
+		{name: "base flag without value", args: []string{"stack", "link", ok1, ok2, "--base"}, deny: true},
+		{name: "non-GitHub URL", args: []string{"stack", "link", "https://example.com/example-org/app-one/pull/1", ok1}, deny: true},
+		{name: "URL that is not a PR", args: []string{"stack", "link", "https://github.com/example-org/app-one/issues/1", ok1}, deny: true},
+		{name: "stack push", args: []string{"stack", "push"}, deny: true},
+		{name: "stack submit", args: []string{"stack", "submit"}, deny: true},
+		{name: "stack with a shell alias of that name", args: []string{"stack", "link", ok1, ok2}, aliases: map[string]string{"stack": "!echo hi"}, deny: true},
+		{name: "other extension stays refused", args: []string{"other-ext", "run"}, deny: true},
+		{name: "other unknown word stays refused", args: []string{"stackk", "link", ok1, ok2}, deny: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := DefaultPolicy()
+			if err := json.Unmarshal([]byte(`{"repository_allowlist":{"example-org":["app-one"]}}`), p); err != nil {
+				t.Fatal(err)
+			}
+			f := newFake()
+			f.defaultRepo = "example-org/app-one"
+			if tc.clone != "" {
+				f.defaultRepo = tc.clone
+			}
+			f.repoViewFails = tc.repoFails
+			for k, v := range tc.aliases {
+				f.aliases[k] = v
+			}
+			var out, errs, log bytes.Buffer
+			e := Engine{Policy: p, Runner: repositoryRunner{f}, Out: &out, Err: &errs, Log: &log}
+			code, err := e.Exec(context.Background(), "gh", tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.deny {
+				if code != 2 || len(f.streamed) != 0 || !strings.Contains(errs.String(), "allowlist") {
+					t.Fatalf("denied call ran: code=%d streamed=%v stderr=%q", code, f.streamed, errs.String())
+				}
+				if !strings.Contains(log.String(), `"action":"refused"`) {
+					t.Fatalf("missing refusal evidence: %s", &log)
+				}
+			} else if code != 0 || len(f.streamed) != 1 {
+				t.Fatalf("allowed call refused: code=%d stderr=%q", code, errs.String())
+			}
+		})
+	}
+}
