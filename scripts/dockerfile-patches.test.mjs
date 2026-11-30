@@ -30,6 +30,14 @@ for (const dockerfile of ["Dockerfile.web", "Dockerfile.docs"]) {
   const beforeInstall = text.slice(0, text.indexOf("pnpm install"));
   const copied = [...beforeInstall.matchAll(/^COPY\s+(\S+)\s+\S+\s*$/gm)].map((m) => m[1]);
   const imports = [...read("apps/docs/source.config.ts").matchAll(/from "\.\/([^"]+)"/g)];
+  // `@multica/core` is a workspace dep of apps/docs: its package.json must be copied before
+  // `pnpm install`, or the install does not link it and `next build` fails on the import.
+  test("Dockerfile.docs copies packages/core/package.json before pnpm install", () => {
+    assert.ok(
+      copied.includes("packages/core/package.json"),
+      "Dockerfile.docs does not COPY packages/core/package.json before its first pnpm install",
+    );
+  });
   for (const [, rel] of imports) {
     const path = `apps/docs/${rel}.ts`;
     test(`Dockerfile.docs copies ${path} before pnpm install`, () => {
