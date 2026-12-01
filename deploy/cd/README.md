@@ -1337,7 +1337,9 @@ are printed before cleanup).
   `org.multica.rehearsal.role=previous|candidate` and
   `org.multica.rehearsal.run=<run id>`. *Previous* is the tree as is and is the
   incumbent (blue). *Candidate* is the tree plus the contract migration in
-  `deploy/cd/fixtures/contract/` (`-- rehearsal:contract`), which sorts after
+  `deploy/cd/fixtures/contract/` of the runner's own tree (not `--tree`), whose
+  first line is the real `-- multica:contract` marker with its own down file as
+  `restore`, so the controller's contract guards see it. It sorts after
   every real migration. The web image is a stand-in (nginx on :3000): the
   controller only needs `/` to answer.
 - **Packet.** The runner writes the release manifest directly (the repository
