@@ -48,11 +48,11 @@ no longer needs the wakeup.
 `multica github repo-create --org <org> --name <name> --out <action.json>`
 validates a repository request and writes an action file for
 `multica decision request --action-file`. It does not create a repository.
-Creation waits for the workspace owner's passkey approval. Only `tevo-studio`
-and `cheese-work` are accepted organizations. The default visibility is
-private. A public repository is publication and requires a decision request
-with `--class publish`. Use `--dry-run` to print the action without writing a
-file.
+Creation waits for the workspace owner's passkey approval. Only organizations
+listed by `multica github repo-create --help` are accepted. The default
+visibility is private. A public repository is publication and requires a
+decision request with `--class publish`. Use `--dry-run` to print the action
+without writing a file.
 
 ## Issue Auto-Close Checks
 
