@@ -1,6 +1,6 @@
 {
   "provider": "doop",
-  "base_url": "https://congvc-c00.taila6fa8a.ts.net:34443/",
+  "base_url": "doop server of the project (host omitted in the public fork)",
   "canvas_or_project_id": "mRAnnjvGod",
   "page_id": "XbNAXwSmFl",
   "screens": [
@@ -96,23 +96,23 @@
       "file": "k-keyboard-and-focus.html"
     }
   ],
-  "export_sha256": "f976384286e42c53a708cb319611600a756e73c686679af867f5a1299db610c6",
+  "export_sha256": "e4d389d024065ca82173a51d22412a17cca26873e17baa9b1f0d66e3e5ec62cd",
   "export_files": {
-    "a1-default-step-handler.html": "9fc419fa75677b7ed8c836a881534768fb91af801670faa61b345abded3e13b8",
-    "a2-picker-open.html": "50dc7c10bab8d8c811e493d93cfbdccb1b84d56998bae05a3fabf931f49f14d7",
-    "a3-preview-loading.html": "8ddd61097ca48b9beee5a552d55d496c86bd5a98fdb29a5f18fa488a1048271f",
-    "a3k-preview-loading-keep-checked.html": "a743d9118f600ef8daa5c2ec1713f746f6f5007f375dbe22b837a6fda5ae81bf",
-    "a4-preview-loaded-keep-off.html": "b2a8c2e6145344ddb15f4b445437a9781c866a7600aa903cf309835e233a32d0",
-    "a5-keep-checked.html": "3596d40902a6e5790f0343ec456e504edfccbd3ab2fed4241583ddd149db1a31",
-    "a-m-phone-keep-checked.html": "c8d0100bf295db5fc30905bf05ac965b618c1eb73ca86b3cdcc820cb2870d992",
-    "a-dark-keep-checked-dark.html": "da358590242cdeed79122a2bc6c8fe3ef07f02c27583af08e82ca0a88091fab9",
-    "s-states.html": "b1ebf709c8eebf45dbd18b534066933650e8e9d311a25d0b31a9dc7b81c7c618",
-    "e0-handed-to-step-handler.html": "b0e6e78142f91a0b609fc184268164af4eede9ab33c66e097e5c6ec4319ed327",
+    "a1-default-step-handler.html": "7f85dd2ef4bea4b39554336767a65ab8d396dfc28031d696cbe9190c21b6ca71",
+    "a2-picker-open.html": "4c7a6163fa56847e2cce3bff8c1ea493ba5eae01795ddf59bb1b8d2ca93388d6",
+    "a3-preview-loading.html": "df833957058560c38f458d047eee9051af8d9b5ec78eac66cca682c6314a0194",
+    "a3k-preview-loading-keep-checked.html": "436b5288ad1b07c470bea899ee3569adf301bba10921485f83226babd9e6163d",
+    "a4-preview-loaded-keep-off.html": "148ce794ada57fa1e604425d1e272b35be1cf3e5c5c2d46e15d7ebc8ef0bb78f",
+    "a5-keep-checked.html": "77b8dced3bda10a4bb5d45835704e6c9e63bea1a3f7339fcb8c09d948bf272d0",
+    "a-m-phone-keep-checked.html": "cb65cdd1234989eb8ef645297db0ebb6d14f6c3fc7050daf21dcdc05248e23e5",
+    "a-dark-keep-checked-dark.html": "42a97f6a92c6315ba45c2c533bf4c1982c7263c480a97081df09f6d349dc4d0b",
+    "s-states.html": "98184d64793096ce6fdc0fa0426098e57906a10b2c739dde06f166253604ec54",
+    "e0-handed-to-step-handler.html": "799cbaa040ebbbe52dd566f63dfd8d98df0902213e9a374c15977f84022fe459",
     "e1-handed.html": "06f49a0aa83ac66c2827d331102e3abad116fbcbb5dbf2fda52dacd5833656a4",
     "e2-handed-and-kept.html": "e8d92a4eb7880c21462efb193446b9fa30439184245601d93603ad265124387c",
-    "k-keyboard-and-focus.html": "5b6ff4ce061878f9a38f191028241fa7cdf0f5e4958e2211974db84c4805c3b4"
+    "k-keyboard-and-focus.html": "529afa88341836fe81326e7c13d99eda9fcaa16dddc7573e6ae48555710ea8b0"
   },
-  "export_transform": "Exact HTML read from doop get_frame for each frame at the listed updatedAt, written with one trailing newline. export_sha256 is the SHA-256 of the files concatenated in export_files order. Screen docs are the doc frame's seven headings and paragraphs as Markdown, tags removed. No other change.",
+  "export_transform": "HTML read from doop get_frame for each frame at the listed updatedAt, written with one trailing newline. One public-fork edit: the sample agent names in the mock data (x99-claude-sonnet-design, x99-codex-engineer, x99-paused-agent) are replaced by design-agent, engineer-agent and paused-agent; no other byte differs. screens[].content_sha256 is the SHA-256 of the unedited doop frame HTML (without the trailing newline); export_files and export_sha256 hash the files as committed. export_sha256 is the SHA-256 of the committed files concatenated in export_files order. Screen docs are the doc frame's seven headings and paragraphs as Markdown, tags removed.",
   "screen_docs": [
     {
       "screen": "A1 · Default, step handler · doc",
@@ -207,12 +207,12 @@
     }
   ],
   "exported_at": "2026-12-02 22:40 ICT",
-  "exported_by": "x99-claude-sonnet-design / claude-sonnet-5-5 / X99",
+  "exported_by": "design agent / claude-sonnet-5-5 / Anthropic",
   "issue": "CHE-10864",
   "selection_id": "01a2374a-3fb2-7319-9438-6efc7a8f2cab",
-  "selection_note": "Cheese chose Direction A (Revision 4) in a native comment on the issue; first recorded from DM 01a236b2-17c6-7116-9beb-91cd09bc19bd in comments 01a236b2-972b-702c-977d-7f4c7091b025 and 01a2370d-f4d3-7a5a-9eee-4e5dece2bcfc.",
+  "selection_note": "The requester chose Direction A (Revision 4) in a native comment on the issue; first recorded from DM 01a236b2-17c6-7116-9beb-91cd09bc19bd in comments 01a236b2-972b-702c-977d-7f4c7091b025 and 01a2370d-f4d3-7a5a-9eee-4e5dece2bcfc.",
   "ux_verdict_id": "01a23695-554e-7dc8-a215-76235398f79f",
-  "ux_verdict_result": "HOLD (not a PASS), provisional scores A 7-8 /10, by x99-codex-terra-ux on these frame versions; held on G4 (CHE-6628) and unrun interactive review. Waived for these exact versions by Cheese, DM 01a23757-3df9-7ebd-88a5-c1b3d3290634 (2 Dec 2026 22:19 ICT), recorded in comment 01a23757-ef78-7a25-a15b-47d57b8d41d3.",
+  "ux_verdict_result": "HOLD (not a PASS), provisional scores A 7-8 /10, by the cross-lab UX reviewer (OpenAI) on these frame versions; held on G4 (CHE-6628) and unrun interactive review. Waived for these exact versions by the requester, DM 01a23757-3df9-7ebd-88a5-c1b3d3290634 (2 Dec 2026 22:19 ICT), recorded in comment 01a23757-ef78-7a25-a15b-47d57b8d41d3.",
   "g3_attestation_id": "t3pHFmEIP9HhqPPbV42ai",
   "g3_complete": false
 }
