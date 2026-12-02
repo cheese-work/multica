@@ -1,0 +1,37 @@
+# New patterns of the selected Direction A (CHE-10864). One entry per pattern, design/patterns.yml schema.
+# The lock PR does not edit design/patterns.yml: the ledger PR after the merge copies these entries (step 11a).
+- id: assignee-trigger
+  intent: "Inline Hand to field in a confirmation dialog: the current recipient with a type pill (step handler, kept for this step), opening the assignee list."
+  origin: fork
+  status: active
+  components: ["packages/views/issues/components/pickers/assignee-picker.tsx", "packages/views/common/pill-button.tsx"]
+  docs: ["design/handoff-dialog-assignee/approved/screens/a1-default-step-handler.md"]
+  surfaces: ["handoff-confirm-dialog"]
+  build: "Reuses property-picker and assignee-picker behaviour (arrow keys, search, recent); the dialog supplies the field and the pill."
+  frame: {state: locked, topic: handoff-dialog-assignee, doop_version: rev4, frames: ["nsRo5ehxVI"]}
+- id: assignee-option
+  intent: "One row of the Hand to list: avatar, name, type pill and a mark on the current choice; member, agent, squad and step handler groups."
+  origin: fork
+  status: active
+  components: ["packages/views/issues/components/pickers/assignee-picker.tsx", "packages/ui/components/ui/command.tsx", "packages/ui/components/ui/popover.tsx"]
+  docs: ["design/handoff-dialog-assignee/approved/screens/a2-picker-open.md"]
+  surfaces: ["handoff-confirm-dialog"]
+  frame: {state: locked, topic: handoff-dialog-assignee, doop_version: rev4, frames: ["1qQO2JsSnM"]}
+- id: receives-preview
+  intent: "Live What <assignee> receives block that follows the chosen recipient: loading, loaded, error with retry and empty states."
+  origin: fork
+  status: active
+  components: ["packages/ui/components/ui/collapsible.tsx", "packages/ui/components/ui/alert.tsx"]
+  docs: ["design/handoff-dialog-assignee/approved/screens/a3-preview-loading.md", "design/handoff-dialog-assignee/approved/screens/a4-preview-loaded-keep-off.md", "design/handoff-dialog-assignee/approved/screens/s-states.md"]
+  surfaces: ["handoff-confirm-dialog"]
+  build: "Replaces the static brief block. Confirm stays disabled while it loads; a failed preview offers inline-retry."
+  frame: {state: locked, topic: handoff-dialog-assignee, doop_version: rev4, frames: ["d2etU8zv9o", "V0mhoA5x20"]}
+- id: keep-for-step
+  intent: "Off-by-default checkbox Keep for this step on this issue, with a one-line consequence once checked."
+  origin: fork
+  status: active
+  components: ["packages/ui/components/ui/checkbox.tsx"]
+  docs: ["design/handoff-dialog-assignee/approved/screens/a3k-preview-loading-keep-checked.md", "design/handoff-dialog-assignee/approved/screens/a5-keep-checked.md"]
+  surfaces: ["handoff-confirm-dialog"]
+  build: "Shown only when the choice differs from the step handler. The checked value survives the preview reload."
+  frame: {state: locked, topic: handoff-dialog-assignee, doop_version: rev4, frames: ["YX4Lu56jXH", "uE-ZcnRfqK"]}

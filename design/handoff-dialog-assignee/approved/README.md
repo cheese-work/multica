@@ -1,10 +1,12 @@
-Locked from doop page [CHE-10864 handoff dialog assignee](https://congvc-c00.taila6fa8a.ts.net:34443/c/mRAnnjvGod?frame=nsRo5ehxVI) (file https://congvc-c00.taila6fa8a.ts.net:34443/c/mRAnnjvGod), page `mRAnnjvGod:XbNAXwSmFl`. Issue [CHE-10864](mention://issue/01a235e4-b0c0-752a-9394-c2544cf2ea07). Implementation issue: CHE-5493 (slice S7 of CHE-2299).
+Locked from doop page [CHE-10864 handoff dialog assignee](https://congvc-c00.taila6fa8a.ts.net:34443/c/mRAnnjvGod?frame=nsRo5ehxVI) (file https://congvc-c00.taila6fa8a.ts.net:34443/c/mRAnnjvGod), page `XbNAXwSmFl`. Issue [CHE-10864](mention://issue/01a235e4-b0c0-752a-9394-c2544cf2ea07). Implementation issue: CHE-5493 (slice S7 of CHE-2299).
 
 Direction A, selected by Cheese in a native comment on the issue (`01a2374a-3fb2-7319-9438-6efc7a8f2cab`, "chọn A"), first recorded from DM `01a236b2-17c6-7116-9beb-91cd09bc19bd` in comments `01a236b2-972b-702c-977d-7f4c7091b025` and `01a2370d-f4d3-7a5a-9eee-4e5dece2bcfc`. Version: Revision 4, the 13 frames in `LOCK.json` at the listed `updatedAt`.
 
 ## What is locked
 
 Direction A of the "Hand to" picker and "Keep for this step on this issue" checkbox in the handoff confirmation dialog (`packages/views/workflows/handoff-confirm-dialog.tsx`): A1 default, A2 picker open, A3 and A3k preview loading (Keep unchecked and checked), A4 preview loaded, A5 Keep checked, A-M phone 390, A-dark, S shared states, E0 to E2 shared results, K keyboard and focus. Each frame has its screen doc in `screens/`.
+
+`pattern.yml` holds the four new patterns of Direction A (`assignee-trigger`, `assignee-option`, `receives-preview`, `keep-for-step`; doop version token `rev4` in the `DESIGN.md` row). The ledger PR after the merge copies them into `design/patterns.yml`. Reused patterns: `property-picker`, `dialogs`, `inline-retry`, `inline-notice`, `buttons`, `ui-copy`.
 
 Not exported: Direction B frames, the pick frame `P0` (prototype start `2ApKESZPp4`), the recon frame `R` and the wireframe `W`. K is shared and still shows B's radio group next to A; read A's parts only.
 
