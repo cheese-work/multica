@@ -112,7 +112,7 @@
     "e2-handed-and-kept.html": "e8d92a4eb7880c21462efb193446b9fa30439184245601d93603ad265124387c",
     "k-keyboard-and-focus.html": "529afa88341836fe81326e7c13d99eda9fcaa16dddc7573e6ae48555710ea8b0"
   },
-  "export_transform": "HTML read from doop get_frame for each frame at the listed updatedAt, written with one trailing newline. One public-fork edit: the sample agent names in the mock data (x99-claude-sonnet-design, x99-codex-engineer, x99-paused-agent) are replaced by design-agent, engineer-agent and paused-agent; no other byte differs. screens[].content_sha256 is the SHA-256 of the unedited doop frame HTML (without the trailing newline); export_files and export_sha256 hash the files as committed. export_sha256 is the SHA-256 of the committed files concatenated in export_files order. Screen docs are the doc frame's seven headings and paragraphs as Markdown, tags removed.",
+  "export_transform": "HTML read from doop get_frame for each frame at the listed updatedAt, written with one trailing newline. One public-fork edit: the sample agent names in the mock data (three workspace agent names) are replaced by design-agent, engineer-agent and paused-agent; no other byte differs. screens[].content_sha256 is the SHA-256 of the unedited doop frame HTML (without the trailing newline); export_files and export_sha256 hash the files as committed. export_sha256 is the SHA-256 of the committed files concatenated in export_files order. Screen docs are the doc frame's seven headings and paragraphs as Markdown, tags removed.",
   "screen_docs": [
     {
       "screen": "A1 · Default, step handler · doc",
