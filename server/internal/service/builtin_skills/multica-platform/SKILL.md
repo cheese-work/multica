@@ -19,6 +19,7 @@ Read the invariants below, then open the reference(s) your task actually needs
 
 | Open | When the task is about |
 |---|---|
+| `references/command-reference.md` | Less common CLI commands: agent skill assignments, attachment deletion, chat wakeups, doc folders, GitHub repository requests, issue auto-close checks, quick actions |
 | `references/issues.md` | Issues: PR linking and handoff, ETA, saved views (reading, creating, changing), custom properties, relations graph, status side effects, sub-issues and stages, who else is running, wakeups, comments |
 | `references/batch-changes.md` | Changing many issues at once (`issue batch update`, `issue delete <id>... --dry-run`): label and property operations, per-issue results, dry runs |
 | `references/issue-turn.md` | The runtime brief's issue Workflow steps: waiver reports, comment catch-up, `--no-start`, how a child closes itself |
