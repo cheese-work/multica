@@ -1,0 +1,62 @@
+<!doctype html><html><head><link rel="stylesheet" data-doop-webfonts href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&amp;display=swap"><meta charset="utf-8"><style>
+:root{--color-ho-scrim:oklch(.74 .004 286);--color-ho-surface:oklch(1 0 0);--color-ho-fg:oklch(.141 .005 285.8);--color-ho-muted-fg:oklch(.505 .016 285.9);--color-ho-hover:oklch(.967 .001 286.4);--color-ho-border:oklch(.92 .004 286.3);--color-ho-input:oklch(.86 .004 286.3);--color-ho-primary:oklch(.21 .006 285.9);--color-ho-primary-fg:oklch(.985 0 0);--color-ho-brand:oklch(.5 .19 256.4);--color-ho-brand-bg:oklch(.56 .19 256.4/.1);--color-ho-danger:oklch(.5 .22 27.3);--color-ho-warning-bg:oklch(.75 .16 85/.12);--color-ho-warning-line:oklch(.75 .16 85/.4);--color-ho-ring:oklch(.56 .19 256.4/.5);--font-ho-sans:Inter,"DejaVu Sans",Arial,sans-serif;--font-ho-mono:"DejaVu Sans Mono",monospace;--radius-ho-xs:3px;--radius-ho-lg:8px;--radius-ho-xl:12px}
+*{margin:0;box-sizing:border-box}body{background:var(--color-ho-scrim);font:14px/20px var(--font-ho-sans);color:var(--color-ho-fg);padding:24px;width:1200px}
+svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;text-align:left}:focus-visible{outline:3px solid var(--color-ho-ring);outline-offset:1px}
+h1{font:600 18px/24px var(--font-ho-sans);margin-bottom:4px}.sub{color:oklch(.25 0 0);margin-bottom:16px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.card{background:var(--color-ho-surface);border-radius:var(--radius-ho-xl);padding:16px;display:flex;flex-direction:column;gap:12px;box-shadow:0 0 0 1px var(--color-ho-border)}
+.tag{font:600 11px/16px var(--font-ho-sans);text-transform:uppercase;letter-spacing:.04em;color:var(--color-ho-muted-fg)}
+:root{--color-ho-av-member-bg:oklch(.9 .04 250);--color-ho-av-member-fg:oklch(.35 .1 250);--color-ho-av-agent-bg:oklch(.92 .05 160);--color-ho-av-agent-fg:oklch(.33 .09 160)}
+.av{width:20px;height:20px;border-radius:50%;background:var(--color-ho-av-member-bg);color:var(--color-ho-av-member-fg);font:600 10px/20px var(--font-ho-sans);text-align:center;flex:none;display:inline-block}.av.ag{border-radius:6px;background:var(--color-ho-av-agent-bg);color:var(--color-ho-av-agent-fg)}
+.lab{font-size:13px;line-height:18px;font-weight:500}.cap{font-size:12px;line-height:16px;color:var(--color-ho-muted-fg)}
+.tr{display:flex;align-items:center;gap:8px;width:100%;height:32px;padding:0 10px;border:1px solid var(--color-ho-input);border-radius:var(--radius-ho-lg);background:var(--color-ho-surface)}.tr .nm{flex:1;font-weight:500}
+.pill{font-size:12px;line-height:16px;padding:1px 6px;border-radius:99px;background:var(--color-ho-hover);color:var(--color-ho-muted-fg);white-space:nowrap}.pill.k{background:var(--color-ho-brand-bg);color:var(--color-ho-brand)}
+.rb{display:flex;gap:6px;align-items:center;font-size:13px;line-height:18px;font-weight:500}
+.sk{display:flex;flex-direction:column;gap:8px;border:1px solid var(--color-ho-border);border-radius:var(--radius-ho-lg);padding:12px;background:var(--color-ho-hover)}.sk i{display:block;height:10px;border-radius:5px;background:var(--color-ho-input);animation:ho-pulse 1.2s ease-in-out infinite}@keyframes ho-pulse{50%{opacity:.4}}@media(prefers-reduced-motion:reduce){.sk i{animation:none}}
+.rcv{border:1px dashed var(--color-ho-input);border-radius:var(--radius-ho-lg);padding:12px;color:var(--color-ho-muted-fg)}
+.err{border:1px solid color-mix(in oklab,var(--color-ho-danger) 40%,transparent);background:color-mix(in oklab,var(--color-ho-danger) 8%,transparent);border-radius:var(--radius-ho-lg);padding:10px 12px;display:flex;gap:8px;align-items:center;color:var(--color-ho-danger)}.err span{flex:1;color:var(--color-ho-fg)}
+.rt{height:28px;padding:0 10px;border:1px solid var(--color-ho-input);border-radius:var(--radius-ho-lg);background:var(--color-ho-surface);font:500 13px var(--font-ho-sans);color:var(--color-ho-fg)}
+.off{border:1px solid var(--color-ho-warning-line);background:var(--color-ho-warning-bg);border-radius:var(--radius-ho-lg);padding:10px 12px;display:flex;gap:8px;align-items:center}
+.opt{display:flex;align-items:center;gap:8px;min-height:32px;padding:0 8px;border-radius:6px;opacity:.5;border:1px solid var(--color-ho-border)}.opt .nm{flex:1;font-weight:500}
+.b{height:32px;padding:0 12px;border-radius:var(--radius-ho-lg);border:1px solid transparent;font:500 14px var(--font-ho-sans);display:inline-flex;align-items:center;align-self:flex-end}.b.p{background:var(--color-ho-primary);color:var(--color-ho-primary-fg)}.b[disabled]{opacity:.5;cursor:not-allowed}
+.cb{width:16px;height:16px;border:1px solid var(--color-ho-primary);background:var(--color-ho-primary);color:var(--color-ho-primary-fg);border-radius:var(--radius-ho-xs);display:grid;place-items:center;flex:none;margin-top:2px}.cb svg{width:12px;height:12px;stroke-width:3}
+</style></head><body>
+<h1>S · States of the Hand to field and the receives preview</h1>
+<p class="sub">Each card is the part of the dialog that changes. The rest of the dialog stays as in A1.</p>
+<div class="grid">
+<div class="card" data-doop-state="loading"><span class="tag">Loading · preview re-fetching</span>
+<div class="tr" data-doop-variant="field"><span class="av">AN</span><span class="nm">Ana Nguyen</span><span class="pill">Member</span></div>
+<div class="rb" data-doop-variant="brief">What Ana Nguyen receives</div>
+<div class="sk" aria-busy="true" aria-label="Loading what Ana Nguyen receives"><i style="width:30%"></i><i style="width:80%"></i><i style="width:64%"></i></div>
+<button class="b p" disabled aria-disabled="true">Move to Implement</button>
+<span class="cap">Name and field update at once. Only the preview waits. Confirm is off until it loads, so nobody confirms against a stale brief.</span></div>
+
+<div class="card" data-doop-state="empty"><span class="tag">Empty · no handler for this step</span>
+<div class="tr"><span class="nm" style="color:var(--color-ho-muted-fg);font-weight:400">Choose who gets it</span><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></div>
+<div class="rcv">Pick someone to see what they receive</div>
+<button class="b p" disabled aria-disabled="true">Move to Implement</button>
+<span class="cap">The step has no handler, so there is no default. The field starts empty and Confirm waits for a choice.</span></div>
+
+<div class="card" data-doop-state="error"><span class="tag">Error · preview failed</span>
+<div class="tr"><span class="av">AN</span><span class="nm">Ana Nguyen</span><span class="pill">Member</span></div>
+<div class="err" role="alert" data-recon-ref="r4"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg><span>Could not load what Ana Nguyen receives.</span><button class="rt">Retry</button></div>
+<button class="b p">Move to Implement</button>
+<span class="cap">Retry re-runs the preview for the same assignee. The handoff itself can still go ahead, because the brief is informational.</span></div>
+
+<div class="card" data-doop-state="disconnected"><span class="tag">Disconnected · offline</span>
+<div class="off" role="status"><svg viewBox="0 0 24 24"><path d="M2 8.8a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M12 20h.01"/></svg><span>You are offline. Handoff resumes when the connection returns.</span></div>
+<div class="tr"><span class="av">AN</span><span class="nm">Ana Nguyen</span><span class="pill">Member</span></div>
+<button class="b p" disabled aria-disabled="true">Move to Implement</button>
+<span class="cap">Your choice and the checkbox stay as set. Nothing is sent. Confirm turns on again when the connection returns.</span></div>
+
+<div class="card" data-doop-state="error"><span class="tag">Refused · cannot be handed this step</span>
+<div class="opt"><span class="av ag">XP</span><span class="nm">x99-paused-agent</span><span class="pill">Paused</span></div>
+<div class="err" role="alert"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg><span>x99-paused-agent cannot take this step. Pick someone else or use the step handler.</span></div>
+<span class="cap">Paused agents are dimmed in the list and cannot be chosen. If the server still refuses (handoff_assignee_not_invocable), the dialog stays open, keeps the checkbox and shows this message.</span></div>
+
+<div class="card"><span class="tag">Kept · sticky assignee already set</span>
+<div class="tr" data-doop-variant="field"><span class="av">MP</span><span class="nm">Minh Pham</span><span class="pill k">kept for this step</span><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"></path></svg></div>
+<label style="position:relative;display:flex;gap:10px;align-items:flex-start;cursor:pointer"><input type="checkbox" checked style="position:absolute;left:0;top:2px;width:16px;height:16px;margin:0;opacity:0"><span class="cb"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span><span class="lab" style="display:block">Keep for this step on this issue</span><span class="cap" style="display:block">Minh Pham gets Implement on CHE-5493 until you change it. Uncheck to go back to the step handler.</span></span></label>
+<span class="cap">The default is the existing sticky assignee, labelled kept for this step. Unchecking and confirming clears it.</span></div>
+</div></body></html>

@@ -1,0 +1,52 @@
+<!doctype html><html><head><link rel="stylesheet" data-doop-webfonts href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&amp;display=swap"><meta charset="utf-8"><style>
+:root{--color-ho-scrim:oklch(.74 .004 286);--color-ho-surface:oklch(1 0 0);--color-ho-fg:oklch(.141 .005 285.8);--color-ho-muted-fg:oklch(.505 .016 285.9);--color-ho-hover:oklch(.967 .001 286.4);--color-ho-border:oklch(.92 .004 286.3);--color-ho-input:oklch(.86 .004 286.3);--color-ho-primary:oklch(.21 .006 285.9);--color-ho-primary-fg:oklch(.985 0 0);--color-ho-brand:oklch(.5 .19 256.4);--color-ho-brand-bg:oklch(.56 .19 256.4/.1);--color-ho-ring:oklch(.56 .19 256.4/.5);--font-ho-sans:Inter,"DejaVu Sans",Arial,sans-serif;--radius-ho-xs:3px;--radius-ho-lg:8px;--radius-ho-xl:12px}
+*{margin:0;box-sizing:border-box}body{background:var(--color-ho-scrim);font:14px/20px var(--font-ho-sans);color:var(--color-ho-fg);padding:24px;width:1200px}
+svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
+h1{font:600 18px/24px var(--font-ho-sans);margin-bottom:4px}.sub{color:oklch(.25 0 0);margin-bottom:16px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.card{background:var(--color-ho-surface);border-radius:var(--radius-ho-xl);padding:16px;display:flex;flex-direction:column;gap:12px;box-shadow:0 0 0 1px var(--color-ho-border)}
+.tag{font:600 11px/16px var(--font-ho-sans);text-transform:uppercase;letter-spacing:.04em;color:var(--color-ho-muted-fg)}
+ol{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px}
+kbd{font:500 12px/16px var(--font-ho-sans);border:1px solid var(--color-ho-input);border-bottom-width:2px;border-radius:var(--radius-ho-xs);padding:0 6px;background:var(--color-ho-hover)}
+.row{display:flex;gap:10px;align-items:center;border:1px solid var(--color-ho-input);border-radius:var(--radius-ho-lg);padding:6px 10px;min-height:36px}.row.on{border-color:var(--color-ho-brand);background:var(--color-ho-brand-bg)}.row.f{outline:3px solid var(--color-ho-ring);outline-offset:1px}
+.rd{width:16px;height:16px;border:1px solid var(--color-ho-input);border-radius:50%;flex:none}.on>.rd{border:5px solid var(--color-ho-primary)}
+.cb{width:16px;height:16px;border:1px solid var(--color-ho-input);border-radius:var(--radius-ho-xs);display:grid;place-items:center;flex:none}.cb.f{outline:3px solid var(--color-ho-ring);outline-offset:1px}
+.cap{font-size:12px;line-height:16px;color:var(--color-ho-muted-fg)}
+:focus-visible{outline:3px solid var(--color-ho-ring);outline-offset:1px}
+.try{margin-top:16px}.trygrid{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start}
+.opt{position:relative;display:flex;gap:10px;align-items:center;border:1px solid var(--color-ho-input);border-radius:var(--radius-ho-lg);padding:6px 10px;min-height:36px;cursor:pointer}
+.opt input{position:absolute;opacity:0;inset:0;width:100%;height:100%;margin:0;cursor:pointer}
+.opt .dot{width:16px;height:16px;border:1px solid var(--color-ho-input);border-radius:50%;flex:none}
+.opt:has(input:checked){border-color:var(--color-ho-brand);background:var(--color-ho-brand-bg)}.opt:has(input:checked) .dot{border:5px solid var(--color-ho-primary)}
+.opt:has(input:focus-visible){outline:3px solid var(--color-ho-ring);outline-offset:1px}
+.kc{position:relative;display:flex;gap:10px;align-items:flex-start;cursor:pointer}.kc input{position:absolute;left:0;top:2px;width:16px;height:16px;margin:0;opacity:0;cursor:pointer}.kc input:focus-visible+.cb{outline:3px solid var(--color-ho-ring);outline-offset:1px}.kc input:checked+.cb{background:var(--color-ho-primary);border-color:var(--color-ho-primary);color:var(--color-ho-primary-fg)}.kc .cb{margin-top:2px}.kc input:not(:checked)+.cb svg{display:none}
+.kb{height:32px;padding:0 12px;border:1px solid var(--color-ho-input);border-radius:var(--radius-ho-lg);background:var(--color-ho-surface);font:500 14px var(--font-ho-sans);cursor:pointer}.kb.p{background:var(--color-ho-primary);color:var(--color-ho-primary-fg);border-color:transparent}
+</style></head><body>
+<div style="display:flex;justify-content:space-between;align-items:center"><h1>K · Keyboard and focus</h1><button style="font:500 13px Inter,'DejaVu Sans',sans-serif;height:32px;padding:0 12px;border:1px solid var(--color-ho-input);border-radius:var(--radius-ho-lg);background:var(--color-ho-surface);cursor:pointer" data-doop-on="click" data-doop-action="navigate:2ApKESZPp4">Back to start</button></div>
+<p class="sub">Every control is a native button, input or label. Focus is a 3 px ring that is never removed.</p>
+<div class="grid">
+<div class="card"><span class="tag">Tab order</span>
+<ol><li>Hand to (A: one field, B: the radio group, one tab stop)</li><li>What X receives, expand button</li><li>Stop it before handing off, if a run is active</li><li>Keep for this step on this issue</li><li>Cancel</li><li>Confirm</li></ol>
+<span class="cap">Dialog traps focus. Focus starts on the Hand to control. Closing returns focus to the control that opened the dialog.</span></div>
+<div class="card"><span class="tag">Keys</span>
+<ol><li><kbd>↑</kbd> <kbd>↓</kbd> move through the choices in B and through the list in A</li><li><kbd>Enter</kbd> picks the highlighted option, or presses a button</li><li><kbd>Space</kbd> toggles a checkbox or picks a radio</li><li><kbd>Esc</kbd> closes the list first, then the dialog</li><li>Typing in the search field filters the list at once</li></ol>
+<span class="cap">A picked option moves focus back to the Hand to field.</span></div>
+<div class="card"><span class="tag">Focus ring, as drawn</span>
+<div class="row on f" role="presentation"><span class="rd"></span><span style="font-weight:500">x99-codex-engineer</span></div>
+<div style="display:flex;gap:10px;align-items:flex-start"><span class="cb f"></span><span>Keep for this step on this issue</span></div>
+<span class="cap">Ring colour is the focus token at 50 percent, 3 px, 1 px offset. It is visible on the dialog surface and on the selected row.</span></div>
+</div>
+<div class="card try"><span class="tag">Try it with the keyboard · live</span>
+<div class="trygrid">
+<fieldset style="border:0;padding:0;display:flex;flex-direction:column;gap:8px" role="radiogroup" aria-label="Hand to">
+<legend class="cap" style="margin-bottom:6px">Press Tab once to enter the group, then ↑ ↓ to move and pick. One tab stop for the whole group.</legend>
+<label class="opt"><input type="radio" name="hand" checked><span class="dot"></span><span style="font-weight:500">x99-codex-engineer</span><span class="cap">step handler</span></label>
+<label class="opt"><input type="radio" name="hand"><span class="dot"></span><span style="font-weight:500">Keep x99-claude-sonnet-design</span><span class="cap">current assignee</span></label>
+<label class="opt"><input type="radio" name="hand"><span class="dot"></span><span style="font-weight:500">Someone else</span></label>
+</fieldset>
+<div style="display:flex;flex-direction:column;gap:12px">
+<label class="kc"><input type="checkbox"><span class="cb"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span style="font-weight:500">Keep for this step on this issue</span></label>
+<span class="cap">Space toggles. Off by default. Next in tab order: Cancel, then Confirm.</span>
+<div style="display:flex;gap:8px"><button class="kb">Cancel</button><button class="kb p">Move to Implement</button></div></div>
+</div></div>
+</body></html>
