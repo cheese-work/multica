@@ -10,14 +10,17 @@ const MAX_WATCHED_DESCENDANTS = 300;
  *
  * Rows above the viewport keep changing height after the reader got there
  * (images, code blocks, cards measuring late), which moves the row they are
- * reading. Once the reader has scrolled, the element at the viewport top (the
- * deepest one inside its row, so growth above the visible text within a tall
- * row counts too) is held at its offset: after anything resizes it is put back
+ * reading. Once the reader has scrolled, one element is held at its offset:
+ * the first element that starts inside the viewport, else the deepest one that
+ * reaches the viewport top. Growth of a block straddling the top then pushes the
+ * text below it and is corrected. After anything resizes the anchor is put back
  * where it was, a measured position rather than a sum of deltas, so growth
- * below never moves the reader. Every row and the anchor row's descendants are
- * observed, not just the wrapper: balanced resizes leave the wrapper's height
- * unchanged. Corrections that alternate in sign (Virtuoso re-measuring against
- * us) are damped by `createCorrectionGuard`.
+ * below never moves the reader. Everything that can move the anchor is
+ * observed, not just the wrapper: every row, the anchor row's descendants, and
+ * the siblings before each ancestor of the anchor (header, description).
+ * Balanced resizes leave the wrapper's height unchanged. Corrections that
+ * alternate in sign (Virtuoso re-measuring against us) are damped by
+ * `createCorrectionGuard`.
  *
  * Landing loops (deep link, reply jump, run jump) own the position until the
  * reader takes it: `beginLanding` hands each loop a `tookOver()` check that
@@ -61,6 +64,12 @@ export function useTimelineReadingAnchor(
           if (++n > MAX_WATCHED_DESCENDANTS) break;
           watch(el);
         }
+        // Content before the anchor moves it when it resizes, even though the
+        // timeline wrapper itself keeps its size.
+        for (let node: Element | null = anchor.el; node && node !== scrollEl; node = node.parentElement) {
+          watch(node);
+          for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) watch(sib);
+        }
       }
     };
 
@@ -75,16 +84,31 @@ export function useTimelineReadingAnchor(
       }
       return el;
     };
+    // The first non-empty element after `el` in document order, up to the scroller.
+    const nextStart = (el: Element, viewportTop: number, viewportBottom: number): Element | null => {
+      for (let node: Element | null = el; node && node !== scrollEl; node = node.parentElement) {
+        for (let sib = node.nextElementSibling; sib; sib = sib.nextElementSibling) {
+          const { top, bottom } = sib.getBoundingClientRect();
+          if (bottom <= top) continue;
+          return top >= viewportTop && top < viewportBottom ? sib : null;
+        }
+      }
+      return null;
+    };
     const capture = () => {
       anchor = null;
-      const viewportTop = scrollEl.getBoundingClientRect().top;
+      const { top: viewportTop, bottom: viewportBottom } = scrollEl.getBoundingClientRect();
       for (const row of scrollEl.querySelectorAll("[data-item-index]")) {
         const { top, bottom } = row.getBoundingClientRect();
         if (bottom <= viewportTop) continue;
         // A first row still below the viewport top means the reader is above
         // the list (header, description): nothing to hold.
         if (top <= viewportTop) {
-          const el = pick(row, viewportTop);
+          const leaf = pick(row, viewportTop);
+          const el =
+            leaf.getBoundingClientRect().top <= viewportTop
+              ? (nextStart(leaf, viewportTop, viewportBottom) ?? leaf)
+              : leaf;
           anchor = { el, row, top: el.getBoundingClientRect().top - viewportTop };
         }
         break;

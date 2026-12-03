@@ -19,6 +19,9 @@ let observed: Set<Element>;
 let blockA: HTMLElement;
 let blockB: HTMLElement;
 let innerA: number;
+// Content above the timeline inside the same scroller (header, description).
+let headerH: number;
+let header: HTMLElement;
 let beginLanding: ReturnType<typeof useTimelineReadingAnchor>["beginLanding"];
 
 function Harness() {
@@ -27,6 +30,7 @@ function Harness() {
   ({ beginLanding } = useTimelineReadingAnchor(scrollEl, contentEl));
   return (
     <div ref={setScrollEl} data-testid="scroller">
+      <div data-testid="header" />
       <div ref={setContentEl}>
         {heights.map((_h, i) => (
           <div key={i} data-item-index={i}>
@@ -44,9 +48,16 @@ function Harness() {
 }
 
 const rowTop = (i: number) =>
-  VIEWPORT_TOP - scroller.scrollTop + heights.slice(0, i).reduce((a, b) => a + b, 0);
+  VIEWPORT_TOP - scroller.scrollTop + headerH + heights.slice(0, i).reduce((a, b) => a + b, 0);
 
 const total = () => heights.reduce((a, b) => a + b, 0);
+
+function resizeHeader(px: number) {
+  act(() => {
+    headerH += px;
+    if (observed.has(header)) for (const cb of observerCallbacks) cb();
+  });
+}
 
 // Applies every change, then reports to the observer only what it watches.
 function resizeAll(changes: [row: number, px: number][]) {
@@ -63,7 +74,9 @@ const resize = (i: number, px: number) => resizeAll([[i, px]]);
 function mount(scrollTop = 250) {
   const view = render(<Harness />);
   scroller = view.getByTestId("scroller");
-  scroller.getBoundingClientRect = () => ({ top: VIEWPORT_TOP }) as DOMRect;
+  scroller.getBoundingClientRect = () => ({ top: VIEWPORT_TOP, bottom: VIEWPORT_TOP + 800 }) as DOMRect;
+  header = view.getByTestId("header");
+  headerH = 0;
   Object.defineProperty(scroller, "scrollTop", { value: scrollTop, writable: true });
   rows = Array.from(scroller.querySelectorAll<HTMLElement>("[data-item-index]"));
   rows.forEach((row, i) => {
@@ -143,6 +156,22 @@ describe("useTimelineReadingAnchor", () => {
       for (const cb of observerCallbacks) cb();
     });
     expect(blockB.getBoundingClientRect().top - VIEWPORT_TOP).toBe(-20);
+    expect(scroller.scrollTop).toBe(330);
+  });
+
+  it("holds the reading point when content above the timeline grows late", () => {
+    mount();
+    fireEvent.wheel(scroller);
+    resizeHeader(80);
+    expect(rowTop(2) - VIEWPORT_TOP).toBe(-50);
+    expect(scroller.scrollTop).toBe(330);
+  });
+
+  it("holds the text below a growing block that straddles the viewport top", () => {
+    mount(); // block b of row 2 straddles the viewport top and the next row is on screen
+    fireEvent.wheel(scroller);
+    resize(2, 80);
+    expect(rowTop(3) - VIEWPORT_TOP).toBe(50);
     expect(scroller.scrollTop).toBe(330);
   });
 
