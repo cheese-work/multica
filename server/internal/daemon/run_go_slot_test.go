@@ -98,6 +98,36 @@ func postJSON(t *testing.T, client *http.Client, path string, body string) (*htt
 	return resp, data
 }
 
+func TestGoSlotUnconfiguredFailsClosed(t *testing.T) {
+	d := runAPIDaemon(t)
+	mgr := d.goSlotManager()
+	t.Cleanup(d.closeGoSlots)
+	if mgr.dir != "" {
+		t.Fatalf("unconfigured manager has directory %q; must not open a file", mgr.dir)
+	}
+	run := mgr.openRun("task")
+	t.Cleanup(func() { mgr.closeRun(run) })
+	w := httptest.NewRecorder()
+	d.runAPIMuxForRun(time.Now(), run).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/go-slot/acquire", strings.NewReader(`{}`)))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("acquire = %d (%s), want 503", w.Code, w.Body.String())
+	}
+	if len(mgr.leases) != 0 {
+		t.Fatalf("unconfigured acquire granted %d leases", len(mgr.leases))
+	}
+}
+
+func TestGoSlotConfiguredDirectory(t *testing.T) {
+	d := runAPIDaemon(t)
+	d.cfg.GoSlotDir = makeValidGoSlotDir(t)
+	t.Cleanup(d.closeGoSlots)
+	w := httptest.NewRecorder()
+	d.runAPIMux(time.Now(), "task").ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/go-slot/acquire", strings.NewReader(`{}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("acquire = %d (%s), want 200", w.Code, w.Body.String())
+	}
+}
+
 func TestGoSlotMixedHostFlockAndTwoRunSocketsContention(t *testing.T) {
 	slotDir := makeValidGoSlotDir(t)
 	d := runAPIDaemon(t)

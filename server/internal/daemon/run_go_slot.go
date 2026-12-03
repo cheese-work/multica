@@ -16,7 +16,6 @@ import (
 )
 
 const (
-	defaultGoSlotDir            = "/mnt/ssd2/x99-go-jobs/slots"
 	goSlotCount                 = 3
 	defaultGoSlotLeaseTTL       = 30 * time.Second
 	defaultGoSlotHandlerTimeout = 2 * time.Second
@@ -71,9 +70,6 @@ type goSlotManager struct {
 }
 
 func newGoSlotManager(dir string) *goSlotManager {
-	if dir == "" {
-		dir = defaultGoSlotDir
-	}
 	return &goSlotManager{
 		dir:            dir,
 		expectedUID:    os.Geteuid(),
@@ -281,7 +277,7 @@ func (d *Daemon) goSlotManager() *goSlotManager {
 	d.goSlotsMu.Lock()
 	defer d.goSlotsMu.Unlock()
 	if d.goSlots == nil {
-		d.goSlots = newGoSlotManager(defaultGoSlotDir)
+		d.goSlots = newGoSlotManager(d.cfg.GoSlotDir)
 	}
 	return d.goSlots
 }

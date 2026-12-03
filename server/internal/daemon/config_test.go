@@ -126,6 +126,24 @@ func TestPatternsFromEnv_DefaultsWhenUnset(t *testing.T) {
 	}
 }
 
+func TestLoadConfigGoSlotDir(t *testing.T) {
+	stageFakeAgent(t)
+	redirectTestHome(t, t.TempDir())
+	t.Setenv("SHELL", filepath.Join(t.TempDir(), "missing-shell"))
+	for _, tc := range []struct{ value, want string }{
+		{"", ""}, {"   ", ""}, {"  /var/lib/slots  ", "/var/lib/slots"},
+	} {
+		t.Setenv("MULTICA_GO_SLOT_DIR", tc.value)
+		cfg, err := LoadConfig(Overrides{ServerURL: "http://localhost:0", WorkspacesRoot: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.GoSlotDir != tc.want {
+			t.Errorf("GoSlotDir for %q = %q, want %q", tc.value, cfg.GoSlotDir, tc.want)
+		}
+	}
+}
+
 func TestLoadConfig_WSClaimPollIntervalPrecedence(t *testing.T) {
 	stageFakeAgent(t)
 	redirectTestHome(t, t.TempDir())
