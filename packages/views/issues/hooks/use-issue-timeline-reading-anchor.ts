@@ -1,15 +1,22 @@
 import { useCallback, useEffect, useRef } from "react";
 import { createCorrectionGuard, onUserScrollInput } from "../../common/scroll-guard";
 
+// Bounds on the anchor search and on how many descendants of the anchor row are observed.
+const MAX_DEPTH = 6;
+const MAX_WATCHED_DESCENDANTS = 300;
+
 /**
  * Reading anchor for the virtualized issue timeline (CHE-10900).
  *
  * Rows above the viewport keep changing height after the reader got there
  * (images, code blocks, cards measuring late), which moves the row they are
- * reading. Once the reader has scrolled, the row at the viewport top is held at
- * its offset: after the timeline resizes it is put back where it was, a
- * measured position rather than a sum of deltas, so growth below never moves
- * the reader. Corrections that alternate in sign (Virtuoso re-measuring against
+ * reading. Once the reader has scrolled, the element at the viewport top (the
+ * deepest one inside its row, so growth above the visible text within a tall
+ * row counts too) is held at its offset: after anything resizes it is put back
+ * where it was, a measured position rather than a sum of deltas, so growth
+ * below never moves the reader. Every row and the anchor row's descendants are
+ * observed, not just the wrapper: balanced resizes leave the wrapper's height
+ * unchanged. Corrections that alternate in sign (Virtuoso re-measuring against
  * us) are damped by `createCorrectionGuard`.
  *
  * Landing loops (deep link, reply jump, run jump) own the position until the
@@ -32,8 +39,42 @@ export function useTimelineReadingAnchor(
   useEffect(() => {
     if (!scrollEl || !contentEl || typeof ResizeObserver === "undefined") return;
     const guard = createCorrectionGuard();
-    let anchor: { row: Element; top: number } | null = null;
+    let anchor: { el: Element; row: Element; top: number } | null = null;
+    const watched = new Set<Element>();
+    const observer = new ResizeObserver(() => hold());
+    const watch = (el: Element) => {
+      if (watched.has(el)) return;
+      watched.add(el);
+      observer.observe(el);
+    };
+    const sync = () => {
+      for (const el of watched) {
+        if (el.isConnected) continue;
+        watched.delete(el);
+        observer.unobserve(el);
+      }
+      watch(contentEl);
+      for (const row of scrollEl.querySelectorAll("[data-item-index]")) watch(row);
+      if (anchor) {
+        let n = 0;
+        for (const el of anchor.row.querySelectorAll("*")) {
+          if (++n > MAX_WATCHED_DESCENDANTS) break;
+          watch(el);
+        }
+      }
+    };
 
+    // The deepest descendant of `row` that still reaches the viewport top.
+    const pick = (row: Element, viewportTop: number): Element => {
+      let el = row;
+      for (let depth = 0; depth < MAX_DEPTH; depth++) {
+        const next = Array.from(el.children).find((c) => c.getBoundingClientRect().bottom > viewportTop);
+        if (!next) break;
+        el = next;
+        if (next.getBoundingClientRect().top > viewportTop) break;
+      }
+      return el;
+    };
     const capture = () => {
       anchor = null;
       const viewportTop = scrollEl.getBoundingClientRect().top;
@@ -42,14 +83,19 @@ export function useTimelineReadingAnchor(
         if (bottom <= viewportTop) continue;
         // A first row still below the viewport top means the reader is above
         // the list (header, description): nothing to hold.
-        if (top <= viewportTop) anchor = { row, top: top - viewportTop };
-        return;
+        if (top <= viewportTop) {
+          const el = pick(row, viewportTop);
+          anchor = { el, row, top: el.getBoundingClientRect().top - viewportTop };
+        }
+        break;
       }
+      sync();
     };
     const hold = () => {
+      sync();
       if (!state.current.active || !anchor) return;
-      if (!anchor.row.isConnected) return capture();
-      const delta = anchor.row.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top - anchor.top;
+      if (!anchor.el.isConnected) return capture();
+      const delta = anchor.el.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top - anchor.top;
       if (Math.abs(delta) < 1) return;
       if (!guard.allow(delta)) return capture();
       scrollEl.scrollTop += delta;
@@ -64,8 +110,7 @@ export function useTimelineReadingAnchor(
       if (state.current.active) capture();
     };
     scrollEl.addEventListener("scroll", onScroll, { passive: true });
-    const observer = new ResizeObserver(hold);
-    observer.observe(contentEl);
+    sync();
     return () => {
       stopInput();
       scrollEl.removeEventListener("scroll", onScroll);

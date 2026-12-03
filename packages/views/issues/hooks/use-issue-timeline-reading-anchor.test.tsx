@@ -4,8 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useTimelineReadingAnchor } from "./use-issue-timeline-reading-anchor";
 
 // Row geometry is modelled from `heights`: a row resizing above the viewport
-// moves every later row, exactly like layout would, and the observer then
-// reports the timeline wrapper as resized.
+// moves every later row, exactly like layout would. The ResizeObserver stub
+// only reports what the hook actually observes: the timeline wrapper when the
+// total height changed, and any observed element whose own size changed.
 
 const VIEWPORT_TOP = 100;
 const ROW = 100;
@@ -13,6 +14,11 @@ let heights: number[];
 let rows: HTMLElement[];
 let scroller: HTMLElement;
 let observerCallbacks: (() => void)[];
+let observed: Set<Element>;
+// Row 2 is made of two blocks: `a` (above the viewport top) and `b` (straddling it).
+let blockA: HTMLElement;
+let blockB: HTMLElement;
+let innerA: number;
 let beginLanding: ReturnType<typeof useTimelineReadingAnchor>["beginLanding"];
 
 function Harness() {
@@ -23,7 +29,14 @@ function Harness() {
     <div ref={setScrollEl} data-testid="scroller">
       <div ref={setContentEl}>
         {heights.map((_h, i) => (
-          <div key={i} data-item-index={i} />
+          <div key={i} data-item-index={i}>
+            {i === 2 ? (
+              <>
+                <div data-block="a" />
+                <div data-block="b" />
+              </>
+            ) : null}
+          </div>
         ))}
       </div>
     </div>
@@ -33,12 +46,19 @@ function Harness() {
 const rowTop = (i: number) =>
   VIEWPORT_TOP - scroller.scrollTop + heights.slice(0, i).reduce((a, b) => a + b, 0);
 
-function resize(i: number, px: number) {
+const total = () => heights.reduce((a, b) => a + b, 0);
+
+// Applies every change, then reports to the observer only what it watches.
+function resizeAll(changes: [row: number, px: number][]) {
   act(() => {
-    heights[i]! += px;
-    for (const cb of observerCallbacks) cb();
+    const before = total();
+    const grew = changes.filter(([, px]) => px !== 0).map(([i]) => rows[i]!);
+    for (const [i, px] of changes) heights[i]! += px;
+    const wrapperResized = total() !== before && observed.has(rows[0]!.parentElement!);
+    if (wrapperResized || grew.some((r) => observed.has(r))) for (const cb of observerCallbacks) cb();
   });
 }
+const resize = (i: number, px: number) => resizeAll([[i, px]]);
 
 function mount(scrollTop = 250) {
   const view = render(<Harness />);
@@ -50,6 +70,13 @@ function mount(scrollTop = 250) {
     row.getBoundingClientRect = () =>
       ({ top: rowTop(i), bottom: rowTop(i) + heights[i]!, height: heights[i]! }) as DOMRect;
   });
+  innerA = 30;
+  blockA = rows[2]!.querySelector<HTMLElement>("[data-block=a]")!;
+  blockB = rows[2]!.querySelector<HTMLElement>("[data-block=b]")!;
+  blockA.getBoundingClientRect = () =>
+    ({ top: rowTop(2), bottom: rowTop(2) + innerA, height: innerA }) as DOMRect;
+  blockB.getBoundingClientRect = () =>
+    ({ top: rowTop(2) + innerA, bottom: rowTop(2) + heights[2]!, height: heights[2]! - innerA }) as DOMRect;
   return view;
 }
 
@@ -62,15 +89,22 @@ beforeEach(() => {
   vi.useFakeTimers();
   heights = Array.from({ length: 6 }, () => ROW);
   observerCallbacks = [];
+  observed = new Set();
   vi.stubGlobal(
     "ResizeObserver",
     class {
       constructor(cb: () => void) {
         observerCallbacks.push(cb);
       }
-      observe() {}
-      unobserve() {}
-      disconnect() {}
+      observe(el: Element) {
+        observed.add(el);
+      }
+      unobserve(el: Element) {
+        observed.delete(el);
+      }
+      disconnect() {
+        observed.clear();
+      }
     },
   );
 });
@@ -86,6 +120,29 @@ describe("useTimelineReadingAnchor", () => {
     fireEvent.wheel(scroller);
     resize(0, 80);
     expect(rowTop(2) - VIEWPORT_TOP).toBe(-50);
+    expect(scroller.scrollTop).toBe(330);
+  });
+
+  it("holds the reading point when row resizes above balance out and the wrapper height is unchanged", () => {
+    mount();
+    fireEvent.wheel(scroller);
+    resizeAll([
+      [0, 80],
+      [4, -80],
+    ]);
+    expect(rowTop(2) - VIEWPORT_TOP).toBe(-50);
+    expect(scroller.scrollTop).toBe(330);
+  });
+
+  it("holds the reading point inside a tall row when content above the visible text grows", () => {
+    mount(); // viewport top is 20 px into block b of row 2
+    fireEvent.wheel(scroller);
+    act(() => {
+      innerA += 80;
+      heights[2]! += 80;
+      for (const cb of observerCallbacks) cb();
+    });
+    expect(blockB.getBoundingClientRect().top - VIEWPORT_TOP).toBe(-20);
     expect(scroller.scrollTop).toBe(330);
   });
 
