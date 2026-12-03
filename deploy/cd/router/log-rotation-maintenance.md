@@ -3,8 +3,9 @@
 This packet covers one operation: recreate `multica-ab-router` with the reviewed
 service-local Docker log policy. It does not authorize deployment, container
 recreation, Docker restart, log retirement, or journald maintenance. Run it on
-C00 only after the exact candidate has passed independent review and Cheese has
-approved the maintenance window and the existing-log disposition.
+C00 only after the exact candidate has passed independent review and the
+required approver has approved the maintenance window and existing-log
+disposition.
 
 The router Compose change does not affect the running container. Its existing
 log stays unbounded until the router is recreated. Recreating the router removes
@@ -15,7 +16,7 @@ Never truncate or edit Docker-managed log files.
 
 The C00 operator fills and attaches these values immediately before requesting
 the maintenance window. Values come from fresh C00 reads; none are supplied by
-the X99 author.
+the implementation author.
 
 - Candidate release commit, router Compose path, working directory, and SHA-256
   of the reviewed effective Compose render.
@@ -29,10 +30,11 @@ the X99 author.
 - Running container inventory (`ID`, name, state) before the operation.
 - Existing-log disposition: either a completed copy to an approved bounded
   off-host destination, with the source and destination SHA-256, copied byte
-  count, destination capacity, and retention owner; or Cheese's explicit
-  approval to permanently retire the named log and its history. Record the
-  exact approved copy method. Do not copy or retire logs without this approval.
-- Cheese approval reference, approved window, operator, and rollback owner.
+  count, destination capacity, and retention owner; or the required approver's
+  explicit authorization to permanently retire the named log and its history.
+  Record the exact approved copy method. Do not copy or retire logs without this
+  approval.
+- Required approval reference, approved window, operator, and rollback owner.
 
 If any value is missing, any read is uncertain, the image digest does not
 resolve to the captured image ID, or the approved log disposition is absent,
