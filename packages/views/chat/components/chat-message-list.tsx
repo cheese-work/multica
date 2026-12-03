@@ -56,6 +56,7 @@ import { OnboardingStarterCards } from "./onboarding-starter-cards";
 import { TaskStatusPill } from "./task-status-pill";
 import { CHAT_COLUMN, CHAT_GUTTER } from "./chat-column";
 import { FOLLOW_EDGE_THRESHOLD } from "../../common/task-transcript/transcript-follow";
+import { createCorrectionGuard } from "../../common/scroll-guard";
 import { LIVE_END_ROW_ATTR, useStickToBottom } from "./stick-to-bottom";
 import { chatAnchorKey, parseChatAnchor, serializeChatAnchor, type ChatAnchor } from "./chat-anchor";
 import { useBindViewStateWriter, useRestoredViewState } from "../../platform";
@@ -595,10 +596,14 @@ export function ChatMessageList({
     restoreTarget.current = null;
     captureAnchor();
   }, [captureAnchor]);
+  const correctionGuard = useRef(createCorrectionGuard());
   const holdAnchor = useCallback(() => {
     const scroller = scrollRef.current;
     const anchor = readingAnchor.current;
     if (!scroller || !anchor) return;
+    // One owner at a time: while the live-end follow owns the position, the
+    // reading anchor never writes (CHE-10900).
+    if (isFollowingRef.current()) return;
     // The content point can be re-rendered away; the row is then the anchor.
     const pointBox = pointRect(anchor.point, anchor.char);
     const row = pointBox
@@ -609,8 +614,16 @@ export function ChatMessageList({
       (pointBox ?? row!.getBoundingClientRect()).top -
       scroller.getBoundingClientRect().top -
       (pointBox ? anchor.pointTop : anchor.top);
-    if (Math.abs(delta) >= 1) scroller.scrollTop += delta;
-  }, []);
+    if (Math.abs(delta) < 1) return;
+    // Corrections that alternate in sign frame after frame are a pendulum with
+    // Virtuoso's own re-measuring, not a drift to undo: stop writing and take
+    // the position the list settled on as the new anchor.
+    if (!correctionGuard.current.allow(delta)) {
+      captureAnchor();
+      return;
+    }
+    scroller.scrollTop += delta;
+  }, [captureAnchor]);
   useEffect(() => {
     if (!scrollContainerEl) return;
     const mark = () => {
