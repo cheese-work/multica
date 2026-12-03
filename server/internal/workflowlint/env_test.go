@@ -99,6 +99,36 @@ const x99Claude = "cc2a0ee7-9d1f-41b1-a50f-88390b8aadc9"
 
 const x99Codex = "bc0835c7-a25d-4a16-a3bc-e2921d092ed9"
 
+const e5Claude = "f9bf31fd-157a-4bd9-87ce-14b4a1a75005"
+
+const e5Codex = "776f640b-8822-48d8-9122-df3e8d3548ad"
+
+// CHE-10663 (decision card, 28 Nov 2026): the e5 runtimes are write-qualified
+// on exactly these versions and nowhere else.
+func TestWF005QualifiesE5Runtimes(t *testing.T) {
+	at := func(provider, rt, version string) Env {
+		return Env{Agents: map[string]Agent{"a": {Provider: provider, RuntimeID: rt, RuntimeVersion: version, RuntimeOnline: true}}}
+	}
+	for name, env := range map[string]Env{
+		"e5 claude 2.1.332": at("claude", e5Claude, "2.1.332 (Claude Code)"),
+		"e5 codex 0.172.0":  at("codex", e5Codex, "codex-cli 0.172.0"),
+	} {
+		if fs := LintWith(clean(), env); countRule(fs, "WF005") != 0 {
+			t.Fatalf("%s: want no WF005, got %v", name, rules(fs))
+		}
+	}
+	for name, env := range map[string]Env{
+		"e5 claude other version":  at("claude", e5Claude, "2.1.333 (Claude Code)"),
+		"e5 codex other version":   at("codex", e5Codex, "codex-cli 0.172.1"),
+		"claude 2.1.332 elsewhere": at("claude", x99Claude, "2.1.332 (Claude Code)"),
+		"codex 0.172.0 elsewhere":  at("codex", x99Codex, "codex-cli 0.172.0"),
+	} {
+		if fs := LintWith(clean(), env); !has(fs, "WF005", "todo") {
+			t.Fatalf("%s: want WF005, got %v", name, rules(fs))
+		}
+	}
+}
+
 func TestWF005SeedBindsCodexToX99(t *testing.T) {
 	at := func(rt string) Env {
 		return Env{Agents: map[string]Agent{"a": {Provider: "codex", RuntimeID: rt, RuntimeVersion: "0.166.0", RuntimeOnline: true}}}
@@ -262,7 +292,7 @@ func TestWF013Unused(t *testing.T) {
 }
 
 func TestEmbeddedConfigsParse(t *testing.T) {
-	if len(qualified) != 2 || len(qualified["claude"]) != 1 || len(qualified["codex"]) == 0 || qualified["codex"][0].Version != "0.166.0" {
+	if len(qualified) != 2 || len(qualified["claude"]) != 2 || len(qualified["codex"]) != 2 || qualified["codex"][0].Version != "0.166.0" {
 		t.Fatalf("seed: want codex 0.166.0, got %v", qualified)
 	}
 	if lab, ok := labs.of(Agent{Provider: "codex"}); !ok || lab != "OpenAI" {
