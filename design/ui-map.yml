@@ -61,6 +61,13 @@ entries:
     lock: dm-wakeup-event-row
     lock_export_sha256: ea598afef7188401882a268ef2d19eefbd76d112d1c460b87f58f160151fa275
     state: unmapped
+  - screen: handoff-dialog-assignee
+    paths:
+      - packages/views/workflows/handoff-confirm-dialog.tsx
+    lock: handoff-dialog-assignee
+    lock_export_sha256: e4d389d024065ca82173a51d22412a17cca26873e17baa9b1f0d66e3e5ec62cd
+    blocks_map: tests/fidelity/handoff-dialog-assignee.blocks.yml
+    state: building
   - screen: machine-pause
     paths: []
     lock: machine-pause
