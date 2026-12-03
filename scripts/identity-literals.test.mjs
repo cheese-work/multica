@@ -111,6 +111,14 @@ test("a new pattern id in a baselined file fails", () => {
   assert.match(result.stderr, /person-name/);
 });
 
+test("the committed baseline rejects a new protected name in provider-logo", () => {
+  const path = "packages/views/runtimes/components/provider-logo.tsx";
+  const baseline = JSON.parse(readFileSync(new URL("./identity-literals/baseline.json", import.meta.url), "utf8"));
+  const result = run(repo({ [path]: `export const owner = ${JSON.stringify(protectedNames[0])};\n` }), baseline);
+  assert.equal(result.status, 1, result.out);
+  assert.match(result.stderr, /provider-logo\.tsx:1.*person-name/);
+});
+
 // CHE-10231: upstream text that names the runtime product is exempt by exact literal, never by count, so
 // no allowance is left over for a new protected name.
 const LANDING = "apps/web/features/landing/i18n/en.ts";

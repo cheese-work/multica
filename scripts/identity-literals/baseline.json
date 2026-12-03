@@ -38,9 +38,6 @@
   "packages/views/locales/zh-Hant/agents.json": {
     "person-name": 1
   },
-  "packages/views/runtimes/components/provider-logo.tsx": {
-    "person-name": 1
-  },
   "packages/views/runtimes/components/runtimes-intro.tsx": {
     "host-token": 1
   },
