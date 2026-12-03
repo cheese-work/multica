@@ -1,0 +1,218 @@
+{
+  "provider": "doop",
+  "base_url": "doop server of the project (host omitted in the public fork)",
+  "canvas_or_project_id": "mRAnnjvGod",
+  "page_id": "XbNAXwSmFl",
+  "screens": [
+    {
+      "screen": "A1 · Default, step handler",
+      "frame_id": "nsRo5ehxVI",
+      "updatedAt": "2026-12-02T10:31:54.923Z",
+      "content_sha256": "65b81cb6b3ddf8a7bdb277bbf37aa56dd40500d2c30585ed2cc886677e864e5e",
+      "file": "a1-default-step-handler.html"
+    },
+    {
+      "screen": "A2 · Picker open",
+      "frame_id": "1qQO2JsSnM",
+      "updatedAt": "2026-12-02T10:32:29.038Z",
+      "content_sha256": "30a7d2a9360cb594025659f4545f9481f6ff1fb9098b3e46a9e0e9091526ef42",
+      "file": "a2-picker-open.html"
+    },
+    {
+      "screen": "A3 · Preview loading",
+      "frame_id": "d2etU8zv9o",
+      "updatedAt": "2026-12-02T11:35:25.118Z",
+      "content_sha256": "1cd39e414902c49e34bf4c50b4dee3fc7394a79455d8d8fa6221dd13ebd7d497",
+      "file": "a3-preview-loading.html"
+    },
+    {
+      "screen": "A3k · Preview loading, Keep checked",
+      "frame_id": "YX4Lu56jXH",
+      "updatedAt": "2026-12-02T11:35:14.090Z",
+      "content_sha256": "6f33aeee3bc4d8236239ff53071e0765272b08f0eb5fd25bc8217aaf5a4cd5f2",
+      "file": "a3k-preview-loading-keep-checked.html"
+    },
+    {
+      "screen": "A4 · Preview loaded, Keep off",
+      "frame_id": "V0mhoA5x20",
+      "updatedAt": "2026-12-02T10:31:59.176Z",
+      "content_sha256": "3961035b29134639c5a7906195df57ab9a7b338fd4196a71df6c5363a647b10d",
+      "file": "a4-preview-loaded-keep-off.html"
+    },
+    {
+      "screen": "A5 · Keep checked",
+      "frame_id": "uE-ZcnRfqK",
+      "updatedAt": "2026-12-02T10:32:02.504Z",
+      "content_sha256": "9cda8961f4ec84dc96832b2c7517152611e9568f3bbfa7466431b03ae890b9d8",
+      "file": "a5-keep-checked.html"
+    },
+    {
+      "screen": "A-M · Phone, Keep checked",
+      "frame_id": "RkDVyeT6zr",
+      "updatedAt": "2026-12-02T10:32:10.769Z",
+      "content_sha256": "bf57a36793a3d50b4e9b3b03af21e9ee4d1f4a3d3c41ceb62d0681c7c7edf8ae",
+      "file": "a-m-phone-keep-checked.html"
+    },
+    {
+      "screen": "A-dark · Keep checked, dark",
+      "frame_id": "Pr_sLAoF1Y",
+      "updatedAt": "2026-12-02T10:30:48.347Z",
+      "content_sha256": "6da6ab33fa2762b2d75f3101c8e1f044026e73938ca94ec6f413a2f37d77f4fa",
+      "file": "a-dark-keep-checked-dark.html"
+    },
+    {
+      "screen": "S · States (loading, empty, error, disconnected, refused, paused, kept)",
+      "frame_id": "cYxFcVAcEG",
+      "updatedAt": "2026-12-02T10:32:15.422Z",
+      "content_sha256": "7f7edd014fc64d59f0b0de95f3048dd56f84d8fc6f8f51c352dbbc58627447fd",
+      "file": "s-states.html"
+    },
+    {
+      "screen": "E0 · handed to step handler (shared)",
+      "frame_id": "x0Da0imDdS",
+      "updatedAt": "2026-12-02T11:23:58.421Z",
+      "content_sha256": "c659bd96b3ae5102fd6d65968a0ed37ac44354ecfdbedada182696d6a2166661",
+      "file": "e0-handed-to-step-handler.html"
+    },
+    {
+      "screen": "E1 · handed (shared)",
+      "frame_id": "sC9QM79c8g",
+      "updatedAt": "2026-12-02T11:24:15.785Z",
+      "content_sha256": "cc75c18defe4219f0cf0f7fb0310d569d0dfbda84bdaef0cd65f0d9733d7a582",
+      "file": "e1-handed.html"
+    },
+    {
+      "screen": "E2 · handed and kept (shared)",
+      "frame_id": "i4O24XUgfM",
+      "updatedAt": "2026-12-02T11:24:16.843Z",
+      "content_sha256": "2593982045a33c22d1a3518e76c596454ee5cae86d2c01900f4e1feb9a75b1b1",
+      "file": "e2-handed-and-kept.html"
+    },
+    {
+      "screen": "K · Keyboard and focus (both directions)",
+      "frame_id": "lxF3wpr4ZR",
+      "updatedAt": "2026-12-02T11:23:43.003Z",
+      "content_sha256": "6add318b8b2914c7755177fb354570ebff205aabc5d1a933f017e1a9d3e2e431",
+      "file": "k-keyboard-and-focus.html"
+    }
+  ],
+  "export_sha256": "e4d389d024065ca82173a51d22412a17cca26873e17baa9b1f0d66e3e5ec62cd",
+  "export_files": {
+    "a1-default-step-handler.html": "7f85dd2ef4bea4b39554336767a65ab8d396dfc28031d696cbe9190c21b6ca71",
+    "a2-picker-open.html": "4c7a6163fa56847e2cce3bff8c1ea493ba5eae01795ddf59bb1b8d2ca93388d6",
+    "a3-preview-loading.html": "df833957058560c38f458d047eee9051af8d9b5ec78eac66cca682c6314a0194",
+    "a3k-preview-loading-keep-checked.html": "436b5288ad1b07c470bea899ee3569adf301bba10921485f83226babd9e6163d",
+    "a4-preview-loaded-keep-off.html": "148ce794ada57fa1e604425d1e272b35be1cf3e5c5c2d46e15d7ebc8ef0bb78f",
+    "a5-keep-checked.html": "77b8dced3bda10a4bb5d45835704e6c9e63bea1a3f7339fcb8c09d948bf272d0",
+    "a-m-phone-keep-checked.html": "cb65cdd1234989eb8ef645297db0ebb6d14f6c3fc7050daf21dcdc05248e23e5",
+    "a-dark-keep-checked-dark.html": "42a97f6a92c6315ba45c2c533bf4c1982c7263c480a97081df09f6d349dc4d0b",
+    "s-states.html": "98184d64793096ce6fdc0fa0426098e57906a10b2c739dde06f166253604ec54",
+    "e0-handed-to-step-handler.html": "799cbaa040ebbbe52dd566f63dfd8d98df0902213e9a374c15977f84022fe459",
+    "e1-handed.html": "06f49a0aa83ac66c2827d331102e3abad116fbcbb5dbf2fda52dacd5833656a4",
+    "e2-handed-and-kept.html": "e8d92a4eb7880c21462efb193446b9fa30439184245601d93603ad265124387c",
+    "k-keyboard-and-focus.html": "529afa88341836fe81326e7c13d99eda9fcaa16dddc7573e6ae48555710ea8b0"
+  },
+  "export_transform": "HTML read from doop get_frame for each frame at the listed updatedAt, written with one trailing newline. One public-fork edit: the sample agent names in the mock data (three workspace agent names) are replaced by design-agent, engineer-agent and paused-agent; no other byte differs. screens[].content_sha256 is the SHA-256 of the unedited doop frame HTML (without the trailing newline); export_files and export_sha256 hash the files as committed. export_sha256 is the SHA-256 of the committed files concatenated in export_files order. Screen docs are the doc frame's seven headings and paragraphs as Markdown, tags removed.",
+  "screen_docs": [
+    {
+      "screen": "A1 · Default, step handler · doc",
+      "frame_id": "0U0dXZ-gGw",
+      "updatedAt": "2026-12-02T10:14:53.472Z",
+      "file": "screens/a1-default-step-handler.md",
+      "content_sha256": "a20eb1f7d43280fc7012f85e4691f664254d745393e4728511bb676fccbf2abb"
+    },
+    {
+      "screen": "A2 · Picker open · doc",
+      "frame_id": "xK4n_aAo80",
+      "updatedAt": "2026-12-02T10:14:59.747Z",
+      "file": "screens/a2-picker-open.md",
+      "content_sha256": "33859c0a1d4995aee32df797042378089c29a9db48d6f0bd36a2bce1af35aacf"
+    },
+    {
+      "screen": "A3 · Preview loading · doc",
+      "frame_id": "Qr-u7UHmij",
+      "updatedAt": "2026-12-02T11:35:48.690Z",
+      "file": "screens/a3-preview-loading.md",
+      "content_sha256": "65ed6abadef31bf7df4ebc5029166279a427e8018dba982c2190c9022901f2b9"
+    },
+    {
+      "screen": "A3k · Preview loading, Keep checked · doc",
+      "frame_id": "_xFxLAqYiy",
+      "updatedAt": "2026-12-02T11:35:48.348Z",
+      "file": "screens/a3k-preview-loading-keep-checked.md",
+      "content_sha256": "8e2884e850e9c239803d2ded826f29d72db2ed37ff1216b570b74428713889cc"
+    },
+    {
+      "screen": "A4 · Preview loaded, Keep off · doc",
+      "frame_id": "rJimvuteEh",
+      "updatedAt": "2026-12-02T10:15:12.110Z",
+      "file": "screens/a4-preview-loaded-keep-off.md",
+      "content_sha256": "0bec4b7f91ccfabfdfff1d02df4c09a2331ee96308ed7914ef12dd666351f024"
+    },
+    {
+      "screen": "A5 · Keep checked · doc",
+      "frame_id": "NSLVSPO1xm",
+      "updatedAt": "2026-12-02T10:15:17.341Z",
+      "file": "screens/a5-keep-checked.md",
+      "content_sha256": "b0bb45a128d249043a70475195b2595f0d3bf363591c8b517898e612afa761cd"
+    },
+    {
+      "screen": "A-M · Phone, Keep checked · doc",
+      "frame_id": "XLIx9rG8KG",
+      "updatedAt": "2026-12-02T10:16:06.920Z",
+      "file": "screens/a-m-phone-keep-checked.md",
+      "content_sha256": "2563c174737d66ed782a023f473703ad3e2c0d37fa75c443082318f04adfda7e"
+    },
+    {
+      "screen": "A-dark · Keep checked, dark · doc",
+      "frame_id": "8KpHDlq2Px",
+      "updatedAt": "2026-12-02T10:16:18.464Z",
+      "file": "screens/a-dark-keep-checked-dark.md",
+      "content_sha256": "f3ab7beaf13af275e89c403f94c5e1aca10ced8f9cbca766adfb152506bb9c26"
+    },
+    {
+      "screen": "S · States (loading, empty, error, disconnected, refused, paused, kept) · doc",
+      "frame_id": "Mo562MkEbM",
+      "updatedAt": "2026-12-02T10:16:23.624Z",
+      "file": "screens/s-states.md",
+      "content_sha256": "67ea12e700fd1dca1af11f87d7fac2e268841f5df0f9ae2df41b67370121630c"
+    },
+    {
+      "screen": "E0 · handed to step handler (shared) · doc",
+      "frame_id": "H-qtZit6hw",
+      "updatedAt": "2026-12-02T10:19:27.110Z",
+      "file": "screens/e0-handed-to-step-handler.md",
+      "content_sha256": "109fa0ce3a22888f38a1a0d4cd874143bb713d81d762177a230aa6cb06c530da"
+    },
+    {
+      "screen": "E1 · handed (shared) · doc",
+      "frame_id": "-QqpbzmWrq",
+      "updatedAt": "2026-12-02T10:16:27.563Z",
+      "file": "screens/e1-handed.md",
+      "content_sha256": "66d3b7cad7a918d241a8e20311948aba1e7bcdbde885486be11724cac13ca5ba"
+    },
+    {
+      "screen": "E2 · handed and kept (shared) · doc",
+      "frame_id": "feh2bhcPdZ",
+      "updatedAt": "2026-12-02T10:16:32.065Z",
+      "file": "screens/e2-handed-and-kept.md",
+      "content_sha256": "875a0564702599a4e82fc1651957f1c9398f44ebb57a11d5f8b09e8f8051f041"
+    },
+    {
+      "screen": "K · Keyboard and focus (both directions) · doc",
+      "frame_id": "5NgS8scYX1",
+      "updatedAt": "2026-12-02T11:38:09.251Z",
+      "file": "screens/k-keyboard-and-focus.md",
+      "content_sha256": "bcff2886499906fa4df0ff956c1d43094d7c0a5200c79e4032c0b9dce988a881"
+    }
+  ],
+  "exported_at": "2026-12-02 22:40 ICT",
+  "exported_by": "design agent / claude-sonnet-5-5 / Anthropic",
+  "issue": "CHE-10864",
+  "selection_id": "01a2374a-3fb2-7319-9438-6efc7a8f2cab",
+  "selection_note": "The requester chose Direction A (Revision 4) in a native comment on the issue; first recorded from DM 01a236b2-17c6-7116-9beb-91cd09bc19bd in comments 01a236b2-972b-702c-977d-7f4c7091b025 and 01a2370d-f4d3-7a5a-9eee-4e5dece2bcfc.",
+  "ux_verdict_id": "01a23695-554e-7dc8-a215-76235398f79f",
+  "ux_verdict_result": "HOLD (not a PASS), provisional scores A 7-8 /10, by the cross-lab UX reviewer (OpenAI) on these frame versions; held on G4 (CHE-6628) and unrun interactive review. Waived for these exact versions by the requester, DM 01a23757-3df9-7ebd-88a5-c1b3d3290634 (2 Dec 2026 22:19 ICT), recorded in comment 01a23757-ef78-7a25-a15b-47d57b8d41d3.",
+  "g3_attestation_id": "t3pHFmEIP9HhqPPbV42ai",
+  "g3_complete": false
+}

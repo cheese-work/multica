@@ -1,0 +1,39 @@
+<!doctype html><html><head><link rel="stylesheet" data-doop-webfonts href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&amp;display=swap"><meta charset="utf-8"><style>
+:root{--color-ho-av-member-bg:oklch(.9 .04 250);--color-ho-av-member-fg:oklch(.35 .1 250);--color-ho-av-agent-bg:oklch(.92 .05 160);--color-ho-av-agent-fg:oklch(.33 .09 160);--color-ho-av-squad-bg:oklch(.93 .05 80);--color-ho-av-squad-fg:oklch(.38 .09 80);--color-ho-scrim:oklch(.74 .004 286);--color-ho-surface:oklch(1 0 0);--color-ho-fg:oklch(.141 .005 285.8);--color-ho-muted-fg:oklch(.505 .016 285.9);--color-ho-hover:oklch(.967 .001 286.4);--color-ho-border:oklch(.92 .004 286.3);--color-ho-input:oklch(.86 .004 286.3);--color-ho-primary:oklch(.21 .006 285.9);--color-ho-primary-fg:oklch(.985 0 0);--color-ho-brand:oklch(.5 .19 256.4);--color-ho-brand-bg:oklch(.56 .19 256.4/.1);--color-ho-warning-bg:oklch(.75 .16 85/.12);--color-ho-warning-line:oklch(.75 .16 85/.4);--color-ho-ring:oklch(.56 .19 256.4/.5);--font-ho-sans:Inter,"DejaVu Sans",Arial,sans-serif;--font-ho-mono:"DejaVu Sans Mono",monospace;--radius-ho-xs:3px;--radius-ho-md:6px;--radius-ho-lg:8px;--radius-ho-xl:12px}
+*{margin:0;box-sizing:border-box}body{background:var(--color-ho-scrim);font:14px/20px var(--font-ho-sans);color:var(--color-ho-fg);padding:24px;width:720px;display:flex;justify-content:center}
+svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+button,label{font:inherit;color:inherit;background:none;border:0;cursor:pointer;text-align:left}:focus-visible{outline:3px solid var(--color-ho-ring);outline-offset:1px}
+.dlg{width:576px;background:var(--color-ho-surface);border-radius:var(--radius-ho-xl);padding:16px;display:flex;flex-direction:column;gap:16px;box-shadow:0 0 0 1px var(--color-ho-border),0 12px 32px oklch(0 0 0/.2)}
+h1{font:500 16px/24px var(--font-ho-sans)}.ds{display:flex;flex-wrap:wrap;gap:6px;align-items:center;color:var(--color-ho-muted-fg)}.st{display:inline-flex;gap:4px;align-items:center;color:var(--color-ho-fg);font-weight:500}
+.av{width:20px;height:20px;border-radius:50%;background:var(--color-ho-av-member-bg);color:var(--color-ho-av-member-fg);font:600 10px/20px var(--font-ho-sans);text-align:center;flex:none;display:inline-block}.av.ag{border-radius:6px;background:var(--color-ho-av-agent-bg);color:var(--color-ho-av-agent-fg)}.av.sq{border-radius:6px;background:var(--color-ho-av-squad-bg);color:var(--color-ho-av-squad-fg)}
+.fld{display:flex;flex-direction:column;gap:6px;position:relative}.lab{font-size:13px;line-height:18px;font-weight:500}.cap{font-size:12px;line-height:16px;color:var(--color-ho-muted-fg)}
+.tr{display:flex;align-items:center;gap:8px;width:100%;height:32px;padding:0 10px;border:1px solid var(--color-ho-ring);border-radius:var(--radius-ho-lg);background:var(--color-ho-surface);outline:3px solid var(--color-ho-ring);outline-offset:1px}.tr .nm{flex:1;font-weight:500}
+.pill{font-size:12px;line-height:16px;padding:1px 6px;border-radius:99px;background:var(--color-ho-hover);color:var(--color-ho-muted-fg);white-space:nowrap}.pill.k{background:var(--color-ho-brand-bg);color:var(--color-ho-brand)}
+.pop{position:absolute;left:0;right:0;top:56px;z-index:2;border:1px solid var(--color-ho-border);background:var(--color-ho-surface);border-radius:var(--radius-ho-lg);box-shadow:0 8px 24px oklch(0 0 0/.16);padding:4px;animation:ho-pop 120ms ease-out}
+@keyframes ho-pop{from{opacity:0;transform:translateY(-4px)}}@media(prefers-reduced-motion:reduce){.pop{animation:none}}
+.srch{display:flex;align-items:center;gap:8px;height:32px;padding:0 8px;border-bottom:1px solid var(--color-ho-border);margin-bottom:4px;color:var(--color-ho-muted-fg)}
+.si{flex:1;min-width:0;height:28px;border:0;outline:0;background:none;font:inherit;color:var(--color-ho-fg)}.si::placeholder{color:var(--color-ho-muted-fg)}.srch:focus-within{outline:3px solid var(--color-ho-ring);outline-offset:-1px;border-radius:var(--radius-ho-md)}
+.opt{display:flex;align-items:center;gap:8px;min-height:32px;padding:0 8px;border-radius:var(--radius-ho-md);width:100%;cursor:pointer}.opt .nm{flex:1;font-weight:500}.opt.hl{background:var(--color-ho-hover);outline:3px solid var(--color-ho-ring);outline-offset:-1px}.opt.dis{opacity:.5;cursor:not-allowed}
+.grp{font-size:12px;line-height:16px;color:var(--color-ho-muted-fg);padding:8px 8px 4px}
+.gh{height:352px}
+</style></head><body>
+<div class="dlg" role="dialog" aria-labelledby="t">
+<div><h1 id="t">Move CHE-5493 to Implement</h1>
+<div class="ds">Reassigns from <span class="st"><span class="av ag">XS</span>design-agent</span> to <span class="st"><span class="av ag">XC</span>engineer-agent</span></div></div>
+<div class="fld"><span class="lab" id="ht">Hand to</span>
+<button class="tr" data-doop-variant="field" aria-haspopup="listbox" aria-expanded="true" aria-labelledby="ht" data-doop-on="key:Escape" data-doop-action="navigate:nsRo5ehxVI"><span class="av ag">XC</span><span class="nm">engineer-agent</span><span class="pill">step handler</span><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"></path></svg></button>
+<div class="pop" role="listbox" aria-label="Hand to" data-recon-ref="r8" data-doop-interaction="popover-open" data-doop-motion="{&quot;trigger&quot;:&quot;click or Enter on the Hand to trigger&quot;,&quot;property&quot;:&quot;opacity, translateY (-4 px to 0)&quot;,&quot;duration&quot;:&quot;120ms&quot;,&quot;easing&quot;:&quot;ease-out&quot;,&quot;reducedMotion&quot;:&quot;instant, 0 ms&quot;}">
+<div class="srch"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><input type="search" class="si" placeholder="Search people, agents, squads…" aria-label="Search people, agents, squads"></div>
+<button class="opt" role="option" aria-selected="true" data-doop-variant="keep-current" data-doop-on="click" data-doop-action="navigate:nsRo5ehxVI"><span class="av ag">XC</span><span class="nm">engineer-agent</span><span class="pill">step handler</span><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg></button>
+<button class="opt" role="option" data-doop-variant="keep-current"><span class="av ag">XS</span><span class="nm">Keep design-agent</span><span class="pill">current assignee</span></button>
+<div class="grp">Members</div>
+<button class="opt hl" role="option" data-doop-variant="member" data-doop-state="focus" data-doop-motion="{&quot;trigger&quot;:&quot;arrow key moves the highlight&quot;,&quot;property&quot;:&quot;background-color, outline&quot;,&quot;duration&quot;:&quot;0ms&quot;,&quot;easing&quot;:&quot;none&quot;,&quot;reducedMotion&quot;:&quot;same as normal&quot;}" data-doop-on="click" data-doop-action="navigate:d2etU8zv9o"><span class="av">AN</span><span class="nm">Ana Nguyen</span><span class="pill">Member</span></button>
+<button class="opt" role="option" data-doop-variant="member"><span class="av">MP</span><span class="nm">Minh Pham</span><span class="pill">Member</span></button>
+<div class="grp">Agents</div>
+<button class="opt" role="option" data-doop-variant="agent"><span class="av ag">XD</span><span class="nm">design-agent</span><span class="pill">Agent</span></button>
+<button class="opt dis" role="option" aria-disabled="true" data-doop-variant="agent" data-doop-state="disabled" data-doop-motion-na="static state, shown at once"><span class="av ag">XP</span><span class="nm">paused-agent</span><span class="pill">Paused</span></button>
+<div class="grp">Squads</div>
+<button class="opt" role="option" data-doop-variant="squad"><span class="av sq">DS</span><span class="nm">Design squad</span><span class="pill">Squad</span></button>
+</div></div>
+<div class="gh"></div>
+</div></body></html>

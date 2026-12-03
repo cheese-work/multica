@@ -56,12 +56,12 @@ func loadRoutingAgent(ctx context.Context, q *db.Queries, ws pgtype.UUID) (Routi
 // or an invalid id when the step keeps its own handler. The configured agent
 // is skipped when archived or unreachable, then the fallback is tried. A read error routes
 // nothing: the step's own handler is always a safe owner.
-func routingAgentFor(ctx context.Context, q *db.Queries, ws pgtype.UUID, project db.Project, status string) pgtype.UUID {
+func routingAgentFor(ctx context.Context, q *db.Queries, ws, issueWorkflowID pgtype.UUID, project db.Project, status string) pgtype.UUID {
 	cfg, err := loadRoutingAgent(ctx, q, ws)
 	if err != nil || cfg.AgentID == "" {
 		return pgtype.UUID{}
 	}
-	primary := cfg.AgentFor(service.WorkflowScope(ctx, q, project), status)
+	primary := cfg.AgentFor(service.WorkflowScope(ctx, q, issueWorkflowID, project), status)
 	if primary == "" {
 		return pgtype.UUID{}
 	}

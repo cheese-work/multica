@@ -61,9 +61,13 @@ func RoutingAgentFromSettings(settings map[string]any) RoutingAgentConfig {
 	return cfg
 }
 
-// WorkflowScope is the override-key prefix of the workflow a project follows,
-// or "" when it has none (then only status-wide overrides apply).
-func WorkflowScope(ctx context.Context, q issueworkflow.Querier, project db.Project) string {
+// WorkflowScope is the override-key prefix of the workflow an issue follows:
+// its own workflow when bound to one, else its project's. "" when it has none
+// (then only status-wide overrides apply).
+func WorkflowScope(ctx context.Context, q issueworkflow.Querier, issueWorkflowID pgtype.UUID, project db.Project) string {
+	if issueWorkflowID.Valid {
+		return util.UUIDToString(issueWorkflowID)
+	}
 	if !project.ID.Valid {
 		return ""
 	}
@@ -140,7 +144,7 @@ func (s *TaskService) failOverRoutingTask(ctx context.Context, failed db.AgentTa
 	if issue.ProjectID.Valid {
 		project, _ = s.Queries.GetProjectInWorkspace(ctx, db.GetProjectInWorkspaceParams{ID: issue.ProjectID, WorkspaceID: issue.WorkspaceID})
 	}
-	fallbackID := RoutingAgentFromSettings(settings).FailoverFor(util.UUIDToString(failed.AgentID), WorkflowScope(ctx, s.Queries, project), issue.Status)
+	fallbackID := RoutingAgentFromSettings(settings).FailoverFor(util.UUIDToString(failed.AgentID), WorkflowScope(ctx, s.Queries, issue.WorkflowID, project), issue.Status)
 	fallback, err := util.ParseUUID(fallbackID)
 	if err != nil {
 		return false
