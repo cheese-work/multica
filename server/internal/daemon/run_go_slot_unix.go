@@ -17,13 +17,13 @@ func acquireGoSlotFile(dir string, expectedUID int) (int, *os.File, error) {
 	}
 	dirFD, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return -1, nil, fmt.Errorf("%w: open slot dir: %v", errGoSlotUnavailable, err)
+		return -1, nil, fmt.Errorf("%w: open slot dir: %w", errGoSlotUnavailable, err)
 	}
 	defer unix.Close(dirFD)
 
 	var dirStat unix.Stat_t
 	if err := unix.Fstat(dirFD, &dirStat); err != nil {
-		return -1, nil, fmt.Errorf("%w: stat slot dir: %v", errGoSlotUnavailable, err)
+		return -1, nil, fmt.Errorf("%w: stat slot dir: %w", errGoSlotUnavailable, err)
 	}
 	if uint32(dirStat.Mode)&unix.S_IFMT != unix.S_IFDIR || int(dirStat.Uid) != expectedUID || uint32(dirStat.Mode)&0o7777 != 0o700 {
 		return -1, nil, fmt.Errorf("%w: slot dir failed ownership or mode validation", errGoSlotUnavailable)
@@ -43,13 +43,13 @@ func acquireGoSlotFile(dir string, expectedUID int) (int, *os.File, error) {
 		fd, err := unix.Openat(dirFD, name, unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 		if err != nil {
 			closeAll(-1)
-			return -1, nil, fmt.Errorf("%w: open %s: %v", errGoSlotUnavailable, name, err)
+			return -1, nil, fmt.Errorf("%w: open %s: %w", errGoSlotUnavailable, name, err)
 		}
 		var st unix.Stat_t
 		if err := unix.Fstat(fd, &st); err != nil {
 			_ = unix.Close(fd)
 			closeAll(-1)
-			return -1, nil, fmt.Errorf("%w: stat %s: %v", errGoSlotUnavailable, name, err)
+			return -1, nil, fmt.Errorf("%w: stat %s: %w", errGoSlotUnavailable, name, err)
 		}
 		if uint32(st.Mode)&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != expectedUID || uint32(st.Mode)&0o7777 != 0o600 {
 			_ = unix.Close(fd)
@@ -69,7 +69,7 @@ func acquireGoSlotFile(dir string, expectedUID int) (int, *os.File, error) {
 			continue
 		}
 		closeAll(-1)
-		return -1, nil, fmt.Errorf("%w: flock slot-%d: %v", errGoSlotUnavailable, i, err)
+		return -1, nil, fmt.Errorf("%w: flock slot-%d: %w", errGoSlotUnavailable, i, err)
 	}
 
 	closeAll(-1)
