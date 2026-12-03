@@ -95,6 +95,28 @@ func TestRunBrokerRefusedWithoutIsolation(t *testing.T) {
 	}
 }
 
+func TestRunBrokerStartsWithoutGH(t *testing.T) {
+	gh := gatesuite.NewGitHub(t, gatesuite.GitHubOptions{Repos: map[string]int64{"o/r": 42}})
+	path := t.TempDir()
+	if err := os.WriteFile(filepath.Join(path, "git"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", path) // git exists, gh does not
+
+	env := map[string]string{}
+	rb, err := applyRunBroker(sandbox.ModeOn, true, brokerTestConfig(t, gh), env, quietLog())
+	if err != nil || rb == nil {
+		t.Fatalf("applyRunBroker: rb=%v err=%v, want broker without gh", rb, err)
+	}
+	defer rb.Close()
+	if _, err := os.Stat(filepath.Join(rb.ShimDir, "git")); err != nil {
+		t.Fatalf("git shim must exist: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(rb.ShimDir, "gh")); !os.IsNotExist(err) {
+		t.Fatalf("gh shim must not exist without a real gh binary, stat err=%v", err)
+	}
+}
+
 // A fake agent runs gh through the shims the daemon installed. The first read
 // token is revoked by the refresh; run end revokes the rest. The broker starts
 // at the first checkout, not before.
