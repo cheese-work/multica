@@ -99,13 +99,14 @@ func (handler *Handler) markDecisionRequestAnswered(ctx context.Context, queries
 // decisionReceiptState is everything a receipt delivery reads before it locks;
 // it is reloaded under the locks and the delivery restarts if it moved.
 type decisionReceiptState struct {
-	receipt   db.DecisionWakeReceipt
-	event     db.DecisionWakeEvent
-	request   db.DecisionRequest
-	issue     db.Issue
-	recipient db.Agent
-	task      db.AgentTaskQueue
-	head      pgtype.Text
+	receipt       db.DecisionWakeReceipt
+	event         db.DecisionWakeEvent
+	request       db.DecisionRequest
+	issue         db.Issue
+	projectStatus string
+	recipient     db.Agent
+	task          db.AgentTaskQueue
+	head          pgtype.Text
 }
 
 func (handler *Handler) loadDecisionReceiptState(ctx context.Context, queries *db.Queries, receiptID pgtype.UUID) (decisionReceiptState, error) {
@@ -122,6 +123,11 @@ func (handler *Handler) loadDecisionReceiptState(ctx context.Context, queries *d
 	}
 	if state.issue, err = queries.GetIssue(ctx, state.request.IssueID); err != nil {
 		return state, err
+	}
+	if state.issue.ProjectID.Valid {
+		if state.projectStatus, err = queries.GetIssueProjectStatus(ctx, state.issue.ID); err != nil {
+			return state, err
+		}
 	}
 	snapshot := decisionWakeSnapshot{issue: state.issue}
 	err = handler.loadDecisionRecipient(ctx, queries, &snapshot, state.receipt.RecipientAgentID)
@@ -160,6 +166,11 @@ func (handler *Handler) tryDeliverDecisionWakeReceipt(ctx context.Context, recei
 	workspaceID := state.request.WorkspaceID
 	if _, err := queries.LockWorkspaceForChatSessionCreate(ctx, workspaceID); err != nil {
 		return false, err
+	}
+	if state.issue.ProjectID.Valid {
+		if _, err := queries.LockIssueProjectStatus(ctx, state.issue.ID); err != nil {
+			return false, err
+		}
 	}
 	if state.recipient.RuntimeID.Valid {
 		if _, err := queries.LockDecisionRecipientRuntime(ctx, db.LockDecisionRecipientRuntimeParams{WorkspaceID: workspaceID, ID: state.recipient.RuntimeID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -211,8 +222,19 @@ func (handler *Handler) tryDeliverDecisionWakeReceipt(ctx context.Context, recei
 		return false, err
 	}
 	verdict, held, err := decisionReceiptVerdict(ctx, queries, state)
-	if err != nil || held {
+	if err != nil {
 		return false, err
+	}
+	if held {
+		if state.event.Type == "answered" && state.projectStatus == "paused" {
+			if _, err := queries.DeferDecisionWakeForPausedProject(ctx, state.event.AnswerID); err != nil {
+				return false, err
+			}
+			if err := transaction.Commit(ctx); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
 	}
 	if verdict == "" {
 		// A held issue gets no dispatch (CHE-6911 E3, row 2): the receipt settles
@@ -319,7 +341,7 @@ func decisionReceiptVerdict(ctx context.Context, queries *db.Queries, state deci
 	if state.request.Status != "answered" || answer.Disclaimed || !answer.LatestLive {
 		return "superseded", false, nil
 	}
-	return "", answer.Held, nil
+	return "", answer.Held || state.event.Type == "answered" && state.projectStatus == "paused", nil
 }
 
 // acknowledgeDecisionWakeEvent sets the answer's woken_at and wake_outcome once
