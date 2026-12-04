@@ -85,7 +85,7 @@ var daemonDiskUsageCmd = &cobra.Command{
 		"root — the default root plus each ~/.multica/profiles/* root, including the Desktop app's dedicated\n" +
 		"`desktop-<host>` root — and prints a per-root breakdown with a combined grand total. In that mode --top\n" +
 		"applies within each root and --workspaces-root is not allowed.\n\n" +
-		"Bytes are split into total and the artifact-cleanable subset (node_modules, .next, .turbo by default,\n" +
+		"Bytes are split into total and the artifact-cleanable subset (node_modules, .next, .turbo, .gradle, build, target, .venv, __pycache__, and .pytest_cache by default; language-specific names require project, Git-ignore, and cache-content evidence,\n" +
 		"overridable via MULTICA_GC_ARTIFACT_PATTERNS) so the report stays in sync with what the GC reclaims.\n" +
 		"A .git directory counts toward the total but never toward the artifact subset — the GC frees it only\n" +
 		"when it removes the whole run directory. Symlinks are never followed.\n\n" +
