@@ -122,6 +122,23 @@ describe("useRealtimeSync — comment activity cache coherence", () => {
     await waitFor(() => expect(fetchTable).toHaveBeenCalledTimes(1));
   });
 
+  it("coalesces issue updates for an updated-at sorted board", async () => {
+    const fetchBoard = vi.fn(async () => ({ byStatus: { unstarted: {
+      issues: [{ id: "issue-1", workspace_id: "ws-1", title: "Old", revision: 1 } as Issue], total: 1,
+    } } }));
+    const { ws, handlers } = createRecordingWs();
+    const hook = renderHook(() => {
+      useRealtimeSync(ws, createStores());
+      return useQuery({ queryKey: updatedBoardKey, queryFn: fetchBoard, staleTime: Infinity });
+    }, { wrapper: createWrapper(qc) });
+    await waitFor(() => expect(hook.result.current.isSuccess).toBe(true));
+    fetchBoard.mockClear();
+    act(() => {
+      for (let i = 0; i < 20; i++) handlers["issue:updated"]?.({ issue: { id: "issue-1", title: `Changed ${i}`, revision: i + 2 } });
+    });
+    await waitFor(() => expect(fetchBoard).toHaveBeenCalledTimes(1));
+  });
+
   it("runs a trailing refresh for a comment received during a slow refresh", async () => {
     let finish!: (value: ListIssuesCache) => void;
     const fetchBoard = vi.fn().mockResolvedValueOnce(bucketed())

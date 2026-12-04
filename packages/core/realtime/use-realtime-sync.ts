@@ -1270,6 +1270,7 @@ export function useRealtimeSync(
     const commentUpdatedSort = new Set<string>();
     const commentTimers = new Map<string, ReturnType<typeof setTimeout>>();
     const commentInFlight = new Set<string>();
+    const commentCauses = new Map<string, SyncCauses>();
     const armCommentRefresh = (wsId: string) => {
       if (commentTimers.has(wsId) || commentInFlight.has(wsId)) return;
       commentTimers.set(wsId, setTimeout(async () => {
@@ -1277,12 +1278,16 @@ export function useRealtimeSync(
         commentInFlight.add(wsId);
         const batch = commentOwners.get(wsId);
         commentOwners.delete(wsId);
+        const causes = commentCauses.get(wsId) ?? [];
+        commentCauses.delete(wsId);
         const keys = new Set<string>();
         const collect = (key: readonly unknown[]) => keys.add(hashKey(key));
-        for (const [id, rev] of batch ?? []) {
-          if (rev) onIssueAuxiliaryRevision(qc, wsId, id, rev, "generic", collect);
-          else invalidateIssueOwnerProjections(qc, wsId, id, collect);
-        }
+        runWithSyncCauses(causes, () => {
+          for (const [id, rev] of batch ?? []) {
+            if (rev) onIssueAuxiliaryRevision(qc, wsId, id, rev, "generic", collect);
+            else invalidateIssueOwnerProjections(qc, wsId, id, collect);
+          }
+        });
         const updated = commentUpdatedSort.delete(wsId);
         const filter: QueryFilters = { queryKey: issueKeys.all(wsId), predicate: (query) =>
           keys.has(query.queryHash) || queryKeyHasSort(query.queryKey, "last_activity") ||
@@ -1292,7 +1297,7 @@ export function useRealtimeSync(
         // would reuse that request and let its older response clear the mark.
         try {
           await qc.cancelQueries(filter);
-          await qc.invalidateQueries(filter);
+          await runWithSyncCauses(causes, () => qc.invalidateQueries(filter));
         } finally {
           commentInFlight.delete(wsId);
           if (!disposed && commentOwners.has(wsId)) armCommentRefresh(wsId);
@@ -1300,6 +1305,7 @@ export function useRealtimeSync(
       }, 100));
     };
     const scheduleCommentRefresh = (wsId: string, issueId: string, revision: number | undefined, updatedSort: boolean) => {
+      commentCauses.set(wsId, holdSyncCauses(commentCauses.get(wsId)));
       let owners = commentOwners.get(wsId);
       if (!owners) commentOwners.set(wsId, owners = new Map());
       const previous = owners.get(issueId);
@@ -1333,15 +1339,19 @@ export function useRealtimeSync(
     const inboxPending = new Set<string>();
     const inboxTimers = new Map<string, ReturnType<typeof setTimeout>>();
     const inboxInFlight = new Set<string>();
+    const inboxCauses = new Map<string, SyncCauses>();
     const armInboxRefresh = (key: string) => {
       if (inboxTimers.has(key) || inboxInFlight.has(key)) return;
       inboxTimers.set(key, setTimeout(async () => {
         inboxTimers.delete(key);
         inboxPending.delete(key);
         inboxInFlight.add(key);
+        const causes = inboxCauses.get(key) ?? [];
+        inboxCauses.delete(key);
         try {
-          if (key === "summary") await onInboxSummaryInvalidate(qc);
-          else await onInboxInvalidate(qc, key);
+          const queryKey = key === "summary" ? inboxKeys.unreadSummary() : inboxKeys.all(key);
+          await qc.cancelQueries({ queryKey });
+          await runWithSyncCauses(causes, () => qc.invalidateQueries({ queryKey }));
         } finally {
           inboxInFlight.delete(key);
           if (!disposed && inboxPending.has(key)) armInboxRefresh(key);
@@ -1351,6 +1361,7 @@ export function useRealtimeSync(
     const scheduleInboxRefresh = (wsId?: string) => {
       for (const key of wsId ? [wsId, "summary"] : ["summary"]) {
         inboxPending.add(key);
+        inboxCauses.set(key, holdSyncCauses(inboxCauses.get(key)));
         armInboxRefresh(key);
       }
     };
@@ -1358,6 +1369,13 @@ export function useRealtimeSync(
     const issueRefreshBroad = new Map<string, boolean>();
     const issueRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
     const issueRefreshInFlight = new Set<string>();
+    const issueRefreshKeys = new Map<string, Set<string>>();
+    const issueRefreshCauses = new Map<string, SyncCauses>();
+    const issueRefreshFilter = (wsId: string, broad: boolean | undefined, keys: Set<string>): QueryFilters => ({
+      predicate: (query) => keys.has(query.queryHash) ||
+        (broad === true && hashKey(query.queryKey.slice(0, issueKeys.all(wsId).length)) === hashKey(issueKeys.all(wsId))) ||
+        hashKey(query.queryKey.slice(0, issueKeys.tableAll(wsId).length)) === hashKey(issueKeys.tableAll(wsId)),
+    });
     const armIssueRefresh = (wsId: string) => {
       if (issueRefreshTimers.has(wsId) || issueRefreshInFlight.has(wsId)) return;
       issueRefreshTimers.set(wsId, setTimeout(async () => {
@@ -1365,18 +1383,26 @@ export function useRealtimeSync(
         issueRefreshInFlight.add(wsId);
         const broad = issueRefreshBroad.get(wsId);
         issueRefreshBroad.delete(wsId);
-        const filter = { queryKey: broad ? issueKeys.all(wsId) : issueKeys.tableAll(wsId) };
+        const keys = issueRefreshKeys.get(wsId) ?? new Set<string>();
+        issueRefreshKeys.delete(wsId);
+        const causes = issueRefreshCauses.get(wsId) ?? [];
+        issueRefreshCauses.delete(wsId);
+        const filter = issueRefreshFilter(wsId, broad, keys);
         try {
           await qc.cancelQueries(filter);
-          await qc.invalidateQueries(filter);
+          await runWithSyncCauses(causes, () => qc.invalidateQueries(filter));
         } finally {
           issueRefreshInFlight.delete(wsId);
           if (!disposed && issueRefreshBroad.has(wsId)) armIssueRefresh(wsId);
         }
       }, 100));
     };
-    const scheduleIssueRefresh = (wsId: string, broad = false) => {
+    const scheduleIssueRefresh = (wsId: string, broad = false, keys: readonly (readonly unknown[])[] = []) => {
       issueRefreshBroad.set(wsId, broad || issueRefreshBroad.get(wsId) === true);
+      const pending = issueRefreshKeys.get(wsId) ?? new Set<string>();
+      for (const key of keys) pending.add(hashKey(key));
+      issueRefreshKeys.set(wsId, pending);
+      issueRefreshCauses.set(wsId, holdSyncCauses(issueRefreshCauses.get(wsId)));
       armIssueRefresh(wsId);
     };
 
@@ -1486,6 +1512,7 @@ export function useRealtimeSync(
           statusChanged: payload.status_changed,
           projectChanged: payload.project_changed,
           refreshTable: () => scheduleIssueRefresh(wsId),
+          refreshStaleLists: (keys) => scheduleIssueRefresh(wsId, false, keys),
         });
         onIssueDuplicateMarkChanged(
           qc,
@@ -2032,16 +2059,19 @@ export function useRealtimeSync(
     const chatPending = new Set<string>();
     const chatTimers = new Map<string, ReturnType<typeof setTimeout>>();
     const chatInFlight = new Set<string>();
+    const chatCauses = new Map<string, SyncCauses>();
     const armChatRefresh = (id: string) => {
       if (chatTimers.has(id) || chatInFlight.has(id)) return;
       chatTimers.set(id, setTimeout(async () => {
         chatTimers.delete(id);
         chatPending.delete(id);
         chatInFlight.add(id);
+        const causes = chatCauses.get(id) ?? [];
+        chatCauses.delete(id);
         const filter = { queryKey: chatKeys.sessions(id) };
         try {
           await qc.cancelQueries(filter);
-          await qc.invalidateQueries(filter);
+          await runWithSyncCauses(causes, () => qc.invalidateQueries(filter));
         } finally {
           chatInFlight.delete(id);
           if (!disposed && chatPending.has(id)) armChatRefresh(id);
@@ -2052,6 +2082,7 @@ export function useRealtimeSync(
       const id = getCurrentWsId();
       if (!id) return;
       chatPending.add(id);
+      chatCauses.set(id, holdSyncCauses(chatCauses.get(id)));
       armChatRefresh(id);
     };
     const sessionsQuery = () => {
@@ -2481,29 +2512,32 @@ export function useRealtimeSync(
       timers.clear();
       chatTimers.forEach(clearTimeout);
       for (const id of chatPending) {
-        void qc.invalidateQueries({ queryKey: chatKeys.sessions(id), refetchType: "none" });
+        void runWithSyncCauses(chatCauses.get(id) ?? [], () => qc.invalidateQueries({ queryKey: chatKeys.sessions(id), refetchType: "none" }));
       }
       inboxTimers.forEach(clearTimeout);
       for (const key of inboxPending) {
-        void qc.invalidateQueries({ queryKey: key === "summary" ? inboxKeys.unreadSummary() : inboxKeys.all(key), refetchType: "none" });
+        void runWithSyncCauses(inboxCauses.get(key) ?? [], () => qc.invalidateQueries({ queryKey: key === "summary" ? inboxKeys.unreadSummary() : inboxKeys.all(key), refetchType: "none" }));
       }
       commentTimers.forEach(clearTimeout);
       issueRefreshTimers.forEach(clearTimeout);
       for (const [wsId, broad] of issueRefreshBroad) {
-        void qc.invalidateQueries({ queryKey: broad ? issueKeys.all(wsId) : issueKeys.tableAll(wsId), refetchType: "none" });
+        const keys = issueRefreshKeys.get(wsId) ?? new Set<string>();
+        void runWithSyncCauses(issueRefreshCauses.get(wsId) ?? [], () => qc.invalidateQueries({ ...issueRefreshFilter(wsId, broad, keys), refetchType: "none" }));
       }
       // Keep stale state when the provider unmounts before its batch fires.
       for (const [wsId, owners] of commentOwners) {
         const keys = new Set<string>();
         const collect = (key: readonly unknown[]) => keys.add(hashKey(key));
-        for (const [id, rev] of owners) {
-          if (rev) onIssueAuxiliaryRevision(qc, wsId, id, rev, "generic", collect);
-          else invalidateIssueOwnerProjections(qc, wsId, id, collect);
-        }
-        void qc.invalidateQueries({ queryKey: issueKeys.all(wsId), refetchType: "none", predicate: (query) =>
+        runWithSyncCauses(commentCauses.get(wsId) ?? [], () => {
+          for (const [id, rev] of owners) {
+            if (rev) onIssueAuxiliaryRevision(qc, wsId, id, rev, "generic", collect);
+            else invalidateIssueOwnerProjections(qc, wsId, id, collect);
+          }
+        });
+        void runWithSyncCauses(commentCauses.get(wsId) ?? [], () => qc.invalidateQueries({ queryKey: issueKeys.all(wsId), refetchType: "none", predicate: (query) =>
           keys.has(query.queryHash) || queryKeyHasSort(query.queryKey, "last_activity") ||
           (commentUpdatedSort.has(wsId) && queryKeyHasSort(query.queryKey, "updated_at")),
-        });
+        }));
       }
       disposed = true;
       workingAgentTimers.forEach(clearTimeout);
@@ -2520,13 +2554,17 @@ export function useRealtimeSync(
     if (!client) return;
 
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let causes: SyncCauses = [];
     const unsub = client.onReconnect(() => {
+      causes = holdSyncCauses(causes);
       if (timer) return;
       timer = setTimeout(() => {
         timer = undefined;
+        const batchCauses = causes;
+        causes = [];
         logger.info("reconnected, refetching all data");
         try {
-          invalidateWorkspaceScopedQueries(qc);
+          runWithSyncCauses(batchCauses, () => invalidateWorkspaceScopedQueries(qc));
         } catch (e) {
           logger.error("reconnect refetch failed", e);
         }
@@ -2538,7 +2576,7 @@ export function useRealtimeSync(
       // Preserve the catch-up obligation if the provider is replaced mid-batch.
       if (timer) {
         clearTimeout(timer);
-        invalidateWorkspaceScopedQueries(qc);
+        runWithSyncCauses(causes, () => invalidateWorkspaceScopedQueries(qc));
       }
     };
   }, [client, qc]);

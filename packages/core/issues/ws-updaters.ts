@@ -1,5 +1,5 @@
 import { issueStatusCategory } from "./status-category";
-import type { QueryClient } from "@tanstack/react-query";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { issueKeys } from "./queries";
 import { labelKeys } from "../labels/queries";
 import { projectKeys } from "../projects/queries";
@@ -443,6 +443,7 @@ export function onIssueUpdated(
     statusChanged?: boolean;
     projectChanged?: boolean;
     refreshTable?: () => void;
+    refreshStaleLists?: (keys: QueryKey[]) => void;
   } = {},
 ) {
   // Look up the OLD parent + cached entity before mutating cache state, so we
@@ -517,7 +518,8 @@ export function onIssueUpdated(
       current.revision === undefined ||
       issue.revision > current.revision,
   });
-  invalidateStaleListKeys(qc, change.staleKeys);
+  if (meta.refreshStaleLists) meta.refreshStaleLists(change.staleKeys);
+  else invalidateStaleListKeys(qc, change.staleKeys);
   invalidateIssueDerivatives(qc, wsId, {
     statusOrProjectChanged:
       issue.status !== undefined || issue.project_id !== undefined,
