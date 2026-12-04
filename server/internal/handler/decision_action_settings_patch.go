@@ -143,6 +143,8 @@ func validateSettingsPatchValue(key string, raw json.RawMessage) error {
 		err = validateBlockedRunSkipPatch(raw)
 	case key == "run_guard" || key == "run_budget" || key == "wakeup_live_join":
 		err = decisionaction.ValidateModeSetting(key, raw)
+	case key == "wakeup_chain_guard":
+		err = validateWakeupChainGuard(raw)
 	case key == designguard.SettingKey:
 		err = validateDesignGuardSetting(map[string]any{key: value})
 	case key == decisionAskParkKey:

@@ -1565,7 +1565,8 @@
       "rate": "Pausada: más de 12 ejecuciones en una hora",
       "hint": "Vuelve a activarla para reanudar; el contador se reinicia.",
       "run_budget": "Paused: the issue used its run budget; a raise turns it back on",
-      "weekly_run_guard": "Paused: the issue hit the weekly run limit; it turns back on when a new PR event arrives or the count falls"
+      "weekly_run_guard": "Paused: the issue hit the weekly run limit; it turns back on when a new PR event arrives or the count falls",
+      "empty_chain": "Paused: repeated wakeup runs saw no material change"
     },
     "detail": {
       "fires_one": "Activada {{count}} vez",
@@ -1590,7 +1591,8 @@
       "loop": "seguía activando reglas que la volvían a activar",
       "rate": "más de 12 ejecuciones en una hora",
       "run_budget": "the issue used its run budget",
-      "weekly_run_guard": "the issue hit the weekly run limit"
+      "weekly_run_guard": "the issue hit the weekly run limit",
+      "empty_chain": "repeated wakeup runs saw no material change"
     },
     "upcoming_one": "{{count}} regla de activación activa",
     "upcoming_other": "{{count}} reglas de activación activadas",

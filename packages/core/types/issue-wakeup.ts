@@ -51,7 +51,7 @@ export interface IssueWakeup {
   default_rule_key?: string | null;
 }
 
-export type WakeupPausedReason = "max_fires" | "loop" | "rate" | "run_budget" | "weekly_run_guard";
+export type WakeupPausedReason = "max_fires" | "loop" | "rate" | "run_budget" | "weekly_run_guard" | "empty_chain";
 
 /** Structured predicates the platform evaluates (see WakeupCondition in Go). */
 export type WakeupCondition =
