@@ -28,8 +28,12 @@ func validateWakeupChainGuard(raw json.RawMessage) error {
 	return nil
 }
 
-func validateWakeupChainGuardSetting(settings map[string]any) error {
-	value, ok := settings["wakeup_chain_guard"]
+func validateWakeupChainGuardSetting(value any) error {
+	settings, ok := value.(map[string]any)
+	if !ok {
+		return nil
+	}
+	value, ok = settings["wakeup_chain_guard"]
 	if !ok || value == nil {
 		return nil
 	}
