@@ -19,6 +19,7 @@ func TestServerTokenSourceRequestsTaskScopedToken(t *testing.T) {
 	expires := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
 	var gotPath, gotAuth string
 	var gotBody struct {
+		TaskID        string                      `json:"task_id"`
 		LaunchPath    string                      `json:"launch_path"`
 		RepoID        int64                       `json:"repo_id"`
 		Permissions   map[string]string           `json:"permissions"`
@@ -48,7 +49,7 @@ func TestServerTokenSourceRequestsTaskScopedToken(t *testing.T) {
 	if gotPath != "/api/daemon/tasks/task/one/github/token" || gotAuth != "Bearer daemon-token" {
 		t.Fatalf("request path/auth = %q / %q", gotPath, gotAuth)
 	}
-	if gotBody.LaunchPath != "/runs/task-one/worktree" || gotBody.RepoID != 42 || !reflect.DeepEqual(gotBody.Permissions, permissions) {
+	if gotBody.TaskID != "task/one" || gotBody.LaunchPath != "/runs/task-one/worktree" || gotBody.RepoID != 42 || !reflect.DeepEqual(gotBody.Permissions, permissions) {
 		t.Fatalf("request body = %+v", gotBody)
 	}
 	wantSandbox := protocol.DaemonSandboxState{Mode: "on", Isolated: true, Broker: "ready", UnsandboxedPaths: []string{"background", "script"}}

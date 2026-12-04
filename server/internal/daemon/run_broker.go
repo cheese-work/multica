@@ -58,7 +58,7 @@ func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[st
 	}
 	path := fmt.Sprintf("/api/daemon/tasks/%s/github/token", url.PathEscape(s.taskID))
 	request := map[string]any{
-		"launch_path": launchPath, "repo_id": repoID, "permissions": perms,
+		"task_id": s.taskID, "launch_path": launchPath, "repo_id": repoID, "permissions": perms,
 		"daemon_sandbox": s.daemonSandbox,
 	}
 	if err := s.client.postJSONWithToken(ctx, path, s.daemonToken, request, &response); err != nil {

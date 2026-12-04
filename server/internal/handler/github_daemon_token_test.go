@@ -25,10 +25,25 @@ func TestDaemonGitHubTokenLaunchPathRouted(t *testing.T) {
 		want bool
 	}{
 		{
-			name: "running task path pinned by the daemon",
+			name: "repository checkout below task work directory",
+			task: db.AgentTaskQueue{Status: "running", RuntimeID: runtimeID, WorkDir: pgtype.Text{String: "/runs/task-1", Valid: true}},
+			path: "/runs/task-1/repo",
+			want: true,
+		},
+		{
+			name: "work directory itself is not a checkout descendant",
 			task: db.AgentTaskQueue{Status: "running", RuntimeID: runtimeID, WorkDir: pgtype.Text{String: "/runs/task-1", Valid: true}},
 			path: "/runs/task-1",
-			want: true,
+		},
+		{
+			name: "checkout escapes work directory",
+			task: db.AgentTaskQueue{Status: "running", RuntimeID: runtimeID, WorkDir: pgtype.Text{String: "/runs/task-1", Valid: true}},
+			path: "/runs/task-1/../other",
+		},
+		{
+			name: "noncanonical work directory",
+			task: db.AgentTaskQueue{Status: "running", RuntimeID: runtimeID, WorkDir: pgtype.Text{String: "/runs/task-1/..", Valid: true}},
+			path: "/runs/repo",
 		},
 		{
 			name: "missing pinned path",
@@ -36,19 +51,19 @@ func TestDaemonGitHubTokenLaunchPathRouted(t *testing.T) {
 			path: "/runs/task-1",
 		},
 		{
-			name: "different path",
+			name: "sibling checkout",
 			task: db.AgentTaskQueue{Status: "running", RuntimeID: runtimeID, WorkDir: pgtype.Text{String: "/runs/other", Valid: true}},
-			path: "/runs/task-1",
+			path: "/runs/task-1/repo",
 		},
 		{
 			name: "task is not running",
 			task: db.AgentTaskQueue{Status: "completed", RuntimeID: runtimeID, WorkDir: pgtype.Text{String: "/runs/task-1", Valid: true}},
-			path: "/runs/task-1",
+			path: "/runs/task-1/repo",
 		},
 		{
 			name: "task is not bound to a runtime",
 			task: db.AgentTaskQueue{Status: "running", WorkDir: pgtype.Text{String: "/runs/task-1", Valid: true}},
-			path: "/runs/task-1",
+			path: "/runs/task-1/repo",
 		},
 		{
 			name: "empty request path",
@@ -234,7 +249,7 @@ func TestRequestDaemonGitHubTokenMintsScopedTokenWithoutLoggingIt(t *testing.T) 
 	}}
 	h := &Handler{Queries: testHandler.Queries, githubDaemonTokenMinter: minter}
 	request := map[string]any{
-		"task_id": taskID, "launch_path": "/workspace/daemon-token-test", "repo_id": repoID,
+		"task_id": taskID, "launch_path": "/workspace/daemon-token-test/acme/daemon-token-test", "repo_id": repoID,
 		"permissions": map[string]string{"contents": "read", "metadata": "read"}, "daemon_sandbox": json.RawMessage(sandbox),
 	}
 	req := newDaemonTokenRequest(http.MethodPost, "/api/daemon/tasks/"+taskID+"/github/token", request, testWorkspaceID, daemonID)
@@ -337,7 +352,7 @@ func TestDaemonGitHubTokenRegistrationHeartbeatFakeClockIntegration(t *testing.T
 	h := &Handler{Queries: testHandler.Queries, githubDaemonTokenMinter: minter, githubDaemonTokenNow: func() time.Time { return clockNow }}
 	request := func() *http.Request {
 		return newDaemonTokenRequest(http.MethodPost, "/api/daemon/tasks/"+taskID+"/github/token", map[string]any{
-			"task_id": taskID, "launch_path": "/workspace/daemon-token-lifecycle", "repo_id": repoID,
+			"task_id": taskID, "launch_path": "/workspace/daemon-token-lifecycle/acme/daemon-token-lifecycle", "repo_id": repoID,
 			"permissions": map[string]string{"contents": "read", "metadata": "read"}, "daemon_sandbox": json.RawMessage(sandbox),
 		}, testWorkspaceID, daemonID)
 	}

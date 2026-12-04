@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -293,13 +294,19 @@ func daemonGitHubTokenPermissionsAllowed(permissions map[string]string) bool {
 	return pushSet || readSet
 }
 
-// daemonGitHubTokenLaunchPathRouted accepts only the active task's path pinned
-// by the daemon session callback. The daemon token is trusted; this binding
-// prevents one active task from asking for a token using another task's route.
+// daemonGitHubTokenLaunchPathRouted accepts only a canonical repository checkout
+// below the active task's work directory. The daemon token is trusted; this
+// binding prevents one active task from asking for a token using another task's route.
 func daemonGitHubTokenLaunchPathRouted(task db.AgentTaskQueue, launchPath string) bool {
-	return task.Status == "running" && task.RuntimeID.Valid &&
-		task.WorkDir.Valid && task.WorkDir.String != "" && launchPath != "" &&
-		task.WorkDir.String == launchPath
+	if task.Status != "running" || !task.RuntimeID.Valid || !task.WorkDir.Valid ||
+		task.WorkDir.String == "" || launchPath == "" ||
+		!filepath.IsAbs(task.WorkDir.String) || !filepath.IsAbs(launchPath) ||
+		filepath.Clean(task.WorkDir.String) != task.WorkDir.String ||
+		filepath.Clean(launchPath) != launchPath {
+		return false
+	}
+	rel, err := filepath.Rel(task.WorkDir.String, launchPath)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // daemonSandboxAttestationValid accepts only a matching, fully sandboxed
