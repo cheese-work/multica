@@ -74,6 +74,7 @@ func TestCheckConfigChangeDeniesByDefault(t *testing.T) {
 		{"run guard mode", "workspace.settings", []string{"run_guard"}, false},
 		{"run budget mode", "workspace.settings", []string{"run_budget"}, false},
 		{"wakeup live join mode", "workspace.settings", []string{"wakeup_live_join"}, false},
+		{"wakeup empty chain guard", "workspace.settings", []string{"wakeup_chain_guard"}, false},
 		{"both run-cutting modes", "workspace.settings", []string{"auto_close", "blocked_run_skip"}, false},
 		{"project description is out of scope", "project.description", nil, true},
 		{"members and roles", "member.role", nil, true},

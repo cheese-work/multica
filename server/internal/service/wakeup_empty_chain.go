@@ -33,7 +33,7 @@ type wakeupEmptyChainState struct {
 }
 
 func readWakeupEmptyChainConfig(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID) wakeupEmptyChainConfig {
-	cfg := wakeupEmptyChainConfig{Mode: "off", Threshold: wakeupEmptyChainDefaultLimit}
+	cfg := wakeupEmptyChainConfig{Mode: "block", Threshold: wakeupEmptyChainDefaultLimit}
 	workspace, err := q.GetWorkspace(ctx, workspaceID)
 	if err != nil {
 		return cfg

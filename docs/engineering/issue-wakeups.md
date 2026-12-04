@@ -173,7 +173,7 @@ request conditions read the stored PR snapshot; there is no separate CI event.
 ## Empty polling chains and human waits
 
 Workspace setting `wakeup_chain_guard` accepts `{ "mode": "off|warn|block", "threshold": 3 }`.
-The default mode is `off`; the default threshold is 3. In `warn` mode the
+The default mode is `block`; the default threshold is 3. In `warn` mode the
 scheduler logs when a chain reaches the threshold. In `block` mode it pauses
 the next self-armed `at`, `every` or `cron` timer after that many consecutive
 completed `issue_wakeup` runs with no material issue, comment or PR change.
@@ -182,8 +182,8 @@ re-enabling the rule after reviewing the issue. Event and condition wakeups do
 not count toward or get blocked by this guard. A detected state change resets
 the count.
 
-Recurring `every` rules are skipped during unchanged `in_review` issues and
-`need_decision` issues with an open decision request. A changed issue, comment
+Recurring `every` rules are skipped during unchanged `in_review` and
+`need_decision` issues, and issues with an open decision request. A changed issue, comment
 or linked PR allows the next scheduled run. `--watch always` opts a rule into
 every scheduled fire during those waits.
 

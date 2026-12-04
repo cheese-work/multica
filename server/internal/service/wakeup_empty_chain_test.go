@@ -41,9 +41,8 @@ func emptyChainTaskCount(t *testing.T, e skipEnv) int {
 	return e.f.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id=$1 AND trigger_evidence_kind='issue_wakeup'`, e.issue)
 }
 
-func TestSelfArmedTimeWakeupChainBlocksAfterConfiguredEmptyRuns(t *testing.T) {
+func TestSelfArmedTimeWakeupChainBlocksAfterDefaultThreshold(t *testing.T) {
 	e := newSkipEnv(t, false)
-	setEmptyChainGuard(t, e, "block", 3)
 	source := emptyChainSource(t, e)
 	var lastID pgtype.UUID
 	for i := 0; i < 3; i++ {
@@ -104,6 +103,7 @@ func TestRecurringEverySkipsUnchangedHumanWaitAndRunsAfterExternalComment(t *tes
 
 func TestRecurringEverySkipsNeedDecisionWithoutOpenRequest(t *testing.T) {
 	e := newSkipEnv(t, false)
+	e.f.Exec(t, `INSERT INTO issue_status (workspace_id,key,name,description,category,color,position) VALUES ($1,'need_decision','Need Decision','','started','#ff0000',1000)`, e.f.WorkspaceID)
 	e.f.Exec(t, `UPDATE issue SET status='need_decision',revision=revision+1 WHERE id=$1`, e.issue)
 	w := wakeCreate(t, e.f, e.s, e.issue, WakeupInput{
 		AgentID: e.agent, Kind: "every", Mode: "continuous", IntervalSeconds: 60,

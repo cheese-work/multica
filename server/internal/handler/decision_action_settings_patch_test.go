@@ -614,3 +614,41 @@ func TestValidateSettingsPatchValueRunCuttingModes(test *testing.T) {
 		}
 	}
 }
+
+func TestValidateSettingsPatchValueWakeupChainGuard(test *testing.T) {
+	for _, tc := range []struct {
+		value   string
+		refused bool
+	}{
+		{`{"mode":"off"}`, false},
+		{`{"mode":"warn","threshold":1}`, false},
+		{`{"mode":"block","threshold":3}`, false},
+		{`{"mode":"unknown"}`, true},
+		{`{"mode":"block","threshold":0}`, true},
+		{`{"mode":"block","threshold":1.5}`, true},
+		{`{"mode":"block","threshold":"3"}`, true},
+		{`{"mode":"block","threshold":3,"extra":true}`, true},
+		{`"block"`, true},
+	} {
+		err := validateSettingsPatchValue("wakeup_chain_guard", json.RawMessage(tc.value))
+		if (err != nil) != tc.refused {
+			test.Errorf("validateSettingsPatchValue(wakeup_chain_guard, %s) = %v, refused want %v", tc.value, err, tc.refused)
+		}
+	}
+}
+
+func TestValidateWakeupChainGuardSetting(test *testing.T) {
+	for _, tc := range []struct {
+		settings map[string]any
+		refused  bool
+	}{
+		{map[string]any{"wakeup_chain_guard": map[string]any{"mode": "block", "threshold": 3}}, false},
+		{map[string]any{"wakeup_chain_guard": map[string]any{"mode": "invalid"}}, true},
+		{map[string]any{"wakeup_chain_guard": nil}, false},
+	} {
+		err := validateWakeupChainGuardSetting(tc.settings)
+		if (err != nil) != tc.refused {
+			test.Errorf("validateWakeupChainGuardSetting(%v) = %v, refused want %v", tc.settings, err, tc.refused)
+		}
+	}
+}
