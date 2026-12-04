@@ -803,6 +803,10 @@ func TestDaemonRegister_RecordsRuntimeProfileRegistrationFailure(t *testing.T) {
 		"workspace_id": testWorkspaceID,
 		"daemon_id":    "test-daemon-profile-failure",
 		"device_name":  "test-device",
+		"daemon_sandbox": map[string]any{
+			"mode": "on", "isolated": true, "broker": "ready",
+			"unsandboxed_paths": []string{"background", "script"},
+		},
 		"failed_profiles": []map[string]any{
 			{
 				"profile_id":   profileID,
@@ -836,6 +840,10 @@ func TestDaemonRegister_RecordsRuntimeProfileRegistrationFailure(t *testing.T) {
 	if meta["runtime_profile_failure_reason"] != "command not found on PATH: missing-codex" {
 		t.Fatalf("failure reason metadata = %#v", meta["runtime_profile_failure_reason"])
 	}
+	sandboxState, ok := meta["daemon_sandbox"].(map[string]any)
+	if !ok || sandboxState["mode"] != "on" || sandboxState["broker"] != "ready" || sandboxState["isolated"] != true {
+		t.Fatalf("sandbox state missing from failed-profile metadata: %#v", meta["daemon_sandbox"])
+	}
 	// This row is written AFTER the successful runtimes of the same request, so
 	// its last_seen_at is the newest for the daemon until the first heartbeat —
 	// and the worktree gates read the newest row. A failed profile must not make
@@ -850,6 +858,44 @@ func TestDaemonRegister_RecordsRuntimeProfileRegistrationFailure(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("advertised capabilities missing from failure row: %#v", meta["capabilities"])
+	}
+}
+
+func TestDaemonRegister_ReplacesDaemonSandboxMetadata(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	ctx := context.Background()
+	const daemonID = "test-daemon-sandbox-metadata"
+	t.Cleanup(func() {
+		testPool.Exec(ctx, `DELETE FROM agent_runtime WHERE daemon_id = $1`, daemonID)
+	})
+	register := func(state map[string]any) {
+		req := newOwnerDaemonRequest("POST", "/api/daemon/register", map[string]any{
+			"workspace_id": testWorkspaceID,
+			"daemon_id":    daemonID,
+			"runtimes": []map[string]any{{
+				"name": "sandbox-metadata-test", "type": "claude", "version": "1", "status": "online",
+			}},
+			"daemon_sandbox": state,
+		})
+		testutil.Call(t, testHandler.DaemonRegister, req).Want(http.StatusOK)
+	}
+	register(map[string]any{"mode": "on", "isolated": true, "broker": "ready", "unsandboxed_paths": []string{"background", "script"}})
+	register(map[string]any{"mode": "off", "isolated": false, "broker": "off", "unsandboxed_paths": []string{"background", "script"}})
+
+	var raw []byte
+	if err := testPool.QueryRow(ctx, `SELECT metadata FROM agent_runtime WHERE daemon_id = $1 LIMIT 1`, daemonID).Scan(&raw); err != nil {
+		t.Fatalf("read registered runtime metadata: %v", err)
+	}
+	var metadata map[string]any
+	if err := json.Unmarshal(raw, &metadata); err != nil {
+		t.Fatalf("unmarshal metadata: %v", err)
+	}
+	state, ok := metadata["daemon_sandbox"].(map[string]any)
+	paths, pathsOK := state["unsandboxed_paths"].([]any)
+	if !ok || state["mode"] != "off" || state["broker"] != "off" || state["isolated"] != false || !pathsOK || len(paths) != 2 || paths[0] != "background" || paths[1] != "script" {
+		t.Fatalf("metadata after re-registration = %#v, want the replacement off state", metadata["daemon_sandbox"])
 	}
 }
 

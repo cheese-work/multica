@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from "react";
+import { onUserScrollInput } from "../../common/scroll-guard";
 
 type UseIssueDetailScrollRestoreArgs = {
   restoreKey: string;
@@ -91,6 +92,14 @@ function restoreScrollTopWithRetry(el: HTMLElement, target: number) {
 
   let frameId: number;
 
+  // The reader owns the scroll from their first input: no further write.
+  const stopListening = onUserScrollInput(el, () => cancel());
+  const cancel = () => {
+    cancelled = true;
+    cancelAnimationFrame(frameId);
+    stopListening();
+  };
+
   const tick = () => {
     if (cancelled || !el.isConnected) return;
 
@@ -107,6 +116,7 @@ function restoreScrollTopWithRetry(el: HTMLElement, target: number) {
     // may reset a synchronous scroll write. Requiring stability across frames
     // keeps the restore alive long enough to outlast that initialization.
     if (stableFrames >= requiredStableFrames || attempts >= maxAttempts) {
+      stopListening();
       return;
     }
 
@@ -115,8 +125,5 @@ function restoreScrollTopWithRetry(el: HTMLElement, target: number) {
 
   frameId = requestAnimationFrame(tick);
 
-  return () => {
-    cancelled = true;
-    cancelAnimationFrame(frameId);
-  };
+  return cancel;
 }

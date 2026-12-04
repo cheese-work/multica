@@ -169,7 +169,7 @@ func launch(t *testing.T, srv *httptest.Server, tr *wireTrace, live func() int, 
 	t.Cleanup(func() { multicaExe = os.Executable })
 
 	env := map[string]string{}
-	rb, err := applyRunBroker(sandbox.ModeOn, true, cfg, env, quietLog())
+	rb, err := applyRunBroker(sandbox.ModeOn, true, cfg, nil, env, quietLog())
 	if err != nil || rb == nil {
 		t.Fatalf("applyRunBroker: rb=%v err=%v", rb, err)
 	}

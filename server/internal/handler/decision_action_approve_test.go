@@ -58,7 +58,13 @@ type readerCloser struct{ *bytes.Reader }
 func (readerCloser) Close() error { return nil }
 
 func (action pendingAction) claim(test *testing.T, secrets map[string]string) map[string]any {
-	return map[string]any{"payload_sha256": action.hash(test), "assertion": map[string]any{"id": "fake"}, "secrets": secrets}
+	claim := map[string]any{"payload_sha256": action.hash(test), "assertion": map[string]any{"id": "fake"}, "secrets": secrets}
+	var previewSHA string
+	dbfx.QueryRow(test, `SELECT COALESCE(preconditions->>'preview_sha256', '') FROM decision_action WHERE id = $1`, action.actionID).Scan(&previewSHA)
+	if previewSHA != "" {
+		claim["preview_sha256"] = previewSHA
+	}
+	return claim
 }
 
 func withVerifier(verify ApprovalVerifier) *Handler {

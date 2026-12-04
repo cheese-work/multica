@@ -153,7 +153,7 @@ func (d *Daemon) startRunLaunch(in runLaunchInput, log *slog.Logger) (*runLaunch
 	if rl.apiDir, err = os.MkdirTemp("", "mrd-"); err != nil {
 		return fail(fmt.Errorf("daemon API dir: %w", err))
 	}
-	sock, stop, err := d.startRunAPI(rl.apiDir)
+	sock, stop, err := d.startRunAPI(rl.apiDir, in.Task.ID)
 	if err != nil {
 		_ = os.RemoveAll(rl.apiDir)
 		rl.apiDir = ""

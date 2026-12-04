@@ -44,6 +44,53 @@ func brokerTestConfig(t *testing.T, gh *gatesuite.GitHub) *BrokerConfig {
 	}
 }
 
+func TestLoadBrokerConfigRequiresAnExplicitTokenSourceOrKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "broker.json")
+	if err := os.WriteFile(path, []byte(`{"repo_ids":{"o/r":42}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadBrokerConfig(path)
+	if err == nil || !strings.Contains(err.Error(), `token_source to "server"`) || !strings.Contains(err.Error(), `key_file`) {
+		t.Fatalf("LoadBrokerConfig error = %v, want both server token_source and local key_file fixes", err)
+	}
+}
+
+func TestLoadBrokerConfigServerSourceNeedsRepoIDsAndNoKey(t *testing.T) {
+	for name, raw := range map[string]string{
+		"valid server":         `{"token_source":"server","repo_ids":{"o/r":42}}`,
+		"legacy local default": `{"app_id":"1","installation_id":2,"key_file":"app.pem","repo_ids":{"o/r":42}}`,
+		"missing repos":        `{"token_source":"server"}`,
+		"has key":              `{"token_source":"server","key_file":"app.pem","repo_ids":{"o/r":42}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "broker.json")
+			if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadBrokerConfig(path)
+			if name == "valid server" || name == "legacy local default" {
+				wantSource := "server"
+				if name == "legacy local default" {
+					wantSource = "local"
+				}
+				if err != nil || cfg == nil || cfg.TokenSource != wantSource {
+					t.Fatalf("LoadBrokerConfig = (%+v, %v), want %s source config", cfg, err, wantSource)
+				}
+				if name == "valid server" {
+					tokens, err := cfg.tokens(&serverTokenSource{})
+					if err != nil || tokens == nil || tokens.Key != nil || tokens.Source == nil {
+						t.Fatalf("server config tokens = (%+v, %v), want source without local key", tokens, err)
+					}
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("LoadBrokerConfig(%s) succeeded, want refusal", raw)
+			}
+		})
+	}
+}
+
 // brokerFakeTools puts stand-in git and gh first on PATH and returns the dir.
 func brokerFakeTools(t *testing.T) {
 	t.Helper()
@@ -75,7 +122,7 @@ func TestRunBrokerUnchangedWhenOffOrUnconfigured(t *testing.T) {
 		"off": {sandbox.ModeOff, cfg}, "audit": {sandbox.ModeAudit, cfg}, "on without config": {sandbox.ModeOn, nil},
 	} {
 		env := map[string]string{}
-		rb, err := applyRunBroker(c.mode, true, c.cfg, env, quietLog())
+		rb, err := applyRunBroker(c.mode, true, c.cfg, nil, env, quietLog())
 		if err != nil || rb != nil || len(env) != 0 {
 			t.Errorf("%s: rb=%v err=%v env=%v, want no broker and an untouched env", name, rb, err, env)
 		}
@@ -89,7 +136,7 @@ func TestRunBrokerUnchangedWhenOffOrUnconfigured(t *testing.T) {
 func TestRunBrokerRefusedWithoutIsolation(t *testing.T) {
 	gh := gatesuite.NewGitHub(t, gatesuite.GitHubOptions{Repos: map[string]int64{"o/r": 42}})
 	env := map[string]string{}
-	rb, err := applyRunBroker(sandbox.ModeOn, false, brokerTestConfig(t, gh), env, quietLog())
+	rb, err := applyRunBroker(sandbox.ModeOn, false, brokerTestConfig(t, gh), nil, env, quietLog())
 	if err != nil || rb != nil || len(env) != 0 {
 		t.Fatalf("rb=%v err=%v env=%v, want no broker and an untouched env", rb, err, env)
 	}
@@ -107,7 +154,7 @@ func TestRunBrokerFakeAgentGHRefreshAndRevoke(t *testing.T) {
 	t.Cleanup(func() { multicaExe = os.Executable })
 
 	env := map[string]string{}
-	rb, err := applyRunBroker(sandbox.ModeOn, true, cfg, env, quietLog())
+	rb, err := applyRunBroker(sandbox.ModeOn, true, cfg, nil, env, quietLog())
 	if err != nil || rb == nil {
 		t.Fatalf("applyRunBroker: rb=%v err=%v", rb, err)
 	}
@@ -155,7 +202,7 @@ func TestRunBrokerFakeAgentGHRefreshAndRevoke(t *testing.T) {
 func TestRunBrokerStartRefusals(t *testing.T) {
 	gh := gatesuite.NewGitHub(t, gatesuite.GitHubOptions{Repos: map[string]int64{"o/r": 42}})
 	brokerFakeTools(t)
-	rb, err := applyRunBroker(sandbox.ModeOn, true, brokerTestConfig(t, gh), map[string]string{}, quietLog())
+	rb, err := applyRunBroker(sandbox.ModeOn, true, brokerTestConfig(t, gh), nil, map[string]string{}, quietLog())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +254,7 @@ func TestStartRunBrokerFromCheckout(t *testing.T) {
 	run(work, "push", "origin", "main")
 	run(work, "checkout", "-b", "agent/x/t1")
 
-	rb, err := applyRunBroker(sandbox.ModeOn, true, brokerTestConfig(t, gh), map[string]string{}, quietLog())
+	rb, err := applyRunBroker(sandbox.ModeOn, true, brokerTestConfig(t, gh), nil, map[string]string{}, quietLog())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +295,7 @@ func (a *countingAuthority) Complete(context.Context, string, string) error { re
 func TestRunBrokerFenceBeforeFirstCheckoutBindsTheLaterBroker(t *testing.T) {
 	gh := gatesuite.NewGitHub(t, gatesuite.GitHubOptions{Repos: map[string]int64{"o/r": 42}})
 	brokerFakeTools(t)
-	rb, err := applyRunBroker(sandbox.ModeOn, true, brokerTestConfig(t, gh), map[string]string{}, quietLog())
+	rb, err := applyRunBroker(sandbox.ModeOn, true, brokerTestConfig(t, gh), nil, map[string]string{}, quietLog())
 	if err != nil {
 		t.Fatal(err)
 	}

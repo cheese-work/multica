@@ -326,4 +326,34 @@ describe("useIssueDetailScrollRestore", () => {
 
     expect(scroller.scrollTop).toBe(500);
   });
+
+  it.each([
+    ["wheel", (el: HTMLElement) => fireEvent.wheel(el)],
+    ["touchstart", (el: HTMLElement) => fireEvent.touchStart(el)],
+    ["pointerdown", (el: HTMLElement) => fireEvent.pointerDown(el)],
+    ["a scroll key", (el: HTMLElement) => fireEvent.keyDown(el, { key: "PageDown" })],
+  ])("stops the retry loop the moment the reader scrolls (%s)", (_name, input) => {
+    const issueA = nextKey("issue-a");
+    const issueB = nextKey("issue-b");
+
+    const { getByTestId, rerender } = render(<Harness restoreKey={issueA} />);
+    const scroller = getByTestId("scroller") as HTMLElement;
+    flushNextAnimationFrame();
+    setScroll(scroller, 480);
+    rerender(<Harness restoreKey={issueB} />);
+    flushNextAnimationFrame();
+
+    rerender(<Harness restoreKey={issueA} />);
+    expect(scroller.scrollTop).toBe(480);
+
+    // The reader takes over; the loop must not write the saved offset back.
+    act(() => {
+      input(scroller);
+    });
+    setScroll(scroller, 300);
+    flushNextAnimationFrame();
+    flushNextAnimationFrame();
+    expect(scroller.scrollTop).toBe(300);
+    expect(rafCallbacks).toHaveLength(0);
+  });
 });
