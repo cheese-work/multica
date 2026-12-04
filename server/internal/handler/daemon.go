@@ -348,10 +348,11 @@ type DaemonRegisterRequest struct {
 	LaunchedBy      string   `json:"launched_by"` // "desktop" when spawned by the Electron app
 	// CLICommit/CLIOS/CLIArch identify the daemon build so the server can
 	// compute the per-runtime update verdict (CHE-2641). Older daemons omit them.
-	CLICommit string `json:"cli_commit"`
-	CLIOS     string `json:"cli_os"`
-	CLIArch   string `json:"cli_arch"`
-	Runtimes  []struct {
+	CLICommit     string                       `json:"cli_commit"`
+	CLIOS         string                       `json:"cli_os"`
+	CLIArch       string                       `json:"cli_arch"`
+	DaemonSandbox *protocol.DaemonSandboxState `json:"daemon_sandbox,omitempty"`
+	Runtimes      []struct {
 		Name        string `json:"name"`
 		RuntimeMode string `json:"runtime_mode,omitempty"`
 		Type        string `json:"type"`
@@ -834,7 +835,7 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 		// live request — the resource-save gate and the UI — decide from the
 		// same signal the claim path uses, instead of re-deriving it from a
 		// version string (MUL-5707).
-		metadata, _ := json.Marshal(map[string]any{
+		metadataFields := map[string]any{
 			"version":      runtime.Version,
 			"cli_version":  req.CLIVersion,
 			"cli_commit":   req.CLICommit,
@@ -842,7 +843,11 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 			"cli_arch":     req.CLIArch,
 			"launched_by":  req.LaunchedBy,
 			"capabilities": requestClientCapabilities(r),
-		})
+		}
+		if req.DaemonSandbox != nil {
+			metadataFields["daemon_sandbox"] = req.DaemonSandbox
+		}
+		metadata, _ := json.Marshal(metadataFields)
 
 		var registered db.AgentRuntime
 		var inserted bool
@@ -1085,7 +1090,7 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 				// worktree gates read the newest row. Omitting them made a failed
 				// profile look, for that window, like a daemon that advertises
 				// nothing (and now like a capability-blind server).
-				metadata, _ := json.Marshal(map[string]any{
+				metadataFields := map[string]any{
 					"version":                            "",
 					"cli_version":                        req.CLIVersion,
 					"cli_commit":                         req.CLICommit,
@@ -1096,7 +1101,11 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 					"runtime_profile_registration_error": true,
 					"runtime_profile_failure_reason":     reason,
 					"command_name":                       resolvedCommandName,
-				})
+				}
+				if req.DaemonSandbox != nil {
+					metadataFields["daemon_sandbox"] = req.DaemonSandbox
+				}
+				metadata, _ := json.Marshal(metadataFields)
 				return db.UpsertAgentRuntimeWithProfileParams{
 					WorkspaceID:     wsUUID,
 					DaemonID:        strToText(req.DaemonID),
