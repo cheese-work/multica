@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -15,6 +16,19 @@ import (
 	"testing"
 	"time"
 )
+
+type fakeServerTokenSource struct{ issuer *Tokens }
+
+func (s fakeServerTokenSource) Mint(ctx context.Context, repoID int64, perms map[string]string) (string, time.Time, error) {
+	grant, err := s.issuer.mint(ctx, repoID, perms)
+	return grant.token, grant.expires, err
+}
+
+type refusingTokenSource struct{ err error }
+
+func (s refusingTokenSource) Mint(context.Context, int64, map[string]string) (string, time.Time, error) {
+	return "", time.Time{}, s.err
+}
 
 // tokenRig is the A3a rig with the remote served over HTTP by the fake GitHub.
 func tokenRig(t testing.TB, mut func(*Pin)) (*rig, *fakeGitHub, *bytes.Buffer) {
@@ -60,6 +74,56 @@ func TestPushTokenIsOneRepositoryAndRevoked(t *testing.T) {
 	sum := sha256.Sum256([]byte(f.minted[0]))
 	if !strings.Contains(logs.String(), hex.EncodeToString(sum[:])[:8]) {
 		t.Fatalf("log lacks the token hash prefix:\n%s", logs)
+	}
+}
+
+func TestServerTokenSourcePushAndPRWithoutLocalKey(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	f := newFakeGitHub(t, r.remote)
+	r.pin.RemoteURL = f.srv.URL + "/git/remote.git"
+	r.pin.Slug = "o/r"
+	r.pin.Bases = []string{"main"}
+	issuer := f.tokens()
+	r.pin.Tokens = &Tokens{APIBase: f.srv.URL, Source: fakeServerTokenSource{issuer: issuer}}
+	r.start(t)
+	r.commits(t, 1)
+	title := "server token source"
+	result, err := PR(context.Background(), r.socket, PRRequest{Op: "create", Title: &title, Base: "main"})
+	if err != nil || result.Number == 0 {
+		t.Fatalf("PR create = (%+v, %v), want a created PR", result, err)
+	}
+	if err := Push(context.Background(), r.socket, r.work, io.Discard); err != nil {
+		if strings.Contains(err.Error(), "repository allowlist: cannot resolve push destination") {
+			t.Skipf("Host git guard blocks test-only fake remote push; CI runs the same case without that guard: %v", err)
+		}
+		t.Fatalf("Push without a local key: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.mints) != 2 || len(f.revoked) != 2 || len(f.prs) != 1 {
+		t.Fatalf("mints=%d revoked=%d PRs=%d, want push and PR tokens revoked and one PR", len(f.mints), len(f.revoked), len(f.prs))
+	}
+}
+
+func TestTokenRefusalFailsPush(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.pin.Slug = "o/r"
+	r.pin.Bases = []string{"main"}
+	r.pin.Tokens = &Tokens{Source: refusingTokenSource{err: errors.New("server refused: sandbox metadata mismatch")}}
+	r.start(t)
+	r.commits(t, 1)
+	started := time.Now()
+	err := Push(context.Background(), r.socket, r.work, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "sandbox metadata mismatch") {
+		t.Fatalf("Push error = %v, want the server refusal reason", err)
+	}
+	if elapsed := time.Since(started); elapsed >= operationDeadline {
+		t.Fatalf("refusal took %v, operation deadline is %v", elapsed, operationDeadline)
+	}
+	if got := r.remoteRef(t, r.pin.Ref); got != "" {
+		t.Fatalf("refused push changed remote ref to %s", got)
 	}
 }
 

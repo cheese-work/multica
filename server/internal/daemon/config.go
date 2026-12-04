@@ -97,13 +97,13 @@ const (
 	DefaultAutoUpdateCheckInterval = 6 * time.Hour // how often the daemon polls GitHub for a newer CLI release
 )
 
-// DefaultGCArtifactPatterns lists basename matches that the GC loop treats as
-// regenerable build artifacts. Kept conservative: only directories that are
-// always cheap to recreate (`pnpm install`, `next build`, `turbo build`). Things
-// like `dist/`, `build/`, `.cache/` or `.venv/` may legitimately hold source or
-// release output in some repos and are NOT included by default — set
-// MULTICA_GC_ARTIFACT_PATTERNS to extend the list per deployment.
-var DefaultGCArtifactPatterns = []string{"node_modules", ".next", ".turbo"}
+// DefaultGCArtifactPatterns lists artifact basenames. Language-specific names
+// are candidates only; the shared evaluator requires project, ignore, and
+// content evidence before GC reclaims them.
+var DefaultGCArtifactPatterns = []string{
+	"node_modules", ".next", ".turbo",
+	".gradle", "build", "target", ".venv", "__pycache__", ".pytest_cache",
+}
 
 // Config holds all daemon configuration.
 type Config struct {
@@ -125,6 +125,7 @@ type Config struct {
 	Broker                         *BrokerConfig         // MULTICA_BROKER_CONFIG: GitHub App for the per-run push/read broker; nil means none (CHE-2216 A4c)
 	Containment                    bool                  // MULTICA_CONTAINMENT: on gives each run a cgroup leaf (CHE-7168); off (default) is today's launch path
 	ContainmentRoot                string                // MULTICA_CONTAINMENT_ROOT: runs cgroup holding the leaves; empty derives it from the daemon's own cgroup
+	GoSlotDir                      string                // MULTICA_GO_SLOT_DIR: shared host Go admission slot directory; empty disables admission
 	ContainmentStateDir            string                // MULTICA_CONTAINMENT_STATE_DIR: attempt records; empty is <profile dir>/containment/attempts
 	ContainmentCharge              int64                 // MULTICA_CONTAINMENT_CHARGE_BYTES: memory charge recorded per attempt; required when containment is on until admission supplies it
 	RunBindingsDir                 string                // MULTICA_RUN_BINDINGS_DIR: opt-in private host registry for cooperative Codex and Claude task bindings
@@ -734,6 +735,7 @@ func LoadConfig(overrides Overrides) (Config, error) {
 		SandboxMode:                     sandboxMode,
 		Containment:                     containmentOn,
 		ContainmentRoot:                 strings.TrimSpace(os.Getenv("MULTICA_CONTAINMENT_ROOT")),
+		GoSlotDir:                       strings.TrimSpace(os.Getenv("MULTICA_GO_SLOT_DIR")),
 		ContainmentStateDir:             strings.TrimSpace(os.Getenv("MULTICA_CONTAINMENT_STATE_DIR")),
 		ContainmentCharge:               containmentCharge,
 		Broker:                          brokerCfg,

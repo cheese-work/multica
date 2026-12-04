@@ -165,6 +165,87 @@ func TestAnswerWakeOutcomeIsRequesterThenAssigneeOnceAllSettled(test *testing.T)
 	}
 }
 
+func TestPausedProjectDefersAnswerWakeUntilResumeOnce(test *testing.T) {
+	fixture, recorded, leader := squadActionFixture(test)
+	projectID := dbfx.Project(test, "paused decision wake", testutil.Cols{"status": "paused"})
+	dbfx.Exec(test, `UPDATE issue SET project_id = $1 WHERE id = $2`, projectID, fixture.issueID)
+	if got := dbfx.Count(test, `SELECT count(*) FROM issue i JOIN project p ON p.id = i.project_id WHERE i.id = $1 AND p.status = 'paused'`, fixture.issueID); got != 1 {
+		test.Fatalf("test issue has %d paused project rows, want 1", got)
+	}
+
+	if err := testHandler.deliverDecisionWakeReceipts(context.Background()); err != nil {
+		test.Fatal(err)
+	}
+	var outcome string
+	dbfx.QueryRow(test, `SELECT coalesce(wake_outcome, '') FROM decision_answer WHERE id = $1`, recorded.Answer.ID).Scan(&outcome)
+	if outcome != "deferred_project_paused" {
+		test.Fatalf("paused answer wake_outcome = %q, want deferred_project_paused", outcome)
+	}
+	for _, agent := range []string{fixture.agentID, leader} {
+		receiptID := receiptIDFor(test, fixture.decision.ID, agent)
+		if got := receiptStateOf(test, receiptID); got.Status != "pending" {
+			test.Fatalf("receipt for %s while paused = %+v, want pending", agent, got)
+		}
+		if got := receiptRetryOf(test, receiptID); got.Attempts != 0 || !got.Later {
+			test.Fatalf("receipt for %s while paused = %+v, want deferred without a failed attempt", agent, got)
+		}
+	}
+	if got := activeTaskCount(test, fixture.issueID); got != 0 {
+		test.Fatalf("paused project has %d active tasks, want none", got)
+	}
+
+	dbfx.Exec(test, `UPDATE project SET status = 'planned' WHERE id = $1`, projectID)
+	if err := testHandler.deliverDecisionWakeReceipts(context.Background()); err != nil {
+		test.Fatal(err)
+	}
+	if got := activeTaskCount(test, fixture.issueID); got != 2 {
+		test.Fatalf("resumed project has %d active tasks, want one per recipient", got)
+	}
+	for _, agent := range []string{fixture.agentID, leader} {
+		if got := receiptStateOf(test, receiptIDFor(test, fixture.decision.ID, agent)); got.Status != "delivered" || got.Outcome != "run_enqueued" {
+			test.Fatalf("receipt for %s after resume = %+v, want delivered run_enqueued", agent, got)
+		}
+	}
+	if err := testHandler.deliverDecisionWakeReceipts(context.Background()); err != nil {
+		test.Fatal(err)
+	}
+	if got := activeTaskCount(test, fixture.issueID); got != 2 {
+		test.Fatalf("second resume replay created %d active tasks, want 2 total", got)
+	}
+}
+
+func TestPausedReceiptsDoNotStarveActiveReceiptCandidates(test *testing.T) {
+	paused, _, pausedLeader := squadActionFixture(test)
+	projectID := dbfx.Project(test, "paused receipt batch", testutil.Cols{"status": "paused"})
+	dbfx.Exec(test, `UPDATE issue SET project_id = $1 WHERE id = $2`, projectID, paused.issueID)
+	dbfx.Exec(test, `
+		INSERT INTO decision_wake_receipt (id, event_id, event_seq, recipient_agent_id, role, next_attempt_at)
+		SELECT gen_random_uuid(), event.id, receipt.event_seq, gen_random_uuid(), 'requester', clock_timestamp() - interval '1 minute'
+		FROM generate_series(1, 98) AS n
+		CROSS JOIN decision_wake_receipt receipt
+		JOIN decision_wake_event event ON event.id = receipt.event_id
+		WHERE event.request_id = $1
+		LIMIT 98`, paused.decision.ID)
+
+	dbfx.Exec(test, `UPDATE agent SET name = 'wake worker leader paused' WHERE id = $1`, pausedLeader)
+	active, _, activeLeader := squadActionFixture(test)
+	dbfx.Exec(test, `DELETE FROM decision_wake_receipt WHERE id = $1`, receiptIDFor(test, active.decision.ID, activeLeader))
+	want := receiptIDFor(test, active.decision.ID, active.agentID)
+	if got := dbfx.Count(test, `SELECT count(*) FROM decision_wake_receipt receipt JOIN decision_wake_event event ON event.id = receipt.event_id JOIN decision_request request ON request.id = event.request_id JOIN issue ON issue.id = request.issue_id JOIN project ON project.id = issue.project_id WHERE receipt.status = 'pending' AND project.status = 'paused'`); got != 100 {
+		test.Fatalf("paused receipts = %d, want 100", got)
+	}
+
+	if err := testHandler.deliverDecisionWakeReceipts(context.Background()); err != nil {
+		test.Fatal(err)
+	}
+	if got := receiptStateOf(test, want); got.Status != "delivered" || got.Outcome != "run_enqueued" {
+		test.Fatalf("active receipt after one worker pass = %+v, want delivered run_enqueued", got)
+	}
+	if got := activeTaskCount(test, active.issueID); got != 1 {
+		test.Fatalf("active project has %d tasks after one worker pass, want one", got)
+	}
+}
+
 // CHE-2394 P3a carry-over (Terra P2): an archive that commits after the
 // eligibility reload must not let a dispatch settle as delivered.
 func TestReceiptDeliveryDoesNotDeliverToRecipientArchivedMidDelivery(test *testing.T) {
