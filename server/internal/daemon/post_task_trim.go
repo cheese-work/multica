@@ -52,6 +52,10 @@ func (d *Daemon) postTaskTerminalTrim(receipt execenv.TerminalReceipt, meta exec
 		return
 	}
 	defer claim.Release()
+	if d.isActiveEnvRoot(envRoot) || d.environments.servesFrom(envRoot) {
+		d.logger.Info("post-task trim skipped", "task", receipt.TaskID, "reason", "root_became_active")
+		return
+	}
 	pinned := claim.PinnedRoot()
 	pathInfo, err := os.Stat(envRoot)
 	if err != nil || !os.SameFile(pinnedInfo, pathInfo) {
@@ -75,6 +79,14 @@ func (d *Daemon) postTaskTerminalTrim(receipt execenv.TerminalReceipt, meta exec
 	currentMeta, err := execenv.ReadGCMetaRoot(pinned)
 	if err != nil || currentMeta.TaskID != receipt.TaskID || currentMeta.WorkspaceID != receipt.WorkspaceID {
 		d.logger.Info("post-task trim skipped", "task", receipt.TaskID, "reason", "task_metadata_changed", "error", err)
+		return
+	}
+	if currentMeta.LocalDirectory || currentMeta.Kind != execenv.GCKindIssue || strings.TrimSpace(currentMeta.IssueID) == "" {
+		d.logger.Info("post-task trim skipped", "task", receipt.TaskID, "reason", "ineligible_workdir")
+		return
+	}
+	if provenance.IssueID != currentMeta.IssueID {
+		d.logger.Info("post-task trim skipped", "task", receipt.TaskID, "reason", "issue_provenance_changed")
 		return
 	}
 	meta = *currentMeta

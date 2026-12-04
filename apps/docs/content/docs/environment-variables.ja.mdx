@@ -296,6 +296,8 @@ API key と base URL の両方が空の場合、このレイヤーは無効に�
 | `MULTICA_GC_ORPHAN_TTL` | `72h` | 持ち主が見つからないディレクトリを、変更がないまま何時間経ったら削除するか |
 | `MULTICA_GC_ARTIFACT_TTL` | `12h` | 実行終了からデーモンが再生成できる内容を削除するまでの時間。次の行のパターンは、まだ閉じていないタスクと、管理対象の作業ディレクトリを使う未アーカイブのチャットに適用される。デーモンが管理する Codex キャッシュにも同じ時間が適用される。`0` でこれらのキャッシュを保持する |
 | `MULTICA_GC_ARTIFACT_PATTERNS` | `node_modules,.next,.turbo,.gradle,build,target,.venv,__pycache__,.pytest_cache` | 再生成できるとみなすディレクトリ名（カンマ区切り）。設定するとデフォルトの一覧を**置き換える**ため、デフォルトも残したいなら一緒に書く。`/` や `\` を含む項目は無視される。言語固有の名前はプロジェクト、Git の ignore 状態、キャッシュ内容の検証が必要で、明示的に指定しても検証は省略されません。 |
+| `MULTICA_GC_POST_TASK_TRIM_ENABLED` | `false` | 終了レポートの確認後、対象となるビルド成果物を同期的に削除します。検証済みの管理対象 issue 作業ディレクトリだけが対象です。 |
+| `MULTICA_GC_POST_TASK_TRIM_TIMEOUT` | `2s` | タスク後の各削除処理に使う協調的な時間上限です。 |
 | `MULTICA_GC_REPO_TTL` | `30d` | どこからも参照されず worktree も残っていないベアリポジトリキャッシュを、チェックアウトがないまま何日経ったら削除するか。`0` で削除しない |
 | `MULTICA_GC_REPO_MAINTENANCE_ENABLED` | `true` | 古いエージェントブランチを消したあと、リポジトリキャッシュに `git reflog expire` と `git gc` を実行するか。`false` でこの手順だけを止める |
 | `MULTICA_GC_CODEX_SESSION_TTL` | `14d` | 使われていない Codex セッション記録を削除するまでの時間。`0` で削除しない |

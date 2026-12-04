@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 	"github.com/multica-ai/multica/server/internal/daemon/initctx"
 )
 
@@ -50,6 +51,7 @@ type persistedTerminalTaskReport struct {
 	CreatedAt             time.Time `json:"created_at"`
 	Kind                  string    `json:"kind"`
 	TaskID                string    `json:"task_id"`
+	WorkspaceID           string    `json:"workspace_id,omitempty"`
 	EnvRoot               string    `json:"env_root,omitempty"`
 	Output                string    `json:"output,omitempty"`
 	BranchName            string    `json:"branch_name,omitempty"`
@@ -149,6 +151,7 @@ func persistedTerminalReport(report terminalTaskReport, createdAt time.Time) (pe
 		CreatedAt:             createdAt.UTC(),
 		Kind:                  kind,
 		TaskID:                report.taskID,
+		WorkspaceID:           report.workspaceID,
 		EnvRoot:               report.envRoot,
 		Output:                report.output,
 		BranchName:            report.branchName,
@@ -186,6 +189,7 @@ func (record persistedTerminalTaskReport) terminalReport() (terminalTaskReport, 
 	return terminalTaskReport{
 		kind:                  kind,
 		taskID:                record.TaskID,
+		workspaceID:           record.WorkspaceID,
 		envRoot:               record.EnvRoot,
 		output:                record.Output,
 		branchName:            record.BranchName,
@@ -782,6 +786,22 @@ func (d *Daemon) replayPendingTerminalReports(ctx context.Context) (pending, del
 					quarantined = d.handleTerminalReportDeliveryError(ctx, item, err)
 				}
 				release()
+				if err == nil && item.report.envRoot != "" && item.report.workspaceID != "" {
+					var disposition string
+					switch item.report.kind {
+					case terminalTaskReportComplete:
+						disposition = "completed"
+					case terminalTaskReportFail:
+						disposition = "failed"
+					}
+					if disposition != "" {
+						d.postTaskTerminalTrim(execenv.TerminalReceipt{
+							TaskID: item.report.taskID, WorkspaceID: item.report.workspaceID,
+							EnvRoot: item.report.envRoot, Disposition: disposition,
+							AcknowledgedAt: time.Now().UTC(),
+						}, execenv.GCMeta{})
+					}
+				}
 				resultMu.Lock()
 				if err == nil {
 					remaining--

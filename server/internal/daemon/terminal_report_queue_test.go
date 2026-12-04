@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 )
 
 func TestTerminalReportStoreRoundTripAndPermissions(t *testing.T) {
@@ -28,6 +30,8 @@ func TestTerminalReportStoreRoundTripAndPermissions(t *testing.T) {
 	report := terminalTaskReport{
 		kind:                  terminalTaskReportComplete,
 		taskID:                "task-private",
+		workspaceID:           "workspace-private",
+		envRoot:               filepath.Join(t.TempDir(), "env-private"),
 		output:                "private final answer",
 		branchName:            "agent/private",
 		sessionID:             "session-private",
@@ -74,6 +78,64 @@ func TestTerminalReportStoreRoundTripAndPermissions(t *testing.T) {
 	}
 	if len(items) != 1 || items[0].report.output != report.output {
 		t.Fatalf("conflicting enqueue changed original payload: %+v", items)
+	}
+}
+
+func TestTerminalReportReplayAcknowledgementRunsPinnedTrim(t *testing.T) {
+	workspacesRoot := t.TempDir()
+	const workspaceID, taskID, issueID = "workspace-replay", "task-replay", "issue-replay"
+	envRoot, err := execenv.ResolveRootDir(execenv.RootDirParams{
+		WorkspacesRoot: workspacesRoot, WorkspaceID: workspaceID, TaskID: taskID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(envRoot, "node_modules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(envRoot, "node_modules", "cache.bin"), []byte("cache"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := json.Marshal(execenv.EnvRootOwner{WorkspaceID: workspaceID, TaskID: taskID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(envRoot, ".task_owner"), owner, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := execenv.WriteGCMeta(envRoot, execenv.GCMeta{
+		Kind: execenv.GCKindIssue, IssueID: issueID, WorkspaceID: workspaceID, TaskID: taskID,
+	}, slog.Default()); err != nil {
+		t.Fatal(err)
+	}
+	if err := execenv.WriteManagedEnvProvenance(envRoot, execenv.ManagedEnvProvenance{
+		WorkspaceID: workspaceID, IssueID: issueID, AgentID: "agent-replay",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	d := New(Config{
+		ServerBaseURL: "https://api.example.test", WorkspacesRoot: workspacesRoot, DaemonID: "daemon-replay",
+		GCPostTaskTrimEnabled: true, GCArtifactPatterns: []string{"node_modules"},
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	report := terminalTaskReport{
+		kind: terminalTaskReportComplete, taskID: taskID, workspaceID: workspaceID, envRoot: envRoot,
+	}
+	if err := d.terminalReports.enqueue(report); err != nil {
+		t.Fatalf("enqueue pending report: %v", err)
+	}
+	d.terminalReportSend = func(context.Context, terminalTaskReport, []time.Duration) error { return nil }
+	if pending, delivered := d.replayPendingTerminalReports(context.Background()); pending != 0 || delivered != 1 {
+		t.Fatalf("replay = pending:%d delivered:%d, want 0/1", pending, delivered)
+	}
+	if _, err := os.Stat(filepath.Join(envRoot, "node_modules")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("acknowledged replay retained eligible artifact: %v", err)
+	}
+	meta, err := execenv.ReadGCMeta(envRoot)
+	if err != nil {
+		t.Fatalf("read receipt metadata: %v", err)
+	}
+	if meta.TerminalReceipt == nil || meta.TerminalReceipt.TaskID != taskID || meta.TerminalReceipt.Disposition != "completed" {
+		t.Fatalf("terminal receipt = %+v", meta.TerminalReceipt)
 	}
 }
 
