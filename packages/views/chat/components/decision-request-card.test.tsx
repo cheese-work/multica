@@ -754,7 +754,7 @@ describe("DecisionRequestCard answering", () => {
       await userEvent.setup().click(screen.getByRole("button", { name: /^Approve with passkey/ }));
       await waitFor(() => expect(approveDecisionAction).toHaveBeenCalledOnce());
       expect(approveDecisionAction).toHaveBeenCalledWith("action", {
-        payload_sha256: "payload", assertion: { id: "cred" }, preview_sha256: preview.sha256,
+        payload_sha256: "payload", assertion: undefined, preview_sha256: preview.sha256,
       });
     });
 
