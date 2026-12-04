@@ -186,6 +186,10 @@ func TestCommentFixArgvPreservesSafeFlagsAndQuotesHostileValues(t *testing.T) {
 	if !strings.Contains(quoted, `\'`) || !strings.Contains(quoted, `'./screen one.png'`) {
 		t.Fatalf("hostile values were not shell-quoted literally: %q", quoted)
 	}
+	fix := `"$MULTICA_CLI_PATH" ` + quoteCommentCommand(argv)
+	if !strings.HasPrefix(fix, `"$MULTICA_CLI_PATH" issue comment add`) {
+		t.Fatalf("fix does not start with the runnable CLI invocation: %q", fix)
+	}
 }
 
 func TestFileOnlyAndBodylessDecisionInputsPassEvenWithUnverifiablePolicy(t *testing.T) {

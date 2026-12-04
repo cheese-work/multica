@@ -26,6 +26,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/multica-ai/multica/server/internal/cli"
+	"github.com/multica-ai/multica/server/internal/guard"
 	"github.com/multica-ai/multica/server/internal/util"
 )
 
@@ -3821,7 +3822,10 @@ func runIssueCommentAddBody(cmd *cobra.Command, args []string) error {
 }
 
 func finishIssueCommentAdd(ctx context.Context, client *cli.APIClient, cmd *cobra.Command, issueDisplay string, steerTargets []steerTarget, result map[string]any, replayed, resolveThread bool) error {
-	if replayed {
+	if suppressCommentSuccessStderr(cmd) {
+		// A file-only retry after policy failure must remain clean for agent
+		// JSON consumers; its POST result is the complete delivery receipt.
+	} else if replayed {
 		// An earlier attempt of this command already posted the comment; the
 		// server returned it without posting again or re-triggering anyone.
 		fmt.Fprintf(os.Stderr, "Comment was already posted to issue %s by an earlier attempt; not posted again.\n", issueDisplay)
@@ -3854,6 +3858,19 @@ func finishIssueCommentAdd(ctx context.Context, client *cli.APIClient, cmd *cobr
 		return nil
 	}
 	return cli.PrintJSON(os.Stdout, result)
+}
+
+func suppressCommentSuccessStderr(cmd *cobra.Command) bool {
+	if !agentCommentTask(cmd) {
+		return false
+	}
+	policy, _ := guard.PolicyFromEnv(os.Getenv)
+	if !policy.Lockdown() {
+		return false
+	}
+	file, _ := cmd.Flags().GetString("content-file")
+	stdin, _ := cmd.Flags().GetBool("content-stdin")
+	return file != "" && !cmd.Flags().Changed("content") && !stdin
 }
 
 // printSupersedeOutcomes reports, per superseded thread, whether the server

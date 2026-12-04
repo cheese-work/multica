@@ -23,9 +23,19 @@ func TestBuiltCLIRefusesAgentInlineCommentBeforeHTTP(t *testing.T) {
 	}
 
 	var requests int
+	var posts []map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
-		http.NotFound(w, r)
+		if r.Method == http.MethodPost {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			posts = append(posts, body)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"comment-test","content":"file-body"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"issue-test","identifier":"MUL-1"}`))
 	}))
 	defer server.Close()
 
@@ -74,8 +84,8 @@ func TestBuiltCLIRefusesAgentInlineCommentBeforeHTTP(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
 			runErr := cmd.Run()
-			if runErr == nil {
-				t.Fatal("built CLI accepted inline comment input from an agent task")
+			if runErr == nil || exitCode(runErr) != 1 {
+				t.Fatalf("exit error = %v, want exit code 1", runErr)
 			}
 			if got := stdout.String(); got != "" {
 				t.Fatalf("stdout = %q, want empty", got)
@@ -91,6 +101,10 @@ func TestBuiltCLIRefusesAgentInlineCommentBeforeHTTP(t *testing.T) {
 			if diagnostic["rule_id"] != "cli.comment.content_file_required" {
 				t.Fatalf("rule_id = %#v, want stable comment-content rule", diagnostic["rule_id"])
 			}
+			fix, _ := diagnostic["fix"].(string)
+			if !strings.HasPrefix(fix, `"$MULTICA_CLI_PATH" issue comment add`) {
+				t.Fatalf("fix = %q, want runnable CLI invocation", fix)
+			}
 			if strings.Contains(stderr.String(), "inline-sensitive-sentinel") || strings.Contains(stderr.String(), "mat_test-task-token") {
 				t.Fatalf("stderr leaked comment content or token: %q", stderr.String())
 			}
@@ -105,4 +119,104 @@ func TestBuiltCLIRefusesAgentInlineCommentBeforeHTTP(t *testing.T) {
 			}
 		})
 	}
+
+	stdinR, stdinW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdinCmd := exec.CommandContext(context.Background(), bin, "issue", "comment", "add", "MUL-1", "--content-stdin")
+	stdinCmd.Dir = t.TempDir()
+	stdinCmd.Stdin = stdinR
+	stdinCmd.Env = commentGateTestEnv(server.URL, policyPath, hex.EncodeToString(sum[:]))
+	var stdinOut, stdinErr bytes.Buffer
+	stdinCmd.Stdout, stdinCmd.Stderr = &stdinOut, &stdinErr
+	stdinDone := make(chan error, 1)
+	go func() { stdinDone <- stdinCmd.Run() }()
+	select {
+	case runErr := <-stdinDone:
+		_ = stdinW.Close()
+		_ = stdinR.Close()
+		if runErr == nil || exitCode(runErr) != 1 {
+			t.Fatalf("stdin refusal exit error = %v, want exit code 1", runErr)
+		}
+	case <-time.After(5 * time.Second):
+		_ = stdinCmd.Process.Kill()
+		_ = stdinW.Close()
+		_ = stdinR.Close()
+		<-stdinDone
+		t.Fatal("stdin refusal blocked while stdin remained open")
+	}
+	if stdinOut.Len() != 0 || requests != 0 {
+		t.Fatalf("stdin refusal stdout=%q, requests=%d; want empty stdout and zero HTTP requests", stdinOut.String(), requests)
+	}
+
+	mixed := exec.Command(bin, "issue", "comment", "add", "MUL-1", "--content-file", "reply.md", "--content", "inline-sensitive-sentinel")
+	mixed.Dir = t.TempDir()
+	mixed.Env = commentGateTestEnv(server.URL, policyPath, hex.EncodeToString(sum[:]))
+	var mixedOut, mixedErr bytes.Buffer
+	mixed.Stdout, mixed.Stderr = &mixedOut, &mixedErr
+	if runErr := mixed.Run(); runErr == nil || exitCode(runErr) != 1 {
+		t.Fatalf("mixed input exit error = %v, want exit code 1", runErr)
+	}
+	if mixedOut.Len() != 0 || requests != 0 {
+		t.Fatalf("mixed refusal stdout=%q, requests=%d; want empty stdout and zero HTTP requests", mixedOut.String(), requests)
+	}
+
+	for _, policyCase := range []struct {
+		name   string
+		data   []byte
+		digest string
+	}{
+		{name: "corrupt", data: []byte("{"), digest: ""},
+		{name: "missing", data: nil, digest: ""},
+		{name: "digest mismatch", data: []byte(policy), digest: strings.Repeat("0", 64)},
+	} {
+		t.Run("file-only-policy-"+policyCase.name, func(t *testing.T) {
+			badPolicy := filepath.Join(t.TempDir(), "policy.json")
+			if policyCase.name != "missing" {
+				if err := os.WriteFile(badPolicy, policyCase.data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			bodyPath := filepath.Join(t.TempDir(), "reply.md")
+			if err := os.WriteFile(bodyPath, []byte("file-body"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before := len(posts)
+			cmd := exec.Command(bin, "issue", "comment", "add", "MUL-1", "--content-file", bodyPath, "--parent", "parent-test", "--output", "json")
+			cmd.Dir = t.TempDir()
+			cmd.Env = commentGateTestEnv(server.URL, badPolicy, policyCase.digest)
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			if runErr := cmd.Run(); runErr != nil {
+				t.Fatalf("file-only delivery failed: %v; stderr=%q", runErr, stderr.String())
+			}
+			if !json.Valid(stdout.Bytes()) || stderr.Len() != 0 {
+				t.Fatalf("stdout=%q validJSON=%v stderr=%q", stdout.String(), json.Valid(stdout.Bytes()), stderr.String())
+			}
+			if len(posts) != before+1 || posts[before]["content"] != "file-body" || posts[before]["parent_id"] != "parent-test" {
+				t.Fatalf("POSTs = %#v; want one file-body POST with parent", posts[before:])
+			}
+		})
+	}
+}
+
+func commentGateTestEnv(serverURL, policyPath, digest string) []string {
+	return append(os.Environ(),
+		"MULTICA_SERVER_URL="+serverURL,
+		"MULTICA_WORKSPACE_ID=ws-test",
+		"MULTICA_TOKEN=mat_test-task-token",
+		"MULTICA_TASK_ID=task-test",
+		"MULTICA_AGENT_ID=agent-test",
+		"MULTICA_TASK_CONFIG_ROOT="+os.TempDir(),
+		"MULTICA_GUARD_POLICY="+policyPath,
+		"MULTICA_GUARD_POLICY_SHA256="+digest,
+	)
+}
+
+func exitCode(err error) int {
+	if exit, ok := err.(*exec.ExitError); ok {
+		return exit.ExitCode()
+	}
+	return -1
 }

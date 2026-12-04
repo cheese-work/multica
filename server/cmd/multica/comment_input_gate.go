@@ -159,15 +159,16 @@ func refuseAgentInlineComment(cmd *cobra.Command, args []string) error {
 	if len(args) > 0 {
 		issue = args[0]
 	}
-	fix := []string{"issue", "comment", "add", issue, "--content-file", "./reply.md"}
-	fix = appendSafeCommentFlags(cmd, fix)
+	fixArgv := []string{"issue", "comment", "add", issue, "--content-file", "./reply.md"}
+	fixArgv = appendSafeCommentFlags(cmd, fixArgv)
+	fix := `"$MULTICA_CLI_PATH" ` + quoteCommentCommand(fixArgv)
 	reason := "write the intended UTF-8 body to ./reply.md, then retry with --content-file; this refusal did not create or delete a draft"
 	line, _ := json.Marshal(commentInputRefusal{
 		RuleID:      commentContentFileRuleID,
 		RuleVersion: 1,
 		Reason:      reason,
-		FixArgv:     fix,
-		Fix:         quoteCommentCommand(fix),
+		FixArgv:     fixArgv,
+		Fix:         fix,
 	})
 	return &cli.UserMessageError{Msg: string(line)}
 }
