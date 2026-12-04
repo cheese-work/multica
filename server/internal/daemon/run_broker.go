@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,12 +26,57 @@ import (
 // with (CHE-2216 A4c). RepoIDs maps "owner/repo" (lower case) to the numeric
 // repository ID: the claim carries none, and a token request must name one.
 type BrokerConfig struct {
+	TokenSource    string           `json:"token_source"`
 	AppID          string           `json:"app_id"`
 	InstallationID int64            `json:"installation_id"`
 	KeyFile        string           `json:"key_file"`
 	APIBase        string           `json:"api_base"` // default https://api.github.com
 	ReadMarginSec  int              `json:"read_margin_seconds"`
 	RepoIDs        map[string]int64 `json:"repo_ids"`
+}
+
+type serverTokenSource struct {
+	client        *Client
+	daemonToken   string
+	taskID        string
+	launchPath    string
+	daemonSandbox daemonSandboxMetadata
+}
+
+type daemonSandboxMetadata struct {
+	Mode             string   `json:"mode"`
+	Isolated         bool     `json:"isolated"`
+	Broker           string   `json:"broker"`
+	UnsandboxedPaths []string `json:"unsandboxed_paths"`
+}
+
+func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[string]string) (string, time.Time, error) {
+	if s.client == nil || s.daemonToken == "" || s.taskID == "" || s.launchPath == "" {
+		return "", time.Time{}, errors.New("server token source is missing task credentials or launch path")
+	}
+	var response struct {
+		Token     string    `json:"token"`
+		ExpiresAt time.Time `json:"expires_at"`
+	}
+	path := fmt.Sprintf("/api/daemon/tasks/%s/github/token", url.PathEscape(s.taskID))
+	request := map[string]any{
+		"launch_path": s.launchPath, "repo_id": repoID, "permissions": perms,
+		"daemon_sandbox": s.daemonSandbox,
+	}
+	if err := s.client.postJSONWithToken(ctx, path, s.daemonToken, request, &response); err != nil {
+		return "", time.Time{}, fmt.Errorf("server token request: %w", err)
+	}
+	if response.Token == "" || response.ExpiresAt.IsZero() {
+		return "", time.Time{}, errors.New("server token response is missing token or expiry")
+	}
+	return response.Token, response.ExpiresAt, nil
+}
+
+func (d *Daemon) brokerTokenSource(task Task) broker.TokenSource {
+	if d.cfg.Broker == nil || d.cfg.Broker.TokenSource != "server" {
+		return nil
+	}
+	return &serverTokenSource{client: d.client, daemonToken: task.RemoteMCPDaemonToken, taskID: task.ID}
 }
 
 // LoadBrokerConfig reads MULTICA_BROKER_CONFIG. An empty path means no broker.
@@ -46,8 +92,26 @@ func LoadBrokerConfig(path string) (*BrokerConfig, error) {
 	if err := json.Unmarshal(b, &c); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
-	if c.AppID == "" || c.InstallationID <= 0 || c.KeyFile == "" || len(c.RepoIDs) == 0 {
-		return nil, fmt.Errorf("%s: app_id, installation_id, key_file and repo_ids are required", path)
+	if c.TokenSource == "" {
+		if c.KeyFile == "" {
+			return nil, fmt.Errorf("%s: set token_source to \"server\" or provide key_file for local tokens", path)
+		}
+		c.TokenSource = "local"
+	}
+	switch c.TokenSource {
+	case "local":
+		if c.AppID == "" || c.InstallationID <= 0 || c.KeyFile == "" || len(c.RepoIDs) == 0 {
+			return nil, fmt.Errorf("%s: local token source requires app_id, installation_id, key_file and repo_ids", path)
+		}
+	case "server":
+		if c.KeyFile != "" {
+			return nil, fmt.Errorf("%s: server token source must not set key_file", path)
+		}
+		if len(c.RepoIDs) == 0 {
+			return nil, fmt.Errorf("%s: server token source requires repo_ids", path)
+		}
+	default:
+		return nil, fmt.Errorf("%s: token_source must be \"local\" or \"server\"", path)
 	}
 	repos := make(map[string]int64, len(c.RepoIDs))
 	for slug, id := range c.RepoIDs {
@@ -57,7 +121,18 @@ func LoadBrokerConfig(path string) (*BrokerConfig, error) {
 	return &c, nil
 }
 
-func (c *BrokerConfig) tokens() (*broker.Tokens, error) {
+func (c *BrokerConfig) tokens(source broker.TokenSource) (*broker.Tokens, error) {
+	api := c.APIBase
+	if api == "" {
+		api = "https://api.github.com"
+	}
+	if c.TokenSource == "server" {
+		if source == nil {
+			return nil, errors.New("server token source is unavailable")
+		}
+		return &broker.Tokens{APIBase: api, Source: source,
+			ReadMargin: time.Duration(c.ReadMarginSec) * time.Second}, nil
+	}
 	raw, err := os.ReadFile(c.KeyFile)
 	if err != nil {
 		return nil, fmt.Errorf("read App key: %w", err)
@@ -65,10 +140,6 @@ func (c *BrokerConfig) tokens() (*broker.Tokens, error) {
 	key, err := jwt.ParseRSAPrivateKeyFromPEM(raw) // PKCS#1 or PKCS#8
 	if err != nil {
 		return nil, errors.New("parse App key failed") // never echo key material
-	}
-	api := c.APIBase
-	if api == "" {
-		api = "https://api.github.com"
 	}
 	return &broker.Tokens{APIBase: api, AppID: c.AppID, InstallationID: c.InstallationID, Key: key,
 		ReadMargin: time.Duration(c.ReadMarginSec) * time.Second}, nil
@@ -104,7 +175,7 @@ type runBroker struct {
 // isolated says the run sits behind enforced filesystem isolation that exposes
 // only its own broker socket. Without it every run shares the daemon UID, so
 // any run could connect to another run's socket: refuse to start a broker.
-func applyRunBroker(mode sandbox.Mode, isolated bool, cfg *BrokerConfig, agentEnv map[string]string, log *slog.Logger) (*runBroker, error) {
+func applyRunBroker(mode sandbox.Mode, isolated bool, cfg *BrokerConfig, source broker.TokenSource, agentEnv map[string]string, log *slog.Logger) (*runBroker, error) {
 	if mode != sandbox.ModeOn {
 		return nil, nil
 	}
@@ -116,7 +187,7 @@ func applyRunBroker(mode sandbox.Mode, isolated bool, cfg *BrokerConfig, agentEn
 		log.Warn("sandbox: no MULTICA_BROKER_CONFIG; run has no GitHub push or read path")
 		return nil, nil
 	}
-	tokens, err := cfg.tokens()
+	tokens, err := cfg.tokens(source)
 	if err != nil {
 		return nil, err
 	}
@@ -163,6 +234,7 @@ func applyRunBroker(mode sandbox.Mode, isolated bool, cfg *BrokerConfig, agentEn
 // brokerCheckout is what the first repo checkout of a run tells the broker.
 type brokerCheckout struct {
 	TaskID, RepoURL, Branch, Base, Objects string
+	LaunchPath                             string
 	Bases                                  []string
 	Policy                                 func(context.Context) ([]string, error)
 	// Elevation, when set, makes the run's pushes and PR operations elevated.
@@ -180,6 +252,12 @@ func (rb *runBroker) start(c brokerCheckout) error {
 	id, known := rb.cfg.RepoIDs[slug]
 	if !ok || !known {
 		return fmt.Errorf("broker: no GitHub repository ID configured for %s", c.RepoURL)
+	}
+	if source, ok := rb.tokens.Source.(*serverTokenSource); ok {
+		source.launchPath = c.LaunchPath
+		source.daemonSandbox = daemonSandboxMetadata{
+			Mode: "on", Isolated: true, Broker: "ready", UnsandboxedPaths: []string{},
+		}
 	}
 	b, err := broker.New(broker.Pin{
 		Repo: strconv.FormatInt(id, 10), Ref: "refs/heads/" + c.Branch, Base: c.Base,
@@ -281,7 +359,7 @@ func (d *Daemon) startRunBroker(t activeRepoCheckoutTask, req repoCheckoutReques
 	}
 	if err := t.Broker.start(brokerCheckout{
 		TaskID: t.TaskID, RepoURL: req.URL, Branch: res.BranchName, Base: base,
-		Objects: repocache.ObjectsDir(bare), Bases: bases, Policy: d.client.BrokerPolicy(req.WorkspaceID),
+		LaunchPath: res.Path, Objects: repocache.ObjectsDir(bare), Bases: bases, Policy: d.client.BrokerPolicy(req.WorkspaceID),
 	}); err != nil {
 		d.logger.Warn("run broker not started", "task_id", t.TaskID, "error", err)
 	}
