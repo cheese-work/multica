@@ -90,6 +90,9 @@ const (
 // LocalWorktreeParams describes the worktree Prepare should build for a
 // local_directory task running in worktree mode.
 type LocalWorktreeParams struct {
+	// GitIdentity, when supplied by the run's server token source, overrides
+	// the task worktree identity for agent and daemon-created commits.
+	GitIdentity GitIdentity
 	// LocalPath is the user's configured directory. It may be the repo root
 	// or any subdirectory of it; the worktree always covers the whole repo,
 	// and the agent's cwd is the matching subdirectory inside it.
@@ -158,6 +161,7 @@ func localWorktreeConversation(params PrepareParams) (key, id string) {
 // LocalWorktree is a prepared worktree plus everything the daemon needs to
 // finalize it after the agent exits.
 type LocalWorktree struct {
+	GitIdentity GitIdentity `json:"git_identity,omitempty"`
 	// GitRoot is the user's repository root — the repo that owns the branch.
 	GitRoot string
 	// Path is the worktree root inside the env root.
@@ -429,6 +433,7 @@ func PrepareLocalWorktree(params LocalWorktreeParams, logger *slog.Logger) (*Loc
 		userState:     userState,
 		priorState:    plan.priorState,
 		owner:         plan.owner,
+		GitIdentity:   params.GitIdentity,
 		taskID:        params.TaskID,
 		// A branch a sibling task forked because the conversation's own branch
 		// was busy is delivered once and never continued, so it records nothing.
@@ -448,7 +453,6 @@ func PrepareLocalWorktree(params LocalWorktreeParams, logger *slog.Logger) (*Loc
 			dropBranch(gitRoot, actualBranch, logger)
 		}
 	}
-
 	// Replay the user's directory into the worktree.
 	//
 	// A branch forked from HEAD carries none of it, so the whole snapshot goes
@@ -494,7 +498,7 @@ func PrepareLocalWorktree(params LocalWorktreeParams, logger *slog.Logger) (*Loc
 		// themselves. And `git diff <baseline>..<branch>` is then the agent's
 		// work on every branch, not only on the ones that started dirty.
 		if dirty || !plan.continues {
-			baseline, baseErr := commitBaseline(worktreePath, plan.continues, dirty)
+			baseline, baseErr := commitBaseline(worktreePath, plan.continues, dirty, params.GitIdentity)
 			if baseErr != nil {
 				// Without a baseline the task cannot tell the user's work from the
 				// agent's, so it would later commit the user's files as if the agent
@@ -840,7 +844,7 @@ func (w *LocalWorktree) AbortWithReason(err error) {
 // and that is the point: it is the branch's first commit of its own, the thing
 // that makes it distinguishable later from a branch the user creates at the
 // same place — see LocalWorktree.BaseCommit.
-func commitBaseline(worktreePath string, continued, dirty bool) (string, error) {
+func commitBaseline(worktreePath string, continued, dirty bool, identity ...GitIdentity) (string, error) {
 	message := "chore(agent): baseline — uncommitted work from the local directory"
 	switch {
 	case continued:
@@ -848,7 +852,7 @@ func commitBaseline(worktreePath string, continued, dirty bool) (string, error) 
 	case !dirty:
 		message = "chore(agent): baseline — the task worktree started here"
 	}
-	if _, err := commitEverything(worktreePath, message, !dirty); err != nil {
+	if _, err := commitEverything(worktreePath, message, !dirty, identity...); err != nil {
 		return "", err
 	}
 	tip, err := runGitTrimmed(worktreePath, "rev-parse", "--verify", "HEAD")
@@ -864,7 +868,7 @@ func commitBaseline(worktreePath string, continued, dirty bool) (string, error) 
 func (w *LocalWorktree) commitAll(logger *slog.Logger) (bool, error) {
 	// Never --allow-empty here: an empty commit would make a read-only turn look
 	// like it produced work and leave its branch behind.
-	return commitEverything(w.Path, "chore(agent): uncommitted changes from task", false)
+	return commitEverything(w.Path, "chore(agent): uncommitted changes from task", false, w.GitIdentity)
 }
 
 // agentCommitted reports whether head carries commits the agent made this
@@ -1024,7 +1028,7 @@ func deleteLeftoverRefs(gitRoot, branch string, logger *slog.Logger) {
 // commitEverything returns (false, nil) for the benign "there was nothing to
 // commit" case and (false, err) for a real failure — the distinction callers
 // need to decide whether the tree is safe to discard.
-func commitEverything(worktreePath, message string, allowEmpty bool) (bool, error) {
+func commitEverything(worktreePath, message string, allowEmpty bool, identity ...GitIdentity) (bool, error) {
 	if out, err := runGit(worktreePath, "add", "-A"); err != nil {
 		return false, fmt.Errorf("git add: %s: %w", strings.TrimSpace(out), err)
 	}
@@ -1033,7 +1037,7 @@ func commitEverything(worktreePath, message string, allowEmpty bool) (bool, erro
 	// failure here would mean losing the agent's work to save a lint run. Note
 	// it does NOT disable commit.gpgSign, which is why the caller has to treat
 	// a commit failure as "keep the worktree" rather than a warning.
-	args := append(commitIdentityArgs(worktreePath), "commit", "--no-verify")
+	args := append(commitIdentityArgs(worktreePath, identity...), "commit", "--no-verify")
 	if allowEmpty {
 		args = append(args, "--allow-empty")
 	}
@@ -1050,7 +1054,17 @@ func commitEverything(worktreePath, message string, allowEmpty bool) (bool, erro
 // commitIdentityArgs supplies a committer identity only when the repo doesn't
 // already have one. A repo with user.email configured keeps it, so commits
 // still look like they came from the user's own setup.
-func commitIdentityArgs(dir string) []string {
+type GitIdentity struct {
+	Name  string `json:"name,omitempty"`
+	Email string `json:"email,omitempty"`
+}
+
+func (i GitIdentity) valid() bool { return i.Name != "" && i.Email != "" }
+
+func commitIdentityArgs(dir string, identity ...GitIdentity) []string {
+	if len(identity) > 0 && identity[0].valid() {
+		return []string{"-c", "user.name=" + identity[0].Name, "-c", "user.email=" + identity[0].Email}
+	}
 	if email, err := runGitTrimmed(dir, "config", "user.email"); err == nil && email != "" {
 		return nil
 	}

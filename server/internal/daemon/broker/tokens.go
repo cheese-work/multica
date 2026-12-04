@@ -65,8 +65,8 @@ type Alert struct {
 }
 
 type grant struct {
-	token   string
-	expires time.Time
+	token    string
+	expires  time.Time
 	identity GitIdentity
 }
 

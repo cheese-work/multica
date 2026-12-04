@@ -88,6 +88,22 @@ func (d *Daemon) brokerTokenSource(task Task) broker.TokenSource {
 	return &serverTokenSource{client: d.client, daemonToken: task.RemoteMCPDaemonToken, taskID: task.ID}
 }
 
+// commitAuthorAppIdentity applies the workspace opt-in only to server-minted
+// identities. Missing, malformed, disabled, or local-source settings preserve
+// the repository's configured Git identity.
+func commitAuthorAppIdentity(settings json.RawMessage, cfg *BrokerConfig, identity broker.GitIdentity) broker.GitIdentity {
+	if cfg == nil || cfg.TokenSource != "server" {
+		return broker.GitIdentity{}
+	}
+	var workspaceSettings struct {
+		CommitAuthorApp bool `json:"commit_author_app"`
+	}
+	if len(settings) == 0 || json.Unmarshal(settings, &workspaceSettings) != nil || !workspaceSettings.CommitAuthorApp || identity.Name == "" || identity.Email == "" {
+		return broker.GitIdentity{}
+	}
+	return identity
+}
+
 // LoadBrokerConfig reads MULTICA_BROKER_CONFIG. An empty path means no broker.
 func LoadBrokerConfig(path string) (*BrokerConfig, error) {
 	if path == "" {

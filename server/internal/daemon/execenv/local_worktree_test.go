@@ -73,6 +73,43 @@ func TestCommitEverythingUsesAppIdentityForAuthorAndCommitter(t *testing.T) {
 	}
 }
 
+func TestLocalWorktreeAppIdentityCoversAgentBaselineAndDaemonFinalization(t *testing.T) {
+	repo := newTestRepo(t)
+	writeFile(t, filepath.Join(repo, "user.txt"), "user changes\n")
+	identity := GitIdentity{Name: "app[bot]", Email: "app[bot]@users.noreply.github.com"}
+	wt, err := PrepareLocalWorktree(LocalWorktreeParams{
+		LocalPath: repo, EnvRoot: t.TempDir(), AgentName: "J", TaskID: "app-identity-task", GitIdentity: identity,
+	}, worktreeTestLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertIdentity := func(dir, rev string) {
+		t.Helper()
+		got := gitRun(t, dir, "show", "-s", "--format=%an|%ae|%cn|%ce", rev)
+		want := identity.Name + "|" + identity.Email + "|" + identity.Name + "|" + identity.Email
+		if got != want {
+			t.Fatalf("%s author/committer = %q, want %q", rev, got, want)
+		}
+	}
+	assertIdentity(wt.Path, wt.BaseCommit)
+	writeFile(t, filepath.Join(wt.Path, "agent.txt"), "agent edit\n")
+	gitRun(t, wt.Path, "add", "agent.txt")
+	cmd := exec.Command("git", "-C", wt.Path, "commit", "-m", "agent commit")
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME="+identity.Name,
+		"GIT_AUTHOR_EMAIL="+identity.Email,
+		"GIT_COMMITTER_NAME="+identity.Name,
+		"GIT_COMMITTER_EMAIL="+identity.Email,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("agent commit: %v\n%s", err, out)
+	}
+	assertIdentity(wt.Path, "HEAD")
+	writeFile(t, filepath.Join(wt.Path, "daemon.txt"), "daemon finalization\n")
+	outcome := finalizeOK(t, wt)
+	assertIdentity(repo, outcome.Branch)
+}
+
 func buildTestRepoTemplate() (string, error) {
 	dir, err := os.MkdirTemp("", "multica-test-repo")
 	if err != nil {
