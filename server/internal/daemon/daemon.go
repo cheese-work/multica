@@ -494,9 +494,11 @@ type Daemon struct {
 	skillCache *SkillBundleCache
 	// launcher starts agent runs in the sandbox under enforcement on (CHE-6504);
 	// nil under off and audit.
-	launcher runLauncher
-	warmPool *agent.WarmSessionPool
-	logger   *slog.Logger
+	launcher  runLauncher
+	goSlotsMu sync.Mutex
+	goSlots   *goSlotManager
+	warmPool  *agent.WarmSessionPool
+	logger    *slog.Logger
 
 	// gitCALastErr is the last applyGitCACerts failure, so a persistent one
 	// (e.g. on Windows) is logged once rather than on every repo refresh.
@@ -2299,6 +2301,7 @@ func (d *Daemon) run(ctx context.Context, healthLn net.Listener) error {
 		}
 	}
 	defer healthLn.Close()
+	defer d.closeGoSlots()
 	defer func() {
 		if d.warmPool != nil && !d.warmPool.Close() {
 			d.cleanupUnconfirmed.Store(true)
