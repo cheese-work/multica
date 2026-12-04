@@ -209,7 +209,11 @@ func (h *Handler) daemonGitHubTokenRuntimeLive(ctx context.Context, runtime db.A
 			return alive[runtimeID]
 		}
 	}
-	return daemonGitHubTokenLastSeenLive(runtime.LastSeenAt.Time, time.Now())
+	now := time.Now
+	if h.githubDaemonTokenNow != nil {
+		now = h.githubDaemonTokenNow
+	}
+	return daemonGitHubTokenLastSeenLive(runtime.LastSeenAt.Time, now())
 }
 
 func daemonGitHubTokenLastSeenLive(lastSeen, now time.Time) bool {

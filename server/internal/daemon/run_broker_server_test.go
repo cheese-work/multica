@@ -3,10 +3,12 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,7 +35,7 @@ func TestServerTokenSourceRequestsTaskScopedToken(t *testing.T) {
 	defer server.Close()
 	client := &Client{baseURL: server.URL, client: server.Client()}
 	source := &serverTokenSource{client: client, daemonToken: "daemon-token", taskID: "task/one"}
-	source.launchPath = "/runs/task-one/worktree"
+	source.setLaunchPath("/runs/task-one/worktree")
 	source.daemonSandbox = protocol.DaemonSandboxState{Mode: "on", Isolated: true, Broker: "ready", UnsandboxedPaths: []string{"background", "script"}}
 	permissions := map[string]string{"contents": "write", "pull_requests": "write"}
 	token, actualExpiry, err := source.Mint(context.Background(), 42, permissions)
@@ -83,10 +85,45 @@ func TestServerTokenSourceReturnsServerRefusalWithoutFallback(t *testing.T) {
 	}))
 	defer server.Close()
 	source := &serverTokenSource{client: &Client{baseURL: server.URL, client: server.Client()}, daemonToken: "daemon-token", taskID: "task"}
-	source.launchPath = "/runs/task/worktree"
+	source.setLaunchPath("/runs/task/worktree")
 	source.daemonSandbox = protocol.DaemonSandboxState{Mode: "on", Isolated: true, Broker: "ready", UnsandboxedPaths: []string{"background", "script"}}
 	_, _, err := source.Mint(context.Background(), 42, map[string]string{"contents": "write"})
 	if err == nil || !strings.Contains(err.Error(), "sandbox metadata is not ready") {
 		t.Fatalf("Mint error = %v, want the server refusal reason", err)
 	}
+}
+
+func TestServerTokenSourceConcurrentLaunchPathAndMint(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"token": "installation-token", "expires_at": time.Now().Add(time.Hour)})
+	}))
+	defer server.Close()
+	source := &serverTokenSource{
+		client:      &Client{baseURL: server.URL, client: server.Client()},
+		daemonToken: "daemon-token", taskID: "task",
+	}
+	source.setLaunchPath("/runs/initial")
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		for i := 0; i < 1000; i++ {
+			source.setLaunchPath(fmt.Sprintf("/runs/%d", i))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		for i := 0; i < 100; i++ {
+			if _, _, err := source.Mint(context.Background(), 42, map[string]string{"contents": "write"}); err != nil {
+				t.Errorf("Mint: %v", err)
+				return
+			}
+		}
+	}()
+	close(start)
+	wg.Wait()
 }

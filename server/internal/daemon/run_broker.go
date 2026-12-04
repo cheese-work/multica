@@ -37,6 +37,7 @@ type BrokerConfig struct {
 }
 
 type serverTokenSource struct {
+	launchPathMu  sync.RWMutex
 	client        *Client
 	daemonToken   string
 	taskID        string
@@ -45,7 +46,10 @@ type serverTokenSource struct {
 }
 
 func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[string]string) (string, time.Time, error) {
-	if s.client == nil || s.daemonToken == "" || s.taskID == "" || s.launchPath == "" {
+	s.launchPathMu.RLock()
+	launchPath := s.launchPath
+	s.launchPathMu.RUnlock()
+	if s.client == nil || s.daemonToken == "" || s.taskID == "" || launchPath == "" {
 		return "", time.Time{}, errors.New("server token source is missing task credentials or launch path")
 	}
 	var response struct {
@@ -54,7 +58,7 @@ func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[st
 	}
 	path := fmt.Sprintf("/api/daemon/tasks/%s/github/token", url.PathEscape(s.taskID))
 	request := map[string]any{
-		"launch_path": s.launchPath, "repo_id": repoID, "permissions": perms,
+		"launch_path": launchPath, "repo_id": repoID, "permissions": perms,
 		"daemon_sandbox": s.daemonSandbox,
 	}
 	if err := s.client.postJSONWithToken(ctx, path, s.daemonToken, request, &response); err != nil {
@@ -64,6 +68,12 @@ func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[st
 		return "", time.Time{}, errors.New("server token response is missing token or expiry")
 	}
 	return response.Token, response.ExpiresAt, nil
+}
+
+func (s *serverTokenSource) setLaunchPath(path string) {
+	s.launchPathMu.Lock()
+	s.launchPath = path
+	s.launchPathMu.Unlock()
 }
 
 func (d *Daemon) brokerTokenSource(task Task) broker.TokenSource {
@@ -251,7 +261,7 @@ func (rb *runBroker) start(c brokerCheckout) error {
 		return fmt.Errorf("broker: no GitHub repository ID configured for %s", c.RepoURL)
 	}
 	if source, ok := rb.tokens.Source.(*serverTokenSource); ok {
-		source.launchPath = c.LaunchPath
+		source.setLaunchPath(c.LaunchPath)
 	}
 	b, err := broker.New(broker.Pin{
 		Repo: strconv.FormatInt(id, 10), Ref: "refs/heads/" + c.Branch, Base: c.Base,
