@@ -12,6 +12,20 @@ import (
 	"testing"
 )
 
+func TestRecognizedPythonMagic(t *testing.T) {
+	for _, magic := range [][]byte{
+		{0xf3, 0x0d, 0x0d, 0x0a}, // Python 3.13
+		{0x2b, 0x0e, 0x0d, 0x0a}, // Python 3.14
+	} {
+		if !recognizedPythonMagic(magic) {
+			t.Errorf("recognizedPythonMagic(% x) = false, want true", magic)
+		}
+	}
+	if recognizedPythonMagic([]byte{0xff, 0x0d, 0x0d, 0x0a}) {
+		t.Error("recognizedPythonMagic accepted an unknown Python magic")
+	}
+}
+
 func TestDefaultGCArtifactPatternsIncludeConditionalLanguageCaches(t *testing.T) {
 	patterns := make(map[string]struct{}, len(DefaultGCArtifactPatterns))
 	for _, pattern := range DefaultGCArtifactPatterns {
