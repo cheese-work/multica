@@ -187,15 +187,31 @@ func TestReviewLoop_ThreeDistinctHeadsAcrossReplacementPRsGoToNeedDecision(t *te
 
 func TestReviewLoop_RepeatedChangesHeadDoesNotConsumeDistinctHeadLimit(t *testing.T) {
 	l := newReviewLoop(t)
+	priorPR := l.newPR(t, "same-head")
 	for range 2 {
 		dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details)
-			SELECT workspace_id, id, 'agent', $2, 'review_changes_requested', jsonb_build_object('head_sha', 'same-head') FROM issue WHERE id = $1`,
-			l.issueID, l.agentID)
+			SELECT workspace_id, id, 'agent', $2, 'review_changes_requested', jsonb_build_object('pull_request_id', $3::text, 'head_sha', 'same-head') FROM issue WHERE id = $1`,
+			l.issueID, l.agentID, priorPR)
 	}
 	l.linkPR(t, "next-head")
 	l.verdict(t, "in_progress", finding("P1")).Want(http.StatusOK)
 	if status, _, _ := issueStatusAndAssignee(t, l.issueID); status != "in_progress" {
 		t.Fatalf("status after a repeated head and one new head = %q, want in_progress", status)
+	}
+}
+
+func TestReviewLoop_RepeatedCurrentChangesHeadDoesNotConsumeLimit(t *testing.T) {
+	l := newReviewLoop(t)
+	prID := l.linkPR(t, reviewHeadB)
+	for _, head := range []string{reviewHeadA, reviewHeadB} {
+		dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details)
+			SELECT workspace_id, id, 'agent', $2, 'review_changes_requested', jsonb_build_object('pull_request_id', $3::text, 'head_sha', $4::text) FROM issue WHERE id = $1`,
+			l.issueID, l.agentID, prID, head)
+	}
+
+	l.verdict(t, "in_progress", finding("P1")).Want(http.StatusOK)
+	if status, _, _ := issueStatusAndAssignee(t, l.issueID); status != "in_progress" {
+		t.Fatalf("status after repeating the current head = %q, want in_progress", status)
 	}
 }
 

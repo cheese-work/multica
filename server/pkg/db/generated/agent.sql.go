@@ -7431,6 +7431,33 @@ func (q *Queries) HasActiveTaskForIssueAndAgentInThread(ctx context.Context, arg
 	return has_active, err
 }
 
+const hasChangesRoundForHead = `-- name: HasChangesRoundForHead :one
+SELECT EXISTS (
+    SELECT 1 FROM activity_log a
+    WHERE a.issue_id = $1::uuid
+      AND a.action = 'review_changes_requested'
+      AND COALESCE(a.details->>'pull_request_id', '') <> ''
+      AND COALESCE(a.details->>'head_sha', '') = $2::text
+      AND a.created_at > COALESCE((
+          SELECT max(m.created_at) FROM activity_log m
+          WHERE m.issue_id = $1::uuid AND m.action IN ('review_passed', 'review_rounds_capped')
+      ), '-infinity'::timestamptz)
+)
+`
+
+type HasChangesRoundForHeadParams struct {
+	IssueID pgtype.UUID `json:"issue_id"`
+	HeadSha string      `json:"head_sha"`
+}
+
+// Whether this head already consumed a CHANGES round since the last PASS or cap.
+func (q *Queries) HasChangesRoundForHead(ctx context.Context, arg HasChangesRoundForHeadParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasChangesRoundForHead, arg.IssueID, arg.HeadSha)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const hasPendingAssignmentTaskForAgent = `-- name: HasPendingAssignmentTaskForAgent :one
 SELECT EXISTS (
   SELECT 1 FROM agent_task_queue

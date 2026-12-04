@@ -4051,6 +4051,20 @@ WHERE a.issue_id = $1 AND a.action IN ('review_changes_requested', 'review_hando
     WHERE m.issue_id = $1 AND m.action IN ('review_passed', 'review_rounds_capped')
   ), '-infinity'::timestamptz);
 
+-- name: HasChangesRoundForHead :one
+-- Whether this head already consumed a CHANGES round since the last PASS or cap.
+SELECT EXISTS (
+    SELECT 1 FROM activity_log a
+    WHERE a.issue_id = @issue_id::uuid
+      AND a.action = 'review_changes_requested'
+      AND COALESCE(a.details->>'pull_request_id', '') <> ''
+      AND COALESCE(a.details->>'head_sha', '') = @head_sha::text
+      AND a.created_at > COALESCE((
+          SELECT max(m.created_at) FROM activity_log m
+          WHERE m.issue_id = @issue_id::uuid AND m.action IN ('review_passed', 'review_rounds_capped')
+      ), '-infinity'::timestamptz)
+);
+
 -- name: TaskPassedWorkOn :one
 -- Whether a run posted a comment on its issue, started another agent run
 -- there, or left an enabled wakeup waiting on it: a squad leader run that did

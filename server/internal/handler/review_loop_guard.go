@@ -256,7 +256,7 @@ func (h *Handler) guardChangesVerdict(ctx context.Context, q *db.Queries, prev d
 	if !validCategories(caller.findings, required) {
 		return errCategoryRequired
 	}
-	prID, _ := runReviewHead(caller.run)
+	prID, head := runReviewHead(caller.run)
 	prior, err := q.ListPriorChangesFindingsForPR(ctx, db.ListPriorChangesFindingsForPRParams{IssueID: prev.ID, PullRequestID: prID})
 	if err != nil {
 		return err
@@ -268,7 +268,14 @@ func (h *Handler) guardChangesVerdict(ctx context.Context, q *db.Queries, prev d
 	if err != nil {
 		return err
 	}
-	if earlier+1 >= maxChangesRounds && def.Has(statusNeedDecision) {
+	alreadyCounted := false
+	if prID != "" && head != "" {
+		alreadyCounted, err = q.HasChangesRoundForHead(ctx, db.HasChangesRoundForHeadParams{IssueID: prev.ID, HeadSha: head})
+		if err != nil {
+			return err
+		}
+	}
+	if !alreadyCounted && earlier+1 >= maxChangesRounds && def.Has(statusNeedDecision) {
 		params.Status = pgtype.Text{String: statusNeedDecision, Valid: true}
 	}
 	return nil

@@ -98,13 +98,14 @@ func TestRoundCap_FourthEntryIntoReviewGoesToNeedDecision(t *testing.T) {
 	}
 }
 
-func TestRoundCap_ThreeOrdinaryEntriesDoNotTripRecoveryBound(t *testing.T) {
+func TestRoundCap_FourOrdinaryEntriesDoNotTripRecoveryBound(t *testing.T) {
 	c := newRoundCap(t)
-	c.activity(t, "status_changed", "in_progress", "agent_review", 200)
-	c.activity(t, "status_changed", "in_progress", "agent_review", 100)
+	for _, ago := range []int{300, 200, 100} {
+		c.activity(t, "status_changed", "in_progress", "agent_review", ago)
+	}
 	c.enterReview(t)
 	if got := c.status(t); got != "agent_review" {
-		t.Fatalf("status after the 3rd entry = %q, want agent_review", got)
+		t.Fatalf("status after the 4th ordinary entry = %q, want agent_review", got)
 	}
 }
 
