@@ -816,7 +816,7 @@ var requiredConcurrentIndexes = map[string]requiredConcurrentIndex{
 	"99zzz96_issue_wakeup_done_prereq_idx": {
 		IndexRegclass: "idx_issue_wakeup_done_prereq_lookup",
 		TableRegclass: "issue_wakeup",
-		Columns:       []string{"workspace_id", "(condition ->> 'issue_id'::text)"},
+		Columns:       []string{"workspace_id", "((condition ->> 'issue_id'::text))"},
 		Predicate:     "enabled AND disabled_at IS NULL AND condition->>'type'::text = 'other_issue'::text AND condition->>'state'::text = 'done'::text",
 	},
 	"586_wakeup_aggregate_budget_identity_index": {
