@@ -77,12 +77,9 @@ func newRig(t testing.TB) *rig {
 		socket: filepath.Join(root, "b.sock"),
 	}
 	seed := filepath.Join(root, "seed")
-	for _, d := range []string{r.remote, seed} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(seed, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	git(t, r.remote, "init", "--bare", "-b", "main")
 	git(t, seed, "init", "-b", "main")
 	for f, body := range map[string]string{"AGENTS.md": "rules\n", ".github/ci.yml": "ci\n", "src/a.go": "package a\n"} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(seed, f)), 0o755); err != nil {
@@ -94,8 +91,8 @@ func newRig(t testing.TB) *rig {
 	}
 	git(t, seed, "add", ".")
 	git(t, seed, "commit", "-m", "base")
-	git(t, seed, "push", r.remote, "main")
 	r.base = git(t, seed, "rev-parse", "HEAD")
+	git(t, root, "clone", "--bare", seed, r.remote)
 	git(t, root, "clone", "--bare", r.remote, r.cache)
 	git(t, root, "clone", "--shared", "--no-checkout", r.cache, r.work)
 	git(t, r.work, "checkout", "-b", r.branch, r.base)
