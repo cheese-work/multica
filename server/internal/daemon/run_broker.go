@@ -393,6 +393,15 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 		d.logger.Warn("run broker not started", "task_id", t.TaskID, "reason", "default branch or HEAD unresolved")
 		return nil
 	}
+	if t.Broker.tokens != nil {
+		if source, ok := t.Broker.tokens.Source.(*serverTokenSource); ok {
+			source.setLaunchPath(res.Path)
+		}
+	}
+	if err := d.applyCommitAuthorAppIdentity(ctx, t.Broker, req.WorkspaceID, req.URL, res.Path); err != nil {
+		t.Broker.Close()
+		return err
+	}
 	if err := t.Broker.start(brokerCheckout{
 		TaskID: t.TaskID, RepoURL: req.URL, Branch: res.BranchName, Base: base,
 		LaunchPath: res.Path, Objects: repocache.ObjectsDir(bare), Bases: bases, Policy: d.client.BrokerPolicy(req.WorkspaceID),
@@ -400,7 +409,7 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 		d.logger.Warn("run broker not started", "task_id", t.TaskID, "error", err)
 		return nil
 	}
-	return d.applyCommitAuthorAppIdentity(ctx, t.Broker, req.WorkspaceID, req.URL, res.Path)
+	return nil
 }
 
 func (d *Daemon) applyCommitAuthorAppIdentity(ctx context.Context, rb *runBroker, workspaceID, repoURL, checkoutPath string) error {

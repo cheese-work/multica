@@ -2,8 +2,10 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/multica-ai/multica/server/internal/daemon/broker"
 	"github.com/multica-ai/multica/server/internal/daemon/gatesuite"
 	"github.com/multica-ai/multica/server/internal/daemon/repocache"
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
@@ -263,6 +266,11 @@ func TestRepoCheckoutCommitAuthorAppIdentityMatrix(t *testing.T) {
 				t.Fatalf("mint calls = %d, want %d", got, c.wantMint)
 			}
 			if c.wantStatus != http.StatusOK {
+				if c.refuseMint {
+					if err := broker.Push(context.Background(), rb.Socket, workDir, io.Discard); err == nil {
+						t.Fatal("expected broker.Push to be refused when App identity mint fails")
+					}
+				}
 				return
 			}
 			if c.wantMint > 0 && revokeCalls.Load() != c.wantMint {
