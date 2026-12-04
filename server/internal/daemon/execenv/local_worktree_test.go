@@ -59,7 +59,7 @@ func TestCommitEverythingUsesAppIdentityForAuthorAndCommitter(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "agent.txt"), []byte("agent work\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	identity := GitIdentity{Name: "c00-multicado[bot]", Email: "c00-multicado[bot]@users.noreply.github.com"}
+	identity := GitIdentity{Name: "multica-test-app[bot]", Email: "multica-test-app[bot]@users.noreply.github.com"}
 	if committed, err := commitEverything(repo, "agent work", false, identity); err != nil || !committed {
 		t.Fatalf("commitEverything = (%t, %v), want a commit", committed, err)
 	}
@@ -67,7 +67,7 @@ func TestCommitEverythingUsesAppIdentityForAuthorAndCommitter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read commit identity: %v", err)
 	}
-	want := "c00-multicado[bot]|c00-multicado[bot]@users.noreply.github.com|c00-multicado[bot]|c00-multicado[bot]@users.noreply.github.com"
+	want := "multica-test-app[bot]|multica-test-app[bot]@users.noreply.github.com|multica-test-app[bot]|multica-test-app[bot]@users.noreply.github.com"
 	if got := strings.TrimSpace(string(out)); got != want {
 		t.Fatalf("commit author/committer = %q, want %q", got, want)
 	}

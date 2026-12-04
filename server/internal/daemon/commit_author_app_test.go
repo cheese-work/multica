@@ -107,7 +107,7 @@ func TestRepoCheckoutCommitAuthorAppIdentityMatrix(t *testing.T) {
 		wantIdentity string
 	}
 	const hostIdent = "Host Explicit Author|host-author@example.com|Host User|host@example.com"
-	const appIdent = "c00-multicado[bot]|c00-multicado[bot]@users.noreply.github.com|c00-multicado[bot]|c00-multicado[bot]@users.noreply.github.com"
+	const appIdent = "multica-test-app[bot]|multica-test-app[bot]@users.noreply.github.com|multica-test-app[bot]|multica-test-app[bot]@users.noreply.github.com"
 
 	cases := []tc{
 		{
@@ -209,7 +209,7 @@ func TestRepoCheckoutCommitAuthorAppIdentityMatrix(t *testing.T) {
 					_ = json.NewEncoder(w).Encode(map[string]any{
 						"token":      "ghs_server_identity_tok",
 						"expires_at": time.Now().Add(time.Hour).UTC(),
-						"bot_login":  "c00-multicado[bot]",
+						"bot_login":  "multica-test-app[bot]",
 					})
 				default:
 					http.NotFound(w, r)
@@ -357,7 +357,7 @@ func TestRepoCheckoutCommitAuthorAppRevertsToHostWhenToggledOff(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"token":      "ghs_server_identity_tok",
 				"expires_at": time.Now().Add(time.Hour).UTC(),
-				"bot_login":  "c00-multicado[bot]",
+				"bot_login":  "multica-test-app[bot]",
 			})
 		default:
 			http.NotFound(w, r)
@@ -410,7 +410,7 @@ func TestRepoCheckoutCommitAuthorAppRevertsToHostWhenToggledOff(t *testing.T) {
 			return runGitAt(res.Path, "show", "-s", "--format=%an|%ae|%cn|%ce", "HEAD")
 		}
 		gotOn := runCheckout("task-on-" + mode)
-		if wantApp := "c00-multicado[bot]|c00-multicado[bot]@users.noreply.github.com|c00-multicado[bot]|c00-multicado[bot]@users.noreply.github.com"; gotOn != wantApp {
+		if wantApp := "multica-test-app[bot]|multica-test-app[bot]@users.noreply.github.com|multica-test-app[bot]|multica-test-app[bot]@users.noreply.github.com"; gotOn != wantApp {
 			t.Fatalf("%s on: identity = %q, want %q", mode, gotOn, wantApp)
 		}
 		currentSettings.Store(`{"commit_author_app":false}`)

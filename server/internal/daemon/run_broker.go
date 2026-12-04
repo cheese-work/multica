@@ -21,6 +21,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/daemon/broker"
 	"github.com/multica-ai/multica/server/internal/daemon/repocache"
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 // BrokerConfig is the GitHub App the per-run push/read broker mints tokens
@@ -42,14 +43,7 @@ type serverTokenSource struct {
 	daemonToken   string
 	taskID        string
 	launchPath    string
-	daemonSandbox daemonSandboxMetadata
-}
-
-type daemonSandboxMetadata struct {
-	Mode             string   `json:"mode"`
-	Isolated         bool     `json:"isolated"`
-	Broker           string   `json:"broker"`
-	UnsandboxedPaths []string `json:"unsandboxed_paths"`
+	daemonSandbox protocol.DaemonSandboxState
 }
 
 func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[string]string) (string, time.Time, broker.GitIdentity, error) {
@@ -90,20 +84,16 @@ func (s *serverTokenSource) setLaunchPath(path string) {
 	s.launchPathMu.Unlock()
 }
 
-func (s *serverTokenSource) setCheckoutSandbox(path string, sandbox daemonSandboxMetadata) {
-	s.launchPathMu.Lock()
-	s.launchPath = path
-	s.daemonSandbox = sandbox
-	s.launchPathMu.Unlock()
-}
-
 var appBotLogin = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\[bot\]$`)
 
 func (d *Daemon) brokerTokenSource(task Task) broker.TokenSource {
 	if d.cfg.Broker == nil || d.cfg.Broker.TokenSource != "server" {
 		return nil
 	}
-	return &serverTokenSource{client: d.client, daemonToken: task.RemoteMCPDaemonToken, taskID: task.ID}
+	return &serverTokenSource{
+		client: d.client, daemonToken: task.RemoteMCPDaemonToken, taskID: task.ID,
+		daemonSandbox: d.sandboxState,
+	}
 }
 
 func commitAuthorAppEnabled(settings json.RawMessage) bool {
@@ -301,9 +291,7 @@ func (rb *runBroker) start(c brokerCheckout) error {
 		return fmt.Errorf("broker: no GitHub repository ID configured for %s", c.RepoURL)
 	}
 	if source, ok := rb.tokens.Source.(*serverTokenSource); ok {
-		source.setCheckoutSandbox(c.LaunchPath, daemonSandboxMetadata{
-			Mode: "on", Isolated: true, Broker: "ready", UnsandboxedPaths: []string{},
-		})
+		source.setLaunchPath(c.LaunchPath)
 	}
 	b, err := broker.New(broker.Pin{
 		Repo: strconv.FormatInt(id, 10), Ref: "refs/heads/" + c.Branch, Base: c.Base,

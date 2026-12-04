@@ -93,7 +93,7 @@ func TestLoadBrokerConfigServerSourceNeedsRepoIDsAndNoKey(t *testing.T) {
 }
 
 func TestCommitAuthorAppSettingAndTokenSourceMatrix(t *testing.T) {
-	identity := broker.GitIdentity{Name: "c00-multicado[bot]", Email: "c00-multicado[bot]@users.noreply.github.com"}
+	identity := broker.GitIdentity{Name: "multica-test-app[bot]", Email: "multica-test-app[bot]@users.noreply.github.com"}
 	for _, tc := range []struct {
 		name     string
 		settings string

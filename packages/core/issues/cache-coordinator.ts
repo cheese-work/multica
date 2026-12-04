@@ -675,7 +675,7 @@ export function invalidateSidebarListsForIssue(
 /** True when any object part of a query key encodes the requested ordering.
  * Bucketed, flat and grouped surfaces use `sort_by`; server Table queries use
  * the nested `sort.field` contract. */
-function queryKeyHasSort(key: QueryKey, field: string): boolean {
+export function queryKeyHasSort(key: QueryKey, field: string): boolean {
   return key.some(
     (part) => {
       if (!part || typeof part !== "object" || Array.isArray(part)) return false;
