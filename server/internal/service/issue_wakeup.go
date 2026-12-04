@@ -1827,7 +1827,10 @@ func (s *IssueWakeupService) dispatch(ctx context.Context, prev db.IssueWakeup) 
 					if err != nil {
 						return err
 					}
-					if err := q.AdvanceIssueWakeup(ctx, db.AdvanceIssueWakeupParams{ID: w.ID, Enabled: w.Enabled, NextFireAt: next}); err != nil {
+					if err := q.AdvanceIssueWakeup(ctx, db.AdvanceIssueWakeupParams{
+						ID: w.ID, Enabled: w.Enabled, NextFireAt: next,
+						LastError: pgtype.Text{String: "Deferred: declared wakeup inputs are unchanged since the last run.", Valid: true},
+					}); err != nil {
 						return err
 					}
 					if fresh {
@@ -1925,6 +1928,22 @@ func (s *IssueWakeupService) dispatch(ctx context.Context, prev db.IssueWakeup) 
 		// one-shot or condition wakeup is consumed here and does not fire after
 		// a resume (CHE-5066).
 		if pausedErr := guardAgentNotPaused(ctx, q, w.AgentID); errors.Is(pausedErr, ErrAgentPaused) {
+			// A paused wakeup owner must not consume the firing when the issue
+			// already has an active, authorized agent assignee. Repoint the rule
+			// transactionally and leave its receipt pending for the next pass.
+			if issue.AssigneeType.String == "agent" && issue.AssigneeID.Valid && issue.AssigneeID != w.AgentID {
+				fallback, fallbackErr := q.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: issue.AssigneeID, WorkspaceID: w.WorkspaceID})
+				if fallbackErr != nil && !errors.Is(fallbackErr, pgx.ErrNoRows) {
+					return fallbackErr
+				}
+				if fallbackErr == nil && !fallback.ArchivedAt.Valid && !fallback.SchedulingPausedAt.Valid && s.authorizeRun(ctx, q, issue, w.CreatedBy, fallback) == nil {
+					reason := fmt.Sprintf("Wakeup target %s is paused; retrying with active issue assignee %s.", util.UUIDToString(w.AgentID), util.UUIDToString(fallback.ID))
+					if _, err := tx.Exec(ctx, `UPDATE issue_wakeup SET agent_id=$2,last_error=$3,updated_at=clock_timestamp() WHERE id=$1 AND revision=$4`, w.ID, fallback.ID, reason, w.Revision); err != nil {
+						return err
+					}
+					return commit()
+				}
+			}
 			if err := q.ConsumeWakeupReceipts(ctx, db.ConsumeWakeupReceiptsParams{Ids: ids}); err != nil {
 				return err
 			}
