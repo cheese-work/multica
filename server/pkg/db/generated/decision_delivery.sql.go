@@ -96,6 +96,22 @@ func (q *Queries) DecisionDeliveryClock(ctx context.Context) (pgtype.Timestamptz
 	return column_1, err
 }
 
+const deferDecisionWakeForPausedProject = `-- name: DeferDecisionWakeForPausedProject :execrows
+UPDATE decision_answer
+SET wake_outcome = 'deferred_project_paused'
+WHERE id = $1 AND woken_at IS NULL AND disclaimed_at IS NULL
+`
+
+// Keep the answer pending so its existing receipts can be delivered after resume.
+// AcknowledgeDecisionWake replaces this provisional outcome when delivery settles.
+func (q *Queries) DeferDecisionWakeForPausedProject(ctx context.Context, id pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deferDecisionWakeForPausedProject, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const listDecisionDeliveryAnswers = `-- name: ListDecisionDeliveryAnswers :many
 SELECT answer.id, answer.decision_request_id, answer.answered_by_task_id, answer.source_chat_session_id, answer.chat_message_ids, answer.content_snapshot, answer.effective_at, answer.wake_at, answer.woken_at, answer.wake_outcome, answer.issue_comment_id, answer.disclaimed_at, answer.disclaim_comment_posted_at, answer.disclaimed_by_user_id, answer.disclaim_reason, answer.disclaimed_by_agent_id, answer.disclaimed_by_task_id, answer.veto_reason, answer.veto_note_posted_at, answer.retraction_delivered_at, answer.retraction_outcome, answer.withdrawal_comment_id, answer.created_at, answer.source_comment_id, answer.answered_by_user_id, answer.answer_source, answer.chosen_option_index, answer.reply_text, answer.context_message_id, answer.excerpted, answer.answered_label, answer.state_version, answer.hindsight_acked_version, answer.undo_until FROM decision_answer answer
 JOIN decision_request request ON request.authority = 'human' AND request.id = answer.decision_request_id

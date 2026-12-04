@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/multica-ai/multica/server/internal/util"
+
 	"github.com/google/uuid"
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
 )
@@ -148,6 +150,7 @@ func Register(def *Definition) {
 }
 
 func init() {
+	Register(&Definition{Type: "agent.create", Version: 1, Passkey: PasskeyRequired, Template: Template{Title: "Create an agent", Summary: "Creates an agent with the proposed settings."}, MinClass: "spend", Target: TargetNone, RequiresPreview: true, OwnerOnly: true, Normalize: normalizeAgentCreate})
 	Register(&Definition{Type: "agent.copy", Version: 1, Passkey: PasskeyRequired, Template: Template{Title: "Copy an agent", Summary: "Creates a new agent with the same settings as the source agent."}, MinClass: "reversible", Normalize: normalizeAgentCopy})
 	Register(&Definition{Type: "agent.env.patch", Version: 1, Passkey: PasskeyRequired, Template: Template{Title: "Change an agent's environment variables", Summary: "Sets or removes environment variable keys on one agent; values are never shown."}, MinClass: "reversible", Normalize: normalizeEnvPatch})
 	Register(&Definition{Type: "agent.pause", Version: 1, Passkey: PasskeyRequired, Template: Template{Title: "Pause an agent", Summary: "Stops the agent from starting new runs until it is resumed."}, MinClass: "reversible", Inverse: "agent.resume", Normalize: normalizeAgentSchedulingChange("agent.pause")})
@@ -252,6 +255,86 @@ type AgentCopyParams struct {
 type ConversationStarter struct {
 	Label  string `json:"label"`
 	Prompt string `json:"prompt"`
+}
+
+// AgentCreateParams is the non-secret portion of an agent create proposal.
+type AgentCreateParams struct {
+	Name                     string                `json:"name"`
+	Description              string                `json:"description"`
+	Instructions             string                `json:"instructions"`
+	RuntimeID                string                `json:"runtime_id"`
+	CustomArgs               []string              `json:"custom_args"`
+	MaxConcurrentTasks       int32                 `json:"max_concurrent_tasks"`
+	Model                    string                `json:"model"`
+	ThinkingLevel            string                `json:"thinking_level"`
+	ServiceTier              string                `json:"service_tier"`
+	ConversationStarters     []ConversationStarter `json:"conversation_starters"`
+	SkillIDs                 []string              `json:"skill_ids"`
+	AvatarURL                *string               `json:"avatar_url"`
+	Visibility               string                `json:"visibility"`
+	PermissionMode           *string               `json:"permission_mode"`
+	InvocationTargets        []InvocationTarget    `json:"invocation_targets"`
+	ComposioToolkitAllowlist []string              `json:"composio_toolkit_allowlist"`
+	Template                 string                `json:"template"`
+}
+
+type InvocationTarget struct {
+	TargetType string  `json:"target_type"`
+	TargetID   *string `json:"target_id"`
+}
+
+func normalizeAgentCreate(raw json.RawMessage, slots []SecretSlot) (json.RawMessage, []SecretSlot, error) {
+	var params AgentCreateParams
+	if err := decodeStrict(raw, &params); err != nil {
+		return nil, nil, err
+	}
+	var err error
+	if params.RuntimeID, err = canonicalUUID("runtime_id", params.RuntimeID); err != nil {
+		return nil, nil, err
+	}
+	if params.Name == "" {
+		return nil, nil, invalid("name is required")
+	}
+	if tokens := util.EstimateInstructionTokens(params.Instructions); tokens > 4000 {
+		return nil, nil, invalid("instructions exceed limit of 4000 tokens")
+	}
+	if params.MaxConcurrentTasks < 0 || params.MaxConcurrentTasks > 50 {
+		return nil, nil, invalid("max_concurrent_tasks must be 0 (default) or 1-50")
+	}
+	if params.CustomArgs == nil {
+		params.CustomArgs = []string{}
+	}
+	if params.ConversationStarters == nil {
+		params.ConversationStarters = []ConversationStarter{}
+	}
+	if params.SkillIDs == nil {
+		params.SkillIDs = []string{}
+	}
+	seen := map[string]bool{}
+	for i := range slots {
+		slot := &slots[i]
+		if !slot.Target.CreateAgent || slot.Target.AgentID != "" {
+			return nil, nil, invalid("agent.create secret slots must target the proposed agent")
+		}
+		switch slot.Target.Field {
+		case "custom_env":
+			if !envKeyPattern.MatchString(slot.Target.EnvKey) || slot.Slot != slot.Target.EnvKey {
+				return nil, nil, invalid("custom_env secret slots must be named exactly like their env key")
+			}
+		case "runtime_config", "mcp_config":
+			if slot.Target.EnvKey != "" || slot.Slot != slot.Target.Field {
+				return nil, nil, invalid("config secret slots must be named exactly like their field")
+			}
+		default:
+			return nil, nil, invalid("agent.create secret slot field is unsupported")
+		}
+		if seen[slot.Slot] {
+			return nil, nil, invalid("duplicate agent.create secret slot")
+		}
+		seen[slot.Slot] = true
+	}
+	out, err := json.Marshal(params)
+	return out, slots, err
 }
 
 func normalizeAgentCopy(raw json.RawMessage, slots []SecretSlot) (json.RawMessage, []SecretSlot, error) {

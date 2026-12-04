@@ -158,12 +158,9 @@ func TestCreateAgent_AgentActorForbiddenFromInstructions(t *testing.T) {
 	}
 }
 
-// TestCreateAgent_AgentActorCanCreateWithoutInstructions authenticates as
-// testUserID (the workspace owner, who owns the seeded test runtime) so the
-// positive control isn't confounded by canUseRuntimeForAgent's unrelated
-// private-runtime-ownership gate; only the agent-actor/instructions
-// interaction under test varies.
-func TestCreateAgent_AgentActorCanCreateWithoutInstructions(t *testing.T) {
+// Every agent actor create requires an approval, including a body without
+// instructions; member create coverage remains in the normal create tests.
+func TestCreateAgent_AgentActorRequiresApprovalWithoutInstructions(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
 	}
@@ -655,12 +652,10 @@ func TestCreateAgent_AgentActorCanCreateWithEmptyInstructionsOmitted(t *testing.
 
 	w := httptest.NewRecorder()
 	testHandler.CreateAgent(w, req)
-	if w.Code != http.StatusCreated {
-		t.Fatalf("CreateAgent as agent actor with instructions key omitted: expected 201, got %d: %s", w.Code, w.Body.String())
+	wantPasskeyRequired(t, w, "agent.create")
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent WHERE name = 'che455-create-agent-omitted-key'`); n != 0 {
+		t.Fatalf("agent was created: %d", n)
 	}
-	t.Cleanup(func() {
-		testPool.Exec(context.Background(), `DELETE FROM agent WHERE name = 'che455-create-agent-omitted-key'`)
-	})
 }
 
 func TestUpdateSquad_AgentActorForbiddenFromInstructions_CaseVariant(t *testing.T) {

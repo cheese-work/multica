@@ -946,3 +946,36 @@ func TestDecisionDeliveryCandidatesDoNotStarveCompleteGroups(test *testing.T) {
 		test.Fatalf("old incomplete group starved the ready group: %+v", candidates)
 	}
 }
+
+func TestPausedProjectDefersDecisionWakeUntilResumeOnce(test *testing.T) {
+	fixture, recorded := readyDecisionDelivery(test)
+	projectID := dbfx.Project(test, "paused decision wake", testutil.Cols{"status": "paused"})
+	dbfx.Exec(test, `UPDATE issue SET project_id = $1 WHERE id = $2`, projectID, fixture.issueID)
+
+	if err := deliverDecisionForTest(testHandler, fixture); err != nil {
+		test.Fatal(err)
+	}
+	var outcome string
+	var woken bool
+	dbfx.QueryRow(test, `SELECT coalesce(wake_outcome, ''), woken_at IS NOT NULL FROM decision_answer WHERE id = $1`, recorded.Answer.ID).Scan(&outcome, &woken)
+	if outcome != "deferred_project_paused" || woken {
+		test.Fatalf("paused decision answer outcome=%q woken=%v, want deferred_project_paused and pending", outcome, woken)
+	}
+	if got := activeTaskCount(test, fixture.issueID); got != 0 {
+		test.Fatalf("paused project has %d active tasks, want none", got)
+	}
+
+	dbfx.Exec(test, `UPDATE project SET status = 'planned' WHERE id = $1`, projectID)
+	if err := deliverDecisionForTest(testHandler, fixture); err != nil {
+		test.Fatal(err)
+	}
+	if got := activeTaskCount(test, fixture.issueID); got != 1 {
+		test.Fatalf("resumed project has %d active tasks, want one", got)
+	}
+	if err := deliverDecisionForTest(testHandler, fixture); err != nil {
+		test.Fatal(err)
+	}
+	if got := activeTaskCount(test, fixture.issueID); got != 1 {
+		test.Fatalf("second delivery created %d active tasks, want one total", got)
+	}
+}
