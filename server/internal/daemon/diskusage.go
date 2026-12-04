@@ -503,7 +503,12 @@ func taskSize(taskDir string, matcher artifactMatcher) (totalBytes int64, artifa
 				totalBytes += dirSize(path)
 				return filepath.SkipDir
 			}
-			if _, ok := matcher.matchDirectory(absRoot, path, entry); ok {
+			pattern, eligible, evalErr := evaluateArtifact(context.Background(), absRoot, path, matcher)
+			if pattern != "" {
+				if evalErr != nil || !eligible {
+					totalBytes += dirSize(path)
+					return filepath.SkipDir
+				}
 				size := dirSize(path)
 				totalBytes += size
 				artifactBytes += size

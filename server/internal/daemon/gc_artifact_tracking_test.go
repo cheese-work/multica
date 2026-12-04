@@ -12,6 +12,310 @@ import (
 	"testing"
 )
 
+func TestDefaultGCArtifactPatternsIncludeConditionalLanguageCaches(t *testing.T) {
+	patterns := make(map[string]struct{}, len(DefaultGCArtifactPatterns))
+	for _, pattern := range DefaultGCArtifactPatterns {
+		patterns[pattern] = struct{}{}
+	}
+
+	for _, name := range []string{
+		"node_modules", ".next", ".turbo",
+		".gradle", "build", "target", ".venv", "__pycache__", ".pytest_cache",
+	} {
+		if _, ok := patterns[name]; !ok {
+			t.Errorf("DefaultGCArtifactPatterns missing %q", name)
+		}
+	}
+}
+
+func TestEvaluateArtifactConditionalLanguageCaches(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		candidate string
+		setup     func(t *testing.T, root, path string)
+		tracked   bool
+		wantMatch bool
+	}{
+		{
+			name:      "gradle cache with project marker",
+			candidate: ".gradle",
+			setup: func(t *testing.T, root, path string) {
+				writeFile(t, filepath.Join(root, "build.gradle.kts"), 1)
+				writeFile(t, filepath.Join(path, "caches", "payload"), 8)
+			},
+			wantMatch: true,
+		},
+		{
+			name:      "build output with project marker",
+			candidate: "build",
+			setup: func(t *testing.T, root, path string) {
+				writeFile(t, filepath.Join(root, "build.gradle"), 1)
+				writeFile(t, filepath.Join(path, "classes", "Main.class"), 8)
+			},
+			wantMatch: true,
+		},
+		{
+			name:      "rust target with manifest",
+			candidate: "target",
+			setup: func(t *testing.T, root, path string) {
+				writeFile(t, filepath.Join(root, "Cargo.toml"), 1)
+				writeFile(t, filepath.Join(path, "debug", "artifact"), 8)
+			},
+			wantMatch: true,
+		},
+		{
+			name:      "venv with regular marker",
+			candidate: ".venv",
+			setup: func(t *testing.T, root, path string) {
+				writeFile(t, filepath.Join(path, "pyvenv.cfg"), 1)
+				writeFile(t, filepath.Join(path, "bin", "python"), 8)
+			},
+			wantMatch: true,
+		},
+		{
+			name:      "python bytecode cache",
+			candidate: "__pycache__",
+			setup: func(t *testing.T, root, path string) {
+				if err := os.MkdirAll(path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(path, "module.pyc"), []byte{0xa7, 0x0d, 0x0d, 0x0a, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0}, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantMatch: true,
+		},
+		{
+			name:      "pytest cache signatures",
+			candidate: ".pytest_cache",
+			setup: func(t *testing.T, root, path string) {
+				if err := os.MkdirAll(path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(path, "CACHEDIR.TAG"), []byte("Signature: 8a477f597d28d172789f06886806bc55\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(path, "README.md"), []byte("pytest cache directory\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantMatch: true,
+		},
+		{
+			name:      "generic build directory has no project marker",
+			candidate: "build",
+			setup: func(t *testing.T, root, path string) {
+				writeFile(t, filepath.Join(path, "source.c"), 8)
+			},
+			wantMatch: false,
+		},
+		{
+			name:      "tracked rust target is retained",
+			candidate: "target",
+			setup: func(t *testing.T, root, path string) {
+				writeFile(t, filepath.Join(root, "Cargo.toml"), 1)
+				writeFile(t, filepath.Join(path, "source.c"), 8)
+			},
+			tracked:   true,
+			wantMatch: false,
+		},
+		{
+			name:      "venv without marker is retained",
+			candidate: ".venv",
+			setup: func(t *testing.T, root, path string) {
+				writeFile(t, filepath.Join(path, "bin", "python"), 8)
+			},
+			wantMatch: false,
+		},
+		{
+			name:      "nonignored target is retained",
+			candidate: "target",
+			setup: func(t *testing.T, root, path string) {
+				writeFile(t, filepath.Join(root, "Cargo.toml"), 1)
+				writeFile(t, filepath.Join(path, "debug", "artifact"), 8)
+				if err := os.WriteFile(filepath.Join(root, ".gitignore"), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantMatch: false,
+		},
+		{
+			name:      "python cache with foreign entry is retained",
+			candidate: "__pycache__",
+			setup: func(t *testing.T, root, path string) {
+				if err := os.MkdirAll(path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(path, "module.pyc"), []byte{0xa7, 0x0d, 0x0d, 0x0a, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0}, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, filepath.Join(path, "notes.txt"), 1)
+			},
+			wantMatch: false,
+		},
+		{
+			name:      "pytest cache with invalid tag is retained",
+			candidate: ".pytest_cache",
+			setup: func(t *testing.T, root, path string) {
+				if err := os.MkdirAll(path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(path, "CACHEDIR.TAG"), []byte("foreign cache\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(path, "README.md"), []byte("pytest cache directory\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantMatch: false,
+		},
+		{
+			name:      "pytest cache with foreign entry is retained",
+			candidate: ".pytest_cache",
+			setup: func(t *testing.T, root, path string) {
+				if err := os.MkdirAll(path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(path, "CACHEDIR.TAG"), []byte("Signature: 8a477f597d28d172789f06886806bc55\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(path, "README.md"), []byte("pytest cache directory\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, filepath.Join(path, "notes.txt"), 1)
+			},
+			wantMatch: false,
+		},
+		{
+			name:      "nested checkout is retained",
+			candidate: "target",
+			setup: func(t *testing.T, root, path string) {
+				writeFile(t, filepath.Join(root, "Cargo.toml"), 1)
+				runGitForGC(t, root, "add", "Cargo.toml")
+				if err := os.MkdirAll(path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				runGitForGC(t, path, "init")
+				writeFile(t, filepath.Join(path, "debug", "artifact"), 8)
+			},
+			wantMatch: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			repo := filepath.Join(root, "workdir")
+			if err := os.MkdirAll(repo, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			runGitForGC(t, repo, "init")
+			ignore := []byte(".gradle/\nbuild/\ntarget/\n.venv/\n__pycache__/\n.pytest_cache/\n")
+			if err := os.WriteFile(filepath.Join(repo, ".gitignore"), ignore, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			candidate := filepath.Join(repo, tt.candidate)
+			tt.setup(t, repo, candidate)
+			if tt.tracked {
+				runGitForGC(t, repo, "add", "-f", "--", ":(literal)"+tt.candidate)
+			}
+
+			matcher := newArtifactMatcher([]string{tt.candidate}, nil)
+			_, eligible, err := evaluateArtifact(context.Background(), repo, candidate, matcher)
+			if err != nil {
+				t.Fatalf("evaluateArtifact: %v", err)
+			}
+			if eligible != tt.wantMatch {
+				t.Fatalf("eligible = %v, want %v", eligible, tt.wantMatch)
+			}
+		})
+	}
+}
+
+func TestConditionalArtifactBytesMatchCleanup(t *testing.T) {
+	t.Parallel()
+
+	makeRepo := func(t *testing.T, root string) string {
+		repo := filepath.Join(root, "workdir")
+		if err := os.MkdirAll(repo, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		runGitForGC(t, repo, "init")
+		if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("target/\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(repo, "Cargo.toml"), 1)
+		writeFile(t, filepath.Join(repo, "target", "debug", "artifact"), 100)
+		return repo
+	}
+
+	cleanupRoot := t.TempDir()
+	makeRepo(t, cleanupRoot)
+	d := newGCTestDaemon(t, http.NewServeMux())
+	removed, reclaimed, _ := d.cleanTaskArtifacts(context.Background(), cleanupRoot, []string{"target"})
+	if removed != 1 || reclaimed != 100 {
+		t.Fatalf("cleanup removed=%d bytes=%d, want 1 directory and 100 bytes", removed, reclaimed)
+	}
+
+	usageRepo := makeRepo(t, t.TempDir())
+	_, artifactBytes := taskSize(usageRepo, newArtifactMatcher([]string{"target"}, nil))
+	if artifactBytes != reclaimed {
+		t.Fatalf("disk usage artifact bytes=%d, cleanup reclaimed=%d", artifactBytes, reclaimed)
+	}
+}
+
+func TestIneligibleLanguageDirectoryIsNotTraversedByCleanupOrDiskUsage(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "workdir")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGitForGC(t, repo, "init")
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("build/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(repo, "build", "source.c"), 8)
+	writeFile(t, filepath.Join(repo, "build", "node_modules", "nested-cache"), 16)
+
+	patterns := []string{"build", "node_modules"}
+	d := newGCTestDaemon(t, http.NewServeMux())
+	removed, reclaimed, _ := d.cleanTaskArtifacts(context.Background(), repo, patterns)
+	if removed != 0 || reclaimed != 0 {
+		t.Fatalf("cleanup removed=%d bytes=%d below an ineligible source directory", removed, reclaimed)
+	}
+	totalBytes, artifactBytes := taskSize(repo, newArtifactMatcher(patterns, nil))
+	if artifactBytes != 0 {
+		t.Fatalf("disk usage counted %d bytes below an ineligible source directory", artifactBytes)
+	}
+	if wantTotal := dirSize(repo); totalBytes != wantTotal {
+		t.Fatalf("disk usage total bytes=%d, want all retained source bytes %d", totalBytes, wantTotal)
+	}
+}
+
+func TestExplicitLanguagePatternStillRequiresConditionalEvidence(t *testing.T) {
+	t.Setenv("MULTICA_GC_ARTIFACT_PATTERNS", "build")
+	root := t.TempDir()
+	repo := filepath.Join(root, "workdir")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGitForGC(t, repo, "init")
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("build/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(repo, "build", "source.c"), 8)
+
+	_, eligible, err := evaluateArtifact(context.Background(), repo, filepath.Join(repo, "build"), newArtifactMatcher(ArtifactPatternsFromEnv(), nil))
+	if err != nil {
+		t.Fatalf("evaluateArtifact: %v", err)
+	}
+	if eligible {
+		t.Fatal("explicitly configured build pattern was eligible without Gradle project evidence")
+	}
+}
+
 func TestCleanTaskArtifacts_PreservesCheckoutBoundaries(t *testing.T) {
 	t.Parallel()
 
@@ -90,7 +394,7 @@ func TestCleanTaskArtifacts_UsesLiteralTrackedPaths(t *testing.T) {
 				t.Fatal(err)
 			}
 			runGitForGC(t, repo, "init")
-			runGitForGC(t, repo, "--literal-pathspecs", "add", "--", filepath.ToSlash(rel))
+			runGitForGC(t, repo, "add", "--", ":(literal)"+filepath.ToSlash(rel))
 			writeFile(t, filepath.Join(repo, "node_modules", "cache"), 8)
 
 			removed, bytes, perPattern := d.cleanTaskArtifacts(context.Background(), root, []string{".next", "node_modules"})
