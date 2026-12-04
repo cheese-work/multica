@@ -7,11 +7,12 @@ import type { Issue } from "@multica/core/types";
 import { renderWithI18n } from "../test/i18n";
 import { NavigationProvider } from "../navigation/context";
 
-vi.mock("../issues/components/issue-chip", () => ({
-  useChipIssue: () => undefined,
-  IssueChip: ({ issueId }: { issueId: string }) => (
-    <span data-testid="issue-chip">{issueId}</span>
-  ),
+vi.mock("@multica/core/hooks", async (original) => ({
+  ...(await original<typeof import("@multica/core/hooks")>()),
+  useWorkspaceId: () => "workspace-1",
+}));
+vi.mock("@multica/core/issue-statuses/hooks", () => ({
+  useIssueStatuses: () => ({ colorOf: () => null, iconOf: () => null }),
 }));
 
 vi.mock("../issues/components/issue-hover-card", () => ({
@@ -54,7 +55,7 @@ const navigation = {
   getShareableUrl: (path: string) => `https://app.example${path}`,
 };
 
-const issue = { id: "uuid-MUL-7", identifier: "MUL-7" } as unknown as Issue;
+const issue = { id: "uuid-MUL-7", identifier: "MUL-7", title: "A resolved title", status: "todo", workspace_id: "workspace-1" } as Issue;
 
 describe("RichContent bare-key loading box", () => {
   let queryClient: ReturnType<typeof createQueryClient>;
@@ -94,7 +95,7 @@ describe("RichContent bare-key loading box", () => {
     expect(box).not.toBeNull();
     expect(box?.textContent).toBe("MUL-7");
     expect(container.querySelector("a")).toBeNull();
-    expect(screen.queryByTestId("issue-chip")).toBeNull();
+    expect(container.querySelector(".issue-mention")).toBeNull();
   });
 
   it("replaces the box with the chip when the lookup resolves", async () => {
@@ -103,22 +104,38 @@ describe("RichContent bare-key loading box", () => {
 
     await act(async () => settle(issue));
 
-    await screen.findByTestId("issue-chip");
+    await screen.findByText("A resolved title");
     expect(container.querySelector("[data-issue-chip-loading]")).toBeNull();
   });
 
-  it("falls back to the plain key text when the lookup 404s", async () => {
+  it("falls back to a compact non-link chip when the lookup 404s", async () => {
     const { container } = renderKey();
     await waitFor(() => expect(api.getIssue).toHaveBeenCalledTimes(1));
 
     await act(async () => settle(new ApiError("Not found", 404, "Not Found")));
 
-    await waitFor(() =>
-      expect(container.querySelector("[data-issue-chip-loading]")).toBeNull(),
-    );
-    expect(screen.queryByTestId("issue-chip")).toBeNull();
+    await waitFor(() => expect(container.querySelector("[data-issue-chip-loading]")).not.toHaveAttribute("aria-busy"));
+    expect(container.querySelector(".issue-mention")).toBeNull();
     expect(container.textContent).toContain("see MUL-7 now");
     expect(container.querySelector("a")).toBeNull();
+    expect(container.querySelector("[data-issue-chip-loading] svg")).not.toBeNull();
+  });
+
+  it("keeps the loading and missing-title chips compact", async () => {
+    const { container } = renderKey();
+    await waitFor(() => expect(api.getIssue).toHaveBeenCalledTimes(1));
+    const loading = container.querySelector("[data-issue-chip-loading]")!;
+    expect(loading.className).not.toContain("w-[min(14rem,100%)]");
+    expect(loading.querySelector("svg")).not.toBeNull();
+    await act(async () => settle({ ...issue, title: "" }));
+    const chip = await waitFor(() => {
+      const el = container.querySelector("span.issue-mention");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(chip.className).not.toContain("w-[min(14rem,100%)]");
+    expect(chip.textContent).toBe("MUL-7");
+    expect(chip.querySelector("svg")).not.toBeNull();
   });
 
   // jsdom has no layout: this checks the label's classes, not painted geometry.
