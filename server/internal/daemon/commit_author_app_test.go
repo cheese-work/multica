@@ -267,7 +267,7 @@ func TestRepoCheckoutCommitAuthorAppIdentityMatrix(t *testing.T) {
 			}
 			if c.wantStatus != http.StatusOK {
 				if c.refuseMint {
-					if err := broker.Push(context.Background(), rb.Socket, workDir, io.Discard); err == nil {
+					if err := broker.Push(context.Background(), rb.Socket, seedWork, io.Discard); err == nil {
 						t.Fatal("expected broker.Push to be refused when App identity mint fails")
 					}
 				}
