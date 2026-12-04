@@ -686,3 +686,38 @@ func TestAskRepairHeldAsksDoNotStarveOthers(t *testing.T) {
 		t.Fatalf("repair runs = %d, want 1 (only the other person)", n)
 	}
 }
+
+// TestAskRepairRequestClearsOlderEventsAcrossRuns exercises the real request path.
+func TestAskRepairRequestClearsOlderEventsAcrossRuns(t *testing.T) {
+	setAskGuardMode(t, "block")
+	fixture := newSingleCallFixture(t)
+	other := dbfx.User(t, "Other human", "older-"+uuid.NewString()+"@test.invalid")
+	dbfx.Insert(t, "member", testutil.Cols{"workspace_id": testWorkspaceID, "user_id": other, "role": "member"})
+	var older []string
+	for range 4 {
+		task := dbfx.Task(t, fixture.agentID, testutil.Cols{"issue_id": fixture.issueID, "status": "completed", "runtime_id": handlerTestRuntimeID(t)})
+		older = append(older, taskEvent(t, fixture.issueID, task, fixture.humanID))
+	}
+	legacy := taskEvent(t, fixture.issueID, fixture.taskID, fixture.humanID)
+	dbfx.Exec(t, `UPDATE ask_guard_event SET member_id = NULL, source_text = $2 WHERE id = $1`, legacy, staleAskMention(fixture.humanID))
+	ambiguous := taskEvent(t, fixture.issueID, fixture.taskID, fixture.humanID)
+	dbfx.Exec(t, `UPDATE ask_guard_event SET member_id = NULL, source_text = $2 WHERE id = $1`, ambiguous, staleAskMention(fixture.humanID)+staleAskMention(other))
+	otherPerson := taskEvent(t, fixture.issueID, fixture.taskID, other)
+	otherIssue := taskEvent(t, dbfx.Issue(t, "other issue", nil), fixture.taskID, fixture.humanID)
+	newer := taskEvent(t, fixture.issueID, fixture.taskID, fixture.humanID)
+	dbfx.Exec(t, `UPDATE ask_guard_event SET created_at = clock_timestamp() + interval '1 hour' WHERE id = $1`, newer)
+
+	body := fixture.body()
+	body["recovers"] = older[0]
+	testutil.Call(t, testHandler.RequestDecision, fixture.call(body)).Want(http.StatusCreated)
+	for _, id := range append(older, legacy) {
+		if !eventCleared(t, id) {
+			t.Errorf("older event %s remains open", id)
+		}
+	}
+	for _, id := range []string{otherPerson, otherIssue, newer, ambiguous} {
+		if eventCleared(t, id) {
+			t.Errorf("unrelated or newer event %s was cleared", id)
+		}
+	}
+}
