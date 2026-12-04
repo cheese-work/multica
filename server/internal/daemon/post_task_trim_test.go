@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -68,5 +69,37 @@ func TestSweepTaskArtifactsPinnedStopsOnBudgetCancellation(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(envRoot, "node_modules", "cache.bin")); err != nil {
 		t.Fatalf("cancelled sweep removed data: %v", err)
+	}
+}
+
+func TestPostTaskTerminalTrimRetainsLinkedArtifactTarget(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation is not reliably available on Windows")
+	}
+	_, envRoot, d := newTerminalReplayTrimFixture(t, "workspace-trim", "task-trim", "issue-trim")
+	linkedArtifact := filepath.Join(envRoot, "node_modules")
+	if err := os.RemoveAll(linkedArtifact); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "node_modules")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(outside, "cache.bin")
+	if err := os.WriteFile(outsideFile, []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, linkedArtifact); err != nil {
+		t.Fatal(err)
+	}
+	d.postTaskTerminalTrim(execenv.TerminalReceipt{
+		TaskID: "task-trim", WorkspaceID: "workspace-trim", EnvRoot: envRoot,
+		Disposition: "completed", AcknowledgedAt: time.Now().UTC(),
+	}, execenv.GCMeta{})
+	if _, err := os.Lstat(linkedArtifact); err != nil {
+		t.Fatalf("linked artifact entry was removed: %v", err)
+	}
+	if got, err := os.ReadFile(outsideFile); err != nil || string(got) != "outside" {
+		t.Fatalf("linked artifact target changed: data=%q error=%v", got, err)
 	}
 }
