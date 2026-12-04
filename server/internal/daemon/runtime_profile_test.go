@@ -201,6 +201,17 @@ func TestRegisterBuiltinRuntimes_ForwardsDaemonSandboxState(t *testing.T) {
 	assertRegisteredSandboxState(t, fx)
 }
 
+func TestRegisterRuntimesForWorkspaceBatch_ForwardsDaemonSandboxState(t *testing.T) {
+	fx := newProfileRegisterFixture(t, nil, http.StatusOK)
+	builtins := []map[string]string{{"type": "qwen", "name": "Qwen Code", "version": "9.9.9", "status": "online"}}
+
+	if _, _, err := fx.daemon.registerRuntimesForWorkspaceBatchLocked(context.Background(), "ws-1", builtins); err != nil {
+		t.Fatalf("registerRuntimesForWorkspaceBatch: %v", err)
+	}
+
+	assertRegisteredSandboxState(t, fx)
+}
+
 func assertRegisteredSandboxState(t *testing.T, fx *profileRegisterFixture) {
 	t.Helper()
 	if fx.sentSandbox == nil {
