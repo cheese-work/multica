@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -174,7 +175,8 @@ func snapshotDecisionAction(ctx context.Context, queries *db.Queries, workspaceI
 	switch draft.Type {
 	case "agent.create":
 		var params struct {
-			RuntimeID string `json:"runtime_id"`
+			RuntimeID string   `json:"runtime_id"`
+			SkillIDs  []string `json:"skill_ids"`
 		}
 		if err := json.Unmarshal(draft.Params, &params); err != nil {
 			return nil, err
@@ -185,6 +187,15 @@ func snapshotDecisionAction(ctx context.Context, queries *db.Queries, workspaceI
 		}
 		if _, err := queries.GetAgentRuntimeForWorkspace(ctx, db.GetAgentRuntimeForWorkspaceParams{ID: runtimeID, WorkspaceID: workspaceID}); err != nil {
 			return nil, decisionIntentRefusal{http.StatusForbidden, "runtime_unavailable: the requested runtime is not in this workspace"}
+		}
+		for _, rawID := range params.SkillIDs {
+			id, err := parseUUIDStrict(rawID)
+			if err != nil {
+				return nil, decisionIntentRefusal{http.StatusForbidden, "target_skill_mismatch: a proposed skill is not in this workspace"}
+			}
+			if _, err := queries.GetSkillInWorkspace(ctx, db.GetSkillInWorkspaceParams{ID: id, WorkspaceID: workspaceID}); err != nil {
+				return nil, decisionIntentRefusal{http.StatusForbidden, "target_skill_mismatch: a proposed skill is not in this workspace"}
+			}
 		}
 		return map[string]any{"runtime_id": params.RuntimeID}, nil
 	case "agent.env.patch":
@@ -404,6 +415,36 @@ func actionPreconditions(ctx context.Context, queries *db.Queries, issue db.Issu
 		}
 		return map[string]any{"workspace_id": uuidToString(workspace.ID)}, nil
 	case decisionaction.TargetNone:
+		if draft.Type == "agent.create" {
+			preconditions, err := snapshotDecisionAction(ctx, queries, issue.WorkspaceID, draft)
+			if err != nil {
+				return nil, err
+			}
+			var params decisionaction.AgentCreateParams
+			if err := json.Unmarshal(draft.Params, &params); err != nil {
+				return nil, err
+			}
+			runtimeID, _ := parseUUIDStrict(params.RuntimeID)
+			runtime, err := queries.GetAgentRuntimeForWorkspace(ctx, db.GetAgentRuntimeForWorkspaceParams{ID: runtimeID, WorkspaceID: issue.WorkspaceID})
+			if err != nil {
+				return nil, err
+			}
+			instructions := sha256.Sum256([]byte(params.Instructions))
+			rawPreview, err := json.Marshal(map[string]any{
+				"name": params.Name, "runtime": runtime.Name, "model": params.Model,
+				"skills": strings.Join(params.SkillIDs, ", "), "instructions_sha256": hex.EncodeToString(instructions[:]),
+			})
+			if err != nil {
+				return nil, err
+			}
+			preview, err := decisionaction.Canonical(rawPreview)
+			if err != nil {
+				return nil, err
+			}
+			digest := sha256.Sum256(preview)
+			preconditions["preview"], preconditions["preview_sha256"] = json.RawMessage(preview), hex.EncodeToString(digest[:])
+			return preconditions, nil
+		}
 		return map[string]any{}, nil
 	}
 	return snapshotDecisionAction(ctx, queries, issue.WorkspaceID, draft)

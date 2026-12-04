@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/multica-ai/multica/server/internal/entitlement"
 )
 
 func newPendingCreate(t *testing.T, name string) pendingAction {
@@ -20,6 +22,9 @@ func newPendingCreateConfigured(t *testing.T, name string, extra map[string]any,
 	fixture := newActionFixture(t)
 	var runtimeID string
 	dbfx.QueryRow(t, `SELECT runtime_id::text FROM agent WHERE id = $1`, fixture.agentID).Scan(&runtimeID)
+	// Agent creation requires current consent from the machine owner. Make the
+	// fixture runtime explicitly owned by the human who approves this proposal.
+	dbfx.Exec(t, `UPDATE agent_runtime SET owner_id = $1, visibility = 'private' WHERE id = $2`, fixture.humanID, runtimeID)
 	var created actionResponse
 	params := map[string]any{"name": name, "runtime_id": runtimeID, "instructions": "proposed instructions", "model": "gpt-test"}
 	for key, value := range extra {
@@ -38,7 +43,7 @@ func newPendingCreateConfigured(t *testing.T, name string, extra map[string]any,
 	}
 	dbfx.Cleanup(t, `DELETE FROM decision_answer WHERE decision_request_id = $1`, created.ID)
 	dbfx.Cleanup(t, `DELETE FROM agent WHERE name = $1`, name)
-	placeDecisionHuman(t, fixture.issueID, fixture.humanID, "member", true)
+	placeDecisionHuman(t, fixture.issueID, fixture.humanID, "owner", true)
 	return pendingAction{fixture, created.ID, created.Action.ID}
 }
 
@@ -82,12 +87,68 @@ func TestApproveAgentCreateAppliesInvocationPermissions(t *testing.T) {
 		"invocation_targets": []map[string]any{{"target_type": "workspace", "target_id": nil}},
 	})
 	var out decisionActionResponse
-	decodeJSON(t, action.approve(t, withVerifier(acceptingVerifier), action.claim(t, nil), http.StatusOK), &out)
+	action.approve(t, withVerifier(acceptingVerifier), action.claim(t, nil), http.StatusConflict)
 	if out.State != "executed" {
 		t.Fatalf("response state = %s", out.State)
 	}
 	if n := dbfx.Count(t, `SELECT count(*) FROM agent_invocation_target t JOIN agent a ON a.id=t.agent_id WHERE a.name=$1 AND a.permission_mode='public_to' AND t.target_type='workspace' AND t.target_id=a.workspace_id`, name); n != 1 {
 		t.Fatalf("created agent invocation target rows = %d, want workspace target", n)
+	}
+}
+
+func TestApproveAgentCreateRefusesMemberTargetsWithoutFeature(t *testing.T) {
+	memberID := createPermissionTestMember(t, "che10668-feature-target")
+	usePaidFeatureOn(t, testHandler, entitlement.FeatureAgentInvocationMembers, enforced())
+	name := "che10668 gated member create"
+	action := newPendingCreateWithParams(t, name, map[string]any{
+		"permission_mode":    "public_to",
+		"invocation_targets": []map[string]any{{"target_type": "member", "target_id": memberID}},
+	})
+	var out decisionActionResponse
+	decodeJSON(t, action.approve(t, withVerifier(acceptingVerifier), action.claim(t, nil), http.StatusOK), &out)
+	if out.State != "failed" {
+		t.Fatalf("response state = %s, want failed", out.State)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent WHERE name=$1`, name); n != 0 {
+		t.Fatalf("feature-refused create wrote %d agents", n)
+	}
+}
+
+func TestApproveAgentCreateDoesNotApplyComposioAllowlistWhenDisabled(t *testing.T) {
+	if testHandler.composioMCPAppsEnabled(context.Background()) {
+		t.Skip("Composio MCP apps feature is enabled")
+	}
+	name := "che10668 composio disabled create"
+	action := newPendingCreateWithParams(t, name, map[string]any{"composio_toolkit_allowlist": []string{"GITHUB"}})
+	var out decisionActionOutcome
+	decodeJSON(t, action.approve(t, withVerifier(acceptingVerifier), action.claim(t, nil), http.StatusOK), &out)
+	if out.State != "executed" {
+		t.Fatalf("response state = %s (%s: %s), want executed", out.State, out.ErrorCode, out.ErrorMessage)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent WHERE name=$1 AND COALESCE(array_length(composio_toolkit_allowlist, 1), 0) = 0`, name); n != 1 {
+		t.Fatalf("disabled Composio allowlist was applied: matching agents=%d", n)
+	}
+}
+
+func TestAgentCreateProposalRejectsForeignSkill(t *testing.T) {
+	ctx := context.Background()
+	fixture := newActionFixture(t)
+	var foreignWorkspace, foreignSkill string
+	if err := testPool.QueryRow(ctx, `INSERT INTO workspace (name, slug, description, issue_prefix) VALUES ('Create Foreign Skill', 'create-foreign-skill', '', 'CFS') RETURNING id`).Scan(&foreignWorkspace); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM workspace WHERE id=$1`, foreignWorkspace) })
+	if err := testPool.QueryRow(ctx, `INSERT INTO skill (workspace_id, name) VALUES ($1, 'foreign') RETURNING id`, foreignWorkspace).Scan(&foreignSkill); err != nil {
+		t.Fatal(err)
+	}
+	name := "che10668 foreign skill create"
+	body := fixture.withAction(map[string]any{
+		"type": "agent.create", "version": 1,
+		"params": map[string]any{"name": name, "runtime_id": testRuntimeID, "skill_ids": []string{foreignSkill}},
+	})
+	fixture.respond(t, body, http.StatusForbidden, nil)
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent WHERE name=$1`, name); n != 0 {
+		t.Fatalf("foreign skill proposal created %d agents", n)
 	}
 }
 
@@ -105,7 +166,10 @@ func TestApproveAgentCreateExecutesOnceAndPreservesDecisionRecord(t *testing.T) 
 	if n := dbfx.Count(t, `SELECT count(*) FROM decision_action WHERE id = $1 AND action_type = 'agent.create' AND created_at IS NOT NULL AND approved_at IS NOT NULL AND executed_at IS NOT NULL AND result->>'agent_id' IS NOT NULL`, action.actionID); n != 1 {
 		t.Fatal("decision action lost its type, timestamps or created-agent result")
 	}
-	decodeJSON(t, action.approve(t, withVerifier(acceptingVerifier), action.claim(t, nil), http.StatusOK), &out)
+	if n := dbfx.Count(t, `SELECT count(*) FROM system1_observation WHERE kind = 'decision' AND subject_id = $1 AND answered_at IS NOT NULL`, action.requestID); n != 1 {
+		t.Fatal("decision observation lost answered_at")
+	}
+	action.approve(t, withVerifier(acceptingVerifier), action.claim(t, nil), http.StatusConflict)
 	if n := dbfx.Count(t, `SELECT count(*) FROM agent WHERE name = $1`, name); n != 1 {
 		t.Fatalf("replay created %d agents, want one", n)
 	}

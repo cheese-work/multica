@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/multica-ai/multica/server/internal/util"
+
 	"github.com/google/uuid"
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
 )
@@ -292,6 +294,9 @@ func normalizeAgentCreate(raw json.RawMessage, slots []SecretSlot) (json.RawMess
 	}
 	if params.Name == "" {
 		return nil, nil, invalid("name is required")
+	}
+	if tokens := util.EstimateInstructionTokens(params.Instructions); tokens > 4000 {
+		return nil, nil, invalid("instructions exceed limit of 4000 tokens")
 	}
 	if params.MaxConcurrentTasks < 0 || params.MaxConcurrentTasks > 50 {
 		return nil, nil, invalid("max_concurrent_tasks must be 0 (default) or 1-50")

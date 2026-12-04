@@ -163,6 +163,16 @@ func TestAgentCreateRejectsSecretBearingFields(t *testing.T) {
 	}
 }
 
+func TestAgentCreateRejectsInstructionsOverTokenLimit(t *testing.T) {
+	instructions := strings.Repeat("word ", 20001)
+	params := `{"name":"Helper","runtime_id":"` + rt + `","instructions":"` + instructions + `"}`
+	_, err := Normalize(Request{Type: "agent.create", Version: 1, Params: json.RawMessage(params)})
+	var actionErr *Error
+	if !errors.As(err, &actionErr) || actionErr.Code != "invalid_params" {
+		t.Fatalf("Normalize accepted oversized instructions: %v", err)
+	}
+}
+
 func TestAgentCreateSecretSlotsContainTargetsButNoValues(t *testing.T) {
 	got, err := Normalize(Request{
 		Type: "agent.create", Version: 1,

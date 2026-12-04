@@ -26,6 +26,7 @@ func TestCreateAgentAgentActorRequiresApprovalForEveryBody(t *testing.T) {
 		{"without instructions", map[string]any{"name": "agent actor no instructions", "runtime_id": testRuntimeID}},
 		{"with instructions", map[string]any{"name": "agent actor instructions", "runtime_id": testRuntimeID, "instructions": "do work"}},
 		{"case variant", map[string]any{"name": "agent actor variant", "runtime_id": testRuntimeID, "Instructions": "do work"}},
+		{"copy marker", map[string]any{"name": "agent actor copy marker", "runtime_id": testRuntimeID, "_multica_action_type": "agent.copy"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -37,9 +38,21 @@ func TestCreateAgentAgentActorRequiresApprovalForEveryBody(t *testing.T) {
 			if w.Code != http.StatusForbidden {
 				t.Fatalf("status = %d, want 403: %s", w.Code, w.Body.String())
 			}
-			if !strings.Contains(w.Body.String(), "passkey_action_required") || !strings.Contains(w.Body.String(), "multica decision propose agent.create") {
-				t.Fatalf("refusal does not name agent.create proposal command: %s", w.Body.String())
+			command := "multica decision propose agent.create"
+			if tc.name == "copy marker" {
+				command = "multica decision propose agent.copy"
+			}
+			if !strings.Contains(w.Body.String(), "passkey_action_required") || !strings.Contains(w.Body.String(), command) {
+				t.Fatalf("refusal does not name %s proposal command: %s", command, w.Body.String())
 			}
 		})
+	}
+	memberReq := newRequestAs(testUserID, http.MethodPost, "/api/agents?workspace_id="+testWorkspaceID, map[string]any{
+		"name": "member create with marker", "runtime_id": testRuntimeID, "_multica_action_type": "agent.copy",
+	})
+	memberResp := httptest.NewRecorder()
+	testHandler.CreateAgent(memberResp, memberReq)
+	if memberResp.Code != http.StatusCreated {
+		t.Fatalf("member create with marker status = %d, want 201: %s", memberResp.Code, memberResp.Body.String())
 	}
 }

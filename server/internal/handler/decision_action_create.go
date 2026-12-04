@@ -119,6 +119,9 @@ func executeAgentCreateAction(ctx context.Context, execution decisionActionExecu
 	if err != nil {
 		return nil, actionFailure{Code: "invalid_permissions", Message: err.Error()}
 	}
+	if agentInvocationMembersAdds(permissionModePrivate, nil, permission) && execution.RequireAgentInvocationMembers != nil && !execution.RequireAgentInvocationMembers(ctx) {
+		return nil, actionFailure{Code: featureLockedCode, Message: "agent invocation members are not available for this workspace"}
+	}
 	startersJSON, err := json.Marshal(starters)
 	if err != nil {
 		return nil, err
@@ -132,6 +135,18 @@ func executeAgentCreateAction(ctx context.Context, execution decisionActionExecu
 		maxConcurrent = agentconfig.DefaultMaxConcurrentTasks
 	}
 	allowlist := normaliseComposioToolkitAllowlist(params.ComposioToolkitAllowlist)
+	if !execution.ComposioMCPAppsEnabled {
+		allowlist = nil
+	}
+	for _, rawID := range params.SkillIDs {
+		skillID, err := parseUUIDString(rawID)
+		if err != nil {
+			return nil, actionFailure{Code: "stale_base", Message: "a proposed skill is no longer available"}
+		}
+		if _, err := execution.Queries.GetSkillInWorkspace(ctx, db.GetSkillInWorkspaceParams{ID: skillID, WorkspaceID: execution.Action.WorkspaceID}); err != nil {
+			return nil, actionFailure{Code: "stale_base", Message: "a proposed skill is no longer available"}
+		}
+	}
 	created, err := execution.Queries.CreateAgent(ctx, db.CreateAgentParams{
 		WorkspaceID: execution.Action.WorkspaceID,
 		Name:        params.Name, Description: params.Description, Instructions: params.Instructions,

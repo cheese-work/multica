@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/decisionaction"
+	"github.com/multica-ai/multica/server/internal/entitlement"
 	"github.com/multica-ai/multica/server/internal/githubrepo"
 	"github.com/multica-ai/multica/server/internal/service"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -69,8 +70,10 @@ type decisionActionExecution struct {
 	ProjectID pgtype.UUID
 	// GitHubRepos creates repositories with the server-held admin credential.
 	// Only github.repo.create reads it; it never reaches an agent.
-	GitHubRepos         githubrepo.Creator
-	AvatarURLAuthorizer func(context.Context, string) (string, bool)
+	GitHubRepos                   githubrepo.Creator
+	AvatarURLAuthorizer           func(context.Context, string) (string, bool)
+	ComposioMCPAppsEnabled        bool
+	RequireAgentInvocationMembers func(context.Context) bool
 }
 
 type decisionActionExecutor func(ctx context.Context, execution decisionActionExecution) (json.RawMessage, error)
@@ -586,6 +589,11 @@ func (handler *Handler) executeApproved(ctx context.Context, transaction pgx.Tx,
 		CredentialID: credential, IssueID: current.IssueID, Tx: transaction, ProjectID: plan.project, GitHubRepos: handler.GitHubRepoCreator,
 		AvatarURLAuthorizer: func(ctx context.Context, raw string) (string, bool) {
 			return handler.authorizedAvatarURL(ctx, raw, "")
+		},
+		ComposioMCPAppsEnabled: handler.composioMCPAppsEnabled(ctx),
+		RequireAgentInvocationMembers: func(ctx context.Context) bool {
+			_, ok := handler.paidFeature(ctx, caller.workspaceID, entitlement.FeatureAgentInvocationMembers).addition(ctx, agentInvocationOpCreate)
+			return ok
 		},
 	})
 	if err != nil {
