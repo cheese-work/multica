@@ -411,6 +411,8 @@ export function useWakeupText() {
             ? t(($) => $.wakeups.paused.run_budget)
             : w.paused_reason === "weekly_run_guard"
               ? t(($) => $.wakeups.paused.weekly_run_guard)
+              : w.paused_reason === "empty_chain"
+                ? t(($) => $.wakeups.paused.empty_chain)
               : null;
   // The bare reason, for sentences that already say the rule was paused.
   const pausedReason = (w: Pick<IssueWakeup, "paused_reason" | "max_fires" | "fire_count">) =>
@@ -424,6 +426,8 @@ export function useWakeupText() {
             ? t(($) => $.wakeups.paused_reason.run_budget)
             : w.paused_reason === "weekly_run_guard"
               ? t(($) => $.wakeups.paused_reason.weekly_run_guard)
+              : w.paused_reason === "empty_chain"
+                ? t(($) => $.wakeups.paused_reason.empty_chain)
               : null;
   const fires = (w: Pick<IssueWakeup, "max_fires" | "fire_count" | "mode">) => {
     const count = w.fire_count ?? 0;

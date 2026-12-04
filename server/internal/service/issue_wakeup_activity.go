@@ -40,6 +40,7 @@ const (
 	wakeupPausedLoop           = "loop"
 	wakeupPausedRate           = "rate"
 	wakeupPausedMaxFires       = "max_fires"
+	wakeupPausedEmptyChain     = "empty_chain"
 	wakeupPausedRunBudget      = "run_budget"
 	wakeupPausedWeeklyGuard    = "weekly_run_guard"
 	wakeupTimeoutEventType     = "wakeup.timeout"

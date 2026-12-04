@@ -1731,6 +1731,7 @@
       "rate": "Paused: more than 12 runs in an hour",
       "run_budget": "Paused: the issue used its run budget; a raise turns it back on",
       "weekly_run_guard": "Paused: the issue hit the weekly run limit; it turns back on when a new PR event arrives or the count falls",
+      "empty_chain": "Paused: repeated wakeup runs saw no material change",
       "hint": "Turn it back on to resume; the count starts over."
     },
     "detail": {
@@ -1756,7 +1757,8 @@
       "loop": "it kept waking rules that woke it again",
       "rate": "more than 12 runs in an hour",
       "run_budget": "the issue used its run budget",
-      "weekly_run_guard": "the issue hit the weekly run limit"
+      "weekly_run_guard": "the issue hit the weekly run limit",
+      "empty_chain": "repeated wakeup runs saw no material change"
     },
     "upcoming_one": "{{count}} enabled wakeup rule",
     "upcoming_other": "{{count}} enabled wakeup rules",

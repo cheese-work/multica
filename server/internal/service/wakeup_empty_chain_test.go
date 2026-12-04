@@ -101,3 +101,66 @@ func TestRecurringEverySkipsUnchangedHumanWaitAndRunsAfterExternalComment(t *tes
 		t.Fatalf("runs after external comment = %d, want 2", got)
 	}
 }
+
+func TestRecurringEverySkipsNeedDecisionWithoutOpenRequest(t *testing.T) {
+	e := newSkipEnv(t, false)
+	e.f.Exec(t, `UPDATE issue SET status='need_decision',revision=revision+1 WHERE id=$1`, e.issue)
+	w := wakeCreate(t, e.f, e.s, e.issue, WakeupInput{
+		AgentID: e.agent, Kind: "every", Mode: "continuous", IntervalSeconds: 60,
+		Instruction: "Check the decision state",
+	})
+	wakeTick(t, e.f, e.s, w.ID)
+	e.finishRuns(t, "completed")
+	wakeTick(t, e.f, e.s, w.ID)
+	if got := wakeRuns(t, e.f, w.ID); got != 1 {
+		t.Fatalf("runs during unchanged need_decision = %d, want 1", got)
+	}
+}
+
+func TestRecurringEverySkipsUnchangedOpenDecisionWait(t *testing.T) {
+	e := newSkipEnv(t, false)
+	e.f.Exec(t, `UPDATE issue SET status='in_progress',revision=revision+1 WHERE id=$1`, e.issue)
+	e.f.Exec(t, `INSERT INTO decision_request (workspace_id, issue_id, asking_agent_id, human_user_id, chat_session_id, escalation_class, origin, status)
+		VALUES ($1, $2, $3, $4, gen_random_uuid(), 'product_direction', 'asked', 'open')`,
+		e.f.WorkspaceID, util.UUIDToString(e.issue), e.agent, e.f.UserID)
+	w := wakeCreate(t, e.f, e.s, e.issue, WakeupInput{
+		AgentID: e.agent, Kind: "every", Mode: "continuous", IntervalSeconds: 60,
+		Instruction: "Check the human decision",
+	})
+	wakeTick(t, e.f, e.s, w.ID)
+	e.finishRuns(t, "completed")
+	wakeTick(t, e.f, e.s, w.ID)
+	if got := wakeRuns(t, e.f, w.ID); got != 1 {
+		t.Fatalf("runs while waiting on an unchanged decision = %d, want 1", got)
+	}
+}
+
+func TestRecurringEveryWatchAlwaysRunsDuringHumanWait(t *testing.T) {
+	e := newSkipEnv(t, false)
+	e.f.Exec(t, `UPDATE issue SET status='in_review',revision=revision+1 WHERE id=$1`, e.issue)
+	w := wakeCreate(t, e.f, e.s, e.issue, WakeupInput{
+		AgentID: e.agent, Kind: "every", Mode: "continuous", IntervalSeconds: 60,
+		Instruction: "Check on every scheduled tick", WatchInputs: []string{watchAlways},
+	})
+	wakeTick(t, e.f, e.s, w.ID)
+	e.finishRuns(t, "completed")
+	wakeTick(t, e.f, e.s, w.ID)
+	if got := wakeRuns(t, e.f, w.ID); got != 2 {
+		t.Fatalf("watch-always runs during unchanged in_review = %d, want 2", got)
+	}
+}
+
+func TestSelfArmedTimeWakeupChainWarnModeKeepsRunning(t *testing.T) {
+	e := newSkipEnv(t, false)
+	setEmptyChainGuard(t, e, "warn", 1)
+	source := emptyChainSource(t, e)
+	first := emptyChainTimer(t, e, source)
+	wakeTick(t, e.f, e.s, first)
+	e.finishRuns(t, "completed")
+	e.f.QueryRow(t, `SELECT id::text FROM agent_task_queue WHERE context->>'wakeup_id'=$1`, util.UUIDToString(first)).Scan(&source)
+	second := emptyChainTimer(t, e, source)
+	w := wakeTick(t, e.f, e.s, second)
+	if !w.Enabled || emptyChainTaskCount(t, e) != 2 {
+		t.Fatalf("warn mode stopped chain: enabled=%t runs=%d", w.Enabled, emptyChainTaskCount(t, e))
+	}
+}

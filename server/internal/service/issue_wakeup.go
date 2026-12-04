@@ -1844,11 +1844,86 @@ func (s *IssueWakeupService) dispatch(ctx context.Context, prev db.IssueWakeup) 
 		}
 	}
 	var chain []string
+	var emptyChain wakeupEmptyChainState
+	humanWaitFP := ""
 	rateLimit := wakeupHourlyRunLimit
 	if custom != nil {
 		rateLimit = custom.rateLimit()
 	}
 	if !taskExists {
+		// A recurring `every` rule is useful while a person is expected to act
+		// only when the issue or its PR changed. `--watch always` opts out.
+		if scheduled && w.Kind == "every" && w.Mode == "continuous" && len(w.Condition) == 0 && !wakeupHasWatchAlways(w) {
+			waiting, waitErr := wakeupHumanWait(ctx, q, issue)
+			if waitErr != nil {
+				return waitErr
+			}
+			if waiting {
+				humanWaitFP, _, _, err = prStateFingerprint(ctx, tx, issue.ID, w.AgentID, "wakeup_id", util.UUIDToString(w.ID), true)
+				if err != nil {
+					return err
+				}
+				lastTask, unchanged, err := unchangedSinceLastRunWithin(ctx, tx, issue.ID, w.AgentID, "wakeup_id", util.UUIDToString(w.ID), humanWaitFP, 0)
+				if err != nil {
+					return err
+				}
+				if unchanged {
+					if err := q.ConsumeWakeupReceipts(ctx, db.ConsumeWakeupReceiptsParams{Ids: ids}); err != nil {
+						return err
+					}
+					if err := q.AdvanceIssueWakeup(ctx, db.AdvanceIssueWakeupParams{ID: w.ID, Enabled: enabled, NextFireAt: next}); err != nil {
+						return err
+					}
+					if err := note(wakeupActivitySkipped, map[string]any{
+						"reason": "human_wait_unchanged", "last_task_id": util.UUIDToString(lastTask),
+					}); err != nil {
+						return err
+					}
+					return commit()
+				}
+			}
+		}
+
+		if scheduled {
+			chainConfig := readWakeupEmptyChainConfig(ctx, q, issue.WorkspaceID)
+			if chainConfig.Mode != "off" {
+				emptyChain, err = inspectWakeupEmptyChain(ctx, q, tx, issue, w, scheduled)
+				if err != nil {
+					return err
+				}
+				if emptyChain.Eligible && emptyChain.Count >= chainConfig.Threshold {
+					warnWakeupEmptyChain(issue.ID, w, emptyChain, chainConfig)
+					if chainConfig.Mode == "block" {
+						if err := q.PauseIssueWakeup(ctx, db.PauseIssueWakeupParams{
+							ID: w.ID, PausedReason: pgtype.Text{String: wakeupPausedEmptyChain, Valid: true}, BlockRuns: true,
+						}); err != nil {
+							return err
+						}
+						reason := fmt.Sprintf("Paused after %d consecutive issue_wakeup runs without a material state change (threshold %d).", emptyChain.Count, chainConfig.Threshold)
+						if err := q.NoteWakeupFailure(ctx, db.NoteWakeupFailureParams{ID: w.ID, LastError: pgtype.Text{String: reason, Valid: true}}); err != nil {
+							return err
+						}
+						if err := q.DiscardWakeupReceipts(ctx, w.ID); err != nil {
+							return err
+						}
+						notice, err := wakeupChainNoticeExists(ctx, tx, issue.ID, emptyChain.ChainID)
+						if err != nil {
+							return err
+						}
+						if !notice {
+							if err := note(wakeupActivitySkipped, map[string]any{
+								"reason": "empty_chain_guard", "chain_id": emptyChain.ChainID,
+								"count": emptyChain.Count, "threshold": chainConfig.Threshold,
+							}); err != nil {
+								return err
+							}
+						}
+						return commit()
+					}
+				}
+			}
+		}
+
 		var loop bool
 		if chain, loop, err = wakeupChain(ctx, q, w, receipts); err != nil {
 			return err
@@ -2038,6 +2113,12 @@ func (s *IssueWakeupService) dispatch(ctx context.Context, prev db.IssueWakeup) 
 		if custom != nil {
 			taskContext["wakeup_custom"] = true // checked again at start, like a platform rule's run
 		}
+		if emptyChain.Eligible {
+			taskContext[wakeupEmptyChainEligibleKey] = true
+			taskContext[wakeupEmptyChainCountKey] = emptyChain.Count
+			taskContext[wakeupEmptyChainIDKey] = emptyChain.ChainID
+			taskContext[wakeupEmptyChainFingerprintKey] = emptyChain.Fingerprint
+		}
 		if isMergeEligibilityCondition(w.Condition) {
 			taskContext["wakeup_merge"] = true // the candidate is judged again at claim and start
 		}
@@ -2048,6 +2129,8 @@ func (s *IssueWakeupService) dispatch(ctx context.Context, prev db.IssueWakeup) 
 			taskContext[wakeupFingerprintKey] = heartbeatFP
 		} else if declaredFP != "" {
 			taskContext[wakeupFingerprintKey] = declaredFP
+		} else if humanWaitFP != "" {
+			taskContext[wakeupFingerprintKey] = humanWaitFP
 		}
 		contextJSON, _ := json.Marshal(taskContext)
 		// A custom rule's resolved target carries its own squad identity.

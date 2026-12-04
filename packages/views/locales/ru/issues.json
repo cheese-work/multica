@@ -1782,7 +1782,8 @@
       "rate": "Приостановлено: более 12 запусков за час",
       "hint": "Включите снова, чтобы возобновить; счётчик начнётся заново.",
       "run_budget": "Paused: the issue used its run budget; a raise turns it back on",
-      "weekly_run_guard": "Paused: the issue hit the weekly run limit; it turns back on when a new PR event arrives or the count falls"
+      "weekly_run_guard": "Paused: the issue hit the weekly run limit; it turns back on when a new PR event arrives or the count falls",
+      "empty_chain": "Paused: repeated wakeup runs saw no material change"
     },
     "detail": {
       "fires_one": "Сработало {{count}} раз",
@@ -1809,7 +1810,8 @@
       "loop": "правило будило другие правила, которые будили его снова",
       "rate": "более 12 запусков за час",
       "run_budget": "the issue used its run budget",
-      "weekly_run_guard": "the issue hit the weekly run limit"
+      "weekly_run_guard": "the issue hit the weekly run limit",
+      "empty_chain": "repeated wakeup runs saw no material change"
     },
     "upcoming_one": "{{count}} активное правило пробуждения",
     "upcoming_few": "{{count}} включённых правил будильника",
