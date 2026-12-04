@@ -107,6 +107,9 @@ func TestAgentCopySameRuntimeCopiesPortableFields(t *testing.T) {
 	if gotBody["runtime_id"] != "runtime-1" {
 		t.Errorf("runtime_id = %v, want runtime-1", gotBody["runtime_id"])
 	}
+	if gotBody["_multica_action_type"] != "agent.copy" {
+		t.Errorf("copy action marker = %v, want agent.copy", gotBody["_multica_action_type"])
+	}
 	if gotBody["description"] != "a description" {
 		t.Errorf("description = %v", gotBody["description"])
 	}

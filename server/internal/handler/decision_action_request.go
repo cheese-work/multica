@@ -172,6 +172,21 @@ func snapshotDecisionAction(ctx context.Context, queries *db.Queries, workspaceI
 		return agent, err
 	}
 	switch draft.Type {
+	case "agent.create":
+		var params struct {
+			RuntimeID string `json:"runtime_id"`
+		}
+		if err := json.Unmarshal(draft.Params, &params); err != nil {
+			return nil, err
+		}
+		runtimeID, err := parseUUIDStrict(params.RuntimeID)
+		if err != nil {
+			return nil, decisionIntentRefusal{http.StatusForbidden, "runtime_unavailable: the requested runtime is not in this workspace"}
+		}
+		if _, err := queries.GetAgentRuntimeForWorkspace(ctx, db.GetAgentRuntimeForWorkspaceParams{ID: runtimeID, WorkspaceID: workspaceID}); err != nil {
+			return nil, decisionIntentRefusal{http.StatusForbidden, "runtime_unavailable: the requested runtime is not in this workspace"}
+		}
+		return map[string]any{"runtime_id": params.RuntimeID}, nil
 	case "agent.env.patch":
 		var params struct {
 			AgentID string `json:"agent_id"`

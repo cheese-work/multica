@@ -113,6 +113,30 @@ func TestNormalizeCopy(t *testing.T) {
 	}
 }
 
+func TestAgentCreateIsAOwnerOnlyPreviewedSpendAction(t *testing.T) {
+	definition, ok := Lookup("agent.create", 1)
+	if !ok {
+		t.Fatal("agent.create@1 is not registered")
+	}
+	if definition.Passkey != PasskeyRequired || !definition.OwnerOnly || !definition.RequiresPreview ||
+		definition.Target != TargetNone || definition.MinClass != "spend" {
+		t.Fatalf("agent.create definition = %+v", definition)
+	}
+	got, err := Normalize(Request{Type: "agent.create", Version: 1, Params: json.RawMessage(`{"name":"Helper","runtime_id":"` + rt + `","instructions":"do work","model":"gpt"}`)})
+	if err != nil {
+		t.Fatalf("Normalize agent.create: %v", err)
+	}
+	var params map[string]any
+	if err := json.Unmarshal(got.Params, &params); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"name", "runtime_id", "instructions", "model"} {
+		if _, ok := params[key]; !ok {
+			t.Errorf("normalized agent.create omitted %q: %s", key, got.Params)
+		}
+	}
+}
+
 func TestDefinitionTTL(t *testing.T) {
 	def := mustLookup(t, "agent.copy", 1)
 	for name, tc := range map[string]struct {

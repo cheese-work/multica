@@ -148,6 +148,7 @@ func Register(def *Definition) {
 }
 
 func init() {
+	Register(&Definition{Type: "agent.create", Version: 1, Passkey: PasskeyRequired, Template: Template{Title: "Create an agent", Summary: "Creates an agent with the proposed settings."}, MinClass: "spend", Target: TargetNone, RequiresPreview: true, OwnerOnly: true, Normalize: normalizeAgentCreate})
 	Register(&Definition{Type: "agent.copy", Version: 1, Passkey: PasskeyRequired, Template: Template{Title: "Copy an agent", Summary: "Creates a new agent with the same settings as the source agent."}, MinClass: "reversible", Normalize: normalizeAgentCopy})
 	Register(&Definition{Type: "agent.env.patch", Version: 1, Passkey: PasskeyRequired, Template: Template{Title: "Change an agent's environment variables", Summary: "Sets or removes environment variable keys on one agent; values are never shown."}, MinClass: "reversible", Normalize: normalizeEnvPatch})
 	Register(&Definition{Type: "agent.pause", Version: 1, Passkey: PasskeyRequired, Template: Template{Title: "Pause an agent", Summary: "Stops the agent from starting new runs until it is resumed."}, MinClass: "reversible", Inverse: "agent.resume", Normalize: normalizeAgentSchedulingChange("agent.pause")})
@@ -252,6 +253,52 @@ type AgentCopyParams struct {
 type ConversationStarter struct {
 	Label  string `json:"label"`
 	Prompt string `json:"prompt"`
+}
+
+// AgentCreateParams is the non-secret portion of an agent create proposal.
+type AgentCreateParams struct {
+	Name                 string                `json:"name"`
+	Description          string                `json:"description"`
+	Instructions         string                `json:"instructions"`
+	RuntimeID            string                `json:"runtime_id"`
+	CustomArgs           []string              `json:"custom_args"`
+	MaxConcurrentTasks   int32                 `json:"max_concurrent_tasks"`
+	Model                string                `json:"model"`
+	ThinkingLevel        string                `json:"thinking_level"`
+	ServiceTier          string                `json:"service_tier"`
+	ConversationStarters []ConversationStarter `json:"conversation_starters"`
+	SkillIDs             []string              `json:"skill_ids"`
+}
+
+func normalizeAgentCreate(raw json.RawMessage, slots []SecretSlot) (json.RawMessage, []SecretSlot, error) {
+	if len(slots) > 0 {
+		return nil, nil, invalid("agent.create takes no secret slots")
+	}
+	var params AgentCreateParams
+	if err := decodeStrict(raw, &params); err != nil {
+		return nil, nil, err
+	}
+	var err error
+	if params.RuntimeID, err = canonicalUUID("runtime_id", params.RuntimeID); err != nil {
+		return nil, nil, err
+	}
+	if params.Name == "" {
+		return nil, nil, invalid("name is required")
+	}
+	if params.MaxConcurrentTasks < 0 || params.MaxConcurrentTasks > 50 {
+		return nil, nil, invalid("max_concurrent_tasks must be 0 (default) or 1-50")
+	}
+	if params.CustomArgs == nil {
+		params.CustomArgs = []string{}
+	}
+	if params.ConversationStarters == nil {
+		params.ConversationStarters = []ConversationStarter{}
+	}
+	if params.SkillIDs == nil {
+		params.SkillIDs = []string{}
+	}
+	out, err := json.Marshal(params)
+	return out, nil, err
 }
 
 func normalizeAgentCopy(raw json.RawMessage, slots []SecretSlot) (json.RawMessage, []SecretSlot, error) {

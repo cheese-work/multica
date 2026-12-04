@@ -208,6 +208,31 @@ func (handler *Handler) cardPreviewFields(ctx context.Context, action db.Decisio
 // no fields, so the client shows "details unavailable".
 func (handler *Handler) actionPreviewFields(ctx context.Context, action db.DecisionAction, viewer pgtype.UUID) ([]ActionPreviewField, error) {
 	switch action.ActionType {
+	case "agent.create":
+		var params decisionaction.AgentCreateParams
+		if err := json.Unmarshal(action.Params, &params); err != nil {
+			return nil, err
+		}
+		runtimeID, err := parseUUIDString(params.RuntimeID)
+		if err != nil {
+			return nil, err
+		}
+		runtime, err := handler.Queries.GetAgentRuntimeForWorkspace(ctx, db.GetAgentRuntimeForWorkspaceParams{ID: runtimeID, WorkspaceID: action.WorkspaceID})
+		if err != nil {
+			return nil, err
+		}
+		instructionDigest := sha256.Sum256([]byte(params.Instructions))
+		skills := strings.Join(params.SkillIDs, ", ")
+		if skills == "" {
+			skills = "None"
+		}
+		return []ActionPreviewField{
+			{"Name", "—", params.Name},
+			{"Runtime", "—", runtime.Name},
+			{"Model", "—", params.Model},
+			{"Skills", "—", skills},
+			{"Instructions SHA256", "—", hex.EncodeToString(instructionDigest[:])},
+		}, nil
 	case runBudgetRaiseType:
 		var params decisionaction.RunBudgetRaiseParams
 		if err := json.Unmarshal(action.Params, &params); err != nil {

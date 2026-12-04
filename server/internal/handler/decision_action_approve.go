@@ -76,6 +76,7 @@ type decisionActionExecutor func(ctx context.Context, execution decisionActionEx
 
 // decisionActionExecutors maps an allowlisted action type to its core.
 var decisionActionExecutors = map[string]decisionActionExecutor{
+	"agent.create":                         executeAgentCreateAction,
 	"agent.env.patch":                      executeEnvPatchAction,
 	"agent.copy":                           executeAgentCopyAction,
 	agentPauseAction:                       executeAgentPauseAction,
@@ -701,7 +702,7 @@ func decisionActionRuntime(action db.DecisionAction) pgtype.UUID {
 	var params struct {
 		RuntimeID string `json:"runtime_id"`
 	}
-	if action.ActionType != "agent.copy" || json.Unmarshal(action.Params, &params) != nil {
+	if (action.ActionType != "agent.copy" && action.ActionType != "agent.create") || json.Unmarshal(action.Params, &params) != nil {
 		return pgtype.UUID{}
 	}
 	id, _ := parseUUIDString(params.RuntimeID)
@@ -917,7 +918,7 @@ func (handler *Handler) publishDecisionActionExecuted(ctx context.Context, actio
 	if action.ActionType == decisionaction.ProjectStatusSet {
 		return handler.publishProjectStatusSet(ctx, action)
 	}
-	if action.ActionType == "agent.copy" {
+	if action.ActionType == "agent.copy" || action.ActionType == "agent.create" {
 		return handler.publishAgentCopyCreated(ctx, action)
 	}
 	if action.ActionType == issueWorkflowSetType {
