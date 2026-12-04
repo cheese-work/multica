@@ -95,7 +95,7 @@ func TestServerTokenSourcePushAndPRWithoutLocalKey(t *testing.T) {
 	}
 	if err := Push(context.Background(), r.socket, r.work, io.Discard); err != nil {
 		if strings.Contains(err.Error(), "repository allowlist: cannot resolve push destination") {
-			t.Skipf("X99 git guard blocks test-only fake remote push; CI runs the same case without that host guard: %v", err)
+			t.Skipf("Host git guard blocks test-only fake remote push; CI runs the same case without that guard: %v", err)
 		}
 		t.Fatalf("Push without a local key: %v", err)
 	}
