@@ -125,7 +125,7 @@ func applyRunBroker(mode sandbox.Mode, isolated bool, cfg *BrokerConfig, agentEn
 		return nil, err
 	}
 	realGH, err := exec.LookPath("gh")
-	if err != nil {
+	if err != nil && !errors.Is(err, exec.ErrNotFound) {
 		return nil, err
 	}
 	mc, err := multicaExe()
