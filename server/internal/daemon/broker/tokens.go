@@ -32,6 +32,7 @@ type Tokens struct {
 	AppID          string
 	InstallationID int64
 	Key            *rsa.PrivateKey
+	Source         TokenSource
 	HTTP           *http.Client // nil means http.DefaultClient
 	// Alert is told when a token could not be revoked before RetryFor ran out
 	// or the broker closed. The broker also logs it.
@@ -42,6 +43,12 @@ type Tokens struct {
 	RevokeTimeout time.Duration
 	// ReadMargin is how close to expiry the run's read token is replaced; zero means 10 minutes.
 	ReadMargin time.Duration
+}
+
+// TokenSource mints a short-lived installation token for one repository.
+// Tokens without a source keep using the local App-key path below.
+type TokenSource interface {
+	Mint(context.Context, int64, map[string]string) (string, time.Time, error)
 }
 
 // Alert says which token may still be live and until when. TokenSHA256 is a
@@ -94,6 +101,16 @@ var readPerms = map[string]string{
 
 // mint asks for a token naming one repository with exactly perms.
 func (t *Tokens) mint(ctx context.Context, repoID int64, perms map[string]string) (grant, error) {
+	if t.Source != nil {
+		token, expires, err := t.Source.Mint(ctx, repoID, perms)
+		if err != nil {
+			return grant{}, err
+		}
+		if token == "" {
+			return grant{}, errors.New("mint token: empty server response")
+		}
+		return grant{token: token, expires: expires}, nil
+	}
 	now := time.Now()
 	appJWT, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
 		"iat": now.Add(-60 * time.Second).Unix(), // clock skew

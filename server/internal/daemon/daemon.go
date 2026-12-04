@@ -754,6 +754,9 @@ type Daemon struct {
 	// startedAt is when this process built the Daemon. Its uptime rides on the
 	// heartbeat so the server can tell a restart from a long-lived daemon.
 	startedAt time.Time
+	// sandboxState is computed once from startup configuration and the launcher's
+	// self-check. Runtime registration sends this snapshot until the daemon restarts.
+	sandboxState protocol.DaemonSandboxState
 	// runningTasks counts live provider execution sessions, beginning only after
 	// backend.Execute returns. It can briefly lag the server-side running state,
 	// which starts during preparation before provider launch. resourceWaitTasks
@@ -927,10 +930,18 @@ func New(cfg Config, logger *slog.Logger) *Daemon {
 	// server can split logs/metrics by client version (parallel to the CLI).
 	client.SetVersion(cfg.CLIVersion)
 	agent.SetRestrictedEnv(cfg.SandboxMode == sandbox.ModeOn)
+	launcher := newRunLauncher(cfg.SandboxMode, logger)
+	isolated := false
+	if launcher != nil {
+		checkCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		isolated = launcher.SelfCheck(checkCtx) == nil
+		cancel()
+	}
 	d := &Daemon{
 		cfg:                         cfg,
-		launcher:                    newRunLauncher(cfg.SandboxMode, logger),
+		launcher:                    launcher,
 		startedAt:                   time.Now(),
+		sandboxState:                daemonSandboxState(cfg, isolated),
 		hostSampler:                 newHostSampler(newProcHostCollector()),
 		client:                      client,
 		repoCache:                   repocache.New(cacheRoot, logger),
@@ -3243,6 +3254,7 @@ func (d *Daemon) registerRuntimesForWorkspaceBatchLocked(ctx context.Context, wo
 		"launched_by":       d.cfg.LaunchedBy,
 		"runtimes":          runtimes,
 		"failed_profiles":   failedProfiles,
+		"daemon_sandbox":    d.sandboxState,
 	}
 
 	resp, err := d.client.Register(ctx, req)
@@ -3293,6 +3305,7 @@ func (d *Daemon) registerBuiltinRuntimesForWorkspaceLocked(ctx context.Context, 
 		// Deliberately empty: this call carries no profiles, so it must not
 		// report profile failures either.
 		"failed_profiles": []map[string]string{},
+		"daemon_sandbox":  d.sandboxState,
 	}
 	resp, err := d.client.Register(ctx, req)
 	if err != nil {
@@ -10025,7 +10038,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		return TaskResult{}, fmt.Errorf("prepare restricted home: %w", err)
 	}
 	defer homeDone()
-	runBrk, err := applyRunBroker(d.cfg.SandboxMode, d.isolated(ctx), d.cfg.Broker, agentEnv, taskLog)
+	runBrk, err := applyRunBroker(d.cfg.SandboxMode, d.isolated(ctx), d.cfg.Broker, d.brokerTokenSource(task), agentEnv, taskLog)
 	if err != nil {
 		return TaskResult{}, fmt.Errorf("prepare run broker: %w", err)
 	}

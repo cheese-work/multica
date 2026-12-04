@@ -24,6 +24,22 @@ func (q *Queries) AllocateDecisionWakeSeq(ctx context.Context, id pgtype.UUID) (
 	return wake_seq, err
 }
 
+const deferDecisionWakeReceiptForPausedProject = `-- name: DeferDecisionWakeReceiptForPausedProject :execrows
+UPDATE decision_wake_receipt
+SET next_attempt_at = clock_timestamp() + interval '1 minute'
+WHERE id = $1 AND status = 'pending'
+`
+
+// Paused projects keep their answer pending, but move each deferred receipt
+// out of the next bounded batch without counting a failed attempt.
+func (q *Queries) DeferDecisionWakeReceiptForPausedProject(ctx context.Context, id pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deferDecisionWakeReceiptForPausedProject, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getDecisionAnswerWakeState = `-- name: GetDecisionAnswerWakeState :one
 SELECT (answer.disclaimed_at IS NOT NULL)::boolean AS disclaimed,
        (answer.wake_at IS NULL OR answer.wake_at > clock_timestamp())::boolean AS held,
@@ -260,15 +276,20 @@ func (q *Queries) InsertDecisionWakeReceipt(ctx context.Context, arg InsertDecis
 const listDecisionWakeReceiptCandidates = `-- name: ListDecisionWakeReceiptCandidates :many
 SELECT receipt.id FROM decision_wake_receipt receipt
 JOIN decision_wake_event event ON event.id = receipt.event_id
+JOIN decision_request request ON request.id = event.request_id
+LEFT JOIN issue ON issue.id = request.issue_id
+LEFT JOIN project ON project.id = issue.project_id
 LEFT JOIN decision_answer answer ON answer.id = event.answer_id
-WHERE receipt.status = 'pending' AND receipt.next_attempt_at <= clock_timestamp()
+WHERE receipt.status = 'pending'
+  AND (receipt.next_attempt_at <= clock_timestamp()
+       OR (answer.wake_outcome = 'deferred_project_paused' AND project.status IS DISTINCT FROM 'paused'))
   AND (event.answer_id IS NULL OR answer.disclaimed_at IS NOT NULL OR answer.wake_at <= clock_timestamp())
   AND NOT EXISTS (
       SELECT 1 FROM decision_wake_receipt older
       JOIN decision_wake_event older_event ON older_event.id = older.event_id
       WHERE older_event.request_id = event.request_id AND older.recipient_agent_id = receipt.recipient_agent_id
         AND older.status = 'pending' AND older.event_seq < receipt.event_seq)
-ORDER BY receipt.next_attempt_at, receipt.id
+ORDER BY CASE WHEN project.status = 'paused' THEN 1 ELSE 0 END, receipt.next_attempt_at, receipt.id
 LIMIT $1
 `
 
