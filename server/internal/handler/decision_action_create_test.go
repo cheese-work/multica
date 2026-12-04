@@ -6,14 +6,22 @@ import (
 )
 
 func newPendingCreate(t *testing.T, name string) pendingAction {
+	return newPendingCreateWithParams(t, name, nil)
+}
+
+func newPendingCreateWithParams(t *testing.T, name string, extra map[string]any) pendingAction {
 	t.Helper()
 	fixture := newActionFixture(t)
 	var runtimeID string
 	dbfx.QueryRow(t, `SELECT runtime_id::text FROM agent WHERE id = $1`, fixture.agentID).Scan(&runtimeID)
 	var created actionResponse
+	params := map[string]any{"name": name, "runtime_id": runtimeID, "instructions": "proposed instructions", "model": "gpt-test"}
+	for key, value := range extra {
+		params[key] = value
+	}
 	fixture.respond(t, fixture.withAction(map[string]any{
 		"type": "agent.create", "version": 1,
-		"params": map[string]any{"name": name, "runtime_id": runtimeID, "instructions": "proposed instructions", "model": "gpt-test"},
+		"params": params,
 	}), http.StatusCreated, &created)
 	if created.Action == nil || created.Action.ActionType != "agent.create" {
 		t.Fatalf("created action = %+v", created.Action)
@@ -22,6 +30,22 @@ func newPendingCreate(t *testing.T, name string) pendingAction {
 	dbfx.Cleanup(t, `DELETE FROM agent WHERE name = $1`, name)
 	placeDecisionHuman(t, fixture.issueID, fixture.humanID, "member", true)
 	return pendingAction{fixture, created.ID, created.Action.ID}
+}
+
+func TestApproveAgentCreateAppliesInvocationPermissions(t *testing.T) {
+	name := "che10668 permission create"
+	action := newPendingCreateWithParams(t, name, map[string]any{
+		"permission_mode":    "public_to",
+		"invocation_targets": []map[string]any{{"target_type": "workspace", "target_id": nil}},
+	})
+	var out decisionActionResponse
+	decodeJSON(t, action.approve(t, withVerifier(acceptingVerifier), action.claim(t, nil), http.StatusOK), &out)
+	if out.State != "executed" {
+		t.Fatalf("response state = %s", out.State)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent_invocation_target t JOIN agent a ON a.id=t.agent_id WHERE a.name=$1 AND a.permission_mode='public_to' AND t.target_type='workspace' AND t.target_id=a.workspace_id`, name); n != 1 {
+		t.Fatalf("created agent invocation target rows = %d, want workspace target", n)
+	}
 }
 
 func TestApproveAgentCreateExecutesOnceAndPreservesDecisionRecord(t *testing.T) {

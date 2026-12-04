@@ -257,17 +257,28 @@ type ConversationStarter struct {
 
 // AgentCreateParams is the non-secret portion of an agent create proposal.
 type AgentCreateParams struct {
-	Name                 string                `json:"name"`
-	Description          string                `json:"description"`
-	Instructions         string                `json:"instructions"`
-	RuntimeID            string                `json:"runtime_id"`
-	CustomArgs           []string              `json:"custom_args"`
-	MaxConcurrentTasks   int32                 `json:"max_concurrent_tasks"`
-	Model                string                `json:"model"`
-	ThinkingLevel        string                `json:"thinking_level"`
-	ServiceTier          string                `json:"service_tier"`
-	ConversationStarters []ConversationStarter `json:"conversation_starters"`
-	SkillIDs             []string              `json:"skill_ids"`
+	Name                     string                `json:"name"`
+	Description              string                `json:"description"`
+	Instructions             string                `json:"instructions"`
+	RuntimeID                string                `json:"runtime_id"`
+	CustomArgs               []string              `json:"custom_args"`
+	MaxConcurrentTasks       int32                 `json:"max_concurrent_tasks"`
+	Model                    string                `json:"model"`
+	ThinkingLevel            string                `json:"thinking_level"`
+	ServiceTier              string                `json:"service_tier"`
+	ConversationStarters     []ConversationStarter `json:"conversation_starters"`
+	SkillIDs                 []string              `json:"skill_ids"`
+	AvatarURL                *string               `json:"avatar_url"`
+	Visibility               string                `json:"visibility"`
+	PermissionMode           *string               `json:"permission_mode"`
+	InvocationTargets        []InvocationTarget    `json:"invocation_targets"`
+	ComposioToolkitAllowlist []string              `json:"composio_toolkit_allowlist"`
+	Template                 string                `json:"template"`
+}
+
+type InvocationTarget struct {
+	TargetType string  `json:"target_type"`
+	TargetID   *string `json:"target_id"`
 }
 
 func normalizeAgentCreate(raw json.RawMessage, slots []SecretSlot) (json.RawMessage, []SecretSlot, error) {

@@ -137,6 +137,32 @@ func TestAgentCreateIsAOwnerOnlyPreviewedSpendAction(t *testing.T) {
 	}
 }
 
+func TestAgentCreateNormalizesRemainingNonSecretFields(t *testing.T) {
+	input := `{"name":"Helper","runtime_id":"` + rt + `","avatar_url":"emoji:🤖","visibility":"workspace","permission_mode":"public_to","invocation_targets":[{"target_type":"workspace","target_id":null}],"composio_toolkit_allowlist":["GITHUB"],"template":"agent_builder"}`
+	got, err := Normalize(Request{Type: "agent.create", Version: 1, Params: json.RawMessage(input)})
+	if err != nil {
+		t.Fatalf("Normalize agent.create: %v", err)
+	}
+	var params map[string]any
+	if err := json.Unmarshal(got.Params, &params); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"avatar_url", "visibility", "permission_mode", "invocation_targets", "composio_toolkit_allowlist", "template"} {
+		if _, ok := params[key]; !ok {
+			t.Errorf("normalized agent.create omitted %q: %s", key, got.Params)
+		}
+	}
+}
+
+func TestAgentCreateRejectsSecretBearingFields(t *testing.T) {
+	for _, key := range []string{"custom_env", "mcp_config", "runtime_config"} {
+		input := `{"name":"Helper","runtime_id":"` + rt + `","` + key + `":{}}`
+		if _, err := Normalize(Request{Type: "agent.create", Version: 1, Params: json.RawMessage(input)}); err == nil {
+			t.Errorf("Normalize accepted secret-bearing field %q", key)
+		}
+	}
+}
+
 func TestDefinitionTTL(t *testing.T) {
 	def := mustLookup(t, "agent.copy", 1)
 	for name, tc := range map[string]struct {
