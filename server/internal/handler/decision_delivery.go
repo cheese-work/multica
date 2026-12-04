@@ -299,6 +299,23 @@ func (handler *Handler) deliverDecisionWake(ctx context.Context, snapshot decisi
 	if _, err := queries.LockWorkspaceForChatSessionCreate(ctx, workspaceID); err != nil {
 		return false, err
 	}
+	if snapshot.kind == "" && snapshot.issue.ProjectID.Valid {
+		projectStatus, err := queries.LockIssueProjectStatus(ctx, snapshot.issue.ID)
+		if err != nil {
+			return false, err
+		}
+		if projectStatus == "paused" {
+			for _, answer := range snapshot.answers {
+				if _, err := queries.DeferDecisionWakeForPausedProject(ctx, answer.ID); err != nil {
+					return false, err
+				}
+			}
+			if err := transaction.Commit(ctx); err != nil {
+				return false, err
+			}
+			return false, nil
+		}
+	}
 	if snapshot.recipient.RuntimeID.Valid {
 		if _, err := queries.LockDecisionRecipientRuntime(ctx, db.LockDecisionRecipientRuntimeParams{WorkspaceID: workspaceID, ID: snapshot.recipient.RuntimeID}); errors.Is(err, pgx.ErrNoRows) {
 			return true, nil

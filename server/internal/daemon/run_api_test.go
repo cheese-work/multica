@@ -32,7 +32,7 @@ func runAPIDaemon(t *testing.T) *Daemon {
 
 // AC 2: the daemon's control routes are not served on the run API.
 func TestRunAPIMuxDoesNotServeControlRoutes(t *testing.T) {
-	mux := runAPIDaemon(t).runAPIMux(time.Now())
+	mux := runAPIDaemon(t).runAPIMux(time.Now(), "task-test")
 	for _, path := range []string{"/shutdown", "/maintenance/acquire", "/maintenance/release", "/", "/repo/checkout/x"} {
 		for _, method := range []string{http.MethodGet, http.MethodPost} {
 			rec := httptest.NewRecorder()
@@ -45,7 +45,7 @@ func TestRunAPIMuxDoesNotServeControlRoutes(t *testing.T) {
 }
 
 func TestRunAPIMuxServesHealthAndRepoCheckout(t *testing.T) {
-	mux := runAPIDaemon(t).runAPIMux(time.Now())
+	mux := runAPIDaemon(t).runAPIMux(time.Now(), "task-test")
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
 	if rec.Code != http.StatusOK {
@@ -65,7 +65,7 @@ func TestStartRunAPIServesOnPrivateUnixSocketAndStopRemovesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	sock, stop, err := runAPIDaemon(t).startRunAPI(dir)
+	sock, stop, err := runAPIDaemon(t).startRunAPI(dir, "task-test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestStartRunAPIServesOnPrivateUnixSocketAndStopRemovesIt(t *testing.T) {
 // reaches the daemon only through this mux, so none of those routes may be
 // served here.
 func TestRunAPIMuxDoesNotServeEnvironmentRoutes(t *testing.T) {
-	mux := runAPIDaemon(t).runAPIMux(time.Now())
+	mux := runAPIDaemon(t).runAPIMux(time.Now(), "task-test")
 	for _, path := range []string{"/environments/start", "/environments/stop", "/environments/list", "/environments/focus", "/browser/lease"} {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}")))

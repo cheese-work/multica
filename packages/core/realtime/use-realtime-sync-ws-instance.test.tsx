@@ -489,13 +489,13 @@ describe("useRealtimeSync — ws instance change", () => {
     expect(qc.getQueryState(issueKeys.tasks("parent"))?.isInvalidated).toBe(false);
   });
 
-  it("refreshes the other end of a blocker edge: its detail lists this issue under blocking", () => {
+  it("refreshes the other end of a blocker edge: its detail lists this issue under blocking", async () => {
     const emit = subtreeEvents();
     qc.setQueryData(issueKeys.detail("ws-1", "blocker"), { id: "blocker", blocking: [] });
     emit("issue:updated", { title_changed: true, issue: { id: "child" } });
     expect(qc.getQueryState(issueKeys.detail("ws-1", "blocker"))?.isInvalidated).toBe(false);
     emit("issue:updated", { blockers_changed: true, issue: { id: "child" } });
-    expect(qc.getQueryState(issueKeys.detail("ws-1", "blocker"))?.isInvalidated).toBe(true);
+    await waitFor(() => expect(qc.getQueryState(issueKeys.detail("ws-1", "blocker"))?.isInvalidated).toBe(true));
   });
 
   it("refreshes blockers' details when an issue is created waiting on them", () => {
@@ -513,7 +513,7 @@ describe("useRealtimeSync — ws instance change", () => {
     expect(qc.getQueryState(issueKeys.subtreeTasks("parent"))?.isInvalidated).toBe(false);
   });
 
-  it("invalidates per-chat-session caches after an established ws reconnects", () => {
+  it("invalidates per-chat-session caches after an established ws reconnects", async () => {
     const ws = createMockWs();
     renderHook(() => useRealtimeSync(ws, stores), {
       wrapper: createWrapper(qc),
@@ -522,8 +522,10 @@ describe("useRealtimeSync — ws instance change", () => {
     expect(reconnect).toBeDefined();
 
     invalidateSpy.mockClear();
-    reconnect!();
+    for (let i = 0; i < 20; i++) reconnect!();
 
+    await waitFor(() => expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: chatKeys.messagesAll() }));
+    expect(invalidateSpy.mock.calls.filter(([filter]: [{ queryKey?: unknown }, ...unknown[]]) => JSON.stringify(filter.queryKey) === JSON.stringify(chatKeys.messagesAll()))).toHaveLength(1);
     const calls = invalidateSpy.mock.calls.map((call: [{ queryKey?: unknown }, ...unknown[]]) => call[0].queryKey);
     expect(calls).toContainEqual(chatKeys.messagesAll());
     expect(calls).toContainEqual(chatKeys.messagesPageAll());
@@ -780,7 +782,29 @@ describe("useRealtimeSync — ws instance change", () => {
     expect(invalidateSpy).not.toHaveBeenCalled();
   });
 
-  it("invalidates the current workspace chat list when a channel creates a session", () => {
+  it("restarts an initial chat list load after a burst of session events", async () => {
+    let finishFirst!: (value: string[]) => void;
+    const fetchSessions = vi.fn()
+      .mockImplementationOnce(() => new Promise<string[]>((resolve) => { finishFirst = resolve; }))
+      .mockResolvedValue(["new-session"]);
+    const observer = new QueryObserver(qc, { queryKey: chatKeys.sessions("ws-1"), queryFn: fetchSessions });
+    const unsubscribe = observer.subscribe(() => {});
+    const ws = createMockWs();
+    const hook = renderHook(() => useRealtimeSync(ws, stores), { wrapper: createWrapper(qc) });
+    const handler = vi.mocked(ws.on).mock.calls.find(([event]) => event === "chat:session_created")?.[1];
+    try {
+      await waitFor(() => expect(fetchSessions).toHaveBeenCalledTimes(1));
+      for (let i = 0; i < 20; i++) handler?.({ workspace_id: "ws-1", chat_session_id: `s${i}` });
+      await waitFor(() => expect(fetchSessions).toHaveBeenCalledTimes(2));
+      finishFirst([]);
+      await waitFor(() => expect(observer.getCurrentResult().data).toEqual(["new-session"]));
+    } finally {
+      hook.unmount();
+      unsubscribe();
+    }
+  });
+
+  it("invalidates the current workspace chat list when a channel creates a session", async () => {
     const ws = createMockWs();
     renderHook(() => useRealtimeSync(ws, stores), {
       wrapper: createWrapper(qc),
@@ -795,9 +819,9 @@ describe("useRealtimeSync — ws instance change", () => {
       chat_session_id: "channel-session-1",
     });
 
-    expect(invalidateSpy).toHaveBeenCalledWith({
+    await waitFor(() => expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: chatKeys.sessions("ws-1"),
-    });
+    }));
 
 		invalidateSpy.mockClear();
 		(sessionCreated as (payload: unknown) => void)({

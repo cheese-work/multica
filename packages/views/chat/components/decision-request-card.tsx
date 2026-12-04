@@ -376,7 +376,8 @@ function ActionPreview({
   const configAction = isConfigChangeActionType(action.action_type);
   const ownerOnly = configAction || action.owner_only === true;
   const configChange = pending && configAction ? approvableConfigChange(action) : undefined;
-  const fields = pending && !configAction ? approvablePreview(action)?.fields : undefined;
+  const preview = pending && !configAction ? approvablePreview(action) : undefined;
+  const fields = preview?.fields;
   const unavailable = pending && !fields && !configChange;
   const queryClient = useQueryClient();
   const workspaceId = useCurrentWorkspace()?.id;
@@ -423,7 +424,7 @@ function ActionPreview({
         </dl>
       )}
       {ownerOnly
-        ? <OwnerGatedApproval action={action} previewSha256={configChange?.sha256} approveDisabled={unavailable} {...{ issueId, hideControls, handle, onControls }} />
+        ? <OwnerGatedApproval action={action} previewSha256={configChange?.sha256 ?? preview?.sha256} approveDisabled={unavailable} {...{ issueId, hideControls, handle, onControls }} />
         : <DecisionActionApproval actionId={action.id} issueId={issueId} payloadSha256={action.payload_sha256} approveDisabled={unavailable} state={action.state} {...{ hideControls, handle, onControls }} />}
     </div>
   );
