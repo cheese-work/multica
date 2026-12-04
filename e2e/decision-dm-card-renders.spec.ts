@@ -78,6 +78,7 @@ const TYPES: Record<string, Propose> = {
   "project.status.set": async (_seed, api) => ({ project_id: (await api.createProject("CHE-9125 card")).id, status: "paused" }),
   "agent.env.patch": async (seed) => ({ agent_id: seed.agentId, set: { CARD_RENDER_CHECK: "1" } }),
   "agent.copy": async (seed) => ({ source_agent_id: seed.agentId, name: "Card copy", runtime_id: await runtimeOf(seed), description: "" }),
+  "agent.create": async (seed) => ({ name: "Card create", runtime_id: await runtimeOf(seed), instructions: "create preview", model: "", skill_ids: [] }),
   "issue.run_guard.allow": async (seed) => {
     const refusalId = randomUUID();
     await withDb((db) =>
