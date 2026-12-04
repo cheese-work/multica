@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -178,13 +179,14 @@ func TestBuiltCLIRefusesAgentInlineCommentBeforeHTTP(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			bodyPath := filepath.Join(t.TempDir(), "reply.md")
+			work := t.TempDir()
+			bodyPath := filepath.Join(work, "reply.md")
 			if err := os.WriteFile(bodyPath, []byte("file-body"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			before := len(posts)
 			cmd := exec.Command(bin, "issue", "comment", "add", "MUL-1", "--content-file", bodyPath, "--parent", "parent-test", "--output", "json")
-			cmd.Dir = t.TempDir()
+			cmd.Dir = work
 			cmd.Env = commentGateTestEnv(server.URL, badPolicy, policyCase.digest)
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -215,7 +217,8 @@ func commentGateTestEnv(serverURL, policyPath, digest string) []string {
 }
 
 func exitCode(err error) int {
-	if exit, ok := err.(*exec.ExitError); ok {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
 		return exit.ExitCode()
 	}
 	return -1
