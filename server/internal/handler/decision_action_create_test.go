@@ -87,7 +87,7 @@ func TestApproveAgentCreateAppliesInvocationPermissions(t *testing.T) {
 		"invocation_targets": []map[string]any{{"target_type": "workspace", "target_id": nil}},
 	})
 	var out decisionActionResponse
-	action.approve(t, withVerifier(acceptingVerifier), action.claim(t, nil), http.StatusConflict)
+	decodeJSON(t, action.approve(t, withVerifier(acceptingVerifier), action.claim(t, nil), http.StatusOK), &out)
 	if out.State != "executed" {
 		t.Fatalf("response state = %s", out.State)
 	}
