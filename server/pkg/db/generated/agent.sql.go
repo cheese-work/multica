@@ -2854,24 +2854,26 @@ WHERE id = (
           )
       ))
       -- CHE-10088: optional upper bound in claim order (aged priority DESC,
-      -- created_at ASC, id ASC). A runtime poll that walks candidates across
+      -- aged workflow-step rank DESC, created_at ASC, id ASC). A runtime poll that walks candidates across
       -- agents passes the last candidate key of this agent's consecutive group,
       -- so the claim cannot take a row that is newer than another agent's
-      -- candidate. upto_priority is the bound row's stored priority; its aged
-      -- priority is recomputed here with the same now() as the row's own, so the
-      -- bound row compares equal to itself. All three params NULL means no bound.
+      -- candidate. Bound priority and workflow step are aged with the same now()
+      -- as the row's own so the bound row compares equal to itself.
       AND (
           $7::int IS NULL
           OR GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($8::double precision, 0))::int, 0), 3)) > GREATEST($7::int, LEAST($7::int + COALESCE(floor(extract(epoch FROM now() - $9::timestamptz) / NULLIF($8::double precision, 0))::int, 0), 3))
           OR (GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($8::double precision, 0))::int, 0), 3)) = GREATEST($7::int, LEAST($7::int + COALESCE(floor(extract(epoch FROM now() - $9::timestamptz) / NULLIF($8::double precision, 0))::int, 0), 3)) AND (
-              atq.created_at < $9::timestamptz
-              OR (atq.created_at = $9::timestamptz
-                  AND atq.id <= $10::uuid)
+              LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($8::double precision, 0))::int, 0), 2) >
+              LEAST((CASE $10::text WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - $9::timestamptz) / NULLIF($8::double precision, 0))::int, 0), 2)
+              OR (LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($8::double precision, 0))::int, 0), 2) =
+                  LEAST((CASE $10::text WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - $9::timestamptz) / NULLIF($8::double precision, 0))::int, 0), 2)
+                  AND (atq.created_at < $9::timestamptz
+                       OR (atq.created_at = $9::timestamptz AND atq.id <= $11::uuid)))
           ))
       )
-    -- capped at 3 (high) so it never outranks an urgent row; 0 turns aging off. Keep the three
-    -- claim orderings (ClaimAgentTask and both candidate lists) identical.
-    ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($8::double precision, 0))::int, 0), 3)) DESC, atq.created_at ASC, atq.id ASC
+    ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($8::double precision, 0))::int, 0), 3)) DESC,
+        LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($8::double precision, 0))::int, 0), 2) DESC,
+        atq.created_at ASC, atq.id ASC
     LIMIT 1
     FOR UPDATE SKIP LOCKED
 )
@@ -2888,6 +2890,7 @@ type ClaimAgentTaskParams struct {
 	UptoPriority     pgtype.Int4        `json:"upto_priority"`
 	AgingStepSecs    float64            `json:"aging_step_secs"`
 	UptoCreatedAt    pgtype.Timestamptz `json:"upto_created_at"`
+	UptoWorkflowStep pgtype.Text        `json:"upto_workflow_step"`
 	UptoID           pgtype.UUID        `json:"upto_id"`
 }
 
@@ -2903,7 +2906,10 @@ type ClaimAgentTaskParams struct {
 // "any other quick-create-shaped task" (all four FKs NULL) for the same agent —
 // otherwise a user mashing the create button could fire concurrent quick-creates
 // whose completion lookup would race over "most recent issue by this agent".
-// CHE-9926 aging: a queued row gains one level per @aging_step_secs of wait,
+// CHE-9926 priority aging stays capped at 3, below explicit urgent priority 4.
+// Workflow rank ages at the same rate and caps at close rank 2, so lower-ranked
+// work eventually joins the same FIFO group. Keep all three orderings and the
+// claim bound comparison identical.
 func (q *Queries) ClaimAgentTask(ctx context.Context, arg ClaimAgentTaskParams) (AgentTaskQueue, error) {
 	row := q.db.QueryRow(ctx, claimAgentTask,
 		arg.PrepareLeaseSecs,
@@ -2915,6 +2921,7 @@ func (q *Queries) ClaimAgentTask(ctx context.Context, arg ClaimAgentTaskParams) 
 		arg.UptoPriority,
 		arg.AgingStepSecs,
 		arg.UptoCreatedAt,
+		arg.UptoWorkflowStep,
 		arg.UptoID,
 	)
 	var i AgentTaskQueue
@@ -9362,7 +9369,9 @@ WHERE atq.runtime_id = $1
             OR r.visibility = 'private'
         )
   )
-ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($2::double precision, 0))::int, 0), 3)) DESC, atq.created_at ASC, atq.id ASC
+ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($2::double precision, 0))::int, 0), 3)) DESC,
+    LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($2::double precision, 0))::int, 0), 2) DESC,
+    atq.created_at ASC, atq.id ASC
 `
 
 type ListQueuedClaimCandidatesByRuntimeParams struct {
@@ -9518,7 +9527,9 @@ WHERE atq.runtime_id = ANY($1::uuid[])
             OR r.visibility = 'private'
         )
   )
-ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($2::double precision, 0))::int, 0), 3)) DESC, atq.created_at ASC, atq.id ASC
+ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($2::double precision, 0))::int, 0), 3)) DESC,
+    LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($2::double precision, 0))::int, 0), 2) DESC,
+    atq.created_at ASC, atq.id ASC
 `
 
 type ListQueuedClaimCandidatesByRuntimesParams struct {
