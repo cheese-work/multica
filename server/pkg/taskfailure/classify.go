@@ -767,6 +767,11 @@ var legacyClaudeCodeModelNotFoundReasons = map[string]bool{
 // reporting.
 func NormalizeDaemonReason(reason, rawError string) Reason {
 	rawError = WithoutCodebuddyProtocolSummary(rawError)
+	codexCrashError := strings.ToLower(rawError)
+	if isAgentSideReason(reason) && (strings.Contains(codexCrashError, "failed to create unified exec process") ||
+		strings.Contains(codexCrashError, "failed to record rollout items: thread ") && strings.Contains(codexCrashError, " not found")) {
+		return ReasonRuntimeRecovery
+	}
 	if ResponseProtectionUnavailable(rawError) {
 		return ReasonAPIInvalidRequest
 	}
