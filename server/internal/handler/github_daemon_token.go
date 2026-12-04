@@ -1,0 +1,337 @@
+package handler
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/multica-ai/multica/server/internal/cibroker/mint"
+	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
+	"github.com/multica-ai/multica/server/internal/middleware"
+	"github.com/multica-ai/multica/server/internal/util"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
+)
+
+type daemonGitHubTokenRequest struct {
+	TaskID        string            `json:"task_id"`
+	LaunchPath    string            `json:"launch_path"`
+	RepositoryID  int64             `json:"repo_id"`
+	Permissions   map[string]string `json:"permissions"`
+	DaemonSandbox json.RawMessage   `json:"daemon_sandbox"`
+}
+
+type daemonGitHubToken struct {
+	Value     mint.Secret
+	ExpiresAt time.Time
+	BotLogin  string
+	RepoName  string
+}
+
+type daemonGitHubTokenMinter interface {
+	Mint(context.Context, int64, int64, mint.Permissions, []string) (daemonGitHubToken, error)
+}
+
+type githubAppDaemonTokenMinter struct{}
+
+func (githubAppDaemonTokenMinter) Mint(ctx context.Context, installationID, repositoryID int64, permissions mint.Permissions, configuredRepos []string) (daemonGitHubToken, error) {
+	minter, err := mint.NewGitHubMinter(mint.GitHubConfig{
+		BaseURL: githubAPIBase, AppID: strings.TrimSpace(os.Getenv("GITHUB_APP_ID")),
+		InstallationID: installationID, PrivateKeyPEM: []byte(strings.TrimSpace(os.Getenv("GITHUB_APP_PRIVATE_KEY"))),
+	})
+	if err != nil {
+		return daemonGitHubToken{}, err
+	}
+	token, err := minter.Mint(ctx, repositoryID, permissions)
+	if err != nil {
+		return daemonGitHubToken{}, err
+	}
+	revoke := func() { _ = minter.Revoke(ctx, token.Value) }
+	fullName, err := minter.RepositoryFullName(ctx, token.Value, repositoryID)
+	if err != nil {
+		revoke()
+		return daemonGitHubToken{}, err
+	}
+	configured := false
+	for _, repo := range configuredRepos {
+		if strings.EqualFold(fullName, repo) {
+			configured = true
+			break
+		}
+	}
+	if !configured {
+		revoke()
+		return daemonGitHubToken{}, errors.New("repository is not configured in workspace")
+	}
+	botLogin, err := minter.AppLogin(ctx)
+	if err != nil {
+		revoke()
+		return daemonGitHubToken{}, err
+	}
+	return daemonGitHubToken{Value: token.Value, ExpiresAt: token.ExpiresAt, BotLogin: botLogin, RepoName: fullName}, nil
+}
+
+func (h *Handler) RequestDaemonGitHubToken(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(chi.URLParam(r, "id"))
+	repoID := int64(0)
+	outcome := "refused"
+	tokenHash := ""
+	defer func() {
+		attrs := []any{"task_id", taskID, "repo_id", repoID, "outcome", outcome}
+		if tokenHash != "" {
+			attrs = append(attrs, "token_sha256_prefix", tokenHash)
+		}
+		slog.InfoContext(r.Context(), "daemon GitHub token request", attrs...)
+	}()
+	refuse := func(reason string) {
+		writeError(w, http.StatusForbidden, reason)
+	}
+	if middleware.DaemonAuthPathFromContext(r.Context()) != middleware.DaemonAuthPathDaemonToken {
+		refuse("daemon token authentication is required; retry with the runtime daemon credential")
+		return
+	}
+	if strings.TrimSpace(os.Getenv("MULTICA_GITHUB_TOKEN_SOURCE")) != "on" {
+		refuse("server GitHub token source is disabled; enable MULTICA_GITHUB_TOKEN_SOURCE only after the approved rollout")
+		return
+	}
+	var req daemonGitHubTokenRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body; send task_id, launch_path, repo_id, permissions and daemon_sandbox")
+		return
+	}
+	repoID = req.RepositoryID
+	if taskID == "" || req.TaskID != taskID {
+		refuse("task id does not match the route; retry using the routed task id")
+		return
+	}
+	if repoID <= 0 || !daemonGitHubTokenPermissionsAllowed(req.Permissions) {
+		refuse("repository id or permissions are outside the supported read/push scope; request a configured repository and a permission subset")
+		return
+	}
+	workspaceID := middleware.DaemonWorkspaceIDFromContext(r.Context())
+	daemonID := middleware.DaemonIDFromContext(r.Context())
+	if workspaceID == "" || daemonID == "" {
+		refuse("authenticated runtime identity is missing; re-register the daemon and retry")
+		return
+	}
+	taskUUID := parseUUID(taskID)
+	task, err := h.Queries.GetAgentTask(r.Context(), taskUUID)
+	if err != nil || task.Status != "running" || !task.RuntimeID.Valid || !daemonGitHubTokenLaunchPathRouted(task, req.LaunchPath) {
+		refuse("task is not running on this routed launch path; retry after the task is dispatched to this runtime")
+		return
+	}
+	workspaceUUID, err := util.ParseUUID(workspaceID)
+	if err != nil {
+		refuse("daemon workspace identity is invalid; re-register the daemon")
+		return
+	}
+	_, err = h.Queries.GetIssueInWorkspace(r.Context(), db.GetIssueInWorkspaceParams{WorkspaceID: workspaceUUID, ID: task.IssueID})
+	if err != nil {
+		refuse("task is not in the authenticated workspace; use a task dispatched from this workspace")
+		return
+	}
+	runtime, err := h.getAgentRuntime(r.Context(), obsmetrics.RuntimeLookupSourceTask, task.RuntimeID)
+	if err != nil || runtime.WorkspaceID != workspaceUUID || !runtime.DaemonID.Valid || runtime.DaemonID.String != daemonID {
+		refuse("task is not assigned to a runtime owned by this daemon; retry after runtime dispatch")
+		return
+	}
+	if !h.daemonGitHubTokenRuntimeLive(r.Context(), runtime) {
+		refuse("runtime heartbeat is older than 90 seconds; wait for a fresh heartbeat and retry")
+		return
+	}
+	var metadata map[string]json.RawMessage
+	if json.Unmarshal(runtime.Metadata, &metadata) != nil || !daemonSandboxAttestationValid(metadata["daemon_sandbox"], req.DaemonSandbox) {
+		refuse("stored daemon_sandbox is missing, unsafe or differs from the request; update daemon registration and retry")
+		return
+	}
+	workspace, err := h.Queries.GetWorkspace(r.Context(), workspaceUUID)
+	if err != nil {
+		refuse("workspace repository configuration is unavailable; retry after workspace configuration is restored")
+		return
+	}
+	configuredRepos := workspaceGitHubRepos(workspace.Repos)
+	if len(configuredRepos) == 0 {
+		refuse("repository is not configured in this workspace; choose a workspace repository")
+		return
+	}
+	installations, err := h.Queries.ListGitHubInstallationsByWorkspace(r.Context(), workspaceUUID)
+	if err != nil {
+		refuse("workspace GitHub installation is unavailable; retry after installation state is restored")
+		return
+	}
+	minter := h.githubDaemonTokenMinter
+	if minter == nil {
+		minter = githubAppDaemonTokenMinter{}
+	}
+	var token daemonGitHubToken
+	var minted bool
+	for _, installation := range installations {
+		if !workspaceHasGitHubOwner(configuredRepos, installation.AccountLogin) || !h.githubInstallationAllowed(installation) {
+			continue
+		}
+		candidate, mintErr := minter.Mint(r.Context(), installation.InstallationID, repoID, mint.Permissions(req.Permissions), configuredRepos)
+		if mintErr == nil {
+			token = candidate
+			minted = true
+			break
+		}
+	}
+	if !minted {
+		refuse("no allowed GitHub App installation covers the configured repository; connect or select the matching workspace installation")
+		return
+	}
+	sum := sha256.Sum256([]byte(token.Value.Reveal()))
+	tokenHash = hex.EncodeToString(sum[:])[:8]
+	outcome = "minted"
+	writeJSON(w, http.StatusOK, map[string]any{
+		"token": token.Value.Reveal(), "expires_at": token.ExpiresAt.UTC(), "bot_login": token.BotLogin,
+	})
+}
+
+func (h *Handler) daemonGitHubTokenRuntimeLive(ctx context.Context, runtime db.AgentRuntime) bool {
+	if runtime.Status != "online" || !runtime.LastSeenAt.Valid {
+		return false
+	}
+	runtimeID := uuidToString(runtime.ID)
+	if h.LivenessStore != nil && h.LivenessStore.Available() {
+		alive, ok := h.LivenessStore.IsAliveBatch(ctx, []string{runtimeID})
+		if ok {
+			return alive[runtimeID]
+		}
+	}
+	return daemonGitHubTokenLastSeenLive(runtime.LastSeenAt.Time, time.Now())
+}
+
+func daemonGitHubTokenLastSeenLive(lastSeen, now time.Time) bool {
+	return !lastSeen.Before(now.Add(-runtimeLivenessTTL))
+}
+
+func workspaceGitHubRepos(raw []byte) []string {
+	var repos []string
+	for _, repo := range parseWorkspaceRepos(raw) {
+		if fullName, ok := githubFullNameFromURL(repo.URL); ok {
+			repos = append(repos, fullName)
+		}
+	}
+	return repos
+}
+
+func workspaceHasGitHubOwner(repos []string, owner string) bool {
+	for _, repo := range repos {
+		if repoOwner, _, ok := splitGitHubFullName(repo); ok && strings.EqualFold(owner, repoOwner) {
+			return true
+		}
+	}
+	return false
+}
+
+func githubFullNameFromURL(raw string) (string, bool) {
+	value := strings.TrimSpace(raw)
+	if strings.HasPrefix(value, "git@github.com:") {
+		value = strings.TrimPrefix(value, "git@github.com:")
+	} else {
+		u, err := url.Parse(value)
+		if err != nil || !strings.EqualFold(u.Hostname(), "github.com") {
+			return "", false
+		}
+		value = strings.TrimPrefix(u.Path, "/")
+	}
+	value = strings.TrimSuffix(value, ".git")
+	owner, repo, ok := splitGitHubFullName(value)
+	if !ok {
+		return "", false
+	}
+	return owner + "/" + repo, true
+}
+
+func splitGitHubFullName(value string) (string, string, bool) {
+	parts := strings.Split(strings.Trim(path.Clean(value), "/"), "/")
+	if len(parts) != 2 || parts[0] == "." || parts[1] == "." {
+		return "", "", false
+	}
+	return parts[0], parts[1], true
+}
+
+// daemonGitHubTokenPermissionsAllowed admits only permissions from the
+// read-only or push sets. GitHub interprets omitted permissions as absent, so
+// any non-empty subset of the bounded set is safe to request.
+func daemonGitHubTokenPermissionsAllowed(permissions map[string]string) bool {
+	if len(permissions) == 0 {
+		return false
+	}
+	pushSet := true
+	readSet := true
+	for name, level := range permissions {
+		switch name {
+		case "contents":
+			pushSet = pushSet && level == "write"
+			readSet = readSet && level == "read"
+		case "pull_requests":
+			pushSet = pushSet && level == "write"
+			readSet = false
+		case "metadata":
+			pushSet = pushSet && level == "read"
+			readSet = readSet && level == "read"
+		default:
+			return false
+		}
+	}
+	return pushSet || readSet
+}
+
+// daemonGitHubTokenLaunchPathRouted accepts only the active task's path pinned
+// by the daemon session callback. The daemon token is trusted; this binding
+// prevents one active task from asking for a token using another task's route.
+func daemonGitHubTokenLaunchPathRouted(task db.AgentTaskQueue, launchPath string) bool {
+	return task.Status == "running" && task.RuntimeID.Valid &&
+		task.WorkDir.Valid && task.WorkDir.String != "" && launchPath != "" &&
+		task.WorkDir.String == launchPath
+}
+
+// daemonSandboxAttestationValid accepts only a matching, fully sandboxed
+// registration snapshot. Compare decoded values so harmless JSON whitespace
+// or key ordering does not invalidate the per-request copy.
+func daemonSandboxAttestationValid(storedRaw, requestRaw json.RawMessage) bool {
+	decode := func(raw json.RawMessage) (map[string]any, bool) {
+		if len(bytes.TrimSpace(raw)) == 0 {
+			return nil, false
+		}
+		var value map[string]any
+		if err := json.Unmarshal(raw, &value); err != nil || value == nil {
+			return nil, false
+		}
+		return value, true
+	}
+	stored, ok := decode(storedRaw)
+	if !ok {
+		return false
+	}
+	request, ok := decode(requestRaw)
+	if !ok || !jsonValuesEqual(stored, request) {
+		return false
+	}
+	if stored["mode"] != "on" || stored["isolated"] != true || stored["broker"] != "ready" {
+		return false
+	}
+	paths, ok := stored["unsandboxed_paths"].([]any)
+	return ok && len(paths) == 0
+}
+
+func jsonValuesEqual(left, right any) bool {
+	a, err := json.Marshal(left)
+	if err != nil {
+		return false
+	}
+	b, err := json.Marshal(right)
+	return err == nil && bytes.Equal(a, b)
+}
