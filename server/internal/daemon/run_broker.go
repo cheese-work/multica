@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,13 +51,14 @@ type daemonSandboxMetadata struct {
 	UnsandboxedPaths []string `json:"unsandboxed_paths"`
 }
 
-func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[string]string) (string, time.Time, error) {
+func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[string]string) (string, time.Time, broker.GitIdentity, error) {
 	if s.client == nil || s.daemonToken == "" || s.taskID == "" || s.launchPath == "" {
-		return "", time.Time{}, errors.New("server token source is missing task credentials or launch path")
+		return "", time.Time{}, broker.GitIdentity{}, errors.New("server token source is missing task credentials or launch path")
 	}
 	var response struct {
 		Token     string    `json:"token"`
 		ExpiresAt time.Time `json:"expires_at"`
+		BotLogin  string    `json:"bot_login"`
 	}
 	path := fmt.Sprintf("/api/daemon/tasks/%s/github/token", url.PathEscape(s.taskID))
 	request := map[string]any{
@@ -64,13 +66,20 @@ func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[st
 		"daemon_sandbox": s.daemonSandbox,
 	}
 	if err := s.client.postJSONWithToken(ctx, path, s.daemonToken, request, &response); err != nil {
-		return "", time.Time{}, fmt.Errorf("server token request: %w", err)
+		return "", time.Time{}, broker.GitIdentity{}, fmt.Errorf("server token request: %w", err)
 	}
 	if response.Token == "" || response.ExpiresAt.IsZero() {
-		return "", time.Time{}, errors.New("server token response is missing token or expiry")
+		return "", time.Time{}, broker.GitIdentity{}, errors.New("server token response is missing token or expiry")
 	}
-	return response.Token, response.ExpiresAt, nil
+	if !appBotLogin.MatchString(response.BotLogin) {
+		return "", time.Time{}, broker.GitIdentity{}, errors.New("server token response is missing or has invalid bot login")
+	}
+	return response.Token, response.ExpiresAt, broker.GitIdentity{
+		Name: response.BotLogin, Email: response.BotLogin + "@users.noreply.github.com",
+	}, nil
 }
+
+var appBotLogin = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\[bot\]$`)
 
 func (d *Daemon) brokerTokenSource(task Task) broker.TokenSource {
 	if d.cfg.Broker == nil || d.cfg.Broker.TokenSource != "server" {

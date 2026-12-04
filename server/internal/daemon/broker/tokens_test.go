@@ -19,15 +19,15 @@ import (
 
 type fakeServerTokenSource struct{ issuer *Tokens }
 
-func (s fakeServerTokenSource) Mint(ctx context.Context, repoID int64, perms map[string]string) (string, time.Time, error) {
+func (s fakeServerTokenSource) Mint(ctx context.Context, repoID int64, perms map[string]string) (string, time.Time, GitIdentity, error) {
 	grant, err := s.issuer.mint(ctx, repoID, perms)
-	return grant.token, grant.expires, err
+	return grant.token, grant.expires, grant.identity, err
 }
 
 type refusingTokenSource struct{ err error }
 
-func (s refusingTokenSource) Mint(context.Context, int64, map[string]string) (string, time.Time, error) {
-	return "", time.Time{}, s.err
+func (s refusingTokenSource) Mint(context.Context, int64, map[string]string) (string, time.Time, GitIdentity, error) {
+	return "", time.Time{}, GitIdentity{}, s.err
 }
 
 // tokenRig is the A3a rig with the remote served over HTTP by the fake GitHub.

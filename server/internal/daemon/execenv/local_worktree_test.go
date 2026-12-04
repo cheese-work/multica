@@ -54,6 +54,25 @@ func newTestRepo(t *testing.T) string {
 	return dir
 }
 
+func TestCommitEverythingUsesAppIdentityForAuthorAndCommitter(t *testing.T) {
+	repo := newTestRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, "agent.txt"), []byte("agent work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	identity := GitIdentity{Name: "c00-multicado[bot]", Email: "c00-multicado[bot]@users.noreply.github.com"}
+	if committed, err := commitEverything(repo, "agent work", false, identity); err != nil || !committed {
+		t.Fatalf("commitEverything = (%t, %v), want a commit", committed, err)
+	}
+	out, err := exec.Command("git", "-C", repo, "show", "-s", "--format=%an|%ae|%cn|%ce", "HEAD").Output()
+	if err != nil {
+		t.Fatalf("read commit identity: %v", err)
+	}
+	want := "c00-multicado[bot]|c00-multicado[bot]@users.noreply.github.com|c00-multicado[bot]|c00-multicado[bot]@users.noreply.github.com"
+	if got := strings.TrimSpace(string(out)); got != want {
+		t.Fatalf("commit author/committer = %q, want %q", got, want)
+	}
+}
+
 func buildTestRepoTemplate() (string, error) {
 	dir, err := os.MkdirTemp("", "multica-test-repo")
 	if err != nil {

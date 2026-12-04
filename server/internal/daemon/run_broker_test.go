@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"log/slog"
@@ -86,6 +87,28 @@ func TestLoadBrokerConfigServerSourceNeedsRepoIDsAndNoKey(t *testing.T) {
 			}
 			if err == nil {
 				t.Fatalf("LoadBrokerConfig(%s) succeeded, want refusal", raw)
+			}
+		})
+	}
+}
+
+func TestCommitAuthorAppSettingAndTokenSourceMatrix(t *testing.T) {
+	identity := broker.GitIdentity{Name: "c00-multicado[bot]", Email: "c00-multicado[bot]@users.noreply.github.com"}
+	for _, tc := range []struct {
+		name     string
+		settings string
+		source   string
+		want     broker.GitIdentity
+	}{
+		{name: "default off", settings: `{}`, source: "server"},
+		{name: "explicit off", settings: `{"commit_author_app":false}`, source: "server"},
+		{name: "enabled server", settings: `{"commit_author_app":true}`, source: "server", want: identity},
+		{name: "enabled local", settings: `{"commit_author_app":true}`, source: "local"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &BrokerConfig{TokenSource: tc.source}
+			if got := commitAuthorAppIdentity(json.RawMessage(tc.settings), cfg, identity); got != tc.want {
+				t.Fatalf("commitAuthorAppIdentity() = %+v, want %+v", got, tc.want)
 			}
 		})
 	}

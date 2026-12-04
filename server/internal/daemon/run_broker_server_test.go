@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/multica-ai/multica/server/internal/daemon/broker"
 )
 
 func TestServerTokenSourceRequestsTaskScopedToken(t *testing.T) {
@@ -26,7 +28,7 @@ func TestServerTokenSourceRequestsTaskScopedToken(t *testing.T) {
 			t.Errorf("decode request: %v", err)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"token": "installation-token", "expires_at": expires})
+		_ = json.NewEncoder(w).Encode(map[string]any{"token": "installation-token", "expires_at": expires, "bot_login": "c00-multicado[bot]"})
 	}))
 	defer server.Close()
 	client := &Client{baseURL: server.URL, client: server.Client()}
@@ -34,12 +36,16 @@ func TestServerTokenSourceRequestsTaskScopedToken(t *testing.T) {
 	source.launchPath = "/runs/task-one/worktree"
 	source.daemonSandbox = daemonSandboxMetadata{Mode: "on", Isolated: true, Broker: "ready", UnsandboxedPaths: []string{}}
 	permissions := map[string]string{"contents": "write", "pull_requests": "write"}
-	token, actualExpiry, err := source.Mint(context.Background(), 42, permissions)
+	token, actualExpiry, botLogin, err := source.Mint(context.Background(), 42, permissions)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if token != "installation-token" || !actualExpiry.Equal(expires) {
 		t.Fatalf("Mint = (%q, %v), want token and expiry from server", token, actualExpiry)
+	}
+	wantIdentity := broker.GitIdentity{Name: "c00-multicado[bot]", Email: "c00-multicado[bot]@users.noreply.github.com"}
+	if botLogin != wantIdentity {
+		t.Fatalf("Mint Git identity = %+v, want %+v", botLogin, wantIdentity)
 	}
 	if gotPath != "/api/daemon/tasks/task/one/github/token" || gotAuth != "Bearer daemon-token" {
 		t.Fatalf("request path/auth = %q / %q", gotPath, gotAuth)
@@ -61,8 +67,24 @@ func TestServerTokenSourceReturnsServerRefusalWithoutFallback(t *testing.T) {
 	source := &serverTokenSource{client: &Client{baseURL: server.URL, client: server.Client()}, daemonToken: "daemon-token", taskID: "task"}
 	source.launchPath = "/runs/task/worktree"
 	source.daemonSandbox = daemonSandboxMetadata{Mode: "on", Isolated: true, Broker: "ready", UnsandboxedPaths: []string{}}
-	_, _, err := source.Mint(context.Background(), 42, map[string]string{"contents": "write"})
+	_, _, _, err := source.Mint(context.Background(), 42, map[string]string{"contents": "write"})
 	if err == nil || !strings.Contains(err.Error(), "sandbox metadata is not ready") {
 		t.Fatalf("Mint error = %v, want the server refusal reason", err)
+	}
+}
+
+func TestServerTokenSourceRequiresValidBotLogin(t *testing.T) {
+	for _, login := range []string{"", "github-actions", "App Name[bot]", "a/b[bot]", "-bad[bot]"} {
+		t.Run(login, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"token": "installation-token", "expires_at": time.Now().Add(time.Hour), "bot_login": login})
+			}))
+			defer server.Close()
+			source := &serverTokenSource{client: &Client{baseURL: server.URL, client: server.Client()}, daemonToken: "daemon-token", taskID: "task",
+				launchPath: "/runs/task/worktree", daemonSandbox: daemonSandboxMetadata{Mode: "on", Isolated: true, Broker: "ready"}}
+			if _, _, _, err := source.Mint(context.Background(), 42, map[string]string{"contents": "read"}); err == nil || !strings.Contains(err.Error(), "bot login") {
+				t.Fatalf("Mint error = %v, want missing or invalid bot login refusal", err)
+			}
+		})
 	}
 }
