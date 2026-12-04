@@ -58,6 +58,14 @@ SELECT issue_id,id,agent_id,agent_name,kind,mode,event_types,filter_actor_type,f
 FROM ranked WHERE rank<=3 ORDER BY issue_id,rank;
 -- name: GetIssueWakeup :one
 SELECT * FROM issue_wakeup WHERE id= @id AND workspace_id= @workspace_id;
+
+-- name: HasEnabledActiveWakeupForIssue :one
+SELECT EXISTS (
+  SELECT 1 FROM issue_wakeup
+  WHERE workspace_id = @workspace_id AND issue_id = @issue_id
+    AND enabled AND paused_reason IS NULL
+);
+
 -- name: LockIssueWakeup :one
 SELECT * FROM issue_wakeup WHERE id= @id FOR UPDATE;
 -- name: LockWakeupIssue :one
