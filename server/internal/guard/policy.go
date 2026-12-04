@@ -133,6 +133,7 @@ func (p *Policy) validate() error {
 	if p.Version != 1 {
 		return fmt.Errorf("policy version %d is not supported", p.Version)
 	}
+	// The comment-command conflict namespace exists only with one comment builtin.
 	commentBuiltinCount := 0
 	for _, pl := range p.Plugins {
 		if pl.Builtin == "multica-comment" {
