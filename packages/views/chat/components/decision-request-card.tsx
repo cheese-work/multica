@@ -25,7 +25,6 @@ import { useEditorUpload } from "../../editor/use-editor-upload";
 import { useUploadGate } from "../../editor/use-upload-gate";
 import { LazyContentEditor as ContentEditor } from "./lazy-content-editor";
 import { RichContent } from "../../rich-content";
-import { CompactIssueChipsProvider } from "../../issues/compact-issue-chips-context";
 import { useT } from "../../i18n";
 import { type ApprovalControls, type ApprovalHandle, DecisionActionApproval } from "../../common/decision-action-approval";
 import { AppLink, useOptionalNavigation } from "../../navigation";
@@ -786,9 +785,7 @@ export function DecisionRequestCard({ card, inIssue = false }: { card: RequestCa
         <DecisionArtifacts requestId={card.id} answered={card.state === "answered"} />
         <div data-testid="decision-request-ask">
           <AnnotatableAnswer messageId={`${DECISION_REQUEST_SOURCE_PREFIX}${card.id}`} readOnly={card.state !== "open"}>
-            <CompactIssueChipsProvider>
-              <RichContent content={facts} density="compact" phase="settled" />
-            </CompactIssueChipsProvider>
+            <RichContent content={facts} density="compact" phase="settled" />
           </AnnotatableAnswer>
         </div>
         {note && <AgentNote note={note} />}

@@ -129,15 +129,13 @@ function useClosedFence(offset: number | undefined): ClosedFence | undefined {
 function IssueMentionLink({
   issueId,
   label,
-  stableWidth,
 }: {
   issueId: string;
   label?: string;
-  stableWidth?: boolean;
 }) {
   return (
     <span className="inline align-middle" onClick={(e) => e.stopPropagation()}>
-      <IssueMentionCard issueId={issueId} fallbackLabel={label} stableWidth={stableWidth} />
+      <IssueMentionCard issueId={issueId} fallbackLabel={label} />
     </span>
   );
 }
@@ -150,8 +148,7 @@ function IssueMentionLink({
  * Two entry points reach this, and they need DIFFERENT misses, which is why the
  * fallback is a prop rather than baked in:
  *   - the autolink preprocessor, which routes bare prose through
- *     `mention://issue/<identifier>` — a miss must go back to being the plain
- *     text the author typed;
+ *     `mention://issue/<identifier>` — a miss keeps a compact non-link chip;
  *   - a bare in-app issue URL, whose miss must stay the original anchor. The
  *     author wrote a link; degrading it to text would strip a working link off
  *     an issue this workspace simply cannot see.
@@ -166,17 +163,15 @@ function IdentifierIssueMentionLink({
 }: {
   identifier: string;
   fallback: ReactNode;
-  /** Show a chip-sized loading box while the lookup is in flight, and a chip of
-   *  the same width once it resolves. Only the autolink entry sets it; an
-   *  authored URL keeps its anchor and the chip's content width throughout. */
+  /** Show a compact fallback for an unresolved autolinked key. */
   stableBox?: boolean;
 }) {
   const issue = useResolveIssueIdentifier(identifier);
   if (issue === undefined && stableBox) {
     return <IssueChipLoading identifier={identifier} />;
   }
-  if (!issue) return <>{fallback}</>;
-  return <IssueMentionLink issueId={issue.id} label={identifier} stableWidth={stableBox} />;
+  if (!issue) return stableBox ? <IssueChipLoading identifier={identifier} loading={false} /> : <>{fallback}</>;
+  return <IssueMentionLink issueId={issue.id} label={identifier} />;
 }
 
 /**

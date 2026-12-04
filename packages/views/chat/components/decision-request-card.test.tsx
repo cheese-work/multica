@@ -6,6 +6,7 @@ import { ApiError } from "@multica/core/api";
 import { WorkspaceSlugProvider } from "@multica/core/paths";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { chatKeys } from "@multica/core/chat/queries";
+import { issueKeys } from "@multica/core/issues/queries";
 import { applyDecisionAnswerUpdated } from "@multica/core/realtime";
 import { renderWithI18n } from "../../test/i18n";
 import type { DecisionRequestCard as RequestCard } from "@multica/core/types";
@@ -13,7 +14,7 @@ import { useDecisionAnswerDraftStore } from "@multica/core/issues/stores/decisio
 import { DecisionRequestCard } from "./decision-request-card";
 import { ChatAnnotationContext } from "./chat-annotation-context";
 
-const ui = vi.hoisted(() => ({ desktop: false }));
+const ui = vi.hoisted(() => ({ desktop: false, realChip: false }));
 const openExternal = vi.hoisted(() => vi.fn());
 const challengeDecisionAnswer = vi.hoisted(() => vi.fn());
 const signPasskeyChallenge = vi.hoisted(() => vi.fn());
@@ -27,9 +28,21 @@ vi.mock("../../navigation", async (importActual) => ({
   AppLink: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a>,
 }));
 
-vi.mock("../../issues/components/issue-chip", () => ({
-  useChipIssue: () => undefined,
-  IssueChip: ({ fallbackLabel, children }: { fallbackLabel?: string; children?: React.ReactNode }) => <span data-testid="issue-chip">{children ?? fallbackLabel}</span>,
+vi.mock("../../issues/components/issue-chip", async (original) => {
+  const actual = await original<typeof import("../../issues/components/issue-chip")>();
+  return {
+    useChipIssue: () => undefined,
+    IssueChip: (props: React.ComponentProps<typeof actual.IssueChip>) => ui.realChip
+      ? <actual.IssueChip {...props} />
+      : <span data-testid="issue-chip">{props.children ?? props.fallbackLabel}</span>,
+  };
+});
+vi.mock("@multica/core/hooks", async (original) => ({
+  ...(await original<typeof import("@multica/core/hooks")>()),
+  useWorkspaceId: () => "ws-1",
+}));
+vi.mock("@multica/core/issue-statuses/hooks", () => ({
+  useIssueStatuses: () => ({ colorOf: () => null, iconOf: () => null }),
 }));
 
 // Resolving a comment needs a workspace query; here only the link it falls back to matters.
@@ -296,6 +309,25 @@ describe("DecisionRequestCard accessibility", () => {
     expect(container).toHaveTextContent("Swept PRs.");
     expect(container).toHaveTextContent("Keep gates?");
     expect(container.querySelectorAll("li")).toHaveLength(2);
+  });
+});
+
+describe("decision ask issue chips", () => {
+  afterEach(() => { ui.realChip = false; });
+
+  it.each(["A resolved title", ""])("renders title %j or a compact fallback", async (title) => {
+    ui.realChip = true;
+    listDecisionArtifacts.mockResolvedValue([]);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const referenced = { id: "11111111-1111-4111-8111-111111111111", identifier: "CHE-7", title, status: "todo", workspace_id: "ws-1" };
+    client.setQueryData(issueKeys.listSorted("ws-1"), { byStatus: { unstarted: { issues: [referenced], total: 1 } } });
+    renderWithI18n(<QueryClientProvider client={client}><WorkspaceSlugProvider slug="acme"><DecisionRequestCard card={{ ...card, ask: `[CHE-7](mention://issue/${referenced.id})` }} /></WorkspaceSlugProvider></QueryClientProvider>);
+    const ask = screen.getByTestId("decision-request-ask");
+    const chip = within(ask).getByText("CHE-7").closest("span.issue-mention")!;
+    expect(chip).not.toBeNull();
+    expect(chip.textContent).toBe(`CHE-7${title}`);
+    expect(chip.querySelector("svg")).not.toBeNull();
+    if (!title) expect(chip.className).not.toContain("w-[min(14rem,100%)]");
   });
 });
 
