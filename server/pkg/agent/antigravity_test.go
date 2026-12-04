@@ -1596,6 +1596,12 @@ printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"ACT
 sleep 0.4
 printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"test"}}' '{"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"agent_response","text_delta":"Final."}}' '{"event":"result","result":{"status":"COMPLETED","response":"First.Final."}}'`, "completed", "First.Final.", 2 * time.Second},
 		{"unsettled", start + "\nsleep 5", "timeout", "", 400 * time.Millisecond},
+		{"active unnamed tool", start + `
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"tool"}}' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"First."}}'
+sleep 5`, "timeout", "First.", 600 * time.Millisecond},
+		{"active subagent", start + `
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"subagent"}}' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"First."}}'
+sleep 5`, "timeout", "First.", 600 * time.Millisecond},
 		{"recovered error", provider + "\n" + start + "\n" + answer + `
 printf '%s\n' '{"event":"result","result":{"status":"COMPLETED","response":"First."}}'`, "completed", "First.", 2 * time.Second},
 		{"unrecovered error", provider, "failed", "", 2 * time.Second},

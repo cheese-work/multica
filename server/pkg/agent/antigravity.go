@@ -540,6 +540,11 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 			if resultSeen || !turn.completed(output.String()) || supplements.awaitingReceipt() {
 				return
 			}
+			for _, step := range turn.steps {
+				if (step.kind == "tool" || step.kind == "subagent") && step.state != "DONE" {
+					return
+				}
+			}
 			for _, state := range streamTools {
 				if !state.done {
 					return
