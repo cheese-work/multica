@@ -1063,7 +1063,14 @@ func (i GitIdentity) valid() bool { return i.Name != "" && i.Email != "" }
 
 func commitIdentityArgs(dir string, identity ...GitIdentity) []string {
 	if len(identity) > 0 && identity[0].valid() {
-		return []string{"-c", "user.name=" + identity[0].Name, "-c", "user.email=" + identity[0].Email}
+		return []string{
+			"-c", "user.name=" + identity[0].Name,
+			"-c", "user.email=" + identity[0].Email,
+			"-c", "author.name=" + identity[0].Name,
+			"-c", "author.email=" + identity[0].Email,
+			"-c", "committer.name=" + identity[0].Name,
+			"-c", "committer.email=" + identity[0].Email,
+		}
 	}
 	if email, err := runGitTrimmed(dir, "config", "user.email"); err == nil && email != "" {
 		return nil

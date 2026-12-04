@@ -3,10 +3,12 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ func TestServerTokenSourceRequestsTaskScopedToken(t *testing.T) {
 	expires := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
 	var gotPath, gotAuth string
 	var gotBody struct {
+		TaskID        string                `json:"task_id"`
 		LaunchPath    string                `json:"launch_path"`
 		RepoID        int64                 `json:"repo_id"`
 		Permissions   map[string]string     `json:"permissions"`
@@ -50,7 +53,7 @@ func TestServerTokenSourceRequestsTaskScopedToken(t *testing.T) {
 	if gotPath != "/api/daemon/tasks/task/one/github/token" || gotAuth != "Bearer daemon-token" {
 		t.Fatalf("request path/auth = %q / %q", gotPath, gotAuth)
 	}
-	if gotBody.LaunchPath != "/runs/task-one/worktree" || gotBody.RepoID != 42 || !reflect.DeepEqual(gotBody.Permissions, permissions) {
+	if gotBody.TaskID != "task/one" || gotBody.LaunchPath != "/runs/task-one/worktree" || gotBody.RepoID != 42 || !reflect.DeepEqual(gotBody.Permissions, permissions) {
 		t.Fatalf("request body = %+v", gotBody)
 	}
 	wantSandbox := daemonSandboxMetadata{Mode: "on", Isolated: true, Broker: "ready", UnsandboxedPaths: []string{}}
@@ -87,4 +90,39 @@ func TestServerTokenSourceRequiresValidBotLogin(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestServerTokenSourceConcurrentLaunchPathAndMint(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"token": "installation-token", "expires_at": time.Now().Add(time.Hour), "bot_login": "c00-multicado[bot]"})
+	}))
+	defer server.Close()
+	source := &serverTokenSource{
+		client:      &Client{baseURL: server.URL, client: server.Client()},
+		daemonToken: "daemon-token", taskID: "task",
+	}
+	source.setLaunchPath("/runs/initial")
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		for i := 0; i < 1000; i++ {
+			source.setLaunchPath(fmt.Sprintf("/runs/%d", i))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		for i := 0; i < 100; i++ {
+			if _, _, _, err := source.Mint(context.Background(), 42, map[string]string{"contents": "write"}); err != nil {
+				t.Errorf("Mint: %v", err)
+				return
+			}
+		}
+	}()
+	close(start)
+	wg.Wait()
 }

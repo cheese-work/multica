@@ -145,6 +145,10 @@ func (t *Tokens) mint(ctx context.Context, repoID int64, perms map[string]string
 	return grant{token: out.Token, expires: out.ExpiresAt}, nil
 }
 
+// identityReadPerms is the minimal read-only permission set accepted by the
+// server token endpoint when resolving the App bot identity.
+var identityReadPerms = map[string]string{"metadata": "read"}
+
 // GitIdentity mints and immediately revokes a least-privilege read token to
 // obtain the server-selected App identity before the agent can create commits.
 // Local token sources have no server identity and return the zero value.
@@ -152,7 +156,7 @@ func (t *Tokens) GitIdentity(ctx context.Context, repoID int64) (GitIdentity, er
 	if t.Source == nil {
 		return GitIdentity{}, nil
 	}
-	g, err := t.mint(ctx, repoID, readPerms)
+	g, err := t.mint(ctx, repoID, identityReadPerms)
 	if err != nil {
 		return GitIdentity{}, err
 	}
