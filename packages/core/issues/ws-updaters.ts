@@ -286,9 +286,11 @@ function invalidateIssueOwnerProjectionsWhere(
   wsId: string,
   issueId: string,
   shouldInvalidate: (issue: Issue | undefined) => boolean,
+  collect?: (key: readonly unknown[]) => void,
 ) {
   const invalidateExact = (queryKey: readonly unknown[]) => {
-    qc.invalidateQueries({ queryKey, exact: true });
+    if (collect) collect(queryKey);
+    else qc.invalidateQueries({ queryKey, exact: true });
   };
 
   const detailKey = issueKeys.detail(wsId, issueId);
@@ -323,6 +325,7 @@ function invalidateStaleIssueOwnerProjections(
   wsId: string,
   issueId: string,
   revision: number,
+  collect?: (key: readonly unknown[]) => void,
 ) {
   invalidateIssueOwnerProjectionsWhere(
     qc,
@@ -331,6 +334,7 @@ function invalidateStaleIssueOwnerProjections(
     (issue) =>
       issue !== undefined &&
       (issue.revision === undefined || issue.revision < revision),
+    collect,
   );
 }
 
@@ -341,12 +345,14 @@ export function invalidateIssueOwnerProjections(
   qc: QueryClient,
   wsId: string,
   issueId: string,
+  collect?: (key: readonly unknown[]) => void,
 ) {
   invalidateIssueOwnerProjectionsWhere(
     qc,
     wsId,
     issueId,
     (issue) => issue !== undefined,
+    collect,
   );
 }
 
@@ -364,10 +370,11 @@ export function onIssueAuxiliaryRevision(
   issueId: string,
   revision: number | undefined,
   projection: AuxiliaryIssueProjection = "generic",
+  collect?: (key: readonly unknown[]) => void,
 ) {
   if (!revision || revision <= 0) return;
   recordAuxiliaryIssueRevision(qc, wsId, issueId, revision, projection);
-  invalidateStaleIssueOwnerProjections(qc, wsId, issueId, revision);
+  invalidateStaleIssueOwnerProjections(qc, wsId, issueId, revision, collect);
 }
 
 function findIssueInFlatCaches(
@@ -435,6 +442,7 @@ export function onIssueUpdated(
     assigneeChanged?: boolean;
     statusChanged?: boolean;
     projectChanged?: boolean;
+    refreshTable?: () => void;
   } = {},
 ) {
   // Look up the OLD parent + cached entity before mutating cache state, so we
@@ -518,7 +526,8 @@ export function onIssueUpdated(
   invalidateSidebarListsForIssue(qc, wsId, issue.id, [oldProjectId, issue.project_id]);
   // Group counts, branch membership and hierarchy are server-owned. Never
   // guess deltas from a partial branch; refetch the active Table queries.
-  qc.invalidateQueries({ queryKey: issueKeys.tableAll(wsId) });
+  if (meta.refreshTable) meta.refreshTable();
+  else qc.invalidateQueries({ queryKey: issueKeys.tableAll(wsId) });
 
   // Invalidate old parent's children (issue was removed from it)
   if (oldParentId) {
