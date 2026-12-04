@@ -261,6 +261,16 @@ func TestPatternsFromEnv_DropsSeparatorBearingEntries(t *testing.T) {
 	}
 }
 
+func TestPatternsFromEnv_ExplicitListReplacesDefaults(t *testing.T) {
+	t.Setenv("MULTICA_GC_ARTIFACT_PATTERNS", ".venv, custom-cache")
+
+	got := patternsFromEnv("MULTICA_GC_ARTIFACT_PATTERNS", DefaultGCArtifactPatterns)
+	want := []string{".venv", "custom-cache"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("patternsFromEnv() = %v, want replacement list %v", got, want)
+	}
+}
+
 func TestIsSafeAgentName(t *testing.T) {
 	for _, tc := range []struct {
 		in   string
