@@ -264,7 +264,7 @@ func (h *Handler) guardChangesVerdict(ctx context.Context, q *db.Queries, prev d
 	if newLateBlocker(caller.findings, prior) {
 		return errNewBlockerLate
 	}
-	earlier, err := q.CountDistinctChangesHeadsForIssue(ctx, prev.ID)
+	earlier, err := q.CountChangesRoundsForReviewContext(ctx, db.CountChangesRoundsForReviewContextParams{IssueID: prev.ID, HasPr: prID != ""})
 	if err != nil {
 		return err
 	}
@@ -326,7 +326,7 @@ func (h *Handler) guardReviewerIndependence(ctx context.Context, q *db.Queries, 
 // need_decision after maxChangesRounds retries without a PASS (CHE-6192).
 // Ordinary author iterations do not consume this recovery-loop bound.
 func (h *Handler) reviewRoundsCapped(ctx context.Context, q *db.Queries, prev db.Issue, params *db.UpdateIssueParams, def *issueworkflow.Definition, caller workflowCaller) (bool, error) {
-	if !caller.agent || !params.Status.Valid || params.Status.String != statusAgentReview || prev.Status != "blocked" ||
+	if !caller.agent || !params.Status.Valid || params.Status.String != statusAgentReview || prev.Status == statusAgentReview ||
 		!def.Has(statusAgentReview) || !def.Has(statusNeedDecision) {
 		return false, nil
 	}
@@ -394,7 +394,7 @@ func (w *workflowWrite) recordVerdict(ctx context.Context, q *db.Queries, moved 
 	// The guard rewrote this CHANGES verdict to need_decision: it was the
 	// maxChangesRounds-th distinct reviewed head. Record the cap so the count restarts
 	// and the card opens after the commit.
-	rounds, err := q.CountDistinctChangesHeadsForIssue(ctx, prev.ID)
+	rounds, err := q.CountChangesRoundsForReviewContext(ctx, db.CountChangesRoundsForReviewContextParams{IssueID: prev.ID, HasPr: prID != ""})
 	if err != nil {
 		return err
 	}

@@ -4029,12 +4029,21 @@ SET scheduling_paused_at = NULL, scheduling_paused_by = NULL, scheduling_paused_
 WHERE id = @id AND workspace_id = @workspace_id
 RETURNING *;
 
--- name: CountDistinctChangesHeadsForIssue :one
--- Distinct CHANGES heads across the issue's replacement PRs, plus each review
--- handoff wakeup, since the issue last passed review or hit the round cap.
-SELECT count(DISTINCT COALESCE(NULLIF(a.details->>'head_sha', ''), 'activity:' || a.id::text))
-       FILTER (WHERE a.action = 'review_changes_requested')
-     + count(*) FILTER (WHERE a.action = 'review_handoff_wakeup')
+-- name: CountChangesRoundsForReviewContext :one
+-- Distinct CHANGES heads across replacement PRs, or CHANGES verdicts without
+-- a PR, plus handoff wakeups in the matching context since PASS or round cap.
+SELECT count(DISTINCT COALESCE(NULLIF(a.details->>'head_sha', ''), 'activity:' || a.id::text)) FILTER (
+           WHERE @has_pr::bool AND a.action = 'review_changes_requested'
+             AND COALESCE(a.details->>'pull_request_id', '') <> ''
+       )
+     + count(*) FILTER (
+           WHERE NOT @has_pr::bool AND a.action = 'review_changes_requested'
+             AND COALESCE(a.details->>'pull_request_id', '') = ''
+       )
+     + count(*) FILTER (
+           WHERE a.action = 'review_handoff_wakeup'
+             AND (COALESCE(a.details->>'pull_request_id', '') <> '') = @has_pr::bool
+       )
 FROM activity_log a
 WHERE a.issue_id = $1 AND a.action IN ('review_changes_requested', 'review_handoff_wakeup')
   AND a.created_at > COALESCE((

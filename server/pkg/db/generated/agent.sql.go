@@ -3483,6 +3483,41 @@ func (q *Queries) CompleteAgentTask(ctx context.Context, arg CompleteAgentTaskPa
 	return i, err
 }
 
+const countChangesRoundsForReviewContext = `-- name: CountChangesRoundsForReviewContext :one
+SELECT count(DISTINCT COALESCE(NULLIF(a.details->>'head_sha', ''), 'activity:' || a.id::text)) FILTER (
+           WHERE $2::bool AND a.action = 'review_changes_requested'
+             AND COALESCE(a.details->>'pull_request_id', '') <> ''
+       )
+     + count(*) FILTER (
+           WHERE NOT $2::bool AND a.action = 'review_changes_requested'
+             AND COALESCE(a.details->>'pull_request_id', '') = ''
+       )
+     + count(*) FILTER (
+           WHERE a.action = 'review_handoff_wakeup'
+             AND (COALESCE(a.details->>'pull_request_id', '') <> '') = $2::bool
+       )
+FROM activity_log a
+WHERE a.issue_id = $1 AND a.action IN ('review_changes_requested', 'review_handoff_wakeup')
+  AND a.created_at > COALESCE((
+    SELECT max(m.created_at) FROM activity_log m
+    WHERE m.issue_id = $1 AND m.action IN ('review_passed', 'review_rounds_capped')
+  ), '-infinity'::timestamptz)
+`
+
+type CountChangesRoundsForReviewContextParams struct {
+	IssueID pgtype.UUID `json:"issue_id"`
+	HasPr   bool        `json:"has_pr"`
+}
+
+// Distinct CHANGES heads across replacement PRs, or CHANGES verdicts without
+// a PR, plus handoff wakeups in the matching context since PASS or round cap.
+func (q *Queries) CountChangesRoundsForReviewContext(ctx context.Context, arg CountChangesRoundsForReviewContextParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countChangesRoundsForReviewContext, arg.IssueID, arg.HasPr)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countDelegatedFailureRecoveryTasks = `-- name: CountDelegatedFailureRecoveryTasks :one
 SELECT count(*)
 FROM agent_task_queue
@@ -3498,27 +3533,6 @@ func (q *Queries) CountDelegatedFailureRecoveryTasks(ctx context.Context, failed
 	var count int64
 	err := row.Scan(&count)
 	return count, err
-}
-
-const countDistinctChangesHeadsForIssue = `-- name: CountDistinctChangesHeadsForIssue :one
-SELECT count(DISTINCT COALESCE(NULLIF(a.details->>'head_sha', ''), 'activity:' || a.id::text))
-       FILTER (WHERE a.action = 'review_changes_requested')
-     + count(*) FILTER (WHERE a.action = 'review_handoff_wakeup')
-FROM activity_log a
-WHERE a.issue_id = $1 AND a.action IN ('review_changes_requested', 'review_handoff_wakeup')
-  AND a.created_at > COALESCE((
-    SELECT max(m.created_at) FROM activity_log m
-    WHERE m.issue_id = $1 AND m.action IN ('review_passed', 'review_rounds_capped')
-  ), '-infinity'::timestamptz)
-`
-
-// Distinct CHANGES heads across the issue's replacement PRs, plus each review
-// handoff wakeup, since the issue last passed review or hit the round cap.
-func (q *Queries) CountDistinctChangesHeadsForIssue(ctx context.Context, issueID pgtype.UUID) (int32, error) {
-	row := q.db.QueryRow(ctx, countDistinctChangesHeadsForIssue, issueID)
-	var column_1 int32
-	err := row.Scan(&column_1)
-	return column_1, err
 }
 
 const countReviewEntriesSinceLastVerdict = `-- name: CountReviewEntriesSinceLastVerdict :one

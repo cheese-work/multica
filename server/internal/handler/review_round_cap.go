@@ -170,7 +170,8 @@ func (h *Handler) reviewHandoffWakeup(ctx context.Context, issue db.Issue, sourc
 // before the third returns false and the wakeup goes on. The third is refused:
 // the issue moves to need_decision, the card opens, and the caller answers 409.
 func (h *Handler) capReviewHandoff(ctx context.Context, issue db.Issue, run db.AgentTaskQueue) (bool, error) {
-	prior, err := h.Queries.CountDistinctChangesHeadsForIssue(ctx, issue.ID)
+	prID, _ := runReviewHead(&run)
+	prior, err := h.Queries.CountChangesRoundsForReviewContext(ctx, db.CountChangesRoundsForReviewContextParams{IssueID: issue.ID, HasPr: prID != ""})
 	if err != nil || prior+1 < maxChangesRounds {
 		return false, err
 	}
