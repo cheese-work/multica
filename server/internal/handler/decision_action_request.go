@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net/http"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -424,25 +423,23 @@ func actionPreconditions(ctx context.Context, queries *db.Queries, issue db.Issu
 			if err := json.Unmarshal(draft.Params, &params); err != nil {
 				return nil, err
 			}
-			runtimeID, _ := parseUUIDStrict(params.RuntimeID)
-			runtime, err := queries.GetAgentRuntimeForWorkspace(ctx, db.GetAgentRuntimeForWorkspaceParams{ID: runtimeID, WorkspaceID: issue.WorkspaceID})
+			fields, err := agentCreatePreviewFields(ctx, queries, issue.WorkspaceID, params)
 			if err != nil {
 				return nil, err
 			}
-			instructions := sha256.Sum256([]byte(params.Instructions))
-			rawPreview, err := json.Marshal(map[string]any{
-				"name": params.Name, "runtime": runtime.Name, "model": params.Model,
-				"skills": strings.Join(params.SkillIDs, ", "), "instructions_sha256": hex.EncodeToString(instructions[:]),
-			})
+			preview, err := newActionPreview(fields)
 			if err != nil {
 				return nil, err
 			}
-			preview, err := decisionaction.Canonical(rawPreview)
+			rawPreview, err := json.Marshal(preview.Fields)
 			if err != nil {
 				return nil, err
 			}
-			digest := sha256.Sum256(preview)
-			preconditions["preview"], preconditions["preview_sha256"] = json.RawMessage(preview), hex.EncodeToString(digest[:])
+			canonical, err := decisionaction.Canonical(rawPreview)
+			if err != nil {
+				return nil, err
+			}
+			preconditions["preview"], preconditions["preview_sha256"] = json.RawMessage(canonical), preview.SHA256
 			return preconditions, nil
 		}
 		return map[string]any{}, nil

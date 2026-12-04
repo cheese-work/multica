@@ -175,6 +175,25 @@ func TestApproveAgentCreateExecutesOnceAndPreservesDecisionRecord(t *testing.T) 
 	}
 }
 
+func TestApproveAgentCreateAcceptsTheDigestShownOnItsCard(t *testing.T) {
+	name := "che10668 preview digest create"
+	action := newPendingCreate(t, name)
+	card := action.cardAction(t)
+	if card.Preview == nil || card.Preview.SHA256 == "" {
+		t.Fatalf("agent create card has no preview digest: %+v", card)
+	}
+	claim := action.claim(t, nil)
+	claim["preview_sha256"] = card.Preview.SHA256
+	var out decisionActionResponse
+	decodeJSON(t, action.approve(t, withVerifier(acceptingVerifier), claim, http.StatusOK), &out)
+	if out.State != "executed" {
+		t.Fatalf("response state = %s", out.State)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent WHERE name = $1`, name); n != 1 {
+		t.Fatalf("approved create rows = %d, want one", n)
+	}
+}
+
 func TestApproveAgentCreateWithTakenNameEndsStaleBase(t *testing.T) {
 	action := newPendingCreate(t, "che10668 stale create")
 	dbfx.Exec(t, `INSERT INTO agent (workspace_id, name, runtime_mode, runtime_id, owner_id) SELECT workspace_id, 'che10668 stale create', runtime_mode, runtime_id, owner_id FROM agent WHERE id = $1`, action.agentID)
