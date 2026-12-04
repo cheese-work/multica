@@ -2562,10 +2562,12 @@ SELECT COALESCE((
 ), '')::text AS head_sha;
 
 -- name: CountReviewEntriesSinceLastVerdict :one
--- Entries into agent_review since the issue last passed review or hit the
--- round cap (CHE-6192). Counts every way back into review, not only CHANGES.
+-- Entries from Blocked into agent_review since the issue last passed review or
+-- hit the round cap. Ordinary author iterations and review retries do not
+-- consume this recovery-loop bound.
 SELECT count(*) FROM activity_log a
 WHERE a.issue_id = $1 AND a.action = 'status_changed' AND a.details->>'to' = 'agent_review'
+  AND a.details->>'from' = 'blocked'
   AND a.created_at > COALESCE((
     SELECT max(m.created_at) FROM activity_log m
     WHERE m.issue_id = $1 AND m.action IN ('review_passed', 'review_rounds_capped')
@@ -4027,11 +4029,14 @@ SET scheduling_paused_at = NULL, scheduling_paused_by = NULL, scheduling_paused_
 WHERE id = @id AND workspace_id = @workspace_id
 RETURNING *;
 
--- name: CountChangesRoundsForPR :one
--- CHANGES rounds of one PR lineage since the issue last passed review or hit the round cap (CHE-6192): a verdict by status move, or a reviewer's wakeup that hands the work to its author. A replacement PR starts at zero.
-SELECT count(*) FROM activity_log a
+-- name: CountDistinctChangesHeadsForIssue :one
+-- Distinct CHANGES heads across the issue's replacement PRs, plus each review
+-- handoff wakeup, since the issue last passed review or hit the round cap.
+SELECT count(DISTINCT COALESCE(NULLIF(a.details->>'head_sha', ''), 'activity:' || a.id::text))
+       FILTER (WHERE a.action = 'review_changes_requested')
+     + count(*) FILTER (WHERE a.action = 'review_handoff_wakeup')
+FROM activity_log a
 WHERE a.issue_id = $1 AND a.action IN ('review_changes_requested', 'review_handoff_wakeup')
-  AND COALESCE(a.details->>'pull_request_id', '') = sqlc.arg('pull_request_id')::text
   AND a.created_at > COALESCE((
     SELECT max(m.created_at) FROM activity_log m
     WHERE m.issue_id = $1 AND m.action IN ('review_passed', 'review_rounds_capped')

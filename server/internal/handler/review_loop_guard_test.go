@@ -162,21 +162,51 @@ func TestReviewLoop_ThirdChangesVerdictGoesToNeedDecision(t *testing.T) {
 	}
 }
 
-// A replacement PR starts its own count: rounds of another PR do not carry over.
-func TestReviewLoop_RoundsOfAnotherPRDoNotCount(t *testing.T) {
+// The third distinct reviewed head ends a CHANGES loop even when the PR was
+// replaced between rounds. Repeating a verdict on the same head is not a new
+// round.
+func TestReviewLoop_ThreeDistinctHeadsAcrossReplacementPRsGoToNeedDecision(t *testing.T) {
 	l := newReviewLoop(t)
-	prID := l.linkPR(t, reviewHeadA)
-	l.priorChangesRounds(t, 5, "00000000-0000-0000-0000-000000000001")
-	l.verdict(t, "in_progress", finding("P1")).Want(http.StatusOK)
-	if status, _, _ := issueStatusAndAssignee(t, l.issueID); status != "in_progress" {
-		t.Fatalf("issue status = %q, want in_progress", status)
+	for _, prior := range []struct{ pr, head string }{
+		{"00000000-0000-0000-0000-000000000011", "head-a"},
+		{"00000000-0000-0000-0000-000000000012", "head-b"},
+	} {
+		dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details)
+			SELECT workspace_id, id, 'agent', $2, 'review_changes_requested', jsonb_build_object('pull_request_id', $3, 'head_sha', $4) FROM issue WHERE id = $1`,
+			l.issueID, l.agentID, prior.pr, prior.head)
 	}
-	l.priorChangesRounds(t, 1, prID)
-	dbfx.Exec(t, `UPDATE issue SET status = 'agent_review' WHERE id = $1`, l.issueID)
-	dbfx.Exec(t, `UPDATE agent_task_queue SET workflow_step = 'agent_review' WHERE id = $1`, l.run)
+	thirdPR := l.linkPR(t, "head-c")
+	if thirdPR == "" {
+		t.Fatal("third PR was not created")
+	}
 	l.verdict(t, "in_progress", finding("P1")).Want(http.StatusOK)
 	if status, _, _ := issueStatusAndAssignee(t, l.issueID); status != "need_decision" {
-		t.Fatalf("third round of this PR: status = %q, want need_decision", status)
+		t.Fatalf("status after third distinct head across replacement PRs = %q, want need_decision", status)
+	}
+}
+
+func TestReviewLoop_RepeatedChangesHeadDoesNotConsumeDistinctHeadLimit(t *testing.T) {
+	l := newReviewLoop(t)
+	for range 2 {
+		dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details)
+			SELECT workspace_id, id, 'agent', $2, 'review_changes_requested', jsonb_build_object('head_sha', 'same-head') FROM issue WHERE id = $1`,
+			l.issueID, l.agentID)
+	}
+	l.linkPR(t, "next-head")
+	l.verdict(t, "in_progress", finding("P1")).Want(http.StatusOK)
+	if status, _, _ := issueStatusAndAssignee(t, l.issueID); status != "in_progress" {
+		t.Fatalf("status after a repeated head and one new head = %q, want in_progress", status)
+	}
+}
+
+// Replacing the PR does not reset the issue's distinct-head verdict history.
+func TestReviewLoop_RoundsOfAnotherPRStillCount(t *testing.T) {
+	l := newReviewLoop(t)
+	l.priorChangesRounds(t, 2, "00000000-0000-0000-0000-000000000001")
+	l.linkPR(t, reviewHeadC)
+	l.verdict(t, "in_progress", finding("P1")).Want(http.StatusOK)
+	if status, _, _ := issueStatusAndAssignee(t, l.issueID); status != "need_decision" {
+		t.Fatalf("third issue round on replacement PR: status = %q, want need_decision", status)
 	}
 }
 

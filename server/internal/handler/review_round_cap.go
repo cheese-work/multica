@@ -19,10 +19,10 @@ import (
 
 // The review-round cap (CHE-6192) stops a review loop at its third round,
 // whichever way the reviewer hands the work back. A status move into
-// agent_review is counted in reviewRoundsCapped; a reviewer's wakeup to the
-// author (agent_review step 4b) leaves the issue in agent_review, so it is
-// counted here. Either way the issue goes to need_decision and one decision
-// card carries the round count.
+// agent_review from Blocked is counted in reviewRoundsCapped; a reviewer's
+// wakeup to the author (agent_review step 4b) leaves the issue in agent_review,
+// so it is counted here. Ordinary author iterations and review retries do not
+// consume the recovery bound.
 
 const (
 	activityHandoffWakeup = "review_handoff_wakeup"
@@ -38,8 +38,8 @@ type roundsCap struct {
 	activityID pgtype.UUID
 }
 
-// errReviewRoundsCapped refuses the wakeup that would have been the issue's
-// third CHANGES round.
+// errReviewRoundsCapped refuses the wakeup that would exceed the distinct-head
+// CHANGES round limit.
 var errReviewRoundsCapped = errors.New("this was the third review round without a PASS: the platform did not wake the author, moved the issue to need_decision and opened one decision card; stop here")
 
 // recordRoundsCap stores the cap marker, which restarts the count.
@@ -170,8 +170,7 @@ func (h *Handler) reviewHandoffWakeup(ctx context.Context, issue db.Issue, sourc
 // before the third returns false and the wakeup goes on. The third is refused:
 // the issue moves to need_decision, the card opens, and the caller answers 409.
 func (h *Handler) capReviewHandoff(ctx context.Context, issue db.Issue, run db.AgentTaskQueue) (bool, error) {
-	prID, _ := runReviewHead(&run)
-	prior, err := h.Queries.CountChangesRoundsForPR(ctx, db.CountChangesRoundsForPRParams{IssueID: issue.ID, PullRequestID: prID})
+	prior, err := h.Queries.CountDistinctChangesHeadsForIssue(ctx, issue.ID)
 	if err != nil || prior+1 < maxChangesRounds {
 		return false, err
 	}

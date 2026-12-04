@@ -113,7 +113,7 @@ func TestVerdictResolve_PassRestartsBothCounts(t *testing.T) {
 		SELECT workspace_id, id, 'agent', $2, 'status_changed', jsonb_build_object('to', 'agent_review') FROM issue WHERE id = $1`, l.issueID, l.agentID)
 	l.verdict(t, "in_progress").Want(http.StatusOK)
 	q := db.New(testPool)
-	changes, err := q.CountChangesRoundsForPR(t.Context(), db.CountChangesRoundsForPRParams{IssueID: parseUUID(l.issueID), PullRequestID: ""})
+	changes, err := q.CountDistinctChangesHeadsForIssue(t.Context(), parseUUID(l.issueID))
 	if err != nil || changes != 0 {
 		t.Fatalf("CHANGES rounds after PASS = %d (err %v), want 0", changes, err)
 	}
