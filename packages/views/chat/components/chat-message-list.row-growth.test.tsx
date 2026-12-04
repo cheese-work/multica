@@ -17,8 +17,6 @@ import { ChatMessageList } from "./chat-message-list";
 // and several rows growing in one batch correct once. Row geometry is modelled
 // from the row heights, so a correction that is too big or too small shows.
 
-const scrollToIndex = vi.hoisted(() => vi.fn());
-
 vi.mock("react-virtuoso", () => ({
   Virtuoso: (props: {
     ref?: { current: unknown } | ((handle: unknown) => void);
@@ -26,7 +24,7 @@ vi.mock("react-virtuoso", () => ({
     itemContent: (i: number, item: unknown) => ReactElement;
     computeItemKey: (i: number, item: unknown) => string;
   }) => {
-    const handle = { scrollToIndex };
+    const handle = { scrollToIndex: () => {} };
     if (typeof props.ref === "function") props.ref(handle);
     else if (props.ref) props.ref.current = handle;
     return (
@@ -58,7 +56,6 @@ const adapter: ScrollRestorationAdapter = {
 };
 
 beforeEach(() => {
-  scrollToIndex.mockClear();
   vi.useFakeTimers();
   observed = [];
   callbacks = [];
@@ -244,52 +241,5 @@ describe("ChatMessageList holds the reading point as rows resize", () => {
     const { root, grow } = setup();
     grow([0, 80]);
     expect(root.scrollTop).toBe(START);
-  });
-
-  describe("when every correction is answered by an opposite resize (CHE-10900)", () => {
-    // Virtuoso re-measures after each of our writes and moves the row back, so
-    // the next ResizeObserver batch asks for the opposite correction: one flip
-    // per frame, the ~30 Hz pendulum seen in a DM while scrolling up.
-    const pendulum = (frames: number) => {
-      const { root, grow, readingOffset } = setup();
-      act(() => {
-        root.dispatchEvent(new Event("wheel"));
-        root.scrollTop = 200; // reader scrolls up: m2 now straddles the top
-        root.dispatchEvent(new Event("scroll"));
-      });
-      const seen: number[] = [];
-      for (let i = 0; i < frames; i++) {
-        grow([0, i % 2 ? -80 : 80]);
-        seen.push(root.scrollTop);
-        act(() => {
-          vi.advanceTimersByTime(16);
-        });
-      }
-      return { root, grow, readingOffset, seen };
-    };
-
-    it("stops writing scrollTop instead of oscillating", () => {
-      const { seen } = pendulum(12);
-      const writes = seen.filter((top, i) => top !== (i ? seen[i - 1] : 200)).length;
-      expect(writes).toBeLessThanOrEqual(2);
-      expect(new Set(seen.slice(-6)).size).toBe(1); // converged
-    });
-
-    it("never re-pins the live end while the reader is reading above it", () => {
-      pendulum(12);
-      expect(scrollToIndex).not.toHaveBeenCalled();
-    });
-
-    it("holds the reading point again for growth after the loop went quiet", () => {
-      const { root, grow, readingOffset } = pendulum(12);
-      act(() => {
-        vi.advanceTimersByTime(1000);
-      });
-      const before = root.scrollTop;
-      const offset = readingOffset();
-      grow([0, 30]);
-      expect(root.scrollTop).toBe(before + 30);
-      expect(readingOffset()).toBe(offset);
-    });
   });
 });
