@@ -230,6 +230,9 @@ func (handler *Handler) tryDeliverDecisionWakeReceipt(ctx context.Context, recei
 			if _, err := queries.DeferDecisionWakeForPausedProject(ctx, state.event.AnswerID); err != nil {
 				return false, err
 			}
+			if _, err := queries.DeferDecisionWakeReceiptForPausedProject(ctx, receiptID); err != nil {
+				return false, err
+			}
 			if err := transaction.Commit(ctx); err != nil {
 				return false, err
 			}
