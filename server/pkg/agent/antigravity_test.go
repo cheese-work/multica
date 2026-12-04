@@ -1421,7 +1421,8 @@ func TestAntigravityBackendSumsCompletedStepsWhenCancelled(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	session, err := backend.Execute(ctx, "prompt-ignored", ExecOptions{})
+	var latest map[string]TokenUsage
+	session, err := backend.Execute(ctx, "prompt-ignored", ExecOptions{OnUsage: func(u map[string]TokenUsage) { latest = u }})
 	if err != nil {
 		t.Fatalf("execute: %v", err)
 	}
@@ -1439,6 +1440,9 @@ func TestAntigravityBackendSumsCompletedStepsWhenCancelled(t *testing.T) {
 	want := TokenUsage{InputTokens: 170, OutputTokens: 17, CacheReadTokens: 30}
 	if got := result.Usage["gemini-3.8-flash-high"]; got != want {
 		t.Fatalf("usage = %+v, want %+v", got, want)
+	}
+	if got := latest["gemini-3.8-flash-high"]; got != want {
+		t.Fatalf("live usage before cancellation = %+v, want %+v", got, want)
 	}
 }
 
