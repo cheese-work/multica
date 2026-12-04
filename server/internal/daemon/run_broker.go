@@ -20,6 +20,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/daemon/broker"
 	"github.com/multica-ai/multica/server/internal/daemon/repocache"
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 // BrokerConfig is the GitHub App the per-run push/read broker mints tokens
@@ -40,14 +41,7 @@ type serverTokenSource struct {
 	daemonToken   string
 	taskID        string
 	launchPath    string
-	daemonSandbox daemonSandboxMetadata
-}
-
-type daemonSandboxMetadata struct {
-	Mode             string   `json:"mode"`
-	Isolated         bool     `json:"isolated"`
-	Broker           string   `json:"broker"`
-	UnsandboxedPaths []string `json:"unsandboxed_paths"`
+	daemonSandbox protocol.DaemonSandboxState
 }
 
 func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[string]string) (string, time.Time, error) {
@@ -76,7 +70,10 @@ func (d *Daemon) brokerTokenSource(task Task) broker.TokenSource {
 	if d.cfg.Broker == nil || d.cfg.Broker.TokenSource != "server" {
 		return nil
 	}
-	return &serverTokenSource{client: d.client, daemonToken: task.RemoteMCPDaemonToken, taskID: task.ID}
+	return &serverTokenSource{
+		client: d.client, daemonToken: task.RemoteMCPDaemonToken, taskID: task.ID,
+		daemonSandbox: d.sandboxState,
+	}
 }
 
 // LoadBrokerConfig reads MULTICA_BROKER_CONFIG. An empty path means no broker.
@@ -255,9 +252,6 @@ func (rb *runBroker) start(c brokerCheckout) error {
 	}
 	if source, ok := rb.tokens.Source.(*serverTokenSource); ok {
 		source.launchPath = c.LaunchPath
-		source.daemonSandbox = daemonSandboxMetadata{
-			Mode: "on", Isolated: true, Broker: "ready", UnsandboxedPaths: []string{},
-		}
 	}
 	b, err := broker.New(broker.Pin{
 		Repo: strconv.FormatInt(id, 10), Ref: "refs/heads/" + c.Branch, Base: c.Base,
