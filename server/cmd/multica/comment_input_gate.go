@@ -146,12 +146,12 @@ func refuseAgentInlineComment(cmd *cobra.Command, args []string) error {
 			if p.Builtin == "multica-comment" {
 				matched = true
 				if p.Action != guard.ActionDeny {
-				return nil
+					return nil
 				}
 			}
 		}
 		if !matched {
-			return false
+			return nil
 		}
 	}
 
