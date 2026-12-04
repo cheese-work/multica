@@ -56,3 +56,29 @@ func TestApproveAgentCreateWithTakenNameEndsStaleBase(t *testing.T) {
 		t.Fatal("name conflict did not end as stale_base")
 	}
 }
+
+func TestRejectedAgentCreateCreatesNothing(t *testing.T) {
+	action := newPendingCreate(t, "che10668 rejected create")
+	action.reject(t, testHandler, http.StatusOK)
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent WHERE name = 'che10668 rejected create'`); n != 0 {
+		t.Fatalf("rejected request created %d agents", n)
+	}
+}
+
+func TestCancelledAgentCreateCreatesNothing(t *testing.T) {
+	action := newPendingCreate(t, "che10668 cancelled create")
+	dbfx.Exec(t, `UPDATE issue SET status = 'done' WHERE id = $1`, action.issueID)
+	action.runLifecycle(t)
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent WHERE name = 'che10668 cancelled create'`); n != 0 {
+		t.Fatalf("cancelled request created %d agents", n)
+	}
+}
+
+func TestExpiredAgentCreateCreatesNothing(t *testing.T) {
+	action := newPendingCreate(t, "che10668 expired create")
+	dbfx.Exec(t, `UPDATE decision_action SET expires_at = clock_timestamp() - interval '1 second' WHERE id = $1`, action.actionID)
+	action.runLifecycle(t)
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent WHERE name = 'che10668 expired create'`); n != 0 {
+		t.Fatalf("expired request created %d agents", n)
+	}
+}
