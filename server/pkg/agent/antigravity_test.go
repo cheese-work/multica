@@ -1638,7 +1638,7 @@ printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DON
 				if err != nil {
 					t.Fatal(err)
 				}
-				stat, err := os.ReadFile(filepath.Join("/proc", strings.TrimSpace(string(pid)), "stat"))
+				stat, err := os.ReadFile(filepath.Join(string(filepath.Separator), "proc", strings.TrimSpace(string(pid)), "stat"))
 				if err == nil && (len(strings.Fields(string(stat))) < 3 || strings.Fields(string(stat))[2] != "Z") {
 					t.Fatalf("child still running: %s", stat)
 				}
