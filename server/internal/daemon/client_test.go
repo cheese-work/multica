@@ -77,6 +77,28 @@ func TestClient_IdentityHeaders_PostJSON(t *testing.T) {
 	}
 }
 
+func TestCompleteTaskSendsRepositoryProgress(t *testing.T) {
+	var body map[string]json.RawMessage
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode completion request: %v", err)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	progress := &RepositoryProgress{SchemaVersion: 1, State: repositoryProgressChanged, Scope: repositoryProgressScope, Complete: true, Repositories: []RepositoryProgressEntry{{Path: "repo", BeforeHead: "old", AfterHead: "new"}}}
+	if err := NewClient(srv.URL).completeTaskWithRetrySchedule(context.Background(), "task-1", "done", "", "", "", false, "", "", 0, 0, nil, progress, nil); err != nil {
+		t.Fatalf("complete task: %v", err)
+	}
+	var got RepositoryProgress
+	if err := json.Unmarshal(body["repository_progress"], &got); err != nil {
+		t.Fatalf("decode repository progress: %v", err)
+	}
+	if got.State != repositoryProgressChanged || !got.Complete || len(got.Repositories) != 1 || got.Repositories[0].AfterHead != "new" {
+		t.Fatalf("repository progress = %+v", got)
+	}
+}
+
 func TestClient_IdentityHeaders_GetJSON(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("X-Client-Platform"); got != "daemon" {

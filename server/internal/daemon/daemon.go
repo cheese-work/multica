@@ -315,7 +315,8 @@ type terminalTaskReport struct {
 	contextTokens int64
 	contextWindow int64
 	// initContext: see TaskResult. Complete reports only.
-	initContext *initctx.Report
+	initContext        *initctx.Report
+	repositoryProgress *RepositoryProgress
 }
 
 type terminalReportSendFunc func(context.Context, terminalTaskReport, []time.Duration) error
@@ -7347,6 +7348,7 @@ func (d *Daemon) reportTaskResult(ctx context.Context, taskID string, result Tas
 			contextTokens:         result.ContextTokens,
 			contextWindow:         result.ContextWindow,
 			initContext:           result.InitContext,
+			repositoryProgress:    result.RepositoryProgress,
 		})
 		if err == nil {
 			return
@@ -7492,7 +7494,7 @@ func (d *Daemon) sendTerminalTaskReport(ctx context.Context, report terminalTask
 	}
 	switch report.kind {
 	case terminalTaskReportComplete:
-		return d.client.completeTaskWithRetrySchedule(ctx, report.taskID, report.output, report.branchName, report.sessionID, report.workDir, report.sessionRolloutMissing, report.retiredSessionID, report.durableWorkDir, report.contextTokens, report.contextWindow, report.initContext, schedule)
+		return d.client.completeTaskWithRetrySchedule(ctx, report.taskID, report.output, report.branchName, report.sessionID, report.workDir, report.sessionRolloutMissing, report.retiredSessionID, report.durableWorkDir, report.contextTokens, report.contextWindow, report.initContext, report.repositoryProgress, schedule)
 	case terminalTaskReportFail:
 		return d.client.failTaskWithRetrySchedule(ctx, report, schedule)
 	default:
@@ -10462,6 +10464,21 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	observeRateLimits, stopRateLimitFlush := d.startRateLimitFlush(ctx, task.ID, taskLog)
 	execOpts.OnRateLimits = observeRateLimits
 	defer stopRateLimitFlush()
+	repoBefore, repoBeforeErr := captureRepositoryHeads(ctx, env.RootDir)
+	if repoBeforeErr != nil {
+		taskLog.Warn("repository progress start scan incomplete", "error", repoBeforeErr)
+	}
+	defer func() {
+		repoAfter, scanErr := captureRepositoryHeads(context.WithoutCancel(ctx), env.RootDir)
+		if scanErr != nil {
+			taskLog.Warn("repository progress end scan incomplete", "error", scanErr)
+		}
+		if repoBeforeErr != nil || scanErr != nil {
+			taskResult.RepositoryProgress = unknownRepositoryProgress("repository_scan_incomplete")
+			return
+		}
+		taskResult.RepositoryProgress = compareRepositoryHeads(repoBefore, repoAfter)
+	}()
 	result, tools, err := d.executeWithDowngrade(ctx, runProxy, backend, prompt, execOpts, taskLog, task.ID, env.CodexHome, &msgSeq)
 	if err != nil {
 		return TaskResult{}, err

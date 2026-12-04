@@ -53,7 +53,7 @@ func TestCompleteTaskBodyCarriesInitContext(t *testing.T) {
 	defer srv.Close()
 	c := NewClient(srv.URL)
 
-	if err := c.completeTaskWithRetrySchedule(context.Background(), "t1", "out", "", "", "", false, "", "", 0, 0, sampleInitContext(), nil); err != nil {
+	if err := c.completeTaskWithRetrySchedule(context.Background(), "t1", "out", "", "", "", false, "", "", 0, 0, sampleInitContext(), nil, nil); err != nil {
 		t.Fatalf("complete: %v", err)
 	}
 	var report initctx.Report
@@ -62,7 +62,7 @@ func TestCompleteTaskBodyCarriesInitContext(t *testing.T) {
 	}
 
 	got = nil
-	if err := c.completeTaskWithRetrySchedule(context.Background(), "t1", "out", "", "", "", false, "", "", 0, 0, nil, nil); err != nil {
+	if err := c.completeTaskWithRetrySchedule(context.Background(), "t1", "out", "", "", "", false, "", "", 0, 0, nil, nil, nil); err != nil {
 		t.Fatalf("complete without report: %v", err)
 	}
 	if _, ok := got["init_context"]; ok {
