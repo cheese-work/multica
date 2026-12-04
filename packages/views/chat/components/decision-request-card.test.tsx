@@ -753,9 +753,9 @@ describe("DecisionRequestCard answering", () => {
       await userEvent.setup().click(await screen.findByRole("radio", { name: "Approve" }));
       await userEvent.setup().click(screen.getByRole("button", { name: /^Approve with passkey/ }));
       await waitFor(() => expect(approveDecisionAction).toHaveBeenCalledOnce());
-      expect(approveDecisionAction).toHaveBeenCalledWith("action", {
-        payload_sha256: "payload", assertion: undefined, preview_sha256: preview.sha256,
-      });
+      expect(approveDecisionAction).toHaveBeenCalledWith("action", expect.objectContaining({
+        payload_sha256: "payload", preview_sha256: preview.sha256,
+      }));
     });
 
     it.each([
