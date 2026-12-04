@@ -1,15 +1,21 @@
 package handler
 
 import (
+	"context"
 	"net/http"
+	"strings"
 	"testing"
 )
 
 func newPendingCreate(t *testing.T, name string) pendingAction {
-	return newPendingCreateWithParams(t, name, nil)
+	return newPendingCreateConfigured(t, name, nil, nil)
 }
 
 func newPendingCreateWithParams(t *testing.T, name string, extra map[string]any) pendingAction {
+	return newPendingCreateConfigured(t, name, extra, nil)
+}
+
+func newPendingCreateConfigured(t *testing.T, name string, extra map[string]any, slots []map[string]any) pendingAction {
 	t.Helper()
 	fixture := newActionFixture(t)
 	var runtimeID string
@@ -19,10 +25,14 @@ func newPendingCreateWithParams(t *testing.T, name string, extra map[string]any)
 	for key, value := range extra {
 		params[key] = value
 	}
-	fixture.respond(t, fixture.withAction(map[string]any{
+	request := map[string]any{
 		"type": "agent.create", "version": 1,
 		"params": params,
-	}), http.StatusCreated, &created)
+	}
+	if slots != nil {
+		request["secret_slots"] = slots
+	}
+	fixture.respond(t, fixture.withAction(request), http.StatusCreated, &created)
 	if created.Action == nil || created.Action.ActionType != "agent.create" {
 		t.Fatalf("created action = %+v", created.Action)
 	}
@@ -30,6 +40,39 @@ func newPendingCreateWithParams(t *testing.T, name string, extra map[string]any)
 	dbfx.Cleanup(t, `DELETE FROM agent WHERE name = $1`, name)
 	placeDecisionHuman(t, fixture.issueID, fixture.humanID, "member", true)
 	return pendingAction{fixture, created.ID, created.Action.ID}
+}
+
+func TestApproveAgentCreateAppliesSecretCustomEnvSlot(t *testing.T) {
+	name := "che10668 secret env create"
+	action := newPendingCreateConfigured(t, name, nil, []map[string]any{
+		{"slot": "API_KEY", "target": map[string]any{"create_agent": true, "field": "custom_env", "env_key": "API_KEY"}},
+		{"slot": "runtime_config", "target": map[string]any{"create_agent": true, "field": "runtime_config"}},
+		{"slot": "mcp_config", "target": map[string]any{"create_agent": true, "field": "mcp_config"}},
+	})
+	var out decisionActionResponse
+	decodeJSON(t, action.approve(t, withVerifier(acceptingVerifier), action.claim(t, map[string]string{
+		"API_KEY": "secret-value", "runtime_config": `{"gateway":{"token":"runtime-secret"}}`,
+		"mcp_config": `{"servers":{"private":{"token":"mcp-secret"}}}`,
+	}), http.StatusOK), &out)
+	if out.State != "executed" {
+		t.Fatalf("response state = %s", out.State)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent WHERE name=$1 AND custom_env->>'API_KEY'='secret-value'`, name); n != 1 {
+		t.Fatalf("created agent secret env rows = %d, want one", n)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM decision_action WHERE id=$1 AND params::text NOT LIKE '%secret-value%'`, action.actionID); n != 1 {
+		t.Fatal("secret value was persisted in decision params")
+	}
+	var runtimeConfig, mcpConfig string
+	if err := testPool.QueryRow(context.Background(), `SELECT runtime_config::text, mcp_config::text FROM agent WHERE name=$1`, name).Scan(&runtimeConfig, &mcpConfig); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(runtimeConfig, "runtime-secret") || !strings.Contains(mcpConfig, "mcp-secret") {
+		t.Fatalf("approved config secrets were not applied: runtime=%s mcp=%s", runtimeConfig, mcpConfig)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM decision_action WHERE id=$1 AND params::text NOT LIKE '%runtime-secret%' AND params::text NOT LIKE '%mcp-secret%'`, action.actionID); n != 1 {
+		t.Fatal("secret config values were persisted in decision params")
+	}
 }
 
 func TestApproveAgentCreateAppliesInvocationPermissions(t *testing.T) {

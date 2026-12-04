@@ -44,8 +44,71 @@ func executeAgentCreateAction(ctx context.Context, execution decisionActionExecu
 	}); message != "" {
 		return nil, actionFailure{Code: "invalid_runtime_option", Message: message}
 	}
+	avatarURL := randomAgentEmojiAvatar()
 	if params.AvatarURL != nil && strings.TrimSpace(*params.AvatarURL) != "" {
-		return nil, actionFailure{Code: "avatar_requires_reproposal", Message: "avatar uploads must be completed before proposing agent creation"}
+		if execution.AvatarURLAuthorizer == nil {
+			return nil, actionFailure{Code: "invalid_avatar", Message: "avatar authorization is unavailable"}
+		}
+		accepted, ok := execution.AvatarURLAuthorizer(ctx, *params.AvatarURL)
+		if !ok {
+			return nil, actionFailure{Code: "invalid_avatar", Message: "avatar_url must reference a standalone image upload"}
+		}
+		avatarURL = accepted
+	}
+	slots := []decisionaction.SecretSlot{}
+	if err := json.Unmarshal(execution.Action.SecretSlots, &slots); err != nil {
+		return nil, err
+	}
+	customEnv := map[string]string{}
+	var runtimeConfig any = map[string]any{}
+	var mcpConfig json.RawMessage
+	for _, slot := range slots {
+		value, ok := execution.Secrets[slot.Slot]
+		if !ok || value == "" {
+			return nil, errSecretsMismatch
+		}
+		switch slot.Target.Field {
+		case "custom_env":
+			customEnv[slot.Target.EnvKey] = value
+		case "runtime_config":
+			if err := json.Unmarshal([]byte(value), &runtimeConfig); err != nil {
+				return nil, actionFailure{Code: "invalid_runtime_config", Message: "runtime_config must be valid JSON"}
+			}
+			if runtimeConfig == nil {
+				runtimeConfig = map[string]any{}
+			}
+		case "mcp_config":
+			if !json.Valid([]byte(value)) {
+				return nil, actionFailure{Code: "invalid_mcp_config", Message: "mcp_config must be valid JSON"}
+			}
+			mcpConfig = json.RawMessage(value)
+		}
+	}
+	if len(customEnv) == 0 {
+		customEnv = nil
+	}
+	if runtimeConfig != nil {
+		preserveMaskedGatewayToken(runtimeConfig, nil)
+		if err := validateCompactConfig(runtimeConfig); err != nil {
+			return nil, actionFailure{Code: "invalid_runtime_config", Message: err.Error()}
+		}
+	}
+	customEnvJSON, err := json.Marshal(customEnv)
+	if err != nil {
+		return nil, err
+	}
+	runtimeConfigJSON, err := json.Marshal(runtimeConfig)
+	if err != nil {
+		return nil, err
+	}
+	if execution.Runtime.Provider == "qoder_cloud" {
+		if err := validateQoderAgentConfig(runtimeConfigJSON); err != nil {
+			return nil, actionFailure{Code: "invalid_runtime_config", Message: err.Error()}
+		}
+		overrides := qoderOverrides{customEnv: len(customEnv), customArgs: len(params.CustomArgs), mcpConfig: mcpConfig, model: params.Model, thinkingLevel: params.ThinkingLevel, serviceTier: params.ServiceTier, skills: len(params.SkillIDs)}
+		if err := overrides.validate(); err != nil {
+			return nil, actionFailure{Code: "invalid_runtime_config", Message: err.Error()}
+		}
 	}
 	legacyVisibility := params.Visibility
 	if legacyVisibility == "" {
@@ -72,10 +135,10 @@ func executeAgentCreateAction(ctx context.Context, execution decisionActionExecu
 	created, err := execution.Queries.CreateAgent(ctx, db.CreateAgentParams{
 		WorkspaceID: execution.Action.WorkspaceID,
 		Name:        params.Name, Description: params.Description, Instructions: params.Instructions,
-		AvatarUrl:   pgtype.Text{String: randomAgentEmojiAvatar(), Valid: true},
-		RuntimeMode: execution.Runtime.RuntimeMode, RuntimeConfig: []byte("{}"), RuntimeID: execution.Runtime.ID,
+		AvatarUrl:   pgtype.Text{String: avatarURL, Valid: true},
+		RuntimeMode: execution.Runtime.RuntimeMode, RuntimeConfig: runtimeConfigJSON, RuntimeID: execution.Runtime.ID,
 		Visibility: permission.legacyVisibility(), PermissionMode: permission.mode, MaxConcurrentTasks: maxConcurrent,
-		OwnerID: execution.Approver.UserID, CustomEnv: []byte("{}"), CustomArgs: customArgs,
+		OwnerID: execution.Approver.UserID, CustomEnv: customEnvJSON, CustomArgs: customArgs, McpConfig: mcpConfig,
 		Model:                    pgtype.Text{String: params.Model, Valid: params.Model != ""},
 		ThinkingLevel:            pgtype.Text{String: params.ThinkingLevel, Valid: params.ThinkingLevel != ""},
 		ServiceTier:              pgtype.Text{String: params.ServiceTier, Valid: params.ServiceTier != ""},

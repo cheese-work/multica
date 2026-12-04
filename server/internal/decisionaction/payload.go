@@ -9,8 +9,10 @@ import (
 
 // SlotTarget names the one place a secret value may land.
 type SlotTarget struct {
-	AgentID string `json:"agent_id"`
-	EnvKey  string `json:"env_key"`
+	AgentID     string `json:"agent_id,omitempty"`
+	EnvKey      string `json:"env_key,omitempty"`
+	CreateAgent bool   `json:"create_agent,omitempty"`
+	Field       string `json:"field,omitempty"`
 }
 
 // SecretSlot is a declared input the human fills in on the card. The payload

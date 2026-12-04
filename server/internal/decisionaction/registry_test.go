@@ -163,6 +163,27 @@ func TestAgentCreateRejectsSecretBearingFields(t *testing.T) {
 	}
 }
 
+func TestAgentCreateSecretSlotsContainTargetsButNoValues(t *testing.T) {
+	got, err := Normalize(Request{
+		Type: "agent.create", Version: 1,
+		Params:      json.RawMessage(`{"name":"Helper","runtime_id":"` + rt + `"}`),
+		SecretSlots: []SecretSlot{{Slot: "API_KEY", Target: SlotTarget{CreateAgent: true, Field: "custom_env", EnvKey: "API_KEY"}}},
+	})
+	if err != nil {
+		t.Fatalf("Normalize agent.create: %v", err)
+	}
+	if string(got.Params) == "" || len(got.SecretSlots) != 1 || got.SecretSlots[0].Target.AgentID != "" {
+		t.Fatalf("normalized action includes an unexpected target or no slot: %+v", got)
+	}
+	if _, err := Normalize(Request{
+		Type: "agent.create", Version: 1,
+		Params:      json.RawMessage(`{"name":"Helper","runtime_id":"` + rt + `"}`),
+		SecretSlots: []SecretSlot{{Slot: "API_KEY", Target: SlotTarget{CreateAgent: true, Field: "custom_env", EnvKey: "OTHER"}}},
+	}); err == nil {
+		t.Fatal("Normalize accepted a slot whose name does not match the env key")
+	}
+}
+
 func TestDefinitionTTL(t *testing.T) {
 	def := mustLookup(t, "agent.copy", 1)
 	for name, tc := range map[string]struct {

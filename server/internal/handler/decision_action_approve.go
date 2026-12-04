@@ -69,7 +69,8 @@ type decisionActionExecution struct {
 	ProjectID pgtype.UUID
 	// GitHubRepos creates repositories with the server-held admin credential.
 	// Only github.repo.create reads it; it never reaches an agent.
-	GitHubRepos githubrepo.Creator
+	GitHubRepos         githubrepo.Creator
+	AvatarURLAuthorizer func(context.Context, string) (string, bool)
 }
 
 type decisionActionExecutor func(ctx context.Context, execution decisionActionExecution) (json.RawMessage, error)
@@ -583,6 +584,9 @@ func (handler *Handler) executeApproved(ctx context.Context, transaction pgx.Tx,
 		Queries: queries, Approver: verifiedApprover{UserID: caller.userID, DecisionActionID: action.ID},
 		Action: action, Agent: targets.agent, Runtime: locked.runtime, Secrets: secrets, Workflow: targets.workflow, Squad: targets.squad, Workspace: targets.workspace,
 		CredentialID: credential, IssueID: current.IssueID, Tx: transaction, ProjectID: plan.project, GitHubRepos: handler.GitHubRepoCreator,
+		AvatarURLAuthorizer: func(ctx context.Context, raw string) (string, bool) {
+			return handler.authorizedAvatarURL(ctx, raw, "")
+		},
 	})
 	if err != nil {
 		return empty, err

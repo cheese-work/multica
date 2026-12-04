@@ -282,9 +282,6 @@ type InvocationTarget struct {
 }
 
 func normalizeAgentCreate(raw json.RawMessage, slots []SecretSlot) (json.RawMessage, []SecretSlot, error) {
-	if len(slots) > 0 {
-		return nil, nil, invalid("agent.create takes no secret slots")
-	}
 	var params AgentCreateParams
 	if err := decodeStrict(raw, &params); err != nil {
 		return nil, nil, err
@@ -308,8 +305,31 @@ func normalizeAgentCreate(raw json.RawMessage, slots []SecretSlot) (json.RawMess
 	if params.SkillIDs == nil {
 		params.SkillIDs = []string{}
 	}
+	seen := map[string]bool{}
+	for i := range slots {
+		slot := &slots[i]
+		if !slot.Target.CreateAgent || slot.Target.AgentID != "" {
+			return nil, nil, invalid("agent.create secret slots must target the proposed agent")
+		}
+		switch slot.Target.Field {
+		case "custom_env":
+			if !envKeyPattern.MatchString(slot.Target.EnvKey) || slot.Slot != slot.Target.EnvKey {
+				return nil, nil, invalid("custom_env secret slots must be named exactly like their env key")
+			}
+		case "runtime_config", "mcp_config":
+			if slot.Target.EnvKey != "" || slot.Slot != slot.Target.Field {
+				return nil, nil, invalid("config secret slots must be named exactly like their field")
+			}
+		default:
+			return nil, nil, invalid("agent.create secret slot field is unsupported")
+		}
+		if seen[slot.Slot] {
+			return nil, nil, invalid("duplicate agent.create secret slot")
+		}
+		seen[slot.Slot] = true
+	}
 	out, err := json.Marshal(params)
-	return out, nil, err
+	return out, slots, err
 }
 
 func normalizeAgentCopy(raw json.RawMessage, slots []SecretSlot) (json.RawMessage, []SecretSlot, error) {
