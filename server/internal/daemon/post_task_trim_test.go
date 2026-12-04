@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -46,5 +47,26 @@ func TestPostTaskTerminalTrimRetainsActiveAndServedRoots(t *testing.T) {
 				t.Fatalf("protected root received terminal receipt: %+v", meta.TerminalReceipt)
 			}
 		})
+	}
+}
+
+func TestSweepTaskArtifactsPinnedStopsOnBudgetCancellation(t *testing.T) {
+	_, envRoot, d := newTerminalReplayTrimFixture(t, "workspace-trim", "task-trim", "issue-trim")
+	root, err := os.OpenRoot(envRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	removed, reclaimed, complete := d.sweepTaskArtifactsPinned(
+		ctx, root, envRoot,
+		newArtifactMatcher(d.cfg.GCArtifactPatterns, execenv.ManagedReclaimableArtifactSubpaths()),
+	)
+	if removed != 0 || reclaimed != 0 || complete {
+		t.Fatalf("cancelled sweep = removed:%d reclaimed:%d complete:%t, want 0/0/incomplete", removed, reclaimed, complete)
+	}
+	if _, err := os.Stat(filepath.Join(envRoot, "node_modules", "cache.bin")); err != nil {
+		t.Fatalf("cancelled sweep removed data: %v", err)
 	}
 }
