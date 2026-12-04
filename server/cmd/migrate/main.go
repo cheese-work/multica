@@ -817,7 +817,7 @@ var requiredConcurrentIndexes = map[string]requiredConcurrentIndex{
 		IndexRegclass: "idx_issue_wakeup_done_prereq_lookup",
 		TableRegclass: "issue_wakeup",
 		Columns:       []string{"workspace_id", "(condition ->> 'issue_id'::text)"},
-		Predicate:     "enabled AND disabled_at IS NULL AND condition->>'type' = 'other_issue' AND condition->>'state' = 'done'",
+		Predicate:     "enabled AND disabled_at IS NULL AND condition->>'type'::text = 'other_issue'::text AND condition->>'state'::text = 'done'::text",
 	},
 	"586_wakeup_aggregate_budget_identity_index": {
 		IndexRegclass: "wakeup_aggregate_budget_identity_idx",
@@ -1368,7 +1368,7 @@ func verifyRequiredConcurrentIndex(ctx context.Context, conn *pgxpool.Conn, vers
 		return fmt.Errorf("required index %q is not valid and ready", requirement.IndexRegclass)
 	}
 	if !tableMatches || accessMethod != "btree" || isUnique != requirement.Unique || !equalIndexColumns(columns, requirement.Columns) || normalizeIndexPredicate(predicate) != normalizeIndexPredicate(requirement.Predicate) {
-		return fmt.Errorf("required index %q has an unexpected definition", requirement.IndexRegclass)
+		return fmt.Errorf("required index %q has an unexpected definition: table_matches=%t method=%q unique=%t columns=%q predicate=%q", requirement.IndexRegclass, tableMatches, accessMethod, isUnique, columns, predicate)
 	}
 	return nil
 }
