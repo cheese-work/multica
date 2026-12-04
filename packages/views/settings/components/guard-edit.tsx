@@ -17,6 +17,7 @@ import { type GuardEdit, type GuardRow, applyGuardEdit, parseGuardPolicy } from 
 
 const EMPTY_DRAFT: SettingsFieldsDraft = {};
 const EDIT_ACTIONS = ["fix", "deny", "shadow", "pass"] as const;
+const COMMENT_ACTIONS = ["deny", "shadow", "pass"] as const;
 const short = (sha: string) => sha.slice(0, 8);
 
 type Phase =
@@ -67,6 +68,7 @@ export function GuardEditor({ row, onClose }: { row: GuardRow; onClose: () => vo
     action: (draft.action as GuardEdit["action"] | undefined) ?? fromBase?.action ?? (row.action === "unknown" ? "pass" : row.action),
     message: draft.message ?? fromBase?.message ?? row.message,
   };
+  const actions = row.builtin === "multica-comment" ? COMMENT_ACTIONS : EDIT_ACTIONS;
   // Every change freezes the version the form started from; the live query never replaces it.
   const change = (next: Partial<GuardEdit>) => {
     const values = { ...edit, ...next };
@@ -161,7 +163,7 @@ export function GuardEditor({ row, onClose }: { row: GuardRow; onClose: () => vo
           onChange={(event) => change({ action: event.target.value as GuardEdit["action"] })}
           className="h-9 min-h-11 rounded-md border border-surface-border bg-background px-2 md:min-h-0"
         >
-          {EDIT_ACTIONS.map((action) => (
+          {actions.map((action) => (
             <option key={action} value={action}>
               {{ fix: t(($) => $.guard.action_fix), deny: t(($) => $.guard.action_deny), shadow: t(($) => $.guard.action_watch), pass: t(($) => $.guard.action_pass) }[action]}
             </option>

@@ -3586,6 +3586,21 @@ func dropThreadRelation(comments []map[string]any) {
 }
 
 func runIssueCommentAdd(cmd *cobra.Command, args []string) error {
+	inputLog := newCommentInputLog(cmd, args)
+	if refusal := refuseAgentInlineComment(cmd, args); refusal != nil {
+		inputLog.record("refused", "refused")
+		return refusal
+	}
+	err := runIssueCommentAddBody(cmd, args)
+	if err == nil {
+		inputLog.record(commentInputLogAction(inputLog), "posted")
+	} else {
+		inputLog.record(commentInputLogAction(inputLog), "attempted")
+	}
+	return err
+}
+
+func runIssueCommentAddBody(cmd *cobra.Command, args []string) error {
 	decisionRecord, _ := cmd.Flags().GetBool("decision-record")
 	decisionIntent, _ := cmd.Flags().GetBool("decision-intent")
 	decisionVeto, _ := cmd.Flags().GetBool("decision-veto")

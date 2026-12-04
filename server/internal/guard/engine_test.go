@@ -128,6 +128,28 @@ func TestDecisionLogHasNoArguments(t *testing.T) {
 	}
 }
 
+func TestCommentInputLogUsesMetadataOnlyEnvelope(t *testing.T) {
+	var log bytes.Buffer
+	record := LogRecord{Time: "2026-12-04T00:00:00Z", Plugin: "comment-content-file", Action: KindRefused,
+		Tool: "multica", Sub: "issue comment", Line: "cli.comment.content_file_required",
+		Issue: "TST-1", Note: "source=inline phase=refused rule_version=1 policy_sha256=abc attempt_id=attempt-1"}
+	if err := WriteLogRecord(&log, record); err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"body-secret", "token-secret", "--content", "/absolute/draft.md"} {
+		if strings.Contains(log.String(), secret) {
+			t.Errorf("log contains %q: %s", secret, log.String())
+		}
+	}
+	var got LogRecord
+	if err := json.Unmarshal(bytes.TrimSpace(log.Bytes()), &got); err != nil {
+		t.Fatalf("invalid guard log envelope: %v", err)
+	}
+	if got.Plugin != record.Plugin || got.Action != KindRefused || got.Note != record.Note {
+		t.Fatalf("record = %+v, want metadata-only refusal envelope", got)
+	}
+}
+
 func writePolicy(t *testing.T, dir, body string) (string, string) {
 	t.Helper()
 	p := filepath.Join(dir, "policy.json")
@@ -164,6 +186,13 @@ func TestLoadPolicyRejectsBadPlugins(t *testing.T) {
 		"fix without builtin":        `{"version":1,"plugins":[{"name":"x","match":{"tool":"gh"},"action":"fix"}]}`,
 		"unknown action":             `{"version":1,"plugins":[{"name":"x","match":{"tool":"gh"},"action":"allow"}]}`,
 		"bad github mode":            `{"version":1,"plugins":[],"review":[{"repo":"a/b","github":"maybe"}]}`,
+		"comment fix":                `{"version":1,"plugins":[{"name":"comment-content-file","match":{"tool":"multica","subcommand":["issue","comment","add"]},"action":"fix","builtin":"multica-comment"}]}`,
+		"comment broad match":        `{"version":1,"plugins":[{"name":"comment-content-file","match":{"tool":"multica","subcommand":["issue"]},"action":"deny","builtin":"multica-comment"}]}`,
+		"comment flags":              `{"version":1,"plugins":[{"name":"comment-content-file","match":{"tool":"multica","subcommand":["issue","comment","add"]},"action":"deny","builtin":"multica-comment","allow_flags":["--body"]}]}`,
+		"comment layer":              `{"version":1,"plugins":[],"layers":[{"scope":"org","org":"acme","plugins":[{"name":"comment-content-file","match":{"tool":"multica","subcommand":["issue","comment","add"]},"action":"deny","builtin":"multica-comment"}]}]}`,
+		"comment conflict":           `{"version":1,"plugins":[{"name":"comment-content-file","match":{"tool":"multica","subcommand":["issue","comment","add"]},"action":"deny","builtin":"multica-comment"},{"name":"other","match":{"tool":"multica","subcommand":["issue","comment","add"]},"action":"pass"}]}`,
+		"comment broad conflict":     `{"version":1,"plugins":[{"name":"other","match":{"tool":"multica","subcommand":["issue"]},"action":"pass"}]}`,
+		"malformed brief deadline":   `{"version":1,"plugins":[],"comment_brief_trim_until":"tomorrow"}`,
 		"unknown version":            `{"version":9,"plugins":[]}`,
 	}
 	for name, body := range bad {
@@ -171,6 +200,18 @@ func TestLoadPolicyRejectsBadPlugins(t *testing.T) {
 		if _, err := LoadPolicy(p, sum); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestPolicyAcceptsOptionalExpiredCommentBriefDeadline(t *testing.T) {
+	for _, value := range []string{`"2020-01-01T00:00:00Z"`, `null`} {
+		raw := []byte(`{"version":1,"plugins":[],"comment_brief_trim_until":` + value + `}`)
+		if _, err := ParsePolicy(raw); err != nil {
+			t.Errorf("ParsePolicy(%s): %v", raw, err)
+		}
+	}
+	if _, err := ParsePolicy([]byte(`{"version":1,"plugins":[]}`)); err != nil {
+		t.Fatalf("deadline absent: %v", err)
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"time"
 )
 
 // Environment variables the daemon sets for a run. The policy path must point
@@ -45,6 +46,8 @@ const (
 var builtinFlags = map[string][]string{
 	"gh-pr":  {"--draft", "--reviewer", "--add-reviewer", "--title"},
 	"gh-api": {},
+	// multica-comment only refuses unsafe inline comment bodies.
+	"multica-comment": {},
 	// ci-wait only refuses.
 	"ci-wait": {},
 	// multica-wakeup only logs.
@@ -95,6 +98,9 @@ type Policy struct {
 	// An absent owner is unrestricted; an empty list denies all its repositories.
 	// This workspace boundary cannot be overridden by a deeper layer.
 	RepositoryAllowlist map[string][]string `json:"repository_allowlist,omitempty"`
+	// CommentBriefTrimUntil is an optional, bounded trial deadline. Consumers
+	// must still verify a matching deny plugin before trimming any guidance.
+	CommentBriefTrimUntil *time.Time `json:"comment_brief_trim_until,omitempty"`
 
 	lockdown bool // set by lockdownPolicy; never read from JSON
 	// fileReviewers are the reviewers a repository file asks for; set on a
@@ -139,6 +145,7 @@ func (p *Policy) validate() error {
 			}
 		}
 	}
+	commentPluginCount := 0
 	for _, pl := range p.Plugins {
 		if pl.Name == "" || pl.Match.Tool == "" {
 			return fmt.Errorf("plugin %q needs a name and match.tool", pl.Name)
@@ -155,11 +162,20 @@ func (p *Policy) validate() error {
 		if pl.Action == ActionDeny && pl.Builtin == "" && pl.Message == "" {
 			return fmt.Errorf("plugin %q: action deny needs a message", pl.Name)
 		}
+		if pl.Builtin != "multica-comment" && conflictsWithCommentCommand(pl.Match) {
+			return fmt.Errorf("plugin %q conflicts with the multica-comment command match", pl.Name)
+		}
 		if pl.Builtin == "" {
 			if len(pl.AllowFlags) > 0 {
 				return fmt.Errorf("plugin %q: allow_flags needs a builtin", pl.Name)
 			}
 			continue
+		}
+		if pl.Builtin == "multica-comment" && (pl.Action == ActionFix || pl.Match.Tool != "multica" || strings.Join(pl.Match.Subcommand, " ") != "issue comment add" || len(pl.AllowFlags) > 0) {
+			return fmt.Errorf("plugin %q: multica-comment must match exactly multica issue comment add, cannot fix arguments or change flags", pl.Name)
+		}
+		if pl.Builtin == "multica-comment" {
+			commentPluginCount++
 		}
 		allowed, ok := builtinFlags[pl.Builtin]
 		if !ok {
@@ -171,9 +187,17 @@ func (p *Policy) validate() error {
 			}
 		}
 	}
+	if commentPluginCount > 1 {
+		return fmt.Errorf("only one multica-comment plugin may be defined at workspace scope")
+	}
 	for i := range p.Layers {
 		if err := p.Layers[i].validate(); err != nil {
 			return fmt.Errorf("layer %d: %w", i, err)
+		}
+		for _, pl := range p.Layers[i].Plugins {
+			if pl.Builtin == "multica-comment" {
+				return fmt.Errorf("layer %d: multica-comment cannot be defined in a layer", i)
+			}
 		}
 	}
 	for _, r := range p.Review {
@@ -185,6 +209,19 @@ func (p *Policy) validate() error {
 		}
 	}
 	return p.Rules.validate()
+}
+
+func conflictsWithCommentCommand(match Match) bool {
+	if match.Tool != "multica" {
+		return false
+	}
+	command := []string{"issue", "comment", "add"}
+	for i := 0; i < len(match.Subcommand) && i < len(command); i++ {
+		if match.Subcommand[i] != command[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // ParsePolicy decodes and validates a policy document. Unknown fields (for
