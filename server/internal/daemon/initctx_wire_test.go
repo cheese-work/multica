@@ -81,7 +81,7 @@ func TestReportTaskResultForwardsInitContext(t *testing.T) {
 		sent = got
 		return nil
 	}
-	d.reportTaskResult(context.Background(), "t1", TaskResult{Status: "completed", Comment: "ok", InitContext: sampleInitContext()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	d.reportTaskResult(context.Background(), "t1", "workspace-1", TaskResult{Status: "completed", Comment: "ok", InitContext: sampleInitContext()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if !reflect.DeepEqual(sent.initContext, sampleInitContext()) {
 		t.Fatalf("forwarded initContext = %+v, want %+v", sent.initContext, sampleInitContext())
 	}

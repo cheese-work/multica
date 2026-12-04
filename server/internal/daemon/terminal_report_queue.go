@@ -50,6 +50,7 @@ type persistedTerminalTaskReport struct {
 	CreatedAt             time.Time `json:"created_at"`
 	Kind                  string    `json:"kind"`
 	TaskID                string    `json:"task_id"`
+	EnvRoot               string    `json:"env_root,omitempty"`
 	Output                string    `json:"output,omitempty"`
 	BranchName            string    `json:"branch_name,omitempty"`
 	ErrorMessage          string    `json:"error,omitempty"`
@@ -148,6 +149,7 @@ func persistedTerminalReport(report terminalTaskReport, createdAt time.Time) (pe
 		CreatedAt:             createdAt.UTC(),
 		Kind:                  kind,
 		TaskID:                report.taskID,
+		EnvRoot:               report.envRoot,
 		Output:                report.output,
 		BranchName:            report.branchName,
 		ErrorMessage:          report.errorMessage,
@@ -184,6 +186,7 @@ func (record persistedTerminalTaskReport) terminalReport() (terminalTaskReport, 
 	return terminalTaskReport{
 		kind:                  kind,
 		taskID:                record.TaskID,
+		envRoot:               record.EnvRoot,
 		output:                record.Output,
 		branchName:            record.BranchName,
 		errorMessage:          record.ErrorMessage,
