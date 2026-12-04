@@ -17,7 +17,7 @@ func TestIssueWakeupDonePrerequisiteIndexMigrationFollowsTheRules(t *testing.T) 
 		t.Errorf("cleanup index = %q, want %q", got, issueWakeupDonePrerequisiteIndexName)
 	}
 	req := requiredConcurrentIndexes[issueWakeupDonePrerequisiteIndexVersion]
-	wantColumns := []string{"workspace_id", "(condition ->> 'issue_id'::text)"}
+	wantColumns := []string{"workspace_id", "((condition ->> 'issue_id'::text))"}
 	wantPredicate := "enabled AND disabled_at IS NULL AND condition->>'type'::text = 'other_issue'::text AND condition->>'state'::text = 'done'::text"
 	if req.IndexRegclass != issueWakeupDonePrerequisiteIndexName || req.TableRegclass != "issue_wakeup" || req.Unique ||
 		!equalIndexColumns(req.Columns, wantColumns) || normalizeIndexPredicate(req.Predicate) != normalizeIndexPredicate(wantPredicate) {
