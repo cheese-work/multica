@@ -191,7 +191,7 @@ func TestLoadPolicyRejectsBadPlugins(t *testing.T) {
 		"comment flags":              `{"version":1,"plugins":[{"name":"comment-content-file","match":{"tool":"multica","subcommand":["issue","comment","add"]},"action":"deny","builtin":"multica-comment","allow_flags":["--body"]}]}`,
 		"comment layer":              `{"version":1,"plugins":[],"layers":[{"scope":"org","org":"acme","plugins":[{"name":"comment-content-file","match":{"tool":"multica","subcommand":["issue","comment","add"]},"action":"deny","builtin":"multica-comment"}]}]}`,
 		"comment conflict":           `{"version":1,"plugins":[{"name":"comment-content-file","match":{"tool":"multica","subcommand":["issue","comment","add"]},"action":"deny","builtin":"multica-comment"},{"name":"other","match":{"tool":"multica","subcommand":["issue","comment","add"]},"action":"pass"}]}`,
-		"comment broad conflict":     `{"version":1,"plugins":[{"name":"other","match":{"tool":"multica","subcommand":["issue"]},"action":"pass"}]}`,
+		"comment broad conflict":     `{"version":1,"plugins":[{"name":"comment-content-file","match":{"tool":"multica","subcommand":["issue","comment","add"]},"action":"deny","builtin":"multica-comment"},{"name":"other","match":{"tool":"multica","subcommand":["issue"]},"action":"pass"}]}`,
 		"malformed brief deadline":   `{"version":1,"plugins":[],"comment_brief_trim_until":"tomorrow"}`,
 		"unknown version":            `{"version":9,"plugins":[]}`,
 	}
@@ -200,6 +200,18 @@ func TestLoadPolicyRejectsBadPlugins(t *testing.T) {
 		if _, err := LoadPolicy(p, sum); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestPolicyCommentConflictRequiresBuiltin(t *testing.T) {
+	withoutBuiltin := []byte(`{"version":1,"plugins":[{"name":"all-multica","match":{"tool":"multica"},"action":"pass"}]}`)
+	if _, err := ParsePolicy(withoutBuiltin); err != nil {
+		t.Fatalf("unrelated broad plugin without comment builtin: %v", err)
+	}
+
+	withBuiltin := []byte(`{"version":1,"plugins":[{"name":"comment-content-file","match":{"tool":"multica","subcommand":["issue","comment","add"]},"action":"deny","builtin":"multica-comment"},{"name":"all-multica","match":{"tool":"multica"},"action":"pass"}]}`)
+	if _, err := ParsePolicy(withBuiltin); err == nil {
+		t.Fatal("broad plugin alongside comment builtin was accepted")
 	}
 }
 

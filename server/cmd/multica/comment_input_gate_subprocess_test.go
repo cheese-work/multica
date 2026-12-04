@@ -35,7 +35,7 @@ func TestBuiltCLIRefusesAgentInlineCommentBeforeHTTP(t *testing.T) {
 	}
 	root := filepath.Dir(source)
 	bin := filepath.Join(t.TempDir(), "multica")
-	moduleRoot := filepath.Clean(filepath.Join(root, "../.."))
+	moduleRoot := filepath.Join(root, "..", "..")
 	buildCtx, cancelBuild := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancelBuild()
 	build := exec.CommandContext(buildCtx, "go", "build", "-o", bin, "./cmd/multica")

@@ -133,6 +133,12 @@ func (p *Policy) validate() error {
 	if p.Version != 1 {
 		return fmt.Errorf("policy version %d is not supported", p.Version)
 	}
+	commentBuiltinCount := 0
+	for _, pl := range p.Plugins {
+		if pl.Builtin == "multica-comment" {
+			commentBuiltinCount++
+		}
+	}
 	seen := map[string]bool{}
 	for owner, repos := range p.RepositoryAllowlist {
 		if !repositoryPart.MatchString(owner) || seen[strings.ToLower(owner)] {
@@ -162,7 +168,7 @@ func (p *Policy) validate() error {
 		if pl.Action == ActionDeny && pl.Builtin == "" && pl.Message == "" {
 			return fmt.Errorf("plugin %q: action deny needs a message", pl.Name)
 		}
-		if pl.Builtin != "multica-comment" && conflictsWithCommentCommand(pl.Match) {
+		if commentBuiltinCount == 1 && pl.Builtin != "multica-comment" && conflictsWithCommentCommand(pl.Match) {
 			return fmt.Errorf("plugin %q conflicts with the multica-comment command match", pl.Name)
 		}
 		if pl.Builtin == "" {
