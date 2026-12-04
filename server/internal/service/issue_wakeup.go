@@ -1868,6 +1868,13 @@ func (s *IssueWakeupService) dispatch(ctx context.Context, prev db.IssueWakeup) 
 					return err
 				}
 				if unchanged {
+					newEvent, err := wakeupExternalEventSinceTask(ctx, tx, issue.ID, lastTask)
+					if err != nil {
+						return err
+					}
+					unchanged = !newEvent
+				}
+				if unchanged {
 					if err := q.ConsumeWakeupReceipts(ctx, db.ConsumeWakeupReceiptsParams{Ids: ids}); err != nil {
 						return err
 					}

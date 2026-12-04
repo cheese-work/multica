@@ -103,11 +103,14 @@ func inspectWakeupEmptyChain(ctx context.Context, q *db.Queries, rows rowQuerier
 			if err != nil {
 				return state, err
 			}
-			var statusChanged bool
-			if err := rows.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM activity_log WHERE issue_id=$1 AND action='status_changed' AND created_at >= $2)`, issue.ID, previousCreated).Scan(&statusChanged); err != nil {
+			var materialChange bool
+			if err := rows.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM activity_log WHERE issue_id=$1 AND action='status_changed' AND created_at >= $2)
+				OR EXISTS(SELECT 1 FROM issue_pr_event WHERE issue_id=$1 AND observed_at >= $2)
+				OR EXISTS(SELECT 1 FROM activity_log WHERE issue_id=$1 AND created_at >= $2 AND (actor_type='member' OR (actor_type='agent' AND actor_id IS DISTINCT FROM $4)))
+				OR EXISTS(SELECT 1 FROM task_message WHERE task_id=$3 AND type='tool_result' AND output ~ '(^|\n)\[[^\]\n]+ [0-9a-f]{7,40}\] ')`, issue.ID, previousCreated, previousID, previousAgent).Scan(&materialChange); err != nil {
 				return state, err
 			}
-			if currentFingerprint == previous.Fingerprint && !statusChanged {
+			if currentFingerprint == previous.Fingerprint && !materialChange {
 				state.Count = previous.Count + 1
 				if previous.ChainID != "" {
 					state.ChainID = previous.ChainID
@@ -119,6 +122,13 @@ func inspectWakeupEmptyChain(ctx context.Context, q *db.Queries, rows rowQuerier
 	}
 	state.Fingerprint, _, _, err = prStateFingerprint(ctx, rows, issue.ID, w.AgentID, "wakeup_id", util.UUIDToString(w.ID), true)
 	return state, err
+}
+
+func wakeupExternalEventSinceTask(ctx context.Context, rows rowQuerier, issueID, taskID pgtype.UUID) (bool, error) {
+	var found bool
+	err := rows.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM issue_pr_event e JOIN agent_task_queue t ON t.id=$2 WHERE e.issue_id=$1 AND e.observed_at >= t.created_at)
+		OR EXISTS(SELECT 1 FROM activity_log a JOIN agent_task_queue t ON t.id=$2 WHERE a.issue_id=$1 AND a.created_at >= t.created_at AND (a.actor_type='member' OR (a.actor_type='agent' AND a.actor_id IS DISTINCT FROM t.agent_id)))`, issueID, taskID).Scan(&found)
+	return found, err
 }
 
 func warnWakeupEmptyChain(issueID pgtype.UUID, w db.IssueWakeup, state wakeupEmptyChainState, cfg wakeupEmptyChainConfig) {
