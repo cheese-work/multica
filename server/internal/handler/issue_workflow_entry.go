@@ -52,6 +52,11 @@ type workflowHandoff struct {
 	// signerMissing is set when the step landed in blocked for want of a PASS
 	// signer (CHE-9318): the reason to record with the move.
 	signerMissing string
+	// reviewHeadAnswered records an invalidated same-head PASS hold. Repeated
+	// attempts on that verdict return to the configured owner without starting
+	// another reconciliation run.
+	reviewHeadAnswered *invalidatedPass
+	suppressRun        bool
 }
 
 // errHandoffAssigneeIsNotPassSigner refuses a handoff_assignee other than the
@@ -184,6 +189,15 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 	if !ok || !step.HandsOff() {
 		return nil, nil
 	}
+	if entering == statusAgentReview {
+		answered, err := invalidatedPassForHead(ctx, q, prev.ID, h.TaskService.ResolveIssueReviewSHA(ctx, prev.ID))
+		if err != nil {
+			return nil, err
+		}
+		if answered != nil {
+			return h.recoverInvalidatedPass(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller, def, entering, answered)
+		}
+	}
 	var (
 		assigneeType string
 		assigneeID   pgtype.UUID
@@ -303,6 +317,44 @@ func (h *Handler) recoverNoPassSigner(ctx context.Context, q *db.Queries, prev d
 	return hand, err
 }
 
+// recoverInvalidatedPass moves an attempted same-head review into the
+// workflow's configured blocked step. The first hold starts the blocked
+// handler through ordinary admission; repeats for the same verdict are
+// recorded once and do not start another reconciliation run.
+func (h *Handler) recoverInvalidatedPass(ctx context.Context, q *db.Queries, prev db.Issue, params *db.UpdateIssueParams, statusExplicit, assigneeTouched, enterOnMove bool, caller workflowCaller, def *issueworkflow.Definition, entering string, cause *invalidatedPass) (*workflowHandoff, error) {
+	if entering == "blocked" || !def.Has("blocked") {
+		return nil, &reviewHeadAnsweredError{cause: cause, reason: "workflow has no configured blocked reconciliation step"}
+	}
+	prior, err := q.GetLatestIssueActivityByAction(ctx, db.GetLatestIssueActivityByActionParams{IssueID: prev.ID, Action: "review_head_answered"})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	repeated := false
+	if err == nil {
+		var details map[string]string
+		if json.Unmarshal(prior.Details, &details) == nil {
+			repeated = details["verdict_id"] == cause.VerdictID && details["head_sha"] == cause.Head
+		}
+	}
+	params.Status = pgtype.Text{String: "blocked", Valid: true}
+	caller.handoffAssignee = nil
+	hand, err := h.decideWorkflowHandoff(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller)
+	if hand != nil {
+		hand.reviewHeadAnswered = cause
+		hand.suppressRun = repeated
+	}
+	return hand, err
+}
+
+type reviewHeadAnsweredError struct {
+	cause  *invalidatedPass
+	reason string
+}
+
+func (e *reviewHeadAnsweredError) Error() string {
+	return "review_head_answered: verdict " + e.cause.VerdictID + " for head " + e.cause.Head + " was invalidated; " + e.reason
+}
+
 // recordSignerMissing keeps why a same_as step on agent_review landed in
 // blocked, in the transaction that moves the issue.
 func (w *workflowWrite) recordSignerMissing(ctx context.Context, q *db.Queries, moved db.Issue) error {
@@ -313,6 +365,30 @@ func (w *workflowWrite) recordSignerMissing(ctx context.Context, q *db.Queries, 
 	_, err := q.CreateActivity(ctx, db.CreateActivityParams{
 		ID: dbid.NewV7(), WorkspaceID: moved.WorkspaceID, IssueID: moved.ID, ActorType: strToText("system"),
 		Action: "review_signer_missing", Details: details,
+	})
+	return err
+}
+
+func (w *workflowWrite) recordReviewHeadAnswered(ctx context.Context, q *db.Queries, moved db.Issue) error {
+	if w == nil || w.handoff == nil || w.handoff.reviewHeadAnswered == nil {
+		return nil
+	}
+	if w.handoff.suppressRun {
+		return nil
+	}
+	cause := w.handoff.reviewHeadAnswered
+	details, _ := json.Marshal(map[string]string{
+		"verdict_id": cause.VerdictID,
+		"head_sha":   cause.Head,
+		"reason":     cause.Reason,
+		"owner_type": moved.AssigneeType.String,
+		"owner_id":   uuidToString(moved.AssigneeID),
+		"from":       w.prev.Status,
+		"to":         moved.Status,
+	})
+	_, err := q.CreateActivity(ctx, db.CreateActivityParams{
+		ID: dbid.NewV7(), WorkspaceID: moved.WorkspaceID, IssueID: moved.ID,
+		ActorType: strToText("system"), Action: "review_head_answered", Details: details,
 	})
 	return err
 }
@@ -486,7 +562,13 @@ func workflowHandoffPayload(issue db.Issue, hand *workflowHandoff, note string, 
 	if runStarted && note != "" {
 		out["note"] = note
 	}
-	if runReason != "" && (runStarted || runReason == handoffRunReasonStageQueueFull) {
+	if hand.reviewHeadAnswered != nil {
+		runReason = "review_head_answered"
+		out["verdict_id"] = hand.reviewHeadAnswered.VerdictID
+		out["head_sha"] = hand.reviewHeadAnswered.Head
+		out["decline_reason"] = hand.reviewHeadAnswered.Reason
+	}
+	if runReason != "" && (runStarted || runReason == handoffRunReasonStageQueueFull || runReason == "review_head_answered") {
 		out["run_reason"] = runReason
 	}
 	return out
@@ -496,6 +578,15 @@ func workflowHandoffPayload(issue db.Issue, hand *workflowHandoff, note string, 
 // err is not one, so the caller can fall through to its generic 500.
 func writeIssueWorkflowError(ctx context.Context, w http.ResponseWriter, err error) bool {
 	if writeReviewLoopError(ctx, w, err) {
+		return true
+	}
+	var answered *reviewHeadAnsweredError
+	if errors.As(err, &answered) {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": answered.Error(), "code": "review_head_answered",
+			"verdict_id": answered.cause.VerdictID, "head_sha": answered.cause.Head,
+			"reason": answered.cause.Reason,
+		})
 		return true
 	}
 	if errors.Is(err, issueworkflow.ErrOverrideMissing) {

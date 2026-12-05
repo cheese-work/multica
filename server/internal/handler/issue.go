@@ -422,6 +422,9 @@ func (h *Handler) writeIssueLocked(ctx context.Context, q *db.Queries, workspace
 	if err := wf.recordSignerMissing(ctx, q, issue); err != nil {
 		return issue, current, cancelledWakeups, err
 	}
+	if err := wf.recordReviewHeadAnswered(ctx, q, issue); err != nil {
+		return issue, current, cancelledWakeups, err
+	}
 	if err := wf.recordLeft(ctx, q, issue); err != nil {
 		return issue, current, cancelledWakeups, err
 	}
@@ -5316,6 +5319,9 @@ func (h *Handler) updateIssueAtomically(ctx context.Context, workspaceID pgtype.
 	if err := wf.recordSignerMissing(ctx, qtx, issue); err != nil {
 		return db.Issue{}, current, false, fmt.Errorf("record missing signer: %w", err)
 	}
+	if err := wf.recordReviewHeadAnswered(ctx, qtx, issue); err != nil {
+		return db.Issue{}, current, false, fmt.Errorf("record answered review head: %w", err)
+	}
 	if err := wf.recordLeft(ctx, qtx, issue); err != nil {
 		return db.Issue{}, current, false, fmt.Errorf("record left assignee: %w", err)
 	}
@@ -5995,7 +6001,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	)
 	logDeclinedIssueRun(r.Context(), issue, trigger)
 	runDecided := willRun
-	willRun = willRun && !suppressRun
+	willRun = willRun && !suppressRun && (handoff == nil || !handoff.suppressRun)
 
 	// Naming the handler a hands-off step already has is a request for that
 	// step's run, not a no-op: without this the write ends with no run and no
@@ -6049,6 +6055,9 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	updatedPayload["blockers_changed"] = blockers.changes()
 	if handoff != nil {
 		ran, reason := h.deferHandoffRun(r.Context(), issue, willRun, "")
+		if handoff.reviewHeadAnswered != nil {
+			reason = "review_head_answered"
+		}
 		if reason == handoffRunReasonStageQueueFull {
 			runOutcomes = append(runOutcomes, stageQueueDeferredOutcome(issue))
 		}
