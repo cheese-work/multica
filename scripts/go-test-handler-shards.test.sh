@@ -76,6 +76,15 @@ done
 [ "$(wc -l <"$TEST_DIR/runs")" -eq 3 ] || { echo "indexed runs: want 3 shard runs in total" >&2; exit 1; }
 covered=$(sed -E 's/.*-test\.run ([^ ]+).*/\1/' "$TEST_DIR/runs" | sed -E 's/^\^\((.*)\)\$$/\1/' | tr '|' '\n' | sort)
 [ "$covered" = "$expected" ] || { echo "indexed shards do not cover each test exactly once" >&2; exit 1; }
+# The CI matrix uses eight independent indexed jobs.
+: >"$TEST_DIR/runs"
+for i in 0 1 2 3 4 5 6 7; do
+  PATH="$TEST_DIR/bin:$PATH" MULTICA_TEST_EXEC="$TEST_DIR/exec" MULTICA_HANDLER_SHARDS=8 \
+    MULTICA_HANDLER_SHARD_INDEX=$i bash "$SCRIPT_DIR/go-test-handler-shards.sh" -race
+done
+[ "$(wc -l <"$TEST_DIR/runs")" -eq 8 ] || { echo "want eight indexed shard runs" >&2; exit 1; }
+covered=$(sed -E 's/.*-test\.run ([^ ]+).*/\1/' "$TEST_DIR/runs" | sed -E 's/^\^\((.*)\)\$$/\1/' | tr '|' '\n' | sort)
+[ "$covered" = "$expected" ] || { echo "eight indexed shards do not cover each test exactly once" >&2; exit 1; }
 # An index outside 0..shards-1 would run nothing and still pass: fail before compiling.
 for bad in 3 -1 abc 01; do
   : >"$TEST_DIR/builds"
