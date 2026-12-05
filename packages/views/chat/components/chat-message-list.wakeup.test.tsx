@@ -1,29 +1,31 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nProvider } from "@multica/core/i18n/react";
 import { WorkspaceSlugProvider } from "@multica/core/paths";
-import type { ChatMessage, ChatPendingTask, TaskMessagePayload } from "@multica/core/types";
+import type { ChatMessage, ChatPendingTask, ChatWakeup, TaskMessagePayload } from "@multica/core/types";
 import { chatKeys } from "@multica/core/chat/queries";
 import type { ReactElement } from "react";
 import { NavigationProvider } from "../../navigation";
 import { RESOURCES } from "../../locales";
 
+const bottom = vi.hoisted(() => ({ change: (_value: boolean) => {} }));
 vi.mock("react-virtuoso", () => ({
-  Virtuoso: ({ data, itemContent, computeItemKey, components, context }: {
+  Virtuoso: ({ data, itemContent, computeItemKey, components, context, atBottomStateChange }: {
     data: unknown[];
     itemContent: (i: number, item: unknown) => ReactElement;
     computeItemKey: (i: number, item: unknown) => string;
     components?: { Footer?: (props: { context?: unknown }) => ReactElement };
     context?: unknown;
-  }) => (
+    atBottomStateChange: (value: boolean) => void;
+  }) => (bottom.change = atBottomStateChange, (
     <div>
       {data.map((item, i) => (
         <div key={computeItemKey(i, item)}>{itemContent(i, item)}</div>
       ))}
       {components?.Footer ? <components.Footer context={context} /> : null}
     </div>
-  ),
+  )),
 }));
 vi.mock("@multica/core/workspace/hooks", () => ({
   useActorName: () => ({
@@ -41,13 +43,13 @@ const base = { chat_session_id: "s1", role: "user" as const, task_id: null, crea
 
 const queryClient = new QueryClient();
 
-function listElement(messages: ChatMessage[], pendingTask: ChatPendingTask | null = null) {
+function listElement(messages: ChatMessage[], pendingTask: ChatPendingTask | null = null, wakeups: ChatWakeup[] = [], onTrailingWakeupsChange?: (ids: string[]) => void) {
   return (
     <I18nProvider locale="en" resources={RESOURCES}>
       <WorkspaceSlugProvider slug="acme">
         <NavigationProvider value={{ push: vi.fn(), replace: vi.fn(), back: vi.fn(), pathname: "/acme/chat", searchParams: new URLSearchParams(), hash: "", getShareableUrl: (p) => p }}>
           <QueryClientProvider client={queryClient}>
-            <ChatMessageList messages={messages} pendingTask={pendingTask} availability="online" sessionId="s1" />
+            <ChatMessageList messages={messages} pendingTask={pendingTask} availability="online" sessionId="s1" wakeups={wakeups} onTrailingWakeupsChange={onTrailingWakeupsChange} />
           </QueryClientProvider>
         </NavigationProvider>
       </WorkspaceSlugProvider>
@@ -60,6 +62,24 @@ function renderList(messages: ChatMessage[], pendingTask: ChatPendingTask | null
 }
 
 describe("ChatMessageList fired wakeups", () => {
+  it("reports trailing active cards only while at the bottom, and clears them after a newer message", () => {
+    const report = vi.fn();
+    const reminder = { id: "w1", title: "Report", status: "active", kind: "at", source_task_id: "t1", chat_session_id: "s1" } as ChatWakeup;
+    const reply: ChatMessage = { ...base, id: "m1", role: "assistant", task_id: "t1", content: "Done" };
+    const view = render(listElement([reply], null, [reminder], report));
+    act(() => bottom.change(true));
+    expect(report).toHaveBeenLastCalledWith(["w1"]);
+    act(() => bottom.change(false));
+    expect(report).toHaveBeenLastCalledWith([]);
+    act(() => bottom.change(true));
+    view.rerender(listElement([reply, { ...base, id: "m2", content: "Next" }], null, [reminder], report));
+    expect(report).toHaveBeenLastCalledWith([]);
+  });
+  it("prefers the upstream divider when a wakeup has both representations", () => {
+    renderList([{ ...base, id: "m2", content: HEADER, message_kind: "wakeup", wakeup_id: "w1", scheduled_wakeup: { id: "w1", agent_id: "a1", title: "Report", instruction: "report", fire_at: "2026-10-29T10:00:00Z", created_at: "2026-10-29T03:10:00Z" } }]);
+    expect(screen.getByText("Back to report")).toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: "Scheduled wakeup fired" })).not.toBeInTheDocument();
+  });
   it("renders a message with a scheduled_wakeup as an event row, not a user bubble", () => {
     renderList([
       { ...base, id: "m1", content: "Remind me at 17:00" },

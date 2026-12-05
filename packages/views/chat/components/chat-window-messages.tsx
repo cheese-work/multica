@@ -29,6 +29,7 @@ export function ChatWindowMessages({
   quickActionsPendingMessageId,
   onQuoteMessage,
   onReady,
+  onTrailingWakeupsChange,
   children,
 }: {
   sessionId: string | null;
@@ -53,6 +54,7 @@ export function ChatWindowMessages({
   onQuoteMessage?: (content: string) => void;
   /** This area has something to show — the window can fade in around it. */
   onReady?: () => void;
+  onTrailingWakeupsChange?: (ids: string[]) => void;
   children: ReactNode;
 }) {
   const isPresent = useIsPresent();
@@ -140,6 +142,7 @@ export function ChatWindowMessages({
           quickActionsPendingMessageId={quickActionsPendingMessageId}
           onQuoteMessage={onQuoteMessage}
           wakeups={wakeups}
+          onTrailingWakeupsChange={onTrailingWakeupsChange}
         />
       ) : children}
     </motion.div>

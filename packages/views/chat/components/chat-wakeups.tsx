@@ -25,13 +25,28 @@ export function useChatWakeups(sessionId: string | null | undefined): ChatWakeup
   return sessionId ? data ?? EMPTY : EMPTY;
 }
 
-/** Re-renders on a coarse clock so countdowns stay roughly current. */
-function useNow(intervalMs = 30_000): number {
-  const [now, setNow] = useState(() => Date.now());
+let clockNow = 0;
+let clockTimer: ReturnType<typeof setInterval> | undefined;
+const clockListeners = new Set<(now: number) => void>();
+
+/** All wakeup displays share one coarse clock. */
+function useNow(): number {
+  const [now, setNow] = useState(() => clockListeners.size ? clockNow : Date.now());
   useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), intervalMs);
-    return () => clearInterval(id);
-  }, [intervalMs]);
+    if (!clockListeners.size) {
+      clockNow = Date.now();
+      clockTimer = setInterval(() => {
+        clockNow = Date.now();
+        clockListeners.forEach((listener) => listener(clockNow));
+      }, 30_000);
+    }
+    clockListeners.add(setNow);
+    setNow(clockNow);
+    return () => {
+      clockListeners.delete(setNow);
+      if (!clockListeners.size) clearInterval(clockTimer);
+    };
+  }, []);
   return now;
 }
 
@@ -293,12 +308,12 @@ const PANEL_CLASS = "max-h-[min(28rem,var(--available-height))] w-80 gap-0 overf
  * What the agent is waiting on, just above the composer: the wait that ends
  * soonest, its deadline, and the rest behind "+N". Hidden with nothing active.
  */
-export function ChatWakeupStrip({ sessionId, wakeups }: { sessionId: string | null; wakeups: ChatWakeup[] }) {
+export function ChatWakeupStrip({ sessionId, wakeups, visibleWakeupIds = [] }: { sessionId: string | null; wakeups: ChatWakeup[]; visibleWakeupIds?: string[] }) {
   const text = useWakeupText();
   const cancel = useCancel(sessionId ?? "");
   const now = useNow();
   const [open, setOpen] = useState(false);
-  const active = activeFirst(wakeups);
+  const active = activeFirst(wakeups).filter((w) => !visibleWakeupIds.includes(w.id));
   const head = active[0];
   if (!sessionId || !head) return null;
   const urgent = isWakeupRunningOut(head, now);

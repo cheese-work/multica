@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { I18nProvider } from "@multica/core/i18n/react";
 import { describe, expect, it, vi } from "vitest";
 import type { ChatMessage, ChatWakeup } from "@multica/core/types";
@@ -90,6 +90,23 @@ describe("isWakeupRunningOut", () => {
 });
 
 describe("ChatWakeupStrip", () => {
+  it("omits active wakeups already visible in the trailing cards, retaining others", () => {
+    const Strip = ChatWakeupStrip as React.ComponentType<{ sessionId: string; wakeups: ChatWakeup[]; visibleWakeupIds: string[] }>;
+    renderWithI18n(<Strip sessionId="session-1" wakeups={[wakeup({ id: "a", title: "Visible" }), wakeup({ id: "b", title: "Other" })]} visibleWakeupIds={["a"]} />);
+    expect(screen.getByText("Waiting: Other")).toBeInTheDocument();
+    expect(screen.queryByText("Waiting: Visible")).not.toBeInTheDocument();
+  });
+  it("keeps countdowns synchronized when cards and strip mount at different times", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+      const reminder = wakeup({ id: "a", kind: "at", fire_at: "2026-01-01T00:10:40Z" });
+      const view = renderWithI18n(<ChatWakeupCards wakeups={[reminder]} />);
+      act(() => { vi.advanceTimersByTime(20_000); });
+      view.rerender(<I18nProvider locale="en" resources={TEST_RESOURCES}><ChatWakeupCards wakeups={[reminder]} /><ChatWakeupStrip sessionId="session-1" wakeups={[reminder]} /></I18nProvider>);
+      expect(screen.getAllByText(/reminder in 11 minutes/)).toHaveLength(2);
+    } finally { vi.useRealTimers(); }
+  });
   it("shows the wait that ends first, counts the rest, and cancels it", () => {
     const now = Date.now();
     renderWithI18n(
