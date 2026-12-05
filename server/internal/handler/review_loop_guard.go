@@ -323,15 +323,14 @@ func (h *Handler) guardReviewerIndependence(ctx context.Context, q *db.Queries, 
 }
 
 // reviewRoundsCapped sends an agent's entry into agent_review to need_decision
-// once the issue has had maxChangesRounds reviews without a PASS (CHE-6192). It
-// counts entries, not CHANGES verdicts, so a reviewer who leaves through Blocked
-// or a wakeup cannot keep the loop going unseen.
+// once the PR has had maxChangesRounds recorded CHANGES verdicts (CHE-6192).
 func (h *Handler) reviewRoundsCapped(ctx context.Context, q *db.Queries, prev db.Issue, params *db.UpdateIssueParams, def *issueworkflow.Definition, caller workflowCaller) (bool, error) {
 	if !caller.agent || !params.Status.Valid || params.Status.String != statusAgentReview || prev.Status == statusAgentReview ||
 		!def.Has(statusAgentReview) || !def.Has(statusNeedDecision) {
 		return false, nil
 	}
-	rounds, err := q.CountReviewEntriesSinceLastVerdict(ctx, prev.ID)
+	prID, _ := runReviewHead(caller.run)
+	rounds, err := q.CountChangesRoundsForPR(ctx, db.CountChangesRoundsForPRParams{IssueID: prev.ID, PullRequestID: prID})
 	if err != nil || rounds < maxChangesRounds {
 		return false, err
 	}
@@ -343,7 +342,8 @@ func (h *Handler) reviewRoundsCapped(ctx context.Context, q *db.Queries, prev db
 // card opens after the commit (openCappedCard): its locks come before the issue
 // row lock this write already holds.
 func (w *workflowWrite) recordRoundsCapped(ctx context.Context, q *db.Queries, moved db.Issue) error {
-	rounds, err := q.CountReviewEntriesSinceLastVerdict(ctx, moved.ID)
+	prID, _ := runReviewHead(w.caller.run)
+	rounds, err := q.CountChangesRoundsForPR(ctx, db.CountChangesRoundsForPRParams{IssueID: moved.ID, PullRequestID: prID})
 	if err != nil {
 		return err
 	}

@@ -4037,9 +4037,9 @@ WHERE id = @id AND workspace_id = @workspace_id
 RETURNING *;
 
 -- name: CountChangesRoundsForPR :one
--- CHANGES rounds of one PR lineage since the issue last passed review or hit the round cap (CHE-6192): a verdict by status move, or a reviewer's wakeup that hands the work to its author. A replacement PR starts at zero.
+-- CHANGES rounds of one PR lineage since the issue last passed review or hit the round cap (CHE-6192). Only recorded CHANGES verdicts count; mechanical handoffs do not. A replacement PR starts at zero.
 SELECT count(*) FROM activity_log a
-WHERE a.issue_id = $1 AND a.action IN ('review_changes_requested', 'review_handoff_wakeup')
+WHERE a.issue_id = $1 AND a.action = 'review_changes_requested'
   AND COALESCE(a.details->>'pull_request_id', '') = sqlc.arg('pull_request_id')::text
   AND a.created_at > COALESCE((
     SELECT max(m.created_at) FROM activity_log m
