@@ -121,6 +121,26 @@ func TestIdleStartedGuardActNotifiesOncePerEpisode(test *testing.T) {
 	}
 }
 
+func TestIdleStartedGuardActFallsBackWhenSquadLeaderIsPaused(test *testing.T) {
+	fixture := newIdleActFixture(test, 5)
+	dbfx.Exec(test, `UPDATE agent SET scheduling_paused_at = now() WHERE id = $1`, fixture.leader)
+	fixture.sweep(test)
+	if got := fixture.receipt(test, "state"); got != "notified" {
+		test.Fatalf("receipt state = %q, want notified", got)
+	}
+	if got := dbfx.Count(test, `
+		SELECT count(*) FROM issue_idle_guard g
+		JOIN agent_task_queue task ON task.id = g.alert_id
+		WHERE g.issue_id = $1 AND task.issue_id = $1 AND task.agent_id = $2
+		  AND task.status = 'queued' AND NOT task.is_leader_task
+	`, fixture.issue, fixture.agent); got != 1 {
+		test.Fatalf("recorded active assignee fallback alerts = %d, want 1", got)
+	}
+	if got := dbfx.Count(test, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued' AND is_leader_task`, fixture.issue, fixture.leader); got != 0 {
+		test.Fatalf("paused leader alerts = %d, want 0", got)
+	}
+}
+
 func TestIdleStartedGuardActRechecksUnderLock(test *testing.T) {
 	fixture := newIdleActFixture(test, 5)
 	findings, err := testHandler.checkIdleStartedIssues(context.Background())

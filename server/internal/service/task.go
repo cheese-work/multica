@@ -5023,6 +5023,7 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 		}
 		if b := scope.upto; b != nil {
 			claimParams.UptoPriority = pgtype.Int4{Int32: b.priority, Valid: true}
+			claimParams.UptoWorkflowStep = b.workflowStep
 			claimParams.UptoCreatedAt = b.createdAt
 			claimParams.UptoID = b.id
 		}
@@ -7716,7 +7717,7 @@ func resumeUnsafeFailureReason(reason string) bool {
 	// codex_resume_oversized is the strongest member of this set: a codex
 	// rollout only ever grows, so a thread whose resume response already
 	// overflowed the reader will overflow on every future attempt too.
-	case "iteration_limit", "agent_fallback_message", "api_invalid_request", "codex_semantic_inactivity", "agent_error.context_overflow", "codex_resume_oversized", "opencode_clock_skew":
+	case "iteration_limit", "agent_fallback_message", "api_invalid_request", "codex_semantic_inactivity", "agent_error.context_overflow", "codex_resume_oversized", "opencode_clock_skew", "idle_watchdog":
 		return true
 	default:
 		return false

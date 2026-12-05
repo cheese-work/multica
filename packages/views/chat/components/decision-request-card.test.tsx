@@ -747,6 +747,17 @@ describe("DecisionRequestCard answering", () => {
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     });
 
+    it("approves an owner-only agent.create with the digest of the displayed preview", async () => {
+      const agentAction = { ...action, action_type: "agent.create", owner_only: true };
+      show(agentAction);
+      await userEvent.setup().click(await screen.findByRole("radio", { name: "Approve" }));
+      await userEvent.setup().click(screen.getByRole("button", { name: /^Approve with passkey/ }));
+      await waitFor(() => expect(approveDecisionAction).toHaveBeenCalledOnce());
+      expect(approveDecisionAction).toHaveBeenCalledWith("action", expect.objectContaining({
+        payload_sha256: "payload", preview_sha256: preview.sha256,
+      }));
+    });
+
     it.each([
       ["issue.run_guard.allow", "Weekly run limit", "100", "110"],
       ["agent.pause", "Scheduling", "Running", "Paused"],

@@ -215,7 +215,7 @@ func taskMulticaEnvironment(task Task, provider, agentName, token, configRoot, w
 		"TEMP":                 tempDir,
 	}
 	if task.DoopTaskAssertion != "" {
-		// The doop MCP client sends this as X-Multica-Task-Assertion (CHE-7064 D1.6).
+		// The doop MCP client sends this as X-Doop-Task-Assertion (CHE-7064 D1.6).
 		env["MULTICA_DOOP_TASK_ASSERTION"] = task.DoopTaskAssertion
 	}
 	if task.QuickCreatePrompt != "" {
@@ -754,6 +754,9 @@ type Daemon struct {
 	// startedAt is when this process built the Daemon. Its uptime rides on the
 	// heartbeat so the server can tell a restart from a long-lived daemon.
 	startedAt time.Time
+	// sandboxState is computed once from startup configuration and the launcher's
+	// self-check. Runtime registration sends this snapshot until the daemon restarts.
+	sandboxState protocol.DaemonSandboxState
 	// runningTasks counts live provider execution sessions, beginning only after
 	// backend.Execute returns. It can briefly lag the server-side running state,
 	// which starts during preparation before provider launch. resourceWaitTasks
@@ -927,10 +930,18 @@ func New(cfg Config, logger *slog.Logger) *Daemon {
 	// server can split logs/metrics by client version (parallel to the CLI).
 	client.SetVersion(cfg.CLIVersion)
 	agent.SetRestrictedEnv(cfg.SandboxMode == sandbox.ModeOn)
+	launcher := newRunLauncher(cfg.SandboxMode, logger)
+	isolated := false
+	if launcher != nil {
+		checkCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		isolated = launcher.SelfCheck(checkCtx) == nil
+		cancel()
+	}
 	d := &Daemon{
 		cfg:                         cfg,
-		launcher:                    newRunLauncher(cfg.SandboxMode, logger),
+		launcher:                    launcher,
 		startedAt:                   time.Now(),
+		sandboxState:                daemonSandboxState(cfg, isolated),
 		hostSampler:                 newHostSampler(newProcHostCollector()),
 		client:                      client,
 		repoCache:                   repocache.New(cacheRoot, logger),
@@ -3243,6 +3254,7 @@ func (d *Daemon) registerRuntimesForWorkspaceBatchLocked(ctx context.Context, wo
 		"launched_by":       d.cfg.LaunchedBy,
 		"runtimes":          runtimes,
 		"failed_profiles":   failedProfiles,
+		"daemon_sandbox":    d.sandboxState,
 	}
 
 	resp, err := d.client.Register(ctx, req)
@@ -3293,6 +3305,7 @@ func (d *Daemon) registerBuiltinRuntimesForWorkspaceLocked(ctx context.Context, 
 		// Deliberately empty: this call carries no profiles, so it must not
 		// report profile failures either.
 		"failed_profiles": []map[string]string{},
+		"daemon_sandbox":  d.sandboxState,
 	}
 	resp, err := d.client.Register(ctx, req)
 	if err != nil {
@@ -10025,7 +10038,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		return TaskResult{}, fmt.Errorf("prepare restricted home: %w", err)
 	}
 	defer homeDone()
-	runBrk, err := applyRunBroker(d.cfg.SandboxMode, d.isolated(ctx), d.cfg.Broker, agentEnv, taskLog)
+	runBrk, err := applyRunBroker(d.cfg.SandboxMode, d.isolated(ctx), d.cfg.Broker, d.brokerTokenSource(task), agentEnv, taskLog)
 	if err != nil {
 		return TaskResult{}, fmt.Errorf("prepare run broker: %w", err)
 	}
@@ -10249,10 +10262,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		ContextArgs: launchContextArgs(provider, profileFixedArgs, extraArgs, customArgs),
 	}, taskLog)
 
-	var idleWatchdogTimeout time.Duration
-	if provider == "opencode" || provider == "codearts" {
-		idleWatchdogTimeout = d.cfg.OpenCodeIdleWatchdog
-	}
+	idleWatchdogTimeout := d.cfg.idleWatchdogFor(provider)
 	execOpts := agent.ExecOptions{
 		SkillInvocation: skillInvocation,
 		// PR events ride the same injection channel, so they need its hooks too.
@@ -10606,7 +10616,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 
 	// Convert agent usage map to task usage entries. Same conversion the live
 	// flush above uses, so both reports write the same rows.
-	usageEntries := taskUsageEntries(provider, result.Usage)
+	usageEntries := terminalTaskUsage(provider, result, &liveUsage)
 
 	// MUL-5305: withhold a Codex session whose rollout never reached the per-issue
 	// store, for ANY terminal state — including `completed`, since a completed
@@ -11104,6 +11114,14 @@ func taskUsageEntries(provider string, usage map[string]agent.TokenUsage) []Task
 	}
 	// Stable ordering lets the flush compare snapshots across map iterations.
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Model < entries[j].Model })
+	return entries
+}
+
+func terminalTaskUsage(provider string, result agent.Result, live *atomic.Value) []TaskUsageEntry {
+	entries := taskUsageEntries(provider, result.Usage)
+	if result.Status == "idle_watchdog" && len(entries) == 0 {
+		entries, _ = live.Load().([]TaskUsageEntry)
+	}
 	return entries
 }
 

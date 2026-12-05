@@ -30,7 +30,7 @@ func newIdleSwitchCase(t *testing.T, status string) idleSwitchCase {
 	createTestCustomStatus(t, "agent_accepted", "done")
 	// The stored pr.merged edges need the setting off (CHE-5245).
 	setWorkspacePRMergeStatusForTest(t, "none")
-	handler := seededReadyAgentID(t)
+	handler := reviewerAgent(t, "codex", "gpt-5.5")
 	steps := func(edges map[string][]map[string]any) []map[string]any {
 		out := statusSteps("backlog", "todo", "investigating", "in_progress", "agent_review", "agent_accepted", "blocked", "done", "cancelled")
 		for _, step := range out {

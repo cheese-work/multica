@@ -38,7 +38,17 @@ func newReviewLoopSteps(t *testing.T, steps []map[string]any) reviewLoop {
 	t.Helper()
 	createTestCustomStatus(t, "agent_review", "started")
 	createTestCustomStatus(t, "need_decision", "started")
-	agentID := seededReadyAgentID(t)
+	agentID := reviewerAgent(t, "codex", "gpt-5.5")
+	fallback := reviewerAgent(t, "gemini", "gemini-3")
+	routing := mustJSON(t, map[string]any{"default": map[string]any{
+		"author": agentID, "reviewers": []string{fallback},
+	}})
+	var originalSettings string
+	dbfx.QueryRow(t, `SELECT settings::text FROM workspace WHERE id = $1`, testWorkspaceID).Scan(&originalSettings)
+	t.Cleanup(func() {
+		dbfx.Exec(t, `UPDATE workspace SET settings = $2::jsonb WHERE id = $1`, testWorkspaceID, originalSettings)
+	})
+	dbfx.Exec(t, `UPDATE workspace SET settings = settings || jsonb_build_object('capability_routing', $2::jsonb) WHERE id = $1`, testWorkspaceID, routing)
 	var runtimeID string
 	dbfx.QueryRow(t, `SELECT runtime_id::text FROM agent WHERE id = $1`, agentID).Scan(&runtimeID)
 	wf := createTestWorkflowSteps(t, "Review loop "+workflowTestSuffix(), steps)
@@ -419,9 +429,14 @@ func revisionFinding(t *testing.T) map[string]any {
 // author agent and that run.
 func (l reviewLoop) round2(t *testing.T) (author, run string) {
 	t.Helper()
-	author = eligibleAgent(t, "Review loop author "+workflowTestSuffix())
+	runtimeID := dbfx.Runtime(t, "Review loop author runtime "+workflowTestSuffix(), testutil.Cols{"provider": "claude"})
+	author = dbfx.Agent(t, "Review loop author "+workflowTestSuffix(), runtimeID, testutil.Cols{
+		"model": "claude-sonnet-5-5", "visibility": "workspace", "permission_mode": "public_to",
+	})
+	dbfx.Exec(t, `INSERT INTO agent_invocation_target (agent_id, target_type, target_id) VALUES ($1, 'workspace', $2)`, author, testWorkspaceID)
 	setColumnHandoff(t, l.projectID, "in_progress", handToAgent(author, "Fix the findings.")).Want(http.StatusOK)
 	l.verdict(t, "in_progress", map[string]any{"severity": "P1", "summary": "A", "category": "missing_test_first"}).Want(http.StatusOK)
+	dbfx.Exec(t, `UPDATE agent_task_queue SET applied_model = 'claude-sonnet-5-5' WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued'`, l.issueID, author)
 	if status, _, _ := issueStatusAndAssignee(t, l.issueID); status != "in_progress" {
 		t.Fatalf("after round 1: status = %q, want in_progress", status)
 	}

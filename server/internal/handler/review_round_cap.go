@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -17,12 +16,9 @@ import (
 	"github.com/multica-ai/multica/server/pkg/dbid"
 )
 
-// The review-round cap (CHE-6192) stops a review loop at its third round,
-// whichever way the reviewer hands the work back. A status move into
-// agent_review from Blocked is counted in reviewRoundsCapped; a reviewer's
-// wakeup to the author (agent_review step 4b) leaves the issue in agent_review,
-// so it is counted here. Ordinary author iterations and review retries do not
-// consume the recovery bound.
+// The review-round cap (CHE-6192) stops a review loop at its third recorded
+// CHANGES verdict (counting distinct reviewed heads across replacement PRs
+// when a PR is linked). Reviewer wakeups are recorded but do not count toward it.
 
 const (
 	activityHandoffWakeup = "review_handoff_wakeup"
@@ -38,9 +34,6 @@ type roundsCap struct {
 	activityID pgtype.UUID
 }
 
-// errReviewRoundsCapped refuses the wakeup that would exceed the distinct-head
-// CHANGES round limit.
-var errReviewRoundsCapped = errors.New("this was the third review round without a PASS: the platform did not wake the author, moved the issue to need_decision and opened one decision card; stop here")
 
 // recordRoundsCap stores the cap marker, which restarts the count.
 func recordRoundsCap(ctx context.Context, q *db.Queries, issue db.Issue, agentID pgtype.UUID) (pgtype.UUID, error) {
@@ -64,6 +57,7 @@ const reviewRoundsCardAttempts = 3
 
 // errNoCardRecipient means the issue has no owner or asking agent to ask.
 var errNoCardRecipient = errors.New("review rounds: nobody to ask")
+var errReviewRoundsHeld = errors.New("review rounds: issue or parent delivery stop is active")
 
 // ensureReviewRoundsCard opens the cap's card. The issue is already in
 // need_decision, so a failed attempt is retried, and when every attempt fails
@@ -72,12 +66,18 @@ var errNoCardRecipient = errors.New("review rounds: nobody to ask")
 func (h *Handler) ensureReviewRoundsCard(ctx context.Context, issue db.Issue, c roundsCap) {
 	var err error
 	for attempt := 1; attempt <= reviewRoundsCardAttempts; attempt++ {
-		if err = h.openReviewRoundsCard(ctx, issue, c); err == nil || errors.Is(err, errNoCardRecipient) {
+		if held, holdErr := reviewRoundsHeld(ctx, h.Queries, issue); holdErr != nil {
+			err = holdErr
+			break
+		} else if held {
+			return
+		}
+		if err = h.openReviewRoundsCard(ctx, issue, c); err == nil || errors.Is(err, errNoCardRecipient) || errors.Is(err, errReviewRoundsHeld) {
 			break
 		}
 		slog.Warn("review rounds: decision card not opened", "err", err, "attempt", attempt, "issue_id", uuidToString(issue.ID))
 	}
-	if err == nil {
+	if err == nil || errors.Is(err, errReviewRoundsHeld) {
 		return
 	}
 	slog.Error("review rounds: decision card missing", "err", err, "issue_id", uuidToString(issue.ID))
@@ -90,11 +90,46 @@ func (h *Handler) ensureReviewRoundsCard(ctx context.Context, issue db.Issue, c 
 	}
 }
 
+func reviewRoundsHeld(ctx context.Context, q *db.Queries, issue db.Issue) (bool, error) {
+	stopped := func(metadata []byte) bool {
+		var values map[string]json.RawMessage
+		if json.Unmarshal(metadata, &values) != nil {
+			return false
+		}
+		var value string
+		if json.Unmarshal(values["delivery_stop"], &value) == nil && value == "stopped" {
+			return true
+		}
+		var state struct {
+			State string `json:"state"`
+		}
+		return json.Unmarshal(values["delivery_stop"], &state) == nil && state.State == "stopped"
+	}
+	if stopped(issue.Metadata) {
+		return true, nil
+	}
+	if !issue.ParentIssueID.Valid {
+		return false, nil
+	}
+	parent, err := q.GetIssue(ctx, issue.ParentIssueID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	return err == nil && stopped(parent.Metadata), nil
+}
+
 // openReviewRoundsCard opens the cap's decision request to the issue's owner.
 func (h *Handler) openReviewRoundsCard(ctx context.Context, issue db.Issue, c roundsCap) error {
 	var results []decisionRequestResult
 	err := h.withPgxTx(ctx, func(tx pgx.Tx) error {
 		q := h.Queries.WithTx(tx)
+		held, err := reviewRoundsHeld(ctx, q, issue)
+		if err != nil {
+			return err
+		}
+		if held {
+			return errReviewRoundsHeld
+		}
 		recipients, err := runBudgetRecipients(ctx, q, issue)
 		if err != nil {
 			return err
@@ -134,14 +169,14 @@ func (h *Handler) openReviewRoundsCard(ctx context.Context, issue db.Issue, c ro
 func reviewRoundsAsk(issue db.Issue, rounds int) decisiontx.Ask {
 	return decisiontx.Ask{
 		ContextELI10:  fmt.Sprintf("%q has had %d review rounds without a PASS. The platform stopped the loop and moved the issue to Need Decision.", issue.Title, rounds),
-		AgentDid:      fmt.Sprintf("The reviewer sent the work back %d times (%d review rounds). The platform refused a further round instead of letting the loop run.", rounds, rounds),
-		Decision:      "Do you split the work (remove part of it and go on in this issue), or accept the current head?",
-		StakesIfWrong: "If you accept a head the reviewer rejected, a known defect can ship. If you split work that was nearly done, you add issues and runs for little gain.",
+		AgentDid:      fmt.Sprintf("The review recorded %d CHANGES verdicts. The platform stopped another review round so the coordinator can inspect the latest verdict and findings.", rounds),
+		Decision:      "After checking the latest verdict and its open findings, should the work be split or should the issue return for another review?",
+		StakesIfWrong: "Splitting too early adds work. Returning a candidate with unresolved blocking findings can repeat the same review loop.",
 		Options: []decisiontx.AskOption{
 			{Label: "Split the work", WhatHappens: "The same issue and session go on with less work: the part you name is removed from this issue and filed as one backlog issue that keeps its existing behavior. The round count so far, the exact candidate and the open findings carry over.", Pros: []string{"The reviewer's findings stay open on the same candidate", "The work that stays is smaller, so a review can settle it"}, Cons: []string{"The round count does not reset", "The removed work waits in the backlog"}, CostOrTime: "One backlog issue and the rounds still to run"},
 			{Label: "Accept the current head", WhatHappens: "You accept the PR as it stands. The open findings are recorded as accepted risk and the issue goes on.", Pros: []string{"No more review runs"}, Cons: []string{"The findings stay in the code"}, CostOrTime: "Free"},
 		},
-		Recommendation:   "Read the last verdict. If the findings repeat, split the work; if they are small, accept the head.",
+		Recommendation:   "Please inspect the latest recorded verdict and open findings first, then choose the next step.",
 		DefaultIfNoReply: "No action. The issue stays in Need Decision and nothing runs on it.",
 		SourceIssueID:    uuidToString(issue.ID),
 	}
@@ -166,30 +201,6 @@ func (h *Handler) reviewHandoffWakeup(ctx context.Context, issue db.Issue, sourc
 	return run, true
 }
 
-// capReviewHandoff counts a reviewer's wakeup as a CHANGES round. A round
-// before the third returns false and the wakeup goes on. The third is refused:
-// the issue moves to need_decision, the card opens, and the caller answers 409.
-func (h *Handler) capReviewHandoff(ctx context.Context, issue db.Issue, run db.AgentTaskQueue) (bool, error) {
-	prID, _ := runReviewHead(&run)
-	prior, err := h.Queries.CountChangesRoundsForReviewContext(ctx, db.CountChangesRoundsForReviewContextParams{IssueID: issue.ID, HasPr: prID != ""})
-	if err != nil || prior+1 < maxChangesRounds {
-		return false, err
-	}
-	var capID pgtype.UUID
-	moved, _, err := h.tryMoveIssueOnEdgeIf(ctx, issue, statusNeedDecision, "review_rounds", nil, false, func(ctx context.Context, q *db.Queries) (bool, error) {
-		var err error
-		capID, err = recordRoundsCap(ctx, q, issue, run.AgentID)
-		return err == nil, err
-	})
-	if err != nil || !moved {
-		return false, err
-	}
-	if after, err := h.Queries.GetIssue(ctx, issue.ID); err == nil {
-		issue = after
-	}
-	h.ensureReviewRoundsCard(ctx, issue, roundsCap{rounds: int(prior) + 1, activityID: capID})
-	return true, nil
-}
 
 // recordReviewHandoff counts the wakeup the reviewer made.
 func (h *Handler) recordReviewHandoff(ctx context.Context, issue db.Issue, run db.AgentTaskQueue, wakeup db.IssueWakeup) {
@@ -201,8 +212,4 @@ func (h *Handler) recordReviewHandoff(ctx context.Context, issue db.Issue, run d
 	}); err != nil {
 		slog.Warn("review rounds: handoff not recorded", "err", err, "issue_id", uuidToString(issue.ID))
 	}
-}
-
-func writeReviewRoundsCapped(w http.ResponseWriter) {
-	writeJSON(w, http.StatusConflict, map[string]any{"error": errReviewRoundsCapped.Error(), "code": "review_rounds_capped"})
 }

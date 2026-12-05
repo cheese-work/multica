@@ -135,6 +135,40 @@ type accessTokenResponse struct {
 	} `json:"repositories"`
 }
 
+// AppLogin returns the GitHub App bot login without exposing the App JWT.
+func (m *GitHubMinter) AppLogin(ctx context.Context) (string, error) {
+	jwtStr, err := m.appJWT()
+	if err != nil {
+		return "", &UpstreamError{Op: "app identity"}
+	}
+	var app struct {
+		Slug string `json:"slug"`
+	}
+	if err := m.do(ctx, "app identity", http.MethodGet, "/app", jwtStr, nil, &app, http.StatusOK); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(app.Slug) == "" {
+		return "", &UpstreamError{Op: "app identity", Status: http.StatusOK}
+	}
+	return app.Slug + "[bot]", nil
+}
+
+// RepositoryFullName confirms the repository ID resolves to the configured
+// owner/name using the already repository-scoped installation token.
+func (m *GitHubMinter) RepositoryFullName(ctx context.Context, token Secret, repositoryID int64) (string, error) {
+	var repo struct {
+		FullName string `json:"full_name"`
+	}
+	path := fmt.Sprintf("/repositories/%d", repositoryID)
+	if err := m.do(ctx, "repository identity", http.MethodGet, path, token.Reveal(), nil, &repo, http.StatusOK); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(repo.FullName) == "" {
+		return "", &UpstreamError{Op: "repository identity", Status: http.StatusOK}
+	}
+	return repo.FullName, nil
+}
+
 // Mint creates a token for exactly one repository with exactly perms. It
 // refuses, and revokes, a token whose scope is not what was asked: any other
 // repository selection, or any permission beyond the request.

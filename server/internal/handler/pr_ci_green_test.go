@@ -267,6 +267,158 @@ func TestCIGreenAdvancesWorkflowExactlyOneStep(t *testing.T) {
 	}
 }
 
+// FP-01: the real incident returns to in_progress after PASS, invalidating the
+// verdict while leaving the PR head unchanged. A later green CI advance must
+// expose an actionable hold instead of silently suppressing the review run.
+func TestCIGreenSameHeadInvalidatedPassHasActionableOutcome(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	seedTestCatalog(t)
+	const installationID int64 = 1966091
+	const prNumber int32 = 196691
+	const head = "8bdd4729de622e503e92031aed99bfae9c404489"
+	fx := newPRMergeWebhookFixture(t, installationID)
+	reviewer := seededReadyAgentID(t)
+	createTestCustomStatus(t, "agent_review", "in_review")
+	wf := createTestWorkflowSteps(t, "Same head PASS hold "+workflowTestSuffix(), []map[string]any{
+		{"status_key": "backlog"},
+		{"status_key": "in_progress", "advance_on_ci_green": true, "next_status_key": "agent_review"},
+		{"status_key": "agent_review", "handler": map[string]any{"type": "agent", "id": reviewer}, "instructions": "Review the PR."},
+		{"status_key": "blocked", "handler": map[string]any{"type": "agent", "id": reviewer}, "instructions": "Reconcile the prior review."},
+	})
+	projectID := createWorkflowTestProject(t, "Same head PASS hold project")
+	setProjectWorkflow(t, projectID, map[string]any{"workflow_id": wf.ID}).Want(http.StatusOK)
+	if _, err := testPool.Exec(context.Background(), `UPDATE issue SET project_id=$2, status='in_review', assignee_type='agent', assignee_id=$3 WHERE id=$1`, fx.child.ID, projectID, reviewer); err != nil {
+		t.Fatal(err)
+	}
+	linkedPRForWakeup(t, fx, installationID, prNumber, "incident-head")
+	if _, err := testPool.Exec(context.Background(), `UPDATE github_pull_request SET head_sha=$2 WHERE workspace_id=$1 AND pr_number=$3`, testWorkspaceID, head, prNumber); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testPool.Exec(context.Background(), `INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content) VALUES ($1, $2, 'agent', $3, $4)`, fx.child.ID, testWorkspaceID, reviewer, "**Verdict: PASS**\nReviewer: test-reviewer\nCandidate: `"+head+"`\n\nFindings: none."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testPool.Exec(context.Background(), `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details, created_at) VALUES ($1, $2, 'agent', $3, 'review_passed', jsonb_build_object('findings', '[]'::text, 'pull_request_id', '', 'head_sha', $4::text), now()-interval '2 minutes')`, testWorkspaceID, fx.child.ID, reviewer, head); err != nil {
+		t.Fatal(err)
+	}
+	if got := testHandler.TaskService.ResolveIssueReviewSHA(context.Background(), parseUUID(fx.child.ID)); got != head {
+		t.Fatalf("resolved review head = %q, want incident head %q", got, head)
+	}
+	if got, err := testHandler.Queries.LastVerdictHeadSHA(context.Background(), parseUUID(fx.child.ID)); err != nil || got != head {
+		t.Fatalf("latest verdict head = %q, err=%v, want incident head %q", got, err, head)
+	}
+	// This transition is the incident's invalidator; the head remains H.
+	if _, err := testPool.Exec(context.Background(), `UPDATE issue SET status='in_progress' WHERE id=$1`, fx.child.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testPool.Exec(context.Background(), `INSERT INTO activity_log (workspace_id, issue_id, actor_type, action, details, created_at) VALUES ($1, $2, 'system', 'status_changed', '{"from":"in_review","to":"in_progress"}'::jsonb, now()-interval '1 minute')`, testWorkspaceID, fx.child.ID); err != nil {
+		t.Fatal(err)
+	}
+	setWorkspacePRWakeSetting(t, "github_enabled", true)
+	snap := newGreenSnapshot(head)
+	refresh := startSnapshotRefresh(t, installationID, prNumber, snap.get)
+	var handoff map[string]string
+	testHandler.Bus.Subscribe(protocol.EventIssueUpdated, func(e events.Event) {
+		p, ok := e.Payload.(map[string]any)
+		if !ok || p["source"] != "ci_green_advance" {
+			return
+		}
+		if h, ok := p["workflow_handoff"].(map[string]string); ok {
+			handoff = h
+		}
+	})
+	refresh()
+	if got := handoff["run_reason"]; got != "review_head_answered" {
+		t.Fatalf("CI handoff run_reason = %q, payload=%v; want an owner-visible review_head_answered hold", got, handoff)
+	}
+	if got := handoff["head_sha"]; got != head {
+		t.Fatalf("CI hold head_sha = %q, payload=%v; want %q", got, handoff, head)
+	}
+	if got := handoff["decline_reason"]; got == "" {
+		t.Fatalf("CI hold has no decline_reason: %v", handoff)
+	}
+}
+
+// FP-01 API path: returning through the real issue update handler must expose
+// the same hold as the CI edge when the prior PASS was invalidated on H.
+func TestAPISameHeadInvalidatedPassHasActionableOutcome(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	seedTestCatalog(t)
+	const installationID int64 = 1966092
+	const prNumber int32 = 196692
+	const head = "8bdd4729de622e503e92031aed99bfae9c404489"
+	fx := newPRMergeWebhookFixture(t, installationID)
+	reviewer := seededReadyAgentID(t)
+	createTestCustomStatus(t, "agent_review", "started")
+	wf := createTestWorkflowSteps(t, "Same head PASS API hold "+workflowTestSuffix(), []map[string]any{
+		{"status_key": "backlog"},
+		{"status_key": "in_progress"},
+		{"status_key": "agent_review", "handler": map[string]any{"type": "agent", "id": reviewer}, "instructions": "Review the PR."},
+		{"status_key": "blocked", "handler": map[string]any{"type": "agent", "id": reviewer}, "instructions": "Reconcile the prior review."},
+	})
+	projectID := createWorkflowTestProject(t, "Same head PASS API project")
+	setProjectWorkflow(t, projectID, map[string]any{"workflow_id": wf.ID}).Want(http.StatusOK)
+	if _, err := testPool.Exec(context.Background(), `UPDATE issue SET project_id=$2, status='in_progress', assignee_type='agent', assignee_id=$3 WHERE id=$1`, fx.child.ID, projectID, reviewer); err != nil {
+		t.Fatal(err)
+	}
+	linkedPRForWakeup(t, fx, installationID, prNumber, "incident-api-head")
+	if _, err := testPool.Exec(context.Background(), `UPDATE github_pull_request SET head_sha=$2 WHERE workspace_id=$1 AND pr_number=$3`, testWorkspaceID, head, prNumber); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testPool.Exec(context.Background(), `INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content) VALUES ($1, $2, 'agent', $3, $4)`, fx.child.ID, testWorkspaceID, reviewer, "**Verdict: PASS**\nReviewer: test-reviewer\nCandidate: `"+head+"`\n\nFindings: none."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testPool.Exec(context.Background(), `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details) VALUES ($1, $2, 'agent', $3, 'review_passed', jsonb_build_object('findings', '[]'::text, 'pull_request_id', '', 'head_sha', $4::text))`, testWorkspaceID, fx.child.ID, reviewer, head); err != nil {
+		t.Fatal(err)
+	}
+	// Model the observed system-blocked stale snapshot followed by its return
+	// to in_progress. The candidate head stays H and the PASS is now void.
+	if _, err := testPool.Exec(context.Background(), `UPDATE issue SET status='blocked' WHERE id=$1`, fx.child.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testPool.Exec(context.Background(), `UPDATE issue SET status='in_progress' WHERE id=$1`, fx.child.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testPool.Exec(context.Background(), `INSERT INTO activity_log (workspace_id, issue_id, actor_type, action, details) VALUES ($1, $2, 'system', 'status_changed', '{"from":"blocked","to":"in_progress"}'::jsonb)`, testWorkspaceID, fx.child.ID); err != nil {
+		t.Fatal(err)
+	}
+	setColumnHandoff(t, projectID, "agent_review", handToAgent(reviewer, "Review the PR.")).Want(http.StatusOK)
+	updateIssueForTest(t, fx.child.ID, map[string]any{"status": "agent_review"}).Want(http.StatusOK)
+	firstTasks := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id=$1 AND status IN ('queued','running')`, fx.child.ID)
+	if firstTasks != 1 {
+		t.Fatalf("first blocked reconciliation task count = %d, want 1", firstTasks)
+	}
+	// FP-02: a blocked owner return followed by the same entry must remain at
+	// the one named hold rather than starting another reconciliation pair.
+	if _, err := testPool.Exec(context.Background(), `UPDATE issue SET status='in_progress' WHERE id=$1`, fx.child.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testPool.Exec(context.Background(), `INSERT INTO activity_log (workspace_id, issue_id, actor_type, action, details) VALUES ($1, $2, 'system', 'status_changed', '{"from":"blocked","to":"in_progress"}'::jsonb)`, testWorkspaceID, fx.child.ID); err != nil {
+		t.Fatal(err)
+	}
+	updateIssueForTest(t, fx.child.ID, map[string]any{"status": "agent_review"}).Want(http.StatusOK)
+	// The durable status activity is the API's observable handoff result.
+	var details map[string]any
+	if err := testPool.QueryRow(context.Background(), `SELECT details FROM activity_log WHERE issue_id=$1 AND action='status_changed' ORDER BY created_at DESC LIMIT 1`, fx.child.ID).Scan(&details); err != nil {
+		t.Fatal(err)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id=$1 AND status IN ('queued','running')`, fx.child.ID); n != firstTasks {
+		t.Fatalf("FP-02 repeated hold changed active reconciliation tasks from %d to %d", firstTasks, n)
+	}
+	if got := details["to"]; got != "blocked" {
+		t.Fatalf("FP-01/FP-02 API cycle ended at %v, want the single configured reconciliation hold; activity=%v", got, details)
+	}
+	if got := details["handoff_run_reason"]; got != "review_head_answered" {
+		t.Fatalf("API hold reason = %v, want review_head_answered; activity=%v", got, details)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id=$1 AND action='review_head_answered' AND details->>'head_sha'=$2`, fx.child.ID, head); n != 1 {
+		t.Fatalf("FP-02 review_head_answered records = %d, want exactly 1", n)
+	}
+}
+
 func TestCIGreenDoesNotAdvanceUnflaggedStep(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
