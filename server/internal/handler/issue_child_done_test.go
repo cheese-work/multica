@@ -543,14 +543,15 @@ func TestChildDoneAddedStageKeepsAPendingCloseForItsOwnPass(t *testing.T) {
 	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', completed_at = now() WHERE issue_id = $1`, fx.parent.ID)
 
 	// Stage 3 is added and its change is handed to the rule, whose immediate
-	// pass cannot take the rule's lock. Stage 2 then closes before the
+	// pass cannot take the workspace lock used by dispatch. Stage 2 then closes before the
 	// scheduler's pass runs, so that pass sees the addition and the close.
 	createStagedChild(t, fx.parent.ID, 3, "backlog")
 	lock, err := testPool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = lock.Exec(ctx, `SELECT 1 FROM issue_wakeup WHERE issue_id = $1 AND system_rule = 'child_done' FOR UPDATE`, fx.parent.ID); err != nil {
+	defer lock.Rollback(ctx)
+	if _, err = lock.Exec(ctx, `SELECT 1 FROM workspace WHERE id = $1 FOR UPDATE`, testWorkspaceID); err != nil {
 		t.Fatal(err)
 	}
 	svc := &service.IssueWakeupService{Tasks: testHandler.TaskService}
