@@ -199,3 +199,53 @@ func (s *TaskService) EnqueueSquadLeaderRunInTx(ctx context.Context, q *db.Queri
 		after.PublishTaskEnqueued(ctx, task)
 	}, nil
 }
+
+// EnqueueWorkflowSquadLeaderRunInTx inserts a workflow stage handoff for a
+// squad's leader inside the caller's transaction. Like
+// EnqueueTaskForWorkflowSquadLeader, each stage handoff starts as a due
+// deferred row stamped with the issue's workflow_handoff_revision so an
+// occupied pending slot from an earlier stage is preserved rather than
+// coalesced or overwritten, while replays of the same status write coalesce on
+// (issue_id, agent_id, squad_id, workflow_handoff_revision). The returned func
+// publishes and promotes the row after commit.
+func (s *TaskService) EnqueueWorkflowSquadLeaderRunInTx(ctx context.Context, q *db.Queries, issue db.Issue, leaderID, squadID, triggerCommentID, actorUserID pgtype.UUID, overlay *PreparedRuntimeMCPOverlay) (taskID pgtype.UUID, afterCommit func(), err error) {
+	if _, err := q.LockIssueRunBudget(ctx, issue.ID); err != nil {
+		return pgtype.UUID{}, nil, err
+	}
+	lockedAt, err := q.LockWorkflowSquadHandoff(ctx, issue.ID)
+	if err != nil {
+		return pgtype.UUID{}, nil, err
+	}
+	survivor, err := q.GetWorkflowSquadHandoffTask(ctx, db.GetWorkflowSquadHandoffTaskParams{
+		IssueID: issue.ID, AgentID: leaderID, SquadID: squadID,
+		IssueRevision: issue.Revision,
+	})
+	if err == nil {
+		return survivor, nil, ErrDuplicatePendingTask
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return pgtype.UUID{}, nil, fmt.Errorf("check workflow squad handoff run: %w", err)
+	}
+	txSvc := s.TxScoped(q)
+	params, attr, err := txSvc.prepareMentionTaskWithQueriesAndOverlay(readOnlyRunBudget(ctx), q, issue, leaderID, triggerCommentID, nil, true, squadID, false, "", actorUserID, pgtype.UUID{}, OriginDerived, overlay)
+	if err != nil {
+		return pgtype.UUID{}, nil, err
+	}
+	params.FreshRerun = pgtype.Bool{Bool: false, Valid: true}
+	params.WorkflowStep = pgtype.Text{String: issue.Status, Valid: true}
+	params.WorkflowHandoffRevision = pgtype.Int8{Int64: issue.Revision, Valid: true}
+	params.FireAt = lockedAt
+	task, err := txSvc.enqueuePreparedInTx(ctx, q, issue, params, OriginDerived, "squad leader callback")
+	if err != nil {
+		return pgtype.UUID{}, nil, err
+	}
+	after := s.afterCommit()
+	return task.ID, func() {
+		notifyTaskEnqueued(ctx, task)
+		after.RecordHumanDelegation(ctx, attr)
+		after.PublishTaskEnqueued(ctx, task)
+		if err := after.PromoteDueDeferredTasksForRuntime(ctx, task.RuntimeID); err != nil {
+			slog.Warn("promote workflow squad handoff failed", "task_id", util.UUIDToString(task.ID), "error", err)
+		}
+	}, nil
+}

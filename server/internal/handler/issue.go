@@ -6127,7 +6127,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	// A workflow handoff counts as a fresh assignment even when the step's
 	// handler already owns the issue: entering the step is the handler's cue
 	// to work on it, with the step's brief as the handoff note. (MUL-7420)
-	if willRun && handoff != nil {
+	if willRun && handoff != nil && !trigger.WorkflowHandoff {
 		h.IssueService.CancelStaleStepRuns(r.Context(), issue, trigger.AgentID)
 	}
 	intentID := recIntentID(statusRec)
@@ -7296,7 +7296,7 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			// Same single predicate as UpdateIssue — batch must not grow its own
 			// copy of the enqueue rule (the historical source of four-entry-point
 			// drift, MUL-3375). suppress_run applies batch-wide.
-			if willRun && handoff != nil {
+			if willRun && handoff != nil && !trigger.WorkflowHandoff {
 				h.IssueService.CancelStaleStepRuns(r.Context(), issue, trigger.AgentID)
 			}
 			intentID := recIntentID(statusRec)
