@@ -39,6 +39,22 @@ func (q *Queries) AcquireDecisionWorkerLease(ctx context.Context, arg AcquireDec
 	return i, err
 }
 
+const deleteDecisionOrphanAgentNotice = `-- name: DeleteDecisionOrphanAgentNotice :exec
+DELETE FROM decision_agent_notice notice
+WHERE notice.instance_id = $1 AND notice.workspace_id = $2
+  AND NOT EXISTS (SELECT 1 FROM issue WHERE issue.id = notice.issue_id AND issue.workspace_id = notice.workspace_id)
+`
+
+type DeleteDecisionOrphanAgentNoticeParams struct {
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+func (q *Queries) DeleteDecisionOrphanAgentNotice(ctx context.Context, arg DeleteDecisionOrphanAgentNoticeParams) error {
+	_, err := q.db.Exec(ctx, deleteDecisionOrphanAgentNotice, arg.ID, arg.WorkspaceID)
+	return err
+}
+
 const deleteDecisionOrphanAgentReliance = `-- name: DeleteDecisionOrphanAgentReliance :exec
 DELETE FROM decision_agent_reliance reliance
 WHERE reliance.instance_id = $1 AND reliance.workspace_id = $2
