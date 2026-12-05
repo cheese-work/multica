@@ -276,7 +276,7 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 		runTrigger, willRun = th.IssueService.WillEnqueueRun(writeCtx, service.IssueTriggerInput{
 			Issue: updated, PrevStatus: prev.Status, AssigneeChanged: assigneeChanged || handoff != nil, StatusChanged: statusMoved, EnteredHandoffStep: handoff != nil,
 		}, h.issueTriggerWriteProbe(r, actorType, actorID, updated))
-		if willRun && !suppress {
+		if willRun && !suppress && (handoff == nil || !handoff.suppressRun) {
 			var notConfirmed *service.StopNotConfirmedError
 			if err := service.StopGate(writeCtx, q, updated.ID); errors.As(err, &notConfirmed) {
 				return err
@@ -342,7 +342,11 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 	h.broadcastCancelledWakeups(r.Context(), prev.WorkspaceID, cancelledWakeups)
 	var handoffDetails map[string]string
 	if handoff != nil {
-		handoffDetails = workflowHandoffPayload(updated, handoff, h.workflowHandoffBrief(r.Context(), updated, handoff), runAfter != nil, "")
+		reason := ""
+		if handoff.reviewHeadAnswered != nil {
+			reason = "review_head_answered"
+		}
+		handoffDetails = workflowHandoffPayload(updated, handoff, h.workflowHandoffBrief(r.Context(), updated, handoff), runAfter != nil, reason)
 		h.finishRecordedHandoff(r.Context(), rec, handoffDetails)
 	}
 	payload := map[string]any{
