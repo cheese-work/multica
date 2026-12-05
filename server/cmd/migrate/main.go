@@ -648,7 +648,7 @@ var concurrentIndexCleanups = map[string]string{
 	"552_governance_concurrency_guard_identity":                 "governance_concurrency_guard_identity_uidx",
 	"553_governance_concurrency_hold_identity":                  "governance_concurrency_hold_identity_uidx",
 	"930_decision_wait_open_issue_idx":                          "decision_wait_open_issue_idx",
-	"99zzz96_issue_wakeup_done_prereq_idx":                      "idx_issue_wakeup_done_prereq_lookup",
+	"9999977_issue_wakeup_done_prereq_idx":                      "idx_issue_wakeup_done_prereq_lookup",
 }
 
 type requiredConcurrentIndex struct {
@@ -813,7 +813,7 @@ var requiredConcurrentIndexes = map[string]requiredConcurrentIndex{
 		Columns:       []string{"workspace_id", "default_scope_kind", "default_scope_id"},
 		Predicate:     "enabled AND system_rule IS NULL AND default_rule_key IS NOT NULL",
 	},
-	"99zzz96_issue_wakeup_done_prereq_idx": {
+	"9999977_issue_wakeup_done_prereq_idx": {
 		IndexRegclass: "idx_issue_wakeup_done_prereq_lookup",
 		TableRegclass: "issue_wakeup",
 		Columns:       []string{"workspace_id", "((condition ->> 'issue_id'::text))"},

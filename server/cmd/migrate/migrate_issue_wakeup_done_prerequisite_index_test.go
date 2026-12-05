@@ -6,7 +6,7 @@ import (
 )
 
 const (
-	issueWakeupDonePrerequisiteIndexVersion = "99zzz96_issue_wakeup_done_prereq_idx"
+	issueWakeupDonePrerequisiteIndexVersion = "9999977_issue_wakeup_done_prereq_idx"
 	issueWakeupDonePrerequisiteIndexName    = "idx_issue_wakeup_done_prereq_lookup"
 )
 
