@@ -1,11 +1,12 @@
 // @vitest-environment node
 import { spawn } from "node:child_process";
+import { resolve } from "node:path";
 import { chromium } from "@playwright/test";
 import { describe, expect, it } from "vitest";
 
 describe.skipIf(process.env.A2UI_BROWSER !== "1")("real browser activation", () => {
   it("rejects agent and synthetic actions but accepts a real click", async () => {
-    const server = spawn("pnpm", ["exec", "vite", "--config", "vitest.config.ts", "--host", "127.0.0.1", "--port", "0"], { stdio: ["ignore", "pipe", "pipe"] });
+    const server = spawn("pnpm", ["exec", "vite", "--config", "vitest.config.ts", "--host", "127.0.0.1", "--port", "0"], { cwd: resolve(process.cwd(), "packages/views"), stdio: ["ignore", "pipe", "pipe"] });
     try {
       const url = await new Promise<string>((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error("Vite did not start")), 20000);
