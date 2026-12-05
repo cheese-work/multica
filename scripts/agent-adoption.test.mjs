@@ -357,6 +357,16 @@ test("daily: an agent-facing PR since the last adoption opens exactly one issue"
   assert.match(d.created[0].body, /#12/);
 });
 
+test("daily: carries the previous mode tally into the new issue body", () => {
+  const previous = issue(prev, [3], "2026-11-01T00:00:00Z");
+  previous.description += "\n<!-- agent-adoption-mode: instruction=2 missing=1 total=6 -->";
+  const d = deps({ list: pages(pageOf([previous])) });
+
+  daily(d);
+
+  assert.match(d.created[0].body, /previous issue: 3 of 6/);
+});
+
 test("daily: the next run, with that issue now present, opens nothing", () => {
   const d = deps({ list: pages(pageOf([issue(next, [12], "2026-11-14T00:00:00Z")])) });
   const out = daily(d);
