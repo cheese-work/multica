@@ -34,7 +34,6 @@ type roundsCap struct {
 	activityID pgtype.UUID
 }
 
-
 // recordRoundsCap stores the cap marker, which restarts the count.
 func recordRoundsCap(ctx context.Context, q *db.Queries, issue db.Issue, agentID pgtype.UUID) (pgtype.UUID, error) {
 	row, err := q.CreateActivity(ctx, db.CreateActivityParams{
@@ -200,7 +199,6 @@ func (h *Handler) reviewHandoffWakeup(ctx context.Context, issue db.Issue, sourc
 	}
 	return run, true
 }
-
 
 // recordReviewHandoff counts the wakeup the reviewer made.
 func (h *Handler) recordReviewHandoff(ctx context.Context, issue db.Issue, run db.AgentTaskQueue, wakeup db.IssueWakeup) {
