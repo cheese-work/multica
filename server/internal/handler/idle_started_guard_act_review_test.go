@@ -134,14 +134,14 @@ func TestIdleStartedGuardActOpenDecisionRequestWaitsWithoutATask(test *testing.T
 	}
 }
 
-func TestIdleStartedGuardActGatedHumanReadinessWaits(test *testing.T) {
+func TestIdleStartedGuardActIgnoresReadinessCustomProperty(test *testing.T) {
 	fixture := newIdleActFixture(test, 5)
 	fixture.neutralComment(test)
 	property := dbfx.Insert(test, "issue_property", testutil.Cols{"workspace_id": testWorkspaceID, "name": "Readiness", "type": "select", "config": `{"options":[{"id":"gate","name":"gated-human"}]}`})
 	dbfx.Exec(test, `UPDATE issue SET properties = jsonb_build_object($1::text, 'gate') WHERE id = $2`, property, fixture.issue)
 	fixture.sweep(test)
-	if got := fixture.status(test); got != "blocked" {
-		test.Fatalf("status = %q, want blocked for a gated-human issue", got)
+	if got, kind := fixture.status(test), fixture.receipt(test, "kind"); got != "blocked" || kind != "no_continuation" {
+		test.Fatalf("status = %q, kind = %q, want blocked and no_continuation", got, kind)
 	}
 }
 

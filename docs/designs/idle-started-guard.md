@@ -79,10 +79,10 @@ flowchart TD
    `need_decision` if the workflow lists it. If it does not, the guard moves
    nothing, writes nothing and ends an older refused receipt.
 2. Human-wait evidence: an enabled member-filtered event wakeup, a newest
-   comment from an agent that mentions a member, Readiness `gated-human`, or a
-   workflow step handled by a person. The target is `blocked`, never
-   `need_decision`: no person was asked a question. `blocked_reason` is
-   `idle-human-wait: <wait>` and the guard comment names the wait.
+   comment from an agent that mentions a member, or a workflow step handled by
+   a person. The target is `blocked`, never `need_decision`: no person was
+   asked a question. `blocked_reason` is `idle-human-wait: <wait>` and the
+   guard comment names the wait.
 3. Otherwise nothing is left to continue the issue. The target is `blocked`
    and `blocked_reason` is `idle-no-continuation`.
 

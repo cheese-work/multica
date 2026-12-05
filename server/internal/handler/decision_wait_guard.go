@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -233,37 +232,5 @@ func decisionWaitEligible(ctx context.Context, queries *db.Queries, issue db.Iss
 	if err != nil || category == issuestatus.CategoryDone || category == issuestatus.CategoryClosed {
 		return false, err
 	}
-	if issue.Status == "need_decision" {
-		return true, nil
-	}
-	properties, err := queries.ListIssuePropertyDefinitions(ctx, db.ListIssuePropertyDefinitionsParams{WorkspaceID: issue.WorkspaceID, IncludeArchived: false})
-	if err != nil {
-		return false, err
-	}
-	var values map[string]json.RawMessage
-	if err := json.Unmarshal(issue.Properties, &values); err != nil {
-		return false, err
-	}
-	for _, property := range properties {
-		if !strings.EqualFold(property.Name, "Readiness") {
-			continue
-		}
-		var value string
-		if raw := values[uuidToString(property.ID)]; len(raw) == 0 || json.Unmarshal(raw, &value) != nil {
-			continue
-		}
-		if value == "gated-human" {
-			return true, nil
-		}
-		var config PropertyConfig
-		if err := json.Unmarshal(property.Config, &config); err != nil {
-			return false, err
-		}
-		for _, option := range config.Options {
-			if option.ID == value && option.Name == "gated-human" {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
+	return issue.Status == "need_decision", nil
 }

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,29 +46,36 @@ type serverTokenSource struct {
 	daemonSandbox protocol.DaemonSandboxState
 }
 
-func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[string]string) (string, time.Time, error) {
+func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[string]string) (string, time.Time, broker.GitIdentity, error) {
 	s.launchPathMu.RLock()
 	launchPath := s.launchPath
+	daemonSandbox := s.daemonSandbox
 	s.launchPathMu.RUnlock()
 	if s.client == nil || s.daemonToken == "" || s.taskID == "" || launchPath == "" {
-		return "", time.Time{}, errors.New("server token source is missing task credentials or launch path")
+		return "", time.Time{}, broker.GitIdentity{}, errors.New("server token source is missing task credentials or launch path")
 	}
 	var response struct {
 		Token     string    `json:"token"`
 		ExpiresAt time.Time `json:"expires_at"`
+		BotLogin  string    `json:"bot_login"`
 	}
 	path := fmt.Sprintf("/api/daemon/tasks/%s/github/token", url.PathEscape(s.taskID))
 	request := map[string]any{
 		"task_id": s.taskID, "launch_path": launchPath, "repo_id": repoID, "permissions": perms,
-		"daemon_sandbox": s.daemonSandbox,
+		"daemon_sandbox": daemonSandbox,
 	}
 	if err := s.client.postJSONWithToken(ctx, path, s.daemonToken, request, &response); err != nil {
-		return "", time.Time{}, fmt.Errorf("server token request: %w", err)
+		return "", time.Time{}, broker.GitIdentity{}, fmt.Errorf("server token request: %w", err)
 	}
 	if response.Token == "" || response.ExpiresAt.IsZero() {
-		return "", time.Time{}, errors.New("server token response is missing token or expiry")
+		return "", time.Time{}, broker.GitIdentity{}, errors.New("server token response is missing token or expiry")
 	}
-	return response.Token, response.ExpiresAt, nil
+	if !appBotLogin.MatchString(response.BotLogin) {
+		return "", time.Time{}, broker.GitIdentity{}, errors.New("server token response is missing or has invalid bot login")
+	}
+	return response.Token, response.ExpiresAt, broker.GitIdentity{
+		Name: response.BotLogin, Email: response.BotLogin + "@users.noreply.github.com",
+	}, nil
 }
 
 func (s *serverTokenSource) setLaunchPath(path string) {
@@ -75,6 +83,8 @@ func (s *serverTokenSource) setLaunchPath(path string) {
 	s.launchPath = path
 	s.launchPathMu.Unlock()
 }
+
+var appBotLogin = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\[bot\]$`)
 
 func (d *Daemon) brokerTokenSource(task Task) broker.TokenSource {
 	if d.cfg.Broker == nil || d.cfg.Broker.TokenSource != "server" {
@@ -84,6 +94,26 @@ func (d *Daemon) brokerTokenSource(task Task) broker.TokenSource {
 		client: d.client, daemonToken: task.RemoteMCPDaemonToken, taskID: task.ID,
 		daemonSandbox: d.sandboxState,
 	}
+}
+
+func commitAuthorAppEnabled(settings json.RawMessage) bool {
+	var workspaceSettings struct {
+		CommitAuthorApp bool `json:"commit_author_app"`
+	}
+	return len(settings) > 0 && json.Unmarshal(settings, &workspaceSettings) == nil && workspaceSettings.CommitAuthorApp
+}
+
+// commitAuthorAppIdentity applies the workspace opt-in only to server-minted
+// identities. Missing, malformed, disabled, or local-source settings preserve
+// the repository's configured Git identity.
+func commitAuthorAppIdentity(settings json.RawMessage, cfg *BrokerConfig, identity broker.GitIdentity) broker.GitIdentity {
+	if cfg == nil || cfg.TokenSource != "server" {
+		return broker.GitIdentity{}
+	}
+	if !commitAuthorAppEnabled(settings) || identity.Name == "" || identity.Email == "" {
+		return broker.GitIdentity{}
+	}
+	return identity
 }
 
 // LoadBrokerConfig reads MULTICA_BROKER_CONFIG. An empty path means no broker.
@@ -331,18 +361,20 @@ func (rb *runBroker) Close() {
 	_ = os.RemoveAll(rb.dir)
 }
 
-// startRunBroker pins the run's broker to a finished checkout. A failure is
-// logged, not returned: the checkout itself worked, and a run without a broker
-// has no GitHub push or read path, which is the safe state.
-func (d *Daemon) startRunBroker(t activeRepoCheckoutTask, req repoCheckoutRequest, res *repocache.WorktreeResult) {
+// startRunBroker pins the run's broker to a finished checkout. A broker start
+// failure is logged, not returned: the checkout itself worked, and a run
+// without a broker has no GitHub push or read path, which is the safe state.
+// When commit_author_app is enabled with server tokens, resolving or applying
+// the App identity fails closed so commits do not fall back to host identity.
+func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, req repoCheckoutRequest, res *repocache.WorktreeResult) error {
 	if t.Broker == nil || res == nil || res.BranchName == "" {
-		return
+		return nil
 	}
 	// A kept checkout with local work may sit on a branch the agent picked, not
 	// this task's own (or the server-pinned) branch. Keep the work, grant nothing.
 	if res.Kept == repocache.KeptLocalWork {
 		d.logger.Warn("run broker not started", "task_id", t.TaskID, "reason", "checkout kept on a branch not owned by this task")
-		return
+		return nil
 	}
 	bare := d.repoCache.BarePath(req.WorkspaceID, req.URL)
 	def := gitOut(bare, "symbolic-ref", "--short", "HEAD")
@@ -359,14 +391,50 @@ func (d *Daemon) startRunBroker(t activeRepoCheckoutTask, req repoCheckoutReques
 	}
 	if def == "" || head == "" {
 		d.logger.Warn("run broker not started", "task_id", t.TaskID, "reason", "default branch or HEAD unresolved")
-		return
+		return nil
+	}
+	if t.Broker.tokens != nil {
+		if source, ok := t.Broker.tokens.Source.(*serverTokenSource); ok {
+			source.setLaunchPath(res.Path)
+		}
+	}
+	if err := d.applyCommitAuthorAppIdentity(ctx, t.Broker, req.WorkspaceID, req.URL, res.Path); err != nil {
+		t.Broker.Close()
+		return err
 	}
 	if err := t.Broker.start(brokerCheckout{
 		TaskID: t.TaskID, RepoURL: req.URL, Branch: res.BranchName, Base: base,
 		LaunchPath: res.Path, Objects: repocache.ObjectsDir(bare), Bases: bases, Policy: d.client.BrokerPolicy(req.WorkspaceID),
 	}); err != nil {
 		d.logger.Warn("run broker not started", "task_id", t.TaskID, "error", err)
+		return nil
 	}
+	return nil
+}
+
+func (d *Daemon) applyCommitAuthorAppIdentity(ctx context.Context, rb *runBroker, workspaceID, repoURL, checkoutPath string) error {
+	if rb == nil || rb.cfg == nil || rb.cfg.TokenSource != "server" || rb.tokens == nil {
+		return nil
+	}
+	if !commitAuthorAppEnabled(d.workspaceSettings(workspaceID)) {
+		return nil
+	}
+	slug, ok := strings.CutPrefix(repocache.RepoIdentity(repoURL), "github.com/")
+	id, known := rb.cfg.RepoIDs[slug]
+	if !ok || !known {
+		return nil
+	}
+	identity, err := rb.tokens.GitIdentity(ctx, id)
+	if err != nil {
+		return fmt.Errorf("resolve App commit identity: %w", err)
+	}
+	if identity.Name == "" || identity.Email == "" {
+		return errors.New("resolve App commit identity: server returned empty identity")
+	}
+	if err := repocache.ApplyCheckoutIdentityContext(ctx, checkoutPath, identity.Name, identity.Email); err != nil {
+		return fmt.Errorf("apply App commit identity: %w", err)
+	}
+	return nil
 }
 
 func gitOut(dir string, args ...string) string {
