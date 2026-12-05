@@ -30,6 +30,9 @@ catalogs:
     '@hocuspocus/provider':
       specifier: ^4.9.0
       version: 4.9.0
+    '@playwright/test':
+      specifier: ^1.58.2
+      version: 1.58.2
     '@tailwindcss/postcss':
       specifier: ^4
       version: 4.2.2
@@ -276,7 +279,7 @@ importers:
   .:
     devDependencies:
       '@playwright/test':
-        specifier: ^1.58.2
+        specifier: 'catalog:'
         version: 1.58.2
       '@tailwindcss/postcss':
         specifier: 'catalog:'
@@ -1405,6 +1408,9 @@ importers:
       '@xyflow/react':
         specifier: 12.12.0
         version: 12.12.0(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(immer@11.1.4)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
+      ajv:
+        specifier: ^8.18.0
+        version: 8.18.0
       cmdk:
         specifier: 'catalog:'
         version: 1.1.1(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
@@ -1526,6 +1532,9 @@ importers:
       '@multica/vitest-setup':
         specifier: workspace:*
         version: link:../vitest-setup
+      '@playwright/test':
+        specifier: 'catalog:'
+        version: 1.58.2
       '@testing-library/jest-dom':
         specifier: 'catalog:'
         version: 6.9.1
