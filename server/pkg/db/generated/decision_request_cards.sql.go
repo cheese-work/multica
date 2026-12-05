@@ -252,7 +252,7 @@ SELECT request.id,
     (COALESCE(NULLIF(workspace.issue_prefix, ''), 'MUL') || '-' || issue.number::text)::text AS issue_identifier,
     request.issue_id, workspace.slug AS workspace_slug,
     COALESCE(NULLIF(split_part(btrim(request.ask_json->>'decision', E' \t\r\n'), E'\n', 1), ''), NULLIF(split_part(split_part(request.ask, E'**Decision**\n', 2), E'\n', 1), ''), split_part(request.ask, E'\n', 1))::text AS ask_headline,
-    request.escalation_class, request.created_at, request.chat_session_id,
+    request.escalation_class, request.created_at, request.chat_session_id, request.ping_message_id,
     request.asking_agent_id, COALESCE(request.ask_json->>'default_if_no_reply', '')::text AS default_if_no_reply
 FROM decision_request request
 JOIN issue ON issue.id = request.issue_id AND issue.workspace_id = request.workspace_id
@@ -277,6 +277,7 @@ type ListOpenDecisionAsksForHumanRow struct {
 	EscalationClass  string             `json:"escalation_class"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	ChatSessionID    pgtype.UUID        `json:"chat_session_id"`
+	PingMessageID    pgtype.UUID        `json:"ping_message_id"`
 	AskingAgentID    pgtype.UUID        `json:"asking_agent_id"`
 	DefaultIfNoReply string             `json:"default_if_no_reply"`
 }
@@ -301,6 +302,7 @@ func (q *Queries) ListOpenDecisionAsksForHuman(ctx context.Context, arg ListOpen
 			&i.EscalationClass,
 			&i.CreatedAt,
 			&i.ChatSessionID,
+			&i.PingMessageID,
 			&i.AskingAgentID,
 			&i.DefaultIfNoReply,
 		); err != nil {
