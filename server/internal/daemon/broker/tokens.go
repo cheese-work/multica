@@ -48,7 +48,12 @@ type Tokens struct {
 // TokenSource mints a short-lived installation token for one repository.
 // Tokens without a source keep using the local App-key path below.
 type TokenSource interface {
-	Mint(context.Context, int64, map[string]string) (string, time.Time, error)
+	Mint(context.Context, int64, map[string]string) (string, time.Time, GitIdentity, error)
+}
+
+// GitIdentity is the commit author and committer returned with a server token.
+type GitIdentity struct {
+	Name, Email string
 }
 
 // Alert says which token may still be live and until when. TokenSHA256 is a
@@ -60,8 +65,9 @@ type Alert struct {
 }
 
 type grant struct {
-	token   string
-	expires time.Time
+	token    string
+	expires  time.Time
+	identity GitIdentity
 }
 
 // id is the log-safe name of a token.
@@ -102,14 +108,14 @@ var readPerms = map[string]string{
 // mint asks for a token naming one repository with exactly perms.
 func (t *Tokens) mint(ctx context.Context, repoID int64, perms map[string]string) (grant, error) {
 	if t.Source != nil {
-		token, expires, err := t.Source.Mint(ctx, repoID, perms)
+		token, expires, identity, err := t.Source.Mint(ctx, repoID, perms)
 		if err != nil {
 			return grant{}, err
 		}
 		if token == "" {
 			return grant{}, errors.New("mint token: empty server response")
 		}
-		return grant{token: token, expires: expires}, nil
+		return grant{token: token, expires: expires, identity: identity}, nil
 	}
 	now := time.Now()
 	appJWT, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
@@ -136,7 +142,28 @@ func (t *Tokens) mint(ctx context.Context, repoID int64, perms map[string]string
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.Token == "" {
 		return grant{}, errors.New("mint token: malformed response")
 	}
-	return grant{out.Token, out.ExpiresAt}, nil
+	return grant{token: out.Token, expires: out.ExpiresAt}, nil
+}
+
+// identityReadPerms is the minimal read-only permission set accepted by the
+// server token endpoint when resolving the App bot identity.
+var identityReadPerms = map[string]string{"metadata": "read"}
+
+// GitIdentity mints and immediately revokes a least-privilege read token to
+// obtain the server-selected App identity before the agent can create commits.
+// Local token sources have no server identity and return the zero value.
+func (t *Tokens) GitIdentity(ctx context.Context, repoID int64) (GitIdentity, error) {
+	if t.Source == nil {
+		return GitIdentity{}, nil
+	}
+	g, err := t.mint(ctx, repoID, identityReadPerms)
+	if err != nil {
+		return GitIdentity{}, err
+	}
+	if err := t.drop(ctx, g); err != nil {
+		return GitIdentity{}, fmt.Errorf("revoke identity token: %w", err)
+	}
+	return g.identity, nil
 }
 
 // drop calls DELETE /installation/token. A 401 means the token is already
