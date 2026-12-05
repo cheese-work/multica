@@ -16,16 +16,16 @@ import (
 
 func TestParseMultilineVerdictRequiresOneCompleteAttestation(t *testing.T) {
 	const head = "67fb26dd01a33bbc0031f949b45c0f2c580666e5"
-	valid := "Verdict: PASS (code review)\nReviewer: reviewer (OpenAI)\nReviewed head: " + head + "\nSigned: 2026-12-04 12:04 ICT"
+	valid := "Verdict: PASS (code review)\nReviewer: reviewer-one (OpenAI)\nReviewed head: " + head + "\nSigned: 2026-12-04 12:04 ICT"
 	word, gotHead, reviewer, ok := parseVerdictAttestation(valid)
-	if !ok || word != "PASS" || gotHead != head || reviewer != "reviewer" {
+	if !ok || word != "PASS" || gotHead != head || reviewer != "reviewer-one" {
 		t.Fatalf("parseVerdictAttestation() = %q, %q, %q, %v", word, gotHead, reviewer, ok)
 	}
 	for name, input := range map[string]string{
 		"missing Signed":          strings.Replace(valid, "Signed: 2026-12-04 12:04 ICT", "", 1),
 		"duplicate Reviewer":      valid + "\nReviewer: attacker",
 		"conflicting head fields": strings.Replace(valid, "Reviewed head:", "Head SHA: "+head+"\nReviewed head:", 1),
-		"quoted fields":           "Verdict: PASS\n> Reviewer: reviewer\n> Reviewed head: " + head + "\n> Signed: 2026-12-04 12:04 ICT",
+		"quoted fields":           "Verdict: PASS\n> Reviewer: reviewer-one\n> Reviewed head: " + head + "\n> Signed: 2026-12-04 12:04 ICT",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, _, _, ok := parseVerdictAttestation(input); ok {
