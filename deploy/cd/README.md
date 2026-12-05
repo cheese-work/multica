@@ -826,8 +826,8 @@ carries none of the secrets `cd-deploy.yml` uses — verify this after any
 change to either workflow by diffing `cd-qualification.yml`; it should never
 change as part of D2 work.
 
-`cd-deploy.yml` runs automatically every 4 hours (00:17, 04:17, 08:17, 12:17,
-16:17, 20:17 ICT; CHE-5182), and can still be dispatched by hand. Its first
+`cd-deploy.yml` runs automatically every 12 hours (00:17 and 12:17 ICT;
+CHE-5182), and can still be dispatched by hand. Its first
 job, `schedule-resolve`, picks the newest `main` commit whose `cd-qualification`
 run succeeded. When C00 already runs that commit or a descendant, the run ends
 there with "nothing new to deploy": no C00 runner, lock or approval is taken.
@@ -835,7 +835,7 @@ The automatic path adds `candidate-preflight` and `prepare-release-candidate`, w
 path does not need (CHE-4582: the automatic path deploys only for an
 authorized merger, below). The resolved candidate SHA is in the `schedule-resolve` job summary.
 The freshness alarm (CHE-9243) alarms when the oldest main commit that C00 does not run has missed its deploy slot:
-the deadline is the first slot (17 past 01/05/09/13/17/21 UTC) strictly after that commit's merge, plus 90 minutes,
+the deadline is the first slot (17 past 05/17 UTC) strictly after that commit's merge, plus 90 minutes,
 so a normal wait for the next slot is not red. C00 runs the SHA named by the `release-receipt` job that completed last,
 read from a successful `cd-deploy.yml` run on `main` in this repository whose `deploy` job and receipt job both
 succeeded (the same step-name rule as `ghrun.ParseReleaseReceipt`; run titles carry no SHA and are not read). The scan
