@@ -47,15 +47,15 @@ function renderCard(props: Partial<typeof card> & { issue_title?: string } = {})
   );
 }
 
-describe("DecisionRequestCard compact issue chips", () => {
+describe("DecisionRequestCard issue chips", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it("shows the identifier only in the ask body and keeps the hover card", () => {
+  it("shows the identifier and title in the ask body and keeps the hover card", () => {
     renderCard();
     const chip = screen.getByTestId("decision-request-ask").querySelector(".issue-mention .issue-mention");
     expect(chip).not.toBeNull();
-    expect(chip).toHaveTextContent(/^CHE-2164$/);
-    expect(screen.queryByText("Parser rewrite for the inbox")).toBeNull();
+    expect(chip).toHaveTextContent("CHE-2164");
+    expect(chip).toHaveTextContent("Parser rewrite for the inbox");
     expect(chip?.closest('[data-slot="hover-card-trigger"]')).not.toBeNull();
   });
 
