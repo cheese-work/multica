@@ -23,6 +23,15 @@ test("the shard matrix covers handler shards, service and the rest, one runner e
   assert.match(shards, /bash scripts\/test-go\.sh --race --only regular --partition \$\{\{ matrix\.partition \}\}/);
 });
 
+test("the shard test pipeline propagates a failing test through tee", () => {
+  const step = shards.match(/      - name: Test\n[\s\S]*?(?=^      - name: |$(?![\s\S]))/m)?.[0] ?? "";
+  assert.match(step, /^        shell: bash$/m, "GitHub's explicit bash shell enables pipefail");
+  const run = step.match(/^        run: (.+)$/m)?.[1];
+  assert.ok(run?.includes('| tee '));
+  const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", "false | tee /dev/null"]);
+  assert.notEqual(result.status, 0);
+});
+
 test("platform race tests run in parallel outside the backend fan-in", () => {
   const platform = job("backend-platform-tests");
   const backend = job("backend");

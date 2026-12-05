@@ -1005,6 +1005,7 @@ jobs:
         run: bash scripts/test-go-rerun.test.sh
 
       - name: Test
+        shell: bash
         env:
           GOFLAGS: -count=1 -v
           # CHE-2418: each package gets its own database cloned from the
