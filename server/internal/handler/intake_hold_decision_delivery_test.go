@@ -90,8 +90,8 @@ func (card heldCard) state(test *testing.T) (status, readiness string, parks int
 func (card heldCard) wantParked(test *testing.T) {
 	test.Helper()
 	status, readiness, parks := card.state(test)
-	if status != "need_decision" || readiness != "gate" || parks != 1 {
-		test.Fatalf("parked state = %s/%s/%d parks, want need_decision/gate/1", status, readiness, parks)
+	if status != "need_decision" || readiness != heldReadiness || parks != 1 {
+		test.Fatalf("parked state = %s/%s/%d parks, want need_decision/%s/1", status, readiness, parks, heldReadiness)
 	}
 	wantHold(test, card.issueID, true, true, intakehold.ReasonHeld)
 }

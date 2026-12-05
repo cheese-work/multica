@@ -95,8 +95,8 @@ func TestManualMoveToTheParkTargetUnderOnWaitIsAPark(test *testing.T) {
 			assigneeBefore := fixture.assignee(test)
 			path.move(fixture, test, "need_decision")
 			status, readiness, from, to := fixture.state(test)
-			if status != "need_decision" || readiness != "gate" || from != "in_progress" || to != "need_decision" {
-				test.Fatalf("status=%q readiness=%q park=%q->%q, want need_decision/gate and a park from in_progress", status, readiness, from, to)
+			if status != "need_decision" || readiness != "ready" || from != "in_progress" || to != "need_decision" {
+				test.Fatalf("status=%q readiness=%q park=%q->%q, want need_decision/ready and a park from in_progress", status, readiness, from, to)
 			}
 			if got := fixture.assignee(test); got != assigneeBefore {
 				test.Fatalf("assignee = %q, want %q (the park keeps the assignee)", got, assigneeBefore)
