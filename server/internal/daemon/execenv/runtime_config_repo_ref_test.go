@@ -70,15 +70,15 @@ func TestManagedCheckoutBriefUsesPublicSafeMergeMessage(t *testing.T) {
 
 	found := false
 	for _, line := range strings.Split(out, "\n") {
-		if strings.Contains(line, "When merging an updated base branch") {
+		if strings.Contains(line, "Base merges into a managed checkout") {
 			found = true
 			if !strings.Contains(line, "Merge latest base into task branch") {
 				t.Errorf("merge rule missing neutral example: %q", line)
 			}
-			if !strings.Contains(line, "never include a private branch name") || !strings.Contains(line, "another internal identifier") {
-				t.Errorf("merge rule should forbid private branch names and internal identifiers: %q", line)
+			if !strings.Contains(line, "no branch or agent names") {
+				t.Errorf("merge rule should forbid branch and agent names: %q", line)
 			}
-			if !strings.Contains(line, "Do not rebase or force-push") {
+			if !strings.Contains(line, "do not rebase or force-push") {
 				t.Errorf("merge rule weakened the history-rewrite restriction: %q", line)
 			}
 		}
