@@ -304,6 +304,8 @@ The daemon periodically cleans up run directories, repository caches, session re
 | `MULTICA_GC_ORPHAN_TTL` | `72h` | How long a directory with no owner found must go unchanged before it is removed |
 | `MULTICA_GC_ARTIFACT_TTL` | `12h` | How long after a run ends before the daemon cleans regenerable content. The patterns in the next row apply to open issues and to unarchived chats with managed work directories. The same duration applies to the daemon-managed Codex cache. `0` keeps these caches |
 | `MULTICA_GC_ARTIFACT_PATTERNS` | `node_modules,.next,.turbo,.gradle,build,target,.venv,__pycache__,.pytest_cache` | Directory names treated as regenerable, comma-separated. Setting it **replaces** the default list, so include the defaults if you still want them; entries containing `/` or `\` are ignored. Language-specific names require project, Git-ignore, and cache-content evidence even when explicitly listed. |
+| `MULTICA_GC_POST_TASK_TRIM_ENABLED` | `false` | Trim eligible build artifacts synchronously after an acknowledged terminal report. Only validated managed issue workdirs are eligible. |
+| `MULTICA_GC_POST_TASK_TRIM_TIMEOUT` | `2s` | Cooperative time budget for each post-task trim attempt. |
 | `MULTICA_GC_REPO_TTL` | `30d` | How long a bare repository cache that is no longer referenced and has no worktrees must go without a checkout before it is removed; `0` keeps it |
 | `MULTICA_GC_REPO_MAINTENANCE_ENABLED` | `true` | Whether to run `git reflog expire` and `git gc` on a repository cache after stale agent branches are removed; `false` turns off only this step |
 | `MULTICA_GC_CODEX_SESSION_TTL` | `14d` | How long Codex session records stay unused before removal; `0` keeps them |

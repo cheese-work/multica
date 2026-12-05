@@ -274,6 +274,8 @@ API key 與 base URL 都為空時，這一層關閉，不會發出任何上游�
 | `MULTICA_GC_ORPHAN_TTL` | `72h` | 找不到歸屬的目錄多久沒有改動後刪除 |
 | `MULTICA_GC_ARTIFACT_TTL` | `12h` | 從執行結束到守護程序清理可重新生成內容的時間。下一行的目錄名稱規則適用於未關閉的任務，以及使用受管理工作目錄的未歸檔聊天。守護程序管理的 Codex 快取也適用相同時長。設為 `0` 可保留這些快取 |
 | `MULTICA_GC_ARTIFACT_PATTERNS` | `node_modules,.next,.turbo,.gradle,build,target,.venv,__pycache__,.pytest_cache` | 按目錄名匹配的可再生成內容，逗號分隔。設定後**替換**預設列表，要保留預設項就一併寫上；含 `/` 或 `\` 的項會被忽略。語言專屬目錄須通過專案、Git 忽略狀態和快取內容檢查後才會刪除；明確列出也不會略過這些檢查。 |
+| `MULTICA_GC_POST_TASK_TRIM_ENABLED` | `false` | 收到已確認的終態報告後，同步清理符合條件的建置產物。僅處理已驗證的受管理 issue 工作目錄。 |
+| `MULTICA_GC_POST_TASK_TRIM_TIMEOUT` | `2s` | 每次任務後清理嘗試的協作式時間預算。 |
 | `MULTICA_GC_REPO_TTL` | `30d` | 不再被引用、也沒有 worktree 的裸倉庫快取，多久沒有檢出後刪除；`0` 表示不刪 |
 | `MULTICA_GC_REPO_MAINTENANCE_ENABLED` | `true` | 刪掉過期的 AI 代理分支後，是否對倉庫快取執行 `git reflog expire` 和 `git gc`；設為 `false` 只關掉這一步 |
 | `MULTICA_GC_CODEX_SESSION_TTL` | `14d` | Codex 會話記錄多久未使用後刪除；`0` 表示不刪 |

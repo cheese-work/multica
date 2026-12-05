@@ -126,6 +126,30 @@ func TestPatternsFromEnv_DefaultsWhenUnset(t *testing.T) {
 	}
 }
 
+func TestLoadConfigPostTaskTrimSettings(t *testing.T) {
+	stageFakeAgent(t)
+	redirectTestHome(t, t.TempDir())
+	t.Setenv("SHELL", filepath.Join(t.TempDir(), "missing-shell"))
+	t.Setenv("MULTICA_GC_POST_TASK_TRIM_ENABLED", "")
+	t.Setenv("MULTICA_GC_POST_TASK_TRIM_TIMEOUT", "")
+	cfg, err := LoadConfig(Overrides{ServerURL: "http://localhost:0", WorkspacesRoot: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.GCPostTaskTrimEnabled || cfg.GCPostTaskTrimTimeout != 2*time.Second {
+		t.Fatalf("default post-task trim settings = enabled:%t timeout:%s", cfg.GCPostTaskTrimEnabled, cfg.GCPostTaskTrimTimeout)
+	}
+	t.Setenv("MULTICA_GC_POST_TASK_TRIM_ENABLED", "true")
+	t.Setenv("MULTICA_GC_POST_TASK_TRIM_TIMEOUT", "750ms")
+	cfg, err = LoadConfig(Overrides{ServerURL: "http://localhost:0", WorkspacesRoot: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.GCPostTaskTrimEnabled || cfg.GCPostTaskTrimTimeout != 750*time.Millisecond {
+		t.Fatalf("configured post-task trim settings = enabled:%t timeout:%s", cfg.GCPostTaskTrimEnabled, cfg.GCPostTaskTrimTimeout)
+	}
+}
+
 func TestLoadConfigGoSlotDir(t *testing.T) {
 	stageFakeAgent(t)
 	redirectTestHome(t, t.TempDir())
