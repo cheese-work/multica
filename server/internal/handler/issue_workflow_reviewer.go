@@ -228,7 +228,7 @@ func (h *Handler) pickReviewer(ctx context.Context, q *db.Queries, workspaceID p
 // step (agent_review), whose resolved agent could be the author (RGS-1).
 func holdsReviewerRule(step issueworkflow.Step) bool {
 	return step.Handler.Type == issueworkflow.HandlerReviewer ||
-		(step.Handler.Type == issueworkflow.HandlerSameAs && step.StatusKey == statusAgentReview)
+		((step.Handler.Type == issueworkflow.HandlerSameAs || step.Handler.Type == issueworkflow.HandlerAgent) && step.StatusKey == statusAgentReview)
 }
 
 // checkReviewerAssignee holds the effective assignee of a reviewer step, after
@@ -250,6 +250,16 @@ func (h *Handler) checkReviewerAssignee(ctx context.Context, q *db.Queries, work
 	if err != nil {
 		e := g.refusal("the reviewer is not an agent of this workspace")
 		e.ReviewerValue = service.LabUnknown
+		return e
+	}
+	if agent.ArchivedAt.Valid {
+		e := g.refusal("the reviewer is archived")
+		e.ReviewerID = util.UUIDToString(agent.ID)
+		return e
+	}
+	if !service.BackgroundAgentReachable(ctx, q, bgagents.Routing, workspaceID, util.UUIDToString(agent.ID)) {
+		e := g.refusal("the reviewer is not reachable")
+		e.ReviewerID = util.UUIDToString(agent.ID)
 		return e
 	}
 	if refusal := g.check(ctx, q, agent); refusal != nil {

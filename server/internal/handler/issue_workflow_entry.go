@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/bgagents"
 	"github.com/multica-ai/multica/server/internal/intakehold"
 	"github.com/multica-ai/multica/server/internal/issuestatus"
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
@@ -250,6 +251,23 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 	sticky, err := issueworkflow.StickyStepAssignee(ctx, q, prev.WorkspaceID, prev.ID, entering)
 	if err != nil {
 		return nil, err
+	}
+	if guard != nil && entering == statusAgentReview && step.Handler.Type == issueworkflow.HandlerAgent &&
+		caller.handoffAssignee == nil && sticky == nil && ok {
+		eligible := false
+		if assigneeType == issueworkflow.HandlerAgent {
+			agent, err := q.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: assigneeID, WorkspaceID: prev.WorkspaceID})
+			if err == nil && !agent.ArchivedAt.Valid && service.BackgroundAgentReachable(ctx, q, bgagents.Routing, prev.WorkspaceID, util.UUIDToString(assigneeID)) {
+				eligible = guard.check(ctx, q, agent) == nil
+			}
+		}
+		if !eligible {
+			picked, found, refusal := h.pickReviewer(ctx, q, prev.WorkspaceID, prev.Title, guard)
+			if !found {
+				return nil, refusal
+			}
+			assigneeType, assigneeID = issueworkflow.HandlerAgent, picked
+		}
 	}
 	if signerBound {
 		// The PASS signer is authoritative (CHE-9318): a sticky assignee does
