@@ -117,16 +117,17 @@ type claimScope struct {
 	upto *claimBound
 }
 
-// claimBound is a position in claim order (priority DESC, created_at ASC,
-// id ASC): the claim may take rows at or before it.
+// claimBound is a position in claim order (aged priority DESC, aged workflow
+// step DESC, created_at ASC, id ASC): the claim may take rows at or before it.
 type claimBound struct {
-	priority  int32
-	createdAt pgtype.Timestamptz
-	id        pgtype.UUID
+	priority     int32
+	workflowStep pgtype.Text
+	createdAt    pgtype.Timestamptz
+	id           pgtype.UUID
 }
 
 func claimBoundOf(row db.AgentTaskQueue) *claimBound {
-	return &claimBound{priority: row.Priority, createdAt: row.CreatedAt, id: row.ID}
+	return &claimBound{priority: row.Priority, workflowStep: row.WorkflowStep, createdAt: row.CreatedAt, id: row.ID}
 }
 
 // claimDecisionDetail carries the capacity numbers behind a no_capacity or

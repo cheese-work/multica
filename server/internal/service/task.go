@@ -5023,6 +5023,7 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 		}
 		if b := scope.upto; b != nil {
 			claimParams.UptoPriority = pgtype.Int4{Int32: b.priority, Valid: true}
+			claimParams.UptoWorkflowStep = b.workflowStep
 			claimParams.UptoCreatedAt = b.createdAt
 			claimParams.UptoID = b.id
 		}
