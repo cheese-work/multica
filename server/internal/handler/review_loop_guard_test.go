@@ -40,9 +40,15 @@ func newReviewLoopSteps(t *testing.T, steps []map[string]any) reviewLoop {
 	createTestCustomStatus(t, "need_decision", "started")
 	agentID := reviewerAgent(t, "codex", "gpt-5.5")
 	fallback := reviewerAgent(t, "gemini", "gemini-3")
-	setWorkspaceSettings(t, mustJSON(t, map[string]any{"capability_routing": map[string]any{"default": map[string]any{
+	routing := mustJSON(t, map[string]any{"default": map[string]any{
 		"author": agentID, "reviewers": []string{fallback},
-	}}}))
+	}})
+	var originalSettings string
+	dbfx.QueryRow(t, `SELECT settings::text FROM workspace WHERE id = $1`, testWorkspaceID).Scan(&originalSettings)
+	t.Cleanup(func() {
+		dbfx.Exec(t, `UPDATE workspace SET settings = $2::jsonb WHERE id = $1`, testWorkspaceID, originalSettings)
+	})
+	dbfx.Exec(t, `UPDATE workspace SET settings = settings || jsonb_build_object('capability_routing', $2::jsonb) WHERE id = $1`, testWorkspaceID, routing)
 	var runtimeID string
 	dbfx.QueryRow(t, `SELECT runtime_id::text FROM agent WHERE id = $1`, agentID).Scan(&runtimeID)
 	wf := createTestWorkflowSteps(t, "Review loop "+workflowTestSuffix(), steps)
