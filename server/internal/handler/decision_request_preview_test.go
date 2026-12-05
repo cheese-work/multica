@@ -73,3 +73,20 @@ func TestGetDecisionRequestPreview(test *testing.T) {
 		}
 	})
 }
+
+func TestGetDecisionRequestPreviewHidesPrivateProjectAsk(test *testing.T) {
+	private := newPrivateProjectFixture(test)
+	fixture := newRequestCoreFixture(test, false)
+	dbfx.Exec(test, `UPDATE issue SET project_id = $2 WHERE id = $1`, fixture.issueID, private.projectID)
+	var created map[string]any
+	testutil.Call(test, testHandler.RequestDecision, fixture.apiRequest()).Want(http.StatusCreated).JSON(&created)
+	requestID := created["id"].(string)
+
+	request := newRequest(http.MethodGet, "/api/decision-requests/"+requestID+"/preview", nil)
+	request = withURLParam(asUser(request, private.outsider), "id", requestID)
+	w := httptest.NewRecorder()
+	testHandler.GetDecisionRequestPreview(w, request)
+	if w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), fixture.input().Ask) {
+		test.Fatalf("status=%d body=%s; want 404 without decision text", w.Code, w.Body.String())
+	}
+}

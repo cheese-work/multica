@@ -341,7 +341,7 @@ func printDecisions(command *cobra.Command, requests []map[string]any, list bool
 	rows := make([][]string, 0, len(requests))
 	revoked := false
 	for _, request := range requests {
-		row := []string{strVal(request, "issue_identifier"), decisionHeadline(strVal(request, "ask")), strVal(request, "status") + " / " + strVal(request, "escalation_class"), strVal(request, "card_link"), strVal(request, "id")}
+		row := []string{strVal(request, "issue_identifier"), decisionHeadline(strVal(request, "ask")), strVal(request, "status") + " / " + strVal(request, "escalation_class"), strVal(request, "id")}
 		if text := revokeSummary(request); text != "" {
 			revoked = true
 			row = append(row, text)
@@ -350,12 +350,12 @@ func printDecisions(command *cobra.Command, requests []map[string]any, list bool
 		}
 		rows = append(rows, row)
 	}
-	headers := []string{"ISSUE", "DECISION", "STATUS / CLASS", "CARD", "ID"}
+	headers := []string{"ISSUE", "DECISION", "STATUS / CLASS", "ID"}
 	if revoked {
 		headers = append(headers, "REVOKED")
 	} else {
 		for i := range rows {
-			rows[i] = rows[i][:5]
+			rows[i] = rows[i][:4]
 		}
 	}
 	cli.PrintTable(os.Stdout, headers, rows)
