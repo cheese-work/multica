@@ -90,6 +90,54 @@ func TestCreateRetryTaskFireAtControlsDeferral(t *testing.T) {
 	}
 }
 
+func TestFailTaskCodexRuntimeCrashRetriesWithFreshSession(t *testing.T) {
+	pool := newResolveOriginatorPool(t)
+	ctx := context.Background()
+	_, _, agentID, issueID := seedAttributionFixture(t, pool)
+
+	var runtimeID string
+	if err := pool.QueryRow(ctx, `SELECT runtime_id::text FROM agent WHERE id = $1`, agentID).Scan(&runtimeID); err != nil {
+		t.Fatalf("read agent runtime: %v", err)
+	}
+
+	const crash = `exec_command failed: CreateProcess { message: "Failed to create unified exec process: No such file or directory (os error 2)" }`
+	var parentID pgtype.UUID
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO agent_task_queue (agent_id, runtime_id, issue_id, status, priority, attempt, max_attempts, session_id, work_dir)
+		VALUES ($1, $2, $3, 'running', 0, 1, 2, 'broken-session', '/tmp/src-workdir')
+		RETURNING id
+	`, agentID, runtimeID, issueID).Scan(&parentID); err != nil {
+		t.Fatalf("insert parent task: %v", err)
+	}
+	t.Cleanup(func() {
+		pool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE parent_task_id = $1 OR id = $1`, parentID)
+	})
+
+	svc := NewTaskService(db.New(pool), pool, nil, events.New())
+	failed, err := svc.FailTask(ctx, parentID, crash, "broken-session", "/tmp/src-workdir", "", "agent_error.unknown", false, "", "")
+	if err != nil {
+		t.Fatalf("FailTask: %v", err)
+	}
+	if failed.Status != "failed" {
+		t.Fatalf("failed task status = %q, want failed", failed.Status)
+	}
+	var childSession pgtype.Text
+	var forceFreshSession bool
+	var attempt, maxAttempts int32
+	if err := pool.QueryRow(ctx, `SELECT session_id, force_fresh_session, attempt, max_attempts FROM agent_task_queue WHERE parent_task_id = $1`, parentID).Scan(&childSession, &forceFreshSession, &attempt, &maxAttempts); err != nil {
+		t.Fatalf("read retry child: %v", err)
+	}
+	if childSession.Valid {
+		t.Errorf("retry session_id = %q, want retired", childSession.String)
+	}
+	if !forceFreshSession {
+		t.Error("retry force_fresh_session = false, want true")
+	}
+	if attempt != 2 || maxAttempts != 2 {
+		t.Errorf("retry attempt/max_attempts = %d/%d, want 2/2", attempt, maxAttempts)
+	}
+}
+
 // TestRuntimeOfflineRetryWaitsForHealthyRuntime covers the complete recovery
 // boundary: runtime_offline creates a deferred child, an offline runtime cannot
 // promote or claim it even after fire_at is due, and a fresh online heartbeat
