@@ -281,13 +281,17 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 			if err := service.StopGate(writeCtx, q, updated.ID); errors.As(err, &notConfirmed) {
 				return err
 			}
-			if cancelAfter, err = th.TaskService.CancelStaleStepRunsInTx(writeCtx, q, updated, runTrigger.AgentID); err != nil {
-				return err
+			if !runTrigger.WorkflowHandoff {
+				if cancelAfter, err = th.TaskService.CancelStaleStepRunsInTx(writeCtx, q, updated, runTrigger.AgentID); err != nil {
+					return err
+				}
 			}
 			if runTrigger.AssigneeType == "agent" && !th.canInvokeAssignedAgent(writeCtx, r, updated, actorType, actorID) {
 				err = errAgentNotInvocable
 			} else if runTrigger.AssigneeType == "agent" {
 				_, runAfter, err = th.TaskService.EnqueueIssueRunInTx(writeCtx, q, updated, pgtype.UUID{}, memberActorUserID(actorType, actorID), overlay)
+			} else if runTrigger.WorkflowHandoff {
+				_, runAfter, err = th.enqueueWorkflowSquadLeaderRunAsInTx(writeCtx, q, updated, pgtype.UUID{}, actorType, actorID)
 			} else {
 				_, runAfter, err = th.enqueueSquadLeaderRunAsInTx(writeCtx, q, updated, pgtype.UUID{}, actorType, actorID)
 			}
