@@ -385,6 +385,46 @@ func (q *Queries) ListAskGuardRecoverableEvents(ctx context.Context, batchSize i
 	return items, nil
 }
 
+const listMemberlessAskEventsForRequest = `-- name: ListMemberlessAskEventsForRequest :many
+SELECT id, COALESCE(source_text, '')::text AS source FROM ask_guard_event
+WHERE workspace_id = $1 AND issue_id = $2 AND member_id IS NULL
+  AND operation_kind IN ('comment', 'comment_ask', 'comment_edit')
+  AND created_at <= $3 AND cleared_at IS NULL
+ORDER BY id
+`
+
+type ListMemberlessAskEventsForRequestParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	IssueID     pgtype.UUID        `json:"issue_id"`
+	RequestedAt pgtype.Timestamptz `json:"requested_at"`
+}
+
+type ListMemberlessAskEventsForRequestRow struct {
+	ID     pgtype.UUID `json:"id"`
+	Source string      `json:"source"`
+}
+
+// Legacy comment events may identify a single person only in their source.
+func (q *Queries) ListMemberlessAskEventsForRequest(ctx context.Context, arg ListMemberlessAskEventsForRequestParams) ([]ListMemberlessAskEventsForRequestRow, error) {
+	rows, err := q.db.Query(ctx, listMemberlessAskEventsForRequest, arg.WorkspaceID, arg.IssueID, arg.RequestedAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMemberlessAskEventsForRequestRow{}
+	for rows.Next() {
+		var i ListMemberlessAskEventsForRequestRow
+		if err := rows.Scan(&i.ID, &i.Source); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listNotifyOnlyClearableAskGuardEvents = `-- name: ListNotifyOnlyClearableAskGuardEvents :many
 SELECT event.id, COALESCE(event.source_text, '')::text AS source
 FROM ask_guard_event event
@@ -435,27 +475,24 @@ func (q *Queries) ListNotifyOnlyClearableAskGuardEvents(ctx context.Context, arg
 
 const serveAskGuardEventsForRequest = `-- name: ServeAskGuardEventsForRequest :exec
 UPDATE ask_guard_event SET cleared_at = clock_timestamp()
-WHERE workspace_id = $1 AND issue_id = $2 AND task_id = $3 AND member_id = $4 AND cleared_at IS NULL
+WHERE workspace_id = $1 AND issue_id = $2 AND member_id = $3
+  AND created_at <= $4 AND cleared_at IS NULL
 `
 
 type ServeAskGuardEventsForRequestParams struct {
-	WorkspaceID pgtype.UUID `json:"workspace_id"`
-	IssueID     pgtype.UUID `json:"issue_id"`
-	TaskID      pgtype.UUID `json:"task_id"`
-	MemberID    pgtype.UUID `json:"member_id"`
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	IssueID     pgtype.UUID        `json:"issue_id"`
+	MemberID    pgtype.UUID        `json:"member_id"`
+	RequestedAt pgtype.Timestamptz `json:"requested_at"`
 }
 
-// CHE-8752: a run that asks a person on an issue has complied with the guard for
-// that person: its open events for the same person and issue are served. Events of
-// another run, person or issue stay open. No request id is recorded: one request
-// can answer several events, and the unique index on the clearing request is for
-// --recovers only.
+// One request serves older events for its person and issue across runs.
 func (q *Queries) ServeAskGuardEventsForRequest(ctx context.Context, arg ServeAskGuardEventsForRequestParams) error {
 	_, err := q.db.Exec(ctx, serveAskGuardEventsForRequest,
 		arg.WorkspaceID,
 		arg.IssueID,
-		arg.TaskID,
 		arg.MemberID,
+		arg.RequestedAt,
 	)
 	return err
 }
