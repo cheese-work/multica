@@ -6735,7 +6735,7 @@ func chatInterimBlocks(steps []db.ListTaskTextStepsRow) []chatInterimBlock {
 // chatInterimBody is the text a block shows in the DM: the same unescape and
 // quick-actions strip the final reply gets, trimmed of chunk-boundary spaces.
 func chatInterimBody(text string) string {
-	body, _ := splitChatQuickActions(util.UnescapeBackslashEscapes(text))
+	body, _ := splitChatQuickActions(util.DecodeEscapedAgentOutput(text))
 	return strings.TrimSpace(body)
 }
 

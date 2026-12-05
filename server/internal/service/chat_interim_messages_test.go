@@ -120,6 +120,39 @@ func (f *interimFixture) wantRows(t *testing.T, want ...string) {
 	}
 }
 
+func TestChatInterimBackslashReplies(t *testing.T) {
+	formatted := "```mermaid\ngraph LR\nA[\"one\\ntwo\"] --> B\n```"
+	escaped := `First paragraph.\n\nSecond paragraph.`
+	interim := "Checking pattern:\n`^a\\nb$`"
+	cases := []struct {
+		name, output, final string
+		steps               []interimStep
+		wantInterim         []chatInterimMessage
+		wantRows            []string
+	}{
+		{"formatted", formatted, formatted, []interimStep{{"text", formatted}}, nil, []string{formatted}},
+		{"escaped blob", escaped, "First paragraph.\n\nSecond paragraph.", []interimStep{{"text", escaped}}, nil, []string{"First paragraph.\n\nSecond paragraph."}},
+		{"interim before tool", formatted, formatted, []interimStep{{"text", interim}, {"tool_use", ""}, {"text", formatted}}, []chatInterimMessage{{seq: 1, body: interim}}, []string{interim, formatted}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var steps []db.ListTaskTextStepsRow
+			for i, step := range tc.steps {
+				steps = append(steps, db.ListTaskTextStepsRow{Seq: int32(i + 1), Type: step.typ, Content: step.content})
+			}
+			if got := selectChatInterimMessages(chatInterimBlocks(steps), tc.final, true); !reflect.DeepEqual(got, tc.wantInterim) {
+				t.Errorf("interim messages = %#v, want %#v", got, tc.wantInterim)
+			}
+			t.Run("stored rows", func(t *testing.T) {
+				f := newInterimFixture(t)
+				f.addSteps(t, tc.steps...)
+				f.complete(t, tc.output)
+				f.wantRows(t, tc.wantRows...)
+			})
+		})
+	}
+}
+
 // TestWriteChatCompletionOutcomeKeepsInterimTextVisible pins CHE-4704: a text
 // block the agent wrote BEFORE its last tool step is a message for the human,
 // not step-block noise. Only the final Output used to become a chat_message, so
