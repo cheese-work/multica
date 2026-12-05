@@ -172,8 +172,8 @@ func TestDecisionListTableLeadsWithReadableContext(test *testing.T) {
 	if err != nil {
 		test.Fatal(err)
 	}
-	decision, uuid := strings.Index(out, "Approve the change?"), strings.Index(out, "request-uuid")
-	if decision < 0 || uuid < decision || strings.Contains(out, "CARD") || strings.Contains(out, "long details") {
+	decision, status, uuid := strings.Index(out, "Approve the change?"), strings.Index(out, "open / reversible"), strings.Index(out, "request-uuid")
+	if decision < 0 || status < decision || uuid < status || strings.Contains(out, "CARD") || strings.Contains(out, "long details") {
 		test.Fatalf("table should show concise human context before UUID: %q", out)
 	}
 }
