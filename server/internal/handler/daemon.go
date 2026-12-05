@@ -5611,14 +5611,18 @@ func (h *Handler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 	// same shared classifier, as taskfailure.NormalizeDaemonReason on the fail
 	// boundary (MUL-5370). A current daemon classifies this before it ever calls
 	// /complete, so this branch is dead weight for it — by design.
-	if taskfailure.ContextExhaustedCompletion(req.Output) {
+	reason := taskfailure.ReasonAgentContextOverflow
+	if taskfailure.ProviderPolicyRefusalCompletion(req.Output) {
+		reason = taskfailure.ReasonAgentProviderPolicyRefusal
+	}
+	if reason == taskfailure.ReasonAgentProviderPolicyRefusal || taskfailure.ContextExhaustedCompletion(req.Output) {
 		slog.Warn("complete task: output is a provider context-exhaustion notice, recording as failed",
 			"task_id", taskID,
-			"failure_reason", taskfailure.ReasonAgentContextOverflow,
+			"failure_reason", reason,
 		)
 		h.failTask(w, r, taskID, workspaceID, protocol.TaskFailRequest{
 			Error:          req.Output,
-			FailureReason:  string(taskfailure.ReasonAgentContextOverflow),
+			FailureReason:  string(reason),
 			SessionID:      req.SessionID,
 			WorkDir:        req.WorkDir,
 			DurableWorkDir: req.DurableWorkDir,

@@ -150,6 +150,9 @@ func Classify(rawError string) Reason {
 		return ReasonAgentUnknown
 	}
 	lower := strings.ToLower(trimmed)
+	if ProviderPolicyRefusalCompletion(trimmed) {
+		return ReasonAgentProviderPolicyRefusal
+	}
 	if ResponseProtectionUnavailable(lower) {
 		return ReasonAPIInvalidRequest
 	}

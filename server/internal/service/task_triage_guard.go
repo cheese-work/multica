@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -188,6 +189,9 @@ func guardIssueRunGate(ctx context.Context, q *db.Queries, issueID pgtype.UUID, 
 	// it. The row checks run first; the setting is read only when they pass.
 	if err := guardIntakeHold(ctx, q, issueID, target); err != nil {
 		return ReviewGate{}, err
+	}
+	if err := recordOverdueRun(ctx, q, issueID, time.Now()); err != nil {
+		return ReviewGate{}, fmt.Errorf("overdue run signal: %w", err)
 	}
 	// Before the budget: a skipped run is no task row and takes no stage slot.
 	if err := guardReviewHeadAnswered(ctx, q, issueID, target); err != nil {
