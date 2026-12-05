@@ -5616,7 +5616,7 @@ func (h *Handler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 		reason = taskfailure.ReasonAgentProviderPolicyRefusal
 	}
 	if reason == taskfailure.ReasonAgentProviderPolicyRefusal || taskfailure.ContextExhaustedCompletion(req.Output) {
-		slog.Warn("complete task: output is a provider context-exhaustion notice, recording as failed",
+		slog.Warn("complete task: output is a provider failure notice, recording as failed",
 			"task_id", taskID,
 			"failure_reason", reason,
 		)

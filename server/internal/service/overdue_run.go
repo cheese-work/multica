@@ -3,13 +3,26 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/issuestatus"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
+
+// signalAdmittedOverdueRun runs only in the enqueue transaction, never in a preview.
+func signalAdmittedOverdueRun(ctx context.Context, q *db.Queries, issueID pgtype.UUID) error {
+	if readOnly, _ := ctx.Value(readOnlyRunBudgetKey{}).(bool); readOnly {
+		return nil
+	}
+	if err := recordOverdueRun(ctx, q, issueID, time.Now()); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("overdue run signal: %w", err)
+	}
+	return nil
+}
 
 // recordOverdueRun writes at most one signal per issue and ICT day. The caller
 // holds a transaction through enqueue, so the issue lock serializes concurrent
@@ -49,7 +62,7 @@ func recordOverdueRun(ctx context.Context, q *db.Queries, issueID pgtype.UUID, n
 	if n > 0 {
 		return nil
 	}
-	details, err := json.Marshal(map[string]string{"due_date": issue.DueDate.Time.Format("2006-01-02"), "date_ict": day, "message": "Derived run started after the issue due date."})
+	details, err := json.Marshal(map[string]string{"due_date": issue.DueDate.Time.Format("2006-01-02"), "date_ict": day, "message": "Run admitted after the issue due date."})
 	if err != nil {
 		return err
 	}

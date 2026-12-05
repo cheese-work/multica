@@ -770,6 +770,12 @@ var legacyClaudeCodeModelNotFoundReasons = map[string]bool{
 // reporting.
 func NormalizeDaemonReason(reason, rawError string) Reason {
 	rawError = WithoutCodebuddyProtocolSummary(rawError)
+	switch Reason(reason) {
+	case "", "agent_error", ReasonAgentUnknown, ReasonAgentProcessFailure:
+		if ProviderPolicyRefusalCompletion(rawError) {
+			return ReasonAgentProviderPolicyRefusal
+		}
+	}
 	if ResponseProtectionUnavailable(rawError) {
 		return ReasonAPIInvalidRequest
 	}

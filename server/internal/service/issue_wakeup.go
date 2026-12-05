@@ -2079,6 +2079,9 @@ func (s *IssueWakeupService) dispatch(ctx context.Context, prev db.IssueWakeup) 
 		if err == nil {
 			err = noteRunInserted(ctx, q, w.IssueID, task.ID)
 		}
+		if err == nil {
+			err = signalAdmittedOverdueRun(ctx, q, w.IssueID)
+		}
 	}
 	if err != nil {
 		return err

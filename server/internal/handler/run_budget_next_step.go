@@ -127,7 +127,7 @@ type runBudgetView struct {
 	OpenCard    *runBudgetCard `json:"open_card"`
 	NextCommand string         `json:"next_command,omitempty"`
 	// WeeklyRuns and WeeklyLimit are the weekly run guard's count and limit in
-	// force (CHE-6172); both are 0 when the guard is off. While the guard
+	// force (CHE-6172). While the guard
 	// refuses, Blocking names it.
 	RunGuardMode string `json:"run_guard_mode"`
 	StopLossMode string `json:"stop_loss_mode"`

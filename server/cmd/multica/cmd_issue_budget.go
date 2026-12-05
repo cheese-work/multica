@@ -307,6 +307,12 @@ func runIssueBudgetGet(cmd *cobra.Command, args []string) error {
 	if err := json.Unmarshal(raw, &snap); err != nil {
 		return fmt.Errorf("read run budget: %w", err)
 	}
+	if snap.RunGuardMode == "" {
+		snap.RunGuardMode = "unknown"
+	}
+	if snap.StopLossMode == "" {
+		snap.StopLossMode = "unknown"
+	}
 	fmt.Fprintf(os.Stdout, "weekly run guard: %d/%d runs in 7 days (mode: %s); stop-loss mode: %s\n", snap.WeeklyRuns, snap.WeeklyLimit, snap.RunGuardMode, snap.StopLossMode)
 	if !snap.Budgeted {
 		fmt.Fprintf(os.Stdout, "%s has no run budget\n", issueRef.Display)

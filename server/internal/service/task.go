@@ -1958,11 +1958,14 @@ func (s *TaskService) insertPreparedIssueTask(ctx context.Context, queries *db.Q
 		if err == nil {
 			err = noteRunInserted(ctx, queries, createParams.IssueID, task.ID)
 		}
+		if err == nil && origin == OriginDerived {
+			err = signalAdmittedOverdueRun(ctx, queries, createParams.IssueID)
+		}
 		if err == nil {
 			err = recordEnqueuedRole(ctx, queries, task)
 		}
 	} else {
-		task, err = createAgentTask(ctx, queries, createParams)
+		task, err = createAgentTask(ctx, queries, createParams, origin)
 	}
 	// Upstream blocker release: a task admitted here consumes the pending
 	// blockers_done wakeup in the same transaction, so the scheduler cannot wake
@@ -2054,7 +2057,7 @@ func (s *TaskService) EnqueueGuardLeaderTaskInTx(ctx context.Context, queries *d
 		return db.AgentTaskQueue{}, err
 	}
 	params.TriggerSummary = pgtype.Text{String: summary, Valid: true}
-	return createAgentTask(ctx, queries, params)
+	return createAgentTask(ctx, queries, params, OriginDerived)
 }
 
 func (s *TaskService) PublishTaskEnqueued(ctx context.Context, task db.AgentTaskQueue) {
@@ -2096,7 +2099,7 @@ func (s *TaskService) enqueuePreparedInTx(ctx context.Context, queries *db.Queri
 	params.RuntimeID = agent.RuntimeID
 	params.TriggerSummary = s.buildCommentTriggerSummary(ctx, queries, issue.WorkspaceID, params.TriggerCommentID)
 	gate.Apply(&params)
-	task, err := createAgentTask(ctx, queries, params)
+	task, err := createAgentTask(ctx, queries, params, origin)
 	if err != nil {
 		return task, err
 	}
@@ -2219,7 +2222,7 @@ func (s *TaskService) enqueueMentionTaskWithQueriesAndOverlay(ctx context.Contex
 		return db.AgentTaskQueue{}, attribution.Result{}, err
 	}
 	params.TriggerSummary = s.buildCommentTriggerSummary(ctx, queries, issue.WorkspaceID, params.TriggerCommentID)
-	task, err := createAgentTask(ctx, queries, params)
+	task, err := createAgentTask(ctx, queries, params, origin)
 	if err == nil {
 		notifyTaskEnqueued(ctx, task)
 	}
@@ -7302,6 +7305,9 @@ func (s *TaskService) failTask(ctx context.Context, guard *db.LockAgentTaskStart
 				if nerr := noteRunInserted(ctx, qtx, t.IssueID, child.ID); nerr != nil {
 					return nerr
 				}
+				if nerr := signalAdmittedOverdueRun(ctx, qtx, t.IssueID); nerr != nil {
+					return nerr
+				}
 				if rerr := CopyWorkflowRoleToRetry(ctx, qtx, t, child); rerr != nil {
 					return rerr
 				}
@@ -7526,7 +7532,7 @@ func (s *TaskService) failTask(ctx context.Context, guard *db.LockAgentTaskStart
 	// both sides of a cross-issue handoff.
 	if errMsg != "" && task.IssueID.Valid && retried == nil {
 		notice := redact.Text(errMsg)
-		if isGatewayClassFailureReason(failureReason) {
+		if isGatewayClassFailureReason(failureReason) || failureReason == string(taskfailure.ReasonAgentProviderPolicyRefusal) {
 			// CHE-4575: raw provider text may carry a mention link; a live
 			// agent mention would enqueue a run for a failure notice.
 			notice = strings.ReplaceAll(notice, "mention://agent/", "mention-agent://")
@@ -8113,6 +8119,9 @@ func (s *TaskService) maybeRetryFailedTask(ctx context.Context, parent db.AgentT
 		return nil, err
 	}
 	if err := noteRunInserted(ctx, qtx, parent.IssueID, child.ID); err != nil {
+		return nil, err
+	}
+	if err := signalAdmittedOverdueRun(ctx, qtx, parent.IssueID); err != nil {
 		return nil, err
 	}
 	s.submitRecoveryClaim(ctx, hold, qtx, child.ID)
