@@ -324,6 +324,9 @@ func runDecisionList(command *cobra.Command, _ []string) error {
 	if err := client.GetJSON(ctx, "/api/decisions?"+url.Values{"issue": {issue.ID}}.Encode(), &requests); err != nil {
 		return fmt.Errorf("list decisions: %w", err)
 	}
+	for _, request := range requests {
+		request["issue_identifier"] = issue.Display
+	}
 	return printDecisions(command, requests, true)
 }
 
@@ -338,7 +341,7 @@ func printDecisions(command *cobra.Command, requests []map[string]any, list bool
 	rows := make([][]string, 0, len(requests))
 	revoked := false
 	for _, request := range requests {
-		row := []string{strVal(request, "id"), strVal(request, "status"), strVal(request, "escalation_class"), strVal(request, "ask")}
+		row := []string{strVal(request, "issue_identifier"), decisionHeadline(strVal(request, "ask")), strVal(request, "status") + " / " + strVal(request, "escalation_class"), strVal(request, "card_link"), strVal(request, "id")}
 		if text := revokeSummary(request); text != "" {
 			revoked = true
 			row = append(row, text)
@@ -347,16 +350,26 @@ func printDecisions(command *cobra.Command, requests []map[string]any, list bool
 		}
 		rows = append(rows, row)
 	}
-	headers := []string{"ID", "STATUS", "CLASS", "ASK"}
+	headers := []string{"ISSUE", "DECISION", "STATUS / CLASS", "CARD", "ID"}
 	if revoked {
 		headers = append(headers, "REVOKED")
 	} else {
 		for i := range rows {
-			rows[i] = rows[i][:4]
+			rows[i] = rows[i][:5]
 		}
 	}
 	cli.PrintTable(os.Stdout, headers, rows)
 	return nil
+}
+
+func decisionHeadline(ask string) string {
+	if _, headline, ok := strings.Cut(ask, "**Decision**\n"); ok {
+		ask = headline
+	}
+	if headline, _, ok := strings.Cut(ask, "\n"); ok {
+		ask = headline
+	}
+	return oneLine(ask, 100)
 }
 
 // revokeSummary reads the revoke record of a decision: when (ICT), by whom, why.

@@ -159,6 +159,25 @@ func TestDecisionGetTableShowsTheRevokeRecord(test *testing.T) {
 	}
 }
 
+func TestDecisionListTableLeadsWithReadableContext(test *testing.T) {
+	command, _, _ := rootCmd.Find([]string{"decision", "get"})
+	_ = command.Flags().Set("output", "table")
+	test.Cleanup(func() { _ = command.Flags().Set("output", "json") })
+	out, err := captureStdout(test, func() error {
+		return printDecisions(command, []map[string]any{{
+			"id": "request-uuid", "issue_identifier": "CHE-42", "status": "open", "escalation_class": "reversible",
+			"ask": "Approve the change?\nlong details", "card_link": "/ws/chat?session=s&message=m",
+		}}, true)
+	})
+	if err != nil {
+		test.Fatal(err)
+	}
+	issue, decision, uuid := strings.Index(out, "CHE-42"), strings.Index(out, "Approve the change?"), strings.Index(out, "request-uuid")
+	if issue < 0 || decision < issue || uuid < decision || !strings.Contains(out, "/ws/chat?session=s&message=m") || strings.Contains(out, "long details") {
+		test.Fatalf("table should show concise human context before UUID: %q", out)
+	}
+}
+
 func TestPrintAskHintsDedupesAndKeepsStdoutShape(test *testing.T) {
 	var stderr bytes.Buffer
 	command := &cobra.Command{}
