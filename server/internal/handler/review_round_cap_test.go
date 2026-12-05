@@ -55,6 +55,13 @@ func (c roundCap) activity(t *testing.T, action, to string, minutesAgo int) {
 		c.issueID, c.agentID, action, to, minutesAgo)
 }
 
+func (c roundCap) changesRound(t *testing.T, minutesAgo int) {
+	t.Helper()
+	dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details, created_at)
+		SELECT workspace_id, id, 'agent', $2, 'review_changes_requested', '{}'::jsonb, now() - make_interval(mins => $3) FROM issue WHERE id = $1`,
+		c.issueID, c.agentID, minutesAgo)
+}
+
 func (c roundCap) enterReview(t *testing.T) {
 	t.Helper()
 	agentUpdateIssue(t, c.issueID, c.agentID, c.run, map[string]any{"status": "agent_review"}).Want(http.StatusOK)
@@ -84,7 +91,7 @@ func (c roundCap) status(t *testing.T) string {
 func TestRoundCap_FourthEntryIntoReviewGoesToNeedDecision(t *testing.T) {
 	c := newRoundCap(t)
 	for _, ago := range []int{300, 200, 100} {
-		c.activity(t, "status_changed", "agent_review", ago)
+		c.changesRound(t, ago)
 	}
 	c.enterReview(t)
 	if got := c.status(t); got != "need_decision" {
@@ -95,6 +102,20 @@ func TestRoundCap_FourthEntryIntoReviewGoesToNeedDecision(t *testing.T) {
 	dbfx.QueryRow(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'review_rounds_capped'`, c.issueID).Scan(&capped)
 	if capped != 1 {
 		t.Fatalf("review_rounds_capped rows = %d, want 1", capped)
+	}
+}
+
+func TestRoundCap_BlockedReviewEntriesDoNotCountAsChanges(t *testing.T) {
+	c := newRoundCap(t)
+	for _, ago := range []int{300, 200, 100} {
+		c.activity(t, "status_changed", "agent_review", ago)
+	}
+	c.enterReview(t)
+	if got := c.status(t); got != "agent_review" {
+		t.Fatalf("status after mechanical handoffs = %q, want agent_review", got)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM decision_request WHERE issue_id = $1 AND request_fingerprint LIKE 'server:review_rounds:%'`, c.issueID); n != 0 {
+		t.Fatalf("review-round decision cards = %d, want 0", n)
 	}
 }
 
@@ -125,10 +146,7 @@ func TestRoundCap_PassOrEarlierCapRestartsTheCount(t *testing.T) {
 	}
 }
 
-// A reviewer on another lab hands the work back by wakeup, not by a status move
-// (agent_review step 4b): the issue never re-enters agent_review, so only the
-// wakeup is counted. The 3rd CHANGES refuses the wakeup, moves the issue to
-// need_decision and opens the card (CHE-6192).
+// A reviewer wakeup is a handoff, not a CHANGES verdict, so it never trips the cap.
 
 // reviewerWakeup is the reviewer's run on agent_review handing the issue to the
 // author by wakeup.
@@ -166,7 +184,7 @@ func (c roundCap) wakeups(t *testing.T) int {
 	return dbfx.Count(t, `SELECT count(*) FROM issue_wakeup WHERE issue_id = $1`, c.issueID)
 }
 
-func TestRoundCap_ThirdReviewerWakeupGoesToNeedDecision(t *testing.T) {
+func TestRoundCap_ReviewerWakeupsDoNotCountAsChanges(t *testing.T) {
 	c := newRoundCap(t)
 	run := c.inReview(t)
 	author := otherReadyAgentID(t)
@@ -176,14 +194,16 @@ func TestRoundCap_ThirdReviewerWakeupGoesToNeedDecision(t *testing.T) {
 	if got := c.status(t); got != "agent_review" {
 		t.Fatalf("status after 2 wakeup rounds = %q, want agent_review", got)
 	}
-	c.reviewerWakeup(t, run, author).Want(http.StatusConflict)
-	if got := c.status(t); got != "need_decision" {
-		t.Fatalf("status after the 3rd wakeup round = %q, want need_decision", got)
+	c.reviewerWakeup(t, run, author).Want(http.StatusCreated)
+	if got := c.status(t); got != "agent_review" {
+		t.Fatalf("status after 3 handoff wakeups = %q, want agent_review", got)
 	}
-	if n := c.wakeups(t); n != 2 {
-		t.Fatalf("wakeups = %d, want 2: the 3rd must not wake the author", n)
+	if n := c.wakeups(t); n != 3 {
+		t.Fatalf("wakeups = %d, want 3", n)
 	}
-	c.wantCard(t, 3)
+	if n := dbfx.Count(t, `SELECT count(*) FROM decision_request WHERE issue_id = $1 AND request_fingerprint LIKE 'server:review_rounds:%'`, c.issueID); n != 0 {
+		t.Fatalf("review-round decision cards = %d, want 0", n)
+	}
 }
 
 // A wakeup to the reviewer's own agent, or one made outside agent_review, is
@@ -287,32 +307,35 @@ func (c roundCap) statusVerdict(t *testing.T, run string) *testutil.Response {
 	})
 }
 
-// One wakeup round and two status verdicts on one PR are three CHANGES rounds,
-// whichever way each was handed back.
-func TestRoundCap_MixedWakeupAndStatusRoundsCountOnePR(t *testing.T) {
+// A wakeup plus two status verdicts are only two CHANGES rounds.
+func TestRoundCap_HandoffDoesNotCountWithStatusVerdicts(t *testing.T) {
 	c, run := newReviewRun(t)
 	author := otherReadyAgentID(t)
 	c.reviewerWakeup(t, run, author).Want(http.StatusCreated)
 	c.statusVerdict(t, run).Want(http.StatusOK)
 	c.statusVerdict(t, run).Want(http.StatusOK)
-	if got := c.status(t); got != "need_decision" {
-		t.Fatalf("status after wakeup + 2 status verdicts = %q, want need_decision", got)
+	if got := c.status(t); got != "in_progress" {
+		t.Fatalf("status after wakeup + 2 status verdicts = %q, want in_progress", got)
 	}
-	c.wantCard(t, 3)
+	if n := dbfx.Count(t, `SELECT count(*) FROM decision_request WHERE issue_id = $1 AND request_fingerprint LIKE 'server:review_rounds:%'`, c.issueID); n != 0 {
+		t.Fatalf("review-round decision cards = %d, want 0", n)
+	}
 }
 
-// Two status verdicts then a wakeup: the wakeup is the third round.
-func TestRoundCap_StatusRoundsThenWakeupIsTheThirdRound(t *testing.T) {
+// Two status verdicts then a wakeup: the handoff does not become a third round.
+func TestRoundCap_StatusRoundsThenWakeupDoesNotCap(t *testing.T) {
 	c, run := newReviewRun(t)
 	author := otherReadyAgentID(t)
 	c.statusVerdict(t, run).Want(http.StatusOK)
 	c.statusVerdict(t, run).Want(http.StatusOK)
 	c.backToReview(t, run)
-	c.reviewerWakeup(t, run, author).Want(http.StatusConflict)
-	if got := c.status(t); got != "need_decision" {
-		t.Fatalf("status = %q, want need_decision", got)
+	c.reviewerWakeup(t, run, author).Want(http.StatusCreated)
+	if got := c.status(t); got != "agent_review" {
+		t.Fatalf("status = %q, want agent_review", got)
 	}
-	c.wantCard(t, 3)
+	if n := dbfx.Count(t, `SELECT count(*) FROM decision_request WHERE issue_id = $1 AND request_fingerprint LIKE 'server:review_rounds:%'`, c.issueID); n != 0 {
+		t.Fatalf("review-round decision cards = %d, want 0", n)
+	}
 }
 
 // Rounds of another PR on the same issue do not count: a replacement PR starts
@@ -332,7 +355,8 @@ func TestRoundCap_RoundsAreCountedPerPR(t *testing.T) {
 	}
 	c.runOnPR(t, run, first)
 	c.statusVerdict(t, run).Want(http.StatusOK)
+	c.statusVerdict(t, run).Want(http.StatusOK)
 	if got := c.status(t); got != "need_decision" {
-		t.Fatalf("status = %q, want need_decision: the first PR's 3rd round", got)
+		t.Fatalf("status = %q, want need_decision: the first PR's 3rd CHANGES verdict", got)
 	}
 }

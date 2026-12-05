@@ -3485,7 +3485,7 @@ func (q *Queries) CompleteAgentTask(ctx context.Context, arg CompleteAgentTaskPa
 
 const countChangesRoundsForPR = `-- name: CountChangesRoundsForPR :one
 SELECT count(*) FROM activity_log a
-WHERE a.issue_id = $1 AND a.action IN ('review_changes_requested', 'review_handoff_wakeup')
+WHERE a.issue_id = $1 AND a.action = 'review_changes_requested'
   AND COALESCE(a.details->>'pull_request_id', '') = $2::text
   AND a.created_at > COALESCE((
     SELECT max(m.created_at) FROM activity_log m
@@ -3498,7 +3498,7 @@ type CountChangesRoundsForPRParams struct {
 	PullRequestID string      `json:"pull_request_id"`
 }
 
-// CHANGES rounds of one PR lineage since the issue last passed review or hit the round cap (CHE-6192): a verdict by status move, or a reviewer's wakeup that hands the work to its author. A replacement PR starts at zero.
+// CHANGES rounds of one PR lineage since the issue last passed review or hit the round cap (CHE-6192). Only recorded CHANGES verdicts count; mechanical handoffs do not. A replacement PR starts at zero.
 func (q *Queries) CountChangesRoundsForPR(ctx context.Context, arg CountChangesRoundsForPRParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countChangesRoundsForPR, arg.IssueID, arg.PullRequestID)
 	var count int64
