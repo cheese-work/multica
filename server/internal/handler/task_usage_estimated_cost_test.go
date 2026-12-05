@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
+	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
@@ -34,9 +35,8 @@ func TestReportTaskUsagePersistsEstimatedTicksAndGuardsFinality(t *testing.T) {
 
 	metricsCollector := obsmetrics.NewBusinessMetrics()
 	h := *testHandler
-	tsCopy := *testHandler.TaskService
-	tsCopy.Metrics = metricsCollector
-	h.TaskService = &tsCopy
+	h.TaskService = service.NewTaskService(h.Queries, testPool, h.Hub, h.Bus)
+	h.TaskService.Metrics = metricsCollector
 
 	postUsage := func(body map[string]any, wantStatus int) {
 		t.Helper()
@@ -80,10 +80,10 @@ func TestReportTaskUsagePersistsEstimatedTicksAndGuardsFinality(t *testing.T) {
 				"cache_write_1h_tokens": 500_000,
 			},
 			{
-				"provider":      "grok",
-				"model":         "grok-4.5",
-				"input_tokens":  100_000,
-				"output_tokens": 20_000,
+				"provider":       "grok",
+				"model":          "grok-4.5",
+				"input_tokens":   100_000,
+				"output_tokens":  20_000,
 				"cost_usd_ticks": 3_500_000_000, // $0.35 authoritative
 			},
 			{

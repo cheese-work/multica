@@ -187,56 +187,56 @@ func TestGoAndTSPricingTableParity(t *testing.T) {
 		wantUSD  float64
 	}{
 		{
-			name: "opus-5.5 mixed 5m and 1h cache writes",
+			name:     "opus-5.5 mixed 5m and 1h cache writes",
 			provider: "claude", model: "claude-opus-5-5", tsKey: "claude-opus-5-5",
 			in: 100_000, out: 50_000, read: 2_000_000, wr: 500_000, wr1h: i64p(300_000),
 			// 0.1*4 + 0.05*20 + 2.0*0.20 + (0.3*8 + 0.2*5) = 0.4 + 1.0 + 0.4 + 3.4 = 5.20
 			wantUSD: 5.20,
 		},
 		{
-			name: "gpt-6.1-terra",
+			name:     "gpt-6.1-terra",
 			provider: "codex", model: "gpt-6.1-terra", tsKey: "gpt-6.1-terra",
 			in: 200_000, out: 40_000, read: 1_000_000, wr: 80_000,
 			// 0.2*1 + 0.04*5 + 1.0*0.05 + 0.08*1.25 = 0.2 + 0.2 + 0.05 + 0.1 = 0.55
 			wantUSD: 0.55,
 		},
 		{
-			name: "gpt-6.1-sol",
+			name:     "gpt-6.1-sol",
 			provider: "codex", model: "gpt-6.1-sol", tsKey: "gpt-6.1-sol",
 			in: 200_000, out: 40_000, read: 1_000_000, wr: 80_000,
 			// 0.2*2 + 0.04*10 + 1.0*0.10 + 0.08*2.50 = 0.4 + 0.4 + 0.1 + 0.2 = 1.10
 			wantUSD: 1.10,
 		},
 		{
-			name: "gpt-6-luna",
+			name:     "gpt-6-luna",
 			provider: "codex", model: "gpt-6-luna", tsKey: "gpt-6-luna",
 			in: 500_000, out: 100_000, read: 5_000_000, wr: 200_000,
 			// 0.5*0.10 + 0.1*0.50 + 5.0*0.01 + 0.2*0.125 = 0.05 + 0.05 + 0.05 + 0.025 = 0.175
 			wantUSD: 0.175,
 		},
 		{
-			name: "gemini-4-neon standard <=200K",
+			name:     "gemini-4-neon standard <=200K",
 			provider: "antigravity", model: "gemini-4-neon-high", tsKey: "gemini-4-neon",
 			in: 100_000, out: 20_000, read: 1_000_000, wr: 50_000, tier: ContextTierStandard,
 			// 0.1*3 + 0.02*15 + 1.0*0.15 + 0.05*3 = 0.3 + 0.3 + 0.15 + 0.15 = 0.90
 			wantUSD: 0.90,
 		},
 		{
-			name: "gemini-4-neon >200K tier",
+			name:     "gemini-4-neon >200K tier",
 			provider: "antigravity", model: "gemini-4-neon-high", tsKey: "gemini-4-neon",
 			in: 100_000, out: 20_000, read: 1_000_000, wr: 50_000, tier: ContextTierOver200K,
 			// 0.1*6 + 0.02*22.5 + 1.0*0.30 + 0.05*6 = 0.6 + 0.45 + 0.30 + 0.30 = 1.65
 			wantUSD: 1.65,
 		},
 		{
-			name: "gemini-4-carbon updated post-2026-11-30 standard <=200K",
+			name:     "gemini-4-carbon updated post-2026-11-30 standard <=200K",
 			provider: "antigravity", model: "gemini-4-carbon-high", tsKey: "gemini-4-carbon",
 			in: 100_000, out: 20_000, read: 1_000_000, wr: 50_000, tier: ContextTierStandard,
 			// 0.1*4 + 0.02*20 + 1.0*0.20 + 0.05*4 = 0.4 + 0.4 + 0.2 + 0.2 = 1.20
 			wantUSD: 1.20,
 		},
 		{
-			name: "gemini-4-carbon >200K tier",
+			name:     "gemini-4-carbon >200K tier",
 			provider: "antigravity", model: "gemini-4-carbon-high", tsKey: "gemini-4-carbon",
 			in: 100_000, out: 20_000, read: 1_000_000, wr: 50_000, tier: ContextTierOver200K,
 			// 0.1*8 + 0.02*30 + 1.0*0.40 + 0.05*8 = 0.8 + 0.6 + 0.4 + 0.4 = 2.20

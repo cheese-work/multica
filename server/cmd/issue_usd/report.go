@@ -123,14 +123,14 @@ type Report struct {
 type weekTTL struct{ unknown, total int64 }
 
 type modelCostAcc struct {
-	provider   string
-	model      string
-	in, out    int64
-	read, wr   int64
-	usd        float64
-	priced     bool
-	bases      []metrics.CostBasis
-	runs       map[string]struct{}
+	provider string
+	model    string
+	in, out  int64
+	read, wr int64
+	usd      float64
+	priced   bool
+	bases    []metrics.CostBasis
+	runs     map[string]struct{}
 }
 
 // runUSD prices one run using persisted authoritative/estimated ticks when

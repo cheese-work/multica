@@ -206,8 +206,8 @@ var modelPrices = map[string]ModelPrice{
 	// Moonshot Kimi K3 (platform.kimi.ai/docs/pricing/chat-k3 via models.dev
 	// providers/moonshotai/models/kimi-k3.toml). Moonshot bills no separate
 	// cache write, so CacheWritePerM mirrors Input.
-	"moonshotai:kimi-k2.6":     {Provider: "moonshotai", Model: "kimi-k2.6", InputPerM: 0.95, CacheReadPerM: 0.16, CacheWritePerM: 0.95, OutputPerM: 4.0},
-	"moonshotai:kimi-k3":       {Provider: "moonshotai", Model: "kimi-k3", InputPerM: 3.0, CacheReadPerM: 0.30, CacheWritePerM: 3.0, OutputPerM: 15.0},
+	"moonshotai:kimi-k2.6": {Provider: "moonshotai", Model: "kimi-k2.6", InputPerM: 0.95, CacheReadPerM: 0.16, CacheWritePerM: 0.95, OutputPerM: 4.0},
+	"moonshotai:kimi-k3":   {Provider: "moonshotai", Model: "kimi-k3", InputPerM: 3.0, CacheReadPerM: 0.30, CacheWritePerM: 3.0, OutputPerM: 15.0},
 	// Kimi K3.1 Pro (platform.kimi.ai/docs/pricing/chat via models.dev
 	// providers/moonshotai/models/kimi-k3.1-pro.toml, 2026-11-11); default 5m
 	// cache write is 1x Input, like kimi-k3.
