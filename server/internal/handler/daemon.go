@@ -5557,6 +5557,8 @@ type repositoryProgressEvidence struct {
 	} `json:"repositories"`
 }
 
+const repositoryProgressEvidenceScope = "real_git_worktrees_below_task_env_root_and_work_dir_excluding_codex_home"
+
 // sanitizeTaskCompleteRequest / sanitizeTaskFailRequest scrub every
 // caller-supplied string on a terminal task callback. Both request types are
 // flat bags of strings, so this is exhaustive by construction — but that also
@@ -5628,12 +5630,12 @@ func (h *Handler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 	// classifier must see exactly the text we are going to persist.
 	sanitizeTaskCompleteRequest(&req)
 	if req.RepositoryProgress == nil {
-		req.RepositoryProgress = &repositoryProgressEvidence{SchemaVersion: 1, State: "unknown", Scope: "real_git_worktrees_below_task_env_root", Reason: "runtime_did_not_report", Repositories: []struct {
+		req.RepositoryProgress = &repositoryProgressEvidence{SchemaVersion: 1, State: "unknown", Scope: repositoryProgressEvidenceScope, Reason: "runtime_did_not_report", Repositories: []struct {
 			Path       string `json:"path"`
 			BeforeHead string `json:"before_head,omitempty"`
 			AfterHead  string `json:"after_head,omitempty"`
 		}{}}
-	} else if req.RepositoryProgress.SchemaVersion != 1 || req.RepositoryProgress.Scope != "real_git_worktrees_below_task_env_root" || (req.RepositoryProgress.State != "changed" && req.RepositoryProgress.State != "unchanged" && req.RepositoryProgress.State != "unknown") || ((req.RepositoryProgress.State == "changed" || req.RepositoryProgress.State == "unchanged") && !req.RepositoryProgress.Complete) || (req.RepositoryProgress.State == "unknown" && req.RepositoryProgress.Complete) || req.RepositoryProgress.Repositories == nil {
+	} else if req.RepositoryProgress.SchemaVersion != 1 || req.RepositoryProgress.Scope != repositoryProgressEvidenceScope || (req.RepositoryProgress.State != "changed" && req.RepositoryProgress.State != "unchanged" && req.RepositoryProgress.State != "unknown") || ((req.RepositoryProgress.State == "changed" || req.RepositoryProgress.State == "unchanged") && !req.RepositoryProgress.Complete) || (req.RepositoryProgress.State == "unknown" && req.RepositoryProgress.Complete) || req.RepositoryProgress.Repositories == nil {
 		writeError(w, http.StatusBadRequest, "invalid repository progress evidence")
 		return
 	}
