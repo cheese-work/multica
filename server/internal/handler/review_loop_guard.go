@@ -256,7 +256,7 @@ func (h *Handler) guardChangesVerdict(ctx context.Context, q *db.Queries, prev d
 	if !validCategories(caller.findings, required) {
 		return errCategoryRequired
 	}
-	prID, _ := runReviewHead(caller.run)
+	prID, head := runReviewHead(caller.run)
 	prior, err := q.ListPriorChangesFindingsForPR(ctx, db.ListPriorChangesFindingsForPRParams{IssueID: prev.ID, PullRequestID: prID})
 	if err != nil {
 		return err
@@ -264,11 +264,18 @@ func (h *Handler) guardChangesVerdict(ctx context.Context, q *db.Queries, prev d
 	if newLateBlocker(caller.findings, prior) {
 		return errNewBlockerLate
 	}
-	earlier, err := q.CountChangesRoundsForPR(ctx, db.CountChangesRoundsForPRParams{IssueID: prev.ID, PullRequestID: prID})
+	earlier, err := q.CountChangesRoundsForReviewContext(ctx, db.CountChangesRoundsForReviewContextParams{IssueID: prev.ID, HasPr: prID != ""})
 	if err != nil {
 		return err
 	}
-	if earlier+1 >= maxChangesRounds && def.Has(statusNeedDecision) {
+	alreadyCounted := false
+	if prID != "" && head != "" {
+		alreadyCounted, err = q.HasChangesRoundForHead(ctx, db.HasChangesRoundForHeadParams{IssueID: prev.ID, HeadSha: head})
+		if err != nil {
+			return err
+		}
+	}
+	if !alreadyCounted && earlier+1 >= maxChangesRounds && def.Has(statusNeedDecision) {
 		params.Status = pgtype.Text{String: statusNeedDecision, Valid: true}
 	}
 	return nil
@@ -322,10 +329,9 @@ func (h *Handler) guardReviewerIndependence(ctx context.Context, q *db.Queries, 
 	return nil
 }
 
-// reviewRoundsCapped sends an agent's entry into agent_review to need_decision
-// once the issue has had maxChangesRounds reviews without a PASS (CHE-6192). It
-// counts entries, not CHANGES verdicts, so a reviewer who leaves through Blocked
-// or a wakeup cannot keep the loop going unseen.
+// reviewRoundsCapped sends an agent's entry from Blocked into agent_review to
+// need_decision after maxChangesRounds retries without a PASS (CHE-6192).
+// Ordinary author iterations do not consume this recovery-loop bound.
 func (h *Handler) reviewRoundsCapped(ctx context.Context, q *db.Queries, prev db.Issue, params *db.UpdateIssueParams, def *issueworkflow.Definition, caller workflowCaller) (bool, error) {
 	if !caller.agent || !params.Status.Valid || params.Status.String != statusAgentReview || prev.Status == statusAgentReview ||
 		!def.Has(statusAgentReview) || !def.Has(statusNeedDecision) {
@@ -393,9 +399,9 @@ func (w *workflowWrite) recordVerdict(ctx context.Context, q *db.Queries, moved 
 		return err
 	}
 	// The guard rewrote this CHANGES verdict to need_decision: it was the
-	// maxChangesRounds-th round of the PR. Record the cap so the count restarts
+	// maxChangesRounds-th distinct reviewed head. Record the cap so the count restarts
 	// and the card opens after the commit.
-	rounds, err := q.CountChangesRoundsForPR(ctx, db.CountChangesRoundsForPRParams{IssueID: prev.ID, PullRequestID: prID})
+	rounds, err := q.CountChangesRoundsForReviewContext(ctx, db.CountChangesRoundsForReviewContextParams{IssueID: prev.ID, HasPr: prID != ""})
 	if err != nil {
 		return err
 	}

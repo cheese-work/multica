@@ -48,11 +48,11 @@ func newRoundCap(t *testing.T) roundCap {
 }
 
 // activity inserts one earlier activity row, minutesAgo minutes old.
-func (c roundCap) activity(t *testing.T, action, to string, minutesAgo int) {
+func (c roundCap) activity(t *testing.T, action, from, to string, minutesAgo int) {
 	t.Helper()
 	dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details, created_at)
-		SELECT workspace_id, id, 'agent', $2, $3, jsonb_build_object('to', $4::text), now() - make_interval(mins => $5) FROM issue WHERE id = $1`,
-		c.issueID, c.agentID, action, to, minutesAgo)
+		SELECT workspace_id, id, 'agent', $2, $3, jsonb_build_object('from', $4::text, 'to', $5::text), now() - make_interval(mins => $6) FROM issue WHERE id = $1`,
+		c.issueID, c.agentID, action, from, to, minutesAgo)
 }
 
 func (c roundCap) enterReview(t *testing.T) {
@@ -84,7 +84,7 @@ func (c roundCap) status(t *testing.T) string {
 func TestRoundCap_FourthEntryIntoReviewGoesToNeedDecision(t *testing.T) {
 	c := newRoundCap(t)
 	for _, ago := range []int{300, 200, 100} {
-		c.activity(t, "status_changed", "agent_review", ago)
+		c.activity(t, "status_changed", "blocked", "agent_review", ago)
 	}
 	c.enterReview(t)
 	if got := c.status(t); got != "need_decision" {
@@ -98,13 +98,14 @@ func TestRoundCap_FourthEntryIntoReviewGoesToNeedDecision(t *testing.T) {
 	}
 }
 
-func TestRoundCap_ThirdEntryStillGoesToReview(t *testing.T) {
+func TestRoundCap_FourOrdinaryEntriesDoNotTripRecoveryBound(t *testing.T) {
 	c := newRoundCap(t)
-	c.activity(t, "status_changed", "agent_review", 200)
-	c.activity(t, "status_changed", "agent_review", 100)
+	for _, ago := range []int{300, 200, 100} {
+		c.activity(t, "status_changed", "in_progress", "agent_review", ago)
+	}
 	c.enterReview(t)
 	if got := c.status(t); got != "agent_review" {
-		t.Fatalf("status after the 3rd entry = %q, want agent_review", got)
+		t.Fatalf("status after the 4th ordinary entry = %q, want agent_review", got)
 	}
 }
 
@@ -113,10 +114,10 @@ func TestRoundCap_PassOrEarlierCapRestartsTheCount(t *testing.T) {
 	for _, marker := range []string{"review_passed", "review_rounds_capped"} {
 		t.Run(marker, func(t *testing.T) {
 			c := newRoundCap(t)
-			c.activity(t, "status_changed", "agent_review", 300)
-			c.activity(t, "status_changed", "agent_review", 250)
-			c.activity(t, "status_changed", "agent_review", 200)
-			c.activity(t, marker, "", 100)
+			c.activity(t, "status_changed", "blocked", "agent_review", 300)
+			c.activity(t, "status_changed", "blocked", "agent_review", 250)
+			c.activity(t, "status_changed", "blocked", "agent_review", 200)
+			c.activity(t, marker, "", "", 100)
 			c.enterReview(t)
 			if got := c.status(t); got != "agent_review" {
 				t.Fatalf("status = %q, want agent_review", got)
@@ -220,7 +221,7 @@ func TestRoundCap_WakeupRoundsAreCountedPerIssueAndEndAtPass(t *testing.T) {
 	run := c.inReview(t)
 	c.reviewerWakeup(t, run, author).Want(http.StatusCreated)
 	c.reviewerWakeup(t, run, author).Want(http.StatusCreated)
-	c.activity(t, "review_passed", "", 0)
+	c.activity(t, "review_passed", "", "", 0)
 	c.reviewerWakeup(t, run, author).Want(http.StatusCreated)
 	if got := c.status(t); got != "agent_review" {
 		t.Fatalf("status = %q, want agent_review: a PASS restarts the count", got)
@@ -315,24 +316,17 @@ func TestRoundCap_StatusRoundsThenWakeupIsTheThirdRound(t *testing.T) {
 	c.wantCard(t, 3)
 }
 
-// Rounds of another PR on the same issue do not count: a replacement PR starts
-// at zero.
-func TestRoundCap_RoundsAreCountedPerPR(t *testing.T) {
+// Replacing the PR does not reset the bounded CHANGES history.
+func TestRoundCap_ReplacementPRDoesNotResetRounds(t *testing.T) {
 	c, run := newReviewRun(t)
-	first := c.reviewerPR(t, run)
+	c.reviewerPR(t, run)
 	author := otherReadyAgentID(t)
 	c.reviewerWakeup(t, run, author).Want(http.StatusCreated)
 	c.statusVerdict(t, run).Want(http.StatusOK)
 	c.reviewerPR(t, run)
 	c.backToReview(t, run)
-	c.reviewerWakeup(t, run, author).Want(http.StatusCreated)
-	c.statusVerdict(t, run).Want(http.StatusOK)
-	if got := c.status(t); got != "in_progress" {
-		t.Fatalf("status = %q, want in_progress: 2 rounds on each of 2 PRs", got)
-	}
-	c.runOnPR(t, run, first)
-	c.statusVerdict(t, run).Want(http.StatusOK)
+	c.reviewerWakeup(t, run, author).Want(http.StatusConflict)
 	if got := c.status(t); got != "need_decision" {
-		t.Fatalf("status = %q, want need_decision: the first PR's 3rd round", got)
+		t.Fatalf("status = %q, want need_decision: third round across replacement PRs", got)
 	}
 }

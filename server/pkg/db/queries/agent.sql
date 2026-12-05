@@ -2562,10 +2562,12 @@ SELECT COALESCE((
 ), '')::text AS head_sha;
 
 -- name: CountReviewEntriesSinceLastVerdict :one
--- Entries into agent_review since the issue last passed review or hit the
--- round cap (CHE-6192). Counts every way back into review, not only CHANGES.
+-- Entries from Blocked into agent_review since the issue last passed review or
+-- hit the round cap. Ordinary author iterations and review retries do not
+-- consume this recovery-loop bound.
 SELECT count(*) FROM activity_log a
 WHERE a.issue_id = $1 AND a.action = 'status_changed' AND a.details->>'to' = 'agent_review'
+  AND a.details->>'from' = 'blocked'
   AND a.created_at > COALESCE((
     SELECT max(m.created_at) FROM activity_log m
     WHERE m.issue_id = $1 AND m.action IN ('review_passed', 'review_rounds_capped')
@@ -4027,15 +4029,41 @@ SET scheduling_paused_at = NULL, scheduling_paused_by = NULL, scheduling_paused_
 WHERE id = @id AND workspace_id = @workspace_id
 RETURNING *;
 
--- name: CountChangesRoundsForPR :one
--- CHANGES rounds of one PR lineage since the issue last passed review or hit the round cap (CHE-6192): a verdict by status move, or a reviewer's wakeup that hands the work to its author. A replacement PR starts at zero.
-SELECT count(*) FROM activity_log a
+-- name: CountChangesRoundsForReviewContext :one
+-- Distinct CHANGES heads across replacement PRs, or CHANGES verdicts without
+-- a PR, plus handoff wakeups in the matching context since PASS or round cap.
+SELECT count(DISTINCT COALESCE(NULLIF(a.details->>'head_sha', ''), 'activity:' || a.id::text)) FILTER (
+           WHERE @has_pr::bool AND a.action = 'review_changes_requested'
+             AND COALESCE(a.details->>'pull_request_id', '') <> ''
+       )
+     + count(*) FILTER (
+           WHERE NOT @has_pr::bool AND a.action = 'review_changes_requested'
+             AND COALESCE(a.details->>'pull_request_id', '') = ''
+       )
+     + count(*) FILTER (
+           WHERE a.action = 'review_handoff_wakeup'
+             AND (COALESCE(a.details->>'pull_request_id', '') <> '') = @has_pr::bool
+       )
+FROM activity_log a
 WHERE a.issue_id = $1 AND a.action IN ('review_changes_requested', 'review_handoff_wakeup')
-  AND COALESCE(a.details->>'pull_request_id', '') = sqlc.arg('pull_request_id')::text
   AND a.created_at > COALESCE((
     SELECT max(m.created_at) FROM activity_log m
     WHERE m.issue_id = $1 AND m.action IN ('review_passed', 'review_rounds_capped')
   ), '-infinity'::timestamptz);
+
+-- name: HasChangesRoundForHead :one
+-- Whether this head already consumed a CHANGES round since the last PASS or cap.
+SELECT EXISTS (
+    SELECT 1 FROM activity_log a
+    WHERE a.issue_id = @issue_id::uuid
+      AND a.action = 'review_changes_requested'
+      AND COALESCE(a.details->>'pull_request_id', '') <> ''
+      AND COALESCE(a.details->>'head_sha', '') = @head_sha::text
+      AND a.created_at > COALESCE((
+          SELECT max(m.created_at) FROM activity_log m
+          WHERE m.issue_id = @issue_id::uuid AND m.action IN ('review_passed', 'review_rounds_capped')
+      ), '-infinity'::timestamptz)
+);
 
 -- name: TaskPassedWorkOn :one
 -- Whether a run posted a comment on its issue, started another agent run

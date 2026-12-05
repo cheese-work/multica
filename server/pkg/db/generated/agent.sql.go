@@ -3483,27 +3483,39 @@ func (q *Queries) CompleteAgentTask(ctx context.Context, arg CompleteAgentTaskPa
 	return i, err
 }
 
-const countChangesRoundsForPR = `-- name: CountChangesRoundsForPR :one
-SELECT count(*) FROM activity_log a
+const countChangesRoundsForReviewContext = `-- name: CountChangesRoundsForReviewContext :one
+SELECT count(DISTINCT COALESCE(NULLIF(a.details->>'head_sha', ''), 'activity:' || a.id::text)) FILTER (
+           WHERE $2::bool AND a.action = 'review_changes_requested'
+             AND COALESCE(a.details->>'pull_request_id', '') <> ''
+       )
+     + count(*) FILTER (
+           WHERE NOT $2::bool AND a.action = 'review_changes_requested'
+             AND COALESCE(a.details->>'pull_request_id', '') = ''
+       )
+     + count(*) FILTER (
+           WHERE a.action = 'review_handoff_wakeup'
+             AND (COALESCE(a.details->>'pull_request_id', '') <> '') = $2::bool
+       )
+FROM activity_log a
 WHERE a.issue_id = $1 AND a.action IN ('review_changes_requested', 'review_handoff_wakeup')
-  AND COALESCE(a.details->>'pull_request_id', '') = $2::text
   AND a.created_at > COALESCE((
     SELECT max(m.created_at) FROM activity_log m
     WHERE m.issue_id = $1 AND m.action IN ('review_passed', 'review_rounds_capped')
   ), '-infinity'::timestamptz)
 `
 
-type CountChangesRoundsForPRParams struct {
-	IssueID       pgtype.UUID `json:"issue_id"`
-	PullRequestID string      `json:"pull_request_id"`
+type CountChangesRoundsForReviewContextParams struct {
+	IssueID pgtype.UUID `json:"issue_id"`
+	HasPr   bool        `json:"has_pr"`
 }
 
-// CHANGES rounds of one PR lineage since the issue last passed review or hit the round cap (CHE-6192): a verdict by status move, or a reviewer's wakeup that hands the work to its author. A replacement PR starts at zero.
-func (q *Queries) CountChangesRoundsForPR(ctx context.Context, arg CountChangesRoundsForPRParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countChangesRoundsForPR, arg.IssueID, arg.PullRequestID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
+// Distinct CHANGES heads across replacement PRs, or CHANGES verdicts without
+// a PR, plus handoff wakeups in the matching context since PASS or round cap.
+func (q *Queries) CountChangesRoundsForReviewContext(ctx context.Context, arg CountChangesRoundsForReviewContextParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countChangesRoundsForReviewContext, arg.IssueID, arg.HasPr)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const countDelegatedFailureRecoveryTasks = `-- name: CountDelegatedFailureRecoveryTasks :one
@@ -3526,14 +3538,16 @@ func (q *Queries) CountDelegatedFailureRecoveryTasks(ctx context.Context, failed
 const countReviewEntriesSinceLastVerdict = `-- name: CountReviewEntriesSinceLastVerdict :one
 SELECT count(*) FROM activity_log a
 WHERE a.issue_id = $1 AND a.action = 'status_changed' AND a.details->>'to' = 'agent_review'
+  AND a.details->>'from' = 'blocked'
   AND a.created_at > COALESCE((
     SELECT max(m.created_at) FROM activity_log m
     WHERE m.issue_id = $1 AND m.action IN ('review_passed', 'review_rounds_capped')
   ), '-infinity'::timestamptz)
 `
 
-// Entries into agent_review since the issue last passed review or hit the
-// round cap (CHE-6192). Counts every way back into review, not only CHANGES.
+// Entries from Blocked into agent_review since the issue last passed review or
+// hit the round cap. Ordinary author iterations and review retries do not
+// consume this recovery-loop bound.
 func (q *Queries) CountReviewEntriesSinceLastVerdict(ctx context.Context, issueID pgtype.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countReviewEntriesSinceLastVerdict, issueID)
 	var count int64
@@ -7415,6 +7429,33 @@ func (q *Queries) HasActiveTaskForIssueAndAgentInThread(ctx context.Context, arg
 	var has_active bool
 	err := row.Scan(&has_active)
 	return has_active, err
+}
+
+const hasChangesRoundForHead = `-- name: HasChangesRoundForHead :one
+SELECT EXISTS (
+    SELECT 1 FROM activity_log a
+    WHERE a.issue_id = $1::uuid
+      AND a.action = 'review_changes_requested'
+      AND COALESCE(a.details->>'pull_request_id', '') <> ''
+      AND COALESCE(a.details->>'head_sha', '') = $2::text
+      AND a.created_at > COALESCE((
+          SELECT max(m.created_at) FROM activity_log m
+          WHERE m.issue_id = $1::uuid AND m.action IN ('review_passed', 'review_rounds_capped')
+      ), '-infinity'::timestamptz)
+)
+`
+
+type HasChangesRoundForHeadParams struct {
+	IssueID pgtype.UUID `json:"issue_id"`
+	HeadSha string      `json:"head_sha"`
+}
+
+// Whether this head already consumed a CHANGES round since the last PASS or cap.
+func (q *Queries) HasChangesRoundForHead(ctx context.Context, arg HasChangesRoundForHeadParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasChangesRoundForHead, arg.IssueID, arg.HeadSha)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const hasPendingAssignmentTaskForAgent = `-- name: HasPendingAssignmentTaskForAgent :one
