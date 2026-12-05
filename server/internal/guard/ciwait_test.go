@@ -48,7 +48,7 @@ func TestCIWaitCallsAreDenied(t *testing.T) {
 			if !strings.HasPrefix(errs, "guard: ") || strings.Count(errs, "\n") != 1 || !strings.Contains(errs, "multica issue wakeup create") {
 				t.Errorf("line %q must be one guard line with the wakeup command", errs)
 			}
-			var rec logRecord
+			var rec LogRecord
 			if err := json.Unmarshal([]byte(strings.TrimSpace(log)), &rec); err != nil || rec.Action != KindRefused || rec.Plugin != "ci-wait" {
 				t.Errorf("decision log %q: %+v %v", log, rec, err)
 			}

@@ -111,7 +111,9 @@ func refuse(code int, format string, a ...any) decision {
 	return decision{kind: KindRefused, code: code, done: true, line: fmt.Sprintf(format, a...)}
 }
 
-type logRecord struct {
+// LogRecord is the metadata-only envelope shared by guarded tools and direct
+// CLI checks. Callers must never put raw argv or input content in Note or Line.
+type LogRecord struct {
 	Time   string `json:"time"`
 	Plugin string `json:"plugin"`
 	Action string `json:"action"`
@@ -120,6 +122,19 @@ type logRecord struct {
 	Line   string `json:"line"`
 	Issue  string `json:"issue,omitempty"`
 	Note   string `json:"note,omitempty"`
+}
+
+// WriteLogRecord writes one JSON record using the guard log envelope.
+func WriteLogRecord(w io.Writer, record LogRecord) error {
+	if w == nil {
+		return nil
+	}
+	b, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(w, "%s\n", b)
+	return err
 }
 
 // Exec runs tool with args under the policy and returns the exit code the
@@ -251,11 +266,9 @@ func (e *Engine) log(pl *Plugin, tool string, args []string, d decision) {
 	if d.sub != "" {
 		sub = d.sub
 	}
-	b, err := json.Marshal(logRecord{Time: time.Now().UTC().Format(time.RFC3339), Plugin: pl.Name,
+	err := WriteLogRecord(e.Log, LogRecord{Time: time.Now().UTC().Format(time.RFC3339), Plugin: pl.Name,
 		Action: d.kind, Tool: tool, Sub: sub, Line: d.line, Issue: d.issue, Note: d.note})
-	if err == nil {
-		fmt.Fprintf(e.Log, "%s\n", b)
-	}
+	_ = err
 }
 
 // ghCore lists the built-in gh commands; an alias cannot shadow them, so only
