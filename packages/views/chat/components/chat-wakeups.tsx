@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AlarmClock, Clock, RotateCcw, X } from "@multica/ui/icons";
@@ -25,23 +25,47 @@ export function useChatWakeups(sessionId: string | null | undefined): ChatWakeup
   return sessionId ? data ?? EMPTY : EMPTY;
 }
 
-/** Re-renders on a coarse clock so countdowns stay roughly current. */
-function useNow(intervalMs = 30_000): number {
-  const [now, setNow] = useState(() => Math.floor(Date.now() / intervalMs) * intervalMs);
-  useEffect(() => {
-    const update = () => setNow(Math.floor(Date.now() / intervalMs) * intervalMs);
-    const delay = intervalMs - (Date.now() % intervalMs);
-    let interval: ReturnType<typeof setInterval> | undefined;
-    const timeout = setTimeout(() => {
-      update();
-      interval = setInterval(update, intervalMs);
+const CLOCK_INTERVAL = 30_000;
+let clockNow: number | undefined;
+let clockTimeout: ReturnType<typeof setTimeout> | undefined;
+let clockInterval: ReturnType<typeof setInterval> | undefined;
+const clockListeners = new Set<() => void>();
+
+function readClock(): number {
+  clockNow ??= Math.floor(Date.now() / CLOCK_INTERVAL) * CLOCK_INTERVAL;
+  return clockNow;
+}
+
+function updateClock() {
+  const next = Math.floor(Date.now() / CLOCK_INTERVAL) * CLOCK_INTERVAL;
+  if (next === clockNow) return;
+  clockNow = next;
+  for (const listener of clockListeners) listener();
+}
+
+function subscribeClock(listener: () => void): () => void {
+  clockListeners.add(listener);
+  if (clockListeners.size === 1) {
+    updateClock();
+    const delay = CLOCK_INTERVAL - (Date.now() % CLOCK_INTERVAL);
+    clockTimeout = setTimeout(() => {
+      updateClock();
+      clockInterval = setInterval(updateClock, CLOCK_INTERVAL);
     }, delay);
-    return () => {
-      clearTimeout(timeout);
-      if (interval) clearInterval(interval);
-    };
-  }, [intervalMs]);
-  return now;
+  }
+  return () => {
+    clockListeners.delete(listener);
+    if (clockListeners.size !== 0) return;
+    if (clockTimeout) clearTimeout(clockTimeout);
+    if (clockInterval) clearInterval(clockInterval);
+    clockTimeout = undefined;
+    clockInterval = undefined;
+  };
+}
+
+/** One aligned coarse clock keeps every wakeup countdown in sync. */
+function useNow(): number {
+  return useSyncExternalStore(subscribeClock, readClock, readClock);
 }
 
 function relativeTime(locale: string, targetIso: string | null | undefined, now: number): string {

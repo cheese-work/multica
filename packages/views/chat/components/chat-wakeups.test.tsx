@@ -188,6 +188,29 @@ describe("ChatWakeupCards", () => {
     vi.useRealTimers();
   });
 
+  it("keeps separately mounted cards and strip on the same tick across a clock boundary", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-06T00:00:29.999Z"));
+    const item = wakeup({
+      id: "boundary",
+      fire_at: "2026-12-06T00:10:31.000Z",
+      kind: "at",
+      expires_at: "2026-12-06T00:20:00.000Z",
+    });
+    const cards = renderWithI18n(<ChatWakeupCards wakeups={[item]} />);
+    vi.setSystemTime(new Date("2026-12-06T00:00:30.001Z"));
+    const strip = renderWithI18n(<ChatWakeupStrip sessionId="session-1" wakeups={[item]} />);
+
+    const timing = screen.getAllByText(/in 10 minutes|in 11 minutes/);
+    expect(timing).toHaveLength(2);
+    expect(timing[0]!.textContent?.match(/in \d+ minutes/)?.[0]).toBe(
+      timing[1]!.textContent?.match(/in \d+ minutes/)?.[0],
+    );
+    cards.unmount();
+    strip.unmount();
+    vi.useRealTimers();
+  });
+
   it("shows the promise and its state under the reply", () => {
     renderWithI18n(
       <ChatWakeupCards
