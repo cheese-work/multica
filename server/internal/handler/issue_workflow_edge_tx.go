@@ -110,6 +110,7 @@ func (h *Handler) moveIssueOnEdgeTxAs(ctx context.Context, q *db.Queries, issue 
 		trigger, willRun = th.IssueService.WillEnqueueRun(ctx, service.IssueTriggerInput{
 			Issue: updated, PrevStatus: issue.Status, AssigneeChanged: true, StatusChanged: true, EnteredHandoffStep: true,
 		}, service.IssueTriggerProbe{})
+		willRun = willRun && !handoff.suppressRun
 	}
 	// One close check before the run is enqueued (CHE-7671): a clean issue that
 	// enters an auto-close step takes its done edge in this transaction, and one
@@ -135,7 +136,11 @@ func (h *Handler) moveIssueOnEdgeTxAs(ctx context.Context, q *db.Queries, issue 
 	}
 	var handoffDetails map[string]string
 	if handoff != nil {
-		handoffDetails = workflowHandoffPayload(updated, handoff, th.workflowHandoffBrief(ctx, updated, handoff), willRun, "")
+		reason := ""
+		if handoff.reviewHeadAnswered != nil {
+			reason = "review_head_answered"
+		}
+		handoffDetails = workflowHandoffPayload(updated, handoff, th.workflowHandoffBrief(ctx, updated, handoff), willRun, reason)
 	}
 	// The block an exhausted budget causes is a consequence of exhaustion, and
 	// it lands before the window's exhaustion claim: it must not grant. The

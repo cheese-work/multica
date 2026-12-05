@@ -228,7 +228,7 @@ func (h *Handler) pickReviewer(ctx context.Context, q *db.Queries, workspaceID p
 // step (agent_review), whose resolved agent could be the author (RGS-1).
 func holdsReviewerRule(step issueworkflow.Step) bool {
 	return step.Handler.Type == issueworkflow.HandlerReviewer ||
-		(step.Handler.Type == issueworkflow.HandlerSameAs && step.StatusKey == statusAgentReview)
+		((step.Handler.Type == issueworkflow.HandlerSameAs || step.Handler.Type == issueworkflow.HandlerAgent) && step.StatusKey == statusAgentReview)
 }
 
 // checkReviewerAssignee holds the effective assignee of a reviewer step, after
