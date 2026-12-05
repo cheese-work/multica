@@ -108,6 +108,7 @@ interface ChatMessageListProps {
   enterTransition?: ChatMessageEnterTransition | null;
   /** The list became visible to the reader — on reveal, and on each reactivation after it. */
   onRevealed?: () => void;
+  onFollowingChange?: (following: boolean) => void;
   messages: ChatMessage[];
   continuedFromSessionId?: string | null;
   continuedIntoSessionId?: string | null;
@@ -482,6 +483,7 @@ export function ChatMessageList({
   revealKey = null,
   enterTransition = null,
   onRevealed,
+  onFollowingChange,
   messages,
   continuedFromSessionId,
   continuedIntoSessionId,
@@ -531,6 +533,7 @@ export function ChatMessageList({
     active,
     revealKey,
   );
+  useEffect(() => onFollowingChange?.(isFollowing), [isFollowing, onFollowingChange]);
   useEffect(() => {
     if (active && hasReachedLiveEnd) onRevealed?.();
   }, [active, hasReachedLiveEnd, onRevealed]);
@@ -1387,14 +1390,14 @@ const MessageBubble = memo(function MessageBubble({
     );
   }
 
-  // A fired wakeup is a system event, not something the member typed.
-  if (message.scheduled_wakeup) {
-    return <WakeupEventRow wakeup={message.scheduled_wakeup} />;
-  }
-
   // A wakeup turn's input is the runtime's, not something the person wrote.
   if (message.message_kind === "wakeup") {
     return <ChatWakeupDivider message={message} wakeup={wakeup} />;
+  }
+
+  // Older persisted event messages have no message_kind; keep their event row.
+  if (message.scheduled_wakeup) {
+    return <WakeupEventRow wakeup={message.scheduled_wakeup} />;
   }
 
   if (message.role === "user") {

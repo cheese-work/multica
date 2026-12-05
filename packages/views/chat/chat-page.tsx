@@ -36,7 +36,7 @@ import {
 } from "./components/chat-message-list";
 import { ChatInput } from "./components/chat-input";
 import { ChatQueue } from "./components/chat-queue";
-import { ChatWakeupStrip, useChatWakeups } from "./components/chat-wakeups";
+import { ChatWakeupStrip, hideWakeupsOnTrailingCard, useChatWakeups } from "./components/chat-wakeups";
 import { ChatThreadList } from "./components/chat-thread-list";
 import { ChatSessionHeader } from "./components/chat-session-header";
 import { useChatRename } from "./components/use-chat-rename";

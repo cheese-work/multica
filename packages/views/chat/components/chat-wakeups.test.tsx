@@ -156,6 +156,28 @@ describe("ChatWakeupDivider", () => {
 });
 
 describe("ChatWakeupCards", () => {
+  it("keeps the card and strip countdowns on the same clock tick", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-06T00:00:00.000Z"));
+    const item = wakeup({
+      id: "shared",
+      fire_at: "2026-12-06T00:10:31.000Z",
+      kind: "at",
+      expires_at: "2026-12-06T00:20:00.000Z",
+    });
+    renderWithI18n(
+      <>
+        <ChatWakeupCards wakeups={[item]} />
+        <ChatWakeupStrip sessionId="session-1" wakeups={[item]} />
+      </>,
+    );
+
+    const timing = screen.getAllByText(/in 10 minutes|in 11 minutes/);
+    expect(timing).toHaveLength(2);
+    expect(timing[0]).toHaveTextContent(timing[1]!.textContent!);
+    vi.useRealTimers();
+  });
+
   it("shows the promise and its state under the reply", () => {
     renderWithI18n(
       <ChatWakeupCards

@@ -27,10 +27,19 @@ export function useChatWakeups(sessionId: string | null | undefined): ChatWakeup
 
 /** Re-renders on a coarse clock so countdowns stay roughly current. */
 function useNow(intervalMs = 30_000): number {
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState(() => Math.floor(Date.now() / intervalMs) * intervalMs);
   useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), intervalMs);
-    return () => clearInterval(id);
+    const update = () => setNow(Math.floor(Date.now() / intervalMs) * intervalMs);
+    const delay = intervalMs - (Date.now() % intervalMs);
+    let interval: ReturnType<typeof setInterval> | undefined;
+    const timeout = setTimeout(() => {
+      update();
+      interval = setInterval(update, intervalMs);
+    }, delay);
+    return () => {
+      clearTimeout(timeout);
+      if (interval) clearInterval(interval);
+    };
   }, [intervalMs]);
   return now;
 }
@@ -436,4 +445,13 @@ export function useWakeupsBySourceTask(wakeups: ChatWakeup[] | undefined) {
     }
     return map;
   }, [wakeups]);
+}
+
+export function hideWakeupsOnTrailingCard(
+  wakeups: ChatWakeup[],
+  latestTaskId: string | null | undefined,
+  isFollowing: boolean,
+): ChatWakeup[] {
+  if (!latestTaskId || !isFollowing) return wakeups;
+  return wakeups.filter((wakeup) => wakeup.source_task_id !== latestTaskId);
 }

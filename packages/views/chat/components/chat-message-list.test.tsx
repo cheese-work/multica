@@ -1210,6 +1210,42 @@ describe("ChatMessageList onboarding kickoff", () => {
 });
 
 describe("ChatMessageList wakeup turns", () => {
+  it("uses the upstream divider when a wakeup turn also carries legacy scheduled data", async () => {
+    const now = Date.now();
+    render(
+      <I18nProvider locale="en" resources={TEST_RESOURCES}>
+        <QueryClientProvider client={new QueryClient()}>
+          <ChatMessageList
+            messages={[{
+              id: "wake-input",
+              chat_session_id: "s1",
+              role: "user",
+              content: "",
+              task_id: "task-2",
+              created_at: new Date(now).toISOString(),
+              message_kind: "wakeup",
+              wakeup_id: "w-1",
+              scheduled_wakeup: {
+                id: "w-1",
+                agent_id: "agent-1",
+                title: "PR #42 merged",
+                instruction: "Report",
+                fire_at: new Date(now).toISOString(),
+                created_at: new Date(now - 60_000).toISOString(),
+              },
+            }]}
+            pendingTask={null}
+            availability="online"
+            wakeups={[]}
+          />
+        </QueryClientProvider>
+      </I18nProvider>,
+    );
+
+    expect(document.querySelector('[data-slot="chat-wakeup-divider"]')).toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: "Scheduled wakeup fired" })).not.toBeInTheDocument();
+  });
+
   it("renders the wakeup input as a divider and the creating reply's card", async () => {
     const now = Date.now();
     render(

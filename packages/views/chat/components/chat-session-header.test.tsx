@@ -28,7 +28,7 @@ vi.mock("../../common/actor-avatar", () => ({
 }));
 
 vi.mock("./chat-wakeups", () => ({
-  ChatWakeupHeaderButton: () => null,
+  ChatWakeupHeaderButton: () => <span data-testid="upstream-wakeups" />,
   useChatWakeups: () => [],
 }));
 
@@ -40,7 +40,7 @@ vi.mock("../../navigation", () => ({
 }));
 
 vi.mock("./open-decisions-badge", () => ({ OpenDecisionsBadge: () => null }));
-vi.mock("./scheduled-wakeups-chip", () => ({ ScheduledWakeupsChip: () => null }));
+vi.mock("./scheduled-wakeups-chip", () => ({ ScheduledWakeupsChip: () => <span data-testid="fork-wakeups" /> }));
 
 import { ChatSessionHeader } from "./chat-session-header";
 
@@ -64,6 +64,17 @@ const session: ChatSession = {
 };
 
 describe("ChatSessionHeader breadcrumb", () => {
+  it("uses the upstream wakeup control without the duplicate fork chip", () => {
+    render(
+      <I18nProvider locale="en" resources={TEST_RESOURCES}>
+        <ChatSessionHeader session={session} agent={null} />
+      </I18nProvider>,
+    );
+
+    expect(screen.getByTestId("upstream-wakeups")).toBeInTheDocument();
+    expect(screen.queryByTestId("fork-wakeups")).not.toBeInTheDocument();
+  });
+
   it("leads with the agent as a link to its page, then the chat title", () => {
     const agent = { id: "agent-1", name: "Lambda" } as Agent;
     render(
