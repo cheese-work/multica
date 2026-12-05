@@ -144,6 +144,7 @@ import { RunLifecycleDemo } from "@/components/demos/run-lifecycle-demo";
 | `provider_quota_limit` | 配额或余额用尽 | 充值或更换账号 |
 | `provider_capacity_or_rate_limit` | 限流或容量不足 | 稍后重试 |
 | `provider_server_error` | 模型服务端错误（5xx） | 稍后重试 |
+| `provider_policy_refusal` | 提供商出于安全原因拒绝请求 | 检查请求，必要时重新措辞 |
 | `provider_network` | 到模型服务的网络故障 | 会自动重试；持续出现时检查执行电脑的网络 |
 | `model_not_found_or_unavailable` | 模型不存在或当前不可用 | 在智能体设置中改选可用模型 |
 | `context_overflow` | 上下文超出模型窗口 | 缩小任务范围或减少输入内容 |
@@ -205,6 +206,10 @@ Trae CLI 确认发生 `llm response empty stream` 断流时，只有 daemon 能�
 | 工具网络中断 | 最多 3 次，最后一次延迟约 5 秒发起 |
 
 其余失败原因（鉴权、额度、配置、模型等）都不会自动重试，需要先处理原因再手动重试。
+
+## 运行限制可见性
+
+`multica issue budget get` 也会显示 `run_guard_mode` 和 `stop_loss_mode`；`off` 表示对应限制不会强制执行。已开始的议题过期后，如果派生运行或唤醒获准运行，Multica 会按议题和 ICT 日期每天记录一条逾期信号，并在代理决策简报中显示议题和截止日期。仅包含提供商网络安全拒绝的输出会记录为运行失败，而不是已完成的回复。
 
 ## 接下来
 

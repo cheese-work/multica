@@ -167,3 +167,8 @@ WHERE issue_id = @issue_id
   AND action = 'squad_handoff'
   AND details->>'kind' = 'member'
   AND created_at > @since;
+
+-- name: CountOverdueRunSignals :one
+SELECT count(*) FROM activity_log
+WHERE issue_id = $1 AND action = 'overdue_run'
+  AND created_at >= $2 AND created_at < $3;

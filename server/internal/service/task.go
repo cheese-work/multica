@@ -1958,11 +1958,14 @@ func (s *TaskService) insertPreparedIssueTask(ctx context.Context, queries *db.Q
 		if err == nil {
 			err = noteRunInserted(ctx, queries, createParams.IssueID, task.ID)
 		}
+		if err == nil && origin == OriginDerived {
+			err = signalAdmittedOverdueRun(ctx, queries, createParams.IssueID)
+		}
 		if err == nil {
 			err = recordEnqueuedRole(ctx, queries, task)
 		}
 	} else {
-		task, err = createAgentTask(ctx, queries, createParams)
+		task, err = createAgentTask(ctx, queries, createParams, origin)
 	}
 	// Upstream blocker release: a task admitted here consumes the pending
 	// blockers_done wakeup in the same transaction, so the scheduler cannot wake
@@ -2054,7 +2057,7 @@ func (s *TaskService) EnqueueGuardLeaderTaskInTx(ctx context.Context, queries *d
 		return db.AgentTaskQueue{}, err
 	}
 	params.TriggerSummary = pgtype.Text{String: summary, Valid: true}
-	return createAgentTask(ctx, queries, params)
+	return createAgentTask(ctx, queries, params, OriginDerived)
 }
 
 func (s *TaskService) PublishTaskEnqueued(ctx context.Context, task db.AgentTaskQueue) {
@@ -2096,7 +2099,7 @@ func (s *TaskService) enqueuePreparedInTx(ctx context.Context, queries *db.Queri
 	params.RuntimeID = agent.RuntimeID
 	params.TriggerSummary = s.buildCommentTriggerSummary(ctx, queries, issue.WorkspaceID, params.TriggerCommentID)
 	gate.Apply(&params)
-	task, err := createAgentTask(ctx, queries, params)
+	task, err := createAgentTask(ctx, queries, params, origin)
 	if err != nil {
 		return task, err
 	}
@@ -2219,7 +2222,7 @@ func (s *TaskService) enqueueMentionTaskWithQueriesAndOverlay(ctx context.Contex
 		return db.AgentTaskQueue{}, attribution.Result{}, err
 	}
 	params.TriggerSummary = s.buildCommentTriggerSummary(ctx, queries, issue.WorkspaceID, params.TriggerCommentID)
-	task, err := createAgentTask(ctx, queries, params)
+	task, err := createAgentTask(ctx, queries, params, origin)
 	if err == nil {
 		notifyTaskEnqueued(ctx, task)
 	}
@@ -5625,15 +5628,12 @@ func (s *TaskService) ClaimTasksForRuntimesWithNonDMLimit(ctx context.Context, r
 	// promoted task would sit unclaimed until the empty key's TTL. Also emits
 	// the deferred→queued UI event and the enqueue analytics sample.
 	s.cancelSupersededDeferredRetries(ctx, uniqueIDs)
-	promoted, err := s.Queries.PromoteDueDeferredTasksForRuntimes(ctx, db.PromoteDueDeferredTasksForRuntimesParams{
-		RuntimeIds:       uniqueIDs,
-		RuntimeStaleSecs: RuntimeClaimFreshnessSeconds,
-	})
-	if isDuplicatePendingTaskErr(err) {
+	promoted, err := s.promoteDueDeferredTasks(ctx, uniqueIDs)
+	if isDuplicatePendingTaskErr(err) || errors.Is(err, errDeferredPromotionBusy) {
 		// Same tolerance as the single-runtime path, and it matters more here:
 		// one contended row would otherwise fail the claim for EVERY runtime in
 		// the batch. Promote nothing this tick and let the claim continue.
-		slog.Info("promote deferred tasks (batch): slot taken by a concurrent enqueue, skipping this tick")
+		slog.Info("promote deferred tasks (batch): concurrent work, skipping this tick")
 		promoted = nil
 	} else if err != nil {
 		s.recordClaimDecision(pgtype.UUID{}, pgtype.UUID{}, "error_promote_deferred", claimScope{claimPath: claimPathBatch}, claimDecisionDetail{})
@@ -5927,17 +5927,14 @@ func (s *TaskService) cancelSupersededDeferredRetries(ctx context.Context, runti
 
 func (s *TaskService) PromoteDueDeferredTasksForRuntime(ctx context.Context, runtimeID pgtype.UUID) error {
 	s.cancelSupersededDeferredRetries(ctx, []pgtype.UUID{runtimeID})
-	tasks, err := s.Queries.PromoteDueDeferredTasksForRuntime(ctx, db.PromoteDueDeferredTasksForRuntimeParams{
-		RuntimeID:        runtimeID,
-		RuntimeStaleSecs: RuntimeClaimFreshnessSeconds,
-	})
-	if isDuplicatePendingTaskErr(err) {
+	tasks, err := s.promoteDueDeferredTasks(ctx, []pgtype.UUID{runtimeID})
+	if isDuplicatePendingTaskErr(err) || errors.Is(err, errDeferredPromotionBusy) {
 		// The NOT EXISTS fence inside the query cannot see an enqueue that has
 		// not committed yet, so a rerun landing in the same instant still
 		// collides here. One row losing its slot must not fail the whole claim:
 		// the row stays deferred and the next tick — by which time the rerun is
 		// visible — skips it cleanly. Costs one poll interval, never a stall.
-		slog.Info("promote due deferred tasks: slot taken by a concurrent enqueue, skipping this tick",
+		slog.Info("promote due deferred tasks: concurrent work, skipping this tick",
 			"runtime_id", util.UUIDToString(runtimeID))
 		return nil
 	}
@@ -5954,6 +5951,77 @@ func (s *TaskService) PromoteDueDeferredTasksForRuntime(ctx context.Context, run
 		s.NotifyTaskEnqueued(ctx, task)
 	}
 	return nil
+}
+
+var errDeferredPromotionBusy = errors.New("deferred promotion issue lock busy")
+
+// promoteDueDeferredTasks commits promotion and overdue signals together. A
+// nonblocking issue lock avoids waiting while holding task locks: an enqueue
+// may hold the issue lock and be waiting for one of those tasks. Contention
+// rolls back the promotion so a later poll can retry it.
+func (s *TaskService) promoteDueDeferredTasks(ctx context.Context, runtimeIDs []pgtype.UUID) ([]db.AgentTaskQueue, error) {
+	if s.TxStarter == nil {
+		return nil, errors.New("deferred promotion requires transaction support")
+	}
+	tx, err := s.TxStarter.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := s.Queries.WithTx(tx)
+	tasks, err := q.PromoteDueDeferredTasksForRuntimes(ctx, db.PromoteDueDeferredTasksForRuntimesParams{
+		RuntimeIds: runtimeIDs, RuntimeStaleSecs: RuntimeClaimFreshnessSeconds,
+	})
+	if err != nil {
+		return nil, err
+	}
+	issueIDs := make([]pgtype.UUID, 0, len(tasks))
+	seen := make(map[pgtype.UUID]bool)
+	for _, task := range tasks {
+		if task.IssueID.Valid && !seen[task.IssueID] {
+			seen[task.IssueID] = true
+			issueIDs = append(issueIDs, task.IssueID)
+		}
+	}
+	rows, err := tx.Query(ctx, `SELECT id FROM issue WHERE id = ANY($1::uuid[])
+		ORDER BY id FOR NO KEY UPDATE NOWAIT`, issueIDs)
+	if err != nil {
+		var pgerr *pgconn.PgError
+		if errors.As(err, &pgerr) && pgerr.Code == "55P03" {
+			return nil, errDeferredPromotionBusy
+		}
+		return nil, err
+	}
+	locked := 0
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		locked++
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		var pgerr *pgconn.PgError
+		if errors.As(err, &pgerr) && pgerr.Code == "55P03" {
+			return nil, errDeferredPromotionBusy
+		}
+		return nil, err
+	}
+	if locked != len(issueIDs) {
+		return nil, errors.New("deferred promotion issue disappeared")
+	}
+	for _, issueID := range issueIDs {
+		if err := signalAdmittedOverdueRun(ctx, q, issueID); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return tasks, nil
 }
 
 // maybeLogClaimSlow emits one structured log per ClaimTask call when its total
@@ -7302,6 +7370,9 @@ func (s *TaskService) failTask(ctx context.Context, guard *db.LockAgentTaskStart
 				if nerr := noteRunInserted(ctx, qtx, t.IssueID, child.ID); nerr != nil {
 					return nerr
 				}
+				if nerr := signalAdmittedOverdueRun(ctx, qtx, t.IssueID); nerr != nil {
+					return nerr
+				}
 				if rerr := CopyWorkflowRoleToRetry(ctx, qtx, t, child); rerr != nil {
 					return rerr
 				}
@@ -7526,7 +7597,7 @@ func (s *TaskService) failTask(ctx context.Context, guard *db.LockAgentTaskStart
 	// both sides of a cross-issue handoff.
 	if errMsg != "" && task.IssueID.Valid && retried == nil {
 		notice := redact.Text(errMsg)
-		if isGatewayClassFailureReason(failureReason) {
+		if isGatewayClassFailureReason(failureReason) || failureReason == string(taskfailure.ReasonAgentProviderPolicyRefusal) {
 			// CHE-4575: raw provider text may carry a mention link; a live
 			// agent mention would enqueue a run for a failure notice.
 			notice = strings.ReplaceAll(notice, "mention://agent/", "mention-agent://")
@@ -8113,6 +8184,9 @@ func (s *TaskService) maybeRetryFailedTask(ctx context.Context, parent db.AgentT
 		return nil, err
 	}
 	if err := noteRunInserted(ctx, qtx, parent.IssueID, child.ID); err != nil {
+		return nil, err
+	}
+	if err := signalAdmittedOverdueRun(ctx, qtx, parent.IssueID); err != nil {
 		return nil, err
 	}
 	s.submitRecoveryClaim(ctx, hold, qtx, child.ID)
