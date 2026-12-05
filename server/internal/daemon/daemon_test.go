@@ -605,7 +605,7 @@ func TestTaskMulticaEnvironmentIncludesPrivateConfigRoot(t *testing.T) {
 func TestTaskMulticaEnvironmentDoopTaskAssertion(t *testing.T) {
 	t.Parallel()
 
-	const assertion = "mta1.cA.c2ln"
+	const assertion = "dta1.cA.c2ln"
 	var task Task
 	if err := json.Unmarshal([]byte(`{"id":"task-test","agent_id":"agent-test","workspace_id":"workspace-test","doop_task_assertion":"`+assertion+`"}`), &task); err != nil {
 		t.Fatalf("decode claim: %v", err)
@@ -637,7 +637,7 @@ func TestHermesTaskEnvPassthroughCoversTaskEnvironment(t *testing.T) {
 		}
 		seen[name] = true
 	}
-	env := taskMulticaEnvironment(Task{ID: "task-test", AgentID: "agent-test", WorkspaceID: "workspace-test", QuickCreatePrompt: "create work", DoopTaskAssertion: "mta1.cA.c2ln"},
+	env := taskMulticaEnvironment(Task{ID: "task-test", AgentID: "agent-test", WorkspaceID: "workspace-test", QuickCreatePrompt: "create work", DoopTaskAssertion: "dta1.cA.c2ln"},
 		"hermes", "agent-name", "mat_fixture", "/task/config", "/task/workspaces", "https://task.example", 19514, 3, "/task/tmp")
 	for name := range env {
 		if strings.HasPrefix(name, "MULTICA_") && !seen[name] {
