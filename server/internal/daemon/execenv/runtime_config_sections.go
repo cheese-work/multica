@@ -307,6 +307,7 @@ func writeAvailableCommands(b *strings.Builder, ctx TaskContextForEnv) {
 	// every agent checkout of one repo pushes and pops the same list (MUL-8989:
 	// a `git stash pop` applied another agent's edits).
 	b.WriteString(sharedStashRule)
+	b.WriteString(managedCheckoutMergeMessageRule)
 	// Squad maintenance is squad-leader surface: an agent that leads no squad
 	// has no squad to change roles in, so this shipped to every run as dead
 	// weight (MUL-5442). IsSquadLeader is a PER-TASK role (the daemon derives
@@ -323,6 +324,8 @@ func writeAvailableCommands(b *strings.Builder, ctx TaskContextForEnv) {
 // sharedStashRule keeps agents off the stash list in managed checkouts and
 // names the two ways to set changes aside that stay inside one checkout.
 const sharedStashRule = "Managed checkouts of one repo share a single `git stash` list, so `git stash pop` can apply another agent's changes: never use `git stash` / `git stash pop` there. To set changes aside, make a temporary commit, or keep the SHA from `git stash create` and restore it with `git stash apply <sha>`.\n\n"
+
+const managedCheckoutMergeMessageRule = "When merging an updated base branch into a managed checkout, use a neutral explicit commit message such as `Merge latest base into task branch`; never include a private branch name, an agent name, or another internal identifier in the commit message. Do not rebase or force-push to avoid this message.\n\n"
 
 // duplicateOfCommandLine teaches the duplicate mark (MUL-7821). Without it
 // agents cancel duplicates with a plain status change plus a comment, which

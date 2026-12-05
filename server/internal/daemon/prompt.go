@@ -231,7 +231,6 @@ func buildWorktreeBranchBlock(branch, base string, commitsAllLeftovers bool) str
 	b.WriteString("## Your task branch\n\n")
 	fmt.Fprintf(&b, "This run works in a private git worktree on branch `%s`, starting from commit `%s`. What that branch holds when you finish is what gets delivered, and the next turn continues from it.\n\n", branch, base)
 	fmt.Fprintf(&b, "- Keep HEAD on `%s` and only add commits on top of `%s`. Do not squash, amend, rebase or reset past `%s`, and do not check out another branch or a detached HEAD to do the work.\n", branch, base, base)
-	b.WriteString("- When merging an updated base branch into this task branch, use a neutral explicit commit message such as `Merge latest base into task branch`; never include this private branch name, an agent name, or another internal identifier in the commit message. Do not rebase or force-push to avoid this message.\n")
 	b.WriteString("- To publish the work under another name (for a pull request), push it without switching: `git push origin HEAD:<name>`.\n")
 	if commitsAllLeftovers {
 		b.WriteString("- This run starts by finishing a merge of the user's edits, so when it ends everything you leave that is not gitignored is committed onto the branch for you — even if you have made commits of your own — without running the repository's commit hooks. That keeps the user's edits from being dropped. Delete scratch files and generated output you do not want delivered before you finish.\n")
