@@ -25,6 +25,11 @@ type Runner interface {
 	Stream(ctx context.Context, tool string, args ...string) (int, error)
 }
 
+// StdinRunner is an optional extension of Runner for commands that take stdin bytes.
+type StdinRunner interface {
+	RunWithInput(ctx context.Context, stdin []byte, tool string, args ...string) (Result, error)
+}
+
 // ExecRunner runs real binaries. Real maps a tool name to the path of the real
 // binary; it must not point at a shim on PATH, or the shim would call the guard
 // again.
@@ -61,6 +66,15 @@ func (r ExecRunner) Run(ctx context.Context, tool string, args ...string) (Resul
 	if cmd.Stdin == nil {
 		cmd.Stdin = os.Stdin
 	}
+	code, err := exitCode(cmd.Run())
+	return Result{Stdout: out.String(), Stderr: errb.String(), Exit: code}, err
+}
+
+func (r ExecRunner) RunWithInput(ctx context.Context, stdin []byte, tool string, args ...string) (Result, error) {
+	var out, errb bytes.Buffer
+	cmd := exec.CommandContext(ctx, r.path(tool), args...)
+	cmd.Stdin = bytes.NewReader(stdin)
+	cmd.Stdout, cmd.Stderr = &out, &errb
 	code, err := exitCode(cmd.Run())
 	return Result{Stdout: out.String(), Stderr: errb.String(), Exit: code}, err
 }

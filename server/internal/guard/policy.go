@@ -15,6 +15,8 @@ import (
 	"os"
 	"path"
 	"strings"
+
+	"github.com/multica-ai/multica/server/internal/proseguard"
 )
 
 // Environment variables the daemon sets for a run. The policy path must point
@@ -95,6 +97,8 @@ type Policy struct {
 	// An absent owner is unrestricted; an empty list denies all its repositories.
 	// This workspace boundary cannot be overridden by a deeper layer.
 	RepositoryAllowlist map[string][]string `json:"repository_allowlist,omitempty"`
+	// Prose configures optional local prose checking for agent publications.
+	Prose *proseguard.Policy `json:"prose,omitempty"`
 
 	lockdown bool // set by lockdownPolicy; never read from JSON
 	// fileReviewers are the reviewers a repository file asks for; set on a
@@ -183,6 +187,9 @@ func (p *Policy) validate() error {
 		if r.GitHub != "" && r.GitHub != "required" && r.GitHub != "skip" {
 			return fmt.Errorf("review rule %s: github must be required or skip, not %q", r.Repo, r.GitHub)
 		}
+	}
+	if err := p.Prose.Validate(); err != nil {
+		return err
 	}
 	return p.Rules.validate()
 }

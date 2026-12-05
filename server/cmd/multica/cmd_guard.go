@@ -117,6 +117,7 @@ func runGuardExec(cmd *cobra.Command, args []string) error {
 
 	e := &guard.Engine{
 		Policy: pol,
+		Env:    os.Getenv,
 		Log:    logw,
 		Out:    cmd.OutOrStdout(),
 		Err:    cmd.ErrOrStderr(),
