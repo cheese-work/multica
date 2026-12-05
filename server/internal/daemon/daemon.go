@@ -9586,6 +9586,23 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		}
 	}
 	phaseRecorder.Mark(taskPhaseEnvironmentReady)
+	var repoBefore repositoryHeadSnapshot
+	var repoBeforeErr error
+	repoBeforeCaptured := false
+	// This defer is registered before Finalize so LIFO ordering scans after it.
+	defer func() {
+		if !repoBeforeCaptured || repoBeforeErr != nil {
+			taskResult.RepositoryProgress = unknownRepositoryProgress("repository_scan_incomplete")
+			return
+		}
+		repoAfter, scanErr := captureRepositoryHeads(context.WithoutCancel(ctx), env.RootDir, env.WorkDir, env.CodexHome)
+		if scanErr != nil {
+			taskLog.Warn("repository progress end scan incomplete", "error", scanErr)
+			taskResult.RepositoryProgress = unknownRepositoryProgress("repository_scan_incomplete")
+			return
+		}
+		taskResult.RepositoryProgress = compareRepositoryHeads(repoBefore, repoAfter)
+	}()
 	// Belt-and-suspenders: also mark whatever root we ended up with, in case
 	// future changes diverge from ResolveRootDir.
 	if env.RootDir != resolvedRoot && env.RootDir != "" {
@@ -10464,21 +10481,11 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	observeRateLimits, stopRateLimitFlush := d.startRateLimitFlush(ctx, task.ID, taskLog)
 	execOpts.OnRateLimits = observeRateLimits
 	defer stopRateLimitFlush()
-	repoBefore, repoBeforeErr := captureRepositoryHeads(ctx, env.RootDir)
+	repoBefore, repoBeforeErr = captureRepositoryHeads(ctx, env.RootDir, env.WorkDir, env.CodexHome)
+	repoBeforeCaptured = true
 	if repoBeforeErr != nil {
 		taskLog.Warn("repository progress start scan incomplete", "error", repoBeforeErr)
 	}
-	defer func() {
-		repoAfter, scanErr := captureRepositoryHeads(context.WithoutCancel(ctx), env.RootDir)
-		if scanErr != nil {
-			taskLog.Warn("repository progress end scan incomplete", "error", scanErr)
-		}
-		if repoBeforeErr != nil || scanErr != nil {
-			taskResult.RepositoryProgress = unknownRepositoryProgress("repository_scan_incomplete")
-			return
-		}
-		taskResult.RepositoryProgress = compareRepositoryHeads(repoBefore, repoAfter)
-	}()
 	result, tools, err := d.executeWithDowngrade(ctx, runProxy, backend, prompt, execOpts, taskLog, task.ID, env.CodexHome, &msgSeq)
 	if err != nil {
 		return TaskResult{}, err

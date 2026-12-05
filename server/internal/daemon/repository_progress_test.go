@@ -12,12 +12,12 @@ import (
 func TestRepositoryProgressDetectsSilentCommit(t *testing.T) {
 	root := t.TempDir()
 	repo := initProgressRepo(t, filepath.Join(root, "repos", "one"))
-	start, err := captureRepositoryHeads(context.Background(), root)
+	start, err := captureRepositoryHeads(context.Background(), root, root, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	commitProgressFile(t, repo, "silent change")
-	end, err := captureRepositoryHeads(context.Background(), root)
+	end, err := captureRepositoryHeads(context.Background(), root, root, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,11 +30,11 @@ func TestRepositoryProgressDetectsSilentCommit(t *testing.T) {
 func TestRepositoryProgressReportsUnchanged(t *testing.T) {
 	root := t.TempDir()
 	initProgressRepo(t, filepath.Join(root, "repos", "one"))
-	start, err := captureRepositoryHeads(context.Background(), root)
+	start, err := captureRepositoryHeads(context.Background(), root, root, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	end, err := captureRepositoryHeads(context.Background(), root)
+	end, err := captureRepositoryHeads(context.Background(), root, root, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,14 +44,73 @@ func TestRepositoryProgressReportsUnchanged(t *testing.T) {
 	}
 }
 
+func TestRepositoryProgressIncludesLocalDirectoryOutsideEnvironmentRoot(t *testing.T) {
+	root := t.TempDir()
+	workDir := t.TempDir()
+	repo := initProgressRepo(t, filepath.Join(workDir, "project"))
+	start, err := captureRepositoryHeads(context.Background(), root, workDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitProgressFile(t, repo, "local_directory change")
+	end, err := captureRepositoryHeads(context.Background(), root, workDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := compareRepositoryHeads(start, end)
+	if got.State != repositoryProgressChanged || !got.Complete || len(got.Repositories) != 1 {
+		t.Fatalf("progress = %+v, want complete changed for external local_directory", got)
+	}
+}
+
+func TestRepositoryProgressIgnoresCodexHomeSidecarSymlinks(t *testing.T) {
+	root := t.TempDir()
+	initProgressRepo(t, filepath.Join(root, "repo"))
+	codexHome := filepath.Join(root, "codex-home")
+	if err := os.MkdirAll(codexHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(codexHome, "skills")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := captureRepositoryHeads(context.Background(), root, root, codexHome)
+	if err != nil || !got.Complete || got.Reason != "" || len(got.Repositories) != 1 {
+		t.Fatalf("snapshot = %+v, error = %v; want complete scan ignoring Codex sidecars", got, err)
+	}
+}
+
+func TestRepositoryProgressSnapshotRunsAfterFinalizationCommit(t *testing.T) {
+	root := t.TempDir()
+	repo := initProgressRepo(t, filepath.Join(root, "repo"))
+	start, err := captureRepositoryHeads(context.Background(), root, root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	finalize := func() { commitProgressFile(t, repo, "finalized leftovers") }
+	var got *RepositoryProgress
+	func() {
+		defer func() {
+			end, scanErr := captureRepositoryHeads(context.Background(), root, root, "")
+			if scanErr != nil {
+				t.Fatal(scanErr)
+			}
+			got = compareRepositoryHeads(start, end)
+		}()
+		defer finalize()
+	}()
+	if got.State != repositoryProgressChanged || !got.Complete {
+		t.Fatalf("progress = %+v, want complete changed after finalization commit", got)
+	}
+}
+
 func TestRepositoryProgressIncludesCheckoutCreatedDuringRun(t *testing.T) {
 	root := t.TempDir()
-	start, err := captureRepositoryHeads(context.Background(), root)
+	start, err := captureRepositoryHeads(context.Background(), root, root, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	repo := initProgressRepo(t, filepath.Join(root, "new", "checkout"))
-	end, err := captureRepositoryHeads(context.Background(), root)
+	end, err := captureRepositoryHeads(context.Background(), root, root, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +123,7 @@ func TestRepositoryProgressIncludesCheckoutCreatedDuringRun(t *testing.T) {
 func TestRepositoryProgressFailsClosedOnProbeError(t *testing.T) {
 	root := t.TempDir()
 	initProgressRepo(t, filepath.Join(root, "repos", "one"))
-	start, err := captureRepositoryHeads(context.Background(), root)
+	start, err := captureRepositoryHeads(context.Background(), root, root, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +140,7 @@ func TestRepositoryProgressCaptureReportsGitProbeFailure(t *testing.T) {
 	if err := os.Remove(filepath.Join(repo, ".git", "HEAD")); err != nil {
 		t.Fatal(err)
 	}
-	got, err := captureRepositoryHeads(context.Background(), root)
+	got, err := captureRepositoryHeads(context.Background(), root, root, "")
 	if err == nil || got.Complete || got.Reason != "repository_head_probe_failed" {
 		t.Fatalf("snapshot = %+v, error = %v; want incomplete failed probe", got, err)
 	}

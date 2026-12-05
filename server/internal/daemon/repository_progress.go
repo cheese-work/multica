@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-const repositoryProgressScope = "real_git_worktrees_below_task_env_root"
+const repositoryProgressScope = "real_git_worktrees_below_task_env_root_and_work_dir_excluding_codex_home"
 
 const (
 	repositoryProgressChanged   = "changed"
@@ -43,7 +43,7 @@ type repositoryHeadSnapshot struct {
 	Scope        string
 }
 
-func captureRepositoryHeads(ctx context.Context, root string) (repositoryHeadSnapshot, error) {
+func captureRepositoryHeads(ctx context.Context, root, workDir, codexHome string) (repositoryHeadSnapshot, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return repositoryHeadSnapshot{}, err
@@ -56,56 +56,96 @@ func captureRepositoryHeads(ctx context.Context, root string) (repositoryHeadSna
 	}
 	snapshot := repositoryHeadSnapshot{Repositories: make(map[string]string), Complete: true, Scope: repositoryProgressScope}
 	var walkErr error
-	err = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+	roots := []struct{ path, prefix string }{{root, ""}}
+	if workDir != "" {
+		workDir, err = filepath.Abs(workDir)
 		if err != nil {
+			return repositoryHeadSnapshot{}, err
+		}
+		if workDir != root {
+			if rel, relErr := filepath.Rel(root, workDir); relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				roots = append(roots, struct{ path, prefix string }{workDir, "work_dir"})
+			}
+		}
+	}
+	if codexHome != "" {
+		codexHome, err = filepath.Abs(codexHome)
+		if err != nil {
+			return repositoryHeadSnapshot{}, err
+		}
+	}
+	for _, scanRoot := range roots {
+		info, statErr := os.Stat(scanRoot.path)
+		if statErr != nil || !info.IsDir() {
+			if statErr == nil {
+				statErr = errors.New("not a directory")
+			}
 			snapshot.Complete = false
 			snapshot.Reason = "repository_scope_scan_failed"
-			walkErr = errors.Join(walkErr, err)
-			return nil
+			walkErr = errors.Join(walkErr, fmt.Errorf("scan root %s unavailable: %w", scanRoot.prefix, statErr))
+			continue
 		}
-		if path == root {
-			return nil
-		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			// The contract covers real directories under the task root. A symlink
-			// can point at an additional checkout, so its presence makes coverage
-			// unknown instead of silently claiming the scope was complete.
-			snapshot.Complete = false
-			snapshot.Reason = "unsupported_symlink_scope"
+		err = filepath.WalkDir(scanRoot.path, func(path string, entry os.DirEntry, err error) error {
+			if err != nil {
+				snapshot.Complete = false
+				snapshot.Reason = "repository_scope_scan_failed"
+				walkErr = errors.Join(walkErr, err)
+				return nil
+			}
+			if path == scanRoot.path {
+				return nil
+			}
+			if codexHome != "" && (path == codexHome || strings.HasPrefix(path, codexHome+string(filepath.Separator))) {
+				if entry.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if entry.Type()&os.ModeSymlink != 0 {
+				// The contract covers real directories under the task root. A symlink
+				// can point at an additional checkout, so its presence makes coverage
+				// unknown instead of silently claiming the scope was complete.
+				snapshot.Complete = false
+				snapshot.Reason = "unsupported_symlink_scope"
+				if entry.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if entry.Name() != ".git" {
+				return nil
+			}
+			repo := filepath.Dir(path)
+			rel, relErr := filepath.Rel(scanRoot.path, repo)
+			if relErr != nil {
+				snapshot.Complete = false
+				snapshot.Reason = "repository_scope_scan_failed"
+				walkErr = errors.Join(walkErr, relErr)
+				return nil
+			}
+			cmd := execCommandContext(ctx, "git", "-C", repo, "rev-parse", "--verify", "HEAD")
+			out, probeErr := cmd.Output()
+			if probeErr != nil {
+				snapshot.Complete = false
+				snapshot.Reason = "repository_head_probe_failed"
+				walkErr = errors.Join(walkErr, fmt.Errorf("probe %s: %w", rel, probeErr))
+			} else {
+				key := filepath.ToSlash(rel)
+				if scanRoot.prefix != "" {
+					key = scanRoot.prefix + "/" + key
+				}
+				snapshot.Repositories[key] = strings.TrimSpace(string(out))
+			}
 			if entry.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
-		}
-		if entry.Name() != ".git" {
-			return nil
-		}
-		repo := filepath.Dir(path)
-		rel, relErr := filepath.Rel(root, repo)
-		if relErr != nil {
+		})
+		if err != nil {
 			snapshot.Complete = false
 			snapshot.Reason = "repository_scope_scan_failed"
-			walkErr = errors.Join(walkErr, relErr)
-			return nil
+			walkErr = errors.Join(walkErr, err)
 		}
-		cmd := execCommandContext(ctx, "git", "-C", repo, "rev-parse", "--verify", "HEAD")
-		out, probeErr := cmd.Output()
-		if probeErr != nil {
-			snapshot.Complete = false
-			snapshot.Reason = "repository_head_probe_failed"
-			walkErr = errors.Join(walkErr, fmt.Errorf("probe %s: %w", rel, probeErr))
-		} else {
-			snapshot.Repositories[filepath.ToSlash(rel)] = strings.TrimSpace(string(out))
-		}
-		if entry.IsDir() {
-			return filepath.SkipDir
-		}
-		return nil
-	})
-	if err != nil {
-		snapshot.Complete = false
-		snapshot.Reason = "repository_scope_scan_failed"
-		walkErr = errors.Join(walkErr, err)
 	}
 	return snapshot, walkErr
 }
