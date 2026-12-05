@@ -38,6 +38,7 @@ const OLD_PATH = /^Adoption old-path:\s*(.*)$/i;
 const ISSUE_KEY = /^(?:Closes|Fixes|Resolves|Refs)\s+([A-Z][A-Z0-9]*-\d+)\b/im;
 const HOSTS = ["X99", "MBP", "C00"];
 const MARKER = /<!-- agent-adoption-daily: sha:([0-9a-f]{40}) -->/;
+const MODE_MARKER = /<!-- agent-adoption-mode: instruction=(\d+) missing=(\d+) total=(\d+) -->/;
 const DEFAULT_C00_API_URL = "https://congvc-c00.taila6fa8a.ts.net:19444";
 // CLI commands, the daemon (which renders the agent brief) and server-side brief builders; tests excluded.
 const AGENT_SURFACE = [
@@ -160,13 +161,20 @@ function classify(pr) {
 const estimate = (n, cliBuild) => Math.min(2, Math.ceil((0.5 + 0.25 * n + (cliBuild ? 0.5 : 0)) * 2) / 2);
 
 // prs: merged PRs in prev..next {number,title,author,body,paths,diff,mergeCommit}; seen: PR numbers earlier issues listed.
-export function buildDaily({ prev, next, prs, seen = new Set(), repo = "cheese-work/multica" }) {
+export function buildDaily({ prev, next, prs, seen = new Set(), repo = "cheese-work/multica", previousTally = null }) {
   const range = `${short(prev)}..${short(next)}`;
   const listed = new Set();
   const agentPrs = prs.filter((pr) => !seen.has(pr.number) && !listed.has(pr.number) && listed.add(pr.number)).map(classify).filter(Boolean);
   if (agentPrs.length === 0) return { issue: false, log: `no agent-facing PR in ${range}; no adoption issue`, title: "", body: "", prs: [] };
 
   const lines = agentPrs.flatMap(({ pr, adoptionItem, spec }) => prRow({ pr, adoptionItem, spec, next }));
+  const ownerRows = agentPrs.filter(({ pr }) => {
+    const { mode } = parseAdoptionMode(pr.body);
+    return mode === null || /^instruction:/i.test(mode);
+  });
+  const instruction = ownerRows.filter(({ pr }) => /^instruction:/i.test(parseAdoptionMode(pr.body).mode ?? "")).length;
+  const missing = ownerRows.length - instruction;
+  const previousCount = previousTally ? `${previousTally.instruction + previousTally.missing} of ${previousTally.total}` : "not recorded";
   const flags = agentPrs.flatMap(({ pr }) => newCliFlags(pr.diff ?? ""));
   const readback = flags.length === 0
     ? ["No new CLI flags in this range. No host readback needed."]
@@ -186,10 +194,18 @@ export function buildDaily({ prev, next, prs, seen = new Set(), repo = "cheese-w
     `Estimate: ${estimate(agentPrs.length, cliPrs.length > 0)} h`,
     "",
     `<!-- agent-adoption-daily: sha:${next} -->`,
+    `<!-- agent-adoption-mode: instruction=${instruction} missing=${missing} total=${agentPrs.length} -->`,
     `Deployed to C00: \`${next}\`. Previous adoption SHA: \`${prev}\`.`,
     "",
     "## Agent-facing PRs",
     ...lines,
+    "",
+    "## Owner lines needed",
+    ...(ownerRows.length === 0
+      ? ["No owner line is needed."]
+      : ownerRows.map(({ pr, adoptionItem }) => `- #${pr.number} ${pr.title} — agents change: ${adoptionItem ?? "not stated"} — owner: ${pr.author} — mode: ${parseAdoptionMode(pr.body).mode ?? "missing"}`)),
+    "",
+    `${ownerRows.length} of ${agentPrs.length} rows need an owner line; previous issue: ${previousCount}`,
     "",
     "## CLI readback per host",
     ...readback,
@@ -197,8 +213,8 @@ export function buildDaily({ prev, next, prs, seen = new Set(), repo = "cheese-w
     ...cliBuild(cliPrs.map(({ pr }) => pr), repo),
     ...EVIDENCE,
     "## Acceptance criteria",
-    "1. Each listed PR's owner states per line which agent instruction or skill changes, or `none` with a reason (`multica issue get` read-back).",
-    "2. Each change is applied through `multica-cheese-work-instruction-change` (cross-lab review), or the line records why none is needed.",
+    "1. Each row under `Owner lines needed` has an owner who states which agent instruction or skill changes, or `none` with a reason (`multica issue get` read-back).",
+    "2. Each change for a row under `Owner lines needed` is applied through `multica-cheese-work-instruction-change` (cross-lab review), or the line records why none is needed.",
     "3. Every host row above reads back its flag (or the section says no new flags) before any instruction is applied.",
     "4. Each listed PR has one result line when its window ends (after the one 7-day extension at the latest), or this issue reports the gap.",
     ...(cliPrs.length > 0 ? ["5. Every host row in `CLI build per host` passes (or the section is absent) before any instruction is applied."] : []),
@@ -233,8 +249,10 @@ function cliBuild(prs, repo) {
 function prRow({ pr, adoptionItem, spec, next }) {
   const missing = ["signal", "base", "target"].filter((key) => !spec[key]).map((key) => `no ${key} line`);
   const key = ISSUE_KEY.exec(pr.body ?? "")?.[1] ?? "<KEY-N>";
+  const mode = parseAdoptionMode(pr.body).mode ?? "missing";
   return [
     `- #${pr.number} ${pr.title} — agents change: ${adoptionItem ?? "not stated"} — owner: ${pr.author}`,
+    `  - mode: ${mode}`,
     `  - signal: ${spec.signal ?? "not stated"}`,
     `  - base: ${spec.base ?? "not stated"}`,
     `  - target: ${spec.target ?? "not stated"}`,
@@ -279,7 +297,12 @@ export function lastAdoption(list, { maxPages = MAX_PAGES } = {}) {
     const found = issues.find((i) => TITLE.test(i.title ?? "") && MARKER.test(i.description ?? ""));
     if (found) {
       const text = found.description;
-      return { sha: MARKER.exec(text)[1], prs: new Set([...text.matchAll(/^- #(\d+) /gm)].map((m) => Number(m[1]))) };
+      const tally = MODE_MARKER.exec(text);
+      return {
+        sha: MARKER.exec(text)[1],
+        prs: new Set([...text.matchAll(/^- #(\d+) /gm)].map((m) => Number(m[1]))),
+        tally: tally ? { instruction: Number(tally[1]), missing: Number(tally[2]), total: Number(tally[3]) } : null,
+      };
     }
     if (!more) return { sha: null, prs: new Set() };
     if (issues.length === 0) throw new Error("issue list returned an empty page but reports more");
@@ -293,14 +316,14 @@ export function lastAdoption(list, { maxPages = MAX_PAGES } = {}) {
 // ready(next) -> throws unless C00 is healthy and still runs `next`, collectPrs(prev, next), create({title, body}).
 export function daily(deps) {
   const next = deps.resolve(deps.liveShort());
-  const { sha, prs: seen } = lastAdoption(deps.list);
+  const { sha, prs: seen, tally: previousTally } = lastAdoption(deps.list);
   const prev = sha ?? deps.initial();
   if (!prev) throw new Error("no adoption issue exists yet and no --initial-sha was given; pass the first boundary explicitly");
   if (prev === next) return { log: `C00 still runs ${short(next)}; nothing deployed since the last adoption issue`, created: null };
   const relation = deps.relation(prev, next);
   if (relation !== "ahead") throw new Error(`C00 runs ${short(next)}, which is ${relation} the checkpoint ${short(prev)}, not a descendant (rollback or unrelated revision); nothing opened`);
   deps.ready(next);
-  const plan = buildDaily({ prev, next, prs: deps.collectPrs(prev, next), seen, repo: deps.repo });
+  const plan = buildDaily({ prev, next, prs: deps.collectPrs(prev, next), seen, repo: deps.repo, previousTally });
   if (!plan.issue) return { log: plan.log, created: null };
   return { log: plan.log, created: deps.create({ title: plan.title, body: plan.body }) };
 }
