@@ -313,6 +313,12 @@ class ReceiptRefreshAfterCi(unittest.TestCase):
         got = self.find("pull_request_target", PR_NUMBER="7", BASE_SHA=B, HEAD_SHA=A)
         self.assertEqual(got, [{"pr": 7, "base": B, "head": A}])
 
+    def test_a_pull_request_event_with_a_stale_payload_base_names_the_current_base_from_the_api(self):
+        # CHE-10792: the event payload can carry a base SHA older than the base branch tip, and the classifier
+        # fails closed when the receipt base differs from the pull request's current base.
+        got = self.find("pull_request_target", PR_NUMBER="7", BASE_SHA=C, HEAD_SHA=A)
+        self.assertEqual(got, [{"pr": 7, "base": B, "head": A}])
+
     def test_a_dispatch_for_a_pull_request_names_that_pull_request_from_the_api(self):
         self.assertEqual(self.find("workflow_dispatch", INPUT_PR="7"), [{"pr": 7, "base": B, "head": A}])
 
