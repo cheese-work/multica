@@ -1368,7 +1368,7 @@ func verifyRequiredConcurrentIndex(ctx context.Context, conn *pgxpool.Conn, vers
 		return fmt.Errorf("required index %q is not valid and ready", requirement.IndexRegclass)
 	}
 	if !tableMatches || accessMethod != "btree" || isUnique != requirement.Unique || !equalIndexColumns(columns, requirement.Columns) || normalizeIndexPredicate(predicate) != normalizeIndexPredicate(requirement.Predicate) {
-		return fmt.Errorf("required index %q has an unexpected definition: table_matches=%t method=%q unique=%t columns=%q predicate=%q", requirement.IndexRegclass, tableMatches, accessMethod, isUnique, columns, predicate)
+		return fmt.Errorf("required index %q has an unexpected definition", requirement.IndexRegclass)
 	}
 	return nil
 }
