@@ -117,7 +117,7 @@ func verifiedSigners(ctx context.Context, tx pgx.Tx, workspaceID, issueID pgtype
 			rows.Close()
 			return out, err
 		}
-		if word, h, reviewer, ok := parseVerdictAttestation(content); ok && h == head {
+		if word, h, reviewer, ok := parseVerdictAttestation(content); h == head && (word != "" && word != "PASS" || ok) {
 			bySigner[signer] = latest{pass: word == "PASS" && (reviewer == "" || reviewer == signerName) && ownTask && !edited, commentID: id, at: created}
 		} else if prev, seen := bySigner[signer]; edited && seen && prev.pass && created.After(prev.at) {
 			// The edit store keeps no prior text, so an edited comment that no

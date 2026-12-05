@@ -48,6 +48,7 @@ func parseVerdictAttestation(content string) (word, head, reviewer string, ok bo
 	if line == nil {
 		return "", "", "", false
 	}
+	word = strings.ToUpper(strings.TrimSpace(line[1]))
 	fields := map[string]string{}
 	fenced := false
 	for _, row := range strings.Split(content, "\n") {
@@ -62,7 +63,10 @@ func parseVerdictAttestation(content string) (word, head, reviewer string, ok bo
 		field := verdictFieldRE.FindStringSubmatch(trimmed)
 		if field != nil {
 			if _, exists := fields[field[1]]; exists {
-				return "", "", "", false
+				if word != "PASS" {
+					continue
+				}
+				return word, fields["Head SHA"], "", false
 			}
 			fields[field[1]] = strings.TrimSpace(field[2])
 		}
@@ -75,10 +79,16 @@ func parseVerdictAttestation(content string) (word, head, reviewer string, ok bo
 		sha = fields["Reviewed head"]
 	}
 	reviewer = strings.TrimSuffix(strings.SplitN(fields["Reviewer"], " (", 2)[0], ".")
-	if fields["Reviewer"] == "" || fields["Signed"] == "" || sha == "" {
-		return "", "", "", false
+	if word != "PASS" {
+		return word, sha, reviewer, false
 	}
-	return strings.ToUpper(strings.TrimSpace(line[1])), sha, reviewer, true
+	if fields["Reviewer"] == "" || fields["Signed"] == "" || sha == "" {
+		return word, sha, reviewer, false
+	}
+	if strings.TrimSpace(reviewer) == "" {
+		return word, sha, reviewer, false
+	}
+	return word, sha, reviewer, true
 }
 
 // LabOf names the lab behind an agent from its model, else its runtime

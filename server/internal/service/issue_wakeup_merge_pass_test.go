@@ -33,6 +33,18 @@ func TestParseMultilineVerdictRequiresOneCompleteAttestation(t *testing.T) {
 			}
 		})
 	}
+	word, gotHead, _, ok = parseVerdictAttestation("Verdict: CHANGES\nHead SHA: " + head)
+	if ok || word != "CHANGES" || gotHead != head {
+		t.Fatalf("incomplete CHANGES parsed as %q, %q, %v; want CHANGES on head with invalid attestation", word, gotHead, ok)
+	}
+	word, gotHead, _, ok = parseVerdictAttestation("Verdict: CHANGES\nHead SHA: " + head + "\nSigned: first\nSigned: second")
+	if ok || word != "CHANGES" || gotHead != head {
+		t.Fatalf("repeated-field CHANGES parsed as %q, %q, %v; want CHANGES on head", word, gotHead, ok)
+	}
+	_, _, _, ok = parseVerdictAttestation("Verdict: PASS\nReviewer: .\nReviewed head: " + head + "\nSigned: 2026-12-04 12:04 ICT")
+	if ok {
+		t.Fatal("accepted empty normalized Reviewer")
+	}
 }
 
 // CHE-5594: the cross-lab PASS and its time come from signed verdict comments
@@ -113,6 +125,16 @@ func TestDerivedPassHoldsWithoutAValidSignedPass(t *testing.T) {
 			terra := m.signer(t, "terra", "gpt-6.1-terra")
 			m.say(t, "agent", terra, verdictLine("PASS", "a"), m.clock.Add(-2*time.Hour))
 			m.say(t, "agent", terra, verdictLine("CHANGES REQUESTED", "a"), m.clock.Add(-time.Hour))
+		},
+		"multiline CHANGES without Signed withdraws PASS": func(t *testing.T, m *mergeFix) {
+			terra := m.signer(t, "terra", "gpt-6.1-terra")
+			m.say(t, "agent", terra, verdictLine("PASS", "a"), m.clock.Add(-2*time.Hour))
+			m.say(t, "agent", terra, "Verdict: CHANGES\nHead SHA: a", m.clock.Add(-time.Hour))
+		},
+		"multiline CHANGES with repeated Signed withdraws PASS": func(t *testing.T, m *mergeFix) {
+			terra := m.signer(t, "terra", "gpt-6.1-terra")
+			m.say(t, "agent", terra, verdictLine("PASS", "a"), m.clock.Add(-2*time.Hour))
+			m.say(t, "agent", terra, "Verdict: CHANGES\nHead SHA: a\nSigned: first\nSigned: second", m.clock.Add(-time.Hour))
 		},
 		"PASS comment written by a member": func(t *testing.T, m *mergeFix) {
 			m.say(t, "member", m.f.UserID, verdictLine("PASS", "a"), m.clock.Add(-time.Hour))
