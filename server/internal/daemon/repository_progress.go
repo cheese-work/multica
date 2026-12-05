@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 )
 
 const repositoryProgressScope = "real_git_worktrees_below_task_env_root_and_work_dir_excluding_codex_home"
@@ -43,7 +45,11 @@ type repositoryHeadSnapshot struct {
 	Scope        string
 }
 
-func captureRepositoryHeads(ctx context.Context, root, workDir, codexHome string) (repositoryHeadSnapshot, error) {
+func captureRepositoryHeads(ctx context.Context, root, workDir, codexHome string, localWorktrees ...*execenv.LocalWorktree) (repositoryHeadSnapshot, error) {
+	var localWorktree *execenv.LocalWorktree
+	if len(localWorktrees) > 0 {
+		localWorktree = localWorktrees[0]
+	}
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return repositoryHeadSnapshot{}, err
@@ -94,6 +100,9 @@ func captureRepositoryHeads(ctx context.Context, root, workDir, codexHome string
 			}
 			if path == scanRoot.path {
 				return nil
+			}
+			if localWorktree != nil && path == localWorktree.Path {
+				return filepath.SkipDir
 			}
 			if codexHome != "" && (path == codexHome || strings.HasPrefix(path, codexHome+string(filepath.Separator))) {
 				if entry.IsDir() {
@@ -147,6 +156,25 @@ func captureRepositoryHeads(ctx context.Context, root, workDir, codexHome string
 			walkErr = errors.Join(walkErr, err)
 		}
 	}
+	if localWorktree != nil {
+		key := "local_worktree/" + localWorktree.Branch
+		if localWorktree.Branch == "" {
+			snapshot.Complete = false
+			snapshot.Reason = "local_worktree_branch_missing"
+		} else if _, err := os.Stat(localWorktree.Path); err == nil {
+			snapshot.Repositories[key] = localWorktree.BaseCommit
+		} else {
+			cmd := execCommandContext(ctx, "git", "-C", localWorktree.GitRoot, "rev-parse", "--verify", "refs/heads/"+localWorktree.Branch)
+			out, probeErr := cmd.Output()
+			if probeErr != nil {
+				snapshot.Complete = false
+				snapshot.Reason = "local_worktree_branch_probe_failed"
+				walkErr = errors.Join(walkErr, probeErr)
+			} else {
+				snapshot.Repositories[key] = strings.TrimSpace(string(out))
+			}
+		}
+	}
 	return snapshot, walkErr
 }
 
@@ -178,6 +206,10 @@ func compareRepositoryHeads(before, after repositoryHeadSnapshot) *RepositoryPro
 		newHead, hasNew := after.Repositories[path]
 		if hadOld && hasNew && oldHead == newHead {
 			continue
+		}
+		if hadOld && !hasNew {
+			progress.Reason = "repository_disappeared_between_scans"
+			return progress
 		}
 		progress.State = repositoryProgressChanged
 		progress.Repositories = append(progress.Repositories, RepositoryProgressEntry{Path: path, BeforeHead: oldHead, AfterHead: newHead})

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 )
 
 func TestRepositoryProgressDetectsSilentCommit(t *testing.T) {
@@ -79,27 +81,39 @@ func TestRepositoryProgressIgnoresCodexHomeSidecarSymlinks(t *testing.T) {
 	}
 }
 
-func TestRepositoryProgressSnapshotRunsAfterFinalizationCommit(t *testing.T) {
-	root := t.TempDir()
-	repo := initProgressRepo(t, filepath.Join(root, "repo"))
-	start, err := captureRepositoryHeads(context.Background(), root, root, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	finalize := func() { commitProgressFile(t, repo, "finalized leftovers") }
-	var got *RepositoryProgress
-	func() {
-		defer func() {
-			end, scanErr := captureRepositoryHeads(context.Background(), root, root, "")
-			if scanErr != nil {
-				t.Fatal(scanErr)
+func TestRepositoryProgressSnapshotAfterRealLocalWorktreeFinalization(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "no-op", true: "finalized commit"}[changed], func(t *testing.T) {
+			root := t.TempDir()
+			repo := initProgressRepo(t, filepath.Join(root, "repo"))
+			worktreePath := filepath.Join(root, "worktree")
+			gitProgress(t, repo, "worktree", "add", "-b", "progress", worktreePath, "HEAD")
+			wt := &execenv.LocalWorktree{GitRoot: repo, Path: worktreePath, WorkDir: worktreePath, Branch: "progress", BaseCommit: gitHeadForProgress(t, repo)}
+			start, err := captureRepositoryHeads(context.Background(), root, worktreePath, "", wt)
+			if err != nil {
+				t.Fatal(err)
 			}
-			got = compareRepositoryHeads(start, end)
-		}()
-		defer finalize()
-	}()
-	if got.State != repositoryProgressChanged || !got.Complete {
-		t.Fatalf("progress = %+v, want complete changed after finalization commit", got)
+			if changed {
+				if err := os.WriteFile(filepath.Join(worktreePath, "leftover.txt"), []byte("leftover"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := wt.Finalize(nil); err != nil {
+				t.Fatal(err)
+			}
+			end, err := captureRepositoryHeads(context.Background(), root, worktreePath, "", wt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := compareRepositoryHeads(start, end)
+			want := repositoryProgressUnchanged
+			if changed {
+				want = repositoryProgressChanged
+			}
+			if got.State != want || !got.Complete {
+				t.Fatalf("progress = %+v, want complete %s after finalization", got, want)
+			}
+		})
 	}
 }
 
@@ -131,6 +145,15 @@ func TestRepositoryProgressFailsClosedOnProbeError(t *testing.T) {
 	got := compareRepositoryHeads(start, end)
 	if got.State != repositoryProgressUnknown || got.Complete {
 		t.Fatalf("progress = %+v, want incomplete unknown", got)
+	}
+}
+
+func TestRepositoryProgressTreatsDisappearingRepositoryAsUnknown(t *testing.T) {
+	before := repositoryHeadSnapshot{Repositories: map[string]string{"repo": "head"}, Complete: true, Scope: repositoryProgressScope}
+	after := repositoryHeadSnapshot{Repositories: map[string]string{}, Complete: true, Scope: repositoryProgressScope}
+	got := compareRepositoryHeads(before, after)
+	if got.State != repositoryProgressUnknown || got.Complete || got.Reason != "repository_disappeared_between_scans" {
+		t.Fatalf("progress = %+v, want unknown for a disappearing repository", got)
 	}
 }
 

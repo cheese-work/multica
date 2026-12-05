@@ -9595,7 +9595,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 			taskResult.RepositoryProgress = unknownRepositoryProgress("repository_scan_incomplete")
 			return
 		}
-		repoAfter, scanErr := captureRepositoryHeads(context.WithoutCancel(ctx), env.RootDir, env.WorkDir, env.CodexHome)
+		repoAfter, scanErr := captureRepositoryHeads(context.WithoutCancel(ctx), env.RootDir, env.WorkDir, env.CodexHome, env.LocalWorktree)
 		if scanErr != nil {
 			taskLog.Warn("repository progress end scan incomplete", "error", scanErr)
 			taskResult.RepositoryProgress = unknownRepositoryProgress("repository_scan_incomplete")
@@ -10481,7 +10481,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	observeRateLimits, stopRateLimitFlush := d.startRateLimitFlush(ctx, task.ID, taskLog)
 	execOpts.OnRateLimits = observeRateLimits
 	defer stopRateLimitFlush()
-	repoBefore, repoBeforeErr = captureRepositoryHeads(ctx, env.RootDir, env.WorkDir, env.CodexHome)
+	repoBefore, repoBeforeErr = captureRepositoryHeads(ctx, env.RootDir, env.WorkDir, env.CodexHome, env.LocalWorktree)
 	repoBeforeCaptured = true
 	if repoBeforeErr != nil {
 		taskLog.Warn("repository progress start scan incomplete", "error", repoBeforeErr)
