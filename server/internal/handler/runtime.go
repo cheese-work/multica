@@ -129,7 +129,10 @@ type RuntimeUsageResponse struct {
 	UncostedCacheWriteTokens int64 `json:"uncosted_cache_write_tokens"`
 	// UncostedCacheWrite1hTokens is the 1-hour-TTL part of UncostedCacheWriteTokens
 	// (billed at the 1-hour write rate; the rest bills at the 5-minute rate).
-	UncostedCacheWrite1hTokens int64 `json:"uncosted_cache_write_1h_tokens"`
+	UncostedCacheWrite1hTokens int64    `json:"uncosted_cache_write_1h_tokens"`
+	CostUSDEstTicks            *int64   `json:"cost_usd_est_ticks"`
+	TotalUSD                   *float64 `json:"total_usd"`
+	CostBasis                  string   `json:"cost_basis"`
 }
 
 // GetRuntimeUsage returns daily token usage for a runtime, aggregated from
@@ -170,6 +173,7 @@ func (h *Handler) listRuntimeUsage(ctx context.Context, runtimeID pgtype.UUID, t
 	}
 	resp := make([]RuntimeUsageResponse, len(rows))
 	for i, row := range rows {
+		estPtr, totalUSDPtr, basis := evaluateRuntimeUsageRowCost(row)
 		resp[i] = RuntimeUsageResponse{
 			RuntimeID:                  resolvedRuntimeID,
 			Date:                       row.Date.Time.Format("2006-01-02"),
@@ -185,9 +189,66 @@ func (h *Handler) listRuntimeUsage(ctx context.Context, runtimeID pgtype.UUID, t
 			UncostedCacheReadTokens:    row.UncostedCacheReadTokens,
 			UncostedCacheWriteTokens:   row.UncostedCacheWriteTokens,
 			UncostedCacheWrite1hTokens: row.UncostedCacheWrite1hTokens,
+			CostUSDEstTicks:            estPtr,
+			TotalUSD:                   totalUSDPtr,
+			CostBasis:                  string(basis),
 		}
 	}
 	return resp, nil
+}
+
+func evaluateRuntimeUsageRowCost(row db.ListRuntimeUsageRow) (*int64, *float64, obsmetrics.CostBasis) {
+	uncostedTotal := row.UncostedInputTokens + row.UncostedOutputTokens + row.UncostedCacheReadTokens + row.UncostedCacheWriteTokens
+	basePrice, mapped := obsmetrics.PriceForRuntimeModel(row.Provider, row.Model)
+	if uncostedTotal == 0 && row.CostUsdTicks > 0 {
+		usd := obsmetrics.TicksToUSD(row.CostUsdTicks)
+		basis := obsmetrics.CostBasisReconciled
+		if row.IncompleteEventCount > 0 {
+			basis = obsmetrics.CostBasisIncomplete
+		}
+		return nil, &usd, basis
+	}
+	if !mapped {
+		if row.CostUsdTicks > 0 {
+			usd := obsmetrics.TicksToUSD(row.CostUsdTicks)
+			return nil, &usd, obsmetrics.CostBasisIncomplete
+		}
+		return nil, nil, obsmetrics.CostBasisIncomplete
+	}
+
+	var estTicks int64
+	if row.MissingEstBucketCount == 0 {
+		estTicks = row.CostUsdEstTicks
+	} else {
+		cw1h := row.UncostedCacheWrite1hTokens
+		estTicks = obsmetrics.USDToTicks(basePrice.EstimateUSD(
+			row.UncostedInputTokens,
+			row.UncostedOutputTokens,
+			row.UncostedCacheReadTokens,
+			row.UncostedCacheWriteTokens,
+			&cw1h,
+		))
+	}
+	var estPtr *int64
+	if uncostedTotal > 0 || row.CostUsdTicks == 0 {
+		v := estTicks
+		estPtr = &v
+	}
+	usd := obsmetrics.TicksToUSD(row.CostUsdTicks + estTicks)
+	basis := obsmetrics.CostBasisEstimated
+	switch {
+	case row.IncompleteEventCount > 0:
+		basis = obsmetrics.CostBasisIncomplete
+	case obsmetrics.IsModelRateUnverified(basePrice) && uncostedTotal > 0:
+		basis = obsmetrics.CostBasisIncomplete
+	case row.LegacyBucketCount > 0 && uncostedTotal > 0 && obsmetrics.HasContextTierPricing(basePrice):
+		basis = obsmetrics.CostBasisIncomplete
+	case row.LegacyBucketCount > 0 && basePrice.CacheWrite1hPerM > 0 && row.UncostedCacheWriteTokens > 0 && row.UncostedCacheWrite1hTokens == 0:
+		basis = obsmetrics.CostBasisIncomplete
+	case uncostedTotal == 0 && row.CostUsdTicks == 0 && estTicks == 0:
+		basis = obsmetrics.CostBasisReconciled
+	}
+	return estPtr, &usd, basis
 }
 
 // GetRuntimeTaskActivity returns hourly task activity distribution for a runtime.

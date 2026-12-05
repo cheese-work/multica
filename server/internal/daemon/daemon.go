@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"slices"
@@ -274,6 +275,7 @@ type terminalTaskReportKind uint8
 const (
 	terminalTaskReportComplete terminalTaskReportKind = iota + 1
 	terminalTaskReportFail
+	terminalTaskReportUsage
 
 	// CompleteTask and FailTask can make six 30-second HTTP attempts around
 	// the five backoffs in defaultTerminalRetrySchedule (124 seconds total).
@@ -316,6 +318,41 @@ type terminalTaskReport struct {
 	contextWindow int64
 	// initContext: see TaskResult. Complete reports only.
 	initContext *initctx.Report
+	// usage carries final cumulative run usage when the direct ReportTaskUsage
+	// call failed, so terminal replay delivers /usage before /complete or /fail.
+	usage []TaskUsageEntry
+}
+
+func (r terminalTaskReport) equal(other terminalTaskReport) bool {
+	if r.kind != other.kind ||
+		r.taskID != other.taskID ||
+		r.output != other.output ||
+		r.branchName != other.branchName ||
+		r.errorMessage != other.errorMessage ||
+		r.sessionID != other.sessionID ||
+		r.workDir != other.workDir ||
+		r.durableWorkDir != other.durableWorkDir ||
+		r.failureReason != other.failureReason ||
+		r.noToolCallsStarted != other.noToolCallsStarted ||
+		r.sessionRolloutMissing != other.sessionRolloutMissing ||
+		r.retiredSessionID != other.retiredSessionID ||
+		r.contextTokens != other.contextTokens ||
+		r.contextWindow != other.contextWindow {
+		return false
+	}
+	if !reflect.DeepEqual(r.timeoutCheckpoint, other.timeoutCheckpoint) ||
+		!reflect.DeepEqual(r.initContext, other.initContext) {
+		return false
+	}
+	if len(r.usage) != len(other.usage) {
+		return false
+	}
+	for i := range r.usage {
+		if !r.usage[i].equal(other.usage[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 type terminalReportSendFunc func(context.Context, terminalTaskReport, []time.Duration) error
@@ -6798,7 +6835,8 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot *taskSlotLease)
 	// under-reports billing.
 	if len(result.Usage) > 0 {
 		if usageErr := d.client.ReportTaskUsage(finalCtx, task.ID, result.Usage); usageErr != nil {
-			taskLog.Warn("report task usage failed", "error", usageErr)
+			taskLog.Warn("report task usage failed; attaching to durable terminal report", "error", usageErr)
+			result.undeliveredUsage = cloneTaskUsageEntries(result.Usage)
 		}
 	}
 
@@ -6807,6 +6845,15 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot *taskSlotLease)
 	case <-cancelledByPoll:
 		taskLog.Info("task cancelled during execution, discarding result",
 			"branch_name", result.BranchName, "error", err)
+		if len(result.undeliveredUsage) > 0 {
+			if usageQueueErr := d.reportTerminalTask(ctx, terminalTaskReport{
+				kind:   terminalTaskReportUsage,
+				taskID: task.ID,
+				usage:  result.undeliveredUsage,
+			}); usageQueueErr != nil {
+				taskLog.Warn("durable usage report for cancelled task not yet acknowledged", "error", usageQueueErr)
+			}
+		}
 		// runner.run has returned, so the transcript flush is complete —
 		// tell the server it can settle its deferred chat finalization
 		// (#5219). The sweeper grace period covers a lost ack's chat settle,
@@ -6847,6 +6894,7 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot *taskSlotLease)
 			durableWorkDir:   result.DurableWorkDir,
 			failureReason:    taskRunFailureReason(err),
 			retiredSessionID: result.RetiredSessionID,
+			usage:            result.undeliveredUsage,
 		}); failErr != nil {
 			taskLog.Error("fail task callback failed", "error", failErr)
 		}
@@ -6863,6 +6911,15 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot *taskSlotLease)
 	if status, err := d.client.GetTaskStatus(finalCtx, task.ID); shouldInterruptAgent(status, err) {
 		taskLog.Info("task cancelled during execution, discarding result",
 			"status", status, "error", err, "branch_name", result.BranchName)
+		if len(result.undeliveredUsage) > 0 {
+			if usageQueueErr := d.reportTerminalTask(ctx, terminalTaskReport{
+				kind:   terminalTaskReportUsage,
+				taskID: task.ID,
+				usage:  result.undeliveredUsage,
+			}); usageQueueErr != nil {
+				taskLog.Warn("durable usage report for cancelled task not yet acknowledged", "error", usageQueueErr)
+			}
+		}
 		// Same contract as the poll-cancelled path above: the transcript is
 		// flushed, so let the server settle its deferred chat finalization, and
 		// carry the finalized branch so cancelled work stays discoverable. No
@@ -7347,6 +7404,7 @@ func (d *Daemon) reportTaskResult(ctx context.Context, taskID string, result Tas
 			contextTokens:         result.ContextTokens,
 			contextWindow:         result.ContextWindow,
 			initContext:           result.InitContext,
+			usage:                 result.undeliveredUsage,
 		})
 		if err == nil {
 			return
@@ -7393,6 +7451,7 @@ func (d *Daemon) reportTaskResult(ctx context.Context, taskID string, result Tas
 			sessionRolloutMissing: result.SessionRolloutMissing,
 			retiredSessionID:      result.RetiredSessionID,
 			timeoutCheckpoint:     result.TimeoutCheckpoint,
+			usage:                 result.undeliveredUsage,
 		}); err != nil {
 			taskLog.Error("report failed task failed", "error", err)
 		}
@@ -7490,11 +7549,18 @@ func (d *Daemon) sendTerminalTaskReport(ctx context.Context, report terminalTask
 	if d.terminalReportSend != nil {
 		return d.terminalReportSend(ctx, report, schedule)
 	}
+	if len(report.usage) > 0 {
+		if err := d.client.reportTaskUsageWithRetrySchedule(ctx, report.taskID, report.usage, schedule); err != nil {
+			return err
+		}
+	}
 	switch report.kind {
 	case terminalTaskReportComplete:
 		return d.client.completeTaskWithRetrySchedule(ctx, report.taskID, report.output, report.branchName, report.sessionID, report.workDir, report.sessionRolloutMissing, report.retiredSessionID, report.durableWorkDir, report.contextTokens, report.contextWindow, report.initContext, schedule)
 	case terminalTaskReportFail:
 		return d.client.failTaskWithRetrySchedule(ctx, report, schedule)
+	case terminalTaskReportUsage:
+		return nil
 	default:
 		return fmt.Errorf("unsupported terminal task report kind %d", report.kind)
 	}

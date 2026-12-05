@@ -2198,6 +2198,125 @@ func TestRunIssueUsageTableSeparatesRunsFromMeteredRuns(t *testing.T) {
 			t.Errorf("table output missing %q:\n%s", want, out)
 		}
 	}
+	if strings.Contains(out, "$0.0000") {
+		t.Errorf("unreported runs must never render as $0:\n%s", out)
+	}
+}
+
+func TestRunIssueUsageTableRendersUSDAndModelBreakdown(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/issues/MUL-2818":
+			json.NewEncoder(w).Encode(map[string]any{
+				"id":         "issue-uuid",
+				"identifier": "MUL-2818",
+				"title":      "CLI usage lookup",
+			})
+		case "/api/issues/issue-uuid/usage":
+			json.NewEncoder(w).Encode(map[string]any{
+				"total_input_tokens":       500000,
+				"total_output_tokens":      50000,
+				"total_cache_read_tokens":  1000000,
+				"total_cache_write_tokens": 0,
+				"total_usd":                3.20,
+				"cost_basis":               "incomplete",
+				"task_count":               2,
+				"terminal_task_count":      2,
+				"metered_task_count":       2,
+				"unreported_task_count":    0,
+				"models": []map[string]any{
+					{
+						"provider":           "antigravity",
+						"model":              "gemini-4-carbon-high",
+						"input_tokens":       500000,
+						"output_tokens":      50000,
+						"cache_read_tokens":  1000000,
+						"cache_write_tokens": 0,
+						"total_usd":          3.20,
+						"cost_basis":         "incomplete",
+						"task_count":         2,
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("MULTICA_SERVER_URL", srv.URL)
+	t.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
+	t.Setenv("MULTICA_TOKEN", "mat_test-token")
+
+	out, err := captureStdout(t, func() error {
+		return runIssueUsage(newIssueUsageTestCmd(), []string{"MUL-2818"})
+	})
+	if err != nil {
+		t.Fatalf("runIssueUsage: %v", err)
+	}
+	for _, want := range []string{"USD", "COST_BASIS", ">=$3.2000", "incomplete", "gemini-4-carbon-high"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("table output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestRunRuntimeUsageTableRendersUSDAndCostBasis(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/runtimes/rt-1/usage" {
+			http.NotFound(w, r)
+			return
+		}
+		json.NewEncoder(w).Encode([]map[string]any{
+			{
+				"runtime_id":         "rt-1",
+				"date":               "2026-12-05",
+				"provider":           "codex",
+				"model":              "gpt-6.1-terra",
+				"input_tokens":       200000,
+				"output_tokens":      40000,
+				"cache_read_tokens":  1000000,
+				"cache_write_tokens": 80000,
+				"total_usd":          0.55,
+				"cost_basis":         "estimated",
+			},
+			{
+				"runtime_id":         "rt-1",
+				"date":               "2026-12-05",
+				"provider":           "custom",
+				"model":              "unknown-sku",
+				"input_tokens":       10000,
+				"output_tokens":      2000,
+				"cache_read_tokens":  0,
+				"cache_write_tokens": 0,
+				"total_usd":          nil,
+				"cost_basis":         "incomplete",
+			},
+		})
+	}))
+	defer srv.Close()
+
+	t.Setenv("MULTICA_SERVER_URL", srv.URL)
+	t.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
+	t.Setenv("MULTICA_TOKEN", "mat_test-token")
+
+	cmd := &cobra.Command{Use: "usage"}
+	cmd.Flags().Int("days", 7, "")
+	cmd.Flags().String("output", "table", "")
+	out, err := captureStdout(t, func() error {
+		return runRuntimeUsage(cmd, []string{"rt-1"})
+	})
+	if err != nil {
+		t.Fatalf("runRuntimeUsage: %v", err)
+	}
+	for _, want := range []string{"USD", "COST_BASIS", "$0.5500", "estimated", "unknown-sku", "—", "incomplete"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("runtime usage table missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "$0.0000") {
+		t.Errorf("unmapped model must never render as $0:\n%s", out)
+	}
 }
 
 func TestRunIssuePullRequestsTableIncludesCoreFields(t *testing.T) {
