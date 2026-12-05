@@ -4250,6 +4250,28 @@ type idleWatchdogBackend struct {
 	emitOne bool // when true, emit one message before going silent; when false, never emit anything
 }
 
+type idleWatchdogUsageBackend struct{}
+
+func (idleWatchdogUsageBackend) Execute(_ context.Context, _ string, opts agent.ExecOptions) (*agent.Session, error) {
+	opts.OnUsage(map[string]agent.TokenUsage{"m": {InputTokens: 42}})
+	return &agent.Session{Messages: make(chan agent.Message), Result: make(chan agent.Result)}, nil
+}
+
+func TestExecuteAndDrain_IdleWatchdogRetainsAccumulatedUsage(t *testing.T) {
+	d := newTestDaemon(t)
+	d.cfg.AgentIdleWatchdog = 50 * time.Millisecond
+	var live atomic.Value
+	opts := agent.ExecOptions{OnUsage: func(usage map[string]agent.TokenUsage) { live.Store(taskUsageEntries("antigravity", usage)) }}
+	result, _, err := d.executeAndDrain(context.Background(), idleWatchdogUsageBackend{}, "p", opts, slog.Default(), "t-usage-idle", "", new(atomic.Int32))
+	if err != nil || result.Status != "idle_watchdog" {
+		t.Fatalf("result = %+v, error = %v", result, err)
+	}
+	got := terminalTaskUsage("antigravity", result, &live)
+	if len(got) != 1 || got[0].InputTokens != 42 {
+		t.Fatalf("terminal usage = %+v", got)
+	}
+}
+
 func (b idleWatchdogBackend) Execute(_ context.Context, _ string, _ agent.ExecOptions) (*agent.Session, error) {
 	msgCh := make(chan agent.Message, 1)
 	resCh := make(chan agent.Result)

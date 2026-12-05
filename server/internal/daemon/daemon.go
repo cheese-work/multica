@@ -10262,10 +10262,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		ContextArgs: launchContextArgs(provider, profileFixedArgs, extraArgs, customArgs),
 	}, taskLog)
 
-	var idleWatchdogTimeout time.Duration
-	if provider == "opencode" || provider == "codearts" {
-		idleWatchdogTimeout = d.cfg.OpenCodeIdleWatchdog
-	}
+	idleWatchdogTimeout := d.cfg.idleWatchdogFor(provider)
 	execOpts := agent.ExecOptions{
 		SkillInvocation: skillInvocation,
 		// PR events ride the same injection channel, so they need its hooks too.
@@ -10619,7 +10616,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 
 	// Convert agent usage map to task usage entries. Same conversion the live
 	// flush above uses, so both reports write the same rows.
-	usageEntries := taskUsageEntries(provider, result.Usage)
+	usageEntries := terminalTaskUsage(provider, result, &liveUsage)
 
 	// MUL-5305: withhold a Codex session whose rollout never reached the per-issue
 	// store, for ANY terminal state — including `completed`, since a completed
@@ -11117,6 +11114,14 @@ func taskUsageEntries(provider string, usage map[string]agent.TokenUsage) []Task
 	}
 	// Stable ordering lets the flush compare snapshots across map iterations.
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Model < entries[j].Model })
+	return entries
+}
+
+func terminalTaskUsage(provider string, result agent.Result, live *atomic.Value) []TaskUsageEntry {
+	entries := taskUsageEntries(provider, result.Usage)
+	if result.Status == "idle_watchdog" && len(entries) == 0 {
+		entries, _ = live.Load().([]TaskUsageEntry)
+	}
 	return entries
 }
 
