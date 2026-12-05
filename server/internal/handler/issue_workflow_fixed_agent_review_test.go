@@ -67,6 +67,22 @@ func TestFixedAgentReviewHandlerArchivedTargetFallsBack(t *testing.T) {
 	}
 }
 
+func TestFixedAgentReviewHandlerUnreachableTargetFallsBack(t *testing.T) {
+	author := reviewerAgent(t, "claude", "claude-sonnet-5-5")
+	fixed := reviewerAgent(t, "codex", "gpt-5.5")
+	fallback := reviewerAgent(t, "gemini", "gemini-3")
+	c := newFixedAgentReviewCase(t, author, fixed, fallback)
+	issueID := c.issue(t, author)
+	var runtimeID string
+	dbfx.QueryRow(t, `SELECT runtime_id::text FROM agent WHERE id = $1`, fixed).Scan(&runtimeID)
+	dbfx.Exec(t, `UPDATE agent_runtime SET status = 'offline', last_seen_at = now() - interval '10 minutes' WHERE id = $1`, runtimeID)
+
+	updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
+	if status, typ, id := issueStatusAndAssignee(t, issueID); status != statusAgentReview || typ != "agent" || id != fallback {
+		t.Fatalf("issue = (%s, %s, %s), want reachable fallback reviewer %s", status, typ, id, fallback)
+	}
+}
+
 func TestFixedAgentReviewHandlerExplicitAndStickyChoicesFailClosed(t *testing.T) {
 	author := reviewerAgent(t, "claude", "claude-sonnet-5-5")
 	fallback := reviewerAgent(t, "codex", "gpt-5.5")
