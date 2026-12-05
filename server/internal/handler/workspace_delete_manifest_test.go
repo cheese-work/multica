@@ -158,7 +158,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"decision_answer":                    workspaceDeleteWorker,
 	"decision_bound_write":               workspaceDeleteWorker,
 	"decision_class_change":              workspaceDeleteWorker,
-	"decision_expiry_digest":             workspaceDeleteWorker,
+	"decision_expiry_digest":             workspaceDelete,
 	"decision_expiry_digest_request":     workspaceDeleteWorker,
 	"decision_intent":                    workspaceDeleteWorker,
 	"decision_intent_target":             workspaceDeleteWorker,
@@ -524,7 +524,7 @@ func TestDecisionWorkspaceDeletionRemainsWorkerOwned(test *testing.T) {
 	for _, table := range []string{
 		"decision_action", "decision_agent_notice", "decision_agent_reliance", "decision_agent_scope",
 		"decision_agent_settlement", "decision_agent_undo", "decision_answer", "decision_bound_write",
-		"decision_class_change", "decision_expiry_digest", "decision_expiry_digest_request",
+		"decision_class_change", "decision_expiry_digest_request",
 		"decision_intent", "decision_intent_target", "decision_request", "decision_wake_event", "decision_wake_receipt",
 	} {
 		if workspaceDeletionManifest[table] != workspaceDeleteWorker {
