@@ -16,12 +16,8 @@ import (
 	"github.com/multica-ai/multica/server/pkg/dbid"
 )
 
-// The review-round cap (CHE-6192) stops a review loop at its third round,
-// whichever way the reviewer hands the work back. A status move into
-// agent_review is counted in reviewRoundsCapped; a reviewer's wakeup to the
-// author (agent_review step 4b) leaves the issue in agent_review, so it is
-// counted here. Either way the issue goes to need_decision and one decision
-// card carries the round count.
+// The review-round cap (CHE-6192) stops a review loop at its third recorded
+// CHANGES verdict. Reviewer wakeups are recorded but do not count toward it.
 
 const (
 	activityHandoffWakeup = "review_handoff_wakeup"
@@ -178,7 +174,7 @@ func reviewRoundsAsk(issue db.Issue, rounds int) decisiontx.Ask {
 			{Label: "Split the work", WhatHappens: "The same issue and session go on with less work: the part you name is removed from this issue and filed as one backlog issue that keeps its existing behavior. The round count so far, the exact candidate and the open findings carry over.", Pros: []string{"The reviewer's findings stay open on the same candidate", "The work that stays is smaller, so a review can settle it"}, Cons: []string{"The round count does not reset", "The removed work waits in the backlog"}, CostOrTime: "One backlog issue and the rounds still to run"},
 			{Label: "Accept the current head", WhatHappens: "You accept the PR as it stands. The open findings are recorded as accepted risk and the issue goes on.", Pros: []string{"No more review runs"}, Cons: []string{"The findings stay in the code"}, CostOrTime: "Free"},
 		},
-		Recommendation:   "Coordinator: inspect the latest recorded verdict and open findings first, then recommend the next step.",
+		Recommendation:   "Please inspect the latest recorded verdict and open findings first, then choose the next step.",
 		DefaultIfNoReply: "No action. The issue stays in Need Decision and nothing runs on it.",
 		SourceIssueID:    uuidToString(issue.ID),
 	}

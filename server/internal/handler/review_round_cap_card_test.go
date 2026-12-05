@@ -101,7 +101,10 @@ func TestRoundCap_AskDoesNotClaimRejectionWithoutRecordedVerdictDetails(t *testi
 			t.Errorf("ask makes an ungrounded claim %q: %s", falseClaim, content)
 		}
 	}
-	if !strings.Contains(content, "coordinator") || !strings.Contains(content, "findings") {
-		t.Fatalf("ask does not direct coordinator triage of findings: %s", content)
+	if !strings.Contains(content, "please inspect") || !strings.Contains(content, "findings") {
+		t.Fatalf("ask does not direct the recipient to inspect findings: %s", content)
+	}
+	if strings.Contains(content, "coordinator:") {
+		t.Fatalf("ask addresses an internal role instead of the recipient: %s", content)
 	}
 }
