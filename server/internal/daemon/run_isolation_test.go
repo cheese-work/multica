@@ -10,6 +10,49 @@ import (
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
 )
 
+func TestBrokerSocketExposureInMountArgs(t *testing.T) {
+	socket := "/tmp/run-a/broker.sock"
+	for _, tc := range []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"private tmpfs", []string{"--tmpfs", "/tmp", "--"}, false},
+		{"bind ancestor", []string{"--bind", "/tmp", "/tmp", "--"}, true},
+		{"read-only bind socket", []string{"--ro-bind", socket, "/broker", "--"}, true},
+		{"destination only", []string{"--bind", "/safe", "/tmp", "--"}, false},
+		{"command argument", []string{"--", "/tmp"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := brokerSocketExposed(tc.args, socket); got != tc.want {
+				t.Fatalf("exposed = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// Only host mount sources expose files. A tmpfs destination such as /tmp is
+// private to the sandbox and must not be mistaken for a host bind.
+func brokerSocketExposed(args []string, socket string) bool {
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			break
+		}
+		switch args[i] {
+		case "--bind", "--ro-bind", "--bind-try", "--ro-bind-try":
+			if i+2 >= len(args) {
+				return true
+			}
+			src := args[i+1]
+			if filepath.IsAbs(src) && (src == "/" || socket == src || strings.HasPrefix(socket, strings.TrimSuffix(src, "/")+"/")) {
+				return true
+			}
+			i += 2
+		}
+	}
+	return false
+}
+
 // X2 (CHE-10369, plan RSC-1 R4): run A's broker socket is not reachable from
 // run B's sandbox. Both runs get a real broker from applyRunBroker; run B's
 // spec is built the way runTask builds it and rendered to a bwrap argv.
@@ -44,10 +87,8 @@ func TestRunSocketNotInOtherRunSandbox(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, a := range argv { // no bind may be, or contain, run A's socket
-		if filepath.IsAbs(a) && (runA.Socket == a || strings.HasPrefix(runA.Socket, strings.TrimSuffix(a, "/")+"/")) && a != "/" {
-			t.Fatalf("run A's broker socket is reachable from run B's sandbox through bind %q", a)
-		}
+	if brokerSocketExposed(argv, runA.Socket) {
+		t.Fatal("run A's broker socket is reachable through a host bind")
 	}
 	if !strings.Contains(strings.Join(argv, "\x00"), filepath.Dir(runB.Socket)) {
 		t.Fatal("run B's own broker socket directory is not bound")
