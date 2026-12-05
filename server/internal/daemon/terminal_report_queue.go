@@ -65,7 +65,8 @@ type persistedTerminalTaskReport struct {
 
 	TimeoutCheckpoint *timeoutCheckpoint `json:"timeout_checkpoint,omitempty"`
 
-	InitContext *initctx.Report `json:"init_context,omitempty"`
+	InitContext        *initctx.Report     `json:"init_context,omitempty"`
+	RepositoryProgress *RepositoryProgress `json:"repository_progress,omitempty"`
 
 	PermanentRejectionCount   int        `json:"permanent_rejection_count,omitempty"`
 	FirstPermanentRejectionAt *time.Time `json:"first_permanent_rejection_at,omitempty"`
@@ -161,6 +162,7 @@ func persistedTerminalReport(report terminalTaskReport, createdAt time.Time) (pe
 		ContextTokens:         report.contextTokens,
 		ContextWindow:         report.contextWindow,
 		InitContext:           report.initContext,
+		RepositoryProgress:    report.repositoryProgress,
 		TimeoutCheckpoint:     report.timeoutCheckpoint,
 	}, nil
 }
@@ -197,6 +199,7 @@ func (record persistedTerminalTaskReport) terminalReport() (terminalTaskReport, 
 		contextTokens:         record.ContextTokens,
 		contextWindow:         record.ContextWindow,
 		initContext:           record.InitContext,
+		repositoryProgress:    record.RepositoryProgress,
 		timeoutCheckpoint:     record.TimeoutCheckpoint,
 	}, nil
 }

@@ -5508,10 +5508,11 @@ func (h *Handler) ReportTaskProgress(w http.ResponseWriter, r *http.Request) {
 
 // CompleteTask marks a running task as completed.
 type TaskCompleteRequest struct {
-	PRURL     string `json:"pr_url"`
-	Output    string `json:"output"`
-	SessionID string `json:"session_id"` // Claude session ID for future resumption
-	WorkDir   string `json:"work_dir"`   // working directory used during execution
+	PRURL              string                      `json:"pr_url"`
+	Output             string                      `json:"output"`
+	RepositoryProgress *repositoryProgressEvidence `json:"repository_progress,omitempty"`
+	SessionID          string                      `json:"session_id"` // Claude session ID for future resumption
+	WorkDir            string                      `json:"work_dir"`   // working directory used during execution
 	// DurableWorkDir is the configured project directory that replaces a
 	// disposable task worktree after the daemon confirms the worktree is gone.
 	DurableWorkDir string `json:"durable_work_dir,omitempty"`
@@ -5540,6 +5541,24 @@ type TaskCompleteRequest struct {
 	InitContext *initctx.Report `json:"init_context,omitempty"`
 }
 
+// repositoryProgressEvidence is the daemon's run-scoped Git head comparison.
+// Missing values from older daemons are materialized as unknown before the
+// completion payload is persisted.
+type repositoryProgressEvidence struct {
+	SchemaVersion int    `json:"schema_version"`
+	State         string `json:"state"`
+	Scope         string `json:"scope"`
+	Complete      bool   `json:"complete"`
+	Reason        string `json:"reason,omitempty"`
+	Repositories  []struct {
+		Path       string `json:"path"`
+		BeforeHead string `json:"before_head,omitempty"`
+		AfterHead  string `json:"after_head,omitempty"`
+	} `json:"repositories"`
+}
+
+const repositoryProgressEvidenceScope = "real_git_worktrees_below_task_env_root_and_work_dir_excluding_codex_home"
+
 // sanitizeTaskCompleteRequest / sanitizeTaskFailRequest scrub every
 // caller-supplied string on a terminal task callback. Both request types are
 // flat bags of strings, so this is exhaustive by construction — but that also
@@ -5562,6 +5581,17 @@ func sanitizeTaskCompleteRequest(req *TaskCompleteRequest) {
 			for j := range p.Notes {
 				p.Notes[j] = util.SanitizeTextForPostgres(p.Notes[j])
 			}
+		}
+	}
+	if req.RepositoryProgress != nil {
+		req.RepositoryProgress.Scope = util.SanitizeTextForPostgres(req.RepositoryProgress.Scope)
+		req.RepositoryProgress.State = util.SanitizeTextForPostgres(req.RepositoryProgress.State)
+		req.RepositoryProgress.Reason = util.SanitizeTextForPostgres(req.RepositoryProgress.Reason)
+		for i := range req.RepositoryProgress.Repositories {
+			repo := &req.RepositoryProgress.Repositories[i]
+			repo.Path = util.SanitizeTextForPostgres(repo.Path)
+			repo.BeforeHead = util.SanitizeTextForPostgres(repo.BeforeHead)
+			repo.AfterHead = util.SanitizeTextForPostgres(repo.AfterHead)
 		}
 	}
 }
@@ -5599,6 +5629,16 @@ func (h *Handler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 	// re-route below feeds req.Output into the failure classifier, and that
 	// classifier must see exactly the text we are going to persist.
 	sanitizeTaskCompleteRequest(&req)
+	if req.RepositoryProgress == nil {
+		req.RepositoryProgress = &repositoryProgressEvidence{SchemaVersion: 1, State: "unknown", Scope: repositoryProgressEvidenceScope, Reason: "runtime_did_not_report", Repositories: []struct {
+			Path       string `json:"path"`
+			BeforeHead string `json:"before_head,omitempty"`
+			AfterHead  string `json:"after_head,omitempty"`
+		}{}}
+	} else if req.RepositoryProgress.SchemaVersion != 1 || req.RepositoryProgress.Scope != repositoryProgressEvidenceScope || (req.RepositoryProgress.State != "changed" && req.RepositoryProgress.State != "unchanged" && req.RepositoryProgress.State != "unknown") || ((req.RepositoryProgress.State == "changed" || req.RepositoryProgress.State == "unchanged") && !req.RepositoryProgress.Complete) || (req.RepositoryProgress.State == "unknown" && req.RepositoryProgress.Complete) || req.RepositoryProgress.Repositories == nil {
+		writeError(w, http.StatusBadRequest, "invalid repository progress evidence")
+		return
+	}
 
 	// GH #6402: a daemon whose backend does not (yet) read the provider's
 	// structured terminal reason reports a context-exhausted run as a clean
