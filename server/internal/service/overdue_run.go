@@ -13,7 +13,7 @@ import (
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
-// signalAdmittedOverdueRun runs only in the enqueue transaction, never in a preview.
+// signalAdmittedOverdueRun runs in the enqueue or deferred-promotion transaction, never in a preview.
 func signalAdmittedOverdueRun(ctx context.Context, q *db.Queries, issueID pgtype.UUID) error {
 	if readOnly, _ := ctx.Value(readOnlyRunBudgetKey{}).(bool); readOnly {
 		return nil
@@ -25,8 +25,8 @@ func signalAdmittedOverdueRun(ctx context.Context, q *db.Queries, issueID pgtype
 }
 
 // recordOverdueRun writes at most one signal per issue and ICT day. The caller
-// holds a transaction through enqueue, so the issue lock serializes concurrent
-// triggers and the signal commits with the run.
+// holds a transaction through enqueue or promotion, so the issue lock serializes
+// concurrent triggers and the signal commits with the run.
 func recordOverdueRun(ctx context.Context, q *db.Queries, issueID pgtype.UUID, now time.Time) error {
 	issue, err := q.GetIssue(ctx, issueID)
 	if err != nil {
