@@ -533,7 +533,10 @@ export function ChatMessageList({
     active,
     revealKey,
   );
-  useEffect(() => onFollowingChange?.(isFollowing), [isFollowing, onFollowingChange]);
+  const followingLiveEnd = isFollowing();
+  useEffect(() => {
+    onFollowingChange?.(followingLiveEnd);
+  }, [followingLiveEnd, onFollowingChange]);
   useEffect(() => {
     if (active && hasReachedLiveEnd) onRevealed?.();
   }, [active, hasReachedLiveEnd, onRevealed]);

@@ -21,6 +21,7 @@ export function ChatWindowMessages({
   sessions,
   interactiveLoginRequired,
   onMessages,
+  onFollowingChange,
   pendingTask,
   pendingTaskLoading,
   availability,
@@ -44,6 +45,7 @@ export function ChatWindowMessages({
    * an empty list is reported when it unmounts.
    */
   onMessages?: (messages: ChatMessage[]) => void;
+  onFollowingChange?: (following: boolean) => void;
   pendingTask: ChatPendingTask | null | undefined;
   pendingTaskLoading: boolean;
   availability: AgentAvailability | undefined;
@@ -119,6 +121,7 @@ export function ChatWindowMessages({
           active={isPresent}
           revealKey={sessionId}
           onRevealed={onReady}
+          onFollowingChange={onFollowingChange}
           messages={messages}
           continuedFromSessionId={session?.continued_from_session_id}
           continuedIntoSessionId={session?.continued_into_session_id}

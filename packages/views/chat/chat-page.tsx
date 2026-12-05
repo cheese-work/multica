@@ -122,6 +122,7 @@ export function ChatPage() {
   // Toast when an accepted refresh later fails in the daemon (async half).
   useQuickActionsFailureToast(c.activeSessionId ?? null);
   const wakeups = useChatWakeups(c.activeSessionId);
+  const [isFollowingMessages, setIsFollowingMessages] = useState(true);
   const regenerateQuickActions = useRegenerateChatQuickActions();
   const urlSession = searchParams.get("session") || null;
   const urlAgent = searchParams.get("agent") || null;
@@ -597,6 +598,7 @@ export function ChatPage() {
           enterTransition={activeTransition}
           onQuoteMessage={quote}
           messages={c.messages}
+          onFollowingChange={setIsFollowingMessages}
           continuedFromSessionId={c.currentSession?.continued_from_session_id}
           continuedIntoSessionId={c.currentSession?.continued_into_session_id}
           sessionId={c.activeSessionId}
@@ -653,7 +655,10 @@ export function ChatPage() {
       </div>
 
       <CollapsibleSlot slotKey="chat-wakeup-slot" visible={hasActiveWakeup}>
-        <ChatWakeupStrip sessionId={c.activeSessionId} wakeups={wakeups} />
+        <ChatWakeupStrip
+          sessionId={c.activeSessionId}
+          wakeups={hideWakeupsOnTrailingCard(wakeups, c.messages.at(-1)?.task_id, isFollowingMessages)}
+        />
       </CollapsibleSlot>
 
       <ChatQueue

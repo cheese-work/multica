@@ -40,7 +40,6 @@ vi.mock("../../navigation", () => ({
 }));
 
 vi.mock("./open-decisions-badge", () => ({ OpenDecisionsBadge: () => null }));
-vi.mock("./scheduled-wakeups-chip", () => ({ ScheduledWakeupsChip: () => <span data-testid="fork-wakeups" /> }));
 
 import { ChatSessionHeader } from "./chat-session-header";
 

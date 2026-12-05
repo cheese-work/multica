@@ -73,7 +73,7 @@ import { ChatAnnotationContext } from "./chat-annotation-context";
 import { useChatAnnotations } from "./use-chat-annotations";
 import { ChatInput } from "./chat-input";
 import { ChatQueue } from "./chat-queue";
-import { ChatWakeupStrip, useChatWakeups } from "./chat-wakeups";
+import { ChatWakeupStrip, hideWakeupsOnTrailingCard, useChatWakeups } from "./chat-wakeups";
 import { ChatAppRequests } from "../../common/app-requests";
 import { EmptyState } from "./chat-empty-state";
 import { SessionRenameInput } from "./session-rename-input";
@@ -261,6 +261,7 @@ export function ChatWindow() {
   const queuedTasks = pendingTask?.queued_tasks ?? [];
   // Reported by the message list while it is mounted; empty while the window is closed.
   const [listedMessages, setListedMessages] = useState<ChatMessage[]>([]);
+  const [isFollowingMessages, setIsFollowingMessages] = useState(true);
   const interactiveLoginRequired = c.interactiveLoginRequired;
 
   const annotation = useChatAnnotations({
@@ -435,6 +436,7 @@ export function ChatWindow() {
             sessions={c.sessionsLoaded ? c.sessions : undefined}
             interactiveLoginRequired={interactiveLoginRequired}
             onMessages={setListedMessages}
+            onFollowingChange={setIsFollowingMessages}
             pendingTask={pendingTask}
             pendingTaskLoading={c.pendingTaskLoading}
             availability={c.availability}
@@ -478,7 +480,10 @@ export function ChatWindow() {
       </div>
 
       <CollapsibleSlot slotKey="chat-wakeup-slot" visible={hasActiveWakeup}>
-        <ChatWakeupStrip sessionId={activeSessionId} wakeups={wakeups} />
+        <ChatWakeupStrip
+          sessionId={activeSessionId}
+          wakeups={hideWakeupsOnTrailingCard(wakeups, listedMessages.at(-1)?.task_id, isFollowingMessages)}
+        />
       </CollapsibleSlot>
 
       <ChatQueue

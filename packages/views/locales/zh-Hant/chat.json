@@ -461,16 +461,6 @@
       "base": "基礎"
     }
   },
-  "scheduled": {
-    "chip": "已排程 {{count}}",
-    "title": "{{name}} 的排程",
-    "title_unknown_agent": "已排程的跟進",
-    "cancel": "取消",
-    "cancel_label": "取消 {{time}} 的排程跟進",
-    "cancel_failed": "無法取消該跟進",
-    "load_failed": "無法載入已排程的跟進。重試",
-    "watching_until": "監聽事項 · 截止 {{time}}"
-  },
   "annotations": {
     "one_request": "請每次只傳送針對一個決策請求的評論。",
     "source_label": "{{name}} 的消息",

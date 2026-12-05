@@ -17,6 +17,7 @@ import {
   ChatWakeupCards,
   ChatWakeupDivider,
   ChatWakeupStrip,
+  hideWakeupsOnTrailingCard,
   isWakeupRunningOut,
   wakeupReportState,
 } from "./chat-wakeups";
@@ -156,6 +157,13 @@ describe("ChatWakeupDivider", () => {
 });
 
 describe("ChatWakeupCards", () => {
+  it("hides the trailing message's card from the strip only while following the live end", () => {
+    const covered = wakeup({ id: "covered", source_task_id: "latest" });
+    const other = wakeup({ id: "other", source_task_id: "older" });
+    expect(hideWakeupsOnTrailingCard([covered, other], "latest", true)).toEqual([other]);
+    expect(hideWakeupsOnTrailingCard([covered, other], "latest", false)).toEqual([covered, other]);
+  });
+
   it("keeps the card and strip countdowns on the same clock tick", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-06T00:00:00.000Z"));
@@ -174,7 +182,9 @@ describe("ChatWakeupCards", () => {
 
     const timing = screen.getAllByText(/in 10 minutes|in 11 minutes/);
     expect(timing).toHaveLength(2);
-    expect(timing[0]).toHaveTextContent(timing[1]!.textContent!);
+    expect(timing[0]!.textContent?.match(/in \d+ minutes/)?.[0]).toBe(
+      timing[1]!.textContent?.match(/in \d+ minutes/)?.[0],
+    );
     vi.useRealTimers();
   });
 
