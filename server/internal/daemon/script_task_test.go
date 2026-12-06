@@ -177,7 +177,10 @@ func TestScriptTaskOnHidesAbsoluteHostSentinel(t *testing.T) {
 	e := newScriptTaskEnv(t)
 	e.d.cfg.SandboxMode = sandbox.ModeOn
 	e.d.launcher = hostSandbox(t)
-	sentinel := filepath.Join(t.TempDir(), "github-app-key")
+	sentinel := filepath.Join(os.Getenv("HOME"), ".config", "github-apps", "github-app-key")
+	if err := os.MkdirAll(filepath.Dir(sentinel), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(sentinel, []byte("sentinel"), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -152,7 +152,12 @@ func TestRunTaskBackgroundOnPreparesSandboxLaunch(t *testing.T) {
 
 func TestRunTaskBackgroundOnHidesAbsoluteHostSentinel(t *testing.T) {
 	f := newBackgroundFixture(t)
-	sentinel := filepath.Join(t.TempDir(), "github-app-key")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	sentinel := filepath.Join(home, ".config", "github-apps", "github-app-key")
+	if err := os.MkdirAll(filepath.Dir(sentinel), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(sentinel, []byte("sentinel"), 0o600); err != nil {
 		t.Fatal(err)
 	}
