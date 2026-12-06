@@ -37,6 +37,10 @@ func TestLoadSmoothingDecisionBandsHysteresisAndMetrics(t *testing.T) {
 	if got := m.RecordLoadSmoothingDecision("google", "deferrable", now.Add(60*time.Minute)); got != "would_fill" {
 		t.Fatalf("expired window decision = %s", got)
 	}
+	m.RecordLoadSmoothingUsage("google", now.Add(61*time.Minute), loadSmoothingFloor+loadSmoothingHysteresis, 0, 0, 0)
+	if got := m.RecordLoadSmoothingDecision("google", "deferrable", now.Add(61*time.Minute)); got != "in_band" {
+		t.Fatalf("recovered band decision = %s, want in_band", got)
+	}
 	m.RecordLoadSmoothingUsage("openai", now, loadSmoothingFloor-1, 0, 0, 0)
 	if got := m.RecordLoadSmoothingDecision("openai", "deferrable", now); got != "would_fill" {
 		t.Fatalf("floor decision = %s", got)
