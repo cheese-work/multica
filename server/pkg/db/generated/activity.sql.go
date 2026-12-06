@@ -215,6 +215,34 @@ func (q *Queries) GetActivity(ctx context.Context, id pgtype.UUID) (ActivityLog,
 	return i, err
 }
 
+const getIssueCandidateRoundStart = `-- name: GetIssueCandidateRoundStart :one
+SELECT (max(a.created_at))::timestamptz AS round_start
+FROM activity_log a
+WHERE a.issue_id = $1
+  AND (
+    a.action IN ('review_passed', 'review_changes_requested', 'review_rounds_capped', 'review_verdict_stale', 'review_superseded')
+    OR (
+      a.action = 'status_changed'
+      AND (
+        (COALESCE(a.details->>'from', '') IN ('agent_review', 'in_review', 'merged', 'approved', 'agent_accepted', 'done')
+         AND COALESCE(a.details->>'to', '') NOT IN ('', 'agent_review', 'in_review', 'need_decision', 'merged', 'approved', 'agent_accepted', 'blocked', 'done', 'cancelled'))
+        OR (COALESCE(a.details->>'from', '') IN ('backlog', 'todo', 'investigating')
+            AND a.details->>'to' = 'in_progress')
+      )
+    )
+  )
+`
+
+// Timestamp of the newest candidate-round reset on an issue (CHE-11089): a
+// review verdict or reset, a return from a review/post-review step into a work
+// step, or an entry into in_progress from a pre-implementation step.
+func (q *Queries) GetIssueCandidateRoundStart(ctx context.Context, issueID pgtype.UUID) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, getIssueCandidateRoundStart, issueID)
+	var round_start pgtype.Timestamptz
+	err := row.Scan(&round_start)
+	return round_start, err
+}
+
 const getLastIssueStatusChange = `-- name: GetLastIssueStatusChange :one
 SELECT actor_type, actor_id FROM activity_log
 WHERE issue_id = $1 AND action = 'status_changed'
@@ -391,8 +419,27 @@ func (q *Queries) ListActivitiesForIssue(ctx context.Context, arg ListActivities
 }
 
 const listIssueAuthorTasks = `-- name: ListIssueAuthorTasks :many
-SELECT t.id AS task_id, t.agent_id, COALESCE(r.provider, '')::text AS provider, COALESCE(t.applied_model, '')::text AS model
+WITH round_boundary AS (
+  SELECT max(a.created_at) AS round_start
+  FROM activity_log a
+  WHERE a.issue_id = $1
+    AND (
+      a.action IN ('review_passed', 'review_changes_requested', 'review_rounds_capped', 'review_verdict_stale', 'review_superseded')
+      OR (
+        a.action = 'status_changed'
+        AND (
+          (COALESCE(a.details->>'from', '') IN ('agent_review', 'in_review', 'merged', 'approved', 'agent_accepted', 'done')
+           AND COALESCE(a.details->>'to', '') NOT IN ('', 'agent_review', 'in_review', 'need_decision', 'merged', 'approved', 'agent_accepted', 'blocked', 'done', 'cancelled'))
+          OR (COALESCE(a.details->>'from', '') IN ('backlog', 'todo', 'investigating')
+              AND a.details->>'to' = 'in_progress')
+        )
+      )
+    )
+)
+SELECT t.id AS task_id, t.agent_id, COALESCE(r.provider, '')::text AS provider, COALESCE(t.applied_model, '')::text AS model,
+       (rb.round_start IS NULL OR t.created_at >= rb.round_start)::bool AS in_active_round
 FROM agent_task_queue t
+CROSS JOIN round_boundary rb
 LEFT JOIN agent_runtime r ON r.id = t.runtime_id
 WHERE t.issue_id = $1
   AND NOT (
@@ -401,7 +448,31 @@ WHERE t.issue_id = $1
     AND NOT EXISTS (SELECT 1 FROM activity_log a WHERE a.issue_id = t.issue_id AND a.action = 'workflow_role'
               AND a.details->>'task_id' = t.id::text
               AND a.details->>'role' IS DISTINCT FROM 'reviewer'
-              AND COALESCE(a.details->>'status', '') NOT IN ('', 'agent_review', 'in_review', 'need_decision', 'merged', 'approved', 'agent_accepted', 'blocked'))
+              AND COALESCE(a.details->>'status', '') NOT IN ('', 'agent_review', 'in_review', 'need_decision', 'merged', 'approved', 'agent_accepted', 'blocked')
+              AND NOT (
+                (SELECT first_role.details->>'role' = 'reviewer'
+                        OR COALESCE(first_role.details->>'status', '') IN ('agent_review', 'in_review', 'need_decision', 'merged', 'approved', 'agent_accepted', 'blocked')
+                 FROM activity_log first_role
+                 WHERE first_role.issue_id = t.issue_id AND first_role.action = 'workflow_role'
+                   AND first_role.details->>'task_id' = t.id::text
+                 ORDER BY first_role.created_at, first_role.id
+                 LIMIT 1)
+                AND NOT EXISTS (
+                  SELECT 1 FROM activity_log chained
+                  WHERE chained.issue_id = t.issue_id AND chained.action = 'chained_run_entered'
+                    AND chained.details->>'task_id' = t.id::text
+                    AND chained.details->>'step' = a.details->>'status'
+                )
+                AND EXISTS (
+                  SELECT 1 FROM activity_log handoff
+                  WHERE handoff.issue_id = t.issue_id AND handoff.action = 'status_changed'
+                    AND handoff.actor_type = 'agent' AND handoff.actor_id = t.agent_id
+                    AND handoff.details->>'from' IN ('agent_review', 'in_review', 'need_decision', 'merged', 'approved', 'agent_accepted', 'blocked')
+                    AND handoff.details->>'to' = a.details->>'status'
+                    AND handoff.details->>'handoff_to_id' IS NOT NULL
+                    AND handoff.details->>'handoff_to_id' <> t.agent_id::text
+                )
+              ))
     AND NOT EXISTS (
       SELECT 1 FROM issue_pull_request l JOIN github_pull_request p ON p.id = l.pull_request_id
       WHERE l.issue_id = t.issue_id AND p.branch IS NOT NULL AND p.branch <> ''
@@ -412,21 +483,26 @@ ORDER BY t.created_at, t.id
 `
 
 type ListIssueAuthorTasksRow struct {
-	TaskID   pgtype.UUID `json:"task_id"`
-	AgentID  pgtype.UUID `json:"agent_id"`
-	Provider string      `json:"provider"`
-	Model    string      `json:"model"`
+	TaskID        pgtype.UUID `json:"task_id"`
+	AgentID       pgtype.UUID `json:"agent_id"`
+	Provider      string      `json:"provider"`
+	Model         string      `json:"model"`
+	InActiveRound bool        `json:"in_active_round"`
 }
 
 // Every agent task on an issue that counts as authorship (CHE-7658 step 11):
 // all of them except a task whose every workflow_role row is a reviewer role or
 // a step after the work (a review, a decision, a merge, an acceptance, a block)
-// or no step at all (a wakeup run; CHE-9002). A task with no row counts (fail
-// closed), and so does a row at any other step, such as todo or in_progress. So does
-// any task of the agent that authored a linked PR, whatever its step: the task
-// whose key ends the PR branch, or one that ran on that branch before the PR
-// opened (same match as ListGitHubReviewAuthorCandidates). The lab inputs come from the
-// task row: the model the daemon applied and its runtime's provider.
+// or no step at all (a wakeup run; CHE-9002). A legacy work-status row is ignored
+// only when an earlier role was non-authoring, the task did not chain into that
+// status, and the agent handed that status to another agent. A task with no row
+// counts (fail closed), as does direct or chained work. So does any task of the
+// agent that authored a linked PR, whatever its step: the task whose key ends the
+// PR branch, or one that ran on that branch before the PR opened (same match as
+// ListGitHubReviewAuthorCandidates). The lab inputs come from the task row: the
+// model the daemon applied and its runtime's provider.
+// in_active_round marks tasks created at or after the newest candidate-round
+// boundary (CHE-11089).
 func (q *Queries) ListIssueAuthorTasks(ctx context.Context, issueID pgtype.UUID) ([]ListIssueAuthorTasksRow, error) {
 	rows, err := q.db.Query(ctx, listIssueAuthorTasks, issueID)
 	if err != nil {
@@ -441,6 +517,7 @@ func (q *Queries) ListIssueAuthorTasks(ctx context.Context, issueID pgtype.UUID)
 			&i.AgentID,
 			&i.Provider,
 			&i.Model,
+			&i.InActiveRound,
 		); err != nil {
 			return nil, err
 		}

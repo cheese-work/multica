@@ -207,6 +207,7 @@ func TestBusinessMetricsRegistryExposesAllFamilies(t *testing.T) {
 	m.RecordStorageQuotaSum("upload", "ok", 0.002)
 	m.RecordStorageQuotaDecision("enforce", "upload", "rejected")
 	m.ObserveRuntimeSweepStage(RuntimeSweepStageLiveness, time.Second, 2, 1)
+	m.ObserveIssueClaimResume("resumed", true)
 
 	families, err := registry.Gather()
 	if err != nil {
@@ -453,4 +454,29 @@ func TestBusinessMetricsUnpricedModelWithoutCostStaysAtZero(t *testing.T) {
 		"grok", "grok-composer-2.5-fast", "input", "local", "issue")); got != 0 {
 		t.Fatalf("recorded cost = %v, want 0", got)
 	}
+}
+
+func TestBusinessMetricsIssueClaimResume(t *testing.T) {
+	m := NewBusinessMetrics()
+
+	m.ObserveIssueClaimResume("resumed", true)
+	m.ObserveIssueClaimResume("resumed", false)
+	m.ObserveIssueClaimResume("claude_cache_ttl", true)
+	m.ObserveIssueClaimResume("unknown_reason", false)
+
+	if got := testutil.ToFloat64(m.issueClaimResume.WithLabelValues("resumed", "true")); got != 1 {
+		t.Errorf("resumed step_changed=true = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(m.issueClaimResume.WithLabelValues("resumed", "false")); got != 1 {
+		t.Errorf("resumed step_changed=false = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(m.issueClaimResume.WithLabelValues("claude_cache_ttl", "true")); got != 1 {
+		t.Errorf("claude_cache_ttl step_changed=true = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(m.issueClaimResume.WithLabelValues("other", "false")); got != 1 {
+		t.Errorf("unknown reason collapsed to other = %v, want 1", got)
+	}
+
+	var nilMetrics *BusinessMetrics
+	nilMetrics.ObserveIssueClaimResume("resumed", true)
 }

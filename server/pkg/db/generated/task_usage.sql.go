@@ -23,6 +23,7 @@ WITH usage AS (
         COALESCE(SUM(tu.output_tokens)      FILTER (WHERE tu.cost_usd_ticks IS NULL), 0)::bigint AS uncosted_output_tokens,
         COALESCE(SUM(tu.cache_read_tokens)  FILTER (WHERE tu.cost_usd_ticks IS NULL), 0)::bigint AS uncosted_cache_read_tokens,
         COALESCE(SUM(tu.cache_write_tokens) FILTER (WHERE tu.cost_usd_ticks IS NULL), 0)::bigint AS uncosted_cache_write_tokens,
+        COALESCE(SUM(tu.cache_write_1h_tokens) FILTER (WHERE tu.cost_usd_ticks IS NULL), 0)::bigint AS uncosted_cache_write_1h_tokens,
         COUNT(DISTINCT tu.task_id)::int AS task_count
     FROM task_usage tu
     JOIN agent_task_queue atq ON atq.id = tu.task_id
@@ -40,7 +41,7 @@ WITH usage AS (
       AND atq.completed_at IS NOT NULL
 )
 SELECT
-    usage.total_input_tokens, usage.total_output_tokens, usage.total_cache_read_tokens, usage.total_cache_write_tokens, usage.total_cost_usd_ticks, usage.uncosted_input_tokens, usage.uncosted_output_tokens, usage.uncosted_cache_read_tokens, usage.uncosted_cache_write_tokens, usage.task_count,
+    usage.total_input_tokens, usage.total_output_tokens, usage.total_cache_read_tokens, usage.total_cache_write_tokens, usage.total_cost_usd_ticks, usage.uncosted_input_tokens, usage.uncosted_output_tokens, usage.uncosted_cache_read_tokens, usage.uncosted_cache_write_tokens, usage.uncosted_cache_write_1h_tokens, usage.task_count,
     terminal_runs.terminal_task_count,
     terminal_runs.metered_task_count,
     (terminal_runs.terminal_task_count - terminal_runs.metered_task_count)::int AS unreported_task_count
@@ -49,19 +50,20 @@ CROSS JOIN terminal_runs
 `
 
 type GetIssueUsageSummaryRow struct {
-	TotalInputTokens         int64 `json:"total_input_tokens"`
-	TotalOutputTokens        int64 `json:"total_output_tokens"`
-	TotalCacheReadTokens     int64 `json:"total_cache_read_tokens"`
-	TotalCacheWriteTokens    int64 `json:"total_cache_write_tokens"`
-	TotalCostUsdTicks        int64 `json:"total_cost_usd_ticks"`
-	UncostedInputTokens      int64 `json:"uncosted_input_tokens"`
-	UncostedOutputTokens     int64 `json:"uncosted_output_tokens"`
-	UncostedCacheReadTokens  int64 `json:"uncosted_cache_read_tokens"`
-	UncostedCacheWriteTokens int64 `json:"uncosted_cache_write_tokens"`
-	TaskCount                int32 `json:"task_count"`
-	TerminalTaskCount        int32 `json:"terminal_task_count"`
-	MeteredTaskCount         int32 `json:"metered_task_count"`
-	UnreportedTaskCount      int32 `json:"unreported_task_count"`
+	TotalInputTokens           int64 `json:"total_input_tokens"`
+	TotalOutputTokens          int64 `json:"total_output_tokens"`
+	TotalCacheReadTokens       int64 `json:"total_cache_read_tokens"`
+	TotalCacheWriteTokens      int64 `json:"total_cache_write_tokens"`
+	TotalCostUsdTicks          int64 `json:"total_cost_usd_ticks"`
+	UncostedInputTokens        int64 `json:"uncosted_input_tokens"`
+	UncostedOutputTokens       int64 `json:"uncosted_output_tokens"`
+	UncostedCacheReadTokens    int64 `json:"uncosted_cache_read_tokens"`
+	UncostedCacheWriteTokens   int64 `json:"uncosted_cache_write_tokens"`
+	UncostedCacheWrite1hTokens int64 `json:"uncosted_cache_write_1h_tokens"`
+	TaskCount                  int32 `json:"task_count"`
+	TerminalTaskCount          int32 `json:"terminal_task_count"`
+	MeteredTaskCount           int32 `json:"metered_task_count"`
+	UnreportedTaskCount        int32 `json:"unreported_task_count"`
 }
 
 // Keep the legacy usage aggregates intact, then report coverage over finite
@@ -81,6 +83,7 @@ func (q *Queries) GetIssueUsageSummary(ctx context.Context, issueID pgtype.UUID)
 		&i.UncostedOutputTokens,
 		&i.UncostedCacheReadTokens,
 		&i.UncostedCacheWriteTokens,
+		&i.UncostedCacheWrite1hTokens,
 		&i.TaskCount,
 		&i.TerminalTaskCount,
 		&i.MeteredTaskCount,
@@ -90,7 +93,7 @@ func (q *Queries) GetIssueUsageSummary(ctx context.Context, issueID pgtype.UUID)
 }
 
 const getTaskUsage = `-- name: GetTaskUsage :many
-SELECT id, task_id, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, created_at, updated_at, cost_usd_ticks, credits_micros, cache_write_1h_tokens FROM task_usage
+SELECT id, task_id, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, created_at, updated_at, cost_usd_ticks, credits_micros, cache_write_1h_tokens, cost_usd_est_ticks, cost_basis, usage_final FROM task_usage
 WHERE task_id = $1
 ORDER BY model
 `
@@ -118,6 +121,9 @@ func (q *Queries) GetTaskUsage(ctx context.Context, taskID pgtype.UUID) ([]TaskU
 			&i.CostUsdTicks,
 			&i.CreditsMicros,
 			&i.CacheWrite1hTokens,
+			&i.CostUsdEstTicks,
+			&i.CostBasis,
+			&i.UsageFinal,
 		); err != nil {
 			return nil, err
 		}
@@ -140,6 +146,9 @@ SELECT
     tu.cache_write_tokens,
     tu.cache_write_1h_tokens,
     tu.cost_usd_ticks,
+    tu.cost_usd_est_ticks,
+    tu.cost_basis,
+    tu.usage_final,
     tu.credits_micros
 FROM task_usage tu
 JOIN agent_task_queue atq ON atq.id = tu.task_id
@@ -163,6 +172,9 @@ type ListAgentTaskUsageRow struct {
 	CacheWriteTokens   int64       `json:"cache_write_tokens"`
 	CacheWrite1hTokens pgtype.Int8 `json:"cache_write_1h_tokens"`
 	CostUsdTicks       pgtype.Int8 `json:"cost_usd_ticks"`
+	CostUsdEstTicks    pgtype.Int8 `json:"cost_usd_est_ticks"`
+	CostBasis          pgtype.Text `json:"cost_basis"`
+	UsageFinal         bool        `json:"usage_final"`
 	CreditsMicros      pgtype.Int8 `json:"credits_micros"`
 }
 
@@ -189,6 +201,9 @@ func (q *Queries) ListAgentTaskUsage(ctx context.Context, arg ListAgentTaskUsage
 			&i.CacheWriteTokens,
 			&i.CacheWrite1hTokens,
 			&i.CostUsdTicks,
+			&i.CostUsdEstTicks,
+			&i.CostBasis,
+			&i.UsageFinal,
 			&i.CreditsMicros,
 		); err != nil {
 			return nil, err
@@ -1052,6 +1067,9 @@ SELECT
     tu.cache_write_tokens,
     tu.cache_write_1h_tokens,
     tu.cost_usd_ticks,
+    tu.cost_usd_est_ticks,
+    tu.cost_basis,
+    tu.usage_final,
     tu.credits_micros
 FROM task_usage tu
 JOIN agent_task_queue atq ON atq.id = tu.task_id
@@ -1069,6 +1087,9 @@ type ListIssueTaskUsageRow struct {
 	CacheWriteTokens   int64       `json:"cache_write_tokens"`
 	CacheWrite1hTokens pgtype.Int8 `json:"cache_write_1h_tokens"`
 	CostUsdTicks       pgtype.Int8 `json:"cost_usd_ticks"`
+	CostUsdEstTicks    pgtype.Int8 `json:"cost_usd_est_ticks"`
+	CostBasis          pgtype.Text `json:"cost_basis"`
+	UsageFinal         bool        `json:"usage_final"`
 	CreditsMicros      pgtype.Int8 `json:"credits_micros"`
 }
 
@@ -1103,6 +1124,9 @@ func (q *Queries) ListIssueTaskUsage(ctx context.Context, issueID pgtype.UUID) (
 			&i.CacheWriteTokens,
 			&i.CacheWrite1hTokens,
 			&i.CostUsdTicks,
+			&i.CostUsdEstTicks,
+			&i.CostBasis,
+			&i.UsageFinal,
 			&i.CreditsMicros,
 		); err != nil {
 			return nil, err
@@ -1117,7 +1141,8 @@ func (q *Queries) ListIssueTaskUsage(ctx context.Context, issueID pgtype.UUID) (
 
 const listTaskUsageByIDs = `-- name: ListTaskUsageByIDs :many
 SELECT task_id, provider, model, input_tokens, output_tokens,
-       cache_read_tokens, cache_write_tokens, cache_write_1h_tokens, cost_usd_ticks, credits_micros
+       cache_read_tokens, cache_write_tokens, cache_write_1h_tokens,
+       cost_usd_ticks, cost_usd_est_ticks, cost_basis, usage_final, credits_micros
 FROM task_usage
 WHERE task_id = ANY($1::uuid[])
 ORDER BY task_id, model
@@ -1133,6 +1158,9 @@ type ListTaskUsageByIDsRow struct {
 	CacheWriteTokens   int64       `json:"cache_write_tokens"`
 	CacheWrite1hTokens pgtype.Int8 `json:"cache_write_1h_tokens"`
 	CostUsdTicks       pgtype.Int8 `json:"cost_usd_ticks"`
+	CostUsdEstTicks    pgtype.Int8 `json:"cost_usd_est_ticks"`
+	CostBasis          pgtype.Text `json:"cost_basis"`
+	UsageFinal         bool        `json:"usage_final"`
 	CreditsMicros      pgtype.Int8 `json:"credits_micros"`
 }
 
@@ -1156,6 +1184,9 @@ func (q *Queries) ListTaskUsageByIDs(ctx context.Context, taskIds []pgtype.UUID)
 			&i.CacheWriteTokens,
 			&i.CacheWrite1hTokens,
 			&i.CostUsdTicks,
+			&i.CostUsdEstTicks,
+			&i.CostBasis,
+			&i.UsageFinal,
 			&i.CreditsMicros,
 		); err != nil {
 			return nil, err
@@ -1181,8 +1212,24 @@ func (q *Queries) LockTaskUsageReport(ctx context.Context, taskID pgtype.UUID) e
 }
 
 const upsertTaskUsage = `-- name: UpsertTaskUsage :exec
-INSERT INTO task_usage (task_id, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd_ticks, credits_micros, cache_write_1h_tokens, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
+INSERT INTO task_usage (
+    task_id, provider, model,
+    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+    cost_usd_ticks, credits_micros, cache_write_1h_tokens,
+    cost_usd_est_ticks, cost_basis, usage_final,
+    updated_at
+)
+VALUES (
+    $1, $2, $3,
+    $4, $5, $6, $7,
+    $8,
+    $9,
+    $10,
+    $11,
+    $12,
+    $13::boolean,
+    now()
+)
 ON CONFLICT (task_id, provider, model)
 DO UPDATE SET
     input_tokens = EXCLUDED.input_tokens,
@@ -1192,7 +1239,18 @@ DO UPDATE SET
     cost_usd_ticks = EXCLUDED.cost_usd_ticks,
     credits_micros = EXCLUDED.credits_micros,
     cache_write_1h_tokens = EXCLUDED.cache_write_1h_tokens,
+    cost_usd_est_ticks = EXCLUDED.cost_usd_est_ticks,
+    cost_basis = EXCLUDED.cost_basis,
+    usage_final = task_usage.usage_final OR EXCLUDED.usage_final,
     updated_at = now()
+WHERE EXCLUDED.usage_final
+   OR (
+        NOT task_usage.usage_final
+        AND (
+            EXCLUDED.input_tokens + EXCLUDED.output_tokens + EXCLUDED.cache_read_tokens + EXCLUDED.cache_write_tokens
+            >= task_usage.input_tokens + task_usage.output_tokens + task_usage.cache_read_tokens + task_usage.cache_write_tokens
+        )
+      )
 `
 
 type UpsertTaskUsageParams struct {
@@ -1206,6 +1264,9 @@ type UpsertTaskUsageParams struct {
 	CostUsdTicks       pgtype.Int8 `json:"cost_usd_ticks"`
 	CreditsMicros      pgtype.Int8 `json:"credits_micros"`
 	CacheWrite1hTokens pgtype.Int8 `json:"cache_write_1h_tokens"`
+	CostUsdEstTicks    pgtype.Int8 `json:"cost_usd_est_ticks"`
+	CostBasis          pgtype.Text `json:"cost_basis"`
+	UsageFinal         bool        `json:"usage_final"`
 }
 
 // Bumps `updated_at` on INSERT and on conflict so the hourly-rollup worker
@@ -1231,6 +1292,9 @@ func (q *Queries) UpsertTaskUsage(ctx context.Context, arg UpsertTaskUsageParams
 		arg.CostUsdTicks,
 		arg.CreditsMicros,
 		arg.CacheWrite1hTokens,
+		arg.CostUsdEstTicks,
+		arg.CostBasis,
+		arg.UsageFinal,
 	)
 	return err
 }

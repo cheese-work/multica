@@ -353,6 +353,8 @@ func TestPlatformSkillDescriptionNamesEveryDomain(t *testing.T) {
 	// autopilot", never as "Core model".
 	triggerWords := map[string]string{
 		"references/issues.md":        "issue",
+		"references/issue-lifecycle.md": "status",
+		"references/command-reference.md": "command",
 		"references/issue-turn.md":    "issue",
 		"references/pull-requests.md": "pr",
 		"references/batch-changes.md": "batch",

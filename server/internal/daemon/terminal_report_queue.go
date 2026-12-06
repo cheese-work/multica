@@ -67,6 +67,8 @@ type persistedTerminalTaskReport struct {
 
 	InitContext *initctx.Report `json:"init_context,omitempty"`
 
+	Usage []TaskUsageEntry `json:"usage,omitempty"`
+
 	PermanentRejectionCount   int        `json:"permanent_rejection_count,omitempty"`
 	FirstPermanentRejectionAt *time.Time `json:"first_permanent_rejection_at,omitempty"`
 	LastPermanentRejectionAt  *time.Time `json:"last_permanent_rejection_at,omitempty"`
@@ -130,6 +132,8 @@ func terminalReportKindName(kind terminalTaskReportKind) (string, error) {
 		return "complete", nil
 	case terminalTaskReportFail:
 		return "fail", nil
+	case terminalTaskReportUsage:
+		return "usage", nil
 	default:
 		return "", fmt.Errorf("unsupported terminal task report kind %d", kind)
 	}
@@ -142,6 +146,9 @@ func persistedTerminalReport(report terminalTaskReport, createdAt time.Time) (pe
 	kind, err := terminalReportKindName(report.kind)
 	if err != nil {
 		return persistedTerminalTaskReport{}, err
+	}
+	if report.kind == terminalTaskReportUsage && len(report.usage) == 0 {
+		return persistedTerminalTaskReport{}, errors.New("usage terminal report has no usage entries")
 	}
 	return persistedTerminalTaskReport{
 		Version:               terminalReportRecordVersion,
@@ -162,6 +169,7 @@ func persistedTerminalReport(report terminalTaskReport, createdAt time.Time) (pe
 		ContextWindow:         report.contextWindow,
 		InitContext:           report.initContext,
 		TimeoutCheckpoint:     report.timeoutCheckpoint,
+		Usage:                 cloneTaskUsageEntries(report.usage),
 	}, nil
 }
 
@@ -178,6 +186,11 @@ func (record persistedTerminalTaskReport) terminalReport() (terminalTaskReport, 
 		kind = terminalTaskReportComplete
 	case "fail":
 		kind = terminalTaskReportFail
+	case "usage":
+		if len(record.Usage) == 0 {
+			return terminalTaskReport{}, errors.New("usage terminal report has no usage entries")
+		}
+		kind = terminalTaskReportUsage
 	default:
 		return terminalTaskReport{}, fmt.Errorf("unsupported terminal report kind %q", record.Kind)
 	}
@@ -198,6 +211,7 @@ func (record persistedTerminalTaskReport) terminalReport() (terminalTaskReport, 
 		contextWindow:         record.ContextWindow,
 		initContext:           record.InitContext,
 		timeoutCheckpoint:     record.TimeoutCheckpoint,
+		usage:                 cloneTaskUsageEntries(record.Usage),
 	}, nil
 }
 
@@ -248,7 +262,7 @@ func (s *terminalReportStore) enqueue(report terminalTaskReport) error {
 		if decodeErr != nil {
 			return fmt.Errorf("existing terminal report %s is invalid: %w", name, decodeErr)
 		}
-		if existingReport != report {
+		if !existingReport.equal(report) {
 			return fmt.Errorf("terminal report for task %s conflicts with the original pending payload", report.taskID)
 		}
 		return nil
@@ -403,7 +417,7 @@ func (s *terminalReportStore) recoverTempFiles(entries []os.DirEntry) error {
 				continue
 			}
 			existingReport, decodeErr := existing.terminalReport()
-			if decodeErr != nil || existingReport != report {
+			if decodeErr != nil || !existingReport.equal(report) {
 				errs = append(errs, fmt.Errorf("interrupted terminal report %s conflicts with existing payload", name))
 				continue
 			}
@@ -493,7 +507,7 @@ func (s *terminalReportStore) recordPermanentRejection(item pendingTerminalTaskR
 	if err != nil {
 		return false, fmt.Errorf("validate rejected terminal report: %w", err)
 	}
-	if item.fileName != terminalReportFileName(report.taskID) || report != item.report {
+	if item.fileName != terminalReportFileName(report.taskID) || !report.equal(item.report) {
 		return false, errors.New("rejected terminal report no longer matches queued payload")
 	}
 
@@ -528,7 +542,7 @@ func (s *terminalReportStore) recordPermanentRejection(item pendingTerminalTaskR
 			return false, fmt.Errorf("existing failed terminal report is unreadable: %w", decodeErr)
 		}
 		existingReport, decodeErr := existing.terminalReport()
-		if decodeErr != nil || existingReport != report {
+		if decodeErr != nil || !existingReport.equal(report) {
 			return false, errors.New("failed terminal report conflicts with queued payload")
 		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -711,6 +725,7 @@ func (d *Daemon) handleTerminalReportDeliveryError(ctx context.Context, item pen
 			failureReason:         "agent_error.unknown",
 			sessionRolloutMissing: item.report.sessionRolloutMissing,
 			retiredSessionID:      item.report.retiredSessionID,
+			usage:                 cloneTaskUsageEntries(item.report.usage),
 		}
 		if err := d.sendTerminalTaskReport(ctx, fallback, defaultTerminalRetrySchedule); err != nil {
 			d.logger.Error("terminal report quarantine failure compensation was not accepted",
