@@ -497,12 +497,19 @@ def update_spike_state(db, sampled_at, cpu, rss, http5xx, backend_id, profile_di
     db.execute("INSERT INTO captures(captured_at,path,size_bytes,outcome) VALUES(?,?,?,?)", (sampled_at, record_path, size, outcome))
 
 
-def ingest_jsonl(db, sources, now=None):
+def ingest_jsonl(db, sources, now=None, sample_row=None, counter_row=None):
     """Ingest complete bounded JSON lines and checkpoint rows in one transaction."""
     now = int(now if now is not None else time.time())
     db.execute("BEGIN IMMEDIATE")
     try:
+        if sample_row is not None:
+            db.execute("INSERT INTO samples(sampled_at,colour,server_commit,backend_cpu,backend_rss_bytes,http_5xx,metrics_json,pg_source,pg_json,activity_json,gaps_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)", sample_row)
+        if counter_row is not None:
+            db.execute("INSERT INTO metric_counters(name,value,sampled_at) VALUES('http_5xx_total',?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value,sampled_at=excluded.sampled_at", counter_row)
+        remaining_bytes, remaining_events = MAX_INGEST_BYTES, MAX_INGEST_EVENTS
         for filename in sources:
+            if remaining_bytes <= 0 or remaining_events <= 0:
+                break
             path = Path(filename)
             try:
                 st = path.stat()
@@ -518,17 +525,22 @@ def ingest_jsonl(db, sources, now=None):
                         offset = previous[1]
                 with path.open("rb") as stream:
                     stream.seek(offset)
-                    data = stream.read(MAX_INGEST_BYTES + 16_385)
+                    data = stream.read(remaining_bytes + 16_385)
                 complete = data.rfind(b"\n") + 1
                 if complete == 0 and len(data) > 16_384:
                     complete = len(data)
                     gap = "oversize_line"
                 chunk = data[:complete]
                 lines = chunk.splitlines(keepends=True)
-                if len(lines) > MAX_INGEST_EVENTS:
-                    lines = lines[:MAX_INGEST_EVENTS]
+                while lines and sum(len(line) for line in lines) > remaining_bytes:
+                    lines.pop()
+                complete = sum(len(line) for line in lines)
+                if len(lines) > remaining_events:
+                    lines = lines[:remaining_events]
                     complete = sum(len(line) for line in lines)
                     gap = "batch_limit"
+                remaining_bytes -= complete
+                remaining_events -= len(lines)
                 for line in lines:
                     raw = line.rstrip(b"\r\n")
                     if len(raw) > 16_384:
@@ -573,6 +585,7 @@ def ingest_jsonl(db, sources, now=None):
                 continue
         db.execute("DELETE FROM samples WHERE sampled_at < ?", (now - RETENTION_SECONDS,))
         db.execute("DELETE FROM rum_events WHERE sampled_at < ?", (now - RETENTION_SECONDS,))
+        db.execute("DELETE FROM captures WHERE captured_at < ?", (now - RETENTION_SECONDS,))
         db.execute("COMMIT")
     except Exception:
         db.execute("ROLLBACK")
@@ -622,11 +635,10 @@ def sample_once(args):
                 http5xx = int(current_5xx - previous[0])
             elif current_5xx is not None and previous:
                 gaps.append("http_5xx_counter_reset" if current_5xx < previous[0] else "http_5xx_interval_unavailable")
-            if current_5xx is not None:
-                db.execute("INSERT INTO metric_counters(name,value,sampled_at) VALUES('http_5xx_total',?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value,sampled_at=excluded.sampled_at", (current_5xx, sampled_at))
-            db.execute("INSERT INTO samples(sampled_at,colour,server_commit,backend_cpu,backend_rss_bytes,http_5xx,metrics_json,pg_source,pg_json,activity_json,gaps_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                       (sampled_at, before["colour"], before["commit"], cpu, rss, http5xx, json.dumps(metrics, sort_keys=True), pg["source"], pg["result"], pg.get("activity"), json.dumps(gaps)))
-            ingest_jsonl(db, args.rum_jsonl, sampled_at)
+            sample_row = (sampled_at, before["colour"], before["commit"], cpu, rss, http5xx,
+                          json.dumps(metrics, sort_keys=True), pg["source"], pg["result"], pg.get("activity"), json.dumps(gaps))
+            counter_row = (current_5xx, sampled_at) if current_5xx is not None else None
+            ingest_jsonl(db, args.rum_jsonl, sampled_at, sample_row=sample_row, counter_row=counter_row)
             update_spike_state(db, sampled_at, cpu, rss, http5xx, before["backend_id"], state / "profiles", pg.get("activity") or "PostgreSQL activity unavailable",
                                identity_check=lambda: verify_identity(before, args.compose_project, args.cutover_state))
             enforce_database_cap(db_path)

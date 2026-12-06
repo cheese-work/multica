@@ -42,6 +42,16 @@ class ReadOnlyPostgresContract(unittest.TestCase):
 
 
 class SanitizationAndCheckpointContract(unittest.TestCase):
+    def test_sample_counter_and_checkpoints_roll_back_together(self):
+        with tempfile.TemporaryDirectory() as temp:
+            db = sampler.init_db(pathlib.Path(temp) / "telemetry.db")
+            row = (1000, "blue", "a" * 40, None, None, None, "{}", "unavailable", None, None, "[]")
+            with self.assertRaises(TypeError):
+                sampler.ingest_jsonl(db, [None], now=1000, sample_row=row, counter_row=(7, 1000))
+            self.assertEqual(db.execute("SELECT count(*) FROM samples").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM metric_counters").fetchone()[0], 0)
+            db.close()
+
     def test_profile_capture_retains_recent_bundles_within_combined_cap(self):
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)
