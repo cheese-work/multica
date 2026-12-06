@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Contract tests for the default-off host telemetry sampler."""
+
+import importlib.util
+import json
+import pathlib
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+
+SAMPLER = pathlib.Path(__file__).with_name("c00-sampler.py")
+SPEC = importlib.util.spec_from_file_location("c00_sampler", SAMPLER)
+sampler = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(sampler)
+
+
+class ReadOnlyPostgresContract(unittest.TestCase):
+    def test_fixed_select_session_has_both_read_only_guards(self):
+        sql = sampler.POSTGRES_SAMPLE_SQL
+        self.assertTrue(sql.startswith("BEGIN READ ONLY;"))
+        for setting in ("transaction_read_only", "default_transaction_read_only", "statement_timeout", "lock_timeout", "application_name"):
+            self.assertIn(setting, sql)
+        self.assertTrue(sql.rstrip().endswith("ROLLBACK;"))
+        args = sampler.postgres_argv("a" * 64, "app_user", "app_db")
+        self.assertIn("--env", args)
+        self.assertIn("PGAPPNAME=multica_nfr_sampler", args)
+        self.assertIn(
+            "PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=1000 "
+            "-c lock_timeout=250 -c application_name=multica_nfr_sampler",
+            args,
+        )
+        self.assertIn("BEGIN READ ONLY;", sampler.POSTGRES_SAMPLE_SQL)
+
+    def test_rejects_unvalidated_container_and_database_values(self):
+        with self.assertRaises(ValueError):
+            sampler.postgres_argv("not-a-container-id", "app_user", "app_db")
+        with self.assertRaises(ValueError):
+            sampler.postgres_argv("a" * 64, "user;drop", "app_db")
+
+
+class SanitizationAndCheckpointContract(unittest.TestCase):
+    def test_profile_capture_retains_recent_bundles_within_combined_cap(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            previous = root / f"capture-{int(time.time())}"
+            previous.mkdir(mode=0o700)
+            saved = previous / "heap.txt"
+            saved.write_bytes(b"previous capture")
+            with mock.patch.object(sampler, "run_bounded", return_value=b"profile"):
+                path, size = sampler.capture_profiles("a" * 64, root, "safe activity")
+            self.assertTrue(saved.exists())
+            self.assertTrue(pathlib.Path(path).is_dir())
+            self.assertEqual(size, sum(p.stat().st_size for p in pathlib.Path(path).iterdir()))
+            self.assertLessEqual(sampler.profile_bytes(root), sampler.MAX_PROFILES_BYTES)
+
+    def test_resource_metrics_read_vm_rss_from_proc_status(self):
+        with mock.patch.object(sampler, "run_bounded", side_effect=["51.0%|200MiB / 1GiB", "Name:\tserver\nVmRSS:\t196608 kB\n"]):
+            self.assertEqual(sampler.backend_resources("a" * 64), (51.0, 201_326_592))
+
+    def test_subprocess_output_is_bounded_while_streaming(self):
+        with self.assertRaises(sampler.Unavailable):
+            sampler.run_bounded([sys.executable, "-c", "print('x' * 100000)"], max_output=128)
+
+    def test_metrics_labels_and_unapproved_names_are_discarded(self):
+        parsed = sampler.parse_metrics('''# HELP go_goroutines count
+go_goroutines 12
+multica_http_requests_total{method="GET",route="/private?token=secret",status="503"} 8
+private_metric{user="alice"} 2
+''')
+        self.assertEqual(parsed, {"go_goroutines": 12.0, "http_5xx_total": 8.0})
+        self.assertNotIn("private", json.dumps(parsed))
+        self.assertNotIn("secret", json.dumps(parsed))
+
+    def test_partial_jsonl_is_not_checkpointed_until_complete(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            db = sampler.init_db(root / "telemetry.db")
+            src = root / "events.jsonl"
+            src.write_bytes(b'{"event":"page_ready","route":"issue"}')
+            sampler.ingest_jsonl(db, [src], now=1000)
+            self.assertEqual(db.execute("SELECT count(*) FROM rum_events").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT offset FROM checkpoints").fetchone()[0], 0)
+            with src.open("ab") as output:
+                output.write(b"\n")
+            sampler.ingest_jsonl(db, [src], now=1001)
+            self.assertEqual(db.execute("SELECT count(*) FROM rum_events").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT offset FROM checkpoints").fetchone()[0], src.stat().st_size)
+            db.close()
+
+    def test_cpu_trigger_needs_two_samples_and_cooldown_includes_attempts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            db = sampler.init_db(pathlib.Path(temp) / "telemetry.db")
+            with mock.patch.object(sampler, "capture_profiles", return_value=("private/capture", 4)) as capture:
+                sampler.update_spike_state(db, 100, 50, 0, None, "a" * 64, temp, "safe")
+                self.assertEqual(capture.call_count, 0)
+                sampler.update_spike_state(db, 160, 50, 0, None, "a" * 64, temp, "safe")
+                self.assertEqual(capture.call_count, 1)
+                sampler.update_spike_state(db, 200, 50, 0, None, "a" * 64, temp, "safe")
+                self.assertEqual(capture.call_count, 1)
+                self.assertEqual(db.execute("SELECT outcome FROM captures").fetchone()[0], "captured")
+            db.close()
+
+    def test_http_5xx_triggers_immediately_even_on_failed_capture_attempt(self):
+        with tempfile.TemporaryDirectory() as temp:
+            db = sampler.init_db(pathlib.Path(temp) / "telemetry.db")
+            with mock.patch.object(sampler, "capture_profiles", side_effect=sampler.Unavailable("test failure")) as capture:
+                sampler.update_spike_state(db, 100, 0, 0, 5, "a" * 64, temp, "safe")
+                self.assertEqual(capture.call_count, 1)
+                self.assertEqual(db.execute("SELECT outcome FROM captures").fetchone()[0], "failed")
+                sampler.update_spike_state(db, 200, 0, 0, 5, "a" * 64, temp, "safe")
+                self.assertEqual(capture.call_count, 1)
+            db.close()
+
+    def test_capture_requires_identity_before_and_after_and_discards_straddling_bundle(self):
+        with tempfile.TemporaryDirectory() as temp:
+            db = sampler.init_db(pathlib.Path(temp) / "telemetry.db")
+            bundle = pathlib.Path(temp) / "capture"
+            bundle.mkdir()
+            checks = mock.Mock(side_effect=[None, sampler.Unavailable("slot changed")])
+            with mock.patch.object(sampler, "capture_profiles", return_value=(str(bundle), 4)):
+                sampler.update_spike_state(db, 100, 0, 0, 5, "a" * 64, temp, "safe", identity_check=checks)
+            self.assertEqual(checks.call_count, 2)
+            self.assertFalse(bundle.exists())
+            self.assertEqual(db.execute("SELECT outcome FROM captures").fetchone()[0], "failed")
+            db.close()
+
+    def test_systemd_service_is_root_private_and_timer_is_minutely(self):
+        root = SAMPLER.parent
+        service = (root / "c00-sampler.service").read_text()
+        timer = (root / "c00-sampler.timer").read_text()
+        self.assertIn("ConditionPathExists=/etc/multica/c00-sampler.json", service)
+        self.assertIn("User=root", service)
+        self.assertIn("Group=root", service)
+        self.assertIn("UMask=0077", service)
+        self.assertIn("OnUnitActiveSec=1min", timer)
+
+    def test_unknown_rum_fields_are_dropped(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            db = sampler.init_db(root / "telemetry.db")
+            src = root / "events.jsonl"
+            src.write_text('{"event":"page_ready","route":"issue","user_id":"sensitive"}\n')
+            sampler.ingest_jsonl(db, [src], now=1000)
+            self.assertEqual(db.execute("SELECT count(*) FROM rum_events").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT gap FROM checkpoints").fetchone()[0], "unknown_fields")
+            db.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
