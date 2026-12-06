@@ -3821,64 +3821,92 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 				)
 				resp.PriorSessionResumeUnavailable = true
 			}
-		} else if !task.ForceFreshSession {
-			// Non-rerun follow-up on the same issue: resume the most recent
-			// (agent, issue) session so the agent keeps the issue's conversation
-			// context across turns. The "Focus on THIS comment" guard in
-			// prompt.go defends against inheriting the prior turn's "Done."
-			// marker, and GetLastTaskSession already excludes poisoned sessions.
-			if prior, err := h.Queries.GetLastTaskSession(r.Context(), db.GetLastTaskSessionParams{
-				AgentID: task.AgentID,
-				IssueID: task.IssueID,
-			}); err == nil && prior.SessionID.Valid {
-				// A leader whose session has outgrown the threshold starts a
-				// fresh one in the same workdir: the cold issue and comment
-				// reads rebuild its state, so nothing but the transcript is lost.
-				//
-				// A Claude session idle past the prompt-cache TTL is treated the
-				// same way: resuming it would re-write the whole transcript at
-				// the cache-write price (CHE-2567).
-				stale := staleClaudeSession(runtime.Provider, prior.CompletedAt, prior.StartedAt, time.Now())
-				if stale {
-					slog.Info("daemon claim: prior claude session idle past cache TTL; starting fresh",
-						"task_id", uuidToString(task.ID),
-						"agent_id", uuidToString(task.AgentID),
-						"issue_id", uuidToString(task.IssueID),
-					)
+		} else {
+			currentStep := task.WorkflowStep.String
+			if !task.WorkflowStep.Valid || currentStep == "" {
+				currentStep = issue.Status
+			}
+			if task.ForceFreshSession {
+				_, reason := issueResumeDecision(issueResumeInput{ForceFresh: true})
+				h.Metrics.ObserveIssueClaimResume(reason, false)
+				if task.RetryOfTaskID.Valid {
+					// Automatic retry that must start a fresh session: continue in the
+					// parent's workdir, never its session. A force_fresh task with no
+					// retry lineage still resumes nothing.
+					applyFreshSessionRetryWorkdir(*task, &resp, requestHasClientCapability(r, protocol.DaemonCapabilityCheckoutKeepsWorkV1))
 				}
-				if prior.RuntimeID == task.RuntimeID && !stale && !leaderSessionTooLarge(resp.IsLeaderTask, prior.ContextTokens) && h.inheritSessionTaint(r.Context(), task, prior.SessionID.String) {
-					applyRunProfile()
-					resp.PriorSessionID = prior.SessionID.String
-					resumedRunStartedAt = prior.StartedAt
-					// Same rule as the rerun path: date the deltas from the run
-					// this session belongs to. GetLastTaskSession skips poisoned
-					// and retired sessions, so `prior` can be an older run than
-					// the newest one on the issue; it also accepts failed and
-					// cancelled rows, which keep the session resumable but prove
-					// nothing about delivery (MUL-7344).
-					resumeAnchor = newResumedRunAnchor(prior.Status, prior.StartedAt, prior.IssueSnapshot)
+			} else {
+				// Non-rerun follow-up on the same issue: resume the most recent
+				// (agent, issue) session so the agent keeps the issue's conversation
+				// context across turns and workflow steps. The "Focus on THIS comment"
+				// guard in prompt.go defends against inheriting the prior turn's "Done."
+				// marker, and GetLastTaskSession already excludes poisoned sessions.
+				var stepChanged bool
+				resumeIn := issueResumeInput{}
+				if prior, err := h.Queries.GetLastTaskSession(r.Context(), db.GetLastTaskSessionParams{
+					AgentID: task.AgentID,
+					IssueID: task.IssueID,
+				}); err == nil && prior.SessionID.Valid {
+					stepChanged = issueStepChanged(prior.WorkflowStep, currentStep)
+					// A leader whose session has outgrown the threshold starts a
+					// fresh one in the same workdir: the cold issue and comment
+					// reads rebuild its state, so nothing but the transcript is lost.
+					//
+					// A Claude session idle past the prompt-cache TTL is treated the
+					// same way: resuming it would re-write the whole transcript at
+					// the cache-write price (CHE-2567).
+					stale := staleClaudeSession(runtime.Provider, prior.CompletedAt, prior.StartedAt, time.Now())
+					if stale {
+						slog.Info("daemon claim: prior claude session idle past cache TTL; starting fresh",
+							"task_id", uuidToString(task.ID),
+							"agent_id", uuidToString(task.AgentID),
+							"issue_id", uuidToString(task.IssueID),
+						)
+					}
+					resumeIn = issueResumeInput{
+						HasPriorSession:  true,
+						SameRuntime:      prior.RuntimeID == task.RuntimeID,
+						ClaudeCacheStale: stale,
+						LeaderTooLarge:   leaderSessionTooLarge(resp.IsLeaderTask, prior.ContextTokens),
+						TaintInherited:   true,
+					}
+					if preTaint, _ := issueResumeDecision(resumeIn); preTaint {
+						resumeIn.TaintInherited = h.inheritSessionTaint(r.Context(), task, prior.SessionID.String)
+					}
+					resume, reason := issueResumeDecision(resumeIn)
+					h.Metrics.ObserveIssueClaimResume(reason, stepChanged)
+					if resume {
+						applyRunProfile()
+						resp.PriorSessionID = prior.SessionID.String
+						resumedRunStartedAt = prior.StartedAt
+						// Same rule as the rerun path: date the deltas from the run
+						// this session belongs to. GetLastTaskSession skips poisoned
+						// and retired sessions, so `prior` can be an older run than
+						// the newest one on the issue; it also accepts failed and
+						// cancelled rows, which keep the session resumable but prove
+						// nothing about delivery (MUL-7344).
+						resumeAnchor = newResumedRunAnchor(prior.Status, prior.StartedAt, prior.IssueSnapshot)
+					}
+					if prior.WorkDir.Valid {
+						resp.PriorWorkDir = prior.WorkDir.String
+					}
+				} else {
+					_, reason := issueResumeDecision(resumeIn)
+					h.Metrics.ObserveIssueClaimResume(reason, false)
 				}
-				if prior.WorkDir.Valid {
-					resp.PriorWorkDir = prior.WorkDir.String
+				// MUL-5305: if the most recent terminal task withheld its Codex
+				// session because the rollout was missing, GetLastTaskSession fell
+				// back to an older session (or none). Disclose the continuity gap so
+				// the next run tells the user the most recent turn's context could not
+				// be carried over — even when that older session resumes cleanly,
+				// which the resume-presence gate would otherwise pass silently.
+				if missing, err := h.Queries.GetLatestTaskRolloutMissing(r.Context(), db.GetLatestTaskRolloutMissingParams{
+					AgentID: task.AgentID,
+					IssueID: task.IssueID,
+				}); err == nil && missing {
+					resp.PriorSessionResumeUnavailable = true
 				}
 			}
-			// MUL-5305: if the most recent terminal task withheld its Codex
-			// session because the rollout was missing, GetLastTaskSession fell
-			// back to an older session (or none). Disclose the continuity gap so
-			// the next run tells the user the most recent turn's context could not
-			// be carried over — even when that older session resumes cleanly,
-			// which the resume-presence gate would otherwise pass silently.
-			if missing, err := h.Queries.GetLatestTaskRolloutMissing(r.Context(), db.GetLatestTaskRolloutMissingParams{
-				AgentID: task.AgentID,
-				IssueID: task.IssueID,
-			}); err == nil && missing {
-				resp.PriorSessionResumeUnavailable = true
-			}
-		} else if task.RetryOfTaskID.Valid {
-			// Automatic retry that must start a fresh session: continue in the
-			// parent's workdir, never its session. A force_fresh task with no
-			// retry lineage still resumes nothing.
-			applyFreshSessionRetryWorkdir(*task, &resp, requestHasClientCapability(r, protocol.DaemonCapabilityCheckoutKeepsWorkV1))
 		}
 
 		// MUL-8218: a comment edit cancels the affected run and retriggers from

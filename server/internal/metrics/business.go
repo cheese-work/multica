@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"strconv"
 	"sync"
 	"time"
 
@@ -97,6 +98,7 @@ type BusinessMetrics struct {
 	askGuardEvent                 *prometheus.CounterVec
 	issueMetadataMutation         *prometheus.CounterVec
 	issueMetadataMutationDuration *prometheus.HistogramVec
+	issueClaimResume              *prometheus.CounterVec
 
 	activeMu    sync.Mutex
 	activeTasks map[string]activeTaskLabels
@@ -336,6 +338,10 @@ func NewBusinessMetrics() *BusinessMetrics {
 			Namespace: "multica", Subsystem: "issue_metadata", Name: "mutation_duration_seconds",
 			Help: "Duration of issue metadata database work by operation and bounded result, including fallback reads after conditional no-ops.", Buckets: chatClaimResumeQueryDurationBuckets,
 		}, metricLabels("multica_issue_metadata_mutation_duration_seconds")),
+		issueClaimResume: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "multica", Subsystem: "issue_claim", Name: "resume_total",
+			Help: "Total issue claim session-resume decisions by reason and whether the workflow step changed.",
+		}, metricLabels("multica_issue_claim_resume_total")),
 		activeTasks: map[string]activeTaskLabels{},
 		events:      newBusinessEventMetrics(),
 	}
@@ -361,6 +367,11 @@ func NewBusinessMetrics() *BusinessMetrics {
 			for _, taskClass := range []string{"protected", "deferrable", "other"} {
 				m.loadSmoothingDecision.WithLabelValues(lab, decision, taskClass).Add(0)
 			}
+		}
+	}
+	for _, reason := range []string{"resumed", "no_prior_session", "force_fresh", "runtime_mismatch", "claude_cache_ttl", "leader_too_large", "taint_refused"} {
+		for _, stepChanged := range []string{"false", "true"} {
+			m.issueClaimResume.WithLabelValues(reason, stepChanged).Add(0)
 		}
 	}
 	return m
@@ -411,7 +422,27 @@ func (m *BusinessMetrics) Collectors() []prometheus.Collector {
 		m.askGuardEvent,
 		m.issueMetadataMutation,
 		m.issueMetadataMutationDuration,
+		m.issueClaimResume,
 	}, m.events.collectors()...)
+}
+
+// ObserveIssueClaimResume counts one issue-claim session-resume decision by
+// bounded reason and whether the prior task's workflow step differed from the
+// current step.
+func (m *BusinessMetrics) ObserveIssueClaimResume(reason string, stepChanged bool) {
+	if m == nil {
+		return
+	}
+	reason = oneOf(reason,
+		"resumed",
+		"no_prior_session",
+		"force_fresh",
+		"runtime_mismatch",
+		"claude_cache_ttl",
+		"leader_too_large",
+		"taint_refused",
+	)
+	m.issueClaimResume.WithLabelValues(reason, strconv.FormatBool(stepChanged)).Inc()
 }
 
 // RecordIssueMetadataMutation records the UPDATE and, for a no-row result, its
