@@ -214,6 +214,7 @@ var concurrentIndexCleanups = map[string]string{
 	"99zzza1_issue_wakeup_receipt_mergeability_head_sha_idx":    "issue_wakeup_receipt_mergeability_head_sha_idx",
 	"99zzza2_decision_request_live_intent_idx":                  "decision_request_live_intent_idx",
 	"99zzza3_issue_wakeup_receipt_checks_failed_head_sha_idx":   "issue_wakeup_receipt_checks_failed_head_sha_idx",
+	"99zzza4_issue_wakeup_receipt_dirty_mergeability_idx":       "issue_wakeup_receipt_dirty_mergeability_idx",
 	"99957_review_admission_deferral_key":                       "review_admission_deferral_issue_agent_idx",
 	"976_chat_attention_item_one_open_later_idx":                "chat_attention_item_one_open_later_idx",
 	"977_chat_attention_item_open_idx":                          "chat_attention_item_open_idx",
@@ -681,6 +682,12 @@ var requiredConcurrentIndexes = map[string]requiredConcurrentIndex{
 		Columns:       []string{"wakeup_id", "((payload ->> 'head_sha'::text))"},
 		Predicate:     "event_type = 'pr.checks_failed'::text",
 	},
+	"99zzza4_issue_wakeup_receipt_dirty_mergeability_idx": {
+		IndexRegclass: "issue_wakeup_receipt_dirty_mergeability_idx",
+		TableRegclass: "issue_wakeup_receipt",
+		Columns:       []string{"wakeup_id", "((payload ->> 'head_sha'::text))", "(COALESCE(payload ->> 'base_sha'::text, ''::text))"},
+		Predicate:     "event_type = 'pr.mergeability'::text AND (payload ->> 'merge_state'::text) = 'DIRTY'::text",
+	},
 	"999r_merge_queue_intake_removal_uidx": {
 		IndexRegclass: "merge_queue_intake_removal_uidx",
 		TableRegclass: "merge_queue_intake",
@@ -960,6 +967,7 @@ var concurrentDownIndexCleanups = map[string]string{
 	"99zzza1_issue_wakeup_receipt_mergeability_head_sha_idx":  "issue_wakeup_receipt_mergeability_head_sha_idx",
 	"99zzza2_decision_request_live_intent_idx":                "decision_request_live_intent_idx",
 	"99zzza3_issue_wakeup_receipt_checks_failed_head_sha_idx": "issue_wakeup_receipt_checks_failed_head_sha_idx",
+	"99zzza4_issue_wakeup_receipt_dirty_mergeability_idx":     "issue_wakeup_receipt_dirty_mergeability_idx",
 	"751_github_dispatch_drop_body_key":                       "idx_github_webhook_dispatch_key",
 	"729_github_revision_body_key":                            "idx_github_webhook_revision_key",
 	"616_decision_request_comment_index_retire":               "comment_decision_request_kind_uidx",
