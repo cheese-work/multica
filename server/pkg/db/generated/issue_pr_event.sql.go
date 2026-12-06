@@ -469,15 +469,21 @@ func (q *Queries) MarkPREventsNotified(ctx context.Context, ids []pgtype.UUID) (
 }
 
 const markStartedPREventsDelivered = `-- name: MarkStartedPREventsDelivered :execrows
+WITH started_pr_event_receipts AS MATERIALIZED (
+    -- Drive from the partial index of receipts that can carry a started run.
+    -- Most captured pr.event receipts have no task and cannot mark an event delivered.
+    SELECT r.wakeup_id, r.payload->>'event_id' AS event_id, r.task_id
+    FROM issue_wakeup_receipt r
+    WHERE r.event_type = 'pr.event' AND r.task_id IS NOT NULL
+)
 UPDATE issue_pr_event e
 SET status = 'delivered'
 FROM (
     -- A next-turn pr.event receipt names the event.
     SELECT ce.id
-    FROM issue_pr_event ce
-    JOIN issue_wakeup w ON w.issue_id = ce.issue_id AND w.system_rule = 'pr_needs_attention'
-    JOIN issue_wakeup_receipt r ON r.wakeup_id = w.id AND r.event_type = 'pr.event' AND r.task_id IS NOT NULL
-        AND r.payload->>'event_id' = ce.id::text
+    FROM started_pr_event_receipts r
+    JOIN issue_wakeup w ON w.id = r.wakeup_id AND w.system_rule = 'pr_needs_attention'
+    JOIN issue_pr_event ce ON ce.id::text = r.event_id AND ce.issue_id = w.issue_id
     JOIN agent_task_queue t ON t.id = r.task_id
     WHERE ce.status IN ('accepted', 'next_turn', 'notified')
       AND ($1::uuid[] IS NULL OR ce.workspace_id = ANY($1::uuid[]))
