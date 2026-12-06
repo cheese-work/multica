@@ -278,7 +278,7 @@ test("workflow: the scanner runs as a step of the required PR guard rules job, o
   const rulesWf = workflow("pr-guard-rules.yml");
   assert.match(rulesWf, /run: bash scripts\/public-fork-guard-pr\.sh/);
   assert.match(rulesWf, /fetch-depth: 0/);
-  assert.match(rulesWf, /if: \$\{\{ !cancelled\(\) && github\.event_name != 'merge_group' \}\}/);
+  assert.match(rulesWf, /if: \$\{\{ !cancelled\(\) \}\}/);
   assert.match(workflow("pr-guard-rules-edit.yml"), /types: \[edited, review_request_removed\]/);
   // No second, advisory job that no merge gate reads.
   assert.doesNotMatch(workflow("pr-guards.yml"), /public-fork-guard:/);
