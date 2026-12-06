@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/testutil"
@@ -351,6 +353,24 @@ func TestChildDoneNotifiesMemberAssignee(t *testing.T) {
 	var userID string
 	dbfx.QueryRow(t, `SELECT user_id FROM member WHERE workspace_id = $1 LIMIT 1`, testWorkspaceID).Scan(&userID)
 	setIssueAssigneeDirect(t, fx.parent.ID, "member", userID)
+	// Status notifications default to muted; this test exercises an opted-in member.
+	var previous []byte
+	err := testPool.QueryRow(context.Background(), `SELECT preferences FROM notification_preference WHERE workspace_id=$1 AND user_id=$2`, testWorkspaceID, userID).Scan(&previous)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		var err error
+		if previous == nil {
+			_, err = testPool.Exec(context.Background(), `DELETE FROM notification_preference WHERE workspace_id=$1 AND user_id=$2`, testWorkspaceID, userID)
+		} else {
+			_, err = testPool.Exec(context.Background(), `UPDATE notification_preference SET preferences=$3 WHERE workspace_id=$1 AND user_id=$2`, testWorkspaceID, userID, previous)
+		}
+		if err != nil {
+			t.Errorf("restore notification preferences: %v", err)
+		}
+	})
+	dbfx.Exec(t, `INSERT INTO notification_preference (workspace_id, user_id, preferences) VALUES ($1, $2, '{"status_changes":"all"}') ON CONFLICT (workspace_id, user_id) DO UPDATE SET preferences = notification_preference.preferences || EXCLUDED.preferences`, testWorkspaceID, userID)
 
 	updateChildStatus(t, fx.child.ID, "done")
 
