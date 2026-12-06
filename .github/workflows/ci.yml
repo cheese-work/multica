@@ -813,8 +813,8 @@ jobs:
   # a cached "ok" from an untouched package could mask a real failure.
   #
   # CHE-4268: one job took 15-16 min and was the merge-queue critical path, so
-  # the work is a matrix of runners, one partition each: four handler shards,
-  # internal/service (the slowest non-handler package) and every other
+  # the work is a matrix of runners, one partition each: eight handler shards,
+  # internal/service, internal/ciwatch, and every other
   # package. The `backend-tests` job below is the aggregate that keeps the
   # required check name. Each partition still builds its own test binaries;
   # Build, Vet and the script checks run once, on `rest`.
@@ -827,7 +827,7 @@ jobs:
       # most useful, and the aggregate fails on any non-success anyway.
       fail-fast: false
       matrix:
-        partition: [handler-0, handler-1, handler-2, handler-3, service, rest]
+        partition: [handler-0, handler-1, handler-2, handler-3, handler-4, handler-5, handler-6, handler-7, service, ciwatch, rest]
     # Stays off cheese-x99 (CHE-748): this is the only job in the repo that
     # uses `services`, and the self-hosted runners talk to a nested Docker
     # daemon (`DOCKER_HOST=tcp://dind-N:2376`) living in a *different*
@@ -886,7 +886,7 @@ jobs:
       # directly so they run alongside the Postgres-backed suite.
       REDIS_TEST_URL: redis://localhost:6379/1
       GOFLAGS: -count=1
-      MULTICA_HANDLER_SHARDS: "4"
+      MULTICA_HANDLER_SHARDS: "8"
     steps:
       - name: Require migration prefix result
         env:
@@ -1297,6 +1297,48 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+  # Linux coverage for the platform paths; Darwin-only code still needs a macOS runner.
+  backend-platform-tests:
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.push_backend == 'true' }}
+    runs-on: ${{ vars.RUNNER_BACKEND_PLATFORM_TESTS || 'ubuntu-24.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        command:
+          - "go test -race ./pkg/agent -v -run '^TestPiCleanup' -count=1 -timeout=10m"
+          - "go test -race ./internal/daemon -v -run '^TestPiCleanup' -count=1 -timeout=10m"
+          - "go test -race ./internal/daemon/localenv -v -count=1 -timeout=10m"
+          - "go test -race ./cmd/multica -v -run 'Autostart|LaunchAgent' -count=1 -timeout=10m"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        id: go
+        with:
+          go-version: "~1.27.4"
+          check-latest: true
+          cache: false
+      - name: Restore Go module cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum') }}
+      - name: Resolve Go build cache key
+        id: gocache
+        run: echo "prefix=go-build-race-${{ runner.os }}-${{ runner.arch }}-$ImageOS-${{ steps.go.outputs.go-version }}-" >> "$GITHUB_OUTPUT"
+      - name: Restore Go build cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.gocache.outputs.prefix }}${{ github.ref }}-${{ hashFiles('server/go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.gocache.outputs.prefix }}${{ github.ref }}-${{ hashFiles('server/go.sum') }}-
+            ${{ steps.gocache.outputs.prefix }}refs/heads/main-${{ hashFiles('server/go.sum') }}-
+            ${{ steps.gocache.outputs.prefix }}
+      - name: Test platform paths
+        working-directory: server
+        run: ${{ matrix.command }}
+
   # Keep the live vulnerability database from hiding build and test results.
   # The aggregate backend job below still treats both jobs as one merge gate.
   go-vulnerability-scan:
@@ -1443,7 +1485,7 @@ jobs:
   # Preserve the existing required-check name while allowing tests, generated
   # SQL verification, and the vulnerability scan to run independently.
   backend:
-    needs: [changes, backend-tests, decision-card-e2e, backend-agent-tests, backend-darwin-vet, sqlc-check, go-vulnerability-scan, go-lint, script-checks, installer, deploy-cd, dependency-review]
+    needs: [changes, backend-tests, decision-card-e2e, backend-agent-tests, backend-platform-tests, backend-darwin-vet, sqlc-check, go-vulnerability-scan, go-lint, script-checks, installer, deploy-cd, dependency-review]
     if: ${{ !cancelled() }}
     runs-on: ${{ vars.RUNNER_BACKEND || 'ubuntu-24.04' }}
     steps:
@@ -1451,30 +1493,13 @@ jobs:
       - name: Check backend job results
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-          JOB_SCOPES: '{"backend-tests":"push_backend","decision-card-e2e":"push_backend","backend-agent-tests":"backend","backend-darwin-vet":"backend","sqlc-check":"push_sqlc","go-vulnerability-scan":"push_backend","go-lint":"push_backend","script-checks":"scripts","installer":"installer","deploy-cd":"deploy_cd","dependency-review":"always"}'
+          JOB_SCOPES: '{"backend-tests":"push_backend","decision-card-e2e":"push_backend","backend-agent-tests":"backend","backend-platform-tests":"push_backend","backend-darwin-vet":"backend","sqlc-check":"push_sqlc","go-vulnerability-scan":"push_backend","go-lint":"push_backend","script-checks":"scripts","installer":"installer","deploy-cd":"deploy_cd","dependency-review":"always"}'
         run: node scripts/ci-scope.mjs gate
 
   # macOS daemon CI is halted (CHE-1012): there are no free macOS runners, so
   # the former macos-runtime job (Blacksmith) is removed and no macOS daemon
   # artifact is built. cursor_background_process_darwin.go is therefore not
   # built or tested in CI until a macOS runner is provisioned by its owner.
-
-      # The ubuntu backend job passes these same tests through the Linux
-      # implementations; only a macOS host reaches pi_cleanup_darwin.go,
-      # localenv's lsof/ps/AppKit detection, and the LaunchAgent writer.
-      # localenv's focusApp needs a GUI login session and stays uncovered.
-      # Runs even when a Cursor step above failed, since it shares nothing with
-      # them. -race reuses the objects those steps already built.
-      # -v so a silent skip or a -run pattern that stops matching is visible.
-      - name: Test macOS Pi cleanup, local environments, and autostart
-        if: ${{ !cancelled() }}
-        shell: bash
-        working-directory: server
-        run: |
-          go test -race ./pkg/agent -v -run '^TestPiCleanup' -count=1 -timeout=10m
-          go test -race ./internal/daemon -v -run '^TestPiCleanup' -count=1 -timeout=10m
-          go test -race ./internal/daemon/localenv -v -count=1 -timeout=10m
-          go test -race ./cmd/multica -v -run 'Autostart|LaunchAgent' -count=1 -timeout=10m
 
   # Upstream v0.10.0 runs a macos-processtree job (MUL-9162) on macos-latest. This fork runs no macOS
   # runner in CI (CHE-748, scripts/ci-runners.test.mjs); the Darwin EPERM drain test stays unrun in CI until a macOS runner is allowed (CHE-7023).

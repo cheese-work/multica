@@ -12,10 +12,10 @@ const job = (id) => (ci.match(new RegExp(`^  ${id}:\\n[\\s\\S]*?(?=^  [\\w-]+:\\
 const shards = job("backend-test-shards");
 const aggregate = job("backend-tests");
 
-test("the shard matrix covers handler shards, service and the rest, one runner each", () => {
+test("the shard matrix covers handler shards, service, ciwatch and the rest, one runner each", () => {
   assert.ok(shards, "missing backend-test-shards job");
   const partitions = shards.match(/^        partition: \[(.*)\]$/m)?.[1].split(/,\s*/);
-  assert.deepEqual(partitions, ["handler-0", "handler-1", "handler-2", "handler-3", "service", "rest"]);
+  assert.deepEqual(partitions, [...Array.from({ length: 8 }, (_, i) => `handler-${i}`), "service", "ciwatch", "rest"]);
   assert.match(shards, /^      fail-fast: false$/m);
   assert.match(shards, /^    runs-on: \$\{\{ vars\.RUNNER_BACKEND_TESTS \|\| 'ubuntu-24\.04' \}\}$/m);
   const handlerShards = partitions.filter((name) => name.startsWith("handler-")).length;
@@ -107,4 +107,22 @@ test("the required backend aggregate waits on the decision card E2E and expects 
   assert.match(backend, /^    needs: \[[^\]]*\bdecision-card-e2e\b[^\]]*\]$/m);
   const scopes = JSON.parse(backend.match(/JOB_SCOPES: '(\{.*\})'/)[1]);
   assert.equal(scopes["decision-card-e2e"], "push_backend");
+});
+
+test("platform race tests run in parallel and remain part of the backend gate", () => {
+  const platform = job("backend-platform-tests");
+  const backend = job("backend");
+  assert.match(platform, /^    needs: \[changes\]$/m);
+  assert.match(platform, /needs\.changes\.outputs\.push_backend == 'true'/);
+  assert.match(platform, /fail-fast: false/);
+  assert.match(platform, /actions\/cache\/restore@v6/);
+  for (const command of [
+    "go test -race ./pkg/agent -v -run '^TestPiCleanup' -count=1 -timeout=10m",
+    "go test -race ./internal/daemon -v -run '^TestPiCleanup' -count=1 -timeout=10m",
+    "go test -race ./internal/daemon/localenv -v -count=1 -timeout=10m",
+    "go test -race ./cmd/multica -v -run 'Autostart|LaunchAgent' -count=1 -timeout=10m",
+  ]) assert.ok(platform.includes(command), `missing ${command}`);
+  assert.match(platform, /run: \$\{\{ matrix\.command \}\}/);
+  assert.match(backend, /^    needs: \[[^\]]*\bbackend-platform-tests\b[^\]]*\]$/m);
+  assert.equal(JSON.parse(backend.match(/JOB_SCOPES: '(\{.*\})'/)[1])["backend-platform-tests"], "push_backend");
 });
