@@ -388,6 +388,41 @@ type TaskUsageEntry struct {
 	// server then leaves the column NULL and the client estimates from the
 	// pricing table instead. See agent.TokenUsage.CostUSDTicks.
 	CostUSDTicks int64 `json:"cost_usd_ticks,omitempty"`
+	// ContextTier is an explicit request-level context tier ("standard" or
+	// "over_200k") when the provider reports per-request prompt sizes.
+	ContextTier string `json:"context_tier,omitempty"`
+}
+
+func cloneTaskUsageEntries(entries []TaskUsageEntry) []TaskUsageEntry {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]TaskUsageEntry, len(entries))
+	for i, e := range entries {
+		if e.CacheWrite1hTokens != nil {
+			v := *e.CacheWrite1hTokens
+			e.CacheWrite1hTokens = &v
+		}
+		out[i] = e
+	}
+	return out
+}
+
+func (e TaskUsageEntry) equal(other TaskUsageEntry) bool {
+	if e.Provider != other.Provider ||
+		e.Model != other.Model ||
+		e.InputTokens != other.InputTokens ||
+		e.OutputTokens != other.OutputTokens ||
+		e.CacheReadTokens != other.CacheReadTokens ||
+		e.CacheWriteTokens != other.CacheWriteTokens ||
+		e.CostUSDTicks != other.CostUSDTicks ||
+		e.ContextTier != other.ContextTier {
+		return false
+	}
+	if (e.CacheWrite1hTokens == nil) != (other.CacheWrite1hTokens == nil) {
+		return false
+	}
+	return e.CacheWrite1hTokens == nil || *e.CacheWrite1hTokens == *other.CacheWrite1hTokens
 }
 
 // TaskScript is the script a script-mode autopilot task asks the daemon to run.
@@ -427,6 +462,7 @@ type TaskResult struct {
 	// precisely when the abandoned id would otherwise stay selectable.
 	RetiredSessionID string           `json:"-"`
 	Usage            []TaskUsageEntry `json:"usage,omitempty"` // per-model token usage
+	undeliveredUsage []TaskUsageEntry `json:"-"`               // final usage retained for durable terminal replay when initial POST failed
 	// ContextTokens / ContextWindow: prompt size of the run's last model call
 	// and the model's context window, 0 when the backend cannot say. Forwarded
 	// on the /complete callback only.
