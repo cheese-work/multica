@@ -33,6 +33,10 @@ var decisionWithdrawCmd = &cobra.Command{
 	Use: "withdraw <id>", Short: "Withdraw an unanswered decision request", Args: cobra.ExactArgs(1), RunE: runDecisionWithdraw,
 }
 
+var decisionSupersedeCmd = &cobra.Command{
+	Use: "supersede <open-id>", Short: "Supersede an open duplicate decision request from an already-answered decision", Args: cobra.ExactArgs(1), RunE: runDecisionSupersede,
+}
+
 var decisionRevokeCmd = &cobra.Command{
 	Use: "revoke <id>", Short: "Revoke an applied action while it is revocable", Args: cobra.ExactArgs(1), RunE: runDecisionRevoke,
 	Long: "Undo the action a decision approved, while its type has an inverse and it is not yet revoked. Only the person the ask is for can revoke. The server records who, when and why, and wakes the proposing agent with outcome revoked. An action that needs a passkey must be revoked in the app.",
@@ -63,6 +67,7 @@ func init() {
 	decisionRequestCmd.Flags().StringSlice("covers", nil, "Batch card: ids of open plain choice cards (reversible or product_direction, with no action, governed write or artifact) for the same human that this answer also closes (max 25); every covered card must offer each batch option with the same label and the same what_happens meaning; withdrawing the batch answer withdraws the covered answers too")
 	decisionRequestCmd.Flags().String("expires-in", "", "With --kind action: how long the ask stays open, e.g. 72h (default 72h, maximum 168h)")
 	decisionRequestCmd.Flags().String("recovers", "", "Ask guard event ID this request answers (from a refusal or a recovery notice); the request clears that event for the person it asks")
+	decisionRequestCmd.Flags().String("scope-key", "", "Optional dedup scope key shared with parent/umbrella cards; refuses duplicate open child cards of the same class and scope key")
 	decisionRequestCmd.Flags().Bool("wait", false, waitFlagHelp)
 	decisionRequestCmd.Flags().String("footer-file", "", "Optional UTF-8 file appended to the issue comment only, e.g. RHC-2 lines")
 	decisionRequestCmd.Flags().String("source-comment-file", "", "Optional UTF-8 file posted and bound as ask.source_comment_id atomically in one transaction (single-call --for only; omit ask.source_comment_id in --ask-file)")
@@ -71,9 +76,13 @@ func init() {
 	}
 	decisionWithdrawCmd.Flags().String("reason", "", "Why the ask no longer needs an answer")
 	_ = decisionWithdrawCmd.MarkFlagRequired("reason")
+	decisionSupersedeCmd.Flags().String("by-decision", "", "UUID of the already-answered decision request (same or higher class, answered by the same target human)")
+	decisionSupersedeCmd.Flags().String("reason", "", "Why the open ask is superseded by --by-decision")
+	_ = decisionSupersedeCmd.MarkFlagRequired("by-decision")
+	_ = decisionSupersedeCmd.MarkFlagRequired("reason")
 	decisionRevokeCmd.Flags().String("why", "", "Why you are revoking (required, at most 1024 bytes)")
 	_ = decisionRevokeCmd.MarkFlagRequired("why")
-	for _, command := range []*cobra.Command{decisionRequestCmd, decisionGetCmd, decisionListCmd, decisionWithdrawCmd, decisionRevokeCmd} {
+	for _, command := range []*cobra.Command{decisionRequestCmd, decisionGetCmd, decisionListCmd, decisionWithdrawCmd, decisionSupersedeCmd, decisionRevokeCmd} {
 		command.Flags().String("output", "json", "Output format: table or json")
 		decisionCmd.AddCommand(command)
 	}
@@ -94,6 +103,31 @@ func runDecisionWithdraw(command *cobra.Command, args []string) error {
 	var result map[string]any
 	if err := client.PostJSON(ctx, "/api/decisions/"+url.PathEscape(args[0])+"/withdraw", map[string]any{"reason": reason}, &result); err != nil {
 		return fmt.Errorf("withdraw decision: %w", err)
+	}
+	return printDecisions(command, []map[string]any{result}, false)
+}
+
+func runDecisionSupersede(command *cobra.Command, args []string) error {
+	byDecision, _ := command.Flags().GetString("by-decision")
+	if strings.TrimSpace(byDecision) == "" {
+		return fmt.Errorf("--by-decision must not be empty")
+	}
+	reason, _ := command.Flags().GetString("reason")
+	if strings.TrimSpace(reason) == "" {
+		return fmt.Errorf("--reason must not be empty")
+	}
+	client, err := newAPIClient(command)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := cli.APIContext(context.Background())
+	defer cancel()
+	var result map[string]any
+	if err := client.PostJSON(ctx, "/api/decisions/"+url.PathEscape(args[0])+"/supersede", map[string]any{
+		"by_decision_id": strings.TrimSpace(byDecision),
+		"reason":         reason,
+	}, &result); err != nil {
+		return fmt.Errorf("supersede decision: %w", err)
 	}
 	return printDecisions(command, []map[string]any{result}, false)
 }
@@ -203,6 +237,9 @@ func runDecisionRequest(command *cobra.Command, _ []string) error {
 	}
 	if recovers != "" {
 		body["recovers"] = recovers
+	}
+	if scopeKey, _ := command.Flags().GetString("scope-key"); strings.TrimSpace(scopeKey) != "" {
+		body["scope_key"] = strings.TrimSpace(scopeKey)
 	}
 	if wait, _ := command.Flags().GetBool("wait"); wait {
 		body["wait"] = true

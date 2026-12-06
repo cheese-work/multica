@@ -83,6 +83,12 @@ type decisionRequestInput struct {
 	// event is written with the message. Nil when the guard is off or no agent
 	// text is read.
 	OwnerScript *ownerScriptCheck `json:"-"`
+	// ScopeKey is the optional caller-supplied dedup scope key (CHE-11088).
+	// When empty, effectiveDecisionScopeKey derives decisiontx.SubjectKey.
+	ScopeKey string `json:"-"`
+	// AppURL and BackingLane carry link-building context for active-DM banners.
+	AppURL      string `json:"-"`
+	BackingLane bool   `json:"-"`
 }
 
 // batchCard ties the requests of one batch to one shared card: they share the
@@ -138,6 +144,9 @@ type decisionRequestResult struct {
 	// AskStub is the system reply a card placed in a new thread (decision_card_thread)
 	// left in its source thread; nil when the card has no source.
 	AskStub *db.CreateCommentRow
+	// DMNotices are 1-tap card link banners posted into active DMs following or
+	// originating the issue when the card opened in a different session (CHE-11088).
+	DMNotices []db.ChatMessage
 }
 
 // createDecisionRequest creates the request, or finds the same-task retry of
@@ -541,6 +550,10 @@ func (handler *Handler) createDecisionRequestTx(request *http.Request, issue db.
 	if err := requireNoRecentReask(ctx, queries, issue, located.AgentID, session.CreatorID, input.askIdentity()); err != nil {
 		return empty, err
 	}
+	scopeKey := effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed)
+	if err := requireNoDuplicateParentDecision(ctx, queries, issue, input.EscalationClass, scopeKey); err != nil {
+		return empty, err
+	}
 	if _, err := queries.LockDecisionCallingTask(ctx, db.LockDecisionCallingTaskParams{WorkspaceID: issue.WorkspaceID, ID: located.TaskID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return empty, err
 	}
@@ -603,6 +616,8 @@ func (handler *Handler) createDecisionRequestTx(request *http.Request, issue db.
 			}
 		}
 	}
+	input.BackingLane = backing
+	input.AppURL = handler.cfg.AppURL
 	result, err := insertDecisionAsk(ctx, queries, issue, input, intent, session, createdSession != nil, root, intent.CommentID, dbid.NewV7(), &tag)
 	if err != nil {
 		return empty, err
@@ -667,7 +682,8 @@ func insertDecisionAsk(ctx context.Context, queries *db.Queries, issue db.Issue,
 	if input.Batch != nil {
 		messageID = input.Batch.MessageID
 	}
-	created, err := queries.CreateDecisionRequest(ctx, db.CreateDecisionRequestParams{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, AskingAgentID: intent.AgentID, HumanUserID: session.CreatorID, ChatSessionID: session.ID, PingMessageID: messageID, IssueCommentID: commentID, Ask: input.Ask, Options: options, AskJson: input.AskJSON, EscalationClass: input.EscalationClass, Origin: "asked", DecisionIntentID: intent.ID, SourceCommentID: input.SourceCommentID, SourceContentSnapshot: sourceSnapshot, RequestFingerprint: input.Fingerprint, AskIdentity: askIdentity, ProjectID: issue.ProjectID, Kind: pgtype.Text{String: input.Kind, Valid: input.Kind != ""}, ExpiresInSeconds: pgtype.Float8{Float64: input.ExpiresInSeconds, Valid: input.ExpiresInSeconds > 0}, ProposalFingerprint: input.Proposal.fingerprintText(), BatchID: input.Batch.batchID()})
+	scopeKey := effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed)
+	created, err := queries.CreateDecisionRequest(ctx, db.CreateDecisionRequestParams{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, AskingAgentID: intent.AgentID, HumanUserID: session.CreatorID, ChatSessionID: session.ID, PingMessageID: messageID, IssueCommentID: commentID, Ask: input.Ask, Options: options, AskJson: input.AskJSON, EscalationClass: input.EscalationClass, Origin: "asked", DecisionIntentID: intent.ID, SourceCommentID: input.SourceCommentID, SourceContentSnapshot: sourceSnapshot, RequestFingerprint: input.Fingerprint, AskIdentity: askIdentity, ProjectID: issue.ProjectID, Kind: pgtype.Text{String: input.Kind, Valid: input.Kind != ""}, ExpiresInSeconds: pgtype.Float8{Float64: input.ExpiresInSeconds, Valid: input.ExpiresInSeconds > 0}, ProposalFingerprint: input.Proposal.fingerprintText(), BatchID: input.Batch.batchID(), ScopeKey: scopeKey})
 	if errors.Is(err, pgx.ErrNoRows) && input.Proposal != nil {
 		return empty, errProposalRaced
 	}
@@ -760,6 +776,7 @@ func insertDecisionAsk(ctx context.Context, queries *db.Queries, issue db.Issue,
 		warnings = append(warnings, fmt.Sprintf("Card placed in a new thread %s; thread %s got a link.", uuidToString(comment.ID), uuidToString(askSource)))
 	}
 	var message db.ChatMessage
+	var dmNotices []db.ChatMessage
 	if input.Batch.writesCard() {
 		cardAsk := input.Ask
 		if input.Batch != nil {
@@ -775,6 +792,9 @@ func insertDecisionAsk(ctx context.Context, queries *db.Queries, issue db.Issue,
 			}
 		}
 		if err := queries.TouchChatSession(ctx, session.ID); err != nil {
+			return empty, err
+		}
+		if dmNotices, err = surfaceActiveDMDecisionLinks(ctx, queries, issue, created, session, comment.ID, input.AppURL, input.Slug, input.BackingLane); err != nil {
 			return empty, err
 		}
 	}
@@ -793,7 +813,7 @@ func insertDecisionAsk(ctx context.Context, queries *db.Queries, issue db.Issue,
 			return empty, err
 		}
 	}
-	return decisionRequestResult{Request: created, Comment: comment, AttachedToIntent: attach, Message: message, ClearedComments: cleared, Action: action, AskStub: askStub, Warnings: warnings}, nil
+	return decisionRequestResult{Request: created, Comment: comment, AttachedToIntent: attach, Message: message, ClearedComments: cleared, Action: action, AskStub: askStub, Warnings: warnings, DMNotices: dmNotices}, nil
 }
 
 // createSingleCallDecisionTx is the request path without an intent comment: it
@@ -946,6 +966,8 @@ func (handler *Handler) singleCallDecisionIn(request *http.Request, queries *db.
 		authorityStatus = http.StatusForbidden // D3's guard owns the re-ask rule
 	} else if err := requireNoRecentReask(ctx, queries, issue, agentID, input.HumanUserID, input.askIdentity()); err != nil {
 		return empty, err
+	} else if err := requireNoDuplicateParentDecision(ctx, queries, issue, input.EscalationClass, effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed)); err != nil {
+		return empty, err
 	}
 	if err := handler.checkDecisionTarget(request, queries, issue, agent, input.HumanUserID); err != nil {
 		return empty, err
@@ -1013,6 +1035,8 @@ func (handler *Handler) singleCallDecisionIn(request *http.Request, queries *db.
 	if _, err := queries.CreateDecisionIntentTarget(ctx, db.CreateDecisionIntentTargetParams{DecisionIntentID: intent.ID, HumanUserID: input.HumanUserID}); err != nil {
 		return empty, err
 	}
+	input.BackingLane = backing
+	input.AppURL = handler.cfg.AppURL
 	result, err := insertDecisionAsk(ctx, queries, issue, input, intent, session, createdSession != nil, root, input.ParentID, commentID, nil)
 	if err != nil {
 		return empty, err

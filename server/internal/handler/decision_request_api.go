@@ -44,6 +44,7 @@ func (handler *Handler) RequestDecision(writer http.ResponseWriter, request *htt
 		// CoversRequestIDs names open cards this batch card answers for (CHE-4453).
 		Recovers         string   `json:"recovers"`
 		CoversRequestIDs []string `json:"covers_request_ids"`
+		ScopeKey         string   `json:"scope_key"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(writer, request.Body, 8*maxCommentContentBytes)).Decode(&input); err != nil {
 		writeError(writer, http.StatusBadRequest, "invalid decision request")
@@ -250,7 +251,7 @@ func (handler *Handler) RequestDecision(writer http.ResponseWriter, request *htt
 		writeError(writer, http.StatusInternalServerError, "failed to encode ask")
 		return
 	}
-	result, err := handler.createDecisionRequest(request, issue, decisionRequestInput{CardLintMode: lintMode, AskJSON: askJSON, SessionID: sessionID, NewDM: input.NewDM, HumanUserID: humanID, Ask: ask, Options: parsed.Options, Footer: input.Footer, ParentID: parentID, EscalationClass: input.EscalationClass, SourceCommentID: sourceCommentID, SourceCommentContent: input.SourceCommentContent, Action: draft, DMSession: dmSession, Parsed: &parsed, Slug: workspace.Slug, Kind: kind, ExpiresInSeconds: expiresInSeconds, Covers: covers, Recovers: recovers, Wait: input.Wait})
+	result, err := handler.createDecisionRequest(request, issue, decisionRequestInput{CardLintMode: lintMode, AskJSON: askJSON, SessionID: sessionID, NewDM: input.NewDM, HumanUserID: humanID, Ask: ask, Options: parsed.Options, Footer: input.Footer, ParentID: parentID, EscalationClass: input.EscalationClass, SourceCommentID: sourceCommentID, SourceCommentContent: input.SourceCommentContent, Action: draft, DMSession: dmSession, Parsed: &parsed, Slug: workspace.Slug, Kind: kind, ExpiresInSeconds: expiresInSeconds, Covers: covers, Recovers: recovers, Wait: input.Wait, ScopeKey: input.ScopeKey, AppURL: handler.cfg.AppURL})
 	if err != nil {
 		writeDecisionError(writer, err, "decision request")
 		return
@@ -370,6 +371,13 @@ func (handler *Handler) publishDecisionResult(request *http.Request, issue db.Is
 			MessageKind:   result.Message.MessageKind,
 			ChatSessionID: uuidToString(result.Message.ChatSessionID), MessageID: uuidToString(result.Message.ID),
 			Role: result.Message.Role, Content: result.Message.Content, CreatedAt: timestampToString(result.Message.CreatedAt),
+		})
+	}
+	for _, notice := range result.DMNotices {
+		handler.publishChatFor(protocol.EventChatMessage, workspaceID, "agent", agentID, uuidToString(result.Request.HumanUserID), uuidToString(notice.ChatSessionID), protocol.ChatMessagePayload{
+			MessageKind:   notice.MessageKind,
+			ChatSessionID: uuidToString(notice.ChatSessionID), MessageID: uuidToString(notice.ID),
+			Role: notice.Role, Content: notice.Content, CreatedAt: timestampToString(notice.CreatedAt),
 		})
 	}
 }

@@ -216,7 +216,7 @@ func TestDecisionRequestCommandSourceCommentFile(test *testing.T) {
 	askNoSource := `{"context_eli10":"A host rollout needs an operator check.","agent_did":"Verified the rollout script and hashes.","decision":"Run the bounded read-only snapshot?","stakes_if_wrong":"Recovery stays blocked without host state.","options":[{"label":"Run snapshot","what_happens":"Operator posts host state.","pros":["Unblocks recovery"],"cons":["Takes 2 minutes"],"cost_or_time":"0.05 hours"},{"label":"Pause","what_happens":"Keep rollout paused.","pros":["No host access"],"cons":["Leaves rollout blocked"],"cost_or_time":"0 hours"}],"recommendation":"Run snapshot","recommended_option":"Run snapshot","default_if_no_reply":"No action until you pick.","source_issue_id":"11111111-1111-4111-8111-111111111111","state_claims":[{"claim":"Rollout failed readback.","readback_command":"multica issue comment list CHE-1","observed_at":"` + time.Now().Format(time.RFC3339) + `"}]}`
 	dir := test.TempDir()
 	sourcePath := filepath.Join(dir, "source.md")
-	if err := os.WriteFile(sourcePath, []byte("Scoped context for [@Cheese](mention://member/55555555-5555-4555-8555-555555555555)."), 0o600); err != nil {
+	if err := os.WriteFile(sourcePath, []byte("Scoped context for [@Reviewer](mention://member/55555555-5555-4555-8555-555555555555)."), 0o600); err != nil {
 		test.Fatal(err)
 	}
 	blankPath := filepath.Join(dir, "blank.md")
@@ -247,7 +247,7 @@ func TestDecisionRequestCommandSourceCommentFile(test *testing.T) {
 		if _, err := captureStdout(test, func() error { return command.RunE(command, nil) }); err != nil {
 			test.Fatal(err)
 		}
-		if body["source_comment_content"] != "Scoped context for [@Cheese](mention://member/55555555-5555-4555-8555-555555555555)." {
+		if body["source_comment_content"] != "Scoped context for [@Reviewer](mention://member/55555555-5555-4555-8555-555555555555)." {
 			test.Fatalf("source_comment_content = %v", body["source_comment_content"])
 		}
 		for _, p := range paths {

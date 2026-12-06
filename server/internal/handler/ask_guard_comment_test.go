@@ -392,7 +392,7 @@ func TestAskGuardCommentEditChangingUnprovenAsk(t *testing.T) {
 
 func TestAskGuardCommentAskFixMatchesActionRequestsGate(t *testing.T) {
 	setAskGuardMode(t, "block")
-	const ask = "Cheese, open Workspace settings → Delegated governed writes and run bash scripts/setup.sh <token>."
+	const ask = "Please open Workspace settings → Delegated governed writes and run bash scripts/setup.sh <token>."
 
 	t.Run("disabled omits --kind action and names decision fallback", func(t *testing.T) {
 		enableActionRequests(t, false)
