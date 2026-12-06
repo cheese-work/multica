@@ -43,6 +43,11 @@ class ReadOnlyPostgresContract(unittest.TestCase):
 
 
 class SanitizationAndCheckpointContract(unittest.TestCase):
+    def test_counter_reset_and_invalid_interval_are_gaps_not_zero(self):
+        self.assertEqual(sampler.counter_delta(2, (5, 100), 160), (None, "http_5xx_counter_reset"))
+        self.assertEqual(sampler.counter_delta(8, (5, 100), 200), (None, "http_5xx_interval_unavailable"))
+        self.assertEqual(sampler.counter_delta(8, (5, 100), 160), (3, None))
+
     def test_ingest_waits_for_live_sqlite_writer_and_commits_atomically(self):
         with tempfile.TemporaryDirectory() as temp:
             path = pathlib.Path(temp) / "telemetry.db"
@@ -143,6 +148,37 @@ private_metric{user="alice"} 2
             sampler.ingest_jsonl(db, [src], now=1001)
             self.assertEqual(db.execute("SELECT count(*) FROM rum_events").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT offset FROM checkpoints").fetchone()[0], src.stat().st_size)
+            db.close()
+
+    def test_checkpoint_resumes_after_database_restart(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            db_path = root / "telemetry.db"
+            source = root / "events.jsonl"
+            source.write_text('{"event":"page_ready","route":"issue"}\n')
+            db = sampler.init_db(db_path)
+            sampler.ingest_jsonl(db, [source], now=1000)
+            db.close()
+            with source.open("a") as output:
+                output.write('{"event":"region_ready","region":"issue_body"}\n')
+            db = sampler.init_db(db_path)
+            sampler.ingest_jsonl(db, [source], now=1001)
+            self.assertEqual(db.execute("SELECT count(*) FROM rum_events").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT offset FROM checkpoints").fetchone()[0], source.stat().st_size)
+            db.close()
+
+    def test_checkpoint_restarts_at_zero_after_source_truncation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            db = sampler.init_db(root / "telemetry.db")
+            source = root / "events.jsonl"
+            source.write_text('{"event":"page_ready","route":"issue","duration_ms":12345}\n')
+            sampler.ingest_jsonl(db, [source], now=1000)
+            source.write_text('{"event":"page_ready"}\n')
+            sampler.ingest_jsonl(db, [source], now=1001)
+            checkpoint = db.execute("SELECT offset,gap FROM checkpoints").fetchone()
+            self.assertEqual(checkpoint, (source.stat().st_size, "rotation_or_truncation"))
+            self.assertEqual(db.execute("SELECT count(*) FROM rum_events").fetchone()[0], 2)
             db.close()
 
     def test_cpu_trigger_needs_two_samples_and_cooldown_includes_attempts(self):

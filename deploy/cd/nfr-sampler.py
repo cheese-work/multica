@@ -249,6 +249,17 @@ def parse_metrics(text):
     return values
 
 
+def counter_delta(current, previous, sampled_at):
+    if current is None or previous is None:
+        return None, None
+    value, previous_at = previous
+    if not 45 <= sampled_at - previous_at <= 90:
+        return None, "http_5xx_interval_unavailable"
+    if current < value:
+        return None, "http_5xx_counter_reset"
+    return int(current - value), None
+
+
 def backend_resources(container_id):
     stats = run_bounded([
         DOCKER_BIN, "stats", "--no-stream", "--format", "{{.CPUPerc}}|{{.MemUsage}}", container_id,
@@ -630,11 +641,9 @@ def sample_once(args):
             sampled_at = int(time.time())
             current_5xx = metrics.get("http_5xx_total")
             previous = db.execute("SELECT value,sampled_at FROM metric_counters WHERE name='http_5xx_total'").fetchone()
-            http5xx = None
-            if current_5xx is not None and previous and 45 <= sampled_at - previous[1] <= 90 and current_5xx >= previous[0]:
-                http5xx = int(current_5xx - previous[0])
-            elif current_5xx is not None and previous:
-                gaps.append("http_5xx_counter_reset" if current_5xx < previous[0] else "http_5xx_interval_unavailable")
+            http5xx, counter_gap = counter_delta(current_5xx, previous, sampled_at)
+            if counter_gap:
+                gaps.append(counter_gap)
             sample_row = (sampled_at, before["colour"], before["commit"], cpu, rss, http5xx,
                           json.dumps(metrics, sort_keys=True), pg["source"], pg["result"], pg.get("activity"), json.dumps(gaps))
             counter_row = (current_5xx, sampled_at) if current_5xx is not None else None
