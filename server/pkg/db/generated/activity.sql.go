@@ -215,6 +215,34 @@ func (q *Queries) GetActivity(ctx context.Context, id pgtype.UUID) (ActivityLog,
 	return i, err
 }
 
+const getIssueCandidateRoundStart = `-- name: GetIssueCandidateRoundStart :one
+SELECT (max(a.created_at))::timestamptz AS round_start
+FROM activity_log a
+WHERE a.issue_id = $1
+  AND (
+    a.action IN ('review_passed', 'review_changes_requested', 'review_rounds_capped', 'review_verdict_stale', 'review_superseded')
+    OR (
+      a.action = 'status_changed'
+      AND (
+        (COALESCE(a.details->>'from', '') IN ('agent_review', 'in_review', 'merged', 'approved', 'agent_accepted', 'done')
+         AND COALESCE(a.details->>'to', '') NOT IN ('', 'agent_review', 'in_review', 'need_decision', 'merged', 'approved', 'agent_accepted', 'blocked', 'done', 'cancelled'))
+        OR (COALESCE(a.details->>'from', '') IN ('backlog', 'todo', 'investigating')
+            AND a.details->>'to' = 'in_progress')
+      )
+    )
+  )
+`
+
+// Timestamp of the newest candidate-round reset on an issue (CHE-11089): a
+// review verdict or reset, a return from a review/post-review step into a work
+// step, or an entry into in_progress from a pre-implementation step.
+func (q *Queries) GetIssueCandidateRoundStart(ctx context.Context, issueID pgtype.UUID) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, getIssueCandidateRoundStart, issueID)
+	var round_start pgtype.Timestamptz
+	err := row.Scan(&round_start)
+	return round_start, err
+}
+
 const getLastIssueStatusChange = `-- name: GetLastIssueStatusChange :one
 SELECT actor_type, actor_id FROM activity_log
 WHERE issue_id = $1 AND action = 'status_changed'
@@ -391,8 +419,27 @@ func (q *Queries) ListActivitiesForIssue(ctx context.Context, arg ListActivities
 }
 
 const listIssueAuthorTasks = `-- name: ListIssueAuthorTasks :many
-SELECT t.id AS task_id, t.agent_id, COALESCE(r.provider, '')::text AS provider, COALESCE(t.applied_model, '')::text AS model
+WITH round_boundary AS (
+  SELECT max(a.created_at) AS round_start
+  FROM activity_log a
+  WHERE a.issue_id = $1
+    AND (
+      a.action IN ('review_passed', 'review_changes_requested', 'review_rounds_capped', 'review_verdict_stale', 'review_superseded')
+      OR (
+        a.action = 'status_changed'
+        AND (
+          (COALESCE(a.details->>'from', '') IN ('agent_review', 'in_review', 'merged', 'approved', 'agent_accepted', 'done')
+           AND COALESCE(a.details->>'to', '') NOT IN ('', 'agent_review', 'in_review', 'need_decision', 'merged', 'approved', 'agent_accepted', 'blocked', 'done', 'cancelled'))
+          OR (COALESCE(a.details->>'from', '') IN ('backlog', 'todo', 'investigating')
+              AND a.details->>'to' = 'in_progress')
+        )
+      )
+    )
+)
+SELECT t.id AS task_id, t.agent_id, COALESCE(r.provider, '')::text AS provider, COALESCE(t.applied_model, '')::text AS model,
+       (rb.round_start IS NULL OR t.created_at >= rb.round_start)::bool AS in_active_round
 FROM agent_task_queue t
+CROSS JOIN round_boundary rb
 LEFT JOIN agent_runtime r ON r.id = t.runtime_id
 WHERE t.issue_id = $1
   AND NOT (
@@ -412,10 +459,11 @@ ORDER BY t.created_at, t.id
 `
 
 type ListIssueAuthorTasksRow struct {
-	TaskID   pgtype.UUID `json:"task_id"`
-	AgentID  pgtype.UUID `json:"agent_id"`
-	Provider string      `json:"provider"`
-	Model    string      `json:"model"`
+	TaskID        pgtype.UUID `json:"task_id"`
+	AgentID       pgtype.UUID `json:"agent_id"`
+	Provider      string      `json:"provider"`
+	Model         string      `json:"model"`
+	InActiveRound bool        `json:"in_active_round"`
 }
 
 // Every agent task on an issue that counts as authorship (CHE-7658 step 11):
@@ -427,6 +475,8 @@ type ListIssueAuthorTasksRow struct {
 // whose key ends the PR branch, or one that ran on that branch before the PR
 // opened (same match as ListGitHubReviewAuthorCandidates). The lab inputs come from the
 // task row: the model the daemon applied and its runtime's provider.
+// in_active_round marks tasks created at or after the newest candidate-round
+// boundary (CHE-11089).
 func (q *Queries) ListIssueAuthorTasks(ctx context.Context, issueID pgtype.UUID) ([]ListIssueAuthorTasksRow, error) {
 	rows, err := q.db.Query(ctx, listIssueAuthorTasks, issueID)
 	if err != nil {
@@ -441,6 +491,7 @@ func (q *Queries) ListIssueAuthorTasks(ctx context.Context, issueID pgtype.UUID)
 			&i.AgentID,
 			&i.Provider,
 			&i.Model,
+			&i.InActiveRound,
 		); err != nil {
 			return nil, err
 		}

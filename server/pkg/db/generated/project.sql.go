@@ -575,6 +575,31 @@ func (q *Queries) ListIssueStatusChangesSince(ctx context.Context, arg ListIssue
 	return items, nil
 }
 
+const listPausedProjectIDs = `-- name: ListPausedProjectIDs :many
+SELECT id FROM project
+WHERE workspace_id = $1 AND status = 'paused'
+`
+
+func (q *Queries) ListPausedProjectIDs(ctx context.Context, workspaceID pgtype.UUID) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listPausedProjectIDs, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []pgtype.UUID{}
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProjectActivity = `-- name: ListProjectActivity :many
 SELECT a.id, a.issue_id, a.actor_type, a.actor_id, a.action, a.details, a.created_at,
        i.number AS issue_number, i.title AS issue_title, i.status AS issue_status

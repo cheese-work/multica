@@ -39,6 +39,10 @@ WHERE i.assignee_type IN ('agent', 'squad')
   AND NOT (i.status = 'need_decision' AND EXISTS (
     SELECT 1 FROM decision_request d
     WHERE d.workspace_id = i.workspace_id AND d.issue_id = i.id))
+  AND NOT EXISTS (
+    SELECT 1 FROM project proj
+    WHERE proj.id = i.project_id AND proj.workspace_id = i.workspace_id
+      AND proj.status IN ('paused', 'cancelled', 'completed'))
 ORDER BY COALESCE(chg.act_at, i.created_at), i.id
 LIMIT @row_limit::int;
 

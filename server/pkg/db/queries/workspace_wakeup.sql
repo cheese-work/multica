@@ -19,7 +19,8 @@ WITH base AS MATERIALIZED (
   COALESCE((w.created_by= @member_id::uuid OR @is_admin::boolean),false) AS can_manage,
   COALESCE(r.active_runs,0)::int AS active_runs,
   (CASE WHEN w.source_task_id IS NOT NULL THEN 'agent' ELSE 'member' END)::text AS source,
-  NULL::text AS rule,NULL::int AS system_stage,NULL::text AS target_type,NULL::int AS system_remaining
+  NULL::text AS rule,NULL::int AS system_stage,NULL::text AS target_type,NULL::int AS system_remaining,
+  EXISTS(SELECT 1 FROM project pp WHERE pp.id=i.project_id AND pp.workspace_id=i.workspace_id AND pp.status='paused') AS project_paused
  FROM issue_wakeup w
  JOIN workspace ws ON ws.id=w.workspace_id
  JOIN issue i ON i.id=w.issue_id AND i.workspace_id=w.workspace_id
@@ -53,7 +54,8 @@ LEFT JOIN "user" actor_user ON actor_user.id=actor_member.user_id
   false,NULL::text,
   NULL::uuid,NULL::text,
   false,true,COALESCE(sr.active_runs,0)::int,
-  'system',w.system_rule,ch.stage,p.assignee_type,ch.remaining
+  'system',w.system_rule,ch.stage,p.assignee_type,ch.remaining,
+  EXISTS(SELECT 1 FROM project pp WHERE pp.id=p.project_id AND pp.workspace_id=p.workspace_id AND pp.status='paused') AS project_paused
  FROM issue_wakeup w
  JOIN issue p ON p.id=w.issue_id AND p.workspace_id=w.workspace_id
  JOIN workspace ws ON ws.id=p.workspace_id
@@ -82,7 +84,8 @@ LEFT JOIN "user" actor_user ON actor_user.id=actor_member.user_id
   AND p.status NOT IN ('done','cancelled')
   AND NOT EXISTS(SELECT 1 FROM issue_status s WHERE s.workspace_id=p.workspace_id AND s.key=p.status AND s.category IN ('done','closed'))
 ), classified AS (
- SELECT *,CASE WHEN (enabled AND NOT issue_closed) OR active_runs>0 THEN 'active'
+ SELECT *,CASE WHEN NOT issue_closed AND project_paused AND active_runs=0 THEN 'paused'
+  WHEN (enabled AND NOT issue_closed) OR active_runs>0 THEN 'active'
   WHEN NOT issue_closed AND paused_reason IS NOT NULL THEN 'paused'
   WHEN NOT issue_closed AND (disabled_at IS NOT NULL OR source='system') THEN 'disabled' ELSE 'ended' END AS scope
  FROM base
@@ -119,7 +122,7 @@ LEFT JOIN "user" actor_user ON actor_user.id=actor_member.user_id
  ) r ON true
 )
 SELECT jsonb_build_object(
- 'items',COALESCE((SELECT jsonb_agg(to_jsonb(details)-'created_at'-'scope' ORDER BY created_at DESC,id DESC) FROM details),'[]'::jsonb),
+ 'items',COALESCE((SELECT jsonb_agg(to_jsonb(details)-'created_at'-'scope'-'project_paused' ORDER BY created_at DESC,id DESC) FROM details),'[]'::jsonb),
  'total',(SELECT count(*) FROM filtered),
  'counts',jsonb_build_object('all',(SELECT count(*) FROM classified),'active',(SELECT count(*) FROM classified WHERE scope='active'),
   'paused',(SELECT count(*) FROM classified WHERE scope='paused'),

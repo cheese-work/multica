@@ -87,6 +87,26 @@ WHERE issue_id = $1 AND action = 'run_skipped'
 ORDER BY created_at DESC
 LIMIT 50;
 
+-- name: GetIssueCandidateRoundStart :one
+-- Timestamp of the newest candidate-round reset on an issue (CHE-11089): a
+-- review verdict or reset, a return from a review/post-review step into a work
+-- step, or an entry into in_progress from a pre-implementation step.
+SELECT (max(a.created_at))::timestamptz AS round_start
+FROM activity_log a
+WHERE a.issue_id = @issue_id
+  AND (
+    a.action IN ('review_passed', 'review_changes_requested', 'review_rounds_capped', 'review_verdict_stale', 'review_superseded')
+    OR (
+      a.action = 'status_changed'
+      AND (
+        (COALESCE(a.details->>'from', '') IN ('agent_review', 'in_review', 'merged', 'approved', 'agent_accepted', 'done')
+         AND COALESCE(a.details->>'to', '') NOT IN ('', 'agent_review', 'in_review', 'need_decision', 'merged', 'approved', 'agent_accepted', 'blocked', 'done', 'cancelled'))
+        OR (COALESCE(a.details->>'from', '') IN ('backlog', 'todo', 'investigating')
+            AND a.details->>'to' = 'in_progress')
+      )
+    )
+  );
+
 -- name: ListIssueAuthorTasks :many
 -- Every agent task on an issue that counts as authorship (CHE-7658 step 11):
 -- all of them except a task whose every workflow_role row is a reviewer role or
@@ -97,8 +117,29 @@ LIMIT 50;
 -- whose key ends the PR branch, or one that ran on that branch before the PR
 -- opened (same match as ListGitHubReviewAuthorCandidates). The lab inputs come from the
 -- task row: the model the daemon applied and its runtime's provider.
-SELECT t.id AS task_id, t.agent_id, COALESCE(r.provider, '')::text AS provider, COALESCE(t.applied_model, '')::text AS model
+-- in_active_round marks tasks created at or after the newest candidate-round
+-- boundary (CHE-11089).
+WITH round_boundary AS (
+  SELECT max(a.created_at) AS round_start
+  FROM activity_log a
+  WHERE a.issue_id = @issue_id
+    AND (
+      a.action IN ('review_passed', 'review_changes_requested', 'review_rounds_capped', 'review_verdict_stale', 'review_superseded')
+      OR (
+        a.action = 'status_changed'
+        AND (
+          (COALESCE(a.details->>'from', '') IN ('agent_review', 'in_review', 'merged', 'approved', 'agent_accepted', 'done')
+           AND COALESCE(a.details->>'to', '') NOT IN ('', 'agent_review', 'in_review', 'need_decision', 'merged', 'approved', 'agent_accepted', 'blocked', 'done', 'cancelled'))
+          OR (COALESCE(a.details->>'from', '') IN ('backlog', 'todo', 'investigating')
+              AND a.details->>'to' = 'in_progress')
+        )
+      )
+    )
+)
+SELECT t.id AS task_id, t.agent_id, COALESCE(r.provider, '')::text AS provider, COALESCE(t.applied_model, '')::text AS model,
+       (rb.round_start IS NULL OR t.created_at >= rb.round_start)::bool AS in_active_round
 FROM agent_task_queue t
+CROSS JOIN round_boundary rb
 LEFT JOIN agent_runtime r ON r.id = t.runtime_id
 WHERE t.issue_id = @issue_id
   AND NOT (
