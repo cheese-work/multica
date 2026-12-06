@@ -59,6 +59,12 @@ test("the old single-job layout is gone: only shards run the Go test step", () =
   assert.match(shards, /scripts\/test-go\.sh --race --only regular/);
 });
 
+test("integration startup policy check runs alongside backend-agent-tests, not on the rest shard", () => {
+  const agentTests = job("backend-agent-tests");
+  assert.match(agentTests, /bash server\/cmd\/server\/integration_startup\.test\.sh/);
+  assert.doesNotMatch(shards, /integration_startup\.test\.sh/);
+});
+
 // CHE-6847: the Decision card E2E (CHE-6247) ran in the `rest` shard, after the Go tests, with the
 // Go server, `next dev` and Chromium beside the Postgres service. In 15 of 36 runs the runner was
 // lost there and GitHub failed the job only after ~57 min, so `backend-tests` missed the merge

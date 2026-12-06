@@ -985,10 +985,6 @@ jobs:
         if: ${{ matrix.partition == 'rest' }}
         run: bash scripts/go-test-handler-shards.test.sh
 
-      - name: Verify integration database startup policy
-        if: ${{ matrix.partition == 'rest' }}
-        run: bash server/cmd/server/integration_startup.test.sh
-
       # CHE-4270 / CHE-11407: main push only. A failed test reruns once by name (see the Test step).
       - name: Install gotestsum
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -1268,6 +1264,11 @@ jobs:
             ${{ steps.gocache.outputs.prefix }}${{ github.ref }}-${{ hashFiles('server/go.sum') }}-
             ${{ steps.gocache.outputs.prefix }}refs/heads/main-${{ hashFiles('server/go.sum') }}-
             ${{ steps.gocache.outputs.prefix }}
+
+      # Compile and exercise integration startup policy in parallel with the
+      # backend shard matrix; keeping this on the rest shard extends its tail.
+      - name: Verify integration database startup policy
+        run: bash server/cmd/server/integration_startup.test.sh
 
       # CHE-4270 / CHE-11407: same main-push rerun as backend-tests.
       - name: Install gotestsum
