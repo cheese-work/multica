@@ -10,7 +10,6 @@ import (
 
 	"github.com/multica-ai/multica/server/internal/daemon"
 	"github.com/multica-ai/multica/server/internal/testutil"
-	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
@@ -197,11 +196,7 @@ func TestDifferentHeadReviewRemainsIsolated_TEN356_CHE11109(t *testing.T) {
 	if slices.Contains(coalescedIDs(afterStep), rootV2) {
 		t.Fatalf("old-head step run absorbed new-head comment %s (TEN-356 violation)", rootV2)
 	}
-	var queued []db.AgentTaskQueue
-	for _, task := range s.tasks(t, "queued") {
-		queued = append(queued, task)
-	}
-	if len(queued) != 2 {
+	if queued := s.tasks(t, "queued"); len(queued) != 2 {
 		t.Fatalf("queued tasks across two distinct heads = %d, want 2 (1 per head)", len(queued))
 	}
 }
