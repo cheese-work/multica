@@ -32,8 +32,6 @@ func TestChatSessionTaskTokenOwnerAccess(t *testing.T) {
 		"runtime_id": chatRuntimeID, "chat_session_id": sessionID, "status": "queued",
 		"originator_user_id": testUserID, "accountable_user_id": testUserID,
 	})
-	issueID := dbfx.Issue(t, "Chat task access", testutil.Cols{"requested_by_id": testUserID})
-
 	serve := func(handler func(*Handler, http.ResponseWriter, *http.Request)) http.HandlerFunc {
 		return middleware.Auth(testHandler.Queries, nil, nil, nil)(
 			middleware.RequireWorkspaceMember(testHandler.Queries)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -65,7 +63,7 @@ func TestChatSessionTaskTokenOwnerAccess(t *testing.T) {
 				accountable = testUserID
 			}
 			taskID := dbfx.Task(t, agentID, testutil.Cols{
-				"runtime_id": runtimeID, "issue_id": issueID, "status": "running",
+				"runtime_id": runtimeID, "chat_session_id": sessionID, "status": "running",
 				"originator_user_id": tc.originator, "accountable_user_id": accountable,
 			})
 			token := inboxTaskCredential(t, taskID, agentID, testWorkspaceID, testUserID)
