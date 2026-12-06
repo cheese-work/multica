@@ -2550,7 +2550,7 @@ func runIssueUpdate(cmd *cobra.Command, args []string) error {
 		}
 	}
 	if !workflowChanged && len(body) == 0 && len(attachmentPaths) == 0 && prAutoCompleteDisabled == nil {
-		return fmt.Errorf("no fields to update; use flags like --title, --status, --priority, --assignee, etc.")
+		return fmt.Errorf("no fields to update; use flags like --title, --status, --priority, --assignee, or --description")
 	}
 	// Validate every path before any workflow switch or upload so an invalid later
 	// path or prose refusal leaves the workflow, attachments and issue untouched.
