@@ -105,7 +105,8 @@ exit 2`)
 // A hang is not a rejection: falling back would spend the rest of the budget on
 // the root `--version` and its network check, the thing this probe avoids.
 func TestDetectVersionHermesDoesNotFallBackOnTimeout(t *testing.T) {
-	script, record := fakeHermesForVersionProbe(t, `exec sleep 30`)
+	stall, _, _ := stalledChild(t)
+	script, record := fakeHermesForVersionProbe(t, `exec `+stall)
 	orig := detectVersionTimeout
 	detectVersionTimeout = time.Second
 	t.Cleanup(func() { detectVersionTimeout = orig })

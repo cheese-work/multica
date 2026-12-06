@@ -3297,11 +3297,12 @@ func TestCodexExecuteRetriesAfterSignaledProcessIsReaped(t *testing.T) {
 	codexGracefulShutdownTimeoutNanos.Store(int64(100 * time.Millisecond))
 	defer codexGracefulShutdownTimeoutNanos.Store(0)
 	countPath := filepath.Join(t.TempDir(), "launch-count")
+	stall, _, _ := stalledChild(t)
 	fakePath := writeFakeCodexAppServer(t, ""+
 		`count=0; test -f `+countPath+` && count=$(cat `+countPath+`)`+"\n"+
 		`count=$((count + 1)); echo "$count" > `+countPath+"\n"+
 		`read line`+"\n"+
-		`if test "$count" -eq 1; then exec sleep 30; fi`+"\n"+
+		`if test "$count" -eq 1; then exec `+stall+`; fi`+"\n"+
 		`echo '{"jsonrpc":"2.0","id":1,"result":{}}'`+"\n"+
 		`read line`+"\n"+
 		`read line`+"\n"+
@@ -4230,6 +4231,7 @@ func TestCodexNonResponsiveInterruptStopsProcessAtConfiguredDeadline(t *testing.
 	tempDir := t.TempDir()
 	marker := filepath.Join(tempDir, "turn-started")
 	interrupt := filepath.Join(tempDir, "interrupt-read")
+	stall, _, _ := stalledChild(t)
 	fakePath := writeFakeCodexAppServer(t, ""+
 		`read line`+"\n"+
 		`echo '{"jsonrpc":"2.0","id":1,"result":{}}'`+"\n"+
@@ -4242,7 +4244,7 @@ func TestCodexNonResponsiveInterruptStopsProcessAtConfiguredDeadline(t *testing.
 		`echo ready > `+marker+"\n"+
 		`read line`+"\n"+
 		`echo interrupt > `+interrupt+"\n"+
-		`sleep 30`+"\n")
+		`exec `+stall+"\n")
 
 	result, elapsed := cancelFakeCodexAfterMarker(t, fakePath, marker, ExecOptions{TurnInterruptTimeout: 150 * time.Millisecond})
 	if result.Status != "aborted" {
@@ -4339,6 +4341,8 @@ func TestCodexExecuteLegacyFirstTurnMessageSatisfiesProgress(t *testing.T) {
 		t.Skip("shell-script fixture is POSIX-only")
 	}
 
+	// The reply arrives before the 800ms first-progress deadline, and the turn
+	// ends after it. Keep enough margin for process scheduling under -race.
 	fakePath := writeFakeCodexAppServer(t, ""+
 		`read line`+"\n"+
 		`echo '{"jsonrpc":"2.0","id":1,"result":{}}'`+"\n"+
@@ -4348,14 +4352,14 @@ func TestCodexExecuteLegacyFirstTurnMessageSatisfiesProgress(t *testing.T) {
 		`read line`+"\n"+
 		`echo '{"jsonrpc":"2.0","id":3,"result":{}}'`+"\n"+
 		`echo '{"jsonrpc":"2.0","method":"codex/event","params":{"msg":{"type":"task_started"}}}'`+"\n"+
-		`sleep 0.05`+"\n"+
+		`sleep 0.5`+"\n"+
 		`echo '{"jsonrpc":"2.0","method":"codex/event","params":{"msg":{"type":"agent_message","message":"legacy alive"}}}'`+"\n"+
-		`sleep 0.07`+"\n"+
+		`sleep 0.7`+"\n"+
 		`echo '{"jsonrpc":"2.0","method":"codex/event","params":{"msg":{"type":"task_complete"}}}'`+"\n")
 
 	result := executeFakeCodex(t, fakePath, ExecOptions{
 		Timeout:                   5 * time.Second,
-		SemanticInactivityTimeout: 100 * time.Millisecond,
+		SemanticInactivityTimeout: time.Second,
 	})
 	if result.Status != "completed" {
 		t.Fatalf("expected completed, got status=%q error=%q", result.Status, result.Error)

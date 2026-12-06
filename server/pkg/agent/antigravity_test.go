@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -1616,6 +1617,78 @@ cat <<'JSONL'
 			}
 			if tc.completed && (!strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), fmt.Sprintf("err=%q", tc.cause))) {
 				t.Fatalf("missing warning with original error: %s", logs.String())
+			}
+		})
+	}
+}
+
+func TestAntigravitySettledReplyRecovery(t *testing.T) {
+	const start = `printf '%s\n' '{"event":"init","conversation_id":"test-session"}' '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}'`
+	const answer = `printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"First.","usage":{"input_tokens":12,"output_tokens":3}}}'`
+	const provider = `while [ "$#" -gt 0 ]; do if [ "$1" = --log-file ]; then shift; printf '%s\n' 'agent executor error: expected tool step' > "$1"; break; fi; shift; done`
+	cases := []struct {
+		name, script, status, output string
+		timeout                      time.Duration
+	}{
+		{"hang", start + "\n" + answer + "\nsleep 5", "completed", "First.", 2 * time.Second},
+		{"tool", start + "\n" + answer + `
+sleep 0.05
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"test"}}'
+sleep 0.4
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"test"}}' '{"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"agent_response","text_delta":"Final."}}' '{"event":"result","result":{"status":"COMPLETED","response":"First.Final."}}'`, "completed", "First.Final.", 2 * time.Second},
+		{"unsettled", start + "\nsleep 5", "timeout", "", 400 * time.Millisecond},
+		{"active unnamed tool", start + `
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"tool"}}' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"First."}}'
+sleep 5`, "timeout", "First.", 600 * time.Millisecond},
+		{"active subagent", start + `
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"subagent"}}' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"First."}}'
+sleep 5`, "timeout", "First.", 600 * time.Millisecond},
+		{"recovered error", provider + "\n" + start + "\n" + answer + `
+printf '%s\n' '{"event":"result","result":{"status":"COMPLETED","response":"First."}}'`, "completed", "First.", 2 * time.Second},
+		{"unrecovered error", provider, "failed", "", 2 * time.Second},
+		{"error after answer", provider + "\n" + start + "\n" + answer + `
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"error_message"}}' '{"event":"result","result":{"status":"COMPLETED","response":"First."}}'`, "failed", "First.", 2 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "agy")
+			script := tc.script
+			pidPath := filepath.Join(t.TempDir(), "child.pid")
+			if tc.name == "hang" {
+				script = strings.Replace(script, "sleep 5", fmt.Sprintf("sleep 5 & echo $! > %q; wait", pidPath), 1)
+			}
+			writeTestExecutable(t, path, []byte("#!/bin/sh\n"+script+"\n"))
+			backend := &antigravityBackend{cfg: Config{ExecutablePath: path, Logger: quietAntigravityLogger()}, settleDelay: 200 * time.Millisecond}
+			ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
+			defer cancel()
+			session, err := backend.Execute(ctx, "test", ExecOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range session.Messages {
+			}
+			result := <-session.Result
+			if result.Status != tc.status || result.Output != tc.output {
+				t.Fatalf("got %+v, want status %s output %q", result, tc.status, tc.output)
+			}
+			if tc.name == "hang" && (result.SessionID != "test-session" || result.Usage["unknown"].InputTokens != 12) {
+				t.Fatalf("lost session or usage: %+v", result)
+			}
+			if tc.name == "hang" && runtime.GOOS == "linux" {
+				pid, err := os.ReadFile(pidPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				stat, err := os.ReadFile(filepath.Join(string(filepath.Separator), "proc", strings.TrimSpace(string(pid)), "stat"))
+				if err == nil && (len(strings.Fields(string(stat))) < 3 || strings.Fields(string(stat))[2] != "Z") {
+					t.Fatalf("child still running: %s", stat)
+				}
+				if err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+			}
+			if tc.name == "unrecovered error" && !strings.Contains(result.Error, "agy provider error:") {
+				t.Fatalf("missing provider error: %+v", result)
 			}
 		})
 	}
