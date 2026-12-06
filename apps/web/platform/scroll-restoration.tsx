@@ -107,6 +107,13 @@ export function WebScrollRestorationProvider({
         }
         return saved;
       },
+      transferScrollRoot({ fromPath, toPath, containerKey, entry }) {
+        const fromKey = mementoKey(fromPath, containerKey);
+        const toKey = mementoKey(toPath, containerKey);
+        savedOffsets.set(fromKey, entry);
+        savedOffsets.set(toKey, entry);
+        suppressedUntil.set(toKey, performance.now() + RESTORE_SUPPRESS_MS);
+      },
       getViewState(entryKey) {
         return savedViewState.get(
           mementoKey(window.location.pathname, entryKey),

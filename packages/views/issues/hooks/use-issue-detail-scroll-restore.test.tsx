@@ -157,6 +157,21 @@ describe("useIssueDetailScrollRestore", () => {
     expect(scroller.scrollTop).toBe(0);
   });
 
+  it("keeps an early user scroll when readiness changes", () => {
+    const issue = nextKey("early-user-scroll");
+    const { getByTestId, rerender } = render(
+      <Harness restoreKey={issue} ready={false} />,
+    );
+    const scroller = getByTestId("scroller") as HTMLElement;
+
+    setScroll(scroller, 640);
+    fireEvent.wheel(scroller);
+    rerender(<Harness restoreKey={issue} ready />);
+
+    expect(scroller.scrollTop).toBe(640);
+    expect(rafCallbacks).toHaveLength(0);
+  });
+
   it("restores again after visiting another issue that never became ready", () => {
     const issueA = nextKey("issue-a");
     const issueB = nextKey("issue-b");
