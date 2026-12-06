@@ -42,8 +42,8 @@ class ReadOnlyPostgresContract(unittest.TestCase):
             sampler.postgres_argv("a" * 64, "user;drop", "app_db")
 
     def test_missing_statistics_uses_aggregate_activity_fallback(self):
-        setting = "\\nt\\n"
-        fallback = "\\nt\\npg_stat_activity|2|IO\n"
+        setting = "\nt\n"
+        fallback = "\nt\npg_stat_activity|2|IO\n"
         with mock.patch.object(sampler, "run_bounded", side_effect=[sampler.Unavailable("view missing"), fallback, setting + "2|IO\n"]) as run:
             sample = sampler.postgres_sample("a" * 64, "app_user", "app_db")
         self.assertEqual(sample["source"], "pg_stat_activity")
@@ -152,7 +152,7 @@ class SanitizationAndCheckpointContract(unittest.TestCase):
                  mock.patch.object(sampler, "postgres_sample", return_value={"source": "pg_stat_activity", "result": "safe", "activity": "safe"}):
                 sampler.sample_once(args)
             argv = run.call_args.args[0]
-            self.assertEqual(argv[:4], [sampler.DOCKER_BIN, "exec", "-i", identity["backend_id"]])
+            self.assertEqual(argv[:4], [sampler.DOCKER_BIN, "exec", identity["backend_id"], "busybox"])
             self.assertIn("http://127.0.0.1:9090/metrics", argv)
             self.assertIn("wget", argv)
             self.assertEqual(verify.call_count, 1)
