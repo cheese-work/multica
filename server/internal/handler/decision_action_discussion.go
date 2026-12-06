@@ -81,6 +81,11 @@ func (handler *Handler) discussDecision(ctx context.Context, caller decisionActi
 	} else if err != nil {
 		return "", noComment, noTask, err
 	}
+	if hidden, err := handler.decisionRequestHidden(ctx, caller.hidden, located); err != nil {
+		return "", noComment, noTask, err
+	} else if hidden {
+		return "", noComment, noTask, errNotTheHuman
+	}
 	if _, err := queries.LockDecisionIssue(ctx, db.LockDecisionIssueParams{WorkspaceID: caller.workspaceID, ID: located.IssueID}); err != nil {
 		return "", noComment, noTask, err
 	}

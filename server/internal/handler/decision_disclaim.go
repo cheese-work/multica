@@ -66,6 +66,11 @@ func (handler *Handler) disclaimDecisionAnswerTx(request *http.Request, workspac
 	if err != nil {
 		return empty, err
 	}
+	if hidden, err := handler.decisionRequestInHiddenProject(request, uuidToString(workspaceID), located); err != nil {
+		return empty, err
+	} else if hidden {
+		return empty, decisionIntentRefusal{http.StatusNotFound, "decision answer not found"}
+	}
 	if located.HumanUserID != userID {
 		return empty, decisionIntentRefusal{http.StatusForbidden, "only the request's human can disclaim"}
 	}

@@ -122,6 +122,11 @@ func (handler *Handler) locateRevoke(ctx context.Context, caller decisionActionC
 	} else if err != nil {
 		return db.DecisionAction{}, located, err
 	}
+	if hidden, err := handler.decisionRequestHidden(ctx, caller.hidden, located); err != nil {
+		return db.DecisionAction{}, located, err
+	} else if hidden {
+		return db.DecisionAction{}, located, errNotTheHuman
+	}
 	action, err := handler.Queries.GetDecisionActionByRequest(ctx, db.GetDecisionActionByRequestParams{DecisionRequestID: located.ID, WorkspaceID: caller.workspaceID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return action, located, errRevokeNoAction
