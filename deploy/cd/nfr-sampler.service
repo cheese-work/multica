@@ -1,13 +1,13 @@
 [Unit]
 Description=Multica bounded NFR telemetry sampler
-ConditionPathExists=/etc/multica/c00-sampler.json
+ConditionPathExists=/etc/multica/nfr-sampler.json
 
 [Service]
 Type=oneshot
 User=root
 Group=root
 UMask=0077
-ExecStart=/usr/bin/python3 /usr/local/libexec/multica/c00-sampler.py --config /etc/multica/c00-sampler.json
+ExecStart=/usr/bin/python3 /usr/local/libexec/multica/nfr-sampler.py --config /etc/multica/nfr-sampler.json
 TimeoutStartSec=180
 PrivateTmp=true
 ProtectHome=true

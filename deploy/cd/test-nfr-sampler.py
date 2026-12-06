@@ -12,8 +12,8 @@ import unittest
 from unittest import mock
 
 
-SAMPLER = pathlib.Path(__file__).with_name("c00-sampler.py")
-SPEC = importlib.util.spec_from_file_location("c00_sampler", SAMPLER)
+SAMPLER = pathlib.Path(__file__).with_name("nfr-sampler.py")
+SPEC = importlib.util.spec_from_file_location("nfr_sampler", SAMPLER)
 sampler = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(sampler)
 
@@ -158,6 +158,21 @@ private_metric{user="alice"} 2
                 self.assertEqual(db.execute("SELECT outcome FROM captures").fetchone()[0], "captured")
             db.close()
 
+    def test_spike_hysteresis_resets_after_sample_gap_and_cooldown_expires(self):
+        with tempfile.TemporaryDirectory() as temp:
+            db = sampler.init_db(pathlib.Path(temp) / "telemetry.db")
+            with mock.patch.object(sampler, "capture_profiles", return_value=("private/capture", 4)) as capture:
+                sampler.update_spike_state(db, 100, 50, 0, None, "a" * 64, temp, "safe")
+                sampler.update_spike_state(db, 191, 50, 0, None, "a" * 64, temp, "safe")
+                self.assertEqual(capture.call_count, 0)
+                sampler.update_spike_state(db, 250, 50, 0, None, "a" * 64, temp, "safe")
+                self.assertEqual(capture.call_count, 1)
+                sampler.update_spike_state(db, 1_149, 0, 0, None, "a" * 64, temp, "safe")
+                sampler.update_spike_state(db, 1_150, 50, 0, None, "a" * 64, temp, "safe")
+                sampler.update_spike_state(db, 1_210, 50, 0, None, "a" * 64, temp, "safe")
+                self.assertEqual(capture.call_count, 2)
+            db.close()
+
     def test_http_5xx_triggers_immediately_even_on_failed_capture_attempt(self):
         with tempfile.TemporaryDirectory() as temp:
             db = sampler.init_db(pathlib.Path(temp) / "telemetry.db")
@@ -184,9 +199,9 @@ private_metric{user="alice"} 2
 
     def test_systemd_service_is_root_private_and_timer_is_minutely(self):
         root = SAMPLER.parent
-        service = (root / "c00-sampler.service").read_text()
-        timer = (root / "c00-sampler.timer").read_text()
-        self.assertIn("ConditionPathExists=/etc/multica/c00-sampler.json", service)
+        service = (root / "nfr-sampler.service").read_text()
+        timer = (root / "nfr-sampler.timer").read_text()
+        self.assertIn("ConditionPathExists=/etc/multica/nfr-sampler.json", service)
         self.assertIn("User=root", service)
         self.assertIn("Group=root", service)
         self.assertIn("UMask=0077", service)
