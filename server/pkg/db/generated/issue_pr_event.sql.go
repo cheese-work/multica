@@ -475,7 +475,6 @@ FROM (
     -- A next-turn pr.event receipt names the event.
     SELECT ce.id
     FROM issue_pr_event ce
-    JOIN github_pull_request cpr ON cpr.id = ce.pull_request_id
     JOIN issue_wakeup w ON w.issue_id = ce.issue_id AND w.system_rule = 'pr_needs_attention'
     JOIN issue_wakeup_receipt r ON r.wakeup_id = w.id AND r.event_type = 'pr.event' AND r.task_id IS NOT NULL
         AND r.payload->>'event_id' = ce.id::text
