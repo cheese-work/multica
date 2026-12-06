@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -51,10 +52,10 @@ func isHandlerTestDatabase(databaseName string) bool {
 
 func exitHandlerTestDatabaseFailure(configured bool, message string, err error) {
 	if configured {
-		// Do not print the driver error: parse and connection errors can include
-		// the configured DSN, including credentials.
-		fmt.Fprintf(os.Stderr, "ERROR: %s\n", message)
-		os.Exit(1)
+		// Replace parser/connection errors: they can include credentials from the
+		// configured DSN. ExitWithoutDatabase preserves the CI fail-closed rule
+		// while allowing local runs without PostgreSQL to skip.
+		err = errors.New(message)
 	}
 	testutil.ExitWithoutDatabase(err)
 }
