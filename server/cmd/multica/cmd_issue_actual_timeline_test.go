@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 )
@@ -120,7 +122,8 @@ func TestIssueReadPagePreservesServerErrorsAndContextCancellation(t *testing.T) 
 	}
 	t.Run("cancelled context", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, "unexpected request", http.StatusInternalServerError)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"groups":[],"next_cursor":null}`))
 		}))
 		defer srv.Close()
 		t.Setenv("MULTICA_SERVER_URL", srv.URL)
@@ -132,10 +135,60 @@ func TestIssueReadPagePreservesServerErrorsAndContextCancellation(t *testing.T) 
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		cmd.SetContext(ctx)
-		if err := runIssueReadPage(cmd, "/api/issues/timeline", map[string]bool{"scope": true, "filters": true, "window": true, "page": true}); err == nil {
-			t.Fatal("expected context cancellation error")
+		if err := runIssueReadPage(cmd, "/api/issues/timeline", map[string]bool{"scope": true, "filters": true, "window": true, "page": true}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("error=%v, want context.Canceled", err)
 		}
 	})
+}
+
+func TestIssueReadPageHonorsContextDeadline(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(250 * time.Millisecond):
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"groups":[],"next_cursor":null}`))
+	}))
+	defer srv.Close()
+	t.Setenv("MULTICA_SERVER_URL", srv.URL)
+	t.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
+	t.Setenv("MULTICA_TOKEN", "mat_test-token")
+	path := filepath.Join(t.TempDir(), "request.json")
+	if err := os.WriteFile(path, []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := issueReadTestCommand(path)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer cancel()
+	cmd.SetContext(ctx)
+	if err := runIssueReadPage(cmd, "/api/issues/table/groups", map[string]bool{"query": true, "group": true, "page": true}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error=%v, want context.DeadlineExceeded", err)
+	}
+}
+
+func TestIssueReadPageRejectsPartialPageWithoutOutput(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"groups":[`))
+	}))
+	defer srv.Close()
+	t.Setenv("MULTICA_SERVER_URL", srv.URL)
+	t.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
+	t.Setenv("MULTICA_TOKEN", "mat_test-token")
+	path := filepath.Join(t.TempDir(), "request.json")
+	if err := os.WriteFile(path, []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := issueReadTestCommand(path)
+	var out strings.Builder
+	cmd.SetOut(&out)
+	if err := runIssueReadPage(cmd, "/api/issues/table/groups", map[string]bool{"query": true, "group": true, "page": true}); err == nil {
+		t.Fatal("expected error for truncated response")
+	}
+	if out.Len() != 0 {
+		t.Fatalf("partial response was written: %q", out.String())
+	}
 }
 
 func issueReadTestCommand(path string) *cobra.Command {
