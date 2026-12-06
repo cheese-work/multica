@@ -42,13 +42,15 @@ func loadLab(provider string) int {
 
 func loadLabName(lab int) string { return [...]string{"anthropic", "openai", "google", "other"}[lab] }
 
+// LoadSmoothingLab returns the normalized lab label used by shadow metrics.
+func LoadSmoothingLab(provider string) string { return loadLabName(loadLab(provider)) }
+
 func (w *loadSmoothingWindow) add(provider string, at time.Time, input, output, cacheRead, cacheWrite int64) (int64, int64) {
 	lab := loadLab(provider)
 	minute := at.Unix() / 60
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	var bucket *loadBucket
-	bucket = &w.buckets[lab][minute%60]
+	bucket := &w.buckets[lab][minute%60]
 	if bucket.minute != minute {
 		*bucket = loadBucket{minute: minute}
 	}
@@ -85,9 +87,6 @@ func (w *loadSmoothingWindow) decision(provider, taskClass string, at time.Time)
 	total, nonCache := w.sumLocked(lab, minute)
 	if taskClass == "protected" {
 		return "protected_bypass", total, nonCache
-	}
-	if taskClass != "deferrable" {
-		taskClass = "other"
 	}
 	if w.state[lab] == 1 {
 		if total > loadSmoothingCeiling-loadSmoothingHysteresis {

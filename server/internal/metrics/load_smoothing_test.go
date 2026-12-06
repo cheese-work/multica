@@ -60,6 +60,34 @@ func TestLoadSmoothingDecisionBandsHysteresisAndMetrics(t *testing.T) {
 	}
 }
 
+func TestLoadSmoothingHysteresisRecoveryBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		start  int64
+		values []int64
+		want   []string
+	}{
+		{name: "ceiling", start: loadSmoothingCeiling, values: []int64{259_000_000, 241_000_000, 240_000_000}, want: []string{"would_defer", "would_defer", "in_band"}},
+		{name: "floor", start: loadSmoothingFloor - 1, values: []int64{141_000_000, 159_000_000, 160_000_000}, want: []string{"would_fill", "would_fill", "in_band"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewBusinessMetrics()
+			now := time.Unix(40_000*60, 0)
+			m.RecordLoadSmoothingUsage("google", now, tc.start, 0, 0, 0)
+			if got := m.RecordLoadSmoothingDecision("google", "deferrable", now); got != tc.want[0] {
+				t.Fatalf("initial decision = %s, want %s", got, tc.want[0])
+			}
+			for i, value := range tc.values {
+				at := now.Add(time.Duration(i+1) * time.Hour)
+				m.RecordLoadSmoothingUsage("google", at, value, 0, 0, 0)
+				if got := m.RecordLoadSmoothingDecision("google", "deferrable", at); got != tc.want[i] {
+					t.Fatalf("decision at %d = %s, want %s", value, got, tc.want[i])
+				}
+			}
+		})
+	}
+}
+
 func TestLoadSmoothingWindowConcurrentAccess(t *testing.T) {
 	var w loadSmoothingWindow
 	now := time.Unix(30_000*60, 0)

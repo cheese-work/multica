@@ -5114,6 +5114,9 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 
 		claimedTask := task
 		decisionDetail.shadowProvider = agent.Name
+		if provider, ok := ResolveModelProvider(agent.Model.String); ok {
+			decisionDetail.shadowProvider = provider
+		}
 		decisionDetail.shadowClass = shadowTaskClass(task)
 		claimed = &claimedTask
 		return nil

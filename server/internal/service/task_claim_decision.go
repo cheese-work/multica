@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -144,6 +145,9 @@ type claimDecisionDetail struct {
 func shadowTaskClass(task db.AgentTaskQueue) string {
 	kind := strings.ToLower(task.TriggerEvidenceKind.String)
 	source := strings.ToLower(task.OriginatorSource.String)
+	if task.ChatSessionID.Valid || source == "direct_human" {
+		return "protected"
+	}
 	switch kind {
 	case "decision", "incident", "review", "rgs_review":
 		return "protected"
@@ -153,9 +157,6 @@ func shadowTaskClass(task db.AgentTaskQueue) string {
 		if task.Priority <= 2 {
 			return "deferrable"
 		}
-	}
-	if task.ChatSessionID.Valid || source == "direct_human" {
-		return "protected"
 	}
 	return "other"
 }
@@ -222,7 +223,7 @@ func (s *TaskService) recordClaimDecision(agentID, runtimeID pgtype.UUID, outcom
 		if outcome == claimOutcomeClaimed && detail.shadowProvider != "" {
 			decision := s.Metrics.RecordLoadSmoothingDecision(detail.shadowProvider, detail.shadowClass, time.Now())
 			if decision == "would_defer" || decision == "would_fill" {
-				slog.Debug("load smoothing shadow decision", "lab", detail.shadowProvider, "decision", decision, "task_class", detail.shadowClass)
+				slog.Debug("load smoothing shadow decision", "lab", obsmetrics.LoadSmoothingLab(detail.shadowProvider), "decision", decision, "task_class", detail.shadowClass)
 			}
 		}
 	}
