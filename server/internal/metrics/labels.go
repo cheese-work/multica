@@ -41,6 +41,7 @@ const (
 	labelDecision     = "decision"
 	labelTaskClass    = "task_class"
 	labelTokenScope   = "token_scope"
+	labelStepChanged  = "step_changed"
 )
 
 var businessMetricLabels = map[string][]string{
@@ -73,6 +74,7 @@ var businessMetricLabels = map[string][]string{
 	"multica_agent_runtime_lookup_total":               {labelSource, labelResult},
 	"multica_issue_metadata_mutation_total":            {labelOp, labelResult},
 	"multica_issue_metadata_mutation_duration_seconds": {labelOp, labelResult},
+	"multica_issue_claim_resume_total":                 {labelReason, labelStepChanged},
 
 	// PR3 funnel / community / commercial.
 	"multica_signup_total":                             {labelSignupSource},
