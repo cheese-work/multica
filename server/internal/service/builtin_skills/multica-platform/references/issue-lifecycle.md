@@ -107,4 +107,3 @@ current) and against your independence from the design author; a failed check
 is `409` with a `design_*` code, and `404 design_attestation_not_found` or
 `503` mean doop has no such attestation or cannot be read. Fix the cause and
 call again; the newest verdict per attestation counts.
-
