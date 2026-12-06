@@ -259,3 +259,238 @@ func TestAgentCloseSerializesWithDecisionRequest(t *testing.T) {
 		}
 	}
 }
+
+type preMergeDeadlockFixture struct {
+	singleCallFixture
+	projectID      string
+	closeoutAgent  string
+	secret         string
+	installationID int64
+	identifier     string
+}
+
+func newPreMergeDeadlockFixture(t *testing.T, installationID int64) preMergeDeadlockFixture {
+	t.Helper()
+	resetDecisionLease(t)
+	setCardLint(t, "off")
+	setDecisionAskPark(t, "on_wait")
+	createTestCustomStatus(t, "agent_review", "started")
+	createTestCustomStatus(t, "merged", "started")
+	setWorkspacePRMergeStatusForTest(t, "merged")
+
+	fixture := newSingleCallFixture(t)
+	closeoutAgent := createHandlerTestAgent(t, "Closeout handler", []byte("[]"))
+	projectID := createWorkflowTestProject(t, "Pre-merge deadlock project "+workflowTestSuffix())
+	dbfx.Exec(t, `UPDATE project SET lead_type = 'member', lead_id = $1 WHERE id = $2`, fixture.humanID, projectID)
+
+	steps := []map[string]any{
+		{"status_key": "in_progress", "handler": map[string]any{"type": "agent", "id": fixture.agentID}},
+		{"status_key": "agent_review", "handler": map[string]any{"type": "agent", "id": fixture.agentID}},
+		{"status_key": "in_review", "handler": map[string]any{"type": "human_in_charge"}},
+		{"status_key": "merged", "handler": map[string]any{"type": "agent", "id": closeoutAgent}},
+		{"status_key": "blocked", "handler": map[string]any{"type": "agent", "id": closeoutAgent}},
+		{"status_key": "done"},
+	}
+	wf := createTestWorkflowSteps(t, "Pre-merge deadlock workflow "+workflowTestSuffix(), steps)
+	setProjectWorkflow(t, projectID, map[string]any{"workflow_id": wf.ID}).Want(http.StatusOK)
+	dbfx.Exec(t, `UPDATE issue SET project_id = $2, status = 'agent_review', creator_type = 'member', creator_id = $3, requested_by_id = $3 WHERE id = $1`, fixture.issueID, projectID, fixture.humanID)
+	dbfx.Exec(t, `UPDATE agent_task_queue SET workflow_step = 'agent_review' WHERE id = $1`, fixture.taskID)
+
+	var prefix string
+	var number int32
+	dbfx.QueryRow(t, `SELECT w.issue_prefix, i.number FROM issue i JOIN workspace w ON w.id = i.workspace_id WHERE i.id = $1`, fixture.issueID).Scan(&prefix, &number)
+	identifier := fmt.Sprintf("%s-%d", prefix, number)
+
+	const secret = "pre-merge-deadlock-secret"
+	t.Setenv("GITHUB_WEBHOOK_SECRET", secret)
+	if _, err := testHandler.Queries.CreateGitHubInstallation(context.Background(), db.CreateGitHubInstallationParams{
+		WorkspaceID:    parseUUID(testWorkspaceID),
+		InstallationID: installationID,
+		AccountLogin:   fmt.Sprintf("acct-%d", installationID),
+		AccountType:    "User",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		bg := context.Background()
+		testPool.Exec(bg, `DELETE FROM decision_wait WHERE issue_id = $1`, fixture.issueID)
+		testPool.Exec(bg, `DELETE FROM issue_pull_request WHERE issue_id = $1`, fixture.issueID)
+		testPool.Exec(bg, `DELETE FROM github_pull_request WHERE workspace_id = $1 AND installation_id = $2`, testWorkspaceID, installationID)
+		testPool.Exec(bg, `DELETE FROM github_installation WHERE workspace_id = $1 AND installation_id = $2`, testWorkspaceID, installationID)
+	})
+	return preMergeDeadlockFixture{
+		singleCallFixture: fixture,
+		projectID:         projectID,
+		closeoutAgent:     closeoutAgent,
+		secret:            secret,
+		installationID:    installationID,
+		identifier:        identifier,
+	}
+}
+
+func (f preMergeDeadlockFixture) openCard(t *testing.T, class, decision string) string {
+	t.Helper()
+	ask := structuredDecisionAsk(f.issueID, f.sourceID, decision)
+	ask.DefaultIfNoReply = "No action until you pick."
+	body := map[string]any{
+		"issue_id":         f.issueID,
+		"for":              f.humanID,
+		"ask":              ask,
+		"footer":           "Next owner: none",
+		"escalation_class": class,
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	testutil.Call(t, testHandler.RequestDecision, f.call(body)).Want(http.StatusCreated).JSON(&created)
+	return created.ID
+}
+
+func TestIssueDecisionStatusGuardPreMergeCardAutoWithdrawnOnDefaultBranchPRMerge(t *testing.T) {
+	f := newPreMergeDeadlockFixture(t, 91126401)
+	firePRWebhook(t, f.secret, f.installationID, 42, f.identifier+": fix closeout deadlock", "Closes "+f.identifier, "feat/fix-deadlock", "opened")
+
+	cardID := f.openCard(t, "product_direction", "Do you accept PR #42 for merge into main?")
+
+	// Reviewer Agent A moves the issue into in_review, opening a decision_wait episode.
+	issueWriters[0].write(t, f.issueID, map[string]any{"status": "in_review"}, map[string]string{
+		"X-Actor-Source": "task_token", "X-Agent-ID": f.agentID, "X-Task-ID": f.taskID,
+	}).Want(http.StatusOK)
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed' WHERE id = $1`, f.taskID)
+	if openWaits := dbfx.Count(t, `SELECT count(*) FROM decision_wait WHERE issue_id = $1 AND closed_at IS NULL`, f.issueID); openWaits != 1 {
+		t.Fatalf("open decision_wait rows = %d, want 1", openWaits)
+	}
+
+	// Human merges PR #42 into default branch main on GitHub.
+	firePRWebhook(t, f.secret, f.installationID, 42, f.identifier+": fix closeout deadlock", "Closes "+f.identifier, "feat/fix-deadlock", "merged")
+
+	status, assigneeType, assigneeID := issueStatusAndAssignee(t, f.issueID)
+	if status != "merged" || assigneeType != "agent" || assigneeID != f.closeoutAgent {
+		t.Fatalf("after PR merge: status=%s assignee=%s/%s, want merged agent/%s", status, assigneeType, assigneeID, f.closeoutAgent)
+	}
+
+	stored, err := testHandler.Queries.GetDecisionRequest(context.Background(), db.GetDecisionRequestParams{
+		WorkspaceID: parseUUID(testWorkspaceID), ID: parseUUID(cardID),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status != "cancelled" || stored.CancelReason.String != "agent_withdrawn" || stored.WithdrawReason != "superseded_by_pr_merge" || !stored.WithdrawnAt.Valid {
+		t.Fatalf("pre-merge card after PR merge: status=%s cancel_reason=%q withdraw_reason=%q withdrawn_at=%v; want cancelled/agent_withdrawn/superseded_by_pr_merge",
+			stored.Status, stored.CancelReason.String, stored.WithdrawReason, stored.WithdrawnAt)
+	}
+	if cancelComments := dbfx.Count(t, `SELECT count(*) FROM comment WHERE decision_request_id = $1 AND decision_comment_kind = 'cancel'`, cardID); cancelComments != 1 {
+		t.Fatalf("cancel comments = %d, want 1", cancelComments)
+	}
+	if openWaits := dbfx.Count(t, `SELECT count(*) FROM decision_wait WHERE issue_id = $1 AND closed_at IS NULL`, f.issueID); openWaits != 0 {
+		t.Fatalf("open decision_wait rows after PR merge = %d, want 0", openWaits)
+	}
+	var waitCloseReason string
+	dbfx.QueryRow(t, `SELECT COALESCE(close_reason, '') FROM decision_wait WHERE issue_id = $1`, f.issueID).Scan(&waitCloseReason)
+	if waitCloseReason != "superseded_by_pr_merge" {
+		t.Fatalf("decision_wait close_reason = %q, want superseded_by_pr_merge", waitCloseReason)
+	}
+
+	// Ensure DecisionWorker does not enqueue a spurious resume run for Reviewer Agent A.
+	_, runner := newDecisionRunnerFixture(t)
+	decisionPass(t, runner)
+	if reviewerQueued := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued'`, f.issueID, f.agentID); reviewerQueued != 0 {
+		t.Fatalf("reviewer queued runs after decisionPass = %d, want 0", reviewerQueued)
+	}
+
+	// Closeout Agent B claims its merged task and closes the issue to done without spawning a second card.
+	var closeoutTaskID string
+	dbfx.QueryRow(t, `SELECT id::text FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued' ORDER BY created_at DESC LIMIT 1`, f.issueID, f.closeoutAgent).Scan(&closeoutTaskID)
+	if closeoutTaskID == "" {
+		t.Fatal("expected queued merged-step task for closeout agent")
+	}
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'running', started_at = clock_timestamp() WHERE id = $1`, closeoutTaskID)
+
+	issueWriters[0].write(t, f.issueID, map[string]any{"status": "done", "suppress_run": true}, map[string]string{
+		"X-Actor-Source": "task_token", "X-Agent-ID": f.closeoutAgent, "X-Task-ID": closeoutTaskID,
+	}).Want(http.StatusOK)
+	wantIssueStatus(t, f.issueID, "done")
+	if totalCards := dbfx.Count(t, `SELECT count(*) FROM decision_request WHERE issue_id = $1`, f.issueID); totalCards != 1 {
+		t.Fatalf("decision_request count = %d, want 1 (no zombie card)", totalCards)
+	}
+}
+
+func TestIssueDecisionStatusGuardKeepsNonMergeCardsOpenAfterPRMerge(t *testing.T) {
+	cases := []struct {
+		name      string
+		class     string
+		decision  string
+		nonMain   bool
+		secondOpen bool
+	}{
+		{name: "deploy card stays open", class: "deploy", decision: "Approve production deploy after PR #42 merges?"},
+		{name: "irreversible card stays open", class: "irreversible", decision: "Approve irreversible table drop in PR #42?"},
+		{name: "spend card stays open", class: "spend", decision: "Approve monthly API cap increase for PR #42?"},
+		{name: "publish card stays open", class: "publish", decision: "Approve public blog post for PR #42?"},
+		{name: "unrelated product_direction card stays open", class: "product_direction", decision: "Should archived projects return 404 or 403?"},
+		{name: "non-default base branch leaves pre-merge card open", class: "product_direction", decision: "Do you accept PR #42 for merge into main?", nonMain: true},
+		{name: "second open delivery PR leaves pre-merge card open", class: "product_direction", decision: "Do you accept PR #42 for merge into main?", secondOpen: true},
+	}
+	for index, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPreMergeDeadlockFixture(t, int64(91126410+index))
+			firePRWebhook(t, f.secret, f.installationID, 42, f.identifier+": slice 1", "Closes "+f.identifier, "feat/slice-1", "opened")
+			if tc.secondOpen {
+				firePRWebhook(t, f.secret, f.installationID, 43, f.identifier+": slice 2", "Closes "+f.identifier, "feat/slice-2", "opened")
+			}
+			cardID := f.openCard(t, tc.class, tc.decision)
+			dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed' WHERE id = $1`, f.taskID)
+
+			if tc.nonMain {
+				payload := map[string]any{
+					"action": "closed",
+					"pull_request": map[string]any{
+						"number":           42,
+						"html_url":         "https://github.com/acme/widget/pull/42",
+						"title":            f.identifier + ": slice 1",
+						"body":             "Closes " + f.identifier,
+						"state":            "closed",
+						"draft":            false,
+						"merged":           true,
+						"merged_at":        "2026-04-29T00:00:00Z",
+						"closed_at":        "2026-04-29T00:00:00Z",
+						"merge_commit_sha": "merge42stack",
+						"created_at":       "2026-04-28T00:00:00Z",
+						"updated_at":       "2026-04-29T00:00:00Z",
+						"head":             map[string]any{"ref": "feat/slice-1", "repo": githubRepositoryForTest("acme", "widget")},
+						"base":             map[string]any{"ref": "feat/stack-parent"},
+						"user":             map[string]any{"login": "octocat"},
+					},
+					"repository": map[string]any{
+						"id": 424242, "full_name": "acme/widget", "fork": false, "name": "widget",
+						"default_branch": "main",
+						"owner":          map[string]any{"login": "acme"},
+					},
+					"installation": map[string]any{"id": f.installationID},
+				}
+				postSignedGitHubWebhook(t, f.secret, payload, "")
+			} else {
+				firePRWebhook(t, f.secret, f.installationID, 42, f.identifier+": slice 1", "Closes "+f.identifier, "feat/slice-1", "merged")
+			}
+
+			stored, err := testHandler.Queries.GetDecisionRequest(context.Background(), db.GetDecisionRequestParams{
+				WorkspaceID: parseUUID(testWorkspaceID), ID: parseUUID(cardID),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stored.Status != "open" || stored.CancelReason.Valid {
+				t.Fatalf("card %s must stay open: status=%s cancel_reason=%q withdraw_reason=%q",
+					tc.name, stored.Status, stored.CancelReason.String, stored.WithdrawReason)
+			}
+			if !tc.secondOpen {
+				closeoutTask := dbfx.Task(t, f.closeoutAgent, testutil.Cols{
+					"issue_id": f.issueID, "status": "running", "runtime_id": handlerTestRuntimeID(t), "workflow_step": "merged",
+				})
+				issueWriters[0].write(t, f.issueID, map[string]any{"status": "done", "suppress_run": true}, map[string]string{
+					"X-Actor-Source": "task_token", "X-Agent-ID": f.closeoutAgent, "X-Task-ID": closeoutTask,
+				}).Want(http.StatusConflict)
+			}
+		})
+	}
+}
