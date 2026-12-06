@@ -56,17 +56,15 @@ func TestChatSessionTaskTokenOwnerAccess(t *testing.T) {
 		{"no human started the run", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			runtimeID := dbfx.Runtime(t, "Chat access runtime")
-			agentID := dbfx.Agent(t, "Chat access task agent", runtimeID)
 			accountable := tc.originator
 			if accountable == nil {
 				accountable = testUserID
 			}
-			taskID := dbfx.Task(t, agentID, testutil.Cols{
-				"runtime_id": runtimeID, "chat_session_id": sessionID, "status": "running",
+			taskID := dbfx.Task(t, chatAgentID, testutil.Cols{
+				"runtime_id": chatRuntimeID, "chat_session_id": sessionID, "status": "running",
 				"originator_user_id": tc.originator, "accountable_user_id": accountable,
 			})
-			token := inboxTaskCredential(t, taskID, agentID, testWorkspaceID, testUserID)
+			token := inboxTaskCredential(t, taskID, chatAgentID, testWorkspaceID, testUserID)
 
 			list := testutil.Call(t, serve((*Handler).ListChatSessions),
 				request(token, http.MethodGet, "/api/chat/sessions?status=all", nil))
