@@ -121,6 +121,9 @@ func (h *Handler) PollWeixinLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	view, err := h.WeixinInstall.Poll(r.Context(), session, workspace, initiator, body.VerifyCode)
 	if err != nil {
+		if failedAudit(w, r, err, "weixin.install") {
+			return
+		}
 		writeWeixinError(w, err)
 		return
 	}
@@ -180,6 +183,9 @@ func (h *Handler) RevokeWeixinInstallation(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err := h.WeixinInstall.Revoke(r.Context(), installation, workspace, actor); err != nil {
+		if failedAudit(w, r, err, "weixin.uninstall") {
+			return
+		}
 		writeWeixinError(w, err)
 		return
 	}
