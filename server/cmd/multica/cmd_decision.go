@@ -59,12 +59,13 @@ func init() {
 	decisionRequestCmd.Flags().String("class", "", "reversible, spend, deploy, publish, irreversible, or product_direction")
 	decisionRequestCmd.Flags().String("ask-file", "", "UTF-8 JSON ask: context_eli10, agent_did, decision, stakes_if_wrong, options[{label, what_happens, pros[], cons[], cost_or_time, after_choice (agent_run, human_steps, record_only or server_action), agent_commands (argv arrays, for agent_run), agent_surface, action {type issue.status.set with params {status}, or issue.assign with params {assignee_type member or agent, assignee_id UUID}} (required with server_action; refused with the code server_actions_off unless the workspace setting decision_server_actions is on; refused, naming the field path, on a topic ask, --action-file, --kind action, --covers and CI cards), after_wait (with human_steps: exactly one of until_pr {url, state checks, merged, conflicts or dequeued}, until_status {status}, until_issue {issue, state done, ended, in_review or blocked}), design {frame_url, attestation_id} (optional; cites a doop design frame and its attestation run for the design guard; never set frame_updated_at, the server stamps it and a non-zero value is refused with 400 design_version_server_owned)}], recommendation, recommended_option (the exact label of the recommended option; required with two or more options), confidence (optional number 0-1, your own confidence in the recommendation), default_if_no_reply, source_issue_id, covers_issue_ids (optional UUIDs, at most 25, of other issues whose wait this open card covers; an ordinary issue link covers nothing, so a card on a group issue names each covered issue here), source_comment_id, state_claims[{claim, readback_command, observed_at (RFC 3339 with offset, at most 2 hours old)}] (required: each live-state fact the ask relies on, the command that reads it back, and when you ran it). The server moves the recommended option first. The recommendation text is never used to pick it. Refused: two or more options without a matching recommended_option; an inline numbered list (1. a 2. b on one line; use a Markdown list); a bare ID (full UUID outside a Markdown link destination, link it as [what it is](link)); an agent_did with fewer than 10 letters once links and IDs are removed. Advisory hints, never refusals: a decision that looks like several questions (send one request per question), and human_steps that leave values implicit. A workspace in agent_cannot_do_mode warn adds a hint, and in block refuses with 400, an option whose agent_commands or agent_surface name something an agent run cannot do. In warn and block it also refuses an option whose agent_commands only run issue status or issue assign (use after_choice server_action with options[].action issue.status.set or issue.assign) and one that runs decision propose or issue budget raise|top-up (attach the action with --action-file; the passkey goes on this card). A catalog entry with allowed_agents refuses a matching command from any other asking agent. A workspace in decision_card_lint_mode warn adds a hint, and in block refuses with 400 (reason code and field path), a card with: weak_cons (every con of an option is only your time or one more check), option_markdown (a table, heading, image, HTML or fenced code in label, what_happens, pros or cons), option_leak (option text that marks the recommendation, or bold on one label only), default_leak (on class spend, deploy, publish, irreversible or product_direction, a default_if_no_reply that names an option; use \"No action until you pick.\"). In warn and block, a card whose issue comment does not mention the person it asks gets the mention added by the server (logged as mention_missing; never a refusal). The list and ID rules cover context_eli10, decision, stakes_if_wrong, recommendation, default_if_no_reply, options[].label, options[].what_happens, options[].pros[], options[].cons[], options[].cost_or_time. For the Discovery brief card (class reversible): subject \"discovery_brief\"; the reversible ask guard allows it and no other subject. For an ask that approves a file: subject \"artifact_approval\" with artifacts[{attachment_id, label, sha256, supersedes_attachment_id, signed_by{reviewer, comment_id}, supersedes_signed_by{reviewer, comment_id}}]. settings_needed[] (workspace.settings keys you need a person to supply; refused or hinted, by the workspace setting held_setting_ask_mode, when the workspace settings already hold the key: read it with multica workspace get). To ask a human to act also: human_steps[{action, command, values[{name, value, source}], verify_done, observed, files[{path, repo, sha, attachment_id}], dry_run{host, result}}], probes[], after_done. Refused in a human_steps item: a UI path (Settings > Members) with no observed (where and when you saw the control); a repo file path with no files entry (repo plus 40-character commit SHA, or an attachment_id); a command with no dry_run (the host shape you ran it on and its result); a placeholder in the command (<x>, …, ..., YOUR_X, TODO). The same four checks run on --kind action cards: observed, files[] and dry_run are card-level fields, and a command written in a step (code span, fenced block, \"$ \" line, or text after run) needs dry_run")
 	decisionRequestCmd.Flags().String("action-file", "", "Optional UTF-8 JSON privileged action Cheese approves on the card: {type, version, params, secret_slots[{slot, target}], expires_in_seconds}. Never put a secret value in it")
-	decisionRequestCmd.Flags().String("kind", "decision", "decision (default) asks the person to choose; action asks them to do something an agent cannot")
+	decisionRequestCmd.Flags().String("kind", "decision", "decision (default) asks the person to choose (use with human_steps for human actions while action requests are disabled); action asks them to do something an agent cannot (when enabled on the server)")
 	decisionRequestCmd.Flags().StringSlice("covers", nil, "Batch card: ids of open plain choice cards (reversible or product_direction, with no action, governed write or artifact) for the same human that this answer also closes (max 25); every covered card must offer each batch option with the same label and the same what_happens meaning; withdrawing the batch answer withdraws the covered answers too")
 	decisionRequestCmd.Flags().String("expires-in", "", "With --kind action: how long the ask stays open, e.g. 72h (default 72h, maximum 168h)")
 	decisionRequestCmd.Flags().String("recovers", "", "Ask guard event ID this request answers (from a refusal or a recovery notice); the request clears that event for the person it asks")
 	decisionRequestCmd.Flags().Bool("wait", false, waitFlagHelp)
 	decisionRequestCmd.Flags().String("footer-file", "", "Optional UTF-8 file appended to the issue comment only, e.g. RHC-2 lines")
+	decisionRequestCmd.Flags().String("source-comment-file", "", "Optional UTF-8 file posted and bound as ask.source_comment_id atomically in one transaction (single-call --for only; omit ask.source_comment_id in --ask-file)")
 	for _, flag := range []string{"class", "ask-file"} {
 		_ = decisionRequestCmd.MarkFlagRequired(flag)
 	}
@@ -123,6 +124,7 @@ func runDecisionRequest(command *cobra.Command, _ []string) error {
 	class, _ := command.Flags().GetString("class")
 	askPath, _ := command.Flags().GetString("ask-file")
 	footerPath, _ := command.Flags().GetString("footer-file")
+	sourceCommentPath, _ := command.Flags().GetString("source-comment-file")
 	actionPath, _ := command.Flags().GetString("action-file")
 	parentID, _ := command.Flags().GetString("parent")
 	kind, _ := command.Flags().GetString("kind")
@@ -137,11 +139,21 @@ func runDecisionRequest(command *cobra.Command, _ []string) error {
 	if newDM && (sessionID != "" || humanID == "") || !newDM && sessionID == "" && humanID == "" {
 		return fmt.Errorf("choose --session, or --for (add --new-dm to force a new DM)")
 	}
+	sourceCommentContent := ""
+	if sourceCommentPath != "" {
+		if humanID == "" {
+			return fmt.Errorf("--source-comment-file requires --for (single-call atomic request)")
+		}
+		var err error
+		if sourceCommentContent, err = readDecisionText(sourceCommentPath, "source-comment"); err != nil {
+			return err
+		}
+	}
 	askText, err := readDecisionText(askPath, "ask")
 	if err != nil {
 		return err
 	}
-	ask, err := decisiontx.DecodeAskKind([]byte(askText), kind)
+	ask, err := decisiontx.DecodeAskKindWithInlineSource([]byte(askText), kind, sourceCommentContent != "")
 	if err != nil {
 		return err
 	}
@@ -185,6 +197,9 @@ func runDecisionRequest(command *cobra.Command, _ []string) error {
 		if expiresIn != "" {
 			body["expires_in"] = expiresIn
 		}
+	}
+	if sourceCommentContent != "" {
+		body["source_comment_content"] = sourceCommentContent
 	}
 	if recovers != "" {
 		body["recovers"] = recovers
@@ -279,7 +294,7 @@ func readDecisionText(path, label string) (string, error) {
 	if !utf8.Valid(text) {
 		return "", fmt.Errorf("%s file must contain valid UTF-8", label)
 	}
-	if (label == "ask" || label == "action") && strings.TrimSpace(string(text)) == "" {
+	if (label == "ask" || label == "action" || label == "source-comment") && strings.TrimSpace(string(text)) == "" {
 		return "", fmt.Errorf("%s file must not be empty", label)
 	}
 	return string(text), nil
