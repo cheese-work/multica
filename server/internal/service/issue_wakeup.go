@@ -2069,16 +2069,25 @@ func (s *IssueWakeupService) dispatch(ctx context.Context, prev db.IssueWakeup) 
 			}
 		}
 		usageSquadID := squadID
-		if !usageSquadID.Valid && w.SourceTaskID.Valid {
+		wakeupStep := w.WorkflowStep
+		needSourceTask := !usageSquadID.Valid ||
+			(wakeupStep.Valid && issue.Status == "blocked" && wakeupStep.String != issue.Status && w.Purpose.String != "observe")
+		if needSourceTask && w.SourceTaskID.Valid {
 			if srcTask, srcErr := q.GetAgentTask(ctx, w.SourceTaskID); srcErr == nil {
-				if srcTask.UsageSquadID.Valid {
-					usageSquadID = srcTask.UsageSquadID
-				} else if srcTask.SquadID.Valid {
-					usageSquadID = srcTask.SquadID
+				if !usageSquadID.Valid {
+					if srcTask.UsageSquadID.Valid {
+						usageSquadID = srcTask.UsageSquadID
+					} else if srcTask.SquadID.Valid {
+						usageSquadID = srcTask.SquadID
+					}
+				}
+				if wakeupStep.Valid && issue.Status == "blocked" && wakeupStep.String != issue.Status && w.Purpose.String != "observe" &&
+					srcTask.IssueID == w.IssueID && srcTask.WorkflowStep.Valid && srcTask.WorkflowStep.String == issue.Status {
+					wakeupStep = pgtype.Text{String: issue.Status, Valid: true}
 				}
 			}
 		}
-		task, err = q.CreateWakeupTask(ctx, db.CreateWakeupTaskParams{ID: taskID, HeadSha: pgtype.Text{String: headSHA, Valid: headSHA != ""}, IsLeaderTask: pgtype.Bool{Bool: leader, Valid: true}, SquadID: squadID, UsageSquadID: usageSquadID, AgentID: w.AgentID, RuntimeID: agent.RuntimeID, IssueID: w.IssueID, Priority: priorityToInt(issue.Priority), TriggerCommentID: w.ParentCommentID, TriggerSummary: pgtype.Text{String: "Wakeup: " + truncateForSummary(w.Instruction, 160), Valid: true}, HandoffNote: pgtype.Text{String: noteText, Valid: true}, OriginatorUserID: w.CreatedBy, AccountableUserID: w.CreatedBy, OriginatorSource: pgtype.Text{String: "trigger_owner", Valid: true}, TriggerEvidenceKind: pgtype.Text{String: "issue_wakeup", Valid: true}, TriggerEvidenceRefID: w.ID, DelegatedFromTaskID: w.SourceTaskID, WakeupStep: w.WorkflowStep, WakeupContext: contextJSON, RuntimeMcpOverlay: overlay.Overlay, RuntimeConnectedApps: overlay.ConnectedApps})
+		task, err = q.CreateWakeupTask(ctx, db.CreateWakeupTaskParams{ID: taskID, HeadSha: pgtype.Text{String: headSHA, Valid: headSHA != ""}, IsLeaderTask: pgtype.Bool{Bool: leader, Valid: true}, SquadID: squadID, UsageSquadID: usageSquadID, AgentID: w.AgentID, RuntimeID: agent.RuntimeID, IssueID: w.IssueID, Priority: priorityToInt(issue.Priority), TriggerCommentID: w.ParentCommentID, TriggerSummary: pgtype.Text{String: "Wakeup: " + truncateForSummary(w.Instruction, 160), Valid: true}, HandoffNote: pgtype.Text{String: noteText, Valid: true}, OriginatorUserID: w.CreatedBy, AccountableUserID: w.CreatedBy, OriginatorSource: pgtype.Text{String: "trigger_owner", Valid: true}, TriggerEvidenceKind: pgtype.Text{String: "issue_wakeup", Valid: true}, TriggerEvidenceRefID: w.ID, DelegatedFromTaskID: w.SourceTaskID, WakeupStep: wakeupStep, WakeupContext: contextJSON, RuntimeMcpOverlay: overlay.Overlay, RuntimeConnectedApps: overlay.ConnectedApps})
 		if err == nil {
 			err = noteRunInserted(ctx, q, w.IssueID, task.ID)
 		}

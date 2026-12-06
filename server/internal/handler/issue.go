@@ -5983,6 +5983,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusInternalServerError, "workflow_role_unrecorded", "the issue changed but the run's role evidence was not recorded and the run could not be stopped")
 		return
 	}
+	h.advanceSourceTaskWakeupStep(r.Context(), callerRun, prevIssue, issue)
 	issue = h.postEntryWarning(r.Context(), workflowWrite, issue)
 	if liveClient != nil && issue.Description != prevIssue.Description {
 		h.syncIssueDescriptionCollab(r, liveClient, prevIssue, issue, actorType, actorID)
@@ -7257,6 +7258,7 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 				failed = append(failed, map[string]any{"id": issueID, "code": "workflow_role_unrecorded"})
 				continue
 			}
+			h.advanceSourceTaskWakeupStep(r.Context(), callerRun, prevIssue, issue)
 			// The warning comment bumps the revision; build the response from the
 			// reloaded issue so the batch result and event carry the stored one.
 			issue = h.postEntryWarning(r.Context(), workflowWrite, issue)
