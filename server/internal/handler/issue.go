@@ -465,6 +465,12 @@ func updateIssueStoppingWakeups(ctx context.Context, q *db.Queries, params db.Up
 				return db.Issue{}, nil, err
 			}
 		}
+	} else if params.Status.Valid {
+		prior, err := q.GetIssue(ctx, params.ID)
+		if err != nil {
+			return db.Issue{}, nil, fmt.Errorf("read issue status: %w", err)
+		}
+		fromStatus = prior.Status
 	}
 	var prevParent pgtype.UUID
 	if params.ParentIssueID.Valid {
@@ -556,10 +562,16 @@ func updateIssueStoppingWakeups(ctx context.Context, q *db.Queries, params db.Up
 	}
 	var cancelled []db.AgentTaskQueue
 	if params.Status.Valid {
-		cancelled, err = service.StopClosedIssueWakeups(ctx, q, issue)
+		retired, err := service.RetireOutgoingStepWakeups(ctx, q, fromStatus, issue)
+		if err != nil {
+			return db.Issue{}, nil, fmt.Errorf("retire outgoing step wakeups: %w", err)
+		}
+		cancelled = append(cancelled, retired...)
+		closedCancelled, err := service.StopClosedIssueWakeups(ctx, q, issue)
 		if err != nil {
 			return db.Issue{}, nil, fmt.Errorf("stop closed issue wakeups: %w", err)
 		}
+		cancelled = append(cancelled, closedCancelled...)
 	}
 	if issue.ProjectID.Valid {
 		status, err := q.GetIssueProjectStatus(ctx, issue.ID)

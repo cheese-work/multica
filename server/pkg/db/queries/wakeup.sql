@@ -78,6 +78,31 @@ WHERE issue_id= @issue_id AND disabled_at IS NULL AND system_rule IS NULL AND fo
 UPDATE agent_task_queue SET status='cancelled',completed_at=now(),error='Issue closed; wakeup disabled'
 WHERE agent_task_queue.issue_id= @issue_id AND context->>'wakeup_id' IS NOT NULL AND status IN ('queued','deferred') AND started_at IS NULL
  AND NOT EXISTS(SELECT 1 FROM issue_wakeup w WHERE w.id::text=agent_task_queue.context->>'wakeup_id' AND w.followup_instance_id IS NOT NULL) RETURNING *;
+-- name: RetireOutgoingStepWakeups :many
+-- CHE-11108: when an issue leaves todo/in_progress into review/approved/closed,
+-- disable non-observe author wakeups created during the outgoing step that
+-- target an agent other than the new assignee and carry no cross-step
+-- condition (until_status / until_issue / PR conflicts or merged watch).
+UPDATE issue_wakeup
+SET enabled=false,disabled_at=clock_timestamp(),paused_reason=NULL,next_fire_at=NULL,last_error='retired_on_step_change',updated_at=clock_timestamp()
+WHERE issue_id= @issue_id
+  AND (enabled OR paused_reason IS NOT NULL)
+  AND disabled_at IS NULL AND timed_out_at IS NULL
+  AND system_rule IS NULL AND followup_instance_id IS NULL
+  AND COALESCE(purpose,'')<>'observe'
+  AND workflow_step IN ('todo','in_progress')
+  AND agent_id IS DISTINCT FROM sqlc.narg('new_assignee_agent_id')::uuid
+  AND NOT (condition IS NOT NULL AND (
+    (condition->>'type'='issue_field' AND condition->>'field'='status')
+    OR condition->>'type'='other_issue'
+    OR (condition->>'type'='pull_request' AND condition->>'event' IN ('conflicts','merged'))
+  ))
+RETURNING id;
+-- name: CancelUnstartedRetiredWakeupTasks :many
+UPDATE agent_task_queue SET status='cancelled',completed_at=now(),error= @reason::text
+WHERE issue_id= @issue_id AND context->>'wakeup_id'=ANY(@wakeup_ids::text[])
+  AND status IN ('queued','deferred') AND started_at IS NULL
+RETURNING *;
 -- name: ListInputWakeups :many
 -- Scheduler lane 1: rules with unprocessed inputs (subscribed events,
 -- condition hints, "wake now"). Deliberately not filtered by enabled: a once

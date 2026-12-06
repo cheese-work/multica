@@ -928,6 +928,11 @@ func remapIssues(ctx context.Context, qtx *db.Queries, wsUUID pgtype.UUID, proje
 			if _, err := service.RecordStatusChange(ctx, qtx, issue, req.StatusKey, issue.Status, trigger, nil); err != nil {
 				return nil, nil, fmt.Errorf("record status change: %w", err)
 			}
+			retired, err := service.RetireOutgoingStepWakeups(ctx, qtx, req.StatusKey, issue)
+			if err != nil {
+				return nil, nil, err
+			}
+			cancelled = append(cancelled, retired...)
 			stopped, err := service.StopClosedIssueWakeups(ctx, qtx, issue)
 			if err != nil {
 				return nil, nil, err
