@@ -171,7 +171,7 @@ func marked(mark string) []int {
 		if err != nil {
 			continue
 		}
-		cmd, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		cmd, err := os.ReadFile("/proc/" + e.Name() + "/cmdline")
 		if err == nil && bytes.Contains(cmd, []byte("\x00"+mark+"\x00")) {
 			pids = append(pids, pid)
 		}
