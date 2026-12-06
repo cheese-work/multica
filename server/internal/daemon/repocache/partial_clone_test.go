@@ -356,4 +356,3 @@ func TestPartialCloneIsolatedCheckoutAndMergeAncestrySurviveMissingPromisorObjec
 		t.Fatalf("merge-base --is-ancestor failed on shared-objects checkout: %v", err)
 	}
 }
-

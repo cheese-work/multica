@@ -47,11 +47,11 @@ func repairPartialCloneFetchContext(ctx context.Context, barePath string, fetchE
 	} else if !isPromisorError(out, err) {
 		return fetchErr
 	}
-	if out, err := runGitCombinedOutputContext(ctx, "-C", barePath, "fetch", "--filter="+partialCloneFilter, "--prune", "--refetch", "origin"); err == nil {
+	out, err := runGitCombinedOutputContext(ctx, "-C", barePath, "fetch", "--filter="+partialCloneFilter, "--prune", "--refetch", "origin")
+	if err == nil {
 		return nil
-	} else {
-		return fmt.Errorf("git fetch partial-clone repair: %s: %w", strings.TrimSpace(string(out)), err)
 	}
+	return fmt.Errorf("git fetch partial-clone repair: %s: %w", strings.TrimSpace(string(out)), err)
 }
 
 // syncPartialCloneObjectsContext links or copies any new pack, index, promisor

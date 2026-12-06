@@ -450,11 +450,7 @@ func (h *Handler) checkAgentMove(ctx context.Context, q *db.Queries, prev db.Iss
 		return err
 	}
 	if !def.HasConditionalExit(prev.Status, params.Status.String) {
-		err := issueworkflow.CheckAgentMove(*def, prev.Status, params.Status.String)
-		if err != nil && h.verifiedPostMergeBlockedCloseout(ctx, q, prev, params.Status.String, *def, caller.run) {
-			return nil
-		}
-		return err
+		return issueworkflow.CheckAgentMove(*def, prev.Status, params.Status.String)
 	}
 	// An exit gated by a stored fact (human_done, pr.all_merged) opens only when
 	// the fact holds now (CHE-9259).
@@ -1105,7 +1101,7 @@ func (h *Handler) claimProjectWorkflow(ctx context.Context, issue db.Issue, task
 	if stepMoved {
 		in.BoundStep = task.WorkflowStep.String
 		in.MovedBy = h.lastIssueStatusMover(ctx, issue)
-	} else if !taskRunsForAssignee(issue, task) && !h.wakeupOwnsBlockedStep(ctx, h.Queries, issue, task) {
+	} else if !taskRunsForAssignee(issue, task) {
 		in.Observer = true
 		if issue.AssigneeType.Valid && issue.AssigneeID.Valid {
 			in.AssigneeName = h.actorDisplayName(ctx, issue.WorkspaceID, issue.AssigneeType.String, issue.AssigneeID)

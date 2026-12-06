@@ -208,4 +208,3 @@ func TestWakeupFollowsRegisteringRunsStepIntoBlocked(t *testing.T) {
 		t.Fatalf("wakeup from run that parked issue in blocked got step %q, want blocked", task.WorkflowStep.String)
 	}
 }
-

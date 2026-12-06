@@ -40,8 +40,8 @@ func fireTestWakeup(t *testing.T, svc *service.IssueWakeupService, w db.IssueWak
 // fires and all closeout predicates hold (merged PR on default branch, 0 open
 // PRs, all children terminal, 0 open decisions), the wakeup run receives
 // actionable status instructions and transitions blocked -> done cleanly without
-// a human rerun — both when merged and blocked share one handler and when
-// blocked hands off to a separate triage agent or lacks an explicit done edge.
+// a human rerun when merged and blocked share one handler and the edge exists.
+// A separate handler and restricted edges remain in force.
 func TestPostMergeWakeupCloseoutTransitionsBlockedToDone(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
@@ -149,6 +149,12 @@ func TestPostMergeWakeupCloseoutTransitionsBlockedToDone(t *testing.T) {
 				if claim == nil {
 					t.Fatalf("legacy=%v: nil claimProjectWorkflow", legacy)
 				}
+				if tc.separateBlockedOwn {
+					if !strings.Contains(claim.Brief, "You are not its assignee: leave the status to them") {
+						t.Fatalf("legacy=%v: expected observer brief:\n%s", legacy, claim.Brief)
+					}
+					continue
+				}
 				for _, forbidden := range []string{
 					"Do not change the issue's status in this run",
 					"remains bound to",
@@ -160,6 +166,16 @@ func TestPostMergeWakeupCloseoutTransitionsBlockedToDone(t *testing.T) {
 				}
 			}
 
+			if tc.omitBlockedDone {
+				body := agentUpdateIssue(t, c.issueID, c.acceptor, util.UUIDToString(wakeupTask.ID), map[string]any{"status": "done"}).Want(http.StatusBadRequest).Map()
+				if body["code"] != "status_move_not_allowed" {
+					t.Fatalf("expected status_move_not_allowed, got %v", body)
+				}
+				if gotStatus, _, _ := issueStatusAndAssignee(t, c.issueID); gotStatus != "blocked" {
+					t.Fatalf("issue status = %q, want blocked", gotStatus)
+				}
+				return
+			}
 			agentUpdateIssue(t, c.issueID, c.acceptor, util.UUIDToString(wakeupTask.ID), map[string]any{"status": "done"}).Want(http.StatusOK)
 			if gotStatus, _, _ := issueStatusAndAssignee(t, c.issueID); gotStatus != "done" {
 				t.Fatalf("issue status after wakeup closeout = %q, want done", gotStatus)
