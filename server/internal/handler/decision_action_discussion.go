@@ -67,6 +67,7 @@ func (handler *Handler) DiscussDecisionRequest(writer http.ResponseWriter, reque
 }
 
 func (handler *Handler) discussDecision(ctx context.Context, caller decisionActionCaller, requestID pgtype.UUID, message string) (string, db.Comment, db.AgentTaskQueue, error) {
+	ctx = withIntakeHoldWarningScope(ctx)
 	var noComment db.Comment
 	var noTask db.AgentTaskQueue
 	transaction, err := handler.TxStarter.Begin(ctx)
