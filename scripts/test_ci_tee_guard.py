@@ -9,6 +9,7 @@ class TeeGuardTest(unittest.TestCase):
             '      - name: Test\n        run: bash scripts/test-go.sh | tee test.log\n',
             '      - name: Test\n        shell: bash\n        run: |\n          set +o pipefail\n          go test ./... | tee test.log\n',
             '      - name: Test\n        shell: bash\n        run: go test ./... | tee test.log || true\n',
+            '      - name: Test\n        shell: bash\n        run: |\n          set +e\n          go test ./... | tee test.log\n',
         ):
             with self.subTest(step=step):
                 self.assertTrue(violations(step))

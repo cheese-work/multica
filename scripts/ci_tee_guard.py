@@ -14,7 +14,8 @@ def violations(workflow):
         if not re.search(r'\|&?\s*(?:\\\s*\n\s*)?tee\b', step):
             continue
         if (not re.search(r'(?m)^\s*shell:\s*bash\s*$', step)
-                or re.search(r'\bset\s+\+\w*o\s+pipefail\b', step)
+                or re.search(r'\bset\s+\+\w*o\s+(?:pipefail|errexit)\b', step)
+                or re.search(r'\bset\s+\+[a-zA-Z]*e[a-zA-Z]*(?:\s|$)', step)
                 or re.search(r'\|&?\s*(?:\\\s*\n\s*)?tee\b[^\n]*\|\|', step)):
             errors.append(step.strip().splitlines()[0])
     return errors
