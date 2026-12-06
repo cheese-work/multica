@@ -959,16 +959,6 @@ jobs:
       - name: Build without ee
         run: cd server && go build -race -tags oss ./cmd/...
 
-      # The `agentintegration` files execute real agent CLIs, so no CI job runs
-      # them. Nothing compiled them either, which let them rot silently: a
-      # helper renamed in an ordinary test file, or two branches each defining
-      # the same helper in one package, breaks the tagged build with every
-      # untagged job still green. vet type-checks test files, so this is the
-      # cheapest gate that keeps them honest without needing an agent CLI.
-      - name: Vet tag-gated agent integration tests
-        if: ${{ matrix.partition == 'rest' }}
-        run: cd server && go vet -race -tags agentintegration ./...
-
       - name: Run migrations
         run: cd server && go run ./cmd/migrate up
 
@@ -1271,6 +1261,12 @@ jobs:
         run: bash server/cmd/server/integration_startup.test.sh
 
       # CHE-4270 / CHE-11407: same main-push rerun as backend-tests.
+
+      # Keep tagged integration test files type-checked without agent CLIs,
+      # and run this validation in parallel with the regular shard matrix.
+      - name: Vet tag-gated agent integration tests
+        run: cd server && go vet -race -tags agentintegration ./...
+
       - name: Install gotestsum
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: go install gotest.tools/gotestsum@v1.13.0
