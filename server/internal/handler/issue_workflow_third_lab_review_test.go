@@ -101,6 +101,29 @@ func (c thirdLabCase) issue(t *testing.T, title string, authors ...string) strin
 	return issueID
 }
 
+func TestThirdLabReviewer_UnreachableReviewersReturnConflict(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		authors func(thirdLabCase) []string
+		archive func(thirdLabCase) []string
+	}{
+		{"all unreachable", func(c thirdLabCase) []string { return []string{c.openaiAuthor} }, func(c thirdLabCase) []string { return []string{c.openaiRev, c.anthropicRev, c.googleRev} }},
+		{"remaining lab unreachable", func(c thirdLabCase) []string { return []string{c.openaiAuthor, c.anthropicAuthor} }, func(c thirdLabCase) []string { return []string{c.googleRev} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newThirdLabCase(t, false, true, func(c thirdLabCase) string { return c.openaiRev })
+			issueID := c.issue(t, "fix(router): unreachable reviewers", tc.authors(c)...)
+			for _, id := range tc.archive(c) {
+				dbfx.Exec(t, `UPDATE agent SET archived_at = now() WHERE id = $1`, id)
+			}
+			updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusConflict)
+			if status, _, _ := issueStatusAndAssignee(t, issueID); status != "in_progress" {
+				t.Fatalf("status = %q, want in_progress", status)
+			}
+		})
+	}
+}
+
 // CHE-11315: when a stacked/merged PR head combines commits from two labs,
 // review routing automatically dispatches an eligible reviewer from the 3rd lab
 // across capability_routing entries instead of refusing or stalling in blocked.
@@ -252,6 +275,15 @@ func TestThirdLabReviewer_CrossEntryFallbackRespectsAgentRoleScope(t *testing.T)
 // re-entering from blocked or a workflow without a blocked handler returns 409.
 func TestThirdLabReviewer_ThreeLabExhaustionFailsClosed(t *testing.T) {
 	allThree := []reviewindependence.PRCommit{anthropicCommit, openaiCommit, thirdLabGoogleCommit}
+
+	t.Run("default lab resolver also blocks three author labs", func(t *testing.T) {
+		c := newThirdLabCase(t, false, true, func(c thirdLabCase) string { return c.openaiRev })
+		issueID := c.issue(t, "fix(router): three-lab runs", c.anthropicAuthor, c.openaiAuthor, c.googleAuthor)
+		updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
+		if status, typ, id := issueStatusAndAssignee(t, issueID); status != "blocked" || typ != "agent" || id != c.blockedOwner {
+			t.Fatalf("issue = (%s, %s, %s), want (blocked, agent, %s)", status, typ, id, c.blockedOwner)
+		}
+	})
 
 	t.Run("workflow with blocked handler transitions explicitly to blocked", func(t *testing.T) {
 		c := newThirdLabCase(t, true, true, func(c thirdLabCase) string { return c.openaiRev })

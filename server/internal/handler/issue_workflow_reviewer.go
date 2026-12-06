@@ -281,10 +281,29 @@ func (h *Handler) pickReviewer(ctx context.Context, q *db.Queries, workspaceID p
 		}
 	}
 	if first != nil {
-		first.Reason = fmt.Sprintf("blocker: %s: no reachable reviewer of another %s is listed for type %q; first candidate refused: %s", reviewGateDiversityNotSatisfiable, g.values.Attribute(), typ, first.Reason)
+		reason := fmt.Sprintf("no reachable reviewer of another %s is listed for type %q; first candidate refused: %s", g.values.Attribute(), typ, first.Reason)
+		cfg, configured := reviewindependence.FromSettingsJSON(ws.Settings)
+		labs := make(map[string]bool)
+		for _, lab := range cfg.AgentValues {
+			labs[lab] = true
+		}
+		if !configured {
+			// LabOf's default runtime providers define the supported review labs.
+			for _, provider := range []string{"claude", "codex", "gemini"} {
+				labs[g.values.AgentValue(provider, "")] = true
+			}
+		}
+		exhausted := g.values.Attribute() == "lab" && len(labs) >= 3 && !labs[""] && !slices.Contains(g.authorValues, service.LabUnknown)
+		for lab := range labs {
+			exhausted = exhausted && slices.Contains(g.authorValues, lab)
+		}
+		if exhausted {
+			reason = reviewGateDiversityNotSatisfiable + ": " + reason
+		}
+		first.Reason = "blocker: " + reason
 		return pgtype.UUID{}, false, first
 	}
-	return pgtype.UUID{}, false, g.refusal(fmt.Sprintf("blocker: %s: no reachable reviewer of another %s is listed for type %q", reviewGateDiversityNotSatisfiable, g.values.Attribute(), typ))
+	return pgtype.UUID{}, false, g.refusal(fmt.Sprintf("blocker: no reachable reviewer of another %s is listed for type %q", g.values.Attribute(), typ))
 }
 
 // holdsReviewerRule reports whether the assignee of a step is held to the
