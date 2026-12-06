@@ -11827,8 +11827,8 @@ WHERE id = (
     WHERE t.context->>'wakeup_id' IS NULL AND t.issue_id = $12
       AND t.agent_id = $13
       AND t.status = 'queued'
-      -- CHE-9605: never retarget a step run (an assignment-level run or a status
-      -- handoff run); it keeps its trigger, kind, note and attribution.
+      -- CHE-9605: only an untriggered todo assignment run may absorb a comment;
+      -- all other workflow steps and status handoffs keep their own attribution.
       AND (
           t.workflow_step IS NULL
           OR (t.workflow_step = 'todo' AND t.trigger_comment_id IS NULL AND t.trigger_kind IS NULL)
