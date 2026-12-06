@@ -24,7 +24,7 @@ import (
 const (
 	notifGroupsPatchTS  = "../../../packages/core/notification-preferences/patch.ts"
 	notifGroupsTypesTS  = "../../../packages/core/types/notification-preference.ts"
-	notifGroupsTabTSX   = "../../../packages/views/settings/components/notifications-tab.tsx"
+	notifGroupsTabTSX   = "../../../packages/views/layout/panels/sidebar-settings.tsx"
 	notifGroupsSearchTS = "../../../packages/views/settings/components/use-settings-search-index.ts"
 	notifGroupsMobile   = "../../../apps/mobile/app/(app)/[workspace]/more/settings/notifications.tsx"
 )
@@ -48,9 +48,9 @@ func TestNotificationGroupKeysMatchWebClient(t *testing.T) {
 		web:    tsStringList(t, notifGroupsPatchTS, "NOTIFICATION_GROUP_KEYS"),
 		union:  notifGroupsUnion(t),
 		display: map[string][]string{
-			"INBOX_CATEGORIES":    tsStringList(t, notifGroupsTabTSX, "INBOX_CATEGORIES"),
-			"NOTIFICATION_GROUPS": tsStringList(t, notifGroupsSearchTS, "NOTIFICATION_GROUPS"),
-			"mobile INBOX_GROUPS": notifGroupsFromMobile(t),
+			"INBOX_NOTIFICATION_GROUPS": tsStringList(t, notifGroupsTabTSX, "INBOX_NOTIFICATION_GROUPS"),
+			"NOTIFICATION_GROUPS":       tsStringList(t, notifGroupsSearchTS, "NOTIFICATION_GROUPS"),
+			"mobile INBOX_GROUPS":       notifGroupsFromMobile(t),
 		},
 		serverOnly: notifGroupsServerOnly,
 	}
