@@ -12,6 +12,7 @@ import (
 
 	"github.com/multica-ai/multica/server/internal/cli"
 	"github.com/multica-ai/multica/server/internal/decisiontx"
+	"github.com/multica-ai/multica/server/internal/proseguard"
 	"github.com/spf13/cobra"
 )
 
@@ -169,6 +170,12 @@ func runDecisionRequest(command *cobra.Command, _ []string) error {
 	}
 	if !strings.EqualFold(ask.SourceIssueID, issue.ID) {
 		return fmt.Errorf("ask.source_issue_id must match --issue")
+	}
+	if proseguard.IsManagedRun(os.Getenv) {
+		cands := proseguard.DecisionCandidates(kind, issue.Display, ask, footer)
+		if err := checkCLIProse(ctx, command, issue.Display, cands); err != nil {
+			return err
+		}
 	}
 	body := map[string]any{
 		"issue_id": issue.ID, "session_id": sessionID, "new_dm": newDM, "for": humanID, "ask": ask, "footer": footer, "parent_id": parentID, "escalation_class": class,

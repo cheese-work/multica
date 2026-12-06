@@ -26,6 +26,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/multica-ai/multica/server/internal/cli"
+	"github.com/multica-ai/multica/server/internal/proseguard"
 	"github.com/multica-ai/multica/server/internal/util"
 )
 
@@ -2204,6 +2205,25 @@ func runIssueCreate(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	createLinkManifest := captureAttachmentLinkManifest(desc, pending)
+	if hasDesc || hasMarkdownAttachments(pending) {
+		var proseCands []proseguard.Candidate
+		if hasDesc {
+			proseCands = append(proseCands, proseguard.Candidate{
+				ID:         "description",
+				Route:      "cli.issue.create",
+				Kind:       proseguard.KindIssueDescription,
+				Tool:       "multica",
+				Subcommand: "issue create",
+				Bytes:      []byte(desc),
+				HasBytes:   true,
+			})
+		}
+		proseCands = appendMarkdownAttachmentCandidates("cli.issue.create", "issue create", "", pending, proseCands)
+		if err := checkCLIProse(ctx, cmd, "", proseCands); err != nil {
+			return err
+		}
+	}
 
 	// Upload BEFORE creating the issue, and append each file's markdown to the
 	// description. A file is visible on an issue only when the description
@@ -2215,17 +2235,24 @@ func runIssueCreate(cmd *cobra.Command, _ []string) error {
 	// partial-success state: a failure here means no issue was created, so the
 	// retry is safe and cannot duplicate.
 	uploaded := make([]cli.AttachmentResponse, 0, len(pending))
+	uploadedOnlyIDs := make([]string, 0, len(pending))
 	for _, att := range pending {
 		result, uploadErr := client.UploadIssueAttachment(ctx, att.data, att.path, "")
 		if uploadErr != nil {
 			return fmt.Errorf("upload attachment %s (no issue created): %w", att.path, uploadErr)
 		}
 		uploaded = append(uploaded, result)
+		uploadedOnlyIDs = append(uploadedOnlyIDs, result.ID)
 		attachmentIDs = appendUniqueStrings(attachmentIDs, result.ID)
 		fmt.Fprintf(os.Stderr, "Uploaded %s\n", att.path)
 	}
-	desc = applyAttachmentLinks(os.Stderr, desc, "issue description", pending, uploaded)
-	desc = appendAttachmentReferences(desc, uploaded)
+	rewrittenDesc := applyAttachmentLinks(os.Stderr, desc, "issue description", pending, uploaded)
+	if len(uploaded) > 0 {
+		if err := verifyAttachmentLinkEnvelope(desc, rewrittenDesc, createLinkManifest, uploaded, uploadedOnlyIDs); err != nil {
+			return err
+		}
+	}
+	desc = appendAttachmentReferences(rewrittenDesc, uploaded)
 	if hasDesc || len(uploaded) > 0 {
 		body["description"] = desc
 	}
@@ -2498,17 +2525,17 @@ func runIssueUpdate(cmd *cobra.Command, args []string) error {
 		body["expected_revision"] = v
 	}
 
-	// The override has its own endpoint and goes first, so a status in the same
-	// call is judged against the workflow the issue will follow.
+	// Prepare workflow switch body and validate local attachments + prose preflights
+	// BEFORE the first server mutation (workflow PUT, attachment upload, or issue PUT).
 	workflowChanged := cmd.Flags().Changed("workflow")
-	var result map[string]any
+	var switchBody map[string]any
 	if workflowChanged {
 		v, _ := cmd.Flags().GetString("workflow")
 		var workflowID any = v
 		if v == "" || v == "none" {
 			workflowID = nil
 		}
-		switchBody := map[string]any{"workflow_id": workflowID}
+		switchBody = map[string]any{"workflow_id": workflowID}
 		if workflowBindingRequested(cmd) {
 			projectID, override, err := liveIssueWorkflow(ctx, client, issueRef.ID)
 			if err != nil {
@@ -2521,6 +2548,58 @@ func runIssueUpdate(cmd *cobra.Command, args []string) error {
 		if cmd.Flags().Changed("expected-revision") {
 			switchBody["expected_revision"], _ = cmd.Flags().GetInt64("expected-revision")
 		}
+	}
+	if !workflowChanged && len(body) == 0 && len(attachmentPaths) == 0 && prAutoCompleteDisabled == nil {
+		return fmt.Errorf("no fields to update; use flags like --title, --status, --priority, --assignee, or --description")
+	}
+	// Validate every path before any workflow switch or upload so an invalid later
+	// path or prose refusal leaves the workflow, attachments and issue untouched.
+	pending, err := collectLocalAttachments(cmd, attachmentPaths)
+	if err != nil {
+		return err
+	}
+	if !workflowChanged && len(body) == 0 && len(pending) == 0 && prAutoCompleteDisabled == nil {
+		return fmt.Errorf("no local attachments to update; --attachment accepts file paths, not URLs")
+	}
+
+	desc, changed := body["description"].(string)
+	if (changed || hasMarkdownAttachments(pending)) && proseguard.IsManagedRun(os.Getenv) {
+		var proseCands []proseguard.Candidate
+		if changed {
+			cand := proseguard.Candidate{
+				ID:         "description",
+				Route:      "cli.issue.update",
+				Kind:       proseguard.KindIssueDescription,
+				Tool:       "multica",
+				Subcommand: "issue update",
+				Issue:      issueRef.Display,
+				Bytes:      []byte(desc),
+				HasBytes:   true,
+			}
+			if cliProseWillEvaluate(cmd) {
+				existingDesc, _, fetchErr := fetchIssueDescription(ctx, client, issueRef.ID)
+				if fetchErr != nil {
+					cand.Error = &proseguard.CandidateError{
+						Code:    "unreadable-base-description",
+						Message: fmt.Sprintf("fetch current issue description for changed-line attribution: %v", fetchErr),
+					}
+				} else {
+					cand.ChangedRanges = proseguard.ChangedLineRanges(existingDesc, desc)
+					cand.HasRanges = true
+				}
+			}
+			proseCands = append(proseCands, cand)
+		}
+		proseCands = appendMarkdownAttachmentCandidates("cli.issue.update", "issue update", issueRef.Display, pending, proseCands)
+		if err := checkCLIProse(ctx, cmd, issueRef.Display, proseCands); err != nil {
+			return err
+		}
+	}
+
+	// The override has its own endpoint and goes first once preflights pass, so a
+	// status in the same call is judged against the workflow the issue will follow.
+	var result map[string]any
+	if workflowChanged {
 		if err := client.PutJSON(ctx, "/api/issues/"+issueRef.ID+"/workflow", switchBody, &result); err != nil {
 			if msg, ok := revisionConflictMessage(err); ok {
 				return errors.New(msg)
@@ -2539,23 +2618,13 @@ func runIssueUpdate(cmd *cobra.Command, args []string) error {
 		} else if revision, ok := result["revision"].(float64); ok && body["expected_revision"] != nil {
 			body["expected_revision"] = int64(revision)
 		}
-	}
-	if len(body) == 0 && len(attachmentPaths) == 0 && prAutoCompleteDisabled == nil {
-		if workflowChanged {
+		if len(body) == 0 && len(attachmentPaths) == 0 && prAutoCompleteDisabled == nil {
 			return printIssueUpdateResult(cmd, result)
 		}
-		return fmt.Errorf("no fields to update; use flags like --title, --status, --priority, --assignee, etc.")
+		if len(body) == 0 && len(pending) == 0 && prAutoCompleteDisabled == nil {
+			return fmt.Errorf("no local attachments to update; --attachment accepts file paths, not URLs")
+		}
 	}
-	// Validate every path before any upload so an invalid later path cannot
-	// leave earlier files uploaded and unbound.
-	pending, err := collectLocalAttachments(cmd, attachmentPaths)
-	if err != nil {
-		return err
-	}
-	if len(body) == 0 && len(pending) == 0 && prAutoCompleteDisabled == nil {
-		return fmt.Errorf("no local attachments to update; --attachment accepts file paths, not URLs")
-	}
-	desc, changed := body["description"].(string)
 	var descRevision *int64
 	if len(pending) > 0 && !changed {
 		if desc, descRevision, err = fetchIssueDescription(ctx, client, issueRef.ID); err != nil {
@@ -2575,15 +2644,22 @@ func runIssueUpdate(cmd *cobra.Command, args []string) error {
 	}
 	// setDescription adds the uploaded files to current. A revision makes the
 	// server refuse the write if the description changed after it was read.
-	setDescription := func(current string, revision *int64) {
-		current = applyAttachmentLinks(os.Stderr, current, "issue description", pending, attachmentRefs)
-		body["description"] = appendAttachmentReferences(current, attachmentRefs)
+	setDescription := func(current string, revision *int64) error {
+		manifest := captureAttachmentLinkManifest(current, pending)
+		rewritten := applyAttachmentLinks(os.Stderr, current, "issue description", pending, attachmentRefs)
+		if err := verifyAttachmentLinkEnvelope(current, rewritten, manifest, attachmentRefs, attachmentIDs); err != nil {
+			return err
+		}
+		body["description"] = appendAttachmentReferences(rewritten, attachmentRefs)
 		if revision != nil {
 			body["description_base_revision"] = *revision
 		}
+		return nil
 	}
 	if len(attachmentRefs) > 0 {
-		setDescription(desc, descRevision)
+		if err := setDescription(desc, descRevision); err != nil {
+			return err
+		}
 		body["attachment_ids"] = attachmentIDs
 	}
 	if noStart && len(body) > 0 {
@@ -2598,7 +2674,10 @@ func runIssueUpdate(cmd *cobra.Command, args []string) error {
 			if desc, descRevision, err = fetchIssueDescription(ctx, client, issueRef.ID); err != nil {
 				break
 			}
-			setDescription(desc, descRevision)
+			if envErr := setDescription(desc, descRevision); envErr != nil {
+				err = envErr
+				break
+			}
 			err = client.PutJSON(ctx, "/api/issues/"+issueRef.ID, body, &result)
 		}
 		if err != nil {
@@ -2742,6 +2821,43 @@ func runIssueEditDescription(cmd *cobra.Command, args []string) error {
 	issueRef, err := resolveIssueRef(ctx, client, args[0])
 	if err != nil {
 		return fmt.Errorf("resolve issue: %w", err)
+	}
+	if newText != "" && proseguard.IsManagedRun(os.Getenv) {
+		cand := proseguard.Candidate{
+			ID:         "description-edit",
+			Route:      "cli.issue.edit_description",
+			Kind:       proseguard.KindIssueDescription,
+			Tool:       "multica",
+			Subcommand: "issue edit-description",
+			Issue:      issueRef.Display,
+			Bytes:      []byte(newText),
+			HasBytes:   true,
+		}
+		if cliProseWillEvaluate(cmd) {
+			existingDesc, _, fetchErr := fetchIssueDescription(ctx, client, issueRef.ID)
+			if fetchErr != nil {
+				cand.Error = &proseguard.CandidateError{
+					Code:    "unreadable-base-description",
+					Message: fmt.Sprintf("fetch current issue description for edit preflight: %v", fetchErr),
+				}
+			} else {
+				matchCount := strings.Count(existingDesc, oldText)
+				if (replaceAll && matchCount >= 1) || (!replaceAll && matchCount == 1) {
+					var previewDesc string
+					if replaceAll {
+						previewDesc = strings.ReplaceAll(existingDesc, oldText, newText)
+					} else {
+						previewDesc = strings.Replace(existingDesc, oldText, newText, 1)
+					}
+					cand.Bytes = []byte(previewDesc)
+					cand.ChangedRanges = proseguard.ChangedLineRanges(existingDesc, previewDesc)
+					cand.HasRanges = true
+				}
+			}
+		}
+		if err := checkCLIProse(ctx, cmd, issueRef.Display, []proseguard.Candidate{cand}); err != nil {
+			return err
+		}
 	}
 	body := map[string]any{
 		"edits": []map[string]any{{"old_text": oldText, "new_text": newText, "replace_all": replaceAll}},
@@ -3708,6 +3824,32 @@ func runIssueCommentAdd(cmd *cobra.Command, args []string) error {
 			return finishIssueCommentAdd(ctx, client, cmd, issueRef.Display, steerTargets, saved, true, resolveThread)
 		}
 	}
+
+	preUploadContent := content
+	if len(steerTargets) > 0 {
+		preUploadContent = withSteerMentions(content, steerTargets)
+	}
+	commentLinkManifest := captureAttachmentLinkManifest(preUploadContent, pending)
+	if (hasContent || preUploadContent != "" || hasMarkdownAttachments(pending)) && proseguard.IsManagedRun(os.Getenv) {
+		var proseCands []proseguard.Candidate
+		if hasContent || preUploadContent != "" {
+			proseCands = append(proseCands, proseguard.Candidate{
+				ID:         "comment",
+				Route:      "cli.issue.comment.add",
+				Kind:       proseguard.KindComment,
+				Tool:       "multica",
+				Subcommand: "issue comment add",
+				Issue:      issueRef.Display,
+				Bytes:      []byte(preUploadContent),
+				HasBytes:   true,
+			})
+		}
+		proseCands = appendMarkdownAttachmentCandidates("cli.issue.comment.add", "issue comment add", issueRef.Display, pending, proseCands)
+		if err := checkCLIProse(ctx, cmd, issueRef.Display, proseCands); err != nil {
+			return err
+		}
+	}
+
 	var attachmentIDs []string
 	uploaded := make([]cli.AttachmentResponse, 0, len(pending))
 	for _, att := range pending {
@@ -3720,9 +3862,14 @@ func runIssueCommentAdd(cmd *cobra.Command, args []string) error {
 		uploaded = append(uploaded, result)
 		fmt.Fprintf(os.Stderr, "Uploaded %s\n", att.path)
 	}
-	content = applyAttachmentLinks(os.Stderr, content, "comment body", pending, uploaded)
+	postUploadContent := applyAttachmentLinks(os.Stderr, preUploadContent, "comment body", pending, uploaded)
+	if len(uploaded) > 0 {
+		if err := verifyAttachmentLinkEnvelope(preUploadContent, postUploadContent, commentLinkManifest, uploaded, attachmentIDs); err != nil {
+			return err
+		}
+	}
 
-	body := map[string]any{"content": content}
+	body := map[string]any{"content": postUploadContent}
 	if decisionVeto {
 		body["decision_veto"] = true
 	}
@@ -3764,7 +3911,6 @@ func runIssueCommentAdd(cmd *cobra.Command, args []string) error {
 		for i, target := range steerTargets {
 			steerTaskIDs[i] = target.TaskID
 		}
-		body["content"] = withSteerMentions(content, steerTargets)
 		body["steer_task_ids"] = steerTaskIDs
 	}
 	if steerActive {
@@ -3961,6 +4107,19 @@ func runIssueCommentUpdate(cmd *cobra.Command, args []string) error {
 	defer cancel()
 
 	commentID := args[0]
+	if proseguard.IsManagedRun(os.Getenv) {
+		if err := checkCLIProse(ctx, cmd, "", []proseguard.Candidate{{
+			ID:         "comment",
+			Route:      "cli.issue.comment.update",
+			Kind:       proseguard.KindComment,
+			Tool:       "multica",
+			Subcommand: "issue comment update",
+			Bytes:      []byte(content),
+			HasBytes:   true,
+		}}); err != nil {
+			return err
+		}
+	}
 	var result map[string]any
 	if err := client.PutJSON(ctx, "/api/comments/"+url.PathEscape(commentID), map[string]any{
 		"content":           content,

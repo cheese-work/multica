@@ -14,7 +14,13 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"regexp"
 	"strings"
+)
+
+var (
+	proseRuleTokenRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+	hexSHA256Re      = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 )
 
 // Environment variables the daemon sets for a run. The policy path must point
@@ -95,11 +101,33 @@ type Policy struct {
 	// An absent owner is unrestricted; an empty list denies all its repositories.
 	// This workspace boundary cannot be overridden by a deeper layer.
 	RepositoryAllowlist map[string][]string `json:"repository_allowlist,omitempty"`
+	// Prose configures the optional local prose-checker preflight. Nil means off.
+	Prose *ProsePolicy `json:"prose,omitempty"`
 
-	lockdown bool // set by lockdownPolicy; never read from JSON
+	lockdown  bool   // set by lockdownPolicy; never read from JSON
+	rawSHA256 string // SHA-256 of the raw policy bytes when decoded/loaded
 	// fileReviewers are the reviewers a repository file asks for; set on a
 	// resolved copy only.
 	fileReviewers []string
+}
+
+// ProsePolicy configures the optional local prose-checker preflight.
+// An absent section defaults to mode "off".
+type ProsePolicy struct {
+	Version         int      `json:"version"`
+	Mode            string   `json:"mode"`
+	ActiveDenyRules []string `json:"active_deny_rules,omitempty"`
+	CheckerSHA256   string   `json:"checker_sha256,omitempty"`
+	TimeoutMS       int      `json:"timeout_ms,omitempty"`
+}
+
+// SHA256 returns the hex SHA-256 digest of the raw policy document when loaded
+// or parsed from JSON, or "" for an in-memory policy.
+func (p *Policy) SHA256() string {
+	if p == nil {
+		return ""
+	}
+	return p.rawSHA256
 }
 
 // Lockdown reports whether the guard refuses every call because the stored
@@ -184,7 +212,36 @@ func (p *Policy) validate() error {
 			return fmt.Errorf("review rule %s: github must be required or skip, not %q", r.Repo, r.GitHub)
 		}
 	}
+	if err := p.Prose.validate(); err != nil {
+		return err
+	}
 	return p.Rules.validate()
+}
+
+func (pr *ProsePolicy) validate() error {
+	if pr == nil {
+		return nil
+	}
+	if pr.Version != 1 {
+		return fmt.Errorf("prose policy version %d is not supported", pr.Version)
+	}
+	switch pr.Mode {
+	case "off", "shadow", "deny":
+	default:
+		return fmt.Errorf("prose policy mode %q must be off, shadow or deny", pr.Mode)
+	}
+	for _, rule := range pr.ActiveDenyRules {
+		if !proseRuleTokenRe.MatchString(rule) {
+			return fmt.Errorf("prose policy active_deny_rules: invalid rule %q", rule)
+		}
+	}
+	if pr.CheckerSHA256 != "" && !hexSHA256Re.MatchString(pr.CheckerSHA256) {
+		return fmt.Errorf("prose policy checker_sha256 must be a 64-character hex digest")
+	}
+	if pr.TimeoutMS < 0 || pr.TimeoutMS > 30000 {
+		return fmt.Errorf("prose policy timeout_ms %d must be between 0 and 30000", pr.TimeoutMS)
+	}
+	return nil
 }
 
 // ParsePolicy decodes and validates a policy document. Unknown fields (for
@@ -199,6 +256,8 @@ func ParsePolicy(raw []byte) (*Policy, error) {
 	if err := p.validate(); err != nil {
 		return nil, fmt.Errorf("guard policy: %w", err)
 	}
+	sum := sha256.Sum256(raw)
+	p.rawSHA256 = hex.EncodeToString(sum[:])
 	return &p, nil
 }
 
