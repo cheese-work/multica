@@ -90,6 +90,7 @@ const TYPES: Record<string, Propose> = {
   "agent.pause": async (seed) => ({ agent_id: seed.agentId }),
   "agent.resume": async (seed) => ({ agent_id: seed.agentId }),
   "doop.deploy_lift": async () => ({ marker_value: "train-card-check", repo: "cheese-work/doop" }),
+  "github.repo.create": async (seed) => ({ workspace_id: seed.workspaceId, org: "tevo-studio", name: "card-render-check", visibility: "private" }),
 };
 
 let api: TestApiClient;
