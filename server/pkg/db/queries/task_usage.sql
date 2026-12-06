@@ -10,8 +10,24 @@
 -- cache_write_1h_tokens is the 1-hour-TTL part of cache_write_tokens, NULL when
 -- the run carried no TTL split; it too is overwritten, so a report without a
 -- split resets it rather than keeping a stale one.
-INSERT INTO task_usage (task_id, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd_ticks, credits_micros, cache_write_1h_tokens, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, sqlc.narg('cost_usd_ticks'), sqlc.narg('credits_micros'), sqlc.narg('cache_write_1h_tokens'), now())
+INSERT INTO task_usage (
+    task_id, provider, model,
+    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+    cost_usd_ticks, credits_micros, cache_write_1h_tokens,
+    cost_usd_est_ticks, cost_basis, usage_final,
+    updated_at
+)
+VALUES (
+    $1, $2, $3,
+    $4, $5, $6, $7,
+    sqlc.narg('cost_usd_ticks'),
+    sqlc.narg('credits_micros'),
+    sqlc.narg('cache_write_1h_tokens'),
+    sqlc.narg('cost_usd_est_ticks'),
+    sqlc.narg('cost_basis'),
+    sqlc.arg('usage_final')::boolean,
+    now()
+)
 ON CONFLICT (task_id, provider, model)
 DO UPDATE SET
     input_tokens = EXCLUDED.input_tokens,
@@ -21,7 +37,18 @@ DO UPDATE SET
     cost_usd_ticks = EXCLUDED.cost_usd_ticks,
     credits_micros = EXCLUDED.credits_micros,
     cache_write_1h_tokens = EXCLUDED.cache_write_1h_tokens,
-    updated_at = now();
+    cost_usd_est_ticks = EXCLUDED.cost_usd_est_ticks,
+    cost_basis = EXCLUDED.cost_basis,
+    usage_final = task_usage.usage_final OR EXCLUDED.usage_final,
+    updated_at = now()
+WHERE EXCLUDED.usage_final
+   OR (
+        NOT task_usage.usage_final
+        AND (
+            EXCLUDED.input_tokens + EXCLUDED.output_tokens + EXCLUDED.cache_read_tokens + EXCLUDED.cache_write_tokens
+            >= task_usage.input_tokens + task_usage.output_tokens + task_usage.cache_read_tokens + task_usage.cache_write_tokens
+        )
+      );
 
 -- name: GetTaskUsage :many
 SELECT * FROM task_usage
@@ -51,6 +78,9 @@ SELECT
     tu.cache_write_tokens,
     tu.cache_write_1h_tokens,
     tu.cost_usd_ticks,
+    tu.cost_usd_est_ticks,
+    tu.cost_basis,
+    tu.usage_final,
     tu.credits_micros
 FROM task_usage tu
 JOIN agent_task_queue atq ON atq.id = tu.task_id
@@ -60,7 +90,8 @@ ORDER BY tu.task_id, tu.model;
 -- name: ListTaskUsageByIDs :many
 -- Only called with task IDs selected through an authorized issue scope.
 SELECT task_id, provider, model, input_tokens, output_tokens,
-       cache_read_tokens, cache_write_tokens, cache_write_1h_tokens, cost_usd_ticks, credits_micros
+       cache_read_tokens, cache_write_tokens, cache_write_1h_tokens,
+       cost_usd_ticks, cost_usd_est_ticks, cost_basis, usage_final, credits_micros
 FROM task_usage
 WHERE task_id = ANY(sqlc.arg(task_ids)::uuid[])
 ORDER BY task_id, model;
@@ -80,6 +111,9 @@ SELECT
     tu.cache_write_tokens,
     tu.cache_write_1h_tokens,
     tu.cost_usd_ticks,
+    tu.cost_usd_est_ticks,
+    tu.cost_basis,
+    tu.usage_final,
     tu.credits_micros
 FROM task_usage tu
 JOIN agent_task_queue atq ON atq.id = tu.task_id
@@ -103,6 +137,7 @@ WITH usage AS (
         COALESCE(SUM(tu.output_tokens)      FILTER (WHERE tu.cost_usd_ticks IS NULL), 0)::bigint AS uncosted_output_tokens,
         COALESCE(SUM(tu.cache_read_tokens)  FILTER (WHERE tu.cost_usd_ticks IS NULL), 0)::bigint AS uncosted_cache_read_tokens,
         COALESCE(SUM(tu.cache_write_tokens) FILTER (WHERE tu.cost_usd_ticks IS NULL), 0)::bigint AS uncosted_cache_write_tokens,
+        COALESCE(SUM(tu.cache_write_1h_tokens) FILTER (WHERE tu.cost_usd_ticks IS NULL), 0)::bigint AS uncosted_cache_write_1h_tokens,
         COUNT(DISTINCT tu.task_id)::int AS task_count
     FROM task_usage tu
     JOIN agent_task_queue atq ON atq.id = tu.task_id

@@ -724,7 +724,11 @@ func (d *Daemon) repoCheckoutHandler() http.HandlerFunc {
 			return
 		}
 
-		d.startRunBroker(activeTask, req, result)
+		if err := d.startRunBroker(r.Context(), activeTask, req, result); err != nil {
+			d.logger.Error("repo checkout: App commit identity failed", "url", req.URL, "error", err)
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(result)

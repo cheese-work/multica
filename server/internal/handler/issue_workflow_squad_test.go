@@ -307,3 +307,239 @@ func TestDeleteSquadHandsItsWorkflowStepsToTheLeader(t *testing.T) {
 		t.Fatalf("in_review step = %+v, want the other squad kept", step)
 	}
 }
+
+func TestWorkflowSquadHandoffConcurrentIntentAndServiceReplay(t *testing.T) {
+	seedTestCatalog(t)
+	fx := newSquadBriefingClaimFixture(t, t.Context(), "Concurrent squad handoff replay")
+	projectID := createWorkflowTestProject(t, "Concurrent squad replay project")
+	wf := createTestWorkflow(t, "Concurrent squad replay flow "+workflowTestSuffix(), "in_progress")
+	setProjectWorkflow(t, projectID, map[string]any{"workflow_id": wf.ID}).Want(http.StatusOK)
+	setWorkflowHandoff(t, wf.ID, "in_progress", map[string]any{
+		"handler": map[string]any{"type": "squad", "id": fx.SquadID},
+	}).Want(http.StatusOK)
+	dbfx.Exec(t, `UPDATE issue SET project_id=$2,status='todo' WHERE id=$1`, fx.IssueID, projectID)
+
+	updateIssueForTest(t, fx.IssueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+	intent := wantOneIntent(t, fx.IssueID)
+	if intent.State != handoffDispatched || intent.TaskID == "" || intent.TargetType != "squad" {
+		t.Fatalf("initial squad intent = %+v, want dispatched with a task", intent)
+	}
+	initialTaskID := intent.TaskID
+	issue, err := testHandler.Queries.GetIssue(t.Context(), parseUUID(fx.IssueID))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate an unsettled intent raced simultaneously by intent recovery
+	// dispatchers and direct workflow squad leader replays on the same revision.
+	pendingAgain(t, intent.ID)
+	const intentWorkers = 4
+	const replayWorkers = 8
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	intentResults := make([]db.IssueHandoffDispatch, intentWorkers)
+	intentErrs := make([]error, intentWorkers)
+	for i := range intentWorkers {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			intentResults[i], intentErrs[i] = testHandler.dispatchHandoffIntent(t.Context(), parseUUID(intent.ID))
+		}(i)
+	}
+	replayErrs := make([]error, replayWorkers)
+	for i := range replayWorkers {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			_, replayErrs[i] = testHandler.TaskService.EnqueueTaskForWorkflowSquadLeader(
+				t.Context(), issue, parseUUID(fx.AgentID), parseUUID(fx.SquadID), "", parseUUID(testUserID),
+			)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i := range intentWorkers {
+		if intentErrs[i] != nil {
+			t.Fatalf("intent dispatcher %d error = %v", i, intentErrs[i])
+		}
+		if intentResults[i].State != handoffDispatched || uuidToString(intentResults[i].TaskID) != initialTaskID {
+			t.Fatalf("intent dispatcher %d = %+v, want dispatched task %s", i, intentResults[i], initialTaskID)
+		}
+	}
+	for i, err := range replayErrs {
+		if !errors.Is(err, service.ErrDuplicatePendingTask) {
+			t.Fatalf("concurrent replay %d = %v, want ErrDuplicatePendingTask", i, err)
+		}
+	}
+	tasks, err := testHandler.Queries.ListTasksByIssue(t.Context(), issue.ID)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks after concurrent replay = %+v, %v; want 1", tasks, err)
+	}
+
+	// Replay after completion of the handoff run must remain idempotent for the same issue revision.
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status='completed',completed_at=now() WHERE id=$1`, tasks[0].ID)
+	if _, err := testHandler.TaskService.EnqueueTaskForWorkflowSquadLeader(
+		t.Context(), issue, parseUUID(fx.AgentID), parseUUID(fx.SquadID), "", parseUUID(testUserID),
+	); !errors.Is(err, service.ErrDuplicatePendingTask) {
+		t.Fatalf("completed handoff replay = %v, want ErrDuplicatePendingTask", err)
+	}
+}
+
+func TestWorkflowSquadHandoffBatchStageOrderingAndStopChoices(t *testing.T) {
+	seedTestCatalog(t)
+	for _, writer := range issueWriters {
+		for _, stop := range []bool{true, false} {
+			t.Run(fmt.Sprintf("writer=%s/stop=%v", writer.name, stop), func(t *testing.T) {
+				fx := newSquadBriefingClaimFixture(t, t.Context(), "Stage ordering and stop choices")
+				wf := createTestWorkflow(t, "Stage ordering flow "+workflowTestSuffix(), "in_progress", "in_review")
+				projectID := createWorkflowTestProject(t, "Stage ordering project")
+				setProjectWorkflow(t, projectID, map[string]any{"workflow_id": wf.ID}).Want(http.StatusOK)
+				setWorkflowHandoff(t, wf.ID, "in_progress", map[string]any{
+					"handler": map[string]any{"type": "squad", "id": fx.SquadID}, "instructions": "First squad stage",
+				}).Want(http.StatusOK)
+				setWorkflowHandoff(t, wf.ID, "in_review", map[string]any{
+					"handler": map[string]any{"type": "squad", "id": fx.SquadID}, "instructions": "Second squad stage",
+				}).Want(http.StatusOK)
+				setWorkflowHandoff(t, wf.ID, "todo", map[string]any{
+					"handler": map[string]any{"type": "member", "id": testUserID},
+				}).Want(http.StatusOK)
+				dbfx.Exec(t, `UPDATE issue SET project_id=$2,status='backlog' WHERE id=$1`, fx.IssueID, projectID)
+
+				writer.write(t, fx.IssueID, map[string]any{"status": "in_progress"}, nil).Want(http.StatusOK)
+				writer.write(t, fx.IssueID, map[string]any{"status": "in_review"}, nil).Want(http.StatusOK)
+
+				before, err := testHandler.Queries.ListTasksByIssue(t.Context(), parseUUID(fx.IssueID))
+				if err != nil || len(before) != 2 {
+					t.Fatalf("stages before member handoff = %+v, %v; want 2", before, err)
+				}
+				var firstStageID, secondStageID string
+				for _, task := range before {
+					switch task.WorkflowStep.String {
+					case "in_progress":
+						if task.Status != "queued" {
+							t.Fatalf("first stage status = %s, want queued", task.Status)
+						}
+						firstStageID = uuidToString(task.ID)
+					case "in_review":
+						if task.Status != "deferred" {
+							t.Fatalf("second stage status = %s, want deferred", task.Status)
+						}
+						secondStageID = uuidToString(task.ID)
+					default:
+						t.Fatalf("unexpected workflow_step %q", task.WorkflowStep.String)
+					}
+				}
+
+				writer.write(t, fx.IssueID, map[string]any{"status": "todo", "stop_previous_assignee_runs": stop}, nil).Want(http.StatusOK)
+
+				if stop {
+					for _, id := range []string{firstStageID, secondStageID} {
+						after, err := testHandler.Queries.GetAgentTask(t.Context(), parseUUID(id))
+						if err != nil {
+							t.Fatal(err)
+						}
+						if after.Status != "cancelled" || after.CancelledByType.String != "member" || after.CancelledByID != parseUUID(testUserID) {
+							t.Fatalf("stopped stage %s = status %s by %s/%s, want cancelled by member/%s",
+								after.WorkflowStep.String, after.Status, after.CancelledByType.String, uuidToString(after.CancelledByID), testUserID)
+						}
+					}
+					if claimed, _, _, _ := claimAgentInstructionsForTest(t, fx.RuntimeID); claimed != "" {
+						t.Fatalf("stopped squad stages must not be claimable, got %s", claimed)
+					}
+					return
+				}
+
+				// Opting out of stopping preserves FIFO stage order: stage 1 claims first,
+				// then completing stage 1 promotes and delivers stage 2.
+				claimed1, _, isLeader1, _ := claimAgentInstructionsForTest(t, fx.RuntimeID)
+				if claimed1 != firstStageID || !isLeader1 {
+					t.Fatalf("first claimed task = %s (leader=%v), want stage 1 %s", claimed1, isLeader1, firstStageID)
+				}
+				dbfx.Exec(t, `UPDATE agent_task_queue SET status='completed',completed_at=now() WHERE id=$1`, parseUUID(firstStageID))
+
+				claimed2, _, isLeader2, _ := claimAgentInstructionsForTest(t, fx.RuntimeID)
+				if claimed2 != secondStageID || !isLeader2 {
+					t.Fatalf("second claimed task = %s (leader=%v), want stage 2 %s", claimed2, isLeader2, secondStageID)
+				}
+			})
+		}
+	}
+}
+
+func TestWorkflowSquadHandoffWatchdogRedispatchesAfterFailedLeaderRun(t *testing.T) {
+	seedTestCatalog(t)
+	setWatchdogMode(t, "on")
+
+	fx := newSquadBriefingClaimFixture(t, t.Context(), "Watchdog squad redispatch after failed leader run")
+	wf := createTestWorkflow(t, "Watchdog squad flow "+workflowTestSuffix(), "in_progress")
+	projectID := createWorkflowTestProject(t, "Watchdog squad project")
+	setProjectWorkflow(t, projectID, map[string]any{"workflow_id": wf.ID}).Want(http.StatusOK)
+	setWorkflowHandoff(t, wf.ID, "in_progress", map[string]any{
+		"handler": map[string]any{"type": "squad", "id": fx.SquadID},
+	}).Want(http.StatusOK)
+	dbfx.Exec(t, `UPDATE issue SET project_id = $2, status = 'todo', requested_by_id = $3 WHERE id = $1`, fx.IssueID, projectID, testUserID)
+	dbfx.Cleanup(t, `DELETE FROM issue_step_watchdog_action WHERE issue_id = $1`, fx.IssueID)
+
+	updateIssueForTest(t, fx.IssueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+	initialIntent := wantOneIntent(t, fx.IssueID)
+	if initialIntent.State != handoffDispatched || initialIntent.TaskID == "" || initialIntent.TargetType != "squad" {
+		t.Fatalf("initial squad intent = %+v, want dispatched with a task", initialIntent)
+	}
+	initialTaskID := initialIntent.TaskID
+	issue, err := testHandler.Queries.GetIssue(t.Context(), parseUUID(fx.IssueID))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate the initial squad leader run failing while the issue stays at the
+	// same revision in its workflow step past stepWatchdogMinAge.
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'failed', completed_at = now() - interval '24 hours' WHERE id = $1`, parseUUID(initialTaskID))
+	dbfx.Exec(t, `UPDATE activity_log SET created_at = now() - interval '25 hours' WHERE issue_id = $1 AND action = 'status_changed'`, fx.IssueID)
+
+	sweepOnce(t)
+
+	if n := ledgerCount(t, fx.IssueID, "redispatch"); n != 1 {
+		t.Fatalf("redispatch ledger rows = %d, want 1", n)
+	}
+	var ledgerID, watchdogIntentID, redispatchedTaskID string
+	dbfx.QueryRow(t, `SELECT id::text FROM issue_step_watchdog_action WHERE issue_id = $1 AND action = 'redispatch'`, fx.IssueID).Scan(&ledgerID)
+	dbfx.QueryRow(t, `SELECT id::text, COALESCE(task_id::text, '') FROM issue_handoff_dispatch WHERE issue_id = $1 AND handoff_write = $2 AND state = 'dispatched'`, fx.IssueID, "watchdog:"+ledgerID).Scan(&watchdogIntentID, &redispatchedTaskID)
+	if watchdogIntentID == "" || redispatchedTaskID == "" {
+		t.Fatalf("watchdog intent = %q task = %q, want dispatched new run", watchdogIntentID, redispatchedTaskID)
+	}
+	if redispatchedTaskID == initialTaskID {
+		t.Fatalf("watchdog redispatch linked failed initial task %s instead of starting a new leader run", initialTaskID)
+	}
+
+	redispatchedTask, err := testHandler.Queries.GetAgentTask(t.Context(), parseUUID(redispatchedTaskID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if redispatchedTask.Status != "queued" || !redispatchedTask.IsLeaderTask || uuidToString(redispatchedTask.HandoffDispatchID) != watchdogIntentID {
+		t.Fatalf("redispatched task = %+v, want queued leader task linked to %s", redispatchedTask, watchdogIntentID)
+	}
+
+	tasks, err := testHandler.Queries.ListTasksByIssue(t.Context(), issue.ID)
+	if err != nil || len(tasks) != 2 {
+		t.Fatalf("tasks after watchdog redispatch = %+v, %v; want 2", tasks, err)
+	}
+
+	// Re-running the same watchdog intent stays idempotent via handoff_dispatch_id,
+	// while workflow-revision replay at the unchanged revision still coalesces.
+	pendingAgain(t, watchdogIntentID)
+	replayedWatchdog, err := testHandler.dispatchHandoffIntent(t.Context(), parseUUID(watchdogIntentID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replayedWatchdog.State != handoffDispatched || uuidToString(replayedWatchdog.TaskID) != redispatchedTaskID {
+		t.Fatalf("replayed watchdog intent = %+v, want dispatched task %s", replayedWatchdog, redispatchedTaskID)
+	}
+	if _, err := testHandler.TaskService.EnqueueTaskForWorkflowSquadLeader(
+		t.Context(), issue, parseUUID(fx.AgentID), parseUUID(fx.SquadID), "", parseUUID(testUserID),
+	); !errors.Is(err, service.ErrDuplicatePendingTask) {
+		t.Fatalf("workflow revision replay = %v, want ErrDuplicatePendingTask", err)
+	}
+}

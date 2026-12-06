@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/multica-ai/multica/server/internal/askguard"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/dbid"
 )
@@ -46,18 +48,34 @@ func (handler *Handler) repairAsks(ctx context.Context) error {
 	return errors.Join(handler.admitAskRepairs(ctx), handler.settleAskRepairs(ctx))
 }
 
+// askRepairScanPages bounds how many batches one pass reads past held events.
+const askRepairScanPages = 10
+
 // admitAskRepairs admits at most one repair run per recovery root. One failing
-// event does not hold back the others.
+// event does not hold back the others. A held event (CHE-11131) does not count
+// toward the batch, so a pass reads on past held events, up to a bound.
 func (handler *Handler) admitAskRepairs(ctx context.Context) error {
-	events, err := handler.Queries.ListAskRepairEvents(ctx, askRepairBatch)
-	if err != nil {
-		return err
-	}
 	var failures []error
-	for _, event := range events {
-		if err := handler.admitAskRepair(ctx, event); err != nil {
-			slog.Warn("ask repair admission failed", "event_id", uuidToString(event.ID), "error", err)
-			failures = append(failures, err)
+	acted := 0
+	after := pgtype.UUID{}
+	for page := 0; page < askRepairScanPages && acted < askRepairBatch; page++ {
+		events, err := handler.Queries.ListAskRepairEvents(ctx, db.ListAskRepairEventsParams{AfterID: after, BatchSize: askRepairBatch})
+		if err != nil {
+			return errors.Join(append(failures, err)...)
+		}
+		for _, event := range events {
+			held, err := handler.admitAskRepair(ctx, event)
+			if err != nil {
+				slog.Warn("ask repair admission failed", "event_id", uuidToString(event.ID), "error", err)
+				failures = append(failures, err)
+			}
+			if !held {
+				acted++
+			}
+			after = event.ID
+		}
+		if len(events) < askRepairBatch {
+			break
 		}
 	}
 	return errors.Join(failures...)
@@ -65,8 +83,14 @@ func (handler *Handler) admitAskRepairs(ctx context.Context) error {
 
 // admitAskRepair writes the root row and enqueues the repair run in one
 // transaction, so a restart finds both or neither. A refusal rolls back only
-// the enqueue and records the failed root.
-func (handler *Handler) admitAskRepair(ctx context.Context, listed db.AskGuardEvent) error {
+// the enqueue and records the failed root. It reports held when the ask waits
+// for the person's open card or repair run (CHE-11131) and nothing changed.
+func (handler *Handler) admitAskRepair(ctx context.Context, listed db.AskGuardEvent) (held bool, err error) {
+	err = handler.admitAskRepairTx(ctx, listed, &held)
+	return held, err
+}
+
+func (handler *Handler) admitAskRepairTx(ctx context.Context, listed db.AskGuardEvent, held *bool) error {
 	transaction, err := handler.TxStarter.Begin(ctx)
 	if err != nil {
 		return err
@@ -103,6 +127,21 @@ func (handler *Handler) admitAskRepair(ctx context.Context, listed db.AskGuardEv
 	rootID := event.ID
 	if event.RootID.Valid {
 		rootID = event.RootID
+	}
+	// CHE-11131: an ask of an earlier run (its own root) merges per issue and
+	// person. An ask a repair run left keeps the root rule below.
+	if rootID == event.ID {
+		outcome, err := coalesceAskRepair(ctx, transaction, queries, event)
+		if err != nil {
+			return err
+		}
+		switch outcome {
+		case askRepairHeld:
+			*held = true
+			return nil
+		case askRepairSuperseded:
+			return transaction.Commit(ctx)
+		}
 	}
 	root, err := queries.InsertAskRepairRoot(ctx, db.InsertAskRepairRootParams{ID: rootID, WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, AgentID: task.AgentID})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -163,6 +202,74 @@ func (handler *Handler) admitAskRepair(ctx context.Context, listed db.AskGuardEv
 	}
 	handler.TaskService.PublishTaskEnqueued(ctx, repair)
 	return nil
+}
+
+type askRepairCoalesce int
+
+const (
+	askRepairProceed askRepairCoalesce = iota
+	askRepairHeld
+	askRepairSuperseded
+)
+
+// coalesceAskRepair (CHE-11131) decides, for an ask of an earlier run, whether
+// it still needs its own repair run. The person is the event's member, or the
+// one member its source mentions; an ask with no single person proceeds as
+// before. A card to the person on the issue, opened after the ask and
+// answered, supersedes it: the server clears the ask. An open card to the
+// person, or another admitted repair run for the same person on the issue,
+// holds it: a second run would send a second card. A transaction lock per
+// issue keeps two passes from admitting two asks of one person at once.
+func coalesceAskRepair(ctx context.Context, transaction pgx.Tx, queries *db.Queries, event db.AskGuardEvent) (askRepairCoalesce, error) {
+	person := askRepairPerson(event.MemberID, event.SourceText.String)
+	if !person.Valid {
+		return askRepairProceed, nil
+	}
+	if _, err := transaction.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('ask-repair:' || $1::text, 0))`, uuidToString(event.IssueID)); err != nil {
+		return askRepairProceed, err
+	}
+	card, err := queries.GetAnsweredAskCardSince(ctx, db.GetAnsweredAskCardSinceParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, HumanUserID: person, AskedAt: event.CreatedAt})
+	if err == nil {
+		if err := queries.ClearSupersededAskGuardEvent(ctx, db.ClearSupersededAskGuardEventParams{ID: event.ID, WorkspaceID: event.WorkspaceID}); err != nil {
+			return askRepairProceed, err
+		}
+		slog.Info("ask repair superseded by an answered card", "event_id", uuidToString(event.ID), "request_id", uuidToString(card))
+		return askRepairSuperseded, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return askRepairProceed, err
+	}
+	open, err := queries.HasOpenAskCard(ctx, db.HasOpenAskCardParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, HumanUserID: person})
+	if err != nil || open {
+		return askRepairHeld, err
+	}
+	admitted, err := queries.ListAdmittedAskRepairRootAsks(ctx, db.ListAdmittedAskRepairRootAsksParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, RootID: event.ID})
+	if err != nil {
+		return askRepairProceed, err
+	}
+	for _, other := range admitted {
+		if askRepairPerson(other.MemberID, other.Source) == person {
+			return askRepairHeld, nil
+		}
+	}
+	return askRepairProceed, nil
+}
+
+// askRepairPerson is the person an ask is for: the event's member, else the
+// one member its source mentions. Zero or several mentioned members give none.
+func askRepairPerson(member pgtype.UUID, source string) pgtype.UUID {
+	if member.Valid {
+		return member
+	}
+	var person pgtype.UUID
+	for _, id := range askguard.MentionedMembers(source) {
+		parsed := parseUUID(id)
+		if person.Valid && person != parsed {
+			return pgtype.UUID{}
+		}
+		person = parsed
+	}
+	return person
 }
 
 // askRepairMessage is the repair run's message: the exact request command and

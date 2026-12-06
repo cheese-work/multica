@@ -593,6 +593,7 @@ func (s *IssueWakeupService) saveTx(ctx context.Context, issueID, member, source
 	}
 	onTimeout := pgtype.Text{String: in.OnTimeout, Valid: in.OnTimeout != ""}
 	var condition []byte
+	var priorChecks string
 	if hasWakeupCondition(in.Condition) {
 		normalized, hints, e := validateCondition(ctx, tx, issue, in.Condition)
 		if e != nil {
@@ -600,7 +601,8 @@ func (s *IssueWakeupService) saveTx(ctx context.Context, issueID, member, source
 		}
 		condition, in.EventTypes = normalized, hints
 		if !existingID.Valid {
-			if err := refuseRepeatChecksFinished(ctx, tx, issueID, source, condition); err != nil {
+			priorChecks, err = refuseRepeatChecksFinished(ctx, tx, issueID, source, condition)
+			if err != nil {
 				return out, err
 			}
 		}
@@ -748,6 +750,7 @@ func (s *IssueWakeupService) saveTx(ctx context.Context, issueID, member, source
 		return out, err
 	}
 	if len(out.Condition) > 0 && conditionFiresOnChange(out.Condition) {
+		out.ConditionState = priorChecks
 		if err := s.baselineCondition(ctx, tx, q, out, now); err != nil {
 			return out, err
 		}
@@ -2078,6 +2081,9 @@ func (s *IssueWakeupService) dispatch(ctx context.Context, prev db.IssueWakeup) 
 		task, err = q.CreateWakeupTask(ctx, db.CreateWakeupTaskParams{ID: taskID, HeadSha: pgtype.Text{String: headSHA, Valid: headSHA != ""}, IsLeaderTask: pgtype.Bool{Bool: leader, Valid: true}, SquadID: squadID, UsageSquadID: usageSquadID, AgentID: w.AgentID, RuntimeID: agent.RuntimeID, IssueID: w.IssueID, Priority: priorityToInt(issue.Priority), TriggerCommentID: w.ParentCommentID, TriggerSummary: pgtype.Text{String: "Wakeup: " + truncateForSummary(w.Instruction, 160), Valid: true}, HandoffNote: pgtype.Text{String: noteText, Valid: true}, OriginatorUserID: w.CreatedBy, AccountableUserID: w.CreatedBy, OriginatorSource: pgtype.Text{String: "trigger_owner", Valid: true}, TriggerEvidenceKind: pgtype.Text{String: "issue_wakeup", Valid: true}, TriggerEvidenceRefID: w.ID, DelegatedFromTaskID: w.SourceTaskID, WakeupStep: w.WorkflowStep, WakeupContext: contextJSON, RuntimeMcpOverlay: overlay.Overlay, RuntimeConnectedApps: overlay.ConnectedApps})
 		if err == nil {
 			err = noteRunInserted(ctx, q, w.IssueID, task.ID)
+		}
+		if err == nil {
+			err = signalAdmittedOverdueRun(ctx, q, w.IssueID)
 		}
 	}
 	if err != nil {

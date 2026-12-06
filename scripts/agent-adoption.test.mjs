@@ -204,7 +204,8 @@ test("each agent-facing PR gets one line: feature, what agents change, owner", (
 
 test("a PR is listed once, and never again when an earlier adoption issue listed it", () => {
   const twice = buildDaily({ prev, next, prs: [agentPr, agentPr] });
-  assert.equal(twice.body.match(/- #12 /g).length, 1);
+  const rows = /## Agent-facing PRs\n([\s\S]*?)(?=\n## |$)/.exec(twice.body)[1];
+  assert.equal(rows.match(/^- #12 /gm).length, 1);
   const out = buildDaily({ prev, next, prs: [agentPr, otherAgentPr], seen: new Set([12]) });
   assert.deepEqual(out.prs, [15]);
   assert.equal(buildDaily({ prev, next, prs: [agentPr], seen: new Set([12]) }).issue, false);
@@ -232,6 +233,49 @@ test("the body is ready: marker, Estimate first line, 3 numbered acceptance crit
   const criteria = /## Acceptance criteria\n([\s\S]*?)(?=\n## |$)/.exec(body)[1];
   assert.ok((criteria.match(/^\d+\. /gm) ?? []).length >= 3);
   for (const host of ["X99", "MBP", "C00"]) assert.match(body, new RegExp(`\\| ${host} \\|.*multica issue create --help.*--property`));
+});
+
+test("daily rows show each adoption mode, and only instruction or missing rows need an owner line", () => {
+  const withMode = (number, mode) => ({
+    ...agentPr,
+    number,
+    body: `Agent-facing: yes\nAdoption item: change ${number}${mode ? `\nAdoption mode: ${mode}` : ""}`,
+  });
+  const { body } = buildDaily({
+    prev,
+    next,
+    prs: [withMode(20, "default"), withMode(21, "refuse"), withMode(22, "none: no prior path"), withMode(23, "instruction: skill — product cannot default"), withMode(24, null)],
+  });
+  for (const [number, mode] of [[20, "default"], [21, "refuse"], [22, "none: no prior path"], [23, "instruction: skill — product cannot default"], [24, "missing"]]) {
+    assert.ok(rowOf(body, number).includes(`\n  - mode: ${mode}`), `#${number} mode`);
+  }
+  const ownerLines = /## Owner lines needed\n([\s\S]*?)(?=\n## |$)/.exec(body)[1];
+  assert.match(ownerLines, /#23/);
+  assert.match(ownerLines, /#24/);
+  assert.doesNotMatch(ownerLines, /#20|#21|#22/);
+  assert.match(body, /<!-- agent-adoption-mode: instruction=1 missing=1 total=5 -->/);
+  assert.match(body, /2 of 5 rows need an owner line; previous issue: not recorded/);
+  const withPrevious = buildDaily({
+    prev,
+    next,
+    prs: [withMode(20, "default")],
+    previousTally: { instruction: 2, missing: 1, total: 6 },
+  });
+  assert.match(withPrevious.body, /0 of 1 rows need an owner line; previous issue: 3 of 6/);
+});
+
+test("daily says no owner line is needed when every row has a non-instruction mode", () => {
+  const { body } = buildDaily({
+    prev,
+    next,
+    prs: [
+      { ...agentPr, body: "Agent-facing: yes\nAdoption item: default\nAdoption mode: default" },
+      { ...otherAgentPr, body: "Agent-facing: yes\nAdoption item: none\nAdoption mode: none: no old path" },
+    ],
+  });
+  assert.match(body, /No owner line is needed\./);
+  assert.match(body, /<!-- agent-adoption-mode: instruction=0 missing=0 total=2 -->/);
+  assert.match(body, /0 of 2 rows need an owner line; previous issue: not recorded/);
 });
 
 const issue = (sha, prs, created_at, title = `Agent adoption: C00 deploy ${sha.slice(0, 12)}`) => ({
@@ -267,6 +311,21 @@ test("lastAdoption returns no SHA when every page is read and none is an adoptio
   assert.equal(lastAdoption(pages()).sha, null);
 });
 
+test("lastAdoption reads a previous tally and keeps old issues without one readable", () => {
+  const legacy = issue("4".repeat(40), [7, 8], "2026-11-02T00:00:00Z");
+  const current = issue("5".repeat(40), [9], "2026-11-03T00:00:00Z");
+  current.description += "\n<!-- agent-adoption-mode: instruction=2 missing=1 total=6 -->";
+  const previous = lastAdoption(pages(pageOf([current])));
+  assert.equal(previous.sha, "5".repeat(40));
+  assert.deepEqual([...previous.prs], [9]);
+  assert.deepEqual(previous.tally, { instruction: 2, missing: 1, total: 6 });
+
+  const old = lastAdoption(pages(pageOf([legacy])));
+  assert.equal(old.sha, "4".repeat(40));
+  assert.deepEqual([...old.prs], [7, 8]);
+  assert.equal(old.tally, null);
+});
+
 test("lastAdoption fails closed on unreadable, malformed or never-ending history", () => {
   assert.throws(() => lastAdoption(() => "not json"));
   assert.throws(() => lastAdoption(() => JSON.stringify({ error: "x" })), /issues array/);
@@ -296,6 +355,16 @@ test("daily: an agent-facing PR since the last adoption opens exactly one issue"
   assert.equal(out.created, "CHE-900");
   assert.equal(d.created.length, 1);
   assert.match(d.created[0].body, /#12/);
+});
+
+test("daily: carries the previous mode tally into the new issue body", () => {
+  const previous = issue(prev, [3], "2026-11-01T00:00:00Z");
+  previous.description += "\n<!-- agent-adoption-mode: instruction=2 missing=1 total=6 -->";
+  const d = deps({ list: pages(pageOf([previous])) });
+
+  daily(d);
+
+  assert.match(d.created[0].body, /previous issue: 3 of 6/);
 });
 
 test("daily: the next run, with that issue now present, opens nothing", () => {

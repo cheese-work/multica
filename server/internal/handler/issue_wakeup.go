@@ -256,17 +256,7 @@ func (h *Handler) CreateIssueWakeup(w http.ResponseWriter, r *http.Request) {
 	var reviewRun db.AgentTaskQueue
 	handoff := false
 	if !existingID.Valid && actorType == "agent" {
-		if reviewRun, handoff = h.reviewHandoffWakeup(r.Context(), issue, source, in); handoff {
-			capped, err := h.capReviewHandoff(r.Context(), issue, reviewRun)
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, "could not count the review round")
-				return
-			}
-			if capped {
-				writeReviewRoundsCapped(w)
-				return
-			}
-		}
+		reviewRun, handoff = h.reviewHandoffWakeup(r.Context(), issue, source, in)
 	}
 	result, err := svc.Save(r.Context(), issue.ID, member, source, existingID, in)
 	if err != nil {

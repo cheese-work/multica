@@ -447,7 +447,7 @@ describe("estimateCost", () => {
       { model: "gemini-4-neon", input: 3, output: 15, cacheRead: 0.15, cacheWrite: 3 },
       { model: "gemini-4-hydrogen", input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 1.5 },
       { model: "gemini-4-argon", input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2 },
-      { model: "gemini-4-carbon", input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2 },
+      { model: "gemini-4-carbon", input: 4, output: 20, cacheRead: 0.2, cacheWrite: 4 },
       { model: "gemini-3.8-flash", input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0.75 },
       { model: "gemini-3.7-flash", input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0.75 },
       { model: "gemini-3.6-flash", input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0.75 },
@@ -497,7 +497,7 @@ describe("estimateCost", () => {
       ["Gemini 3.5 Flash-Lite", "gemini-3.5-flash-lite", 0.3],
       ["Gemini 3.1 Pro", "gemini-3.1-pro", 2],
       ["Gemini 4 Argon", "gemini-4-argon", 2],
-      ["Gemini 4 Carbon", "gemini-4-carbon", 2],
+      ["Gemini 4 Carbon", "gemini-4-carbon", 4],
       ["Gemini 4 Neon", "gemini-4-neon", 3],
       ["Gemini 4 Hydrogen", "gemini-4-hydrogen", 1.5],
     ] as const) {
@@ -507,6 +507,36 @@ describe("estimateCost", () => {
         expect(estimateCost({ ...zeroUsage, provider: "antigravity", model, input_tokens: 1_000_000 }), model).toBeCloseTo(price, 5);
       }
     }
+  });
+
+  it("applies Gemini >200K rates only when context_tier is explicitly over_200k and never infers tier", () => {
+    const baseRow = {
+      ...zeroUsage,
+      provider: "antigravity",
+      model: "gemini-4-carbon-high",
+      input_tokens: 500_000,
+      output_tokens: 50_000,
+      cache_read_tokens: 1_000_000,
+      cache_write_tokens: 100_000,
+    };
+    // Without context_tier, cumulative >200K input tokens keep the <=200K rate:
+    // 0.5*4 + 0.05*20 + 1.0*0.2 + 0.1*4 = 2.0 + 1.0 + 0.2 + 0.4 = 3.6
+    expect(estimateCost(baseRow)).toBeCloseTo(3.6, 5);
+    // Explicit over_200k uses 8 / 30 / 0.4 / 8:
+    // 0.5*8 + 0.05*30 + 1.0*0.4 + 0.1*8 = 4.0 + 1.5 + 0.4 + 0.8 = 6.7
+    expect(estimateCost({ ...baseRow, context_tier: "over_200k" })).toBeCloseTo(6.7, 5);
+    expect(
+      estimateCost({
+        ...zeroUsage,
+        provider: "antigravity",
+        model: "gemini-4-neon-high",
+        input_tokens: 100_000,
+        output_tokens: 20_000,
+        cache_read_tokens: 1_000_000,
+        cache_write_tokens: 50_000,
+        context_tier: "over_200k",
+      }),
+    ).toBeCloseTo(1.65, 5);
   });
 
   it("resolves Antigravity Claude effort suffixes and display labels at the base tier", () => {

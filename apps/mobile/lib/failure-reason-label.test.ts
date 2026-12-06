@@ -46,6 +46,15 @@ describe("failureReasonKey", () => {
     expect(serverReasons.filter((reason) => !REASONS.has(reason))).toEqual([]);
   });
 
+  it("labels a provider policy refusal", () => {
+    expect(failureReasonKey("agent_error.provider_policy_refusal")).toBe(
+      "failure_reason.agent_error_provider_policy_refusal",
+    );
+    expect(runFailureBadgeLabel("agent_error.provider_policy_refusal", tEn)).toBe(
+      "Safety refusal",
+    );
+  });
+
   it("falls back to a user-friendly unknown reason", () => {
     expect(failureReasonKey("not_known_yet")).toBe(
       "failure_reason.default",

@@ -21,20 +21,74 @@ import (
 // Only that line is read,
 // so a quoted verdict further down never counts.
 var verdictLineRE = regexp.MustCompile("^\\*\\*Verdict:\\s*([A-Za-z][A-Za-z ]*?)\\*\\*.*?\\bhead\\s+`([^`\\s]+)`")
+var multilineVerdictRE = regexp.MustCompile(`^Verdict:\s*([A-Za-z][A-Za-z ]*?)(?:\s+\([^\n]*\))?\s*$`)
+var verdictFieldRE = regexp.MustCompile(`^(Reviewer|Signed|Head SHA|Reviewed head):\s*(.*?)\s*$`)
 
 // parseVerdict returns the verdict word and head of a first-hand verdict
 // comment. A line carrying ", signed by" is a relay of someone else's verdict;
 // the relaying agent did not sign it, so it is not one.
 func parseVerdict(content string) (word, head string, ok bool) {
+	word, head, _, ok = parseVerdictAttestation(content)
+	return word, head, ok
+}
+
+// parseVerdictAttestation also returns a Reviewer when the explicit multiline
+// format is used. Its Signed line is an attestation field; signer identity is
+// still established by the authenticated comment and source task below.
+func parseVerdictAttestation(content string) (word, head, reviewer string, ok bool) {
 	first, _, _ := strings.Cut(strings.TrimSpace(content), "\n")
 	if strings.Contains(strings.ToLower(first), "signed by") {
-		return "", "", false
+		return "", "", "", false
 	}
 	m := verdictLineRE.FindStringSubmatch(first)
-	if m == nil {
-		return "", "", false
+	if m != nil {
+		return strings.ToUpper(strings.TrimSpace(m[1])), m[2], "", true
 	}
-	return strings.ToUpper(strings.TrimSpace(m[1])), m[2], true
+	line := multilineVerdictRE.FindStringSubmatch(first)
+	if line == nil {
+		return "", "", "", false
+	}
+	word = strings.ToUpper(strings.TrimSpace(line[1]))
+	fields := map[string]string{}
+	fenced := false
+	for _, row := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(row)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			fenced = !fenced
+			continue
+		}
+		if fenced || strings.HasPrefix(trimmed, ">") {
+			continue
+		}
+		field := verdictFieldRE.FindStringSubmatch(trimmed)
+		if field != nil {
+			if _, exists := fields[field[1]]; exists {
+				if word != "PASS" {
+					continue
+				}
+				return word, fields["Head SHA"], "", false
+			}
+			fields[field[1]] = strings.TrimSpace(field[2])
+		}
+	}
+	sha := fields["Head SHA"]
+	if sha != "" && fields["Reviewed head"] != "" {
+		return "", "", "", false
+	}
+	if sha == "" {
+		sha = fields["Reviewed head"]
+	}
+	reviewer = strings.TrimSuffix(strings.SplitN(fields["Reviewer"], " (", 2)[0], ".")
+	if word != "PASS" {
+		return word, sha, reviewer, false
+	}
+	if fields["Reviewer"] == "" || fields["Signed"] == "" || sha == "" {
+		return word, sha, reviewer, false
+	}
+	if strings.TrimSpace(reviewer) == "" {
+		return word, sha, reviewer, false
+	}
+	return word, sha, reviewer, true
 }
 
 // LabOf names the lab behind an agent from its model, else its runtime

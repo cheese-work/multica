@@ -150,6 +150,9 @@ func Classify(rawError string) Reason {
 		return ReasonAgentUnknown
 	}
 	lower := strings.ToLower(trimmed)
+	if ProviderPolicyRefusalCompletion(trimmed) {
+		return ReasonAgentProviderPolicyRefusal
+	}
 	if ResponseProtectionUnavailable(lower) {
 		return ReasonAPIInvalidRequest
 	}
@@ -767,6 +770,12 @@ var legacyClaudeCodeModelNotFoundReasons = map[string]bool{
 // reporting.
 func NormalizeDaemonReason(reason, rawError string) Reason {
 	rawError = WithoutCodebuddyProtocolSummary(rawError)
+	switch Reason(reason) {
+	case "", "agent_error", ReasonAgentUnknown, ReasonAgentProcessFailure:
+		if ProviderPolicyRefusalCompletion(rawError) {
+			return ReasonAgentProviderPolicyRefusal
+		}
+	}
 	if ResponseProtectionUnavailable(rawError) {
 		return ReasonAPIInvalidRequest
 	}

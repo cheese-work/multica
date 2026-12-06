@@ -85,6 +85,9 @@ func (s *TaskService) EnqueueAppDecisionRun(ctx context.Context, issueID, agentI
 	if err := noteRunInserted(ctx, q, issue.ID, task.ID); err != nil {
 		return err
 	}
+	if err := signalAdmittedOverdueRun(ctx, q, issue.ID); err != nil {
+		return err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit decision run: %w", err)
 	}
