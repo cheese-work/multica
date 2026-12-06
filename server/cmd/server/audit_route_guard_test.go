@@ -38,23 +38,35 @@ var auditAdminPrefixes = map[string]bool{
 // auditedRoutes maps "METHOD /pattern" to the audit kind its handler writes
 // in the mutation's transaction.
 var auditedRoutes = map[string]string{
-	"PUT /api/workspaces/{id}/":                                "workspace.update",
-	"PATCH /api/workspaces/{id}/":                              "workspace.update",
-	"PUT /api/agents/{id}/":                                    "agent.update",
-	"PUT /api/agents/{id}/env":                                 "agent.env.update",
-	"PATCH /api/agents/{id}/env":                               "agent.env.update",
-	"DELETE /api/runtimes/{runtimeId}/":                        "runtime.delete",
-	"POST /api/runtimes/{runtimeId}/unbind-agents-and-delete":  "runtime.delete",
-	"POST /api/runtimes/{runtimeId}/archive-agents-and-delete": "runtime.delete",
-	"POST /api/runtimes/{runtimeId}/revoke-workspace-access":   "runtime.access.revoke",
+	"PUT /api/workspaces/{id}/":                                        "workspace.update",
+	"PATCH /api/workspaces/{id}/":                                      "workspace.update",
+	"PUT /api/agents/{id}/":                                            "agent.update",
+	"PUT /api/agents/{id}/env":                                         "agent.env.update",
+	"PATCH /api/agents/{id}/env":                                       "agent.env.update",
+	"DELETE /api/runtimes/{runtimeId}/":                                "runtime.delete",
+	"POST /api/runtimes/{runtimeId}/unbind-agents-and-delete":          "runtime.delete",
+	"POST /api/runtimes/{runtimeId}/archive-agents-and-delete":         "runtime.delete",
+	"POST /api/runtimes/{runtimeId}/revoke-workspace-access":           "runtime.access.revoke",
+	"POST /api/workspaces/{id}/browser-login-leases":                   "browser.lease.start",
+	"POST /api/workspaces/{id}/browser-login-leases/{leaseId}/release": "browser.lease.end",
+	"POST /api/workspaces/{id}/browser-login-leases/{leaseId}/renew":   "browser.lease.start",
+	"PUT /api/workspaces/{id}/guard-policy":                            "workspace.guard_policy.update",
+	"POST /api/projects/{id}/wakeup-definitions/":                      "project.wakeup_definition.create",
+	"PUT /api/projects/{id}/wakeup-definitions/{rule}":                 "project.wakeup_definition.update",
+	"DELETE /api/projects/{id}/wakeup-definitions/{rule}":              "project.wakeup_definition.delete",
 }
 
 // auditExemptRoutes need no audit row, with the reason.
 var auditExemptRoutes = map[string]string{
 	"DELETE /api/workspaces/{id}/": "workspace deletion removes the workspace's audit rows in the same tx (audit_workspace_delete)",
 
-	"POST /api/runtimes/affected/dismiss": "a banner dismissal is a personal view preference; no workspace setting, credential or grant changes",
-	"POST /api/runtimes/affected/reopen":  "a banner dismissal is a personal view preference; no workspace setting, credential or grant changes",
+	"POST /api/runtimes/affected/dismiss":                             "a banner dismissal is a personal view preference; no workspace setting, credential or grant changes",
+	"POST /api/runtimes/affected/reopen":                              "a banner dismissal is a personal view preference; no workspace setting, credential or grant changes",
+	"POST /api/projects/{id}/wakeup-definitions/preview":              "preview resolves a candidate without persisting a project mutation",
+	"POST /api/cloud-subscriptions/autopilot-addon/checkout-sessions": "billing provider records the add-on checkout; this opens a payment session without mutating workspace settings or agent access",
+	"POST /api/cloud-subscriptions/plan-changes":                      "billing provider is the subscription ledger; the plan change does not mutate workspace settings, credentials or agent access",
+	"POST /api/cloud-subscriptions/plan-changes/preview":              "preview resolves provider pricing without persisting a subscription change",
+	"POST /api/workspaces/{id}/guard-policy/challenge":                "issues a single-use passkey challenge for a proposed edit; the guard policy changes only after the separately audited signed update",
 }
 
 // auditPendingL5b lists in-scope admin routes whose audit kind is not wired
