@@ -118,6 +118,7 @@ func (s *TaskService) EnqueueIssueRunInTx(ctx context.Context, q *db.Queries, is
 		return pgtype.UUID{}, nil, fmt.Errorf("check pending run: %w", err)
 	}
 	txCtx, notifyAfterCommit := deferEnqueuedTaskHook(ctx)
+	txCtx, absorbedCancelled := withAbsorbedCancelledCollector(txCtx)
 	task, attr, err := s.enqueueIssueTaskWithQueriesAndOverlay(txCtx, q, issue, triggerCommentID, nil, false, "", actorUserID, pgtype.UUID{}, pgtype.Timestamptz{}, OriginDerived, overlay)
 	if err != nil {
 		return pgtype.UUID{}, nil, err
@@ -126,6 +127,9 @@ func (s *TaskService) EnqueueIssueRunInTx(ctx context.Context, q *db.Queries, is
 	return task.ID, func() {
 		notifyAfterCommit()
 		after.RecordHumanDelegation(ctx, attr)
+		if len(absorbedCancelled.tasks) > 0 {
+			after.BroadcastCancelledTasks(ctx, util.UUIDToString(issue.WorkspaceID), absorbedCancelled.tasks)
+		}
 		after.PublishTaskEnqueued(ctx, task)
 	}, nil
 }
@@ -188,7 +192,8 @@ func (s *TaskService) EnqueueSquadLeaderRunInTx(ctx context.Context, q *db.Queri
 		return pgtype.UUID{}, nil, err
 	}
 	params.FreshRerun = pgtype.Bool{Bool: false, Valid: true}
-	task, err := s.enqueuePreparedInTx(ctx, q, issue, params, OriginDerived, "squad leader callback")
+	txCtx, absorbedCancelled := withAbsorbedCancelledCollector(ctx)
+	task, err := s.enqueuePreparedInTx(txCtx, q, issue, params, OriginDerived, "squad leader callback")
 	if err != nil {
 		return pgtype.UUID{}, nil, err
 	}
@@ -196,6 +201,9 @@ func (s *TaskService) EnqueueSquadLeaderRunInTx(ctx context.Context, q *db.Queri
 	return task.ID, func() {
 		notifyTaskEnqueued(ctx, task)
 		after.RecordHumanDelegation(ctx, attr)
+		if len(absorbedCancelled.tasks) > 0 {
+			after.BroadcastCancelledTasks(ctx, util.UUIDToString(issue.WorkspaceID), absorbedCancelled.tasks)
+		}
 		after.PublishTaskEnqueued(ctx, task)
 	}, nil
 }
@@ -248,4 +256,70 @@ func (s *TaskService) EnqueueWorkflowSquadLeaderRunInTx(ctx context.Context, q *
 			slog.Warn("promote workflow squad handoff failed", "task_id", util.UUIDToString(task.ID), "error", err)
 		}
 	}, nil
+}
+
+type absorbedCancelledCollector struct {
+	tasks []db.AgentTaskQueue
+}
+
+type absorbedCancelledKey struct{}
+
+func withAbsorbedCancelledCollector(ctx context.Context) (context.Context, *absorbedCancelledCollector) {
+	c := &absorbedCancelledCollector{}
+	return context.WithValue(ctx, absorbedCancelledKey{}, c), c
+}
+
+func recordAbsorbedCancelledTasks(ctx context.Context, tasks []db.AgentTaskQueue) {
+	if len(tasks) == 0 {
+		return
+	}
+	if c, ok := ctx.Value(absorbedCancelledKey{}).(*absorbedCancelledCollector); ok {
+		c.tasks = append(c.tasks, tasks...)
+	}
+}
+
+func isStepTask(task db.AgentTaskQueue) bool {
+	return !task.TriggerCommentID.Valid || task.TriggerKind.String == TriggerKindStatusHandoff
+}
+
+// absorbQueuedCommentSiblingsInTx cancels any queued same-head, same-squad-role
+// comment runs for (issue_id, agent_id) and folds their trigger and coalesced
+// comment IDs into the newly inserted queued step/direct task in the same
+// transaction (CHE-11109).
+func absorbQueuedCommentSiblingsInTx(ctx context.Context, q *db.Queries, stepTask db.AgentTaskQueue) (db.AgentTaskQueue, []db.AgentTaskQueue, error) {
+	if stepTask.Status != "queued" || !stepTask.IssueID.Valid || !stepTask.AgentID.Valid || !isStepTask(stepTask) {
+		return stepTask, nil, nil
+	}
+	cancelled, err := q.CancelQueuedCommentSiblingsForStepTask(ctx, stepTask.ID)
+	if err != nil {
+		return stepTask, nil, fmt.Errorf("cancel queued comment siblings: %w", err)
+	}
+	if len(cancelled) == 0 {
+		return stepTask, nil, nil
+	}
+	if err := SettleTerminalTaskState(ctx, q, cancelled...); err != nil {
+		return stepTask, nil, err
+	}
+	var absorbed []pgtype.UUID
+	for _, c := range cancelled {
+		if c.TriggerCommentID.Valid {
+			absorbed = append(absorbed, c.TriggerCommentID)
+		}
+		for _, cid := range c.CoalescedCommentIds {
+			if cid.Valid {
+				absorbed = append(absorbed, cid)
+			}
+		}
+	}
+	if len(absorbed) > 0 {
+		updated, err := q.AppendCoalescedCommentsToTask(ctx, db.AppendCoalescedCommentsToTaskParams{
+			TaskID:     stepTask.ID,
+			CommentIds: absorbed,
+		})
+		if err != nil {
+			return stepTask, nil, fmt.Errorf("append absorbed comments to step task: %w", err)
+		}
+		stepTask = updated
+	}
+	return stepTask, cancelled, nil
 }

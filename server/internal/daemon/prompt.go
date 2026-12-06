@@ -432,14 +432,23 @@ func buildPromptBodyWithOptions(task Task, provider string, opts promptOpts) str
 		}
 		b.WriteString("\n")
 	}
-	// The issue read and the comment scan below are independent, so this line
-	// asks for them in one turn rather than ordering them (MUL-9919, MUL-10028).
+	// Read the issue and comment history, then render any coalesced comment
+	// obligations folded into this step/assignment run (CHE-11109).
 	fmt.Fprintf(&b, "Read the issue with `multica issue get %s --output json` in the same turn as the comment scan below (workflow step 2), then complete the task.\n", task.IssueID)
 	// Workflow step 2 owns the catch-up rule for every issue turn; this line
 	// only hands over the commands. It used to add "(assignment-triggered tasks
 	// treat the read as mandatory)", which read as if comment-triggered turns
 	// did not (MUL-6984).
 	fmt.Fprintf(&b, "For comment history, workflow step 2 applies. Scan the threads first with `multica issue comment list %s --roots-only --summary --compact --output json`, then expand only what matters with `--thread <thread-id> --tail 30`. For `--since` incremental polling, pagination, and folding, see `multica issue comment list --help`.\n", task.IssueID)
+	if len(task.CoalescedComments) > 0 || len(task.CoalescedCommentIDs) > 0 {
+		b.WriteString("\n")
+		writeCoalescedCommentsSection(&b, task, false, true)
+		if targets := stepCoalescedReplyThreads(task); len(targets) >= 2 {
+			b.WriteString(execenv.BuildMultiThreadCommentReplyInstructions(task.IssueID, targets, taskIsSquadLeader(task)))
+		} else if len(targets) == 1 {
+			b.WriteString(execenv.BuildCommentReplyInstructions(provider, task.IssueID, targets[0].ParentID, taskIsSquadLeader(task)))
+		}
+	}
 	return b.String()
 }
 
@@ -678,82 +687,7 @@ func buildCommentPromptWithOptions(task Task, provider string, opts promptOpts) 
 		// (they may span multiple threads — review should-fix #3); fall back to
 		// a thread-agnostic issue-wide fetch hint for old servers that only send
 		// the ids.
-		if len(task.CoalescedComments) > 0 {
-			editedCoalesced := 0
-			fmt.Fprintf(&b, "This run also covers %d earlier comment(s) posted before it started — you must read and address them too, not just the one above. They may be in different threads, so each is reproduced here with its own thread:\n\n", len(task.CoalescedComments))
-			for _, cc := range task.CoalescedComments {
-				authorLabel := "A user"
-				if cc.AuthorType == "system" {
-					authorLabel = "The platform"
-				} else if cc.AuthorType == "agent" {
-					name := cc.AuthorName
-					if name == "" {
-						name = "another agent"
-					}
-					authorLabel = fmt.Sprintf("Another agent (%s)", name)
-				} else if cc.AuthorName != "" {
-					authorLabel = cc.AuthorName
-				}
-				fmt.Fprintf(&b, "- comment %s", cc.ID)
-				if cc.CreatedAt != "" {
-					fmt.Fprintf(&b, " (%s, %s)", authorLabel, cc.CreatedAt)
-				} else {
-					fmt.Fprintf(&b, " (%s)", authorLabel)
-				}
-				if cc.ThreadID != "" {
-					fmt.Fprintf(&b, " [thread %s]", cc.ThreadID)
-				}
-				if resumed && cc.EditedAt != "" {
-					editedCoalesced++
-					fmt.Fprintf(&b, " [EDITED at %s", cc.EditedAt)
-					if cc.Revision > 0 {
-						fmt.Fprintf(&b, ", revision %d", cc.Revision)
-					}
-					b.WriteString(" — current version]")
-				}
-				b.WriteString(":\n")
-				fmt.Fprintf(&b, "  > %s\n", strings.ReplaceAll(strings.TrimSpace(cc.Content), "\n", "\n  > "))
-			}
-			if editedCoalesced > 0 {
-				fmt.Fprintf(&b, "\n%d comment(s) above marked EDITED changed after your previous run in this session started. Your session history may still contain earlier versions of them. %s\n", editedCoalesced, editedCommentGuidance)
-			}
-			fmt.Fprintf(&b, "\nIf you need the surrounding discussion for any of them, fetch its thread with `multica issue comment list %s --thread <thread-id> --tail 30 --compact --output json` using the thread id shown above.\n\n", task.IssueID)
-		} else if len(task.CoalescedCommentIDs) > 0 {
-			// MUL-5442: this fallback used to send the agent at `--recent 30`.
-			// That flag caps THREADS, not comments, and every returned thread
-			// carries all of its descendants — so on an issue with fewer than 30
-			// root threads it returned the entire comment history to locate a
-			// handful of ids. It also contradicted the brief's own catch-up step,
-			// which tells the agent to read in two bounded steps and never make
-			// one bulk pull (MUL-5372): the platform was recommending exactly the
-			// shape it forbids elsewhere.
-			//
-			// The replacement is a per-id lookup, which is what makes it
-			// deterministic: `--thread` accepts ANY comment id, reply or root, and
-			// the server resolves it to the containing thread. So each id can be
-			// fetched directly and bounded, without knowing its thread and without
-			// guessing which threads look recent.
-			//
-			// `--since` is only a prefetch, never the guarantee. Two ways it can
-			// miss an id, so the per-id pass below is unconditional:
-			//   - A retry inherits the previous attempt's coalesced_comment_ids
-			//     verbatim (queries/agent.sql RetryTask), while the anchor is
-			//     recomputed from the last STARTED task's started_at
-			//     (the resumed run, via GetLastTaskSession). An inherited id can
-			//     therefore predate the anchor.
-			//   - The anchor is only populated when some comment landed after it,
-			//     which is independent of where these ids sit.
-			// It is also not a precise fetch in the other direction: the window
-			// carries the trigger comment and unrelated comments too.
-			fmt.Fprintf(&b, "This run also covers %d earlier comment(s) posted before it started — you must read and address every one of them, not just the one above: %s. They may be in DIFFERENT threads, so do not assume they share the triggering thread.\n\n",
-				len(task.CoalescedCommentIDs), strings.Join(task.CoalescedCommentIDs, ", "))
-			if task.NewCommentsSince != "" {
-				fmt.Fprintf(&b, "Start with `multica issue comment list %s --since %s --compact --output json`. Treat that as a candidate window, not a guarantee — it also carries unrelated comments, and a retried run can carry ids older than the window. Check every id above against the result.\n\n",
-					task.IssueID, task.NewCommentsSince)
-			}
-			fmt.Fprintf(&b, "Fetch each id you still need directly: `multica issue comment list %s --thread <comment-id> --tail 30 --compact --output json`. `--thread` accepts a reply id, not just a thread root, so you do not need to know which thread the comment lives in. If it is older than those 30 replies, page back with the `Next reply cursor` values (`--before` / `--before-id`) until it appears. Do not finish this turn until every id above is accounted for.\n\n",
-				task.IssueID)
-		}
+		writeCoalescedCommentsSection(&b, task, resumed, false)
 	}
 	// Explicitly selected skills ride the same claim-scoped refs as chat: the
 	// member's slash-link picks, resolved to their on-disk names, shown once
@@ -888,6 +822,102 @@ func commentReplyThreads(task Task) []execenv.ThreadReplyTarget {
 
 	if len(order) <= 1 {
 		return nil
+	}
+	targets := make([]execenv.ThreadReplyTarget, 0, len(order))
+	for _, tid := range order {
+		targets = append(targets, execenv.ThreadReplyTarget{ThreadID: tid, ParentID: parentByThread[tid]})
+	}
+	return targets
+}
+
+// writeCoalescedCommentsSection renders coalesced comment obligations for both
+// comment-triggered runs and step/assignment runs that absorbed cross-thread
+// comments (CHE-11109).
+func writeCoalescedCommentsSection(b *strings.Builder, task Task, resumed, stepRun bool) {
+	if len(task.CoalescedComments) > 0 {
+		editedCoalesced := 0
+		if stepRun {
+			fmt.Fprintf(b, "This run also covers %d comment(s) posted before it started — read and address every one of them in addition to the step/assignment above. They may be in different threads, so each is reproduced here with its own thread:\n\n", len(task.CoalescedComments))
+		} else {
+			fmt.Fprintf(b, "This run also covers %d earlier comment(s) posted before it started — you must read and address them too, not just the one above. They may be in different threads, so each is reproduced here with its own thread:\n\n", len(task.CoalescedComments))
+		}
+		for _, cc := range task.CoalescedComments {
+			authorLabel := "A user"
+			if cc.AuthorType == "system" {
+				authorLabel = "The platform"
+			} else if cc.AuthorType == "agent" {
+				name := cc.AuthorName
+				if name == "" {
+					name = "another agent"
+				}
+				authorLabel = fmt.Sprintf("Another agent (%s)", name)
+			} else if cc.AuthorName != "" {
+				authorLabel = cc.AuthorName
+			}
+			fmt.Fprintf(b, "- comment %s", cc.ID)
+			if cc.CreatedAt != "" {
+				fmt.Fprintf(b, " (%s, %s)", authorLabel, cc.CreatedAt)
+			} else {
+				fmt.Fprintf(b, " (%s)", authorLabel)
+			}
+			if cc.ThreadID != "" {
+				fmt.Fprintf(b, " [thread %s]", cc.ThreadID)
+			}
+			if resumed && cc.EditedAt != "" {
+				editedCoalesced++
+				fmt.Fprintf(b, " [EDITED at %s", cc.EditedAt)
+				if cc.Revision > 0 {
+					fmt.Fprintf(b, ", revision %d", cc.Revision)
+				}
+				b.WriteString(" — current version]")
+			}
+			b.WriteString(":\n")
+			fmt.Fprintf(b, "  > %s\n", strings.ReplaceAll(strings.TrimSpace(cc.Content), "\n", "\n  > "))
+		}
+		if editedCoalesced > 0 {
+			fmt.Fprintf(b, "\n%d comment(s) above marked EDITED changed after your previous run in this session started. Your session history may still contain earlier versions of them. %s\n", editedCoalesced, editedCommentGuidance)
+		}
+		fmt.Fprintf(b, "\nIf you need the surrounding discussion for any of them, fetch its thread with `multica issue comment list %s --thread <thread-id> --tail 30 --compact --output json` using the thread id shown above.\n\n", task.IssueID)
+		return
+	}
+	if len(task.CoalescedCommentIDs) > 0 {
+		if stepRun {
+			fmt.Fprintf(b, "This run also covers %d comment(s) posted before it started — read and address every one of them in addition to the step/assignment above: %s. They may be in DIFFERENT threads.\n\n",
+				len(task.CoalescedCommentIDs), strings.Join(task.CoalescedCommentIDs, ", "))
+		} else {
+			fmt.Fprintf(b, "This run also covers %d earlier comment(s) posted before it started — you must read and address every one of them, not just the one above: %s. They may be in DIFFERENT threads, so do not assume they share the triggering thread.\n\n",
+				len(task.CoalescedCommentIDs), strings.Join(task.CoalescedCommentIDs, ", "))
+		}
+		if task.NewCommentsSince != "" {
+			fmt.Fprintf(b, "Start with `multica issue comment list %s --since %s --compact --output json`. Treat that as a candidate window, not a guarantee — it also carries unrelated comments, and a retried run can carry ids older than the window. Check every id above against the result.\n\n",
+				task.IssueID, task.NewCommentsSince)
+		}
+		fmt.Fprintf(b, "Fetch each id you still need directly: `multica issue comment list %s --thread <comment-id> --tail 30 --compact --output json`. `--thread` accepts a reply id, not just a thread root, so you do not need to know which thread the comment lives in. If it is older than those 30 replies, page back with the `Next reply cursor` values (`--before` / `--before-id`) until it appears. Do not finish this turn until every id above is accounted for.\n\n",
+			task.IssueID)
+	}
+}
+
+// stepCoalescedReplyThreads groups a step/assignment run's coalesced comments
+// by root thread, picking the newest coalesced comment per thread as the reply
+// target. Status-handoff trigger comments are excluded (they are context only).
+func stepCoalescedReplyThreads(task Task) []execenv.ThreadReplyTarget {
+	if len(task.CoalescedComments) == 0 {
+		return nil
+	}
+	order := make([]string, 0, len(task.CoalescedComments))
+	parentByThread := make(map[string]string, len(task.CoalescedComments))
+	for _, cc := range task.CoalescedComments {
+		if cc.ID == "" {
+			continue
+		}
+		tid := cc.ThreadID
+		if tid == "" {
+			tid = cc.ID
+		}
+		if _, ok := parentByThread[tid]; !ok {
+			order = append(order, tid)
+		}
+		parentByThread[tid] = cc.ID
 	}
 	targets := make([]execenv.ThreadReplyTarget, 0, len(order))
 	for _, tid := range order {
