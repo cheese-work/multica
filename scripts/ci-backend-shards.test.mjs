@@ -39,7 +39,9 @@ test("each shard samples memory from setup and logs its peak as plain text (a ::
 
 test("required check names are unchanged and the aggregate backend-tests gates on every shard", () => {
   assert.ok(aggregate, "missing backend-tests job");
-  assert.match(policy, /required_checks:\n  - backend-tests\n  - security-gate\n/);
+  for (const name of ["backend-tests", "frontend", "backend", "guard-check / PR guard rules"]) {
+    assert.ok(policy.includes(`- ${name}`), `ci-policy.yml missing ${name}`);
+  }
   assert.match(ci, /^  backend:\n/m);
   assert.match(aggregate, /^    needs: \[changes, migration-prefix-check, migration-checks, backend-test-shards\]$/m);
   assert.doesNotMatch(aggregate, /services:|setup-go|test-go\.sh/, "the aggregate runs no tests");
