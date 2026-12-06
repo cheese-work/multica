@@ -1,0 +1,4733 @@
+{
+  "fork_main": "3d5c2bc8a70441f2b97326355c259bdb2dcd00be",
+  "upstream_v0_14_1": "49e38a0be816eccb2da9fe466aeda74e791cc410",
+  "merge_tree": {
+    "exit_code": 1,
+    "stdout": "0aa2d25aa5e2f7d382d1037201cad69d0ab2a55b\n.env.example\n.github/workflows/ci.yml\nAGENTS.md\nDockerfile\nSELF_HOSTING_ADVANCED.md\napps/docs/content/docs/cli.fr.mdx\napps/docs/content/docs/cli.ja.mdx\napps/docs/content/docs/cli.ko.mdx\napps/docs/content/docs/cli.mdx\napps/docs/content/docs/cli.zh.mdx\napps/docs/content/docs/environment-variables.fr.mdx\napps/docs/content/docs/environment-variables.ja.mdx\napps/docs/content/docs/environment-variables.ko.mdx\napps/docs/content/docs/environment-variables.mdx\napps/docs/content/docs/environment-variables.zh.mdx\napps/docs/content/docs/workflows.fr.mdx\napps/docs/content/docs/workflows.ja.mdx\napps/docs/content/docs/workflows.ko.mdx\napps/docs/content/docs/workflows.mdx\napps/docs/content/docs/workflows.zh-Hant.mdx\napps/docs/content/docs/workflows.zh.mdx\napps/mobile/data/realtime/chat-ws-updaters.test.ts\napps/mobile/lib/failure-reason-label.ts\napps/mobile/lib/run-failure-badge.ts\napps/mobile/locales/en/chat.json\napps/mobile/locales/en/issues.json\napps/mobile/locales/zh-Hans/chat.json\napps/mobile/locales/zh-Hans/issues.json\napps/mobile/locales/zh-Hant/chat.json\napps/mobile/locales/zh-Hant/issues.json\napps/web/app/(auth)/login/page.tsx\napps/web/app/auth/callback/page.test.tsx\napps/web/app/auth/callback/page.tsx\npackage.json\npackages/core/api/client.ts\npackages/core/api/schemas.ts\npackages/core/diagnostics/dev-recorder-realtime.test.tsx\npackages/core/issue-views/baseline.ts\npackages/core/issues/stores/view-store.ts\npackages/core/issues/ws-updaters.ts\npackages/core/package.json\npackages/core/realtime/use-realtime-sync-ws-instance.test.tsx\npackages/core/realtime/use-realtime-sync.ts\npackages/core/types/api.ts\npackages/ui/components/ui/calendar.test.tsx\npackages/views/agents/components/agent-access-settings.test.tsx\npackages/views/agents/components/agent-access-settings.tsx\npackages/views/agents/components/agent-advanced-settings.tsx\npackages/views/agents/components/agent-detail-inspector.tsx\npackages/views/agents/components/agent-detail-page.tsx\npackages/views/agents/components/tabs/task-failure.ts\npackages/views/agents/components/tabs/test-fixtures/server-failure-reasons.json\npackages/views/attachments/attachment-preview-page.test.tsx\npackages/views/auth/login-page.test.tsx\npackages/views/auth/login-page.tsx\npackages/views/chat/components/chat-input.test.tsx\npackages/views/chat/components/chat-message-list.test.tsx\npackages/views/chat/components/chat-message-list.tsx\npackages/views/common/task-transcript/agent-transcript-dialog.test.tsx\npackages/views/common/task-transcript/agent-transcript-dialog.tsx\npackages/views/editor/attachment-preview-modal.tsx\npackages/views/editor/content-editor.tsx\npackages/views/issues/components/comment-input.tsx\npackages/views/issues/components/issue-detail.test.tsx\npackages/views/issues/components/issue-detail.tsx\npackages/views/issues/components/issue-peek.test.tsx\npackages/views/issues/hooks/use-issue-timeline.ts\npackages/views/locales/en/agents.json\npackages/views/locales/en/auth.json\npackages/views/locales/en/editor.json\npackages/views/locales/en/issues.json\npackages/views/locales/en/settings.json\npackages/views/locales/es/agents.json\npackages/views/locales/es/auth.json\npackages/views/locales/es/chat.json\npackages/views/locales/es/editor.json\npackages/views/locales/fr/agents.json\npackages/views/locales/fr/auth.json\npackages/views/locales/fr/editor.json\npackages/views/locales/fr/issues.json\npackages/views/locales/fr/settings.json\npackages/views/locales/ja/agents.json\npackages/views/locales/ja/auth.json\npackages/views/locales/ja/editor.json\npackages/views/locales/ja/issues.json\npackages/views/locales/ja/settings.json\npackages/views/locales/ko/agents.json\npackages/views/locales/ko/auth.json\npackages/views/locales/ko/editor.json\npackages/views/locales/ko/issues.json\npackages/views/locales/ko/settings.json\npackages/views/locales/ru/agents.json\npackages/views/locales/ru/auth.json\npackages/views/locales/ru/editor.json\npackages/views/locales/zh-Hans/agents.json\npackages/views/locales/zh-Hans/auth.json\npackages/views/locales/zh-Hans/editor.json\npackages/views/locales/zh-Hans/issues.json\npackages/views/locales/zh-Hans/settings.json\npackages/views/locales/zh-Hant/agents.json\npackages/views/locales/zh-Hant/auth.json\npackages/views/locales/zh-Hant/chat.json\npackages/views/locales/zh-Hant/editor.json\npackages/views/locales/zh-Hant/issues.json\npackages/views/modals/registry.tsx\npackages/views/rich-content/rich-content.tsx\npackages/views/rich-content/rich-table.test.tsx\npackages/views/rich-content/rich-table.tsx\npackages/views/runtimes/components/runtime-detail-page.tsx\npackages/views/runtimes/utils.test.ts\npackages/views/runtimes/utils.ts\npackages/views/search/search-command.test.tsx\npackages/views/search/search-command.tsx\npackages/views/search/use-root-model.ts\npackages/views/search/use-server-search.test.tsx\npackages/views/search/use-server-search.ts\npackages/views/settings/components/account-tab.tsx\npackages/views/settings/components/workspace-tab.test.tsx\npnpm-lock.yaml\nserver/cmd/migrate/main.go\nserver/cmd/multica/cmd_agent.go\nserver/cmd/multica/cmd_auth.go\nserver/cmd/multica/cmd_issue.go\nserver/cmd/server/integration_test.go\nserver/cmd/server/listeners.go\nserver/cmd/server/main.go\nserver/cmd/server/router.go\nserver/go.mod\nserver/go.sum\nserver/internal/auth/cloud_pat_test.go\nserver/internal/auth/pat_cache.go\nserver/internal/chattitle/title.go\nserver/internal/daemon/client.go\nserver/internal/daemon/daemon.go\nserver/internal/daemon/execenv/reply_instructions.go\nserver/internal/daemon/execenv/reply_instructions_test.go\nserver/internal/daemon/execenv/runtime_config_project_workflow_test.go\nserver/internal/daemon/execenv/runtime_config_sections.go\nserver/internal/daemon/execenv/runtime_config_test.go\nserver/internal/daemon/prompt.go\nserver/internal/daemon/wsrpc.go\nserver/internal/featureflags/keys.go\nserver/internal/handler/actor_guards.go\nserver/internal/handler/agent.go\nserver/internal/handler/agent_access.go\nserver/internal/handler/agent_env.go\nserver/internal/handler/auth.go\nserver/internal/handler/autopilot.go\nserver/internal/handler/chat.go\nserver/internal/handler/comment.go\nserver/internal/handler/config_test.go\nserver/internal/handler/daemon.go\nserver/internal/handler/github.go\nserver/internal/handler/github_test.go\nserver/internal/handler/handler.go\nserver/internal/handler/invitation.go\nserver/internal/handler/issue.go\nserver/internal/handler/issue_trigger.go\nserver/internal/handler/issue_wakeup.go\nserver/internal/handler/issue_workflow.go\nserver/internal/handler/issue_workflow_entry.go\nserver/internal/handler/plugin_action.go\nserver/internal/handler/runtime.go\nserver/internal/handler/runtime_sharing_feature_test.go\nserver/internal/handler/squad.go\nserver/internal/handler/workspace.go\nserver/internal/handler/workspace_delete_manifest_test.go\nserver/internal/handler/workspace_revoke.go\nserver/internal/integrations/channel/engine/session_test.go\nserver/internal/integrations/ghsnapshot/refresh.go\nserver/internal/integrations/ghsnapshot/refresh_db_test.go\nserver/internal/metrics/gemini_pricing_test.go\nserver/internal/metrics/pricing.go\nserver/internal/middleware/auth.go\nserver/internal/middleware/daemon_auth_test.go\nserver/internal/middleware/workspace_test.go\nserver/internal/realtime/hub.go\nserver/internal/realtime/hub_test.go\nserver/internal/service/app_decision.go\nserver/internal/service/builtin_skills/multica-platform/SKILL.md\nserver/internal/service/builtin_skills/multica-platform/references/agents.md\nserver/internal/service/builtin_skills/multica-platform/references/issues.md\nserver/internal/service/builtin_skills/multica-platform/references/sub-issues.md\nserver/internal/service/builtin_skills_test.go\nserver/internal/service/issue.go\nserver/internal/service/issue_trigger.go\nserver/internal/service/issue_wakeup_condition.go\nserver/internal/service/issue_wakeup_condition_test.go\nserver/internal/service/runtime_health_gate_test.go\nserver/internal/service/task.go\nserver/pkg/agent/agent.go\nserver/pkg/agent/claude.go\nserver/pkg/agent/codex.go\nserver/pkg/db/generated/activity.sql.go\nserver/pkg/db/generated/agent.sql.go\nserver/pkg/db/generated/autopilot.sql.go\nserver/pkg/db/generated/chat.sql.go\nserver/pkg/db/generated/chat_supplement.sql.go\nserver/pkg/db/generated/doc_task.sql.go\nserver/pkg/db/generated/github_snapshot.sql.go\nserver/pkg/db/generated/inbox_archive.sql.go\nserver/pkg/db/generated/issue.sql.go\nserver/pkg/db/generated/member.sql.go\nserver/pkg/db/generated/models.go\nserver/pkg/db/generated/runtime.sql.go\nserver/pkg/db/generated/supplement.sql.go\nserver/pkg/db/generated/task_cleanup.sql.go\nserver/pkg/db/generated/task_message.sql.go\nserver/pkg/db/generated/task_token.sql.go\nserver/pkg/db/generated/user.sql.go\nserver/pkg/db/generated/wakeup.sql.go\nserver/pkg/db/generated/workspace.sql.go\nserver/pkg/db/generated/workspace_delete.sql.go\nserver/pkg/db/queries/agent.sql\nserver/pkg/db/queries/chat.sql\nserver/pkg/db/queries/doc_task.sql\nserver/pkg/db/queries/github_snapshot.sql\nserver/pkg/db/queries/wakeup.sql\nserver/pkg/redact/redact.go\nserver/pkg/taskfailure/failure.go\n\nAuto-merging .env.example\nCONFLICT (content): Merge conflict in .env.example\nAuto-merging .github/PULL_REQUEST_TEMPLATE.md\nAuto-merging .github/RELEASING.md\nAuto-merging .github/ci-paths.json\nAuto-merging .github/workflows/ci.yml\nCONFLICT (content): Merge conflict in .github/workflows/ci.yml\nAuto-merging AGENTS.md\nCONFLICT (content): Merge conflict in AGENTS.md\nAuto-merging CLI_AND_DAEMON.md\nAuto-merging CONTRIBUTING.md\nAuto-merging Dockerfile\nCONFLICT (content): Merge conflict in Dockerfile\nAuto-merging Makefile\nAuto-merging README.md\nAuto-merging SELF_HOSTING.md\nAuto-merging SELF_HOSTING_ADVANCED.md\nCONFLICT (content): Merge conflict in SELF_HOSTING_ADVANCED.md\nAuto-merging apps/desktop/package.json\nAuto-merging apps/desktop/src/main/index.ts\nAuto-merging apps/desktop/src/preload/index.d.ts\nAuto-merging apps/desktop/src/preload/index.ts\nAuto-merging apps/desktop/src/renderer/src/App.tsx\nAuto-merging apps/desktop/src/renderer/src/components/desktop-layout.search-workspace.test.tsx\nAuto-merging apps/docs/content/docs/agents.fr.mdx\nAuto-merging apps/docs/content/docs/agents.ja.mdx\nAuto-merging apps/docs/content/docs/agents.ko.mdx\nAuto-merging apps/docs/content/docs/agents.mdx\nAuto-merging apps/docs/content/docs/agents.zh.mdx\nAuto-merging apps/docs/content/docs/assigning-issues.fr.mdx\nAuto-merging apps/docs/content/docs/assigning-issues.ja.mdx\nAuto-merging apps/docs/content/docs/assigning-issues.ko.mdx\nAuto-merging apps/docs/content/docs/assigning-issues.mdx\nAuto-merging apps/docs/content/docs/assigning-issues.zh.mdx\nAuto-merging apps/docs/content/docs/auth-tokens.fr.mdx\nAuto-merging apps/docs/content/docs/auth-tokens.ja.mdx\nAuto-merging apps/docs/content/docs/auth-tokens.ko.mdx\nAuto-merging apps/docs/content/docs/auth-tokens.mdx\nAuto-merging apps/docs/content/docs/auth-tokens.zh.mdx\nAuto-merging apps/docs/content/docs/chat.fr.mdx\nAuto-merging apps/docs/content/docs/chat.ja.mdx\nAuto-merging apps/docs/content/docs/chat.ko.mdx\nAuto-merging apps/docs/content/docs/chat.mdx\nAuto-merging apps/docs/content/docs/chat.zh.mdx\nAuto-merging apps/docs/content/docs/cli.fr.mdx\nCONFLICT (content): Merge conflict in apps/docs/content/docs/cli.fr.mdx\nAuto-merging apps/docs/content/docs/cli.ja.mdx\nCONFLICT (content): Merge conflict in apps/docs/content/docs/cli.ja.mdx\nAuto-merging apps/docs/content/docs/cli.ko.mdx\nCONFLICT (content): Merge conflict in apps/docs/content/docs/cli.ko.mdx\nAuto-merging apps/docs/content/docs/cli.mdx\nCONFLICT (content): Merge conflict in apps/docs/content/docs/cli.mdx\nAuto-merging apps/docs/content/docs/cli.zh.mdx\nCONFLICT (content): Merge conflict in apps/docs/content/docs/cli.zh.mdx\nAuto-merging apps/docs/content/docs/comments.fr.mdx\nAuto-merging apps/docs/content/docs/comments.ja.mdx\nAuto-merging apps/docs/content/docs/comments.ko.mdx\nAuto-merging apps/docs/content/docs/comments.mdx\nAuto-merging apps/docs/content/docs/comments.zh-Hant.mdx\nAuto-merging apps/docs/content/docs/comments.zh.mdx\nAuto-merging apps/docs/content/docs/daemon-runtimes.fr.mdx\nAuto-merging apps/docs/content/docs/daemon-runtimes.ja.mdx\nAuto-merging apps/docs/content/docs/daemon-runtimes.ko.mdx\nAuto-merging apps/docs/content/docs/daemon-runtimes.mdx\nAuto-merging apps/docs/content/docs/daemon-runtimes.zh.mdx\nAuto-merging apps/docs/content/docs/environment-variables.fr.mdx\nCONFLICT (content): Merge conflict in apps/docs/content/docs/environment-variables.fr.mdx\nAuto-merging apps/docs/content/docs/environment-variables.ja.mdx\nCONFLICT (content): Merge conflict in apps/docs/content/docs/environment-variables.ja.mdx\nAuto-merging apps/docs/content/docs/environment-variables.ko.mdx\nCONFLICT (content): Merge conflict in apps/docs/content/docs/environment-variables.ko.mdx\nAuto-merging apps/docs/content/docs/environment-variables.mdx\nCONFLICT (content): Merge conflict in apps/docs/content/docs/environment-variables.mdx\nAuto-merging apps/docs/content/docs/environment-variables.zh-Hant.mdx\nAuto-merging apps/docs/content/docs/environment-variables.zh.mdx\nCONFLICT (content): Merge conflict in apps/docs/content/docs/environment-variables.zh.mdx\nAuto-merging apps/docs/content/docs/issues.fr.mdx\nAuto-merging apps/docs/content/docs/issues.ja.mdx\nAuto-merging apps/docs/content/docs/issues.ko.mdx\nAuto-merging apps/docs/content/docs/issues.mdx\nAuto-merging apps/docs/content/docs/issues.zh.mdx\nAuto-merging apps/docs/content/docs/meta.fr.json\nAuto-merging apps/docs/content/docs/meta.ja.json\nAuto-merging apps/docs/content/docs/meta.json\nAuto-merging apps/docs/content/docs/meta.ko.json\nAuto-merging apps/docs/content/docs/meta.zh.json\nAuto-merging apps/docs/content/docs/shortcuts.fr.mdx\nAuto-merging apps/docs/content/docs/shortcuts.ja.mdx\nAuto-merging apps/docs/content/docs/shortcuts.ko.mdx\nAuto-merging apps/docs/content/docs/shortcuts.mdx\nAuto-merging apps/docs/content/docs/shortcuts.zh.mdx\nAuto-merging apps/docs/content/docs/squads.mdx\nAuto-merging apps/docs/content/docs/tasks.fr.mdx\nAuto-merging apps/docs/content/docs/tasks.ja.mdx\nAuto-merging apps/docs/content/docs/tasks.ko.mdx\nAuto-merging apps/docs/content/docs/tasks.mdx\nAuto-merging apps/docs/content/docs/tasks.zh-Hant.mdx\nAuto-merging apps/docs/content/docs/tasks.zh.mdx\nAuto-merging apps/docs/content/docs/workflows.fr.mdx\nCONFLICT (content): Merge conflict in apps/docs/content/docs/workflows.fr.mdx\nAuto-merging apps/docs/content/docs/workflows.ja.mdx\nCONFLICT (content): Merge conflict in apps/docs/content/docs/workflows.ja.mdx\nAuto-merging apps/docs/content/docs/workflows.ko.mdx\nCONFLICT (content): Merge conflict in apps/docs/content/docs/workflows.ko.mdx\nAuto-merging apps/docs/content/docs/workflows.mdx\nCONFLICT (content): Merge conflict in apps/docs/content/docs/workflows.mdx\nAuto-merging apps/docs/content/docs/workflows.zh-Hant.mdx\nCONFLICT (content): Merge conflict in apps/docs/content/docs/workflows.zh-Hant.mdx\nAuto-merging apps/docs/content/docs/workflows.zh.mdx\nCONFLICT (content): Merge conflict in apps/docs/content/docs/workflows.zh.mdx\nAuto-merging apps/mobile/data/realtime/chat-ws-updaters.test.ts\nCONFLICT (content): Merge conflict in apps/mobile/data/realtime/chat-ws-updaters.test.ts\nAuto-merging apps/mobile/data/realtime/chat-ws-updaters.ts\nAuto-merging apps/mobile/lib/failure-reason-label.ts\nCONFLICT (content): Merge conflict in apps/mobile/lib/failure-reason-label.ts\nAuto-merging apps/mobile/lib/inbox-display.test.ts\nAuto-merging apps/mobile/lib/inbox-display.ts\nAuto-merging apps/mobile/lib/run-failure-badge.ts\nCONFLICT (content): Merge conflict in apps/mobile/lib/run-failure-badge.ts\nAuto-merging apps/mobile/locales/en/chat.json\nCONFLICT (content): Merge conflict in apps/mobile/locales/en/chat.json\nAuto-merging apps/mobile/locales/en/issues.json\nCONFLICT (content): Merge conflict in apps/mobile/locales/en/issues.json\nAuto-merging apps/mobile/locales/zh-Hans/chat.json\nCONFLICT (content): Merge conflict in apps/mobile/locales/zh-Hans/chat.json\nAuto-merging apps/mobile/locales/zh-Hans/issues.json\nCONFLICT (content): Merge conflict in apps/mobile/locales/zh-Hans/issues.json\nAuto-merging apps/mobile/locales/zh-Hant/chat.json\nCONFLICT (content): Merge conflict in apps/mobile/locales/zh-Hant/chat.json\nAuto-merging apps/mobile/locales/zh-Hant/issues.json\nCONFLICT (content): Merge conflict in apps/mobile/locales/zh-Hant/issues.json\nAuto-merging apps/web/app/(auth)/login/page.test.tsx\nAuto-merging apps/web/app/(auth)/login/page.tsx\nCONFLICT (content): Merge conflict in apps/web/app/(auth)/login/page.tsx\nAuto-merging apps/web/app/auth/callback/page.test.tsx\nCONFLICT (content): Merge conflict in apps/web/app/auth/callback/page.test.tsx\nAuto-merging apps/web/app/auth/callback/page.tsx\nCONFLICT (content): Merge conflict in apps/web/app/auth/callback/page.tsx\nAuto-merging apps/web/features/landing/i18n/zh.ts\nAuto-merging deploy/helm/multica/values.yaml\nAuto-merging docker-compose.selfhost.yml\nAuto-merging e2e/auth-callback-locale.spec.ts\nAuto-merging e2e/docs.spec.ts\nAuto-merging e2e/fixtures.ts\nAuto-merging e2e/perf/README.md\nAuto-merging package.json\nCONFLICT (content): Merge conflict in package.json\nAuto-merging packages/core/api/client.test.ts\nAuto-merging packages/core/api/client.ts\nCONFLICT (content): Merge conflict in packages/core/api/client.ts\nAuto-merging packages/core/api/index.ts\nAuto-merging packages/core/api/schema.test.ts\nAuto-merging packages/core/api/schemas.test.ts\nAuto-merging packages/core/api/schemas.ts\nCONFLICT (content): Merge conflict in packages/core/api/schemas.ts\nAuto-merging packages/core/auth/store.test.ts\nAuto-merging packages/core/auth/store.ts\nAuto-merging packages/core/chat/queries.test.ts\nAuto-merging packages/core/chat/queries.ts\nAuto-merging packages/core/config/index.ts\nAuto-merging packages/core/diagnostics/dev-recorder-realtime.test.tsx\nCONFLICT (content): Merge conflict in packages/core/diagnostics/dev-recorder-realtime.test.tsx\nAuto-merging packages/core/feature-flags/index.ts\nAuto-merging packages/core/feature-flags/keys.ts\nAuto-merging packages/core/issue-views/baseline.test.ts\nAuto-merging packages/core/issue-views/baseline.ts\nCONFLICT (content): Merge conflict in packages/core/issue-views/baseline.ts\nAuto-merging packages/core/issue-views/definition.test.ts\nAuto-merging packages/core/issue-views/definition.ts\nAuto-merging packages/core/issues/cache-coordinator.ts\nAuto-merging packages/core/issues/mutations.ts\nAuto-merging packages/core/issues/queries.ts\nAuto-merging packages/core/issues/sidebar-list.ts\nAuto-merging packages/core/issues/stores/view-store.ts\nCONFLICT (content): Merge conflict in packages/core/issues/stores/view-store.ts\nAuto-merging packages/core/issues/ws-updaters.ts\nCONFLICT (content): Merge conflict in packages/core/issues/ws-updaters.ts\nAuto-merging packages/core/package.json\nCONFLICT (content): Merge conflict in packages/core/package.json\nAuto-merging packages/core/permissions/index.ts\nAuto-merging packages/core/platform/auth-initializer.test.tsx\nAuto-merging packages/core/platform/auth-initializer.tsx\nAuto-merging packages/core/platform/core-provider.tsx\nAuto-merging packages/core/realtime/use-realtime-sync-ws-instance.test.tsx\nCONFLICT (content): Merge conflict in packages/core/realtime/use-realtime-sync-ws-instance.test.tsx\nAuto-merging packages/core/realtime/use-realtime-sync.ts\nCONFLICT (content): Merge conflict in packages/core/realtime/use-realtime-sync.ts\nAuto-merging packages/core/runtimes/index.ts\nAuto-merging packages/core/types/agent.ts\nAuto-merging packages/core/types/api.ts\nCONFLICT (content): Merge conflict in packages/core/types/api.ts\nAuto-merging packages/core/types/events.ts\nAuto-merging packages/core/types/inbox.ts\nAuto-merging packages/core/types/index.ts\nAuto-merging packages/ui/components/ui/calendar.test.tsx\nCONFLICT (content): Merge conflict in packages/ui/components/ui/calendar.test.tsx\nAuto-merging packages/views/agents/components/agent-access-settings.test.tsx\nCONFLICT (content): Merge conflict in packages/views/agents/components/agent-access-settings.test.tsx\nAuto-merging packages/views/agents/components/agent-access-settings.tsx\nCONFLICT (content): Merge conflict in packages/views/agents/components/agent-access-settings.tsx\nAuto-merging packages/views/agents/components/agent-advanced-settings.tsx\nCONFLICT (content): Merge conflict in packages/views/agents/components/agent-advanced-settings.tsx\nAuto-merging packages/views/agents/components/agent-detail-inspector.tsx\nCONFLICT (content): Merge conflict in packages/views/agents/components/agent-detail-inspector.tsx\nAuto-merging packages/views/agents/components/agent-detail-page.test.tsx\nAuto-merging packages/views/agents/components/agent-detail-page.tsx\nCONFLICT (content): Merge conflict in packages/views/agents/components/agent-detail-page.tsx\nAuto-merging packages/views/agents/components/agent-row-actions.tsx\nAuto-merging packages/views/agents/components/tabs/task-failure.test.ts\nAuto-merging packages/views/agents/components/tabs/task-failure.ts\nCONFLICT (content): Merge conflict in packages/views/agents/components/tabs/task-failure.ts\nAuto-merging packages/views/agents/components/tabs/test-fixtures/server-failure-reasons.json\nCONFLICT (content): Merge conflict in packages/views/agents/components/tabs/test-fixtures/server-failure-reasons.json\nAuto-merging packages/views/attachments/attachment-preview-page.test.tsx\nCONFLICT (content): Merge conflict in packages/views/attachments/attachment-preview-page.test.tsx\nAuto-merging packages/views/attachments/attachment-preview-page.tsx\nAuto-merging packages/views/auth/login-page.test.tsx\nCONFLICT (content): Merge conflict in packages/views/auth/login-page.test.tsx\nAuto-merging packages/views/auth/login-page.tsx\nCONFLICT (content): Merge conflict in packages/views/auth/login-page.tsx\nAuto-merging packages/views/autopilots/components/autopilot-detail-page.tsx\nAuto-merging packages/views/chat/chat-page.tsx\nAuto-merging packages/views/chat/components/chat-input.test.tsx\nCONFLICT (content): Merge conflict in packages/views/chat/components/chat-input.test.tsx\nAuto-merging packages/views/chat/components/chat-input.tsx\nAuto-merging packages/views/chat/components/chat-message-list.test.tsx\nCONFLICT (content): Merge conflict in packages/views/chat/components/chat-message-list.test.tsx\nAuto-merging packages/views/chat/components/chat-message-list.tsx\nCONFLICT (content): Merge conflict in packages/views/chat/components/chat-message-list.tsx\nAuto-merging packages/views/chat/components/chat-window-messages.tsx\nAuto-merging packages/views/chat/components/chat-window.tsx\nAuto-merging packages/views/chat/components/use-chat-controller.ts\nAuto-merging packages/views/common/task-transcript/agent-transcript-dialog.test.tsx\nCONFLICT (content): Merge conflict in packages/views/common/task-transcript/agent-transcript-dialog.test.tsx\nAuto-merging packages/views/common/task-transcript/agent-transcript-dialog.tsx\nCONFLICT (content): Merge conflict in packages/views/common/task-transcript/agent-transcript-dialog.tsx\nAuto-merging packages/views/common/task-transcript/build-timeline.ts\nAuto-merging packages/views/common/task-transcript/transcript-button.tsx\nAuto-merging packages/views/common/task-transcript/transcript-follow.test.ts\nAuto-merging packages/views/common/task-transcript/transcript-follow.ts\nAuto-merging packages/views/editor/attachment-preview-modal.test.tsx\nAuto-merging packages/views/editor/attachment-preview-modal.tsx\nCONFLICT (content): Merge conflict in packages/views/editor/attachment-preview-modal.tsx\nAuto-merging packages/views/editor/content-editor.test.tsx\nAuto-merging packages/views/editor/content-editor.tsx\nCONFLICT (content): Merge conflict in packages/views/editor/content-editor.tsx\nAuto-merging packages/views/inbox/components/inbox-page.test.tsx\nAuto-merging packages/views/inbox/components/inbox-page.tsx\nAuto-merging packages/views/issue-views/view-header.tsx\nAuto-merging packages/views/issues/actions/issue-actions-menu-items.tsx\nAuto-merging packages/views/issues/components/board-card.tsx\nAuto-merging packages/views/issues/components/comment-card.tsx\nAuto-merging packages/views/issues/components/comment-input.tsx\nCONFLICT (content): Merge conflict in packages/views/issues/components/comment-input.tsx\nAuto-merging packages/views/issues/components/filter-chips-bar.tsx\nAuto-merging packages/views/issues/components/inline-comment-run.test.tsx\nAuto-merging packages/views/issues/components/inline-comment-run.tsx\nAuto-merging packages/views/issues/components/issue-detail.test.tsx\nCONFLICT (content): Merge conflict in packages/views/issues/components/issue-detail.test.tsx\nAuto-merging packages/views/issues/components/issue-detail.tsx\nCONFLICT (content): Merge conflict in packages/views/issues/components/issue-detail.tsx\nAuto-merging packages/views/issues/components/issue-peek.test.tsx\nCONFLICT (content): Merge conflict in packages/views/issues/components/issue-peek.test.tsx\nAuto-merging packages/views/issues/components/issue-peek.tsx\nAuto-merging packages/views/issues/components/issues-header.tsx\nAuto-merging packages/views/issues/components/list-row.tsx\nAuto-merging packages/views/issues/components/table-view.tsx\nAuto-merging packages/views/issues/components/thread-minimap.test.tsx\nAuto-merging packages/views/issues/components/thread-minimap.tsx\nAuto-merging packages/views/issues/hooks/use-issue-timeline.ts\nCONFLICT (content): Merge conflict in packages/views/issues/hooks/use-issue-timeline.ts\nAuto-merging packages/views/issues/surface/issue-surface.tsx\nAuto-merging packages/views/issues/surface/use-issue-surface-controller.ts\nAuto-merging packages/views/issues/utils/filter.test.ts\nAuto-merging packages/views/issues/utils/filter.ts\nAuto-merging packages/views/layout/page-header.tsx\nAuto-merging packages/views/layout/panels/inbox-section.tsx\nAuto-merging packages/views/locales/en/agents.json\nCONFLICT (content): Merge conflict in packages/views/locales/en/agents.json\nAuto-merging packages/views/locales/en/auth.json\nCONFLICT (content): Merge conflict in packages/views/locales/en/auth.json\nAuto-merging packages/views/locales/en/chat.json\nAuto-merging packages/views/locales/en/editor.json\nCONFLICT (content): Merge conflict in packages/views/locales/en/editor.json\nAuto-merging packages/views/locales/en/inbox.json\nAuto-merging packages/views/locales/en/issues.json\nCONFLICT (content): Merge conflict in packages/views/locales/en/issues.json\nAuto-merging packages/views/locales/en/projects.json\nAuto-merging packages/views/locales/en/runtimes.json\nAuto-merging packages/views/locales/en/settings.json\nCONFLICT (content): Merge conflict in packages/views/locales/en/settings.json\nAuto-merging packages/views/locales/es/agents.json\nCONFLICT (content): Merge conflict in packages/views/locales/es/agents.json\nAuto-merging packages/views/locales/es/auth.json\nCONFLICT (content): Merge conflict in packages/views/locales/es/auth.json\nAuto-merging packages/views/locales/es/chat.json\nCONFLICT (content): Merge conflict in packages/views/locales/es/chat.json\nAuto-merging packages/views/locales/es/editor.json\nCONFLICT (content): Merge conflict in packages/views/locales/es/editor.json\nAuto-merging packages/views/locales/es/inbox.json\nAuto-merging packages/views/locales/es/issues.json\nAuto-merging packages/views/locales/es/projects.json\nAuto-merging packages/views/locales/es/runtimes.json\nAuto-merging packages/views/locales/es/settings.json\nAuto-merging packages/views/locales/fr/agents.json\nCONFLICT (content): Merge conflict in packages/views/locales/fr/agents.json\nAuto-merging packages/views/locales/fr/auth.json\nCONFLICT (content): Merge conflict in packages/views/locales/fr/auth.json\nAuto-merging packages/views/locales/fr/chat.json\nAuto-merging packages/views/locales/fr/editor.json\nCONFLICT (content): Merge conflict in packages/views/locales/fr/editor.json\nAuto-merging packages/views/locales/fr/inbox.json\nAuto-merging packages/views/locales/fr/issues.json\nCONFLICT (content): Merge conflict in packages/views/locales/fr/issues.json\nAuto-merging packages/views/locales/fr/projects.json\nAuto-merging packages/views/locales/fr/runtimes.json\nAuto-merging packages/views/locales/fr/settings.json\nCONFLICT (content): Merge conflict in packages/views/locales/fr/settings.json\nAuto-merging packages/views/locales/ja/agents.json\nCONFLICT (content): Merge conflict in packages/views/locales/ja/agents.json\nAuto-merging packages/views/locales/ja/auth.json\nCONFLICT (content): Merge conflict in packages/views/locales/ja/auth.json\nAuto-merging packages/views/locales/ja/chat.json\nAuto-merging packages/views/locales/ja/editor.json\nCONFLICT (content): Merge conflict in packages/views/locales/ja/editor.json\nAuto-merging packages/views/locales/ja/inbox.json\nAuto-merging packages/views/locales/ja/issues.json\nCONFLICT (content): Merge conflict in packages/views/locales/ja/issues.json\nAuto-merging packages/views/locales/ja/projects.json\nAuto-merging packages/views/locales/ja/runtimes.json\nAuto-merging packages/views/locales/ja/settings.json\nCONFLICT (content): Merge conflict in packages/views/locales/ja/settings.json\nAuto-merging packages/views/locales/ko/agents.json\nCONFLICT (content): Merge conflict in packages/views/locales/ko/agents.json\nAuto-merging packages/views/locales/ko/auth.json\nCONFLICT (content): Merge conflict in packages/views/locales/ko/auth.json\nAuto-merging packages/views/locales/ko/chat.json\nAuto-merging packages/views/locales/ko/editor.json\nCONFLICT (content): Merge conflict in packages/views/locales/ko/editor.json\nAuto-merging packages/views/locales/ko/inbox.json\nAuto-merging packages/views/locales/ko/issues.json\nCONFLICT (content): Merge conflict in packages/views/locales/ko/issues.json\nAuto-merging packages/views/locales/ko/projects.json\nAuto-merging packages/views/locales/ko/runtimes.json\nAuto-merging packages/views/locales/ko/settings.json\nCONFLICT (content): Merge conflict in packages/views/locales/ko/settings.json\nAuto-merging packages/views/locales/ru/agents.json\nCONFLICT (content): Merge conflict in packages/views/locales/ru/agents.json\nAuto-merging packages/views/locales/ru/auth.json\nCONFLICT (content): Merge conflict in packages/views/locales/ru/auth.json\nAuto-merging packages/views/locales/ru/chat.json\nAuto-merging packages/views/locales/ru/editor.json\nCONFLICT (content): Merge conflict in packages/views/locales/ru/editor.json\nAuto-merging packages/views/locales/ru/inbox.json\nAuto-merging packages/views/locales/ru/issues.json\nAuto-merging packages/views/locales/ru/projects.json\nAuto-merging packages/views/locales/ru/runtimes.json\nAuto-merging packages/views/locales/ru/settings.json\nAuto-merging packages/views/locales/zh-Hans/agents.json\nCONFLICT (content): Merge conflict in packages/views/locales/zh-Hans/agents.json\nAuto-merging packages/views/locales/zh-Hans/auth.json\nCONFLICT (content): Merge conflict in packages/views/locales/zh-Hans/auth.json\nAuto-merging packages/views/locales/zh-Hans/chat.json\nAuto-merging packages/views/locales/zh-Hans/editor.json\nCONFLICT (content): Merge conflict in packages/views/locales/zh-Hans/editor.json\nAuto-merging packages/views/locales/zh-Hans/inbox.json\nAuto-merging packages/views/locales/zh-Hans/issues.json\nCONFLICT (content): Merge conflict in packages/views/locales/zh-Hans/issues.json\nAuto-merging packages/views/locales/zh-Hans/projects.json\nAuto-merging packages/views/locales/zh-Hans/runtimes.json\nAuto-merging packages/views/locales/zh-Hans/settings.json\nCONFLICT (content): Merge conflict in packages/views/locales/zh-Hans/settings.json\nAuto-merging packages/views/locales/zh-Hant/agents.json\nCONFLICT (content): Merge conflict in packages/views/locales/zh-Hant/agents.json\nAuto-merging packages/views/locales/zh-Hant/auth.json\nCONFLICT (content): Merge conflict in packages/views/locales/zh-Hant/auth.json\nAuto-merging packages/views/locales/zh-Hant/chat.json\nCONFLICT (content): Merge conflict in packages/views/locales/zh-Hant/chat.json\nAuto-merging packages/views/locales/zh-Hant/editor.json\nCONFLICT (content): Merge conflict in packages/views/locales/zh-Hant/editor.json\nAuto-merging packages/views/locales/zh-Hant/inbox.json\nAuto-merging packages/views/locales/zh-Hant/issues.json\nCONFLICT (content): Merge conflict in packages/views/locales/zh-Hant/issues.json\nAuto-merging packages/views/locales/zh-Hant/projects.json\nAuto-merging packages/views/locales/zh-Hant/runtimes.json\nAuto-merging packages/views/locales/zh-Hant/settings.json\nAuto-merging packages/views/modals/create-squad.test.tsx\nAuto-merging packages/views/modals/create-squad.tsx\nAuto-merging packages/views/modals/registry.tsx\nCONFLICT (content): Merge conflict in packages/views/modals/registry.tsx\nAuto-merging packages/views/package.json\nAuto-merging packages/views/rich-content/rich-content.tsx\nCONFLICT (content): Merge conflict in packages/views/rich-content/rich-content.tsx\nAuto-merging packages/views/rich-content/rich-table.test.tsx\nCONFLICT (content): Merge conflict in packages/views/rich-content/rich-table.test.tsx\nAuto-merging packages/views/rich-content/rich-table.tsx\nCONFLICT (content): Merge conflict in packages/views/rich-content/rich-table.tsx\nAuto-merging packages/views/runtimes/components/runtime-detail-page.tsx\nCONFLICT (content): Merge conflict in packages/views/runtimes/components/runtime-detail-page.tsx\nAuto-merging packages/views/runtimes/utils.test.ts\nCONFLICT (content): Merge conflict in packages/views/runtimes/utils.test.ts\nAuto-merging packages/views/runtimes/utils.ts\nCONFLICT (content): Merge conflict in packages/views/runtimes/utils.ts\nAuto-merging packages/views/search/commands/issue-commands.tsx\nAuto-merging packages/views/search/pages/issue-pages.tsx\nAuto-merging packages/views/search/search-command.test.tsx\nCONFLICT (content): Merge conflict in packages/views/search/search-command.test.tsx\nAuto-merging packages/views/search/search-command.tsx\nCONFLICT (content): Merge conflict in packages/views/search/search-command.tsx\nAuto-merging packages/views/search/use-object-search.ts\nAuto-merging packages/views/search/use-root-model.ts\nCONFLICT (content): Merge conflict in packages/views/search/use-root-model.ts\nAuto-merging packages/views/search/use-server-search.test.tsx\nCONFLICT (add/add): Merge conflict in packages/views/search/use-server-search.test.tsx\nAuto-merging packages/views/search/use-server-search.ts\nCONFLICT (content): Merge conflict in packages/views/search/use-server-search.ts\nAuto-merging packages/views/settings/components/account-tab.tsx\nCONFLICT (content): Merge conflict in packages/views/settings/components/account-tab.tsx\nAuto-merging packages/views/settings/components/members-tab.test.tsx\nAuto-merging packages/views/settings/components/members-tab.tsx\nAuto-merging packages/views/settings/components/preferences-tab.test.tsx\nAuto-merging packages/views/settings/components/preferences-tab.tsx\nAuto-merging packages/views/settings/components/settings-page.test.tsx\nAuto-merging packages/views/settings/components/settings-page.tsx\nAuto-merging packages/views/settings/components/use-settings-search-index.ts\nAuto-merging packages/views/settings/components/workspace-tab.test.tsx\nCONFLICT (content): Merge conflict in packages/views/settings/components/workspace-tab.test.tsx\nAuto-merging packages/views/settings/components/workspace-tab.tsx\nAuto-merging pnpm-lock.yaml\nCONFLICT (content): Merge conflict in pnpm-lock.yaml\nAuto-merging scripts/check.sh\nAuto-merging scripts/dev-env.sh\nAuto-merging scripts/dev-env.test.sh\nAuto-merging scripts/init-worktree-env.sh\nAuto-merging scripts/selfhost-config.test.sh\nAuto-merging server/cmd/migrate/main.go\nCONFLICT (content): Merge conflict in server/cmd/migrate/main.go\nAuto-merging server/cmd/multica/cmd_agent.go\nCONFLICT (content): Merge conflict in server/cmd/multica/cmd_agent.go\nAuto-merging server/cmd/multica/cmd_auth.go\nCONFLICT (content): Merge conflict in server/cmd/multica/cmd_auth.go\nAuto-merging server/cmd/multica/cmd_auth_test.go\nAuto-merging server/cmd/multica/cmd_autopilot.go\nAuto-merging server/cmd/multica/cmd_autopilot_test.go\nAuto-merging server/cmd/multica/cmd_comment_receipt_test.go\nAuto-merging server/cmd/multica/cmd_daemon.go\nAuto-merging server/cmd/multica/cmd_daemon_autostart_test.go\nAuto-merging server/cmd/multica/cmd_daemon_test.go\nAuto-merging server/cmd/multica/cmd_doc_test.go\nAuto-merging server/cmd/multica/cmd_issue.go\nCONFLICT (content): Merge conflict in server/cmd/multica/cmd_issue.go\nAuto-merging server/cmd/multica/cmd_issue_test.go\nAuto-merging server/cmd/multica/cmd_quick_action_test.go\nAuto-merging server/cmd/multica/cmd_squad.go\nAuto-merging server/cmd/multica/help.go\nAuto-merging server/cmd/multica/main.go\nAuto-merging server/cmd/server/integration_test.go\nCONFLICT (content): Merge conflict in server/cmd/server/integration_test.go\nAuto-merging server/cmd/server/listeners.go\nCONFLICT (content): Merge conflict in server/cmd/server/listeners.go\nAuto-merging server/cmd/server/main.go\nCONFLICT (content): Merge conflict in server/cmd/server/main.go\nAuto-merging server/cmd/server/main_test.go\nAuto-merging server/cmd/server/plugin_management_actor_integration_test.go\nAuto-merging server/cmd/server/router.go\nCONFLICT (content): Merge conflict in server/cmd/server/router.go\nAuto-merging server/cmd/server/runtime_sweeper.go\nAuto-merging server/go.mod\nCONFLICT (content): Merge conflict in server/go.mod\nAuto-merging server/go.sum\nCONFLICT (content): Merge conflict in server/go.sum\nCONFLICT (modify/delete): server/internal/auth/cloud_pat_test.go deleted in 49e38a0be816eccb2da9fe466aeda74e791cc410 and modified in 3d5c2bc8a70441f2b97326355c259bdb2dcd00be.  Version 3d5c2bc8a70441f2b97326355c259bdb2dcd00be of server/internal/auth/cloud_pat_test.go left in tree.\nAuto-merging server/internal/auth/membership_cache_test.go\nAuto-merging server/internal/auth/pat_cache.go\nCONFLICT (content): Merge conflict in server/internal/auth/pat_cache.go\nAuto-merging server/internal/auth/pat_cache_test.go\nAuto-merging server/internal/auth/session.go\nAuto-merging server/internal/chattitle/title.go\nCONFLICT (content): Merge conflict in server/internal/chattitle/title.go\nAuto-merging server/internal/chattitle/title_test.go\nAuto-merging server/internal/collab/client.go\nAuto-merging server/internal/connectedapps/gateway.go\nAuto-merging server/internal/daemon/client.go\nCONFLICT (content): Merge conflict in server/internal/daemon/client.go\nAuto-merging server/internal/daemon/daemon.go\nCONFLICT (content): Merge conflict in server/internal/daemon/daemon.go\nAuto-merging server/internal/daemon/daemon_test.go\nAuto-merging server/internal/daemon/execenv/execenv.go\nAuto-merging server/internal/daemon/execenv/execenv_test.go\nAuto-merging server/internal/daemon/execenv/reply_instructions.go\nCONFLICT (content): Merge conflict in server/internal/daemon/execenv/reply_instructions.go\nAuto-merging server/internal/daemon/execenv/reply_instructions_test.go\nCONFLICT (content): Merge conflict in server/internal/daemon/execenv/reply_instructions_test.go\nAuto-merging server/internal/daemon/execenv/runtime_config.go\nAuto-merging server/internal/daemon/execenv/runtime_config_commands_test.go\nAuto-merging server/internal/daemon/execenv/runtime_config_issue_status_test.go\nCONFLICT (modify/delete): server/internal/daemon/execenv/runtime_config_project_workflow_test.go deleted in 3d5c2bc8a70441f2b97326355c259bdb2dcd00be and modified in 49e38a0be816eccb2da9fe466aeda74e791cc410.  Version 49e38a0be816eccb2da9fe466aeda74e791cc410 of server/internal/daemon/execenv/runtime_config_project_workflow_test.go left in tree.\nAuto-merging server/internal/daemon/execenv/runtime_config_sections.go\nCONFLICT (content): Merge conflict in server/internal/daemon/execenv/runtime_config_sections.go\nAuto-merging server/internal/daemon/execenv/runtime_config_test.go\nCONFLICT (content): Merge conflict in server/internal/daemon/execenv/runtime_config_test.go\nAuto-merging server/internal/daemon/poisoned.go\nAuto-merging server/internal/daemon/prompt.go\nCONFLICT (content): Merge conflict in server/internal/daemon/prompt.go\nAuto-merging server/internal/daemon/prompt_test.go\nAuto-merging server/internal/daemon/types.go\nAuto-merging server/internal/daemon/wsrpc.go\nCONFLICT (content): Merge conflict in server/internal/daemon/wsrpc.go\nAuto-merging server/internal/daemonws/hub.go\nAuto-merging server/internal/dispatch/reason.go\nAuto-merging server/internal/featureflags/keys.go\nCONFLICT (content): Merge conflict in server/internal/featureflags/keys.go\nAuto-merging server/internal/handler/activity.go\nAuto-merging server/internal/handler/actor_guards.go\nCONFLICT (content): Merge conflict in server/internal/handler/actor_guards.go\nAuto-merging server/internal/handler/admission.go\nAuto-merging server/internal/handler/agent.go\nCONFLICT (content): Merge conflict in server/internal/handler/agent.go\nAuto-merging server/internal/handler/agent_access.go\nCONFLICT (content): Merge conflict in server/internal/handler/agent_access.go\nAuto-merging server/internal/handler/agent_env.go\nCONFLICT (content): Merge conflict in server/internal/handler/agent_env.go\nAuto-merging server/internal/handler/auth.go\nCONFLICT (content): Merge conflict in server/internal/handler/auth.go\nAuto-merging server/internal/handler/auth_google_error_code_test.go\nAuto-merging server/internal/handler/autopilot.go\nCONFLICT (content): Merge conflict in server/internal/handler/autopilot.go\nAuto-merging server/internal/handler/chat.go\nCONFLICT (content): Merge conflict in server/internal/handler/chat.go\nAuto-merging server/internal/handler/chat_input_ownership_test.go\nAuto-merging server/internal/handler/comment.go\nCONFLICT (content): Merge conflict in server/internal/handler/comment.go\nAuto-merging server/internal/handler/config.go\nAuto-merging server/internal/handler/config_test.go\nCONFLICT (content): Merge conflict in server/internal/handler/config_test.go\nAuto-merging server/internal/handler/connected_apps.go\nAuto-merging server/internal/handler/credential_mint_guard_test.go\nAuto-merging server/internal/handler/daemon.go\nCONFLICT (content): Merge conflict in server/internal/handler/daemon.go\nAuto-merging server/internal/handler/featureflag_test.go\nAuto-merging server/internal/handler/file.go\nAuto-merging server/internal/handler/github.go\nCONFLICT (content): Merge conflict in server/internal/handler/github.go\nAuto-merging server/internal/handler/github_test.go\nCONFLICT (content): Merge conflict in server/internal/handler/github_test.go\nAuto-merging server/internal/handler/handler.go\nCONFLICT (content): Merge conflict in server/internal/handler/handler.go\nAuto-merging server/internal/handler/handler_test.go\nAuto-merging server/internal/handler/inbox.go\nAuto-merging server/internal/handler/invitation.go\nCONFLICT (content): Merge conflict in server/internal/handler/invitation.go\nAuto-merging server/internal/handler/issue.go\nCONFLICT (content): Merge conflict in server/internal/handler/issue.go\nAuto-merging server/internal/handler/issue_table_facets.go\nAuto-merging server/internal/handler/issue_table_query.go\nAuto-merging server/internal/handler/issue_table_rows.go\nAuto-merging server/internal/handler/issue_trigger.go\nCONFLICT (content): Merge conflict in server/internal/handler/issue_trigger.go\nAuto-merging server/internal/handler/issue_view.go\nAuto-merging server/internal/handler/issue_view_issues.go\nAuto-merging server/internal/handler/issue_wakeup.go\nCONFLICT (content): Merge conflict in server/internal/handler/issue_wakeup.go\nAuto-merging server/internal/handler/issue_workflow.go\nCONFLICT (content): Merge conflict in server/internal/handler/issue_workflow.go\nAuto-merging server/internal/handler/issue_workflow_entry.go\nCONFLICT (content): Merge conflict in server/internal/handler/issue_workflow_entry.go\nAuto-merging server/internal/handler/mika_agent.go\nAuto-merging server/internal/handler/personal_access_token.go\nAuto-merging server/internal/handler/plugin.go\nAuto-merging server/internal/handler/plugin_action.go\nCONFLICT (content): Merge conflict in server/internal/handler/plugin_action.go\nAuto-merging server/internal/handler/plugin_hook.go\nAuto-merging server/internal/handler/plugin_mcp.go\nAuto-merging server/internal/handler/plugin_package.go\nAuto-merging server/internal/handler/project.go\nAuto-merging server/internal/handler/project_access.go\nAuto-merging server/internal/handler/project_owner_recovery.go\nAuto-merging server/internal/handler/project_progress_test.go\nAuto-merging server/internal/handler/runtime.go\nCONFLICT (content): Merge conflict in server/internal/handler/runtime.go\nAuto-merging server/internal/handler/runtime_local_skills.go\nAuto-merging server/internal/handler/runtime_profile.go\nAuto-merging server/internal/handler/runtime_sharing_feature_test.go\nCONFLICT (content): Merge conflict in server/internal/handler/runtime_sharing_feature_test.go\nAuto-merging server/internal/handler/runtime_update.go\nAuto-merging server/internal/handler/search_candidate_parity_test.go\nAuto-merging server/internal/handler/session.go\nAuto-merging server/internal/handler/share_link.go\nAuto-merging server/internal/handler/skill.go\nAuto-merging server/internal/handler/skill_refresh.go\nAuto-merging server/internal/handler/source_context.go\nAuto-merging server/internal/handler/squad.go\nCONFLICT (content): Merge conflict in server/internal/handler/squad.go\nAuto-merging server/internal/handler/squad_briefing_claim_test.go\nAuto-merging server/internal/handler/task_supplement.go\nAuto-merging server/internal/handler/task_supplement_test.go\nAuto-merging server/internal/handler/webhook_delivery.go\nAuto-merging server/internal/handler/workspace.go\nCONFLICT (content): Merge conflict in server/internal/handler/workspace.go\nAuto-merging server/internal/handler/workspace_delete_manifest_test.go\nCONFLICT (content): Merge conflict in server/internal/handler/workspace_delete_manifest_test.go\nAuto-merging server/internal/handler/workspace_mcp_api.go\nAuto-merging server/internal/handler/workspace_revoke.go\nCONFLICT (content): Merge conflict in server/internal/handler/workspace_revoke.go\nAuto-merging server/internal/handler/workspace_test.go\nAuto-merging server/internal/integrations/channel/engine/router_test.go\nAuto-merging server/internal/integrations/channel/engine/session.go\nAuto-merging server/internal/integrations/channel/engine/session_db_test.go\nAuto-merging server/internal/integrations/channel/engine/session_test.go\nCONFLICT (content): Merge conflict in server/internal/integrations/channel/engine/session_test.go\nAuto-merging server/internal/integrations/ghsnapshot/refresh.go\nCONFLICT (content): Merge conflict in server/internal/integrations/ghsnapshot/refresh.go\nAuto-merging server/internal/integrations/ghsnapshot/refresh_db_test.go\nCONFLICT (content): Merge conflict in server/internal/integrations/ghsnapshot/refresh_db_test.go\nAuto-merging server/internal/integrations/ghsnapshot/refresh_test.go\nAuto-merging server/internal/integrations/telegram/outbound_progress_test.go\nAuto-merging server/internal/integrations/wecom/typing_indicator.go\nAuto-merging server/internal/metrics/business_test.go\nAuto-merging server/internal/metrics/gemini_pricing_test.go\nCONFLICT (content): Merge conflict in server/internal/metrics/gemini_pricing_test.go\nAuto-merging server/internal/metrics/pricing.go\nCONFLICT (content): Merge conflict in server/internal/metrics/pricing.go\nAuto-merging server/internal/metrics/pricing_test.go\nAuto-merging server/internal/middleware/auth.go\nCONFLICT (content): Merge conflict in server/internal/middleware/auth.go\nAuto-merging server/internal/middleware/auth_test.go\nAuto-merging server/internal/middleware/daemon_auth.go\nAuto-merging server/internal/middleware/daemon_auth_test.go\nCONFLICT (content): Merge conflict in server/internal/middleware/daemon_auth_test.go\nAuto-merging server/internal/middleware/task_token_workspace_test.go\nAuto-merging server/internal/middleware/workspace.go\nAuto-merging server/internal/middleware/workspace_test.go\nCONFLICT (content): Merge conflict in server/internal/middleware/workspace_test.go\nAuto-merging server/internal/realtime/hub.go\nCONFLICT (content): Merge conflict in server/internal/realtime/hub.go\nAuto-merging server/internal/realtime/hub_test.go\nCONFLICT (content): Merge conflict in server/internal/realtime/hub_test.go\nAuto-merging server/internal/service/app_decision.go\nCONFLICT (content): Merge conflict in server/internal/service/app_decision.go\nAuto-merging server/internal/service/autopilot.go\nAuto-merging server/internal/service/builtin_skills/multica-platform/SKILL.md\nCONFLICT (content): Merge conflict in server/internal/service/builtin_skills/multica-platform/SKILL.md\nAuto-merging server/internal/service/builtin_skills/multica-platform/references/agents.md\nCONFLICT (content): Merge conflict in server/internal/service/builtin_skills/multica-platform/references/agents.md\nAuto-merging server/internal/service/builtin_skills/multica-platform/references/autopilots.md\nAuto-merging server/internal/service/builtin_skills/multica-platform/references/issues.md\nCONFLICT (content): Merge conflict in server/internal/service/builtin_skills/multica-platform/references/issues.md\nAuto-merging server/internal/service/builtin_skills/multica-platform/references/mentions.md\nAuto-merging server/internal/service/builtin_skills/multica-platform/references/squads.md\nCONFLICT (modify/delete): server/internal/service/builtin_skills/multica-platform/references/sub-issues.md deleted in 3d5c2bc8a70441f2b97326355c259bdb2dcd00be and modified in 49e38a0be816eccb2da9fe466aeda74e791cc410.  Version 49e38a0be816eccb2da9fe466aeda74e791cc410 of server/internal/service/builtin_skills/multica-platform/references/sub-issues.md left in tree.\nAuto-merging server/internal/service/builtin_skills_test.go\nCONFLICT (content): Merge conflict in server/internal/service/builtin_skills_test.go\nAuto-merging server/internal/service/chat_quick_actions.go\nAuto-merging server/internal/service/email.go\nAuto-merging server/internal/service/issue.go\nCONFLICT (content): Merge conflict in server/internal/service/issue.go\nAuto-merging server/internal/service/issue_blocker.go\nAuto-merging server/internal/service/issue_public.go\nAuto-merging server/internal/service/issue_trigger.go\nCONFLICT (content): Merge conflict in server/internal/service/issue_trigger.go\nAuto-merging server/internal/service/issue_wakeup.go\nAuto-merging server/internal/service/issue_wakeup_condition.go\nCONFLICT (content): Merge conflict in server/internal/service/issue_wakeup_condition.go\nAuto-merging server/internal/service/issue_wakeup_condition_pr_test.go\nAuto-merging server/internal/service/issue_wakeup_condition_test.go\nCONFLICT (content): Merge conflict in server/internal/service/issue_wakeup_condition_test.go\nAuto-merging server/internal/service/issue_wakeup_system.go\nAuto-merging server/internal/service/resolve_originator_test.go\nAuto-merging server/internal/service/runtime_claim_access_test.go\nAuto-merging server/internal/service/runtime_health_gate_test.go\nCONFLICT (content): Merge conflict in server/internal/service/runtime_health_gate_test.go\nAuto-merging server/internal/service/task.go\nCONFLICT (content): Merge conflict in server/internal/service/task.go\nAuto-merging server/pkg/agent/agent.go\nCONFLICT (content): Merge conflict in server/pkg/agent/agent.go\nAuto-merging server/pkg/agent/antigravity.go\nAuto-merging server/pkg/agent/antigravity_test.go\nAuto-merging server/pkg/agent/claude.go\nCONFLICT (content): Merge conflict in server/pkg/agent/claude.go\nAuto-merging server/pkg/agent/codex.go\nCONFLICT (content): Merge conflict in server/pkg/agent/codex.go\nAuto-merging server/pkg/agent/codex_process.go\nAuto-merging server/pkg/agent/codex_test.go\nAuto-merging server/pkg/agent/pi.go\nAuto-merging server/pkg/db/generated/activity.sql.go\nCONFLICT (content): Merge conflict in server/pkg/db/generated/activity.sql.go\nAuto-merging server/pkg/db/generated/agent.sql.go\nCONFLICT (content): Merge conflict in server/pkg/db/generated/agent.sql.go\nAuto-merging server/pkg/db/generated/autopilot.sql.go\nCONFLICT (content): Merge conflict in server/pkg/db/generated/autopilot.sql.go\nAuto-merging server/pkg/db/generated/chat.sql.go\nCONFLICT (content): Merge conflict in server/pkg/db/generated/chat.sql.go\nAuto-merging server/pkg/db/generated/chat_supplement.sql.go\nCONFLICT (content): Merge conflict in server/pkg/db/generated/chat_supplement.sql.go\nAuto-merging server/pkg/db/generated/chat_wakeup.sql.go\nAuto-merging server/pkg/db/generated/doc_task.sql.go\nCONFLICT (content): Merge conflict in server/pkg/db/generated/doc_task.sql.go\nAuto-merging server/pkg/db/generated/github_snapshot.sql.go\nCONFLICT (content): Merge conflict in server/pkg/db/generated/github_snapshot.sql.go\nAuto-merging server/pkg/db/generated/inbox.sql.go\nAuto-merging server/pkg/db/generated/inbox_archive.sql.go\nCONFLICT (content): Merge conflict in server/pkg/db/generated/inbox_archive.sql.go\nAuto-merging server/pkg/db/generated/issue.sql.go\nCONFLICT (content): Merge conflict in server/pkg/db/generated/issue.sql.go\nAuto-merging server/pkg/db/generated/member.sql.go\nCONFLICT (content): Merge conflict in server/pkg/db/generated/member.sql.go\nAuto-merging server/pkg/db/generated/models.go\nCONFLICT (content): Merge conflict in server/pkg/db/generated/models.go\nAuto-merging server/pkg/db/generated/runtime.sql.go\nCONFLICT (content): Merge conflict in server/pkg/db/generated/runtime.sql.go\nAuto-merging server/pkg/db/generated/supplement.sql.go\nCONFLICT (content): Merge conflict in server/pkg/db/generated/supplement.sql.go\nAuto-merging server/pkg/db/generated/task_cleanup.sql.go\nCONFLICT (content): Merge conflict in server/pkg/db/generated/task_cleanup.sql.go\nAuto-merging server/pkg/db/generated/task_message.sql.go\nCONFLICT (content): Merge conflict in server/pkg/db/generated/task_message.sql.go\nAuto-merging server/pkg/db/generated/task_token.sql.go\nCONFLICT (content): Merge conflict in server/pkg/db/generated/task_token.sql.go\nAuto-merging server/pkg/db/generated/user.sql.go\nCONFLICT (content): Merge conflict in server/pkg/db/generated/user.sql.go\nAuto-merging server/pkg/db/generated/wakeup.sql.go\nCONFLICT (content): Merge conflict in server/pkg/db/generated/wakeup.sql.go\nAuto-merging server/pkg/db/generated/workspace.sql.go\nCONFLICT (content): Merge conflict in server/pkg/db/generated/workspace.sql.go\nAuto-merging server/pkg/db/generated/workspace_delete.sql.go\nCONFLICT (content): Merge conflict in server/pkg/db/generated/workspace_delete.sql.go\nAuto-merging server/pkg/db/queries/activity.sql\nAuto-merging server/pkg/db/queries/agent.sql\nCONFLICT (content): Merge conflict in server/pkg/db/queries/agent.sql\nAuto-merging server/pkg/db/queries/autopilot.sql\nAuto-merging server/pkg/db/queries/chat.sql\nCONFLICT (content): Merge conflict in server/pkg/db/queries/chat.sql\nAuto-merging server/pkg/db/queries/doc_task.sql\nCONFLICT (content): Merge conflict in server/pkg/db/queries/doc_task.sql\nAuto-merging server/pkg/db/queries/github_snapshot.sql\nCONFLICT (content): Merge conflict in server/pkg/db/queries/github_snapshot.sql\nAuto-merging server/pkg/db/queries/inbox.sql\nAuto-merging server/pkg/db/queries/inbox_archive.sql\nAuto-merging server/pkg/db/queries/issue.sql\nAuto-merging server/pkg/db/queries/member.sql\nAuto-merging server/pkg/db/queries/runtime.sql\nAuto-merging server/pkg/db/queries/task_message.sql\nAuto-merging server/pkg/db/queries/task_token.sql\nAuto-merging server/pkg/db/queries/user.sql\nAuto-merging server/pkg/db/queries/wakeup.sql\nCONFLICT (content): Merge conflict in server/pkg/db/queries/wakeup.sql\nAuto-merging server/pkg/db/queries/workspace_delete.sql\nAuto-merging server/pkg/protocol/events.go\nAuto-merging server/pkg/protocol/messages.go\nAuto-merging server/pkg/redact/redact.go\nCONFLICT (content): Merge conflict in server/pkg/redact/redact.go\nAuto-merging server/pkg/taskfailure/classify.go\nAuto-merging server/pkg/taskfailure/failure.go\nCONFLICT (content): Merge conflict in server/pkg/taskfailure/failure.go\nAuto-merging server/pkg/taskfailure/resume.go\n",
+    "stderr": "",
+    "main": "3d5c2bc8a70441f2b97326355c259bdb2dcd00be",
+    "upstream": "49e38a0be816eccb2da9fe466aeda74e791cc410"
+  },
+  "conflict_count": 220,
+  "owner_counts": {
+    "S2": 26,
+    "S3": 47,
+    "S4": 28,
+    "S5": 58,
+    "S6": 61,
+    "null": 0
+  },
+  "range_path_counts": {
+    "A": 724,
+    "B": 697,
+    "C": 473
+  },
+  "conflicts_without_upstream_range": [],
+  "conflicts_without_owner": [],
+  "range_manifests": {
+    "A": [
+      {
+        "path": ".env.example",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": ".github/workflows/ci.yml",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "AGENTS.md",
+        "owner": "S6",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "Dockerfile",
+        "owner": "S6",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "SELF_HOSTING_ADVANCED.md",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/cli.fr.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/cli.ja.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/cli.ko.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/cli.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/cli.zh.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/environment-variables.fr.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/environment-variables.ja.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/environment-variables.ko.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/environment-variables.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/environment-variables.zh.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/workflows.fr.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/workflows.ja.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/workflows.ko.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/workflows.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/workflows.zh-Hant.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/workflows.zh.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "apps/mobile/data/realtime/chat-ws-updaters.test.ts",
+        "owner": "S5",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "apps/web/app/(auth)/login/page.tsx",
+        "owner": "S5",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "apps/web/app/auth/callback/page.test.tsx",
+        "owner": "S5",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "apps/web/app/auth/callback/page.tsx",
+        "owner": "S5",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "package.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "packages/core/api/client.ts",
+        "owner": "S5",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/core/api/schemas.ts",
+        "owner": "S5",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/agents/components/agent-access-settings.test.tsx",
+        "owner": "S5",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "packages/views/agents/components/agent-access-settings.tsx",
+        "owner": "S5",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "packages/views/agents/components/agent-advanced-settings.tsx",
+        "owner": "S5",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "packages/views/agents/components/agent-detail-inspector.tsx",
+        "owner": "S5",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "packages/views/agents/components/agent-detail-page.tsx",
+        "owner": "S5",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "packages/views/auth/login-page.test.tsx",
+        "owner": "S5",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "packages/views/auth/login-page.tsx",
+        "owner": "S5",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "packages/views/common/task-transcript/agent-transcript-dialog.test.tsx",
+        "owner": "S5",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "packages/views/common/task-transcript/agent-transcript-dialog.tsx",
+        "owner": "S5",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/issues/components/comment-input.tsx",
+        "owner": "S5",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "packages/views/issues/components/issue-detail.tsx",
+        "owner": "S5",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/issues/components/issue-peek.test.tsx",
+        "owner": "S5",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "packages/views/locales/en/agents.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/en/auth.json",
+        "owner": "S6",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "packages/views/locales/en/editor.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/locales/en/settings.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/es/agents.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/es/auth.json",
+        "owner": "S6",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "packages/views/locales/es/editor.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/locales/fr/agents.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/fr/auth.json",
+        "owner": "S6",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "packages/views/locales/fr/editor.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/locales/fr/settings.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ja/agents.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ja/auth.json",
+        "owner": "S6",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ja/editor.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ja/settings.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ko/agents.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ko/auth.json",
+        "owner": "S6",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ko/editor.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ko/settings.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ru/agents.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ru/auth.json",
+        "owner": "S6",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ru/editor.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/locales/zh-Hans/agents.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/zh-Hans/auth.json",
+        "owner": "S6",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "packages/views/locales/zh-Hans/editor.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/locales/zh-Hans/settings.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/zh-Hant/agents.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/zh-Hant/auth.json",
+        "owner": "S6",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "packages/views/locales/zh-Hant/editor.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/modals/registry.tsx",
+        "owner": "S5",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "packages/views/rich-content/rich-content.tsx",
+        "owner": "S5",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "packages/views/search/search-command.test.tsx",
+        "owner": "S5",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/search/search-command.tsx",
+        "owner": "S5",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "packages/views/search/use-root-model.ts",
+        "owner": "S5",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "pnpm-lock.yaml",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/cmd/migrate/main.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/cmd/multica/cmd_agent.go",
+        "owner": "S4",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/cmd/multica/cmd_auth.go",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/cmd/multica/cmd_issue.go",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/cmd/server/integration_test.go",
+        "owner": "S3",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/cmd/server/listeners.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/cmd/server/main.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/cmd/server/router.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/go.mod",
+        "owner": "S3",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/go.sum",
+        "owner": "S3",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/internal/auth/pat_cache.go",
+        "owner": "S3",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/internal/chattitle/title.go",
+        "owner": "S3",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/internal/daemon/daemon.go",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/daemon/execenv/reply_instructions.go",
+        "owner": "S4",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/internal/daemon/execenv/reply_instructions_test.go",
+        "owner": "S4",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/internal/daemon/execenv/runtime_config_sections.go",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/daemon/execenv/runtime_config_test.go",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/daemon/prompt.go",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/actor_guards.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/handler/agent.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/agent_access.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/handler/agent_env.go",
+        "owner": "S3",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/internal/handler/auth.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/autopilot.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/comment.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/config_test.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/handler/daemon.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/github.go",
+        "owner": "S3",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/internal/handler/github_test.go",
+        "owner": "S3",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/internal/handler/handler.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/issue.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/issue_trigger.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/handler/issue_wakeup.go",
+        "owner": "S3",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/internal/handler/issue_workflow.go",
+        "owner": "S3",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/internal/handler/issue_workflow_entry.go",
+        "owner": "S3",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/internal/handler/plugin_action.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/runtime.go",
+        "owner": "S3",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/internal/handler/runtime_sharing_feature_test.go",
+        "owner": "S3",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/internal/handler/squad.go",
+        "owner": "S3",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/internal/handler/workspace.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/workspace_delete_manifest_test.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/workspace_revoke.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/integrations/ghsnapshot/refresh.go",
+        "owner": "S3",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/internal/integrations/ghsnapshot/refresh_db_test.go",
+        "owner": "S3",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/internal/middleware/auth.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/middleware/workspace_test.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/realtime/hub.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/realtime/hub_test.go",
+        "owner": "S3",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/internal/service/app_decision.go",
+        "owner": "S4",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/internal/service/builtin_skills/multica-platform/SKILL.md",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/service/builtin_skills/multica-platform/references/agents.md",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/service/builtin_skills/multica-platform/references/issues.md",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/service/builtin_skills/multica-platform/references/sub-issues.md",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/service/builtin_skills_test.go",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/service/issue_trigger.go",
+        "owner": "S4",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/internal/service/issue_wakeup_condition.go",
+        "owner": "S4",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/internal/service/issue_wakeup_condition_test.go",
+        "owner": "S4",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/internal/service/task.go",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/agent/agent.go",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/pkg/agent/codex.go",
+        "owner": "S4",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/activity.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/agent.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/autopilot.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/chat.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/chat_supplement.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/doc_task.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/github_snapshot.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/issue.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/member.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/models.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/runtime.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/supplement.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/task_cleanup.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/task_message.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/task_token.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/wakeup.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/queries/agent.sql",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/queries/github_snapshot.sql",
+        "owner": "S2",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/pkg/db/queries/wakeup.sql",
+        "owner": "S2",
+        "ranges": [
+          "A"
+        ]
+      },
+      {
+        "path": "server/pkg/redact/redact.go",
+        "owner": "S3",
+        "ranges": [
+          "A"
+        ]
+      }
+    ],
+    "B": [
+      {
+        "path": ".env.example",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": ".github/workflows/ci.yml",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "SELF_HOSTING_ADVANCED.md",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/cli.fr.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/cli.ja.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/cli.ko.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/cli.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/cli.zh.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/environment-variables.fr.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/environment-variables.ja.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/environment-variables.ko.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/environment-variables.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/environment-variables.zh.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "package.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "packages/core/api/client.ts",
+        "owner": "S5",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/core/api/schemas.ts",
+        "owner": "S5",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/core/issue-views/baseline.ts",
+        "owner": "S5",
+        "ranges": [
+          "B"
+        ]
+      },
+      {
+        "path": "packages/core/issues/stores/view-store.ts",
+        "owner": "S5",
+        "ranges": [
+          "B"
+        ]
+      },
+      {
+        "path": "packages/core/realtime/use-realtime-sync.ts",
+        "owner": "S5",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/ui/components/ui/calendar.test.tsx",
+        "owner": "S5",
+        "ranges": [
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/attachments/attachment-preview-page.test.tsx",
+        "owner": "S5",
+        "ranges": [
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/chat/components/chat-input.test.tsx",
+        "owner": "S5",
+        "ranges": [
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/chat/components/chat-message-list.test.tsx",
+        "owner": "S5",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/chat/components/chat-message-list.tsx",
+        "owner": "S5",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/common/task-transcript/agent-transcript-dialog.tsx",
+        "owner": "S5",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/editor/attachment-preview-modal.tsx",
+        "owner": "S5",
+        "ranges": [
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/editor/content-editor.tsx",
+        "owner": "S5",
+        "ranges": [
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/issues/components/issue-detail.test.tsx",
+        "owner": "S5",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/issues/components/issue-detail.tsx",
+        "owner": "S5",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/en/agents.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/en/editor.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/locales/en/issues.json",
+        "owner": "S6",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/en/settings.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/es/agents.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/es/chat.json",
+        "owner": "S6",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/es/editor.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/locales/fr/agents.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/fr/editor.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/locales/fr/issues.json",
+        "owner": "S6",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/fr/settings.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ja/agents.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ja/editor.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ja/issues.json",
+        "owner": "S6",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ja/settings.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ko/agents.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ko/editor.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ko/issues.json",
+        "owner": "S6",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ko/settings.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ru/agents.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ru/editor.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/locales/zh-Hans/agents.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/zh-Hans/editor.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/locales/zh-Hans/issues.json",
+        "owner": "S6",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/zh-Hans/settings.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/zh-Hant/agents.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/zh-Hant/chat.json",
+        "owner": "S6",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/zh-Hant/editor.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/locales/zh-Hant/issues.json",
+        "owner": "S6",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/rich-content/rich-table.test.tsx",
+        "owner": "S5",
+        "ranges": [
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/rich-content/rich-table.tsx",
+        "owner": "S5",
+        "ranges": [
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/runtimes/components/runtime-detail-page.tsx",
+        "owner": "S5",
+        "ranges": [
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/runtimes/utils.test.ts",
+        "owner": "S5",
+        "ranges": [
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/runtimes/utils.ts",
+        "owner": "S5",
+        "ranges": [
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/search/search-command.test.tsx",
+        "owner": "S5",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "packages/views/search/use-root-model.ts",
+        "owner": "S5",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "pnpm-lock.yaml",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/cmd/multica/cmd_auth.go",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/cmd/server/main.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/cmd/server/router.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/auth/cloud_pat_test.go",
+        "owner": "S3",
+        "ranges": [
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/daemon/daemon.go",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/daemon/execenv/runtime_config_project_workflow_test.go",
+        "owner": "S4",
+        "ranges": [
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/daemon/execenv/runtime_config_sections.go",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/daemon/execenv/runtime_config_test.go",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/featureflags/keys.go",
+        "owner": "S3",
+        "ranges": [
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/handler/actor_guards.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/handler/agent.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/agent_access.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/handler/auth.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/config_test.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/handler/daemon.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/handler.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/invitation.go",
+        "owner": "S3",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/issue_trigger.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/handler/workspace.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/workspace_revoke.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/metrics/gemini_pricing_test.go",
+        "owner": "S3",
+        "ranges": [
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/metrics/pricing.go",
+        "owner": "S3",
+        "ranges": [
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/middleware/auth.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/middleware/daemon_auth_test.go",
+        "owner": "S3",
+        "ranges": [
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/middleware/workspace_test.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/realtime/hub.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/service/builtin_skills/multica-platform/SKILL.md",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/service/builtin_skills/multica-platform/references/issues.md",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/service/builtin_skills/multica-platform/references/sub-issues.md",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/service/builtin_skills_test.go",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/internal/service/task.go",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/agent/agent.go",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "path": "server/pkg/agent/claude.go",
+        "owner": "S4",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      }
+    ],
+    "C": [
+      {
+        "path": "apps/docs/content/docs/cli.fr.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/cli.ja.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/cli.ko.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/cli.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/cli.zh.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/environment-variables.fr.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/environment-variables.ja.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/environment-variables.ko.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/environment-variables.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/docs/content/docs/environment-variables.zh.mdx",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "apps/mobile/lib/failure-reason-label.ts",
+        "owner": "S5",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "apps/mobile/lib/run-failure-badge.ts",
+        "owner": "S5",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "apps/mobile/locales/en/chat.json",
+        "owner": "S5",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "apps/mobile/locales/en/issues.json",
+        "owner": "S5",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "apps/mobile/locales/zh-Hans/chat.json",
+        "owner": "S5",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "apps/mobile/locales/zh-Hans/issues.json",
+        "owner": "S5",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "apps/mobile/locales/zh-Hant/chat.json",
+        "owner": "S5",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "apps/mobile/locales/zh-Hant/issues.json",
+        "owner": "S5",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "packages/core/api/client.ts",
+        "owner": "S5",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/core/api/schemas.ts",
+        "owner": "S5",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/core/diagnostics/dev-recorder-realtime.test.tsx",
+        "owner": "S5",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "packages/core/issues/ws-updaters.ts",
+        "owner": "S5",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "packages/core/package.json",
+        "owner": "S6",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "packages/core/realtime/use-realtime-sync-ws-instance.test.tsx",
+        "owner": "S5",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "packages/core/realtime/use-realtime-sync.ts",
+        "owner": "S5",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/core/types/api.ts",
+        "owner": "S5",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/agents/components/tabs/task-failure.ts",
+        "owner": "S5",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/agents/components/tabs/test-fixtures/server-failure-reasons.json",
+        "owner": "S5",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/chat/components/chat-message-list.test.tsx",
+        "owner": "S5",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/chat/components/chat-message-list.tsx",
+        "owner": "S5",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/issues/components/issue-detail.test.tsx",
+        "owner": "S5",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/issues/components/issue-detail.tsx",
+        "owner": "S5",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/issues/hooks/use-issue-timeline.ts",
+        "owner": "S5",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/en/agents.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/en/issues.json",
+        "owner": "S6",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/en/settings.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/es/agents.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/es/chat.json",
+        "owner": "S6",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/fr/agents.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/fr/issues.json",
+        "owner": "S6",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/fr/settings.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ja/agents.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ja/issues.json",
+        "owner": "S6",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ja/settings.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ko/agents.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ko/issues.json",
+        "owner": "S6",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ko/settings.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/ru/agents.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/zh-Hans/agents.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/zh-Hans/issues.json",
+        "owner": "S6",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/zh-Hans/settings.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/zh-Hant/agents.json",
+        "owner": "S6",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/zh-Hant/chat.json",
+        "owner": "S6",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/locales/zh-Hant/issues.json",
+        "owner": "S6",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/search/use-server-search.test.tsx",
+        "owner": "S5",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/search/use-server-search.ts",
+        "owner": "S5",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/settings/components/account-tab.tsx",
+        "owner": "S5",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "packages/views/settings/components/workspace-tab.test.tsx",
+        "owner": "S5",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "server/cmd/migrate/main.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/cmd/multica/cmd_issue.go",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/cmd/server/listeners.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/cmd/server/main.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/cmd/server/router.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/daemon/client.go",
+        "owner": "S4",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/daemon/daemon.go",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/daemon/prompt.go",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/daemon/wsrpc.go",
+        "owner": "S4",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/agent.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/auth.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/autopilot.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/chat.go",
+        "owner": "S3",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/comment.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/daemon.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/handler.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/invitation.go",
+        "owner": "S3",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/issue.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/plugin_action.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/workspace.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/handler/workspace_delete_manifest_test.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/integrations/channel/engine/session_test.go",
+        "owner": "S4",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/middleware/auth.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/realtime/hub.go",
+        "owner": "S3",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/service/builtin_skills/multica-platform/SKILL.md",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/service/builtin_skills/multica-platform/references/agents.md",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/service/builtin_skills/multica-platform/references/issues.md",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/service/issue.go",
+        "owner": "S4",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/service/runtime_health_gate_test.go",
+        "owner": "S4",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "server/internal/service/task.go",
+        "owner": "S4",
+        "ranges": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/agent/claude.go",
+        "owner": "S4",
+        "ranges": [
+          "B",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/agent.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/autopilot.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/chat.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/chat_supplement.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/doc_task.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/inbox_archive.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/issue.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/member.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/models.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/runtime.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/supplement.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/task_cleanup.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/task_message.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/user.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/wakeup.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/workspace.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/generated/workspace_delete.sql.go",
+        "owner": "S2",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/queries/agent.sql",
+        "owner": "S2",
+        "ranges": [
+          "A",
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/queries/chat.sql",
+        "owner": "S2",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/db/queries/doc_task.sql",
+        "owner": "S2",
+        "ranges": [
+          "C"
+        ]
+      },
+      {
+        "path": "server/pkg/taskfailure/failure.go",
+        "owner": "S3",
+        "ranges": [
+          "C"
+        ]
+      }
+    ]
+  },
+  "test_selectors": {
+    "A": {
+      "go_test_packages": [
+        "./server/cmd/migrate",
+        "./server/cmd/multica",
+        "./server/cmd/server",
+        "./server/internal/auth",
+        "./server/internal/chattitle",
+        "./server/internal/daemon",
+        "./server/internal/daemon/execenv",
+        "./server/internal/handler",
+        "./server/internal/integrations/ghsnapshot",
+        "./server/internal/middleware",
+        "./server/internal/realtime",
+        "./server/internal/service",
+        "./server/pkg/agent",
+        "./server/pkg/db/generated",
+        "./server/pkg/redact"
+      ],
+      "frontend_test_files": [
+        "apps/mobile/data/realtime/chat-ws-updaters.test.ts",
+        "apps/web/app/auth/callback/page.test.tsx",
+        "packages/views/agents/components/agent-access-settings.test.tsx",
+        "packages/views/auth/login-page.test.tsx",
+        "packages/views/common/task-transcript/agent-transcript-dialog.test.tsx",
+        "packages/views/issues/components/issue-peek.test.tsx",
+        "packages/views/search/search-command.test.tsx"
+      ],
+      "commands": [
+        "go test ./server/cmd/migrate ./server/cmd/multica ./server/cmd/server ./server/internal/auth ./server/internal/chattitle ./server/internal/daemon ./server/internal/daemon/execenv ./server/internal/handler ./server/internal/integrations/ghsnapshot ./server/internal/middleware ./server/internal/realtime ./server/internal/service ./server/pkg/agent ./server/pkg/db/generated ./server/pkg/redact",
+        "pnpm vitest run apps/mobile/data/realtime/chat-ws-updaters.test.ts apps/web/app/auth/callback/page.test.tsx packages/views/agents/components/agent-access-settings.test.tsx packages/views/auth/login-page.test.tsx packages/views/common/task-transcript/agent-transcript-dialog.test.tsx packages/views/issues/components/issue-peek.test.tsx packages/views/search/search-command.test.tsx",
+        "node scripts/migration-order-check.mjs <actual-range-map>",
+        "bash scripts/migration-parity.sh <exact-PR-base-SHA> (owned disposable PostgreSQL only)"
+      ]
+    },
+    "B": {
+      "go_test_packages": [
+        "./server/cmd/multica",
+        "./server/cmd/server",
+        "./server/internal/auth",
+        "./server/internal/daemon",
+        "./server/internal/daemon/execenv",
+        "./server/internal/featureflags",
+        "./server/internal/handler",
+        "./server/internal/metrics",
+        "./server/internal/middleware",
+        "./server/internal/realtime",
+        "./server/internal/service",
+        "./server/pkg/agent"
+      ],
+      "frontend_test_files": [
+        "packages/ui/components/ui/calendar.test.tsx",
+        "packages/views/attachments/attachment-preview-page.test.tsx",
+        "packages/views/chat/components/chat-input.test.tsx",
+        "packages/views/chat/components/chat-message-list.test.tsx",
+        "packages/views/issues/components/issue-detail.test.tsx",
+        "packages/views/rich-content/rich-table.test.tsx",
+        "packages/views/runtimes/utils.test.ts",
+        "packages/views/search/search-command.test.tsx"
+      ],
+      "commands": [
+        "go test ./server/cmd/multica ./server/cmd/server ./server/internal/auth ./server/internal/daemon ./server/internal/daemon/execenv ./server/internal/featureflags ./server/internal/handler ./server/internal/metrics ./server/internal/middleware ./server/internal/realtime ./server/internal/service ./server/pkg/agent",
+        "pnpm vitest run packages/ui/components/ui/calendar.test.tsx packages/views/attachments/attachment-preview-page.test.tsx packages/views/chat/components/chat-input.test.tsx packages/views/chat/components/chat-message-list.test.tsx packages/views/issues/components/issue-detail.test.tsx packages/views/rich-content/rich-table.test.tsx packages/views/runtimes/utils.test.ts packages/views/search/search-command.test.tsx",
+        "node scripts/migration-order-check.mjs <actual-range-map>",
+        "bash scripts/migration-parity.sh <exact-PR-base-SHA> (owned disposable PostgreSQL only)"
+      ]
+    },
+    "C": {
+      "go_test_packages": [
+        "./server/cmd/migrate",
+        "./server/cmd/multica",
+        "./server/cmd/server",
+        "./server/internal/daemon",
+        "./server/internal/handler",
+        "./server/internal/integrations/channel/engine",
+        "./server/internal/middleware",
+        "./server/internal/realtime",
+        "./server/internal/service",
+        "./server/pkg/agent",
+        "./server/pkg/db/generated",
+        "./server/pkg/taskfailure"
+      ],
+      "frontend_test_files": [
+        "packages/core/diagnostics/dev-recorder-realtime.test.tsx",
+        "packages/core/realtime/use-realtime-sync-ws-instance.test.tsx",
+        "packages/views/chat/components/chat-message-list.test.tsx",
+        "packages/views/issues/components/issue-detail.test.tsx",
+        "packages/views/search/use-server-search.test.tsx",
+        "packages/views/settings/components/workspace-tab.test.tsx"
+      ],
+      "commands": [
+        "go test ./server/cmd/migrate ./server/cmd/multica ./server/cmd/server ./server/internal/daemon ./server/internal/handler ./server/internal/integrations/channel/engine ./server/internal/middleware ./server/internal/realtime ./server/internal/service ./server/pkg/agent ./server/pkg/db/generated ./server/pkg/taskfailure",
+        "pnpm vitest run packages/core/diagnostics/dev-recorder-realtime.test.tsx packages/core/realtime/use-realtime-sync-ws-instance.test.tsx packages/views/chat/components/chat-message-list.test.tsx packages/views/issues/components/issue-detail.test.tsx packages/views/search/use-server-search.test.tsx packages/views/settings/components/workspace-tab.test.tsx",
+        "node scripts/migration-order-check.mjs <actual-range-map>",
+        "bash scripts/migration-parity.sh <exact-PR-base-SHA> (owned disposable PostgreSQL only)"
+      ]
+    }
+  },
+  "conflicts": [
+    {
+      "path": ".env.example",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "AGENTS.md",
+      "owner": "S6",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "Dockerfile",
+      "owner": "S6",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "SELF_HOSTING_ADVANCED.md",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "apps/docs/content/docs/cli.fr.mdx",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "apps/docs/content/docs/cli.ja.mdx",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "apps/docs/content/docs/cli.ko.mdx",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "apps/docs/content/docs/cli.mdx",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "apps/docs/content/docs/cli.zh.mdx",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "apps/docs/content/docs/environment-variables.fr.mdx",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "apps/docs/content/docs/environment-variables.ja.mdx",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "apps/docs/content/docs/environment-variables.ko.mdx",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "apps/docs/content/docs/environment-variables.mdx",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "apps/docs/content/docs/environment-variables.zh.mdx",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "apps/docs/content/docs/workflows.fr.mdx",
+      "owner": "S6",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "apps/docs/content/docs/workflows.ja.mdx",
+      "owner": "S6",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "apps/docs/content/docs/workflows.ko.mdx",
+      "owner": "S6",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "apps/docs/content/docs/workflows.mdx",
+      "owner": "S6",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "apps/docs/content/docs/workflows.zh-Hant.mdx",
+      "owner": "S6",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "apps/docs/content/docs/workflows.zh.mdx",
+      "owner": "S6",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "apps/mobile/data/realtime/chat-ws-updaters.test.ts",
+      "owner": "S5",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "apps/mobile/lib/failure-reason-label.ts",
+      "owner": "S5",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "apps/mobile/lib/run-failure-badge.ts",
+      "owner": "S5",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "apps/mobile/locales/en/chat.json",
+      "owner": "S5",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "apps/mobile/locales/en/issues.json",
+      "owner": "S5",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "apps/mobile/locales/zh-Hans/chat.json",
+      "owner": "S5",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "apps/mobile/locales/zh-Hans/issues.json",
+      "owner": "S5",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "apps/mobile/locales/zh-Hant/chat.json",
+      "owner": "S5",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "apps/mobile/locales/zh-Hant/issues.json",
+      "owner": "S5",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "apps/web/app/(auth)/login/page.tsx",
+      "owner": "S5",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "apps/web/app/auth/callback/page.test.tsx",
+      "owner": "S5",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "apps/web/app/auth/callback/page.tsx",
+      "owner": "S5",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "package.json",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "packages/core/api/client.ts",
+      "owner": "S5",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/core/api/schemas.ts",
+      "owner": "S5",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/core/diagnostics/dev-recorder-realtime.test.tsx",
+      "owner": "S5",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "packages/core/issue-views/baseline.ts",
+      "owner": "S5",
+      "ranges": [
+        "B"
+      ]
+    },
+    {
+      "path": "packages/core/issues/stores/view-store.ts",
+      "owner": "S5",
+      "ranges": [
+        "B"
+      ]
+    },
+    {
+      "path": "packages/core/issues/ws-updaters.ts",
+      "owner": "S5",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "packages/core/package.json",
+      "owner": "S6",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "packages/core/realtime/use-realtime-sync-ws-instance.test.tsx",
+      "owner": "S5",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "packages/core/realtime/use-realtime-sync.ts",
+      "owner": "S5",
+      "ranges": [
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/core/types/api.ts",
+      "owner": "S5",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "packages/ui/components/ui/calendar.test.tsx",
+      "owner": "S5",
+      "ranges": [
+        "B"
+      ]
+    },
+    {
+      "path": "packages/views/agents/components/agent-access-settings.test.tsx",
+      "owner": "S5",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "packages/views/agents/components/agent-access-settings.tsx",
+      "owner": "S5",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "packages/views/agents/components/agent-advanced-settings.tsx",
+      "owner": "S5",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "packages/views/agents/components/agent-detail-inspector.tsx",
+      "owner": "S5",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "packages/views/agents/components/agent-detail-page.tsx",
+      "owner": "S5",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "packages/views/agents/components/tabs/task-failure.ts",
+      "owner": "S5",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/agents/components/tabs/test-fixtures/server-failure-reasons.json",
+      "owner": "S5",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/attachments/attachment-preview-page.test.tsx",
+      "owner": "S5",
+      "ranges": [
+        "B"
+      ]
+    },
+    {
+      "path": "packages/views/auth/login-page.test.tsx",
+      "owner": "S5",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "packages/views/auth/login-page.tsx",
+      "owner": "S5",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "packages/views/chat/components/chat-input.test.tsx",
+      "owner": "S5",
+      "ranges": [
+        "B"
+      ]
+    },
+    {
+      "path": "packages/views/chat/components/chat-message-list.test.tsx",
+      "owner": "S5",
+      "ranges": [
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/chat/components/chat-message-list.tsx",
+      "owner": "S5",
+      "ranges": [
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/common/task-transcript/agent-transcript-dialog.test.tsx",
+      "owner": "S5",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "packages/views/common/task-transcript/agent-transcript-dialog.tsx",
+      "owner": "S5",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "packages/views/editor/attachment-preview-modal.tsx",
+      "owner": "S5",
+      "ranges": [
+        "B"
+      ]
+    },
+    {
+      "path": "packages/views/editor/content-editor.tsx",
+      "owner": "S5",
+      "ranges": [
+        "B"
+      ]
+    },
+    {
+      "path": "packages/views/issues/components/comment-input.tsx",
+      "owner": "S5",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "packages/views/issues/components/issue-detail.test.tsx",
+      "owner": "S5",
+      "ranges": [
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/issues/components/issue-detail.tsx",
+      "owner": "S5",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/issues/components/issue-peek.test.tsx",
+      "owner": "S5",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "packages/views/issues/hooks/use-issue-timeline.ts",
+      "owner": "S5",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/locales/en/agents.json",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/locales/en/auth.json",
+      "owner": "S6",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "packages/views/locales/en/editor.json",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "packages/views/locales/en/issues.json",
+      "owner": "S6",
+      "ranges": [
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/locales/en/settings.json",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/locales/es/agents.json",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/locales/es/auth.json",
+      "owner": "S6",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "packages/views/locales/es/chat.json",
+      "owner": "S6",
+      "ranges": [
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/locales/es/editor.json",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "packages/views/locales/fr/agents.json",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/locales/fr/auth.json",
+      "owner": "S6",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "packages/views/locales/fr/editor.json",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "packages/views/locales/fr/issues.json",
+      "owner": "S6",
+      "ranges": [
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/locales/fr/settings.json",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/locales/ja/agents.json",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/locales/ja/auth.json",
+      "owner": "S6",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "packages/views/locales/ja/editor.json",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "packages/views/locales/ja/issues.json",
+      "owner": "S6",
+      "ranges": [
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/locales/ja/settings.json",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/locales/ko/agents.json",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/locales/ko/auth.json",
+      "owner": "S6",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "packages/views/locales/ko/editor.json",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "packages/views/locales/ko/issues.json",
+      "owner": "S6",
+      "ranges": [
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/locales/ko/settings.json",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/locales/ru/agents.json",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/locales/ru/auth.json",
+      "owner": "S6",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "packages/views/locales/ru/editor.json",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "packages/views/locales/zh-Hans/agents.json",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/locales/zh-Hans/auth.json",
+      "owner": "S6",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "packages/views/locales/zh-Hans/editor.json",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "packages/views/locales/zh-Hans/issues.json",
+      "owner": "S6",
+      "ranges": [
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/locales/zh-Hans/settings.json",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/locales/zh-Hant/agents.json",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/locales/zh-Hant/auth.json",
+      "owner": "S6",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "packages/views/locales/zh-Hant/chat.json",
+      "owner": "S6",
+      "ranges": [
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/locales/zh-Hant/editor.json",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "packages/views/locales/zh-Hant/issues.json",
+      "owner": "S6",
+      "ranges": [
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/modals/registry.tsx",
+      "owner": "S5",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "packages/views/rich-content/rich-content.tsx",
+      "owner": "S5",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "packages/views/rich-content/rich-table.test.tsx",
+      "owner": "S5",
+      "ranges": [
+        "B"
+      ]
+    },
+    {
+      "path": "packages/views/rich-content/rich-table.tsx",
+      "owner": "S5",
+      "ranges": [
+        "B"
+      ]
+    },
+    {
+      "path": "packages/views/runtimes/components/runtime-detail-page.tsx",
+      "owner": "S5",
+      "ranges": [
+        "B"
+      ]
+    },
+    {
+      "path": "packages/views/runtimes/utils.test.ts",
+      "owner": "S5",
+      "ranges": [
+        "B"
+      ]
+    },
+    {
+      "path": "packages/views/runtimes/utils.ts",
+      "owner": "S5",
+      "ranges": [
+        "B"
+      ]
+    },
+    {
+      "path": "packages/views/search/search-command.test.tsx",
+      "owner": "S5",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "packages/views/search/search-command.tsx",
+      "owner": "S5",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "packages/views/search/use-root-model.ts",
+      "owner": "S5",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "packages/views/search/use-server-search.test.tsx",
+      "owner": "S5",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/search/use-server-search.ts",
+      "owner": "S5",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/settings/components/account-tab.tsx",
+      "owner": "S5",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "packages/views/settings/components/workspace-tab.test.tsx",
+      "owner": "S5",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "pnpm-lock.yaml",
+      "owner": "S6",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "server/cmd/migrate/main.go",
+      "owner": "S2",
+      "ranges": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "path": "server/cmd/multica/cmd_agent.go",
+      "owner": "S4",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/cmd/multica/cmd_auth.go",
+      "owner": "S4",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "server/cmd/multica/cmd_issue.go",
+      "owner": "S4",
+      "ranges": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "path": "server/cmd/server/integration_test.go",
+      "owner": "S3",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/cmd/server/listeners.go",
+      "owner": "S3",
+      "ranges": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "path": "server/cmd/server/main.go",
+      "owner": "S3",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "server/cmd/server/router.go",
+      "owner": "S3",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "server/go.mod",
+      "owner": "S3",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/go.sum",
+      "owner": "S3",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/internal/auth/cloud_pat_test.go",
+      "owner": "S3",
+      "ranges": [
+        "B"
+      ]
+    },
+    {
+      "path": "server/internal/auth/pat_cache.go",
+      "owner": "S3",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/internal/chattitle/title.go",
+      "owner": "S3",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/internal/daemon/client.go",
+      "owner": "S4",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "server/internal/daemon/daemon.go",
+      "owner": "S4",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "server/internal/daemon/execenv/reply_instructions.go",
+      "owner": "S4",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/internal/daemon/execenv/reply_instructions_test.go",
+      "owner": "S4",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/internal/daemon/execenv/runtime_config_project_workflow_test.go",
+      "owner": "S4",
+      "ranges": [
+        "B"
+      ]
+    },
+    {
+      "path": "server/internal/daemon/execenv/runtime_config_sections.go",
+      "owner": "S4",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "server/internal/daemon/execenv/runtime_config_test.go",
+      "owner": "S4",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "server/internal/daemon/prompt.go",
+      "owner": "S4",
+      "ranges": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "path": "server/internal/daemon/wsrpc.go",
+      "owner": "S4",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "server/internal/featureflags/keys.go",
+      "owner": "S3",
+      "ranges": [
+        "B"
+      ]
+    },
+    {
+      "path": "server/internal/handler/actor_guards.go",
+      "owner": "S3",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "server/internal/handler/agent.go",
+      "owner": "S3",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "server/internal/handler/agent_access.go",
+      "owner": "S3",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "server/internal/handler/agent_env.go",
+      "owner": "S3",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/internal/handler/auth.go",
+      "owner": "S3",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "server/internal/handler/autopilot.go",
+      "owner": "S3",
+      "ranges": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "path": "server/internal/handler/chat.go",
+      "owner": "S3",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "server/internal/handler/comment.go",
+      "owner": "S3",
+      "ranges": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "path": "server/internal/handler/config_test.go",
+      "owner": "S3",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "server/internal/handler/daemon.go",
+      "owner": "S3",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "server/internal/handler/github.go",
+      "owner": "S3",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/internal/handler/github_test.go",
+      "owner": "S3",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/internal/handler/handler.go",
+      "owner": "S3",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "server/internal/handler/invitation.go",
+      "owner": "S3",
+      "ranges": [
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "server/internal/handler/issue.go",
+      "owner": "S3",
+      "ranges": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "path": "server/internal/handler/issue_trigger.go",
+      "owner": "S3",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "server/internal/handler/issue_wakeup.go",
+      "owner": "S3",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/internal/handler/issue_workflow.go",
+      "owner": "S3",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/internal/handler/issue_workflow_entry.go",
+      "owner": "S3",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/internal/handler/plugin_action.go",
+      "owner": "S3",
+      "ranges": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "path": "server/internal/handler/runtime.go",
+      "owner": "S3",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/internal/handler/runtime_sharing_feature_test.go",
+      "owner": "S3",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/internal/handler/squad.go",
+      "owner": "S3",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/internal/handler/workspace.go",
+      "owner": "S3",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "server/internal/handler/workspace_delete_manifest_test.go",
+      "owner": "S3",
+      "ranges": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "path": "server/internal/handler/workspace_revoke.go",
+      "owner": "S3",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "server/internal/integrations/channel/engine/session_test.go",
+      "owner": "S4",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "server/internal/integrations/ghsnapshot/refresh.go",
+      "owner": "S3",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/internal/integrations/ghsnapshot/refresh_db_test.go",
+      "owner": "S3",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/internal/metrics/gemini_pricing_test.go",
+      "owner": "S3",
+      "ranges": [
+        "B"
+      ]
+    },
+    {
+      "path": "server/internal/metrics/pricing.go",
+      "owner": "S3",
+      "ranges": [
+        "B"
+      ]
+    },
+    {
+      "path": "server/internal/middleware/auth.go",
+      "owner": "S3",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "server/internal/middleware/daemon_auth_test.go",
+      "owner": "S3",
+      "ranges": [
+        "B"
+      ]
+    },
+    {
+      "path": "server/internal/middleware/workspace_test.go",
+      "owner": "S3",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "server/internal/realtime/hub.go",
+      "owner": "S3",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "server/internal/realtime/hub_test.go",
+      "owner": "S3",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/internal/service/app_decision.go",
+      "owner": "S4",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/internal/service/builtin_skills/multica-platform/SKILL.md",
+      "owner": "S4",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "server/internal/service/builtin_skills/multica-platform/references/agents.md",
+      "owner": "S4",
+      "ranges": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "path": "server/internal/service/builtin_skills/multica-platform/references/issues.md",
+      "owner": "S4",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "server/internal/service/builtin_skills/multica-platform/references/sub-issues.md",
+      "owner": "S4",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "server/internal/service/builtin_skills_test.go",
+      "owner": "S4",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "server/internal/service/issue.go",
+      "owner": "S4",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "server/internal/service/issue_trigger.go",
+      "owner": "S4",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/internal/service/issue_wakeup_condition.go",
+      "owner": "S4",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/internal/service/issue_wakeup_condition_test.go",
+      "owner": "S4",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/internal/service/runtime_health_gate_test.go",
+      "owner": "S4",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "server/internal/service/task.go",
+      "owner": "S4",
+      "ranges": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "server/pkg/agent/agent.go",
+      "owner": "S4",
+      "ranges": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "path": "server/pkg/agent/claude.go",
+      "owner": "S4",
+      "ranges": [
+        "B",
+        "C"
+      ]
+    },
+    {
+      "path": "server/pkg/agent/codex.go",
+      "owner": "S4",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/pkg/db/generated/activity.sql.go",
+      "owner": "S2",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/pkg/db/generated/agent.sql.go",
+      "owner": "S2",
+      "ranges": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "path": "server/pkg/db/generated/autopilot.sql.go",
+      "owner": "S2",
+      "ranges": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "path": "server/pkg/db/generated/chat.sql.go",
+      "owner": "S2",
+      "ranges": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "path": "server/pkg/db/generated/chat_supplement.sql.go",
+      "owner": "S2",
+      "ranges": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "path": "server/pkg/db/generated/doc_task.sql.go",
+      "owner": "S2",
+      "ranges": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "path": "server/pkg/db/generated/github_snapshot.sql.go",
+      "owner": "S2",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/pkg/db/generated/inbox_archive.sql.go",
+      "owner": "S2",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "server/pkg/db/generated/issue.sql.go",
+      "owner": "S2",
+      "ranges": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "path": "server/pkg/db/generated/member.sql.go",
+      "owner": "S2",
+      "ranges": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "path": "server/pkg/db/generated/models.go",
+      "owner": "S2",
+      "ranges": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "path": "server/pkg/db/generated/runtime.sql.go",
+      "owner": "S2",
+      "ranges": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "path": "server/pkg/db/generated/supplement.sql.go",
+      "owner": "S2",
+      "ranges": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "path": "server/pkg/db/generated/task_cleanup.sql.go",
+      "owner": "S2",
+      "ranges": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "path": "server/pkg/db/generated/task_message.sql.go",
+      "owner": "S2",
+      "ranges": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "path": "server/pkg/db/generated/task_token.sql.go",
+      "owner": "S2",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/pkg/db/generated/user.sql.go",
+      "owner": "S2",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "server/pkg/db/generated/wakeup.sql.go",
+      "owner": "S2",
+      "ranges": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "path": "server/pkg/db/generated/workspace.sql.go",
+      "owner": "S2",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "server/pkg/db/generated/workspace_delete.sql.go",
+      "owner": "S2",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "server/pkg/db/queries/agent.sql",
+      "owner": "S2",
+      "ranges": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "path": "server/pkg/db/queries/chat.sql",
+      "owner": "S2",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "server/pkg/db/queries/doc_task.sql",
+      "owner": "S2",
+      "ranges": [
+        "C"
+      ]
+    },
+    {
+      "path": "server/pkg/db/queries/github_snapshot.sql",
+      "owner": "S2",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/pkg/db/queries/wakeup.sql",
+      "owner": "S2",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/pkg/redact/redact.go",
+      "owner": "S3",
+      "ranges": [
+        "A"
+      ]
+    },
+    {
+      "path": "server/pkg/taskfailure/failure.go",
+      "owner": "S3",
+      "ranges": [
+        "C"
+      ]
+    }
+  ]
+}
