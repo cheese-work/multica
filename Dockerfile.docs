@@ -14,6 +14,7 @@ COPY apps/docs/lib/i18n.ts apps/docs/lib/i18n.ts
 # Root pnpm patchedDependencies is read even without the mobile workspace.
 COPY patches/ patches/
 COPY apps/mobile/patches/ apps/mobile/patches/
+COPY packages/core/package.json packages/core/
 COPY packages/ui/package.json packages/ui/
 COPY packages/tsconfig/package.json packages/tsconfig/
 COPY packages/eslint-config/package.json packages/eslint-config/
@@ -36,7 +37,10 @@ COPY --from=deps /app ./
 
 COPY package.json turbo.json pnpm-workspace.yaml ./
 COPY apps/docs/ apps/docs/
+COPY packages/core/ packages/core/
 COPY packages/ui/ packages/ui/
+# self-hosting-ai.mdx includes this file (excluded by *.md in the dockerignore)
+COPY SELF_HOSTING_AI.md ./
 
 RUN --mount=type=cache,target=/pnpm/store,sharing=locked pnpm install --frozen-lockfile --offline --store-dir=/pnpm/store
 
