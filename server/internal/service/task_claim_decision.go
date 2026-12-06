@@ -2,6 +2,8 @@ package service
 
 import (
 	"log/slog"
+	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -133,8 +135,29 @@ func claimBoundOf(row db.AgentTaskQueue) *claimBound {
 // claimDecisionDetail carries the capacity numbers behind a no_capacity or
 // runtime_no_capacity decision. Left zero for every other outcome.
 type claimDecisionDetail struct {
-	running       int64
-	maxConcurrent int64
+	running        int64
+	maxConcurrent  int64
+	shadowProvider string
+	shadowClass    string
+}
+
+func shadowTaskClass(task db.AgentTaskQueue) string {
+	kind := strings.ToLower(task.TriggerEvidenceKind.String)
+	source := strings.ToLower(task.OriginatorSource.String)
+	switch kind {
+	case "decision", "incident", "review", "rgs_review":
+		return "protected"
+	case "autopilot_run":
+		return "deferrable"
+	case "issue_assignment":
+		if task.Priority <= 2 {
+			return "deferrable"
+		}
+	}
+	if task.ChatSessionID.Valid || source == "direct_human" {
+		return "protected"
+	}
+	return "other"
 }
 
 // claimReasonFor maps an outcome onto the closed reason enum above. Unknown
@@ -196,6 +219,12 @@ func (s *TaskService) recordClaimDecision(agentID, runtimeID pgtype.UUID, outcom
 	reason := claimReasonFor(outcome, scope)
 	if s.Metrics != nil {
 		s.Metrics.RecordClaimDecision(scope.claimPath, outcome, reason)
+		if outcome == claimOutcomeClaimed && detail.shadowProvider != "" {
+			decision := s.Metrics.RecordLoadSmoothingDecision(detail.shadowProvider, detail.shadowClass, time.Now())
+			if decision == "would_defer" || decision == "would_fill" {
+				slog.Debug("load smoothing shadow decision", "lab", detail.shadowProvider, "decision", decision, "task_class", detail.shadowClass)
+			}
+		}
 	}
 	if outcome == claimOutcomeEmptyCacheHit || outcome == claimOutcomeEmptyDB {
 		return

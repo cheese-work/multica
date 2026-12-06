@@ -1,0 +1,71 @@
+package metrics
+
+import (
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestLoadSmoothingWindowAccountingExpiryAndIsolation(t *testing.T) {
+	var w loadSmoothingWindow
+	now := time.Unix(10_000*60, 0)
+	total, nonCache := w.add("google", now, 10, 3, 80, 7)
+	if total != 100 || nonCache != 20 {
+		t.Fatalf("usage = %d/%d, want 100/20", total, nonCache)
+	}
+	if got, _ := w.sum("anthropic", now); got != 0 {
+		t.Fatalf("other lab total = %d", got)
+	}
+	if got, _ := w.sum("google", now.Add(59*time.Minute)); got != 100 {
+		t.Fatalf("59m total = %d, want 100", got)
+	}
+	if got, _ := w.sum("google", now.Add(60*time.Minute)); got != 0 {
+		t.Fatalf("60m total = %d, want expired", got)
+	}
+}
+
+func TestLoadSmoothingDecisionBandsHysteresisAndMetrics(t *testing.T) {
+	m := NewBusinessMetrics()
+	now := time.Unix(20_000*60, 0)
+	m.RecordLoadSmoothingUsage("google", now, loadSmoothingCeiling, 0, 0, 0)
+	if got := m.RecordLoadSmoothingDecision("google", "deferrable", now); got != "would_defer" {
+		t.Fatalf("ceiling decision = %s", got)
+	}
+	if got := m.RecordLoadSmoothingDecision("google", "deferrable", now.Add(time.Minute)); got != "would_defer" {
+		t.Fatalf("hysteresis decision = %s", got)
+	}
+	if got := m.RecordLoadSmoothingDecision("google", "deferrable", now.Add(60*time.Minute)); got != "would_fill" {
+		t.Fatalf("expired window decision = %s", got)
+	}
+	m.RecordLoadSmoothingUsage("openai", now, loadSmoothingFloor-1, 0, 0, 0)
+	if got := m.RecordLoadSmoothingDecision("openai", "deferrable", now); got != "would_fill" {
+		t.Fatalf("floor decision = %s", got)
+	}
+	if got := m.RecordLoadSmoothingDecision("openai", "protected", now); got != "protected_bypass" {
+		t.Fatalf("protected decision = %s", got)
+	}
+	families := GatherForTest(t, m)
+	if families["multica_load_smoothing_shadow_decision_total"] == nil || families["multica_load_smoothing_trailing_60m_tokens"] == nil {
+		t.Fatal("shadow metrics were not registered")
+	}
+}
+
+func TestLoadSmoothingWindowConcurrentAccess(t *testing.T) {
+	var w loadSmoothingWindow
+	now := time.Unix(30_000*60, 0)
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 100; j++ {
+				w.add("anthropic", now, 1, 1, 2, 0)
+				w.sum("anthropic", now)
+			}
+		}()
+	}
+	wg.Wait()
+	if total, nonCache := w.sum("anthropic", now); total != 6_400 || nonCache != 3_200 {
+		t.Fatalf("usage = %d/%d", total, nonCache)
+	}
+}
