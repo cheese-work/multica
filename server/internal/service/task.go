@@ -7512,7 +7512,7 @@ func (s *TaskService) failTask(ctx context.Context, guard *db.LockAgentTaskStart
 			}
 			failureMsg = &failure
 		}
-		return SettleTerminalTaskState(ctx, qtx, t)
+		return nil
 	})
 	if retried != nil && txErr == nil {
 		s.finishRecoveryClaim(ctx, hold, retried.ID, true, nil)
