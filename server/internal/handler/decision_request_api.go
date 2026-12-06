@@ -418,23 +418,6 @@ func (handler *Handler) GetDecision(writer http.ResponseWriter, request *http.Re
 	if !ok {
 		return
 	}
-	if request.Header.Get("X-Actor-Source") != "task_token" {
-		workspace, err := handler.Queries.GetWorkspace(request.Context(), stored.WorkspaceID)
-		if err != nil {
-			writeError(writer, http.StatusInternalServerError, "failed to read decision workspace")
-			return
-		}
-		var settings struct {
-			BlindPick string `json:"decision_blind_pick"`
-		}
-		if err := json.Unmarshal(workspace.Settings, &settings); err != nil {
-			writeError(writer, http.StatusInternalServerError, "failed to read decision settings")
-			return
-		}
-		if settings.BlindPick == "on" {
-			stored = blindDecisionRead(stored)
-		}
-	}
 	response := decisionReadResponse{DecisionRequest: stored}
 	switch action, err := handler.Queries.GetDecisionActionByRequest(request.Context(), db.GetDecisionActionByRequestParams{DecisionRequestID: stored.ID, WorkspaceID: stored.WorkspaceID}); {
 	case err == nil:
@@ -474,35 +457,6 @@ func (handler *Handler) GetDecision(writer http.ResponseWriter, request *http.Re
 		return
 	}
 	writeJSON(writer, http.StatusOK, response)
-}
-
-func blindDecisionRead(stored db.DecisionRequest) db.DecisionRequest {
-	var ask struct {
-		Recommendation   string `json:"recommendation"`
-		DefaultIfNoReply string `json:"default_if_no_reply"`
-	}
-	if err := json.Unmarshal(stored.AskJson, &ask); err != nil {
-		return stored
-	}
-	for _, section := range []struct{ heading, value string }{
-		{"**Recommendation**", ask.Recommendation},
-		{"**Default if no reply**", ask.DefaultIfNoReply},
-	} {
-		if section.value != "" {
-			stored.Ask = strings.Replace(stored.Ask, section.heading+"\n"+section.value, "", 1)
-		}
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(stored.AskJson, &fields); err == nil {
-		delete(fields, "recommendation")
-		delete(fields, "recommended_option")
-		delete(fields, "confidence")
-		delete(fields, "default_if_no_reply")
-		if data, err := json.Marshal(fields); err == nil {
-			stored.AskJson = data
-		}
-	}
-	return stored
 }
 
 // answerReceiptState is the receipt state of the request's answer on its DM

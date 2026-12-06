@@ -5693,7 +5693,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	// A write that does not touch status, assignment, or workflow entry has no
 	// workflow decision to revalidate. In particular, a concurrent project move
 	// must not reject an unrelated field update after it has waited on the row.
-	if req.Status == nil && !touchedType && !touchedID && !req.EnterWorkflowStep {
+	if _, movesProject := rawFields["project_id"]; req.Status == nil && !movesProject && !touchedType && !touchedID && !req.EnterWorkflowStep {
 		workflowWrite = nil
 	}
 	if workflowWrite != nil {
