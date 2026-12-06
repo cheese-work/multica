@@ -286,7 +286,7 @@ func TestInstructionSetApproveRefusals(test *testing.T) {
 			claim := request.action.claim(test, map[string]string{})
 			delete(claim, "preview_sha256")
 			mustContain(test, request.action.approve(test, withVerifier(acceptingVerifier), claim, http.StatusConflict), "preview_required")
-			claim := request.claim(test)
+			claim = request.claim(test)
 			claim["preview_sha256"] = strings.Repeat("0", 64)
 			request.action.approve(test, withVerifier(acceptingVerifier), claim, http.StatusConflict)
 			request.assertNotApplied(test, governedText)
