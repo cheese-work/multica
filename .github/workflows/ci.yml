@@ -972,6 +972,12 @@ jobs:
       - name: Run migrations
         run: cd server && go run ./cmd/migrate up
 
+      - name: Verify CI tee pipeline protection
+        if: ${{ matrix.partition == 'rest' }}
+        run: |
+          python3 -m unittest discover -s scripts -p test_ci_tee_guard.py
+          python3 scripts/ci_tee_guard.py
+
       - name: Verify Go test wrapper
         if: ${{ matrix.partition == 'rest' }}
         run: bash scripts/test-go.test.sh
@@ -1009,6 +1015,7 @@ jobs:
           MULTICA_TEST_RERUN_FAILS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '1' || '' }}
           MULTICA_FLAKE_DIR: ${{ runner.temp }}/flakes
         # pkg/agent runs on its own runner: backend-agent-tests below.
+        shell: bash
         run: bash scripts/test-go.sh --race --only regular --partition ${{ matrix.partition }} 2>&1 | tee "$RUNNER_TEMP/test.log"
 
       - name: Report peak memory
