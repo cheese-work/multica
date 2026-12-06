@@ -435,7 +435,10 @@ func (h *Handler) prepareBind(ctx context.Context, row db.RunBudgetRefusal, issu
 	if err != nil {
 		return nil
 	}
-	mcp, apps := h.TaskService.BuildRuntimeMCPOverlayForMerge(ctx, attr.UserID, agent)
+	mcp, apps, err := h.TaskService.BuildRuntimeMCPOverlayForMerge(ctx, attr.UserID, agent)
+	if err != nil {
+		return nil
+	}
 	return &bindPrep{agent: agent, attr: attr, params: db.MergeCommentIntoQueuedIssueTaskParams{
 		NewTriggerCommentID:     row.TriggerCommentID,
 		NewTriggerSummary:       h.TaskService.BuildCommentTriggerSummary(ctx, issue.WorkspaceID, row.TriggerCommentID),

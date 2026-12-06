@@ -285,13 +285,12 @@ func sanitizeBriefCodeToken(s string) string {
 func writeAvailableCommands(b *strings.Builder, ctx TaskContextForEnv) {
 	b.WriteString("## Available Commands\n\n")
 	b.WriteString("Prefer `--output json` for structured data. The default brief lists only the core agent loop and common issue create/update tasks; for everything else run `multica --help` or `multica <command> --help`.\n\n")
-	b.WriteString("`--output json` writes JSON to stdout; confirmations and warnings go to stderr. Do not merge them (`2>&1`) into anything that parses the output — that makes a write that SUCCEEDED look like it failed and invites a duplicate retry.\n\n")
 	b.WriteString("### Core\n")
 	b.WriteString("- `multica issue get <id> --output json` — full issue.\n")
 	b.WriteString("- `multica issue comment list <issue-id> [--roots-only] [--summary] [--thread <comment-id> [--tail N] | --recent N] [--since <RFC3339>] [--compact] --output json` — thread-aware comment reads. Read in two bounded steps: scan with `--roots-only --summary`, then expand one thread with `--thread <id> --tail N`. Careful with `--recent N`: it caps THREADS, not comments, and can return the whole history on a small issue. Resolved-thread folding, paging cursors, and full flag semantics: `--help`.\n")
 	b.WriteString("- `multica issue create --title \"...\" [--description-file <path>] [--priority X] [--status X] [--assignee X | --assignee-id <uuid>] [--parent <issue-id>] [--stage N] [--project <project-id>] [--due-date <YYYY-MM-DD>] [--attachment <path>]` — create an issue. Put agent-authored long descriptions in `--description-file <path>` (heredoc stdin can swallow trailing flags, #4182); write that file inside your working directory, never `/tmp` or shared paths.\n")
-	b.WriteString("- `multica issue update <id> [--title X] [--description-file <path> [--description-base-revision N]] [--priority X] [--status X] [--assignee X] [--parent <issue-id>] [--stage N] [--project <project-id>] [--due-date <YYYY-MM-DD>] [--no-start]` — update fields; pass `--parent \"\"` to clear parent.\n")
-	b.WriteString("- `multica issue edit-description <id> --old <exact text> --new <text>` (`--old-file` / `--new-file` for multi-line text or anything with code or quotes) — change part of a description with this, so the rest, including what people are typing live, is kept; a whole new `--description-file` on `issue update` should carry `--description-base-revision <description_revision from issue get>`, so edits made since are merged in or the write is refused — never silently overwritten.\n")
+	b.WriteString("- `multica issue update <id> [--title X] [--description-file <path> [--description-base-revision N]] [--priority X] [--status X] [--assignee X] [--parent <issue-id>] [--stage N] [--project <project-id>] [--due-date <YYYY-MM-DD>] [--no-start]` — update fields; pass `--parent \"\"` to clear parent; a whole new description should carry `--description-base-revision <description_revision from issue get>`.\n")
+	b.WriteString("- `multica issue edit-description <id> --old <exact text> --new <text>` (`--old-file` / `--new-file` for multi-line text or anything with code or quotes) — change part of a description with this, so the rest, including what people are typing live, is kept.\n")
 	b.WriteString("- `multica issue assign <id> (--to X | --to-id <uuid> | --unassign) [--no-start]` — change ownership. On assign/update/status, `--no-start` records the change without starting another run — use it when the work is already underway.\n")
 	writeIssueStatusCommand(b, ctx)
 	b.WriteString(duplicateOfCommandLine)
@@ -302,11 +301,6 @@ func writeAvailableCommands(b *strings.Builder, ctx TaskContextForEnv) {
 	}
 	b.WriteString("- `multica issue comment add <issue-id> [--content \"...\" | --content-file <path> | --content-stdin] [--parent <comment-id>] [--attachment <path>]` — post a comment. Agent-authored bodies MUST use `--content-file` with a file inside your working directory; full flags: `multica issue comment add --help`.\n")
 	b.WriteString("- `multica repo checkout <url> [--ref <branch-or-sha>] [--fresh]` — repository checkout on a dedicated branch; re-running it keeps a checkout that has uncommitted or unpushed work, or is already on this task's branch, and only fetches; a clean, fully pushed checkout on another branch starts over on a new branch. `--fresh` discards uncommitted and untracked files for a new branch; commits stay on the old branch, so push any you still need first.\n\n")
-	b.WriteString("Commits use the user's configured Git identity; keep it unless asked. For a requested override in a managed checkout use `git config --worktree user.name` / `user.email` — plain or `--local` config can leak into a shared cache; never change the global identity.\n\n")
-	// refs/stash belongs to the shared repository cache, not to a worktree, so
-	// every agent checkout of one repo pushes and pops the same list (MUL-8989:
-	// a `git stash pop` applied another agent's edits).
-	b.WriteString(sharedStashRule)
 	// Squad maintenance is squad-leader surface: an agent that leads no squad
 	// has no squad to change roles in, so this shipped to every run as dead
 	// weight (MUL-5442). IsSquadLeader is a PER-TASK role (the daemon derives
@@ -318,6 +312,27 @@ func writeAvailableCommands(b *strings.Builder, ctx TaskContextForEnv) {
 		b.WriteString("### Squad maintenance\n")
 		b.WriteString("- `multica squad member set-role <squad-id> --member-id <id> --member-type <agent|member> --role <role> [--output json]` — change role in place (use this instead of remove+add).\n\n")
 	}
+}
+
+// writeShellSafety emits the rules that apply to any shell command, not to one
+// `multica` command's flags. They sit outside Available Commands because
+// runtimes that receive the brief as split rule files read that section only
+// on demand (runtime_config_rules.go), and nothing prompts an agent about to
+// run `git stash` to open the multica command reference first.
+//
+// Quick-create runs only `multica issue create`, so it gets the output rule
+// alone.
+func writeShellSafety(b *strings.Builder, kind taskKind) {
+	b.WriteString("## Shell Safety\n\n")
+	b.WriteString("With `--output json`, `multica` writes JSON to stdout; confirmations and warnings go to stderr. Do not merge them (`2>&1`) into anything that parses the output — that makes a write that SUCCEEDED look like it failed and invites a duplicate retry.\n\n")
+	if kind == kindQuickCreate {
+		return
+	}
+	b.WriteString("Commits use the user's configured Git identity; keep it unless asked. For a requested override in a managed checkout use `git config --worktree user.name` / `user.email` — plain or `--local` config can leak into a shared cache; never change the global identity.\n\n")
+	// refs/stash belongs to the shared repository cache, not to a worktree, so
+	// every agent checkout of one repo pushes and pops the same list (MUL-8989:
+	// a `git stash pop` applied another agent's edits).
+	b.WriteString(sharedStashRule)
 }
 
 // sharedStashRule keeps agents off the stash list in managed checkouts and
@@ -412,7 +427,6 @@ func writeIssueStatusCommand(b *strings.Builder, ctx TaskContextForEnv) {
 func writeAvailableCommandsQuickCreate(b *strings.Builder) {
 	b.WriteString("## Available Commands\n\n")
 	b.WriteString("**Use `--output json` for structured data.** For anything beyond `issue create`, run `multica --help` or `multica <command> --help`.\n\n")
-	b.WriteString("`--output json` writes JSON to stdout; confirmations and warnings go to stderr. Do not merge them (`2>&1`) into anything that parses the output — that makes a write that SUCCEEDED look like it failed and invites a duplicate retry.\n\n")
 	b.WriteString("### Core\n")
 	b.WriteString("- `multica issue create --title \"...\" [--description \"...\" | --description-file <path> | --description-stdin] [--priority X] [--status X] [--assignee X | --assignee-id <uuid> | --assignee-picker] [--parent <issue-id>] [--stage N] [--project <project-id>] [--due-date <YYYY-MM-DD>] [--attachment <path>]` — Create a new issue; `--attachment` may be repeated. Inline `--description \"...\"` is only for a short single-line body with no code, quotes, backticks or `$()`. Anything multi-line, or carrying code snippets / file paths / quotes / backticks / `$()` — which quick-create descriptions usually are — MUST go to a file, because the shell rewrites or truncates rich text passed inline (MUL-2904). Prefer `--description-file <path>` over `--description-stdin` (flags after a HEREDOC terminator can be silently swallowed, #4182). Write that file inside your working directory (e.g. `./description.md`), never `/tmp` or shared paths, and treat a failed write as fatal — never run `--description-file` against a file whose write did not succeed. The CLI rejects a path outside the workdir so a stale file from another run can't leak in (MUL-4252).\n\n")
 }
@@ -735,6 +749,24 @@ func writeWorkflowIssue(b *strings.Builder, ctx TaskContextForEnv) {
 	b.WriteString("\n")
 }
 
+// issueStatusClosedRule and issueStatusNoWriteRule are the status rules an
+// issue follows with or without a project workflow: a closed-category status
+// is how an agent records that the work will not be done, whichever status
+// list it picks from (MUL-9913). Category names stay plain text, as in
+// writeIssueStatusCommand (MUL-7379); the duplicate mark's full command is
+// duplicateOfCommandLine in the command list.
+//
+// A duplicate is not a closed status that fits: the CLI and the server accept
+// --duplicate-of only with `cancelled`, so a custom `duplicate` / `wont_fix`
+// status would be rejected or leave no link (MUL-10467). The status-map form
+// picks from the map's (closed) entries, because writeIssueStatusCommand lists
+// no catalog there and "no custom statuses" cannot be told.
+const (
+	issueStatusClosedRule    = "- The work won't be done — out of scope, not reproducible → comment why first, then a status in the closed category that fits (`cancelled` when there are no custom statuses)." + issueStatusDuplicateRule
+	issueStatusDuplicateRule = " A duplicate → the same comment, then always `cancelled` with `--duplicate-of <original>`, even where a custom closed status looks closer (see `## Available Commands`).\n"
+	issueStatusNoWriteRule   = "- Your turn produced none of the issue's own deliverable — you answered a question or consulted on work owned elsewhere → write nothing, at any point; questions, discussion, and acknowledgements never touch status. This no-write default is what keeps concurrent runs from flapping the board.\n\n"
+)
+
 // writeSubIssueCreation emits the Sub-issue Creation section.
 //
 // MUL-5442 demotes the full todo/backlog/stage playbook to the multica-platform
@@ -743,7 +775,7 @@ func writeWorkflowIssue(b *strings.Builder, ctx TaskContextForEnv) {
 // brief keeps the one-line map so the flags remain discoverable without it.
 func writeSubIssueCreation(b *strings.Builder, ctx TaskContextForEnv) {
 	b.WriteString("## Sub-issue Creation\n\n")
-	b.WriteString("`--status todo` starts an agent-assigned child immediately; `--status backlog` parks it for later promotion; `--stage <N>` groups children into ordered stages.")
+	b.WriteString("`--status todo` starts an agent-assigned child once everything it waits on; `--status backlog` parks it for later promotion; `--stage <N>` groups children into ordered stages.")
 	if where, ok := issueContractsSkill(modelVisibleSkills(ctx.AgentSkills)); ok {
 		b.WriteString(" Before creating sub-issues, read " + where + " — it covers serial chains, promotion, and stage wake semantics.")
 	}
@@ -759,17 +791,6 @@ const platformSkillName = "multica-platform"
 // description, repeated in the brief's recall hint for agents that never read
 // the skill listing. TestPlatformSkillDomainsMatchDescription keeps it equal to
 // the description, so a new reference cannot ship without reaching the brief.
-// issueStatusClosedRule and issueStatusNoWriteRule are the status rules an
-// issue follows: a closed-category status is how an agent records that the
-// work will not be done, whichever status list it picks from (MUL-9913).
-// Category names stay plain text, as in writeIssueStatusCommand (MUL-7379);
-// the duplicate mark's full command is duplicateOfCommandLine in the command
-// list.
-const (
-	issueStatusClosedRule  = "- The work won't be done — out of scope, not reproducible, a duplicate → a status in the closed category that fits (`cancelled` when there are no custom statuses); comment why first, and mark a duplicate with `--duplicate-of` (see `## Available Commands`).\n"
-	issueStatusNoWriteRule = "- Your turn produced none of the issue's own deliverable — you answered a question or consulted on work owned elsewhere → write nothing, at any point; questions, discussion, and acknowledgements never touch status. This no-write default is what keeps concurrent runs from flapping the board.\n\n"
-)
-
 const platformSkillDomains = "issue and PR contracts, batch changes, saved views, charts, mentions, agents, squads, autopilots, projects, workflows, decisions, chat, runtimes, local environments, wakeups, labels, workspace admin, skill import, themes"
 
 // issueContractsSkill returns how the brief should refer to the skill carrying
@@ -880,9 +901,11 @@ func writeMentions(b *strings.Builder, docsEnabled bool) {
 	// The notify caveat is scoped to FOLLOWERS on
 	// purpose — for a human who does not follow the issue, a mention is
 	// exactly how they find out, and that escalation must stay available
-	// (Elon's review catch on #7245). The cost asymmetry line is what breaks
-	// the ambiguous middle.
-	b.WriteString("A mention pulls someone into work they are not doing yet: escalate to a human owner, hand another agent a concrete new sub-task, loop someone in because the user asked. It is not needed merely to notify — followers of the issue already see your comment, and completion notifications are platform-owned. Nor is it how a name is written — crediting a decision or citing someone's earlier point is prose about them, not work for them; the link form dispatches whoever it names, so a reference stays plain text. A thank-you / sign-off / FYI mention of another agent enqueues a paid run whose only possible reply is another courtesy; a missed mention costs one follow-up ask, a stray one costs a run. Silence ends conversations.\n\n")
+	// (Elon's review catch on #7245). It does not say "of the issue": doc
+	// discussion runs get this section too, and there the people already
+	// notified are the discussion's earlier writers (NotifyDocComment). The
+	// cost asymmetry line is what breaks the ambiguous middle.
+	b.WriteString("A mention pulls someone into work they are not doing yet: escalate to a human owner, hand another agent a concrete new sub-task, loop someone in because the user asked. It is not needed merely to notify — followers already see your comment, and completion notifications are platform-owned. Nor is it how a name is written — crediting a decision or citing someone's earlier point is prose about them, not work for them; the link form dispatches whoever it names, so a reference stays plain text. A thank-you / sign-off / FYI mention of another agent enqueues a paid run whose only possible reply is another courtesy; a missed mention costs one follow-up ask, a stray one costs a run. Silence ends conversations.\n\n")
 }
 
 // writeAttachments emits the Attachments pointer.
@@ -1023,8 +1046,45 @@ func buildMetaSkillContentSlim(provider string, ctx TaskContextForEnv) string {
 	if ctx.BackgroundJob != "" {
 		return buildBackgroundBrief(ctx)
 	}
+	brief, _ := buildMetaSkillSegments(provider, ctx)
+	return brief
+}
+
+// briefSegmentKind tags a span of the runtime brief by role, for runtimes
+// that receive the brief as several files (see runtime_config_rules.go).
+type briefSegmentKind int
+
+const (
+	// briefSegmentRules is platform behavior every run must follow.
+	briefSegmentRules briefSegmentKind = iota
+	// briefSegmentIdentity is the agent's identity: its role, permissions and
+	// limits, user-provided.
+	briefSegmentIdentity
+	// briefSegmentContext is the requesting user and the workspace, project
+	// and repository context.
+	briefSegmentContext
+	// briefSegmentReference is the command catalogue, looked up on demand.
+	briefSegmentReference
+)
+
+type briefSegment struct {
+	kind briefSegmentKind
+	text string
+}
+
+// buildMetaSkillSegments builds the brief and reports, in order, the spans
+// that make it up. The spans concatenate to the brief.
+func buildMetaSkillSegments(provider string, ctx TaskContextForEnv) (string, []briefSegment) {
 	var b strings.Builder
-	kind := classifyTask(ctx)
+	var segments []briefSegment
+	start, kind := 0, briefSegmentRules
+	mark := func(next briefSegmentKind) {
+		if b.Len() > start {
+			segments = append(segments, briefSegment{kind: kind, text: b.String()[start:]})
+		}
+		start, kind = b.Len(), next
+	}
+	taskKind := classifyTask(ctx)
 
 	// Session Continuity Notice, Task Initiator (now On Behalf Of) and
 	// Connected Apps used to be rendered here. They are per-run values, so
@@ -1033,34 +1093,41 @@ func buildMetaSkillContentSlim(provider string, ctx TaskContextForEnv) string {
 	// (daemon.BuildPrompt) instead. See MUL-5377.
 	writeHeader(&b)
 	writeBackgroundTaskSafetySlim(&b, provider)
+	mark(briefSegmentIdentity)
 	writeAgentIdentity(&b, ctx)
+	mark(briefSegmentContext)
 	writeRequestingUser(&b, ctx)
 	writeWorkspaceContext(&b, ctx)
 
-	switch kind {
+	mark(briefSegmentReference)
+	switch taskKind {
 	case kindQuickCreate:
 		writeAvailableCommandsQuickCreate(&b)
 	default:
 		writeAvailableCommands(&b, ctx)
 	}
+	mark(briefSegmentRules)
+	writeShellSafety(&b, taskKind)
 	writeIssueBodyFormatting(&b)
 
-	if kind == kindIssue {
+	if taskKind == kindIssue {
 		writeCommentFormatting(&b)
 	}
 
-	if kind != kindQuickCreate {
+	mark(briefSegmentContext)
+	if taskKind != kindQuickCreate {
 		writeRepositories(&b, ctx)
 	}
 
 	writeProjectContext(&b, ctx)
 
-	if kind == kindIssue {
+	mark(briefSegmentRules)
+	if taskKind == kindIssue {
 		writeInstructionPrecedence(&b)
 	}
 
 	writeWorkflowHeader(&b)
-	switch kind {
+	switch taskKind {
 	case kindChat:
 		writeWorkflowChat(&b)
 	case kindDocComment:
@@ -1073,7 +1140,7 @@ func buildMetaSkillContentSlim(provider string, ctx TaskContextForEnv) string {
 		writeWorkflowIssue(&b, ctx)
 	}
 
-	if kind.hasIssueContext() && ctx.IssueID != "" {
+	if taskKind.hasIssueContext() && ctx.IssueID != "" {
 		writeSubIssueCreation(&b, ctx)
 	}
 
@@ -1082,18 +1149,19 @@ func buildMetaSkillContentSlim(provider string, ctx TaskContextForEnv) string {
 	// that sidecar is gone (MUL-6984) and the brief is the single index.
 	writeSkills(&b, provider, ctx)
 
-	if kind == kindIssue {
+	if taskKind == kindIssue {
 		writeMentions(&b, ctx.DocsEnabled)
 		writeAttachments(&b)
 	}
-	if kind == kindDocComment {
+	if taskKind == kindDocComment {
 		writeMentions(&b, ctx.DocsEnabled)
 	}
 
 	writeAlwaysUseCLI(&b)
-	writeOutput(&b, kind, ctx)
+	writeOutput(&b, taskKind, ctx)
+	mark(briefSegmentRules)
 
-	return b.String()
+	return b.String(), segments
 }
 
 // buildBackgroundBrief is the whole runtime brief of an output_only background

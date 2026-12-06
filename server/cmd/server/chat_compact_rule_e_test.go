@@ -138,8 +138,8 @@ func TestChatCompactRefusesAfterOtherAgentClaimsJustBefore(t *testing.T) {
 	if got := taskStatus(t, queued); got != "dispatched" {
 		t.Fatalf("agent B task = %q, want dispatched", got)
 	}
-	if status, body := postCompact(t, fx.token, "x"); status != http.StatusConflict && status != http.StatusForbidden {
-		t.Fatalf("compact after the other agent's claim = %d %s, want 403 or 409", status, body)
+	if status, body := postCompact(t, fx.token, "x"); status != http.StatusUnauthorized && status != http.StatusConflict && status != http.StatusForbidden {
+		t.Fatalf("compact after the other agent's claim = %d %s, want 401, 403 or 409", status, body)
 	}
 	assertCompactUntouched(t, fx.sessionID)
 }

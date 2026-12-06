@@ -98,6 +98,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"agent_invocation_target":            workspaceDelete,
 	"agent_preset":                       workspaceDelete,
 	"agent_runtime":                      workspaceDelete,
+	"data_encryption_key":                workspaceDeleteKeep, // Global data keys, not workspace-owned.
 	"agent_skill":                        workspaceDelete,
 	"agent_task_event":                   workspaceDelete,
 	"agent_task_queue":                   workspaceDelete,
@@ -288,6 +289,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"wakeup_scoped_event":                workspaceDelete,
 	"workspace_mcp_server":               workspaceDelete,
 	"notification_channel_preference":    workspaceDelete,
+	"workspace_object_purge":             workspaceDeleteSettle, // Durable purge intent for the deleted workspace's stored objects.
 	"notification_preference":            workspaceDelete,
 	"personal_access_token":              workspaceDeleteKeep,
 	"passkey_assertion_challenge":        workspaceDeleteKeep,
@@ -366,6 +368,8 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"vcs_connection":                     workspaceDelete,
 	"vcs_pull_request":                   workspaceDelete,
 	"verification_code":                  workspaceDeleteKeep,
+	"account_deletion":                   workspaceDeleteKeep, // Account-scoped deletion audit, not workspace-owned.
+	"verification_code_lockout":          workspaceDeleteKeep,
 	"webhook_delivery":                   workspaceDelete,
 	"workflow_webhook_endpoint":          workspaceDelete, // CHE-2031 inbound webhook guard; no FK.
 	"workflow_webhook_event":             workspaceDelete, // CHE-2031

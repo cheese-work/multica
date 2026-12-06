@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -379,16 +380,18 @@ type decisionDeliveryTransaction struct {
 
 type decisionDeliveryScheduleStarter struct {
 	txStarter
-	name       string
-	started    chan<- decisionDeliveryTransaction
-	committing chan<- decisionDeliveryTransaction
-	release    <-chan struct{}
+	name         string
+	started      chan<- decisionDeliveryTransaction
+	committing   chan<- decisionDeliveryTransaction
+	release      <-chan struct{}
+	pauseOnQuery string
 }
 
 type decisionDeliveryScheduleTx struct {
 	pgx.Tx
 	starter decisionDeliveryScheduleStarter
 	pid     int
+	matched *atomic.Bool
 }
 
 func (starter decisionDeliveryScheduleStarter) Begin(ctx context.Context) (pgx.Tx, error) {
@@ -407,21 +410,44 @@ func (starter decisionDeliveryScheduleStarter) Begin(ctx context.Context) (pgx.T
 		default:
 		}
 	}
-	return decisionDeliveryScheduleTx{Tx: transaction, starter: starter, pid: pid}, nil
+	return decisionDeliveryScheduleTx{Tx: transaction, starter: starter, pid: pid, matched: &atomic.Bool{}}, nil
+}
+
+func (transaction decisionDeliveryScheduleTx) recordSQL(sql string) {
+	if transaction.starter.pauseOnQuery != "" && strings.Contains(sql, transaction.starter.pauseOnQuery) {
+		transaction.matched.Store(true)
+	}
+}
+
+func (transaction decisionDeliveryScheduleTx) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	transaction.recordSQL(sql)
+	return transaction.Tx.Exec(ctx, sql, arguments...)
+}
+
+func (transaction decisionDeliveryScheduleTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	transaction.recordSQL(sql)
+	return transaction.Tx.Query(ctx, sql, args...)
+}
+
+func (transaction decisionDeliveryScheduleTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	transaction.recordSQL(sql)
+	return transaction.Tx.QueryRow(ctx, sql, args...)
 }
 
 func (transaction decisionDeliveryScheduleTx) Commit(ctx context.Context) error {
-	if transaction.starter.committing != nil {
-		select {
-		case transaction.starter.committing <- decisionDeliveryTransaction{name: transaction.starter.name, pid: transaction.pid}:
-		default:
+	if transaction.starter.pauseOnQuery == "" || transaction.matched.Load() {
+		if transaction.starter.committing != nil {
+			select {
+			case transaction.starter.committing <- decisionDeliveryTransaction{name: transaction.starter.name, pid: transaction.pid}:
+			default:
+			}
 		}
-	}
-	if transaction.starter.release != nil {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-transaction.starter.release:
+		if transaction.starter.release != nil {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-transaction.starter.release:
+			}
 		}
 	}
 	return transaction.Tx.Commit(ctx)

@@ -31,7 +31,7 @@ func TestTaskTokenOpensProjectWorkflowCardUnderWriteScopeOn(t *testing.T) {
 	runtimeID := fixture.Runtime(t, "Card only runtime")
 	runAgent := fixture.Agent(t, "Card only agent", runtimeID)
 	hostIssue := fixture.Issue(t, "Card only host issue", testutil.Cols{"assignee_type": "agent", "assignee_id": runAgent})
-	runTask := fixture.Task(t, runAgent, testutil.Cols{"issue_id": hostIssue, "runtime_id": runtimeID, "status": "running"})
+	runTask := fixture.Task(t, runAgent, testutil.Cols{"issue_id": hostIssue, "runtime_id": runtimeID, "status": "running", "originator_user_id": testUserID, "accountable_user_id": testUserID})
 	token := mintAgentTaskToken(t, runAgent, runTask, testUserID)
 
 	workflow := func(name string, since string) string {

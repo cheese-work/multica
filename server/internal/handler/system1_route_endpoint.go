@@ -275,7 +275,7 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 		var willRun bool
 		runTrigger, willRun = th.IssueService.WillEnqueueRun(writeCtx, service.IssueTriggerInput{
 			Issue: updated, PrevStatus: prev.Status, AssigneeChanged: assigneeChanged || handoff != nil, StatusChanged: statusMoved, EnteredHandoffStep: handoff != nil,
-		}, h.issueTriggerWriteProbe(r, actorType, actorID, updated))
+		}, h.issueTriggerWriteProbe(r, actorType, actorID, uuidToString(updated.WorkspaceID), updated))
 		if willRun && !suppress && (handoff == nil || !handoff.suppressRun) {
 			var notConfirmed *service.StopNotConfirmedError
 			if err := service.StopGate(writeCtx, q, updated.ID); errors.As(err, &notConfirmed) {

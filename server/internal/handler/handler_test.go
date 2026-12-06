@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/multica-ai/multica/server/internal/analytics"
+	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/realtime"
 	"github.com/multica-ai/multica/server/internal/service"
@@ -34,6 +36,29 @@ var testUserID string
 var testWorkspaceID string
 var testRuntimeID string
 var testSeededAgentID string
+
+var (
+	testSentCodesMu sync.Mutex
+	testSentCodes   = map[string]string{}
+)
+
+func recordTestVerificationCode(to, code string) error {
+	testSentCodesMu.Lock()
+	testSentCodes[strings.ToLower(strings.TrimSpace(to))] = code
+	testSentCodesMu.Unlock()
+	return nil
+}
+
+func lastSentVerificationCode(t *testing.T, email string) string {
+	t.Helper()
+	testSentCodesMu.Lock()
+	code := testSentCodes[strings.ToLower(strings.TrimSpace(email))]
+	testSentCodesMu.Unlock()
+	if code == "" {
+		t.Fatalf("no verification code captured for %s", email)
+	}
+	return code
+}
 
 // dbfx builds the rows these tests act on and removes them again when the test
 // that asked for them ends. New tests build fixtures through it rather than
@@ -89,6 +114,7 @@ func TestMain(m *testing.M) {
 	go hub.Run()
 	bus := events.New()
 	emailSvc := service.NewEmailService()
+	emailSvc.SetVerificationCodeSender(recordTestVerificationCode)
 	testHandler = New(queries, pool, hub, bus, emailSvc, nil, nil, analytics.NoopClient{}, Config{AllowSignup: true})
 	watchStatusEventsWithoutActivityID(bus)
 	// Production always wires a real *featureflag.Service (cmd/server/main.go);
@@ -2417,6 +2443,7 @@ func TestVerifyCode(t *testing.T) {
 
 	t.Cleanup(func() {
 		testPool.Exec(ctx, `DELETE FROM verification_code WHERE email = $1`, email)
+		testPool.Exec(ctx, `DELETE FROM verification_code_lockout WHERE email = $1`, email)
 		user, err := testHandler.Queries.GetUserByEmail(ctx, email)
 		if err == nil {
 			workspaces, listErr := testHandler.Queries.ListWorkspaces(ctx, user.ID)
@@ -2440,16 +2467,25 @@ func TestVerifyCode(t *testing.T) {
 		t.Fatalf("SendCode: expected 200, got %d: %s", w.Code, w.Body.String())
 	}
 
-	// Read code from DB
-	dbCode, err := testHandler.Queries.GetLatestVerificationCode(ctx, email)
+	// Verify DB never persisted the plaintext code
+	dbCode, err := testHandler.Queries.GetLatestVerificationCode(ctx, db.GetLatestVerificationCodeParams{
+		Email: email, Purpose: auth.VerificationPurposeLogin,
+	})
 	if err != nil {
 		t.Fatalf("GetLatestVerificationCode: %v", err)
+	}
+	sentCode := lastSentVerificationCode(t, email)
+	if dbCode.Code != "" {
+		t.Fatalf("expected empty plaintext code column in DB, got %q", dbCode.Code)
+	}
+	if dbCode.CodeHash == "" || dbCode.CodeHash == sentCode {
+		t.Fatalf("expected HMAC digest in code_hash, got %q", dbCode.CodeHash)
 	}
 
 	// Verify with correct code
 	w = httptest.NewRecorder()
 	buf.Reset()
-	json.NewEncoder(&buf).Encode(map[string]string{"email": email, "code": dbCode.Code})
+	json.NewEncoder(&buf).Encode(map[string]string{"email": email, "code": sentCode})
 	req = httptest.NewRequest("POST", "/auth/verify-code", &buf)
 	req.Header.Set("Content-Type", "application/json")
 	testHandler.VerifyCode(w, req)
@@ -2474,9 +2510,9 @@ func createVerificationCodeForTest(t *testing.T, email, code string) {
 	t.Helper()
 
 	_, err := testPool.Exec(context.Background(), `
-		INSERT INTO verification_code (email, code, expires_at)
-		VALUES ($1, $2, now() + interval '10 minutes')
-	`, email, code)
+		INSERT INTO verification_code (email, code, code_hash, expires_at)
+		VALUES ($1, '', $2, now() + interval '10 minutes')
+	`, email, auth.HashVerificationCode(email, code))
 	if err != nil {
 		t.Fatalf("create verification code: %v", err)
 	}
@@ -2593,6 +2629,7 @@ func TestVerifyCodeBruteForceProtection(t *testing.T) {
 
 	t.Cleanup(func() {
 		testPool.Exec(ctx, `DELETE FROM verification_code WHERE email = $1`, email)
+		testPool.Exec(ctx, `DELETE FROM verification_code_lockout WHERE email = $1`, email)
 	})
 
 	// Send code
@@ -2606,11 +2643,8 @@ func TestVerifyCodeBruteForceProtection(t *testing.T) {
 		t.Fatalf("SendCode: expected 200, got %d: %s", w.Code, w.Body.String())
 	}
 
-	// Read actual code so we can try it after lockout
-	dbCode, err := testHandler.Queries.GetLatestVerificationCode(ctx, email)
-	if err != nil {
-		t.Fatalf("GetLatestVerificationCode: %v", err)
-	}
+	// Capture actual code delivered via EmailService so we can try it after lockout
+	sentCode := lastSentVerificationCode(t, email)
 
 	// Exhaust all 5 attempts with wrong codes
 	for i := 0; i < 5; i++ {
@@ -2628,7 +2662,7 @@ func TestVerifyCodeBruteForceProtection(t *testing.T) {
 	// Now even the correct code should be rejected (code is locked out)
 	w = httptest.NewRecorder()
 	buf.Reset()
-	json.NewEncoder(&buf).Encode(map[string]string{"email": email, "code": dbCode.Code})
+	json.NewEncoder(&buf).Encode(map[string]string{"email": email, "code": sentCode})
 	req = httptest.NewRequest("POST", "/auth/verify-code", &buf)
 	req.Header.Set("Content-Type", "application/json")
 	testHandler.VerifyCode(w, req)
@@ -2643,6 +2677,7 @@ func TestVerifyCodeNewUserHasNoWorkspace(t *testing.T) {
 
 	t.Cleanup(func() {
 		testPool.Exec(ctx, `DELETE FROM verification_code WHERE email = $1`, email)
+		testPool.Exec(ctx, `DELETE FROM verification_code_lockout WHERE email = $1`, email)
 		testPool.Exec(ctx, `DELETE FROM "user" WHERE email = $1`, email)
 	})
 
@@ -2654,16 +2689,12 @@ func TestVerifyCodeNewUserHasNoWorkspace(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	testHandler.SendCode(w, req)
 
-	// Read code from DB
-	dbCode, err := testHandler.Queries.GetLatestVerificationCode(ctx, email)
-	if err != nil {
-		t.Fatalf("GetLatestVerificationCode: %v", err)
-	}
+	sentCode := lastSentVerificationCode(t, email)
 
 	// Verify
 	w = httptest.NewRecorder()
 	buf.Reset()
-	json.NewEncoder(&buf).Encode(map[string]string{"email": email, "code": dbCode.Code})
+	json.NewEncoder(&buf).Encode(map[string]string{"email": email, "code": sentCode})
 	req = httptest.NewRequest("POST", "/auth/verify-code", &buf)
 	req.Header.Set("Content-Type", "application/json")
 	testHandler.VerifyCode(w, req)

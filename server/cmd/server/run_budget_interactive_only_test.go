@@ -147,6 +147,10 @@ func TestRunBudgetDirectRoutesGone(t *testing.T) {
 				// S1c: the direct routes are gone for every credential, the one that
 				// could raise before included. The action path is the only way.
 				want := http.StatusGone
+				if c.name == "cloud pat" {
+					// Cloud node PAT (mcn_) auth was retired upstream; retired credentials answer 401.
+					want = http.StatusUnauthorized
+				}
 				if c.csrfRefused {
 					// The global CSRF check stops a cookie request before any route.
 					want = http.StatusForbidden

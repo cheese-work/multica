@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/multica-ai/multica/server/internal/agentsecret"
 	"github.com/multica-ai/multica/server/internal/logger"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/dbid"
@@ -94,7 +95,7 @@ func (h *Handler) PatchAgentEnv(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to update env")
 		return
 	}
-	updated, next, err := applyAgentEnvPatch(r.Context(), qtx, locked, req, verifiedApprover{UserID: member.UserID, Source: r.Header.Get("X-Actor-Source")})
+	updated, next, err := applyAgentEnvPatch(r.Context(), qtx, h.AgentSecrets, locked, req, verifiedApprover{UserID: member.UserID, Source: r.Header.Get("X-Actor-Source")})
 	if errors.Is(err, errEnvRevisionMismatch) {
 		writeError(w, http.StatusPreconditionFailed, "env changed since if_revision; re-read and retry")
 		return
@@ -149,8 +150,11 @@ type qoderEnvRejection struct{ error }
 // audit row in the caller's transaction. It takes no locks and publishes
 // nothing: the caller owns both, so an approved action and the PATCH
 // endpoint share one write path. An audit failure fails the whole patch.
-func applyAgentEnvPatch(ctx context.Context, queries *db.Queries, locked db.Agent, req PatchAgentEnvRequest, approver verifiedApprover) (db.Agent, map[string]string, error) {
-	existing := unmarshalCustomEnv(locked)
+func applyAgentEnvPatch(ctx context.Context, queries *db.Queries, secrets *agentsecret.Codec, locked db.Agent, req PatchAgentEnvRequest, approver verifiedApprover) (db.Agent, map[string]string, error) {
+	existing, err := readAgentCustomEnvWith(secrets, locked)
+	if err != nil {
+		return db.Agent{}, nil, err
+	}
 	if req.IfRevision != nil && *req.IfRevision != envRevision(locked.CustomEnvVersion) {
 		return db.Agent{}, nil, errEnvRevisionMismatch
 	}
@@ -176,11 +180,7 @@ func applyAgentEnvPatch(ctx context.Context, queries *db.Queries, locked db.Agen
 		}
 	}
 
-	envBytes, err := json.Marshal(next)
-	if err != nil {
-		return db.Agent{}, nil, err
-	}
-	updated, err := queries.UpdateAgentCustomEnv(ctx, db.UpdateAgentCustomEnvParams{ID: locked.ID, CustomEnv: envBytes})
+	updated, err := writeAgentCustomEnvWith(ctx, secrets, queries, locked, next)
 	if err != nil {
 		return db.Agent{}, nil, err
 	}

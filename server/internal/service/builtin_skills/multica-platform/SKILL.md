@@ -27,12 +27,13 @@ Read the invariants below, then open the reference(s) your task actually needs
 | `references/charts.md` | Rendering a chart or attaching a file in a comment: fenced `html`/`mermaid` blocks, `--attachment`, theme variables |
 | `references/pull-requests.md` | Linked PR state and current GitHub checks, guard plugins, `guard log`/`guard stats` |
 | `references/wakeups.md` | Wakeups: event/time triggers, ownership and close behavior, retained inputs and status |
+| `references/dependencies.md` | Making one issue wait for another (`--blocked-by`, `--remove-blocked-by`), finding waiting work (`issue list --blocked`), blockers vs the `blocked` status |
 | `references/mentions.md` | Writing a `mention://` link: which types enqueue a run, which are inert, why one silently did nothing; steering another agent's running turn (`comment add --steer`) |
 | `references/docs.md` | Docs (the workspace knowledge base): reading, searching, editing a doc people may be editing live, folders, review comment threads, version history and restore, which doc actions are human-only |
 | `references/agents.md` | Creating, copying or debugging an agent definition: fields, secrets, MCP config, skill binding |
-| `references/squads.md` | Squads: leader routing, roster, recording leader activity, why a squad did or did not run |
+| `references/squads.md` | Squads: leader routing, roster, member briefs and handoff mode (`leader` / `direct`), recording leader activity, why a squad did or did not run |
 | `references/autopilots.md` | Autopilots: schedule / webhook / manual triggers, `create_issue` vs `run_only`, why one did not fire |
-| `references/projects.md` | Projects and their durable resources (`github_repo`, `local_directory`, worktree mode); project workflows — status columns, handoffs, a `[Project workflow]` block in your prompt |
+| `references/projects.md` | Projects and their durable resources (`github_repo`, `local_directory`, worktree mode); project workflows — status columns, handoffs, a `[Project workflow]` block in your prompt; progress, activity and overview (`multica project progress` / `activity` / `overview`) |
 | `references/workflows.md` | Reading and editing a workflow: `workflow list/get`, step instructions, run rules (owner/admin writes), per-issue run budget (`issue budget get/raise`), `issue workflow escalate` |
 | `references/decisions.md` | Asking a named person to decide: `decision request/get/list/withdraw`, DM lane choice |
 | `references/chat.md` | The conversation you run in: `chat history/thread`, `chat continue` (summary or fork), `chat rename`, `chat wakeup`, `chat reply-state` |
@@ -49,9 +50,10 @@ crosses domains needs each domain it touches — creating a squad, assigning it 
 issue, then writing a mention needs `squads.md`, `issues.md` and `mentions.md`,
 and skipping one of those means acting on a contract you have not read.
 
-What is never right is reading every reference because you are not sure. Each
-reference states its own contracts in full and none depends on another, so
-pick by domain and skip the rest.
+What is never right is reading every reference because you are not sure. Pick by
+domain and skip the rest; when a reference you opened points at another for
+part of a contract (stages and `--blocked-by` dependencies, direct-handoff
+mentions and squads), open that one too.
 
 ## Invariants
 

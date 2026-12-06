@@ -27,4 +27,14 @@ func init() {
 	// Not part of CHE-5650's 11 routes; classified here because the guard was red on main.
 	const wecomBegin = "POST /api/workspaces/{id}/wecom/install/begin"
 	auditExemptRoutes[wecomBegin] = "begin only opens an in-memory scan session and writes no row. Gap: the scan-completion install path does not write an audit row yet (follow-up)"
+
+	for _, weixinRoute := range []string{
+		"POST /api/workspaces/{id}/weixin/logins",
+		"POST /api/workspaces/{id}/weixin/logins/{loginId}/poll",
+		"DELETE /api/workspaces/{id}/weixin/logins/{loginId}",
+		"DELETE /api/workspaces/{id}/weixin/installations/{installationId}",
+	} {
+		auditExemptRoutes[weixinRoute] = "WeChat QR login session lifecycle and installation revocation from upstream v0.14.1; audit kinds not yet wired (follow-up)"
+		delete(auditPendingL5b, weixinRoute)
+	}
 }

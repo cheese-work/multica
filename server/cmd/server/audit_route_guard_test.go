@@ -73,27 +73,19 @@ func init() {
 		routes []string
 	}{
 		{
-			reason: "cloud runtime node lifecycle: operates a hosted VM for the caller, touches no workspace setting, credential or agent grant; the hosting provider keeps its own log (borderline, flagged in the PR)",
-			routes: []string{
-				"DELETE /api/cloud-runtime/nodes",
-				"POST /api/cloud-runtime/nodes",
-				"POST /api/cloud-runtime/nodes/exec",
-				"POST /api/cloud-runtime/nodes/reboot",
-				"POST /api/cloud-runtime/nodes/start",
-				"POST /api/cloud-runtime/nodes/status",
-				"POST /api/cloud-runtime/nodes/stop",
-			},
-		},
-		{
-			reason: "billing: opens a payment-provider session or previews/reconciles seats; the payment provider holds the ledger and no workspace setting or agent reach changes here",
+			reason: "billing: opens a payment-provider session or previews/reconciles seats or plan changes; the payment provider holds the ledger and no workspace setting or agent reach changes here",
 			routes: []string{
 				"POST /api/cloud-billing/checkout-sessions",
 				"POST /api/cloud-billing/portal-sessions",
+				"POST /api/cloud-subscriptions/autopilot-addon/checkout-sessions",
 				"POST /api/cloud-subscriptions/checkout-sessions",
+				"POST /api/cloud-subscriptions/plan-changes",
+				"POST /api/cloud-subscriptions/plan-changes/preview",
 				"POST /api/cloud-subscriptions/portal-sessions",
 				"POST /api/cloud-subscriptions/seats/purchase-preview",
 				"POST /api/cloud-subscriptions/seats/purchases",
 				"POST /api/cloud-subscriptions/seats/reconcile",
+				"POST /api/cloud-subscriptions/trial",
 			},
 		},
 		{

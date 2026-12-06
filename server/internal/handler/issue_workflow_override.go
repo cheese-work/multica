@@ -54,7 +54,7 @@ func (h *Handler) requireIssueWorkflowManager(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return db.Member{}, false
 	}
-	if !canManageProjectWorkflow(member, project) {
+	if !h.canManageProjectWorkflow(r, member, project) {
 		writeError(w, http.StatusForbidden, "only workspace admins and the project lead can set an issue's workflow")
 		return db.Member{}, false
 	}
