@@ -863,7 +863,7 @@ func (h *Handler) writeWillRun(r *http.Request, actorType, actorID string, prev 
 // left alive it would work as an author with only its reviewer row. It returns
 // an error only when the run could not be stopped either.
 func (h *Handler) advanceRunStep(ctx context.Context, run *db.AgentTaskQueue, prev, issue db.Issue, chained bool) error {
-	if run == nil || !run.WorkflowStep.Valid || prev.Status == issue.Status {
+	if !chained || run == nil || !run.WorkflowStep.Valid || prev.Status == issue.Status {
 		return nil
 	}
 	err := h.advanceRunStepWithRole(ctx, run, issue, chained)
