@@ -94,7 +94,7 @@ describe("ChatWakeupStrip", () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date("2026-12-06T00:00:29.999Z"));
-      const reminder = wakeup({ id: "boundary", kind: "at", fire_at: "2026-12-06T00:10:31.000Z" });
+      const reminder = wakeup({ id: "boundary", kind: "at", fire_at: "2026-12-06T00:11:00.000Z" });
       const cards = renderWithI18n(<ChatWakeupCards wakeups={[reminder]} />);
       vi.setSystemTime(new Date("2026-12-06T00:00:30.001Z"));
       const strip = renderWithI18n(<ChatWakeupStrip sessionId="session-1" wakeups={[reminder]} />);

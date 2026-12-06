@@ -861,7 +861,7 @@ export function ChatMessageList({
   const firstIndex = renderItems.length > 0 ? firstItemIndex : 0;
   const tailItem = renderItems[renderItems.length - 1];
   const [atBottom, setAtBottom] = useState(false);
-  const tailRendersCards = tailItem?.kind === "live" || (tailItem?.kind === "message" && tailItem.message.role === "assistant" && !tailItem.message.decision_request && !tailItem.message.decision_requests?.length && !tailItem.message.scheduled_wakeup && !["wakeup", "compaction_summary", "compact_notice", "model_change_notice"].includes(tailItem.message.message_kind ?? ""));
+  const tailRendersCards = tailItem?.kind === "live" || (tailItem?.kind === "message" && tailItem.message.role === "assistant" && !tailItem.message.decision_request && !tailItem.message.decision_requests?.length && !tailItem.message.scheduled_wakeup && !["wakeup", "continuation_summary", "compaction_summary", "compact_notice", "model_change_notice"].includes(tailItem.message.message_kind ?? ""));
   const trailingWakeupIds = active && atBottom && tailRendersCards && tailItem?.taskId
     ? (wakeupsBySourceTask.get(tailItem.taskId) ?? []).filter((w) => w.status === "active").map((w) => w.id).join(",")
     : "";

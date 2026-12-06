@@ -43,13 +43,13 @@ const base = { chat_session_id: "s1", role: "user" as const, task_id: null, crea
 
 const queryClient = new QueryClient();
 
-function listElement(messages: ChatMessage[], pendingTask: ChatPendingTask | null = null, wakeups: ChatWakeup[] = [], onTrailingWakeupsChange?: (ids: string[]) => void) {
+function listElement(messages: ChatMessage[], pendingTask: ChatPendingTask | null = null, wakeups: ChatWakeup[] = [], onTrailingWakeupsChange?: (ids: string[]) => void, hasOlderMessages = false) {
   return (
     <I18nProvider locale="en" resources={RESOURCES}>
       <WorkspaceSlugProvider slug="acme">
         <NavigationProvider value={{ push: vi.fn(), replace: vi.fn(), back: vi.fn(), pathname: "/acme/chat", searchParams: new URLSearchParams(), hash: "", getShareableUrl: (p) => p }}>
           <QueryClientProvider client={queryClient}>
-            <ChatMessageList messages={messages} pendingTask={pendingTask} availability="online" sessionId="s1" wakeups={wakeups} onTrailingWakeupsChange={onTrailingWakeupsChange} />
+            <ChatMessageList messages={messages} pendingTask={pendingTask} availability="online" sessionId="s1" wakeups={wakeups} onTrailingWakeupsChange={onTrailingWakeupsChange} hasOlderMessages={hasOlderMessages} />
           </QueryClientProvider>
         </NavigationProvider>
       </WorkspaceSlugProvider>
@@ -62,6 +62,14 @@ function renderList(messages: ChatMessage[], pendingTask: ChatPendingTask | null
 }
 
 describe("ChatMessageList fired wakeups", () => {
+  it("does not hide the strip for a trailing continuation summary without cards", () => {
+    const report = vi.fn();
+    const reminder = { id: "w1", title: "Report", status: "active", kind: "at", source_task_id: "t1", chat_session_id: "s1" } as ChatWakeup;
+    const summary: ChatMessage = { ...base, id: "m1", role: "assistant", task_id: "t1", content: "Summary", message_kind: "continuation_summary" };
+    render(listElement([summary], null, [reminder], report, true));
+    act(() => bottom.change(true));
+    expect(report).toHaveBeenLastCalledWith([]);
+  });
   it("reports trailing active cards only while at the bottom, and clears them after a newer message", () => {
     const report = vi.fn();
     const reminder = { id: "w1", title: "Report", status: "active", kind: "at", source_task_id: "t1", chat_session_id: "s1" } as ChatWakeup;
