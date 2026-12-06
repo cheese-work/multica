@@ -16,7 +16,7 @@ run-name: CD deploy to C00 · ${{ inputs.candidate_sha || inputs.ref || github.e
 #
 # CHE-4495 / CHE-4582: the owner's merge to `main` is the deploy authorization.
 # For the scheduled candidate, authorize-c00 reads who merged the
-# pull request behind that commit. Only the owner's merge (`congvc-dev`) deploys
+# pull request behind that commit. Only the owner's merge deploys
 # automatically, once candidate-preflight finds the commit eligible (CHE-11371).
 # A merge by anyone else, an agent or Fast Lane bot included, builds and stops
 # with the one-click notice. A `workflow_dispatch` still needs an allowed actor

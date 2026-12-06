@@ -884,7 +884,7 @@ The owner's merge deploys (CHE-4582, D5 = A); everything else builds and stops
 (CHE-4495). After a successful qualification, `authorize-c00` asks the GitHub
 API which pull request has the commit as its `main` merge commit, then reads
 that pull request's own record for `merged_by` (the commit's pull list has none).
-If the merger is `congvc-dev` (CHE-11371: a merge by an agent or Fast Lane bot
+If the merger is the owner (CHE-11371: a merge by an agent or Fast Lane bot
 identity never deploys, even when it is in `C00_DEPLOY_AUTHORIZERS`, which now
 covers `workflow_dispatch` only), and `candidate-preflight` found the commit
 eligible, `prepare-release-candidate`, `admission` and `deploy` run with no
