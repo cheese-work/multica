@@ -649,7 +649,7 @@ var concurrentIndexCleanups = map[string]string{
 	"553_governance_concurrency_hold_identity":                  "governance_concurrency_hold_identity_uidx",
 	"930_decision_wait_open_issue_idx":                          "decision_wait_open_issue_idx",
 	"9999977_issue_wakeup_done_prereq_idx":                      "idx_issue_wakeup_done_prereq_lookup",
-	"99zzz97_issue_wakeup_default_workspace_capacity_idx":        "issue_wakeup_default_workspace_capacity_idx",
+	"99zzz97_issue_wakeup_default_workspace_capacity_idx":       "issue_wakeup_default_workspace_capacity_idx",
 }
 
 type requiredConcurrentIndex struct {

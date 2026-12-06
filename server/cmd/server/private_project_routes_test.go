@@ -191,7 +191,7 @@ var privateProjectRouteRequests = map[string]privateRouteRequest{
 		return fmt.Sprintf(`{"label_id":%q}`, f.shared.labelID)
 	}},
 	"PUT /api/issues/{id}/metadata/{key}": {body: func(*privateRouteFixture, string) string { return `{"value":"probe"}` }},
-	"PUT /api/issues/{id}/preset": {body: func(*privateRouteFixture, string) string { return `{"name":"base"}` }},
+	"PUT /api/issues/{id}/preset":         {body: func(*privateRouteFixture, string) string { return `{"name":"base"}` }},
 	"POST /api/comments/{commentId}/sub-issues": {body: func(f *privateRouteFixture, _ string) string {
 		return fmt.Sprintf(`{"mode":"manual","capture_token":%q,"issue":{"title":"Probe sub-issue"}}`, f.captureToken())
 	}},
