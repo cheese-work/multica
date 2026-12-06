@@ -18,7 +18,7 @@ func TestWakeupChecksFinishedRepeatOnUnchangedHeadIsRefused(t *testing.T) {
 	member := parseTestUUID(t, f.UserID)
 	var pr string
 	if err := f.Pool.QueryRow(ctx, `INSERT INTO github_pull_request(workspace_id,installation_id,repo_owner,repo_name,pr_number,title,state,html_url,pr_created_at,pr_updated_at,head_sha,snapshot_head_sha,checks_rollup_state)
-		VALUES($1,1,'multica-ai','wakeup-repeat',(extract(epoch from clock_timestamp())*1000)::bigint % 100000,'PR','open','https://example.test/pr',now(),now(),'aaa','aaa','FAILURE') RETURNING id`, f.WorkspaceID).Scan(&pr); err != nil {
+		VALUES($1,1,'multica-ai','wakeup-repeat',(extract(epoch from clock_timestamp())*1000)::bigint % 100000,'PR','open','https://example.test/pr',now(),now(),'aaa','aaa','SUCCESS') RETURNING id`, f.WorkspaceID).Scan(&pr); err != nil {
 		t.Fatal(err)
 	}
 	f.Cleanup(t, "DELETE FROM github_pull_request WHERE id=$1", pr)
@@ -61,9 +61,78 @@ func TestWakeupChecksFinishedRepeatOnUnchangedHeadIsRefused(t *testing.T) {
 		t.Fatalf("refusal left %d rules, want 2", n)
 	}
 
+	// A pending rerun on the same successful head is a new episode.
+	f.Exec(t, "UPDATE github_pull_request SET checks_rollup_state='PENDING' WHERE id=$1", pr)
+	pending, err := rule(agent)
+	if err != nil {
+		t.Fatalf("pending rerun refused: %v", err)
+	}
+	wakeTick(t, f, s, parseTestUUID(t, pending))
+	if n := wakeRuns(t, f, parseTestUUID(t, pending)); n != 0 {
+		t.Fatalf("pending rerun fired: %d", n)
+	}
+	f.Exec(t, "UPDATE agent_task_queue SET status='completed',completed_at=now() WHERE context->>'wakeup_id'=$1", first)
+	f.Exec(t, "UPDATE github_pull_request SET checks_rollup_state='SUCCESS' WHERE id=$1", pr)
+	wakeTick(t, f, s, parseTestUUID(t, pending))
+	if n := wakeRuns(t, f, parseTestUUID(t, pending)); n != 1 {
+		t.Fatalf("finished rerun fired %d times", n)
+	}
+
 	// A new head is accepted.
 	f.Exec(t, "UPDATE github_pull_request SET head_sha='bbb',snapshot_head_sha='bbb' WHERE id=$1", pr)
 	if _, err := rule(agent); err != nil {
 		t.Fatalf("create after a new head: %v", err)
+	}
+}
+
+func TestWakeupChecksFinishedRepeatAfterFailure(t *testing.T) {
+	for _, outcome := range []string{"FAILURE", "ERROR"} {
+		t.Run(outcome, func(t *testing.T) {
+			f, s, issue, agent := conditionFixture(t)
+			s.Tasks.PRSnapshotsEnabled = true
+			ctx := context.Background()
+			var pr string
+			if err := f.Pool.QueryRow(ctx, `INSERT INTO github_pull_request(workspace_id,installation_id,repo_owner,repo_name,pr_number,title,state,html_url,pr_created_at,pr_updated_at,head_sha,snapshot_head_sha,checks_rollup_state)
+				VALUES($1,1,'fixture','rerun',(extract(epoch from clock_timestamp())*1000)::bigint % 100000,'PR','open','https://example.test/pr',now(),now(),'aaa','aaa',$2) RETURNING id`, f.WorkspaceID, outcome).Scan(&pr); err != nil {
+				t.Fatal(err)
+			}
+			f.Cleanup(t, "DELETE FROM github_pull_request WHERE id=$1", pr)
+			f.Cleanup(t, "DELETE FROM issue_pull_request WHERE pull_request_id=$1", pr)
+			f.Exec(t, "INSERT INTO issue_pull_request(issue_id,pull_request_id) VALUES($1,$2)", issue, pr)
+			// A different PR can share the head while its checks have succeeded.
+			var greenPR string
+			if err := f.Pool.QueryRow(ctx, `INSERT INTO github_pull_request(workspace_id,installation_id,repo_owner,repo_name,pr_number,title,state,html_url,pr_created_at,pr_updated_at,head_sha,snapshot_head_sha,checks_rollup_state)
+				VALUES($1,1,'fixture','green',(extract(epoch from clock_timestamp())*1000)::bigint % 100000,'PR','open','https://example.test/green',now(),now(),'aaa','aaa','SUCCESS') RETURNING id`, f.WorkspaceID).Scan(&greenPR); err != nil {
+				t.Fatal(err)
+			}
+			f.Cleanup(t, "DELETE FROM github_pull_request WHERE id=$1", greenPR)
+			f.Cleanup(t, "DELETE FROM issue_pull_request WHERE pull_request_id=$1", greenPR)
+			f.Exec(t, "INSERT INTO issue_pull_request(issue_id,pull_request_id) VALUES($1,$2)", issue, greenPR)
+			runtime := testutil.Raw("(SELECT runtime_id FROM agent WHERE id='" + agent + "')")
+			create := func() string {
+				src := f.Task(t, agent, testutil.Cols{"issue_id": issue, "status": "running", "runtime_id": runtime})
+				w, err := s.Create(ctx, issue, parseTestUUID(t, f.UserID), parseTestUUID(t, src), WakeupInput{AgentID: agent, Kind: "event", Instruction: "Check CI", Condition: condition(t, map[string]any{"type": "pull_request", "event": "checks_finished"})})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return util.UUIDToString(w.ID)
+			}
+			first := create()
+			wakeTick(t, f, s, parseTestUUID(t, first))
+			if n := wakeRuns(t, f, parseTestUUID(t, first)); n != 1 {
+				t.Fatalf("first fire: %d", n)
+			}
+			second := create()
+			wakeTick(t, f, s, parseTestUUID(t, second))
+			if n := wakeRuns(t, f, parseTestUUID(t, second)); n != 0 {
+				t.Fatalf("stale result fired: %d", n)
+			}
+			f.Exec(t, "UPDATE agent_task_queue SET status='completed',completed_at=now() WHERE context->>'wakeup_id'=$1", first)
+			f.Exec(t, "UPDATE github_pull_request SET checks_rollup_state='SUCCESS' WHERE id=$1", pr)
+			wakeTick(t, f, s, parseTestUUID(t, second))
+			if n := wakeRuns(t, f, parseTestUUID(t, second)); n != 1 {
+				t.Fatalf("rerun completion: %d", n)
+			}
+		})
 	}
 }
