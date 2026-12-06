@@ -453,7 +453,8 @@ func TestReviewerHandler_ExplicitOwnerRouteKeepsReviewerEligible(t *testing.T) {
 		VALUES ($1, $2, 'agent', $3::text::uuid, 'workflow_role', jsonb_build_object('task_id', $4::text, 'agent_id', $3::text, 'role', 'agent', 'status', 'todo'))`,
 		testWorkspaceID, issueID, reviewer, round1)
 	// Explicit --owner routes record the destination in `routed`, not in
-	// status_changed.handoff_to_id.
+	// status_changed.handoff_to_id. This activity belongs to the reviewer task
+	// and must be treated as its cross-agent handoff evidence.
 	dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details)
 		VALUES ($1, $2, 'agent', $3::text::uuid, 'routed', jsonb_build_object('from_status', 'blocked', 'to_status', 'todo', 'owner_type', 'agent', 'owner_id', $4::text))`,
 		testWorkspaceID, issueID, reviewer, other)
