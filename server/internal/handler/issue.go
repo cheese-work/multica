@@ -84,10 +84,10 @@ type IssueResponse struct {
 	// status (CHE-11089). Omitted when false.
 	ProjectPaused bool    `json:"project_paused,omitempty"`
 	Priority      string  `json:"priority"`
-	AssigneeType     *string `json:"assignee_type"`
-	AssigneeID       *string `json:"assignee_id"`
-	CreatorType      string  `json:"creator_type"`
-	CreatorID        string  `json:"creator_id"`
+	AssigneeType  *string `json:"assignee_type"`
+	AssigneeID    *string `json:"assignee_id"`
+	CreatorType   string  `json:"creator_type"`
+	CreatorID     string  `json:"creator_id"`
 	// RequesterID is the user the issue was requested for (upstream requester_user_id).
 	RequesterID *string `json:"requester_id"`
 	// RequestedByID is the member the issue was made on behalf of: set when an
@@ -426,6 +426,9 @@ func (h *Handler) writeIssueLocked(ctx context.Context, q *db.Queries, workspace
 		return issue, current, cancelledWakeups, err
 	}
 	if err := wf.recordReviewHeadAnswered(ctx, q, issue); err != nil {
+		return issue, current, cancelledWakeups, err
+	}
+	if err := wf.recordProviderDiversityBlocked(ctx, q, issue); err != nil {
 		return issue, current, cancelledWakeups, err
 	}
 	if issue, err = wf.recordAllLabsContributed(ctx, q, issue); err != nil {
@@ -5361,6 +5364,9 @@ func (h *Handler) updateIssueAtomically(ctx context.Context, workspaceID pgtype.
 	}
 	if err := wf.recordReviewHeadAnswered(ctx, qtx, issue); err != nil {
 		return db.Issue{}, current, false, fmt.Errorf("record answered review head: %w", err)
+	}
+	if err := wf.recordProviderDiversityBlocked(ctx, qtx, issue); err != nil {
+		return db.Issue{}, current, false, fmt.Errorf("record provider diversity blocked: %w", err)
 	}
 	if issue, err = wf.recordAllLabsContributed(ctx, qtx, issue); err != nil {
 		return db.Issue{}, current, false, fmt.Errorf("record all labs contributed: %w", err)
