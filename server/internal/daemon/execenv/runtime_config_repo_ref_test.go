@@ -61,6 +61,33 @@ func TestRepositoriesSectionOmitsDeliveryRuleWhenNothingIsPinned(t *testing.T) {
 	}
 }
 
+func TestManagedCheckoutBriefUsesPublicSafeMergeMessage(t *testing.T) {
+	t.Parallel()
+	out := buildMetaSkillContent("claude", TaskContextForEnv{
+		IssueID: "i-1", AgentName: "Example", AgentID: "example-1",
+		Repos: []RepoContextForEnv{{URL: "https://github.com/o/r"}},
+	})
+
+	found := false
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "Base merges into a managed checkout") {
+			found = true
+			if !strings.Contains(line, "Merge latest base into task branch") {
+				t.Errorf("merge rule missing neutral example: %q", line)
+			}
+			if !strings.Contains(line, "no branch or agent names") {
+				t.Errorf("merge rule should forbid branch and agent names: %q", line)
+			}
+			if !strings.Contains(line, "do not rebase or force-push") {
+				t.Errorf("merge rule weakened the history-rewrite restriction: %q", line)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("managed-checkout brief missing public-safe merge rule")
+	}
+}
+
 // A pin is not necessarily a branch — the field accepts anything git resolves,
 // and neither the server nor the daemon can tell a branch from a tag or a
 // commit without asking the remote, which the product deliberately does not do.
