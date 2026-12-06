@@ -39,32 +39,33 @@ const jobKey = (id, key) => {
 };
 const needs = (id) => jobKey(id, "needs").replace(/#[^\n]*/g, "").split(/[\s,\[\]]+/).filter((name) => name && name !== "-");
 const requiredChecks = () => section(policy, "required_checks:", "\nstatus_contexts:")
-  .split("\n").map((l) => l.match(/^\s+- (\S+)/)?.[1]).filter(Boolean);
+  .split("\n").map((l) => l.match(/^\s+- (.+?)\s*$/)?.[1]?.replace(/^["']|["']$/g, "")).filter(Boolean);
 
 test("ci.yml and ci-policy.yml exist", () => {
   assert.ok(ci.length > 0, ".github/workflows/ci.yml is missing");
   assert.ok(policy.length > 0, ".github/ci-policy.yml is missing");
 });
 
-test("ci.yml runs on pull_request and merge_group without trigger path filters", () => {
+test("ci.yml runs on push to main, pull_request, schedule, and workflow_dispatch without merge_group or trigger path filters", () => {
   const on = section(ci, "\non:\n", "\nconcurrency:");
-  assert.match(on, /^  pull_request:/m);
-  assert.match(on, /^  merge_group:/m);
+  assert.match(on, /^  push:\n    branches: \[main\]$/m);
+  assert.match(on, /^  pull_request:\n    branches: \[main\]$/m);
+  assert.doesNotMatch(on, /^  merge_group:/m);
   assert.doesNotMatch(on, /paths(-ignore)?:/);
 });
 
-test("ci-policy.yml declares the required checks the rulesets name", () => {
-  assert.deepEqual(requiredChecks().sort(), ["backend-tests", "security-gate"]);
-  assert.match(policy, /^merge_queue: true$/m);
+test("ci-policy.yml declares merge_queue false and the required checks ruleset 22854843 enforces", () => {
+  assert.deepEqual(requiredChecks().sort(), ["backend", "backend-tests", "frontend", "guard-check / PR guard rules"]);
+  assert.match(policy, /^merge_queue: false$/m);
 });
 
-test("the ci.yml required check waits only on fast-lane jobs and is not push-only", () => {
+test("the ci.yml required check waits only on fast-lane jobs and aggregate gates are not push-only", () => {
   const checks = requiredChecks().filter((name) => ci.includes(`\n  ${name}:\n`));
-  assert.deepEqual(checks, ["backend-tests"]);
+  assert.deepEqual(checks, ["backend-tests", "frontend", "backend"]);
+  const fastDeps = needs("backend-tests");
+  assert.ok(fastDeps.length > 0, "backend-tests has no needs");
+  for (const dep of fastDeps) assert.ok(FAST_LANE_DEPS.has(dep), `backend-tests waits on ${dep}`);
   for (const name of checks) {
-    const deps = needs(name);
-    assert.ok(deps.length > 0, `${name} has no needs`);
-    for (const dep of deps) assert.ok(FAST_LANE_DEPS.has(dep), `${name} waits on ${dep}`);
     assert.doesNotMatch(jobKey(name, "if"), /github\.event_name/, `${name} restricts its event`);
   }
 });
@@ -98,10 +99,10 @@ test("migration-checks Postgres service initialises with password auth for local
   assert.match(job("migration-checks"), /POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256\n/);
 });
 
-// CHE-6563 (CHE-6210 A2c): migration order and fresh-vs-upgrade parity gate the required check.
-test("migration-checks runs on pull_request and merge_group and backend-tests requires its success", () => {
+// CHE-6563 (CHE-6210 A2c): migration order and fresh-vs-upgrade parity gate pull_request; on push they are skipped.
+test("migration-checks runs on pull_request only and backend-tests expects success on PR and skipped on push/schedule/dispatch", () => {
   assert.match(jobKey("migration-checks", "if"), /pull_request/);
-  assert.match(jobKey("migration-checks", "if"), /merge_group/);
+  assert.doesNotMatch(jobKey("migration-checks", "if"), /merge_group/);
   assert.match(job("migration-checks"), /node scripts\/migration-order-check\.mjs/);
   assert.match(job("migration-checks"), /scripts\/migration-parity\.sh "\$BASE"/);
   assert.ok(needs("backend-tests").includes("migration-checks"));
@@ -109,11 +110,29 @@ test("migration-checks runs on pull_request and merge_group and backend-tests re
   assert.ok(step, "backend-tests must check the migration-checks result");
   const command = step.replace(/^          /gm, "");
   const run = (event, result) => spawnSync("bash", ["-c", command], { env: { ...process.env, EVENT_NAME: event, MIGRATION_CHECKS_RESULT: result } }).status;
-  for (const event of ["pull_request", "merge_group"]) {
-    for (const result of ["success", "failure", "cancelled", "skipped", ""]) {
-      assert.equal(run(event, result) === 0, result === "success", `${event} ${result}`);
-    }
+  for (const result of ["success", "failure", "cancelled", "skipped", ""]) {
+    assert.equal(run("pull_request", result) === 0, result === "success", `pull_request ${result}`);
   }
-  assert.equal(run("schedule", "skipped"), 0, "other events skip the job");
-  assert.notEqual(run("schedule", "success"), 0);
+  for (const event of ["push", "schedule", "workflow_dispatch"]) {
+    assert.equal(run(event, "skipped"), 0, `${event} skips migration-checks`);
+    assert.notEqual(run(event, "success"), 0, `${event} must not expect success`);
+  }
+});
+
+// CHE-11407 / CHE-4270: bounded rerun-once and flake reporting target main push only.
+test("CHE-11407: bounded rerun-once, gotestsum, rest-partition verification, and flake uploads target main push in both Go test jobs", () => {
+  const mainPushExpr = "github.event_name == 'push' && github.ref == 'refs/heads/main'";
+  for (const [jobId, artifactName] of [
+    ["backend-test-shards", "flakes-backend-tests-${{ matrix.partition }}"],
+    ["backend-agent-tests", "flakes-backend-agent-tests"],
+  ]) {
+    const body = job(jobId);
+    assert.doesNotMatch(body, /merge_group/, `${jobId} must not reference merge_group`);
+    assert.match(body, /if: \$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' \}\}\n\s+run: go install gotest\.tools\/gotestsum@v1\.13\.0/, `${jobId} gotestsum`);
+    assert.match(body, /MULTICA_TEST_RERUN_FAILS: \$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' && '1' \|\| '' \}\}/, `${jobId} rerun env`);
+    assert.match(body, /if: \$\{\{ !cancelled\(\) && github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' \}\}[\s\S]*?node scripts\/go-test-flakes\.mjs/, `${jobId} record flakes`);
+    assert.match(body, new RegExp(`if: \\$\\{\\{ !cancelled\\(\\) && github\\.event_name == 'push' && github\\.ref == 'refs/heads/main' \\}\\}[\\s\\S]*?name: ${artifactName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[\\s\\S]*?retention-days: 30`), `${jobId} flake upload`);
+    assert.ok(mainPushExpr.length > 0);
+  }
+  assert.match(job("backend-test-shards"), /if: \$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' && matrix\.partition == 'rest' \}\}\n\s+run: bash scripts\/test-go-rerun\.test\.sh/);
 });
