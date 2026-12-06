@@ -269,7 +269,7 @@ func (h *Handler) ListIssueActualTimeline(w http.ResponseWriter, r *http.Request
 			selectedAll = append(selectedAll, issueActualTimelineEntry{
 				sortAt:  sortAt,
 				IssueID: id, Identifier: fmt.Sprintf("%s-%d", issuePrefix, issue.Number), ProjectID: uuidToPtr(issue.ProjectID),
-				Status: issue.Status, CurrentStatus: issue.Status, History: tl.History, StartKnown: tl.StartKnown,
+				Status: issue.Status, CurrentStatus: issue.CurrentStatus, History: tl.History, StartKnown: tl.StartKnown,
 				ActualStart: tl.ActualStart, ActualEnd: tl.ActualEnd,
 				PresenceFrom: tl.PresenceFrom, PresenceTo: tl.PresenceTo,
 				StartDate: dateString(issue.StartDate), DueDate: dateString(issue.DueDate),
@@ -379,8 +379,9 @@ func (h *Handler) loadTimelineCategories(r *http.Request, ws pgtype.UUID) (map[s
 
 type timelineIssueRecord struct {
 	service.TimelineIssue
-	Number    int32
-	ProjectID pgtype.UUID
+	Number        int32
+	ProjectID     pgtype.UUID
+	CurrentStatus string
 }
 
 // timelineCandidates is the SQL prefilter on top of the compiled scope+filters
@@ -432,7 +433,7 @@ func (h *Handler) loadTimelineBatch(r *http.Request, q issueTableSQL, from, to, 
 		}
 		issues[util.UUIDToString(id)] = &timelineIssueRecord{TimelineIssue: service.TimelineIssue{
 			Status: status, CreatedAt: createdAt, StartDate: dateUTC(start), DueDate: dateUTC(due),
-		}, Number: number, ProjectID: projectID}
+		}, Number: number, ProjectID: projectID, CurrentStatus: status}
 		order = append(order, id)
 		last = &timelineScan{createdAt: createdAt, id: id}
 	}

@@ -259,8 +259,8 @@ func TestTimelineIncludesIssueMetadataAndAsOfStatus(t *testing.T) {
 		if issue["project_id"] != projectID {
 			t.Errorf("project_id = %v, want %s", issue["project_id"], projectID)
 		}
-		if issue["status"] != "in_progress" || issue["current_status"] != "in_progress" {
-			t.Errorf("as-of statuses: status=%v current_status=%v, want in_progress", issue["status"], issue["current_status"])
+		if issue["status"] != "in_progress" || issue["current_status"] != "done" {
+			t.Errorf("as-of/current statuses: status=%v current_status=%v, want in_progress/done", issue["status"], issue["current_status"])
 		}
 		return
 	}
