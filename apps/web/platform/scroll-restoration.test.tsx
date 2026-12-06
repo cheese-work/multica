@@ -34,7 +34,7 @@ describe("WebScrollRestorationProvider", () => {
     const view = render(
       <WebScrollRestorationProvider>
         <div data-tab-scroll-root="main" data-testid="container" />
-        <ScrollProbe containerKey="main" />
+        <ScrollProbe key="return" containerKey="main" />
       </WebScrollRestorationProvider>,
     );
 
@@ -72,7 +72,7 @@ describe("WebScrollRestorationProvider", () => {
     const view = render(
       <WebScrollRestorationProvider>
         <div data-tab-scroll-root="shielded" data-testid="container" />
-        <ScrollProbe containerKey="shielded" />
+        <ScrollProbe key="return" containerKey="shielded" />
       </WebScrollRestorationProvider>,
     );
 
@@ -82,7 +82,7 @@ describe("WebScrollRestorationProvider", () => {
     view.rerender(
       <WebScrollRestorationProvider>
         <div data-tab-scroll-root="shielded" data-testid="container" />
-        <ScrollProbe containerKey="shielded" />
+        <ScrollProbe key="again" containerKey="shielded" />
       </WebScrollRestorationProvider>,
     );
     expect(screen.getByTestId("restored").textContent).toBe("480");
