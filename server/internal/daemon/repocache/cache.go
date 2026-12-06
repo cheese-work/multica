@@ -762,7 +762,9 @@ func gitFetchContext(ctx context.Context, barePath string) error {
 		return fmt.Errorf("ensure refspec: %w", err)
 	}
 	if err := runGitFetchContext(ctx, barePath); err != nil {
-		return err
+		if rerr := repairPartialCloneFetchContext(ctx, barePath, err); rerr != nil {
+			return rerr
+		}
 	}
 	// Refresh refs/remotes/origin/HEAD after every successful fetch.
 	// set-head --auto is lightweight (a single ls-remote HEAD round-trip)
@@ -1695,6 +1697,12 @@ func setIsolatedCheckoutOriginContext(ctx context.Context, path, repoURL string)
 }
 
 func syncIsolatedCheckoutRefsContext(ctx context.Context, barePath, checkoutPath, baseRef string) error {
+	partial := isPartialCloneContext(ctx, barePath)
+	if partial {
+		if err := syncPartialCloneObjectsContext(barePath, checkoutPath); err != nil {
+			return fmt.Errorf("sync partial clone objects: %w", err)
+		}
+	}
 	refspecs := []string{
 		"+refs/remotes/origin/*:refs/remotes/origin/*",
 		"+refs/tags/*:refs/tags/*",
@@ -1702,10 +1710,18 @@ func syncIsolatedCheckoutRefsContext(ctx context.Context, barePath, checkoutPath
 	args := []string{"-C", checkoutPath, "fetch", "--force", "--no-tags", barePath}
 	args = append(args, refspecs...)
 	if out, err := runGitCombinedOutputContext(ctx, args...); err != nil {
-		return fmt.Errorf("sync cache refs: %s: %w", strings.TrimSpace(string(out)), err)
+		syncErr := fmt.Errorf("sync cache refs: %s: %w", strings.TrimSpace(string(out)), err)
+		if partial && isPromisorError(out, err) {
+			return fallbackIsolatedPromisorSyncContext(ctx, barePath, checkoutPath, baseRef, syncErr)
+		}
+		return syncErr
 	}
 	if out, err := runGitCombinedOutputContext(ctx, "-C", checkoutPath, "fetch", "--force", "--no-tags", barePath, baseRef); err != nil {
-		return fmt.Errorf("fetch checkout base: %s: %w", strings.TrimSpace(string(out)), err)
+		baseErr := fmt.Errorf("fetch checkout base: %s: %w", strings.TrimSpace(string(out)), err)
+		if partial && isPromisorError(out, err) {
+			return fallbackIsolatedPromisorSyncContext(ctx, barePath, checkoutPath, baseRef, baseErr)
+		}
+		return baseErr
 	}
 	return nil
 }

@@ -166,3 +166,46 @@ func TestJoinedWakeupKeepsTheWaitingRunsWorkflowStep(t *testing.T) {
 		t.Fatalf("joined wakeup rebound its waiting run to %q", task.WorkflowStep.String)
 	}
 }
+
+// When a closeout run registers a blocker wakeup before parking the issue in
+// blocked in that same turn, the registering run's own workflow_step advances to
+// blocked. Even if issue_wakeup.workflow_step still holds the pre-park status
+// (for example on a wakeup registered before deploy), firing the wakeup binds
+// its run to blocked rather than treating the registering run's own move as an
+// external move. An external move (where source.workflow_step stayed at merged)
+// still keeps merged so workflow_step_moved protects external holds.
+func TestWakeupFollowsRegisteringRunsStepIntoBlocked(t *testing.T) {
+	f, s, issue, agent := wakeFixture(t)
+	ctx := context.Background()
+
+	f.Exec(t, `INSERT INTO issue_status (workspace_id, key, name, description, category, color, position) VALUES ($1, 'merged', 'Code Accepted', '', 'started', '#6366f1', 1000) ON CONFLICT (workspace_id, key) DO NOTHING`, f.WorkspaceID)
+	f.Cleanup(t, `DELETE FROM issue_status WHERE workspace_id=$1 AND key='merged'`, f.WorkspaceID)
+
+	f.Exec(t, "UPDATE issue SET status='merged' WHERE id=$1", issue)
+	source := f.Task(t, agent, testutil.Cols{
+		"issue_id": issue, "status": "running", "workflow_step": "merged",
+		"runtime_id": testutil.Raw("(SELECT runtime_id FROM agent WHERE id='" + agent + "')"),
+	})
+	selfParked, err := s.Create(ctx, issue, parseTestUUID(t, f.UserID), parseTestUUID(t, source),
+		WakeupInput{AgentID: agent, Kind: "at", AfterSeconds: 1, Instruction: "verify post-merge sync and close"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate the same run parking the issue in blocked after arming its wakeup:
+	// advanceRunStep updates source.workflow_step to blocked.
+	f.Exec(t, "UPDATE issue SET status='blocked' WHERE id=$1", issue)
+	f.Exec(t, "UPDATE agent_task_queue SET status='completed', workflow_step='blocked' WHERE id=$1", source)
+	f.Exec(t, "UPDATE issue_wakeup SET next_fire_at=now()-interval '1 second' WHERE id=$1", selfParked.ID)
+	wakeDispatch(t, s, selfParked)
+
+	got, _ := f.q.GetIssueWakeup(ctx, db.GetIssueWakeupParams{ID: selfParked.ID, WorkspaceID: selfParked.WorkspaceID})
+	task, err := f.q.GetAgentTask(ctx, got.LastTaskID)
+	if err != nil {
+		t.Fatalf("wakeup did not queue a run: %v", err)
+	}
+	if task.WorkflowStep.String != "blocked" {
+		t.Fatalf("wakeup from run that parked issue in blocked got step %q, want blocked", task.WorkflowStep.String)
+	}
+}
+
