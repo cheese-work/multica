@@ -97,6 +97,18 @@ func seedMarkStartedPlan(ctx context.Context, t *testing.T, tx pgx.Tx) string {
 			t.Fatalf("seed: %v\n%s", err, statement)
 		}
 	}
+	// The oracle database may be on main while the candidate's concurrent
+	// migrations are still pending. Build their exact index shapes inside this
+	// fixture transaction so the production query is planned against the schema
+	// the migration contract requires; the transaction rollback removes them.
+	for _, statement := range []string{
+		`CREATE INDEX IF NOT EXISTS issue_wakeup_receipt_mergeability_head_sha_idx ON issue_wakeup_receipt (wakeup_id, (payload->>'head_sha')) WHERE event_type = 'pr.mergeability'`,
+		`CREATE INDEX IF NOT EXISTS issue_wakeup_receipt_checks_failed_head_sha_idx ON issue_wakeup_receipt (wakeup_id, (payload->>'head_sha')) WHERE event_type = 'pr.checks_failed'`,
+	} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("fixture index: %v\n%s", err, statement)
+		}
+	}
 	for _, table := range []string{"issue_pr_event", "issue_wakeup", "issue_wakeup_receipt", "github_pull_request", "agent_task_queue"} {
 		if _, err := tx.Exec(ctx, "ANALYZE "+table); err != nil {
 			t.Fatal(err)
@@ -131,6 +143,16 @@ func plainPlan(ctx context.Context, t *testing.T, tx pgx.Tx, sql string) string 
 func TestMarkStartedPREventsDeliveredPlanUsesReceiptIndexes(t *testing.T) {
 	ctx, tx := oracleTx(t)
 	seedMarkStartedPlan(ctx, t, tx)
+	if _, err := tx.Exec(ctx, `SET LOCAL jit = off`); err != nil {
+		t.Fatal(err)
+	}
+	var jit string
+	if err := tx.QueryRow(ctx, `SELECT current_setting('jit')`).Scan(&jit); err != nil {
+		t.Fatal(err)
+	}
+	if jit != "off" {
+		t.Fatalf("JIT setting = %q, want off for this indexed sweep", jit)
+	}
 
 	plan := plainPlan(ctx, t, tx, markStartedPREventsDelivered)
 	t.Logf("plan:\n%s", plan)
@@ -164,6 +186,9 @@ func TestMarkStartedPREventsDeliveredPlanUsesReceiptIndexes(t *testing.T) {
 	// The unindexed plan reads every receipt. The indexed plan probes only the
 	// receipts needed for each event and stays under the production latency goal.
 	t.Logf("rows examined %d, buffers %d\n%s", work.rowsExamined, work.buffers, raw)
+	if strings.Contains(string(raw), `"JIT"`) {
+		t.Fatalf("indexed sweep plan unexpectedly invoked JIT\n%s", raw)
+	}
 	var timing []struct {
 		ExecutionTime float64 `json:"Execution Time"`
 	}

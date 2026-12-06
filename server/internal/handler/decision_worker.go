@@ -291,7 +291,7 @@ func (worker *DecisionWorker) processConsequences(ctx context.Context) error {
 			return handler.completeDecisionActionPostCommit(ctx, action)
 		}))
 	}
-	wakes, err := handler.Queries.ListDecisionWakeCandidates(ctx, decisionBatchSize)
+	wakes, err := listDecisionWakeCandidates(ctx, handler.TxStarter, handler.Queries, decisionBatchSize)
 	if err != nil {
 		return errors.Join(failures, err)
 	}
@@ -351,6 +351,25 @@ func (worker *DecisionWorker) processConsequences(ctx context.Context) error {
 	failures = errors.Join(failures, handler.revokeLeasesOfExpiredDecisions(ctx))
 	failures = errors.Join(failures, handler.deliverAgentDecisionNotices(ctx), handler.reconcileAskGuard(ctx), handler.deliverAskRecoveries(ctx), handler.repairAsks(ctx))
 	return errors.Join(failures, handler.checkDecisionWaits(ctx))
+}
+
+func listDecisionWakeCandidates(ctx context.Context, starter txStarter, queries *db.Queries, batchSize int32) ([]db.DecisionRequest, error) {
+	tx, err := starter.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, `SET LOCAL jit = off`); err != nil {
+		return nil, err
+	}
+	wakes, err := queries.WithTx(tx).ListDecisionWakeCandidates(ctx, batchSize)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return wakes, nil
 }
 
 func (handler *Handler) publishWithdrawal(result decisiontx.Withdrawal) {

@@ -106,7 +106,7 @@ func (c *prEventCursor) expired(batch int, events []db.ListNextTurnPREventsRow) 
 // read the cursor moves past them so later events still progress. The walk
 // rewinds at its end as before, so the skipped events are retried then.
 func (s *IssueWakeupService) queueNextTurnPREvents(ctx context.Context, workspaceIDs []pgtype.UUID) error {
-	if _, err := s.Tasks.Queries.MarkStartedPREventsDelivered(ctx, workspaceIDs); err != nil {
+	if err := markStartedPREventsDelivered(ctx, s.Tasks.TxStarter, s.Tasks.Queries, workspaceIDs); err != nil {
 		return err
 	}
 	limits := s.prEventLimits.orDefault()
@@ -206,6 +206,25 @@ func (s *IssueWakeupService) queueNextTurnPREvents(ctx context.Context, workspac
 	}
 	s.publishWakeupActivities(noted...)
 	return nil
+}
+
+// markStartedPREventsDelivered disables JIT only for this high-cost sweep.
+// Its plan is already index-backed; compiling that plan costs seconds and
+// exceeds the wakeup tick's useful work window. The setting is transaction
+// local and cannot affect later queries on the pooled connection.
+func markStartedPREventsDelivered(ctx context.Context, starter TxStarter, queries *db.Queries, workspaceIDs []pgtype.UUID) error {
+	tx, err := starter.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, `SET LOCAL jit = off`); err != nil {
+		return err
+	}
+	if _, err := queries.WithTx(tx).MarkStartedPREventsDelivered(ctx, workspaceIDs); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *IssueWakeupService) bridgePREvent(ctx context.Context, tx pgx.Tx, q *db.Queries, e db.ListNextTurnPREventsRow) ([]db.AgentTaskQueue, []wakeupActivity, error) {
