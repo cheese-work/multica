@@ -189,7 +189,7 @@ func TestAuditHookFailuresRollbackWeixinInstallAndRevoke(t *testing.T) {
 		if _, err := x.svc.Poll(context.Background(), loginID, x.workspace, x.user, ""); err == nil {
 			t.Fatal("Poll succeeded after audit failure")
 		}
-		if count := dbfx.Count(t, `SELECT count(*) FROM channel_installation WHERE workspace_id = $1 AND channel_type = 'weixin'`, util.UUIDToString(x.workspace)); count != 0 {
+		if count := x.f.Count(t, `SELECT count(*) FROM channel_installation WHERE workspace_id = $1 AND channel_type = 'weixin'`, util.UUIDToString(x.workspace)); count != 0 {
 			t.Fatalf("installations after audit rollback = %d, want 0", count)
 		}
 	})
