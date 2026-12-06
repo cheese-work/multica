@@ -129,7 +129,10 @@ type RuntimeUsageResponse struct {
 	UncostedCacheWriteTokens int64 `json:"uncosted_cache_write_tokens"`
 	// UncostedCacheWrite1hTokens is the 1-hour-TTL part of UncostedCacheWriteTokens
 	// (billed at the 1-hour write rate; the rest bills at the 5-minute rate).
-	UncostedCacheWrite1hTokens int64 `json:"uncosted_cache_write_1h_tokens"`
+	UncostedCacheWrite1hTokens int64    `json:"uncosted_cache_write_1h_tokens"`
+	CostUSDEstTicks            *int64   `json:"cost_usd_est_ticks"`
+	TotalUSD                   *float64 `json:"total_usd"`
+	CostBasis                  string   `json:"cost_basis"`
 }
 
 // GetRuntimeUsage returns daily token usage for a runtime, aggregated from
@@ -170,6 +173,7 @@ func (h *Handler) listRuntimeUsage(ctx context.Context, runtimeID pgtype.UUID, t
 	}
 	resp := make([]RuntimeUsageResponse, len(rows))
 	for i, row := range rows {
+		estPtr, totalUSDPtr, basis := evaluateRuntimeUsageRowCost(row)
 		resp[i] = RuntimeUsageResponse{
 			RuntimeID:                  resolvedRuntimeID,
 			Date:                       row.Date.Time.Format("2006-01-02"),
@@ -185,9 +189,66 @@ func (h *Handler) listRuntimeUsage(ctx context.Context, runtimeID pgtype.UUID, t
 			UncostedCacheReadTokens:    row.UncostedCacheReadTokens,
 			UncostedCacheWriteTokens:   row.UncostedCacheWriteTokens,
 			UncostedCacheWrite1hTokens: row.UncostedCacheWrite1hTokens,
+			CostUSDEstTicks:            estPtr,
+			TotalUSD:                   totalUSDPtr,
+			CostBasis:                  string(basis),
 		}
 	}
 	return resp, nil
+}
+
+func evaluateRuntimeUsageRowCost(row db.ListRuntimeUsageRow) (*int64, *float64, obsmetrics.CostBasis) {
+	uncostedTotal := row.UncostedInputTokens + row.UncostedOutputTokens + row.UncostedCacheReadTokens + row.UncostedCacheWriteTokens
+	basePrice, mapped := obsmetrics.PriceForRuntimeModel(row.Provider, row.Model)
+	if uncostedTotal == 0 && row.CostUsdTicks > 0 {
+		usd := obsmetrics.TicksToUSD(row.CostUsdTicks)
+		basis := obsmetrics.CostBasisReconciled
+		if row.IncompleteEventCount > 0 {
+			basis = obsmetrics.CostBasisIncomplete
+		}
+		return nil, &usd, basis
+	}
+	if !mapped {
+		if row.CostUsdTicks > 0 {
+			usd := obsmetrics.TicksToUSD(row.CostUsdTicks)
+			return nil, &usd, obsmetrics.CostBasisIncomplete
+		}
+		return nil, nil, obsmetrics.CostBasisIncomplete
+	}
+
+	var estTicks int64
+	if row.MissingEstBucketCount == 0 {
+		estTicks = row.CostUsdEstTicks
+	} else {
+		cw1h := row.UncostedCacheWrite1hTokens
+		estTicks = obsmetrics.USDToTicks(basePrice.EstimateUSD(
+			row.UncostedInputTokens,
+			row.UncostedOutputTokens,
+			row.UncostedCacheReadTokens,
+			row.UncostedCacheWriteTokens,
+			&cw1h,
+		))
+	}
+	var estPtr *int64
+	if uncostedTotal > 0 || row.CostUsdTicks == 0 {
+		v := estTicks
+		estPtr = &v
+	}
+	usd := obsmetrics.TicksToUSD(row.CostUsdTicks + estTicks)
+	basis := obsmetrics.CostBasisEstimated
+	switch {
+	case row.IncompleteEventCount > 0:
+		basis = obsmetrics.CostBasisIncomplete
+	case obsmetrics.IsModelRateUnverified(basePrice) && uncostedTotal > 0:
+		basis = obsmetrics.CostBasisIncomplete
+	case row.LegacyBucketCount > 0 && uncostedTotal > 0 && obsmetrics.HasContextTierPricing(basePrice):
+		basis = obsmetrics.CostBasisIncomplete
+	case row.LegacyBucketCount > 0 && basePrice.CacheWrite1hPerM > 0 && row.UncostedCacheWriteTokens > 0 && row.UncostedCacheWrite1hTokens == 0:
+		basis = obsmetrics.CostBasisIncomplete
+	case uncostedTotal == 0 && row.CostUsdTicks == 0 && estTicks == 0:
+		basis = obsmetrics.CostBasisReconciled
+	}
+	return estPtr, &usd, basis
 }
 
 // GetRuntimeTaskActivity returns hourly task activity distribution for a runtime.
@@ -633,7 +694,7 @@ func (h *Handler) UpdateAgentRuntime(w http.ResponseWriter, r *http.Request) {
 		if runtimeShareRequestMayAdd(req) {
 			sharing = h.paidFeature(r.Context(), rt.WorkspaceID, entitlement.FeatureRuntimeMemberSharing)
 		}
-		updated, plan, didChange, admission, err := h.updateRuntimeAccessIfNoDependencies(r.Context(), r, rt, member, req, sharing)
+		updated, plan, didChange, admission, err := h.updateRuntimeAccessIfNoDependencies(r.Context(), qtx, r, rt, member, req, sharing)
 		if err != nil {
 			if failedAudit(w, r, err, "runtime.access.update") || writeRuntimeRevocationBusy(w, err) {
 				return
@@ -866,14 +927,7 @@ func (p runtimeWorkspaceAccessRevocationPlan) hasDependencies() bool {
 // sharing is runtime_member_sharing read before the lock. An addition is
 // decided against the locked row, after the owner check; an admitted one is
 // returned for the caller to record once committed.
-func (h *Handler) updateRuntimeAccessIfNoDependencies(ctx context.Context, r *http.Request, rt db.AgentRuntime, member db.Member, req UpdateAgentRuntimeRequest, sharing paidFeature) (db.AgentRuntime, runtimeWorkspaceAccessRevocationPlan, bool, featureAdmission, error) {
-	tx, err := h.TxStarter.Begin(ctx)
-	if err != nil {
-		return db.AgentRuntime{}, runtimeWorkspaceAccessRevocationPlan{}, false, featureAdmission{}, fmt.Errorf("begin transaction: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	qtx := h.Queries.WithTx(tx)
-
+func (h *Handler) updateRuntimeAccessIfNoDependencies(ctx context.Context, qtx *db.Queries, r *http.Request, rt db.AgentRuntime, member db.Member, req UpdateAgentRuntimeRequest, sharing paidFeature) (db.AgentRuntime, runtimeWorkspaceAccessRevocationPlan, bool, featureAdmission, error) {
 	lockedRuntime, err := qtx.LockAgentRuntimeForAccessChange(ctx, rt.ID)
 	if err != nil {
 		return db.AgentRuntime{}, runtimeWorkspaceAccessRevocationPlan{}, false, featureAdmission{}, fmt.Errorf("lock runtime: %w", err)
@@ -939,9 +993,6 @@ func (h *Handler) updateRuntimeAccessIfNoDependencies(ctx context.Context, r *ht
 		Before: runtimeAccessAuditFields(lockedRuntime), After: runtimeAccessAuditFields(updated),
 	}); err != nil {
 		return db.AgentRuntime{}, runtimeWorkspaceAccessRevocationPlan{}, false, featureAdmission{}, auditWriteError{err}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return db.AgentRuntime{}, runtimeWorkspaceAccessRevocationPlan{}, false, featureAdmission{}, fmt.Errorf("commit transaction: %w", err)
 	}
 	return updated, runtimeWorkspaceAccessRevocationPlan{}, true, admission, nil
 }

@@ -4293,18 +4293,94 @@ func runIssueUsage(cmd *cobra.Command, args []string) error {
 	// JSON numbers decode to float64; formatIssueUsageTokens and
 	// formatMetadataValue render them as clean integers (no scientific
 	// notation for large cache-token counts).
-	headers := []string{"INPUT_TOKENS", "OUTPUT_TOKENS", "CACHE_READ", "CACHE_WRITE", "RUNS", "METERED_RUNS", "UNREPORTED"}
+	coverageKnown := hasTerminal && hasMetered
+	headers := []string{"INPUT_TOKENS", "OUTPUT_TOKENS", "CACHE_READ", "CACHE_WRITE", "USD", "COST_BASIS", "RUNS", "METERED_RUNS", "UNREPORTED"}
 	rows := [][]string{{
-		formatIssueUsageTokens(result["total_input_tokens"], terminal, metered, usageRows, hasTerminal && hasMetered),
-		formatIssueUsageTokens(result["total_output_tokens"], terminal, metered, usageRows, hasTerminal && hasMetered),
-		formatIssueUsageTokens(result["total_cache_read_tokens"], terminal, metered, usageRows, hasTerminal && hasMetered),
-		formatIssueUsageTokens(result["total_cache_write_tokens"], terminal, metered, usageRows, hasTerminal && hasMetered),
+		formatIssueUsageTokens(result["total_input_tokens"], terminal, metered, usageRows, coverageKnown),
+		formatIssueUsageTokens(result["total_output_tokens"], terminal, metered, usageRows, coverageKnown),
+		formatIssueUsageTokens(result["total_cache_read_tokens"], terminal, metered, usageRows, coverageKnown),
+		formatIssueUsageTokens(result["total_cache_write_tokens"], terminal, metered, usageRows, coverageKnown),
+		formatIssueUsageUSD(result["total_usd"], result["cost_basis"], terminal, metered, coverageKnown),
+		formatIssueUsageCostBasis(result["cost_basis"], terminal, metered, coverageKnown),
 		formatMetadataValue(terminal),
 		formatMetadataValue(metered),
 		formatMetadataValue(unreported),
 	}}
 	cli.PrintTable(os.Stdout, headers, rows)
+
+	if modelsRaw, ok := result["models"].([]any); ok && len(modelsRaw) > 0 {
+		modelHeaders := []string{"PROVIDER", "MODEL", "INPUT_TOKENS", "OUTPUT_TOKENS", "CACHE_READ", "CACHE_WRITE", "USD", "COST_BASIS", "RUNS"}
+		modelRows := make([][]string, 0, len(modelsRaw))
+		for _, item := range modelsRaw {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			modelRows = append(modelRows, []string{
+				strVal(m, "provider"),
+				strVal(m, "model"),
+				formatMetadataValue(m["input_tokens"]),
+				formatMetadataValue(m["output_tokens"]),
+				formatMetadataValue(m["cache_read_tokens"]),
+				formatMetadataValue(m["cache_write_tokens"]),
+				formatIssueUsageUSD(m["total_usd"], m["cost_basis"], nil, nil, false),
+				formatIssueUsageCostBasis(m["cost_basis"], nil, nil, false),
+				formatMetadataValue(m["task_count"]),
+			})
+		}
+		if len(modelRows) > 0 {
+			fmt.Fprintln(os.Stdout)
+			cli.PrintTable(os.Stdout, modelHeaders, modelRows)
+		}
+	}
 	return nil
+}
+
+func formatIssueUsageCostBasis(basisVal, terminal, metered any, coverageKnown bool) string {
+	if s, ok := basisVal.(string); ok && s != "" {
+		return s
+	}
+	if coverageKnown {
+		tCount, tOK := terminal.(float64)
+		mCount, mOK := metered.(float64)
+		if tOK && mOK && tCount > mCount {
+			return "incomplete"
+		}
+	}
+	return "—"
+}
+
+func formatIssueUsageUSD(usdVal, basisVal, terminal, metered any, coverageKnown bool) string {
+	if usdVal == nil {
+		return "—"
+	}
+	var usd float64
+	switch v := usdVal.(type) {
+	case float64:
+		usd = v
+	case json.Number:
+		f, err := v.Float64()
+		if err != nil {
+			return "—"
+		}
+		usd = f
+	default:
+		return "—"
+	}
+	incomplete := false
+	if s, ok := basisVal.(string); ok && s == "incomplete" {
+		incomplete = true
+	} else if coverageKnown {
+		tCount, tOK := terminal.(float64)
+		mCount, mOK := metered.(float64)
+		if tOK && mOK && tCount > mCount {
+			incomplete = true
+		}
+	}
+	if incomplete {
+		return fmt.Sprintf(">=$%.4f", usd)
+	}
+	return fmt.Sprintf("$%.4f", usd)
 }
 
 func formatIssueUsageTokens(value, terminal, metered, usageRows any, coverageKnown bool) string {

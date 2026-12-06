@@ -717,7 +717,7 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 		// again. A terminal result remains the fallback for failures that emit
 		// no completed step usage.
 		usage, hasStepUsage := sumAntigravityStepUsage(streamStepUsage)
-		if !hasStepUsage && streamResultUsage != nil {
+		if !hasStepUsage && streamResultUsage != nil && opts.ResumeSessionID == "" {
 			usage = streamResultUsage.tokenUsage()
 		}
 		usageByModel := map[string]TokenUsage{}

@@ -187,6 +187,9 @@ func (h *Handler) ListChatSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	workspaceID := ctxWorkspaceID(r.Context())
 	if !listsOwnChatSessions(r.Header.Get("X-Actor-Source")) {
+		if !h.requireChatOwnerAccess(w, r, userID, workspaceID) {
+			return
+		}
 		if h.listRequesterStaleDMs(w, r, workspaceID) {
 			return
 		}

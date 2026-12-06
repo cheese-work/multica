@@ -280,6 +280,13 @@ func (h *Handler) maybeAutoCompleteIssue(ctx context.Context, workspaceID, issue
 // concurrent merges move the issue once. A target step with a handler gets the
 // handoff and its run (handOffPRMerge); any other target starts no run.
 func (h *Handler) autoCompleteIssue(ctx context.Context, workspaceID, issueID pgtype.UUID, resolver *issuestatus.Resolver) error {
+	settledPreMerge, err := h.settlePreMergeDecisionsOnPRMerge(ctx, workspaceID, issueID)
+	if settledPreMerge {
+		defer h.DecisionWorker.Notify()
+	}
+	if err != nil {
+		return fmt.Errorf("settle pre-merge decisions: %w", err)
+	}
 	issue, err := h.Queries.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: issueID, WorkspaceID: workspaceID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

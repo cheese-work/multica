@@ -3,13 +3,17 @@
 
 Who may deploy to C00: `congvc-dev` plus the logins in EXTRA_AUTHORIZERS (comma
 separated; the repository variable C00_DEPLOY_AUTHORIZERS, set by CHE-3123 for
-the agent merge identity). The owner is hard-coded so an empty or edited
-variable can never lock the owner out or widen the owner's own rights.
+the agent identity). The owner is hard-coded so an empty or edited variable can
+never lock the owner out or widen the owner's own rights.
+
+CHE-11371: EXTRA_AUTHORIZERS applies to a `workflow_dispatch` only. A merge is a
+deploy authorization only when the owner merged it, so a Fast Lane bot merge into
+`main` builds and stops; it never deploys on its own.
 
 - workflow_dispatch: the triggering actor must be allowed, otherwise exit 1
   before any C00 step. Outputs authorized=true and the candidate_sha input.
 - schedule (the newest qualified `main` commit, resolved by schedule-resolve; CHE-5182): the merger of the
-  pull request whose merge commit is HEAD_SHA must be allowed, and the latest
+  pull request whose merge commit is HEAD_SHA must be the owner, and the latest
   automatic deploy must not have failed. Anything else is not an error: the
   run builds and stops (authorized=false). A GitHub API error fails the job.
 
@@ -197,7 +201,7 @@ def main():
 
     repo, sha = os.environ["GITHUB_REPOSITORY"], os.environ["HEAD_SHA"]
     merger = merger_of(repo, sha)
-    if merger not in allowed:
+    if merger != OWNER:
         print(f"::notice title=C00 auto-deploy::{sha} merged by '{merger or 'nobody found'}'; built, not deployed. The owner may dispatch it.")
         write_outputs(False)
         return

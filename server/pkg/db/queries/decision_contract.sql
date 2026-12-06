@@ -19,6 +19,65 @@ SET status = 'cancelled', cancel_reason = 'agent_withdrawn', withdraw_reason = s
 WHERE authority = 'human' AND workspace_id = sqlc.arg('workspace_id') AND id = sqlc.arg('id') AND status = 'open'
 RETURNING *;
 
+-- name: SupersedeOpenDecisionRequest :one
+UPDATE decision_request
+SET status = 'superseded',
+    superseded_by_decision_id = sqlc.arg('by_decision_id'),
+    superseded_by_answer_id = sqlc.arg('by_answer_id'),
+    superseded_reason = sqlc.arg('reason'),
+    superseded_at = clock_timestamp(),
+    superseded_by_task_id = sqlc.narg('task_id'),
+    superseded_by_user_id = sqlc.narg('user_id'),
+    cancel_notice_posted_at = clock_timestamp()
+WHERE authority = 'human' AND workspace_id = sqlc.arg('workspace_id') AND id = sqlc.arg('id') AND status = 'open'
+RETURNING *;
+
+-- name: ListActiveDMFollowSessionsForIssue :many
+-- Active native DMs of human_user_id that follow issue_id (unmuted dm_progress_follow)
+-- or originated issue_id from a DM task, excluding exclude_session_id so the card's
+-- own DM never receives a duplicate link banner.
+WITH RECURSIVE seed_sessions AS (
+    SELECT f.lineage_id AS session_id
+    FROM dm_progress_follow f
+    WHERE f.workspace_id = sqlc.arg('workspace_id')
+      AND f.issue_id = sqlc.arg('issue_id')
+      AND f.owner_user_id = sqlc.arg('human_user_id')
+      AND f.state = 'active'
+      AND f.muted_at IS NULL
+    UNION
+    SELECT t.chat_session_id AS session_id
+    FROM issue i
+    JOIN agent_task_queue t ON t.id = i.origin_id
+    WHERE i.workspace_id = sqlc.arg('workspace_id')
+      AND i.id = sqlc.arg('issue_id')
+      AND i.origin_type = 'agent_create'
+      AND t.chat_session_id IS NOT NULL
+),
+lineage AS (
+    SELECT s.id, s.continued_into_session_id, 1 AS depth
+    FROM chat_session s
+    JOIN seed_sessions seed ON seed.session_id = s.id
+    UNION ALL
+    SELECT next_s.id, next_s.continued_into_session_id, l.depth + 1
+    FROM lineage l
+    JOIN chat_session next_s ON next_s.id = l.continued_into_session_id
+    WHERE l.depth < 32
+)
+SELECT DISTINCT s.id, s.updated_at
+FROM lineage l
+JOIN chat_session s ON s.id = l.id
+WHERE s.workspace_id = sqlc.arg('workspace_id')
+  AND s.creator_id = sqlc.arg('human_user_id')
+  AND s.status = 'active'
+  AND s.continued_into_session_id IS NULL
+  AND s.channel_origin_at IS NULL
+  AND NOT s.is_agent_intro
+  AND s.id <> sqlc.arg('exclude_session_id')
+  AND NOT EXISTS (SELECT 1 FROM channel_chat_session_binding binding WHERE binding.chat_session_id = s.id)
+  AND NOT EXISTS (SELECT 1 FROM decision_backing_lane backing WHERE backing.session_id = s.id)
+ORDER BY s.updated_at DESC, s.id DESC
+LIMIT 5;
+
 -- name: GetDecisionAnswerReference :one
 SELECT message.* FROM chat_message message
 JOIN chat_session session ON session.id = message.chat_session_id

@@ -987,6 +987,43 @@ func TestAntigravityBackendStreamJSONCapturesUsage(t *testing.T) {
 	}
 }
 
+func TestAntigravityResultUsageFallbackOnlyForFreshConversation(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		resumeID string
+		want     TokenUsage
+	}{
+		{name: "fresh", want: TokenUsage{InputTokens: 11, OutputTokens: 3, CacheReadTokens: 7}},
+		{name: "resumed", resumeID: "prior-conversation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fakePath := filepath.Join(t.TempDir(), "agy")
+			writeTestExecutable(t, fakePath, []byte(`#!/bin/sh
+printf '%s\n' '{"event":"result","result":{"status":"ERROR","error":"temporary failure","usage":{"input_tokens":11,"output_tokens":3,"cache_read_tokens":7,"total_tokens":14}}}'
+exit 1
+`))
+			backend := &antigravityBackend{cfg: Config{ExecutablePath: fakePath, Logger: quietAntigravityLogger()}}
+			session, err := backend.Execute(context.Background(), "prompt", ExecOptions{ResumeSessionID: tc.resumeID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range session.Messages {
+			}
+			result := <-session.Result
+			if tc.want == (TokenUsage{}) {
+				if len(result.Usage) != 0 {
+					t.Fatalf("resumed usage = %#v, want empty", result.Usage)
+				}
+			} else if got := result.Usage["unknown"]; got != tc.want || len(result.Usage) != 1 {
+				t.Fatalf("usage = %#v, want %#v", result.Usage, tc.want)
+			}
+		})
+	}
+}
+
 func TestAntigravityBackendIgnoresTrailingNetworkErrorAfterDoneResponse(t *testing.T) {
 	t.Parallel()
 

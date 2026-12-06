@@ -80,12 +80,16 @@ func (handler *Handler) withdrawDecisionRequestTx(request *http.Request, located
 		return empty, deny
 	}
 	var taskID, userID pgtype.UUID
+	supersededCloseoutCaller := false
 	switch request.Header.Get("X-Actor-Source") {
 	case "task_token":
 		actorType = "agent"
 		actorID, err = util.ParseUUID(request.Header.Get("X-Agent-ID"))
-		if err != nil || actorID != located.AskingAgentID {
+		if err != nil {
 			return empty, deny
+		}
+		if actorID != located.AskingAgentID {
+			supersededCloseoutCaller = true
 		}
 		taskID, err = util.ParseUUID(request.Header.Get("X-Task-ID"))
 		if err != nil {
@@ -113,6 +117,11 @@ func (handler *Handler) withdrawDecisionRequestTx(request *http.Request, located
 	} else if err != nil {
 		return empty, err
 	}
+	if supersededCloseoutCaller {
+		if _, err := queries.LockDecisionAskingAgent(ctx, db.LockDecisionAskingAgentParams{WorkspaceID: located.WorkspaceID, ID: located.AskingAgentID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return empty, err
+		}
+	}
 	root, err := commentguard.LockThreadForReplyAndLoadRoot(ctx, queries, located.WorkspaceID, located.IssueCommentID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return empty, err
@@ -120,6 +129,7 @@ func (handler *Handler) withdrawDecisionRequestTx(request *http.Request, located
 	if _, err := queries.LockDecisionIssue(ctx, db.LockDecisionIssueParams{WorkspaceID: located.WorkspaceID, ID: located.IssueID}); err != nil {
 		return empty, err
 	}
+	var callingTask db.AgentTaskQueue
 	if taskID.Valid {
 		if _, err := queries.LockDecisionCallingTask(ctx, db.LockDecisionCallingTaskParams{WorkspaceID: located.WorkspaceID, ID: taskID}); err != nil {
 			return empty, err
@@ -131,28 +141,91 @@ func (handler *Handler) withdrawDecisionRequestTx(request *http.Request, located
 		if err != nil {
 			return empty, err
 		}
+		callingTask = task
 	}
 	if _, err := queries.LockDecisionMember(ctx, db.LockDecisionMemberParams{WorkspaceID: located.WorkspaceID, UserID: located.HumanUserID}); errors.Is(err, pgx.ErrNoRows) {
 		return empty, deny
 	} else if err != nil {
 		return empty, err
 	}
-	current, err := queries.LockDecisionRequest(ctx, db.LockDecisionRequestParams{WorkspaceID: located.WorkspaceID, ID: located.ID})
-	if err != nil {
-		return empty, err
+	var (
+		current       db.DecisionRequest
+		lockedWait    db.DecisionWait
+		hasLockedWait bool
+	)
+	if supersededCloseoutCaller {
+		wait, hasWait, err := lockBoundDecisionWaitPreRequest(ctx, queries, located.WorkspaceID, located.ID)
+		if err != nil {
+			return empty, err
+		}
+		current, lockedWait, hasLockedWait, err = lockRequestsAndBoundWait(ctx, queries, located.WorkspaceID, located.ID, wait, hasWait)
+		if err != nil {
+			return empty, err
+		}
+	} else {
+		current, err = queries.LockDecisionRequest(ctx, db.LockDecisionRequestParams{WorkspaceID: located.WorkspaceID, ID: located.ID})
+		if err != nil {
+			return empty, err
+		}
 	}
 	if current.IssueID != located.IssueID || current.ChatSessionID != located.ChatSessionID || current.AskingAgentID != located.AskingAgentID || current.HumanUserID != located.HumanUserID {
 		return empty, decisionIntentRefusal{http.StatusConflict, "decision context changed; retry"}
 	}
-	if current.Status == "cancelled" && current.CancelReason.String == "agent_withdrawn" && current.WithdrawReason == reason {
+	effectiveReason := reason
+	if supersededCloseoutCaller {
+		if callingTask.IssueID != current.IssueID {
+			return empty, deny
+		}
+		issue, err := queries.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: current.IssueID, WorkspaceID: current.WorkspaceID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return empty, deny
+		}
+		if err != nil {
+			return empty, err
+		}
+		activeAssignee := (issue.AssigneeType.String == "agent" && issue.AssigneeID == actorID) ||
+			(issue.AssigneeType.String == "squad" && callingTask.SquadID.Valid && callingTask.SquadID == issue.AssigneeID)
+		if issue.Status != statusMerged || !activeAssignee {
+			return empty, deny
+		}
+		mergedPRs, allMergedDefault, err := mergedDefaultBranchPRs(ctx, queries, issue)
+		if err != nil {
+			return empty, err
+		}
+		if !allMergedDefault {
+			return empty, deny
+		}
+		mergedEnteredAt, hasMergedEntry, err := latestActiveMergedEntryAt(ctx, queries, issue.ID)
+		if err != nil {
+			return empty, err
+		}
+		effectiveReason = supersedeWithdrawReason(reason)
+		if current.Status == "cancelled" && current.CancelReason.String == "agent_withdrawn" &&
+			(current.WithdrawReason == effectiveReason || (current.WithdrawReason == decisionReasonSupersededByPRMerge && !current.WithdrawnByTaskID.Valid && !current.WithdrawnByUserID.Valid)) {
+			return decisionRequestResult{Request: current, Replayed: true}, nil
+		}
+		match, err := isPreMergeReviewDecisionCard(ctx, queries, current, mergedPRs, mergedEnteredAt, hasMergedEntry)
+		if err != nil {
+			return empty, err
+		}
+		if !match {
+			return empty, deny
+		}
+	}
+	if current.Status == "cancelled" && current.CancelReason.String == "agent_withdrawn" && current.WithdrawReason == effectiveReason {
 		return decisionRequestResult{Request: current, Replayed: true}, nil
 	}
 	if current.Origin != "asked" || current.Status != "open" {
 		return empty, decisionIntentRefusal{http.StatusConflict, "only an open unanswered ask can be withdrawn"}
 	}
-	result, err := withdrawOpenDecision(ctx, queries, current, root, reason, actorType, actorID, taskID, userID)
+	result, err := withdrawOpenDecision(ctx, queries, current, root, effectiveReason, actorType, actorID, taskID, userID)
 	if err != nil {
 		return empty, err
+	}
+	if supersededCloseoutCaller && hasLockedWait {
+		if err := settleBoundDecisionWaitIfMoot(ctx, queries, lockedWait); err != nil {
+			return empty, err
+		}
 	}
 	if err := transaction.Commit(ctx); err != nil {
 		return empty, err
