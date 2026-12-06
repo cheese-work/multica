@@ -509,16 +509,6 @@
     "cancel": "Cancel",
     "resend_failed_toast": "Couldn't send the message again"
   },
-  "scheduled": {
-    "chip": "Scheduled {{count}}",
-    "title": "Scheduled by {{name}}",
-    "title_unknown_agent": "Scheduled follow-ups",
-    "cancel": "Cancel",
-    "cancel_label": "Cancel scheduled follow-up at {{time}}",
-    "cancel_failed": "Couldn't cancel the follow-up",
-    "load_failed": "Couldn't load scheduled follow-ups. Retry",
-    "watching_until": "Watching issue · until {{time}}"
-  },
   "annotations": {
     "one_request": "Send comments on one decision request at a time.",
     "source_label": "Message from {{name}}",

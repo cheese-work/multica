@@ -108,6 +108,7 @@ interface ChatMessageListProps {
   enterTransition?: ChatMessageEnterTransition | null;
   /** The list became visible to the reader — on reveal, and on each reactivation after it. */
   onRevealed?: () => void;
+  onTrailingWakeupsChange?: (ids: string[]) => void;
   messages: ChatMessage[];
   continuedFromSessionId?: string | null;
   continuedIntoSessionId?: string | null;
@@ -482,6 +483,7 @@ export function ChatMessageList({
   revealKey = null,
   enterTransition = null,
   onRevealed,
+  onTrailingWakeupsChange,
   messages,
   continuedFromSessionId,
   continuedIntoSessionId,
@@ -858,6 +860,15 @@ export function ChatMessageList({
   const firstItemIndex = useChatFirstItemIndex(renderItems.map((item) => item.key));
   const firstIndex = renderItems.length > 0 ? firstItemIndex : 0;
   const tailItem = renderItems[renderItems.length - 1];
+  const [atBottom, setAtBottom] = useState(false);
+  const tailRendersCards = tailItem?.kind === "live" || (tailItem?.kind === "message" && tailItem.message.role === "assistant" && !tailItem.message.decision_request && !tailItem.message.decision_requests?.length && !tailItem.message.scheduled_wakeup && !["wakeup", "continuation_summary", "compaction_summary", "compact_notice", "model_change_notice"].includes(tailItem.message.message_kind ?? ""));
+  const trailingWakeupIds = active && atBottom && tailRendersCards && tailItem?.taskId
+    ? (wakeupsBySourceTask.get(tailItem.taskId) ?? []).filter((w) => w.status === "active").map((w) => w.id).join(",")
+    : "";
+  useEffect(() => {
+    onTrailingWakeupsChange?.(trailingWakeupIds ? trailingWakeupIds.split(",") : []);
+  }, [onTrailingWakeupsChange, trailingWakeupIds]);
+  useEffect(() => () => onTrailingWakeupsChange?.([]), [onTrailingWakeupsChange]);
   const liveEndKey = tailItem?.key ?? null;
   // Changes when the last row is new or a live reply streamed more output.
   const tailKey = tailItem
@@ -1014,6 +1025,7 @@ export function ChatMessageList({
   const onAtBottomStateChange = useCallback(
     (atBottom: boolean) => {
       atBottomRef.current = atBottom;
+      setAtBottom(atBottom);
       if (!anchorReady || !lastAnchorRef.current) return;
       saveAnchor({ ...lastAnchorRef.current, atLiveEnd: atBottom });
       flushAnchor(); // a rare transition, not scroll spam: persist now
@@ -1387,14 +1399,14 @@ const MessageBubble = memo(function MessageBubble({
     );
   }
 
-  // A fired wakeup is a system event, not something the member typed.
-  if (message.scheduled_wakeup) {
-    return <WakeupEventRow wakeup={message.scheduled_wakeup} />;
-  }
-
   // A wakeup turn's input is the runtime's, not something the person wrote.
   if (message.message_kind === "wakeup") {
     return <ChatWakeupDivider message={message} wakeup={wakeup} />;
+  }
+
+  // Older messages may have only the legacy structured wakeup.
+  if (message.scheduled_wakeup) {
+    return <WakeupEventRow wakeup={message.scheduled_wakeup} />;
   }
 
   if (message.role === "user") {

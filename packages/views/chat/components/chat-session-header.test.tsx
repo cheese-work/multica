@@ -28,7 +28,7 @@ vi.mock("../../common/actor-avatar", () => ({
 }));
 
 vi.mock("./chat-wakeups", () => ({
-  ChatWakeupHeaderButton: () => null,
+  ChatWakeupHeaderButton: () => <span>Upstream wakeups</span>,
   useChatWakeups: () => [],
 }));
 
@@ -40,7 +40,6 @@ vi.mock("../../navigation", () => ({
 }));
 
 vi.mock("./open-decisions-badge", () => ({ OpenDecisionsBadge: () => null }));
-vi.mock("./scheduled-wakeups-chip", () => ({ ScheduledWakeupsChip: () => null }));
 
 import { ChatSessionHeader } from "./chat-session-header";
 
@@ -64,6 +63,11 @@ const session: ChatSession = {
 };
 
 describe("ChatSessionHeader breadcrumb", () => {
+  it("uses only the upstream wakeup control", () => {
+    render(<I18nProvider locale="en" resources={TEST_RESOURCES}><ChatSessionHeader session={session} agent={null} /></I18nProvider>);
+    expect(screen.getByText("Upstream wakeups")).toBeInTheDocument();
+    expect(screen.queryByText(/Scheduled \d/)).not.toBeInTheDocument();
+  });
   it("leads with the agent as a link to its page, then the chat title", () => {
     const agent = { id: "agent-1", name: "Lambda" } as Agent;
     render(

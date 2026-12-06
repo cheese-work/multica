@@ -261,6 +261,7 @@ export function ChatWindow() {
   const queuedTasks = pendingTask?.queued_tasks ?? [];
   // Reported by the message list while it is mounted; empty while the window is closed.
   const [listedMessages, setListedMessages] = useState<ChatMessage[]>([]);
+  const [trailingWakeupIds, setTrailingWakeupIds] = useState<string[]>([]);
   const interactiveLoginRequired = c.interactiveLoginRequired;
 
   const annotation = useChatAnnotations({
@@ -304,7 +305,7 @@ export function ChatWindow() {
   ) : c.availability === "offline" || c.availability === "unstable" ? (
     <OfflineBanner agentName={activeAgent?.name} availability={c.availability} />
   ) : null;
-  const hasActiveWakeup = !!activeSessionId && wakeups.some((w) => w.status === "active");
+  const hasActiveWakeup = !!activeSessionId && wakeups.some((w) => w.status === "active" && !trailingWakeupIds.includes(w.id));
 
   return (
     <motion.div
@@ -435,6 +436,7 @@ export function ChatWindow() {
             sessions={c.sessionsLoaded ? c.sessions : undefined}
             interactiveLoginRequired={interactiveLoginRequired}
             onMessages={setListedMessages}
+            onTrailingWakeupsChange={setTrailingWakeupIds}
             pendingTask={pendingTask}
             pendingTaskLoading={c.pendingTaskLoading}
             availability={c.availability}
@@ -478,7 +480,7 @@ export function ChatWindow() {
       </div>
 
       <CollapsibleSlot slotKey="chat-wakeup-slot" visible={hasActiveWakeup}>
-        <ChatWakeupStrip sessionId={activeSessionId} wakeups={wakeups} />
+        <ChatWakeupStrip sessionId={activeSessionId} wakeups={wakeups} visibleWakeupIds={trailingWakeupIds} />
       </CollapsibleSlot>
 
       <ChatQueue

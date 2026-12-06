@@ -19,7 +19,6 @@ vi.mock("@multica/core/chat", () => ({
 }));
 vi.mock("../../common/actor-avatar", () => ({ ActorAvatar: () => null }));
 vi.mock("./open-decisions-badge", () => ({ OpenDecisionsBadge: () => null }));
-vi.mock("./scheduled-wakeups-chip", () => ({ ScheduledWakeupsChip: () => null }));
 vi.mock("./chat-wakeups", () => ({
   ChatWakeupHeaderButton: () => null,
   useChatWakeups: () => [],
