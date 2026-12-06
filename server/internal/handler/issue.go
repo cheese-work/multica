@@ -6169,10 +6169,10 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 			h.fillStatusCategory(r.Context(), issue.WorkspaceID, hidden, &resp)
 		}
 	}
+	resp.TriggerOutcomes = append(resp.TriggerOutcomes, runOutcomes...)
 	if statusRec != nil {
 		h.storeHandoffOperationResponse(r.Context(), statusRec.operation, resp)
 	}
-	resp.TriggerOutcomes = append(resp.TriggerOutcomes, runOutcomes...)
 	writeJSON(w, http.StatusOK, resp)
 }
 
