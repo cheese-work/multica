@@ -219,3 +219,44 @@ func TestDeleteCoalescedSideCommentPreservesQueuedStepRun_CHE11109(t *testing.T)
 		t.Fatalf("step run coalesced_comment_ids = %v, want [%s] without deleted %s", planned, rootA, rootB)
 	}
 }
+
+func TestEditAndDeleteCoalescedSideCommentPreservesClaimedStepRun_CHE11109(t *testing.T) {
+	const stepCaps = protocol.DaemonCapabilityCoalescedCommentsV1 + "," + protocol.DaemonCapabilityStepCoalescedCommentsV1
+
+	for _, withHandoff := range []bool{false, true} {
+		name := "assignment"
+		if withHandoff {
+			name = "status_handoff"
+		}
+		t.Run(name, func(t *testing.T) {
+			s := newStepProject(t, "che11109 running side comment "+name)
+			s.moveIn(t, withHandoff)
+			rootA := postIssueComment(t, s.issueID, s.mention("side comment to edit"), "")
+			rootB := postIssueComment(t, s.issueID, s.mention("side comment to delete"), "")
+
+			claimed := claimNextWithCaps(t, s.runtime, stepCaps)
+			if claimed == nil || claimed.ID != s.stepID {
+				t.Fatalf("claimed = %+v, want step run %s", claimed, s.stepID)
+			}
+			if _, err := testHandler.TaskService.StartTask(context.Background(), parseUUID(s.stepID)); err != nil {
+				t.Fatalf("start claimed step run: %v", err)
+			}
+
+			editReq := withURLParam(newRequest(http.MethodPut, "/api/comments/"+rootA, map[string]any{
+				"content": s.mention("edited side comment"),
+			}), "commentId", rootA)
+			testutil.Call(t, testHandler.UpdateComment, editReq).Want(http.StatusOK)
+
+			if got := s.task(t, s.stepID).Status; got != "running" {
+				t.Fatalf("step run status after editing coalesced side comment = %s, want running", got)
+			}
+
+			delReq := withURLParam(newRequest(http.MethodDelete, "/api/comments/"+rootB, nil), "commentId", rootB)
+			testutil.Call(t, testHandler.DeleteComment, delReq).Want(http.StatusNoContent)
+
+			if got := s.task(t, s.stepID).Status; got != "running" {
+				t.Fatalf("step run status after deleting coalesced side comment = %s, want running", got)
+			}
+		})
+	}
+}

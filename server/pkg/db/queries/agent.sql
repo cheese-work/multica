@@ -976,18 +976,23 @@ RETURNING *;
 -- The body may already have been embedded as either the primary trigger or a
 -- coalesced input; cancellation prevents an agent from acting on a stale or
 -- deleted version. Must run before deletion clears trigger_comment_id.
--- CHE-11109: for a queued step run that only absorbed $1 as a coalesced side
--- comment (not yet dispatched), strip $1 from coalesced_comment_ids instead of
--- cancelling the step run itself; on edit, UpdateComment replays the edited
--- comment right after commit.
+-- CHE-11109: never cancel a step run whose trigger_comment_id IS DISTINCT FROM
+-- $1 in any active status, because retriggerCancelledTaskSurvivors replays
+-- comments only and would drop the step obligation. Strip $1 from
+-- coalesced_comment_ids while the step run is queued or media-deferred; leave
+-- dispatched/running step runs unchanged so edit replay or completion reconcile
+-- covers the comment.
 WITH stripped_step AS (
     UPDATE agent_task_queue AS s
     SET coalesced_comment_ids = array_remove(s.coalesced_comment_ids, $1)
-    WHERE s.status = 'queued'
+    WHERE (
+            s.status = 'queued'
+            OR (s.status = 'deferred' AND s.context->>'channel_issue_media_pending' = 'true')
+          )
       AND s.trigger_comment_id IS DISTINCT FROM $1
       AND $1 = ANY(s.coalesced_comment_ids)
       AND (
-          s.trigger_kind = 'status_handoff'
+          s.trigger_kind IS NOT DISTINCT FROM 'status_handoff'
           OR (
               s.trigger_comment_id IS NULL
               AND (
@@ -1005,7 +1010,25 @@ UPDATE agent_task_queue AS t
 SET status = 'cancelled', completed_at = now(), prepare_lease_expires_at = NULL,
     cancelled_by_type = 'system', cancelled_by_id = NULL, cancelled_by_name = NULL,
     context = COALESCE(t.context, '{}'::jsonb) || jsonb_build_object('comment_change_cancelled_task_id', t.id::text)
-WHERE (t.trigger_comment_id = $1 OR $1 = ANY(t.coalesced_comment_ids))
+WHERE (
+    t.trigger_comment_id = $1
+    OR (
+        $1 = ANY(t.coalesced_comment_ids)
+        AND NOT (
+            t.trigger_kind IS NOT DISTINCT FROM 'status_handoff'
+            OR (
+                t.trigger_comment_id IS NULL
+                AND (
+                    t.workflow_step IS NOT NULL
+                    OR (
+                        t.trigger_evidence_kind IS NOT NULL
+                        AND t.trigger_evidence_kind NOT IN ('comment', 'delegated_failure')
+                    )
+                )
+            )
+        )
+    )
+)
   AND t.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
   AND t.id NOT IN (SELECT id FROM stripped_step)
 RETURNING t.*;

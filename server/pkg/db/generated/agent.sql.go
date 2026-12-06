@@ -1468,11 +1468,14 @@ const cancelAgentTasksByTriggerComment = `-- name: CancelAgentTasksByTriggerComm
 WITH stripped_step AS (
     UPDATE agent_task_queue AS s
     SET coalesced_comment_ids = array_remove(s.coalesced_comment_ids, $1)
-    WHERE s.status = 'queued'
+    WHERE (
+            s.status = 'queued'
+            OR (s.status = 'deferred' AND s.context->>'channel_issue_media_pending' = 'true')
+          )
       AND s.trigger_comment_id IS DISTINCT FROM $1
       AND $1 = ANY(s.coalesced_comment_ids)
       AND (
-          s.trigger_kind = 'status_handoff'
+          s.trigger_kind IS NOT DISTINCT FROM 'status_handoff'
           OR (
               s.trigger_comment_id IS NULL
               AND (
@@ -1490,7 +1493,25 @@ UPDATE agent_task_queue AS t
 SET status = 'cancelled', completed_at = now(), prepare_lease_expires_at = NULL,
     cancelled_by_type = 'system', cancelled_by_id = NULL, cancelled_by_name = NULL,
     context = COALESCE(t.context, '{}'::jsonb) || jsonb_build_object('comment_change_cancelled_task_id', t.id::text)
-WHERE (t.trigger_comment_id = $1 OR $1 = ANY(t.coalesced_comment_ids))
+WHERE (
+    t.trigger_comment_id = $1
+    OR (
+        $1 = ANY(t.coalesced_comment_ids)
+        AND NOT (
+            t.trigger_kind IS NOT DISTINCT FROM 'status_handoff'
+            OR (
+                t.trigger_comment_id IS NULL
+                AND (
+                    t.workflow_step IS NOT NULL
+                    OR (
+                        t.trigger_evidence_kind IS NOT NULL
+                        AND t.trigger_evidence_kind NOT IN ('comment', 'delegated_failure')
+                    )
+                )
+            )
+        )
+    )
+)
   AND t.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
   AND t.id NOT IN (SELECT id FROM stripped_step)
 RETURNING t.id, t.agent_id, t.issue_id, t.status, t.priority, t.dispatched_at, t.started_at, t.completed_at, t.result, t.error, t.created_at, t.context, t.runtime_id, t.session_id, t.work_dir, t.trigger_comment_id, t.chat_session_id, t.autopilot_run_id, t.attempt, t.max_attempts, t.parent_task_id, t.failure_reason, t.trigger_summary, t.force_fresh_session, t.is_leader_task, t.wait_reason, t.initiator_user_id, t.handoff_note, t.prepare_lease_expires_at, t.squad_id, t.runtime_mcp_overlay, t.escalation_for_task_id, t.fire_at, t.originator_user_id, t.runtime_connected_apps, t.coalesced_comment_ids, t.delivered_comment_ids, t.chat_input_task_id, t.chat_finalize_deferred_at, t.originator_source, t.delegated_from_task_id, t.retry_of_task_id, t.rerun_of_task_id, t.rule_version_id, t.trigger_evidence_kind, t.trigger_evidence_ref_id, t.accountable_user_id, t.session_rollout_missing, t.retired_session_id, t.quick_actions_disabled, t.regenerate_quick_actions_for, t.branch_name, t.durable_work_dir, t.channel_context_revision, t.comment_thread_id, t.cancelled_by_type, t.cancelled_by_id, t.cancelled_by_name, t.issue_snapshot, t.context_tokens, t.context_window, t.task_kind, t.compact_reason, t.compact_trigger_tokens, t.workflow_step, t.claimed_model, t.chat_compaction_epoch, t.preset_name, t.preset_source, t.preset_skips, t.claimed_thinking_level, t.claimed_service_tier, t.claimed_context_args, t.cancel_acked_at, t.stop_unconfirmed_at, t.pull_request_id, t.replacement_released_at, t.stop_hold_issue_wide, t.taint_ids, t.applied_model, t.applied_thinking_level, t.applied_service_tier, t.applied_context_args, t.applied_reported_at, t.external_read, t.purpose, t.cancel_ack_reason, t.source_chat_session_id, t.trigger_kind, t.handoff_dispatch_id, t.first_dispatched_at, t.usage_squad_id, t.doc_id, t.doc_thread_id, t.doc_comment_id
@@ -1500,10 +1521,12 @@ RETURNING t.id, t.agent_id, t.issue_id, t.status, t.priority, t.dispatched_at, t
 // The body may already have been embedded as either the primary trigger or a
 // coalesced input; cancellation prevents an agent from acting on a stale or
 // deleted version. Must run before deletion clears trigger_comment_id.
-// CHE-11109: for a queued step run that only absorbed $1 as a coalesced side
-// comment (not yet dispatched), strip $1 from coalesced_comment_ids instead of
-// cancelling the step run itself; on edit, UpdateComment replays the edited
-// comment right after commit.
+// CHE-11109: never cancel a step run whose trigger_comment_id IS DISTINCT FROM
+// $1 in any active status, because retriggerCancelledTaskSurvivors replays
+// comments only and would drop the step obligation. Strip $1 from
+// coalesced_comment_ids while the step run is queued or media-deferred; leave
+// dispatched/running step runs unchanged so edit replay or completion reconcile
+// covers the comment.
 func (q *Queries) CancelAgentTasksByTriggerComment(ctx context.Context, triggerCommentID pgtype.UUID) ([]AgentTaskQueue, error) {
 	rows, err := q.db.Query(ctx, cancelAgentTasksByTriggerComment, triggerCommentID)
 	if err != nil {
