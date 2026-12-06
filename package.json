@@ -120,6 +120,7 @@
     "postcss": "catalog:",
     "turbo": "^2.5.4",
     "typescript": "catalog:",
+    "vitest": "catalog:",
     "yaml": "catalog:"
   }
 }
