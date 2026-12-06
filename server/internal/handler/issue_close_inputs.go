@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/multica-ai/multica/server/internal/issuestatus"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -210,7 +211,12 @@ var closePredicates = []closePredicate{
 		return closeFlagResult("no_open_decision", in.OpenDecision, "open_decision")
 	}},
 	{"no_live_wakeup", func(ctx context.Context, h *Handler, issue db.Issue, in *closeInputs) {
-		n, err := h.Queries.CountIssueWakeupsLiveAtEntry(ctx, db.CountIssueWakeupsLiveAtEntryParams{IssueID: issue.ID, Step: issue.Status})
+		category, err := issuestatus.CategoryWithError(ctx, h.Queries, issue.WorkspaceID, issue.Status)
+		if err != nil {
+			in.Wakeups = &closeWakeupInput{Step: issue.Status, Error: errText(err)}
+			return
+		}
+		n, err := h.Queries.CountIssueWakeupsLiveAtEntry(ctx, db.CountIssueWakeupsLiveAtEntryParams{IssueID: issue.ID, Step: issue.Status, IncludeDisabled: category == "done" || category == "closed"})
 		in.Wakeups = &closeWakeupInput{Step: issue.Status, Other: n.Other, Own: n.Own, Error: errText(err)}
 	}, func(in *closeInputs) closePredicateResult {
 		r := closePredicateResult{Name: "no_live_wakeup"}

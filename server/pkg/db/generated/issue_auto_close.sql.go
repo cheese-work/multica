@@ -68,14 +68,15 @@ SELECT
     (count(*) FILTER (WHERE w.system_rule IS DISTINCT FROM 'workflow_edges'))::bigint AS other,
     (count(*) FILTER (WHERE w.system_rule = 'workflow_edges' AND w.enabled))::bigint AS own
 FROM issue_wakeup w
-WHERE w.issue_id = $1 AND (w.enabled OR w.disabled_at >= (
+WHERE w.issue_id = $1 AND (w.enabled OR ($2::boolean AND w.disabled_at >= (
     SELECT max(a.created_at) FROM activity_log a
-    WHERE a.issue_id = $1 AND a.action = 'status_changed' AND a.details->>'to' = $2::text))
+    WHERE a.issue_id = $1 AND a.action = 'status_changed' AND a.details->>'to' = $3::text)))
 `
 
 type CountIssueWakeupsLiveAtEntryParams struct {
-	IssueID pgtype.UUID `json:"issue_id"`
-	Step    string      `json:"step"`
+	IssueID         pgtype.UUID `json:"issue_id"`
+	IncludeDisabled bool        `json:"include_disabled"`
+	Step            string      `json:"step"`
 }
 
 type CountIssueWakeupsLiveAtEntryRow struct {
@@ -85,12 +86,12 @@ type CountIssueWakeupsLiveAtEntryRow struct {
 
 // Entering a done-category step disables the issue's wakeups in the same
 // transaction, so "enabled" after the write is always empty. A wakeup that was
-// live at entry is one still enabled, or disabled at or after the newest move
-// into the step being entered (that move's own close rule). other leaves out
+// live at entry is one still enabled, or, for a done/closed step, disabled at
+// or after the newest move into the step (that move's own close rule). other leaves out
 // the issue's own workflow_edges watcher (CHE-7671): on an auto-close step it
 // is the merge wait, not work. own counts that watcher while it is enabled.
 func (q *Queries) CountIssueWakeupsLiveAtEntry(ctx context.Context, arg CountIssueWakeupsLiveAtEntryParams) (CountIssueWakeupsLiveAtEntryRow, error) {
-	row := q.db.QueryRow(ctx, countIssueWakeupsLiveAtEntry, arg.IssueID, arg.Step)
+	row := q.db.QueryRow(ctx, countIssueWakeupsLiveAtEntry, arg.IssueID, arg.IncludeDisabled, arg.Step)
 	var i CountIssueWakeupsLiveAtEntryRow
 	err := row.Scan(&i.Other, &i.Own)
 	return i, err
