@@ -360,8 +360,17 @@ func (h *Handler) autoCompleteIssue(ctx context.Context, workspaceID, issueID pg
 	var cancelledWakeups []db.AgentTaskQueue
 	var recorded *db.ActivityLog
 	if err == nil {
+		var retired []db.AgentTaskQueue
+		if retired, err = service.RetireOutgoingStepWakeups(ctx, qtx, issue.Status, updated); err == nil {
+			cancelledWakeups = append(cancelledWakeups, retired...)
+		}
+	}
+	if err == nil {
 		// A no-op unless the target closes the issue.
-		cancelledWakeups, err = service.StopClosedIssueWakeups(ctx, qtx, updated)
+		var stopped []db.AgentTaskQueue
+		if stopped, err = service.StopClosedIssueWakeups(ctx, qtx, updated); err == nil {
+			cancelledWakeups = append(cancelledWakeups, stopped...)
+		}
 	}
 	if err == nil {
 		trigger := service.BackgroundStatusTrigger(service.StatusCausePRMerged, service.StatusCauseActor{Type: "system"}, map[string]string{"pr": prNumberList(d.PRs)})

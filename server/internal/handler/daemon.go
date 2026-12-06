@@ -7514,6 +7514,12 @@ func (h *Handler) ListTasksByIssue(w http.ResponseWriter, r *http.Request) {
 			resp[i] = issueTimelineTaskResponse(resp[i])
 		}
 	}
+	if scope != "subtree" {
+		// CHE-11108: active stage-queue deferrals are not task rows yet; surface
+		// them on both full and active=true reads so deferred reviews never look
+		// like 0 runs.
+		resp, tasks = h.withStageWaitingRuns(r.Context(), issue, tasks, resp)
+	}
 	if !activeOnly {
 		// Runs the review-head guard declined (CHE-4649) are not task rows. They
 		// are added last so the redaction above keeps its task/resp alignment.
@@ -7521,6 +7527,46 @@ func (h *Handler) ListTasksByIssue(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// withStageWaitingRuns surfaces active stage_queue_waiting deferrals (CHE-11108)
+// as status="stage_queued" entries with reason_code="stage_queue_full", in time
+// order with real runs. Stale rows whose issue has left the agent's stage are
+// ignored; a read error leaves the list as it was.
+func (h *Handler) withStageWaitingRuns(ctx context.Context, issue db.Issue, tasks []db.AgentTaskQueue, resp []AgentTaskResponse) ([]AgentTaskResponse, []db.AgentTaskQueue) {
+	waiting, err := h.Queries.ListIssueStageWaiting(ctx, issue.ID)
+	if err != nil || len(waiting) == 0 {
+		return resp, tasks
+	}
+	workspaceID := uuidToString(issue.WorkspaceID)
+	issueID := uuidToString(issue.ID)
+	for _, w := range waiting {
+		stage, ok := service.StageOf(issue, w.AgentID)
+		if !ok {
+			continue
+		}
+		agentID := uuidToString(w.AgentID)
+		msg := fmt.Sprintf("%s: waiting for %s slot", ReasonStageQueueFull, stage)
+		entry := AgentTaskResponse{
+			ID:               "stage-waiting:" + agentID,
+			AgentID:          agentID,
+			IssueID:          issueID,
+			WorkspaceID:      workspaceID,
+			Status:           "stage_queued",
+			ReasonCode:       string(ReasonStageQueueFull),
+			Error:            &msg,
+			TriggerCommentID: uuidToPtr(w.TriggerCommentID),
+			TriggerSummary:   &msg,
+			CreatedAt:        timestampToString(w.QueuedAt),
+		}
+		at := slices.IndexFunc(tasks, func(t db.AgentTaskQueue) bool { return t.CreatedAt.Time.Before(w.QueuedAt.Time) })
+		if at < 0 {
+			at = len(resp)
+		}
+		resp = slices.Insert(resp, at, entry)
+		tasks = slices.Insert(tasks, at, db.AgentTaskQueue{CreatedAt: w.QueuedAt})
+	}
+	return resp, tasks
 }
 
 // withSkippedRuns adds the runs the review-head guard declined (CHE-4649) to

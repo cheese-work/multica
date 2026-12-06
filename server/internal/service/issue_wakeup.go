@@ -377,6 +377,57 @@ func wakeupIssueActive(ctx context.Context, q *db.Queries, i db.Issue) (bool, er
 	return category != "done" && category != "closed", nil
 }
 
+// WakeupRetiredOnStepChange is stamped into issue_wakeup.last_error when a
+// status transition retires an outgoing author-step wakeup (CHE-11108).
+const WakeupRetiredOnStepChange = "retired_on_step_change"
+
+// RetireOutgoingStepWakeups disables non-observe author wakeups created during
+// an outgoing todo/in_progress step when the issue transitions into review,
+// approved, or closed (CHE-11108). Wakeups targeting the new assignee or
+// carrying cross-step conditions (until_status, until_issue, PR conflicts or
+// merged watches) are preserved. Call it inside the status write's transaction
+// before StopClosedIssueWakeups.
+func RetireOutgoingStepWakeups(ctx context.Context, q *db.Queries, fromStatus string, issue db.Issue) ([]db.AgentTaskQueue, error) {
+	if fromStatus == issue.Status || (fromStatus != "todo" && fromStatus != "in_progress") {
+		return nil, nil
+	}
+	category, err := issuestatus.CategoryWithError(ctx, q, issue.WorkspaceID, issue.Status)
+	if err != nil {
+		return nil, err
+	}
+	closed := category == "done" || category == "closed"
+	if !closed && issue.Status != "agent_review" && issue.Status != "in_review" && issue.Status != "approved" {
+		return nil, nil
+	}
+	var newAssigneeAgent pgtype.UUID
+	if issue.AssigneeType.String == "agent" && issue.AssigneeID.Valid {
+		newAssigneeAgent = issue.AssigneeID
+	}
+	retiredIDs, err := q.RetireOutgoingStepWakeups(ctx, db.RetireOutgoingStepWakeupsParams{
+		IssueID:            issue.ID,
+		NewAssigneeAgentID: newAssigneeAgent,
+	})
+	if err != nil || len(retiredIDs) == 0 {
+		return nil, err
+	}
+	ids := make([]string, len(retiredIDs))
+	for i, id := range retiredIDs {
+		if err := q.DiscardWakeupReceipts(ctx, id); err != nil {
+			return nil, err
+		}
+		ids[i] = util.UUIDToString(id)
+	}
+	reason := "Step changed; wakeup retired"
+	if closed {
+		reason = "Issue closed; wakeup disabled"
+	}
+	return q.CancelUnstartedRetiredWakeupTasks(ctx, db.CancelUnstartedRetiredWakeupTasksParams{
+		Reason:    reason,
+		IssueID:   issue.ID,
+		WakeupIds: ids,
+	})
+}
+
 // StopClosedIssueWakeups applies the close rule after a status write: once an
 // issue is done or closed, every wakeup on it is disabled and wakeup runs that
 // have not started are cancelled. Running work keeps its ordinary Stop
