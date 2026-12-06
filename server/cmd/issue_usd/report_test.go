@@ -289,3 +289,63 @@ func TestExecuteSucceedsOnCompleteRead(t *testing.T) {
 		t.Fatalf("unexpected output:\n%s", out.String())
 	}
 }
+
+func TestAggregateUsesPersistedTicksAndReportsModelBreakdownAndCostBasis(t *testing.T) {
+	runs := []Run{
+		{
+			ID:        "r-grok",
+			IssueID:   "I1",
+			CreatedAt: wed,
+			Usage: []Usage{{
+				Provider:     "grok",
+				Model:        "grok-4.5",
+				InputTokens:  100_000,
+				OutputTokens: 20_000,
+				CostUSDTicks: p64(3_500_000_000), // $0.35 provider-reconciled
+				CostBasis:    "reconciled",
+			}},
+		},
+		{
+			ID:        "r-carbon-no-tier",
+			IssueID:   "I1",
+			CreatedAt: wed,
+			Usage: []Usage{{
+				Provider:    "antigravity",
+				Model:       "gemini-4-carbon-high",
+				InputTokens: 500_000, // cumulative >200K, no tier -> <=200K $4/M = $2.00 incomplete
+			}},
+		},
+		{
+			ID:        "r-carbon-persisted-over200k",
+			IssueID:   "I1",
+			CreatedAt: wed,
+			Usage: []Usage{{
+				Provider:        "antigravity",
+				Model:           "gemini-4-carbon-high",
+				InputTokens:     500_000,
+				CostUSDEstTicks: p64(40_000_000_000), // $4.00 persisted from explicit over_200k
+				CostBasis:       "estimated",
+			}},
+		},
+	}
+	issues := map[string]Issue{
+		"I1": {ID: "I1", Identifier: "CHE-9", StatusCategory: "done"},
+	}
+
+	rep := Aggregate(runs, issues)
+	if !near(rep.TotalUSD, 6.35) {
+		t.Fatalf("TotalUSD = %v, want 6.35 (0.35 + 2.00 + 4.00)", rep.TotalUSD)
+	}
+	if rep.CostBasis != "incomplete" || rep.IncompleteRuns != 1 {
+		t.Fatalf("CostBasis = %q, IncompleteRuns = %d; want incomplete and 1", rep.CostBasis, rep.IncompleteRuns)
+	}
+	if len(rep.Models) != 2 {
+		t.Fatalf("Models = %+v; want 2 entries", rep.Models)
+	}
+	if rep.Models[0].Model != "gemini-4-carbon-high" || !near(rep.Models[0].USD, 6.00) || rep.Models[0].CostBasis != "incomplete" {
+		t.Fatalf("first model = %+v; want gemini-4-carbon-high $6.00 incomplete", rep.Models[0])
+	}
+	if rep.Models[1].Model != "grok-4.5" || !near(rep.Models[1].USD, 0.35) || rep.Models[1].CostBasis != "reconciled" {
+		t.Fatalf("second model = %+v; want grok-4.5 $0.35 reconciled", rep.Models[1])
+	}
+}

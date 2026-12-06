@@ -287,6 +287,8 @@ multica issue wakeup create ISSUE --until-gh-run OWNER/REPO:RUN_ID --until-gh-ru
 
 `--until-gh-run-state` vaut `completed` (par défaut) ou `waiting`. `waiting` se déclenche chaque fois qu'un job de l'exécution se met en attente à une porte d'environnement. Consultez `waiting_now` dans les facts avant de demander à une personne d'approuver une porte : il vaut `false` lorsque la porte est déjà fermée. La forme `SHA` correspond au commit propre de l'exécution. Une exécution de déploiement qui déploie un autre commit, comme `cd-deploy.yml`, exige son ID d'exécution.
 
+Une règle `completed` mémorise les tentatives déjà terminées à sa création et attend la fin d’une nouvelle tentative. Sans nouvelle tentative, elle atteint son échéance.
+
 L'App doit être installée pour le propriétaire du dépôt dans cet espace de travail. Elle doit aussi être abonnée aux événements **Workflow run** et **Workflow job**, qui exigent la permission **Actions: read**. Les enregistrements sont conservés 30 jours.
 
 ### Limite : événements observés uniquement

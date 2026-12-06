@@ -689,12 +689,13 @@ func conditionNewlyMet(previous, current string) bool {
 // conditionFiresOnChange reports whether facts already true at registration
 // can be ignored. Finished checks may belong to the head the agent just
 // replaced, so baselineCondition ignores those, but not checks finished on the
-// PR's current head; states such as a status value, finished sub-issues or a
-// merged PR fire as soon as they hold.
+// PR's current head. Completed GitHub runs baseline their prior episodes so a
+// rerun watch does not report the previous attempt. Other states fire as soon
+// as they hold.
 func conditionFiresOnChange(raw []byte) bool {
 	var c WakeupCondition
 	_ = json.Unmarshal(raw, &c)
-	return c.Type == "pull_request" && c.Event == "checks_finished"
+	return (c.Type == "pull_request" && c.Event == "checks_finished") || (c.Type == "github_run" && c.State == "completed")
 }
 
 // baselineCondition records which facts already satisfy a new or re-enabled
@@ -717,7 +718,24 @@ func (s *IssueWakeupService) baselineFingerprint(ctx context.Context, tx pgx.Tx,
 	if !met {
 		fingerprint = ""
 	} else if staleOnly, ok := replacedHeadChecks(w.Condition, observed); ok {
-		fingerprint = staleOnly
+		seen := conditionKeys(w.ConditionState)
+		keys := conditionKeys(staleOnly)
+		for key, count := range conditionKeys(fingerprint) {
+			if seen[key] > 0 && keys[key] == 0 {
+				keys[key] = min(count, seen[key])
+			}
+		}
+		var parts []string
+		for key, count := range keys {
+			for range count {
+				parts = append(parts, key)
+			}
+		}
+		sort.Strings(parts)
+		fingerprint = ""
+		if len(parts) > 0 {
+			fingerprint = "pr:" + strings.Join(parts, ",")
+		}
 	}
 	return fingerprint, err, nil
 }
