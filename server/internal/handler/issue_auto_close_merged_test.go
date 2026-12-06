@@ -41,6 +41,58 @@ func (c autoClose) enterMerged(t *testing.T) {
 	updateIssueForTest(t, c.issueID, map[string]any{"status": "merged"}).Want(http.StatusOK)
 }
 
+func TestAutoClose_WakeupsAtStepEntry(t *testing.T) {
+	for _, tc := range []struct {
+		name                          string
+		done, disableAfterEntry, held bool
+		value                         string
+	}{
+		{"merged disabled after entry", false, true, true, "other=0 own=0"},
+		{"merged still enabled", false, false, false, "other=1 own=0"},
+		{"done disabled on entry", true, false, false, "other=1 own=0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var c autoClose
+			if tc.done {
+				c = newAutoClose(t, "off")
+			} else {
+				c = newAutoCloseMerged(t, "off")
+			}
+			dbfx.Exec(t, `INSERT INTO issue_wakeup (id, workspace_id, issue_id, agent_id, instruction, kind, mode, enabled)
+				SELECT gen_random_uuid(), workspace_id, id, $2, 'look again', 'event', 'continuous', true FROM issue WHERE id = $1`, c.issueID, c.agentID)
+			dbfx.Cleanup(t, `DELETE FROM issue_wakeup WHERE issue_id = $1`, c.issueID)
+			if tc.done {
+				c.enter(t)
+			} else {
+				c.enterMerged(t)
+			}
+			if tc.disableAfterEntry {
+				dbfx.Exec(t, `UPDATE issue_wakeup SET enabled = false, disabled_at = now() WHERE issue_id = $1`, c.issueID)
+			}
+			if tc.done {
+				var enabled bool
+				dbfx.QueryRow(t, `SELECT enabled FROM issue_wakeup WHERE issue_id = $1`, c.issueID).Scan(&enabled)
+				if enabled {
+					t.Fatal("done entry did not disable wakeup")
+				}
+			}
+			view := c.closeCheck(t, "")
+			if view.Source != "current" {
+				t.Fatalf("source = %q", view.Source)
+			}
+			for _, p := range view.Predicates {
+				if p.Name == "no_live_wakeup" {
+					if p.Held != tc.held || p.Value != tc.value {
+						t.Fatalf("predicate = %+v, want held=%t value=%q", p, tc.held, tc.value)
+					}
+					return
+				}
+			}
+			t.Fatal("missing no_live_wakeup predicate")
+		})
+	}
+}
+
 // mergedPR links a merged PR at head that was merged into base, in a repository
 // whose default branch is defaultBranch ("" is a delivery that did not carry it).
 func (c autoClose) mergedPR(t *testing.T, head, base, defaultBranch string) {

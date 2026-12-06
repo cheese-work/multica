@@ -325,6 +325,8 @@ multica issue wakeup create ISSUE --until-gh-run OWNER/REPO:RUN_ID --until-gh-ru
 
 `--until-gh-run-state` is `completed` (default) or `waiting`. `waiting` fires each time a job in the run starts waiting at an environment gate. Check `waiting_now` in the facts before you ask a person to approve a gate: it is `false` when the gate has already closed. The `SHA` form matches the run's own commit. A deploy run that deploys another commit, such as `cd-deploy.yml`, needs its run ID.
 
+A `completed` rule records completed attempts already in the mirror at registration and waits for a new attempt to finish. If the run has already finished and no rerun follows, the rule reaches its deadline instead of firing immediately.
+
 The App must be installed for the repository owner in this workspace. The App must also subscribe to **Workflow run** and **Workflow job** events, which need **Actions: read**. Rows are kept for 30 days.
 
 ### Limitation: observed events only
