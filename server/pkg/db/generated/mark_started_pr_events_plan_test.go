@@ -103,7 +103,7 @@ func seedMarkStartedPlan(ctx context.Context, t *testing.T, tx pgx.Tx) string {
 	// the migration contract requires; the transaction rollback removes them.
 	for _, statement := range []string{
 		`CREATE INDEX IF NOT EXISTS issue_wakeup_receipt_mergeability_head_sha_idx ON issue_wakeup_receipt (wakeup_id, (payload->>'head_sha')) WHERE event_type = 'pr.mergeability'`,
-		`CREATE INDEX IF NOT EXISTS issue_wakeup_receipt_dirty_mergeability_idx ON issue_wakeup_receipt (wakeup_id, (payload->>'head_sha'), (COALESCE(payload->>'base_sha', ''))) INCLUDE (task_id) WHERE event_type = 'pr.mergeability' AND payload->>'merge_state' = 'DIRTY'`,
+		`CREATE INDEX IF NOT EXISTS issue_wakeup_receipt_dirty_mergeability_idx ON issue_wakeup_receipt (wakeup_id, (payload->>'head_sha'), (COALESCE(payload->>'base_sha', ''))) INCLUDE (task_id) WHERE event_type = 'pr.mergeability' AND payload->>'merge_state' = 'DIRTY' AND task_id IS NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS issue_wakeup_receipt_checks_failed_head_sha_idx ON issue_wakeup_receipt (wakeup_id, (payload->>'head_sha')) WHERE event_type = 'pr.checks_failed'`,
 	} {
 		if _, err := tx.Exec(ctx, statement); err != nil {

@@ -685,8 +685,8 @@ var requiredConcurrentIndexes = map[string]requiredConcurrentIndex{
 	"99zzza4_issue_wakeup_receipt_dirty_mergeability_idx": {
 		IndexRegclass: "issue_wakeup_receipt_dirty_mergeability_idx",
 		TableRegclass: "issue_wakeup_receipt",
-		Columns:       []string{"wakeup_id", "((payload ->> 'head_sha'::text))", "(COALESCE(payload ->> 'base_sha'::text, ''::text))"},
-		Predicate:     "event_type = 'pr.mergeability'::text AND (payload ->> 'merge_state'::text) = 'DIRTY'::text",
+		Columns:       []string{"wakeup_id", "((payload ->> 'head_sha'::text))", "COALESCE(payload ->> 'base_sha'::text, ''::text)"},
+		Predicate:     "event_type = 'pr.mergeability'::text AND (payload ->> 'merge_state'::text) = 'DIRTY'::text AND task_id IS NOT NULL",
 	},
 	"999r_merge_queue_intake_removal_uidx": {
 		IndexRegclass: "merge_queue_intake_removal_uidx",

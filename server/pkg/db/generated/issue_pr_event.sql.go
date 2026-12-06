@@ -506,6 +506,7 @@ FROM (
     JOIN github_pull_request cpr ON cpr.id = ce.pull_request_id
     JOIN issue_wakeup lw ON lw.issue_id = ce.issue_id AND lw.system_rule = 'pr_needs_attention'
     JOIN issue_wakeup_receipt lr ON lr.wakeup_id = lw.id AND lr.event_type = 'pr.mergeability'
+        AND lr.task_id IS NOT NULL
         AND lr.payload->>'head_sha' = ce.head_sha
         AND lr.payload->>'repo_owner' = cpr.repo_owner
         AND lr.payload->>'repo_name' = cpr.repo_name
