@@ -467,6 +467,34 @@ func TestReviewerHandler_ExplicitOwnerRouteKeepsReviewerEligible(t *testing.T) {
 	}
 }
 
+func TestReviewerHandler_ExplicitOwnerRouteDoesNotExcuseChainedWork(t *testing.T) {
+	setting := map[string]any{"review_independence": map[string]any{
+		"attribute": "lab", "rule": reviewindependence.Rule,
+		"agent_values": map[string]any{"claude/*": "anthropic", "codex/*": "openai"},
+	}}
+	author := reviewerAgent(t, "claude", "claude-sonnet-5-5")
+	reviewer := reviewerAgent(t, "codex", "gpt-5.5")
+	other := reviewerAgent(t, "claude", "claude-opus-4-5")
+	c := newReviewerCaseWith(t, setting, author, reviewer, other)
+	issueID := c.issue(t)
+	roleTask(t, issueID, author, "agent", "in_progress")
+
+	taskID := roleTask(t, issueID, reviewer, "reviewer", "agent_review")
+	dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details)
+		VALUES ($1, $2, 'agent', $3::text::uuid, 'workflow_role', jsonb_build_object('task_id', $4::text, 'agent_id', $3::text, 'role', 'agent', 'status', 'todo'))`,
+		testWorkspaceID, issueID, reviewer, taskID)
+	dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details)
+		VALUES ($1, $2, 'agent', $3::text::uuid, 'routed', jsonb_build_object('from_status', 'blocked', 'to_status', 'todo', 'owner_type', 'agent', 'owner_id', $4::text))`,
+		testWorkspaceID, issueID, reviewer, other)
+	dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, action, details)
+		VALUES ($1, $2, 'agent', 'chained_run_entered', jsonb_build_object('task_id', $3::text, 'step', 'in_progress'))`,
+		testWorkspaceID, issueID, taskID)
+	roleTask(t, issueID, other, "agent", "in_progress")
+
+	wantReviewerRefusal(t, updateIssueForTest(t, issueID, map[string]any{"status": "in_review"}), issueID, "in_progress",
+		"the reviewer is an author of this issue")
+}
+
 // An agent that ran a work step is still an author, whatever else it ran.
 func TestReviewerHandler_AgentThatRanAWorkStepIsStillRefused(t *testing.T) {
 	author := reviewerAgent(t, "claude", "claude-sonnet-5-5")

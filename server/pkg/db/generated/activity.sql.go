@@ -463,7 +463,8 @@ WHERE t.issue_id = $1
                     AND chained.details->>'task_id' = t.id::text
                     AND chained.details->>'step' = a.details->>'status'
                 )
-                AND EXISTS (
+                AND (
+                  EXISTS (
                   SELECT 1 FROM activity_log handoff
                   WHERE handoff.issue_id = t.issue_id AND handoff.action = 'status_changed'
                     AND handoff.actor_type = 'agent' AND handoff.actor_id = t.agent_id
@@ -472,7 +473,7 @@ WHERE t.issue_id = $1
                     AND handoff.details->>'to' = a.details->>'status'
                     AND handoff.details->>'handoff_to_id' IS NOT NULL
                     AND handoff.details->>'handoff_to_id' <> t.agent_id::text
-                ) OR EXISTS (
+                  ) OR EXISTS (
                   SELECT 1 FROM activity_log routed
                   WHERE routed.issue_id = t.issue_id AND routed.action = 'routed'
                     AND routed.actor_type = 'agent' AND routed.actor_id = t.agent_id
@@ -482,6 +483,7 @@ WHERE t.issue_id = $1
                     AND routed.details->>'owner_type' = 'agent'
                     AND routed.details->>'owner_id' IS NOT NULL
                     AND routed.details->>'owner_id' <> t.agent_id::text
+                  )
                 )
               ))
     AND NOT EXISTS (
