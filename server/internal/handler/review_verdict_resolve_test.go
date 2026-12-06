@@ -113,7 +113,7 @@ func TestVerdictResolve_PassRestartsBothCounts(t *testing.T) {
 		SELECT workspace_id, id, 'agent', $2, 'status_changed', jsonb_build_object('to', 'agent_review') FROM issue WHERE id = $1`, l.issueID, l.agentID)
 	l.verdict(t, "in_progress").Want(http.StatusOK)
 	q := db.New(testPool)
-	changes, err := q.CountChangesRoundsForPR(t.Context(), db.CountChangesRoundsForPRParams{IssueID: parseUUID(l.issueID), PullRequestID: ""})
+	changes, err := q.CountChangesRoundsForReviewContext(t.Context(), db.CountChangesRoundsForReviewContextParams{IssueID: parseUUID(l.issueID), HasPr: false})
 	if err != nil || changes != 0 {
 		t.Fatalf("CHANGES rounds after PASS = %d (err %v), want 0", changes, err)
 	}
@@ -137,9 +137,9 @@ func TestVerdictResolve_PRAndNoPRRoundsCountApart(t *testing.T) {
 	}
 }
 
-// Test 7: three entries that leave through blocked count as three rounds, so the
-// 4th entry goes to need_decision (the CHE-6192 backstop).
-func TestVerdictResolve_ThreeEntriesLeavingThroughBlockedCapTheFourth(t *testing.T) {
+// Test 7: entries that leave through blocked without a CHANGES verdict do not
+// consume the review-round cap (CHE-11061, CHE-11211).
+func TestVerdictResolve_ThreeEntriesLeavingThroughBlockedDoNotCapTheFourth(t *testing.T) {
 	c := newRoundCap(t)
 	for i := 0; i < 3; i++ {
 		c.enterReview(t)
@@ -151,8 +151,10 @@ func TestVerdictResolve_ThreeEntriesLeavingThroughBlockedCapTheFourth(t *testing
 		dbfx.Exec(t, `UPDATE agent_task_queue SET workflow_step = 'in_progress' WHERE id = $1`, c.run)
 	}
 	c.enterReview(t)
-	if got := c.status(t); got != "need_decision" {
-		t.Fatalf("status after the 4th entry = %q, want need_decision", got)
+	if got := c.status(t); got != "agent_review" {
+		t.Fatalf("status after the 4th entry = %q, want agent_review", got)
 	}
-	c.wantCard(t, 3)
+	if n := dbfx.Count(t, `SELECT count(*) FROM decision_request WHERE issue_id = $1 AND status = 'open' AND request_fingerprint LIKE 'server:review_rounds:%'`, c.issueID); n != 0 {
+		t.Fatalf("open cap cards = %d, want 0", n)
+	}
 }
