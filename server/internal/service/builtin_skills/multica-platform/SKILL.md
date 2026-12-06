@@ -1,6 +1,6 @@
 ---
 name: multica-platform
-description: "Multica CLI commands and platform operations: issues, status, PRs, batch changes, saved views, charts, mentions, inbox, docs, agents, squads, projects, workflows, decisions, chat, runtimes, wakeups, labels, workspace admin, skill import, themes."
+description: "Multica CLI commands and platform operations: issues, status, PRs, batch changes, saved views, charts, mentions, inbox, docs, agents, squads, projects, workflows, decisions, chat, runtimes, wakeups, labels, autopilots, local environments, workspace admin, skill import, themes."
 user-invocable: false
 allowed-tools: Bash(multica *), Bash(git *), Bash(gh *)
 ---
