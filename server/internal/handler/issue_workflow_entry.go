@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -58,10 +59,9 @@ type workflowHandoff struct {
 	// attempts on that verdict return to the configured owner without starting
 	// another reconciliation run.
 	reviewHeadAnswered *invalidatedPass
-	// diversityBlocked is set when automatic reviewer selection exhausted all
-	// eligible labs and landed the issue in blocked (CHE-11315).
-	diversityBlocked *ReviewIndependenceError
-	suppressRun      bool
+	diversityBlocked   *ReviewIndependenceError
+	allLabsContributed *ReviewIndependenceError
+	suppressRun        bool
 }
 
 // errHandoffAssigneeIsNotPassSigner refuses a handoff_assignee other than the
@@ -268,9 +268,15 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 		if !eligible {
 			picked, found, refusal := h.pickReviewer(ctx, q, prev.WorkspaceID, prev.Title, prev.ParentIssueID, guard)
 			if !found {
-				var notIndep *ReviewIndependenceError
-				if errors.As(refusal, &notIndep) {
-					return h.recoverProviderDiversityBlocked(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller, def, entering, notIndep)
+				var notIndependent *ReviewIndependenceError
+				if errors.As(refusal, &notIndependent) {
+					if strings.Contains(notIndependent.Reason, reviewGateDiversityNotSatisfiable) {
+						return h.recoverProviderDiversityBlocked(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller, def, entering, notIndependent)
+					}
+					if caller.agent && notIndependent.ReasonCode == reasonCodeAllLabsContributed && def.Has("blocked") {
+						return h.recoverAllLabsContributed(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller, def, entering, notIndependent)
+					}
+					return h.recoverProviderDiversityBlocked(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller, def, entering, notIndependent)
 				}
 				return nil, refusal
 			}
@@ -289,6 +295,13 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 	// or the issue keeps one for the step. A reviewer step whose table lists
 	// no qualified reviewer refuses instead.
 	if !ok && caller.handoffAssignee == nil && sticky == nil {
+		var notIndependent *ReviewIndependenceError
+		if errors.As(pickRefusal, &notIndependent) && strings.Contains(notIndependent.Reason, reviewGateDiversityNotSatisfiable) {
+			return h.recoverProviderDiversityBlocked(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller, def, entering, notIndependent)
+		}
+		if caller.agent && entering == statusAgentReview && errors.As(pickRefusal, &notIndependent) && notIndependent.ReasonCode == reasonCodeAllLabsContributed && def.Has("blocked") {
+			return h.recoverAllLabsContributed(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller, def, entering, notIndependent)
+		}
 		if pickRefusal == nil && guard != nil && prev.AssigneeType.Valid && prev.AssigneeID.Valid {
 			// The step finds nobody and keeps the current assignee, who could
 			// be an author.
@@ -371,6 +384,41 @@ func (h *Handler) recoverInvalidatedPass(ctx context.Context, q *db.Queries, pre
 	hand, err := h.decideWorkflowHandoff(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller)
 	if hand != nil {
 		hand.reviewHeadAnswered = cause
+		hand.suppressRun = repeated
+	}
+	return hand, err
+}
+
+// recoverAllLabsContributed parks an agent's attempted agent_review handoff in
+// the workflow's blocked step when every available lab contributed to the
+// active candidate round (CHE-11089). Repeats within the same round keep the
+// issue blocked without starting another reconciliation run.
+func (h *Handler) recoverAllLabsContributed(ctx context.Context, q *db.Queries, prev db.Issue, params *db.UpdateIssueParams, statusExplicit, assigneeTouched, enterOnMove bool, caller workflowCaller, def *issueworkflow.Definition, entering string, cause *ReviewIndependenceError) (*workflowHandoff, error) {
+	if entering == "blocked" || !def.Has("blocked") {
+		return nil, cause
+	}
+	prior, err := q.GetLatestIssueActivityByAction(ctx, db.GetLatestIssueActivityByActionParams{IssueID: prev.ID, Action: "review_all_labs_contributed"})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	roundStart, rerr := q.GetIssueCandidateRoundStart(ctx, prev.ID)
+	if rerr != nil {
+		return nil, rerr
+	}
+	repeated := false
+	if err == nil && (!roundStart.Valid || !prior.CreatedAt.Time.Before(roundStart.Time)) {
+		var details struct {
+			AuthorLabs []string `json:"author_labs"`
+		}
+		if json.Unmarshal(prior.Details, &details) == nil {
+			repeated = slices.Equal(details.AuthorLabs, cause.AuthorValues)
+		}
+	}
+	params.Status = pgtype.Text{String: "blocked", Valid: true}
+	caller.handoffAssignee = nil
+	hand, err := h.decideWorkflowHandoff(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller)
+	if hand != nil {
+		hand.allLabsContributed = cause
 		hand.suppressRun = repeated
 	}
 	return hand, err
@@ -464,6 +512,34 @@ func (w *workflowWrite) recordReviewHeadAnswered(ctx context.Context, q *db.Quer
 		ActorType: strToText("system"), Action: "review_head_answered", Details: details,
 	})
 	return err
+}
+
+func (w *workflowWrite) recordAllLabsContributed(ctx context.Context, q *db.Queries, moved db.Issue) (db.Issue, error) {
+	if w == nil || w.handoff == nil || w.handoff.allLabsContributed == nil {
+		return moved, nil
+	}
+	if _, err := setIssueMetadataValue(ctx, q, moved.WorkspaceID, moved.ID, "blocked_reason", reasonCodeAllLabsContributed); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return moved, err
+	}
+	if !w.handoff.suppressRun {
+		cause := w.handoff.allLabsContributed
+		details, _ := json.Marshal(map[string]any{
+			"reason":      reasonCodeAllLabsContributed,
+			"attribute":   cause.Attribute,
+			"author_labs": cause.AuthorValues,
+			"owner_type":  moved.AssigneeType.String,
+			"owner_id":    uuidToString(moved.AssigneeID),
+			"from":        w.prev.Status,
+			"to":          moved.Status,
+		})
+		if _, err := q.CreateActivity(ctx, db.CreateActivityParams{
+			ID: dbid.NewV7(), WorkspaceID: moved.WorkspaceID, IssueID: moved.ID,
+			ActorType: strToText("system"), Action: "review_all_labs_contributed", Details: details,
+		}); err != nil {
+			return moved, err
+		}
+	}
+	return q.GetIssue(ctx, moved.ID)
 }
 
 // keepsOtherAssignee reports whether a step flagged KeepOtherAssignee leaves
@@ -646,7 +722,10 @@ func workflowHandoffPayload(issue db.Issue, hand *workflowHandoff, note string, 
 		out["decline_reason"] = hand.diversityBlocked.Error()
 		out["author_labs"] = strings.Join(hand.diversityBlocked.AuthorValues, ", ")
 	}
-	if runReason != "" && (runStarted || runReason == handoffRunReasonStageQueueFull || runReason == "review_head_answered" || runReason == "review_provider_diversity_blocked") {
+	if hand.allLabsContributed != nil {
+		runReason = reasonCodeAllLabsContributed
+	}
+	if runReason != "" && (runStarted || runReason == handoffRunReasonStageQueueFull || runReason == "review_head_answered" || runReason == "review_provider_diversity_blocked" || runReason == reasonCodeAllLabsContributed) {
 		out["run_reason"] = runReason
 	}
 	return out
@@ -698,7 +777,7 @@ func writeIssueWorkflowError(ctx context.Context, w http.ResponseWriter, err err
 	}
 	var notIndependent *ReviewIndependenceError
 	if errors.As(err, &notIndependent) {
-		writeJSON(w, http.StatusConflict, map[string]any{
+		body := map[string]any{
 			"error":        notIndependent.Error(),
 			"code":         reviewIndependenceCode,
 			"reason":       notIndependent.Reason,
@@ -706,7 +785,11 @@ func writeIssueWorkflowError(ctx context.Context, w http.ResponseWriter, err err
 			"author_labs":  notIndependent.AuthorValues,
 			"reviewer_lab": notIndependent.ReviewerValue,
 			"reviewer_id":  notIndependent.ReviewerID,
-		})
+		}
+		if notIndependent.ReasonCode != "" {
+			body["reason_code"] = notIndependent.ReasonCode
+		}
+		writeJSON(w, http.StatusConflict, body)
 		return true
 	}
 	var held *intakehold.HoldError

@@ -276,13 +276,11 @@ func TestThirdLabReviewer_CrossEntryFallbackRespectsAgentRoleScope(t *testing.T)
 func TestThirdLabReviewer_ThreeLabExhaustionFailsClosed(t *testing.T) {
 	allThree := []reviewindependence.PRCommit{anthropicCommit, openaiCommit, thirdLabGoogleCommit}
 
-	t.Run("default lab resolver also blocks three author labs", func(t *testing.T) {
+	t.Run("default lab resolver refuses a member handoff with three author labs", func(t *testing.T) {
 		c := newThirdLabCase(t, false, true, func(c thirdLabCase) string { return c.openaiRev })
 		issueID := c.issue(t, "fix(router): three-lab runs", c.anthropicAuthor, c.openaiAuthor, c.googleAuthor)
-		updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
-		if status, typ, id := issueStatusAndAssignee(t, issueID); status != "blocked" || typ != "agent" || id != c.blockedOwner {
-			t.Fatalf("issue = (%s, %s, %s), want (blocked, agent, %s)", status, typ, id, c.blockedOwner)
-		}
+		wantReviewerRefusal(t, updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}),
+			issueID, "in_progress", "all_labs_contributed")
 	})
 
 	t.Run("workflow with blocked handler transitions explicitly to blocked", func(t *testing.T) {
@@ -330,6 +328,28 @@ func TestThirdLabReviewer_ThreeLabExhaustionFailsClosed(t *testing.T) {
 		dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed' WHERE issue_id = $1 AND status = 'queued'`, issueID)
 		wantReviewerRefusal(t, updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}),
 			issueID, "blocked", reviewGateDiversityNotSatisfiable, "anthropic", "google", "openai")
+	})
+
+	t.Run("agent handoff records the PR provider diversity reason", func(t *testing.T) {
+		c := newThirdLabCase(t, true, true, func(c thirdLabCase) string { return c.openaiRev })
+		issueID := c.issue(t, "fix(router): agent three-lab head")
+		linkCommitPR(t, issueID, 113162, allThree, nil)
+		var runtimeID, model string
+		dbfx.QueryRow(t, `SELECT runtime_id::text, COALESCE(model, '') FROM agent WHERE id = $1`, c.openaiAuthor).Scan(&runtimeID, &model)
+		taskID := dbfx.Task(t, c.openaiAuthor, testutil.Cols{
+			"issue_id": issueID, "runtime_id": runtimeID, "status": "running", "workflow_step": "in_progress", "applied_model": model,
+			"originator_user_id": testUserID, "accountable_user_id": testUserID, "originator_source": "trigger_owner",
+		})
+		agentUpdateIssue(t, issueID, c.openaiAuthor, taskID, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
+		if status, _, _ := issueStatusAndAssignee(t, issueID); status != "blocked" {
+			t.Fatalf("status = %q, want blocked", status)
+		}
+		if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'review_provider_diversity_blocked'`, issueID); n != 1 {
+			t.Fatalf("provider diversity activity rows = %d, want 1", n)
+		}
+		if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'review_all_labs_contributed'`, issueID); n != 0 {
+			t.Fatalf("all labs activity rows = %d, want 0", n)
+		}
 	})
 
 	t.Run("workflow edge advance on 3-lab head moves to blocked instead of retry-looping", func(t *testing.T) {

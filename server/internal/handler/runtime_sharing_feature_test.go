@@ -193,7 +193,12 @@ func TestRuntimeMemberSharingDecidesOnLockedRow(t *testing.T) {
 	shared := []string{memberID}
 	req := UpdateAgentRuntimeRequest{SharedWith: &shared, sharedWithIDs: []pgtype.UUID{mustTestUUID(t, memberID)}}
 	sharing := testHandler.paidFeature(context.Background(), stale.WorkspaceID, entitlement.FeatureRuntimeMemberSharing)
-	_, _, _, _, err = testHandler.updateRuntimeAccessIfNoDependencies(context.Background(), httptest.NewRequest(http.MethodPatch, "/", nil), stale, owner, req, sharing)
+	tx, err := testPool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin access update: %v", err)
+	}
+	defer tx.Rollback(context.Background())
+	_, _, _, _, err = testHandler.updateRuntimeAccessIfNoDependencies(context.Background(), testHandler.Queries.WithTx(tx), httptest.NewRequest(http.MethodPatch, "/", nil), stale, owner, req, sharing)
 	if !errors.Is(err, errRuntimeFeatureLocked) {
 		t.Fatalf("stale re-add err = %v, want errRuntimeFeatureLocked", err)
 	}

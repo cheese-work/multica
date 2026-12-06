@@ -1,4 +1,11 @@
 {
+  "antigravity": [
+    {
+      "version": "1.5.25",
+      "runtime_id": "ad21b263-a072-4a93-a336-60b789180a0e",
+      "note": "CHE-11284: qualification approved for version 1.5.25."
+    }
+  ],
   "claude": [
     {
       "version": "2.1.318",

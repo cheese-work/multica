@@ -33,12 +33,14 @@ import (
 const (
 	reviewIndependenceCode            = "review_independence"
 	reviewGateDiversityNotSatisfiable = "review-gate: provider diversity not satisfiable"
+	reasonCodeAllLabsContributed      = "all_labs_contributed"
 )
 
 // ReviewIndependenceError refuses a move whose reviewer is not independent of
 // the issue's authors. The issue is left unchanged.
 type ReviewIndependenceError struct {
-	Reason string
+	Reason     string
+	ReasonCode string
 	// Attribute names the compared attribute, for example "lab".
 	Attribute string
 	// AuthorValues are the distinct author values, sorted; "unknown" when an
@@ -281,29 +283,69 @@ func (h *Handler) pickReviewer(ctx context.Context, q *db.Queries, workspaceID p
 		}
 	}
 	if first != nil {
-		reason := fmt.Sprintf("no reachable reviewer of another %s is listed for type %q; first candidate refused: %s", g.values.Attribute(), typ, first.Reason)
-		cfg, configured := reviewindependence.FromSettingsJSON(ws.Settings)
-		labs := make(map[string]bool)
-		for _, lab := range cfg.AgentValues {
-			labs[lab] = true
-		}
-		if !configured {
-			// LabOf's default runtime providers define the supported review labs.
-			for _, provider := range []string{"claude", "codex", "gemini"} {
-				labs[g.values.AgentValue(provider, "")] = true
+		first.Reason = fmt.Sprintf("blocker: no reachable reviewer of another %s is listed for type %q; first candidate refused: %s", g.values.Attribute(), typ, first.Reason)
+		if g.allValuesContributed(ctx, q, workspaceID) {
+			first.ReasonCode = reasonCodeAllLabsContributed
+			first.Reason += " (" + reasonCodeAllLabsContributed + ")"
+			if g.values.Attribute() == "lab" && len(g.values.KnownValues()) >= 3 && g.hasCommitEvidence() {
+				first.Reason = reviewGateDiversityNotSatisfiable + ": " + first.Reason
 			}
 		}
-		exhausted := g.values.Attribute() == "lab" && len(labs) >= 3 && !labs[""] && !slices.Contains(g.authorValues, service.LabUnknown)
-		for lab := range labs {
-			exhausted = exhausted && slices.Contains(g.authorValues, lab)
-		}
-		if exhausted {
-			reason = reviewGateDiversityNotSatisfiable + ": " + reason
-		}
-		first.Reason = "blocker: " + reason
 		return pgtype.UUID{}, false, first
 	}
-	return pgtype.UUID{}, false, g.refusal(fmt.Sprintf("blocker: no reachable reviewer of another %s is listed for type %q", g.values.Attribute(), typ))
+	refused := g.refusal(fmt.Sprintf("blocker: no reachable reviewer of another %s is listed for type %q", g.values.Attribute(), typ))
+	if g.allValuesContributed(ctx, q, workspaceID) {
+		refused.ReasonCode = reasonCodeAllLabsContributed
+		refused.Reason += " (" + reasonCodeAllLabsContributed + ")"
+	}
+	return pgtype.UUID{}, false, refused
+}
+
+// hasCommitEvidence distinguishes a mapped PR head from run-based authorship.
+func (g *reviewerGuard) hasCommitEvidence() bool {
+	for _, evidence := range g.evidence {
+		for _, item := range evidence {
+			if strings.HasPrefix(item, "commit ") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// allValuesContributed reports whether every configured/default reviewer lab and
+// every reachable workspace agent's known lab contributed to the active
+// candidate round (CHE-11089).
+func (g *reviewerGuard) allValuesContributed(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID) bool {
+	if len(g.authorValues) == 0 || slices.Contains(g.authorValues, service.LabUnknown) {
+		return false
+	}
+	known := g.values.KnownValues()
+	if len(known) == 0 {
+		return false
+	}
+	for _, v := range known {
+		if !slices.Contains(g.authorValues, v) {
+			return false
+		}
+	}
+	agents, err := q.ListAgents(ctx, workspaceID)
+	if err != nil {
+		return false
+	}
+	for _, a := range agents {
+		if a.ArchivedAt.Valid || !a.RuntimeID.Valid || !service.BackgroundAgentReachable(ctx, q, bgagents.Routing, workspaceID, util.UUIDToString(a.ID)) {
+			continue
+		}
+		rt, err := q.GetAgentRuntime(ctx, a.RuntimeID)
+		if err != nil {
+			continue
+		}
+		if v := g.values.AgentValue(rt.Provider, a.Model.String); v != "" && v != service.LabUnknown && !slices.Contains(g.authorValues, v) {
+			return false
+		}
+	}
+	return true
 }
 
 // holdsReviewerRule reports whether the assignee of a step is held to the

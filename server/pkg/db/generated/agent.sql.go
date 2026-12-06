@@ -4807,11 +4807,15 @@ SELECT
             'max_hold_until', now() + make_interval(secs => COALESCE($4::int, 21600))))
         ELSE p.context END,
     CASE WHEN p.failure_reason IS NOT DISTINCT FROM 'codex_semantic_inactivity'
+              OR p.error ILIKE '%failed to create unified exec process%'
+              OR p.error ILIKE '%failed to record rollout items: thread % not found%'
               OR COALESCE(a.runtime_id, p.runtime_id) IS DISTINCT FROM p.runtime_id THEN NULL
          ELSE p.session_id END,
     p.work_dir,
     p.attempt + 1, COALESCE($5::int, p.max_attempts), p.id,
-    p.failure_reason IS NOT DISTINCT FROM 'codex_semantic_inactivity',
+    p.failure_reason IS NOT DISTINCT FROM 'codex_semantic_inactivity'
+        OR COALESCE(p.error ILIKE '%failed to create unified exec process%', FALSE)
+        OR COALESCE(p.error ILIKE '%failed to record rollout items: thread % not found%', FALSE),
     p.is_leader_task,
     p.squad_id,
     p.usage_squad_id,
@@ -6978,7 +6982,7 @@ WITH retired_sessions AS (
         -- Counts in the adapter summary are not upstream HTTP statuses.
         -- Keep this pattern aligned with taskfailure.WithoutCodebuddyProtocolSummary.
         regexp_replace(COALESCE(t.error, ''), '^\[codebuddy protocol: exit_code=-?[0-9]+ stdout_bytes=[0-9]+ stderr_bytes=[0-9]+ event_count=[0-9]+ invalid_event_count=[0-9]+ assistant_event_count=[0-9]+ tool_use_count=[0-9]+ saw_result=(true|false) result_is_error=(true|false) result_bytes=[0-9]+ last_assistant_bytes=[0-9]+ scanner_error=(true|false)\]$', '', 'gn') AS error,
-        t.started_at, t.completed_at, t.issue_snapshot, t.context_tokens,
+        t.started_at, t.completed_at, t.issue_snapshot, t.context_tokens, t.workflow_step,
         COALESCE(t.completed_at, t.started_at, t.dispatched_at, t.created_at) AS terminal_at
     FROM agent_task_queue t
     WHERE t.agent_id = $1 AND t.issue_id = $2
@@ -6987,7 +6991,7 @@ WITH retired_sessions AS (
       AND t.status IN ('completed', 'failed', 'cancelled')
     ORDER BY t.session_id, COALESCE(t.completed_at, t.started_at, t.dispatched_at, t.created_at) DESC
 )
-SELECT session_id, work_dir, runtime_id, status, started_at, completed_at, issue_snapshot, context_tokens FROM latest_per_session
+SELECT session_id, work_dir, runtime_id, status, started_at, completed_at, issue_snapshot, context_tokens, workflow_step FROM latest_per_session
 WHERE session_id NOT IN (SELECT session_id FROM retired_sessions)
   AND (
     status IN ('completed', 'cancelled')
@@ -7048,6 +7052,7 @@ type GetLastTaskSessionRow struct {
 	CompletedAt   pgtype.Timestamptz `json:"completed_at"`
 	IssueSnapshot []byte             `json:"issue_snapshot"`
 	ContextTokens pgtype.Int8        `json:"context_tokens"`
+	WorkflowStep  pgtype.Text        `json:"workflow_step"`
 }
 
 // Find resume context for an agent/issue from completed, failed, or cancelled
@@ -7090,6 +7095,7 @@ func (q *Queries) GetLastTaskSession(ctx context.Context, arg GetLastTaskSession
 		&i.CompletedAt,
 		&i.IssueSnapshot,
 		&i.ContextTokens,
+		&i.WorkflowStep,
 	)
 	return i, err
 }

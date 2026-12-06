@@ -295,9 +295,32 @@ func (h *Handler) guardReviewerIndependence(ctx context.Context, q *db.Queries, 
 	if err != nil {
 		return err
 	}
-	tasks := make([]designguard.Task, 0, len(authors)+1)
-	view := designguard.View{ProvenanceComplete: true}
+	run := caller.run
+	reviewer := designguard.Reviewer{AgentID: uuidToString(run.AgentID), TaskID: uuidToString(run.ID)}
 	for _, a := range authors {
+		if a.AgentID == reviewer.AgentID {
+			return &reviewIndependenceError{code: designguard.CodeSelfReview}
+		}
+	}
+	prs, err := q.ListIssuePullRequestHeads(ctx, prev.ID)
+	if err != nil {
+		return err
+	}
+	valueAuthors := authors
+	if len(prs) == 0 {
+		active := make([]service.IssueAuthor, 0, len(authors))
+		for _, a := range authors {
+			if a.ActiveRound {
+				active = append(active, a)
+			}
+		}
+		if len(active) > 0 {
+			valueAuthors = active
+		}
+	}
+	tasks := make([]designguard.Task, 0, len(valueAuthors)+1)
+	view := designguard.View{ProvenanceComplete: true}
+	for _, a := range valueAuthors {
 		view.Authors = append(view.Authors, designguard.Author{Kind: "agent", AgentID: a.AgentID, TaskID: a.TaskID})
 		tasks = append(tasks, designguard.Task{ID: a.TaskID, AgentID: a.AgentID, Provider: a.Provider, Model: a.Model})
 	}
@@ -305,8 +328,6 @@ func (h *Handler) guardReviewerIndependence(ctx context.Context, q *db.Queries, 
 		// No agent task authored the issue: a person did.
 		view.Authors = []designguard.Author{{Kind: "user"}}
 	}
-	run := caller.run
-	reviewer := designguard.Reviewer{AgentID: uuidToString(run.AgentID), TaskID: uuidToString(run.ID)}
 	provider := ""
 	if run.RuntimeID.Valid {
 		rt, err := q.GetAgentRuntime(ctx, run.RuntimeID)
