@@ -832,6 +832,15 @@ func (c *Client) ReportTaskUsage(ctx context.Context, taskID string, usage []Tas
 	}, nil)
 }
 
+func (c *Client) reportTaskUsageWithRetrySchedule(ctx context.Context, taskID string, usage []TaskUsageEntry, schedule []time.Duration) error {
+	if len(usage) == 0 {
+		return nil
+	}
+	return c.postJSONWithRetry(ctx, fmt.Sprintf("/api/daemon/tasks/%s/usage", taskID), map[string]any{
+		"usage": usage,
+	}, nil, schedule)
+}
+
 // ReportTaskUsageSnapshot posts the same rows mid-run, as a cumulative snapshot
 // of what the agent has spent so far (STOE-30). UpsertTaskUsage overwrites per
 // (task_id, provider, model), so snapshots cannot accumulate; the flag is what

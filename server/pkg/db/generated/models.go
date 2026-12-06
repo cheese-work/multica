@@ -1689,6 +1689,13 @@ type DecisionRequest struct {
 	WouldAutoApply           pgtype.Bool        `json:"would_auto_apply"`
 	AutoApplyRuleID          pgtype.UUID        `json:"auto_apply_rule_id"`
 	ReaskOfRequestID         pgtype.UUID        `json:"reask_of_request_id"`
+	SupersededByDecisionID   pgtype.UUID        `json:"superseded_by_decision_id"`
+	SupersededByAnswerID     pgtype.UUID        `json:"superseded_by_answer_id"`
+	SupersededReason         string             `json:"superseded_reason"`
+	SupersededAt             pgtype.Timestamptz `json:"superseded_at"`
+	SupersededByTaskID       pgtype.UUID        `json:"superseded_by_task_id"`
+	SupersededByUserID       pgtype.UUID        `json:"superseded_by_user_id"`
+	ScopeKey                 string             `json:"scope_key"`
 }
 
 type DecisionSnooze struct {
@@ -4611,6 +4618,12 @@ type TaskUsage struct {
 	CostUsdTicks       pgtype.Int8 `json:"cost_usd_ticks"`
 	CreditsMicros      pgtype.Int8 `json:"credits_micros"`
 	CacheWrite1hTokens pgtype.Int8 `json:"cache_write_1h_tokens"`
+	// Server-computed USD estimate in 1e-10 USD ticks from internal/metrics/pricing.go. NULL when cost_usd_ticks is authoritative or when the model is unmapped.
+	CostUsdEstTicks pgtype.Int8 `json:"cost_usd_est_ticks"`
+	// Provenance of the row's USD figure: reconciled, estimated, or incomplete. NULL on rows written before CHE-11125.
+	CostBasis pgtype.Text `json:"cost_basis"`
+	// TRUE once the daemon's terminal cumulative usage report has been persisted for (task_id, provider, model); prevents late mid-run snapshots from overwriting final usage.
+	UsageFinal bool `json:"usage_final"`
 }
 
 type TaskUsageHourly struct {
@@ -4639,6 +4652,10 @@ type TaskUsageHourly struct {
 	UncostedCacheWrite1hTokens pgtype.Int8 `json:"uncosted_cache_write_1h_tokens"`
 	// Triggering squad UUID (from COALESCE(agent_task_queue.usage_squad_id, agent_task_queue.squad_id)). NULL for standalone non-squad runs and legacy pre-backfill buckets.
 	SquadID pgtype.UUID `json:"squad_id"`
+	// Sum of server-estimated cost_usd_est_ticks for uncosted rows in this hourly bucket when every uncosted row in the bucket has a persisted estimate; NULL on legacy or unmapped buckets.
+	CostUsdEstTicks pgtype.Int8 `json:"cost_usd_est_ticks"`
+	// Number of task_usage rows in this hourly bucket whose cost_basis is incomplete (or NULL without provider cost_usd_ticks). NULL on buckets not yet recomputed.
+	IncompleteEventCount pgtype.Int8 `json:"incomplete_event_count"`
 }
 
 type TaskUsageHourlyDirty struct {

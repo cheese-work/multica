@@ -68,8 +68,8 @@ fi
 
 cd "$REPO_ROOT/server"
 
-# CHE-4270: merge_group sets MULTICA_TEST_RERUN_FAILS=1. A flaky test must not
-# eject the PR from the queue, so failed tests rerun once, by name, in three
+# CHE-4270 / CHE-11407: main push sets MULTICA_TEST_RERUN_FAILS=1. A flaky test must not
+# fail main CI unnecessarily, so failed tests rerun once, by name, in three
 # steps: (1) first pass of every run, no retry; (2) one job-wide decision from
 # the failures of ALL runs, the handler shards included: rerun only when 1 to 3
 # tests failed and none of them is a panic, a data race, a build or TestMain

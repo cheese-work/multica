@@ -1113,11 +1113,16 @@ func (s *TaskService) captureTaskCancelled(ctx context.Context, task db.AgentTas
 // costUSDTicks is the provider's own price for this usage in 1e-10 USD, or 0
 // when it reported none — the metrics layer prefers it over its rate table.
 func (s *TaskService) CaptureTaskUsage(ctx context.Context, task db.AgentTaskQueue, provider, model string, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUSDTicks int64) {
+	s.CaptureTaskUsageWithCacheWrite1h(ctx, task, provider, model, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, nil, costUSDTicks)
+}
+
+func (s *TaskService) CaptureTaskUsageWithCacheWrite1h(ctx context.Context, task db.AgentTaskQueue, provider, model string, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens int64, cacheWrite1hTokens *int64, costUSDTicks int64) {
 	if s.Metrics == nil {
 		return
 	}
 	source, runtimeMode, _ := s.taskMetricsContext(ctx, task)
-	s.Metrics.RecordLLMUsage(source, runtimeMode, provider, model, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUSDTicks)
+	s.Metrics.RecordLLMUsageWithCacheWrite1h(source, runtimeMode, provider, model, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cacheWrite1hTokens, costUSDTicks)
+	s.Metrics.RecordLoadSmoothingUsage(provider, time.Now(), inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
 }
 
 func (s *TaskService) CaptureQueuedExpiredTasks(ctx context.Context, tasks []db.AgentTaskQueue) {
@@ -3411,7 +3416,7 @@ func (s *TaskService) SendDirectChatMessageTx(
 			// this stamp keep text-only skill hints. Retries copy the task context.
 			// A string-to-string map has no fallible JSON encoders.
 			chatContext, _ := json.Marshal(map[string]string{"chat_input_actor_type": uploaderType})
-			task, err = qtx.CreateChatTask(ctx, db.CreateChatTaskParams{
+			taskParams := db.CreateChatTaskParams{
 				Context:              chatContext,
 				ID:                   dbid.NewV7(),
 				AgentID:              session.AgentID,
@@ -3427,7 +3432,17 @@ func (s *TaskService) SendDirectChatMessageTx(
 				OriginatorSource:     attrSource,
 				TriggerEvidenceKind:  attrEvidenceKind,
 				TriggerEvidenceRefID: attrEvidenceRef,
-			})
+			}
+			if isCompact {
+				route, err := routeCompaction(ctx, qtx, currentSession)
+				if err != nil {
+					return fmt.Errorf("route manual compaction: %w", err)
+				}
+				if err := route.applyTo(&taskParams, currentSession); err != nil {
+					return fmt.Errorf("apply manual compaction route: %w", err)
+				}
+			}
+			task, err = qtx.CreateChatTask(ctx, taskParams)
 			if err != nil {
 				return fmt.Errorf("create direct chat task: %w", err)
 			}
@@ -5108,6 +5123,11 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 		}
 
 		claimedTask := task
+		decisionDetail.shadowProvider = agent.Name
+		if provider, ok := ResolveModelProvider(agent.Model.String); ok {
+			decisionDetail.shadowProvider = provider
+		}
+		decisionDetail.shadowClass = shadowTaskClass(task)
 		claimed = &claimedTask
 		return nil
 	})
@@ -7302,6 +7322,14 @@ func (s *TaskService) failTask(ctx context.Context, guard *db.LockAgentTaskStart
 		// can never abort this transaction — which also carries the parent's
 		// failed status.
 		createRetry := wantRetry
+		if createRetry || heldRetry.engaged {
+			allowed, err := retryStillOwnsIssue(ctx, qtx, t)
+			if err != nil || !allowed {
+				slog.Info("fail task auto-retry skipped: issue step or owner changed", "task_id", util.UUIDToString(t.ID), "error", err)
+				createRetry = false
+				heldRetry.engaged = false
+			}
+		}
 		if createRetry {
 			successor, herr := hasRunnableSuccessor(ctx, qtx, t)
 			if herr != nil {
@@ -7444,6 +7472,16 @@ func (s *TaskService) failTask(ctx context.Context, guard *db.LockAgentTaskStart
 			retried = child
 		}
 
+		if retried != nil && t.IssueID.Valid {
+			// The failure trigger ran before the retry existed. Retract only this
+			// transaction's terminal event before a wakeup can observe it.
+			if _, err := tx.Exec(ctx, `DELETE FROM issue_wakeup_receipt r USING issue_wakeup w
+				WHERE r.wakeup_id = w.id AND w.issue_id = $1
+				AND r.event_type = 'task.failed' AND r.event_key = $2::text || ':failed'`, t.IssueID, t.ID); err != nil {
+				return fmt.Errorf("retract retried task failure wakeup: %w", err)
+			}
+		}
+
 		if retried != nil && t.ChatSessionID.Valid {
 			// The retry reads guidance from the root input batch. Retire the old
 			// attempt's delivery receipts instead of scheduling separate turns.
@@ -7502,7 +7540,7 @@ func (s *TaskService) failTask(ctx context.Context, guard *db.LockAgentTaskStart
 			}
 			failureMsg = &failure
 		}
-		return SettleTerminalTaskState(ctx, qtx, t)
+		return nil
 	})
 	if retried != nil && txErr == nil {
 		s.finishRecoveryClaim(ctx, hold, retried.ID, true, nil)
@@ -7814,6 +7852,10 @@ func ResumeUnsafeFailure(failureReason, errorText string) bool {
 	}
 	errorText = taskfailure.WithoutCodebuddyProtocolSummary(errorText)
 	lower := strings.ToLower(errorText)
+	if strings.Contains(lower, "failed to create unified exec process") ||
+		strings.Contains(lower, "failed to record rollout items: thread ") && strings.Contains(lower, " not found") {
+		return true
+	}
 	if strings.Contains(lower, "400") && strings.Contains(lower, "invalid_request_error") {
 		return true
 	}
@@ -7870,6 +7912,28 @@ func retryRoutable(t db.AgentTaskQueue) bool {
 	return !t.AutopilotRunID.Valid &&
 		!IsTriageTask(t) &&
 		(t.IssueID.Valid || t.ChatSessionID.Valid || t.DocID.Valid || isSourceContextQuickCreateTask(t))
+}
+
+// A workflow or assignment run belongs to the step and owner that started it.
+func retryStillOwnsIssue(ctx context.Context, q *db.Queries, task db.AgentTaskQueue) (bool, error) {
+	if !task.IssueID.Valid || (!task.WorkflowStep.Valid && task.TriggerEvidenceKind.String != "issue_assignment") {
+		return true, nil
+	}
+	issue, err := q.GetIssue(ctx, task.IssueID)
+	if err != nil {
+		return false, err
+	}
+	if task.WorkflowStep.Valid && task.WorkflowStep.String != issue.Status {
+		return false, nil
+	}
+	switch issue.AssigneeType.String {
+	case "agent":
+		return issue.AssigneeID == task.AgentID, nil
+	case "squad":
+		return task.SquadID.Valid && issue.AssigneeID == task.SquadID, nil
+	default:
+		return false, nil
+	}
 }
 
 // compactionRetryRevoked reports whether a compaction task's retry must not be
@@ -8123,6 +8187,11 @@ func (s *TaskService) maybeRetryFailedTask(ctx context.Context, parent db.AgentT
 	// committed successor CreateRetryTask then sees.
 	if _, lerr := qtx.LockAgentTaskForRetry(ctx, parent.ID); lerr != nil {
 		return nil, fmt.Errorf("task auto-retry: lock parent: %w", lerr)
+	}
+	if allowed, err := retryStillOwnsIssue(ctx, qtx, parent); err != nil {
+		return nil, fmt.Errorf("task auto-retry: check issue step and owner: %w", err)
+	} else if !allowed {
+		return nil, nil
 	}
 	if revoked, rerr := compactionRetryRevoked(ctx, qtx, parent); rerr != nil {
 		return nil, fmt.Errorf("task auto-retry: check compaction authority: %w", rerr)
@@ -11085,6 +11154,15 @@ func IssueToMapResolved(ctx context.Context, q IssueMapQuerier, issue db.Issue, 
 	}
 	if ref := resolveDuplicateOf(ctx, q, issue, issuePrefix); ref != nil {
 		m["duplicate_of"] = ref
+	}
+	if issue.ProjectID.Valid {
+		if pq, ok := q.(interface {
+			GetIssueProjectStatus(ctx context.Context, id pgtype.UUID) (string, error)
+		}); ok {
+			if pstatus, err := pq.GetIssueProjectStatus(ctx, issue.ID); err == nil && pstatus == "paused" {
+				m["project_paused"] = true
+			}
+		}
 	}
 	return m
 }

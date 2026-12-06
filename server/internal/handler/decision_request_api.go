@@ -28,21 +28,23 @@ func (handler *Handler) RequestDecision(writer http.ResponseWriter, request *htt
 		return
 	}
 	var input struct {
-		IssueID         string              `json:"issue_id"`
-		SessionID       string              `json:"session_id"`
-		NewDM           bool                `json:"new_dm"`
-		For             string              `json:"for"`
-		Ask             json.RawMessage     `json:"ask"`
-		Footer          string              `json:"footer"`
-		ParentID        string              `json:"parent_id"`
-		EscalationClass string              `json:"escalation_class"`
-		Wait            bool                `json:"wait"`
-		Action          *decisionActionWire `json:"action"`
-		Kind            string              `json:"kind"`
-		ExpiresIn       string              `json:"expires_in"`
+		IssueID              string              `json:"issue_id"`
+		SessionID            string              `json:"session_id"`
+		NewDM                bool                `json:"new_dm"`
+		For                  string              `json:"for"`
+		Ask                  json.RawMessage     `json:"ask"`
+		Footer               string              `json:"footer"`
+		ParentID             string              `json:"parent_id"`
+		EscalationClass      string              `json:"escalation_class"`
+		Wait                 bool                `json:"wait"`
+		Action               *decisionActionWire `json:"action"`
+		Kind                 string              `json:"kind"`
+		ExpiresIn            string              `json:"expires_in"`
+		SourceCommentContent string              `json:"source_comment_content"`
 		// CoversRequestIDs names open cards this batch card answers for (CHE-4453).
 		Recovers         string   `json:"recovers"`
 		CoversRequestIDs []string `json:"covers_request_ids"`
+		ScopeKey         string   `json:"scope_key"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(writer, request.Body, 8*maxCommentContentBytes)).Decode(&input); err != nil {
 		writeError(writer, http.StatusBadRequest, "invalid decision request")
@@ -66,7 +68,18 @@ func (handler *Handler) RequestDecision(writer http.ResponseWriter, request *htt
 	if !ok {
 		return
 	}
-	parsed, err := decisiontx.DecodeAskKind(input.Ask, kind)
+	hasInlineSource := input.SourceCommentContent != ""
+	if hasInlineSource {
+		if strings.TrimSpace(input.SourceCommentContent) == "" {
+			writeError(writer, http.StatusBadRequest, "source_comment_content must not be blank")
+			return
+		}
+		if len(input.SourceCommentContent) > maxCommentContentBytes {
+			writeError(writer, http.StatusBadRequest, "source_comment_content is too long")
+			return
+		}
+	}
+	parsed, err := decisiontx.DecodeAskKindWithInlineSource(input.Ask, kind, hasInlineSource)
 	if err != nil {
 		var coded *decisiontx.CodedAskError
 		if errors.As(err, &coded) {
@@ -93,9 +106,12 @@ func (handler *Handler) RequestDecision(writer http.ResponseWriter, request *htt
 	if !ok {
 		return
 	}
-	sourceCommentID, ok := parseUUIDOrBadRequest(writer, parsed.SourceCommentID, "ask.source_comment_id")
-	if !ok {
-		return
+	var sourceCommentID pgtype.UUID
+	if !hasInlineSource {
+		sourceCommentID, ok = parseUUIDOrBadRequest(writer, parsed.SourceCommentID, "ask.source_comment_id")
+		if !ok {
+			return
+		}
 	}
 	if sourceIssueID != issue.ID {
 		writeError(writer, http.StatusBadRequest, "ask.source_issue_id must match issue_id")
@@ -235,7 +251,7 @@ func (handler *Handler) RequestDecision(writer http.ResponseWriter, request *htt
 		writeError(writer, http.StatusInternalServerError, "failed to encode ask")
 		return
 	}
-	result, err := handler.createDecisionRequest(request, issue, decisionRequestInput{CardLintMode: lintMode, AskJSON: askJSON, SessionID: sessionID, NewDM: input.NewDM, HumanUserID: humanID, Ask: ask, Options: parsed.Options, Footer: input.Footer, ParentID: parentID, EscalationClass: input.EscalationClass, SourceCommentID: sourceCommentID, Action: draft, DMSession: dmSession, Parsed: &parsed, Slug: workspace.Slug, Kind: kind, ExpiresInSeconds: expiresInSeconds, Covers: covers, Recovers: recovers, Wait: input.Wait})
+	result, err := handler.createDecisionRequest(request, issue, decisionRequestInput{CardLintMode: lintMode, AskJSON: askJSON, SessionID: sessionID, NewDM: input.NewDM, HumanUserID: humanID, Ask: ask, Options: parsed.Options, Footer: input.Footer, ParentID: parentID, EscalationClass: input.EscalationClass, SourceCommentID: sourceCommentID, SourceCommentContent: input.SourceCommentContent, Action: draft, DMSession: dmSession, Parsed: &parsed, Slug: workspace.Slug, Kind: kind, ExpiresInSeconds: expiresInSeconds, Covers: covers, Recovers: recovers, Wait: input.Wait, ScopeKey: input.ScopeKey, AppURL: handler.cfg.AppURL})
 	if err != nil {
 		writeDecisionError(writer, err, "decision request")
 		return
@@ -355,6 +371,13 @@ func (handler *Handler) publishDecisionResult(request *http.Request, issue db.Is
 			MessageKind:   result.Message.MessageKind,
 			ChatSessionID: uuidToString(result.Message.ChatSessionID), MessageID: uuidToString(result.Message.ID),
 			Role: result.Message.Role, Content: result.Message.Content, CreatedAt: timestampToString(result.Message.CreatedAt),
+		})
+	}
+	for _, notice := range result.DMNotices {
+		handler.publishChatFor(protocol.EventChatMessage, workspaceID, "agent", agentID, uuidToString(result.Request.HumanUserID), uuidToString(notice.ChatSessionID), protocol.ChatMessagePayload{
+			MessageKind:   notice.MessageKind,
+			ChatSessionID: uuidToString(notice.ChatSessionID), MessageID: uuidToString(notice.ID),
+			Role: notice.Role, Content: notice.Content, CreatedAt: timestampToString(notice.CreatedAt),
 		})
 	}
 }
@@ -745,7 +768,7 @@ func (handler *Handler) actionRequestTerms(writer http.ResponseWriter, kind, exp
 		return "", 0, false
 	}
 	if !handler.ActionRequestsEnabled {
-		writeErrorCode(writer, http.StatusBadRequest, "action_requests_unavailable", "action requests are not available yet")
+		writeErrorCode(writer, http.StatusBadRequest, "action_requests_unavailable", "action requests are not available yet; use --kind decision with --for <member-id>, human_steps, and an escalation class (spend, deploy, publish, irreversible, or product_direction)")
 		return "", 0, false
 	}
 	if hasAction {

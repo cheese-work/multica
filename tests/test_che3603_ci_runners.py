@@ -13,31 +13,54 @@ def load(name):
 
 
 class CiRunners(unittest.TestCase):
-    def test_che701_smoke_is_deleted(self):
-        self.assertFalse((WORKFLOWS / "che701-services-smoke.yml").exists())
+    def test_retired_queue_and_oneoff_workflows_are_deleted(self):
+        for name in (
+            "che701-services-smoke.yml",
+            "cd-queue-watch.yml",
+            "merge-queue-watch.yml",
+            "queue-watch.yml",
+            "merge-queue-dequeue-report.yml",
+            "merge-queue-stale-cancel.yml",
+            "pr-guard-rules-queue.yml",
+            "copy-check.yml",
+        ):
+            self.assertFalse((WORKFLOWS / name).exists(), name)
 
-    def test_queue_alarms_share_one_workflow_file(self):
-        self.assertFalse((WORKFLOWS / "cd-queue-watch.yml").exists())
-        self.assertFalse((WORKFLOWS / "merge-queue-watch.yml").exists())
-        wf = load("queue-watch.yml")
-        self.assertEqual(set(wf["jobs"]), {"cd-queue-alarm", "merge-queue-alarm"})
-        self.assertEqual(len(wf[True]["schedule"]), 1)  # PyYAML reads the `on` key as True
-        for job in wf["jobs"].values():
-            self.assertEqual(job["runs-on"], "ubuntu-24.04")
+    def test_cd_queue_alarm_is_parallel_hosted_job_in_cd_freshness_watch(self):
+        wf = load("cd-freshness-watch.yml")
+        self.assertEqual(set(wf["jobs"]), {"freshness-alarm", "cd-queue-alarm"})
+        self.assertEqual(wf.get("permissions"), {})
+        self.assertNotIn("concurrency", wf)
+        self.assertNotIn("workflow_dispatch", wf[True])
+        self.assertEqual(len(wf[True]["schedule"]), 3)
+        for job_name, job in wf["jobs"].items():
+            self.assertEqual(job["runs-on"], "ubuntu-24.04", job_name)
+        q = wf["jobs"]["cd-queue-alarm"]
+        self.assertEqual(q["permissions"], {"contents": "read", "actions": "read"})
+        self.assertEqual(q["timeout-minutes"], 5)
+        self.assertNotIn("needs", q)
+        f = wf["jobs"]["freshness-alarm"]
+        self.assertEqual(f["permissions"], {"contents": "read", "actions": "write"})
         paths = wf[True]["pull_request"]["paths"]
-        for path in (".github/workflows/queue-watch.yml", "deploy/cd/check-deploy-queue.py",
-                     "deploy/cd/test-check-deploy-queue.py", "scripts/merge-queue-watch.py",
-                     "scripts/merge-queue-watch.test.py", "scripts/fixtures/merge-queue-watch/**"):
+        for path in (
+            ".github/workflows/cd-freshness-watch.yml",
+            "deploy/cd/check-deploy-freshness.py",
+            "deploy/cd/test-check-deploy-freshness.py",
+            "deploy/cd/check-deploy-queue.py",
+            "deploy/cd/test-check-deploy-queue.py",
+        ):
             self.assertIn(path, paths)
 
-    def test_queue_alarms_keep_the_self_test_and_skip_the_live_check_on_pull_requests(self):
-        jobs = load("queue-watch.yml")["jobs"]
-        for name, test, live in (("cd-queue-alarm", "test-check-deploy-queue.py", "check-deploy-queue.py"),
-                                 ("merge-queue-alarm", "merge-queue-watch.test.py", "merge-queue-watch.py")):
+    def test_alarms_keep_self_tests_and_skip_live_checks_on_pull_requests(self):
+        jobs = load("cd-freshness-watch.yml")["jobs"]
+        for name, test, live, cond in (
+            ("cd-queue-alarm", "test-check-deploy-queue.py", "check-deploy-queue.py", "github.event_name != 'pull_request'"),
+            ("freshness-alarm", "test-check-deploy-freshness.py", "check-deploy-freshness.py",
+             "github.event_name != 'pull_request' && github.ref == 'refs/heads/main'"),
+        ):
             steps = jobs[name]["steps"]
             self.assertTrue(any(test in s.get("run", "") and "if" not in s for s in steps), name)
-            self.assertTrue(any(live in s.get("run", "") and test not in s["run"]
-                                and s.get("if") == "github.event_name != 'pull_request'" for s in steps), name)
+            self.assertTrue(any(live in s.get("run", "") and test not in s["run"] and s.get("if") == cond for s in steps), name)
 
     def test_mechanical_tier_runs_on_github_hosted_runners(self):
         for job in load("mechanical-tier.yml")["jobs"].values():

@@ -6,6 +6,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 // This runs without a database: claimReasonFor, normalizeClaimPath, and the
@@ -90,6 +91,29 @@ func TestClaimDecisionNormalizePath(t *testing.T) {
 			t.Parallel()
 			if got := normalizeClaimPath(tt.claimPath); got != tt.want {
 				t.Fatalf("normalizeClaimPath(%q) = %q, want %q", tt.claimPath, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestShadowTaskClass(t *testing.T) {
+	tests := []struct {
+		name string
+		task db.AgentTaskQueue
+		want string
+	}{
+		{name: "member initiated comment", task: db.AgentTaskQueue{TriggerEvidenceKind: pgtype.Text{String: "comment", Valid: true}, OriginatorSource: pgtype.Text{String: "direct_human", Valid: true}}, want: "protected"},
+		{name: "human initiated assignment stays protected", task: db.AgentTaskQueue{TriggerEvidenceKind: pgtype.Text{String: "issue_assignment", Valid: true}, OriginatorSource: pgtype.Text{String: "direct_human", Valid: true}, Priority: 2}, want: "protected"},
+		{name: "human chat", task: db.AgentTaskQueue{ChatSessionID: pgtype.UUID{Valid: true}}, want: "protected"},
+		{name: "medium assignment from agent", task: db.AgentTaskQueue{TriggerEvidenceKind: pgtype.Text{String: "issue_assignment", Valid: true}, Priority: 2}, want: "deferrable"},
+		{name: "high assignment", task: db.AgentTaskQueue{TriggerEvidenceKind: pgtype.Text{String: "issue_assignment", Valid: true}, Priority: 3}, want: "other"},
+		{name: "autopilot", task: db.AgentTaskQueue{TriggerEvidenceKind: pgtype.Text{String: "autopilot_run", Valid: true}}, want: "deferrable"},
+		{name: "unknown trigger", task: db.AgentTaskQueue{TriggerEvidenceKind: pgtype.Text{String: "unknown", Valid: true}}, want: "other"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := shadowTaskClass(tt.task); got != tt.want {
+				t.Fatalf("shadowTaskClass() = %q, want %q", got, tt.want)
 			}
 		})
 	}

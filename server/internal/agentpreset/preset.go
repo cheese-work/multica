@@ -80,7 +80,7 @@ type Skip struct {
 
 // StepHandler is the workflow step handler for the task's status.
 type StepHandler struct {
-	Type   string // "agent" or "squad"
+	Type   string // workflow handler type
 	ID     string
 	Preset string // empty = none
 }
@@ -90,6 +90,7 @@ type Task struct {
 	AgentID      string
 	SquadID      string
 	IsLeaderTask bool
+	IsMention    bool
 }
 
 // Input is everything Resolve needs for one claim.
@@ -297,8 +298,11 @@ func stepPreset(h *StepHandler, t Task) string {
 	if h == nil || h.Preset == "" {
 		return ""
 	}
+	if t.IsMention && (h.Type == "author" || h.Type == "reviewer") {
+		return ""
+	}
 	switch h.Type {
-	case "agent":
+	case "agent", "author", "reviewer":
 		if h.ID == t.AgentID {
 			return h.Preset
 		}

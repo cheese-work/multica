@@ -21,6 +21,7 @@ type prConditionTx struct {
 	pgx.Tx
 	issue     pgtype.UUID
 	prs       [][]any
+	vcsPRs    [][]any
 	workspace pgtype.UUID
 	hasVCS    bool
 	vcsErr    error
@@ -40,7 +41,7 @@ func (tx *prConditionTx) Query(_ context.Context, sql string, args ...any) (pgx.
 	// pull requests; the VCS aggregation finds nothing to add. The VCS path
 	// itself is covered against PostgreSQL by the condition test suite.
 	if strings.Contains(sql, "FROM vcs_pull_request") {
-		return &sliceRows{}, nil
+		return &sliceRows{rows: tx.vcsPRs}, nil
 	}
 	if !strings.Contains(sql, "WHERE ipr.issue_id=$1") || len(args) != 1 || args[0] != tx.issue {
 		return nil, fmt.Errorf("unexpected PR scope: %s %v", sql, args)
@@ -118,6 +119,10 @@ func TestWakeupConditionPREvaluation(t *testing.T) {
 		{"pending", "checks_finished", true, [][]any{row("open", "head", "PENDING")}, nil, false},
 		{"no checks", "checks_finished", true, [][]any{row("open", "head", "")}, nil, false},
 		{"success", "checks_finished", true, [][]any{row("open", "head", "SUCCESS")}, nil, true},
+		{"draft", "checks_finished", true, [][]any{row("draft", "head", "SUCCESS")}, nil, true},
+		{"merged", "checks_finished", true, [][]any{row("merged", "head", "SUCCESS")}, nil, true},
+		{"closed", "checks_finished", true, [][]any{row("closed", "head", "SUCCESS")}, nil, false},
+		{"closed without snapshot alongside pending open PR", "checks_finished", true, [][]any{row("closed", "", ""), row("open", "head", "PENDING")}, nil, false},
 		{"failure", "checks_finished", true, [][]any{row("open", "head", "FAILURE")}, nil, true},
 		{"error", "checks_finished", true, [][]any{row("open", "head", "ERROR")}, nil, true},
 		{"one matching PR", "checks_finished", true, [][]any{row("open", "", ""), row("open", "head", "SUCCESS")}, nil, true},
@@ -363,5 +368,141 @@ func TestSaveConditionDiagnosticReplacesEarlierFailures(t *testing.T) {
 	}
 	if tx.writes != 4 || tx.lastError.Valid {
 		t.Fatalf("owned diagnostic was not cleared: writes=%d error=%+v", tx.writes, tx.lastError)
+	}
+}
+
+func TestWakeupConditionPRSupersededClosedPR(t *testing.T) {
+	ctx := context.Background()
+	prRow := func(number int32, state, head, checks string, id string) []any {
+		return []any{number, state, head, checks, head, "", id, "acme", "widget", false}
+	}
+	for _, replacementState := range []string{"open", "draft"} {
+		t.Run(replacementState, func(t *testing.T) {
+			s := &IssueWakeupService{Tasks: &TaskService{PRSnapshotsEnabled: true}}
+			w := db.IssueWakeup{
+				ID:        dbid.NewV7(),
+				IssueID:   dbid.NewV7(),
+				Condition: condition(t, map[string]any{"type": "pull_request", "event": "checks_finished"}),
+			}
+			superseded := prRow(2289, "closed", "f1d84678", "SUCCESS", "p2289")
+			tx := &prConditionTx{
+				issue: w.IssueID,
+				prs:   [][]any{superseded, prRow(2321, replacementState, "55e5f13f", "PENDING", "p2321")},
+			}
+			q := db.New(tx)
+			if err := s.baselineCondition(ctx, tx, q, w, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if tx.state != "" || tx.lastError.Valid {
+				t.Fatalf("baseline state=%q lastError=%+v; want empty baseline without diagnostic", tx.state, tx.lastError)
+			}
+			w.ConditionState = tx.state
+			met, _, _, err := s.evaluateCondition(ctx, tx, q, w)
+			if err != nil || met {
+				t.Fatalf("while replacement PR is PENDING: met=%t err=%v; want met=false err=nil", met, err)
+			}
+			for _, terminal := range []string{"SUCCESS", "FAILURE", "ERROR"} {
+				tx.prs = [][]any{superseded, prRow(2321, replacementState, "55e5f13f", terminal, "p2321")}
+				met, fingerprint, observed, err := s.evaluateCondition(ctx, tx, q, w)
+				wantFP := fmt.Sprintf("pr:2321@55e5f13f:%s", terminal)
+				if err != nil || !met || fingerprint != wantFP {
+					t.Fatalf("terminal %s: met=%t fingerprint=%q err=%v; want met=true fingerprint=%q", terminal, met, fingerprint, err, wantFP)
+				}
+				prs, _ := observed["pull_requests"].([]map[string]any)
+				if len(prs) != 1 || prs[0]["number"] != int32(2321) || prs[0]["head_sha"] != "55e5f13f" {
+					t.Fatalf("terminal %s: observed pull_requests=%v; want only PR 2321", terminal, prs)
+				}
+			}
+		})
+	}
+}
+
+func TestWakeupConditionPRVCSClosedPRParity(t *testing.T) {
+	ctx := context.Background()
+	vcsRow := func(id pgtype.UUID, number int32, state, head string, failed, pending, total int64) []any {
+		return []any{id, number, "forgejo", state, head, failed, pending, total}
+	}
+	closedID := dbid.NewV7()
+	replacementID := dbid.NewV7()
+
+	t.Run("single closed VCS PR", func(t *testing.T) {
+		for _, tc := range []struct {
+			name                   string
+			failed, pending, total int64
+		}{
+			{"passed", 0, 0, 1},
+			{"failed", 1, 0, 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				s := &IssueWakeupService{Tasks: &TaskService{}}
+				w := db.IssueWakeup{
+					ID:        dbid.NewV7(),
+					IssueID:   dbid.NewV7(),
+					Condition: condition(t, map[string]any{"type": "pull_request", "event": "checks_finished"}),
+				}
+				tx := &prConditionTx{
+					issue:  w.IssueID,
+					vcsPRs: [][]any{vcsRow(closedID, 10, "closed", "h1", tc.failed, tc.pending, tc.total)},
+				}
+				met, _, _, err := s.evaluateCondition(ctx, tx, db.New(tx), w)
+				if err != nil || met {
+					t.Fatalf("met=%t err=%v; want met=false err=nil", met, err)
+				}
+			})
+		}
+	})
+
+	t.Run("merged VCS PR preserved", func(t *testing.T) {
+		s := &IssueWakeupService{Tasks: &TaskService{}}
+		w := db.IssueWakeup{
+			ID:        dbid.NewV7(),
+			IssueID:   dbid.NewV7(),
+			Condition: condition(t, map[string]any{"type": "pull_request", "event": "checks_finished"}),
+		}
+		tx := &prConditionTx{
+			issue:  w.IssueID,
+			vcsPRs: [][]any{vcsRow(replacementID, 11, "merged", "h2", 0, 0, 1)},
+		}
+		met, _, _, err := s.evaluateCondition(ctx, tx, db.New(tx), w)
+		if err != nil || !met {
+			t.Fatalf("met=%t err=%v; want met=true err=nil", met, err)
+		}
+	})
+
+	for _, replacementState := range []string{"open", "draft"} {
+		t.Run("superseded closed alongside "+replacementState, func(t *testing.T) {
+			s := &IssueWakeupService{Tasks: &TaskService{}}
+			w := db.IssueWakeup{
+				ID:        dbid.NewV7(),
+				IssueID:   dbid.NewV7(),
+				Condition: condition(t, map[string]any{"type": "pull_request", "event": "checks_finished"}),
+			}
+			superseded := vcsRow(closedID, 10, "closed", "h1", 0, 0, 1)
+			tx := &prConditionTx{
+				issue:  w.IssueID,
+				vcsPRs: [][]any{superseded, vcsRow(replacementID, 11, replacementState, "h2", 0, 1, 1)},
+			}
+			q := db.New(tx)
+			if err := s.baselineCondition(ctx, tx, q, w, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if tx.state != "" || tx.lastError.Valid {
+				t.Fatalf("baseline state=%q lastError=%+v; want empty baseline", tx.state, tx.lastError)
+			}
+			w.ConditionState = tx.state
+			met, _, _, err := s.evaluateCondition(ctx, tx, q, w)
+			if err != nil || met {
+				t.Fatalf("while replacement VCS PR is pending: met=%t err=%v; want met=false err=nil", met, err)
+			}
+			tx.vcsPRs = [][]any{superseded, vcsRow(replacementID, 11, replacementState, "h2", 0, 0, 1)}
+			met, _, observed, err := s.evaluateCondition(ctx, tx, q, w)
+			if err != nil || !met {
+				t.Fatalf("after replacement VCS PR finishes: met=%t err=%v; want met=true err=nil", met, err)
+			}
+			prs, _ := observed["pull_requests"].([]map[string]any)
+			if len(prs) != 1 || prs[0]["number"] != int32(11) || prs[0]["head_sha"] != "h2" {
+				t.Fatalf("observed pull_requests=%v; want only VCS PR 11", prs)
+			}
+		})
 	}
 }

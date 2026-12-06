@@ -343,6 +343,7 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusInternalServerError, "workflow_role_unrecorded", "the issue changed but the run's role evidence was not recorded and the run could not be stopped")
 		return
 	}
+	h.advanceSourceTaskWakeupStep(r.Context(), callerRun, prev, updated)
 	h.broadcastCancelledWakeups(r.Context(), prev.WorkspaceID, cancelledWakeups)
 	var handoffDetails map[string]string
 	if handoff != nil {

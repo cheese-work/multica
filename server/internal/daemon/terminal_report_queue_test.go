@@ -25,6 +25,7 @@ func TestTerminalReportStoreRoundTripAndPermissions(t *testing.T) {
 		Profile:        "work",
 		DaemonID:       "daemon-1",
 	})
+	oneHour := int64(25000)
 	report := terminalTaskReport{
 		kind:                  terminalTaskReportComplete,
 		taskID:                "task-private",
@@ -37,6 +38,15 @@ func TestTerminalReportStoreRoundTripAndPermissions(t *testing.T) {
 		retiredSessionID:      "retired-private",
 		contextTokens:         164000,
 		contextWindow:         200000,
+		usage: []TaskUsageEntry{{
+			Provider:           "claude",
+			Model:              "claude-opus-5-5",
+			InputTokens:        90000,
+			OutputTokens:       12000,
+			CacheReadTokens:    400000,
+			CacheWriteTokens:   50000,
+			CacheWrite1hTokens: &oneHour,
+		}},
 	}
 	if err := store.enqueue(report); err != nil {
 		t.Fatalf("enqueue terminal report: %v", err)
@@ -45,7 +55,7 @@ func TestTerminalReportStoreRoundTripAndPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list terminal reports: %v", err)
 	}
-	if len(items) != 1 || items[0].report != report {
+	if len(items) != 1 || !items[0].report.equal(report) {
 		t.Fatalf("round trip = %+v, want %+v", items, report)
 	}
 
@@ -118,7 +128,7 @@ func TestTerminalReportStoreRecoversFlushedTempFileAfterCrash(t *testing.T) {
 	if err != nil {
 		t.Fatalf("recover interrupted report: %v", err)
 	}
-	if len(items) != 1 || items[0].report != report {
+	if len(items) != 1 || !items[0].report.equal(report) {
 		t.Fatalf("recovered reports = %+v, want %+v", items, report)
 	}
 	if _, err := os.Stat(tempName); !errors.Is(err, os.ErrNotExist) {
@@ -235,7 +245,7 @@ func TestTerminalReportReplaysAfterDaemonRestart(t *testing.T) {
 	if pending != 0 || delivered != 1 {
 		t.Fatalf("restart replay pending=%d delivered=%d, want 0/1", pending, delivered)
 	}
-	if replayed != report {
+	if !replayed.equal(report) {
 		t.Fatalf("restart replay = %+v, want %+v", replayed, report)
 	}
 }
@@ -340,7 +350,7 @@ func TestTerminalReportPermanentRejectionQuarantinesOriginalAndStopsReplay(t *te
 	if err != nil {
 		t.Fatalf("validate failed terminal report: %v", err)
 	}
-	if got != report {
+	if !got.equal(report) {
 		t.Fatalf("quarantined payload = %+v, want original %+v", got, report)
 	}
 	if record.PermanentRejectionCount != terminalReportPermanentRejectionLimit || record.QuarantinedAt == nil {
@@ -594,5 +604,235 @@ func TestRunBatchPollerReleasesSlotAfterTerminalRetryExhaustion(t *testing.T) {
 	}
 	if len(items) != 1 || items[0].report.taskID != "t1" {
 		t.Fatalf("pending reports = %+v, want only exhausted task t1", items)
+	}
+}
+
+func TestHandleTask_FailedUsagePersistsInTerminalQueueAndReplaysBeforeComplete(t *testing.T) {
+	defer noSleepRetry(t)()
+	previousSchedule := defaultTerminalRetrySchedule
+	defaultTerminalRetrySchedule = []time.Duration{time.Nanosecond}
+	t.Cleanup(func() { defaultTerminalRetrySchedule = previousSchedule })
+
+	var allowUsage, allowComplete atomic.Bool
+	var mu sync.Mutex
+	var events []string
+	var lastUsagePayload map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/start"), strings.HasSuffix(r.URL.Path, "/progress"):
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		case strings.HasSuffix(r.URL.Path, "/status"):
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"running"}`))
+		case strings.HasSuffix(r.URL.Path, "/usage"):
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			events = append(events, "usage")
+			lastUsagePayload = body
+			mu.Unlock()
+			if !allowUsage.Load() {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		case strings.HasSuffix(r.URL.Path, "/complete"):
+			mu.Lock()
+			events = append(events, "complete")
+			mu.Unlock()
+			if !allowComplete.Load() {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := Config{
+		ServerBaseURL:  srv.URL,
+		WorkspacesRoot: t.TempDir(),
+		DaemonID:       "daemon-durable-usage",
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	d := New(cfg, logger)
+	d.runtimeIndex["rt-1"] = Runtime{ID: "rt-1", Provider: "claude"}
+	d.cancelPollInterval = time.Hour
+	oneHour := int64(300_000)
+	d.runner = taskRunnerFunc(func(_ context.Context, _ Task, _ string, _ int, _ *slog.Logger) (TaskResult, error) {
+		return TaskResult{
+			Status:  "completed",
+			Comment: "shipped",
+			Usage: []TaskUsageEntry{{
+				Provider:           "claude",
+				Model:              "claude-opus-5-5",
+				InputTokens:        100_000,
+				OutputTokens:       50_000,
+				CacheReadTokens:    2_000_000,
+				CacheWriteTokens:   500_000,
+				CacheWrite1hTokens: &oneHour,
+			}},
+		}, nil
+	})
+
+	d.handleTask(context.Background(), Task{
+		ID:        "task-durable-usage",
+		RuntimeID: "rt-1",
+		IssueID:   "issue-1",
+		Agent:     &AgentData{Name: "test-agent"},
+	}, newTestTaskSlot(0))
+
+	items, err := d.terminalReports.list()
+	if err != nil || len(items) != 1 || len(items[0].report.usage) != 1 {
+		t.Fatalf("queued items after offline run = %+v, err=%v; want 1 queued report carrying final usage", items, err)
+	}
+
+	// Simulate daemon restart while server is still rejecting /usage: /complete must NOT run.
+	afterRestart := New(cfg, logger)
+	mu.Lock()
+	events = nil
+	mu.Unlock()
+	if pending, delivered := afterRestart.replayPendingTerminalReports(context.Background()); pending != 1 || delivered != 0 {
+		t.Fatalf("replay with /usage failing: pending=%d delivered=%d, want 1/0", pending, delivered)
+	}
+	mu.Lock()
+	gotEvents := append([]string(nil), events...)
+	mu.Unlock()
+	if strings.Join(gotEvents, ",") != "usage" {
+		t.Fatalf("events when /usage failed = %v, want only [usage] (/complete must wait for /usage)", gotEvents)
+	}
+
+	// Next pass: /usage succeeds, /complete fails -> report MUST remain queued (not acknowledged).
+	allowUsage.Store(true)
+	mu.Lock()
+	events = nil
+	mu.Unlock()
+	if pending, delivered := afterRestart.replayPendingTerminalReports(context.Background()); pending != 1 || delivered != 0 {
+		t.Fatalf("replay with /complete failing: pending=%d delivered=%d, want 1/0", pending, delivered)
+	}
+	mu.Lock()
+	gotEvents = append([]string(nil), events...)
+	mu.Unlock()
+	if strings.Join(gotEvents, ",") != "usage,complete" {
+		t.Fatalf("events when /complete failed = %v, want [usage,complete]", gotEvents)
+	}
+
+	// Final pass: both /usage (idempotent replay) and /complete succeed -> acknowledged!
+	allowComplete.Store(true)
+	mu.Lock()
+	events = nil
+	mu.Unlock()
+	if pending, delivered := afterRestart.replayPendingTerminalReports(context.Background()); pending != 0 || delivered != 1 {
+		t.Fatalf("final replay: pending=%d delivered=%d, want 0/1", pending, delivered)
+	}
+	mu.Lock()
+	gotEvents = append([]string(nil), events...)
+	payloadCopy := lastUsagePayload
+	mu.Unlock()
+	if strings.Join(gotEvents, ",") != "usage,complete" {
+		t.Fatalf("final replay order = %v, want [usage,complete]", gotEvents)
+	}
+	if _, isSnapshot := payloadCopy["snapshot"]; isSnapshot {
+		t.Fatalf("replayed terminal usage must NOT carry snapshot=true: %#v", payloadCopy)
+	}
+	if items, err := afterRestart.terminalReports.list(); err != nil || len(items) != 0 {
+		t.Fatalf("remaining queued items after ack = %+v, err=%v; want 0", items, err)
+	}
+}
+
+func TestHandleTask_FailedUsageOnTaskErrorReplaysBeforeFail(t *testing.T) {
+	defer noSleepRetry(t)()
+	previousSchedule := defaultTerminalRetrySchedule
+	defaultTerminalRetrySchedule = []time.Duration{time.Nanosecond}
+	t.Cleanup(func() { defaultTerminalRetrySchedule = previousSchedule })
+
+	var online atomic.Bool
+	var mu sync.Mutex
+	var events []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/start"):
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		case strings.HasSuffix(r.URL.Path, "/status"):
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"running"}`))
+		case strings.HasSuffix(r.URL.Path, "/usage"):
+			mu.Lock()
+			events = append(events, "usage")
+			mu.Unlock()
+			if !online.Load() {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		case strings.HasSuffix(r.URL.Path, "/fail"):
+			mu.Lock()
+			events = append(events, "fail")
+			mu.Unlock()
+			if !online.Load() {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := Config{
+		ServerBaseURL:  srv.URL,
+		WorkspacesRoot: t.TempDir(),
+		DaemonID:       "daemon-durable-fail-usage",
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	d := New(cfg, logger)
+	d.runtimeIndex["rt-1"] = Runtime{ID: "rt-1", Provider: "codex"}
+	d.cancelPollInterval = time.Hour
+	d.runner = taskRunnerFunc(func(_ context.Context, _ Task, _ string, _ int, _ *slog.Logger) (TaskResult, error) {
+		return TaskResult{
+			Usage: []TaskUsageEntry{{
+				Provider:     "codex",
+				Model:        "gpt-6.1-terra",
+				InputTokens:  120_000,
+				OutputTokens: 15_000,
+			}},
+		}, errors.New("runner crashed after consuming tokens")
+	})
+
+	d.handleTask(context.Background(), Task{
+		ID:        "task-fail-usage",
+		RuntimeID: "rt-1",
+		IssueID:   "issue-fail",
+		Agent:     &AgentData{Name: "test-agent"},
+	}, newTestTaskSlot(0))
+
+	online.Store(true)
+	mu.Lock()
+	events = nil
+	mu.Unlock()
+
+	afterRestart := New(cfg, logger)
+	if pending, delivered := afterRestart.replayPendingTerminalReports(context.Background()); pending != 0 || delivered != 1 {
+		t.Fatalf("replay after error run: pending=%d delivered=%d, want 0/1", pending, delivered)
+	}
+	mu.Lock()
+	gotEvents := append([]string(nil), events...)
+	mu.Unlock()
+	if strings.Join(gotEvents, ",") != "usage,fail" {
+		t.Fatalf("replay order = %v, want [usage,fail]", gotEvents)
 	}
 }

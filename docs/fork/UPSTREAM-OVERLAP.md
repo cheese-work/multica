@@ -238,7 +238,7 @@ Companion to [FORK-FEATURES.md](FORK-FEATURES.md) (CHE-4789). Re-check of every 
 | O17 | overlaps | 90a88519df; a008d893dd | yes | medium | Upstream has the multica-platform builtin skill and issues.md and runtime_config_sections.go; the fork's 'A sub-issue closes itself' status rule and issues.md child-completion text are not upstream (upstream runtime_config_sections.go:642 says delivering an issue assigned to you always lands in_review; done stays human). 939f1a8ece "MUL-8441: default to one issue, one PR; point sub-issue runs at their parent" adds brief text (:688) but leaves this conflict unchanged. |
 | O18 | fork-only | - | no | high | Doc-only .planning/che-332-daemon-sandbox/D1-FEASIBILITY.md; not present upstream, no upstream change since v0.7.0. |
 | O19 | fork-only | - | no | high | Fork scripts/dev-env.sh adds --gc (gc_requested) so startup only reports stale environments; upstream runs cmd_gc --auto on startup. File differs by 19 insertions/5 deletions against upstream/main. |
-| O20 | fork-only | - | no | high | merge_group in ci.yml:8,151,167,172,173,780,827 and scripts/ci-scope.mjs:20-36 (hasGreenMergeGroup, merge_group_green); upstream ci-scope.mjs only handles push/pull_request. |
+| O20 | removed | - | no | none | `merge_group` triggers and `hasGreenMergeGroup` reuse were removed (CHE-11344); `ci.yml` and `scripts/ci-scope.mjs` now run full-scope CI on `push` to `main` like upstream `ci-scope.mjs`. |
 | O21 | fork-only | - | no | high | Upstream has no deploy/cd directory and no cd-*.yml workflows. |
 | O22 | fork-only | - | no | high | ci.yml:48-67 migration-prefix-check job and scripts/migration-prefix-check.mjs; no upstream equivalent. |
 | O23 | fork-only | - | no | high | No fork-sync-guard script or workflow upstream. |
@@ -249,7 +249,7 @@ Companion to [FORK-FEATURES.md](FORK-FEATURES.md) (CHE-4789). Re-check of every 
 | O28 | fork-only | - | no | high | upstream/main .github has no secret-scan, security-weekly or CODEOWNERS file and no gitleaks entry. |
 | O29 | fork-only | - | no | medium | upstream/main has ci.yml with its own actions/cache steps but no cache-maintenance.yml, main-build.yml, pr-guards.yml or RUNNER-ROUTING.md. |
 | O30 | fork-only | - | no | high | upstream/main has no mirror-upstream-main workflow, upstream-pr-watch script or deploy/upstream-watch. |
-| O31 | fork-only | - | no | high | upstream/main workflows are ci, desktop-smoke, mobile-verify, openclaw-config-smoke, release and ui-performance; no queue-watch or dequeue-report workflow. |
+| O31 | removed | - | no | none | `queue-watch.yml`, `merge-queue-dequeue-report.yml`, and `merge-queue-stale-cancel.yml` were retired (CHE-11344); `cd-queue-alarm` is hosted inside `.github/workflows/cd-freshness-watch.yml`. |
 | O32 | fork-only | - | no | high | upstream/main has no cd-freshness-watch, cd-live-revision or cd-evidence workflow and no deploy/cd directory content for them. |
 | O33 | fork-only | - | no | medium | Upstream has e2e/perf and playwright.perf.config.ts (shared); chip-stability, scroll-stability and scroll-anchor files absent upstream/main. |
 | O34 | fork-only | - | no | high | pr-main-sync and tier2-merge-card scripts absent from upstream main |

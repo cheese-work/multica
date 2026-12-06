@@ -60,7 +60,7 @@ The clip below adds a one-hour wakeup for Engineer from the issue sidebar, speci
 | Linked | Another issue's status | Another issue is done, done or cancelled, or moves to In Review. |
 | | Custom events | Pick from the 25 raw events, such as reactions, attachments, edited comments, or resolved threads. |
 
-Multica checks field, sub-issue, PR, and other-issue conditions itself. If the condition already holds when you create the rule, the next check (within about 30 seconds) wakes the agent. CI is the exception: it ignores checks that finished on an older push, but checks already finished on the PR's current head wake the agent within about 30 seconds. An agent cannot create a second CI-finished rule on a PR head whose earlier CI-finished rule from the same agent already fired: the request returns `409` (`wakeup_head_unchanged`) with `head <sha> unchanged since the last checks_finished fire; wait for a new head or use --until-status`. Push a new head, or wait on the status instead.
+Multica checks field, sub-issue, PR and other-issue conditions itself. A condition already true normally wakes the agent at the next check. CI checks on an older push are ignored; a first rule can report finished checks on the current head. After the same agent has received a successful result for every linked head, a repeat rule is refused with `409` (`wakeup_head_unchanged`) unless a rerun is pending. After a failure or error, a repeat rule waits for the result to change or for a pending rerun to finish.
 
 Every condition other than time waits for something to happen, and has three more settings:
 
