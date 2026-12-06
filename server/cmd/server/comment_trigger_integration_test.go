@@ -717,7 +717,6 @@ func TestCommentThreadsFoldIntoQueuedAssignment(t *testing.T) {
 	if err := testPool.QueryRow(context.Background(), `SELECT id::text FROM agent_task_queue WHERE issue_id=$1 AND agent_id=$2 AND status='queued'`, issueID, agentID).Scan(&assignmentTaskID); err != nil {
 		t.Fatal(err)
 	}
-
 	first := postComment(t, issueID, "First comment", nil)
 	if n := countPendingTasks(t, issueID); n != 1 {
 		t.Fatalf("expected first comment to fold into the assignment task, got %d pending tasks", n)

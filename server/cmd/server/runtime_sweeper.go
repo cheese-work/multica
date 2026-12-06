@@ -315,7 +315,7 @@ func sweepStaleRuntimes(ctx context.Context, queries *db.Queries, liveness handl
 	// Drop liveness records for confirmed-offline runtimes so a future
 	// MGET sweep doesn't see a stray key keep them "alive". TTLs would
 	// reap these eventually, but explicit cleanup is cheap and clearer.
-	if liveness.Available() {
+	if liveness != nil && liveness.Available() {
 		for _, row := range staleRows {
 			liveness.Forget(ctx, util.UUIDToString(row.ID))
 		}
@@ -402,7 +402,7 @@ func sweepExpiredRuntimeReconnectRetries(ctx context.Context, queries *db.Querie
 // candidate flips, matching the legacy MarkStaleRuntimesOffline behavior.
 func filterStaleRuntimesByLiveness(ctx context.Context, candidates []db.SelectStaleOnlineRuntimesRow, liveness handler.LivenessStore) []pgtype.UUID {
 	ids := make([]pgtype.UUID, 0, len(candidates))
-	if !liveness.Available() {
+	if liveness == nil || !liveness.Available() {
 		for _, c := range candidates {
 			ids = append(ids, c.ID)
 		}

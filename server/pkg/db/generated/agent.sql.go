@@ -11643,8 +11643,8 @@ WHERE id = (
           OR (NOT t.is_leader_task AND t.squad_id IS NULL)
       )
       AND t.comment_thread_id IS NOT DISTINCT FROM comment_thread_root_id($1::uuid)
-      -- CHE-9605: never retarget a step run (an assignment-level run or a status
-      -- handoff run); it keeps its trigger, kind, note and attribution.
+      -- CHE-9605: never retarget a workflow step or status handoff run; it keeps
+      -- its trigger, kind, note and attribution. Assignment-level runs are safe.
       AND t.trigger_comment_id IS NOT NULL AND t.trigger_kind IS DISTINCT FROM 'status_handoff'
       AND (
           t.status = 'queued'
@@ -11871,9 +11871,13 @@ WHERE id = (
     WHERE t.context->>'wakeup_id' IS NULL AND t.issue_id = $12
       AND t.agent_id = $13
       AND t.status = 'queued'
-      -- CHE-9605: never retarget a step run (an assignment-level run or a status
-      -- handoff run); it keeps its trigger, kind, note and attribution.
-      AND t.trigger_comment_id IS NOT NULL AND t.trigger_kind IS DISTINCT FROM 'status_handoff'
+      -- CHE-9605: only an untriggered todo assignment run may absorb a comment;
+      -- all other workflow steps and status handoffs keep their own attribution.
+      AND (
+          t.workflow_step IS NULL
+          OR (t.workflow_step = 'todo' AND t.trigger_comment_id IS NULL AND t.trigger_kind IS NULL)
+      )
+      AND t.trigger_kind IS DISTINCT FROM 'status_handoff'
       AND ($14::uuid IS NULL OR t.id = $14::uuid)
       AND t.is_leader_task = ($15::uuid IS NOT NULL)
       AND t.squad_id IS NOT DISTINCT FROM $15::uuid
@@ -11922,7 +11926,7 @@ type MergeCommentIntoQueuedIssueTaskRow struct {
 // the per-thread unique index is free there. A race that fills it surfaces as a
 // unique violation and the caller falls back to the per-thread path. Arrivals
 // that miss each other here are collapsed after insert (LockQueuedSiblingTask).
-// A step run is never the target (CHE-9605): the comment keeps its own run.
+// A workflow step run is never the target (CHE-9605): the comment keeps its own run.
 // The squad role must match: a leader-role comment never folds into the same
 // agent's worker task (or the reverse), since the claim briefing differs.
 // Re-checked on the row this UPDATE locks: a claim that committed while the

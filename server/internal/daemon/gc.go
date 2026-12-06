@@ -1146,6 +1146,9 @@ func (d *Daemon) sweepTaskArtifacts(ctx context.Context, taskDir string, matcher
 			return nil
 		}
 		if !eligible {
+			if retainedBytes, sizeErr := dirSizeContext(ctx, path); sizeErr == nil {
+				d.logger.Debug("gc: artifact retained", "path", path, "retained_bytes", retainedBytes)
+			}
 			return filepath.SkipDir
 		}
 		size, sizeErr := dirSizeContext(ctx, path)

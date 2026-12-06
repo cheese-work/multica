@@ -77,6 +77,9 @@ func (h *Handler) GetCommentPreview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "comment not found")
 		return
 	}
+	if !h.requireIssueIDVisible(w, r, workspaceID, issue.ID, http.StatusNotFound, "comment not found") {
+		return
+	}
 	prefix := h.getIssuePrefix(r.Context(), wsUUID)
 	preview := commentFirstLine(comment.Content)
 	if h.newReadFilter(r).withholdsComment(comment) {

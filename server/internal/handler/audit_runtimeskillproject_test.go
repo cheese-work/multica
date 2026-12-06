@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -116,6 +117,30 @@ var e2Cases = []e2Case{
 				return err == nil && pending
 			},
 			wantAfter: map[string]any{"target_version": "v9.9.9"},
+		}
+	}},
+	{"runtime update cancel", "runtime.update.cancel", "runtime", func(t *testing.T) e2Run {
+		rt := dbfx.Runtime(t, e2Name("e2-update-cancel"))
+		var updateID string
+		return e2Run{
+			targetID: rt, wantCode: http.StatusOK,
+			do: func() *httptest.ResponseRecorder {
+				start := httptest.NewRecorder()
+				testHandler.InitiateUpdate(start, e2Req(http.MethodPost, "/api/runtimes/"+rt+"/update", map[string]any{"target_version": "v9.9.9", "queue_when_busy": true}, "runtimeId", rt))
+				var update UpdateRequest
+				if start.Code != http.StatusOK || json.Unmarshal(start.Body.Bytes(), &update) != nil {
+					return start
+				}
+				updateID = update.ID
+				w := httptest.NewRecorder()
+				testHandler.CancelUpdate(w, e2Req(http.MethodPost, "/api/runtimes/"+rt+"/update/"+updateID+"/cancel", nil, "runtimeId", rt, "updateId", updateID))
+				return w
+			},
+			applied: func(t *testing.T) bool {
+				update, err := testHandler.UpdateStore.Get(context.Background(), updateID)
+				return err == nil && update != nil && update.Status == UpdateCancelled
+			},
+			wantAfter: map[string]any{"cancelled": true},
 		}
 	}},
 	{"runtime local-skill import", "runtime.local_skill.import", "runtime", func(t *testing.T) e2Run {

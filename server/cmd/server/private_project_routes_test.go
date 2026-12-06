@@ -114,6 +114,7 @@ var routeParamsOutsideProjects = map[string]outsideProjectParam{
 	"metadata/{key}":                 {why: "a metadata key", value: func(*privateRouteFixture) string { return "route-probe" }},
 	"system-wakeups/{rule}":          {why: "a system wakeup rule name", value: func(*privateRouteFixture) string { return "child_done" }},
 	"members/{userId}":               {why: "a user", value: func(f *privateRouteFixture) string { return f.fx.UserID }},
+	"github-route-grants/{userId}":   {why: "a workspace member who receives a project route grant", value: func(f *privateRouteFixture) string { return f.fx.UserID }},
 	"collaborators/{userId}":         {why: "a user", value: func(f *privateRouteFixture) string { return f.fx.UserID }},
 	"sessions/{sessionId}":           {why: "a chat or agent-builder session, which only its creator reaches; a hidden project drops out of its runs' context instead"},
 	"queued-tasks/{taskId}":          {why: "a run of the caller's own chat session"},
@@ -147,8 +148,11 @@ var routePrefixesNotProbed = map[string]string{
 // privateProjectRoutesNotProbed lists routes ("METHOD pattern") declaring a
 // project-scoped parameter that the probe cannot judge, each with the reason.
 var privateProjectRoutesNotProbed = map[string]string{
-	"GET /api/attachments/{id}/signed-download": "the signed URL is the credential, not a session; it is minted only by the attachment routes probed here",
-	"POST /api/projects/{id}/join":              "the workspace owner's way into a private project they cannot see; TestWorkspaceOwnerJoinsPrivateProject covers who may call it",
+	"GET /api/attachments/{id}/signed-download":              "the signed URL is the credential, not a session; it is minted only by the attachment routes probed here",
+	"POST /api/projects/{id}/join":                           "the workspace owner's way into a private project they cannot see; TestWorkspaceOwnerJoinsPrivateProject covers who may call it",
+	"GET /api/projects/{id}/github-route-grants":             "workspace owners and admins manage route grants for projects in their workspace, including private projects",
+	"PUT /api/projects/{id}/github-route-grants/{userId}":    "workspace owners and admins manage route grants for projects in their workspace, including private projects",
+	"DELETE /api/projects/{id}/github-route-grants/{userId}": "workspace owners and admins manage route grants for projects in their workspace, including private projects",
 }
 
 // privateRouteRequest shapes the probe for a route an empty request cannot
@@ -160,6 +164,12 @@ type privateRouteRequest struct {
 }
 
 var privateProjectRouteRequests = map[string]privateRouteRequest{
+	"POST /api/projects/{id}/wakeup-definitions/": {body: func(*privateRouteFixture, string) string {
+		return `{"revision":0,"config":{"v":1,"enabled":true,"trigger":{"kind":"event","events":["comment.created"]},"instruction":"probe"}}`
+	}},
+	"POST /api/projects/{id}/wakeup-definitions/preview": {body: func(*privateRouteFixture, string) string {
+		return `{"rule_key":"child_done","config":{"v":1,"enabled":true,"trigger":{"kind":"event","events":["comment.created"]},"instruction":"probe"}}`
+	}},
 	"POST /api/issues/{id}/labels": {body: func(f *privateRouteFixture, _ string) string {
 		return fmt.Sprintf(`{"label_id":%q}`, f.shared.labelID)
 	}},
