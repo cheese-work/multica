@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -57,7 +58,10 @@ type workflowHandoff struct {
 	// attempts on that verdict return to the configured owner without starting
 	// another reconciliation run.
 	reviewHeadAnswered *invalidatedPass
-	suppressRun        bool
+	// diversityBlocked is set when automatic reviewer selection exhausted all
+	// eligible labs and landed the issue in blocked (CHE-11315).
+	diversityBlocked *ReviewIndependenceError
+	suppressRun      bool
 }
 
 // errHandoffAssigneeIsNotPassSigner refuses a handoff_assignee other than the
@@ -215,7 +219,7 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 	if step.Handler.Type == issueworkflow.HandlerReviewer {
 		// The pick needs the issue's authors, so it is not ResolveHandler's.
 		var picked pgtype.UUID
-		picked, ok, pickRefusal = h.pickReviewer(ctx, q, prev.WorkspaceID, prev.Title, guard)
+		picked, ok, pickRefusal = h.pickReviewer(ctx, q, prev.WorkspaceID, prev.Title, prev.ParentIssueID, guard)
 		if ok {
 			assigneeType, assigneeID = issueworkflow.HandlerAgent, picked
 		}
@@ -262,8 +266,12 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 			}
 		}
 		if !eligible {
-			picked, found, refusal := h.pickReviewer(ctx, q, prev.WorkspaceID, prev.Title, guard)
+			picked, found, refusal := h.pickReviewer(ctx, q, prev.WorkspaceID, prev.Title, prev.ParentIssueID, guard)
 			if !found {
+				var notIndep *ReviewIndependenceError
+				if errors.As(refusal, &notIndep) {
+					return h.recoverProviderDiversityBlocked(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller, def, entering, notIndep)
+				}
 				return nil, refusal
 			}
 			assigneeType, assigneeID = issueworkflow.HandlerAgent, picked
@@ -286,6 +294,10 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 			// be an author.
 			kept := issueworkflow.StepAssignee{Type: prev.AssigneeType.String, ID: prev.AssigneeID}
 			return nil, h.checkReviewerAssignee(ctx, q, prev.WorkspaceID, guard, kept)
+		}
+		var notIndep *ReviewIndependenceError
+		if errors.As(pickRefusal, &notIndep) {
+			return h.recoverProviderDiversityBlocked(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller, def, entering, notIndep)
 		}
 		return nil, pickRefusal
 	}
@@ -371,6 +383,49 @@ type reviewHeadAnsweredError struct {
 
 func (e *reviewHeadAnsweredError) Error() string {
 	return "review_head_answered: verdict " + e.cause.VerdictID + " for head " + e.cause.Head + " was invalidated; " + e.reason
+}
+
+// recoverProviderDiversityBlocked moves an issue into the workflow's
+// configured blocked step when automatic reviewer selection exhausts every
+// eligible lab (CHE-11315). Workflows without a configured blocked handoff
+// handler, or moves already starting from blocked, refuse with the underlying
+// ReviewIndependenceError instead.
+func (h *Handler) recoverProviderDiversityBlocked(ctx context.Context, q *db.Queries, prev db.Issue, params *db.UpdateIssueParams, statusExplicit, assigneeTouched, enterOnMove bool, caller workflowCaller, def *issueworkflow.Definition, entering string, cause *ReviewIndependenceError) (*workflowHandoff, error) {
+	if entering == "blocked" || prev.Status == "blocked" || cause == nil || !strings.Contains(cause.Reason, reviewGateDiversityNotSatisfiable) {
+		return nil, cause
+	}
+	blockedStep, ok := def.Step("blocked")
+	if !ok || !blockedStep.HandsOff() {
+		return nil, cause
+	}
+	params.Status = pgtype.Text{String: "blocked", Valid: true}
+	caller.handoffAssignee = nil
+	caller.agent = false
+	hand, err := h.decideWorkflowHandoff(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller)
+	if hand != nil {
+		hand.diversityBlocked = cause
+	}
+	return hand, err
+}
+
+func (w *workflowWrite) recordProviderDiversityBlocked(ctx context.Context, q *db.Queries, moved db.Issue) error {
+	if w == nil || w.handoff == nil || w.handoff.diversityBlocked == nil {
+		return nil
+	}
+	cause := w.handoff.diversityBlocked
+	details, _ := json.Marshal(map[string]string{
+		"reason":        reviewGateDiversityNotSatisfiable,
+		"message":       cause.Error(),
+		"attribute":     cause.Attribute,
+		"author_values": strings.Join(cause.AuthorValues, ", "),
+		"from":          w.prev.Status,
+		"to":            moved.Status,
+	})
+	_, err := q.CreateActivity(ctx, db.CreateActivityParams{
+		ID: dbid.NewV7(), WorkspaceID: moved.WorkspaceID, IssueID: moved.ID,
+		ActorType: strToText("system"), Action: "review_provider_diversity_blocked", Details: details,
+	})
+	return err
 }
 
 // recordSignerMissing keeps why a same_as step on agent_review landed in
@@ -586,7 +641,12 @@ func workflowHandoffPayload(issue db.Issue, hand *workflowHandoff, note string, 
 		out["head_sha"] = hand.reviewHeadAnswered.Head
 		out["decline_reason"] = hand.reviewHeadAnswered.Reason
 	}
-	if runReason != "" && (runStarted || runReason == handoffRunReasonStageQueueFull || runReason == "review_head_answered") {
+	if hand.diversityBlocked != nil {
+		runReason = "review_provider_diversity_blocked"
+		out["decline_reason"] = hand.diversityBlocked.Error()
+		out["author_labs"] = strings.Join(hand.diversityBlocked.AuthorValues, ", ")
+	}
+	if runReason != "" && (runStarted || runReason == handoffRunReasonStageQueueFull || runReason == "review_head_answered" || runReason == "review_provider_diversity_blocked") {
 		out["run_reason"] = runReason
 	}
 	return out
@@ -951,7 +1011,15 @@ func (h *Handler) workflowHandoffBrief(ctx context.Context, issue db.Issue, hand
 	in := h.workflowBriefInput(ctx, issue, hand.def, hand.project)
 	in.StatusKey = hand.step.StatusKey
 	in.Routing = h.routingStep(ctx, issue.WorkspaceID, issue.WorkflowID, hand.project, in.StatusKey)
-	return issueworkflow.Brief(in)
+	brief := issueworkflow.Brief(in)
+	if hand.diversityBlocked != nil {
+		note := fmt.Sprintf("Moved to blocked (%s): %s", reviewGateDiversityNotSatisfiable, hand.diversityBlocked.Error())
+		if brief == "" {
+			return note
+		}
+		return brief + "\n\n" + note
+	}
+	return brief
 }
 
 // workflowBriefInput describes an issue at its current status under its

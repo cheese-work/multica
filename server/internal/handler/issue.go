@@ -425,6 +425,9 @@ func (h *Handler) writeIssueLocked(ctx context.Context, q *db.Queries, workspace
 	if err := wf.recordReviewHeadAnswered(ctx, q, issue); err != nil {
 		return issue, current, cancelledWakeups, err
 	}
+	if err := wf.recordProviderDiversityBlocked(ctx, q, issue); err != nil {
+		return issue, current, cancelledWakeups, err
+	}
 	if err := wf.recordLeft(ctx, q, issue); err != nil {
 		return issue, current, cancelledWakeups, err
 	}
@@ -5321,6 +5324,9 @@ func (h *Handler) updateIssueAtomically(ctx context.Context, workspaceID pgtype.
 	}
 	if err := wf.recordReviewHeadAnswered(ctx, qtx, issue); err != nil {
 		return db.Issue{}, current, false, fmt.Errorf("record answered review head: %w", err)
+	}
+	if err := wf.recordProviderDiversityBlocked(ctx, qtx, issue); err != nil {
+		return db.Issue{}, current, false, fmt.Errorf("record provider diversity blocked: %w", err)
 	}
 	if err := wf.recordLeft(ctx, qtx, issue); err != nil {
 		return db.Issue{}, current, false, fmt.Errorf("record left assignee: %w", err)
