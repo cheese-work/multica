@@ -240,6 +240,9 @@ func TestTaskTokenTimelineReadRunsHandlerWithoutMutation(t *testing.T) {
 	found := false
 	for _, issue := range result.Issues {
 		if issue["issue_id"] == f.own {
+			if issue["identifier"] != f.identifier(t, f.own) || issue["current_status"] != "in_progress" {
+				t.Errorf("timeline metadata = identifier %v, current_status %v", issue["identifier"], issue["current_status"])
+			}
 			found = true
 			break
 		}
