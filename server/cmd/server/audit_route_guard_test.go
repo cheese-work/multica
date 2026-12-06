@@ -44,6 +44,7 @@ var auditedRoutes = map[string]string{
 	"PUT /api/agents/{id}/env":                                         "agent.env.update",
 	"PATCH /api/agents/{id}/env":                                       "agent.env.update",
 	"DELETE /api/runtimes/{runtimeId}/":                                "runtime.delete",
+	"PUT /api/workspaces/{id}/members/{memberId}/projects":             "guest.projects.update",
 	"POST /api/runtimes/{runtimeId}/unbind-agents-and-delete":          "runtime.delete",
 	"POST /api/runtimes/{runtimeId}/archive-agents-and-delete":         "runtime.delete",
 	"POST /api/runtimes/{runtimeId}/revoke-workspace-access":           "runtime.access.revoke",
