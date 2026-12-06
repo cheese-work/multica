@@ -51,6 +51,13 @@ func (d *Daemon) requireSandboxLaunch(ctx context.Context, provider string) erro
 	if provider != "claude" && provider != "codex" {
 		return fmt.Errorf("%w (provider %q)", errSandboxProviderUnsupported, provider)
 	}
+	return d.requireSandboxLauncher(ctx)
+}
+
+func (d *Daemon) requireSandboxLauncher(ctx context.Context) error {
+	if d.cfg.SandboxMode != sandbox.ModeOn {
+		return nil
+	}
 	if d.launcher == nil {
 		return fmt.Errorf("%w: no launcher", sandbox.ErrSelfCheck)
 	}
@@ -184,4 +191,27 @@ func (d *Daemon) startRunLaunch(in runLaunchInput, log *slog.Logger) (*runLaunch
 	spec.DaemonSocket, spec.DaemonPort = sock, in.Env["MULTICA_DAEMON_PORT"]
 	rl.hook = &runLaunchHook{l: d.launcher, spec: spec}
 	return rl, nil
+}
+
+// startIsolatedTaskLaunch wraps background and script tasks without exposing
+// the normal run's broker or daemon API socket.
+func (d *Daemon) startIsolatedTaskLaunch(provider, workDir, tempDir, home, agentExe string, env map[string]string, extraReadOnly []string, log *slog.Logger) (*runLaunch, error) {
+	if d.cfg.SandboxMode != sandbox.ModeOn {
+		return nil, nil
+	}
+	if d.launcher == nil {
+		return nil, fmt.Errorf("%w: no launcher", sandbox.ErrSelfCheck)
+	}
+	eg, err := startRunEgress(d.cfg.SandboxMode, egressTrustedHosts(d.cfg.ServerBaseURL, provider), log)
+	if err != nil {
+		return nil, fmt.Errorf("start egress proxy: %w", err)
+	}
+	spec, notes := buildRunSandboxSpec(runSandboxInput{
+		WorkDir: workDir, TempDir: tempDir, Home: home, Env: env,
+		AgentExe: agentExe, EgressSocket: eg.Socket, NoDaemonAPI: true, ExtraReadOnly: extraReadOnly,
+	})
+	for _, note := range notes {
+		log.Info(note)
+	}
+	return &runLaunch{egress: eg, hook: &runLaunchHook{l: d.launcher, spec: spec}}, nil
 }
