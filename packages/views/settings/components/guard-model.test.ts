@@ -86,6 +86,7 @@ it("keeps a plugin name that repeats across scopes as separate rows with unique 
 
 const STORED = {
   version: 1,
+  comment_brief_trim_until: "2026-12-11T00:00:00Z",
   plugins: [
     { name: "ci-wait", match: { tool: "gh" }, action: "deny", builtin: "ci-wait", message: "wait", future_field: { keep: true } },
     { name: "pr-title-tag", match: { tool: "gh" }, action: "fix", builtin: "gh-pr" },
