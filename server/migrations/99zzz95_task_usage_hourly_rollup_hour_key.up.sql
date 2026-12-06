@@ -68,6 +68,7 @@ BEGIN
             SUM(tu.output_tokens)::bigint      AS output_tokens,
             SUM(tu.cache_read_tokens)::bigint  AS cache_read_tokens,
             SUM(tu.cache_write_tokens)::bigint AS cache_write_tokens,
+            COALESCE(SUM(tu.cache_write_1h_tokens) FILTER (WHERE tu.cost_usd_ticks IS NULL), 0)::bigint AS uncosted_cache_write_1h_tokens,
             COALESCE(SUM(tu.cost_usd_ticks), 0)::bigint AS cost_usd_ticks,
             COALESCE(SUM(tu.input_tokens)       FILTER (WHERE tu.cost_usd_ticks IS NULL), 0)::bigint AS uncosted_input_tokens,
             COALESCE(SUM(tu.output_tokens)      FILTER (WHERE tu.cost_usd_ticks IS NULL), 0)::bigint AS uncosted_output_tokens,
@@ -93,7 +94,7 @@ BEGIN
             bucket_hour, workspace_id, runtime_id, agent_id,
             project_id, squad_id, provider, model,
             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-            cost_usd_ticks,
+            cost_usd_ticks, uncosted_cache_write_1h_tokens,
             uncosted_input_tokens, uncosted_output_tokens,
             uncosted_cache_read_tokens, uncosted_cache_write_tokens,
             task_count, event_count
@@ -102,7 +103,7 @@ BEGIN
             bucket_hour, workspace_id, runtime_id, agent_id,
             project_id, squad_id, provider, model,
             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-            cost_usd_ticks,
+            cost_usd_ticks, uncosted_cache_write_1h_tokens,
             uncosted_input_tokens, uncosted_output_tokens,
             uncosted_cache_read_tokens, uncosted_cache_write_tokens,
             task_count, event_count
@@ -113,6 +114,7 @@ BEGIN
                 cache_read_tokens           = EXCLUDED.cache_read_tokens,
                 cache_write_tokens          = EXCLUDED.cache_write_tokens,
                 cost_usd_ticks              = EXCLUDED.cost_usd_ticks,
+                uncosted_cache_write_1h_tokens = EXCLUDED.uncosted_cache_write_1h_tokens,
                 uncosted_input_tokens       = EXCLUDED.uncosted_input_tokens,
                 uncosted_output_tokens      = EXCLUDED.uncosted_output_tokens,
                 uncosted_cache_read_tokens  = EXCLUDED.uncosted_cache_read_tokens,
