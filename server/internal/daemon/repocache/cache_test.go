@@ -3163,7 +3163,7 @@ func TestIsolatedCheckoutDisablesAutoMaintenanceOnCreateAndReuse(t *testing.T) {
 		name          string
 		sharedObjects bool
 	}{
-		{name: "hardlinked", sharedObjects: false},
+		{name: "own_objects", sharedObjects: false},
 		{name: "shared_objects", sharedObjects: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
