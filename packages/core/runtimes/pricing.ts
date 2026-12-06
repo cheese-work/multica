@@ -41,17 +41,23 @@ import { getCustomPricing } from "./custom-pricing-store";
 // `${provider}/${model}` (e.g. `cursor/auto`). `resolvePricing` tries the
 // `${provider}/…` form first, then the bare form, so vendor-prefixed SKUs
 // stay unqualified and still resolve.
-const MODEL_PRICING: Record<
-  string,
-  {
+interface ModelPricingEntry {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  /** 1-hour-TTL write rate. Absent: the SKU has none, all writes bill at `cacheWrite`. */
+  cacheWrite1h?: number;
+  /** Long-context (>200K prompt) tier rates when request-level context tier is explicitly known. */
+  over200k?: {
     input: number;
     output: number;
     cacheRead: number;
     cacheWrite: number;
-    /** 1-hour-TTL write rate. Absent: the SKU has none, all writes bill at `cacheWrite`. */
-    cacheWrite1h?: number;
-  }
-> = {
+  };
+}
+
+const MODEL_PRICING: Record<string, ModelPricingEntry> = {
   // -- Anthropic: current generation. Sonnet 5 uses Anthropic's published
   //    intro launch rate ($2 / $10 through 2026-08-31). This static map has
   //    no future-dated pricing support yet, so update the row when the
@@ -119,6 +125,7 @@ const MODEL_PRICING: Record<
   "gpt-5.4-mini":       { input: 0.75, output: 4.50, cacheRead: 0.075, cacheWrite: 0.75 },
   "gpt-5.4":            { input: 2.50, output: 15,   cacheRead: 0.25,  cacheWrite: 2.50 },
   "gpt-5.3-codex":      { input: 1.75, output: 14,   cacheRead: 0.175, cacheWrite: 1.75 },
+  "gpt-5.2-codex":      { input: 1.75, output: 14,   cacheRead: 0.175, cacheWrite: 1.75 },
 
   // -- Google: https://ai.google.dev/gemini-api/docs/pricing (2026-10-19;
   //    Gemini 4 Neon and Hydrogen 2026-11-23).
@@ -134,23 +141,23 @@ const MODEL_PRICING: Record<
   //    Speech-only SKUs have one input/output rate; mixed-modality Live,
   //    Image, Omni and Embedding SKUs stay unmapped because aggregate tokens
   //    cannot distinguish their rates. Mirror server/internal/metrics/pricing.go. --
-  "gemini-4-neon": { input: 3, output: 15, cacheRead: 0.15, cacheWrite: 3 },
-  "gemini-4-hydrogen": { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 1.5 },
-  "gemini-4-argon": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2 },
-  // Gemini 4 Carbon shares Argon's intro rate through 2026-11-30 (checked 2026-11-11).
-  "gemini-4-carbon": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2 },
+  "gemini-4-neon": { input: 3, output: 15, cacheRead: 0.15, cacheWrite: 3, over200k: { input: 6, output: 22.5, cacheRead: 0.3, cacheWrite: 6 } },
+  "gemini-4-hydrogen": { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 1.5, over200k: { input: 3, output: 11.25, cacheRead: 0.15, cacheWrite: 3 } },
+  "gemini-4-argon": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2, over200k: { input: 4, output: 15, cacheRead: 0.2, cacheWrite: 4 } },
+  // Gemini 4 Carbon post-2026-11-30 standard list rate ($4 / $20, cached $0.20).
+  "gemini-4-carbon": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 4, over200k: { input: 8, output: 30, cacheRead: 0.4, cacheWrite: 8 } },
   "gemini-3.8-flash": { input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0.75 },
   "gemini-3.7-flash": { input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0.75 },
   "gemini-3.6-flash": { input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0.75 },
   "gemini-3.5-flash": { input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0.75 },
   "gemini-3.5-flash-lite": { input: 0.3, output: 2.5, cacheRead: 0.03, cacheWrite: 0.3 },
   "gemini-3.1-flash-lite": { input: 0.25, output: 1.5, cacheRead: 0.025, cacheWrite: 0.25 },
-  "gemini-3.1-pro": { input: 2, output: 12, cacheRead: 0.2, cacheWrite: 2 },
-  "gemini-3.1-pro-preview": { input: 2, output: 12, cacheRead: 0.2, cacheWrite: 2 },
-  "gemini-3.1-pro-preview-customtools": { input: 2, output: 12, cacheRead: 0.2, cacheWrite: 2 },
+  "gemini-3.1-pro": { input: 2, output: 12, cacheRead: 0.2, cacheWrite: 2, over200k: { input: 4, output: 18, cacheRead: 0.4, cacheWrite: 4 } },
+  "gemini-3.1-pro-preview": { input: 2, output: 12, cacheRead: 0.2, cacheWrite: 2, over200k: { input: 4, output: 18, cacheRead: 0.4, cacheWrite: 4 } },
+  "gemini-3.1-pro-preview-customtools": { input: 2, output: 12, cacheRead: 0.2, cacheWrite: 2, over200k: { input: 4, output: 18, cacheRead: 0.4, cacheWrite: 4 } },
   "gemini-3-flash": { input: 0.5, output: 3, cacheRead: 0.05, cacheWrite: 0.5 },
   "gemini-3-flash-preview": { input: 0.5, output: 3, cacheRead: 0.05, cacheWrite: 0.5 },
-  "gemini-2.5-pro": { input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 1.25 },
+  "gemini-2.5-pro": { input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 1.25, over200k: { input: 2.5, output: 15, cacheRead: 0.25, cacheWrite: 2.5 } },
   "gemini-2.5-flash": { input: 0.3, output: 2.5, cacheRead: 0.03, cacheWrite: 0.3 },
   "gemini-2.5-flash-lite": { input: 0.1, output: 0.4, cacheRead: 0.01, cacheWrite: 0.1 },
   "gemini-robotics-er-2-preview": { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1 },
@@ -335,8 +342,7 @@ const MODEL_PRICING: Record<
   //    vendor rows above — except temporary promotional rates, which are not
   //    used: GPT-5.6 Sol keeps its $5 / $30 list rate (Fast at 2x) rather
   //    than the sheet's promo price, and Gemini 4 Carbon its $4 / $20 rate
-  //    from 2026-12-01 rather than the introductory $2 / $10 (the bare
-  //    gemini-4-carbon row above still carries the intro rate). Keys are the
+  //    from 2026-12-01 rather than the introductory $2 / $10. Keys are the
   //    Cursor base id left by `cursorBaseModel`, which drops the effort / thinking / fast
   //    variant parts — effort and thinking don't change per-token rates.
   //    A `-fast` row exists only where a Fast rate is published: on Cursor's
@@ -448,7 +454,7 @@ const MODEL_PRICING: Record<
 // every candidate is tried `${provider}/…`-qualified first, then bare, so a
 // `cursor/auto` row wins for a Cursor row while an unqualified `auto` (no
 // provider) stays unmapped instead of silently borrowing Cursor's price.
-function resolvePricing(model: string, provider?: string) {
+function resolvePricing(model: string, provider?: string): ModelPricingEntry | undefined {
   if (!model) return undefined;
 
   const candidates = pricingCandidates(model, provider);
@@ -751,6 +757,8 @@ export type Priceable = Pick<
   cache_write_1h_tokens?: number;
   /** Aggregate rows: the 1-hour-TTL part of `uncosted_cache_write_tokens`. Absent = no split. */
   uncosted_cache_write_1h_tokens?: number;
+  /** Optional explicit request-level context tier; never inferred from cumulative token totals. */
+  context_tier?: "standard" | "over_200k";
 };
 
 // Providers report cost in ticks of 1e-10 USD (xAI's unit), which keeps
@@ -826,10 +834,21 @@ function cacheWriteCost(
 // either side of a CLI upgrade). Custom pricing overrides still apply — but
 // only to the estimated half, since they are a user's guess at a rate and the
 // authoritative half is not a guess.
+function effectivePricingRates(
+  pricing: ModelPricingEntry,
+  contextTier?: "standard" | "over_200k",
+): ModelPricingEntry {
+  if (contextTier === "over_200k" && pricing.over200k) {
+    return pricing.over200k;
+  }
+  return pricing;
+}
+
 export function estimateCost(usage: Priceable): number {
   const authoritative = (usage.cost_usd_ticks ?? 0) / COST_USD_TICKS_PER_USD;
-  const pricing = resolvePricing(usage.model, usage.provider);
-  if (!pricing) return authoritative;
+  const basePricing = resolvePricing(usage.model, usage.provider);
+  if (!basePricing) return authoritative;
+  const pricing = effectivePricingRates(basePricing, usage.context_tier);
   const uncosted = uncostedTokens(usage);
   return (
     authoritative +
@@ -855,8 +874,8 @@ export interface CostBreakdown {
 // this way keeps the stacked chart summing to the headline figure instead of
 // silently under-drawing every Grok row.
 export function estimateCostBreakdown(usage: Priceable): CostBreakdown {
-  const pricing = resolvePricing(usage.model, usage.provider);
-  if (!pricing) {
+  const basePricing = resolvePricing(usage.model, usage.provider);
+  if (!basePricing) {
     // No rates to split by, but the provider may still have priced the turn
     // itself. Returning zeros here would make the stacked chart disagree with
     // the headline `estimateCost` on exactly the rows whose cost is EXACT, so
@@ -868,6 +887,7 @@ export function estimateCostBreakdown(usage: Priceable): CostBreakdown {
       cacheWrite: 0,
     };
   }
+  const pricing = effectivePricingRates(basePricing, usage.context_tier);
   const uncosted = uncostedTokens(usage);
   const breakdown: CostBreakdown = {
     input: (uncosted.input * pricing.input) / 1_000_000,

@@ -751,6 +751,10 @@ func (m *BusinessMetrics) ObserveChatClaimRolloutMissingQuery(seconds float64) {
 // cannot express request-level rules such as xAI's 2x surcharge above a 200K
 // prompt, so for those providers the local estimate is structurally low.
 func (m *BusinessMetrics) RecordLLMUsage(source, runtimeMode, rawProvider, modelAlias string, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUSDTicks int64) {
+	m.RecordLLMUsageWithCacheWrite1h(source, runtimeMode, rawProvider, modelAlias, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, nil, costUSDTicks)
+}
+
+func (m *BusinessMetrics) RecordLLMUsageWithCacheWrite1h(source, runtimeMode, rawProvider, modelAlias string, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens int64, cacheWrite1hTokens *int64, costUSDTicks int64) {
 	if m == nil {
 		return
 	}
@@ -784,7 +788,7 @@ func (m *BusinessMetrics) RecordLLMUsage(source, runtimeMode, rawProvider, model
 		tokenCostUSD(inputTokens, price.InputPerM),
 		tokenCostUSD(outputTokens, price.OutputPerM),
 		tokenCostUSD(cacheReadTokens, price.CacheReadPerM),
-		tokenCostUSD(cacheWriteTokens, price.CacheWritePerM),
+		price.CacheWriteCostUSD(cacheWriteTokens, cacheWrite1hTokens),
 	}
 	if costUSDTicks > 0 {
 		costs = distributeAuthoritativeCost(float64(costUSDTicks)/CostUSDTicksPerUSD, costs)
