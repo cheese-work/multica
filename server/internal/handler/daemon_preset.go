@@ -120,19 +120,22 @@ func (h *Handler) workflowStepHandler(ctx context.Context, task *db.AgentTaskQue
 		return nil
 	}
 	id := step.Handler.ID
-	if step.Handler.Type == issueworkflow.HandlerAuthor || step.Handler.Type == issueworkflow.HandlerReviewer {
-		if task.TriggerCommentID.Valid {
-			return nil
-		}
-		assigneeKey := step.StatusKey
-		if step.Handler.Type == issueworkflow.HandlerAuthor {
-			assigneeKey = issueworkflow.AuthorStepKey
-		}
-		assignee, err := issueworkflow.StickyStepAssignee(ctx, h.Queries, issue.WorkspaceID, issue.ID, assigneeKey)
+	if (step.Handler.Type == issueworkflow.HandlerAuthor || step.Handler.Type == issueworkflow.HandlerReviewer) && task.TriggerCommentID.Valid {
+		return nil
+	}
+	switch step.Handler.Type {
+	case issueworkflow.HandlerAuthor:
+		assignee, err := issueworkflow.StickyStepAssignee(ctx, h.Queries, issue.WorkspaceID, issue.ID, issueworkflow.AuthorStepKey)
 		if err != nil || assignee == nil || assignee.Type != issueworkflow.HandlerAgent || uuidToString(assignee.ID) != uuidToString(task.AgentID) {
 			return nil
 		}
 		id = uuidToString(assignee.ID)
+	case issueworkflow.HandlerReviewer:
+		if issue.Status != step.StatusKey || !issue.AssigneeType.Valid || issue.AssigneeType.String != issueworkflow.HandlerAgent ||
+			!issue.AssigneeID.Valid || uuidToString(issue.AssigneeID) != uuidToString(task.AgentID) {
+			return nil
+		}
+		id = uuidToString(issue.AssigneeID)
 	}
 	return &agentpreset.StepHandler{Type: step.Handler.Type, ID: id, Preset: step.Handler.Preset}
 }
