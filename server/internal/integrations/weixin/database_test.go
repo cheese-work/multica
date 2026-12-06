@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/multica-ai/multica/server/internal/events"
@@ -178,6 +179,34 @@ func TestLoginPersistsEncryptedCredentialsAndIdentity(t *testing.T) {
 	if err != nil || len(row.StateEncrypted) != 0 {
 		t.Fatalf("confirmed QR retained: %v", err)
 	}
+}
+
+func TestAuditHookFailuresRollbackWeixinInstallAndRevoke(t *testing.T) {
+	t.Run("install", func(t *testing.T) {
+		x := newDatabaseFixture(t)
+		loginID := x.begin(t)
+		x.svc.SetAuditHooks(func(context.Context, pgx.Tx, db.ChannelInstallation) error { return errors.New("forced audit failure") }, nil)
+		if _, err := x.svc.Poll(context.Background(), loginID, x.workspace, x.user, ""); err == nil {
+			t.Fatal("Poll succeeded after audit failure")
+		}
+		if count := dbfx.Count(t, `SELECT count(*) FROM channel_installation WHERE workspace_id = $1 AND channel_type = 'weixin'`, util.UUIDToString(x.workspace)); count != 0 {
+			t.Fatalf("installations after audit rollback = %d, want 0", count)
+		}
+	})
+	t.Run("revoke", func(t *testing.T) {
+		x := newDatabaseFixture(t)
+		inst := x.connect(t)
+		x.svc.SetAuditHooks(nil, func(context.Context, pgx.Tx, db.ChannelInstallation, db.ChannelInstallation) error {
+			return errors.New("forced audit failure")
+		})
+		if err := x.svc.Revoke(context.Background(), inst.ID, x.workspace, x.user); err == nil {
+			t.Fatal("Revoke succeeded after audit failure")
+		}
+		row, err := x.q.GetChannelInstallation(context.Background(), db.GetChannelInstallationParams{ID: inst.ID, ChannelType: string(TypeWeixin)})
+		if err != nil || row.Status != "active" {
+			t.Fatalf("installation after audit rollback = %q, %v; want active", row.Status, err)
+		}
+	})
 }
 
 func TestLoginCancelFencesLateConfirmation(t *testing.T) {
