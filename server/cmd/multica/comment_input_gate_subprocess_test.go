@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -23,18 +24,22 @@ func TestBuiltCLIRefusesAgentInlineCommentBeforeHTTP(t *testing.T) {
 		t.Skip("the Windows built-CLI receipt is collected on the Windows lane")
 	}
 
+	var mu sync.Mutex
 	var requests int
 	var posts []map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
 		requests++
 		if r.Method == http.MethodPost {
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			posts = append(posts, body)
+			mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"id":"comment-test","content":"file-body"}`))
 			return
 		}
+		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"id":"issue-test","identifier":"MUL-1"}`))
 	}))
@@ -91,8 +96,11 @@ func TestBuiltCLIRefusesAgentInlineCommentBeforeHTTP(t *testing.T) {
 			if got := stdout.String(); got != "" {
 				t.Fatalf("stdout = %q, want empty", got)
 			}
-			if requests != 0 {
-				t.Fatalf("HTTP requests = %d, want zero", requests)
+			mu.Lock()
+			gotRequests := requests
+			mu.Unlock()
+			if gotRequests != 0 {
+				t.Fatalf("HTTP requests = %d, want zero", gotRequests)
 			}
 			line := strings.SplitN(stderr.String(), "\n", 2)[0]
 			var diagnostic map[string]any
@@ -147,8 +155,11 @@ func TestBuiltCLIRefusesAgentInlineCommentBeforeHTTP(t *testing.T) {
 		<-stdinDone
 		t.Fatal("stdin refusal blocked while stdin remained open")
 	}
-	if stdinOut.Len() != 0 || requests != 0 {
-		t.Fatalf("stdin refusal stdout=%q, requests=%d; want empty stdout and zero HTTP requests", stdinOut.String(), requests)
+	mu.Lock()
+	gotRequests := requests
+	mu.Unlock()
+	if stdinOut.Len() != 0 || gotRequests != 0 {
+		t.Fatalf("stdin refusal stdout=%q, requests=%d; want empty stdout and zero HTTP requests", stdinOut.String(), gotRequests)
 	}
 
 	mixed := exec.Command(bin, "issue", "comment", "add", "MUL-1", "--content-file", "reply.md", "--content", "inline-sensitive-sentinel")
@@ -159,8 +170,11 @@ func TestBuiltCLIRefusesAgentInlineCommentBeforeHTTP(t *testing.T) {
 	if runErr := mixed.Run(); runErr == nil || exitCode(runErr) != 1 {
 		t.Fatalf("mixed input exit error = %v, want exit code 1", runErr)
 	}
-	if mixedOut.Len() != 0 || requests != 0 {
-		t.Fatalf("mixed refusal stdout=%q, requests=%d; want empty stdout and zero HTTP requests", mixedOut.String(), requests)
+	mu.Lock()
+	gotRequests = requests
+	mu.Unlock()
+	if mixedOut.Len() != 0 || gotRequests != 0 {
+		t.Fatalf("mixed refusal stdout=%q, requests=%d; want empty stdout and zero HTTP requests", mixedOut.String(), gotRequests)
 	}
 
 	for _, policyCase := range []struct {
@@ -168,8 +182,8 @@ func TestBuiltCLIRefusesAgentInlineCommentBeforeHTTP(t *testing.T) {
 		data   []byte
 		digest string
 	}{
-		{name: "corrupt", data: []byte("{"), digest: ""},
-		{name: "missing", data: nil, digest: ""},
+		{name: "corrupt", data: []byte("{"), digest: func() string { sum := sha256.Sum256([]byte("{")); return hex.EncodeToString(sum[:]) }()},
+		{name: "missing", data: nil, digest: strings.Repeat("a", 64)},
 		{name: "digest mismatch", data: []byte(policy), digest: strings.Repeat("0", 64)},
 	} {
 		t.Run("file-only-policy-"+policyCase.name, func(t *testing.T) {
@@ -184,7 +198,9 @@ func TestBuiltCLIRefusesAgentInlineCommentBeforeHTTP(t *testing.T) {
 			if err := os.WriteFile(bodyPath, []byte("file-body"), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			mu.Lock()
 			before := len(posts)
+			mu.Unlock()
 			cmd := exec.Command(bin, "issue", "comment", "add", "MUL-1", "--content-file", bodyPath, "--parent", "parent-test", "--output", "json")
 			cmd.Dir = work
 			cmd.Env = commentGateTestEnv(server.URL, badPolicy, policyCase.digest)
@@ -196,8 +212,11 @@ func TestBuiltCLIRefusesAgentInlineCommentBeforeHTTP(t *testing.T) {
 			if !json.Valid(stdout.Bytes()) || stderr.Len() != 0 {
 				t.Fatalf("stdout=%q validJSON=%v stderr=%q", stdout.String(), json.Valid(stdout.Bytes()), stderr.String())
 			}
-			if len(posts) != before+1 || posts[before]["content"] != "file-body" || posts[before]["parent_id"] != "parent-test" {
-				t.Fatalf("POSTs = %#v; want one file-body POST with parent", posts[before:])
+			mu.Lock()
+			gotPosts := append([]map[string]any(nil), posts[before:]...)
+			mu.Unlock()
+			if len(gotPosts) != 1 || gotPosts[0]["content"] != "file-body" || gotPosts[0]["parent_id"] != "parent-test" {
+				t.Fatalf("POSTs = %#v; want one file-body POST with parent", gotPosts)
 			}
 		})
 	}
