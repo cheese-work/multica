@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -111,6 +112,7 @@ func TestIssueMetadataSingleWriter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sort.Strings(refs)
 	ok := len(refs) == 2 &&
 		strings.HasPrefix(refs[0], "../../internal/handler/issue_metadata.go:") && strings.HasSuffix(refs[0], " in setIssueMetadataValue") &&
 		strings.HasPrefix(refs[1], "../../internal/service/issue.go:") && strings.HasSuffix(refs[1], " in Create")
