@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/testutil"
@@ -351,6 +353,24 @@ func TestChildDoneNotifiesMemberAssignee(t *testing.T) {
 	var userID string
 	dbfx.QueryRow(t, `SELECT user_id FROM member WHERE workspace_id = $1 LIMIT 1`, testWorkspaceID).Scan(&userID)
 	setIssueAssigneeDirect(t, fx.parent.ID, "member", userID)
+	// Status notifications default to muted; this test exercises an opted-in member.
+	var previous []byte
+	err := testPool.QueryRow(context.Background(), `SELECT preferences FROM notification_preference WHERE workspace_id=$1 AND user_id=$2`, testWorkspaceID, userID).Scan(&previous)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		var err error
+		if previous == nil {
+			_, err = testPool.Exec(context.Background(), `DELETE FROM notification_preference WHERE workspace_id=$1 AND user_id=$2`, testWorkspaceID, userID)
+		} else {
+			_, err = testPool.Exec(context.Background(), `UPDATE notification_preference SET preferences=$3 WHERE workspace_id=$1 AND user_id=$2`, testWorkspaceID, userID, previous)
+		}
+		if err != nil {
+			t.Errorf("restore notification preferences: %v", err)
+		}
+	})
+	dbfx.Exec(t, `INSERT INTO notification_preference (workspace_id, user_id, preferences) VALUES ($1, $2, '{"status_changes":"all"}') ON CONFLICT (workspace_id, user_id) DO UPDATE SET preferences = notification_preference.preferences || EXCLUDED.preferences`, testWorkspaceID, userID)
 
 	updateChildStatus(t, fx.child.ID, "done")
 
@@ -572,6 +592,49 @@ func TestChildDoneAddedStageKeepsAPendingCloseForItsOwnPass(t *testing.T) {
 	runs := childDoneRuns(t, fx.parent.ID)
 	if len(runs) != 2 || !strings.Contains(runs[1].Note, `"next_stage":3`) {
 		t.Fatalf("stage 2 closed: runs = %+v, want a second run naming stage 3", runs)
+	}
+}
+
+func TestChildDoneRuleLockContentionLeavesEventsForSweep(t *testing.T) {
+	ctx := context.Background()
+	fx := newChildDoneFixture(t, "in_progress")
+	agentID := handlerTestAgentID(t)
+	setIssueAssigneeDirect(t, fx.parent.ID, "agent", agentID)
+	if w := putChildDoneRule(t, fx.parent.ID, map[string]any{"enabled": true}); w.Code != http.StatusOK {
+		t.Fatalf("create child_done rule: %d %s", w.Code, w.Body.String())
+	}
+	svc := &service.IssueWakeupService{Tasks: testHandler.TaskService}
+	if err := svc.ProcessChildEvents(ctx, parseUUID(fx.parent.ID)); err != nil {
+		t.Fatal(err)
+	}
+	// Record the change without running the request's inline processing path.
+	dbfx.Exec(t, `UPDATE issue SET status = 'done' WHERE id = $1`, fx.child.ID)
+	dbfx.Exec(t, `UPDATE issue_child_event SET created_at = now() - interval '1 minute' WHERE parent_id = $1`, fx.parent.ID)
+	lock, err := testPool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(ctx)
+	if _, err = lock.Exec(ctx, `SELECT 1 FROM issue_wakeup WHERE issue_id = $1 AND system_rule = 'child_done' FOR UPDATE`, fx.parent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.ProcessChildEvents(ctx, parseUUID(fx.parent.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM issue_child_event WHERE parent_id = $1 AND child_id = $2 AND kind = 'closed' AND processed_at IS NULL`, fx.parent.ID, fx.child.ID); n != 1 {
+		t.Fatalf("events pending under lock = %d, want 1", n)
+	}
+	if err = lock.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.SweepChildEvents(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM issue_child_event WHERE parent_id = $1 AND child_id = $2 AND kind = 'closed' AND processed_at IS NOT NULL`, fx.parent.ID, fx.child.ID); n != 1 {
+		t.Fatalf("processed events after sweep = %d, want 1", n)
+	}
+	if got := len(childDoneEntries(t, fx.parent.ID)); got != 1 {
+		t.Fatalf("sweep fired %d entries, want 1", got)
 	}
 }
 

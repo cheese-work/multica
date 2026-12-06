@@ -795,7 +795,11 @@ func (s *IssueWakeupService) processChildEvents(ctx context.Context, parentID pg
 	if err != nil {
 		return err
 	}
-	if ensured, err = q.LockIssueWakeup(ctx, ensured.ID); err != nil {
+	if ensured, err = q.TryLockIssueWakeup(ctx, ensured.ID); errors.Is(err, pgx.ErrNoRows) {
+		// Another writer owns the rule. Leave the child events unprocessed so
+		// the scheduler can retry them after that writer commits.
+		return nil
+	} else if err != nil {
 		return err
 	}
 	rules, err := q.ListChildConditionWakeups(ctx, parent.ID)

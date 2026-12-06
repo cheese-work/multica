@@ -4537,6 +4537,10 @@ func (h *Handler) UpdateComment(w http.ResponseWriter, r *http.Request) {
 	if h.rejectMissingRequiredSourceLink(w, r, actorType, true, issueForSource, req.Content, "content") {
 		return
 	}
+	// Apply the guest restriction before validating whether mentioned agents exist.
+	if h.refuseGuestMention(w, r, workspaceID, userID, actorType, req.Content) {
+		return
+	}
 	// Only agents this edit adds are checked: an old mention whose agent was
 	// archived since must not block an unrelated edit.
 	if existing.Content != req.Content {
@@ -4547,11 +4551,6 @@ func (h *Handler) UpdateComment(w http.ResponseWriter, r *http.Request) {
 		if !h.askGuardAllowsCommentEdit(w, r, issueForSource, actorType, existing.ID, existing.Content, req.Content) {
 			return
 		}
-	}
-	// The same mention rule as CreateComment: an edit must not add what a
-	// new comment could not carry.
-	if h.refuseGuestMention(w, r, workspaceID, userID, actorType, req.Content) {
-		return
 	}
 	if req.ExpectedRevision != nil {
 		if *req.ExpectedRevision < 1 {
