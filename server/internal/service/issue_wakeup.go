@@ -593,6 +593,7 @@ func (s *IssueWakeupService) saveTx(ctx context.Context, issueID, member, source
 	}
 	onTimeout := pgtype.Text{String: in.OnTimeout, Valid: in.OnTimeout != ""}
 	var condition []byte
+	var priorChecks string
 	if hasWakeupCondition(in.Condition) {
 		normalized, hints, e := validateCondition(ctx, tx, issue, in.Condition)
 		if e != nil {
@@ -600,7 +601,8 @@ func (s *IssueWakeupService) saveTx(ctx context.Context, issueID, member, source
 		}
 		condition, in.EventTypes = normalized, hints
 		if !existingID.Valid {
-			if err := refuseRepeatChecksFinished(ctx, tx, issueID, source, condition); err != nil {
+			priorChecks, err = refuseRepeatChecksFinished(ctx, tx, issueID, source, condition)
+			if err != nil {
 				return out, err
 			}
 		}
@@ -748,6 +750,7 @@ func (s *IssueWakeupService) saveTx(ctx context.Context, issueID, member, source
 		return out, err
 	}
 	if len(out.Condition) > 0 && conditionFiresOnChange(out.Condition) {
+		out.ConditionState = priorChecks
 		if err := s.baselineCondition(ctx, tx, q, out, now); err != nil {
 			return out, err
 		}

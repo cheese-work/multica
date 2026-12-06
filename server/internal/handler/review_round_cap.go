@@ -17,7 +17,8 @@ import (
 )
 
 // The review-round cap (CHE-6192) stops a review loop at its third recorded
-// CHANGES verdict. Reviewer wakeups are recorded but do not count toward it.
+// CHANGES verdict (counting distinct reviewed heads across replacement PRs
+// when a PR is linked). Reviewer wakeups are recorded but do not count toward it.
 
 const (
 	activityHandoffWakeup = "review_handoff_wakeup"
