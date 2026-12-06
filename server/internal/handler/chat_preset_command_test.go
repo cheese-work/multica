@@ -225,3 +225,58 @@ func TestClaimPreset_WorkflowStepPreset(t *testing.T) {
 		t.Fatalf("snapshot = %+v, want deep via workflow_step", s)
 	}
 }
+
+func TestClaimPreset_RoleHandlerPresetAndMentionIsolation(t *testing.T) {
+	requireDB(t)
+	ctx := context.Background()
+	for _, role := range []string{"author", "reviewer"} {
+		t.Run(role, func(t *testing.T) {
+			runtimeID := createClaimReclaimRuntime(t, ctx, "Role preset runtime "+role)
+			daemonID := "role-preset-" + role
+			dbfx.Exec(t, `UPDATE agent_runtime SET provider = 'claude', daemon_id = $2 WHERE id = $1`, runtimeID, daemonID)
+			agentID, issueID := createClaimReclaimAgentAndIssue(t, ctx, runtimeID, "Role preset "+role)
+			dbfx.Exec(t, `UPDATE agent SET model = 'claude-opus-5-5' WHERE id = $1`, agentID)
+			addPreset(t, agentID, "dflt", presetSpec{thinking: sp("low"), isDefault: true})
+			addPreset(t, agentID, "deep", presetSpec{thinking: sp("max")})
+
+			steps, _ := json.Marshal([]map[string]any{{
+				"status_key": "in_progress", "handler": map[string]any{"type": role, "preset": "deep"}, "instructions": "go",
+			}})
+			var workflowID string
+			dbfx.QueryRow(t, `INSERT INTO issue_workflow (workspace_id, name, initial_status_key, steps) VALUES ($1, $2, 'in_progress', $3) RETURNING id`,
+				testWorkspaceID, "role preset "+role, steps).Scan(&workflowID)
+			t.Cleanup(func() {
+				testPool.Exec(ctx, `DELETE FROM issue_step_assignee WHERE issue_id = $1`, issueID)
+				testPool.Exec(ctx, `UPDATE issue SET workflow_id = NULL WHERE id = $1`, issueID)
+				testPool.Exec(ctx, `DELETE FROM issue_workflow WHERE id = $1`, workflowID)
+			})
+			dbfx.Exec(t, `UPDATE issue SET workflow_id = $2 WHERE id = $1`, issueID, workflowID)
+			assigneeKey := "in_progress"
+			if role == "author" {
+				assigneeKey = "$author"
+			}
+			dbfx.Exec(t, `INSERT INTO issue_step_assignee (issue_id, status_key, workspace_id, assignee_type, assignee_id, set_by_type) VALUES ($1, $2, $3, 'agent', $4, 'agent')`,
+				issueID, assigneeKey, testWorkspaceID, agentID)
+
+			for _, mention := range []bool{false, true} {
+				taskID := seedQueuedIssueTask(t, ctx, agentID, runtimeID, issueID)
+				if mention {
+					commentID := dbfx.Comment(t, issueID, "mention run")
+					dbfx.Exec(t, `UPDATE agent_task_queue SET workflow_step = 'in_progress', trigger_comment_id = $2 WHERE id = $1`, taskID, commentID)
+				} else {
+					dbfx.Exec(t, `UPDATE agent_task_queue SET workflow_step = 'in_progress' WHERE id = $1`, taskID)
+				}
+				claimForkTask(t, runtimeID, daemonID)
+				s := readSnapshot(t, taskID)
+				if mention {
+					if str(s.PresetName) != "dflt" || str(s.PresetSource) != "agent_default" {
+						t.Fatalf("mention snapshot = %+v, want agent default", s)
+					}
+				} else if str(s.PresetName) != "deep" || str(s.PresetSource) != "workflow_step" {
+					t.Fatalf("role-handler snapshot = %+v, want deep via workflow_step", s)
+				}
+				finishTask(t, taskID)
+			}
+		})
+	}
+}

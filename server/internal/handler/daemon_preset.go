@@ -25,7 +25,7 @@ func (h *Handler) resolveClaimPreset(ctx context.Context, task *db.AgentTaskQueu
 			ThinkingLevel: agent.ThinkingLevel.String,
 			ServiceTier:   agent.ServiceTier.String,
 		},
-		Task: agentpreset.Task{AgentID: uuidToString(agent.ID), SquadID: uuidToString(task.SquadID), IsLeaderTask: task.IsLeaderTask},
+		Task: agentpreset.Task{AgentID: uuidToString(agent.ID), SquadID: uuidToString(task.SquadID), IsLeaderTask: task.IsLeaderTask, IsMention: task.TriggerCommentID.Valid},
 	}
 	in.Labs = presetLabs()
 
@@ -119,5 +119,20 @@ func (h *Handler) workflowStepHandler(ctx context.Context, task *db.AgentTaskQue
 	if !ok {
 		return nil
 	}
-	return &agentpreset.StepHandler{Type: step.Handler.Type, ID: step.Handler.ID, Preset: step.Handler.Preset}
+	id := step.Handler.ID
+	if step.Handler.Type == issueworkflow.HandlerAuthor || step.Handler.Type == issueworkflow.HandlerReviewer {
+		if task.TriggerCommentID.Valid {
+			return nil
+		}
+		assigneeKey := step.StatusKey
+		if step.Handler.Type == issueworkflow.HandlerAuthor {
+			assigneeKey = issueworkflow.AuthorStepKey
+		}
+		assignee, err := issueworkflow.StickyStepAssignee(ctx, h.Queries, issue.WorkspaceID, issue.ID, assigneeKey)
+		if err != nil || assignee == nil || assignee.Type != issueworkflow.HandlerAgent || uuidToString(assignee.ID) != uuidToString(task.AgentID) {
+			return nil
+		}
+		id = uuidToString(assignee.ID)
+	}
+	return &agentpreset.StepHandler{Type: step.Handler.Type, ID: id, Preset: step.Handler.Preset}
 }
