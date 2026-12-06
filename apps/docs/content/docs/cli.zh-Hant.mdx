@@ -593,3 +593,5 @@ CLI 配置檔案包含可代表你訪問 Multica 的令牌。不要提交到倉�
 - [認證與令牌](/auth-tokens) — PAT 的建立、續期和吊銷。
 - [故障排查](/troubleshooting) — 命令報錯和執行不開始的排查路徑。
 - [建立和配置 AI 代理](/agents-create) — `agent create` 各欄位的完整語義。
+
+`multica decision propose-batch <action-type> --version <N> --issue <id> --goal "<text>" --items-file <path>` 會在一張共用卡片上提議 1 到 25 個相同操作類型的項目。UTF-8 檔案是 `{"params": {...}}` 物件組成的 JSON 陣列；每個項目可選填 `"issue_id": "..."`，省略時會使用 `--issue`。用 `--for <user-id>` 指定核准者，用 `--output json` 輸出批次和請求 ID。核准者可用一次通行密鑰核准所選項目並拒絕其餘項目。請在聊天任務中執行。

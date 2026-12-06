@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/passkey"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -257,6 +258,21 @@ func (handler *Handler) approveBatchTx(ctx context.Context, body batchApproveBod
 	for _, issueID := range slices.Compact(boundary) {
 		if err := handler.Queries.WithTx(transaction).LockIssueRunBudgetBoundary(ctx, issueID); err != nil {
 			return nil, err
+		}
+	}
+	// Project status actions hold project rows through commit. Lock all of them
+	// in UUID order before the per-item locks so concurrent batches with reversed
+	// item order cannot deadlock while applying their project updates.
+	projectStatusIDs := make([]pgtype.UUID, 0, len(plans))
+	for _, plan := range plans {
+		if plan.projectStatus.Valid {
+			projectStatusIDs = append(projectStatusIDs, plan.projectStatus)
+		}
+	}
+	slices.SortFunc(projectStatusIDs, func(a, b pgtype.UUID) int { return bytes.Compare(a.Bytes[:], b.Bytes[:]) })
+	for _, projectID := range slices.Compact(projectStatusIDs) {
+		if _, err := handler.Queries.WithTx(transaction).LockProjectForDelete(ctx, db.LockProjectForDeleteParams{ID: projectID, WorkspaceID: callers[0].workspaceID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, atStep("project", err)
 		}
 	}
 	locked := make([]approveLocked, len(plans))

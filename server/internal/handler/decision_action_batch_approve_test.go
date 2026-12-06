@@ -130,6 +130,46 @@ func TestBatchApproveAppliesEveryItem(test *testing.T) {
 	}
 }
 
+func TestBatchApproveProjectStatusAppliesThreeAndHonorsPartialReject(test *testing.T) {
+	projects := []string{inactiveProject(test, "paused"), inactiveProject(test, "paused"), inactiveProject(test, "paused")}
+	names := []string{"project status a", "project status b", "project status c"}
+	index := 0
+	run := newShapedBatchRun(test, names, nil, func(item map[string]any) {
+		item["action_type"] = projectStatusSetType
+		item["params"] = map[string]any{"project_id": projects[index], "status": "in_progress"}
+		index++
+	})
+	dbfx.Exec(test, `UPDATE member SET role = 'owner' WHERE workspace_id = $1 AND user_id = $2`, testWorkspaceID, run.humanID)
+	choices := map[string]string{}
+	var approvedHashes []string
+	for _, actionID := range run.actionIDs(test) {
+		var projectID, hash string
+		dbfx.QueryRow(test, `SELECT params->>'project_id', payload_sha256 FROM decision_action WHERE id = $1`, actionID).Scan(&projectID, &hash)
+		choice := "approve"
+		if projectID == projects[2] {
+			choice = "reject"
+		} else {
+			approvedHashes = append(approvedHashes, hash)
+		}
+		choices[actionID] = choice
+	}
+	claim := map[string]any{"payload_sha256": batchPayloadSHA256(approvedHashes), "choices": choices, "assertion": map[string]any{"id": "fake"}}
+	var out batchOutcome
+	decodeJSON(test, run.approve(test, withVerifier(acceptingVerifier), claim, http.StatusOK), &out)
+	if len(out.Items) != 3 {
+		test.Fatalf("outcome = %+v, want three item results", out)
+	}
+	for index, projectID := range projects {
+		want := "in_progress"
+		if index == 2 {
+			want = "paused"
+		}
+		if got := projectStatusOf(test, projectID); got != want {
+			test.Errorf("project %s status = %s, want %s", projectID, got, want)
+		}
+	}
+}
+
 func TestBatchApproveFailsOnlyTheItemThatDrifted(test *testing.T) {
 	var drifting string
 	names := []string{"che5413 drift a", "che5413 drift b", "che5413 drift c"}

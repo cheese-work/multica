@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -81,6 +82,31 @@ func TestBatchProposalOfThreeIssuesOpensOneCard(test *testing.T) {
 	}
 	if pings := dbfx.Count(test, `SELECT count(*) FROM inbox_item WHERE recipient_id = $1 AND issue_id IN (SELECT issue_id FROM decision_request WHERE batch_id = $2)`, fixture.humanID, view.Batches[0].BatchID); pings != 1 {
 		test.Fatalf("pings = %d, want 1 for the whole batch", pings)
+	}
+}
+
+func TestProjectStatusBatchCardNamesEachProjectAndTransition(test *testing.T) {
+	fixture := newDMProposalFixture(test)
+	projectA := inactiveProject(test, "paused")
+	projectB := inactiveProject(test, "paused")
+	dbfx.Exec(test, `UPDATE project SET title = 'Project Alpha' WHERE id = $1`, projectA)
+	dbfx.Exec(test, `UPDATE project SET title = 'Project Beta' WHERE id = $1`, projectB)
+	item := func(projectID string) map[string]any {
+		return map[string]any{
+			"action_type": "project.status.set", "version": 1, "issue_id": fixture.issueID,
+			"params": map[string]any{"project_id": projectID, "status": "in_progress"},
+		}
+	}
+	view := fixture.batchPropose(test, fixture.batchBody(item(projectA), item(projectB)), http.StatusCreated)
+	var content string
+	dbfx.QueryRow(test, `SELECT content FROM chat_message WHERE chat_session_id = $1 AND message_kind = 'decision_request'`, fixture.sessionID).Scan(&content)
+	for _, want := range []string{"Project Alpha: paused → in_progress", "Project Beta: paused → in_progress"} {
+		if !strings.Contains(content, want) {
+			test.Errorf("card content %q does not include %q", content, want)
+		}
+	}
+	if len(view.Batches) != 1 || len(view.Batches[0].Requests) != 2 {
+		test.Fatalf("batch = %+v, want one card with two actions", view.Batches)
 	}
 }
 

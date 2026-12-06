@@ -25,6 +25,82 @@ func newDecisionProposeTestCmd() *cobra.Command {
 	return c
 }
 
+func newDecisionProposeBatchTestCmd() *cobra.Command {
+	c := &cobra.Command{Use: "propose-batch"}
+	c.Flags().String("issue", "", "")
+	c.Flags().Int("version", 0, "")
+	c.Flags().String("for", "", "")
+	c.Flags().String("goal", "", "")
+	c.Flags().String("items-file", "", "")
+	c.Flags().String("output", "table", "")
+	return c
+}
+
+func TestDecisionProposeBatchPostsItemsToOneSharedCard(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/decision-actions/proposals/batch" {
+			_ = json.NewDecoder(r.Body).Decode(&got)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"batches": []map[string]any{{
+				"batch_id": "batch-1", "requests": []map[string]any{{"chat_session_id": "dm-1"}},
+			}}})
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/api/workspaces/ws-1" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"slug": "acme"})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	t.Setenv("MULTICA_SERVER_URL", srv.URL)
+	t.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
+	t.Setenv("MULTICA_TOKEN", "mat_test-token")
+	items := filepath.Join(t.TempDir(), "items.json")
+	if err := os.WriteFile(items, []byte(`[{"params":{"project_id":"p-1","status":"in_progress"}},{"issue_id":"`+testIssueUUID+`","params":{"project_id":"p-2","status":"paused"}}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newDecisionProposeBatchTestCmd()
+	_ = cmd.Flags().Set("issue", testIssueUUID)
+	_ = cmd.Flags().Set("version", "1")
+	_ = cmd.Flags().Set("for", "user-1")
+	_ = cmd.Flags().Set("goal", "Update project status")
+	_ = cmd.Flags().Set("items-file", items)
+	out, err := captureStdout(t, func() error { return runDecisionProposeBatch(cmd, []string{"project.status.set"}) })
+	if err != nil {
+		t.Fatalf("propose batch: %v", err)
+	}
+	want := []any{
+		map[string]any{"action_type": "project.status.set", "version": float64(1), "issue_id": testIssueUUID, "params": map[string]any{"project_id": "p-1", "status": "in_progress"}},
+		map[string]any{"action_type": "project.status.set", "version": float64(1), "issue_id": testIssueUUID, "params": map[string]any{"project_id": "p-2", "status": "paused"}},
+	}
+	if got["goal"] != "Update project status" || got["for"] != "user-1" || !reflect.DeepEqual(got["items"], want) {
+		t.Fatalf("request = %#v, want goal, recipient and two item proposals", got)
+	}
+	if !strings.Contains(out, "/acme/chat?session=dm-1") || !strings.Contains(out, "batch-1") {
+		t.Fatalf("output %q lacks the batch card link", out)
+	}
+}
+
+func TestDecisionProposeBatchRejectsInvalidItemCountsBeforeNetwork(t *testing.T) {
+	items := filepath.Join(t.TempDir(), "items.json")
+	tooMany := "[" + strings.TrimSuffix(strings.Repeat(`{"params":{}},`, 26), ",") + "]"
+	for _, content := range []string{"[]", tooMany} {
+		if err := os.WriteFile(items, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := newDecisionProposeBatchTestCmd()
+		_ = cmd.Flags().Set("issue", testIssueUUID)
+		_ = cmd.Flags().Set("version", "1")
+		_ = cmd.Flags().Set("goal", "goal")
+		_ = cmd.Flags().Set("items-file", items)
+		if _, err := captureStdout(t, func() error { return runDecisionProposeBatch(cmd, []string{"agent.copy"}) }); err == nil {
+			t.Errorf("items %q: expected validation error", content[:min(len(content), 20)])
+		}
+	}
+}
+
 // proposalServer records proposal POSTs and answers with status/body; every
 // other path is recorded in other so a test can prove a route was not used.
 func proposalServer(t *testing.T, status int, reply map[string]any, posts *[]map[string]any, other *[]string) {

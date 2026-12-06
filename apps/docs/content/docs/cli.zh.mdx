@@ -871,3 +871,5 @@ Run 预算自动审批:issue 用完 run 预算时,如果上一个窗口有进展
 - [认证与令牌](/auth-tokens) — PAT 的创建、续期和吊销。
 - [故障排查](/troubleshooting) — 命令报错和运行不开始的排查路径。
 - [创建和配置智能体](/agents-create) — `agent create` 各字段的完整语义。
+
+`multica decision propose-batch <action-type> --version <N> --issue <id> --goal "<text>" --items-file <path>` 会在一张共享卡片上提议 1 到 25 个相同操作类型的项目。UTF-8 文件是 `{"params": {...}}` 对象组成的 JSON 数组；每项可选填 `"issue_id": "..."`，省略时使用 `--issue`。用 `--for <user-id>` 指定审批人，用 `--output json` 输出批次和请求 ID。审批人可用一次通行密钥批准所选项目并拒绝其余项目。请在聊天任务中运行。
