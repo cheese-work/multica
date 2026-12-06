@@ -221,6 +221,52 @@ func TestTimelineT6StandaloneActiveNoHistory(t *testing.T) {
 	}
 }
 
+func TestTimelineIncludesIssueMetadataAndAsOfStatus(t *testing.T) {
+	id := seedTLIssue(t, tlIssue{status: "done", created: 5 * day, rows: []tlRow{
+		{ago: 2 * day, from: "todo", to: "in_progress"},
+		{ago: -day, from: "in_progress", to: "done"},
+	}})
+	projectID := dbfx.Project(t, "Timeline metadata project")
+	if _, err := testPool.Exec(context.Background(), `UPDATE issue SET project_id=$2 WHERE id=$1`, id, projectID); err != nil {
+		t.Fatal(err)
+	}
+	var number int
+	if err := testPool.QueryRow(context.Background(), `SELECT number FROM issue WHERE id=$1`, id).Scan(&number); err != nil {
+		t.Fatal(err)
+	}
+	body := map[string]any{"window": map[string]any{
+		"from": time.Now().Add(-30 * day).UTC().Format(time.RFC3339Nano),
+		"to":   time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano),
+	}}
+	w := httptest.NewRecorder()
+	testHandler.ListIssueActualTimeline(w, newRequestAs(testUserID, http.MethodPost, "/api/issues/timeline", body))
+	if w.Code != http.StatusOK {
+		t.Fatalf("timeline: %d %s", w.Code, w.Body.String())
+	}
+	var result struct {
+		Issues []map[string]any `json:"issues"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	for _, issue := range result.Issues {
+		if issue["issue_id"] != id {
+			continue
+		}
+		if issue["identifier"] != fmt.Sprintf("%s-%d", testHandler.getIssuePrefix(t.Context(), parseUUID(testWorkspaceID)), number) {
+			t.Errorf("identifier = %v", issue["identifier"])
+		}
+		if issue["project_id"] != projectID {
+			t.Errorf("project_id = %v, want %s", issue["project_id"], projectID)
+		}
+		if issue["status"] != "in_progress" || issue["current_status"] != "in_progress" {
+			t.Errorf("as-of statuses: status=%v current_status=%v, want in_progress", issue["status"], issue["current_status"])
+		}
+		return
+	}
+	t.Fatalf("issue %s missing from timeline response", id)
+}
+
 // T7: old partial-history issue, still in_review, no row in the window (rule 4).
 func TestTimelineT7PartialHistory(t *testing.T) {
 	id := seedTLIssue(t, tlIssue{status: "in_review", created: 70 * day, rows: []tlRow{

@@ -71,18 +71,21 @@ func encodeTimelineCursor(c timelinePageCursor) string {
 }
 
 type issueActualTimelineEntry struct {
-	sortAt       time.Time
-	IssueID      string                    `json:"issue_id"`
-	Status       string                    `json:"status"`
-	History      string                    `json:"history"`
-	StartKnown   bool                      `json:"start_known"`
-	ActualStart  *time.Time                `json:"actual_start"`
-	ActualEnd    *time.Time                `json:"actual_end"`
-	PresenceFrom *time.Time                `json:"presence_from"`
-	PresenceTo   *time.Time                `json:"presence_to"`
-	StartDate    *string                   `json:"start_date"`
-	DueDate      *string                   `json:"due_date"`
-	Segments     []service.TimelineSegment `json:"segments"`
+	sortAt        time.Time
+	IssueID       string                    `json:"issue_id"`
+	Identifier    string                    `json:"identifier"`
+	ProjectID     *string                   `json:"project_id"`
+	Status        string                    `json:"status"`
+	CurrentStatus string                    `json:"current_status"`
+	History       string                    `json:"history"`
+	StartKnown    bool                      `json:"start_known"`
+	ActualStart   *time.Time                `json:"actual_start"`
+	ActualEnd     *time.Time                `json:"actual_end"`
+	PresenceFrom  *time.Time                `json:"presence_from"`
+	PresenceTo    *time.Time                `json:"presence_to"`
+	StartDate     *string                   `json:"start_date"`
+	DueDate       *string                   `json:"due_date"`
+	Segments      []service.TimelineSegment `json:"segments"`
 }
 
 // Hard bounds on one request. Issues load in keyset batches, so memory holds
@@ -201,6 +204,7 @@ func (h *Handler) ListIssueActualTimeline(w http.ResponseWriter, r *http.Request
 		}
 		asOf = cursor.AsOf.UTC()
 	}
+	issuePrefix := h.getIssuePrefix(r.Context(), compiled.workspaceID)
 
 	categories, err := h.loadTimelineCategories(r, compiled.workspaceID)
 	if err != nil {
@@ -264,7 +268,8 @@ func (h *Handler) ListIssueActualTimeline(w http.ResponseWriter, r *http.Request
 			}
 			selectedAll = append(selectedAll, issueActualTimelineEntry{
 				sortAt:  sortAt,
-				IssueID: id, Status: issue.Status, History: tl.History, StartKnown: tl.StartKnown,
+				IssueID: id, Identifier: fmt.Sprintf("%s-%d", issuePrefix, issue.Number), ProjectID: uuidToPtr(issue.ProjectID),
+				Status: issue.Status, CurrentStatus: issue.Status, History: tl.History, StartKnown: tl.StartKnown,
 				ActualStart: tl.ActualStart, ActualEnd: tl.ActualEnd,
 				PresenceFrom: tl.PresenceFrom, PresenceTo: tl.PresenceTo,
 				StartDate: dateString(issue.StartDate), DueDate: dateString(issue.DueDate),
@@ -374,6 +379,8 @@ func (h *Handler) loadTimelineCategories(r *http.Request, ws pgtype.UUID) (map[s
 
 type timelineIssueRecord struct {
 	service.TimelineIssue
+	Number    int32
+	ProjectID pgtype.UUID
 }
 
 // timelineCandidates is the SQL prefilter on top of the compiled scope+filters
@@ -400,7 +407,7 @@ func (h *Handler) loadTimelineBatch(r *http.Request, q issueTableSQL, from, to, 
 	args := append(append([]any(nil), q.args...), from, to, asOf, afterAt, afterID, timelineBatchSize)
 	n := len(q.args)
 	ph := func(i int) string { return fmt.Sprintf("$%d", n+i) }
-	rows, err := h.DB.Query(r.Context(), `SELECT i.id, i.status, i.created_at, i.start_date, i.due_date FROM issue i
+	rows, err := h.DB.Query(r.Context(), `SELECT i.id, i.status, i.created_at, i.start_date, i.due_date, i.number, i.project_id FROM issue i
 		WHERE `+q.where+` AND `+fmt.Sprintf(timelineCandidates, ph(1), ph(2), ph(3))+`
 		AND (`+ph(4)+`::timestamptz IS NULL OR (i.created_at, i.id) > (`+ph(4)+`::timestamptz, `+ph(5)+`::uuid))
 		ORDER BY i.created_at, i.id LIMIT `+ph(6), args...)
@@ -417,13 +424,15 @@ func (h *Handler) loadTimelineBatch(r *http.Request, q issueTableSQL, from, to, 
 			status     string
 			createdAt  time.Time
 			start, due pgtype.Date
+			number     int32
+			projectID  pgtype.UUID
 		)
-		if err := rows.Scan(&id, &status, &createdAt, &start, &due); err != nil {
+		if err := rows.Scan(&id, &status, &createdAt, &start, &due, &number, &projectID); err != nil {
 			return nil, nil, nil, err
 		}
-		issues[util.UUIDToString(id)] = &timelineIssueRecord{service.TimelineIssue{
+		issues[util.UUIDToString(id)] = &timelineIssueRecord{TimelineIssue: service.TimelineIssue{
 			Status: status, CreatedAt: createdAt, StartDate: dateUTC(start), DueDate: dateUTC(due),
-		}}
+		}, Number: number, ProjectID: projectID}
 		order = append(order, id)
 		last = &timelineScan{createdAt: createdAt, id: id}
 	}

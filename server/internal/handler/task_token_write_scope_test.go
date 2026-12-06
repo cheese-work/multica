@@ -191,6 +191,22 @@ func TestTaskTokenWriteScope(t *testing.T) {
 	})
 }
 
+func TestTaskTokenWriteScopeExactTimelinePostIsReadOnly(t *testing.T) {
+	f := newWriteScopeFixture(t)
+	if st, reached := scoped(t, "on", f.taskID, f.agentID, http.MethodPost, "/api/issues/timeline", map[string]any{}, nil); st != http.StatusOK || !reached {
+		t.Fatalf("exact timeline POST: status %d reached %v, want pass", st, reached)
+	}
+	for _, c := range []struct{ method, path string }{
+		{http.MethodPost, "/api/issues/timeline/suffix"},
+		{http.MethodPut, "/api/issues/timeline"},
+		{http.MethodDelete, "/api/issues/timeline"},
+	} {
+		if st, reached := scoped(t, "on", f.taskID, f.agentID, c.method, c.path, map[string]any{}, nil); st != http.StatusForbidden || reached {
+			t.Errorf("%s %s: status %d reached %v, want 403 and no handler", c.method, c.path, st, reached)
+		}
+	}
+}
+
 // Decision 3a: a coordinator run also writes to its parent and sibling issues.
 // The middleware honors the multica_cross_issue scope that the run's claim
 // froze into task_elevation; a grant added after the claim does not elevate a
