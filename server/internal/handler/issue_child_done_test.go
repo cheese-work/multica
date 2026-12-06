@@ -575,6 +575,46 @@ func TestChildDoneAddedStageKeepsAPendingCloseForItsOwnPass(t *testing.T) {
 	}
 }
 
+func TestChildDoneRuleLockContentionLeavesEventsForSweep(t *testing.T) {
+	ctx := context.Background()
+	fx := newChildDoneFixture(t, "in_progress")
+	agentID := handlerTestAgentID(t)
+	setIssueAssigneeDirect(t, fx.parent.ID, "agent", agentID)
+	if w := putChildDoneRule(t, fx.parent.ID, map[string]any{"enabled": true}); w.Code != http.StatusOK {
+		t.Fatalf("create child_done rule: %d %s", w.Code, w.Body.String())
+	}
+	// Record the change without running the request's inline processing path.
+	dbfx.Exec(t, `UPDATE issue SET status = 'done' WHERE id = $1`, fx.child.ID)
+	dbfx.Exec(t, `UPDATE issue_child_event SET created_at = now() - interval '1 minute' WHERE parent_id = $1`, fx.parent.ID)
+	lock, err := testPool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(ctx)
+	if _, err = lock.Exec(ctx, `SELECT 1 FROM issue_wakeup WHERE issue_id = $1 AND system_rule = 'child_done' FOR UPDATE`, fx.parent.ID); err != nil {
+		t.Fatal(err)
+	}
+	svc := &service.IssueWakeupService{Tasks: testHandler.TaskService}
+	if err = svc.ProcessChildEvents(ctx, parseUUID(fx.parent.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM issue_child_event WHERE parent_id = $1 AND processed_at IS NULL`, fx.parent.ID); n != 1 {
+		t.Fatalf("events pending under lock = %d, want 1", n)
+	}
+	if err = lock.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.SweepChildEvents(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM issue_child_event WHERE parent_id = $1 AND processed_at IS NOT NULL`, fx.parent.ID); n != 1 {
+		t.Fatalf("processed events after sweep = %d, want 1", n)
+	}
+	if got := len(childDoneEntries(t, fx.parent.ID)); got != 1 {
+		t.Fatalf("sweep fired %d entries, want 1", got)
+	}
+}
+
 // Another run of the same agent that has not started yet reads the current
 // sub-issues when it does, so the rule hands it the stage facts when it is
 // claimed instead of queuing a second run. Claimed by a daemon that cannot
