@@ -24,6 +24,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/attachmentpreview"
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/browserlease"
+	"github.com/multica-ai/multica/server/internal/cardref"
 	"github.com/multica-ai/multica/server/internal/cloudruntime"
 	"github.com/multica-ai/multica/server/internal/collab"
 	"github.com/multica-ai/multica/server/internal/connectedapps"
@@ -1825,6 +1826,11 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// any token. It is static and holds no secret; the manifest and binary it
 	// downloads stay behind DaemonAuth below.
 	r.Get("/api/daemon/install.sh", handler.DaemonInstallScript)
+
+	// doop lock pin channel (CHE-7538, CHE-6078 G5): doop's reconcile and force_release
+	// read and abort card refs here. Bearer token from MULTICA_DOOP_PIN_TOKEN; an unset
+	// or short token answers 503 on every call, so the channel is off until configured.
+	r.Handle("/api/service/card-refs/*", cardref.NewHandler(pool, os.Getenv("MULTICA_DOOP_PIN_TOKEN")))
 
 	// Daemon API routes (require daemon token or valid user token)
 	r.Route("/api/daemon", func(r chi.Router) {

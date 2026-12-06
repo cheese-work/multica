@@ -328,6 +328,7 @@ var concurrentIndexCleanups = map[string]string{
 	"99zzz93_agent_task_queue_doc_idx":                          "idx_agent_task_queue_doc",
 	"99zzz89_app_tool_call_quota_period_scope_idx":              "uq_app_tool_call_quota_period_scope",
 	"99zzz91_app_tool_call_workspace_metered_idx":               "idx_app_tool_call_workspace_metered",
+	"99zzza2_card_ref_pick_pending_idx":                         "idx_card_ref_pick_pending",
 	"99zzz76_task_usage_hourly_squad_uq_idx":                    "uq_task_usage_hourly_squad_key_idx",
 	"99zzz77_task_usage_hourly_dirty_squad_uq_idx":              "uq_task_usage_hourly_dirty_squad_key_idx",
 	"99zzz78_task_usage_hourly_workspace_squad_idx":             "idx_task_usage_hourly_workspace_squad_time",

@@ -622,6 +622,19 @@ type BrowserProfileMember struct {
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 }
 
+type CardRef struct {
+	CardRequestID string             `json:"card_request_id"`
+	Status        string             `json:"status"`
+	Epochs        []byte             `json:"epochs"`
+	R1            []byte             `json:"r1"`
+	R2            []byte             `json:"r2"`
+	PickRequestID pgtype.Text        `json:"pick_request_id"`
+	PickedFrameID pgtype.Text        `json:"picked_frame_id"`
+	VoidReason    string             `json:"void_reason"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+}
+
 type ChannelBindingToken struct {
 	TokenHash      string             `json:"token_hash"`
 	WorkspaceID    pgtype.UUID        `json:"workspace_id"`

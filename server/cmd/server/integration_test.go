@@ -73,6 +73,7 @@ func TestMain(m *testing.M) {
 	registerListeners(bus, hub)
 	// Same wiring as main.go: HTTP writes through the test server log activity.
 	registerActivityListeners(bus, db.New(pool))
+	os.Setenv("MULTICA_DOOP_PIN_TOKEN", cardRefTestToken) // read by NewRouter
 	router := NewRouter(pool, hub, bus, analytics.NoopClient{}, nil)
 	testServer = httptest.NewServer(router)
 

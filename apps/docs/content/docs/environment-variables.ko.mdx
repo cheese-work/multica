@@ -244,6 +244,7 @@ API key와 base URL이 모두 비어 있으면 이 레이어가 꺼지고 업스
 |---|---|---|
 | `MULTICA_DOOP_API_URL` | 비어 있음 | doop 오리진, 예: `https://doop.example.com`. `https`여야 하고 경로가 없어야 합니다 |
 | `MULTICA_DOOP_ATTESTATION_TOKEN` | 비어 있음 | 32자 이상의 공유 토큰. doop의 `DOOP_ATTESTATION_READ_TOKEN`과 같아야 합니다 |
+| `MULTICA_DOOP_PIN_TOKEN` | 비어 있음 | `/api/service/card-refs/` 아래 doop 잠금 pin 경로용 32자 이상의 Bearer 토큰. 짧거나 설정하지 않으면 모든 호출이 503을 반환합니다. doop이 같은 값을 보냅니다 |
 
 둘 중 하나라도 설정되지 않았거나 쓸 수 없으면 리더는 구성되지 않은 것으로 보고, 모든 읽기가 구성되지 않음으로 실패합니다. 읽기 한 번은 시간 제한 3초이고, 리디렉션을 따라가지 않으며, 본문은 최대 256 KiB입니다.
 
