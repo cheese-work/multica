@@ -1,6 +1,6 @@
 ---
 name: multica-platform
-description: "Multica CLI and platform operations: issues and status lifecycle, PRs, batch changes, saved views, charts, mentions, inbox, docs, agents, squads, projects, workflows, decisions, chat, runtimes, wakeups, labels, workspace admin, skill import, themes, command reference."
+description: "Multica CLI commands and platform operations: issues, status, PRs, batch changes, saved views, charts, mentions, inbox, docs, agents, squads, projects, workflows, decisions, chat, runtimes, wakeups, labels, workspace admin, skill import, themes."
 user-invocable: false
 allowed-tools: Bash(multica *), Bash(git *), Bash(gh *)
 ---
@@ -21,7 +21,7 @@ Read the invariants below, then open the reference(s) your task actually needs
 |---|---|
 | `references/issue-lifecycle.md` | Issue status lifecycle and status side effects |
 | `references/command-reference.md` | CLI command reference for agent skills, attachments, chat wakeups, docs, GitHub repository requests, auto-close and quick actions |
-| `references/issues.md` | Issues: PR linking and handoff, ETA, saved views (reading, creating, changing), custom properties, relations graph, status side effects, sub-issues and stages, who else is running, wakeups, comments |
+| `references/issues.md` | Issues: PR linking and handoff, ETA, saved views (reading, creating, changing), custom properties, relations graph, sub-issues and stages, who else is running, wakeups, comments |
 | `references/batch-changes.md` | Changing many issues at once (`issue batch update`, `issue delete <id>... --dry-run`): label and property operations, per-issue results, dry runs |
 | `references/issue-turn.md` | The runtime brief's issue Workflow steps: waiver reports, comment catch-up, `--no-start`, how a child closes itself |
 | `references/charts.md` | Rendering a chart or attaching a file in a comment: fenced `html`/`mermaid` blocks, `--attachment`, theme variables |

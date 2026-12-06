@@ -32,10 +32,7 @@ const (
 // notifGroupsServerOnly lists a Go key that is planned to land in the web array
 // first: key → the web issue that adds it. Empty on a tree where every Go key
 // has a web toggle. A declaration that no longer holds fails the test.
-var notifGroupsServerOnly = map[string]string{
-	"reactions": "CHE-6404",
-	"autopilot": "CHE-6404",
-}
+var notifGroupsServerOnly = map[string]string{}
 
 type notifGroupInputs struct {
 	server     []string            // Go validNotifGroups
@@ -51,7 +48,7 @@ func TestNotificationGroupKeysMatchWebClient(t *testing.T) {
 		web:    tsStringList(t, notifGroupsPatchTS, "NOTIFICATION_GROUP_KEYS"),
 		union:  notifGroupsUnion(t),
 		display: map[string][]string{
-			"INBOX_GROUP_KEYS":    tsStringList(t, notifGroupsTabTSX, "INBOX_GROUP_KEYS"),
+			"INBOX_CATEGORIES":    tsStringList(t, notifGroupsTabTSX, "INBOX_CATEGORIES"),
 			"NOTIFICATION_GROUPS": tsStringList(t, notifGroupsSearchTS, "NOTIFICATION_GROUPS"),
 			"mobile INBOX_GROUPS": notifGroupsFromMobile(t),
 		},
@@ -175,6 +172,9 @@ func notifGroupsFromGo(t *testing.T) []string {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if strings.HasPrefix(s, "auto_archive_") || s == "after_auto_archive" || s == "others_issues" {
+			continue
+		}
 		out = append(out, s)
 	}
 	if len(out) == 0 {
@@ -183,14 +183,15 @@ func notifGroupsFromGo(t *testing.T) []string {
 	return out
 }
 
-// notifGroupsUnion reads the members of `type NotificationGroupKey = | "a" | "b";`.
+// notifGroupsUnion reads the preference group members, excluding the separate
+// auto-archive preference keys included through AutoArchiveKey.
 func notifGroupsUnion(t *testing.T) []string {
 	t.Helper()
 	src, err := os.ReadFile(notifGroupsTypesTS)
 	if err != nil {
 		t.Fatal(err)
 	}
-	block := regexp.MustCompile(`type NotificationGroupKey =((?:\s*\|?\s*"[^"]+")+);`).FindSubmatch(src)
+	block := regexp.MustCompile(`(?s)type NotificationGroupKey =(.*?)\|\s*AutoArchiveKey;`).FindSubmatch(src)
 	if block == nil {
 		t.Fatal("type NotificationGroupKey not found in notification-preference.ts")
 	}
