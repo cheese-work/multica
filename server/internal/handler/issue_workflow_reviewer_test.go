@@ -333,6 +333,72 @@ func TestReviewerHandler_ReviewAndWakeupRunsDoNotMakeTheReviewerAnAuthor(t *test
 	}
 }
 
+func TestReviewerHandler_LegacyReviewerHandoffDoesNotMakeReviewerAnAuthor(t *testing.T) {
+	setting := map[string]any{"review_independence": map[string]any{
+		"attribute": "lab", "rule": reviewindependence.Rule,
+		"agent_values": map[string]any{"claude/*": "anthropic", "codex/*": "openai", "gemini/*": "google"},
+	}}
+	google := reviewerAgent(t, "gemini", "gemini-3")
+	anthropic := reviewerAgent(t, "claude", "claude-sonnet-5-5")
+	openai := reviewerAgent(t, "codex", "gpt-5.5")
+
+	t.Run("legacy handoff is eligible", func(t *testing.T) {
+		c := newReviewerCaseWith(t, setting, google, anthropic, openai)
+		issueID := c.issue(t)
+		googleTask := roleTask(t, issueID, google, "agent", "in_progress")
+		dbfx.Exec(t, `UPDATE agent_task_queue SET branch_name = $2 WHERE id = $1`, googleTask, "agent/google/che-11424-0123456789ab")
+		var prID string
+		dbfx.QueryRow(t, `INSERT INTO github_pull_request (workspace_id, installation_id, repo_owner, repo_name, pr_number, title, state, html_url, branch, pr_created_at, pr_updated_at)
+			VALUES ($1, 1, 'multica-ai', 'multica', 991124, 'che-11424 google author', 'open', 'https://example.test/pr', 'agent/google/che-11424-0123456789ab', now(), now()) RETURNING id::text`, testWorkspaceID).Scan(&prID)
+		dbfx.Cleanup(t, `DELETE FROM github_pull_request WHERE id = $1::uuid`, prID)
+		dbfx.Cleanup(t, `DELETE FROM issue_pull_request WHERE pull_request_id = $1::uuid`, prID)
+		dbfx.Exec(t, `INSERT INTO issue_pull_request (issue_id, pull_request_id) VALUES ($1, $2::uuid)`, issueID, prID)
+
+		reviewerTask := roleTask(t, issueID, anthropic, "reviewer", "agent_review")
+		dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details)
+			VALUES ($1, $2, 'agent', $3::text::uuid, 'workflow_role', jsonb_build_object('task_id', $4::text, 'agent_id', $3::text, 'role', 'agent', 'status', 'in_progress'))`,
+			testWorkspaceID, issueID, anthropic, reviewerTask)
+		dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details)
+			VALUES ($1, $2, 'agent', $3::text::uuid, 'status_changed', jsonb_build_object('from', 'agent_review', 'to', 'in_progress', 'handoff_to_id', $4::text))`,
+			testWorkspaceID, issueID, anthropic, openai)
+		roleTask(t, issueID, openai, "agent", "in_progress")
+
+		updateIssueForTest(t, issueID, map[string]any{"status": "in_review"}).Want(http.StatusOK)
+		if status, typ, id := issueStatusAndAssignee(t, issueID); status != "in_review" || typ != "agent" || id != anthropic {
+			t.Fatalf("issue = (%s, %s, %s), want in_review assigned to eligible Anthropic reviewer %s", status, typ, id, anthropic)
+		}
+	})
+
+	for _, tc := range []struct {
+		name      string
+		handoffTo func(anthropic, openai string) string
+		chained   bool
+	}{
+		{name: "chained reviewer work remains authorship", handoffTo: func(_, openai string) string { return openai }, chained: true},
+		{name: "same-owner handoff remains authorship", handoffTo: func(anthropic, _ string) string { return anthropic }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newReviewerCaseWith(t, setting, google, anthropic, openai)
+			issueID := c.issue(t)
+			roleTask(t, issueID, google, "agent", "in_progress")
+			reviewerTask := roleTask(t, issueID, anthropic, "reviewer", "agent_review")
+			dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details)
+				VALUES ($1, $2, 'agent', $3::text::uuid, 'workflow_role', jsonb_build_object('task_id', $4::text, 'agent_id', $3::text, 'role', 'agent', 'status', 'in_progress'))`,
+				testWorkspaceID, issueID, anthropic, reviewerTask)
+			dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details)
+				VALUES ($1, $2, 'agent', $3::text::uuid, 'status_changed', jsonb_build_object('from', 'agent_review', 'to', 'in_progress', 'handoff_to_id', $4::text))`,
+				testWorkspaceID, issueID, anthropic, tc.handoffTo(anthropic, openai))
+			roleTask(t, issueID, openai, "agent", "in_progress")
+			if tc.chained {
+				dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, action, details)
+					VALUES ($1, $2, 'agent', 'chained_run_entered', jsonb_build_object('task_id', $3::text, 'step', 'in_progress'))`, testWorkspaceID, issueID, reviewerTask)
+			}
+			wantReviewerRefusal(t, updateIssueForTest(t, issueID, map[string]any{"status": "in_review"}), issueID, "in_progress",
+				"the reviewer is an author of this issue")
+		})
+	}
+}
+
 // An agent that ran a work step is still an author, whatever else it ran.
 func TestReviewerHandler_AgentThatRanAWorkStepIsStillRefused(t *testing.T) {
 	author := reviewerAgent(t, "claude", "claude-sonnet-5-5")
