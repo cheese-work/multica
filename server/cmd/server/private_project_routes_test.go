@@ -149,10 +149,14 @@ var routePrefixesNotProbed = map[string]string{
 // project-scoped parameter that the probe cannot judge, each with the reason.
 var privateProjectRoutesNotProbed = map[string]string{
 	"GET /api/attachments/{id}/signed-download":              "the signed URL is the credential, not a session; it is minted only by the attachment routes probed here",
+	"POST /api/issues/{id}/agent-decisions/rely":             "task-token-only route; member sessions are denied before project visibility is checked",
+	"POST /api/issues/{id}/design-verdicts":                  "task-token-only route; member sessions are denied before project visibility is checked",
 	"POST /api/projects/{id}/join":                           "the workspace owner's way into a private project they cannot see; TestWorkspaceOwnerJoinsPrivateProject covers who may call it",
 	"GET /api/projects/{id}/github-route-grants":             "workspace owners and admins manage route grants for projects in their workspace, including private projects",
 	"PUT /api/projects/{id}/github-route-grants/{userId}":    "workspace owners and admins manage route grants for projects in their workspace, including private projects",
 	"DELETE /api/projects/{id}/github-route-grants/{userId}": "workspace owners and admins manage route grants for projects in their workspace, including private projects",
+	"POST /api/issues/{id}/run-budget":                       "removed route always returns 410 before loading the issue; the replacement request route is human-only",
+	"POST /api/issues/{id}/run-budget/top-up":                "removed route always returns 410 before loading the issue; the replacement request route is human-only",
 }
 
 // privateRouteRequest shapes the probe for a route an empty request cannot
@@ -174,6 +178,7 @@ var privateProjectRouteRequests = map[string]privateRouteRequest{
 		return fmt.Sprintf(`{"label_id":%q}`, f.shared.labelID)
 	}},
 	"PUT /api/issues/{id}/metadata/{key}": {body: func(*privateRouteFixture, string) string { return `{"value":"probe"}` }},
+	"PUT /api/issues/{id}/preset": {body: func(*privateRouteFixture, string) string { return `{"name":"base"}` }},
 	"POST /api/comments/{commentId}/sub-issues": {body: func(f *privateRouteFixture, _ string) string {
 		return fmt.Sprintf(`{"mode":"manual","capture_token":%q,"issue":{"title":"Probe sub-issue"}}`, f.captureToken())
 	}},
