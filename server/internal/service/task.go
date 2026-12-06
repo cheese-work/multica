@@ -11141,6 +11141,15 @@ func IssueToMapResolved(ctx context.Context, q IssueMapQuerier, issue db.Issue, 
 	if ref := resolveDuplicateOf(ctx, q, issue, issuePrefix); ref != nil {
 		m["duplicate_of"] = ref
 	}
+	if issue.ProjectID.Valid {
+		if pq, ok := q.(interface {
+			GetIssueProjectStatus(ctx context.Context, id pgtype.UUID) (string, error)
+		}); ok {
+			if pstatus, err := pq.GetIssueProjectStatus(ctx, issue.ID); err == nil && pstatus == "paused" {
+				m["project_paused"] = true
+			}
+		}
+	}
 	return m
 }
 
