@@ -99,8 +99,9 @@ func TestDetectVersionTimesOutOnHang(t *testing.T) {
 	// The CLI hangs forever (`wait`) and backgrounds a child that inherits and
 	// holds our stdout pipe open even after the parent is killed on timeout —
 	// the exact case RunCollect must cover. The child records its PID so we
-	// can reap it in Cleanup instead of leaking a 60s `sleep` into CI.
-	body := fmt.Sprintf("#!/bin/sh\nsleep 60 &\necho $! > %q\nwait\n", pidFile)
+	// can reap it in Cleanup if process-tree termination fails.
+	stall, _, _ := stalledChild(t)
+	body := fmt.Sprintf("#!/bin/sh\n%s &\necho $! > %q\nwait\n", stall, pidFile)
 	writeTestExecutable(t, script, []byte(body))
 	t.Cleanup(func() {
 		data, err := os.ReadFile(pidFile)

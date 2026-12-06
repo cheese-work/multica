@@ -521,12 +521,13 @@ func TestPiExecuteEndsSilentTurnErrorAfterGraceOnce(t *testing.T) {
 
 	const providerError = "OpenAI API error (413): request body too large"
 	const grace = 80 * time.Millisecond
+	stall, _, _ := stalledChild(t)
 	script := piEventStreamScript([]string{
 		`{"type":"agent_start"}`,
 		`{"type":"turn_start"}`,
 		`{"type":"turn_end","message":{"role":"assistant","model":"test","stopReason":"error","errorMessage":"` + providerError + `"}}`,
 		`{"type":"agent_end","messages":[],"willRetry":false}`,
-	}) + "exec sleep 300\n"
+	}) + "exec " + stall + "\n"
 	backend := newPiTestBackend(t, script, grace)
 
 	started := time.Now()

@@ -88,7 +88,8 @@ func TestDiscoverOmpSkillsFailureAndCancellation(t *testing.T) {
 		})
 	}
 	binary := filepath.Join(t.TempDir(), "slow-omp")
-	writeTestExecutable(t, binary, []byte("#!/bin/sh\nexec sleep 30\n"))
+	stall, _, _ := stalledChild(t)
+	writeTestExecutable(t, binary, []byte("#!/bin/sh\nexec "+stall+"\n"))
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 	if _, err := DiscoverOmpSkills(ctx, NewCommand(binary, nil)); !errors.Is(err, context.DeadlineExceeded) {
