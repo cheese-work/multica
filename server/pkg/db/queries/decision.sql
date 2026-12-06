@@ -70,6 +70,12 @@ RETURNING *;
 SELECT * FROM decision_request
 WHERE authority = 'human' AND workspace_id = sqlc.arg('workspace_id') AND id = sqlc.arg('id');
 
+-- name: SetDecisionRequestRoute :one
+UPDATE decision_request
+SET route = sqlc.arg('route'), would_auto_apply = sqlc.arg('would_auto_apply')
+WHERE authority = 'human' AND workspace_id = sqlc.arg('workspace_id') AND id = sqlc.arg('id')
+RETURNING *;
+
 -- name: GetDecisionAnswer :one
 SELECT answer.* FROM decision_answer answer
 JOIN decision_request request ON request.authority = 'human' AND request.id = answer.decision_request_id

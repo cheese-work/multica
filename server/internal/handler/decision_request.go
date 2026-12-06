@@ -669,6 +669,18 @@ func insertDecisionAsk(ctx context.Context, queries *db.Queries, issue db.Issue,
 	if err != nil {
 		return empty, err
 	}
+	if created, err = setDecisionAutoApplyRoute(ctx, queries, created, input); err != nil {
+		return empty, err
+	}
+	if created.Route.Valid && created.Route.String == "auto_apply" {
+		if err := applyDecisionDefault(ctx, queries, created, input); err != nil {
+			return empty, err
+		}
+		created, err = queries.GetDecisionRequest(ctx, db.GetDecisionRequestParams{WorkspaceID: issue.WorkspaceID, ID: created.ID})
+		if err != nil {
+			return empty, err
+		}
+	}
 	if created, err = coverBatchRequests(ctx, queries, created, input.Covers); err != nil {
 		return empty, err
 	}
@@ -789,6 +801,58 @@ func insertDecisionAsk(ctx context.Context, queries *db.Queries, issue db.Issue,
 		}
 	}
 	return decisionRequestResult{Request: created, Comment: comment, AttachedToIntent: attach, Message: message, ClearedComments: cleared, Action: action, AskStub: askStub, Warnings: warnings}, nil
+}
+
+// setDecisionAutoApplyRoute records the configured route on each new request.
+// Only an ordinary reversible decision can auto-apply; every other class and
+// request kind remains with the human. Shadow mode records eligibility only.
+func setDecisionAutoApplyRoute(ctx context.Context, queries *db.Queries, request db.DecisionRequest, input decisionRequestInput) (db.DecisionRequest, error) {
+	workspace, err := queries.GetWorkspace(ctx, request.WorkspaceID)
+	if err != nil {
+		return db.DecisionRequest{}, err
+	}
+	var settings map[string]json.RawMessage
+	if err := json.Unmarshal(workspace.Settings, &settings); err != nil {
+		return db.DecisionRequest{}, err
+	}
+	var mode string
+	if raw := settings["decision_auto_apply"]; len(raw) > 0 {
+		_ = json.Unmarshal(raw, &mode)
+	}
+	eligibleKind := input.Kind == "" || input.Kind == decisiontx.KindDecision
+	eligible := input.Action == nil && input.Batch == nil && eligibleKind && input.EscalationClass == "reversible" && input.Parsed != nil && input.Parsed.DefaultIfNoReply != ""
+	wouldApply := mode == "shadow" && eligible
+	route := "human"
+	if mode == "on" && eligible {
+		route = "auto_apply"
+	}
+	return queries.SetDecisionRequestRoute(ctx, db.SetDecisionRequestRouteParams{
+		WorkspaceID: request.WorkspaceID, ID: request.ID,
+		Route:          pgtype.Text{String: route, Valid: true},
+		WouldAutoApply: pgtype.Bool{Bool: wouldApply, Valid: true},
+	})
+}
+
+func applyDecisionDefault(ctx context.Context, queries *db.Queries, request db.DecisionRequest, input decisionRequestInput) error {
+	effectiveAt, err := queries.DecisionRecordEffectiveAt(ctx, db.DecisionRecordEffectiveAtParams{WorkspaceID: request.WorkspaceID, ID: request.ID})
+	if err != nil {
+		return err
+	}
+	label := input.Parsed.DefaultIfNoReply
+	if _, err := queries.CreateDecisionAnswer(ctx, db.CreateDecisionAnswerParams{
+		DecisionRequestID: request.ID,
+		AnswerSource:      pgtype.Text{String: "default_apply", Valid: true},
+		ChatMessageIds:    []pgtype.UUID{},
+		ContentSnapshot:   label,
+		EffectiveAt:       effectiveAt,
+		WakeAt:            effectiveAt,
+		ReplyText:         pgtype.Text{String: label, Valid: true},
+		AnsweredLabel:     pgtype.Text{String: label, Valid: true},
+	}); err != nil {
+		return err
+	}
+	_, err = queries.MarkDecisionRequestAnswered(ctx, db.MarkDecisionRequestAnsweredParams{WorkspaceID: request.WorkspaceID, ID: request.ID})
+	return err
 }
 
 // createSingleCallDecisionTx is the request path without an intent comment: it
