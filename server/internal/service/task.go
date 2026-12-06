@@ -3411,7 +3411,7 @@ func (s *TaskService) SendDirectChatMessageTx(
 			// this stamp keep text-only skill hints. Retries copy the task context.
 			// A string-to-string map has no fallible JSON encoders.
 			chatContext, _ := json.Marshal(map[string]string{"chat_input_actor_type": uploaderType})
-			task, err = qtx.CreateChatTask(ctx, db.CreateChatTaskParams{
+			taskParams := db.CreateChatTaskParams{
 				Context:              chatContext,
 				ID:                   dbid.NewV7(),
 				AgentID:              session.AgentID,
@@ -3427,7 +3427,17 @@ func (s *TaskService) SendDirectChatMessageTx(
 				OriginatorSource:     attrSource,
 				TriggerEvidenceKind:  attrEvidenceKind,
 				TriggerEvidenceRefID: attrEvidenceRef,
-			})
+			}
+			if isCompact {
+				route, err := routeCompaction(ctx, qtx, currentSession)
+				if err != nil {
+					return fmt.Errorf("route manual compaction: %w", err)
+				}
+				if err := route.applyTo(&taskParams, currentSession); err != nil {
+					return fmt.Errorf("apply manual compaction route: %w", err)
+				}
+			}
+			task, err = qtx.CreateChatTask(ctx, taskParams)
 			if err != nil {
 				return fmt.Errorf("create direct chat task: %w", err)
 			}

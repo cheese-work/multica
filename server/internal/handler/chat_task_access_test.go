@@ -32,7 +32,7 @@ func TestChatSessionTaskTokenOwnerAccess(t *testing.T) {
 		"runtime_id": chatRuntimeID, "chat_session_id": sessionID, "status": "queued",
 		"originator_user_id": testUserID, "accountable_user_id": testUserID,
 	})
-	issueID := dbfx.Issue(t, "Chat task access", nil)
+	issueID := dbfx.Issue(t, "Chat task access", testutil.Cols{"requested_by_id": testUserID})
 
 	serve := func(handler func(*Handler, http.ResponseWriter, *http.Request)) http.HandlerFunc {
 		return middleware.Auth(testHandler.Queries, nil, nil, nil)(
