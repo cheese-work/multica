@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
 )
 
 const scriptTaskToken = "mat_" + "0123456789abcdef" + "SECRETtail"
@@ -144,6 +146,65 @@ echo "token=$MULTICA_TOKEN"`, []string{`--mode=a`})
 		t.Fatalf("StartTask calls = %d, want 1", e.starts.Load())
 	}
 	assertNoToken(t, e, res)
+}
+
+func TestScriptTaskOnPreparesSandboxLaunch(t *testing.T) {
+	e := newScriptTaskEnv(t)
+	rec := &recordingLauncher{}
+	e.d.cfg.SandboxMode = sandbox.ModeOn
+	e.d.launcher = rec
+	e.allowScript(t, "tick", `echo isolated`, nil)
+	res, err := e.run(t, scriptTask("tick"))
+	if err != nil || res.Status != "completed" {
+		t.Fatalf("status=%q err=%v comment=%q", res.Status, err, res.Comment)
+	}
+	if rec.wraps() != 1 {
+		t.Fatalf("launcher wraps = %d, want 1", rec.wraps())
+	}
+	spec := rec.specs[0]
+	if spec.Home == "" || spec.WorkDir == "" || spec.EgressSocket == "" {
+		t.Fatalf("incomplete script sandbox spec: %+v", spec)
+	}
+	if spec.BrokerSocket != "" || spec.DaemonSocket != "" || !spec.NoDaemonAPI {
+		t.Fatalf("script task received a broker or daemon socket: %+v", spec)
+	}
+	if !containsPath(spec.ReadOnly, e.allow) {
+		t.Fatalf("scripts directory is not read-only mounted: %v", spec.ReadOnly)
+	}
+}
+
+func TestScriptTaskOnHidesAbsoluteHostSentinel(t *testing.T) {
+	e := newScriptTaskEnv(t)
+	e.d.cfg.SandboxMode = sandbox.ModeOn
+	e.d.launcher = hostSandbox(t)
+	sentinel := filepath.Join(t.TempDir(), "github-app-key")
+	if err := os.WriteFile(sentinel, []byte("sentinel"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.allowScript(t, "tick", `if [ -e "`+sentinel+`" ]; then echo SENTINEL_VISIBLE; else echo isolated; fi`, nil)
+	res, err := e.run(t, scriptTask("tick"))
+	if err != nil || res.Status != "completed" {
+		t.Fatalf("status=%q err=%v comment=%q", res.Status, err, res.Comment)
+	}
+	if strings.Contains(res.Comment, "SENTINEL_VISIBLE") || !strings.Contains(res.Comment, "isolated") {
+		t.Fatalf("script task could read the absolute host sentinel: %q", res.Comment)
+	}
+}
+
+func TestScriptTaskOnSelfCheckFailureDoesNotStartHostProcess(t *testing.T) {
+	e := newScriptTaskEnv(t)
+	e.d.cfg.SandboxMode = sandbox.ModeOn
+	e.d.launcher = &sandbox.Launcher{Mode: sandbox.ModeOn, BwrapPath: "/nonexistent/bwrap"}
+	marker := e.allowScript(t, "tick", `touch "$(dirname "$0")/ran"`, nil)
+	if _, err := e.run(t, scriptTask("tick")); err == nil || !strings.Contains(err.Error(), "sandbox self-check failed") {
+		t.Fatalf("runTask error = %v, want named sandbox self-check error", err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("script process started on the host")
+	}
+	if e.starts.Load() != 0 {
+		t.Fatalf("task start calls = %d, want 0", e.starts.Load())
+	}
 }
 
 func TestScriptTaskNonZeroExitFailsWithTail(t *testing.T) {

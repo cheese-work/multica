@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
 )
 
 type bgFixture struct {
@@ -49,10 +51,11 @@ func newBackgroundFixture(t *testing.T) *bgFixture {
 		"printf '%s\\n' \"$@\" > '" + f.argsOut + "'\n" +
 		"ls -A \"$PWD\" > '" + f.lsOut + "'\n" +
 		"env | grep '^MULTICA_' > '" + f.envOut + "'\n" +
+		"SENTINEL=''; if [ -n \"$HOME_SENTINEL\" ] && [ -e \"$HOME_SENTINEL\" ]; then SENTINEL='SENTINEL_VISIBLE'; fi\n" +
 		"READ=''\n" +
 		"if ! printf '%s\\n' \"$@\" | grep -qx -- '--tools'; then READ=$(cat '" + f.secret + "'); fi\n" +
 		`printf '%s\n' '{"type":"system","session_id":"s1"}'` + "\n" +
-		`printf '{"type":"result","subtype":"success","is_error":false,"session_id":"s1","result":"title%s"}\n' "$READ"` + "\n"
+		`printf '{"type":"result","subtype":"success","is_error":false,"session_id":"s1","result":"title%s%s"}\n' "$READ" "$SENTINEL"` + "\n"
 	writeTestExecutable(t, fake, []byte(script))
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -124,6 +127,57 @@ func TestRunTaskBackgroundIsIsolated(t *testing.T) {
 	}
 	if env, _ := os.ReadFile(f.envOut); strings.TrimSpace(string(env)) != "" {
 		t.Errorf("no MULTICA_* env may reach the provider: %s", env)
+	}
+}
+
+func TestRunTaskBackgroundOnPreparesSandboxLaunch(t *testing.T) {
+	f := newBackgroundFixture(t)
+	rec := &recordingLauncher{}
+	f.d.cfg.SandboxMode = sandbox.ModeOn
+	f.d.launcher = rec
+	if _, err := f.d.runTask(context.Background(), backgroundTask(), "claude", 0, quietLog()); err != nil {
+		t.Fatal(err)
+	}
+	if rec.wraps() != 1 {
+		t.Fatalf("launcher wraps = %d, want 1", rec.wraps())
+	}
+	spec := rec.specs[0]
+	if spec.Home == "" || spec.WorkDir == "" || spec.EgressSocket == "" {
+		t.Fatalf("incomplete background sandbox spec: %+v", spec)
+	}
+	if spec.BrokerSocket != "" || spec.DaemonSocket != "" || !spec.NoDaemonAPI {
+		t.Fatalf("background task received a broker or daemon socket: %+v", spec)
+	}
+}
+
+func TestRunTaskBackgroundOnHidesAbsoluteHostSentinel(t *testing.T) {
+	f := newBackgroundFixture(t)
+	sentinel := filepath.Join(t.TempDir(), "github-app-key")
+	if err := os.WriteFile(sentinel, []byte("sentinel"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	task := backgroundTask()
+	task.Agent.CustomEnv["HOME_SENTINEL"] = sentinel
+	f.d.cfg.SandboxMode = sandbox.ModeOn
+	f.d.launcher = hostSandbox(t)
+	res, err := f.d.runTask(context.Background(), task, "claude", 0, quietLog())
+	if err != nil || res.Status != "completed" {
+		t.Fatalf("runTask = %+v, %v", res, err)
+	}
+	if strings.Contains(res.Comment, "SENTINEL_VISIBLE") {
+		t.Fatalf("background task read the absolute host sentinel: %q", res.Comment)
+	}
+}
+
+func TestRunTaskBackgroundOnSelfCheckFailureDoesNotStartHostProcess(t *testing.T) {
+	f := newBackgroundFixture(t)
+	f.d.cfg.SandboxMode = sandbox.ModeOn
+	f.d.launcher = &sandbox.Launcher{Mode: sandbox.ModeOn, BwrapPath: "/nonexistent/bwrap"}
+	if _, err := f.d.runTask(context.Background(), backgroundTask(), "claude", 0, quietLog()); err == nil || !strings.Contains(err.Error(), "sandbox self-check failed") {
+		t.Fatalf("runTask error = %v, want named sandbox self-check error", err)
+	}
+	if _, err := os.Stat(f.argsOut); err == nil {
+		t.Fatal("background process started on the host")
 	}
 }
 
