@@ -160,6 +160,12 @@ type privateRouteRequest struct {
 }
 
 var privateProjectRouteRequests = map[string]privateRouteRequest{
+	"POST /api/projects/{id}/wakeup-definitions/": {body: func(*privateRouteFixture, string) string {
+		return `{"revision":0,"config":{"v":1,"enabled":true,"trigger":{"kind":"event","events":["comment.created"]},"instruction":"probe"}}`
+	}},
+	"POST /api/projects/{id}/wakeup-definitions/preview": {body: func(*privateRouteFixture, string) string {
+		return `{"rule_key":"child_done","config":{"v":1,"enabled":true,"trigger":{"kind":"event","events":["comment.created"]},"instruction":"probe"}}`
+	}},
 	"POST /api/issues/{id}/labels": {body: func(f *privateRouteFixture, _ string) string {
 		return fmt.Sprintf(`{"label_id":%q}`, f.shared.labelID)
 	}},
