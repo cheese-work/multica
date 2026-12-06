@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { useEffect } from "react";
+import { afterEach, describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
 import {
   useRestoredScrollEntry,
   useRestoredScrollOffset,
+  useScrollRestorationAdapter,
 } from "@multica/views/platform";
 import { WebScrollRestorationProvider } from "./scroll-restoration";
+
+afterEach(() => window.history.replaceState({}, "", "/"));
 
 function ScrollProbe({ containerKey }: { containerKey: string }) {
   const restored = useRestoredScrollOffset(containerKey);
@@ -19,6 +23,25 @@ function EntryProbe({ containerKey }: { containerKey: string }) {
   );
 }
 
+function TransferProbe({
+  fromPath,
+  toPath,
+  containerKey,
+  entry,
+}: {
+  fromPath: string;
+  toPath: string;
+  containerKey: string;
+  entry: { top: number; height: number };
+}) {
+  const adapter = useScrollRestorationAdapter();
+  useEffect(() => {
+    adapter?.transferScrollRoot?.({ fromPath, toPath, containerKey, entry });
+    window.history.replaceState({}, "", toPath);
+  }, [adapter, containerKey, entry, fromPath, toPath]);
+  return null;
+}
+
 /** Dispatch a real scroll event from a marked container element. */
 function scrollContainer(el: HTMLElement, top: number) {
   Object.defineProperty(el, "scrollTop", { configurable: true, value: top });
@@ -30,6 +53,32 @@ function scrollContainer(el: HTMLElement, top: number) {
 }
 
 describe("WebScrollRestorationProvider", () => {
+  it("transfers a live UUID route offset to the canonical issue route", () => {
+    const fromPath = "/acme/issues/11111111-1111-4111-8111-111111111111";
+    const toPath = "/acme/issues/ACME-42";
+    window.history.replaceState({}, "", fromPath);
+
+    const view = render(
+      <WebScrollRestorationProvider>
+        <TransferProbe
+          fromPath={fromPath}
+          toPath={toPath}
+          containerKey="main"
+          entry={{ top: 480, height: 2000 }}
+        />
+      </WebScrollRestorationProvider>,
+    );
+
+    view.rerender(
+      <WebScrollRestorationProvider>
+        <EntryProbe containerKey="main" />
+      </WebScrollRestorationProvider>,
+    );
+    expect(screen.getByTestId("entry").textContent).toBe(
+      JSON.stringify({ top: 480, height: 2000 }),
+    );
+  });
+
   it("serves a captured container offset back for the same pathname", () => {
     const view = render(
       <WebScrollRestorationProvider>
