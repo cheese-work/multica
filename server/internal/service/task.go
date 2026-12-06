@@ -7852,6 +7852,10 @@ func ResumeUnsafeFailure(failureReason, errorText string) bool {
 	}
 	errorText = taskfailure.WithoutCodebuddyProtocolSummary(errorText)
 	lower := strings.ToLower(errorText)
+	if strings.Contains(lower, "failed to create unified exec process") ||
+		strings.Contains(lower, "failed to record rollout items: thread ") && strings.Contains(lower, " not found") {
+		return true
+	}
 	if strings.Contains(lower, "400") && strings.Contains(lower, "invalid_request_error") {
 		return true
 	}

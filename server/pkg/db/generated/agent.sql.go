@@ -4807,11 +4807,15 @@ SELECT
             'max_hold_until', now() + make_interval(secs => COALESCE($4::int, 21600))))
         ELSE p.context END,
     CASE WHEN p.failure_reason IS NOT DISTINCT FROM 'codex_semantic_inactivity'
+              OR p.error ILIKE '%failed to create unified exec process%'
+              OR p.error ILIKE '%failed to record rollout items: thread % not found%'
               OR COALESCE(a.runtime_id, p.runtime_id) IS DISTINCT FROM p.runtime_id THEN NULL
          ELSE p.session_id END,
     p.work_dir,
     p.attempt + 1, COALESCE($5::int, p.max_attempts), p.id,
-    p.failure_reason IS NOT DISTINCT FROM 'codex_semantic_inactivity',
+    p.failure_reason IS NOT DISTINCT FROM 'codex_semantic_inactivity'
+        OR COALESCE(p.error ILIKE '%failed to create unified exec process%', FALSE)
+        OR COALESCE(p.error ILIKE '%failed to record rollout items: thread % not found%', FALSE),
     p.is_leader_task,
     p.squad_id,
     p.usage_squad_id,
