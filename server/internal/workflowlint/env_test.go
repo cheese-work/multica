@@ -137,8 +137,8 @@ func TestWF005QualifiesAntigravityRuntime(t *testing.T) {
 		t.Fatalf("antigravity 1.5.25: want no WF005, got %v", rules(fs))
 	}
 	for name, env := range map[string]Env{
-		"antigravity other version":     at(x99Antigravity, "1.5.26"),
-		"other antigravity runtime":     at("another-runtime", "1.5.25"),
+		"antigravity other version": at(x99Antigravity, "1.5.26"),
+		"other antigravity runtime": at("another-runtime", "1.5.25"),
 	} {
 		if fs := LintWith(clean(), env); !has(fs, "WF005", "todo") {
 			t.Fatalf("%s: want WF005, got %v", name, rules(fs))
