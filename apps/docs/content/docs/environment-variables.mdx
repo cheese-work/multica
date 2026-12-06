@@ -244,6 +244,7 @@ This group configures how Multica reads design attestations from doop for the wo
 |---|---|---|
 | `MULTICA_DOOP_API_URL` | empty | doop origin, such as `https://doop.example.com`. It must be `https` and have no path |
 | `MULTICA_DOOP_ATTESTATION_TOKEN` | empty | Shared token of at least 32 characters. It must equal `DOOP_ATTESTATION_READ_TOKEN` on doop |
+| `MULTICA_DOOP_PIN_TOKEN` | empty | Bearer token of at least 32 characters for the doop lock pin routes under `/api/service/card-refs/`. Shorter or unset: every call answers 503. Doop sends the same value |
 
 If either variable is unset or unusable, the reader is not configured and every read fails as not configured. Each read has a 3 second timeout, follows no redirect and accepts a body of at most 256 KiB.
 

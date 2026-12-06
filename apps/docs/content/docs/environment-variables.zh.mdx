@@ -244,6 +244,7 @@ API key 与 base URL 都为空时，这一层关闭，不会发出任何上游�
 |---|---|---|
 | `MULTICA_DOOP_API_URL` | 空 | doop 的源（origin），例如 `https://doop.example.com`。必须是 `https`，且不带路径 |
 | `MULTICA_DOOP_ATTESTATION_TOKEN` | 空 | 至少 32 个字符的共享令牌，必须与 doop 上的 `DOOP_ATTESTATION_READ_TOKEN` 相同 |
+| `MULTICA_DOOP_PIN_TOKEN` | 空 | 至少 32 个字符的 Bearer 令牌，用于 `/api/service/card-refs/` 下的 doop 锁定 pin 路由。过短或未设置时，每次调用都返回 503。doop 发送相同的值 |
 
 任一变量未设置或不可用时，读取器视为未配置，每次读取都以“未配置”失败。每次读取超时 3 秒，不跟随重定向，响应体最多 256 KiB。
 

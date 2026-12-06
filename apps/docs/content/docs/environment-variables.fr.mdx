@@ -241,6 +241,7 @@ Ce groupe configure la façon dont Multica lit les attestations de conception de
 |---|---|---|
 | `MULTICA_DOOP_API_URL` | vide | Origine de doop, par exemple `https://doop.example.com`. Elle doit être en `https` et sans chemin |
 | `MULTICA_DOOP_ATTESTATION_TOKEN` | vide | Jeton partagé d'au moins 32 caractères. Il doit être égal à `DOOP_ATTESTATION_READ_TOKEN` côté doop |
+| `MULTICA_DOOP_PIN_TOKEN` | vide | Jeton Bearer d'au moins 32 caractères pour les routes de verrouillage doop sous `/api/service/card-refs/`. Trop court ou absent : chaque appel répond 503. doop envoie la même valeur |
 
 Si l'une des variables est absente ou inutilisable, le lecteur n'est pas configuré et chaque lecture échoue comme non configurée. Chaque lecture a un délai de 3 secondes, ne suit aucune redirection et accepte un corps de 256 Kio au plus.
 

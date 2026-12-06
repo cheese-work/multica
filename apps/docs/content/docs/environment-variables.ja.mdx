@@ -244,6 +244,7 @@ API key と base URL の両方が空の場合、このレイヤーは無効に�
 |---|---|---|
 | `MULTICA_DOOP_API_URL` | 空 | doop のオリジン。例: `https://doop.example.com`。`https` で、パスを含めてはいけません |
 | `MULTICA_DOOP_ATTESTATION_TOKEN` | 空 | 32 文字以上の共有トークン。doop 側の `DOOP_ATTESTATION_READ_TOKEN` と同じ値にします |
+| `MULTICA_DOOP_PIN_TOKEN` | 空 | `/api/service/card-refs/` 配下の doop ロック pin ルート用の、32 文字以上の Bearer トークン。短い、または未設定の場合、すべての呼び出しが 503 を返します。doop は同じ値を送ります |
 
 どちらかが未設定または使えない値の場合、リーダーは未構成となり、すべての読み取りが未構成として失敗します。1 回の読み取りはタイムアウト 3 秒で、リダイレクトを辿らず、本文は最大 256 KiB です。
 
