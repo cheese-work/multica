@@ -53,7 +53,10 @@ type BusinessMetrics struct {
 	// attempt or per poll-level decision that never enters a claim attempt.
 	// See the funnel in internal/service/task_claim_decision.go and the
 	// prewarm table below.
-	taskClaimDecision *prometheus.CounterVec
+	taskClaimDecision     *prometheus.CounterVec
+	loadSmoothingDecision *prometheus.CounterVec
+	loadSmoothingTokens   *prometheus.GaugeVec
+	loadSmoothing         loadSmoothingWindow
 
 	llmTokens         *prometheus.CounterVec
 	llmCostUSD        *prometheus.CounterVec
@@ -183,6 +186,8 @@ func NewBusinessMetrics() *BusinessMetrics {
 			Name:      "claim_decision_total",
 			Help:      "Claim decisions by claim path, outcome, and reason; one increment per claim attempt or per poll-level decision that never enters a claim attempt.",
 		}, metricLabels("multica_agent_task_claim_decision_total")),
+		loadSmoothingDecision: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "multica", Subsystem: "load_smoothing", Name: "shadow_decision_total", Help: "Shadow load-smoothing decisions by provider lab and task class."}, metricLabels("multica_load_smoothing_shadow_decision_total")),
+		loadSmoothingTokens:   prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: "multica", Subsystem: "load_smoothing", Name: "trailing_60m_tokens", Help: "Observed tokens in the trailing 60 minutes by provider lab and token scope."}, metricLabels("multica_load_smoothing_trailing_60m_tokens")),
 		llmTokens: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "multica",
 			Subsystem: "llm",
@@ -348,6 +353,16 @@ func NewBusinessMetrics() *BusinessMetrics {
 			m.agentRuntimeLookup.WithLabelValues(source, result).Add(0)
 		}
 	}
+	for _, lab := range []string{"anthropic", "openai", "google", "other"} {
+		for _, scope := range []string{"total", "non_cache"} {
+			m.loadSmoothingTokens.WithLabelValues(lab, scope).Set(0)
+		}
+		for _, decision := range []string{"would_defer", "would_fill", "in_band", "protected_bypass"} {
+			for _, taskClass := range []string{"protected", "deferrable", "other"} {
+				m.loadSmoothingDecision.WithLabelValues(lab, decision, taskClass).Add(0)
+			}
+		}
+	}
 	return m
 }
 
@@ -365,6 +380,8 @@ func (m *BusinessMetrics) Collectors() []prometheus.Collector {
 		m.taskInProgress,
 		m.taskIterations,
 		m.taskClaimDecision,
+		m.loadSmoothingDecision,
+		m.loadSmoothingTokens,
 		m.llmTokens,
 		m.llmCostUSD,
 		m.llmUnpricedTokens,
