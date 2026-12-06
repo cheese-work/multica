@@ -871,3 +871,5 @@ Run 예산 자동 승인: issue가 run 예산을 다 쓰면, 직전 창에 진�
 - [인증과 토큰](/auth-tokens) — PAT 생성, 갱신, 취소를 알아봅니다.
 - [문제 해결](/troubleshooting) — 명령 오류와 실행이 시작되지 않는 문제를 해결합니다.
 - [에이전트 생성 및 설정](/agents-create) — `agent create` 각 필드의 전체 의미를 알아봅니다.
+
+`multica decision propose-batch <action-type> --version <N> --issue <id> --goal "<text>" --items-file <path>`는 같은 작업 유형의 항목 1~25개를 하나의 공유 카드로 제안합니다. UTF-8 파일은 `{"params": {...}}` 객체의 JSON 배열이며, 항목마다 선택적으로 `"issue_id": "..."`를 지정할 수 있습니다. 생략하면 `--issue`를 사용합니다. 승인할 사람은 `--for <user-id>`로 지정하고, 배치 및 요청 ID를 출력하려면 `--output json`을 추가합니다. 사람은 패스키 한 번으로 일부 항목을 승인하고 나머지를 거부할 수 있습니다. 채팅 작업에서 실행하세요.

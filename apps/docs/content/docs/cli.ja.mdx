@@ -871,3 +871,5 @@ Run 予算の自動承認: issue が run 予算を使い切ると、直前のウ
 - [認証とトークン](/auth-tokens) — PAT の作成、更新、失効。
 - [トラブルシューティング](/troubleshooting) — コマンドのエラーと、いつまでも開始しない実行の診断。
 - [エージェントの作成と設定](/agents-create) — `agent create` 各フィールドの完全な意味。
+
+`multica decision propose-batch <action-type> --version <N> --issue <id> --goal "<text>" --items-file <path>` は、同じアクションタイプの 1～25 件を 1 枚のカードで提案します。UTF-8 ファイルには `{"params": {...}}` オブジェクトの JSON 配列を指定し、必要に応じて各項目に `"issue_id": "..."` を含めます。省略時は `--issue` が使われます。対象者を指定するには `--for <user-id>`、バッチと申請 ID を出力するには `--output json` を追加します。人は 1 回のパスキーで選択した項目を承認し、残りを拒否できます。チャットタスクから実行してください。

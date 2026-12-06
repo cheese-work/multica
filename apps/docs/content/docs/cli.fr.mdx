@@ -879,3 +879,5 @@ Il passe entièrement par votre CLI authentifié et n'accorde aucun accès qui l
 - [Authentification et jetons](/auth-tokens) — créer, renouveler et révoquer des PAT.
 - [Dépannage](/troubleshooting) — diagnostiquer les erreurs de commande et les exécutions qui ne démarrent jamais.
 - [Créer et configurer un agent](/agents-create) — la sémantique complète de chaque champ de `agent create`.
+
+`multica decision propose-batch <action-type> --version <N> --issue <id> --goal "<text>" --items-file <path>` propose de 1 à 25 éléments du même type d'action sur une carte commune. Le fichier UTF-8 contient un tableau JSON d'objets `{"params": {...}}`, avec `"issue_id": "..."` en option ; sans cet identifiant, la commande utilise `--issue`. Ajoutez `--for <user-id>` pour désigner la personne et `--output json` pour afficher les identifiants du lot et des demandes. La personne peut approuver certains éléments avec une seule clé d'accès et rejeter les autres. À utiliser depuis une tâche de chat.

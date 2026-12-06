@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/decisionaction"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/dbid"
@@ -20,8 +22,9 @@ const maxProposalBatchItems = 25
 
 // batchItem is one validated proposal of a batch call.
 type batchItem struct {
-	issue db.Issue
-	draft *decisionActionDraft
+	issue          db.Issue
+	draft          *decisionActionDraft
+	projectSummary string
 }
 
 // batchGroup is the items of one action type: they share one card.
@@ -44,7 +47,11 @@ func composeBatchAsk(goal, actionType string, items []batchItem) string {
 	var ask strings.Builder
 	fmt.Fprintf(&ask, "**Proposed batch**\n%d × `%s`\n\n**Goal (agent's words, not verified)**\n> %s\n\n**Items**", len(items), actionType, strings.ReplaceAll(goal, "\n", "\n> "))
 	for index, item := range items {
-		fmt.Fprintf(&ask, "\n%d. version %d on [Issue](mention://issue/%s)", index+1, item.draft.Version, uuidToString(item.issue.ID))
+		if item.projectSummary != "" {
+			fmt.Fprintf(&ask, "\n%d. %s (version %d) on [Issue](mention://issue/%s)", index+1, item.projectSummary, item.draft.Version, uuidToString(item.issue.ID))
+		} else {
+			fmt.Fprintf(&ask, "\n%d. version %d on [Issue](mention://issue/%s)", index+1, item.draft.Version, uuidToString(item.issue.ID))
+		}
 	}
 	return ask.String()
 }
@@ -121,7 +128,11 @@ func (handler *Handler) ProposeDecisionActionBatch(writer http.ResponseWriter, r
 			byType[draft.Type] = group
 			groups = append(groups, group)
 		}
-		group.items = append(group.items, batchItem{issue, draft})
+		item := batchItem{issue: issue, draft: draft}
+		if draft.Type == projectStatusSetType {
+			item.projectSummary = handler.projectStatusBatchSummary(request.Context(), issue.WorkspaceID, draft.Params)
+		}
+		group.items = append(group.items, item)
 	}
 	anchor := groups[0].items[0].issue
 	if _, ok := handler.requireWorkspaceMember(writer, request, uuidToString(anchor.WorkspaceID), "workspace not found"); !ok {
@@ -161,6 +172,22 @@ func (handler *Handler) ProposeDecisionActionBatch(writer http.ResponseWriter, r
 		status = http.StatusCreated
 	}
 	writeJSON(writer, status, map[string]any{"batches": responses})
+}
+
+func (handler *Handler) projectStatusBatchSummary(ctx context.Context, workspaceID pgtype.UUID, raw json.RawMessage) string {
+	var params decisionaction.ProjectStatusSetParams
+	if json.Unmarshal(raw, &params) != nil {
+		return ""
+	}
+	projectID, err := util.ParseUUID(params.ProjectID)
+	if err != nil {
+		return params.ProjectID + ": ? → " + params.Status
+	}
+	project, err := handler.Queries.GetProjectInWorkspace(ctx, db.GetProjectInWorkspaceParams{ID: projectID, WorkspaceID: workspaceID})
+	if err != nil {
+		return params.ProjectID + ": ? → " + params.Status
+	}
+	return fmt.Sprintf("%s: %s → %s", project.Title, project.Status, params.Status)
 }
 
 // proposeBatchGroup writes one card for the group in one transaction: all of

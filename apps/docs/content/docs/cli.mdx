@@ -1012,3 +1012,5 @@ It runs entirely through your authenticated CLI and grants no access of its own 
 - [Authentication and tokens](/auth-tokens) — creating, renewing, and revoking PATs.
 - [Troubleshooting](/troubleshooting) — diagnosing command errors and runs that never start.
 - [Create and configure an agent](/agents-create) — the full semantics of every `agent create` field.
+
+`multica decision propose-batch <action-type> --version <N> --issue <id> --goal "<text>" --items-file <path>` proposes 1–25 items of one action type on one shared card. The UTF-8 file is a JSON array of `{"params": {...}}` objects, optionally with `"issue_id": "..."`; omitted issue IDs use `--issue`. Add `--for <user-id>` to name the person, and `--output json` to print the batch and request IDs. A person can approve selected items with one passkey and reject the rest. Use it from a chat task.
