@@ -103,7 +103,7 @@ const (
 var otherWriteFamilies = map[string]writeFamily{
 	"api/agent-builder":            {3, byWorkspace},
 	"api/agent-decisions":          {2, byHuman},
-	"api/agents":                   {22, byWorkspace},
+	"api/agents":                   {23, byWorkspace},
 	"api/auth":                     {2, byPublic},
 	"api/autopilots":               {12, byWorkspace},
 	"api/chat":                     {30, byOwnRow},
