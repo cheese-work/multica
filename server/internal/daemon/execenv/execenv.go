@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -1242,7 +1243,19 @@ type GCMeta struct {
 	// envRoot's output/ and logs/ around longer so users can inspect what
 	// the agent did in their own tree). Artifact cleanup and expiry of the
 	// Codex home are still allowed; locally stored session history is retained.
-	LocalDirectory bool `json:"local_directory,omitempty"`
+	LocalDirectory  bool             `json:"local_directory,omitempty"`
+	TerminalReceipt *TerminalReceipt `json:"terminal_receipt,omitempty"`
+}
+
+// TerminalReceipt binds an acknowledged disposition to the exact managed task
+// root that reported it. It is written only while the non-resetting root claim
+// is held; a reused root with a different owner cannot inherit the receipt.
+type TerminalReceipt struct {
+	TaskID         string    `json:"task_id"`
+	WorkspaceID    string    `json:"workspace_id"`
+	EnvRoot        string    `json:"env_root"`
+	Disposition    string    `json:"disposition"`
+	AcknowledgedAt time.Time `json:"acknowledged_at"`
 }
 
 const gcMetaFile = ".gc_meta.json"
@@ -1269,11 +1282,68 @@ func WriteGCMeta(envRoot string, meta GCMeta, logger *slog.Logger) error {
 	return os.WriteFile(filepath.Join(envRoot, gcMetaFile), data, 0o644)
 }
 
+// WriteGCMetaRoot updates GC metadata through a root handle held under a
+// non-resetting env-root claim. A replacement at the original path cannot
+// redirect this write to a different directory.
+func WriteGCMetaRoot(root *os.Root, meta GCMeta) error {
+	if root == nil {
+		return errors.New("execenv: pinned env root is unavailable")
+	}
+	if meta.Kind == "" {
+		return errors.New("execenv: GC metadata kind is empty")
+	}
+	meta.CompletedAt = time.Now().UTC()
+	data, err := json.Marshal(meta)
+	if err != nil {
+		return fmt.Errorf("marshal gc meta: %w", err)
+	}
+	f, err := root.OpenFile(gcMetaFile, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
+		return fmt.Errorf("open pinned gc metadata: %w", err)
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("write pinned gc metadata: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("sync pinned gc metadata: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close pinned gc metadata: %w", err)
+	}
+	return nil
+}
+
 // ReadGCMeta reads GC metadata from a task directory root. Pre-v2 meta files
 // (no kind field) are normalized to GCKindIssue so the legacy issue path
 // keeps working without a migration.
 func ReadGCMeta(envRoot string) (*GCMeta, error) {
 	data, err := os.ReadFile(filepath.Join(envRoot, gcMetaFile))
+	if err != nil {
+		return nil, err
+	}
+	var meta GCMeta
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return nil, err
+	}
+	if meta.Kind == "" {
+		meta.Kind = GCKindIssue
+	}
+	return &meta, nil
+}
+
+// ReadGCMetaRoot reads metadata through a pinned env-root handle.
+func ReadGCMetaRoot(root *os.Root) (*GCMeta, error) {
+	if root == nil {
+		return nil, errors.New("execenv: pinned env root is unavailable")
+	}
+	f, err := root.Open(gcMetaFile)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return nil, err
 	}
@@ -1348,6 +1418,30 @@ func ReadManagedEnvProvenance(envRoot string) (*ManagedEnvProvenance, error) {
 	return &p, nil
 }
 
+// ReadManagedEnvProvenanceRoot reads provenance from a pinned env root.
+func ReadManagedEnvProvenanceRoot(root *os.Root) (*ManagedEnvProvenance, error) {
+	if root == nil {
+		return nil, errors.New("execenv: pinned env root is unavailable")
+	}
+	f, err := root.Open(managedEnvProvenanceFile)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
+	var p ManagedEnvProvenance
+	if err := json.Unmarshal(data, &p); err != nil {
+		return nil, err
+	}
+	if p.ManagedBy != ManagedEnvProvenanceManagedBy {
+		return nil, errors.New("execenv: managed env provenance marker is invalid")
+	}
+	return &p, nil
+}
+
 // Cleanup tears down the execution environment.
 // If removeAll is true, the entire env root is deleted. Otherwise, workdir is
 // removed but output/ and logs/ are preserved for debugging.
@@ -1406,6 +1500,7 @@ func (env *Environment) Cleanup(removeAll bool) error {
 type EnvRootClaim struct {
 	rootDir string
 	lock    *os.File
+	root    *os.Root
 }
 
 // RootDir is the env root this claim covers.
@@ -1416,6 +1511,15 @@ func (c *EnvRootClaim) RootDir() string {
 	return c.rootDir
 }
 
+// PinnedRoot returns the directory handle captured by LockEnvRootForReuse.
+// Callers must hold the claim for every rooted read or mutation.
+func (c *EnvRootClaim) PinnedRoot() *os.Root {
+	if c == nil {
+		return nil
+	}
+	return c.root
+}
+
 // Release drops the claim. Safe on nil and safe to call twice.
 func (c *EnvRootClaim) Release() {
 	if c == nil || c.lock == nil {
@@ -1423,6 +1527,10 @@ func (c *EnvRootClaim) Release() {
 	}
 	releaseLockFile(c.lock)
 	c.lock = nil
+	if c.root != nil {
+		_ = c.root.Close()
+		c.root = nil
+	}
 }
 
 // ClaimEnvRoot takes the full claim for a fresh preparation of taskID: it
@@ -1500,30 +1608,33 @@ func LockEnvRootForReuse(wsRoot *os.Root, rel, envRoot string) (*EnvRootClaim, o
 		}
 		return nil, nil, fmt.Errorf("execenv: open env root %s: %w", envRoot, err)
 	}
-	defer envRootHandle.Close()
-
 	info, err := envRootHandle.Stat(".")
 	if err != nil {
+		_ = envRootHandle.Close()
 		return nil, nil, fmt.Errorf("execenv: inspect env root %s: %w", envRoot, err)
 	}
 	if !info.IsDir() {
+		_ = envRootHandle.Close()
 		return nil, nil, nil
 	}
 
 	lock, err := envRootHandle.OpenFile(envRootLockFile, os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
+		_ = envRootHandle.Close()
 		return nil, nil, fmt.Errorf("execenv: open env root lock for %s: %w", envRoot, err)
 	}
 	locked, err := lockFileExclusiveNonBlocking(lock)
 	if err != nil {
 		lock.Close()
+		_ = envRootHandle.Close()
 		return nil, nil, fmt.Errorf("execenv: lock env root %s: %w", envRoot, err)
 	}
 	if !locked {
 		lock.Close()
+		_ = envRootHandle.Close()
 		return nil, nil, fmt.Errorf("execenv: reuse %s: %w", envRoot, ErrEnvRootBusy)
 	}
-	return &EnvRootClaim{rootDir: envRoot, lock: lock}, info, nil
+	return &EnvRootClaim{rootDir: envRoot, lock: lock, root: envRootHandle}, info, nil
 }
 
 // envRootOwnerFile records which workspace and task an env root belongs to:
@@ -1737,6 +1848,36 @@ func ReadEnvRootOwner(envRoot string) (*EnvRootOwner, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return &EnvRootOwner{}, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	trimmed := strings.TrimSpace(string(b))
+	if !strings.HasPrefix(trimmed, "{") {
+		return &EnvRootOwner{TaskID: trimmed}, nil
+	}
+	var owner EnvRootOwner
+	if err := json.Unmarshal(b, &owner); err != nil {
+		return nil, err
+	}
+	owner.TaskID = strings.TrimSpace(owner.TaskID)
+	owner.WorkspaceID = strings.TrimSpace(owner.WorkspaceID)
+	return &owner, nil
+}
+
+// ReadEnvRootOwnerRoot reads the owner marker through a pinned env root.
+func ReadEnvRootOwnerRoot(root *os.Root) (*EnvRootOwner, error) {
+	if root == nil {
+		return nil, errors.New("execenv: pinned env root is unavailable")
+	}
+	f, err := root.Open(envRootOwnerFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return &EnvRootOwner{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(f)
 	if err != nil {
 		return nil, err
 	}

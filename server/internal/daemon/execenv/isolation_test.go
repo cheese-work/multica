@@ -474,6 +474,74 @@ func TestLockEnvRootForReuseExcludesConcurrentContinuations(t *testing.T) {
 	}
 }
 
+func TestLockEnvRootForReuseExcludesAnotherProcess(t *testing.T) {
+	const rootEnv = "MULTICA_TEST_ENVROOT_LOCK_ROOT"
+	if root := os.Getenv(rootEnv); root != "" {
+		wsRoot, err := os.OpenRoot(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer wsRoot.Close()
+		envRoot := filepath.Join(root, "ws", "task")
+		claim, _, err := LockEnvRootForReuse(wsRoot, filepath.Join("ws", "task"), envRoot)
+		if err != nil || claim == nil {
+			t.Fatalf("child claim = %v, %v", claim, err)
+		}
+		defer claim.Release()
+		if err := os.WriteFile(filepath.Join(root, "ready"), []byte("ready"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(filepath.Join(root, "release")); err == nil {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("parent did not release helper process")
+	}
+
+	root := t.TempDir()
+	envRoot := filepath.Join(root, "ws", "task")
+	if err := os.MkdirAll(envRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestLockEnvRootForReuseExcludesAnotherProcess$")
+	cmd.Env = append(os.Environ(), rootEnv+"="+root)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = os.WriteFile(filepath.Join(root, "release"), []byte("release"), 0o600)
+		_ = cmd.Wait()
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(filepath.Join(root, "ready")); err == nil {
+			break
+		}
+		if cmd.ProcessState != nil {
+			t.Fatalf("helper exited before locking: %v", cmd.ProcessState)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.Stat(filepath.Join(root, "ready")); err != nil {
+		t.Fatalf("helper did not acquire claim: %v", err)
+	}
+	wsRoot, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wsRoot.Close()
+	claim, _, err := LockEnvRootForReuse(wsRoot, filepath.Join("ws", "task"), envRoot)
+	if err == nil {
+		if claim != nil {
+			claim.Release()
+		}
+		t.Fatal("parent acquired root while another process held its claim")
+	}
+}
+
 // TestPrepareIsolatedFailsLoudlyWhenPreclaimIsNotDeclared pins what happens if
 // a caller ever holds the claim but forgets EnvRootPreclaimed. Parent and
 // helper then contend for the same lock, and the important property is that

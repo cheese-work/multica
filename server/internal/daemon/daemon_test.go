@@ -5547,7 +5547,7 @@ func TestReportTaskResult_CompletedHitsCompleteEndpoint(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	d := &Daemon{client: NewClient(srv.URL), logger: slog.Default()}
-	d.reportTaskResult(context.Background(), "task-1", TaskResult{
+	d.reportTaskResult(context.Background(), "task-1", "workspace-1", TaskResult{
 		Status:     "completed",
 		Comment:    "all good",
 		BranchName: "agent/foo",
@@ -5568,6 +5568,121 @@ func TestReportTaskResult_CompletedHitsCompleteEndpoint(t *testing.T) {
 	}
 	if rec.payload["session_id"] != "ses-1" {
 		t.Errorf("session_id: got %v", rec.payload["session_id"])
+	}
+}
+
+func TestReportTaskResultReturnsAcknowledgedOutcome(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name           string
+		result         TaskResult
+		responseStatus int
+		want           terminalReportOutcome
+		wantPath       string
+	}{
+		{
+			name:           "complete",
+			result:         TaskResult{Status: "completed"},
+			responseStatus: http.StatusOK,
+			want:           terminalReportOutcomeCompleteAcknowledged,
+			wantPath:       "/complete",
+		},
+		{
+			name:           "fail",
+			result:         TaskResult{Status: "failed", Comment: "expected failure"},
+			responseStatus: http.StatusOK,
+			want:           terminalReportOutcomeFailAcknowledged,
+			wantPath:       "/fail",
+		},
+		{
+			name:           "rejected report is not acknowledged",
+			result:         TaskResult{Status: "completed"},
+			responseStatus: http.StatusBadRequest,
+			want:           terminalReportOutcomeNotAcknowledged,
+			wantPath:       "/complete",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !strings.HasSuffix(r.URL.Path, tc.wantPath) {
+					t.Errorf("terminal callback path = %q, want suffix %q", r.URL.Path, tc.wantPath)
+				}
+				w.WriteHeader(tc.responseStatus)
+			}))
+			t.Cleanup(srv.Close)
+
+			d := &Daemon{client: NewClient(srv.URL), logger: slog.Default()}
+			if got := d.reportTaskResult(context.Background(), "task-ack", "workspace-1", tc.result, slog.Default()); got != tc.want {
+				t.Fatalf("terminal outcome = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestReportTaskResultPersistsEnvRootForAcknowledgementReplay(t *testing.T) {
+	t.Parallel()
+	var got terminalTaskReport
+	d := &Daemon{
+		client: NewClient("http://unused"),
+		terminalReportSend: func(_ context.Context, report terminalTaskReport, _ []time.Duration) error {
+			got = report
+			return nil
+		},
+	}
+	result := TaskResult{Status: "completed", EnvRoot: filepath.Join(t.TempDir(), "env")}
+	if outcome := d.reportTaskResult(context.Background(), "task-receipt", "workspace-1", result, slog.Default()); outcome != terminalReportOutcomeCompleteAcknowledged {
+		t.Fatalf("terminal outcome = %q, want acknowledged completion", outcome)
+	}
+	if got.envRoot != result.EnvRoot {
+		t.Fatalf("terminal report env root = %q, want %q", got.envRoot, result.EnvRoot)
+	}
+}
+
+func TestAcknowledgeCancelledTaskRequiresAuthoritativeCancellationAndCleanup(t *testing.T) {
+	t.Parallel()
+	confirmed := true
+	unconfirmed := false
+	tests := []struct {
+		name       string
+		ackStatus  int
+		taskStatus string
+		cleanup    *bool
+		want       terminalReportOutcome
+	}{
+		{"cancelled and cleaned", http.StatusOK, "cancelled", &confirmed, terminalReportOutcomeCancelAcknowledged},
+		{"cancelled but cleanup unknown", http.StatusOK, "cancelled", nil, terminalReportOutcomeCancelCleanupUnconfirmed},
+		{"late no-op on completed task", http.StatusOK, "completed", &confirmed, terminalReportOutcomeNotAcknowledged},
+		{"ack rejected", http.StatusBadRequest, "", &confirmed, terminalReportOutcomeNotAcknowledged},
+		{"cancelled but cleanup failed", http.StatusOK, "cancelled", &unconfirmed, terminalReportOutcomeCancelCleanupUnconfirmed},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/cancel-ack"):
+					w.WriteHeader(tc.ackStatus)
+				case strings.HasSuffix(r.URL.Path, "/status"):
+					if tc.taskStatus == "" {
+						t.Errorf("unexpected status lookup after rejected acknowledgement")
+					}
+					_ = json.NewEncoder(w).Encode(map[string]string{"status": tc.taskStatus})
+				default:
+					t.Errorf("unexpected request path %q", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			d := &Daemon{client: NewClient(srv.URL), logger: slog.Default()}
+			got := d.acknowledgeCancelledTask(context.Background(), "task-cancel", TaskCancelAck{ProcessCleanupConfirmed: tc.cleanup}, slog.Default())
+			if got != tc.want {
+				t.Fatalf("cancel outcome = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -5619,7 +5734,7 @@ func TestReportTaskResult_CancelledParentStillReportsTerminalState(t *testing.T)
 			cancel()
 
 			d := &Daemon{client: NewClient(srv.URL), logger: slog.Default()}
-			d.reportTaskResult(ctx, "task-cancelled-parent", tc.result, slog.Default())
+			d.reportTaskResult(ctx, "task-cancelled-parent", "workspace-1", tc.result, slog.Default())
 
 			if got := calls.Load(); got != 1 {
 				t.Fatalf("terminal callback calls = %d, want 1", got)
@@ -5702,7 +5817,7 @@ func TestReportTaskResult_NonCompletedHitsFailEndpoint(t *testing.T) {
 			t.Cleanup(srv.Close)
 
 			d := &Daemon{client: NewClient(srv.URL), logger: slog.Default()}
-			d.reportTaskResult(context.Background(), "task-x", TaskResult{
+			d.reportTaskResult(context.Background(), "task-x", "workspace-1", TaskResult{
 				Status:             tc.status,
 				Comment:            tc.comment,
 				SessionID:          "ses-x",
@@ -5760,7 +5875,7 @@ func TestReportTaskResult_RetriesTransientCompleteThenSucceeds(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	d := &Daemon{client: NewClient(srv.URL), logger: slog.Default()}
-	d.reportTaskResult(context.Background(), "task-retry", TaskResult{
+	d.reportTaskResult(context.Background(), "task-retry", "workspace-1", TaskResult{
 		Status:  "completed",
 		Comment: "ok",
 	}, slog.Default())
@@ -5801,7 +5916,7 @@ func TestReportTaskResult_TransientCompleteExhaustedDoesNotFallback(t *testing.T
 	t.Cleanup(srv.Close)
 
 	d := &Daemon{client: NewClient(srv.URL), logger: slog.Default()}
-	d.reportTaskResult(context.Background(), "task-stuck", TaskResult{
+	d.reportTaskResult(context.Background(), "task-stuck", "workspace-1", TaskResult{
 		Status:  "completed",
 		Comment: "ok",
 	}, slog.Default())
@@ -5836,7 +5951,7 @@ func TestReportTaskResult_PermanentCompleteDoesNotReplaceOriginal(t *testing.T) 
 	t.Cleanup(srv.Close)
 
 	d := &Daemon{client: NewClient(srv.URL), logger: slog.Default()}
-	d.reportTaskResult(context.Background(), "task-bad", TaskResult{
+	d.reportTaskResult(context.Background(), "task-bad", "workspace-1", TaskResult{
 		Status:  "completed",
 		Comment: "ok",
 	}, slog.Default())
@@ -5871,7 +5986,7 @@ func TestReportTaskResult_CancelledParentStillPreservesPermanentCompletion(t *te
 	cancel()
 
 	d := &Daemon{client: NewClient(srv.URL), logger: slog.Default()}
-	d.reportTaskResult(ctx, "task-cancelled-fallback", TaskResult{
+	d.reportTaskResult(ctx, "task-cancelled-fallback", "workspace-1", TaskResult{
 		Status:  "completed",
 		Comment: "ok",
 	}, slog.Default())

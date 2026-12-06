@@ -408,7 +408,7 @@ func TestTimeoutCheckpointProbeTimeoutStillSendsTheFail(t *testing.T) {
 		t.Fatalf("actions lost on probe failure: %+v", res.TimeoutCheckpoint)
 	}
 
-	d.reportTaskResult(t.Context(), "task-1", res, d.logger)
+	d.reportTaskResult(t.Context(), "task-1", "workspace-1", res, d.logger)
 	mu.Lock()
 	defer mu.Unlock()
 	if body == nil {

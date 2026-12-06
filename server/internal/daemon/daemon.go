@@ -286,6 +286,16 @@ const (
 	terminalTaskReportTimeout = 6 * time.Minute
 )
 
+type terminalReportOutcome string
+
+const (
+	terminalReportOutcomeNotAcknowledged          terminalReportOutcome = "not_acknowledged"
+	terminalReportOutcomeCompleteAcknowledged     terminalReportOutcome = "complete_acknowledged"
+	terminalReportOutcomeFailAcknowledged         terminalReportOutcome = "fail_acknowledged"
+	terminalReportOutcomeCancelAcknowledged       terminalReportOutcome = "cancel_acknowledged"
+	terminalReportOutcomeCancelCleanupUnconfirmed terminalReportOutcome = "cancel_acknowledged_cleanup_unconfirmed"
+)
+
 // terminalTaskReport is the single daemon-side representation of a terminal
 // callback. Keeping every complete/fail path behind this value and
 // reportTerminalTask gives the durable outbox one insertion point without
@@ -293,6 +303,8 @@ const (
 type terminalTaskReport struct {
 	kind           terminalTaskReportKind
 	taskID         string
+	workspaceID    string
+	envRoot        string
 	output         string
 	branchName     string
 	errorMessage   string
@@ -6689,6 +6701,44 @@ func (d *Daemon) watchTaskCancellation(ctx context.Context, taskID string, pollI
 }
 
 func (d *Daemon) handleTask(ctx context.Context, task Task, slot *taskSlotLease) {
+	var terminalResult TaskResult
+	var terminalOutcome terminalReportOutcome
+	var writeTerminalMeta bool
+	var terminalLogger *slog.Logger
+	defer func() {
+		if terminalLogger == nil || terminalResult.EnvRoot == "" {
+			return
+		}
+		meta, ok := gcMetaForTask(task)
+		if !ok {
+			return
+		}
+		if assignment, _ := localDirectoryAssignmentForTask(task, d.cfg.DaemonID); assignment != nil && !assignment.UsesWorktree() {
+			meta.LocalDirectory = true
+		}
+		if writeTerminalMeta || terminalOutcome == terminalReportOutcomeCompleteAcknowledged || terminalOutcome == terminalReportOutcomeFailAcknowledged || terminalOutcome == terminalReportOutcomeCancelAcknowledged {
+			if err := execenv.WriteGCMeta(terminalResult.EnvRoot, meta, terminalLogger); err != nil {
+				terminalLogger.Warn("write gc meta failed (non-fatal)", "error", err)
+			} else if meta.Kind == execenv.GCKindIssue && !meta.LocalDirectory {
+				d.environments.reportDeclared(ctx, task.ID, terminalResult.EnvRoot)
+			}
+		}
+		var disposition string
+		switch terminalOutcome {
+		case terminalReportOutcomeCompleteAcknowledged:
+			disposition = "completed"
+		case terminalReportOutcomeFailAcknowledged:
+			disposition = "failed"
+		case terminalReportOutcomeCancelAcknowledged:
+			disposition = "cancelled"
+		default:
+			return
+		}
+		d.postTaskTerminalTrim(execenv.TerminalReceipt{
+			TaskID: task.ID, WorkspaceID: task.WorkspaceID, EnvRoot: terminalResult.EnvRoot,
+			Disposition: disposition, AcknowledgedAt: time.Now().UTC(),
+		}, meta)
+	}()
 	d.mu.Lock()
 	rt, tracked := d.runtimeIndex[task.RuntimeID]
 	d.mu.Unlock()
@@ -6721,6 +6771,7 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot *taskSlotLease)
 	// a millisecond timestamp that only advances every ~65s, so concurrent
 	// tasks routinely share one (#7326).
 	taskLog := d.logger.With("task", task.ID)
+	terminalLogger = taskLog
 	phaseRecorder := newTaskPhaseRecorder(taskLog.With("task_id", task.ID, "runtime_id", task.RuntimeID), time.Now)
 	ctx = withTaskPhaseRecorder(ctx, phaseRecorder)
 	phaseRecorder.Mark(taskPhaseClaimed)
@@ -6812,6 +6863,7 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot *taskSlotLease)
 	}()
 
 	result, err := d.runner.run(runCtx, task, provider, slot.index, taskLog)
+	terminalResult = result
 	if errors.Is(err, errStartClaimRejected) {
 		// The row belongs to another claim (or is terminal). A task-id-only
 		// failure callback from this stale delivery could kill its new owner.
@@ -6869,9 +6921,7 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot *taskSlotLease)
 		// pointer (MUL-8188).
 		ack := taskCancelAcknowledgement(result, err, provider)
 		ack.CancelAckProof = task.CancelAckProof
-		if ackErr := d.client.AckTaskCancelled(finalCtx, task.ID, ack); ackErr != nil {
-			taskLog.Warn("cancel ack failed; server sweeper will finalize", "error", ackErr)
-		}
+		terminalOutcome = d.acknowledgeCancelledTask(finalCtx, task.ID, ack, taskLog)
 		return
 	default:
 	}
@@ -6888,6 +6938,8 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot *taskSlotLease)
 		if failErr := d.reportTerminalTask(ctx, terminalTaskReport{
 			kind:             terminalTaskReportFail,
 			taskID:           task.ID,
+			workspaceID:      task.WorkspaceID,
+			envRoot:          result.EnvRoot,
 			errorMessage:     err.Error(),
 			branchName:       result.BranchName,
 			workDir:          result.WorkDir,
@@ -6897,6 +6949,8 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot *taskSlotLease)
 			usage:            result.undeliveredUsage,
 		}); failErr != nil {
 			taskLog.Error("fail task callback failed", "error", failErr)
+		} else {
+			terminalOutcome = terminalReportOutcomeFailAcknowledged
 		}
 		return
 	}
@@ -6931,9 +6985,7 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot *taskSlotLease)
 		// them.
 		ack := taskCancelAcknowledgement(result, nil, provider)
 		ack.CancelAckProof = task.CancelAckProof
-		if ackErr := d.client.AckTaskCancelled(finalCtx, task.ID, ack); ackErr != nil {
-			taskLog.Warn("cancel ack failed; server sweeper will finalize", "error", ackErr)
-		}
+		terminalOutcome = d.acknowledgeCancelledTask(finalCtx, task.ID, ack, taskLog)
 		return
 	}
 
@@ -6947,39 +6999,32 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot *taskSlotLease)
 		result.Comment = "daemon shut down while task was in flight"
 	}
 
-	d.reportTaskResult(ctx, task.ID, result, taskLog)
+	terminalOutcome = d.reportTaskResult(ctx, task.ID, task.WorkspaceID, result, taskLog)
 
 	// Write GC metadata after the task finishes so the periodic GC loop
 	// can look up the parent record (issue / chat session / autopilot run /
 	// task itself for quick-create) later. Written last so that a mid-task
 	// crash leaves the directory as an orphan (cleaned up by GCOrphanTTL).
-	if result.EnvRoot != "" {
-		if meta, ok := gcMetaForTask(task); ok {
-			// A local_directory project_resource matched this daemon
-			// means the agent ran in the user's own tree. Stamp the
-			// meta so the GC loop never tries to RemoveAll envRoot's
-			// sibling workdir (which is the user's path) or the envRoot
-			// itself (we want output/ and logs/ to linger for forensic
-			// access).
-			//
-			// Worktree mode is excluded: its workdir is a disposable
-			// worktree INSIDE envRoot, already removed by Finalize, and
-			// the deliverable lives on as a branch in the user's repo.
-			// Stamping it would hand every worktree task a permanently
-			// exempt env root, so the directory would accumulate one env
-			// root per task forever — the exact cost the exemption was
-			// meant to trade away for a user's own files.
-			if assignment, _ := localDirectoryAssignmentForTask(task, d.cfg.DaemonID); assignment != nil && !assignment.UsesWorktree() {
-				meta.LocalDirectory = true
-			}
-			if err := execenv.WriteGCMeta(result.EnvRoot, meta, taskLog); err != nil {
-				taskLog.Warn("write gc meta failed (non-fatal)", "error", err)
-			}
-			if meta.Kind == execenv.GCKindIssue && !meta.LocalDirectory {
-				d.environments.reportDeclared(ctx, task.ID, result.EnvRoot)
-			}
-		}
+	writeTerminalMeta = true
+}
+
+func (d *Daemon) acknowledgeCancelledTask(ctx context.Context, taskID string, ack TaskCancelAck, taskLog *slog.Logger) terminalReportOutcome {
+	cleanupConfirmed := ack.ProcessCleanupConfirmed != nil && *ack.ProcessCleanupConfirmed
+	if err := d.client.AckTaskCancelled(ctx, taskID, ack); err != nil {
+		taskLog.Warn("cancel ack failed; server sweeper will finalize", "error", err)
+		return terminalReportOutcomeNotAcknowledged
 	}
+	status, err := d.client.GetTaskStatus(ctx, taskID)
+	if err != nil || status != "cancelled" {
+		taskLog.Warn("cancel acknowledgement is not authoritative for cleanup",
+			"status", status, "error", err)
+		return terminalReportOutcomeNotAcknowledged
+	}
+	if !cleanupConfirmed {
+		taskLog.Warn("cancel acknowledgement cannot authorize post-task trim: process cleanup is unconfirmed")
+		return terminalReportOutcomeCancelCleanupUnconfirmed
+	}
+	return terminalReportOutcomeCancelAcknowledged
 }
 
 // worktreePreservedError marks a task error that must survive the cancel path:
@@ -7387,13 +7432,15 @@ func (d *Daemon) acquireLocalDirectoryLockIfNeeded(ctx context.Context, task Tas
 // the agent may have built a real session before getting stuck, and we want
 // the next chat turn to resume there rather than start over and "forget"
 // the conversation.
-func (d *Daemon) reportTaskResult(ctx context.Context, taskID string, result TaskResult, taskLog *slog.Logger) {
+func (d *Daemon) reportTaskResult(ctx context.Context, taskID, workspaceID string, result TaskResult, taskLog *slog.Logger) terminalReportOutcome {
 	switch result.Status {
 	case "completed":
 		taskLog.Info("task completed", "status", result.Status)
 		err := d.reportTerminalTask(ctx, terminalTaskReport{
 			kind:                  terminalTaskReportComplete,
 			taskID:                taskID,
+			workspaceID:           workspaceID,
+			envRoot:               result.EnvRoot,
 			output:                result.Comment,
 			branchName:            result.BranchName,
 			sessionID:             result.SessionID,
@@ -7407,13 +7454,14 @@ func (d *Daemon) reportTaskResult(ctx context.Context, taskID string, result Tas
 			usage:                 result.undeliveredUsage,
 		})
 		if err == nil {
-			return
+			return terminalReportOutcomeCompleteAcknowledged
 		}
 		// The original completion is already durable. Never overwrite it with a
 		// synthetic failure: a temporary auth/config skew can make a 4xx recover
 		// after restart just as a transport outage can make a 5xx recover, and the
 		// user's successful output must remain authoritative in both cases.
 		taskLog.Error("complete task callback not acknowledged; durable report remains queued", "error", err)
+		return terminalReportOutcomeNotAcknowledged
 	default:
 		failureReason := result.FailureReason
 		if failureReason == "" {
@@ -7437,6 +7485,8 @@ func (d *Daemon) reportTaskResult(ctx context.Context, taskID string, result Tas
 		if err := d.reportTerminalTask(ctx, terminalTaskReport{
 			kind:           terminalTaskReportFail,
 			taskID:         taskID,
+			workspaceID:    workspaceID,
+			envRoot:        result.EnvRoot,
 			errorMessage:   result.Comment,
 			sessionID:      result.SessionID,
 			workDir:        result.WorkDir,
@@ -7454,7 +7504,9 @@ func (d *Daemon) reportTaskResult(ctx context.Context, taskID string, result Tas
 			usage:                 result.undeliveredUsage,
 		}); err != nil {
 			taskLog.Error("report failed task failed", "error", err)
+			return terminalReportOutcomeNotAcknowledged
 		}
+		return terminalReportOutcomeFailAcknowledged
 	}
 }
 
