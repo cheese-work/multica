@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -204,6 +205,54 @@ func TestTaskTokenWriteScopeExactTimelinePostIsReadOnly(t *testing.T) {
 		if st, reached := scoped(t, "on", f.taskID, f.agentID, c.method, c.path, map[string]any{}, nil); st != http.StatusForbidden || reached {
 			t.Errorf("%s %s: status %d reached %v, want 403 and no handler", c.method, c.path, st, reached)
 		}
+	}
+}
+
+func TestTaskTokenTimelineReadRunsHandlerWithoutMutation(t *testing.T) {
+	f := newWriteScopeFixture(t)
+	if _, err := testPool.Exec(context.Background(), `UPDATE issue SET status='in_progress' WHERE id=$1`, f.own); err != nil {
+		t.Fatal(err)
+	}
+	var beforeRevision int
+	if err := testPool.QueryRow(context.Background(), `SELECT revision FROM issue WHERE id=$1`, f.own).Scan(&beforeRevision); err != nil {
+		t.Fatal(err)
+	}
+	body := map[string]any{"window": map[string]any{
+		"from": time.Now().Add(-day).UTC().Format(time.RFC3339Nano),
+		"to":   time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano),
+	}}
+	req := newRequestAs(testUserID, http.MethodPost, "/api/issues/timeline", body)
+	req.Header.Set("X-Actor-Source", "task_token")
+	req.Header.Set("X-Task-Token-Purpose", "agent_task")
+	req.Header.Set("X-Agent-ID", f.agentID)
+	req.Header.Set("X-Task-ID", f.taskID)
+	w := httptest.NewRecorder()
+	testHandler.TaskTokenWriteScope(TaskWriteScopeOn)(http.HandlerFunc(testHandler.ListIssueActualTimeline)).ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("timeline task-token read: %d %s", w.Code, w.Body.String())
+	}
+	var result struct {
+		Issues []map[string]any `json:"issues"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, issue := range result.Issues {
+		if issue["issue_id"] == f.own {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("authorized task-token timeline omitted visible issue %s", f.own)
+	}
+	var afterRevision int
+	if err := testPool.QueryRow(context.Background(), `SELECT revision FROM issue WHERE id=$1`, f.own).Scan(&afterRevision); err != nil {
+		t.Fatal(err)
+	}
+	if afterRevision != beforeRevision {
+		t.Errorf("timeline read changed issue revision: before=%d after=%d", beforeRevision, afterRevision)
 	}
 }
 
