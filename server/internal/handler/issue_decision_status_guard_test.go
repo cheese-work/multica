@@ -417,10 +417,10 @@ func TestIssueDecisionStatusGuardPreMergeCardAutoWithdrawnOnDefaultBranchPRMerge
 
 func TestIssueDecisionStatusGuardKeepsNonMergeCardsOpenAfterPRMerge(t *testing.T) {
 	cases := []struct {
-		name      string
-		class     string
-		decision  string
-		nonMain   bool
+		name       string
+		class      string
+		decision   string
+		nonMain    bool
 		secondOpen bool
 	}{
 		{name: "deploy card stays open", class: "deploy", decision: "Approve production deploy after PR #42 merges?"},
