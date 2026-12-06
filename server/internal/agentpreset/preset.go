@@ -35,7 +35,7 @@ const (
 	ReasonThinkingLevel = "thinking_level"
 	ReasonServiceTier   = "service_tier"
 	ReasonModel         = "model"
-	ReasonLabLock       = "lab_lock"
+	ReasonLab           = "lab"
 )
 
 // Preset is one agent_preset row. A nil field inherits the agent row. For
@@ -195,7 +195,7 @@ func Effective(a Agent, labs Labs, p Preset) (Settings, string) {
 		// unlisted base has no lock; the vote gate already treats an unlisted
 		// pair as not independent. An inherited model passes by construction.
 		if baseLab := labs[a.Provider+"/"+a.Model]; baseLab != "" && labs[a.Provider+"/"+*p.Model] != baseLab {
-			return Settings{}, ReasonLabLock
+			return Settings{}, ReasonLab
 		}
 		s.Model = *p.Model
 	}
