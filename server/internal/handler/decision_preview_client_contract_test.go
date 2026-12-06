@@ -80,6 +80,12 @@ func serverPreviewTypes(t *testing.T) map[string]bool {
 			} else {
 				t.Fatalf("cannot resolve case %s to a string constant", e.Name)
 			}
+		case *ast.SelectorExpr:
+			if pkg, ok := e.X.(*ast.Ident); ok && pkg.Name == "decisionaction" && e.Sel.Name == "GitHubRepoCreate" {
+				server["github.repo.create"] = true
+			} else {
+				t.Fatalf("cannot resolve case %s.%s to a string constant", pkgName(e.X), e.Sel.Name)
+			}
 		}
 	}
 	if len(server) == 0 {
@@ -87,6 +93,13 @@ func serverPreviewTypes(t *testing.T) map[string]bool {
 	}
 
 	return server
+}
+
+func pkgName(expr ast.Expr) string {
+	if ident, ok := expr.(*ast.Ident); ok {
+		return ident.Name
+	}
+	return "<expression>"
 }
 
 // clientTypeList reads the string array `name` from the web client's preview module.
