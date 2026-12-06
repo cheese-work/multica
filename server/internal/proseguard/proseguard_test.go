@@ -801,3 +801,41 @@ func TestProseGuardFailureDispositions(t *testing.T) {
 		})
 	}
 }
+
+func TestProseGuardPolicyLockdownMapsToShadow(t *testing.T) {
+	wd := t.TempDir()
+	evDir := filepath.Join(t.TempDir(), "evidence")
+	badPolicy := filepath.Join(t.TempDir(), "tampered-policy.json")
+	if err := os.WriteFile(badPolicy, []byte(`{"version":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{
+		"MULTICA_TASK_ID":  "11111111-1111-4111-8111-111111111111",
+		"MULTICA_AGENT_ID": "22222222-2222-4222-8222-222222222222",
+		guard.PolicyEnv:    badPolicy,
+		guard.PolicySHAEnv: strings.Repeat("0", 64),
+		EvidenceDirEnv:     evDir,
+	}
+	ev := &Evaluator{Getenv: envLookup(env), WorkDir: wd}
+	mode, lockdown := ev.Mode()
+	if !lockdown || mode != ModeShadow {
+		t.Fatalf("Mode() = (%q, %v), want (%q, true)", mode, lockdown, ModeShadow)
+	}
+	st := ev.Status()
+	if st.Mode != ModeShadow || !st.Lockdown || st.Error == nil || st.Error.Code != "policy-lockdown" {
+		t.Fatalf("Status() = %+v, want shadow lockdown with policy-lockdown error", st)
+	}
+	resp, err := ev.Check(context.Background(), "MUL-1", []Candidate{{
+		ID:       "0",
+		Route:    "cli.issue.comment.add",
+		Kind:     KindComment,
+		Bytes:    []byte("Blocker report on managed run.\n"),
+		HasBytes: true,
+	}})
+	if err != nil {
+		t.Fatalf("lockdown Check() returned error %v, want publish in shadow", err)
+	}
+	if resp == nil || resp.Disposition != DispositionPublish || resp.Evaluation != EvalCheckerError || resp.Error == nil || resp.Error.Code != "policy-lockdown" {
+		t.Fatalf("lockdown Check() response = %+v, want publish + checker-error(policy-lockdown)", resp)
+	}
+}

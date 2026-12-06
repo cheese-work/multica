@@ -1154,3 +1154,70 @@ func TestProseGuardCLIGuardNonBypassAndDiagnostics(t *testing.T) {
 		}
 	})
 }
+
+func TestProseGuardCLIPolicyLockdownPublishesCommentAndRecordsError(t *testing.T) {
+	const issueUUID = "11111111-1111-4111-8111-111111111111"
+	const commentUUID = "22222222-2222-4222-8222-222222222222"
+
+	fx := setupCLIProseEnv(t, proseguard.ModeOff, nil, true)
+	// Corrupt MULTICA_GUARD_POLICY_SHA256 so guard.PolicyFromEnv enters lockdown (even with no prose block).
+	noProsePolicy := filepath.Join(t.TempDir(), "no-prose-policy.json")
+	if err := os.WriteFile(noProsePolicy, []byte(`{"version":1,"plugins":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(guard.PolicyEnv, noProsePolicy)
+	t.Setenv(guard.PolicySHAEnv, strings.Repeat("f", 64))
+
+	var commentPostCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && (r.URL.Path == "/api/issues/"+issueUUID || r.URL.Path == "/api/issues/MUL-101"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": issueUUID, "identifier": "MUL-101"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/issues/"+issueUUID+"/comments/idempotent":
+			http.NotFound(w, r)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/issues/"+issueUUID+"/comments":
+			commentPostCount.Add(1)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": commentUUID, "content": "Blocker report."})
+		default:
+			t.Errorf("unexpected server call: %s %s", r.Method, r.URL.String())
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("MULTICA_SERVER_URL", srv.URL)
+
+	resetCobraFlags(t, issueCommentAddCmd)
+	replyFile := writeWorkdirFile(t, "lockdown-reply.md", "Guard policy verification failed on this host.\n")
+	_ = issueCommentAddCmd.Flags().Set("content-file", replyFile)
+	_ = issueCommentAddCmd.Flags().Set("output", "json")
+
+	if _, err := captureStdout(t, func() error {
+		return runIssueCommentAdd(issueCommentAddCmd, []string{"MUL-101"})
+	}); err != nil {
+		t.Fatalf("clean issue comment add under policy lockdown failed: %v", err)
+	}
+	if commentPostCount.Load() != 1 {
+		t.Fatalf("commentPostCount = %d, want 1", commentPostCount.Load())
+	}
+
+	entries, err := os.ReadDir(fx.evidenceDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("evidence entries = %d (err=%v), want 1", len(entries), err)
+	}
+	evBytes, err := os.ReadFile(filepath.Join(fx.evidenceDir, entries[0].Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var evRec map[string]any
+	if err := json.Unmarshal(evBytes, &evRec); err != nil {
+		t.Fatalf("unmarshal evidence JSON: %v", err)
+	}
+	if evRec["mode"] != proseguard.ModeShadow || evRec["evaluation"] != proseguard.EvalCheckerError || evRec["disposition"] != proseguard.DispositionPublish {
+		t.Fatalf("unexpected lockdown evidence record: %+v", evRec)
+	}
+	errMap, _ := evRec["error"].(map[string]any)
+	if errMap == nil || errMap["code"] != "policy-lockdown" {
+		t.Fatalf("expected error.code=policy-lockdown in evidence, got %+v", evRec["error"])
+	}
+}

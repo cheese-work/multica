@@ -397,7 +397,9 @@ func (ev *Evaluator) buildRunContext(issue string, managed bool) RunContext {
 }
 
 // Mode returns the effective prose mode ("off", "shadow", or "deny") and whether
-// the policy is locked down due to a policy verification failure.
+// the policy is locked down due to a policy verification failure. Policy lockdown
+// maps to "shadow" so managed Multica CLI writes can still report blockers while
+// recording a policy-lockdown checker error that blocks promotion.
 func (ev *Evaluator) Mode() (mode string, lockdown bool) {
 	pol := ev.Policy
 	if pol == nil {
@@ -405,7 +407,7 @@ func (ev *Evaluator) Mode() (mode string, lockdown bool) {
 		ev.Policy = pol
 	}
 	if pol.Lockdown() {
-		return ModeDeny, true
+		return ModeShadow, true
 	}
 	if pol == nil || pol.Prose == nil || pol.Prose.Mode == "" {
 		return ModeOff, false
@@ -474,11 +476,11 @@ func (ev *Evaluator) Check(ctx context.Context, issue string, candidates []Candi
 	if lockdown {
 		msg := ev.PolicyWarn
 		if msg == "" {
-			msg = "proseguard: workspace guard policy failed verification; refusing managed publication"
+			msg = "proseguard: workspace guard policy failed verification; recording shadow checker error"
 		}
-		resp := ev.syntheticTopError(ModeDeny, runCtx, "policy-lockdown", msg, candidates)
+		resp := ev.syntheticTopError(mode, runCtx, "policy-lockdown", msg, candidates)
 		_ = ev.writeLogsAndEvidence(resp, candidates)
-		return resp, &RefusedError{Message: msg, Response: resp}
+		return resp, nil
 	}
 
 	if len(candidates) == 0 {
@@ -1402,13 +1404,16 @@ func firstLineTrim(s string, max int) string {
 }
 
 // WillEvaluate reports whether the current environment and policy require running
-// prose preflight evaluation (managed run with shadow/deny mode or policy lockdown).
+// the Python prose checker (managed run in shadow or deny mode without lockdown).
 func (ev *Evaluator) WillEvaluate() bool {
 	if !IsManagedRun(ev.getenv) {
 		return false
 	}
 	mode, lockdown := ev.Mode()
-	return lockdown || mode == ModeShadow || mode == ModeDeny
+	if lockdown {
+		return false
+	}
+	return mode == ModeShadow || mode == ModeDeny
 }
 
 // StatusReport summarizes the delivered prose policy and local checker bundle

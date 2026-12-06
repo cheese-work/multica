@@ -64,8 +64,8 @@ func newCLIProseEvaluator(cmd *cobra.Command) *proseguard.Evaluator {
 }
 
 // cliProseWillEvaluate reports whether the current CLI call is inside a managed
-// agent run with prose policy set to shadow, deny, or lockdown. Human calls and
-// default-off runs return false without starting Python or making extra API reads.
+// agent run with prose policy set to shadow or deny (excluding policy lockdown,
+// which short-circuits in Check without running Python or extra API reads).
 func cliProseWillEvaluate(cmd *cobra.Command) bool {
 	if !proseguard.IsManagedRun(os.Getenv) {
 		return false
