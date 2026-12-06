@@ -132,6 +132,19 @@ func TestChainSameOwnerFlagOnSuppressesRunAndReturnsBrief(t *testing.T) {
 	}
 }
 
+func TestSameOwnerMoveWithoutHandoffAdvancesRunStep(t *testing.T) {
+	f := newChainFixture(t, chainCase{flag: true})
+
+	f.moveAs(t, f.runHeaders(), map[string]any{"status": "blocked"}).Want(http.StatusOK)
+	f.moveAs(t, f.runHeaders(), map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+
+	var step string
+	dbfx.QueryRow(t, `SELECT workflow_step FROM agent_task_queue WHERE id = $1`, f.taskID).Scan(&step)
+	if step != "in_progress" {
+		t.Fatalf("run step = %q, want in_progress after two same-owner moves", step)
+	}
+}
+
 // A different final assignee is a different owner: its run starts.
 func TestChainSameOwnerOtherAgentStartsRun(t *testing.T) {
 	f := newChainFixture(t, chainCase{
