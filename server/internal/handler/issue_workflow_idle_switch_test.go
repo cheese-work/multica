@@ -46,6 +46,8 @@ func newIdleSwitchCase(t *testing.T, status string) idleSwitchCase {
 	full := createTestWorkflowSteps(t, "Full shape "+workflowTestSuffix(), steps(map[string][]map[string]any{
 		"in_progress": {{"to": "agent_review", "guard": "pr.merged", "timeout": "72h", "on_timeout": "blocked"}},
 	}))
+	// Keep this routing fixture budget-neutral across the switch.
+	dbfx.Exec(t, `UPDATE issue_workflow SET run_budget_since = (SELECT run_budget_since FROM issue_workflow WHERE id = $1) WHERE id = $2`, quick.ID, full.ID)
 	for _, key := range quickStatuses {
 		setWorkflowHandoff(t, full.ID, key, handToAgent(handler, "Full workflow step "+key)).Want(200)
 	}
