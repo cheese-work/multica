@@ -1784,6 +1784,7 @@ func (s *TaskService) enqueueIssueTaskWithCommentPlan(ctx context.Context, issue
 	params.FreshRerun = pgtype.Bool{Bool: freshRerun, Valid: true}
 	var task db.AgentTaskQueue
 	txCtx, notifyAfterCommit := deferEnqueuedTaskHook(ctx)
+	txCtx, absorbedCancelled := withAbsorbedCancelledCollector(txCtx)
 	err = s.runInTx(ctx, func(qtx *db.Queries) (err error) {
 		task, err = s.insertPreparedIssueTask(txCtx, qtx, issue, params, fireAt, origin)
 		return err
@@ -1791,6 +1792,9 @@ func (s *TaskService) enqueueIssueTaskWithCommentPlan(ctx context.Context, issue
 	if err == nil {
 		notifyAfterCommit()
 		s.RecordHumanDelegation(ctx, attr)
+		if len(absorbedCancelled.tasks) > 0 {
+			s.BroadcastCancelledTasks(ctx, util.UUIDToString(issue.WorkspaceID), absorbedCancelled.tasks)
+		}
 		if !fireAt.Valid {
 			s.PublishTaskEnqueued(ctx, task)
 		}
@@ -1971,6 +1975,13 @@ func (s *TaskService) insertPreparedIssueTask(ctx context.Context, queries *db.Q
 		}
 	} else {
 		task, err = createAgentTask(ctx, queries, createParams, origin)
+		if err == nil {
+			var absorbed []db.AgentTaskQueue
+			task, absorbed, err = absorbQueuedCommentSiblingsInTx(ctx, queries, task)
+			if err == nil {
+				recordAbsorbedCancelledTasks(ctx, absorbed)
+			}
+		}
 	}
 	// Upstream blocker release: a task admitted here consumes the pending
 	// blockers_done wakeup in the same transaction, so the scheduler cannot wake
@@ -2108,6 +2119,11 @@ func (s *TaskService) enqueuePreparedInTx(ctx context.Context, queries *db.Queri
 	if err != nil {
 		return task, err
 	}
+	task, absorbed, err := absorbQueuedCommentSiblingsInTx(ctx, queries, task)
+	if err != nil {
+		return db.AgentTaskQueue{}, err
+	}
+	recordAbsorbedCancelledTasks(ctx, absorbed)
 	// A task admitted here consumes the pending blockers_done release in the
 	// same transaction (R16-2), like insertPreparedIssueTask.
 	if origin != OriginNamed {
@@ -2177,6 +2193,7 @@ func (s *TaskService) enqueueMentionTaskWithCommentPlan(ctx context.Context, iss
 		trigger = "squad leader callback"
 	}
 	var task db.AgentTaskQueue
+	txCtx, absorbedCancelled := withAbsorbedCancelledCollector(ctx)
 	if workflowHandoff {
 		// A stage handoff is a deferred row beside an occupied leader slot; it
 		// has its own transaction and de-dup (workflow_squad_handoff.go).
@@ -2184,13 +2201,16 @@ func (s *TaskService) enqueueMentionTaskWithCommentPlan(ctx context.Context, iss
 	} else {
 		err = s.runInTx(ctx, func(qtx *db.Queries) error {
 			var err error
-			task, err = s.enqueuePreparedInTx(ctx, qtx, issue, params, origin, trigger)
+			task, err = s.enqueuePreparedInTx(txCtx, qtx, issue, params, origin, trigger)
 			return err
 		})
 	}
 	if err == nil {
 		// After commit: the hook reads the row through the pool.
 		notifyTaskEnqueued(ctx, task)
+		if len(absorbedCancelled.tasks) > 0 {
+			s.BroadcastCancelledTasks(ctx, util.UUIDToString(issue.WorkspaceID), absorbedCancelled.tasks)
+		}
 	}
 	if err != nil {
 		if isDuplicatePendingTaskErr(err) || errors.Is(err, ErrDuplicatePendingTask) {

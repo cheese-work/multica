@@ -148,6 +148,287 @@ func (q *Queries) AcknowledgeExhaustedDelegatedFailureRecovery(ctx context.Conte
 	return i, err
 }
 
+const appendCoalescedCommentsToTask = `-- name: AppendCoalescedCommentsToTask :one
+UPDATE agent_task_queue
+SET coalesced_comment_ids = (
+        SELECT COALESCE(array_agg(DISTINCT e), '{}')
+        FROM unnest(coalesced_comment_ids || $1::uuid[]) AS e
+        WHERE e IS NOT NULL AND e IS DISTINCT FROM trigger_comment_id
+    )
+WHERE id = $2
+RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, completed_at, result, error, created_at, context, runtime_id, session_id, work_dir, trigger_comment_id, chat_session_id, autopilot_run_id, attempt, max_attempts, parent_task_id, failure_reason, trigger_summary, force_fresh_session, is_leader_task, wait_reason, initiator_user_id, handoff_note, prepare_lease_expires_at, squad_id, runtime_mcp_overlay, escalation_for_task_id, fire_at, originator_user_id, runtime_connected_apps, coalesced_comment_ids, delivered_comment_ids, chat_input_task_id, chat_finalize_deferred_at, originator_source, delegated_from_task_id, retry_of_task_id, rerun_of_task_id, rule_version_id, trigger_evidence_kind, trigger_evidence_ref_id, accountable_user_id, session_rollout_missing, retired_session_id, quick_actions_disabled, regenerate_quick_actions_for, branch_name, durable_work_dir, channel_context_revision, comment_thread_id, cancelled_by_type, cancelled_by_id, cancelled_by_name, issue_snapshot, context_tokens, context_window, task_kind, compact_reason, compact_trigger_tokens, workflow_step, claimed_model, chat_compaction_epoch, preset_name, preset_source, preset_skips, claimed_thinking_level, claimed_service_tier, claimed_context_args, cancel_acked_at, stop_unconfirmed_at, pull_request_id, replacement_released_at, stop_hold_issue_wide, taint_ids, applied_model, applied_thinking_level, applied_service_tier, applied_context_args, applied_reported_at, external_read, purpose, cancel_ack_reason, source_chat_session_id, trigger_kind, handoff_dispatch_id, first_dispatched_at, usage_squad_id, doc_id, doc_thread_id, doc_comment_id
+`
+
+type AppendCoalescedCommentsToTaskParams struct {
+	CommentIds []pgtype.UUID `json:"comment_ids"`
+	TaskID     pgtype.UUID   `json:"task_id"`
+}
+
+// CHE-11109: append absorbed comment IDs onto a queued task's
+// coalesced_comment_ids without altering its trigger, kind, step, or
+// attribution.
+func (q *Queries) AppendCoalescedCommentsToTask(ctx context.Context, arg AppendCoalescedCommentsToTaskParams) (AgentTaskQueue, error) {
+	row := q.db.QueryRow(ctx, appendCoalescedCommentsToTask, arg.CommentIds, arg.TaskID)
+	var i AgentTaskQueue
+	err := row.Scan(
+		&i.ID,
+		&i.AgentID,
+		&i.IssueID,
+		&i.Status,
+		&i.Priority,
+		&i.DispatchedAt,
+		&i.StartedAt,
+		&i.CompletedAt,
+		&i.Result,
+		&i.Error,
+		&i.CreatedAt,
+		&i.Context,
+		&i.RuntimeID,
+		&i.SessionID,
+		&i.WorkDir,
+		&i.TriggerCommentID,
+		&i.ChatSessionID,
+		&i.AutopilotRunID,
+		&i.Attempt,
+		&i.MaxAttempts,
+		&i.ParentTaskID,
+		&i.FailureReason,
+		&i.TriggerSummary,
+		&i.ForceFreshSession,
+		&i.IsLeaderTask,
+		&i.WaitReason,
+		&i.InitiatorUserID,
+		&i.HandoffNote,
+		&i.PrepareLeaseExpiresAt,
+		&i.SquadID,
+		&i.RuntimeMcpOverlay,
+		&i.EscalationForTaskID,
+		&i.FireAt,
+		&i.OriginatorUserID,
+		&i.RuntimeConnectedApps,
+		&i.CoalescedCommentIds,
+		&i.DeliveredCommentIds,
+		&i.ChatInputTaskID,
+		&i.ChatFinalizeDeferredAt,
+		&i.OriginatorSource,
+		&i.DelegatedFromTaskID,
+		&i.RetryOfTaskID,
+		&i.RerunOfTaskID,
+		&i.RuleVersionID,
+		&i.TriggerEvidenceKind,
+		&i.TriggerEvidenceRefID,
+		&i.AccountableUserID,
+		&i.SessionRolloutMissing,
+		&i.RetiredSessionID,
+		&i.QuickActionsDisabled,
+		&i.RegenerateQuickActionsFor,
+		&i.BranchName,
+		&i.DurableWorkDir,
+		&i.ChannelContextRevision,
+		&i.CommentThreadID,
+		&i.CancelledByType,
+		&i.CancelledByID,
+		&i.CancelledByName,
+		&i.IssueSnapshot,
+		&i.ContextTokens,
+		&i.ContextWindow,
+		&i.TaskKind,
+		&i.CompactReason,
+		&i.CompactTriggerTokens,
+		&i.WorkflowStep,
+		&i.ClaimedModel,
+		&i.ChatCompactionEpoch,
+		&i.PresetName,
+		&i.PresetSource,
+		&i.PresetSkips,
+		&i.ClaimedThinkingLevel,
+		&i.ClaimedServiceTier,
+		&i.ClaimedContextArgs,
+		&i.CancelAckedAt,
+		&i.StopUnconfirmedAt,
+		&i.PullRequestID,
+		&i.ReplacementReleasedAt,
+		&i.StopHoldIssueWide,
+		&i.TaintIds,
+		&i.AppliedModel,
+		&i.AppliedThinkingLevel,
+		&i.AppliedServiceTier,
+		&i.AppliedContextArgs,
+		&i.AppliedReportedAt,
+		&i.ExternalRead,
+		&i.Purpose,
+		&i.CancelAckReason,
+		&i.SourceChatSessionID,
+		&i.TriggerKind,
+		&i.HandoffDispatchID,
+		&i.FirstDispatchedAt,
+		&i.UsageSquadID,
+		&i.DocID,
+		&i.DocThreadID,
+		&i.DocCommentID,
+	)
+	return i, err
+}
+
+const appendCommentToQueuedStepTask = `-- name: AppendCommentToQueuedStepTask :one
+UPDATE agent_task_queue
+SET coalesced_comment_ids = (
+        SELECT COALESCE(array_agg(DISTINCT e), '{}')
+        FROM unnest(array_append(coalesced_comment_ids, $1::uuid)) AS e
+        WHERE e IS NOT NULL AND e IS DISTINCT FROM trigger_comment_id
+    )
+WHERE id = (
+    SELECT t.id FROM agent_task_queue t
+    WHERE t.context->>'wakeup_id' IS NULL
+      AND t.issue_id = $2
+      AND t.agent_id = $3
+      AND (t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff')
+      AND (
+          t.status = 'queued'
+          OR (t.status = 'deferred' AND t.context->>'channel_issue_media_pending' = 'true')
+      )
+      AND t.is_leader_task = ($4::uuid IS NOT NULL)
+      AND t.squad_id IS NOT DISTINCT FROM $4::uuid
+      AND (
+          COALESCE($5::text, '') = ''
+          OR t.context->>'head_sha' = $5::text
+      )
+    ORDER BY t.created_at DESC
+    LIMIT 1
+    FOR UPDATE OF t
+)
+  AND (
+      status = 'queued'
+      OR (status = 'deferred' AND context->>'channel_issue_media_pending' = 'true')
+  )
+RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, completed_at, result, error, created_at, context, runtime_id, session_id, work_dir, trigger_comment_id, chat_session_id, autopilot_run_id, attempt, max_attempts, parent_task_id, failure_reason, trigger_summary, force_fresh_session, is_leader_task, wait_reason, initiator_user_id, handoff_note, prepare_lease_expires_at, squad_id, runtime_mcp_overlay, escalation_for_task_id, fire_at, originator_user_id, runtime_connected_apps, coalesced_comment_ids, delivered_comment_ids, chat_input_task_id, chat_finalize_deferred_at, originator_source, delegated_from_task_id, retry_of_task_id, rerun_of_task_id, rule_version_id, trigger_evidence_kind, trigger_evidence_ref_id, accountable_user_id, session_rollout_missing, retired_session_id, quick_actions_disabled, regenerate_quick_actions_for, branch_name, durable_work_dir, channel_context_revision, comment_thread_id, cancelled_by_type, cancelled_by_id, cancelled_by_name, issue_snapshot, context_tokens, context_window, task_kind, compact_reason, compact_trigger_tokens, workflow_step, claimed_model, chat_compaction_epoch, preset_name, preset_source, preset_skips, claimed_thinking_level, claimed_service_tier, claimed_context_args, cancel_acked_at, stop_unconfirmed_at, pull_request_id, replacement_released_at, stop_hold_issue_wide, taint_ids, applied_model, applied_thinking_level, applied_service_tier, applied_context_args, applied_reported_at, external_read, purpose, cancel_ack_reason, source_chat_session_id, trigger_kind, handoff_dispatch_id, first_dispatched_at, usage_squad_id, doc_id, doc_thread_id, doc_comment_id
+`
+
+type AppendCommentToQueuedStepTaskParams struct {
+	CommentID pgtype.UUID `json:"comment_id"`
+	IssueID   pgtype.UUID `json:"issue_id"`
+	AgentID   pgtype.UUID `json:"agent_id"`
+	SquadID   pgtype.UUID `json:"squad_id"`
+	HeadSha   pgtype.Text `json:"head_sha"`
+}
+
+// CHE-11109: coalesce a side comment into an existing same-head queued step
+// run (assignment-level or status_handoff) without rewriting the step run's
+// trigger_comment_id, trigger_kind, handoff_note, workflow_step,
+// pull_request_id, attribution, or MCP overlay (preserving CHE-9605).
+// The comment is appended to coalesced_comment_ids only; a daemon advertising
+// step-coalesced-comments-v1 renders it in the step prompt and receipts it in
+// delivered_comment_ids, while an older daemon omits it from
+// delivered_comment_ids so reconcileCommentsOnCompletion replays it.
+func (q *Queries) AppendCommentToQueuedStepTask(ctx context.Context, arg AppendCommentToQueuedStepTaskParams) (AgentTaskQueue, error) {
+	row := q.db.QueryRow(ctx, appendCommentToQueuedStepTask,
+		arg.CommentID,
+		arg.IssueID,
+		arg.AgentID,
+		arg.SquadID,
+		arg.HeadSha,
+	)
+	var i AgentTaskQueue
+	err := row.Scan(
+		&i.ID,
+		&i.AgentID,
+		&i.IssueID,
+		&i.Status,
+		&i.Priority,
+		&i.DispatchedAt,
+		&i.StartedAt,
+		&i.CompletedAt,
+		&i.Result,
+		&i.Error,
+		&i.CreatedAt,
+		&i.Context,
+		&i.RuntimeID,
+		&i.SessionID,
+		&i.WorkDir,
+		&i.TriggerCommentID,
+		&i.ChatSessionID,
+		&i.AutopilotRunID,
+		&i.Attempt,
+		&i.MaxAttempts,
+		&i.ParentTaskID,
+		&i.FailureReason,
+		&i.TriggerSummary,
+		&i.ForceFreshSession,
+		&i.IsLeaderTask,
+		&i.WaitReason,
+		&i.InitiatorUserID,
+		&i.HandoffNote,
+		&i.PrepareLeaseExpiresAt,
+		&i.SquadID,
+		&i.RuntimeMcpOverlay,
+		&i.EscalationForTaskID,
+		&i.FireAt,
+		&i.OriginatorUserID,
+		&i.RuntimeConnectedApps,
+		&i.CoalescedCommentIds,
+		&i.DeliveredCommentIds,
+		&i.ChatInputTaskID,
+		&i.ChatFinalizeDeferredAt,
+		&i.OriginatorSource,
+		&i.DelegatedFromTaskID,
+		&i.RetryOfTaskID,
+		&i.RerunOfTaskID,
+		&i.RuleVersionID,
+		&i.TriggerEvidenceKind,
+		&i.TriggerEvidenceRefID,
+		&i.AccountableUserID,
+		&i.SessionRolloutMissing,
+		&i.RetiredSessionID,
+		&i.QuickActionsDisabled,
+		&i.RegenerateQuickActionsFor,
+		&i.BranchName,
+		&i.DurableWorkDir,
+		&i.ChannelContextRevision,
+		&i.CommentThreadID,
+		&i.CancelledByType,
+		&i.CancelledByID,
+		&i.CancelledByName,
+		&i.IssueSnapshot,
+		&i.ContextTokens,
+		&i.ContextWindow,
+		&i.TaskKind,
+		&i.CompactReason,
+		&i.CompactTriggerTokens,
+		&i.WorkflowStep,
+		&i.ClaimedModel,
+		&i.ChatCompactionEpoch,
+		&i.PresetName,
+		&i.PresetSource,
+		&i.PresetSkips,
+		&i.ClaimedThinkingLevel,
+		&i.ClaimedServiceTier,
+		&i.ClaimedContextArgs,
+		&i.CancelAckedAt,
+		&i.StopUnconfirmedAt,
+		&i.PullRequestID,
+		&i.ReplacementReleasedAt,
+		&i.StopHoldIssueWide,
+		&i.TaintIds,
+		&i.AppliedModel,
+		&i.AppliedThinkingLevel,
+		&i.AppliedServiceTier,
+		&i.AppliedContextArgs,
+		&i.AppliedReportedAt,
+		&i.ExternalRead,
+		&i.Purpose,
+		&i.CancelAckReason,
+		&i.SourceChatSessionID,
+		&i.TriggerKind,
+		&i.HandoffDispatchID,
+		&i.FirstDispatchedAt,
+		&i.UsageSquadID,
+		&i.DocID,
+		&i.DocThreadID,
+		&i.DocCommentID,
+	)
+	return i, err
+}
+
 const archiveAgent = `-- name: ArchiveAgent :one
 UPDATE agent SET archived_at = now(), archived_by = $2, updated_at = now()
 WHERE id = $1
@@ -1184,19 +1465,45 @@ func (q *Queries) CancelAgentTasksByIssue(ctx context.Context, issueID pgtype.UU
 }
 
 const cancelAgentTasksByTriggerComment = `-- name: CancelAgentTasksByTriggerComment :many
-UPDATE agent_task_queue
+WITH stripped_step AS (
+    UPDATE agent_task_queue AS s
+    SET coalesced_comment_ids = array_remove(s.coalesced_comment_ids, $1)
+    WHERE s.status = 'queued'
+      AND s.trigger_comment_id IS DISTINCT FROM $1
+      AND $1 = ANY(s.coalesced_comment_ids)
+      AND (
+          s.trigger_kind = 'status_handoff'
+          OR (
+              s.trigger_comment_id IS NULL
+              AND (
+                  s.workflow_step IS NOT NULL
+                  OR (
+                      s.trigger_evidence_kind IS NOT NULL
+                      AND s.trigger_evidence_kind NOT IN ('comment', 'delegated_failure')
+                  )
+              )
+          )
+      )
+    RETURNING s.id
+)
+UPDATE agent_task_queue AS t
 SET status = 'cancelled', completed_at = now(), prepare_lease_expires_at = NULL,
     cancelled_by_type = 'system', cancelled_by_id = NULL, cancelled_by_name = NULL,
-    context = COALESCE(context, '{}'::jsonb) || jsonb_build_object('comment_change_cancelled_task_id', id::text)
-WHERE (trigger_comment_id = $1 OR $1 = ANY(coalesced_comment_ids))
-  AND status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
-RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, completed_at, result, error, created_at, context, runtime_id, session_id, work_dir, trigger_comment_id, chat_session_id, autopilot_run_id, attempt, max_attempts, parent_task_id, failure_reason, trigger_summary, force_fresh_session, is_leader_task, wait_reason, initiator_user_id, handoff_note, prepare_lease_expires_at, squad_id, runtime_mcp_overlay, escalation_for_task_id, fire_at, originator_user_id, runtime_connected_apps, coalesced_comment_ids, delivered_comment_ids, chat_input_task_id, chat_finalize_deferred_at, originator_source, delegated_from_task_id, retry_of_task_id, rerun_of_task_id, rule_version_id, trigger_evidence_kind, trigger_evidence_ref_id, accountable_user_id, session_rollout_missing, retired_session_id, quick_actions_disabled, regenerate_quick_actions_for, branch_name, durable_work_dir, channel_context_revision, comment_thread_id, cancelled_by_type, cancelled_by_id, cancelled_by_name, issue_snapshot, context_tokens, context_window, task_kind, compact_reason, compact_trigger_tokens, workflow_step, claimed_model, chat_compaction_epoch, preset_name, preset_source, preset_skips, claimed_thinking_level, claimed_service_tier, claimed_context_args, cancel_acked_at, stop_unconfirmed_at, pull_request_id, replacement_released_at, stop_hold_issue_wide, taint_ids, applied_model, applied_thinking_level, applied_service_tier, applied_context_args, applied_reported_at, external_read, purpose, cancel_ack_reason, source_chat_session_id, trigger_kind, handoff_dispatch_id, first_dispatched_at, usage_squad_id, doc_id, doc_thread_id, doc_comment_id
+    context = COALESCE(t.context, '{}'::jsonb) || jsonb_build_object('comment_change_cancelled_task_id', t.id::text)
+WHERE (t.trigger_comment_id = $1 OR $1 = ANY(t.coalesced_comment_ids))
+  AND t.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
+  AND t.id NOT IN (SELECT id FROM stripped_step)
+RETURNING t.id, t.agent_id, t.issue_id, t.status, t.priority, t.dispatched_at, t.started_at, t.completed_at, t.result, t.error, t.created_at, t.context, t.runtime_id, t.session_id, t.work_dir, t.trigger_comment_id, t.chat_session_id, t.autopilot_run_id, t.attempt, t.max_attempts, t.parent_task_id, t.failure_reason, t.trigger_summary, t.force_fresh_session, t.is_leader_task, t.wait_reason, t.initiator_user_id, t.handoff_note, t.prepare_lease_expires_at, t.squad_id, t.runtime_mcp_overlay, t.escalation_for_task_id, t.fire_at, t.originator_user_id, t.runtime_connected_apps, t.coalesced_comment_ids, t.delivered_comment_ids, t.chat_input_task_id, t.chat_finalize_deferred_at, t.originator_source, t.delegated_from_task_id, t.retry_of_task_id, t.rerun_of_task_id, t.rule_version_id, t.trigger_evidence_kind, t.trigger_evidence_ref_id, t.accountable_user_id, t.session_rollout_missing, t.retired_session_id, t.quick_actions_disabled, t.regenerate_quick_actions_for, t.branch_name, t.durable_work_dir, t.channel_context_revision, t.comment_thread_id, t.cancelled_by_type, t.cancelled_by_id, t.cancelled_by_name, t.issue_snapshot, t.context_tokens, t.context_window, t.task_kind, t.compact_reason, t.compact_trigger_tokens, t.workflow_step, t.claimed_model, t.chat_compaction_epoch, t.preset_name, t.preset_source, t.preset_skips, t.claimed_thinking_level, t.claimed_service_tier, t.claimed_context_args, t.cancel_acked_at, t.stop_unconfirmed_at, t.pull_request_id, t.replacement_released_at, t.stop_hold_issue_wide, t.taint_ids, t.applied_model, t.applied_thinking_level, t.applied_service_tier, t.applied_context_args, t.applied_reported_at, t.external_read, t.purpose, t.cancel_ack_reason, t.source_chat_session_id, t.trigger_kind, t.handoff_dispatch_id, t.first_dispatched_at, t.usage_squad_id, t.doc_id, t.doc_thread_id, t.doc_comment_id
 `
 
 // Cancels active tasks whose planned batch contains the edited/deleted comment.
 // The body may already have been embedded as either the primary trigger or a
 // coalesced input; cancellation prevents an agent from acting on a stale or
 // deleted version. Must run before deletion clears trigger_comment_id.
+// CHE-11109: for a queued step run that only absorbed $1 as a coalesced side
+// comment (not yet dispatched), strip $1 from coalesced_comment_ids instead of
+// cancelling the step run itself; on edit, UpdateComment replays the edited
+// comment right after commit.
 func (q *Queries) CancelAgentTasksByTriggerComment(ctx context.Context, triggerCommentID pgtype.UUID) ([]AgentTaskQueue, error) {
 	rows, err := q.db.Query(ctx, cancelAgentTasksByTriggerComment, triggerCommentID)
 	if err != nil {
@@ -2070,6 +2377,151 @@ RETURNING queued.id, queued.agent_id, queued.issue_id, queued.status, queued.pri
 // invariant documented above ListChatMessages in chat.sql.
 func (q *Queries) CancelQueuedAgentTasksForSession(ctx context.Context, chatSessionID pgtype.UUID) ([]AgentTaskQueue, error) {
 	rows, err := q.db.Query(ctx, cancelQueuedAgentTasksForSession, chatSessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AgentTaskQueue{}
+	for rows.Next() {
+		var i AgentTaskQueue
+		if err := rows.Scan(
+			&i.ID,
+			&i.AgentID,
+			&i.IssueID,
+			&i.Status,
+			&i.Priority,
+			&i.DispatchedAt,
+			&i.StartedAt,
+			&i.CompletedAt,
+			&i.Result,
+			&i.Error,
+			&i.CreatedAt,
+			&i.Context,
+			&i.RuntimeID,
+			&i.SessionID,
+			&i.WorkDir,
+			&i.TriggerCommentID,
+			&i.ChatSessionID,
+			&i.AutopilotRunID,
+			&i.Attempt,
+			&i.MaxAttempts,
+			&i.ParentTaskID,
+			&i.FailureReason,
+			&i.TriggerSummary,
+			&i.ForceFreshSession,
+			&i.IsLeaderTask,
+			&i.WaitReason,
+			&i.InitiatorUserID,
+			&i.HandoffNote,
+			&i.PrepareLeaseExpiresAt,
+			&i.SquadID,
+			&i.RuntimeMcpOverlay,
+			&i.EscalationForTaskID,
+			&i.FireAt,
+			&i.OriginatorUserID,
+			&i.RuntimeConnectedApps,
+			&i.CoalescedCommentIds,
+			&i.DeliveredCommentIds,
+			&i.ChatInputTaskID,
+			&i.ChatFinalizeDeferredAt,
+			&i.OriginatorSource,
+			&i.DelegatedFromTaskID,
+			&i.RetryOfTaskID,
+			&i.RerunOfTaskID,
+			&i.RuleVersionID,
+			&i.TriggerEvidenceKind,
+			&i.TriggerEvidenceRefID,
+			&i.AccountableUserID,
+			&i.SessionRolloutMissing,
+			&i.RetiredSessionID,
+			&i.QuickActionsDisabled,
+			&i.RegenerateQuickActionsFor,
+			&i.BranchName,
+			&i.DurableWorkDir,
+			&i.ChannelContextRevision,
+			&i.CommentThreadID,
+			&i.CancelledByType,
+			&i.CancelledByID,
+			&i.CancelledByName,
+			&i.IssueSnapshot,
+			&i.ContextTokens,
+			&i.ContextWindow,
+			&i.TaskKind,
+			&i.CompactReason,
+			&i.CompactTriggerTokens,
+			&i.WorkflowStep,
+			&i.ClaimedModel,
+			&i.ChatCompactionEpoch,
+			&i.PresetName,
+			&i.PresetSource,
+			&i.PresetSkips,
+			&i.ClaimedThinkingLevel,
+			&i.ClaimedServiceTier,
+			&i.ClaimedContextArgs,
+			&i.CancelAckedAt,
+			&i.StopUnconfirmedAt,
+			&i.PullRequestID,
+			&i.ReplacementReleasedAt,
+			&i.StopHoldIssueWide,
+			&i.TaintIds,
+			&i.AppliedModel,
+			&i.AppliedThinkingLevel,
+			&i.AppliedServiceTier,
+			&i.AppliedContextArgs,
+			&i.AppliedReportedAt,
+			&i.ExternalRead,
+			&i.Purpose,
+			&i.CancelAckReason,
+			&i.SourceChatSessionID,
+			&i.TriggerKind,
+			&i.HandoffDispatchID,
+			&i.FirstDispatchedAt,
+			&i.UsageSquadID,
+			&i.DocID,
+			&i.DocThreadID,
+			&i.DocCommentID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const cancelQueuedCommentSiblingsForStepTask = `-- name: CancelQueuedCommentSiblingsForStepTask :many
+UPDATE agent_task_queue t
+SET status = 'cancelled',
+    completed_at = now(),
+    prepare_lease_expires_at = NULL,
+    cancelled_by_type = 'system',
+    cancelled_by_id = NULL,
+    cancelled_by_name = 'folded into queued step run'
+FROM agent_task_queue step
+WHERE step.id = $1
+  AND step.context->>'wakeup_id' IS NULL
+  AND t.issue_id = step.issue_id
+  AND t.agent_id = step.agent_id
+  AND t.id <> step.id
+  AND t.status = 'queued'
+  AND t.context->>'wakeup_id' IS NULL
+  AND t.trigger_comment_id IS NOT NULL
+  AND t.trigger_kind IS DISTINCT FROM 'status_handoff'
+  AND t.is_leader_task = step.is_leader_task
+  AND t.squad_id IS NOT DISTINCT FROM step.squad_id
+  AND COALESCE(t.context->>'head_sha', '') = COALESCE(step.context->>'head_sha', '')
+RETURNING t.id, t.agent_id, t.issue_id, t.status, t.priority, t.dispatched_at, t.started_at, t.completed_at, t.result, t.error, t.created_at, t.context, t.runtime_id, t.session_id, t.work_dir, t.trigger_comment_id, t.chat_session_id, t.autopilot_run_id, t.attempt, t.max_attempts, t.parent_task_id, t.failure_reason, t.trigger_summary, t.force_fresh_session, t.is_leader_task, t.wait_reason, t.initiator_user_id, t.handoff_note, t.prepare_lease_expires_at, t.squad_id, t.runtime_mcp_overlay, t.escalation_for_task_id, t.fire_at, t.originator_user_id, t.runtime_connected_apps, t.coalesced_comment_ids, t.delivered_comment_ids, t.chat_input_task_id, t.chat_finalize_deferred_at, t.originator_source, t.delegated_from_task_id, t.retry_of_task_id, t.rerun_of_task_id, t.rule_version_id, t.trigger_evidence_kind, t.trigger_evidence_ref_id, t.accountable_user_id, t.session_rollout_missing, t.retired_session_id, t.quick_actions_disabled, t.regenerate_quick_actions_for, t.branch_name, t.durable_work_dir, t.channel_context_revision, t.comment_thread_id, t.cancelled_by_type, t.cancelled_by_id, t.cancelled_by_name, t.issue_snapshot, t.context_tokens, t.context_window, t.task_kind, t.compact_reason, t.compact_trigger_tokens, t.workflow_step, t.claimed_model, t.chat_compaction_epoch, t.preset_name, t.preset_source, t.preset_skips, t.claimed_thinking_level, t.claimed_service_tier, t.claimed_context_args, t.cancel_acked_at, t.stop_unconfirmed_at, t.pull_request_id, t.replacement_released_at, t.stop_hold_issue_wide, t.taint_ids, t.applied_model, t.applied_thinking_level, t.applied_service_tier, t.applied_context_args, t.applied_reported_at, t.external_read, t.purpose, t.cancel_ack_reason, t.source_chat_session_id, t.trigger_kind, t.handoff_dispatch_id, t.first_dispatched_at, t.usage_squad_id, t.doc_id, t.doc_thread_id, t.doc_comment_id
+`
+
+// CHE-11109: when a step/direct run is inserted for (issue, agent) at a given
+// PR head and squad role, cancel any older queued comment-only runs for the
+// same (issue, agent, squad role, head) so at most one queued run exists. The
+// caller appends every cancelled run's trigger and coalesced comment IDs onto
+// the new step run in the same transaction.
+func (q *Queries) CancelQueuedCommentSiblingsForStepTask(ctx context.Context, stepTaskID pgtype.UUID) ([]AgentTaskQueue, error) {
+	rows, err := q.db.Query(ctx, cancelQueuedCommentSiblingsForStepTask, stepTaskID)
 	if err != nil {
 		return nil, err
 	}
@@ -6277,25 +6729,31 @@ func (q *Queries) FindLiveRerunOfTask(ctx context.Context, arg FindLiveRerunOfTa
 
 const foldTaskIntoQueuedSibling = `-- name: FoldTaskIntoQueuedSibling :one
 UPDATE agent_task_queue t
-SET coalesced_comment_ids = (
-        SELECT COALESCE(array_agg(DISTINCT e), '{}')
-        FROM unnest(t.coalesced_comment_ids || ARRAY[t.trigger_comment_id] || src.coalesced_comment_ids) AS e
-        WHERE e IS NOT NULL AND e IS DISTINCT FROM src.trigger_comment_id
-    ),
-    trigger_comment_id = src.trigger_comment_id,
-    trigger_summary = src.trigger_summary,
-    originator_user_id = src.originator_user_id,
-    accountable_user_id = src.accountable_user_id,
-    originator_source = src.originator_source,
-    delegated_from_task_id = src.delegated_from_task_id,
-    rule_version_id = src.rule_version_id,
-    trigger_evidence_kind = src.trigger_evidence_kind,
-    trigger_evidence_ref_id = src.trigger_evidence_ref_id,
-    runtime_mcp_overlay = src.runtime_mcp_overlay,
-    runtime_connected_apps = src.runtime_connected_apps
+SET coalesced_comment_ids = CASE
+        WHEN t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff' THEN (
+            SELECT COALESCE(array_agg(DISTINCT e), '{}')
+            FROM unnest(t.coalesced_comment_ids || ARRAY[src.trigger_comment_id] || src.coalesced_comment_ids) AS e
+            WHERE e IS NOT NULL AND e IS DISTINCT FROM t.trigger_comment_id
+        )
+        ELSE (
+            SELECT COALESCE(array_agg(DISTINCT e), '{}')
+            FROM unnest(t.coalesced_comment_ids || ARRAY[t.trigger_comment_id] || src.coalesced_comment_ids) AS e
+            WHERE e IS NOT NULL AND e IS DISTINCT FROM src.trigger_comment_id
+        )
+    END,
+    trigger_comment_id = CASE WHEN t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff' THEN t.trigger_comment_id ELSE src.trigger_comment_id END,
+    trigger_summary = CASE WHEN t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff' THEN t.trigger_summary ELSE src.trigger_summary END,
+    originator_user_id = CASE WHEN t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff' THEN t.originator_user_id ELSE src.originator_user_id END,
+    accountable_user_id = CASE WHEN t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff' THEN t.accountable_user_id ELSE src.accountable_user_id END,
+    originator_source = CASE WHEN t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff' THEN t.originator_source ELSE src.originator_source END,
+    delegated_from_task_id = CASE WHEN t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff' THEN t.delegated_from_task_id ELSE src.delegated_from_task_id END,
+    rule_version_id = CASE WHEN t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff' THEN t.rule_version_id ELSE src.rule_version_id END,
+    trigger_evidence_kind = CASE WHEN t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff' THEN t.trigger_evidence_kind ELSE src.trigger_evidence_kind END,
+    trigger_evidence_ref_id = CASE WHEN t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff' THEN t.trigger_evidence_ref_id ELSE src.trigger_evidence_ref_id END,
+    runtime_mcp_overlay = CASE WHEN t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff' THEN t.runtime_mcp_overlay ELSE src.runtime_mcp_overlay END,
+    runtime_connected_apps = CASE WHEN t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff' THEN t.runtime_connected_apps ELSE src.runtime_connected_apps END
 FROM agent_task_queue src
 WHERE t.id = $1 AND t.status = 'queued' AND src.id = $2
-  AND t.trigger_comment_id IS NOT NULL AND t.trigger_kind IS DISTINCT FROM 'status_handoff'
 RETURNING t.id
 `
 
@@ -6305,7 +6763,10 @@ type FoldTaskIntoQueuedSiblingParams struct {
 }
 
 // Moves the cancelled duplicate's trigger, covered comments and attribution
-// onto the queued sibling, the same re-attribution a comment fold applies.
+// onto the queued sibling. When the sibling is a step run (assignment-level or
+// status_handoff), only coalesced_comment_ids is updated so the step run keeps
+// its trigger, kind, note, step, PR binding, attribution and MCP overlay
+// (CHE-9605 / CHE-11109).
 func (q *Queries) FoldTaskIntoQueuedSibling(ctx context.Context, arg FoldTaskIntoQueuedSiblingParams) (pgtype.UUID, error) {
 	row := q.db.QueryRow(ctx, foldTaskIntoQueuedSibling, arg.SiblingID, arg.SourceID)
 	var id pgtype.UUID
@@ -11296,22 +11757,23 @@ SELECT t.id FROM agent_task_queue t
 JOIN agent_task_queue m ON m.id = $1
 WHERE t.issue_id = m.issue_id AND t.agent_id = m.agent_id AND t.id <> m.id
   AND t.status = 'queued' AND t.context->>'wakeup_id' IS NULL
-  AND t.trigger_comment_id IS NOT NULL AND t.trigger_kind IS DISTINCT FROM 'status_handoff'
+  AND m.trigger_comment_id IS NOT NULL AND m.trigger_kind IS DISTINCT FROM 'status_handoff'
   AND t.is_leader_task = m.is_leader_task
   AND t.squad_id IS NOT DISTINCT FROM m.squad_id
   AND COALESCE(t.context->>'head_sha', '') = COALESCE(m.context->>'head_sha', '')
-ORDER BY t.created_at, t.id
+ORDER BY (t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff') DESC, t.created_at, t.id
 LIMIT 1
 FOR UPDATE OF t
 `
 
-// CHE-1418: two comments in different threads can each queue a run for the
-// same agent when neither sees the other's uncommitted task. After a fresh
-// enqueue, the caller (holding the (issue, agent) enqueue lock) looks for an
-// older queued sibling with the same squad role and reviewed head, and locks
-// it so a claim cannot take it mid-collapse. A sibling claimed first is
-// re-checked by FOR UPDATE and no longer matches. A step run is never a sibling
-// (CHE-9605): the fresh comment run is not folded into it.
+// CHE-1418 / CHE-11109: two comments in different threads (or a comment racing
+// a direct/step run) can each queue a run for the same agent when neither sees
+// the other's uncommitted task. After a fresh comment enqueue, the caller
+// (holding the (issue, agent) enqueue lock) looks for an older queued sibling
+// with the same squad role and reviewed head (preferring a queued step run),
+// and locks it so a claim cannot take it mid-collapse. A sibling claimed first
+// is re-checked by FOR UPDATE and no longer matches. Only a fresh comment run
+// is collapsed here; a step run is never cancelled into a comment run.
 func (q *Queries) LockQueuedSiblingTask(ctx context.Context, taskID pgtype.UUID) (pgtype.UUID, error) {
 	row := q.db.QueryRow(ctx, lockQueuedSiblingTask, taskID)
 	var id pgtype.UUID
