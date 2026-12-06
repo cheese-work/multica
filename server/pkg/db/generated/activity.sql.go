@@ -112,6 +112,25 @@ func (q *Queries) CountEntryGateWarnings(ctx context.Context, arg CountEntryGate
 	return i, err
 }
 
+const countOverdueRunSignals = `-- name: CountOverdueRunSignals :one
+SELECT count(*) FROM activity_log
+WHERE issue_id = $1 AND action = 'overdue_run'
+  AND created_at >= $2 AND created_at < $3
+`
+
+type CountOverdueRunSignalsParams struct {
+	IssueID     pgtype.UUID        `json:"issue_id"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	CreatedAt_2 pgtype.Timestamptz `json:"created_at_2"`
+}
+
+func (q *Queries) CountOverdueRunSignals(ctx context.Context, arg CountOverdueRunSignalsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countOverdueRunSignals, arg.IssueID, arg.CreatedAt, arg.CreatedAt_2)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countSquadMemberHandoffsSince = `-- name: CountSquadMemberHandoffsSince :one
 SELECT count(*) FROM activity_log
 WHERE issue_id = $1

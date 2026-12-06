@@ -1183,25 +1183,30 @@ WHERE id = (
           )
       ))
       -- CHE-10088: optional upper bound in claim order (aged priority DESC,
-      -- created_at ASC, id ASC). A runtime poll that walks candidates across
+      -- aged workflow-step rank DESC, created_at ASC, id ASC). A runtime poll that walks candidates across
       -- agents passes the last candidate key of this agent's consecutive group,
       -- so the claim cannot take a row that is newer than another agent's
-      -- candidate. upto_priority is the bound row's stored priority; its aged
-      -- priority is recomputed here with the same now() as the row's own, so the
-      -- bound row compares equal to itself. All three params NULL means no bound.
+      -- candidate. Bound priority and workflow step are aged with the same now()
+      -- as the row's own so the bound row compares equal to itself.
       AND (
           sqlc.narg('upto_priority')::int IS NULL
           OR GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) > GREATEST(sqlc.narg('upto_priority')::int, LEAST(sqlc.narg('upto_priority')::int + COALESCE(floor(extract(epoch FROM now() - sqlc.narg('upto_created_at')::timestamptz) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3))
           OR (GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) = GREATEST(sqlc.narg('upto_priority')::int, LEAST(sqlc.narg('upto_priority')::int + COALESCE(floor(extract(epoch FROM now() - sqlc.narg('upto_created_at')::timestamptz) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) AND (
-              atq.created_at < sqlc.narg('upto_created_at')::timestamptz
-              OR (atq.created_at = sqlc.narg('upto_created_at')::timestamptz
-                  AND atq.id <= sqlc.narg('upto_id')::uuid)
+              LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 2) >
+              LEAST((CASE sqlc.narg('upto_workflow_step')::text WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - sqlc.narg('upto_created_at')::timestamptz) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 2)
+              OR (LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 2) =
+                  LEAST((CASE sqlc.narg('upto_workflow_step')::text WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - sqlc.narg('upto_created_at')::timestamptz) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 2)
+                  AND (atq.created_at < sqlc.narg('upto_created_at')::timestamptz
+                       OR (atq.created_at = sqlc.narg('upto_created_at')::timestamptz AND atq.id <= sqlc.narg('upto_id')::uuid)))
           ))
       )
--- CHE-9926 aging: a queued row gains one level per @aging_step_secs of wait,
-    -- capped at 3 (high) so it never outranks an urgent row; 0 turns aging off. Keep the three
-    -- claim orderings (ClaimAgentTask and both candidate lists) identical.
-    ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) DESC, atq.created_at ASC, atq.id ASC
+-- CHE-9926 priority aging stays capped at 3, below explicit urgent priority 4.
+-- Workflow rank ages at the same rate and caps at close rank 2, so lower-ranked
+-- work eventually joins the same FIFO group. Keep all three orderings and the
+-- claim bound comparison identical.
+    ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) DESC,
+        LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 2) DESC,
+        atq.created_at ASC, atq.id ASC
     LIMIT 1
     FOR UPDATE SKIP LOCKED
 )
@@ -1593,7 +1598,7 @@ WHERE session_id NOT IN (SELECT session_id FROM retired_sessions)
     status IN ('completed', 'cancelled')
     OR (
       status = 'failed'
-      AND COALESCE(failure_reason, '') NOT IN ('iteration_limit', 'agent_fallback_message', 'api_invalid_request', 'codex_semantic_inactivity', 'agent_error.context_overflow', 'codex_resume_oversized', 'opencode_clock_skew')
+      AND COALESCE(failure_reason, '') NOT IN ('iteration_limit', 'agent_fallback_message', 'api_invalid_request', 'codex_semantic_inactivity', 'agent_error.context_overflow', 'codex_resume_oversized', 'opencode_clock_skew', 'idle_watchdog')
       AND NOT (COALESCE(error, '') ILIKE '%400%' AND COALESCE(error, '') ILIKE '%invalid_request_error%')
       AND NOT (COALESCE(error, '') ILIKE '%response protection is unavailable%')
       AND NOT (COALESCE(error, '') ILIKE '%agent executor error%' AND COALESCE(error, '') ILIKE '%requested entity was not found%')
@@ -2566,10 +2571,12 @@ SELECT COALESCE((
 ), '')::text AS head_sha;
 
 -- name: CountReviewEntriesSinceLastVerdict :one
--- Entries into agent_review since the issue last passed review or hit the
--- round cap (CHE-6192). Counts every way back into review, not only CHANGES.
+-- Entries from Blocked into agent_review since the issue last passed review or
+-- hit the round cap. Ordinary author iterations and review retries do not
+-- consume this recovery-loop bound.
 SELECT count(*) FROM activity_log a
 WHERE a.issue_id = $1 AND a.action = 'status_changed' AND a.details->>'to' = 'agent_review'
+  AND a.details->>'from' = 'blocked'
   AND a.created_at > COALESCE((
     SELECT max(m.created_at) FROM activity_log m
     WHERE m.issue_id = $1 AND m.action IN ('review_passed', 'review_rounds_capped')
@@ -3413,7 +3420,9 @@ WHERE atq.runtime_id = @runtime_id
             OR r.visibility = 'private'
         )
   )
-ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) DESC, atq.created_at ASC, atq.id ASC;
+ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) DESC,
+    LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 2) DESC,
+    atq.created_at ASC, atq.id ASC;
 
 -- name: CancelSupersededDeferredRetriesForRuntimes :many
 -- Cancels deferred auto-retry rows that a newer active task has already
@@ -3542,7 +3551,9 @@ WHERE atq.runtime_id = ANY(@runtime_ids::uuid[])
             OR r.visibility = 'private'
         )
   )
-ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) DESC, atq.created_at ASC, atq.id ASC;
+ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) DESC,
+    LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 2) DESC,
+    atq.created_at ASC, atq.id ASC;
 
 -- name: NextDeferredTaskFireAtForRuntimes :one
 -- Returns the next future deferred task for a daemon's authorized runtime set,
@@ -4031,15 +4042,38 @@ SET scheduling_paused_at = NULL, scheduling_paused_by = NULL, scheduling_paused_
 WHERE id = @id AND workspace_id = @workspace_id
 RETURNING *;
 
--- name: CountChangesRoundsForPR :one
--- CHANGES rounds of one PR lineage since the issue last passed review or hit the round cap (CHE-6192): a verdict by status move, or a reviewer's wakeup that hands the work to its author. A replacement PR starts at zero.
-SELECT count(*) FROM activity_log a
-WHERE a.issue_id = $1 AND a.action IN ('review_changes_requested', 'review_handoff_wakeup')
-  AND COALESCE(a.details->>'pull_request_id', '') = sqlc.arg('pull_request_id')::text
+-- name: CountChangesRoundsForReviewContext :one
+-- Distinct CHANGES heads across replacement PRs, or CHANGES verdicts without
+-- a PR, since the issue last passed review or hit the round cap (CHE-6192).
+-- Only recorded CHANGES verdicts count; mechanical handoffs do not (CHE-11211).
+SELECT (
+    count(DISTINCT COALESCE(NULLIF(a.details->>'head_sha', ''), 'activity:' || a.id::text)) FILTER (
+        WHERE @has_pr::bool AND COALESCE(a.details->>'pull_request_id', '') <> ''
+    )
+    + count(*) FILTER (
+        WHERE NOT @has_pr::bool AND COALESCE(a.details->>'pull_request_id', '') = ''
+    )
+)::bigint AS count
+FROM activity_log a
+WHERE a.issue_id = $1 AND a.action = 'review_changes_requested'
   AND a.created_at > COALESCE((
     SELECT max(m.created_at) FROM activity_log m
     WHERE m.issue_id = $1 AND m.action IN ('review_passed', 'review_rounds_capped')
   ), '-infinity'::timestamptz);
+
+-- name: HasChangesRoundForHead :one
+-- Whether this head already consumed a CHANGES round since the last PASS or cap.
+SELECT EXISTS (
+    SELECT 1 FROM activity_log a
+    WHERE a.issue_id = @issue_id::uuid
+      AND a.action = 'review_changes_requested'
+      AND COALESCE(a.details->>'pull_request_id', '') <> ''
+      AND COALESCE(a.details->>'head_sha', '') = @head_sha::text
+      AND a.created_at > COALESCE((
+          SELECT max(m.created_at) FROM activity_log m
+          WHERE m.issue_id = @issue_id::uuid AND m.action IN ('review_passed', 'review_rounds_capped')
+      ), '-infinity'::timestamptz)
+);
 
 -- name: TaskPassedWorkOn :one
 -- Whether a run posted a comment on its issue, started another agent run

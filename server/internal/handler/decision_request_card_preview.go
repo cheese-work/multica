@@ -116,6 +116,29 @@ func newActionPreview(fields []ActionPreviewField) (*ActionPreview, error) {
 	return &ActionPreview{Fields: fields, SHA256: previewDigest(raw)}, nil
 }
 
+func agentCreatePreviewFields(ctx context.Context, queries *db.Queries, workspaceID pgtype.UUID, params decisionaction.AgentCreateParams) ([]ActionPreviewField, error) {
+	runtimeID, err := parseUUIDString(params.RuntimeID)
+	if err != nil {
+		return nil, err
+	}
+	runtime, err := queries.GetAgentRuntimeForWorkspace(ctx, db.GetAgentRuntimeForWorkspaceParams{ID: runtimeID, WorkspaceID: workspaceID})
+	if err != nil {
+		return nil, err
+	}
+	instructionDigest := sha256.Sum256([]byte(params.Instructions))
+	skills := strings.Join(params.SkillIDs, ", ")
+	if skills == "" {
+		skills = "None"
+	}
+	return []ActionPreviewField{
+		{"Name", "—", params.Name},
+		{"Runtime", "—", runtime.Name},
+		{"Model", "—", params.Model},
+		{"Skills", "—", skills},
+		{"Instructions SHA256", "—", hex.EncodeToString(instructionDigest[:])},
+	}, nil
+}
+
 // decisionCardAction reads the request's action. A pending action gets a
 // preview rendered from live state; any other state carries none. It returns nil
 // when the request has no action.
@@ -208,6 +231,12 @@ func (handler *Handler) cardPreviewFields(ctx context.Context, action db.Decisio
 // no fields, so the client shows "details unavailable".
 func (handler *Handler) actionPreviewFields(ctx context.Context, action db.DecisionAction, viewer pgtype.UUID) ([]ActionPreviewField, error) {
 	switch action.ActionType {
+	case "agent.create":
+		var params decisionaction.AgentCreateParams
+		if err := json.Unmarshal(action.Params, &params); err != nil {
+			return nil, err
+		}
+		return agentCreatePreviewFields(ctx, handler.Queries, action.WorkspaceID, params)
 	case runBudgetRaiseType:
 		var params decisionaction.RunBudgetRaiseParams
 		if err := json.Unmarshal(action.Params, &params); err != nil {

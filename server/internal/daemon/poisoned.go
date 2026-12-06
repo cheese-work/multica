@@ -96,6 +96,9 @@ func classifyPoisonedOutput(output string) (string, bool) {
 	// only whether a run may be REPLAYED, and nothing here replays anything —
 	// agent_error.context_overflow is absent from retryableReasons, so the task
 	// fails once, its session is retired, and the next trigger starts fresh.
+	if taskfailure.ProviderPolicyRefusalCompletion(output) {
+		return string(taskfailure.ReasonAgentProviderPolicyRefusal), true
+	}
 	if taskfailure.ContextExhaustedCompletion(output) {
 		return string(taskfailure.ReasonAgentContextOverflow), true
 	}

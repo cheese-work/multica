@@ -261,6 +261,16 @@ func TestPatternsFromEnv_DropsSeparatorBearingEntries(t *testing.T) {
 	}
 }
 
+func TestPatternsFromEnv_ExplicitListReplacesDefaults(t *testing.T) {
+	t.Setenv("MULTICA_GC_ARTIFACT_PATTERNS", ".venv, custom-cache")
+
+	got := patternsFromEnv("MULTICA_GC_ARTIFACT_PATTERNS", DefaultGCArtifactPatterns)
+	want := []string{".venv", "custom-cache"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("patternsFromEnv() = %v, want replacement list %v", got, want)
+	}
+}
+
 func TestIsSafeAgentName(t *testing.T) {
 	for _, tc := range []struct {
 		in   string
@@ -1055,6 +1065,30 @@ func TestLoadConfig_OpenCodeIdleWatchdog(t *testing.T) {
 	}
 	if cfg.OpenCodeIdleWatchdog != 0 {
 		t.Fatalf("OpenCodeIdleWatchdog = %s, want zero from env", cfg.OpenCodeIdleWatchdog)
+	}
+}
+
+func TestAntigravityIdleWatchdogResolution(t *testing.T) {
+	stageFakeAgent(t)
+	for _, tc := range []struct {
+		value string
+		want  time.Duration
+	}{{"", 20 * time.Minute}, {"7m", 7 * time.Minute}, {"bad", 2 * time.Hour}, {"-1m", 2 * time.Hour}, {"0", 2 * time.Hour}} {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Setenv("MULTICA_ANTIGRAVITY_IDLE_WATCHDOG", tc.value)
+			cfg, err := LoadConfig(Overrides{ServerURL: "http://localhost:8080", WorkspacesRoot: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.idleWatchdogFor("antigravity"); got != tc.want {
+				t.Fatalf("antigravity = %v, want %v", got, tc.want)
+			}
+			for _, provider := range []string{"codex", "claude"} {
+				if got := cfg.idleWatchdogFor(provider); got != 2*time.Hour {
+					t.Fatalf("%s = %v", provider, got)
+				}
+			}
+		})
 	}
 }
 

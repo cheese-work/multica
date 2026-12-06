@@ -60,6 +60,12 @@ describe("FAILURE_REASON_I18N_KEYS", () => {
     expect(missing).toEqual([]);
   });
 
+  it("labels a provider policy refusal", () => {
+    expect(failureReasonLabel("agent_error.provider_policy_refusal", enT)).toBe(
+      "Provider declined the request for safety",
+    );
+  });
+
   it("labels a run whose process cleanup was not confirmed", () => {
     expect(failureReasonLabel("cleanup_unconfirmed", enT)).toBe(
       "Couldn't confirm the agent process stopped",

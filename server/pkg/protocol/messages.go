@@ -341,9 +341,19 @@ type TaskMessagePayload struct {
 
 // DaemonRegisterPayload is sent from daemon to server on connection.
 type DaemonRegisterPayload struct {
-	DaemonID string        `json:"daemon_id"`
-	AgentID  string        `json:"agent_id"`
-	Runtimes []RuntimeInfo `json:"runtimes"`
+	DaemonID      string              `json:"daemon_id"`
+	AgentID       string              `json:"agent_id"`
+	Runtimes      []RuntimeInfo       `json:"runtimes"`
+	DaemonSandbox *DaemonSandboxState `json:"daemon_sandbox,omitempty"`
+}
+
+// DaemonSandboxState is the startup snapshot a daemon reports during runtime
+// registration. It is replaced with the rest of registration metadata.
+type DaemonSandboxState struct {
+	Mode             string   `json:"mode"`
+	Isolated         bool     `json:"isolated"`
+	Broker           string   `json:"broker"`
+	UnsandboxedPaths []string `json:"unsandboxed_paths"`
 }
 
 // RuntimeInfo describes an available agent runtime on the daemon's machine.

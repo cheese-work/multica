@@ -13,6 +13,7 @@ const PREVIEWED_ACTION_TYPES = [
   "project.status.set",
   "agent.env.patch",
   "agent.copy",
+  "agent.create",
   "issue.run_guard.allow",
   "agent.pause",
   "agent.resume",

@@ -348,10 +348,11 @@ type DaemonRegisterRequest struct {
 	LaunchedBy      string   `json:"launched_by"` // "desktop" when spawned by the Electron app
 	// CLICommit/CLIOS/CLIArch identify the daemon build so the server can
 	// compute the per-runtime update verdict (CHE-2641). Older daemons omit them.
-	CLICommit string `json:"cli_commit"`
-	CLIOS     string `json:"cli_os"`
-	CLIArch   string `json:"cli_arch"`
-	Runtimes  []struct {
+	CLICommit     string                       `json:"cli_commit"`
+	CLIOS         string                       `json:"cli_os"`
+	CLIArch       string                       `json:"cli_arch"`
+	DaemonSandbox *protocol.DaemonSandboxState `json:"daemon_sandbox,omitempty"`
+	Runtimes      []struct {
 		Name        string `json:"name"`
 		RuntimeMode string `json:"runtime_mode,omitempty"`
 		Type        string `json:"type"`
@@ -834,7 +835,7 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 		// live request — the resource-save gate and the UI — decide from the
 		// same signal the claim path uses, instead of re-deriving it from a
 		// version string (MUL-5707).
-		metadata, _ := json.Marshal(map[string]any{
+		metadataFields := map[string]any{
 			"version":      runtime.Version,
 			"cli_version":  req.CLIVersion,
 			"cli_commit":   req.CLICommit,
@@ -842,7 +843,11 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 			"cli_arch":     req.CLIArch,
 			"launched_by":  req.LaunchedBy,
 			"capabilities": requestClientCapabilities(r),
-		})
+		}
+		if req.DaemonSandbox != nil {
+			metadataFields["daemon_sandbox"] = req.DaemonSandbox
+		}
+		metadata, _ := json.Marshal(metadataFields)
 
 		var registered db.AgentRuntime
 		var inserted bool
@@ -1085,7 +1090,7 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 				// worktree gates read the newest row. Omitting them made a failed
 				// profile look, for that window, like a daemon that advertises
 				// nothing (and now like a capability-blind server).
-				metadata, _ := json.Marshal(map[string]any{
+				metadataFields := map[string]any{
 					"version":                            "",
 					"cli_version":                        req.CLIVersion,
 					"cli_commit":                         req.CLICommit,
@@ -1096,7 +1101,11 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 					"runtime_profile_registration_error": true,
 					"runtime_profile_failure_reason":     reason,
 					"command_name":                       resolvedCommandName,
-				})
+				}
+				if req.DaemonSandbox != nil {
+					metadataFields["daemon_sandbox"] = req.DaemonSandbox
+				}
+				metadata, _ := json.Marshal(metadataFields)
 				return db.UpsertAgentRuntimeWithProfileParams{
 					WorkspaceID:     wsUUID,
 					DaemonID:        strToText(req.DaemonID),
@@ -5602,14 +5611,18 @@ func (h *Handler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 	// same shared classifier, as taskfailure.NormalizeDaemonReason on the fail
 	// boundary (MUL-5370). A current daemon classifies this before it ever calls
 	// /complete, so this branch is dead weight for it — by design.
-	if taskfailure.ContextExhaustedCompletion(req.Output) {
-		slog.Warn("complete task: output is a provider context-exhaustion notice, recording as failed",
+	reason := taskfailure.ReasonAgentContextOverflow
+	if taskfailure.ProviderPolicyRefusalCompletion(req.Output) {
+		reason = taskfailure.ReasonAgentProviderPolicyRefusal
+	}
+	if reason == taskfailure.ReasonAgentProviderPolicyRefusal || taskfailure.ContextExhaustedCompletion(req.Output) {
+		slog.Warn("complete task: output is a provider failure notice, recording as failed",
 			"task_id", taskID,
-			"failure_reason", taskfailure.ReasonAgentContextOverflow,
+			"failure_reason", reason,
 		)
 		h.failTask(w, r, taskID, workspaceID, protocol.TaskFailRequest{
 			Error:          req.Output,
-			FailureReason:  string(taskfailure.ReasonAgentContextOverflow),
+			FailureReason:  string(reason),
 			SessionID:      req.SessionID,
 			WorkDir:        req.WorkDir,
 			DurableWorkDir: req.DurableWorkDir,
@@ -6298,6 +6311,10 @@ type TaskUsagePayload struct {
 	// TTL. A pointer so "no split reported" (NULL, priced at the 5-minute rate)
 	// stays distinct from a real 0.
 	CacheWrite1hTokens *int64 `json:"cache_write_1h_tokens,omitempty"`
+	// ContextTier is an explicit request-level prompt context tier ("standard"
+	// or "over_200k") when the provider reports per-request prompt sizes. Never
+	// inferred from cumulative token counts.
+	ContextTier string `json:"context_tier,omitempty"`
 }
 
 // reportedCredits converts a reported credit charge into the nullable column.
@@ -6356,6 +6373,12 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "cache_write_1h_tokens must be between 0 and cache_write_tokens")
 			return
 		}
+		switch obsmetrics.ContextTier(u.ContextTier) {
+		case obsmetrics.ContextTierUnknown, obsmetrics.ContextTierStandard, obsmetrics.ContextTierOver200K:
+		default:
+			writeError(w, http.StatusBadRequest, "context_tier must be standard or over_200k")
+			return
+		}
 	}
 
 	// One report's rows commit together.
@@ -6375,6 +6398,19 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to store usage")
 		return
 	}
+	existingRows, err := qtx.GetTaskUsage(r.Context(), task.ID)
+	if err != nil {
+		slog.Warn("load existing task usage failed", "task_id", taskID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to store usage")
+		return
+	}
+	alreadyFinal := make(map[string]bool, len(existingRows))
+	for _, ex := range existingRows {
+		if ex.UsageFinal {
+			alreadyFinal[ex.Provider+"\x00"+ex.Model] = true
+		}
+	}
+
 	// Provider is lowercased on write so client-side pricing lookups tolerate
 	// case drift. An empty provider (an older daemon that omits the field) is
 	// stamped from the task's runtime, so generic model ids like `auto` still
@@ -6383,6 +6419,7 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 	runtimeProviderLoaded := false
 	updated := false
 	providers := make([]string, len(req.Usage))
+	captureNeeded := make([]bool, len(req.Usage))
 	for i, u := range req.Usage {
 		provider := normalizeProvider(u.Provider)
 		if provider == "" {
@@ -6397,6 +6434,30 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 			}
 			provider = runtimeProvider
 		}
+		authCost := authoritativeCostTicks(u.CostUSDTicks)
+		var authCostPtr *int64
+		if authCost.Valid {
+			v := authCost.Int64
+			authCostPtr = &v
+		}
+		eval := obsmetrics.EvaluateUsageCost(obsmetrics.UsageCostInput{
+			Provider:           provider,
+			Model:              u.Model,
+			InputTokens:        u.InputTokens,
+			OutputTokens:       u.OutputTokens,
+			CacheReadTokens:    u.CacheReadTokens,
+			CacheWriteTokens:   u.CacheWriteTokens,
+			CacheWrite1hTokens: u.CacheWrite1hTokens,
+			CostUSDTicks:       authCostPtr,
+			ContextTier:        obsmetrics.ContextTier(u.ContextTier),
+			Snapshot:           req.Snapshot,
+		})
+		var estCost pgtype.Int8
+		if eval.CostUSDEstTicks != nil {
+			estCost = pgtype.Int8{Int64: *eval.CostUSDEstTicks, Valid: true}
+		}
+		costBasis := pgtype.Text{String: string(eval.CostBasis), Valid: true}
+		sliceKey := provider + "\x00" + u.Model
 		if err := qtx.UpsertTaskUsage(r.Context(), db.UpsertTaskUsageParams{
 			TaskID:             parseUUID(taskID),
 			Provider:           provider,
@@ -6405,15 +6466,22 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 			OutputTokens:       u.OutputTokens,
 			CacheReadTokens:    u.CacheReadTokens,
 			CacheWriteTokens:   u.CacheWriteTokens,
-			CostUsdTicks:       authoritativeCostTicks(u.CostUSDTicks),
+			CostUsdTicks:       authCost,
 			CreditsMicros:      reportedCredits(u.CreditsMicros),
 			CacheWrite1hTokens: reportedCredits(u.CacheWrite1hTokens), // same nullable-int8 shape; range already validated above
+			CostUsdEstTicks:    estCost,
+			CostBasis:          costBasis,
+			UsageFinal:         !req.Snapshot,
 		}); err != nil {
 			slog.Warn("upsert task usage failed", "task_id", taskID, "model", u.Model, "error", err)
 			writeError(w, http.StatusInternalServerError, "failed to store usage")
 			return
 		}
 		providers[i] = provider
+		if !req.Snapshot && !alreadyFinal[sliceKey] {
+			captureNeeded[i] = true
+			alreadyFinal[sliceKey] = true
+		}
 		updated = true
 	}
 	if err := tx.Commit(r.Context()); err != nil {
@@ -6425,9 +6493,10 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 		provider := providers[i]
 		// A snapshot reports the run's total so far, so it is not a new charge:
 		// RecordLLMUsage adds, and each flush would bill the tokens the previous
-		// flush already billed. The terminal report carries them once.
-		if !req.Snapshot {
-			h.TaskService.CaptureTaskUsage(r.Context(), task, provider, u.Model, u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens, u.CostUSDTicks)
+		// flush already billed. The terminal report carries them once; duplicate
+		// terminal replays are skipped via captureNeeded so counters stay idempotent.
+		if captureNeeded[i] {
+			h.TaskService.CaptureTaskUsageWithCacheWrite1h(r.Context(), task, provider, u.Model, u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens, u.CacheWrite1hTokens, u.CostUSDTicks)
 		}
 
 		// Surface prompt-cache effectiveness per run so cache hit rates are
@@ -6435,7 +6504,7 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 		// is cached input over total input-side tokens; a persistently low
 		// value flags a prompt prefix that is not being reused across runs
 		// (e.g. volatile values poisoning the cacheable prefix). MUL-3887.
-		if !req.Snapshot {
+		if captureNeeded[i] {
 			if totalInput := u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens; totalInput > 0 {
 				slog.Info("task prompt-cache usage",
 					"task_id", taskID,
@@ -7482,7 +7551,8 @@ func (h *Handler) hydrateSubtreeTaskUsage(ctx context.Context, tasks []db.AgentT
 	for _, row := range rows {
 		appendTaskUsage(byTask, row.TaskID, row.Provider, row.Model,
 			row.InputTokens, row.OutputTokens, row.CacheReadTokens,
-			row.CacheWriteTokens, row.CacheWrite1hTokens, row.CostUsdTicks, row.CreditsMicros)
+			row.CacheWriteTokens, row.CacheWrite1hTokens, row.CostUsdTicks,
+			row.CostUsdEstTicks, row.CostBasis, row.CreditsMicros)
 	}
 	attachTaskUsage(resp, byTask)
 }
@@ -7520,7 +7590,8 @@ func (h *Handler) hydrateTaskUsage(ctx context.Context, issueID pgtype.UUID, res
 	for _, row := range rows {
 		appendTaskUsage(byTask, row.TaskID, row.Provider, row.Model,
 			row.InputTokens, row.OutputTokens, row.CacheReadTokens,
-			row.CacheWriteTokens, row.CacheWrite1hTokens, row.CostUsdTicks, row.CreditsMicros)
+			row.CacheWriteTokens, row.CacheWrite1hTokens, row.CostUsdTicks,
+			row.CostUsdEstTicks, row.CostBasis, row.CreditsMicros)
 	}
 	attachTaskUsage(resp, byTask)
 }
@@ -7549,10 +7620,47 @@ func (h *Handler) hydrateAgentTaskUsage(ctx context.Context, agentID pgtype.UUID
 	for _, row := range rows {
 		appendTaskUsage(byTask, row.TaskID, row.Provider, row.Model,
 			row.InputTokens, row.OutputTokens, row.CacheReadTokens,
-			row.CacheWriteTokens, row.CacheWrite1hTokens, row.CostUsdTicks, row.CreditsMicros)
+			row.CacheWriteTokens, row.CacheWrite1hTokens, row.CostUsdTicks,
+			row.CostUsdEstTicks, row.CostBasis, row.CreditsMicros)
 	}
 	attachTaskUsage(resp, byTask)
 	return nil
+}
+
+func resolvePersistedOrEvaluatedCost(
+	provider, model string,
+	inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens int64,
+	cacheWrite1h *int64,
+	cost *int64,
+	costUsdEstTicks pgtype.Int8,
+	costBasis pgtype.Text,
+	credits *int64,
+) (*int64, obsmetrics.CostBasis, bool) {
+	if costBasis.Valid && obsmetrics.ValidCostBasis(costBasis.String) {
+		basis := obsmetrics.CostBasis(costBasis.String)
+		if cost != nil && *cost > 0 {
+			return nil, basis, true
+		}
+		if costUsdEstTicks.Valid {
+			v := costUsdEstTicks.Int64
+			return &v, basis, true
+		}
+		return nil, basis, cost != nil
+	}
+	if credits != nil && cost == nil && inputTokens == 0 && outputTokens == 0 && cacheReadTokens == 0 && cacheWriteTokens == 0 {
+		return nil, obsmetrics.CostBasisIncomplete, false
+	}
+	eval := obsmetrics.EvaluateUsageCost(obsmetrics.UsageCostInput{
+		Provider:           provider,
+		Model:              model,
+		InputTokens:        inputTokens,
+		OutputTokens:       outputTokens,
+		CacheReadTokens:    cacheReadTokens,
+		CacheWriteTokens:   cacheWriteTokens,
+		CacheWrite1hTokens: cacheWrite1h,
+		CostUSDTicks:       cost,
+	})
+	return eval.CostUSDEstTicks, eval.CostBasis, eval.Priced || cost != nil
 }
 
 func appendTaskUsage(
@@ -7566,6 +7674,8 @@ func appendTaskUsage(
 	cacheWriteTokens int64,
 	cacheWrite1hTokens pgtype.Int8,
 	costUsdTicks pgtype.Int8,
+	costUsdEstTicks pgtype.Int8,
+	costBasis pgtype.Text,
 	creditsMicros pgtype.Int8,
 ) {
 	var cost *int64
@@ -7583,6 +7693,11 @@ func appendTaskUsage(
 		value := creditsMicros.Int64
 		credits = &value
 	}
+	estCost, basis, _ := resolvePersistedOrEvaluatedCost(
+		provider, model,
+		inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens,
+		cacheWrite1h, cost, costUsdEstTicks, costBasis, credits,
+	)
 	id := uuidToString(taskID)
 	byTask[id] = append(byTask[id], TaskUsageData{
 		Provider:           provider,
@@ -7593,6 +7708,8 @@ func appendTaskUsage(
 		CacheWriteTokens:   cacheWriteTokens,
 		CacheWrite1hTokens: cacheWrite1h,
 		CostUsdTicks:       cost,
+		CostUsdEstTicks:    estCost,
+		CostBasis:          string(basis),
 		CreditsMicros:      credits,
 	})
 }
@@ -7716,6 +7833,22 @@ func (h *Handler) ListTaskMessagesByUser(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// IssueUsageModelBreakdown is one per-(provider, model) entry in GetIssueUsage.
+type IssueUsageModelBreakdown struct {
+	Provider           string   `json:"provider"`
+	Model              string   `json:"model"`
+	InputTokens        int64    `json:"input_tokens"`
+	OutputTokens       int64    `json:"output_tokens"`
+	CacheReadTokens    int64    `json:"cache_read_tokens"`
+	CacheWriteTokens   int64    `json:"cache_write_tokens"`
+	CacheWrite1hTokens *int64   `json:"cache_write_1h_tokens,omitempty"`
+	CostUSDTicks       int64    `json:"cost_usd_ticks"`
+	CostUSDEstTicks    *int64   `json:"cost_usd_est_ticks"`
+	TotalUSD           *float64 `json:"total_usd"`
+	CostBasis          string   `json:"cost_basis"`
+	TaskCount          int      `json:"task_count"`
+}
+
 // GetIssueUsage returns aggregated token usage for all tasks belonging to an issue.
 func (h *Handler) GetIssueUsage(w http.ResponseWriter, r *http.Request) {
 	issueID := chi.URLParam(r, "id")
@@ -7729,6 +7862,158 @@ func (h *Handler) GetIssueUsage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to get issue usage")
 		return
 	}
+	usageRows, err := h.Queries.ListIssueTaskUsage(r.Context(), issue.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to get issue usage")
+		return
+	}
+
+	type modelAcc struct {
+		provider     string
+		model        string
+		inputTokens  int64
+		outputTokens int64
+		cacheRead    int64
+		cacheWrite   int64
+		cacheWrite1h int64
+		has1hAll     bool
+		sawWrite     bool
+		costTicks    int64
+		estTicks     int64
+		hasEst       bool
+		hasPriced    bool
+		bases        []obsmetrics.CostBasis
+		tasks        map[string]struct{}
+	}
+	byKey := make(map[string]*modelAcc)
+	var allBases []obsmetrics.CostBasis
+	var issueEstTicks int64
+	issueHasEst := false
+	issueHasPriced := row.TotalCostUsdTicks > 0
+
+	for _, u := range usageRows {
+		normProv := normalizeProvider(u.Provider)
+		key := normProv + "\x00" + u.Model
+		acc := byKey[key]
+		if acc == nil {
+			acc = &modelAcc{
+				provider: normProv,
+				model:    u.Model,
+				has1hAll: true,
+				tasks:    make(map[string]struct{}),
+			}
+			byKey[key] = acc
+		}
+		acc.inputTokens += u.InputTokens
+		acc.outputTokens += u.OutputTokens
+		acc.cacheRead += u.CacheReadTokens
+		acc.cacheWrite += u.CacheWriteTokens
+		if u.CacheWriteTokens > 0 {
+			acc.sawWrite = true
+			if u.CacheWrite1hTokens.Valid {
+				acc.cacheWrite1h += u.CacheWrite1hTokens.Int64
+			} else {
+				acc.has1hAll = false
+			}
+		} else if u.CacheWrite1hTokens.Valid {
+			acc.cacheWrite1h += u.CacheWrite1hTokens.Int64
+		}
+
+		var cost *int64
+		if u.CostUsdTicks.Valid {
+			v := u.CostUsdTicks.Int64
+			cost = &v
+			acc.costTicks += v
+		}
+		var cw1h *int64
+		if u.CacheWrite1hTokens.Valid {
+			v := u.CacheWrite1hTokens.Int64
+			cw1h = &v
+		}
+		var credits *int64
+		if u.CreditsMicros.Valid {
+			v := u.CreditsMicros.Int64
+			credits = &v
+		}
+		estCost, basis, priced := resolvePersistedOrEvaluatedCost(
+			normProv, u.Model,
+			u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens,
+			cw1h, cost, u.CostUsdEstTicks, u.CostBasis, credits,
+		)
+		if estCost != nil {
+			acc.estTicks += *estCost
+			acc.hasEst = true
+			issueEstTicks += *estCost
+			issueHasEst = true
+		}
+		if priced {
+			acc.hasPriced = true
+			issueHasPriced = true
+		}
+		acc.bases = append(acc.bases, basis)
+		allBases = append(allBases, basis)
+		acc.tasks[uuidToString(u.TaskID)] = struct{}{}
+	}
+
+	models := make([]IssueUsageModelBreakdown, 0, len(byKey))
+	for _, acc := range byKey {
+		var cw1hPtr *int64
+		if acc.sawWrite && acc.has1hAll {
+			v := acc.cacheWrite1h
+			cw1hPtr = &v
+		}
+		var estPtr *int64
+		if acc.hasEst {
+			v := acc.estTicks
+			estPtr = &v
+		}
+		var totalUSDPtr *float64
+		if acc.hasPriced || acc.costTicks > 0 {
+			usd := obsmetrics.TicksToUSD(acc.costTicks + acc.estTicks)
+			totalUSDPtr = &usd
+		}
+		models = append(models, IssueUsageModelBreakdown{
+			Provider:           acc.provider,
+			Model:              acc.model,
+			InputTokens:        acc.inputTokens,
+			OutputTokens:       acc.outputTokens,
+			CacheReadTokens:    acc.cacheRead,
+			CacheWriteTokens:   acc.cacheWrite,
+			CacheWrite1hTokens: cw1hPtr,
+			CostUSDTicks:       acc.costTicks,
+			CostUSDEstTicks:    estPtr,
+			TotalUSD:           totalUSDPtr,
+			CostBasis:          string(obsmetrics.MergeCostBasis(acc.bases, false)),
+			TaskCount:          len(acc.tasks),
+		})
+	}
+	sort.Slice(models, func(i, j int) bool {
+		if models[i].Provider != models[j].Provider {
+			return models[i].Provider < models[j].Provider
+		}
+		return models[i].Model < models[j].Model
+	})
+
+	hasUnreported := row.UnreportedTaskCount > 0
+	issueBasis := obsmetrics.MergeCostBasis(allBases, hasUnreported)
+	var costEstPtr *int64
+	var totalCostTicksPtr *int64
+	var totalUSDPtr *float64
+	if len(usageRows) == 0 && !hasUnreported {
+		zeroTicks := int64(0)
+		zeroUSD := 0.0
+		totalCostTicksPtr = &zeroTicks
+		totalUSDPtr = &zeroUSD
+	} else if issueHasPriced {
+		if issueHasEst {
+			v := issueEstTicks
+			costEstPtr = &v
+		}
+		sumTicks := row.TotalCostUsdTicks + issueEstTicks
+		usd := obsmetrics.TicksToUSD(sumTicks)
+		totalCostTicksPtr = &sumTicks
+		totalUSDPtr = &usd
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"total_input_tokens":       row.TotalInputTokens,
@@ -7736,11 +8021,17 @@ func (h *Handler) GetIssueUsage(w http.ResponseWriter, r *http.Request) {
 		"total_cache_read_tokens":  row.TotalCacheReadTokens,
 		"total_cache_write_tokens": row.TotalCacheWriteTokens,
 		// Cost split — see the note on DashboardUsageDailyResponse.
-		"cost_usd_ticks":              row.TotalCostUsdTicks,
-		"uncosted_input_tokens":       row.UncostedInputTokens,
-		"uncosted_output_tokens":      row.UncostedOutputTokens,
-		"uncosted_cache_read_tokens":  row.UncostedCacheReadTokens,
-		"uncosted_cache_write_tokens": row.UncostedCacheWriteTokens,
+		"cost_usd_ticks":                 row.TotalCostUsdTicks,
+		"cost_usd_est_ticks":             costEstPtr,
+		"total_cost_usd_ticks":           totalCostTicksPtr,
+		"total_usd":                      totalUSDPtr,
+		"cost_basis":                     string(issueBasis),
+		"uncosted_input_tokens":          row.UncostedInputTokens,
+		"uncosted_output_tokens":         row.UncostedOutputTokens,
+		"uncosted_cache_read_tokens":     row.UncostedCacheReadTokens,
+		"uncosted_cache_write_tokens":    row.UncostedCacheWriteTokens,
+		"uncosted_cache_write_1h_tokens": row.UncostedCacheWrite1hTokens,
+		"models":                         models,
 		// task_count is the legacy count of tasks with usage. Keep it stable for
 		// installed clients while the explicit coverage fields distinguish runs
 		// from metered runs.

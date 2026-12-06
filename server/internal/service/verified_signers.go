@@ -92,8 +92,10 @@ func verifiedSigners(ctx context.Context, tx pgx.Tx, workspaceID, issueID pgtype
 	}
 	rows, err := tx.Query(ctx, `SELECT c.id, c.author_id, c.content, c.created_at, COALESCE(e.edited_at, c.created_at) AS effective_at,
 			e.comment_id IS NOT NULL AS edited,
-			c.source_task_id IS NOT NULL AND EXISTS (SELECT 1 FROM agent_task_queue t WHERE t.id = c.source_task_id AND t.agent_id = c.author_id) AS from_own_task
+			c.source_task_id IS NOT NULL AND EXISTS (SELECT 1 FROM agent_task_queue t WHERE t.id = c.source_task_id AND t.agent_id = c.author_id) AS from_own_task,
+			COALESCE(a.name, '') AS signer_name
 		FROM comment c LEFT JOIN comment_content_edit e ON e.comment_id = c.id
+		LEFT JOIN agent a ON a.id = c.author_id AND a.workspace_id = c.workspace_id
 		WHERE c.workspace_id=$1 AND c.issue_id=$2 AND c.author_type='agent' AND c.type='comment' AND c.deleted_at IS NULL AND (position($3 in c.content) > 0 OR e.comment_id IS NOT NULL)
 		ORDER BY effective_at, c.id`, workspaceID, issueID, head)
 	if err != nil {
@@ -110,12 +112,13 @@ func verifiedSigners(ctx context.Context, tx pgx.Tx, workspaceID, issueID pgtype
 		var content string
 		var created, effective time.Time
 		var edited, ownTask bool
-		if err := rows.Scan(&id, &signer, &content, &created, &effective, &edited, &ownTask); err != nil {
+		var signerName string
+		if err := rows.Scan(&id, &signer, &content, &created, &effective, &edited, &ownTask, &signerName); err != nil {
 			rows.Close()
 			return out, err
 		}
-		if word, h, ok := parseVerdict(content); ok && h == head {
-			bySigner[signer] = latest{pass: word == "PASS" && ownTask && !edited, commentID: id, at: created}
+		if word, h, reviewer, ok := parseVerdictAttestation(content); h == head && (word != "" && word != "PASS" || ok) {
+			bySigner[signer] = latest{pass: word == "PASS" && (reviewer == "" || reviewer == signerName) && ownTask && !edited, commentID: id, at: created}
 		} else if prev, seen := bySigner[signer]; edited && seen && prev.pass && created.After(prev.at) {
 			// The edit store keeps no prior text, so an edited comment that no
 			// longer reads as a verdict on this head may have been a FAIL when it

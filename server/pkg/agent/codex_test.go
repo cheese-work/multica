@@ -6876,12 +6876,12 @@ func TestRenderCodexMcpServersBlockMapsEnvHeaderReference(t *testing.T) {
 
 	// A non-Authorization header whose value is exactly ${VAR} becomes Codex
 	// env_http_headers; Codex does not expand ${...} in http_headers.
-	block, _, err := renderCodexMcpServersBlock(json.RawMessage(`{"mcpServers":{"doop":{"type":"http","url":"https://doop.example.test/mcp","headers":{"Authorization":"Bearer ${DOOP_AGENT_KEY}","X-Multica-Task-Assertion":"${MULTICA_DOOP_TASK_ASSERTION}","x-api-key":"secret"}}}}`))
+	block, _, err := renderCodexMcpServersBlock(json.RawMessage(`{"mcpServers":{"doop":{"type":"http","url":"https://doop.example.test/mcp","headers":{"Authorization":"Bearer ${DOOP_AGENT_KEY}","X-Doop-Task-Assertion":"${MULTICA_DOOP_TASK_ASSERTION}","x-api-key":"secret"}}}}`))
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
 	for _, want := range []string{
-		`env_http_headers = { X-Multica-Task-Assertion = "MULTICA_DOOP_TASK_ASSERTION" }`,
+		`env_http_headers = { X-Doop-Task-Assertion = "MULTICA_DOOP_TASK_ASSERTION" }`,
 		`bearer_token_env_var = "DOOP_AGENT_KEY"`,
 		`http_headers = { x-api-key = "secret" }`,
 	} {
@@ -6894,11 +6894,11 @@ func TestRenderCodexMcpServersBlockMapsEnvHeaderReference(t *testing.T) {
 	}
 
 	// Sole env-reference header: no empty http_headers table is left behind.
-	block, _, err = renderCodexMcpServersBlock(json.RawMessage(`{"mcpServers":{"doop":{"url":"https://doop.example.test/mcp","headers":{"X-Multica-Task-Assertion":"${MULTICA_DOOP_TASK_ASSERTION}"}}}}`))
+	block, _, err = renderCodexMcpServersBlock(json.RawMessage(`{"mcpServers":{"doop":{"url":"https://doop.example.test/mcp","headers":{"X-Doop-Task-Assertion":"${MULTICA_DOOP_TASK_ASSERTION}"}}}}`))
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
-	if !strings.Contains(block, `env_http_headers = { X-Multica-Task-Assertion = "MULTICA_DOOP_TASK_ASSERTION" }`) {
+	if !strings.Contains(block, `env_http_headers = { X-Doop-Task-Assertion = "MULTICA_DOOP_TASK_ASSERTION" }`) {
 		t.Fatalf("expected env_http_headers, got:\n%s", block)
 	}
 	if strings.Count(block, "http_headers") != 1 {
