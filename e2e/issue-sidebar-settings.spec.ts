@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { createTestApi, loginAsDefault, waitForPageText } from "./helpers";
 
-for (const height of [420, 900]) {
+for (const height of [320, 420, 900]) {
   test(`sidebar settings contain switch hit areas at ${height}px height`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height });
     const api = await createTestApi();
@@ -16,7 +16,11 @@ for (const height of [420, 900]) {
       await expect(list).toBeVisible();
       await expect.poll(() => list.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
 
-      if (height === 420) {
+      const hasOverflow = await list.evaluate((el) => el.scrollHeight > el.clientHeight);
+      if (height === 320) {
+        expect(hasOverflow).toBe(true);
+      }
+      if (hasOverflow) {
         await list.hover();
         await page.mouse.wheel(0, 1000);
         await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
