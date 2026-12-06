@@ -67,6 +67,7 @@
     "packages/views/issues/components/wakeup-activity.tsx",
     "packages/views/issues/components/timeline-coalesce.ts",
     "packages/views/issues/components/issue-wakeup-defaults.tsx",
+    "packages/views/layout/panels/sidebar-settings.tsx",
     "packages/core/api/issue-graph-schema.ts",
     "packages/core/run-budget/schema.ts",
     "packages/views/settings/components/delegated-writes-section.tsx",
