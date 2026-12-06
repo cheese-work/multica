@@ -353,6 +353,16 @@ func NewBusinessMetrics() *BusinessMetrics {
 			m.agentRuntimeLookup.WithLabelValues(source, result).Add(0)
 		}
 	}
+	for _, lab := range []string{"anthropic", "openai", "google", "other"} {
+		for _, scope := range []string{"total", "non_cache"} {
+			m.loadSmoothingTokens.WithLabelValues(lab, scope).Set(0)
+		}
+		for _, decision := range []string{"would_defer", "would_fill", "in_band", "protected_bypass"} {
+			for _, taskClass := range []string{"protected", "deferrable", "other"} {
+				m.loadSmoothingDecision.WithLabelValues(lab, decision, taskClass).Add(0)
+			}
+		}
+	}
 	return m
 }
 

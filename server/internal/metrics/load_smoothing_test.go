@@ -48,6 +48,12 @@ func TestLoadSmoothingDecisionBandsHysteresisAndMetrics(t *testing.T) {
 	if families["multica_load_smoothing_shadow_decision_total"] == nil || families["multica_load_smoothing_trailing_60m_tokens"] == nil {
 		t.Fatal("shadow metrics were not registered")
 	}
+	if got := len(families["multica_load_smoothing_trailing_60m_tokens"].Metric); got != 8 {
+		t.Fatalf("prewarmed token series = %d, want 8", got)
+	}
+	if got := len(families["multica_load_smoothing_shadow_decision_total"].Metric); got != 48 {
+		t.Fatalf("prewarmed decision series = %d, want 48", got)
+	}
 }
 
 func TestLoadSmoothingWindowConcurrentAccess(t *testing.T) {
