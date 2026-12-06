@@ -41,10 +41,11 @@ type decisionRequestInput struct {
 	Footer      string
 	// CardLintMode is the workspace decision_card_lint_mode for a lint-eligible
 	// ask; off or empty leaves the comment as written. Out of the fingerprint.
-	CardLintMode    string `json:"-"`
-	ParentID        pgtype.UUID
-	EscalationClass string
-	SourceCommentID pgtype.UUID
+	CardLintMode         string `json:"-"`
+	ParentID             pgtype.UUID
+	EscalationClass      string
+	SourceCommentID      pgtype.UUID
+	SourceCommentContent string `json:"-"`
 	// Recovers is the ask guard event this request answers; the request clears
 	// it, for the person it asks, in its own transaction. It stays out of the
 	// legacy fingerprint, which is pinned.
@@ -191,7 +192,7 @@ func (handler *Handler) createDecisionRequestOnce(request *http.Request, issue d
 			return empty, err
 		}
 	}
-	if input.SourceCommentID.Valid {
+	if input.SourceCommentID.Valid || input.SourceCommentContent != "" {
 		task, err := handler.Queries.GetAgentTask(request.Context(), taskID)
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && !runsDecisionRequest(task, agentID, issue, input.dmSession(), input.EscalationClass) {
 			return empty, deny
@@ -226,6 +227,9 @@ func (handler *Handler) createDecisionRequestOnce(request *http.Request, issue d
 	// A pending intent comment keeps the two-step flow; otherwise this call
 	// opens, uses and seals its own window.
 	if pending := err == nil && !intent.ConsumedAt.Valid && !intent.ClosedAt.Valid && !intent.SealedAt.Valid; pending {
+		if input.SourceCommentContent != "" {
+			return empty, decisionIntentRefusal{http.StatusBadRequest, "source_comment_content cannot combine with an open decision intent; use the intent comment as ask.source_comment_id"}
+		}
 		if input.SessionID.Valid == input.NewDM || input.ParentID.Valid {
 			return empty, decisionIntentRefusal{http.StatusBadRequest, "a listed lane or an explicit new DM, and no parent, are required with an open intent"}
 		}
@@ -294,7 +298,8 @@ func (input decisionRequestInput) fingerprints() (current, legacy string, err er
 		NewDM                                    bool
 		SessionID, HumanUserID, ParentID, Source pgtype.UUID
 		ExpiresInSeconds                         float64 `json:",omitempty"`
-	}{*input.Parsed, input.Footer, input.EscalationClass, input.NewDM, input.SessionID, input.HumanUserID, input.ParentID, input.SourceCommentID, input.ExpiresInSeconds})
+		SourceCommentContent                     string  `json:",omitempty"`
+	}{*input.Parsed, input.Footer, input.EscalationClass, input.NewDM, input.SessionID, input.HumanUserID, input.ParentID, input.SourceCommentID, input.ExpiresInSeconds, input.SourceCommentContent})
 	return "v2:" + current, legacy, err
 }
 
@@ -1000,6 +1005,27 @@ func (handler *Handler) singleCallDecisionIn(request *http.Request, queries *db.
 	}
 	if err := supersedeDecisionIntent(ctx, queries, issue, task.ID); err != nil {
 		return empty, err
+	}
+	if input.SourceCommentContent != "" {
+		sourceID := dbid.NewV7()
+		if _, err := queries.CreateComment(ctx, db.CreateCommentParams{
+			ID: sourceID, IssueID: issue.ID, WorkspaceID: issue.WorkspaceID,
+			AuthorType: "agent", AuthorID: agent.ID, SourceTaskID: task.ID,
+			ParentID: input.ParentID, Content: input.SourceCommentContent, Type: "comment",
+		}); err != nil {
+			return empty, err
+		}
+		input.SourceCommentID = sourceID
+		if input.Parsed != nil {
+			parsedCopy := *input.Parsed
+			parsedCopy.SourceCommentID = uuidToString(sourceID)
+			input.Parsed = &parsedCopy
+			encoded, err := json.Marshal(parsedCopy)
+			if err != nil {
+				return empty, err
+			}
+			input.AskJSON = encoded
+		}
 	}
 	commentID := dbid.NewV7()
 	intent, err := queries.CreateDecisionIntent(ctx, db.CreateDecisionIntentParams{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, TaskID: task.ID, AgentID: agent.ID, CommentID: commentID})
