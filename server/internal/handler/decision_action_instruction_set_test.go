@@ -283,7 +283,9 @@ func TestInstructionSetApproveRefusals(test *testing.T) {
 		test.Run("preview digest absent or altered", func(test *testing.T) {
 			request, _ := requestInstructionSet(test, target, http.StatusCreated, nil)
 			makeApproverOwner(test, request.action, "owner")
-			mustContain(test, request.action.approve(test, withVerifier(acceptingVerifier), request.action.claim(test, map[string]string{}), http.StatusConflict), "preview_required")
+			claim := request.action.claim(test, map[string]string{})
+			delete(claim, "preview_sha256")
+			mustContain(test, request.action.approve(test, withVerifier(acceptingVerifier), claim, http.StatusConflict), "preview_required")
 			claim := request.claim(test)
 			claim["preview_sha256"] = strings.Repeat("0", 64)
 			request.action.approve(test, withVerifier(acceptingVerifier), claim, http.StatusConflict)
