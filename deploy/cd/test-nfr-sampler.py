@@ -41,6 +41,16 @@ class ReadOnlyPostgresContract(unittest.TestCase):
         with self.assertRaises(ValueError):
             sampler.postgres_argv("a" * 64, "user;drop", "app_db")
 
+    def test_missing_statistics_uses_aggregate_activity_fallback(self):
+        setting = "\\nt\\n"
+        fallback = "\\nt\\npg_stat_activity|2|IO\n"
+        with mock.patch.object(sampler, "run_bounded", side_effect=[sampler.Unavailable("view missing"), fallback, setting + "2|IO\n"]) as run:
+            sample = sampler.postgres_sample("a" * 64, "app_user", "app_db")
+        self.assertEqual(sample["source"], "pg_stat_activity")
+        self.assertIn("2|IO", sample["result"])
+        self.assertIn("2|IO", sample["activity"])
+        self.assertEqual(run.call_count, 3)
+
 
 class SanitizationAndCheckpointContract(unittest.TestCase):
     def test_counter_reset_and_invalid_interval_are_gaps_not_zero(self):
@@ -123,6 +133,32 @@ class SanitizationAndCheckpointContract(unittest.TestCase):
     def test_subprocess_output_is_bounded_while_streaming(self):
         with self.assertRaises(sampler.Unavailable):
             sampler.run_bounded([sys.executable, "-c", "print('x' * 100000)"], max_output=128)
+
+    def test_subprocess_deadline_stops_slow_command(self):
+        started = time.monotonic()
+        with self.assertRaises(sampler.Unavailable):
+            sampler.run_bounded([sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.1)
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_sample_once_uses_fixed_loopback_metrics_exec_and_persists(self):
+        with tempfile.TemporaryDirectory() as temp:
+            args = type("Args", (), {"state_dir": temp, "compose_project": "demo", "cutover_state": "/cutover.json", "rum_jsonl": [], "pg_user": "app_user", "pg_database": "app_db"})()
+            identity = {"colour": "blue", "commit": "a" * 40, "backend_ref": "backend:stable", "backend_id": "b" * 64, "backend_image": "sha256:image", "pg_id": "c" * 64, "pg_image": "sha256:pg"}
+            with mock.patch.object(sampler, "active_identity", return_value=identity), \
+                 mock.patch.object(sampler, "verify_identity") as verify, \
+                 mock.patch.object(sampler, "enforce_total_cap"), \
+                 mock.patch.object(sampler, "run_bounded", return_value="go_goroutines 4") as run, \
+                 mock.patch.object(sampler, "backend_resources", return_value=(1.0, 1024)), \
+                 mock.patch.object(sampler, "postgres_sample", return_value={"source": "pg_stat_activity", "result": "safe", "activity": "safe"}):
+                sampler.sample_once(args)
+            argv = run.call_args.args[0]
+            self.assertEqual(argv[:4], [sampler.DOCKER_BIN, "exec", "-i", identity["backend_id"]])
+            self.assertIn("http://127.0.0.1:9090/metrics", argv)
+            self.assertIn("wget", argv)
+            self.assertEqual(verify.call_count, 1)
+            db = sampler.init_db(pathlib.Path(temp) / "telemetry.db")
+            self.assertEqual(db.execute("SELECT count(*) FROM samples").fetchone()[0], 1)
+            db.close()
 
     def test_metrics_labels_and_unapproved_names_are_discarded(self):
         parsed = sampler.parse_metrics('''# HELP go_goroutines count
