@@ -1,0 +1,1 @@
+DROP INDEX CONCURRENTLY IF EXISTS issue_wakeup_receipt_checks_failed_head_sha_idx;
