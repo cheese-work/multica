@@ -28,6 +28,9 @@ func TestCHE11431QueryIndexesAreConcurrentAndRecoverable(t *testing.T) {
 			if !ok || req.IndexRegclass != index.name || req.TableRegclass != index.table || req.Unique || len(req.Columns) == 0 || !strings.Contains(strings.Join(req.Columns, " "), index.columns) || !strings.Contains(req.Predicate, index.predicate) {
 				t.Fatalf("required concurrent index registration = %+v, exists=%v", req, ok)
 			}
+			if index.version == "99zzza4_issue_wakeup_receipt_dirty_mergeability_idx" && req.Columns[2] != "COALESCE((payload ->> 'base_sha'::text), ''::text)" {
+				t.Fatalf("dirty mergeability key definition = %q", req.Columns[2])
+			}
 			up := strings.TrimSpace(stripSQLComments(readWakeupMigration(t, index.version, "up")))
 			if strings.Count(up, ";") != 1 || !strings.HasPrefix(strings.ToUpper(up), "CREATE INDEX CONCURRENTLY IF NOT EXISTS "+strings.ToUpper(index.name)) || !strings.Contains(up, index.table) || !strings.Contains(up, index.predicate) {
 				t.Fatalf("invalid up migration:\n%s", up)
