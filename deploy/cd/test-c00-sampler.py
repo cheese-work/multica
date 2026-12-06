@@ -4,6 +4,7 @@
 import importlib.util
 import json
 import pathlib
+import threading
 import sys
 import tempfile
 import time
@@ -42,6 +43,50 @@ class ReadOnlyPostgresContract(unittest.TestCase):
 
 
 class SanitizationAndCheckpointContract(unittest.TestCase):
+    def test_ingest_waits_for_live_sqlite_writer_and_commits_atomically(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / "telemetry.db"
+            writer = sampler.init_db(path)
+            writer.execute("BEGIN IMMEDIATE")
+            finished = threading.Event()
+            failures = []
+
+            def ingest():
+                worker = sampler.init_db(path)
+                try:
+                    sampler.ingest_jsonl(worker, [], now=1000)
+                except Exception as error:
+                    failures.append(error)
+                finally:
+                    worker.close()
+                    finished.set()
+
+            thread = threading.Thread(target=ingest)
+            thread.start()
+            self.assertFalse(finished.wait(0.05))
+            writer.execute("COMMIT")
+            thread.join(timeout=2)
+            self.assertTrue(finished.is_set())
+            self.assertEqual(failures, [])
+            self.assertEqual(writer.execute("SELECT count(*) FROM samples").fetchone()[0], 0)
+            writer.close()
+
+    def test_combined_cap_uses_allocated_blocks_of_real_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            db = sampler.init_db(root / "telemetry.db")
+            source = root / "events.jsonl"
+            source.write_bytes(b"x" * 4096)
+            profiles = root / "profiles"
+            profiles.mkdir()
+            (profiles / "heap.pb.gz").write_bytes(b"y" * 4096)
+            allocated = sampler.allocated_files_bytes([db_path for db_path in (root / "telemetry.db", str(root / "telemetry.db") + "-journal", profiles, source)])
+            self.assertGreaterEqual(allocated, 8192)
+            with mock.patch.object(sampler, "MAX_TOTAL_BYTES", allocated + 10_000_000 - 1):
+                with self.assertRaises(sampler.Unavailable):
+                    sampler.enforce_total_cap(root / "telemetry.db", [source], profiles)
+            db.close()
+
     def test_sample_counter_and_checkpoints_roll_back_together(self):
         with tempfile.TemporaryDirectory() as temp:
             db = sampler.init_db(pathlib.Path(temp) / "telemetry.db")
