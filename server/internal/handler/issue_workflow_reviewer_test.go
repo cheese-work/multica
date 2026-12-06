@@ -487,7 +487,7 @@ func TestReviewerHandler_ExplicitOwnerRouteDoesNotExcuseChainedWork(t *testing.T
 		VALUES ($1, $2, 'agent', $3::text::uuid, 'routed', jsonb_build_object('from_status', 'blocked', 'to_status', 'todo', 'owner_type', 'agent', 'owner_id', $4::text))`,
 		testWorkspaceID, issueID, reviewer, other)
 	dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, action, details)
-		VALUES ($1, $2, 'agent', 'chained_run_entered', jsonb_build_object('task_id', $3::text, 'step', 'in_progress'))`,
+		VALUES ($1, $2, 'agent', 'chained_run_entered', jsonb_build_object('task_id', $3::text, 'step', 'todo'))`,
 		testWorkspaceID, issueID, taskID)
 	roleTask(t, issueID, other, "agent", "in_progress")
 
