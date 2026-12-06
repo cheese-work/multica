@@ -5888,6 +5888,19 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		if chained {
 			resp.StepBrief = h.workflowHandoffBrief(r.Context(), moved, handoff)
 		}
+		// Workflow handoffs persist an intent in this transaction and defer
+		// dispatch until after commit. Record that stable outcome with the
+		// replayable response so a lost post-commit response write cannot make
+		// an idempotent retry differ from the first response.
+		suppressedSelfRun := h.shouldSuppressActiveSelfAssignment(r.Context(), actorType, actorID, moved.ID, moved.AssigneeID)
+		if statusRec != nil && (statusRec.intent != nil || suppressedSelfRun || req.SuppressRun || chained) &&
+			(moved.AssigneeType.String == "agent" || moved.AssigneeType.String == "squad") &&
+			h.callerCanInvokeIssueAssignee(r, moved, actorType, actorID, uuidToString(moved.WorkspaceID)) {
+			resp.RunOutcome = &IssueRunOutcome{
+				TargetType: moved.AssigneeType.String, TargetID: uuidToString(moved.AssigneeID),
+				Status: DispatchDeferred, ReasonCode: ReasonDeferred,
+			}
+		}
 		return resp
 	}
 	if statusRec != nil && statusRec.operation != nil {
