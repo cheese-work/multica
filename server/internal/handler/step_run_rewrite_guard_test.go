@@ -103,7 +103,7 @@ func (fx issueFoldFixture) claimAll(t *testing.T) map[string]daemon.Task {
 func wantStepPrompt(t *testing.T, task daemon.Task) {
 	t.Helper()
 	prompt := daemon.BuildPrompt(task, "codex")
-	if !strings.Contains(prompt, "Start by running `multica issue get "+task.IssueID) || strings.Contains(prompt, "--parent "+task.TriggerCommentID) && task.TriggerKind != "status_handoff" {
+	if !strings.Contains(prompt, "Read the issue with `multica issue get "+task.IssueID) || task.TriggerCommentID != "" && task.TriggerKind != "status_handoff" && strings.Contains(prompt, "--parent "+task.TriggerCommentID) {
 		t.Fatalf("claimed step run does not render the step prompt:\n%s", prompt)
 	}
 	if task.TriggerCommentID != "" && task.TriggerKind != "status_handoff" {
