@@ -49,16 +49,27 @@ func isHandlerTestDatabase(databaseName string) bool {
 	return strings.HasSuffix(strings.ToLower(databaseName), "_test")
 }
 
+func exitHandlerTestDatabaseFailure(configured bool, message string, err error) {
+	if configured {
+		// Do not print the driver error: parse and connection errors can include
+		// the configured DSN, including credentials.
+		fmt.Fprintf(os.Stderr, "ERROR: %s\n", message)
+		os.Exit(1)
+	}
+	testutil.ExitWithoutDatabase(err)
+}
+
 func TestMain(m *testing.M) {
 	ctx := context.Background()
 	dbURL := os.Getenv("DATABASE_URL")
+	configuredDatabase := dbURL != ""
 	if dbURL == "" {
 		dbURL = "postgres://multica:multica@localhost:5432/multica_test?sslmode=disable"
 	}
 
 	poolConfig, err := pgxpool.ParseConfig(dbURL)
 	if err != nil {
-		testutil.ExitWithoutDatabase(err)
+		exitHandlerTestDatabaseFailure(configuredDatabase, "Failed to configure handler test database from DATABASE_URL", err)
 	}
 	// CHE-7000: pgxpool defaults to max(4, NumCPU). The lock-wait tests hold
 	// four or five connections at once, so on a 4-vCPU runner they starved the
@@ -66,11 +77,11 @@ func TestMain(m *testing.M) {
 	poolConfig.MaxConns = max(poolConfig.MaxConns, 16)
 	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
-		testutil.ExitWithoutDatabase(err)
+		exitHandlerTestDatabaseFailure(configuredDatabase, "Failed to configure handler test database from DATABASE_URL", err)
 	}
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
-		testutil.ExitWithoutDatabase(err)
+		exitHandlerTestDatabaseFailure(configuredDatabase, "Failed to connect to handler test database configured by DATABASE_URL", err)
 	}
 	queries := db.New(pool)
 	hub := realtime.NewHub()
