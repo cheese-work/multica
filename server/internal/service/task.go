@@ -7306,6 +7306,14 @@ func (s *TaskService) failTask(ctx context.Context, guard *db.LockAgentTaskStart
 		// can never abort this transaction — which also carries the parent's
 		// failed status.
 		createRetry := wantRetry
+		if createRetry || heldRetry.engaged {
+			allowed, err := retryStillOwnsIssue(ctx, qtx, t)
+			if err != nil || !allowed {
+				slog.Info("fail task auto-retry skipped: issue step or owner changed", "task_id", util.UUIDToString(t.ID), "error", err)
+				createRetry = false
+				heldRetry.engaged = false
+			}
+		}
 		if createRetry {
 			successor, herr := hasRunnableSuccessor(ctx, qtx, t)
 			if herr != nil {
@@ -7446,6 +7454,16 @@ func (s *TaskService) failTask(ctx context.Context, guard *db.LockAgentTaskStart
 				retryFence = decision
 			}
 			retried = child
+		}
+
+		if retried != nil && t.IssueID.Valid {
+			// The failure trigger ran before the retry existed. Retract only this
+			// transaction's terminal event before a wakeup can observe it.
+			if _, err := tx.Exec(ctx, `DELETE FROM issue_wakeup_receipt r USING issue_wakeup w
+				WHERE r.wakeup_id = w.id AND w.issue_id = $1
+				AND r.event_type = 'task.failed' AND r.event_key = $2::text || ':failed'`, t.IssueID, t.ID); err != nil {
+				return fmt.Errorf("retract retried task failure wakeup: %w", err)
+			}
 		}
 
 		if retried != nil && t.ChatSessionID.Valid {
@@ -7876,6 +7894,28 @@ func retryRoutable(t db.AgentTaskQueue) bool {
 		(t.IssueID.Valid || t.ChatSessionID.Valid || t.DocID.Valid || isSourceContextQuickCreateTask(t))
 }
 
+// A workflow or assignment run belongs to the step and owner that started it.
+func retryStillOwnsIssue(ctx context.Context, q *db.Queries, task db.AgentTaskQueue) (bool, error) {
+	if !task.IssueID.Valid || (!task.WorkflowStep.Valid && task.TriggerEvidenceKind.String != "issue_assignment") {
+		return true, nil
+	}
+	issue, err := q.GetIssue(ctx, task.IssueID)
+	if err != nil {
+		return false, err
+	}
+	if task.WorkflowStep.Valid && task.WorkflowStep.String != issue.Status {
+		return false, nil
+	}
+	switch issue.AssigneeType.String {
+	case "agent":
+		return issue.AssigneeID == task.AgentID, nil
+	case "squad":
+		return task.SquadID.Valid && issue.AssigneeID == task.SquadID, nil
+	default:
+		return false, nil
+	}
+}
+
 // compactionRetryRevoked reports whether a compaction task's retry must not be
 // created because the workspace's compact agent chain changed after the task
 // was created (SEC-1 rule 4). The change cancels live tasks only, so a task
@@ -8127,6 +8167,11 @@ func (s *TaskService) maybeRetryFailedTask(ctx context.Context, parent db.AgentT
 	// committed successor CreateRetryTask then sees.
 	if _, lerr := qtx.LockAgentTaskForRetry(ctx, parent.ID); lerr != nil {
 		return nil, fmt.Errorf("task auto-retry: lock parent: %w", lerr)
+	}
+	if allowed, err := retryStillOwnsIssue(ctx, qtx, parent); err != nil {
+		return nil, fmt.Errorf("task auto-retry: check issue step and owner: %w", err)
+	} else if !allowed {
+		return nil, nil
 	}
 	if revoked, rerr := compactionRetryRevoked(ctx, qtx, parent); rerr != nil {
 		return nil, fmt.Errorf("task auto-retry: check compaction authority: %w", rerr)
