@@ -47,10 +47,10 @@ describe("lazy SearchCommand", () => {
       priority: "none",
     } as unknown as Issue;
 
+    const token = "test-lazy-issue";
+    registered.push(token);
     act(() => {
-      registered.push(
-        useCommandBarContextStore.getState().register("test-lazy-issue", { kind: "issue", issue }),
-      );
+      useCommandBarContextStore.getState().register(token, { kind: "issue", issue });
     });
     const releaseComposer = registerComposerFocus(issue.id, focusComposer);
 
