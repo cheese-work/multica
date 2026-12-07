@@ -417,6 +417,24 @@ func TestAPISameHeadInvalidatedPassHasActionableOutcome(t *testing.T) {
 	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id=$1 AND action='review_head_answered' AND details->>'head_sha'=$2`, fx.child.ID, head); n != 1 {
 		t.Fatalf("FP-02 review_head_answered records = %d, want exactly 1", n)
 	}
+	// Reasserting the configured reviewer while entering the review step must
+	// take the same incident hold as an ordinary status-only entry. Simulate a
+	// review-capable issue state, then reassert the current assignee and status.
+	if _, err := testPool.Exec(context.Background(), `UPDATE issue SET status='agent_review' WHERE id=$1`, fx.child.ID); err != nil {
+		t.Fatal(err)
+	}
+	updateIssueForTest(t, fx.child.ID, map[string]any{
+		"status": "agent_review", "assignee_type": "agent", "assignee_id": reviewer,
+	}).Want(http.StatusOK)
+	if got, _, _ := issueStatusAndAssignee(t, fx.child.ID); got != "blocked" {
+		t.Fatalf("same-assignee review entry left the issue at %s, want the configured incident hold", got)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id=$1 AND status IN ('queued','running')`, fx.child.ID); n != firstTasks {
+		t.Fatalf("same-assignee review entry changed active reconciliation tasks from %d to %d", firstTasks, n)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id=$1 AND action='review_head_answered' AND details->>'head_sha'=$2`, fx.child.ID, head); n != 1 {
+		t.Fatalf("same-assignee review entry recorded %d holds, want the original single hold", n)
+	}
 }
 
 func TestCIGreenDoesNotAdvanceUnflaggedStep(t *testing.T) {

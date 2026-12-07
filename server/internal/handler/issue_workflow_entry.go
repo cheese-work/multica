@@ -155,6 +155,27 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 		statusExplicit && params.Status.Valid && params.Status.String != prev.Status {
 		return nil, h.stepMovedError(ctx, prev, run.WorkflowStep.String)
 	}
+	// An explicit assignee write normally avoids workflow handoff resolution.
+	// Keep that behavior, except when it names the answered review step: the
+	// incident hold applies to that request regardless of how it was triggered.
+	reviewTarget := prev.Status
+	if params.Status.Valid {
+		reviewTarget = params.Status.String
+	}
+	if assigneeTouched && !prev.TriageState.Valid && reviewTarget == statusAgentReview {
+		if statusChanging {
+			if err := h.checkTouchedReviewer(ctx, q, prev, params, def, caller.agent); err != nil {
+				return nil, err
+			}
+		}
+		answered, err := invalidatedPassForHead(ctx, q, prev.ID, h.TaskService.ResolveIssueReviewSHA(ctx, prev.ID))
+		if err != nil {
+			return nil, err
+		}
+		if answered != nil {
+			return h.recoverInvalidatedPass(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller, def, statusAgentReview, answered)
+		}
+	}
 	if assigneeTouched || prev.TriageState.Valid {
 		// A move that names the assignee itself still enters the step: a
 		// reviewer step holds that assignee to the independence rule.
@@ -381,7 +402,10 @@ func (h *Handler) recoverInvalidatedPass(ctx context.Context, q *db.Queries, pre
 	}
 	params.Status = pgtype.Text{String: "blocked", Valid: true}
 	caller.handoffAssignee = nil
-	hand, err := h.decideWorkflowHandoff(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller)
+	// The blocked handler is selected from the workflow, independent of the
+	// assignee in the rejected request. Clear the touched bit to avoid the
+	// assignee early return during this normalized hold.
+	hand, err := h.decideWorkflowHandoff(ctx, q, prev, params, statusExplicit, false, enterOnMove, caller)
 	if hand != nil {
 		hand.reviewHeadAnswered = cause
 		hand.suppressRun = repeated
