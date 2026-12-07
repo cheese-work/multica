@@ -737,7 +737,7 @@ class CdBackendBinariesTests(unittest.TestCase):
 
     def test_unrelated_workflow_parts_are_unchanged(self):
         self.assertEqual(self.workflow['concurrency']['group'], 'cd-qualification-build-${{ github.ref }}')
-        self.assertIs(self.workflow['concurrency']['cancel-in-progress'], False)
+        self.assertEqual(self.workflow['concurrency']['cancel-in-progress'], "${{ github.event_name == 'push' }}")
         self.assertEqual(sorted(self.workflow['jobs']), ['build-images', 'cd-qualification', 'd1-fixtures', 'fork-changelog'])
 
 
