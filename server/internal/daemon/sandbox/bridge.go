@@ -26,12 +26,14 @@ const (
 	// BridgeHelperArg is os.Args[1] of the in-sandbox bridge process.
 	BridgeHelperArg = "__sandbox-bridge"
 
-	egressPort   = "3128"
-	egressDir    = "/run/multica-egress"
-	brokerDir    = "/run/multica-broker"
-	daemonDir    = "/run/multica-daemon"
-	bridgeMount  = "/run/multica-bridge"
-	exitNoBridge = 125 // the bridge could not start; the agent never ran
+	egressPort     = "3128"
+	egressDir      = "/run/multica-egress"
+	brokerDir      = "/run/multica-broker"
+	credentialDir  = "/run/multica-credential"
+	daemonDir      = "/run/multica-daemon"
+	bridgeMount    = "/run/multica-bridge"
+	credentialPort = "3129"
+	exitNoBridge   = 125 // the bridge could not start; the agent never ran
 )
 
 var proxyNames = []string{"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"}
@@ -93,7 +95,7 @@ func checkDaemonPort(port string) error {
 // command is the argv bwrap executes: the agent itself, or the bridge that
 // starts it once the network path is up.
 func (s Spec) command() []string {
-	if s.EgressSocket == "" && s.DaemonSocket == "" {
+	if s.EgressSocket == "" && s.DaemonSocket == "" && s.CredentialSocket == "" {
 		return s.Argv
 	}
 	argv := []string{bridgeMount, BridgeHelperArg}
@@ -104,6 +106,10 @@ func (s Spec) command() []string {
 	if s.DaemonSocket != "" {
 		argv = append(argv, "-daemon-listen", "127.0.0.1:"+s.DaemonPort,
 			"-daemon-unix", daemonDir+"/"+filepath.Base(s.DaemonSocket))
+	}
+	if s.CredentialSocket != "" {
+		argv = append(argv, "-credential-listen", "127.0.0.1:"+credentialPort,
+			"-credential-unix", credentialDir+"/"+filepath.Base(s.CredentialSocket))
 	}
 	argv = append(argv, "--")
 	return append(argv, s.Argv...)
@@ -121,6 +127,8 @@ func BridgeMain(args []string) int {
 	sock := fs.String("unix", "", "egress proxy Unix socket")
 	dListen := fs.String("daemon-listen", "", "loopback host:port for the daemon API")
 	dSock := fs.String("daemon-unix", "", "daemon API Unix socket")
+	cListen := fs.String("credential-listen", "", "loopback host:port for the credential gateway")
+	cSock := fs.String("credential-unix", "", "credential gateway Unix socket")
 	if err := fs.Parse(args); err != nil || fs.NArg() == 0 {
 		return exitNoBridge
 	}
@@ -136,7 +144,7 @@ func BridgeMain(args []string) int {
 	}()
 	forwards := 0
 	for _, f := range []struct{ name, listen, sock string }{
-		{"egress proxy", *listen, *sock}, {"daemon API", *dListen, *dSock},
+		{"egress proxy", *listen, *sock}, {"daemon API", *dListen, *dSock}, {"credential gateway", *cListen, *cSock},
 	} {
 		if f.listen == "" && f.sock == "" {
 			continue

@@ -7,9 +7,12 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
+	"github.com/multica-ai/multica/server/pkg/credentialexec"
 )
 
 // runLauncher is the part of *sandbox.Launcher runTask uses under enforcement
@@ -17,6 +20,46 @@ import (
 type runLauncher interface {
 	Wrap(cmd *exec.Cmd, spec sandbox.Spec) (*sandbox.Run, error)
 	SelfCheck(ctx context.Context) error
+}
+
+func prepareTaskCredentialBoundary(ctx context.Context, root, provider, executable, helper string, binding credentialexec.Binding, env map[string]string) (*credentialexec.Boundary, error) {
+	keyName, baseName, baseURL := "", "", ""
+	bearer := false
+	switch provider {
+	case "claude":
+		keyName, baseName, baseURL = "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "https://api.anthropic.com"
+		if env[keyName] == "" && env["ANTHROPIC_AUTH_TOKEN"] != "" {
+			keyName, bearer = "ANTHROPIC_AUTH_TOKEN", true
+		}
+	case "codex":
+		keyName, baseName, baseURL = "OPENAI_API_KEY", "OPENAI_BASE_URL", "https://api.openai.com"
+	default:
+		return nil, fmt.Errorf("%w: provider %q has no mediated API-key route", credentialexec.ErrUnavailable, provider)
+	}
+	key := env[keyName]
+	if key == "" {
+		return nil, fmt.Errorf("%w: mediated provider credential is missing", credentialexec.ErrUnavailable)
+	}
+	if configured := strings.TrimSpace(env[baseName]); configured != "" {
+		baseURL = configured
+	}
+	boundary, err := credentialexec.Prepare(ctx, credentialexec.Spec{Root: filepath.Join(root, "credential-boundary"), Binding: binding, Provider: provider, Executable: executable, HelperExecutable: helper})
+	if err != nil {
+		return nil, err
+	}
+	if err := boundary.BindGateway(ctx, credentialexec.GatewayCredential{Binding: binding, BaseURL: baseURL, Key: key, Bearer: bearer}); err != nil {
+		_ = boundary.Close()
+		return nil, err
+	}
+	delete(env, "ANTHROPIC_API_KEY")
+	delete(env, "ANTHROPIC_AUTH_TOKEN")
+	delete(env, "OPENAI_API_KEY")
+	delete(env, "ANTHROPIC_BASE_URL")
+	delete(env, "OPENAI_BASE_URL")
+	for name, value := range boundary.GatewayEnvironment() {
+		env[name] = value
+	}
+	return boundary, nil
 }
 
 // errSandboxProviderUnsupported: under enforcement on only claude and codex
@@ -136,6 +179,7 @@ type runLaunchInput struct {
 	AgentExe               string
 	GuardShimDir           string
 	Broker                 *runBroker
+	CredentialSocket       string
 	DaemonExe              string
 }
 
@@ -144,7 +188,8 @@ func (in runLaunchInput) sandboxInput(egressSocket string, repos []runSandboxRep
 		WorkDir: in.WorkDir, TempDir: in.TempDir, Home: in.Env["HOME"], Env: in.Env,
 		CodexHome: in.Env["CODEX_HOME"], ClaudeConfigDir: in.ManagedClaudeConfigDir,
 		AgentExe: in.AgentExe, GuardShimDir: in.GuardShimDir, EgressSocket: egressSocket,
-		DaemonExe: in.DaemonExe, Repos: repos,
+		CredentialSocket: in.CredentialSocket,
+		DaemonExe:        in.DaemonExe, Repos: repos,
 	}
 	if in.Broker != nil {
 		si.BrokerSocket, si.BrokerShimDir = in.Broker.Socket, in.Broker.ShimDir
@@ -196,6 +241,7 @@ func (d *Daemon) startRunLaunch(in runLaunchInput, log *slog.Logger) (*runLaunch
 		log.Info(n)
 	}
 	spec.DaemonSocket, spec.DaemonPort = sock, in.Env["MULTICA_DAEMON_PORT"]
+	spec.CredentialSocket = in.CredentialSocket
 	rl.hook = &runLaunchHook{l: d.launcher, spec: spec}
 	return rl, nil
 }

@@ -15,8 +15,8 @@ func TestCredentialExclusiveDaemonRefusesBeforePreparation(test *testing.T) {
 		test.Fatalf("missing binding: %v", err)
 	}
 	task.CredentialExecutionBinding = &credentialexec.Binding{TaskID: task.ID, WorkspaceID: task.WorkspaceID, OwnerID: "00000000-0000-4000-8000-000000000003"}
-	if _, err := daemon.runTask(context.Background(), task, "claude", 0, nil); err == nil || !strings.Contains(err.Error(), "not integrated") {
-		test.Fatalf("unintegrated path: %v", err)
+	if _, err := daemon.runTask(context.Background(), task, "claude", 0, nil); err == nil || !strings.Contains(err.Error(), "require sandbox enforcement") {
+		test.Fatalf("unenforced mediated path: %v", err)
 	}
 	task.CredentialExecutionBinding.TaskID = "00000000-0000-4000-8000-000000000004"
 	if _, err := daemon.runTask(context.Background(), task, "claude", 0, nil); err == nil || !strings.Contains(err.Error(), "authenticated") {

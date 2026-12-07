@@ -31,6 +31,9 @@ type Spec struct {
 	// directory is bound read-only at brokerDir and MULTICA_BROKER_SOCKET names
 	// the socket there, overriding any value in Env.
 	BrokerSocket string
+	// CredentialSocket is the host Unix socket of the per-task model gateway.
+	// The bridge exposes it only on loopback inside the run namespace.
+	CredentialSocket string
 	// DaemonSocket is the host Unix socket of the run's restricted daemon API
 	// (/repo/checkout and /health). DaemonPort is the loopback port the run's
 	// MULTICA_DAEMON_PORT names; the bridge forwards it to the socket.
@@ -107,6 +110,9 @@ func (s Spec) binds(bridgeExe string) []bind {
 	if s.BrokerSocket != "" {
 		bs = append(bs, bind{path: filepath.Dir(s.BrokerSocket), dest: brokerDir, ro: true})
 	}
+	if s.CredentialSocket != "" {
+		bs = append(bs, bind{path: filepath.Dir(s.CredentialSocket), dest: credentialDir, ro: true})
+	}
 	return bs
 }
 
@@ -166,6 +172,9 @@ func (s Spec) environ() []string {
 		if s.DaemonSocket != "" && strings.HasPrefix(kv, "MULTICA_DAEMON_PORT=") {
 			continue
 		}
+		if s.CredentialSocket != "" && (strings.HasPrefix(kv, "MULTICA_CREDENTIAL_GATEWAY_SOCKET=") || strings.HasPrefix(kv, "ANTHROPIC_BASE_URL=") || strings.HasPrefix(kv, "OPENAI_BASE_URL=")) {
+			continue
+		}
 		env = append(env, kv)
 	}
 	env = append(env, "HOME="+s.Home, "TMPDIR="+s.TempDir)
@@ -178,6 +187,11 @@ func (s Spec) environ() []string {
 	if s.BrokerSocket != "" {
 		env = append(env, "MULTICA_BROKER_SOCKET="+brokerDir+"/"+filepath.Base(s.BrokerSocket))
 	}
+	if s.CredentialSocket != "" {
+		env = append(env, "MULTICA_CREDENTIAL_GATEWAY_SOCKET="+credentialDir+"/"+filepath.Base(s.CredentialSocket),
+			"ANTHROPIC_BASE_URL=http://127.0.0.1:"+credentialPort,
+			"OPENAI_BASE_URL=http://127.0.0.1:"+credentialPort+"/v1")
+	}
 	return env
 }
 
@@ -187,6 +201,11 @@ func (l *Launcher) validate(spec Spec) error {
 	}
 	if spec.EgressSocket != "" {
 		if err := checkSocket("egress", spec.EgressSocket); err != nil {
+			return err
+		}
+	}
+	if spec.CredentialSocket != "" {
+		if err := checkSocket("credential gateway", spec.CredentialSocket); err != nil {
 			return err
 		}
 	}

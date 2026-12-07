@@ -3,12 +3,36 @@ package credentialexec
 import (
 	"context"
 	"errors"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestGatewayRequiresPlaceholderForAllowedRoutes(test *testing.T) {
+	for _, tc := range []struct {
+		name, provider, method, path, authorization, apiKey string
+		want                                                bool
+	}{
+		{"codex placeholder", "codex", "POST", "/v1/responses", "Bearer " + NativePlaceholder, "", true},
+		{"claude api key placeholder", "claude", "POST", "/v1/messages", "", NativePlaceholder, true},
+		{"missing placeholder", "codex", "POST", "/v1/responses", "", "", false},
+		{"wrong placeholder", "claude", "POST", "/v1/messages", "", "real-secret", false},
+		{"unapproved route", "codex", "POST", "/v1/exfiltrate", "Bearer " + NativePlaceholder, "", false},
+	} {
+		test.Run(tc.name, func(test *testing.T) {
+			request := httptest.NewRequest(tc.method, tc.path, nil)
+			request.Header.Set("Authorization", tc.authorization)
+			request.Header.Set("X-Api-Key", tc.apiKey)
+			got := allowedGatewayRequest(tc.provider, request) && hasGatewayPlaceholder(tc.provider, request)
+			if got != tc.want {
+				test.Fatalf("gateway authorization = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
 
 func TestCredentialExecutionPreparationAndRefusal(test *testing.T) {
 	root := test.TempDir()

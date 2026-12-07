@@ -445,6 +445,9 @@ func (config Config) validateCredentialOptions(opts ExecOptions) error {
 	if err := config.CredentialBoundary.Validate(config.TaskID, config.provider, config.ExecutablePath); err != nil {
 		return err
 	}
+	if config.Launch != nil {
+		return nil
+	}
 	if opts.Cwd != config.CredentialBoundary.WorkDir() || len(opts.ExtraArgs) != 0 || len(opts.CustomArgs) != 0 || len(opts.McpConfig) != 0 || opts.ClaudeSettingsPath != "" || opts.EnableTaskSupplement || opts.CodexSQLiteInitRetry {
 		return fmt.Errorf("%w: unsupported argument, profile, hook or MCP route", credentialexec.ErrUnavailable)
 	}
@@ -452,7 +455,7 @@ func (config Config) validateCredentialOptions(opts ExecOptions) error {
 }
 
 func (config Config) wrapCredentialCommand(cmd *exec.Cmd) (func(), error) {
-	if config.CredentialBoundary == nil {
+	if config.CredentialBoundary == nil || config.Launch != nil {
 		return func() {}, nil
 	}
 	return config.CredentialBoundary.Wrap(cmd)

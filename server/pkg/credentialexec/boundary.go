@@ -44,6 +44,7 @@ type GatewayCredential struct {
 	Binding Binding
 	BaseURL string
 	Key     string
+	Bearer  bool
 }
 
 type Boundary struct {
@@ -73,6 +74,22 @@ func (binding Binding) Validate() error {
 
 func (boundary *Boundary) WorkDir() string { return filepath.Join(boundary.state, "workdir") }
 func (boundary *Boundary) Home() string    { return filepath.Join(boundary.state, "home") }
+func (boundary *Boundary) GatewaySocket() string {
+	boundary.mutex.Lock()
+	defer boundary.mutex.Unlock()
+	return boundary.socket
+}
+
+// GatewayEnvironment returns only non-secret routing values for the launch
+// environment. The real key remains in the host-side gateway.
+func (boundary *Boundary) GatewayEnvironment() map[string]string {
+	return map[string]string{
+		"OPENAI_API_KEY": NativePlaceholder, "ANTHROPIC_API_KEY": NativePlaceholder,
+		"MULTICA_CREDENTIAL_PROVIDER": boundary.spec.Provider,
+		"MULTICA_TASK_ID":             boundary.spec.Binding.TaskID,
+		"AWS_EC2_METADATA_DISABLED":   "true",
+	}
+}
 
 func (boundary *Boundary) Validate(taskID, provider, executable string) error {
 	if boundary == nil {
@@ -114,7 +131,7 @@ func (boundary *Boundary) BindGateway(ctx context.Context, credential GatewayCre
 		return fmt.Errorf("%w: gateway credential binding rejected", ErrUnavailable)
 	}
 	upstream, err := url.Parse(credential.BaseURL)
-	if err != nil || upstream.Host == "" || upstream.User != nil || upstream.RawQuery != "" || upstream.Fragment != "" || upstream.Path != "" && upstream.Path != "/" || upstream.Scheme != "http" && upstream.Scheme != "https" {
+	if err != nil || upstream.Host == "" || upstream.User != nil || upstream.RawQuery != "" || upstream.Fragment != "" || upstream.RawPath != "" || strings.Contains(upstream.Path, "..") || upstream.Scheme != "http" && upstream.Scheme != "https" {
 		return fmt.Errorf("%w: unsupported gateway endpoint", ErrUnavailable)
 	}
 	if boundary.server != nil {
@@ -169,13 +186,17 @@ func (boundary *Boundary) BindGateway(ctx context.Context, credential GatewayCre
 	transport := &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 4}
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(request *httputil.ProxyRequest) {
+			basePath := strings.TrimSuffix(upstream.Path, "/")
+			if basePath != "" && strings.HasPrefix(request.In.URL.Path, basePath+"/") {
+				request.In.URL.Path = strings.TrimPrefix(request.In.URL.Path, basePath)
+			}
 			request.SetURL(upstream)
 			request.Out.Header.Del("Authorization")
 			request.Out.Header.Del("X-Api-Key")
 			request.Out.Header.Del("Cookie")
 			request.Out.Header.Del("Proxy-Authorization")
 			request.Out.Header.Set("X-Multica-Task-Id", boundary.spec.Binding.TaskID)
-			if boundary.spec.Provider == "claude" {
+			if boundary.spec.Provider == "claude" && !credential.Bearer {
 				request.Out.Header.Set("X-Api-Key", credential.Key)
 			} else {
 				request.Out.Header.Set("Authorization", "Bearer "+credential.Key)
@@ -188,7 +209,7 @@ func (boundary *Boundary) BindGateway(ctx context.Context, credential GatewayCre
 		FlushInterval: -1,
 	}
 	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 64 * 1024, Handler: http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if !allowedGatewayRequest(boundary.spec.Provider, request) {
+		if !allowedGatewayRequest(boundary.spec.Provider, request) || !hasGatewayPlaceholder(boundary.spec.Provider, request) {
 			http.Error(writer, "unsupported task gateway route", http.StatusForbidden)
 			return
 		}
@@ -215,6 +236,13 @@ func allowedGatewayRequest(provider string, request *http.Request) bool {
 		return request.URL.Path == "/v1/messages" || request.URL.Path == "/v1/messages/count_tokens"
 	}
 	return request.URL.Path == "/v1/responses" || request.URL.Path == "/v1/chat/completions"
+}
+
+func hasGatewayPlaceholder(provider string, request *http.Request) bool {
+	if request.Header.Get("Authorization") == "Bearer "+NativePlaceholder {
+		return true
+	}
+	return provider == "claude" && request.Header.Get("X-Api-Key") == NativePlaceholder
 }
 
 func (boundary *Boundary) Close() error {
