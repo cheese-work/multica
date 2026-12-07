@@ -145,6 +145,8 @@ import { ChatDemo } from "@/components/demos/chat-demo";
 
 回答决定卡片后，5 秒内可以撤销该回答。这段时间结束前，智能体不会被唤醒。撤销时限在决定界面开启时生效；如需调整，请在工作区设置中设置 `decision_undo_grace`（0 到 30 秒，0 表示关闭）。只有作答的成员可以撤销。批准某个操作的决定会立即生效，没有撤销时限。
 
+对于 `product_direction` 选择卡片，回答在撤销时限结束后生效。`spend`、`deploy`、`publish` 和 `irreversible` 类别的选择卡片仍保留 10 分钟等待期。
+
 ### 清理“需要你”列表
 
 “需要你”列表的每一行有两个操作：

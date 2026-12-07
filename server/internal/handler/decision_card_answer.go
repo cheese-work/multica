@@ -223,13 +223,17 @@ func (handler *Handler) answerDecisionRequestTx(request *http.Request, workspace
 	if err := handler.verifyGatedAnswer(ctx, queries, workspace, decision, userID, request.Header.Get("X-Session-ID"), input); err != nil {
 		return empty, err
 	}
-	effectiveAt, err := queries.DecisionRecordEffectiveAt(ctx, db.DecisionRecordEffectiveAtParams{WorkspaceID: workspaceID, ID: decision.ID})
+	effectiveAt, err := queries.DecisionCardEffectiveAt(ctx, db.DecisionCardEffectiveAtParams{WorkspaceID: workspaceID, ID: decision.ID})
 	if err != nil {
 		return empty, err
 	}
 	var undoUntil pgtype.Timestamptz
 	if grace := decisionUndoGrace(workspace.Settings); grace > 0 && decision.Kind != "action" {
-		undoUntil = pgtype.Timestamptz{Time: time.Now().Add(grace), Valid: true}
+		undoStart := time.Now()
+		if decision.EscalationClass == "product_direction" {
+			undoStart = effectiveAt.Time
+		}
+		undoUntil = pgtype.Timestamptz{Time: undoStart.Add(grace), Valid: true}
 		if undoUntil.Time.After(effectiveAt.Time) {
 			effectiveAt = undoUntil
 		}
