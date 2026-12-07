@@ -872,13 +872,27 @@ result leaves `eligible=false`; `prepare-release-candidate` and the automatic
 admission/deploy chain are skipped, not failed. The summary records the real
 candidate SHA and the skip reason. API or tooling errors still fail closed.
 
-`cd-qualification.yml` groups pushes by `github.ref` with
-`cancel-in-progress: false`: the running qualification build finishes, and a new
-`main` push replaces only the older pending run, so at most one build runs and
-one waits. The newest commit can wait for the running build (about 25-45 min).
-A finished older build is not wasted: `require-current.sh` accepts a qualified
-older `main` commit that is a forward move from C00. This group is separate from
-every approval and C00 mutation lock.
+`cd-qualification.yml` triggers only on `push` to `main` (with no path filters
+and no `workflow_dispatch` trigger, because `build-images` and `admission.mjs`
+require `event_name == "push"`), caps `build-images` at `timeout-minutes: 25`
+(alongside `fork-changelog: 6`, `d1-fixtures: 10`, and `cd-qualification: 6`),
+and groups runs by `cd-qualification-build-${{ github.ref }}` with
+`cancel-in-progress: true`: a newer `main` push cancels any superseded running
+or pending qualification build so self-hosted runner slots are freed immediately
+and `build-images` cleans up its job-scoped Go cache under `if: always()`.
+Cancelling a superseded `main` build is safe for every downstream consumer:
+`cd-deploy.yml` (`resolve-scheduled.sh`, `resolve-candidate.sh`, and
+`prepare-release-candidate`), `cd-evidence.yml`, and `security-weekly.yml` only
+select or bind `push` runs that have already completed with `status=success`
+(whose immutable GHCR digests and 30-day `cd-build-evidence-<sha>` artifacts are
+never touched by cancelling a later in-progress run); `release.yml` runs
+independently on `v*.*.*` tags under `release-${{ github.ref }}`
+(`cancel-in-progress: false`); and `route-proof.py` accepts any completed
+`success` descendant on `main`. To qualify a specific older `main` commit whose
+`push` run was superseded and cancelled, rerun that commit's `push` run
+(`gh run rerun <run-id>`) once `main` is quiet so `event_name == "push"` and
+`GITHUB_SHA` remain preserved. This group stays separate from every approval and
+C00 mutation lock.
 
 The owner's merge deploys (CHE-4582, D5 = A); everything else builds and stops
 (CHE-4495). After a successful qualification, `authorize-c00` asks the GitHub

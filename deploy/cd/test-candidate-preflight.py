@@ -225,15 +225,24 @@ print(json.dumps({"server_commit": versions[min(index, len(versions) - 1)]}))
             else:
                 os.environ["STUB_LIVE_ERROR"] = original
 
-    def test_new_main_push_keeps_running_qualification_and_replaces_only_pending(self):
+    def test_new_main_push_cancels_superseded_qualification_build(self):
         qualification = yaml.safe_load((ROOT / ".github/workflows/cd-qualification.yml").read_text())
         triggers = qualification.get("on", qualification.get(True))
-        self.assertEqual(triggers["push"]["branches"], ["main"])
+        # Push-only on main with no path filter or workflow_dispatch: admission.mjs
+        # and cd-deploy.yml require event_name == "push", and every main push builds
+        # the full tree so cancelling a superseded in-progress run drops no path coverage
+        # and cannot touch already-completed status=success runs that deploys select.
+        self.assertEqual(triggers, {"push": {"branches": ["main"]}})
         lock = qualification["concurrency"]
         self.assertEqual(lock["group"], "cd-qualification-build-${{ github.ref }}")
-        # false: one running + one pending run per group; a newer push replaces
-        # only the pending run, never the build already in progress.
-        self.assertIs(lock["cancel-in-progress"], False)
+        self.assertIs(lock["cancel-in-progress"], True)
+
+    def test_qualification_caps_build_images_and_all_job_timeouts(self):
+        qualification = yaml.safe_load((ROOT / ".github/workflows/cd-qualification.yml").read_text())
+        jobs = qualification["jobs"]
+        for name, limit in [("fork-changelog", 6), ("d1-fixtures", 10), ("build-images", 25), ("cd-qualification", 6)]:
+            with self.subTest(job=name):
+                self.assertEqual(jobs[name]["timeout-minutes"], limit)
 
     def test_candidate_checks_that_fail_while_settling_skip(self):
         state, reason = self.approval_state(
