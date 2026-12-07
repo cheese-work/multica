@@ -282,7 +282,7 @@ func NewRouter(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus, analytics
 }
 
 type RouterOptions struct {
-	RUMSink             *rum.Sink
+	RUMSink *rum.Sink
 	// AgentSecrets seals agent env / args / MCP config at rest. Nil keeps
 	// plaintext storage; main loads it with loadAgentSecrets.
 	AgentSecrets        *agentsecret.Codec
