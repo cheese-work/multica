@@ -746,32 +746,43 @@ func isBareRepo(path string) bool {
 const modernFetchRefspec = "+refs/heads/*:refs/remotes/origin/*"
 
 func gitCloneBareContext(ctx context.Context, url, dest string) error {
-	args := append(caCloneArgs(), "clone", "--bare", url, dest)
+	parent := filepath.Dir(dest)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return fmt.Errorf("create bare cache parent: %w", err)
+	}
+	// Stage the clone in a sibling directory so an in-flight or failing clone
+	// never exposes a half-initialized HEAD/objects directory at dest to
+	// concurrent Lookup/sandbox launch readers.
+	stageRoot, err := os.MkdirTemp(parent, ".clone-*")
+	if err != nil {
+		return fmt.Errorf("create clone stage dir: %w", err)
+	}
+	defer os.RemoveAll(stageRoot)
+	stageDest := filepath.Join(stageRoot, "repo.git")
+
+	args := append(caCloneArgs(), "clone", "--bare", url, stageDest)
 	if out, err := runGitCombinedOutputContext(ctx, args...); err != nil {
-		// Clean up partial clone.
-		os.RemoveAll(dest)
 		return fmt.Errorf("git clone --bare: %s: %w", strings.TrimSpace(string(out)), err)
 	}
 	// Record the CA bundle before the refspec migration below fetches again.
-	if err := configureRepoCABundleContext(ctx, dest); err != nil {
-		os.RemoveAll(dest)
+	if err := configureRepoCABundleContext(ctx, stageDest); err != nil {
 		return err
 	}
-	if err := disableGitAutoMaintenanceContext(ctx, dest); err != nil {
-		os.RemoveAll(dest)
+	if err := disableGitAutoMaintenanceContext(ctx, stageDest); err != nil {
 		return err
 	}
-	if err := installShallowGuard(dest); err != nil {
-		os.RemoveAll(dest)
+	if err := installShallowGuard(stageDest); err != nil {
 		return err
 	}
 	// `git clone --bare` populates refs/heads/* as a snapshot and defaults to
 	// a mirror-style fetch refspec. Convert the bare repo to the standard
 	// remote-tracking layout immediately so subsequent fetches write to
 	// refs/remotes/origin/* and can't conflict with worktree-locked heads.
-	if err := ensureRemoteTrackingLayoutContext(ctx, dest); err != nil {
-		os.RemoveAll(dest)
+	if err := ensureRemoteTrackingLayoutContext(ctx, stageDest); err != nil {
 		return fmt.Errorf("configure fetch refspec: %w", err)
+	}
+	if err := os.Rename(stageDest, dest); err != nil {
+		return fmt.Errorf("publish bare cache: %w", err)
 	}
 	return nil
 }

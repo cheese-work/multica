@@ -563,6 +563,43 @@ func TestSyncAndLookup(t *testing.T) {
 	}
 }
 
+func TestGitCloneBareContextDoesNotExposeDestinationWhileCloning(t *testing.T) {
+	root := t.TempDir()
+	dest := filepath.Join(root, "ws-1", "private-repo.git")
+	fakeBin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(fakeBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	seenAtDest := filepath.Join(root, "seen-at-dest")
+	// Real `git clone --bare` creates HEAD + objects in its target dir before
+	// failing remote auth. Verify the destination path does not appear until
+	// clone succeeds.
+	gitScript := `#!/bin/sh
+target=""
+for a in "$@"; do target="$a"; done
+mkdir -p "$target/objects"
+printf 'ref: refs/heads/main\n' > "$target/HEAD"
+if [ "$target" = "` + dest + `" ]; then
+  touch "` + seenAtDest + `"
+fi
+echo "fatal: could not read Username" >&2
+exit 128
+`
+	if err := os.WriteFile(filepath.Join(fakeBin, "git"), []byte(gitScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+":"+os.Getenv("PATH"))
+	if err := gitCloneBareContext(context.Background(), "https://github.com/cheese-work/multica-dotfiles.git", dest); err == nil {
+		t.Fatal("expected clone error")
+	}
+	if _, err := os.Stat(seenAtDest); err == nil {
+		t.Fatal("git clone --bare wrote directly to destination before succeeding, exposing incomplete HEAD/objects to concurrent Lookup")
+	}
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Fatalf("failed clone left destination %s behind: %v", dest, err)
+	}
+}
+
 // TestSyncKeepsDistinctCachesForSegmentBoundaryColliders proves that two
 // URLs differing only at a path-segment boundary don't share a bare cache
 // and don't silently reuse each other's origin. Both conditions would have

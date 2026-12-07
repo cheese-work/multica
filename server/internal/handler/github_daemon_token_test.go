@@ -116,11 +116,15 @@ func TestDaemonGitHubTokenPermissions(t *testing.T) {
 	}{
 		{"push set", map[string]string{"contents": "write", "pull_requests": "write", "metadata": "read"}, true},
 		{"read set", map[string]string{"contents": "read", "metadata": "read"}, true},
+		{"full broker read set", map[string]string{"contents": "read", "pull_requests": "read", "issues": "read", "checks": "read", "actions": "read", "metadata": "read"}, true},
 		{"subset", map[string]string{"contents": "read"}, true},
+		{"checks read", map[string]string{"checks": "read"}, true},
 		{"mixed read and push set", map[string]string{"contents": "read", "pull_requests": "write"}, false},
+		{"mixed read and write checks", map[string]string{"contents": "write", "checks": "read"}, false},
 		{"wide permissions", map[string]string{"contents": "write", "pull_requests": "write", "workflows": "write"}, false},
 		{"metadata write", map[string]string{"metadata": "write"}, false},
-		{"unknown permission", map[string]string{"checks": "read"}, false},
+		{"checks write", map[string]string{"checks": "write"}, false},
+		{"unknown permission", map[string]string{"administration": "read"}, false},
 		{"empty", map[string]string{}, false},
 	}
 	for _, tt := range tests {
@@ -197,6 +201,29 @@ func TestRequestDaemonGitHubTokenKillSwitchAndAuth(t *testing.T) {
 			t.Fatalf("status=%d calls=%d body=%s; want forbidden without mint", w.Code, minter.calls, w.Body.String())
 		}
 	})
+
+	t.Run("refuses disallowed permission and invalid repo id with 403", func(t *testing.T) {
+		t.Setenv("MULTICA_GITHUB_TOKEN_SOURCE", "on")
+		for name, perms := range map[string]any{
+			"disallowed write": map[string]string{"checks": "write"},
+			"zero repo id":     map[string]string{"contents": "read"},
+		} {
+			badBody := map[string]any{
+				"task_id": body["task_id"], "launch_path": "/run", "repo_id": 1,
+				"permissions": perms, "daemon_sandbox": map[string]any{"mode": "on"},
+			}
+			if name == "zero repo id" {
+				badBody["repo_id"] = 0
+			}
+			req := newDaemonTokenRequest(http.MethodPost, "/api/daemon/tasks/task/github/token", badBody, "workspace", "daemon")
+			req = withURLParam(req, "id", body["task_id"].(string))
+			w := httptest.NewRecorder()
+			h.RequestDaemonGitHubToken(w, req)
+			if w.Code != http.StatusForbidden || minter.calls != 0 {
+				t.Fatalf("%s: status=%d calls=%d body=%s; want 403 without mint", name, w.Code, minter.calls, w.Body.String())
+			}
+		}
+	})
 }
 
 func TestRequestDaemonGitHubTokenMintsScopedTokenWithoutLoggingIt(t *testing.T) {
@@ -252,7 +279,11 @@ func TestRequestDaemonGitHubTokenMintsScopedTokenWithoutLoggingIt(t *testing.T) 
 	h := &Handler{Queries: testHandler.Queries, githubDaemonTokenMinter: minter}
 	request := map[string]any{
 		"task_id": taskID, "launch_path": "/workspace/daemon-token-test/acme/daemon-token-test", "repo_id": repoID,
-		"permissions": map[string]string{"contents": "read", "metadata": "read"}, "daemon_sandbox": json.RawMessage(sandbox),
+		"permissions": map[string]string{
+			"contents": "read", "pull_requests": "read", "issues": "read",
+			"checks": "read", "actions": "read", "metadata": "read",
+		},
+		"daemon_sandbox": json.RawMessage(sandbox),
 	}
 	req := newDaemonTokenRequest(http.MethodPost, "/api/daemon/tasks/"+taskID+"/github/token", request, testWorkspaceID, daemonID)
 	req = withURLParam(req, "id", taskID)

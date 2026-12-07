@@ -346,6 +346,40 @@ func TestShim(t *testing.T) {
 	}
 }
 
+func TestGHShimVersionPassthroughAndTokenRequirement(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	log := filepath.Join(dir, "calls")
+	fakeMultica := filepath.Join(dir, "multica")
+	if err := os.WriteFile(fakeMultica, []byte("#!/bin/sh\necho \"multica $*\" >> "+log+"\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realGH := filepath.Join(dir, "realgh")
+	if err := os.WriteFile(realGH, []byte("#!/bin/sh\necho \"gh $* token=${GH_TOKEN:-unset}:${GITHUB_TOKEN:-unset}\" >> "+log+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shim, err := WriteGHShim(t.TempDir(), realGH, fakeMultica)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(shim, "--version")
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "GH_TOKEN=ambient-secret", "GITHUB_TOKEN=ambient-secret"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("gh --version failed: %v\n%s", err, out)
+	}
+	// Remote-accessing subcommands must still fail closed when read-token fails.
+	cmd2 := exec.Command(shim, "repo", "view", "o/r")
+	cmd2.Env = []string{"PATH=/usr/bin:/bin", "GH_TOKEN=ambient-secret", "GITHUB_TOKEN=ambient-secret"}
+	if err := cmd2.Run(); err == nil {
+		t.Fatal("gh repo view succeeded when read-token failed")
+	}
+	b, _ := os.ReadFile(log)
+	want := "gh --version token=unset:unset\nmultica git read-token\n"
+	if string(b) != want {
+		t.Fatalf("calls:\n%s\nwant:\n%s", b, want)
+	}
+}
+
 // M4: added push latency, p95 at most 5 s for a 100-commit branch.
 func TestPushLatency100Commits(t *testing.T) {
 	if testing.Short() {

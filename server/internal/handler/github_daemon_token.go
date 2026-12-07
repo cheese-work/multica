@@ -283,7 +283,10 @@ func daemonGitHubTokenPermissionsAllowed(permissions map[string]string) bool {
 			readSet = readSet && level == "read"
 		case "pull_requests":
 			pushSet = pushSet && level == "write"
-			readSet = false
+			readSet = readSet && level == "read"
+		case "issues", "checks", "actions":
+			pushSet = false
+			readSet = readSet && level == "read"
 		case "metadata":
 			pushSet = pushSet && level == "read"
 			readSet = readSet && level == "read"
