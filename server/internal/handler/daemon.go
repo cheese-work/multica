@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -2979,19 +2980,25 @@ func (h *Handler) rejectClaimOnWorkspaceMismatch(ctx context.Context, task *db.A
 }
 
 // remoteMCPDaemonTokenForClaim prepares the short-lived credential the daemon
-// uses to resolve write-only Remote MCP secrets for this task. The raw token is
-// returned only in the claim response; its hash is committed atomically with
-// the task-scoped agent token by FinalizeTaskClaim.
+// uses to resolve Remote MCP secrets or request broker tokens. The raw token
+// stays in the claim response; FinalizeTaskClaim commits its hash atomically
+// with the task-scoped agent token.
 func remoteMCPDaemonTokenForClaim(resp AgentTaskResponse, runtime db.AgentRuntime) (string, []db.CreateDaemonTokenParams, error) {
-	if len(resp.RemoteMCPConnections) == 0 {
+	var metadata struct {
+		Sandbox protocol.DaemonSandboxState `json:"daemon_sandbox"`
+	}
+	brokerReady := strings.TrimSpace(os.Getenv("MULTICA_GITHUB_TOKEN_SOURCE")) == "on" &&
+		json.Unmarshal(runtime.Metadata, &metadata) == nil && metadata.Sandbox.Mode == "on" &&
+		metadata.Sandbox.Isolated && metadata.Sandbox.Broker == "ready"
+	if len(resp.RemoteMCPConnections) == 0 && !brokerReady {
 		return "", nil, nil
 	}
 	if !runtime.DaemonID.Valid || strings.TrimSpace(runtime.DaemonID.String) == "" {
-		return "", nil, errors.New("runtime daemon_id is required for Remote MCP")
+		return "", nil, errors.New("runtime daemon_id is required for daemon credential")
 	}
 	raw, err := auth.GenerateDaemonToken()
 	if err != nil {
-		return "", nil, fmt.Errorf("generate Remote MCP daemon token: %w", err)
+		return "", nil, fmt.Errorf("generate daemon credential: %w", err)
 	}
 	return raw, []db.CreateDaemonTokenParams{{
 		TokenHash:   auth.HashToken(raw),

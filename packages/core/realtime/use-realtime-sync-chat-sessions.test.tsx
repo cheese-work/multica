@@ -15,6 +15,7 @@ import {
 import { createQueryClient } from "../query-client";
 import type { ChatSession } from "../types/chat";
 import type { ChatMessageEventPayload } from "../types/events";
+import { upsertChatMessageToCaches } from "../chat/message-cache";
 import { useRealtimeSync, type RealtimeSyncStores } from "./use-realtime-sync";
 
 vi.mock("../platform/workspace-storage", () => ({
@@ -234,6 +235,31 @@ describe("useRealtimeSync — chat message session list refresh", () => {
 
     expect(queryClient.getQueryState(pageKey)?.isInvalidated).toBe(true);
     expect(queryClient.getQueryState(pendingKey)?.isInvalidated).toBe(true);
+  });
+
+  it("invalidates an unreconciled appended message when the session list refreshes", async () => {
+    const latest = {
+      id: "latest", chat_session_id: readSession.id, role: "assistant" as const,
+      content: "latest", task_id: "task-1", created_at: "2026-10-14T00:02:00Z",
+    };
+    const listChatSessions = vi.fn().mockResolvedValueOnce([readSession])
+      .mockResolvedValue([{ ...readSession, last_message: latest }]);
+    const { handlers } = await mountSessionList(listChatSessions);
+    const pageKey = chatKeys.messagesPage(readSession.id);
+    queryClient.setQueryData(pageKey, {
+      pages: [{ messages: [{ ...latest, id: "old" }], limit: 50, has_more: false, next_cursor: null }],
+      pageParams: [null],
+    });
+    upsertChatMessageToCaches(queryClient, readSession.id, latest);
+    await expect(queryClient.fetchInfiniteQuery({
+      ...chatMessagesPageOptions(readSession.id),
+      staleTime: 0,
+      retry: false,
+      queryFn: async () => { throw new Error("503"); },
+    })).rejects.toThrow("503");
+    await act(async () => { handlers["chat:session_read"]!({ chat_session_id: readSession.id }); });
+    await waitFor(() => expect(listChatSessions).toHaveBeenCalledTimes(2));
+    expect(queryClient.getQueryState(pageKey)?.isInvalidated).toBe(true);
   });
 
   it("does not refetch a pending task for an assistant reply from its predecessor", async () => {

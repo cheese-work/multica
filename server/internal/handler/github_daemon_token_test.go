@@ -94,6 +94,8 @@ func TestDaemonSandboxAttestation(t *testing.T) {
 		{"not isolated", json.RawMessage(`{"mode":"on","isolated":false,"broker":"ready","unsandboxed_paths":[]}`), valid, false},
 		{"broker unavailable", json.RawMessage(`{"mode":"on","isolated":true,"broker":"off","unsandboxed_paths":[]}`), valid, false},
 		{"unsandboxed path", json.RawMessage(`{"mode":"on","isolated":true,"broker":"ready","unsandboxed_paths":["/tmp"]}`), json.RawMessage(`{"mode":"on","isolated":true,"broker":"ready","unsandboxed_paths":["/tmp"]}`), false},
+		{"unsandboxed background", json.RawMessage(`{"mode":"on","isolated":true,"broker":"ready","unsandboxed_paths":["background"]}`), json.RawMessage(`{"mode":"on","isolated":true,"broker":"ready","unsandboxed_paths":["background"]}`), false},
+		{"unsandboxed script", json.RawMessage(`{"mode":"on","isolated":true,"broker":"ready","unsandboxed_paths":["script"]}`), json.RawMessage(`{"mode":"on","isolated":true,"broker":"ready","unsandboxed_paths":["script"]}`), false},
 		{"request differs", valid, json.RawMessage(`{"mode":"off","isolated":true,"broker":"ready","unsandboxed_paths":[]}`), false},
 		{"malformed metadata", json.RawMessage(`{`), valid, false},
 	}
