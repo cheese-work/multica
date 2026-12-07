@@ -452,18 +452,23 @@ func updateIssueStoppingWakeups(ctx context.Context, q *db.Queries, params db.Up
 		return db.Issue{}, nil, err
 	}
 	rec := statusRecordFrom(ctx)
-	recordStatus := rec != nil && params.Status.Valid
+	recordStatus := false
 	var fromStatus string
-	if recordStatus {
-		// Lock first so "from" is the status this write replaces, not the
-		// caller's earlier read.
+	if rec != nil && params.Status.Valid {
+		// Lock first so "from" and the live duplicate mark are evaluated on the
+		// row this write replaces, not the caller's pre-lock read.
 		prior, err := q.LockIssueForDescriptionUpdate(ctx, db.LockIssueForDescriptionUpdateParams{ID: params.ID, WorkspaceID: rec.workspaceID})
 		if err != nil {
 			return db.Issue{}, nil, fmt.Errorf("lock issue for status history: %w", err)
 		}
 		fromStatus = prior.Status
+		rec.duplicateNamed = duplicateRowNamesMoveQueries(ctx, q, params, prior)
+		if rec.duplicateNamed && rec.comment != nil {
+			return db.Issue{}, nil, errHandoffCommentUnsupportedMove
+		}
+		recordStatus = !rec.duplicateNamed
 		rec.intakeRelease = ""
-		if params.Status.String != fromStatus {
+		if recordStatus && params.Status.String != fromStatus {
 			if rec.intakeRelease, err = intakeReleaseKey(ctx, q, rec, params.ID, params.Status.String); err != nil {
 				return db.Issue{}, nil, err
 			}
@@ -526,7 +531,7 @@ func updateIssueStoppingWakeups(ctx context.Context, q *db.Queries, params db.Up
 	}
 	// The intent to run the handler is written with the write that hands the
 	// issue to it, so a crash after the commit leaves it behind to find.
-	if rec != nil && rec.intent != nil {
+	if rec != nil && !rec.duplicateNamed && rec.intent != nil {
 		if err := writeHandoffIntent(ctx, q, rec, issue); err != nil {
 			return db.Issue{}, nil, err
 		}
@@ -753,14 +758,20 @@ func duplicateOfPointer(status string, id pgtype.UUID) pgtype.UUID {
 // concurrent move (the locked status already matched), so it moved nothing.
 // Without this the event would claim a move no row names (CHE-2854).
 func statusMoveRecorded(statusChanged bool, rec *statusRecord) bool {
-	return statusChanged && (rec == nil || rec.activity != nil)
+	return statusChanged && (rec == nil || rec.duplicateNamed || rec.activity != nil)
 }
+
+var errHandoffCommentUnsupportedMove = errors.New("handoff_comment cannot ride a duplicate-mark move")
 
 // duplicateRowNamesMove reports whether the duplicate_marked or
 // duplicate_unmarked row the listener writes stands in for this write's status
 // row (MUL-7349). It does not when the pointer is a leftover or its original
 // is gone: no duplicate row is written, so the status row records the move.
 func (h *Handler) duplicateRowNamesMove(ctx context.Context, params db.UpdateIssueParams, prev db.Issue) bool {
+	return duplicateRowNamesMoveQueries(ctx, h.Queries, params, prev)
+}
+
+func duplicateRowNamesMoveQueries(ctx context.Context, q *db.Queries, params db.UpdateIssueParams, prev db.Issue) bool {
 	if params.DuplicateOfIssueID.Valid {
 		return true
 	}
@@ -768,7 +779,7 @@ func (h *Handler) duplicateRowNamesMove(ctx context.Context, params db.UpdateIss
 	if !mark.Valid {
 		return false
 	}
-	_, err := h.Queries.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: mark, WorkspaceID: prev.WorkspaceID})
+	_, err := q.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: mark, WorkspaceID: prev.WorkspaceID})
 	return err == nil
 }
 
@@ -5895,9 +5906,13 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	// same trigger instead.
 	statusTrigger := statusTriggerFromRequest(r, actorType, actorID)
 	statusTrigger.Version = service.StatusTriggerVersion
-	var statusRec *statusRecord
-	if !h.duplicateRowNamesMove(r.Context(), params, prevIssue) {
-		statusRec = &statusRecord{workspaceID: prevIssue.WorkspaceID, trigger: statusTrigger, blockedOn: blockedOn}
+	preLockDuplicate := h.duplicateRowNamesMove(r.Context(), params, prevIssue)
+	if commentSeed != nil && preLockDuplicate {
+		writeErrorCode(w, http.StatusConflict, "handoff_comment_unsupported_move", "handoff_comment cannot ride a duplicate-mark move")
+		return
+	}
+	statusRec := &statusRecord{workspaceID: prevIssue.WorkspaceID, trigger: statusTrigger, blockedOn: blockedOn, duplicateNamed: preLockDuplicate}
+	if !preLockDuplicate {
 		if handoff != nil {
 			statusRec.enterHandoff(handoff)
 		}
@@ -5912,7 +5927,6 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		if handoff != nil && handed.agent != "" {
 			armHandoffIntent(statusRec, r, actorType, actorID, existingContext, req.HandoffNote, handed.write)
 		}
-		writeCtx = withStatusRecord(writeCtx, statusRec)
 		// Status-only fallback label (CHE-4439 decision 14): an agent run
 		// leaving the step it works on. The capture decides under the issue
 		// lock whether that step is a routing step.
@@ -5923,10 +5937,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
-	if commentSeed != nil && statusRec == nil {
-		writeErrorCode(w, http.StatusConflict, "handoff_comment_unsupported_move", "handoff_comment cannot ride a duplicate-mark move")
-		return
-	}
+	writeCtx = withStatusRecord(writeCtx, statusRec)
 	if actorType == "member" {
 		writeCtx = withMemberRouteOverride(writeCtx)
 	}
@@ -5948,7 +5959,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		// replayable response so a lost post-commit response write cannot make
 		// an idempotent retry differ from the first response.
 		suppressedSelfRun := h.shouldSuppressActiveSelfAssignment(r.Context(), actorType, actorID, moved.ID, moved.AssigneeID)
-		if statusRec != nil && (statusRec.intent != nil || suppressedSelfRun || req.SuppressRun || chained) &&
+		if statusRec != nil && !statusRec.duplicateNamed && (statusRec.intent != nil || suppressedSelfRun || req.SuppressRun || chained) &&
 			(moved.AssigneeType.String == "agent" || moved.AssigneeType.String == "squad") &&
 			h.callerCanInvokeIssueAssignee(r, moved, actorType, actorID, uuidToString(moved.WorkspaceID)) {
 			resp.RunOutcome = &IssueRunOutcome{
@@ -5984,6 +5995,10 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		h.flushRefusedIntakeCall(r.Context(), workflowWrite)
+		if errors.Is(err, errHandoffCommentUnsupportedMove) {
+			writeErrorCode(w, http.StatusConflict, "handoff_comment_unsupported_move", "handoff_comment cannot ride a duplicate-mark move")
+			return
+		}
 		if writeIssueBlockerError(w, err) || writeAgentIssueStatusError(w, err) || writeIssueStatusRaceError(w, err) || writeHandoffCommentError(w, err) || h.writeHandoffOperationError(r.Context(), w, err) || writeIssueWorkflowError(r.Context(), w, err) || writeBudgetRebindingError(w, err) {
 			return
 		}
@@ -7193,16 +7208,15 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 				heldMoves = append(heldMoves, release)
 			}
 			// Same recording as UpdateIssue: the row commits with the status.
-			if !h.duplicateRowNamesMove(r.Context(), params, prevIssue) {
-				statusRec = &statusRecord{workspaceID: prevIssue.WorkspaceID, trigger: statusTriggerFromRequest(r, actorType, actorID)}
-				if handoff != nil {
-					statusRec.enterHandoff(handoff)
-					if handed.agent != "" {
-						armHandoffIntent(statusRec, r, actorType, actorID, nil, req.Updates.HandoffNote, handed.write)
-					}
+			preLockDuplicate := h.duplicateRowNamesMove(r.Context(), params, prevIssue)
+			statusRec = &statusRecord{workspaceID: prevIssue.WorkspaceID, trigger: statusTriggerFromRequest(r, actorType, actorID), duplicateNamed: preLockDuplicate}
+			if !preLockDuplicate && handoff != nil {
+				statusRec.enterHandoff(handoff)
+				if handed.agent != "" {
+					armHandoffIntent(statusRec, r, actorType, actorID, nil, req.Updates.HandoffNote, handed.write)
 				}
-				writeCtx = withStatusRecord(writeCtx, statusRec)
 			}
+			writeCtx = withStatusRecord(writeCtx, statusRec)
 		}
 		var issue db.Issue
 		labelsChanged, propertiesChanged := false, false
