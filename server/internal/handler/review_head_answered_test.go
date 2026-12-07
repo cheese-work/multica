@@ -274,6 +274,29 @@ func TestReviewCommentTriggerSkippedWhenAgentAlreadyAnsweredInvalidatedHead(t *t
 	waitSkipped(t, c.issueID, headOld)
 }
 
+func TestQueuedReviewForInvalidatedAnsweredHeadIsNotClaimed(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	c, agentID := reviewCase(t, 4649013)
+	linkPR(t, c.issueID, 4649013, headOld)
+	if err := enqueueReview(t, c); err != nil {
+		t.Fatalf("initial review enqueue = %v, want queued before invalidation", err)
+	}
+	dbfx.Cleanup(t, `DELETE FROM agent_task_queue WHERE issue_id=$1`, c.issueID)
+	agentSays(t, c, agentID, verdictFor("PASS", headOld))
+	dbfx.Exec(t, `UPDATE issue SET status='blocked' WHERE id=$1`, c.issueID)
+	dbfx.Exec(t, `UPDATE issue SET status='in_progress' WHERE id=$1`, c.issueID)
+	dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, action, details) VALUES ($1, $2, 'system', 'status_changed', '{"from":"blocked","to":"in_progress"}'::jsonb)`, testWorkspaceID, c.issueID)
+	claimed, err := testHandler.TaskService.ClaimTask(context.Background(), parseUUID(agentID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed != nil {
+		t.Fatalf("claim returned task %s for an invalidated answered head", claimed.ID)
+	}
+}
+
 // Scheduled check-ins (at/every/cron) are not review runs: CHE-4615 excludes
 // them, so a verdict on the head must not consume their schedule.
 func TestScheduledCheckinRunsAfterVerdictOnUnchangedHead(t *testing.T) {
