@@ -873,12 +873,13 @@ admission/deploy chain are skipped, not failed. The summary records the real
 candidate SHA and the skip reason. API or tooling errors still fail closed.
 
 `cd-qualification.yml` groups pushes by `github.ref` with
-`cancel-in-progress: false`: the running qualification build finishes, and a new
-`main` push replaces only the older pending run, so at most one build runs and
-one waits. The newest commit can wait for the running build (about 25-45 min).
-A finished older build is not wasted: `require-current.sh` accepts a qualified
-older `main` commit that is a forward move from C00. This group is separate from
-every approval and C00 mutation lock.
+`cancel-in-progress: true`: a newer `main` push cancels obsolete in-progress
+and pending qualification builds, and `build-images` is capped at 25 minutes.
+The freshness checker reruns the newest cancelled first-attempt tip once, so
+the current commit can still qualify after a timeout. A finished older build is
+not wasted: `require-current.sh` accepts a qualified older `main` commit that is
+a forward move from C00. This group is separate from every approval and C00
+mutation lock.
 
 The owner's merge deploys (CHE-4582, D5 = A); everything else builds and stops
 (CHE-4495). After a successful qualification, `authorize-c00` asks the GitHub

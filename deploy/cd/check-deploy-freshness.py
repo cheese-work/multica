@@ -2,8 +2,9 @@
 """C00 deploy freshness alarm (CHE-3634). Independent of the deploy runner, like check-deploy-queue.py.
 
 Rules (CHE-9243):
-1. Newest `CD qualification build` run failed on its first attempt -> `gh run rerun --failed`, once per
-   run ID (run_attempt > 1 means it was already rerun).
+1. Newest `CD qualification build` run failed or was cancelled on its first attempt -> rerun the full run once per
+   run ID (run_attempt > 1 means it was already rerun). A cancelled run can be a timed-out build, and `--failed`
+   would leave its cancelled jobs behind.
 2. C = the oldest main commit newer than what C00 runs (CHE-7522: a newer merge never moves it). What C00 runs is the
    SHA of the trusted release receipt that completed last: a successful `cd-deploy.yml` run on main in this repository
    whose `deploy` and `release-receipt` jobs succeeded and whose receipt step is named exactly like
@@ -89,7 +90,7 @@ def deadline(merged):
 
 def rerun_id(qual_runs):
     newest = max(qual_runs, key=lambda r: r["created_at"], default=None)
-    return newest["id"] if newest and newest["conclusion"] == "failure" and newest["run_attempt"] == 1 else None
+    return newest["id"] if newest and newest["conclusion"] in ("failure", "cancelled") and newest["run_attempt"] == 1 else None
 
 
 def trusted_receipt(repo, run):
@@ -225,8 +226,8 @@ def main(argv=()):
     qual_runs = runs("cd-qualification.yml", f"head_sha={sha}")
     rerun = rerun_id(qual_runs)
     if rerun:
-        gh_api("run", "rerun", str(rerun), "--failed", "-R", repo)
-        print(f"Reran failed jobs of qualification run {rerun} (once per run ID).")
+        gh_api("run", "rerun", str(rerun), "-R", repo)
+        print(f"Reran qualification run {rerun} (once per run ID).")
     try:
         late = rule_2(repo, sha, commits, now, qual_runs, runs)
     except (subprocess.CalledProcessError, ValueError, KeyError) as e:
