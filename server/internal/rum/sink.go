@@ -60,6 +60,9 @@ func (s *Sink) Submit(batch Batch) bool {
 	case <-s.done:
 		s.drop("closed")
 		return false
+	default:
+	}
+	select {
 	case s.queue <- r:
 		return true
 	default:
