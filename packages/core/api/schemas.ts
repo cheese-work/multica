@@ -1323,6 +1323,7 @@ export const DecisionRequestCardSchema = z.lazy(() => z.object({
     chosen_option_index: z.number().int().nonnegative().optional().catch(undefined),
     option_label: z.string().optional().catch(undefined),
     answered_at: z.string().default(""),
+    effective_at: z.string().nullish().catch(undefined),
   }).loose().optional().catch(undefined),
   action: DecisionActionSchema.optional().catch(undefined),
   covers_request_ids: z.array(z.string()).optional().catch(undefined),
