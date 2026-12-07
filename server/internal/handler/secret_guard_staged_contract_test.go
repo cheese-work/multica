@@ -164,3 +164,20 @@ func TestSecretGuardChatAttachmentFilenameCredentialContract(t *testing.T) {
 		t.Errorf("unlinked attachment rows after refusal = %d, want 1", got)
 	}
 }
+
+func TestSecretGuardCommentCopiedTextCredentialContract(t *testing.T) {
+	issueID := dbfx.Issue(t, "secret guard copied comment contract", nil)
+	t.Cleanup(func() { testPool.Exec(t.Context(), `DELETE FROM issue WHERE id = $1`, issueID) })
+	credential := "ghp_" + strings.Repeat("u", 36)
+	response := testutil.Call(t, testHandler.CreateComment, withURLParam(newRequest(http.MethodPost,
+		"/api/issues/"+issueID+"/comments", map[string]any{"content": "copied text: " + credential}), "id", issueID))
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Errorf("credential copied comment = %d, want safe 422 refusal", response.Code)
+	}
+	if strings.Contains(response.Body.String(), credential) {
+		t.Error("copied-comment refusal echoed the credential")
+	}
+	if got := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1`, issueID); got != 0 {
+		t.Errorf("comments after refusal = %d, want 0", got)
+	}
+}
