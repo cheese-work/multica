@@ -63,8 +63,10 @@ var modelPrices = map[string]ModelPrice{
 	// cache shape as 5.6. Long-prompt (>272K) surcharges are per request and
 	// not expressible on an aggregated usage row, same trade-off as Grok.
 	// Standard short-context rates from developers.openai.com/api/docs/models/.
-	// GPT-6.1 Sol and Terra cache at 0.05x input, not GPT-6 Sol's 0.1x.
+	// GPT-6.2 Sol, GPT-6.1 Sol, and GPT-6.1 Terra cache reads cost 0.05x input.
+	// GPT-6 Sol cache reads cost 0.1x input.
 	"openai:gpt-6.1-sol":   {Provider: "openai", Model: "gpt-6.1-sol", InputPerM: 2.00, CacheReadPerM: 0.10, CacheWritePerM: 2.50, OutputPerM: 10.00},
+	"openai:gpt-6.2-sol":   {Provider: "openai", Model: "gpt-6.2-sol", InputPerM: 2.00, CacheReadPerM: 0.10, CacheWritePerM: 2.50, OutputPerM: 10.00},
 	"openai:gpt-6.1-terra": {Provider: "openai", Model: "gpt-6.1-terra", InputPerM: 1.00, CacheReadPerM: 0.05, CacheWritePerM: 1.25, OutputPerM: 5.00},
 	"openai:gpt-6-sol":     {Provider: "openai", Model: "gpt-6-sol", InputPerM: 2.00, CacheReadPerM: 0.20, CacheWritePerM: 2.50, OutputPerM: 10.00},
 	"openai:gpt-6-luna":    {Provider: "openai", Model: "gpt-6-luna", InputPerM: 0.10, CacheReadPerM: 0.01, CacheWritePerM: 0.125, OutputPerM: 0.50},
@@ -126,14 +128,17 @@ var modelPrices = map[string]ModelPrice{
 	// inputs. As with xAI below, use the standard tier; long requests may be
 	// underestimated. Cache writes mirror input for newly cached input tokens,
 	// not an additional write fee (https://platform.minimax.io/docs/api-reference/text-prompt-caching).
+	// MiniMax rows mirror packages/views/runtimes/utils.ts.
 	"minimax:m3":             {Provider: "minimax", Model: "m3", InputPerM: 0.30, CacheReadPerM: 0.06, CacheWritePerM: 0.30, OutputPerM: 1.20},
+	// MiniMax-M3.1-Flash flat list rate (https://platform.minimax.io/docs/pricing/overview).
+	"minimax:m3.1-flash":     {Provider: "minimax", Model: "m3.1-flash", InputPerM: 0.15, CacheReadPerM: 0.015, CacheWritePerM: 0.15, OutputPerM: 0.60},
 	"minimax:m2.7":           {Provider: "minimax", Model: "m2.7", InputPerM: 0.30, CacheReadPerM: 0.06, CacheWritePerM: 0.375, OutputPerM: 1.20},
 	"minimax:m2.7-highspeed": {Provider: "minimax", Model: "m2.7-highspeed", InputPerM: 0.60, CacheReadPerM: 0.06, CacheWritePerM: 0.375, OutputPerM: 2.40},
 	// Google standard token prices: ai.google.dev/gemini-api/docs/pricing
-	// (2026-10-19; Gemini 4 Neon and Hydrogen 2026-11-23). Mirror
-	// packages/views/runtimes/utils.ts.
-	// Argon's intro rate expires 2026-11-30; Flash 3.6/3.8, Robotics and
-	// 3.8 TTS promotions expire 2026-12-31. Update these static rows at expiry.
+	// (2026-10-19; Gemini 4 Neon and Hydrogen 2026-11-23; Gemini 4 Argon and
+	// Carbon 2026-12-01). Mirror packages/views/runtimes/utils.ts.
+	// Flash 3.6/3.8, Robotics and 3.8 TTS promotions expire 2026-12-31.
+	// Update these static rows at expiry.
 	// As documented at ai.google.dev/gemini-api/docs/deprecations, 3.5 Flash
 	// routes to 3.6 and 3.7 routes to 3.8; use the destination's current rate.
 	// Pro estimates use the <=200K prompt tier; Flash/Lite use text/image/video
@@ -144,7 +149,7 @@ var modelPrices = map[string]ModelPrice{
 	// storage cannot be inferred from these token totals.
 	"google:gemini-4-neon":                          {Provider: "google", Model: "gemini-4-neon", InputPerM: 3, CacheReadPerM: 0.15, CacheWritePerM: 3, OutputPerM: 15},
 	"google:gemini-4-hydrogen":                      {Provider: "google", Model: "gemini-4-hydrogen", InputPerM: 1.5, CacheReadPerM: 0.075, CacheWritePerM: 1.5, OutputPerM: 7.5},
-	"google:gemini-4-argon":                         {Provider: "google", Model: "gemini-4-argon", InputPerM: 2, CacheReadPerM: 0.1, CacheWritePerM: 2, OutputPerM: 10},
+	"google:gemini-4-argon":                         {Provider: "google", Model: "gemini-4-argon", InputPerM: 4, CacheReadPerM: 0.2, CacheWritePerM: 4, OutputPerM: 20},
 	"google:gemini-4-carbon":                        {Provider: "google", Model: "gemini-4-carbon", InputPerM: 4, CacheReadPerM: 0.2, CacheWritePerM: 4, OutputPerM: 20}, // post-2026-11-30 standard list rate ($4 / $20, cached $0.20)
 	"google:gemini-3.8-flash":                       {Provider: "google", Model: "gemini-3.8-flash", InputPerM: 0.75, CacheReadPerM: 0.075, CacheWritePerM: 0.75, OutputPerM: 3.75},
 	"google:gemini-3.7-flash":                       {Provider: "google", Model: "gemini-3.7-flash", InputPerM: 0.75, CacheReadPerM: 0.075, CacheWritePerM: 0.75, OutputPerM: 3.75},
@@ -275,6 +280,7 @@ var modelAliasRules = []struct {
 	// as unmapped on both sides rather than silently borrowing a tier here.
 	{regexp.MustCompile(`(^|/|:)gpt-6-astra$`), "openai:gpt-6-astra"},
 	{regexp.MustCompile(`(^|/|:)gpt-6\.1-sol$`), "openai:gpt-6.1-sol"},
+	{regexp.MustCompile(`(^|/|:)gpt-6\.2-sol$`), "openai:gpt-6.2-sol"},
 	{regexp.MustCompile(`(^|/|:)gpt-6\.1-terra$`), "openai:gpt-6.1-terra"},
 	{regexp.MustCompile(`(^|/|:)gpt-6-sol$`), "openai:gpt-6-sol"},
 	{regexp.MustCompile(`(^|/|:)gpt-6-luna$`), "openai:gpt-6-luna"},
@@ -329,6 +335,7 @@ var modelAliasRules = []struct {
 	// and the 1017 snapshot resolve, matching the frontend's exact keys.
 	{regexp.MustCompile(`(^|/|:)deepseek-(?:flash|v4-flash(?:-vision-exp)?|v4\.1-flash(?:-1017)?|chat|reasoner)$`), "deepseek:v4.1-flash"},
 	{regexp.MustCompile(`deepseek-v4-pro`), "deepseek:v4-pro"},
+	{regexp.MustCompile(`(^|/|:)minimax-m3\.1-flash$`), "minimax:m3.1-flash"},
 	{regexp.MustCompile(`(^|/|:)minimax-m3$`), "minimax:m3"},
 	{regexp.MustCompile(`minimax-m2[.]7.*highspeed|highspeed.*minimax-m2[.]7`), "minimax:m2.7-highspeed"},
 	{regexp.MustCompile(`minimax-m2[.]7`), "minimax:m2.7"},
@@ -582,7 +589,7 @@ func ValidCostBasis(s string) bool {
 var modelLongContextPrices = map[string]ModelPrice{
 	"google:gemini-4-neon":                      {Provider: "google", Model: "gemini-4-neon", InputPerM: 6, CacheReadPerM: 0.3, CacheWritePerM: 6, OutputPerM: 22.5},
 	"google:gemini-4-hydrogen":                  {Provider: "google", Model: "gemini-4-hydrogen", InputPerM: 3, CacheReadPerM: 0.15, CacheWritePerM: 3, OutputPerM: 11.25},
-	"google:gemini-4-argon":                     {Provider: "google", Model: "gemini-4-argon", InputPerM: 4, CacheReadPerM: 0.2, CacheWritePerM: 4, OutputPerM: 15},
+	"google:gemini-4-argon":                     {Provider: "google", Model: "gemini-4-argon", InputPerM: 8, CacheReadPerM: 0.4, CacheWritePerM: 8, OutputPerM: 30},
 	"google:gemini-4-carbon":                    {Provider: "google", Model: "gemini-4-carbon", InputPerM: 8, CacheReadPerM: 0.4, CacheWritePerM: 8, OutputPerM: 30},
 	"google:gemini-3.1-pro":                     {Provider: "google", Model: "gemini-3.1-pro", InputPerM: 4, CacheReadPerM: 0.4, CacheWritePerM: 4, OutputPerM: 18},
 	"google:gemini-3.1-pro-preview":             {Provider: "google", Model: "gemini-3.1-pro-preview", InputPerM: 4, CacheReadPerM: 0.4, CacheWritePerM: 4, OutputPerM: 18},

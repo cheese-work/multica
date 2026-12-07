@@ -78,7 +78,7 @@ func newRuntimeClaimAccessFixture(
 		"status":     taskStatus,
 	}
 	if taskStatus == "dispatched" {
-		taskCols["dispatched_at"] = testutil.Raw("now() - interval '10 minutes'")
+		taskCols["dispatched_at"] = testutil.Raw("now() - interval '2 minutes'")
 		taskCols["prepare_lease_expires_at"] = testutil.Raw("now() - interval '1 minute'")
 	}
 	taskID := fx.Task(t, agentID, taskCols)
@@ -195,10 +195,11 @@ func TestRuntimeAccessGatesStaleDispatchReclaim(t *testing.T) {
 			}
 			q := db.New(fixture.pool)
 			params := db.ReclaimStaleDispatchedTaskForRuntimeParams{
-				RuntimeID:         fixture.runtimeID,
-				PrepareLeaseSecs:  60,
-				ClaimRecoverySecs: 30,
-				RuntimeStaleSecs:  RuntimeClaimFreshnessSeconds,
+				RuntimeID:          fixture.runtimeID,
+				PrepareLeaseSecs:   60,
+				ClaimRecoverySecs:  30,
+				DeliveryWindowSecs: DispatchDeliveryWindow.Seconds(),
+				RuntimeStaleSecs:   RuntimeClaimFreshnessSeconds,
 			}
 			reclaimed, err := q.ReclaimStaleDispatchedTaskForRuntime(ctx, params)
 			if !tt.wantReclaim {
@@ -217,18 +218,19 @@ func TestRuntimeAccessGatesStaleDispatchReclaim(t *testing.T) {
 			// Restore the stale generation so the batch path evaluates the same gate.
 			if _, err := fixture.pool.Exec(ctx, `
 				UPDATE agent_task_queue
-				SET dispatched_at = now() - interval '10 minutes',
+				SET dispatched_at = now() - interval '2 minutes',
 				    prepare_lease_expires_at = now() - interval '1 minute'
 				WHERE id = $1
 			`, fixture.taskID); err != nil {
 				t.Fatalf("reset stale dispatch: %v", err)
 			}
 			batch, err := q.ReclaimStaleDispatchedTasksForRuntimes(ctx, db.ReclaimStaleDispatchedTasksForRuntimesParams{
-				RuntimeIds:        []pgtype.UUID{fixture.runtimeID},
-				PrepareLeaseSecs:  60,
-				ClaimRecoverySecs: 30,
-				RuntimeStaleSecs:  RuntimeClaimFreshnessSeconds,
-				MaxTasks:          10,
+				RuntimeIds:         []pgtype.UUID{fixture.runtimeID},
+				PrepareLeaseSecs:   60,
+				ClaimRecoverySecs:  30,
+				DeliveryWindowSecs: DispatchDeliveryWindow.Seconds(),
+				RuntimeStaleSecs:   RuntimeClaimFreshnessSeconds,
+				MaxTasks:           10,
 			})
 			if err != nil {
 				t.Fatalf("batch reclaim: %v", err)

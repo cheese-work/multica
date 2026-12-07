@@ -466,7 +466,7 @@ func TestGitHubDispatchHaltIgnoresHaltedCheckRemovalBesideLivePR(t *testing.T) {
 		testPool.Exec(context.Background(), `DELETE FROM github_dispatch_halt WHERE workspace_id = $1`, testWorkspaceID)
 	})
 	finish := func(id pgtype.UUID, head, rollup string) {
-		dbfx.Exec(t, `UPDATE github_pull_request SET checks_rollup_state=$3, snapshot_head_sha=$2 WHERE id=$1`, id, head, rollup)
+		dbfx.Exec(t, `UPDATE github_pull_request SET checks_rollup_state=$3, snapshot_head_sha=$2, head_sha=$2 WHERE id=$1`, id, head, rollup)
 	}
 	poll := func(ruleID string) {
 		dbfx.Exec(t, `UPDATE issue_wakeup SET next_fire_at = now() WHERE id = $1`, ruleID)

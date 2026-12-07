@@ -66,12 +66,18 @@ func (s *TaskService) planHeldProviderRetry(ctx context.Context, reason string, 
 			"task_id", util.UUIDToString(parent.ID), "agent_id", util.UUIDToString(parent.AgentID), "error", err)
 		return heldProviderRetry{engaged: true, reason: reason}, true
 	}
+	overlay, oerr := s.buildRuntimeMCPOverlay(ctx, parent.OriginatorUserID, agent)
+	if oerr != nil {
+		slog.Error("held provider retry: skipped, runtime overlay cannot be sealed",
+			"task_id", util.UUIDToString(parent.ID), "error", oerr)
+		return heldProviderRetry{}, false
+	}
 	plan := heldProviderRetry{
 		engaged:     true,
 		reason:      reason,
 		workspaceID: agent.WorkspaceID,
 		maxAttempts: pgtype.Int4{Int32: retryAttemptCeiling(reason, parent.MaxAttempts), Valid: true},
-		overlay:     s.buildRuntimeMCPOverlay(ctx, parent.OriginatorUserID, agent),
+		overlay:     overlay,
 	}
 	plan.fireAt = pgtype.Timestamptz{Time: time.Now().Add(retryDelayForAttempt(reason, parent.Attempt)), Valid: true}
 	plan.holdProvider, plan.holdSeconds, err = issueProviderHoldConfig(ctx, s.Queries, parent.AgentID)
