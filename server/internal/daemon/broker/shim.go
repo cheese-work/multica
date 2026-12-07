@@ -39,14 +39,18 @@ func WriteGHShim(dir, realGH, multica string) (string, error) {
 	return path, os.WriteFile(path, []byte(script), 0o755)
 }
 
-// InstallShims writes the `git` and `gh` wrappers a restricted run puts first
-// on its PATH. Call it once while the run's sandbox is set up, then prepend dir
+// InstallShims writes the `git` wrapper and, when available, the `gh` wrapper
+// a restricted run puts first on its PATH. Call it once during sandbox setup,
+// then prepend dir
 // to PATH. Neither wrapper holds a credential: git push goes through the
 // broker, and gh gets its token from the broker per call.
 func InstallShims(dir, realGit, realGH, multica string) error {
 	if _, err := WriteShim(dir, realGit, multica); err != nil {
 		return err
 	}
-	_, err := WriteGHShim(dir, realGH, multica)
-	return err
+	if realGH != "" {
+		_, err := WriteGHShim(dir, realGH, multica)
+		return err
+	}
+	return nil
 }

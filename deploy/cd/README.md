@@ -826,8 +826,8 @@ carries none of the secrets `cd-deploy.yml` uses — verify this after any
 change to either workflow by diffing `cd-qualification.yml`; it should never
 change as part of D2 work.
 
-`cd-deploy.yml` runs automatically every 4 hours (00:17, 04:17, 08:17, 12:17,
-16:17, 20:17 ICT; CHE-5182), and can still be dispatched by hand. Its first
+`cd-deploy.yml` runs automatically every 12 hours (00:17 and 12:17 ICT;
+CHE-5182), and can still be dispatched by hand. Its first
 job, `schedule-resolve`, picks the newest `main` commit whose `cd-qualification`
 run succeeded. When C00 already runs that commit or a descendant, the run ends
 there with "nothing new to deploy": no C00 runner, lock or approval is taken.
@@ -835,7 +835,7 @@ The automatic path adds `candidate-preflight` and `prepare-release-candidate`, w
 path does not need (CHE-4582: the automatic path deploys only for an
 authorized merger, below). The resolved candidate SHA is in the `schedule-resolve` job summary.
 The freshness alarm (CHE-9243) alarms when the oldest main commit that C00 does not run has missed its deploy slot:
-the deadline is the first slot (17 past 01/05/09/13/17/21 UTC) strictly after that commit's merge, plus 90 minutes,
+the deadline is the first slot (17 past 05/17 UTC) strictly after that commit's merge, plus 90 minutes,
 so a normal wait for the next slot is not red. C00 runs the SHA named by the `release-receipt` job that completed last,
 read from a successful `cd-deploy.yml` run on `main` in this repository whose `deploy` job and receipt job both
 succeeded (the same step-name rule as `ghrun.ParseReleaseReceipt`; run titles carry no SHA and are not read). The scan
@@ -884,9 +884,9 @@ The owner's merge deploys (CHE-4582, D5 = A); everything else builds and stops
 (CHE-4495). After a successful qualification, `authorize-c00` asks the GitHub
 API which pull request has the commit as its `main` merge commit, then reads
 that pull request's own record for `merged_by` (the commit's pull list has none).
-If the merger is `congvc-dev` or a login in the repository variable
-`C00_DEPLOY_AUTHORIZERS` (comma list; CHE-3123 sets the agent merge identity
-there, no workflow change), and `candidate-preflight` found the commit
+If the merger is the owner (CHE-11371: a merge by an agent or Fast Lane bot
+identity never deploys, even when it is in `C00_DEPLOY_AUTHORIZERS`, which now
+covers `workflow_dispatch` only), and `candidate-preflight` found the commit
 eligible, `prepare-release-candidate`, `admission` and `deploy` run with no
 dispatch click. A merge by anyone else, or a commit with no merged `main` pull
 request, runs `candidate-preflight` and `notify-approval` and stops: no C00 job

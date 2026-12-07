@@ -450,3 +450,13 @@ func TestClaudeRefusalErrorRetiresSession(t *testing.T) {
 		t.Fatalf("failure_reason %q must be resume-unsafe", reason)
 	}
 }
+
+func TestClassifyPoisonedProviderPolicyRefusal(t *testing.T) {
+	reason, ok := classifyPoisonedOutput("This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.")
+	if !ok || reason != "agent_error.provider_policy_refusal" {
+		t.Fatalf("classification = %q, %v", reason, ok)
+	}
+	if _, ok := classifyPoisonedOutput("The spec mentions cybersecurity risk in a code comment."); ok {
+		t.Fatal("ordinary prose classified as a refusal")
+	}
+}

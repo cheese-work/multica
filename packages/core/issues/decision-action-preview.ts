@@ -13,10 +13,12 @@ const PREVIEWED_ACTION_TYPES = [
   "project.status.set",
   "agent.env.patch",
   "agent.copy",
+  "agent.create",
   "issue.run_guard.allow",
   "agent.pause",
   "agent.resume",
   "doop.deploy_lift",
+  "github.repo.create",
 ] as const;
 
 /** The Run budget group: actions that change how many runs an issue may use. */

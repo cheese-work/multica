@@ -82,8 +82,10 @@ INSERT INTO github_pull_request_check_run (
 
 -- name: ListStaleUndecidedGitHubPRs :many
 -- TTL / safety-net sweep source. Returns distinct addresses of open/draft PRs
--- whose snapshot is both stale and undecided. A decided snapshot leaves this
--- fast set; ClaimGitHubPRsDueForRecheck re-checks it on a slower TTL.
+-- whose snapshot is missing for the current head (never fetched or head_sha
+-- advanced past snapshot_head_sha) or both stale and undecided. A decided
+-- snapshot for the current head leaves the periodic refresh set; later webhook,
+-- watched-wakeup, or view activity can still refresh it.
 -- The caller advances an address cursor after each bounded batch. Rows after
 -- the cursor sort first, followed by a wrap to the start, so even perpetually
 -- failing addresses cannot pin the same first LIMIT rows forever.
@@ -98,9 +100,14 @@ WITH candidates AS (
     SELECT pr.installation_id, pr.repo_owner, pr.repo_name, pr.pr_number
     FROM github_pull_request AS pr
     WHERE pr.state IN ('open', 'draft')
-      AND (pr.snapshot_fetched_at IS NULL OR pr.snapshot_fetched_at < sqlc.arg('older_than'))
       AND (
           pr.snapshot_fetched_at IS NULL
+          OR (pr.head_sha <> '' AND pr.snapshot_head_sha <> pr.head_sha)
+          OR pr.snapshot_fetched_at < sqlc.arg('older_than')
+      )
+      AND (
+          pr.snapshot_fetched_at IS NULL
+          OR (pr.head_sha <> '' AND pr.snapshot_head_sha <> pr.head_sha)
           OR pr.api_mergeable IS NULL
           OR pr.api_mergeable = 'UNKNOWN'
           OR pr.checks_rollup_state IN ('PENDING', 'EXPECTED')
@@ -196,8 +203,18 @@ WITH candidates AS (
     SELECT pr.installation_id, pr.repo_owner, pr.repo_name, pr.pr_number
     FROM github_pull_request AS pr
     WHERE pr.state IN ('open', 'draft')
-      AND (pr.snapshot_fetched_at IS NULL OR pr.snapshot_fetched_at < sqlc.arg('older_than'))
+      AND (
+          pr.snapshot_fetched_at IS NULL
+          OR (pr.head_sha <> '' AND pr.snapshot_head_sha <> pr.head_sha)
+          OR pr.snapshot_fetched_at < sqlc.arg('older_than')
+      )
       AND pr.id IN (SELECT ipr.pull_request_id FROM issue_pull_request AS ipr)
+      AND EXISTS (
+          SELECT 1
+          FROM workspace w
+          WHERE w.id = pr.workspace_id
+            AND (w.settings ->> 'github_enabled') IS DISTINCT FROM 'false'
+      )
     GROUP BY pr.installation_id, pr.repo_owner, pr.repo_name, pr.pr_number
 )
 SELECT installation_id, repo_owner, repo_name, pr_number
@@ -215,43 +232,55 @@ installation_id, repo_owner, repo_name, pr_number
 LIMIT sqlc.arg('max_rows');
 
 -- name: ListStaleChecksWatchedGitHubPRs :many
--- Fast sweep source (CHE-5313): open/draft PRs whose checks are still
--- running and that an enabled "wake when checks finish" rule waits on. The
--- check_suite webhook normally refreshes them, and the general undecided sweep
--- only runs every few minutes, so a dropped webhook or a stalled refresh left
--- the rule waiting long after the last check completed. Decided snapshots
--- leave this sweep, so it ends once the rule can evaluate. Same address
--- cursor rotation as the conflict-watch sweep.
-WITH candidates AS (
+-- Third sweep source: open/draft PRs watched by an enabled "checks finished"
+-- wakeup (issue or chat). A PR can leave the undecided sweep while a checks
+-- wakeup is still waiting (for example, an initial fetch right after
+-- synchronize saw no checks yet, or jobs were re-run on the same head), or
+-- webhook/chase refreshes may have been dropped during a rate limit or deploy.
+-- Sweeping watched PRs on a shorter TTL keeps --until-pr checks responsive
+-- without relying on a manual page visit. Rotates an address cursor like the
+-- other sweeps.
+WITH watched_issue_prs AS (
+    SELECT ipr.pull_request_id AS pr_id
+    FROM issue_wakeup AS w
+    JOIN issue_pull_request AS ipr ON ipr.issue_id = w.issue_id
+    WHERE w.enabled
+      AND w.condition->>'type' = 'pull_request'
+      AND w.condition->>'event' = 'checks_finished'
+),
+watched_chat_prs AS (
+    SELECT pr.id AS pr_id
+    FROM chat_wakeup AS cw
+    JOIN github_pull_request AS pr
+      ON pr.workspace_id = cw.workspace_id
+     AND lower(pr.repo_owner) = lower(split_part(cw.condition->>'repo', '/', 1))
+     AND lower(pr.repo_name) = lower(split_part(cw.condition->>'repo', '/', 2))
+     AND pr.pr_number = CASE
+         WHEN COALESCE(cw.condition->>'number', '') ~ '^[0-9]{1,9}$' THEN (cw.condition->>'number')::INTEGER
+     END
+    WHERE cw.status = 'active'
+      AND cw.kind = 'condition'
+      AND cw.condition->>'type' = 'pull_request'
+      AND cw.condition->>'event' = 'checks_finished'
+),
+candidates AS (
     SELECT pr.installation_id, pr.repo_owner, pr.repo_name, pr.pr_number
     FROM github_pull_request AS pr
     WHERE pr.state IN ('open', 'draft')
-      AND (pr.snapshot_fetched_at IS NULL OR pr.snapshot_fetched_at < sqlc.arg('older_than'))
       AND (
           pr.snapshot_fetched_at IS NULL
-          OR pr.snapshot_head_sha IS NULL
-          OR pr.snapshot_head_sha = ''
-          OR pr.checks_rollup_state IS NULL
-          OR pr.checks_rollup_state IN ('PENDING', 'EXPECTED')
-          OR EXISTS (
-              SELECT 1
-              FROM github_pull_request_check_run AS cr
-              WHERE cr.pr_id = pr.id AND cr.status <> 'completed'
-          )
+          OR (pr.head_sha <> '' AND pr.snapshot_head_sha <> pr.head_sha)
+          OR pr.snapshot_fetched_at < sqlc.arg('older_than')
+      )
+      AND (
+          pr.id IN (SELECT pr_id FROM watched_issue_prs)
+          OR pr.id IN (SELECT pr_id FROM watched_chat_prs)
       )
       AND EXISTS (
           SELECT 1
           FROM workspace w
           WHERE w.id = pr.workspace_id
             AND (w.settings ->> 'github_enabled') IS DISTINCT FROM 'false'
-      )
-      AND pr.id IN (
-          SELECT ipr.pull_request_id
-          FROM issue_wakeup AS w
-          JOIN issue_pull_request AS ipr ON ipr.issue_id = w.issue_id
-          WHERE w.enabled
-            AND w.condition->>'type' = 'pull_request'
-            AND w.condition->>'event' = 'checks_finished'
       )
     GROUP BY pr.installation_id, pr.repo_owner, pr.repo_name, pr.pr_number
 )
@@ -268,6 +297,18 @@ ORDER BY (
 ) DESC,
 installation_id, repo_owner, repo_name, pr_number
 LIMIT sqlc.arg('max_rows');
+
+-- name: GetGitHubPRForRefresh :one
+-- Looks up one mirrored PR by case-insensitive owner/repo and number so a
+-- chat wakeup targeting a PR can kick off an immediate snapshot refresh.
+SELECT installation_id, repo_owner, repo_name, pr_number, state, head_sha, snapshot_head_sha, snapshot_fetched_at
+FROM github_pull_request
+WHERE workspace_id = $1
+  AND lower(repo_owner) = lower(sqlc.arg('repo_owner')::text)
+  AND lower(repo_name) = lower(sqlc.arg('repo_name')::text)
+  AND pr_number = $2
+ORDER BY updated_at DESC
+LIMIT 1;
 
 -- name: ListConflictWatchedGitHubPRNumbersInRepo :many
 -- Open/draft PRs in one repository that are linked to an issue (CHE-6111). A

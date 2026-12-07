@@ -282,6 +282,7 @@ func decisionWakeIDs(values []pgtype.UUID) []pgtype.UUID {
 }
 
 func (handler *Handler) deliverDecisionWake(ctx context.Context, snapshot decisionWakeSnapshot) (bool, error) {
+	ctx = withIntakeHoldWarningScope(ctx)
 	if snapshot.kind == "episode" {
 		return handler.deliverDecisionEpisode(ctx, snapshot)
 	}
@@ -298,6 +299,23 @@ func (handler *Handler) deliverDecisionWake(ctx context.Context, snapshot decisi
 	workspaceID := snapshot.request.WorkspaceID
 	if _, err := queries.LockWorkspaceForChatSessionCreate(ctx, workspaceID); err != nil {
 		return false, err
+	}
+	if snapshot.kind == "" && snapshot.issue.ProjectID.Valid {
+		projectStatus, err := queries.LockIssueProjectStatus(ctx, snapshot.issue.ID)
+		if err != nil {
+			return false, err
+		}
+		if projectStatus == "paused" {
+			for _, answer := range snapshot.answers {
+				if _, err := queries.DeferDecisionWakeForPausedProject(ctx, answer.ID); err != nil {
+					return false, err
+				}
+			}
+			if err := transaction.Commit(ctx); err != nil {
+				return false, err
+			}
+			return false, nil
+		}
 	}
 	if snapshot.recipient.RuntimeID.Valid {
 		if _, err := queries.LockDecisionRecipientRuntime(ctx, db.LockDecisionRecipientRuntimeParams{WorkspaceID: workspaceID, ID: snapshot.recipient.RuntimeID}); errors.Is(err, pgx.ErrNoRows) {
@@ -464,6 +482,16 @@ func (handler *Handler) deliverDecisionWake(ctx context.Context, snapshot decisi
 			}
 		}
 		eligible = !settled
+		if settled && snapshot.issue.Status == "need_decision" {
+			hasOpenDecision, err := queries.HasOpenDecisionRequestForIssue(ctx, db.HasOpenDecisionRequestForIssueParams{
+				WorkspaceID: workspaceID,
+				IssueID:     snapshot.issue.ID,
+			})
+			if err != nil {
+				return false, err
+			}
+			eligible = !hasOpenDecision
+		}
 	}
 	eligible = eligible && (!asking.ArchivedAt.Valid || (snapshot.kind == "" || snapshot.kind == "retraction") && snapshot.recipient.ID.Valid && !snapshot.recipient.ArchivedAt.Valid)
 	if eligible && snapshot.recipient.ID.Valid && isServerDecision(snapshot.request) {

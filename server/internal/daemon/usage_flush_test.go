@@ -172,3 +172,13 @@ func TestTaskUsageSnapshotsRetainPreviousAttempts(t *testing.T) {
 		t.Fatal("live snapshots mutated the previous attempt's terminal usage")
 	}
 }
+
+func TestIdleWatchdogRetainsLiveUsageWhenResultIsLost(t *testing.T) {
+	var live atomic.Value
+	want := []TaskUsageEntry{{Provider: "antigravity", Model: "m", InputTokens: 42}}
+	live.Store(want)
+	got := terminalTaskUsage("antigravity", agent.Result{Status: "idle_watchdog"}, &live)
+	if len(got) != 1 || got[0].InputTokens != 42 {
+		t.Fatalf("usage = %+v, want %+v", got, want)
+	}
+}

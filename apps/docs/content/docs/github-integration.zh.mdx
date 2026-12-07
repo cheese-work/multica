@@ -287,6 +287,8 @@ multica issue wakeup create ISSUE --until-gh-run OWNER/REPO:RUN_ID --until-gh-ru
 
 `--until-gh-run-state` 取 `completed`（默认）或 `waiting`。`waiting` 会在运行中的作业每次开始等待环境关卡时触发。请先查看 facts 中的 `waiting_now` 再请人审批关卡：关卡已关闭时它为 `false`。`SHA` 写法匹配的是运行自身的提交。部署其他提交的部署运行（例如 `cd-deploy.yml`）需要使用它的运行 ID。
 
+`completed` 规则会记录创建时镜像中已完成的尝试，并等待新尝试结束。如果没有重跑，规则会等到截止时间。
+
 该 App 必须已为本工作区中的仓库所有者安装，并订阅 **Workflow run** 与 **Workflow job** 事件，这两类事件需要 **Actions: read** 权限。记录保留 30 天。
 
 ### 限制：仅限已观察到的事件

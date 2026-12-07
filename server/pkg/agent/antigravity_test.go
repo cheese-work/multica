@@ -25,7 +25,7 @@ func TestBuildAntigravityArgsBasic(t *testing.T) {
 		"/tmp/agy.log",
 		20*time.Minute,
 		ExecOptions{Cwd: "/work"},
-		quietAntigravityLogger(),
+		false, quietAntigravityLogger(),
 	)
 
 	want := []string{
@@ -52,7 +52,7 @@ func TestBuildAntigravityArgsModel(t *testing.T) {
 		"/tmp/agy.log",
 		20*time.Minute,
 		ExecOptions{Cwd: "/work", Model: "Claude Opus 4.6 (Thinking)"},
-		quietAntigravityLogger(),
+		false, quietAntigravityLogger(),
 	)
 
 	want := []string{
@@ -69,7 +69,7 @@ func TestBuildAntigravityArgsModel(t *testing.T) {
 	}
 
 	// Empty model must omit the flag entirely so agy resolves its own default.
-	bare := buildAntigravityArgs("hi", "/tmp/agy.log", 0, ExecOptions{}, quietAntigravityLogger())
+	bare := buildAntigravityArgs("hi", "/tmp/agy.log", 0, ExecOptions{}, false, quietAntigravityLogger())
 	if slices.Contains(bare, "--model") {
 		t.Fatalf("--model must be omitted when opts.Model is empty; got %v", bare)
 	}
@@ -88,7 +88,7 @@ func TestBuildAntigravityArgsNoCapUsesLargePrintTimeout(t *testing.T) {
 		"/tmp/agy.log",
 		0,
 		ExecOptions{Cwd: "/work"},
-		quietAntigravityLogger(),
+		false, quietAntigravityLogger(),
 	)
 
 	want := []string{
@@ -201,7 +201,7 @@ func TestBuildAntigravityArgsResume(t *testing.T) {
 		"/tmp/agy.log",
 		20*time.Minute,
 		ExecOptions{ResumeSessionID: "b8b263a4-4b2f-4339-acc9-78b248e2b606"},
-		quietAntigravityLogger(),
+		false, quietAntigravityLogger(),
 	)
 
 	joined := strings.Join(args, " ")
@@ -219,12 +219,12 @@ func TestBuildAntigravityArgsFiltersBlockedCustomArgs(t *testing.T) {
 		time.Minute,
 		ExecOptions{
 			ExtraArgs: []string{
-				"--settings", "/tmp/biz-gate.json", // Claude Code-only daemon/profile arg; agy rejects it
+				"--settings", "/tmp/biz-gate.json", // daemon settings may use another provider's schema
 			},
 			// Each blocked flag below must be stripped silently — the daemon
 			// owns these because they're required for non-interactive,
 			// resume-aware operation, or because the flag is unsupported by
-			// Antigravity.
+			// this CLI.
 			CustomArgs: []string{
 				"-p", "hijacked-prompt",
 				"-i",
@@ -241,7 +241,7 @@ func TestBuildAntigravityArgsFiltersBlockedCustomArgs(t *testing.T) {
 				"--add-dir", "/extra", // user-added workspace dir should survive
 			},
 		},
-		quietAntigravityLogger(),
+		false, quietAntigravityLogger(),
 	)
 
 	joined := strings.Join(args, " ")
@@ -275,7 +275,7 @@ func TestBuildAntigravityArgsFiltersBlockedCustomArgs(t *testing.T) {
 		t.Errorf("custom --log-file value leaked through filter: %v", args)
 	}
 	if strings.Contains(joined, "--settings") || strings.Contains(joined, "biz-gate.json") || strings.Contains(joined, "agent-settings.json") {
-		t.Errorf("Antigravity-incompatible --settings flag leaked through filter: %v", args)
+		t.Errorf("unverified --settings flag leaked through filter: %v", args)
 	}
 	if !strings.Contains(joined, "--add-dir /extra") {
 		t.Errorf("non-blocked --add-dir flag should pass through: %v", args)
@@ -987,6 +987,43 @@ func TestAntigravityBackendStreamJSONCapturesUsage(t *testing.T) {
 	}
 }
 
+func TestAntigravityResultUsageFallbackOnlyForFreshConversation(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		resumeID string
+		want     TokenUsage
+	}{
+		{name: "fresh", want: TokenUsage{InputTokens: 11, OutputTokens: 3, CacheReadTokens: 7}},
+		{name: "resumed", resumeID: "prior-conversation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fakePath := filepath.Join(t.TempDir(), "agy")
+			writeTestExecutable(t, fakePath, []byte(`#!/bin/sh
+printf '%s\n' '{"event":"result","result":{"status":"ERROR","error":"temporary failure","usage":{"input_tokens":11,"output_tokens":3,"cache_read_tokens":7,"total_tokens":14}}}'
+exit 1
+`))
+			backend := &antigravityBackend{cfg: Config{ExecutablePath: fakePath, Logger: quietAntigravityLogger()}}
+			session, err := backend.Execute(context.Background(), "prompt", ExecOptions{ResumeSessionID: tc.resumeID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range session.Messages {
+			}
+			result := <-session.Result
+			if tc.want == (TokenUsage{}) {
+				if len(result.Usage) != 0 {
+					t.Fatalf("resumed usage = %#v, want empty", result.Usage)
+				}
+			} else if got := result.Usage["unknown"]; got != tc.want || len(result.Usage) != 1 {
+				t.Fatalf("usage = %#v, want %#v", result.Usage, tc.want)
+			}
+		})
+	}
+}
+
 func TestAntigravityBackendIgnoresTrailingNetworkErrorAfterDoneResponse(t *testing.T) {
 	t.Parallel()
 
@@ -1421,7 +1458,8 @@ func TestAntigravityBackendSumsCompletedStepsWhenCancelled(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	session, err := backend.Execute(ctx, "prompt-ignored", ExecOptions{})
+	var latest map[string]TokenUsage
+	session, err := backend.Execute(ctx, "prompt-ignored", ExecOptions{OnUsage: func(u map[string]TokenUsage) { latest = u }})
 	if err != nil {
 		t.Fatalf("execute: %v", err)
 	}
@@ -1439,6 +1477,9 @@ func TestAntigravityBackendSumsCompletedStepsWhenCancelled(t *testing.T) {
 	want := TokenUsage{InputTokens: 170, OutputTokens: 17, CacheReadTokens: 30}
 	if got := result.Usage["gemini-3.8-flash-high"]; got != want {
 		t.Fatalf("usage = %+v, want %+v", got, want)
+	}
+	if got := latest["gemini-3.8-flash-high"]; got != want {
+		t.Fatalf("live usage before cancellation = %+v, want %+v", got, want)
 	}
 }
 

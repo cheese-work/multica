@@ -8,6 +8,8 @@ import { activeSyncCauses, getRealtimeObserver, holdSyncCauses, runWithSyncCause
 import { WSClient } from "../api/ws-client";
 import { chatKeys } from "../chat/queries";
 import { issueKeys } from "../issues/queries";
+import { inboxKeys } from "../inbox/queries";
+import { COALESCED_REFRESH_WINDOW_MS } from "../realtime/coalesced-refresh";
 import { useRealtimeSync, type RealtimeSyncStores } from "../realtime/use-realtime-sync";
 import type { WSMessage } from "../types/events";
 import { workspaceKeys } from "../workspace/queries";
@@ -69,12 +71,12 @@ function setup() {
   client.setAuth(null, "acme");
   client.connect();
   FakeSocket.last!.onopen!();
-  renderHook(() => useRealtimeSync(client, stores), {
+  const hook = renderHook(() => useRealtimeSync(client, stores), {
     wrapper: ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={qc}>{children}</QueryClientProvider>
     ),
   });
-  return { qc, client };
+  return { qc, client, unmount: hook.unmount };
 }
 
 function hash(key: readonly unknown[]) {
@@ -127,6 +129,55 @@ describe("dev recorder: realtime events", () => {
     expect(edit!.cache.written).toContain(hash(issueKeys.detail("ws-1", "issue-1")));
   });
 
+  it("credits coalesced delayed list refreshes to every originating frame", async () => {
+    const { qc } = setup();
+    const board = issueKeys.listSorted("ws-1", { sort_by: "updated_at", sort_direction: "desc" });
+    const issue = { id: "issue-1", workspace_id: "ws-1", title: "Old", revision: 1 };
+    qc.setQueryData(board, { byStatus: { unstarted: { issues: [issue], total: 1 } } });
+    qc.setQueryData(inboxKeys.all("ws-1"), []);
+    qc.setQueryData(chatKeys.sessions("ws-1"), []);
+    emit({ type: "issue:updated", payload: { issue: { ...issue, title: "A", revision: 2 } } });
+    emit({ type: "issue:updated", payload: { issue: { ...issue, title: "B", revision: 3 } } });
+    emit({ type: "inbox:new", payload: { item: { workspace_id: "ws-1", type: "status_changed", details: { to: "in_progress" } } } });
+    emit({ type: "chat:session_read", payload: { chat_session_id: "s1" } });
+    await vi.advanceTimersByTimeAsync(100);
+    const [first, second, inbox, chat] = getDevRecording().events;
+    expect(first!.cache.invalidated).toContain(hash(board));
+    expect(second!.cache.invalidated).toContain(hash(board));
+    expect(inbox!.cache.invalidated).toContain(hash(inboxKeys.all("ws-1")));
+    expect(chat!.cache.invalidated).toContain(hash(chatKeys.sessions("ws-1")));
+  });
+
+  it("credits comment batches after cancellation and when the provider unmounts", async () => {
+    const { qc, unmount } = setup();
+    const board = issueKeys.listSorted("ws-1", { sort_by: "updated_at", sort_direction: "desc" });
+    qc.setQueryData(board, { byStatus: {} });
+    emit({ type: "comment:created", payload: { comment: { id: "c1", issue_id: "i1" } } });
+    emit({ type: "comment:created", payload: { comment: { id: "c2", issue_id: "i2" } } });
+    await vi.advanceTimersByTimeAsync(100);
+    const [first, second] = getDevRecording().events;
+    expect(first!.cache.invalidated).toContain(hash(board));
+    expect(second!.cache.invalidated).toContain(hash(board));
+    qc.setQueryData(board, { byStatus: {} });
+    emit({ type: "comment:created", payload: { comment: { id: "c3", issue_id: "i3" } } });
+    unmount();
+    expect(getDevRecording().events.at(-1)!.cache.invalidated).toContain(hash(board));
+  });
+
+  it("refreshes archived inbox keys returned by the issue coordinator", async () => {
+    const { qc } = setup();
+    const archivedPage = [...inboxKeys.archived("ws-1"), { status: "todo" }];
+    const facets = [...inboxKeys.facets("ws-1"), {}];
+    qc.setQueryData(archivedPage, { pages: [], pageParams: [] });
+    qc.setQueryData(facets, {});
+    qc.setQueryData(issueKeys.detail("ws-1", "i1"), { id: "i1", revision: 1, priority: "low" });
+    emit({ type: "issue:updated", payload: { issue: { id: "i1", revision: 2, priority: "high" } } });
+    await vi.advanceTimersByTimeAsync(100);
+    const event = getDevRecording().events.at(-1)!;
+    expect(event.cache.invalidated).toContain(hash(archivedPage));
+    expect(event.cache.invalidated).toContain(hash(facets));
+  });
+
   it("keeps the issue key and redacts credentials in the payload", () => {
     setup();
     emit({
@@ -157,12 +208,27 @@ describe("dev recorder: realtime events", () => {
     vi.advanceTimersByTime(1_500);
     FakeSocket.last!.onopen!();
 
+    await vi.advanceTimersByTimeAsync(100);
+
     const reconnect = getDevRecording().events.at(-1)!;
     expect(reconnect.kind).toBe("reconnect");
     expect(reconnect.downMs).toBe(1_500);
     expect(reconnect.cache.invalidated).toContain(hash(workspaceKeys.list()));
     expect(reconnect.cache.refetched).toEqual([hash(workspaceKeys.list())]);
     unsubscribe();
+  });
+
+  it("credits coalesced reconnects when the provider unmounts before the timer", () => {
+    const { qc, unmount } = setup();
+    qc.setQueryData(workspaceKeys.list(), []);
+    FakeSocket.last!.onopen!();
+    FakeSocket.last!.onopen!();
+    unmount();
+    const reconnects = getDevRecording().events.filter((event) => event.kind === "reconnect");
+    expect(reconnects).toHaveLength(2);
+    for (const reconnect of reconnects) {
+      expect(reconnect.cache.invalidated).toContain(hash(workspaceKeys.list()));
+    }
   });
 
   it("replays a frame through realtime sync alone, as a new replay event", () => {
@@ -213,10 +279,11 @@ describe("dev recorder: realtime events", () => {
     await vi.advanceTimersByTimeAsync(0);
     const created = { issue: { id: "i1", workspace_id: "ws-1", status: "todo", status_category: "unstarted" } };
     emit({ type: "issue:created", payload: created });
-    await vi.advanceTimersByTimeAsync(0);
+    // Table refreshes from realtime events go through the coalesced window.
+    await vi.advanceTimersByTimeAsync(COALESCED_REFRESH_WINDOW_MS);
 
     expect(replayDevEvent(getDevRecording().events[0]!.id)).toBeNull();
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(COALESCED_REFRESH_WINDOW_MS);
     const state = qc.getQueryState(key);
     unsubscribe();
     expect(state).toMatchObject({ status: "success", error: null });

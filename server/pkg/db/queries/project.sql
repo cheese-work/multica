@@ -30,6 +30,10 @@ RETURNING *;
 SELECT * FROM project
 WHERE id = $1 AND workspace_id = $2;
 
+-- name: ListPausedProjectIDs :many
+SELECT id FROM project
+WHERE workspace_id = $1 AND status = 'paused';
+
 -- name: RequireActiveProject :one
 WITH workspace_lock AS MATERIALIZED (
     SELECT id FROM workspace WHERE id=sqlc.arg(workspace_id)::uuid FOR KEY SHARE

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/multica-ai/multica/server/internal/cli"
+	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
 	"github.com/multica-ai/multica/server/pkg/agent"
 )
 
@@ -16,6 +17,9 @@ import (
 // resolves a provider, skill bundle or execution env. The allowlist lives in
 // <profile dir>/scripts; with none present every script task fails closed.
 func (d *Daemon) runScriptTask(ctx context.Context, task Task, taskLog *slog.Logger) (TaskResult, error) {
+	if err := d.requireSandboxLauncher(ctx); err != nil {
+		return TaskResult{}, fmt.Errorf("prepare sandbox launch: %w", err)
+	}
 	token, err := taskScopedAuthToken(task)
 	if err != nil {
 		return TaskResult{}, err
@@ -36,18 +40,36 @@ func (d *Daemon) runScriptTask(ctx context.Context, task Task, taskLog *slog.Log
 	if profileDir, err := cli.ProfileDir(d.cfg.Profile); err == nil {
 		scriptsDir = filepath.Join(profileDir, "scripts")
 	}
+	agentEnv := map[string]string{
+		"PATH":          os.Getenv("PATH"),
+		"MULTICA_TOKEN": token, "MULTICA_SERVER_URL": d.cfg.ServerBaseURL,
+		"MULTICA_WORKSPACE_ID": task.WorkspaceID, "MULTICA_TASK_ID": task.ID,
+		"MULTICA_AGENT_ID": task.AgentID, "MULTICA_AUTOPILOT_ID": task.AutopilotID,
+		"MULTICA_AUTOPILOT_RUN_ID": task.AutopilotRunID, "TMPDIR": workDir,
+	}
+	var home string
+	if d.cfg.SandboxMode == sandbox.ModeOn {
+		home = filepath.Join(workDir, "home")
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			return TaskResult{}, fmt.Errorf("script home: %w", err)
+		}
+		agentEnv["HOME"] = home
+	}
+	if d.cfg.SandboxMode != sandbox.ModeOn {
+		delete(agentEnv, "PATH")
+	}
+	launch, err := d.startIsolatedTaskLaunch("", workDir, workDir, home, "", agentEnv, []string{scriptsDir}, taskLog)
+	if err != nil {
+		return TaskResult{}, fmt.Errorf("prepare sandbox launch: %w", err)
+	}
+	defer launch.Close(taskLog)
+	var launchHook agent.LaunchHook
+	if launch != nil {
+		launchHook = launch.hook
+	}
 	backend, err := agent.New("script", agent.Config{
 		Script: &agent.ScriptSpec{Dir: scriptsDir, Name: task.Script.Name, Args: task.Script.Args, Timeout: d.cfg.ScriptTimeout},
-		Env: map[string]string{
-			"MULTICA_TOKEN":            token,
-			"MULTICA_SERVER_URL":       d.cfg.ServerBaseURL,
-			"MULTICA_WORKSPACE_ID":     task.WorkspaceID,
-			"MULTICA_TASK_ID":          task.ID,
-			"MULTICA_AGENT_ID":         task.AgentID,
-			"MULTICA_AUTOPILOT_ID":     task.AutopilotID,
-			"MULTICA_AUTOPILOT_RUN_ID": task.AutopilotRunID,
-			"TMPDIR":                   workDir,
-		},
+		Env:    agentEnv, Launch: launchHook,
 		Logger: taskLog,
 		TaskID: task.ID,
 	})

@@ -18,6 +18,10 @@ func (handler *Handler) callingChatSession(writer http.ResponseWriter, request *
 		writeError(writer, http.StatusForbidden, "interactive authentication or an own-session chat task is required")
 		return db.ChatSession{}, false
 	}
+	userID, ok := requireUserID(writer, request)
+	if !ok || !handler.requireChatOwnerAccess(writer, request, userID, ctxWorkspaceID(request.Context())) {
+		return db.ChatSession{}, false
+	}
 	taskID, err := util.ParseUUID(request.Header.Get("X-Task-ID"))
 	if err != nil {
 		writeError(writer, http.StatusForbidden, "chat task context is required")

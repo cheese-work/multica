@@ -14,7 +14,7 @@ import (
 const createWorkspace = `-- name: CreateWorkspace :one
 INSERT INTO workspace (name, slug, description, context, issue_prefix)
 VALUES ($1, $2, $3, $4, $5)
-RETURNING id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, attribution_fail_closed, export_redaction_mode, export_manifest_retention_days, decision_passkey_gate, policy_revision, scheduling_paused_at, scheduling_paused_by
+RETURNING id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, attribution_fail_closed, export_redaction_mode, export_manifest_retention_days, decision_passkey_gate, policy_revision, scheduling_paused_at, scheduling_paused_by, deletion_pending_at
 `
 
 type CreateWorkspaceParams struct {
@@ -54,6 +54,7 @@ func (q *Queries) CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams
 		&i.PolicyRevision,
 		&i.SchedulingPausedAt,
 		&i.SchedulingPausedBy,
+		&i.DeletionPendingAt,
 	)
 	return i, err
 }
@@ -254,7 +255,7 @@ func (q *Queries) GetDaemonWorkspace(ctx context.Context, id pgtype.UUID) (GetDa
 }
 
 const getWorkspace = `-- name: GetWorkspace :one
-SELECT id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, attribution_fail_closed, export_redaction_mode, export_manifest_retention_days, decision_passkey_gate, policy_revision, scheduling_paused_at, scheduling_paused_by FROM workspace
+SELECT id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, attribution_fail_closed, export_redaction_mode, export_manifest_retention_days, decision_passkey_gate, policy_revision, scheduling_paused_at, scheduling_paused_by, deletion_pending_at FROM workspace
 WHERE id = $1
 `
 
@@ -281,6 +282,7 @@ func (q *Queries) GetWorkspace(ctx context.Context, id pgtype.UUID) (Workspace, 
 		&i.PolicyRevision,
 		&i.SchedulingPausedAt,
 		&i.SchedulingPausedBy,
+		&i.DeletionPendingAt,
 	)
 	return i, err
 }
@@ -300,7 +302,7 @@ func (q *Queries) GetWorkspaceAttributionFailClosed(ctx context.Context, id pgty
 }
 
 const getWorkspaceBySlug = `-- name: GetWorkspaceBySlug :one
-SELECT id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, attribution_fail_closed, export_redaction_mode, export_manifest_retention_days, decision_passkey_gate, policy_revision, scheduling_paused_at, scheduling_paused_by FROM workspace
+SELECT id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, attribution_fail_closed, export_redaction_mode, export_manifest_retention_days, decision_passkey_gate, policy_revision, scheduling_paused_at, scheduling_paused_by, deletion_pending_at FROM workspace
 WHERE slug = $1
 `
 
@@ -327,6 +329,7 @@ func (q *Queries) GetWorkspaceBySlug(ctx context.Context, slug string) (Workspac
 		&i.PolicyRevision,
 		&i.SchedulingPausedAt,
 		&i.SchedulingPausedBy,
+		&i.DeletionPendingAt,
 	)
 	return i, err
 }
@@ -375,7 +378,7 @@ func (q *Queries) GetWorkspaceExportPrivacyForUpdate(ctx context.Context, id pgt
 }
 
 const getWorkspaceForUpdate = `-- name: GetWorkspaceForUpdate :one
-SELECT id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, attribution_fail_closed, export_redaction_mode, export_manifest_retention_days, decision_passkey_gate, policy_revision, scheduling_paused_at, scheduling_paused_by FROM workspace
+SELECT id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, attribution_fail_closed, export_redaction_mode, export_manifest_retention_days, decision_passkey_gate, policy_revision, scheduling_paused_at, scheduling_paused_by, deletion_pending_at FROM workspace
 WHERE id = $1
 FOR UPDATE
 `
@@ -405,6 +408,7 @@ func (q *Queries) GetWorkspaceForUpdate(ctx context.Context, id pgtype.UUID) (Wo
 		&i.PolicyRevision,
 		&i.SchedulingPausedAt,
 		&i.SchedulingPausedBy,
+		&i.DeletionPendingAt,
 	)
 	return i, err
 }
@@ -688,7 +692,7 @@ UPDATE workspace
 SET scheduling_paused_at = COALESCE(scheduling_paused_at, now()),
     scheduling_paused_by = COALESCE(scheduling_paused_by, $1)
 WHERE id = $2
-RETURNING id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, attribution_fail_closed, export_redaction_mode, export_manifest_retention_days, decision_passkey_gate, policy_revision, scheduling_paused_at, scheduling_paused_by
+RETURNING id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, attribution_fail_closed, export_redaction_mode, export_manifest_retention_days, decision_passkey_gate, policy_revision, scheduling_paused_at, scheduling_paused_by, deletion_pending_at
 `
 
 type PauseWorkspaceSchedulingParams struct {
@@ -721,6 +725,7 @@ func (q *Queries) PauseWorkspaceScheduling(ctx context.Context, arg PauseWorkspa
 		&i.PolicyRevision,
 		&i.SchedulingPausedAt,
 		&i.SchedulingPausedBy,
+		&i.DeletionPendingAt,
 	)
 	return i, err
 }
@@ -729,7 +734,7 @@ const resumeWorkspaceScheduling = `-- name: ResumeWorkspaceScheduling :one
 UPDATE workspace
 SET scheduling_paused_at = NULL, scheduling_paused_by = NULL
 WHERE id = $1
-RETURNING id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, attribution_fail_closed, export_redaction_mode, export_manifest_retention_days, decision_passkey_gate, policy_revision, scheduling_paused_at, scheduling_paused_by
+RETURNING id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, attribution_fail_closed, export_redaction_mode, export_manifest_retention_days, decision_passkey_gate, policy_revision, scheduling_paused_at, scheduling_paused_by, deletion_pending_at
 `
 
 func (q *Queries) ResumeWorkspaceScheduling(ctx context.Context, id pgtype.UUID) (Workspace, error) {
@@ -755,6 +760,7 @@ func (q *Queries) ResumeWorkspaceScheduling(ctx context.Context, id pgtype.UUID)
 		&i.PolicyRevision,
 		&i.SchedulingPausedAt,
 		&i.SchedulingPausedBy,
+		&i.DeletionPendingAt,
 	)
 	return i, err
 }
@@ -799,76 +805,81 @@ UPDATE workspace SET
     -- CHE-6992: wakeup_live_join replaces its one settings key.
     -- CHE-7408: merge_queue is an object holding only the merge-queue keys the
     -- handler validated; it replaces those keys and leaves every other key.
+    -- CHE-10671: commit_author_app sets settings.commit_author_app alone.
     settings = (
         SELECT CASE
-            WHEN $5::jsonb IS NOT NULL THEN w.v || $5::jsonb
+            WHEN $5::jsonb IS NOT NULL THEN jsonb_set(q.v, '{commit_author_app}', $5::jsonb)
+            ELSE q.v
+        END
+        FROM (SELECT CASE
+            WHEN $6::jsonb IS NOT NULL THEN w.v || $6::jsonb
             ELSE w.v
-        END
+        END AS v
         FROM (SELECT CASE
-            WHEN $6::bool THEN h.v - 'harness_profile'
-            WHEN $7::text IS NOT NULL THEN jsonb_set(h.v, '{harness_profile}', to_jsonb($7::text))
+            WHEN $7::bool THEN h.v - 'harness_profile'
+            WHEN $8::text IS NOT NULL THEN jsonb_set(h.v, '{harness_profile}', to_jsonb($8::text))
             ELSE h.v
-        END
+        END AS v
         FROM (SELECT CASE
-            WHEN $8::jsonb IS NOT NULL THEN jsonb_set(d.v, '{ask_guard_mode}', $8::jsonb)
+            WHEN $9::jsonb IS NOT NULL THEN jsonb_set(d.v, '{ask_guard_mode}', $9::jsonb)
             ELSE d.v
         END AS v
         FROM (SELECT CASE
-            WHEN $9::jsonb IS NOT NULL THEN jsonb_set(x.v, '{run_guard}', $9::jsonb)
+            WHEN $10::jsonb IS NOT NULL THEN jsonb_set(x.v, '{run_guard}', $10::jsonb)
             ELSE x.v
         END AS v
         FROM (SELECT CASE
-            WHEN $10::jsonb IS NOT NULL THEN jsonb_set(y.v, '{run_budget}', $10::jsonb)
+            WHEN $11::jsonb IS NOT NULL THEN jsonb_set(y.v, '{run_budget}', $11::jsonb)
             ELSE y.v
         END AS v
         FROM (SELECT CASE
-            WHEN $11::jsonb IS NOT NULL THEN jsonb_set(l.v, '{wakeup_live_join}', $11::jsonb)
+            WHEN $12::jsonb IS NOT NULL THEN jsonb_set(l.v, '{wakeup_live_join}', $12::jsonb)
             ELSE l.v
         END AS v
         FROM (SELECT CASE
-            WHEN $12::jsonb IS NOT NULL THEN jsonb_set(k.v, '{decision_ask_park}', $12::jsonb)
+            WHEN $13::jsonb IS NOT NULL THEN jsonb_set(k.v, '{decision_ask_park}', $13::jsonb)
             ELSE k.v
         END AS v
         FROM (SELECT CASE
-            WHEN $13::jsonb IS NOT NULL THEN jsonb_set(b.v, '{blocked_run_skip}', $13::jsonb)
+            WHEN $14::jsonb IS NOT NULL THEN jsonb_set(b.v, '{blocked_run_skip}', $14::jsonb)
             ELSE b.v
         END AS v
         FROM (SELECT CASE
-            WHEN $14::jsonb IS NOT NULL THEN jsonb_set(c.v, '{auto_close}', $14::jsonb)
+            WHEN $15::jsonb IS NOT NULL THEN jsonb_set(c.v, '{auto_close}', $15::jsonb)
             ELSE c.v
         END AS v
         FROM (SELECT CASE
-            WHEN $15::jsonb IS NOT NULL THEN jsonb_set(t.v, '{time_wakeup_skip}', $15::jsonb)
+            WHEN $16::jsonb IS NOT NULL THEN jsonb_set(t.v, '{time_wakeup_skip}', $16::jsonb)
             ELSE t.v
         END AS v
         FROM (SELECT CASE
-            WHEN $16::jsonb IS NOT NULL THEN jsonb_set(g.v, '{idle_started_guard}', COALESCE(g.v -> 'idle_started_guard', '{}'::jsonb) || $16::jsonb)
+            WHEN $17::jsonb IS NOT NULL THEN jsonb_set(g.v, '{idle_started_guard}', COALESCE(g.v -> 'idle_started_guard', '{}'::jsonb) || $17::jsonb)
             ELSE g.v
         END AS v
         FROM (SELECT CASE
-            WHEN $17::jsonb IS NOT NULL THEN jsonb_set(m.v, '{github_review_authors}', $17::jsonb)
+            WHEN $18::jsonb IS NOT NULL THEN jsonb_set(m.v, '{github_review_authors}', $18::jsonb)
             ELSE m.v
         END AS v
         FROM (SELECT CASE
-            WHEN $18::jsonb IS NOT NULL THEN jsonb_set(a.v, '{github_review_members}', $18::jsonb)
+            WHEN $19::jsonb IS NOT NULL THEN jsonb_set(a.v, '{github_review_members}', $19::jsonb)
             ELSE a.v
         END AS v FROM (SELECT CASE
-            WHEN $19::bool THEN base.v - 'auto_compact'
-            WHEN $20::jsonb IS NOT NULL THEN jsonb_set(base.v, '{auto_compact}', COALESCE(base.v -> 'auto_compact', '{}'::jsonb) || $20::jsonb)
+            WHEN $20::bool THEN base.v - 'auto_compact'
+            WHEN $21::jsonb IS NOT NULL THEN jsonb_set(base.v, '{auto_compact}', COALESCE(base.v -> 'auto_compact', '{}'::jsonb) || $21::jsonb)
             ELSE base.v
         END AS v
         FROM (SELECT CASE
-            WHEN $21::bool THEN COALESCE($22::jsonb, settings) - 'compact_prompt'
-            WHEN $23::text IS NOT NULL THEN jsonb_set(COALESCE($22::jsonb, settings), '{compact_prompt}', to_jsonb($23::text))
-            ELSE COALESCE($22::jsonb, settings)
-        END AS v) AS base) AS a) AS m) AS g) AS t) AS c) AS b) AS k) AS l) AS y) AS x) AS d) AS h) AS w
+            WHEN $22::bool THEN COALESCE($23::jsonb, settings) - 'compact_prompt'
+            WHEN $24::text IS NOT NULL THEN jsonb_set(COALESCE($23::jsonb, settings), '{compact_prompt}', to_jsonb($24::text))
+            ELSE COALESCE($23::jsonb, settings)
+        END AS v) AS base) AS a) AS m) AS g) AS t) AS c) AS b) AS k) AS l) AS y) AS x) AS d) AS h) AS w) AS q
     ),
-    repos = COALESCE($24, repos),
-    issue_prefix = COALESCE($25, issue_prefix),
-    avatar_url = COALESCE($26, avatar_url),
+    repos = COALESCE($25, repos),
+    issue_prefix = COALESCE($26, issue_prefix),
+    avatar_url = COALESCE($27, avatar_url),
     updated_at = now()
 WHERE id = $1
-RETURNING id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, attribution_fail_closed, export_redaction_mode, export_manifest_retention_days, decision_passkey_gate, policy_revision, scheduling_paused_at, scheduling_paused_by
+RETURNING id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, attribution_fail_closed, export_redaction_mode, export_manifest_retention_days, decision_passkey_gate, policy_revision, scheduling_paused_at, scheduling_paused_by, deletion_pending_at
 `
 
 type UpdateWorkspaceParams struct {
@@ -876,6 +887,7 @@ type UpdateWorkspaceParams struct {
 	Name                pgtype.Text `json:"name"`
 	Description         pgtype.Text `json:"description"`
 	Context             pgtype.Text `json:"context"`
+	CommitAuthorApp     []byte      `json:"commit_author_app"`
 	MergeQueue          []byte      `json:"merge_queue"`
 	HarnessProfileReset pgtype.Bool `json:"harness_profile_reset"`
 	HarnessProfile      pgtype.Text `json:"harness_profile"`
@@ -906,6 +918,7 @@ func (q *Queries) UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams
 		arg.Name,
 		arg.Description,
 		arg.Context,
+		arg.CommitAuthorApp,
 		arg.MergeQueue,
 		arg.HarnessProfileReset,
 		arg.HarnessProfile,
@@ -950,6 +963,7 @@ func (q *Queries) UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams
 		&i.PolicyRevision,
 		&i.SchedulingPausedAt,
 		&i.SchedulingPausedBy,
+		&i.DeletionPendingAt,
 	)
 	return i, err
 }

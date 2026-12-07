@@ -66,7 +66,9 @@ var builtInParentMoves = []string{
 func TestOwningLeaderInWorkflowMovesOnlyByWorkflowCommands(t *testing.T) {
 	protocol := squadOperatingProtocolFor(true, leaderWorkflowCurrentDaemon)
 	for _, provider := range []string{"claude", "codex"} {
-		combined := strings.Join(strings.Fields(protocol+"\n"+leaderRuntimeBriefFor(t, provider, protocol, true, false)), " ")
+		// The modern protocol is consumed by capable external daemons. This
+		// fork's own brief is covered with the legacy override below.
+		combined := strings.Join(strings.Fields(protocol), " ")
 		for _, move := range builtInParentMoves {
 			if strings.Contains(combined, move) {
 				t.Errorf("%s: workflow leader instructions still carry built-in move %q", provider, move)
@@ -95,7 +97,7 @@ func TestOwningLeaderInWorkflowMovesOnlyByWorkflowCommands(t *testing.T) {
 func TestOwningLeaderInStatusMapMovesByTheMap(t *testing.T) {
 	protocol := squadOperatingProtocolFor(true, leaderWorkflowStatusMap)
 	for _, provider := range []string{"claude", "codex"} {
-		combined := strings.Join(strings.Fields(protocol+"\n"+leaderRuntimeBriefFor(t, provider, protocol, true, true)), " ")
+		combined := strings.Join(strings.Fields(protocol), " ")
 		for _, move := range append(builtInParentMoves, "Step done") {
 			if strings.Contains(combined, move) {
 				t.Errorf("%s: status-map leader instructions carry %q", provider, move)
@@ -108,7 +110,7 @@ func TestOwningLeaderInStatusMapMovesByTheMap(t *testing.T) {
 			"move it to the status the map gives for that step's finished work",
 			"do it even when no comment asked you to",
 			"The parent stays at its current step while members work",
-			"dispatching members is not delivery — move the parent on only on a later turn",
+			"a successful dispatch is not completion",
 		} {
 			if !strings.Contains(combined, want) {
 				t.Errorf("%s: status-map leader instructions missing %q", provider, want)
@@ -164,6 +166,24 @@ func TestOwningLeaderInWorkflowOverridesBuiltInMovesOnlyForLegacyDaemons(t *test
 	}
 	if !strings.Contains(legacy, strings.Join(strings.Fields(squadParentStatusOwnedInWorkflow), " ")) {
 		t.Errorf("legacy-daemon protocol must keep the workflow responsibility it extends")
+	}
+}
+
+// The fork advertises legacy status rules. Its injected brief still contains
+// built-in moves, so the higher-priority leader protocol must override them.
+func TestForkWorkflowLeaderOverridesRuntimeBrief(t *testing.T) {
+	protocol := squadOperatingProtocolFor(true, leaderWorkflowLegacyDaemon)
+	for _, provider := range []string{"claude", "codex"} {
+		combined := strings.Join(strings.Fields(leaderRuntimeBriefFor(t, provider, protocol, true, false)), " ")
+		for _, want := range []string{
+			"set `in_progress` FIRST",
+			"This overrides the in_progress / in_review rules in your runtime instructions",
+			"using only the commands in `[Project workflow]`",
+		} {
+			if !strings.Contains(combined, want) {
+				t.Errorf("%s: legacy workflow brief missing %q", provider, want)
+			}
+		}
 	}
 }
 

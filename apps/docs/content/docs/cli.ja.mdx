@@ -125,6 +125,8 @@ multica issue comment add MUL-123 --content-stdin < review.md
 multica issue comment update <comment-id> --expected-revision 2 --content-file revised-review.md
 ```
 
+コメントは最大 65,536 文字で、どの言語も同じ方法で数えます。`issue comment add` はそれより長い内容を送信前に拒否します。長いログやエクスポートはファイルに保存し、`--attachment <path>` で添付してください。
+
 1 回の実行のメッセージを表示、実行を停止、または再試行する:
 
 ```bash
@@ -226,6 +228,15 @@ multica issue route MUL-123 --status in_review --owner-id <agent-id> --no-start 
 `multica issue workflow escalate <id> --reason "..."` は、Quick に従う課題を、以前従っていたフルワークフローへ移します。`--reason` は必須で、`rollback` なら `todo` や `investigating` からでも `Estimate:` 行は不要です。このコマンドはワークフローを受け取らず、移行先はサーバーが課題の最新の `quick_entry` 行から読み取ります。課題がフルワークフローに入ると `applied`、実行中のタスクがあり最後のタスクが終わるまで Quick に留まる場合は `pending` を表示します。`--output json` は `state` と `workflow_id` を出力します。拒否コードは [Workflows](/workflows) を参照してください。
 
 ### タイムライン
+
+複数タスクを上限付きで読むには、`issue actual-timeline` と `issue table groups` を使います。各コマンドは1ページだけ取得します。エンドポイント用のJSONリクエストをファイルに保存し、`--request-file` で指定してください。メタデータと不透明な `next_cursor` を含むJSON応答を変更せずに出力します。カーソルをそのまま使い、全体の期限内で `null` になるまで次のページを呼び出してください。
+
+```bash
+multica issue actual-timeline --request-file ./timeline.json --output json
+multica issue table groups --request-file ./groups.json --output json
+```
+
+`actual-timeline` は `/api/issues/timeline`、`table groups` は `/api/issues/table/groups` を呼び出します。リクエストファイルは、そのエンドポイントが受け付けるフィールドだけを含む単一のJSONオブジェクトにしてください。自動ページ送りは行わず、サーバーエラーを空の結果に置き換えません。
 
 `issue get` はタスクの現在の状態を返します。`issue timeline` はステータス、優先度、担当者、タイトル、日付の変更と実行結果を時系列に並べ、コメントも混ぜて表示します。「いつ in_review に移ったか」「今のステータスにどれだけ留まっているか」を調べるときに使います。
 
@@ -615,6 +626,7 @@ multica browser status <lease-id>
 | `label`、`property` | ワークスペースのラベルとカスタムプロパティを管理 |
 | `quick-action` | ワークスペースのクイックアクションを管理・実行 |
 | `view` | 保存したビューを読み取り、ビューに表示されるタスクを一覧 |
+| `doc` | ワークスペースのドキュメントとフォルダを検索・閲覧・編集し、ドキュメントの議論に返信し、履歴を確認・復元 |
 | `agent`、`skill`、`squad` | エージェント、スキル、スクワッドを管理 |
 | `autopilot` | オートパイロット、トリガー、実行履歴を管理 |
 | `workspace` | ワークスペースの作成、表示、切り替えとメンバーの招待 |
@@ -660,6 +672,16 @@ multica system1 report [--scope <scope>] --output json
 ```
 
 `--scope` は `test_first_waiver` または `ci:<repo>:<protocol>` です。各行は 1 つの予測器バージョンの最新のエポックを対象にします。エポック開始以降に作成された観測だけが数えられ、新しい予測器バージョンは独自のエポックを開きます。1 ケースは、正式ラベル (置き換えられていない最新のラベル) を持つ 1 件の予測です。`denominator` は棄権でない予測と対応済みラベルを持つケース、`agreed` は両者が一致したもの、`abstained` は予測器が棄権したラベル付きケース、`unmapped` は自由記述の回答の数です。`status` は、7 日以上、`denominator` が 20 以上、一致率 90% 以上で `qualified` になります。4 週間経っても数えたケースが 20 未満なら `insufficient_data`、降格されたエポックは `demoted`、それ以外は `collecting` です。
+
+### 検証済みの PR 署名者
+
+ワークスペースのメンバーまたはエージェントは、保存済みプルリクエストの正確な head で信頼できる PASS 判定を持つエージェントを読めます:
+
+```bash
+multica github pr-signers --repo OWNER/NAME --pr 206 --head <40-char-sha> --issue CHE-10198 --output json
+```
+
+JSON には `repo`、`pr`、`head_sha`、`issue_id`、`linked`、`comment_protection`、`pr_author`（不明なら `null`）、`signers` が入ります。各署名者は `agent_id`、`agent_name`、`lab`（不明なら `""`）、`comment_id`、`verdict_at` を持ちます。署名者は重複しないエージェントで、PR の作成者は含まれません。PASS が数えられるのは、エージェントの実行が書き、誰も編集や削除をしておらず、正確な head に対するもので、同じエージェントの新しい判定に取り消されていない場合だけです。エージェントが他のエージェントのコメントを編集できる場合、`comment_protection` は `false` です。サーバーは事実だけを返し、マージのルールは呼び出し側にあります。`--head` は 40 文字の完全な SHA です。repo、pr、head、issue が不正なら 400、PR が未保存または issue が存在しなければ 404、issue が PR にリンクされていなければ 409 を返します。
 
 ## ID と出力形式
 
@@ -756,7 +778,13 @@ CSV 形式からの移行: 2 つのファイルを添付する場合は `--attac
 | `label` | `list/get/create/update/delete` | ワークスペースのラベルを管理 | `list`: `--resource-type`（`issue` または `skill`）、`--full-id`；`create`: `--name`、`--color`、`--resource-type`（`issue` または `skill`）、`--description` |
 | `property` | `list/get/create/update/archive/unarchive` | ワークスペースのカスタムプロパティを管理 | `create`: `--name`、`--type`（`text`、`number`、`select`、`multi_select`、`date`、`checkbox`、`url`、`actor`、`multi_actor`、`multi_text`、`multi_url`）、`--option`（繰り返し可、select 系のみ）；`list`: `--include-archived`；タイプは作成後に変更できません |
 | `quick-action` | `list/get/create/update/archive/restore/delete/run` | [クイックアクション](/quick-actions)を管理・実行。UUID、UUID プレフィックス、または完全な名前を指定可能。作成・更新・アーカイブ・削除はメンバーのみ（`public` は owner / admin 専用） | `list`: `--include-archived`、`--full-id`；`create` / `update`: `--name`、`--description`、`--prompt` / `--prompt-file` / `--prompt-stdin`、`--agent` / `--squad`（`update` では `--clear-target` も可）、`--visibility`（`private` または `public`、`create` の既定は `private`）、`--status`（`update`）；`run <action> <issue>`: `--dry-run` で投稿せずにプレビュー |
-| `view` | `list/get/issues/create/update/duplicate/delete` | 開けるビュー（自分のものとワークスペースで共有されたもの）を読み取り、`issues` でビューに表示されるタスクを保存された並び順で一覧（保存されたフィルターはすべてサーバー側で適用）。`create`・`update`・`duplicate`・`delete` はアプリと同じ形式でビューを書き込むため、サイドバーに表示され、アプリで引き続き編集できます。`update` は指定した項目だけを変更し、読み取り後に他の人が変更したビューは上書きせずに拒否します。変更・削除できるのは所有者（共有ビューはワークスペースのオーナーと管理者も）だけです。エージェントの実行中は、ビューと「自分」の条件はランタイム所有者のものになります | `<view>` は ID、ID プレフィックス、または完全な名前を受け付けます；`list`: `--scope`（`workspace`、`my`、`project`）、`--project`、`--full-id`；`issues`: `--limit`（最大 100）、`--cursor`（前のページの `next_cursor`）、`--today`（相対的な期日フィルターの基準日、既定は今日）、`--fields`（JSON のみ）、`--full-id`；`create`: `--name`、`--scope`、`--project`、`--scope-variant`、`--visibility`；`create/update/duplicate` のフィルター: `--status`、`--priority`、`--assignee`、`--creator`、`--label`、`--project-filter`、`--property "Name=Value"`、`--negate <filter>` など；表示: `--view-mode`、`--grouping`、`--sort`、`--direction`、`--show-sub-issues` など；`--definition-file`、`--clear-filters`、`--dry-run` |
+| `view` | `list/get/issues/create/update/duplicate/delete` | 開けるビュー（自分のものとワークスペースで共有されたもの）を読み取り、`issues` でビューに表示されるタスクを保存された並び順で一覧（保存されたフィルターはすべてサーバー側で適用）。`create`・`update`・`duplicate`・`delete` はアプリと同じ形式でビューを書き込むため、サイドバーに表示され、アプリで引き続き編集できます。`update` は指定した項目だけを変更し、読み取り後に他の人が変更したビューは上書きせずに拒否します。変更・削除できるのは所有者（共有ビューはワークスペースのオーナーと管理者も）だけです。自分のエージェントの実行中は、ランタイムの所有者が誰であっても、ビューと「自分」の条件はあなたのものになります。それ以外の実行では「自分」の条件はランタイム所有者のもので、共有ビューだけが見えます | `<view>` は ID、ID プレフィックス、または完全な名前を受け付けます；`list`: `--scope`（`workspace`、`my`、`project`）、`--project`、`--full-id`；`issues`: `--limit`（最大 100）、`--cursor`（前のページの `next_cursor`）、`--today`（相対的な日付フィルターの基準日、既定は今日）、`--timezone`（作成日・更新日フィルターが使う暦日のタイムゾーン、既定はこのマシン）、`--fields`（JSON のみ）、`--full-id`；`create`: `--name`、`--scope`、`--project`、`--scope-variant`、`--visibility`；`create/update/duplicate` のフィルター: `--status`、`--priority`、`--assignee`、`--creator`、`--label`、`--project-filter`、`--property "Name=Value"`、`--negate <filter>`、`--created` / `--updated`（`today`、`last_3_days`、`last_7_days`、日付、または `FROM..TO`）など；表示: `--view-mode`、`--grouping`、`--sort`、`--direction`、`--show-sub-issues` など；`--definition-file`、`--clear-filters`、`--dry-run` |
+| `doc` | `list/search/get` | ドキュメントとフォルダを一覧、タイトルと本文で検索、またはドキュメントを現在の revision とともに取得。[ドキュメント](/workspace-docs)を参照 | `search`: `--limit`；`get`: `--output content`（Markdown のみ） |
+| | `create/update/edit` | ドキュメントの作成、タイトルや本文全体の置き換え、引用したテキストの置き換え。`edit` は revision 不要で、ほかの人が編集中でも安全 | `create`: `--title`、`--folder`、`--content` / `--content-file` / `--content-stdin`、`--message`；`update`: `--base-revision`（必須、`doc get` の値）；`edit`: `--old` / `--old-file`、`--new` / `--new-file`、`--replace-all` |
+| | `move <doc-id>` | ドキュメントをフォルダまたは最上位に移動 | `--folder`（フォルダ ID または `root`） |
+| | `history/restore <doc-id>` | バージョンを一覧または 1 つを表示、以前のバージョンを新しいバージョンとして復元 | `history`: `--version`；`restore`: `--version`、`--base-revision`（どちらも必須） |
+| | `comment list/add <doc-id>` | ドキュメントの議論を読み、返信する。議論の開始・解決・削除は人が行う | `list`: `--thread`、`--include-resolved`；`add`: `--parent`（必須）、`--content` / `--content-file` / `--content-stdin` |
+| | `folder list/create/update/move` | ドキュメントのフォルダを管理。`update` で名前を変更 | `create`: `--title`、`--parent`；`update`: `--title`；`move`: `--parent`（フォルダ ID または `root`） |
 | `agent` | `list/get/create/update/archive/restore` | エージェントを管理 | `--name`、`--runtime-id`（`create` では必須）、`--instructions`、`--conversation-starters`、`--model`、`--thinking-level`、`--custom-env` / `--custom-env-file` / `--custom-env-stdin`（`create` のみ）、`--custom-args`、`--mcp-config` / `--mcp-config-file` / `--mcp-config-stdin`、`--permission-mode`、`--visibility`（古い書き方）、`--max-concurrent-tasks` |
 | | `copy <agent-id>` | 新しいエージェントとして複製。元のエージェントは変更されません | `--name`（デフォルトは元の名前 + ` (copy)`）、`--runtime-id`（別のランタイムへ複製する場合は `--model` の同時指定が必須）、`--no-skills`；`custom_env`、`mcp_config`、`runtime_config` などの機密設定は複製されないため、`create` と同じフラグで再指定してください |
 | | `tasks <id>` | エージェントの実行を表示 | |

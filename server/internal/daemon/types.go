@@ -146,7 +146,7 @@ type Task struct {
 	ProjectResources              []ProjectResourceData  `json:"project_resources,omitempty"`                // project-scoped resources to expose to the agent
 	IsLeaderTask                  bool                   `json:"is_leader_task,omitempty"`                   // true when executing in the squad-leader coordinator role
 	LeaderRoleResolved            bool                   `json:"leader_role_resolved,omitempty"`             // server capability: IsLeaderTask/SquadID authoritatively answer "is this a leader run". Absent on servers predating it — those before #4951 never sent is_leader_task at all, later ones send it without this guarantee — so taskIsSquadLeader falls back to the briefing marker for both (MUL-5811)
-	DocsEnabled                   bool                   `json:"docs_enabled,omitempty"`                     // the server's docs_v1 flag. Absent on servers predating it, which reads as false: the brief leaves out the `multica doc` and mention://doc lines
+	DocsEnabled                   bool                   `json:"docs_enabled,omitempty"`                     // whether the server serves Docs; current servers always send true. Absent on servers predating it, or false where an older server's docs_v1 flag was off: the brief leaves out the `multica doc` and mention://doc lines
 	PriorSessionID                string                 `json:"prior_session_id,omitempty"`                 // Claude session ID from a previous task on this issue
 	PriorWorkDir                  string                 `json:"prior_work_dir,omitempty"`                   // work_dir from a previous task on this issue
 	PriorSessionResumeUnavailable bool                   `json:"prior_session_resume_unavailable,omitempty"` // MUL-5305: server signals a more recent Codex session was withheld (rollout missing) and PriorSessionID (if any) is an older fallback; the run must disclose the continuity gap even if that older session resumes cleanly. Absent/false on old servers.
@@ -388,6 +388,41 @@ type TaskUsageEntry struct {
 	// server then leaves the column NULL and the client estimates from the
 	// pricing table instead. See agent.TokenUsage.CostUSDTicks.
 	CostUSDTicks int64 `json:"cost_usd_ticks,omitempty"`
+	// ContextTier is an explicit request-level context tier ("standard" or
+	// "over_200k") when the provider reports per-request prompt sizes.
+	ContextTier string `json:"context_tier,omitempty"`
+}
+
+func cloneTaskUsageEntries(entries []TaskUsageEntry) []TaskUsageEntry {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]TaskUsageEntry, len(entries))
+	for i, e := range entries {
+		if e.CacheWrite1hTokens != nil {
+			v := *e.CacheWrite1hTokens
+			e.CacheWrite1hTokens = &v
+		}
+		out[i] = e
+	}
+	return out
+}
+
+func (e TaskUsageEntry) equal(other TaskUsageEntry) bool {
+	if e.Provider != other.Provider ||
+		e.Model != other.Model ||
+		e.InputTokens != other.InputTokens ||
+		e.OutputTokens != other.OutputTokens ||
+		e.CacheReadTokens != other.CacheReadTokens ||
+		e.CacheWriteTokens != other.CacheWriteTokens ||
+		e.CostUSDTicks != other.CostUSDTicks ||
+		e.ContextTier != other.ContextTier {
+		return false
+	}
+	if (e.CacheWrite1hTokens == nil) != (other.CacheWrite1hTokens == nil) {
+		return false
+	}
+	return e.CacheWrite1hTokens == nil || *e.CacheWrite1hTokens == *other.CacheWrite1hTokens
 }
 
 // TaskScript is the script a script-mode autopilot task asks the daemon to run.
@@ -427,6 +462,7 @@ type TaskResult struct {
 	// precisely when the abandoned id would otherwise stay selectable.
 	RetiredSessionID string           `json:"-"`
 	Usage            []TaskUsageEntry `json:"usage,omitempty"` // per-model token usage
+	undeliveredUsage []TaskUsageEntry `json:"-"`               // final usage retained for durable terminal replay when initial POST failed
 	// ContextTokens / ContextWindow: prompt size of the run's last model call
 	// and the model's context window, 0 when the backend cannot say. Forwarded
 	// on the /complete callback only.

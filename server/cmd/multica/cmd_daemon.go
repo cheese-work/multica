@@ -85,7 +85,7 @@ var daemonDiskUsageCmd = &cobra.Command{
 		"root — the default root plus each ~/.multica/profiles/* root, including the Desktop app's dedicated\n" +
 		"`desktop-<host>` root — and prints a per-root breakdown with a combined grand total. In that mode --top\n" +
 		"applies within each root and --workspaces-root is not allowed.\n\n" +
-		"Bytes are split into total and the artifact-cleanable subset (node_modules, .next, .turbo by default,\n" +
+		"Bytes are split into total and the artifact-cleanable subset (node_modules, .next, .turbo, .gradle, build, target, .venv, __pycache__, and .pytest_cache by default; language-specific names require project, Git-ignore, and cache-content evidence,\n" +
 		"overridable via MULTICA_GC_ARTIFACT_PATTERNS) so the report stays in sync with what the GC reclaims.\n" +
 		"A .git directory counts toward the total but never toward the artifact subset — the GC frees it only\n" +
 		"when it removes the whole run directory. Symlinks are never followed.\n\n" +
@@ -1638,7 +1638,7 @@ func runDaemonStatus(cmd *cobra.Command, _ []string) error {
 	case "running":
 		printDaemonStatusReport(os.Stdout, label, health)
 	case "starting":
-		fmt.Fprintf(os.Stdout, "%s: starting (pid %v)\n", label, health["pid"])
+		fmt.Fprintf(os.Stdout, "%s: starting (pid %s)\n", label, formatHealthPID(health["pid"]))
 	default:
 		fmt.Fprintf(os.Stdout, "%s: stopped\n", label)
 	}
@@ -1683,13 +1683,39 @@ func describeDaemonManager(launchedBy string) string {
 	return launchedBy
 }
 
+// formatHealthPID renders the pid from a decoded daemon health response. The
+// map comes from encoding/json, so an integer pid arrives as a float64, and
+// fmt's %v switches to exponent notation once it needs seven digits: a pid of
+// 1531839 prints as "1.531839e+06". Converting to int first keeps the pid
+// readable, which matters because a daemon that has been up a while is exactly
+// the one a reader is trying to identify. Anything that is not a number is
+// passed through unchanged so an older or newer daemon still shows something.
+func formatHealthPID(v any) string {
+	switch pid := v.(type) {
+	case float64:
+		return strconv.FormatInt(int64(pid), 10)
+	case float32:
+		return strconv.FormatInt(int64(pid), 10)
+	case int:
+		return strconv.Itoa(pid)
+	case int64:
+		return strconv.FormatInt(pid, 10)
+	case string:
+		return pid
+	case nil:
+		return "?"
+	default:
+		return fmt.Sprint(pid)
+	}
+}
+
 // printDaemonStatusReport renders a key/value summary of the daemon health
 // response. The value column is aligned to the widest label so the dynamic
 // "Daemon [profile]" row stays in step with the static rows below it.
 func printDaemonStatusReport(w io.Writer, label string, health map[string]any) {
 	type row struct{ key, value string }
 	rows := []row{
-		{label, fmt.Sprintf("running (pid %v, uptime %v)", health["pid"], health["uptime"])},
+		{label, fmt.Sprintf("running (pid %s, uptime %v)", formatHealthPID(health["pid"]), health["uptime"])},
 	}
 	if version, ok := health["cli_version"].(string); ok && version != "" {
 		rows = append(rows, row{"Version", version})

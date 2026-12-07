@@ -67,13 +67,13 @@ const SettingsField = "workspace.settings"
 // any key not yet written stay out.
 var settingsKeys = []string{
 	"compact_prompt", "auto_compact", "idle_started_guard", "wakeups_paused",
-	"github_auto_link_prs_enabled", "github_pr_sidebar_enabled", "co_authored_by_enabled",
+	"github_auto_link_prs_enabled", "github_pr_sidebar_enabled", "co_authored_by_enabled", "commit_author_app",
 	"github_wake_on_pr_merge", "github_wake_on_ci_failure", "github_wake_on_ci_success", "github_wake_on_pr_attention",
 	"pr_event_capture", "system_wakeup_child_done", "system_wakeup_child_done_instruction",
 	"agent_comment_wake_policy_enabled", "mermaid_orientation",
 	"provider_breaker_max_hold_seconds", "guard_policy", "ask_guard_mode", "reversible_ask_guard", "owner_script_guard", "decision_ask_park", "held_setting_ask_mode", "agent_cannot_do_mode", "agent_cannot_do", "decision_card_lint_mode", "decision_card_thread", "design_card_guard",
 	"auto_close", "blocked_run_skip", "run_guard", "run_budget", "wakeup_live_join",
-	"workflow_by_type", "capability_routing", "agent_role_scope", "review_independence",
+	"workflow_by_type", "capability_routing", "agent_role_scope", "review_independence", "workflow_failover",
 	"intake_hold", "quick_first", "quick_create_discovery", "decision_server_actions", "standing_answers",
 	"merge_queue_dequeue_routing", "merge_queue_actor_bindings", "merge_queue_watch_issue",
 }

@@ -62,7 +62,10 @@ func (s *TaskService) EnqueueAppDecisionRun(ctx context.Context, issueID, agentI
 	if err := guardIssueRunAllowed(ctx, q, issue.ID, OriginDerived, RunTarget{AgentID: agent.ID, Trigger: "app decision"}); err != nil {
 		return err
 	}
-	overlay := s.buildRuntimeMCPOverlay(ctx, actorID, agent)
+	overlay, err := s.buildRuntimeMCPOverlay(ctx, actorID, agent)
+	if err != nil {
+		return err
+	}
 	task, err := q.CreateWakeupTask(ctx, db.CreateWakeupTaskParams{
 		ID:                   dbid.NewV7(),
 		AgentID:              agent.ID,
@@ -83,6 +86,9 @@ func (s *TaskService) EnqueueAppDecisionRun(ctx context.Context, issueID, agentI
 		return fmt.Errorf("create decision run: %w", err)
 	}
 	if err := noteRunInserted(ctx, q, issue.ID, task.ID); err != nil {
+		return err
+	}
+	if err := signalAdmittedOverdueRun(ctx, q, issue.ID); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {

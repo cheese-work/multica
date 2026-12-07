@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -379,16 +380,18 @@ type decisionDeliveryTransaction struct {
 
 type decisionDeliveryScheduleStarter struct {
 	txStarter
-	name       string
-	started    chan<- decisionDeliveryTransaction
-	committing chan<- decisionDeliveryTransaction
-	release    <-chan struct{}
+	name         string
+	started      chan<- decisionDeliveryTransaction
+	committing   chan<- decisionDeliveryTransaction
+	release      <-chan struct{}
+	pauseOnQuery string
 }
 
 type decisionDeliveryScheduleTx struct {
 	pgx.Tx
 	starter decisionDeliveryScheduleStarter
 	pid     int
+	matched *atomic.Bool
 }
 
 func (starter decisionDeliveryScheduleStarter) Begin(ctx context.Context) (pgx.Tx, error) {
@@ -407,21 +410,44 @@ func (starter decisionDeliveryScheduleStarter) Begin(ctx context.Context) (pgx.T
 		default:
 		}
 	}
-	return decisionDeliveryScheduleTx{Tx: transaction, starter: starter, pid: pid}, nil
+	return decisionDeliveryScheduleTx{Tx: transaction, starter: starter, pid: pid, matched: &atomic.Bool{}}, nil
+}
+
+func (transaction decisionDeliveryScheduleTx) recordSQL(sql string) {
+	if transaction.starter.pauseOnQuery != "" && strings.Contains(sql, transaction.starter.pauseOnQuery) {
+		transaction.matched.Store(true)
+	}
+}
+
+func (transaction decisionDeliveryScheduleTx) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	transaction.recordSQL(sql)
+	return transaction.Tx.Exec(ctx, sql, arguments...)
+}
+
+func (transaction decisionDeliveryScheduleTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	transaction.recordSQL(sql)
+	return transaction.Tx.Query(ctx, sql, args...)
+}
+
+func (transaction decisionDeliveryScheduleTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	transaction.recordSQL(sql)
+	return transaction.Tx.QueryRow(ctx, sql, args...)
 }
 
 func (transaction decisionDeliveryScheduleTx) Commit(ctx context.Context) error {
-	if transaction.starter.committing != nil {
-		select {
-		case transaction.starter.committing <- decisionDeliveryTransaction{name: transaction.starter.name, pid: transaction.pid}:
-		default:
+	if transaction.starter.pauseOnQuery == "" || transaction.matched.Load() {
+		if transaction.starter.committing != nil {
+			select {
+			case transaction.starter.committing <- decisionDeliveryTransaction{name: transaction.starter.name, pid: transaction.pid}:
+			default:
+			}
 		}
-	}
-	if transaction.starter.release != nil {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-transaction.starter.release:
+		if transaction.starter.release != nil {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-transaction.starter.release:
+			}
 		}
 	}
 	return transaction.Tx.Commit(ctx)
@@ -944,5 +970,38 @@ func TestDecisionDeliveryCandidatesDoNotStarveCompleteGroups(test *testing.T) {
 	}
 	if len(candidates) != 1 || candidates[0].ID != ready.decision.ID {
 		test.Fatalf("old incomplete group starved the ready group: %+v", candidates)
+	}
+}
+
+func TestPausedProjectDefersDecisionWakeUntilResumeOnce(test *testing.T) {
+	fixture, recorded := readyDecisionDelivery(test)
+	projectID := dbfx.Project(test, "paused decision wake", testutil.Cols{"status": "paused"})
+	dbfx.Exec(test, `UPDATE issue SET project_id = $1 WHERE id = $2`, projectID, fixture.issueID)
+
+	if err := deliverDecisionForTest(testHandler, fixture); err != nil {
+		test.Fatal(err)
+	}
+	var outcome string
+	var woken bool
+	dbfx.QueryRow(test, `SELECT coalesce(wake_outcome, ''), woken_at IS NOT NULL FROM decision_answer WHERE id = $1`, recorded.Answer.ID).Scan(&outcome, &woken)
+	if outcome != "deferred_project_paused" || woken {
+		test.Fatalf("paused decision answer outcome=%q woken=%v, want deferred_project_paused and pending", outcome, woken)
+	}
+	if got := activeTaskCount(test, fixture.issueID); got != 0 {
+		test.Fatalf("paused project has %d active tasks, want none", got)
+	}
+
+	dbfx.Exec(test, `UPDATE project SET status = 'planned' WHERE id = $1`, projectID)
+	if err := deliverDecisionForTest(testHandler, fixture); err != nil {
+		test.Fatal(err)
+	}
+	if got := activeTaskCount(test, fixture.issueID); got != 1 {
+		test.Fatalf("resumed project has %d active tasks, want one", got)
+	}
+	if err := deliverDecisionForTest(testHandler, fixture); err != nil {
+		test.Fatal(err)
+	}
+	if got := activeTaskCount(test, fixture.issueID); got != 1 {
+		test.Fatalf("second delivery created %d active tasks, want one total", got)
 	}
 }

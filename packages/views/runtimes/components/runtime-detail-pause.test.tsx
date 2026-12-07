@@ -39,6 +39,15 @@ vi.mock("../../navigation", async (importOriginal) => ({
   AppLink: ({ children, href }: { children: React.ReactNode; href: string }) => (
     <a href={href}>{children}</a>
   ),
+  useNavigation: () => ({
+    push: vi.fn(),
+    replace: vi.fn(),
+    back: vi.fn(),
+    pathname: "/runtimes/local:daemon-1",
+    searchParams: new URLSearchParams(),
+    hash: "",
+    getShareableUrl: (path: string) => path,
+  }),
 }));
 
 vi.mock("./runtime-list", async (importOriginal) => ({

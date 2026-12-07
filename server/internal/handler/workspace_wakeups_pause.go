@@ -160,6 +160,7 @@ func (h *Handler) saveWorkspaceIn(r *http.Request, params db.UpdateWorkspacePara
 			reconcileAgentDecisionJev(stored, incoming)
 			reconcileRoutingAgent(stored, incoming)
 			reconcileCapabilityRouting(stored, incoming)
+			reconcileWorkflowFailover(stored, incoming)
 			reconcileAgentRoleScope(stored, incoming)
 			reconcileReviewIndependence(stored, incoming)
 			reconcileSystem1Labellers(stored, incoming)

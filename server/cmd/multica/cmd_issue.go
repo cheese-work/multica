@@ -26,6 +26,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/multica-ai/multica/server/internal/cli"
+	"github.com/multica-ai/multica/server/internal/fieldlimit"
 	"github.com/multica-ai/multica/server/internal/guard"
 	"github.com/multica-ai/multica/server/internal/util"
 )
@@ -318,11 +319,12 @@ var issueUpdateCmd = &cobra.Command{
 var issueEditDescriptionCmd = &cobra.Command{
 	Use:   "edit-description <id>",
 	Short: "Replace exact text in an issue's description",
-	Long: "Replace text in an issue's description, quoting it exactly as it appears now " +
-		"(with enough surrounding text to be unique), or at least once with --replace-all. " +
+	Long: "Replace text in an issue's description without rewriting the rest of it.\n\n" +
+		"--old (or --old-file) must match the current description exactly once (copy it from `multica issue get`, " +
+		"with enough surrounding text to be unique), or at least once with --replace-all. " +
 		"The edit lands wherever that text is, even while people are editing the description live; " +
-		"it fails only if someone changed that very text. Prefer this over `issue update --description*` " +
-		"for changing part of a description.",
+		"it fails, with nothing written, only when the quoted text is gone or, without --replace-all, appears more than once. " +
+		"Prefer this over `issue update --description*` for changing part of a description.",
 	Example: `  multica issue edit-description MUL-123 --old "Status: draft" --new "Status: ready"
   multica issue edit-description MUL-123 --old-file old.md --new-file new.md`,
 	Args: exactArgs(1),
@@ -413,6 +415,7 @@ var issueCommentAddCmd = &cobra.Command{
 	Use:   "add <issue-id>",
 	Short: "Add a comment to an issue",
 	Long: "Add a comment to an issue.\n\n" +
+		"A comment holds at most 65,536 characters; put longer text, such as a log, in a file and pass it with --attachment.\n\n" +
 		"A plain comment reaches a busy agent only after its current run ends. To add the message to a run " +
 		"that is in progress instead, pass --steer <run-id> (repeatable; from `multica issue runs <issue-id> --active`) " +
 		"or --steer-active for every running agent on the issue you may steer. You may steer an agent's run " +
@@ -431,10 +434,10 @@ var issueCommentUpdateCmd = &cobra.Command{
 	Use:   "update <comment-id>",
 	Short: "Update a comment",
 	Long: "Update a comment you authored. Workspace owners and admins can update any comment.\n\n" +
-		"Pass the revision returned by `multica issue comment list <issue-id> --output json`; " +
-		"the update is rejected if another editor changed the comment first. On that rejection, " +
-		"read the latest body and merge your change into it before retrying. Do not just resend " +
-		"with the newer revision: that overwrites the other edit.\n\n" +
+		"Pass the revision returned by `multica issue comment list <issue-id> --thread <comment-id> --full --output json`, " +
+		"which reads the current state. Other list modes can lag a recent edit. The update is rejected if another " +
+		"editor changed the comment first. On that rejection, read the latest body the same way and merge your " +
+		"change into it before retrying. Do not just resend with the newer revision: that overwrites the other edit.\n\n" +
 		"Changing the content is a new trigger, not a silent fix: the server cancels runs this " +
 		"comment triggered that are still in flight and re-enqueues every agent the new body " +
 		"mentions. Attachments are left as they are.\n\n" +
@@ -718,7 +721,7 @@ func init() {
 
 	// issue list
 	issueListCmd.Flags().String("output", "table", "Output format: table or json")
-	issueListCmd.Flags().Bool("blocked", false, "Only issues waiting for unfinished tasks (manual blockers or earlier stages)")
+	issueListCmd.Flags().Bool("blocked", false, "Only issues still waiting on unfinished blockers (issues added with --blocked-by, or earlier stages)")
 	issueListCmd.Flags().Bool("full-id", false, "Show full UUIDs in table output")
 	issueListCmd.Flags().String("status", "", "Filter by status")
 	issueListCmd.Flags().String("priority", "", "Filter by priority")
@@ -785,7 +788,7 @@ func init() {
 	issueUpdateCmd.Flags().String("description", "", "New description (preserves literal text. Use --description-stdin or --description-file for multi-line input)")
 	issueUpdateCmd.Flags().Bool("description-stdin", false, "Read new description from stdin (preserves multi-line content verbatim)")
 	issueUpdateCmd.Flags().String("description-file", "", "Read new description from a UTF-8 file (preserves multi-line content verbatim; use this on Windows when stdin piping mangles non-ASCII bytes). The path must be inside the current working directory unless --allow-external-file is set.")
-	issueUpdateCmd.Flags().Int64("description-base-revision", 0, "The description_revision (from `multica issue get`) your new description was written from. Changes made since then are merged in when live description editing is on and the update changes nothing else (no other field flags or --attachment), and the update is refused only where both changed the same paragraphs; otherwise the update is refused if the description changed at all. Without it the description is replaced as given.")
+	issueUpdateCmd.Flags().Int64("description-base-revision", 0, "The description_revision `N` from multica issue get that your new description was written from. Changes made since then are merged in when live description editing is on and the update changes nothing else (no other field flags or --attachment), and the update is refused only where both changed the same paragraphs; otherwise the update is refused if the description changed at all. Without it the description is replaced as given.")
 	issueUpdateCmd.Flags().Bool("allow-external-file", false, "Allow --description-file / --attachment to read a path outside the current working directory. Off by default so a stale temp file from another run/environment can't be picked up (MUL-4252).")
 	issueUpdateCmd.Flags().StringArray("attachment", nil, "Local file path to attach (one literal path per flag; repeat --attachment for multiple files); references are appended to the end of the description, except where the description already links the same path (e.g. ![shot](./a.png)), which is rewritten to the uploaded file in place")
 	issueUpdateCmd.Flags().String("status", "", "New status")
@@ -923,7 +926,7 @@ func init() {
 	issueCommentUpdateCmd.Flags().Bool("content-stdin", false, "Read new comment content from stdin (preserves multi-line content verbatim)")
 	issueCommentUpdateCmd.Flags().String("content-file", "", "Read new comment content from a UTF-8 file (preserves multi-line content verbatim; use this on Windows when stdin piping mangles non-ASCII bytes). The path must be inside the current working directory unless --allow-external-file is set.")
 	issueCommentUpdateCmd.Flags().Bool("allow-external-file", false, "Allow --content-file to read a path outside the current working directory. Off by default so a stale file from another run/environment can't be picked up (MUL-4252).")
-	issueCommentUpdateCmd.Flags().Int64("expected-revision", 0, "Current positive comment revision from issue comment list --output json (required; prevents overwriting a concurrent edit)")
+	issueCommentUpdateCmd.Flags().Int64("expected-revision", 0, "Current positive comment revision from issue comment list <issue-id> --thread <comment-id> --full --output json (required; prevents overwriting a concurrent edit)")
 	issueCommentUpdateCmd.Flags().String("output", "json", "Output format: table or json")
 
 	// issue comment resolve/unresolve
@@ -3651,6 +3654,10 @@ func runIssueCommentAddBody(cmd *cobra.Command, args []string) error {
 	if parent, _ := cmd.Flags().GetString("parent"); resolveThread && parent == "" {
 		return fmt.Errorf("--resolve-thread requires --parent: it resolves the thread the reply belongs to")
 	}
+	var tooLong *fieldlimit.TooLongError
+	if errors.As(fieldlimit.CheckCommentContent(content, ""), &tooLong) {
+		return fmt.Errorf("comment content is %d characters, over the %d-character limit; save the long part to a file and pass it with --attachment <path>", tooLong.Actual, tooLong.Max)
+	}
 	attachments, err := issueAttachmentPaths(cmd)
 	if err != nil {
 		return err
@@ -3966,7 +3973,7 @@ func deriveCommentIdempotencyKey(taskID, issueID, parentID, content string, stee
 func runIssueCommentUpdate(cmd *cobra.Command, args []string) error {
 	expectedRevision, _ := cmd.Flags().GetInt64("expected-revision")
 	if !cmd.Flags().Changed("expected-revision") || expectedRevision < 1 {
-		return fmt.Errorf("--expected-revision is required and must be a positive integer; read the current revision with `multica issue comment list <issue-id> --output json`")
+		return fmt.Errorf("--expected-revision is required and must be a positive integer; read the current revision with `multica issue comment list <issue-id> --thread <comment-id> --full --output json`")
 	}
 
 	content, hasContent, err := resolveTextFlag(cmd, "content")
@@ -4325,18 +4332,94 @@ func runIssueUsage(cmd *cobra.Command, args []string) error {
 	// JSON numbers decode to float64; formatIssueUsageTokens and
 	// formatMetadataValue render them as clean integers (no scientific
 	// notation for large cache-token counts).
-	headers := []string{"INPUT_TOKENS", "OUTPUT_TOKENS", "CACHE_READ", "CACHE_WRITE", "RUNS", "METERED_RUNS", "UNREPORTED"}
+	coverageKnown := hasTerminal && hasMetered
+	headers := []string{"INPUT_TOKENS", "OUTPUT_TOKENS", "CACHE_READ", "CACHE_WRITE", "USD", "COST_BASIS", "RUNS", "METERED_RUNS", "UNREPORTED"}
 	rows := [][]string{{
-		formatIssueUsageTokens(result["total_input_tokens"], terminal, metered, usageRows, hasTerminal && hasMetered),
-		formatIssueUsageTokens(result["total_output_tokens"], terminal, metered, usageRows, hasTerminal && hasMetered),
-		formatIssueUsageTokens(result["total_cache_read_tokens"], terminal, metered, usageRows, hasTerminal && hasMetered),
-		formatIssueUsageTokens(result["total_cache_write_tokens"], terminal, metered, usageRows, hasTerminal && hasMetered),
+		formatIssueUsageTokens(result["total_input_tokens"], terminal, metered, usageRows, coverageKnown),
+		formatIssueUsageTokens(result["total_output_tokens"], terminal, metered, usageRows, coverageKnown),
+		formatIssueUsageTokens(result["total_cache_read_tokens"], terminal, metered, usageRows, coverageKnown),
+		formatIssueUsageTokens(result["total_cache_write_tokens"], terminal, metered, usageRows, coverageKnown),
+		formatIssueUsageUSD(result["total_usd"], result["cost_basis"], terminal, metered, coverageKnown),
+		formatIssueUsageCostBasis(result["cost_basis"], terminal, metered, coverageKnown),
 		formatMetadataValue(terminal),
 		formatMetadataValue(metered),
 		formatMetadataValue(unreported),
 	}}
 	cli.PrintTable(os.Stdout, headers, rows)
+
+	if modelsRaw, ok := result["models"].([]any); ok && len(modelsRaw) > 0 {
+		modelHeaders := []string{"PROVIDER", "MODEL", "INPUT_TOKENS", "OUTPUT_TOKENS", "CACHE_READ", "CACHE_WRITE", "USD", "COST_BASIS", "RUNS"}
+		modelRows := make([][]string, 0, len(modelsRaw))
+		for _, item := range modelsRaw {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			modelRows = append(modelRows, []string{
+				strVal(m, "provider"),
+				strVal(m, "model"),
+				formatMetadataValue(m["input_tokens"]),
+				formatMetadataValue(m["output_tokens"]),
+				formatMetadataValue(m["cache_read_tokens"]),
+				formatMetadataValue(m["cache_write_tokens"]),
+				formatIssueUsageUSD(m["total_usd"], m["cost_basis"], nil, nil, false),
+				formatIssueUsageCostBasis(m["cost_basis"], nil, nil, false),
+				formatMetadataValue(m["task_count"]),
+			})
+		}
+		if len(modelRows) > 0 {
+			fmt.Fprintln(os.Stdout)
+			cli.PrintTable(os.Stdout, modelHeaders, modelRows)
+		}
+	}
 	return nil
+}
+
+func formatIssueUsageCostBasis(basisVal, terminal, metered any, coverageKnown bool) string {
+	if s, ok := basisVal.(string); ok && s != "" {
+		return s
+	}
+	if coverageKnown {
+		tCount, tOK := terminal.(float64)
+		mCount, mOK := metered.(float64)
+		if tOK && mOK && tCount > mCount {
+			return "incomplete"
+		}
+	}
+	return "—"
+}
+
+func formatIssueUsageUSD(usdVal, basisVal, terminal, metered any, coverageKnown bool) string {
+	if usdVal == nil {
+		return "—"
+	}
+	var usd float64
+	switch v := usdVal.(type) {
+	case float64:
+		usd = v
+	case json.Number:
+		f, err := v.Float64()
+		if err != nil {
+			return "—"
+		}
+		usd = f
+	default:
+		return "—"
+	}
+	incomplete := false
+	if s, ok := basisVal.(string); ok && s == "incomplete" {
+		incomplete = true
+	} else if coverageKnown {
+		tCount, tOK := terminal.(float64)
+		mCount, mOK := metered.(float64)
+		if tOK && mOK && tCount > mCount {
+			incomplete = true
+		}
+	}
+	if incomplete {
+		return fmt.Sprintf(">=$%.4f", usd)
+	}
+	return fmt.Sprintf("$%.4f", usd)
 }
 
 func formatIssueUsageTokens(value, terminal, metered, usageRows any, coverageKnown bool) string {

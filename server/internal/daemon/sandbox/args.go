@@ -14,10 +14,12 @@ import (
 // ReadOnly paths are bound at their own absolute paths; nothing else from the
 // host is mounted except the fixed system allowlist below.
 type Spec struct {
-	WorkDir  string   // read-write, becomes the working directory
-	TempDir  string   // read-write, TMPDIR
-	Home     string   // read-write, per-run HOME
-	ReadOnly []string // extra read-only binds: toolchains, repo cache objects dir
+	WorkDir         string   // read-write, becomes the working directory
+	TempDir         string   // read-write, TMPDIR
+	Home            string   // read-write, per-run HOME
+	CodexHome       string   // read-write, per-run CODEX_HOME when separate from Home
+	ClaudeConfigDir string   // read-write, managed Claude config when separate from other writable dirs
+	ReadOnly        []string // extra read-only binds: toolchains, repo cache objects dir
 	// Env is the complete environment of the command. Nothing is inherited.
 	// HOME and TMPDIR are always set from Home and TempDir.
 	Env  []string
@@ -29,6 +31,9 @@ type Spec struct {
 	// directory is bound read-only at brokerDir and MULTICA_BROKER_SOCKET names
 	// the socket there, overriding any value in Env.
 	BrokerSocket string
+	// CredentialSocket is the host Unix socket of the per-task model gateway.
+	// The bridge exposes it only on loopback inside the run namespace.
+	CredentialSocket string
 	// DaemonSocket is the host Unix socket of the run's restricted daemon API
 	// (/repo/checkout and /health). DaemonPort is the loopback port the run's
 	// MULTICA_DAEMON_PORT names; the bridge forwards it to the socket.
@@ -83,6 +88,11 @@ func (b bind) target() string {
 // binary mounted when the spec has an egress socket.
 func (s Spec) binds(bridgeExe string) []bind {
 	bs := []bind{{path: s.WorkDir}, {path: s.Home}, {path: s.TempDir}}
+	for _, p := range []string{s.CodexHome, s.ClaudeConfigDir} {
+		if p != "" && !within(p, s.WorkDir) && !within(p, s.Home) && !within(p, s.TempDir) {
+			bs = append(bs, bind{path: p})
+		}
+	}
 	for _, p := range s.ReadOnly {
 		bs = append(bs, bind{path: p, ro: true})
 	}
@@ -99,6 +109,9 @@ func (s Spec) binds(bridgeExe string) []bind {
 	}
 	if s.BrokerSocket != "" {
 		bs = append(bs, bind{path: filepath.Dir(s.BrokerSocket), dest: brokerDir, ro: true})
+	}
+	if s.CredentialSocket != "" {
+		bs = append(bs, bind{path: filepath.Dir(s.CredentialSocket), dest: credentialDir, ro: true})
 	}
 	return bs
 }
@@ -159,6 +172,9 @@ func (s Spec) environ() []string {
 		if s.DaemonSocket != "" && strings.HasPrefix(kv, "MULTICA_DAEMON_PORT=") {
 			continue
 		}
+		if s.CredentialSocket != "" && (strings.HasPrefix(kv, "MULTICA_CREDENTIAL_GATEWAY_SOCKET=") || strings.HasPrefix(kv, "ANTHROPIC_BASE_URL=") || strings.HasPrefix(kv, "OPENAI_BASE_URL=") || strings.HasPrefix(strings.ToUpper(kv), "NO_PROXY=")) {
+			continue
+		}
 		env = append(env, kv)
 	}
 	env = append(env, "HOME="+s.Home, "TMPDIR="+s.TempDir)
@@ -171,6 +187,12 @@ func (s Spec) environ() []string {
 	if s.BrokerSocket != "" {
 		env = append(env, "MULTICA_BROKER_SOCKET="+brokerDir+"/"+filepath.Base(s.BrokerSocket))
 	}
+	if s.CredentialSocket != "" {
+		env = append(env, "MULTICA_CREDENTIAL_GATEWAY_SOCKET="+credentialDir+"/"+filepath.Base(s.CredentialSocket),
+			"ANTHROPIC_BASE_URL=http://127.0.0.1:"+credentialPort,
+			"OPENAI_BASE_URL=http://127.0.0.1:"+credentialPort+"/v1",
+			"NO_PROXY=127.0.0.1,localhost", "no_proxy=127.0.0.1,localhost")
+	}
 	return env
 }
 
@@ -180,6 +202,11 @@ func (l *Launcher) validate(spec Spec) error {
 	}
 	if spec.EgressSocket != "" {
 		if err := checkSocket("egress", spec.EgressSocket); err != nil {
+			return err
+		}
+	}
+	if spec.CredentialSocket != "" {
+		if err := checkSocket("credential gateway", spec.CredentialSocket); err != nil {
 			return err
 		}
 	}
@@ -201,6 +228,23 @@ func (l *Launcher) validate(spec Spec) error {
 		}
 	}
 	writable := []string{spec.WorkDir, spec.Home, spec.TempDir}
+	for _, p := range []string{spec.CodexHome, spec.ClaudeConfigDir} {
+		if p == "" {
+			continue
+		}
+		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
+			return fmt.Errorf("sandbox: path %q is not absolute and clean", p)
+		}
+		if bad := l.denied(p); bad != "" {
+			return fmt.Errorf("sandbox: %s overlaps never-mounted path %s", p, bad)
+		}
+		for _, w := range writable {
+			if within(w, p) {
+				return fmt.Errorf("sandbox: provider home %s would expose writable dir %s", p, w)
+			}
+		}
+		writable = append(writable, p)
+	}
 	for _, b := range spec.binds(l.bridgeExe()) {
 		p := b.path
 		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
@@ -226,8 +270,26 @@ func (l *Launcher) validate(spec Spec) error {
 // denied returns the DefaultDeny or l.Deny entry that p equals, sits inside or contains,
 // judged on both the literal and the symlink-resolved path.
 func (l *Launcher) denied(p string) string {
-	for _, cand := range []string{p, resolve(p)} {
-		for _, d := range append(DefaultDeny(), l.Deny...) {
+	return PathDenied(p, l.Deny...)
+}
+
+// PathDenied returns the never-mounted path from DefaultDeny or extraDeny that
+// p overlaps (either literally or after symlink resolution), or "".
+// Package release directories under ~/.codex/packages/ are exempt from the
+// ~/.codex default-deny entry when both p and its symlink target remain inside
+// ~/.codex/packages/, keeping ~/.codex/auth.json and state hidden.
+func PathDenied(p string, extraDeny ...string) string {
+	home, _ := os.UserHomeDir()
+	var codexDir string
+	if home != "" {
+		codexDir = filepath.Join(home, ".codex")
+	}
+	pkgExempt := isCodexPackageSubpath(p, home)
+	for _, d := range append(DefaultDeny(), extraDeny...) {
+		if pkgExempt && codexDir != "" && d == codexDir {
+			continue
+		}
+		for _, cand := range []string{p, resolve(p)} {
 			for _, dd := range []string{d, resolve(d)} {
 				if within(cand, dd) || within(dd, cand) {
 					return d
@@ -236,6 +298,21 @@ func (l *Launcher) denied(p string) string {
 		}
 	}
 	return ""
+}
+
+func isCodexPackageSubpath(p, home string) bool {
+	if home == "" || p == "" || filepath.Clean(p) != p {
+		return false
+	}
+	codexDir := filepath.Join(home, ".codex")
+	pkgDir := filepath.Join(codexDir, "packages")
+	rp := resolve(p)
+	rCodex := resolve(codexDir)
+	rPkg := resolve(pkgDir)
+	if within(rCodex, rPkg) {
+		return false
+	}
+	return (within(p, pkgDir) || within(p, rPkg)) && within(rp, rPkg)
 }
 
 // within reports whether p is dir or lies beneath it.

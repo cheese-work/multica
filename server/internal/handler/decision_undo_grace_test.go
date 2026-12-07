@@ -122,6 +122,35 @@ func TestNoUndoEnqueuesOneTaskAfterTheGrace(test *testing.T) {
 	}
 }
 
+func TestCardProductDirectionWakesAfterUndoGrace(test *testing.T) {
+	fixture, result := answerWithGrace(test, "product_direction", 5)
+	if !result.Answer.UndoUntil.Valid || !result.Answer.EffectiveAt.Time.Equal(result.Answer.UndoUntil.Time) || !result.Answer.WakeAt.Time.Equal(result.Answer.UndoUntil.Time) {
+		test.Fatalf("product direction timing: undo=%v effective=%v wake=%v", result.Answer.UndoUntil, result.Answer.EffectiveAt, result.Answer.WakeAt)
+	}
+	_, runner := newDecisionRunnerFixture(test)
+	decisionPass(test, runner)
+	if tasks := wakeTasks(test, fixture); tasks != 0 {
+		test.Fatalf("%d tasks inside undo grace, want 0", tasks)
+	}
+	elapse(test, result.Answer.ID, 6)
+	decisionPass(test, runner)
+	if tasks := wakeTasks(test, fixture); tasks != 1 {
+		test.Fatalf("%d tasks after undo grace, want 1", tasks)
+	}
+}
+
+func TestCardProductDirectionWithZeroGraceWakesImmediately(test *testing.T) {
+	fixture, result := answerWithGrace(test, "product_direction", 0)
+	if result.Answer.UndoUntil.Valid || !result.Answer.WakeAt.Valid || result.Answer.WakeAt.Time.Sub(result.Answer.CreatedAt.Time) > time.Second {
+		test.Fatalf("zero grace timing: undo=%v wake=%v created=%v", result.Answer.UndoUntil, result.Answer.WakeAt, result.Answer.CreatedAt)
+	}
+	_, runner := newDecisionRunnerFixture(test)
+	decisionPass(test, runner)
+	if tasks := wakeTasks(test, fixture); tasks != 1 {
+		test.Fatalf("%d tasks with zero grace, want 1", tasks)
+	}
+}
+
 func TestUndoAfterUndoUntilIsExpired(test *testing.T) {
 	fixture, result := answerWithGrace(test, "reversible", 5)
 	elapse(test, result.Answer.ID, 6)
@@ -136,14 +165,24 @@ func TestUndoAfterUndoUntilIsExpired(test *testing.T) {
 func TestSpendAnswerKeepsItsClassHoldPastTheGrace(test *testing.T) {
 	fixture, result := answerWithGrace(test, "spend", 5)
 	held := result.Answer.EffectiveAt.Time.Sub(result.Answer.CreatedAt.Time)
-	if held < 9*time.Minute+50*time.Second || held > 10*time.Minute+10*time.Second {
-		test.Fatalf("effective_at - created_at = %s, want about 10 min", held)
+	if held < 55*time.Second || held > 65*time.Second {
+		test.Fatalf("effective_at - created_at = %s, want about 60 sec", held)
 	}
 	elapse(test, result.Answer.ID, 6)
 	if answer := readAnswerAsMember(test, fixture); answer["undo_until"] != nil {
 		test.Fatalf("read at +6 s still carries undo_until: %v", answer["undo_until"])
 	}
 	undoCall(test, fixture, fixture.humanID).Want(http.StatusConflict)
+	_, runner := newDecisionRunnerFixture(test)
+	decisionPass(test, runner)
+	if tasks := wakeTasks(test, fixture); tasks != 0 {
+		test.Fatalf("%d tasks before the hold ends", tasks)
+	}
+	elapse(test, result.Answer.ID, 55)
+	decisionPass(test, runner)
+	if tasks := wakeTasks(test, fixture); tasks != 1 {
+		test.Fatalf("%d tasks after the hold ends, want 1", tasks)
+	}
 }
 
 func TestUndoByAnotherMemberIsForbidden(test *testing.T) {

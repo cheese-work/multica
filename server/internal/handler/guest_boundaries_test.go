@@ -431,6 +431,8 @@ func TestGuestCommentMentionRuleCoversCreateAndEdit(t *testing.T) {
 			"/api/comments/"+comment.ID, map[string]any{"content": content}, "commentId", comment.ID)
 	}
 	edit(agentMention).Want(http.StatusForbidden)
+	// The guest restriction applies before agent existence is disclosed.
+	edit("[@missing](mention://agent/00000000-0000-0000-0000-000000000000)").Want(http.StatusForbidden)
 	edit(allMention).Want(http.StatusForbidden)
 	edit("second draft").Want(http.StatusOK)
 

@@ -110,6 +110,7 @@ func (h *Handler) moveIssueOnEdgeTxAs(ctx context.Context, q *db.Queries, issue 
 		trigger, willRun = th.IssueService.WillEnqueueRun(ctx, service.IssueTriggerInput{
 			Issue: updated, PrevStatus: issue.Status, AssigneeChanged: true, StatusChanged: true, EnteredHandoffStep: true,
 		}, service.IssueTriggerProbe{})
+		willRun = willRun && !handoff.suppressRun
 	}
 	// One close check before the run is enqueued (CHE-7671): a clean issue that
 	// enters an auto-close step takes its done edge in this transaction, and one
@@ -135,7 +136,11 @@ func (h *Handler) moveIssueOnEdgeTxAs(ctx context.Context, q *db.Queries, issue 
 	}
 	var handoffDetails map[string]string
 	if handoff != nil {
-		handoffDetails = workflowHandoffPayload(updated, handoff, th.workflowHandoffBrief(ctx, updated, handoff), willRun, "")
+		reason := ""
+		if handoff.reviewHeadAnswered != nil {
+			reason = "review_head_answered"
+		}
+		handoffDetails = workflowHandoffPayload(updated, handoff, th.workflowHandoffBrief(ctx, updated, handoff), willRun, reason)
 	}
 	// The block an exhausted budget causes is a consequence of exhaustion, and
 	// it lands before the window's exhaustion claim: it must not grant. The
@@ -166,11 +171,15 @@ func (h *Handler) moveIssueOnEdgeTxAs(ctx context.Context, q *db.Queries, issue 
 		if err := service.StopGate(ctx, q, updated.ID); errors.As(err, &notConfirmed) {
 			return edgeMove{}, err
 		}
-		if cancelAfter, err = th.TaskService.CancelStaleStepRunsInTx(ctx, q, updated, trigger.AgentID); err != nil {
-			return edgeMove{}, err
+		if !trigger.WorkflowHandoff {
+			if cancelAfter, err = th.TaskService.CancelStaleStepRunsInTx(ctx, q, updated, trigger.AgentID); err != nil {
+				return edgeMove{}, err
+			}
 		}
 		if trigger.AssigneeType == "agent" {
 			runTaskID, runAfter, err = th.TaskService.EnqueueIssueRunInTx(ctx, q, updated, pgtype.UUID{}, pgtype.UUID{}, overlay)
+		} else if trigger.WorkflowHandoff {
+			runTaskID, runAfter, err = th.enqueueWorkflowSquadLeaderRunInTx(ctx, q, updated)
 		} else {
 			runTaskID, runAfter, err = th.enqueueSquadLeaderRunInTx(ctx, q, updated)
 		}
@@ -303,16 +312,39 @@ func (h *Handler) enqueueSquadLeaderRunAsInTx(ctx context.Context, q *db.Queries
 // enqueueSquadLeaderRunWithOverlayInTx is enqueueSquadLeaderRunAsInTx for a run
 // whose Composio overlay was built before the transaction opened.
 func (h *Handler) enqueueSquadLeaderRunWithOverlayInTx(ctx context.Context, q *db.Queries, issue db.Issue, triggerCommentID pgtype.UUID, actorType, actorID string, overlay *service.PreparedRuntimeMCPOverlay) (pgtype.UUID, func(), error) {
+	return h.enqueueSquadLeaderRunModeInTx(ctx, q, issue, triggerCommentID, actorType, actorID, overlay, false)
+}
+
+func (h *Handler) enqueueWorkflowSquadLeaderRunInTx(ctx context.Context, q *db.Queries, issue db.Issue) (pgtype.UUID, func(), error) {
+	return h.enqueueWorkflowSquadLeaderRunAsInTx(ctx, q, issue, pgtype.UUID{}, "system", "")
+}
+
+func (h *Handler) enqueueWorkflowSquadLeaderRunAsInTx(ctx context.Context, q *db.Queries, issue db.Issue, triggerCommentID pgtype.UUID, actorType, actorID string) (pgtype.UUID, func(), error) {
+	return h.enqueueWorkflowSquadLeaderRunWithOverlayInTx(ctx, q, issue, triggerCommentID, actorType, actorID, nil)
+}
+
+func (h *Handler) enqueueWorkflowSquadLeaderRunWithOverlayInTx(ctx context.Context, q *db.Queries, issue db.Issue, triggerCommentID pgtype.UUID, actorType, actorID string, overlay *service.PreparedRuntimeMCPOverlay) (pgtype.UUID, func(), error) {
+	return h.enqueueSquadLeaderRunModeInTx(ctx, q, issue, triggerCommentID, actorType, actorID, overlay, true)
+}
+
+func (h *Handler) enqueueSquadLeaderRunModeInTx(ctx context.Context, q *db.Queries, issue db.Issue, triggerCommentID pgtype.UUID, actorType, actorID string, overlay *service.PreparedRuntimeMCPOverlay, workflowHandoff bool) (pgtype.UUID, func(), error) {
 	squad, err := q.GetSquadInWorkspace(ctx, db.GetSquadInWorkspaceParams{ID: issue.AssigneeID, WorkspaceID: issue.WorkspaceID})
 	if err != nil {
 		return pgtype.UUID{}, nil, errSquadLeaderNotAdmitted
 	}
 	originator := actorID
 	if actorType != "member" {
-		originator = uuidToString(h.TaskService.OriginatorForIssueTask(ctx, issue, triggerCommentID))
+		if handoffOriginator, ok := h.TaskService.StatusHandoffOriginator(ctx, issue); ok {
+			originator = uuidToString(handoffOriginator)
+		} else {
+			originator = uuidToString(h.TaskService.OriginatorForIssueTask(ctx, issue, triggerCommentID))
+		}
 	}
 	if !h.canEnqueueSquadLeader(ctx, squad.LeaderID, actorType, actorID, originator, uuidToString(issue.WorkspaceID)) {
 		return pgtype.UUID{}, nil, errSquadLeaderNotAdmitted
+	}
+	if workflowHandoff {
+		return h.TaskService.EnqueueWorkflowSquadLeaderRunInTx(ctx, q, issue, squad.LeaderID, squad.ID, triggerCommentID, memberActorUserID(actorType, actorID), overlay)
 	}
 	return h.TaskService.EnqueueSquadLeaderRunInTx(ctx, q, issue, squad.LeaderID, squad.ID, triggerCommentID, memberActorUserID(actorType, actorID), overlay)
 }

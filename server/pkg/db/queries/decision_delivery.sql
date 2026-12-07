@@ -71,6 +71,13 @@ FROM decision_request request
 WHERE request.authority = 'human' AND request.id = answer.decision_request_id AND request.workspace_id = sqlc.arg('workspace_id')
   AND answer.id = sqlc.arg('id') AND answer.woken_at IS NULL AND answer.disclaimed_at IS NULL;
 
+-- Keep the answer pending so its existing receipts can be delivered after resume.
+-- AcknowledgeDecisionWake replaces this provisional outcome when delivery settles.
+-- name: DeferDecisionWakeForPausedProject :execrows
+UPDATE decision_answer
+SET wake_outcome = 'deferred_project_paused'
+WHERE id = sqlc.arg('id') AND woken_at IS NULL AND disclaimed_at IS NULL;
+
 -- name: AcknowledgeDecisionGroupWake :execrows
 UPDATE decision_intent SET group_woken_at = clock_timestamp()
 WHERE workspace_id = sqlc.arg('workspace_id') AND id = sqlc.arg('id')

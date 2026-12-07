@@ -6,6 +6,8 @@ import {
   QueryClient,
   QueryClientProvider,
   QueryObserver,
+  focusManager,
+  onlineManager,
   type InvalidateQueryFilters,
   type QueryKey,
 } from "@tanstack/react-query";
@@ -26,7 +28,7 @@ import {
   chatSessionsOptions,
 } from "../chat/queries";
 import { runtimeKeys } from "../runtimes/queries";
-import { agentTaskSnapshotKeys, agentTaskSnapshotOptions, agentTasksKeys, workspaceWorkingAgentsKeys } from "../agents/queries";
+import { agentActivityKeys, agentRunCountsKeys, agentTaskSnapshotKeys, agentTaskSnapshotOptions, agentTasksKeys, workspaceWorkingAgentsKeys, workspaceWorkingAgentsOptions } from "../agents/queries";
 import { myInvitationListOptions, workspaceKeys } from "../workspace/queries";
 import { issueStatusKeys } from "../issue-statuses/queries";
 import { issueWorkflowKeys } from "../issue-workflows/queries";
@@ -489,13 +491,13 @@ describe("useRealtimeSync — ws instance change", () => {
     expect(qc.getQueryState(issueKeys.tasks("parent"))?.isInvalidated).toBe(false);
   });
 
-  it("refreshes the other end of a blocker edge: its detail lists this issue under blocking", () => {
+  it("refreshes the other end of a blocker edge: its detail lists this issue under blocking", async () => {
     const emit = subtreeEvents();
     qc.setQueryData(issueKeys.detail("ws-1", "blocker"), { id: "blocker", blocking: [] });
     emit("issue:updated", { title_changed: true, issue: { id: "child" } });
     expect(qc.getQueryState(issueKeys.detail("ws-1", "blocker"))?.isInvalidated).toBe(false);
     emit("issue:updated", { blockers_changed: true, issue: { id: "child" } });
-    expect(qc.getQueryState(issueKeys.detail("ws-1", "blocker"))?.isInvalidated).toBe(true);
+    await waitFor(() => expect(qc.getQueryState(issueKeys.detail("ws-1", "blocker"))?.isInvalidated).toBe(true));
   });
 
   it("refreshes blockers' details when an issue is created waiting on them", () => {
@@ -513,7 +515,7 @@ describe("useRealtimeSync — ws instance change", () => {
     expect(qc.getQueryState(issueKeys.subtreeTasks("parent"))?.isInvalidated).toBe(false);
   });
 
-  it("invalidates per-chat-session caches after an established ws reconnects", () => {
+  it("invalidates per-chat-session caches after an established ws reconnects", async () => {
     const ws = createMockWs();
     renderHook(() => useRealtimeSync(ws, stores), {
       wrapper: createWrapper(qc),
@@ -522,8 +524,10 @@ describe("useRealtimeSync — ws instance change", () => {
     expect(reconnect).toBeDefined();
 
     invalidateSpy.mockClear();
-    reconnect!();
+    for (let i = 0; i < 20; i++) reconnect!();
 
+    await waitFor(() => expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: chatKeys.messagesAll() }));
+    expect(invalidateSpy.mock.calls.filter(([filter]: [{ queryKey?: unknown }, ...unknown[]]) => JSON.stringify(filter.queryKey) === JSON.stringify(chatKeys.messagesAll()))).toHaveLength(1);
     const calls = invalidateSpy.mock.calls.map((call: [{ queryKey?: unknown }, ...unknown[]]) => call[0].queryKey);
     expect(calls).toContainEqual(chatKeys.messagesAll());
     expect(calls).toContainEqual(chatKeys.messagesPageAll());
@@ -780,7 +784,29 @@ describe("useRealtimeSync — ws instance change", () => {
     expect(invalidateSpy).not.toHaveBeenCalled();
   });
 
-  it("invalidates the current workspace chat list when a channel creates a session", () => {
+  it("restarts an initial chat list load after a burst of session events", async () => {
+    let finishFirst!: (value: string[]) => void;
+    const fetchSessions = vi.fn()
+      .mockImplementationOnce(() => new Promise<string[]>((resolve) => { finishFirst = resolve; }))
+      .mockResolvedValue(["new-session"]);
+    const observer = new QueryObserver(qc, { queryKey: chatKeys.sessions("ws-1"), queryFn: fetchSessions });
+    const unsubscribe = observer.subscribe(() => {});
+    const ws = createMockWs();
+    const hook = renderHook(() => useRealtimeSync(ws, stores), { wrapper: createWrapper(qc) });
+    const handler = vi.mocked(ws.on).mock.calls.find(([event]) => event === "chat:session_created")?.[1];
+    try {
+      await waitFor(() => expect(fetchSessions).toHaveBeenCalledTimes(1));
+      for (let i = 0; i < 20; i++) handler?.({ workspace_id: "ws-1", chat_session_id: `s${i}` });
+      await waitFor(() => expect(fetchSessions).toHaveBeenCalledTimes(2));
+      finishFirst([]);
+      await waitFor(() => expect(observer.getCurrentResult().data).toEqual(["new-session"]));
+    } finally {
+      hook.unmount();
+      unsubscribe();
+    }
+  });
+
+  it("invalidates the current workspace chat list when a channel creates a session", async () => {
     const ws = createMockWs();
     renderHook(() => useRealtimeSync(ws, stores), {
       wrapper: createWrapper(qc),
@@ -795,9 +821,9 @@ describe("useRealtimeSync — ws instance change", () => {
       chat_session_id: "channel-session-1",
     });
 
-    expect(invalidateSpy).toHaveBeenCalledWith({
+    await waitFor(() => expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: chatKeys.sessions("ws-1"),
-    });
+    }));
 
 		invalidateSpy.mockClear();
 		(sessionCreated as (payload: unknown) => void)({
@@ -884,6 +910,26 @@ describe("useRealtimeSync — live usage", () => {
 
     for (const key of keys) expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
   });
+
+  it("leaves working-agent membership and lifecycle aggregates alone", async () => {
+    vi.useFakeTimers();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    const ws = createMockWs();
+    renderHook(() => useRealtimeSync(ws, createStores()), { wrapper: createWrapper(qc) });
+    const onAny = vi.mocked(ws.onAny).mock.calls[0]![0];
+    const keys = [
+      agentTaskSnapshotKeys.list("ws-1"),
+      workspaceWorkingAgentsKeys.list("ws-1", "issue"),
+      agentActivityKeys.last30d("ws-1"),
+      agentRunCountsKeys.last30d("ws-1"),
+    ];
+    for (const key of keys) qc.setQueryData(key, []);
+
+    onAny({ type: "task:usage", payload: { task_id: "task-1" } });
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    for (const key of keys) expect(qc.getQueryState(key)?.isInvalidated).toBe(false);
+  });
 });
 
 describe("useRealtimeSync — Table server membership invalidation", () => {
@@ -918,7 +964,8 @@ describe("useRealtimeSync — Table server membership invalidation", () => {
       wrapper: createWrapper(qc),
     });
     const onAny = vi.mocked(ws.onAny).mock.calls[0]![0];
-    return { ...hook, emit: (type: string) => onAny({ type, payload: {} } as never) };
+    const reconnect = vi.mocked(ws.onReconnect).mock.calls[0]![0];
+    return { ...hook, emit: (type: string) => onAny({ type, payload: {} } as never), reconnect };
   }
 
   it("only invalidates working facets and queries whose membership depends on working state", async () => {
@@ -1028,6 +1075,260 @@ describe("useRealtimeSync — Table server membership invalidation", () => {
     expect(queryFn).toHaveBeenCalledTimes(2);
     expect(observer.getCurrentResult().data).toBe(0);
     unsubscribe();
+  });
+
+  describe("while the page is hidden", () => {
+    afterEach(() => {
+      focusManager.setFocused(undefined);
+      onlineManager.setOnline(true);
+    });
+
+    async function setPageVisible(visible: boolean) {
+      await act(async () => {
+        focusManager.setFocused(visible);
+      });
+    }
+
+    it.each(["facet", "snapshot"])("defers every event to one %s refresh when the page is shown", async (kind) => {
+      const { emit } = mountRealtime();
+      const queryKey = kind === "facet" ? workingFacet() : agentTaskSnapshotKeys.list("ws-1");
+      let count = 1;
+      const queryFn = vi.fn(async () => count);
+      qc.setQueryData(queryKey, count);
+      const observer = new QueryObserver(qc, { queryKey, queryFn });
+      const unsubscribe = observer.subscribe(() => {});
+      await setPageVisible(false);
+      for (let i = 0; i < 10; i++) {
+        emit(i % 2 ? "agent:updated" : "task:started");
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      count = 0;
+      emit("task:completed");
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(queryFn).not.toHaveBeenCalled();
+
+      await setPageVisible(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      expect(observer.getCurrentResult().data).toBe(0);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      unsubscribe();
+    });
+
+    it("holds a batch whose page is hidden before its timer fires", async () => {
+      const { emit } = mountRealtime();
+      const queryFn = vi.fn(async () => 0);
+      qc.setQueryData(workingFacet(), 1);
+      const observer = new QueryObserver(qc, { queryKey: workingFacet(), queryFn });
+      const unsubscribe = observer.subscribe(() => {});
+      emit("task:completed");
+      await vi.advanceTimersByTimeAsync(500);
+      await setPageVisible(false);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(queryFn).not.toHaveBeenCalled();
+
+      await setPageVisible(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      expect(observer.getCurrentResult().data).toBe(0);
+      unsubscribe();
+    });
+
+    it("shares one snapshot request with the focus refetch once its stale time has passed", async () => {
+      const { emit } = mountRealtime();
+      let tasks: AgentTask[] = [];
+      const queryFn = vi.fn(async () => tasks);
+      const observer = new QueryObserver(qc, { ...agentTaskSnapshotOptions("ws-1"), queryFn });
+      const unsubscribe = observer.subscribe(() => {});
+      await vi.advanceTimersByTimeAsync(0);
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      await setPageVisible(false);
+      await vi.advanceTimersByTimeAsync(60_000);
+      tasks = [{ id: "t1", issue_id: "i1", agent_id: "a1", status: "running" } as AgentTask];
+      emit("task:started");
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(queryFn).toHaveBeenCalledTimes(1);
+
+      await setPageVisible(true);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(queryFn).toHaveBeenCalledTimes(2);
+      expect(observer.getCurrentResult().data).toEqual(tasks);
+      unsubscribe();
+    });
+
+    it("does not let a request from before a held event answer the refresh on show", async () => {
+      const { emit } = mountRealtime();
+      let finishFirst!: (value: number) => void;
+      const queryFn = vi.fn(async () => 0).mockImplementationOnce(() => new Promise<number>((resolve) => { finishFirst = resolve; }));
+      const observer = new QueryObserver(qc, { queryKey: workingFacet(), queryFn });
+      const unsubscribe = observer.subscribe(() => {});
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      await setPageVisible(false);
+      emit("task:completed");
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      await setPageVisible(true);
+      finishFirst(1);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(queryFn).toHaveBeenCalledTimes(2);
+      expect(observer.getCurrentResult().data).toBe(0);
+      unsubscribe();
+    });
+
+    it("holds the presence refresh of a reconnect until the page is shown", async () => {
+      const { reconnect } = mountRealtime();
+      const snapshotFn = vi.fn(async () => [] as AgentTask[]);
+      const workingFn = vi.fn(async () => []);
+      const snapshot = new QueryObserver(qc, { ...agentTaskSnapshotOptions("ws-1"), queryFn: snapshotFn });
+      const working = new QueryObserver(qc, { queryKey: workspaceWorkingAgentsKeys.list("ws-1", "issue"), queryFn: workingFn, staleTime: 30_000, refetchOnWindowFocus: true });
+      const unsubscribes = [snapshot.subscribe(() => {}), working.subscribe(() => {})];
+      await vi.advanceTimersByTimeAsync(0);
+      await setPageVisible(false);
+      await act(async () => {
+        await reconnect();
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(snapshotFn).toHaveBeenCalledTimes(1);
+      expect(workingFn).toHaveBeenCalledTimes(1);
+
+      await setPageVisible(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(snapshotFn).toHaveBeenCalledTimes(2);
+      expect(workingFn).toHaveBeenCalledTimes(2);
+      unsubscribes.forEach((unsubscribe) => unsubscribe());
+    });
+
+    it("makes one snapshot request when the page is shown again before a queued refresh fires", async () => {
+      const { emit } = mountRealtime();
+      let tasks: AgentTask[] = [];
+      const queryFn = vi.fn(async () => tasks);
+      const observer = new QueryObserver(qc, { ...agentTaskSnapshotOptions("ws-1"), queryFn });
+      const unsubscribe = observer.subscribe(() => {});
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      tasks = [{ id: "t1", issue_id: "i1", agent_id: "a1", status: "running" } as AgentTask];
+      emit("task:started");
+      await vi.advanceTimersByTimeAsync(500);
+      await setPageVisible(false);
+      await vi.advanceTimersByTimeAsync(400);
+
+      await setPageVisible(true);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(queryFn).toHaveBeenCalledTimes(2);
+      expect(observer.getCurrentResult().data).toEqual(tasks);
+      unsubscribe();
+    });
+
+    it("does not refetch working-agent queries when the browser comes back online while hidden", async () => {
+      const { emit } = mountRealtime();
+      const snapshotFn = vi.fn(async () => [] as AgentTask[]);
+      const workingFn = vi.fn(async () => []);
+      const facetFn = vi.fn(async () => 0);
+      const observers = [
+        new QueryObserver(qc, { ...agentTaskSnapshotOptions("ws-1"), queryFn: snapshotFn }),
+        new QueryObserver(qc, { ...workspaceWorkingAgentsOptions("ws-1", "issue"), queryFn: workingFn }),
+        new QueryObserver(qc, { queryKey: workingFacet(), queryFn: facetFn }),
+      ];
+      const unsubscribes = observers.map((observer) => observer.subscribe(() => {}));
+      await vi.advanceTimersByTimeAsync(60_000);
+      await setPageVisible(false);
+      emit("task:completed");
+      await vi.advanceTimersByTimeAsync(2_000);
+      await act(async () => {
+        onlineManager.setOnline(false);
+        onlineManager.setOnline(true);
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      for (const fn of [snapshotFn, workingFn, facetFn]) expect(fn).toHaveBeenCalledTimes(1);
+
+      await setPageVisible(true);
+      await vi.advanceTimersByTimeAsync(2_000);
+      for (const fn of [snapshotFn, workingFn, facetFn]) expect(fn).toHaveBeenCalledTimes(2);
+      unsubscribes.forEach((unsubscribe) => unsubscribe());
+    });
+
+    it("still refetches stale presence when the browser comes back online while shown", async () => {
+      mountRealtime();
+      const queryFn = vi.fn(async () => [] as AgentTask[]);
+      const observer = new QueryObserver(qc, { ...agentTaskSnapshotOptions("ws-1"), queryFn });
+      const unsubscribe = observer.subscribe(() => {});
+      await vi.advanceTimersByTimeAsync(60_000);
+      await act(async () => {
+        onlineManager.setOnline(false);
+        onlineManager.setOnline(true);
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(queryFn).toHaveBeenCalledTimes(2);
+      unsubscribe();
+    });
+
+    it("does not let a slow request from a visible refresh hold back an event received while hidden", async () => {
+      const { emit } = mountRealtime();
+      const task = { id: "t1", issue_id: "i1", agent_id: "a1", status: "running" } as AgentTask;
+      let running = false;
+      const snapshotFn = vi.fn(async () => (running ? [task] : []));
+      let finishSlowFacet!: (value: number) => void;
+      const facetFn = vi.fn(async (): Promise<number> => (running ? 1 : 0));
+      qc.setQueryData(agentTaskSnapshotKeys.list("ws-1"), []);
+      qc.setQueryData(workingFacet(), 0);
+      const snapshot = new QueryObserver(qc, { ...agentTaskSnapshotOptions("ws-1"), queryFn: snapshotFn });
+      const facet = new QueryObserver(qc, { queryKey: workingFacet(), queryFn: facetFn });
+      const unsubscribes = [snapshot.subscribe(() => {}), facet.subscribe(() => {})];
+      running = true;
+      facetFn.mockImplementationOnce(() => new Promise<number>((resolve) => { finishSlowFacet = resolve; }));
+      emit("task:started");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(snapshot.getCurrentResult().data).toEqual([task]);
+
+      running = false;
+      await setPageVisible(false);
+      emit("task:completed");
+      await vi.advanceTimersByTimeAsync(500);
+      await setPageVisible(true);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(snapshot.getCurrentResult().data).toEqual([]);
+      expect(facet.getCurrentResult().data).toBe(0);
+
+      finishSlowFacet(1);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(facet.getCurrentResult().data).toBe(0);
+      expect(snapshotFn).toHaveBeenCalledTimes(2);
+      expect(facetFn).toHaveBeenCalledTimes(2);
+      unsubscribes.forEach((unsubscribe) => unsubscribe());
+    });
+
+    it("keeps serializing a continuous stream while the page stays visible", async () => {
+      const { emit } = mountRealtime();
+      let finishSlow!: (value: number) => void;
+      const queryFn = vi.fn(async () => 0).mockImplementationOnce(() => new Promise<number>((resolve) => { finishSlow = resolve; }));
+      qc.setQueryData(workingFacet(), 1);
+      const observer = new QueryObserver(qc, { queryKey: workingFacet(), queryFn });
+      const unsubscribe = observer.subscribe(() => {});
+      emit("task:started");
+      await vi.advanceTimersByTimeAsync(1_000);
+      emit("task:completed");
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      finishSlow(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(queryFn).toHaveBeenCalledTimes(2);
+      expect(observer.getCurrentResult().data).toBe(0);
+      unsubscribe();
+    });
+
+    it("makes no request on show when no event arrived while hidden", async () => {
+      mountRealtime();
+      const queryFn = vi.fn(async () => 0);
+      qc.setQueryData(workingFacet(), 1);
+      const observer = new QueryObserver(qc, { queryKey: workingFacet(), queryFn });
+      const unsubscribe = observer.subscribe(() => {});
+      await setPageVisible(false);
+      await setPageVisible(true);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(queryFn).not.toHaveBeenCalled();
+      unsubscribe();
+    });
   });
 
   it("ignores progress/messages and discards a queued refresh on unmount", async () => {

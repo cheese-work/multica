@@ -78,6 +78,7 @@ const TYPES: Record<string, Propose> = {
   "project.status.set": async (_seed, api) => ({ project_id: (await api.createProject("CHE-9125 card")).id, status: "paused" }),
   "agent.env.patch": async (seed) => ({ agent_id: seed.agentId, set: { CARD_RENDER_CHECK: "1" } }),
   "agent.copy": async (seed) => ({ source_agent_id: seed.agentId, name: "Card copy", runtime_id: await runtimeOf(seed), description: "" }),
+  "agent.create": async (seed) => ({ name: "Card create", runtime_id: await runtimeOf(seed), instructions: "create preview", model: "", skill_ids: [] }),
   "issue.run_guard.allow": async (seed) => {
     const refusalId = randomUUID();
     await withDb((db) =>
@@ -89,6 +90,7 @@ const TYPES: Record<string, Propose> = {
   "agent.pause": async (seed) => ({ agent_id: seed.agentId }),
   "agent.resume": async (seed) => ({ agent_id: seed.agentId }),
   "doop.deploy_lift": async () => ({ marker_value: "train-card-check", repo: "cheese-work/doop" }),
+  "github.repo.create": async (seed) => ({ workspace_id: seed.workspaceId, org: "cheese-work", name: "multica", visibility: "private" }),
 };
 
 let api: TestApiClient;
@@ -145,6 +147,9 @@ for (const [type, params] of Object.entries(TYPES)) {
     await expect(page.getByTestId("decision-request-card")).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId("decision-request-action-preview").locator("dt").first()).toBeVisible();
     await expect(page.getByText("Details unavailable")).toHaveCount(0);
+    if (type === "github.repo.create") {
+      await expect(page.getByTestId("decision-request-action-preview")).toContainText("cheese-work/multica");
+    }
     // The card's own Approve choice; it is disabled while the details are unavailable.
     await expect(page.getByRole("radio", { name: "Approve", exact: true })).toBeEnabled();
   });

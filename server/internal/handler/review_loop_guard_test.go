@@ -38,7 +38,17 @@ func newReviewLoopSteps(t *testing.T, steps []map[string]any) reviewLoop {
 	t.Helper()
 	createTestCustomStatus(t, "agent_review", "started")
 	createTestCustomStatus(t, "need_decision", "started")
-	agentID := seededReadyAgentID(t)
+	agentID := reviewerAgent(t, "codex", "gpt-5.5")
+	fallback := reviewerAgent(t, "gemini", "gemini-3")
+	routing := mustJSON(t, map[string]any{"default": map[string]any{
+		"author": agentID, "reviewers": []string{fallback},
+	}})
+	var originalSettings string
+	dbfx.QueryRow(t, `SELECT settings::text FROM workspace WHERE id = $1`, testWorkspaceID).Scan(&originalSettings)
+	t.Cleanup(func() {
+		dbfx.Exec(t, `UPDATE workspace SET settings = $2::jsonb WHERE id = $1`, testWorkspaceID, originalSettings)
+	})
+	dbfx.Exec(t, `UPDATE workspace SET settings = settings || jsonb_build_object('capability_routing', $2::jsonb) WHERE id = $1`, testWorkspaceID, routing)
 	var runtimeID string
 	dbfx.QueryRow(t, `SELECT runtime_id::text FROM agent WHERE id = $1`, agentID).Scan(&runtimeID)
 	wf := createTestWorkflowSteps(t, "Review loop "+workflowTestSuffix(), steps)
@@ -70,7 +80,7 @@ func (l reviewLoop) priorChangesRounds(t *testing.T, n int, prID string) {
 	t.Helper()
 	for i := 0; i < n; i++ {
 		dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details)
-			SELECT workspace_id, id, 'agent', $2, 'review_changes_requested', jsonb_build_object('pull_request_id', $3::text) FROM issue WHERE id = $1`, l.issueID, l.agentID, prID)
+			SELECT workspace_id, id, 'agent', $2, 'review_changes_requested', jsonb_build_object('pull_request_id', $3::text, 'head_sha', CASE WHEN $3::text = '' THEN '' ELSE 'head-' || $4::int::text END) FROM issue WHERE id = $1`, l.issueID, l.agentID, prID, i)
 	}
 }
 
@@ -162,21 +172,67 @@ func TestReviewLoop_ThirdChangesVerdictGoesToNeedDecision(t *testing.T) {
 	}
 }
 
-// A replacement PR starts its own count: rounds of another PR do not carry over.
-func TestReviewLoop_RoundsOfAnotherPRDoNotCount(t *testing.T) {
+// The third distinct reviewed head ends a CHANGES loop even when the PR was
+// replaced between rounds. Repeating a verdict on the same head is not a new
+// round.
+func TestReviewLoop_ThreeDistinctHeadsAcrossReplacementPRsGoToNeedDecision(t *testing.T) {
 	l := newReviewLoop(t)
-	prID := l.linkPR(t, reviewHeadA)
-	l.priorChangesRounds(t, 5, "00000000-0000-0000-0000-000000000001")
-	l.verdict(t, "in_progress", finding("P1")).Want(http.StatusOK)
-	if status, _, _ := issueStatusAndAssignee(t, l.issueID); status != "in_progress" {
-		t.Fatalf("issue status = %q, want in_progress", status)
+	for _, prior := range []struct{ pr, head string }{
+		{"00000000-0000-0000-0000-000000000011", "head-a"},
+		{"00000000-0000-0000-0000-000000000012", "head-b"},
+	} {
+		dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details)
+			SELECT workspace_id, id, 'agent', $2, 'review_changes_requested', jsonb_build_object('pull_request_id', $3::text, 'head_sha', $4::text) FROM issue WHERE id = $1`,
+			l.issueID, l.agentID, prior.pr, prior.head)
 	}
-	l.priorChangesRounds(t, 1, prID)
-	dbfx.Exec(t, `UPDATE issue SET status = 'agent_review' WHERE id = $1`, l.issueID)
-	dbfx.Exec(t, `UPDATE agent_task_queue SET workflow_step = 'agent_review' WHERE id = $1`, l.run)
+	thirdPR := l.linkPR(t, "head-c")
+	if thirdPR == "" {
+		t.Fatal("third PR was not created")
+	}
 	l.verdict(t, "in_progress", finding("P1")).Want(http.StatusOK)
 	if status, _, _ := issueStatusAndAssignee(t, l.issueID); status != "need_decision" {
-		t.Fatalf("third round of this PR: status = %q, want need_decision", status)
+		t.Fatalf("status after third distinct head across replacement PRs = %q, want need_decision", status)
+	}
+}
+
+func TestReviewLoop_RepeatedChangesHeadDoesNotConsumeDistinctHeadLimit(t *testing.T) {
+	l := newReviewLoop(t)
+	priorPR := l.newPR(t, "same-head")
+	for range 2 {
+		dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details)
+			SELECT workspace_id, id, 'agent', $2, 'review_changes_requested', jsonb_build_object('pull_request_id', $3::text, 'head_sha', 'same-head') FROM issue WHERE id = $1`,
+			l.issueID, l.agentID, priorPR)
+	}
+	l.linkPR(t, "next-head")
+	l.verdict(t, "in_progress", finding("P1")).Want(http.StatusOK)
+	if status, _, _ := issueStatusAndAssignee(t, l.issueID); status != "in_progress" {
+		t.Fatalf("status after a repeated head and one new head = %q, want in_progress", status)
+	}
+}
+
+func TestReviewLoop_RepeatedCurrentChangesHeadDoesNotConsumeLimit(t *testing.T) {
+	l := newReviewLoop(t)
+	prID := l.linkPR(t, reviewHeadB)
+	for _, head := range []string{reviewHeadA, reviewHeadB} {
+		dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details)
+			SELECT workspace_id, id, 'agent', $2, 'review_changes_requested', jsonb_build_object('pull_request_id', $3::text, 'head_sha', $4::text) FROM issue WHERE id = $1`,
+			l.issueID, l.agentID, prID, head)
+	}
+
+	l.verdict(t, "in_progress", finding("P1")).Want(http.StatusOK)
+	if status, _, _ := issueStatusAndAssignee(t, l.issueID); status != "in_progress" {
+		t.Fatalf("status after repeating the current head = %q, want in_progress", status)
+	}
+}
+
+// Replacing the PR does not reset the issue's distinct-head verdict history.
+func TestReviewLoop_RoundsOfAnotherPRStillCount(t *testing.T) {
+	l := newReviewLoop(t)
+	l.priorChangesRounds(t, 2, "00000000-0000-0000-0000-000000000001")
+	l.linkPR(t, reviewHeadC)
+	l.verdict(t, "in_progress", finding("P1")).Want(http.StatusOK)
+	if status, _, _ := issueStatusAndAssignee(t, l.issueID); status != "need_decision" {
+		t.Fatalf("third issue round on replacement PR: status = %q, want need_decision", status)
 	}
 }
 
@@ -226,9 +282,8 @@ func TestReviewLoop_CompletedRunWithoutVerdictDoesNotSkipReview(t *testing.T) {
 	}
 }
 
-// An ordinarily dispatched review run is bound to the PR it reviews, so the
-// rounds of a replaced PR do not carry over to its replacement.
-func TestReviewLoop_OrdinaryDispatchCountsRoundsPerReplacementPR(t *testing.T) {
+// Replacing a PR does not reset the issue's distinct-head verdict history.
+func TestReviewLoop_OrdinaryDispatchCountsRoundsAcrossReplacementPRs(t *testing.T) {
 	l := newReviewLoop(t)
 	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', completed_at = now() WHERE id = $1`, l.run)
 	dbfx.Exec(t, `UPDATE issue SET status = 'in_progress' WHERE id = $1`, l.issueID)
@@ -250,8 +305,8 @@ func TestReviewLoop_OrdinaryDispatchCountsRoundsPerReplacementPR(t *testing.T) {
 
 	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'running', dispatched_at = now(), started_at = now() WHERE id = $1`, runs[0].id)
 	agentUpdateIssue(t, l.issueID, l.agentID, runs[0].id, map[string]any{"status": "in_progress", "review_findings": []map[string]any{finding("P1")}}).Want(http.StatusOK)
-	if status, _, _ := issueStatusAndAssignee(t, l.issueID); status != "in_progress" {
-		t.Fatalf("first round of the replacement PR: status = %q, want in_progress", status)
+	if status, _, _ := issueStatusAndAssignee(t, l.issueID); status != "need_decision" {
+		t.Fatalf("third distinct head across replacement PRs: status = %q, want need_decision", status)
 	}
 }
 
@@ -374,9 +429,14 @@ func revisionFinding(t *testing.T) map[string]any {
 // author agent and that run.
 func (l reviewLoop) round2(t *testing.T) (author, run string) {
 	t.Helper()
-	author = eligibleAgent(t, "Review loop author "+workflowTestSuffix())
+	runtimeID := dbfx.Runtime(t, "Review loop author runtime "+workflowTestSuffix(), testutil.Cols{"provider": "claude"})
+	author = dbfx.Agent(t, "Review loop author "+workflowTestSuffix(), runtimeID, testutil.Cols{
+		"model": "claude-sonnet-5-5", "visibility": "workspace", "permission_mode": "public_to",
+	})
+	dbfx.Exec(t, `INSERT INTO agent_invocation_target (agent_id, target_type, target_id) VALUES ($1, 'workspace', $2)`, author, testWorkspaceID)
 	setColumnHandoff(t, l.projectID, "in_progress", handToAgent(author, "Fix the findings.")).Want(http.StatusOK)
 	l.verdict(t, "in_progress", map[string]any{"severity": "P1", "summary": "A", "category": "missing_test_first"}).Want(http.StatusOK)
+	dbfx.Exec(t, `UPDATE agent_task_queue SET applied_model = 'claude-sonnet-5-5' WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued'`, l.issueID, author)
 	if status, _, _ := issueStatusAndAssignee(t, l.issueID); status != "in_progress" {
 		t.Fatalf("after round 1: status = %q, want in_progress", status)
 	}

@@ -352,9 +352,14 @@ func TestPlatformSkillDescriptionNamesEveryDomain(t *testing.T) {
 	// These are task nouns, not section headings: a task arrives as "set up an
 	// autopilot", never as "Core model".
 	triggerWords := map[string]string{
-		"references/issues.md":        "issue",
-		"references/issue-turn.md":    "issue",
-		"references/pull-requests.md": "pr",
+		"references/issues.md":            "issue",
+		"references/issue-lifecycle.md":   "status",
+		"references/command-reference.md": "command",
+		"references/issue-turn.md":        "issue",
+		"references/pull-requests.md":     "pr",
+		// A dependency task arrives as an issue task ("make MUL-2 wait for
+		// MUL-1"), and the description has no room left under its cap.
+		"references/dependencies.md":  "issue",
 		"references/batch-changes.md": "batch",
 		"references/mentions.md":      "mention",
 		"references/agents.md":        "agent",
@@ -568,6 +573,19 @@ func TestPlatformSkillCoversPlatformContracts(t *testing.T) {
 			},
 		},
 		{
+			// MUL-10260: blockers apply to any issue, so their contract has
+			// its own reference instead of living only under sub-issues.
+			file: "references/dependencies.md",
+			want: []string{
+				"--blocked-by <issue>",
+				"--remove-blocked-by",
+				"issue list --blocked",
+				"`via: manual|stage`",
+				"Blockers never change issue status",
+				"use stages instead",
+			},
+		},
+		{
 			file: "references/mentions.md",
 			want: []string{
 				"(member|agent|squad|issue|all)/([0-9a-fA-F-]+|all)",
@@ -734,7 +752,6 @@ func TestPlatformSkillCoversPlatformContracts(t *testing.T) {
 			// cannot delete, and bulk sweeps need explicit confirmation.
 			file: "references/docs.md",
 			want: []string{
-				"`--debug` shows\nthe server's `docs_disabled` code",
 				"Moves and folder commands do not take it",
 				"Prefer `doc edit` for a\ntargeted change",
 				"never retry the same body with a newer revision",

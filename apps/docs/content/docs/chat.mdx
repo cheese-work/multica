@@ -44,7 +44,7 @@ If the runtime is offline, the message waits until it comes back online. Once th
 
 Before the first message, Chat shows up to three suggestions configured for the selected agent. Selecting one only fills the composer with its full prompt; nothing is sent, so you can edit it first. Agents without configured suggestions show general-purpose examples.
 
-After the agent replies, it sometimes offers **Follow-up questions** below the reply. Clicking one sends it right away.
+After the agent replies, it sometimes offers **Follow-up questions** below the reply. Clicking one sends it right away. On web and desktop, hover over one to read its full text, then choose **Send**, or **Edit** to put the full text into the composer without sending it, after any draft already there. Shift-click a question to edit it directly.
 
 <ChatDemo />
 
@@ -164,6 +164,8 @@ A decision that asks you to approve a change shows the plain-language ask first.
 A decision that asks you to approve a batch of changes lists every item with its own **Approve** and **Reject**. None is chosen when the card opens. The button reads "Choose N more items" and stays off until you choose every item. Then it names the result, for example "Approve 2, Reject 1 with passkey", and one passkey covers all approved items. After you send, each item shows its own effect: applied, or not applied with the reason.
 
 After you answer a decision card, you can undo the answer for 5 seconds. The agent is not woken until that time ends. The undo window applies when the decision screen is on; set `decision_undo_grace` in the workspace settings (0 to 30 seconds, 0 turns it off) to change it. Only the member who answered can undo. A decision that approves an action takes effect at once and has no undo window.
+
+For `product_direction` choice cards, the answer becomes effective after the undo window. Choice cards in the `spend`, `deploy`, `publish`, and `irreversible` classes retain a 1-minute hold.
 
 ### Clear your "Needs you" list
 

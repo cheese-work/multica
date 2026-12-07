@@ -376,7 +376,8 @@ function ActionPreview({
   const configAction = isConfigChangeActionType(action.action_type);
   const ownerOnly = configAction || action.owner_only === true;
   const configChange = pending && configAction ? approvableConfigChange(action) : undefined;
-  const fields = pending && !configAction ? approvablePreview(action)?.fields : undefined;
+  const preview = pending && !configAction ? approvablePreview(action) : undefined;
+  const fields = preview?.fields;
   const unavailable = pending && !fields && !configChange;
   const queryClient = useQueryClient();
   const workspaceId = useCurrentWorkspace()?.id;
@@ -423,7 +424,7 @@ function ActionPreview({
         </dl>
       )}
       {ownerOnly
-        ? <OwnerGatedApproval action={action} previewSha256={configChange?.sha256} approveDisabled={unavailable} {...{ issueId, hideControls, handle, onControls }} />
+        ? <OwnerGatedApproval action={action} previewSha256={configChange?.sha256 ?? preview?.sha256} approveDisabled={unavailable} {...{ issueId, hideControls, handle, onControls }} />
         : <DecisionActionApproval actionId={action.id} issueId={issueId} payloadSha256={action.payload_sha256} approveDisabled={unavailable} state={action.state} {...{ hideControls, handle, onControls }} />}
     </div>
   );
@@ -482,8 +483,9 @@ function KeptDraft({ draft, onDiscard }: { draft: AnswerDraft; onDiscard: () => 
   );
 }
 
-// An answer with no run this long after the record shows Not picked up.
+// An answer with no run this long after it takes effect shows Not picked up.
 const PICKUP_GRACE_MS = 2 * 60 * 1000;
+const pickupDeadline = (answer: NonNullable<RequestCard["answer"]>) => new Date(answer.effective_at ?? answer.answered_at).getTime() + PICKUP_GRACE_MS;
 
 // Open → Recorded → Delivered → Picked up (or Not picked up after the grace),
 // or Withdrawn / Disclaimed. A disclaimed answer can leave the request open
@@ -499,7 +501,7 @@ function displayState(card: RequestCard, now: number) {
   if (card.action?.state === "rejected") return "rejected";
   const answer = card.answer;
   if (!answer) return "recorded";
-  if (answer.state !== "picked_up" && now >= new Date(answer.answered_at).getTime() + PICKUP_GRACE_MS) return "not_picked_up";
+  if (answer.state !== "picked_up" && now >= pickupDeadline(answer)) return "not_picked_up";
   return answer.state;
 }
 
@@ -509,7 +511,7 @@ function useNow(card: RequestCard) {
   const qc = useQueryClient();
   const [now, setNow] = useState(() => Date.now());
   const waiting = card.state === "answered" && !!card.answer && card.answer.state !== "picked_up" && card.answer.state !== "disclaimed";
-  const deadline = waiting ? new Date(card.answer!.answered_at).getTime() + PICKUP_GRACE_MS : NaN;
+  const deadline = waiting ? pickupDeadline(card.answer!) : NaN;
   useEffect(() => {
     if (!(deadline > Date.now())) {
       // A receipt that arrives after its grace: the clock kept from mount is stale.
@@ -591,7 +593,7 @@ export function DecisionRequestCard({ card, inIssue = false }: { card: RequestCa
     if (workspaceId) queryClient.invalidateQueries({ queryKey: chatKeys.issueDecisionCardsAll(workspaceId) });
   };
   const bodyId = useId();
-  const issueHref = paths.issueDetail(issueRouteRef({ id: card.issue_id, identifier: null }));
+  const issueHref = paths.issueDetail(issueRouteRef({ id: card.issue_id, identifier: card.issue_identifier ?? null }));
   const [draft, setDraft, clearDraft] = usePersistedDraft(useDecisionAnswerDraftStore, decisionAnswerDraftKey(card.id), EMPTY_DRAFT);
   const [, setUploadCancelled] = useUploadCancelledNotice(decisionAnswerDraftKey(card.id));
   const [refused, setRefused] = useState(false);
@@ -763,7 +765,7 @@ export function DecisionRequestCard({ card, inIssue = false }: { card: RequestCa
         <ul className="min-w-0 space-y-1 break-words border-b px-3 py-2 text-xs" data-testid="decision-request-covered-list">
           {card.covered_cards.map((covered) => (
             <li key={covered.id} data-testid="decision-request-covered-item">
-              <AppLink href={paths.issueDetail(issueRouteRef({ id: covered.issue_id, identifier: null }))} className="font-medium hover:underline focus-visible:outline-2 focus-visible:outline-ring">
+              <AppLink href={paths.issueDetail(issueRouteRef({ id: covered.issue_id, identifier: covered.issue_identifier ?? null }))} className="font-medium hover:underline focus-visible:outline-2 focus-visible:outline-ring">
                 {covered.issue_identifier || covered.issue_id}
               </AppLink>
               {covered.issue_title && <span className="text-muted-foreground">{` ${covered.issue_title}`}</span>}

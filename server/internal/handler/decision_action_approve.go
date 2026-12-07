@@ -12,7 +12,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/agentsecret"
 	"github.com/multica-ai/multica/server/internal/decisionaction"
+	"github.com/multica-ai/multica/server/internal/entitlement"
 	"github.com/multica-ai/multica/server/internal/githubrepo"
 	"github.com/multica-ai/multica/server/internal/service"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -47,7 +49,8 @@ func (failure actionFailure) Error() string { return failure.Message }
 // transaction, the rows the approval already locked, and the secret values
 // supplied with this click (never stored by the approval itself).
 type decisionActionExecution struct {
-	Queries  *db.Queries
+	Queries      *db.Queries
+	AgentSecrets *agentsecret.Codec
 	Approver verifiedApprover
 	Action   db.DecisionAction
 	Agent    db.Agent
@@ -69,13 +72,17 @@ type decisionActionExecution struct {
 	ProjectID pgtype.UUID
 	// GitHubRepos creates repositories with the server-held admin credential.
 	// Only github.repo.create reads it; it never reaches an agent.
-	GitHubRepos githubrepo.Creator
+	GitHubRepos                   githubrepo.Creator
+	AvatarURLAuthorizer           func(context.Context, string) (string, bool)
+	ComposioMCPAppsEnabled        bool
+	RequireAgentInvocationMembers func(context.Context) bool
 }
 
 type decisionActionExecutor func(ctx context.Context, execution decisionActionExecution) (json.RawMessage, error)
 
 // decisionActionExecutors maps an allowlisted action type to its core.
 var decisionActionExecutors = map[string]decisionActionExecutor{
+	"agent.create":                         executeAgentCreateAction,
 	"agent.env.patch":                      executeEnvPatchAction,
 	"agent.copy":                           executeAgentCopyAction,
 	agentPauseAction:                       executeAgentPauseAction,
@@ -579,9 +586,17 @@ func (handler *Handler) executeApproved(ctx context.Context, transaction pgx.Tx,
 		return empty, errNotPermitted
 	}
 	finish, err := executeInSavepoint(ctx, transaction, queries, plan.executor, decisionActionExecution{
-		Queries: queries, Approver: verifiedApprover{UserID: caller.userID, DecisionActionID: action.ID},
+		Queries: queries, AgentSecrets: handler.AgentSecrets, Approver: verifiedApprover{UserID: caller.userID, DecisionActionID: action.ID},
 		Action: action, Agent: targets.agent, Runtime: locked.runtime, Secrets: secrets, Workflow: targets.workflow, Squad: targets.squad, Workspace: targets.workspace,
 		CredentialID: credential, IssueID: current.IssueID, Tx: transaction, ProjectID: plan.project, GitHubRepos: handler.GitHubRepoCreator,
+		AvatarURLAuthorizer: func(ctx context.Context, raw string) (string, bool) {
+			return handler.authorizedAvatarURL(ctx, raw, "")
+		},
+		ComposioMCPAppsEnabled: handler.composioMCPAppsEnabled(ctx),
+		RequireAgentInvocationMembers: func(ctx context.Context) bool {
+			_, ok := handler.paidFeature(ctx, caller.workspaceID, entitlement.FeatureAgentInvocationMembers).addition(ctx, agentInvocationOpCreate)
+			return ok
+		},
 	})
 	if err != nil {
 		return empty, err
@@ -701,7 +716,7 @@ func decisionActionRuntime(action db.DecisionAction) pgtype.UUID {
 	var params struct {
 		RuntimeID string `json:"runtime_id"`
 	}
-	if action.ActionType != "agent.copy" || json.Unmarshal(action.Params, &params) != nil {
+	if (action.ActionType != "agent.copy" && action.ActionType != "agent.create") || json.Unmarshal(action.Params, &params) != nil {
 		return pgtype.UUID{}
 	}
 	id, _ := parseUUIDString(params.RuntimeID)
@@ -832,7 +847,7 @@ func executeEnvPatchAction(ctx context.Context, execution decisionActionExecutio
 	for key, value := range execution.Secrets {
 		set[key] = value
 	}
-	updated, _, err := applyAgentEnvPatch(ctx, execution.Queries, execution.Agent, PatchAgentEnvRequest{Set: set, Unset: params.Unset}, execution.Approver)
+	updated, _, err := applyAgentEnvPatch(ctx, execution.Queries, execution.AgentSecrets, execution.Agent, PatchAgentEnvRequest{Set: set, Unset: params.Unset}, execution.Approver)
 	var rejected qoderEnvRejection
 	if errors.As(err, &rejected) {
 		return nil, actionFailure{Code: "qoder_env_rejected", Message: rejected.Error()}
@@ -917,7 +932,7 @@ func (handler *Handler) publishDecisionActionExecuted(ctx context.Context, actio
 	if action.ActionType == decisionaction.ProjectStatusSet {
 		return handler.publishProjectStatusSet(ctx, action)
 	}
-	if action.ActionType == "agent.copy" {
+	if action.ActionType == "agent.copy" || action.ActionType == "agent.create" {
 		return handler.publishAgentCopyCreated(ctx, action)
 	}
 	if action.ActionType == issueWorkflowSetType {

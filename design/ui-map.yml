@@ -149,6 +149,7 @@ entries:
       - apps/web/components/i18n/bundles/fr.tsx
       - apps/web/components/i18n/bundles/ja.tsx
       - apps/web/components/i18n/bundles/ko.tsx
+      - apps/web/components/i18n/bundles/pt-BR.tsx
       - apps/web/components/i18n/bundles/ru.tsx
       - apps/web/components/i18n/bundles/zh-Hans.tsx
       - apps/web/components/i18n/bundles/zh-Hant.tsx
@@ -166,6 +167,16 @@ entries:
       - packages/views/dev-toolbar/dev-toolbar.tsx
       - packages/views/dev-toolbar/panels.tsx
       - packages/views/dev-toolbar/realtime-panels.tsx
+    state: upstream
+  - screen: upstream-docs
+    paths:
+      - packages/views/docs/components/doc-comments-panel.tsx
+      - packages/views/docs/components/doc-history-page.tsx
+      - packages/views/docs/components/doc-mention-card.tsx
+      - packages/views/docs/components/doc-page.tsx
+      - packages/views/docs/components/doc-tree.tsx
+      - packages/views/docs/components/docs-home-page.tsx
+      - packages/views/docs/components/docs-intro.tsx
     state: upstream
   - screen: upstream-star-prompt
     paths:

@@ -8,6 +8,11 @@ import (
 const (
 	DaemonCapabilitySkillBundlesV1      = "skill-bundles-v1"
 	DaemonCapabilityCoalescedCommentsV1 = "coalesced-comments-v1"
+	// DaemonCapabilityStepCoalescedCommentsV1 advertises that the daemon renders
+	// coalesced comments and per-thread reply instructions inside step/assignment
+	// prompts (CHE-11109). Older daemons omit it so the server leaves step-run
+	// coalesced comments out of delivered_comment_ids for completion reconcile.
+	DaemonCapabilityStepCoalescedCommentsV1 = "step-coalesced-comments-v1"
 	// DaemonCapabilityLocalWorktreeV1 advertises that the daemon implements
 	// worktree mode for local_directory resources (execution_mode=worktree).
 	//
@@ -337,13 +342,43 @@ type TaskMessagePayload struct {
 	// present as unknown rather than as complete.
 	OutputTruncated *bool  `json:"output_truncated,omitempty"`
 	CreatedAt       string `json:"created_at,omitempty"`
+	// DetailsHidden reports that the agent restricts its tool inputs and
+	// outputs and this reader is not allowed them: Input, Output and Content
+	// were removed from this tool_use/tool_result, not empty to begin with.
+	DetailsHidden bool `json:"details_hidden,omitempty"`
+}
+
+// WithoutToolDetails returns the message as a reader outside an agent's tool
+// details audience gets it. A tool call keeps its name, identity and timing;
+// its input, output and any text it carried are dropped. Prose, reasoning and
+// errors are not tool details and pass through unchanged.
+func (p TaskMessagePayload) WithoutToolDetails() TaskMessagePayload {
+	if p.Type != "tool_use" && p.Type != "tool_result" {
+		return p
+	}
+	p.Input = nil
+	p.Output = ""
+	p.Content = ""
+	p.OutputTruncated = nil
+	p.DetailsHidden = true
+	return p
 }
 
 // DaemonRegisterPayload is sent from daemon to server on connection.
 type DaemonRegisterPayload struct {
-	DaemonID string        `json:"daemon_id"`
-	AgentID  string        `json:"agent_id"`
-	Runtimes []RuntimeInfo `json:"runtimes"`
+	DaemonID      string              `json:"daemon_id"`
+	AgentID       string              `json:"agent_id"`
+	Runtimes      []RuntimeInfo       `json:"runtimes"`
+	DaemonSandbox *DaemonSandboxState `json:"daemon_sandbox,omitempty"`
+}
+
+// DaemonSandboxState is the startup snapshot a daemon reports during runtime
+// registration. It is replaced with the rest of registration metadata.
+type DaemonSandboxState struct {
+	Mode             string   `json:"mode"`
+	Isolated         bool     `json:"isolated"`
+	Broker           string   `json:"broker"`
+	UnsandboxedPaths []string `json:"unsandboxed_paths"`
 }
 
 // RuntimeInfo describes an available agent runtime on the daemon's machine.

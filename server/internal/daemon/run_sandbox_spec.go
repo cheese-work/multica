@@ -19,16 +19,19 @@ type runSandboxRepo struct{ URL, Bare string }
 // state. The daemon API socket is not here: sandbox.Spec has no field for it
 // (CHE-6489 S5 owns that bind).
 type runSandboxInput struct {
-	WorkDir, TempDir, Home string
-	Env                    map[string]string // the agent env
-	AgentExe               string            // agent executable, resolved from PATH by the caller
-	GuardShimDir           string
-	BrokerSocket           string // runBrk.Socket, "" without a broker
-	BrokerShimDir          string
-	EgressSocket           string
-	DaemonExe              string
-	Repos                  []runSandboxRepo
-	ExtraReadOnly          []string // e.g. the scripts directory (S8)
+	WorkDir, TempDir, Home     string
+	CodexHome, ClaudeConfigDir string
+	Env                        map[string]string // the agent env
+	AgentExe                   string            // agent executable, resolved from PATH by the caller
+	GuardShimDir               string
+	BrokerSocket               string // runBrk.Socket, "" without a broker
+	BrokerShimDir              string
+	EgressSocket               string
+	CredentialSocket           string
+	NoDaemonAPI                bool
+	DaemonExe                  string
+	Repos                      []runSandboxRepo
+	ExtraReadOnly              []string // e.g. the scripts directory (S8)
 }
 
 // buildRunSandboxSpec builds the per-run sandbox.Spec (CHE-2216 §3.2). It
@@ -39,6 +42,9 @@ type runSandboxInput struct {
 func buildRunSandboxSpec(in runSandboxInput) (sandbox.Spec, []string) {
 	var notes []string
 	cands := []string{agentInstallRoot(in.AgentExe)}
+	if in.AgentExe != "" {
+		cands = append(cands, filepath.Dir(in.AgentExe))
+	}
 	cands = append(cands, filepath.SplitList(in.Env["PATH"])...)
 	cands = append(cands, in.GuardShimDir, in.BrokerShimDir, in.DaemonExe)
 	for _, r := range in.Repos {
@@ -51,7 +57,6 @@ func buildRunSandboxSpec(in runSandboxInput) (sandbox.Spec, []string) {
 	cands = append(cands, in.ExtraReadOnly...)
 
 	writable := []string{in.WorkDir, in.TempDir, in.Home}
-	deny := sandbox.DefaultDeny()
 	var ro []string
 	seen := map[string]bool{}
 	for _, p := range cands {
@@ -63,7 +68,7 @@ func buildRunSandboxSpec(in runSandboxInput) (sandbox.Spec, []string) {
 			continue
 		}
 		seen[p] = true
-		if overlapsAny(p, deny) || containsAny(p, writable) {
+		if sandbox.PathDenied(p) != "" || containsAny(p, writable) {
 			continue
 		}
 		ro = append(ro, p)
@@ -76,8 +81,9 @@ func buildRunSandboxSpec(in runSandboxInput) (sandbox.Spec, []string) {
 	sort.Strings(env)
 	return sandbox.Spec{
 		WorkDir: in.WorkDir, TempDir: in.TempDir, Home: in.Home,
+		CodexHome: in.CodexHome, ClaudeConfigDir: in.ClaudeConfigDir,
 		ReadOnly: ro, Env: env,
-		EgressSocket: in.EgressSocket, BrokerSocket: in.BrokerSocket,
+		EgressSocket: in.EgressSocket, BrokerSocket: in.BrokerSocket, CredentialSocket: in.CredentialSocket, NoDaemonAPI: in.NoDaemonAPI,
 	}, notes
 }
 
@@ -103,28 +109,6 @@ func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 func under(p, dir string) bool {
 	return p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/")
-}
-
-func resolved(p string) string {
-	if r, err := filepath.EvalSymlinks(p); err == nil {
-		return r
-	}
-	return p
-}
-
-// overlapsAny: p equals, sits inside or contains a deny entry, on the literal
-// or the symlink-resolved path (same rule as sandbox.Launcher).
-func overlapsAny(p string, deny []string) bool {
-	for _, c := range []string{p, resolved(p)} {
-		for _, d := range deny {
-			for _, dd := range []string{d, resolved(d)} {
-				if under(c, dd) || under(dd, c) {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 // containsAny: a read-only bind of p would expose one of the writable dirs.
