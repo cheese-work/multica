@@ -41,6 +41,7 @@ var scopedWriteRoutes = []string{
 	"DELETE /api/comments/{commentId}/reactions",
 	"DELETE /api/comments/{commentId}/resolve",
 	"DELETE /api/plugin-bridge/v1/storage/{scope}/{key}",
+	"DELETE /api/tasks/{taskId}/messages",
 	"PATCH /api/plugin-bridge/v1/issues/{issue_ref}",
 	"POST /api/comments/{commentId}/reactions",
 	"POST /api/comments/{commentId}/resolve",

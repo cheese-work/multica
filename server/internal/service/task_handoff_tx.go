@@ -163,10 +163,14 @@ func (s *TaskService) PrepareStatusHandoffRunOverlay(ctx context.Context, issue 
 	if attr, err = s.applyAttributionFallback(ctx, attr, agent); err != nil {
 		return nil
 	}
+	overlay, err := s.buildRuntimeMCPOverlay(ctx, attr.UserID, agent)
+	if err != nil {
+		return nil
+	}
 	return &preparedRuntimeMCPOverlay{
 		agentID:          agent.ID,
 		originatorUserID: attr.UserID,
-		data:             s.buildRuntimeMCPOverlay(ctx, attr.UserID, agent),
+		data:             overlay,
 	}
 }
 

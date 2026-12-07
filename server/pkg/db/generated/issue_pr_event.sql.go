@@ -109,7 +109,7 @@ func (q *Queries) InsertIssuePREvent(ctx context.Context, arg InsertIssuePREvent
 }
 
 const lastWorkingAgentOnIssue = `-- name: LastWorkingAgentOnIssue :one
-SELECT a.id, a.workspace_id, a.name, a.avatar_url, a.runtime_mode, a.runtime_config, a.visibility, a.status, a.max_concurrent_tasks, a.owner_id, a.created_at, a.updated_at, a.description, a.runtime_id, a.instructions, a.archived_at, a.archived_by, a.custom_env, a.custom_args, a.mcp_config, a.model, a.thinking_level, a.composio_toolkit_allowlist, a.permission_mode, a.kind, a.system_key, a.disabled_runtime_skills, a.service_tier, a.conversation_starters, a.custom_env_version, a.scheduling_paused_at, a.scheduling_paused_by, a.scheduling_paused_reason
+SELECT a.id, a.workspace_id, a.name, a.avatar_url, a.runtime_mode, a.runtime_config, a.visibility, a.status, a.max_concurrent_tasks, a.owner_id, a.created_at, a.updated_at, a.description, a.runtime_id, a.instructions, a.archived_at, a.archived_by, a.custom_env, a.custom_args, a.mcp_config, a.model, a.thinking_level, a.composio_toolkit_allowlist, a.permission_mode, a.kind, a.system_key, a.disabled_runtime_skills, a.service_tier, a.conversation_starters, a.custom_env_version, a.scheduling_paused_at, a.scheduling_paused_by, a.scheduling_paused_reason, a.custom_env_sealed, a.custom_args_sealed, a.mcp_config_sealed, a.tool_details_visibility
 FROM agent_task_queue t
 JOIN agent a ON a.id = t.agent_id
 WHERE t.issue_id = $1
@@ -166,6 +166,10 @@ func (q *Queries) LastWorkingAgentOnIssue(ctx context.Context, arg LastWorkingAg
 		&i.SchedulingPausedAt,
 		&i.SchedulingPausedBy,
 		&i.SchedulingPausedReason,
+		&i.CustomEnvSealed,
+		&i.CustomArgsSealed,
+		&i.McpConfigSealed,
+		&i.ToolDetailsVisibility,
 	)
 	return i, err
 }

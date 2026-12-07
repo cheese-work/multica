@@ -103,7 +103,7 @@ func TestCreateRuntimeProfile_WritesAuditRow(t *testing.T) {
 	w := httptest.NewRecorder()
 	testHandler.CreateRuntimeProfile(w, pmProfileRequest(http.MethodPost, "", map[string]any{
 		"daemon_id": daemonID, "display_name": name, "runtime_type": "codex", "command_name": "audit-codex",
-		"description": "internal wrapper", "fixed_args": []string{"--api-key=profile-secret-arg"},
+		"description": "internal wrapper", "fixed_args": []string{"--profile-flag=profile-secret-arg"},
 	}))
 	if w.Code != http.StatusCreated {
 		t.Fatalf("CreateRuntimeProfile: %d %s", w.Code, w.Body.String())
@@ -153,7 +153,7 @@ func TestUpdateRuntimeProfile_WritesAuditRow(t *testing.T) {
 	profileID := pmCreateProfile(t, "che2774-profile-update-"+uuid.NewString()[:8])
 	w := httptest.NewRecorder()
 	testHandler.UpdateRuntimeProfile(w, pmProfileRequest(http.MethodPatch, profileID, map[string]any{
-		"command_name": "audit-codex-2", "enabled": false, "fixed_args": []string{"--token=update-secret-arg"},
+		"command_name": "audit-codex-2", "enabled": false, "fixed_args": []string{"--profile-flag=update-secret-arg"},
 	}))
 	if w.Code != http.StatusOK {
 		t.Fatalf("UpdateRuntimeProfile: %d %s", w.Code, w.Body.String())

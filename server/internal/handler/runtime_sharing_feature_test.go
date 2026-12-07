@@ -198,7 +198,7 @@ func TestRuntimeMemberSharingDecidesOnLockedRow(t *testing.T) {
 		t.Fatalf("begin access update: %v", err)
 	}
 	defer tx.Rollback(context.Background())
-	_, _, _, _, err = testHandler.updateRuntimeAccessIfNoDependencies(context.Background(), testHandler.Queries.WithTx(tx), httptest.NewRequest(http.MethodPatch, "/", nil), stale, owner, req, sharing)
+	_, _, _, _, err = testHandler.updateRuntimeAccessIfNoDependencies(context.Background(), testHandler.Queries.WithTx(tx), httptest.NewRequest(http.MethodPatch, "/", nil), stale, owner, true, req, sharing)
 	if !errors.Is(err, errRuntimeFeatureLocked) {
 		t.Fatalf("stale re-add err = %v, want errRuntimeFeatureLocked", err)
 	}

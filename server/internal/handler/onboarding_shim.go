@@ -194,7 +194,7 @@ func (h *Handler) BootstrapOnboardingRuntime(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, "invalid runtime_id")
 		return
 	}
-	if !canUseRuntimeForAgent(member, runtime) {
+	if !h.canUseRuntimeForAgent(r, member, runtime) {
 		writeError(w, http.StatusForbidden, "this runtime is private; only its owner can create agents on it")
 		return
 	}
@@ -215,7 +215,7 @@ func (h *Handler) BootstrapOnboardingRuntime(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	if !assistant.ID.Valid {
-		assistant, err = qtx.CreateAgent(r.Context(), db.CreateAgentParams{
+		assistant, err = createAgentWithSecrets(r.Context(), qtx, h.AgentSecrets, db.CreateAgentParams{
 			WorkspaceID:        wsUUID,
 			Name:               onboardingAssistantName,
 			Description:        onboardingAssistantDescription,
@@ -227,11 +227,8 @@ func (h *Handler) BootstrapOnboardingRuntime(w http.ResponseWriter, r *http.Requ
 			MaxConcurrentTasks: 6,
 			OwnerID:            parseUUID(userID),
 			Instructions:       instanceDocs(onboardingAssistantInstructions),
-			CustomEnv:          []byte("{}"),
-			CustomArgs:         []byte("[]"),
-			McpConfig:          nil,
 			Model:              pgtype.Text{},
-		})
+		}, []byte("{}"), []byte("[]"), nil)
 		if err != nil {
 			slog.Warn("bootstrap onboarding (shim): create assistant failed", append(logger.RequestAttrs(r), "error", err, "workspace_id", req.WorkspaceID)...)
 			writeError(w, http.StatusInternalServerError, "failed to create onboarding assistant")
