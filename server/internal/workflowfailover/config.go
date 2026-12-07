@@ -45,6 +45,9 @@ func Validate(raw []byte) error {
 // Parse reads a workflow_failover value strictly. On error the returned
 // Config is disabled.
 func Parse(raw []byte) (Config, error) {
+	if err := rejectDuplicateKeys(raw); err != nil {
+		return disabled(), fmt.Errorf("%s: %w", SettingsKey, err)
+	}
 	var in struct {
 		Enabled *bool                         `json:"enabled"`
 		Routes  *map[string][]json.RawMessage `json:"routes"`
@@ -141,4 +144,48 @@ func canonicalUUID(raw string) (string, bool) {
 		return "", false
 	}
 	return id.String(), true
+}
+
+// rejectDuplicateKeys refuses any JSON object that repeats a key: encoding/json
+// keeps the last value silently, which would hide a duplicate primary route.
+func rejectDuplicateKeys(raw []byte) error {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	var walk func() error
+	walk = func() error {
+		tok, err := d.Token()
+		if err != nil {
+			return err
+		}
+		delim, ok := tok.(json.Delim)
+		if !ok {
+			return nil
+		}
+		switch delim {
+		case '{':
+			seen := map[string]bool{}
+			for d.More() {
+				k, err := d.Token()
+				if err != nil {
+					return err
+				}
+				key, _ := k.(string)
+				if seen[key] {
+					return fmt.Errorf("duplicate key %q", key)
+				}
+				seen[key] = true
+				if err := walk(); err != nil {
+					return err
+				}
+			}
+		case '[':
+			for d.More() {
+				if err := walk(); err != nil {
+					return err
+				}
+			}
+		}
+		_, err = d.Token()
+		return err
+	}
+	return walk()
 }
