@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,6 +65,40 @@ func TestSendChatMessage_ReportsPositionInsteadOfQueuedStatus(t *testing.T) {
 	}
 	if second := send("second"); !second.Queued {
 		t.Fatal("second task behind an in-flight head must be reported as queued")
+	}
+}
+
+func TestSendChatMessageCredentialGuardAuthorizedAndRefusedContract(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("database not available")
+	}
+	agentID := createHandlerTestAgent(t, "SecretGuardChatContractAgent", []byte("[]"))
+	sessionID := createHandlerTestChatSession(t, agentID)
+	send := func(content string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := newRequest("POST", "/api/chat-sessions/"+sessionID+"/messages", map[string]any{"content": content})
+		req = withURLParam(req, "sessionId", sessionID)
+		req = withChatTestWorkspaceCtx(t, req)
+		response := httptest.NewRecorder()
+		testHandler.SendChatMessage(response, req)
+		return response
+	}
+	if response := send("ordinary message"); response.Code != http.StatusCreated {
+		t.Fatalf("authorized chat send = %d %s, want 201", response.Code, response.Body.String())
+	}
+	credential := "ghp_" + strings.Repeat("d", 36)
+	refused := send("credential: " + credential)
+	if refused.Code != http.StatusUnprocessableEntity {
+		t.Errorf("credential chat send = %d %s, want safe 422 refusal", refused.Code, refused.Body.String())
+	}
+	if strings.Contains(refused.Body.String(), credential) {
+		t.Error("credential refusal response contains the matched value")
+	}
+	var messages, tasks int
+	dbfx.QueryRow(t, `SELECT count(*) FROM chat_message WHERE chat_session_id = $1 AND role = 'user'`, sessionID).Scan(&messages)
+	dbfx.QueryRow(t, `SELECT count(*) FROM agent_task_queue WHERE chat_session_id = $1`, sessionID).Scan(&tasks)
+	if messages != 1 || tasks != 1 {
+		t.Errorf("after refusal: user messages=%d tasks=%d, want authorized control only (1 each)", messages, tasks)
 	}
 }
 

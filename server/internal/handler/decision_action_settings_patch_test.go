@@ -14,6 +14,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/decisionaction"
 	"github.com/multica-ai/multica/server/internal/passkey/passkeytest"
 	"github.com/multica-ai/multica/server/internal/service"
+	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -243,6 +244,32 @@ func TestSettingsPatchRequestRefusals(test *testing.T) {
 				test.Fatalf("a refused request changed settings: %v", got)
 			}
 		})
+	}
+}
+
+func TestSettingsPatchCredentialRefusedBeforeDecisionEffects(test *testing.T) {
+	setWorkspaceSettings(test, seededSettings)
+	fixture := newActionFixture(test)
+	credential := "ghp_" + strings.Repeat("c", 36)
+	patch := map[string]any{"compact_prompt": "use token " + credential}
+	params := map[string]any{
+		"workspace_id": testWorkspaceID, "settings": patch,
+		"base_sha256": liveSettingsDigest(test, patchKeys(patch)...), "after_sha256": patchDigest(test, patch),
+	}
+	response := testutil.Call(test, testHandler.RequestDecision, fixture.call(fixture.withAction(map[string]any{
+		"type": settingsPatchAction, "version": 1, "params": params,
+	})))
+	if response.Code != http.StatusUnprocessableEntity {
+		test.Errorf("credential settings request = %d, want safe 422 refusal", response.Code)
+	}
+	if strings.Contains(response.Text(), credential) {
+		test.Error("credential refusal response contains the matched value")
+	}
+	if requests, actions := fixture.requestCounts(test); requests != 0 || actions != 0 {
+		test.Errorf("credential refusal stored %d requests and %d actions; want none", requests, actions)
+	}
+	if got := storedSettings(test); string(got["compact_prompt"]) != `"old"` {
+		test.Fatalf("credential refusal changed settings: %v", got)
 	}
 }
 

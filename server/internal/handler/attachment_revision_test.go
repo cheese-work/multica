@@ -62,6 +62,71 @@ func withMockStorage(t *testing.T) {
 	t.Cleanup(func() { testHandler.Storage = orig })
 }
 
+func TestUploadTextSecretGuardContract(t *testing.T) {
+	withMockStorage(t)
+	store := testHandler.Storage.(*mockStorage)
+	issueID := dbfx.Issue(t, "secret guard clean upload contract", nil)
+	resp, uploaded := uploadRev(t, issueID, "notes.md", "ordinary notes\n", "")
+	if resp.Code != http.StatusOK || uploaded.ID == "" {
+		t.Errorf("clean upload = %d %s, want a stored upload", resp.Code, resp.Body.String())
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM attachment WHERE issue_id = $1`, issueID); n != 1 {
+		t.Errorf("clean upload attachment rows = %d, want 1", n)
+	}
+	store.mu.Lock()
+	storedObjects := len(store.files)
+	store.mu.Unlock()
+	if storedObjects != 1 {
+		t.Errorf("clean upload stored objects = %d, want 1", storedObjects)
+	}
+}
+
+func TestUploadTextCredentialRefusedBeforeStorage(t *testing.T) {
+	withMockStorage(t)
+	store := testHandler.Storage.(*mockStorage)
+	issueID := dbfx.Issue(t, "secret guard refusal upload contract", nil)
+	credential := "ghp_" + strings.Repeat("a", 36)
+	resp, _ := uploadRev(t, issueID, "notes.md", "credential: "+credential, "")
+	if resp.Code != http.StatusUnprocessableEntity {
+		t.Errorf("credential upload = %d %s, want safe 422 refusal", resp.Code, resp.Body.String())
+	}
+	if strings.Contains(resp.Body.String(), credential) {
+		t.Error("refusal response contains the matched credential")
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM attachment WHERE issue_id = $1`, issueID); n != 0 {
+		t.Errorf("refused upload attachment rows = %d, want 0", n)
+	}
+	store.mu.Lock()
+	storedObjects := len(store.files)
+	store.mu.Unlock()
+	if storedObjects != 0 {
+		t.Errorf("refused upload stored objects = %d, want 0", storedObjects)
+	}
+}
+
+func TestUploadTextCredentialFilenameRefusedBeforeStorage(t *testing.T) {
+	withMockStorage(t)
+	store := testHandler.Storage.(*mockStorage)
+	issueID := dbfx.Issue(t, "secret guard filename refusal upload contract", nil)
+	credential := "ghp_" + strings.Repeat("b", 36)
+	resp, _ := uploadRev(t, issueID, "notes-"+credential+".md", "ordinary notes\n", "")
+	if resp.Code != http.StatusUnprocessableEntity {
+		t.Errorf("credential filename upload = %d %s, want safe 422 refusal", resp.Code, resp.Body.String())
+	}
+	if strings.Contains(resp.Body.String(), credential) {
+		t.Error("refusal response contains the matched credential")
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM attachment WHERE issue_id = $1`, issueID); n != 0 {
+		t.Errorf("refused filename attachment rows = %d, want 0", n)
+	}
+	store.mu.Lock()
+	storedObjects := len(store.files)
+	store.mu.Unlock()
+	if storedObjects != 0 {
+		t.Errorf("refused filename stored objects = %d, want 0", storedObjects)
+	}
+}
+
 func attachmentGet(t *testing.T, fn http.HandlerFunc, id, path string) *testutil.Response {
 	t.Helper()
 	req := httptest.NewRequest("GET", path, nil)

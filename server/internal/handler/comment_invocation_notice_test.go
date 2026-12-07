@@ -15,6 +15,58 @@ import (
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
+func TestCommentCredentialGuardAuthorizedAndRefusedContract(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	issueID := dbfx.Issue(t, "secret guard comment contract")
+	testutil.Call(t, testHandler.CreateComment, withURLParam(
+		newRequest(http.MethodPost, "/api/issues/"+issueID+"/comments", map[string]any{"content": "ordinary update"}), "id", issueID,
+	)).Want(http.StatusCreated)
+	if countIssueComments(t, issueID) != 1 {
+		t.Fatalf("authorized comment count = %d, want 1", countIssueComments(t, issueID))
+	}
+
+	credential := "ghp_" + strings.Repeat("c", 36)
+	refused := testutil.Call(t, testHandler.CreateComment, withURLParam(
+		newRequest(http.MethodPost, "/api/issues/"+issueID+"/comments", map[string]any{"content": "credential: " + credential}), "id", issueID,
+	))
+	if refused.Code != http.StatusUnprocessableEntity {
+		t.Errorf("credential comment = %d %s, want safe 422 refusal", refused.Code, refused.Body.String())
+	}
+	if strings.Contains(refused.Body.String(), credential) {
+		t.Error("refusal response contains the matched credential")
+	}
+	if got := countIssueComments(t, issueID); got != 1 {
+		t.Fatalf("comment rows after refusal = %d, want only the authorized row", got)
+	}
+}
+
+func TestUpdateCommentCredentialGuardRefusedContract(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	issueID := dbfx.Issue(t, "secret guard comment edit contract")
+	commentID := dbfx.Comment(t, issueID, "ordinary original")
+	credential := "ghp_" + strings.Repeat("e", 36)
+	refused := testutil.Call(t, testHandler.UpdateComment, withURLParam(
+		newRequest(http.MethodPut, "/api/comments/"+commentID, map[string]any{"content": "credential: " + credential}), "commentId", commentID,
+	))
+	if refused.Code != http.StatusUnprocessableEntity {
+		t.Errorf("credential comment edit = %d %s, want safe 422 refusal", refused.Code, refused.Body.String())
+	}
+	if strings.Contains(refused.Body.String(), credential) {
+		t.Error("credential refusal response contains the matched value")
+	}
+	stored, err := testHandler.Queries.GetComment(context.Background(), parseUUID(commentID))
+	if err != nil {
+		t.Fatalf("read comment after refusal: %v", err)
+	}
+	if stored.Content != "ordinary original" {
+		t.Errorf("comment after refusal = %q, want unchanged original", stored.Content)
+	}
+}
+
 func TestCommentInvocationDeniedNoticePersistsWithoutDisclosure(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")

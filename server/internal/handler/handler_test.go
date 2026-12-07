@@ -1592,6 +1592,30 @@ func TestUpdateIssueRejectsMalformedAssigneeID(t *testing.T) {
 	w = testutil.Call(t, testHandler.UpdateIssue, req).Want(http.StatusBadRequest)
 }
 
+func TestUpdateIssueCredentialGuardRefusedContract(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	issueID := dbfx.Issue(t, "secret guard issue edit contract")
+	var before string
+	dbfx.QueryRow(t, `SELECT title FROM issue WHERE id = $1`, issueID).Scan(&before)
+	credential := "ghp_" + strings.Repeat("f", 36)
+	req := newRequest(http.MethodPut, "/api/issues/"+issueID, map[string]any{"title": "credential: " + credential})
+	req = withURLParam(req, "id", issueID)
+	refused := testutil.Call(t, testHandler.UpdateIssue, req)
+	if refused.Code != http.StatusUnprocessableEntity {
+		t.Errorf("credential issue edit = %d %s, want safe 422 refusal", refused.Code, refused.Body.String())
+	}
+	if strings.Contains(refused.Body.String(), credential) {
+		t.Error("credential refusal response contains the matched value")
+	}
+	var after string
+	dbfx.QueryRow(t, `SELECT title FROM issue WHERE id = $1`, issueID).Scan(&after)
+	if after != before {
+		t.Errorf("issue title after refusal = %q, want unchanged %q", after, before)
+	}
+}
+
 // TestUpdateIssueRejectsNonexistentMemberAssignee verifies the same gap is
 // closed on the update path — UpdateIssue previously only validated agents.
 func TestUpdateIssueRejectsNonexistentMemberAssignee(t *testing.T) {
