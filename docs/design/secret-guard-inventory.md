@@ -357,8 +357,12 @@ Receipts:
   after the request and asserts the original content remains.
 - Governed settings already have an authorized named-key control and an
   adjacent-object merge control: `TestSettingsPatchAppliesNamedKeysOnly` and
-  `TestSettingsPatchMergesObjectKeys`. These exercise the decision approval
-  route and preserve unnamed settings such as `delegated_governed_writes`.
+  `TestSettingsPatchMergesObjectKeys`. This slice adds
+  `TestSettingsPatchMergesAutoCompactRunCaps` for the second governed
+  object-merge key. It patches only `threshold_tokens_1m` and verifies the
+  decision readback digest includes the preserved `dm_run_cap_tokens_1m` and
+  `dm_run_cap_tokens_200k` fields. These exercise the decision approval route
+  and preserve unnamed settings such as `delegated_governed_writes`.
   The refusal contract checks no decision request/action and unchanged target
   settings. Generic `UpdateWorkspace` owner-CAS and passkey/policy-edit refusal
   details are source-traced, but secret refusal behavior there is NOT-RUN.
@@ -387,6 +391,16 @@ Result: exit 0 (`ok github.com/multica-ai/multica/server/internal/handler
 before compilation because `/mnt/ssd2/x99-go-jobs/slots/slot-0` was read-only;
 the focused rerun with the permitted managed Go job-slot access produced the
 results above.
+
+Adjacent governed `auto_compact` merge check:
+
+```sh
+go test ./internal/handler -run '^TestSettingsPatchMergesAutoCompactRunCaps$' -count=1
+```
+
+The first sandbox attempt exited 1 before compilation because the managed Go
+job-slot directory was read-only. After approved managed-slot access, the
+corrected test passed: exit 0, `ok github.com/multica-ai/multica/server/internal/handler 2.150s`.
 
 Remaining NOT-RUN: issue create/description/batch contracts; comment create
 decision-intent and internal copied-text paths; chat idempotent replay, races,

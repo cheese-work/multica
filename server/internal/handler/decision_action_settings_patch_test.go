@@ -206,6 +206,22 @@ func TestSettingsPatchMergesObjectKeys(test *testing.T) {
 	}
 }
 
+func TestSettingsPatchMergesAutoCompactRunCaps(test *testing.T) {
+	setWorkspaceSettings(test, `{"auto_compact":{"threshold_tokens_1m":350000,"dm_run_cap_tokens_1m":430000,"dm_run_cap_tokens_200k":150000}}`)
+	merged := map[string]any{"auto_compact": map[string]any{
+		"threshold_tokens_1m": 300000, "dm_run_cap_tokens_1m": 430000, "dm_run_cap_tokens_200k": 150000,
+	}}
+	patch := map[string]any{"auto_compact": map[string]any{"threshold_tokens_1m": 300000}}
+	request, _ := fileSettings(test, http.StatusCreated, map[string]any{
+		"workspace_id": testWorkspaceID, "settings": patch,
+		"base_sha256": liveSettingsDigest(test, "auto_compact"), "after_sha256": patchDigest(test, merged),
+	})
+	request.approveOwner(test, withVerifier(acceptingVerifier), http.StatusOK)
+	if got := liveSettingsDigest(test, "auto_compact"); got != patchDigest(test, merged) {
+		test.Fatalf("stored auto_compact %s is not the merge", storedSettings(test)["auto_compact"])
+	}
+}
+
 func TestSettingsPatchRequestRefusals(test *testing.T) {
 	ok := map[string]any{"compact_prompt": "new"}
 	for _, tc := range []struct {
