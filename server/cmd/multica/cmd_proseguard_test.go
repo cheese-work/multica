@@ -974,6 +974,68 @@ func TestProseGuardCLIDecisionRequest(t *testing.T) {
 			t.Fatalf("refused footer still hit POST /api/decisions")
 		}
 	})
+
+	// 5. Atomic --source-comment-file prose violation refuses before POST, clean source comment posts once.
+	t.Run("source-comment-file violation refuses before POST", func(t *testing.T) {
+		decisionPostCount.Store(0)
+		resetCobraFlags(t, decisionRequestCmd)
+		const humanUUID = "55555555-5555-4555-8555-555555555555"
+		askNoSourceDoc := map[string]any{
+			"context_eli10":       "A host rollout needs an operator check.",
+			"agent_did":           "Verified the rollout script and hashes.",
+			"decision":            "Run the bounded read-only snapshot?",
+			"stakes_if_wrong":     "Recovery stays blocked without host state.",
+			"recommended_option":  "Run snapshot",
+			"recommendation":      "Run snapshot",
+			"default_if_no_reply": "No action until you pick.",
+			"source_issue_id":     issueUUID,
+			"options": []map[string]any{
+				{"label": "Run snapshot", "what_happens": "Operator posts host state.", "pros": []string{"Unblocks recovery"}, "cons": []string{"Takes two minutes"}, "cost_or_time": "Five minutes"},
+				{"label": "Pause", "what_happens": "Keep rollout paused.", "pros": []string{"No host access"}, "cons": []string{"Leaves rollout blocked"}, "cost_or_time": "No cost"},
+			},
+			"state_claims": []map[string]any{{
+				"claim":            "Rollout failed readback.",
+				"readback_command": "multica issue comment list MUL-401",
+				"observed_at":      nowStr,
+			}},
+		}
+		askNoSourceBytes, _ := json.Marshal(askNoSourceDoc)
+		askFile := writeWorkdirFile(t, "ask-inline-source.json", string(askNoSourceBytes))
+		badSourceText := "Scoped context; violates semicolon rule.\n"
+		badSourceFile := writeWorkdirFile(t, "source-bad.md", badSourceText)
+
+		_ = decisionRequestCmd.Flags().Set("issue", "MUL-401")
+		_ = decisionRequestCmd.Flags().Set("session", "")
+		_ = decisionRequestCmd.Flags().Set("for", humanUUID)
+		_ = decisionRequestCmd.Flags().Set("class", "deploy")
+		_ = decisionRequestCmd.Flags().Set("kind", "decision")
+		_ = decisionRequestCmd.Flags().Set("ask-file", askFile)
+		_ = decisionRequestCmd.Flags().Set("footer-file", "")
+		_ = decisionRequestCmd.Flags().Set("source-comment-file", badSourceFile)
+		_ = decisionRequestCmd.Flags().Set("output", "json")
+
+		if err := runDecisionRequest(decisionRequestCmd, nil); err == nil {
+			t.Fatal("expected bad --source-comment-file prose to refuse decision request")
+		}
+		if decisionPostCount.Load() != 0 {
+			t.Fatalf("refused --source-comment-file still hit POST /api/decisions: count=%d", decisionPostCount.Load())
+		}
+		diskSource, readErr := os.ReadFile(badSourceFile)
+		if readErr != nil || string(diskSource) != badSourceText {
+			t.Fatalf("source-comment-file draft was not preserved: err=%v", readErr)
+		}
+
+		cleanSourceFile := writeWorkdirFile(t, "source-clean.md", "Scoped context for [@Reviewer](mention://member/"+humanUUID+").\n")
+		_ = decisionRequestCmd.Flags().Set("source-comment-file", cleanSourceFile)
+		if _, err := captureStdout(t, func() error {
+			return runDecisionRequest(decisionRequestCmd, nil)
+		}); err != nil {
+			t.Fatalf("clean --source-comment-file decision request failed: %v", err)
+		}
+		if decisionPostCount.Load() != 1 {
+			t.Fatalf("decisionPostCount = %d, want 1", decisionPostCount.Load())
+		}
+	})
 }
 
 func TestProseGuardCLIGuardNonBypassAndDiagnostics(t *testing.T) {

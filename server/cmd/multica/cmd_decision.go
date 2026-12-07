@@ -219,6 +219,18 @@ func runDecisionRequest(command *cobra.Command, _ []string) error {
 	}
 	if proseguard.IsManagedRun(os.Getenv) {
 		cands := proseguard.DecisionCandidates(kind, issue.Display, ask, footer)
+		if sourceCommentContent != "" {
+			cands = append(cands, proseguard.Candidate{
+				ID:         "source_comment",
+				Route:      "cli.decision.request.source_comment",
+				Kind:       proseguard.KindComment,
+				Tool:       "multica",
+				Subcommand: "decision request",
+				Issue:      issue.Display,
+				Bytes:      []byte(sourceCommentContent),
+				HasBytes:   true,
+			})
+		}
 		if err := checkCLIProse(ctx, command, issue.Display, cands); err != nil {
 			return err
 		}
