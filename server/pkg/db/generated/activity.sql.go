@@ -396,49 +396,54 @@ CROSS JOIN round_boundary rb
 LEFT JOIN agent_runtime r ON r.id = t.runtime_id
 WHERE t.issue_id = $1
   AND NOT (
-    EXISTS (SELECT 1 FROM activity_log a WHERE a.issue_id = t.issue_id AND a.action = 'workflow_role'
-              AND a.details->>'task_id' = t.id::text)
-    AND NOT EXISTS (SELECT 1 FROM activity_log a WHERE a.issue_id = t.issue_id AND a.action = 'workflow_role'
-              AND a.details->>'task_id' = t.id::text
-              AND a.details->>'role' IS DISTINCT FROM 'reviewer'
-              AND COALESCE(a.details->>'status', '') NOT IN ('', 'agent_review', 'in_review', 'need_decision', 'merged', 'approved', 'agent_accepted', 'blocked')
-              AND NOT (
-                (SELECT first_role.details->>'role' = 'reviewer'
-                        OR COALESCE(first_role.details->>'status', '') IN ('agent_review', 'in_review', 'need_decision', 'merged', 'approved', 'agent_accepted', 'blocked')
-                 FROM activity_log first_role
-                 WHERE first_role.issue_id = t.issue_id AND first_role.action = 'workflow_role'
-                   AND first_role.details->>'task_id' = t.id::text
-                 ORDER BY first_role.created_at, first_role.id
-                 LIMIT 1)
-                AND NOT EXISTS (
-                  SELECT 1 FROM activity_log chained
-                  WHERE chained.issue_id = t.issue_id AND chained.action = 'chained_run_entered'
-                    AND chained.details->>'task_id' = t.id::text
-                    AND chained.details->>'step' = a.details->>'status'
-                )
-                AND (
-                  EXISTS (
-                  SELECT 1 FROM activity_log handoff
-                  WHERE handoff.issue_id = t.issue_id AND handoff.action = 'status_changed'
-                    AND handoff.actor_type = 'agent' AND handoff.actor_id = t.agent_id
-                    AND handoff.created_at >= t.created_at
-                    AND handoff.details->>'from' IN ('agent_review', 'in_review', 'need_decision', 'merged', 'approved', 'agent_accepted', 'blocked')
-                    AND handoff.details->>'to' = a.details->>'status'
-                    AND handoff.details->>'handoff_to_id' IS NOT NULL
-                    AND handoff.details->>'handoff_to_id' <> t.agent_id::text
-                  ) OR EXISTS (
-                  SELECT 1 FROM activity_log routed
-                  WHERE routed.issue_id = t.issue_id AND routed.action = 'routed'
-                    AND routed.actor_type = 'agent' AND routed.actor_id = t.agent_id
-                    AND routed.created_at >= t.created_at
-                    AND routed.details->>'from_status' IN ('agent_review', 'in_review', 'need_decision', 'merged', 'approved', 'agent_accepted', 'blocked')
-                    AND routed.details->>'to_status' = a.details->>'status'
-                    AND routed.details->>'owner_type' = 'agent'
-                    AND routed.details->>'owner_id' IS NOT NULL
-                    AND routed.details->>'owner_id' <> t.agent_id::text
-                  )
-                )
-              ))
+    (
+      (t.status = 'cancelled' AND t.dispatched_at IS NULL AND t.started_at IS NULL)
+      OR (
+        EXISTS (SELECT 1 FROM activity_log a WHERE a.issue_id = t.issue_id AND a.action = 'workflow_role'
+                  AND a.details->>'task_id' = t.id::text)
+        AND NOT EXISTS (SELECT 1 FROM activity_log a WHERE a.issue_id = t.issue_id AND a.action = 'workflow_role'
+                  AND a.details->>'task_id' = t.id::text
+                  AND a.details->>'role' IS DISTINCT FROM 'reviewer'
+                  AND COALESCE(a.details->>'status', '') NOT IN ('', 'agent_review', 'in_review', 'need_decision', 'merged', 'approved', 'agent_accepted', 'blocked')
+                  AND NOT (
+                    (SELECT first_role.details->>'role' = 'reviewer'
+                            OR COALESCE(first_role.details->>'status', '') IN ('agent_review', 'in_review', 'need_decision', 'merged', 'approved', 'agent_accepted', 'blocked')
+                     FROM activity_log first_role
+                     WHERE first_role.issue_id = t.issue_id AND first_role.action = 'workflow_role'
+                       AND first_role.details->>'task_id' = t.id::text
+                     ORDER BY first_role.created_at, first_role.id
+                     LIMIT 1)
+                    AND NOT EXISTS (
+                      SELECT 1 FROM activity_log chained
+                      WHERE chained.issue_id = t.issue_id AND chained.action = 'chained_run_entered'
+                        AND chained.details->>'task_id' = t.id::text
+                        AND chained.details->>'step' = a.details->>'status'
+                    )
+                    AND (
+                      EXISTS (
+                      SELECT 1 FROM activity_log handoff
+                      WHERE handoff.issue_id = t.issue_id AND handoff.action = 'status_changed'
+                        AND handoff.actor_type = 'agent' AND handoff.actor_id = t.agent_id
+                        AND handoff.created_at >= t.created_at
+                        AND handoff.details->>'from' IN ('agent_review', 'in_review', 'need_decision', 'merged', 'approved', 'agent_accepted', 'blocked')
+                        AND handoff.details->>'to' = a.details->>'status'
+                        AND handoff.details->>'handoff_to_id' IS NOT NULL
+                        AND handoff.details->>'handoff_to_id' <> t.agent_id::text
+                      ) OR EXISTS (
+                      SELECT 1 FROM activity_log routed
+                      WHERE routed.issue_id = t.issue_id AND routed.action = 'routed'
+                        AND routed.actor_type = 'agent' AND routed.actor_id = t.agent_id
+                        AND routed.created_at >= t.created_at
+                        AND routed.details->>'from_status' IN ('agent_review', 'in_review', 'need_decision', 'merged', 'approved', 'agent_accepted', 'blocked')
+                        AND routed.details->>'to_status' = a.details->>'status'
+                        AND routed.details->>'owner_type' = 'agent'
+                        AND routed.details->>'owner_id' IS NOT NULL
+                        AND routed.details->>'owner_id' <> t.agent_id::text
+                      )
+                    )
+                  ))
+      )
+    )
     AND NOT EXISTS (
       SELECT 1 FROM issue_pull_request l JOIN github_pull_request p ON p.id = l.pull_request_id
       WHERE l.issue_id = t.issue_id AND p.branch IS NOT NULL AND p.branch <> ''
@@ -459,7 +464,8 @@ type ListIssueAuthorTasksRow struct {
 // Every agent task on an issue that counts as authorship (CHE-7658 step 11):
 // all of them except a task whose every workflow_role row is a reviewer role or
 // a step after the work (a review, a decision, a merge, an acceptance, a block)
-// or no step at all (a wakeup run; CHE-9002). A legacy work-status row is ignored
+// or no step at all (a wakeup run; CHE-9002), or a cancelled task that was
+// never dispatched or started. A legacy work-status row is ignored
 // only when an earlier role was non-authoring, the task did not chain into that
 // status, and the agent handed that status to another agent. A task with no row
 // counts (fail closed), as does direct or chained work. So does any task of the
