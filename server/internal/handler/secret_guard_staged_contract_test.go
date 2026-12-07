@@ -115,3 +115,24 @@ func TestSecretGuardChatReplayCredentialContract(t *testing.T) {
 		t.Errorf("tasks after credential replay = %d, want original only", got)
 	}
 }
+
+func TestSecretGuardCommentDecisionIntentCredentialContract(t *testing.T) {
+	fixture := newIntentFixture(t)
+	credential := "ghp_" + strings.Repeat("s", 36)
+	response := fixture.post(t, "task_token", fixture.taskID, fixture.mention()+" Please use token "+credential, nil)
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Errorf("credential decision-intent comment = %d, want safe 422 refusal", response.Code)
+	}
+	if strings.Contains(response.Body.String(), credential) {
+		t.Error("decision-intent refusal echoed the credential")
+	}
+	if got := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1`, fixture.issueID); got != 0 {
+		t.Errorf("comments after refusal = %d, want 0", got)
+	}
+	if got := dbfx.Count(t, `SELECT count(*) FROM decision_intent WHERE issue_id = $1`, fixture.issueID); got != 0 {
+		t.Errorf("decision intents after refusal = %d, want 0", got)
+	}
+	if got := dbfx.Count(t, `SELECT count(*) FROM decision_intent_target target JOIN decision_intent intent ON intent.id = target.decision_intent_id WHERE intent.issue_id = $1`, fixture.issueID); got != 0 {
+		t.Errorf("decision-intent targets after refusal = %d, want 0", got)
+	}
+}

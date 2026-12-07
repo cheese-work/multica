@@ -462,3 +462,12 @@ returned 200, so it is expected-red; the original message/task counts remained
 one each and the response did not echo the generated value. This records the
 replay path only; concurrent races, attachments and other copied-text origins
 remain NOT-RUN.
+
+### Staged decision-intent comment copied-text contract
+
+`TestSecretGuardCommentDecisionIntentCredentialContract` submits a generated
+credential in a task-token decision-intent comment while retaining a valid
+member target. The opt-in expected refusal checks response redaction and zero
+comment, intent and target rows. The focused run returned 201, echoed the
+credential, and created one row of each kind. This is expected-red evidence;
+the decision-intent route remains unguarded.
