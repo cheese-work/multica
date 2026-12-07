@@ -430,6 +430,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"run_budget_window_cutover":          workspaceDeleteKeep, // CHE-7545 global singleton; no workspace_id.
 	"server_deploy":                      workspaceDeleteKeep, // CHE-7545 global deploy log; no workspace_id.
 	"system1_epoch":                      workspaceDelete,     // CHE-7545 no FK; DeleteWorkspaceLeafData.
+	"unresolved_provider_release":        workspaceDelete,     // FK workspace ON DELETE CASCADE.
 	"weekly_run_guard_allowance":         workspaceDelete,     // CHE-7545 no FK; DeleteWorkspaceLeafData.
 	"weekly_run_guard_refusal":           workspaceDelete,     // CHE-7545 no FK; DeleteWorkspaceLeafData.
 	"claim_poll_stats":                   workspaceDeleteKeep, // CHE-7545 global per-minute claim poll histogram; no workspace_id.

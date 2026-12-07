@@ -392,16 +392,16 @@ func exemptSpend(entry map[string]any) {
 	entry["exempt_escalation_classes"] = []string{"spend"}
 }
 
-// Case (e): a plain spend request. The answer waits 10 minutes; until then the
-// issue stays held and a pass delivers nothing.
+// Case (e): a plain spend request. The card answer waits 1 minute (CHE-11547);
+// until then the issue stays held and a pass delivers nothing.
 func TestHeldIssueSpendAnswerWaitsForWakeAt(test *testing.T) {
 	card := newHeldCard(test, "spend", "", exemptSpend)
 	tasks := card.tasks(test)
 	card.answer(test)
 	var ahead bool
-	dbfx.QueryRow(test, `SELECT wake_at > clock_timestamp() + interval '9 minutes' FROM decision_answer WHERE decision_request_id = $1`, card.decision.ID).Scan(&ahead)
+	dbfx.QueryRow(test, `SELECT wake_at > clock_timestamp() + interval '50 seconds' FROM decision_answer WHERE decision_request_id = $1`, card.decision.ID).Scan(&ahead)
 	if !ahead {
-		test.Fatal("the answer's wake_at is not about 10 minutes ahead")
+		test.Fatal("the answer's wake_at is not about 1 minute ahead")
 	}
 	wantHold(test, card.issueID, true, true, intakehold.ReasonHeld)
 	before := card.deliveryRows(test)

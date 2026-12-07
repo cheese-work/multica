@@ -6086,12 +6086,18 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		// replayable response so a lost post-commit response write cannot make
 		// an idempotent retry differ from the first response.
 		suppressedSelfRun := h.shouldSuppressActiveSelfAssignment(r.Context(), actorType, actorID, moved.ID, moved.AssigneeID)
-		if statusRec != nil && !statusRec.duplicateNamed && (statusRec.intent != nil || suppressedSelfRun || req.SuppressRun || chained) &&
+		if statusRec != nil && !statusRec.duplicateNamed && (statusRec.intent != nil || suppressedSelfRun || suppressRun) &&
 			(moved.AssigneeType.String == "agent" || moved.AssigneeType.String == "squad") &&
 			h.callerCanInvokeIssueAssignee(r, moved, actorType, actorID, uuidToString(moved.WorkspaceID)) {
+			reason := ReasonDeferred
+			if suppressRun {
+				reason = ReasonRunSuppressed
+			} else if suppressedSelfRun {
+				reason = ReasonAlreadyActive
+			}
 			resp.RunOutcome = &IssueRunOutcome{
 				TargetType: moved.AssigneeType.String, TargetID: uuidToString(moved.AssigneeID),
-				Status: DispatchDeferred, ReasonCode: ReasonDeferred,
+				Status: DispatchDeferred, ReasonCode: reason,
 			}
 		}
 		return resp
