@@ -75,22 +75,49 @@ describe("upsertChatMessageToCaches", () => {
     unsubscribe();
   });
 
-  it("drops older pages whose cursor no longer follows the refreshed first page", async () => {
-    const old = message({ id: "old" });
-    const latest = message({ id: "latest" });
-    const qc = qcWith(null, [page([old]), page([old])]);
-    ingestChatMessagesPage(qc, sessionId, null, page([latest]));
-    expect(pageIds(qc)).toEqual([["old"]]);
-  });
-
-  it("retains the older page when the refreshed cursor still matches", () => {
-    const old = message({ id: "old" });
-    const qc = qcWith(null, [page([old]), page([old])]);
-    ingestChatMessagesPage(qc, sessionId, null, {
-      ...page([message({ id: "latest" })]), has_more: true,
-      next_cursor: { created_at: "x", id: "x" },
+  it.each([
+    { first: ["m4", "m5"], second: ["m2", "m3"] },
+    { first: ["m9", "m10"], second: ["m7", "m8"] },
+  ])("keeps loaded pages visible while rebuilding cursor windows: $first", async ({ first, second }) => {
+    const rows = (names: string[]) => names.map((id) => message({ id }));
+    const oldCursor = { created_at: "x", id: "x" };
+    const newCursor = { created_at: "x", id: first[0]! };
+    const qc = qcWith(null, [
+      { ...page(rows(["m3", "m4"])), has_more: true, next_cursor: oldCursor },
+      page(rows(["m1", "m2"])),
+    ]);
+    let releaseSecond!: () => void;
+    let startedSecond!: () => void;
+    const secondStarted = new Promise<void>((resolve) => { startedSecond = resolve; });
+    const secondReady = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    const notifications: number[] = [];
+    const observer = new InfiniteQueryObserver(qc, {
+      queryKey: pageKey,
+      initialPageParam: null as typeof newCursor | null,
+      staleTime: Infinity,
+      queryFn: async ({ pageParam, signal }) => {
+        if (pageParam) {
+          startedSecond();
+          await secondReady;
+          return ingestChatMessagesPage(qc, sessionId, pageParam, page(rows(second)), signal);
+        }
+        return ingestChatMessagesPage(qc, sessionId, null, {
+          ...page(rows(first)), has_more: true, next_cursor: newCursor,
+        }, signal);
+      },
+      getNextPageParam: (lastPage) => lastPage.has_more ? lastPage.next_cursor ?? undefined : undefined,
     });
-    expect(pageIds(qc)).toEqual([["old"], ["old"]]);
+    const unsubscribe = observer.subscribe((result) => {
+      if (result.data) notifications.push(result.data.pages.length);
+    });
+    const refetch = observer.refetch();
+    await secondStarted;
+    releaseSecond();
+    await refetch;
+    expect(notifications).not.toContain(1);
+    expect(pageIds(qc)).toEqual([first, second]);
+    expect(qc.getQueryData<InfiniteData<ChatMessagesPage>>(pageKey)?.pageParams).toEqual([null, newCursor]);
+    unsubscribe();
   });
 
   it("leaves both caches invalidated after cancelling an inactive prefetch", async () => {

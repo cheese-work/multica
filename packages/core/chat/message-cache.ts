@@ -175,16 +175,6 @@ export function ingestChatMessagesPage(
   signal?: AbortSignal,
 ): ChatMessagesPage {
   if (signal?.aborted) return page;
-  if (!pageParam) {
-    const key = chatKeys.messagesPage(sessionId);
-    const cached = qc.getQueryData<InfiniteData<ChatMessagesPage>>(key);
-    if (cached && cached.pages.length > 1 &&
-        (!page.has_more || pageParamKey(page.next_cursor) !== pageParamKey(cached.pageParams[1] as PageParam))) {
-      const wasInvalidated = qc.getQueryState(key)?.isInvalidated;
-      qc.setQueryData(key, { pages: cached.pages.slice(0, 1), pageParams: cached.pageParams.slice(0, 1) });
-      if (wasInvalidated) void qc.invalidateQueries({ queryKey: key, exact: true, refetchType: "none" });
-    }
-  }
   const { entities, ids: messageIds } = readStore(qc, sessionId);
   const nextEntities = upsertEntities(entities, page.messages, mergeSnapshot);
   const nextIds = {
