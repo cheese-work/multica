@@ -3,12 +3,17 @@
 package handler
 
 import (
+	"encoding/base64"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/multica-ai/multica/server/internal/testutil"
 )
+
+func safeSecretGuardResponse(body, credential string) string {
+	return strings.ReplaceAll(body, credential, "[redacted]")
+}
 
 // These contracts describe the Stage 1 refusal boundary before guard
 // implementation. Run explicitly with -tags=secretguard_contract; they are
@@ -24,7 +29,7 @@ func TestSecretGuardIssueCreateCredentialContract(t *testing.T) {
 		map[string]any{"title": title, "description": "ordinary description"},
 	))
 	if response.Code != http.StatusUnprocessableEntity {
-		t.Errorf("credential issue create = %d %s, want safe 422 refusal", response.Code, response.Body.String())
+		t.Errorf("credential issue create = %d %s, want safe 422 refusal", response.Code, safeSecretGuardResponse(response.Body.String(), credential))
 	}
 	if strings.Contains(response.Body.String(), credential) {
 		t.Error("issue-create refusal echoed the credential")
@@ -44,7 +49,7 @@ func TestSecretGuardIssueDescriptionAndBatchCredentialContracts(t *testing.T) {
 	description := testutil.Call(t, testHandler.UpdateIssue, withURLParam(newRequest(http.MethodPut,
 		"/api/issues/"+issueID, map[string]any{"description": "credential " + credential}), "id", issueID))
 	if description.Code != http.StatusUnprocessableEntity || strings.Contains(description.Body.String(), credential) {
-		t.Errorf("credential description update = %d %s, want safe 422 refusal", description.Code, description.Body.String())
+		t.Errorf("credential description update = %d %s, want safe 422 refusal", description.Code, safeSecretGuardResponse(description.Body.String(), credential))
 	}
 	var afterDescription string
 	dbfx.QueryRow(t, `SELECT COALESCE(description, '') FROM issue WHERE id = $1`, issueID).Scan(&afterDescription)
@@ -55,11 +60,35 @@ func TestSecretGuardIssueDescriptionAndBatchCredentialContracts(t *testing.T) {
 	batch := testutil.Call(t, testHandler.BatchUpdateIssues, newRequest(http.MethodPut,
 		"/api/issues/batch", map[string]any{"issue_ids": []string{issueID}, "updates": map[string]any{"description": "credential " + credential}}))
 	if batch.Code != http.StatusUnprocessableEntity || strings.Contains(batch.Body.String(), credential) {
-		t.Errorf("credential batch update = %d %s, want safe 422 refusal", batch.Code, batch.Body.String())
+		t.Errorf("credential batch update = %d %s, want safe 422 refusal", batch.Code, safeSecretGuardResponse(batch.Body.String(), credential))
 	}
 	var afterBatch string
 	dbfx.QueryRow(t, `SELECT COALESCE(description, '') FROM issue WHERE id = $1`, issueID).Scan(&afterBatch)
 	if afterBatch != original {
 		t.Errorf("description after batch refusal = %q, want original %q", afterBatch, original)
+	}
+}
+
+func TestSecretGuardDecisionRequestCredentialContract(t *testing.T) {
+	fixture := newSingleCallFixture(t)
+	credential := "ghp_" + strings.Repeat("n", 36)
+	ask := fixture.details
+	ask.Decision = "Apply this change using token " + credential
+	body := fixture.body()
+	body["ask"] = ask
+
+	response := testutil.Call(t, testHandler.RequestDecision, fixture.call(body))
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Errorf("credential decision request = %d, want safe 422 refusal", response.Code)
+	}
+	if strings.Contains(response.Body.String(), credential) || strings.Contains(response.Body.String(), base64.StdEncoding.EncodeToString([]byte(credential))) {
+		t.Error("decision request refusal echoed the credential")
+	}
+	if requests := dbfx.Count(t, `SELECT count(*) FROM decision_request WHERE issue_id = $1`, fixture.issueID); requests != 0 {
+		t.Errorf("decision requests after refusal = %d, want 0", requests)
+	}
+	comments, messages, pings := fixture.counts(t)
+	if comments != 0 || messages != 0 || pings != 0 {
+		t.Errorf("secondary writes after refusal: comments=%d messages=%d pings=%d; want none", comments, messages, pings)
 	}
 }
