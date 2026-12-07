@@ -62,7 +62,7 @@ func TestWakeupDefinitionRealTaskTokenCreatesDisabledRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	router := chi.NewRouter()
-	router.Use(middleware.Auth(testHandler.Queries, nil, nil, nil))
+	router.Use(middleware.Auth(testHandler.Queries, nil, nil))
 	ws, pr := k.workspace().api(), k.project().api()
 	router.Post("/api/wakeup-definitions", ws.Create)
 	router.Put("/api/wakeup-definitions/{rule}", ws.Put)

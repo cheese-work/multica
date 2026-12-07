@@ -483,8 +483,9 @@ function KeptDraft({ draft, onDiscard }: { draft: AnswerDraft; onDiscard: () => 
   );
 }
 
-// An answer with no run this long after the record shows Not picked up.
+// An answer with no run this long after it takes effect shows Not picked up.
 const PICKUP_GRACE_MS = 2 * 60 * 1000;
+const pickupDeadline = (answer: NonNullable<RequestCard["answer"]>) => new Date(answer.effective_at ?? answer.answered_at).getTime() + PICKUP_GRACE_MS;
 
 // Open → Recorded → Delivered → Picked up (or Not picked up after the grace),
 // or Withdrawn / Disclaimed. A disclaimed answer can leave the request open
@@ -500,7 +501,7 @@ function displayState(card: RequestCard, now: number) {
   if (card.action?.state === "rejected") return "rejected";
   const answer = card.answer;
   if (!answer) return "recorded";
-  if (answer.state !== "picked_up" && now >= new Date(answer.answered_at).getTime() + PICKUP_GRACE_MS) return "not_picked_up";
+  if (answer.state !== "picked_up" && now >= pickupDeadline(answer)) return "not_picked_up";
   return answer.state;
 }
 
@@ -510,7 +511,7 @@ function useNow(card: RequestCard) {
   const qc = useQueryClient();
   const [now, setNow] = useState(() => Date.now());
   const waiting = card.state === "answered" && !!card.answer && card.answer.state !== "picked_up" && card.answer.state !== "disclaimed";
-  const deadline = waiting ? new Date(card.answer!.answered_at).getTime() + PICKUP_GRACE_MS : NaN;
+  const deadline = waiting ? pickupDeadline(card.answer!) : NaN;
   useEffect(() => {
     if (!(deadline > Date.now())) {
       // A receipt that arrives after its grace: the clock kept from mount is stale.

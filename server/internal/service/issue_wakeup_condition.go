@@ -371,8 +371,12 @@ func (s *IssueWakeupService) evaluateCondition(ctx context.Context, tx pgx.Tx, q
 				if !githubChecks || held || state == "closed" {
 					continue
 				}
-				missingSnapshot = missingSnapshot || head == ""
-				if head != "" && slices.Contains([]string{"SUCCESS", "FAILURE", "ERROR"}, checks) {
+				// A snapshot from an older head says nothing about the pushed one.
+				if head == "" || (currentHead != "" && head != currentHead) {
+					missingSnapshot = true
+					continue
+				}
+				if slices.Contains([]string{"SUCCESS", "FAILURE", "ERROR"}, checks) {
 					keys = append(keys, prChecksKey(number, head, checks))
 					prs = append(prs, map[string]any{"number": number, "head_sha": head, "checks": strings.ToLower(checks), "head_current": head == currentHead})
 					prRepos = append(prRepos, [2]string{repoOwner, repoName})

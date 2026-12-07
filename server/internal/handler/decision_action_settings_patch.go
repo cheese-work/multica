@@ -21,6 +21,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
 	"github.com/multica-ai/multica/server/internal/reviewindependence"
 	"github.com/multica-ai/multica/server/internal/service"
+	"github.com/multica-ai/multica/server/internal/workflowfailover"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/dbid"
 	"github.com/multica-ai/multica/server/pkg/protocol"
@@ -178,6 +179,8 @@ func validateSettingsPatchValue(key string, raw json.RawMessage) error {
 		err = issueworkflow.ValidateWorkflowByType(raw)
 	case key == capabilityrouting.SettingsKey:
 		err = capabilityrouting.Validate(raw)
+	case key == workflowfailover.SettingsKey:
+		err = workflowfailover.Validate(raw)
 	case key == reviewindependence.SettingsKey:
 		err = reviewindependence.Validate(raw)
 	case key == agentrolescope.SettingsKey:
@@ -311,6 +314,9 @@ func readSettingsPatch(ctx context.Context, queries *db.Queries, workspaceID pgt
 		return read, settingsInvalid("%v", err)
 	}
 	if err := checkCapabilityRoutingAgents(ctx, queries, workspaceID, params.Settings); err != nil {
+		return read, err
+	}
+	if err := checkWorkflowFailoverBindings(ctx, queries, workspaceID, params.Settings); err != nil {
 		return read, err
 	}
 	if err := checkAgentRoleScopeAgents(ctx, queries, workspaceID, params.Settings); err != nil {

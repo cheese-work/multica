@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/agentconfig"
 	"github.com/multica-ai/multica/server/internal/decisionaction"
+	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/util"
 	"github.com/multica-ai/multica/server/pkg/agent"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -61,7 +62,7 @@ func executeAgentCopyAction(ctx context.Context, execution decisionActionExecuti
 		return nil, errPreconditionDrift
 	}
 	runtime := execution.Runtime
-	if !runtime.ID.Valid || runtime.WorkspaceID != source.WorkspaceID || !canUseRuntimeForAgent(member, runtime) {
+	if !runtime.ID.Valid || runtime.WorkspaceID != source.WorkspaceID || !service.RuntimeAllowsUser(runtime, member.UserID) {
 		return nil, actionFailure{Code: "runtime_unavailable", Message: "the target runtime is missing or private to another member"}
 	}
 	instructions := source.Instructions
@@ -105,7 +106,7 @@ func executeAgentCopyAction(ctx context.Context, execution decisionActionExecuti
 	if maxConcurrent == 0 {
 		maxConcurrent = agentconfig.DefaultMaxConcurrentTasks
 	}
-	created, err := execution.Queries.CreateAgent(ctx, db.CreateAgentParams{
+	created, err := createAgentWithSecrets(ctx, execution.Queries, execution.AgentSecrets, db.CreateAgentParams{
 		WorkspaceID:          source.WorkspaceID,
 		Name:                 params.Name,
 		Description:          params.Description,
@@ -118,13 +119,11 @@ func executeAgentCopyAction(ctx context.Context, execution decisionActionExecuti
 		PermissionMode:       permission.mode,
 		MaxConcurrentTasks:   maxConcurrent,
 		OwnerID:              execution.Approver.UserID,
-		CustomEnv:            []byte("{}"),
-		CustomArgs:           customArgs,
 		Model:                pgtype.Text{String: params.Model, Valid: params.Model != ""},
 		ThinkingLevel:        pgtype.Text{String: params.ThinkingLevel, Valid: params.ThinkingLevel != ""},
 		ServiceTier:          pgtype.Text{String: params.ServiceTier, Valid: params.ServiceTier != ""},
 		ConversationStarters: startersJSON,
-	})
+	}, []byte("{}"), customArgs, nil)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "agent_workspace_name_unique" {
 		return nil, actionFailure{Code: "name_taken", Message: fmt.Sprintf("an agent named %q already exists in this workspace", params.Name)}

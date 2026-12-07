@@ -86,7 +86,7 @@ func (f *claimDecisionFixture) insertTask(t *testing.T, status string) string {
 		"status":     status,
 	}
 	if status == "dispatched" {
-		cols["dispatched_at"] = testutil.Raw("now() - interval '10 minutes'")
+		cols["dispatched_at"] = testutil.Raw("now() - interval '2 minutes'")
 		cols["prepare_lease_expires_at"] = testutil.Raw("now() - interval '1 minute'")
 	}
 	return f.fx.Task(t, util.UUIDToString(f.agentID), cols)

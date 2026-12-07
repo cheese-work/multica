@@ -39,6 +39,26 @@ func TestRunRuntimeBreakerListPrintsBreakers(t *testing.T) {
 	}
 }
 
+func TestRunRuntimeBreakerListJSON(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"breakers":[{"provider":"openai","state":"closed","failure_count":0,"trip_evidence":[]}]}`))
+	}))
+	defer srv.Close()
+	cmd := newBreakerTestCmd(t, srv.URL)
+	if err := cmd.Flags().Set("output", "json"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := captureRuntimeStdout(t, func() error { return runRuntimeBreakerList(cmd, nil) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"provider": "openai"`, `"state": "closed"`, `"trip_evidence": []`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("JSON missing %q: %s", want, out)
+		}
+	}
+}
+
 func TestRunRuntimeBreakerResetPostsToProvider(t *testing.T) {
 	var gotPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

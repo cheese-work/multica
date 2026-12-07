@@ -144,6 +144,38 @@ func TestRestrictedHomeMissingCredentialIsNotAnError(t *testing.T) {
 	}
 }
 
+func TestRestrictedHomeMediatedRunOmitsCredentialAndTemplates(t *testing.T) {
+	user, root, template := hostHome(t), t.TempDir(), t.TempDir()
+	putFile(t, filepath.Join(template, ".claude", "settings.json"), `{"env":{"ANTHROPIC_AUTH_TOKEN":"template-secret"}}`, 0o600)
+	home, err := prepareRestrictedHome(homeLayout{RootDir: root, UserHome: user, Template: template, Provider: "claude", CredentialMediated: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{".claude/.credentials.json", ".claude/settings.json", ".claude.json"} {
+		if _, err := os.Lstat(filepath.Join(home, rel)); err == nil {
+			t.Errorf("mediated HOME contains %s", rel)
+		}
+	}
+}
+
+func TestRestrictedHomeMediatedCodexRemovesTaskAuthLink(t *testing.T) {
+	user, root, codexHome := hostHome(t), t.TempDir(), t.TempDir()
+	sharedAuth := filepath.Join(user, ".codex", "auth.json")
+	if err := os.Symlink(sharedAuth, filepath.Join(codexHome, "auth.json")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := prepareRestrictedHome(homeLayout{RootDir: root, UserHome: user, Provider: "codex", CodexHome: codexHome, CredentialMediated: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(codexHome, "auth.json")); !os.IsNotExist(err) {
+		t.Fatalf("mediated CODEX_HOME retains auth.json: %v", err)
+	}
+	if contents, err := os.ReadFile(sharedAuth); err != nil || string(contents) != "codex-secret" {
+		t.Fatalf("shared OAuth credential changed: %q, %v", contents, err)
+	}
+}
+
 func TestRestrictedHomeOtherProviderGetsNoCredential(t *testing.T) {
 	home, err := prepareRestrictedHome(homeLayout{RootDir: t.TempDir(), UserHome: hostHome(t), Provider: "gemini"})
 	if err != nil {

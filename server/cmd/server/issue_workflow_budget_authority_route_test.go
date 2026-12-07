@@ -183,8 +183,8 @@ func TestIssueWorkflowRunCapRefusesCloudPATOnRoute(t *testing.T) {
 				t.Fatalf("perform request: %v", err)
 			}
 			resp.Body.Close()
-			if resp.StatusCode != http.StatusForbidden {
-				t.Fatalf("forged %q cap %d: status = %d, want 403", forged, n, resp.StatusCode)
+			if resp.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("forged %q cap %d: status = %d, want 401 (mcn_ cloud PAT verification removed)", forged, n, resp.StatusCode)
 			}
 		}
 	}

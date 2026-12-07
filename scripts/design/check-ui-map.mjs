@@ -43,9 +43,9 @@ import { isUiPath } from "./check-ui-pattern-ref.mjs";
 export const MAP_PATH = "design/ui-map.yml";
 const CHECK_PATH = "scripts/design/check-ui-map.mjs";
 export const ROUTES_PATH = "apps/desktop/src/renderer/src/routes.tsx";
-// The only files and routes an `upstream` entry may own (Cheese decision on CHE-9575: "Allow upstream state" for these 55 files and 1 route,
-// the UI the v0.10.0 merge brought in). Exact paths only: no glob, no directory. A new upstream file or route needs its own design lock
-// entry, or a new decision that edits this list.
+// The only files and routes an `upstream` entry may own (CHE-9575 v0.10.0 allowlist: 55 files and 1 route;
+// extended in CHE-11436 for v0.14.1: +8 files, 63 files and 1 route total). Exact paths only: no glob, no directory.
+// A new upstream file or route needs its own design lock entry, or a new decision that edits this list.
 export const UPSTREAM_ALLOWLIST = {
   paths: [
     "apps/web/app/(landing)/blog/page.tsx",
@@ -64,6 +64,7 @@ export const UPSTREAM_ALLOWLIST = {
     "apps/web/components/i18n/bundles/fr.tsx",
     "apps/web/components/i18n/bundles/ja.tsx",
     "apps/web/components/i18n/bundles/ko.tsx",
+    "apps/web/components/i18n/bundles/pt-BR.tsx",
     "apps/web/components/i18n/bundles/ru.tsx",
     "apps/web/components/i18n/bundles/zh-Hans.tsx",
     "apps/web/components/i18n/bundles/zh-Hant.tsx",
@@ -98,6 +99,13 @@ export const UPSTREAM_ALLOWLIST = {
     "packages/views/dev-toolbar/dev-toolbar.tsx",
     "packages/views/dev-toolbar/panels.tsx",
     "packages/views/dev-toolbar/realtime-panels.tsx",
+    "packages/views/docs/components/doc-comments-panel.tsx",
+    "packages/views/docs/components/doc-history-page.tsx",
+    "packages/views/docs/components/doc-mention-card.tsx",
+    "packages/views/docs/components/doc-page.tsx",
+    "packages/views/docs/components/doc-tree.tsx",
+    "packages/views/docs/components/docs-home-page.tsx",
+    "packages/views/docs/components/docs-intro.tsx",
     "packages/views/star-prompt/star-prompt.tsx",
     "packages/views/voice/dialog-footer.tsx",
     "packages/views/voice/voice-models.tsx",

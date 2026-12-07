@@ -16,6 +16,7 @@ vi.mock("@multica/core/auth", () => {
   return { useAuthStore };
 });
 vi.mock("../../common/avatar-upload-control", () => ({ AvatarUploadControl: () => null }));
+vi.mock("./delete-account-dialog", () => ({ DeleteAccountDialog: () => null }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 import { AccountTab } from "./account-tab";

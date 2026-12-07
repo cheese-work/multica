@@ -225,7 +225,8 @@
       "french": "Français",
       "spanish": "Español",
       "russian": "Русский",
-      "sync_failed": "Langue enregistrée sur cet appareil, mais la synchronisation avec votre compte a échoué. Vos autres appareils peuvent afficher la langue précédente."
+      "sync_failed": "Langue enregistrée sur cet appareil, mais la synchronisation avec votre compte a échoué. Vos autres appareils peuvent afficher la langue précédente.",
+      "portuguese_brazil": "Português (Brasil)"
     },
     "timezone": {
       "title": "Fuseau horaire",
@@ -258,6 +259,11 @@
       "quick": "Création avec un agent",
       "manual": "Création manuelle",
       "unsupported": "Indisponible lors de la création avec un agent"
+    },
+    "inbox_title": "Boîte de réception",
+    "inbox_bar": {
+      "title": "Barre d'actions",
+      "hint": "Affiche le statut, l'assigné, Reporter et Archiver sous une tâche ouverte depuis la boîte de réception. Désactivée, le statut et l'assigné passent dans l'en-tête et les raccourcis restent actifs."
     }
   },
   "appearance": {
@@ -471,7 +477,8 @@
     "send_enter_hint": "Maj+Entrée insère un paragraphe, poursuit une liste, ou ajoute un saut de ligne dans un bloc de code.",
     "categories": {
       "general": "Général",
-      "navigation": "Navigation"
+      "navigation": "Navigation",
+      "issue": "Tâche"
     },
     "actions": {
       "openSearch": {
@@ -593,6 +600,42 @@
       "voiceInput": {
         "label": "Saisie vocale",
         "description": "Dictez dans le dernier éditeur utilisé. Maintenez pour parler."
+      },
+      "setIssueStatus": {
+        "label": "Changer le statut",
+        "description": "Ouvre le sélecteur de statut."
+      },
+      "assignIssue": {
+        "label": "Assigner",
+        "description": "Ouvre le sélecteur de responsable."
+      },
+      "setIssuePriority": {
+        "label": "Définir la priorité",
+        "description": "Ouvre le sélecteur de priorité."
+      },
+      "setIssueLabels": {
+        "label": "Modifier les libellés",
+        "description": "Ouvre le sélecteur de libellés."
+      },
+      "setIssueDueDate": {
+        "label": "Définir l'échéance",
+        "description": "Ouvre le sélecteur d'échéance."
+      },
+      "moveIssueToProject": {
+        "label": "Déplacer vers un projet",
+        "description": "Ouvre le sélecteur de projet."
+      },
+      "runIssueQuickAction": {
+        "label": "Lancer une action rapide",
+        "description": "Disponible sur une seule tâche quand des actions rapides sont actives."
+      },
+      "replyToIssue": {
+        "label": "Répondre",
+        "description": "Place le curseur dans la zone de commentaire de la tâche ouverte."
+      },
+      "showShortcuts": {
+        "label": "Afficher les raccourcis clavier",
+        "description": "Ouvre la liste des raccourcis, ceux de la page actuelle en premier."
       }
     },
     "fixed": {
@@ -606,6 +649,36 @@
       "zoom_out": "Zoom arrière",
       "reset_zoom": "Réinitialiser le zoom",
       "close_dialog": "Fermer la fenêtre ou le menu"
+    },
+    "record_sequence_hint": "Appuyez sur une touche, ou deux à la suite pour une séquence comme G puis I · Échap annule",
+    "record_then_hint": "Appuyez sur la deuxième touche · ↵ garde une seule touche · Retour arrière recommence",
+    "then": "puis",
+    "issue_scope": "Agit sur la tâche devant vous : celle de l'aperçu, les tâches sélectionnées dans une liste ou la tâche ouverte.",
+    "cheatsheet": {
+      "title": "Raccourcis clavier",
+      "current_page": "page actuelle",
+      "footer_prefix": "Les raccourcis sont enregistrés sur cet appareil. Modifiez-les dans ",
+      "footer_link": "Paramètres › Raccourcis",
+      "footer_suffix": ".",
+      "groups": {
+        "inbox": "Boîte de réception",
+        "issue": "Tâche",
+        "navigation": "Navigation",
+        "general": "Général",
+        "list": "Listes et tableaux",
+        "editor": "Éditeur"
+      },
+      "rows": {
+        "list_move": "Descendre / monter",
+        "list_columns": "Changer de colonne du tableau",
+        "list_open": "Ouvrir",
+        "list_peek": "Aperçu",
+        "list_select": "Sélectionner",
+        "list_extend": "Étendre la sélection",
+        "list_select_all": "Tout sélectionner",
+        "list_clear": "Effacer la sélection",
+        "editor_leave": "Quitter le champ"
+      }
     }
   },
   "chat": {
@@ -666,7 +739,6 @@
   },
   "page": {
     "title": "Paramètres",
-    "my_account": "Mon compte",
     "workspace_fallback": "Espace de travail",
     "tabs": {
       "profile": "Profil",
@@ -712,7 +784,8 @@
     "search_empty": "Aucun paramètre correspondant",
     "search_results_one": "{{count}} résultat",
     "search_results_other": "{{count}} résultats",
-    "admin_only": "Seuls les propriétaires et administrateurs peuvent modifier ceci"
+    "admin_only": "Seuls les propriétaires et administrateurs peuvent modifier ceci",
+    "my_account": "Mon compte"
   },
   "plugins": {
     "title": "Plugins",
@@ -935,7 +1008,60 @@
     "save": "Mettre à jour le profil",
     "saving": "Mise à jour...",
     "toast_avatar_failed": "Échec de l'envoi de l'avatar",
-    "toast_profile_failed": "Échec de la mise à jour du profil"
+    "toast_profile_failed": "Échec de la mise à jour du profil",
+    "delete": {
+      "title": "Supprimer le compte",
+      "description": "Supprimer définitivement votre compte et vos données personnelles.",
+      "button": "Supprimer le compte",
+      "toast_deleted": "Votre compte a été supprimé",
+      "dialog": {
+        "title": "Supprimer le compte",
+        "description": "La suppression est immédiate et irréversible.",
+        "loading": "Vérification de votre compte...",
+        "load_failed": "Impossible de vérifier si votre compte peut être supprimé.",
+        "retry": "Réessayer",
+        "list_changed": "Les espaces de travail supprimés avec votre compte ont changé. Vérifiez-les, puis continuez à nouveau.",
+        "blockers_title": "Vous ne pouvez pas encore supprimer votre compte",
+        "blocker": {
+          "sole_owner": "Vous êtes le seul propriétaire de {{workspace}}, qui compte d'autres membres. Nommez un autre membre propriétaire ou supprimez l'espace de travail.",
+          "billing_payer": "Vous payez l'abonnement de {{workspace}}, qui se renouvelle encore. Résiliez-le d'abord.",
+          "billing_payer_unavailable": "Vous payez l'abonnement d'un espace de travail que vous ne pouvez plus ouvrir. Écrivez à support@multica.ai en indiquant son ID pour résilier l'abonnement.",
+          "workspace_id": "ID de l'espace de travail",
+          "subscription_active": "{{workspace}} serait supprimé avec votre compte, mais son abonnement se renouvelle encore. Résiliez d'abord l'abonnement.",
+          "billing_check_failed": "Impossible de vérifier si l'un de vos abonnements d'espace de travail se renouvelle encore, et votre compte ne peut pas être supprimé tant que c'est le cas. Résiliez ceux qui se renouvellent dans Paramètres → Facturation de l'espace de travail concerné (ceux dont la résiliation est déjà programmée peuvent rester tels quels), puis vérifiez de nouveau. Si la vérification échoue encore, écrivez à support@multica.ai.",
+          "check_again": "Vérifier de nouveau",
+          "unknown": "Un autre élément bloque la suppression. Réessayez plus tard.",
+          "open_members": "Membres",
+          "open_delete_workspace": "Supprimer l'espace de travail",
+          "open_billing": "Facturation"
+        },
+        "to_delete_title": "Supprimés avec votre compte",
+        "to_delete_hint": "Vous êtes le seul membre de ces espaces de travail.",
+        "to_leave_title": "Espaces de travail que vous quittez",
+        "to_leave_hint": "Ce que vous y avez écrit reste, attribué à \"Utilisateur supprimé\".",
+        "private_data": "Vos discussions privées, autorisations personnelles et jetons sont supprimés.",
+        "sign_out": "Vous êtes déconnecté sur tous vos appareils.",
+        "continue": "Continuer",
+        "cancel": "Annuler",
+        "back": "Retour",
+        "email_label_prefix": "Saisissez",
+        "email_label_suffix": "pour confirmer",
+        "email_mismatch": "Ce n'est pas l'e-mail de votre compte.",
+        "code_label": "Code de vérification",
+        "send_code": "Envoyer le code",
+        "resend_code": "Renvoyer le code",
+        "resend_in": "Renvoi dans {{seconds}} s",
+        "code_sent": "Code envoyé à {{email}}.",
+        "code_invalid": "Code invalide ou expiré.",
+        "send_rate_limited": "Un code a été envoyé il y a moins d'une minute. Patientez avant d'en demander un autre.",
+        "too_many_attempts": "Trop de codes erronés. Réessayez plus tard.",
+        "too_many_attempts_until": "Trop de codes erronés. Réessayez après {{time}}.",
+        "send_failed": "Impossible d'envoyer le code.",
+        "delete_failed": "Impossible de supprimer votre compte.",
+        "submit": "Supprimer définitivement le compte",
+        "deleting": "Suppression..."
+      }
+    }
   },
   "notifications": {
     "focused_delivery": "Uniquement les décisions et les issues qui me sont attribuées",
@@ -1210,7 +1336,8 @@
     "scheduling_confirm": "Suspendre",
     "scheduling_paused_toast": "Espace de travail suspendu",
     "scheduling_resumed_toast": "Espace de travail repris",
-    "scheduling_failed_toast": "Impossible de modifier la planification de l'espace de travail"
+    "scheduling_failed_toast": "Impossible de modifier la planification de l'espace de travail",
+    "toast_delete_subscription_active": "Résiliez l'abonnement de cet espace de travail dans Facturation avant de le supprimer"
   },
   "export_privacy": {
     "title": "Confidentialité des exports",
@@ -1244,9 +1371,9 @@
     "deleting": "Suppression..."
   },
   "labs": {
+    "toast_failed": "Échec de la mise à jour du réglage",
     "section_placeholder_title": "Aucune expérimentation pour l'instant",
-    "section_placeholder_description": "Les fonctionnalités expérimentales apparaîtront ici dès qu'elles seront disponibles.",
-    "toast_failed": "Échec de la mise à jour du réglage"
+    "section_placeholder_description": "Les fonctionnalités expérimentales apparaîtront ici dès qu'elles seront disponibles."
   },
   "github": {
     "master_description_off": "Les fonctionnalités GitHub sont en pause. Les données existantes sont conservées.",
@@ -1337,22 +1464,11 @@
   "lark": {
     "section_title": "Lark",
     "page_description": "Discutez avec les agents dans Lark ou créez une tâche avec /issue.",
-    "not_enabled_title": "Intégration Lark non activée",
-    "not_enabled_description_prefix": "Définissez",
-    "not_enabled_description_suffix": "sur le serveur pour permettre l'installation de bots Lark.",
-    "not_enabled_self_host_hint": "Auto-hébergement : voir le README du projet pour les détails.",
     "preview_title": "Installation de bot Lark bientôt disponible",
     "preview_description": "Les connexions Lark ne sont pas activées sur ce déploiement. Contactez votre administrateur.",
-    "connected_bots": "Bots connectés",
     "loading": "Chargement…",
     "empty_title": "Aucun bot connecté pour l'instant",
-    "empty_description_prefix": "Ouvrez un agent de cet espace de travail et cliquez sur",
-    "empty_description_cta": "Connecter à Feishu / Lark",
-    "empty_description_suffix": "pour lui installer un bot.",
-    "revoked_badge": "révoqué",
     "region_feishu": "Feishu",
-    "region_lark": "Lark",
-    "installed_at_label": "Installé {{when}}",
     "disconnect": "Déconnecter",
     "disconnecting": "Déconnexion…",
     "disconnect_confirm_title": "Déconnecter ce bot Lark ?",
@@ -1360,42 +1476,12 @@
     "disconnect_confirm_cancel": "Annuler",
     "toast_disconnected": "Bot Lark déconnecté",
     "toast_disconnect_failed": "Échec de la déconnexion",
-    "bind_button": "Connecter à Feishu / Lark",
-    "bind_button_title": "Associer {{agent}} à un bot Lark",
-    "bind_button_feishu": "Connecter Feishu",
-    "bind_button_lark": "Connecter Lark",
-    "bind_button_feishu_title": "Connecter {{agent}} à un bot Feishu (Chine)",
-    "bind_button_lark_title": "Connecter {{agent}} à un bot Lark (International)",
-    "agent_bot_connected_label": "Connecté à Lark",
-    "agent_bot_manage_link": "Gérer dans Lark",
-    "agent_bot_manage_tooltip": "Ouvrir la page d'application de ce bot dans Lark — gérer les portées, modifier le nom affiché, demander des permissions supplémentaires.",
-    "agent_bot_connected_label_feishu": "Connecté à Feishu",
-    "agent_bot_connected_label_lark": "Connecté à Lark",
     "agent_bot_manage_link_feishu": "Gérer dans Feishu",
     "agent_bot_manage_link_lark": "Gérer dans Lark",
-    "agent_bot_silent_hint": "Bot connecté mais silencieux ? Vérifiez que l'application envoie les événements via la connexion longue.",
     "agent_bot_silent_hint_link": "Dépannage",
-    "agent_bot_manage_tooltip_feishu": "Ouvrir la page d'application de ce bot dans Feishu — gérer les portées, modifier le nom affiché, demander des permissions supplémentaires.",
-    "agent_bot_manage_tooltip_lark": "Ouvrir la page d'application de ce bot dans Lark — gérer les portées, modifier le nom affiché, demander des permissions supplémentaires.",
-    "agent_bot_disconnect_tooltip": "Dissocier ce bot Lark de l'agent. Le bot cessera de recevoir les messages Lark.",
-    "install_dialog_title": "Connecter à Feishu / Lark",
-    "install_dialog_description": "Ouvrez Lark sur votre téléphone et scannez le code ci-dessous pour créer un bot Bot.",
-    "install_dialog_description_for_agent": "Scannez le code QR avec Feishu ou Lark pour créer un bot pour {{agent}}.",
-    "install_dialog_title_feishu": "Connecter à Feishu",
-    "install_dialog_title_lark": "Connecter à Lark",
-    "install_dialog_description_feishu": "Ouvrez Feishu sur votre téléphone et scannez le code ci-dessous pour créer un bot Bot.",
-    "install_dialog_description_lark": "Ouvrez Lark sur votre téléphone et scannez le code ci-dessous pour créer un bot Bot.",
-    "install_dialog_description_for_agent_feishu": "Scannez le code QR avec Feishu pour créer un bot pour {{agent}}.",
-    "install_dialog_description_for_agent_lark": "Scannez le code QR avec Lark pour créer un bot pour {{agent}}.",
     "install_starting": "Préparation du QR code…",
-    "install_scan_hint": "Lark → Scanner → autorisez le nouveau Bot.",
-    "install_open_link_fallback": "Ou touchez ici pour ouvrir dans Lark",
-    "install_success": "Bot associé. Envoyez-lui un message dans Feishu/Lark pour vérifier la réception.",
-    "install_success_toast": "Bot Lark installé",
     "install_open_link_fallback_feishu": "Ou touchez ici pour ouvrir dans Feishu",
     "install_open_link_fallback_lark": "Ou touchez ici pour ouvrir dans Lark",
-    "install_success_toast_feishu": "Bot Feishu installé",
-    "install_success_toast_lark": "Bot Lark installé",
     "install_close": "Fermer",
     "install_retry": "Scanner à nouveau",
     "install_poll_retry": "Micro-coupure réseau pendant la vérification de l'installation — nouvelle tentative.",
@@ -1408,6 +1494,47 @@
     "install_error_session_lost": "La session d'installation a expiré ou a été perdue. Scannez à nouveau pour recommencer.",
     "install_error_forbidden": "Vous n'avez plus la permission d'installer des bots Lark dans cet espace de travail. Demandez à un administrateur de l'espace de travail pour continuer.",
     "install_error_generic": "Échec de l'installation. Réessayez.",
+    "not_enabled_title": "Intégration Lark non activée",
+    "not_enabled_description_prefix": "Définissez",
+    "not_enabled_description_suffix": "sur le serveur pour permettre l'installation de bots Lark.",
+    "not_enabled_self_host_hint": "Auto-hébergement : voir le README du projet pour les détails.",
+    "connected_bots": "Bots connectés",
+    "empty_description_prefix": "Ouvrez un agent de cet espace de travail et cliquez sur",
+    "empty_description_cta": "Connecter à Feishu / Lark",
+    "empty_description_suffix": "pour lui installer un bot.",
+    "revoked_badge": "révoqué",
+    "region_lark": "Lark",
+    "installed_at_label": "Installé {{when}}",
+    "bind_button": "Connecter à Feishu / Lark",
+    "bind_button_title": "Associer {{agent}} à un bot Lark",
+    "bind_button_feishu": "Connecter Feishu",
+    "bind_button_lark": "Connecter Lark",
+    "bind_button_feishu_title": "Connecter {{agent}} à un bot Feishu (Chine)",
+    "bind_button_lark_title": "Connecter {{agent}} à un bot Lark (International)",
+    "agent_bot_connected_label": "Connecté à Lark",
+    "agent_bot_manage_link": "Gérer dans Lark",
+    "agent_bot_manage_tooltip": "Ouvrir la page d'application de ce bot dans Lark — gérer les portées, modifier le nom affiché, demander des permissions supplémentaires.",
+    "agent_bot_connected_label_feishu": "Connecté à Feishu",
+    "agent_bot_connected_label_lark": "Connecté à Lark",
+    "agent_bot_silent_hint": "Bot connecté mais silencieux ? Vérifiez que l'application envoie les événements via la connexion longue.",
+    "agent_bot_manage_tooltip_feishu": "Ouvrir la page d'application de ce bot dans Feishu — gérer les portées, modifier le nom affiché, demander des permissions supplémentaires.",
+    "agent_bot_manage_tooltip_lark": "Ouvrir la page d'application de ce bot dans Lark — gérer les portées, modifier le nom affiché, demander des permissions supplémentaires.",
+    "agent_bot_disconnect_tooltip": "Dissocier ce bot Lark de l'agent. Le bot cessera de recevoir les messages Lark.",
+    "install_dialog_title": "Connecter à Feishu / Lark",
+    "install_dialog_description": "Ouvrez Lark sur votre téléphone et scannez le code ci-dessous pour créer un bot Bot.",
+    "install_dialog_description_for_agent": "Scannez le code QR avec Feishu ou Lark pour créer un bot pour {{agent}}.",
+    "install_dialog_title_feishu": "Connecter à Feishu",
+    "install_dialog_title_lark": "Connecter à Lark",
+    "install_dialog_description_feishu": "Ouvrez Feishu sur votre téléphone et scannez le code ci-dessous pour créer un bot Bot.",
+    "install_dialog_description_lark": "Ouvrez Lark sur votre téléphone et scannez le code ci-dessous pour créer un bot Bot.",
+    "install_dialog_description_for_agent_feishu": "Scannez le code QR avec Feishu pour créer un bot pour {{agent}}.",
+    "install_dialog_description_for_agent_lark": "Scannez le code QR avec Lark pour créer un bot pour {{agent}}.",
+    "install_scan_hint": "Lark → Scanner → autorisez le nouveau Bot.",
+    "install_open_link_fallback": "Ou touchez ici pour ouvrir dans Lark",
+    "install_success": "Bot associé. Envoyez-lui un message dans Feishu/Lark pour vérifier la réception.",
+    "install_success_toast": "Bot Lark installé",
+    "install_success_toast_feishu": "Bot Feishu installé",
+    "install_success_toast_lark": "Bot Lark installé",
     "bound_label": "Associé",
     "inbound_pending": "Associé — en attente de vérification",
     "inbound_verified": "Réception des messages vérifiée",
@@ -1417,20 +1544,10 @@
   "slack": {
     "section_title": "Slack",
     "page_description": "Discutez avec les agents dans Slack ou créez une tâche avec /issue.",
-    "not_enabled_title": "Intégration Slack non activée",
-    "not_enabled_description_prefix": "Définissez",
-    "not_enabled_description_suffix": "sur le serveur pour permettre l'installation de bots Slack.",
-    "not_enabled_self_host_hint": "Auto-hébergement : voir le README du projet pour les détails.",
     "preview_title": "Installation Slack bientôt disponible",
     "preview_description": "Les connexions Slack ne sont pas configurées sur ce déploiement. Contactez votre administrateur.",
-    "connected_bots": "Bots connectés",
     "loading": "Chargement…",
     "empty_title": "Aucun bot connecté pour l'instant",
-    "empty_description_prefix": "Ouvrez un agent de cet espace de travail et cliquez sur",
-    "empty_description_cta": "Connecter Slack",
-    "empty_description_suffix": "pour lui installer un bot.",
-    "revoked_badge": "révoqué",
-    "installed_at_label": "Installé {{when}}",
     "disconnect": "Déconnecter",
     "disconnecting": "Déconnexion…",
     "disconnect_confirm_title": "Déconnecter ce bot Slack ?",
@@ -1438,19 +1555,29 @@
     "disconnect_confirm_cancel": "Annuler",
     "toast_disconnected": "Bot Slack déconnecté",
     "toast_disconnect_failed": "Échec de la déconnexion",
+    "connecting": "Ouverture de Slack…",
+    "byo_dialog_title": "Connecter un bot Slack",
+    "byo_bot_token_label": "Jeton du bot (xoxb-)",
+    "byo_app_token_label": "Jeton d'application (xapp-)",
+    "not_enabled_title": "Intégration Slack non activée",
+    "not_enabled_description_prefix": "Définissez",
+    "not_enabled_description_suffix": "sur le serveur pour permettre l'installation de bots Slack.",
+    "not_enabled_self_host_hint": "Auto-hébergement : voir le README du projet pour les détails.",
+    "connected_bots": "Bots connectés",
+    "empty_description_prefix": "Ouvrez un agent de cet espace de travail et cliquez sur",
+    "empty_description_cta": "Connecter Slack",
+    "empty_description_suffix": "pour lui installer un bot.",
+    "revoked_badge": "révoqué",
+    "installed_at_label": "Installé {{when}}",
     "bind_button": "Connecter Slack",
     "bind_button_title": "Connecter {{agent}} à un bot Slack",
-    "connecting": "Ouverture de Slack…",
     "connect_failed_toast": "Impossible de démarrer l'installation Slack",
     "agent_bot_connected_label": "Connecté à Slack",
     "agent_bot_disconnect_tooltip": "Dissocier ce bot Slack de l'agent. Le bot cessera de recevoir les messages Slack.",
     "agent_bot_manage_link": "Ouvrir dans Slack",
     "agent_bot_manage_tooltip": "Ouvrir l'espace de travail Slack de ce bot.",
-    "byo_dialog_title": "Connecter un bot Slack",
     "byo_video_cta": "Voir la démonstration de configuration",
     "byo_docs_link": "Pas à pas : connecter votre agent Multica à Slack",
-    "byo_bot_token_label": "Jeton du bot (xoxb-)",
-    "byo_app_token_label": "Jeton d'application (xapp-)",
     "byo_submit": "Connecter",
     "byo_submitting": "Connexion…",
     "byo_cancel": "Annuler",
@@ -1460,7 +1587,6 @@
   "dingtalk": {
     "section_title": "DingTalk",
     "page_description": "Discutez avec les agents dans DingTalk ou créez une tâche avec /issue.",
-    "agent_page_description": "Discutez avec cet agent dans DingTalk ou créez une tâche avec /issue.",
     "groups_title": "Groupes récents",
     "groups_description": "Un groupe apparaît lorsqu'un membre de l'espace de travail associe son compte DingTalk et y @mentionne ce bot. Les groupes actifs au cours des 90 derniers jours sont affichés par défaut.",
     "groups_loading": "Chargement des groupes…",
@@ -1471,7 +1597,6 @@
     "groups_error": "Impossible de charger les groupes DingTalk.",
     "groups_retry": "Réessayer",
     "group_untitled": "Groupe DingTalk sans titre",
-    "groups_count": "{{count}}",
     "conversation_id_label": "Identifiant de conversation du groupe DingTalk",
     "group_last_active": "Dernière activité {{time}}",
     "group_mentions_one": "{{count}} mention",
@@ -1486,19 +1611,9 @@
     "bot_identity_unavailable": "Identité indisponible",
     "bot_permission_tooltip_prefix": "Dans DingTalk Open Platform, accordez à l'application de ce bot la permission",
     "bot_permission_tooltip_suffix": ", puis @mentionnez de nouveau le bot dans un groupe DingTalk où il a été ajouté.",
-    "not_enabled_title": "Intégration DingTalk non activée",
-    "not_enabled_description_prefix": "Définissez",
-    "not_enabled_description_suffix": "pour activer les bots DingTalk.",
-    "not_enabled_self_host_hint": "Auto-hébergement : voir le README du projet pour les détails.",
-    "connections_title": "Bots connectés",
     "deleted_agent": "Agent supprimé",
     "loading": "Chargement…",
     "empty_title": "Aucun bot connecté pour l'instant",
-    "empty_description_prefix": "Ouvrez un agent de cet espace de travail et cliquez sur",
-    "empty_description_cta": "Connecter DingTalk",
-    "empty_description_suffix": "pour lui installer un bot.",
-    "revoked_badge": "révoqué",
-    "installed_at_label": "Installé {{when}}",
     "identity_label": "Identifiant de personnel associé : {{identity}}",
     "disconnect": "Déconnecter",
     "disconnecting": "Déconnexion…",
@@ -1507,14 +1622,26 @@
     "disconnect_confirm_cancel": "Annuler",
     "toast_disconnected": "Bot DingTalk déconnecté",
     "toast_disconnect_failed": "Échec de la déconnexion",
+    "byo_dialog_title": "Connecter un bot DingTalk",
+    "byo_appkey_label": "AppKey (identifiant client)",
+    "byo_appsecret_label": "AppSecret (secret client)",
+    "agent_page_description": "Discutez avec cet agent dans DingTalk ou créez une tâche avec /issue.",
+    "groups_count": "{{count}}",
+    "not_enabled_title": "Intégration DingTalk non activée",
+    "not_enabled_description_prefix": "Définissez",
+    "not_enabled_description_suffix": "pour activer les bots DingTalk.",
+    "not_enabled_self_host_hint": "Auto-hébergement : voir le README du projet pour les détails.",
+    "connections_title": "Bots connectés",
+    "empty_description_prefix": "Ouvrez un agent de cet espace de travail et cliquez sur",
+    "empty_description_cta": "Connecter DingTalk",
+    "empty_description_suffix": "pour lui installer un bot.",
+    "revoked_badge": "révoqué",
+    "installed_at_label": "Installé {{when}}",
     "bind_button": "Connecter DingTalk",
     "bind_button_title": "Connecter {{agent}} à un bot DingTalk",
     "agent_bot_connected_label": "Connecté à DingTalk",
     "agent_bot_disconnect_tooltip": "Dissocier ce bot DingTalk de l'agent. Le bot cessera de recevoir les messages DingTalk.",
-    "byo_dialog_title": "Connecter un bot DingTalk",
     "byo_docs_link": "Pas à pas : connecter votre agent Multica à DingTalk",
-    "byo_appkey_label": "AppKey (identifiant client)",
-    "byo_appsecret_label": "AppSecret (secret client)",
     "byo_submit": "Connecter",
     "byo_submitting": "Connexion…",
     "byo_cancel": "Annuler",
@@ -1595,21 +1722,11 @@
   "telegram": {
     "section_title": "Telegram",
     "page_description": "Discutez avec les agents dans Telegram ou créez une tâche avec /issue.",
-    "not_enabled_title": "Intégration Telegram non activée",
-    "not_enabled_description_prefix": "Définissez",
-    "not_enabled_description_suffix": "sur le serveur pour autoriser l'installation de bots Telegram.",
-    "not_enabled_self_host_hint": "Auto-hébergement : voir le README du projet pour le détail.",
     "preview_title": "Installation Telegram bientôt disponible",
     "preview_description": "Les connexions Telegram ne sont pas activées sur ce déploiement. Contactez votre administrateur.",
-    "connected_bots": "Bots connectés",
     "loading": "Chargement…",
     "load_failed": "Impossible de charger les installations Telegram",
     "empty_title": "Aucun bot connecté pour l'instant",
-    "empty_description_prefix": "Ouvrez un agent de cet espace de travail et cliquez sur",
-    "empty_description_cta": "Connecter Telegram",
-    "empty_description_suffix": "pour lui installer un bot.",
-    "revoked_badge": "révoqué",
-    "installed_at_label": "Installé {{when}}",
     "disconnect": "Déconnecter",
     "disconnecting": "Déconnexion…",
     "disconnect_confirm_title": "Déconnecter ce bot Telegram ?",
@@ -1617,6 +1734,17 @@
     "disconnect_confirm_cancel": "Annuler",
     "toast_disconnected": "Bot Telegram déconnecté",
     "toast_disconnect_failed": "La déconnexion a échoué",
+    "bot_token_label": "Jeton du bot",
+    "not_enabled_title": "Intégration Telegram non activée",
+    "not_enabled_description_prefix": "Définissez",
+    "not_enabled_description_suffix": "sur le serveur pour autoriser l'installation de bots Telegram.",
+    "not_enabled_self_host_hint": "Auto-hébergement : voir le README du projet pour le détail.",
+    "connected_bots": "Bots connectés",
+    "empty_description_prefix": "Ouvrez un agent de cet espace de travail et cliquez sur",
+    "empty_description_cta": "Connecter Telegram",
+    "empty_description_suffix": "pour lui installer un bot.",
+    "revoked_badge": "révoqué",
+    "installed_at_label": "Installé {{when}}",
     "bind_button": "Connecter Telegram",
     "bind_button_title": "Connecter {{agent}} à un bot Telegram",
     "agent_bot_connected_label": "Connecté à Telegram",
@@ -1626,7 +1754,6 @@
     "connect_dialog_title": "Connecter un bot Telegram",
     "connect_dialog_description": "Créez un bot avec @BotFather dans Telegram, puis collez son jeton ci-dessous. Le jeton est vérifié en direct et stocké chiffré.",
     "connect_docs_link": "Pas à pas : connecter votre agent Multica à Telegram",
-    "bot_token_label": "Jeton du bot",
     "connect_submit": "Connecter",
     "connect_submitting": "Connexion…",
     "connect_cancel": "Annuler",
@@ -1642,7 +1769,6 @@
     "connect_github": "Connecter GitHub",
     "choose_from_github": "Choisir depuis GitHub",
     "github_add_account_or_organization": "Ajouter un compte ou une organisation",
-    "github_not_configured": "La connexion GitHub n'est pas configurée pour ce déploiement.",
     "github_browse_not_configured": "Le parcours des dépôts exige GITHUB_APP_ID et GITHUB_APP_PRIVATE_KEY.",
     "github_connect_failed": "Impossible de connecter GitHub. Réessayez.",
     "github_installation_not_allowed": "Ce compte GitHub n'est pas autorisé sur ce déploiement.",
@@ -1666,10 +1792,8 @@
     "github_import_other": "Ajouter {{count}} dépôts",
     "save": "Enregistrer",
     "saving": "Enregistrement...",
-    "saved_hint": "Toutes les modifications sont enregistrées",
     "empty": "Aucun dépôt pour l'instant.",
     "edit_aria": "Modifier le dépôt",
-    "cancel_aria": "Annuler la modification",
     "delete_confirm_title": "Supprimer le dépôt ?",
     "delete_confirm_description": "Ce dépôt sera immédiatement retiré de l'espace de travail.",
     "delete_confirm_cancel": "Annuler",
@@ -1683,7 +1807,10 @@
     "url_label": "URL du dépôt",
     "description_label": "Description",
     "duplicate": "Ce dépôt est déjà ajouté.",
-    "actions_aria": "Actions pour {{url}}"
+    "actions_aria": "Actions pour {{url}}",
+    "github_not_configured": "La connexion GitHub n'est pas configurée pour ce déploiement.",
+    "saved_hint": "Toutes les modifications sont enregistrées",
+    "cancel_aria": "Annuler la modification"
   },
   "desktop": {
     "tabs": {
@@ -1850,7 +1977,6 @@
     "change_role": "Changer de rôle",
     "remove_action": "Retirer de l'espace de travail",
     "cannot_demote_last_owner_title": "Promouvez d'abord un autre membre propriétaire — un espace de travail doit conserver au moins un propriétaire.",
-    "cannot_demote_last_owner": "Impossible de rétrograder le dernier propriétaire",
     "roles": {
       "owner": {
         "label": "Propriétaire",
@@ -1943,7 +2069,15 @@
     "save_projects": "Enregistrer",
     "toast_projects_updated": "Projets mis à jour",
     "revoke_invitation_confirm": "Révoquer l'invitation",
-    "remove_member_confirm": "Retirer le membre"
+    "remove_member_confirm": "Retirer le membre",
+    "remove_member_seat_note": "Son siège payant reste disponible pour quelqu’un d’autre jusqu’au {{date}} et n’est plus facturé ensuite.",
+    "guest_paid_tag": "Pro et Business",
+    "guest_limit_usage": "{{used}} / {{limit}} invités",
+    "guest_limit_full_title": "Limite d'invités atteinte",
+    "guest_limit_full_description": "Cet espace de travail a atteint sa limite de {{limit}} invités, invitations d'invités en attente comprises. Ajoutez des sièges ou passez à un forfait supérieur pour en inviter davantage.",
+    "guest_limit_full_description_no_billing": "Cet espace de travail a atteint sa limite de {{limit}} invités, invitations d'invités en attente comprises. Révoquez une invitation d'invité en attente ou retirez un invité pour libérer une place.",
+    "toast_guest_limit_reached": "Cet espace de travail a atteint sa limite d'invités. Ajoutez des sièges ou passez à un forfait supérieur pour ajouter d'autres invités.",
+    "cannot_demote_last_owner": "Impossible de rétrograder le dernier propriétaire"
   },
   "integrations": {
     "status_connected": "Connecté",
@@ -2015,7 +2149,6 @@
     "agent_label": "Agent",
     "choose_agent": "Choisir un agent",
     "platform_label": "Plateforme",
-    "region_label": "Région",
     "method_label": "Méthode de connexion",
     "feishu": "Feishu (Chine)",
     "lark": "Lark (international)",
@@ -2026,7 +2159,8 @@
     "disconnect_failed": "Impossible de déconnecter le bot.",
     "disconnect_title": "Déconnecter le canal de messagerie ?",
     "disconnect_description": "Cet agent ne recevra plus de messages de {{platform}}.",
-    "agent_unavailable": "Agent indisponible"
+    "agent_unavailable": "Agent indisponible",
+    "region_label": "Région"
   },
   "mcp_usage": {
     "agent_count_one": "Utilisé par {{count}} agent",
@@ -2071,12 +2205,6 @@
     "rules": "Règles",
     "activity": "Activité",
     "disconnect": "Déconnecter",
-    "catalog_title": "Apps disponibles",
-    "catalog_label": "Apps que les membres peuvent ajouter",
-    "catalog_description": "Les apps sélectionnées ont des règles par défaut vérifiées. « Toutes les apps » ajoute tout ce que Multica peut connecter ; les actions que Multica ne sait pas classer demandent toujours d'abord. Une liste personnalisée n'autorise que les apps choisies.",
-    "catalog_all": "Toutes les apps",
-    "catalog_curated": "Sélection uniquement",
-    "catalog_custom": "Liste personnalisée",
     "toast_connected": "Compte connecté",
     "toast_connect_failed": "La connexion n'a pas abouti. Veuillez réessayer.",
     "toast_disconnected": "Déconnecté",
@@ -2087,11 +2215,11 @@
     "detail": {
       "team_title": "{{app}} · compte d'équipe",
       "personal_title": "{{app}} · mon compte",
-      "rules_description": "Ce que les agents peuvent faire avec ce compte. Le niveau d'un agent ne peut que les rendre plus stricts.",
-      "rules_read_only": "Seuls les admins de l'espace peuvent modifier les règles du compte d'équipe.",
       "default": "Par défaut : {{policy}}",
       "activity_empty": "Aucun appel pour l'instant.",
-      "activity_failed": "Impossible de charger l'activité."
+      "activity_failed": "Impossible de charger l'activité.",
+      "rules_description": "Ce que les agents peuvent faire avec ce compte. Le niveau d'un agent ne peut que les rendre plus stricts.",
+      "rules_read_only": "Seuls les admins de l'espace peuvent modifier les règles du compte d'équipe."
     },
     "classes": {
       "read": {
@@ -2400,7 +2528,13 @@
       "resumes": "Le connecter une fois répond à toutes ces demandes, et les exécutions en attente reprennent là où elles se sont arrêtées.",
       "decline_all": "Tout refuser",
       "open_app": "Ouvrir l'app"
-    }
+    },
+    "catalog_title": "Apps disponibles",
+    "catalog_label": "Apps que les membres peuvent ajouter",
+    "catalog_description": "Les apps sélectionnées ont des règles par défaut vérifiées. « Toutes les apps » ajoute tout ce que Multica peut connecter ; les actions que Multica ne sait pas classer demandent toujours d'abord. Une liste personnalisée n'autorise que les apps choisies.",
+    "catalog_all": "Toutes les apps",
+    "catalog_curated": "Sélection uniquement",
+    "catalog_custom": "Liste personnalisée"
   },
   "voice_input": {
     "description": "Dictez dans le chat, les commentaires et les réponses. La voix est transcrite sur cet ordinateur et ne le quitte jamais.",

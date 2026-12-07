@@ -838,7 +838,7 @@ func TestDeleteWorkspaceRestartsWhenALateChildWidensATaskPage(t *testing.T) {
 		t.Skip("database not available")
 	}
 	f := newWorkspaceDeletePathFixture(t, "late-restart")
-	parent := insertDeletePathTask(t, f.victimAgent, f.victimIssue, f.victimRuntime)
+	parent := insertDeletePathTask(t, f.neighbourAgent, f.victimIssue, f.neighbourRuntime)
 	s := &widenStarter{t: t, inner: testHandler.TxStarter, f: f, parent: parent, widenAttempts: 1}
 
 	rec := deleteVictimWorkspace(t, f, s)

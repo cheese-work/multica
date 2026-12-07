@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -1283,11 +1284,26 @@ func runAgentEnvGet(cmd *cobra.Command, args []string) error {
 
 	output, _ := cmd.Flags().GetString("output")
 	if output == "json" {
-		return cli.PrintJSON(os.Stdout, resp)
+		return cli.PrintJSON(os.Stdout, agentEnvForOutput(resp, false))
 	}
 
 	headers := []string{"KEY", "SOURCE"}
 	keys, _ := resp["keys"].([]any)
+	if len(keys) == 0 {
+		if env, ok := resp["custom_env"].(map[string]any); ok && len(env) > 0 {
+			names := make([]string, 0, len(env))
+			for k := range env {
+				names = append(names, k)
+			}
+			sort.Strings(names)
+			rows := make([][]string, 0, len(names))
+			for _, k := range names {
+				rows = append(rows, []string{k, agentEnvMaskedValue})
+			}
+			cli.PrintTable(os.Stdout, headers, rows)
+			return nil
+		}
+	}
 	rows := make([][]string, 0, len(keys))
 	for _, k := range keys {
 		m, _ := k.(map[string]any)
@@ -1295,6 +1311,29 @@ func runAgentEnvGet(cmd *cobra.Command, args []string) error {
 	}
 	cli.PrintTable(os.Stdout, headers, rows)
 	return nil
+}
+
+const agentEnvMaskedValue = "****"
+
+// agentEnvForOutput copies an /env response with every custom_env value
+// replaced by a fixed placeholder. The copy keeps the caller's response
+// intact, since runAgentEnvSet still reads it after printing.
+func agentEnvForOutput(resp map[string]any, reveal bool) map[string]any {
+	if reveal || resp == nil {
+		return resp
+	}
+	result := make(map[string]any, len(resp))
+	for key, value := range resp {
+		result[key] = value
+	}
+	if env, ok := result["custom_env"].(map[string]any); ok {
+		masked := make(map[string]any, len(env))
+		for key := range env {
+			masked[key] = agentEnvMaskedValue
+		}
+		result["custom_env"] = masked
+	}
+	return result
 }
 
 // runAgentEnvSet replaces an agent's custom_env wholesale via the
@@ -1316,6 +1355,7 @@ func runAgentEnvSet(cmd *cobra.Command, args []string) error {
 	if !ok {
 		return fmt.Errorf("specify the new env via --custom-env, --custom-env-stdin, or --custom-env-file (pass '{}' to clear)")
 	}
+	warnAgentEnvMaskedInput(os.Stderr, args[0], ce)
 
 	body := map[string]any{"custom_env": ce}
 
@@ -1329,12 +1369,31 @@ func runAgentEnvSet(cmd *cobra.Command, args []string) error {
 
 	output, _ := cmd.Flags().GetString("output")
 	if output == "json" {
-		return cli.PrintJSON(os.Stdout, result)
+		return cli.PrintJSON(os.Stdout, agentEnvForOutput(result, false))
 	}
 
 	env, _ := result["custom_env"].(map[string]any)
 	fmt.Printf("Env updated for agent %s (%d keys)\n", args[0], len(env))
 	return nil
+}
+
+// warnAgentEnvMaskedInput flags **** values in an `env set` payload. The
+// server keeps the target agent's existing value for such a key and drops
+// the key when the agent has none, so piping masked `env get` output from
+// one agent into another succeeds while preserving nothing new. Only key
+// names are printed, never values.
+func warnAgentEnvMaskedInput(w io.Writer, agentID string, ce map[string]string) {
+	var keys []string
+	for k, v := range ce {
+		if v == agentEnvMaskedValue {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return
+	}
+	sort.Strings(keys)
+	fmt.Fprintf(w, "Note: %s set to %s keep agent %s's existing value; keys that agent does not already have are dropped.\n", strings.Join(keys, ", "), agentEnvMaskedValue, agentID)
 }
 
 // runAgentEnvPatch is the key-scoped, optionally conditional counterpart of
@@ -1377,7 +1436,6 @@ func runAgentEnvPatch(cmd *cobra.Command, args []string) error {
 	fmt.Printf("Env patched for agent %s (%d keys, revision %v)\n", args[0], len(env), result["revision"])
 	return nil
 }
-
 // Helpers
 
 // parseCustomEnv parses the --custom-env flag value (a JSON object literal)

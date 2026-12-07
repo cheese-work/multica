@@ -50,6 +50,7 @@ import { removeCommentSubtree } from "@multica/core/issues/comment-deletion";
 import { toast } from "sonner";
 import { rejectInvalidAgentMentions, type InvalidMentionRejection } from "../invalid-agent-mentions-copy";
 import { useT } from "../../i18n";
+import { commentWriteErrorMessage } from "../comment-write-error";
 import { blockedShortReasonLabel } from "../blocked-trigger-copy";
 
 type TLCache = TimelineEntry[];
@@ -367,11 +368,7 @@ export function useIssueTimeline(issueId: string, userId?: string, focusCommentI
       } catch (err) {
         const rejected = rejectInvalidAgentMentions(err, content, t);
         if (rejected) return rejected;
-        toast.error(
-          err instanceof Error && err.message
-            ? err.message
-            : t(($) => $.comment.send_failed),
-        );
+        toast.error(commentWriteErrorMessage(err, t, t(($) => $.comment.send_failed)));
         return false;
       }
     },
@@ -395,11 +392,7 @@ export function useIssueTimeline(issueId: string, userId?: string, focusCommentI
       } catch (err) {
         const rejected = rejectInvalidAgentMentions(err, content, t);
         if (rejected) return rejected;
-        toast.error(
-          err instanceof Error && err.message
-            ? err.message
-            : t(($) => $.comment.send_reply_failed),
-        );
+        toast.error(commentWriteErrorMessage(err, t, t(($) => $.comment.send_reply_failed)));
         return false;
       }
     },
