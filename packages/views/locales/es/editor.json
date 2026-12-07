@@ -95,7 +95,11 @@
     "table_columns_other": "{{count}} columnas",
     "address": "Dirección",
     "address_hint": "?query",
-    "reload": "Recargar"
+    "reload": "Recargar",
+    "preparing_download": "Preparando archivo…",
+    "download_ready": "{{filename}} está listo",
+    "save_file": "Guardar",
+    "back": "Volver"
   },
   "link_hover": {
     "copy_link": "Copiar enlace",
@@ -153,7 +157,6 @@
     "in_progress": "Subiendo…",
     "interrupted": "Subida interrumpida: el archivo no se guardó. Adjúntalo de nuevo.",
     "remove": "Quitar",
-    "uploading_label": "Subiendo {{filename}}…",
     "failed_label": "No se ha podido subir {{filename}}"
   },
   "title_editor": {
@@ -318,5 +321,9 @@
   },
   "next_self_mention": {
     "label": "Next mention of me"
+  },
+  "plain_text": {
+    "notice": "Demasiado largo para darle formato; se muestra como texto sin formato.",
+    "download": "Descargar como .txt"
   }
 }

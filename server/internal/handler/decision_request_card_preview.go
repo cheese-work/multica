@@ -348,7 +348,10 @@ func (handler *Handler) envPatchPreview(ctx context.Context, action db.DecisionA
 	if err != nil {
 		return nil, err
 	}
-	existing := unmarshalCustomEnv(agent)
+	existing, err := handler.agentCustomEnv(agent)
+	if err != nil {
+		return nil, err
+	}
 	fields := []ActionPreviewField{{"Agent", agent.Name, agent.Name}}
 	setKeys := make([]string, 0, len(params.Set))
 	for key := range params.Set {
@@ -406,6 +409,10 @@ func (handler *Handler) agentCopyPreview(ctx context.Context, action db.Decision
 	if maxConcurrent == 0 {
 		maxConcurrent = agentconfig.DefaultMaxConcurrentTasks
 	}
+	customArgs, err := handler.agentCustomArgs(source)
+	if err != nil {
+		return nil, err
+	}
 	return []ActionPreviewField{
 		{"Agent", source.Name, params.Name},
 		{"Runtime", current.String(), runtimeLabel{id: target.ID, name: target.Name, provider: target.Provider}.String()},
@@ -414,7 +421,7 @@ func (handler *Handler) agentCopyPreview(ctx context.Context, action db.Decision
 		{"Model", orDefault(source.Model.String), orDefault(params.Model)},
 		{"Thinking level", orDefault(source.ThinkingLevel.String), orDefault(params.ThinkingLevel)},
 		{"Service tier", orDefault(source.ServiceTier.String), orDefault(params.ServiceTier)},
-		{"Custom args", orNone(strings.Join(unmarshalArgs(source.CustomArgs), " ")), orNone(strings.Join(params.CustomArgs, " "))},
+		{"Custom args", orNone(strings.Join(customArgs, " ")), orNone(strings.Join(params.CustomArgs, " "))},
 		{"Max concurrent tasks", fmt.Sprint(source.MaxConcurrentTasks), fmt.Sprint(maxConcurrent)},
 		{"Conversation starters", startersLabel(source.ConversationStarters), startersParamsLabel(params.ConversationStarters)},
 		{"Avatar", source.AvatarUrl.String, avatarLabel(params.AvatarURL)},
@@ -469,12 +476,6 @@ func orNone(value string) string {
 	return value
 }
 
-func unmarshalArgs(raw []byte) []string {
-	var args []string
-	_ = json.Unmarshal(raw, &args)
-	return args
-}
-
 func startersParamsLabel(starters []decisionaction.ConversationStarter) string {
 	parts := make([]string, len(starters))
 	for i, starter := range starters {
@@ -509,7 +510,7 @@ func (handler *Handler) runtimeForAction(ctx context.Context, workspaceID, runti
 	if err != nil {
 		return db.AgentRuntime{}, err
 	}
-	if !canUseRuntimeForAgent(member, runtime) {
+	if !service.RuntimeAllowsUser(runtime, member.UserID) {
 		return db.AgentRuntime{}, errors.New("the card's recipient cannot use the action's runtime")
 	}
 	return runtime, nil

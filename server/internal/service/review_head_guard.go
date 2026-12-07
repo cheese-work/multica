@@ -2,11 +2,13 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"strings"
 	"sync/atomic"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -64,19 +66,46 @@ func SetOnReviewRunSkipped(fn func(context.Context, ReviewRunSkipped)) {
 // with exactly one linked open PR; every other run starts as before. A read
 // error refuses nothing: the budget and stage guards still bound the run.
 func guardReviewHeadAnswered(ctx context.Context, q *db.Queries, issueID pgtype.UUID, target RunTarget) error {
-	if !target.ReviewRun || !target.AgentID.Valid || !(*reviewGuardAgents.Load())[util.UUIDToString(target.AgentID)] {
+	if !target.ReviewRun || !target.AgentID.Valid {
 		return nil
 	}
 	heads, err := q.ListIssueOpenPullRequestHeads(ctx, issueID)
 	if err != nil || len(heads) != 1 || heads[0] == "" {
 		return nil
 	}
+	// An invalidated same-head PASS holds every review-capable route, including
+	// reviewers outside the legacy configured reviewer set.
+	verdict, err := q.GetLatestIssueVerdict(ctx, issueID)
+	if err == nil && verdict.Action == "review_passed" {
+		var details struct {
+			HeadSHA string `json:"head_sha"`
+		}
+		if json.Unmarshal(verdict.Details, &details) == nil && details.HeadSHA == heads[0] {
+			broken, err := q.CountIssueVerdictBreaksSince(ctx, db.CountIssueVerdictBreaksSinceParams{IssueID: issueID, Since: verdict.CreatedAt})
+			if err != nil {
+				return err
+			}
+			if broken > 0 {
+				return skipReviewHead(ctx, issueID, target, heads[0])
+			}
+		}
+	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if !(*reviewGuardAgents.Load())[util.UUIDToString(target.AgentID)] {
+		return nil
+	}
 	answered, err := q.HasAgentVerdictForHead(ctx, db.HasAgentVerdictForHeadParams{IssueID: issueID, AgentID: target.AgentID, HeadSha: heads[0]})
 	if err != nil || !answered {
 		return nil
 	}
+	return skipReviewHead(ctx, issueID, target, heads[0])
+}
+
+func skipReviewHead(ctx context.Context, issueID pgtype.UUID, target RunTarget, head string) error {
 	if hook := onReviewRunSkipped.Load(); hook != nil {
-		event := ReviewRunSkipped{IssueID: issueID, Target: target, Head: heads[0]}
+		event := ReviewRunSkipped{IssueID: issueID, Target: target, Head: head}
 		goRunBudgetHook(func() { (*hook)(context.WithoutCancel(ctx), event) })
 	}
 	return ErrReviewHeadAnswered

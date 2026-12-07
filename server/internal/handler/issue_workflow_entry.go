@@ -37,7 +37,8 @@ import (
 //     enters the column it lands on only when the caller asks for it.
 //
 // Handoffs reuse assignment wholesale: the resolved handler goes through the
-// same permission gate as a hand-picked assignee, and the run starts through
+// same permission gate as a hand-picked assignee (a handler archived or gone
+// since the step was set hands off to nobody), and the run starts through
 // the same WillEnqueueRun predicate, with the step's brief as its handoff note.
 
 // workflowHandoff is a handoff an issue write triggers.
@@ -168,7 +169,7 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 				return nil, err
 			}
 		}
-		answered, err := invalidatedPassForHead(ctx, q, prev.ID, h.TaskService.ResolveIssueReviewSHA(ctx, prev.ID))
+		answered, err := invalidatedPassForHead(ctx, q, prev.ID, h.TaskService.TxScoped(q).ResolveIssueReviewSHA(ctx, prev.ID))
 		if err != nil {
 			return nil, err
 		}
@@ -216,7 +217,7 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 		return nil, nil
 	}
 	if entering == statusAgentReview {
-		answered, err := invalidatedPassForHead(ctx, q, prev.ID, h.TaskService.ResolveIssueReviewSHA(ctx, prev.ID))
+		answered, err := invalidatedPassForHead(ctx, q, prev.ID, h.TaskService.TxScoped(q).ResolveIssueReviewSHA(ctx, prev.ID))
 		if err != nil {
 			return nil, err
 		}
@@ -272,6 +273,13 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 			return nil, err
 		}
 		assigneeType, assigneeID, ok = issueworkflow.ResolveHandler(step, project, prev.CreatorType, prev.CreatorID, humans)
+		if ok && !caller.keepRetiredHandler && h.handoffTargetRetired(ctx, q, prev.WorkspaceID, assigneeType, assigneeID) {
+			if guard == nil || entering != statusAgentReview || step.Handler.Type != issueworkflow.HandlerAgent {
+				ok = false
+				assigneeType = ""
+				assigneeID = pgtype.UUID{}
+			}
+		}
 	}
 	sticky, err := issueworkflow.StickyStepAssignee(ctx, q, prev.WorkspaceID, prev.ID, entering)
 	if err != nil {
@@ -405,7 +413,10 @@ func (h *Handler) recoverInvalidatedPass(ctx context.Context, q *db.Queries, pre
 	// The blocked handler is selected from the workflow, independent of the
 	// assignee in the rejected request. Clear the touched bit to avoid the
 	// assignee early return during this normalized hold.
-	hand, err := h.decideWorkflowHandoff(ctx, q, prev, params, statusExplicit, false, enterOnMove, caller)
+	hand, err := h.decideWorkflowHandoff(ctx, q, prev, params, true, false, true, caller)
+	if err == nil && hand == nil {
+		return nil, &reviewHeadAnsweredError{cause: cause, reason: "workflow has no resolvable blocked handler"}
+	}
 	if hand != nil {
 		hand.reviewHeadAnswered = cause
 		hand.suppressRun = repeated
@@ -636,7 +647,7 @@ func (h *Handler) createHandoffResolver(r *http.Request, workspaceID, creatorTyp
 			return pgtype.Text{}, pgtype.UUID{}, err
 		}
 		assigneeType, assigneeID, ok := issueworkflow.ResolveHandler(step, project, creatorType, creatorID, humans)
-		if !ok {
+		if !ok || h.handoffTargetRetired(ctx, h.Queries, project.WorkspaceID, assigneeType, assigneeID) {
 			return pgtype.Text{}, pgtype.UUID{}, nil
 		}
 		assignee := pgtype.Text{String: assigneeType, Valid: true}
@@ -713,6 +724,32 @@ func (h *Handler) reassertedRunOutcome(ctx context.Context, issue db.Issue, star
 		return []CommentTriggerOutcome{stageQueueDeferredOutcome(issue)}
 	}
 	return []CommentTriggerOutcome{assigneeOutcome(issue, DispatchBlocked, ReasonInternalError)}
+}
+
+// handoffTargetRetired reports whether a resolved handler can no longer take
+// work: an archived agent or squad, a squad without an active leader, or a
+// user who left the workspace. The step then behaves like a relative handler
+// with nobody to resolve to.
+func (h *Handler) handoffTargetRetired(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID, assigneeType string, assigneeID pgtype.UUID) bool {
+	switch assigneeType {
+	case "agent":
+		agent, err := q.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: assigneeID, WorkspaceID: workspaceID})
+		return errors.Is(err, pgx.ErrNoRows) || (err == nil && agent.ArchivedAt.Valid)
+	case "squad":
+		squad, err := q.GetSquadInWorkspace(ctx, db.GetSquadInWorkspaceParams{ID: assigneeID, WorkspaceID: workspaceID})
+		if err != nil {
+			return errors.Is(err, pgx.ErrNoRows)
+		}
+		if squad.ArchivedAt.Valid {
+			return true
+		}
+		leader, err := q.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: squad.LeaderID, WorkspaceID: workspaceID})
+		return errors.Is(err, pgx.ErrNoRows) || (err == nil && leader.ArchivedAt.Valid)
+	case "member":
+		_, err := q.GetMemberByUserAndWorkspace(ctx, db.GetMemberByUserAndWorkspaceParams{UserID: assigneeID, WorkspaceID: workspaceID})
+		return errors.Is(err, pgx.ErrNoRows)
+	}
+	return false
 }
 
 // workflowStepMoved shares the step guard with the claim brief so a run is
@@ -906,6 +943,10 @@ type workflowCaller struct {
 	// another workflow hands the issue to the new workflow's handler even when
 	// the status key does not change (CHE-7669).
 	enterCurrent bool
+	// keepRetiredHandler keeps a retired step handler in place so callers like
+	// resumeBlocked surface ErrAgentArchived instead of silently restoring the
+	// step without a run.
+	keepRetiredHandler bool
 }
 
 // HandoffAssigneeRequest is the assignee a status move names for its handoff.
@@ -1023,7 +1064,7 @@ func (h *Handler) writeWillRun(r *http.Request, actorType, actorID string, prev 
 			StatusChanged:      prev.Status != next.Status,
 			EnteredHandoffStep: handoff,
 		},
-		h.issueTriggerWriteProbe(r, actorType, actorID, next),
+		h.issueTriggerWriteProbe(r, actorType, actorID, uuidToString(next.WorkspaceID), next),
 	)
 	return willRun
 }

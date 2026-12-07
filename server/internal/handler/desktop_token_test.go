@@ -13,7 +13,7 @@ import (
 
 func TestIssueDesktopTokenProvenance(test *testing.T) {
 	agentID := createHandlerTestAgent(test, "desktop-token", []byte("[]"))
-	protected := middleware.Auth(testHandler.Queries, nil, provenanceCloudVerifier(test), nil)(RequireHumanActor(http.HandlerFunc(testHandler.IssueDesktopToken)))
+	protected := middleware.Auth(testHandler.Queries, nil, nil)(RequireHumanActor(http.HandlerFunc(testHandler.IssueDesktopToken)))
 	for source, token := range provenanceCredentials(test, agentID) {
 		for _, transport := range []string{"bearer", "cookie", "cookie_without_csrf"} {
 			test.Run(source+"/"+transport, func(test *testing.T) {
@@ -34,7 +34,9 @@ func TestIssueDesktopTokenProvenance(test *testing.T) {
 					}
 				}
 				want := http.StatusForbidden
-				if source == "interactive_jwt" && transport != "cookie_without_csrf" {
+				if source == "cloud_pat" && transport != "cookie_without_csrf" {
+					want = http.StatusUnauthorized
+				} else if source == "interactive_jwt" && transport != "cookie_without_csrf" {
 					want = http.StatusOK
 				}
 				response := testutil.Call(test, protected.ServeHTTP, request).Want(want)
@@ -64,7 +66,7 @@ func TestDesktopEmailAndBrowserHandoffReadChat(test *testing.T) {
 	if claims := provenanceJWTClaims(test, login.Token); claims["amr"] != "interactive" {
 		test.Fatalf("native desktop email-code token claims = %v", claims)
 	}
-	protected := middleware.Auth(testHandler.Queries, nil, nil, nil)(RequireHumanActor(http.HandlerFunc(testHandler.IssueDesktopToken)))
+	protected := middleware.Auth(testHandler.Queries, nil, nil)(RequireHumanActor(http.HandlerFunc(testHandler.IssueDesktopToken)))
 	for _, path := range []string{"native_desktop_email", "browser_email_handoff", "already_signed_in_handoff"} {
 		test.Run(path, func(test *testing.T) {
 			token := login.Token
@@ -96,7 +98,7 @@ func TestDesktopEmailAndBrowserHandoffReadChat(test *testing.T) {
 				request := withChatTestWorkspaceCtx(test, newRequest(http.MethodGet, "/api/chat/sessions", nil))
 				request = withURLParam(request, "sessionId", sessionID)
 				request.Header.Set("Authorization", "Bearer "+token)
-				authenticated := middleware.Auth(testHandler.Queries, nil, nil, nil)(endpoint)
+				authenticated := middleware.Auth(testHandler.Queries, nil, nil)(endpoint)
 				testutil.Call(test, authenticated.ServeHTTP, request).Want(http.StatusOK)
 			}
 		})

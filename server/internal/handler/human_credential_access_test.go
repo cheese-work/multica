@@ -14,7 +14,6 @@ import (
 func TestHumanCredentialsReachOwnChatAndInboxRoutes(test *testing.T) {
 	agentID := createHandlerTestAgent(test, "human-credential-access", []byte("[]"))
 	credentials := provenanceCredentials(test, agentID)
-	verifier := provenanceCloudVerifier(test)
 
 	routes := []struct {
 		name    string
@@ -29,7 +28,7 @@ func TestHumanCredentialsReachOwnChatAndInboxRoutes(test *testing.T) {
 			handler: testHandler.ListChatSessions,
 			want: map[string]int{
 				"interactive_jwt": http.StatusOK, "cli_jwt": http.StatusOK, "pat": http.StatusOK,
-				"cloud_pat": http.StatusForbidden,
+				"cloud_pat": http.StatusUnauthorized,
 			},
 		},
 		{
@@ -45,7 +44,7 @@ func TestHumanCredentialsReachOwnChatAndInboxRoutes(test *testing.T) {
 			name: "create chat session", method: http.MethodPost, path: "/api/chat/sessions",
 			body:    map[string]string{"agent_id": agentID, "title": "human credential access"},
 			handler: testHandler.CreateChatSession,
-			want:    map[string]int{"interactive_jwt": http.StatusCreated, "cloud_pat": http.StatusForbidden},
+			want:    map[string]int{"interactive_jwt": http.StatusCreated, "cloud_pat": http.StatusUnauthorized},
 		},
 	}
 	for _, route := range routes {
@@ -55,7 +54,7 @@ func TestHumanCredentialsReachOwnChatAndInboxRoutes(test *testing.T) {
 				req.Header.Set("Authorization", "Bearer "+credentials[caller])
 				// A forged source must not matter: the middleware re-derives it.
 				req.Header.Set("X-Actor-Source", "interactive_jwt")
-				protected := middleware.Auth(testHandler.Queries, nil, verifier, nil)(route.handler)
+				protected := middleware.Auth(testHandler.Queries, nil, nil)(route.handler)
 				testutil.Call(test, protected.ServeHTTP, req).Want(want)
 			})
 		}

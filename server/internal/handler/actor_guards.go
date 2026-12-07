@@ -7,8 +7,12 @@ import (
 	"github.com/multica-ai/multica/server/internal/dispatch"
 )
 
+// humanActorOnlyMessage is what an agent relays to its user when it hits a
+// human-only route, so it names who has to act.
+const humanActorOnlyMessage = "only a person signed in to Multica can do this, not an agent run or machine token; ask the user to do it themselves in Multica"
+
 // RequireHumanActor rejects machine credentials on human-only route groups.
-// Auth strips client-supplied X-Actor-Source and stamps task_token or cloud_pat;
+// Auth strips client-supplied X-Actor-Source and stamps task_token;
 // that authoritative header distinguishes a machine acting for its human owner.
 // resolveActor classifies workspace authorship and is not this authorization gate.
 //
@@ -18,7 +22,7 @@ import (
 func RequireHumanActor(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isMachineCredentialActor(r) {
-			writeError(w, http.StatusForbidden, "this endpoint is only available to human actors")
+			writeError(w, http.StatusForbidden, humanActorOnlyMessage)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -39,7 +43,7 @@ func RequireHumanOrTaskToken(next http.Handler) http.Handler {
 }
 
 // RequireInteractiveSession admits only an interactive web or desktop session.
-// A PAT, cloud PAT, cli_jwt and task token all read as another actor source, and
+// A PAT, cli_jwt and task token all read as another actor source, and
 // Auth overwrites any client-supplied X-Actor-Source, so a forged header fails
 // here too. For routes that spend budget, which no credential an agent host can
 // read may authorize (CHE-2798 S1a).
@@ -51,6 +55,13 @@ func RequireInteractiveSession(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// actsAsAgent reports whether r is held to the agent rules that guard secrets
+// (custom_env, mcp_config, agent MCP bindings). A machine credential counts
+// even when resolveActor attributed the request to its owner.
+func actsAsAgent(r *http.Request, actorType string) bool {
+	return actorType == "agent" || isMachineCredentialActor(r)
 }
 
 // isMachineCredentialActor centralizes the authoritative actor-source check so
