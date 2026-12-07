@@ -35,7 +35,6 @@ const SIGNAL = /^Adoption signal:\s*(.*)$/i;
 const BASE = /^Adoption base:\s*(.*)$/i;
 const TARGET = /^Adoption target:\s*(.*)$/i;
 const OLD_PATH = /^Adoption old-path:\s*(.*)$/i;
-const ISSUE_KEY = /^(?:Closes|Fixes|Resolves|Refs)\s+([A-Z][A-Z0-9]*-\d+)\b/im;
 const HOSTS = ["X99", "MBP", "C00"];
 const MARKER = /<!-- agent-adoption-daily: sha:([0-9a-f]{40}) -->/;
 const MODE_MARKER = /<!-- agent-adoption-mode: instruction=(\d+) missing=(\d+) total=(\d+) -->/;
@@ -48,7 +47,8 @@ const AGENT_SURFACE = [
   /^server\/internal\/handler\/agent\.go$/,
   /^server\/internal\/issueworkflow\/(?!.*_test\.go$)/,
 ];
-const FLAG = /(\w+)\.(?:Persistent)?Flags\(\)\.\w+\((?:&[\w.]+,\s*)?"([a-z][a-z0-9-]*)"/;
+const FLAG = /(\w+)\.(?:Persistent)?Flags\(\)\.(String|Bool|Int|StringSlice|StringArray)(P|Var|VarP)?\((.*)\)/;
+const hasFlagDefinitions = (diff) => diff.split("\n").some((line) => line.startsWith("+") && !line.startsWith("+++") && FLAG.test(line));
 
 const short = (sha) => sha.slice(0, 12);
 
@@ -130,25 +130,90 @@ export function checkAgentFacing(body, paths) {
   return errors.map((error) => `${error} ${RERUN}`);
 }
 
-// Added `<recv>.Flags()` / `.PersistentFlags()` lines of a Go diff. A `fooBarCmd` receiver names its
-// command ("foo bar"); `rootCmd` is the top level; any other receiver (`cmd`, `c`, `command`) falls
-// back to the file name (`cmd_issue_label.go` -> "issue label"), which the issue body asks to verify.
-export function newCliFlags(diff) {
+function cobraCommands(sourceFiles) {
+  const sources = Object.values(sourceFiles ?? {}).join("\n");
+  if (!sources) throw new Error("CLI flag definitions need immutable Cobra source");
+  const commands = new Map();
+  for (const match of sources.matchAll(/\b(?:var\s+)?(\w+)\s*(?::=|=)\s*&cobra\.Command\s*\{([^}]*)\}/gs)) {
+    const use = /\bUse\s*:\s*"([^"]+)"/.exec(match[2])?.[1].trim().split(/\s+/)[0];
+    if (!use) continue;
+    const paths = commands.get(match[1]) ?? new Set();
+    paths.add(use);
+    commands.set(match[1], paths);
+  }
+  const loopCommands = new Map();
+  for (const match of sources.matchAll(/\bfor\s+(?:\w+\s*,\s*)?(\w+)\s*:=\s*range\s+\[\]\*cobra\.Command\s*\{([^}]*)\}/g)) {
+    loopCommands.set(match[1], [...match[2].matchAll(/\b(\w+)\b/g)].map((item) => item[1]));
+  }
+  const parents = new Map();
+  for (const match of sources.matchAll(/\b(\w+)\.AddCommand\(([^)]*)\)/g)) {
+    for (const child of match[2].matchAll(/\b(\w+)\b/g)) {
+      for (const name of loopCommands.get(child[1]) ?? [child[1]]) {
+        const owners = parents.get(name) ?? new Set();
+        owners.add(match[1]);
+        parents.set(name, owners);
+      }
+    }
+  }
+  const resolveOne = (name, stack = new Set()) => {
+    if (name === "rootCmd") return "";
+    const uses = commands.get(name);
+    if (!uses || uses.size !== 1 || stack.has(name)) return null;
+    const use = [...uses][0];
+    const owners = parents.get(name);
+    if (!owners || owners.size !== 1) return null;
+    const parent = [...owners][0];
+    const parentPath = resolveOne(parent, new Set([...stack, name]));
+    return parentPath === null ? null : [parentPath, use].filter(Boolean).join(" ");
+  };
+  return (name) => {
+    const candidates = loopCommands.get(name) ?? [name];
+    const paths = candidates.map((candidate) => resolveOne(candidate));
+    return paths.some((path) => path === null) ? null : [...new Set(paths)];
+  };
+}
+
+function goArguments(text) {
+  const args = [];
+  let start = 0;
+  let depth = 0;
+  let quoted = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') quoted = false;
+    } else if (char === '"') quoted = true;
+    else if (char === "(" || char === "[" || char === "{") depth++;
+    else if (char === ")" || char === "]" || char === "}") depth--;
+    else if (char === "," && depth === 0) { args.push(text.slice(start, i).trim()); start = i + 1; }
+  }
+  args.push(text.slice(start).trim());
+  return args;
+}
+
+// Added pflag registrations only. Resolve command names from the immutable Cobra source tree.
+export function newCliFlags(diff, sourceFiles) {
   const flags = [];
+  let resolve;
   let file = "";
   for (const line of diff.split("\n")) {
     if (line.startsWith("+++ ")) file = line.slice(4).replace(/^b\//, "");
     if (!line.startsWith("+") || line.startsWith("+++")) continue;
     const match = FLAG.exec(line);
     if (!match) continue;
-    const [, receiver, flag] = match;
-    const named = /^(\w+)Cmd$/.exec(receiver)?.[1];
-    const command = named === "root" ? ""
-      : named ? named.replace(/([A-Z])/g, " $1").toLowerCase()
-      : /([^/]*?)\.go$/.exec(file)?.[1].replace(/^cmd_/, "").replaceAll("_", " ") ?? "";
-    flags.push({ command, flag });
+    const [, receiver, kind, variant, args] = match;
+    const nameIndex = variant === "Var" || variant === "VarP" ? 1 : 0;
+    const flag = /^"([a-z][a-z0-9-]*)"$/.exec(goArguments(args)[nameIndex])?.[1];
+    if (!flag || (nameIndex === 1 && !/^\s*&[\w.]+\s*,/.test(args)) || (kind === "StringArray" && variant)) continue;
+    resolve ??= cobraCommands(sourceFiles);
+    const commands = resolve(receiver);
+    if (commands === null) throw new Error(`cannot resolve Cobra command for ${receiver} in ${file}`);
+    flags.push(...commands.map((command) => ({ command, flag })));
   }
-  return flags;
+  return [...new Map(flags.map((item) => [`${item.command}\0${item.flag}`, item])).values()];
 }
 
 // Only an explicit `Agent-facing: yes` counts. A missing field on an agent surface is the PR check's job (pr-guards.yml).
@@ -175,9 +240,9 @@ export function buildDaily({ prev, next, prs, seen = new Set(), repo = "cheese-w
   const instruction = ownerRows.filter(({ pr }) => /^instruction:/i.test(parseAdoptionMode(pr.body).mode ?? "")).length;
   const missing = ownerRows.length - instruction;
   const previousCount = previousTally ? `${previousTally.instruction + previousTally.missing} of ${previousTally.total}` : "not recorded";
-  const flags = agentPrs.flatMap(({ pr }) => newCliFlags(pr.diff ?? ""));
+  const flags = agentPrs.flatMap(({ pr }) => newCliFlags(pr.diff ?? "", pr.cobraSource));
   const readback = flags.length === 0
-    ? ["No new CLI flags in this range. No host readback needed."]
+    ? ["No new CLI flags in this range."]
     : [
         "Run each command on the host itself and paste the result. The command path comes from the Go variable name; correct it if the flag sits elsewhere.",
         "",
@@ -231,7 +296,7 @@ function cliBuild(prs, repo) {
     if (!/^[0-9a-f]{40}$/.test(pr.mergeCommit ?? "")) throw new Error(`PR #${pr.number} changes CLI source but has no merge commit to check hosts against`);
     return `\`${pr.mergeCommit.slice(0, 10)}\``;
   });
-  const command = `\`"$MULTICA_CLI_PATH" version\`, then \`gh api repos/${repo}/compare/<merge>...<host commit> --jq .status\``;
+  const command = `\`"$MULTICA_CLI_PATH" version\`, then \`git merge-base --is-ancestor <merge> <host commit>\` (exit 0 PASS, 1 behind, other exits or missing objects UNKNOWN/error)`;
   return [
     "## CLI build per host",
     `These PRs change CLI source: ${prs.map((pr, i) => `#${pr.number} (${merges[i]})`).join(", ")}. Run on each host; paste the commit and the compare result for every listed merge commit.`,
@@ -247,8 +312,12 @@ function cliBuild(prs, repo) {
 
 // One PR: the `- #N` line (lastAdoption reads PR numbers from it) and its indented signal, base, target and result lines.
 function prRow({ pr, adoptionItem, spec, next }) {
+  const linkedIssues = [...new Set([...String(pr.body ?? "").matchAll(/^(?:Closes|Fixes|Resolves|Refs)\s+([A-Z][A-Z0-9]*-\d+)\b/gim)].map((match) => match[1]))];
+  const linkedIssue = linkedIssues.length === 1 ? linkedIssues[0] : null;
   const missing = ["signal", "base", "target"].filter((key) => !spec[key]).map((key) => `no ${key} line`);
-  const key = ISSUE_KEY.exec(pr.body ?? "")?.[1] ?? "<KEY-N>";
+  if (linkedIssues.length === 0) missing.push("no linked feature issue");
+  else if (linkedIssues.length > 1) missing.push("ambiguous linked feature issues");
+  const key = linkedIssue ?? "<KEY-N>";
   const mode = parseAdoptionMode(pr.body).mode ?? "missing";
   return [
     `- #${pr.number} ${pr.title} — agents change: ${adoptionItem ?? "not stated"} — owner: ${pr.author}`,
@@ -259,7 +328,7 @@ function prRow({ pr, adoptionItem, spec, next }) {
     ...(spec.oldPath ? [`  - old path (optional, never enough alone): ${spec.oldPath}`] : []),
     missing.length > 0
       ? `  - result: unknown — reason: ${missing.join(", ")}`
-      : "  - result: pending — the window opens at the `deployed` write of the issue",
+      : `  - result: pending — the feature delivery issue ${key} owns the deployed write and adoption window; W5a feature metadata is required`,
     `  - result line: ADOPTION-RESULT feature=pr-${pr.number} issue=${key} deployed_sha=${next} window_start=<UTC> window_end=<UTC> verdict=<PASS|FAIL|unknown>`,
   ];
 }
@@ -323,9 +392,22 @@ export function daily(deps) {
   const relation = deps.relation(prev, next);
   if (relation !== "ahead") throw new Error(`C00 runs ${short(next)}, which is ${relation} the checkpoint ${short(prev)}, not a descendant (rollback or unrelated revision); nothing opened`);
   deps.ready(next);
-  const plan = buildDaily({ prev, next, prs: deps.collectPrs(prev, next), seen, repo: deps.repo, previousTally });
+  const prs = deps.collectPrs(prev, next);
+  const plan = buildDaily({ prev, next, prs, seen, repo: deps.repo, previousTally });
   if (!plan.issue) return { log: plan.log, created: null };
-  return { log: plan.log, created: deps.create({ title: plan.title, body: plan.body }) };
+  return { log: plan.log, created: deps.create({ title: plan.title, body: plan.body, dueDate: dueDateICT(deps.now?.() ?? new Date(), estimate(plan.prs.length, plan.prs.some((number) => prs.find((pr) => pr.number === number)?.diff ?? ""))) }) };
+}
+
+export function dueDateICT(now, estimateHours) {
+  const [year, month, day] = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Bangkok", year: "numeric", month: "2-digit", day: "2-digit" }).format(now).split("-").map(Number);
+  const cursor = new Date(Date.UTC(year, month - 1, day));
+  const days = Math.max(1, Math.ceil(estimateHours / 4));
+  let added = 0;
+  while (added < days) {
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+    if (cursor.getUTCDay() !== 0 && cursor.getUTCDay() !== 6) added++;
+  }
+  return cursor.toISOString().slice(0, 10);
 }
 
 const gh = (...args) => execFileSync("gh", args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
@@ -352,7 +434,7 @@ function prCliDiff(number, repo) {
 // All reads go through the GitHub API: the checkout on an agent host is shallow and blobless, so local diffs fetch
 // one blob at a time (about 1.5 s each). One `gh pr list` read gives bodies and paths (first 100 files per PR); a
 // PR's diff is read only when it is agent-facing.
-function collectPrs(prev, next, repo) {
+export function collectPrs(prev, next, repo) {
   const since = gh("api", `repos/${repo}/commits/${prev}`, "--jq", ".commit.committer.date").trim().slice(0, 10);
   const listed = new Map(
     JSON.parse(gh("pr", "list", "--repo", repo, "--state", "merged", "--search", `merged:>=${since}`, "--limit", "1000", "--json", "number,title,body,author,files,mergeCommit"))
@@ -368,9 +450,61 @@ function collectPrs(prev, next, repo) {
   return [...numbers].filter((n) => listed.has(n)).sort((a, b) => a - b).map((n) => {
     const pr = listed.get(n);
     const out = { number: n, title: pr.title, author: pr.author, body: pr.body ?? "", paths: pr.paths, mergeCommit: pr.mergeCommit, diff: "" };
-    if (classify(out)) out.diff = prCliDiff(n, repo);
+    if (classify(out)) {
+      out.diff = prCliDiff(n, repo);
+      if (hasFlagDefinitions(out.diff)) out.cobraSource = cobraSource(pr.mergeCommit, repo, out.diff);
+    }
     return out;
   });
+}
+
+const cobraCache = new Map();
+function cobraSource(commit, repo, diff) {
+  const cacheKey = `${commit}:${diff}`;
+  if (cobraCache.has(cacheKey)) return cobraCache.get(cacheKey);
+  const tree = JSON.parse(gh("api", `repos/${repo}/git/trees/${commit}?recursive=1`));
+  if (tree.truncated || !Array.isArray(tree.tree)) throw new Error(`Cobra source tree is incomplete at ${commit}`);
+  const paths = new Map(tree.tree.filter((item) => item.type === "blob" && /^server\/cmd\/multica\/.*\.go$/.test(item.path) && !item.path.endsWith("_test.go")).map((item) => [item.path, item.sha]));
+  const files = {};
+  const pending = new Set([
+    "server/cmd/multica/main.go",
+    ...[...diff.matchAll(/^\+\+\+ b\/(server\/cmd\/multica\/[^\n]+\.go)$/gm)].map((match) => match[1]),
+  ]);
+  const targets = [...diff.matchAll(/^\+(?!\+).*?(\w+)\.(?:Persistent)?Flags\(\)\.(?:String|Bool|Int|StringSlice|StringArray)(?:P|Var|VarP)?\(/gm)].map((match) => match[1]);
+  const read = (path) => {
+    if (files[path] !== undefined) return;
+    const sha = paths.get(path);
+    if (!sha) throw new Error(`cannot locate Cobra source file ${path} at ${commit}`);
+    const blob = JSON.parse(gh("api", `repos/${repo}/git/blobs/${sha}`));
+    if (blob.encoding !== "base64") throw new Error(`unsupported Cobra source encoding for ${path} at ${commit}`);
+    files[path] = Buffer.from(blob.content, "base64").toString("utf8");
+  };
+  for (const path of pending) read(path);
+  const snake = (name) => name.replace(/Cmd$/, "").replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2").replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+  const commandFile = (name) => name === "rootCmd" ? "server/cmd/multica/main.go" : `server/cmd/multica/cmd_${snake(name)}.go`;
+  const resolvedTargets = new Set();
+  while (targets.length) {
+    const target = targets.pop();
+    if (resolvedTargets.has(target)) continue;
+    resolvedTargets.add(target);
+    const loops = Object.values(files).flatMap((source) => [...source.matchAll(/\bfor\s+(?:\w+\s*,\s*)?(\w+)\s*:=\s*range\s+\[\]\*cobra\.Command\s*\{([^}]*)\}/g)].filter((match) => match[1] === target).flatMap((match) => [...match[2].matchAll(/\b(\w+)\b/g)].map((item) => item[1])));
+    if (loops.length) {
+      targets.push(...loops);
+      continue;
+    }
+    const path = commandFile(target);
+    const declared = Object.values(files).some((source) => new RegExp(`\\b(?:var\\s+)?${target}\\s*(?::=|=)\\s*&cobra\\.Command`).test(source));
+    if (!declared) read(path);
+    const source = Object.values(files).join("\n");
+    const loopCommands = new Map([...source.matchAll(/\bfor\s+(?:\w+\s*,\s*)?(\w+)\s*:=\s*range\s+\[\]\*cobra\.Command\s*\{([^}]*)\}/g)]
+      .map((match) => [match[1], [...match[2].matchAll(/\b(\w+)\b/g)].map((item) => item[1])]));
+    for (const match of source.matchAll(/\b(\w+)\.AddCommand\(([^)]*)\)/g)) {
+      const children = [...match[2].matchAll(/\b(\w+)\b/g)].map((item) => item[1]);
+      if (children.some((child) => child === target || loopCommands.get(child)?.includes(target))) targets.push(match[1]);
+    }
+  }
+  cobraCache.set(cacheKey, files);
+  return files;
 }
 
 const c00Url = (env, path) => `${(env.C00_API_URL || DEFAULT_C00_API_URL).replace(/\/$/, "")}${path}`;
@@ -430,7 +564,7 @@ export function main(argv, env) {
   if (mode === "daily") {
     const repo = arg(argv, "repo");
     const dry = argv.includes("--dry-run");
-    const multica = (...args) => execFileSync("multica", args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+    const multica = (...args) => execFileSync(multicaExecutable(env), args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
     const out = daily({
       liveShort: () => liveShort(env),
       resolve: (shortSha) => gh("api", `repos/${repo}/commits/${shortSha}`, "--jq", ".sha").trim(),
@@ -440,12 +574,12 @@ export function main(argv, env) {
       ready: (next) => ready(next, env),
       repo,
       collectPrs: (prev, next) => collectPrs(prev, next, repo),
-      create: ({ title, body }) => {
+      create: ({ title, body, dueDate }) => {
         if (dry) return `(dry run) ${title}\n${body}`;
         const file = join(mkdtempSync(join(tmpdir(), "adoption-")), "body.md");
         writeFileSync(file, body);
         // Project, assignee and Readiness at creation (CHE-466).
-        const created = multica("issue", "create", "--title", title, "--description-file", file, "--allow-external-file",
+        const created = multica("issue", "create", "--title", title, "--description-file", file, "--allow-external-file", "--due-date", dueDate,
           "--project", arg(argv, "project"), "--assignee-id", arg(argv, "assignee-id"), "--status", "todo",
           "--property", "Readiness=ready", "--output", "json");
         return JSON.parse(created).identifier;
@@ -458,6 +592,8 @@ export function main(argv, env) {
   console.error("usage: agent-adoption.mjs check --event <file> --files <list> [--body <file>] | daily --repo <owner/repo> --project <id> --assignee-id <id> --initial-sha <sha> [--dry-run]");
   return 2;
 }
+
+export const multicaExecutable = (env) => env.MULTICA_CLI_PATH || "multica";
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   process.exitCode = main(process.argv.slice(2), process.env);
