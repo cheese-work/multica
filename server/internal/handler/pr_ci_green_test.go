@@ -435,6 +435,26 @@ func TestAPISameHeadInvalidatedPassHasActionableOutcome(t *testing.T) {
 	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id=$1 AND action='review_head_answered' AND details->>'head_sha'=$2`, fx.child.ID, head); n != 1 {
 		t.Fatalf("same-assignee review entry recorded %d holds, want the original single hold", n)
 	}
+	// Batch writes share the workflow entry resolver and must not bypass the
+	// hold when they reassert the current reviewer and status.
+	if _, err := testPool.Exec(context.Background(), `UPDATE issue SET status='agent_review' WHERE id=$1`, fx.child.ID); err != nil {
+		t.Fatal(err)
+	}
+	code, batch, raw := batchUpdate(t, map[string]any{
+		"issue_ids": []string{fx.child.ID},
+		"updates": map[string]any{
+			"status": "agent_review", "assignee_type": "agent", "assignee_id": reviewer,
+		},
+	})
+	if code != http.StatusOK || batch.Updated != 1 {
+		t.Fatalf("same-assignee review batch = %d %s, want 200 with one updated issue", code, raw)
+	}
+	if got, _, _ := issueStatusAndAssignee(t, fx.child.ID); got != "blocked" {
+		t.Fatalf("same-assignee review batch left the issue at %s, want the configured incident hold", got)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id=$1 AND status IN ('queued','running')`, fx.child.ID); n != firstTasks {
+		t.Fatalf("same-assignee review batch changed active reconciliation tasks from %d to %d", firstTasks, n)
+	}
 }
 
 func TestCIGreenDoesNotAdvanceUnflaggedStep(t *testing.T) {
