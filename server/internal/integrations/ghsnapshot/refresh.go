@@ -311,7 +311,9 @@ func (manager *Manager) Start(ctx context.Context) {
 		go manager.worker(ctx)
 	}
 	go manager.sweepLoop(ctx)
-	go manager.checksWatchLoop(ctx)
+	if manager.checksWatchInterval > 0 {
+		go manager.checksWatchLoop(ctx)
+	}
 }
 
 // Enqueue schedules a refresh for a PR address. Repeated events coalesce, but
@@ -479,6 +481,7 @@ func (manager *Manager) process(ctx context.Context, addr address) {
 	anyApplied := false
 	anyOpenApplied := false
 	staleOpen := false
+	anyOpenUnapplied := false
 	var commitRead commitRead
 	for _, row := range rows {
 		staleOpen = staleOpen || (snap.Closed && (row.State == "open" || row.State == "draft"))
@@ -488,6 +491,9 @@ func (manager *Manager) process(ctx context.Context, addr address) {
 			continue
 		}
 		if !applied {
+			if row.State == "open" || row.State == "draft" {
+				anyOpenUnapplied = true
+			}
 			continue
 		}
 		anyApplied = true
@@ -509,14 +515,14 @@ func (manager *Manager) process(ctx context.Context, addr address) {
 		}
 	}
 
-	// Chase only while the snapshot is undecided AND a write proved that an
-	// open PR row still exists on this head. If the head advanced, its webhook
-	// owns the next refresh; if the row was removed, nothing remains to refresh.
-	// Replica lag can instead make rows empty; that omission is recovered by the
-	// bounded TTL sweep for an open/draft PR or by a later page-view refresh, so
-	// it must not start a chase without having observed current row state. A
-	// logged write failure is likewise left to those later triggers.
-	if anyApplied && anyOpenApplied && !snap.Decided() {
+	// Chase while the snapshot is undecided AND a write proved an open PR row
+	// still exists on this head. Also chase (bounded) when an open/draft PR row
+	// rejected the write due to a head-SHA mismatch and no trailing webhook
+	// refresh is already queued: right after pull_request.synchronize, GitHub's
+	// REST API can transiently return the previous head SHA, so without a chase
+	// the PR would wait for the next sweep. If the row was deleted or closed,
+	// the next fetch observes empty/closed rows and stops immediately.
+	if (anyApplied && anyOpenApplied && !snap.Decided()) || (!anyApplied && anyOpenUnapplied && !manager.hasTrailing(addr)) {
 		manager.scheduleChase(addr)
 	} else {
 		manager.mu.Lock()
@@ -784,6 +790,12 @@ func (manager *Manager) scheduleRetry(addr address, delay time.Duration) {
 	})
 }
 
+func (manager *Manager) hasTrailing(addr address) bool {
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	return manager.trailing[addr]
+}
+
 func (manager *Manager) sweepLoop(ctx context.Context) {
 	if !sleepCtx(ctx, manager.catchUp) {
 		return
@@ -810,6 +822,7 @@ func (manager *Manager) sweepOnce(ctx context.Context) {
 	manager.sweepUndecided(ctx)
 	manager.sweepRecheck(ctx)
 	manager.sweepConflictWatched(ctx)
+	manager.sweepChecksWatched(ctx)
 	manager.sweepClosedReplays(ctx)
 	for _, fn := range manager.extraSweeps {
 		fn(ctx)
@@ -907,6 +920,9 @@ func (manager *Manager) sweepUndecided(ctx context.Context) {
 // interval (300 an hour at the defaults); with more open PRs than that it
 // falls behind the TTL. Raise sweepMaxRows when the logged age keeps climbing.
 func (manager *Manager) sweepRecheck(ctx context.Context) {
+	if manager.queries == nil {
+		return
+	}
 	now := manager.now()
 	rows, err := manager.queries.ClaimGitHubPRsDueForRecheck(ctx, db.ClaimGitHubPRsDueForRecheckParams{
 		OlderThan:       tsFromTime(now.Add(-manager.recheckTTL)),
@@ -935,6 +951,9 @@ func (manager *Manager) sweepRecheck(ctx context.Context) {
 // before, only PRs of an issue with a "wake on merge conflict" rule). A decided snapshot leaves the undecided sweep, yet a direct push to
 // the base branch can make it conflicting with no event for the PR itself.
 func (manager *Manager) sweepConflictWatched(ctx context.Context) {
+	if manager.queries == nil {
+		return
+	}
 	manager.mu.Lock()
 	after := manager.watchAfter
 	manager.mu.Unlock()
@@ -979,12 +998,13 @@ func (manager *Manager) checksWatchLoop(ctx context.Context) {
 	}
 }
 
-// sweepChecksWatched re-fetches open PRs with running checks that an enabled
-// "wake when checks finish" rule waits on, once their snapshot is checksWatchTTL
-// old. It is the safety net for a check_suite webhook that never arrived or a
-// refresh that stalled (CHE-5313): the snapshot catches up on its own and the
-// rule fires on its next poll.
+// sweepChecksWatched keeps the PRs watched by an active "checks finished"
+// wakeup (issue or chat) fresh on a tighter TTL, covering missed CI webhooks,
+// rate-limit pauses, zero-check initial snapshots, and same-head re-runs.
 func (manager *Manager) sweepChecksWatched(ctx context.Context) {
+	if manager.queries == nil {
+		return
+	}
 	manager.mu.Lock()
 	after := manager.checksWatchAfter
 	manager.mu.Unlock()

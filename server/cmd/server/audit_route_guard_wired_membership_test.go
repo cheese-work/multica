@@ -16,4 +16,7 @@ func init() {
 		auditedRoutes[route] = kind
 		delete(auditPendingL5b, route)
 	}
+	const memberProjects = "PUT /api/workspaces/{id}/members/{memberId}/projects"
+	auditExemptRoutes[memberProjects] = "guest project visibility update from upstream v0.14.1; audit kind not yet wired (follow-up)"
+	delete(auditPendingL5b, memberProjects)
 }

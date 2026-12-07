@@ -226,7 +226,7 @@ func TestDecisionRequestCoreRefusals(test *testing.T) {
 
 func TestDecisionRequestCoreSpoofedProvenance(test *testing.T) {
 	fixture := newRequestCoreFixture(test, false)
-	protected := middleware.Auth(testHandler.Queries, nil, provenanceCloudVerifier(test), nil)(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	protected := middleware.Auth(testHandler.Queries, nil, nil)(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		_, err := testHandler.createDecisionRequest(request, fixture.issue, fixture.input())
 		var refusal decisionIntentRefusal
 		if !errors.As(err, &refusal) {
@@ -239,7 +239,11 @@ func TestDecisionRequestCoreSpoofedProvenance(test *testing.T) {
 		test.Run(source, func(test *testing.T) {
 			request := fixture.request()
 			request.Header.Set("Authorization", "Bearer "+token)
-			testutil.Call(test, protected.ServeHTTP, request).Want(http.StatusForbidden)
+			want := http.StatusForbidden
+			if source == "cloud_pat" {
+				want = http.StatusUnauthorized
+			}
+			testutil.Call(test, protected.ServeHTTP, request).Want(want)
 			fixture.assertCounts(test, 0)
 		})
 	}

@@ -27,6 +27,7 @@ type runSandboxInput struct {
 	BrokerSocket               string // runBrk.Socket, "" without a broker
 	BrokerShimDir              string
 	EgressSocket               string
+	CredentialSocket           string
 	NoDaemonAPI                bool
 	DaemonExe                  string
 	Repos                      []runSandboxRepo
@@ -82,7 +83,7 @@ func buildRunSandboxSpec(in runSandboxInput) (sandbox.Spec, []string) {
 		WorkDir: in.WorkDir, TempDir: in.TempDir, Home: in.Home,
 		CodexHome: in.CodexHome, ClaudeConfigDir: in.ClaudeConfigDir,
 		ReadOnly: ro, Env: env,
-		EgressSocket: in.EgressSocket, BrokerSocket: in.BrokerSocket, NoDaemonAPI: in.NoDaemonAPI,
+		EgressSocket: in.EgressSocket, BrokerSocket: in.BrokerSocket, CredentialSocket: in.CredentialSocket, NoDaemonAPI: in.NoDaemonAPI,
 	}, notes
 }
 

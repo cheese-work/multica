@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -501,6 +502,63 @@ func TestArgsBindBrokerSocket(t *testing.T) {
 			t.Errorf("unset BrokerSocket must leave Env alone, got %s", kv)
 		}
 	}
+}
+
+func TestArgsBindCredentialGatewaySocket(t *testing.T) {
+	l := newLayout(t)
+	dir, err := os.MkdirTemp("/tmp", "cg-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "gateway.sock")
+	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	spec := Spec{WorkDir: l.work, TempDir: l.tmp, Home: l.home, Argv: []string{"/bin/true"}, NoDaemonAPI: true,
+		Env: []string{"OPENAI_API_KEY=multica-task-gateway-only", "OPENAI_BASE_URL=https://untrusted.invalid", "NO_PROXY=bad", "no_proxy=bad"}, CredentialSocket: sock}
+	args, err := newLauncher().Args(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(args, " ")
+	if want := "--ro-bind " + filepath.Dir(sock) + " " + credentialDir; !strings.Contains(joined, want) {
+		t.Fatalf("args lack credential socket bind %q:\n%s", want, joined)
+	}
+	got := spec.environ()
+	if !hasEnv(got, "OPENAI_API_KEY=multica-task-gateway-only") {
+		t.Fatalf("placeholder was removed: %v", got)
+	}
+	if !hasEnv(got, "OPENAI_BASE_URL=http://127.0.0.1:3129/v1") {
+		t.Fatalf("credential endpoint was not pinned: %v", got)
+	}
+	if !hasEnv(got, "MULTICA_CREDENTIAL_GATEWAY_SOCKET="+credentialDir+"/gateway.sock") {
+		t.Fatalf("credential socket env was not rewritten: %v", got)
+	}
+	for _, want := range []string{"NO_PROXY=127.0.0.1,localhost", "no_proxy=127.0.0.1,localhost"} {
+		if !hasEnv(got, want) {
+			t.Errorf("missing %q: %v", want, got)
+		}
+	}
+	for _, kv := range got {
+		if strings.HasPrefix(strings.ToUpper(kv), "NO_PROXY=") && kv != "NO_PROXY=127.0.0.1,localhost" && kv != "no_proxy=127.0.0.1,localhost" {
+			t.Errorf("conflicting proxy bypass: %s", kv)
+		}
+	}
+}
+
+func hasEnv(env []string, want string) bool {
+	for _, value := range env {
+		if value == want {
+			return true
+		}
+	}
+	return false
 }
 
 func TestArgsAllowsCodexPackagesButDeniesCodexSecrets(t *testing.T) {

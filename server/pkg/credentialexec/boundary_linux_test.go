@@ -3,12 +3,73 @@ package credentialexec
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestGatewayRequiresPlaceholderForAllowedRoutes(test *testing.T) {
+	for _, tc := range []struct {
+		name, provider, method, path, authorization, apiKey string
+		want                                                bool
+	}{
+		{"codex placeholder", "codex", "POST", "/v1/responses", "Bearer " + NativePlaceholder, "", true},
+		{"claude api key placeholder", "claude", "POST", "/v1/messages", "", NativePlaceholder, true},
+		{"missing placeholder", "codex", "POST", "/v1/responses", "", "", false},
+		{"wrong placeholder", "claude", "POST", "/v1/messages", "", "real-secret", false},
+		{"unapproved route", "codex", "POST", "/v1/exfiltrate", "Bearer " + NativePlaceholder, "", false},
+	} {
+		test.Run(tc.name, func(test *testing.T) {
+			request := httptest.NewRequest(tc.method, tc.path, nil)
+			request.Header.Set("Authorization", tc.authorization)
+			request.Header.Set("X-Api-Key", tc.apiKey)
+			got := allowedGatewayRequest(tc.provider, request) && hasGatewayPlaceholder(tc.provider, request)
+			if got != tc.want {
+				test.Fatalf("gateway authorization = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGatewaySubstitutesOnlyApprovedPlaceholderRoutes(test *testing.T) {
+	type forwardedRequest struct{ authorization, path string }
+	forwarded := make(chan forwardedRequest, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		forwarded <- forwardedRequest{request.Header.Get("Authorization"), request.URL.Path}
+		writer.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+	target, err := url.Parse(upstream.URL + "/v1")
+	if err != nil {
+		test.Fatal(err)
+	}
+	transport := &http.Transport{Proxy: nil}
+	defer transport.CloseIdleConnections()
+	boundary := &Boundary{spec: Spec{Binding: Binding{TaskID: "00000000-0000-4000-8000-000000000001"}, Provider: "codex"}}
+	handler := gatewayHandler(boundary, GatewayCredential{Key: "real-secret"}, target, transport)
+
+	request := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	request.Header.Set("Authorization", "Bearer "+NativePlaceholder)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	got := <-forwarded
+	if response.Code != http.StatusNoContent || got.authorization != "Bearer real-secret" || got.path != "/v1/responses" {
+		test.Fatalf("approved route: status=%d authorization=%q path=%q", response.Code, got.authorization, got.path)
+	}
+
+	request = httptest.NewRequest(http.MethodPost, "/v1/exfiltrate", nil)
+	request.Header.Set("Authorization", "Bearer "+NativePlaceholder)
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusForbidden || len(forwarded) != 0 {
+		test.Fatalf("unapproved route: status=%d, upstream calls=%d", response.Code, len(forwarded))
+	}
+}
 
 func TestCredentialExecutionPreparationAndRefusal(test *testing.T) {
 	root := test.TempDir()

@@ -3,10 +3,45 @@ package handler
 import (
 	"context"
 	"net/http"
+	"sort"
 	"testing"
 
 	"github.com/multica-ai/multica/server/internal/testutil"
 )
+
+func TestListProviderBreakersActiveProviders(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	ws := dbfx.Workspace(t, "breaker union", "breaker-union-"+workflowTestSuffix())
+	dbfx.Member(t, ws, testUserID, "owner")
+	f := testutil.New(testPool, ws, testUserID)
+	f.Agent(t, "active", "", testutil.Cols{"model": "gpt-5.5"})
+	f.Agent(t, "duplicate", "", testutil.Cols{"model": "gpt-5.5"})
+	f.Agent(t, "archived", "", testutil.Cols{"model": "gemini-4-carbon-high", "archived_at": testutil.Raw("now()")})
+	f.Agent(t, "unresolved", "", testutil.Cols{"model": "unresolved-che-11594"})
+	dbfx.Exec(t, `INSERT INTO provider_breaker (workspace_id, provider, state) VALUES ($1, 'unknown', 'open'), ($1, 'anthropic', 'open')`, ws)
+	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM provider_breaker WHERE workspace_id=$1`, ws) })
+	req := withURLParams(newRequest("GET", "/api/workspaces/"+ws+"/provider-breakers", nil), "id", ws)
+	req.Header.Set("X-Workspace-ID", ws)
+	var out struct {
+		Breakers []providerBreakerResponse `json:"breakers"`
+	}
+	testutil.Call(t, testHandler.ListProviderBreakers, req).Want(http.StatusOK).JSON(&out)
+	if len(out.Breakers) != 2 {
+		t.Fatalf("breakers=%+v, want anthropic and openai", out.Breakers)
+	}
+	if !sort.SliceIsSorted(out.Breakers, func(i, j int) bool { return out.Breakers[i].Provider < out.Breakers[j].Provider }) {
+		t.Fatalf("not sorted: %+v", out.Breakers)
+	}
+	if out.Breakers[0].Provider != "anthropic" || out.Breakers[0].State != "open" {
+		t.Fatalf("persisted breaker=%+v", out.Breakers[0])
+	}
+	b := out.Breakers[1]
+	if b.Provider != "openai" || b.State != "closed" || b.FailureCount != 0 || b.TripEvidence == nil || len(b.TripEvidence) != 0 {
+		t.Fatalf("synthesized breaker=%+v", b)
+	}
+}
 
 // seedProviderBreaker inserts a breaker row in state and removes it and its audit rows afterwards.
 func seedProviderBreaker(t *testing.T, provider, state string) {
