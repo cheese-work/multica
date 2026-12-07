@@ -202,6 +202,9 @@ func TestReviewWakeupSkippedWhenAgentAlreadyAnsweredHead(t *testing.T) {
 		c, agentID := reviewCase(t, 4649008)
 		linkPR(t, c.issueID, 4649008, headOld)
 		agentSays(t, c, agentID, verdictFor("PASS", headOld))
+		dbfx.Exec(t, `UPDATE issue SET status='blocked' WHERE id=$1`, c.issueID)
+		dbfx.Exec(t, `UPDATE issue SET status='in_progress' WHERE id=$1`, c.issueID)
+		dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, action, details) VALUES ($1, $2, 'system', 'status_changed', '{"from":"blocked","to":"in_progress"}'::jsonb)`, testWorkspaceID, c.issueID)
 		fire(t, c, agentID)
 		if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id=$1`, c.issueID); n != 0 {
 			t.Fatalf("wakeup started %d runs on an answered head, want none", n)
