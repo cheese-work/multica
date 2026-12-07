@@ -3,10 +3,10 @@
 ## Reproducibility
 
 - Approved plan input: `plan-r2.md`, SHA-256 `44114823b6fdcff5f3f0d84ff6eae048f2cf221887534f6b8d7a50438d48da1e`.
-- Repository: `cheese-work/multica`, default branch `main`.
+- Repository: default branch `main`.
 - Refreshed `origin/main`: `c5196083134ea5a476124d1914c6a52a8b330775` (2026-12-07).
 - Working branch started at the same SHA; `origin/main...HEAD` was `0 0` before edits.
-- Dotfiles reference: `cheese-work/multica-dotfiles` at `5ef71f7b09a9a2fee596ec9a33a25115f20f0a92`.
+- Related configuration source: `5ef71f7b09a9a2fee596ec9a33a25115f20f0a92`.
 - Existing project review gates: none; the live project description is empty.
 
 ## Slice 1 check record
@@ -125,7 +125,7 @@ before the remote write.
 - The test command is
   `cd server && go test ./internal/handler -run 'TestUpload(TextSecretGuardContract|TextCredentialRefusedBeforeStorage|TextCredentialFilenameRefusedBeforeStorage)$' -count=1`.
 - Test outcome: the sandbox attempt failed before compilation because the Go
-  wrapper could not create `/mnt/ssd2/x99-go-jobs/slots/slot-0`. The permitted
+  wrapper could not create its configured job-slot directory. The permitted
   foreground run exited 1: clean upload passed; content refusal returned 200,
   created one row and one object, and did not echo the synthetic value;
   filename refusal returned 200, created one row and one object, and exposed
@@ -260,7 +260,7 @@ go test ./internal/handler -run 'Test(SendChatMessageCredentialGuardAuthorizedAn
 ```
 
 Result: the sandbox attempt exited 1 before compilation because the Go wrapper
-could not create `/mnt/ssd2/x99-go-jobs/slots/slot-0` (read-only filesystem).
+could not create its configured job-slot directory (read-only filesystem).
 The approved foreground rerun compiled and exited 1, as expected before guard
 implementation. `TestUploadTextSecretGuardContract` and
 `TestSettingsPatchAppliesNamedKeysOnly` passed. The authorized member comment
@@ -303,9 +303,9 @@ Governed settings trace:
 
 Receipts:
 
-- Parent `delivery_stop` metadata lookup returned `key not found`; the latest parent delivery checkpoint says delivery is not stopped and no new Cheese instruction changes delivery.
+- Parent `delivery_stop` metadata lookup returned `key not found`; the latest parent delivery checkpoint says delivery is not stopped and no new owner instruction changes delivery.
 - `git diff --check` passed after the contract test addition.
-- Focused command: `go test ./internal/handler -run 'Test(SettingsPatchAppliesNamedKeysOnly|SettingsPatchCredentialRefusedBeforeDecisionEffects|UploadTextSecretGuardContract|UploadTextCredentialRefusedBeforeStorage|UploadTextCredentialFilenameRefusedBeforeStorage)$' -count=1`. The sandbox attempt failed before compilation because the managed wrapper could not create `/mnt/ssd2/x99-go-jobs/slots/slot-0` (read-only filesystem). The final foreground run compiled and exited 1 as expected: clean upload and authorized named-key settings update passed; content refusal returned HTTP 200 with one attachment row and one stored object; filename refusal returned HTTP 200 with one row and one object and echoed the synthetic filename; settings refusal returned HTTP 201, echoed the synthetic value, and recorded one decision request and one action. No literal test credential is stored in source fixtures.
+- Focused command: `go test ./internal/handler -run 'Test(SettingsPatchAppliesNamedKeysOnly|SettingsPatchCredentialRefusedBeforeDecisionEffects|UploadTextSecretGuardContract|UploadTextCredentialRefusedBeforeStorage|UploadTextCredentialFilenameRefusedBeforeStorage)$' -count=1`. The sandbox attempt failed before compilation because the managed wrapper could not create its configured job-slot directory (read-only filesystem). The final foreground run compiled and exited 1 as expected: clean upload and authorized named-key settings update passed; content refusal returned HTTP 200 with one attachment row and one stored object; filename refusal returned HTTP 200 with one row and one object and echoed the synthetic filename; settings refusal returned HTTP 201, echoed the synthetic value, and recorded one decision request and one action. No literal test credential is stored in source fixtures.
 - Exact field search `rg -n -i 'secret_guard|rule_ids|policy_version|applied_digest' packages apps server/cmd server/internal/handler server/internal/service server/internal/daemon -g '!**/*test*' -g '!**/builtin_skills/**'` returned 0 matches (confirmed by `wc -l`). Exact upstream search `git grep -n -i -E 'secret_guard|gitleaks|secret-scan|progress_secrets|pkg/redact' origin/upstream-main -- server packages apps .github scripts` found existing `pkg/redact` consumers and WeCom `progress_secrets.go`, but not the new policy-field names. The upstream package diff remains 7 files, 365 insertions, 335 deletions.
 - NOT-RUN: issue/comment/chat final-write refusal; upload quota/hash/revision no-effect readback; chat replay/race; batch per-item behavior; daemon/broker; supported OS qualification; integrated runtime acceptance. UI remains held pending design approval and its approved merge SHA.
 
@@ -388,7 +388,7 @@ go test ./internal/handler -run 'Test(SettingsPatchAppliesNamedKeysOnly|Settings
 
 Result: exit 0 (`ok github.com/multica-ai/multica/server/internal/handler
 4.413s`). `git diff --check` exited 0. The first sandbox test attempt exited 1
-before compilation because `/mnt/ssd2/x99-go-jobs/slots/slot-0` was read-only;
+before compilation because the configured job-slot directory was read-only;
 the focused rerun with the permitted managed Go job-slot access produced the
 results above.
 

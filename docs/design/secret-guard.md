@@ -158,7 +158,7 @@ settings and decision patch paths, daemon synchronization, the broker, CLI,
 and managed-worktree commit/push paths. This proposal does not claim runtime
 coverage or a successful red/green test before implementation.
 
-The next design state is approved only after reviewer and Cheese review of
+The next design state is approved only after reviewer and project-owner review of
 this exact content. Record the merged design SHA on the issue before step 11
 UI work. The project has no `Review gates:` line. No OS is qualified by this
 document; unavailable real-path proof remains NOT-RUN or blocked.
