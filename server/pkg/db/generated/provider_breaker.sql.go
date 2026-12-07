@@ -166,6 +166,16 @@ func (q *Queries) EnsureProviderBreaker(ctx context.Context, arg EnsureProviderB
 	return err
 }
 
+const ensureUnresolvedProviderRelease = `-- name: EnsureUnresolvedProviderRelease :exec
+INSERT INTO unresolved_provider_release (workspace_id) VALUES ($1)
+ON CONFLICT (workspace_id) DO NOTHING
+`
+
+func (q *Queries) EnsureUnresolvedProviderRelease(ctx context.Context, workspaceID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, ensureUnresolvedProviderRelease, workspaceID)
+	return err
+}
+
 const getProviderBreaker = `-- name: GetProviderBreaker :one
 SELECT pb.workspace_id, pb.provider, pb.state, pb.opened_at, pb.next_probe_at, pb.cool_off_s, pb.canary_task_id, pb.trip_evidence, pb.last_5xx_at, pb.last_success_at, pb.version, pb.canary_cool_off_s, pb.next_canary_at, pb.canary_starts, pb.last_release_at, pb.drain_cutoff_at, (
     (pb.next_probe_at IS NULL OR pb.next_probe_at <= now())
@@ -229,6 +239,25 @@ func (q *Queries) GetProviderBreaker(ctx context.Context, arg GetProviderBreaker
 		&i.LastReleaseAt,
 		&i.DrainCutoffAt,
 		&i.ProbeDue,
+	)
+	return i, err
+}
+
+const getUnresolvedProviderRelease = `-- name: GetUnresolvedProviderRelease :one
+SELECT workspace_id, canary_task_id, canary_cool_off_s, next_canary_at, canary_starts, last_release_at, version FROM unresolved_provider_release WHERE workspace_id = $1
+`
+
+func (q *Queries) GetUnresolvedProviderRelease(ctx context.Context, workspaceID pgtype.UUID) (UnresolvedProviderRelease, error) {
+	row := q.db.QueryRow(ctx, getUnresolvedProviderRelease, workspaceID)
+	var i UnresolvedProviderRelease
+	err := row.Scan(
+		&i.WorkspaceID,
+		&i.CanaryTaskID,
+		&i.CanaryCoolOffS,
+		&i.NextCanaryAt,
+		&i.CanaryStarts,
+		&i.LastReleaseAt,
+		&i.Version,
 	)
 	return i, err
 }
@@ -759,6 +788,40 @@ func (q *Queries) SaveProviderReleaseState(ctx context.Context, arg SaveProvider
 		arg.LastReleaseAt,
 		arg.WorkspaceID,
 		arg.Provider,
+		arg.ExpectedVersion,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const saveUnresolvedProviderRelease = `-- name: SaveUnresolvedProviderRelease :execrows
+UPDATE unresolved_provider_release
+SET canary_task_id = $1, canary_cool_off_s = $2,
+    next_canary_at = $3, canary_starts = $4::timestamptz[],
+    last_release_at = $5, version = version + 1
+WHERE workspace_id = $6 AND version = $7
+`
+
+type SaveUnresolvedProviderReleaseParams struct {
+	CanaryTaskID    pgtype.UUID          `json:"canary_task_id"`
+	CanaryCoolOffS  int32                `json:"canary_cool_off_s"`
+	NextCanaryAt    pgtype.Timestamptz   `json:"next_canary_at"`
+	CanaryStarts    []pgtype.Timestamptz `json:"canary_starts"`
+	LastReleaseAt   pgtype.Timestamptz   `json:"last_release_at"`
+	WorkspaceID     pgtype.UUID          `json:"workspace_id"`
+	ExpectedVersion int64                `json:"expected_version"`
+}
+
+func (q *Queries) SaveUnresolvedProviderRelease(ctx context.Context, arg SaveUnresolvedProviderReleaseParams) (int64, error) {
+	result, err := q.db.Exec(ctx, saveUnresolvedProviderRelease,
+		arg.CanaryTaskID,
+		arg.CanaryCoolOffS,
+		arg.NextCanaryAt,
+		arg.CanaryStarts,
+		arg.LastReleaseAt,
+		arg.WorkspaceID,
 		arg.ExpectedVersion,
 	)
 	if err != nil {
