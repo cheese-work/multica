@@ -2882,8 +2882,8 @@ WHERE id = (
           OR (NOT t.is_leader_task AND t.squad_id IS NULL)
       )
       AND t.comment_thread_id IS NOT DISTINCT FROM comment_thread_root_id(@new_trigger_comment_id::uuid)
-      -- CHE-9605: never retarget a workflow step or status handoff run; it keeps
-      -- its trigger, kind, note and attribution. Assignment-level runs are safe.
+      -- CHE-9605: never retarget a step run (an assignment-level run or a status
+      -- handoff run); it keeps its trigger, kind, note and attribution.
       AND t.trigger_comment_id IS NOT NULL AND t.trigger_kind IS DISTINCT FROM 'status_handoff'
       AND (
           t.status = 'queued'
@@ -2915,7 +2915,7 @@ RETURNING *;
 -- the per-thread unique index is free there. A race that fills it surfaces as a
 -- unique violation and the caller falls back to the per-thread path. Arrivals
 -- that miss each other here are collapsed after insert (LockQueuedSiblingTask).
--- A workflow step run is never the target (CHE-9605): the comment keeps its own run.
+-- A step run is never the target (CHE-9605): the comment keeps its own run.
 -- The squad role must match: a leader-role comment never folds into the same
 -- agent's worker task (or the reverse), since the claim briefing differs.
 UPDATE agent_task_queue
