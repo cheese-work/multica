@@ -382,7 +382,12 @@ Receipts:
   and preserve unnamed settings such as `delegated_governed_writes`.
   The refusal contract checks no decision request/action and unchanged target
   settings. Generic `UpdateWorkspace` owner-CAS and passkey/policy-edit refusal
-  details are source-traced, but secret refusal behavior there is NOT-RUN.
+  details are source-traced. The staged
+  `TestSecretGuardUpdateWorkspaceCredentialContract` also exercises the
+  generic `UpdateWorkspace` description path and checks both the response and
+  stored value; its focused opt-in run returned 200 and persisted the generated
+  credential, so refusal remains expected-red. The separate passkey/policy
+  edit path remains source-traced only.
 
 The focused command run from `server/`:
 
@@ -404,7 +409,10 @@ go test ./internal/handler -run 'Test(SettingsPatchAppliesNamedKeysOnly|Settings
 ```
 
 Result: exit 0 (`ok github.com/multica-ai/multica/server/internal/handler
-4.413s`). `git diff --check` exited 0. The first sandbox test attempt exited 1
+4.413s`). A later focused run of
+`TestUploadTextSecretGuardContract`, `TestSettingsPatchAppliesNamedKeysOnly`
+and `TestSettingsPatchMergesAutoCompactRunCaps` also passed (exit 0,
+`3.644s`). `git diff --check` exited 0. The first sandbox test attempt exited 1
 before compilation because the configured job-slot directory was read-only;
 the focused rerun with the permitted managed Go job-slot access produced the
 results above.
@@ -419,10 +427,8 @@ The first sandbox attempt exited 1 before compilation because the managed Go
 job-slot directory was read-only. After approved managed-slot access, the
 corrected test passed: exit 0, `ok github.com/multica-ai/multica/server/internal/handler 2.150s`.
 
-Remaining NOT-RUN: comment create decision-intent and internal copied-text
-paths; chat idempotent replay, races,
-attachments and internal copied text; upload quota/hash/revision no-effect
-checks; generic `UpdateWorkspace` credential refusal; guard-policy edit;
+Remaining NOT-RUN: comment internal copied-text paths; chat races and internal
+copied text; upload quota/hash no-effect checks; guard-policy edit;
 daemon/broker; supported OS qualification; integrated runtime acceptance.
 The direct writer file:line inventory classifies origin families, while
 branch-by-branch tracing of interpolated content in mixed internal writers
@@ -471,3 +477,35 @@ member target. The opt-in expected refusal checks response redaction and zero
 comment, intent and target rows. The focused run returned 201, echoed the
 credential, and created one row of each kind. This is expected-red evidence;
 the decision-intent route remains unguarded.
+
+### Staged comment copied-text contract
+
+`TestSecretGuardCommentCopiedTextCredentialContract` sends generated
+credential-shaped copied text through ordinary `CreateComment`. The focused
+opt-in run returned 201, echoed the value in the response and inserted one
+comment. Diagnostics contain no generated marker. This is expected-red
+evidence, not runtime acceptance.
+
+### Staged chat attachment-name contract
+
+`TestSecretGuardChatAttachmentFilenameCredentialContract` links a member
+attachment whose filename contains a generated credential. The focused
+opt-in run returned 201, created a user message and task, and linked the
+attachment. Diagnostics contain no generated marker. This is expected-red
+evidence, not runtime acceptance.
+
+### Staged replacement-upload contract
+
+`TestSecretGuardUploadRevisionCredentialContract` uploads a generated
+credential as a replacement for an existing text attachment. The focused
+opt-in run returned 200, advanced the attachment row and object counts to two,
+and left the original at revision 1. This is expected-red evidence, not
+runtime acceptance. Quota and hash no-effect readbacks remain NOT-RUN.
+
+### Staged generic workspace-update contract
+
+`TestSecretGuardUpdateWorkspaceCredentialContract` submits a generated
+credential in the workspace description through `Handler.UpdateWorkspace`.
+The focused opt-in run returned 200, echoed the value, and persisted it. The
+test diagnostics contain no generated marker. This is expected-red evidence;
+it does not exercise the separate passkey guard-policy edit path.
