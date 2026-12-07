@@ -245,7 +245,7 @@ func TestRunTaskOnSkipsAbsentAndVanishedBareRepoObjectsPin(t *testing.T) {
 	d.repoCache = repocache.New(t.TempDir(), quietLog())
 
 	// Case 1: workspace repo is uncached on disk (e.g. private repo clone failed).
-	task.Repos = []RepoData{{URL: "https://github.com/cheese-work/multica-dotfiles.git"}}
+	task.Repos = []RepoData{{URL: "https://github.com/acme/private-repo.git"}}
 	res, err := d.runTask(context.Background(), task, "claude", 0, quietLog())
 	if err != nil || res.Status != "completed" {
 		t.Fatalf("uncached repo broke sandbox launch: res=%+v err=%v", res, err)
@@ -259,7 +259,7 @@ func TestRunTaskOnSkipsAbsentAndVanishedBareRepoObjectsPin(t *testing.T) {
 	mkdirs(t, ephemeralObjs)
 	in := f.in
 	in.NoDaemonAPI = true
-	in.Repos = []runSandboxRepo{{URL: "https://github.com/cheese-work/multica-dotfiles.git", Bare: ephemeralBare}}
+	in.Repos = []runSandboxRepo{{URL: "https://github.com/acme/private-repo.git", Bare: ephemeralBare}}
 	spec, _ := buildRunSandboxSpec(in)
 	hook := newRunLaunchHook(hostSandbox(t), spec, []string{ephemeralObjs})
 	if err := os.RemoveAll(ephemeralBare); err != nil {

@@ -589,7 +589,7 @@ exit 128
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", fakeBin+":"+os.Getenv("PATH"))
-	if err := gitCloneBareContext(context.Background(), "https://github.com/cheese-work/multica-dotfiles.git", dest); err == nil {
+	if err := gitCloneBareContext(context.Background(), "https://github.com/acme/private-repo.git", dest); err == nil {
 		t.Fatal("expected clone error")
 	}
 	if _, err := os.Stat(seenAtDest); err == nil {
