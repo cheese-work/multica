@@ -230,7 +230,7 @@ func guardIntakeHold(ctx context.Context, q *db.Queries, issueID pgtype.UUID, ta
 		}
 		return fmt.Errorf("intake hold: %w", err)
 	}
-	if err := intakehold.Enforce(loaded, "run:"+target.Trigger, "agent", util.UUIDToString(target.AgentID)); err != nil {
+	if err := intakehold.EnforceContext(ctx, loaded, "run:"+target.Trigger, "agent", util.UUIDToString(target.AgentID)); err != nil {
 		return ErrIntakeHold
 	}
 	return nil
