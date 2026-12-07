@@ -7,7 +7,7 @@ name: C00 live revision alarm
 # every workflow in the repository; restricting it to main workflows is org-owner config (CHE-3644).
 on:
   schedule:
-    - cron: "12,27,42,57 * * * *"
+    - cron: "52 2,6,10,14,18,22 * * *"
 
 permissions:
   contents: read

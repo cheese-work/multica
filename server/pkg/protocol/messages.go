@@ -8,6 +8,11 @@ import (
 const (
 	DaemonCapabilitySkillBundlesV1      = "skill-bundles-v1"
 	DaemonCapabilityCoalescedCommentsV1 = "coalesced-comments-v1"
+	// DaemonCapabilityStepCoalescedCommentsV1 advertises that the daemon renders
+	// coalesced comments and per-thread reply instructions inside step/assignment
+	// prompts (CHE-11109). Older daemons omit it so the server leaves step-run
+	// coalesced comments out of delivered_comment_ids for completion reconcile.
+	DaemonCapabilityStepCoalescedCommentsV1 = "step-coalesced-comments-v1"
 	// DaemonCapabilityLocalWorktreeV1 advertises that the daemon implements
 	// worktree mode for local_directory resources (execution_mode=worktree).
 	//

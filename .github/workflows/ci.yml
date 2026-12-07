@@ -1,10 +1,10 @@
 name: CI
 
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
-  merge_group:
-    types: [checks_requested]
   schedule:
     - cron: "23 3 * * *"
   workflow_dispatch:
@@ -15,8 +15,8 @@ on:
         required: false
 
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && 'ci-dispatch' || format('{0}-{1}-{2}', github.workflow, github.event_name, github.event.pull_request.number || github.ref) }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  group: ${{ github.event_name == 'workflow_dispatch' && 'ci-dispatch' || format('{0}-{1}-{2}', github.workflow, github.event_name, github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref) }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' && github.event_name != 'push' }}
 
 jobs:
   namespace-qualification:
@@ -128,12 +128,12 @@ jobs:
         run: timeout 25s node scripts/migration-prefix-check.mjs
 
   # CHE-6563 (CHE-6210 A2c): migration order and fresh-install vs upgrade schema parity.
-  # `backend-tests` requires success on pull_request and merge_group, so a failed,
-  # missing or skipped run cannot pass the gate. The order check runs only when the
+  # `backend-tests` requires success on pull_request (and skipped on push), so a failed,
+  # missing or unexpected run cannot pass the gate. The order check runs only when the
   # change adds the renumber map; parity runs when the change touches migrations.
   migration-checks:
     needs: [changes]
-    if: ${{ !cancelled() && needs.changes.outputs.push_backend == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+    if: ${{ !cancelled() && needs.changes.outputs.push_backend == 'true' && github.event_name == 'pull_request' }}
     runs-on: ${{ vars.RUNNER_MIGRATION_CHECKS || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
@@ -155,7 +155,7 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     env:
-      BASE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+      BASE: ${{ github.event.pull_request.base.sha }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -273,7 +273,6 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-      actions: read
     outputs:
       frontend: ${{ steps.decide.outputs.frontend }}
       docs: ${{ steps.decide.outputs.docs }}
@@ -288,8 +287,6 @@ jobs:
       images: ${{ steps.decide.outputs.images }}
       e2e: ${{ steps.decide.outputs.e2e }}
       full: ${{ steps.decide.outputs.full }}
-      merge_group_green: ${{ steps.decide.outputs.merge_group_green }}
-      push_full: ${{ steps.decide.outputs.push_full }}
       push_backend: ${{ steps.decide.outputs.push_backend }}
       push_frontend: ${{ steps.decide.outputs.push_frontend }}
       push_sqlc: ${{ steps.decide.outputs.push_sqlc }}
@@ -303,17 +300,17 @@ jobs:
           node-version: 22
 
       - name: Test CI selection and gates
-        run: node --test scripts/ci-scope.test.mjs scripts/go-test-flakes.test.mjs scripts/check-image-budget.test.mjs scripts/brief-replay-check.test.mjs scripts/upstream-version.test.mjs scripts/governance-perf-summarize.test.mjs scripts/daemon-artifact-version.test.mjs scripts/release-build-stamp.test.mjs scripts/dockerfile-patches.test.mjs scripts/pr-changelog-line.test.mjs scripts/agent-adoption.test.mjs scripts/pr-issue-link-check.test.mjs scripts/fork-changelog.test.mjs scripts/fork-changelog-fetch.test.mjs scripts/fork-sync-guard.test.mjs scripts/identity-literals.test.mjs scripts/public-fork-guard.test.mjs scripts/upstream-pr-watch.test.mjs scripts/fork-ledger-stale.test.mjs scripts/upstream-watch-stale.test.mjs scripts/upstream-watch-run.test.mjs scripts/ci-runners.test.mjs scripts/pr-guards-upstream-base.test.mjs scripts/pr-guards-guard-check.test.mjs scripts/ci-download-resilience.test.mjs scripts/ci-required-jobs.test.mjs scripts/ci-locale-parity.test.mjs scripts/ci-vitest-timeout.test.mjs scripts/merge-queue-dequeue-report.test.mjs scripts/merge-queue-stale-cancel.test.mjs scripts/merge-queue-fallback.test.mjs scripts/pr-main-sync.test.mjs scripts/page-load-report.test.mjs scripts/phone-network.test.mjs scripts/ux-explorer-negative-authz.test.mjs scripts/security-weekly/summarize.test.mjs scripts/security-weekly/seal.test.mjs scripts/security-weekly/workflow.test.mjs scripts/security-weekly/triage.test.mjs scripts/security-weekly/trusted.test.mjs scripts/ux-explorer/findings.test.mjs scripts/dependabot-config.test.mjs scripts/background-agent-usage.test.mjs scripts/quick-ab-measure.test.mjs scripts/ci-backend-shards.test.mjs scripts/e2e-warmup-timeout.test.mjs scripts/browser-config-manifest/manifest.test.mjs deploy/cd/release-manifest.test.mjs deploy/cd/drift-receipt.test.mjs deploy/cd/quiescence.test.mjs scripts/mwg-baseline.test.mjs
+        run: node --test scripts/ci-scope.test.mjs scripts/go-test-flakes.test.mjs scripts/check-image-budget.test.mjs scripts/brief-replay-check.test.mjs scripts/upstream-version.test.mjs scripts/governance-perf-summarize.test.mjs scripts/daemon-artifact-version.test.mjs scripts/release-build-stamp.test.mjs scripts/dockerfile-patches.test.mjs scripts/pr-changelog-line.test.mjs scripts/agent-adoption.test.mjs scripts/pr-issue-link-check.test.mjs scripts/fork-changelog.test.mjs scripts/fork-changelog-fetch.test.mjs scripts/fork-sync-guard.test.mjs scripts/identity-literals.test.mjs scripts/public-fork-guard.test.mjs scripts/upstream-pr-watch.test.mjs scripts/fork-ledger-stale.test.mjs scripts/upstream-watch-stale.test.mjs scripts/upstream-watch-run.test.mjs scripts/ci-runners.test.mjs scripts/pr-guards-upstream-base.test.mjs scripts/pr-guards-guard-check.test.mjs scripts/ci-download-resilience.test.mjs scripts/ci-required-jobs.test.mjs scripts/ci-locale-parity.test.mjs scripts/ci-vitest-timeout.test.mjs scripts/merge-queue-fallback.test.mjs scripts/pr-main-sync.test.mjs scripts/page-load-report.test.mjs scripts/phone-network.test.mjs scripts/ux-explorer-negative-authz.test.mjs scripts/security-weekly/summarize.test.mjs scripts/security-weekly/seal.test.mjs scripts/security-weekly/workflow.test.mjs scripts/security-weekly/triage.test.mjs scripts/security-weekly/trusted.test.mjs scripts/ux-explorer/findings.test.mjs scripts/dependabot-config.test.mjs scripts/background-agent-usage.test.mjs scripts/quick-ab-measure.test.mjs scripts/ci-backend-shards.test.mjs scripts/e2e-warmup-timeout.test.mjs scripts/browser-config-manifest/manifest.test.mjs deploy/cd/release-manifest.test.mjs deploy/cd/drift-receipt.test.mjs deploy/cd/quiescence.test.mjs scripts/mwg-baseline.test.mjs
 
       - name: Filter paths
         id: filter
-        if: github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group'
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
         uses: dorny/paths-filter@v4
         with:
           # Pushes compare before/head SHAs. PRs use the pull-request file API;
           # paths-filter ignores base/ref for pull_request events.
-          base: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || (github.event_name == 'push' && github.event.before || '') }}
-          ref: ${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || (github.event_name == 'push' && github.sha || '') }}
+          base: ${{ github.event_name == 'push' && github.event.before || '' }}
+          ref: ${{ github.event_name == 'push' && github.sha || '' }}
           filters: .github/ci-paths.json
 
       - name: Decide
@@ -324,8 +321,6 @@ jobs:
           # must not select the X99 self-hosted jobs (CHE-1381).
           HEAD_REF: ${{ github.head_ref || github.ref_name }}
           FILTER_RESULTS: ${{ toJSON(steps.filter.outputs) }}
-          CI_PUSH_FULL: ${{ vars.CI_PUSH_FULL }}
-          GH_TOKEN: ${{ github.token }}
         run: node scripts/ci-scope.mjs decide
 
   sqlc-check:
@@ -822,8 +817,8 @@ jobs:
   # a cached "ok" from an untouched package could mask a real failure.
   #
   # CHE-4268: one job took 15-16 min and was the merge-queue critical path, so
-  # the work is a matrix of runners, one partition each: four handler shards,
-  # internal/service (the slowest non-handler package) and every other
+  # the work is a matrix of runners, one partition each: eight handler shards,
+  # internal/service, internal/ciwatch, and every other
   # package. The `backend-tests` job below is the aggregate that keeps the
   # required check name. Each partition still builds its own test binaries;
   # Build, Vet and the script checks run once, on `rest`.
@@ -836,7 +831,7 @@ jobs:
       # most useful, and the aggregate fails on any non-success anyway.
       fail-fast: false
       matrix:
-        partition: [handler-0, handler-1, handler-2, handler-3, service, rest]
+        partition: [handler-0, handler-1, handler-2, handler-3, handler-4, handler-5, handler-6, handler-7, service, ciwatch, rest]
     # Stays off cheese-x99 (CHE-748): this is the only job in the repo that
     # uses `services`, and the self-hosted runners talk to a nested Docker
     # daemon (`DOCKER_HOST=tcp://dind-N:2376`) living in a *different*
@@ -895,7 +890,7 @@ jobs:
       # directly so they run alongside the Postgres-backed suite.
       REDIS_TEST_URL: redis://localhost:6379/1
       GOFLAGS: -count=1
-      MULTICA_HANDLER_SHARDS: "4"
+      MULTICA_HANDLER_SHARDS: "8"
     steps:
       - name: Require migration prefix result
         env:
@@ -968,16 +963,6 @@ jobs:
       - name: Build without ee
         run: cd server && go build -race -tags oss ./cmd/...
 
-      # The `agentintegration` files execute real agent CLIs, so no CI job runs
-      # them. Nothing compiled them either, which let them rot silently: a
-      # helper renamed in an ordinary test file, or two branches each defining
-      # the same helper in one package, breaks the tagged build with every
-      # untagged job still green. vet type-checks test files, so this is the
-      # cheapest gate that keeps them honest without needing an agent CLI.
-      - name: Vet tag-gated agent integration tests
-        if: ${{ matrix.partition == 'rest' }}
-        run: cd server && go vet -race -tags agentintegration ./...
-
       - name: Run migrations
         run: cd server && go run ./cmd/migrate up
 
@@ -994,18 +979,13 @@ jobs:
         if: ${{ matrix.partition == 'rest' }}
         run: bash scripts/go-test-handler-shards.test.sh
 
-      - name: Verify integration database startup policy
-        if: ${{ matrix.partition == 'rest' }}
-        run: bash server/cmd/server/integration_startup.test.sh
-
-      # CHE-4270: merge_group only. A failed test reruns once by name, so a
-      # flake no longer ejects the PR from the queue (see the Test step).
+      # CHE-4270 / CHE-11407: main push only. A failed test reruns once by name (see the Test step).
       - name: Install gotestsum
-        if: ${{ github.event_name == 'merge_group' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: go install gotest.tools/gotestsum@v1.13.0
 
-      - name: Verify merge_group test rerun
-        if: ${{ github.event_name == 'merge_group' && matrix.partition == 'rest' }}
+      - name: Verify main push test rerun
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.partition == 'rest' }}
         run: bash scripts/test-go-rerun.test.sh
 
       - name: Test
@@ -1014,9 +994,9 @@ jobs:
           # CHE-2418: each package gets its own database cloned from the
           # migrated one, so test-go.sh runs packages with -p 4, not -p 1.
           MULTICA_TEST_DB_PER_PACKAGE: "1"
-          # CHE-4270: merge_group reruns failed tests once; pull_request and
-          # push stay unchanged so authors see every failure.
-          MULTICA_TEST_RERUN_FAILS: ${{ github.event_name == 'merge_group' && '1' || '' }}
+          # CHE-4270 / CHE-11407: main push reruns failed tests once; pull_request,
+          # nightly and manual runs stay unchanged so authors see every failure.
+          MULTICA_TEST_RERUN_FAILS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '1' || '' }}
           MULTICA_FLAKE_DIR: ${{ runner.temp }}/flakes
         # pkg/agent runs on its own runner: backend-agent-tests below.
         run: bash scripts/test-go.sh --race --only regular --partition ${{ matrix.partition }} 2>&1 | tee "$RUNNER_TEMP/test.log"
@@ -1042,7 +1022,7 @@ jobs:
           retention-days: 14
 
       - name: Record flaky tests
-        if: ${{ !cancelled() && github.event_name == 'merge_group' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         env:
           MULTICA_FLAKE_DIR: ${{ runner.temp }}/flakes
         run: |
@@ -1050,7 +1030,7 @@ jobs:
           node scripts/go-test-flakes.mjs "$MULTICA_FLAKE_DIR" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload flakes.json
-        if: ${{ !cancelled() && github.event_name == 'merge_group' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/upload-artifact@v7
         with:
           name: flakes-backend-tests-${{ matrix.partition }}
@@ -1103,7 +1083,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           MIGRATION_CHECKS_RESULT: ${{ needs.migration-checks.result }}
         run: |
-          if [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = merge_group ]; then expected=success; else expected=skipped; fi
+          if [ "$EVENT_NAME" = pull_request ]; then expected=success; else expected=skipped; fi
           if [ "$MIGRATION_CHECKS_RESULT" != "$expected" ]; then
             echo "::error::migration-checks expected $expected, got $MIGRATION_CHECKS_RESULT"
             exit 1
@@ -1282,19 +1262,30 @@ jobs:
             ${{ steps.gocache.outputs.prefix }}refs/heads/main-${{ hashFiles('server/go.sum') }}-
             ${{ steps.gocache.outputs.prefix }}
 
-      # CHE-4270: same merge_group rerun as backend-tests.
+      # Compile and exercise integration startup policy in parallel with the
+      # backend shard matrix; keeping this on the rest shard extends its tail.
+      - name: Verify integration database startup policy
+        run: bash server/cmd/server/integration_startup.test.sh
+
+      # CHE-4270 / CHE-11407: same main-push rerun as backend-tests.
+
+      # Keep tagged integration test files type-checked without agent CLIs,
+      # and run this validation in parallel with the regular shard matrix.
+      - name: Vet tag-gated agent integration tests
+        run: cd server && go vet -race -tags agentintegration ./...
+
       - name: Install gotestsum
-        if: ${{ github.event_name == 'merge_group' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: go install gotest.tools/gotestsum@v1.13.0
 
       - name: Test agent package
         env:
-          MULTICA_TEST_RERUN_FAILS: ${{ github.event_name == 'merge_group' && '1' || '' }}
+          MULTICA_TEST_RERUN_FAILS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '1' || '' }}
           MULTICA_FLAKE_DIR: ${{ runner.temp }}/flakes
         run: bash scripts/test-go.sh --race --only agent
 
       - name: Record flaky tests
-        if: ${{ !cancelled() && github.event_name == 'merge_group' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         env:
           MULTICA_FLAKE_DIR: ${{ runner.temp }}/flakes
         run: |
@@ -1302,13 +1293,55 @@ jobs:
           node scripts/go-test-flakes.mjs "$MULTICA_FLAKE_DIR" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload flakes.json
-        if: ${{ !cancelled() && github.event_name == 'merge_group' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/upload-artifact@v7
         with:
           name: flakes-backend-agent-tests
           path: ${{ runner.temp }}/flakes/flakes.json
           if-no-files-found: ignore
           retention-days: 30
+
+  # Linux coverage for the platform paths; Darwin-only code still needs a macOS runner.
+  backend-platform-tests:
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.push_backend == 'true' }}
+    runs-on: ${{ vars.RUNNER_BACKEND_PLATFORM_TESTS || 'ubuntu-24.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        command:
+          - "go test -race ./pkg/agent -v -run '^TestPiCleanup' -count=1 -timeout=10m"
+          - "go test -race ./internal/daemon -v -run '^TestPiCleanup' -count=1 -timeout=10m"
+          - "go test -race ./internal/daemon/localenv -v -count=1 -timeout=10m"
+          - "go test -race ./cmd/multica -v -run 'Autostart|LaunchAgent' -count=1 -timeout=10m"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        id: go
+        with:
+          go-version: "~1.27.4"
+          check-latest: true
+          cache: false
+      - name: Restore Go module cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum') }}
+      - name: Resolve Go build cache key
+        id: gocache
+        run: echo "prefix=go-build-race-${{ runner.os }}-${{ runner.arch }}-$ImageOS-${{ steps.go.outputs.go-version }}-" >> "$GITHUB_OUTPUT"
+      - name: Restore Go build cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.gocache.outputs.prefix }}${{ github.ref }}-${{ hashFiles('server/go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.gocache.outputs.prefix }}${{ github.ref }}-${{ hashFiles('server/go.sum') }}-
+            ${{ steps.gocache.outputs.prefix }}refs/heads/main-${{ hashFiles('server/go.sum') }}-
+            ${{ steps.gocache.outputs.prefix }}
+      - name: Test platform paths
+        working-directory: server
+        run: ${{ matrix.command }}
 
   # Keep the live vulnerability database from hiding build and test results.
   # The aggregate backend job below still treats both jobs as one merge gate.
@@ -1456,7 +1489,7 @@ jobs:
   # Preserve the existing required-check name while allowing tests, generated
   # SQL verification, and the vulnerability scan to run independently.
   backend:
-    needs: [changes, backend-tests, decision-card-e2e, backend-agent-tests, backend-darwin-vet, sqlc-check, go-vulnerability-scan, go-lint, script-checks, installer, deploy-cd, dependency-review]
+    needs: [changes, backend-tests, decision-card-e2e, backend-agent-tests, backend-platform-tests, backend-darwin-vet, sqlc-check, go-vulnerability-scan, go-lint, script-checks, installer, deploy-cd, dependency-review]
     if: ${{ !cancelled() }}
     runs-on: ${{ vars.RUNNER_BACKEND || 'ubuntu-24.04' }}
     steps:
@@ -1464,30 +1497,13 @@ jobs:
       - name: Check backend job results
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-          JOB_SCOPES: '{"backend-tests":"push_backend","decision-card-e2e":"push_backend","backend-agent-tests":"backend","backend-darwin-vet":"backend","sqlc-check":"push_sqlc","go-vulnerability-scan":"push_backend","go-lint":"push_backend","script-checks":"scripts","installer":"installer","deploy-cd":"deploy_cd","dependency-review":"always"}'
+          JOB_SCOPES: '{"backend-tests":"push_backend","decision-card-e2e":"push_backend","backend-agent-tests":"backend","backend-platform-tests":"push_backend","backend-darwin-vet":"backend","sqlc-check":"push_sqlc","go-vulnerability-scan":"push_backend","go-lint":"push_backend","script-checks":"scripts","installer":"installer","deploy-cd":"deploy_cd","dependency-review":"always"}'
         run: node scripts/ci-scope.mjs gate
 
   # macOS daemon CI is halted (CHE-1012): there are no free macOS runners, so
   # the former macos-runtime job (Blacksmith) is removed and no macOS daemon
   # artifact is built. cursor_background_process_darwin.go is therefore not
   # built or tested in CI until a macOS runner is provisioned by its owner.
-
-      # The ubuntu backend job passes these same tests through the Linux
-      # implementations; only a macOS host reaches pi_cleanup_darwin.go,
-      # localenv's lsof/ps/AppKit detection, and the LaunchAgent writer.
-      # localenv's focusApp needs a GUI login session and stays uncovered.
-      # Runs even when a Cursor step above failed, since it shares nothing with
-      # them. -race reuses the objects those steps already built.
-      # -v so a silent skip or a -run pattern that stops matching is visible.
-      - name: Test macOS Pi cleanup, local environments, and autostart
-        if: ${{ !cancelled() }}
-        shell: bash
-        working-directory: server
-        run: |
-          go test -race ./pkg/agent -v -run '^TestPiCleanup' -count=1 -timeout=10m
-          go test -race ./internal/daemon -v -run '^TestPiCleanup' -count=1 -timeout=10m
-          go test -race ./internal/daemon/localenv -v -count=1 -timeout=10m
-          go test -race ./cmd/multica -v -run 'Autostart|LaunchAgent' -count=1 -timeout=10m
 
   # Upstream v0.10.0 runs a macos-processtree job (MUL-9162) on macos-latest. This fork runs no macOS
   # runner in CI (CHE-748, scripts/ci-runners.test.mjs); the Darwin EPERM drain test stays unrun in CI until a macOS runner is allowed (CHE-7023).

@@ -76,6 +76,15 @@ done
 [ "$(wc -l <"$TEST_DIR/runs")" -eq 5 ] || { echo "indexed runs: want 5 shard runs in total" >&2; exit 1; }
 covered=$(sed -E 's/.*-test\.run ([^ ]+).*/\1/' "$TEST_DIR/runs" | sed -E 's/^\^\((.*)\)\$$/\1/' | tr '|' '\n' | sort)
 [ "$covered" = "$expected" ] || { echo "indexed shards do not cover each test exactly once" >&2; exit 1; }
+# The CI matrix uses eight independent indexed jobs.
+: >"$TEST_DIR/runs"
+for i in 0 1 2 3 4 5 6 7; do
+  PATH="$TEST_DIR/bin:$PATH" MULTICA_TEST_EXEC="$TEST_DIR/exec" MULTICA_HANDLER_SHARDS=8 \
+    MULTICA_HANDLER_SHARD_INDEX=$i bash "$SCRIPT_DIR/go-test-handler-shards.sh" -race
+done
+[ "$(wc -l <"$TEST_DIR/runs")" -eq 8 ] || { echo "want eight indexed shard runs" >&2; exit 1; }
+covered=$(sed -E 's/.*-test\.run ([^ ]+).*/\1/' "$TEST_DIR/runs" | sed -E 's/^\^\((.*)\)\$$/\1/' | tr '|' '\n' | sort)
+[ "$covered" = "$expected" ] || { echo "eight indexed shards do not cover each test exactly once" >&2; exit 1; }
 # An index outside 0..shards-1 would run nothing and still pass: fail before compiling.
 for bad in 5 -1 abc 01; do
   : >"$TEST_DIR/builds"
@@ -88,7 +97,7 @@ done
 # A failing indexed shard fails the script.
 if SHARD_TEST_EXIT=1 MULTICA_HANDLER_SHARD_INDEX=1 run_shards >/dev/null 2>&1; then echo "failing indexed shard must fail the script" >&2; exit 1; fi
 
-# CHE-4270: with MULTICA_TEST_RERUN_FAILS=1 (merge_group) the shards run a first
+# CHE-4270 / CHE-11407: with MULTICA_TEST_RERUN_FAILS=1 (main push) the shards run a first
 # pass, publish their failures in $MULTICA_FLAKE_DIR/handler-failed.txt (plan
 # lines `internal/handler<TAB>Test`, or `!` when a rerun proves nothing), touch
 # handler-first-pass.done and wait for test-go.sh's job-wide `rerun-decision`.

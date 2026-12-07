@@ -229,6 +229,15 @@ multica issue route MUL-123 --status in_review --owner-id <agent-id> --no-start 
 
 ### 타임라인
 
+여러 작업을 제한된 페이지로 읽을 때는 `issue actual-timeline`과 `issue table groups`를 사용합니다. 각 명령은 한 페이지만 요청합니다. 엔드포인트의 JSON 요청을 파일에 저장하고 `--request-file`로 전달하세요. 메타데이터와 불투명한 `next_cursor`를 포함한 JSON 응답을 그대로 출력합니다. 커서를 변경하지 말고 전체 기한 안에서 `null`이 될 때까지 다음 페이지를 직접 요청하세요.
+
+```bash
+multica issue actual-timeline --request-file ./timeline.json --output json
+multica issue table groups --request-file ./groups.json --output json
+```
+
+`actual-timeline`은 `/api/issues/timeline`을, `table groups`는 `/api/issues/table/groups`를 호출합니다. 요청 파일은 해당 엔드포인트가 허용하는 필드만 포함한 JSON 객체 하나여야 합니다. 자동 페이지 처리는 하지 않으며 서버 오류를 빈 결과로 바꾸지 않습니다.
+
 `issue get`은 태스크의 현재 상태를 보여 줍니다. `issue timeline`은 상태, 우선순위, 담당자, 제목, 날짜 변경과 실행 결과를 시간순으로 나열하고 댓글도 섞어 보여 줍니다. "언제 in_review로 바뀌었나", "지금 상태에 얼마나 머물러 있나"를 확인할 때 씁니다.
 
 ```bash

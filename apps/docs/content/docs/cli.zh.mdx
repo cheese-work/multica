@@ -229,6 +229,15 @@ multica issue route MUL-123 --status in_review --owner-id <agent-id> --no-start 
 
 ### 时间线
 
+需要有界地读取多个任务时，可使用 `issue actual-timeline` 和 `issue table groups`。每个命令只请求一页。将端点的 JSON 请求写入文件，并通过 `--request-file` 传入。命令原样输出 JSON 响应，包括元数据和不透明的 `next_cursor`。请保留该游标并自行请求后续页面，直到游标为 `null`，同时遵守整体截止时间。
+
+```bash
+multica issue actual-timeline --request-file ./timeline.json --output json
+multica issue table groups --request-file ./groups.json --output json
+```
+
+`actual-timeline` 请求 `/api/issues/timeline`，`table groups` 请求 `/api/issues/table/groups`。请求文件必须是只包含该端点允许字段的单个 JSON 对象。命令不会自动翻页，也不会把服务器错误替换为空结果。
+
 `issue get` 给出任务现在的状态；`issue timeline` 按时间顺序列出状态、优先级、负责人、标题、日期的改动和运行结果，并混排评论，用来回答"什么时候进入 in_review""卡在当前状态多久了"：
 
 ```bash

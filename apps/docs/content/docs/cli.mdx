@@ -268,6 +268,15 @@ Without `--owner`, the project workflow picks the handler, as with `issue status
 
 ### Timeline
 
+For bounded, multi-issue reads, `issue actual-timeline` and `issue table groups` each request exactly one page. Put the endpoint's JSON request in a file and pass `--request-file`; both commands print the JSON response unchanged, including metadata and the opaque `next_cursor`. Keep that cursor as returned and request the next page yourself until it is `null`, within your overall deadline.
+
+```bash
+multica issue actual-timeline --request-file ./timeline.json --output json
+multica issue table groups --request-file ./groups.json --output json
+```
+
+`actual-timeline` posts to `/api/issues/timeline`; `table groups` posts to `/api/issues/table/groups`. The request file must contain one JSON object with only fields accepted by that endpoint. The commands do not paginate automatically or replace server errors with empty results.
+
 `issue get` shows an issue as it is now. `issue timeline` lists, in order, the changes to status, priority, assignee, title, and dates and the run outcomes, interleaved with comments, which answers questions like "when did it move to in_review" or "how long has it been stuck in this status":
 
 ```bash

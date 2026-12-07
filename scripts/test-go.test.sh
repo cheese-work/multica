@@ -34,6 +34,7 @@ case "${1:-}" in
       github.com/multica-ai/multica/server/pkg/agent/internal/testutil
     # CHE-4268: a partition run must also see internal/service, set apart from the rest.
     [ -z "${MULTICA_TEST_GO_WITH_SERVICE:-}" ] || echo github.com/multica-ai/multica/server/internal/service
+    [ -z "${MULTICA_TEST_GO_WITH_SERVICE:-}" ] || echo github.com/multica-ai/multica/server/internal/ciwatch
     ;;
   test)
     printf '%s\n' "$*" >>"$MULTICA_TEST_GO_CALLS"
@@ -140,6 +141,8 @@ run_partition handler-1
 expect_calls "--partition handler-1" "handler-shards -race index=1"
 run_partition service
 expect_calls "--partition service" "$(partition_call $svc)"
+run_partition ciwatch
+expect_calls "--partition ciwatch" "$(partition_call $base/internal/ciwatch)"
 run_partition rest
 expect_calls "--partition rest" "$(partition_call $base $base/internal/daemon)"
 # Without per-package databases a partition would race shared tables: refuse.
@@ -156,7 +159,7 @@ expect_usage_failure "unknown partition" --only regular --partition everything
 expect_usage_failure "handler partition without index" --only regular --partition handler-
 expect_usage_failure "partition with agent half" --only agent --partition rest
 expect_usage_failure "missing partition name" --partition
-# CHE-4270: merge_group sets MULTICA_TEST_RERUN_FAILS=1. Every run does a first
+# CHE-4270 / CHE-11407: main push sets MULTICA_TEST_RERUN_FAILS=1. Every run does a first
 # pass with no retry; test-go.sh then decides once for the whole job (regular
 # packages, handler shards, agent) and reruns the failed tests by name only
 # when 1 to 3 tests failed in total and none is a panic or race (plan line `!`).

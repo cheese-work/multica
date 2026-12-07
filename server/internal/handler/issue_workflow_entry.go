@@ -253,7 +253,11 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 		}
 		assigneeType, assigneeID, ok = issueworkflow.ResolveHandler(step, project, prev.CreatorType, prev.CreatorID, humans)
 		if ok && h.handoffTargetRetired(ctx, prev.WorkspaceID, assigneeType, assigneeID) {
-			return nil, nil
+			if guard == nil || entering != statusAgentReview || step.Handler.Type != issueworkflow.HandlerAgent {
+				ok = false
+				assigneeType = ""
+				assigneeID = pgtype.UUID{}
+			}
 		}
 	}
 	sticky, err := issueworkflow.StickyStepAssignee(ctx, q, prev.WorkspaceID, prev.ID, entering)
@@ -616,7 +620,7 @@ func (h *Handler) createHandoffResolver(r *http.Request, workspaceID, creatorTyp
 			return pgtype.Text{}, pgtype.UUID{}, err
 		}
 		assigneeType, assigneeID, ok := issueworkflow.ResolveHandler(step, project, creatorType, creatorID, humans)
-		if !ok {
+		if !ok || h.handoffTargetRetired(ctx, project.WorkspaceID, assigneeType, assigneeID) {
 			return pgtype.Text{}, pgtype.UUID{}, nil
 		}
 		assignee := pgtype.Text{String: assigneeType, Valid: true}

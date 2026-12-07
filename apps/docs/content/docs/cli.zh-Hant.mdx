@@ -184,6 +184,15 @@ multica issue delete MUL-123 MUL-124 --dry-run --output json
 
 ### 時間線
 
+需要有界地讀取多個任務時，可使用 `issue actual-timeline` 和 `issue table groups`。每個命令只要求一頁。將端點的 JSON 要求寫入檔案，並透過 `--request-file` 傳入。命令原樣輸出 JSON 回應，包括中繼資料和不透明的 `next_cursor`。請保留該游標並自行要求後續頁面，直到游標為 `null`，同時遵守整體期限。
+
+```bash
+multica issue actual-timeline --request-file ./timeline.json --output json
+multica issue table groups --request-file ./groups.json --output json
+```
+
+`actual-timeline` 要求 `/api/issues/timeline`，`table groups` 要求 `/api/issues/table/groups`。要求檔必須是只包含該端點允許欄位的單一 JSON 物件。命令不會自動分頁，也不會把伺服器錯誤替換成空結果。
+
 `issue get` 給出任務現在的狀態；`issue timeline` 按時間順序列出狀態、優先順序、負責人、標題、日期的改動和執行結果，並混排評論，用來回答"什麼時候進入 in_review""卡在當前狀態多久了"：
 
 ```bash
