@@ -209,3 +209,26 @@ func TestSecretGuardUploadRevisionCredentialContract(t *testing.T) {
 		t.Errorf("stored objects after refused replacement = %d, want original only", storedObjects)
 	}
 }
+
+func TestSecretGuardUpdateWorkspaceCredentialContract(t *testing.T) {
+	var originalDescription *string
+	dbfx.QueryRow(t, `SELECT description FROM workspace WHERE id = $1`, testWorkspaceID).Scan(&originalDescription)
+	t.Cleanup(func() {
+		testPool.Exec(t.Context(), `UPDATE workspace SET description = $2 WHERE id = $1`, testWorkspaceID, originalDescription)
+	})
+
+	credential := "ghp_" + strings.Repeat("w", 36)
+	response := testutil.Call(t, testHandler.UpdateWorkspace, withURLParam(newRequest(http.MethodPatch,
+		"/api/workspaces/"+testWorkspaceID, map[string]any{"description": "copied credential: " + credential}), "id", testWorkspaceID))
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Errorf("credential workspace update = %d, want safe 422 refusal", response.Code)
+	}
+	if strings.Contains(response.Body.String(), credential) {
+		t.Error("workspace-update refusal echoed the credential")
+	}
+	var description *string
+	dbfx.QueryRow(t, `SELECT description FROM workspace WHERE id = $1`, testWorkspaceID).Scan(&description)
+	if description != nil && strings.Contains(*description, credential) {
+		t.Error("workspace description persisted the credential after refusal")
+	}
+}
