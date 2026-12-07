@@ -701,7 +701,7 @@ func TestDeleteCommentCancelsTriggeredTasks(t *testing.T) {
 	})
 }
 
-func TestCommentThreadsFoldIntoQueuedAssignment(t *testing.T) {
+func TestCommentThreadsStaySeparateFromQueuedAssignment(t *testing.T) {
 	agentID := getAgentID(t)
 	issueID := createIssueAssignedToAgent(t, "Coalescing test", agentID)
 	t.Cleanup(func() {
@@ -718,24 +718,24 @@ func TestCommentThreadsFoldIntoQueuedAssignment(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := postComment(t, issueID, "First comment", nil)
-	if n := countPendingTasks(t, issueID); n != 1 {
-		t.Fatalf("expected first comment to fold into the assignment task, got %d pending tasks", n)
+	if n := countPendingTasks(t, issueID); n != 2 {
+		t.Fatalf("expected first comment to keep a separate task from the assignment, got %d pending tasks", n)
 	}
 	if triggerID := latestTriggerCommentID(t, issueID); triggerID != first {
-		t.Fatalf("expected first comment as the assignment task's trigger, got %q", triggerID)
+		t.Fatalf("expected first comment task trigger, got %q", triggerID)
 	}
 	second := postComment(t, issueID, "Second comment", nil)
 
-	if n := countPendingTasks(t, issueID); n != 1 {
-		t.Fatalf("expected both comment threads to fold into one pending assignment task, got %d", n)
+	if n := countPendingTasks(t, issueID); n != 2 {
+		t.Fatalf("expected comment tasks to stay separate from assignment task, got %d", n)
 	}
 	var taskID, triggerID string
 	var coalescedIDs []string
-	if err := testPool.QueryRow(context.Background(), `SELECT id::text, trigger_comment_id::text, coalesced_comment_ids::text[] FROM agent_task_queue WHERE issue_id=$1 AND agent_id=$2 AND status='queued'`, issueID, agentID).Scan(&taskID, &triggerID, &coalescedIDs); err != nil {
+	if err := testPool.QueryRow(context.Background(), `SELECT id::text, trigger_comment_id::text, coalesced_comment_ids::text[] FROM agent_task_queue WHERE issue_id=$1 AND agent_id=$2 AND status='queued' AND trigger_comment_id IS NOT NULL`, issueID, agentID).Scan(&taskID, &triggerID, &coalescedIDs); err != nil {
 		t.Fatal(err)
 	}
-	if taskID != assignmentTaskID {
-		t.Errorf("expected original assignment task %s, got %s", assignmentTaskID, taskID)
+	if taskID == assignmentTaskID {
+		t.Errorf("comment task reused assignment task %s", assignmentTaskID)
 	}
 	if triggerID != second {
 		t.Errorf("expected latest comment %s as trigger, got %s", second, triggerID)

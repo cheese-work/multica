@@ -72,8 +72,8 @@ func TestNotification_CurrentMembership(t *testing.T) {
 				payload := map[string]any{"issue_id": issueID, "issue_title": issue.Title, "issue_status": issue.Status}
 				expectedType := "mentioned"
 				content := "[@Recipient](mention://member/" + recipient + ")"
-				// An @squad mention notifies current human members; a removed
-				// member receives no inbox row.
+				// An @squad mention only triggers the squad leader; the squad's
+				// human members get no inbox row, current or removed.
 				squadSource := source == "description squad created" || source == "description squad updated" || source == "comment squad"
 				if squadSource {
 					agent := fx.Agent(t, "Leader", "")
@@ -143,7 +143,7 @@ func TestNotification_CurrentMembership(t *testing.T) {
 					e.Type = protocol.EventTaskFailed
 					expectedType = "task_failed"
 				}
-				if removed {
+				if removed || squadSource {
 					removeNotificationMember(t, recipient, memberID, state)
 					if n := fx.Count(t, `SELECT count(*) FROM issue_subscriber WHERE user_id = $1`, recipient); n != 0 {
 						t.Fatalf("removal left %d subscriptions", n)

@@ -809,8 +809,9 @@ func withMentionSource(details []byte, source string) []byte {
 // notifyMentionedMembers creates inbox items for each @mentioned member,
 // excluding the actor and any IDs in the skip set. When an @all mention is
 // present, all workspace members are notified (excluding agents). An @squad
-// mention notifies its human members, while its leader is handled by the
-// comment-trigger path. Returns the members that received a row.
+// mention only triggers the squad leader (handled by the comment-trigger
+// path); it does not notify the squad's human members. Returns the members
+// that received a row.
 func notifyMentionedMembers(
 	bus *events.Bus,
 	queries *db.Queries,
@@ -849,31 +850,6 @@ func notifyMentionedMembers(
 			}
 			recordMentionSource(recipientIDs, m.ID, "direct")
 			reach(m.ID, inbox.MentionViaMember)
-		}
-	}
-
-	// If @squad is present, expand to that squad's human members. Direct
-	// mentions outrank squad mentions for members reached by both paths.
-	for _, m := range mentions {
-		if m.Type != "squad" {
-			continue
-		}
-		squadID, err := util.ParseUUID(m.ID)
-		if err != nil {
-			continue
-		}
-		members, err := queries.ListSquadMembers(context.Background(), squadID)
-		if err != nil {
-			slog.Error("failed to list members for @squad mention", "squad_id", m.ID, "error", err)
-			continue
-		}
-		for _, member := range members {
-			if member.MemberType != "member" {
-				continue
-			}
-			id := util.UUIDToString(member.MemberID)
-			recordMentionSource(recipientIDs, id, "squad")
-			reach(id, inbox.MentionViaSquad)
 		}
 	}
 

@@ -2891,13 +2891,9 @@ WHERE id = (
     WHERE t.context->>'wakeup_id' IS NULL AND t.issue_id = @issue_id
       AND t.agent_id = @agent_id
       AND t.status = 'queued'
-      -- CHE-9605: only an untriggered todo assignment run may absorb a comment;
-      -- all other workflow steps and status handoffs keep their own attribution.
-      AND (
-          t.workflow_step IS NULL
-          OR (t.workflow_step = 'todo' AND t.trigger_comment_id IS NULL AND t.trigger_kind IS NULL)
-      )
-      AND t.trigger_kind IS DISTINCT FROM 'status_handoff'
+      -- CHE-9605: never retarget a step run (an assignment-level run or a status
+      -- handoff run); it keeps its trigger, kind, note and attribution.
+      AND t.trigger_comment_id IS NOT NULL AND t.trigger_kind IS DISTINCT FROM 'status_handoff'
       AND (sqlc.narg('target_task_id')::uuid IS NULL OR t.id = sqlc.narg('target_task_id')::uuid)
       AND t.is_leader_task = (sqlc.narg('squad_id')::uuid IS NOT NULL)
       AND t.squad_id IS NOT DISTINCT FROM sqlc.narg('squad_id')::uuid

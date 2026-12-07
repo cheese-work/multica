@@ -713,10 +713,21 @@ func writeWorkflowIssue(b *strings.Builder, ctx TaskContextForEnv) {
 	b.WriteString("**Status summary:** at each handoff, set a one-line summary (≤500 characters: state, next step, owner) with `multica issue metadata set <issue-id> --key status_summary --value \"<summary>\" --type string`.\n\n")
 
 	b.WriteString("**Issue status — write the state the issue is in, whenever it changes** (skip any status call your Agent Identity forbids)\n\n")
+	b.WriteString("Status reflects the state the ISSUE is in, not your run's lifecycle — write the new value the moment your work changes it, mid-turn included. Write only when the new value differs from the current one, whoever the assignee is:\n\n")
+	b.WriteString("- You delivered what the issue itself asks for and it awaits acceptance → `in_review`. On an issue with no parent of its own `done` stays human, unless your Agent Identity or Squad Operating Protocol grants you a `done` path; follow its exact condition.\n")
+	b.WriteString("- **A sub-issue closes itself.** Any issue that has a parent is a child here, including one that dispatched sub-issues of its own — having children does not exempt it. A child that met its acceptance criteria and that you verified takes a terminal status — `done`, or the applicable review verdict — rather than `in_review`. A child parked at `in_review` holds its stage open and its parent is never woken. The agent side owns the child's review loop end to end, which means an independent reviewer other than the author, not the author reviewing its own work. A child escalates only when a blocker needs a person the agents cannot route around — `blocked`, with the obstacle named.\n")
+	b.WriteString("- The issue's work continues beyond this turn — you dispatched sub-issues, or delivered one part with more underway → `in_progress`.\n")
+	b.WriteString("- You cannot proceed without something you are missing → `blocked`, and post a comment explaining the blocker unless your Agent Identity forbids issue comments.\n")
+	if ctx.IsSquadLeader {
+		b.WriteString("- Squad leader: dispatching members is not delivery — a dispatch turn leaves the parent `in_progress`, and it moves to `in_review` only on the later turn (a member update or stage-barrier re-trigger) where you confirm the overall goal is met. If your Squad Operating Protocol grants you status ownership of this parent, that protocol's `done`-vs-`in_review` choice governs the confirming turn instead of the default `in_review`-only routing above.\n")
+	}
+	if len(ctx.IssueStatuses) > 0 {
+		b.WriteString("- The `in_progress` / `in_review` / `blocked` rules above refer to exact built-in status keys, not categories. Custom statuses share lifecycle semantics only, not built-in automation behavior.\n")
+	}
+	b.WriteString(issueStatusClosedRule)
+	b.WriteString(strings.TrimSuffix(issueStatusNoWriteRule, "\n"))
 	if slug, ok := builtinSlug(modelVisibleSkills(ctx.AgentSkills), platformSkillName); ok {
-		b.WriteString("Follow status rules and edge cases in `references/issue-turn.md` in the `" + slug + "` skill; questions, discussion, and acknowledgements never touch status.\n")
-	} else {
-		b.WriteString("Write status only when the issue state changes; use `in_progress` while work continues, `blocked` when stuck, and a suitable review/terminal status when done. Do not write status for questions or discussion.\n")
+		b.WriteString("\nProcedure detail for these steps (waiver reports, stage barriers, status edge cases): `references/issue-turn.md` in the `" + slug + "` skill.\n")
 	}
 	b.WriteString("\n")
 }
