@@ -28,7 +28,7 @@ def at(h, m=0, day=5):
 
 
 S = at(5, 17)  # a cd-deploy.yml slot
-S2 = S + dt.timedelta(hours=4)  # the next slot
+S2 = S + dt.timedelta(hours=12)  # the next slot
 
 
 def head_at(minutes_ago):
@@ -74,7 +74,7 @@ class AlarmCase(unittest.TestCase):
     DEFAULT_LOG = "2026-11-05T10:01:02Z ok\n2026-11-05T10:01:03Z ##[error]buildx failed: boom\n"
 
     def run_main(self, qual_runs=(), deploy_runs=(), minutes_ago=None, older=(), commits=None, now=NOW, deploy_list_error=None,
-                 schedule_runs=(sched("2026-11-05T09:20:00Z"),), any_runs=(), dispatch_fails=False, log=DEFAULT_LOG, argv=(), live="unset"):
+        schedule_runs=(sched("2026-11-05T05:20:00Z"), sched("2026-11-05T17:20:00Z")), any_runs=(), dispatch_fails=False, log=DEFAULT_LOG, argv=(), live="unset"):
         if commits is None:
             commits = [commit_json(SHA, minutes_ago), *older]
         qual_jobs = [{"id": 7, "name": "build-images", "conclusion": "failure"}, {"id": 8, "name": "cd-qualification", "conclusion": "skipped"}]
@@ -167,8 +167,8 @@ class DeadlineTest(unittest.TestCase):
         self.assertEqual(fresh.deadline(S), S2 + 90 * M)
 
     def test_slots_cross_midnight(self):
-        self.assertEqual(fresh.deadline(at(21, 30)), at(1, 17, day=6) + 90 * M)
-        self.assertEqual(fresh.deadline(at(23, 59, day=30)), dt.datetime(2026, 12, 1, 1, 17, tzinfo=dt.timezone.utc) + 90 * M)
+        self.assertEqual(fresh.deadline(at(21, 30)), at(5, 17, day=6) + 90 * M)
+        self.assertEqual(fresh.deadline(at(23, 59, day=30)), dt.datetime(2026, 12, 1, 5, 17, tzinfo=dt.timezone.utc) + 90 * M)
 
 
 class UndeployedCommitTest(unittest.TestCase):
@@ -210,7 +210,7 @@ class CreditedShaTest(AlarmCase):
 
 
 class WindowTest(AlarmCase):
-    """R1 to R4, R6: red or green at the slot deadline. S = 05:17 UTC, S2 = S + 4 h."""
+    """R1 to R4, R6: red or green at the slot deadline. S = 05:17 UTC, S2 = S + 12 h."""
 
     def alarm(self, merged, now, deploy_runs=(), qual_runs=(), older=()):
         return self.run_main(qual_runs=qual_runs, deploy_runs=deploy_runs, commits=[commit_at(SHA, merged), *older], now=now)
@@ -406,7 +406,7 @@ class MainTest(AlarmCase):
         self.assertEqual(self.reruns(seen), [("run", "rerun", "10", "--failed", "-R", REPO)])
 
     def test_second_attempt_failure_after_the_deadline_alerts_with_run_url_and_first_error(self):
-        rc, out, seen = self.run_main([qual("failure", attempt=2)], [], 400)
+        rc, out, seen = self.run_main([qual("failure", attempt=2)], [], 420)
         self.assertEqual(rc, 1)
         self.assertEqual(self.reruns(seen), [])
         self.assertIn("::error::", out)
@@ -423,17 +423,17 @@ class MainTest(AlarmCase):
         self.assertIn("inside its window", out)
 
     def test_successful_run_with_skipped_deploy_job_still_alerts(self):
-        rc, out, _ = self.run_main([qual("success")], [deploy(SHA, deploy_job="skipped")], 400)
+        rc, out, _ = self.run_main([qual("success")], [deploy(SHA, deploy_job="skipped")], 420)
         self.assertEqual(rc, 1)
         self.assertIn("::error::", out)
 
     def test_old_undeployed_head_with_no_error_line_still_alerts(self):
-        rc, out, _ = self.run_main([qual("success")], [deploy(SHA, deploy_job="failure")], 400, log="nothing useful\n")
+        rc, out, _ = self.run_main([qual("success")], [deploy(SHA, deploy_job="failure")], 420, log="nothing useful\n")
         self.assertEqual(rc, 1)
         self.assertIn("::error::", out)
 
     def test_no_qualification_run_at_all_alerts_after_the_deadline(self):
-        rc, out, _ = self.run_main([], [], 400)
+        rc, out, _ = self.run_main([], [], 420)
         self.assertEqual(rc, 1)
         self.assertIn("no qualification run found", out)
 
@@ -441,26 +441,26 @@ class MainTest(AlarmCase):
         rc, out, _ = self.run_main([qual("success")], [deploy(SHA)], 300, schedule_runs=[])
         self.assertEqual(rc, 1)
         self.assertIn("::error::", out)
-        self.assertIn("09:17 UTC", out)
-        self.assertIn("16:17 ICT", out)
+        self.assertIn("05:17 UTC", out)
+        self.assertIn("12:17 ICT", out)
 
     def test_missed_slot_dispatches_cd_deploy_once_and_stays_red(self):
         rc, out, seen = self.run_main([qual("success")], [deploy(SHA)], 300, schedule_runs=[])
         self.assertEqual(self.dispatches(seen), [self.DISPATCH])
         self.assertEqual(rc, 1)
-        self.assertIn("::error::cd-deploy.yml slot 09:17 UTC", out)
+        self.assertIn("::error::cd-deploy.yml slot 05:17 UTC", out)
         self.assertIn("backup dispatch", out)
 
     def test_no_second_dispatch_when_a_cd_deploy_run_started_since_the_slot(self):
-        # the run an earlier alarm dispatched (or a workflow_run deploy) is created after 09:17 UTC
-        started = {"id": 40, "event": "workflow_dispatch", "created_at": "2026-11-05T09:50:00Z"}
+        # the run an earlier alarm dispatched is created after 05:17 UTC
+        started = {"id": 40, "event": "workflow_dispatch", "created_at": "2026-11-05T05:50:00Z"}
         rc, out, seen = self.run_main([qual("success")], [deploy(SHA)], 300, schedule_runs=[], any_runs=[started])
         self.assertEqual(self.dispatches(seen), [])
         self.assertEqual(rc, 1)
         self.assertIn("::error::", out)
 
     def test_a_run_from_before_the_slot_does_not_block_the_dispatch(self):
-        old = {"id": 41, "event": "schedule", "created_at": "2026-11-05T05:20:00Z"}
+        old = {"id": 41, "event": "schedule", "created_at": "2026-11-05T05:10:00Z"}
         _, _, seen = self.run_main([qual("success")], [deploy(SHA)], 300, schedule_runs=[], any_runs=[old])
         self.assertEqual(self.dispatches(seen), [self.DISPATCH])
 
@@ -539,43 +539,86 @@ class LiveTest(AlarmCase):
 
 
 class MissedSlotTest(unittest.TestCase):
-    """cd-deploy.yml slots: 01:17, 05:17, 09:17, 13:17, 17:17, 21:17 UTC (08:17 ... 04:17 ICT). CHE-5182 reopened."""
+    """cd-deploy.yml slots: 05:17 and 17:17 UTC (12:17 and 00:17 ICT). CHE-5182 reopened."""
 
     def missed(self, now, runs):
         return fresh.missed_slot(now, runs)
 
     def test_slot_passed_over_30_minutes_with_no_schedule_run_is_missed(self):
-        self.assertEqual(self.missed(at(13, 48), []), at(13, 17))
+        self.assertEqual(self.missed(at(17, 48), []), at(17, 17))
 
     def test_inside_the_30_minute_grace_nothing_is_missed(self):
-        self.assertIsNone(self.missed(at(13, 46), [sched("2026-11-05T09:20:00Z")]))
+        self.assertIsNone(self.missed(at(17, 46), [sched("2026-11-05T05:20:00Z")]))
 
     def test_a_run_created_since_the_slot_clears_it(self):
-        self.assertIsNone(self.missed(at(13, 48), [sched("2026-11-05T13:22:00Z")]))
+        self.assertIsNone(self.missed(at(17, 48), [sched("2026-11-05T17:22:00Z")]))
 
     def test_a_run_from_the_previous_slot_does_not_clear_the_new_one(self):
-        self.assertEqual(self.missed(at(13, 48), [sched("2026-11-05T09:20:00Z")]), at(13, 17))
+        self.assertEqual(self.missed(at(17, 48), [sched("2026-11-05T05:20:00Z")]), at(17, 17))
 
     def test_slot_before_midnight_is_found_after_midnight(self):
-        self.assertEqual(self.missed(at(21, 50, day=5), []), at(21, 17))
-        self.assertEqual(self.missed(at(0, 30, day=6), []), at(21, 17, day=5))
+        self.assertEqual(self.missed(at(21, 50, day=5), []), at(17, 17))
+        self.assertEqual(self.missed(at(0, 30, day=6), []), at(17, 17, day=5))
 
     def test_off_slot_hours_use_the_latest_slot(self):
-        self.assertEqual(self.missed(at(3, 0), []), at(1, 17))
+        self.assertEqual(self.missed(at(3, 0), []), at(17, 17, day=4))
 
 
 class WorkflowFileTest(unittest.TestCase):
     def read(self, name):
         return (Path(__file__).parents[2] / ".github/workflows" / name).read_text()
 
-    def test_history_alarm_stays_off_x99(self):
+    def load(self, name):
+        import yaml
+        doc = yaml.safe_load(self.read(name))
+        doc["on"] = doc.pop(True, doc.get("on"))
+        return doc
+
+    @staticmethod
+    def expand_cron_field(expr, low, high):
+        vals = set()
+        for part in expr.split(","):
+            if "/" in part:
+                base, step_s = part.split("/")
+                step = int(step_s)
+                start, stop = (low, high) if base == "*" else map(int, base.split("-"))
+                vals.update(range(start, stop + 1, step))
+            elif "-" in part:
+                a, b = map(int, part.split("-"))
+                vals.update(range(a, b + 1))
+            elif part == "*":
+                vals.update(range(low, high + 1))
+            else:
+                vals.add(int(part))
+        return sorted(vals)
+
+    @classmethod
+    def utc_day_times(cls, crons):
+        times = set()
+        for entry in crons:
+            minute_f, hour_f, *_ = entry["cron"].split()
+            for h in cls.expand_cron_field(hour_f, 0, 23):
+                for m in cls.expand_cron_field(minute_f, 0, 59):
+                    times.add((h, m))
+        return sorted(times)
+
+    def test_history_alarm_stays_off_x99_and_parallels_queue_alarm(self):
+        doc = self.load("cd-freshness-watch.yml")
         text = self.read("cd-freshness-watch.yml")
-        self.assertIn("runs-on: ubuntu-24.04", text)
+        self.assertEqual(doc.get("permissions"), {})
+        self.assertNotIn("concurrency", doc)
+        self.assertNotIn("workflow_dispatch", doc["on"])
+        self.assertEqual(set(doc["jobs"]), {"freshness-alarm", "cd-queue-alarm"})
+        f = doc["jobs"]["freshness-alarm"]
+        self.assertEqual(f["runs-on"], "ubuntu-24.04")
+        self.assertEqual(f["permissions"], {"contents": "read", "actions": "write"})
+        q = doc["jobs"]["cd-queue-alarm"]
+        self.assertEqual(q["runs-on"], "ubuntu-24.04")
+        self.assertEqual(q["timeout-minutes"], 5)
+        self.assertNotIn("needs", q)
+        self.assertEqual(q["permissions"], {"contents": "read", "actions": "read"})
         self.assertNotIn("self-hosted", text)  # independent of X99 and C00 runners
         self.assertNotIn("cheese-x99", text)
-        self.assertIn("actions: write", text)
-        self.assertIn("cron:", text)
-        self.assertNotIn("workflow_dispatch", text)
         self.assertIn("github.event_name != 'pull_request' && github.ref == 'refs/heads/main'", text)
         self.assertIn("python3 deploy/cd/test-check-deploy-freshness.py", text)
         self.assertIn("python3 deploy/cd/check-deploy-freshness.py", text)
@@ -585,14 +628,38 @@ class WorkflowFileTest(unittest.TestCase):
         # trigger, so a branch or a pull request cannot start it from this file (a schedule runs the default branch only).
         # An if: in branch YAML is not an admission control; runner-group admission is org-owner config (CHE-3644).
         text = self.read("cd-live-revision.yml")
+        doc = self.load("cd-live-revision.yml")
         on = text.split("\njobs:")[0]
         self.assertIn("schedule:", on)
         for trigger in ("pull_request", "workflow_dispatch", "push", "workflow_run", "issue_comment"):
             self.assertNotIn(trigger + ":", on)
+        self.assertEqual(doc["on"]["schedule"], [{"cron": "52 2,6,10,14,18,22 * * *"}])
         self.assertIn("cheese-x99", text)
         self.assertIn("check-deploy-freshness.py --live", text)
         self.assertIn("permissions:\n  contents: read\n  actions: read", text)
         self.assertNotIn("actions: write", text)
+
+    def test_focused_cron_enumeration_is_exactly_22_per_day_and_preserves_other_schedules(self):
+        wf_dir = Path(__file__).parents[2] / ".github/workflows"
+        self.assertFalse((wf_dir / "queue-watch.yml").exists())
+        fresh_times = self.utc_day_times(self.load("cd-freshness-watch.yml")["on"]["schedule"])
+        live_times = self.utc_day_times(self.load("cd-live-revision.yml")["on"]["schedule"])
+        receipt_times = self.utc_day_times(self.load("merge-receipt-producer.yml")["on"]["schedule"])
+        self.assertEqual(len(fresh_times), 12)
+        self.assertEqual(len(live_times), 6)
+        self.assertEqual(len(receipt_times), 4)
+        self.assertEqual(len(fresh_times) + len(live_times) + len(receipt_times), 22)
+        # Verify max nominal gap across a UTC day (including midnight wrap) is 3.5h (210 min),
+        # and first freshness sample >= 30m after each deploy slot (05:17 / 17:17 UTC) is +31m.
+        minutes = [h * 60 + m for h, m in fresh_times]
+        gaps = [b - a for a, b in zip(minutes, minutes[1:])] + [minutes[0] + 1440 - minutes[-1]]
+        self.assertEqual(max(gaps), 210)
+        for slot in (5 * 60 + 17, 17 * 60 + 17):
+            first_after_grace = min(t for t in minutes if t - slot >= 30)
+            self.assertEqual(first_after_grace - slot, 31)
+        # Non-focused scheduled workflows stay intact.
+        self.assertEqual(self.load("cd-deploy.yml")["on"]["schedule"], [{"cron": "17 5,17 * * *"}])
+        self.assertEqual(self.load("ci.yml")["on"]["schedule"], [{"cron": "23 3 * * *"}])
 
     def test_r10_step_labels_state_the_slot_deadline(self):
         self.assertIn("- name: Rerun a failed main build once; alarm when main misses its deploy slot + 90 min\n", self.read("cd-freshness-watch.yml"))

@@ -189,6 +189,9 @@ func (a wakeupDefinitionAPI) caller(w http.ResponseWriter, r *http.Request, writ
 				writeError(w, http.StatusNotFound, "project not found")
 				return c, false
 			}
+			if !h.RequireProjectVisible(w, r, workspaceID, projectID) {
+				return c, false
+			}
 			c.ref.ID = projectID
 		}
 	}

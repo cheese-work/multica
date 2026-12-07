@@ -209,6 +209,7 @@ func daemonCommonCapabilities() []string {
 		protocol.DaemonCapabilityForceRecheckV1,
 		protocol.DaemonCapabilitySkillBundlesV1,
 		protocol.DaemonCapabilityCoalescedCommentsV1,
+		protocol.DaemonCapabilityStepCoalescedCommentsV1,
 		protocol.DaemonCapabilityLocalWorktreeV1,
 		protocol.DaemonCapabilitySourceContextQuickCreateV1,
 		protocol.DaemonCapabilityRPCV1,
@@ -830,6 +831,15 @@ func (c *Client) ReportTaskUsage(ctx context.Context, taskID string, usage []Tas
 	return c.postJSON(ctx, fmt.Sprintf("/api/daemon/tasks/%s/usage", taskID), map[string]any{
 		"usage": usage,
 	}, nil)
+}
+
+func (c *Client) reportTaskUsageWithRetrySchedule(ctx context.Context, taskID string, usage []TaskUsageEntry, schedule []time.Duration) error {
+	if len(usage) == 0 {
+		return nil
+	}
+	return c.postJSONWithRetry(ctx, fmt.Sprintf("/api/daemon/tasks/%s/usage", taskID), map[string]any{
+		"usage": usage,
+	}, nil, schedule)
 }
 
 // ReportTaskUsageSnapshot posts the same rows mid-run, as a cumulative snapshot

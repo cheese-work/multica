@@ -93,20 +93,20 @@ func (s *sqlSpy) QueryRow(ctx context.Context, sql string, args ...interface{}) 
 // chain closed into a loop still reports the loop. A walk that never ends is
 // caught by the go test timeout.
 func TestDMProgress_AncestorWalkIsLinearInDepth(t *testing.T) {
-	const depth = 12000
 	ctx := context.Background()
-	// The graph triggers validate every inserted edge by walking its ancestors.
-	// This fixture tests the read query, not edge writes; seed it in one isolated
-	// transaction without those per-edge side effects.
+	const depth = 12000
+	var leaf, top string
 	tx, err := testPool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
+	// This fixture only exercises the recursive ancestry query. Per-row issue
+	// blocker and child-event triggers recursively inspect the chain and make
+	// setup quadratic, so suppress them in this transaction-local test fixture.
 	if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
-		t.Fatal(err)
+		t.Fatalf("disable fixture triggers: %v", err)
 	}
-	var leaf, top string
 	if err := tx.QueryRow(ctx, `
 		WITH ids AS (SELECT g, gen_random_uuid() AS id FROM generate_series(1, $3::int) g),
 		base AS (SELECT COALESCE(MAX(number), 0) AS n FROM issue WHERE workspace_id = $1),
@@ -117,30 +117,12 @@ func TestDMProgress_AncestorWalkIsLinearInDepth(t *testing.T) {
 		)
 		SELECT (SELECT id::text FROM ids WHERE g = $3::int), (SELECT id::text FROM ids WHERE g = 1)`,
 		testWorkspaceID, testUserID, depth).Scan(&leaf, &top); err != nil {
-		t.Fatal(err)
+		t.Fatalf("insert ancestry fixture: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
+		t.Fatalf("commit ancestry fixture: %v", err)
 	}
-	t.Cleanup(func() {
-		tx, err := testPool.Begin(ctx)
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		defer tx.Rollback(ctx)
-		if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
-			t.Error(err)
-			return
-		}
-		if _, err := tx.Exec(ctx, `DELETE FROM issue WHERE workspace_id = $1 AND title = 'deep chain'`, testWorkspaceID); err != nil {
-			t.Error(err)
-			return
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Error(err)
-		}
-	})
+	dbfx.Cleanup(t, `DELETE FROM issue WHERE workspace_id = $1 AND title = 'deep chain'`, testWorkspaceID)
 
 	spy := &sqlSpy{DBTX: testPool}
 	loops := func(id string) bool {
@@ -173,20 +155,19 @@ func TestDMProgress_AncestorWalkIsLinearInDepth(t *testing.T) {
 	if w > limit {
 		t.Fatalf("walk touched %.0f rows for depth %d, want <= %.0f (linear)", w, depth, limit)
 	}
-	// Close the synthetic cycle without generating events for fixture rows.
 	tx, err = testPool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
-		t.Fatal(err)
+		t.Fatalf("disable cycle fixture triggers: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE issue SET parent_issue_id = $2 WHERE id = $1`, top, leaf); err != nil {
-		t.Fatal(err)
+		t.Fatalf("close ancestry cycle: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
+		t.Fatalf("commit ancestry cycle: %v", err)
 	}
 	if !loops(leaf) {
 		t.Fatal("deep chain closed into a loop reported as acyclic")

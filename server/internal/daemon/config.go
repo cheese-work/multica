@@ -44,7 +44,8 @@ const (
 	// events incrementally, so a completely silent interval here covers both a
 	// missing first model token and a stalled response stream. The generic
 	// AgentIdleWatchdog remains the global enable/disable switch.
-	DefaultOpenCodeIdleWatchdog = 10 * time.Minute
+	DefaultOpenCodeIdleWatchdog    = 10 * time.Minute
+	DefaultAntigravityIdleWatchdog = 20 * time.Minute
 	// DefaultAgentIdleWatchdog is the per-task safety net that force-stops a
 	// run when the backend has emitted no message for this long AND its
 	// message queue is empty. Backends like Claude Code can hang indefinitely
@@ -168,6 +169,7 @@ type Config struct {
 	CodexTurnInterruptTimeout   time.Duration
 	CodexThreadHandshakeTimeout time.Duration
 	OpenCodeIdleWatchdog        time.Duration // OpenCode-specific no-message window; 0 falls back to AgentIdleWatchdog and values above it cannot extend the global bound
+	AntigravityIdleWatchdog     time.Duration // 0 falls back to the global window
 	AgentIdleWatchdog           time.Duration // force-stop a run when the backend goes silent this long with an empty queue (0 = disabled)
 	AgentToolWatchdog           time.Duration // force-stop a run when a single tool call stays in flight (silent) this long (0 = never force-stop during a tool call, which now also covers a live Cursor background shell); defaults to AgentIdleWatchdog, so operators tune one number unless they deliberately want a wider tool budget
 	AgentSilenceWarnAfter       time.Duration // mark the transcript when a run is silent (no message, no tool in flight) this long (0 = off)
@@ -417,6 +419,11 @@ func LoadConfig(overrides Overrides) (Config, error) {
 	openCodeIdleWatchdog, err := durationFromEnv("MULTICA_OPENCODE_IDLE_WATCHDOG", DefaultOpenCodeIdleWatchdog)
 	if err != nil {
 		return Config{}, err
+	}
+	antigravityIdleWatchdog, agyErr := durationFromEnv("MULTICA_ANTIGRAVITY_IDLE_WATCHDOG", DefaultAntigravityIdleWatchdog)
+	if agyErr != nil || antigravityIdleWatchdog < 0 {
+		slog.Warn("invalid MULTICA_ANTIGRAVITY_IDLE_WATCHDOG; using global idle window")
+		antigravityIdleWatchdog = 0
 	}
 
 	// The in-flight-tool budget defaults to the idle budget: the tool window
@@ -775,6 +782,7 @@ func LoadConfig(overrides Overrides) (Config, error) {
 		StableCwdAgents:                 patternsFromEnv("MULTICA_STABLE_CWD_AGENTS", nil),
 		CostTrialLever:                  costTrialLeverFromEnv(),
 		OpenCodeIdleWatchdog:            openCodeIdleWatchdog,
+		AntigravityIdleWatchdog:         antigravityIdleWatchdog,
 		AgentIdleWatchdog:               agentIdleWatchdog,
 		AgentSilenceWarnAfter:           silenceWarnAfter,
 		AgentSilenceAlertAfter:          silenceAlertAfter,
@@ -1619,6 +1627,22 @@ func applyOpenclawOverride(oc *cli.OpenClawOverride) {
 			_ = os.Setenv(execenv.OpenclawCLITimeoutEnv, oc.CLITimeout)
 		}
 	}
+}
+
+// idleWatchdogFor resolves the no-message window without extending the global bound.
+func (c Config) idleWatchdogFor(provider string) time.Duration {
+	window := c.AgentIdleWatchdog
+	var override time.Duration
+	switch provider {
+	case "antigravity":
+		override = c.AntigravityIdleWatchdog
+	case "opencode", "codearts":
+		override = c.OpenCodeIdleWatchdog
+	}
+	if window > 0 && override > 0 && override < window {
+		return override
+	}
+	return window
 }
 
 // agentTimeoutFor returns the absolute run cap for provider.

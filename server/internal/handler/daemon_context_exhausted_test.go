@@ -225,3 +225,83 @@ func TestCompleteTask_RealAnswerStillCompletes(t *testing.T) {
 		})
 	}
 }
+
+func TestCompleteTask_ProviderPolicyRefusalIsRecordedAsFailed(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("database not available")
+	}
+
+	ctx := context.Background()
+
+	var agentID, runtimeID string
+	if err := testPool.QueryRow(ctx, `
+		SELECT a.id, a.runtime_id FROM agent a WHERE a.workspace_id = $1 LIMIT 1
+	`, testWorkspaceID).Scan(&agentID, &runtimeID); err != nil {
+		t.Fatalf("setup: get agent: %v", err)
+	}
+
+	var issueID string
+	if err := testPool.QueryRow(ctx, `
+		INSERT INTO issue (workspace_id, title, status, priority, creator_id, creator_type, number, position)
+		VALUES ($1, 'gh-6402 context exhaustion fixture', 'in_progress', 'none', $2, 'member', 6402, 0)
+		RETURNING id
+	`, testWorkspaceID, testUserID).Scan(&issueID); err != nil {
+		t.Fatalf("setup: create issue: %v", err)
+	}
+	t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM issue WHERE id = $1`, issueID) })
+
+	var taskID string
+	if err := testPool.QueryRow(ctx, `
+		INSERT INTO agent_task_queue (agent_id, runtime_id, issue_id, status, priority, started_at)
+		VALUES ($1, $2, $3, 'running', 0, now())
+		RETURNING id
+	`, agentID, runtimeID, issueID).Scan(&taskID); err != nil {
+		t.Fatalf("setup: create task: %v", err)
+	}
+	t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM agent_task_queue WHERE id = $1`, taskID) })
+
+	// Exactly what an older daemon posts: a successful completion whose output
+	// is the provider's notice, carrying the saturated session id.
+	w := httptest.NewRecorder()
+	req := newOwnerDaemonRequest("POST", "/api/daemon/tasks/"+taskID+"/complete",
+		map[string]any{
+			"output":     "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.",
+			"session_id": "sess-saturated-6402",
+			"work_dir":   "/tmp/gh6402",
+		},
+	)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("taskId", taskID)
+	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+
+	testHandler.CompleteTask(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("CompleteTask: expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var status, failureReason string
+	if err := testPool.QueryRow(ctx, `
+		SELECT status, COALESCE(failure_reason, '') FROM agent_task_queue WHERE id = $1
+	`, taskID).Scan(&status, &failureReason); err != nil {
+		t.Fatalf("read task: %v", err)
+	}
+	if status != "failed" {
+		t.Fatalf("task status = %q, want failed — a context-exhausted run produced no work", status)
+	}
+	if failureReason != string(taskfailure.ReasonAgentProviderPolicyRefusal) {
+		t.Fatalf("failure_reason = %q, want %q", failureReason, taskfailure.ReasonAgentProviderPolicyRefusal)
+	}
+
+	// And nothing was published as the agent's answer: the run failed, so the
+	// completion path's fallback comment never ran.
+	var agentComments int
+	if err := testPool.QueryRow(ctx, `
+		SELECT count(*) FROM comment
+		WHERE issue_id = $1 AND author_type = 'agent' AND author_id = $2 AND type = 'comment'
+	`, issueID, agentID).Scan(&agentComments); err != nil {
+		t.Fatalf("count agent comments: %v", err)
+	}
+	if agentComments != 0 {
+		t.Fatalf("expected the provider notice NOT to be posted as an answer, got %d agent comment(s)", agentComments)
+	}
+}

@@ -371,7 +371,7 @@ Irreversible down files: `99zz04_connected_apps` (drops 7 tables) and `99zz46_is
 
 ## Upstream-merge renumber map and parity checks
 
-CI job `migration-checks` (required through `backend-tests`, on `pull_request` and `merge_group`) runs two checks (CHE-6210 A2c):
+CI job `migration-checks` (required through `backend-tests`, on `pull_request`) runs two checks (CHE-6210 A2c):
 
 - **Order.** Runs only when the change adds `server/cmd/migrate/renumber-map.json`: a JSON array of `{"from": "<upstream stem>", "to": "<stem on this tree>"}` in upstream order. It fails when a `to` stem does not sort after every unmapped `up` file (byte order of the file name, as the runner sorts), when the `to` stems leave array order, when a `down` file is missing, or when a stem in this file's registries names no migration. Use a letter-suffix prefix after `999j_`: the numeric suggestion of `scripts/migration-prefix-check.mjs` sorts before it. Run locally: `node scripts/migration-order-check.mjs`.
 - **Parity.** Runs when the change touches `server/migrations` or this directory. `scripts/migration-parity.sh <base>` applies the tree to an empty database, applies the base commit and then the tree to a second one, and fails on any difference in normalized `pg_dump --schema-only`. When the map exists it also rolls back the `down` files of every stem the change adds over the base (the PR's own migrations, plus the mapped set when the base predates the map), rolls the same stems back on a copy of the base, and lists schema differences between the two (CHE-10205). A base that already holds the mapped stems is not rolled back past them. `scripts/migration-parity.test.sh` covers a clean and a leaking `down` file. Schema parity does not prove data preservation.

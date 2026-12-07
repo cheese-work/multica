@@ -568,6 +568,9 @@ deleted_draft_restores AS (
 deleted_chat_wakeups AS (
     DELETE FROM chat_wakeup WHERE workspace_id = $1
 ),
+deleted_chat_wakeup_fork_saved AS (
+    DELETE FROM chat_wakeup_fork_saved WHERE workspace_id = $1
+),
 deleted_agent_builder_drafts AS (
     DELETE FROM agent_builder_draft WHERE workspace_id = $1
 ),
@@ -991,6 +994,8 @@ WHERE channel_media_pending_object.workspace_id = $1
 // task_token (MUL-5999); split, each path is an index scan.
 // CHE-7278 S1: migration 99zzz00 keeps the fork's table for restore. No FK, so
 // only this delete removes a torn-down workspace's rows from it.
+// The reversible fork conversion keeps a full copy for the migration's down
+// path. Workspace teardown still erases that copy with the source workspace.
 // Same no-FK chore as chat_draft_restore above. Matched on workspace_id rather
 // than the session set because that column exists precisely so this statement
 // does not have to join through chat_session, which it deletes in this same CTE.

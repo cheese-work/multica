@@ -576,6 +576,11 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 						// index makes the final DONE snapshot replace, not duplicate,
 						// an earlier copy of the same step.
 						streamStepUsage[*event.StepUpdate.StepIndex] = event.StepUpdate.Usage.tokenUsage()
+						if opts.OnUsage != nil {
+							usage, _ := sumAntigravityStepUsage(streamStepUsage)
+							model := readAntigravitySelectedModel(logPath, streamModel, opts.Model)
+							opts.OnUsage(map[string]TokenUsage{model: usage})
+						}
 					}
 				case "result":
 					if event.Result == nil {
@@ -712,7 +717,7 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 		// again. A terminal result remains the fallback for failures that emit
 		// no completed step usage.
 		usage, hasStepUsage := sumAntigravityStepUsage(streamStepUsage)
-		if !hasStepUsage && streamResultUsage != nil {
+		if !hasStepUsage && streamResultUsage != nil && opts.ResumeSessionID == "" {
 			usage = streamResultUsage.tokenUsage()
 		}
 		usageByModel := map[string]TokenUsage{}

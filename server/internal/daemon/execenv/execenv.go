@@ -1191,7 +1191,7 @@ func hydrateCodexSkillsTracked(codexHome string, workspaceSkills []SkillContextF
 	preparedSkillNames := resolveSkillSlugs(workspaceSkills)
 	if len(workspaceSkills) > 0 {
 		var err error
-		preparedSkillNames, err = writeSkillFilesWithNamesTracked(skillsDir, workspaceSkills, nil, installed)
+		preparedSkillNames, err = writeCodexSkillFilesWithNamesTracked(skillsDir, workspaceSkills, installed)
 		if err != nil {
 			return nil, err
 		}

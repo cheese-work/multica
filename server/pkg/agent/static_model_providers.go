@@ -80,5 +80,23 @@ func StaticModelProviders() map[string]string {
 			result[id] = provider
 		}
 	}
+
+	// Identity aliases used by automatic model selection and provider-backed
+	// runtimes that are not represented by one static runtime catalog. Keep
+	// this offline and identity-only: pricing remains owned by metrics.
+	for id, provider := range map[string]string{
+		"gemini-4-carbon-high":   "google",
+		"gemini-4-neon-high":     "google",
+		"gemini-4-hydrogen-high": "google",
+		"claude-sonnet-5-5":      "anthropic",
+		"claude-haiku-5-5":       "anthropic",
+		"claude-fable-5-2":       "anthropic",
+	} {
+		if existing, ok := result[id]; ok && existing != provider {
+			delete(result, id)
+			continue
+		}
+		result[id] = provider
+	}
 	return result
 }

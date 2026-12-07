@@ -305,6 +305,9 @@ const (
 	// service unavailable, bad gateway. Transient — short backoff.
 	ReasonAgentProviderServerError Reason = "agent_error.provider_server_error"
 
+	// ReasonAgentProviderPolicyRefusal identifies a provider safety rejection.
+	ReasonAgentProviderPolicyRefusal Reason = "agent_error.provider_policy_refusal"
+
 	// ReasonAgentProviderNetwork: stream disconnected, dial tcp
 	// failures, DNS failures, i/o timeout. Transient.
 	ReasonAgentProviderNetwork Reason = "agent_error.provider_network"
@@ -398,6 +401,7 @@ var allReasons = []Reason{
 	ReasonAgentProviderCapacityOrRateLimit,
 	ReasonAgentProviderServerError,
 	ReasonAgentProviderNetwork,
+	ReasonAgentProviderPolicyRefusal,
 
 	// Agent process side: agent / runner errors.
 	ReasonAgentProcessFailure,

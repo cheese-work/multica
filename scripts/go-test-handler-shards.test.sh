@@ -97,7 +97,7 @@ done
 # A failing indexed shard fails the script.
 if SHARD_TEST_EXIT=1 MULTICA_HANDLER_SHARD_INDEX=1 run_shards >/dev/null 2>&1; then echo "failing indexed shard must fail the script" >&2; exit 1; fi
 
-# CHE-4270: with MULTICA_TEST_RERUN_FAILS=1 (merge_group) the shards run a first
+# CHE-4270 / CHE-11407: with MULTICA_TEST_RERUN_FAILS=1 (main push) the shards run a first
 # pass, publish their failures in $MULTICA_FLAKE_DIR/handler-failed.txt (plan
 # lines `internal/handler<TAB>Test`, or `!` when a rerun proves nothing), touch
 # handler-first-pass.done and wait for test-go.sh's job-wide `rerun-decision`.

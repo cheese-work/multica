@@ -122,6 +122,11 @@ func (handler *Handler) locateRevoke(ctx context.Context, caller decisionActionC
 	} else if err != nil {
 		return db.DecisionAction{}, located, err
 	}
+	if hidden, err := handler.decisionRequestHidden(ctx, caller.hidden, located); err != nil {
+		return db.DecisionAction{}, located, err
+	} else if hidden {
+		return db.DecisionAction{}, located, errNotTheHuman
+	}
 	action, err := handler.Queries.GetDecisionActionByRequest(ctx, db.GetDecisionActionByRequestParams{DecisionRequestID: located.ID, WorkspaceID: caller.workspaceID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return action, located, errRevokeNoAction
@@ -343,6 +348,7 @@ func revokeWakeSummary(action db.DecisionAction, who string, reason string) stri
 // recordRevoke writes the activity row and the thread comment, then wakes the
 // proposing agent the way a discussion message does.
 func (handler *Handler) recordRevoke(ctx context.Context, transaction pgx.Tx, queries *db.Queries, caller decisionActionCaller, current db.DecisionRequest, action db.DecisionAction, inverse, reason string) (revokedAction, error) {
+	ctx = withIntakeHoldWarningScope(ctx)
 	var empty revokedAction
 	details, err := json.Marshal(map[string]any{
 		"decision_request_id": uuidToString(current.ID), "decision_action_id": uuidToString(action.ID),

@@ -81,6 +81,8 @@ var (
 
 type updateError struct{ msg string }
 
+var errUpdateNotFound = &updateError{msg: "update not found"}
+
 func (e *updateError) Error() string { return e.msg }
 
 // updateTransition changes a request in place, or returns an error and
@@ -550,7 +552,21 @@ func (h *Handler) CancelUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	update, err := h.UpdateStore.Transition(r.Context(), existing.ID, cancelUpdate)
+	var update *UpdateRequest
+	err := h.auditThenEnqueue(r.Context(), r, auditInput{
+		Kind: "runtime.update.cancel", WorkspaceID: rt.WorkspaceID, TargetID: rt.ID,
+		After: map[string]any{"update_id": existing.ID, "cancelled": true},
+	}, func() error {
+		var err error
+		update, err = h.UpdateStore.Transition(r.Context(), existing.ID, cancelUpdate)
+		if err == nil && update == nil {
+			return errUpdateNotFound
+		}
+		return err
+	})
+	if failedAudit(w, r, err, "runtime.update.cancel") {
+		return
+	}
 	switch {
 	case errors.Is(err, errUpdateNotCancellable):
 		writeError(w, http.StatusConflict, err.Error())
@@ -559,7 +575,7 @@ func (h *Handler) CancelUpdate(w http.ResponseWriter, r *http.Request) {
 		slog.Error("UpdateStore cancel failed", "error", err, "update_id", existing.ID)
 		writeError(w, http.StatusInternalServerError, "failed to cancel the update")
 		return
-	case update == nil:
+	case errors.Is(err, errUpdateNotFound):
 		writeError(w, http.StatusNotFound, "update not found")
 		return
 	}
@@ -624,6 +640,10 @@ func (h *Handler) ReportUpdateResult(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, errUpdateWithdrawn) && (req.Status == "completed" || req.Status == "failed"):
 		slog.Debug("ignoring stale update report", "runtime_id", runtimeID, "update_id", updateID, "status", req.Status)
+	case errors.Is(err, errUpdateWithdrawn) && req.Status == "running" && updateRequestTerminal(existing.Status):
+		// Late download progress must not reopen or mutate an update that has
+		// already reached a terminal state. Acknowledge it like a late result.
+		slog.Debug("ignoring stale update progress", "runtime_id", runtimeID, "update_id", updateID)
 	case errors.Is(err, errUpdateWithdrawn):
 		writeError(w, http.StatusConflict, err.Error())
 		return

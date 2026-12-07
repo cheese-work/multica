@@ -6876,12 +6876,12 @@ func TestRenderCodexMcpServersBlockMapsEnvHeaderReference(t *testing.T) {
 
 	// A non-Authorization header whose value is exactly ${VAR} becomes Codex
 	// env_http_headers; Codex does not expand ${...} in http_headers.
-	block, _, err := renderCodexMcpServersBlock(json.RawMessage(`{"mcpServers":{"doop":{"type":"http","url":"https://doop.example.test/mcp","headers":{"Authorization":"Bearer ${DOOP_AGENT_KEY}","X-Multica-Task-Assertion":"${MULTICA_DOOP_TASK_ASSERTION}","x-api-key":"secret"}}}}`))
+	block, _, err := renderCodexMcpServersBlock(json.RawMessage(`{"mcpServers":{"doop":{"type":"http","url":"https://doop.example.test/mcp","headers":{"Authorization":"Bearer ${DOOP_AGENT_KEY}","X-Doop-Task-Assertion":"${MULTICA_DOOP_TASK_ASSERTION}","x-api-key":"secret"}}}}`))
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
 	for _, want := range []string{
-		`env_http_headers = { X-Multica-Task-Assertion = "MULTICA_DOOP_TASK_ASSERTION" }`,
+		`env_http_headers = { X-Doop-Task-Assertion = "MULTICA_DOOP_TASK_ASSERTION" }`,
 		`bearer_token_env_var = "DOOP_AGENT_KEY"`,
 		`http_headers = { x-api-key = "secret" }`,
 	} {
@@ -6894,11 +6894,11 @@ func TestRenderCodexMcpServersBlockMapsEnvHeaderReference(t *testing.T) {
 	}
 
 	// Sole env-reference header: no empty http_headers table is left behind.
-	block, _, err = renderCodexMcpServersBlock(json.RawMessage(`{"mcpServers":{"doop":{"url":"https://doop.example.test/mcp","headers":{"X-Multica-Task-Assertion":"${MULTICA_DOOP_TASK_ASSERTION}"}}}}`))
+	block, _, err = renderCodexMcpServersBlock(json.RawMessage(`{"mcpServers":{"doop":{"url":"https://doop.example.test/mcp","headers":{"X-Doop-Task-Assertion":"${MULTICA_DOOP_TASK_ASSERTION}"}}}}`))
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
-	if !strings.Contains(block, `env_http_headers = { X-Multica-Task-Assertion = "MULTICA_DOOP_TASK_ASSERTION" }`) {
+	if !strings.Contains(block, `env_http_headers = { X-Doop-Task-Assertion = "MULTICA_DOOP_TASK_ASSERTION" }`) {
 		t.Fatalf("expected env_http_headers, got:\n%s", block)
 	}
 	if strings.Count(block, "http_headers") != 1 {
@@ -6952,5 +6952,99 @@ func TestRenderCodexMcpServersBlockKeepsExistingBearerTokenEnvVar(t *testing.T) 
 	}
 	if strings.Contains(block, `"OTHER_KEY"`) {
 		t.Fatalf("header must not override the existing bearer_token_env_var:\n%s", block)
+	}
+}
+
+func TestCodexExecuteBypassesWarmPoolWhenLaunchSet(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake binary requires a POSIX shell")
+	}
+
+	dir := t.TempDir()
+	codexHome := filepath.Join(dir, "codex-home")
+	if err := os.MkdirAll(codexHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("model = \"gpt-6.1-sol\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeCodex := filepath.Join(dir, "codex")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"userAgent":"fake-codex"}}\n' "$id"
+      ;;
+    *'"method":"thread/start"'*|*'"method":"thread/resume"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"thread":{"id":"thr-launch-1"}}}\n' "$id"
+      ;;
+    *'"method":"turn/start"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"turn":{"id":"turn-1"}}}\n' "$id"
+      printf '{"jsonrpc":"2.0","method":"turn/started","params":{"threadId":"thr-launch-1","turn":{"id":"turn-1"}}}\n'
+      printf '{"jsonrpc":"2.0","method":"item/completed","params":{"threadId":"thr-launch-1","turnId":"turn-1","item":{"type":"agentMessage","id":"msg-1","phase":"final_answer","text":"ok"}}}\n'
+      printf '{"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"thr-launch-1","turn":{"id":"turn-1","status":"completed"}}}\n'
+      ;;
+  esac
+done
+`
+	writeTestExecutable(t, fakeCodex, []byte(script))
+
+	pool := NewWarmSessionPool(WarmSessionPoolConfig{
+		IdleTTL: 30 * time.Second,
+		MaxIdle: 4,
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	defer pool.Close()
+
+	hook := &recordingHook{}
+	b, err := New("codex", Config{
+		ExecutablePath: fakeCodex,
+		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+		WarmPool:       pool,
+		Launch:         hook,
+		Env:            map[string]string{"CODEX_HOME": codexHome},
+	})
+	if err != nil {
+		t.Fatalf("New(codex): %v", err)
+	}
+
+	run := func(resumeID string) Result {
+		t.Helper()
+		sess, err := b.Execute(context.Background(), "hello", ExecOptions{
+			Cwd:             dir,
+			ResumeSessionID: resumeID,
+			Timeout:         10 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("Execute(resume=%q): %v", resumeID, err)
+		}
+		for range sess.Messages {
+		}
+		res := <-sess.Result
+		if res.Error != "" {
+			t.Fatalf("Execute(resume=%q) error: %s", resumeID, res.Error)
+		}
+		return res
+	}
+
+	res1 := run("")
+	pool.mu.Lock()
+	idleAfterFirst := len(pool.entries)
+	pool.mu.Unlock()
+	if idleAfterFirst != 0 {
+		t.Fatalf("warm pool parked %d idle entries after first launch, want 0 when Launch is set", idleAfterFirst)
+	}
+
+	_ = run(res1.SessionID)
+	pool.mu.Lock()
+	idleAfterSecond := len(pool.entries)
+	pool.mu.Unlock()
+	if idleAfterSecond != 0 {
+		t.Fatalf("warm pool parked %d idle entries after second launch, want 0 when Launch is set", idleAfterSecond)
+	}
+	if calls := len(hook.snapshot()); calls != 2 {
+		t.Fatalf("launch hook calls = %d, want 2 (no warm-pool reuse when Launch is set)", calls)
 	}
 }

@@ -21,7 +21,7 @@ func init() {
 		TargetType: "channel_installation",
 		Allow:      []string{"provider", "agent_id", "status"},
 	}
-	for _, provider := range []string{"slack", "telegram", "lark", "wecom", "dingtalk"} {
+	for _, provider := range []string{"slack", "telegram", "lark", "wecom", "dingtalk", "weixin"} {
 		auditKinds[provider+".install"] = installation
 		auditKinds[provider+".uninstall"] = installation
 	}
@@ -30,6 +30,27 @@ func init() {
 	auditKinds["dingtalk.group.forget"] = auditKindSpec{
 		TargetType: "channel_installation",
 		Allow:      []string{"conversation_id"},
+	}
+}
+
+func (h *Handler) WeixinInstallAuditHook() func(context.Context, pgx.Tx, db.ChannelInstallation) error {
+	return func(ctx context.Context, tx pgx.Tx, inst db.ChannelInstallation) error {
+		actor := auditActor{Type: "member", ID: inst.InstallerUserID}
+		err := h.writeAudit(ctx, h.Queries.WithTx(tx), nil, auditInput{Kind: "weixin.install", WorkspaceID: inst.WorkspaceID, TargetID: inst.ID, Actor: &actor, After: chatInstallationAuditFields("weixin", inst)})
+		if err != nil {
+			return auditWriteError{err}
+		}
+		return nil
+	}
+}
+
+func (h *Handler) WeixinRevokeAuditHook() func(context.Context, pgx.Tx, db.ChannelInstallation, db.ChannelInstallation) error {
+	return func(ctx context.Context, tx pgx.Tx, before, after db.ChannelInstallation) error {
+		err := h.writeAudit(ctx, h.Queries.WithTx(tx), nil, auditInput{Kind: "weixin.uninstall", WorkspaceID: before.WorkspaceID, TargetID: before.ID, Before: chatInstallationAuditFields("weixin", before), After: chatInstallationAuditFields("weixin", after)})
+		if err != nil {
+			return auditWriteError{err}
+		}
+		return nil
 	}
 }
 

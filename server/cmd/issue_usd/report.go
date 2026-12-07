@@ -30,6 +30,10 @@ type Usage struct {
 	CacheReadTokens    int64  `json:"cache_read_tokens"`
 	CacheWriteTokens   int64  `json:"cache_write_tokens"`
 	CacheWrite1hTokens *int64 `json:"cache_write_1h_tokens"`
+	CostUSDTicks       *int64 `json:"cost_usd_ticks,omitempty"`
+	CostUSDEstTicks    *int64 `json:"cost_usd_est_ticks,omitempty"`
+	CostBasis          string `json:"cost_basis,omitempty"`
+	ContextTier        string `json:"context_tier,omitempty"`
 }
 
 func (u Usage) totalTokens() int64 {
@@ -77,17 +81,33 @@ type RootStats struct {
 	Top      []RootCost `json:"top"`
 }
 
+type ModelCost struct {
+	Provider         string  `json:"provider"`
+	Model            string  `json:"model"`
+	InputTokens      int64   `json:"input_tokens"`
+	OutputTokens     int64   `json:"output_tokens"`
+	CacheReadTokens  int64   `json:"cache_read_tokens"`
+	CacheWriteTokens int64   `json:"cache_write_tokens"`
+	USD              float64 `json:"usd"`
+	Priced           bool    `json:"priced"`
+	CostBasis        string  `json:"cost_basis"`
+	Runs             int     `json:"runs"`
+}
+
 type Report struct {
-	RunCount         int       `json:"runs_priced"`
-	RunsWithoutUsage int       `json:"runs_without_usage"`
-	TotalUSD         float64   `json:"total_usd"`
-	RunP50           float64   `json:"run_p50_usd"`
-	RunP90           float64   `json:"run_p90_usd"`
-	DoneRoots        RootStats `json:"done_roots"`
-	OpenRootsUSD     float64   `json:"open_roots_usd"`
-	UnknownRootUSD   float64   `json:"unknown_root_usd"`
-	NoIssueUSD       float64   `json:"no_issue_usd"`
-	UncostedTokens   int64     `json:"uncosted_tokens"`
+	RunCount         int         `json:"runs_priced"`
+	RunsWithoutUsage int         `json:"runs_without_usage"`
+	IncompleteRuns   int         `json:"incomplete_runs"`
+	CostBasis        string      `json:"cost_basis"`
+	TotalUSD         float64     `json:"total_usd"`
+	RunP50           float64     `json:"run_p50_usd"`
+	RunP90           float64     `json:"run_p90_usd"`
+	DoneRoots        RootStats   `json:"done_roots"`
+	OpenRootsUSD     float64     `json:"open_roots_usd"`
+	UnknownRootUSD   float64     `json:"unknown_root_usd"`
+	NoIssueUSD       float64     `json:"no_issue_usd"`
+	Models           []ModelCost `json:"models"`
+	UncostedTokens   int64       `json:"uncosted_tokens"`
 	// UncostedByModel splits UncostedTokens by the model id that had no price.
 	UncostedByModel map[string]int64 `json:"uncosted_by_model"`
 	// TTLWriteTokens counts cache-write tokens of SKUs that have a 1-hour rate;
@@ -102,30 +122,97 @@ type Report struct {
 
 type weekTTL struct{ unknown, total int64 }
 
-// runUSD prices one run with the shared price table. A usage row whose model
+type modelCostAcc struct {
+	provider string
+	model    string
+	in, out  int64
+	read, wr int64
+	usd      float64
+	priced   bool
+	bases    []metrics.CostBasis
+	runs     map[string]struct{}
+}
+
+// runUSD prices one run using persisted authoritative/estimated ticks when
+// present and the shared Go pricing table otherwise. A usage row whose model
 // has no price adds its tokens to `uncosted` and nothing to USD. priced is
 // false when no row could be priced.
-func runUSD(r Run, week *weekTTL, rep *Report) (usd float64, priced bool) {
+func runUSD(r Run, week *weekTTL, rep *Report, byModel map[string]*modelCostAcc) (usd float64, priced bool, basis metrics.CostBasis) {
+	var sliceBases []metrics.CostBasis
 	for _, u := range r.Usage {
-		price, ok := metrics.PriceForModelAlias(u.Model)
-		if !ok {
+		normProv := strings.ToLower(strings.TrimSpace(u.Provider))
+		mKey := normProv + "\x00" + u.Model
+		mAcc := byModel[mKey]
+		if mAcc == nil {
+			mAcc = &modelCostAcc{
+				provider: normProv,
+				model:    u.Model,
+				runs:     map[string]struct{}{},
+			}
+			byModel[mKey] = mAcc
+		}
+		mAcc.in += u.InputTokens
+		mAcc.out += u.OutputTokens
+		mAcc.read += u.CacheReadTokens
+		mAcc.wr += u.CacheWriteTokens
+		mAcc.runs[r.ID] = struct{}{}
+
+		eval := metrics.EvaluateUsageCost(metrics.UsageCostInput{
+			Provider:           u.Provider,
+			Model:              u.Model,
+			InputTokens:        u.InputTokens,
+			OutputTokens:       u.OutputTokens,
+			CacheReadTokens:    u.CacheReadTokens,
+			CacheWriteTokens:   u.CacheWriteTokens,
+			CacheWrite1hTokens: u.CacheWrite1hTokens,
+			CostUSDTicks:       u.CostUSDTicks,
+			ContextTier:        metrics.ContextTier(u.ContextTier),
+		})
+		sliceBasis := eval.CostBasis
+		if metrics.ValidCostBasis(u.CostBasis) {
+			sliceBasis = metrics.CostBasis(u.CostBasis)
+		}
+		var sliceUSD float64
+		slicePriced := false
+		switch {
+		case u.CostUSDTicks != nil && *u.CostUSDTicks > 0:
+			sliceUSD = metrics.TicksToUSD(*u.CostUSDTicks)
+			slicePriced = true
+		case u.CostUSDEstTicks != nil:
+			sliceUSD = metrics.TicksToUSD(*u.CostUSDEstTicks)
+			slicePriced = true
+		case eval.Priced:
+			if price, ok := metrics.PriceForRuntimeModelWithTier(u.Provider, u.Model, metrics.ContextTier(u.ContextTier)); ok {
+				sliceUSD = price.EstimateUSD(u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens, u.CacheWrite1hTokens)
+				slicePriced = true
+			}
+		}
+
+		if !slicePriced {
 			rep.UncostedTokens += u.totalTokens()
 			if rep.UncostedByModel == nil {
 				rep.UncostedByModel = map[string]int64{}
 			}
 			rep.UncostedByModel[u.Model] += u.totalTokens()
+			sliceBases = append(sliceBases, metrics.CostBasisIncomplete)
+			mAcc.bases = append(mAcc.bases, metrics.CostBasisIncomplete)
 			continue
 		}
 		priced = true
-		usd += price.EstimateUSD(u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens, u.CacheWrite1hTokens)
-		if price.CacheWrite1hPerM > 0 && u.CacheWriteTokens > 0 {
+		usd += sliceUSD
+		mAcc.usd += sliceUSD
+		mAcc.priced = true
+		sliceBases = append(sliceBases, sliceBasis)
+		mAcc.bases = append(mAcc.bases, sliceBasis)
+
+		if price, ok := metrics.PriceForRuntimeModel(u.Provider, u.Model); ok && price.CacheWrite1hPerM > 0 && u.CacheWriteTokens > 0 {
 			week.total += u.CacheWriteTokens
 			if u.CacheWrite1hTokens == nil {
 				week.unknown += u.CacheWriteTokens
 			}
 		}
 	}
-	return usd, priced
+	return usd, priced, metrics.MergeCostBasis(sliceBases, false)
 }
 
 // rootOf walks parent links to the root. ok is false when any link is missing
@@ -150,7 +237,9 @@ func rootOf(id string, issues map[string]Issue) (Issue, bool) {
 func Aggregate(runs []Run, issues map[string]Issue) Report {
 	var rep Report
 	var runUSDs []float64
+	var allRunBases []metrics.CostBasis
 	weeks := map[string]*weekTTL{}
+	byModel := map[string]*modelCostAcc{}
 	type rootAcc struct {
 		root Issue
 		usd  float64
@@ -161,6 +250,7 @@ func Aggregate(runs []Run, issues map[string]Issue) Report {
 	for _, r := range runs {
 		if len(r.Usage) == 0 {
 			rep.RunsWithoutUsage++
+			rep.IncompleteRuns++
 			continue
 		}
 		key := r.CreatedAt.In(ict)
@@ -169,7 +259,11 @@ func Aggregate(runs []Run, issues map[string]Issue) Report {
 		if weeks[wk] == nil {
 			weeks[wk] = &weekTTL{}
 		}
-		usd, priced := runUSD(r, weeks[wk], &rep)
+		usd, priced, runBasis := runUSD(r, weeks[wk], &rep, byModel)
+		allRunBases = append(allRunBases, runBasis)
+		if runBasis == metrics.CostBasisIncomplete {
+			rep.IncompleteRuns++
+		}
 		if !priced {
 			continue
 		}
@@ -229,6 +323,32 @@ func Aggregate(runs []Run, issues map[string]Issue) Report {
 	}
 	rep.RunP50 = percentile(runUSDs, 0.50)
 	rep.RunP90 = percentile(runUSDs, 0.90)
+	rep.CostBasis = string(metrics.MergeCostBasis(allRunBases, rep.RunsWithoutUsage > 0 || rep.FailedCalls > 0))
+	rep.Models = make([]ModelCost, 0, len(byModel))
+	for _, m := range byModel {
+		rep.Models = append(rep.Models, ModelCost{
+			Provider:         m.provider,
+			Model:            m.model,
+			InputTokens:      m.in,
+			OutputTokens:     m.out,
+			CacheReadTokens:  m.read,
+			CacheWriteTokens: m.wr,
+			USD:              m.usd,
+			Priced:           m.priced,
+			CostBasis:        string(metrics.MergeCostBasis(m.bases, false)),
+			Runs:             len(m.runs),
+		})
+	}
+	sort.Slice(rep.Models, func(i, j int) bool {
+		a, b := rep.Models[i], rep.Models[j]
+		if a.USD != b.USD {
+			return a.USD > b.USD
+		}
+		if a.Provider != b.Provider {
+			return a.Provider < b.Provider
+		}
+		return a.Model < b.Model
+	})
 
 	var weekKeys []string
 	for k, w := range weeks {
@@ -265,6 +385,14 @@ func Render(r Report) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "USD per run (%d runs priced, %d without usage): total $%.2f, p50 $%.2f, p90 $%.2f\n",
 		r.RunCount, r.RunsWithoutUsage, r.TotalUSD, r.RunP50, r.RunP90)
+	basis := r.CostBasis
+	if basis == "" {
+		basis = string(metrics.CostBasisReconciled)
+	}
+	if r.FailedCalls > 0 {
+		basis = string(metrics.CostBasisIncomplete)
+	}
+	fmt.Fprintf(&b, "Cost basis: %s (%d incomplete runs)\n", basis, r.IncompleteRuns)
 	d := r.DoneRoots
 	fmt.Fprintf(&b, "USD per done root issue (%d roots): total $%.2f, mean $%.2f, p50 $%.2f, p90 $%.2f\n",
 		d.Count, d.TotalUSD, d.MeanUSD, d.P50, d.P90)

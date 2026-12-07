@@ -102,3 +102,33 @@ func TestGetIssueRunBudgetReportsUsedLimitAndSuggestedRaise(t *testing.T) {
 		t.Fatalf("snapshot = %+v, want a budgeted workflow limit of 2 spent, with a raise preview", got)
 	}
 }
+
+func TestGetIssueRunBudgetReportsGuardModes(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	c := newEdgeCase(t, 1128201, mergeEdgeSteps)
+	var original []byte
+	if err := testPool.QueryRow(context.Background(), `SELECT settings FROM workspace WHERE id=$1`, testWorkspaceID).Scan(&original); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = testPool.Exec(context.Background(), `UPDATE workspace SET settings=$2 WHERE id=$1`, testWorkspaceID, original)
+	})
+	for _, mode := range []string{"off", "warn", "block"} {
+		settings := `{"run_guard":{"mode":"` + mode + `","stop_loss":{"mode":"` + mode + `"}}}`
+		if _, err := testPool.Exec(context.Background(), `UPDATE workspace SET settings=$2 WHERE id=$1`, testWorkspaceID, settings); err != nil {
+			t.Fatal(err)
+		}
+		req := withURLParam(newRequest(http.MethodGet, "/api/issues/"+c.issueID+"/run-budget", nil), "id", c.issueID)
+		w := httptest.NewRecorder()
+		testHandler.GetIssueRunBudget(w, req)
+		var got map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != http.StatusOK || got["run_guard_mode"] != mode || got["stop_loss_mode"] != mode {
+			t.Errorf("mode %s: status %d response %s", mode, w.Code, w.Body.String())
+		}
+	}
+}

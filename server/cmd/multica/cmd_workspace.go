@@ -254,6 +254,7 @@ func init() {
 	workspaceUpdateCmd.Flags().String("wakeup-live-join-mode", "", "Set the wakeup live-join mode (settings.wakeup_live_join.mode): off, warn or block. In block mode a condition firing of an agent's own wakeup is delivered into the agent's running run instead of queuing a repeat run; warn runs as today and logs would_join_live; unset means warn. Owner only; changes no other workspace setting")
 	workspaceUpdateCmd.Flags().String("run-budget-mode", "", "Set the per-issue run budget mode (settings.run_budget.mode): off, warn or block. Owner only; changes no other workspace setting")
 	workspaceUpdateCmd.Flags().String("ask-guard-mode", "", "Set the ask guard mode (settings.ask_guard_mode): off, warn or block. Owner only; changes no other workspace setting")
+	workspaceUpdateCmd.Flags().String("commit-author-app", "", "Set whether commits use the GitHub App bot identity when server tokens are active (settings.commit_author_app): true or false. Owner or admin only; changes no other workspace setting")
 	workspaceUpdateCmd.Flags().String("merge-queue-routing", "", "Set the dequeue routing (settings.merge_queue_dequeue_routing): off or warn. block is refused until the rollout gate ships. Owner only; may combine only with the other --merge-queue-* flags")
 	workspaceUpdateCmd.Flags().String("merge-queue-bindings", "", "Set the actor bindings (settings.merge_queue_actor_bindings) as JSON, {\"agents\": [github logins], \"people\": [github logins]}; a login may not be in both lists. Owner only; may combine only with the other --merge-queue-* flags")
 	workspaceUpdateCmd.Flags().String("merge-queue-watch-issue", "", "Set the issue that receives merge_queue.changed events (settings.merge_queue_watch_issue); pass none to clear. Owner only; may combine only with the other --merge-queue-* flags")
@@ -729,7 +730,7 @@ func buildWorkspaceUpdateDigestBody(cmd *cobra.Command) (map[string]any, error) 
 	// The exception is single-field-only server-side: reject any other
 	// update flag client-side, naming the conflicting one, rather than
 	// silently dropping it or sending a body the server would 400 on.
-	conflicting := []string{"name", "description", "description-stdin", "issue-prefix", "compact-prompt-file", "idle-guard-mode", "idle-guard-after-hours", "time-wakeup-skip-mode", "auto-close-mode", "blocked-run-skip-mode", "run-guard-mode", "run-budget-mode", "wakeup-live-join-mode", "ask-guard-mode", "compact-agent", "routing-agent", "routing-fallback-agent", "routing-statuses", "routing-overrides"}
+	conflicting := []string{"name", "description", "description-stdin", "issue-prefix", "compact-prompt-file", "idle-guard-mode", "idle-guard-after-hours", "time-wakeup-skip-mode", "auto-close-mode", "blocked-run-skip-mode", "run-guard-mode", "run-budget-mode", "wakeup-live-join-mode", "ask-guard-mode", "commit-author-app", "compact-agent", "routing-agent", "routing-fallback-agent", "routing-statuses", "routing-overrides"}
 	conflicting = append(conflicting, mergeQueueFlags...)
 	for _, name := range conflicting {
 		if cmd.Flags().Changed(name) {
@@ -834,7 +835,7 @@ func buildWorkspaceUpdateBody(cmd *cobra.Command) (map[string]any, error) {
 		if !cmd.Flags().Changed(single.flag) {
 			continue
 		}
-		for _, name := range append([]string{"name", "description", "description-stdin", "context", "context-stdin", "context-file", "issue-prefix", "compact-prompt-file", "idle-guard-mode", "idle-guard-after-hours", "time-wakeup-skip-mode", "auto-close-mode", "blocked-run-skip-mode", "run-guard-mode", "run-budget-mode", "wakeup-live-join-mode", "ask-guard-mode", "compact-agent", "routing-agent", "routing-fallback-agent", "routing-statuses", "routing-overrides"}, mergeQueueFlags...) {
+		for _, name := range append([]string{"name", "description", "description-stdin", "context", "context-stdin", "context-file", "issue-prefix", "compact-prompt-file", "idle-guard-mode", "idle-guard-after-hours", "time-wakeup-skip-mode", "auto-close-mode", "blocked-run-skip-mode", "run-guard-mode", "run-budget-mode", "wakeup-live-join-mode", "ask-guard-mode", "commit-author-app", "compact-agent", "routing-agent", "routing-fallback-agent", "routing-statuses", "routing-overrides"}, mergeQueueFlags...) {
 			if name != single.flag && name != runModePair[single.flag] && cmd.Flags().Changed(name) {
 				return nil, fmt.Errorf("--%s cannot be combined with --%s; it changes only the %s", single.flag, name, single.what)
 			}
@@ -847,6 +848,22 @@ func buildWorkspaceUpdateBody(cmd *cobra.Command) (map[string]any, error) {
 			body[single.field] = mode
 		} else {
 			body[single.field] = map[string]any{"mode": mode}
+		}
+	}
+	if cmd.Flags().Changed("commit-author-app") {
+		for _, name := range append([]string{"name", "description", "description-stdin", "context", "context-stdin", "context-file", "issue-prefix", "compact-prompt-file", "idle-guard-mode", "idle-guard-after-hours", "time-wakeup-skip-mode", "auto-close-mode", "blocked-run-skip-mode", "run-guard-mode", "run-budget-mode", "wakeup-live-join-mode", "ask-guard-mode", "compact-agent", "routing-agent", "routing-fallback-agent", "routing-statuses", "routing-overrides"}, mergeQueueFlags...) {
+			if cmd.Flags().Changed(name) {
+				return nil, fmt.Errorf("--commit-author-app cannot be combined with --%s; it changes only commit_author_app", name)
+			}
+		}
+		raw, _ := cmd.Flags().GetString("commit-author-app")
+		switch raw {
+		case "true", "on":
+			body["commit_author_app"] = true
+		case "false", "off":
+			body["commit_author_app"] = false
+		default:
+			return nil, fmt.Errorf("--commit-author-app must be true or false (or on/off)")
 		}
 	}
 	if err := addMergeQueueFlags(cmd, body); err != nil {
@@ -872,7 +889,7 @@ func addMergeQueueFlags(cmd *cobra.Command, body map[string]any) error {
 	if first == "" {
 		return nil
 	}
-	for _, name := range []string{"name", "description", "description-stdin", "context", "context-stdin", "context-file", "issue-prefix", "compact-prompt-file", "idle-guard-mode", "idle-guard-after-hours", "time-wakeup-skip-mode", "auto-close-mode", "blocked-run-skip-mode", "run-guard-mode", "run-budget-mode", "wakeup-live-join-mode", "ask-guard-mode", "routing-agent", "routing-fallback-agent", "routing-statuses", "routing-overrides"} {
+	for _, name := range []string{"name", "description", "description-stdin", "context", "context-stdin", "context-file", "issue-prefix", "compact-prompt-file", "idle-guard-mode", "idle-guard-after-hours", "time-wakeup-skip-mode", "auto-close-mode", "blocked-run-skip-mode", "run-guard-mode", "run-budget-mode", "wakeup-live-join-mode", "ask-guard-mode", "commit-author-app", "routing-agent", "routing-fallback-agent", "routing-statuses", "routing-overrides"} {
 		if cmd.Flags().Changed(name) {
 			return fmt.Errorf("--%s cannot be combined with --%s; the --merge-queue-* flags change only their own settings", first, name)
 		}

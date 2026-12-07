@@ -9,7 +9,7 @@ Rules (CHE-9243):
    whose `deploy` and `release-receipt` jobs succeeded and whose receipt step is named exactly like
    `ghrun.ParseReleaseReceipt` reads it. Run titles carry no SHA and are never read. Alarm when C is undeployed and
    now >= the first deploy slot strictly after C's merge + 90 min. Qualification runs are diagnostic text only.
-3. A `cd-deploy.yml` slot (17 past 01/05/09/13/17/21 UTC) passed >= 30 min ago and no `schedule` run was created since
+3. A `cd-deploy.yml` slot (17 past 05/17 UTC) passed >= 30 min ago and no `schedule` run was created since
    -> ::error:: (CHE-5182: GitHub can drop scheduled runs; the cron sits off the hour for the same reason), and one
    backup `gh workflow run cd-deploy.yml --ref main -f schedule_backup=true` (CHE-5353) unless a cd-deploy.yml run on main was created since the
    slot. That run, scheduled or dispatched, is the guard: later alarm runs find it, so a slot gets one dispatch.
@@ -31,7 +31,7 @@ import urllib.request
 MAX_WAIT = 600  # seconds per rate-limit wait; the job's 15 min timeout bounds the total
 RETRIES = 2
 DEPLOY_DEADLINE = dt.timedelta(minutes=90)
-SLOT_HOURS_UTC, SLOT_MINUTE = (1, 5, 9, 13, 17, 21), 17  # keep equal to the cron in cd-deploy.yml (test-deploy-schedule.py)
+SLOT_HOURS_UTC, SLOT_MINUTE = (5, 17), 17  # keep equal to the cron in cd-deploy.yml (test-deploy-schedule.py)
 SLOT_GRACE = dt.timedelta(minutes=30)
 SCAN_CAP = 30  # successful cd-deploy.yml runs whose jobs are read per alarm run
 DEPLOY_WORKFLOW_PATH = ".github/workflows/cd-deploy.yml"
@@ -83,7 +83,7 @@ def next_slot(t):
 
 
 def deadline(merged):
-    """A merge is carried by the next deploy slot (CHE-5182: every 4 h), which gets DEPLOY_DEADLINE to finish."""
+    """A merge is carried by the next deploy slot (CHE-5182: every 12 h), which gets DEPLOY_DEADLINE to finish."""
     return next_slot(merged) + DEPLOY_DEADLINE
 
 

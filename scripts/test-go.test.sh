@@ -159,7 +159,7 @@ expect_usage_failure "unknown partition" --only regular --partition everything
 expect_usage_failure "handler partition without index" --only regular --partition handler-
 expect_usage_failure "partition with agent half" --only agent --partition rest
 expect_usage_failure "missing partition name" --partition
-# CHE-4270: merge_group sets MULTICA_TEST_RERUN_FAILS=1. Every run does a first
+# CHE-4270 / CHE-11407: main push sets MULTICA_TEST_RERUN_FAILS=1. Every run does a first
 # pass with no retry; test-go.sh then decides once for the whole job (regular
 # packages, handler shards, agent) and reruns the failed tests by name only
 # when 1 to 3 tests failed in total and none is a panic or race (plan line `!`).

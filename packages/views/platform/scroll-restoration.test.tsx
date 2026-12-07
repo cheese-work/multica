@@ -36,6 +36,22 @@ describe("scroll-restoration public surface", () => {
     expect(result.current).toBe(123);
   });
 
+  it("reads an entry once across rerenders for the same container key", () => {
+    const get = vi.fn(() => ({ top: 123, height: 456 }));
+    const adapter = makeAdapter(get);
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <ScrollRestorationProvider adapter={adapter}>{children}</ScrollRestorationProvider>
+    );
+    const { rerender, result } = renderHook(
+      ({ keyName }: { keyName: string }) => useRestoredScrollEntry(keyName),
+      { wrapper, initialProps: { keyName: "main" } },
+    );
+
+    rerender({ keyName: "main" });
+    expect(result.current?.top).toBe(123);
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
   it("useRestoredScrollRef restores both axes; a sideways-only entry has no vertical offset", () => {
     const adapter = makeAdapter(() => ({ top: 0, height: 800, left: 640 }));
     const wrapper = ({ children }: { children: ReactNode }) => (

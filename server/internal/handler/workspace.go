@@ -530,6 +530,9 @@ type UpdateWorkspaceRequest struct {
 	// 5 to 720. Owner or admin; queueorder.ValidateSetting checks the values.
 	QueueOrder        json.RawMessage `json:"queue_order"`
 	QueueAgingMinutes json.RawMessage `json:"queue_aging_minutes"`
+	// CommitAuthorApp sets settings.commit_author_app alone (CHE-10671):
+	// boolean true or false. Owner or admin; defaults off.
+	CommitAuthorApp json.RawMessage `json:"commit_author_app"`
 	// GitHubReviewMembers and GitHubReviewAuthors each replace one settings
 	// map alone (CHE-2269); validateGitHubReviewMapping checks the entries.
 	GitHubReviewMembers json.RawMessage `json:"github_review_members"`
@@ -584,6 +587,21 @@ func validateAndNormalizeWorkspaceRepos(value any) ([]byte, error) {
 	return out, nil
 }
 
+func validateCommitAuthorAppSetting(value any) error {
+	config, ok := value.(map[string]any)
+	if !ok {
+		return nil
+	}
+	v, present := config["commit_author_app"]
+	if !present {
+		return nil
+	}
+	if _, isBool := v.(bool); !isBool {
+		return errors.New("commit_author_app must be a boolean")
+	}
+	return nil
+}
+
 func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 	id := workspaceIDFromURL(r, "id")
 	idUUID, ok := parseUUIDOrBadRequest(w, id, "workspace id")
@@ -620,7 +638,7 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 	if refuseMachineCoveredWrite(w, r, actorType, req.Context != nil, workspaceContextAction) {
 		return
 	}
-	if refuseMachineCoveredWrite(w, r, actorType, req.CompactPrompt != nil || req.AutoCompact != nil || req.IdleStartedGuard != nil || req.WakeupsPaused != nil, settingsPatchAction) {
+	if refuseMachineCoveredWrite(w, r, actorType, req.CompactPrompt != nil || req.AutoCompact != nil || req.IdleStartedGuard != nil || req.WakeupsPaused != nil || req.CommitAuthorApp != nil, settingsPatchAction) {
 		return
 	}
 
@@ -705,7 +723,7 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 	if req.Settings != nil {
 		// What depends on the stored settings (the pause guard, the PR merge
 		// switch) is decided under the workspace row lock in saveWorkspace.
-		if err := errors.Join(validateCompactConfig(req.Settings), validateAskGuardSetting(req.Settings), validateLongThreadSettings(req.Settings), validateAskLoopBackSetting(req.Settings), validateDecisionAskParkSetting(req.Settings), validateHeldSettingModeSetting(req.Settings), validateBlockedDispatchDedupSetting(req.Settings), validateReviewFindingsCategorySetting(req.Settings), validateProviderHoldSetting(req.Settings), validateIncidentResponseSetting(req.Settings), validateGuardPolicySetting(req.Settings), validateAutopilotAssignGateSetting(req.Settings), validateAgentCannotDoSetting(req.Settings), h.validateCannotDoAgents(r.Context(), idUUID, req.Settings), validateCardLintSetting(req.Settings), validateCardThreadSetting(req.Settings), validateServerActionSetting(req.Settings), validateIntakeHoldSetting(req.Settings), validateQuickFirstSetting(req.Settings), validateDesignGuardSetting(req.Settings), ghstack.ValidateSetting(req.Settings), mergequeue.ValidateSetting(req.Settings), queueorder.ValidateSetting(req.Settings)); err != nil {
+		if err := errors.Join(validateCompactConfig(req.Settings), validateAskGuardSetting(req.Settings), validateLongThreadSettings(req.Settings), validateAskLoopBackSetting(req.Settings), validateDecisionAskParkSetting(req.Settings), validateHeldSettingModeSetting(req.Settings), validateBlockedDispatchDedupSetting(req.Settings), validateReviewFindingsCategorySetting(req.Settings), validateProviderHoldSetting(req.Settings), validateIncidentResponseSetting(req.Settings), validateGuardPolicySetting(req.Settings), validateAutopilotAssignGateSetting(req.Settings), validateAgentCannotDoSetting(req.Settings), h.validateCannotDoAgents(r.Context(), idUUID, req.Settings), validateCardLintSetting(req.Settings), validateCardThreadSetting(req.Settings), validateServerActionSetting(req.Settings), validateIntakeHoldSetting(req.Settings), validateQuickFirstSetting(req.Settings), validateDesignGuardSetting(req.Settings), validateCommitAuthorAppSetting(req.Settings), ghstack.ValidateSetting(req.Settings), mergequeue.ValidateSetting(req.Settings), queueorder.ValidateSetting(req.Settings)); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -879,6 +897,21 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 		merged, _ := json.Marshal(fieldPatch)
 		params.MergeQueue = merged
 	}
+	if req.CommitAuthorApp != nil {
+		if _, ok := h.requireWorkspaceRole(w, r, id, "workspace not found", "owner", "admin"); !ok {
+			return
+		}
+		var enabled any
+		if err := json.Unmarshal(req.CommitAuthorApp, &enabled); err != nil {
+			writeError(w, http.StatusBadRequest, "commit_author_app must be a boolean")
+			return
+		}
+		if _, isBool := enabled.(bool); !isBool {
+			writeError(w, http.StatusBadRequest, "commit_author_app must be a boolean")
+			return
+		}
+		params.CommitAuthorApp = req.CommitAuthorApp
+	}
 	for _, mapping := range []struct {
 		field string
 		raw   json.RawMessage
@@ -972,7 +1005,7 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 	// behave — the GitHub master switch and the Co-authored-by toggle are read
 	// from this JSONB. Daemons cache settings and have no other way to learn
 	// they moved, so both edits have to wake every member's daemons.
-	if req.Name != nil || req.Settings != nil {
+	if req.Name != nil || req.Settings != nil || req.CommitAuthorApp != nil {
 		if members, err := h.Queries.ListMembers(r.Context(), ws.ID); err == nil {
 			userIDs := make([]string, 0, len(members))
 			for _, member := range members {

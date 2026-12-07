@@ -150,6 +150,9 @@ func Classify(rawError string) Reason {
 		return ReasonAgentUnknown
 	}
 	lower := strings.ToLower(trimmed)
+	if ProviderPolicyRefusalCompletion(trimmed) {
+		return ReasonAgentProviderPolicyRefusal
+	}
 	if ResponseProtectionUnavailable(lower) {
 		return ReasonAPIInvalidRequest
 	}
@@ -767,6 +770,17 @@ var legacyClaudeCodeModelNotFoundReasons = map[string]bool{
 // reporting.
 func NormalizeDaemonReason(reason, rawError string) Reason {
 	rawError = WithoutCodebuddyProtocolSummary(rawError)
+	switch Reason(reason) {
+	case "", "agent_error", ReasonAgentUnknown, ReasonAgentProcessFailure:
+		if ProviderPolicyRefusalCompletion(rawError) {
+			return ReasonAgentProviderPolicyRefusal
+		}
+	}
+	codexCrashError := strings.ToLower(rawError)
+	if isAgentSideReason(reason) && (strings.Contains(codexCrashError, "failed to create unified exec process") ||
+		strings.Contains(codexCrashError, "failed to record rollout items: thread ") && strings.Contains(codexCrashError, " not found")) {
+		return ReasonRuntimeRecovery
+	}
 	if ResponseProtectionUnavailable(rawError) {
 		return ReasonAPIInvalidRequest
 	}

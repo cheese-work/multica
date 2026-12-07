@@ -83,7 +83,7 @@ func (b *claudeBackend) Execute(ctx context.Context, prompt string, opts ExecOpt
 	// managed run binding, so those runs always get a one-shot process.
 	pooled := b.cfg.WarmPool != nil && !opts.OutputOnly &&
 		b.cfg.CredentialBoundary == nil && !b.cfg.RequireCredentialIsolation &&
-		b.cfg.RunBinding == nil
+		b.cfg.RunBinding == nil && b.cfg.Launch == nil
 	var proc *claudeProcess
 	var fingerprint string
 	if pooled {
@@ -2125,10 +2125,11 @@ func stripSurroundingQuotes(s string) (string, bool) {
 	return s, false
 }
 
-// writeMcpConfigToTemp writes MCP config JSON to a temporary file and returns
-// its path. The caller is responsible for removing it via cleanupMcpConfigTemp.
-func writeMcpConfigToTemp(raw json.RawMessage) (string, error) {
-	dir, err := os.MkdirTemp("", "multica-mcp-*")
+// writeMcpConfigToTemp writes MCP config JSON to a temporary file under baseDir
+// (or the OS temp dir when baseDir is empty) and returns its path. The caller
+// is responsible for removing it via cleanupMcpConfigTemp.
+func writeMcpConfigToTemp(raw json.RawMessage, baseDir string) (string, error) {
+	dir, err := os.MkdirTemp(strings.TrimSpace(baseDir), "multica-mcp-*")
 	if err != nil {
 		return "", fmt.Errorf("create mcp config temp dir: %w", err)
 	}

@@ -2,9 +2,12 @@ package service
 
 import (
 	"log/slog"
+	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -117,23 +120,45 @@ type claimScope struct {
 	upto *claimBound
 }
 
-// claimBound is a position in claim order (priority DESC, created_at ASC,
-// id ASC): the claim may take rows at or before it.
+// claimBound is a position in claim order (aged priority DESC, aged workflow
+// step DESC, created_at ASC, id ASC): the claim may take rows at or before it.
 type claimBound struct {
-	priority  int32
-	createdAt pgtype.Timestamptz
-	id        pgtype.UUID
+	priority     int32
+	workflowStep pgtype.Text
+	createdAt    pgtype.Timestamptz
+	id           pgtype.UUID
 }
 
 func claimBoundOf(row db.AgentTaskQueue) *claimBound {
-	return &claimBound{priority: row.Priority, createdAt: row.CreatedAt, id: row.ID}
+	return &claimBound{priority: row.Priority, workflowStep: row.WorkflowStep, createdAt: row.CreatedAt, id: row.ID}
 }
 
 // claimDecisionDetail carries the capacity numbers behind a no_capacity or
 // runtime_no_capacity decision. Left zero for every other outcome.
 type claimDecisionDetail struct {
-	running       int64
-	maxConcurrent int64
+	running        int64
+	maxConcurrent  int64
+	shadowProvider string
+	shadowClass    string
+}
+
+func shadowTaskClass(task db.AgentTaskQueue) string {
+	kind := strings.ToLower(task.TriggerEvidenceKind.String)
+	source := strings.ToLower(task.OriginatorSource.String)
+	if task.ChatSessionID.Valid || source == "direct_human" {
+		return "protected"
+	}
+	switch kind {
+	case "decision", "incident", "review", "rgs_review":
+		return "protected"
+	case "autopilot_run":
+		return "deferrable"
+	case "issue_assignment":
+		if task.Priority <= 2 {
+			return "deferrable"
+		}
+	}
+	return "other"
 }
 
 // claimReasonFor maps an outcome onto the closed reason enum above. Unknown
@@ -195,6 +220,12 @@ func (s *TaskService) recordClaimDecision(agentID, runtimeID pgtype.UUID, outcom
 	reason := claimReasonFor(outcome, scope)
 	if s.Metrics != nil {
 		s.Metrics.RecordClaimDecision(scope.claimPath, outcome, reason)
+		if outcome == claimOutcomeClaimed && detail.shadowProvider != "" {
+			decision := s.Metrics.RecordLoadSmoothingDecision(detail.shadowProvider, detail.shadowClass, time.Now())
+			if decision == "would_defer" || decision == "would_fill" {
+				slog.Debug("load smoothing shadow decision", "lab", obsmetrics.LoadSmoothingLab(detail.shadowProvider), "decision", decision, "task_class", detail.shadowClass)
+			}
+		}
 	}
 	if outcome == claimOutcomeEmptyCacheHit || outcome == claimOutcomeEmptyDB {
 		return

@@ -107,7 +107,7 @@ func settingsPatchKeys(patch map[string]json.RawMessage) []string {
 var objectMergeSettings = map[string]bool{"auto_compact": true, "idle_started_guard": true}
 
 var settingsBoolKeys = []string{
-	"github_auto_link_prs_enabled", "github_pr_sidebar_enabled", "co_authored_by_enabled",
+	"github_auto_link_prs_enabled", "github_pr_sidebar_enabled", "co_authored_by_enabled", "commit_author_app",
 	"github_wake_on_pr_merge", "github_wake_on_ci_failure", "github_wake_on_ci_success", "github_wake_on_pr_attention",
 	"system_wakeup_child_done", "agent_comment_wake_policy_enabled", wakeupsPausedKey,
 }

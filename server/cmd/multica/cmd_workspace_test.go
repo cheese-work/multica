@@ -538,7 +538,7 @@ func TestResolveWorkspaceByIDOrSlug(t *testing.T) {
 func resetWorkspaceUpdateFlags(t *testing.T) {
 	t.Helper()
 	flags := workspaceUpdateCmd.Flags()
-	for _, name := range []string{"name", "description", "context", "context-file", "issue-prefix", "expected-before-digest", "compact-prompt-file", "idle-guard-mode", "idle-guard-after-hours", "time-wakeup-skip-mode", "auto-close-mode", "blocked-run-skip-mode", "run-guard-mode", "run-budget-mode", "wakeup-live-join-mode", "ask-guard-mode", "compact-agent", "merge-queue-routing", "merge-queue-bindings", "merge-queue-watch-issue", "routing-agent", "routing-fallback-agent", "routing-statuses", "routing-overrides"} {
+	for _, name := range []string{"name", "description", "context", "context-file", "issue-prefix", "expected-before-digest", "compact-prompt-file", "idle-guard-mode", "idle-guard-after-hours", "time-wakeup-skip-mode", "auto-close-mode", "blocked-run-skip-mode", "run-guard-mode", "run-budget-mode", "wakeup-live-join-mode", "ask-guard-mode", "commit-author-app", "compact-agent", "merge-queue-routing", "merge-queue-bindings", "merge-queue-watch-issue", "routing-agent", "routing-fallback-agent", "routing-statuses", "routing-overrides"} {
 		_ = flags.Set(name, "")
 		if f := flags.Lookup(name); f != nil {
 			f.Changed = false
@@ -1401,6 +1401,56 @@ func TestWorkspaceUpdateDigestRejectsAskGuardMode(t *testing.T) {
 	_, err := buildWorkspaceUpdateDigestBody(workspaceUpdateCmd)
 	if err == nil || !strings.Contains(err.Error(), "--ask-guard-mode") {
 		t.Fatalf("err = %v, want a conflict naming --ask-guard-mode", err)
+	}
+}
+
+func TestBuildWorkspaceUpdateBodyCommitAuthorApp(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{"true", true},
+		{"on", true},
+		{"false", false},
+		{"off", false},
+	} {
+		resetWorkspaceUpdateFlags(t)
+		if err := workspaceUpdateCmd.Flags().Set("commit-author-app", tc.raw); err != nil {
+			t.Fatalf("set --commit-author-app=%s: %v", tc.raw, err)
+		}
+		body, err := buildWorkspaceUpdateBody(workspaceUpdateCmd)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.raw, err)
+		}
+		if want := map[string]any{"commit_author_app": tc.want}; !reflect.DeepEqual(body, want) {
+			t.Errorf("%s: body = %#v, want %#v", tc.raw, body, want)
+		}
+	}
+	for _, bad := range []string{"", "yes", "1", "TRUE"} {
+		resetWorkspaceUpdateFlags(t)
+		if err := workspaceUpdateCmd.Flags().Set("commit-author-app", bad); err != nil {
+			t.Fatalf("set --commit-author-app=%s: %v", bad, err)
+		}
+		if _, err := buildWorkspaceUpdateBody(workspaceUpdateCmd); err == nil {
+			t.Errorf("value %q: expected an error", bad)
+		}
+	}
+	resetWorkspaceUpdateFlags(t)
+	if err := workspaceUpdateCmd.Flags().Set("commit-author-app", "true"); err != nil {
+		t.Fatalf("set --commit-author-app: %v", err)
+	}
+	setStringFlag(t, "name", "x")
+	if _, err := buildWorkspaceUpdateBody(workspaceUpdateCmd); err == nil || !strings.Contains(err.Error(), "--commit-author-app") {
+		t.Errorf("conflict err = %v, want --commit-author-app named", err)
+	}
+
+	resetWorkspaceUpdateFlags(t)
+	setStringFlag(t, "expected-before-digest", strings.Repeat("0", 64))
+	if err := workspaceUpdateCmd.Flags().Set("commit-author-app", "true"); err != nil {
+		t.Fatalf("set --commit-author-app: %v", err)
+	}
+	if _, err := buildWorkspaceUpdateDigestBody(workspaceUpdateCmd); err == nil || !strings.Contains(err.Error(), "--commit-author-app") {
+		t.Errorf("digest conflict err = %v, want --commit-author-app named", err)
 	}
 }
 

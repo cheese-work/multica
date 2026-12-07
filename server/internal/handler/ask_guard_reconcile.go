@@ -105,9 +105,21 @@ func clearNotifyOnlyAskEvents(ctx context.Context, queries *db.Queries, issue db
 	return nil
 }
 
-// serveAskGuardEvents is the other half of the same rule: a decision request from
-// a run to a person on an issue serves that run's open events for that person
-// and issue, so recovery sends no repair run and the person gets no second card.
-func serveAskGuardEvents(ctx context.Context, queries *db.Queries, issue db.Issue, member, taskID pgtype.UUID) error {
-	return queries.ServeAskGuardEventsForRequest(ctx, db.ServeAskGuardEventsForRequestParams{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, TaskID: taskID, MemberID: member})
+// serveAskGuardEvents clears older asks for the request's person across runs.
+func serveAskGuardEvents(ctx context.Context, queries *db.Queries, issue db.Issue, member pgtype.UUID, requestedAt pgtype.Timestamptz) error {
+	if err := queries.ServeAskGuardEventsForRequest(ctx, db.ServeAskGuardEventsForRequestParams{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, MemberID: member, RequestedAt: requestedAt}); err != nil {
+		return err
+	}
+	events, err := queries.ListMemberlessAskEventsForRequest(ctx, db.ListMemberlessAskEventsForRequestParams{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, RequestedAt: requestedAt})
+	if err != nil {
+		return err
+	}
+	for _, event := range events {
+		if askRepairPerson(pgtype.UUID{}, event.Source) == member {
+			if err := queries.ClearSupersededAskGuardEvent(ctx, db.ClearSupersededAskGuardEventParams{WorkspaceID: issue.WorkspaceID, ID: event.ID}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

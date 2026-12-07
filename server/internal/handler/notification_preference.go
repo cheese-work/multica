@@ -28,6 +28,7 @@ import (
 // `after_auto_archive` is a legacy preference kept accepted for older
 // clients; current clients always stay on an auto-archived issue.
 var validNotifGroups = map[string]bool{
+	"unassigned_activity":           true,
 	"assignments":                   true,
 	"status_changes":                true,
 	"comments":                      true,
@@ -50,7 +51,6 @@ var validNotifGroups = map[string]bool{
 	"auto_archive_on_labels":        true,
 	"after_auto_archive":            true,
 	"others_issues":                 true,
-	"unassigned_activity":           true,
 }
 
 // validNotifValues is the set of allowed preference values for a group not

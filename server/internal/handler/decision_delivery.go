@@ -282,6 +282,7 @@ func decisionWakeIDs(values []pgtype.UUID) []pgtype.UUID {
 }
 
 func (handler *Handler) deliverDecisionWake(ctx context.Context, snapshot decisionWakeSnapshot) (bool, error) {
+	ctx = withIntakeHoldWarningScope(ctx)
 	if snapshot.kind == "episode" {
 		return handler.deliverDecisionEpisode(ctx, snapshot)
 	}
@@ -481,6 +482,16 @@ func (handler *Handler) deliverDecisionWake(ctx context.Context, snapshot decisi
 			}
 		}
 		eligible = !settled
+		if settled && snapshot.issue.Status == "need_decision" {
+			hasOpenDecision, err := queries.HasOpenDecisionRequestForIssue(ctx, db.HasOpenDecisionRequestForIssueParams{
+				WorkspaceID: workspaceID,
+				IssueID:     snapshot.issue.ID,
+			})
+			if err != nil {
+				return false, err
+			}
+			eligible = !hasOpenDecision
+		}
 	}
 	eligible = eligible && (!asking.ArchivedAt.Valid || (snapshot.kind == "" || snapshot.kind == "retraction") && snapshot.recipient.ID.Valid && !snapshot.recipient.ArchivedAt.Valid)
 	if eligible && snapshot.recipient.ID.Valid && isServerDecision(snapshot.request) {

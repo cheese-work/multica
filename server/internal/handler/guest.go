@@ -570,6 +570,13 @@ func (h *Handler) SetMemberProjects(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to update projects")
 		return
 	}
+	if err := h.writeAudit(r.Context(), qtx, r, auditInput{
+		Kind: "guest.projects.update", WorkspaceID: target.WorkspaceID, TargetID: target.ID,
+		After: map[string]any{"project_ids": uuidsToStrings(ids)},
+	}); err != nil {
+		writeAuditFailure(w, r, err, "guest.projects.update")
+		return
+	}
 	if err := tx.Commit(r.Context()); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to update projects")
 		return

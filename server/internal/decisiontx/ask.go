@@ -146,16 +146,23 @@ const (
 
 // DecodeAskKind decodes an ask with the strict decoder of its kind.
 func DecodeAskKind(raw []byte, kind string) (Ask, error) {
+	return DecodeAskKindWithInlineSource(raw, kind, false)
+}
+
+// DecodeAskKindWithInlineSource decodes an ask like DecodeAskKind. When
+// hasInlineSource is true, the caller supplies an inline source comment to be
+// created atomically with the request, so ask.source_comment_id must be omitted.
+func DecodeAskKindWithInlineSource(raw []byte, kind string, hasInlineSource bool) (Ask, error) {
 	switch kind {
 	case KindDecision:
-		return DecodeAsk(raw)
+		return decodeAsk(raw, hasInlineSource)
 	case KindAction:
-		return decodeActionAsk(raw)
+		return decodeActionAsk(raw, hasInlineSource)
 	}
 	return Ask{}, &AskError{"kind", "must be decision or action"}
 }
 
-func decodeActionAsk(raw []byte) (Ask, error) {
+func decodeActionAsk(raw []byte, hasInlineSource bool) (Ask, error) {
 	ask := Ask{Kind: KindAction}
 	fields, err := decodeObject(raw)
 	if err != nil {
@@ -191,13 +198,13 @@ func decodeActionAsk(raw []byte) (Ask, error) {
 	if err := decodeStateClaims(fields["state_claims"], &ask.StateClaims); err != nil {
 		return ask, err
 	}
-	if err := ask.validateAction(); err != nil {
+	if err := ask.validateAction(hasInlineSource); err != nil {
 		return ask, err
 	}
 	return ask, ask.validateStateClaims()
 }
 
-func (ask Ask) validateAction() error {
+func (ask Ask) validateAction(hasInlineSource bool) error {
 	for _, field := range []struct{ name, value string }{
 		{"context_eli10", ask.ContextELI10}, {"agent_did", ask.AgentDid}, {"why_human", ask.WhyHuman},
 		{"done_when", ask.DoneWhen}, {"default_if_no_reply", ask.DefaultIfNoReply},
@@ -214,12 +221,8 @@ func (ask Ask) validateAction() error {
 			return &AskError{fmt.Sprintf("ask.steps[%d]", index), agentOwnedMessage}
 		}
 	}
-	for _, field := range []struct{ name, value string }{
-		{"source_issue_id", ask.SourceIssueID}, {"source_comment_id", ask.SourceCommentID},
-	} {
-		if _, err := util.ParseUUID(field.value); err != nil {
-			return &AskError{"ask." + field.name, "must be a UUID"}
-		}
+	if err := ask.validateSourceIDs(hasInlineSource); err != nil {
+		return err
 	}
 	if err := ask.validateActionEvidence(); err != nil {
 		return err
@@ -227,10 +230,30 @@ func (ask Ask) validateAction() error {
 	return ask.validateReadable()
 }
 
+func (ask Ask) validateSourceIDs(hasInlineSource bool) error {
+	if _, err := util.ParseUUID(ask.SourceIssueID); err != nil {
+		return &AskError{"ask.source_issue_id", "must be a UUID"}
+	}
+	if hasInlineSource {
+		if strings.TrimSpace(ask.SourceCommentID) != "" {
+			return &AskError{"ask.source_comment_id", "cannot combine with an inline source comment"}
+		}
+		return nil
+	}
+	if _, err := util.ParseUUID(ask.SourceCommentID); err != nil {
+		return &AskError{"ask.source_comment_id", "must be a UUID"}
+	}
+	return nil
+}
+
 func (ask Ask) isAction() bool { return ask.Kind == KindAction || len(ask.Steps) > 0 }
 
 // DecodeAsk is the one decoder for the CLI and the server. It then validates.
 func DecodeAsk(raw []byte) (Ask, error) {
+	return decodeAsk(raw, false)
+}
+
+func decodeAsk(raw []byte, hasInlineSource bool) (Ask, error) {
 	var ask Ask
 	fields, err := decodeObject(raw)
 	if err != nil {
@@ -279,7 +302,7 @@ func DecodeAsk(raw []byte) (Ask, error) {
 	if err := decodeStateClaims(fields["state_claims"], &ask.StateClaims); err != nil {
 		return ask, err
 	}
-	if err := ask.Validate(); err != nil {
+	if err := ask.validate(hasInlineSource); err != nil {
 		return ask, err
 	}
 	return ask, ask.validateStateClaims()
@@ -406,6 +429,10 @@ func decodeOptions(raw json.RawMessage, into *[]AskOption) error {
 }
 
 func (ask Ask) Validate() error {
+	return ask.validate(false)
+}
+
+func (ask Ask) validate(hasInlineSource bool) error {
 	for _, field := range []struct{ name, value string }{
 		{"context_eli10", ask.ContextELI10}, {"agent_did", ask.AgentDid}, {"decision", ask.Decision},
 		{"stakes_if_wrong", ask.StakesIfWrong},
@@ -445,17 +472,16 @@ func (ask Ask) Validate() error {
 		}
 		labels[label] = true
 	}
-	for _, field := range []struct{ name, value string }{
-		{"source_issue_id", ask.SourceIssueID}, {"source_comment_id", ask.SourceCommentID},
-	} {
-		if _, err := util.ParseUUID(field.value); err != nil {
-			return &AskError{"ask." + field.name, "must be a UUID"}
-		}
+	if err := ask.validateSourceIDs(hasInlineSource); err != nil {
+		return err
 	}
 	if err := ask.validateReadable(); err != nil {
 		return err
 	}
 	if err := ask.validateHumanSteps(); err != nil {
+		return err
+	}
+	if err := ask.validateAgentOwnedQuestion(); err != nil {
 		return err
 	}
 	if err := ask.validateArtifacts(); err != nil {

@@ -121,6 +121,11 @@ func (handler *Handler) answerDecisionRequestTx(request *http.Request, workspace
 	if err != nil {
 		return empty, err
 	}
+	if hidden, err := handler.decisionRequestInHiddenProject(request, uuidToString(workspaceID), located); err != nil {
+		return empty, err
+	} else if hidden {
+		return empty, decisionIntentRefusal{http.StatusNotFound, "decision request not found"}
+	}
 	if err := refuseDeadAnswer(located, userID, input, time.Now()); err != nil {
 		return empty, err
 	}

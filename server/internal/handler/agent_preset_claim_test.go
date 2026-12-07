@@ -311,7 +311,7 @@ func TestClaimPreset_E2_PinnedModelLabLock(t *testing.T) {
 	if str(s.PresetSource) != "base" || str(s.Model) != "claude-y" {
 		t.Fatalf("snapshot = %+v", s)
 	}
-	wantSkip(t, s, "agent_default", "pin", "lab_lock")
+	wantSkip(t, s, "agent_default", "pin", "lab")
 }
 
 // E3: a preset that inherits the model stays valid through same-lab and cross-lab base edits.
