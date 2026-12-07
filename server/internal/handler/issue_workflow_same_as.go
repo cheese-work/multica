@@ -74,7 +74,11 @@ func (h *Handler) sameAsReviewer(ctx context.Context, q *db.Queries, workspaceID
 	if !subject.ID.Valid {
 		return issueworkflow.Humans{}, nil
 	}
-	guard, err := h.loadReviewerGuard(ctx, q, subject.ID)
+	guard, err := h.loadReviewerGuardWithCaller(ctx, q, subject.ID, workflowCaller{
+		prSnapshot:     subject.prSnapshot,
+		prSnapshotOnly: subject.prSnapshotOnly,
+		prSnapshotOut:  subject.prSnapshotOut,
+	})
 	if err != nil {
 		return issueworkflow.Humans{}, err
 	}

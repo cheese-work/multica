@@ -112,31 +112,13 @@ func (h *Handler) prCommits(ctx context.Context, installationID int64, owner, re
 	return out, nil
 }
 
-// linkedPRCommits is the commits of every PR linked to the issue, nil when the
-// setting is absent, the issue has no linked PR, or a commit list cannot be read:
-// the author set then keeps the run-based rule (fail closed).
-func (h *Handler) linkedPRCommits(ctx context.Context, q *db.Queries, rv service.ReviewValues, issueID pgtype.UUID) []reviewindependence.PRCommit {
-	if !rv.Configured() {
-		return nil
-	}
-	prs, err := q.ListPullRequestsByIssue(ctx, issueID)
-	if err != nil || len(prs) == 0 {
-		return nil
-	}
-	var all []reviewindependence.PRCommit
-	for _, pr := range prs {
-		commits, err := h.prCommits(ctx, pr.InstallationID, pr.RepoOwner, pr.RepoName, pr.PrNumber)
-		if err != nil || len(commits) == 0 {
-			return nil
-		}
-		all = append(all, commits...)
-	}
-	return all
-}
-
 // loadReviewerGuard builds the author history of an issue (CHE-9319) from the
 // one author computation the merge gate also uses (service.IssueAuthorSet).
 func (h *Handler) loadReviewerGuard(ctx context.Context, q *db.Queries, issueID pgtype.UUID) (*reviewerGuard, error) {
+	return h.loadReviewerGuardWithCaller(ctx, q, issueID, workflowCaller{})
+}
+
+func (h *Handler) loadReviewerGuardWithCaller(ctx context.Context, q *db.Queries, issueID pgtype.UUID, caller workflowCaller) (*reviewerGuard, error) {
 	issue, err := q.GetIssue(ctx, issueID)
 	if err != nil {
 		return nil, err
@@ -146,7 +128,29 @@ func (h *Handler) loadReviewerGuard(ctx context.Context, q *db.Queries, issueID 
 		return nil, err
 	}
 	rv := service.ReviewValuesFromSettings(ws.Settings)
-	set, err := rv.IssueAuthorSet(ctx, q, issueID, h.linkedPRCommits(ctx, q, rv, issueID))
+	var commits []reviewindependence.PRCommit
+	if caller.prSnapshotOnly {
+		if err := service.ValidatePRHeadBindingsLocked(ctx, q, issue.WorkspaceID, issueID, caller.prSnapshot); err != nil {
+			if errors.Is(err, service.ErrExternalEvidenceMissing) || errors.Is(err, service.ErrExternalEvidenceChanged) {
+				return nil, errWorkflowChanged
+			}
+			return nil, err
+		}
+		commits = caller.prSnapshot.Commits
+	} else {
+		snap := caller.prSnapshot
+		if snap == nil {
+			snap, err = service.CaptureExternalPREvidence(ctx, q, issue.WorkspaceID, issueID, h.prCommits)
+			if err != nil {
+				return nil, err
+			}
+			if caller.prSnapshotOut != nil {
+				*caller.prSnapshotOut = snap
+			}
+		}
+		commits = snap.Commits
+	}
+	set, err := rv.IssueAuthorSet(ctx, q, issueID, commits)
 	if err != nil {
 		return nil, err
 	}
@@ -387,12 +391,12 @@ func (h *Handler) checkReviewerAssignee(ctx context.Context, q *db.Queries, work
 // issue into a reviewer step to the independence rule. The write is a person's
 // or agent's explicit choice, so no handoff is computed, but it must not put an
 // author or a same-lab agent on the review.
-func (h *Handler) checkTouchedReviewer(ctx context.Context, q *db.Queries, prev db.Issue, params *db.UpdateIssueParams, def *issueworkflow.Definition, callerIsAgent bool) error {
+func (h *Handler) checkTouchedReviewer(ctx context.Context, q *db.Queries, prev db.Issue, params *db.UpdateIssueParams, def *issueworkflow.Definition, caller workflowCaller) error {
 	step, ok := def.Step(params.Status.String)
 	if !ok || !holdsReviewerRule(step) || !params.AssigneeType.Valid || !params.AssigneeID.Valid {
 		return nil
 	}
-	guard, err := h.loadReviewerGuard(ctx, q, prev.ID)
+	guard, err := h.loadReviewerGuardWithCaller(ctx, q, prev.ID, caller)
 	if err != nil {
 		return err
 	}
@@ -400,5 +404,5 @@ func (h *Handler) checkTouchedReviewer(ctx context.Context, q *db.Queries, prev 
 	if err := h.checkReviewerAssignee(ctx, q, prev.WorkspaceID, guard, assignee); err != nil {
 		return err
 	}
-	return h.checkReviewerScope(ctx, q, prev, textOr(params.Title, prev.Title), assignee, callerIsAgent)
+	return h.checkReviewerScope(ctx, q, prev, textOr(params.Title, prev.Title), assignee, caller.agent)
 }

@@ -40,6 +40,10 @@ type workflowSubject struct {
 	// review the exact head of every linked PR. No older PASS stands in for it:
 	// passSignerHumans refuses, so the issue is not handed to a stale signer.
 	PassRunOffHead bool
+	// Pre-lock external PR commit snapshot carried from decideIssueWorkflowWith to verify.
+	prSnapshot     *service.ExternalPREvidenceSnapshot
+	prSnapshotOnly bool
+	prSnapshotOut  **service.ExternalPREvidenceSnapshot
 }
 
 func subjectOf(issue db.Issue) workflowSubject {

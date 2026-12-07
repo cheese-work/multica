@@ -102,14 +102,22 @@ func (h *Handler) decideIssueWorkflow(ctx context.Context, prev db.Issue, params
 // decideIssueWorkflowWith is decideIssueWorkflow reading through q, the
 // queries of a transaction the caller has open.
 func (h *Handler) decideIssueWorkflowWith(ctx context.Context, q *db.Queries, prev db.Issue, params *db.UpdateIssueParams, statusExplicit, assigneeTouched, enterOnMove bool, caller workflowCaller) (*workflowHandoff, *workflowWrite, error) {
+	var captured *service.ExternalPREvidenceSnapshot
+	if caller.prSnapshot == nil && !caller.prSnapshotOnly && caller.prSnapshotOut == nil {
+		caller.prSnapshotOut = &captured
+	}
 	write := &workflowWrite{prev: prev, pre: *params, statusExplicit: statusExplicit, assigneeTouched: assigneeTouched, enterOn: enterOnMove, caller: caller}
 	handoff, err := h.applyIssueWorkflow(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller)
 	if err != nil {
 		return handoff, nil, err
 	}
+	if captured != nil {
+		write.caller.prSnapshot = captured
+	}
+	write.caller.prSnapshotOut = nil
 	write.got, write.handoff = *params, handoff
 	pre := write.pre
-	if write.park, err = manualParkMove(ctx, q, prev, &pre, statusExplicit, assigneeTouched, caller); err != nil {
+	if write.park, err = manualParkMove(ctx, q, prev, &pre, statusExplicit, assigneeTouched, write.caller); err != nil {
 		return handoff, nil, err
 	}
 	return handoff, write, nil
@@ -169,7 +177,10 @@ func (w *workflowWrite) verify(ctx context.Context, h *Handler, q *db.Queries, l
 		return errWorkflowChanged
 	}
 	params := w.pre
-	handoff, err := h.applyIssueWorkflow(ctx, q, locked, &params, w.statusExplicit, w.assigneeTouched, w.enterOn, w.caller)
+	verifyCaller := w.caller
+	verifyCaller.prSnapshotOnly = true
+	verifyCaller.prSnapshotOut = nil
+	handoff, err := h.applyIssueWorkflow(ctx, q, locked, &params, w.statusExplicit, w.assigneeTouched, w.enterOn, verifyCaller)
 	if err != nil {
 		return err
 	}
