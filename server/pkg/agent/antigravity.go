@@ -483,7 +483,7 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 
 	go func() {
 		<-runCtx.Done()
-		_ = stdout.Close()
+		closePiReadPipe(stdout)
 	}()
 
 	go func() {
@@ -511,7 +511,9 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 		scanner := newAgentStreamScanner(stdout)
 		lines := make(chan string)
 		scanDone := make(chan error, 1)
+		scanExited := make(chan struct{})
 		go func() {
+			defer close(scanExited)
 			for scanner.Scan() {
 				select {
 				case lines <- scanner.Text():
@@ -579,7 +581,7 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 			case line = <-lines:
 				disarm()
 			case err := <-scanDone:
-				if err != nil {
+				if err != nil && runCtx.Err() == nil {
 					b.cfg.Logger.Warn("agy stdout scanner error", "err", err)
 				}
 				break streamLoop
@@ -702,6 +704,7 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 
 		turn.confirmInjected(supplements, transcript, streamSessionID)
 		supplements.end()
+		waitUntil(scanExited, time.Now().Add(time.Second))
 		waitErr := cmd.Wait()
 		releaseProcessGroup(cmd)
 		// Remove the managed hooks before the result is reported, so a

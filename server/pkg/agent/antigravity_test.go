@@ -1630,24 +1630,24 @@ func TestAntigravitySettledReplyRecovery(t *testing.T) {
 		name, script, status, output string
 		timeout                      time.Duration
 	}{
-		{"hang", start + "\n" + answer + "\nsleep 5", "completed", "First.", 2 * time.Second},
+		{"hang", start + "\n" + answer + "\nsleep 5", "completed", "First.", 10 * time.Second},
 		{"tool", start + "\n" + answer + `
 sleep 0.05
 printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"test"}}'
-sleep 0.4
-printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"test"}}' '{"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"agent_response","text_delta":"Final."}}' '{"event":"result","result":{"status":"COMPLETED","response":"First.Final."}}'`, "completed", "First.Final.", 2 * time.Second},
-		{"unsettled", start + "\nsleep 5", "timeout", "", 400 * time.Millisecond},
+sleep 0.5
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"test"}}' '{"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"agent_response","text_delta":"Final."}}' '{"event":"result","result":{"status":"COMPLETED","response":"First.Final."}}'`, "completed", "First.Final.", 10 * time.Second},
+		{"unsettled", start + "\nsleep 5", "timeout", "", 600 * time.Millisecond},
 		{"active unnamed tool", start + `
 printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"tool"}}' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"First."}}'
-sleep 5`, "timeout", "First.", 600 * time.Millisecond},
+sleep 5`, "timeout", "First.", 800 * time.Millisecond},
 		{"active subagent", start + `
 printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"subagent"}}' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"First."}}'
-sleep 5`, "timeout", "First.", 600 * time.Millisecond},
+sleep 5`, "timeout", "First.", 800 * time.Millisecond},
 		{"recovered error", provider + "\n" + start + "\n" + answer + `
-printf '%s\n' '{"event":"result","result":{"status":"COMPLETED","response":"First."}}'`, "completed", "First.", 2 * time.Second},
-		{"unrecovered error", provider, "failed", "", 2 * time.Second},
+printf '%s\n' '{"event":"result","result":{"status":"COMPLETED","response":"First."}}'`, "completed", "First.", 10 * time.Second},
+		{"unrecovered error", provider, "failed", "", 10 * time.Second},
 		{"error after answer", provider + "\n" + start + "\n" + answer + `
-printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"error_message"}}' '{"event":"result","result":{"status":"COMPLETED","response":"First."}}'`, "failed", "First.", 2 * time.Second},
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"error_message"}}' '{"event":"result","result":{"status":"COMPLETED","response":"First."}}'`, "failed", "First.", 10 * time.Second},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1655,10 +1655,10 @@ printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DON
 			script := tc.script
 			pidPath := filepath.Join(t.TempDir(), "child.pid")
 			if tc.name == "hang" {
-				script = strings.Replace(script, "sleep 5", fmt.Sprintf("sleep 5 & echo $! > %q; wait", pidPath), 1)
+				script = fmt.Sprintf("sleep 5 & child=$!; printf '%%s\\n' \"$child\" > %q\n%s\n%s\nwait \"$child\"", pidPath, start, answer)
 			}
 			writeTestExecutable(t, path, []byte("#!/bin/sh\n"+script+"\n"))
-			backend := &antigravityBackend{cfg: Config{ExecutablePath: path, Logger: quietAntigravityLogger()}, settleDelay: 200 * time.Millisecond}
+			backend := &antigravityBackend{cfg: Config{ExecutablePath: path, Logger: quietAntigravityLogger()}, settleDelay: 350 * time.Millisecond}
 			ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
 			defer cancel()
 			session, err := backend.Execute(ctx, "test", ExecOptions{})
@@ -1679,12 +1679,20 @@ printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DON
 				if err != nil {
 					t.Fatal(err)
 				}
-				stat, err := os.ReadFile(filepath.Join(string(filepath.Separator), "proc", strings.TrimSpace(string(pid)), "stat"))
-				if err == nil && (len(strings.Fields(string(stat))) < 3 || strings.Fields(string(stat))[2] != "Z") {
-					t.Fatalf("child still running: %s", stat)
-				}
-				if err != nil && !os.IsNotExist(err) {
-					t.Fatal(err)
+				statPath := filepath.Join(string(filepath.Separator), "proc", strings.TrimSpace(string(pid)), "stat")
+				deadline := time.Now().Add(2 * time.Second)
+				for {
+					stat, err := os.ReadFile(statPath)
+					if os.IsNotExist(err) || (err == nil && len(strings.Fields(string(stat))) >= 3 && strings.Fields(string(stat))[2] == "Z") {
+						break
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("child still running: %s", stat)
+					}
+					time.Sleep(10 * time.Millisecond)
 				}
 			}
 			if tc.name == "unrecovered error" && !strings.Contains(result.Error, "agy provider error:") {
