@@ -82,6 +82,13 @@ func TestReviewRunSkippedWhenAgentAlreadyGaveVerdictForHead(t *testing.T) {
 			c, agentID := reviewCase(t, 4649001)
 			linkPR(t, c.issueID, 4649001, headOld)
 			agentSays(t, c, agentID, verdict)
+			if name == "pass" {
+				// A later return to in_progress invalidates PASS H, but must not
+				// make the reviewer's old answer eligible for direct re-enqueue.
+				dbfx.Exec(t, `UPDATE issue SET status='blocked' WHERE id=$1`, c.issueID)
+				dbfx.Exec(t, `UPDATE issue SET status='in_progress' WHERE id=$1`, c.issueID)
+				dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, action, details) VALUES ($1, $2, 'system', 'status_changed', '{"from":"blocked","to":"in_progress"}'::jsonb)`, testWorkspaceID, c.issueID)
+			}
 			if err := enqueueReview(t, c); !errors.Is(err, service.ErrReviewHeadAnswered) {
 				t.Fatalf("same-head review run = %v, want ErrReviewHeadAnswered", err)
 			}
