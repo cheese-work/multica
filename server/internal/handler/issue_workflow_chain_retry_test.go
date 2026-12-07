@@ -220,6 +220,7 @@ func TestChainedRunRetryWaitsForALiveTask(t *testing.T) {
 func TestChainedRunFailureWithPendingSwitchStartsOnlyTheFullWorkflowRun(t *testing.T) {
 	f := newChainRetryFixture(t, true)
 	full := createTestWorkflow(t, "Chain retry full "+workflowTestSuffix(), "in_progress")
+	dbfx.Exec(t, `UPDATE issue_workflow SET run_budget_since = (SELECT run_budget_since FROM issue_workflow WHERE id = $1) WHERE id = $2`, f.workflowID, full.ID)
 	other := dbfx.Agent(t, "chain retry full handler "+workflowTestSuffix(), f.runtimeID)
 	setWorkflowHandoff(t, full.ID, "in_progress", handToAgent(other, "Implement it.")).Want(200)
 	dbfx.Exec(t, `INSERT INTO issue_workflow_switch_pending (issue_id, workspace_id, workflow_id, reason)

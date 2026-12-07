@@ -187,9 +187,6 @@ func (h *Handler) ListChatSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	workspaceID := ctxWorkspaceID(r.Context())
 	if !listsOwnChatSessions(r.Header.Get("X-Actor-Source")) {
-		if !h.requireChatOwnerAccess(w, r, userID, workspaceID) {
-			return
-		}
 		if h.listRequesterStaleDMs(w, r, workspaceID) {
 			return
 		}
@@ -2181,13 +2178,13 @@ func (h *Handler) GetPendingChatTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, PendingChatTaskResponse{
-		TaskID:         uuidToString(head.ID),
-		Status:         head.Status,
-		CreatedAt:      timestampToString(head.CreatedAt),
-		WaitReason:     waitReasonForStatus(head.Status, head.WaitReason),
-		SupportsQueue:  true,
-		CanSupplement:  h.canSupplementChatTask(r, session, head.ID, head.Status),
-		QueuedTasks:    queued,
+		TaskID:        uuidToString(head.ID),
+		Status:        head.Status,
+		CreatedAt:     timestampToString(head.CreatedAt),
+		WaitReason:    waitReasonForStatus(head.Status, head.WaitReason),
+		SupportsQueue: true,
+		CanSupplement: h.canSupplementChatTask(r, session, head.ID, head.Status),
+		QueuedTasks:   queued,
 	})
 }
 

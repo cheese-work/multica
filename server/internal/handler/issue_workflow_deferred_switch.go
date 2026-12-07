@@ -220,12 +220,14 @@ func (h *Handler) applyDeferredWorkflowSwitch(ctx context.Context, issueID pgtyp
 	}
 	// A deferred switch has no interactive actor or sealed owner approval. Price
 	// it again under the budget locks before writing the new binding.
-	before, err := issueBinding(ctx, qtx, issue.WorkspaceID, issue.WorkflowID, issue.ProjectID, issue.MaxRunsOverride)
-	if err != nil {
-		return err
-	}
-	if budgetWidens(before, workflowBinding(def, issue.MaxRunsOverride)) {
-		return refuse(fmt.Errorf("run budget widening requires an interactive approval"))
+	if budgetRebindingBlocks(ctx, qtx, issue.WorkspaceID) {
+		before, err := issueBinding(ctx, qtx, issue.WorkspaceID, issue.WorkflowID, issue.ProjectID, issue.MaxRunsOverride)
+		if err != nil {
+			return err
+		}
+		if budgetWidens(before, workflowBinding(def, issue.MaxRunsOverride)) {
+			return refuse(fmt.Errorf("run budget widening requires an interactive approval"))
+		}
 	}
 	to := issueworkflow.MoveTarget(*def, issue.Status, func(key string) string {
 		return issuestatus.Category(ctx, qtx, issue.WorkspaceID, key)

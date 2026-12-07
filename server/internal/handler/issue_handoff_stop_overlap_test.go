@@ -28,16 +28,14 @@ func TestHandoffStopLeavesWorkThatCameAfterTheCommit(t *testing.T) {
 	for _, writer := range issueWriters {
 		setup := func(t *testing.T) (issueID, previous, previousRun, callerRun string) {
 			previous = dbfx.Agent(t, "Stop overlap previous "+workflowTestSuffix(), runtimeID)
-			caller := dbfx.Agent(t, "Stop overlap caller "+workflowTestSuffix(), runtimeID)
 			projectID := deliveryProject(t, "Stop overlap project "+workflowTestSuffix(), handler)
 			issueID = dbfx.Issue(t, "stop overlap", testutil.Cols{
 				"project_id": projectID, "status": "todo", "assignee_type": "agent", "assignee_id": previous,
 			})
 			previousRun = dbfx.Task(t, previous, testutil.Cols{"issue_id": issueID, "runtime_id": runtimeID, "status": "queued"})
-			// The agent that makes the handoff is working on the issue from its
-			// current step; its own task row is the one the handoff updates after
-			// the commit.
-			callerRun = dbfx.Task(t, caller, testutil.Cols{
+			// The agent that makes the handoff into its own step has its task row
+			// updated after the commit and before stopPreviousAssigneeRuns runs.
+			callerRun = dbfx.Task(t, handler, testutil.Cols{
 				"issue_id": issueID, "runtime_id": runtimeID, "status": "running", "workflow_step": "todo",
 			})
 			dbfx.Exec(t, `UPDATE agent_task_queue SET started_at = now() WHERE id = $1`, callerRun)

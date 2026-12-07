@@ -25,7 +25,7 @@ import (
 func triggerInvokerFixture(t *testing.T, titleSuffix string) (autopilotID, agentID string) {
 	t.Helper()
 
-	dbfx.QueryRow(t, `SELECT id FROM agent WHERE workspace_id = $1 LIMIT 1`, testWorkspaceID).Scan(&agentID)
+	agentID = createHandlerTestAgent(t, "trigger-invoker-"+titleSuffix, []byte("[]"))
 
 	title := fmt.Sprintf("manual trigger invoker %s %d", titleSuffix, time.Now().UnixNano())
 	req := newRequest("POST", "/api/autopilots?workspace_id="+testWorkspaceID, map[string]any{
@@ -161,8 +161,7 @@ func TestTriggerAutopilot_RuntimeOwnerNeedsNoGrant(t *testing.T) {
 	if testHandler == nil || testPool == nil {
 		t.Skip("database not available")
 	}
-	var agentID string
-	dbfx.QueryRow(t, `SELECT id FROM agent WHERE workspace_id = $1 LIMIT 1`, testWorkspaceID).Scan(&agentID)
+	agentID := createHandlerTestAgent(t, "trigger-invoker-cross-identity", []byte("[]"))
 
 	// The ordering human owns the autopilot outright: they created it.
 	orderingHuman := plainMember(t, "ordering-human")

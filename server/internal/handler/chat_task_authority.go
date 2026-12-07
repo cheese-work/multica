@@ -73,6 +73,9 @@ func resolveChatTaskAuthority(in chatTaskAuthorityInput) *chatTaskRefusal {
 	if task.ChatSessionID != session.ID || uuidToString(session.WorkspaceID) != in.RequestWorkspaceID {
 		return refuseChatTask(codeChatTaskSessionMismatch, "This task does not belong to this chat session.")
 	}
+	if task.OriginatorUserID.Valid && task.OriginatorUserID != session.CreatorID {
+		return refuseChatTask(codeChatTaskSessionMismatch, "This task does not belong to this chat session.")
+	}
 	compaction := in.isCompaction()
 	active := task.Status == "running" || (task.Status == "dispatched" && (compaction || in.Op != chatOpRead))
 	if !active {

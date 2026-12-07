@@ -32,6 +32,8 @@ func TestChatSessionTaskTokenOwnerAccess(t *testing.T) {
 		"runtime_id": chatRuntimeID, "chat_session_id": sessionID, "status": "queued",
 		"originator_user_id": testUserID, "accountable_user_id": testUserID,
 	})
+	issueID := dbfx.Issue(t, "Chat task access", nil)
+
 	serve := func(handler func(*Handler, http.ResponseWriter, *http.Request)) http.HandlerFunc {
 		return middleware.Auth(testHandler.Queries, nil, nil, nil)(
 			middleware.RequireWorkspaceMember(testHandler.Queries)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -56,15 +58,17 @@ func TestChatSessionTaskTokenOwnerAccess(t *testing.T) {
 		{"no human started the run", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			runtimeID := dbfx.Runtime(t, "Chat access runtime")
+			agentID := dbfx.Agent(t, "Chat access task agent", runtimeID)
 			accountable := tc.originator
 			if accountable == nil {
 				accountable = testUserID
 			}
-			taskID := dbfx.Task(t, chatAgentID, testutil.Cols{
-				"runtime_id": chatRuntimeID, "chat_session_id": sessionID, "status": "running",
+			taskID := dbfx.Task(t, agentID, testutil.Cols{
+				"runtime_id": runtimeID, "issue_id": issueID, "status": "running",
 				"originator_user_id": tc.originator, "accountable_user_id": accountable,
 			})
-			token := inboxTaskCredential(t, taskID, chatAgentID, testWorkspaceID, testUserID)
+			token := inboxTaskCredential(t, taskID, agentID, testWorkspaceID, testUserID)
 
 			list := testutil.Call(t, serve((*Handler).ListChatSessions),
 				request(token, http.MethodGet, "/api/chat/sessions?status=all", nil))
@@ -72,15 +76,10 @@ func TestChatSessionTaskTokenOwnerAccess(t *testing.T) {
 				request(token, http.MethodGet, sessionPath+"/messages", nil))
 			wakeups := testutil.Call(t, serve((*Handler).ListMyChatWakeups),
 				request(token, http.MethodGet, "/api/chat/my-wakeups", nil))
+			// Issue tasks never enumerate or read general chat sessions (CHE-3950).
+			list.Want(http.StatusForbidden)
+			messages.Want(http.StatusForbidden)
 			if !tc.allowed {
-				// An empty list is also a refusal; what matters is that
-				// neither the session nor its transcript comes back.
-				if list.Code == http.StatusOK && strings.Contains(list.Body.String(), sessionID) {
-					t.Fatalf("list returned the owner's chat session: %s", list.Body.String())
-				}
-				if strings.Contains(messages.Body.String(), secret) {
-					t.Fatalf("messages returned the owner's transcript: %d %s", messages.Code, messages.Body.String())
-				}
 				wakeups.Want(http.StatusForbidden)
 				testutil.Call(t, serve((*Handler).GetChatSession),
 					request(token, http.MethodGet, sessionPath, nil)).Want(http.StatusForbidden)
@@ -101,19 +100,40 @@ func TestChatSessionTaskTokenOwnerAccess(t *testing.T) {
 				}
 				return
 			}
-			list.Want(http.StatusOK)
-			if !strings.Contains(list.Body.String(), sessionID) {
-				t.Fatalf("owner-started run lost the owner's chat session: %s", list.Body.String())
-			}
-			messages.Want(http.StatusOK)
 			wakeups.Want(http.StatusOK)
-			if !strings.Contains(messages.Body.String(), secret) {
-				t.Fatalf("owner-started run lost the owner's transcript: %s", messages.Body.String())
-			}
 			testutil.Call(t, serve((*Handler).ListAgentBuilderSessions),
 				request(token, http.MethodGet, "/api/agent-builder/sessions", nil)).Want(http.StatusOK)
 		})
 	}
+
+	t.Run("own-session chat task", func(t *testing.T) {
+		ownerChatTask := dbfx.Task(t, chatAgentID, testutil.Cols{
+			"runtime_id": chatRuntimeID, "chat_session_id": sessionID, "status": "running",
+			"originator_user_id": testUserID, "accountable_user_id": testUserID,
+		})
+		ownerToken := inboxTaskCredential(t, ownerChatTask, chatAgentID, testWorkspaceID, testUserID)
+		list := testutil.Call(t, serve((*Handler).ListChatSessions),
+			request(ownerToken, http.MethodGet, "/api/chat/sessions?status=all", nil)).Want(http.StatusOK)
+		if !strings.Contains(list.Body.String(), sessionID) {
+			t.Fatalf("owner-started chat task lost its own chat session: %s", list.Body.String())
+		}
+		messages := testutil.Call(t, serve((*Handler).ListChatMessages),
+			request(ownerToken, http.MethodGet, sessionPath+"/messages", nil)).Want(http.StatusOK)
+		if !strings.Contains(messages.Body.String(), secret) {
+			t.Fatalf("owner-started chat task lost its own transcript: %s", messages.Body.String())
+		}
+		dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed' WHERE id = $1`, ownerChatTask)
+
+		otherChatTask := dbfx.Task(t, chatAgentID, testutil.Cols{
+			"runtime_id": chatRuntimeID, "chat_session_id": sessionID, "status": "running",
+			"originator_user_id": other, "accountable_user_id": other,
+		})
+		otherToken := inboxTaskCredential(t, otherChatTask, chatAgentID, testWorkspaceID, testUserID)
+		testutil.Call(t, serve((*Handler).ListChatSessions),
+			request(otherToken, http.MethodGet, "/api/chat/sessions?status=all", nil)).Want(http.StatusForbidden)
+		testutil.Call(t, serve((*Handler).ListChatMessages),
+			request(otherToken, http.MethodGet, sessionPath+"/messages", nil)).Want(http.StatusForbidden)
+	})
 
 	t.Run("human session", func(t *testing.T) {
 		req := testutil.WithURLParams(newRequest(http.MethodGet, sessionPath+"/messages", nil), "sessionId", sessionID)

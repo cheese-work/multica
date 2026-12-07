@@ -97,3 +97,6 @@ by pushing to the PR. Unlink only when the link is wrong.
 - `multica guard stats [--days 1..90]` counts decisions per plugin (fixed,
   refused, errors) for the last days (default 7). Read these before you decide
   a plugin is noisy or silent.
+- `multica github pr-signers --repo <owner/name> --pr <n> --head <40-char-sha> --issue <issue-id> [--output json]`
+  lists the distinct agents whose trusted PASS verdict stands on `--head` in a
+  comment on `--issue`, plus the PR author and comment-protection status.
