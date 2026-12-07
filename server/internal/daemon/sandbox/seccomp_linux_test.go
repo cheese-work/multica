@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestSeccompProgramDeniesHighRiskSyscalls(t *testing.T) {
@@ -16,7 +18,7 @@ func TestSeccompProgramDeniesHighRiskSyscalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, call := range []string{"bpf", "io_uring_setup", "io_uring_enter", "io_uring_register", "kexec_load", "kexec_file_load", "ptrace", "mount", "umount2", "setns", "clone3", "open_tree", "move_mount", "fsopen", "fsconfig", "fsmount", "fspick", "mount_setattr"} {
+	for _, call := range []string{"bpf", "io_uring_setup", "io_uring_enter", "io_uring_register", "kexec_load", "kexec_file_load", "ptrace", "mount", "umount2", "pivot_root", "setns", "unshare", "clone3", "open_tree", "move_mount", "fsopen", "fsconfig", "fsmount", "fspick", "mount_setattr"} {
 		if !seccompDenies(program, call) {
 			t.Errorf("seccomp program allows %s", call)
 		}
@@ -37,8 +39,15 @@ func TestSeccompBwrapDeniesPtraceAndKeepsNormalCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, probe := range []string{"ptrace", "mount", "clone-userns"} {
+	for _, probe := range []string{"ptrace", "setns", "io-uring", "clone-userns"} {
 		t.Run(probe, func(t *testing.T) {
+			if probe == "clone-userns" {
+				control := exec.Command("/usr/bin/true")
+				control.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWUSER}
+				if err := control.Run(); err != nil {
+					t.Skipf("host does not permit the clone-userns control: %v", err)
+				}
+			}
 			cmd := exec.Command(exe, "-test.run=^TestSeccompProbeHelper$")
 			cmd.Env = []string{"MULTICA_SECCOMP_PROBE=" + probe}
 			run, err := l.Wrap(cmd, Spec{
@@ -51,8 +60,8 @@ func TestSeccompBwrapDeniesPtraceAndKeepsNormalCommand(t *testing.T) {
 			defer run.Close()
 			out, err := cmd.CombinedOutput()
 			run.Started()
-			if err == nil || !strings.Contains(string(out), "blocked by seccomp") {
-				t.Fatalf("probe %s was not denied by seccomp: err=%v output=%q", probe, err, out)
+			if err != nil || !strings.Contains(string(out), "SECCOMP_DENIED") {
+				t.Fatalf("probe %s did not report seccomp denial: err=%v output=%q", probe, err, out)
 			}
 		})
 	}
@@ -77,18 +86,25 @@ func TestSeccompProbeHelper(t *testing.T) {
 		if errno != 0 {
 			err = errno
 		}
-	case "mount":
-		err = syscall.Mount("none", "/tmp", "tmpfs", 0, "")
-	case "clone-userns":
-		_, _, errno := syscall.RawSyscall(syscall.SYS_CLONE, uintptr(syscall.CLONE_NEWUSER|syscall.SIGCHLD), 0, 0)
+	case "setns":
+		_, _, errno := syscall.RawSyscall(unix.SYS_SETNS, ^uintptr(0), 0, 0)
 		if errno != 0 {
 			err = errno
 		}
+	case "io-uring":
+		_, _, errno := syscall.RawSyscall(unix.SYS_IO_URING_SETUP, 1, 0, 0)
+		if errno != 0 {
+			err = errno
+		}
+	case "clone-userns":
+		cmd := exec.Command("/usr/bin/true")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWUSER}
+		err = cmd.Run()
 	default:
 		t.Fatalf("unknown probe %q", probe)
 	}
 	if !errors.Is(err, syscall.EPERM) {
-		t.Fatalf("probe %s: got %v, want EPERM (blocked by seccomp)", probe, err)
+		t.Fatalf("probe %s: got %v, want EPERM", probe, err)
 	}
-	t.Fatal("blocked by seccomp")
+	println("SECCOMP_DENIED")
 }
