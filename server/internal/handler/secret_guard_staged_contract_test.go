@@ -92,3 +92,26 @@ func TestSecretGuardDecisionRequestCredentialContract(t *testing.T) {
 		t.Errorf("secondary writes after refusal: comments=%d messages=%d pings=%d; want none", comments, messages, pings)
 	}
 }
+
+func TestSecretGuardChatReplayCredentialContract(t *testing.T) {
+	dm := newAttentionDM(t)
+	const clientMessageID = "secret-guard-replay"
+	first := dm.sendWith(t, "ordinary message", map[string]any{"client_message_id": clientMessageID})
+	if first.Code != http.StatusCreated {
+		t.Fatalf("authorized initial chat send = %d, want 201", first.Code)
+	}
+	credential := "ghp_" + strings.Repeat("r", 36)
+	replay := dm.sendWith(t, "copied token: "+credential, map[string]any{"client_message_id": clientMessageID})
+	if replay.Code != http.StatusUnprocessableEntity {
+		t.Errorf("credential chat replay = %d, want safe 422 refusal", replay.Code)
+	}
+	if strings.Contains(replay.Body.String(), credential) {
+		t.Error("chat replay refusal echoed the credential")
+	}
+	if got := dbfx.Count(t, `SELECT count(*) FROM chat_message WHERE chat_session_id = $1 AND role = 'user'`, dm.sessionID); got != 1 {
+		t.Errorf("user messages after credential replay = %d, want original only", got)
+	}
+	if got := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE chat_session_id = $1`, dm.sessionID); got != 1 {
+		t.Errorf("tasks after credential replay = %d, want original only", got)
+	}
+}
