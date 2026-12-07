@@ -1684,6 +1684,7 @@ jobs:
           set -euo pipefail
           bash deploy/cd/ensure-pyyaml.sh
           python3 deploy/cd/test-candidate-preflight.py
+          python3 deploy/cd/test-check-deploy-freshness.py
           python3 deploy/cd/test-deploy-approval.py
           python3 deploy/cd/test-authorize-c00.py
           python3 deploy/cd/test-deploy-job-guard.py

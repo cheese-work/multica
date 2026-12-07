@@ -125,7 +125,7 @@ jobs:
     # This label is reserved for the separate cheese-work runner set on X99;
     # it cannot match the unrelated tevo-web runners labeled tevo-cicd.
     runs-on: [self-hosted, linux, x64, cheese-x99]
-    # Normal full qualification runs finish in 14–19 minutes.
+    # In the last 25 successful runs, 6 build-images legs exceeded 25m (25.5–52.2m).
     timeout-minutes: 25
     env:
       REGISTRY: ghcr.io
