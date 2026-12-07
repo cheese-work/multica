@@ -134,14 +134,14 @@ func createHeldProviderRetry(ctx context.Context, qtx *db.Queries, tx pgx.Tx, fa
 		ChangedCondition: "recovery_reserved",
 		RecoveryTaskID:   childID,
 	}, func(ctx context.Context, sp pgx.Tx) error {
-		// The release controller treats a missing breaker row as unknown state
-		// and releases nothing, and only a trip or a success writes one. Make the
-		// breaker known (closed) so a first failure's held row can get a canary
-		// instead of expiring. Rolls back with the savepoint.
-		if err := db.New(sp).EnsureProviderBreaker(ctx, db.EnsureProviderBreakerParams{
-			WorkspaceID: plan.workspaceID, Provider: plan.holdProvider.String,
-		}); err != nil {
-			return fmt.Errorf("ensure provider breaker for held retry: %w", err)
+		// Known providers need a closed breaker so their first held retry can get
+		// a canary. Unresolved providers stay held until expiry, without a row.
+		if plan.holdProvider.String != heldUnknownProvider {
+			if err := db.New(sp).EnsureProviderBreaker(ctx, db.EnsureProviderBreakerParams{
+				WorkspaceID: plan.workspaceID, Provider: plan.holdProvider.String,
+			}); err != nil {
+				return fmt.Errorf("ensure provider breaker for held retry: %w", err)
+			}
 		}
 		created, err := create(ctx, db.New(sp), db.CreateRetryTaskParams{
 			NewTaskID:            childID,
