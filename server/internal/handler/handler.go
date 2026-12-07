@@ -53,6 +53,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/realtime"
 	"github.com/multica-ai/multica/server/internal/reviewindependence"
+	"github.com/multica-ai/multica/server/internal/rum"
 	"github.com/multica-ai/multica/server/internal/seatcapacity"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/storage"
@@ -266,8 +267,10 @@ type Handler struct {
 	// default transaction-per-workspace writer. Tests inject faults through it.
 	workflowWriter workflowWriter
 	// ciWatch records completed runs for the CI failure watcher; nil = off.
-	ciWatch ciWatcher
-	Queries *db.Queries
+	ciWatch    ciWatcher
+	Queries    *db.Queries
+	RUM        *rum.Sink
+	RUMLimiter *rum.Limiter
 	// ActionRequestsEnabled lets `kind=action` decision requests be created. It
 	// stays off until the whole CHE-2394 stack is deployed (P7 removes it).
 	ActionRequestsEnabled bool

@@ -48,6 +48,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/middleware"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/realtime"
+	"github.com/multica-ai/multica/server/internal/rum"
 	"github.com/multica-ai/multica/server/internal/seatcapacity"
 	"github.com/multica-ai/multica/server/internal/secrets"
 	"github.com/multica-ai/multica/server/internal/service"
@@ -265,6 +266,7 @@ func NewRouter(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus, analytics
 }
 
 type RouterOptions struct {
+	RUMSink             *rum.Sink
 	InboxReadMetrics    *obsmetrics.InboxReadMetrics
 	HTTPMetrics         *obsmetrics.HTTPMetrics
 	BusinessMetrics     *obsmetrics.BusinessMetrics
@@ -505,6 +507,10 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		GitExtraCACerts:                gitca.Load(slog.Default()),
 	}
 	h := handler.New(queries, pool, hub, bus, emailSvc, store, cfSigner, analyticsClient, signupConfig, daemonHub)
+	h.RUM = opts.RUMSink
+	if h.RUM != nil {
+		h.RUMLimiter = rum.NewLimiter()
+	}
 	// Scoped secrets keyring (CHE-989). Production already refused to boot
 	// without a usable key (exitOnSecretsKeyBootError); elsewhere nil disables the feature.
 	secretsKeyring, secretsKeyStatus, _ := secrets.LoadKeyring(os.Getenv)
@@ -1958,6 +1964,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		r.Use(middleware.Auth(queries, patCache, cloudPATVerifier, cfSigner))
 		r.Use(middleware.RefreshCloudFrontCookies(cfSigner))
 		r.Use(handler.RejectRecoveryWrites)
+		if h.RUM != nil {
+			r.With(middleware.RequireWorkspaceMember(queries), handler.RequireHumanActor).Post("/api/telemetry/rum", h.PostRUM)
+		}
 
 		// Plugin Action API. Called by the HOST PAGE on the signed-in user's
 		// session after a surface asks for something over the postMessage

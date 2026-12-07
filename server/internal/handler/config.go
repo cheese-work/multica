@@ -30,6 +30,7 @@ type AppConfig struct {
 	// deployments do not need to rebuild the frontend image when operators
 	// toggle signup or wire Google OAuth.
 	AllowSignup    bool   `json:"allow_signup"`
+	RUMEnabled     bool   `json:"rum_enabled"`
 	GoogleClientID string `json:"google_client_id,omitempty"`
 	// WorkspaceCreationDisabled mirrors the server-side
 	// DISABLE_WORKSPACE_CREATION env var so the UI can hide every
@@ -156,6 +157,7 @@ func (h *Handler) GetConfig(w http.ResponseWriter, r *http.Request) {
 		AutopilotDescriptionGuardSupported: true,
 		IssueBatchOpsSupported:             true,
 		AllowSignup:                        os.Getenv("ALLOW_SIGNUP") != "false",
+		RUMEnabled:                         h.RUM != nil && h.RUM.Enabled(),
 		GoogleClientID:                     os.Getenv("GOOGLE_CLIENT_ID"),
 		WorkspaceCreationDisabled:          os.Getenv("DISABLE_WORKSPACE_CREATION") == "true",
 	}

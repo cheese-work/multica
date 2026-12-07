@@ -32,6 +32,7 @@ import (
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/profiling"
 	"github.com/multica-ai/multica/server/internal/realtime"
+	"github.com/multica-ai/multica/server/internal/rum"
 	"github.com/multica-ai/multica/server/internal/scheduler"
 	"github.com/multica-ai/multica/server/internal/secrets"
 	"github.com/multica-ai/multica/server/internal/selfhosttelemetry"
@@ -717,7 +718,17 @@ func main() {
 		os.Exit(1)
 	}
 
+	_, _, configuredServerCommit := normalizeServerBuildInfo(version, build, commit)
+	var rumSink *rum.Sink
+	if dir := strings.TrimSpace(os.Getenv("MULTICA_RUM_DIR")); dir != "" {
+		rumSink, err = rum.NewSink(dir, configuredServerCommit)
+		if err != nil {
+			slog.Error("RUM ingestion disabled: sink initialization failed", "error", err)
+			rumSink = nil
+		}
+	}
 	r, h := NewRouterWithOptions(pool, hub, bus, analyticsClient, storeRedis, RouterOptions{
+		RUMSink:             rumSink,
 		InboxReadMetrics:    inboxReadMetrics,
 		HTTPMetrics:         httpMetrics,
 		BusinessMetrics:     businessMetrics,
@@ -1227,6 +1238,13 @@ func main() {
 				slog.Error("pprof server forced to shutdown", "error", err)
 			}
 			profilingShutdownCancel()
+			if rumSink != nil {
+				rumCtx, rumCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				if err := rumSink.Close(rumCtx); err != nil {
+					slog.Warn("RUM sink shutdown interrupted", "error", err)
+				}
+				rumCancel()
+			}
 		},
 	}.run()
 	slog.Info("server stopped")
