@@ -5,15 +5,15 @@ It describes the fork; it does not authorize implementation, merging or deployme
 
 ## Refresh 2026-12-07 (CHE-11644)
 
-This refresh moves the ledger from the 2026-11-09 pin to current `main` vs current upstream `main` (`v0.14.1+`; fork synced through `v0.13.0`), and pairs with the compact index [FORK-MAP.md](FORK-MAP.md).
+This refresh moves the ledger from the 2026-11-09 pin to current `main` vs current upstream `main` (`v0.14.1+`; fork synced through `v0.14.1`), and pairs with the compact index [FORK-MAP.md](FORK-MAP.md).
 It describes the fork; it does not authorize a PR, merge or deployment.
 
-- Fork `main` pin: `ed2d7d69b90d6d6368a411bcd2fc33761e2f66a5` (committed 2026-12-07 21:42 ICT).
-- Upstream `main` pin: `4f53a9e1e5316c2e84138f05b53850acb77b4f17` (committed 2026-12-07 22:43 ICT, ahead of upstream tag `v0.14.1` `49e38a0be8`; fork `UPSTREAM_VERSION` is synced to `0.13.0` at `35b54a3742bb51bdf5ffa688655367ec98044862`).
+- Fork `main` pin: `fb2bfe36f1cb031ac7b29607d536bfba5b62eebf` (committed 2026-12-07 23:02 ICT).
+- Upstream `main` pin: `4f53a9e1e5316c2e84138f05b53850acb77b4f17` (committed 2026-12-07 22:43 ICT, 41 first-parent commits ahead of upstream tag `v0.14.1` `49e38a0be8`; fork `UPSTREAM_VERSION` is synced to `0.14.1` in PR #2382 / `fb2bfe36f1`, CHE-11436).
 - Previous pins: fork `e8f066f3eaba3a2f3ea2f832b2a962e4356e310a` (2026-11-09 08:44 ICT), upstream `73975653323750d04c27047ea9c986ef06bdf6a1` (2026-11-08 13:35 ICT).
-- Upstream delta: 1,093 commits since `2026-11-08`, with `v0.13.0` (`35b54a3742bb`) merged into fork `main` in PR #2239 (`1b33d668d3`, CHE-9434) and 205 first-parent commits ahead on upstream `main`.
-- Fork delta: 953 fork-only first-parent commits since `2026-11-09` (`e8f066f3`..`ed2d7d69`, excluding upstream commits).
-- Rows: 248 carried over from 2026-11-09, 2 already added on `main` (`W34`, `G32`), and 18 new (`C78`–`C82`, `H15`–`H17`, `W35`–`W38`, `G33`–`G34`, `D27`–`D30`), **268** in total.
+- Upstream delta: 1,093 commits since `2026-11-08`, with `v0.14.1` (`49e38a0be8`) merged into fork `main` in PR #2382 (`fb2bfe36f1`, CHE-11436) and 41 first-parent commits ahead on upstream `main`.
+- Fork delta: 957 fork-only first-parent commits since `2026-11-09` (`e8f066f3`..`fb2bfe36`, excluding upstream commits).
+- Rows: 248 carried over from 2026-11-09, 2 already added on `main` (`W34`, `G32`), and 19 new (`C78`–`C82`, `H15`–`H17`, `W35`–`W39`, `G33`–`G34`, `D27`–`D30`), **269** in total.
 - Status updates: `C31`, `D05`, `D21`, and `D22` move from `fork-only` to `overlaps` after upstream added matching features in `v0.13.0`–`v0.14.1+`; `C01`, `C73`, `O17`, and `W23` evidence notes updated; `O18`, `X08`, `X10`, and `X15` marked removed in `CHE-9778`.
 - Evidence for `Upstream status` is in [UPSTREAM-OVERLAP.md](UPSTREAM-OVERLAP.md); active surface summary is in [FORK-MAP.md](FORK-MAP.md).
 
@@ -330,6 +330,7 @@ corrected pre-sync UI inventory; the historical ledger did not list that UI.
 | W36 Role-scoped status guards (`agent_role_scope`), cross-lab review independence with 3rd-lab routing, close-check, blocked-on, and workflow escalate CLI | Review & status guards | #2295, #2358, #2360, #2371, #2376 | CHE-9192, CHE-9319, CHE-11061, CHE-11089, CHE-11315, CHE-11424 | fork-only | none | Keep ours. Enforces RGS-1 and role-scoped transitions. Source: `server/internal/agentrolescope/agentrolescope.go`, `server/internal/reviewindependence/reviewindependence.go`, `server/cmd/multica/cmd_issue_close_check.go`, `server/cmd/multica/cmd_issue_review_findings.go`, `server/cmd/multica/cmd_issue_blocked_on.go`, `server/cmd/multica/cmd_issue_workflow_escalate.go`, `server/cmd/multica/cmd_issue_urgent_orphans.go`. |
 | W37 Project intake hold enforcement and `multica system1` CLI | Intake & routing | #1700+ | CHE-6911 | fork-only | none | Keep ours. Source: `server/internal/intakehold/intakehold.go`, `server/internal/intakehold/enforce.go`, `server/cmd/multica/cmd_system1.go`. |
 | W38 Capability routing, hierarchical queue order/rank, and stage queue caps | Queue scheduling | #2033, #2369 | CHE-7666, CHE-8749, CHE-11108 | fork-only | soft: W30 `server/internal/service/stage_queue.go:1` | Keep ours. Source: `server/internal/capabilityrouting/capabilityrouting.go`, `server/internal/queueorder/queueorder.go`, `server/internal/queuerank/queuerank.go`, `server/cmd/multica/cmd_workspace_queue_order.go`. |
+| W39 Governed workflow failover routes and runtime pins | Workflow failover | #2401 | CHE-11536 | fork-only | none | Keep ours. Source: `server/internal/workflowfailover/config.go`, `server/internal/handler/workspace_workflow_failover.go`. |
 
 ## Governance, Jev and evidence
 

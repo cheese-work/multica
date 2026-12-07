@@ -2,8 +2,8 @@
 
 Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md) (CHE-11644). Re-check of every ledger row against current upstream `main`.
 
-- Refresh 2026-12-07: Fork `main` `ed2d7d69b90d6d6368a411bcd2fc33761e2f66a5` (2026-12-07 21:42 ICT) vs upstream `main` `4f53a9e1e5316c2e84138f05b53850acb77b4f17` (2026-12-07 22:43 ICT, ahead of upstream tag `v0.14.1` `49e38a0be8`; fork `UPSTREAM_VERSION` is synced to `0.13.0` at `35b54a3742bb51bdf5ffa688655367ec98044862`).
-- Delta since the 2026-11-09 pin (`73975653323750d04c27047ea9c986ef06bdf6a1` / `v0.8.1+15`): 1,093 upstream commits (`v0.13.0` merged in PR #2239 / `1b33d668d3`, 205 first-parent upstream commits ahead) and 953 fork-only first-parent commits. Rows whose upstream files gained overlapping behavior were re-read (`C01`, `C31`, `C73`, `D05`, `D21`, `D22`, `O17`, `W23`); `W34`, `G32`, and 18 new rows (`C78`–`C82`, `H15`–`H17`, `W35`–`W38`, `G33`–`G34`, `D27`–`D30`) were verified against `upstream/main`.
+- Refresh 2026-12-07: Fork `main` `fb2bfe36f1cb031ac7b29607d536bfba5b62eebf` (2026-12-07 23:02 ICT) vs upstream `main` `4f53a9e1e5316c2e84138f05b53850acb77b4f17` (2026-12-07 22:43 ICT, 41 first-parent commits ahead of upstream tag `v0.14.1` `49e38a0be8`; fork `UPSTREAM_VERSION` is synced to `0.14.1` in PR #2382 / `fb2bfe36f1`, CHE-11436).
+- Delta since the 2026-11-09 pin (`73975653323750d04c27047ea9c986ef06bdf6a1` / `v0.8.1+15`): 1,093 upstream commits (`v0.14.1` merged in PR #2382, 41 first-parent upstream commits ahead) and 957 fork-only first-parent commits. Rows whose upstream files gained overlapping behavior were re-read (`C01`, `C31`, `C73`, `D05`, `D21`, `D22`, `O17`, `W23`); `W34`, `G32`, and 19 new rows (`C78`–`C82`, `H15`–`H17`, `W35`–`W39`, `G33`–`G34`, `D27`–`D30`) were verified against `upstream/main`.
 - Method: search upstream `main` for the row's code (`git grep`, `git ls-tree upstream/main`, `git log`). A title match alone is never `overlaps` or `upstreamed`; the evidence column names the upstream file, symbol or commit.
 - **fork-only**: no upstream code covers the behavior. **overlaps**: upstream covers part; the recommendation says what the fork still adds. **upstreamed**: upstream covers all of it. **removed**: retired from fork `main`.
 - **Changed since v0.7.0**: upstream touched the overlapping code after the tag (matters for the reconcile step).
@@ -13,7 +13,7 @@ Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md)
 
 | Status | Rows |
 | --- | --- |
-| fork-only | 222 |
+| fork-only | 223 |
 | overlaps | 37 |
 | upstreamed | 2 |
 | removed | 7 |
@@ -159,6 +159,7 @@ Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md)
 | W36 | fork-only | - | no | high | `server/internal/agentrolescope`, `server/internal/reviewindependence`, and `cmd_issue_close_check.go` / `cmd_issue_review_findings.go` / `cmd_issue_blocked_on.go` / `cmd_issue_workflow_escalate.go` / `cmd_issue_urgent_orphans.go` absent from upstream/main. |
 | W37 | fork-only | - | no | high | `server/internal/intakehold` and `cmd_system1.go` absent from upstream/main. |
 | W38 | fork-only | - | no | high | `server/internal/capabilityrouting`, `server/internal/queueorder`, `server/internal/queuerank`, and `cmd_workspace_queue_order.go` absent from upstream/main. |
+| W39 | fork-only | - | no | high | `server/internal/workflowfailover` and `workspace_workflow_failover.go` absent from upstream/main. |
 | G01 | fork-only | - | no | high | No governed_instruction_* handlers upstream. |
 | G02 | fork-only | - | no | high | No owner CAS digest columns/verbs upstream. |
 | G03 | fork-only | - | no | medium | Upstream cmd_squad.go has no byte-exact file/stdin resolveSquadInstructions. |

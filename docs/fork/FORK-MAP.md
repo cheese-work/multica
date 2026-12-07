@@ -1,6 +1,6 @@
 # Multica Fork Map
 
-- Pin date: 2026-12-07 (`ed2d7d69b90d` fork `main` vs `4f53a9e1e531` upstream `main`, `v0.14.1+`; fork synced through `v0.13.0` `35b54a3742bb`).
+- Pin date: 2026-12-07 (`fb2bfe36f1cb` fork `main` vs `4f53a9e1e531` upstream `main`, `v0.14.1+`; fork synced through `v0.14.1`).
 - Compact index of active fork surfaces for planning and DM agents. Full row ledger: `FORK-FEATURES.md` and `UPSTREAM-OVERLAP.md`.
 
 ## 1. UI Settings Tabs (`packages/views/settings/components/*-tab.tsx`)
@@ -38,7 +38,7 @@
 | Pillar | Fork-only packages & subpackages | Status |
 | --- | --- | --- |
 | Decisions & Ask Guard | `decisiontx`, `decisionaction`, `askguard`, `system1`, `designguard`, `doopread`, `taskassert` | fork-only (`C06`–`C10`, `C24`–`C30`, `C50`–`C58`, `C74`–`C76`, `G33`) |
-| Workflow, Guards & Queue | `guard`, `workflowlint`, `webhookguard`, `agentrolescope`, `reviewindependence`, `intakehold`, `stagequeue`, `queueorder`, `queuerank`, `capabilityrouting`, `mergequeue`, `issuecreatedvia`, `threadrel`, `sourcelink`, `markdownlinks`, `commentguard` | fork-only (`W15`–`W19`, `W25`–`W27`, `W30`, `W32`, `W35`–`W38`, `C78`, `C80`–`C81`, `G05`) |
+| Workflow, Guards & Queue | `guard`, `workflowlint`, `workflowfailover`, `webhookguard`, `agentrolescope`, `reviewindependence`, `intakehold`, `stagequeue`, `queueorder`, `queuerank`, `capabilityrouting`, `mergequeue`, `issuecreatedvia`, `threadrel`, `sourcelink`, `markdownlinks`, `commentguard` | fork-only (`W15`–`W19`, `W25`–`W27`, `W30`, `W32`, `W35`–`W39`, `C78`, `C80`–`C81`, `G05`) |
 | GitHub, CI & Sandbox | `cibroker`, `ciwatch`, `ghbudget`, `githubrepo`, `integrations/ghrun`, `daemon/sandbox`, `daemon/broker`, `daemon/egress`, `daemon/readproxy`, `daemon/gatesuite` | fork-only (`H09`–`H17`, `W20`, `W33`, `S01`–`S10`) |
 | Run Budget & Governance | `configsync`, `checkpoint`, `passkey`, `secrets`, `browserlease`, `cloudruntime`, `controlplane`, `incident`, `bgagents`, `agentpreset`, `dmnotify`, `pushnotify`, `weblink`, `entitlement` / run-budget service | fork-only (`B01`–`B05`, `C48`–`C49`, `C79`, `D20`, `D26`–`D29`, `G01`–`G09`, `G26`–`G30`) |
 | Shared w/ fork extensions | `daemon` (poisoned, stale session, silence watchdog, hostsample, initctx, timeout checkpoint), `handler`/`service` (run budget, dm_progress, chat compact/continue/fork/attention, status history, actual timeline, effective_due), `pkg/redact` | overlaps (`C01`–`C03`, `C14`, `C18`, `C31`, `C35`–`C36`, `C43`, `C46`–`C47`, `C73`, `D01`–`D02`, `D05`–`D06`, `D16`, `D21`–`D22`, `H01`–`H05`, `O17`, `W01`–`W03`, `W10`, `W12`–`W13`, `W21`, `W31`) |
@@ -55,6 +55,6 @@
 
 ## 4. Upstream Coverage Summary (`UPSTREAM-OVERLAP.md`)
 
-- **Fork synced:** `v0.13.0` (`35b54a3742bb`). Upstream `main` is 205 first-parent commits ahead (`v0.14.1+`, `4f53a9e1e531`).
+- **Fork synced:** `v0.14.1` (`49e38a0be816`, PR #2382 / `fb2bfe36f1cb`). Upstream `main` is 41 first-parent commits ahead (`4f53a9e1e531`).
 - **Newly overlapping upstream (since 2026-11-09):** `chat_wakeup` (`C31`, `MUL-9439`/`MUL-10021`), `poisoned` safeguards retirement (`D05`, `MUL-10116`/`MUL-10569`), `redact` secret masking (`D21`, `MUL-10284`), queued `runtime_update` (`D22`, `MUL-9685`), comment/activity folding (`C01`, `MUL-10517`/`MUL-10549`/`MUL-10694`/`MUL-10723`), blocked-mention leader routing (`C73`).
 - **Removed upstream:** `wakeups-tab.tsx` (`MUL-9009`, now fork-only). **Already upstreamed:** `D11` (pricing), `O12` (Go toolchain). **Removed from fork:** `C23`, `G10`–`G14`, `G17`–`G18`, `G25`, `H07`, `O18`, `O20`, `O25`, `O31`, `X08`, `X10`, `X15`.
