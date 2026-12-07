@@ -127,6 +127,7 @@ for (const [name, files, selected] of [
   ["Composio spec tooling", ["scripts/composio-spec.mjs"], ["quality", "scripts"]],
   ["Composio OpenAPI snapshot", ["server/pkg/composio/composiotest/openapi-v3.1.json"], ["backend", "runtime", "scripts", "e2e"]],
   ["CI configuration", [".github/ci-paths.json"], Object.keys(filters)],
+  ["main build workflow read by backend tests", [".github/workflows/main-build.yml"], ["backend", "deploy_cd"]],
   ["another workflow runs the wait-policy scan", [".github/workflows/release.yml"], ["deploy_cd", "scripts"]],
   ["wait policy script", [".github/scripts/ci-wait-policy.py"], ["deploy_cd"]],
   ["wait policy exceptions", [".github/ci-policy.yml"], ["deploy_cd"]],

@@ -42,12 +42,13 @@ jobs:
         # main.version uses <upstream>-YYYYMMDD-hhmm from UPSTREAM_VERSION and
         # commit timestamp so capability gates accept it (scripts/daemon-artifact-version.sh
         # fails closed otherwise); the exact full commit goes separately into
-        # main.commit, which the updater requires the candidate's `--version` to report.
+        # main.commit, which the updater requires the candidate's `--version` to report,
+        # and main.buildCommit, which daemon reports use as cli_commit.
         run: |
           mkdir -p ../dist
           version=$(cd .. && scripts/daemon-artifact-version.sh)
           go build -trimpath \
-            -ldflags "-s -w -X main.version=${version} -X main.commit=${GITHUB_SHA} -X main.date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            -ldflags "-s -w -X main.version=${version} -X main.commit=${GITHUB_SHA} -X main.buildCommit=${GITHUB_SHA} -X main.date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             -o ../dist/multica ./cmd/multica
       - name: Upload daemon artifact
         uses: actions/upload-artifact@v7

@@ -14,10 +14,12 @@ import (
 // ReadOnly paths are bound at their own absolute paths; nothing else from the
 // host is mounted except the fixed system allowlist below.
 type Spec struct {
-	WorkDir  string   // read-write, becomes the working directory
-	TempDir  string   // read-write, TMPDIR
-	Home     string   // read-write, per-run HOME
-	ReadOnly []string // extra read-only binds: toolchains, repo cache objects dir
+	WorkDir         string   // read-write, becomes the working directory
+	TempDir         string   // read-write, TMPDIR
+	Home            string   // read-write, per-run HOME
+	CodexHome       string   // read-write, per-run CODEX_HOME when separate from Home
+	ClaudeConfigDir string   // read-write, managed Claude config when separate from other writable dirs
+	ReadOnly        []string // extra read-only binds: toolchains, repo cache objects dir
 	// Env is the complete environment of the command. Nothing is inherited.
 	// HOME and TMPDIR are always set from Home and TempDir.
 	Env  []string
@@ -83,6 +85,11 @@ func (b bind) target() string {
 // binary mounted when the spec has an egress socket.
 func (s Spec) binds(bridgeExe string) []bind {
 	bs := []bind{{path: s.WorkDir}, {path: s.Home}, {path: s.TempDir}}
+	for _, p := range []string{s.CodexHome, s.ClaudeConfigDir} {
+		if p != "" && !within(p, s.WorkDir) && !within(p, s.Home) && !within(p, s.TempDir) {
+			bs = append(bs, bind{path: p})
+		}
+	}
 	for _, p := range s.ReadOnly {
 		bs = append(bs, bind{path: p, ro: true})
 	}
@@ -201,6 +208,23 @@ func (l *Launcher) validate(spec Spec) error {
 		}
 	}
 	writable := []string{spec.WorkDir, spec.Home, spec.TempDir}
+	for _, p := range []string{spec.CodexHome, spec.ClaudeConfigDir} {
+		if p == "" {
+			continue
+		}
+		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
+			return fmt.Errorf("sandbox: path %q is not absolute and clean", p)
+		}
+		if bad := l.denied(p); bad != "" {
+			return fmt.Errorf("sandbox: %s overlaps never-mounted path %s", p, bad)
+		}
+		for _, w := range writable {
+			if within(w, p) {
+				return fmt.Errorf("sandbox: provider home %s would expose writable dir %s", p, w)
+			}
+		}
+		writable = append(writable, p)
+	}
 	for _, b := range spec.binds(l.bridgeExe()) {
 		p := b.path
 		if !filepath.IsAbs(p) || filepath.Clean(p) != p {

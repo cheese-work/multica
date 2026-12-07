@@ -127,15 +127,29 @@ func (rl *runLaunch) Close(log *slog.Logger) {
 
 // runLaunchInput is what startRunLaunch reads from runTask.
 type runLaunchInput struct {
-	Task         Task
-	Provider     string
-	WorkDir      string
-	TempDir      string
-	Env          map[string]string // the agent env, final
-	AgentExe     string
-	GuardShimDir string
-	Broker       *runBroker
-	DaemonExe    string
+	Task                   Task
+	Provider               string
+	WorkDir                string
+	TempDir                string
+	Env                    map[string]string // the agent env, final
+	ManagedClaudeConfigDir string
+	AgentExe               string
+	GuardShimDir           string
+	Broker                 *runBroker
+	DaemonExe              string
+}
+
+func (in runLaunchInput) sandboxInput(egressSocket string, repos []runSandboxRepo) runSandboxInput {
+	si := runSandboxInput{
+		WorkDir: in.WorkDir, TempDir: in.TempDir, Home: in.Env["HOME"], Env: in.Env,
+		CodexHome: in.Env["CODEX_HOME"], ClaudeConfigDir: in.ManagedClaudeConfigDir,
+		AgentExe: in.AgentExe, GuardShimDir: in.GuardShimDir, EgressSocket: egressSocket,
+		DaemonExe: in.DaemonExe, Repos: repos,
+	}
+	if in.Broker != nil {
+		si.BrokerSocket, si.BrokerShimDir = in.Broker.Socket, in.Broker.ShimDir
+	}
+	return si
 }
 
 // startRunLaunch prepares one run's launch under enforcement on: the S4 egress
@@ -176,14 +190,7 @@ func (d *Daemon) startRunLaunch(in runLaunchInput, log *slog.Logger) (*runLaunch
 		}
 		repos = append(repos, repo)
 	}
-	si := runSandboxInput{
-		WorkDir: in.WorkDir, TempDir: in.TempDir, Home: in.Env["HOME"], Env: in.Env,
-		AgentExe: in.AgentExe, GuardShimDir: in.GuardShimDir, EgressSocket: eg.Socket,
-		DaemonExe: in.DaemonExe, Repos: repos,
-	}
-	if in.Broker != nil {
-		si.BrokerSocket, si.BrokerShimDir = in.Broker.Socket, in.Broker.ShimDir
-	}
+	si := in.sandboxInput(eg.Socket, repos)
 	spec, notes := buildRunSandboxSpec(si)
 	for _, n := range notes {
 		log.Info(n)
