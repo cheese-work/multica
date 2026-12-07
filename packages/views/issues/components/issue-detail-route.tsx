@@ -9,6 +9,7 @@ import { issueTasksOptions } from "@multica/core/issues/queries";
 import { useActorName } from "@multica/core/workspace/hooks";
 import { useWorkspacePaths, issueRouteRef } from "@multica/core/paths";
 import { useNavigation } from "../../navigation";
+import { useScrollRestorationAdapter } from "../../platform";
 import { DecisionActionPanel } from "./decision-action-panel";
 import { TranscriptButton } from "../../common/task-transcript";
 import { IssueDetail, IssueDetailSkeleton, IssueLoadError, IssueNotFound } from "./issue-detail";
@@ -45,6 +46,7 @@ export function useCanonicalIssueUrl(
 ) {
   const paths = useWorkspacePaths();
   const navigation = useNavigation();
+  const scrollRestoration = useScrollRestorationAdapter();
   // A deliverable link keeps its `/deliverables/{name}` tail: dropping it
   // would turn the address into a plain issue link while the file is open.
   const canonicalRef = identifier ? issueRouteRef({ id: routeId, identifier }) : null;
@@ -60,8 +62,17 @@ export function useCanonicalIssueUrl(
     if (!canonicalHref || routeId === identifier) return;
     if (replacedRef.current === canonicalHref) return;
     replacedRef.current = canonicalHref;
+    const scroller = document.querySelector<HTMLElement>("[data-issue-timeline-scroll]");
+    if (scroller) {
+      scrollRestoration?.transferScrollRoot?.({
+        fromPath: navigation.pathname,
+        toPath: canonicalHref.split(/[?#]/, 1)[0]!,
+        containerKey: scroller.getAttribute("data-tab-scroll-root") || "main",
+        entry: { top: scroller.scrollTop, height: scroller.scrollHeight },
+      });
+    }
     navigation.replace(canonicalHref);
-  }, [canonicalHref, identifier, routeId, navigation]);
+  }, [canonicalHref, identifier, routeId, navigation, scrollRestoration]);
 }
 
 export function parseCommentHighlightHash(hash: string): string | undefined {

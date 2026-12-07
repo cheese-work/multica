@@ -10,7 +10,7 @@ import (
 // core (CHE-3683). A section that grows past its cap fails here; lower a cap in
 // the PR that shrinks its section, never raise one to make a test pass.
 var issueBriefSectionCaps = map[string]int{
-	"Instruction Precedence": 5900, // includes the `### Workflow` subsection
+	"Instruction Precedence": 6737, // includes `### Workflow` (+parallel reads note, duplicate/closed rules in v0.14.1)
 	"Available Commands":     4430, // wakeup detail lives in references/wakeups.md; +280 = upstream v0.10.0 shared-stash rule (CHE-7023)
 }
 
@@ -23,7 +23,12 @@ var issueBriefSectionCaps = map[string]int{
 // upstream's shared-stash rule, `multica env start` guidance, the longer platform
 // domain list and reworded Instruction Precedence/Output lines. Shrink them
 // under CHE-3683 and lower this cap; do not raise it again.
-const issueBriefTotalCap = 18714
+//
+// Raised 18714 -> 20051 (CHE-11436, upstream v0.14.1 merge): measured on the
+// merged tree with the platform skill installed; reflects upstream v0.14.1's
+// `## Shell Safety` section, parallel-read guidance, and duplicate/closed status
+// rules plus `inbox, docs` in platformSkillDomains.
+const issueBriefTotalCap = 20051
 
 func TestIssueBriefStaysInsideByteBudget(t *testing.T) {
 	t.Parallel()

@@ -295,7 +295,6 @@ func TestDecisionPointersReachOnlyHumanActorSources(test *testing.T) {
 	})
 	patToken := "mul_cards_" + taskID
 	dbfx.Insert(test, "personal_access_token", testutil.Cols{"user_id": fixture.humanID, "name": "cards", "token_hash": auth.HashToken(patToken), "token_prefix": "mul_card"})
-	verifier := provenanceCloudVerifier(test)
 
 	for _, caller := range []struct {
 		name, token string
@@ -311,7 +310,7 @@ func TestDecisionPointersReachOnlyHumanActorSources(test *testing.T) {
 			request := withURLParam(newRequest(http.MethodGet, "/api/issues/"+fixture.issueID+"/timeline", nil), "id", fixture.issueID)
 			request.Header.Set("Authorization", "Bearer "+caller.token)
 			request.Header.Del("X-User-ID")
-			protected := middleware.Auth(testHandler.Queries, nil, verifier, nil)(http.HandlerFunc(testHandler.ListTimeline))
+			protected := middleware.Auth(testHandler.Queries, nil, nil)(http.HandlerFunc(testHandler.ListTimeline))
 			var entries []map[string]any
 			testutil.Call(test, protected.ServeHTTP, request).Want(http.StatusOK).JSON(&entries)
 			var quote map[string]any

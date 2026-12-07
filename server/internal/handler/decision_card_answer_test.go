@@ -333,18 +333,22 @@ func TestCardWithoutAskJSONIsNotClickable(test *testing.T) {
 }
 
 func TestCardClickOnAHeldClassWaitsTheHold(test *testing.T) {
-	fixture := newCardFixture(test)
-	dbfx.Exec(test, `UPDATE decision_request SET escalation_class = 'spend' WHERE id = $1`, fixture.decision.ID)
-	result, err := fixture.answerOnCard(decisionCardAnswerInput{Option: "Option A"})
-	if err != nil {
-		test.Fatal(err)
-	}
-	wait := time.Until(result.Answer.WakeAt.Time)
-	if !result.Answer.WakeAt.Valid || wait < 9*time.Minute || wait > 10*time.Minute+5*time.Second {
-		test.Fatalf("held click wakes in %v, want about 10 minutes", wait)
-	}
-	if !result.Answer.ChosenOptionIndex.Valid || result.Answer.ChosenOptionIndex.Int32 != 0 {
-		test.Fatalf("chosen index = %+v, want 0", result.Answer.ChosenOptionIndex)
+	for _, class := range []string{"spend", "deploy", "publish", "irreversible"} {
+		test.Run(class, func(test *testing.T) {
+			fixture := newCardFixture(test)
+			dbfx.Exec(test, `UPDATE decision_request SET escalation_class = $2 WHERE id = $1`, fixture.decision.ID, class)
+			result, err := fixture.answerOnCard(decisionCardAnswerInput{Option: "Option A"})
+			if err != nil {
+				test.Fatal(err)
+			}
+			held := result.Answer.WakeAt.Time.Sub(result.Answer.CreatedAt.Time)
+			if !result.Answer.WakeAt.Valid || held < 55*time.Second || held > 65*time.Second {
+				test.Fatalf("held click wakes after %v, want about 60 seconds", held)
+			}
+			if !result.Answer.ChosenOptionIndex.Valid || result.Answer.ChosenOptionIndex.Int32 != 0 {
+				test.Fatalf("chosen index = %+v, want 0", result.Answer.ChosenOptionIndex)
+			}
+		})
 	}
 }
 

@@ -99,6 +99,9 @@ type IssueAuthor struct {
 	Model    string
 	// Lab is the caller's labOf(Provider, Model), or LabUnknown.
 	Lab string
+	// ActiveRound is true when the task ran at or after the newest candidate-round
+	// reset on the issue (CHE-11089).
+	ActiveRound bool
 }
 
 // IssueAuthors lists the agent tasks of an issue that count as authorship:
@@ -127,6 +130,7 @@ func IssueAuthors(ctx context.Context, q *db.Queries, issueID pgtype.UUID, labOf
 		out = append(out, IssueAuthor{
 			AgentID: util.UUIDToString(r.AgentID), TaskID: util.UUIDToString(r.TaskID),
 			Provider: r.Provider, Model: r.Model, Lab: lab,
+			ActiveRound: r.InActiveRound,
 		})
 	}
 	return out, nil

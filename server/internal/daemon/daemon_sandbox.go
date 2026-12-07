@@ -14,8 +14,8 @@ type daemonLaunchPath struct {
 // inventory that the daemon's launch paths implement.
 var daemonLaunchPaths = []daemonLaunchPath{
 	{name: "agent", routed: true},
-	{name: "background", routed: false},
-	{name: "script", routed: false},
+	{name: "background", routed: true},
+	{name: "script", routed: true},
 }
 
 func daemonSandboxState(cfg Config, isolated bool) protocol.DaemonSandboxState {

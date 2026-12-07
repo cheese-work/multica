@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/multica-ai/multica/server/internal/cli"
+	"github.com/multica-ai/multica/server/internal/fieldlimit"
 	"github.com/multica-ai/multica/server/internal/handler"
 )
 
@@ -6938,6 +6939,49 @@ func TestRunIssueRunsSiblingsTableRendersFamilyColumns(t *testing.T) {
 	}
 }
 
+func TestRunIssueRunsRendersStageQueuedEntry(t *testing.T) {
+	issueID := "1881a167-4bb6-4602-944b-f40ce4192fe6"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/issues/"+issueID+"/task-runs" {
+			_ = json.NewEncoder(w).Encode([]map[string]any{{
+				"id":          "stage-waiting:agent-1",
+				"agent_id":    "agent-1",
+				"status":      "stage_queued",
+				"reason_code": "stage_queue_full",
+				"error":       "stage_queue_full: waiting for review slot",
+				"created_at":  "2026-12-06T10:00:00Z",
+			}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	t.Setenv("MULTICA_SERVER_URL", srv.URL)
+	t.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
+	t.Setenv("MULTICA_TOKEN", "test-token")
+
+	tableOut, err := captureStdout(t, func() error { return runIssueRuns(newIssueRunsTestCmd(t, "table"), []string{issueID}) })
+	if err != nil {
+		t.Fatalf("table issue runs: %v", err)
+	}
+	for _, want := range []string{"stage_queued", "stage_queue_full: waiting for review slot"} {
+		if !strings.Contains(tableOut, want) {
+			t.Fatalf("table missing %q:\n%s", want, tableOut)
+		}
+	}
+
+	jsonOut, err := captureStdout(t, func() error { return runIssueRuns(newIssueRunsTestCmd(t, "json"), []string{issueID}) })
+	if err != nil {
+		t.Fatalf("json issue runs: %v", err)
+	}
+	for _, want := range []string{`"status": "stage_queued"`, `"reason_code": "stage_queue_full"`} {
+		if !strings.Contains(jsonOut, want) {
+			t.Fatalf("json missing %q:\n%s", want, jsonOut)
+		}
+	}
+}
+
 // A capped family read and a complete one are identical in the body. If the CLI
 // swallows the server's truncation header, an agent reads "no run on that
 // sibling" off a list that was simply cut off — the one wrong conclusion this
@@ -8320,5 +8364,27 @@ func TestRunIssuePullRequestsLinkExplainsUnsyncedPR(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "not in this workspace yet") {
 		t.Fatalf("err = %v, want the not-synced explanation", err)
+	}
+}
+
+func TestRunIssueCommentAddRefusesOverLimitContentLocally(t *testing.T) {
+	t.Chdir(t.TempDir())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("over-limit content reached the server: %s %s", r.Method, r.URL.Path)
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	setCLITestServerEnv(t, srv.URL)
+	t.Setenv("MULTICA_TOKEN", "mat_test-token")
+
+	// Counted in characters, as the server counts them.
+	if err := os.WriteFile("long.md", []byte(strings.Repeat("界", fieldlimit.CommentContentMaxChars+1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newIssueCommentAddTestCmd()
+	_ = cmd.Flags().Set("content-file", "long.md")
+	err := runIssueCommentAdd(cmd, []string{"MUL-1"})
+	if err == nil || !strings.Contains(err.Error(), "65537 characters") || !strings.Contains(err.Error(), "--attachment") {
+		t.Fatalf("err = %v, want a local refusal pointing to --attachment", err)
 	}
 }

@@ -36,6 +36,7 @@ func init() {
 		TargetType: "workspace",
 		Allow:      []string{"export_redaction_mode", "export_manifest_retention_days"},
 	}
+	auditKinds["guest.projects.update"] = auditKindSpec{TargetType: "member", Allow: []string{"project_ids"}}
 }
 
 // invitationAuditFields snapshots an invitation without the invitee email.

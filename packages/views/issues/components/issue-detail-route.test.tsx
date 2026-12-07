@@ -10,6 +10,7 @@ import type { InboxItem } from "@multica/core/types";
 import { renderWithI18n } from "../../test/i18n";
 import { NavigationProvider } from "../../navigation";
 import type { NavigationAdapter } from "../../navigation";
+import { ScrollRestorationProvider, type ScrollRestorationAdapter } from "../../platform";
 import { IssueDetail, IssueDetailSkeleton } from "./issue-detail";
 import {
   IssueDetailRoute,
@@ -68,6 +69,33 @@ describe("useCanonicalIssueUrl", () => {
     rerender({ identifier: "TRS-134" });
     expect(replace).toHaveBeenCalledWith("/acme/issues/TRS-134");
     expect(push).not.toHaveBeenCalled();
+  });
+
+  it("transfers the live issue scroll entry to the canonical route", () => {
+    const scroller = document.createElement("div");
+    scroller.setAttribute("data-issue-timeline-scroll", "");
+    scroller.setAttribute("data-tab-scroll-root", "main:issue-123");
+    Object.defineProperty(scroller, "scrollTop", { value: 420, configurable: true });
+    Object.defineProperty(scroller, "scrollHeight", { value: 2400, configurable: true });
+    document.body.appendChild(scroller);
+    const transferScrollRoot = vi.fn();
+    const adapter = { get: () => undefined, transferScrollRoot } as ScrollRestorationAdapter;
+    const routedWrapper = ({ children }: { children: ReactNode }) => (
+      <ScrollRestorationProvider adapter={adapter}>{wrapper({ children })}</ScrollRestorationProvider>
+    );
+
+    renderHook(
+      () => useCanonicalIssueUrl("issue-123", "ACME-42"),
+      { wrapper: routedWrapper },
+    );
+
+    expect(transferScrollRoot).toHaveBeenCalledWith({
+      fromPath: "/acme/issues/x",
+      toPath: "/acme/issues/ACME-42",
+      containerKey: "main:issue-123",
+      entry: { top: 420, height: 2400 },
+    });
+    scroller.remove();
   });
 
   it("leaves an already-canonical URL alone", () => {

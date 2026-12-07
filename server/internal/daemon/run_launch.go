@@ -7,9 +7,12 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
+	"github.com/multica-ai/multica/server/pkg/credentialexec"
 )
 
 // runLauncher is the part of *sandbox.Launcher runTask uses under enforcement
@@ -17,6 +20,46 @@ import (
 type runLauncher interface {
 	Wrap(cmd *exec.Cmd, spec sandbox.Spec) (*sandbox.Run, error)
 	SelfCheck(ctx context.Context) error
+}
+
+func prepareTaskCredentialBoundary(ctx context.Context, root, provider, executable, helper string, binding credentialexec.Binding, env map[string]string) (*credentialexec.Boundary, error) {
+	keyName, baseName, baseURL := "", "", ""
+	bearer := false
+	switch provider {
+	case "claude":
+		keyName, baseName, baseURL = "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "https://api.anthropic.com"
+		if env[keyName] == "" && env["ANTHROPIC_AUTH_TOKEN"] != "" {
+			keyName, bearer = "ANTHROPIC_AUTH_TOKEN", true
+		}
+	case "codex":
+		keyName, baseName, baseURL = "OPENAI_API_KEY", "OPENAI_BASE_URL", "https://api.openai.com"
+	default:
+		return nil, fmt.Errorf("%w: provider %q has no mediated API-key route", credentialexec.ErrUnavailable, provider)
+	}
+	key := env[keyName]
+	if key == "" {
+		return nil, fmt.Errorf("%w: mediated provider credential is missing", credentialexec.ErrUnavailable)
+	}
+	if configured := strings.TrimSpace(env[baseName]); configured != "" {
+		baseURL = configured
+	}
+	boundary, err := credentialexec.Prepare(ctx, credentialexec.Spec{Root: filepath.Join(root, "credential-boundary"), Binding: binding, Provider: provider, Executable: executable, HelperExecutable: helper})
+	if err != nil {
+		return nil, err
+	}
+	if err := boundary.BindGateway(ctx, credentialexec.GatewayCredential{Binding: binding, BaseURL: baseURL, Key: key, Bearer: bearer}); err != nil {
+		_ = boundary.Close()
+		return nil, err
+	}
+	delete(env, "ANTHROPIC_API_KEY")
+	delete(env, "ANTHROPIC_AUTH_TOKEN")
+	delete(env, "OPENAI_API_KEY")
+	delete(env, "ANTHROPIC_BASE_URL")
+	delete(env, "OPENAI_BASE_URL")
+	for name, value := range boundary.GatewayEnvironment() {
+		env[name] = value
+	}
+	return boundary, nil
 }
 
 // errSandboxProviderUnsupported: under enforcement on only claude and codex
@@ -50,6 +93,13 @@ func (d *Daemon) requireSandboxLaunch(ctx context.Context, provider string) erro
 	}
 	if provider != "claude" && provider != "codex" {
 		return fmt.Errorf("%w (provider %q)", errSandboxProviderUnsupported, provider)
+	}
+	return d.requireSandboxLauncher(ctx)
+}
+
+func (d *Daemon) requireSandboxLauncher(ctx context.Context) error {
+	if d.cfg.SandboxMode != sandbox.ModeOn {
+		return nil
 	}
 	if d.launcher == nil {
 		return fmt.Errorf("%w: no launcher", sandbox.ErrSelfCheck)
@@ -120,15 +170,31 @@ func (rl *runLaunch) Close(log *slog.Logger) {
 
 // runLaunchInput is what startRunLaunch reads from runTask.
 type runLaunchInput struct {
-	Task         Task
-	Provider     string
-	WorkDir      string
-	TempDir      string
-	Env          map[string]string // the agent env, final
-	AgentExe     string
-	GuardShimDir string
-	Broker       *runBroker
-	DaemonExe    string
+	Task                   Task
+	Provider               string
+	WorkDir                string
+	TempDir                string
+	Env                    map[string]string // the agent env, final
+	ManagedClaudeConfigDir string
+	AgentExe               string
+	GuardShimDir           string
+	Broker                 *runBroker
+	CredentialSocket       string
+	DaemonExe              string
+}
+
+func (in runLaunchInput) sandboxInput(egressSocket string, repos []runSandboxRepo) runSandboxInput {
+	si := runSandboxInput{
+		WorkDir: in.WorkDir, TempDir: in.TempDir, Home: in.Env["HOME"], Env: in.Env,
+		CodexHome: in.Env["CODEX_HOME"], ClaudeConfigDir: in.ManagedClaudeConfigDir,
+		AgentExe: in.AgentExe, GuardShimDir: in.GuardShimDir, EgressSocket: egressSocket,
+		CredentialSocket: in.CredentialSocket,
+		DaemonExe:        in.DaemonExe, Repos: repos,
+	}
+	if in.Broker != nil {
+		si.BrokerSocket, si.BrokerShimDir = in.Broker.Socket, in.Broker.ShimDir
+	}
+	return si
 }
 
 // startRunLaunch prepares one run's launch under enforcement on: the S4 egress
@@ -169,19 +235,36 @@ func (d *Daemon) startRunLaunch(in runLaunchInput, log *slog.Logger) (*runLaunch
 		}
 		repos = append(repos, repo)
 	}
-	si := runSandboxInput{
-		WorkDir: in.WorkDir, TempDir: in.TempDir, Home: in.Env["HOME"], Env: in.Env,
-		AgentExe: in.AgentExe, GuardShimDir: in.GuardShimDir, EgressSocket: eg.Socket,
-		DaemonExe: in.DaemonExe, Repos: repos,
-	}
-	if in.Broker != nil {
-		si.BrokerSocket, si.BrokerShimDir = in.Broker.Socket, in.Broker.ShimDir
-	}
+	si := in.sandboxInput(eg.Socket, repos)
 	spec, notes := buildRunSandboxSpec(si)
 	for _, n := range notes {
 		log.Info(n)
 	}
 	spec.DaemonSocket, spec.DaemonPort = sock, in.Env["MULTICA_DAEMON_PORT"]
+	spec.CredentialSocket = in.CredentialSocket
 	rl.hook = &runLaunchHook{l: d.launcher, spec: spec}
 	return rl, nil
+}
+
+// startIsolatedTaskLaunch wraps background and script tasks without exposing
+// the normal run's broker or daemon API socket.
+func (d *Daemon) startIsolatedTaskLaunch(provider, workDir, tempDir, home, agentExe string, env map[string]string, extraReadOnly []string, log *slog.Logger) (*runLaunch, error) {
+	if d.cfg.SandboxMode != sandbox.ModeOn {
+		return nil, nil
+	}
+	if d.launcher == nil {
+		return nil, fmt.Errorf("%w: no launcher", sandbox.ErrSelfCheck)
+	}
+	eg, err := startRunEgress(d.cfg.SandboxMode, egressTrustedHosts(d.cfg.ServerBaseURL, provider), log)
+	if err != nil {
+		return nil, fmt.Errorf("start egress proxy: %w", err)
+	}
+	spec, notes := buildRunSandboxSpec(runSandboxInput{
+		WorkDir: workDir, TempDir: tempDir, Home: home, Env: env,
+		AgentExe: agentExe, EgressSocket: eg.Socket, NoDaemonAPI: true, ExtraReadOnly: extraReadOnly,
+	})
+	for _, note := range notes {
+		log.Info(note)
+	}
+	return &runLaunch{egress: eg, hook: &runLaunchHook{l: d.launcher, spec: spec}}, nil
 }

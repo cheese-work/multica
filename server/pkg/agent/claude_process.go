@@ -211,7 +211,7 @@ func (b *claudeBackend) spawnClaudeProcess(ctx context.Context, execPath string,
 	// instead of inheriting from the outer Claude Code session.
 	var mcpConfigPath string
 	if !opts.OutputOnly && hasManagedMcpConfig(opts.McpConfig) {
-		path, err := writeMcpConfigToTemp(opts.McpConfig)
+		path, err := writeMcpConfigToTemp(opts.McpConfig, childEnv["TMPDIR"])
 		if err != nil {
 			if sessionDir != "" {
 				_ = os.RemoveAll(sessionDir)

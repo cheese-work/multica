@@ -125,6 +125,8 @@ multica issue comment add MUL-123 --content-stdin < review.md
 multica issue comment update <comment-id> --expected-revision 2 --content-file revised-review.md
 ```
 
+Un commentaire contient au plus 65 536 caractères, comptés de la même façon quelle que soit la langue. `issue comment add` refuse un contenu plus long avant de l’envoyer ; enregistrez un long journal ou un export dans un fichier et joignez-le avec `--attachment <path>`.
+
 Consulter, arrêter ou relancer une exécution :
 
 ```bash
@@ -226,6 +228,15 @@ Sans `--owner`, le workflow du projet choisit le responsable, comme avec `issue 
 `multica issue workflow escalate <id> --reason "..."` fait passer un ticket qui suit Quick au workflow complet qu'il suivait auparavant. `--reason` est obligatoire, et `rollback` ne demande pas de ligne `Estimate:` depuis `todo` ou `investigating`. La commande n'accepte aucun workflow : le serveur lit la cible dans la ligne `quick_entry` la plus récente du ticket. Elle affiche `applied` quand le ticket est entré dans le workflow complet, ou `pending` quand une tâche active le garde sur Quick jusqu'à la fin de la dernière tâche ; `--output json` affiche `state` et `workflow_id`. Les codes de refus sont décrits dans [Workflows](/workflows).
 
 ### Chronologie
+
+Pour lire plusieurs tâches avec des limites explicites, `issue actual-timeline` et `issue table groups` demandent chacun une seule page. Placez la requête JSON de l’endpoint dans un fichier et utilisez `--request-file`. Les commandes renvoient la réponse JSON sans la modifier, y compris les métadonnées et le `next_cursor` opaque. Réutilisez ce curseur tel quel pour demander vous-même les pages suivantes jusqu’à `null`, dans votre délai global.
+
+```bash
+multica issue actual-timeline --request-file ./timeline.json --output json
+multica issue table groups --request-file ./groups.json --output json
+```
+
+`actual-timeline` appelle `/api/issues/timeline` et `table groups` appelle `/api/issues/table/groups`. Le fichier doit contenir un seul objet JSON avec les champs acceptés par l’endpoint. Les commandes ne paginent pas automatiquement et ne remplacent pas les erreurs serveur par un résultat vide.
 
 `issue get` montre la tâche telle qu'elle est maintenant. `issue timeline` liste dans l'ordre les changements de statut, de priorité, d'assigné, de titre et de dates ainsi que les résultats des exécutions, entremêlés avec les commentaires. C'est la commande pour savoir « quand est-elle passée en in_review » ou « depuis combien de temps est-elle bloquée dans ce statut » :
 
@@ -615,6 +626,7 @@ Le serveur renvoie l'URL de la passerelle depuis `MULTICA_BROWSER_GATEWAY_URLS`,
 | `label`, `property` | Gérer les étiquettes et les propriétés personnalisées de l'espace de travail |
 | `quick-action` | Gérer et exécuter les actions rapides de l'espace de travail |
 | `view` | Lire les vues enregistrées et lister les tâches qu'une vue affiche |
+| `doc` | Rechercher, lire et modifier les documents et dossiers de l'espace de travail ; répondre dans les discussions des documents ; consulter et restaurer l'historique |
 | `agent`, `skill`, `squad` | Gérer les agents, les skills et les squads |
 | `autopilot` | Gérer les automatisations, les déclencheurs et l'historique des exécutions |
 | `workspace` | Créer, consulter et changer d'espace de travail, et inviter des membres |
@@ -660,6 +672,16 @@ multica system1 report [--scope <scope>] --output json
 ```
 
 `--scope` vaut `test_first_waiver` ou `ci:<repo>:<protocol>`. Chaque ligne couvre la dernière époque d'une version de prédicteur. Seules comptent les observations créées à partir du début de l'époque, et une nouvelle version ouvre sa propre époque. Un cas est une prédiction avec une étiquette de référence (la plus récente non remplacée). `denominator` compte les cas avec une prédiction non abstentionniste et une étiquette reconnue, `agreed` ceux où elles concordent, `abstained` les cas étiquetés que le prédicteur a laissés de côté, et `unmapped` les réponses en texte libre. `status` vaut `qualified` à 7 jours, avec au moins 20 cas et 90 % d'accord. Il vaut `insufficient_data` après 4 semaines avec moins de 20 cas comptés, `demoted` pour une époque rétrogradée, et `collecting` sinon.
+
+### Signataires vérifiés d'une PR
+
+Tout membre de l'espace de travail ou agent lit les agents dont le verdict PASS de confiance vaut sur le head exact d'une pull request stockée :
+
+```bash
+multica github pr-signers --repo OWNER/NAME --pr 206 --head <40-char-sha> --issue CHE-10198 --output json
+```
+
+Le JSON contient `repo`, `pr`, `head_sha`, `issue_id`, `linked`, `comment_protection`, `pr_author` (`null` si inconnu) et `signers`. Chaque signataire a `agent_id`, `agent_name`, `lab` (`""` si inconnu), `comment_id` et `verdict_at`. Un signataire est un agent distinct, jamais l'auteur de la PR. Un PASS ne compte que si une exécution d'agent l'a écrit, que personne ne l'a modifié ou supprimé, qu'il porte sur le head exact et qu'aucun verdict plus récent du même agent ne le retire. `comment_protection` vaut `false` quand un agent peut modifier le commentaire d'un autre agent. Le serveur ne renvoie que des faits ; la règle de fusion appartient à l'appelant. `--head` est le SHA complet de 40 caractères. Le serveur répond 400 pour un repo, une PR, un head ou une issue invalide, 404 quand la PR n'est pas stockée ou que l'issue n'existe pas, et 409 quand l'issue n'est pas liée à la PR.
 
 ## ID et formats de sortie
 
@@ -764,7 +786,13 @@ Migration depuis l'ancien découpage CSV : remplacez `--attachment a,b` par `--a
 | `label` | `list/get/create/update/delete` | Gérer les étiquettes de l'espace de travail | `list` : `--resource-type` (`issue` ou `skill`), `--full-id` ; `create` : `--name`, `--color`, `--resource-type` (`issue` ou `skill`), `--description` |
 | `property` | `list/get/create/update/archive/unarchive` | Gérer les propriétés personnalisées de l'espace de travail | `create` : `--name`, `--type` (`text`, `number`, `select`, `multi_select`, `date`, `checkbox`, `url`, `actor`, `multi_actor`, `multi_text`, `multi_url`), `--option` (répétable, types select uniquement) ; `list` : `--include-archived` ; le type ne peut plus être modifié après la création |
 | `quick-action` | `list/get/create/update/archive/restore/delete/run` | Gérer et exécuter les [actions rapides](/quick-actions). Accepte un UUID, un préfixe d'UUID ou un nom exact ; les écritures de gestion sont réservées aux membres humains (`public` réservé aux propriétaires et administrateurs) | `list` : `--include-archived`, `--full-id` ; `create` / `update` : `--name`, `--description`, `--prompt` / `--prompt-file` / `--prompt-stdin`, `--agent` / `--squad` (`--clear-target` dans `update`), `--visibility` (`private` ou `public` ; `private` par défaut dans `create`), `--status` (`update`) ; `run <action> <issue>` : `--dry-run` affiche un aperçu sans publier |
-| `view` | `list/get/issues/create/update/duplicate/delete` | Lire les vues que vous pouvez ouvrir (les vôtres et celles partagées avec l'espace de travail) ; `issues` liste les tâches qu'une vue affiche, dans son ordre enregistré, avec tous ses filtres appliqués par le serveur. `create`, `update`, `duplicate` et `delete` enregistrent les vues au même format que l'application : elles apparaissent dans la barre latérale et restent modifiables dans l'application ; `update` ne change que ce que ses options nomment et refuse d'écraser une vue modifiée depuis sa lecture. Seul le propriétaire (et, pour une vue partagée, les propriétaires et administrateurs de l'espace de travail) peut modifier ou supprimer une vue. Pendant l'exécution d'un agent, les vues et les conditions « moi » sont celles du propriétaire du runtime | `<view>` accepte un ID, un préfixe d'ID ou le nom exact ; `list` : `--scope` (`workspace`, `my`, `project`), `--project`, `--full-id` ; `issues` : `--limit` (100 au maximum), `--cursor` (le `next_cursor` de la page précédente), `--today` (le jour de référence des filtres d'échéance relatifs ; aujourd'hui par défaut), `--fields` (JSON uniquement), `--full-id` ; `create` : `--name`, `--scope`, `--project`, `--scope-variant`, `--visibility` ; filtres de `create/update/duplicate` : `--status`, `--priority`, `--assignee`, `--creator`, `--label`, `--project-filter`, `--property "Name=Value"`, `--negate <filter>`, etc. ; affichage : `--view-mode`, `--grouping`, `--sort`, `--direction`, `--show-sub-issues`, etc. ; `--definition-file`, `--clear-filters`, `--dry-run` |
+| `view` | `list/get/issues/create/update/duplicate/delete` | Lire les vues que vous pouvez ouvrir (les vôtres et celles partagées avec l'espace de travail) ; `issues` liste les tâches qu'une vue affiche, dans son ordre enregistré, avec tous ses filtres appliqués par le serveur. `create`, `update`, `duplicate` et `delete` enregistrent les vues au même format que l'application : elles apparaissent dans la barre latérale et restent modifiables dans l'application ; `update` ne change que ce que ses options nomment et refuse d'écraser une vue modifiée depuis sa lecture. Seul le propriétaire (et, pour une vue partagée, les propriétaires et administrateurs de l'espace de travail) peut modifier ou supprimer une vue. Pendant l'exécution de votre propre agent, les vues et les conditions « moi » sont les vôtres, quel que soit le propriétaire du runtime ; dans les autres exécutions, les conditions « moi » sont celles du propriétaire du runtime et seules les vues partagées sont visibles | `<view>` accepte un ID, un préfixe d'ID ou le nom exact ; `list` : `--scope` (`workspace`, `my`, `project`), `--project`, `--full-id` ; `issues` : `--limit` (100 au maximum), `--cursor` (le `next_cursor` de la page précédente), `--today` (le jour de référence des filtres de date relatifs ; aujourd'hui par défaut), `--timezone` (le fuseau dont les jours servent aux filtres de création et de mise à jour ; celui de cette machine par défaut), `--fields` (JSON uniquement), `--full-id` ; `create` : `--name`, `--scope`, `--project`, `--scope-variant`, `--visibility` ; filtres de `create/update/duplicate` : `--status`, `--priority`, `--assignee`, `--creator`, `--label`, `--project-filter`, `--property "Name=Value"`, `--negate <filter>`, `--created` / `--updated` (`today`, `last_3_days`, `last_7_days`, un jour ou `FROM..TO`), etc. ; affichage : `--view-mode`, `--grouping`, `--sort`, `--direction`, `--show-sub-issues`, etc. ; `--definition-file`, `--clear-filters`, `--dry-run` |
+| `doc` | `list/search/get` | Lister les documents et dossiers, chercher dans les titres et le contenu, ou lire un document avec sa révision actuelle. Voir [Documents de l'espace de travail](/workspace-docs) | `search` : `--limit` ; `get` : `--output content` (Markdown seul) |
+| | `create/update/edit` | Créer un document, remplacer son titre ou tout son contenu, ou remplacer un texte cité. `edit` ne demande pas de révision et reste sûr pendant que d'autres modifient le document | `create` : `--title`, `--folder`, `--content` / `--content-file` / `--content-stdin`, `--message` ; `update` : `--base-revision` (obligatoire, issu de `doc get`) ; `edit` : `--old` / `--old-file`, `--new` / `--new-file`, `--replace-all` |
+| | `move <doc-id>` | Déplacer un document dans un dossier ou au niveau racine | `--folder` (ID de dossier ou `root`) |
+| | `history/restore <doc-id>` | Lister les versions ou en afficher une ; restaurer une version antérieure comme nouvelle version | `history` : `--version` ; `restore` : `--version`, `--base-revision` (tous deux obligatoires) |
+| | `comment list/add <doc-id>` | Lire les discussions d'un document et y répondre. Ouvrir, résoudre et supprimer une discussion reste réservé aux personnes | `list` : `--thread`, `--include-resolved` ; `add` : `--parent` (obligatoire), `--content` / `--content-file` / `--content-stdin` |
+| | `folder list/create/update/move` | Gérer les dossiers de documents ; `update` renomme | `create` : `--title`, `--parent` ; `update` : `--title` ; `move` : `--parent` (ID de dossier ou `root`) |
 | `agent` | `list/get/create/update/archive/restore` | Gérer les agents | `--name`, `--runtime-id` (obligatoire pour `create`), `--instructions`, `--conversation-starters`, `--model`, `--thinking-level`, `--custom-env` / `--custom-env-file` / `--custom-env-stdin` (`create` uniquement), `--custom-args`, `--mcp-config` / `--mcp-config-file` / `--mcp-config-stdin`, `--permission-mode`, `--visibility` (ancienne forme), `--max-concurrent-tasks` |
 | | `copy <agent-id>` | Copier dans un nouvel agent ; l'original reste intact | `--name` (par défaut, le nom d'origine suivi de ` (copy)`), `--runtime-id` (copier vers un autre runtime exige aussi `--model`), `--no-skills` ; la configuration secrète comme `custom_env`, `mcp_config` et `runtime_config` n'est pas copiée — fournissez-la à nouveau avec les mêmes options que pour `create` |
 | | `tasks <id>` | Afficher les exécutions d'un agent | |

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -38,7 +39,11 @@ func (c routeWriteCase) memberWrite(t *testing.T, mutate func(*db.UpdateIssuePar
 	t.Helper()
 	params := db.UpdateIssueParams{ID: parseUUID(c.issueID)}
 	mutate(&params)
-	_, _, err := testHandler.updateIssueWithStatusGuard(withMemberRouteOverride(context.Background()), parseUUID(testWorkspaceID), "", params, nil, nil, false)
+	var fields map[string]json.RawMessage
+	if params.AssigneeType.Valid || params.AssigneeID.Valid {
+		fields = map[string]json.RawMessage{"assignee_type": nil, "assignee_id": nil}
+	}
+	_, _, err := testHandler.updateIssueWithStatusGuard(withMemberRouteOverride(context.Background()), parseUUID(testWorkspaceID), "", params, nil, fields, false)
 	return err
 }
 

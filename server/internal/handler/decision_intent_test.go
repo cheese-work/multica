@@ -304,7 +304,7 @@ func TestDecisionIntentMiddlewareAuthCannotBeForged(test *testing.T) {
 		"workspace_id": testWorkspaceID, "user_id": testUserID, "expires_at": time.Now().Add(time.Hour),
 	})
 	credentials["task_token"] = taskToken
-	protected := middleware.Auth(testHandler.Queries, nil, provenanceCloudVerifier(test), nil)(http.HandlerFunc(testHandler.CreateComment))
+	protected := middleware.Auth(testHandler.Queries, nil, nil)(http.HandlerFunc(testHandler.CreateComment))
 	for source, token := range credentials {
 		test.Run(source, func(test *testing.T) {
 			before := dbfx.Count(test, `SELECT count(*) FROM comment WHERE issue_id = $1`, fixture.issueID)
@@ -314,7 +314,9 @@ func TestDecisionIntentMiddlewareAuthCannotBeForged(test *testing.T) {
 			request.Header.Set("X-Agent-ID", fixture.agentID)
 			request.Header.Set("X-Task-ID", fixture.taskID)
 			want := http.StatusForbidden
-			if source == "task_token" {
+			if source == "cloud_pat" {
+				want = http.StatusUnauthorized
+			} else if source == "task_token" {
 				want = http.StatusCreated
 				before++
 			}

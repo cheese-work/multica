@@ -43,6 +43,9 @@ type DecisionRequestCard struct {
 	CoveredCards []DecisionRequestCoveredCard `json:"covered_cards,omitempty"`
 	// AnsweredByBatchRequestID is the batch card whose answer closed this card.
 	AnsweredByBatchRequestID *string `json:"answered_by_batch_request_id,omitempty"`
+	// SupersededByDecisionID and SupersededByAnswerID record attested umbrella provenance (CHE-11088).
+	SupersededByDecisionID *string `json:"superseded_by_decision_id,omitempty"`
+	SupersededByAnswerID   *string `json:"superseded_by_answer_id,omitempty"`
 	// BatchID is set on every card of a proposal batch (CHE-5412); BatchItems then lists one entry per item.
 	BatchID    string                     `json:"batch_id,omitempty"`
 	BatchItems []DecisionRequestBatchItem `json:"batch_items,omitempty"`
@@ -77,9 +80,10 @@ type DecisionRequestAnswer struct {
 	// Run is the run that resumed the issue after the record, set with picked_up.
 	Run *DecisionRequestRun `json:"run,omitempty"`
 	// ChosenOptionIndex is 0-based into the card's options, absent for a free-text answer.
-	ChosenOptionIndex *int   `json:"chosen_option_index,omitempty"`
-	OptionLabel       string `json:"option_label,omitempty"`
-	AnsweredAt        string `json:"answered_at"`
+	ChosenOptionIndex *int    `json:"chosen_option_index,omitempty"`
+	OptionLabel       string  `json:"option_label,omitempty"`
+	AnsweredAt        string  `json:"answered_at"`
+	EffectiveAt       *string `json:"effective_at,omitempty"`
 	// UndoUntil is set only while the undo grace runs.
 	UndoUntil *string `json:"undo_until,omitempty"`
 }
@@ -94,7 +98,7 @@ func decisionRequestAnswerFromRow(row db.ListDecisionRequestCardsRow) *DecisionR
 	if !row.AnswerID.Valid {
 		return nil
 	}
-	answer := &DecisionRequestAnswer{State: "recorded", AnsweredAt: timestampToString(row.AnswerCreatedAt)}
+	answer := &DecisionRequestAnswer{State: "recorded", AnsweredAt: timestampToString(row.AnswerCreatedAt), EffectiveAt: timestampToPtr(row.AnswerEffectiveAt)}
 	answer.ChosenOptionIndex, answer.OptionLabel = chosenOption(row.Options, row.AnswerChosenOptionIndex)
 	answer.UndoUntil = runningUndoUntil(row.AnswerUndoUntil, row.AnswerDisclaimedAt)
 	switch {
@@ -177,14 +181,26 @@ func (handler *Handler) decisionRequestsForMessages(ctx context.Context, workspa
 		if row.Status == "open" || row.Status == "answered" {
 			card.Action = handler.decisionCardAction(ctx, workspaceUUID, row.RequestID)
 		}
-		if row.Status == "cancelled" {
+		if row.Status == "cancelled" || row.Status == "superseded" {
 			card.State = "withdrawn"
-			card.Reason = row.WithdrawReason
-			if row.CancelReason.String == "expired" {
-				card.Reason = decisionExpiryExplanation
-			}
-			if card.Reason == "" {
-				card.Reason = strings.ReplaceAll(row.CancelReason.String, "_", " ")
+			if row.Status == "superseded" {
+				card.Reason = formatSupersededReason(row.SupersededByDecisionID, row.SupersededByAnswerID, row.SupersededReason)
+				if row.SupersededByDecisionID.Valid {
+					id := uuidToString(row.SupersededByDecisionID)
+					card.SupersededByDecisionID = &id
+				}
+				if row.SupersededByAnswerID.Valid {
+					id := uuidToString(row.SupersededByAnswerID)
+					card.SupersededByAnswerID = &id
+				}
+			} else {
+				card.Reason = row.WithdrawReason
+				if row.CancelReason.String == "expired" {
+					card.Reason = decisionExpiryExplanation
+				}
+				if card.Reason == "" {
+					card.Reason = strings.ReplaceAll(row.CancelReason.String, "_", " ")
+				}
 			}
 			if row.WithdrawnAt.Valid {
 				withdrawnAt := timestampToString(row.WithdrawnAt)

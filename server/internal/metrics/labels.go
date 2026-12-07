@@ -37,6 +37,11 @@ const (
 	labelStage        = "stage"
 	labelClaimPath    = "claim_path"
 	labelGuardMode    = "mode"
+	labelLab          = "lab"
+	labelDecision     = "decision"
+	labelTaskClass    = "task_class"
+	labelTokenScope   = "token_scope"
+	labelStepChanged  = "step_changed"
 )
 
 var businessMetricLabels = map[string][]string{
@@ -48,6 +53,8 @@ var businessMetricLabels = map[string][]string{
 	"multica_agent_task_queue_wait_seconds":            {labelSource, labelRuntimeMode},
 	"multica_agent_task_claimable_wait_seconds":        {labelSource, labelRuntimeMode},
 	"multica_agent_task_claim_decision_total":          {labelClaimPath, labelOutcome, labelReason},
+	"multica_load_smoothing_shadow_decision_total":     {labelLab, labelDecision, labelTaskClass},
+	"multica_load_smoothing_trailing_60m_tokens":       {labelLab, labelTokenScope},
 	"multica_agent_task_run_seconds":                   {labelSource, labelRuntimeMode, labelTerminalStatus},
 	"multica_agent_task_total_seconds":                 {labelSource, labelRuntimeMode, labelTerminalStatus},
 	"multica_agent_task_in_progress":                   {labelSource, labelRuntimeMode},
@@ -67,6 +74,7 @@ var businessMetricLabels = map[string][]string{
 	"multica_agent_runtime_lookup_total":               {labelSource, labelResult},
 	"multica_issue_metadata_mutation_total":            {labelOp, labelResult},
 	"multica_issue_metadata_mutation_duration_seconds": {labelOp, labelResult},
+	"multica_issue_claim_resume_total":                 {labelReason, labelStepChanged},
 
 	// PR3 funnel / community / commercial.
 	"multica_signup_total":                             {labelSignupSource},

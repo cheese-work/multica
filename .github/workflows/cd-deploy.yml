@@ -16,12 +16,11 @@ run-name: CD deploy to C00 · ${{ inputs.candidate_sha || inputs.ref || github.e
 #
 # CHE-4495 / CHE-4582: the owner's merge to `main` is the deploy authorization.
 # For the scheduled candidate, authorize-c00 reads who merged the
-# pull request behind that commit. The owner (`congvc-dev`) or a login in the
-# C00_DEPLOY_AUTHORIZERS repository variable (CHE-3123 adds the agent merge
-# identity there, no workflow change) deploys automatically once
-# candidate-preflight finds the commit eligible. A merge by anyone else builds
-# and stops with the one-click notice. A `workflow_dispatch` still needs an
-# allowed actor, checked by authorize-c00 before any C00 step. GitHub's
+# pull request behind that commit. Only the owner's merge deploys
+# automatically, once candidate-preflight finds the commit eligible (CHE-11371).
+# A merge by anyone else, an agent or Fast Lane bot included, builds and stops
+# with the one-click notice. A `workflow_dispatch` still needs an allowed actor
+# (the owner or a login in the C00_DEPLOY_AUTHORIZERS repository variable), checked by authorize-c00 before any C00 step. GitHub's
 # required-reviewer environments do not gate on a private Team repo, so the
 # gate is the merger/actor check plus the main-only deployment-branch policy of
 # c00-runtime (secrets exist only on `main`).
@@ -141,7 +140,7 @@ jobs:
   # scheduled candidate. deploy/cd/authorize-c00.py fails a dispatch by an
   # actor outside the allowlist, so every C00 job behind it never starts. For a
   # scheduled candidate it answers `authorized=false` (no error) unless the merger of
-  # the commit's pull request is on the allowlist and no earlier automatic
+  # the commit's pull request is the owner and no earlier automatic
   # deploy failed. It has no environment and no secrets. The script comes from
   # the workflow revision itself (no `ref`), never from a pull request.
   # ---------------------------------------------------------------------------

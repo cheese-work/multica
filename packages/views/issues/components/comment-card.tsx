@@ -58,6 +58,7 @@ import { useConfigStore } from "@multica/core/config";
 import { useCommentCollapseStore, useCommentDraftStore } from "@multica/core/issues/stores";
 import type { ReplyAnnotation } from "@multica/core/drafts/reply-annotation";
 import { useT } from "../../i18n";
+import { commentWriteErrorMessage } from "../comment-write-error";
 import { CommentsFoldBar } from "./resolved-thread-bar";
 import { projectCommentThread, type CommentThreadRow } from "./comment-thread-rows";
 import { RevisionConflictCompare } from "./revision-conflict-compare";
@@ -546,9 +547,7 @@ function useEditAttachmentState(
         toast.error(
           errorCode(err) === "revision_conflict"
             ? t(($) => $.revision.conflict)
-            : err instanceof Error && err.message
-            ? err.message
-            : t(($) => $.comment.update_failed),
+            : commentWriteErrorMessage(err, t, t(($) => $.comment.update_failed)),
         );
         return false;
       }

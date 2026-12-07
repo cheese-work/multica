@@ -24,9 +24,11 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/askguard"
 	"github.com/multica-ai/multica/server/internal/channelmedia"
+	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/decisiontx"
 	"github.com/multica-ai/multica/server/internal/dispatch"
 	"github.com/multica-ai/multica/server/internal/featureflags"
+	"github.com/multica-ai/multica/server/internal/fieldlimit"
 	"github.com/multica-ai/multica/server/internal/intakehold"
 	"github.com/multica-ai/multica/server/internal/issuecreatedvia"
 	"github.com/multica-ai/multica/server/internal/issueguard"
@@ -79,12 +81,15 @@ type IssueResponse struct {
 	// RunBudgetBlocked is true while the run budget, not a person, holds the
 	// issue in blocked (CHE-5285). Omitted when false, so a client treats
 	// absence as "not budget-stopped".
-	RunBudgetBlocked bool    `json:"run_budget_blocked,omitempty"`
-	Priority         string  `json:"priority"`
-	AssigneeType     *string `json:"assignee_type"`
-	AssigneeID       *string `json:"assignee_id"`
-	CreatorType      string  `json:"creator_type"`
-	CreatorID        string  `json:"creator_id"`
+	RunBudgetBlocked bool `json:"run_budget_blocked,omitempty"`
+	// ProjectPaused is true while the issue's parent project sits in paused
+	// status (CHE-11089). Omitted when false.
+	ProjectPaused bool    `json:"project_paused,omitempty"`
+	Priority      string  `json:"priority"`
+	AssigneeType  *string `json:"assignee_type"`
+	AssigneeID    *string `json:"assignee_id"`
+	CreatorType   string  `json:"creator_type"`
+	CreatorID     string  `json:"creator_id"`
 	// RequesterID is the user the issue was requested for (upstream requester_user_id).
 	RequesterID *string `json:"requester_id"`
 	// RequestedByID is the member the issue was made on behalf of: set when an
@@ -425,6 +430,12 @@ func (h *Handler) writeIssueLocked(ctx context.Context, q *db.Queries, workspace
 	if err := wf.recordReviewHeadAnswered(ctx, q, issue); err != nil {
 		return issue, current, cancelledWakeups, err
 	}
+	if err := wf.recordProviderDiversityBlocked(ctx, q, issue); err != nil {
+		return issue, current, cancelledWakeups, err
+	}
+	if issue, err = wf.recordAllLabsContributed(ctx, q, issue); err != nil {
+		return issue, current, cancelledWakeups, err
+	}
 	if err := wf.recordLeft(ctx, q, issue); err != nil {
 		return issue, current, cancelledWakeups, err
 	}
@@ -459,6 +470,12 @@ func updateIssueStoppingWakeups(ctx context.Context, q *db.Queries, params db.Up
 				return db.Issue{}, nil, err
 			}
 		}
+	} else if params.Status.Valid {
+		prior, err := q.GetIssue(ctx, params.ID)
+		if err != nil {
+			return db.Issue{}, nil, fmt.Errorf("read issue status: %w", err)
+		}
+		fromStatus = prior.Status
 	}
 	var prevParent pgtype.UUID
 	if params.ParentIssueID.Valid {
@@ -550,10 +567,16 @@ func updateIssueStoppingWakeups(ctx context.Context, q *db.Queries, params db.Up
 	}
 	var cancelled []db.AgentTaskQueue
 	if params.Status.Valid {
-		cancelled, err = service.StopClosedIssueWakeups(ctx, q, issue)
+		retired, err := service.RetireOutgoingStepWakeups(ctx, q, fromStatus, issue)
+		if err != nil {
+			return db.Issue{}, nil, fmt.Errorf("retire outgoing step wakeups: %w", err)
+		}
+		cancelled = append(cancelled, retired...)
+		closedCancelled, err := service.StopClosedIssueWakeups(ctx, q, issue)
 		if err != nil {
 			return db.Issue{}, nil, fmt.Errorf("stop closed issue wakeups: %w", err)
 		}
+		cancelled = append(cancelled, closedCancelled...)
 	}
 	if issue.ProjectID.Valid {
 		status, err := q.GetIssueProjectStatus(ctx, issue.ID)
@@ -648,6 +671,7 @@ func (h *Handler) newStatusCategoryFiller(ctx context.Context, wsID pgtype.UUID,
 	// The budget-blocked set is read once, on the first blocked row, so a page
 	// without blocked issues pays nothing. (CHE-5285)
 	var budgetBlocked map[string]bool
+	var pausedProjects map[string]bool
 	return func(resp *IssueResponse) {
 		if resp == nil {
 			return
@@ -657,6 +681,12 @@ func (h *Handler) newStatusCategoryFiller(ctx context.Context, wsID pgtype.UUID,
 				budgetBlocked = h.runBudgetBlockedIssueIDs(ctx, wsID)
 			}
 			resp.RunBudgetBlocked = budgetBlocked[resp.ID]
+		}
+		if resp.ProjectID != nil && *resp.ProjectID != "" {
+			if pausedProjects == nil {
+				pausedProjects = h.pausedProjectIDs(ctx, wsID)
+			}
+			resp.ProjectPaused = pausedProjects[*resp.ProjectID]
 		}
 		// Every response that resolves its status also resolves its duplicate
 		// mark, so the two never disagree about which endpoints carry them.
@@ -680,6 +710,21 @@ func (h *Handler) runBudgetBlockedIssueIDs(ctx context.Context, wsID pgtype.UUID
 	ids, err := h.Queries.ListRunBudgetBlockedIssueIDs(ctx, wsID)
 	if err != nil {
 		slog.Warn("list run-budget blocked issues failed", "error", err)
+		return set
+	}
+	for _, id := range ids {
+		set[uuidToString(id)] = true
+	}
+	return set
+}
+
+// pausedProjectIDs returns the workspace projects currently in paused status
+// (CHE-11089). A failed read yields an empty set so list endpoints never fail.
+func (h *Handler) pausedProjectIDs(ctx context.Context, wsID pgtype.UUID) map[string]bool {
+	set := map[string]bool{}
+	ids, err := h.Queries.ListPausedProjectIDs(ctx, wsID)
+	if err != nil {
+		slog.Warn("list paused projects failed", "error", err)
 		return set
 	}
 	for _, id := range ids {
@@ -1129,6 +1174,39 @@ func parseQueryNumber(q string) (int, bool) {
 	return 0, false
 }
 
+// parseWorkspaceIdentifier returns the issue number when q is exactly a full
+// identifier in this workspace's prefix ("MUL-123", " mul-123 "). Only these
+// queries take the point-lookup path; a bare number or a foreign prefix stays
+// a text search because it may be aimed at titles, not one issue.
+func parseWorkspaceIdentifier(q, prefix string) (int32, bool) {
+	q = strings.TrimSpace(q)
+	if prefix == "" || !identifierNumberRe.MatchString(q) {
+		return 0, false
+	}
+	queryPrefix, _, _ := strings.Cut(q, "-")
+	if !strings.EqualFold(queryPrefix, prefix) {
+		return 0, false
+	}
+	n, ok := parseQueryNumber(q)
+	return int32(n), ok
+}
+
+// isDigitsOnly reports whether the trimmed query is a non-empty run of ASCII
+// digits. Such queries skip comment matching: `LIKE '%123%'` over comments
+// mostly hits identifiers like MUL-1234, and comments are the costliest scan.
+func isDigitsOnly(q string) bool {
+	q = strings.TrimSpace(q)
+	if q == "" {
+		return false
+	}
+	for i := 0; i < len(q); i++ {
+		if q[i] < '0' || q[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // searchResult holds a raw row from the dynamic search query.
 type searchResult struct {
 	issue                 db.Issue
@@ -1530,6 +1608,15 @@ func buildSearchQueryDriving(phrase string, terms []string, queryNum int, hasNum
 		commentWhere,
 		strings.Join(commentCandidateFlags, " OR "),
 	)
+	// A digits-only query never scans comments. The empty stand-in carries the
+	// columns stage two reads (a digits-only query is always a single term), so
+	// number, title, and description matching and ranking stay unchanged.
+	if isDigitsOnly(phrase) {
+		commentMatchesCTE = `comment_matches AS (
+		SELECT NULL::uuid AS issue_id, FALSE AS comment_phrase, NULL::uuid AS snippet_comment_id
+		WHERE FALSE
+	)`
+	}
 
 	// Exact diacritics rank a match above one that only agrees after folding,
 	// across all three sources.
@@ -1736,7 +1823,7 @@ func buildTitleSearchQuery(terms []string, includeClosed bool, terminalStatusKey
 	// seq scan the title table), and the hits join back to issue last, so full rows
 	// are read only for the few titles that matched.
 	return fmt.Sprintf(`SELECT i.id, i.workspace_id, i.title, i.description, i.status, i.priority,
-		i.assignee_type, i.assignee_id, i.creator_type, i.creator_id,
+		i.assignee_type, i.assignee_id, i.creator_type, i.creator_id, i.requester_user_id,
 		i.parent_issue_id, i.acceptance_criteria, i.context_refs, i.position,
 		i.start_date, i.due_date, i.created_at, i.updated_at, i.last_activity_at, i.number, i.project_id,
 		i.revision, i.duplicate_of_issue_id, i.description_external_read,
@@ -1815,7 +1902,7 @@ func buildTitleTailQuery(terms []string, includeClosed bool, terminalStatusKeys 
 		SELECT issue_id FROM issue_search_text WHERE workspace_id = $1%s
 	)
 	SELECT i.id, i.workspace_id, i.title, i.description, i.status, i.priority,
-		i.assignee_type, i.assignee_id, i.creator_type, i.creator_id,
+		i.assignee_type, i.assignee_id, i.creator_type, i.creator_id, i.requester_user_id,
 		i.parent_issue_id, i.acceptance_criteria, i.context_refs, i.position,
 		i.start_date, i.due_date, i.created_at, i.updated_at, i.last_activity_at, i.number, i.project_id,
 		i.revision, i.duplicate_of_issue_id, i.description_external_read,
@@ -1828,8 +1915,34 @@ func buildTitleTailQuery(terms []string, includeClosed bool, terminalStatusKeys 
 	LIMIT $%d OFFSET $%d`, likes, status, len(args)-1, len(args)), args
 }
 
+// searchIssueByIdentifier answers a full-identifier search with one unique
+// index read on primary, so an issue is findable the moment it is created. It
+// applies the same filters as buildSearchQuery and never falls back to a text
+// scan: a missing or filtered issue is an empty result.
+func (h *Handler) searchIssueByIdentifier(ctx context.Context, workspaceID pgtype.UUID, number int32, offset int, includeClosed bool, terminalStatusKeys []string, projectID pgtype.UUID, hidden projectaccess.Hidden) ([]searchResult, error) {
+	if offset > 0 {
+		return nil, nil
+	}
+	issue, err := h.Queries.GetIssueByNumber(ctx, db.GetIssueByNumberParams{WorkspaceID: workspaceID, Number: number})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if projectID.Valid && issue.ProjectID != projectID {
+		return nil, nil
+	}
+	if !includeClosed && slices.Contains(terminalStatusKeys, issue.Status) {
+		return nil, nil
+	}
+	if !hidden.CanSeeProject(issue.ProjectID) {
+		return nil, nil
+	}
+	return []searchResult{{issue: issue, matchSource: "title"}}, nil
+}
 func (h *Handler) SearchIssues(w http.ResponseWriter, r *http.Request) {
-	r = h.withBlockerViewer(r)
+	r = h.withListBlockerViewer(r)
 	ctx := r.Context()
 	workspaceID := h.resolveWorkspaceID(r)
 
@@ -1891,98 +2004,122 @@ func (h *Handler) SearchIssues(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	prefix := h.getIssuePrefix(ctx, wsUUID)
 	titleOnly := r.URL.Query().Get("title_only") == "true"
+	var results []searchResult
 	var sqlQuery string
 	var args []any
-	wsArg := 3 // index of the workspace_id placeholder in args
-	if titleOnly {
-		sqlQuery, args = buildTitleSearchQuery(terms, includeClosed, terminalStatusKeys, projectFilter, hidden.Param()...)
-		wsArg = 0
-	} else {
-		drivingTerm := h.pickDrivingTerm(ctx, wsUUID, terms)
-		sqlQuery, args = buildSearchQueryDriving(q, terms, queryNum, hasNum, includeClosed, terminalStatusKeys, projectFilter, drivingTerm, hidden.Param()...)
-	}
-	// Fill placeholder args: workspace_id, last two = limit, offset
-	args[wsArg] = wsUUID
-	args[len(args)-2] = limit
-	args[len(args)-1] = offset
-
-	var results []searchResult
-	// runSearch fills results from one search statement and writes the error
-	// response itself, returning false when the request is already answered.
-	runSearch := func(setup []string, sqlQuery string, args []any) bool {
-		err := runSearchQueryWithSetup(ctx, h.TxStarter, setup, sqlQuery, args, func(rows pgx.Rows) error {
-			for rows.Next() {
-				sr, err := scanSearchIssue(rows)
-				if err != nil {
-					return fmt.Errorf("scan: %w", err)
+	if !titleOnly {
+		if number, isIdent := parseWorkspaceIdentifier(q, prefix); isIdent {
+			var err error
+			results, err = h.searchIssueByIdentifier(ctx, wsUUID, number, offset, includeClosed, terminalStatusKeys, projectFilter, hidden)
+			if err != nil {
+				if writeQueryCancellation(w, r, err) {
+					return
 				}
-				results = append(results, sr)
+				slog.Warn("search issues failed", "error", err, "workspace_id", workspaceID, "query_length", len([]rune(q)))
+				writeError(w, http.StatusInternalServerError, "failed to search issues")
+				return
 			}
-			return rows.Err()
-		})
-		if err != nil {
-			if writeQueryCancellation(w, r, err) {
-				return false
-			}
-			// The typo fallback is optional (CHE-7519): when it runs out of its own
-			// budget the normal search's empty answer stands.
-			if len(setup) > 0 && isSearchStatementTimeout(err) {
-				slog.Warn("search issues typo fallback timed out; returning the normal result",
-					"workspace_id", workspaceID, "query_length", len([]rune(q)), "timeout", fuzzySearchTimeout)
-				results = nil
-				return true
-			}
-			// Statement-timeout surfaces as SQLSTATE 57014. Return a 503
-			// so the frontend can distinguish a timeout ("try a more
-			// specific query") from a generic 500. This is the fail-fast
-			// path when GIN search indexes are absent or the database is
-			// overloaded; see runSearchQuery header for context.
-			if isSearchStatementTimeout(err) {
-				slog.Warn("search issues timed out",
-					"workspace_id", workspaceID,
-					"query_length", len([]rune(q)),
-					"timeout", searchStatementTimeout)
-				writeError(w, http.StatusServiceUnavailable, "search timed out; please refine your query or try again")
-				return false
-			}
-			slog.Warn("search issues failed", "error", err, "workspace_id", workspaceID, "query_length", len([]rune(q)))
-			writeError(w, http.StatusInternalServerError, "failed to search issues")
-			return false
+			goto renderSearchResults
 		}
-		return true
 	}
+	{
+		wsArg := 3 // index of the workspace_id placeholder in args
+		if titleOnly {
+			sqlQuery, args = buildTitleSearchQuery(terms, includeClosed, terminalStatusKeys, projectFilter, hidden.Param()...)
+			wsArg = 0
+		} else {
+			drivingTerm := h.pickDrivingTerm(ctx, wsUUID, terms)
+			sqlQuery, args = buildSearchQueryDriving(q, terms, queryNum, hasNum, includeClosed, terminalStatusKeys, projectFilter, drivingTerm, hidden.Param()...)
+		}
+		// Fill placeholder args: workspace_id, last two = limit, offset
+		args[wsArg] = wsUUID
+		args[len(args)-2] = limit
+		args[len(args)-1] = offset
+	}
+	{
+		// runSearch fills results from one search statement and writes the error
+		// response itself, returning false when the request is already answered.
+		runSearch := func(setup []string, sqlQuery string, args []any) bool {
+			// Matches may briefly lag a commit. Access was resolved on primary above and
+			// is bound into the query.
+			batch, err := dbreader.ReadTx(ctx, h.ReadSelector, dbreader.BusinessIssueSearch, dbreader.EventualConsistency, h.TxStarter,
+				func(ctx context.Context, starter dbreader.TxStarter) ([]searchResult, error) {
+					var rowsOut []searchResult
+					err := runSearchQueryWithSetup(ctx, starter, setup, sqlQuery, args, func(rows pgx.Rows) error {
+						for rows.Next() {
+							sr, err := scanSearchIssue(rows)
+							if err != nil {
+								return fmt.Errorf("scan: %w", err)
+							}
+							rowsOut = append(rowsOut, sr)
+						}
+						return rows.Err()
+					})
+					return rowsOut, err
+				})
+			if err == nil {
+				results = append(results, batch...)
+			}
+			if err != nil {
+				if writeQueryCancellation(w, r, err) {
+					return false
+				}
+				// The typo fallback is optional (CHE-7519): when it runs out of its own
+				// budget the normal search's empty answer stands.
+				if len(setup) > 0 && isSearchStatementTimeout(err) {
+					slog.Warn("search issues typo fallback timed out; returning the normal result",
+						"workspace_id", workspaceID, "query_length", len([]rune(q)), "timeout", fuzzySearchTimeout)
+					results = nil
+					return true
+				}
+				if isSearchStatementTimeout(err) {
+					slog.Warn("search issues timed out",
+						"workspace_id", workspaceID,
+						"query_length", len([]rune(q)),
+						"timeout", searchStatementTimeout)
+					writeError(w, http.StatusServiceUnavailable, "search timed out; please refine your query or try again")
+					return false
+				}
+				slog.Warn("search issues failed", "error", err, "workspace_id", workspaceID, "query_length", len([]rune(q)))
+				writeError(w, http.StatusInternalServerError, "failed to search issues")
+				return false
+			}
+			return true
+		}
 
-	if !runSearch(nil, sqlQuery, args) {
-		return
-	}
-	// A short window is not the answer: look for the newest matches of the whole
-	// workspace through the trigram index, or the 1-2 character index.
-	if titleOnly && len(results) < limit {
-		tailQuery, tailArgs := buildTitleTailQuery(terms, includeClosed, terminalStatusKeys, projectFilter, hidden.Param()...)
-		tailArgs[0] = wsUUID
-		tailArgs[len(tailArgs)-2] = limit
-		tailArgs[len(tailArgs)-1] = offset
-		results = nil
-		if !runSearch(nil, tailQuery, tailArgs) {
+		if !runSearch(nil, sqlQuery, args) {
 			return
 		}
-	}
-	// Typo tolerance is a fallback: a query with any normal hit never pays for it.
-	if !titleOnly && shouldRunFuzzyFallback(q, hasNum, offset, len(results)) {
-		fuzzyQuery, fuzzyArgs := buildFuzzySearchQuery(foldDiacritics(q), includeClosed, terminalStatusKeys, projectFilter, hidden.Param()...)
-		fuzzyArgs[1] = wsUUID
-		fuzzyArgs[len(fuzzyArgs)-2] = limit
-		fuzzyArgs[len(fuzzyArgs)-1] = offset
-		if !runSearch(fuzzySearchSetup, fuzzyQuery, fuzzyArgs) {
-			return
+		// A short window is not the answer: look for the newest matches of the whole
+		// workspace through the trigram index, or the 1-2 character index.
+		if titleOnly && len(results) < limit {
+			tailQuery, tailArgs := buildTitleTailQuery(terms, includeClosed, terminalStatusKeys, projectFilter, hidden.Param()...)
+			tailArgs[0] = wsUUID
+			tailArgs[len(tailArgs)-2] = limit
+			tailArgs[len(tailArgs)-1] = offset
+			results = nil
+			if !runSearch(nil, tailQuery, tailArgs) {
+				return
+			}
+		}
+		// Typo tolerance is a fallback: a query with any normal hit never pays for it.
+		if !titleOnly && shouldRunFuzzyFallback(q, hasNum, offset, len(results)) {
+			fuzzyQuery, fuzzyArgs := buildFuzzySearchQuery(foldDiacritics(q), includeClosed, terminalStatusKeys, projectFilter, hidden.Param()...)
+			fuzzyArgs[1] = wsUUID
+			fuzzyArgs[len(fuzzyArgs)-2] = limit
+			fuzzyArgs[len(fuzzyArgs)-1] = offset
+			if !runSearch(fuzzySearchSetup, fuzzyQuery, fuzzyArgs) {
+				return
+			}
 		}
 	}
+renderSearchResults:
 	if writeQueryCancellation(w, r, ctx.Err()) {
 		return
 	}
 
-	prefix := h.getIssuePrefix(ctx, wsUUID)
 	var originals []pgtype.UUID
 	var blockerPageIDs []pgtype.UUID
 	for _, sr := range results {
@@ -2035,7 +2172,7 @@ func (h *Handler) SearchIssues(w http.ResponseWriter, r *http.Request) {
 // as ListIssues' query parameters; the handler rebuilds the query string and
 // delegates, so the two transports cannot drift.
 func (h *Handler) QueryIssues(w http.ResponseWriter, r *http.Request) {
-	r = h.withBlockerViewer(r)
+	r = h.withListBlockerViewer(r)
 	var params map[string]string
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&params); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -2158,7 +2295,7 @@ func (h *Handler) fullListIssueRows(ctx context.Context, wsUUID pgtype.UUID, pag
 var effectiveDueMaxCandidates = 2000
 
 func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
-	r = h.withBlockerViewer(r)
+	r = h.withListBlockerViewer(r)
 	ctx := r.Context()
 
 	workspaceID := h.resolveWorkspaceID(r)
@@ -2670,34 +2807,30 @@ LIMIT %s OFFSET %s`, whereSql, orderBy, limitRef, offsetRef)
 		query = narrowListIssueColumns(query)
 	}
 
-	rows, err := h.DB.Query(ctx, query, args...)
-	if err != nil {
-		slog.Warn("ListIssues query failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to list issues")
-		return
-	}
-	defer rows.Close()
-
-	issues, err := scanListIssueRows(rows)
-	if err != nil {
-		slog.Warn("ListIssues scan failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to list issues")
-		return
-	}
-	if sortByEffectiveDue && len(issues) > effectiveDueMaxCandidates {
-		// Refuse, never truncate: a sort over a partial set is a wrong order.
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("too many issues to sort by effective_due (max %d); narrow the filter (project, status, assignee)", effectiveDueMaxCandidates))
-		return
-	}
-
 	// Get the true total count for pagination awareness.
 	countQuery := fmt.Sprintf(`SELECT COUNT(*) FROM issue i WHERE %s`, whereSql)
 	// Count query uses the same args minus the OFFSET and LIMIT params (last two added).
 	countArgs := args[:filterArgCount]
-	var total int64
-	if err := h.DB.QueryRow(ctx, countQuery, countArgs...).Scan(&total); err != nil {
-		slog.Warn("ListIssues count failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to count issues")
+	// The page and its count may briefly lag a commit. Access was resolved on
+	// primary above and is bound into the WHERE clause.
+	page, err := dbreader.ReadRaw(ctx, h.ReadSelector, dbreader.BusinessIssueList, dbreader.EventualConsistency, h.DB,
+		func(ctx context.Context, q db.DBTX) (issueListPage, error) {
+			return readIssueListPage(ctx, q, query, args, countQuery, countArgs)
+		})
+	if err != nil {
+		slog.Warn("ListIssues failed", "error", err)
+		if errors.Is(err, errIssueListCount) {
+			writeError(w, http.StatusInternalServerError, "failed to count issues")
+		} else {
+			writeError(w, http.StatusInternalServerError, "failed to list issues")
+		}
+		return
+	}
+	issues, total := page.issues, page.total
+
+	if sortByEffectiveDue && len(issues) > effectiveDueMaxCandidates {
+		// Refuse, never truncate: a sort over a partial set is a wrong order.
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("too many issues to sort by effective_due (max %d); narrow the filter (project, status, assignee)", effectiveDueMaxCandidates))
 		return
 	}
 
@@ -2766,6 +2899,31 @@ LIMIT %s OFFSET %s`, whereSql, orderBy, limitRef, offsetRef)
 		"issues":             resp,
 		"total":              total,
 	})
+}
+
+type issueListPage struct {
+	issues []db.ListIssuesRow
+	total  int64
+}
+
+var errIssueListCount = errors.New("count issues")
+
+func readIssueListPage(ctx context.Context, q db.DBTX, query string, args []any, countQuery string, countArgs []any) (issueListPage, error) {
+	var page issueListPage
+	rows, err := q.Query(ctx, query, args...)
+	if err != nil {
+		return page, fmt.Errorf("query: %w", err)
+	}
+	defer rows.Close()
+	page.issues, err = scanListIssueRows(rows)
+	if err != nil {
+		return page, err
+	}
+	rows.Close()
+	if err := q.QueryRow(ctx, countQuery, countArgs...).Scan(&page.total); err != nil {
+		return page, fmt.Errorf("%w: %w", errIssueListCount, err)
+	}
+	return page, nil
 }
 
 type issueActorFilter struct {
@@ -2924,7 +3082,7 @@ func parseActorFilterList(w http.ResponseWriter, raw, fieldName string) ([]issue
 }
 
 func (h *Handler) ListGroupedIssues(w http.ResponseWriter, r *http.Request) {
-	r = h.withBlockerViewer(r)
+	r = h.withListBlockerViewer(r)
 	ctx := r.Context()
 	if h.DB == nil {
 		writeError(w, http.StatusInternalServerError, "database is unavailable")
@@ -4634,7 +4792,7 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusInternalServerError, "failed to resolve workflow handler")
 				return
 			}
-			if t, id, ok := issueworkflow.ResolveHandler(step, createWorkflowProject, handoffCreatorType, parseUUID(handoffCreatorID), humans); ok {
+			if t, id, ok := issueworkflow.ResolveHandler(step, createWorkflowProject, handoffCreatorType, parseUUID(handoffCreatorID), humans); ok && !h.handoffTargetRetired(r.Context(), h.Queries, wsUUID, t, id) {
 				assigneeType = pgtype.Text{String: t, Valid: true}
 				assigneeID = id
 				if status, msg := h.validateAssigneePair(r.Context(), r, workspaceID, assigneeType, assigneeID); status != 0 {
@@ -4913,6 +5071,9 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 	var handoffErr *createHandoffError
 	if errors.As(err, &handoffErr) {
 		writeError(w, handoffErr.status, handoffErr.message)
+		return
+	}
+	if writeIfFieldTooLong(w, err) {
 		return
 	}
 	if errors.Is(err, service.ErrActiveDuplicate) {
@@ -5291,6 +5452,11 @@ func (h *Handler) updateIssueAtomically(ctx context.Context, workspaceID pgtype.
 			Valid:  true,
 		}
 	}
+	if params.Description.Valid {
+		if err := fieldlimit.CheckIssueDescription(params.Description.String, current.Description.String); err != nil {
+			return db.Issue{}, current, false, err
+		}
+	}
 	refreshUntouchedNullableIssueParams(&params, current, rawFields, false)
 	if err := markMemberRouteOverride(ctx, qtx, workspaceID, params); err != nil {
 		return db.Issue{}, current, false, err
@@ -5321,6 +5487,12 @@ func (h *Handler) updateIssueAtomically(ctx context.Context, workspaceID pgtype.
 	}
 	if err := wf.recordReviewHeadAnswered(ctx, qtx, issue); err != nil {
 		return db.Issue{}, current, false, fmt.Errorf("record answered review head: %w", err)
+	}
+	if err := wf.recordProviderDiversityBlocked(ctx, qtx, issue); err != nil {
+		return db.Issue{}, current, false, fmt.Errorf("record provider diversity blocked: %w", err)
+	}
+	if issue, err = wf.recordAllLabsContributed(ctx, qtx, issue); err != nil {
+		return db.Issue{}, current, false, fmt.Errorf("record all labs contributed: %w", err)
 	}
 	if err := wf.recordLeft(ctx, qtx, issue); err != nil {
 		return db.Issue{}, current, false, fmt.Errorf("record left assignee: %w", err)
@@ -5416,6 +5588,10 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	req.TitleBase = sanitizeNullBytesPtr(req.TitleBase)
 	req.Description = sanitizeNullBytesPtr(req.Description)
 	req.DescriptionBase = sanitizeNullBytesPtr(req.DescriptionBase)
+	if req.Title != nil && *req.Title == "" {
+		writeError(w, http.StatusBadRequest, "title is required")
+		return
+	}
 
 	// Track which fields were explicitly present in JSON (even if null)
 	var rawFields map[string]json.RawMessage
@@ -5690,6 +5866,12 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	handoff, workflowWrite, err := h.decideIssueWorkflow(r.Context(), prevIssue, &params, req.Status != nil, touchedType || touchedID, req.EnterWorkflowStep, workflowCaller{run: callerRun, agent: actorType == "agent", findings: req.ReviewFindings, handoffAssignee: handoffAssignee, keepForStep: req.KeepForStep})
+	// A write that does not touch status, assignment, or workflow entry has no
+	// workflow decision to revalidate. In particular, a concurrent project move
+	// must not reject an unrelated field update after it has waited on the row.
+	if _, movesProject := rawFields["project_id"]; req.Status == nil && !movesProject && !touchedType && !touchedID && !req.EnterWorkflowStep {
+		workflowWrite = nil
+	}
 	if workflowWrite != nil {
 		workflowWrite.preview = req.HandoffPreview
 		workflowWrite.stopPrevious = req.StopPreviousAssigneeRuns
@@ -5778,7 +5960,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	// suppress_run, an unready agent), the wakeup is the only delivery left.
 	assigneeSupplied := req.AssigneeType != nil || req.AssigneeID != nil
 	chained := chainsSameOwner(actorType, callerRun, handoff, params)
-	suppressRun := req.SuppressRun || chained
+	suppressRun := req.SuppressRun || chained || (handoff != nil && handoff.suppressRun)
 	writeCtx, handed := withWakeupHandedTo(r.Context(), h.handedToAgentIfRun(r, actorType, actorID, prevIssue, params, assigneeSupplied, handoff != nil, suppressRun))
 	writeCtx = withQuickMoveCard(withBudgetActor(writeCtx, r), r)
 	// The handoff comment rides to the run as context. A run that will start
@@ -5888,6 +6070,19 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		if chained {
 			resp.StepBrief = h.workflowHandoffBrief(r.Context(), moved, handoff)
 		}
+		// Workflow handoffs persist an intent in this transaction and defer
+		// dispatch until after commit. Record that stable outcome with the
+		// replayable response so a lost post-commit response write cannot make
+		// an idempotent retry differ from the first response.
+		suppressedSelfRun := h.shouldSuppressActiveSelfAssignment(r.Context(), actorType, actorID, moved.ID, moved.AssigneeID)
+		if statusRec != nil && (statusRec.intent != nil || suppressedSelfRun || req.SuppressRun || chained) &&
+			(moved.AssigneeType.String == "agent" || moved.AssigneeType.String == "squad") &&
+			h.callerCanInvokeIssueAssignee(r, moved, actorType, actorID, uuidToString(moved.WorkspaceID)) {
+			resp.RunOutcome = &IssueRunOutcome{
+				TargetType: moved.AssigneeType.String, TargetID: uuidToString(moved.AssigneeID),
+				Status: DispatchDeferred, ReasonCode: ReasonDeferred,
+			}
+		}
 		return resp
 	}
 	if statusRec != nil && statusRec.operation != nil {
@@ -5895,21 +6090,25 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	var issue db.Issue
 	attachmentsChanged := false
-	if req.Description != nil || req.TitleBase != nil || req.DescriptionBase != nil || len(attachmentIDs) > 0 || issueBlockerGraphTouched(rawFields) {
-		var lockedPrev db.Issue
-		issue, lockedPrev, attachmentsChanged, err = h.updateIssueAtomically(
-			writeCtx, prevIssue.WorkspaceID, params, withWorkflowAssignee(rawFields, handoff), blockers, req.TitleBase, req.DescriptionBase, req.DescriptionBaseRevision, attachmentIDs, statusKeyForGuard, workflowWrite,
-		)
-		if lockedPrev.ID.Valid {
-			prevIssue = lockedPrev
+	err = h.withPluginGuard(writeCtx, workflowWrite, func() error {
+		var writeErr error
+		if req.Description != nil || req.TitleBase != nil || req.DescriptionBase != nil || len(attachmentIDs) > 0 || issueBlockerGraphTouched(rawFields) {
+			var lockedPrev db.Issue
+			issue, lockedPrev, attachmentsChanged, writeErr = h.updateIssueAtomically(
+				writeCtx, prevIssue.WorkspaceID, params, withWorkflowAssignee(rawFields, handoff), blockers, req.TitleBase, req.DescriptionBase, req.DescriptionBaseRevision, attachmentIDs, statusKeyForGuard, workflowWrite,
+			)
+			if lockedPrev.ID.Valid {
+				prevIssue = lockedPrev
+			}
+		} else {
+			var lockedPrev db.Issue
+			issue, lockedPrev, writeErr = h.updateIssueWithStatusGuard(writeCtx, prevIssue.WorkspaceID, statusKeyForGuard, params, workflowWrite, rawFields, handoff != nil)
+			if lockedPrev.ID.Valid {
+				prevIssue = lockedPrev
+			}
 		}
-	} else {
-		var lockedPrev db.Issue
-		issue, lockedPrev, err = h.updateIssueWithStatusGuard(writeCtx, prevIssue.WorkspaceID, statusKeyForGuard, params, workflowWrite, rawFields, handoff != nil)
-		if lockedPrev.ID.Valid {
-			prevIssue = lockedPrev
-		}
-	}
+		return writeErr
+	})
 	if err != nil {
 		h.flushRefusedIntakeCall(r.Context(), workflowWrite)
 		if writeIssueBlockerError(w, err) || writeAgentIssueStatusError(w, err) || writeIssueStatusRaceError(w, err) || writeHandoffCommentError(w, err) || h.writeHandoffOperationError(r.Context(), w, err) || writeIssueWorkflowError(r.Context(), w, err) || writeBudgetRebindingError(w, err) {
@@ -5925,6 +6124,9 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, errIssueFieldConflict) {
 			writeEditConflict(w, "issue", prevIssue.ID)
+			return
+		}
+		if writeIfFieldTooLong(w, err) {
 			return
 		}
 		if errors.Is(err, errIssueDescriptionRevisionConflict) {
@@ -5948,6 +6150,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusInternalServerError, "workflow_role_unrecorded", "the issue changed but the run's role evidence was not recorded and the run could not be stopped")
 		return
 	}
+	h.advanceSourceTaskWakeupStep(r.Context(), callerRun, prevIssue, issue)
 	issue = h.postEntryWarning(r.Context(), workflowWrite, issue)
 	if liveClient != nil && issue.Description != prevIssue.Description {
 		h.syncIssueDescriptionCollab(r, liveClient, prevIssue, issue, actorType, actorID)
@@ -5997,7 +6200,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 			StatusChanged:      statusChanged,
 			EnteredHandoffStep: handoff != nil,
 		},
-		h.issueTriggerWriteProbe(r, actorType, actorID, issue),
+		h.issueTriggerWriteProbe(r, actorType, actorID, workspaceID, issue),
 	)
 	logDeclinedIssueRun(r.Context(), issue, trigger)
 	runDecided := willRun
@@ -6011,7 +6214,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	if reasserted {
 		trigger, willRun = h.IssueService.WillEnqueueRun(r.Context(),
 			service.IssueTriggerInput{Issue: issue, PrevStatus: prevIssue.Status, AssigneeChanged: true, EnteredHandoffStep: true},
-			h.issueTriggerWriteProbe(r, actorType, actorID, issue),
+			h.issueTriggerWriteProbe(r, actorType, actorID, workspaceID, issue),
 		)
 		// The dispatch below reads runDecided; without this the re-asserted
 		// run is decided here and never started.
@@ -6057,6 +6260,8 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		ran, reason := h.deferHandoffRun(r.Context(), issue, willRun, "")
 		if handoff.reviewHeadAnswered != nil {
 			reason = "review_head_answered"
+		} else if handoff.allLabsContributed != nil {
+			reason = reasonCodeAllLabsContributed
 		}
 		if reason == handoffRunReasonStageQueueFull {
 			runOutcomes = append(runOutcomes, stageQueueDeferredOutcome(issue))
@@ -6169,10 +6374,10 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 			h.fillStatusCategory(r.Context(), issue.WorkspaceID, hidden, &resp)
 		}
 	}
+	resp.TriggerOutcomes = append(resp.TriggerOutcomes, runOutcomes...)
 	if statusRec != nil {
 		h.storeHandoffOperationResponse(r.Context(), statusRec.operation, resp)
 	}
-	resp.TriggerOutcomes = append(resp.TriggerOutcomes, runOutcomes...)
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -6691,6 +6896,10 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if req.Updates.Title != nil && *req.Updates.Title == "" {
+		writeError(w, http.StatusBadRequest, "title is required")
+		return
+	}
 
 	// Detect which fields in "updates" were explicitly set (including null).
 	var rawTop map[string]json.RawMessage
@@ -6729,6 +6938,11 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 	hasPropertyOps := req.Properties != nil && (len(req.Properties.Set) > 0 || len(req.Properties.Unset) > 0)
 	if !hasFieldUpdate && !hasLabelOps && !hasPropertyOps {
 		writeJSON(w, http.StatusOK, map[string]any{"updated": 0, "results": []batchIssueResult{}})
+		return
+	}
+	// The same text goes to every issue, so it is held to the limit itself
+	// rather than to each issue's stored description.
+	if req.Updates.Description != nil && writeIfFieldTooLong(w, fieldlimit.CheckIssueDescription(*req.Updates.Description, "")) {
 		return
 	}
 	if req.Updates.Description != nil && (hasLabelOps || hasPropertyOps) {
@@ -7082,7 +7296,7 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 
 		writeCtx := r.Context()
 		var handed wakeupHandoff
-		suppressRun := req.Updates.SuppressRun
+		suppressRun := req.Updates.SuppressRun || (handoff != nil && handoff.suppressRun)
 		releaseMove := func() {}
 		var statusRec *statusRecord
 		if hasFieldUpdate {
@@ -7220,6 +7434,7 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 				failed = append(failed, map[string]any{"id": issueID, "code": "workflow_role_unrecorded"})
 				continue
 			}
+			h.advanceSourceTaskWakeupStep(r.Context(), callerRun, prevIssue, issue)
 			// The warning comment bumps the revision; build the response from the
 			// reloaded issue so the batch result and event carry the stored one.
 			issue = h.postEntryWarning(r.Context(), workflowWrite, issue)
@@ -7252,7 +7467,7 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 					StatusChanged:      statusChanged,
 					EnteredHandoffStep: handoff != nil,
 				},
-				h.issueTriggerWriteProbe(r, actorType, actorID, issue),
+				h.issueTriggerWriteProbe(r, actorType, actorID, workspaceID, issue),
 			)
 			logDeclinedIssueRun(r.Context(), issue, trigger)
 			runDecided := willRun

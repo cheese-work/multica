@@ -42,6 +42,8 @@ export interface ChatMessageIds {
   flat?: string[];
   /** Ids per fetched page, keyed by `pageParamKey`; each oldest first. */
   byPage: Record<string, string[]>;
+  /** A realtime append has not yet been confirmed by a first-page fetch. */
+  unreconciledUpsert?: boolean;
 }
 
 type PageParam = ChatMessagesPage["next_cursor"] | undefined;
@@ -148,6 +150,8 @@ function project(
   entities: EntityTable<ChatMessage> | undefined,
   messageIds: ChatMessageIds,
 ) {
+  const keys = [chatKeys.messages(sessionId), chatKeys.messagesPage(sessionId)] as const;
+  const invalidated = keys.filter((key) => qc.getQueryState(key)?.isInvalidated);
   qc.setQueryData<ChatMessage[] | undefined>(chatKeys.messages(sessionId), (old) =>
     old && messageIds.flat ? selectChatMessages(entities, messageIds.flat, old) : old,
   );
@@ -155,6 +159,7 @@ function project(
     chatKeys.messagesPage(sessionId),
     (old) => (old?.pages.length ? selectChatMessagePages(entities, messageIds, old) : old),
   );
+  invalidated.forEach((queryKey) => { void qc.invalidateQueries({ queryKey, exact: true, refetchType: "none" }); });
 }
 
 /**
@@ -174,6 +179,7 @@ export function ingestChatMessagesPage(
   const nextEntities = upsertEntities(entities, page.messages, mergeSnapshot);
   const nextIds = {
     ...messageIds,
+    ...(!pageParam ? { unreconciledUpsert: false } : {}),
     byPage: { ...messageIds.byPage, [pageParamKey(pageParam)]: ids(page.messages) },
   };
   writeStore(qc, sessionId, nextEntities, nextIds);
@@ -249,31 +255,40 @@ export function upsertChatMessageToCaches(
     qc.getQueryState?.(queryKey)?.fetchStatus === "fetching",
   );
   const writeMessage = () => {
+    let seededPage = false;
     if (seedIfMissing) {
       if (!qc.getQueryData(keys[0])) qc.setQueryData<ChatMessage[]>(keys[0], []);
       if (!qc.getQueryData<InfiniteData<ChatMessagesPage>>(keys[1])?.pages.length) {
         qc.setQueryData(keys[1], emptySeedPage());
+        seededPage = true;
       }
     }
     // An event for a session this client never opened must leave no trace.
-    if (!qc.getQueryData(keys[0]) && !qc.getQueryData(keys[1])) return Promise.resolve([]);
+    if (!qc.getQueryData(keys[0]) && !qc.getQueryData(keys[1])) {
+      return Promise.all((recoveringKeys.length ? keys : []).map((queryKey) =>
+        qc.invalidateQueries({ queryKey, exact: true, refetchType: "active" }),
+      ));
+    }
     writeThroughStore(qc, sessionId, (entities, messageIds) => {
       const nextEntities = upsertEntities(entities, [message], mergeFillGaps);
       const firstPage = qc.getQueryData<InfiniteData<ChatMessagesPage>>(keys[1])?.pageParams[0];
       const firstKey = pageParamKey(firstPage as PageParam);
       const onSomePage = Object.values(messageIds.byPage).some((list) => list.includes(message.id));
+      const pageQuery = qc.getQueryCache().find({ queryKey: keys[1], exact: true });
+      const skipAppend = !seededPage && (pageQuery?.state.isInvalidated || recoveringKeys.length > 0) && !pageQuery?.isActive();
       const byPage =
-        !onSomePage && messageIds.byPage[firstKey]
+        !onSomePage && !skipAppend && messageIds.byPage[firstKey]
           ? { ...messageIds.byPage, [firstKey]: [...messageIds.byPage[firstKey]!, message.id] }
           : messageIds.byPage;
       return {
         entities: nextEntities,
-        ids: { flat: addId(messageIds.flat, message.id), byPage },
+        ids: { ...messageIds, flat: addId(messageIds.flat, message.id), byPage,
+          unreconciledUpsert: messageIds.unreconciledUpsert || (!onSomePage && !!messageIds.byPage[firstKey]) },
       };
     });
     return Promise.all(
-      recoveringKeys.map((queryKey) =>
-        qc.invalidateQueries({ queryKey, refetchType: "active" }),
+      (recoveringKeys.length ? keys : []).map((queryKey) =>
+        qc.invalidateQueries({ queryKey, exact: true, refetchType: "active" }),
       ),
     );
   };
@@ -311,6 +326,7 @@ export function removeChatMessageFromCaches(
   writeThroughStore(qc, sessionId, (entities, messageIds) => ({
     entities: removeEntity(entities, messageId),
     ids: {
+      ...messageIds,
       ...(messageIds.flat ? { flat: messageIds.flat.filter((id) => id !== messageId) } : {}),
       byPage: Object.fromEntries(
         Object.entries(messageIds.byPage).map(([key, list]) => [

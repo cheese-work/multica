@@ -12,7 +12,7 @@ import (
 )
 
 const SystemRuleBlockersDone = "blockers_done"
-const BlockersDoneInstruction = "All tasks this issue was waiting for have ended or were removed from its dependencies. The trigger facts list their statuses. Check cancelled or deleted work before continuing. Start the current assignee's work, using the current project workflow step when present. The platform has not changed this issue's status; if it is blocked, check whether any external wait still applies."
+const BlockersDoneInstruction = "All issues this issue was waiting for have ended or were removed from its dependencies. The trigger facts list their statuses. Check cancelled or deleted work before continuing. Start the current assignee's work, using the current project workflow step when present. The platform has not changed this issue's status; if it is blocked, check whether any external wait still applies."
 
 func evaluateIssueBlockers(ctx context.Context, tx pgx.Tx, q *db.Queries, w db.IssueWakeup) (bool, string, map[string]any, error) {
 	blocked, err := q.HasOpenIssueBlockers(ctx, db.HasOpenIssueBlockersParams{WorkspaceID: w.WorkspaceID, IssueID: w.IssueID})
@@ -99,7 +99,7 @@ func systemInboxType(w db.IssueWakeup) string {
 }
 func systemTriggerSummary(w db.IssueWakeup) string {
 	if w.SystemRule.String == SystemRuleBlockersDone {
-		return "Wakeup: waiting tasks ended"
+		return "Wakeup: blockers ended"
 	}
 	return systemWakeupTriggerSummary(w.SystemRule.String)
 }

@@ -318,6 +318,26 @@ test("the committed exempt list parses and exempts only plain Hermes mentions", 
   }
 });
 
+test("the committed exempt list allows the v0.14.1 pt-BR Hermes runtime hint while rejecting unexempted literals", () => {
+  const path = "packages/views/locales/pt-BR/agents.json";
+  const hint = "Configure o modelo no host do runtime (ex.: o Hermes lê do próprio arquivo de configuração).";
+  const base = new URL("./identity-literals/", import.meta.url);
+  const deny = JSON.parse(readFileSync(new URL("denylist.json", base), "utf8"));
+  const baseline = JSON.parse(readFileSync(new URL("baseline.json", base), "utf8"));
+  const exempt = JSON.parse(readFileSync(new URL("exempt-literals.json", base), "utf8"));
+
+  const clean = repo({ [path]: `${JSON.stringify({ managed_by_runtime_hint: hint }, null, 2)}\n` });
+  const pass = run(clean, baseline, [], deny, exempt);
+  assert.equal(pass.status, 0, pass.out);
+
+  const dirty = repo({
+    [path]: `${JSON.stringify({ managed_by_runtime_hint: hint, other: "Hermes approved the release." }, null, 2)}\n`,
+  });
+  const fail = run(dirty, baseline, [], deny, exempt);
+  assert.equal(fail.status, 1, fail.out);
+  assert.match(fail.stderr, /pt-BR\/agents\.json:3.*person-name/);
+});
+
 // CHE-8818 (plan r9 S2b): the CI wiring. `pull_request_target` runs the base definition, so the job
 // reads the PR head as data (fetched, never checked out) and the denylist and baseline from `workflow_sha`.
 test("the identity-literals job reads the PR head as data with no secret and no write permission", () => {

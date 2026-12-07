@@ -58,6 +58,10 @@ WHERE i.workspace_id = sqlc.arg('workspace_id')
     SELECT 1 FROM decision_request r
     WHERE r.issue_id = i.id AND r.status = 'open' AND r.created_at > now() - interval '72 hours'
       AND NOT EXISTS (SELECT 1 FROM issue_decision_park d WHERE d.issue_id = i.id))
+  AND NOT EXISTS (
+    SELECT 1 FROM project p
+    WHERE p.id = i.project_id AND p.workspace_id = i.workspace_id
+      AND p.status IN ('paused', 'cancelled', 'completed'))
 ORDER BY clock.idle_since, i.id;
 
 -- name: IdleStartedGuardHumanWait :one
@@ -109,6 +113,10 @@ WHERE i.workspace_id = sqlc.arg('workspace_id')
     AND g.state = 'gave_up'
     AND g.moved_at IS NULL
     AND clock.idle_since <= g.idle_since)
+  AND NOT EXISTS (
+    SELECT 1 FROM project p
+    WHERE p.id = i.project_id AND p.workspace_id = i.workspace_id
+      AND p.status IN ('paused', 'cancelled', 'completed'))
 ORDER BY i.id;
 
 -- name: GetIssueIdleGuard :one

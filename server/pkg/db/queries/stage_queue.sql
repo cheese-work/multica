@@ -25,6 +25,17 @@ ON CONFLICT (issue_id, agent_id) DO UPDATE SET
 SELECT actor_user_id, trigger_comment_id, taint_ids FROM stage_queue_waiting
 WHERE issue_id = sqlc.arg('issue_id')::uuid AND agent_id = sqlc.arg('agent_id')::uuid;
 
+-- name: ListIssueStageWaiting :many
+-- Active stage-queue deferrals for one issue: rows whose waiting agent has not
+-- yet had a task created at or after queued_at (CHE-11108).
+SELECT w.issue_id, w.agent_id, w.queued_at, w.actor_user_id, w.trigger_comment_id
+FROM stage_queue_waiting w
+WHERE w.issue_id = sqlc.arg('issue_id')::uuid
+  AND NOT EXISTS (SELECT 1 FROM agent_task_queue t
+                   WHERE t.issue_id = w.issue_id AND t.agent_id = w.agent_id
+                     AND t.created_at >= w.queued_at)
+ORDER BY w.queued_at DESC, w.agent_id;
+
 -- name: ListReviewStageEntries :many
 -- Review stage: issues in a review status assigned to the reviewer, with a
 -- linked open or draft PR (pr_key is the issue itself). An entry is listed when

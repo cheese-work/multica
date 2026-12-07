@@ -24,6 +24,8 @@ export const WAKEUP_ACTIVITY_ACTIONS = new Set([
   "wakeup_paused",
   "wakeup_checkin",
   "wakeup_rearmed",
+  "wakeup_join_fallback",
+  "would_join_live",
 ]);
 
 interface StoredPreview {

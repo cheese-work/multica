@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"strconv"
 	"sync"
 	"time"
 
@@ -53,7 +54,10 @@ type BusinessMetrics struct {
 	// attempt or per poll-level decision that never enters a claim attempt.
 	// See the funnel in internal/service/task_claim_decision.go and the
 	// prewarm table below.
-	taskClaimDecision *prometheus.CounterVec
+	taskClaimDecision     *prometheus.CounterVec
+	loadSmoothingDecision *prometheus.CounterVec
+	loadSmoothingTokens   *prometheus.GaugeVec
+	loadSmoothing         loadSmoothingWindow
 
 	llmTokens         *prometheus.CounterVec
 	llmCostUSD        *prometheus.CounterVec
@@ -94,6 +98,7 @@ type BusinessMetrics struct {
 	askGuardEvent                 *prometheus.CounterVec
 	issueMetadataMutation         *prometheus.CounterVec
 	issueMetadataMutationDuration *prometheus.HistogramVec
+	issueClaimResume              *prometheus.CounterVec
 
 	activeMu    sync.Mutex
 	activeTasks map[string]activeTaskLabels
@@ -183,6 +188,8 @@ func NewBusinessMetrics() *BusinessMetrics {
 			Name:      "claim_decision_total",
 			Help:      "Claim decisions by claim path, outcome, and reason; one increment per claim attempt or per poll-level decision that never enters a claim attempt.",
 		}, metricLabels("multica_agent_task_claim_decision_total")),
+		loadSmoothingDecision: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "multica", Subsystem: "load_smoothing", Name: "shadow_decision_total", Help: "Shadow load-smoothing decisions by provider lab and task class."}, metricLabels("multica_load_smoothing_shadow_decision_total")),
+		loadSmoothingTokens:   prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: "multica", Subsystem: "load_smoothing", Name: "trailing_60m_tokens", Help: "Observed tokens in the trailing 60 minutes by provider lab and token scope."}, metricLabels("multica_load_smoothing_trailing_60m_tokens")),
 		llmTokens: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "multica",
 			Subsystem: "llm",
@@ -331,6 +338,10 @@ func NewBusinessMetrics() *BusinessMetrics {
 			Namespace: "multica", Subsystem: "issue_metadata", Name: "mutation_duration_seconds",
 			Help: "Duration of issue metadata database work by operation and bounded result, including fallback reads after conditional no-ops.", Buckets: chatClaimResumeQueryDurationBuckets,
 		}, metricLabels("multica_issue_metadata_mutation_duration_seconds")),
+		issueClaimResume: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "multica", Subsystem: "issue_claim", Name: "resume_total",
+			Help: "Total issue claim session-resume decisions by reason and whether the workflow step changed.",
+		}, metricLabels("multica_issue_claim_resume_total")),
 		activeTasks: map[string]activeTaskLabels{},
 		events:      newBusinessEventMetrics(),
 	}
@@ -346,6 +357,21 @@ func NewBusinessMetrics() *BusinessMetrics {
 	for _, source := range AllRuntimeLookupSources() {
 		for _, result := range AllRuntimeLookupResults() {
 			m.agentRuntimeLookup.WithLabelValues(source, result).Add(0)
+		}
+	}
+	for _, lab := range []string{"anthropic", "openai", "google", "other"} {
+		for _, scope := range []string{"total", "non_cache"} {
+			m.loadSmoothingTokens.WithLabelValues(lab, scope).Set(0)
+		}
+		for _, decision := range []string{"would_defer", "would_fill", "in_band", "protected_bypass"} {
+			for _, taskClass := range []string{"protected", "deferrable", "other"} {
+				m.loadSmoothingDecision.WithLabelValues(lab, decision, taskClass).Add(0)
+			}
+		}
+	}
+	for _, reason := range []string{"resumed", "no_prior_session", "force_fresh", "runtime_mismatch", "claude_cache_ttl", "leader_too_large", "taint_refused"} {
+		for _, stepChanged := range []string{"false", "true"} {
+			m.issueClaimResume.WithLabelValues(reason, stepChanged).Add(0)
 		}
 	}
 	return m
@@ -365,6 +391,8 @@ func (m *BusinessMetrics) Collectors() []prometheus.Collector {
 		m.taskInProgress,
 		m.taskIterations,
 		m.taskClaimDecision,
+		m.loadSmoothingDecision,
+		m.loadSmoothingTokens,
 		m.llmTokens,
 		m.llmCostUSD,
 		m.llmUnpricedTokens,
@@ -394,7 +422,27 @@ func (m *BusinessMetrics) Collectors() []prometheus.Collector {
 		m.askGuardEvent,
 		m.issueMetadataMutation,
 		m.issueMetadataMutationDuration,
+		m.issueClaimResume,
 	}, m.events.collectors()...)
+}
+
+// ObserveIssueClaimResume counts one issue-claim session-resume decision by
+// bounded reason and whether the prior task's workflow step differed from the
+// current step.
+func (m *BusinessMetrics) ObserveIssueClaimResume(reason string, stepChanged bool) {
+	if m == nil {
+		return
+	}
+	reason = oneOf(reason,
+		"resumed",
+		"no_prior_session",
+		"force_fresh",
+		"runtime_mismatch",
+		"claude_cache_ttl",
+		"leader_too_large",
+		"taint_refused",
+	)
+	m.issueClaimResume.WithLabelValues(reason, strconv.FormatBool(stepChanged)).Inc()
 }
 
 // RecordIssueMetadataMutation records the UPDATE and, for a no-row result, its

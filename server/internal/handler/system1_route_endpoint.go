@@ -275,7 +275,14 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 		var willRun bool
 		runTrigger, willRun = th.IssueService.WillEnqueueRun(writeCtx, service.IssueTriggerInput{
 			Issue: updated, PrevStatus: prev.Status, AssigneeChanged: assigneeChanged || handoff != nil, StatusChanged: statusMoved, EnteredHandoffStep: handoff != nil,
-		}, h.issueTriggerWriteProbe(r, actorType, actorID, updated))
+		}, h.issueTriggerWriteProbe(r, actorType, actorID, uuidToString(updated.WorkspaceID), updated))
+		if !willRun && !suppress && (handoff == nil || !handoff.suppressRun) && runTrigger.DeclineReason == dispatch.ReasonInvocationNotAllowed {
+			if updated.AssigneeType.String == "squad" {
+				outcome.Refused = "squad_leader_not_admitted"
+			} else {
+				outcome.Refused = "invocation_not_allowed"
+			}
+		}
 		if willRun && !suppress && (handoff == nil || !handoff.suppressRun) {
 			var notConfirmed *service.StopNotConfirmedError
 			if err := service.StopGate(writeCtx, q, updated.ID); errors.As(err, &notConfirmed) {
@@ -343,6 +350,7 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusInternalServerError, "workflow_role_unrecorded", "the issue changed but the run's role evidence was not recorded and the run could not be stopped")
 		return
 	}
+	h.advanceSourceTaskWakeupStep(r.Context(), callerRun, prev, updated)
 	h.broadcastCancelledWakeups(r.Context(), prev.WorkspaceID, cancelledWakeups)
 	var handoffDetails map[string]string
 	if handoff != nil {
