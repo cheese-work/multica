@@ -165,14 +165,24 @@ func TestUndoAfterUndoUntilIsExpired(test *testing.T) {
 func TestSpendAnswerKeepsItsClassHoldPastTheGrace(test *testing.T) {
 	fixture, result := answerWithGrace(test, "spend", 5)
 	held := result.Answer.EffectiveAt.Time.Sub(result.Answer.CreatedAt.Time)
-	if held < 9*time.Minute+50*time.Second || held > 10*time.Minute+10*time.Second {
-		test.Fatalf("effective_at - created_at = %s, want about 10 min", held)
+	if held < 55*time.Second || held > 65*time.Second {
+		test.Fatalf("effective_at - created_at = %s, want about 60 sec", held)
 	}
 	elapse(test, result.Answer.ID, 6)
 	if answer := readAnswerAsMember(test, fixture); answer["undo_until"] != nil {
 		test.Fatalf("read at +6 s still carries undo_until: %v", answer["undo_until"])
 	}
 	undoCall(test, fixture, fixture.humanID).Want(http.StatusConflict)
+	_, runner := newDecisionRunnerFixture(test)
+	decisionPass(test, runner)
+	if tasks := wakeTasks(test, fixture); tasks != 0 {
+		test.Fatalf("%d tasks before the hold ends", tasks)
+	}
+	elapse(test, result.Answer.ID, 55)
+	decisionPass(test, runner)
+	if tasks := wakeTasks(test, fixture); tasks != 1 {
+		test.Fatalf("%d tasks after the hold ends, want 1", tasks)
+	}
 }
 
 func TestUndoByAnotherMemberIsForbidden(test *testing.T) {

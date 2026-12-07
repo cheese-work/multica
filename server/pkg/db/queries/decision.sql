@@ -101,7 +101,7 @@ SELECT (clock_timestamp() + CASE WHEN kind = 'action' OR escalation_class = 'rev
 FROM decision_request WHERE authority = 'human' AND workspace_id = sqlc.arg('workspace_id') AND id = sqlc.arg('id');
 
 -- name: DecisionCardEffectiveAt :one
-SELECT (clock_timestamp() + CASE WHEN kind = 'action' OR escalation_class IN ('reversible', 'product_direction') THEN interval '0 seconds' ELSE interval '10 minutes' END)::timestamptz AS effective_at
+SELECT (clock_timestamp() + CASE WHEN kind = 'action' OR escalation_class IN ('reversible', 'product_direction') THEN interval '0 seconds' ELSE interval '1 minute' END)::timestamptz AS effective_at
 FROM decision_request WHERE authority = 'human' AND workspace_id = sqlc.arg('workspace_id') AND id = sqlc.arg('id');
 
 -- name: WithdrawDecisionAnswer :one
