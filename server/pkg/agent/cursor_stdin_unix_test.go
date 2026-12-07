@@ -178,7 +178,8 @@ func TestCursorExecuteCancelReleasesBlockedPromptWrite(t *testing.T) {
 
 	dir := t.TempDir()
 	// Never reads stdin, never exits on its own.
-	script := "#!/bin/sh\nsleep 120\n"
+	stall, ready, _ := stalledChild(t)
+	script := "#!/bin/sh\nexec " + stall + "\n"
 	fakePath := filepath.Join(dir, "cursor-agent")
 	writeTestExecutable(t, fakePath, []byte(script))
 
@@ -199,6 +200,8 @@ func TestCursorExecuteCancelReleasesBlockedPromptWrite(t *testing.T) {
 		}
 	}()
 
+	// Wait until the child is holding stdin open without reading it.
+	waitForTestFile(t, ready)
 	// Give the writer time to fill the pipe and block, then cancel.
 	time.Sleep(200 * time.Millisecond)
 	cancel()

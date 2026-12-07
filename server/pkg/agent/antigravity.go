@@ -45,7 +45,8 @@ import (
 // through a PreInvocation workspace hook instead (see
 // antigravitySupplementSession).
 type antigravityBackend struct {
-	cfg Config
+	cfg         Config
+	settleDelay time.Duration
 }
 
 type antigravityStreamUsage struct {
@@ -484,7 +485,7 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 
 	go func() {
 		<-runCtx.Done()
-		_ = stdout.Close()
+		closePiReadPipe(stdout)
 	}()
 
 	go func() {
@@ -510,6 +511,56 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 		var finalError string
 
 		scanner := newAgentStreamScanner(stdout)
+		lines := make(chan string)
+		scanDone := make(chan error, 1)
+		scanExited := make(chan struct{})
+		go func() {
+			defer close(scanExited)
+			for scanner.Scan() {
+				select {
+				case lines <- scanner.Text():
+				case <-runCtx.Done():
+					return
+				}
+			}
+			scanDone <- scanner.Err()
+		}()
+		delay := b.settleDelay
+		if delay <= 0 {
+			delay = 30 * time.Second
+		}
+		var timer *time.Timer
+		var timerC <-chan time.Time
+		settled := false
+		resultSeen := false
+		disarm := func() {
+			if timer != nil {
+				timer.Stop()
+			}
+			timerC = nil
+		}
+		defer disarm()
+		arm := func() {
+			if resultSeen || !turn.completed(output.String()) || supplements.awaitingReceipt() {
+				return
+			}
+			for _, step := range turn.steps {
+				if (step.kind == "tool" || step.kind == "subagent") && step.state != "DONE" {
+					return
+				}
+			}
+			for _, state := range streamTools {
+				if !state.done {
+					return
+				}
+			}
+			if timer == nil {
+				timer = time.NewTimer(delay)
+			} else {
+				timer.Reset(delay)
+			}
+			timerC = timer.C
+		}
 
 		trySend(msgCh, Message{Type: MessageStatus, Status: "running"})
 		// Announce the conversation id the moment agy names it so the daemon
@@ -526,8 +577,37 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 		}
 
 	streamLoop:
-		for scanner.Scan() {
-			line := scanner.Text()
+		for {
+			var line string
+			select {
+			case line = <-lines:
+				disarm()
+			case err := <-scanDone:
+				if err != nil && runCtx.Err() == nil {
+					b.cfg.Logger.Warn("agy stdout scanner error", "err", err)
+				}
+				break streamLoop
+			case <-timerC:
+				// Consume a line already read before treating the stream as idle.
+				select {
+				case line = <-lines:
+					disarm()
+				default:
+					if supplements.awaitingReceipt() {
+						disarm()
+						continue
+					}
+					if runCtx.Err() != nil {
+						break streamLoop
+					}
+					settled = true
+					b.cfg.Logger.Warn("agy did not exit after settled response", "pid", cmd.Process.Pid, "settle_delay", delay)
+					cancel()
+					break streamLoop
+				}
+			case <-runCtx.Done():
+				break streamLoop
+			}
 			var event antigravityStreamEvent
 			if err := json.Unmarshal([]byte(line), &event); err == nil && event.Event != "" {
 				switch event.Event {
@@ -585,6 +665,7 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 						}
 					}
 				case "result":
+					resultSeen = true
 					if event.Result == nil {
 						continue
 					}
@@ -600,6 +681,7 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 						streamResultUsage = event.Result.Usage
 					}
 				}
+				arm()
 				continue
 			}
 			// The daemon concatenates streamed MessageText with no separator
@@ -619,13 +701,12 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 			if chunk != "" {
 				trySend(msgCh, Message{Type: MessageText, Content: chunk})
 			}
-		}
-		if err := scanner.Err(); err != nil {
-			b.cfg.Logger.Warn("agy stdout scanner error", "err", err)
+			arm()
 		}
 
 		turn.confirmInjected(supplements, transcript, streamSessionID)
 		supplements.end()
+		waitUntil(scanExited, time.Now().Add(time.Second))
 		waitErr := cmd.Wait()
 		releaseProcessGroup(cmd)
 		// Remove the managed hooks before the result is reported, so a
@@ -641,7 +722,7 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 		if runCtx.Err() == context.DeadlineExceeded {
 			finalStatus = "timeout"
 			finalError = fmt.Sprintf("agy timed out after %s", timeout)
-		} else if runCtx.Err() == context.Canceled {
+		} else if (runCtx.Err() == context.Canceled && !settled) || ctx.Err() == context.Canceled {
 			finalStatus = "aborted"
 			finalError = "execution cancelled"
 		} else if status := antigravityResultStatus(streamResultStatus); finalStatus == "completed" && status != "completed" {
@@ -660,7 +741,7 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 					finalError = fmt.Sprintf("agy returned status %s", streamResultStatus)
 				}
 			}
-		} else if waitErr != nil && finalStatus == "completed" {
+		} else if waitErr != nil && !settled && finalStatus == "completed" {
 			finalStatus = "failed"
 			finalError = fmt.Sprintf("agy exited with error: %v", waitErr)
 		} else if finalStatus == "completed" && antigravityPrintTimedOut(logPath) {
@@ -678,8 +759,16 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 			// agy can also surface terminal model/provider failures only in the
 			// per-run log while exiting 0 with empty stdout. Without promoting
 			// that marker, the daemon records a failed turn as a blank success.
-			finalStatus = "failed"
-			finalError = fmt.Sprintf("agy provider error: %s", providerErr)
+			resolved := output.String()
+			if streamResponse != "" {
+				resolved = streamResponse
+			}
+			if (waitErr == nil || settled) && turn.completed(resolved) {
+				b.cfg.Logger.Warn("agy logged provider error before completed response", "err", providerErr)
+			} else {
+				finalStatus = "failed"
+				finalError = fmt.Sprintf("agy provider error: %s", providerErr)
+			}
 		}
 		if finalError != "" {
 			finalError = withAgentStderr(finalError, "agy", stderrBuf.Tail())

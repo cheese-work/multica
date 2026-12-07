@@ -521,12 +521,13 @@ func TestPiExecuteEndsSilentTurnErrorAfterGraceOnce(t *testing.T) {
 
 	const providerError = "OpenAI API error (413): request body too large"
 	const grace = 80 * time.Millisecond
+	stall, _, _ := stalledChild(t)
 	script := piEventStreamScript([]string{
 		`{"type":"agent_start"}`,
 		`{"type":"turn_start"}`,
 		`{"type":"turn_end","message":{"role":"assistant","model":"test","stopReason":"error","errorMessage":"` + providerError + `"}}`,
 		`{"type":"agent_end","messages":[],"willRetry":false}`,
-	}) + "exec sleep 300\n"
+	}) + "exec " + stall + "\n"
 	backend := newPiTestBackend(t, script, grace)
 
 	started := time.Now()
@@ -560,17 +561,20 @@ func TestPiExecuteTurnErrorActivityAndRetryRecoveryCancelTimer(t *testing.T) {
 		t.Skip("shell-script fixture is POSIX-only")
 	}
 
-	const grace = 100 * time.Millisecond
+	// Keep each pre-recovery pause comfortably inside grace for subprocess and
+	// procfs scheduling under -race, while their sum (1.1s) and the post-retry
+	// pause (1.2s) both exceed grace to prove rearm and cancellation.
+	const grace = time.Second
 	script := "#!/bin/sh\n" +
 		"cat > /dev/null\n" +
 		`printf '%s\n' '{"type":"agent_start"}'` + "\n" +
 		`printf '%s\n' '{"type":"turn_start"}'` + "\n" +
 		`printf '%s\n' '{"type":"turn_end","message":{"role":"assistant","model":"test","stopReason":"error","errorMessage":"temporary provider error"}}'` + "\n" +
-		"sleep 0.06\n" +
+		"sleep 0.55\n" +
 		`printf '%s\n' '{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"retrying"}}'` + "\n" +
-		"sleep 0.06\n" +
+		"sleep 0.55\n" +
 		`printf '%s\n' '{"type":"auto_retry_start","attempt":1,"maxAttempts":3,"delayMs":1}'` + "\n" +
-		"sleep 0.15\n" +
+		"sleep 1.2\n" +
 		`printf '%s\n' '{"type":"turn_start"}'` + "\n" +
 		`printf '%s\n' '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"recovered"}}'` + "\n" +
 		`printf '%s\n' '{"type":"turn_end","message":{"role":"assistant","model":"test"}}'` + "\n"
