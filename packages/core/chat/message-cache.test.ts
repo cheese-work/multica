@@ -136,6 +136,19 @@ describe("upsertChatMessageToCaches", () => {
     expect(qc.getQueryState(pageKey)?.isInvalidated).toBe(true);
     expect(pageIds(qc)).toEqual([["old"]]);
   });
+
+  it("seeds the first page when a new session's flat query is fetching", async () => {
+    const qc = qcWith(null);
+    const fetching = qc.prefetchQuery({
+      queryKey: flatKey,
+      queryFn: () => new Promise<ChatMessage[]>(() => {}),
+    });
+    upsertChatMessageToCaches(qc, sessionId, message(), { seedIfMissing: true });
+    await fetching;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(pageIds(qc)).toEqual([["msg-1"]]);
+    expect(qc.getQueryState(pageKey)?.isInvalidated).toBe(true);
+  });
   it("writes into both caches in one call", () => {
     const existing = message({ id: "msg-0" });
     const qc = qcWith([existing], [page([existing])]);

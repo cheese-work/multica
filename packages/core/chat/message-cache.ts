@@ -255,10 +255,12 @@ export function upsertChatMessageToCaches(
     qc.getQueryState?.(queryKey)?.fetchStatus === "fetching",
   );
   const writeMessage = () => {
+    let seededPage = false;
     if (seedIfMissing) {
       if (!qc.getQueryData(keys[0])) qc.setQueryData<ChatMessage[]>(keys[0], []);
       if (!qc.getQueryData<InfiniteData<ChatMessagesPage>>(keys[1])?.pages.length) {
         qc.setQueryData(keys[1], emptySeedPage());
+        seededPage = true;
       }
     }
     // An event for a session this client never opened must leave no trace.
@@ -273,7 +275,7 @@ export function upsertChatMessageToCaches(
       const firstKey = pageParamKey(firstPage as PageParam);
       const onSomePage = Object.values(messageIds.byPage).some((list) => list.includes(message.id));
       const pageQuery = qc.getQueryCache().find({ queryKey: keys[1], exact: true });
-      const skipAppend = (pageQuery?.state.isInvalidated || recoveringKeys.length > 0) && !pageQuery?.isActive();
+      const skipAppend = !seededPage && (pageQuery?.state.isInvalidated || recoveringKeys.length > 0) && !pageQuery?.isActive();
       const byPage =
         !onSomePage && !skipAppend && messageIds.byPage[firstKey]
           ? { ...messageIds.byPage, [firstKey]: [...messageIds.byPage[firstKey]!, message.id] }
