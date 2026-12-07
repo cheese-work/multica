@@ -90,8 +90,8 @@ var workspaceAgentRoleScopeCmd = &cobra.Command{
 	Use:   "agent-role-scope [workspace-id|slug|prefix]",
 	Short: "Show the agent_role_scope setting (agent to the work classes it may be given)",
 	Long: "Prints the workspace setting agent_role_scope: per agent, the work classes another " +
-		"agent may assign it (plan, plan_review, decision, debate, security_cosign, code_review, " +
-		"execution). Only a " +
+		"agent may assign it (plan, plan_review, decision, debate, security_cosign, spike, report, " +
+		"code_review, execution). Only a " +
 		"'security gate: <parent identifier>' child issue is a co-sign; security-typed work, review(security) and a path in a title are not. An agent with no entry is unrestricted. Prints {} when it is unset. Read-only; change it with " +
 		"'multica config propose workspace.settings --set agent_role_scope:=<json>'. " +
 		"'multica agent get <agent>' shows one agent's scope.",
