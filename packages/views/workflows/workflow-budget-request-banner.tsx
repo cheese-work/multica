@@ -48,7 +48,7 @@ function Banner({ request }: { request: OpenDecisionRequest }) {
           ? t(($) => $.workflows.editor.budget_request_pending)
           : t(($) => $.workflows.editor.budget_request_pending_cap, { cap })}{" "}
         <AppLink
-          href={`${paths.issueDetail(issueRouteRef({ id: request.issue_id, identifier: null }))}#issue-decision-banner`}
+          href={`${paths.issueDetail(issueRouteRef({ id: request.issue_id, identifier: request.issue_identifier ?? null }))}#issue-decision-banner`}
           className="font-medium underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
         >
           {issue}

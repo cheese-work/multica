@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/multica-ai/multica/server/internal/cli"
+	"github.com/multica-ai/multica/server/internal/fieldlimit"
 	"github.com/multica-ai/multica/server/internal/handler"
 )
 
@@ -2197,6 +2198,125 @@ func TestRunIssueUsageTableSeparatesRunsFromMeteredRuns(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("table output missing %q:\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, "$0.0000") {
+		t.Errorf("unreported runs must never render as $0:\n%s", out)
+	}
+}
+
+func TestRunIssueUsageTableRendersUSDAndModelBreakdown(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/issues/MUL-2818":
+			json.NewEncoder(w).Encode(map[string]any{
+				"id":         "issue-uuid",
+				"identifier": "MUL-2818",
+				"title":      "CLI usage lookup",
+			})
+		case "/api/issues/issue-uuid/usage":
+			json.NewEncoder(w).Encode(map[string]any{
+				"total_input_tokens":       500000,
+				"total_output_tokens":      50000,
+				"total_cache_read_tokens":  1000000,
+				"total_cache_write_tokens": 0,
+				"total_usd":                3.20,
+				"cost_basis":               "incomplete",
+				"task_count":               2,
+				"terminal_task_count":      2,
+				"metered_task_count":       2,
+				"unreported_task_count":    0,
+				"models": []map[string]any{
+					{
+						"provider":           "antigravity",
+						"model":              "gemini-4-carbon-high",
+						"input_tokens":       500000,
+						"output_tokens":      50000,
+						"cache_read_tokens":  1000000,
+						"cache_write_tokens": 0,
+						"total_usd":          3.20,
+						"cost_basis":         "incomplete",
+						"task_count":         2,
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("MULTICA_SERVER_URL", srv.URL)
+	t.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
+	t.Setenv("MULTICA_TOKEN", "mat_test-token")
+
+	out, err := captureStdout(t, func() error {
+		return runIssueUsage(newIssueUsageTestCmd(), []string{"MUL-2818"})
+	})
+	if err != nil {
+		t.Fatalf("runIssueUsage: %v", err)
+	}
+	for _, want := range []string{"USD", "COST_BASIS", ">=$3.2000", "incomplete", "gemini-4-carbon-high"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("table output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestRunRuntimeUsageTableRendersUSDAndCostBasis(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/runtimes/rt-1/usage" {
+			http.NotFound(w, r)
+			return
+		}
+		json.NewEncoder(w).Encode([]map[string]any{
+			{
+				"runtime_id":         "rt-1",
+				"date":               "2026-12-05",
+				"provider":           "codex",
+				"model":              "gpt-6.1-terra",
+				"input_tokens":       200000,
+				"output_tokens":      40000,
+				"cache_read_tokens":  1000000,
+				"cache_write_tokens": 80000,
+				"total_usd":          0.55,
+				"cost_basis":         "estimated",
+			},
+			{
+				"runtime_id":         "rt-1",
+				"date":               "2026-12-05",
+				"provider":           "custom",
+				"model":              "unknown-sku",
+				"input_tokens":       10000,
+				"output_tokens":      2000,
+				"cache_read_tokens":  0,
+				"cache_write_tokens": 0,
+				"total_usd":          nil,
+				"cost_basis":         "incomplete",
+			},
+		})
+	}))
+	defer srv.Close()
+
+	t.Setenv("MULTICA_SERVER_URL", srv.URL)
+	t.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
+	t.Setenv("MULTICA_TOKEN", "mat_test-token")
+
+	cmd := &cobra.Command{Use: "usage"}
+	cmd.Flags().Int("days", 7, "")
+	cmd.Flags().String("output", "table", "")
+	out, err := captureStdout(t, func() error {
+		return runRuntimeUsage(cmd, []string{"rt-1"})
+	})
+	if err != nil {
+		t.Fatalf("runRuntimeUsage: %v", err)
+	}
+	for _, want := range []string{"USD", "COST_BASIS", "$0.5500", "estimated", "unknown-sku", "—", "incomplete"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("runtime usage table missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "$0.0000") {
+		t.Errorf("unmapped model must never render as $0:\n%s", out)
 	}
 }
 
@@ -6819,6 +6939,49 @@ func TestRunIssueRunsSiblingsTableRendersFamilyColumns(t *testing.T) {
 	}
 }
 
+func TestRunIssueRunsRendersStageQueuedEntry(t *testing.T) {
+	issueID := "1881a167-4bb6-4602-944b-f40ce4192fe6"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/issues/"+issueID+"/task-runs" {
+			_ = json.NewEncoder(w).Encode([]map[string]any{{
+				"id":          "stage-waiting:agent-1",
+				"agent_id":    "agent-1",
+				"status":      "stage_queued",
+				"reason_code": "stage_queue_full",
+				"error":       "stage_queue_full: waiting for review slot",
+				"created_at":  "2026-12-06T10:00:00Z",
+			}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	t.Setenv("MULTICA_SERVER_URL", srv.URL)
+	t.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
+	t.Setenv("MULTICA_TOKEN", "test-token")
+
+	tableOut, err := captureStdout(t, func() error { return runIssueRuns(newIssueRunsTestCmd(t, "table"), []string{issueID}) })
+	if err != nil {
+		t.Fatalf("table issue runs: %v", err)
+	}
+	for _, want := range []string{"stage_queued", "stage_queue_full: waiting for review slot"} {
+		if !strings.Contains(tableOut, want) {
+			t.Fatalf("table missing %q:\n%s", want, tableOut)
+		}
+	}
+
+	jsonOut, err := captureStdout(t, func() error { return runIssueRuns(newIssueRunsTestCmd(t, "json"), []string{issueID}) })
+	if err != nil {
+		t.Fatalf("json issue runs: %v", err)
+	}
+	for _, want := range []string{`"status": "stage_queued"`, `"reason_code": "stage_queue_full"`} {
+		if !strings.Contains(jsonOut, want) {
+			t.Fatalf("json missing %q:\n%s", want, jsonOut)
+		}
+	}
+}
+
 // A capped family read and a complete one are identical in the body. If the CLI
 // swallows the server's truncation header, an agent reads "no run on that
 // sibling" off a list that was simply cut off — the one wrong conclusion this
@@ -8201,5 +8364,27 @@ func TestRunIssuePullRequestsLinkExplainsUnsyncedPR(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "not in this workspace yet") {
 		t.Fatalf("err = %v, want the not-synced explanation", err)
+	}
+}
+
+func TestRunIssueCommentAddRefusesOverLimitContentLocally(t *testing.T) {
+	t.Chdir(t.TempDir())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("over-limit content reached the server: %s %s", r.Method, r.URL.Path)
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	setCLITestServerEnv(t, srv.URL)
+	t.Setenv("MULTICA_TOKEN", "mat_test-token")
+
+	// Counted in characters, as the server counts them.
+	if err := os.WriteFile("long.md", []byte(strings.Repeat("界", fieldlimit.CommentContentMaxChars+1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newIssueCommentAddTestCmd()
+	_ = cmd.Flags().Set("content-file", "long.md")
+	err := runIssueCommentAdd(cmd, []string{"MUL-1"})
+	if err == nil || !strings.Contains(err.Error(), "65537 characters") || !strings.Contains(err.Error(), "--attachment") {
+		t.Fatalf("err = %v, want a local refusal pointing to --attachment", err)
 	}
 }

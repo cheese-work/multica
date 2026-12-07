@@ -41,6 +41,7 @@ for (const scenario of [
           "access-control-allow-methods": "*",
         };
     const code = "locale-regression-code";
+    const oauthState = "locale-regression-oauth-state";
     const user = {
       id: "66666666-6666-4666-8666-666666666666",
       name: "Callback locale test",
@@ -71,6 +72,15 @@ for (const scenario of [
     await context.addCookies([
       { name: "multica-locale", value: "zh-Hans", url: origin },
     ]);
+    await context.addInitScript(
+      ({ state }) => {
+        sessionStorage.setItem(
+          "multica_google_oauth_states",
+          JSON.stringify([{ state, createdAt: Date.now() }]),
+        );
+      },
+      { state: oauthState },
+    );
     // Isolate application WebSockets without intercepting Next.js HMR.
     await context.routeWebSocket(
       (url) => url.pathname === "/ws",
@@ -146,7 +156,9 @@ for (const scenario of [
     });
 
     try {
-      await page.goto(`/auth/callback?code=${code}`, { waitUntil: "domcontentloaded" });
+      await page.goto(`/auth/callback?code=${code}&state=${oauthState}`, {
+        waitUntil: "domcontentloaded",
+      });
       await expect.poll(() => workspaceRequests).toBeGreaterThan(0);
       // Let the login render and its passive effects finish while navigation is
       // blocked by the workspace response, instead of racing a fixed network delay.
@@ -154,7 +166,9 @@ for (const scenario of [
         await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
         await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       });
-      await expect(page).toHaveURL(`${origin}/auth/callback?code=${code}`);
+      await expect(page).toHaveURL(
+        `${origin}/auth/callback?code=${code}&state=${oauthState}`,
+      );
       expect(exchanges).toEqual([{ code, redirect_uri: `${origin}/auth/callback` }]);
       expect(callbackDocuments).toBe(1);
       expect(

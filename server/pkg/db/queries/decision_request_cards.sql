@@ -3,11 +3,12 @@ SELECT request.id AS request_id, message.id AS message_id, request.issue_id,
     COALESCE(workspace.issue_prefix, 'MUL')::text AS issue_prefix, issue.number AS issue_number, issue.title AS issue_title,
     source.id AS source_comment_id, request.ask, request.status, request.created_at,
     request.withdraw_reason, request.cancel_reason, request.options,
+    request.superseded_by_decision_id, request.superseded_by_answer_id, request.superseded_reason, request.superseded_at,
     (request.ask_json IS NOT NULL)::boolean AS has_ask_json, COALESCE(request.ask_json->>'recommendation', '')::text AS recommendation,
-    COALESCE(request.withdrawn_at, request.cancel_notice_posted_at) AS withdrawn_at,
+    COALESCE(request.superseded_at, request.withdrawn_at, request.cancel_notice_posted_at) AS withdrawn_at,
     record.issue_comment_id AS record_comment_id,
     request.covers_request_ids, request.answered_by_batch_request_id, request.batch_id,
-    last_answer.id AS answer_id, last_answer.created_at AS answer_created_at, last_answer.woken_at AS answer_woken_at,
+    last_answer.id AS answer_id, last_answer.created_at AS answer_created_at, last_answer.effective_at AS answer_effective_at, last_answer.woken_at AS answer_woken_at,
     last_answer.wake_outcome AS answer_wake_outcome, last_answer.disclaimed_at AS answer_disclaimed_at,
     last_answer.chosen_option_index AS answer_chosen_option_index, last_answer.undo_until AS answer_undo_until,
     COALESCE(asker.name, '')::text AS asking_agent_name,
@@ -23,7 +24,7 @@ LEFT JOIN comment source ON source.id = request.source_comment_id
 LEFT JOIN decision_answer record ON record.decision_request_id = request.id AND request.status = 'answered'
     AND record.disclaimed_at IS NULL
 LEFT JOIN LATERAL (
-    SELECT answer.id, answer.created_at, answer.woken_at, answer.wake_outcome, answer.disclaimed_at, answer.chosen_option_index, answer.undo_until, answer.issue_comment_id
+    SELECT answer.id, answer.created_at, answer.effective_at, answer.woken_at, answer.wake_outcome, answer.disclaimed_at, answer.chosen_option_index, answer.undo_until, answer.issue_comment_id
     FROM decision_answer answer WHERE answer.decision_request_id = request.id
     ORDER BY answer.created_at DESC, answer.id DESC LIMIT 1
 ) last_answer ON true

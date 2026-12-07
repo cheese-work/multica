@@ -377,7 +377,7 @@ func migrateUpOK(t *testing.T, name string, extraEnv ...string) string {
 }
 
 func attemptEnv(attempt string) []string {
-	return []string{"PGOPTIONS=-c multica.contract_attempt=" + attempt}
+	return []string{"MULTICA_CONTRACT_ATTEMPT=" + attempt}
 }
 
 // ---- tests ------------------------------------------------------------------

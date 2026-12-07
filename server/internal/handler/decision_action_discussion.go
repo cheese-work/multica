@@ -67,6 +67,7 @@ func (handler *Handler) DiscussDecisionRequest(writer http.ResponseWriter, reque
 }
 
 func (handler *Handler) discussDecision(ctx context.Context, caller decisionActionCaller, requestID pgtype.UUID, message string) (string, db.Comment, db.AgentTaskQueue, error) {
+	ctx = withIntakeHoldWarningScope(ctx)
 	var noComment db.Comment
 	var noTask db.AgentTaskQueue
 	transaction, err := handler.TxStarter.Begin(ctx)
@@ -80,6 +81,11 @@ func (handler *Handler) discussDecision(ctx context.Context, caller decisionActi
 		return "", noComment, noTask, errNotTheHuman
 	} else if err != nil {
 		return "", noComment, noTask, err
+	}
+	if hidden, err := handler.decisionRequestHidden(ctx, caller.hidden, located); err != nil {
+		return "", noComment, noTask, err
+	} else if hidden {
+		return "", noComment, noTask, errNotTheHuman
 	}
 	if _, err := queries.LockDecisionIssue(ctx, db.LockDecisionIssueParams{WorkspaceID: caller.workspaceID, ID: located.IssueID}); err != nil {
 		return "", noComment, noTask, err

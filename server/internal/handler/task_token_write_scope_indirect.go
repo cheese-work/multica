@@ -32,11 +32,11 @@ func (h *Handler) indirectWriteTargets(w http.ResponseWriter, r *http.Request, s
 		return h.refsOfComment(r, segs[2])
 	case segs[1] == "attachments" && n == 3: // DELETE /api/attachments/{id}
 		return h.refsOfAttachment(r, segs[2])
-	case segs[1] == "tasks" && n == 4 && (sub(3) == "cancel" || sub(3) == "rerun"):
+	case segs[1] == "tasks" && n == 4 && (sub(3) == "cancel" || sub(3) == "rerun" || sub(3) == "messages"):
 		return h.refsOfTask(r, segs[2])
 	case segs[1] == "decisions" && n == 2: // POST /api/decisions
 		return h.refsOfDecisionBody(r)
-	case segs[1] == "decisions" && n == 4 && sub(3) == "withdraw":
+	case segs[1] == "decisions" && n == 4 && (sub(3) == "withdraw" || sub(3) == "supersede"):
 		return h.refsOfDecisionRequest(r, segs[2])
 	case segs[1] == "upload-file" && n == 2:
 		return h.refsOfUploadForm(w, r)

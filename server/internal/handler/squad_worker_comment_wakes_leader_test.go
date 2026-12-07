@@ -367,8 +367,8 @@ func TestCreateComment_WorkerAgentCommentKeepsQueuedLeaderAssignmentRun(t *testi
 		t.Fatalf("CreateComment: expected 201, got %d: %s", w.Code, w.Body.String())
 	}
 
-	// CHE-9605: the leader's queued assignment run is a step run and is never
-	// rewritten, so the worker's result queues its own leader run beside it.
+	// CHE-11109: the leader's queued assignment run keeps its step identity while
+	// absorbing the worker comment into coalesced_comment_ids (1 queued run).
 	var leaderTasks int
 	if err := testPool.QueryRow(ctx, `
 		SELECT count(*) FROM agent_task_queue
@@ -376,8 +376,8 @@ func TestCreateComment_WorkerAgentCommentKeepsQueuedLeaderAssignmentRun(t *testi
 	`, issueID, fx.LeaderID).Scan(&leaderTasks); err != nil {
 		t.Fatalf("count leader tasks: %v", err)
 	}
-	if leaderTasks != 2 {
-		t.Fatalf("expected the assignment run and one leader run carrying the worker comment, got %d", leaderTasks)
+	if leaderTasks != 1 {
+		t.Fatalf("expected one coalesced leader assignment run carrying the worker comment, got %d", leaderTasks)
 	}
 }
 

@@ -1,0 +1,1 @@
+DROP INDEX CONCURRENTLY IF EXISTS issue_wakeup_default_workspace_capacity_idx;

@@ -40,7 +40,7 @@ func TestProviderBreakerWorkspaceDeletionIsExplicit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(handler), "DeleteProviderBreakersForWorkspace(ctx, requester.WorkspaceID)") {
+	if !strings.Contains(string(handler), "DeleteProviderBreakersForWorkspace(ctx, wsID)") {
 		t.Fatal("workspace deletion graph must run the provider_breaker teardown query")
 	}
 }
@@ -98,6 +98,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"agent_invocation_target":            workspaceDelete,
 	"agent_preset":                       workspaceDelete,
 	"agent_runtime":                      workspaceDelete,
+	"data_encryption_key":                workspaceDeleteKeep, // Global data keys, not workspace-owned.
 	"agent_skill":                        workspaceDelete,
 	"agent_task_event":                   workspaceDelete,
 	"agent_task_queue":                   workspaceDelete,
@@ -128,6 +129,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"channel_user_binding":               workspaceDelete,
 	"chat_attention_item":                workspaceDelete, // no FK; removed by workspace_id in DeleteWorkspaceCommunicationRoots.
 	"chat_attention_mark":                workspaceDelete, // no workspace_id; keyed by chain root session, removed with the sessions.
+	"chat_turn_outcome":                  workspaceDelete, // CHE-4149 soft workspace reference; removed in DeleteWorkspaceCommunicationRoots.
 	"chat_draft_restore":                 workspaceDelete,
 	"chat_message":                       workspaceDelete,
 	"chat_pinned_agent":                  workspaceDelete,
@@ -135,7 +137,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"chat_submission_receipt":            workspaceDelete,
 	"chat_wakeup":                        workspaceDelete,
 	"chat_wakeup_fork_conversion":        workspaceDeleteKeep, // CHE-10195 audit record of migration 99zzz00, no workspace_id.
-	"chat_wakeup_fork_saved":             workspaceDeleteKeep, // CHE-10195 recovery copy of fork rows, emptied by the 99zzz00 down; has workspace_id, no FK.
+	"chat_wakeup_fork_saved":             workspaceDelete,     // CHE-10195 recovery copy contains workspace data; teardown removes it by workspace_id.
 	"chat_wakeup_fork_saved_input":       workspaceDeleteKeep, // CHE-10195 prior message_kind of wakeup input rows, no workspace_id.
 	"client_usage_daily":                 workspaceDeleteDetach,
 	"comment":                            workspaceDelete,
@@ -148,6 +150,24 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"daemon_connection":                  workspaceDelete,
 	"daemon_token":                       workspaceDelete,
 	"dashboard_range_view":               workspaceDelete,
+	"decision_action":                    workspaceDeleteWorker,
+	"decision_agent_notice":              workspaceDeleteWorker,
+	"decision_agent_reliance":            workspaceDeleteWorker,
+	"decision_agent_scope":               workspaceDeleteWorker,
+	"decision_agent_settlement":          workspaceDeleteWorker,
+	"decision_agent_undo":                workspaceDeleteWorker,
+	"decision_answer":                    workspaceDeleteWorker,
+	"decision_bound_write":               workspaceDeleteWorker,
+	"decision_class_change":              workspaceDeleteWorker,
+	"decision_expiry_digest":             workspaceDelete,
+	"decision_expiry_digest_request":     workspaceDeleteWorker,
+	"decision_intent":                    workspaceDeleteWorker,
+	"decision_intent_target":             workspaceDeleteWorker,
+	"decision_request":                   workspaceDeleteWorker,
+	"decision_wait":                      workspaceDelete,
+	"decision_wake_event":                workspaceDeleteWorker,
+	"decision_wake_receipt":              workspaceDeleteWorker,
+	"decision_worker_lease":              workspaceDeleteKeep, // Global decision worker lease, not workspace-owned.
 	"dingtalk_group_presence":            workspaceDelete,
 	"dingtalk_bot_identity":              workspaceDelete,
 	"dingtalk_group_route":               workspaceDelete,
@@ -220,6 +240,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"issue_blocker":                      workspaceDelete,
 	"issue_dependency":                   workspaceDelete,
 	"issue_description_collab_state":     workspaceDelete,
+	"issue_description_collab_revision":  workspaceDelete, // no FK; removed by workspace_id in DeleteWorkspaceIssueRoots.
 	"issue_label":                        workspaceDelete,
 	"issue_property":                     workspaceDelete,
 	"issue_pr_automation":                workspaceDelete,
@@ -233,6 +254,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"issue_source_context_object_intent": workspaceDeleteSettle,
 	"issue_search_text":                  workspaceDelete, // CHE-2943 derived; the issue delete trigger removes it, no FK.
 	"issue_status":                       workspaceDelete,
+	"issue_idle_guard":                   workspaceDelete, // issue and workspace FKs cascade on workspace teardown.
 	"issue_workflow":                     workspaceDelete,
 	"issue_workflow_lint_override":       workspaceDelete,
 	"issue_subscriber":                   workspaceDelete,
@@ -257,20 +279,24 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"browser_profile_agent":              workspaceDelete,
 	"browser_profile_member":             workspaceDelete,
 	"review_admission_deferral":          workspaceDeleteKeep, // no workspace_id; rows expire after 24 h (CHE-4650)
+	"silence_alert_receipt":              workspaceDelete,     // no FK; task_id rows removed in DeleteTaskBatch.
 	"host_sample":                        workspaceDeleteKeep, // host telemetry keyed by daemon_id, no workspace_id; outlives workspaces by design
 	"host_sample_hourly":                 workspaceDeleteKeep, // hourly rollup of host_sample; same reason
 	"agent_mcp_server":                   workspaceDelete,
+	"wakeup_definition_activation":       workspaceDeleteKeep, // Global backfill progress, not workspace-owned.
 	"wakeup_aggregate_budget":            workspaceDelete,
 	"wakeup_aggregate_reservation":       workspaceDelete,
 	"wakeup_scoped_event":                workspaceDelete,
 	"workspace_mcp_server":               workspaceDelete,
 	"notification_channel_preference":    workspaceDelete,
+	"workspace_object_purge":             workspaceDeleteSettle, // Durable purge intent for the deleted workspace's stored objects.
 	"notification_preference":            workspaceDelete,
 	"personal_access_token":              workspaceDeleteKeep,
 	"passkey_assertion_challenge":        workspaceDeleteKeep,
 	"passkey_enroll_ceremony":            workspaceDeleteKeep,
 	"passkey_enroll_limit":               workspaceDeleteKeep,
 	"passkey_event":                      workspaceDeleteKeep,
+	"user_passkey":                       workspaceDeleteKeep, // User-owned credential shared across workspaces.
 	"pinned_item":                        workspaceDelete,
 	"plugin_installation":                workspaceDelete,
 	"plugin_hook_schedule":               workspaceDelete,
@@ -342,6 +368,8 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"vcs_connection":                     workspaceDelete,
 	"vcs_pull_request":                   workspaceDelete,
 	"verification_code":                  workspaceDeleteKeep,
+	"account_deletion":                   workspaceDeleteKeep, // Account-scoped deletion audit, not workspace-owned.
+	"verification_code_lockout":          workspaceDeleteKeep,
 	"webhook_delivery":                   workspaceDelete,
 	"workflow_webhook_endpoint":          workspaceDelete, // CHE-2031 inbound webhook guard; no FK.
 	"workflow_webhook_event":             workspaceDelete, // CHE-2031
@@ -497,7 +525,12 @@ WHERE table_schema = 'public'
 }
 
 func TestDecisionWorkspaceDeletionRemainsWorkerOwned(test *testing.T) {
-	for _, table := range []string{"decision_action", "decision_agent_scope", "decision_answer", "decision_bound_write", "decision_class_change", "decision_intent", "decision_intent_target", "decision_request", "decision_wake_event", "decision_wake_receipt"} {
+	for _, table := range []string{
+		"decision_action", "decision_agent_notice", "decision_agent_reliance", "decision_agent_scope",
+		"decision_agent_settlement", "decision_agent_undo", "decision_answer", "decision_bound_write",
+		"decision_class_change", "decision_expiry_digest_request",
+		"decision_intent", "decision_intent_target", "decision_request", "decision_wake_event", "decision_wake_receipt",
+	} {
 		if workspaceDeletionManifest[table] != workspaceDeleteWorker {
 			test.Errorf("%s must leave orphan cleanup to the decision worker", table)
 		}

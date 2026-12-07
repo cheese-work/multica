@@ -19,13 +19,16 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/agentsecret"
 	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/attribution"
 	"github.com/multica-ai/multica/server/internal/chattitle"
 	"github.com/multica-ai/multica/server/internal/commentguard"
+	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/dmnotify"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/featureflags"
+	"github.com/multica-ai/multica/server/internal/fieldlimit"
 	"github.com/multica-ai/multica/server/internal/inbox"
 	"github.com/multica-ai/multica/server/internal/issuestatus"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
@@ -73,6 +76,9 @@ type TaskService struct {
 	// afterRecoveryFence runs once a writer has renewed its claim and has not
 	// yet dispatched; nil in production.
 	afterRecoveryFence func(context.Context)
+	// ReadSelector routes the reads that opt into eventual consistency to the
+	// read replica when one is configured. Nil keeps them on Queries.
+	ReadSelector *dbreader.Selector
 	// PRSnapshotsEnabled reports whether the server can refresh GitHub check snapshots.
 	PRSnapshotsEnabled bool
 	// MergeFacts is the facts source every wakeup service built on this task
@@ -103,6 +109,9 @@ type TaskService struct {
 	// BackgroundNoAgent maps a task purpose to the path that runs when the
 	// job's chain ends without an output. Nil: the job has no such path.
 	BackgroundNoAgent map[string]BackgroundNoAgentPath
+	// AgentSecrets seals the per-task MCP overlay before it is stored. Nil
+	// keeps it plaintext (no agent secret key configured).
+	AgentSecrets *agentsecret.Codec
 	// EmptyClaim caches "this runtime has no queued task" so the daemon
 	// poll path can skip a Postgres scan on the steady-state empty case.
 	// Optional — a nil cache disables the fast path and every claim
@@ -272,6 +281,13 @@ const (
 	// stretching this global crash-recovery window.
 	claimResponseRecoveryWindow = 90 * time.Second
 	prepareLeaseDuration        = 45 * time.Second
+	// DispatchDeliveryWindow bounds how long a claim generation may keep being
+	// redelivered after it was first dispatched (GH #12028). Redelivery
+	// refreshes dispatched_at, so the sweeper's dispatch timeout alone never
+	// fires for a task whose claim responses keep getting lost; past this
+	// window reclaim stops and FailUndeliveredDispatchedTasks fails the task
+	// with a visible reason (and the usual auto-retry).
+	DispatchDeliveryWindow = 10 * time.Minute
 )
 
 func (s *TaskService) trackTaskForReclaim(task db.AgentTaskQueue, checkAfter time.Time) {
@@ -395,11 +411,13 @@ func (s *TaskService) BuildCommentTriggerSummary(ctx context.Context, workspaceI
 // overlay is a pure function of (originator, agent); re-stamping it alongside
 // originator_user_id keeps the coalescing run's connected-app capabilities and
 // audit attribution consistent with the latest trigger comment's originator
-// instead of the task's original one. Fails soft to empty (same as the enqueue
-// path) so a transient Composio hiccup never blocks the merge.
-func (s *TaskService) BuildRuntimeMCPOverlayForMerge(ctx context.Context, originatorUserID pgtype.UUID, agent db.Agent) (overlay, connectedApps []byte) {
-	data := s.buildRuntimeMCPOverlay(ctx, originatorUserID, agent)
-	return data.Overlay, data.ConnectedApps
+// instead of the task's original one. A Composio failure fails soft to empty
+// (same as the enqueue path) so a transient hiccup never blocks the merge; an
+// overlay that cannot be sealed is returned as an error so the merge does not
+// replace the task's stored overlay with nothing.
+func (s *TaskService) BuildRuntimeMCPOverlayForMerge(ctx context.Context, originatorUserID pgtype.UUID, agent db.Agent) (overlay, connectedApps []byte, err error) {
+	data, err := s.buildRuntimeMCPOverlay(ctx, originatorUserID, agent)
+	return data.Overlay, data.ConnectedApps, err
 }
 
 func NewTaskService(q *db.Queries, tx TxStarter, hub *realtime.Hub, bus *events.Bus, wakeups ...TaskWakeupNotifier) *TaskService {
@@ -457,25 +475,32 @@ type preparedRuntimeMCPOverlay struct {
 	data             runtimeMCPOverlayData
 }
 
-func (s *TaskService) runtimeMCPOverlayForEnqueue(ctx context.Context, originatorUserID pgtype.UUID, agent db.Agent, prepared *preparedRuntimeMCPOverlay) runtimeMCPOverlayData {
+func (s *TaskService) runtimeMCPOverlayForEnqueue(ctx context.Context, originatorUserID pgtype.UUID, agent db.Agent, prepared *preparedRuntimeMCPOverlay) (runtimeMCPOverlayData, error) {
 	if prepared == nil {
 		return s.buildRuntimeMCPOverlay(ctx, originatorUserID, agent)
 	}
 	if prepared.agentID != agent.ID || prepared.originatorUserID != originatorUserID {
-		return runtimeMCPOverlayData{}
+		return runtimeMCPOverlayData{}, nil
 	}
-	return prepared.data
+	return prepared.data, nil
 }
 
 // buildRuntimeMCPOverlay computes the optional per-task Composio MCP overlay.
 // Enqueue paths call this BEFORE inserting the queued row so the daemon cannot
 // claim a task during the network round-trip to Composio and miss the overlay.
-func (s *TaskService) buildRuntimeMCPOverlay(ctx context.Context, originatorUserID pgtype.UUID, agent db.Agent) runtimeMCPOverlayData {
+//
+// A Composio failure is soft: the task runs without the overlay. An overlay
+// that was built but cannot be sealed (the data key table holds keys, yet
+// none is loaded in this process) is returned as an error instead: storing
+// it in plaintext is not allowed, and dropping it would silently run the task
+// without the apps its originator connected. Callers fail the enqueue (the
+// error is retryable, see agentsecret.Retryable).
+func (s *TaskService) buildRuntimeMCPOverlay(ctx context.Context, originatorUserID pgtype.UUID, agent db.Agent) (runtimeMCPOverlayData, error) {
 	if s == nil || s.Composio == nil {
-		return runtimeMCPOverlayData{}
+		return runtimeMCPOverlayData{}, nil
 	}
 	if !featureflags.ComposioMCPAppsEnabled(ctx, s.FeatureFlags) {
-		return runtimeMCPOverlayData{}
+		return runtimeMCPOverlayData{}, nil
 	}
 	result, err := s.Composio.BuildTaskOverlay(ctx, originatorUserID, agent)
 	if err != nil {
@@ -484,16 +509,24 @@ func (s *TaskService) buildRuntimeMCPOverlay(ctx context.Context, originatorUser
 			"agent_id", util.UUIDToString(agent.ID),
 			"error", err,
 		)
-		return runtimeMCPOverlayData{}
+		return runtimeMCPOverlayData{}, nil
 	}
 	if len(result.MCPOverlay) == 0 {
 		slog.Debug("runtime mcp overlay: no composio overlay for task",
 			"originator_user_id", util.UUIDToString(originatorUserID),
 			"agent_id", util.UUIDToString(agent.ID),
 		)
-		return runtimeMCPOverlayData{}
+		return runtimeMCPOverlayData{}, nil
 	}
-	data := runtimeMCPOverlayData{Overlay: result.MCPOverlay}
+	overlay, err := s.AgentSecrets.SealJSON(agentsecret.FieldTaskRuntimeMcpOverlay, agent.WorkspaceID, result.MCPOverlay)
+	if err != nil {
+		slog.Error("runtime mcp overlay: seal failed; refusing to enqueue without it",
+			"agent_id", util.UUIDToString(agent.ID),
+			"error", err,
+		)
+		return runtimeMCPOverlayData{}, fmt.Errorf("seal runtime mcp overlay: %w", err)
+	}
+	data := runtimeMCPOverlayData{Overlay: overlay}
 	if len(result.ConnectedApps) > 0 {
 		raw, err := json.Marshal(result.ConnectedApps)
 		if err != nil {
@@ -502,11 +535,11 @@ func (s *TaskService) buildRuntimeMCPOverlay(ctx context.Context, originatorUser
 				"agent_id", util.UUIDToString(agent.ID),
 				"error", err,
 			)
-			return data
+			return data, nil
 		}
 		data.ConnectedApps = raw
 	}
-	return data
+	return data, nil
 }
 
 // resolveOriginatorFromTriggerComment returns the top-of-chain HUMAN user
@@ -1113,11 +1146,16 @@ func (s *TaskService) captureTaskCancelled(ctx context.Context, task db.AgentTas
 // costUSDTicks is the provider's own price for this usage in 1e-10 USD, or 0
 // when it reported none — the metrics layer prefers it over its rate table.
 func (s *TaskService) CaptureTaskUsage(ctx context.Context, task db.AgentTaskQueue, provider, model string, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUSDTicks int64) {
+	s.CaptureTaskUsageWithCacheWrite1h(ctx, task, provider, model, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, nil, costUSDTicks)
+}
+
+func (s *TaskService) CaptureTaskUsageWithCacheWrite1h(ctx context.Context, task db.AgentTaskQueue, provider, model string, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens int64, cacheWrite1hTokens *int64, costUSDTicks int64) {
 	if s.Metrics == nil {
 		return
 	}
 	source, runtimeMode, _ := s.taskMetricsContext(ctx, task)
-	s.Metrics.RecordLLMUsage(source, runtimeMode, provider, model, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUSDTicks)
+	s.Metrics.RecordLLMUsageWithCacheWrite1h(source, runtimeMode, provider, model, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cacheWrite1hTokens, costUSDTicks)
+	s.Metrics.RecordLoadSmoothingUsage(provider, time.Now(), inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
 }
 
 func (s *TaskService) CaptureQueuedExpiredTasks(ctx context.Context, tasks []db.AgentTaskQueue) {
@@ -1477,10 +1515,14 @@ func (s *TaskService) prepareCommentTriggerRuntimeMCPOverlay(ctx context.Context
 	if err != nil {
 		return nil, err
 	}
+	overlay, err := s.buildRuntimeMCPOverlay(ctx, attr.UserID, agent)
+	if err != nil {
+		return nil, err
+	}
 	return &preparedRuntimeMCPOverlay{
 		agentID:          agent.ID,
 		originatorUserID: attr.UserID,
-		data:             s.buildRuntimeMCPOverlay(ctx, attr.UserID, agent),
+		data:             overlay,
 	}, nil
 }
 
@@ -1501,10 +1543,14 @@ func (s *TaskService) PrepareIssueRunOverlay(ctx context.Context, issue db.Issue
 	if err != nil {
 		return nil
 	}
+	overlay, err := s.buildRuntimeMCPOverlay(ctx, attr.UserID, agent)
+	if err != nil {
+		return nil
+	}
 	return &preparedRuntimeMCPOverlay{
 		agentID:          agent.ID,
 		originatorUserID: attr.UserID,
-		data:             s.buildRuntimeMCPOverlay(ctx, attr.UserID, agent),
+		data:             overlay,
 	}
 }
 
@@ -1546,7 +1592,10 @@ func (s *TaskService) hydrateDeferredChannelIssueTaskOverlay(ctx context.Context
 	if err != nil {
 		return fmt.Errorf("load agent for deferred channel issue task overlay: %w", err)
 	}
-	overlay := s.buildRuntimeMCPOverlay(ctx, task.OriginatorUserID, agent)
+	overlay, err := s.buildRuntimeMCPOverlay(ctx, task.OriginatorUserID, agent)
+	if err != nil {
+		return fmt.Errorf("deferred channel issue task overlay: %w", err)
+	}
 	if len(overlay.Overlay) == 0 {
 		return nil
 	}
@@ -1779,6 +1828,7 @@ func (s *TaskService) enqueueIssueTaskWithCommentPlan(ctx context.Context, issue
 	params.FreshRerun = pgtype.Bool{Bool: freshRerun, Valid: true}
 	var task db.AgentTaskQueue
 	txCtx, notifyAfterCommit := deferEnqueuedTaskHook(ctx)
+	txCtx, absorbedCancelled := withAbsorbedCancelledCollector(txCtx)
 	err = s.runInTx(ctx, func(qtx *db.Queries) (err error) {
 		task, err = s.insertPreparedIssueTask(txCtx, qtx, issue, params, fireAt, origin)
 		return err
@@ -1786,6 +1836,9 @@ func (s *TaskService) enqueueIssueTaskWithCommentPlan(ctx context.Context, issue
 	if err == nil {
 		notifyAfterCommit()
 		s.RecordHumanDelegation(ctx, attr)
+		if len(absorbedCancelled.tasks) > 0 {
+			s.BroadcastCancelledTasks(ctx, util.UUIDToString(issue.WorkspaceID), absorbedCancelled.tasks)
+		}
 		if !fireAt.Valid {
 			s.PublishTaskEnqueued(ctx, task)
 		}
@@ -1869,7 +1922,10 @@ func (s *TaskService) prepareIssueTaskWithQueriesAndOverlay(ctx context.Context,
 		return db.CreateAgentTaskParams{}, attribution.Result{}, err
 	}
 	originatorUserID := attr.UserID
-	runtimeMCPOverlay := s.runtimeMCPOverlayForEnqueue(ctx, originatorUserID, agent, preparedOverlay)
+	runtimeMCPOverlay, err := s.runtimeMCPOverlayForEnqueue(ctx, originatorUserID, agent, preparedOverlay)
+	if err != nil {
+		return db.CreateAgentTaskParams{}, attribution.Result{}, err
+	}
 	attrSource, attrDelegatedFrom, attrEvidenceKind, attrEvidenceRef := attributionCreateParams(attr)
 	inheritedSquadID := s.resolveInheritedSquadID(ctx, issue, issue.AssigneeID, pgtype.UUID{}, attrDelegatedFrom)
 	return db.CreateAgentTaskParams{
@@ -1958,11 +2014,21 @@ func (s *TaskService) insertPreparedIssueTask(ctx context.Context, queries *db.Q
 		if err == nil {
 			err = noteRunInserted(ctx, queries, createParams.IssueID, task.ID)
 		}
+		if err == nil && origin == OriginDerived {
+			err = signalAdmittedOverdueRun(ctx, queries, createParams.IssueID)
+		}
 		if err == nil {
 			err = recordEnqueuedRole(ctx, queries, task)
 		}
 	} else {
-		task, err = createAgentTask(ctx, queries, createParams)
+		task, err = createAgentTask(ctx, queries, createParams, origin)
+		if err == nil {
+			var absorbed []db.AgentTaskQueue
+			task, absorbed, err = absorbQueuedCommentSiblingsInTx(ctx, queries, task)
+			if err == nil {
+				recordAbsorbedCancelledTasks(ctx, absorbed)
+			}
+		}
 	}
 	// Upstream blocker release: a task admitted here consumes the pending
 	// blockers_done wakeup in the same transaction, so the scheduler cannot wake
@@ -2054,7 +2120,7 @@ func (s *TaskService) EnqueueGuardLeaderTaskInTx(ctx context.Context, queries *d
 		return db.AgentTaskQueue{}, err
 	}
 	params.TriggerSummary = pgtype.Text{String: summary, Valid: true}
-	return createAgentTask(ctx, queries, params)
+	return createAgentTask(ctx, queries, params, OriginDerived)
 }
 
 func (s *TaskService) PublishTaskEnqueued(ctx context.Context, task db.AgentTaskQueue) {
@@ -2096,10 +2162,15 @@ func (s *TaskService) enqueuePreparedInTx(ctx context.Context, queries *db.Queri
 	params.RuntimeID = agent.RuntimeID
 	params.TriggerSummary = s.buildCommentTriggerSummary(ctx, queries, issue.WorkspaceID, params.TriggerCommentID)
 	gate.Apply(&params)
-	task, err := createAgentTask(ctx, queries, params)
+	task, err := createAgentTask(ctx, queries, params, origin)
 	if err != nil {
 		return task, err
 	}
+	task, absorbed, err := absorbQueuedCommentSiblingsInTx(ctx, queries, task)
+	if err != nil {
+		return db.AgentTaskQueue{}, err
+	}
+	recordAbsorbedCancelledTasks(ctx, absorbed)
 	// A task admitted here consumes the pending blockers_done release in the
 	// same transaction (R16-2), like insertPreparedIssueTask.
 	if origin != OriginNamed {
@@ -2169,6 +2240,7 @@ func (s *TaskService) enqueueMentionTaskWithCommentPlan(ctx context.Context, iss
 		trigger = "squad leader callback"
 	}
 	var task db.AgentTaskQueue
+	txCtx, absorbedCancelled := withAbsorbedCancelledCollector(ctx)
 	if workflowHandoff {
 		// A stage handoff is a deferred row beside an occupied leader slot; it
 		// has its own transaction and de-dup (workflow_squad_handoff.go).
@@ -2176,16 +2248,19 @@ func (s *TaskService) enqueueMentionTaskWithCommentPlan(ctx context.Context, iss
 	} else {
 		err = s.runInTx(ctx, func(qtx *db.Queries) error {
 			var err error
-			task, err = s.enqueuePreparedInTx(ctx, qtx, issue, params, origin, trigger)
+			task, err = s.enqueuePreparedInTx(txCtx, qtx, issue, params, origin, trigger)
 			return err
 		})
 	}
 	if err == nil {
 		// After commit: the hook reads the row through the pool.
 		notifyTaskEnqueued(ctx, task)
+		if len(absorbedCancelled.tasks) > 0 {
+			s.BroadcastCancelledTasks(ctx, util.UUIDToString(issue.WorkspaceID), absorbedCancelled.tasks)
+		}
 	}
 	if err != nil {
-		if isDuplicatePendingTaskErr(err) {
+		if isDuplicatePendingTaskErr(err) || errors.Is(err, ErrDuplicatePendingTask) {
 			slog.Debug("mention task enqueue coalesced: pending task already exists", "issue_id", util.UUIDToString(issue.ID), "agent_id", util.UUIDToString(agentID))
 			return db.AgentTaskQueue{}, ErrDuplicatePendingTask
 		}
@@ -2219,12 +2294,12 @@ func (s *TaskService) enqueueMentionTaskWithQueriesAndOverlay(ctx context.Contex
 		return db.AgentTaskQueue{}, attribution.Result{}, err
 	}
 	params.TriggerSummary = s.buildCommentTriggerSummary(ctx, queries, issue.WorkspaceID, params.TriggerCommentID)
-	task, err := createAgentTask(ctx, queries, params)
+	task, err := createAgentTask(ctx, queries, params, origin)
 	if err == nil {
 		notifyTaskEnqueued(ctx, task)
 	}
 	if err != nil {
-		if isDuplicatePendingTaskErr(err) {
+		if isDuplicatePendingTaskErr(err) || errors.Is(err, ErrDuplicatePendingTask) {
 			slog.Debug("mention task enqueue coalesced: pending task already exists", "issue_id", util.UUIDToString(issue.ID), "agent_id", util.UUIDToString(agentID))
 			return db.AgentTaskQueue{}, attribution.Result{}, ErrDuplicatePendingTask
 		}
@@ -2297,7 +2372,10 @@ func (s *TaskService) prepareMentionTaskWithQueriesAndOverlay(ctx context.Contex
 		return db.CreateAgentTaskParams{}, attribution.Result{}, err
 	}
 	originatorUserID := attr.UserID
-	runtimeMCPOverlay := s.runtimeMCPOverlayForEnqueue(ctx, originatorUserID, agent, preparedOverlay)
+	runtimeMCPOverlay, err := s.runtimeMCPOverlayForEnqueue(ctx, originatorUserID, agent, preparedOverlay)
+	if err != nil {
+		return db.CreateAgentTaskParams{}, attribution.Result{}, err
+	}
 	attrSource, attrDelegatedFrom, attrEvidenceKind, attrEvidenceRef := attributionCreateParams(attr)
 	resolvedSquadID := s.resolveInheritedSquadID(ctx, issue, agentID, squadID, attrDelegatedFrom)
 	params := db.CreateAgentTaskParams{
@@ -2479,7 +2557,10 @@ func (s *TaskService) enqueueQuickCreateTask(ctx context.Context, workspaceID, r
 		return db.AgentTaskQueue{}, err
 	}
 	attrSource, _, attrEvidenceKind, attrEvidenceRef := attributionCreateParams(attr)
-	runtimeMCPOverlay := s.buildRuntimeMCPOverlay(ctx, requesterID, agent)
+	runtimeMCPOverlay, err := s.buildRuntimeMCPOverlay(ctx, requesterID, agent)
+	if err != nil {
+		return db.AgentTaskQueue{}, err
+	}
 	taskID := dbid.NewV7()
 	createParams := db.CreateQuickCreateTaskParams{
 		ID:                   taskID,
@@ -2603,7 +2684,10 @@ func (s *TaskService) RetrySourceContextQuickCreate(ctx context.Context, workspa
 	} else if held {
 		return nil, ErrSourceContextRetryProviderHeld
 	}
-	overlay := s.buildRuntimeMCPOverlay(ctx, requesterID, agent)
+	overlay, err := s.buildRuntimeMCPOverlay(ctx, requesterID, agent)
+	if err != nil {
+		return nil, err
+	}
 
 	tx, err := s.TxStarter.Begin(ctx)
 	if err != nil {
@@ -2750,10 +2834,14 @@ func (s *TaskService) PrepareChatTaskEnqueue(
 		return PreparedChatTaskEnqueue{}, err
 	}
 	attrSource, _, attrEvidenceKind, _ := attributionCreateParams(attr)
+	runtimeOverlay, err := s.buildRuntimeMCPOverlay(ctx, initiatorUserID, agent)
+	if err != nil {
+		return PreparedChatTaskEnqueue{}, err
+	}
 	return PreparedChatTaskEnqueue{
 		accountableUser: attr.AccountableUserID,
 		attrSource:      attrSource, attrEvidenceKind: attrEvidenceKind,
-		runtimeOverlay: s.buildRuntimeMCPOverlay(ctx, initiatorUserID, agent),
+		runtimeOverlay: runtimeOverlay,
 	}, nil
 }
 
@@ -3274,7 +3362,11 @@ type DirectChatSendPlan struct {
 func (s *TaskService) PlanDirectChatSend(ctx context.Context, sessionID pgtype.UUID, agent db.Agent, initiatorUserID pgtype.UUID) (DirectChatSendPlan, error) {
 	// Build the per-task Composio overlay before the transaction — it can do
 	// network I/O and must not run with a DB transaction open.
-	plan := DirectChatSendPlan{overlay: s.buildRuntimeMCPOverlay(ctx, initiatorUserID, agent)}
+	overlay, err := s.buildRuntimeMCPOverlay(ctx, initiatorUserID, agent)
+	if err != nil {
+		return DirectChatSendPlan{}, err
+	}
+	plan := DirectChatSendPlan{overlay: overlay}
 
 	// Full attribution for the chat sender, resolved before the tx (the policy read
 	// + fallback must not run with a transaction open) — the same direct_human stamp
@@ -3408,7 +3500,7 @@ func (s *TaskService) SendDirectChatMessageTx(
 			// this stamp keep text-only skill hints. Retries copy the task context.
 			// A string-to-string map has no fallible JSON encoders.
 			chatContext, _ := json.Marshal(map[string]string{"chat_input_actor_type": uploaderType})
-			task, err = qtx.CreateChatTask(ctx, db.CreateChatTaskParams{
+			taskParams := db.CreateChatTaskParams{
 				Context:              chatContext,
 				ID:                   dbid.NewV7(),
 				AgentID:              session.AgentID,
@@ -3424,7 +3516,17 @@ func (s *TaskService) SendDirectChatMessageTx(
 				OriginatorSource:     attrSource,
 				TriggerEvidenceKind:  attrEvidenceKind,
 				TriggerEvidenceRefID: attrEvidenceRef,
-			})
+			}
+			if isCompact {
+				route, err := routeCompaction(ctx, qtx, currentSession)
+				if err != nil {
+					return fmt.Errorf("route manual compaction: %w", err)
+				}
+				if err := route.applyTo(&taskParams, currentSession); err != nil {
+					return fmt.Errorf("apply manual compaction route: %w", err)
+				}
+			}
+			task, err = qtx.CreateChatTask(ctx, taskParams)
 			if err != nil {
 				return fmt.Errorf("create direct chat task: %w", err)
 			}
@@ -3530,7 +3632,7 @@ func (s *TaskService) SendDirectChatMessageTx(
 					return fmt.Errorf("list bound chat attachments for title: %w", err)
 				}
 				if len(attachments) > 0 {
-					title := chattitle.Derive(attachments[0].Filename)
+					title := chattitle.DeriveFromFilename(attachments[0].Filename)
 					if title != "" {
 						if _, err := qtx.InitializeChatSessionMediaTitle(ctx, db.InitializeChatSessionMediaTitleParams{
 							ID: session.ID, MessageID: msg.ID, Title: title,
@@ -3972,6 +4074,10 @@ type CancelTaskOptions struct {
 	// agent or squad. A handoff that stops its previous assignee's runs sets it,
 	// because the issue can be handed back before the cancellation lands.
 	UnlessAssignee TaskAssignee
+	// ClaimGeneration, when set, cancels only if the task is still the
+	// unstarted dispatch generation a claim handler is settling; otherwise the
+	// cancel fails with ErrClaimGenerationSuperseded and changes nothing.
+	ClaimGeneration *ClaimGenerationFence
 	// UserInitiated distinguishes the issue UI/API cancel action from automatic
 	// server repairs. An explicit user cancellation terminally acknowledges any
 	// delegated-failure recovery signal planned into the task; automatic
@@ -4000,6 +4106,19 @@ func (s *TaskService) CancelTask(ctx context.Context, taskID pgtype.UUID) (*db.A
 // automatic server cancellation, it terminally acknowledges any delegated-
 // failure recovery signal carried by the task so the sweeper respects the
 // user's decision instead of recreating the task.
+// CancelClaimedTask cancels a task a claim handler rejected before launch,
+// fenced on the exact claim generation it was handed (see ClaimGenerationFence).
+func (s *TaskService) CancelClaimedTask(ctx context.Context, task db.AgentTaskQueue) (*db.AgentTaskQueue, error) {
+	result, err := s.CancelTaskWithResult(ctx, task.ID, CancelTaskOptions{
+		ClientSupportsDraftRestore: true,
+		ClaimGeneration:            claimGenerationOf(task),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &result.Task, nil
+}
+
 func (s *TaskService) CancelTaskByUser(ctx context.Context, taskID pgtype.UUID, actor TaskCancellationActor) (*db.AgentTaskQueue, error) {
 	result, err := s.CancelTaskWithResult(ctx, taskID, CancelTaskOptions{
 		ClientSupportsDraftRestore: true,
@@ -4091,6 +4210,9 @@ func (s *TaskService) CancelTaskWithResult(ctx context.Context, taskID pgtype.UU
 		// session, and a queued follow-up can resume that older session.
 		err = s.runInTx(ctx, func(qtx *db.Queries) error {
 			if err := lockChatSessionForTaskWrite(ctx, qtx, taskID); err != nil {
+				return err
+			}
+			if err := lockClaimGeneration(ctx, qtx, taskID, opts.ClaimGeneration); err != nil {
 				return err
 			}
 			var (
@@ -4880,7 +5002,10 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 		getAgentMs = time.Since(t0).Milliseconds()
 		if err != nil {
 			outcome = "error_get_agent"
-			return fmt.Errorf("agent not found: %w", err)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("agent not found: %w", err)
+			}
+			return fmt.Errorf("lock agent for task claim: %w", err)
 		}
 		claimRuntimeID := runtimeID
 		if !claimRuntimeID.Valid {
@@ -5105,6 +5230,11 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 		}
 
 		claimedTask := task
+		decisionDetail.shadowProvider = agent.Name
+		if provider, ok := ResolveModelProvider(agent.Model.String); ok {
+			decisionDetail.shadowProvider = provider
+		}
+		decisionDetail.shadowClass = shadowTaskClass(task)
 		claimed = &claimedTask
 		return nil
 	})
@@ -5200,10 +5330,11 @@ func (s *TaskService) ClaimTaskForRuntime(ctx context.Context, runtimeID pgtype.
 	if due := s.ReclaimCheck.DueRuntimeIDs(ctx, []string{runtimeKey}, checkStarted); len(due) > 0 {
 		reclaimCheckAfter := time.Now().Add(claimResponseRecoveryWindow + ReclaimCheckHintSafetyMargin)
 		staleRow, err := s.Queries.ReclaimStaleDispatchedTaskForRuntime(ctx, db.ReclaimStaleDispatchedTaskForRuntimeParams{
-			RuntimeID:         runtimeID,
-			ClaimRecoverySecs: claimResponseRecoveryWindow.Seconds(),
-			PrepareLeaseSecs:  prepareLeaseDuration.Seconds(),
-			RuntimeStaleSecs:  RuntimeClaimFreshnessSeconds,
+			RuntimeID:          runtimeID,
+			ClaimRecoverySecs:  claimResponseRecoveryWindow.Seconds(),
+			PrepareLeaseSecs:   prepareLeaseDuration.Seconds(),
+			DeliveryWindowSecs: DispatchDeliveryWindow.Seconds(),
+			RuntimeStaleSecs:   RuntimeClaimFreshnessSeconds,
 		})
 		if err == nil {
 			stale := db.AgentTaskQueue(staleRow) // the query's row struct mirrors the table
@@ -5394,6 +5525,44 @@ func (e *ClaimDeliveryAuthzError) Error() string {
 // identity fields from the locked rows before the token is inserted. It
 // returns a *ClaimDeliveryAuthzError to reject delivery (every other error
 // rolls the claim back like any other finalize failure).
+// ErrClaimGenerationSuperseded is returned when a claim handler acts on a
+// claim generation the task has since left (it was redelivered, requeued, or
+// started): the handler's response is stale, so it must neither carry a token
+// nor settle the task.
+var ErrClaimGenerationSuperseded = errors.New("task claim generation superseded")
+
+// ClaimGenerationFence identifies one dispatch of a task: dispatched_at changes
+// on every claim and redelivery, so it names the generation a handler holds.
+type ClaimGenerationFence struct {
+	RuntimeID    pgtype.UUID
+	DispatchedAt pgtype.Timestamptz
+}
+
+func claimGenerationOf(task db.AgentTaskQueue) *ClaimGenerationFence {
+	return &ClaimGenerationFence{RuntimeID: task.RuntimeID, DispatchedAt: task.DispatchedAt}
+}
+
+// lockClaimGeneration holds the task row FOR SHARE for the rest of the
+// transaction if it is still the fenced, unstarted dispatch generation, so a
+// concurrent redelivery or StartTask waits for this transaction. A nil fence
+// is a no-op.
+func lockClaimGeneration(ctx context.Context, qtx *db.Queries, taskID pgtype.UUID, fence *ClaimGenerationFence) error {
+	if fence == nil {
+		return nil
+	}
+	if _, err := qtx.LockTaskClaimGeneration(ctx, db.LockTaskClaimGenerationParams{
+		TaskID:       taskID,
+		RuntimeID:    fence.RuntimeID,
+		DispatchedAt: fence.DispatchedAt,
+	}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrClaimGenerationSuperseded
+		}
+		return fmt.Errorf("lock task claim generation: %w", err)
+	}
+	return nil
+}
+
 func (s *TaskService) FinalizeTaskClaim(
 	ctx context.Context,
 	task db.AgentTaskQueue,
@@ -5413,6 +5582,11 @@ func (s *TaskService) FinalizeTaskClaim(
 			if err := authorize(qtx, &token); err != nil {
 				return fmt.Errorf("authorize claim delivery: %w", err)
 			}
+		}
+		// Taken after authorize so the agent row is still locked before the
+		// task row, the order the comment-receipt CAS below already uses.
+		if err := lockClaimGeneration(ctx, qtx, task.ID, claimGenerationOf(task)); err != nil {
+			return err
 		}
 		if _, err := qtx.CreateTaskToken(ctx, token); err != nil {
 			return fmt.Errorf("create task token: %w", err)
@@ -5553,7 +5727,7 @@ func (s *TaskService) RequeueTaskAfterClaimFailure(ctx context.Context, task db.
 // so a daemon can tell "this server acknowledged nothing" from "this server does
 // not know the field at all".
 func (s *TaskService) ClaimTasksForRuntimes(ctx context.Context, runtimeIDs []pgtype.UUID, maxTasks int, forceRecheckRuntimeIDs ...pgtype.UUID) ([]db.AgentTaskQueue, []string, error) {
-	return s.ClaimTasksForRuntimesWithNonDMLimit(ctx, runtimeIDs, maxTasks, nil, forceRecheckRuntimeIDs...)
+	return s.ClaimTasksForRuntimesWithNonDMLimitAndRecovery(ctx, runtimeIDs, maxTasks, nil, nil, forceRecheckRuntimeIDs...)
 }
 
 // isDMTask reports whether a task is a DM run for reserved_chat_slots: a chat
@@ -5576,13 +5750,37 @@ func (s *TaskService) isDMTask(ctx context.Context, task db.AgentTaskQueue) bool
 	return delivery.ChatType != "group"
 }
 
+// UndeliveredClaimRecovery is a daemon's report that it may have lost a claim
+// response (GH #12028). HeldTaskIDs is every task the daemon holds; RuntimeIDs
+// is the subset of the claimed runtimes pinned to that daemon, so no other
+// process can hold their dispatched rows.
+type UndeliveredClaimRecovery struct {
+	RuntimeIDs  []pgtype.UUID
+	HeldTaskIDs []pgtype.UUID
+}
+
 // ClaimTasksForRuntimesWithNonDMLimit is ClaimTasksForRuntimes with the daemon's
 // reserved_chat_slots budget: at most *maxNonDMTasks of the claimed tasks may be
 // non-chat tasks, the rest of maxTasks goes to DM (chat) tasks only. nil means
 // no limit and is exactly ClaimTasksForRuntimes. Reclaimed stale tasks were
 // already dispatched, so they are returned regardless but count against the
 // budget.
-func (s *TaskService) ClaimTasksForRuntimesWithNonDMLimit(ctx context.Context, runtimeIDs []pgtype.UUID, maxTasks int, maxNonDMTasks *int, forceRecheckRuntimeIDs ...pgtype.UUID) (polled []db.AgentTaskQueue, forceRechecked []string, pollErr error) {
+func (s *TaskService) ClaimTasksForRuntimesWithNonDMLimit(ctx context.Context, runtimeIDs []pgtype.UUID, maxTasks int, maxNonDMTasks *int, forceRecheckRuntimeIDs ...pgtype.UUID) ([]db.AgentTaskQueue, []string, error) {
+	return s.ClaimTasksForRuntimesWithNonDMLimitAndRecovery(ctx, runtimeIDs, maxTasks, maxNonDMTasks, nil, forceRecheckRuntimeIDs...)
+}
+
+// ClaimTasksForRuntimesWithRecovery is ClaimTasksForRuntimes plus an optional
+// step 2a: when recovery is non-nil, every dispatched, never-started task on
+// recovery.RuntimeIDs that the daemon does not hold is redelivered at once,
+// ahead of the time-based stale reclaim, instead of after the 90s recovery
+// window. A nil recovery is exactly ClaimTasksForRuntimes.
+func (s *TaskService) ClaimTasksForRuntimesWithRecovery(ctx context.Context, runtimeIDs []pgtype.UUID, maxTasks int, recovery *UndeliveredClaimRecovery, forceRecheckRuntimeIDs ...pgtype.UUID) ([]db.AgentTaskQueue, []string, error) {
+	return s.ClaimTasksForRuntimesWithNonDMLimitAndRecovery(ctx, runtimeIDs, maxTasks, nil, recovery, forceRecheckRuntimeIDs...)
+}
+
+// ClaimTasksForRuntimesWithNonDMLimitAndRecovery combines reserved_chat_slots
+// limiting with immediate undelivered-claim recovery.
+func (s *TaskService) ClaimTasksForRuntimesWithNonDMLimitAndRecovery(ctx context.Context, runtimeIDs []pgtype.UUID, maxTasks int, maxNonDMTasks *int, recovery *UndeliveredClaimRecovery, forceRecheckRuntimeIDs ...pgtype.UUID) (polled []db.AgentTaskQueue, forceRechecked []string, pollErr error) {
 	if len(runtimeIDs) == 0 || maxTasks <= 0 {
 		return nil, nil, nil
 	}
@@ -5625,15 +5823,12 @@ func (s *TaskService) ClaimTasksForRuntimesWithNonDMLimit(ctx context.Context, r
 	// promoted task would sit unclaimed until the empty key's TTL. Also emits
 	// the deferred→queued UI event and the enqueue analytics sample.
 	s.cancelSupersededDeferredRetries(ctx, uniqueIDs)
-	promoted, err := s.Queries.PromoteDueDeferredTasksForRuntimes(ctx, db.PromoteDueDeferredTasksForRuntimesParams{
-		RuntimeIds:       uniqueIDs,
-		RuntimeStaleSecs: RuntimeClaimFreshnessSeconds,
-	})
-	if isDuplicatePendingTaskErr(err) {
+	promoted, err := s.promoteDueDeferredTasks(ctx, uniqueIDs)
+	if isDuplicatePendingTaskErr(err) || errors.Is(err, errDeferredPromotionBusy) {
 		// Same tolerance as the single-runtime path, and it matters more here:
 		// one contended row would otherwise fail the claim for EVERY runtime in
 		// the batch. Promote nothing this tick and let the claim continue.
-		slog.Info("promote deferred tasks (batch): slot taken by a concurrent enqueue, skipping this tick")
+		slog.Info("promote deferred tasks (batch): concurrent work, skipping this tick")
 		promoted = nil
 	} else if err != nil {
 		s.recordClaimDecision(pgtype.UUID{}, pgtype.UUID{}, "error_promote_deferred", claimScope{claimPath: claimPathBatch}, claimDecisionDetail{})
@@ -5647,6 +5842,48 @@ func (s *TaskService) ClaimTasksForRuntimesWithNonDMLimit(ctx context.Context, r
 		)
 		s.broadcastTaskEvent(ctx, protocol.EventTaskQueued, task)
 		s.NotifyTaskEnqueued(ctx, task)
+	}
+
+	// A recovering daemon told us what it holds; step 2 must not hand any of
+	// it back either, even when its prepare lease has lapsed.
+	var heldTaskIDs []pgtype.UUID
+	if recovery != nil {
+		heldTaskIDs = recovery.HeldTaskIDs
+	}
+
+	// 2a. Redeliver what the daemon reports it never received. Not gated by
+	// ReclaimCheck: the daemon only asks after a claim whose response it may
+	// have lost, so this UPDATE runs once per such event, not per poll. Its
+	// tasks go through the same tracking as a stale reclaim below.
+	if recovery != nil && len(recovery.RuntimeIDs) > 0 {
+		recoverCheckAfter := time.Now().Add(claimResponseRecoveryWindow + ReclaimCheckHintSafetyMargin)
+		recovered, err := s.Queries.RecoverUndeliveredDispatchedTasks(ctx, db.RecoverUndeliveredDispatchedTasksParams{
+			RuntimeIds:         recovery.RuntimeIDs,
+			HeldTaskIds:        recovery.HeldTaskIDs,
+			PrepareLeaseSecs:   prepareLeaseDuration.Seconds(),
+			DeliveryWindowSecs: DispatchDeliveryWindow.Seconds(),
+			RuntimeStaleSecs:   RuntimeClaimFreshnessSeconds,
+			MaxTasks:           int32(maxTasks),
+		})
+		if err != nil {
+			s.recordClaimDecision(pgtype.UUID{}, pgtype.UUID{}, "error_reclaim_dispatched", claimScope{claimPath: claimPathBatch}, claimDecisionDetail{})
+			return nil, nil, fmt.Errorf("recover undelivered dispatched tasks: %w", err)
+		}
+		for i := range recovered {
+			s.trackTaskForReclaim(recovered[i], recoverCheckAfter)
+			claimed = append(claimed, recovered[i])
+			s.recordClaimDecision(recovered[i].AgentID, recovered[i].RuntimeID, "reclaimed_dispatched", claimScope{claimPath: claimPathBatch}, claimDecisionDetail{})
+			slog.Info("undelivered dispatched task recovered (batch)",
+				"task_id", util.UUIDToString(recovered[i].ID),
+				"runtime_id", util.UUIDToString(recovered[i].RuntimeID),
+				"agent_id", util.UUIDToString(recovered[i].AgentID),
+			)
+		}
+		if len(claimed) >= maxTasks {
+			// Same early return as a full stale reclaim below: nothing was
+			// scanned, so no forced runtime is acknowledged.
+			return claimed[:maxTasks], nil, nil
+		}
 	}
 
 	// 2. Reclaim lost-response dispatched tasks when any runtime's task schedule
@@ -5665,14 +5902,23 @@ func (s *TaskService) ClaimTasksForRuntimesWithNonDMLimit(ctx context.Context, r
 	if len(dueKeys) > 0 {
 		reclaimCheckAfter = time.Now().Add(claimResponseRecoveryWindow + ReclaimCheckHintSafetyMargin)
 		reclaimedRows, err := s.Queries.ReclaimStaleDispatchedTasksForRuntimes(ctx, db.ReclaimStaleDispatchedTasksForRuntimesParams{
-			RuntimeIds:        uniqueIDs,
-			ClaimRecoverySecs: claimResponseRecoveryWindow.Seconds(),
-			PrepareLeaseSecs:  prepareLeaseDuration.Seconds(),
-			RuntimeStaleSecs:  RuntimeClaimFreshnessSeconds,
-			MaxTasks:          int32(maxTasks),
+			RuntimeIds:         uniqueIDs,
+			ExcludeTaskIds:     heldTaskIDs,
+			ClaimRecoverySecs:  claimResponseRecoveryWindow.Seconds(),
+			PrepareLeaseSecs:   prepareLeaseDuration.Seconds(),
+			DeliveryWindowSecs: DispatchDeliveryWindow.Seconds(),
+			RuntimeStaleSecs:   RuntimeClaimFreshnessSeconds,
+			MaxTasks:           int32(maxTasks - len(claimed)),
 		})
 		if err != nil {
 			s.recordClaimDecision(pgtype.UUID{}, pgtype.UUID{}, "error_reclaim_dispatched", claimScope{claimPath: claimPathBatch}, claimDecisionDetail{})
+			if len(claimed) > 0 {
+				// Step 2a already committed redeliveries; dropping them here
+				// would lose the response a second time.
+				slog.Error("batch claim: stale reclaim failed after recovering undelivered tasks; returning them to avoid loss",
+					"error", err, "claimed", len(claimed))
+				return claimed, nil, nil
+			}
 			return nil, nil, fmt.Errorf("reclaim stale dispatched tasks: %w", err)
 		}
 		for _, row := range reclaimedRows {
@@ -5927,17 +6173,14 @@ func (s *TaskService) cancelSupersededDeferredRetries(ctx context.Context, runti
 
 func (s *TaskService) PromoteDueDeferredTasksForRuntime(ctx context.Context, runtimeID pgtype.UUID) error {
 	s.cancelSupersededDeferredRetries(ctx, []pgtype.UUID{runtimeID})
-	tasks, err := s.Queries.PromoteDueDeferredTasksForRuntime(ctx, db.PromoteDueDeferredTasksForRuntimeParams{
-		RuntimeID:        runtimeID,
-		RuntimeStaleSecs: RuntimeClaimFreshnessSeconds,
-	})
-	if isDuplicatePendingTaskErr(err) {
+	tasks, err := s.promoteDueDeferredTasks(ctx, []pgtype.UUID{runtimeID})
+	if isDuplicatePendingTaskErr(err) || errors.Is(err, errDeferredPromotionBusy) {
 		// The NOT EXISTS fence inside the query cannot see an enqueue that has
 		// not committed yet, so a rerun landing in the same instant still
 		// collides here. One row losing its slot must not fail the whole claim:
 		// the row stays deferred and the next tick — by which time the rerun is
 		// visible — skips it cleanly. Costs one poll interval, never a stall.
-		slog.Info("promote due deferred tasks: slot taken by a concurrent enqueue, skipping this tick",
+		slog.Info("promote due deferred tasks: concurrent work, skipping this tick",
 			"runtime_id", util.UUIDToString(runtimeID))
 		return nil
 	}
@@ -5954,6 +6197,77 @@ func (s *TaskService) PromoteDueDeferredTasksForRuntime(ctx context.Context, run
 		s.NotifyTaskEnqueued(ctx, task)
 	}
 	return nil
+}
+
+var errDeferredPromotionBusy = errors.New("deferred promotion issue lock busy")
+
+// promoteDueDeferredTasks commits promotion and overdue signals together. A
+// nonblocking issue lock avoids waiting while holding task locks: an enqueue
+// may hold the issue lock and be waiting for one of those tasks. Contention
+// rolls back the promotion so a later poll can retry it.
+func (s *TaskService) promoteDueDeferredTasks(ctx context.Context, runtimeIDs []pgtype.UUID) ([]db.AgentTaskQueue, error) {
+	if s.TxStarter == nil {
+		return nil, errors.New("deferred promotion requires transaction support")
+	}
+	tx, err := s.TxStarter.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := s.Queries.WithTx(tx)
+	tasks, err := q.PromoteDueDeferredTasksForRuntimes(ctx, db.PromoteDueDeferredTasksForRuntimesParams{
+		RuntimeIds: runtimeIDs, RuntimeStaleSecs: RuntimeClaimFreshnessSeconds,
+	})
+	if err != nil {
+		return nil, err
+	}
+	issueIDs := make([]pgtype.UUID, 0, len(tasks))
+	seen := make(map[pgtype.UUID]bool)
+	for _, task := range tasks {
+		if task.IssueID.Valid && !seen[task.IssueID] {
+			seen[task.IssueID] = true
+			issueIDs = append(issueIDs, task.IssueID)
+		}
+	}
+	rows, err := tx.Query(ctx, `SELECT id FROM issue WHERE id = ANY($1::uuid[])
+		ORDER BY id FOR NO KEY UPDATE NOWAIT`, issueIDs)
+	if err != nil {
+		var pgerr *pgconn.PgError
+		if errors.As(err, &pgerr) && pgerr.Code == "55P03" {
+			return nil, errDeferredPromotionBusy
+		}
+		return nil, err
+	}
+	locked := 0
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		locked++
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		var pgerr *pgconn.PgError
+		if errors.As(err, &pgerr) && pgerr.Code == "55P03" {
+			return nil, errDeferredPromotionBusy
+		}
+		return nil, err
+	}
+	if locked != len(issueIDs) {
+		return nil, errors.New("deferred promotion issue disappeared")
+	}
+	for _, issueID := range issueIDs {
+		if err := signalAdmittedOverdueRun(ctx, q, issueID); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return tasks, nil
 }
 
 // maybeLogClaimSlow emits one structured log per ClaimTask call when its total
@@ -6967,7 +7281,7 @@ func (s *TaskService) FailTask(ctx context.Context, taskID pgtype.UUID, errMsg, 
 // CompleteTaskWithTransition. The bool is false for an idempotent replay that
 // observed an already-terminal row.
 func (s *TaskService) FailTaskWithTransition(ctx context.Context, taskID pgtype.UUID, report protocol.TaskFailRequest) (*db.AgentTaskQueue, bool, error) {
-	return s.failTask(ctx, nil, taskID, report)
+	return s.failTaskWithTransition(ctx, nil, nil, taskID, report)
 }
 
 // ErrClaimNotUnstarted: the task is no longer the unstarted claim a guarded
@@ -6979,13 +7293,22 @@ var ErrClaimNotUnstarted = errors.New("task is no longer the unstarted claim")
 // locked and re-read in the failing transaction, so a task that started or was
 // claimed again meanwhile is left alone and ErrClaimNotUnstarted is returned.
 func (s *TaskService) FailUnstartedClaimedTask(ctx context.Context, claim db.LockAgentTaskStartClaimParams, errMsg, failureReason string) (*db.AgentTaskQueue, error) {
-	task, _, err := s.failTask(ctx, &claim, claim.ID, protocol.TaskFailRequest{Error: errMsg, FailureReason: failureReason})
+	task, _, err := s.failTaskWithTransition(ctx, &claim, nil, claim.ID, protocol.TaskFailRequest{Error: errMsg, FailureReason: failureReason})
 	return task, err
 }
 
-// failTask is FailTaskWithTransition; a non-nil guard restricts it to the
-// unstarted claim the guard names.
-func (s *TaskService) failTask(ctx context.Context, guard *db.LockAgentTaskStartClaimParams, taskID pgtype.UUID, report protocol.TaskFailRequest) (*db.AgentTaskQueue, bool, error) {
+// FailClaimedTask fails a task a claim handler rejected before launch, fenced
+// on the exact claim generation it was handed: if the task has since been
+// redelivered, requeued or started, nothing is written and the error is
+// ErrClaimGenerationSuperseded.
+func (s *TaskService) FailClaimedTask(ctx context.Context, task db.AgentTaskQueue, errMsg, failureReason string) (*db.AgentTaskQueue, error) {
+	failed, _, err := s.failTaskWithTransition(ctx, nil, claimGenerationOf(task), task.ID, protocol.TaskFailRequest{
+		Error: errMsg, FailureReason: failureReason,
+	})
+	return failed, err
+}
+
+func (s *TaskService) failTaskWithTransition(ctx context.Context, guard *db.LockAgentTaskStartClaimParams, fence *ClaimGenerationFence, taskID pgtype.UUID, report protocol.TaskFailRequest) (*db.AgentTaskQueue, bool, error) {
 	// Strip bytes PostgreSQL cannot store before anything else reads errMsg, so
 	// the classifier, the transaction and every downstream consumer see the one
 	// text we will actually persist (GH #7098). Kept at the service boundary
@@ -7082,8 +7405,16 @@ func (s *TaskService) failTask(ctx context.Context, guard *db.LockAgentTaskStart
 				slog.Warn("fail task auto-retry: load agent for overlay failed",
 					"task_id", util.UUIDToString(taskID),
 					"agent_id", util.UUIDToString(parent.AgentID), "error", aerr)
+			} else if overlay, oerr := s.buildRuntimeMCPOverlay(ctx, parent.OriginatorUserID, agent); oerr != nil {
+				// The overlay was built but cannot be sealed in this process.
+				// Retrying without it would run the agent without the apps
+				// its originator connected, so skip the automatic retry; the
+				// failure stays visible and can be rerun.
+				slog.Error("fail task auto-retry: skipped, runtime overlay cannot be sealed",
+					"task_id", util.UUIDToString(taskID), "error", oerr)
+				wantRetry = false
 			} else {
-				retryOverlay = s.buildRuntimeMCPOverlay(ctx, parent.OriginatorUserID, agent)
+				retryOverlay = overlay
 				retryAgent = agent
 				retryAgentLoaded = true
 			}
@@ -7130,6 +7461,9 @@ func (s *TaskService) failTask(ctx context.Context, guard *db.LockAgentTaskStart
 			if err != nil {
 				return err
 			}
+		}
+		if err := lockClaimGeneration(ctx, qtx, taskID, fence); err != nil {
+			return err
 		}
 		t, err := qtx.FailAgentTask(ctx, db.FailAgentTaskParams{
 			ID:             taskID,
@@ -7234,6 +7568,14 @@ func (s *TaskService) failTask(ctx context.Context, guard *db.LockAgentTaskStart
 		// can never abort this transaction — which also carries the parent's
 		// failed status.
 		createRetry := wantRetry
+		if createRetry || heldRetry.engaged {
+			allowed, err := retryStillOwnsIssue(ctx, qtx, t)
+			if err != nil || !allowed {
+				slog.Info("fail task auto-retry skipped: issue step or owner changed", "task_id", util.UUIDToString(t.ID), "error", err)
+				createRetry = false
+				heldRetry.engaged = false
+			}
+		}
 		if createRetry {
 			successor, herr := hasRunnableSuccessor(ctx, qtx, t)
 			if herr != nil {
@@ -7300,6 +7642,9 @@ func (s *TaskService) failTask(ctx context.Context, guard *db.LockAgentTaskStart
 			switch {
 			case cerr == nil:
 				if nerr := noteRunInserted(ctx, qtx, t.IssueID, child.ID); nerr != nil {
+					return nerr
+				}
+				if nerr := signalAdmittedOverdueRun(ctx, qtx, t.IssueID); nerr != nil {
 					return nerr
 				}
 				if rerr := CopyWorkflowRoleToRetry(ctx, qtx, t, child); rerr != nil {
@@ -7373,6 +7718,16 @@ func (s *TaskService) failTask(ctx context.Context, guard *db.LockAgentTaskStart
 			retried = child
 		}
 
+		if retried != nil && t.IssueID.Valid {
+			// The failure trigger ran before the retry existed. Retract only this
+			// transaction's terminal event before a wakeup can observe it.
+			if _, err := tx.Exec(ctx, `DELETE FROM issue_wakeup_receipt r USING issue_wakeup w
+				WHERE r.wakeup_id = w.id AND w.issue_id = $1
+				AND r.event_type = 'task.failed' AND r.event_key = $2::text || ':failed'`, t.IssueID, t.ID); err != nil {
+				return fmt.Errorf("retract retried task failure wakeup: %w", err)
+			}
+		}
+
 		if retried != nil && t.ChatSessionID.Valid {
 			// The retry reads guidance from the root input batch. Retire the old
 			// attempt's delivery receipts instead of scheduling separate turns.
@@ -7431,7 +7786,7 @@ func (s *TaskService) failTask(ctx context.Context, guard *db.LockAgentTaskStart
 			}
 			failureMsg = &failure
 		}
-		return SettleTerminalTaskState(ctx, qtx, t)
+		return nil
 	})
 	if retried != nil && txErr == nil {
 		s.finishRecoveryClaim(ctx, hold, retried.ID, true, nil)
@@ -7526,7 +7881,7 @@ func (s *TaskService) failTask(ctx context.Context, guard *db.LockAgentTaskStart
 	// both sides of a cross-issue handoff.
 	if errMsg != "" && task.IssueID.Valid && retried == nil {
 		notice := redact.Text(errMsg)
-		if isGatewayClassFailureReason(failureReason) {
+		if isGatewayClassFailureReason(failureReason) || failureReason == string(taskfailure.ReasonAgentProviderPolicyRefusal) {
 			// CHE-4575: raw provider text may carry a mention link; a live
 			// agent mention would enqueue a run for a failure notice.
 			notice = strings.ReplaceAll(notice, "mention://agent/", "mention-agent://")
@@ -7717,7 +8072,7 @@ func resumeUnsafeFailureReason(reason string) bool {
 	// codex_resume_oversized is the strongest member of this set: a codex
 	// rollout only ever grows, so a thread whose resume response already
 	// overflowed the reader will overflow on every future attempt too.
-	case "iteration_limit", "agent_fallback_message", "api_invalid_request", "codex_semantic_inactivity", "agent_error.context_overflow", "codex_resume_oversized", "opencode_clock_skew":
+	case "iteration_limit", "agent_fallback_message", "api_invalid_request", "codex_semantic_inactivity", "agent_error.context_overflow", "codex_resume_oversized", "opencode_clock_skew", "idle_watchdog":
 		return true
 	default:
 		return false
@@ -7738,12 +8093,24 @@ func resumeUnsafeFailureReason(reason string) bool {
 // reads the exact source task instead of GetLastTaskSession and would otherwise
 // bypass the error-text guard.
 func ResumeUnsafeFailure(failureReason, errorText string) bool {
+	errorText = taskfailure.WithoutCodebuddyProtocolSummary(errorText)
+	switch taskfailure.InvalidRequestReason(errorText) {
+	case taskfailure.ReasonAPIInvalidRequest:
+		return true
+	case taskfailure.ReasonAgentProviderContentFilter:
+		// Historical rows can carry the generic 400 label. Other unsafe
+		// reasons still apply even when their diagnostics mention a filter.
+		if failureReason == taskfailure.ReasonAPIInvalidRequest.String() {
+			failureReason = taskfailure.ReasonAgentProviderContentFilter.String()
+		}
+	}
 	if resumeUnsafeFailureReason(failureReason) {
 		return true
 	}
 	errorText = taskfailure.WithoutCodebuddyProtocolSummary(errorText)
 	lower := strings.ToLower(errorText)
-	if strings.Contains(lower, "400") && strings.Contains(lower, "invalid_request_error") {
+	if strings.Contains(lower, "failed to create unified exec process") ||
+		strings.Contains(lower, "failed to record rollout items: thread ") && strings.Contains(lower, " not found") {
 		return true
 	}
 	// Provider credential-resolution failures are deterministic on resume: the
@@ -7799,6 +8166,28 @@ func retryRoutable(t db.AgentTaskQueue) bool {
 	return !t.AutopilotRunID.Valid &&
 		!IsTriageTask(t) &&
 		(t.IssueID.Valid || t.ChatSessionID.Valid || t.DocID.Valid || isSourceContextQuickCreateTask(t))
+}
+
+// A workflow or assignment run belongs to the step and owner that started it.
+func retryStillOwnsIssue(ctx context.Context, q *db.Queries, task db.AgentTaskQueue) (bool, error) {
+	if !task.IssueID.Valid || (!task.WorkflowStep.Valid && task.TriggerEvidenceKind.String != "issue_assignment") {
+		return true, nil
+	}
+	issue, err := q.GetIssue(ctx, task.IssueID)
+	if err != nil {
+		return false, err
+	}
+	if task.WorkflowStep.Valid && task.WorkflowStep.String != issue.Status {
+		return false, nil
+	}
+	switch issue.AssigneeType.String {
+	case "agent":
+		return issue.AssigneeID == task.AgentID, nil
+	case "squad":
+		return task.SquadID.Valid && issue.AssigneeID == task.SquadID, nil
+	default:
+		return false, nil
+	}
 }
 
 // compactionRetryRevoked reports whether a compaction task's retry must not be
@@ -8015,7 +8404,13 @@ func (s *TaskService) maybeRetryFailedTask(ctx context.Context, parent db.AgentT
 			"error", agentErr,
 		)
 	} else {
-		runtimeMCPOverlay = s.buildRuntimeMCPOverlay(ctx, parent.OriginatorUserID, agent)
+		overlay, err := s.buildRuntimeMCPOverlay(ctx, parent.OriginatorUserID, agent)
+		if err != nil {
+			// Same rule as FailTask: no retry that would run without the
+			// originator's apps.
+			return nil, fmt.Errorf("task auto-retry: %w", err)
+		}
+		runtimeMCPOverlay = overlay
 	}
 	// Mirror FailTask's in-tx backoff + effective-budget persistence: defer the
 	// final provider_network attempt ~5s via fire_at (zero delay leaves fire_at
@@ -8052,6 +8447,11 @@ func (s *TaskService) maybeRetryFailedTask(ctx context.Context, parent db.AgentT
 	// committed successor CreateRetryTask then sees.
 	if _, lerr := qtx.LockAgentTaskForRetry(ctx, parent.ID); lerr != nil {
 		return nil, fmt.Errorf("task auto-retry: lock parent: %w", lerr)
+	}
+	if allowed, err := retryStillOwnsIssue(ctx, qtx, parent); err != nil {
+		return nil, fmt.Errorf("task auto-retry: check issue step and owner: %w", err)
+	} else if !allowed {
+		return nil, nil
 	}
 	if revoked, rerr := compactionRetryRevoked(ctx, qtx, parent); rerr != nil {
 		return nil, fmt.Errorf("task auto-retry: check compaction authority: %w", rerr)
@@ -8113,6 +8513,9 @@ func (s *TaskService) maybeRetryFailedTask(ctx context.Context, parent db.AgentT
 		return nil, err
 	}
 	if err := noteRunInserted(ctx, qtx, parent.IssueID, child.ID); err != nil {
+		return nil, err
+	}
+	if err := signalAdmittedOverdueRun(ctx, qtx, parent.IssueID); err != nil {
 		return nil, err
 	}
 	s.submitRecoveryClaim(ctx, hold, qtx, child.ID)
@@ -8781,6 +9184,14 @@ func (s *TaskService) FailExpiredRuntimeReconnectRetries(ctx context.Context, ar
 func (s *TaskService) FailStaleTasks(ctx context.Context, arg db.FailStaleTasksParams) ([]db.AgentTaskQueue, error) {
 	return s.terminateTasksInTx(ctx, func(qtx *db.Queries) ([]db.AgentTaskQueue, error) {
 		return qtx.FailStaleTasks(ctx, arg)
+	})
+}
+
+// FailUndeliveredDispatchedTasks fails dispatched work that never reached its
+// runtime within DispatchDeliveryWindow (GH #12028).
+func (s *TaskService) FailUndeliveredDispatchedTasks(ctx context.Context, arg db.FailUndeliveredDispatchedTasksParams) ([]db.AgentTaskQueue, error) {
+	return s.terminateTasksInTx(ctx, func(qtx *db.Queries) ([]db.AgentTaskQueue, error) {
+		return qtx.FailUndeliveredDispatchedTasks(ctx, arg)
 	})
 }
 
@@ -9731,7 +10142,10 @@ func (s *TaskService) dispatchDelegatedFailureRecovery(ctx context.Context, targ
 			}
 			return delegatedFailureRecoveryCovered, err
 		}
-		overlay := s.buildRuntimeMCPOverlay(ctx, originator, target.agent)
+		overlay, err := s.buildRuntimeMCPOverlay(ctx, originator, target.agent)
+		if err != nil {
+			return delegatedFailureRecoveryCovered, err
+		}
 		isLeader, squadID := target.source.IsLeaderTask, target.source.SquadID
 		if target.leaderSquad != nil {
 			isLeader, squadID = true, target.leaderSquad.ID
@@ -9849,14 +10263,33 @@ func (s *TaskService) RecoverPendingDelegatedFailures(ctx context.Context, maxPe
 	if maxPerTick <= 0 {
 		return result, nil
 	}
-	pending, err := s.Queries.ListPendingDelegatedFailureRecoveries(ctx, maxPerTick)
+	// The scan only nominates signals, so it may lag primary. Each signal is
+	// re-read on primary below, and dispatch re-checks the failed task, issue,
+	// coordinator and task coverage there, so a signal withdrawn, settled or
+	// covered since the replica last caught up is not dispatched.
+	pending, err := dbreader.Read(ctx, s.readSelector(), dbreader.BusinessDelegatedFailureRecovery, dbreader.EventualConsistency,
+		func(ctx context.Context, q *db.Queries) ([]db.Comment, error) {
+			return q.ListPendingDelegatedFailureRecoveries(ctx, maxPerTick)
+		})
 	if err != nil {
 		return result, fmt.Errorf("list pending delegated failure recoveries: %w", err)
 	}
 	result.Scanned = len(pending)
 
 	errs := make([]error, 0)
-	for _, comment := range pending {
+	for _, candidate := range pending {
+		comment, err := s.Queries.GetComment(ctx, candidate.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("reload recovery comment %s: %w", util.UUIDToString(candidate.ID), err))
+			continue
+		}
+		// Deleting the comment withdraws the signal.
+		if comment.DeletedAt.Valid || comment.RecoverySettledAt.Valid {
+			continue
+		}
 		outcome, recoveryErr := s.dispatchDelegatedFailureRecoveryComment(ctx, comment, pgtype.UUID{})
 		if recoveryErr != nil {
 			errs = append(errs, fmt.Errorf("dispatch recovery comment %s: %w", util.UUIDToString(comment.ID), recoveryErr))
@@ -9870,6 +10303,13 @@ func (s *TaskService) RecoverPendingDelegatedFailures(ctx context.Context, maxPe
 		}
 	}
 	return result, errors.Join(errs...)
+}
+
+func (s *TaskService) readSelector() *dbreader.Selector {
+	if s.ReadSelector != nil {
+		return s.ReadSelector
+	}
+	return dbreader.NewPrimaryOnly(s.Queries)
 }
 
 // DispatchDelegatedFailureRecoveryComment is used by completion reconciliation
@@ -10807,6 +11247,9 @@ func (s *TaskService) createAgentCommentGuarded(ctx context.Context, issueID, ag
 	if content == "" {
 		return false, nil
 	}
+	// The content is what the daemon reported, e.g. a run's error. Nobody can
+	// resend it shorter, so it is cut to the comment limit, not refused.
+	content = fieldlimit.TruncateCommentContent(content)
 	// Look up issue to get workspace ID for mention expansion and broadcasting.
 	issue, err := s.Queries.GetIssue(ctx, issueID)
 	if err != nil {
@@ -11011,6 +11454,15 @@ func IssueToMapResolved(ctx context.Context, q IssueMapQuerier, issue db.Issue, 
 	}
 	if ref := resolveDuplicateOf(ctx, q, issue, issuePrefix); ref != nil {
 		m["duplicate_of"] = ref
+	}
+	if issue.ProjectID.Valid {
+		if pq, ok := q.(interface {
+			GetIssueProjectStatus(ctx context.Context, id pgtype.UUID) (string, error)
+		}); ok {
+			if pstatus, err := pq.GetIssueProjectStatus(ctx, issue.ID); err == nil && pstatus == "paused" {
+				m["project_paused"] = true
+			}
+		}
 	}
 	return m
 }
@@ -11404,6 +11856,15 @@ func agentToMap(a db.Agent) map[string]any {
 	var rc any
 	if a.RuntimeConfig != nil {
 		json.Unmarshal(a.RuntimeConfig, &rc)
+	}
+	// The gateway token is a bearer secret and this map is broadcast to the
+	// whole workspace; mask it the way the agent API does on every read.
+	if root, ok := rc.(map[string]any); ok {
+		if gw, ok := root["gateway"].(map[string]any); ok {
+			if tok, _ := gw["token"].(string); tok != "" {
+				gw["token"] = "***"
+			}
+		}
 	}
 	return map[string]any{
 		"id":                   util.UUIDToString(a.ID),

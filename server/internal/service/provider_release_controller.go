@@ -14,7 +14,7 @@ import (
 
 // CHE-1741 M3b: the evidence-gated release controller. It releases provider-held
 // rows on health evidence, never on a timer alone, with one canary at a time.
-// All state lives in provider_breaker and the held rows, so a restart resumes.
+// State lives in the database, so a restart resumes.
 const (
 	providerReleaseStaggerEvery = 15 * time.Second
 	providerReleaseStaggerBatch = 2
@@ -62,8 +62,24 @@ func (s *TaskService) ReleaseProviderHeldTasks(ctx context.Context, now time.Tim
 
 func releaseProviderGroup(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID, provider string, now time.Time) error {
 	row, exists, err := providerBreakerRow(ctx, q, workspaceID, provider)
-	if err != nil || !exists {
-		return err // no breaker row is unknown state: release nothing
+	if err != nil {
+		return err
+	}
+	unresolved := !exists && provider == heldUnknownProvider
+	if !exists && !unresolved {
+		return nil // a missing known breaker is unknown state: release nothing
+	}
+	if unresolved {
+		if err := q.EnsureUnresolvedProviderRelease(ctx, workspaceID); err != nil {
+			return fmt.Errorf("ensure unresolved release state: %w", err)
+		}
+		state, err := q.GetUnresolvedProviderRelease(ctx, workspaceID)
+		if err != nil {
+			return fmt.Errorf("read unresolved release state: %w", err)
+		}
+		row = db.GetProviderBreakerRow{WorkspaceID: workspaceID, Provider: provider, State: "closed",
+			Version: state.Version, CanaryTaskID: state.CanaryTaskID, CanaryCoolOffS: state.CanaryCoolOffS,
+			NextCanaryAt: state.NextCanaryAt, CanaryStarts: state.CanaryStarts, LastReleaseAt: state.LastReleaseAt}
 	}
 	ws, err := q.GetWorkspace(ctx, workspaceID)
 	if err != nil {
@@ -84,7 +100,7 @@ func releaseProviderGroup(ctx context.Context, q *db.Queries, workspaceID pgtype
 	}
 	switch row.State {
 	case "closed":
-		return releaseClosed(ctx, q, row, rows, now)
+		return releaseClosed(ctx, q, row, rows, now, unresolved)
 	case "open", "half_open":
 		return releaseProbe(ctx, q, row, rows, now)
 	case "draining":
@@ -155,7 +171,7 @@ func staggerOpen(row db.GetProviderBreakerRow, now time.Time) bool {
 	return !row.LastReleaseAt.Valid || now.Sub(row.LastReleaseAt.Time) >= providerReleaseStaggerEvery
 }
 
-func releaseClosed(ctx context.Context, q *db.Queries, row db.GetProviderBreakerRow, rows []db.ListProviderHeldRowsRow, now time.Time) error {
+func releaseClosed(ctx context.Context, q *db.Queries, row db.GetProviderBreakerRow, rows []db.ListProviderHeldRowsRow, now time.Time, unresolved bool) error {
 	save := db.SaveProviderReleaseStateParams{
 		WorkspaceID: row.WorkspaceID, Provider: row.Provider, ExpectedVersion: row.Version,
 		CanaryTaskID: row.CanaryTaskID, CanaryCoolOffS: row.CanaryCoolOffS, NextCanaryAt: row.NextCanaryAt,
@@ -237,7 +253,17 @@ func releaseClosed(ctx context.Context, q *db.Queries, row db.GetProviderBreaker
 	if !dirty {
 		return nil
 	}
-	if n, err := q.SaveProviderReleaseState(ctx, save); err != nil {
+	var n int64
+	if unresolved {
+		n, err = q.SaveUnresolvedProviderRelease(ctx, db.SaveUnresolvedProviderReleaseParams{
+			WorkspaceID: save.WorkspaceID, ExpectedVersion: save.ExpectedVersion,
+			CanaryTaskID: save.CanaryTaskID, CanaryCoolOffS: save.CanaryCoolOffS,
+			NextCanaryAt: save.NextCanaryAt, CanaryStarts: save.CanaryStarts, LastReleaseAt: save.LastReleaseAt,
+		})
+	} else {
+		n, err = q.SaveProviderReleaseState(ctx, save)
+	}
+	if err != nil {
 		return fmt.Errorf("save provider release state: %w", err)
 	} else if n != 1 {
 		return errProviderReleaseRaced

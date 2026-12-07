@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""cd-deploy.yml deploys on a 4-hour schedule, not after every qualified build (CHE-5182)."""
+"""cd-deploy.yml deploys on a 12-hour schedule, not after every qualified build (CHE-5182)."""
 from pathlib import Path
 import unittest
 
@@ -12,8 +12,8 @@ JOBS = WORKFLOW["jobs"]
 # yaml reads the bare key `on` as True.
 TRIGGERS = WORKFLOW.get("on", WORKFLOW.get(True))
 FIRST = "schedule-resolve"
-# 00:17, 04:17, 08:17, 12:17, 16:17, 20:17 ICT. Off the hour: GitHub drops top-of-hour schedules under load.
-CRON = "17 1,5,9,13,17,21 * * *"
+# 00:17 and 12:17 ICT. Off the hour: GitHub drops top-of-hour schedules under load.
+CRON = "17 5,17 * * *"
 
 
 def needs_of(job):

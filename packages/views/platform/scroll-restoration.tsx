@@ -105,6 +105,12 @@ export interface ScrollRestorationAdapter {
    * would be dropped (tab switched) or filed under the new route (navigated).
    */
   bindViewStateWriter?(): ((entryKey: string, value: string | undefined) => void) | undefined;
+  transferScrollRoot?(args: {
+    fromPath: string;
+    toPath: string;
+    containerKey: string;
+    entry: ScrollRestorationEntry;
+  }): void;
 }
 
 const ScrollRestorationContext = createContext<ScrollRestorationAdapter | null>(
@@ -143,7 +149,22 @@ export function useRestoredScrollEntry(
   containerKey: string,
 ): ScrollRestorationEntry | undefined {
   const adapter = useContext(ScrollRestorationContext);
-  return adapter?.get(containerKey);
+  const entryRef = useRef<{
+    adapter: ScrollRestorationAdapter | null;
+    containerKey: string;
+    entry: ScrollRestorationEntry | undefined;
+  } | null>(null);
+  if (
+    entryRef.current?.adapter !== adapter ||
+    entryRef.current.containerKey !== containerKey
+  ) {
+    entryRef.current = {
+      adapter,
+      containerKey,
+      entry: adapter?.get(containerKey),
+    };
+  }
+  return entryRef.current.entry;
 }
 
 /**

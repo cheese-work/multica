@@ -41,16 +41,16 @@ func TestEffective(t *testing.T) {
 			want:   Settings{Model: "claude-sonnet-5-5"},
 		},
 		{
-			name:       "E2 pinned old-lab model after the base moves to another lab: lab lock",
+			name:       "E2 pinned old-lab model after the base moves to another lab: lab",
 			agent:      Agent{Provider: "claude", Model: "claude-gamma-1"},
 			preset:     Preset{Name: "p", Model: sp("claude-sonnet-5-5")},
-			wantReason: ReasonLabLock,
+			wantReason: "lab",
 		},
 		{
-			name:       "pinned model not listed while the base is listed: lab lock",
+			name:       "pinned model not listed while the base is listed: lab",
 			agent:      Agent{Provider: "claude", Model: "claude-opus-5-5"},
 			preset:     Preset{Name: "p", Model: sp("claude-other-lab")},
-			wantReason: ReasonLabLock,
+			wantReason: "lab",
 		},
 		{
 			name:   "E3a inherited model, base moves within the lab: claimed model follows the base",
@@ -173,7 +173,7 @@ func TestValidate(t *testing.T) {
 		Agent{Provider: "claude", Model: "claude-opus-5-5"}, labs,
 		Preset{Name: "p", Model: sp("claude-other-lab")},
 	)
-	if err == nil || !strings.Contains(err.Error(), ReasonLabLock) {
+	if err == nil || !strings.Contains(err.Error(), ReasonLab) {
 		t.Fatalf("lab lock at create: err = %v", err)
 	}
 	if err := Validate(claudeAgent, labs, Preset{Name: "ok", ThinkingLevel: sp("low")}); err != nil {

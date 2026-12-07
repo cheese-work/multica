@@ -180,6 +180,20 @@ SET canary_task_id = sqlc.narg('canary_task_id'), canary_cool_off_s = @canary_co
 WHERE workspace_id = @workspace_id AND provider = @provider
   AND state = 'closed' AND version = @expected_version;
 
+-- name: EnsureUnresolvedProviderRelease :exec
+INSERT INTO unresolved_provider_release (workspace_id) VALUES (@workspace_id)
+ON CONFLICT (workspace_id) DO NOTHING;
+
+-- name: GetUnresolvedProviderRelease :one
+SELECT * FROM unresolved_provider_release WHERE workspace_id = @workspace_id;
+
+-- name: SaveUnresolvedProviderRelease :execrows
+UPDATE unresolved_provider_release
+SET canary_task_id = sqlc.narg('canary_task_id'), canary_cool_off_s = @canary_cool_off_s,
+    next_canary_at = sqlc.narg('next_canary_at'), canary_starts = @canary_starts::timestamptz[],
+    last_release_at = sqlc.narg('last_release_at'), version = version + 1
+WHERE workspace_id = @workspace_id AND version = @expected_version;
+
 -- name: MarkProviderReleaseTick :execrows
 -- Draining: records the stagger clock only.
 UPDATE provider_breaker SET last_release_at = @now::timestamptz, version = version + 1

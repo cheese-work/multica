@@ -20,7 +20,9 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/askguard"
+	"github.com/multica-ai/multica/server/internal/cloudclient"
 	"github.com/multica-ai/multica/server/internal/decisionaction"
+	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/integrations/ghstack"
 	"github.com/multica-ai/multica/server/internal/issuestatus"
 	"github.com/multica-ai/multica/server/internal/logger"
@@ -639,6 +641,19 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if refuseMachineCoveredWrite(w, r, actorType, req.CompactPrompt != nil || req.AutoCompact != nil || req.IdleStartedGuard != nil || req.WakeupsPaused != nil || req.CommitAuthorApp != nil, settingsPatchAction) {
+		return
+	}
+	// Workspace configuration fields outside description and non-covered
+	// settings keys refuse every machine credential (v0.14.1 task-run
+	// authority), while preserving description writes and field-level passkey
+	// checks above.
+	if isGovernedFieldMachineActor(r, actorType) && (req.Name != nil || req.Repos != nil || req.IssuePrefix != nil || req.AvatarURL != nil ||
+		req.HarnessProfile != nil || req.TimeWakeupSkip != nil || req.AutoClose != nil || req.BlockedRunSkip != nil ||
+		req.RunGuard != nil || req.RunBudget != nil || req.WakeupLiveJoin != nil || req.AskGuardMode != nil ||
+		req.DecisionAskPark != nil || req.MergeQueueRouting != nil || req.MergeQueueBindings != nil ||
+		req.MergeQueueWatch != nil || req.QueueOrder != nil || req.QueueAgingMinutes != nil ||
+		req.GitHubReviewMembers != nil || req.GitHubReviewAuthors != nil) {
+		writeError(w, http.StatusForbidden, humanActorOnlyMessage)
 		return
 	}
 
@@ -1460,27 +1475,30 @@ func (h *Handler) LeaveWorkspace(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// workspaceDeleteLockTimeout bounds every lock wait inside the workspace
-// teardown transaction.
+// workspaceDeleteLockTimeout bounds every lock wait while a workspace is
+// deleted: in each bulk purge page and in the teardown transaction.
 //
-// The teardown waits on three kinds of lock: the workspace row (FOR UPDATE),
-// every chat_session row in the workspace (FOR UPDATE), and the global
-// advisory lock 4246 that serialises it against the task_usage_hourly rollup.
-// The advisory lock is the dangerous one — it is global and batch-held. A
-// rollup tick may hold it for as long as its 25 min scheduler RunTimeout, the
-// backfill commands (cmd/backfill_task_usage_hourly, cmd/backfill_codex_usage_cache)
-// hold it for an entire run, and before migration 272 a tick whose query was
-// cancelled leaked it for the remaining life of its pooled connection.
+// The teardown waits on row locks only: the workspace row, its chat sessions,
+// its task owners (agents, issues, runtimes) and their tasks. Those are held by
+// request-scoped writes and normally free within milliseconds. It deliberately
+// takes nothing from the task_usage_hourly rollup, whose global advisory lock
+// 4246 and recomputed rows stay held for a whole tick (see
+// DeleteUnlockedWorkspaceUsageRollups).
 //
-// Waiting on that lock without a cap is what the user sees as "delete does
-// nothing": the request never returns, and no layer above it times out — the
+// Waiting without a cap is what the user sees as "delete does nothing": the
+// request never returns, and no layer above it times out — the
 // browser/Electron fetch in packages/core/api/client.ts has no deadline and
 // the delete dialog stays in its "Deleting…" state forever (MUL-5983). A
-// bounded wait turns the same contention into a retryable error.
+// bounded wait turns contention into a retryable error.
 //
 // 10 s is far above the millisecond-scale waits an uncontended teardown sees,
 // and short enough to fail while the user is still watching the dialog.
 const workspaceDeleteLockTimeout = 10 * time.Second
+
+// workspaceDeletePurgeBudget bounds the object purge DeleteWorkspace runs
+// after its commit, so a large workspace or a slow object store does not hold
+// the response. Whatever is left is purged by the WorkspaceObjectPurger worker.
+const workspaceDeletePurgeBudget = 20 * time.Second
 
 // workspaceDeleteLockTimeoutOverride, when non-zero, replaces
 // workspaceDeleteLockTimeout for the duration of a test. Never read outside
@@ -1588,96 +1606,25 @@ const workspaceDeleteMaxRestarts = 3
 // write take FOR KEY SHARE on its owners' workspace rows, which conflicts with the
 // FOR UPDATE that LockWorkspaceForDelete holds for this whole transaction.
 func deleteWorkspaceTasks(ctx context.Context, qtx *db.Queries, workspaceID pgtype.UUID) error {
-	ownerKinds := []struct {
-		label          string
-		ownerFirstPage func(context.Context, int32) ([]pgtype.UUID, error)
-		ownerPage      func(context.Context, pgtype.UUID, int32) ([]pgtype.UUID, error)
-		taskFirstPage  func(context.Context, pgtype.UUID, int32) ([]pgtype.UUID, error)
-		taskPage       func(context.Context, pgtype.UUID, pgtype.UUID, int32) ([]pgtype.UUID, error)
-		sweepAgent     bool
-	}{
-		{
-			label: "agent",
-			ownerFirstPage: func(ctx context.Context, limit int32) ([]pgtype.UUID, error) {
-				return qtx.ListWorkspaceAgentIDFirstPage(ctx, db.ListWorkspaceAgentIDFirstPageParams{
-					WorkspaceID: workspaceID, Limit: limit,
-				})
-			},
-			ownerPage: func(ctx context.Context, cursor pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
-				return qtx.ListWorkspaceAgentIDPage(ctx, db.ListWorkspaceAgentIDPageParams{
-					WorkspaceID: workspaceID, ID: cursor, Limit: limit,
-				})
-			},
-			taskFirstPage: func(ctx context.Context, owner pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
-				return qtx.ListTaskIDsByAgentFirstPage(ctx, db.ListTaskIDsByAgentFirstPageParams{
-					AgentID: owner, Limit: limit,
-				})
-			},
-			taskPage: func(ctx context.Context, owner, cursor pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
-				return qtx.ListTaskIDsByAgentPage(ctx, db.ListTaskIDsByAgentPageParams{
-					AgentID: owner, ID: cursor, Limit: limit,
-				})
-			},
-			// The third explicit task_token path. workspace_id (leaf data) and
-			// task_id (DeleteTaskBatch) leave one shape uncovered: a token whose
-			// own workspace_id points at a neighbour while its agent lives here.
-			sweepAgent: true,
-		},
-		{
-			label: "issue",
-			ownerFirstPage: func(ctx context.Context, limit int32) ([]pgtype.UUID, error) {
-				return qtx.ListWorkspaceIssueIDFirstPage(ctx, db.ListWorkspaceIssueIDFirstPageParams{
-					WorkspaceID: workspaceID, Limit: limit,
-				})
-			},
-			ownerPage: func(ctx context.Context, cursor pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
-				return qtx.ListWorkspaceIssueIDPage(ctx, db.ListWorkspaceIssueIDPageParams{
-					WorkspaceID: workspaceID, ID: cursor, Limit: limit,
-				})
-			},
-			taskFirstPage: func(ctx context.Context, owner pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
-				return qtx.ListTaskIDsByIssueFirstPage(ctx, db.ListTaskIDsByIssueFirstPageParams{
-					IssueID: owner, Limit: limit,
-				})
-			},
-			taskPage: func(ctx context.Context, owner, cursor pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
-				return qtx.ListTaskIDsByIssuePage(ctx, db.ListTaskIDsByIssuePageParams{
-					IssueID: owner, ID: cursor, Limit: limit,
-				})
-			},
-		},
-		{
-			label: "runtime",
-			ownerFirstPage: func(ctx context.Context, limit int32) ([]pgtype.UUID, error) {
-				return qtx.ListWorkspaceRuntimeIDFirstPage(ctx, db.ListWorkspaceRuntimeIDFirstPageParams{
-					WorkspaceID: workspaceID, Limit: limit,
-				})
-			},
-			ownerPage: func(ctx context.Context, cursor pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
-				return qtx.ListWorkspaceRuntimeIDPage(ctx, db.ListWorkspaceRuntimeIDPageParams{
-					WorkspaceID: workspaceID, ID: cursor, Limit: limit,
-				})
-			},
-			taskFirstPage: func(ctx context.Context, owner pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
-				return qtx.ListTaskIDsByRuntimeFirstPage(ctx, db.ListTaskIDsByRuntimeFirstPageParams{
-					RuntimeID: owner, Limit: limit,
-				})
-			},
-			taskPage: func(ctx context.Context, owner, cursor pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
-				return qtx.ListTaskIDsByRuntimePage(ctx, db.ListTaskIDsByRuntimePageParams{
-					RuntimeID: owner, ID: cursor, Limit: limit,
-				})
-			},
-		},
-	}
-
 	// Every issue any task page will touch is locked here, once and in ascending
 	// order, before the first task row of the first page. A page that met a new
 	// issue later would lock it while the delete holds the rows of earlier pages,
 	// against a writer that holds that issue and waits on one of those rows.
 	held := make(map[pgtype.UUID]struct{})
-	for _, kind := range ownerKinds {
-		if err := discoverTaskIssues(ctx, qtx, kind.ownerFirstPage, kind.ownerPage, kind.taskFirstPage, kind.taskPage, held); err != nil {
+	for _, kind := range workspaceTaskOwnerKinds {
+		ownerFirstPage := func(ctx context.Context, limit int32) ([]pgtype.UUID, error) {
+			return kind.ownerFirstPage(ctx, qtx, workspaceID, limit)
+		}
+		ownerPage := func(ctx context.Context, cursor pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
+			return kind.ownerPage(ctx, qtx, workspaceID, cursor, limit)
+		}
+		taskFirstPage := func(ctx context.Context, owner pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
+			return kind.taskFirstPage(ctx, qtx, owner, limit)
+		}
+		taskPage := func(ctx context.Context, owner, cursor pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
+			return kind.taskPage(ctx, qtx, owner, cursor, limit)
+		}
+		if err := discoverTaskIssues(ctx, qtx, ownerFirstPage, ownerPage, taskFirstPage, taskPage, held); err != nil {
 			return err
 		}
 	}
@@ -1690,15 +1637,21 @@ func deleteWorkspaceTasks(ctx context.Context, qtx *db.Queries, workspaceID pgty
 		return fmt.Errorf("lock issues of every task page: %w", err)
 	}
 
-	for _, kind := range ownerKinds {
-		owners, err := kind.ownerFirstPage(ctx, workspaceDeleteOwnerPageSize)
+	for _, kind := range workspaceTaskOwnerKinds {
+		owners, err := kind.ownerFirstPage(ctx, qtx, workspaceID, workspaceDeleteOwnerPageSize)
 		if err != nil {
 			return fmt.Errorf("list workspace %ss: %w", kind.label, err)
 		}
 		for len(owners) > 0 {
 			for _, ownerID := range owners {
+				taskFirstPage := func(ctx context.Context, owner pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
+					return kind.taskFirstPage(ctx, qtx, owner, limit)
+				}
+				taskPage := func(ctx context.Context, owner, cursor pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
+					return kind.taskPage(ctx, qtx, owner, cursor, limit)
+				}
 				if err := sweepTasksForOwner(ctx, kind.label, ownerID,
-					kind.taskFirstPage, kind.taskPage,
+					taskFirstPage, taskPage,
 					func(ctx context.Context, ids []pgtype.UUID) ([]pgtype.UUID, error) {
 						return lockTaskPageIssuesFirst(ctx, qtx, ownerID, ids, held)
 					},
@@ -1711,13 +1664,78 @@ func deleteWorkspaceTasks(ctx context.Context, qtx *db.Queries, workspaceID pgty
 					}
 				}
 			}
-			if owners, err = kind.ownerPage(ctx, owners[len(owners)-1], workspaceDeleteOwnerPageSize); err != nil {
+			if owners, err = kind.ownerPage(ctx, qtx, workspaceID, owners[len(owners)-1], workspaceDeleteOwnerPageSize); err != nil {
 				return fmt.Errorf("list workspace %ss: %w", kind.label, err)
 			}
 		}
 	}
 
 	return nil
+}
+
+// workspaceTaskOwnerKind is one path through which a task belongs to a
+// workspace: its agent, its issue or its runtime. Every query takes the
+// *db.Queries to run on, so the same walk serves the teardown transaction and
+// purgeOwnerTasks, which commits one page at a time.
+type workspaceTaskOwnerKind struct {
+	label          string
+	ownerFirstPage func(context.Context, *db.Queries, pgtype.UUID, int32) ([]pgtype.UUID, error)
+	ownerPage      func(context.Context, *db.Queries, pgtype.UUID, pgtype.UUID, int32) ([]pgtype.UUID, error)
+	taskFirstPage  func(context.Context, *db.Queries, pgtype.UUID, int32) ([]pgtype.UUID, error)
+	taskPage       func(context.Context, *db.Queries, pgtype.UUID, pgtype.UUID, int32) ([]pgtype.UUID, error)
+	// sweepAgent marks the third explicit task_token path. workspace_id (leaf
+	// data) and task_id (DeleteTaskBatch) leave one shape uncovered: a token
+	// whose own workspace_id points at a neighbour while its agent lives here.
+	sweepAgent bool
+}
+
+var workspaceTaskOwnerKinds = []workspaceTaskOwnerKind{
+	{
+		label: "agent",
+		ownerFirstPage: func(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
+			return q.ListWorkspaceAgentIDFirstPage(ctx, db.ListWorkspaceAgentIDFirstPageParams{WorkspaceID: workspaceID, Limit: limit})
+		},
+		ownerPage: func(ctx context.Context, q *db.Queries, workspaceID, cursor pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
+			return q.ListWorkspaceAgentIDPage(ctx, db.ListWorkspaceAgentIDPageParams{WorkspaceID: workspaceID, ID: cursor, Limit: limit})
+		},
+		taskFirstPage: func(ctx context.Context, q *db.Queries, owner pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
+			return q.ListTaskIDsByAgentFirstPage(ctx, db.ListTaskIDsByAgentFirstPageParams{AgentID: owner, Limit: limit})
+		},
+		taskPage: func(ctx context.Context, q *db.Queries, owner, cursor pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
+			return q.ListTaskIDsByAgentPage(ctx, db.ListTaskIDsByAgentPageParams{AgentID: owner, ID: cursor, Limit: limit})
+		},
+		sweepAgent: true,
+	},
+	{
+		label: "issue",
+		ownerFirstPage: func(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
+			return q.ListWorkspaceIssueIDFirstPage(ctx, db.ListWorkspaceIssueIDFirstPageParams{WorkspaceID: workspaceID, Limit: limit})
+		},
+		ownerPage: func(ctx context.Context, q *db.Queries, workspaceID, cursor pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
+			return q.ListWorkspaceIssueIDPage(ctx, db.ListWorkspaceIssueIDPageParams{WorkspaceID: workspaceID, ID: cursor, Limit: limit})
+		},
+		taskFirstPage: func(ctx context.Context, q *db.Queries, owner pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
+			return q.ListTaskIDsByIssueFirstPage(ctx, db.ListTaskIDsByIssueFirstPageParams{IssueID: owner, Limit: limit})
+		},
+		taskPage: func(ctx context.Context, q *db.Queries, owner, cursor pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
+			return q.ListTaskIDsByIssuePage(ctx, db.ListTaskIDsByIssuePageParams{IssueID: owner, ID: cursor, Limit: limit})
+		},
+	},
+	{
+		label: "runtime",
+		ownerFirstPage: func(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
+			return q.ListWorkspaceRuntimeIDFirstPage(ctx, db.ListWorkspaceRuntimeIDFirstPageParams{WorkspaceID: workspaceID, Limit: limit})
+		},
+		ownerPage: func(ctx context.Context, q *db.Queries, workspaceID, cursor pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
+			return q.ListWorkspaceRuntimeIDPage(ctx, db.ListWorkspaceRuntimeIDPageParams{WorkspaceID: workspaceID, ID: cursor, Limit: limit})
+		},
+		taskFirstPage: func(ctx context.Context, q *db.Queries, owner pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
+			return q.ListTaskIDsByRuntimeFirstPage(ctx, db.ListTaskIDsByRuntimeFirstPageParams{RuntimeID: owner, Limit: limit})
+		},
+		taskPage: func(ctx context.Context, q *db.Queries, owner, cursor pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
+			return q.ListTaskIDsByRuntimePage(ctx, db.ListTaskIDsByRuntimePageParams{RuntimeID: owner, ID: cursor, Limit: limit})
+		},
+	},
 }
 
 // issuesWidenedError reports that a task page names issues the page did not lock
@@ -1818,7 +1836,6 @@ func lockTaskPageIssuesFirst(ctx context.Context, qtx *db.Queries, ownerID pgtyp
 	}
 	return locked, nil
 }
-
 // sweepTasksForOwner deletes one owner's tasks, then re-verifies that owner.
 //
 // Each pass walks the owner's tasks by keyset and deletes each page. A pass that
@@ -1872,6 +1889,212 @@ func sweepTasksForOwner(
 		label, uuidToString(ownerID), workspaceDeleteVerifyPasses)
 }
 
+// purgeWorkspaceBulkData deletes the bulk of a workspace's data before the
+// teardown transaction runs: its agents' tasks with everything keyed by them,
+// then its issues' activity and inbox rows. Leaves go first and every page
+// commits in its own short transaction.
+//
+// A workspace's size is dominated by this data — task transcripts above all —
+// and deleting it inside the teardown transaction made the delete hold the
+// workspace's locks for as long as the whole workspace took to delete. Pages
+// committed here stay deleted: when the request fails or the process stops
+// partway, the workspace is still there with less data in it, and deleting it
+// again carries on from what is left. Nothing here fences writers, so rows
+// written meanwhile are swept by the teardown transaction, which does, before it
+// removes the workspace row. It returns the failed step's name.
+func (h *Handler) purgeWorkspaceBulkData(ctx context.Context, workspaceID pgtype.UUID) (string, error) {
+	if err := h.purgeWorkspaceAgentTasks(ctx, workspaceID); err != nil {
+		return "purge tasks", err
+	}
+	if err := h.purgeWorkspaceIssueFeed(ctx, workspaceID); err != nil {
+		return "purge issue activity", err
+	}
+	return "", nil
+}
+
+// inWorkspaceDeleteBatch runs one page of purgeWorkspaceBulkData in its own
+// transaction, under the same lock budget and teardown mode as the teardown.
+//
+// The commit is asynchronous: waiting for each of hundreds of page commits to
+// become durable would otherwise be most of the purge's time. A page whose
+// commit a crash loses was simply not deleted yet, and the next delete deletes
+// it; the teardown transaction, which removes the workspace, commits durably.
+func (h *Handler) inWorkspaceDeleteBatch(ctx context.Context, run func(*db.Queries) error) error {
+	tx, err := h.TxStarter.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin delete batch: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	lockTimeout := fmt.Sprintf("%dms", effectiveWorkspaceDeleteLockTimeout().Milliseconds())
+	if _, err := tx.Exec(ctx,
+		`SELECT set_config('lock_timeout', $1, true), set_config('synchronous_commit', 'off', true)`,
+		lockTimeout); err != nil {
+		return err
+	}
+	qtx := h.Queries.WithTx(tx)
+	if err := qtx.SetWorkspaceTeardownMode(ctx); err != nil {
+		return err
+	}
+	if err := run(qtx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// purgeWorkspaceAgentTasks deletes the tasks of every agent in the workspace,
+// one keyset page per transaction. Only the agent path is walked: it holds
+// nearly every task, and walking the issue and runtime paths would cost a
+// transaction per issue to find little or nothing. The teardown transaction
+// walks all three.
+func (h *Handler) purgeWorkspaceAgentTasks(ctx context.Context, workspaceID pgtype.UUID) error {
+	agents := workspaceTaskOwnerKinds[0]
+	owners, err := agents.ownerFirstPage(ctx, h.Queries, workspaceID, workspaceDeleteOwnerPageSize)
+	for err == nil && len(owners) > 0 {
+		for _, ownerID := range owners {
+			if err := h.purgeOwnerTasks(ctx, agents, ownerID); err != nil {
+				return err
+			}
+		}
+		owners, err = agents.ownerPage(ctx, h.Queries, workspaceID, owners[len(owners)-1], workspaceDeleteOwnerPageSize)
+	}
+	if err != nil {
+		return fmt.Errorf("list workspace agents: %w", err)
+	}
+	return nil
+}
+
+func (h *Handler) purgeOwnerTasks(ctx context.Context, kind workspaceTaskOwnerKind, ownerID pgtype.UUID) error {
+	var cursor pgtype.UUID
+	for {
+		var page []pgtype.UUID
+		if err := h.inWorkspaceDeleteBatch(ctx, func(qtx *db.Queries) error {
+			var err error
+			if cursor.Valid {
+				page, err = kind.taskPage(ctx, qtx, ownerID, cursor, workspaceDeleteTaskPageSize)
+			} else {
+				page, err = kind.taskFirstPage(ctx, qtx, ownerID, workspaceDeleteTaskPageSize)
+			}
+			if err != nil {
+				return fmt.Errorf("list tasks by %s: %w", kind.label, err)
+			}
+			if len(page) == 0 {
+				return nil
+			}
+			if err := qtx.DetachTaskBatchReferences(ctx, page); err != nil {
+				return fmt.Errorf("detach task page references: %w", err)
+			}
+			if err := qtx.DeleteTaskBatch(ctx, page); err != nil {
+				return fmt.Errorf("delete task page: %w", err)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if len(page) == 0 {
+			return nil
+		}
+		cursor = page[len(page)-1]
+	}
+}
+
+// purgeWorkspaceIssueFeed deletes the workspace's issue activity and inbox rows
+// one page of issues per transaction (DeleteWorkspaceIssueFeedBatch).
+func (h *Handler) purgeWorkspaceIssueFeed(ctx context.Context, workspaceID pgtype.UUID) error {
+	issues, err := h.Queries.ListWorkspaceIssueIDFirstPage(ctx, db.ListWorkspaceIssueIDFirstPageParams{
+		WorkspaceID: workspaceID, Limit: workspaceDeleteOwnerPageSize,
+	})
+	for err == nil && len(issues) > 0 {
+		page := issues
+		if err := h.inWorkspaceDeleteBatch(ctx, func(qtx *db.Queries) error {
+			return qtx.DeleteWorkspaceIssueFeedBatch(ctx, db.DeleteWorkspaceIssueFeedBatchParams{
+				IssueIds: page, WorkspaceID: workspaceID,
+			})
+		}); err != nil {
+			return fmt.Errorf("delete issue activity page: %w", err)
+		}
+		issues, err = h.Queries.ListWorkspaceIssueIDPage(ctx, db.ListWorkspaceIssueIDPageParams{
+			WorkspaceID: workspaceID, ID: page[len(page)-1], Limit: workspaceDeleteOwnerPageSize,
+		})
+	}
+	if err != nil {
+		return fmt.Errorf("list workspace issues: %w", err)
+	}
+	return nil
+}
+
+// workspaceDeleteSubscriptionActiveCode is the error code of a delete refused
+// because the workspace still has a subscription that will renew.
+const workspaceDeleteSubscriptionActiveCode = "workspace_subscription_active"
+
+// cloudSubscriptionDeleteGate is the part of Cloud's subscription summary that
+// decides whether a workspace may be deleted. Fields are pointers so a summary
+// that lacks one is told apart from one that says false.
+type cloudSubscriptionDeleteGate struct {
+	CancelAtPeriodEnd *bool `json:"cancel_at_period_end"`
+	AvailableActions  *struct {
+		Checkout *bool `json:"checkout"`
+	} `json:"available_actions"`
+}
+
+// refuseDeleteWithLiveSubscription writes a refusal and returns true when the
+// workspace has a paid subscription that is not set to cancel: deleting the
+// workspace would leave that subscription billing with nothing behind it, so the
+// owner cancels it first. Cloud offers an owner Checkout exactly when no
+// subscription is in effect (a no-card trial still offers it), and
+// cancel_at_period_end means the subscription ends on its own.
+//
+// Without Cloud or with workspace subscriptions off there is nothing to check.
+// When the summary cannot be read, deletion is refused as retryable rather than
+// risk deleting a workspace that is still being billed.
+func (h *Handler) refuseDeleteWithLiveSubscription(w http.ResponseWriter, r *http.Request, workspaceID string) bool {
+	live, err := h.workspaceSubscriptionBlocksDelete(r.Context(), workspaceID, requestUserID(r), cloudRequestID(r))
+	if err != nil {
+		slog.Warn("workspace delete could not read the subscription summary",
+			append(logger.RequestAttrs(r), "error", err, "workspace_id", workspaceID)...)
+		writeError(w, http.StatusServiceUnavailable, "could not check this workspace's subscription, please try again")
+		return true
+	}
+	if live {
+		writeErrorCode(w, http.StatusConflict, workspaceDeleteSubscriptionActiveCode,
+			"cancel this workspace's subscription before deleting the workspace")
+		return true
+	}
+	return false
+}
+
+// workspaceSubscriptionBlocksDelete reports whether the workspace has a paid
+// subscription that is not set to cancel, the rule refuseDeleteWithLiveSubscription
+// applies. Account deletion (MUL-10578) applies it to the workspaces it would
+// delete. An error means the summary could not be read; callers refuse.
+func (h *Handler) workspaceSubscriptionBlocksDelete(ctx context.Context, workspaceID, userID, requestID string) (bool, error) {
+	if h.CloudClient == nil || !h.CloudClient.Enabled() ||
+		!featureflags.BillingWorkspaceSubscriptionsEnabled(ctx, h.FeatureFlags) {
+		return false, nil
+	}
+	resp, err := h.CloudClient.Do(ctx, cloudclient.Request{
+		Method:    http.MethodGet,
+		Path:      "/api/v1/subscriptions/" + workspaceID + "/summary",
+		UserID:    userID,
+		RequestID: requestID,
+		Op:        "billing",
+	})
+	var gate cloudSubscriptionDeleteGate
+	switch {
+	case err != nil:
+	case resp.StatusCode != http.StatusOK:
+		err = fmt.Errorf("subscription summary answered %d", resp.StatusCode)
+	default:
+		err = json.Unmarshal(resp.Body, &gate)
+		if err == nil && (gate.CancelAtPeriodEnd == nil || gate.AvailableActions == nil || gate.AvailableActions.Checkout == nil) {
+			err = errors.New("subscription summary lacks cancel_at_period_end or available_actions.checkout")
+		}
+	}
+	if err != nil {
+		return false, err
+	}
+	return !*gate.AvailableActions.Checkout && !*gate.CancelAtPeriodEnd, nil
+}
+
 // lockWorkspaceTaskOwners locks every row through which a task can belong to this
 // workspace.
 //
@@ -1906,12 +2129,12 @@ func lockWorkspaceTaskOwners(ctx context.Context, qtx *db.Queries, workspaceID p
 	return nil
 }
 
-// DeleteWorkspace refuses machine credentials: a task token or cloud node PAT
+// DeleteWorkspace refuses machine credentials: a task token
 // authenticates as its owner, and deleting a workspace takes every issue, doc
 // and agent in it, so only a human may do it.
 func (h *Handler) DeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 	if isMachineCredentialActor(r) {
-		writeError(w, http.StatusForbidden, "this endpoint is only available to human actors")
+		writeError(w, http.StatusForbidden, humanActorOnlyMessage)
 		return
 	}
 	workspaceID := workspaceIDFromURL(r, "id")
@@ -1928,12 +2151,72 @@ func (h *Handler) DeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "insufficient permissions")
 		return
 	}
+	if h.refuseDeleteWithLiveSubscription(w, r, uuidToString(requester.WorkspaceID)) {
+		return
+	}
 
-	// Stop remote work before deleting the only durable session journal.
-	// A pending step/cancellation leaves the workspace intact for a safe retry.
-	if err := h.prepareQoderWorkspaceDeletion(r.Context(), uuidToString(requester.WorkspaceID)); err != nil {
+	timings, err := h.deleteWorkspaceDataTimed(r.Context(), requester.WorkspaceID, requestUserID(r))
+	var stepErr workspaceDeleteStepError
+	switch {
+	case errors.Is(err, errWorkspaceDeleteQoderPending):
 		writeError(w, http.StatusConflict, "Qoder cleanup is pending; retry workspace deletion shortly")
 		return
+	case errors.As(err, &stepErr):
+		failWorkspaceDelete(w, r, workspaceID, stepErr.step, stepErr.err)
+		return
+	case err != nil:
+		slog.Warn("workspace delete failed", append(logger.RequestAttrs(r), "error", err, "workspace_id", workspaceID)...)
+		writeError(w, http.StatusInternalServerError, "failed to delete workspace")
+		return
+	}
+
+	slog.Info("workspace deleted", append(logger.RequestAttrs(r), "workspace_id", workspaceID,
+		"bulk_purge_ms", timings.BulkPurge.Milliseconds(), "teardown_ms", timings.Teardown.Milliseconds())...)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// errWorkspaceDeleteQoderPending means remote Qoder work is still being
+// stopped; the workspace is untouched and the delete can be retried shortly.
+var errWorkspaceDeleteQoderPending = errors.New("qoder cleanup is pending")
+
+// workspaceDeleteStepError names the step of a workspace deletion that
+// failed. The teardown transaction rolled back; bulk purge pages already
+// committed stay deleted, and a retry resumes from there.
+type workspaceDeleteStepError struct {
+	step string
+	err  error
+}
+
+func (e workspaceDeleteStepError) Error() string { return e.step + ": " + e.err.Error() }
+func (e workspaceDeleteStepError) Unwrap() error { return e.err }
+
+// workspaceDeleteTimings is how long the two phases of a deletion took.
+type workspaceDeleteTimings struct {
+	BulkPurge time.Duration
+	Teardown  time.Duration
+}
+
+// deleteWorkspaceData is deleteWorkspaceDataTimed for callers that do not
+// report the timings.
+func (h *Handler) deleteWorkspaceData(ctx context.Context, wsID pgtype.UUID, actorUserID string) error {
+	_, err := h.deleteWorkspaceDataTimed(ctx, wsID, actorUserID)
+	return err
+}
+
+// deleteWorkspaceDataTimed deletes a workspace: the bulk purge, the teardown
+// transaction and the post-commit side effects (runtime invalidation, stored
+// object purge, the workspace:deleted event and daemon refreshes).
+// DeleteWorkspace and account deletion (MUL-10578), which removes the
+// workspaces nobody else belongs to, share it; access and subscription checks
+// stay with the callers. actorUserID is who the workspace:deleted event is
+// attributed to.
+func (h *Handler) deleteWorkspaceDataTimed(ctx context.Context, wsID pgtype.UUID, actorUserID string) (workspaceDeleteTimings, error) {
+	var timings workspaceDeleteTimings
+	workspaceID := uuidToString(wsID)
+	// Stop remote work before deleting the only durable session journal.
+	// A pending step/cancellation leaves the workspace intact for a safe retry.
+	if err := h.prepareQoderWorkspaceDeletion(ctx, uuidToString(wsID)); err != nil {
+		return timings, errWorkspaceDeleteQoderPending
 	}
 
 	// Invalidate membership cache for all workspace members before deletion.
@@ -1941,14 +2224,21 @@ func (h *Handler) DeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 	// orphans (downstream lookups for the deleted workspace will fail), but
 	// proactive invalidation prevents any stale-access window up to TTL.
 	var affectedUserIDs []string
-	if members, err := h.Queries.ListMembers(r.Context(), requester.WorkspaceID); err == nil {
+	if members, err := h.Queries.ListMembers(ctx, wsID); err == nil {
 		affectedUserIDs = make([]string, 0, len(members))
 		for _, m := range members {
 			userID := uuidToString(m.UserID)
-			h.MembershipCache.Invalidate(r.Context(), userID, workspaceID)
+			h.MembershipCache.Invalidate(ctx, userID, workspaceID)
 			affectedUserIDs = append(affectedUserIDs, userID)
 		}
 	}
+
+	bulkStart := time.Now()
+	if step, err := h.purgeWorkspaceBulkData(ctx, wsID); err != nil {
+		return timings, workspaceDeleteStepError{step: step, err: err}
+	}
+	timings.BulkPurge = time.Since(bulkStart)
+	teardownStart := time.Now()
 
 	// The teardown runs in one transaction so the chat_session row locks below
 	// are still held when DeleteWorkspace sweeps chat_draft_restore. Without
@@ -1971,36 +2261,41 @@ func (h *Handler) DeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 	var snap *workspaceDeleteSnapshot
 	for restarts := 0; ; restarts++ {
 		var widened []pgtype.UUID
-		var ok bool
-		snap, widened, ok = h.deleteWorkspaceAttempt(w, r, requester, workspaceID, extraIssueIDs)
-		if ok {
+		var stepErr error
+		snap, widened, stepErr = h.deleteWorkspaceDataAttempt(ctx, wsID, extraIssueIDs)
+		if stepErr == nil {
 			break
 		}
 		if len(widened) == 0 {
-			return
+			return timings, stepErr
 		}
 		if restarts >= workspaceDeleteMaxRestarts {
-			failWorkspaceDelete(w, r, workspaceID, "lock task page issues",
-				fmt.Errorf("task pages kept naming unlocked issues after %d restarts: %w", restarts, &issuesWidenedError{IDs: widened}))
-			return
+			return timings, workspaceDeleteStepError{
+				step: "lock task page issues",
+				err:  fmt.Errorf("task pages kept naming unlocked issues after %d restarts: %w", restarts, &issuesWidenedError{IDs: widened}),
+			}
 		}
 		extraIssueIDs = service.MergeSortedUUIDs(extraIssueIDs, widened)
 	}
+	timings.Teardown = time.Since(teardownStart)
 	for _, runtimeID := range snap.runtimeIDs {
 		h.NotifyRuntimeGone(uuidToString(runtimeID))
 	}
 	for _, machine := range snap.machines {
-		PublishMachineRefresh(r.Context(), h.Queries, h.Bus, machine.MachineOwnerID, machine.DaemonID, pgtype.UUID{}, "", "member", requestUserID(r), "resume")
+		PublishMachineRefresh(ctx, h.Queries, h.Bus, machine.MachineOwnerID, machine.DaemonID, pgtype.UUID{}, "", "member", actorUserID, "resume")
 	}
-	h.deleteS3Objects(r.Context(), snap.objectURLs)
+	h.deleteS3Objects(ctx, snap.objectURLs)
+	if h.WorkspaceObjectPurger != nil {
+		purgeCtx, cancel := context.WithTimeout(ctx, workspaceDeletePurgeBudget)
+		h.WorkspaceObjectPurger.PurgeNow(purgeCtx, wsID)
+		cancel()
+	}
 
-	slog.Info("workspace deleted", append(logger.RequestAttrs(r), "workspace_id", workspaceID)...)
-	h.publish(protocol.EventWorkspaceDeleted, workspaceID, "member", requestUserID(r), map[string]any{
+	h.publish(protocol.EventWorkspaceDeleted, workspaceID, "member", actorUserID, map[string]any{
 		"workspace_id": workspaceID,
 	})
 	h.notifyDaemonWorkspacesChanged(affectedUserIDs...)
-
-	w.WriteHeader(http.StatusNoContent)
+	return timings, nil
 }
 
 // workspaceDeleteSnapshot is what a committed delete attempt read for the work
@@ -2011,19 +2306,15 @@ type workspaceDeleteSnapshot struct {
 	objectURLs []string
 }
 
-// deleteWorkspaceAttempt runs one delete transaction. It returns the snapshot
-// when the transaction committed. When a task page named an issue it had not
-// locked, it rolls back, writes nothing and returns those issues so the caller
-// can run again. On any other failure it writes the response and returns no
-// snapshot and no issues.
-func (h *Handler) deleteWorkspaceAttempt(w http.ResponseWriter, r *http.Request, requester db.Member, workspaceID string, extraIssueIDs []pgtype.UUID) (*workspaceDeleteSnapshot, []pgtype.UUID, bool) {
-	tx, err := h.TxStarter.Begin(r.Context())
+// deleteWorkspaceDataAttempt runs one delete transaction. When a task page named
+// an issue it had not locked, it rolls back and returns those issues so the
+// caller can run again.
+func (h *Handler) deleteWorkspaceDataAttempt(ctx context.Context, wsID pgtype.UUID, extraIssueIDs []pgtype.UUID) (*workspaceDeleteSnapshot, []pgtype.UUID, error) {
+	tx, err := h.TxStarter.Begin(ctx)
 	if err != nil {
-		slog.Warn("begin workspace delete tx failed", append(logger.RequestAttrs(r), "error", err, "workspace_id", workspaceID)...)
-		writeError(w, http.StatusInternalServerError, "failed to delete workspace")
-		return nil, nil, false
+		return nil, nil, workspaceDeleteStepError{step: "begin", err: err}
 	}
-	defer tx.Rollback(r.Context())
+	defer tx.Rollback(ctx)
 	qtx := h.Queries.WithTx(tx)
 	var sourceContextAttachmentURLs []string
 	var sourceContextIntentURLs []string
@@ -2033,58 +2324,49 @@ func (h *Handler) deleteWorkspaceAttempt(w http.ResponseWriter, r *http.Request,
 	// It caps waiting for a lock, not the teardown work itself — deleting a
 	// large workspace is allowed to take as long as it takes.
 	lockTimeoutMs := int(effectiveWorkspaceDeleteLockTimeout() / time.Millisecond)
-	if _, err := tx.Exec(r.Context(), fmt.Sprintf("SET LOCAL lock_timeout = %d", lockTimeoutMs)); err != nil {
-		failWorkspaceDelete(w, r, workspaceID, "set lock timeout", err)
-		return nil, nil, false
+	if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL lock_timeout = %d", lockTimeoutMs)); err != nil {
+		return nil, nil, workspaceDeleteStepError{step: "set lock timeout", err: err}
 	}
 
-	if _, err := qtx.LockWorkspaceForDelete(r.Context(), requester.WorkspaceID); err != nil {
-		failWorkspaceDelete(w, r, workspaceID, "lock workspace", err)
-		return nil, nil, false
+	if _, err := qtx.LockWorkspaceForDelete(ctx, wsID); err != nil {
+		return nil, nil, workspaceDeleteStepError{step: "lock workspace", err: err}
 	}
 	// A restart locks the issues the earlier attempt found too late, in id order,
 	// before any task row.
-	if err := qtx.LockIssuesByID(r.Context(), extraIssueIDs); err != nil {
-		failWorkspaceDelete(w, r, workspaceID, "lock issues found by an earlier attempt", err)
-		return nil, nil, false
+	if err := qtx.LockIssuesByID(ctx, extraIssueIDs); err != nil {
+		return nil, nil, workspaceDeleteStepError{step: "lock issues found by an earlier attempt", err: err}
 	}
 	// Take a best-effort snapshot for post-commit daemon invalidation. Runtime
 	// registration does not participate in the workspace delete lock protocol,
 	// so PR1 retains the heartbeat lookup as the correctness fallback for a
 	// registration that races this snapshot.
-	runtimeIDs, err := qtx.ListAgentRuntimeIDsByWorkspace(r.Context(), requester.WorkspaceID)
+	runtimeIDs, err := qtx.ListAgentRuntimeIDsByWorkspace(ctx, wsID)
 	if err != nil {
-		failWorkspaceDelete(w, r, workspaceID, "list runtimes", err)
-		return nil, nil, false
+		return nil, nil, workspaceDeleteStepError{step: "list runtimes", err: err}
 	}
 
 	// The sweep below removes the runtimes and the pauses this workspace set, which
 	// can lift a machine pause for the owner's other workspaces. Pause does not take
 	// the delete lock, so one can land after this read: note the machines, not the
 	// pauses, and refresh their other workspaces after commit regardless.
-	machines, err := qtx.ListMachinesOfWorkspace(r.Context(), requester.WorkspaceID)
+	machines, err := qtx.ListMachinesOfWorkspace(ctx, wsID)
 	if err != nil {
-		failWorkspaceDelete(w, r, workspaceID, "list workspace machines", err)
-		return nil, nil, false
+		return nil, nil, workspaceDeleteStepError{step: "list workspace machines", err: err}
 	}
 
-	if _, err := qtx.LockChatSessionsByWorkspace(r.Context(), requester.WorkspaceID); err != nil {
-		failWorkspaceDelete(w, r, workspaceID, "lock chat sessions", err)
-		return nil, nil, false
+	if _, err := qtx.LockChatSessionsByWorkspace(ctx, wsID); err != nil {
+		return nil, nil, workspaceDeleteStepError{step: "lock chat sessions", err: err}
 	}
-	if sourceContextAttachmentURLs, err = qtx.ListSourceContextAttachmentURLsByWorkspace(r.Context(), requester.WorkspaceID); err != nil {
-		failWorkspaceDelete(w, r, workspaceID, "list source context attachment objects", err)
-		return nil, nil, false
+	if sourceContextAttachmentURLs, err = qtx.ListSourceContextAttachmentURLsByWorkspace(ctx, wsID); err != nil {
+		return nil, nil, workspaceDeleteStepError{step: "list source context attachment objects", err: err}
 	}
-	if sourceContextIntentURLs, err = qtx.ListSourceContextObjectIntentURLsByWorkspace(r.Context(), requester.WorkspaceID); err != nil {
-		failWorkspaceDelete(w, r, workspaceID, "list source context pending objects", err)
-		return nil, nil, false
+	if sourceContextIntentURLs, err = qtx.ListSourceContextObjectIntentURLsByWorkspace(ctx, wsID); err != nil {
+		return nil, nil, workspaceDeleteStepError{step: "list source context pending objects", err: err}
 	}
 
 	// Keep the relationship graph in the application layer. Each step is a
 	// set-based delete scoped by workspace_id; the legacy cascades remain only
 	// as an expand-phase safety net until a later schema contract.
-	ctx := r.Context()
 	deleteSteps := []struct {
 		name string
 		run  func() error
@@ -2098,11 +2380,11 @@ func (h *Handler) deleteWorkspaceAttempt(w http.ResponseWriter, r *http.Request,
 			// transaction. Must run before anything sweeps tasks — see
 			// lockWorkspaceTaskOwners.
 			name: "lock task owners",
-			run:  func() error { return lockWorkspaceTaskOwners(ctx, qtx, requester.WorkspaceID) },
+			run:  func() error { return lockWorkspaceTaskOwners(ctx, qtx, wsID) },
 		},
 		{
 			name: "prepare relationship graph",
-			run:  func() error { return qtx.PrepareWorkspaceDeletionLinks(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.PrepareWorkspaceDeletionLinks(ctx, wsID) },
 		},
 		{
 			// These FK-free intents deliberately survive the transaction so the
@@ -2113,117 +2395,107 @@ func (h *Handler) deleteWorkspaceAttempt(w http.ResponseWriter, r *http.Request,
 				if !h.seatCapacityEnabled() {
 					return nil
 				}
-				if err := qtx.DeleteSeatCapacityConfirmIntentsForWorkspaceDeletion(ctx, requester.WorkspaceID); err != nil {
+				if err := qtx.DeleteSeatCapacityConfirmIntentsForWorkspaceDeletion(ctx, wsID); err != nil {
 					return err
 				}
-				if err := qtx.PrepareSeatCapacityOperationReleasesForWorkspaceDeletion(ctx, requester.WorkspaceID); err != nil {
+				if err := qtx.PrepareSeatCapacityOperationReleasesForWorkspaceDeletion(ctx, wsID); err != nil {
 					return err
 				}
-				if err := qtx.PrepareSeatCapacityInvitationReleasesForWorkspaceDeletion(ctx, requester.WorkspaceID); err != nil {
+				if err := qtx.PrepareSeatCapacityInvitationReleasesForWorkspaceDeletion(ctx, wsID); err != nil {
 					return err
 				}
-				return qtx.PrepareSeatCapacityMemberReleasesForWorkspaceDeletion(ctx, requester.WorkspaceID)
+				return qtx.PrepareSeatCapacityMemberReleasesForWorkspaceDeletion(ctx, wsID)
 			},
 		},
 		{
 			name: "delete dm progress follows",
-			run:  func() error { return qtx.DeleteDMProgressByWorkspace(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteDMProgressByWorkspace(ctx, wsID) },
 		},
 		{
 			name: "delete chat supplements",
-			run:  func() error { return qtx.DeleteChatTaskSupplementsByWorkspace(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteChatTaskSupplementsByWorkspace(ctx, wsID) },
 		},
 		{
 			name: "delete chat pins",
-			run:  func() error { return qtx.DeleteChatPinnedAgentsByWorkspace(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteChatPinnedAgentsByWorkspace(ctx, wsID) },
 		},
 		{
-			// This is the first stage that touches usage rollups. Keep the
-			// global rollup lock out of relationship preparation so unrelated
-			// workspaces skip the shortest possible rollup window. This wait
-			// is bounded by workspaceDeleteLockTimeout — 4246 is held by
-			// batch jobs, so an unbounded wait here is what hangs the delete.
-			name: "lock task usage rollup",
-			run:  func() error { return qtx.LockTaskUsageRollupForWorkspaceDelete(ctx) },
-		},
-		{
-			// Bounded batches, after the rollup lock because it deletes
-			// task_usage. Replaces both the task-keyed arms of the old leaf
-			// data statement and the separate whole-workspace task delete.
+			// Bounded batches. Replaces both the task-keyed arms of the old
+			// leaf data statement and the separate whole-workspace task delete.
 			name: "delete tasks",
-			run:  func() error { return deleteWorkspaceTasks(ctx, qtx, requester.WorkspaceID) },
+			run:  func() error { return deleteWorkspaceTasks(ctx, qtx, wsID) },
 		},
 		{
 			name: "delete Qoder Cloud Agents connection",
 			run: func() error {
-				if _, err := tx.Exec(ctx, `DELETE FROM daemon_token WHERE id IN (SELECT token_id FROM cloud_agent_connection WHERE provider='qoder_cloud' AND workspace_id=$1)`, requester.WorkspaceID); err != nil {
+				if _, err := tx.Exec(ctx, `DELETE FROM daemon_token WHERE id IN (SELECT token_id FROM cloud_agent_connection WHERE provider='qoder_cloud' AND workspace_id=$1)`, wsID); err != nil {
 					return err
 				}
-				_, err := tx.Exec(ctx, `DELETE FROM cloud_agent_connection WHERE provider='qoder_cloud' AND workspace_id=$1`, requester.WorkspaceID)
+				_, err := tx.Exec(ctx, `DELETE FROM cloud_agent_connection WHERE provider='qoder_cloud' AND workspace_id=$1`, wsID)
 				return err
 			},
 		},
 		{
 			name: "delete provider breakers",
-			run:  func() error { return qtx.DeleteProviderBreakersForWorkspace(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteProviderBreakersForWorkspace(ctx, wsID) },
 		},
 		{
 			name: "delete provider breaker audit",
-			run:  func() error { return qtx.DeleteProviderBreakerAuditForWorkspace(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteProviderBreakerAuditForWorkspace(ctx, wsID) },
 		},
 		{
 			name: "delete leaf data",
-			run:  func() error { return qtx.DeleteWorkspaceLeafData(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteWorkspaceLeafData(ctx, wsID) },
 		},
 		{
 			name: "delete autopilot runs",
-			run:  func() error { return qtx.DeleteWorkspaceAutopilotRuns(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteWorkspaceAutopilotRuns(ctx, wsID) },
 		},
 		{
 			name: "delete autopilot quota reservations",
-			run:  func() error { return qtx.DeleteWorkspaceAutopilotQuotaReservations(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteWorkspaceAutopilotQuotaReservations(ctx, wsID) },
 		},
 		{
 			name: "delete autopilot quota periods",
-			run:  func() error { return qtx.DeleteWorkspaceAutopilotQuotaPeriods(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteWorkspaceAutopilotQuotaPeriods(ctx, wsID) },
 		},
 		{
 			name: "delete app tool call quota periods",
-			run:  func() error { return qtx.DeleteWorkspaceAppToolCallQuotaPeriods(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteWorkspaceAppToolCallQuotaPeriods(ctx, wsID) },
 		},
 		{
 			name: "delete entitlement limit overages",
-			run:  func() error { return qtx.DeleteWorkspaceEntitlementLimitOverages(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteWorkspaceEntitlementLimitOverages(ctx, wsID) },
 		},
 		{
 			name: "delete entitlement feature attempts",
-			run:  func() error { return qtx.DeleteWorkspaceEntitlementFeatureAttempts(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteWorkspaceEntitlementFeatureAttempts(ctx, wsID) },
 		},
 		{
 			name: "delete dashboard range views",
-			run:  func() error { return qtx.DeleteWorkspaceDashboardRangeViews(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteWorkspaceDashboardRangeViews(ctx, wsID) },
 		},
 		{
 			name: "delete chat messages",
-			run:  func() error { return qtx.DeleteWorkspaceChatMessages(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteWorkspaceChatMessages(ctx, wsID) },
 		},
 		{
 			name: "delete communication roots",
-			run:  func() error { return qtx.DeleteWorkspaceCommunicationRoots(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteWorkspaceCommunicationRoots(ctx, wsID) },
 		},
 		{
 			name: "delete comments",
-			run:  func() error { return deleteWorkspaceComments(ctx, qtx, requester.WorkspaceID) },
+			run:  func() error { return deleteWorkspaceComments(ctx, qtx, wsID) },
 		},
 		{
 			// Teardown mode keeps the triggers from logging the deletes above
 			// and below; this clears what normal writes logged before.
 			name: "delete search index changes",
-			run:  func() error { return qtx.DeleteWorkspaceSearchIndexChanges(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteWorkspaceSearchIndexChanges(ctx, wsID) },
 		},
 		{
 			name: "delete search access markers",
-			run:  func() error { return qtx.DeleteWorkspaceMemberSearchAccess(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteWorkspaceMemberSearchAccess(ctx, wsID) },
 		},
 		// Keep source-context object intents after the workspace row is gone.
 		// They are the durable retry ledger for an upload that began before the
@@ -2233,18 +2505,18 @@ func (h *Handler) deleteWorkspaceAttempt(w http.ResponseWriter, r *http.Request,
 		// crash window permanently leak the late object.
 		{
 			name: "delete source context attachments",
-			run:  func() error { return qtx.DeleteSourceContextAttachmentsByWorkspace(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteSourceContextAttachmentsByWorkspace(ctx, wsID) },
 		},
 		{
 			name: "delete source contexts",
 			run: func() error {
-				_, err := qtx.DeleteIssueSourceContextsForWorkspace(ctx, requester.WorkspaceID)
+				_, err := qtx.DeleteIssueSourceContextsForWorkspace(ctx, wsID)
 				return err
 			},
 		},
 		{
 			name: "delete issue roots",
-			run:  func() error { return qtx.DeleteWorkspaceIssueRoots(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteWorkspaceIssueRoots(ctx, wsID) },
 		},
 		{
 			// issue_status carries no foreign key by project rule, so its rows
@@ -2253,7 +2525,7 @@ func (h *Handler) deleteWorkspaceAttempt(w http.ResponseWriter, r *http.Request,
 			// (MUL-6243)
 			name: "delete issue statuses",
 			run: func() error {
-				return qtx.DeleteIssueStatusEntriesForWorkspace(ctx, requester.WorkspaceID)
+				return qtx.DeleteIssueStatusEntriesForWorkspace(ctx, wsID)
 			},
 		},
 		{
@@ -2261,61 +2533,78 @@ func (h *Handler) deleteWorkspaceAttempt(w http.ResponseWriter, r *http.Request,
 			// value only, so it is swept alongside the catalog. (MUL-7420)
 			name: "delete issue workflows",
 			run: func() error {
-				return qtx.DeleteIssueWorkflowsForWorkspace(ctx, requester.WorkspaceID)
+				return qtx.DeleteIssueWorkflowsForWorkspace(ctx, wsID)
 			},
 		},
 		{
 			name: "delete issue workflow lint overrides",
 			run: func() error {
-				return qtx.DeleteIssueWorkflowLintOverridesForWorkspace(ctx, requester.WorkspaceID)
+				return qtx.DeleteIssueWorkflowLintOverridesForWorkspace(ctx, wsID)
 			},
 		},
 		{
 			name: "delete docs",
-			run:  func() error { return qtx.DeleteWorkspaceDocs(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteWorkspaceDocs(ctx, wsID) },
 		},
 		{
 			name: "delete autopilot children",
-			run:  func() error { return qtx.DeleteWorkspaceAutopilotChildren(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteWorkspaceAutopilotChildren(ctx, wsID) },
 		},
 		{
 			name: "delete autopilots",
-			run:  func() error { return qtx.DeleteWorkspaceAutopilots(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteWorkspaceAutopilots(ctx, wsID) },
 		},
 		{
 			name: "delete pull requests",
-			run:  func() error { return qtx.DeleteWorkspacePullRequests(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteWorkspacePullRequests(ctx, wsID) },
 		},
 		{
 			name: "delete integrations",
-			run:  func() error { return qtx.DeleteWorkspaceConnections(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteWorkspaceConnections(ctx, wsID) },
 		},
 		{
 			name: "delete squads and skills",
-			run:  func() error { return qtx.DeleteWorkspaceSquadsAndSkills(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteWorkspaceSquadsAndSkills(ctx, wsID) },
 		},
 		{
 			name: "delete plugin data",
-			run:  func() error { return qtx.DeleteWorkspacePluginData(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteWorkspacePluginData(ctx, wsID) },
 		},
 		{
 			name: "delete agents",
-			run:  func() error { return qtx.DeleteWorkspaceAgents(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteWorkspaceAgents(ctx, wsID) },
 		},
 		{
 			name: "delete runtimes and projects",
-			run:  func() error { return qtx.DeleteWorkspaceRuntimesAndProjects(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteWorkspaceRuntimesAndProjects(ctx, wsID) },
 		},
 		{
 			name: "delete administration data",
-			run:  func() error { return qtx.DeleteWorkspaceAdministration(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteWorkspaceAdministration(ctx, wsID) },
+		},
+		{
+			// Never waits on the usage rollup, which holds its rows for a whole
+			// tick; see DeleteUnlockedWorkspaceUsageRollups. Last among the
+			// deletes so a tick recomputing this workspace waits on these row
+			// locks for as short a time as possible.
+			name: "delete usage rollups",
+			run:  func() error { return qtx.DeleteUnlockedWorkspaceUsageRollups(ctx, wsID) },
+		},
+		{
+			// The durable intent to delete everything under the workspace's
+			// storage prefix. It commits with the rows above, so the objects
+			// are purged even if this process dies before the pass below. Its
+			// final pass also removes the usage rollup rows the step above
+			// skipped or an overlapping rollup tick wrote back.
+			name: "record object purge",
+			run:  func() error { return qtx.RecordWorkspaceObjectPurge(ctx, wsID) },
 		},
 		{
 			// The one place audit rows may go: the SQL function sets the purge
 			// flag inside this tx (CHE-2774).
 			name: "delete audit events",
 			run: func() error {
-				_, err := qtx.AuditWorkspaceDelete(ctx, requester.WorkspaceID)
+				_, err := qtx.AuditWorkspaceDelete(ctx, wsID)
 				return err
 			},
 		},
@@ -2324,29 +2613,26 @@ func (h *Handler) deleteWorkspaceAttempt(w http.ResponseWriter, r *http.Request,
 			// valid UUID, so reuse the resolved value. The existing final
 			// statement also sweeps any expand-phase compatibility leftovers.
 			name: "delete workspace",
-			run:  func() error { return qtx.DeleteWorkspace(ctx, requester.WorkspaceID) },
+			run:  func() error { return qtx.DeleteWorkspace(ctx, wsID) },
 		},
 	}
 	for _, step := range deleteSteps {
 		if err := step.run(); err != nil {
 			var widened *issuesWidenedError
 			if errors.As(err, &widened) {
-				return nil, widened.IDs, false
+				return nil, widened.IDs, err
 			}
-			failWorkspaceDelete(w, r, workspaceID, step.name, err)
-			return nil, nil, false
+			return nil, nil, workspaceDeleteStepError{step: step.name, err: err}
 		}
 	}
 
-	if err := tx.Commit(r.Context()); err != nil {
-		slog.Warn("commit workspace delete failed", append(logger.RequestAttrs(r), "error", err, "workspace_id", workspaceID)...)
-		writeError(w, http.StatusInternalServerError, "failed to delete workspace")
-		return nil, nil, false
+	if err := tx.Commit(ctx); err != nil {
+		return nil, nil, workspaceDeleteStepError{step: "commit", err: err}
 	}
 	return &workspaceDeleteSnapshot{
 		runtimeIDs: runtimeIDs, machines: machines,
 		objectURLs: append(sourceContextAttachmentURLs, sourceContextIntentURLs...),
-	}, nil, true
+	}, nil, nil
 }
 
 // deleteWorkspaceComments deletes the workspace's comments after it locks the

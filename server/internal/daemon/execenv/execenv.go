@@ -200,9 +200,10 @@ type TaskContextForEnv struct {
 	// TestBriefByteIdenticalAcrossRunsForEveryKind is what keeps this field out
 	// of the brief.
 	ChatChannelDeliversFiles bool
-	// DocsEnabled is the server's docs_v1 flag from the claim. The brief lists
-	// `multica doc` and mention://doc only when it is true, so agents are not
-	// sent to an API that answers 403 docs_disabled.
+	// DocsEnabled is whether the server serves Docs, from the claim. Current
+	// servers always say true; older ones gated Docs behind a flag. The brief
+	// lists `multica doc` and mention://doc only when it is true, so agents are
+	// not sent to an API that answers 403 docs_disabled.
 	DocsEnabled bool
 
 	AutopilotRunID          string // non-empty for autopilot run_only tasks
@@ -1191,7 +1192,7 @@ func hydrateCodexSkillsTracked(codexHome string, workspaceSkills []SkillContextF
 	preparedSkillNames := resolveSkillSlugs(workspaceSkills)
 	if len(workspaceSkills) > 0 {
 		var err error
-		preparedSkillNames, err = writeSkillFilesWithNamesTracked(skillsDir, workspaceSkills, nil, installed)
+		preparedSkillNames, err = writeCodexSkillFilesWithNamesTracked(skillsDir, workspaceSkills, installed)
 		if err != nil {
 			return nil, err
 		}

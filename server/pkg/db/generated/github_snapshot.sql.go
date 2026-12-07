@@ -190,6 +190,58 @@ func (q *Queries) DeleteGitHubPRCheckRuns(ctx context.Context, prID pgtype.UUID)
 	return err
 }
 
+const getGitHubPRForRefresh = `-- name: GetGitHubPRForRefresh :one
+SELECT installation_id, repo_owner, repo_name, pr_number, state, head_sha, snapshot_head_sha, snapshot_fetched_at
+FROM github_pull_request
+WHERE workspace_id = $1
+  AND lower(repo_owner) = lower($3::text)
+  AND lower(repo_name) = lower($4::text)
+  AND pr_number = $2
+ORDER BY updated_at DESC
+LIMIT 1
+`
+
+type GetGitHubPRForRefreshParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	PrNumber    int32       `json:"pr_number"`
+	RepoOwner   string      `json:"repo_owner"`
+	RepoName    string      `json:"repo_name"`
+}
+
+type GetGitHubPRForRefreshRow struct {
+	InstallationID    int64              `json:"installation_id"`
+	RepoOwner         string             `json:"repo_owner"`
+	RepoName          string             `json:"repo_name"`
+	PrNumber          int32              `json:"pr_number"`
+	State             string             `json:"state"`
+	HeadSha           string             `json:"head_sha"`
+	SnapshotHeadSha   string             `json:"snapshot_head_sha"`
+	SnapshotFetchedAt pgtype.Timestamptz `json:"snapshot_fetched_at"`
+}
+
+// Looks up one mirrored PR by case-insensitive owner/repo and number so a
+// chat wakeup targeting a PR can kick off an immediate snapshot refresh.
+func (q *Queries) GetGitHubPRForRefresh(ctx context.Context, arg GetGitHubPRForRefreshParams) (GetGitHubPRForRefreshRow, error) {
+	row := q.db.QueryRow(ctx, getGitHubPRForRefresh,
+		arg.WorkspaceID,
+		arg.PrNumber,
+		arg.RepoOwner,
+		arg.RepoName,
+	)
+	var i GetGitHubPRForRefreshRow
+	err := row.Scan(
+		&i.InstallationID,
+		&i.RepoOwner,
+		&i.RepoName,
+		&i.PrNumber,
+		&i.State,
+		&i.HeadSha,
+		&i.SnapshotHeadSha,
+		&i.SnapshotFetchedAt,
+	)
+	return i, err
+}
+
 const getGitHubPullRequestByID = `-- name: GetGitHubPullRequestByID :one
 SELECT id, workspace_id, installation_id, repo_owner, repo_name, pr_number, title, state, html_url, branch, author_login, author_avatar_url, merged_at, closed_at, pr_created_at, pr_updated_at, created_at, updated_at, head_sha, mergeable_state, additions, deletions, changed_files, api_mergeable, api_merge_state_status, checks_rollup_state, snapshot_head_sha, snapshot_fetched_at, snapshot_base_ref, snapshot_recheck_at, head_repo_same, review_state, review_head_sha, review_id, review_at, merge_commit_sha, base_ref, default_branch, commit_identities FROM github_pull_request WHERE id = $1
 `
@@ -610,36 +662,47 @@ func (q *Queries) ListGitHubPRRowsByAddress(ctx context.Context, arg ListGitHubP
 }
 
 const listStaleChecksWatchedGitHubPRs = `-- name: ListStaleChecksWatchedGitHubPRs :many
-WITH candidates AS (
+WITH watched_issue_prs AS (
+    SELECT ipr.pull_request_id AS pr_id
+    FROM issue_wakeup AS w
+    JOIN issue_pull_request AS ipr ON ipr.issue_id = w.issue_id
+    WHERE w.enabled
+      AND w.condition->>'type' = 'pull_request'
+      AND w.condition->>'event' = 'checks_finished'
+),
+watched_chat_prs AS (
+    SELECT pr.id AS pr_id
+    FROM chat_wakeup AS cw
+    JOIN github_pull_request AS pr
+      ON pr.workspace_id = cw.workspace_id
+     AND lower(pr.repo_owner) = lower(split_part(cw.condition->>'repo', '/', 1))
+     AND lower(pr.repo_name) = lower(split_part(cw.condition->>'repo', '/', 2))
+     AND pr.pr_number = CASE
+         WHEN COALESCE(cw.condition->>'number', '') ~ '^[0-9]{1,9}$' THEN (cw.condition->>'number')::INTEGER
+     END
+    WHERE cw.status = 'active'
+      AND cw.kind = 'condition'
+      AND cw.condition->>'type' = 'pull_request'
+      AND cw.condition->>'event' = 'checks_finished'
+),
+candidates AS (
     SELECT pr.installation_id, pr.repo_owner, pr.repo_name, pr.pr_number
     FROM github_pull_request AS pr
     WHERE pr.state IN ('open', 'draft')
-      AND (pr.snapshot_fetched_at IS NULL OR pr.snapshot_fetched_at < $6)
       AND (
           pr.snapshot_fetched_at IS NULL
-          OR pr.snapshot_head_sha IS NULL
-          OR pr.snapshot_head_sha = ''
-          OR pr.checks_rollup_state IS NULL
-          OR pr.checks_rollup_state IN ('PENDING', 'EXPECTED')
-          OR EXISTS (
-              SELECT 1
-              FROM github_pull_request_check_run AS cr
-              WHERE cr.pr_id = pr.id AND cr.status <> 'completed'
-          )
+          OR (pr.head_sha <> '' AND pr.snapshot_head_sha <> pr.head_sha)
+          OR pr.snapshot_fetched_at < $6
+      )
+      AND (
+          pr.id IN (SELECT pr_id FROM watched_issue_prs)
+          OR pr.id IN (SELECT pr_id FROM watched_chat_prs)
       )
       AND EXISTS (
           SELECT 1
           FROM workspace w
           WHERE w.id = pr.workspace_id
             AND (w.settings ->> 'github_enabled') IS DISTINCT FROM 'false'
-      )
-      AND pr.id IN (
-          SELECT ipr.pull_request_id
-          FROM issue_wakeup AS w
-          JOIN issue_pull_request AS ipr ON ipr.issue_id = w.issue_id
-          WHERE w.enabled
-            AND w.condition->>'type' = 'pull_request'
-            AND w.condition->>'event' = 'checks_finished'
       )
     GROUP BY pr.installation_id, pr.repo_owner, pr.repo_name, pr.pr_number
 )
@@ -674,13 +737,14 @@ type ListStaleChecksWatchedGitHubPRsRow struct {
 	PrNumber       int32  `json:"pr_number"`
 }
 
-// Fast sweep source (CHE-5313): open/draft PRs whose checks are still
-// running and that an enabled "wake when checks finish" rule waits on. The
-// check_suite webhook normally refreshes them, and the general undecided sweep
-// only runs every few minutes, so a dropped webhook or a stalled refresh left
-// the rule waiting long after the last check completed. Decided snapshots
-// leave this sweep, so it ends once the rule can evaluate. Same address
-// cursor rotation as the conflict-watch sweep.
+// Third sweep source: open/draft PRs watched by an enabled "checks finished"
+// wakeup (issue or chat). A PR can leave the undecided sweep while a checks
+// wakeup is still waiting (for example, an initial fetch right after
+// synchronize saw no checks yet, or jobs were re-run on the same head), or
+// webhook/chase refreshes may have been dropped during a rate limit or deploy.
+// Sweeping watched PRs on a shorter TTL keeps --until-pr checks responsive
+// without relying on a manual page visit. Rotates an address cursor like the
+// other sweeps.
 func (q *Queries) ListStaleChecksWatchedGitHubPRs(ctx context.Context, arg ListStaleChecksWatchedGitHubPRsParams) ([]ListStaleChecksWatchedGitHubPRsRow, error) {
 	rows, err := q.db.Query(ctx, listStaleChecksWatchedGitHubPRs,
 		arg.AfterInstallationID,
@@ -718,8 +782,18 @@ WITH candidates AS (
     SELECT pr.installation_id, pr.repo_owner, pr.repo_name, pr.pr_number
     FROM github_pull_request AS pr
     WHERE pr.state IN ('open', 'draft')
-      AND (pr.snapshot_fetched_at IS NULL OR pr.snapshot_fetched_at < $6)
+      AND (
+          pr.snapshot_fetched_at IS NULL
+          OR (pr.head_sha <> '' AND pr.snapshot_head_sha <> pr.head_sha)
+          OR pr.snapshot_fetched_at < $6
+      )
       AND pr.id IN (SELECT ipr.pull_request_id FROM issue_pull_request AS ipr)
+      AND EXISTS (
+          SELECT 1
+          FROM workspace w
+          WHERE w.id = pr.workspace_id
+            AND (w.settings ->> 'github_enabled') IS DISTINCT FROM 'false'
+      )
     GROUP BY pr.installation_id, pr.repo_owner, pr.repo_name, pr.pr_number
 )
 SELECT installation_id, repo_owner, repo_name, pr_number
@@ -798,9 +872,14 @@ WITH candidates AS (
     SELECT pr.installation_id, pr.repo_owner, pr.repo_name, pr.pr_number
     FROM github_pull_request AS pr
     WHERE pr.state IN ('open', 'draft')
-      AND (pr.snapshot_fetched_at IS NULL OR pr.snapshot_fetched_at < $6)
       AND (
           pr.snapshot_fetched_at IS NULL
+          OR (pr.head_sha <> '' AND pr.snapshot_head_sha <> pr.head_sha)
+          OR pr.snapshot_fetched_at < $6
+      )
+      AND (
+          pr.snapshot_fetched_at IS NULL
+          OR (pr.head_sha <> '' AND pr.snapshot_head_sha <> pr.head_sha)
           OR pr.api_mergeable IS NULL
           OR pr.api_mergeable = 'UNKNOWN'
           OR pr.checks_rollup_state IN ('PENDING', 'EXPECTED')
@@ -850,8 +929,10 @@ type ListStaleUndecidedGitHubPRsRow struct {
 }
 
 // TTL / safety-net sweep source. Returns distinct addresses of open/draft PRs
-// whose snapshot is both stale and undecided. A decided snapshot leaves this
-// fast set; ClaimGitHubPRsDueForRecheck re-checks it on a slower TTL.
+// whose snapshot is missing for the current head (never fetched or head_sha
+// advanced past snapshot_head_sha) or both stale and undecided. A decided
+// snapshot for the current head leaves the periodic refresh set; later webhook,
+// watched-wakeup, or view activity can still refresh it.
 // The caller advances an address cursor after each bounded batch. Rows after
 // the cursor sort first, followed by a wrap to the start, so even perpetually
 // failing addresses cannot pin the same first LIMIT rows forever.

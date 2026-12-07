@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
 	"github.com/multica-ai/multica/server/internal/logger"
+	"github.com/multica-ai/multica/server/internal/service"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -54,7 +55,7 @@ func (h *Handler) requireIssueWorkflowManager(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return db.Member{}, false
 	}
-	if !canManageProjectWorkflow(member, project) {
+	if !h.canManageProjectWorkflow(r, member, project) {
 		writeError(w, http.StatusForbidden, "only workspace admins and the project lead can set an issue's workflow")
 		return db.Member{}, false
 	}
@@ -162,7 +163,7 @@ func (h *Handler) SetIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		intoQuick := issueworkflow.IsQuick(next, issueworkflow.DecodeQuickFirst(workspace.Settings))
-		if intoQuick || budgetWidens(before, workflowBinding(next, issue.MaxRunsOverride)) {
+		if intoQuick || (service.RunBudgetModeFromSettings(workspace.Settings) == service.RunBudgetModeBlock && budgetWidens(before, workflowBinding(next, issue.MaxRunsOverride))) {
 			// A task token with no decision asks the owners (CHE-5505); one that
 			// names a decision spends it.
 			if r.Header.Get("X-Actor-Source") == "task_token" && strings.TrimSpace(req.DecisionID) == "" {

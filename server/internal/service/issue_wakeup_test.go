@@ -346,3 +346,44 @@ func TestIssueWakeupConcurrentDispatchIsIdempotent(t *testing.T) {
 		t.Fatalf("created %d runs", n)
 	}
 }
+
+func TestRetireOutgoingStepWakeupsService(t *testing.T) {
+	f, s, issueID, authorID := wakeFixture(t)
+	ctx := context.Background()
+	reviewerID := f.privateAgentOwnedBy(t, f.UserID, "wake-reviewer")
+	var runtimeID string
+	f.QueryRow(t, `SELECT runtime_id::text FROM agent WHERE id=$1`, authorID).Scan(&runtimeID)
+	f.Insert(t, "issue_status", testutil.Cols{"workspace_id": f.WorkspaceID, "key": "agent_review", "name": "Agent Review", "category": "started", "color": "#000000"})
+	f.Exec(t, `UPDATE issue SET status='in_progress', assignee_type='agent', assignee_id=$2 WHERE id=$1`, issueID, authorID)
+	sourceTask := f.Task(t, authorID, testutil.Cols{"issue_id": util.UUIDToString(issueID), "runtime_id": runtimeID, "status": "running", "workflow_step": "in_progress"})
+
+	w, err := s.Create(ctx, issueID, parseTestUUID(t, f.UserID), parseTestUUID(t, sourceTask), WakeupInput{
+		AgentID: authorID, Kind: "at", AfterSeconds: 600, Instruction: "poll checks",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := f.Task(t, authorID, testutil.Cols{
+		"issue_id": util.UUIDToString(issueID), "runtime_id": runtimeID, "status": "queued", "context": `{"wakeup_id":"` + util.UUIDToString(w.ID) + `"}`,
+	})
+
+	f.Exec(t, `UPDATE issue SET status='agent_review', assignee_type='agent', assignee_id=$2 WHERE id=$1`, issueID, reviewerID)
+	updated, err := f.q.GetIssue(ctx, issueID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelled, err := RetireOutgoingStepWakeups(ctx, f.q, "in_progress", updated)
+	if err != nil {
+		t.Fatalf("RetireOutgoingStepWakeups: %v", err)
+	}
+	if len(cancelled) != 1 || util.UUIDToString(cancelled[0].ID) != pending {
+		t.Fatalf("cancelled tasks = %+v, want [%s]", cancelled, pending)
+	}
+	got, err := f.q.GetIssueWakeup(ctx, db.GetIssueWakeupParams{ID: w.ID, WorkspaceID: w.WorkspaceID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Enabled || !got.DisabledAt.Valid || got.LastError.String != WakeupRetiredOnStepChange {
+		t.Fatalf("retired wakeup = enabled:%v disabled:%v last_error:%q; want disabled with %q", got.Enabled, got.DisabledAt.Valid, got.LastError.String, WakeupRetiredOnStepChange)
+	}
+}

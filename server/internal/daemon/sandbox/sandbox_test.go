@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -143,6 +144,40 @@ func TestArgsMountsByConstruction(t *testing.T) {
 	if !strings.HasSuffix(joined, "-- /bin/sh -c true") {
 		t.Errorf("command not last: %s", joined)
 	}
+}
+
+func TestArgsBindManagedProviderHomesAndRejectDeniedCodexHome(t *testing.T) {
+	ly := newLayout(t)
+	spec := ly.spec("true")
+	spec.CodexHome = filepath.Join(filepath.Dir(ly.work), "codex-home")
+	spec.ClaudeConfigDir = filepath.Join(filepath.Dir(ly.work), "claude-config")
+	for _, p := range []string{spec.CodexHome, spec.ClaudeConfigDir} {
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args, err := newLauncher().Args(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{spec.CodexHome, spec.ClaudeConfigDir} {
+		if !hasTriple(args, "--bind", p, p) {
+			t.Errorf("missing writable bind for %s in %v", p, args)
+		}
+	}
+	spec.CodexHome = filepath.Join(os.Getenv("HOME"), ".codex")
+	if _, err := newLauncher().Args(spec); err == nil || !strings.Contains(err.Error(), "never-mounted") {
+		t.Fatalf("denied CODEX_HOME error = %v", err)
+	}
+}
+
+func hasTriple(args []string, a, b, c string) bool {
+	for i := 0; i+2 < len(args); i++ {
+		if args[i] == a && args[i+1] == b && args[i+2] == c {
+			return true
+		}
+	}
+	return false
 }
 
 func TestArgsKeepEnvValuesOutOfArgv(t *testing.T) {
@@ -465,6 +500,116 @@ func TestArgsBindBrokerSocket(t *testing.T) {
 	for _, kv := range spec.environ() {
 		if kv != "MULTICA_BROKER_SOCKET=/host/elsewhere.sock" && strings.HasPrefix(kv, "MULTICA_BROKER_SOCKET=") {
 			t.Errorf("unset BrokerSocket must leave Env alone, got %s", kv)
+		}
+	}
+}
+
+func TestArgsBindCredentialGatewaySocket(t *testing.T) {
+	l := newLayout(t)
+	dir, err := os.MkdirTemp("/tmp", "cg-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "gateway.sock")
+	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	spec := Spec{WorkDir: l.work, TempDir: l.tmp, Home: l.home, Argv: []string{"/bin/true"}, NoDaemonAPI: true,
+		Env: []string{"OPENAI_API_KEY=multica-task-gateway-only", "OPENAI_BASE_URL=https://untrusted.invalid", "NO_PROXY=bad", "no_proxy=bad"}, CredentialSocket: sock}
+	args, err := newLauncher().Args(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(args, " ")
+	if want := "--ro-bind " + filepath.Dir(sock) + " " + credentialDir; !strings.Contains(joined, want) {
+		t.Fatalf("args lack credential socket bind %q:\n%s", want, joined)
+	}
+	got := spec.environ()
+	if !hasEnv(got, "OPENAI_API_KEY=multica-task-gateway-only") {
+		t.Fatalf("placeholder was removed: %v", got)
+	}
+	if !hasEnv(got, "OPENAI_BASE_URL=http://127.0.0.1:3129/v1") {
+		t.Fatalf("credential endpoint was not pinned: %v", got)
+	}
+	if !hasEnv(got, "MULTICA_CREDENTIAL_GATEWAY_SOCKET="+credentialDir+"/gateway.sock") {
+		t.Fatalf("credential socket env was not rewritten: %v", got)
+	}
+	for _, want := range []string{"NO_PROXY=127.0.0.1,localhost", "no_proxy=127.0.0.1,localhost"} {
+		if !hasEnv(got, want) {
+			t.Errorf("missing %q: %v", want, got)
+		}
+	}
+	for _, kv := range got {
+		if strings.HasPrefix(strings.ToUpper(kv), "NO_PROXY=") && kv != "NO_PROXY=127.0.0.1,localhost" && kv != "no_proxy=127.0.0.1,localhost" {
+			t.Errorf("conflicting proxy bypass: %s", kv)
+		}
+	}
+}
+
+func hasEnv(env []string, want string) bool {
+	for _, value := range env {
+		if value == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestArgsAllowsCodexPackagesButDeniesCodexSecrets(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	codexDir := filepath.Join(home, ".codex")
+	pkgBin := filepath.Join(codexDir, "packages", "standalone", "releases", "0.172.0-x86_64-unknown-linux-musl", "bin")
+	sshDir := filepath.Join(home, ".ssh")
+	for _, d := range []string{pkgBin, filepath.Join(codexDir, "sessions"), sshDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite(t, filepath.Join(codexDir, "auth.json"), "secret")
+	mustWrite(t, filepath.Join(pkgBin, "codex"), "#!/bin/sh\n")
+	evilLink := filepath.Join(codexDir, "packages", "evil")
+	if err := os.Symlink(sshDir, evilLink); err != nil {
+		t.Fatal(err)
+	}
+	authLink := filepath.Join(codexDir, "packages", "auth-link")
+	if err := os.Symlink(filepath.Join(codexDir, "auth.json"), authLink); err != nil {
+		t.Fatal(err)
+	}
+
+	ly := newLayout(t)
+	l := newLauncher()
+
+	// Package release binary dir under ~/.codex/packages/... must be allowed.
+	spec := ly.spec("true")
+	spec.ReadOnly = []string{pkgBin}
+	args, err := l.Args(spec)
+	if err != nil {
+		t.Fatalf("Args rejected %s: %v", pkgBin, err)
+	}
+	if !strings.Contains(strings.Join(args, " "), "--ro-bind "+pkgBin+" "+pkgBin) {
+		t.Fatalf("args missing ro-bind for %s:\n%v", pkgBin, args)
+	}
+
+	// ~/.codex itself, auth.json, sessions, HOME, and symlinks out of packages must stay denied.
+	for _, bad := range []string{
+		home,
+		codexDir,
+		filepath.Join(codexDir, "auth.json"),
+		filepath.Join(codexDir, "sessions"),
+		evilLink,
+		authLink,
+	} {
+		s := ly.spec("true")
+		s.ReadOnly = []string{bad}
+		if _, err := l.Args(s); err == nil {
+			t.Errorf("Args unexpectedly accepted denied path %s", bad)
 		}
 	}
 }

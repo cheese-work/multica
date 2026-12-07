@@ -134,6 +134,36 @@ func TestRemoteMCPDaemonTokenForClaim(t *testing.T) {
 	}
 }
 
+func TestBrokerDaemonTokenForClaimWithoutRemoteMCP(t *testing.T) {
+	t.Setenv("MULTICA_GITHUB_TOKEN_SOURCE", "on")
+	runtime := db.AgentRuntime{
+		WorkspaceID: parseUUID(testWorkspaceID),
+		DaemonID:    strToText("daemon-broker"),
+		OwnerID:     parseUUID(testUserID),
+		Metadata:    []byte(`{"daemon_sandbox":{"mode":"on","isolated":true,"broker":"ready"}}`),
+	}
+	raw, params, err := remoteMCPDaemonTokenForClaim(AgentTaskResponse{}, runtime)
+	if err != nil || raw == "" || len(params) != 1 {
+		t.Fatalf("broker claim: credential present=%t, records=%d, err=%v", raw != "", len(params), err)
+	}
+	if params[0].TokenHash != auth.HashToken(raw) || params[0].WorkspaceID != runtime.WorkspaceID || params[0].DaemonID != runtime.DaemonID.String || params[0].OwnerID != runtime.OwnerID {
+		t.Fatal("broker credential is not bound to the runtime identity")
+	}
+	for _, metadata := range []string{`{}`, `invalid`, `{"daemon_sandbox":{"mode":"off","isolated":true,"broker":"ready"}}`, `{"daemon_sandbox":{"mode":"on","isolated":false,"broker":"ready"}}`, `{"daemon_sandbox":{"mode":"on","isolated":true,"broker":"off"}}`} {
+		runtime.Metadata = []byte(metadata)
+		raw, params, err = remoteMCPDaemonTokenForClaim(AgentTaskResponse{}, runtime)
+		if err != nil || raw != "" || len(params) != 0 {
+			t.Fatalf("unsafe metadata %s issued credential: present=%t, records=%d, err=%v", metadata, raw != "", len(params), err)
+		}
+	}
+	runtime.Metadata = []byte(`{"daemon_sandbox":{"mode":"on","isolated":true,"broker":"ready"}}`)
+	t.Setenv("MULTICA_GITHUB_TOKEN_SOURCE", "off")
+	raw, params, err = remoteMCPDaemonTokenForClaim(AgentTaskResponse{}, runtime)
+	if err != nil || raw != "" || len(params) != 0 {
+		t.Fatalf("disabled token source issued credential: present=%t, records=%d, err=%v", raw != "", len(params), err)
+	}
+}
+
 func TestListDaemonWorkspaces_UserScopedAndConditional(t *testing.T) {
 	w := testutil.Call(t, testHandler.ListDaemonWorkspaces, newRequest(http.MethodGet, "/api/daemon/workspaces", nil)).Want(http.StatusOK)
 

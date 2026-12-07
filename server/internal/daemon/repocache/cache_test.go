@@ -3089,3 +3089,135 @@ func TestReconcileCoAuthoredByHookInCheckoutIgnoresLinkedWorktree(t *testing.T) 
 		t.Errorf("per-checkout reconcile disturbed the bare cache's hook: %v", err)
 	}
 }
+
+func assertLocalGitAutoMaintenanceDisabled(t *testing.T, repoPath string) {
+	t.Helper()
+	for key, want := range map[string]string{
+		"gc.auto":          "0",
+		"maintenance.auto": "false",
+	} {
+		cmd := exec.Command("git", "-C", repoPath, "config", "--local", "--get", key)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+		out, err := cmd.Output()
+		if err != nil {
+			t.Errorf("%s: local git config %s not set (err=%v), want %q", repoPath, key, err, want)
+			continue
+		}
+		if got := strings.TrimSpace(string(out)); got != want {
+			t.Errorf("%s: local git config %s = %q, want %q", repoPath, key, got, want)
+		}
+	}
+}
+
+func TestNewGitCommandDisablesAutoMaintenance(t *testing.T) {
+	t.Parallel()
+	cmd := newGitCommand("-C", "/repo", "fetch", "origin")
+	wantPrefix := []string{"git", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-C", "/repo", "fetch", "origin"}
+	if len(cmd.Args) != len(wantPrefix) {
+		t.Fatalf("newGitCommand Args = %q, want %q", cmd.Args, wantPrefix)
+	}
+	for i := range wantPrefix {
+		if cmd.Args[i] != wantPrefix[i] {
+			t.Fatalf("newGitCommand Args[%d] = %q, want %q (full: %q)", i, cmd.Args[i], wantPrefix[i], cmd.Args)
+		}
+	}
+}
+
+func TestBareCacheDisablesAutoMaintenanceOnCloneAndFetch(t *testing.T) {
+	t.Parallel()
+	sourceRepo := createTestRepo(t)
+	cache := New(t.TempDir(), testLogger())
+
+	if err := cache.Sync("ws-1", []RepoInfo{{URL: sourceRepo}}); err != nil {
+		t.Fatalf("Sync(clone) failed: %v", err)
+	}
+	barePath := cache.Lookup("ws-1", sourceRepo)
+	assertLocalGitAutoMaintenanceDisabled(t, barePath)
+
+	// Simulate an existing bare cache created before this fix (missing gc.auto
+	// and maintenance.auto enabled) and verify both Fetch and Sync heal it.
+	if out, err := exec.Command("git", "-C", barePath, "config", "--local", "--unset", "gc.auto").CombinedOutput(); err != nil {
+		t.Fatalf("unset gc.auto: %s: %v", out, err)
+	}
+	if out, err := exec.Command("git", "-C", barePath, "config", "--local", "maintenance.auto", "true").CombinedOutput(); err != nil {
+		t.Fatalf("set maintenance.auto=true: %s: %v", out, err)
+	}
+	if err := cache.Fetch(barePath); err != nil {
+		t.Fatalf("Fetch failed: %v", err)
+	}
+	assertLocalGitAutoMaintenanceDisabled(t, barePath)
+
+	// Also verify Sync on an existing bare cache heals drift.
+	if out, err := exec.Command("git", "-C", barePath, "config", "--local", "gc.auto", "2569").CombinedOutput(); err != nil {
+		t.Fatalf("set gc.auto=2569: %s: %v", out, err)
+	}
+	if err := cache.Sync("ws-1", []RepoInfo{{URL: sourceRepo}}); err != nil {
+		t.Fatalf("Sync(fetch) failed: %v", err)
+	}
+	assertLocalGitAutoMaintenanceDisabled(t, barePath)
+}
+
+func TestIsolatedCheckoutDisablesAutoMaintenanceOnCreateAndReuse(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		sharedObjects bool
+	}{
+		{name: "own_objects", sharedObjects: false},
+		{name: "shared_objects", sharedObjects: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sourceRepo := createTestRepo(t)
+			cache := New(t.TempDir(), testLogger())
+			if err := cache.Sync("ws-1", []RepoInfo{{URL: sourceRepo}}); err != nil {
+				t.Fatalf("Sync failed: %v", err)
+			}
+
+			workDir := t.TempDir()
+			first, err := cache.CreateWorktree(WorktreeParams{
+				WorkspaceID:         "ws-1",
+				RepoURL:             sourceRepo,
+				WorkDir:             workDir,
+				AgentName:           "Test Agent",
+				TaskID:              "aaaaaaaa-0000-0000-0000-000000000001",
+				IsolatedGitMetadata: true,
+				SharedObjects:       tc.sharedObjects,
+			})
+			if err != nil {
+				t.Fatalf("CreateWorktree (initial) failed: %v", err)
+			}
+			assertLocalGitAutoMaintenanceDisabled(t, first.Path)
+
+			// Simulate a pre-existing isolated checkout created by an older daemon
+			// with dirty local work (so CreateWorktree keeps it) and verify reuse
+			// still persists gc.auto=0 and maintenance.auto=false.
+			if out, err := exec.Command("git", "-C", first.Path, "config", "--local", "--unset", "gc.auto").CombinedOutput(); err != nil {
+				t.Fatalf("unset gc.auto: %s: %v", out, err)
+			}
+			if out, err := exec.Command("git", "-C", first.Path, "config", "--local", "maintenance.auto", "true").CombinedOutput(); err != nil {
+				t.Fatalf("set maintenance.auto=true: %s: %v", out, err)
+			}
+			if err := os.WriteFile(filepath.Join(first.Path, "dirty.txt"), []byte("keep me\n"), 0o644); err != nil {
+				t.Fatalf("write dirty file: %v", err)
+			}
+
+			reused, err := cache.CreateWorktree(WorktreeParams{
+				WorkspaceID:         "ws-1",
+				RepoURL:             sourceRepo,
+				WorkDir:             workDir,
+				AgentName:           "Test Agent",
+				TaskID:              "aaaaaaaa-0000-0000-0000-000000000002",
+				IsolatedGitMetadata: true,
+				SharedObjects:       tc.sharedObjects,
+			})
+			if err != nil {
+				t.Fatalf("CreateWorktree (reuse) failed: %v", err)
+			}
+			if reused.Kept != KeptLocalWork {
+				t.Fatalf("reused.Kept = %q, want %q", reused.Kept, KeptLocalWork)
+			}
+			assertLocalGitAutoMaintenanceDisabled(t, reused.Path)
+		})
+	}
+}

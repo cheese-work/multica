@@ -358,12 +358,13 @@ func workspaceAuditFields(ws db.Workspace) map[string]any {
 // can change. Env, args, MCP config, runtime config and invocation targets are
 // snapshotted as text for the diff only: none is allowlisted, so a change
 // stores the marker "changed", never the value.
-func agentAuditFields(a db.Agent, targets []db.AgentInvocationTarget) map[string]any {
+func (h *Handler) agentAuditFields(a db.Agent, targets []db.AgentInvocationTarget) map[string]any {
 	targetKeys := make([]string, 0, len(targets))
 	for _, tg := range targets {
 		targetKeys = append(targetKeys, tg.TargetType+":"+uuidToString(tg.TargetID))
 	}
 	sort.Strings(targetKeys)
+	customArgs, mcpConfig := h.agentAuditSecretSnapshots(a)
 	return map[string]any{
 		"runtime_mode":               a.RuntimeMode,
 		"runtime_config":             string(a.RuntimeConfig),
@@ -382,8 +383,8 @@ func agentAuditFields(a db.Agent, targets []db.AgentInvocationTarget) map[string
 		"status":                     a.Status,
 		"max_concurrent_tasks":       a.MaxConcurrentTasks,
 		"avatar_url":                 auditText(a.AvatarUrl),
-		"custom_args":                string(a.CustomArgs),
-		"mcp_config":                 string(a.McpConfig),
+		"custom_args":                customArgs,
+		"mcp_config":                 mcpConfig,
 	}
 }
 
