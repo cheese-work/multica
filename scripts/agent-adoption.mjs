@@ -47,8 +47,21 @@ const AGENT_SURFACE = [
   /^server\/internal\/handler\/agent\.go$/,
   /^server\/internal\/issueworkflow\/(?!.*_test\.go$)/,
 ];
-const FLAG = /(\w+)\.(?:Persistent)?Flags\(\)\.(String|Bool|Int|StringSlice|StringArray)(P|Var|VarP)?\((.*)\)/;
-const hasFlagDefinitions = (diff) => diff.split("\n").some((line) => line.startsWith("+") && !line.startsWith("+++") && FLAG.test(line));
+const FLAG = /(\w+)\.(?:Persistent)?Flags\(\)\.([A-Z]\w*)\((.*)\)/;
+const FLAG_KINDS = new Set(["String", "Bool", "Int", "StringSlice", "StringArray"]);
+const FLAG_IGNORED = /^(?:Get\w*|Changed|Lookup|Set|Mark\w*|Visit\w*|Parse|Args|FlagUsages|ShorthandLookup)$/;
+const OTHER_PFLAG_KINDS = new Set(["IP", "IPNet", "IPMask"]);
+const flagRegistration = (method) => {
+  if (FLAG_IGNORED.test(method)) return null;
+  const variant = OTHER_PFLAG_KINDS.has(method) ? "" : ["VarP", "Var", "P"].find((suffix) => method.endsWith(suffix)) ?? "";
+  const kind = variant ? method.slice(0, -variant.length) : method;
+  return kind ? { kind, variant } : null;
+};
+const hasFlagDefinitions = (diff) => diff.split("\n").some((line) => {
+  if (!line.startsWith("+") || line.startsWith("+++")) return false;
+  const match = FLAG.exec(line);
+  return Boolean(match && flagRegistration(match[2]) && goArguments(match[3]).length >= 3);
+});
 
 const short = (sha) => sha.slice(0, 12);
 
@@ -204,10 +217,14 @@ export function newCliFlags(diff, sourceFiles) {
     if (!line.startsWith("+") || line.startsWith("+++")) continue;
     const match = FLAG.exec(line);
     if (!match) continue;
-    const [, receiver, kind, variant, args] = match;
+    const [, receiver, method, args] = match;
+    const registration = flagRegistration(method);
+    if (!registration || goArguments(args).length < 3) continue;
+    const { kind, variant } = registration;
+    if (!FLAG_KINDS.has(kind)) throw new Error(`unsupported pflag construction ${kind} in ${file}`);
     const nameIndex = variant === "Var" || variant === "VarP" ? 1 : 0;
     const flag = /^"([a-z][a-z0-9-]*)"$/.exec(goArguments(args)[nameIndex])?.[1];
-    if (!flag || (nameIndex === 1 && !/^\s*&[\w.]+\s*,/.test(args)) || (kind === "StringArray" && variant)) continue;
+    if (!flag || (nameIndex === 1 && !/^\s*&[\w.]+\s*,/.test(args))) continue;
     resolve ??= cobraCommands(sourceFiles);
     const commands = resolve(receiver);
     if (commands === null) throw new Error(`cannot resolve Cobra command for ${receiver} in ${file}`);
@@ -244,7 +261,7 @@ export function buildDaily({ prev, next, prs, seen = new Set(), repo = "cheese-w
   const readback = flags.length === 0
     ? ["No new CLI flags in this range."]
     : [
-        "Run each command on the host itself and paste the result. The command path comes from the Go variable name; correct it if the flag sits elsewhere.",
+        "Run each command on the host itself and paste the result. The command path is resolved from the Cobra command tree.",
         "",
         "| Host | Command | Result |",
         "| --- | --- | --- |",

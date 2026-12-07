@@ -274,6 +274,17 @@ test("newCliFlags extracts the documented pflag signatures and ignores accessors
   ]);
 });
 
+test("newCliFlags rejects unsupported pflag registrations and includes StringArray Var forms", () => {
+  assert.throws(
+    () => newCliFlags('+\tissueListCmd.Flags().Int64("limit", 0, "x")', cobraFixtures),
+    /unsupported pflag construction Int64 in /,
+  );
+  assert.deepEqual(
+    newCliFlags('+\tissueListCmd.Flags().StringArrayVar(&values, "tags", nil, "x")', cobraFixtures),
+    [{ command: "issue list", flag: "tags" }],
+  );
+});
+
 test("newCliFlags fails closed for missing or ambiguous command source and deduplicates registrations", () => {
   const diff = '+\tissueListCmd.Flags().Bool("resolved", false, "x")';
   assert.throws(() => newCliFlags(diff, {}), /Cobra source/);
