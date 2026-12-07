@@ -79,7 +79,7 @@ func TestChildDoneEndingsStagedSet(t *testing.T) {
 			fx := newChildDoneFixture(t, "in_progress")
 			setIssueAssigneeDirect(t, fx.parent.ID, "agent", handlerTestAgentID(t))
 			dbfx.Exec(t, `UPDATE issue SET stage = 1 WHERE id = $1`, fx.child.ID)
-			last := createStagedChild(t, fx.parent.ID, 2, "in_progress")
+			last := createStagedChild(t, fx.parent.ID, 2, "backlog")
 
 			updateChildStatus(t, fx.child.ID, e.status)
 			entries := childDoneEntries(t, fx.parent.ID)

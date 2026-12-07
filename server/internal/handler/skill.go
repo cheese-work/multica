@@ -2710,17 +2710,14 @@ func (h *Handler) UpsertSkillFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tx, qtx, skill, ok := h.beginSkillFileWrite(w, r, skill)
+	tx, qtx, skill, ok := h.beginSkillFileWrite(w, r, skill, req.BaseRevision)
 	if !ok {
 		return
 	}
 	defer tx.Rollback(r.Context())
 
-	// beginSkillFileWrite (fork) already took the skill lock, stamped the
-	// version baseline and touched the parent, in UpdateSkill's lock order.
-	if !checkSkillBaseRevision(w, r, qtx, skill.ID, req.BaseRevision) {
-		return
-	}
+	// beginSkillFileWrite checked the base revision after stamping any legacy
+	// baseline and before touching the parent or writing the file.
 	beforeFiles, err := qtx.ListSkillFiles(r.Context(), skill.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list skill files")
@@ -2906,7 +2903,7 @@ func (h *Handler) publishSkillFilesChanged(r *http.Request, resp SkillWithFilesR
 // with the FOR SHARE snapshot lock of an agent.skills.set approval, so a file
 // edit, add or remove cannot change the file set while an approval holds it.
 // Lock order: the skill row only, no other row lock after it.
-func (h *Handler) beginSkillFileWrite(w http.ResponseWriter, r *http.Request, skill db.Skill) (pgx.Tx, *db.Queries, db.Skill, bool) {
+func (h *Handler) beginSkillFileWrite(w http.ResponseWriter, r *http.Request, skill db.Skill, baseRevision *int64) (pgx.Tx, *db.Queries, db.Skill, bool) {
 	tx, err := h.TxStarter.Begin(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to start transaction")
@@ -2930,6 +2927,10 @@ func (h *Handler) beginSkillFileWrite(w http.ResponseWriter, r *http.Request, sk
 		_ = tx.Rollback(r.Context())
 		slog.Warn("skill version baseline failed", append(logger.RequestAttrs(r), "error", err)...)
 		writeError(w, http.StatusInternalServerError, "failed to update skill")
+		return nil, nil, skill, false
+	}
+	if !checkSkillBaseRevision(w, r, qtx, skill.ID, baseRevision) {
+		_ = tx.Rollback(r.Context())
 		return nil, nil, skill, false
 	}
 

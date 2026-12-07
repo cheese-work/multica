@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/agentpreset"
 	"github.com/multica-ai/multica/server/internal/analytics"
+	"github.com/multica-ai/multica/server/internal/attribution"
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/daemon/initctx"
 	"github.com/multica-ai/multica/server/internal/daemonws"
@@ -2156,6 +2157,14 @@ func (h *Handler) repairStaleCommentPlanIfNeeded(ctx context.Context, task *db.A
 		if err != nil || !trigger.DeletedAt.Valid {
 			return false, nil
 		}
+	} else if task.WorkflowStep.Valid ||
+		(task.TriggerEvidenceKind.Valid &&
+			task.TriggerEvidenceKind.String != string(attribution.EvidenceComment) &&
+			task.TriggerEvidenceKind.String != string(attribution.EvidenceDelegatedFailure)) {
+		// Assignment/step runs legitimately carry coalesced_comment_ids with a
+		// NULL trigger_comment_id (CHE-11109): they are not comment runs whose
+		// trigger was deleted.
+		return false, nil
 	}
 	if !task.IssueID.Valid {
 		return true, &claimBuildFailure{outcome: "error_stale_comment_plan", status: http.StatusInternalServerError, message: "comment task has no issue"}
@@ -3111,6 +3120,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		}
 	}
 	supportsCoalescedComments := requestHasClientCapability(r, protocol.DaemonCapabilityCoalescedCommentsV1)
+	supportsStepCoalescedComments := supportsCoalescedComments && requestHasClientCapability(r, protocol.DaemonCapabilityStepCoalescedCommentsV1)
 	// Empty-but-non-nil so pgx persists '{}' rather than NULL for tasks without
 	// comment input. Comment tasks replace this with the ids actually embedded
 	// in the capability-aware response built below.
@@ -3606,10 +3616,11 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		// first prefix of additional comments; overflow is reconciled later.
 		// Workspace-scoped load (MUL-4252) so a foreign comment UUID resolves to
 		// "missing" instead of leaking another tenant's text into the prompt.
+		isStepRun := !task.TriggerCommentID.Valid || task.TriggerKind.String == "status_handoff"
 		plannedCommentIDs := append([]pgtype.UUID{}, task.CoalescedCommentIds...)
-		if task.TriggerKind.String == "status_handoff" {
-			// The step prompt renders no coalesced comment (CHE-9605), so none is
-			// embedded or receipted; completion reconcile replays each one.
+		if isStepRun && !supportsStepCoalescedComments {
+			// Older daemons render no coalesced comment on step prompts (CHE-9605),
+			// so none is embedded or receipted; completion reconcile replays each one.
 			plannedCommentIDs = nil
 		}
 		if task.TriggerCommentID.Valid {
@@ -3625,7 +3636,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 				break
 			}
 		}
-		if task.TriggerCommentID.Valid && triggerLoaded {
+		if (task.TriggerCommentID.Valid && triggerLoaded) || (!task.TriggerCommentID.Valid && supportsStepCoalescedComments && len(loadedComments) > 0) {
 			deliveredComments = selectCommentDelivery(
 				loadedComments,
 				triggerCommentID,
@@ -3745,12 +3756,12 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			// understand, then hide the structured fields to avoid duplicate prompt
 			// sections in intermediate daemons that understand them but do not yet
 			// advertise the capability.
-			if len(resp.CoalescedComments) > 0 || (resp.TriggerCommentContent == "" && len(deliveredComments) > 0) {
+			if !isStepRun && (len(resp.CoalescedComments) > 0 || (resp.TriggerCommentContent == "" && len(deliveredComments) > 0)) {
 				resp.TriggerCommentContent = formatLegacyCommentBundle(deliveredComments)
 			}
 			resp.CoalescedCommentIDs = nil
 			resp.CoalescedComments = nil
-		} else if resp.TriggerCommentContent == "" && len(deliveredComments) > 0 {
+		} else if !isStepRun && resp.TriggerCommentContent == "" && len(deliveredComments) > 0 {
 			// A deleted newest trigger must not suppress the structured earlier
 			// comments: buildCommentPrompt renders them inside its trigger-content
 			// branch. The missing id itself is not acknowledged in the receipt.

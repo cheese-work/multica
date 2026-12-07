@@ -226,8 +226,26 @@ func (l *Launcher) validate(spec Spec) error {
 // denied returns the DefaultDeny or l.Deny entry that p equals, sits inside or contains,
 // judged on both the literal and the symlink-resolved path.
 func (l *Launcher) denied(p string) string {
-	for _, cand := range []string{p, resolve(p)} {
-		for _, d := range append(DefaultDeny(), l.Deny...) {
+	return PathDenied(p, l.Deny...)
+}
+
+// PathDenied returns the never-mounted path from DefaultDeny or extraDeny that
+// p overlaps (either literally or after symlink resolution), or "".
+// Package release directories under ~/.codex/packages/ are exempt from the
+// ~/.codex default-deny entry when both p and its symlink target remain inside
+// ~/.codex/packages/, keeping ~/.codex/auth.json and state hidden.
+func PathDenied(p string, extraDeny ...string) string {
+	home, _ := os.UserHomeDir()
+	var codexDir string
+	if home != "" {
+		codexDir = filepath.Join(home, ".codex")
+	}
+	pkgExempt := isCodexPackageSubpath(p, home)
+	for _, d := range append(DefaultDeny(), extraDeny...) {
+		if pkgExempt && codexDir != "" && d == codexDir {
+			continue
+		}
+		for _, cand := range []string{p, resolve(p)} {
 			for _, dd := range []string{d, resolve(d)} {
 				if within(cand, dd) || within(dd, cand) {
 					return d
@@ -236,6 +254,21 @@ func (l *Launcher) denied(p string) string {
 		}
 	}
 	return ""
+}
+
+func isCodexPackageSubpath(p, home string) bool {
+	if home == "" || p == "" || filepath.Clean(p) != p {
+		return false
+	}
+	codexDir := filepath.Join(home, ".codex")
+	pkgDir := filepath.Join(codexDir, "packages")
+	rp := resolve(p)
+	rCodex := resolve(codexDir)
+	rPkg := resolve(pkgDir)
+	if within(rCodex, rPkg) {
+		return false
+	}
+	return (within(p, pkgDir) || within(p, rPkg)) && within(rp, rPkg)
 }
 
 // within reports whether p is dir or lies beneath it.

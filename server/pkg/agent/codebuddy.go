@@ -119,7 +119,7 @@ func (b *codebuddyBackend) Execute(ctx context.Context, prompt string, opts Exec
 	var mcpConfigPath string
 	var mcpFileCleanup func()
 	if hasManagedMcpConfig(opts.McpConfig) {
-		path, err := writeMcpConfigToTemp(opts.McpConfig)
+		path, err := writeMcpConfigToTemp(opts.McpConfig, b.cfg.Env["TMPDIR"])
 		if err != nil {
 			cancel()
 			return nil, err

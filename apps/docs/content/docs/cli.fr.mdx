@@ -227,6 +227,15 @@ Sans `--owner`, le workflow du projet choisit le responsable, comme avec `issue 
 
 ### Chronologie
 
+Pour lire plusieurs tâches avec des limites explicites, `issue actual-timeline` et `issue table groups` demandent chacun une seule page. Placez la requête JSON de l’endpoint dans un fichier et utilisez `--request-file`. Les commandes renvoient la réponse JSON sans la modifier, y compris les métadonnées et le `next_cursor` opaque. Réutilisez ce curseur tel quel pour demander vous-même les pages suivantes jusqu’à `null`, dans votre délai global.
+
+```bash
+multica issue actual-timeline --request-file ./timeline.json --output json
+multica issue table groups --request-file ./groups.json --output json
+```
+
+`actual-timeline` appelle `/api/issues/timeline` et `table groups` appelle `/api/issues/table/groups`. Le fichier doit contenir un seul objet JSON avec les champs acceptés par l’endpoint. Les commandes ne paginent pas automatiquement et ne remplacent pas les erreurs serveur par un résultat vide.
+
 `issue get` montre la tâche telle qu'elle est maintenant. `issue timeline` liste dans l'ordre les changements de statut, de priorité, d'assigné, de titre et de dates ainsi que les résultats des exécutions, entremêlés avec les commentaires. C'est la commande pour savoir « quand est-elle passée en in_review » ou « depuis combien de temps est-elle bloquée dans ce statut » :
 
 ```bash

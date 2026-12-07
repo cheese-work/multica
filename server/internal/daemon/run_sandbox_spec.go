@@ -40,6 +40,9 @@ type runSandboxInput struct {
 func buildRunSandboxSpec(in runSandboxInput) (sandbox.Spec, []string) {
 	var notes []string
 	cands := []string{agentInstallRoot(in.AgentExe)}
+	if in.AgentExe != "" {
+		cands = append(cands, filepath.Dir(in.AgentExe))
+	}
 	cands = append(cands, filepath.SplitList(in.Env["PATH"])...)
 	cands = append(cands, in.GuardShimDir, in.BrokerShimDir, in.DaemonExe)
 	for _, r := range in.Repos {
@@ -52,7 +55,6 @@ func buildRunSandboxSpec(in runSandboxInput) (sandbox.Spec, []string) {
 	cands = append(cands, in.ExtraReadOnly...)
 
 	writable := []string{in.WorkDir, in.TempDir, in.Home}
-	deny := sandbox.DefaultDeny()
 	var ro []string
 	seen := map[string]bool{}
 	for _, p := range cands {
@@ -64,7 +66,7 @@ func buildRunSandboxSpec(in runSandboxInput) (sandbox.Spec, []string) {
 			continue
 		}
 		seen[p] = true
-		if overlapsAny(p, deny) || containsAny(p, writable) {
+		if sandbox.PathDenied(p) != "" || containsAny(p, writable) {
 			continue
 		}
 		ro = append(ro, p)
@@ -104,28 +106,6 @@ func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 func under(p, dir string) bool {
 	return p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/")
-}
-
-func resolved(p string) string {
-	if r, err := filepath.EvalSymlinks(p); err == nil {
-		return r
-	}
-	return p
-}
-
-// overlapsAny: p equals, sits inside or contains a deny entry, on the literal
-// or the symlink-resolved path (same rule as sandbox.Launcher).
-func overlapsAny(p string, deny []string) bool {
-	for _, c := range []string{p, resolved(p)} {
-		for _, d := range deny {
-			for _, dd := range []string{d, resolved(d)} {
-				if under(c, dd) || under(dd, c) {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 // containsAny: a read-only bind of p would expose one of the writable dirs.
