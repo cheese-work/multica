@@ -184,13 +184,25 @@ func (boundary *Boundary) BindGateway(ctx context.Context, credential GatewayCre
 		return fmt.Errorf("%w: secure gateway socket", ErrUnavailable)
 	}
 	transport := &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 4}
+	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 64 * 1024, Handler: gatewayHandler(boundary, credential, upstream, transport)}
+	boundary.socket, boundary.listener, boundary.server, boundary.credential = socket, listener, server, credential
+	boundary.transport = transport
+	boundary.serveDone = make(chan struct{})
+	go func() { defer close(boundary.serveDone); _ = server.Serve(listener) }()
+	return nil
+}
+
+func gatewayHandler(boundary *Boundary, credential GatewayCredential, upstream *url.URL, transport *http.Transport) http.Handler {
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(request *httputil.ProxyRequest) {
 			basePath := strings.TrimSuffix(upstream.Path, "/")
-			if basePath != "" && strings.HasPrefix(request.In.URL.Path, basePath+"/") {
-				request.In.URL.Path = strings.TrimPrefix(request.In.URL.Path, basePath)
+			requestPath := request.In.URL.Path
+			if basePath != "" && strings.HasPrefix(requestPath, basePath+"/") {
+				requestPath = strings.TrimPrefix(requestPath, basePath)
 			}
 			request.SetURL(upstream)
+			request.Out.URL.Path = basePath + requestPath
+			request.Out.URL.RawPath = ""
 			request.Out.Header.Del("Authorization")
 			request.Out.Header.Del("X-Api-Key")
 			request.Out.Header.Del("Cookie")
@@ -208,18 +220,13 @@ func (boundary *Boundary) BindGateway(ctx context.Context, credential GatewayCre
 		},
 		FlushInterval: -1,
 	}
-	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 64 * 1024, Handler: http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if !allowedGatewayRequest(boundary.spec.Provider, request) || !hasGatewayPlaceholder(boundary.spec.Provider, request) {
 			http.Error(writer, "unsupported task gateway route", http.StatusForbidden)
 			return
 		}
 		proxy.ServeHTTP(writer, request)
-	})}
-	boundary.socket, boundary.listener, boundary.server, boundary.credential = socket, listener, server, credential
-	boundary.transport = transport
-	boundary.serveDone = make(chan struct{})
-	go func() { defer close(boundary.serveDone); _ = server.Serve(listener) }()
-	return nil
+	})
 }
 
 func allowedGatewayRequest(provider string, request *http.Request) bool {
