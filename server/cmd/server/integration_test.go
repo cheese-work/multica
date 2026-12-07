@@ -43,6 +43,10 @@ const (
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv("MULTICA_BOOT_HELPER") == "1" {
+		os.Exit(m.Run())
+	}
+
 	ctx := context.Background()
 	dbURL := os.Getenv("DATABASE_URL")
 	if dbURL == "" {

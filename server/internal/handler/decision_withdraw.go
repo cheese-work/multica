@@ -40,7 +40,7 @@ func (handler *Handler) WithdrawDecision(writer http.ResponseWriter, request *ht
 		writeError(writer, http.StatusInternalServerError, "failed to read decision request")
 		return
 	}
-	if _, ok := handler.loadIssueForUser(writer, request, uuidToString(stored.IssueID)); !ok {
+	if _, ok := handler.loadDecisionIssueForUser(writer, request, workspaceUUID, stored, "decision request not found"); !ok {
 		return
 	}
 	var input struct {

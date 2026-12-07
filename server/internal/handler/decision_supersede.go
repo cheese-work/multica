@@ -73,6 +73,9 @@ func (handler *Handler) SupersedeDecision(writer http.ResponseWriter, request *h
 		writeError(writer, http.StatusInternalServerError, "failed to read decision request")
 		return
 	}
+	if _, ok := handler.loadDecisionIssueForUser(writer, request, workspaceUUID, stored, "decision request not found"); !ok {
+		return
+	}
 	byStored, err := handler.Queries.GetDecisionRequest(request.Context(), db.GetDecisionRequestParams{WorkspaceID: workspaceUUID, ID: byDecisionID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(writer, http.StatusNotFound, "superseding decision request not found")
@@ -82,10 +85,7 @@ func (handler *Handler) SupersedeDecision(writer http.ResponseWriter, request *h
 		writeError(writer, http.StatusInternalServerError, "failed to read superseding decision request")
 		return
 	}
-	if _, ok := handler.loadIssueForUser(writer, request, uuidToString(stored.IssueID)); !ok {
-		return
-	}
-	if _, ok := handler.loadIssueForUser(writer, request, uuidToString(byStored.IssueID)); !ok {
+	if _, ok := handler.loadDecisionIssueForUser(writer, request, workspaceUUID, byStored, "superseding decision request not found"); !ok {
 		return
 	}
 	var result decisionSupersedeResult
