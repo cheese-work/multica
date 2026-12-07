@@ -4,8 +4,8 @@
 
 - Approved plan input: `plan-r2.md`, SHA-256 `44114823b6fdcff5f3f0d84ff6eae048f2cf221887534f6b8d7a50438d48da1e`.
 - Repository: default branch `main`.
-- Refreshed `origin/main`: `c5196083134ea5a476124d1914c6a52a8b330775` (2026-12-07).
-- Working branch started at the same SHA; `origin/main...HEAD` was `0 0` before edits.
+- Refreshed `origin/main`: `ed2d7d69b90d6d6368a411bcd2fc33761e2f66a5` (2026-12-07).
+- Candidate starts at `c5196083134ea5a476124d1914c6a52a8b330775`; refreshed main has seven commits since then. The primary issue, comment, chat, upload, workspace-settings and guard-policy handlers are unchanged; adjacent decision-card, undo and audit paths were reviewed as internal writers.
 - Related configuration source: `5ef71f7b09a9a2fee596ec9a33a25115f20f0a92`.
 - Existing project review gates: none; the live project description is empty.
 
@@ -55,9 +55,24 @@ later client slice.
 | Daemon policy | `server/internal/daemon/health.go`; workspace settings consumers in daemon and service | Separate saved policy from applied version/digest; missing required policy fails closed. |
 | Managed Git | Approved plan maps `server/internal/daemon/execenv/git.go`, `local_worktree.go`, broker push and guard shim | Independently gate commits/hooks and credentialed broker push; hooks are not broker proof. |
 
-This is an entry-point inventory for the design slice. Exact internal-writer
-enumeration and call-site completeness remain required before implementation
-is considered ready.
+This is an entry-point inventory for the design slice. Internal writers are
+classified by origin: issue fields, comment bodies, chat content and upload
+text/filename are user supplied; fixed decision cards and audit/status notices
+are system generated; mixed decision notifications may copy request reason,
+ask, answer or comment text. Mixed writers include `decision_lifecycle.go`
+(cancel note), `decision_withdraw.go` (reason plus original ask),
+`decision_record.go` (answer-linked reference), `decision_supersede.go`,
+`decision_request.go`, `decision_action_discussion.go`, and
+`decision_action_revoke.go`. Scan copied user content at the composed final
+write boundary. This source classification does not prove runtime coverage.
+
+`UpdateWorkspace` at `server/internal/handler/workspace.go:605` checks
+governed `context`, `compact_prompt`, `auto_compact`, `idle_started_guard`,
+`wakeups_paused`, and `commit_author_app` before owner-CAS and settings merge
+branches. `guard_policy_edit.go` validates and hashes the challenged policy,
+rechecks the locked base, writes settings and audit in one transaction, then
+publishes. These fields are policy/configuration rather than user prose;
+preserve authority and CAS checks while scanning text-bearing fields.
 
 ## Fork overlap
 
@@ -85,8 +100,10 @@ before the remote write.
 ## Slice 2 source and search receipts
 
 - Current fork source is `origin/main` at
-  `c5196083134ea5a476124d1914c6a52a8b330775` (2026-12-07); the task branch
-  starts at that same revision. Dotfiles remain pinned at
+  `ed2d7d69b90d6d6368a411bcd2fc33761e2f66a5` (2026-12-07); the task branch
+  starts at `c5196083134ea5a476124d1914c6a52a8b330775`. The seven intervening
+  commits change adjacent decision, undo, and audit paths; the primary final
+  write handlers above are unchanged. Dotfiles remain pinned at
   `5ef71f7b09a9a2fee596ec9a33a25115f20f0a92`.
 - Search:
   `rg -l -i 'secret_guard|rule_ids|policy_version|applied_digest' packages apps server/cmd server/internal/handler server/internal/service server/internal/daemon -g '!**/*test*' -g '!**/builtin_skills/**'`
@@ -402,8 +419,8 @@ The first sandbox attempt exited 1 before compilation because the managed Go
 job-slot directory was read-only. After approved managed-slot access, the
 corrected test passed: exit 0, `ok github.com/multica-ai/multica/server/internal/handler 2.150s`.
 
-Remaining NOT-RUN: issue create/description/batch contracts; comment create
-decision-intent and internal copied-text paths; chat idempotent replay, races,
+Remaining NOT-RUN: comment create decision-intent and internal copied-text
+paths; chat idempotent replay, races,
 attachments and internal copied text; upload quota/hash/revision no-effect
 checks; generic `UpdateWorkspace` credential refusal; guard-policy edit;
 daemon/broker; supported OS qualification; integrated runtime acceptance.
@@ -411,3 +428,16 @@ The direct writer file:line inventory classifies origin families, while
 branch-by-branch tracing of interpolated content in mixed internal writers
 remains required before implementation. UI remains held until design approval
 and an approved merge SHA are recorded.
+
+### Staged issue create/description/batch contracts
+
+`secret_guard_staged_contract_test.go` adds opt-in contracts for issue create,
+description update and batch description update. They use generated synthetic
+credentials and check for safe 422 responses plus unchanged database state.
+Run them with `go test -tags=secretguard_contract ./internal/handler -run
+'^TestSecretGuard(IssueCreateCredentialContract|IssueDescriptionAndBatchCredentialContracts)$' -count=1`.
+The focused run compiled and exited 1 as expected: create returned 201 and
+stored/echoed the synthetic value; description update returned 200 and
+persisted it; batch update returned 200 and left it in the description. The
+fixture/readback setup was corrected and the final run reproduced these
+expected-red outcomes. This did not verify refusal or runtime guard behavior.
