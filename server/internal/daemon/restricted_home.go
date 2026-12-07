@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"log/slog"
 
 	"errors"
@@ -67,6 +68,19 @@ func prepareRestrictedHome(l homeLayout) (string, error) {
 	if err := copyCredential(src, dstRoot, rel); err != nil {
 		return "", fmt.Errorf("restricted home credential: %w", err)
 	}
+	if l.Provider == "claude" {
+		for _, cfg := range []struct {
+			src, dst   string
+			onboarding bool
+		}{
+			{filepath.Join(l.UserHome, ".claude", "settings.json"), filepath.Join(".claude", "settings.json"), false},
+			{filepath.Join(l.UserHome, ".claude.json"), ".claude.json", true},
+		} {
+			if err := copyClaudeConfig(cfg.src, homeRoot, cfg.dst, cfg.onboarding); err != nil {
+				return "", fmt.Errorf("restricted home Claude config: %w", err)
+			}
+		}
+	}
 	return home, nil
 }
 
@@ -123,7 +137,7 @@ func replaceFile(root *os.Root, rel string, mode os.FileMode) (*os.File, error) 
 // with a 0400 regular copy of src. A missing source leaves no credential at
 // rel. Only the destination name is ever reported.
 func copyCredential(src string, root *os.Root, rel string) error {
-	in, err := os.Open(src)
+	in, err := openRegularSource(src)
 	if errors.Is(err, fs.ErrNotExist) {
 		if err := root.Remove(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
@@ -144,6 +158,92 @@ func copyCredential(src string, root *os.Root, rel string) error {
 		return err
 	}
 	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+// openRegularSource refuses symlinks and non-regular files, and checks that
+// the opened file is the same inode inspected before opening it.
+func openRegularSource(src string) (*os.File, error) {
+	before, err := os.Lstat(src)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() {
+		return nil, fmt.Errorf("source is not a regular file")
+	}
+	f, err := os.Open(src)
+	if err != nil {
+		return nil, err
+	}
+	after, err := f.Stat()
+	if err != nil || !os.SameFile(before, after) || !after.Mode().IsRegular() {
+		f.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("source changed while opening")
+	}
+	return f, nil
+}
+
+// copyClaudeConfig copies only provider authentication and onboarding fields.
+// Host hooks and other settings can name files unavailable inside bwrap.
+func copyClaudeConfig(src string, root *os.Root, rel string, onboarding bool) error {
+	in, err := openRegularSource(src)
+	if errors.Is(err, fs.ErrNotExist) {
+		// An optional host setting does not erase an explicitly supplied template.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	var raw map[string]json.RawMessage
+	if err := json.NewDecoder(in).Decode(&raw); err != nil {
+		return err
+	}
+	outFields := map[string]any{}
+	if onboarding {
+		if v, ok := raw["hasCompletedOnboarding"]; ok {
+			outFields["hasCompletedOnboarding"] = v
+		}
+	} else {
+		if v, ok := raw["disableLoginPrompt"]; ok {
+			outFields["disableLoginPrompt"] = v
+		}
+		var env map[string]json.RawMessage
+		if b := raw["env"]; len(b) != 0 {
+			if err := json.Unmarshal(b, &env); err != nil {
+				return err
+			}
+			allowed := map[string]json.RawMessage{}
+			for _, k := range []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"} {
+				if v, ok := env[k]; ok {
+					allowed[k] = v
+				}
+			}
+			if len(allowed) != 0 {
+				outFields["env"] = allowed
+			}
+		}
+	}
+	data, err := json.Marshal(outFields)
+	if err != nil {
+		return err
+	}
+	if dir := filepath.Dir(rel); dir != "." {
+		if err := root.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+	}
+	out, err := replaceFile(root, rel, 0o400)
+	if err != nil {
+		return err
+	}
+	if _, err := out.Write(data); err != nil {
 		out.Close()
 		return err
 	}

@@ -19,17 +19,18 @@ type runSandboxRepo struct{ URL, Bare string }
 // state. The daemon API socket is not here: sandbox.Spec has no field for it
 // (CHE-6489 S5 owns that bind).
 type runSandboxInput struct {
-	WorkDir, TempDir, Home string
-	Env                    map[string]string // the agent env
-	AgentExe               string            // agent executable, resolved from PATH by the caller
-	GuardShimDir           string
-	BrokerSocket           string // runBrk.Socket, "" without a broker
-	BrokerShimDir          string
-	EgressSocket           string
-	NoDaemonAPI            bool
-	DaemonExe              string
-	Repos                  []runSandboxRepo
-	ExtraReadOnly          []string // e.g. the scripts directory (S8)
+	WorkDir, TempDir, Home     string
+	CodexHome, ClaudeConfigDir string
+	Env                        map[string]string // the agent env
+	AgentExe                   string            // agent executable, resolved from PATH by the caller
+	GuardShimDir               string
+	BrokerSocket               string // runBrk.Socket, "" without a broker
+	BrokerShimDir              string
+	EgressSocket               string
+	NoDaemonAPI                bool
+	DaemonExe                  string
+	Repos                      []runSandboxRepo
+	ExtraReadOnly              []string // e.g. the scripts directory (S8)
 }
 
 // buildRunSandboxSpec builds the per-run sandbox.Spec (CHE-2216 §3.2). It
@@ -79,6 +80,7 @@ func buildRunSandboxSpec(in runSandboxInput) (sandbox.Spec, []string) {
 	sort.Strings(env)
 	return sandbox.Spec{
 		WorkDir: in.WorkDir, TempDir: in.TempDir, Home: in.Home,
+		CodexHome: in.CodexHome, ClaudeConfigDir: in.ClaudeConfigDir,
 		ReadOnly: ro, Env: env,
 		EgressSocket: in.EgressSocket, BrokerSocket: in.BrokerSocket, NoDaemonAPI: in.NoDaemonAPI,
 	}, notes

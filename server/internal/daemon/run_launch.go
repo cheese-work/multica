@@ -178,6 +178,7 @@ func (d *Daemon) startRunLaunch(in runLaunchInput, log *slog.Logger) (*runLaunch
 	}
 	si := runSandboxInput{
 		WorkDir: in.WorkDir, TempDir: in.TempDir, Home: in.Env["HOME"], Env: in.Env,
+		CodexHome: in.Env["CODEX_HOME"], ClaudeConfigDir: in.Env["CLAUDE_CONFIG_DIR"],
 		AgentExe: in.AgentExe, GuardShimDir: in.GuardShimDir, EgressSocket: eg.Socket,
 		DaemonExe: in.DaemonExe, Repos: repos,
 	}
