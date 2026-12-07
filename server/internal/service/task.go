@@ -23,6 +23,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/attribution"
 	"github.com/multica-ai/multica/server/internal/chattitle"
 	"github.com/multica-ai/multica/server/internal/commentguard"
+	"github.com/multica-ai/multica/server/internal/dispatch"
 	"github.com/multica-ai/multica/server/internal/dmnotify"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/featureflags"
@@ -5083,6 +5084,28 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 			}
 			outcome = "error_claim"
 			return fmt.Errorf("claim task: %w", err)
+		}
+		// A review task can remain queued while its reviewer posts a verdict
+		// and the same-head PASS is invalidated. Enqueue guards cannot protect
+		// this already-existing row, so recheck before committing the claim.
+		if task.IssueID.Valid && task.WorkflowStep.Valid && IsReviewStatus(task.WorkflowStep.String) {
+			if err := guardReviewHeadAnswered(ctx, qtx, task.IssueID, RunTarget{
+				AgentID: agentID, Trigger: "claim", ReviewRun: true,
+			}); errors.Is(err, ErrReviewHeadAnswered) {
+				if _, cancelErr := qtx.CancelAgentTaskWithReason(ctx, db.CancelAgentTaskWithReasonParams{
+					Error:         pgtype.Text{String: ErrReviewHeadAnswered.Error(), Valid: true},
+					FailureReason: pgtype.Text{String: string(dispatch.ReasonReviewHeadAnswered), Valid: true},
+					ID:            task.ID,
+				}); cancelErr != nil {
+					outcome = "error_cancel_answered_review"
+					return fmt.Errorf("cancel queued review for answered head: %w", cancelErr)
+				}
+				outcome = string(dispatch.ReasonReviewHeadAnswered)
+				return nil
+			} else if err != nil {
+				outcome = "error_review_head_check"
+				return fmt.Errorf("check queued review head: %w", err)
+			}
 		}
 
 		if breakerCanary {

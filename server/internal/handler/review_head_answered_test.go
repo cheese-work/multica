@@ -295,6 +295,10 @@ func TestQueuedReviewForInvalidatedAnsweredHeadIsNotClaimed(t *testing.T) {
 	if claimed != nil {
 		t.Fatalf("claim returned task %s for an invalidated answered head", claimed.ID)
 	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id=$1 AND status='cancelled' AND failure_reason='review_head_answered'`, c.issueID); n != 1 {
+		t.Fatalf("cancelled answered review tasks = %d, want 1", n)
+	}
+	waitSkipped(t, c.issueID, headOld)
 }
 
 // Scheduled check-ins (at/every/cron) are not review runs: CHE-4615 excludes
