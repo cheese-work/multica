@@ -75,14 +75,7 @@ func TestCommentSelfMention_SourceIssueAndThread(t *testing.T) {
 			call(testHandler.PreviewCommentTriggers, http.MethodPost, "/api/issues/"+targetIssue+"/comments/trigger-preview", "id", targetIssue, body).
 				Want(http.StatusOK).JSON(&preview)
 			wantQueued := 0
-			if mode == "different issue" {
-				wantQueued = 1
-			}
-			if mode == "different issue" {
-				requirePreviewAgents(t, preview, agentID, otherAgentID)
-			} else {
-				requirePreviewAgents(t, preview, otherAgentID)
-			}
+			requirePreviewAgents(t, preview, otherAgentID)
 			var comment CommentResponse
 			call(testHandler.CreateComment, http.MethodPost, "/api/issues/"+targetIssue+"/comments", "id", targetIssue, body).
 				Want(http.StatusCreated).JSON(&comment)
@@ -93,8 +86,6 @@ func TestCommentSelfMention_SourceIssueAndThread(t *testing.T) {
 			wantStatus, wantReason := DispatchBlocked, ReasonSelfTriggerSuppressed
 			if mode == "same thread" {
 				wantStatus, wantReason = DispatchDeferred, ReasonAlreadyActive
-			} else if mode == "different issue" {
-				wantStatus, wantReason = DispatchQueued, ReasonQueued
 			}
 			if outcome.Status != wantStatus || outcome.ReasonCode != wantReason {
 				t.Errorf("outcome = %+v, want %s/%s", outcome, wantStatus, wantReason)
@@ -109,11 +100,7 @@ func TestCommentSelfMention_SourceIssueAndThread(t *testing.T) {
 			body["editing_comment_id"] = comment.ID
 			call(testHandler.PreviewCommentTriggers, http.MethodPost, "/api/issues/"+targetIssue+"/comments/trigger-preview", "id", targetIssue, body).
 				Want(http.StatusOK).JSON(&preview)
-			if mode == "different issue" {
-				requirePreviewAgents(t, preview, agentID, otherAgentID)
-			} else {
-				requirePreviewAgents(t, preview, otherAgentID)
-			}
+			requirePreviewAgents(t, preview, otherAgentID)
 			call(testHandler.UpdateComment, http.MethodPatch, "/api/comments/"+comment.ID, "commentId", comment.ID, body).
 				Want(http.StatusOK).JSON(&comment)
 			if comment.SourceTaskID == nil || *comment.SourceTaskID != taskID {
@@ -171,8 +158,12 @@ func TestCommentSelfMention_RequiresMatchingSourceTask(t *testing.T) {
 			}, mention(agentID), nil, tc.authorType, authorID, commentTriggerComputeOptions{
 				AuthoringTaskID: sourceID, OriginatorUserID: testUserID,
 			})
-			if len(triggers) != 1 || triggers[0].Agent.ID != parseUUID(agentID) {
-				t.Fatalf("non-self/cross-issue mention was suppressed: %+v", triggers)
+			if tc.authorType == "agent" {
+				if len(triggers) != 0 {
+					t.Fatalf("author self-mention queued: %+v", triggers)
+				}
+			} else if len(triggers) != 1 || triggers[0].Agent.ID != parseUUID(agentID) {
+				t.Fatalf("member mention was suppressed: %+v", triggers)
 			}
 		})
 	}

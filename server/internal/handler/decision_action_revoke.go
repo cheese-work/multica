@@ -343,6 +343,7 @@ func revokeWakeSummary(action db.DecisionAction, who string, reason string) stri
 // recordRevoke writes the activity row and the thread comment, then wakes the
 // proposing agent the way a discussion message does.
 func (handler *Handler) recordRevoke(ctx context.Context, transaction pgx.Tx, queries *db.Queries, caller decisionActionCaller, current db.DecisionRequest, action db.DecisionAction, inverse, reason string) (revokedAction, error) {
+	ctx = withIntakeHoldWarningScope(ctx)
 	var empty revokedAction
 	details, err := json.Marshal(map[string]any{
 		"decision_request_id": uuidToString(current.ID), "decision_action_id": uuidToString(action.ID),

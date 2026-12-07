@@ -171,6 +171,9 @@ services:
       # its newlines survive into the container.
       GITHUB_APP_ID: ${GITHUB_APP_ID:-}
       GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
+      # Daemon keyless GitHub token minting kill switch (CHE-10669). Must be
+      # "on" to enable; unset or empty leaves minting disabled (safe default).
+      MULTICA_GITHUB_TOKEN_SOURCE: ${MULTICA_GITHUB_TOKEN_SOURCE:-}
       # Public URL the API is reachable at from the open internet, no
       # trailing slash. Used to mint absolute webhook URLs for autopilot
       # webhook triggers. Leave unset behind a same-origin reverse proxy

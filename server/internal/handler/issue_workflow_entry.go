@@ -196,7 +196,7 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 		return nil, nil
 	}
 	if entering == statusAgentReview {
-		answered, err := invalidatedPassForHead(ctx, q, prev.ID, h.TaskService.ResolveIssueReviewSHA(ctx, prev.ID))
+		answered, err := invalidatedPassForHead(ctx, q, prev.ID, h.TaskService.TxScoped(q).ResolveIssueReviewSHA(ctx, prev.ID))
 		if err != nil {
 			return nil, err
 		}
@@ -252,7 +252,7 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 			return nil, err
 		}
 		assigneeType, assigneeID, ok = issueworkflow.ResolveHandler(step, project, prev.CreatorType, prev.CreatorID, humans)
-		if ok && h.handoffTargetRetired(ctx, prev.WorkspaceID, assigneeType, assigneeID) {
+		if ok && !caller.keepRetiredHandler && h.handoffTargetRetired(ctx, q, prev.WorkspaceID, assigneeType, assigneeID) {
 			if guard == nil || entering != statusAgentReview || step.Handler.Type != issueworkflow.HandlerAgent {
 				ok = false
 				assigneeType = ""
@@ -620,7 +620,7 @@ func (h *Handler) createHandoffResolver(r *http.Request, workspaceID, creatorTyp
 			return pgtype.Text{}, pgtype.UUID{}, err
 		}
 		assigneeType, assigneeID, ok := issueworkflow.ResolveHandler(step, project, creatorType, creatorID, humans)
-		if !ok || h.handoffTargetRetired(ctx, project.WorkspaceID, assigneeType, assigneeID) {
+		if !ok || h.handoffTargetRetired(ctx, h.Queries, project.WorkspaceID, assigneeType, assigneeID) {
 			return pgtype.Text{}, pgtype.UUID{}, nil
 		}
 		assignee := pgtype.Text{String: assigneeType, Valid: true}
@@ -703,23 +703,23 @@ func (h *Handler) reassertedRunOutcome(ctx context.Context, issue db.Issue, star
 // work: an archived agent or squad, a squad without an active leader, or a
 // user who left the workspace. The step then behaves like a relative handler
 // with nobody to resolve to.
-func (h *Handler) handoffTargetRetired(ctx context.Context, workspaceID pgtype.UUID, assigneeType string, assigneeID pgtype.UUID) bool {
+func (h *Handler) handoffTargetRetired(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID, assigneeType string, assigneeID pgtype.UUID) bool {
 	switch assigneeType {
 	case "agent":
-		agent, err := h.Queries.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: assigneeID, WorkspaceID: workspaceID})
+		agent, err := q.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: assigneeID, WorkspaceID: workspaceID})
 		return errors.Is(err, pgx.ErrNoRows) || (err == nil && agent.ArchivedAt.Valid)
 	case "squad":
-		squad, err := h.Queries.GetSquadInWorkspace(ctx, db.GetSquadInWorkspaceParams{ID: assigneeID, WorkspaceID: workspaceID})
+		squad, err := q.GetSquadInWorkspace(ctx, db.GetSquadInWorkspaceParams{ID: assigneeID, WorkspaceID: workspaceID})
 		if err != nil {
 			return errors.Is(err, pgx.ErrNoRows)
 		}
 		if squad.ArchivedAt.Valid {
 			return true
 		}
-		leader, err := h.Queries.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: squad.LeaderID, WorkspaceID: workspaceID})
+		leader, err := q.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: squad.LeaderID, WorkspaceID: workspaceID})
 		return errors.Is(err, pgx.ErrNoRows) || (err == nil && leader.ArchivedAt.Valid)
 	case "member":
-		_, err := h.Queries.GetMemberByUserAndWorkspace(ctx, db.GetMemberByUserAndWorkspaceParams{UserID: assigneeID, WorkspaceID: workspaceID})
+		_, err := q.GetMemberByUserAndWorkspace(ctx, db.GetMemberByUserAndWorkspaceParams{UserID: assigneeID, WorkspaceID: workspaceID})
 		return errors.Is(err, pgx.ErrNoRows)
 	}
 	return false
@@ -916,6 +916,10 @@ type workflowCaller struct {
 	// another workflow hands the issue to the new workflow's handler even when
 	// the status key does not change (CHE-7669).
 	enterCurrent bool
+	// keepRetiredHandler keeps a retired step handler in place so callers like
+	// resumeBlocked surface ErrAgentArchived instead of silently restoring the
+	// step without a run.
+	keepRetiredHandler bool
 }
 
 // HandoffAssigneeRequest is the assignee a status move names for its handoff.

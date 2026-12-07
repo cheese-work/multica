@@ -1358,7 +1358,8 @@ func (b *codexBackend) executeOnce(ctx context.Context, prompt string, opts Exec
 	// omits the credential boundary and the managed run binding, so those runs
 	// always get a one-shot process.
 	pooled := b.cfg.WarmPool != nil && b.cfg.CredentialBoundary == nil &&
-		!b.cfg.RequireCredentialIsolation && b.cfg.RunBinding == nil
+		!b.cfg.RequireCredentialIsolation && b.cfg.RunBinding == nil &&
+		b.cfg.Launch == nil
 	var proc *codexProcess
 	var fingerprint string
 	if pooled {

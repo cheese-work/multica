@@ -1823,7 +1823,7 @@ func buildTitleSearchQuery(terms []string, includeClosed bool, terminalStatusKey
 	// seq scan the title table), and the hits join back to issue last, so full rows
 	// are read only for the few titles that matched.
 	return fmt.Sprintf(`SELECT i.id, i.workspace_id, i.title, i.description, i.status, i.priority,
-		i.assignee_type, i.assignee_id, i.creator_type, i.creator_id,
+		i.assignee_type, i.assignee_id, i.creator_type, i.creator_id, i.requester_user_id,
 		i.parent_issue_id, i.acceptance_criteria, i.context_refs, i.position,
 		i.start_date, i.due_date, i.created_at, i.updated_at, i.last_activity_at, i.number, i.project_id,
 		i.revision, i.duplicate_of_issue_id, i.description_external_read,
@@ -1902,7 +1902,7 @@ func buildTitleTailQuery(terms []string, includeClosed bool, terminalStatusKeys 
 		SELECT issue_id FROM issue_search_text WHERE workspace_id = $1%s
 	)
 	SELECT i.id, i.workspace_id, i.title, i.description, i.status, i.priority,
-		i.assignee_type, i.assignee_id, i.creator_type, i.creator_id,
+		i.assignee_type, i.assignee_id, i.creator_type, i.creator_id, i.requester_user_id,
 		i.parent_issue_id, i.acceptance_criteria, i.context_refs, i.position,
 		i.start_date, i.due_date, i.created_at, i.updated_at, i.last_activity_at, i.number, i.project_id,
 		i.revision, i.duplicate_of_issue_id, i.description_external_read,
@@ -4792,7 +4792,7 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusInternalServerError, "failed to resolve workflow handler")
 				return
 			}
-			if t, id, ok := issueworkflow.ResolveHandler(step, createWorkflowProject, handoffCreatorType, parseUUID(handoffCreatorID), humans); ok && !h.handoffTargetRetired(r.Context(), wsUUID, t, id) {
+			if t, id, ok := issueworkflow.ResolveHandler(step, createWorkflowProject, handoffCreatorType, parseUUID(handoffCreatorID), humans); ok && !h.handoffTargetRetired(r.Context(), h.Queries, wsUUID, t, id) {
 				assigneeType = pgtype.Text{String: t, Valid: true}
 				assigneeID = id
 				if status, msg := h.validateAssigneePair(r.Context(), r, workspaceID, assigneeType, assigneeID); status != 0 {
@@ -5866,6 +5866,12 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	handoff, workflowWrite, err := h.decideIssueWorkflow(r.Context(), prevIssue, &params, req.Status != nil, touchedType || touchedID, req.EnterWorkflowStep, workflowCaller{run: callerRun, agent: actorType == "agent", findings: req.ReviewFindings, handoffAssignee: handoffAssignee, keepForStep: req.KeepForStep})
+	// A write that does not touch status, assignment, or workflow entry has no
+	// workflow decision to revalidate. In particular, a concurrent project move
+	// must not reject an unrelated field update after it has waited on the row.
+	if _, movesProject := rawFields["project_id"]; req.Status == nil && !movesProject && !touchedType && !touchedID && !req.EnterWorkflowStep {
+		workflowWrite = nil
+	}
 	if workflowWrite != nil {
 		workflowWrite.preview = req.HandoffPreview
 		workflowWrite.stopPrevious = req.StopPreviousAssigneeRuns
@@ -6063,6 +6069,19 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		h.fillStatusCategory(r.Context(), moved.WorkspaceID, projectaccess.Hidden{}, &resp)
 		if chained {
 			resp.StepBrief = h.workflowHandoffBrief(r.Context(), moved, handoff)
+		}
+		// Workflow handoffs persist an intent in this transaction and defer
+		// dispatch until after commit. Record that stable outcome with the
+		// replayable response so a lost post-commit response write cannot make
+		// an idempotent retry differ from the first response.
+		suppressedSelfRun := h.shouldSuppressActiveSelfAssignment(r.Context(), actorType, actorID, moved.ID, moved.AssigneeID)
+		if statusRec != nil && (statusRec.intent != nil || suppressedSelfRun || req.SuppressRun || chained) &&
+			(moved.AssigneeType.String == "agent" || moved.AssigneeType.String == "squad") &&
+			h.callerCanInvokeIssueAssignee(r, moved, actorType, actorID, uuidToString(moved.WorkspaceID)) {
+			resp.RunOutcome = &IssueRunOutcome{
+				TargetType: moved.AssigneeType.String, TargetID: uuidToString(moved.AssigneeID),
+				Status: DispatchDeferred, ReasonCode: ReasonDeferred,
+			}
 		}
 		return resp
 	}
@@ -6355,10 +6374,10 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 			h.fillStatusCategory(r.Context(), issue.WorkspaceID, hidden, &resp)
 		}
 	}
+	resp.TriggerOutcomes = append(resp.TriggerOutcomes, runOutcomes...)
 	if statusRec != nil {
 		h.storeHandoffOperationResponse(r.Context(), statusRec.operation, resp)
 	}
-	resp.TriggerOutcomes = append(resp.TriggerOutcomes, runOutcomes...)
 	writeJSON(w, http.StatusOK, resp)
 }
 

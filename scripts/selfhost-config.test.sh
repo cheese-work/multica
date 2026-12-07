@@ -152,6 +152,49 @@ require_config "$config" 'MULTICA_LLM_MAX_RETRIES: "3"'
 require_config "$config" 'DATABASE_MAX_CONNS: "50"'
 require_config "$config" 'DATABASE_MIN_CONNS: ""'
 
+# CHE-11444 / CHE-10669: MULTICA_GITHUB_TOKEN_SOURCE must be forwarded to every
+# backend slot (base, A/B, and A/B + flags) and default to "" (off) when unset.
+check_token_source_compose() {
+  local mode=$1 expected=$2
+  local flags_file="$ROOT_DIR/deploy/cd/fixtures/jev-feature-flags.synthetic.yaml"
+  local -a vars=(
+    JWT_SECRET=test-secret-for-config-test
+    MULTICA_FEATURE_FLAGS_FILE="$flags_file"
+    MULTICA_JEV_FLAGS_FILE="$flags_file"
+  )
+  [ "$mode" = unset ] || vars+=(MULTICA_GITHUB_TOKEN_SOURCE="$mode")
+
+  local base_json ab_json flags_json
+  base_json="$(env -i HOME="$HOME" PATH="$PATH" "${vars[@]}" docker compose \
+    --env-file /dev/null -f docker-compose.selfhost.yml config --format json)"
+  ab_json="$(env -i HOME="$HOME" PATH="$PATH" "${vars[@]}" docker compose \
+    --env-file /dev/null -f docker-compose.selfhost.yml -f deploy/cd/docker-compose.ab.yml config --format json)"
+  flags_json="$(env -i HOME="$HOME" PATH="$PATH" "${vars[@]}" docker compose \
+    --env-file /dev/null -f docker-compose.selfhost.yml -f deploy/cd/docker-compose.ab.yml -f deploy/cd/docker-compose.flags.yml config --format json)"
+
+  node -e '
+    const assert = require("node:assert/strict");
+    const [expected, baseRaw, abRaw, flagsRaw] = process.argv.slice(1);
+    const checks = [
+      ["base", JSON.parse(baseRaw), ["backend"]],
+      ["ab", JSON.parse(abRaw), ["backend", "backend-blue", "backend-green"]],
+      ["ab+flags", JSON.parse(flagsRaw), ["backend-blue", "backend-green"]],
+    ];
+    for (const [label, model, services] of checks) {
+      for (const svc of services) {
+        const env = model.services?.[svc]?.environment ?? {};
+        assert.ok("MULTICA_GITHUB_TOKEN_SOURCE" in env, `${label} ${svc}: MULTICA_GITHUB_TOKEN_SOURCE missing`);
+        assert.equal(env.MULTICA_GITHUB_TOKEN_SOURCE, expected, `${label} ${svc}: MULTICA_GITHUB_TOKEN_SOURCE`);
+        for (const companion of ["GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY"]) {
+          assert.ok(companion in env, `${label} ${svc}: ${companion} missing`);
+        }
+      }
+    }
+  ' "$expected" "$base_json" "$ab_json" "$flags_json"
+}
+check_token_source_compose unset ""
+check_token_source_compose on "on"
+
 # "Undecided" entries are tuning knobs the self-host stack does not offer yet.
 # Whether it should is an open product question, not an oversight; moving one
 # into the backend environment is the whole change once that is settled.

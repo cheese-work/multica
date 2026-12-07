@@ -40,7 +40,7 @@ func TestProviderBreakerWorkspaceDeletionIsExplicit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(handler), "DeleteProviderBreakersForWorkspace(ctx, requester.WorkspaceID)") {
+	if !strings.Contains(string(handler), "DeleteProviderBreakersForWorkspace(ctx, wsID)") {
 		t.Fatal("workspace deletion graph must run the provider_breaker teardown query")
 	}
 }

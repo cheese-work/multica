@@ -282,6 +282,7 @@ func decisionWakeIDs(values []pgtype.UUID) []pgtype.UUID {
 }
 
 func (handler *Handler) deliverDecisionWake(ctx context.Context, snapshot decisionWakeSnapshot) (bool, error) {
+	ctx = withIntakeHoldWarningScope(ctx)
 	if snapshot.kind == "episode" {
 		return handler.deliverDecisionEpisode(ctx, snapshot)
 	}

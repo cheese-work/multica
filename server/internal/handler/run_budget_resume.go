@@ -258,7 +258,7 @@ func (h *Handler) resumeBlocked(ctx context.Context, row db.RunBudgetRefusal, is
 	err := h.withPgxTx(ctx, func(tx pgx.Tx) error {
 		q := h.Queries.WithTx(tx)
 		var err error
-		edge, err = h.moveIssueOnEdgeTx(moveCtx, q, issue, to, "run_budget", extra, true, overlay)
+		edge, err = h.moveIssueOnEdgeTxAs(moveCtx, q, issue, to, "run_budget", extra, true, overlay, workflowCaller{keepRetiredHandler: true})
 		if errors.Is(err, service.ErrAgentArchived) {
 			return &resumeSuperseded{reason: "agent_archived"}
 		}
