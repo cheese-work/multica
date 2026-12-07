@@ -181,3 +181,31 @@ func TestSecretGuardCommentCopiedTextCredentialContract(t *testing.T) {
 		t.Errorf("comments after refusal = %d, want 0", got)
 	}
 }
+
+func TestSecretGuardUploadRevisionCredentialContract(t *testing.T) {
+	withMockStorage(t)
+	store := testHandler.Storage.(*mockStorage)
+	issueID := dbfx.Issue(t, "secret guard upload revision contract", nil)
+	t.Cleanup(func() { testPool.Exec(t.Context(), `DELETE FROM issue WHERE id = $1`, issueID) })
+	_, original := uploadRev(t, issueID, "notes.md", "ordinary notes\n", "")
+	credential := "ghp_" + strings.Repeat("v", 36)
+	response, _ := uploadRev(t, issueID, "notes.md", "copied credential: "+credential, original.ID)
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Errorf("credential replacement upload = %d, want safe 422 refusal", response.Code)
+	}
+	if strings.Contains(response.Body.String(), credential) {
+		t.Error("replacement upload refusal echoed the credential")
+	}
+	if got := dbfx.Count(t, `SELECT count(*) FROM attachment WHERE issue_id = $1`, issueID); got != 1 {
+		t.Errorf("attachments after refused replacement = %d, want original only", got)
+	}
+	if got := dbfx.Count(t, `SELECT count(*) FROM attachment WHERE id = $1 AND revision = 1 AND revision_of IS NULL`, original.ID); got != 1 {
+		t.Errorf("original revision after refusal = %d matching rows, want 1", got)
+	}
+	store.mu.Lock()
+	storedObjects := len(store.files)
+	store.mu.Unlock()
+	if storedObjects != 1 {
+		t.Errorf("stored objects after refused replacement = %d, want original only", storedObjects)
+	}
+}
