@@ -19,6 +19,7 @@ import (
 
 type recordedLaunch struct {
 	path string
+	args []string
 	env  []string
 	dir  string
 }
@@ -29,17 +30,13 @@ func TestNewMergesLaunchAndCredentialBoundaryWithoutDoubleWrap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exe := filepath.Join(dir, "claude")
-	binary, err := os.ReadFile(self)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(exe, binary, 0700); err != nil {
-		t.Fatal(err)
-	}
+	exe := self
 	binding := credentialexec.Binding{TaskID: "00000000-0000-4000-8000-000000000001", WorkspaceID: "00000000-0000-4000-8000-000000000002", OwnerID: "00000000-0000-4000-8000-000000000003"}
 	boundary, err := credentialexec.Prepare(context.Background(), credentialexec.Spec{Root: filepath.Join(dir, "boundary"), Binding: binding, Provider: "claude", Executable: exe, HelperExecutable: self})
 	if err != nil {
+		if errors.Is(err, credentialexec.ErrUnavailable) && strings.Contains(err.Error(), "bubblewrap missing") {
+			t.Skip("credential boundary integration NOT-RUN: bubblewrap is unavailable")
+		}
 		t.Fatal(err)
 	}
 	defer boundary.Close()
@@ -81,7 +78,7 @@ type recordingHook struct {
 func (h *recordingHook) Wrap(cmd *exec.Cmd) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.calls = append(h.calls, recordedLaunch{cmd.Path, append([]string(nil), cmd.Env...), cmd.Dir})
+	h.calls = append(h.calls, recordedLaunch{path: cmd.Path, args: append([]string(nil), cmd.Args...), env: append([]string(nil), cmd.Env...), dir: cmd.Dir})
 	return h.err
 }
 

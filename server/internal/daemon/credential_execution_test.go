@@ -2,12 +2,12 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -50,21 +50,17 @@ func TestPrepareTaskCredentialBoundaryRemovesKeysAndSelectsCredential(t *testing
 			baseURL := upstream.URL + "/custom"
 			env := tc.env
 			env[map[string]string{"codex": "OPENAI_BASE_URL", "claude": "ANTHROPIC_BASE_URL"}[tc.provider]] = baseURL
-			exe := filepath.Join(root, "provider")
 			self, err := os.Executable()
 			if err != nil {
 				t.Fatal(err)
 			}
-			data, err := os.ReadFile(self)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err = os.WriteFile(exe, data, 0700); err != nil {
-				t.Fatal(err)
-			}
+			exe := self
 			binding := credentialexec.Binding{TaskID: "00000000-0000-4000-8000-000000000001", WorkspaceID: "00000000-0000-4000-8000-000000000002", OwnerID: "00000000-0000-4000-8000-000000000003"}
 			boundary, err := prepareTaskCredentialBoundary(context.Background(), root, tc.provider, exe, self, binding, env)
 			if err != nil {
+				if errors.Is(err, credentialexec.ErrUnavailable) && strings.Contains(err.Error(), "bubblewrap missing") {
+					t.Skip("credential boundary integration NOT-RUN: bubblewrap is unavailable")
+				}
 				t.Fatal(err)
 			}
 			defer boundary.Close()

@@ -1,13 +1,20 @@
 package sandbox
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/multica-ai/multica/server/pkg/credentialexec"
 )
 
 // fakeDaemonAPI is a host-side stand-in for the run's daemon socket: it
@@ -51,6 +58,70 @@ func TestDaemonAPIReachesHostSocketThroughLoopbackBridge(t *testing.T) {
 	}
 	if !strings.Contains(out, "daemon:POST /repo/checkout") {
 		t.Errorf("agent did not reach the daemon socket:\n%s", out)
+	}
+}
+
+func TestCredentialGatewayReachesHostThroughLoopbackBridge(t *testing.T) {
+	l := bridgeLauncher()
+	requireSandbox(t, l)
+	const realKey = "real-secret-xyz"
+	binding := credentialexec.Binding{TaskID: "00000000-0000-4000-8000-000000000001", WorkspaceID: "00000000-0000-4000-8000-000000000002", OwnerID: "00000000-0000-4000-8000-000000000003"}
+	received := make(chan string, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received <- r.Header.Get("X-Api-Key") + " " + r.URL.Path
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	boundary, err := credentialexec.Prepare(context.Background(), credentialexec.Spec{Root: filepath.Join(t.TempDir(), "credential"), Binding: binding, Provider: "claude", Executable: self, HelperExecutable: self})
+	if err != nil {
+		if errors.Is(err, credentialexec.ErrUnavailable) && strings.Contains(err.Error(), "bubblewrap missing") {
+			t.Skip("credential gateway integration NOT-RUN: bubblewrap is unavailable")
+		}
+		t.Fatal(err)
+	}
+	defer boundary.Close()
+	if err := boundary.BindGateway(context.Background(), credentialexec.GatewayCredential{Binding: binding, BaseURL: upstream.URL, Key: realKey}); err != nil {
+		t.Fatal(err)
+	}
+	egress, _ := fakeEgress(t)
+	ly := newLayout(t)
+	spec := ly.bash(fmt.Sprintf(`
+request() {
+  key=$1
+  exec 3<>/dev/tcp/127.0.0.1/3129
+  printf 'POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Api-Key: %%s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n' "$key" >&3
+  IFS= read -r status <&3
+  echo "$status"
+  exec 3<&- 3>&-
+}
+request %s
+request wrong-placeholder
+env`, credentialexec.NativePlaceholder))
+	spec.EgressSocket, spec.CredentialSocket = egress, boundary.GatewaySocket()
+	out, err := runSandbox(t, l, spec)
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "HTTP/1.1 204 No Content") || !strings.Contains(out, "HTTP/1.1 403 Forbidden") {
+		t.Fatalf("gateway statuses missing from sandbox output:\n%s", out)
+	}
+	if strings.Contains(out, realKey) {
+		t.Fatalf("real credential appeared in child environment/output:\n%s", out)
+	}
+	select {
+	case got := <-received:
+		if want := realKey + " /v1/messages"; got != want {
+			t.Fatalf("upstream receipt=%q, want %q", got, want)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("credential gateway did not reach upstream")
+	}
+	if len(received) != 0 {
+		t.Fatal("wrong placeholder reached upstream")
 	}
 }
 
