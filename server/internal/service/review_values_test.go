@@ -21,6 +21,18 @@ func TestReviewValuesAbsentSettingKeepsLabOf(t *testing.T) {
 	}
 }
 
+func TestLabOfUsesCanonicalIdentityBeforeRuntimeFallback(t *testing.T) {
+	for _, tc := range []struct{ model, runtime, want string }{
+		{"gemini-4-carbon-high", "antigravity", "google"},
+		{"claude-sonnet-5-5", "antigravity", "anthropic"},
+		{"unknown-multi-vendor-model", "antigravity", ""},
+	} {
+		if got := LabOf(tc.model, tc.runtime); got != tc.want {
+			t.Errorf("LabOf(%q, %q) = %q, want %q", tc.model, tc.runtime, got, tc.want)
+		}
+	}
+}
+
 func TestReviewValuesConfiguredSettingReplacesLabOf(t *testing.T) {
 	rv := ReviewValuesFromSettings([]byte(reviewValuesSetting))
 	if !rv.Configured() || rv.Attribute() != "team" {

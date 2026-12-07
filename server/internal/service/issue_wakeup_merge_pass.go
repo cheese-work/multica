@@ -97,6 +97,9 @@ func parseVerdictAttestation(content string) (word, head, reviewer string, ok bo
 // while the review_independence setting is absent. ponytail: closed set, add a lab here when a new provider
 // joins.
 func LabOf(model, provider string) string {
+	if resolved, ok := ResolveModelProvider(model); ok {
+		return resolved
+	}
 	if price, ok := obsmetrics.PriceForModelAlias(model); ok {
 		return price.Provider
 	}

@@ -64,6 +64,12 @@ func TestStaticModelProvidersNonEmptyAndSelfConsistent(t *testing.T) {
 	}{
 		{"claude-opus-5", "anthropic"},
 		{"gpt-6-astra", "openai"},
+		{"gemini-4-carbon-high", "google"},
+		{"gemini-4-neon-high", "google"},
+		{"gemini-4-hydrogen-high", "google"},
+		{"claude-sonnet-5-5", "anthropic"},
+		{"claude-haiku-5-5", "anthropic"},
+		{"claude-fable-5-2", "anthropic"},
 	} {
 		if provider, ok := got[tc.id]; !ok || provider != tc.wantProvider {
 			t.Errorf("StaticModelProviders()[%q] = (%q, %v), want (%q, true)", tc.id, provider, ok, tc.wantProvider)
