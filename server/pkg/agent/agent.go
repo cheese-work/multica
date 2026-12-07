@@ -459,8 +459,8 @@ type Config struct {
 	DaemonVersion              string
 	CodexVersion               string
 	// Launch, when set, sees every process this Config starts, just before
-	// Start. Nil keeps the plain launch. Refused together with
-	// CredentialBoundary (ErrLaunchHookCredentialBoundary).
+	// Start. A credential boundary may be combined with Launch; the hook owns
+	// wrapping in that case.
 	Launch LaunchHook
 	// BuiltinRuntime reports that ExecutablePath is the provider's own
 	// discovered binary rather than a custom runtime profile's command. A
@@ -592,7 +592,7 @@ func ResumeRejectionUndetectable(agentType string) bool {
 }
 
 func New(agentType string, cfg Config) (Backend, error) {
-	if cfg.Launch != nil && (cfg.RequireCredentialIsolation || cfg.CredentialBoundary != nil) {
+	if cfg.Launch != nil && (cfg.RequireCredentialIsolation || cfg.CredentialBoundary != nil) && cfg.CredentialBoundary == nil {
 		return nil, ErrLaunchHookCredentialBoundary
 	}
 	if cfg.RequireCredentialIsolation || cfg.CredentialBoundary != nil {
@@ -602,7 +602,18 @@ func New(agentType string, cfg Config) (Backend, error) {
 		if err := cfg.CredentialBoundary.Validate(cfg.TaskID, agentType, cfg.ExecutablePath); err != nil {
 			return nil, err
 		}
-		cfg.Env = cfg.CredentialBoundary.Environment()
+		if cfg.Launch == nil {
+			cfg.Env = cfg.CredentialBoundary.Environment()
+		} else {
+			env := make(map[string]string, len(cfg.Env)+5)
+			for key, value := range cfg.Env {
+				env[key] = value
+			}
+			for key, value := range cfg.CredentialBoundary.GatewayEnvironment() {
+				env[key] = value
+			}
+			cfg.Env = env
+		}
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()

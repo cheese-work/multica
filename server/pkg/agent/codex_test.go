@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/multica-ai/multica/server/pkg/credentialexec"
 	"github.com/multica-ai/multica/server/pkg/redact"
 )
 
@@ -5049,6 +5050,40 @@ func TestBuildCodexArgsExtraArgsBeforeCustomArgsAndFiltersBoth(t *testing.T) {
 	}
 	if extraIdx == -1 || customIdx == -1 || extraIdx > customIdx {
 		t.Fatalf("expected extra args before custom args, got %v", args)
+	}
+}
+
+func TestCodexExecuteUsesCredentialGatewayBaseURL(t *testing.T) {
+	root := t.TempDir()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := credentialexec.Binding{TaskID: "00000000-0000-4000-8000-000000000001", WorkspaceID: "00000000-0000-4000-8000-000000000002", OwnerID: "00000000-0000-4000-8000-000000000003"}
+	boundary, err := credentialexec.Prepare(context.Background(), credentialexec.Spec{Root: filepath.Join(root, "boundary"), Binding: binding, Provider: "codex", Executable: self, HelperExecutable: self})
+	if err != nil {
+		if errors.Is(err, credentialexec.ErrUnavailable) && strings.Contains(err.Error(), "bubblewrap missing") {
+			t.Skip("credential boundary integration NOT-RUN: bubblewrap is unavailable")
+		}
+		t.Fatal(err)
+	}
+	defer boundary.Close()
+	if err := boundary.BindGateway(context.Background(), credentialexec.GatewayCredential{Binding: binding, BaseURL: "https://api.openai.com", Key: "scoped"}); err != nil {
+		t.Fatal(err)
+	}
+	hook := &recordingHook{err: errors.New("stop after argv capture")}
+	backend, err := New("codex", Config{ExecutablePath: self, TaskID: binding.TaskID, BuiltinRuntime: true, RequireCredentialIsolation: true, CredentialBoundary: boundary, Launch: hook})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = backend.Execute(context.Background(), "prompt", ExecOptions{Cwd: boundary.WorkDir()})
+	calls := hook.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("codex process launch count=%d, want 1", len(calls))
+	}
+	joined := strings.Join(calls[0].args, " ")
+	if !strings.Contains(joined, `openai_base_url="http://127.0.0.1:3129/v1"`) {
+		t.Fatalf("codex execution argv omitted credential gateway base URL: %v", calls[0].args)
 	}
 }
 

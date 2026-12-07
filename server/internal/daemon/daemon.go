@@ -43,6 +43,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/util"
 	"github.com/multica-ai/multica/server/pkg/agent"
 	"github.com/multica-ai/multica/server/pkg/awakeclock"
+	"github.com/multica-ai/multica/server/pkg/credentialexec"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 	"github.com/multica-ai/multica/server/pkg/redact"
 	"github.com/multica-ai/multica/server/pkg/runbinding"
@@ -8980,7 +8981,9 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		if task.CredentialExecutionBinding == nil || task.CredentialExecutionBinding.Validate() != nil || task.CredentialExecutionBinding.TaskID != task.ID || task.CredentialExecutionBinding.WorkspaceID != task.WorkspaceID {
 			return TaskResult{}, fmt.Errorf("credential execution boundary unavailable: missing authenticated task/owner binding")
 		}
-		return TaskResult{}, fmt.Errorf("credential execution boundary unavailable: trusted task gateway handoff is not integrated")
+		if d.cfg.SandboxMode != sandbox.ModeOn {
+			return TaskResult{}, fmt.Errorf("credential execution boundary unavailable: mediated runs require sandbox enforcement")
+		}
 	}
 	phaseRecorder := taskPhaseRecorderFromContext(ctx)
 	phaseRecorder.Mark(taskPhasePrepareStarted)
@@ -10087,6 +10090,22 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		agentCustomEnv = task.Agent.CustomEnv
 	}
 	layerCustomEnvAndHermesHome(agentEnv, agentCustomEnv, env.HermesHome, d.logger)
+	var credentialBoundary *credentialexec.Boundary
+	if task.RequireCredentialIsolation {
+		helperExe, helperErr := os.Executable()
+		if helperErr != nil {
+			return TaskResult{}, fmt.Errorf("credential boundary helper: %w", helperErr)
+		}
+		credentialBoundary, err = prepareTaskCredentialBoundary(ctx, env.RootDir, provider, entry.Path, helperExe, *task.CredentialExecutionBinding, agentEnv)
+		if err != nil {
+			return TaskResult{}, fmt.Errorf("prepare credential boundary: %w", err)
+		}
+		defer func() {
+			if err := credentialBoundary.Close(); err != nil {
+				taskLog.Warn("credential gateway close", "error", err)
+			}
+		}()
+	}
 	if isManagedClaude {
 		// Set after custom_env so a configured value cannot point the run back
 		// at the personal config home.
@@ -10098,7 +10117,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	userHome, _ := os.UserHomeDir()
 	homeDone, err := applyRestrictedHome(d.cfg.SandboxMode, homeLayout{
 		RootDir: env.RootDir, UserHome: userHome, Template: d.cfg.SandboxHomeTemplate,
-		Provider: provider, CodexHome: env.CodexHome,
+		Provider: provider, CodexHome: env.CodexHome, CredentialMediated: credentialBoundary != nil,
 	}, agentEnv, taskLog)
 	if err != nil {
 		return TaskResult{}, fmt.Errorf("prepare restricted home: %w", err)
@@ -10194,23 +10213,31 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		Task: task, Provider: provider, WorkDir: env.WorkDir, TempDir: taskTempDir, Env: agentEnv,
 		ManagedClaudeConfigDir: managedClaude.ConfigDir,
 		AgentExe:               agentExe, GuardShimDir: guardShimDir, Broker: runBrk, DaemonExe: selfBin,
+		CredentialSocket: func() string {
+			if credentialBoundary != nil {
+				return credentialBoundary.GatewaySocket()
+			}
+			return ""
+		}(),
 	}, taskLog)
 	if err != nil {
 		return TaskResult{}, fmt.Errorf("prepare sandbox launch: %w", err)
 	}
 	defer runLaunch.Close(taskLog)
 	backendConfig := agent.Config{
-		ExecutablePath: entry.Path,
-		LaunchPrefix:   profileFixedArgs,
-		CLIVersion:     resolvedVersion,
-		Env:            agentEnv,
-		Logger:         d.logger,
-		TaskID:         task.ID,
-		RuntimeID:      task.RuntimeID,
-		DaemonVersion:  d.cfg.CLIVersion,
-		CodexVersion:   codexVersion,
-		BuiltinRuntime: !usesCustomProfileCommand,
-		WarmPool:       taskWarmPool,
+		ExecutablePath:             entry.Path,
+		LaunchPrefix:               profileFixedArgs,
+		CLIVersion:                 resolvedVersion,
+		Env:                        agentEnv,
+		Logger:                     d.logger,
+		TaskID:                     task.ID,
+		RuntimeID:                  task.RuntimeID,
+		DaemonVersion:              d.cfg.CLIVersion,
+		CodexVersion:               codexVersion,
+		BuiltinRuntime:             !usesCustomProfileCommand,
+		WarmPool:                   taskWarmPool,
+		RequireCredentialIsolation: task.RequireCredentialIsolation,
+		CredentialBoundary:         credentialBoundary,
 	}
 	if runLaunch != nil {
 		backendConfig.Launch = runLaunch.hook
