@@ -4202,6 +4202,7 @@ func TestCodexCancellationBeforeTurnStartedStopsProcessImmediately(t *testing.T)
 	t.Cleanup(func() { codexGracefulShutdownTimeoutNanos.Store(0) })
 
 	marker := filepath.Join(t.TempDir(), "turn-start-read")
+	stall, _, _ := stalledChild(t)
 	fakePath := writeFakeCodexAppServer(t, ""+
 		`read line`+"\n"+
 		`echo '{"jsonrpc":"2.0","id":1,"result":{}}'`+"\n"+
@@ -4210,7 +4211,7 @@ func TestCodexCancellationBeforeTurnStartedStopsProcessImmediately(t *testing.T)
 		`echo '{"jsonrpc":"2.0","id":2,"result":{"thread":{"id":"thr-race"}}}'`+"\n"+
 		`read line`+"\n"+
 		`echo ready > `+marker+"\n"+
-		`sleep 30`+"\n")
+		`exec `+stall+"\n")
 
 	result, elapsed := cancelFakeCodexAfterMarker(t, fakePath, marker, ExecOptions{})
 	if result.Status != "aborted" {
@@ -4295,9 +4296,22 @@ func TestCodexInterruptCompletesNearConfiguredDeadline(t *testing.T) {
 	}
 }
 
+func isolatedFakeCodexHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, "sessions"), 0o755); err != nil {
+		t.Fatalf("mkdir fake codex sessions: %v", err)
+	}
+	return home
+}
+
 func cancelFakeCodexAfterMarker(t *testing.T, fakePath, marker string, opts ExecOptions) (Result, time.Duration) {
 	t.Helper()
-	backend, err := New("codex", Config{ExecutablePath: fakePath, Logger: slog.Default()})
+	backend, err := New("codex", Config{
+		ExecutablePath: fakePath,
+		Logger:         slog.Default(),
+		Env:            map[string]string{"CODEX_HOME": isolatedFakeCodexHome(t)},
+	})
 	if err != nil {
 		t.Fatalf("new codex backend: %v", err)
 	}
@@ -4973,7 +4987,10 @@ func executeFakeCodex(t *testing.T, fakePath string, opts ExecOptions) Result {
 // the wait, so retry-exercising tests can ask for more than the default.
 func executeFakeCodexCollectingMessages(t *testing.T, fakePath string, opts ExecOptions, budget time.Duration) (Result, []Message) {
 	t.Helper()
-	return executeFakeCodexCollectingMessagesWithConfig(t, fakePath, Config{Logger: slog.Default()}, opts, budget)
+	return executeFakeCodexCollectingMessagesWithConfig(t, fakePath, Config{
+		Logger: slog.Default(),
+		Env:    map[string]string{"CODEX_HOME": isolatedFakeCodexHome(t)},
+	}, opts, budget)
 }
 
 func executeFakeCodexCollectingMessagesWithConfig(t *testing.T, fakePath string, cfg Config, opts ExecOptions, budget time.Duration) (Result, []Message) {
