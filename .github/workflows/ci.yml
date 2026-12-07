@@ -1601,6 +1601,9 @@ jobs:
       - name: Test pinned pnpm setup
         run: node --test scripts/setup-pnpm.test.mjs
 
+      - name: Test CD qualification timeout and concurrency
+        run: node --test scripts/cd-qualification-concurrency.test.mjs
+
       - name: Test self-host env derivation
         run: bash scripts/selfhost-config.test.sh
 

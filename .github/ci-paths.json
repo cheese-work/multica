@@ -220,6 +220,7 @@
     "scripts/helm-config.test.sh",
     "scripts/entrypoint.test.sh",
     "scripts/makefile-build.test.sh",
+    "scripts/cd-qualification-concurrency.test.mjs",
     "deploy/helm/**",
     "docker/entrypoint.sh",
     ".env.example",
