@@ -136,3 +136,31 @@ func TestSecretGuardCommentDecisionIntentCredentialContract(t *testing.T) {
 		t.Errorf("decision-intent targets after refusal = %d, want 0", got)
 	}
 }
+
+func TestSecretGuardChatAttachmentFilenameCredentialContract(t *testing.T) {
+	dm := newAttentionDM(t)
+	credential := "ghp_" + strings.Repeat("t", 36)
+	attachmentID := dbfx.Insert(t, "attachment", map[string]any{
+		"workspace_id": testWorkspaceID, "chat_session_id": dm.sessionID,
+		"uploader_type": "member", "uploader_id": testUserID,
+		"filename": "notes-" + credential + ".txt", "url": "https://cdn.example/secret-guard.txt",
+		"content_type": "text/plain", "size_bytes": 12,
+	})
+	t.Cleanup(func() { testPool.Exec(t.Context(), `DELETE FROM attachment WHERE id = $1`, attachmentID) })
+	response := dm.sendWith(t, "review this file", map[string]any{"attachment_ids": []string{attachmentID}})
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Errorf("credential chat attachment = %d, want safe 422 refusal", response.Code)
+	}
+	if strings.Contains(response.Body.String(), credential) {
+		t.Error("chat attachment refusal echoed the credential")
+	}
+	if got := dbfx.Count(t, `SELECT count(*) FROM chat_message WHERE chat_session_id = $1 AND role = 'user'`, dm.sessionID); got != 0 {
+		t.Errorf("user messages after refusal = %d, want 0", got)
+	}
+	if got := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE chat_session_id = $1`, dm.sessionID); got != 0 {
+		t.Errorf("tasks after refusal = %d, want 0", got)
+	}
+	if got := dbfx.Count(t, `SELECT count(*) FROM attachment WHERE id = $1 AND chat_message_id IS NULL`, attachmentID); got != 1 {
+		t.Errorf("unlinked attachment rows after refusal = %d, want 1", got)
+	}
+}
