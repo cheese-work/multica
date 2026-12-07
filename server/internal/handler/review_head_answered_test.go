@@ -222,6 +222,58 @@ func TestReviewWakeupSkippedWhenAgentAlreadyAnsweredHead(t *testing.T) {
 	})
 }
 
+func TestReviewRerunSkippedWhenAgentAlreadyAnsweredInvalidatedHead(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	c, agentID := reviewCase(t, 4649011)
+	linkPR(t, c.issueID, 4649011, headOld)
+	agentSays(t, c, agentID, verdictFor("PASS", headOld))
+	dbfx.Exec(t, `UPDATE issue SET status='blocked' WHERE id=$1`, c.issueID)
+	dbfx.Exec(t, `UPDATE issue SET status='in_progress' WHERE id=$1`, c.issueID)
+	dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, action, details) VALUES ($1, $2, 'system', 'status_changed', '{"from":"blocked","to":"in_progress"}'::jsonb)`, testWorkspaceID, c.issueID)
+	issue, err := testHandler.Queries.GetIssue(context.Background(), parseUUID(c.issueID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = testHandler.TaskService.RerunIssue(context.Background(), issue.ID, pgtype.UUID{}, pgtype.UUID{}, parseUUID(testUserID), false, nil)
+	if !errors.Is(err, service.ErrReviewHeadAnswered) {
+		t.Fatalf("manual rerun error = %v, want ErrReviewHeadAnswered", err)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id=$1`, c.issueID); n != 0 {
+		t.Fatalf("manual rerun created %d task rows, want none", n)
+	}
+	waitSkipped(t, c.issueID, headOld)
+}
+
+func TestReviewCommentTriggerSkippedWhenAgentAlreadyAnsweredInvalidatedHead(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	c, agentID := reviewCase(t, 4649012)
+	linkPR(t, c.issueID, 4649012, headOld)
+	agentSays(t, c, agentID, verdictFor("PASS", headOld))
+	dbfx.Exec(t, `UPDATE issue SET status='blocked' WHERE id=$1`, c.issueID)
+	dbfx.Exec(t, `UPDATE issue SET status='in_progress' WHERE id=$1`, c.issueID)
+	dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, action, details) VALUES ($1, $2, 'system', 'status_changed', '{"from":"blocked","to":"in_progress"}'::jsonb)`, testWorkspaceID, c.issueID)
+	issue, err := testHandler.Queries.GetIssue(context.Background(), parseUUID(c.issueID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var commentID pgtype.UUID
+	if err := testPool.QueryRow(context.Background(), `INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content) VALUES ($1, $2, 'member', $3, 'please review') RETURNING id`, issue.ID, issue.WorkspaceID, parseUUID(testUserID)).Scan(&commentID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = testHandler.TaskService.EnqueueCommentTriggeredTask(context.Background(), issue, parseUUID(agentID), commentID, true, false, pgtype.UUID{}, "", parseUUID(testUserID), service.OriginDerived)
+	if !errors.Is(err, service.ErrReviewHeadAnswered) {
+		t.Fatalf("comment-triggered enqueue error = %v, want ErrReviewHeadAnswered", err)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id=$1`, c.issueID); n != 0 {
+		t.Fatalf("comment trigger created %d task rows, want none", n)
+	}
+	waitSkipped(t, c.issueID, headOld)
+}
+
 // Scheduled check-ins (at/every/cron) are not review runs: CHE-4615 excludes
 // them, so a verdict on the head must not consume their schedule.
 func TestScheduledCheckinRunsAfterVerdictOnUnchangedHead(t *testing.T) {
