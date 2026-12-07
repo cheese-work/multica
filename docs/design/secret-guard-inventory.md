@@ -546,6 +546,27 @@ one enforced overage. Attachment count stayed unchanged and no object was
 stored. The response contained no generated credential. The contract's safe
 422 and zero-quota-call assertions remain unmet; this is expected-red only.
 
+### Run slice 13: guard-policy authority control
+
+Outcome: verify the existing separate guard-policy editor rejects machine
+credentials before policy state changes; reuse its current authority test.
+
+Check: run `TestOnlyAnInteractiveOwnerEditsTheGuardPolicy` against the real
+challenge and write handlers for task-token and PAT request sources.
+
+Pass: both sources receive 403 and stored policy remains untouched. This
+policy DSL is owner-managed configuration; prose scanning is not applied to
+its structured rules.
+
+Evidence: focused selector and exit, stored-policy readback, diff check and
+candidate SHA.
+
+Result: `go test ./internal/handler -run
+'^TestOnlyAnInteractiveOwnerEditsTheGuardPolicy$' -count=1` passed (exit 0).
+The test asserts task-token and PAT challenge/write calls return 403 and the
+stored policy remains `null`. This confirms the existing machine-credential
+authority boundary; no policy edit path was added.
+
 ### Staged generic workspace-update contract
 
 `TestSecretGuardUpdateWorkspaceCredentialContract` submits a generated

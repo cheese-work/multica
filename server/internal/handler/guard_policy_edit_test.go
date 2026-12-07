@@ -142,4 +142,7 @@ func TestOnlyAnInteractiveOwnerEditsTheGuardPolicy(test *testing.T) {
 		testutil.Call(test, g.handler.ChallengeGuardPolicy, g.request(http.MethodPost, "/challenge", g.owner, source, body)).Want(http.StatusForbidden)
 		testutil.Call(test, g.handler.SetGuardPolicy, g.request(http.MethodPut, "", g.owner, source, body)).Want(http.StatusForbidden)
 	}
+	if got := g.stored(); got != "null" {
+		test.Fatalf("stored policy after machine-credential refusals = %s, want unchanged null", got)
+	}
 }
