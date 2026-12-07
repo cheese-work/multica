@@ -1108,6 +1108,11 @@ func (b *codexBackend) Execute(ctx context.Context, prompt string, opts ExecOpti
 	if b.cfg.RequireCredentialIsolation {
 		opts.ExtraArgs = []string{"-c", "sandbox_mode=\"workspace-write\"", "-c", "approval_policy=\"on-request\""}
 	}
+	if b.cfg.CredentialBoundary != nil {
+		if baseURL := b.cfg.CredentialBoundary.GatewayEnvironment()["OPENAI_BASE_URL"]; baseURL != "" {
+			opts.ExtraArgs = codexGatewayBaseURLArgs(opts.ExtraArgs, baseURL)
+		}
+	}
 	// A thread persisted under multi-agent v2 would resume with the shell
 	// tool hidden, which the catalog override cannot undo. Start fresh and
 	// keep ResumeExpected so the turn carries the continuity notice.
@@ -1262,6 +1267,13 @@ func (b *codexBackend) Execute(ctx context.Context, prompt string, opts ExecOpti
 	}()
 
 	return &Session{Supplement: supplement, SupplementReady: supplementReady, Messages: msgCh, Result: resCh}, nil
+}
+
+func codexGatewayBaseURLArgs(args []string, baseURL string) []string {
+	if baseURL == "" {
+		return args
+	}
+	return append(args, "-c", "openai_base_url="+codexTOMLBasicString(baseURL))
 }
 
 func (b *codexBackend) executeOnce(ctx context.Context, prompt string, opts ExecOptions, attempt int) (*Session, error) {

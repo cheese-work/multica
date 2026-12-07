@@ -5052,6 +5052,13 @@ func TestBuildCodexArgsExtraArgsBeforeCustomArgsAndFiltersBoth(t *testing.T) {
 	}
 }
 
+func TestBuildCodexArgsCredentialGatewayBaseURL(t *testing.T) {
+	args := buildCodexArgs(ExecOptions{ExtraArgs: codexGatewayBaseURLArgs(nil, "http://127.0.0.1:3129/v1")}, slog.Default())
+	if !strings.Contains(strings.Join(args, " "), `openai_base_url="http://127.0.0.1:3129/v1"`) {
+		t.Fatalf("gateway base URL missing from args: %v", args)
+	}
+}
+
 func TestBuildCodexArgsExplicitFastOverridesLowerPriorityDisable(t *testing.T) {
 	t.Parallel()
 

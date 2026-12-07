@@ -172,7 +172,7 @@ func (s Spec) environ() []string {
 		if s.DaemonSocket != "" && strings.HasPrefix(kv, "MULTICA_DAEMON_PORT=") {
 			continue
 		}
-		if s.CredentialSocket != "" && (strings.HasPrefix(kv, "MULTICA_CREDENTIAL_GATEWAY_SOCKET=") || strings.HasPrefix(kv, "ANTHROPIC_BASE_URL=") || strings.HasPrefix(kv, "OPENAI_BASE_URL=")) {
+		if s.CredentialSocket != "" && (strings.HasPrefix(kv, "MULTICA_CREDENTIAL_GATEWAY_SOCKET=") || strings.HasPrefix(kv, "ANTHROPIC_BASE_URL=") || strings.HasPrefix(kv, "OPENAI_BASE_URL=") || strings.HasPrefix(strings.ToUpper(kv), "NO_PROXY=")) {
 			continue
 		}
 		env = append(env, kv)
@@ -190,7 +190,8 @@ func (s Spec) environ() []string {
 	if s.CredentialSocket != "" {
 		env = append(env, "MULTICA_CREDENTIAL_GATEWAY_SOCKET="+credentialDir+"/"+filepath.Base(s.CredentialSocket),
 			"ANTHROPIC_BASE_URL=http://127.0.0.1:"+credentialPort,
-			"OPENAI_BASE_URL=http://127.0.0.1:"+credentialPort+"/v1")
+			"OPENAI_BASE_URL=http://127.0.0.1:"+credentialPort+"/v1",
+			"NO_PROXY=127.0.0.1,localhost", "no_proxy=127.0.0.1,localhost")
 	}
 	return env
 }

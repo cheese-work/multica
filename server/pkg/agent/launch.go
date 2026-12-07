@@ -53,8 +53,8 @@ type LaunchHook interface {
 	Wrap(*exec.Cmd) error
 }
 
-// ErrLaunchHookCredentialBoundary: a launch hook and a credential boundary both
-// own the final command, so the combination is refused.
+// ErrLaunchHookCredentialBoundary reports credential isolation requested with
+// a launch hook but without its required credential boundary.
 var ErrLaunchHookCredentialBoundary = errors.New("agent: launch hook cannot be combined with a credential boundary")
 
 // Command is the identity of a runtime CLI: the executable Multica spawns plus

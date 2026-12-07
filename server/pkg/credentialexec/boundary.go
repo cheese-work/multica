@@ -23,6 +23,7 @@ import (
 
 const HelperArg = "__multica_credential_runner"
 const NativePlaceholder = "multica-task-gateway-only"
+const GatewayPort = "3129"
 
 var ErrUnavailable = errors.New("credential execution boundary unavailable")
 
@@ -85,6 +86,8 @@ func (boundary *Boundary) GatewaySocket() string {
 func (boundary *Boundary) GatewayEnvironment() map[string]string {
 	return map[string]string{
 		"OPENAI_API_KEY": NativePlaceholder, "ANTHROPIC_API_KEY": NativePlaceholder,
+		"OPENAI_BASE_URL":             "http://127.0.0.1:" + GatewayPort + "/v1",
+		"ANTHROPIC_BASE_URL":          "http://127.0.0.1:" + GatewayPort,
 		"MULTICA_CREDENTIAL_PROVIDER": boundary.spec.Provider,
 		"MULTICA_TASK_ID":             boundary.spec.Binding.TaskID,
 		"AWS_EC2_METADATA_DISABLED":   "true",
@@ -274,7 +277,7 @@ func RunHelper(arguments []string) error {
 	if socket == "" {
 		return errors.New("credential runner: missing scoped gateway")
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := net.Listen("tcp", "127.0.0.1:"+GatewayPort)
 	if err != nil {
 		return errors.New("credential runner: loopback listener unavailable")
 	}

@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+
+	"github.com/multica-ai/multica/server/pkg/credentialexec"
 )
 
 // The run's only network path (CHE-2216 slice A7a). The sandbox netns has
@@ -32,7 +34,7 @@ const (
 	credentialDir  = "/run/multica-credential"
 	daemonDir      = "/run/multica-daemon"
 	bridgeMount    = "/run/multica-bridge"
-	credentialPort = "3129"
+	credentialPort = credentialexec.GatewayPort
 	exitNoBridge   = 125 // the bridge could not start; the agent never ran
 )
 

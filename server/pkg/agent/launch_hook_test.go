@@ -13,12 +13,63 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/multica-ai/multica/server/pkg/credentialexec"
 )
 
 type recordedLaunch struct {
 	path string
 	env  []string
 	dir  string
+}
+
+func TestNewMergesLaunchAndCredentialBoundaryWithoutDoubleWrap(t *testing.T) {
+	dir := t.TempDir()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(dir, "claude")
+	binary, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(exe, binary, 0700); err != nil {
+		t.Fatal(err)
+	}
+	binding := credentialexec.Binding{TaskID: "00000000-0000-4000-8000-000000000001", WorkspaceID: "00000000-0000-4000-8000-000000000002", OwnerID: "00000000-0000-4000-8000-000000000003"}
+	boundary, err := credentialexec.Prepare(context.Background(), credentialexec.Spec{Root: filepath.Join(dir, "boundary"), Binding: binding, Provider: "claude", Executable: exe, HelperExecutable: self})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer boundary.Close()
+	if err = boundary.BindGateway(context.Background(), credentialexec.GatewayCredential{Binding: binding, BaseURL: "https://api.example", Key: "scoped"}); err != nil {
+		t.Fatal(err)
+	}
+	hook := &recordingHook{}
+	backend, err := New("claude", Config{ExecutablePath: exe, TaskID: binding.TaskID, BuiltinRuntime: true, RequireCredentialIsolation: true, CredentialBoundary: boundary, Launch: hook, Env: map[string]string{"KEPT": "yes"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := backend.(*claudeBackend).cfg
+	if cfg.Env["KEPT"] != "yes" || cfg.Env["ANTHROPIC_API_KEY"] != credentialexec.NativePlaceholder || cfg.Env["MULTICA_CREDENTIAL_PROVIDER"] != "claude" {
+		t.Fatalf("launch env not merged with gateway env: %v", cfg.Env)
+	}
+	cmd := exec.Command(exe)
+	cleanup, err := cfg.wrapCredentialCommand(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanup()
+	if len(hook.snapshot()) != 0 {
+		t.Fatal("constructing credential launch invoked hook")
+	}
+	if err := cfg.Launch.Wrap(cmd); err != nil {
+		t.Fatal(err)
+	}
+	if len(hook.snapshot()) != 1 {
+		t.Fatalf("launch hook calls=%d", len(hook.snapshot()))
+	}
 }
 
 type recordingHook struct {

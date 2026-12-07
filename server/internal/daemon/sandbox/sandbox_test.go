@@ -521,7 +521,7 @@ func TestArgsBindCredentialGatewaySocket(t *testing.T) {
 	}
 	defer listener.Close()
 	spec := Spec{WorkDir: l.work, TempDir: l.tmp, Home: l.home, Argv: []string{"/bin/true"}, NoDaemonAPI: true,
-		Env: []string{"OPENAI_API_KEY=multica-task-gateway-only", "OPENAI_BASE_URL=https://untrusted.invalid"}, CredentialSocket: sock}
+		Env: []string{"OPENAI_API_KEY=multica-task-gateway-only", "OPENAI_BASE_URL=https://untrusted.invalid", "NO_PROXY=bad", "no_proxy=bad"}, CredentialSocket: sock}
 	args, err := newLauncher().Args(spec)
 	if err != nil {
 		t.Fatal(err)
@@ -539,6 +539,16 @@ func TestArgsBindCredentialGatewaySocket(t *testing.T) {
 	}
 	if !hasEnv(got, "MULTICA_CREDENTIAL_GATEWAY_SOCKET="+credentialDir+"/gateway.sock") {
 		t.Fatalf("credential socket env was not rewritten: %v", got)
+	}
+	for _, want := range []string{"NO_PROXY=127.0.0.1,localhost", "no_proxy=127.0.0.1,localhost"} {
+		if !hasEnv(got, want) {
+			t.Errorf("missing %q: %v", want, got)
+		}
+	}
+	for _, kv := range got {
+		if strings.HasPrefix(strings.ToUpper(kv), "NO_PROXY=") && kv != "NO_PROXY=127.0.0.1,localhost" && kv != "no_proxy=127.0.0.1,localhost" {
+			t.Errorf("conflicting proxy bypass: %s", kv)
+		}
 	}
 }
 

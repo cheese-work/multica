@@ -459,8 +459,8 @@ type Config struct {
 	DaemonVersion              string
 	CodexVersion               string
 	// Launch, when set, sees every process this Config starts, just before
-	// Start. Nil keeps the plain launch. Refused together with
-	// CredentialBoundary (ErrLaunchHookCredentialBoundary).
+	// Start. A credential boundary may be combined with Launch; the hook owns
+	// wrapping in that case.
 	Launch LaunchHook
 	// BuiltinRuntime reports that ExecutablePath is the provider's own
 	// discovered binary rather than a custom runtime profile's command. A
