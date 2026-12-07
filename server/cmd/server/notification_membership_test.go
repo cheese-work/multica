@@ -143,7 +143,7 @@ func TestNotification_CurrentMembership(t *testing.T) {
 					e.Type = protocol.EventTaskFailed
 					expectedType = "task_failed"
 				}
-				if removed || squadSource {
+				if removed {
 					removeNotificationMember(t, recipient, memberID, state)
 					if n := fx.Count(t, `SELECT count(*) FROM issue_subscriber WHERE user_id = $1`, recipient); n != 0 {
 						t.Fatalf("removal left %d subscriptions", n)
@@ -166,7 +166,7 @@ func TestNotification_CurrentMembership(t *testing.T) {
 				e.Payload = payload
 				bus.Publish(e)
 				want := 1
-				if removed {
+				if removed || squadSource {
 					want = 0
 				}
 				if n := fx.Count(t, `SELECT count(*) FROM inbox_item WHERE workspace_id = $1 AND recipient_id = $2`, testWorkspaceID, recipient); n != want {
