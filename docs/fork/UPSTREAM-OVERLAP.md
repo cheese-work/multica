@@ -13,10 +13,10 @@ Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md)
 
 | Status | Rows |
 | --- | --- |
-| fork-only | 223 |
+| fork-only | 214 |
 | overlaps | 37 |
 | upstreamed | 2 |
-| removed | 7 |
+| removed | 16 |
 
 ## Rows
 
@@ -44,7 +44,7 @@ Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md)
 | C20 | fork-only | - | no | medium | Upstream has reply annotations for issue comments (core/drafts/reply-annotation.ts, comment-annotation-selection.ts) which the fork reuses; no DM chat annotation components upstream. |
 | C21 | fork-only | - | no | medium | Upstream issue-chip.tsx has no refetchOnWindowFocus; fork issue-chip.tsx:70 sets it. |
 | C22 | fork-only | - | no | medium | Upstream has no opensearch.xml route or site-search-tab; only the openSearch shortcut id (core/shortcuts/definitions.ts:9,80) and the Cmd+K command bar. Cmd+K itself exists upstream (fb49f55924 reworked search-command.tsx). |
-| C23 | fork-only | - | no | medium | Source files are fork tests asserting lane summaries stay removed; upstream has no lane_summary code. |
+| C23 | removed | - | no | none | Removed from fork main (#215/#236); only removal assertion tests remain. |
 | C24 | fork-only | - | no | high | No upstream decisiontx or dmnotify packages; upstream only has comment_decision_test.go and task_claim_decision*. |
 | C25 | fork-only | - | no | high | No upstream decision cards, answer receipts or chat_decision_block; upstream chat has no decision handling. |
 | C26 | fork-only | - | no | high | No decision_request/decisiontx/needs-you code anywhere in upstream/main server, apps or packages (git grep empty). |
@@ -110,7 +110,7 @@ Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md)
 | H04 | overlaps | 0da0b46bb; MUL-7672 | no | medium | Upstream has HTTP DELETE /pull-requests/{prId} (router.go:2166) and exclusion, but cmd_issue.go only lists PRs (no unlink verb). New e7592c57ed "feat(cli): control per-issue PR auto-complete (#10057)" adds --pr-auto-complete on/off and PUT /pr-auto-complete (router.go:2167); per-issue toggle, not unlink or close-link repair. |
 | H05 | overlaps | e720fe221; MUL-8135; ecce58986; MUL-5265; 82492f94d6; MUL-8510 | no | medium | Upstream ghsnapshot/refresh.go rechecks decided PRs only when a conflict-wakeup rule watches them (defaultWatchTTL 5m, :45); no hourly sweep. snapshot.go requests check-runs?filter=latest (:124) and, since 82492f94d6, drops cancelled workflow runs replaced by a newer run (fetchSupersededSuites :224) but only with the optional Actions read permission; no per-(name, app) started_at dedupe as in the fork. |
 | H06 | fork-only | - | no | high | Upstream has no pr-close-target workflow or script. |
-| H07 | fork-only | - | no | high | Upstream has no github_merge_announcement table or merge-announcement comment code. |
+| H07 | removed | - | no | none | Removed from fork main (#154, CHE-972); only the table-drop migration remains. |
 | H08 | overlaps | da278c7d4; MUL-8154 | no | medium | Upstream already has POST /api/cli-token with RequireHumanActor, but its login-page.tsx keeps a localStorage-token shortcut. |
 | H09 | fork-only | - | no | high | Upstream has no pull_request_review handling, github_review.go or ghsnapshot/reviews.go. |
 | H10 | fork-only | - | no | high | Upstream has only the autopilot webhook_delivery, no GitHub signed-delivery store, intake worker, route grants or dispatch halt. |
@@ -169,17 +169,17 @@ Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md)
 | G07 | fork-only | - | no | high | No server/internal/checkpoint package upstream. |
 | G08 | overlaps | MUL-4525 | no | medium | Upstream v0.7.0 and main already have ErrDuplicatePendingTask in service/task.go and handling in handler/comment.go. |
 | G09 | fork-only | - | no | high | git grep -i ProviderHold upstream/main -- server returns nothing. |
-| G10 | fork-only | - | no | high | Upstream has no Jev/governance packages; all listed sources are deleted at HEAD. |
-| G11 | fork-only | - | no | high | Upstream has no governance receipt code. |
-| G12 | fork-only | - | no | high | Upstream has no governance/Jev code (no server/internal/governance, no pkg/jev, no governance_workspace_config table). |
-| G13 | fork-only | - | no | high | Upstream has no governance/Jev code (no server/internal/governance, no pkg/jev, no governance_workspace_config table). |
-| G14 | fork-only | - | no | high | Upstream has no governance/Jev code (no server/internal/governance, no pkg/jev, no governance_workspace_config table). |
-| G15 | fork-only | - | no | high | Upstream has no governance/Jev code (no server/internal/governance, no pkg/jev, no governance_workspace_config table). |
+| G10 | removed | - | no | none | Removed from fork main (CHE-2760, 1cb8be9138 / 3e244342c9). |
+| G11 | removed | - | no | none | Removed from fork main (CHE-2760, 1cb8be9138 / 3e244342c9). |
+| G12 | removed | - | no | none | Removed from fork main (CHE-2760, 3e244342c9). |
+| G13 | removed | - | no | none | Removed from fork main (CHE-2760, 1cb8be9138 / 3e244342c9). |
+| G14 | removed | - | no | none | Removed from fork main (CHE-2760, 45778e7d9f). |
+| G15 | fork-only | - | no | high | Partly removed (CHE-2760 deleted `governance_case_audit.go`); surviving provenance export files have no upstream counterpart. |
 | G16 | fork-only | - | no | high | Upstream has no workspace_export_privacy handler or export-privacy settings tab. |
-| G17 | fork-only | - | no | high | Upstream has no governance/Jev code (no server/internal/governance, no pkg/jev, no governance_workspace_config table). |
-| G18 | fork-only | - | no | high | Upstream has no governance/Jev code (no server/internal/governance, no pkg/jev, no governance_workspace_config table). |
-| G19 | fork-only | - | no | high | Upstream has no governance/Jev code (no server/internal/governance, no pkg/jev, no governance_workspace_config table). |
-| G20 | fork-only | - | no | high | Upstream has no governance/Jev code (no server/internal/governance, no pkg/jev, no governance_workspace_config table). |
+| G17 | removed | - | no | none | Removed from fork main (CHE-2760, 3e244342c9 / 45778e7d9f). |
+| G18 | removed | - | no | none | Removed from fork main (CHE-2760, 1cb8be9138 / 3e244342c9). |
+| G19 | fork-only | - | no | high | Partly removed (CHE-2760 deleted `squad_jev_*`); surviving `run_gate_report` shadow ledger has no upstream counterpart. |
+| G20 | fork-only | - | no | high | Partly removed (CHE-2761 deleted Jev settings UI and `governance_config.go`); `settings-page.tsx` survives. |
 | G21 | fork-only | - | no | high | Upstream has no daemon maintenance command, agent env patch handler or maintenance.go. |
 | G22 | fork-only | - | no | high | Upstream has no pkg/credentialexec boundary. |
 | G23 | fork-only | - | no | medium | Upstream does have `server/internal/handler/squad_briefing.go` (MUL-8145, #9415, adds `leaderWorkflow` and `squad_workflow_status_contract_test.go`). The fork keeps its own additions on top (reconciliation keying, stage queue, done/in_review outcomes) and takes upstream's workflow-aware owner responsibility 6 (CHE-9575). Not taken: MUL-8145's daemon-side runtime-brief half (`HasProjectWorkflow`, `LegacyRuntimeRules`, capability advertisement), so a fork claim always uses the legacy-daemon wording. runtime_config_sections.go does exist upstream (also at the old pin) but carries different child-completion text (see O17). |
@@ -222,7 +222,7 @@ Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md)
 | D26 | fork-only | - | no | high | bgagents package, background_task.go and migration 947 absent from upstream main |
 | D27 | fork-only | - | no | high | `background-agents-tab.tsx`, `personal-background-agents-tab.tsx`, and `cmd_background_agents.go` absent from upstream/main. |
 | D28 | fork-only | - | no | high | `server/internal/browserlease` and `cmd_browser.go` absent from upstream/main (`git ls-tree`). |
-| D29 | fork-only | - | no | high | `server/internal/agentpreset`, `server/internal/cloudruntime`, `server/internal/controlplane`, `server/internal/incident`, and `server/internal/secrets` absent from upstream/main (`git ls-tree`). |
+| D29 | fork-only | - | no | high | `server/internal/agentpreset`, `server/internal/controlplane`, `server/internal/incident`, and `server/internal/secrets` absent from upstream/main (`cloudruntime` deleted in `1fe02b80b`, MUL-10482). |
 | D30 | fork-only | - | no | high | `cmd_daemon_restart_supervisor.go`, `cmd_daemon_update_schedule.go`, and `cmd_scheduling_pause.go` absent from upstream/main. |
 | B01 | fork-only | - | no | high | upstream/main has no run_budget_* service/handler files and no run-budget migration; only unrelated image/media budget tests. |
 | B02 | fork-only | - | no | high | upstream/main has no run_budget_snapshot/raise/notice files or CLI 'issue budget' verb. |

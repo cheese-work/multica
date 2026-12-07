@@ -44,7 +44,8 @@ export function checkForkMap({
     errors.push(`${MAP_PATH} has ${lines.length} lines (cap ${maxLines})`);
   }
 
-  const missingTabs = tabs.filter((tab) => !normalized.includes(tab));
+  const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const missingTabs = tabs.filter((tab) => !new RegExp(`(?<![\\w-])${escapeRegExp(tab)}(?![\\w-])`).test(normalized));
   if (missingTabs.length > 0) {
     errors.push(`${MAP_PATH} omits settings tab(s): ${missingTabs.join(", ")}`);
   }

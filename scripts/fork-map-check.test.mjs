@@ -25,6 +25,15 @@ test("checkForkMap fails when a settings tab is omitted", () => {
   assert.match(res.errors.join("\n"), /provider-breakers-tab\.tsx/);
 });
 
+test("checkForkMap does not treat a prefixed tab name as covering its suffix tab", () => {
+  const tabs = ["background-agents-tab.tsx", "personal-background-agents-tab.tsx"];
+  const mapText = "Pin date: 2026-12-07\n| `personal-background-agents-tab.tsx` |\n";
+  const res = checkForkMap({ mapText, tabs, now: NOW });
+  assert.equal(res.ok, false);
+  assert.equal(res.structuralOk, false);
+  assert.deepEqual(res.errors, ["docs/fork/FORK-MAP.md omits settings tab(s): background-agents-tab.tsx"]);
+});
+
 test("checkForkMap flags stale pin older than 14 days and ledger date drift", () => {
   const tabs = ["guard-tab.tsx"];
   const mapText = "Pin date: 2026-11-09\n| guard-tab.tsx |\n";
