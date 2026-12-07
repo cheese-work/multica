@@ -188,6 +188,8 @@ func TestSecretGuardUploadRevisionCredentialContract(t *testing.T) {
 	issueID := dbfx.Issue(t, "secret guard upload revision contract", nil)
 	t.Cleanup(func() { testPool.Exec(t.Context(), `DELETE FROM issue WHERE id = $1`, issueID) })
 	_, original := uploadRev(t, issueID, "notes.md", "ordinary notes\n", "")
+	var originalHash string
+	dbfx.QueryRow(t, `SELECT sha256 FROM attachment WHERE id = $1`, original.ID).Scan(&originalHash)
 	credential := "ghp_" + strings.Repeat("v", 36)
 	response, _ := uploadRev(t, issueID, "notes.md", "copied credential: "+credential, original.ID)
 	if response.Code != http.StatusUnprocessableEntity {
@@ -201,6 +203,11 @@ func TestSecretGuardUploadRevisionCredentialContract(t *testing.T) {
 	}
 	if got := dbfx.Count(t, `SELECT count(*) FROM attachment WHERE id = $1 AND revision = 1 AND revision_of IS NULL`, original.ID); got != 1 {
 		t.Errorf("original revision after refusal = %d matching rows, want 1", got)
+	}
+	var hashAfter string
+	dbfx.QueryRow(t, `SELECT sha256 FROM attachment WHERE id = $1`, original.ID).Scan(&hashAfter)
+	if hashAfter != originalHash {
+		t.Errorf("original revision hash after refusal = %q, want unchanged %q", hashAfter, originalHash)
 	}
 	store.mu.Lock()
 	storedObjects := len(store.files)

@@ -502,6 +502,27 @@ opt-in run returned 200, advanced the attachment row and object counts to two,
 and left the original at revision 1. This is expected-red evidence, not
 runtime acceptance. Quota and hash no-effect readbacks remain NOT-RUN.
 
+### Run slice 11: refused replacement hash readback
+
+Outcome: extend the staged replacement-upload refusal contract to verify the
+original revision's SHA-256 remains unchanged after a credential refusal.
+
+Check: read `attachment.sha256` for the original before and after the refused
+replacement through the real `UploadFile` handler.
+
+Pass: the request is safely refused, no new revision or object appears, and
+the original stored hash is unchanged. The refusal remains expected-red while
+the runtime guard is absent.
+
+Evidence: focused selector and exit, row/object/hash readbacks, diff check and
+candidate SHA. Quota accounting remains NOT-RUN.
+
+Result: `go test -tags=secretguard_contract ./internal/handler -run
+'^TestSecretGuardUploadRevisionCredentialContract$' -count=1` compiled and
+exited 1 as expected. The real handler returned 200, created a second row and
+object; the original attachment SHA-256 remained unchanged. Diagnostics
+contained no generated credential. Quota accounting remains NOT-RUN.
+
 ### Staged generic workspace-update contract
 
 `TestSecretGuardUpdateWorkspaceCredentialContract` submits a generated
