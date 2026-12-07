@@ -175,20 +175,23 @@ UPDATE issue_pr_event SET status = 'notified' WHERE id = ANY(@ids::uuid[]) AND s
 -- UNION arm per receipt kind: an OR of EXISTS cannot be a semi-join, so it plans
 -- as a SubPlan per event, or a hashed one that reads every pr.event receipt on
 -- each tick (CHE-8956). The outer status check stays for rows changed meanwhile.
+WITH started_pr_event_receipts AS MATERIALIZED (
+    -- Drive from the partial receipt index and discard tasks that have not started.
+    SELECT r.wakeup_id, r.payload->>'event_id' AS event_id
+    FROM issue_wakeup_receipt r
+    JOIN agent_task_queue t ON t.id = r.task_id
+    WHERE r.event_type = 'pr.event' AND r.task_id IS NOT NULL AND t.started_at IS NOT NULL
+)
 UPDATE issue_pr_event e
 SET status = 'delivered'
 FROM (
     -- A next-turn pr.event receipt names the event.
     SELECT ce.id
-    FROM issue_pr_event ce
-    JOIN issue_wakeup w ON w.issue_id = ce.issue_id AND w.system_rule = 'pr_needs_attention'
-    JOIN issue_wakeup_receipt r ON r.wakeup_id = w.id AND r.event_type = 'pr.event'
-        AND r.task_id IS NOT NULL
-        AND r.payload->>'event_id' = ce.id::text
-    JOIN agent_task_queue t ON t.id = r.task_id
+    FROM started_pr_event_receipts r
+    JOIN issue_wakeup w ON w.id = r.wakeup_id AND w.system_rule = 'pr_needs_attention'
+    JOIN issue_pr_event ce ON ce.id::text = r.event_id AND ce.issue_id = w.issue_id
     WHERE ce.status IN ('accepted', 'next_turn', 'notified')
       AND (sqlc.narg('workspace_ids')::uuid[] IS NULL OR ce.workspace_id = ANY(sqlc.narg('workspace_ids')::uuid[]))
-      AND t.started_at IS NOT NULL
     UNION
     -- The legacy checks-failed rule's receipt for the same head.
     SELECT ce.id

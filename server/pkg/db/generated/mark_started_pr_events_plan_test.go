@@ -143,7 +143,7 @@ func plainPlan(ctx context.Context, t *testing.T, tx pgx.Tx, sql string) string 
 
 func TestMarkStartedPREventsDeliveredPlanUsesReceiptIndexes(t *testing.T) {
 	ctx, tx := oracleTx(t)
-	seedMarkStartedPlan(ctx, t, tx)
+	ws := seedMarkStartedPlan(ctx, t, tx)
 	if _, err := tx.Exec(ctx, `SET LOCAL jit = off`); err != nil {
 		t.Fatal(err)
 	}
@@ -180,30 +180,38 @@ func TestMarkStartedPREventsDeliveredPlanUsesReceiptIndexes(t *testing.T) {
 		t.Errorf("plan reads the full receipt event_id index, which holds receipts that name no run\n%s", plan)
 	}
 
-	work, raw, err := explainOracle(ctx, tx, markStartedPREventsDelivered, []pgtype.UUID(nil))
-	if err != nil {
+	if _, err := tx.Exec(ctx, `CREATE TEMP TABLE plan_event_status ON COMMIT DROP AS SELECT id, status FROM issue_pr_event WHERE workspace_id = $1::uuid`, ws); err != nil {
 		t.Fatal(err)
 	}
-	// The unindexed plan reads every receipt. The indexed plan probes only the
-	// receipts needed for each event and stays under the production latency goal.
-	t.Logf("rows examined %d, buffers %d\n%s", work.rowsExamined, work.buffers, raw)
-	if strings.Contains(string(raw), `"JIT"`) {
-		t.Fatalf("indexed sweep plan unexpectedly invoked JIT\n%s", raw)
-	}
-	var timing []struct {
-		ExecutionTime float64 `json:"Execution Time"`
-	}
-	if err := json.Unmarshal(raw, &timing); err != nil || len(timing) != 1 {
-		t.Fatalf("read execution time: %v", err)
-	}
-	if timing[0].ExecutionTime >= 200 {
-		t.Errorf("MarkStartedPREventsDelivered took %.1f ms, want under 200 ms", timing[0].ExecutionTime)
-	}
-	if limit := int64(planEvents * 25); work.rowsExamined > limit {
-		t.Errorf("rows examined %d, want at most %d", work.rowsExamined, limit)
-	}
-	if limit := int64(planEvents * 60); work.buffers > limit {
-		t.Errorf("shared buffers %d, want at most %d", work.buffers, limit)
+	for run := 1; run <= 3; run++ {
+		if run > 1 {
+			if _, err := tx.Exec(ctx, `UPDATE issue_pr_event e SET status = s.status FROM plan_event_status s WHERE e.id = s.id AND e.status IS DISTINCT FROM s.status`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		work, raw, err := explainOracle(ctx, tx, markStartedPREventsDelivered, []pgtype.UUID(nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), `"JIT"`) {
+			t.Fatalf("indexed sweep plan unexpectedly invoked JIT\n%s", raw)
+		}
+		var timing []struct {
+			ExecutionTime float64 `json:"Execution Time"`
+		}
+		if err := json.Unmarshal(raw, &timing); err != nil || len(timing) != 1 {
+			t.Fatalf("read execution time: %v", err)
+		}
+		t.Logf("run %d: %.3f ms, %d rows, %d buffers", run, timing[0].ExecutionTime, work.rowsExamined, work.buffers)
+		if timing[0].ExecutionTime >= 200 {
+			t.Errorf("run %d: MarkStartedPREventsDelivered took %.1f ms, want under 200 ms", run, timing[0].ExecutionTime)
+		}
+		if limit := int64(planEvents * 25); work.rowsExamined > limit {
+			t.Errorf("run %d: rows examined %d, want at most %d", run, work.rowsExamined, limit)
+		}
+		if limit := int64(planEvents * 60); work.buffers > limit {
+			t.Errorf("run %d: shared buffers %d, want at most %d", run, work.buffers, limit)
+		}
 	}
 }
 
