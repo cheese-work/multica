@@ -469,24 +469,28 @@ func (q *Queries) MarkPREventsNotified(ctx context.Context, ids []pgtype.UUID) (
 }
 
 const markStartedPREventsDelivered = `-- name: MarkStartedPREventsDelivered :execrows
+WITH eligible_events AS MATERIALIZED (
+    SELECT id, issue_id, pull_request_id, kind, head_sha, base_sha
+    FROM issue_pr_event
+    WHERE status IN ('accepted', 'next_turn', 'notified')
+      AND ($1::uuid[] IS NULL OR workspace_id = ANY($1::uuid[]))
+)
 UPDATE issue_pr_event e
 SET status = 'delivered'
 FROM (
     -- A next-turn pr.event receipt names the event.
     SELECT ce.id
-    FROM issue_pr_event ce
+    FROM eligible_events ce
     JOIN issue_wakeup w ON w.issue_id = ce.issue_id AND w.system_rule = 'pr_needs_attention'
     JOIN issue_wakeup_receipt r ON r.wakeup_id = w.id AND r.event_type = 'pr.event'
         AND r.task_id IS NOT NULL
         AND r.payload->>'event_id' = ce.id::text
     JOIN agent_task_queue t ON t.id = r.task_id
-    WHERE ce.status IN ('accepted', 'next_turn', 'notified')
-      AND ($1::uuid[] IS NULL OR ce.workspace_id = ANY($1::uuid[]))
-      AND t.started_at IS NOT NULL
+    WHERE t.started_at IS NOT NULL
     UNION
     -- The legacy checks-failed rule's receipt for the same head.
     SELECT ce.id
-    FROM issue_pr_event ce
+    FROM eligible_events ce
     JOIN github_pull_request cpr ON cpr.id = ce.pull_request_id
     JOIN issue_wakeup lw ON lw.issue_id = ce.issue_id AND lw.system_rule = 'pr_checks_failed'
     JOIN issue_wakeup_receipt lr ON lr.wakeup_id = lw.id AND lr.event_type = 'pr.checks_failed'
@@ -496,13 +500,11 @@ FROM (
         AND lr.payload->>'pr_number' = cpr.pr_number::text
     JOIN agent_task_queue lt ON lt.id = lr.task_id
     WHERE ce.kind = 'checks_failed'
-      AND ce.status IN ('accepted', 'next_turn', 'notified')
-      AND ($1::uuid[] IS NULL OR ce.workspace_id = ANY($1::uuid[]))
       AND lt.started_at IS NOT NULL
     UNION
     -- The legacy mergeability rule's DIRTY receipt for the same head and base.
     SELECT ce.id
-    FROM issue_pr_event ce
+    FROM eligible_events ce
     JOIN github_pull_request cpr ON cpr.id = ce.pull_request_id
     JOIN issue_wakeup lw ON lw.issue_id = ce.issue_id AND lw.system_rule = 'pr_needs_attention'
     JOIN issue_wakeup_receipt lr ON lr.wakeup_id = lw.id AND lr.event_type = 'pr.mergeability'
@@ -515,8 +517,6 @@ FROM (
         AND COALESCE(lr.payload->>'base_sha', '') = ce.base_sha
     JOIN agent_task_queue lt ON lt.id = lr.task_id
     WHERE ce.kind = 'conflict'
-      AND ce.status IN ('accepted', 'next_turn', 'notified')
-      AND ($1::uuid[] IS NULL OR ce.workspace_id = ANY($1::uuid[]))
       AND lt.started_at IS NOT NULL
 ) carried
 WHERE e.id = carried.id
