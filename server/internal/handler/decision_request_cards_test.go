@@ -25,6 +25,7 @@ func TestDecisionRequestCardsFollowStateAndPreserveAsk(test *testing.T) {
 					test.Fatal(err)
 				}
 				recordCommentID = uuidToString(result.Comment.ID)
+				dbfx.Exec(test, `UPDATE decision_answer SET effective_at = '2030-01-02T03:04:05Z' WHERE issue_comment_id = $1`, result.Comment.ID)
 				wantedState = "answered"
 			case "withdrawn":
 				if _, err := testHandler.withdrawDecisionRequestTx(fixture.request(), fixture.decision, "Superseded by the new scope."); err != nil {
@@ -83,6 +84,10 @@ func TestDecisionRequestCardsFollowStateAndPreserveAsk(test *testing.T) {
 				if state == "answered" {
 					if card["record_comment_id"] != recordCommentID {
 						test.Fatalf("answered card does not link its record comment: %v", card)
+					}
+					answer, ok := card["answer"].(map[string]any)
+					if !ok || answer["effective_at"] != "2030-01-02T03:04:05Z" {
+						test.Fatalf("answered card has incorrect effective time: %v", card)
 					}
 				} else if card["record_comment_id"] != nil {
 					test.Fatalf("unanswered card exposes a record comment: %v", card)

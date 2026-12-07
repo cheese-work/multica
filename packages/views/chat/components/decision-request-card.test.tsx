@@ -220,6 +220,20 @@ describe("DecisionRequestCard accessibility", () => {
       expect(screen.getByTestId("decision-request-not-picked-up")).toHaveAttribute("href", "/acme/issues/CHE-2088");
     });
 
+    it("waits until two minutes after the effective time before refreshing and warning", () => {
+      at("2026-10-26T23:33:00Z");
+      const client = new QueryClient();
+      const invalidate = vi.spyOn(client, "invalidateQueries");
+      renderWithI18n(<QueryClientProvider client={client}><WorkspaceSlugProvider slug="acme"><DecisionRequestCard card={answered({ effective_at: "2026-10-26T23:40:00Z" })} /></WorkspaceSlugProvider></QueryClientProvider>);
+      expect(screen.getByTestId("decision-request-card")).toHaveAttribute("data-state", "delivered");
+      act(() => { vi.advanceTimersByTime(9 * 60_000 - 1); });
+      expect(invalidate).not.toHaveBeenCalled();
+      expect(screen.getByTestId("decision-request-card")).toHaveAttribute("data-state", "delivered");
+      act(() => { vi.advanceTimersByTime(1); });
+      expect(invalidate).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId("decision-request-card")).toHaveAttribute("data-state", "not_picked_up");
+    });
+
     it("shows Not picked up at once for an old answer with no run, but never for a disclaimed one", () => {
       at("2026-10-27T00:00:00Z");
       const { unmount } = view(answered({ state: "recorded" }));
