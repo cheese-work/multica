@@ -2,10 +2,12 @@ package handler
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -86,7 +88,8 @@ func TestDecisionRequestCardsFollowStateAndPreserveAsk(test *testing.T) {
 						test.Fatalf("answered card does not link its record comment: %v", card)
 					}
 					answer, ok := card["answer"].(map[string]any)
-					if !ok || answer["effective_at"] != "2030-01-02T03:04:05Z" {
+					effectiveAt, err := time.Parse(time.RFC3339, fmt.Sprint(answer["effective_at"]))
+					if !ok || err != nil || !effectiveAt.Equal(time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)) {
 						test.Fatalf("answered card has incorrect effective time: %v", card)
 					}
 				} else if card["record_comment_id"] != nil {
