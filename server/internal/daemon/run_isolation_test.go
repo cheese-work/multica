@@ -23,7 +23,7 @@ func TestRunSocketNotInOtherRunSandbox(t *testing.T) {
 	t.Cleanup(func() { multicaExe = os.Executable })
 
 	start := func() *runBroker {
-		rb, err := applyRunBroker(sandbox.ModeOn, true, cfg, map[string]string{}, quietLog())
+		rb, err := applyRunBroker(sandbox.ModeOn, true, cfg, nil, map[string]string{}, quietLog())
 		if err != nil || rb == nil {
 			t.Fatalf("applyRunBroker: %v, %v", rb, err)
 		}

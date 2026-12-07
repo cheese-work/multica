@@ -159,6 +159,25 @@ func TestDecisionGetTableShowsTheRevokeRecord(test *testing.T) {
 	}
 }
 
+func TestDecisionListTableLeadsWithReadableContext(test *testing.T) {
+	command, _, _ := rootCmd.Find([]string{"decision", "get"})
+	_ = command.Flags().Set("output", "table")
+	test.Cleanup(func() { _ = command.Flags().Set("output", "json") })
+	out, err := captureStdout(test, func() error {
+		return printDecisions(command, []map[string]any{{
+			"id": "request-uuid", "status": "open", "escalation_class": "reversible",
+			"ask": "Approve the change?\nlong details",
+		}}, true)
+	})
+	if err != nil {
+		test.Fatal(err)
+	}
+	decision, status, uuid := strings.Index(out, "Approve the change?"), strings.Index(out, "open / reversible"), strings.Index(out, "request-uuid")
+	if decision < 0 || status < decision || uuid < status || strings.Contains(out, "CARD") || strings.Contains(out, "long details") {
+		test.Fatalf("table should show concise human context before UUID: %q", out)
+	}
+}
+
 func TestPrintAskHintsDedupesAndKeepsStdoutShape(test *testing.T) {
 	var stderr bytes.Buffer
 	command := &cobra.Command{}

@@ -539,6 +539,7 @@ type AgentTaskResponse struct {
 	Result             any                      `json:"result"`
 	Error              *string                  `json:"error"`
 	FailureReason      string                   `json:"failure_reason,omitempty"` // see TaskService.MaybeRetryFailedTask
+	ReasonCode         string                   `json:"reason_code,omitempty"`    // CHE-11108: machine-readable reason for synthetic non-task entries (e.g. stage_queue_full)
 	Attempt            int32                    `json:"attempt"`
 	MaxAttempts        int32                    `json:"max_attempts"`
 	ParentTaskID       *string                  `json:"parent_task_id,omitempty"`
@@ -971,6 +972,8 @@ type TaskUsageData struct {
 	// "all 5-minute".
 	CacheWrite1hTokens *int64 `json:"cache_write_1h_tokens,omitempty"`
 	CostUsdTicks       *int64 `json:"cost_usd_ticks,omitempty"`
+	CostUsdEstTicks    *int64 `json:"cost_usd_est_ticks,omitempty"`
+	CostBasis          string `json:"cost_basis,omitempty"`
 	CreditsMicros      *int64 `json:"credits_micros,omitempty"`
 }
 
@@ -1675,7 +1678,18 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	// decoding — a plain rawFields[...] map lookup here would reintroduce
 	// the exact case-variant bypass this file's other fix already closed.
 	actorType, _ := h.resolveActor(r, ownerID, workspaceID)
-	if refuseMachineCoveredWrite(w, r, actorType, rawFieldsHasKeyFold(rawFields, "instructions"), agentInstructionsAction) {
+	if isGovernedFieldMachineActor(r, actorType) {
+		actionType := "agent.create"
+		if string(rawFields["_multica_action_type"]) == `"agent.copy"` {
+			actionType = "agent.copy"
+		}
+		command := fmt.Sprintf("multica decision propose %s --issue <issue-id> --version 1 --params-file <path>", actionType)
+		if taskID, err := util.ParseUUID(r.Header.Get("X-Task-ID")); err == nil {
+			if task, err := h.Queries.GetAgentTask(r.Context(), taskID); err == nil && task.IssueID.Valid {
+				command = fmt.Sprintf("multica decision propose %s --issue %s --version 1 --params-file <path>", actionType, uuidToString(task.IssueID))
+			}
+		}
+		writePasskeyActionRequiredWithCommand(w, actionType, command)
 		return
 	}
 

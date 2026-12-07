@@ -249,6 +249,7 @@ import { useT } from "../../i18n";
 import { useIssueDetailScrollRestore } from "../hooks/use-issue-detail-scroll-restore";
 import { useJumpToLatest } from "../hooks/use-jump-to-latest";
 import { useIssueDetailScrollAnchor } from "../hooks/use-issue-detail-scroll-anchor";
+import { useTimelineReadingAnchor } from "../hooks/use-issue-timeline-reading-anchor";
 import { useNewCommentsWhileAway } from "../hooks/use-new-comments-while-away";
 import { useInPageFind } from "../hooks/use-in-page-find";
 import { useIssueDisclosureReveal } from "../hooks/use-issue-disclosure-reveal";
@@ -1553,6 +1554,10 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
   // Virtuoso prop would never receive the element. Callback ref + state fixes
   // that: setState triggers the re-render that hands Virtuoso the element.
   const [scrollContainerEl, setScrollContainerEl] = useState<HTMLDivElement | null>(null);
+  // The timeline wrapper: it resizes whenever a row does, which is when the
+  // reading anchor has to check the reader's row (CHE-10900).
+  const [timelineEl, setTimelineEl] = useState<HTMLDivElement | null>(null);
+  const { beginLanding } = useTimelineReadingAnchor(scrollContainerEl, timelineEl);
   // Bottom comment composer. Measured when scrolling a freshly posted comment
   // into view so its bottom lands above the composer rather than behind it.
   const composerRef = useRef<HTMLDivElement | null>(null);
@@ -2979,11 +2984,21 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
     const { replyId, rootId } = pendingReplyJump;
     const index = items.findIndex(item => item.id === replyId);
     if (index < 0) return;
+    // The reader's own scroll ends the landing (CHE-10900).
+    const tookOver = beginLanding(pendingReplyJump);
+    if (tookOver()) {
+      setPendingReplyJump(null);
+      return;
+    }
     virtuosoRef.current?.scrollToIndex({ index, align: "start", offset: -16 });
     let rafId = 0;
     let frames = 0;
     let last = -1;
     const align = () => {
+      if (tookOver()) {
+        setPendingReplyJump(null);
+        return;
+      }
       const el = document.getElementById(`comment-${replyId}`);
       if (!el) {
         if (++frames < 60) rafId = requestAnimationFrame(align);
@@ -3010,7 +3025,7 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
     };
     rafId = requestAnimationFrame(align);
     return () => cancelAnimationFrame(rafId);
-  }, [pendingReplyJump, scrollContainerEl, flashJumpTarget, items]);
+  }, [pendingReplyJump, scrollContainerEl, flashJumpTarget, items, beginLanding]);
   const jumpToMinimapTarget = useCallback(
     (commentId: string) =>
       replyToRoot.has(commentId) ? jumpToReply(commentId) : jumpToThread(commentId),
@@ -3115,12 +3130,21 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
     const container = scrollContainerEl;
     if (!pendingRunJump || !container) return;
     const { taskId, rootId, flashId } = pendingRunJump;
+    const tookOver = beginLanding(pendingRunJump);
+    if (tookOver()) {
+      setPendingRunJump(null);
+      return;
+    }
     const index = items.findIndex(item => item.id === flashId || (item.kind === "thread-row" && item.row.key === taskId));
     if (index >= 0) virtuosoRef.current?.scrollToIndex({ index, align: "start", offset: -16 });
     let rafId = 0;
     let frames = 0;
     let last = -1;
     const align = () => {
+      if (tookOver()) {
+        setPendingRunJump(null);
+        return;
+      }
       const el = container.querySelector<HTMLElement>(`[data-run-slot-id="${taskId}"]`)
         ?? container.querySelector<HTMLElement>(`[data-run-id="${taskId}"]`)?.closest<HTMLElement>("[id^='comment-']");
       if (!el) {
@@ -3148,7 +3172,7 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
     };
     rafId = requestAnimationFrame(align);
     return () => cancelAnimationFrame(rafId);
-  }, [pendingRunJump, scrollContainerEl, flashJumpTarget, items]);
+  }, [pendingRunJump, scrollContainerEl, flashJumpTarget, items, beginLanding]);
 
   const {
     reactions: issueReactions,
@@ -3375,7 +3399,10 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
     const container = scrollContainerEl;
     if (!container || targetIdx < 0) return;
     const listOwnsScroll = listOpenedAtRef.current?.commentId === highlightCommentId;
-    if (!listOwnsScroll && !document.getElementById(`comment-${landingId}`)) {
+    // A re-run for the same request shares the first run's verdict, so a reader
+    // who already scrolled is never re-centred by a later commit (CHE-10900).
+    const tookOver = beginLanding(`${highlightCommentId}:${highlightRequestToken}`);
+    if (!listOwnsScroll && !tookOver() && !document.getElementById(`comment-${landingId}`)) {
       virtuosoRef.current?.scrollToIndex({ index: targetIdx, align: "start", offset: -16 });
     }
 
@@ -3415,7 +3442,7 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
         if (jumpFlashTimerRef.current !== null) window.clearTimeout(jumpFlashTimerRef.current);
         jumpFlashTimerRef.current = window.setTimeout(() => setHighlightedId(null), 2500);
       }
-      if (listOwnsScroll) {
+      if (listOwnsScroll || tookOver()) {
         settled = true;
         return;
       }
@@ -3449,7 +3476,7 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
         interruptedLandingRef.current = highlightCommentId;
       }
     };
-  }, [highlightCommentId, highlightTargetId, highlightRequestToken, activeDeliverableJump, timelineLoading, commentTasksLoading, id, writeViewState, wsId, items, targetIdx, scrollContainerEl, highlightRootId, targetRootId, expandedResolved, timelineView, toggleResolvedExpand, isDisclosureRevealCommitted, revealKey, disclosureReveal.token, releaseLandingChrome]);
+  }, [highlightCommentId, highlightTargetId, highlightRequestToken, activeDeliverableJump, timelineLoading, commentTasksLoading, id, writeViewState, wsId, items, targetIdx, scrollContainerEl, highlightRootId, targetRootId, expandedResolved, timelineView, toggleResolvedExpand, isDisclosureRevealCommitted, revealKey, disclosureReveal.token, releaseLandingChrome, beginLanding]);
 
   const descEditorRef = useRef<ContentEditorRef>(null);
   const descriptionEditingRef = useRef(false);
@@ -5161,7 +5188,7 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
               // delegate to (one singleton menu, not one per row).
               <IssueContextMenuProvider>
               <IssueSurfaceSelectionProvider selection={subIssueSelection}>
-              <div className="mt-10 group/sub-issues">
+              <div className="mt-10 group/sub-issues" data-issue-scroll-anchor="sub-issues">
                 {/* Header */}
                 <div className="flex items-center gap-2 mb-2">
                   <button
@@ -5446,7 +5473,7 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
                   <TimelineSkeleton />
                 ) : (
                   <ImageThumbnailsProvider enabled={commentImageLayout === "thumbnails"}>
-                  <div className="mt-4">
+                  <div ref={setTimelineEl} className="mt-4">
                     <SupersessionRevisionsProvider entries={timeline}>
                     <Virtuoso
                       key={`${wsId}:${id}`}
@@ -5458,7 +5485,6 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
                         : openAtLandingIndex >= 0
                           ? { initialTopMostItemIndex: { index: openAtLandingIndex, align: "start" as const, offset: -16 } }
                           : {})}
-                      initialScrollTop={scrollAnchorIndex >= 0 || openAtLandingIndex >= 0 ? undefined : restoredScrollTop}
                       defaultItemHeight={TIMELINE_ROW_ESTIMATED_HEIGHT}
                       increaseViewportBy={{ top: 800, bottom: 800 }}
                       computeItemKey={(_i, item) => timelineItemKey(item)}

@@ -57,6 +57,33 @@ func TestResolve(t *testing.T) {
 			wantSource: SourceAgentDefault,
 		},
 		{
+			name: "P3d author preset applies to the resolved author",
+			in: Input{
+				Agent: claudeAgent, Presets: []Preset{fast, def},
+				Step: &StepHandler{Type: "author", ID: agentID, Preset: "fast"},
+				Task: Task{AgentID: agentID},
+			},
+			wantName: "fast", wantSource: SourceWorkflowStep,
+		},
+		{
+			name: "P3e reviewer preset applies to the resolved reviewer",
+			in: Input{
+				Agent: claudeAgent, Presets: []Preset{fast, def},
+				Step: &StepHandler{Type: "reviewer", ID: agentID, Preset: "fast"},
+				Task: Task{AgentID: agentID},
+			},
+			wantName: "fast", wantSource: SourceWorkflowStep,
+		},
+		{
+			name: "P3f role-handler mention ignores the workflow step preset",
+			in: Input{
+				Agent: claudeAgent, Presets: []Preset{fast, def},
+				Step: &StepHandler{Type: "author", ID: agentID, Preset: "fast"},
+				Task: Task{AgentID: agentID, IsMention: true},
+			},
+			wantName: "def", wantSource: SourceAgentDefault,
+		},
+		{
 			name: "P3c squad handler applies to that squad's leader task",
 			in: Input{
 				Agent: claudeAgent, Presets: []Preset{fast, def},

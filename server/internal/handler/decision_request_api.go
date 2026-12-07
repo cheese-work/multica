@@ -28,21 +28,23 @@ func (handler *Handler) RequestDecision(writer http.ResponseWriter, request *htt
 		return
 	}
 	var input struct {
-		IssueID         string              `json:"issue_id"`
-		SessionID       string              `json:"session_id"`
-		NewDM           bool                `json:"new_dm"`
-		For             string              `json:"for"`
-		Ask             json.RawMessage     `json:"ask"`
-		Footer          string              `json:"footer"`
-		ParentID        string              `json:"parent_id"`
-		EscalationClass string              `json:"escalation_class"`
-		Wait            bool                `json:"wait"`
-		Action          *decisionActionWire `json:"action"`
-		Kind            string              `json:"kind"`
-		ExpiresIn       string              `json:"expires_in"`
+		IssueID              string              `json:"issue_id"`
+		SessionID            string              `json:"session_id"`
+		NewDM                bool                `json:"new_dm"`
+		For                  string              `json:"for"`
+		Ask                  json.RawMessage     `json:"ask"`
+		Footer               string              `json:"footer"`
+		ParentID             string              `json:"parent_id"`
+		EscalationClass      string              `json:"escalation_class"`
+		Wait                 bool                `json:"wait"`
+		Action               *decisionActionWire `json:"action"`
+		Kind                 string              `json:"kind"`
+		ExpiresIn            string              `json:"expires_in"`
+		SourceCommentContent string              `json:"source_comment_content"`
 		// CoversRequestIDs names open cards this batch card answers for (CHE-4453).
 		Recovers         string   `json:"recovers"`
 		CoversRequestIDs []string `json:"covers_request_ids"`
+		ScopeKey         string   `json:"scope_key"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(writer, request.Body, 8*maxCommentContentBytes)).Decode(&input); err != nil {
 		writeError(writer, http.StatusBadRequest, "invalid decision request")
@@ -66,7 +68,18 @@ func (handler *Handler) RequestDecision(writer http.ResponseWriter, request *htt
 	if !ok {
 		return
 	}
-	parsed, err := decisiontx.DecodeAskKind(input.Ask, kind)
+	hasInlineSource := input.SourceCommentContent != ""
+	if hasInlineSource {
+		if strings.TrimSpace(input.SourceCommentContent) == "" {
+			writeError(writer, http.StatusBadRequest, "source_comment_content must not be blank")
+			return
+		}
+		if len(input.SourceCommentContent) > maxCommentContentBytes {
+			writeError(writer, http.StatusBadRequest, "source_comment_content is too long")
+			return
+		}
+	}
+	parsed, err := decisiontx.DecodeAskKindWithInlineSource(input.Ask, kind, hasInlineSource)
 	if err != nil {
 		var coded *decisiontx.CodedAskError
 		if errors.As(err, &coded) {
@@ -93,9 +106,12 @@ func (handler *Handler) RequestDecision(writer http.ResponseWriter, request *htt
 	if !ok {
 		return
 	}
-	sourceCommentID, ok := parseUUIDOrBadRequest(writer, parsed.SourceCommentID, "ask.source_comment_id")
-	if !ok {
-		return
+	var sourceCommentID pgtype.UUID
+	if !hasInlineSource {
+		sourceCommentID, ok = parseUUIDOrBadRequest(writer, parsed.SourceCommentID, "ask.source_comment_id")
+		if !ok {
+			return
+		}
 	}
 	if sourceIssueID != issue.ID {
 		writeError(writer, http.StatusBadRequest, "ask.source_issue_id must match issue_id")
@@ -235,7 +251,7 @@ func (handler *Handler) RequestDecision(writer http.ResponseWriter, request *htt
 		writeError(writer, http.StatusInternalServerError, "failed to encode ask")
 		return
 	}
-	result, err := handler.createDecisionRequest(request, issue, decisionRequestInput{CardLintMode: lintMode, AskJSON: askJSON, SessionID: sessionID, NewDM: input.NewDM, HumanUserID: humanID, Ask: ask, Options: parsed.Options, Footer: input.Footer, ParentID: parentID, EscalationClass: input.EscalationClass, SourceCommentID: sourceCommentID, Action: draft, DMSession: dmSession, Parsed: &parsed, Slug: workspace.Slug, Kind: kind, ExpiresInSeconds: expiresInSeconds, Covers: covers, Recovers: recovers, Wait: input.Wait})
+	result, err := handler.createDecisionRequest(request, issue, decisionRequestInput{CardLintMode: lintMode, AskJSON: askJSON, SessionID: sessionID, NewDM: input.NewDM, HumanUserID: humanID, Ask: ask, Options: parsed.Options, Footer: input.Footer, ParentID: parentID, EscalationClass: input.EscalationClass, SourceCommentID: sourceCommentID, SourceCommentContent: input.SourceCommentContent, Action: draft, DMSession: dmSession, Parsed: &parsed, Slug: workspace.Slug, Kind: kind, ExpiresInSeconds: expiresInSeconds, Covers: covers, Recovers: recovers, Wait: input.Wait, ScopeKey: input.ScopeKey, AppURL: handler.cfg.AppURL})
 	if err != nil {
 		writeDecisionError(writer, err, "decision request")
 		return
@@ -355,6 +371,13 @@ func (handler *Handler) publishDecisionResult(request *http.Request, issue db.Is
 			MessageKind:   result.Message.MessageKind,
 			ChatSessionID: uuidToString(result.Message.ChatSessionID), MessageID: uuidToString(result.Message.ID),
 			Role: result.Message.Role, Content: result.Message.Content, CreatedAt: timestampToString(result.Message.CreatedAt),
+		})
+	}
+	for _, notice := range result.DMNotices {
+		handler.publishChatFor(protocol.EventChatMessage, workspaceID, "agent", agentID, uuidToString(result.Request.HumanUserID), uuidToString(notice.ChatSessionID), protocol.ChatMessagePayload{
+			MessageKind:   notice.MessageKind,
+			ChatSessionID: uuidToString(notice.ChatSessionID), MessageID: uuidToString(notice.ID),
+			Role: notice.Role, Content: notice.Content, CreatedAt: timestampToString(notice.CreatedAt),
 		})
 	}
 }
@@ -507,6 +530,99 @@ func (handler *Handler) loadDecisionForRead(writer http.ResponseWriter, request 
 	return stored, issue, ok
 }
 
+type decisionRequestPreview struct {
+	ID              string `json:"id"`
+	IssueID         string `json:"issue_id"`
+	IssueIdentifier string `json:"issue_identifier"`
+	Decision        string `json:"decision"`
+	EscalationClass string `json:"escalation_class"`
+	Status          string `json:"status"`
+	ChatSessionID   string `json:"chat_session_id"`
+	PingMessageID   string `json:"ping_message_id"`
+	CardLink        string `json:"card_link"`
+}
+
+// GetDecisionRequestPreview exposes only the human-readable context needed to
+// render a decision reference. Both the request and its issue are scoped to
+// the caller's workspace, and hidden project issues are indistinguishable from
+// missing requests.
+func (handler *Handler) GetDecisionRequestPreview(writer http.ResponseWriter, request *http.Request) {
+	if _, ok := requireUserID(writer, request); !ok {
+		return
+	}
+	workspaceID := handler.resolveWorkspaceID(request)
+	workspaceUUID, ok := parseUUIDOrBadRequest(writer, workspaceID, "workspace id")
+	if !ok {
+		return
+	}
+	if _, ok := handler.workspaceMember(writer, request, workspaceID); !ok {
+		return
+	}
+	requestUUID, ok := parseUUIDOrBadRequest(writer, chi.URLParam(request, "id"), "id")
+	if !ok {
+		return
+	}
+	stored, err := handler.Queries.GetDecisionRequest(request.Context(), db.GetDecisionRequestParams{WorkspaceID: workspaceUUID, ID: requestUUID})
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			writeError(writer, http.StatusInternalServerError, "failed to read decision request")
+			return
+		}
+		writeError(writer, http.StatusNotFound, "decision request not found")
+		return
+	}
+	issue, err := handler.Queries.GetIssueInWorkspace(request.Context(), db.GetIssueInWorkspaceParams{ID: stored.IssueID, WorkspaceID: workspaceUUID})
+	if err != nil {
+		writeError(writer, http.StatusNotFound, "decision request not found")
+		return
+	}
+	if !handler.requireProjectVisible(writer, request, workspaceID, issue.ProjectID, http.StatusNotFound, "decision request not found") {
+		return
+	}
+	workspace, err := handler.Queries.GetWorkspace(request.Context(), workspaceUUID)
+	if err != nil {
+		writeError(writer, http.StatusInternalServerError, "failed to read decision workspace")
+		return
+	}
+	decision := decisionRequestHeadline(stored)
+	link := decisionRequestCardLink(handler.cfg.AppURL, workspace.Slug, stored.ChatSessionID, stored.PingMessageID)
+	writeJSON(writer, http.StatusOK, decisionRequestPreview{
+		ID: uuidToString(stored.ID), IssueID: uuidToString(issue.ID), IssueIdentifier: issueToResponse(issue, handler.getIssuePrefix(request.Context(), workspaceUUID)).Identifier,
+		Decision: decision, EscalationClass: stored.EscalationClass, Status: stored.Status,
+		ChatSessionID: uuidToString(stored.ChatSessionID), PingMessageID: uuidToString(stored.PingMessageID), CardLink: link,
+	})
+}
+
+func decisionRequestHeadline(stored db.DecisionRequest) string {
+	var ask struct {
+		Decision string `json:"decision"`
+	}
+	_ = json.Unmarshal(stored.AskJson, &ask)
+	if ask.Decision == "" {
+		ask.Decision = stored.Ask
+		if _, after, ok := strings.Cut(ask.Decision, "**Decision**\n"); ok {
+			ask.Decision = after
+		}
+	}
+	for _, line := range strings.Split(ask.Decision, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			return line
+		}
+	}
+	return ""
+}
+
+func decisionRequestCardLink(appURL, workspaceSlug string, sessionID, messageID pgtype.UUID) string {
+	link := weblink.Chat(workspaceSlug, uuidToString(sessionID))
+	if messageID.Valid {
+		link += "&message=" + uuidToString(messageID)
+	}
+	if absolute := weblink.Build(appURL, link); absolute != "" {
+		return absolute
+	}
+	return link
+}
+
 func (handler *Handler) ListDecisions(writer http.ResponseWriter, request *http.Request) {
 	issue, ok := handler.loadIssueForUser(writer, request, request.URL.Query().Get("issue"))
 	if !ok {
@@ -620,10 +736,7 @@ func (handler *Handler) ListOpenDecisionAsks(writer http.ResponseWriter, request
 	}
 	asks := make([]openAskResponse, 0, len(rows))
 	for _, row := range rows {
-		link := weblink.Chat(row.WorkspaceSlug, uuidToString(row.ChatSessionID))
-		if absolute := weblink.Build(handler.cfg.AppURL, link); absolute != "" {
-			link = absolute
-		}
+		link := decisionRequestCardLink(handler.cfg.AppURL, row.WorkspaceSlug, row.ChatSessionID, row.PingMessageID)
 		asks = append(asks, openAskResponse{
 			ID: uuidToString(row.ID), IssueID: uuidToString(row.IssueID), IssueIdentifier: row.IssueIdentifier,
 			Ask: row.AskHeadline, Class: row.EscalationClass, CreatedAt: timestampToString(row.CreatedAt),
@@ -655,7 +768,7 @@ func (handler *Handler) actionRequestTerms(writer http.ResponseWriter, kind, exp
 		return "", 0, false
 	}
 	if !handler.ActionRequestsEnabled {
-		writeErrorCode(writer, http.StatusBadRequest, "action_requests_unavailable", "action requests are not available yet")
+		writeErrorCode(writer, http.StatusBadRequest, "action_requests_unavailable", "action requests are not available yet; use --kind decision with --for <member-id>, human_steps, and an escalation class (spend, deploy, publish, irreversible, or product_direction)")
 		return "", 0, false
 	}
 	if hasAction {

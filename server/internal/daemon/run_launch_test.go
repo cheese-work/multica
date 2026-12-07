@@ -177,3 +177,64 @@ func TestIsolatedIsDerivedFromModeAndSelfCheck(t *testing.T) {
 		t.Error("on with a passing launcher must be isolated")
 	}
 }
+
+func TestRunTaskOnClaudeMcpConfigReadableInsideBwrap(t *testing.T) {
+	d, task, _ := launchDaemon(t, sandbox.ModeOn, hostSandbox(t))
+	mcpClaude := `#!/bin/sh
+case "$*" in *--version*) echo 9.9.9; exit 0;; esac
+mcp=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--mcp-config" ]; then mcp="$a"; break; fi
+  prev="$a"
+done
+readable=no
+if [ -n "$mcp" ] && [ -r "$mcp" ]; then readable=yes; fi
+IFS= read -r _
+printf '%s\n' '{"type":"system","session_id":"s1"}'
+printf '{"type":"result","subtype":"success","is_error":false,"session_id":"s1","result":"mcp=%s readable=%s"}\n' "$mcp" "$readable"
+`
+	fake := filepath.Join(t.TempDir(), "claude")
+	writeTestExecutable(t, fake, []byte(mcpClaude))
+	d.cfg.Agents = map[string]AgentEntry{"claude": {Path: fake}}
+	task.Agent.McpConfig = []byte(`{"mcpServers":{"test":{"command":"echo"}}}`)
+
+	res, err := d.runTask(context.Background(), task, "claude", 0, quietLog())
+	if err != nil || res.Status != "completed" {
+		t.Fatalf("runTask = %+v, %v", res, err)
+	}
+	if !strings.Contains(res.Comment, "readable=yes") {
+		t.Fatalf("mcp config not readable inside bwrap: %q", res.Comment)
+	}
+}
+
+func TestRunTaskOnCodexPackageBinaryExecutesInsideBwrap(t *testing.T) {
+	l := hostSandbox(t)
+	f := newSpecFixture(t)
+	pkgBin := filepath.Join(f.home, ".codex", "packages", "standalone", "releases", "0.172.0-x86_64-unknown-linux-musl", "bin")
+	mkdirs(t, pkgBin)
+	pkgCodex := filepath.Join(pkgBin, "codex")
+	writeTestExecutable(t, pkgCodex, []byte("#!/bin/sh\necho ran-codex\n"))
+	authFile := filepath.Join(f.home, ".codex", "auth.json")
+	if err := os.WriteFile(authFile, []byte("codex-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	in := f.in
+	in.AgentExe = pkgCodex
+	in.NoDaemonAPI = true
+	spec, _ := buildRunSandboxSpec(in)
+	spec.Argv = []string{"/bin/sh", "-c", `"` + pkgCodex + `" && [ ! -e "` + authFile + `" ] && echo secret-hidden`}
+	run, err := l.Command(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("Command: %v", err)
+	}
+	defer run.Close()
+	out, err := run.Cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("sandbox run failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "ran-codex") || !strings.Contains(string(out), "secret-hidden") {
+		t.Fatalf("unexpected output:\n%s", out)
+	}
+}

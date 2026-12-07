@@ -631,11 +631,12 @@ vi.mock("@multica/core/issues/stores", async () => ({
 // layout.
 const scrollIntoViewSpy = vi.hoisted(() => vi.fn());
 const scrollToIndexSpy = vi.hoisted(() => vi.fn());
+const initialScrollTopSpy = vi.hoisted(() => vi.fn());
 const virtualWindow = vi.hoisted(() => ({ size: Infinity, initialIndex: 0 }));
 
 vi.mock("react-virtuoso", () => ({
   Virtuoso: forwardRef(function MockVirtuoso(
-    { data, itemContent, computeItemKey, initialTopMostItemIndex }: {
+    { data, itemContent, computeItemKey, initialTopMostItemIndex, initialScrollTop }: {
       data: unknown[];
       initialTopMostItemIndex?: { index: number; align?: string; offset?: number };
       itemContent: (i: number, item: unknown) => unknown;
@@ -646,6 +647,7 @@ vi.mock("react-virtuoso", () => ({
     },
     ref: any,
   ) {
+    initialScrollTopSpy(initialScrollTop);
     const [firstIndex, setFirstIndex] = useState(
       Number.isFinite(virtualWindow.size) && initialTopMostItemIndex
         ? initialTopMostItemIndex.index
@@ -680,6 +682,7 @@ vi.mock("react-virtuoso", () => ({
 // jsdom's HTMLElement.prototype.scrollIntoView is a no-op stub; replace it
 // with a spy so the deep-link effect's call can be observed.
 beforeEach(() => {
+  initialScrollTopSpy.mockClear();
   useIssueTitleDraftStore.setState({ drafts: {} });
   virtualWindow.size = Infinity;
   virtualWindow.initialIndex = 0;
@@ -4472,6 +4475,7 @@ describe("IssueDetail (shared)", () => {
       const comment = await screen.findByText("Started working on this");
       await act(async () => { await new Promise((resolve) => window.setTimeout(resolve, 200)); });
       expect(comment.closest<HTMLElement>("[data-tab-scroll-root]")!.scrollTop).toBe(300);
+      expect(initialScrollTopSpy).toHaveBeenCalledWith(undefined);
     });
 
     it.each(["root", "reply"])("reveals a virtualized-out %s annotation from the footer and preserves the pending edit", async (sourceKind) => {

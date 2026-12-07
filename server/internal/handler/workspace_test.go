@@ -628,6 +628,8 @@ RETURNING id
 	t.Cleanup(func() {
 		for _, workspaceID := range []string{targetWorkspaceID, neighborWorkspaceID} {
 			_, _ = testPool.Exec(context.Background(), `DELETE FROM workspace WHERE id = $1`, workspaceID)
+			_, _ = testPool.Exec(context.Background(), `DELETE FROM chat_turn_outcome WHERE workspace_id = $1`, workspaceID)
+			_, _ = testPool.Exec(context.Background(), `DELETE FROM chat_wakeup_fork_saved WHERE workspace_id = $1`, workspaceID)
 			_, _ = testPool.Exec(context.Background(), `DELETE FROM task_usage_hourly_dirty WHERE workspace_id = $1`, workspaceID)
 			_, _ = testPool.Exec(context.Background(), `DELETE FROM runtime_profile WHERE workspace_id = $1`, workspaceID)
 			_, _ = testPool.Exec(context.Background(), `DELETE FROM channel_media_pending_object WHERE workspace_id = $1`, workspaceID)
@@ -654,6 +656,24 @@ INSERT INTO issue (workspace_id, title, creator_type, creator_id)
 VALUES ($1, 'Workspace delete tenant isolation', 'member', $2)
 RETURNING id
 `, fixture.workspaceID, testUserID).Scan(&fixture.issueID)
+		dbfx.Exec(t, `
+INSERT INTO chat_turn_outcome (task_id, workspace_id, chat_session_id, chain_root_session_id, user_id, kind)
+VALUES (gen_random_uuid(), $1, gen_random_uuid(), gen_random_uuid(), $2, 'question')
+`, fixture.workspaceID, testUserID)
+		dbfx.Exec(t, `
+INSERT INTO issue_idle_guard (issue_id, workspace_id, state)
+VALUES ($1, $2, 'watching')
+`, fixture.issueID, fixture.workspaceID)
+		dbfx.Exec(t, `
+INSERT INTO chat_wakeup_fork_saved (
+	conversion_id, id, workspace_id, chat_session_id, agent_id, instruction, fire_at,
+	status, created_at, title, event_type, filter_actor_type, until_status, on_timeout
+)
+VALUES (
+	floor(random() * 1000000000)::bigint, gen_random_uuid(), $1, gen_random_uuid(), gen_random_uuid(),
+	'workspace-private recovery data', now(), 'pending', now(), 'workspace teardown fixture', '', '', '', 'drop'
+)
+`, fixture.workspaceID)
 		dbfx.Exec(t, `
 INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content)
 VALUES ($1, $2, 'member', $3, 'Workspace delete tenant isolation')
@@ -739,6 +759,8 @@ VALUES (
 		"issue":                         "workspace_id",
 		"comment":                       "workspace_id",
 		"inbox_item":                    "workspace_id",
+		"chat_turn_outcome":             "workspace_id",
+		"chat_wakeup_fork_saved":        "workspace_id",
 		"runtime_profile":               "workspace_id",
 		"task_usage_hourly_dirty":       "workspace_id",
 		"channel_media_pending_object":  "workspace_id",
@@ -764,6 +786,9 @@ SELECT COUNT(*) FROM `+table+` WHERE `+predicate+` = $1
 		if count != 0 {
 			t.Fatalf("deleted target %s rows = %d, want 0", table, count)
 		}
+	}
+	if count := dbfx.Count(t, `SELECT COUNT(*) FROM issue_idle_guard WHERE workspace_id = $1`, neighborWorkspaceID); count != 1 {
+		t.Fatalf("neighbor issue_idle_guard rows = %d, want 1", count)
 	}
 
 	var neighborMediaState string

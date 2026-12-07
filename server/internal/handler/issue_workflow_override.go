@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
 	"github.com/multica-ai/multica/server/internal/logger"
+	"github.com/multica-ai/multica/server/internal/service"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -162,7 +163,7 @@ func (h *Handler) SetIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		intoQuick := issueworkflow.IsQuick(next, issueworkflow.DecodeQuickFirst(workspace.Settings))
-		if intoQuick || budgetWidens(before, workflowBinding(next, issue.MaxRunsOverride)) {
+		if intoQuick || (service.RunBudgetModeFromSettings(workspace.Settings) == service.RunBudgetModeBlock && budgetWidens(before, workflowBinding(next, issue.MaxRunsOverride))) {
 			// A task token with no decision asks the owners (CHE-5505); one that
 			// names a decision spends it.
 			if r.Header.Get("X-Actor-Source") == "task_token" && strings.TrimSpace(req.DecisionID) == "" {

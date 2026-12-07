@@ -738,11 +738,15 @@ SELECT
             'max_hold_until', now() + make_interval(secs => COALESCE(sqlc.narg('provider_hold_seconds')::int, 21600))))
         ELSE p.context END,
     CASE WHEN p.failure_reason IS NOT DISTINCT FROM 'codex_semantic_inactivity'
+              OR p.error ILIKE '%failed to create unified exec process%'
+              OR p.error ILIKE '%failed to record rollout items: thread % not found%'
               OR COALESCE(a.runtime_id, p.runtime_id) IS DISTINCT FROM p.runtime_id THEN NULL
          ELSE p.session_id END,
     p.work_dir,
     p.attempt + 1, COALESCE(sqlc.narg(max_attempts)::int, p.max_attempts), p.id,
-    p.failure_reason IS NOT DISTINCT FROM 'codex_semantic_inactivity',
+    p.failure_reason IS NOT DISTINCT FROM 'codex_semantic_inactivity'
+        OR COALESCE(p.error ILIKE '%failed to create unified exec process%', FALSE)
+        OR COALESCE(p.error ILIKE '%failed to record rollout items: thread % not found%', FALSE),
     p.is_leader_task,
     p.squad_id,
     p.usage_squad_id,
@@ -976,13 +980,62 @@ RETURNING *;
 -- The body may already have been embedded as either the primary trigger or a
 -- coalesced input; cancellation prevents an agent from acting on a stale or
 -- deleted version. Must run before deletion clears trigger_comment_id.
-UPDATE agent_task_queue
+-- CHE-11109: never cancel a step run whose trigger_comment_id IS DISTINCT FROM
+-- $1 in any active status, because retriggerCancelledTaskSurvivors replays
+-- comments only and would drop the step obligation. Strip $1 from
+-- coalesced_comment_ids while the step run is queued or media-deferred; leave
+-- dispatched/running step runs unchanged so edit replay or completion reconcile
+-- covers the comment.
+WITH stripped_step AS (
+    UPDATE agent_task_queue AS s
+    SET coalesced_comment_ids = array_remove(s.coalesced_comment_ids, $1)
+    WHERE (
+            s.status = 'queued'
+            OR (s.status = 'deferred' AND s.context->>'channel_issue_media_pending' = 'true')
+          )
+      AND s.trigger_comment_id IS DISTINCT FROM $1
+      AND $1 = ANY(s.coalesced_comment_ids)
+      AND (
+          s.trigger_kind IS NOT DISTINCT FROM 'status_handoff'
+          OR (
+              s.trigger_comment_id IS NULL
+              AND (
+                  s.workflow_step IS NOT NULL
+                  OR (
+                      s.trigger_evidence_kind IS NOT NULL
+                      AND s.trigger_evidence_kind NOT IN ('comment', 'delegated_failure')
+                  )
+              )
+          )
+      )
+    RETURNING s.id
+)
+UPDATE agent_task_queue AS t
 SET status = 'cancelled', completed_at = now(), prepare_lease_expires_at = NULL,
     cancelled_by_type = 'system', cancelled_by_id = NULL, cancelled_by_name = NULL,
-    context = COALESCE(context, '{}'::jsonb) || jsonb_build_object('comment_change_cancelled_task_id', id::text)
-WHERE (trigger_comment_id = $1 OR $1 = ANY(coalesced_comment_ids))
-  AND status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
-RETURNING *;
+    context = COALESCE(t.context, '{}'::jsonb) || jsonb_build_object('comment_change_cancelled_task_id', t.id::text)
+WHERE (
+    t.trigger_comment_id = $1
+    OR (
+        $1 = ANY(t.coalesced_comment_ids)
+        AND NOT (
+            t.trigger_kind IS NOT DISTINCT FROM 'status_handoff'
+            OR (
+                t.trigger_comment_id IS NULL
+                AND (
+                    t.workflow_step IS NOT NULL
+                    OR (
+                        t.trigger_evidence_kind IS NOT NULL
+                        AND t.trigger_evidence_kind NOT IN ('comment', 'delegated_failure')
+                    )
+                )
+            )
+        )
+    )
+)
+  AND t.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
+  AND t.id NOT IN (SELECT id FROM stripped_step)
+RETURNING t.*;
 
 -- name: CancelAgentTasksByChatSession :many
 -- Cancels active tasks belonging to a chat session. Called from
@@ -1179,25 +1232,30 @@ WHERE id = (
           )
       ))
       -- CHE-10088: optional upper bound in claim order (aged priority DESC,
-      -- created_at ASC, id ASC). A runtime poll that walks candidates across
+      -- aged workflow-step rank DESC, created_at ASC, id ASC). A runtime poll that walks candidates across
       -- agents passes the last candidate key of this agent's consecutive group,
       -- so the claim cannot take a row that is newer than another agent's
-      -- candidate. upto_priority is the bound row's stored priority; its aged
-      -- priority is recomputed here with the same now() as the row's own, so the
-      -- bound row compares equal to itself. All three params NULL means no bound.
+      -- candidate. Bound priority and workflow step are aged with the same now()
+      -- as the row's own so the bound row compares equal to itself.
       AND (
           sqlc.narg('upto_priority')::int IS NULL
           OR GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) > GREATEST(sqlc.narg('upto_priority')::int, LEAST(sqlc.narg('upto_priority')::int + COALESCE(floor(extract(epoch FROM now() - sqlc.narg('upto_created_at')::timestamptz) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3))
           OR (GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) = GREATEST(sqlc.narg('upto_priority')::int, LEAST(sqlc.narg('upto_priority')::int + COALESCE(floor(extract(epoch FROM now() - sqlc.narg('upto_created_at')::timestamptz) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) AND (
-              atq.created_at < sqlc.narg('upto_created_at')::timestamptz
-              OR (atq.created_at = sqlc.narg('upto_created_at')::timestamptz
-                  AND atq.id <= sqlc.narg('upto_id')::uuid)
+              LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 2) >
+              LEAST((CASE sqlc.narg('upto_workflow_step')::text WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - sqlc.narg('upto_created_at')::timestamptz) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 2)
+              OR (LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 2) =
+                  LEAST((CASE sqlc.narg('upto_workflow_step')::text WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - sqlc.narg('upto_created_at')::timestamptz) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 2)
+                  AND (atq.created_at < sqlc.narg('upto_created_at')::timestamptz
+                       OR (atq.created_at = sqlc.narg('upto_created_at')::timestamptz AND atq.id <= sqlc.narg('upto_id')::uuid)))
           ))
       )
--- CHE-9926 aging: a queued row gains one level per @aging_step_secs of wait,
-    -- capped at 3 (high) so it never outranks an urgent row; 0 turns aging off. Keep the three
-    -- claim orderings (ClaimAgentTask and both candidate lists) identical.
-    ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) DESC, atq.created_at ASC, atq.id ASC
+-- CHE-9926 priority aging stays capped at 3, below explicit urgent priority 4.
+-- Workflow rank ages at the same rate and caps at close rank 2, so lower-ranked
+-- work eventually joins the same FIFO group. Keep all three orderings and the
+-- claim bound comparison identical.
+    ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) DESC,
+        LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 2) DESC,
+        atq.created_at ASC, atq.id ASC
     LIMIT 1
     FOR UPDATE SKIP LOCKED
 )
@@ -1559,7 +1617,7 @@ WITH retired_sessions AS (
         -- Counts in the adapter summary are not upstream HTTP statuses.
         -- Keep this pattern aligned with taskfailure.WithoutCodebuddyProtocolSummary.
         regexp_replace(COALESCE(t.error, ''), '^\[codebuddy protocol: exit_code=-?[0-9]+ stdout_bytes=[0-9]+ stderr_bytes=[0-9]+ event_count=[0-9]+ invalid_event_count=[0-9]+ assistant_event_count=[0-9]+ tool_use_count=[0-9]+ saw_result=(true|false) result_is_error=(true|false) result_bytes=[0-9]+ last_assistant_bytes=[0-9]+ scanner_error=(true|false)\]$', '', 'gn') AS error,
-        t.started_at, t.completed_at, t.issue_snapshot, t.context_tokens,
+        t.started_at, t.completed_at, t.issue_snapshot, t.context_tokens, t.workflow_step,
         COALESCE(t.completed_at, t.started_at, t.dispatched_at, t.created_at) AS terminal_at
     FROM agent_task_queue t
     WHERE t.agent_id = $1 AND t.issue_id = $2
@@ -1583,13 +1641,13 @@ WITH retired_sessions AS (
 -- session is too large to keep resuming (leader session compaction, CHE-1983).
 -- completed_at (with started_at as the fallback) dates when the session last
 -- went idle, which tells a claim whether its prompt cache has expired (CHE-2567).
-SELECT session_id, work_dir, runtime_id, status, started_at, completed_at, issue_snapshot, context_tokens FROM latest_per_session
+SELECT session_id, work_dir, runtime_id, status, started_at, completed_at, issue_snapshot, context_tokens, workflow_step FROM latest_per_session
 WHERE session_id NOT IN (SELECT session_id FROM retired_sessions)
   AND (
     status IN ('completed', 'cancelled')
     OR (
       status = 'failed'
-      AND COALESCE(failure_reason, '') NOT IN ('iteration_limit', 'agent_fallback_message', 'api_invalid_request', 'codex_semantic_inactivity', 'agent_error.context_overflow', 'codex_resume_oversized', 'opencode_clock_skew')
+      AND COALESCE(failure_reason, '') NOT IN ('iteration_limit', 'agent_fallback_message', 'api_invalid_request', 'codex_semantic_inactivity', 'agent_error.context_overflow', 'codex_resume_oversized', 'opencode_clock_skew', 'idle_watchdog')
       AND NOT (COALESCE(error, '') ILIKE '%400%' AND COALESCE(error, '') ILIKE '%invalid_request_error%')
       AND NOT (COALESCE(error, '') ILIKE '%response protection is unavailable%')
       AND NOT (COALESCE(error, '') ILIKE '%agent executor error%' AND COALESCE(error, '') ILIKE '%requested entity was not found%')
@@ -2562,10 +2620,12 @@ SELECT COALESCE((
 ), '')::text AS head_sha;
 
 -- name: CountReviewEntriesSinceLastVerdict :one
--- Entries into agent_review since the issue last passed review or hit the
--- round cap (CHE-6192). Counts every way back into review, not only CHANGES.
+-- Entries from Blocked into agent_review since the issue last passed review or
+-- hit the round cap. Ordinary author iterations and review retries do not
+-- consume this recovery-loop bound.
 SELECT count(*) FROM activity_log a
 WHERE a.issue_id = $1 AND a.action = 'status_changed' AND a.details->>'to' = 'agent_review'
+  AND a.details->>'from' = 'blocked'
   AND a.created_at > COALESCE((
     SELECT max(m.created_at) FROM activity_log m
     WHERE m.issue_id = $1 AND m.action IN ('review_passed', 'review_rounds_capped')
@@ -2900,23 +2960,106 @@ WHERE id = (
   AND status = 'queued'
 RETURNING id, coalesced_comment_ids;
 
+-- name: AppendCommentToQueuedStepTask :one
+-- CHE-11109: coalesce a side comment into an existing same-head queued step
+-- run (assignment-level or status_handoff) without rewriting the step run's
+-- trigger_comment_id, trigger_kind, handoff_note, workflow_step,
+-- pull_request_id, attribution, or MCP overlay (preserving CHE-9605).
+-- The comment is appended to coalesced_comment_ids only; a daemon advertising
+-- step-coalesced-comments-v1 renders it in the step prompt and receipts it in
+-- delivered_comment_ids, while an older daemon omits it from
+-- delivered_comment_ids so reconcileCommentsOnCompletion replays it.
+UPDATE agent_task_queue
+SET coalesced_comment_ids = (
+        SELECT COALESCE(array_agg(DISTINCT e), '{}')
+        FROM unnest(array_append(coalesced_comment_ids, @comment_id::uuid)) AS e
+        WHERE e IS NOT NULL AND e IS DISTINCT FROM trigger_comment_id
+    )
+WHERE id = (
+    SELECT t.id FROM agent_task_queue t
+    WHERE t.context->>'wakeup_id' IS NULL
+      AND t.issue_id = @issue_id
+      AND t.agent_id = @agent_id
+      AND (t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff')
+      AND (
+          t.status = 'queued'
+          OR (t.status = 'deferred' AND t.context->>'channel_issue_media_pending' = 'true')
+      )
+      AND t.is_leader_task = (sqlc.narg('squad_id')::uuid IS NOT NULL)
+      AND t.squad_id IS NOT DISTINCT FROM sqlc.narg('squad_id')::uuid
+      AND (
+          COALESCE(sqlc.narg('head_sha')::text, '') = ''
+          OR t.context->>'head_sha' = sqlc.narg('head_sha')::text
+      )
+    ORDER BY t.created_at DESC
+    LIMIT 1
+    FOR UPDATE OF t
+)
+  AND (
+      status = 'queued'
+      OR (status = 'deferred' AND context->>'channel_issue_media_pending' = 'true')
+  )
+RETURNING *;
+
+-- name: CancelQueuedCommentSiblingsForStepTask :many
+-- CHE-11109: when a step/direct run is inserted for (issue, agent) at a given
+-- PR head and squad role, cancel any older queued comment-only runs for the
+-- same (issue, agent, squad role, head) so at most one queued run exists. The
+-- caller appends every cancelled run's trigger and coalesced comment IDs onto
+-- the new step run in the same transaction.
+UPDATE agent_task_queue t
+SET status = 'cancelled',
+    completed_at = now(),
+    prepare_lease_expires_at = NULL,
+    cancelled_by_type = 'system',
+    cancelled_by_id = NULL,
+    cancelled_by_name = 'folded into queued step run'
+FROM agent_task_queue step
+WHERE step.id = @step_task_id
+  AND step.context->>'wakeup_id' IS NULL
+  AND t.issue_id = step.issue_id
+  AND t.agent_id = step.agent_id
+  AND t.id <> step.id
+  AND t.status = 'queued'
+  AND t.context->>'wakeup_id' IS NULL
+  AND t.trigger_comment_id IS NOT NULL
+  AND t.trigger_kind IS DISTINCT FROM 'status_handoff'
+  AND t.is_leader_task = step.is_leader_task
+  AND t.squad_id IS NOT DISTINCT FROM step.squad_id
+  AND COALESCE(t.context->>'head_sha', '') = COALESCE(step.context->>'head_sha', '')
+RETURNING t.*;
+
+-- name: AppendCoalescedCommentsToTask :one
+-- CHE-11109: append absorbed comment IDs onto a queued task's
+-- coalesced_comment_ids without altering its trigger, kind, step, or
+-- attribution.
+UPDATE agent_task_queue
+SET coalesced_comment_ids = (
+        SELECT COALESCE(array_agg(DISTINCT e), '{}')
+        FROM unnest(coalesced_comment_ids || @comment_ids::uuid[]) AS e
+        WHERE e IS NOT NULL AND e IS DISTINCT FROM trigger_comment_id
+    )
+WHERE id = @task_id
+RETURNING *;
+
 -- name: LockQueuedSiblingTask :one
--- CHE-1418: two comments in different threads can each queue a run for the
--- same agent when neither sees the other's uncommitted task. After a fresh
--- enqueue, the caller (holding the (issue, agent) enqueue lock) looks for an
--- older queued sibling with the same squad role and reviewed head, and locks
--- it so a claim cannot take it mid-collapse. A sibling claimed first is
--- re-checked by FOR UPDATE and no longer matches. A step run is never a sibling
--- (CHE-9605): the fresh comment run is not folded into it.
+-- CHE-1418 / CHE-11109: two comments in different threads (or a comment racing
+-- a direct/step run) can each queue a run for the same agent when neither sees
+-- the other's uncommitted task. After a fresh comment enqueue, the caller
+-- (holding the (issue, agent) enqueue lock) looks for an older queued sibling
+-- with the same squad role and reviewed head (preferring a queued step run),
+-- and locks it so a claim cannot take it mid-collapse. A sibling claimed first
+-- is re-checked by FOR UPDATE and no longer matches. Only a fresh comment run
+-- is collapsed here; a step run is never cancelled into a comment run.
 SELECT t.id FROM agent_task_queue t
 JOIN agent_task_queue m ON m.id = @task_id
 WHERE t.issue_id = m.issue_id AND t.agent_id = m.agent_id AND t.id <> m.id
   AND t.status = 'queued' AND t.context->>'wakeup_id' IS NULL
-  AND t.trigger_comment_id IS NOT NULL AND t.trigger_kind IS DISTINCT FROM 'status_handoff'
+  AND m.trigger_comment_id IS NOT NULL AND m.trigger_kind IS DISTINCT FROM 'status_handoff'
   AND t.is_leader_task = m.is_leader_task
   AND t.squad_id IS NOT DISTINCT FROM m.squad_id
   AND COALESCE(t.context->>'head_sha', '') = COALESCE(m.context->>'head_sha', '')
-ORDER BY t.created_at, t.id
+ORDER BY (t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff') DESC, t.created_at, t.id
 LIMIT 1
 FOR UPDATE OF t;
 
@@ -2933,27 +3076,36 @@ RETURNING *;
 
 -- name: FoldTaskIntoQueuedSibling :one
 -- Moves the cancelled duplicate's trigger, covered comments and attribution
--- onto the queued sibling, the same re-attribution a comment fold applies.
+-- onto the queued sibling. When the sibling is a step run (assignment-level or
+-- status_handoff), only coalesced_comment_ids is updated so the step run keeps
+-- its trigger, kind, note, step, PR binding, attribution and MCP overlay
+-- (CHE-9605 / CHE-11109).
 UPDATE agent_task_queue t
-SET coalesced_comment_ids = (
-        SELECT COALESCE(array_agg(DISTINCT e), '{}')
-        FROM unnest(t.coalesced_comment_ids || ARRAY[t.trigger_comment_id] || src.coalesced_comment_ids) AS e
-        WHERE e IS NOT NULL AND e IS DISTINCT FROM src.trigger_comment_id
-    ),
-    trigger_comment_id = src.trigger_comment_id,
-    trigger_summary = src.trigger_summary,
-    originator_user_id = src.originator_user_id,
-    accountable_user_id = src.accountable_user_id,
-    originator_source = src.originator_source,
-    delegated_from_task_id = src.delegated_from_task_id,
-    rule_version_id = src.rule_version_id,
-    trigger_evidence_kind = src.trigger_evidence_kind,
-    trigger_evidence_ref_id = src.trigger_evidence_ref_id,
-    runtime_mcp_overlay = src.runtime_mcp_overlay,
-    runtime_connected_apps = src.runtime_connected_apps
+SET coalesced_comment_ids = CASE
+        WHEN t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff' THEN (
+            SELECT COALESCE(array_agg(DISTINCT e), '{}')
+            FROM unnest(t.coalesced_comment_ids || ARRAY[src.trigger_comment_id] || src.coalesced_comment_ids) AS e
+            WHERE e IS NOT NULL AND e IS DISTINCT FROM t.trigger_comment_id
+        )
+        ELSE (
+            SELECT COALESCE(array_agg(DISTINCT e), '{}')
+            FROM unnest(t.coalesced_comment_ids || ARRAY[t.trigger_comment_id] || src.coalesced_comment_ids) AS e
+            WHERE e IS NOT NULL AND e IS DISTINCT FROM src.trigger_comment_id
+        )
+    END,
+    trigger_comment_id = CASE WHEN t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff' THEN t.trigger_comment_id ELSE src.trigger_comment_id END,
+    trigger_summary = CASE WHEN t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff' THEN t.trigger_summary ELSE src.trigger_summary END,
+    originator_user_id = CASE WHEN t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff' THEN t.originator_user_id ELSE src.originator_user_id END,
+    accountable_user_id = CASE WHEN t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff' THEN t.accountable_user_id ELSE src.accountable_user_id END,
+    originator_source = CASE WHEN t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff' THEN t.originator_source ELSE src.originator_source END,
+    delegated_from_task_id = CASE WHEN t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff' THEN t.delegated_from_task_id ELSE src.delegated_from_task_id END,
+    rule_version_id = CASE WHEN t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff' THEN t.rule_version_id ELSE src.rule_version_id END,
+    trigger_evidence_kind = CASE WHEN t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff' THEN t.trigger_evidence_kind ELSE src.trigger_evidence_kind END,
+    trigger_evidence_ref_id = CASE WHEN t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff' THEN t.trigger_evidence_ref_id ELSE src.trigger_evidence_ref_id END,
+    runtime_mcp_overlay = CASE WHEN t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff' THEN t.runtime_mcp_overlay ELSE src.runtime_mcp_overlay END,
+    runtime_connected_apps = CASE WHEN t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff' THEN t.runtime_connected_apps ELSE src.runtime_connected_apps END
 FROM agent_task_queue src
 WHERE t.id = @sibling_id AND t.status = 'queued' AND src.id = @source_id
-  AND t.trigger_comment_id IS NOT NULL AND t.trigger_kind IS DISTINCT FROM 'status_handoff'
 RETURNING t.id;
 
 -- name: RegisterPlannedCommentForActiveTask :one
@@ -3409,7 +3561,9 @@ WHERE atq.runtime_id = @runtime_id
             OR r.visibility = 'private'
         )
   )
-ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) DESC, atq.created_at ASC, atq.id ASC;
+ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) DESC,
+    LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 2) DESC,
+    atq.created_at ASC, atq.id ASC;
 
 -- name: CancelSupersededDeferredRetriesForRuntimes :many
 -- Cancels deferred auto-retry rows that a newer active task has already
@@ -3538,7 +3692,9 @@ WHERE atq.runtime_id = ANY(@runtime_ids::uuid[])
             OR r.visibility = 'private'
         )
   )
-ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) DESC, atq.created_at ASC, atq.id ASC;
+ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) DESC,
+    LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 2) DESC,
+    atq.created_at ASC, atq.id ASC;
 
 -- name: NextDeferredTaskFireAtForRuntimes :one
 -- Returns the next future deferred task for a daemon's authorized runtime set,
@@ -4027,15 +4183,38 @@ SET scheduling_paused_at = NULL, scheduling_paused_by = NULL, scheduling_paused_
 WHERE id = @id AND workspace_id = @workspace_id
 RETURNING *;
 
--- name: CountChangesRoundsForPR :one
--- CHANGES rounds of one PR lineage since the issue last passed review or hit the round cap (CHE-6192): a verdict by status move, or a reviewer's wakeup that hands the work to its author. A replacement PR starts at zero.
-SELECT count(*) FROM activity_log a
-WHERE a.issue_id = $1 AND a.action IN ('review_changes_requested', 'review_handoff_wakeup')
-  AND COALESCE(a.details->>'pull_request_id', '') = sqlc.arg('pull_request_id')::text
+-- name: CountChangesRoundsForReviewContext :one
+-- Distinct CHANGES heads across replacement PRs, or CHANGES verdicts without
+-- a PR, since the issue last passed review or hit the round cap (CHE-6192).
+-- Only recorded CHANGES verdicts count; mechanical handoffs do not (CHE-11211).
+SELECT (
+    count(DISTINCT COALESCE(NULLIF(a.details->>'head_sha', ''), 'activity:' || a.id::text)) FILTER (
+        WHERE @has_pr::bool AND COALESCE(a.details->>'pull_request_id', '') <> ''
+    )
+    + count(*) FILTER (
+        WHERE NOT @has_pr::bool AND COALESCE(a.details->>'pull_request_id', '') = ''
+    )
+)::bigint AS count
+FROM activity_log a
+WHERE a.issue_id = $1 AND a.action = 'review_changes_requested'
   AND a.created_at > COALESCE((
     SELECT max(m.created_at) FROM activity_log m
     WHERE m.issue_id = $1 AND m.action IN ('review_passed', 'review_rounds_capped')
   ), '-infinity'::timestamptz);
+
+-- name: HasChangesRoundForHead :one
+-- Whether this head already consumed a CHANGES round since the last PASS or cap.
+SELECT EXISTS (
+    SELECT 1 FROM activity_log a
+    WHERE a.issue_id = @issue_id::uuid
+      AND a.action = 'review_changes_requested'
+      AND COALESCE(a.details->>'pull_request_id', '') <> ''
+      AND COALESCE(a.details->>'head_sha', '') = @head_sha::text
+      AND a.created_at > COALESCE((
+          SELECT max(m.created_at) FROM activity_log m
+          WHERE m.issue_id = @issue_id::uuid AND m.action IN ('review_passed', 'review_rounds_capped')
+      ), '-infinity'::timestamptz)
+);
 
 -- name: TaskPassedWorkOn :one
 -- Whether a run posted a comment on its issue, started another agent run

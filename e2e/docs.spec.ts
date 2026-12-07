@@ -334,7 +334,7 @@ test("docs link from issues, show up in Cmd+K, and reorganize from the tree", as
   });
 
   // A doc mention renders as a chip that opens the doc.
-  await page.goto(`/${slug}/issues/${issue.id}`);
+  await page.goto(`/${slug}/issues/${issue.identifier}`);
   const chip = page.locator("a.doc-mention").filter({ hasText: "Release runbook" }).first();
   await expect(chip).toHaveAttribute("href", new RegExp(`/${slug}/docs/${doc.id}$`));
 
@@ -401,7 +401,7 @@ test("a doc or project mention's link is no wider than its truncated chip", asyn
 
   // The description renders through the editor, the comment through the
   // readonly renderer: two of each chip on both.
-  await page.goto(`/${slug}/issues/${issue.id}`);
+  await page.goto(`/${slug}/issues/${issue.identifier}`);
   await expect(page.locator(".doc-chip").filter({ hasText: "GEO baseline report" })).toHaveCount(4);
   await expect(page.locator(".project-chip").filter({ hasText: "GEO observability" })).toHaveCount(4);
 

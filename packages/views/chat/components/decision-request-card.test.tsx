@@ -113,6 +113,7 @@ describe("DecisionRequestCard accessibility", () => {
     );
     const { container, unmount } = renderWithI18n(view());
     await waitFor(() => expect(listDecisionArtifacts).toHaveBeenCalledWith("request"));
+    expect(screen.getByRole("link", { name: "CHE-2088" })).toHaveAttribute("href", "/acme/issues/CHE-2088");
     expect(screen.queryByRole("region", { name: "You are approving" })).toBeNull();
     expect(container.querySelector('[data-testid="decision-request-artifacts"]')).toBeNull();
     unmount();
@@ -170,7 +171,7 @@ describe("DecisionRequestCard accessibility", () => {
   it("links an answered card to the issue comment that recorded it", () => {
     renderWithI18n(<QueryClientProvider client={new QueryClient()}><WorkspaceSlugProvider slug="acme"><DecisionRequestCard card={{ ...card, state: "answered", record_comment_id: "record" }} /></WorkspaceSlugProvider></QueryClientProvider>);
     const link = screen.getByRole("link", { name: "Recorded on CHE-2088" });
-    expect(link).toHaveAttribute("href", expect.stringMatching(/\/issue#comment-record$/));
+    expect(link).toHaveAttribute("href", "/acme/issues/CHE-2088#comment-record");
     expect(link).toHaveAttribute("data-testid", "decision-request-record");
   });
 
@@ -204,7 +205,7 @@ describe("DecisionRequestCard accessibility", () => {
       expect(screen.getByRole("region", { name: "Decision request: Picked up" })).toBeInTheDocument();
       const link = screen.getByTestId("decision-request-run");
       expect(link).toHaveTextContent("Picked up by Sol");
-      expect(link).toHaveAttribute("href", expect.stringMatching(/\/issue\?run=task-1$/));
+      expect(link).toHaveAttribute("href", "/acme/issues/CHE-2088?run=task-1");
     });
 
     it("moves from Recorded to Not picked up once 2 minutes pass with no run", () => {
@@ -216,7 +217,7 @@ describe("DecisionRequestCard accessibility", () => {
       expect(screen.getByTestId("decision-request-card")).toHaveAttribute("data-state", "delivered");
       act(() => { vi.advanceTimersByTime(1_000); });
       expect(screen.getByRole("region", { name: "Decision request: Not picked up" })).toBeInTheDocument();
-      expect(screen.getByTestId("decision-request-not-picked-up")).toHaveAttribute("href", expect.stringMatching(/\/issue$/));
+      expect(screen.getByTestId("decision-request-not-picked-up")).toHaveAttribute("href", "/acme/issues/CHE-2088");
     });
 
     it("shows Not picked up at once for an old answer with no run, but never for a disclaimed one", () => {
@@ -747,6 +748,17 @@ describe("DecisionRequestCard answering", () => {
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     });
 
+    it("approves an owner-only agent.create with the digest of the displayed preview", async () => {
+      const agentAction = { ...action, action_type: "agent.create", owner_only: true };
+      show(agentAction);
+      await userEvent.setup().click(await screen.findByRole("radio", { name: "Approve" }));
+      await userEvent.setup().click(screen.getByRole("button", { name: /^Approve with passkey/ }));
+      await waitFor(() => expect(approveDecisionAction).toHaveBeenCalledOnce());
+      expect(approveDecisionAction).toHaveBeenCalledWith("action", expect.objectContaining({
+        payload_sha256: "payload", preview_sha256: preview.sha256,
+      }));
+    });
+
     it.each([
       ["issue.run_guard.allow", "Weekly run limit", "100", "110"],
       ["agent.pause", "Scheduling", "Running", "Paused"],
@@ -1048,7 +1060,7 @@ describe("DecisionRequestCard passkey-gated answering", () => {
     const user = userEvent.setup();
     await pickAndSend(user);
     await user.click(await screen.findByRole("button", { name: "Open in browser" }));
-    expect(openExternal).toHaveBeenCalledWith("https://app.test/acme/issues/issue");
+    expect(openExternal).toHaveBeenCalledWith("https://app.test/acme/issues/CHE-2088");
     expect(challengeDecisionAnswer).not.toHaveBeenCalled();
     expect(signPasskeyChallenge).not.toHaveBeenCalled();
   });

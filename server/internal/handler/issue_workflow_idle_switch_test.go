@@ -30,7 +30,7 @@ func newIdleSwitchCase(t *testing.T, status string) idleSwitchCase {
 	createTestCustomStatus(t, "agent_accepted", "done")
 	// The stored pr.merged edges need the setting off (CHE-5245).
 	setWorkspacePRMergeStatusForTest(t, "none")
-	handler := seededReadyAgentID(t)
+	handler := reviewerAgent(t, "codex", "gpt-5.5")
 	steps := func(edges map[string][]map[string]any) []map[string]any {
 		out := statusSteps("backlog", "todo", "investigating", "in_progress", "agent_review", "agent_accepted", "blocked", "done", "cancelled")
 		for _, step := range out {
@@ -46,6 +46,8 @@ func newIdleSwitchCase(t *testing.T, status string) idleSwitchCase {
 	full := createTestWorkflowSteps(t, "Full shape "+workflowTestSuffix(), steps(map[string][]map[string]any{
 		"in_progress": {{"to": "agent_review", "guard": "pr.merged", "timeout": "72h", "on_timeout": "blocked"}},
 	}))
+	// Keep this routing fixture budget-neutral across the switch.
+	dbfx.Exec(t, `UPDATE issue_workflow SET run_budget_since = (SELECT run_budget_since FROM issue_workflow WHERE id = $1) WHERE id = $2`, quick.ID, full.ID)
 	for _, key := range quickStatuses {
 		setWorkflowHandoff(t, full.ID, key, handToAgent(handler, "Full workflow step "+key)).Want(200)
 	}

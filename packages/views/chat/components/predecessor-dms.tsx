@@ -15,6 +15,7 @@ import type { ChatMessage, ChatSession } from "@multica/core/types";
 import { useActorName } from "@multica/core/workspace/hooks";
 import { ActorAvatar } from "../../common/actor-avatar";
 import { RichContent } from "../../rich-content";
+import { MediaSourceProvider } from "../../media/media-context";
 import { useT } from "../../i18n";
 import { plainPreview } from "../lib/plain-preview";
 import { AnnotatableAnswer } from "./annotatable-answer";
@@ -64,20 +65,22 @@ function PredecessorDm({
     ? `${t(($) => $.message_list.earlier_dm)} · ${title}`
     : t(($) => $.message_list.earlier_dm);
   return (
-    <Collapsible open={open} onOpenChange={setOpen}>
-      <CollapsibleTrigger className="flex items-center gap-1 text-caption text-muted-foreground hover:text-foreground transition-colors">
-        {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
-        {label}
-      </CollapsibleTrigger>
-      {!open && last && (
-        <p data-testid="predecessor-preview" data-speaker={last.role} className="line-clamp-2 pl-4 text-caption text-faint-foreground">
-          {last.role === "user" ? t(($) => $.message_list.speaker_you) : agentName}: {plainPreview(last.content)}
-        </p>
-      )}
-      <CollapsibleContent>
-        {open && <PredecessorMessages session={session} agentName={agentName} onQuoteMessage={onQuoteMessage} />}
-      </CollapsibleContent>
-    </Collapsible>
+    <MediaSourceProvider source={{ type: "chats", id: session.id }}>
+      <Collapsible open={open} onOpenChange={setOpen}>
+        <CollapsibleTrigger className="flex items-center gap-1 text-caption text-muted-foreground hover:text-foreground transition-colors">
+          {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+          {label}
+        </CollapsibleTrigger>
+        {!open && last && (
+          <p data-testid="predecessor-preview" data-speaker={last.role} className="line-clamp-2 pl-4 text-caption text-faint-foreground">
+            {last.role === "user" ? t(($) => $.message_list.speaker_you) : agentName}: {plainPreview(last.content)}
+          </p>
+        )}
+        <CollapsibleContent>
+          {open && <PredecessorMessages session={session} agentName={agentName} onQuoteMessage={onQuoteMessage} />}
+        </CollapsibleContent>
+      </Collapsible>
+    </MediaSourceProvider>
   );
 }
 

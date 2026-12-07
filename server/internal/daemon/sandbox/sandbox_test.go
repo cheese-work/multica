@@ -468,3 +468,56 @@ func TestArgsBindBrokerSocket(t *testing.T) {
 		}
 	}
 }
+
+func TestArgsAllowsCodexPackagesButDeniesCodexSecrets(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	codexDir := filepath.Join(home, ".codex")
+	pkgBin := filepath.Join(codexDir, "packages", "standalone", "releases", "0.172.0-x86_64-unknown-linux-musl", "bin")
+	sshDir := filepath.Join(home, ".ssh")
+	for _, d := range []string{pkgBin, filepath.Join(codexDir, "sessions"), sshDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite(t, filepath.Join(codexDir, "auth.json"), "secret")
+	mustWrite(t, filepath.Join(pkgBin, "codex"), "#!/bin/sh\n")
+	evilLink := filepath.Join(codexDir, "packages", "evil")
+	if err := os.Symlink(sshDir, evilLink); err != nil {
+		t.Fatal(err)
+	}
+	authLink := filepath.Join(codexDir, "packages", "auth-link")
+	if err := os.Symlink(filepath.Join(codexDir, "auth.json"), authLink); err != nil {
+		t.Fatal(err)
+	}
+
+	ly := newLayout(t)
+	l := newLauncher()
+
+	// Package release binary dir under ~/.codex/packages/... must be allowed.
+	spec := ly.spec("true")
+	spec.ReadOnly = []string{pkgBin}
+	args, err := l.Args(spec)
+	if err != nil {
+		t.Fatalf("Args rejected %s: %v", pkgBin, err)
+	}
+	if !strings.Contains(strings.Join(args, " "), "--ro-bind "+pkgBin+" "+pkgBin) {
+		t.Fatalf("args missing ro-bind for %s:\n%v", pkgBin, args)
+	}
+
+	// ~/.codex itself, auth.json, sessions, HOME, and symlinks out of packages must stay denied.
+	for _, bad := range []string{
+		home,
+		codexDir,
+		filepath.Join(codexDir, "auth.json"),
+		filepath.Join(codexDir, "sessions"),
+		evilLink,
+		authLink,
+	} {
+		s := ly.spec("true")
+		s.ReadOnly = []string{bad}
+		if _, err := l.Args(s); err == nil {
+			t.Errorf("Args unexpectedly accepted denied path %s", bad)
+		}
+	}
+}

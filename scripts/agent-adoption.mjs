@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Agent-facing PR field and the daily adoption issue (CHE-5717, replaces CHE-2794's per-deploy job).
-//   PR check (pr-guards.yml): node scripts/agent-adoption.mjs check --event "$GITHUB_EVENT_PATH" --files <list>
+//   PR check (pr-guards.yml): node scripts/agent-adoption.mjs check --event "$GITHUB_EVENT_PATH" --files <list> [--body <file>]
 //     <list> is the PR's changed files, one per line, read through the API (the job never checks out the PR). Fails a PR that touches CLI commands, the agent brief or the daemon without `Agent-facing:`
-//     (and an `Adoption item:` when the answer is yes).
+//     (and an `Adoption item:` and an `Adoption mode:` when the answer is yes, CHE-7712 S1). `--body` is the live PR body read through the API;
+//     it replaces the body saved in the event, so a re-run after a body edit judges the edit.
 //   Daily (autopilot, on X99; needs `gh`, `multica`, tailnet access to C00; no checkout needed):
 //     node scripts/agent-adoption.mjs daily --repo <owner/repo> --project <id> --assignee-id <id> --initial-sha <sha> [--dry-run]
 //     Reads the revision C00 runs (C00_API_URL /api/config, the same readback as deploy/cd/check-deploy-freshness.py),
@@ -28,6 +29,8 @@ import { liveLines } from "./fork-changelog.mjs";
 
 const FIELD = /^Agent-facing:\s*(.*)$/i;
 const ITEM = /^Adoption item:\s*(.*)$/i;
+const MODE = /^Adoption mode:\s*(.*)$/i;
+const PROOF = /^Adoption proof:\s*(.*)$/i;
 const SIGNAL = /^Adoption signal:\s*(.*)$/i;
 const BASE = /^Adoption base:\s*(.*)$/i;
 const TARGET = /^Adoption target:\s*(.*)$/i;
@@ -35,6 +38,7 @@ const OLD_PATH = /^Adoption old-path:\s*(.*)$/i;
 const ISSUE_KEY = /^(?:Closes|Fixes|Resolves|Refs)\s+([A-Z][A-Z0-9]*-\d+)\b/im;
 const HOSTS = ["X99", "MBP", "C00"];
 const MARKER = /<!-- agent-adoption-daily: sha:([0-9a-f]{40}) -->/;
+const MODE_MARKER = /<!-- agent-adoption-mode: instruction=(\d+) missing=(\d+) total=(\d+) -->/;
 const DEFAULT_C00_API_URL = "https://congvc-c00.taila6fa8a.ts.net:19444";
 // CLI commands, the daemon (which renders the agent brief) and server-side brief builders; tests excluded.
 const AGENT_SURFACE = [
@@ -76,12 +80,54 @@ export function parseAdoptionSpec(body) {
 
 export const touchesAgentSurface = (paths) => paths.some((path) => AGENT_SURFACE.some((re) => re.test(path)));
 
+// How agents get the new path (CHE-7712 S1): one `Adoption mode:` line and, for default and refuse, the `Adoption proof:` path.
+// A placeholder or an empty line counts as missing; filled mode lines are counted so the check can refuse a second one.
+export function parseAdoptionMode(body) {
+  const found = { mode: null, proof: null, count: 0 };
+  for (const line of liveLines(typeof body === "string" ? body : "")) {
+    const mode = MODE.exec(line)?.[1].trim();
+    if (mode && !/^<.*>$/.test(mode)) {
+      found.count += 1;
+      found.mode = mode;
+    }
+    const proof = PROOF.exec(line)?.[1].trim().replace(/^`(.*)`$/, "$1");
+    if (proof && !/^<.*>$/.test(proof)) found.proof = proof;
+  }
+  return found;
+}
+
+const RERUN = "Edit the PR body, then re-run this failed job (it reads the live body), or push.";
+const MODES = "`default`, `refuse`, `none: <reason>` or `instruction: <skill name> — <why the product cannot use default or refuse>`";
+
+function modeErrors(body, paths) {
+  const { mode, proof, count } = parseAdoptionMode(body);
+  if (count > 1) return ["A yes PR carries one `Adoption mode:` line; remove the extra lines."];
+  if (!mode) return [`\`Agent-facing: yes\` needs an \`Adoption mode:\` line (${MODES}).`];
+  if (mode === "default" || mode === "refuse") {
+    if (!proof) return [`\`Adoption mode: ${mode}\` needs an \`Adoption proof: <path>\` line naming the test or file that shows it.`];
+    if (!paths.includes(proof)) return [`\`Adoption proof: ${proof}\` is not in this PR's changed files; name a file this PR changes.`];
+    return [];
+  }
+  if (/^none:/i.test(mode)) return /^none:\s*\S/i.test(mode) ? [] : ["`Adoption mode: none` needs a reason: `none: <reason>`."];
+  const instruction = /^instruction:\s*(\S+)\s+(?:—|–|--?)\s*(\S.*)$/i.exec(mode);
+  if (/^instruction:/i.test(mode)) {
+    if (!instruction) return ["`Adoption mode: instruction` needs `instruction: <skill name> — <why the product cannot use default or refuse>`."];
+    if (/[/\\~]/.test(instruction[1])) return ["This repo is public: name the skill by its name in `Adoption mode: instruction`, never a path."];
+    return [];
+  }
+  return [`\`Adoption mode: ${mode}\` is not a mode; use ${MODES}.`];
+}
+
 export function checkAgentFacing(body, paths) {
-  if (!touchesAgentSurface(paths)) return [];
   const { agentFacing, adoptionItem } = parseAgentFacing(body);
-  if (!agentFacing) return ["This PR touches CLI commands, the agent brief or the daemon: add `Agent-facing: yes` or `Agent-facing: no` to the description."];
-  if (agentFacing === "yes" && !adoptionItem) return ["`Agent-facing: yes` needs an `Adoption item:` line saying what agents must change."];
-  return [];
+  // The path filter decides only whether the field is required; an explicit yes states a mode wherever the PR changes files.
+  if (!touchesAgentSurface(paths)) return agentFacing === "yes" ? modeErrors(body, paths).map((error) => `${error} ${RERUN}`) : [];
+  const errors = !agentFacing
+    ? ["This PR touches CLI commands, the agent brief or the daemon: add `Agent-facing: yes` or `Agent-facing: no` to the description."]
+    : agentFacing === "yes" && !adoptionItem
+      ? ["`Agent-facing: yes` needs an `Adoption item:` line saying what agents must change."]
+      : agentFacing === "yes" ? modeErrors(body, paths) : [];
+  return errors.map((error) => `${error} ${RERUN}`);
 }
 
 // Added `<recv>.Flags()` / `.PersistentFlags()` lines of a Go diff. A `fooBarCmd` receiver names its
@@ -115,13 +161,20 @@ function classify(pr) {
 const estimate = (n, cliBuild) => Math.min(2, Math.ceil((0.5 + 0.25 * n + (cliBuild ? 0.5 : 0)) * 2) / 2);
 
 // prs: merged PRs in prev..next {number,title,author,body,paths,diff,mergeCommit}; seen: PR numbers earlier issues listed.
-export function buildDaily({ prev, next, prs, seen = new Set(), repo = "cheese-work/multica" }) {
+export function buildDaily({ prev, next, prs, seen = new Set(), repo = "cheese-work/multica", previousTally = null }) {
   const range = `${short(prev)}..${short(next)}`;
   const listed = new Set();
   const agentPrs = prs.filter((pr) => !seen.has(pr.number) && !listed.has(pr.number) && listed.add(pr.number)).map(classify).filter(Boolean);
   if (agentPrs.length === 0) return { issue: false, log: `no agent-facing PR in ${range}; no adoption issue`, title: "", body: "", prs: [] };
 
   const lines = agentPrs.flatMap(({ pr, adoptionItem, spec }) => prRow({ pr, adoptionItem, spec, next }));
+  const ownerRows = agentPrs.filter(({ pr }) => {
+    const { mode } = parseAdoptionMode(pr.body);
+    return mode === null || /^instruction:/i.test(mode);
+  });
+  const instruction = ownerRows.filter(({ pr }) => /^instruction:/i.test(parseAdoptionMode(pr.body).mode ?? "")).length;
+  const missing = ownerRows.length - instruction;
+  const previousCount = previousTally ? `${previousTally.instruction + previousTally.missing} of ${previousTally.total}` : "not recorded";
   const flags = agentPrs.flatMap(({ pr }) => newCliFlags(pr.diff ?? ""));
   const readback = flags.length === 0
     ? ["No new CLI flags in this range. No host readback needed."]
@@ -141,10 +194,18 @@ export function buildDaily({ prev, next, prs, seen = new Set(), repo = "cheese-w
     `Estimate: ${estimate(agentPrs.length, cliPrs.length > 0)} h`,
     "",
     `<!-- agent-adoption-daily: sha:${next} -->`,
+    `<!-- agent-adoption-mode: instruction=${instruction} missing=${missing} total=${agentPrs.length} -->`,
     `Deployed to C00: \`${next}\`. Previous adoption SHA: \`${prev}\`.`,
     "",
     "## Agent-facing PRs",
     ...lines,
+    "",
+    "## Owner lines needed",
+    ...(ownerRows.length === 0
+      ? ["No owner line is needed."]
+      : ownerRows.map(({ pr, adoptionItem }) => `- #${pr.number} ${pr.title} — agents change: ${adoptionItem ?? "not stated"} — owner: ${pr.author} — mode: ${parseAdoptionMode(pr.body).mode ?? "missing"}`)),
+    "",
+    `${ownerRows.length} of ${agentPrs.length} rows need an owner line; previous issue: ${previousCount}`,
     "",
     "## CLI readback per host",
     ...readback,
@@ -152,8 +213,8 @@ export function buildDaily({ prev, next, prs, seen = new Set(), repo = "cheese-w
     ...cliBuild(cliPrs.map(({ pr }) => pr), repo),
     ...EVIDENCE,
     "## Acceptance criteria",
-    "1. Each listed PR's owner states per line which agent instruction or skill changes, or `none` with a reason (`multica issue get` read-back).",
-    "2. Each change is applied through `multica-cheese-work-instruction-change` (cross-lab review), or the line records why none is needed.",
+    "1. Each row under `Owner lines needed` has an owner who states which agent instruction or skill changes, or `none` with a reason (`multica issue get` read-back).",
+    "2. Each change for a row under `Owner lines needed` is applied through `multica-cheese-work-instruction-change` (cross-lab review), or the line records why none is needed.",
     "3. Every host row above reads back its flag (or the section says no new flags) before any instruction is applied.",
     "4. Each listed PR has one result line when its window ends (after the one 7-day extension at the latest), or this issue reports the gap.",
     ...(cliPrs.length > 0 ? ["5. Every host row in `CLI build per host` passes (or the section is absent) before any instruction is applied."] : []),
@@ -188,8 +249,10 @@ function cliBuild(prs, repo) {
 function prRow({ pr, adoptionItem, spec, next }) {
   const missing = ["signal", "base", "target"].filter((key) => !spec[key]).map((key) => `no ${key} line`);
   const key = ISSUE_KEY.exec(pr.body ?? "")?.[1] ?? "<KEY-N>";
+  const mode = parseAdoptionMode(pr.body).mode ?? "missing";
   return [
     `- #${pr.number} ${pr.title} — agents change: ${adoptionItem ?? "not stated"} — owner: ${pr.author}`,
+    `  - mode: ${mode}`,
     `  - signal: ${spec.signal ?? "not stated"}`,
     `  - base: ${spec.base ?? "not stated"}`,
     `  - target: ${spec.target ?? "not stated"}`,
@@ -234,7 +297,12 @@ export function lastAdoption(list, { maxPages = MAX_PAGES } = {}) {
     const found = issues.find((i) => TITLE.test(i.title ?? "") && MARKER.test(i.description ?? ""));
     if (found) {
       const text = found.description;
-      return { sha: MARKER.exec(text)[1], prs: new Set([...text.matchAll(/^- #(\d+) /gm)].map((m) => Number(m[1]))) };
+      const tally = MODE_MARKER.exec(text);
+      return {
+        sha: MARKER.exec(text)[1],
+        prs: new Set([...text.matchAll(/^- #(\d+) /gm)].map((m) => Number(m[1]))),
+        tally: tally ? { instruction: Number(tally[1]), missing: Number(tally[2]), total: Number(tally[3]) } : null,
+      };
     }
     if (!more) return { sha: null, prs: new Set() };
     if (issues.length === 0) throw new Error("issue list returned an empty page but reports more");
@@ -248,14 +316,14 @@ export function lastAdoption(list, { maxPages = MAX_PAGES } = {}) {
 // ready(next) -> throws unless C00 is healthy and still runs `next`, collectPrs(prev, next), create({title, body}).
 export function daily(deps) {
   const next = deps.resolve(deps.liveShort());
-  const { sha, prs: seen } = lastAdoption(deps.list);
+  const { sha, prs: seen, tally: previousTally } = lastAdoption(deps.list);
   const prev = sha ?? deps.initial();
   if (!prev) throw new Error("no adoption issue exists yet and no --initial-sha was given; pass the first boundary explicitly");
   if (prev === next) return { log: `C00 still runs ${short(next)}; nothing deployed since the last adoption issue`, created: null };
   const relation = deps.relation(prev, next);
   if (relation !== "ahead") throw new Error(`C00 runs ${short(next)}, which is ${relation} the checkpoint ${short(prev)}, not a descendant (rollback or unrelated revision); nothing opened`);
   deps.ready(next);
-  const plan = buildDaily({ prev, next, prs: deps.collectPrs(prev, next), seen, repo: deps.repo });
+  const plan = buildDaily({ prev, next, prs: deps.collectPrs(prev, next), seen, repo: deps.repo, previousTally });
   if (!plan.issue) return { log: plan.log, created: null };
   return { log: plan.log, created: deps.create({ title: plan.title, body: plan.body }) };
 }
@@ -335,7 +403,6 @@ function arg(argv, name) {
 export function main(argv, env) {
   const [mode] = argv;
   if (mode === "check") {
-    const { pull_request: pr } = JSON.parse(readFileSync(arg(argv, "event"), "utf8"));
     let paths;
     try {
       paths = readFileSync(arg(argv, "files"), "utf8").split("\n").filter(Boolean);
@@ -343,7 +410,19 @@ export function main(argv, env) {
       console.log(`::error::Could not read the changed-file list (${error.code ?? error.message}); re-run the check.`);
       return 1;
     }
-    const errors = checkAgentFacing(pr.body ?? "", paths);
+    // The job passes the live body: the event body is frozen at trigger time, so a re-run after an edit would judge the old text.
+    let body;
+    if (argv.includes("--body")) {
+      try {
+        body = readFileSync(arg(argv, "body"), "utf8");
+      } catch (error) {
+        console.log(`::error::Could not read the live PR body; re-run the check (${error.code ?? error.message}).`);
+        return 1;
+      }
+    } else {
+      body = JSON.parse(readFileSync(arg(argv, "event"), "utf8")).pull_request.body ?? "";
+    }
+    const errors = checkAgentFacing(body, paths);
     for (const error of errors) console.log(`::error::${error}`);
     if (errors.length === 0) console.log("Agent-facing field: ok");
     return errors.length === 0 ? 0 : 1;
@@ -376,7 +455,7 @@ export function main(argv, env) {
     if (out.created) console.log(`opened ${out.created}`);
     return 0;
   }
-  console.error("usage: agent-adoption.mjs check --event <file> --files <list> | daily --repo <owner/repo> --project <id> --assignee-id <id> --initial-sha <sha> [--dry-run]");
+  console.error("usage: agent-adoption.mjs check --event <file> --files <list> [--body <file>] | daily --repo <owner/repo> --project <id> --assignee-id <id> --initial-sha <sha> [--dry-run]");
   return 2;
 }
 

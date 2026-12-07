@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { checkAddedLines, checkPaths, checkText, loadRules } from "./public-fork-guard.mjs";
+import { checkAddedLines, checkPaths, checkText, loadRules, sanitizeCommitMessage } from "./public-fork-guard.mjs";
 
 // The fixtures build every workspace name at run time, so this file carries none of them.
 const AGENT = ["x99", "claude", "opus"].join("-");
@@ -54,6 +54,43 @@ test("text rule: refuses agent, org and person names; accepts the fork's own rep
 test("text rule: refuses agent names from every host lane", () => {
   for (const lane of LANES) assert.equal(checkText("t", `by ${lane} today`, rules).length, 1, lane);
   assert.deepEqual(checkText("t", "mbp is short for a laptop; c00 is a label", rules), []);
+});
+
+test("commit rule: strips canonical merge-target agent branch suffix on merge commits only", () => {
+  const remoteSubject = `Merge remote-tracking branch 'origin/main' into agent/${AGENT}/che-123`;
+  assert.equal(sanitizeCommitMessage(remoteSubject, true), "Merge remote-tracking branch 'origin/main'");
+  assert.deepEqual(checkText("commit", sanitizeCommitMessage(remoteSubject, true), rules), []);
+  for (const lane of LANES) {
+    const localSubject = `Merge branch 'main' into agent/${lane}/che-123`;
+    assert.deepEqual(checkText("commit", sanitizeCommitMessage(localSubject, true), rules), [], lane);
+  }
+  const pullSubject = `Merge branch 'main' of https://github.com/cheese-work/multica into agent/${AGENT}/che-123`;
+  assert.deepEqual(checkText("commit", sanitizeCommitMessage(pullSubject, true), rules), []);
+
+  // Merge body lines stay scanned with their original line numbers.
+  const withBody = `${remoteSubject}\n\nreviewed by ${AGENT}\n`;
+  assert.deepEqual(
+    checkText("commit", sanitizeCommitMessage(withBody, true), rules).map((h) => [h.line, h.id]),
+    [[3, "agent-name"]],
+  );
+
+  // Source branch names, trailing prose, non-agent targets, and non-merge commits stay refused.
+  assert.deepEqual(
+    ids(checkText("commit", sanitizeCommitMessage(`Merge remote-tracking branch 'origin/${AGENT}-feat' into agent/${AGENT}/che-123`, true), rules)),
+    ["agent-name"],
+  );
+  assert.deepEqual(
+    ids(checkText("commit", sanitizeCommitMessage(`${remoteSubject} extra`, true), rules)),
+    ["agent-name"],
+  );
+  assert.deepEqual(
+    ids(checkText("commit", sanitizeCommitMessage(`Merge branch 'main' into feature/${AGENT}`, true), rules)),
+    ["agent-name"],
+  );
+  assert.deepEqual(
+    ids(checkText("commit", sanitizeCommitMessage(remoteSubject, false), rules)),
+    ["agent-name"],
+  );
 });
 
 test("diff rule: an added line that starts with two plus signs is scanned", () => {
@@ -151,6 +188,65 @@ test("cli: red on a PR title or body with a name, and on a commit message", () =
   assert.equal(cli(msg).status, 1);
 });
 
+test("cli: allows default 2-parent merge subject into agent/* branch while still catching merge body, non-merge spoof, and PR text", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pfg-"));
+  git(dir, "init", "-q", "-b", "main");
+  git(dir, "config", "user.email", "t@example.invalid");
+  git(dir, "config", "user.name", "t");
+  writeFileSync(join(dir, "README.md"), "base\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "base");
+
+  const branch = `agent/${AGENT}/che-123`;
+  git(dir, "checkout", "-qb", branch);
+  writeFileSync(join(dir, "feature.txt"), "change\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "feat: add change");
+
+  git(dir, "checkout", "-q", "main");
+  writeFileSync(join(dir, "main.txt"), "upstream\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "chore: main update");
+  const base = git(dir, "rev-parse", "HEAD");
+  git(dir, "update-ref", "refs/remotes/origin/main", base);
+
+  git(dir, "checkout", "-q", branch);
+  git(dir, "merge", "-q", "--no-edit", "origin/main");
+  const mergeHead = git(dir, "rev-parse", "HEAD");
+  assert.equal(git(dir, "rev-list", "--parents", "-n", "1", mergeHead).split(" ").length, 3);
+  assert.equal(git(dir, "log", "-1", "--format=%s", mergeHead), `Merge remote-tracking branch 'origin/main' into ${branch}`);
+
+  const clean = cli({ dir, base, head: mergeHead });
+  assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+
+  // PR title/body carrying the agent name still fail on the same branch.
+  const badTitle = cli({ dir, base, head: mergeHead }, { PR_TITLE: `fix by ${AGENT}` });
+  assert.equal(badTitle.status, 1);
+  assert.match(badTitle.stdout, /agent-name/);
+  const badBody = cli({ dir, base, head: mergeHead }, { PR_BODY: `verified by ${AGENT}` });
+  assert.equal(badBody.status, 1);
+  assert.match(badBody.stdout, /agent-name/);
+
+  // Non-default body lines on a 2-parent merge commit still fail.
+  git(dir, "commit", "-q", "--amend", "-m", `Merge remote-tracking branch 'origin/main' into ${branch}\n\nreviewed by ${AGENT}`);
+  const mergeWithBody = git(dir, "rev-parse", "HEAD");
+  assert.equal(git(dir, "rev-list", "--parents", "-n", "1", mergeWithBody).split(" ").length, 3);
+  const badMergeBody = cli({ dir, base, head: mergeWithBody });
+  assert.equal(badMergeBody.status, 1);
+  assert.match(badMergeBody.stdout, /line=3::public-fork-guard agent-name/);
+
+  // A 1-parent non-merge commit with the exact same default merge subject still fails.
+  git(dir, "reset", "-q", "--hard", `${mergeHead}^1`);
+  writeFileSync(join(dir, "spoof.txt"), "spoof\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", `Merge remote-tracking branch 'origin/main' into ${branch}`);
+  const spoofHead = git(dir, "rev-parse", "HEAD");
+  assert.equal(git(dir, "rev-list", "--parents", "-n", "1", spoofHead).split(" ").length, 2);
+  const badSpoof = cli({ dir, base, head: spoofHead });
+  assert.equal(badSpoof.status, 1);
+  assert.match(badSpoof.stdout, /agent-name/);
+});
+
 test("cli: an existing violation outside the change does not fail a clean change", () => {
   // The base already holds a named line; the change adds none. Names are an added-lines rule.
   const dir = mkdtempSync(join(tmpdir(), "pfg-"));
@@ -182,7 +278,7 @@ test("workflow: the scanner runs as a step of the required PR guard rules job, o
   const rulesWf = workflow("pr-guard-rules.yml");
   assert.match(rulesWf, /run: bash scripts\/public-fork-guard-pr\.sh/);
   assert.match(rulesWf, /fetch-depth: 0/);
-  assert.match(rulesWf, /if: \$\{\{ !cancelled\(\) && github\.event_name != 'merge_group' \}\}/);
+  assert.match(rulesWf, /if: \$\{\{ !cancelled\(\) \}\}/);
   assert.match(workflow("pr-guard-rules-edit.yml"), /types: \[edited, review_request_removed\]/);
   // No second, advisory job that no merge gate reads.
   assert.doesNotMatch(workflow("pr-guards.yml"), /public-fork-guard:/);

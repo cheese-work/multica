@@ -78,7 +78,7 @@ func (h *Handler) sameAsReviewer(ctx context.Context, q *db.Queries, workspaceID
 	if err != nil {
 		return issueworkflow.Humans{}, err
 	}
-	picked, ok, refusal := h.pickReviewer(ctx, q, workspaceID, subject.Title, guard)
+	picked, ok, refusal := h.pickReviewer(ctx, q, workspaceID, subject.Title, subject.ParentIssueID, guard)
 	if !ok {
 		return issueworkflow.Humans{}, refusal
 	}
@@ -198,6 +198,49 @@ func recordedPassSigner(ctx context.Context, q *db.Queries, issueID pgtype.UUID)
 		return pgtype.UUID{}, err
 	}
 	return verdict.ActorID, nil
+}
+
+type invalidatedPass struct {
+	VerdictID string
+	Head      string
+	Reason    string
+}
+
+// invalidatedPassForHead returns the latest PASS when it was voided after
+// signing and still names the current head. Head equality alone never makes
+// the signer eligible again.
+func invalidatedPassForHead(ctx context.Context, q *db.Queries, issueID pgtype.UUID, head string) (*invalidatedPass, error) {
+	if head == "" {
+		return nil, nil
+	}
+	verdict, err := q.GetLatestIssueVerdict(ctx, issueID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if verdict.Action != activityPassed {
+		return nil, nil
+	}
+	var details struct {
+		HeadSHA string `json:"head_sha"`
+	}
+	if json.Unmarshal(verdict.Details, &details) != nil || details.HeadSHA == "" || details.HeadSHA != head {
+		return nil, nil
+	}
+	voided, err := q.CountIssueVerdictBreaksSince(ctx, db.CountIssueVerdictBreaksSinceParams{IssueID: issueID, Since: verdict.CreatedAt})
+	if err != nil {
+		return nil, err
+	}
+	if voided == 0 {
+		return nil, nil
+	}
+	return &invalidatedPass{
+		VerdictID: util.UUIDToString(verdict.ID),
+		Head:      details.HeadSHA,
+		Reason:    "the PASS was invalidated after it was recorded; head equality does not restore it",
+	}, nil
 }
 
 // lastHandler is the live agent that last handled a status on the issue; nil

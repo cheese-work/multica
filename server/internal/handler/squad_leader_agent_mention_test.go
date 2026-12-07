@@ -61,8 +61,14 @@ func TestLeaderAgentMentionPreservesSelfTriggerRules(t *testing.T) {
 				if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued'`, issueID, f.agentID); n != 0 {
 					t.Fatalf("same-issue %s self-mention replay queued %d turns", mode, n)
 				}
-			} else if n != 1 {
-				t.Fatalf("legitimate %s handoff queued %d leader turns: %+v", mode, n, created.TriggerOutcomes)
+			} else {
+				if n != 0 {
+					t.Fatalf("cross-issue self-mention queued %d leader turns: %+v", n, created.TriggerOutcomes)
+				}
+				outcome := findCommentOutcome(t, created.TriggerOutcomes, f.agentID)
+				if outcome.Status != DispatchBlocked || outcome.ReasonCode != ReasonSelfTriggerSuppressed {
+					t.Fatalf("cross-issue self-mention outcome: %+v", outcome)
+				}
 			}
 		})
 	}

@@ -377,6 +377,57 @@ func wakeupIssueActive(ctx context.Context, q *db.Queries, i db.Issue) (bool, er
 	return category != "done" && category != "closed", nil
 }
 
+// WakeupRetiredOnStepChange is stamped into issue_wakeup.last_error when a
+// status transition retires an outgoing author-step wakeup (CHE-11108).
+const WakeupRetiredOnStepChange = "retired_on_step_change"
+
+// RetireOutgoingStepWakeups disables non-observe author wakeups created during
+// an outgoing todo/in_progress step when the issue transitions into review,
+// approved, or closed (CHE-11108). Wakeups targeting the new assignee or
+// carrying cross-step conditions (until_status, until_issue, PR conflicts or
+// merged watches) are preserved. Call it inside the status write's transaction
+// before StopClosedIssueWakeups.
+func RetireOutgoingStepWakeups(ctx context.Context, q *db.Queries, fromStatus string, issue db.Issue) ([]db.AgentTaskQueue, error) {
+	if fromStatus == issue.Status || (fromStatus != "todo" && fromStatus != "in_progress") {
+		return nil, nil
+	}
+	category, err := issuestatus.CategoryWithError(ctx, q, issue.WorkspaceID, issue.Status)
+	if err != nil {
+		return nil, err
+	}
+	closed := category == "done" || category == "closed"
+	if !closed && issue.Status != "agent_review" && issue.Status != "in_review" && issue.Status != "approved" {
+		return nil, nil
+	}
+	var newAssigneeAgent pgtype.UUID
+	if issue.AssigneeType.String == "agent" && issue.AssigneeID.Valid {
+		newAssigneeAgent = issue.AssigneeID
+	}
+	retiredIDs, err := q.RetireOutgoingStepWakeups(ctx, db.RetireOutgoingStepWakeupsParams{
+		IssueID:            issue.ID,
+		NewAssigneeAgentID: newAssigneeAgent,
+	})
+	if err != nil || len(retiredIDs) == 0 {
+		return nil, err
+	}
+	ids := make([]string, len(retiredIDs))
+	for i, id := range retiredIDs {
+		if err := q.DiscardWakeupReceipts(ctx, id); err != nil {
+			return nil, err
+		}
+		ids[i] = util.UUIDToString(id)
+	}
+	reason := "Step changed; wakeup retired"
+	if closed {
+		reason = "Issue closed; wakeup disabled"
+	}
+	return q.CancelUnstartedRetiredWakeupTasks(ctx, db.CancelUnstartedRetiredWakeupTasksParams{
+		Reason:    reason,
+		IssueID:   issue.ID,
+		WakeupIds: ids,
+	})
+}
+
 // StopClosedIssueWakeups applies the close rule after a status write: once an
 // issue is done or closed, every wakeup on it is disabled and wakeup runs that
 // have not started are cancelled. Running work keeps its ordinary Stop
@@ -593,6 +644,7 @@ func (s *IssueWakeupService) saveTx(ctx context.Context, issueID, member, source
 	}
 	onTimeout := pgtype.Text{String: in.OnTimeout, Valid: in.OnTimeout != ""}
 	var condition []byte
+	var priorChecks string
 	if hasWakeupCondition(in.Condition) {
 		normalized, hints, e := validateCondition(ctx, tx, issue, in.Condition)
 		if e != nil {
@@ -600,7 +652,8 @@ func (s *IssueWakeupService) saveTx(ctx context.Context, issueID, member, source
 		}
 		condition, in.EventTypes = normalized, hints
 		if !existingID.Valid {
-			if err := refuseRepeatChecksFinished(ctx, tx, issueID, source, condition); err != nil {
+			priorChecks, err = refuseRepeatChecksFinished(ctx, tx, issueID, source, condition)
+			if err != nil {
 				return out, err
 			}
 		}
@@ -748,6 +801,7 @@ func (s *IssueWakeupService) saveTx(ctx context.Context, issueID, member, source
 		return out, err
 	}
 	if len(out.Condition) > 0 && conditionFiresOnChange(out.Condition) {
+		out.ConditionState = priorChecks
 		if err := s.baselineCondition(ctx, tx, q, out, now); err != nil {
 			return out, err
 		}
@@ -1827,7 +1881,10 @@ func (s *IssueWakeupService) dispatch(ctx context.Context, prev db.IssueWakeup) 
 					if err != nil {
 						return err
 					}
-					if err := q.AdvanceIssueWakeup(ctx, db.AdvanceIssueWakeupParams{ID: w.ID, Enabled: w.Enabled, NextFireAt: next}); err != nil {
+					if err := q.AdvanceIssueWakeup(ctx, db.AdvanceIssueWakeupParams{
+						ID: w.ID, Enabled: w.Enabled, NextFireAt: next,
+						LastError: pgtype.Text{String: "Deferred: declared wakeup inputs are unchanged since the last run.", Valid: true},
+					}); err != nil {
 						return err
 					}
 					if fresh {
@@ -1925,6 +1982,22 @@ func (s *IssueWakeupService) dispatch(ctx context.Context, prev db.IssueWakeup) 
 		// one-shot or condition wakeup is consumed here and does not fire after
 		// a resume (CHE-5066).
 		if pausedErr := guardAgentNotPaused(ctx, q, w.AgentID); errors.Is(pausedErr, ErrAgentPaused) {
+			// A paused wakeup owner must not consume the firing when the issue
+			// already has an active, authorized agent assignee. Repoint the rule
+			// transactionally and leave its receipt pending for the next pass.
+			if issue.AssigneeType.String == "agent" && issue.AssigneeID.Valid && issue.AssigneeID != w.AgentID {
+				fallback, fallbackErr := q.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: issue.AssigneeID, WorkspaceID: w.WorkspaceID})
+				if fallbackErr != nil && !errors.Is(fallbackErr, pgx.ErrNoRows) {
+					return fallbackErr
+				}
+				if fallbackErr == nil && !fallback.ArchivedAt.Valid && !fallback.SchedulingPausedAt.Valid && s.authorizeRun(ctx, q, issue, w.CreatedBy, fallback) == nil {
+					reason := fmt.Sprintf("Wakeup target %s is paused; retrying with active issue assignee %s.", util.UUIDToString(w.AgentID), util.UUIDToString(fallback.ID))
+					if _, err := tx.Exec(ctx, `UPDATE issue_wakeup SET agent_id=$2,last_error=$3,updated_at=clock_timestamp() WHERE id=$1 AND revision=$4`, w.ID, fallback.ID, reason, w.Revision); err != nil {
+						return err
+					}
+					return commit()
+				}
+			}
 			if err := q.ConsumeWakeupReceipts(ctx, db.ConsumeWakeupReceiptsParams{Ids: ids}); err != nil {
 				return err
 			}
@@ -2047,18 +2120,30 @@ func (s *IssueWakeupService) dispatch(ctx context.Context, prev db.IssueWakeup) 
 			}
 		}
 		usageSquadID := squadID
-		if !usageSquadID.Valid && w.SourceTaskID.Valid {
+		wakeupStep := w.WorkflowStep
+		needSourceTask := !usageSquadID.Valid ||
+			(wakeupStep.Valid && issue.Status == "blocked" && wakeupStep.String != issue.Status && w.Purpose.String != "observe")
+		if needSourceTask && w.SourceTaskID.Valid {
 			if srcTask, srcErr := q.GetAgentTask(ctx, w.SourceTaskID); srcErr == nil {
-				if srcTask.UsageSquadID.Valid {
-					usageSquadID = srcTask.UsageSquadID
-				} else if srcTask.SquadID.Valid {
-					usageSquadID = srcTask.SquadID
+				if !usageSquadID.Valid {
+					if srcTask.UsageSquadID.Valid {
+						usageSquadID = srcTask.UsageSquadID
+					} else if srcTask.SquadID.Valid {
+						usageSquadID = srcTask.SquadID
+					}
+				}
+				if wakeupStep.Valid && issue.Status == "blocked" && wakeupStep.String != issue.Status && w.Purpose.String != "observe" &&
+					srcTask.IssueID == w.IssueID && srcTask.WorkflowStep.Valid && srcTask.WorkflowStep.String == issue.Status {
+					wakeupStep = pgtype.Text{String: issue.Status, Valid: true}
 				}
 			}
 		}
-		task, err = q.CreateWakeupTask(ctx, db.CreateWakeupTaskParams{ID: taskID, HeadSha: pgtype.Text{String: headSHA, Valid: headSHA != ""}, IsLeaderTask: pgtype.Bool{Bool: leader, Valid: true}, SquadID: squadID, UsageSquadID: usageSquadID, AgentID: w.AgentID, RuntimeID: agent.RuntimeID, IssueID: w.IssueID, Priority: priorityToInt(issue.Priority), TriggerCommentID: w.ParentCommentID, TriggerSummary: pgtype.Text{String: "Wakeup: " + truncateForSummary(w.Instruction, 160), Valid: true}, HandoffNote: pgtype.Text{String: noteText, Valid: true}, OriginatorUserID: w.CreatedBy, AccountableUserID: w.CreatedBy, OriginatorSource: pgtype.Text{String: "trigger_owner", Valid: true}, TriggerEvidenceKind: pgtype.Text{String: "issue_wakeup", Valid: true}, TriggerEvidenceRefID: w.ID, DelegatedFromTaskID: w.SourceTaskID, WakeupStep: w.WorkflowStep, WakeupContext: contextJSON, RuntimeMcpOverlay: overlay.Overlay, RuntimeConnectedApps: overlay.ConnectedApps})
+		task, err = q.CreateWakeupTask(ctx, db.CreateWakeupTaskParams{ID: taskID, HeadSha: pgtype.Text{String: headSHA, Valid: headSHA != ""}, IsLeaderTask: pgtype.Bool{Bool: leader, Valid: true}, SquadID: squadID, UsageSquadID: usageSquadID, AgentID: w.AgentID, RuntimeID: agent.RuntimeID, IssueID: w.IssueID, Priority: priorityToInt(issue.Priority), TriggerCommentID: w.ParentCommentID, TriggerSummary: pgtype.Text{String: "Wakeup: " + truncateForSummary(w.Instruction, 160), Valid: true}, HandoffNote: pgtype.Text{String: noteText, Valid: true}, OriginatorUserID: w.CreatedBy, AccountableUserID: w.CreatedBy, OriginatorSource: pgtype.Text{String: "trigger_owner", Valid: true}, TriggerEvidenceKind: pgtype.Text{String: "issue_wakeup", Valid: true}, TriggerEvidenceRefID: w.ID, DelegatedFromTaskID: w.SourceTaskID, WakeupStep: wakeupStep, WakeupContext: contextJSON, RuntimeMcpOverlay: overlay.Overlay, RuntimeConnectedApps: overlay.ConnectedApps})
 		if err == nil {
 			err = noteRunInserted(ctx, q, w.IssueID, task.ID)
+		}
+		if err == nil {
+			err = signalAdmittedOverdueRun(ctx, q, w.IssueID)
 		}
 	}
 	if err != nil {

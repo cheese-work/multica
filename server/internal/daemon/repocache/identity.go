@@ -1,6 +1,7 @@
 package repocache
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -26,8 +27,9 @@ const identityConfigInclude = "# Multica identity defaults; explicit worktree se
 func isolateWorktreeIdentityContext(ctx context.Context, barePath, checkoutPath string) error {
 	if !isGitWorktree(checkoutPath) {
 		// Isolated clones already have private config and do not copy the
-		// cache's identity. Preserve their intentional repository identity.
-		return nil
+		// cache's identity. Clear any prior App-identity include so toggling
+		// commit_author_app off restores the clone's host/repository identity.
+		return clearCheckoutIdentityContext(ctx, checkoutPath)
 	}
 	out, err := runGitOutputContext(ctx, "-C", checkoutPath, "rev-parse", "--git-common-dir")
 	if err != nil {
@@ -86,6 +88,56 @@ func isolateWorktreeIdentityContext(ctx context.Context, barePath, checkoutPath 
 func quoteGitConfig(value string) string {
 	replacer := strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "\n", "\\n", "\t", "\\t", "\b", "\\b")
 	return "\"" + replacer.Replace(value) + "\""
+}
+
+// ApplyCheckoutIdentityContext writes name and email for user, author and
+// committer into checkoutPath's private identity include file so both agent
+// and daemon commits use that identity without touching the shared cache.
+func ApplyCheckoutIdentityContext(ctx context.Context, checkoutPath, name, email string) error {
+	if strings.TrimSpace(name) == "" || strings.TrimSpace(email) == "" {
+		return errors.New("git identity requires name and email")
+	}
+	out, err := runGitOutputContext(ctx, "-C", checkoutPath, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return fmt.Errorf("resolve checkout git directory: %w", err)
+	}
+	gitDir := strings.TrimSpace(string(out))
+	var config strings.Builder
+	for _, section := range []string{"user", "author", "committer"} {
+		fmt.Fprintf(&config, "[%s]\n\tname = %s\n\temail = %s\n", section, quoteGitConfig(name), quoteGitConfig(email))
+	}
+	if err := editGitConfigFile(filepath.Join(gitDir, "multica-identity.config"), func(_ []byte, _ string) ([]byte, error) {
+		return []byte(config.String()), nil
+	}); err != nil {
+		return err
+	}
+	target := filepath.Join(gitDir, "config")
+	if isGitWorktree(checkoutPath) {
+		target = filepath.Join(gitDir, "config.worktree")
+	}
+	return editGitConfigFile(target, func(contents []byte, _ string) ([]byte, error) {
+		if strings.HasPrefix(string(contents), identityConfigInclude) {
+			return contents, nil
+		}
+		return append([]byte(identityConfigInclude), contents...), nil
+	})
+}
+
+func clearCheckoutIdentityContext(ctx context.Context, checkoutPath string) error {
+	out, err := runGitOutputContext(ctx, "-C", checkoutPath, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return fmt.Errorf("resolve checkout git directory: %w", err)
+	}
+	gitDir := strings.TrimSpace(string(out))
+	if err := os.Remove(filepath.Join(gitDir, "multica-identity.config")); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return editGitConfigFile(filepath.Join(gitDir, "config"), func(contents []byte, _ string) ([]byte, error) {
+		if !strings.HasPrefix(string(contents), identityConfigInclude) {
+			return contents, nil
+		}
+		return bytes.TrimPrefix(contents, []byte(identityConfigInclude)), nil
+	})
 }
 
 // Git requires core.bare/core.worktree to move to the main worktree's config

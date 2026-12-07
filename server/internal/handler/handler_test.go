@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -49,16 +50,27 @@ func isHandlerTestDatabase(databaseName string) bool {
 	return strings.HasSuffix(strings.ToLower(databaseName), "_test")
 }
 
+func exitHandlerTestDatabaseFailure(configured bool, message string, err error) {
+	if configured {
+		// Replace parser/connection errors: they can include credentials from the
+		// configured DSN. ExitWithoutDatabase preserves the CI fail-closed rule
+		// while allowing local runs without PostgreSQL to skip.
+		err = errors.New(message)
+	}
+	testutil.ExitWithoutDatabase(err)
+}
+
 func TestMain(m *testing.M) {
 	ctx := context.Background()
 	dbURL := os.Getenv("DATABASE_URL")
+	configuredDatabase := dbURL != ""
 	if dbURL == "" {
 		dbURL = "postgres://multica:multica@localhost:5432/multica_test?sslmode=disable"
 	}
 
 	poolConfig, err := pgxpool.ParseConfig(dbURL)
 	if err != nil {
-		testutil.ExitWithoutDatabase(err)
+		exitHandlerTestDatabaseFailure(configuredDatabase, "Failed to configure handler test database from DATABASE_URL", err)
 	}
 	// CHE-7000: pgxpool defaults to max(4, NumCPU). The lock-wait tests hold
 	// four or five connections at once, so on a 4-vCPU runner they starved the
@@ -66,11 +78,11 @@ func TestMain(m *testing.M) {
 	poolConfig.MaxConns = max(poolConfig.MaxConns, 16)
 	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
-		testutil.ExitWithoutDatabase(err)
+		exitHandlerTestDatabaseFailure(configuredDatabase, "Failed to configure handler test database from DATABASE_URL", err)
 	}
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
-		testutil.ExitWithoutDatabase(err)
+		exitHandlerTestDatabaseFailure(configuredDatabase, "Failed to connect to handler test database configured by DATABASE_URL", err)
 	}
 	queries := db.New(pool)
 	hub := realtime.NewHub()

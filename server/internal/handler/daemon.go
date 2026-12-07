@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/agentpreset"
 	"github.com/multica-ai/multica/server/internal/analytics"
+	"github.com/multica-ai/multica/server/internal/attribution"
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/daemon/initctx"
 	"github.com/multica-ai/multica/server/internal/daemonws"
@@ -348,10 +349,11 @@ type DaemonRegisterRequest struct {
 	LaunchedBy      string   `json:"launched_by"` // "desktop" when spawned by the Electron app
 	// CLICommit/CLIOS/CLIArch identify the daemon build so the server can
 	// compute the per-runtime update verdict (CHE-2641). Older daemons omit them.
-	CLICommit string `json:"cli_commit"`
-	CLIOS     string `json:"cli_os"`
-	CLIArch   string `json:"cli_arch"`
-	Runtimes  []struct {
+	CLICommit     string                       `json:"cli_commit"`
+	CLIOS         string                       `json:"cli_os"`
+	CLIArch       string                       `json:"cli_arch"`
+	DaemonSandbox *protocol.DaemonSandboxState `json:"daemon_sandbox,omitempty"`
+	Runtimes      []struct {
 		Name        string `json:"name"`
 		RuntimeMode string `json:"runtime_mode,omitempty"`
 		Type        string `json:"type"`
@@ -834,7 +836,7 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 		// live request — the resource-save gate and the UI — decide from the
 		// same signal the claim path uses, instead of re-deriving it from a
 		// version string (MUL-5707).
-		metadata, _ := json.Marshal(map[string]any{
+		metadataFields := map[string]any{
 			"version":      runtime.Version,
 			"cli_version":  req.CLIVersion,
 			"cli_commit":   req.CLICommit,
@@ -842,7 +844,11 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 			"cli_arch":     req.CLIArch,
 			"launched_by":  req.LaunchedBy,
 			"capabilities": requestClientCapabilities(r),
-		})
+		}
+		if req.DaemonSandbox != nil {
+			metadataFields["daemon_sandbox"] = req.DaemonSandbox
+		}
+		metadata, _ := json.Marshal(metadataFields)
 
 		var registered db.AgentRuntime
 		var inserted bool
@@ -1085,7 +1091,7 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 				// worktree gates read the newest row. Omitting them made a failed
 				// profile look, for that window, like a daemon that advertises
 				// nothing (and now like a capability-blind server).
-				metadata, _ := json.Marshal(map[string]any{
+				metadataFields := map[string]any{
 					"version":                            "",
 					"cli_version":                        req.CLIVersion,
 					"cli_commit":                         req.CLICommit,
@@ -1096,7 +1102,11 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 					"runtime_profile_registration_error": true,
 					"runtime_profile_failure_reason":     reason,
 					"command_name":                       resolvedCommandName,
-				})
+				}
+				if req.DaemonSandbox != nil {
+					metadataFields["daemon_sandbox"] = req.DaemonSandbox
+				}
+				metadata, _ := json.Marshal(metadataFields)
 				return db.UpsertAgentRuntimeWithProfileParams{
 					WorkspaceID:     wsUUID,
 					DaemonID:        strToText(req.DaemonID),
@@ -2147,6 +2157,14 @@ func (h *Handler) repairStaleCommentPlanIfNeeded(ctx context.Context, task *db.A
 		if err != nil || !trigger.DeletedAt.Valid {
 			return false, nil
 		}
+	} else if task.WorkflowStep.Valid ||
+		(task.TriggerEvidenceKind.Valid &&
+			task.TriggerEvidenceKind.String != string(attribution.EvidenceComment) &&
+			task.TriggerEvidenceKind.String != string(attribution.EvidenceDelegatedFailure)) {
+		// Assignment/step runs legitimately carry coalesced_comment_ids with a
+		// NULL trigger_comment_id (CHE-11109): they are not comment runs whose
+		// trigger was deleted.
+		return false, nil
 	}
 	if !task.IssueID.Valid {
 		return true, &claimBuildFailure{outcome: "error_stale_comment_plan", status: http.StatusInternalServerError, message: "comment task has no issue"}
@@ -3102,6 +3120,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		}
 	}
 	supportsCoalescedComments := requestHasClientCapability(r, protocol.DaemonCapabilityCoalescedCommentsV1)
+	supportsStepCoalescedComments := supportsCoalescedComments && requestHasClientCapability(r, protocol.DaemonCapabilityStepCoalescedCommentsV1)
 	// Empty-but-non-nil so pgx persists '{}' rather than NULL for tasks without
 	// comment input. Comment tasks replace this with the ids actually embedded
 	// in the capability-aware response built below.
@@ -3597,10 +3616,11 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		// first prefix of additional comments; overflow is reconciled later.
 		// Workspace-scoped load (MUL-4252) so a foreign comment UUID resolves to
 		// "missing" instead of leaking another tenant's text into the prompt.
+		isStepRun := !task.TriggerCommentID.Valid || task.TriggerKind.String == "status_handoff"
 		plannedCommentIDs := append([]pgtype.UUID{}, task.CoalescedCommentIds...)
-		if task.TriggerKind.String == "status_handoff" {
-			// The step prompt renders no coalesced comment (CHE-9605), so none is
-			// embedded or receipted; completion reconcile replays each one.
+		if isStepRun && !supportsStepCoalescedComments {
+			// Older daemons render no coalesced comment on step prompts (CHE-9605),
+			// so none is embedded or receipted; completion reconcile replays each one.
 			plannedCommentIDs = nil
 		}
 		if task.TriggerCommentID.Valid {
@@ -3616,7 +3636,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 				break
 			}
 		}
-		if task.TriggerCommentID.Valid && triggerLoaded {
+		if (task.TriggerCommentID.Valid && triggerLoaded) || (!task.TriggerCommentID.Valid && supportsStepCoalescedComments && len(loadedComments) > 0) {
 			deliveredComments = selectCommentDelivery(
 				loadedComments,
 				triggerCommentID,
@@ -3736,12 +3756,12 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			// understand, then hide the structured fields to avoid duplicate prompt
 			// sections in intermediate daemons that understand them but do not yet
 			// advertise the capability.
-			if len(resp.CoalescedComments) > 0 || (resp.TriggerCommentContent == "" && len(deliveredComments) > 0) {
+			if !isStepRun && (len(resp.CoalescedComments) > 0 || (resp.TriggerCommentContent == "" && len(deliveredComments) > 0)) {
 				resp.TriggerCommentContent = formatLegacyCommentBundle(deliveredComments)
 			}
 			resp.CoalescedCommentIDs = nil
 			resp.CoalescedComments = nil
-		} else if resp.TriggerCommentContent == "" && len(deliveredComments) > 0 {
+		} else if !isStepRun && resp.TriggerCommentContent == "" && len(deliveredComments) > 0 {
 			// A deleted newest trigger must not suppress the structured earlier
 			// comments: buildCommentPrompt renders them inside its trigger-content
 			// branch. The missing id itself is not acknowledged in the receipt.
@@ -3812,64 +3832,92 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 				)
 				resp.PriorSessionResumeUnavailable = true
 			}
-		} else if !task.ForceFreshSession {
-			// Non-rerun follow-up on the same issue: resume the most recent
-			// (agent, issue) session so the agent keeps the issue's conversation
-			// context across turns. The "Focus on THIS comment" guard in
-			// prompt.go defends against inheriting the prior turn's "Done."
-			// marker, and GetLastTaskSession already excludes poisoned sessions.
-			if prior, err := h.Queries.GetLastTaskSession(r.Context(), db.GetLastTaskSessionParams{
-				AgentID: task.AgentID,
-				IssueID: task.IssueID,
-			}); err == nil && prior.SessionID.Valid {
-				// A leader whose session has outgrown the threshold starts a
-				// fresh one in the same workdir: the cold issue and comment
-				// reads rebuild its state, so nothing but the transcript is lost.
-				//
-				// A Claude session idle past the prompt-cache TTL is treated the
-				// same way: resuming it would re-write the whole transcript at
-				// the cache-write price (CHE-2567).
-				stale := staleClaudeSession(runtime.Provider, prior.CompletedAt, prior.StartedAt, time.Now())
-				if stale {
-					slog.Info("daemon claim: prior claude session idle past cache TTL; starting fresh",
-						"task_id", uuidToString(task.ID),
-						"agent_id", uuidToString(task.AgentID),
-						"issue_id", uuidToString(task.IssueID),
-					)
+		} else {
+			currentStep := task.WorkflowStep.String
+			if !task.WorkflowStep.Valid || currentStep == "" {
+				currentStep = issue.Status
+			}
+			if task.ForceFreshSession {
+				_, reason := issueResumeDecision(issueResumeInput{ForceFresh: true})
+				h.Metrics.ObserveIssueClaimResume(reason, false)
+				if task.RetryOfTaskID.Valid {
+					// Automatic retry that must start a fresh session: continue in the
+					// parent's workdir, never its session. A force_fresh task with no
+					// retry lineage still resumes nothing.
+					applyFreshSessionRetryWorkdir(*task, &resp, requestHasClientCapability(r, protocol.DaemonCapabilityCheckoutKeepsWorkV1))
 				}
-				if prior.RuntimeID == task.RuntimeID && !stale && !leaderSessionTooLarge(resp.IsLeaderTask, prior.ContextTokens) && h.inheritSessionTaint(r.Context(), task, prior.SessionID.String) {
-					applyRunProfile()
-					resp.PriorSessionID = prior.SessionID.String
-					resumedRunStartedAt = prior.StartedAt
-					// Same rule as the rerun path: date the deltas from the run
-					// this session belongs to. GetLastTaskSession skips poisoned
-					// and retired sessions, so `prior` can be an older run than
-					// the newest one on the issue; it also accepts failed and
-					// cancelled rows, which keep the session resumable but prove
-					// nothing about delivery (MUL-7344).
-					resumeAnchor = newResumedRunAnchor(prior.Status, prior.StartedAt, prior.IssueSnapshot)
+			} else {
+				// Non-rerun follow-up on the same issue: resume the most recent
+				// (agent, issue) session so the agent keeps the issue's conversation
+				// context across turns and workflow steps. The "Focus on THIS comment"
+				// guard in prompt.go defends against inheriting the prior turn's "Done."
+				// marker, and GetLastTaskSession already excludes poisoned sessions.
+				var stepChanged bool
+				resumeIn := issueResumeInput{}
+				if prior, err := h.Queries.GetLastTaskSession(r.Context(), db.GetLastTaskSessionParams{
+					AgentID: task.AgentID,
+					IssueID: task.IssueID,
+				}); err == nil && prior.SessionID.Valid {
+					stepChanged = issueStepChanged(prior.WorkflowStep, currentStep)
+					// A leader whose session has outgrown the threshold starts a
+					// fresh one in the same workdir: the cold issue and comment
+					// reads rebuild its state, so nothing but the transcript is lost.
+					//
+					// A Claude session idle past the prompt-cache TTL is treated the
+					// same way: resuming it would re-write the whole transcript at
+					// the cache-write price (CHE-2567).
+					stale := staleClaudeSession(runtime.Provider, prior.CompletedAt, prior.StartedAt, time.Now())
+					if stale {
+						slog.Info("daemon claim: prior claude session idle past cache TTL; starting fresh",
+							"task_id", uuidToString(task.ID),
+							"agent_id", uuidToString(task.AgentID),
+							"issue_id", uuidToString(task.IssueID),
+						)
+					}
+					resumeIn = issueResumeInput{
+						HasPriorSession:  true,
+						SameRuntime:      prior.RuntimeID == task.RuntimeID,
+						ClaudeCacheStale: stale,
+						LeaderTooLarge:   leaderSessionTooLarge(resp.IsLeaderTask, prior.ContextTokens),
+						TaintInherited:   true,
+					}
+					if preTaint, _ := issueResumeDecision(resumeIn); preTaint {
+						resumeIn.TaintInherited = h.inheritSessionTaint(r.Context(), task, prior.SessionID.String)
+					}
+					resume, reason := issueResumeDecision(resumeIn)
+					h.Metrics.ObserveIssueClaimResume(reason, stepChanged)
+					if resume {
+						applyRunProfile()
+						resp.PriorSessionID = prior.SessionID.String
+						resumedRunStartedAt = prior.StartedAt
+						// Same rule as the rerun path: date the deltas from the run
+						// this session belongs to. GetLastTaskSession skips poisoned
+						// and retired sessions, so `prior` can be an older run than
+						// the newest one on the issue; it also accepts failed and
+						// cancelled rows, which keep the session resumable but prove
+						// nothing about delivery (MUL-7344).
+						resumeAnchor = newResumedRunAnchor(prior.Status, prior.StartedAt, prior.IssueSnapshot)
+					}
+					if prior.WorkDir.Valid {
+						resp.PriorWorkDir = prior.WorkDir.String
+					}
+				} else {
+					_, reason := issueResumeDecision(resumeIn)
+					h.Metrics.ObserveIssueClaimResume(reason, false)
 				}
-				if prior.WorkDir.Valid {
-					resp.PriorWorkDir = prior.WorkDir.String
+				// MUL-5305: if the most recent terminal task withheld its Codex
+				// session because the rollout was missing, GetLastTaskSession fell
+				// back to an older session (or none). Disclose the continuity gap so
+				// the next run tells the user the most recent turn's context could not
+				// be carried over — even when that older session resumes cleanly,
+				// which the resume-presence gate would otherwise pass silently.
+				if missing, err := h.Queries.GetLatestTaskRolloutMissing(r.Context(), db.GetLatestTaskRolloutMissingParams{
+					AgentID: task.AgentID,
+					IssueID: task.IssueID,
+				}); err == nil && missing {
+					resp.PriorSessionResumeUnavailable = true
 				}
 			}
-			// MUL-5305: if the most recent terminal task withheld its Codex
-			// session because the rollout was missing, GetLastTaskSession fell
-			// back to an older session (or none). Disclose the continuity gap so
-			// the next run tells the user the most recent turn's context could not
-			// be carried over — even when that older session resumes cleanly,
-			// which the resume-presence gate would otherwise pass silently.
-			if missing, err := h.Queries.GetLatestTaskRolloutMissing(r.Context(), db.GetLatestTaskRolloutMissingParams{
-				AgentID: task.AgentID,
-				IssueID: task.IssueID,
-			}); err == nil && missing {
-				resp.PriorSessionResumeUnavailable = true
-			}
-		} else if task.RetryOfTaskID.Valid {
-			// Automatic retry that must start a fresh session: continue in the
-			// parent's workdir, never its session. A force_fresh task with no
-			// retry lineage still resumes nothing.
-			applyFreshSessionRetryWorkdir(*task, &resp, requestHasClientCapability(r, protocol.DaemonCapabilityCheckoutKeepsWorkV1))
 		}
 
 		// MUL-8218: a comment edit cancels the affected run and retriggers from
@@ -5602,14 +5650,18 @@ func (h *Handler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 	// same shared classifier, as taskfailure.NormalizeDaemonReason on the fail
 	// boundary (MUL-5370). A current daemon classifies this before it ever calls
 	// /complete, so this branch is dead weight for it — by design.
-	if taskfailure.ContextExhaustedCompletion(req.Output) {
-		slog.Warn("complete task: output is a provider context-exhaustion notice, recording as failed",
+	reason := taskfailure.ReasonAgentContextOverflow
+	if taskfailure.ProviderPolicyRefusalCompletion(req.Output) {
+		reason = taskfailure.ReasonAgentProviderPolicyRefusal
+	}
+	if reason == taskfailure.ReasonAgentProviderPolicyRefusal || taskfailure.ContextExhaustedCompletion(req.Output) {
+		slog.Warn("complete task: output is a provider failure notice, recording as failed",
 			"task_id", taskID,
-			"failure_reason", taskfailure.ReasonAgentContextOverflow,
+			"failure_reason", reason,
 		)
 		h.failTask(w, r, taskID, workspaceID, protocol.TaskFailRequest{
 			Error:          req.Output,
-			FailureReason:  string(taskfailure.ReasonAgentContextOverflow),
+			FailureReason:  string(reason),
 			SessionID:      req.SessionID,
 			WorkDir:        req.WorkDir,
 			DurableWorkDir: req.DurableWorkDir,
@@ -6298,6 +6350,10 @@ type TaskUsagePayload struct {
 	// TTL. A pointer so "no split reported" (NULL, priced at the 5-minute rate)
 	// stays distinct from a real 0.
 	CacheWrite1hTokens *int64 `json:"cache_write_1h_tokens,omitempty"`
+	// ContextTier is an explicit request-level prompt context tier ("standard"
+	// or "over_200k") when the provider reports per-request prompt sizes. Never
+	// inferred from cumulative token counts.
+	ContextTier string `json:"context_tier,omitempty"`
 }
 
 // reportedCredits converts a reported credit charge into the nullable column.
@@ -6356,6 +6412,12 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "cache_write_1h_tokens must be between 0 and cache_write_tokens")
 			return
 		}
+		switch obsmetrics.ContextTier(u.ContextTier) {
+		case obsmetrics.ContextTierUnknown, obsmetrics.ContextTierStandard, obsmetrics.ContextTierOver200K:
+		default:
+			writeError(w, http.StatusBadRequest, "context_tier must be standard or over_200k")
+			return
+		}
 	}
 
 	// One report's rows commit together.
@@ -6375,6 +6437,19 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to store usage")
 		return
 	}
+	existingRows, err := qtx.GetTaskUsage(r.Context(), task.ID)
+	if err != nil {
+		slog.Warn("load existing task usage failed", "task_id", taskID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to store usage")
+		return
+	}
+	alreadyFinal := make(map[string]bool, len(existingRows))
+	for _, ex := range existingRows {
+		if ex.UsageFinal {
+			alreadyFinal[ex.Provider+"\x00"+ex.Model] = true
+		}
+	}
+
 	// Provider is lowercased on write so client-side pricing lookups tolerate
 	// case drift. An empty provider (an older daemon that omits the field) is
 	// stamped from the task's runtime, so generic model ids like `auto` still
@@ -6383,6 +6458,7 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 	runtimeProviderLoaded := false
 	updated := false
 	providers := make([]string, len(req.Usage))
+	captureNeeded := make([]bool, len(req.Usage))
 	for i, u := range req.Usage {
 		provider := normalizeProvider(u.Provider)
 		if provider == "" {
@@ -6397,6 +6473,30 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 			}
 			provider = runtimeProvider
 		}
+		authCost := authoritativeCostTicks(u.CostUSDTicks)
+		var authCostPtr *int64
+		if authCost.Valid {
+			v := authCost.Int64
+			authCostPtr = &v
+		}
+		eval := obsmetrics.EvaluateUsageCost(obsmetrics.UsageCostInput{
+			Provider:           provider,
+			Model:              u.Model,
+			InputTokens:        u.InputTokens,
+			OutputTokens:       u.OutputTokens,
+			CacheReadTokens:    u.CacheReadTokens,
+			CacheWriteTokens:   u.CacheWriteTokens,
+			CacheWrite1hTokens: u.CacheWrite1hTokens,
+			CostUSDTicks:       authCostPtr,
+			ContextTier:        obsmetrics.ContextTier(u.ContextTier),
+			Snapshot:           req.Snapshot,
+		})
+		var estCost pgtype.Int8
+		if eval.CostUSDEstTicks != nil {
+			estCost = pgtype.Int8{Int64: *eval.CostUSDEstTicks, Valid: true}
+		}
+		costBasis := pgtype.Text{String: string(eval.CostBasis), Valid: true}
+		sliceKey := provider + "\x00" + u.Model
 		if err := qtx.UpsertTaskUsage(r.Context(), db.UpsertTaskUsageParams{
 			TaskID:             parseUUID(taskID),
 			Provider:           provider,
@@ -6405,15 +6505,22 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 			OutputTokens:       u.OutputTokens,
 			CacheReadTokens:    u.CacheReadTokens,
 			CacheWriteTokens:   u.CacheWriteTokens,
-			CostUsdTicks:       authoritativeCostTicks(u.CostUSDTicks),
+			CostUsdTicks:       authCost,
 			CreditsMicros:      reportedCredits(u.CreditsMicros),
 			CacheWrite1hTokens: reportedCredits(u.CacheWrite1hTokens), // same nullable-int8 shape; range already validated above
+			CostUsdEstTicks:    estCost,
+			CostBasis:          costBasis,
+			UsageFinal:         !req.Snapshot,
 		}); err != nil {
 			slog.Warn("upsert task usage failed", "task_id", taskID, "model", u.Model, "error", err)
 			writeError(w, http.StatusInternalServerError, "failed to store usage")
 			return
 		}
 		providers[i] = provider
+		if !req.Snapshot && !alreadyFinal[sliceKey] {
+			captureNeeded[i] = true
+			alreadyFinal[sliceKey] = true
+		}
 		updated = true
 	}
 	if err := tx.Commit(r.Context()); err != nil {
@@ -6425,9 +6532,10 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 		provider := providers[i]
 		// A snapshot reports the run's total so far, so it is not a new charge:
 		// RecordLLMUsage adds, and each flush would bill the tokens the previous
-		// flush already billed. The terminal report carries them once.
-		if !req.Snapshot {
-			h.TaskService.CaptureTaskUsage(r.Context(), task, provider, u.Model, u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens, u.CostUSDTicks)
+		// flush already billed. The terminal report carries them once; duplicate
+		// terminal replays are skipped via captureNeeded so counters stay idempotent.
+		if captureNeeded[i] {
+			h.TaskService.CaptureTaskUsageWithCacheWrite1h(r.Context(), task, provider, u.Model, u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens, u.CacheWrite1hTokens, u.CostUSDTicks)
 		}
 
 		// Surface prompt-cache effectiveness per run so cache hit rates are
@@ -6435,7 +6543,7 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 		// is cached input over total input-side tokens; a persistently low
 		// value flags a prompt prefix that is not being reused across runs
 		// (e.g. volatile values poisoning the cacheable prefix). MUL-3887.
-		if !req.Snapshot {
+		if captureNeeded[i] {
 			if totalInput := u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens; totalInput > 0 {
 				slog.Info("task prompt-cache usage",
 					"task_id", taskID,
@@ -7417,6 +7525,12 @@ func (h *Handler) ListTasksByIssue(w http.ResponseWriter, r *http.Request) {
 			resp[i] = issueTimelineTaskResponse(resp[i])
 		}
 	}
+	if scope != "subtree" {
+		// CHE-11108: active stage-queue deferrals are not task rows yet; surface
+		// them on both full and active=true reads so deferred reviews never look
+		// like 0 runs.
+		resp, tasks = h.withStageWaitingRuns(r.Context(), issue, tasks, resp)
+	}
 	if !activeOnly {
 		// Runs the review-head guard declined (CHE-4649) are not task rows. They
 		// are added last so the redaction above keeps its task/resp alignment.
@@ -7424,6 +7538,46 @@ func (h *Handler) ListTasksByIssue(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// withStageWaitingRuns surfaces active stage_queue_waiting deferrals (CHE-11108)
+// as status="stage_queued" entries with reason_code="stage_queue_full", in time
+// order with real runs. Stale rows whose issue has left the agent's stage are
+// ignored; a read error leaves the list as it was.
+func (h *Handler) withStageWaitingRuns(ctx context.Context, issue db.Issue, tasks []db.AgentTaskQueue, resp []AgentTaskResponse) ([]AgentTaskResponse, []db.AgentTaskQueue) {
+	waiting, err := h.Queries.ListIssueStageWaiting(ctx, issue.ID)
+	if err != nil || len(waiting) == 0 {
+		return resp, tasks
+	}
+	workspaceID := uuidToString(issue.WorkspaceID)
+	issueID := uuidToString(issue.ID)
+	for _, w := range waiting {
+		stage, ok := service.StageOf(issue, w.AgentID)
+		if !ok {
+			continue
+		}
+		agentID := uuidToString(w.AgentID)
+		msg := fmt.Sprintf("%s: waiting for %s slot", ReasonStageQueueFull, stage)
+		entry := AgentTaskResponse{
+			ID:               "stage-waiting:" + agentID,
+			AgentID:          agentID,
+			IssueID:          issueID,
+			WorkspaceID:      workspaceID,
+			Status:           "stage_queued",
+			ReasonCode:       string(ReasonStageQueueFull),
+			Error:            &msg,
+			TriggerCommentID: uuidToPtr(w.TriggerCommentID),
+			TriggerSummary:   &msg,
+			CreatedAt:        timestampToString(w.QueuedAt),
+		}
+		at := slices.IndexFunc(tasks, func(t db.AgentTaskQueue) bool { return t.CreatedAt.Time.Before(w.QueuedAt.Time) })
+		if at < 0 {
+			at = len(resp)
+		}
+		resp = slices.Insert(resp, at, entry)
+		tasks = slices.Insert(tasks, at, db.AgentTaskQueue{CreatedAt: w.QueuedAt})
+	}
+	return resp, tasks
 }
 
 // withSkippedRuns adds the runs the review-head guard declined (CHE-4649) to
@@ -7482,7 +7636,8 @@ func (h *Handler) hydrateSubtreeTaskUsage(ctx context.Context, tasks []db.AgentT
 	for _, row := range rows {
 		appendTaskUsage(byTask, row.TaskID, row.Provider, row.Model,
 			row.InputTokens, row.OutputTokens, row.CacheReadTokens,
-			row.CacheWriteTokens, row.CacheWrite1hTokens, row.CostUsdTicks, row.CreditsMicros)
+			row.CacheWriteTokens, row.CacheWrite1hTokens, row.CostUsdTicks,
+			row.CostUsdEstTicks, row.CostBasis, row.CreditsMicros)
 	}
 	attachTaskUsage(resp, byTask)
 }
@@ -7520,7 +7675,8 @@ func (h *Handler) hydrateTaskUsage(ctx context.Context, issueID pgtype.UUID, res
 	for _, row := range rows {
 		appendTaskUsage(byTask, row.TaskID, row.Provider, row.Model,
 			row.InputTokens, row.OutputTokens, row.CacheReadTokens,
-			row.CacheWriteTokens, row.CacheWrite1hTokens, row.CostUsdTicks, row.CreditsMicros)
+			row.CacheWriteTokens, row.CacheWrite1hTokens, row.CostUsdTicks,
+			row.CostUsdEstTicks, row.CostBasis, row.CreditsMicros)
 	}
 	attachTaskUsage(resp, byTask)
 }
@@ -7549,10 +7705,47 @@ func (h *Handler) hydrateAgentTaskUsage(ctx context.Context, agentID pgtype.UUID
 	for _, row := range rows {
 		appendTaskUsage(byTask, row.TaskID, row.Provider, row.Model,
 			row.InputTokens, row.OutputTokens, row.CacheReadTokens,
-			row.CacheWriteTokens, row.CacheWrite1hTokens, row.CostUsdTicks, row.CreditsMicros)
+			row.CacheWriteTokens, row.CacheWrite1hTokens, row.CostUsdTicks,
+			row.CostUsdEstTicks, row.CostBasis, row.CreditsMicros)
 	}
 	attachTaskUsage(resp, byTask)
 	return nil
+}
+
+func resolvePersistedOrEvaluatedCost(
+	provider, model string,
+	inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens int64,
+	cacheWrite1h *int64,
+	cost *int64,
+	costUsdEstTicks pgtype.Int8,
+	costBasis pgtype.Text,
+	credits *int64,
+) (*int64, obsmetrics.CostBasis, bool) {
+	if costBasis.Valid && obsmetrics.ValidCostBasis(costBasis.String) {
+		basis := obsmetrics.CostBasis(costBasis.String)
+		if cost != nil && *cost > 0 {
+			return nil, basis, true
+		}
+		if costUsdEstTicks.Valid {
+			v := costUsdEstTicks.Int64
+			return &v, basis, true
+		}
+		return nil, basis, cost != nil
+	}
+	if credits != nil && cost == nil && inputTokens == 0 && outputTokens == 0 && cacheReadTokens == 0 && cacheWriteTokens == 0 {
+		return nil, obsmetrics.CostBasisIncomplete, false
+	}
+	eval := obsmetrics.EvaluateUsageCost(obsmetrics.UsageCostInput{
+		Provider:           provider,
+		Model:              model,
+		InputTokens:        inputTokens,
+		OutputTokens:       outputTokens,
+		CacheReadTokens:    cacheReadTokens,
+		CacheWriteTokens:   cacheWriteTokens,
+		CacheWrite1hTokens: cacheWrite1h,
+		CostUSDTicks:       cost,
+	})
+	return eval.CostUSDEstTicks, eval.CostBasis, eval.Priced || cost != nil
 }
 
 func appendTaskUsage(
@@ -7566,6 +7759,8 @@ func appendTaskUsage(
 	cacheWriteTokens int64,
 	cacheWrite1hTokens pgtype.Int8,
 	costUsdTicks pgtype.Int8,
+	costUsdEstTicks pgtype.Int8,
+	costBasis pgtype.Text,
 	creditsMicros pgtype.Int8,
 ) {
 	var cost *int64
@@ -7583,6 +7778,11 @@ func appendTaskUsage(
 		value := creditsMicros.Int64
 		credits = &value
 	}
+	estCost, basis, _ := resolvePersistedOrEvaluatedCost(
+		provider, model,
+		inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens,
+		cacheWrite1h, cost, costUsdEstTicks, costBasis, credits,
+	)
 	id := uuidToString(taskID)
 	byTask[id] = append(byTask[id], TaskUsageData{
 		Provider:           provider,
@@ -7593,6 +7793,8 @@ func appendTaskUsage(
 		CacheWriteTokens:   cacheWriteTokens,
 		CacheWrite1hTokens: cacheWrite1h,
 		CostUsdTicks:       cost,
+		CostUsdEstTicks:    estCost,
+		CostBasis:          string(basis),
 		CreditsMicros:      credits,
 	})
 }
@@ -7716,6 +7918,22 @@ func (h *Handler) ListTaskMessagesByUser(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// IssueUsageModelBreakdown is one per-(provider, model) entry in GetIssueUsage.
+type IssueUsageModelBreakdown struct {
+	Provider           string   `json:"provider"`
+	Model              string   `json:"model"`
+	InputTokens        int64    `json:"input_tokens"`
+	OutputTokens       int64    `json:"output_tokens"`
+	CacheReadTokens    int64    `json:"cache_read_tokens"`
+	CacheWriteTokens   int64    `json:"cache_write_tokens"`
+	CacheWrite1hTokens *int64   `json:"cache_write_1h_tokens,omitempty"`
+	CostUSDTicks       int64    `json:"cost_usd_ticks"`
+	CostUSDEstTicks    *int64   `json:"cost_usd_est_ticks"`
+	TotalUSD           *float64 `json:"total_usd"`
+	CostBasis          string   `json:"cost_basis"`
+	TaskCount          int      `json:"task_count"`
+}
+
 // GetIssueUsage returns aggregated token usage for all tasks belonging to an issue.
 func (h *Handler) GetIssueUsage(w http.ResponseWriter, r *http.Request) {
 	issueID := chi.URLParam(r, "id")
@@ -7729,6 +7947,158 @@ func (h *Handler) GetIssueUsage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to get issue usage")
 		return
 	}
+	usageRows, err := h.Queries.ListIssueTaskUsage(r.Context(), issue.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to get issue usage")
+		return
+	}
+
+	type modelAcc struct {
+		provider     string
+		model        string
+		inputTokens  int64
+		outputTokens int64
+		cacheRead    int64
+		cacheWrite   int64
+		cacheWrite1h int64
+		has1hAll     bool
+		sawWrite     bool
+		costTicks    int64
+		estTicks     int64
+		hasEst       bool
+		hasPriced    bool
+		bases        []obsmetrics.CostBasis
+		tasks        map[string]struct{}
+	}
+	byKey := make(map[string]*modelAcc)
+	var allBases []obsmetrics.CostBasis
+	var issueEstTicks int64
+	issueHasEst := false
+	issueHasPriced := row.TotalCostUsdTicks > 0
+
+	for _, u := range usageRows {
+		normProv := normalizeProvider(u.Provider)
+		key := normProv + "\x00" + u.Model
+		acc := byKey[key]
+		if acc == nil {
+			acc = &modelAcc{
+				provider: normProv,
+				model:    u.Model,
+				has1hAll: true,
+				tasks:    make(map[string]struct{}),
+			}
+			byKey[key] = acc
+		}
+		acc.inputTokens += u.InputTokens
+		acc.outputTokens += u.OutputTokens
+		acc.cacheRead += u.CacheReadTokens
+		acc.cacheWrite += u.CacheWriteTokens
+		if u.CacheWriteTokens > 0 {
+			acc.sawWrite = true
+			if u.CacheWrite1hTokens.Valid {
+				acc.cacheWrite1h += u.CacheWrite1hTokens.Int64
+			} else {
+				acc.has1hAll = false
+			}
+		} else if u.CacheWrite1hTokens.Valid {
+			acc.cacheWrite1h += u.CacheWrite1hTokens.Int64
+		}
+
+		var cost *int64
+		if u.CostUsdTicks.Valid {
+			v := u.CostUsdTicks.Int64
+			cost = &v
+			acc.costTicks += v
+		}
+		var cw1h *int64
+		if u.CacheWrite1hTokens.Valid {
+			v := u.CacheWrite1hTokens.Int64
+			cw1h = &v
+		}
+		var credits *int64
+		if u.CreditsMicros.Valid {
+			v := u.CreditsMicros.Int64
+			credits = &v
+		}
+		estCost, basis, priced := resolvePersistedOrEvaluatedCost(
+			normProv, u.Model,
+			u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens,
+			cw1h, cost, u.CostUsdEstTicks, u.CostBasis, credits,
+		)
+		if estCost != nil {
+			acc.estTicks += *estCost
+			acc.hasEst = true
+			issueEstTicks += *estCost
+			issueHasEst = true
+		}
+		if priced {
+			acc.hasPriced = true
+			issueHasPriced = true
+		}
+		acc.bases = append(acc.bases, basis)
+		allBases = append(allBases, basis)
+		acc.tasks[uuidToString(u.TaskID)] = struct{}{}
+	}
+
+	models := make([]IssueUsageModelBreakdown, 0, len(byKey))
+	for _, acc := range byKey {
+		var cw1hPtr *int64
+		if acc.sawWrite && acc.has1hAll {
+			v := acc.cacheWrite1h
+			cw1hPtr = &v
+		}
+		var estPtr *int64
+		if acc.hasEst {
+			v := acc.estTicks
+			estPtr = &v
+		}
+		var totalUSDPtr *float64
+		if acc.hasPriced || acc.costTicks > 0 {
+			usd := obsmetrics.TicksToUSD(acc.costTicks + acc.estTicks)
+			totalUSDPtr = &usd
+		}
+		models = append(models, IssueUsageModelBreakdown{
+			Provider:           acc.provider,
+			Model:              acc.model,
+			InputTokens:        acc.inputTokens,
+			OutputTokens:       acc.outputTokens,
+			CacheReadTokens:    acc.cacheRead,
+			CacheWriteTokens:   acc.cacheWrite,
+			CacheWrite1hTokens: cw1hPtr,
+			CostUSDTicks:       acc.costTicks,
+			CostUSDEstTicks:    estPtr,
+			TotalUSD:           totalUSDPtr,
+			CostBasis:          string(obsmetrics.MergeCostBasis(acc.bases, false)),
+			TaskCount:          len(acc.tasks),
+		})
+	}
+	sort.Slice(models, func(i, j int) bool {
+		if models[i].Provider != models[j].Provider {
+			return models[i].Provider < models[j].Provider
+		}
+		return models[i].Model < models[j].Model
+	})
+
+	hasUnreported := row.UnreportedTaskCount > 0
+	issueBasis := obsmetrics.MergeCostBasis(allBases, hasUnreported)
+	var costEstPtr *int64
+	var totalCostTicksPtr *int64
+	var totalUSDPtr *float64
+	if len(usageRows) == 0 && !hasUnreported {
+		zeroTicks := int64(0)
+		zeroUSD := 0.0
+		totalCostTicksPtr = &zeroTicks
+		totalUSDPtr = &zeroUSD
+	} else if issueHasPriced {
+		if issueHasEst {
+			v := issueEstTicks
+			costEstPtr = &v
+		}
+		sumTicks := row.TotalCostUsdTicks + issueEstTicks
+		usd := obsmetrics.TicksToUSD(sumTicks)
+		totalCostTicksPtr = &sumTicks
+		totalUSDPtr = &usd
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"total_input_tokens":       row.TotalInputTokens,
@@ -7736,11 +8106,17 @@ func (h *Handler) GetIssueUsage(w http.ResponseWriter, r *http.Request) {
 		"total_cache_read_tokens":  row.TotalCacheReadTokens,
 		"total_cache_write_tokens": row.TotalCacheWriteTokens,
 		// Cost split — see the note on DashboardUsageDailyResponse.
-		"cost_usd_ticks":              row.TotalCostUsdTicks,
-		"uncosted_input_tokens":       row.UncostedInputTokens,
-		"uncosted_output_tokens":      row.UncostedOutputTokens,
-		"uncosted_cache_read_tokens":  row.UncostedCacheReadTokens,
-		"uncosted_cache_write_tokens": row.UncostedCacheWriteTokens,
+		"cost_usd_ticks":                 row.TotalCostUsdTicks,
+		"cost_usd_est_ticks":             costEstPtr,
+		"total_cost_usd_ticks":           totalCostTicksPtr,
+		"total_usd":                      totalUSDPtr,
+		"cost_basis":                     string(issueBasis),
+		"uncosted_input_tokens":          row.UncostedInputTokens,
+		"uncosted_output_tokens":         row.UncostedOutputTokens,
+		"uncosted_cache_read_tokens":     row.UncostedCacheReadTokens,
+		"uncosted_cache_write_tokens":    row.UncostedCacheWriteTokens,
+		"uncosted_cache_write_1h_tokens": row.UncostedCacheWrite1hTokens,
+		"models":                         models,
 		// task_count is the legacy count of tasks with usage. Keep it stable for
 		// installed clients while the explicit coverage fields distinguish runs
 		// from metered runs.
