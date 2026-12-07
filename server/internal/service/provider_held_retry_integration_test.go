@@ -405,6 +405,46 @@ func TestHeldRetryReleasesWithoutPreexistingBreaker(t *testing.T) {
 	})
 }
 
+func TestHeldRetryUnknownProviderExpiresWithoutBreaker(t *testing.T) {
+	forEachHeldRetryReason(t, func(t *testing.T, o ownerFixture, reason string) {
+		ctx := context.Background()
+		if _, err := o.Pool.Exec(ctx, `UPDATE agent SET model='unresolved-che-11594' WHERE id=$1`, o.agentID); err != nil {
+			t.Fatal(err)
+		}
+		id := o.runningTask(t, nil)
+		if s := o.failWith(t, id, reason); s.children != 1 {
+			t.Fatalf("children=%d, want one", s.children)
+		}
+		var child, provider string
+		var until time.Time
+		if err := o.Pool.QueryRow(ctx, `SELECT id::text, context->'provider_hold'->>'provider', (context->'provider_hold'->>'max_hold_until')::timestamptz FROM agent_task_queue WHERE retry_of_task_id=$1 OR parent_task_id=$1`, id).Scan(&child, &provider, &until); err != nil {
+			t.Fatal(err)
+		}
+		if provider != heldUnknownProvider {
+			t.Fatalf("provider=%q", provider)
+		}
+		var count int
+		if err := o.Pool.QueryRow(ctx, `SELECT count(*) FROM provider_breaker WHERE workspace_id=$1 AND provider='unknown'`, o.WorkspaceID).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("unknown breakers=%d err=%v", count, err)
+		}
+		if err := o.svc.TaskSvc.ReleaseProviderHeldTasks(ctx, until.Add(-time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		var status string
+		var held bool
+		if err := o.Pool.QueryRow(ctx, `SELECT status, context ? 'provider_hold' FROM agent_task_queue WHERE id=$1`, child).Scan(&status, &held); err != nil || status != "deferred" || !held {
+			t.Fatalf("before expiry: status=%s held=%t err=%v", status, held, err)
+		}
+		if _, err := o.svc.TaskSvc.FailExpiredProviderHolds(ctx, until, 100); err != nil {
+			t.Fatal(err)
+		}
+		var failure string
+		if err := o.Pool.QueryRow(ctx, `SELECT status, failure_reason FROM agent_task_queue WHERE id=$1`, child).Scan(&status, &failure); err != nil || status != "failed" || failure != "provider_breaker_hold_expired" {
+			t.Fatalf("after expiry: status=%s reason=%s err=%v", status, failure, err)
+		}
+	})
+}
+
 // CHE-9722: a run whose first start fails with a 429 starts again with no
 // manual wakeup. The failure leaves a held retry; the release tick frees it,
 // the promotion tick makes it dispatchable, and the next claim after the
