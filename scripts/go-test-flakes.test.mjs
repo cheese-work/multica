@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-// CHE-4270: go-test-flakes.mjs turns the merge_group rerun output into flakes.json plus a job summary.
+// CHE-4270 / CHE-11407: go-test-flakes.mjs turns the main-push rerun output into flakes.json plus a job summary.
 const script = new URL("./go-test-flakes.mjs", import.meta.url).pathname;
 const ev = (Action, Package, Test) => JSON.stringify({ Action, Package, ...(Test ? { Test } : {}) });
 const run = (files) => {

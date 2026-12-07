@@ -568,14 +568,57 @@ class WorkflowFileTest(unittest.TestCase):
     def read(self, name):
         return (Path(__file__).parents[2] / ".github/workflows" / name).read_text()
 
-    def test_history_alarm_stays_off_x99(self):
+    def load(self, name):
+        import yaml
+        doc = yaml.safe_load(self.read(name))
+        doc["on"] = doc.pop(True, doc.get("on"))
+        return doc
+
+    @staticmethod
+    def expand_cron_field(expr, low, high):
+        vals = set()
+        for part in expr.split(","):
+            if "/" in part:
+                base, step_s = part.split("/")
+                step = int(step_s)
+                start, stop = (low, high) if base == "*" else map(int, base.split("-"))
+                vals.update(range(start, stop + 1, step))
+            elif "-" in part:
+                a, b = map(int, part.split("-"))
+                vals.update(range(a, b + 1))
+            elif part == "*":
+                vals.update(range(low, high + 1))
+            else:
+                vals.add(int(part))
+        return sorted(vals)
+
+    @classmethod
+    def utc_day_times(cls, crons):
+        times = set()
+        for entry in crons:
+            minute_f, hour_f, *_ = entry["cron"].split()
+            for h in cls.expand_cron_field(hour_f, 0, 23):
+                for m in cls.expand_cron_field(minute_f, 0, 59):
+                    times.add((h, m))
+        return sorted(times)
+
+    def test_history_alarm_stays_off_x99_and_parallels_queue_alarm(self):
+        doc = self.load("cd-freshness-watch.yml")
         text = self.read("cd-freshness-watch.yml")
-        self.assertIn("runs-on: ubuntu-24.04", text)
+        self.assertEqual(doc.get("permissions"), {})
+        self.assertNotIn("concurrency", doc)
+        self.assertNotIn("workflow_dispatch", doc["on"])
+        self.assertEqual(set(doc["jobs"]), {"freshness-alarm", "cd-queue-alarm"})
+        f = doc["jobs"]["freshness-alarm"]
+        self.assertEqual(f["runs-on"], "ubuntu-24.04")
+        self.assertEqual(f["permissions"], {"contents": "read", "actions": "write"})
+        q = doc["jobs"]["cd-queue-alarm"]
+        self.assertEqual(q["runs-on"], "ubuntu-24.04")
+        self.assertEqual(q["timeout-minutes"], 5)
+        self.assertNotIn("needs", q)
+        self.assertEqual(q["permissions"], {"contents": "read", "actions": "read"})
         self.assertNotIn("self-hosted", text)  # independent of X99 and C00 runners
         self.assertNotIn("cheese-x99", text)
-        self.assertIn("actions: write", text)
-        self.assertIn("cron:", text)
-        self.assertNotIn("workflow_dispatch", text)
         self.assertIn("github.event_name != 'pull_request' && github.ref == 'refs/heads/main'", text)
         self.assertIn("python3 deploy/cd/test-check-deploy-freshness.py", text)
         self.assertIn("python3 deploy/cd/check-deploy-freshness.py", text)
@@ -585,14 +628,38 @@ class WorkflowFileTest(unittest.TestCase):
         # trigger, so a branch or a pull request cannot start it from this file (a schedule runs the default branch only).
         # An if: in branch YAML is not an admission control; runner-group admission is org-owner config (CHE-3644).
         text = self.read("cd-live-revision.yml")
+        doc = self.load("cd-live-revision.yml")
         on = text.split("\njobs:")[0]
         self.assertIn("schedule:", on)
         for trigger in ("pull_request", "workflow_dispatch", "push", "workflow_run", "issue_comment"):
             self.assertNotIn(trigger + ":", on)
+        self.assertEqual(doc["on"]["schedule"], [{"cron": "52 2,6,10,14,18,22 * * *"}])
         self.assertIn("cheese-x99", text)
         self.assertIn("check-deploy-freshness.py --live", text)
         self.assertIn("permissions:\n  contents: read\n  actions: read", text)
         self.assertNotIn("actions: write", text)
+
+    def test_focused_cron_enumeration_is_exactly_22_per_day_and_preserves_other_schedules(self):
+        wf_dir = Path(__file__).parents[2] / ".github/workflows"
+        self.assertFalse((wf_dir / "queue-watch.yml").exists())
+        fresh_times = self.utc_day_times(self.load("cd-freshness-watch.yml")["on"]["schedule"])
+        live_times = self.utc_day_times(self.load("cd-live-revision.yml")["on"]["schedule"])
+        receipt_times = self.utc_day_times(self.load("merge-receipt-producer.yml")["on"]["schedule"])
+        self.assertEqual(len(fresh_times), 12)
+        self.assertEqual(len(live_times), 6)
+        self.assertEqual(len(receipt_times), 4)
+        self.assertEqual(len(fresh_times) + len(live_times) + len(receipt_times), 22)
+        # Verify max nominal gap across a UTC day (including midnight wrap) is 3.5h (210 min),
+        # and first freshness sample >= 30m after each deploy slot (05:17 / 17:17 UTC) is +31m.
+        minutes = [h * 60 + m for h, m in fresh_times]
+        gaps = [b - a for a, b in zip(minutes, minutes[1:])] + [minutes[0] + 1440 - minutes[-1]]
+        self.assertEqual(max(gaps), 210)
+        for slot in (5 * 60 + 17, 17 * 60 + 17):
+            first_after_grace = min(t for t in minutes if t - slot >= 30)
+            self.assertEqual(first_after_grace - slot, 31)
+        # Non-focused scheduled workflows stay intact.
+        self.assertEqual(self.load("cd-deploy.yml")["on"]["schedule"], [{"cron": "17 5,17 * * *"}])
+        self.assertEqual(self.load("ci.yml")["on"]["schedule"], [{"cron": "23 3 * * *"}])
 
     def test_r10_step_labels_state_the_slot_deadline(self):
         self.assertIn("- name: Rerun a failed main build once; alarm when main misses its deploy slot + 90 min\n", self.read("cd-freshness-watch.yml"))

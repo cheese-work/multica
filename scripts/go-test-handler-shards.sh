@@ -62,8 +62,8 @@ fi
 verbose=()
 case " ${GOFLAGS:-} " in *" -v "*) verbose=(-test.v) ;; esac
 
-# CHE-4270: in merge_group (MULTICA_TEST_RERUN_FAILS=1) failed tests rerun once
-# so a flake does not eject the PR from the queue, but only on a job-wide
+# CHE-4270 / CHE-11407: on main push (MULTICA_TEST_RERUN_FAILS=1) failed tests rerun once
+# so a single flake does not fail main CI, but only on a job-wide
 # decision: this script publishes its first-pass failures (plan lines
 # `internal/handler\t<root>\t<leaf>`, one per failed leaf test, or `!` for a panic, a timeout, a data race or a
 # failure with no test name, which a rerun proves nothing about) in

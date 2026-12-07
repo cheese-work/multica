@@ -270,9 +270,12 @@ func countSchemaIndexes(t *testing.T, pool *pgxpool.Pool, schema string) int {
 		SELECT count(*)
 		FROM pg_class c
 		JOIN pg_namespace n ON n.oid = c.relnamespace
+		JOIN pg_index i ON i.indexrelid = c.oid
+		JOIN pg_class tbl ON tbl.oid = i.indrelid
 		WHERE n.nspname = $1
 		  AND c.relkind = 'i'
-	`, schema).Scan(&count); err != nil {
+		  AND tbl.relname = ANY($2::text[])
+	`, schema, []string{"issue", "sys_cron_executions", "channel_chat_session_binding", "lark_chat_session_binding"}).Scan(&count); err != nil {
 		t.Fatalf("count indexes in schema %s: %v", schema, err)
 	}
 	return count

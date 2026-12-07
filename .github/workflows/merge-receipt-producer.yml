@@ -1,6 +1,6 @@
 # Merge-receipt producer (CHE-5594, slice D of CHE-5046). Cheese chose the GitHub Actions OIDC identity (14 Nov 2026).
 #
-# Every 10 minutes, and on demand, it classifies each open PR with the BASE classifier and records the facts for the PR's
+# Every 6 hours, and on demand, it classifies each open PR with the BASE classifier and records the facts for the PR's
 # exact head at PUT /api/github/merge-receipts/ci. The server accepts the call only for this workflow file on refs/heads/main
 # in this repository (CI broker policy entry; audience multica-merge-receipt). No secret is stored.
 #
@@ -19,7 +19,7 @@ name: merge-receipt-producer
 
 on:
   schedule:
-    - cron: "4,14,24,34,44,54 * * * *"
+    - cron: "24 */6 * * *"
   workflow_dispatch:
 
 permissions:

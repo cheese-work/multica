@@ -14,8 +14,9 @@ usage() {
 # selects one half so CI can give each its own runner; the default still runs
 # both for `make test`, check.sh, and the release workflow.
 # CHE-4268: `--partition` cuts the regular half so CI runs it as parallel jobs:
-# handler-N = shard N of internal/handler, service = internal/service, rest =
-# every other regular package. The partitions together equal the whole half.
+# handler-N = shard N of internal/handler, service = internal/service,
+# ciwatch = internal/ciwatch, rest = every other regular package.
+# The partitions together equal the whole half.
 go_test_args=(test)
 only=all
 partition=
@@ -37,7 +38,7 @@ while [ "$#" -gt 0 ]; do
       ;;
     --partition)
       case "${2:-}" in
-        handler-[0-9]*|service|rest) partition=$2 ;;
+        handler-[0-9]*|service|ciwatch|rest) partition=$2 ;;
         *)
           usage
           exit 2
@@ -68,8 +69,8 @@ fi
 
 cd "$REPO_ROOT/server"
 
-# CHE-4270: merge_group sets MULTICA_TEST_RERUN_FAILS=1. A flaky test must not
-# eject the PR from the queue, so failed tests rerun once, by name, in three
+# CHE-4270 / CHE-11407: main push sets MULTICA_TEST_RERUN_FAILS=1. A flaky test must not
+# fail main CI unnecessarily, so failed tests rerun once, by name, in three
 # steps: (1) first pass of every run, no retry; (2) one job-wide decision from
 # the failures of ALL runs, the handler shards included: rerun only when 1 to 3
 # tests failed and none of them is a panic, a data race, a build or TestMain
@@ -165,6 +166,8 @@ if [ "$only" != agent ]; then
         */internal/handler:*) ;;
         */internal/service: | */internal/service:service) other_packages+=("$package") ;;
         */internal/service:*) ;;
+        */internal/ciwatch: | */internal/ciwatch:ciwatch) other_packages+=("$package") ;;
+        */internal/ciwatch:*) ;;
         *: | *:rest) other_packages+=("$package") ;;
       esac
     done

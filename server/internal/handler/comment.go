@@ -3117,9 +3117,22 @@ func (h *Handler) mergeCommentIntoPendingTask(ctx context.Context, issue db.Issu
 		}
 		return commentMergeError
 	}
+	var squadID pgtype.UUID
+	if trigger.Squad != nil {
+		squadID = trigger.Squad.ID
+	}
 	var row db.AgentTaskQueue
 	err = h.underIssueLock(ctx, issue.ID, func(q *db.Queries) (e error) {
 		row, e = q.MergeCommentIntoPendingTask(ctx, params)
+		if isNotFound(e) {
+			row, e = q.AppendCommentToQueuedStepTask(ctx, db.AppendCommentToQueuedStepTaskParams{
+				CommentID: newTriggerCommentID,
+				IssueID:   issue.ID,
+				AgentID:   trigger.Agent.ID,
+				SquadID:   squadID,
+				HeadSha:   headSha,
+			})
+		}
 		return e
 	})
 	if err != nil {
@@ -3207,9 +3220,11 @@ func (h *Handler) foldCommentIntoQueuedIssueTask(ctx context.Context, issue db.I
 	if trigger.Squad != nil {
 		squadID = trigger.Squad.ID
 	}
-	var row db.MergeCommentIntoQueuedIssueTaskRow
+	var rowID pgtype.UUID
+	var coalescedCount int
+	var stepRow db.AgentTaskQueue
 	err = h.underIssueLock(ctx, issue.ID, func(q *db.Queries) (e error) {
-		row, e = q.MergeCommentIntoQueuedIssueTask(ctx, db.MergeCommentIntoQueuedIssueTaskParams{
+		row, e := q.MergeCommentIntoQueuedIssueTask(ctx, db.MergeCommentIntoQueuedIssueTaskParams{
 			NewTriggerCommentID:     params.NewTriggerCommentID,
 			NewTriggerSummary:       params.NewTriggerSummary,
 			NewOriginatorUserID:     params.NewOriginatorUserID,
@@ -3226,6 +3241,25 @@ func (h *Handler) foldCommentIntoQueuedIssueTask(ctx context.Context, issue db.I
 			SquadID:                 squadID,
 			HeadSha:                 headSha,
 		})
+		if e == nil {
+			rowID = row.ID
+			coalescedCount = len(row.CoalescedCommentIds)
+			return nil
+		}
+		if !isNotFound(e) {
+			return e
+		}
+		stepRow, e = q.AppendCommentToQueuedStepTask(ctx, db.AppendCommentToQueuedStepTaskParams{
+			CommentID: commentID,
+			IssueID:   issue.ID,
+			AgentID:   trigger.Agent.ID,
+			SquadID:   squadID,
+			HeadSha:   headSha,
+		})
+		if e == nil {
+			rowID = stepRow.ID
+			coalescedCount = len(stepRow.CoalescedCommentIds)
+		}
 		return e
 	})
 	if err != nil {
@@ -3238,12 +3272,15 @@ func (h *Handler) foldCommentIntoQueuedIssueTask(ctx context.Context, issue db.I
 		return false
 	}
 	slog.Info("folded comment into queued issue task",
-		"task_id", uuidToString(row.ID),
+		"task_id", uuidToString(rowID),
 		"issue_id", uuidToString(issue.ID),
 		"agent_id", uuidToString(trigger.Agent.ID),
 		"new_trigger_comment_id", uuidToString(commentID),
-		"coalesced_count", len(row.CoalescedCommentIds))
+		"coalesced_count", coalescedCount)
 	h.TaskService.RecordHumanDelegation(ctx, attr)
+	if stepRow.ID.Valid {
+		h.TaskService.BroadcastTaskCoalesced(ctx, stepRow)
+	}
 	return true
 }
 
@@ -4804,6 +4841,10 @@ func (h *Handler) UpdateComment(w http.ResponseWriter, r *http.Request) {
 	if h.rejectMissingRequiredSourceLink(w, r, actorType, true, issueForSource, req.Content, "content") {
 		return
 	}
+	// Apply the guest restriction before validating whether mentioned agents exist.
+	if h.refuseGuestMention(w, r, workspaceID, userID, actorType, req.Content) {
+		return
+	}
 	// Only agents this edit adds are checked: an old mention whose agent was
 	// archived since must not block an unrelated edit.
 	if existing.Content != req.Content {
@@ -4814,11 +4855,6 @@ func (h *Handler) UpdateComment(w http.ResponseWriter, r *http.Request) {
 		if !h.askGuardAllowsCommentEdit(w, r, issueForSource, actorType, existing.ID, existing.Content, req.Content) {
 			return
 		}
-	}
-	// The same mention rule as CreateComment: an edit must not add what a
-	// new comment could not carry.
-	if h.refuseGuestMention(w, r, workspaceID, userID, actorType, req.Content) {
-		return
 	}
 	if req.ExpectedRevision != nil {
 		if *req.ExpectedRevision < 1 {
