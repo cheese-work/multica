@@ -10192,7 +10192,8 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	}
 	runLaunch, err := d.startRunLaunch(runLaunchInput{
 		Task: task, Provider: provider, WorkDir: env.WorkDir, TempDir: taskTempDir, Env: agentEnv,
-		AgentExe: agentExe, GuardShimDir: guardShimDir, Broker: runBrk, DaemonExe: selfBin,
+		ManagedClaudeConfigDir: managedClaude.ConfigDir,
+		AgentExe:               agentExe, GuardShimDir: guardShimDir, Broker: runBrk, DaemonExe: selfBin,
 	}, taskLog)
 	if err != nil {
 		return TaskResult{}, fmt.Errorf("prepare sandbox launch: %w", err)

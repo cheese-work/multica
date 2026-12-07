@@ -114,6 +114,20 @@ func TestBuildRunSandboxSpec_BindsManagedProviderHomes(t *testing.T) {
 	}
 }
 
+func TestRunLaunchSandboxInputBindsOnlyManagedClaudeConfig(t *testing.T) {
+	customConfigDir := filepath.Join(t.TempDir(), "custom-config")
+	in := runLaunchInput{Env: map[string]string{"CLAUDE_CONFIG_DIR": customConfigDir}}
+	if got := in.sandboxInput("", nil).ClaudeConfigDir; got != "" {
+		t.Fatalf("custom CLAUDE_CONFIG_DIR bound without daemon ownership: %q", got)
+	}
+
+	managedConfigDir := filepath.Join(t.TempDir(), "managed-config")
+	in.ManagedClaudeConfigDir = managedConfigDir
+	if got := in.sandboxInput("", nil).ClaudeConfigDir; got != managedConfigDir {
+		t.Fatalf("managed CLAUDE_CONFIG_DIR = %q, want %q", got, managedConfigDir)
+	}
+}
+
 func TestMainBuildWorkflowStampsCommitAndBuildCommit(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("..", "..", "..", ".github", "workflows", "main-build.yml"))
 	if err != nil {
