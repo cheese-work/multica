@@ -103,7 +103,7 @@ func (fx issueFoldFixture) claimAll(t *testing.T) map[string]daemon.Task {
 func wantStepPrompt(t *testing.T, task daemon.Task) {
 	t.Helper()
 	prompt := daemon.BuildPrompt(task, "codex")
-	if !strings.Contains(prompt, "Read the issue with `multica issue get "+task.IssueID) || task.TriggerCommentID != "" && task.TriggerKind != "status_handoff" && strings.Contains(prompt, "--parent "+task.TriggerCommentID) {
+	if !strings.Contains(prompt, "Read the issue with `multica issue get "+task.IssueID) || (task.TriggerCommentID != "" && task.TriggerKind != "status_handoff" && strings.Contains(prompt, "--parent "+task.TriggerCommentID)) {
 		t.Fatalf("claimed step run does not render the step prompt:\n%s", prompt)
 	}
 	if task.TriggerCommentID != "" && task.TriggerKind != "status_handoff" {
@@ -111,33 +111,34 @@ func wantStepPrompt(t *testing.T, task daemon.Task) {
 	}
 }
 
-// A comment in another thread while an assignment step run is queued gets its
-// own run; the step run keeps its prompt (post-claim) and attribution.
+// A comment in another thread while an assignment step run is queued coalesces
+// into the step run's coalesced_comment_ids (CHE-11109) without rewriting the
+// step run's trigger, prompt, or attribution (CHE-9605).
 func TestCrossThreadCommentKeepsQueuedAssignmentStepRun(t *testing.T) {
 	fx := newStepRunFixture(t, "step cross thread")
 	stepID := fx.seedAssignmentStepRun(t)
 	root := dbfx.Comment(t, fx.issueID, "side question")
 
-	if got := fx.enqueue(t, root, commentAgentTrigger{Source: commentTriggerSourceMentionAgent, AlreadyPending: true}); got != DispatchQueued {
-		t.Fatalf("comment: got %s, want its own queued run", got)
+	if got := fx.enqueue(t, root, commentAgentTrigger{Source: commentTriggerSourceMentionAgent, AlreadyPending: true}); got != DispatchCoalesced {
+		t.Fatalf("comment: got %s, want coalesced into the queued step run", got)
 	}
-	if queued := fx.tasks(t, "queued"); len(queued) != 2 {
-		t.Fatalf("got %d queued runs, want the step run and the comment run", len(queued))
+	if queued := fx.tasks(t, "queued"); len(queued) != 1 {
+		t.Fatalf("got %d queued runs, want 1 coalesced step run", len(queued))
 	}
 	step := fx.task(t, stepID)
-	if step.TriggerCommentID.Valid || len(step.CoalescedCommentIds) != 0 {
-		t.Fatalf("step run was rewritten: trigger=%v coalesced=%v", step.TriggerCommentID, coalescedIDs(step))
+	if step.TriggerCommentID.Valid || !slices.Contains(coalescedIDs(step), root) {
+		t.Fatalf("step run trigger=%v coalesced=%v, want NULL trigger and coalesced [%s]", step.TriggerCommentID, coalescedIDs(step), root)
 	}
-	claimed := fx.claimAll(t)
-	wantStepPrompt(t, claimed[stepID])
-	var commentRuns int
-	for id, task := range claimed {
-		if id != stepID && task.TriggerCommentID == root {
-			commentRuns++
-		}
+	claimed := claimNextWithCaps(t, fx.runtime, "coalesced-comments-v1,step-coalesced-comments-v1")
+	if claimed == nil || claimed.ID != stepID {
+		t.Fatalf("claimed = %+v, want step run %s", claimed, stepID)
 	}
-	if commentRuns != 1 {
-		t.Fatalf("got %d claimed comment runs for the side comment, want 1 (claimed %d runs)", commentRuns, len(claimed))
+	wantStepPrompt(t, *claimed)
+	if prompt := daemon.BuildPrompt(*claimed, "codex"); !strings.Contains(prompt, "side question") || !strings.Contains(prompt, "--parent "+root) {
+		t.Fatalf("coalesced step prompt missing side comment:\n%s", prompt)
+	}
+	if delivered := uuidsToStrings(fx.task(t, stepID).DeliveredCommentIds); !slices.Contains(delivered, root) {
+		t.Fatalf("delivered_comment_ids = %v, want %s", delivered, root)
 	}
 }
 
@@ -148,25 +149,32 @@ func TestCrossThreadCommentKeepsQueuedStatusHandoffStepRun(t *testing.T) {
 	stepID := fx.seedStatusHandoffStepRun(t, handoff, "")
 	other := dbfx.Comment(t, fx.issueID, "decision answer")
 
-	if got := fx.enqueue(t, other, commentAgentTrigger{Source: commentTriggerSourceMentionAgent, AlreadyPending: true}); got != DispatchQueued {
-		t.Fatalf("comment: got %s, want its own queued run", got)
+	if got := fx.enqueue(t, other, commentAgentTrigger{Source: commentTriggerSourceMentionAgent, AlreadyPending: true}); got != DispatchCoalesced {
+		t.Fatalf("comment: got %s, want coalesced into the queued status handoff run", got)
+	}
+	if queued := fx.tasks(t, "queued"); len(queued) != 1 {
+		t.Fatalf("got %d queued runs, want 1 coalesced status handoff run", len(queued))
 	}
 	step := fx.task(t, stepID)
-	if uuidToString(step.TriggerCommentID) != handoff || step.TriggerKind.String != "status_handoff" || len(step.CoalescedCommentIds) != 0 {
-		t.Fatalf("status handoff run was rewritten: trigger=%s kind=%q coalesced=%v", uuidToString(step.TriggerCommentID), step.TriggerKind.String, coalescedIDs(step))
+	if uuidToString(step.TriggerCommentID) != handoff || step.TriggerKind.String != "status_handoff" || !slices.Contains(coalescedIDs(step), other) {
+		t.Fatalf("status handoff run trigger=%s kind=%q coalesced=%v, want handoff=%s and coalesced [%s]",
+			uuidToString(step.TriggerCommentID), step.TriggerKind.String, coalescedIDs(step), handoff, other)
 	}
+	// Legacy daemon without step-coalesced-comments-v1 keeps step prompt free of
+	// the coalesced comment and does not receipt it.
 	claimed := fx.claimAll(t)
 	got, ok := claimed[stepID]
 	if !ok || got.TriggerKind != "status_handoff" || got.TriggerCommentID != handoff {
 		t.Fatalf("claimed step run = %+v", got)
 	}
 	if prompt := daemon.BuildPrompt(got, "codex"); strings.Contains(prompt, other) {
-		t.Fatalf("step prompt answers the side comment:\n%s", prompt)
+		t.Fatalf("legacy step prompt answers the side comment:\n%s", prompt)
 	}
 }
 
 // A comment in the handoff thread while the status handoff step run is queued
-// keeps the run intact and is replayed after the run.
+// keeps the step run's trigger/kind/note intact (CHE-9605), records the reply
+// in coalesced_comment_ids (CHE-11109), and is replayed after a legacy claim.
 func TestSameThreadCommentKeepsQueuedStatusHandoffStepRun(t *testing.T) {
 	fx := newStepRunFixture(t, "step same thread")
 	handoff := dbfx.Comment(t, fx.issueID, "review this please")
@@ -174,27 +182,27 @@ func TestSameThreadCommentKeepsQueuedStatusHandoffStepRun(t *testing.T) {
 	reply := dbfx.Comment(t, fx.issueID, "one more thing", testutil.Cols{"parent_id": handoff})
 
 	got := fx.enqueue(t, reply, commentAgentTrigger{Source: commentTriggerSourceMentionAgent, AlreadyPending: true})
-	if got != DispatchDeferred {
-		t.Fatalf("same-thread comment: got %s, want deferred behind the step run", got)
+	if got != DispatchCoalesced {
+		t.Fatalf("same-thread comment: got %s, want coalesced into the step run", got)
 	}
 	step := fx.task(t, stepID)
 	if uuidToString(step.TriggerCommentID) != handoff || step.TriggerKind.String != "status_handoff" || step.HandoffNote.String != "scope: only the login flow" {
 		t.Fatalf("status handoff run was rewritten: trigger=%s kind=%q note=%q", uuidToString(step.TriggerCommentID), step.TriggerKind.String, step.HandoffNote.String)
 	}
-	if slices.Contains(coalescedIDs(step), reply) {
-		t.Fatalf("step run claims to carry the reply in its coalesced set; the step prompt never renders it: %v", coalescedIDs(step))
+	if !slices.Contains(coalescedIDs(step), reply) {
+		t.Fatalf("step run coalesced_comment_ids = %v, want %s", coalescedIDs(step), reply)
 	}
 	claimed := fx.claimAll(t)
 	if got := claimed[stepID]; got.TriggerKind != "status_handoff" || got.HandoffNote != "scope: only the login flow" {
 		t.Fatalf("claimed step run lost its handoff: %+v", got)
 	}
-	// The reply stays reachable for the completion replay: it is newer than the
-	// run and not in the run's delivered receipt.
+	// On a legacy claim (no step-coalesced-comments-v1), the reply stays
+	// undelivered so completion replay queues a follow-up run for it.
 	var delivered []string
 	row := fx.task(t, stepID)
 	delivered = uuidsToStrings(row.DeliveredCommentIds)
 	if slices.Contains(delivered, reply) {
-		t.Fatalf("reply was recorded as delivered by the step claim: %v", delivered)
+		t.Fatalf("reply was recorded as delivered by the legacy step claim: %v", delivered)
 	}
 	// After the run completes, the replay queues a follow-up run for the reply.
 	completed := fx.task(t, stepID)
@@ -204,8 +212,8 @@ func TestSameThreadCommentKeepsQueuedStatusHandoffStepRun(t *testing.T) {
 	}
 }
 
-// The post-insert sibling collapse never cancels a fresh comment run into a
-// queued step run.
+// The post-insert sibling collapse folds a fresh comment run into an existing
+// queued step run without rewriting the step run's trigger or attribution.
 func TestSiblingCollapseSkipsQueuedStepRun(t *testing.T) {
 	fx := newStepRunFixture(t, "step collapse")
 	stepID := fx.seedAssignmentStepRun(t)
@@ -213,18 +221,18 @@ func TestSiblingCollapseSkipsQueuedStepRun(t *testing.T) {
 	commentID := dbfx.Task(t, fx.agentID, testutil.Cols{"runtime_id": fx.runtime, "issue_id": fx.issueID, "status": "queued", "trigger_comment_id": root})
 	comment := fx.task(t, commentID)
 
-	if testHandler.collapseIntoQueuedSibling(context.Background(), fx.issue, comment) {
-		t.Fatal("comment run was collapsed into a queued step run")
+	if !testHandler.collapseIntoQueuedSibling(context.Background(), fx.issue, comment) {
+		t.Fatal("expected duplicate comment run to collapse into the queued step run")
 	}
-	if got := fx.task(t, commentID); got.Status != "queued" {
-		t.Fatalf("comment run status = %s, want queued", got.Status)
+	if got := fx.task(t, commentID); got.Status != "cancelled" {
+		t.Fatalf("comment run status = %s, want cancelled", got.Status)
 	}
-	if step := fx.task(t, stepID); step.TriggerCommentID.Valid || len(step.CoalescedCommentIds) != 0 {
-		t.Fatalf("step run was rewritten: trigger=%v coalesced=%v", step.TriggerCommentID, coalescedIDs(step))
+	if step := fx.task(t, stepID); step.TriggerCommentID.Valid || !slices.Contains(coalescedIDs(step), root) {
+		t.Fatalf("step run trigger=%v coalesced=%v, want NULL trigger and coalesced [%s]", step.TriggerCommentID, coalescedIDs(step), root)
 	}
 }
 
-// A squad leader's step run is protected by the same row predicate.
+// A squad leader's step run absorbs leader comments without losing its step identity.
 func TestCrossThreadCommentKeepsQueuedLeaderStepRun(t *testing.T) {
 	fx := newStepRunFixture(t, "step leader")
 	squadID := dbfx.Squad(t, "step leader squad", fx.agentID)
@@ -237,11 +245,11 @@ func TestCrossThreadCommentKeepsQueuedLeaderStepRun(t *testing.T) {
 	root := dbfx.Comment(t, fx.issueID, "decision answer")
 
 	got := fx.enqueue(t, root, commentAgentTrigger{Source: commentTriggerSourceMentionSquadLeader, Squad: &squad, AlreadyPending: true})
-	if got != DispatchQueued {
-		t.Fatalf("leader comment: got %s, want its own queued run", got)
+	if got != DispatchCoalesced {
+		t.Fatalf("leader comment: got %s, want coalesced into the leader step run", got)
 	}
-	if step := fx.task(t, stepID); step.TriggerCommentID.Valid {
-		t.Fatalf("leader step run was rewritten: trigger=%s", uuidToString(step.TriggerCommentID))
+	if step := fx.task(t, stepID); step.TriggerCommentID.Valid || !slices.Contains(coalescedIDs(step), root) {
+		t.Fatalf("leader step run trigger=%s coalesced=%v, want NULL trigger and coalesced [%s]", uuidToString(step.TriggerCommentID), coalescedIDs(step), root)
 	}
 }
 

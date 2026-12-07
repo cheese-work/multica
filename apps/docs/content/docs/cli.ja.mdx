@@ -227,6 +227,15 @@ multica issue route MUL-123 --status in_review --owner-id <agent-id> --no-start 
 
 ### タイムライン
 
+複数タスクを上限付きで読むには、`issue actual-timeline` と `issue table groups` を使います。各コマンドは1ページだけ取得します。エンドポイント用のJSONリクエストをファイルに保存し、`--request-file` で指定してください。メタデータと不透明な `next_cursor` を含むJSON応答を変更せずに出力します。カーソルをそのまま使い、全体の期限内で `null` になるまで次のページを呼び出してください。
+
+```bash
+multica issue actual-timeline --request-file ./timeline.json --output json
+multica issue table groups --request-file ./groups.json --output json
+```
+
+`actual-timeline` は `/api/issues/timeline`、`table groups` は `/api/issues/table/groups` を呼び出します。リクエストファイルは、そのエンドポイントが受け付けるフィールドだけを含む単一のJSONオブジェクトにしてください。自動ページ送りは行わず、サーバーエラーを空の結果に置き換えません。
+
 `issue get` はタスクの現在の状態を返します。`issue timeline` はステータス、優先度、担当者、タイトル、日付の変更と実行結果を時系列に並べ、コメントも混ぜて表示します。「いつ in_review に移ったか」「今のステータスにどれだけ留まっているか」を調べるときに使います。
 
 ```bash

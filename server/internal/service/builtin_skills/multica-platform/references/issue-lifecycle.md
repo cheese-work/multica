@@ -1,5 +1,9 @@
 # Issue lifecycle
 
+## Read issue timeline and grouped counts
+
+Use `multica issue actual-timeline --request-file <path> --output json` to read one page from the actual issue timeline. Use `multica issue table groups --request-file <path> --output json` to read one page of grouped issue counts. Each request file is one strict JSON object accepted by that endpoint. Both commands preserve the response, including metadata and the opaque `next_cursor`; retain the cursor and request subsequent pages yourself until it is `null` within the overall deadline. They do not auto-paginate or turn server errors into empty results.
+
 ## Status changes have server side effects
 
 

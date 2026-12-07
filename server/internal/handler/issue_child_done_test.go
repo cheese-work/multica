@@ -574,8 +574,16 @@ func TestChildDoneAddedStageKeepsAPendingCloseForItsOwnPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := &service.IssueWakeupService{Tasks: testHandler.TaskService}
-	if err = svc.ProcessChildEvents(ctx, parseUUID(fx.parent.ID)); err != nil {
-		t.Fatal(err)
+	processed := make(chan error, 1)
+	go func() { processed <- svc.ProcessChildEvents(ctx, parseUUID(fx.parent.ID)) }()
+	select {
+	case err = <-processed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		_ = lock.Rollback(ctx)
+		t.Fatal("ProcessChildEvents blocked on its own child_done rule lock")
 	}
 	if err = lock.Rollback(ctx); err != nil {
 		t.Fatal(err)
