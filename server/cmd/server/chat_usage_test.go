@@ -390,7 +390,7 @@ func chatTaskToken(t *testing.T, sessionID, taskStatus string) string {
 	if err := testPool.QueryRow(ctx, `SELECT runtime_id FROM agent WHERE id = $1`, agentID).Scan(&runtimeID); err != nil {
 		t.Fatal(err)
 	}
-	if err := testPool.QueryRow(ctx, `INSERT INTO agent_task_queue (agent_id, runtime_id, chat_session_id, status, originator_user_id, accountable_user_id) VALUES ($1, $2, $3, $4, $5, $5) RETURNING id`, agentID, runtimeID, sessionID, taskStatus, testUserID).Scan(&taskID); err != nil {
+	if err := testPool.QueryRow(ctx, `INSERT INTO agent_task_queue (agent_id, runtime_id, chat_session_id, status, originator_user_id, accountable_user_id, originator_source) VALUES ($1, $2, $3, $4, $5, $5, 'direct_human') RETURNING id`, agentID, runtimeID, sessionID, taskStatus, testUserID).Scan(&taskID); err != nil {
 		t.Fatal(err)
 	}
 	token := "mat_usage_" + taskID

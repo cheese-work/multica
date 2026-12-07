@@ -198,6 +198,33 @@ func (h *Handler) issueInHiddenProject(r *http.Request, workspaceID string, issu
 	return !hidden.CanSeeProject(projectID), nil
 }
 
+// decisionRequestInHiddenProject reports whether a decision request's target
+// project or issue sits in a private project the request cannot see.
+func (h *Handler) decisionRequestInHiddenProject(r *http.Request, workspaceID string, req db.DecisionRequest) (bool, error) {
+	hidden, err := h.hiddenProjects(r, workspaceID)
+	if err != nil || hidden.Empty() {
+		return false, err
+	}
+	return h.decisionRequestHidden(r.Context(), hidden, req)
+}
+
+func (h *Handler) decisionRequestHidden(ctx context.Context, hidden projectaccess.Hidden, req db.DecisionRequest) (bool, error) {
+	if hidden.Empty() {
+		return false, nil
+	}
+	if req.ProjectID.Valid && !hidden.CanSeeProject(req.ProjectID) {
+		return true, nil
+	}
+	projectID, err := h.Queries.GetIssueProjectID(ctx, req.IssueID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return !hidden.CanSeeProject(projectID), nil
+}
+
 // taskInHiddenProject is commentInHiddenProject for a run, whose projects come
 // from projectaccess.TaskProjects as in requireTaskVisible.
 func (h *Handler) taskInHiddenProject(r *http.Request, workspaceID, taskID pgtype.UUID) (bool, error) {

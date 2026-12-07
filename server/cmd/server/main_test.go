@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -521,6 +522,16 @@ func TestBoot_SecretsKeyUnsetInDevelopmentBoots(t *testing.T) {
 	code, stdout, stderr := runBootHelper(t, "APP_ENV=development")
 	if code != 0 || !strings.Contains(stdout, "booted") {
 		t.Fatalf("exit=%d stdout=%q stderr=%q, want a normal boot", code, stdout, stderr)
+	}
+
+	var workspaceExists bool
+	if err := testPool.QueryRow(context.Background(), `
+		SELECT EXISTS (SELECT 1 FROM workspace WHERE id = $1)
+	`, testWorkspaceID).Scan(&workspaceExists); err != nil {
+		t.Fatalf("check integration workspace after boot helper: %v", err)
+	}
+	if !workspaceExists {
+		t.Fatal("boot helper deleted the integration test workspace")
 	}
 }
 

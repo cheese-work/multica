@@ -10,11 +10,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 
 	"github.com/multica-ai/multica/server/internal/analytics"
+	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/realtime"
@@ -56,7 +59,14 @@ var projectScopedRouteParams = map[string]privateRouteResolver{
 	"inbox/{id}":                       func(f *privateRouteFixture, caller string) string { return f.inboxItem(caller) },
 	// The inbox is where a member route names an issue as {issueId}; the
 	// caller has a notification about it, so marking it read has an effect.
-	"issues/{issueId}": func(f *privateRouteFixture, caller string) string { f.inboxItem(caller); return f.issue() },
+	"issues/{issueId}":       func(f *privateRouteFixture, caller string) string { f.inboxItem(caller); return f.issue() },
+	"decisions/{id}":         func(f *privateRouteFixture, caller string) string { return f.decisionRequest(caller) },
+	"decision-requests/{id}": func(f *privateRouteFixture, caller string) string { return f.decisionRequest(caller) },
+	"decision-answers/{id}":  func(f *privateRouteFixture, caller string) string { return f.decisionAnswer(caller) },
+	"decision-actions/{id}":  func(f *privateRouteFixture, caller string) string { return f.decisionAction(caller) },
+	"batches/{id}":           func(f *privateRouteFixture, caller string) string { return f.decisionActionBatch(caller) },
+	"feed/{id}":              func(f *privateRouteFixture, caller string) string { return f.decisionAnswer(caller) },
+	"revisions/{id}":         func(f *privateRouteFixture, _ string) string { return f.githubRevision() },
 }
 
 // outsideProjectParam is a route parameter that cannot name an object inside a
@@ -90,7 +100,8 @@ var routeParamsOutsideProjects = map[string]outsideProjectParam{
 	"import/{requestId}":             {why: "a runtime local-skill import request"},
 	"runtime-profiles/{profileId}":   {why: "a workspace runtime profile"},
 	"agents/{id}":                    {why: "a workspace agent; its runs are listed, not fetched through it"},
-	"presets/{name}":                 {why: "a preset on an agent"},
+	"agents/{agentId}":               {why: "a workspace agent; the containing browser profile is checked separately"},
+	"presets/{name}":                 {why: "a preset name within the caller's workspace agent"},
 	"pinned-agents/{agentId}":        {why: "the caller's pinned agent"},
 	"skills/{id}":                    {why: "a workspace skill"},
 	"skills/{skillId}":               {why: "a workspace skill"},
@@ -106,6 +117,7 @@ var routeParamsOutsideProjects = map[string]outsideProjectParam{
 	"quick-actions/{quickActionId}":  {why: "a workspace quick action", value: func(f *privateRouteFixture) string { return f.shared.quickActionID }},
 	"issue-statuses/{id}":            {why: "a workspace issue status"},
 	"issue-workflows/{id}":           {why: "a workspace workflow; the projects using it are filtered out of its payload"},
+	"wakeup-definitions/{rule}":      {why: "a configuration key; the containing issue, project, or workspace is checked separately", value: func(*privateRouteFixture) string { return "child_done" }},
 	"handoffs/{status}":              {why: "a workflow handoff status key"},
 	"project-folders/{id}":           {why: "a workspace folder of projects"},
 	"docs/{id}":                      {why: "a workspace doc"},
@@ -115,14 +127,17 @@ var routeParamsOutsideProjects = map[string]outsideProjectParam{
 	"metadata/{key}":                 {why: "a metadata key", value: func(*privateRouteFixture) string { return "route-probe" }},
 	"system-wakeups/{rule}":          {why: "a system wakeup rule name", value: func(*privateRouteFixture) string { return "child_done" }},
 	"members/{userId}":               {why: "a user", value: func(f *privateRouteFixture) string { return f.fx.UserID }},
+	"github-route-grants/{userId}":   {why: "a workspace member who receives a project route grant", value: func(f *privateRouteFixture) string { return f.fx.UserID }},
 	"collaborators/{userId}":         {why: "a user", value: func(f *privateRouteFixture) string { return f.fx.UserID }},
 	"sessions/{sessionId}":           {why: "a chat or agent-builder session, which only its creator reaches; a hidden project drops out of its runs' context instead"},
+	"xong-all/{batchId}":             {why: "a batch in the caller's own chat attention queue"},
 	"queued-tasks/{taskId}":          {why: "a run of the caller's own chat session"},
 	"draft-restores/{restoreId}":     {why: "a draft of the caller's own chat session"},
 	"wakeups/{wakeupId}":             {why: "a wakeup of the caller's own chat session"},
 	"pins/{itemType}":                {why: "the caller's own pin, removed without reading what it names"},
 	"pins/{itemId}":                  {why: "the caller's own pin, removed without reading what it names"},
 	"app-requests/{id}":              {why: "an app action request, answered only by the human it was raised for"},
+	"webhooks/{endpointId}":          {why: "a webhook endpoint within a workspace workflow"},
 	"connections/{id}":               {why: "an app or Composio connection"},
 	"connections/{connectionId}":     {why: "a VCS connection"},
 	"installations/{installationId}": {why: "a chat or VCS integration installation"},
@@ -134,7 +149,15 @@ var routeParamsOutsideProjects = map[string]outsideProjectParam{
 	"groups/{conversationId}":        {why: "a DingTalk group"},
 	"install/{sessionId}":            {why: "an integration install session"},
 	"logins/{loginId}":               {why: "a Weixin login session"},
-	"xong-all/{batchId}":             {why: "the caller's own chat attention done-all batch"},
+	"passkeys/{id}":                  {why: "the caller's own passkey credential"},
+	"browser-gateways/{gateway}":     {why: "a workspace browser gateway"},
+	"credentials/{credentialId}":     {why: "a credential owned by a workspace browser gateway"},
+	"browser-login-leases/{leaseId}": {why: "a workspace browser login lease"},
+	"browser-profiles/{profileId}":   {why: "a workspace browser profile"},
+	"repos/{repo}":                   {why: "a repository in the workspace CI watch configuration"},
+	"background-agents/{job}":        {why: "a background agent job owned by the caller's workspace"},
+	"protected-path-policies/{name}": {why: "a workspace protected-path policy"},
+	"provider-breakers/{provider}":   {why: "a workspace provider-breaker setting"},
 }
 
 // routePrefixesNotProbed are route trees a member session cannot probe, each
@@ -149,8 +172,17 @@ var routePrefixesNotProbed = map[string]string{
 // privateProjectRoutesNotProbed lists routes ("METHOD pattern") declaring a
 // project-scoped parameter that the probe cannot judge, each with the reason.
 var privateProjectRoutesNotProbed = map[string]string{
-	"GET /api/attachments/{id}/signed-download": "the signed URL is the credential, not a session; it is minted only by the attachment routes probed here",
-	"POST /api/projects/{id}/join":              "the workspace owner's way into a private project they cannot see; TestWorkspaceOwnerJoinsPrivateProject covers who may call it",
+	"GET /api/attachments/{id}/signed-download":              "the signed URL is the credential, not a session; it is minted only by the attachment routes probed here",
+	"POST /api/issues/{id}/agent-decisions/rely":             "task-token-only route; member sessions are denied before project visibility is checked",
+	"POST /api/issues/{id}/design-verdicts":                  "task-token-only route; member sessions are denied before project visibility is checked",
+	"POST /api/projects/{id}/join":                           "the workspace owner's way into a private project they cannot see; TestWorkspaceOwnerJoinsPrivateProject covers who may call it",
+	"GET /api/projects/{id}/github-route-grants":             "workspace owners and admins manage route grants for projects in their workspace, including private projects",
+	"PUT /api/projects/{id}/github-route-grants/{userId}":    "workspace owners and admins manage route grants for projects in their workspace, including private projects",
+	"DELETE /api/projects/{id}/github-route-grants/{userId}": "workspace owners and admins manage route grants for projects in their workspace, including private projects",
+	"POST /api/issues/{id}/run-budget":                       "removed route always returns 410 before loading the issue; the replacement request route is human-only",
+	"POST /api/issues/{id}/run-budget/top-up":                "removed route always returns 410 before loading the issue; the replacement request route is human-only",
+	"GET /api/decisions/{id}/state":                          "decisions:read owner-PAT-only route; member sessions are denied before project visibility is checked",
+	"POST /api/decisions/feed/{id}/ack":                      "decisions:feed owner-PAT-only route; member sessions are denied before project visibility is checked",
 }
 
 // privateRouteRequest shapes the probe for a route an empty request cannot
@@ -162,15 +194,37 @@ type privateRouteRequest struct {
 }
 
 var privateProjectRouteRequests = map[string]privateRouteRequest{
+	"POST /api/projects/{id}/wakeup-definitions/": {body: func(*privateRouteFixture, string) string {
+		return `{"revision":0,"config":{"v":1,"enabled":true,"trigger":{"kind":"event","events":["comment.created"]},"instruction":"probe"}}`
+	}},
+	"POST /api/projects/{id}/wakeup-definitions/preview": {body: func(*privateRouteFixture, string) string {
+		return `{"rule_key":"child_done","config":{"v":1,"enabled":true,"trigger":{"kind":"event","events":["comment.created"]},"instruction":"probe"}}`
+	}},
 	"POST /api/issues/{id}/labels": {body: func(f *privateRouteFixture, _ string) string {
 		return fmt.Sprintf(`{"label_id":%q}`, f.shared.labelID)
 	}},
 	"PUT /api/issues/{id}/metadata/{key}": {body: func(*privateRouteFixture, string) string { return `{"value":"probe"}` }},
+	"PUT /api/issues/{id}/preset":         {body: func(*privateRouteFixture, string) string { return `{"name":"base"}` }},
 	"POST /api/comments/{commentId}/sub-issues": {body: func(f *privateRouteFixture, _ string) string {
 		return fmt.Sprintf(`{"mode":"manual","capture_token":%q,"issue":{"title":"Probe sub-issue"}}`, f.captureToken())
 	}},
 	"POST /api/tasks/{taskId}/retry-source-context": {params: map[string]privateRouteResolver{
 		"tasks/{taskId}": func(f *privateRouteFixture, caller string) string { return f.quickCreateRun(caller) },
+	}},
+	"POST /api/decisions/{id}/supersede": {body: func(*privateRouteFixture, string) string {
+		return fmt.Sprintf(`{"by_decision_id":%q,"reason":"probe"}`, uuid.NewString())
+	}},
+	"POST /api/decision-requests/{id}/class": {body: func(*privateRouteFixture, string) string {
+		return `{"escalation_class":"spend"}`
+	}},
+	"POST /api/decision-requests/{id}/discuss": {body: func(*privateRouteFixture, string) string {
+		return `{"message":"probe"}`
+	}},
+	"POST /api/decision-requests/{id}/revoke": {body: func(*privateRouteFixture, string) string {
+		return `{"reason":"probe"}`
+	}},
+	"POST /api/github/intake/revisions/{id}/approve": {body: func(*privateRouteFixture, string) string {
+		return `{"snapshot_hash":"probe"}`
 	}},
 }
 
@@ -360,6 +414,83 @@ func (f *privateRouteFixture) inboxItem(caller string) string {
 	})
 }
 
+func (f *privateRouteFixture) decisionChatSession(caller string) string {
+	return f.once("decisionChatSession:"+caller, func() string {
+		return f.fx.Insert(f.t, "chat_session", dbfx.Cols{
+			"workspace_id": f.fx.WorkspaceID, "agent_id": f.shared.agentID, "creator_id": caller,
+			"title": "Private route probe decision lane", "status": "active",
+		})
+	})
+}
+
+func (f *privateRouteFixture) decisionRequest(caller string) string {
+	return f.once("decisionRequest:"+caller, func() string {
+		return f.fx.Insert(f.t, "decision_request", dbfx.Cols{
+			"workspace_id": f.fx.WorkspaceID, "issue_id": f.issue(), "asking_agent_id": f.shared.agentID,
+			"human_user_id": caller, "chat_session_id": f.decisionChatSession(caller),
+			"issue_comment_id": f.comment(), "ask": "Private route probe decision",
+			"escalation_class": "reversible", "status": "open", "origin": "asked",
+		})
+	})
+}
+
+func (f *privateRouteFixture) decisionAnswer(caller string) string {
+	return f.once("decisionAnswer:"+caller, func() string {
+		return f.fx.Insert(f.t, "decision_answer", dbfx.Cols{
+			"decision_request_id": f.decisionRequest(caller), "answered_by_user_id": caller,
+			"answer_source": "card", "chat_message_ids": dbfx.Raw("'{}'::uuid[]"),
+			"content_snapshot": "Private route probe answer", "effective_at": dbfx.Raw("now()"),
+		})
+	})
+}
+
+func (f *privateRouteFixture) decisionAction(caller string) string {
+	return f.once("decisionAction:"+caller, func() string {
+		return f.fx.Insert(f.t, "decision_action", dbfx.Cols{
+			"workspace_id": f.fx.WorkspaceID, "decision_request_id": f.decisionRequest(caller),
+			"action_type": "agent.pause", "action_version": 1,
+			"params": dbfx.Raw("'{}'::jsonb"), "payload_sha256": strings.Repeat("a", 64),
+			"expires_at": dbfx.Raw("now() + interval '1 hour'"), "state": "pending",
+			"requested_by_agent_id": f.shared.agentID,
+		})
+	})
+}
+
+func (f *privateRouteFixture) decisionActionBatch(caller string) string {
+	return f.once("decisionActionBatch:"+caller, func() string {
+		batchID := uuid.NewString()
+		reqID := f.fx.Insert(f.t, "decision_request", dbfx.Cols{
+			"workspace_id": f.fx.WorkspaceID, "issue_id": f.issue(), "asking_agent_id": f.shared.agentID,
+			"human_user_id": caller, "chat_session_id": f.decisionChatSession(caller),
+			"issue_comment_id": f.comment(), "ask": "Private route probe batch decision",
+			"escalation_class": "reversible", "status": "open", "origin": "asked",
+			"kind": "action", "batch_id": batchID,
+		})
+		f.fx.Insert(f.t, "decision_action", dbfx.Cols{
+			"workspace_id": f.fx.WorkspaceID, "decision_request_id": reqID,
+			"action_type": "agent.pause", "action_version": 1,
+			"params": dbfx.Raw("'{}'::jsonb"), "payload_sha256": strings.Repeat("b", 64),
+			"expires_at": dbfx.Raw("now() + interval '1 hour'"), "state": "pending",
+			"requested_by_agent_id": f.shared.agentID,
+		})
+		return batchID
+	})
+}
+
+func (f *privateRouteFixture) githubRevision() string {
+	return f.once("githubRevision", func() string {
+		return f.fx.Insert(f.t, "github_webhook_revision", dbfx.Cols{
+			"workspace_id": f.fx.WorkspaceID, "installation_id": 1, "repository_id": 1,
+			"pull_request_id": f.pullRequest(), "pr_number": 1,
+			"object_kind": "issue_comment", "object_id": 9001,
+			"body_hash": strings.Repeat("a", 64), "event": "issue_comment", "action": "created",
+			"sender_id": 42, "author_id": 42, "author_login": "probe", "author_type": "User",
+			"head_sha": strings.Repeat("b", 40), "review_state": "",
+			"state": "unsigned", "reason": "unsigned_webhook",
+		})
+	})
+}
+
 // captureToken is a current sub-issue capture of the private comment.
 func (f *privateRouteFixture) captureToken() string {
 	return f.once("captureToken", func() string {
@@ -452,6 +583,10 @@ func TestEveryRouteByProjectObjectIDHidesPrivateProjects(t *testing.T) {
 	fx.WorkspaceID = fx.Workspace(t, "Private project routes", "private-routes-"+uuid.NewString())
 	fx.Member(t, fx.WorkspaceID, fx.UserID, "owner")
 	// The insider's control calls create rows no fixture names.
+	fx.Cleanup(t, `DELETE FROM decision_action WHERE workspace_id = $1`, fx.WorkspaceID)
+	fx.Cleanup(t, `DELETE FROM decision_request WHERE workspace_id = $1`, fx.WorkspaceID)
+	fx.Cleanup(t, `DELETE FROM chat_session WHERE workspace_id = $1`, fx.WorkspaceID)
+	fx.Cleanup(t, `DELETE FROM github_webhook_revision WHERE workspace_id = $1`, fx.WorkspaceID)
 	fx.Cleanup(t, `DELETE FROM project WHERE workspace_id = $1`, fx.WorkspaceID)
 	fx.Cleanup(t, `DELETE FROM autopilot WHERE workspace_id = $1`, fx.WorkspaceID)
 	fx.Cleanup(t, `DELETE FROM issue WHERE workspace_id = $1`, fx.WorkspaceID)
@@ -463,7 +598,15 @@ func TestEveryRouteByProjectObjectIDHidesPrivateProjects(t *testing.T) {
 		email := "private-routes-" + uuid.NewString() + "@example.test"
 		id := fx.User(t, name, email)
 		fx.Member(t, fx.WorkspaceID, id, "admin")
-		token, err := generateTestJWT(id, email, name)
+		token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+			"sub":   id,
+			"email": email,
+			"name":  name,
+			"amr":   "interactive",
+			"sid":   uuid.NewString(),
+			"exp":   time.Now().Add(72 * time.Hour).Unix(),
+			"iat":   time.Now().Unix(),
+		}).SignedString(auth.JWTSecret())
 		if err != nil {
 			t.Fatalf("sign %s token: %v", name, err)
 		}

@@ -145,6 +145,40 @@ func TestArgsMountsByConstruction(t *testing.T) {
 	}
 }
 
+func TestArgsBindManagedProviderHomesAndRejectDeniedCodexHome(t *testing.T) {
+	ly := newLayout(t)
+	spec := ly.spec("true")
+	spec.CodexHome = filepath.Join(filepath.Dir(ly.work), "codex-home")
+	spec.ClaudeConfigDir = filepath.Join(filepath.Dir(ly.work), "claude-config")
+	for _, p := range []string{spec.CodexHome, spec.ClaudeConfigDir} {
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args, err := newLauncher().Args(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{spec.CodexHome, spec.ClaudeConfigDir} {
+		if !hasTriple(args, "--bind", p, p) {
+			t.Errorf("missing writable bind for %s in %v", p, args)
+		}
+	}
+	spec.CodexHome = filepath.Join(os.Getenv("HOME"), ".codex")
+	if _, err := newLauncher().Args(spec); err == nil || !strings.Contains(err.Error(), "never-mounted") {
+		t.Fatalf("denied CODEX_HOME error = %v", err)
+	}
+}
+
+func hasTriple(args []string, a, b, c string) bool {
+	for i := 0; i+2 < len(args); i++ {
+		if args[i] == a && args[i+1] == b && args[i+2] == c {
+			return true
+		}
+	}
+	return false
+}
+
 func TestArgsKeepEnvValuesOutOfArgv(t *testing.T) {
 	ly := newLayout(t)
 	spec := ly.spec("true")

@@ -1381,6 +1381,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		} else if install, installErr := weixin.NewInstallService(queries, pool, box); installErr != nil {
 			slog.Error("weixin: install service setup failed", "error", installErr)
 		} else {
+			install.SetAuditHooks(h.WeixinInstallAuditHook(), h.WeixinRevokeAuditHook())
 			outbound := weixin.NewOutbound(queries, box, slog.Default())
 			media := weixin.NewMediaResolver(nil, nil)
 			if store != nil {

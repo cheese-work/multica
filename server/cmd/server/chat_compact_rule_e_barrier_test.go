@@ -274,8 +274,8 @@ func TestRuleE_BarrierCompactBesideOtherAgentsInFlightClaim(t *testing.T) {
 	// The settled caller is refused before the handler takes the DM lock (401 at
 	// GetTaskTokenByHash for terminal tasks per #11378, or 403/409 in handler),
 	// so the compact does not wait and must not change the DM either way.
-	if code, body := postCompact(t, fx.token, "x"); code != http.StatusUnauthorized && code != http.StatusConflict && code != http.StatusForbidden {
-		t.Fatalf("compact beside a parked claim = %d %s, want 401, 403 or 409", code, body)
+	if code, body := postCompact(t, fx.token, "x"); code != http.StatusUnauthorized {
+		t.Fatalf("compact with a settled caller token beside a parked claim = %d %s, want 401", code, body)
 	}
 	release()
 	if !<-claimed {
