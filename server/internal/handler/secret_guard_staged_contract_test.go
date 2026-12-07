@@ -3,11 +3,15 @@
 package handler
 
 import (
+	"bytes"
 	"encoding/base64"
+	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/multica-ai/multica/server/internal/entitlement"
 	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
@@ -214,6 +218,49 @@ func TestSecretGuardUploadRevisionCredentialContract(t *testing.T) {
 	store.mu.Unlock()
 	if storedObjects != 1 {
 		t.Errorf("stored objects after refused replacement = %d, want original only", storedObjects)
+	}
+}
+
+func TestSecretGuardUploadCredentialRefusedBeforeQuotaContract(t *testing.T) {
+	workspaceID, _ := storageLimitWorkspace(t, 0)
+	quota := useStorageLimit(t, workspaceID, entitlement.ActionEnforce, 0)
+	store := useMockStorage(t)
+	credential := "ghp_" + strings.Repeat("q", 36)
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile("file", "notes.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write([]byte("credential: " + credential)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/upload-file", &body)
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	request.Header.Set("X-User-ID", testUserID)
+	request.Header.Set("X-Workspace-ID", workspaceID)
+	beforeRows := attachmentCount(t, workspaceID)
+	response := testutil.Call(t, testHandler.UploadFile, request)
+	if response.Code != http.StatusUnprocessableEntity || strings.Contains(response.Body.String(), credential) {
+		t.Errorf("credential upload under zero-byte quota = %d %s, want safe 422", response.Code, safeSecretGuardResponse(response.Body.String(), credential))
+	}
+	if got := attachmentCount(t, workspaceID); got != beforeRows {
+		t.Errorf("attachments after credential refusal = %d, want unchanged %d", got, beforeRows)
+	}
+	store.mu.Lock()
+	storedObjects := len(store.files)
+	store.mu.Unlock()
+	if storedObjects != 0 {
+		t.Errorf("stored objects after credential refusal = %d, want 0", storedObjects)
+	}
+	if got := storageOverageOf(t, workspaceID); got.enforced != 0 {
+		t.Errorf("quota overage after credential refusal = %+v, want no quota admission", got)
+	}
+	if got := quota.Calls(); len(got) != 0 {
+		t.Errorf("quota service called before credential refusal: %+v", got)
 	}
 }
 

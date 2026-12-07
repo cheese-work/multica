@@ -523,6 +523,29 @@ exited 1 as expected. The real handler returned 200, created a second row and
 object; the original attachment SHA-256 remained unchanged. Diagnostics
 contained no generated credential. Quota accounting remains NOT-RUN.
 
+### Run slice 12: upload refusal before quota admission
+
+Outcome: add an opt-in upload contract that places a generated credential on
+the request while storage quota is enforced at zero bytes.
+
+Check: call the real `UploadFile` handler with the quota stub enabled and read
+the response, attachment count, storage object count and quota overage record.
+
+Pass: credential refusal returns safe 422 before quota admission, creates no
+attachment or object, and records no quota overage. Current behavior is
+expected-red; this does not implement the guard.
+
+Evidence: focused test selector and exit, safe diagnostics, effect readbacks,
+diff check and candidate SHA. This is one local X99 contract case.
+
+Result: `go test -tags=secretguard_contract ./internal/handler -run
+'^TestSecretGuardUploadCredentialRefusedBeforeQuotaContract$' -count=1`
+compiled and exited 1 as expected. The real upload handler returned storage
+limit 403 before credential refusal; the quota stub observed two calls and
+one enforced overage. Attachment count stayed unchanged and no object was
+stored. The response contained no generated credential. The contract's safe
+422 and zero-quota-call assertions remain unmet; this is expected-red only.
+
 ### Staged generic workspace-update contract
 
 `TestSecretGuardUpdateWorkspaceCredentialContract` submits a generated
