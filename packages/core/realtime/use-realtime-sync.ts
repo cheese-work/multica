@@ -103,6 +103,7 @@ import {
   patchChatMessageInCaches,
   removeChatMessageFromCaches,
   upsertChatMessageToCaches,
+  type ChatMessageIds,
 } from "../chat/message-cache";
 
 export { removeChatMessageFromCaches };
@@ -2099,7 +2100,8 @@ export function useRealtimeSync(
 
         const pageKey = chatKeys.messagesPage(session.id);
         const page = qc.getQueryData<InfiniteData<ChatMessagesPage>>(pageKey);
-        if (page && !page.pages.some((item) => item.messages.some((message) => message.id === lastMessage.id))) {
+        const ids = qc.getQueryData<ChatMessageIds>(chatKeys.messageIds(session.id));
+        if (page && (ids?.unreconciledUpsert || !page.pages.some((item) => item.messages.some((message) => message.id === lastMessage.id)))) {
           qc.invalidateQueries({ queryKey: pageKey });
         }
 
