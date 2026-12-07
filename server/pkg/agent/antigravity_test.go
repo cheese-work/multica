@@ -1630,7 +1630,7 @@ func TestAntigravitySettledReplyRecovery(t *testing.T) {
 		name, script, status, output string
 		timeout                      time.Duration
 	}{
-		{"hang", start + "\n" + answer + "\nsleep 5", "completed", "First.", 10 * time.Second},
+		{"hang", start + "\n" + answer + "\nsleep 5", "completed", "First.", 3 * time.Second},
 		{"tool", start + "\n" + answer + `
 sleep 0.05
 printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"test"}}'
