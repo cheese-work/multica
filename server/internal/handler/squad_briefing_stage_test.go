@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/stagequeue"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -56,9 +57,9 @@ func TestSquadLeaderBriefingRoutesIdleMemberToQueuedPR(t *testing.T) {
 		t.Fatalf("no stage is full, briefing has a Stage Queue section:\n%s", got)
 	}
 
-	// Review stage, N = 2: two PRs run, the third was refused and waits.
-	for _, title := range []string{"PR A", "PR B"} {
-		dbfx.Task(t, owner, testutil.Cols{"issue_id": reviewPR(t, owner, title), "status": "running", "runtime_id": rt})
+	// Review stage at full default capacity: N PRs run, the next was refused and waits.
+	for i := 0; i < stagequeue.DefaultLimits().For(stagequeue.StageReview); i++ {
+		dbfx.Task(t, owner, testutil.Cols{"issue_id": reviewPR(t, owner, fmt.Sprintf("PR %d", i)), "status": "running", "runtime_id": rt})
 	}
 	// PR C sits under an epic assigned to this squad. PR D is another team's:
 	// a member of this squad only helped on it as a guest.
@@ -120,8 +121,8 @@ func TestClaim_LeaderTaskOnFullStage_GetsQueuedPRDispatch(t *testing.T) {
 	owner := dbfx.Agent(t, "Stage claim reviewer", rt)
 	member := dbfx.Agent(t, "Stage claim author", rt)
 	addAgentMember(t, util.MustParseUUID(fx.SquadID), member, "dev")
-	for _, title := range []string{"PR A", "PR B"} {
-		dbfx.Task(t, owner, testutil.Cols{"issue_id": reviewPR(t, owner, title), "status": "running", "runtime_id": rt})
+	for i := 0; i < stagequeue.DefaultLimits().For(stagequeue.StageReview); i++ {
+		dbfx.Task(t, owner, testutil.Cols{"issue_id": reviewPR(t, owner, fmt.Sprintf("PR %d", i)), "status": "running", "runtime_id": rt})
 	}
 	queued := squadOwnedPR(t, owner, "PR C", util.MustParseUUID(fx.SquadID))
 	if err := testHandler.Queries.MarkStageWaiting(ctx, db.MarkStageWaitingParams{

@@ -300,7 +300,9 @@ func TestSettingsPatchApproveRefusals(test *testing.T) {
 	test.Run("preview digest absent", func(test *testing.T) {
 		request, _ := requestSettings(test, http.StatusCreated, patch, nil)
 		makeApproverOwner(test, request.action, "owner")
-		mustContain(test, request.action.approve(test, withVerifier(acceptingVerifier), request.action.claim(test, map[string]string{}), http.StatusConflict), "preview_required")
+		claim := request.action.claim(test, map[string]string{})
+		delete(claim, "preview_sha256")
+		mustContain(test, request.action.approve(test, withVerifier(acceptingVerifier), claim, http.StatusConflict), "preview_required")
 		request.assertNotApplied(test)
 	})
 	test.Run("no valid passkey assertion", func(test *testing.T) {

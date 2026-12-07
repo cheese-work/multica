@@ -53,6 +53,7 @@ LEFT JOIN agent source ON source.id=w.filter_agent_id AND source.workspace_id=w.
   AND (sqlc.narg('hidden_project_ids')::uuid[] IS NULL OR NOT (COALESCE(i.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY(sqlc.narg('hidden_project_ids')::uuid[])))
   AND i.status NOT IN ('done','cancelled')
   AND NOT EXISTS(SELECT 1 FROM issue_status s WHERE s.workspace_id=i.workspace_id AND s.key=i.status AND s.category IN ('done','closed'))
+  AND NOT EXISTS(SELECT 1 FROM project pp WHERE pp.id=i.project_id AND pp.workspace_id=i.workspace_id AND pp.status IN ('paused','cancelled','completed'))
 )
 SELECT issue_id,id,agent_id,agent_name,kind,mode,event_types,filter_actor_type,filter_actor_id,filter_actor_name,filter_task_id,filter_agent_name,interval_seconds,cron_expression,timezone,next_fire_at,condition,active_count,event_count
 FROM ranked WHERE rank<=3 ORDER BY issue_id,rank;
@@ -77,6 +78,31 @@ WHERE issue_id= @issue_id AND disabled_at IS NULL AND system_rule IS NULL AND fo
 UPDATE agent_task_queue SET status='cancelled',completed_at=now(),error='Issue closed; wakeup disabled'
 WHERE agent_task_queue.issue_id= @issue_id AND context->>'wakeup_id' IS NOT NULL AND status IN ('queued','deferred') AND started_at IS NULL
  AND NOT EXISTS(SELECT 1 FROM issue_wakeup w WHERE w.id::text=agent_task_queue.context->>'wakeup_id' AND w.followup_instance_id IS NOT NULL) RETURNING *;
+-- name: RetireOutgoingStepWakeups :many
+-- CHE-11108: when an issue leaves todo/in_progress into review/approved/closed,
+-- disable non-observe author wakeups created during the outgoing step that
+-- target an agent other than the new assignee and carry no cross-step
+-- condition (until_status / until_issue / PR conflicts or merged watch).
+UPDATE issue_wakeup
+SET enabled=false,disabled_at=clock_timestamp(),paused_reason=NULL,next_fire_at=NULL,last_error='retired_on_step_change',updated_at=clock_timestamp()
+WHERE issue_id= @issue_id
+  AND (enabled OR paused_reason IS NOT NULL)
+  AND disabled_at IS NULL AND timed_out_at IS NULL
+  AND system_rule IS NULL AND followup_instance_id IS NULL
+  AND COALESCE(purpose,'')<>'observe'
+  AND workflow_step IN ('todo','in_progress')
+  AND agent_id IS DISTINCT FROM sqlc.narg('new_assignee_agent_id')::uuid
+  AND NOT (condition IS NOT NULL AND (
+    (condition->>'type'='issue_field' AND condition->>'field'='status')
+    OR condition->>'type'='other_issue'
+    OR (condition->>'type'='pull_request' AND condition->>'event' IN ('conflicts','merged'))
+  ))
+RETURNING id;
+-- name: CancelUnstartedRetiredWakeupTasks :many
+UPDATE agent_task_queue SET status='cancelled',completed_at=now(),error= @reason::text
+WHERE issue_id= @issue_id AND context->>'wakeup_id'=ANY(@wakeup_ids::text[])
+  AND status IN ('queued','deferred') AND started_at IS NULL
+RETURNING *;
 -- name: ListInputWakeups :many
 -- Scheduler lane 1: rules with unprocessed inputs (subscribed events,
 -- condition hints, "wake now"). Deliberately not filtered by enabled: a once
@@ -89,6 +115,8 @@ WHERE w.id IN (SELECT r.wakeup_id FROM issue_wakeup_receipt r WHERE r.processed_
   AND NOT (w.id = ANY(@skip_ids::uuid[]))
   -- An instance a full aggregate counter delayed waits for its retry time.
   AND (w.aggregate_retry_at IS NULL OR w.aggregate_retry_at<=now())
+  -- Inactive and paused projects freeze their issues' wakeups until resumed (CHE-11089).
+  AND NOT EXISTS(SELECT 1 FROM issue ip JOIN project pp ON pp.id=ip.project_id AND pp.workspace_id=ip.workspace_id WHERE ip.id=w.issue_id AND pp.status IN ('paused','cancelled','completed'))
 ORDER BY w.updated_at,w.id LIMIT @row_limit;
 -- name: ListDueWakeups :many
 -- Scheduler lane 2: schedules, deadlines and condition checks that are due.
@@ -112,6 +140,8 @@ WHERE (sqlc.narg('workspace_ids')::uuid[] IS NULL OR w.workspace_id = ANY(sqlc.n
   AND NOT (w.id = ANY(@skip_ids::uuid[]))
   -- An instance a full aggregate counter delayed waits for its retry time.
   AND (w.aggregate_retry_at IS NULL OR w.aggregate_retry_at<=now())
+  -- Inactive and paused projects freeze their issues' wakeups without rolling next_fire_at (CHE-11089).
+  AND NOT EXISTS(SELECT 1 FROM issue ip JOIN project pp ON pp.id=ip.project_id AND pp.workspace_id=ip.workspace_id WHERE ip.id=w.issue_id AND pp.status IN ('paused','cancelled','completed'))
  -- A paused workspace (CHE-1727) is only scanned for what the pause settles:
  -- inputs to drop and recurring slots to skip. Overdue one-shots and conditions
  -- wait for the resume without crowding the bounded batch.
@@ -150,6 +180,7 @@ WITH groups AS (
  FROM issue_wakeup_receipt r JOIN issue_wakeup w ON w.id=r.wakeup_id
  WHERE r.processed_at IS NULL
   AND (sqlc.narg('workspace_ids')::uuid[] IS NULL OR w.workspace_id = ANY(sqlc.narg('workspace_ids')::uuid[]))
+  AND NOT EXISTS(SELECT 1 FROM issue ip JOIN project pp ON pp.id=ip.project_id AND pp.workspace_id=ip.workspace_id WHERE ip.id=w.issue_id AND pp.status IN ('paused','cancelled','completed'))
  GROUP BY 1,2,3,4,5,6
 )
 SELECT g.wakeup_id, g.issue_id, g.system_rule, g.reserved, g.own_claimed, g.user_waiting, g.oldest, g.inputs FROM groups g

@@ -5188,7 +5188,7 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
               // delegate to (one singleton menu, not one per row).
               <IssueContextMenuProvider>
               <IssueSurfaceSelectionProvider selection={subIssueSelection}>
-              <div className="mt-10 group/sub-issues">
+              <div className="mt-10 group/sub-issues" data-issue-scroll-anchor="sub-issues">
                 {/* Header */}
                 <div className="flex items-center gap-2 mb-2">
                   <button
@@ -5485,7 +5485,6 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
                         : openAtLandingIndex >= 0
                           ? { initialTopMostItemIndex: { index: openAtLandingIndex, align: "start" as const, offset: -16 } }
                           : {})}
-                      initialScrollTop={scrollAnchorIndex >= 0 || openAtLandingIndex >= 0 ? undefined : restoredScrollTop}
                       defaultItemHeight={TIMELINE_ROW_ESTIMATED_HEIGHT}
                       increaseViewportBy={{ top: 800, bottom: 800 }}
                       computeItemKey={(_i, item) => timelineItemKey(item)}

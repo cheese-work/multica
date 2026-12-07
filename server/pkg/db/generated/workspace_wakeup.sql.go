@@ -31,7 +31,8 @@ WITH base AS MATERIALIZED (
   COALESCE((w.created_by= $2::uuid OR $3::boolean),false) AS can_manage,
   COALESCE(r.active_runs,0)::int AS active_runs,
   (CASE WHEN w.source_task_id IS NOT NULL THEN 'agent' ELSE 'member' END)::text AS source,
-  NULL::text AS rule,NULL::int AS system_stage,NULL::text AS target_type,NULL::int AS system_remaining
+  NULL::text AS rule,NULL::int AS system_stage,NULL::text AS target_type,NULL::int AS system_remaining,
+  EXISTS(SELECT 1 FROM project pp WHERE pp.id=i.project_id AND pp.workspace_id=i.workspace_id AND pp.status='paused') AS project_paused
  FROM issue_wakeup w
  JOIN workspace ws ON ws.id=w.workspace_id
  JOIN issue i ON i.id=w.issue_id AND i.workspace_id=w.workspace_id
@@ -65,7 +66,8 @@ LEFT JOIN "user" actor_user ON actor_user.id=actor_member.user_id
   false,NULL::text,
   NULL::uuid,NULL::text,
   false,true,COALESCE(sr.active_runs,0)::int,
-  'system',w.system_rule,ch.stage,p.assignee_type,ch.remaining
+  'system',w.system_rule,ch.stage,p.assignee_type,ch.remaining,
+  EXISTS(SELECT 1 FROM project pp WHERE pp.id=p.project_id AND pp.workspace_id=p.workspace_id AND pp.status='paused') AS project_paused
  FROM issue_wakeup w
  JOIN issue p ON p.id=w.issue_id AND p.workspace_id=w.workspace_id
  JOIN workspace ws ON ws.id=p.workspace_id
@@ -94,20 +96,21 @@ LEFT JOIN "user" actor_user ON actor_user.id=actor_member.user_id
   AND p.status NOT IN ('done','cancelled')
   AND NOT EXISTS(SELECT 1 FROM issue_status s WHERE s.workspace_id=p.workspace_id AND s.key=p.status AND s.category IN ('done','closed'))
 ), classified AS (
- SELECT id, issue_id, issue_title, issue_identifier, agent_id, agent_name, kind, mode, event_types, filter_actor_type, filter_actor_id, filter_actor_name, filter_agent_id, filter_agent_name, filter_task_id, interval_seconds, cron_expression, timezone, next_fire_at, enabled, revision, disabled_at, last_task_id, last_error, created_at, expires_at, expiry_seconds, on_timeout, timed_out_at, condition, max_fires, fire_count, paused_reason, default_rule_key, created_by_agent, created_by_name, source_agent_id, source_agent_name, issue_closed, can_manage, active_runs, source, rule, system_stage, target_type, system_remaining,CASE WHEN (enabled AND NOT issue_closed) OR active_runs>0 THEN 'active'
+ SELECT id, issue_id, issue_title, issue_identifier, agent_id, agent_name, kind, mode, event_types, filter_actor_type, filter_actor_id, filter_actor_name, filter_agent_id, filter_agent_name, filter_task_id, interval_seconds, cron_expression, timezone, next_fire_at, enabled, revision, disabled_at, last_task_id, last_error, created_at, expires_at, expiry_seconds, on_timeout, timed_out_at, condition, max_fires, fire_count, paused_reason, default_rule_key, created_by_agent, created_by_name, source_agent_id, source_agent_name, issue_closed, can_manage, active_runs, source, rule, system_stage, target_type, system_remaining, project_paused,CASE WHEN NOT issue_closed AND project_paused AND active_runs=0 THEN 'paused'
+  WHEN (enabled AND NOT issue_closed) OR active_runs>0 THEN 'active'
   WHEN NOT issue_closed AND paused_reason IS NOT NULL THEN 'paused'
   WHEN NOT issue_closed AND (disabled_at IS NOT NULL OR source='system') THEN 'disabled' ELSE 'ended' END AS scope
  FROM base
 ), filtered AS (
- SELECT id, issue_id, issue_title, issue_identifier, agent_id, agent_name, kind, mode, event_types, filter_actor_type, filter_actor_id, filter_actor_name, filter_agent_id, filter_agent_name, filter_task_id, interval_seconds, cron_expression, timezone, next_fire_at, enabled, revision, disabled_at, last_task_id, last_error, created_at, expires_at, expiry_seconds, on_timeout, timed_out_at, condition, max_fires, fire_count, paused_reason, default_rule_key, created_by_agent, created_by_name, source_agent_id, source_agent_name, issue_closed, can_manage, active_runs, source, rule, system_stage, target_type, system_remaining, scope FROM classified WHERE ($6::text='all' OR scope= $6)
+ SELECT id, issue_id, issue_title, issue_identifier, agent_id, agent_name, kind, mode, event_types, filter_actor_type, filter_actor_id, filter_actor_name, filter_agent_id, filter_agent_name, filter_task_id, interval_seconds, cron_expression, timezone, next_fire_at, enabled, revision, disabled_at, last_task_id, last_error, created_at, expires_at, expiry_seconds, on_timeout, timed_out_at, condition, max_fires, fire_count, paused_reason, default_rule_key, created_by_agent, created_by_name, source_agent_id, source_agent_name, issue_closed, can_manage, active_runs, source, rule, system_stage, target_type, system_remaining, project_paused, scope FROM classified WHERE ($6::text='all' OR scope= $6)
   AND ($7::text='all' OR ($7='event' AND kind='event') OR ($7='at' AND kind='at') OR ($7='recurring' AND kind IN ('every','cron')))
   AND ($8::text='' OR source= $8)
   AND ($9::text='' OR agent_id::text= $9)
   AND ($10::text='' OR strpos(lower(issue_title||' '||issue_identifier||' '||agent_name),lower($10))>0)
 ), page AS (
- SELECT id, issue_id, issue_title, issue_identifier, agent_id, agent_name, kind, mode, event_types, filter_actor_type, filter_actor_id, filter_actor_name, filter_agent_id, filter_agent_name, filter_task_id, interval_seconds, cron_expression, timezone, next_fire_at, enabled, revision, disabled_at, last_task_id, last_error, created_at, expires_at, expiry_seconds, on_timeout, timed_out_at, condition, max_fires, fire_count, paused_reason, default_rule_key, created_by_agent, created_by_name, source_agent_id, source_agent_name, issue_closed, can_manage, active_runs, source, rule, system_stage, target_type, system_remaining, scope FROM filtered ORDER BY created_at DESC,id DESC LIMIT $12::int OFFSET $11::int
+ SELECT id, issue_id, issue_title, issue_identifier, agent_id, agent_name, kind, mode, event_types, filter_actor_type, filter_actor_id, filter_actor_name, filter_agent_id, filter_agent_name, filter_task_id, interval_seconds, cron_expression, timezone, next_fire_at, enabled, revision, disabled_at, last_task_id, last_error, created_at, expires_at, expiry_seconds, on_timeout, timed_out_at, condition, max_fires, fire_count, paused_reason, default_rule_key, created_by_agent, created_by_name, source_agent_id, source_agent_name, issue_closed, can_manage, active_runs, source, rule, system_stage, target_type, system_remaining, project_paused, scope FROM filtered ORDER BY created_at DESC,id DESC LIMIT $12::int OFFSET $11::int
 ), details AS (
- SELECT p.id, p.issue_id, p.issue_title, p.issue_identifier, p.agent_id, p.agent_name, p.kind, p.mode, p.event_types, p.filter_actor_type, p.filter_actor_id, p.filter_actor_name, p.filter_agent_id, p.filter_agent_name, p.filter_task_id, p.interval_seconds, p.cron_expression, p.timezone, p.next_fire_at, p.enabled, p.revision, p.disabled_at, p.last_task_id, p.last_error, p.created_at, p.expires_at, p.expiry_seconds, p.on_timeout, p.timed_out_at, p.condition, p.max_fires, p.fire_count, p.paused_reason, p.default_rule_key, p.created_by_agent, p.created_by_name, p.source_agent_id, p.source_agent_name, p.issue_closed, p.can_manage, p.active_runs, p.source, p.rule, p.system_stage, p.target_type, p.system_remaining, p.scope,r.status AS last_task_status,
+ SELECT p.id, p.issue_id, p.issue_title, p.issue_identifier, p.agent_id, p.agent_name, p.kind, p.mode, p.event_types, p.filter_actor_type, p.filter_actor_id, p.filter_actor_name, p.filter_agent_id, p.filter_agent_name, p.filter_task_id, p.interval_seconds, p.cron_expression, p.timezone, p.next_fire_at, p.enabled, p.revision, p.disabled_at, p.last_task_id, p.last_error, p.created_at, p.expires_at, p.expiry_seconds, p.on_timeout, p.timed_out_at, p.condition, p.max_fires, p.fire_count, p.paused_reason, p.default_rule_key, p.created_by_agent, p.created_by_name, p.source_agent_id, p.source_agent_name, p.issue_closed, p.can_manage, p.active_runs, p.source, p.rule, p.system_stage, p.target_type, p.system_remaining, p.project_paused, p.scope,r.status AS last_task_status,
   (SELECT count(*) FROM agent_task_queue t7 WHERE t7.context->>'wakeup_id'=p.id::text AND t7.issue_id=p.issue_id
     AND t7.created_at>now()-interval '7 days')::int AS runs_7d,
   CASE WHEN r.id IS NOT NULL THEN jsonb_build_object(
@@ -131,7 +134,7 @@ LEFT JOIN "user" actor_user ON actor_user.id=actor_member.user_id
  ) r ON true
 )
 SELECT jsonb_build_object(
- 'items',COALESCE((SELECT jsonb_agg(to_jsonb(details)-'created_at'-'scope' ORDER BY created_at DESC,id DESC) FROM details),'[]'::jsonb),
+ 'items',COALESCE((SELECT jsonb_agg(to_jsonb(details)-'created_at'-'scope'-'project_paused' ORDER BY created_at DESC,id DESC) FROM details),'[]'::jsonb),
  'total',(SELECT count(*) FROM filtered),
  'counts',jsonb_build_object('all',(SELECT count(*) FROM classified),'active',(SELECT count(*) FROM classified WHERE scope='active'),
   'paused',(SELECT count(*) FROM classified WHERE scope='paused'),

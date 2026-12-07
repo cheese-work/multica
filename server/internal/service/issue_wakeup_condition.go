@@ -368,7 +368,7 @@ func (s *IssueWakeupService) evaluateCondition(ctx context.Context, tx pgx.Tx, q
 					prRepos = append(prRepos, [2]string{repoOwner, repoName})
 				}
 			case "checks_finished":
-				if !githubChecks || held {
+				if !githubChecks || held || state == "closed" {
 					continue
 				}
 				missingSnapshot = missingSnapshot || head == ""
@@ -442,6 +442,9 @@ func (s *IssueWakeupService) evaluateCondition(ctx context.Context, tx pgx.Tx, q
 					prs = append(prs, map[string]any{"number": number, "provider": provider, "state": state})
 				}
 			case "checks_finished":
+				if state == "closed" {
+					continue
+				}
 				checks := ""
 				switch {
 				case failed > 0:

@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -23,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/agentpreset"
 	"github.com/multica-ai/multica/server/internal/analytics"
+	"github.com/multica-ai/multica/server/internal/attribution"
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/daemon/initctx"
 	"github.com/multica-ai/multica/server/internal/daemonws"
@@ -2156,6 +2158,14 @@ func (h *Handler) repairStaleCommentPlanIfNeeded(ctx context.Context, task *db.A
 		if err != nil || !trigger.DeletedAt.Valid {
 			return false, nil
 		}
+	} else if task.WorkflowStep.Valid ||
+		(task.TriggerEvidenceKind.Valid &&
+			task.TriggerEvidenceKind.String != string(attribution.EvidenceComment) &&
+			task.TriggerEvidenceKind.String != string(attribution.EvidenceDelegatedFailure)) {
+		// Assignment/step runs legitimately carry coalesced_comment_ids with a
+		// NULL trigger_comment_id (CHE-11109): they are not comment runs whose
+		// trigger was deleted.
+		return false, nil
 	}
 	if !task.IssueID.Valid {
 		return true, &claimBuildFailure{outcome: "error_stale_comment_plan", status: http.StatusInternalServerError, message: "comment task has no issue"}
@@ -2856,19 +2866,25 @@ func (h *Handler) rejectClaimOnWorkspaceMismatch(ctx context.Context, task *db.A
 }
 
 // remoteMCPDaemonTokenForClaim prepares the short-lived credential the daemon
-// uses to resolve write-only Remote MCP secrets for this task. The raw token is
-// returned only in the claim response; its hash is committed atomically with
-// the task-scoped agent token by FinalizeTaskClaim.
+// uses to resolve Remote MCP secrets or request broker tokens. The raw token
+// stays in the claim response; FinalizeTaskClaim commits its hash atomically
+// with the task-scoped agent token.
 func remoteMCPDaemonTokenForClaim(resp AgentTaskResponse, runtime db.AgentRuntime) (string, []db.CreateDaemonTokenParams, error) {
-	if len(resp.RemoteMCPConnections) == 0 {
+	var metadata struct {
+		Sandbox protocol.DaemonSandboxState `json:"daemon_sandbox"`
+	}
+	brokerReady := strings.TrimSpace(os.Getenv("MULTICA_GITHUB_TOKEN_SOURCE")) == "on" &&
+		json.Unmarshal(runtime.Metadata, &metadata) == nil && metadata.Sandbox.Mode == "on" &&
+		metadata.Sandbox.Isolated && metadata.Sandbox.Broker == "ready"
+	if len(resp.RemoteMCPConnections) == 0 && !brokerReady {
 		return "", nil, nil
 	}
 	if !runtime.DaemonID.Valid || strings.TrimSpace(runtime.DaemonID.String) == "" {
-		return "", nil, errors.New("runtime daemon_id is required for Remote MCP")
+		return "", nil, errors.New("runtime daemon_id is required for daemon credential")
 	}
 	raw, err := auth.GenerateDaemonToken()
 	if err != nil {
-		return "", nil, fmt.Errorf("generate Remote MCP daemon token: %w", err)
+		return "", nil, fmt.Errorf("generate daemon credential: %w", err)
 	}
 	return raw, []db.CreateDaemonTokenParams{{
 		TokenHash:   auth.HashToken(raw),
@@ -3111,6 +3127,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		}
 	}
 	supportsCoalescedComments := requestHasClientCapability(r, protocol.DaemonCapabilityCoalescedCommentsV1)
+	supportsStepCoalescedComments := supportsCoalescedComments && requestHasClientCapability(r, protocol.DaemonCapabilityStepCoalescedCommentsV1)
 	// Empty-but-non-nil so pgx persists '{}' rather than NULL for tasks without
 	// comment input. Comment tasks replace this with the ids actually embedded
 	// in the capability-aware response built below.
@@ -3606,10 +3623,11 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		// first prefix of additional comments; overflow is reconciled later.
 		// Workspace-scoped load (MUL-4252) so a foreign comment UUID resolves to
 		// "missing" instead of leaking another tenant's text into the prompt.
+		isStepRun := !task.TriggerCommentID.Valid || task.TriggerKind.String == "status_handoff"
 		plannedCommentIDs := append([]pgtype.UUID{}, task.CoalescedCommentIds...)
-		if task.TriggerKind.String == "status_handoff" {
-			// The step prompt renders no coalesced comment (CHE-9605), so none is
-			// embedded or receipted; completion reconcile replays each one.
+		if isStepRun && !supportsStepCoalescedComments {
+			// Older daemons render no coalesced comment on step prompts (CHE-9605),
+			// so none is embedded or receipted; completion reconcile replays each one.
 			plannedCommentIDs = nil
 		}
 		if task.TriggerCommentID.Valid {
@@ -3625,7 +3643,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 				break
 			}
 		}
-		if task.TriggerCommentID.Valid && triggerLoaded {
+		if (task.TriggerCommentID.Valid && triggerLoaded) || (!task.TriggerCommentID.Valid && supportsStepCoalescedComments && len(loadedComments) > 0) {
 			deliveredComments = selectCommentDelivery(
 				loadedComments,
 				triggerCommentID,
@@ -3745,12 +3763,12 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			// understand, then hide the structured fields to avoid duplicate prompt
 			// sections in intermediate daemons that understand them but do not yet
 			// advertise the capability.
-			if len(resp.CoalescedComments) > 0 || (resp.TriggerCommentContent == "" && len(deliveredComments) > 0) {
+			if !isStepRun && (len(resp.CoalescedComments) > 0 || (resp.TriggerCommentContent == "" && len(deliveredComments) > 0)) {
 				resp.TriggerCommentContent = formatLegacyCommentBundle(deliveredComments)
 			}
 			resp.CoalescedCommentIDs = nil
 			resp.CoalescedComments = nil
-		} else if resp.TriggerCommentContent == "" && len(deliveredComments) > 0 {
+		} else if !isStepRun && resp.TriggerCommentContent == "" && len(deliveredComments) > 0 {
 			// A deleted newest trigger must not suppress the structured earlier
 			// comments: buildCommentPrompt renders them inside its trigger-content
 			// branch. The missing id itself is not acknowledged in the receipt.
@@ -3821,64 +3839,92 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 				)
 				resp.PriorSessionResumeUnavailable = true
 			}
-		} else if !task.ForceFreshSession {
-			// Non-rerun follow-up on the same issue: resume the most recent
-			// (agent, issue) session so the agent keeps the issue's conversation
-			// context across turns. The "Focus on THIS comment" guard in
-			// prompt.go defends against inheriting the prior turn's "Done."
-			// marker, and GetLastTaskSession already excludes poisoned sessions.
-			if prior, err := h.Queries.GetLastTaskSession(r.Context(), db.GetLastTaskSessionParams{
-				AgentID: task.AgentID,
-				IssueID: task.IssueID,
-			}); err == nil && prior.SessionID.Valid {
-				// A leader whose session has outgrown the threshold starts a
-				// fresh one in the same workdir: the cold issue and comment
-				// reads rebuild its state, so nothing but the transcript is lost.
-				//
-				// A Claude session idle past the prompt-cache TTL is treated the
-				// same way: resuming it would re-write the whole transcript at
-				// the cache-write price (CHE-2567).
-				stale := staleClaudeSession(runtime.Provider, prior.CompletedAt, prior.StartedAt, time.Now())
-				if stale {
-					slog.Info("daemon claim: prior claude session idle past cache TTL; starting fresh",
-						"task_id", uuidToString(task.ID),
-						"agent_id", uuidToString(task.AgentID),
-						"issue_id", uuidToString(task.IssueID),
-					)
+		} else {
+			currentStep := task.WorkflowStep.String
+			if !task.WorkflowStep.Valid || currentStep == "" {
+				currentStep = issue.Status
+			}
+			if task.ForceFreshSession {
+				_, reason := issueResumeDecision(issueResumeInput{ForceFresh: true})
+				h.Metrics.ObserveIssueClaimResume(reason, false)
+				if task.RetryOfTaskID.Valid {
+					// Automatic retry that must start a fresh session: continue in the
+					// parent's workdir, never its session. A force_fresh task with no
+					// retry lineage still resumes nothing.
+					applyFreshSessionRetryWorkdir(*task, &resp, requestHasClientCapability(r, protocol.DaemonCapabilityCheckoutKeepsWorkV1))
 				}
-				if prior.RuntimeID == task.RuntimeID && !stale && !leaderSessionTooLarge(resp.IsLeaderTask, prior.ContextTokens) && h.inheritSessionTaint(r.Context(), task, prior.SessionID.String) {
-					applyRunProfile()
-					resp.PriorSessionID = prior.SessionID.String
-					resumedRunStartedAt = prior.StartedAt
-					// Same rule as the rerun path: date the deltas from the run
-					// this session belongs to. GetLastTaskSession skips poisoned
-					// and retired sessions, so `prior` can be an older run than
-					// the newest one on the issue; it also accepts failed and
-					// cancelled rows, which keep the session resumable but prove
-					// nothing about delivery (MUL-7344).
-					resumeAnchor = newResumedRunAnchor(prior.Status, prior.StartedAt, prior.IssueSnapshot)
+			} else {
+				// Non-rerun follow-up on the same issue: resume the most recent
+				// (agent, issue) session so the agent keeps the issue's conversation
+				// context across turns and workflow steps. The "Focus on THIS comment"
+				// guard in prompt.go defends against inheriting the prior turn's "Done."
+				// marker, and GetLastTaskSession already excludes poisoned sessions.
+				var stepChanged bool
+				resumeIn := issueResumeInput{}
+				if prior, err := h.Queries.GetLastTaskSession(r.Context(), db.GetLastTaskSessionParams{
+					AgentID: task.AgentID,
+					IssueID: task.IssueID,
+				}); err == nil && prior.SessionID.Valid {
+					stepChanged = issueStepChanged(prior.WorkflowStep, currentStep)
+					// A leader whose session has outgrown the threshold starts a
+					// fresh one in the same workdir: the cold issue and comment
+					// reads rebuild its state, so nothing but the transcript is lost.
+					//
+					// A Claude session idle past the prompt-cache TTL is treated the
+					// same way: resuming it would re-write the whole transcript at
+					// the cache-write price (CHE-2567).
+					stale := staleClaudeSession(runtime.Provider, prior.CompletedAt, prior.StartedAt, time.Now())
+					if stale {
+						slog.Info("daemon claim: prior claude session idle past cache TTL; starting fresh",
+							"task_id", uuidToString(task.ID),
+							"agent_id", uuidToString(task.AgentID),
+							"issue_id", uuidToString(task.IssueID),
+						)
+					}
+					resumeIn = issueResumeInput{
+						HasPriorSession:  true,
+						SameRuntime:      prior.RuntimeID == task.RuntimeID,
+						ClaudeCacheStale: stale,
+						LeaderTooLarge:   leaderSessionTooLarge(resp.IsLeaderTask, prior.ContextTokens),
+						TaintInherited:   true,
+					}
+					if preTaint, _ := issueResumeDecision(resumeIn); preTaint {
+						resumeIn.TaintInherited = h.inheritSessionTaint(r.Context(), task, prior.SessionID.String)
+					}
+					resume, reason := issueResumeDecision(resumeIn)
+					h.Metrics.ObserveIssueClaimResume(reason, stepChanged)
+					if resume {
+						applyRunProfile()
+						resp.PriorSessionID = prior.SessionID.String
+						resumedRunStartedAt = prior.StartedAt
+						// Same rule as the rerun path: date the deltas from the run
+						// this session belongs to. GetLastTaskSession skips poisoned
+						// and retired sessions, so `prior` can be an older run than
+						// the newest one on the issue; it also accepts failed and
+						// cancelled rows, which keep the session resumable but prove
+						// nothing about delivery (MUL-7344).
+						resumeAnchor = newResumedRunAnchor(prior.Status, prior.StartedAt, prior.IssueSnapshot)
+					}
+					if prior.WorkDir.Valid {
+						resp.PriorWorkDir = prior.WorkDir.String
+					}
+				} else {
+					_, reason := issueResumeDecision(resumeIn)
+					h.Metrics.ObserveIssueClaimResume(reason, false)
 				}
-				if prior.WorkDir.Valid {
-					resp.PriorWorkDir = prior.WorkDir.String
+				// MUL-5305: if the most recent terminal task withheld its Codex
+				// session because the rollout was missing, GetLastTaskSession fell
+				// back to an older session (or none). Disclose the continuity gap so
+				// the next run tells the user the most recent turn's context could not
+				// be carried over — even when that older session resumes cleanly,
+				// which the resume-presence gate would otherwise pass silently.
+				if missing, err := h.Queries.GetLatestTaskRolloutMissing(r.Context(), db.GetLatestTaskRolloutMissingParams{
+					AgentID: task.AgentID,
+					IssueID: task.IssueID,
+				}); err == nil && missing {
+					resp.PriorSessionResumeUnavailable = true
 				}
 			}
-			// MUL-5305: if the most recent terminal task withheld its Codex
-			// session because the rollout was missing, GetLastTaskSession fell
-			// back to an older session (or none). Disclose the continuity gap so
-			// the next run tells the user the most recent turn's context could not
-			// be carried over — even when that older session resumes cleanly,
-			// which the resume-presence gate would otherwise pass silently.
-			if missing, err := h.Queries.GetLatestTaskRolloutMissing(r.Context(), db.GetLatestTaskRolloutMissingParams{
-				AgentID: task.AgentID,
-				IssueID: task.IssueID,
-			}); err == nil && missing {
-				resp.PriorSessionResumeUnavailable = true
-			}
-		} else if task.RetryOfTaskID.Valid {
-			// Automatic retry that must start a fresh session: continue in the
-			// parent's workdir, never its session. A force_fresh task with no
-			// retry lineage still resumes nothing.
-			applyFreshSessionRetryWorkdir(*task, &resp, requestHasClientCapability(r, protocol.DaemonCapabilityCheckoutKeepsWorkV1))
 		}
 
 		// MUL-8218: a comment edit cancels the affected run and retriggers from
@@ -7486,6 +7532,12 @@ func (h *Handler) ListTasksByIssue(w http.ResponseWriter, r *http.Request) {
 			resp[i] = issueTimelineTaskResponse(resp[i])
 		}
 	}
+	if scope != "subtree" {
+		// CHE-11108: active stage-queue deferrals are not task rows yet; surface
+		// them on both full and active=true reads so deferred reviews never look
+		// like 0 runs.
+		resp, tasks = h.withStageWaitingRuns(r.Context(), issue, tasks, resp)
+	}
 	if !activeOnly {
 		// Runs the review-head guard declined (CHE-4649) are not task rows. They
 		// are added last so the redaction above keeps its task/resp alignment.
@@ -7493,6 +7545,46 @@ func (h *Handler) ListTasksByIssue(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// withStageWaitingRuns surfaces active stage_queue_waiting deferrals (CHE-11108)
+// as status="stage_queued" entries with reason_code="stage_queue_full", in time
+// order with real runs. Stale rows whose issue has left the agent's stage are
+// ignored; a read error leaves the list as it was.
+func (h *Handler) withStageWaitingRuns(ctx context.Context, issue db.Issue, tasks []db.AgentTaskQueue, resp []AgentTaskResponse) ([]AgentTaskResponse, []db.AgentTaskQueue) {
+	waiting, err := h.Queries.ListIssueStageWaiting(ctx, issue.ID)
+	if err != nil || len(waiting) == 0 {
+		return resp, tasks
+	}
+	workspaceID := uuidToString(issue.WorkspaceID)
+	issueID := uuidToString(issue.ID)
+	for _, w := range waiting {
+		stage, ok := service.StageOf(issue, w.AgentID)
+		if !ok {
+			continue
+		}
+		agentID := uuidToString(w.AgentID)
+		msg := fmt.Sprintf("%s: waiting for %s slot", ReasonStageQueueFull, stage)
+		entry := AgentTaskResponse{
+			ID:               "stage-waiting:" + agentID,
+			AgentID:          agentID,
+			IssueID:          issueID,
+			WorkspaceID:      workspaceID,
+			Status:           "stage_queued",
+			ReasonCode:       string(ReasonStageQueueFull),
+			Error:            &msg,
+			TriggerCommentID: uuidToPtr(w.TriggerCommentID),
+			TriggerSummary:   &msg,
+			CreatedAt:        timestampToString(w.QueuedAt),
+		}
+		at := slices.IndexFunc(tasks, func(t db.AgentTaskQueue) bool { return t.CreatedAt.Time.Before(w.QueuedAt.Time) })
+		if at < 0 {
+			at = len(resp)
+		}
+		resp = slices.Insert(resp, at, entry)
+		tasks = slices.Insert(tasks, at, db.AgentTaskQueue{CreatedAt: w.QueuedAt})
+	}
+	return resp, tasks
 }
 
 // withSkippedRuns adds the runs the review-head guard declined (CHE-4649) to

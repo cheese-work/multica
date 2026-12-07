@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// CHE-4270: collect the flakes a merge_group run absorbed. Reads every go-test-*.json (gotestsum
+// CHE-4270 / CHE-11407: collect the flakes a main-push run absorbed. Reads every go-test-*.json (gotestsum
 // --jsonfile, which includes the rerun) and handler-flakes.txt (<package>\t<test> lines from
 // go-test-handler-shards.sh) in the given directory. A test with a fail event and a later pass event
 // in the same package is a flake. Writes <dir>/flakes.json for the flaky-quarantine job (CHE-3625)

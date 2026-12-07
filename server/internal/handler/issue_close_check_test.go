@@ -12,8 +12,9 @@ import (
 // predicate read, and `issue close-check` shows the same predicates read-only.
 
 type closeCheckPredicate struct {
-	Name string `json:"name"`
-	Held bool   `json:"held"`
+	Name  string `json:"name"`
+	Held  bool   `json:"held"`
+	Value string `json:"value"`
 }
 
 type closeCheckView struct {

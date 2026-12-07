@@ -45,8 +45,8 @@ func refuseRepeatChecksFinished(ctx context.Context, tx pgx.Tx, issueID, source 
 		return "", err
 	}
 	fired := conditionKeys(state)
-	rows, err := tx.Query(ctx, `SELECT pr.head_sha, COALESCE(pr.checks_rollup_state, ''), pr.pr_number::text FROM github_pull_request pr JOIN issue_pull_request ipr ON ipr.pull_request_id=pr.id WHERE ipr.issue_id=$1
-		UNION ALL SELECT pr.head_sha, '', 'vcs:' || pr.id::text FROM vcs_pull_request pr JOIN issue_vcs_pull_request ipr ON ipr.pull_request_id=pr.id WHERE ipr.issue_id=$1
+	rows, err := tx.Query(ctx, `SELECT pr.head_sha, COALESCE(pr.checks_rollup_state, ''), pr.pr_number::text FROM github_pull_request pr JOIN issue_pull_request ipr ON ipr.pull_request_id=pr.id WHERE ipr.issue_id=$1 AND pr.state<>'closed'
+		UNION ALL SELECT pr.head_sha, '', 'vcs:' || pr.id::text FROM vcs_pull_request pr JOIN issue_vcs_pull_request ipr ON ipr.pull_request_id=pr.id WHERE ipr.issue_id=$1 AND pr.state<>'closed'
 		ORDER BY 1`, issueID)
 	if err != nil {
 		return "", err

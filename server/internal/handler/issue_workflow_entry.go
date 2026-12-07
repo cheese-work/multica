@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -57,6 +59,8 @@ type workflowHandoff struct {
 	// attempts on that verdict return to the configured owner without starting
 	// another reconciliation run.
 	reviewHeadAnswered *invalidatedPass
+	diversityBlocked   *ReviewIndependenceError
+	allLabsContributed *ReviewIndependenceError
 	suppressRun        bool
 }
 
@@ -215,7 +219,7 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 	if step.Handler.Type == issueworkflow.HandlerReviewer {
 		// The pick needs the issue's authors, so it is not ResolveHandler's.
 		var picked pgtype.UUID
-		picked, ok, pickRefusal = h.pickReviewer(ctx, q, prev.WorkspaceID, prev.Title, guard)
+		picked, ok, pickRefusal = h.pickReviewer(ctx, q, prev.WorkspaceID, prev.Title, prev.ParentIssueID, guard)
 		if ok {
 			assigneeType, assigneeID = issueworkflow.HandlerAgent, picked
 		}
@@ -262,8 +266,18 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 			}
 		}
 		if !eligible {
-			picked, found, refusal := h.pickReviewer(ctx, q, prev.WorkspaceID, prev.Title, guard)
+			picked, found, refusal := h.pickReviewer(ctx, q, prev.WorkspaceID, prev.Title, prev.ParentIssueID, guard)
 			if !found {
+				var notIndependent *ReviewIndependenceError
+				if errors.As(refusal, &notIndependent) {
+					if strings.Contains(notIndependent.Reason, reviewGateDiversityNotSatisfiable) {
+						return h.recoverProviderDiversityBlocked(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller, def, entering, notIndependent)
+					}
+					if caller.agent && notIndependent.ReasonCode == reasonCodeAllLabsContributed && def.Has("blocked") {
+						return h.recoverAllLabsContributed(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller, def, entering, notIndependent)
+					}
+					return h.recoverProviderDiversityBlocked(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller, def, entering, notIndependent)
+				}
 				return nil, refusal
 			}
 			assigneeType, assigneeID = issueworkflow.HandlerAgent, picked
@@ -281,11 +295,22 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 	// or the issue keeps one for the step. A reviewer step whose table lists
 	// no qualified reviewer refuses instead.
 	if !ok && caller.handoffAssignee == nil && sticky == nil {
+		var notIndependent *ReviewIndependenceError
+		if errors.As(pickRefusal, &notIndependent) && strings.Contains(notIndependent.Reason, reviewGateDiversityNotSatisfiable) {
+			return h.recoverProviderDiversityBlocked(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller, def, entering, notIndependent)
+		}
+		if caller.agent && entering == statusAgentReview && errors.As(pickRefusal, &notIndependent) && notIndependent.ReasonCode == reasonCodeAllLabsContributed && def.Has("blocked") {
+			return h.recoverAllLabsContributed(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller, def, entering, notIndependent)
+		}
 		if pickRefusal == nil && guard != nil && prev.AssigneeType.Valid && prev.AssigneeID.Valid {
 			// The step finds nobody and keeps the current assignee, who could
 			// be an author.
 			kept := issueworkflow.StepAssignee{Type: prev.AssigneeType.String, ID: prev.AssigneeID}
 			return nil, h.checkReviewerAssignee(ctx, q, prev.WorkspaceID, guard, kept)
+		}
+		var notIndep *ReviewIndependenceError
+		if errors.As(pickRefusal, &notIndep) {
+			return h.recoverProviderDiversityBlocked(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller, def, entering, notIndep)
 		}
 		return nil, pickRefusal
 	}
@@ -364,6 +389,41 @@ func (h *Handler) recoverInvalidatedPass(ctx context.Context, q *db.Queries, pre
 	return hand, err
 }
 
+// recoverAllLabsContributed parks an agent's attempted agent_review handoff in
+// the workflow's blocked step when every available lab contributed to the
+// active candidate round (CHE-11089). Repeats within the same round keep the
+// issue blocked without starting another reconciliation run.
+func (h *Handler) recoverAllLabsContributed(ctx context.Context, q *db.Queries, prev db.Issue, params *db.UpdateIssueParams, statusExplicit, assigneeTouched, enterOnMove bool, caller workflowCaller, def *issueworkflow.Definition, entering string, cause *ReviewIndependenceError) (*workflowHandoff, error) {
+	if entering == "blocked" || !def.Has("blocked") {
+		return nil, cause
+	}
+	prior, err := q.GetLatestIssueActivityByAction(ctx, db.GetLatestIssueActivityByActionParams{IssueID: prev.ID, Action: "review_all_labs_contributed"})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	roundStart, rerr := q.GetIssueCandidateRoundStart(ctx, prev.ID)
+	if rerr != nil {
+		return nil, rerr
+	}
+	repeated := false
+	if err == nil && (!roundStart.Valid || !prior.CreatedAt.Time.Before(roundStart.Time)) {
+		var details struct {
+			AuthorLabs []string `json:"author_labs"`
+		}
+		if json.Unmarshal(prior.Details, &details) == nil {
+			repeated = slices.Equal(details.AuthorLabs, cause.AuthorValues)
+		}
+	}
+	params.Status = pgtype.Text{String: "blocked", Valid: true}
+	caller.handoffAssignee = nil
+	hand, err := h.decideWorkflowHandoff(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller)
+	if hand != nil {
+		hand.allLabsContributed = cause
+		hand.suppressRun = repeated
+	}
+	return hand, err
+}
+
 type reviewHeadAnsweredError struct {
 	cause  *invalidatedPass
 	reason string
@@ -371,6 +431,49 @@ type reviewHeadAnsweredError struct {
 
 func (e *reviewHeadAnsweredError) Error() string {
 	return "review_head_answered: verdict " + e.cause.VerdictID + " for head " + e.cause.Head + " was invalidated; " + e.reason
+}
+
+// recoverProviderDiversityBlocked moves an issue into the workflow's
+// configured blocked step when automatic reviewer selection exhausts every
+// eligible lab (CHE-11315). Workflows without a configured blocked handoff
+// handler, or moves already starting from blocked, refuse with the underlying
+// ReviewIndependenceError instead.
+func (h *Handler) recoverProviderDiversityBlocked(ctx context.Context, q *db.Queries, prev db.Issue, params *db.UpdateIssueParams, statusExplicit, assigneeTouched, enterOnMove bool, caller workflowCaller, def *issueworkflow.Definition, entering string, cause *ReviewIndependenceError) (*workflowHandoff, error) {
+	if entering == "blocked" || prev.Status == "blocked" || cause == nil || !strings.Contains(cause.Reason, reviewGateDiversityNotSatisfiable) {
+		return nil, cause
+	}
+	blockedStep, ok := def.Step("blocked")
+	if !ok || !blockedStep.HandsOff() {
+		return nil, cause
+	}
+	params.Status = pgtype.Text{String: "blocked", Valid: true}
+	caller.handoffAssignee = nil
+	caller.agent = false
+	hand, err := h.decideWorkflowHandoff(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller)
+	if hand != nil {
+		hand.diversityBlocked = cause
+	}
+	return hand, err
+}
+
+func (w *workflowWrite) recordProviderDiversityBlocked(ctx context.Context, q *db.Queries, moved db.Issue) error {
+	if w == nil || w.handoff == nil || w.handoff.diversityBlocked == nil {
+		return nil
+	}
+	cause := w.handoff.diversityBlocked
+	details, _ := json.Marshal(map[string]string{
+		"reason":        reviewGateDiversityNotSatisfiable,
+		"message":       cause.Error(),
+		"attribute":     cause.Attribute,
+		"author_values": strings.Join(cause.AuthorValues, ", "),
+		"from":          w.prev.Status,
+		"to":            moved.Status,
+	})
+	_, err := q.CreateActivity(ctx, db.CreateActivityParams{
+		ID: dbid.NewV7(), WorkspaceID: moved.WorkspaceID, IssueID: moved.ID,
+		ActorType: strToText("system"), Action: "review_provider_diversity_blocked", Details: details,
+	})
+	return err
 }
 
 // recordSignerMissing keeps why a same_as step on agent_review landed in
@@ -409,6 +512,34 @@ func (w *workflowWrite) recordReviewHeadAnswered(ctx context.Context, q *db.Quer
 		ActorType: strToText("system"), Action: "review_head_answered", Details: details,
 	})
 	return err
+}
+
+func (w *workflowWrite) recordAllLabsContributed(ctx context.Context, q *db.Queries, moved db.Issue) (db.Issue, error) {
+	if w == nil || w.handoff == nil || w.handoff.allLabsContributed == nil {
+		return moved, nil
+	}
+	if _, err := setIssueMetadataValue(ctx, q, moved.WorkspaceID, moved.ID, "blocked_reason", reasonCodeAllLabsContributed); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return moved, err
+	}
+	if !w.handoff.suppressRun {
+		cause := w.handoff.allLabsContributed
+		details, _ := json.Marshal(map[string]any{
+			"reason":      reasonCodeAllLabsContributed,
+			"attribute":   cause.Attribute,
+			"author_labs": cause.AuthorValues,
+			"owner_type":  moved.AssigneeType.String,
+			"owner_id":    uuidToString(moved.AssigneeID),
+			"from":        w.prev.Status,
+			"to":          moved.Status,
+		})
+		if _, err := q.CreateActivity(ctx, db.CreateActivityParams{
+			ID: dbid.NewV7(), WorkspaceID: moved.WorkspaceID, IssueID: moved.ID,
+			ActorType: strToText("system"), Action: "review_all_labs_contributed", Details: details,
+		}); err != nil {
+			return moved, err
+		}
+	}
+	return q.GetIssue(ctx, moved.ID)
 }
 
 // keepsOtherAssignee reports whether a step flagged KeepOtherAssignee leaves
@@ -586,7 +717,15 @@ func workflowHandoffPayload(issue db.Issue, hand *workflowHandoff, note string, 
 		out["head_sha"] = hand.reviewHeadAnswered.Head
 		out["decline_reason"] = hand.reviewHeadAnswered.Reason
 	}
-	if runReason != "" && (runStarted || runReason == handoffRunReasonStageQueueFull || runReason == "review_head_answered") {
+	if hand.diversityBlocked != nil {
+		runReason = "review_provider_diversity_blocked"
+		out["decline_reason"] = hand.diversityBlocked.Error()
+		out["author_labs"] = strings.Join(hand.diversityBlocked.AuthorValues, ", ")
+	}
+	if hand.allLabsContributed != nil {
+		runReason = reasonCodeAllLabsContributed
+	}
+	if runReason != "" && (runStarted || runReason == handoffRunReasonStageQueueFull || runReason == "review_head_answered" || runReason == "review_provider_diversity_blocked" || runReason == reasonCodeAllLabsContributed) {
 		out["run_reason"] = runReason
 	}
 	return out
@@ -638,7 +777,7 @@ func writeIssueWorkflowError(ctx context.Context, w http.ResponseWriter, err err
 	}
 	var notIndependent *ReviewIndependenceError
 	if errors.As(err, &notIndependent) {
-		writeJSON(w, http.StatusConflict, map[string]any{
+		body := map[string]any{
 			"error":        notIndependent.Error(),
 			"code":         reviewIndependenceCode,
 			"reason":       notIndependent.Reason,
@@ -646,7 +785,11 @@ func writeIssueWorkflowError(ctx context.Context, w http.ResponseWriter, err err
 			"author_labs":  notIndependent.AuthorValues,
 			"reviewer_lab": notIndependent.ReviewerValue,
 			"reviewer_id":  notIndependent.ReviewerID,
-		})
+		}
+		if notIndependent.ReasonCode != "" {
+			body["reason_code"] = notIndependent.ReasonCode
+		}
+		writeJSON(w, http.StatusConflict, body)
 		return true
 	}
 	var held *intakehold.HoldError
@@ -668,6 +811,13 @@ func writeIssueWorkflowError(ctx context.Context, w http.ResponseWriter, err err
 			"code":          "entry_gate_failed",
 			"step":          gated.Step,
 			"failed_guards": gated.Failed,
+		})
+		return true
+	}
+	if errors.Is(err, errEntryGateStale) {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": err.Error() + "; retry",
+			"code":  "entry_gate_stale",
 		})
 		return true
 	}
@@ -863,7 +1013,7 @@ func (h *Handler) writeWillRun(r *http.Request, actorType, actorID string, prev 
 // left alive it would work as an author with only its reviewer row. It returns
 // an error only when the run could not be stopped either.
 func (h *Handler) advanceRunStep(ctx context.Context, run *db.AgentTaskQueue, prev, issue db.Issue, chained bool) error {
-	if run == nil || !run.WorkflowStep.Valid || prev.Status == issue.Status {
+	if run == nil || !run.WorkflowStep.Valid || prev.Status == issue.Status || (!chained && !taskRunsForAssignee(issue, run)) {
 		return nil
 	}
 	err := h.advanceRunStepWithRole(ctx, run, issue, chained)
@@ -944,7 +1094,15 @@ func (h *Handler) workflowHandoffBrief(ctx context.Context, issue db.Issue, hand
 	in := h.workflowBriefInput(ctx, issue, hand.def, hand.project)
 	in.StatusKey = hand.step.StatusKey
 	in.Routing = h.routingStep(ctx, issue.WorkspaceID, issue.WorkflowID, hand.project, in.StatusKey)
-	return issueworkflow.Brief(in)
+	brief := issueworkflow.Brief(in)
+	if hand.diversityBlocked != nil {
+		note := fmt.Sprintf("Moved to blocked (%s): %s", reviewGateDiversityNotSatisfiable, hand.diversityBlocked.Error())
+		if brief == "" {
+			return note
+		}
+		return brief + "\n\n" + note
+	}
+	return brief
 }
 
 // workflowBriefInput describes an issue at its current status under its

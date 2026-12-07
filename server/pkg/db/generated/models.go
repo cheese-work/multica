@@ -1689,6 +1689,13 @@ type DecisionRequest struct {
 	WouldAutoApply           pgtype.Bool        `json:"would_auto_apply"`
 	AutoApplyRuleID          pgtype.UUID        `json:"auto_apply_rule_id"`
 	ReaskOfRequestID         pgtype.UUID        `json:"reask_of_request_id"`
+	SupersededByDecisionID   pgtype.UUID        `json:"superseded_by_decision_id"`
+	SupersededByAnswerID     pgtype.UUID        `json:"superseded_by_answer_id"`
+	SupersededReason         string             `json:"superseded_reason"`
+	SupersededAt             pgtype.Timestamptz `json:"superseded_at"`
+	SupersededByTaskID       pgtype.UUID        `json:"superseded_by_task_id"`
+	SupersededByUserID       pgtype.UUID        `json:"superseded_by_user_id"`
+	ScopeKey                 string             `json:"scope_key"`
 }
 
 type DecisionSnooze struct {

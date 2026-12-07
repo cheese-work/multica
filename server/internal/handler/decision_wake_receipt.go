@@ -150,6 +150,7 @@ func (handler *Handler) deliverDecisionWakeReceipt(ctx context.Context, receiptI
 }
 
 func (handler *Handler) tryDeliverDecisionWakeReceipt(ctx context.Context, receiptID pgtype.UUID) (restart bool, err error) {
+	ctx = withIntakeHoldWarningScope(ctx)
 	state, err := handler.loadDecisionReceiptState(ctx, handler.Queries, receiptID)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && state.receipt.Status != "pending" {
 		return false, nil

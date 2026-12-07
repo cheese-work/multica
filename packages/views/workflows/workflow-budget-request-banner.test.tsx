@@ -61,7 +61,7 @@ describe("WorkflowBudgetRequestBanner (CHE-5285)", () => {
     view();
     const banner = await screen.findByTestId("workflow-budget-request-banner");
     expect(banner.textContent).toContain("40");
-    expect(screen.getByRole("link", { name: /CHE-1/ }).getAttribute("href")).toBe("/acme/issues/i1#issue-decision-banner");
+    expect(screen.getByRole("link", { name: /CHE-1/ }).getAttribute("href")).toBe("/acme/issues/CHE-1#issue-decision-banner");
   });
 
   it("stays hidden for another workflow or another action type", async () => {

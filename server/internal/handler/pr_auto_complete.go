@@ -280,6 +280,13 @@ func (h *Handler) maybeAutoCompleteIssue(ctx context.Context, workspaceID, issue
 // concurrent merges move the issue once. A target step with a handler gets the
 // handoff and its run (handOffPRMerge); any other target starts no run.
 func (h *Handler) autoCompleteIssue(ctx context.Context, workspaceID, issueID pgtype.UUID, resolver *issuestatus.Resolver) error {
+	settledPreMerge, err := h.settlePreMergeDecisionsOnPRMerge(ctx, workspaceID, issueID)
+	if settledPreMerge {
+		defer h.DecisionWorker.Notify()
+	}
+	if err != nil {
+		return fmt.Errorf("settle pre-merge decisions: %w", err)
+	}
 	issue, err := h.Queries.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: issueID, WorkspaceID: workspaceID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -353,8 +360,17 @@ func (h *Handler) autoCompleteIssue(ctx context.Context, workspaceID, issueID pg
 	var cancelledWakeups []db.AgentTaskQueue
 	var recorded *db.ActivityLog
 	if err == nil {
+		var retired []db.AgentTaskQueue
+		if retired, err = service.RetireOutgoingStepWakeups(ctx, qtx, issue.Status, updated); err == nil {
+			cancelledWakeups = append(cancelledWakeups, retired...)
+		}
+	}
+	if err == nil {
 		// A no-op unless the target closes the issue.
-		cancelledWakeups, err = service.StopClosedIssueWakeups(ctx, qtx, updated)
+		var stopped []db.AgentTaskQueue
+		if stopped, err = service.StopClosedIssueWakeups(ctx, qtx, updated); err == nil {
+			cancelledWakeups = append(cancelledWakeups, stopped...)
+		}
 	}
 	if err == nil {
 		trigger := service.BackgroundStatusTrigger(service.StatusCausePRMerged, service.StatusCauseActor{Type: "system"}, map[string]string{"pr": prNumberList(d.PRs)})

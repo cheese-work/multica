@@ -258,3 +258,32 @@ func TestActionAskContentRendersStepsAndDoneWhen(test *testing.T) {
 		}
 	}
 }
+
+func TestDecodeAskKindWithInlineSource(test *testing.T) {
+	for _, kind := range []string{KindDecision, KindAction} {
+		test.Run(kind, func(test *testing.T) {
+			var askMap map[string]any
+			if kind == KindDecision {
+				askMap = validAskMap()
+			} else {
+				askMap = validActionAskMap()
+			}
+			withID, _ := json.Marshal(askMap)
+			if _, err := DecodeAskKindWithInlineSource(withID, kind, true); errString(err) != "ask.source_comment_id cannot combine with an inline source comment" {
+				test.Fatalf("with source_comment_id error = %q", errString(err))
+			}
+			delete(askMap, "source_comment_id")
+			withoutID, _ := json.Marshal(askMap)
+			if _, err := DecodeAskKindWithInlineSource(withoutID, kind, false); errString(err) != "ask.source_comment_id must be a UUID" {
+				test.Fatalf("without inline source error = %q", errString(err))
+			}
+			decoded, err := DecodeAskKindWithInlineSource(withoutID, kind, true)
+			if err != nil {
+				test.Fatalf("inline source rejected: %v", err)
+			}
+			if decoded.SourceCommentID != "" {
+				test.Fatalf("decoded.SourceCommentID = %q, want empty", decoded.SourceCommentID)
+			}
+		})
+	}
+}

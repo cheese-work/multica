@@ -649,6 +649,7 @@ var concurrentIndexCleanups = map[string]string{
 	"553_governance_concurrency_hold_identity":                  "governance_concurrency_hold_identity_uidx",
 	"930_decision_wait_open_issue_idx":                          "decision_wait_open_issue_idx",
 	"9999977_issue_wakeup_done_prereq_idx":                      "idx_issue_wakeup_done_prereq_lookup",
+	"99zzz97_issue_wakeup_default_workspace_capacity_idx":       "issue_wakeup_default_workspace_capacity_idx",
 }
 
 type requiredConcurrentIndex struct {
@@ -660,6 +661,12 @@ type requiredConcurrentIndex struct {
 }
 
 var requiredConcurrentIndexes = map[string]requiredConcurrentIndex{
+	"99zzz97_issue_wakeup_default_workspace_capacity_idx": {
+		IndexRegclass: "issue_wakeup_default_workspace_capacity_idx",
+		TableRegclass: "issue_wakeup",
+		Columns:       []string{"workspace_id", "id"},
+		Predicate:     "enabled AND system_rule IS NULL AND default_rule_key IS NOT NULL",
+	},
 	"999r_merge_queue_intake_removal_uidx": {
 		IndexRegclass: "merge_queue_intake_removal_uidx",
 		TableRegclass: "merge_queue_intake",

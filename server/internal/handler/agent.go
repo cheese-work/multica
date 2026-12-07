@@ -539,6 +539,7 @@ type AgentTaskResponse struct {
 	Result             any                      `json:"result"`
 	Error              *string                  `json:"error"`
 	FailureReason      string                   `json:"failure_reason,omitempty"` // see TaskService.MaybeRetryFailedTask
+	ReasonCode         string                   `json:"reason_code,omitempty"`    // CHE-11108: machine-readable reason for synthetic non-task entries (e.g. stage_queue_full)
 	Attempt            int32                    `json:"attempt"`
 	MaxAttempts        int32                    `json:"max_attempts"`
 	ParentTaskID       *string                  `json:"parent_task_id,omitempty"`
