@@ -2,7 +2,13 @@ package handler
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -157,6 +163,7 @@ func TestDaemonGitHubTokenLastSeenLiveness(t *testing.T) {
 
 type recordingDaemonGitHubTokenMinter struct {
 	token           daemonGitHubToken
+	err             error
 	installationID  int64
 	repositoryID    int64
 	permissions     mint.Permissions
@@ -170,6 +177,9 @@ func (m *recordingDaemonGitHubTokenMinter) Mint(_ context.Context, installationI
 	m.repositoryID = repositoryID
 	m.permissions = permissions
 	m.configuredRepos = configuredRepos
+	if m.err != nil {
+		return daemonGitHubToken{}, m.err
+	}
 	return m.token, nil
 }
 
@@ -456,4 +466,480 @@ func TestDaemonGitHubTokenRegistrationHeartbeatFakeClockIntegration(t *testing.T
 	heartbeat()
 	callToken(http.StatusOK)
 	assertSandbox("on")
+}
+
+func generateTestAppKeyPEM(t *testing.T) string {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate rsa key: %v", err)
+	}
+	der := x509.MarshalPKCS1PrivateKey(key)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: der}))
+}
+
+type fakeDaemonGitHubUpstream struct {
+	server           *httptest.Server
+	mintStatus       int
+	mintBody         map[string]any
+	repoStatus       int
+	repoFullName     string
+	appStatus        int
+	appSlug          string
+	secretHeaderBody string
+}
+
+func newFakeDaemonGitHubUpstream(t *testing.T) *fakeDaemonGitHubUpstream {
+	t.Helper()
+	fg := &fakeDaemonGitHubUpstream{
+		repoFullName: "acme/daemon-token-test",
+		appSlug:      "test-app",
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+		if fg.secretHeaderBody != "" {
+			w.Header().Set("X-Debug-Secret", fg.secretHeaderBody)
+		}
+		if fg.mintStatus != 0 {
+			w.WriteHeader(fg.mintStatus)
+			if fg.secretHeaderBody != "" {
+				_, _ = io.WriteString(w, fg.secretHeaderBody)
+			} else {
+				_, _ = io.WriteString(w, `{"message":"mint failed"}`)
+			}
+			return
+		}
+		resp := map[string]any{
+			"token":                "ghs_test_ephemeral_token",
+			"expires_at":           "2026-12-08T13:00:00Z",
+			"permissions":          map[string]string{"contents": "read", "metadata": "read"},
+			"repository_selection": "selected",
+			"repositories":         []map[string]any{{"id": 123456}},
+		}
+		if fg.mintBody != nil {
+			resp = fg.mintBody
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(resp)
+	})
+	mux.HandleFunc("DELETE /installation/token", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /repositories/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if fg.secretHeaderBody != "" {
+			w.Header().Set("X-Debug-Secret", fg.secretHeaderBody)
+		}
+		if fg.repoStatus != 0 {
+			w.WriteHeader(fg.repoStatus)
+			if fg.secretHeaderBody != "" {
+				_, _ = io.WriteString(w, fg.secretHeaderBody)
+			}
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"full_name": fg.repoFullName})
+	})
+	mux.HandleFunc("GET /app", func(w http.ResponseWriter, r *http.Request) {
+		if fg.secretHeaderBody != "" {
+			w.Header().Set("X-Debug-Secret", fg.secretHeaderBody)
+		}
+		if fg.appStatus != 0 {
+			w.WriteHeader(fg.appStatus)
+			if fg.secretHeaderBody != "" {
+				_, _ = io.WriteString(w, fg.secretHeaderBody)
+			}
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"slug": fg.appSlug})
+	})
+	fg.server = httptest.NewServer(mux)
+	t.Cleanup(fg.server.Close)
+	oldBase := githubAPIBase
+	githubAPIBase = fg.server.URL
+	t.Cleanup(func() { githubAPIBase = oldBase })
+	return fg
+}
+
+func TestGithubAppDaemonTokenMinterStages(t *testing.T) {
+	validPEM := generateTestAppKeyPEM(t)
+	configured := []string{"acme/daemon-token-test"}
+	perms := mint.Permissions{"contents": "read", "metadata": "read"}
+
+	cases := []struct {
+		name       string
+		setup      func(*testing.T, *fakeDaemonGitHubUpstream)
+		wantStage  string
+		wantOp     string
+		wantStatus int
+	}{
+		{
+			name: "new_minter",
+			setup: func(t *testing.T, _ *fakeDaemonGitHubUpstream) {
+				t.Setenv("GITHUB_APP_ID", "")
+				t.Setenv("GITHUB_APP_PRIVATE_KEY", "not-a-pem")
+			},
+			wantStage: mintStageNewMinter,
+		},
+		{
+			name: "mint upstream 422",
+			setup: func(t *testing.T, fg *fakeDaemonGitHubUpstream) {
+				t.Setenv("GITHUB_APP_ID", "4093382")
+				t.Setenv("GITHUB_APP_PRIVATE_KEY", validPEM)
+				fg.mintStatus = http.StatusUnprocessableEntity
+			},
+			wantStage:  mintStageMint,
+			wantOp:     "mint",
+			wantStatus: http.StatusUnprocessableEntity,
+		},
+		{
+			name: "mint_scope mismatch",
+			setup: func(t *testing.T, fg *fakeDaemonGitHubUpstream) {
+				t.Setenv("GITHUB_APP_ID", "4093382")
+				t.Setenv("GITHUB_APP_PRIVATE_KEY", validPEM)
+				fg.mintBody = map[string]any{
+					"token":                "ghs_overscoped",
+					"expires_at":           "2026-12-08T13:00:00Z",
+					"permissions":          map[string]string{"contents": "read"},
+					"repository_selection": "all",
+				}
+			},
+			wantStage:  mintStageMintScope,
+			wantOp:     "mint scope",
+			wantStatus: http.StatusCreated,
+		},
+		{
+			name: "repo_full_name upstream 404",
+			setup: func(t *testing.T, fg *fakeDaemonGitHubUpstream) {
+				t.Setenv("GITHUB_APP_ID", "4093382")
+				t.Setenv("GITHUB_APP_PRIVATE_KEY", validPEM)
+				fg.repoStatus = http.StatusNotFound
+			},
+			wantStage:  mintStageRepoFullName,
+			wantOp:     "repository identity",
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name: "repo_not_configured",
+			setup: func(t *testing.T, fg *fakeDaemonGitHubUpstream) {
+				t.Setenv("GITHUB_APP_ID", "4093382")
+				t.Setenv("GITHUB_APP_PRIVATE_KEY", validPEM)
+				fg.repoFullName = "other/repo"
+			},
+			wantStage: mintStageRepoNotConfigured,
+		},
+		{
+			name: "app_login upstream 500",
+			setup: func(t *testing.T, fg *fakeDaemonGitHubUpstream) {
+				t.Setenv("GITHUB_APP_ID", "4093382")
+				t.Setenv("GITHUB_APP_PRIVATE_KEY", validPEM)
+				fg.appStatus = http.StatusInternalServerError
+			},
+			wantStage:  mintStageAppLogin,
+			wantOp:     "app identity",
+			wantStatus: http.StatusInternalServerError,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fg := newFakeDaemonGitHubUpstream(t)
+			tc.setup(t, fg)
+			_, err := (githubAppDaemonTokenMinter{}).Mint(t.Context(), 162072622, 123456, perms, configured)
+			if err == nil {
+				t.Fatal("expected error, got nil")
+			}
+			var dm *daemonMintError
+			if !errors.As(err, &dm) {
+				t.Fatalf("expected *daemonMintError, got %T (%v)", err, err)
+			}
+			if dm.stage != tc.wantStage || dm.upstreamOp != tc.wantOp || dm.upstreamStatus != tc.wantStatus {
+				t.Fatalf("got (stage=%q op=%q status=%d), want (stage=%q op=%q status=%d)",
+					dm.stage, dm.upstreamOp, dm.upstreamStatus, tc.wantStage, tc.wantOp, tc.wantStatus)
+			}
+		})
+	}
+}
+
+func TestRequestDaemonGitHubTokenMintStageDiagnosticsAndSecretSafety(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("handler test fixture not initialized (no DB?)")
+	}
+	t.Setenv("MULTICA_GITHUB_TOKEN_SOURCE", "on")
+	const daemonID = "github-token-stage-diag-test"
+	const repoName = "acme/daemon-token-test"
+	const repoID = int64(123456)
+	taskID := uuid.NewString()
+	runtimeID := uuid.NewString()
+	issueID := uuid.NewString()
+	agentID := uuid.NewString()
+	installID := time.Now().UnixNano() % 1000000000
+	sandbox := json.RawMessage(`{"mode":"on","isolated":true,"broker":"ready","unsandboxed_paths":[]}`)
+	metadata, err := json.Marshal(map[string]json.RawMessage{"daemon_sandbox": sandbox})
+	if err != nil {
+		t.Fatalf("marshal runtime metadata: %v", err)
+	}
+
+	if _, err := testPool.Exec(t.Context(), `INSERT INTO agent_runtime (id, workspace_id, daemon_id, name, runtime_mode, provider, status, device_info, metadata, owner_id, last_seen_at) VALUES ($1,$2,$3,'token-diag-test','cloud','test','online','test',$4,$5,now())`, runtimeID, testWorkspaceID, daemonID, metadata, testUserID); err != nil {
+		t.Fatalf("insert runtime: %v", err)
+	}
+	t.Cleanup(func() { _, _ = testPool.Exec(context.Background(), `DELETE FROM agent_runtime WHERE id=$1`, runtimeID) })
+	if _, err := testPool.Exec(t.Context(), `INSERT INTO agent (id, workspace_id, name, description, runtime_mode, runtime_config, runtime_id, owner_id) VALUES ($1,$2,'daemon-token-diag-test','','local','{}',$3,$4)`, agentID, testWorkspaceID, runtimeID, testUserID); err != nil {
+		t.Fatalf("insert agent: %v", err)
+	}
+	t.Cleanup(func() { _, _ = testPool.Exec(context.Background(), `DELETE FROM agent WHERE id=$1`, agentID) })
+	if _, err := testPool.Exec(t.Context(), `INSERT INTO issue (id, workspace_id, title, status, priority, creator_id, creator_type, number, position) VALUES ($1,$2,'daemon token diag test','in_progress','none',$3,'member',(SELECT COALESCE(MAX(number),0)+1 FROM issue WHERE workspace_id=$2),0)`, issueID, testWorkspaceID, testUserID); err != nil {
+		t.Fatalf("insert issue: %v", err)
+	}
+	t.Cleanup(func() { _, _ = testPool.Exec(context.Background(), `DELETE FROM issue WHERE id=$1`, issueID) })
+	if _, err := testPool.Exec(t.Context(), `INSERT INTO agent_task_queue (id, agent_id, runtime_id, issue_id, status, priority, work_dir) VALUES ($1,$2,$3,$4,'running',0,'/workspace/daemon-token-diag')`, taskID, agentID, runtimeID, issueID); err != nil {
+		t.Fatalf("insert task: %v", err)
+	}
+	t.Cleanup(func() { _, _ = testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id=$1`, taskID) })
+	setHandlerTestWorkspaceRepos(t, []map[string]string{{"url": "https://github.com/" + repoName + ".git"}})
+
+	if _, err := testHandler.Queries.CreateGitHubInstallation(t.Context(), db.CreateGitHubInstallationParams{
+		WorkspaceID: parseUUID(testWorkspaceID), InstallationID: installID, AccountLogin: "acme", AccountType: "Organization",
+	}); err != nil {
+		t.Fatalf("insert installation: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM github_installation WHERE installation_id=$1`, installID)
+	})
+
+	callHandler := func(t *testing.T, minter daemonGitHubTokenMinter) (int, string, string) {
+		t.Helper()
+		h := &Handler{Queries: testHandler.Queries, githubDaemonTokenMinter: minter}
+		request := map[string]any{
+			"task_id": taskID, "launch_path": "/workspace/daemon-token-diag/acme/daemon-token-test", "repo_id": repoID,
+			"permissions": map[string]string{
+				"contents": "read", "pull_requests": "read", "issues": "read",
+				"checks": "read", "actions": "read", "metadata": "read",
+			},
+			"daemon_sandbox": json.RawMessage(sandbox),
+		}
+		req := newDaemonTokenRequest(http.MethodPost, "/api/daemon/tasks/"+taskID+"/github/token", request, testWorkspaceID, daemonID)
+		req = withURLParam(req, "id", taskID)
+		logs := new(strings.Builder)
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+		t.Cleanup(func() { slog.SetDefault(prev) })
+		w := httptest.NewRecorder()
+		h.RequestDaemonGitHubToken(w, req)
+		return w.Code, w.Body.String(), logs.String()
+	}
+
+	validPEM := generateTestAppKeyPEM(t)
+
+	t.Run("all real mint stages produce bounded logs and refusal without opaque installation message", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			setup       func(*testing.T, *fakeDaemonGitHubUpstream)
+			wantLogSub  []string
+			wantBodySub []string
+		}{
+			{
+				name: "new_minter",
+				setup: func(t *testing.T, _ *fakeDaemonGitHubUpstream) {
+					t.Setenv("GITHUB_APP_ID", "4093382")
+					t.Setenv("GITHUB_APP_PRIVATE_KEY", "bad-pem")
+				},
+				wantLogSub:  []string{"outcome=refused", "skipped_installations=0", "mint_stage=new_minter", "upstream_status=0"},
+				wantBodySub: []string{"mint_stage=new_minter"},
+			},
+			{
+				name: "mint 422",
+				setup: func(t *testing.T, fg *fakeDaemonGitHubUpstream) {
+					t.Setenv("GITHUB_APP_ID", "4093382")
+					t.Setenv("GITHUB_APP_PRIVATE_KEY", validPEM)
+					fg.mintStatus = http.StatusUnprocessableEntity
+				},
+				wantLogSub:  []string{"outcome=refused", "skipped_installations=0", "mint_stage=mint", "upstream_status=422", "upstream_op=mint"},
+				wantBodySub: []string{"mint_stage=mint", "upstream_op=mint", "upstream_status=422"},
+			},
+			{
+				name: "mint_scope 201",
+				setup: func(t *testing.T, fg *fakeDaemonGitHubUpstream) {
+					t.Setenv("GITHUB_APP_ID", "4093382")
+					t.Setenv("GITHUB_APP_PRIVATE_KEY", validPEM)
+					fg.mintBody = map[string]any{
+						"token":                "ghs_overscoped",
+						"expires_at":           "2026-12-08T13:00:00Z",
+						"permissions":          map[string]string{"contents": "read"},
+						"repository_selection": "all",
+					}
+				},
+				wantLogSub:  []string{"outcome=refused", "mint_stage=mint_scope", "upstream_status=201", `upstream_op="mint scope"`},
+				wantBodySub: []string{"mint_stage=mint_scope", "upstream_op=mint scope", "upstream_status=201"},
+			},
+			{
+				name: "repo_full_name 404",
+				setup: func(t *testing.T, fg *fakeDaemonGitHubUpstream) {
+					t.Setenv("GITHUB_APP_ID", "4093382")
+					t.Setenv("GITHUB_APP_PRIVATE_KEY", validPEM)
+					fg.repoStatus = http.StatusNotFound
+				},
+				wantLogSub:  []string{"outcome=refused", "mint_stage=repo_full_name", "upstream_status=404", `upstream_op="repository identity"`},
+				wantBodySub: []string{"mint_stage=repo_full_name", "upstream_op=repository identity", "upstream_status=404"},
+			},
+			{
+				name: "repo_not_configured",
+				setup: func(t *testing.T, fg *fakeDaemonGitHubUpstream) {
+					t.Setenv("GITHUB_APP_ID", "4093382")
+					t.Setenv("GITHUB_APP_PRIVATE_KEY", validPEM)
+					fg.repoFullName = "other/wrong-repo"
+				},
+				wantLogSub:  []string{"outcome=refused", "mint_stage=repo_not_configured", "upstream_status=0"},
+				wantBodySub: []string{"mint_stage=repo_not_configured"},
+			},
+			{
+				name: "app_login 500",
+				setup: func(t *testing.T, fg *fakeDaemonGitHubUpstream) {
+					t.Setenv("GITHUB_APP_ID", "4093382")
+					t.Setenv("GITHUB_APP_PRIVATE_KEY", validPEM)
+					fg.appStatus = http.StatusInternalServerError
+				},
+				wantLogSub:  []string{"outcome=refused", "mint_stage=app_login", "upstream_status=500", `upstream_op="app identity"`},
+				wantBodySub: []string{"mint_stage=app_login", "upstream_op=app identity", "upstream_status=500"},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				fg := newFakeDaemonGitHubUpstream(t)
+				tc.setup(t, fg)
+				code, body, logOut := callHandler(t, githubAppDaemonTokenMinter{})
+				if code != http.StatusForbidden {
+					t.Fatalf("status=%d body=%s, want 403", code, body)
+				}
+				if strings.Contains(body, "no allowed GitHub App installation covers") {
+					t.Fatalf("collapsed into opaque installation message: %s", body)
+				}
+				for _, want := range tc.wantLogSub {
+					if !strings.Contains(logOut, want) {
+						t.Fatalf("log missing %q; log=%s", want, logOut)
+					}
+				}
+				for _, want := range tc.wantBodySub {
+					if !strings.Contains(body, want) {
+						t.Fatalf("body missing %q; body=%s", want, body)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("mock UpstreamError directly", func(t *testing.T) {
+		for _, tc := range []struct {
+			err       error
+			wantStage string
+			wantStat  string
+		}{
+			{&mint.UpstreamError{Op: "mint", Status: 422}, "mint_stage=mint", "upstream_status=422"},
+			{&mint.UpstreamError{Op: "mint scope", Status: 201}, "mint_stage=mint_scope", "upstream_status=201"},
+		} {
+			code, body, logOut := callHandler(t, &recordingDaemonGitHubTokenMinter{err: tc.err})
+			if code != http.StatusForbidden {
+				t.Fatalf("status=%d body=%s, want 403", code, body)
+			}
+			if !strings.Contains(logOut, tc.wantStage) || !strings.Contains(logOut, tc.wantStat) {
+				t.Fatalf("log missing %q / %q; log=%s", tc.wantStage, tc.wantStat, logOut)
+			}
+			if !strings.Contains(body, tc.wantStage) || !strings.Contains(body, tc.wantStat) {
+				t.Fatalf("body missing %q / %q; body=%s", tc.wantStage, tc.wantStat, body)
+			}
+		}
+	})
+
+	t.Run("skipped installation count is distinguishable", func(t *testing.T) {
+		skippedInstallID := installID + 1
+		if _, err := testHandler.Queries.CreateGitHubInstallation(t.Context(), db.CreateGitHubInstallationParams{
+			WorkspaceID: parseUUID(testWorkspaceID), InstallationID: skippedInstallID, AccountLogin: "other-org", AccountType: "Organization",
+		}); err != nil {
+			t.Fatalf("insert skipped installation: %v", err)
+		}
+		t.Cleanup(func() {
+			_, _ = testPool.Exec(context.Background(), `DELETE FROM github_installation WHERE installation_id=$1`, skippedInstallID)
+		})
+
+		code, body, logOut := callHandler(t, &recordingDaemonGitHubTokenMinter{err: &mint.UpstreamError{Op: "mint", Status: 422}})
+		if code != http.StatusForbidden {
+			t.Fatalf("status=%d body=%s", code, body)
+		}
+		if !strings.Contains(logOut, "skipped_installations=1") || !strings.Contains(logOut, "mint_stage=mint") {
+			t.Fatalf("expected skipped_installations=1 and mint_stage=mint in log: %s", logOut)
+		}
+
+		// When only the skipped installation exists, no mint is attempted and skipped_installations=1 is logged.
+		if _, err := testPool.Exec(t.Context(), `DELETE FROM github_installation WHERE installation_id=$1`, installID); err != nil {
+			t.Fatalf("delete matching installation: %v", err)
+		}
+		code, body, logOut = callHandler(t, &recordingDaemonGitHubTokenMinter{})
+		if code != http.StatusForbidden {
+			t.Fatalf("status=%d body=%s", code, body)
+		}
+		if !strings.Contains(logOut, "skipped_installations=1") || strings.Contains(logOut, "mint_stage=") {
+			t.Fatalf("expected skipped_installations=1 without mint_stage in log: %s", logOut)
+		}
+		if !strings.Contains(body, "skipped_installations=1") {
+			t.Fatalf("expected skipped_installations=1 in body: %s", body)
+		}
+	})
+
+	t.Run("secret safety negative test", func(t *testing.T) {
+		// Re-insert matching installation in case the prior subtest removed it.
+		_, _ = testHandler.Queries.CreateGitHubInstallation(t.Context(), db.CreateGitHubInstallationParams{
+			WorkspaceID: parseUUID(testWorkspaceID), InstallationID: installID, AccountLogin: "acme", AccountType: "Organization",
+		})
+		pemHeader := "-----BEGIN RSA PRIVATE " + "KEY-----"
+		secrets := []string{"ghs_secret_123", pemHeader, "raw error text"}
+
+		assertNoSecrets := func(t *testing.T, body, logOut string) {
+			t.Helper()
+			for _, secret := range secrets {
+				if strings.Contains(body, secret) {
+					t.Fatalf("secret %q leaked in response body: %s", secret, body)
+				}
+				if strings.Contains(logOut, secret) {
+					t.Fatalf("secret %q leaked in slog output: %s", secret, logOut)
+				}
+			}
+		}
+
+		// 1. Raw error text + token + PEM header returned directly by minter.
+		code, body, logOut := callHandler(t, &recordingDaemonGitHubTokenMinter{
+			err: errors.New("raw error text ghs_secret_123 " + pemHeader),
+		})
+		if code != http.StatusForbidden {
+			t.Fatalf("status=%d body=%s", code, body)
+		}
+		assertNoSecrets(t, body, logOut)
+
+		// 2. Secret injected inside UpstreamError.Op.
+		code, body, logOut = callHandler(t, &recordingDaemonGitHubTokenMinter{
+			err: &mint.UpstreamError{Op: "mint ghs_secret_123 " + pemHeader + " raw error text", Status: 502},
+		})
+		if code != http.StatusForbidden || !strings.Contains(logOut, "upstream_op=unknown") {
+			t.Fatalf("status=%d body=%s log=%s", code, body, logOut)
+		}
+		assertNoSecrets(t, body, logOut)
+
+		// 3. Real minter with secret-bearing invalid PEM.
+		t.Setenv("GITHUB_APP_ID", "4093382")
+		t.Setenv("GITHUB_APP_PRIVATE_KEY", pemHeader+"\nghs_secret_123 raw error text")
+		code, body, logOut = callHandler(t, githubAppDaemonTokenMinter{})
+		if code != http.StatusForbidden {
+			t.Fatalf("status=%d body=%s", code, body)
+		}
+		assertNoSecrets(t, body, logOut)
+
+		// 4. Real minter with secret-bearing upstream response body and header.
+		fg := newFakeDaemonGitHubUpstream(t)
+		fg.secretHeaderBody = "ghs_secret_123 " + pemHeader + " raw error text"
+		fg.mintStatus = http.StatusBadGateway
+		t.Setenv("GITHUB_APP_PRIVATE_KEY", validPEM)
+		code, body, logOut = callHandler(t, githubAppDaemonTokenMinter{})
+		if code != http.StatusForbidden {
+			t.Fatalf("status=%d body=%s", code, body)
+		}
+		assertNoSecrets(t, body, logOut)
+	})
 }
