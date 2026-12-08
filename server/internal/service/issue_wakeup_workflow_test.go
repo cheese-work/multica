@@ -46,6 +46,11 @@ func wakeupRunKeepsStep(t *testing.T, overridden bool) {
 		if err != nil {
 			t.Fatalf("wakeup did not queue a run: %v", err)
 		}
+		var recordedStep string
+		f.QueryRow(t, `SELECT details->>'status' FROM activity_log WHERE issue_id=$1 AND action='workflow_role' AND details->>'task_id'=$2`, issue, util.UUIDToString(task.ID)).Scan(&recordedStep)
+		if recordedStep != task.WorkflowStep.String {
+			t.Fatalf("wakeup role recorded step %q, want %q", recordedStep, task.WorkflowStep.String)
+		}
 		return task
 	}
 

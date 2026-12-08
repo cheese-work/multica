@@ -130,6 +130,38 @@ FROM agent_task_queue t
 CROSS JOIN round_boundary rb
 LEFT JOIN agent_runtime r ON r.id = t.runtime_id
 WHERE t.issue_id = @issue_id
+  -- Older wakeup runs may have acquired a misleading workflow_role only
+  -- after a handoff. Classify them by the step at enqueue time instead.
+  AND NOT (
+    t.context->>'wakeup_id' IS NOT NULL
+    AND EXISTS (
+      SELECT 1
+      FROM (
+        SELECT CASE WHEN a.action = 'routed' THEN a.details->>'to_status' ELSE a.details->>'to' END AS status
+        FROM activity_log a
+        WHERE a.issue_id = t.issue_id
+          AND a.action IN ('status_changed', 'routed')
+          AND a.created_at <= t.created_at
+        ORDER BY a.created_at DESC, a.id DESC
+        LIMIT 1
+      ) enqueue_step
+      WHERE enqueue_step.status IN ('agent_review', 'in_review', 'need_decision', 'merged', 'approved', 'agent_accepted', 'blocked')
+    )
+    AND NOT EXISTS (
+      SELECT 1
+      FROM activity_log chained
+      WHERE chained.issue_id = t.issue_id
+        AND chained.action = 'chained_run_entered'
+        AND chained.details->>'task_id' = t.id::text
+        AND COALESCE(chained.details->>'step', '') NOT IN ('', 'agent_review', 'in_review', 'need_decision', 'merged', 'approved', 'agent_accepted', 'blocked')
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM issue_pull_request l JOIN github_pull_request p ON p.id = l.pull_request_id
+      WHERE l.issue_id = t.issue_id AND p.branch IS NOT NULL AND p.branch <> ''
+        AND (right(p.branch, 12) = right(replace(t.id::text, '-', ''), 12)
+             OR (t.branch_name = p.branch AND t.created_at <= p.pr_created_at))
+    )
+  )
   AND NOT (
     (
       (t.status = 'cancelled' AND t.dispatched_at IS NULL AND t.started_at IS NULL)
