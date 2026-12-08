@@ -34,7 +34,7 @@ func loopBreakerWindowText(d time.Duration) string {
 // blocks the issue (unless it is finished, already blocked, or its workflow has
 // no blocked status) and posts one system comment per issue and agent per hour
 // that names the agent, lists the trigger types of its last runs and mentions
-// the blocked step's agent handler (Tofu).
+// the blocked step's agent handler.
 func (h *Handler) onLoopBreakerTripped(ctx context.Context, e service.LoopBreakerTripped) {
 	issue, err := h.Queries.GetIssue(ctx, e.IssueID)
 	if err != nil {
@@ -132,9 +132,9 @@ func (h *Handler) loopBreakerNoticeText(ctx context.Context, issue db.Issue, age
 		return b.String()
 	}
 	if id, ok := h.blockedAgentHandler(ctx, issue); ok {
-		name := "Tofu"
-		if tofu, err := h.Queries.GetAgent(ctx, parseUUID(id)); err == nil {
-			name = tofu.Name
+		name := id
+		if agent, err := h.Queries.GetAgent(ctx, parseUUID(id)); err == nil {
+			name = agent.Name
 		}
 		fmt.Fprintf(&b, "\n[@%s](mention://agent/%s): find the cause of the loop, then move the issue out of blocked.", name, id)
 	}

@@ -151,3 +151,22 @@ func TestLoopBreakerSecondRefusalInAnHourPostsNoSecondComment(t *testing.T) {
 		t.Fatalf("loop-breaker comments = %d, want 1", n)
 	}
 }
+
+func TestLoopBreakerNoticeUsesHandlerIDWhenAgentIsMissing(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	missingID := dbfx.Agent(t, "loop-missing-"+workflowTestSuffix(), "")
+	c := newBudgetCase(t, 5135006, recoverySteps(missingID), 1000)
+	if _, err := testPool.Exec(context.Background(), `DELETE FROM agent WHERE id=$1`, missingID); err != nil {
+		t.Fatal(err)
+	}
+	issue, err := testHandler.Queries.GetIssue(context.Background(), parseUUID(c.issueID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := testHandler.loopBreakerNoticeText(context.Background(), issue, "runner", "limit reached", service.LoopBreakerTripped{})
+	if !strings.Contains(body, "[@"+missingID+"](mention://agent/"+missingID+")") {
+		t.Fatalf("notice does not identify the missing handler by ID: %q", body)
+	}
+}
