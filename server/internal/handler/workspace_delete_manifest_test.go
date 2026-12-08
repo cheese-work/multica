@@ -404,6 +404,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"ci_signature_owner":                 workspaceDelete,     // CHE-4273
 	"ci_flake_increment":                 workspaceDelete,     // CHE-4280 flake counter; no FK.
 	"ci_watch_event":                     workspaceDelete,     // CHE-4279 storm-breaker event log; no FK.
+	"ci_event":                           workspaceDelete,     // CHE-11685 ciwatch decoupled observation store; no FK.
 	"gh_installation_budget":             workspaceDeleteKeep, // CHE-4273 per GitHub App installation, shared across workspaces; no workspace_id.
 	"gh_budget_reservation":              workspaceDeleteKeep, // CHE-4273 same; no workspace_id.
 	"ask_recovery_notice":                workspaceDelete,     // CHE-7545 no FK; DeleteWorkspaceLeafData.
