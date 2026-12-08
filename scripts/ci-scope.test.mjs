@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import * as ciScope from "./ci-scope.mjs";
 
-const { checkGate, decideScopes, filters, hasGreenMergeGroup } = ciScope;
+const { checkGate, decideScopes, filters } = ciScope;
 
 // The filters use only literal paths, * and **; Node's matcher exercises those
 // against realistic changes, including files removed or renamed by a PR.
@@ -127,14 +127,15 @@ for (const [name, files, selected] of [
   ["Composio spec tooling", ["scripts/composio-spec.mjs"], ["quality", "scripts"]],
   ["Composio OpenAPI snapshot", ["server/pkg/composio/composiotest/openapi-v3.1.json"], ["backend", "runtime", "scripts", "e2e"]],
   ["CI configuration", [".github/ci-paths.json"], Object.keys(filters)],
+  ["main build workflow read by backend tests", [".github/workflows/main-build.yml"], ["backend", "deploy_cd"]],
   ["another workflow runs the wait-policy scan", [".github/workflows/release.yml"], ["deploy_cd", "scripts"]],
   ["wait policy script", [".github/scripts/ci-wait-policy.py"], ["deploy_cd"]],
   ["wait policy exceptions", [".github/ci-policy.yml"], ["deploy_cd"]],
   ["Go builder bump needs its pinned tarball checksum", ["Dockerfile"], ["deploy_cd"]],
   ["backend binary build script", ["scripts/build-cd-backend-binaries.sh"], ["deploy_cd"]],
 ]) {
-  test(`PR, main and merge groups select only affected scopes: ${name}`, () => {
-    for (const event of ["pull_request", "push", "merge_group"]) {
+  test(`PR and branch push select only affected scopes: ${name}`, () => {
+    for (const event of ["pull_request", "push"]) {
       const outputs = decideScopes(event, filterFiles(files));
       assert.equal(outputs.full, "false");
       assert.deepEqual(Object.keys(filters).filter((scope) => outputs[scope] === "true").sort(),
@@ -144,12 +145,11 @@ for (const [name, files, selected] of [
   });
 }
 
-test("scheduled and manual runs select every scope without a path-filter result", () => {
-  for (const event of ["schedule", "workflow_dispatch"]) {
-    const { quality_only, merge_group_green, ...scopes } = decideScopes(event, {});
-    assert.ok(Object.values(scopes).every((value) => value === "true"));
+test("main push, scheduled and manual runs select every scope without a path-filter result", () => {
+  for (const [event, headRef] of [["schedule", ""], ["workflow_dispatch", ""], ["push", "main"]]) {
+    const { quality_only, ...scopes } = decideScopes(event, {}, headRef);
+    assert.ok(Object.values(scopes).every((value) => value === "true"), `${event} ${headRef}`);
     assert.equal(quality_only, "false", "the full frontend build owns quality checks");
-    assert.equal(merge_group_green, "false");
   }
 });
 
@@ -191,12 +191,12 @@ test("a tampered ci-scope helper cannot admit a sync head to the sync-sensitive 
 });
 
 test("missing, malformed and unsupported filter results fail closed", () => {
-  for (const event of ["push", "merge_group"]) {
-    for (const value of [undefined, "", "unknown", true]) {
-      assert.throws(() => decideScopes(event, { ...filterFiles([]), backend: value }), /backend/);
-    }
+  for (const value of [undefined, "", "unknown", true]) {
+    assert.throws(() => decideScopes("push", { ...filterFiles([]), backend: value }), /backend/);
   }
-  assert.throws(() => decideScopes("unknown", filterFiles([])), /Unsupported/);
+  for (const unsupported of ["unknown", "merge_group"]) {
+    assert.throws(() => decideScopes(unsupported, filterFiles([])), /Unsupported/);
+  }
 });
 
 // Read the production wiring without installing workspace dependencies in the
@@ -228,21 +228,26 @@ function productionNeeds(gate, outputs, headRef = "") {
   }));
 }
 
-test("deploy admission accepts skipped push tests only after green merge-group CI on the same SHA", (context) => {
+test("main push runs full-scope CI directly (even with all path filters false) and satisfies deploy admission", (context) => {
   const directory = mkdtempSync(join(tmpdir(), "ci-push-admission-"));
   context.after(() => rmSync(directory, { recursive: true, force: true }));
   const sourceSha = "a".repeat(40);
-  const outputs = decideScopes("push", filterFiles([".github/ci-paths.json"]), "main", true);
+  const none = Object.fromEntries(Object.keys(filters).map((scope) => [scope, "false"]));
+  const directPush = decideScopes("push", none, "main");
+  assert.equal(directPush.full, "true");
+  assert.equal(directPush.backend, "true");
+  assert.equal(directPush.frontend, "true");
+  assert.equal(directPush.push_backend, "true");
+  assert.equal(directPush.push_frontend, "true");
+  assert.equal(directPush.push_sqlc, "true");
   const contexts = { mobile: "success", "cd-qualification": "success" };
   for (const gate of ["backend", "frontend"]) {
-    const needs = productionNeeds(gate, outputs);
-    for (const [job, scope] of Object.entries(productionMapping(gate))) {
-      if (scope !== "always") needs[job].result = "skipped";
-    }
+    const needs = productionNeeds(gate, directPush);
     checkGate(needs, productionMapping(gate));
     contexts[gate] = "success";
-    const mapping = productionMapping(gate);
-    assert.ok(Object.entries(productionNeeds(gate, outputs)).slice(1).every(([job, { result }]) => mapping[job] === "always" || result === "skipped"));
+    assert.equal(needs[Object.keys(productionMapping(gate))[0]].result, "success");
+    needs[Object.keys(productionMapping(gate))[0]].result = "skipped";
+    assert.throws(() => checkGate(needs, productionMapping(gate)), /expected success, got skipped/);
   }
   const checks = join(directory, "checks.json");
   writeFileSync(checks, JSON.stringify({ sha: sourceSha, contexts }));
@@ -252,175 +257,52 @@ test("deploy admission accepts skipped push tests only after green merge-group C
   const skippedAggregate = spawnSync(process.execPath, ["deploy/cd/admission.mjs", "checks", "--checks", checks, "--source-sha", sourceSha], { encoding: "utf8" });
   assert.equal(skippedAggregate.status, 1);
   assert.match(skippedAggregate.stderr, /required check backend is not success/);
-
-  const directPush = decideScopes("push", filterFiles([".github/ci-paths.json"]), "main", false);
-  assert.equal(directPush.push_full, "true");
-  assert.equal(directPush.backend, "true");
-  assert.equal(directPush.frontend, "true");
-  for (const gate of ["backend", "frontend"]) {
-    const needs = productionNeeds(gate, directPush);
-    checkGate(needs, productionMapping(gate));
-    assert.equal(needs[Object.keys(productionMapping(gate))[0]].result, "success");
-    needs[Object.keys(productionMapping(gate))[0]].result = "skipped";
-    assert.throws(() => checkGate(needs, productionMapping(gate)), /expected success, got skipped/);
-  }
 });
 
-// Fake clock: sleep advances time, so bounded polling finishes instantly and elapsed time is observable.
-const fakeClock = () => {
-  const clock = { time: 0, slept: [], now: () => clock.time, sleep: (ms) => { clock.slept.push(ms); clock.time += ms; } };
-  return clock;
-};
-
-test("only successful merge-group CI from this repository on this exact main SHA can suppress push tests", () => {
-  const env = { EVENT_NAME: "push", GITHUB_REF: "refs/heads/main", GITHUB_SHA: "a".repeat(40), GITHUB_REPOSITORY: "cheese-work/multica" };
-  const green = { event: "merge_group", head_sha: env.GITHUB_SHA, status: "completed", conclusion: "success", head_repository: { full_name: env.GITHUB_REPOSITORY } };
-  const query = (endpoint) => {
-    assert.equal(endpoint, `repos/cheese-work/multica/actions/workflows/ci.yml/runs?event=merge_group&head_sha=${env.GITHUB_SHA}&per_page=10`);
-    return { workflow_runs: [green] };
-  };
-  assert.equal(hasGreenMergeGroup(env, query), true);
-  for (const patch of [
-    { CI_PUSH_FULL: "true" }, { EVENT_NAME: "pull_request" }, { EVENT_NAME: "merge_group" },
-    { EVENT_NAME: "schedule" }, { EVENT_NAME: "workflow_dispatch" }, { GITHUB_REF: "refs/heads/feature" },
-    { GITHUB_SHA: "" }, { GITHUB_REPOSITORY: "" },
-  ]) {
-    assert.equal(hasGreenMergeGroup({ ...env, ...patch }, () => assert.fail("must not query Actions")), false);
-  }
-  for (const run of [
-    { ...green, event: "pull_request" }, { ...green, head_sha: "b".repeat(40) },
-    { ...green, status: "in_progress" }, { ...green, head_repository: { full_name: "fork/multica" } },
-    ...["failure", "cancelled", "skipped", "neutral", null].map((conclusion) => ({ ...green, conclusion })),
-  ]) {
-    const { sleep, now } = fakeClock();
-    assert.equal(hasGreenMergeGroup(env, () => ({ workflow_runs: [run] }), sleep, now), false);
-  }
-  const empty = fakeClock();
-  assert.equal(hasGreenMergeGroup(env, () => ({ workflow_runs: [] }), empty.sleep, empty.now), false);
-  assert.equal(hasGreenMergeGroup(env, () => { throw new Error("API unavailable"); }), false);
-  assert.equal(hasGreenMergeGroup(env, () => ({})), false);
-  for (const event of ["pull_request", "merge_group", "schedule", "workflow_dispatch"]) {
-    assert.equal(decideScopes(event, filterFiles([]), "main", true).push_full, "true");
-  }
-  assert.equal(decideScopes("push", filterFiles([]), "feature", true).push_full, "true");
-});
-
-test("a merge-group run still in progress or not yet listed is awaited, within a total bound", () => {
-  const env = { EVENT_NAME: "push", GITHUB_REF: "refs/heads/main", GITHUB_SHA: "a".repeat(40), GITHUB_REPOSITORY: "cheese-work/multica" };
-  const run = { event: "merge_group", head_sha: env.GITHUB_SHA, head_repository: { full_name: env.GITHUB_REPOSITORY } };
-  // Each state is one lookup; null means the run is not listed yet. `queryMs` is the time a lookup takes.
-  const sequence = (clock, queryMs, ...states) => {
-    let calls = 0;
-    const query = () => {
-      clock.time += queryMs;
-      const state = states[Math.min(calls++, states.length - 1)];
-      return { workflow_runs: state ? [{ ...run, ...state }] : [] };
-    };
-    return { query, calls: () => calls };
-  };
-  const running = { status: "in_progress", conclusion: null };
-  const success = { status: "completed", conclusion: "success" };
-  const failure = { status: "completed", conclusion: "failure" };
-
-  let clock = fakeClock();
-  let lookups = sequence(clock, 0, running, running, success);
-  assert.equal(hasGreenMergeGroup(env, lookups.query, clock.sleep, clock.now), true);
-  assert.equal(lookups.calls(), 3);
-  assert.deepEqual(clock.slept, [10000, 10000]);
-
-  clock = fakeClock();
-  lookups = sequence(clock, 0, null, null, success);
-  assert.equal(hasGreenMergeGroup(env, lookups.query, clock.sleep, clock.now), true);
-  assert.equal(lookups.calls(), 3);
-
-  clock = fakeClock();
-  lookups = sequence(clock, 0, running, failure);
-  assert.equal(hasGreenMergeGroup(env, lookups.query, clock.sleep, clock.now), false);
-  assert.equal(lookups.calls(), 2);
-
-  clock = fakeClock();
-  lookups = sequence(clock, 0, failure);
-  assert.equal(hasGreenMergeGroup(env, lookups.query, clock.sleep, clock.now), false);
-  assert.equal(lookups.calls(), 1);
-  assert.deepEqual(clock.slept, []);
-
-  // Slow lookups count against the same bound: the wait ends near 180 s, not 180 s plus the lookups.
-  for (const state of [running, null]) {
-    clock = fakeClock();
-    lookups = sequence(clock, 4000, state);
-    assert.equal(hasGreenMergeGroup(env, lookups.query, clock.sleep, clock.now), false);
-    assert.ok(clock.time >= 180000 && clock.time <= 184000, `elapsed ${clock.time}`);
-  }
-});
-
-test("the decide CLI queries merge-group evidence and preserves full CI on lookup errors or the kill switch", (context) => {
+test("the decide CLI selects every scope on a main push without CI_PUSH_FULL or merge-group lookup", (context) => {
   const directory = mkdtempSync(join(tmpdir(), "ci-push-lookup-"));
   context.after(() => rmSync(directory, { recursive: true, force: true }));
   const output = join(directory, "outputs");
-  const fixture = join(directory, "runs.json");
   const command = fileURLToPath(new URL("./ci-scope.mjs", import.meta.url));
   const sha = "a".repeat(40);
-  const green = { event: "merge_group", head_sha: sha, status: "completed", conclusion: "success", head_repository: { full_name: "cheese-work/multica" } };
-  writeFileSync(join(directory, "gh"), `#!/usr/bin/env node
-const {readFileSync} = require('node:fs');
-if (process.env.LOOKUP_FAIL === 'true') process.exit(1);
-process.stdout.write(readFileSync(process.env.RUN_FIXTURE));
-`, { mode: 0o700 });
-  for (const [runs, forceFull, failure, expected] of [
-    [[green], "", "", "false"], [[], "", "", "true"],
-    [[green], "true", "", "true"], [[green], "", "true", "true"],
-  ]) {
-    writeFileSync(fixture, JSON.stringify({ workflow_runs: runs }));
-    writeFileSync(output, "");
-    const result = spawnSync(process.execPath, [command, "decide"], {
-      encoding: "utf8",
-      env: { ...process.env, MERGE_GROUP_WAIT_MS: "0", PATH: `${directory}:${process.env.PATH}`, RUN_FIXTURE: fixture, LOOKUP_FAIL: failure,
-        EVENT_NAME: "push", GITHUB_REF: "refs/heads/main", HEAD_REF: "main", GITHUB_SHA: sha,
-        GITHUB_REPOSITORY: "cheese-work/multica", CI_PUSH_FULL: forceFull,
-        FILTER_RESULTS: JSON.stringify(filterFiles([".github/ci-paths.json"])), GITHUB_OUTPUT: output },
-    });
-    assert.equal(result.status, 0, result.stderr);
-    const outputs = Object.fromEntries(readFileSync(output, "utf8").trim().split("\n").map((line) => line.split("=")));
-    assert.equal(outputs.push_full, expected);
-    assert.equal(outputs.merge_group_green, String(expected === "false"));
-    for (const scope of Object.keys(filters)) assert.equal(outputs[scope], expected);
-  }
+  const none = Object.fromEntries(Object.keys(filters).map((scope) => [scope, "false"]));
+  writeFileSync(output, "");
+  const result = spawnSync(process.execPath, [command, "decide"], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: directory, EVENT_NAME: "push", GITHUB_REF: "refs/heads/main", HEAD_REF: "main",
+      GITHUB_SHA: sha, GITHUB_REPOSITORY: "cheese-work/multica",
+      FILTER_RESULTS: JSON.stringify(none), GITHUB_OUTPUT: output },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const outputs = Object.fromEntries(readFileSync(output, "utf8").trim().split("\n").map((line) => line.split("=")));
+  assert.equal(outputs.full, "true");
+  assert.equal(outputs.quality_only, "false");
+  for (const scope of Object.keys(filters)) assert.equal(outputs[scope], "true", scope);
 });
 
-test("merge-group reuse is wired to authenticated Actions reads and separate hosted cache warmers", () => {
-  assert.match(jobs.changes, /^      actions: read$/m);
-  assert.match(jobs.changes, /CI_PUSH_FULL: \$\{\{ vars\.CI_PUSH_FULL \}\}/);
-  assert.match(jobs.changes, /GH_TOKEN: \$\{\{ github\.token \}\}/);
+test("changes job filters PR and push without merge_group or CI_PUSH_FULL, and main-build drops warmers", () => {
+  assert.doesNotMatch(workflow, /^  merge_group:/m);
+  assert.doesNotMatch(jobs.changes, /merge_group|CI_PUSH_FULL/);
+  assert.match(jobs.changes, /if: github\.event_name == 'pull_request' \|\| github\.event_name == 'push'/);
+  assert.match(jobs.changes, /base: \$\{\{ github\.event_name == 'push' && github\.event\.before \|\| '' \}\}/);
+  assert.match(jobs.changes, /ref: \$\{\{ github\.event_name == 'push' && github\.sha \|\| '' \}\}/);
+  assert.doesNotMatch(jobs.changes, /scripts\/merge-queue-dequeue-report\.test\.mjs/);
+  assert.doesNotMatch(jobs.changes, /scripts\/merge-queue-stale-cancel\.test\.mjs/);
   const mainBuild = readFileSync(new URL("../.github/workflows/main-build.yml", import.meta.url), "utf8");
   const mainJobs = Object.fromEntries([...mainBuild.matchAll(/^  ([\w-]+):$/gm)].map((match, index, all) => [
     match[1], mainBuild.slice(match.index, all[index + 1]?.index),
   ]));
-  for (const name of ["push-go-cache-warm", "push-turbo-cache-warm"]) {
-    assert.match(mainJobs[name], /needs\.merge-group\.outputs\.merge_group_green == 'true'/);
-    assert.match(mainJobs[name], /^    runs-on: ubuntu-24\.04$/m);
+  for (const removed of ["merge-group", "push-go-cache-warm", "push-turbo-cache-warm"]) {
+    assert.equal(mainJobs[removed], undefined, `${removed} must be removed from main-build.yml`);
   }
-  assert.match(mainJobs["push-go-cache-warm"], /go test -race -run '\^\$' -exec \/bin\/true \.\/\.\.\./);
-  for (const prefix of ["go-mod-", "go-build-race-"]) {
-    assert.ok(jobs["backend-test-shards"].includes(prefix));
-    assert.ok(mainJobs["push-go-cache-warm"].includes(prefix));
-  }
-  assert.match(mainJobs["push-turbo-cache-warm"], /key: turbo-build-/);
-  assert.match(mainJobs["push-turbo-cache-warm"], /pnpm exec turbo build typecheck lint --concurrency=2/);
   assert.ok(mainJobs["daemon-artifact"]);
 });
 
-test("merge groups filter the complete candidate against the queue base", () => {
-  assert.match(workflow, /^  merge_group:\n    types: \[checks_requested\]$/m);
-  assert.match(jobs.changes, /if: github\.event_name == 'pull_request' \|\| github\.event_name == 'push' \|\| github\.event_name == 'merge_group'/);
-  assert.match(jobs.changes, /base: \$\{\{ github\.event_name == 'merge_group' && github\.event\.merge_group\.base_sha \|\| \(github\.event_name == 'push' && github\.event\.before \|\| ''\) \}\}/);
-  assert.match(jobs.changes, /ref: \$\{\{ github\.event_name == 'merge_group' && github\.event\.merge_group\.head_sha \|\| \(github\.event_name == 'push' && github\.sha \|\| ''\) \}\}/);
-});
-
-test("a merge-group migration failure cannot pass the backend gate", () => {
-  const outputs = decideScopes("merge_group", filterFiles([
+test("a main-push migration failure cannot pass the backend gate", () => {
+  const outputs = decideScopes("push", filterFiles([
     "server/migrations/999_first.up.sql",
     "server/migrations/999_second.up.sql",
-  ]));
+  ]), "main");
   assert.equal(outputs.backend, "true");
   assert.equal(outputs.sqlc, "true");
   assert.equal(productionMapping("backend")["backend-tests"], "push_backend");
@@ -531,12 +413,14 @@ test("no gated job or shared quality step continues past a failure", () => {
 });
 
 // A push only checks the paths it changed, so a main run that is cancelled or
-// left pending behind a newer push skips its commit for good. Fork ci.yml has no
-// push trigger (PR and merge queue only), so the rule applies to mobile-verify.yml,
-// which still runs on push to main.
-test("path-filtered workflows never cancel or supersede a main run", () => {
+// left pending behind a newer push skips its commit for good. Both ci.yml and
+// mobile-verify.yml run on push to main with non-cancelling main-push concurrency.
+test("push-triggered workflows never cancel or supersede a main run", () => {
   const ci = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
-  assert.doesNotMatch(field(ci, /^on:\n((?:  .+\n|\s*\n)+)/m), /^  push:/m, "ci.yml has no push trigger on the fork");
+  assert.match(field(ci, /^on:\n((?:  .+\n|\s*\n)+)/m), /^  push:\n    branches: \[main\]$/m);
+  const ciConcurrency = field(ci, /^concurrency:\n((?:  .+\n)+)/m);
+  assert.match(ciConcurrency, /github\.event_name == 'push' && github\.sha/);
+  assert.match(ciConcurrency, /^  cancel-in-progress: \$\{\{ github\.event_name != 'workflow_dispatch' && github\.event_name != 'push' \}\}$/m);
   const source = readFileSync(new URL("../.github/workflows/mobile-verify.yml", import.meta.url), "utf8");
   const block = field(source, /^concurrency:\n((?:  .+\n)+)/m);
   assert.match(block, /^  group: .*\$\{\{ github\.event\.pull_request\.number \|\| github\.run_id \}\}$/m);
@@ -595,8 +479,8 @@ test("the CLI writes real Actions outputs and exits nonzero on a failed gate", (
   assert.match(gate.stderr, /backend-tests/);
 });
 
-// CHE-4874: on pull requests the full-suite jobs follow their own path scope;
-// merge_group, main pushes and manual/scheduled runs keep the whole suite.
+// CHE-4874 / CHE-11344: on pull requests the full-suite jobs follow their own path scope;
+// main pushes and manual/scheduled runs keep the whole suite.
 const PUSH_SCOPES = { push_backend: "backend", push_frontend: "frontend", push_sqlc: "sqlc" };
 const pushOutputs = (outputs) => Object.fromEntries(Object.keys(PUSH_SCOPES).map((key) => [key, outputs[key]]));
 
@@ -614,16 +498,11 @@ test("pull requests scope full-suite jobs by path", () => {
   }
 });
 
-test("merge_group, main push, schedule and dispatch run every full-suite job whatever the paths", () => {
+test("main push, schedule and dispatch run every full-suite job whatever the paths", () => {
   const every = { push_backend: "true", push_frontend: "true", push_sqlc: "true" };
-  assert.deepEqual(pushOutputs(decideScopes("merge_group", filterFiles(["README.md"]))), every);
   assert.deepEqual(pushOutputs(decideScopes("push", filterFiles(["README.md"]), "main")), every);
-  assert.deepEqual(pushOutputs(decideScopes("push", filterFiles(["README.md"]), "main", false, true)), every);
   assert.deepEqual(pushOutputs(decideScopes("schedule", {})), every);
   assert.deepEqual(pushOutputs(decideScopes("workflow_dispatch", {})), every);
-  // A reused green merge group skips them all.
-  assert.deepEqual(pushOutputs(decideScopes("push", filterFiles(["README.md"]), "main", true)),
-    { push_backend: "false", push_frontend: "false", push_sqlc: "false" });
 });
 
 test("full-suite jobs use their scope's push output in the job condition and the gate map", () => {

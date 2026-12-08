@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/runguard"
 	"github.com/multica-ai/multica/server/internal/service"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -29,16 +30,25 @@ const (
 	blockedEntryRefusalKey     = "blocked_entry_rearm_refusal"
 )
 
-// blockedRunSkipMode reads workspace settings.blocked_run_skip.mode. An unset
-// key is the default, warn. A setting that cannot be read or is not
+// blockedRunSkipMode reads run_guards.stall or legacy settings.blocked_run_skip.mode.
+// An unset key is the default, warn. A setting that cannot be read or is not
 // off|warn|block is off, so a bad value never skips a run.
 func (h *Handler) blockedRunSkipMode(ctx context.Context, workspaceID pgtype.UUID) string {
 	workspace, err := h.Queries.GetWorkspace(ctx, workspaceID)
 	if err != nil {
 		return "off"
 	}
+	return blockedRunSkipModeFromSettings(workspace.Settings)
+}
+
+func blockedRunSkipModeFromSettings(rawSettings []byte) string {
+	if mode, ok, err := runguard.EffectiveStall(rawSettings, runguard.Block); err != nil {
+		return "off"
+	} else if ok {
+		return string(mode)
+	}
 	var settings map[string]json.RawMessage
-	if json.Unmarshal(workspace.Settings, &settings) != nil {
+	if json.Unmarshal(rawSettings, &settings) != nil {
 		return "off"
 	}
 	raw, set := settings["blocked_run_skip"]

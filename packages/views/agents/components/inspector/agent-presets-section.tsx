@@ -21,6 +21,7 @@ export function AgentPresetsSection({ wsId, agentId }: { wsId: string; agentId: 
       case "thinking_level": return t(($) => $.inspector.preset_stale_reason.thinking_level);
       case "service_tier": return t(($) => $.inspector.preset_stale_reason.service_tier);
       case "model": return t(($) => $.inspector.preset_stale_reason.model);
+      case "lab":
       case "lab_lock": return t(($) => $.inspector.preset_stale_reason.lab_lock);
       default: return reason;
     }

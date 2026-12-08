@@ -21,9 +21,9 @@
 //     and the 7-day window. A PR states `Adoption signal:`, `Adoption base:` and `Adoption target:` in its description (`Adoption old-path:` is optional).
 //   Applies no instruction; that stays in `multica-cheese-work-instruction-change`.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve as resolvePath } from "node:path";
 import { pathToFileURL } from "node:url";
 import { liveLines } from "./fork-changelog.mjs";
 
@@ -35,20 +35,50 @@ const SIGNAL = /^Adoption signal:\s*(.*)$/i;
 const BASE = /^Adoption base:\s*(.*)$/i;
 const TARGET = /^Adoption target:\s*(.*)$/i;
 const OLD_PATH = /^Adoption old-path:\s*(.*)$/i;
-const ISSUE_KEY = /^(?:Closes|Fixes|Resolves|Refs)\s+([A-Z][A-Z0-9]*-\d+)\b/im;
 const HOSTS = ["X99", "MBP", "C00"];
+HOSTS.splice(1, 0, "E5");
 const MARKER = /<!-- agent-adoption-daily: sha:([0-9a-f]{40}) -->/;
 const MODE_MARKER = /<!-- agent-adoption-mode: instruction=(\d+) missing=(\d+) total=(\d+) -->/;
 const DEFAULT_C00_API_URL = "https://congvc-c00.taila6fa8a.ts.net:19444";
-// CLI commands, the daemon (which renders the agent brief) and server-side brief builders; tests excluded.
+// CLI commands, the daemon (which renders the agent brief), server-side brief builders, and bundled builtin skills; tests excluded.
 const AGENT_SURFACE = [
   /^server\/cmd\/multica\/(?!.*_test\.go$)/,
   /^server\/internal\/daemon\/(?!.*_test\.go$)/,
   /^server\/internal\/handler\/[^/]*brief[^/]*\.go$/,
   /^server\/internal\/handler\/agent\.go$/,
   /^server\/internal\/issueworkflow\/(?!.*_test\.go$)/,
+  /^server\/internal\/service\/builtin_skills\/(?!.*_test\.go$)/,
 ];
-const FLAG = /(\w+)\.(?:Persistent)?Flags\(\)\.\w+\((?:&[\w.]+,\s*)?"([a-z][a-z0-9-]*)"/;
+const UPSTREAM_CHECKLIST_CATEGORIES = ["CLI", "Daemon", "Skills", "Limits"];
+const UPSTREAM_CHECKLIST_LINE = /^\s*-\s*\[([ xX])\]\s*(CLI|Daemon|Skills|Limits)\s*:\s*(.*)$/i;
+const FLAG = /(\w+)\.(?:Persistent)?Flags\(\)\.([A-Z]\w*)\((.*)\)/;
+const FLAG_KINDS = new Set([
+  "String",
+  "Bool",
+  "Int",
+  "Int32",
+  "Int64",
+  "Uint",
+  "Uint32",
+  "Uint64",
+  "Float64",
+  "Duration",
+  "StringSlice",
+  "StringArray",
+]);
+const FLAG_IGNORED = /^(?:Get\w*|Changed|Lookup|Set|Mark\w*|Visit\w*|Parse|Args|FlagUsages|ShorthandLookup)$/;
+const OTHER_PFLAG_KINDS = new Set(["IP", "IPNet", "IPMask"]);
+const flagRegistration = (method) => {
+  if (FLAG_IGNORED.test(method)) return null;
+  const variant = OTHER_PFLAG_KINDS.has(method) ? "" : ["VarP", "Var", "P"].find((suffix) => method.endsWith(suffix)) ?? "";
+  const kind = variant ? method.slice(0, -variant.length) : method;
+  return kind ? { kind, variant } : null;
+};
+const hasFlagDefinitions = (diff) => diff.split("\n").some((line) => {
+  if (!line.startsWith("+") || line.startsWith("+++")) return false;
+  const match = FLAG.exec(line);
+  return Boolean(match && flagRegistration(match[2]) && goArguments(match[3]).length >= 3);
+});
 
 const short = (sha) => sha.slice(0, 12);
 
@@ -79,6 +109,35 @@ export function parseAdoptionSpec(body) {
 }
 
 export const touchesAgentSurface = (paths) => paths.some((path) => AGENT_SURFACE.some((re) => re.test(path)));
+
+const distinctAgentSurfaces = (paths) => AGENT_SURFACE.filter((re) => paths.some((path) => re.test(path))).length;
+
+export function isUpstreamSyncPr(body, paths = [], meta = {}) {
+  const { title = "", headRef = "", commits } = meta ?? {};
+  const lines = liveLines(typeof body === "string" ? body : "");
+  return paths.includes("UPSTREAM_VERSION")
+    || String(headRef).startsWith("upstream-sync/")
+    || /\b(?:sync|merge)\s+(?:with\s+)?upstream\b/i.test(title)
+    || /^chore\(upstream\):/i.test(title)
+    || lines.some((line) => /^##\s+Upstream merge waiver\b/i.test(line.trim()))
+    || ((commits === undefined || commits > 1) && paths.length >= 50 && distinctAgentSurfaces(paths) >= 2);
+}
+
+export function parseUpstreamChecklist(body) {
+  const items = new Map();
+  for (const line of liveLines(typeof body === "string" ? body : "")) {
+    const match = UPSTREAM_CHECKLIST_LINE.exec(line);
+    if (!match) continue;
+    const checked = match[1].toLowerCase() === "x";
+    const key = UPSTREAM_CHECKLIST_CATEGORIES.find((cat) => cat.toLowerCase() === match[2].toLowerCase());
+    const detail = match[3].trim();
+    if (checked && key && detail && !/^<.*>$/.test(detail)) {
+      items.set(key, detail);
+    }
+  }
+  const missing = UPSTREAM_CHECKLIST_CATEGORIES.filter((cat) => !items.has(cat));
+  return { items: Object.fromEntries(items), missing };
+}
 
 // How agents get the new path (CHE-7712 S1): one `Adoption mode:` line and, for default and refuse, the `Adoption proof:` path.
 // A placeholder or an empty line counts as missing; filled mode lines are counted so the check can refuse a second one.
@@ -118,8 +177,9 @@ function modeErrors(body, paths) {
   return [`\`Adoption mode: ${mode}\` is not a mode; use ${MODES}.`];
 }
 
-export function checkAgentFacing(body, paths) {
+export function checkAgentFacing(body, paths, meta = {}) {
   const { agentFacing, adoptionItem } = parseAgentFacing(body);
+  const upstreamSync = isUpstreamSyncPr(body, paths, meta);
   // The path filter decides only whether the field is required; an explicit yes states a mode wherever the PR changes files.
   if (!touchesAgentSurface(paths)) return agentFacing === "yes" ? modeErrors(body, paths).map((error) => `${error} ${RERUN}`) : [];
   const errors = !agentFacing
@@ -127,28 +187,182 @@ export function checkAgentFacing(body, paths) {
     : agentFacing === "yes" && !adoptionItem
       ? ["`Agent-facing: yes` needs an `Adoption item:` line saying what agents must change."]
       : agentFacing === "yes" ? modeErrors(body, paths) : [];
+  if (errors.length === 0 && upstreamSync) {
+    const { mode } = parseAdoptionMode(body);
+    if (agentFacing === "no" || /^none:/i.test(mode ?? "")) {
+      const { missing } = parseUpstreamChecklist(body);
+      if (missing.length > 0) {
+        errors.push(
+          `Upstream sync PRs touching agent surfaces cannot use bare \`Adoption mode: none\` or \`Agent-facing: no\` without an itemized checked upstream adoption checklist (\`- [x] CLI: ...\`, \`- [x] Daemon: ...\`, \`- [x] Skills: ...\`, \`- [x] Limits: ...\`); missing: ${missing.join(", ")}.`,
+        );
+      }
+    }
+  }
   return errors.map((error) => `${error} ${RERUN}`);
 }
 
-// Added `<recv>.Flags()` / `.PersistentFlags()` lines of a Go diff. A `fooBarCmd` receiver names its
-// command ("foo bar"); `rootCmd` is the top level; any other receiver (`cmd`, `c`, `command`) falls
-// back to the file name (`cmd_issue_label.go` -> "issue label"), which the issue body asks to verify.
-export function newCliFlags(diff) {
+function cobraCommands(sourceFiles) {
+  const entries = Object.entries(sourceFiles ?? {});
+  if (entries.length === 0 || entries.every(([, src]) => !src)) throw new Error("CLI flag definitions need immutable Cobra source");
+
+  const globalCommands = new Map();
+  const fileCommands = new Map();
+  const fileLoops = new Map();
+  const fileParents = new Map();
+  const globalParents = new Map();
+  const constructorReturns = new Map();
+
+  for (const [filePath, source] of entries) {
+    const localCmds = new Map();
+    const localLoops = new Map();
+    const localParents = new Map();
+    fileCommands.set(filePath, localCmds);
+    fileLoops.set(filePath, localLoops);
+    fileParents.set(filePath, localParents);
+
+    for (const fnMatch of source.matchAll(/\bfunc\s+(\w+)\s*\([^)]*\)\s*\*cobra\.Command\s*\{([\s\S]*?)\n\}/g)) {
+      const ret = /\breturn\s+(\w+)\b/.exec(fnMatch[2])?.[1];
+      if (ret) constructorReturns.set(fnMatch[1], { file: filePath, name: ret });
+    }
+
+    for (const match of source.matchAll(/\b(var\s+)?(\w+)\s*(:=|=)\s*&cobra\.Command\s*\{([^}]*)\}/gs)) {
+      const use = /\bUse\s*:\s*"([^"]+)"/.exec(match[4])?.[1].trim().split(/\s+/)[0];
+      if (!use) continue;
+      const isShortDecl = match[3] === ":=" && !match[1];
+      const targetMap = isShortDecl ? localCmds : globalCommands;
+      const set = targetMap.get(match[2]) ?? new Set();
+      set.add(use);
+      targetMap.set(match[2], set);
+      if (!isShortDecl) {
+        const localSet = localCmds.get(match[2]) ?? new Set();
+        localSet.add(use);
+        localCmds.set(match[2], localSet);
+      }
+    }
+
+    for (const match of source.matchAll(/\bfor\s+(?:\w+\s*,\s*)?(\w+)\s*:=\s*range\s+\[\]\*cobra\.Command\s*\{([^}]*)\}/g)) {
+      localLoops.set(match[1], [...match[2].matchAll(/\b(\w+)\b/g)].map((item) => item[1]));
+    }
+
+    for (const match of source.matchAll(/\b(\w+)\.AddCommand\(([^)]*)\)/g)) {
+      const parentName = match[1];
+      for (const child of match[2].matchAll(/\b(\w+)\b/g)) {
+        const rawName = child[1];
+        const expanded = localLoops.get(rawName) ?? [rawName];
+        for (const name of expanded) {
+          const ctor = constructorReturns.get(name);
+          if (ctor) {
+            const targetLocal = fileParents.get(ctor.file) ?? new Map();
+            fileParents.set(ctor.file, targetLocal);
+            const owners = targetLocal.get(ctor.name) ?? new Set();
+            owners.add(`${filePath}\0${parentName}`);
+            targetLocal.set(ctor.name, owners);
+          } else {
+            const lOwners = localParents.get(name) ?? new Set();
+            lOwners.add(`${filePath}\0${parentName}`);
+            localParents.set(name, lOwners);
+            const gOwners = globalParents.get(name) ?? new Set();
+            gOwners.add(`${filePath}\0${parentName}`);
+            globalParents.set(name, gOwners);
+          }
+        }
+      }
+    }
+  }
+
+  // Second pass for cross-file constructor calls (e.g. main.go calling newWakeupDefinitionCommand() declared in another file).
+  for (const [filePath, source] of entries) {
+    const localLoops = fileLoops.get(filePath) ?? new Map();
+    for (const match of source.matchAll(/\b(\w+)\.AddCommand\(([^)]*)\)/g)) {
+      const parentName = match[1];
+      for (const child of match[2].matchAll(/\b(\w+)\b/g)) {
+        for (const name of localLoops.get(child[1]) ?? [child[1]]) {
+          const ctor = constructorReturns.get(name);
+          if (!ctor) continue;
+          const targetLocal = fileParents.get(ctor.file);
+          const owners = targetLocal.get(ctor.name) ?? new Set();
+          owners.add(`${filePath}\0${parentName}`);
+          targetLocal.set(ctor.name, owners);
+        }
+      }
+    }
+  }
+
+  const resolveOne = (name, fileHint, stack = new Set()) => {
+    if (name === "rootCmd") return "";
+    const key = `${fileHint ?? ""}\0${name}`;
+    if (stack.has(key)) return null;
+    const localUses = fileHint ? fileCommands.get(fileHint)?.get(name) : null;
+    const uses = localUses ?? globalCommands.get(name);
+    if (!uses || uses.size !== 1) return null;
+    const use = [...uses][0];
+    const localOwnerSet = fileHint && localUses && !globalCommands.has(name)
+      ? fileParents.get(fileHint)?.get(name)
+      : (globalParents.get(name) ?? (fileHint ? fileParents.get(fileHint)?.get(name) : null));
+    if (!localOwnerSet || localOwnerSet.size !== 1) return null;
+    const [parentFile, parentName] = [...localOwnerSet][0].split("\0");
+    const parentPath = resolveOne(parentName, parentFile, new Set([...stack, key]));
+    return parentPath === null ? null : [parentPath, use].filter(Boolean).join(" ");
+  };
+
+  return (name, fileHint = "") => {
+    const localLoop = fileHint ? fileLoops.get(fileHint)?.get(name) : null;
+    const fallbackLoops = !localLoop
+      ? [...fileLoops.entries()].filter(([, m]) => m.has(name))
+      : [];
+    const effectiveFile = localLoop ? fileHint : (fallbackLoops.length === 1 ? fallbackLoops[0][0] : fileHint);
+    const candidates = localLoop ?? (fallbackLoops.length === 1 ? fallbackLoops[0][1].get(name) : [name]);
+    const resolvedFile = effectiveFile || [...fileCommands.entries()].find(([, m]) => m.has(name))?.[0] || "";
+    const paths = candidates.map((candidate) => resolveOne(candidate, resolvedFile));
+    return paths.some((path) => path === null) ? null : [...new Set(paths)];
+  };
+}
+
+function goArguments(text) {
+  const args = [];
+  let start = 0;
+  let depth = 0;
+  let quoted = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') quoted = false;
+    } else if (char === '"') quoted = true;
+    else if (char === "(" || char === "[" || char === "{") depth++;
+    else if (char === ")" || char === "]" || char === "}") depth--;
+    else if (char === "," && depth === 0) { args.push(text.slice(start, i).trim()); start = i + 1; }
+  }
+  args.push(text.slice(start).trim());
+  return args;
+}
+
+// Added pflag registrations only. Resolve command names from the immutable Cobra source tree.
+export function newCliFlags(diff, sourceFiles) {
   const flags = [];
+  let resolve;
   let file = "";
   for (const line of diff.split("\n")) {
     if (line.startsWith("+++ ")) file = line.slice(4).replace(/^b\//, "");
     if (!line.startsWith("+") || line.startsWith("+++")) continue;
     const match = FLAG.exec(line);
     if (!match) continue;
-    const [, receiver, flag] = match;
-    const named = /^(\w+)Cmd$/.exec(receiver)?.[1];
-    const command = named === "root" ? ""
-      : named ? named.replace(/([A-Z])/g, " $1").toLowerCase()
-      : /([^/]*?)\.go$/.exec(file)?.[1].replace(/^cmd_/, "").replaceAll("_", " ") ?? "";
-    flags.push({ command, flag });
+    const [, receiver, method, args] = match;
+    const registration = flagRegistration(method);
+    if (!registration || goArguments(args).length < 3) continue;
+    const { kind, variant } = registration;
+    if (!FLAG_KINDS.has(kind)) throw new Error(`unsupported pflag construction ${kind} in ${file}`);
+    const nameIndex = variant === "Var" || variant === "VarP" ? 1 : 0;
+    const flag = /^"([a-z][a-z0-9-]*)"$/.exec(goArguments(args)[nameIndex])?.[1];
+    if (!flag || (nameIndex === 1 && !/^\s*&[\w.]+\s*,/.test(args))) continue;
+    resolve ??= cobraCommands(sourceFiles);
+    const commands = resolve(receiver, file);
+    if (commands === null) throw new Error(`cannot resolve Cobra command for ${receiver} in ${file}`);
+    flags.push(...commands.map((command) => ({ command, flag })));
   }
-  return flags;
+  return [...new Map(flags.map((item) => [`${item.command}\0${item.flag}`, item])).values()];
 }
 
 // Only an explicit `Agent-facing: yes` counts. A missing field on an agent surface is the PR check's job (pr-guards.yml).
@@ -161,7 +375,7 @@ function classify(pr) {
 const estimate = (n, cliBuild) => Math.min(2, Math.ceil((0.5 + 0.25 * n + (cliBuild ? 0.5 : 0)) * 2) / 2);
 
 // prs: merged PRs in prev..next {number,title,author,body,paths,diff,mergeCommit}; seen: PR numbers earlier issues listed.
-export function buildDaily({ prev, next, prs, seen = new Set(), repo = "cheese-work/multica", previousTally = null }) {
+export function buildDaily({ prev, next, prs, seen = new Set(), repo = "cheese-work/multica", previousTally = null, hosts = HOSTS }) {
   const range = `${short(prev)}..${short(next)}`;
   const listed = new Set();
   const agentPrs = prs.filter((pr) => !seen.has(pr.number) && !listed.has(pr.number) && listed.add(pr.number)).map(classify).filter(Boolean);
@@ -175,16 +389,16 @@ export function buildDaily({ prev, next, prs, seen = new Set(), repo = "cheese-w
   const instruction = ownerRows.filter(({ pr }) => /^instruction:/i.test(parseAdoptionMode(pr.body).mode ?? "")).length;
   const missing = ownerRows.length - instruction;
   const previousCount = previousTally ? `${previousTally.instruction + previousTally.missing} of ${previousTally.total}` : "not recorded";
-  const flags = agentPrs.flatMap(({ pr }) => newCliFlags(pr.diff ?? ""));
+  const flags = agentPrs.flatMap(({ pr }) => newCliFlags(pr.diff ?? "", pr.cobraSource));
   const readback = flags.length === 0
-    ? ["No new CLI flags in this range. No host readback needed."]
+    ? ["No new CLI flags in this range."]
     : [
-        "Run each command on the host itself and paste the result. The command path comes from the Go variable name; correct it if the flag sits elsewhere.",
+        "Run each command on the host itself and paste the result. The command path is resolved from the Cobra command tree.",
         "",
         "| Host | Command | Result |",
         "| --- | --- | --- |",
         ...flags.flatMap(({ command, flag }) =>
-          HOSTS.map((host) => `| ${host} | \`${["multica", command, "--help"].filter(Boolean).join(" ")} \\| grep -- --${flag}\` | pending |`)),
+          hosts.map((host) => `| ${host} | \`${["multica", command, "--help"].filter(Boolean).join(" ")} \\| grep -- --${flag}\` | pending |`)),
         "",
         "Do not apply any instruction before every host row reads back with its flag listed.",
       ];
@@ -210,12 +424,13 @@ export function buildDaily({ prev, next, prs, seen = new Set(), repo = "cheese-w
     "## CLI readback per host",
     ...readback,
     "",
-    ...cliBuild(cliPrs.map(({ pr }) => pr), repo),
+    ...cliBuild(cliPrs.map(({ pr }) => pr), repo, hosts),
+    ...hostDaemonVersion(next, hosts),
     ...EVIDENCE,
     "## Acceptance criteria",
     "1. Each row under `Owner lines needed` has an owner who states which agent instruction or skill changes, or `none` with a reason (`multica issue get` read-back).",
     "2. Each change for a row under `Owner lines needed` is applied through `multica-cheese-work-instruction-change` (cross-lab review), or the line records why none is needed.",
-    "3. Every host row above reads back its flag (or the section says no new flags) before any instruction is applied.",
+    "3. Every host row above reads back its CLI/daemon binary version against the deployed commit and its flag (or the flag section says no new flags) before any instruction is applied.",
     "4. Each listed PR has one result line when its window ends (after the one 7-day extension at the latest), or this issue reports the gap.",
     ...(cliPrs.length > 0 ? ["5. Every host row in `CLI build per host` passes (or the section is absent) before any instruction is applied."] : []),
     "",
@@ -225,30 +440,50 @@ export function buildDaily({ prev, next, prs, seen = new Set(), repo = "cheese-w
 
 // A CLI change with no new flag (a usage string, a subcommand) gives the flag readback nothing to check. This section asks each host
 // whether its CLI build contains every listed merge commit. A PR with no merge commit fails closed: an empty check would pass anything.
-function cliBuild(prs, repo) {
+function cliBuild(prs, repo, hosts = HOSTS) {
   if (prs.length === 0) return [];
   const merges = prs.map((pr) => {
     if (!/^[0-9a-f]{40}$/.test(pr.mergeCommit ?? "")) throw new Error(`PR #${pr.number} changes CLI source but has no merge commit to check hosts against`);
     return `\`${pr.mergeCommit.slice(0, 10)}\``;
   });
-  const command = `\`"$MULTICA_CLI_PATH" version\`, then \`gh api repos/${repo}/compare/<merge>...<host commit> --jq .status\``;
+  const command = `\`"$MULTICA_CLI_PATH" version\`, then \`git merge-base --is-ancestor <merge> <host commit>\` (exit 0 PASS, 1 behind, other exits or missing objects UNKNOWN/error)`;
   return [
     "## CLI build per host",
     `These PRs change CLI source: ${prs.map((pr, i) => `#${pr.number} (${merges[i]})`).join(", ")}. Run on each host; paste the commit and the compare result for every listed merge commit.`,
     "",
     "| Host | Commands | Must contain | Result |",
     "| --- | --- | --- | --- |",
-    ...HOSTS.map((host) => `| ${host} | ${command} | ${merges.join(", ")} | pending |`),
+    ...hosts.map((host) => `| ${host} | ${command} | ${merges.join(", ")} | pending |`),
     "",
     "Pass: `ahead` or `identical` for each listed commit. Do not apply any instruction before every host row passes.",
     "",
   ];
 }
 
+function hostDaemonVersion(next, hosts = HOSTS) {
+  const deployed = short(next);
+  const command = `\`"$MULTICA_CLI_PATH" version\` and \`"$MULTICA_CLI_PATH" daemon status --output json\` (\`git merge-base --is-ancestor ${deployed} <commit>\` for CLI and running daemon \`cli_commit\`)`;
+  return [
+    "## Host CLI and daemon version per host",
+    `Verify on every host that the installed CLI binary and running daemon binary contain deployed commit \`${deployed}\` (\`${next}\`).`,
+    "",
+    "| Host | Commands | Deployed commit | Result |",
+    "| --- | --- | --- | --- |",
+    ...hosts.map((host) => `| ${host} | ${command} | \`${deployed}\` | pending |`),
+    "",
+    "Do not close adoption before every host row confirms CLI and running daemon commits contain the deployed revision (or records an active `UPDATE_FREEZE` packet).",
+    "",
+  ];
+}
+
 // One PR: the `- #N` line (lastAdoption reads PR numbers from it) and its indented signal, base, target and result lines.
 function prRow({ pr, adoptionItem, spec, next }) {
+  const linkedIssues = [...new Set([...String(pr.body ?? "").matchAll(/^(?:Closes|Fixes|Resolves|Refs)\s+([A-Z][A-Z0-9]*-\d+)\b/gim)].map((match) => match[1]))];
+  const linkedIssue = linkedIssues.length === 1 ? linkedIssues[0] : null;
   const missing = ["signal", "base", "target"].filter((key) => !spec[key]).map((key) => `no ${key} line`);
-  const key = ISSUE_KEY.exec(pr.body ?? "")?.[1] ?? "<KEY-N>";
+  if (linkedIssues.length === 0) missing.push("no linked feature issue");
+  else if (linkedIssues.length > 1) missing.push("ambiguous linked feature issues");
+  const key = linkedIssue ?? "<KEY-N>";
   const mode = parseAdoptionMode(pr.body).mode ?? "missing";
   return [
     `- #${pr.number} ${pr.title} — agents change: ${adoptionItem ?? "not stated"} — owner: ${pr.author}`,
@@ -259,7 +494,7 @@ function prRow({ pr, adoptionItem, spec, next }) {
     ...(spec.oldPath ? [`  - old path (optional, never enough alone): ${spec.oldPath}`] : []),
     missing.length > 0
       ? `  - result: unknown — reason: ${missing.join(", ")}`
-      : "  - result: pending — the window opens at the `deployed` write of the issue",
+      : `  - result: pending — the feature delivery issue ${key} owns the deployed write and adoption window; W5a feature metadata is required`,
     `  - result line: ADOPTION-RESULT feature=pr-${pr.number} issue=${key} deployed_sha=${next} window_start=<UTC> window_end=<UTC> verdict=<PASS|FAIL|unknown>`,
   ];
 }
@@ -323,9 +558,81 @@ export function daily(deps) {
   const relation = deps.relation(prev, next);
   if (relation !== "ahead") throw new Error(`C00 runs ${short(next)}, which is ${relation} the checkpoint ${short(prev)}, not a descendant (rollback or unrelated revision); nothing opened`);
   deps.ready(next);
-  const plan = buildDaily({ prev, next, prs: deps.collectPrs(prev, next), seen, repo: deps.repo, previousTally });
+  const prs = deps.collectPrs(prev, next);
+  const plan = buildDaily({ prev, next, prs, seen, repo: deps.repo, previousTally, hosts: deps.hosts ?? HOSTS });
   if (!plan.issue) return { log: plan.log, created: null };
-  return { log: plan.log, created: deps.create({ title: plan.title, body: plan.body }) };
+  const latest = lastAdoption(deps.list);
+  if (latest.sha === next || (latest.sha && latest.sha !== prev && deps.relation(next, latest.sha) === "ahead")) {
+    return { log: `adoption issue for ${short(next)} was already opened concurrently (checkpoint ${short(latest.sha)}); skipping duplicate`, created: null };
+  }
+  return { log: plan.log, created: deps.create({ title: plan.title, body: plan.body, dueDate: dueDateICT(deps.now?.() ?? new Date(), estimate(plan.prs.length, plan.prs.some((number) => prs.find((pr) => pr.number === number)?.diff ?? ""))) }) };
+}
+
+const heldLocks = new Set();
+
+export function withAdoptionLock(lockPath, fn) {
+  const key = resolvePath(lockPath);
+  if (heldLocks.has(key)) return null;
+  const acquire = () => {
+    const fd = openSync(key, "wx", 0o600);
+    try {
+      writeFileSync(fd, `${process.pid}\n`);
+    } finally {
+      closeSync(fd);
+    }
+  };
+  try {
+    acquire();
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    let ownerPid = 0;
+    try {
+      ownerPid = Number.parseInt(readFileSync(key, "utf8").trim(), 10);
+    } catch {
+      ownerPid = 0;
+    }
+    if (ownerPid > 0 && ownerPid !== process.pid) {
+      try {
+        process.kill(ownerPid, 0);
+        return null;
+      } catch (killErr) {
+        if (killErr.code !== "ESRCH") return null;
+      }
+    } else if (ownerPid === process.pid) {
+      return null;
+    } else {
+      return null;
+    }
+    try {
+      unlinkSync(key);
+      acquire();
+    } catch {
+      return null;
+    }
+  }
+  heldLocks.add(key);
+  try {
+    return fn();
+  } finally {
+    heldLocks.delete(key);
+    try {
+      if (existsSync(key)) unlinkSync(key);
+    } catch {
+      // Best-effort cleanup of our lock file.
+    }
+  }
+}
+
+export function dueDateICT(now, estimateHours) {
+  const [year, month, day] = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Bangkok", year: "numeric", month: "2-digit", day: "2-digit" }).format(now).split("-").map(Number);
+  const cursor = new Date(Date.UTC(year, month - 1, day));
+  const days = Math.max(1, Math.ceil(estimateHours / 4));
+  let added = 0;
+  while (added < days) {
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+    if (cursor.getUTCDay() !== 0 && cursor.getUTCDay() !== 6) added++;
+  }
+  return cursor.toISOString().slice(0, 10);
 }
 
 const gh = (...args) => execFileSync("gh", args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
@@ -352,7 +659,7 @@ function prCliDiff(number, repo) {
 // All reads go through the GitHub API: the checkout on an agent host is shallow and blobless, so local diffs fetch
 // one blob at a time (about 1.5 s each). One `gh pr list` read gives bodies and paths (first 100 files per PR); a
 // PR's diff is read only when it is agent-facing.
-function collectPrs(prev, next, repo) {
+export function collectPrs(prev, next, repo) {
   const since = gh("api", `repos/${repo}/commits/${prev}`, "--jq", ".commit.committer.date").trim().slice(0, 10);
   const listed = new Map(
     JSON.parse(gh("pr", "list", "--repo", repo, "--state", "merged", "--search", `merged:>=${since}`, "--limit", "1000", "--json", "number,title,body,author,files,mergeCommit"))
@@ -368,9 +675,69 @@ function collectPrs(prev, next, repo) {
   return [...numbers].filter((n) => listed.has(n)).sort((a, b) => a - b).map((n) => {
     const pr = listed.get(n);
     const out = { number: n, title: pr.title, author: pr.author, body: pr.body ?? "", paths: pr.paths, mergeCommit: pr.mergeCommit, diff: "" };
-    if (classify(out)) out.diff = prCliDiff(n, repo);
+    if (classify(out)) {
+      out.diff = prCliDiff(n, repo);
+      if (hasFlagDefinitions(out.diff)) out.cobraSource = cobraSource(pr.mergeCommit, repo, out.diff);
+    }
     return out;
   });
+}
+
+const cobraCache = new Map();
+function cobraSource(commit, repo, diff) {
+  const cacheKey = `${commit}:${diff}`;
+  if (cobraCache.has(cacheKey)) return cobraCache.get(cacheKey);
+  const tree = JSON.parse(gh("api", `repos/${repo}/git/trees/${commit}?recursive=1`));
+  if (tree.truncated || !Array.isArray(tree.tree)) throw new Error(`Cobra source tree is incomplete at ${commit}`);
+  const paths = new Map(tree.tree.filter((item) => item.type === "blob" && /^server\/cmd\/multica\/.*\.go$/.test(item.path) && !item.path.endsWith("_test.go")).map((item) => [item.path, item.sha]));
+  const files = {};
+  const pending = new Set([
+    "server/cmd/multica/main.go",
+    ...[...diff.matchAll(/^\+\+\+ b\/(server\/cmd\/multica\/[^\n]+\.go)$/gm)].map((match) => match[1]),
+  ]);
+  const flagKindPattern = [...FLAG_KINDS].join("|");
+  const flagTargetRe = new RegExp(`^\\+(?!\\+).*?(\\w+)\\.(?:Persistent)?Flags\\(\\)\\.(?:${flagKindPattern})(?:P|Var|VarP)?\\(`, "gm");
+  const targets = [...diff.matchAll(flagTargetRe)].map((match) => match[1]);
+  const read = (path) => {
+    if (files[path] !== undefined) return;
+    const sha = paths.get(path);
+    if (!sha) throw new Error(`cannot locate Cobra source file ${path} at ${commit}`);
+    const blob = JSON.parse(gh("api", `repos/${repo}/git/blobs/${sha}`));
+    if (blob.encoding !== "base64") throw new Error(`unsupported Cobra source encoding for ${path} at ${commit}`);
+    files[path] = Buffer.from(blob.content, "base64").toString("utf8");
+  };
+  for (const path of pending) read(path);
+  const snake = (name) => name.replace(/Cmd$/, "").replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2").replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+  const commandFile = (name) => name === "rootCmd" ? "server/cmd/multica/main.go" : `server/cmd/multica/cmd_${snake(name)}.go`;
+  const resolvedTargets = new Set();
+  while (targets.length) {
+    const target = targets.pop();
+    if (resolvedTargets.has(target)) continue;
+    resolvedTargets.add(target);
+    const loops = Object.values(files).flatMap((source) => [...source.matchAll(/\bfor\s+(?:\w+\s*,\s*)?(\w+)\s*:=\s*range\s+\[\]\*cobra\.Command\s*\{([^}]*)\}/g)].filter((match) => match[1] === target).flatMap((match) => [...match[2].matchAll(/\b(\w+)\b/g)].map((item) => item[1])));
+    if (loops.length) {
+      targets.push(...loops);
+      continue;
+    }
+    const path = commandFile(target);
+    const declared = Object.values(files).some((source) => new RegExp(`\\b(?:var\\s+)?${target}\\s*(?::=|=)\\s*&cobra\\.Command`).test(source));
+    if (!declared && paths.has(path)) read(path);
+    const source = Object.values(files).join("\n");
+    const loopCommands = new Map([...source.matchAll(/\bfor\s+(?:\w+\s*,\s*)?(\w+)\s*:=\s*range\s+\[\]\*cobra\.Command\s*\{([^}]*)\}/g)]
+      .map((match) => [match[1], [...match[2].matchAll(/\b(\w+)\b/g)].map((item) => item[1])]));
+    const ctorNames = new Map();
+    for (const fnMatch of source.matchAll(/\bfunc\s+(\w+)\s*\([^)]*\)\s*\*cobra\.Command\s*\{([\s\S]*?)\n\}/g)) {
+      const ret = /\breturn\s+(\w+)\b/.exec(fnMatch[2])?.[1];
+      if (ret) ctorNames.set(ret, fnMatch[1]);
+    }
+    const matchTarget = ctorNames.get(target) ?? target;
+    for (const match of source.matchAll(/\b(\w+)\.AddCommand\(([^)]*)\)/g)) {
+      const children = [...match[2].matchAll(/\b(\w+)\b/g)].map((item) => item[1]);
+      if (children.some((child) => child === target || child === matchTarget || loopCommands.get(child)?.includes(target))) targets.push(match[1]);
+    }
+  }
+  cobraCache.set(cacheKey, files);
+  return files;
 }
 
 const c00Url = (env, path) => `${(env.C00_API_URL || DEFAULT_C00_API_URL).replace(/\/$/, "")}${path}`;
@@ -400,6 +767,35 @@ function arg(argv, name) {
   return argv[at + 1];
 }
 
+function optArg(argv, name) {
+  const at = argv.indexOf(`--${name}`);
+  return at >= 0 && argv[at + 1] && !argv[at + 1].startsWith("--") ? argv[at + 1] : null;
+}
+
+function resolveProjectId(argv, env, multica) {
+  const explicit = optArg(argv, "project") || env.ADOPTION_PROJECT_ID;
+  if (explicit) return explicit;
+  const projectTitle = optArg(argv, "project-title") || env.ADOPTION_PROJECT_TITLE || "Multica Sync";
+  const raw = JSON.parse(multica("project", "list", "--output", "json"));
+  const projects = Array.isArray(raw) ? raw : (raw.projects ?? []);
+  const found = projects.find((p) => p.title === projectTitle);
+  if (!found?.id) throw new Error(`missing --project and could not find project "${projectTitle}"`);
+  return found.id;
+}
+
+function resolveAssigneeId(argv, env, multica, projectId) {
+  const explicit = optArg(argv, "assignee-id") || env.ADOPTION_ASSIGNEE_ID;
+  if (explicit) return explicit;
+  const workflows = JSON.parse(multica("workflow", "list", "--output", "json"));
+  const list = Array.isArray(workflows) ? workflows : (workflows.workflows ?? []);
+  const wf = list.find((w) => Array.isArray(w.project_ids) && w.project_ids.includes(projectId)) ?? list.find((w) => w.is_default);
+  for (const stepKey of ["in_progress", "todo"]) {
+    const step = wf?.steps?.find((s) => s.status_key === stepKey);
+    if (step?.handler?.type === "agent" && step.handler.id) return step.handler.id;
+  }
+  throw new Error("missing --assignee-id and could not resolve an agent handler from project workflow");
+}
+
 export function main(argv, env) {
   const [mode] = argv;
   if (mode === "check") {
@@ -409,6 +805,14 @@ export function main(argv, env) {
     } catch (error) {
       console.log(`::error::Could not read the changed-file list (${error.code ?? error.message}); re-run the check.`);
       return 1;
+    }
+    let eventPr = {};
+    if (argv.includes("--event")) {
+      try {
+        eventPr = JSON.parse(readFileSync(arg(argv, "event"), "utf8")).pull_request ?? {};
+      } catch {
+        eventPr = {};
+      }
     }
     // The job passes the live body: the event body is frozen at trigger time, so a re-run after an edit would judge the old text.
     let body;
@@ -422,7 +826,12 @@ export function main(argv, env) {
     } else {
       body = JSON.parse(readFileSync(arg(argv, "event"), "utf8")).pull_request.body ?? "";
     }
-    const errors = checkAgentFacing(body, paths);
+    const meta = {
+      title: eventPr.title ?? "",
+      headRef: eventPr.head?.ref ?? "",
+      commits: typeof eventPr.commits === "number" ? eventPr.commits : undefined,
+    };
+    const errors = checkAgentFacing(body, paths, meta);
     for (const error of errors) console.log(`::error::${error}`);
     if (errors.length === 0) console.log("Agent-facing field: ok");
     return errors.length === 0 ? 0 : 1;
@@ -430,34 +839,59 @@ export function main(argv, env) {
   if (mode === "daily") {
     const repo = arg(argv, "repo");
     const dry = argv.includes("--dry-run");
-    const multica = (...args) => execFileSync("multica", args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
-    const out = daily({
-      liveShort: () => liveShort(env),
-      resolve: (shortSha) => gh("api", `repos/${repo}/commits/${shortSha}`, "--jq", ".sha").trim(),
-      list: (offset) => multica("issue", "list", "--project", arg(argv, "project"), "--sort", "created_at", "--direction", "desc", "--limit", "100", "--offset", String(offset), "--output", "json"),
-      initial: () => gh("api", `repos/${repo}/commits/${arg(argv, "initial-sha")}`, "--jq", ".sha").trim(),
-      relation: (prev, next) => gh("api", `repos/${repo}/compare/${prev}...${next}`, "--jq", ".status").trim(),
-      ready: (next) => ready(next, env),
-      repo,
-      collectPrs: (prev, next) => collectPrs(prev, next, repo),
-      create: ({ title, body }) => {
-        if (dry) return `(dry run) ${title}\n${body}`;
-        const file = join(mkdtempSync(join(tmpdir(), "adoption-")), "body.md");
-        writeFileSync(file, body);
-        // Project, assignee and Readiness at creation (CHE-466).
-        const created = multica("issue", "create", "--title", title, "--description-file", file, "--allow-external-file",
-          "--project", arg(argv, "project"), "--assignee-id", arg(argv, "assignee-id"), "--status", "todo",
-          "--property", "Readiness=ready", "--output", "json");
-        return JSON.parse(created).identifier;
-      },
-    });
-    console.log(out.log);
-    if (out.created) console.log(`opened ${out.created}`);
-    return 0;
+    const hostsRaw = optArg(argv, "hosts") || env.ADOPTION_HOSTS;
+    const hosts = hostsRaw ? hostsRaw.split(",").map((h) => h.trim()).filter(Boolean) : HOSTS;
+    const lockFile = optArg(argv, "lock-file") || env.ADOPTION_LOCK_FILE || join(tmpdir(), "agent-adoption-daily.lock");
+    const reconcileScript = optArg(argv, "reconcile-script") || env.ADOPTION_RECONCILE_SCRIPT;
+    const multica = (...args) => execFileSync(multicaExecutable(env), args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+    const runOnce = () => {
+      const projectId = resolveProjectId(argv, env, multica);
+      const initialSha = optArg(argv, "initial-sha") || env.ADOPTION_INITIAL_SHA;
+      const out = daily({
+        liveShort: () => liveShort(env),
+        resolve: (shortSha) => gh("api", `repos/${repo}/commits/${shortSha}`, "--jq", ".sha").trim(),
+        list: (offset) => multica("issue", "list", "--project", projectId, "--sort", "created_at", "--direction", "desc", "--limit", "100", "--offset", String(offset), "--output", "json"),
+        initial: () => initialSha ? gh("api", `repos/${repo}/commits/${initialSha}`, "--jq", ".sha").trim() : null,
+        relation: (prev, next) => gh("api", `repos/${repo}/compare/${prev}...${next}`, "--jq", ".status").trim(),
+        ready: (next) => ready(next, env),
+        repo,
+        hosts,
+        collectPrs: (prev, next) => collectPrs(prev, next, repo),
+        create: ({ title, body, dueDate }) => {
+          if (dry) return `(dry run) ${title}\n${body}`;
+          const assigneeId = resolveAssigneeId(argv, env, multica, projectId);
+          const file = join(mkdtempSync(join(tmpdir(), "adoption-")), "body.md");
+          writeFileSync(file, body);
+          // Project, assignee and Readiness at creation (CHE-466).
+          const created = multica("issue", "create", "--title", title, "--description-file", file, "--allow-external-file", "--due-date", dueDate,
+            "--project", projectId, "--assignee-id", assigneeId, "--status", "todo",
+            "--property", "Readiness=ready", "--output", "json");
+          return JSON.parse(created).identifier;
+        },
+      });
+      console.log(out.log);
+      if (out.created) console.log(`opened ${out.created}`);
+      if (reconcileScript) {
+        const pyArgs = [reconcileScript, "--project", projectId, "--repo", repo];
+        if (!dry && env.ADOPTION_RECONCILE_WRITE === "true") pyArgs.push("--write");
+        const recOut = execFileSync("python3", pyArgs, { encoding: "utf8", env, maxBuffer: 64 * 1024 * 1024 });
+        process.stdout.write(recOut);
+      }
+      return 0;
+    };
+    if (dry || argv.includes("--no-lock")) return runOnce();
+    const result = withAdoptionLock(lockFile, runOnce);
+    if (result === null) {
+      console.log(`another agent-adoption daily run holds ${lockFile}; skipping duplicate run`);
+      return 0;
+    }
+    return result;
   }
-  console.error("usage: agent-adoption.mjs check --event <file> --files <list> [--body <file>] | daily --repo <owner/repo> --project <id> --assignee-id <id> --initial-sha <sha> [--dry-run]");
+  console.error("usage: agent-adoption.mjs check --event <file> --files <list> [--body <file>] | daily --repo <owner/repo> [--project <id>] [--assignee-id <id>] [--initial-sha <sha>] [--hosts <csv>] [--lock-file <path>] [--reconcile-script <path>] [--dry-run]");
   return 2;
 }
+
+export const multicaExecutable = (env) => env.MULTICA_CLI_PATH || "multica";
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   process.exitCode = main(process.argv.slice(2), process.env);

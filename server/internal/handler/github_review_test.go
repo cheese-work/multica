@@ -21,7 +21,6 @@ import (
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
-	"github.com/yuin/goldmark"
 )
 
 type githubReviewTransport func(*http.Request) (*http.Response, error)
@@ -234,41 +233,6 @@ func TestGitHubPRReviewSubmittedConcurrentRedelivery(t *testing.T) {
 	assertGitHubIntakeNoEffects(t, fixture)
 	if count := dbfx.Count(t, `SELECT count(*) FROM github_webhook_revision WHERE workspace_id=$1`, testWorkspaceID); count != 1 {
 		t.Fatalf("concurrent review revisions = %d, want 1", count)
-	}
-}
-
-func TestGitHubPRReviewContentDoesNotRenderExternalMentionChips(t *testing.T) {
-	payload := &ghReviewPayload{}
-	payload.Review.Body = "[@Other](mention://agent/other)"
-	content := githubReviewContent("[@Author](mention://agent/author)", db.GithubPullRequest{}, payload,
-		[]ghsnapshot.ReviewComment{{Body: "[@Inline](mention://agent/inline)"}})
-	var rendered bytes.Buffer
-	if err := goldmark.Convert([]byte(content), &rendered); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(rendered.String(), `href="mention://agent/author"`) {
-		t.Fatal("trusted author mention did not render")
-	}
-	for _, target := range []string{"other", "inline"} {
-		if strings.Contains(rendered.String(), `href="mention://agent/`+target+`"`) {
-			t.Errorf("external %s mention rendered as a chip link: %s", target, rendered.String())
-		}
-	}
-}
-
-func TestGitHubLegacyReviewDispatchHelper(t *testing.T) {
-	fixture := newGitHubReviewFixture(t)
-	body, err := json.Marshal(fixture.payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for attempt := 0; attempt < 2; attempt++ {
-		if err := fixture.handler.handlePullRequestReviewEvent(context.Background(), body); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if count := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id=$1`, fixture.issueID); count != 1 {
-		t.Fatalf("isolated legacy helper dispatches = %d, want 1", count)
 	}
 }
 

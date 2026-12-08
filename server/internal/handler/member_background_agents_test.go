@@ -48,6 +48,7 @@ func (f memberBG) setWorkspace(t *testing.T, value map[string]any) {
 func (f memberBG) get(t *testing.T, user, query string) *testutil.Response {
 	t.Helper()
 	req := withURLParam(newRequestAs(user, "GET", "/api/workspaces/"+f.ws+"/me/background-agents"+query, nil), "id", f.ws)
+	req.Header.Set("X-Workspace-ID", f.ws)
 	return testutil.Call(t, testHandler.GetMyBackgroundAgents, req)
 }
 
@@ -145,6 +146,7 @@ func TestResolveIgnoresRoutingInUserRow(t *testing.T) {
 func (f memberBG) put(t *testing.T, user string, body any, tweak func(*http.Request)) *testutil.Response {
 	t.Helper()
 	req := withURLParam(newRequestAs(user, "PUT", "/api/workspaces/"+f.ws+"/me/background-agents", body), "id", f.ws)
+	req.Header.Set("X-Workspace-ID", f.ws)
 	if tweak != nil {
 		tweak(req)
 	}
@@ -154,6 +156,7 @@ func (f memberBG) put(t *testing.T, user string, body any, tweak func(*http.Requ
 func (f memberBG) reset(t *testing.T, user, job string, tweak func(*http.Request)) *testutil.Response {
 	t.Helper()
 	req := withURLParams(newRequestAs(user, "DELETE", "/api/workspaces/"+f.ws+"/me/background-agents/"+job, nil), "id", f.ws, "job", job)
+	req.Header.Set("X-Workspace-ID", f.ws)
 	if tweak != nil {
 		tweak(req)
 	}

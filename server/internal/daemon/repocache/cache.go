@@ -89,12 +89,40 @@ var agentGitExcludePatterns = []string{
 const repoCacheGitTimeout = 10 * time.Minute
 
 func newGitCommand(args ...string) *exec.Cmd {
-	cmd := exec.Command("git", args...)
+	// Disable Git's automatic background GC/maintenance for every subprocess
+	// repocache spawns so parallel fetches and checkouts never trigger
+	// detached `git gc --auto` / `git repack` stampedes. Scheduled daemon
+	// maintenance (WithRepoMaintenance) remains the sole GC path.
+	cmdArgs := make([]string, 0, 4+len(args))
+	cmdArgs = append(cmdArgs, "-c", "gc.auto=0", "-c", "maintenance.auto=false")
+	cmdArgs = append(cmdArgs, args...)
+	cmd := exec.Command("git", cmdArgs...)
 	// A daemon can outlive the checkout it was launched from. Run Git from the
 	// filesystem root instead of inheriting a cwd that may have been deleted.
 	cmd.Dir = filepath.VolumeName(os.TempDir()) + string(os.PathSeparator)
 	cmd.Env = gitEnv()
 	return cmd
+}
+
+// disableGitAutoMaintenanceContext persists gc.auto=0 and maintenance.auto=false
+// in repoPath's local Git config so neither daemon operations nor agent-run git
+// commands in bare caches, linked worktrees, or isolated checkouts spawn
+// detached `git gc --auto` / `git repack` storms.
+func disableGitAutoMaintenanceContext(ctx context.Context, repoPath string) error {
+	settings := [][2]string{
+		{"gc.auto", "0"},
+		{"maintenance.auto", "false"},
+	}
+	for _, kv := range settings {
+		out, err := runGitOutputContext(ctx, "-C", repoPath, "config", "--local", "--get", kv[0])
+		if err == nil && strings.TrimSpace(string(out)) == kv[1] {
+			continue
+		}
+		if out, err := runGitCombinedOutputContext(ctx, "-C", repoPath, "config", "--local", "--replace-all", kv[0], kv[1]); err != nil {
+			return fmt.Errorf("set %s: %s: %w", kv[0], strings.TrimSpace(string(out)), err)
+		}
+	}
+	return nil
 }
 
 func runGitCombinedOutput(args ...string) ([]byte, error) {
@@ -718,28 +746,43 @@ func isBareRepo(path string) bool {
 const modernFetchRefspec = "+refs/heads/*:refs/remotes/origin/*"
 
 func gitCloneBareContext(ctx context.Context, url, dest string) error {
-	args := append(caCloneArgs(), "clone", "--bare", url, dest)
+	parent := filepath.Dir(dest)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return fmt.Errorf("create bare cache parent: %w", err)
+	}
+	// Stage the clone in a sibling directory so an in-flight or failing clone
+	// never exposes a half-initialized HEAD/objects directory at dest to
+	// concurrent Lookup/sandbox launch readers.
+	stageRoot, err := os.MkdirTemp(parent, ".clone-*")
+	if err != nil {
+		return fmt.Errorf("create clone stage dir: %w", err)
+	}
+	defer os.RemoveAll(stageRoot)
+	stageDest := filepath.Join(stageRoot, "repo.git")
+
+	args := append(caCloneArgs(), "clone", "--bare", url, stageDest)
 	if out, err := runGitCombinedOutputContext(ctx, args...); err != nil {
-		// Clean up partial clone.
-		os.RemoveAll(dest)
 		return fmt.Errorf("git clone --bare: %s: %w", strings.TrimSpace(string(out)), err)
 	}
 	// Record the CA bundle before the refspec migration below fetches again.
-	if err := configureRepoCABundleContext(ctx, dest); err != nil {
-		os.RemoveAll(dest)
+	if err := configureRepoCABundleContext(ctx, stageDest); err != nil {
 		return err
 	}
-	if err := installShallowGuard(dest); err != nil {
-		os.RemoveAll(dest)
+	if err := disableGitAutoMaintenanceContext(ctx, stageDest); err != nil {
+		return err
+	}
+	if err := installShallowGuard(stageDest); err != nil {
 		return err
 	}
 	// `git clone --bare` populates refs/heads/* as a snapshot and defaults to
 	// a mirror-style fetch refspec. Convert the bare repo to the standard
 	// remote-tracking layout immediately so subsequent fetches write to
 	// refs/remotes/origin/* and can't conflict with worktree-locked heads.
-	if err := ensureRemoteTrackingLayoutContext(ctx, dest); err != nil {
-		os.RemoveAll(dest)
+	if err := ensureRemoteTrackingLayoutContext(ctx, stageDest); err != nil {
 		return fmt.Errorf("configure fetch refspec: %w", err)
+	}
+	if err := os.Rename(stageDest, dest); err != nil {
+		return fmt.Errorf("publish bare cache: %w", err)
 	}
 	return nil
 }
@@ -762,7 +805,9 @@ func gitFetchContext(ctx context.Context, barePath string) error {
 		return fmt.Errorf("ensure refspec: %w", err)
 	}
 	if err := runGitFetchContext(ctx, barePath); err != nil {
-		return err
+		if rerr := repairPartialCloneFetchContext(ctx, barePath, err); rerr != nil {
+			return rerr
+		}
 	}
 	// Refresh refs/remotes/origin/HEAD after every successful fetch.
 	// set-head --auto is lightweight (a single ls-remote HEAD round-trip)
@@ -781,6 +826,9 @@ func runGitFetch(barePath string) error {
 }
 
 func runGitFetchContext(ctx context.Context, barePath string) error {
+	if err := disableGitAutoMaintenanceContext(ctx, barePath); err != nil {
+		return err
+	}
 	// Linked worktrees share the cache's `shallow` file, so a `git fetch
 	// --depth` run from any of them (or a stray command in the cache) turns the
 	// shared cache shallow and later checkouts fail on missing history
@@ -1279,6 +1327,9 @@ func (c *Cache) createOrUpdateIsolatedCheckoutContext(ctx context.Context, bareP
 		if err := configureRepoCABundleContext(ctx, checkoutPath); err != nil {
 			return nil, err
 		}
+		if err := disableGitAutoMaintenanceContext(ctx, checkoutPath); err != nil {
+			return nil, err
+		}
 		// Idempotent, and required for a workdir that was first created while
 		// the cache was still a full clone: without it, a checkout backed by a
 		// blobless cache resolves missing blobs to nothing instead of fetching.
@@ -1500,6 +1551,9 @@ func seedIsolatedCheckoutContext(ctx context.Context, goos, barePath, checkoutPa
 	if out, err := runGitCombinedOutputContext(ctx, "init", "--quiet", checkoutPath); err != nil {
 		return fmt.Errorf("git init: %s: %w", strings.TrimSpace(string(out)), err)
 	}
+	if err := disableGitAutoMaintenanceContext(ctx, checkoutPath); err != nil {
+		return err
+	}
 	cacheObjects, err := filepath.EvalSymlinks(ObjectsDir(barePath))
 	if err != nil {
 		return err
@@ -1695,6 +1749,12 @@ func setIsolatedCheckoutOriginContext(ctx context.Context, path, repoURL string)
 }
 
 func syncIsolatedCheckoutRefsContext(ctx context.Context, barePath, checkoutPath, baseRef string) error {
+	partial := isPartialCloneContext(ctx, barePath)
+	if partial {
+		if err := syncPartialCloneObjectsContext(barePath, checkoutPath); err != nil {
+			return fmt.Errorf("sync partial clone objects: %w", err)
+		}
+	}
 	refspecs := []string{
 		"+refs/remotes/origin/*:refs/remotes/origin/*",
 		"+refs/tags/*:refs/tags/*",
@@ -1702,10 +1762,18 @@ func syncIsolatedCheckoutRefsContext(ctx context.Context, barePath, checkoutPath
 	args := []string{"-C", checkoutPath, "fetch", "--force", "--no-tags", barePath}
 	args = append(args, refspecs...)
 	if out, err := runGitCombinedOutputContext(ctx, args...); err != nil {
-		return fmt.Errorf("sync cache refs: %s: %w", strings.TrimSpace(string(out)), err)
+		syncErr := fmt.Errorf("sync cache refs: %s: %w", strings.TrimSpace(string(out)), err)
+		if partial && isPromisorError(out, err) {
+			return fallbackIsolatedPromisorSyncContext(ctx, barePath, checkoutPath, baseRef, syncErr)
+		}
+		return syncErr
 	}
 	if out, err := runGitCombinedOutputContext(ctx, "-C", checkoutPath, "fetch", "--force", "--no-tags", barePath, baseRef); err != nil {
-		return fmt.Errorf("fetch checkout base: %s: %w", strings.TrimSpace(string(out)), err)
+		baseErr := fmt.Errorf("fetch checkout base: %s: %w", strings.TrimSpace(string(out)), err)
+		if partial && isPromisorError(out, err) {
+			return fallbackIsolatedPromisorSyncContext(ctx, barePath, checkoutPath, baseRef, baseErr)
+		}
+		return baseErr
 	}
 	return nil
 }

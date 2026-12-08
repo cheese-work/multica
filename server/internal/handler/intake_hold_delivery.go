@@ -24,9 +24,13 @@ func intakeHoldSkips(ctx context.Context, q db.DBTX, issueID, site string) (bool
 		return false, nil
 	}
 	if loaded.Entry.Mode == intakehold.ModeWarn {
-		slog.Warn("intake_hold_warn", "issue_id", issueID, "site", site, "source", loaded.Entry.Source, "reason", verdict.Reason)
+		intakehold.WarnOnce(ctx, issueID, "issue_id", issueID, "site", site, "source", loaded.Entry.Source, "reason", verdict.Reason)
 		return false, nil
 	}
 	slog.Info("intake_hold_delivery_skipped", "issue_id", issueID, "site", site, "source", loaded.Entry.Source, "reason", verdict.Reason)
 	return true, nil
+}
+
+func withIntakeHoldWarningScope(ctx context.Context) context.Context {
+	return intakehold.WithWarningScope(ctx)
 }

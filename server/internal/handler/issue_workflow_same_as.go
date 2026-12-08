@@ -78,7 +78,7 @@ func (h *Handler) sameAsReviewer(ctx context.Context, q *db.Queries, workspaceID
 	if err != nil {
 		return issueworkflow.Humans{}, err
 	}
-	picked, ok, refusal := h.pickReviewer(ctx, q, workspaceID, subject.Title, guard)
+	picked, ok, refusal := h.pickReviewer(ctx, q, workspaceID, subject.Title, subject.ParentIssueID, guard)
 	if !ok {
 		return issueworkflow.Humans{}, refusal
 	}

@@ -98,6 +98,12 @@ func stageEntries(ctx context.Context, q *db.Queries, stage stagequeue.Stage, ag
 	return entries, nil
 }
 
+// StageOf names the bottleneck stage the agent's run on this issue belongs to,
+// if any: review for a PR in review, device or browser for a lane's gate issue.
+func StageOf(issue db.Issue, agentID pgtype.UUID) (stagequeue.Stage, bool) {
+	return stageOf(issue, agentID)
+}
+
 // stageOf names the stage the agent's run on this issue belongs to, if any:
 // review for a PR in review, device or browser for a lane's gate issue.
 func stageOf(issue db.Issue, agentID pgtype.UUID) (stagequeue.Stage, bool) {

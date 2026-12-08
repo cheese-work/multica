@@ -12,7 +12,7 @@ import (
 )
 
 const findDecisionRequestRetry = `-- name: FindDecisionRequestRetry :one
-SELECT request.id, request.workspace_id, request.issue_id, request.asking_agent_id, request.human_user_id, request.chat_session_id, request.ping_message_id, request.issue_comment_id, request.ask, request.escalation_class, request.status, request.origin, request.decision_intent_id, request.cancel_reason, request.cancel_notice_posted_at, request.ping_notified_at, request.reask_delivered_at, request.reask_outcome, request.created_at, request.source_comment_id, request.source_content_snapshot, request.request_fingerprint, request.withdraw_reason, request.withdrawn_at, request.withdrawn_by_task_id, request.withdrawn_by_user_id, request.options, request.ask_identity, request.ask_json, request.authority, request.project_id, request.kind, request.expires_at, request.proposal_fingerprint, request.answer_revision, request.wake_seq, request.batch_id, request.ping_outcome, request.covers_request_ids, request.answered_by_batch_request_id, request.read_at, request.route, request.would_auto_apply, request.auto_apply_rule_id, request.reask_of_request_id FROM decision_request request
+SELECT request.id, request.workspace_id, request.issue_id, request.asking_agent_id, request.human_user_id, request.chat_session_id, request.ping_message_id, request.issue_comment_id, request.ask, request.escalation_class, request.status, request.origin, request.decision_intent_id, request.cancel_reason, request.cancel_notice_posted_at, request.ping_notified_at, request.reask_delivered_at, request.reask_outcome, request.created_at, request.source_comment_id, request.source_content_snapshot, request.request_fingerprint, request.withdraw_reason, request.withdrawn_at, request.withdrawn_by_task_id, request.withdrawn_by_user_id, request.options, request.ask_identity, request.ask_json, request.authority, request.project_id, request.kind, request.expires_at, request.proposal_fingerprint, request.answer_revision, request.wake_seq, request.batch_id, request.ping_outcome, request.covers_request_ids, request.answered_by_batch_request_id, request.read_at, request.route, request.would_auto_apply, request.auto_apply_rule_id, request.reask_of_request_id, request.superseded_by_decision_id, request.superseded_by_answer_id, request.superseded_reason, request.superseded_at, request.superseded_by_task_id, request.superseded_by_user_id, request.scope_key FROM decision_request request
 JOIN decision_intent intent ON intent.id = request.decision_intent_id AND intent.workspace_id = request.workspace_id
 WHERE request.authority = 'human' AND request.workspace_id = $1
   AND request.issue_id = $2 AND request.asking_agent_id = $3
@@ -83,6 +83,13 @@ func (q *Queries) FindDecisionRequestRetry(ctx context.Context, arg FindDecision
 		&i.WouldAutoApply,
 		&i.AutoApplyRuleID,
 		&i.ReaskOfRequestID,
+		&i.SupersededByDecisionID,
+		&i.SupersededByAnswerID,
+		&i.SupersededReason,
+		&i.SupersededAt,
+		&i.SupersededByTaskID,
+		&i.SupersededByUserID,
+		&i.ScopeKey,
 	)
 	return i, err
 }
@@ -133,6 +140,90 @@ func (q *Queries) GetDecisionAnswerReference(ctx context.Context, arg GetDecisio
 	return i, err
 }
 
+const listActiveDMFollowSessionsForIssue = `-- name: ListActiveDMFollowSessionsForIssue :many
+WITH RECURSIVE seed_sessions AS (
+    SELECT f.lineage_id AS session_id
+    FROM dm_progress_follow f
+    WHERE f.workspace_id = $1
+      AND f.issue_id = $4
+      AND f.owner_user_id = $2
+      AND f.state = 'active'
+      AND f.muted_at IS NULL
+    UNION
+    SELECT t.chat_session_id AS session_id
+    FROM issue i
+    JOIN agent_task_queue t ON t.id = i.origin_id
+    WHERE i.workspace_id = $1
+      AND i.id = $4
+      AND i.origin_type = 'agent_create'
+      AND t.chat_session_id IS NOT NULL
+),
+lineage AS (
+    SELECT s.id, s.continued_into_session_id, 1 AS depth
+    FROM chat_session s
+    JOIN seed_sessions seed ON seed.session_id = s.id
+    UNION ALL
+    SELECT next_s.id, next_s.continued_into_session_id, l.depth + 1
+    FROM lineage l
+    JOIN chat_session next_s ON next_s.id = l.continued_into_session_id
+    WHERE l.depth < 32
+)
+SELECT DISTINCT s.id, s.updated_at
+FROM lineage l
+JOIN chat_session s ON s.id = l.id
+WHERE s.workspace_id = $1
+  AND s.creator_id = $2
+  AND s.status = 'active'
+  AND s.continued_into_session_id IS NULL
+  AND s.channel_origin_at IS NULL
+  AND NOT s.is_agent_intro
+  AND s.id <> $3
+  AND NOT EXISTS (SELECT 1 FROM channel_chat_session_binding binding WHERE binding.chat_session_id = s.id)
+  AND NOT EXISTS (SELECT 1 FROM decision_backing_lane backing WHERE backing.session_id = s.id)
+ORDER BY s.updated_at DESC, s.id DESC
+LIMIT 5
+`
+
+type ListActiveDMFollowSessionsForIssueParams struct {
+	WorkspaceID      pgtype.UUID `json:"workspace_id"`
+	HumanUserID      pgtype.UUID `json:"human_user_id"`
+	ExcludeSessionID pgtype.UUID `json:"exclude_session_id"`
+	IssueID          pgtype.UUID `json:"issue_id"`
+}
+
+type ListActiveDMFollowSessionsForIssueRow struct {
+	ID        pgtype.UUID        `json:"id"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+// Active native DMs of human_user_id that follow issue_id (unmuted dm_progress_follow)
+// or originated issue_id from a DM task, excluding exclude_session_id so the card's
+// own DM never receives a duplicate link banner.
+func (q *Queries) ListActiveDMFollowSessionsForIssue(ctx context.Context, arg ListActiveDMFollowSessionsForIssueParams) ([]ListActiveDMFollowSessionsForIssueRow, error) {
+	rows, err := q.db.Query(ctx, listActiveDMFollowSessionsForIssue,
+		arg.WorkspaceID,
+		arg.HumanUserID,
+		arg.ExcludeSessionID,
+		arg.IssueID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListActiveDMFollowSessionsForIssueRow{}
+	for rows.Next() {
+		var i ListActiveDMFollowSessionsForIssueRow
+		if err := rows.Scan(&i.ID, &i.UpdatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockDecisionSourceComment = `-- name: LockDecisionSourceComment :one
 SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id FROM comment
 WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL
@@ -181,13 +272,105 @@ func (q *Queries) LockDecisionSourceComment(ctx context.Context, arg LockDecisio
 	return i, err
 }
 
+const supersedeOpenDecisionRequest = `-- name: SupersedeOpenDecisionRequest :one
+UPDATE decision_request
+SET status = 'superseded',
+    superseded_by_decision_id = $1,
+    superseded_by_answer_id = $2,
+    superseded_reason = $3,
+    superseded_at = clock_timestamp(),
+    superseded_by_task_id = $4,
+    superseded_by_user_id = $5,
+    cancel_notice_posted_at = clock_timestamp()
+WHERE authority = 'human' AND workspace_id = $6 AND id = $7 AND status = 'open'
+RETURNING id, workspace_id, issue_id, asking_agent_id, human_user_id, chat_session_id, ping_message_id, issue_comment_id, ask, escalation_class, status, origin, decision_intent_id, cancel_reason, cancel_notice_posted_at, ping_notified_at, reask_delivered_at, reask_outcome, created_at, source_comment_id, source_content_snapshot, request_fingerprint, withdraw_reason, withdrawn_at, withdrawn_by_task_id, withdrawn_by_user_id, options, ask_identity, ask_json, authority, project_id, kind, expires_at, proposal_fingerprint, answer_revision, wake_seq, batch_id, ping_outcome, covers_request_ids, answered_by_batch_request_id, read_at, route, would_auto_apply, auto_apply_rule_id, reask_of_request_id, superseded_by_decision_id, superseded_by_answer_id, superseded_reason, superseded_at, superseded_by_task_id, superseded_by_user_id, scope_key
+`
+
+type SupersedeOpenDecisionRequestParams struct {
+	ByDecisionID pgtype.UUID `json:"by_decision_id"`
+	ByAnswerID   pgtype.UUID `json:"by_answer_id"`
+	Reason       string      `json:"reason"`
+	TaskID       pgtype.UUID `json:"task_id"`
+	UserID       pgtype.UUID `json:"user_id"`
+	WorkspaceID  pgtype.UUID `json:"workspace_id"`
+	ID           pgtype.UUID `json:"id"`
+}
+
+func (q *Queries) SupersedeOpenDecisionRequest(ctx context.Context, arg SupersedeOpenDecisionRequestParams) (DecisionRequest, error) {
+	row := q.db.QueryRow(ctx, supersedeOpenDecisionRequest,
+		arg.ByDecisionID,
+		arg.ByAnswerID,
+		arg.Reason,
+		arg.TaskID,
+		arg.UserID,
+		arg.WorkspaceID,
+		arg.ID,
+	)
+	var i DecisionRequest
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.IssueID,
+		&i.AskingAgentID,
+		&i.HumanUserID,
+		&i.ChatSessionID,
+		&i.PingMessageID,
+		&i.IssueCommentID,
+		&i.Ask,
+		&i.EscalationClass,
+		&i.Status,
+		&i.Origin,
+		&i.DecisionIntentID,
+		&i.CancelReason,
+		&i.CancelNoticePostedAt,
+		&i.PingNotifiedAt,
+		&i.ReaskDeliveredAt,
+		&i.ReaskOutcome,
+		&i.CreatedAt,
+		&i.SourceCommentID,
+		&i.SourceContentSnapshot,
+		&i.RequestFingerprint,
+		&i.WithdrawReason,
+		&i.WithdrawnAt,
+		&i.WithdrawnByTaskID,
+		&i.WithdrawnByUserID,
+		&i.Options,
+		&i.AskIdentity,
+		&i.AskJson,
+		&i.Authority,
+		&i.ProjectID,
+		&i.Kind,
+		&i.ExpiresAt,
+		&i.ProposalFingerprint,
+		&i.AnswerRevision,
+		&i.WakeSeq,
+		&i.BatchID,
+		&i.PingOutcome,
+		&i.CoversRequestIds,
+		&i.AnsweredByBatchRequestID,
+		&i.ReadAt,
+		&i.Route,
+		&i.WouldAutoApply,
+		&i.AutoApplyRuleID,
+		&i.ReaskOfRequestID,
+		&i.SupersededByDecisionID,
+		&i.SupersededByAnswerID,
+		&i.SupersededReason,
+		&i.SupersededAt,
+		&i.SupersededByTaskID,
+		&i.SupersededByUserID,
+		&i.ScopeKey,
+	)
+	return i, err
+}
+
 const withdrawOpenDecisionRequest = `-- name: WithdrawOpenDecisionRequest :one
 UPDATE decision_request
 SET status = 'cancelled', cancel_reason = 'agent_withdrawn', withdraw_reason = $1,
     withdrawn_at = clock_timestamp(), withdrawn_by_task_id = $2, withdrawn_by_user_id = $3,
     cancel_notice_posted_at = clock_timestamp()
 WHERE authority = 'human' AND workspace_id = $4 AND id = $5 AND status = 'open'
-RETURNING id, workspace_id, issue_id, asking_agent_id, human_user_id, chat_session_id, ping_message_id, issue_comment_id, ask, escalation_class, status, origin, decision_intent_id, cancel_reason, cancel_notice_posted_at, ping_notified_at, reask_delivered_at, reask_outcome, created_at, source_comment_id, source_content_snapshot, request_fingerprint, withdraw_reason, withdrawn_at, withdrawn_by_task_id, withdrawn_by_user_id, options, ask_identity, ask_json, authority, project_id, kind, expires_at, proposal_fingerprint, answer_revision, wake_seq, batch_id, ping_outcome, covers_request_ids, answered_by_batch_request_id, read_at, route, would_auto_apply, auto_apply_rule_id, reask_of_request_id
+RETURNING id, workspace_id, issue_id, asking_agent_id, human_user_id, chat_session_id, ping_message_id, issue_comment_id, ask, escalation_class, status, origin, decision_intent_id, cancel_reason, cancel_notice_posted_at, ping_notified_at, reask_delivered_at, reask_outcome, created_at, source_comment_id, source_content_snapshot, request_fingerprint, withdraw_reason, withdrawn_at, withdrawn_by_task_id, withdrawn_by_user_id, options, ask_identity, ask_json, authority, project_id, kind, expires_at, proposal_fingerprint, answer_revision, wake_seq, batch_id, ping_outcome, covers_request_ids, answered_by_batch_request_id, read_at, route, would_auto_apply, auto_apply_rule_id, reask_of_request_id, superseded_by_decision_id, superseded_by_answer_id, superseded_reason, superseded_at, superseded_by_task_id, superseded_by_user_id, scope_key
 `
 
 type WithdrawOpenDecisionRequestParams struct {
@@ -253,6 +436,13 @@ func (q *Queries) WithdrawOpenDecisionRequest(ctx context.Context, arg WithdrawO
 		&i.WouldAutoApply,
 		&i.AutoApplyRuleID,
 		&i.ReaskOfRequestID,
+		&i.SupersededByDecisionID,
+		&i.SupersededByAnswerID,
+		&i.SupersededReason,
+		&i.SupersededAt,
+		&i.SupersededByTaskID,
+		&i.SupersededByUserID,
+		&i.ScopeKey,
 	)
 	return i, err
 }

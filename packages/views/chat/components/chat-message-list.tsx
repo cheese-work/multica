@@ -19,12 +19,19 @@ import {
   TooltipContent,
 } from "@multica/ui/components/ui/tooltip";
 import {
+  HoverCard,
+  HoverCardContent,
+  HoverCardTrigger,
+} from "@multica/ui/components/ui/hover-card";
+import {
   ChevronRight,
   ChevronDown,
   Brain,
   AlertCircle,
   AlertTriangle,
+  ArrowUp,
   ArrowUpRight,
+  Pencil,
   RotateCw,
 } from "@multica/ui/icons";
 import { CopyCheckIcon } from "@multica/ui/components/common/copy-check-icon";
@@ -139,6 +146,8 @@ interface ChatMessageListProps {
   transformContent?: (content: string) => string;
   /** Send the full hidden prompt behind an assistant follow-up chip. */
   onQuickAction?: (action: ChatQuickAction) => void | Promise<unknown>;
+  /** Put a follow-up chip's full prompt into the composer instead of sending it. */
+  onEditQuickAction?: (action: ChatQuickAction) => void;
   quickActionsDisabled?: boolean;
   /**
    * Regenerate the follow-up suggestions for the session's latest assistant
@@ -500,6 +509,7 @@ export function ChatMessageList({
   onLoadOlderMessages,
   transformContent,
   onQuickAction,
+  onEditQuickAction,
   quickActionsDisabled = false,
   onRegenerateQuickActions,
   quickActionsPendingMessageId = null,
@@ -1219,6 +1229,7 @@ export function ChatMessageList({
               transformContent={transformContent}
               onJumpToMessage={jumpToLoadedMessage}
               onQuickAction={onQuickAction}
+              onEditQuickAction={onEditQuickAction}
               quickActionsDisabled={quickActionsDisabled}
               onRegenerateQuickActions={onRegenerateQuickActions}
               latestAssistantMessageId={latestAssistantMessageId}
@@ -1318,6 +1329,7 @@ const MessageBubble = memo(function MessageBubble({
   transformContent,
   onJumpToMessage,
   onQuickAction,
+  onEditQuickAction,
   quickActionsDisabled,
   onRegenerateQuickActions,
   latestAssistantMessageId,
@@ -1332,6 +1344,7 @@ const MessageBubble = memo(function MessageBubble({
   transformContent?: (content: string) => string;
   onJumpToMessage: (id: string) => void;
   onQuickAction?: (action: ChatQuickAction) => void | Promise<unknown>;
+  onEditQuickAction?: (action: ChatQuickAction) => void;
   quickActionsDisabled: boolean;
   onRegenerateQuickActions?: (message: ChatMessage) => void | Promise<unknown>;
   latestAssistantMessageId: string | null;
@@ -1462,6 +1475,7 @@ const MessageBubble = memo(function MessageBubble({
           isPending={isPending}
           transformContent={transformContent}
           onQuickAction={onQuickAction}
+          onEditQuickAction={onEditQuickAction}
           quickActionsDisabled={quickActionsDisabled}
           onRegenerateQuickActions={onRegenerateQuickActions}
           canRegenerateQuickActions={message.id === latestAssistantMessageId}
@@ -1587,6 +1601,7 @@ function AssistantMessage({
   isPending,
   transformContent,
   onQuickAction,
+  onEditQuickAction,
   quickActionsDisabled,
   onRegenerateQuickActions,
   canRegenerateQuickActions = false,
@@ -1600,6 +1615,7 @@ function AssistantMessage({
   isPending: boolean;
   transformContent?: (content: string) => string;
   onQuickAction?: (action: ChatQuickAction) => void | Promise<unknown>;
+  onEditQuickAction?: (action: ChatQuickAction) => void;
   quickActionsDisabled: boolean;
   onRegenerateQuickActions?: (message: ChatMessage) => void | Promise<unknown>;
   canRegenerateQuickActions?: boolean;
@@ -1707,6 +1723,7 @@ function AssistantMessage({
               actions={message.quick_actions ?? []}
               disabled={quickActionsDisabled || isPending}
               onSelect={onQuickAction}
+              onEdit={onEditQuickAction}
               onRegenerate={
                 onRegenerateQuickActions && canRegenerateQuickActions
                   ? () => onRegenerateQuickActions(message)
@@ -1743,12 +1760,15 @@ function QuickActions({
   actions,
   disabled,
   onSelect,
+  onEdit,
   onRegenerate,
   pending = false,
 }: {
   actions: ChatQuickAction[];
   disabled: boolean;
   onSelect: (action: ChatQuickAction) => void | Promise<unknown>;
+  /** Absent where there is no composer to edit in. */
+  onEdit?: (action: ChatQuickAction) => void;
   /** Present only on the session's latest turn — re-runs the suggestion pass. */
   onRegenerate?: () => void | Promise<unknown>;
   /**
@@ -1806,29 +1826,13 @@ function QuickActions({
       >
         <QuickActionsHeading />
         {actions.slice(0, 3).map((action, index) => (
-          // The whole pill previews its hidden prompt on hover: clicking
-          // sends a message the user has never seen, in their name — the
-          // tooltip flips that from commit-then-learn to learn-then-commit.
-          <Tooltip key={`${action.label}-${index}`}>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  variant={action.primary ? "brandSubtle" : "outline"}
-                  size="sm"
-                  className="max-w-full px-3"
-                  disabled={blocked}
-                  onClick={() => void handleSelect(action)}
-                />
-              }
-            >
-              <span className="truncate">{action.label}</span>
-              {action.primary ? <ArrowUpRight aria-hidden="true" /> : null}
-            </TooltipTrigger>
-            <TooltipContent side="top" className="max-w-sm whitespace-pre-wrap break-words">
-              {action.prompt}
-            </TooltipContent>
-          </Tooltip>
+          <QuickActionChip
+            key={`${action.label}-${index}`}
+            action={action}
+            disabled={blocked}
+            onSend={() => void handleSelect(action)}
+            onEdit={onEdit ? () => onEdit(action) : undefined}
+          />
         ))}
         {onRegenerate ? (
           <Tooltip>
@@ -1857,6 +1861,72 @@ function QuickActions({
         ) : null}
       </div>
     </div>
+  );
+}
+
+// The whole pill previews its hidden prompt on hover: clicking sends a message
+// the user has never seen, in their name — the card flips that from
+// commit-then-learn to learn-then-commit, and offers the same prompt as a
+// starting draft. Edit and Send both act on the hidden prompt, not the label,
+// so the user starts from exactly what a click would have sent. Shift-click
+// edits without waiting for the card. A disabled pill takes no pointer events,
+// so the card never opens while the row is inert.
+function QuickActionChip({
+  action,
+  disabled,
+  onSend,
+  onEdit,
+}: {
+  action: ChatQuickAction;
+  disabled: boolean;
+  onSend: () => void;
+  /** Absent where there is no composer to edit in. */
+  onEdit?: () => void;
+}) {
+  const { t } = useT("chat");
+  const [open, setOpen] = useState(false);
+
+  const run = (act: () => void) => {
+    setOpen(false);
+    act();
+  };
+
+  return (
+    <HoverCard open={open} onOpenChange={setOpen}>
+      <HoverCardTrigger
+        delay={500}
+        render={
+          <Button
+            type="button"
+            variant={action.primary ? "brandSubtle" : "outline"}
+            size="sm"
+            className="max-w-full px-3"
+            disabled={disabled}
+            onClick={(event) => run(event.shiftKey && onEdit ? onEdit : onSend)}
+          />
+        }
+      >
+        <span className="truncate">{action.label}</span>
+        {action.primary ? <ArrowUpRight aria-hidden="true" /> : null}
+      </HoverCardTrigger>
+      <HoverCardContent side="top" align="start" sideOffset={8} className="w-80 p-0">
+        <p className="max-h-60 overflow-y-auto px-3 pt-3 pb-2 text-label whitespace-pre-wrap break-words">
+          {action.prompt}
+        </p>
+        <div className="flex justify-end gap-1.5 border-t border-border p-2">
+          {onEdit ? (
+            <Button type="button" variant="outline" size="sm" onClick={() => run(onEdit)}>
+              <Pencil aria-hidden="true" />
+              {t(($) => $.message_list.quick_actions_edit)}
+            </Button>
+          ) : null}
+          <Button type="button" size="sm" disabled={disabled} onClick={() => run(onSend)}>
+            {t(($) => $.message_list.quick_actions_send)}
+            <ArrowUp aria-hidden="true" />
+          </Button>
+        </div>
+      </HoverCardContent>
+    </HoverCard>
   );
 }
 
@@ -2088,6 +2158,7 @@ function FailureBubble({
     environment_prepare_failed: t(($) => $.message_list.failure.environment_prepare_failed),
     local_directory_missing: t(($) => $.message_list.failure.local_directory_missing),
     "agent_error.provider_network": t(($) => $.message_list.failure.provider_network),
+    "agent_error.provider_content_filter": t(($) => $.message_list.failure.provider_content_filter),
     "agent_error.provider_auth_or_access": t(($) => $.message_list.failure.provider_auth_or_access),
     "agent_error.model_not_found_or_unavailable": t(
       ($) => $.message_list.failure.model_not_found_or_unavailable,

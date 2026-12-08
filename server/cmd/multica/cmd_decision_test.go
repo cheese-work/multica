@@ -132,7 +132,7 @@ func decisionRequestFlags(test *testing.T, askJSON string, flags map[string]stri
 	if err != nil {
 		test.Fatal(err)
 	}
-	defaults := map[string]string{"issue": "11111111-1111-4111-8111-111111111111", "session": "33333333-3333-4333-8333-333333333333", "class": "reversible", "ask-file": path, "kind": "decision", "expires-in": "", "action-file": ""}
+	defaults := map[string]string{"issue": "11111111-1111-4111-8111-111111111111", "session": "33333333-3333-4333-8333-333333333333", "for": "", "class": "reversible", "ask-file": path, "kind": "decision", "expires-in": "", "action-file": "", "source-comment-file": ""}
 	for name, value := range flags {
 		defaults[name] = value
 	}
@@ -142,7 +142,7 @@ func decisionRequestFlags(test *testing.T, askJSON string, flags map[string]stri
 		}
 	}
 	test.Cleanup(func() {
-		for _, name := range []string{"kind", "expires-in", "action-file"} {
+		for _, name := range []string{"kind", "expires-in", "action-file", "source-comment-file", "for"} {
 			_ = command.Flags().Set(name, map[string]string{"kind": "decision"}[name])
 		}
 	})
@@ -207,6 +207,109 @@ func TestDecisionRequestCommandActionRefusals(test *testing.T) {
 			command := decisionRequestFlags(test, tc.ask, tc.flags)
 			if err := command.RunE(command, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
 				test.Fatalf("error = %v, want mention of %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestDecisionRequestCommandSourceCommentFile(test *testing.T) {
+	askNoSource := `{"context_eli10":"A host rollout needs an operator check.","agent_did":"Verified the rollout script and hashes.","decision":"Run the bounded read-only snapshot?","stakes_if_wrong":"Recovery stays blocked without host state.","options":[{"label":"Run snapshot","what_happens":"Operator posts host state.","pros":["Unblocks recovery"],"cons":["Takes 2 minutes"],"cost_or_time":"0.05 hours"},{"label":"Pause","what_happens":"Keep rollout paused.","pros":["No host access"],"cons":["Leaves rollout blocked"],"cost_or_time":"0 hours"}],"recommendation":"Run snapshot","recommended_option":"Run snapshot","default_if_no_reply":"No action until you pick.","source_issue_id":"11111111-1111-4111-8111-111111111111","state_claims":[{"claim":"Rollout failed readback.","readback_command":"multica issue comment list CHE-1","observed_at":"` + time.Now().Format(time.RFC3339) + `"}]}`
+	dir := test.TempDir()
+	sourcePath := filepath.Join(dir, "source.md")
+	if err := os.WriteFile(sourcePath, []byte("Scoped context for [@Reviewer](mention://member/55555555-5555-4555-8555-555555555555)."), 0o600); err != nil {
+		test.Fatal(err)
+	}
+	blankPath := filepath.Join(dir, "blank.md")
+	if err := os.WriteFile(blankPath, []byte("  \n\t"), 0o600); err != nil {
+		test.Fatal(err)
+	}
+
+	test.Run("sends source_comment_content atomically", func(test *testing.T) {
+		var body map[string]any
+		var paths []string
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			paths = append(paths, request.Method+" "+request.URL.Path)
+			if request.Method == http.MethodGet {
+				_ = json.NewEncoder(writer).Encode(map[string]any{"id": "11111111-1111-4111-8111-111111111111", "identifier": "CHE-1"})
+				return
+			}
+			_ = json.NewDecoder(request.Body).Decode(&body)
+			writer.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(writer).Encode(map[string]any{"id": "44444444-4444-4444-8444-444444444444", "status": "open", "escalation_class": "deploy", "ask": "x"})
+		}))
+		defer server.Close()
+		test.Setenv("MULTICA_SERVER_URL", server.URL)
+		test.Setenv("MULTICA_TOKEN", "mat_test-token")
+		test.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
+		command := decisionRequestFlags(test, askNoSource, map[string]string{
+			"session": "", "for": "55555555-5555-4555-8555-555555555555", "class": "deploy", "source-comment-file": sourcePath,
+		})
+		if _, err := captureStdout(test, func() error { return command.RunE(command, nil) }); err != nil {
+			test.Fatal(err)
+		}
+		if body["source_comment_content"] != "Scoped context for [@Reviewer](mention://member/55555555-5555-4555-8555-555555555555)." {
+			test.Fatalf("source_comment_content = %v", body["source_comment_content"])
+		}
+		for _, p := range paths {
+			if strings.Contains(p, "/comments") {
+				test.Fatalf("CLI posted a separate comment before /api/decisions: %v", paths)
+			}
+		}
+	})
+
+	test.Run("action_requests_unavailable leaves no comment", func(test *testing.T) {
+		actionNoSource := strings.Replace(cliActionAsk, `,"source_comment_id":"22222222-2222-4222-8222-222222222222"`, "", 1)
+		var paths []string
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			paths = append(paths, request.Method+" "+request.URL.Path)
+			if request.Method == http.MethodGet {
+				_ = json.NewEncoder(writer).Encode(map[string]any{"id": "11111111-1111-4111-8111-111111111111", "identifier": "CHE-1"})
+				return
+			}
+			writer.Header().Set("Content-Type", "application/json")
+			writer.WriteHeader(http.StatusBadRequest)
+			_, _ = writer.Write([]byte(`{"code":"action_requests_unavailable","error":"action requests are not available yet; use --kind decision"}`))
+		}))
+		defer server.Close()
+		test.Setenv("MULTICA_SERVER_URL", server.URL)
+		test.Setenv("MULTICA_TOKEN", "mat_test-token")
+		test.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
+		command := decisionRequestFlags(test, actionNoSource, map[string]string{
+			"kind": "action", "session": "", "for": "55555555-5555-4555-8555-555555555555", "class": "deploy", "source-comment-file": sourcePath,
+		})
+		err := command.RunE(command, nil)
+		if err == nil || !strings.Contains(err.Error(), "action_requests_unavailable") {
+			test.Fatalf("error = %v, want action_requests_unavailable", err)
+		}
+		for _, p := range paths {
+			if strings.Contains(p, "/comments") {
+				test.Fatalf("CLI posted a separate comment on disabled --kind action: %v", paths)
+			}
+		}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		ask   string
+		flags map[string]string
+		want  string
+	}{
+		{"requires --for", askNoSource, map[string]string{"for": "", "source-comment-file": sourcePath}, "--for"},
+		{"rejects combining with source_comment_id", structuredAskJSON(test, "Ship?"), map[string]string{"session": "", "for": "55555555-5555-4555-8555-555555555555", "source-comment-file": sourcePath}, "inline source comment"},
+		{"rejects blank file", askNoSource, map[string]string{"session": "", "for": "55555555-5555-4555-8555-555555555555", "source-comment-file": blankPath}, "must not be empty"},
+	} {
+		test.Run(tc.name, func(test *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				test.Errorf("refused request reached API: %s %s", request.Method, request.URL.Path)
+				http.Error(writer, "unexpected", http.StatusBadRequest)
+			}))
+			defer server.Close()
+			test.Setenv("MULTICA_SERVER_URL", server.URL)
+			test.Setenv("MULTICA_TOKEN", "mat_test-token")
+			test.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
+			command := decisionRequestFlags(test, tc.ask, tc.flags)
+			if err := command.RunE(command, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+				test.Fatalf("error = %v, want %q", err, tc.want)
 			}
 		})
 	}

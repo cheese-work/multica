@@ -3,9 +3,52 @@ package handler
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/multica-ai/multica/server/internal/testutil"
 )
+
+func TestCancelledAuthorTaskEvidence(t *testing.T) {
+	author := reviewerAgent(t, "codex", "gpt-5.5")
+	reviewer := reviewerAgent(t, "claude", "claude-sonnet-5-5")
+	unknown := reviewerAgent(t, "antigravity", "")
+	c := newFixedAgentReviewCase(t, author, reviewer)
+	issueID := c.issue(t, author)
+	var runtimeID string
+	dbfx.QueryRow(t, `SELECT runtime_id::text FROM agent WHERE id = $1`, unknown).Scan(&runtimeID)
+	unstarted := dbfx.Task(t, unknown, testutil.Cols{"issue_id": issueID, "runtime_id": runtimeID, "status": "cancelled"})
+	dispatched := dbfx.Task(t, unknown, testutil.Cols{"issue_id": issueID, "runtime_id": runtimeID, "status": "cancelled", "dispatched_at": time.Now()})
+	started := dbfx.Task(t, unknown, testutil.Cols{"issue_id": issueID, "runtime_id": runtimeID, "status": "cancelled", "started_at": time.Now()})
+	got := authorTaskIDs(issueAuthorsForTest(t, issueID, nil))
+	if got[unstarted] || !got[dispatched] || !got[started] {
+		t.Fatalf("authors = %v; unstarted must be excluded and dispatched/started retained", got)
+	}
+	// Remove only the two known author-evidence rows before testing the guard.
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', applied_model = 'gpt-5.5', runtime_id = (SELECT runtime_id FROM agent WHERE id = $2) WHERE id IN ($1, $3)`, dispatched, author, started)
+	updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
+	if status, typ, id := issueStatusAndAssignee(t, issueID); status != statusAgentReview || typ != "agent" || id != reviewer {
+		t.Fatalf("issue = (%s, %s, %s), want agent_review assigned to %s", status, typ, id, reviewer)
+	}
+}
+
+func TestCancelledUnstartedTaskWithLinkedBranchCountsAsAuthor(t *testing.T) {
+	author := reviewerAgent(t, "codex", "gpt-5.5")
+	c := newReviewerCase(t, author)
+	issueID := c.issue(t)
+	var runtimeID string
+	dbfx.QueryRow(t, `SELECT runtime_id::text FROM agent WHERE id = $1`, author).Scan(&runtimeID)
+	const branch = "agent/cancelled-linked-branch"
+	task := dbfx.Task(t, author, testutil.Cols{"issue_id": issueID, "runtime_id": runtimeID, "status": "cancelled", "branch_name": branch})
+	var prID string
+	dbfx.QueryRow(t, `INSERT INTO github_pull_request (workspace_id, installation_id, repo_owner, repo_name, pr_number, title, state, html_url, branch, pr_created_at, pr_updated_at)
+		VALUES ($1, 1, 'multica-ai', 'multica', 991661, 'linked branch', 'open', 'https://example.test/pr', $2, now() + interval '1 hour', now()) RETURNING id::text`, testWorkspaceID, branch).Scan(&prID)
+	dbfx.Cleanup(t, `DELETE FROM github_pull_request WHERE id = $1::uuid`, prID)
+	dbfx.Cleanup(t, `DELETE FROM issue_pull_request WHERE pull_request_id = $1::uuid`, prID)
+	dbfx.Exec(t, `INSERT INTO issue_pull_request (issue_id, pull_request_id) VALUES ($1, $2::uuid)`, issueID, prID)
+	if got := authorTaskIDs(issueAuthorsForTest(t, issueID, nil)); !got[task] {
+		t.Fatalf("linked branch task %s missing from authors %v", task, got)
+	}
+}
 
 func newFixedAgentReviewCase(t *testing.T, author, fixed string, reviewers ...string) reviewerCase {
 	t.Helper()

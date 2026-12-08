@@ -129,6 +129,9 @@ func TestDirectSquadHandoffRouting(t *testing.T) {
 	if testHandler == nil || testPool == nil {
 		t.Skip("database not available")
 	}
+	// These cases exercise the legacy implicit leader fallback. The default
+	// strict wake policy is covered separately by comment_trigger_policy_test.
+	setAgentCommentWakePolicyForTest(t, false)
 
 	t.Run("member to member skips the leader", func(t *testing.T) {
 		f := newSquadHandoffFixture(t, service.SquadHandoffModeDirect)

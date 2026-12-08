@@ -1,6 +1,8 @@
 package execenv
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -457,6 +459,54 @@ func TestEnsureSkillFrontmatterPreservesCRLFOnNameRewrite(t *testing.T) {
 // and the strip path used different close patterns (`\n---` vs `\n---\n`), so an
 // EOF- or CRLF-terminated block was detected as present by one and missed by the
 // other — leaving a stale block behind on re-synthesis.
+func TestEnsureSkillFrontmatterAddsCodexDescription(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, content, description, want string
+	}{
+		{"missing description uses supplied description", "---\nname: upstream\ncustom-key: kept\n---\n\nbody\n", "Short skill description.", "Short skill description."},
+		{"blank description uses slug fallback", "---\nname: upstream\ndescription: \"\"\ncustom-key: kept\n---\n\nbody\n", "", "Instructions for my-slug skill."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := ensureCodexSkillFrontmatter(tc.content, "my-slug", tc.description)
+			fm := parseFrontmatter(t, got)
+			if description, _ := fm["description"].(string); description != tc.want {
+				t.Errorf("description = %q, want %q\noutput:\n%s", description, tc.want, got)
+			}
+			if name, _ := fm["name"].(string); name != "my-slug" || fm["custom-key"] != "kept" {
+				t.Errorf("frontmatter changed unexpectedly: %#v", fm)
+			}
+			if !strings.HasSuffix(got, "\nbody\n") {
+				t.Errorf("body changed: %q", got)
+			}
+		})
+	}
+}
+
+func TestCodexSkillWriterPersistsRequiredDescription(t *testing.T) {
+	codexSkills := filepath.Join(t.TempDir(), "codex-home", "skills")
+	_, err := writeCodexSkillFilesWithNamesTracked(codexSkills, []SkillContextForEnv{{
+		Name:    "My Skill",
+		Content: "---\nname: upstream\ncustom-key: kept\n---\n\nbody\n",
+	}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(codexSkills, "my-skill", "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fm := parseFrontmatter(t, string(got))
+	if description, _ := fm["description"].(string); description != "Instructions for my-skill skill." {
+		t.Fatalf("description = %q", description)
+	}
+	if fm["custom-key"] != "kept" || !strings.HasSuffix(string(got), "\nbody\n") {
+		t.Fatalf("writer changed other frontmatter or body: %s", got)
+	}
+}
+
 func TestFrontmatterPartsClosingDelimiterVariants(t *testing.T) {
 	t.Parallel()
 

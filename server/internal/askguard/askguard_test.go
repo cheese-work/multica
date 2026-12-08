@@ -53,3 +53,16 @@ func TestOwnerScriptModeFromSettings(t *testing.T) {
 		})
 	}
 }
+
+func TestGroupedAskModeOverridesEachLegacyAskGuard(t *testing.T) {
+	raw := []byte(`{"ask_guard_mode":"off","reversible_ask_guard":"warn","owner_script_guard":"block","run_guards":{"ask":"block"}}`)
+	if got, err := ModeFromSettings(raw); err != nil || got != ModeBlock {
+		t.Fatalf("ask = %q, %v", got, err)
+	}
+	if got, err := ReversibleModeFromSettings(raw); err != nil || got != ModeBlock {
+		t.Fatalf("reversible = %q, %v", got, err)
+	}
+	if got, err := OwnerScriptModeFromSettings(raw); err != nil || got != ModeBlock {
+		t.Fatalf("owner script = %q, %v", got, err)
+	}
+}

@@ -48,11 +48,11 @@ func newRoundCap(t *testing.T) roundCap {
 }
 
 // activity inserts one earlier activity row, minutesAgo minutes old.
-func (c roundCap) activity(t *testing.T, action, to string, minutesAgo int) {
+func (c roundCap) activity(t *testing.T, action, from, to string, minutesAgo int) {
 	t.Helper()
 	dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details, created_at)
-		SELECT workspace_id, id, 'agent', $2, $3, jsonb_build_object('to', $4::text), now() - make_interval(mins => $5) FROM issue WHERE id = $1`,
-		c.issueID, c.agentID, action, to, minutesAgo)
+		SELECT workspace_id, id, 'agent', $2, $3, jsonb_build_object('from', $4::text, 'to', $5::text), now() - make_interval(mins => $6) FROM issue WHERE id = $1`,
+		c.issueID, c.agentID, action, from, to, minutesAgo)
 }
 
 func (c roundCap) changesRound(t *testing.T, minutesAgo int) {
@@ -108,7 +108,7 @@ func TestRoundCap_FourthEntryIntoReviewGoesToNeedDecision(t *testing.T) {
 func TestRoundCap_BlockedReviewEntriesDoNotCountAsChanges(t *testing.T) {
 	c := newRoundCap(t)
 	for _, ago := range []int{300, 200, 100} {
-		c.activity(t, "status_changed", "agent_review", ago)
+		c.activity(t, "status_changed", "blocked", "agent_review", ago)
 	}
 	c.enterReview(t)
 	if got := c.status(t); got != "agent_review" {
@@ -121,11 +121,22 @@ func TestRoundCap_BlockedReviewEntriesDoNotCountAsChanges(t *testing.T) {
 
 func TestRoundCap_ThirdEntryStillGoesToReview(t *testing.T) {
 	c := newRoundCap(t)
-	c.activity(t, "status_changed", "agent_review", 200)
-	c.activity(t, "status_changed", "agent_review", 100)
+	c.activity(t, "status_changed", "in_progress", "agent_review", 200)
+	c.activity(t, "status_changed", "in_progress", "agent_review", 100)
 	c.enterReview(t)
 	if got := c.status(t); got != "agent_review" {
 		t.Fatalf("status after the 3rd entry = %q, want agent_review", got)
+	}
+}
+
+func TestRoundCap_FourOrdinaryEntriesDoNotTripRecoveryBound(t *testing.T) {
+	c := newRoundCap(t)
+	for _, ago := range []int{300, 200, 100} {
+		c.activity(t, "status_changed", "in_progress", "agent_review", ago)
+	}
+	c.enterReview(t)
+	if got := c.status(t); got != "agent_review" {
+		t.Fatalf("status after the 4th ordinary entry = %q, want agent_review", got)
 	}
 }
 
@@ -134,10 +145,10 @@ func TestRoundCap_PassOrEarlierCapRestartsTheCount(t *testing.T) {
 	for _, marker := range []string{"review_passed", "review_rounds_capped"} {
 		t.Run(marker, func(t *testing.T) {
 			c := newRoundCap(t)
-			c.activity(t, "status_changed", "agent_review", 300)
-			c.activity(t, "status_changed", "agent_review", 250)
-			c.activity(t, "status_changed", "agent_review", 200)
-			c.activity(t, marker, "", 100)
+			c.changesRound(t, 300)
+			c.changesRound(t, 250)
+			c.changesRound(t, 200)
+			c.activity(t, marker, "", "", 100)
 			c.enterReview(t)
 			if got := c.status(t); got != "agent_review" {
 				t.Fatalf("status = %q, want agent_review", got)
@@ -240,7 +251,7 @@ func TestRoundCap_WakeupRoundsAreCountedPerIssueAndEndAtPass(t *testing.T) {
 	run := c.inReview(t)
 	c.reviewerWakeup(t, run, author).Want(http.StatusCreated)
 	c.reviewerWakeup(t, run, author).Want(http.StatusCreated)
-	c.activity(t, "review_passed", "", 0)
+	c.activity(t, "review_passed", "", "", 0)
 	c.reviewerWakeup(t, run, author).Want(http.StatusCreated)
 	if got := c.status(t); got != "agent_review" {
 		t.Fatalf("status = %q, want agent_review: a PASS restarts the count", got)
@@ -338,25 +349,60 @@ func TestRoundCap_StatusRoundsThenWakeupDoesNotCap(t *testing.T) {
 	}
 }
 
-// Rounds of another PR on the same issue do not count: a replacement PR starts
-// at zero.
-func TestRoundCap_RoundsAreCountedPerPR(t *testing.T) {
+// Replacing the PR does not reset the bounded CHANGES history.
+func TestRoundCap_ReplacementPRDoesNotResetRounds(t *testing.T) {
 	c, run := newReviewRun(t)
-	first := c.reviewerPR(t, run)
+	c.reviewerPRWithHead(t, run, "head-pr-1")
 	author := otherReadyAgentID(t)
 	c.reviewerWakeup(t, run, author).Want(http.StatusCreated)
 	c.statusVerdict(t, run).Want(http.StatusOK)
-	c.reviewerPR(t, run)
+
+	c.reviewerPRWithHead(t, run, "head-pr-2")
 	c.backToReview(t, run)
 	c.reviewerWakeup(t, run, author).Want(http.StatusCreated)
 	c.statusVerdict(t, run).Want(http.StatusOK)
 	if got := c.status(t); got != "in_progress" {
-		t.Fatalf("status = %q, want in_progress: 2 rounds on each of 2 PRs", got)
+		t.Fatalf("status = %q, want in_progress: 2 distinct heads across 2 PRs", got)
 	}
-	c.runOnPR(t, run, first)
-	c.statusVerdict(t, run).Want(http.StatusOK)
+
+	c.reviewerPRWithHead(t, run, "head-pr-3")
 	c.statusVerdict(t, run).Want(http.StatusOK)
 	if got := c.status(t); got != "need_decision" {
-		t.Fatalf("status = %q, want need_decision: the first PR's 3rd CHANGES verdict", got)
+		t.Fatalf("status = %q, want need_decision: third distinct head across replacement PRs", got)
 	}
+	c.wantCard(t, 3)
+}
+
+func (c roundCap) reviewerPRWithHead(t *testing.T, run, head string) string {
+	t.Helper()
+	prID := c.reviewerPR(t, run)
+	dbfx.Exec(t, `UPDATE agent_task_queue SET context = jsonb_build_object('head_sha', $2::text) WHERE id = $1`, run, head)
+	return prID
+}
+
+func TestRoundCap_FourthEntryWithLinkedPRReplacementHistoryGoesToNeedDecision(t *testing.T) {
+	c := newRoundCap(t)
+	human := dbfx.User(t, "Author originator", "round-cap-pr-"+workflowTestSuffix()+"@test.invalid")
+	dbfx.Insert(t, "member", testutil.Cols{"workspace_id": testWorkspaceID, "user_id": human, "role": "owner"})
+	dbfx.Exec(t, `UPDATE agent_task_queue SET originator_user_id = $2, accountable_user_id = $2, originator_source = 'trigger_owner' WHERE id = $1`, c.run, human)
+	for i, head := range []string{"head-1", "head-2", "head-3"} {
+		dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details, created_at)
+			SELECT workspace_id, id, 'agent', $2, 'review_changes_requested',
+				jsonb_build_object('pull_request_id', gen_random_uuid()::text, 'head_sha', $3::text),
+				now() - make_interval(mins => $4)
+			FROM issue WHERE id = $1`, c.issueID, c.agentID, head, 300-i*50)
+	}
+	prID := dbfx.Insert(t, "github_pull_request", testutil.Cols{
+		"workspace_id": testWorkspaceID, "installation_id": 1, "repo_owner": "multica-ai", "repo_name": "multica",
+		"pr_number": testutil.Raw("(floor(random() * 1000000000))::int"), "title": "replacement PR", "state": "open", "html_url": "https://example.test/pr",
+		"pr_created_at": testutil.Raw("now()"), "pr_updated_at": testutil.Raw("now()"), "head_sha": "head-4",
+	})
+	dbfx.Exec(t, `INSERT INTO issue_pull_request (issue_id, pull_request_id) VALUES ($1, $2)`, c.issueID, prID)
+	t.Cleanup(func() { testPool.Exec(t.Context(), `DELETE FROM issue_pull_request WHERE pull_request_id = $1`, prID) })
+
+	c.enterReview(t)
+	if got := c.status(t); got != "need_decision" {
+		t.Fatalf("status after 3 prior distinct PR heads = %q, want need_decision", got)
+	}
+	c.wantCard(t, 3)
 }

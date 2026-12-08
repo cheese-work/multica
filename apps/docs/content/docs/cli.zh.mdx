@@ -125,6 +125,8 @@ multica issue comment add MUL-123 --content-stdin < review.md
 multica issue comment update <comment-id> --expected-revision 2 --content-file revised-review.md
 ```
 
+一条评论最多 65,536 个字符，各种语言按同样的方式计数。`issue comment add` 遇到更长的内容会在发送前直接报错；把很长的日志或导出内容存成文件，用 `--attachment <path>` 附上。
+
 查看某次运行的消息、停止运行或重试：
 
 ```bash
@@ -226,6 +228,15 @@ multica issue route MUL-123 --status in_review --owner-id <agent-id> --no-start 
 `multica issue workflow escalate <id> --reason "..."` 会把遵循 Quick 的议题移回它之前遵循的完整工作流。`--reason` 必填；原因为 `rollback` 时，从 `todo` 或 `investigating` 升级无需 `Estimate:` 行。该命令不接受工作流参数：目标由服务器从议题最新的 `quick_entry` 行读取。议题进入完整工作流时输出 `applied`；因有运行中的任务而在最后一个任务结束前保持在 Quick 时输出 `pending`；`--output json` 输出 `state` 和 `workflow_id`。拒绝代码见 [Workflows](/workflows)。
 
 ### 时间线
+
+需要有界地读取多个任务时，可使用 `issue actual-timeline` 和 `issue table groups`。每个命令只请求一页。将端点的 JSON 请求写入文件，并通过 `--request-file` 传入。命令原样输出 JSON 响应，包括元数据和不透明的 `next_cursor`。请保留该游标并自行请求后续页面，直到游标为 `null`，同时遵守整体截止时间。
+
+```bash
+multica issue actual-timeline --request-file ./timeline.json --output json
+multica issue table groups --request-file ./groups.json --output json
+```
+
+`actual-timeline` 请求 `/api/issues/timeline`，`table groups` 请求 `/api/issues/table/groups`。请求文件必须是只包含该端点允许字段的单个 JSON 对象。命令不会自动翻页，也不会把服务器错误替换为空结果。
 
 `issue get` 给出任务现在的状态；`issue timeline` 按时间顺序列出状态、优先级、负责人、标题、日期的改动和运行结果，并混排评论，用来回答"什么时候进入 in_review""卡在当前状态多久了"：
 
@@ -615,6 +626,7 @@ multica browser status <lease-id>
 | `label`、`property` | 管理工作区标签和自定义属性 |
 | `quick-action` | 管理并运行工作区快捷操作 |
 | `view` | 读取保存的视图，列出视图里的任务 |
+| `doc` | 搜索、读取和编辑知识库中的文档和文件夹；在文档讨论里回复；查看和恢复历史版本 |
 | `agent`、`skill`、`squad` | 管理智能体、skill 和小队 |
 | `autopilot` | 管理自动化、触发器和运行历史 |
 | `workspace` | 创建、查看、切换工作区和邀请成员 |
@@ -660,6 +672,16 @@ multica system1 report [--scope <scope>] --output json
 ```
 
 `--scope` 为 `test_first_waiver` 或 `ci:<repo>:<protocol>`。每一行对应一个预测器版本的最新纪元。只统计纪元开始之后创建的观测，新的预测器版本会开启自己的纪元。一个案例是带有记录标签（最新且未被取代的标签）的一次预测。`denominator` 统计有非弃权预测且标签已映射的案例，`agreed` 为两者一致的案例，`abstained` 为预测器弃权的已标注案例，`unmapped` 为自由文本回答。满足 7 天、`denominator` 至少 20、一致率至少 90% 时 `status` 为 `qualified`；4 周后统计案例仍少于 20 为 `insufficient_data`，被降级的纪元为 `demoted`，其余为 `collecting`。
+
+### 已验证的 PR 签署者
+
+任何工作区成员或 agent 都可以读取在已存储拉取请求的确切 head 上持有可信 PASS 结论的 agent：
+
+```bash
+multica github pr-signers --repo OWNER/NAME --pr 206 --head <40-char-sha> --issue CHE-10198 --output json
+```
+
+JSON 包含 `repo`、`pr`、`head_sha`、`issue_id`、`linked`、`comment_protection`、`pr_author`（未知时为 `null`）和 `signers`。每个签署者包含 `agent_id`、`agent_name`、`lab`（未知时为 `""`）、`comment_id` 和 `verdict_at`。签署者是互不相同的 agent，绝不包括 PR 作者。只有在 agent 运行写入、无人编辑或删除、位于确切 head 上、且同一 agent 没有更新的结论将其撤回时，PASS 才算数。agent 可以编辑其他 agent 的评论时，`comment_protection` 为 `false`。服务器只返回事实；合并规则由调用方决定。`--head` 是完整的 40 位 SHA。repo、pr、head 或 issue 无效时返回 400；PR 未存储或 issue 不存在时返回 404；issue 未关联该 PR 时返回 409。
 
 ## ID 和输出格式
 
@@ -756,7 +778,13 @@ CLI 配置文件包含可代表你访问 Multica 的令牌。不要提交到仓�
 | `label` | `list/get/create/update/delete` | 管理工作区标签 | `list`：`--resource-type`（`issue` 或 `skill`）、`--full-id`；`create`：`--name`、`--color`、`--resource-type`（`issue` 或 `skill`）、`--description` |
 | `property` | `list/get/create/update/archive/unarchive` | 管理工作区自定义属性 | `create`：`--name`、`--type`（`text`、`number`、`select`、`multi_select`、`date`、`checkbox`、`url`、`actor`、`multi_actor`、`multi_text`、`multi_url`）、`--option`（可重复，仅 select 类型）；`list`：`--include-archived`；类型创建后不可修改 |
 | `quick-action` | `list/get/create/update/archive/restore/delete/run` | 管理并运行[快捷操作](/quick-actions)。接受 UUID、UUID 前缀或完整名称；创建/修改/归档/删除需由成员执行（`public` 需所有者或管理员权限） | `list`：`--include-archived`、`--full-id`；`create` / `update`：`--name`、`--description`、`--prompt` / `--prompt-file` / `--prompt-stdin`、`--agent` / `--squad`（`update` 支持 `--clear-target`）、`--visibility`（`private` 或 `public`，`create` 默认 `private`）、`--status`（`update`）；`run <action> <issue>`：`--dry-run` 仅预览不发送 |
-| `view` | `list/get/issues/create/update/duplicate/delete` | 读取你能打开的视图（自己的和工作区共享的）；`issues` 按视图保存的排序列出视图里的任务，视图保存的全部筛选条件都由服务端执行。`create`、`update`、`duplicate`、`delete` 按应用保存视图的同一格式写入，视图会出现在侧边栏并可继续在应用里编辑；`update` 只改传入的参数，视图在读取后被他人改过时拒绝覆盖。只有所有者（共享视图还包括工作区所有者和管理员）能修改或删除视图。在智能体运行中，看到的视图和其中「我的」条件都属于运行时的所有者 | `<view>` 接受 ID、ID 前缀或完整名称；`list`：`--scope`（`workspace`、`my`、`project`）、`--project`、`--full-id`；`issues`：`--limit`（最多 100）、`--cursor`（上一页的 `next_cursor`）、`--today`（相对到期日筛选按哪一天计算，默认今天）、`--fields`（仅 JSON）、`--full-id`；`create`：`--name`、`--scope`、`--project`、`--scope-variant`、`--visibility`；`create/update/duplicate` 筛选：`--status`、`--priority`、`--assignee`、`--creator`、`--label`、`--project-filter`、`--property "Name=Value"`、`--negate <filter>` 等；显示：`--view-mode`、`--grouping`、`--sort`、`--direction`、`--show-sub-issues` 等；`--definition-file`、`--clear-filters`、`--dry-run` |
+| `view` | `list/get/issues/create/update/duplicate/delete` | 读取你能打开的视图（自己的和工作区共享的）；`issues` 按视图保存的排序列出视图里的任务，视图保存的全部筛选条件都由服务端执行。`create`、`update`、`duplicate`、`delete` 按应用保存视图的同一格式写入，视图会出现在侧边栏并可继续在应用里编辑；`update` 只改传入的参数，视图在读取后被他人改过时拒绝覆盖。只有所有者（共享视图还包括工作区所有者和管理员）能修改或删除视图。在你自己的智能体的运行中，看到的视图和其中「我的」条件都属于你，不论运行时归谁；其他运行中，「我的」条件属于运行时的所有者，且只能看到共享视图 | `<view>` 接受 ID、ID 前缀或完整名称；`list`：`--scope`（`workspace`、`my`、`project`）、`--project`、`--full-id`；`issues`：`--limit`（最多 100）、`--cursor`（上一页的 `next_cursor`）、`--today`（相对日期筛选按哪一天计算，默认今天）、`--timezone`（创建时间和更新时间筛选按哪个时区划分日期，默认本机）、`--fields`（仅 JSON）、`--full-id`；`create`：`--name`、`--scope`、`--project`、`--scope-variant`、`--visibility`；`create/update/duplicate` 筛选：`--status`、`--priority`、`--assignee`、`--creator`、`--label`、`--project-filter`、`--property "Name=Value"`、`--negate <filter>`、`--created` / `--updated`（`today`、`last_3_days`、`last_7_days`、某一天或 `FROM..TO`）等；显示：`--view-mode`、`--grouping`、`--sort`、`--direction`、`--show-sub-issues` 等；`--definition-file`、`--clear-filters`、`--dry-run` |
+| `doc` | `list/search/get` | 列出文档和文件夹，按标题和正文搜索，或读取文档及其当前 revision。见[知识库](/workspace-docs) | `search`：`--limit`；`get`：`--output content`（只输出 Markdown） |
+| | `create/update/edit` | 创建文档、替换标题或整篇内容，或替换引用的文字。`edit` 不需要 revision，别人正在编辑时也能安全使用 | `create`：`--title`、`--folder`、`--content` / `--content-file` / `--content-stdin`、`--message`；`update`：`--base-revision`（必填，来自 `doc get`）；`edit`：`--old` / `--old-file`、`--new` / `--new-file`、`--replace-all` |
+| | `move <doc-id>` | 把文档移到某个文件夹或最上层 | `--folder`（文件夹 ID 或 `root`） |
+| | `history/restore <doc-id>` | 列出版本或查看某个版本；把早先的版本恢复为一个新版本 | `history`：`--version`；`restore`：`--version`、`--base-revision`（均必填） |
+| | `comment list/add <doc-id>` | 读取文档讨论并在其中回复。开始、解决和删除讨论留给人来做 | `list`：`--thread`、`--include-resolved`；`add`：`--parent`（必填）、`--content` / `--content-file` / `--content-stdin` |
+| | `folder list/create/update/move` | 管理文档文件夹；`update` 用于重命名 | `create`：`--title`、`--parent`；`update`：`--title`；`move`：`--parent`（文件夹 ID 或 `root`） |
 | `agent` | `list/get/create/update/archive/restore` | 管理智能体 | `--name`、`--runtime-id`（`create` 必填）、`--instructions`、`--conversation-starters`、`--model`、`--thinking-level`、`--custom-env` / `--custom-env-file` / `--custom-env-stdin`（仅 `create`）、`--custom-args`、`--mcp-config` / `--mcp-config-file` / `--mcp-config-stdin`、`--permission-mode`、`--visibility`（旧写法）、`--max-concurrent-tasks` |
 | | `copy <agent-id>` | 复制为新智能体，原智能体不受影响 | `--name`（默认为原名加 ` (copy)`）、`--runtime-id`（复制到其他运行时时必须同时指定 `--model`）、`--no-skills`；`custom_env`、`mcp_config`、`runtime_config` 等机密配置不会复制，需用与 `create` 相同的 flag 重新提供 |
 | | `tasks <id>` | 查看智能体的运行 | |

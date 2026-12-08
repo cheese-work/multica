@@ -585,6 +585,7 @@ func ackEpisodeItems(ctx context.Context, queries *db.Queries, snapshot decision
 // deliverDecisionEpisode is one attempt of design §4.4.2. restart is true when
 // the snapshot is stale.
 func (handler *Handler) deliverDecisionEpisode(ctx context.Context, snapshot decisionWakeSnapshot) (bool, error) {
+	ctx = withIntakeHoldWarningScope(ctx)
 	if reason := systemCloseReason(snapshot); reason != "" {
 		return handler.closeDecisionEpisode(ctx, snapshot, reason)
 	}

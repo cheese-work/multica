@@ -1,10 +1,14 @@
 package service
 
 import (
+	"context"
 	"log/slog"
+	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -133,8 +137,30 @@ func claimBoundOf(row db.AgentTaskQueue) *claimBound {
 // claimDecisionDetail carries the capacity numbers behind a no_capacity or
 // runtime_no_capacity decision. Left zero for every other outcome.
 type claimDecisionDetail struct {
-	running       int64
-	maxConcurrent int64
+	running        int64
+	maxConcurrent  int64
+	workspaceID    pgtype.UUID
+	shadowProvider string
+	shadowClass    string
+}
+
+func shadowTaskClass(task db.AgentTaskQueue) string {
+	kind := strings.ToLower(task.TriggerEvidenceKind.String)
+	source := strings.ToLower(task.OriginatorSource.String)
+	if task.ChatSessionID.Valid || source == "direct_human" {
+		return "protected"
+	}
+	switch kind {
+	case "decision", "incident", "review", "rgs_review":
+		return "protected"
+	case "autopilot_run":
+		return "deferrable"
+	case "issue_assignment":
+		if task.Priority <= 2 {
+			return "deferrable"
+		}
+	}
+	return "other"
 }
 
 // claimReasonFor maps an outcome onto the closed reason enum above. Unknown
@@ -183,6 +209,69 @@ func normalizeClaimPath(claimPath string) string {
 	}
 }
 
+func (s *TaskService) loadSmoothingTracker() *obsmetrics.LoadSmoothingTracker {
+	if s.LoadSmoothing != nil {
+		return s.LoadSmoothing
+	}
+	return &s.defaultLoadSmoothing
+}
+
+func (s *TaskService) recordLoadSmoothingUsageRollup(ctx context.Context, task db.AgentTaskQueue, lab string, at time.Time, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, trailingTotal, trailingNonCache int64) {
+	tc := s.taskAnalyticsContext(ctx, task)
+	if tc.WorkspaceID == "" {
+		return
+	}
+	wsUUID, err := util.ParseUUID(tc.WorkspaceID)
+	if err != nil {
+		return
+	}
+	totalDelta := max(int64(0), inputTokens) + max(int64(0), outputTokens) + max(int64(0), cacheReadTokens) + max(int64(0), cacheWriteTokens)
+	nonCacheDelta := max(int64(0), inputTokens) + max(int64(0), outputTokens) + max(int64(0), cacheWriteTokens)
+	if err := s.Queries.UpsertLoadSmoothingUsageRollup(ctx, db.UpsertLoadSmoothingUsageRollupParams{
+		WorkspaceID:            wsUUID,
+		HourUtc:                pgtype.Timestamptz{Time: at.UTC().Truncate(time.Hour), Valid: true},
+		Lab:                    lab,
+		TotalTokens:            totalDelta,
+		NonCacheTokens:         nonCacheDelta,
+		MaxTrailing60mTotal:    trailingTotal,
+		MaxTrailing60mNonCache: trailingNonCache,
+	}); err != nil {
+		slog.Warn("upsert load smoothing usage rollup failed", "workspace_id", tc.WorkspaceID, "lab", lab, "error", err)
+	}
+}
+
+func (s *TaskService) recordLoadSmoothingDecisionRollup(workspaceID pgtype.UUID, lab, decision string, at time.Time, trailingTotal, trailingNonCache int64) {
+	var wouldDefer, deferred, wouldFill, inBand, protectedBypass int64
+	switch decision {
+	case "would_defer":
+		wouldDefer = 1
+	case "deferred":
+		deferred = 1
+	case "would_fill":
+		wouldFill = 1
+	case "in_band":
+		inBand = 1
+	case "protected_bypass":
+		protectedBypass = 1
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := s.Queries.UpsertLoadSmoothingDecisionRollup(ctx, db.UpsertLoadSmoothingDecisionRollupParams{
+		WorkspaceID:            workspaceID,
+		HourUtc:                pgtype.Timestamptz{Time: at.UTC().Truncate(time.Hour), Valid: true},
+		Lab:                    lab,
+		MaxTrailing60mTotal:    trailingTotal,
+		MaxTrailing60mNonCache: trailingNonCache,
+		WouldDefer:             wouldDefer,
+		Deferred:               deferred,
+		WouldFill:              wouldFill,
+		InBand:                 inBand,
+		ProtectedBypass:        protectedBypass,
+	}); err != nil {
+		slog.Warn("upsert load smoothing decision rollup failed", "workspace_id", util.UUIDToString(workspaceID), "lab", lab, "decision", decision, "error", err)
+	}
+}
+
 // recordClaimDecision is the single observability funnel for the claim path:
 // metric first, then log, so a logging problem can never lose the counter.
 // runtimeID may be the zero UUID (the agent path passes no runtime).
@@ -196,6 +285,20 @@ func (s *TaskService) recordClaimDecision(agentID, runtimeID pgtype.UUID, outcom
 	reason := claimReasonFor(outcome, scope)
 	if s.Metrics != nil {
 		s.Metrics.RecordClaimDecision(scope.claimPath, outcome, reason)
+	}
+	if outcome == claimOutcomeClaimed && detail.shadowProvider != "" {
+		now := time.Now()
+		decision, _, total, nonCache := s.loadSmoothingTracker().Evaluate(detail.shadowProvider, detail.shadowClass, now)
+		lab := obsmetrics.LoadSmoothingLab(detail.shadowProvider)
+		if s.Metrics != nil {
+			s.Metrics.ObserveLoadSmoothingDecision(lab, decision, detail.shadowClass, total, nonCache)
+		}
+		if decision == "would_defer" || decision == "would_fill" {
+			slog.Debug("load smoothing shadow decision", "lab", lab, "decision", decision, "task_class", detail.shadowClass)
+		}
+		if s.Queries != nil && detail.workspaceID.Valid {
+			s.recordLoadSmoothingDecisionRollup(detail.workspaceID, lab, decision, now, total, nonCache)
+		}
 	}
 	if outcome == claimOutcomeEmptyCacheHit || outcome == claimOutcomeEmptyDB {
 		return

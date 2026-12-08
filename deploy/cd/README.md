@@ -873,20 +873,22 @@ admission/deploy chain are skipped, not failed. The summary records the real
 candidate SHA and the skip reason. API or tooling errors still fail closed.
 
 `cd-qualification.yml` groups pushes by `github.ref` with
-`cancel-in-progress: false`: the running qualification build finishes, and a new
-`main` push replaces only the older pending run, so at most one build runs and
-one waits. The newest commit can wait for the running build (about 25-45 min).
-A finished older build is not wasted: `require-current.sh` accepts a qualified
-older `main` commit that is a forward move from C00. This group is separate from
-every approval and C00 mutation lock.
+`cancel-in-progress: false`: the active in-progress qualification build finishes
+while a newer `main` push replaces only the older queued run (at most one
+running and one queued), and `build-images` is capped at 25 minutes. The
+freshness checker reruns the newest cancelled first-attempt tip once, so the
+current commit can still qualify after a timeout. A finished older build is not
+wasted: `require-current.sh` accepts a qualified older `main` commit that is a
+forward move from C00. This group is separate from every approval and C00
+mutation lock.
 
 The owner's merge deploys (CHE-4582, D5 = A); everything else builds and stops
 (CHE-4495). After a successful qualification, `authorize-c00` asks the GitHub
 API which pull request has the commit as its `main` merge commit, then reads
 that pull request's own record for `merged_by` (the commit's pull list has none).
-If the merger is `congvc-dev` or a login in the repository variable
-`C00_DEPLOY_AUTHORIZERS` (comma list; CHE-3123 sets the agent merge identity
-there, no workflow change), and `candidate-preflight` found the commit
+If the merger is the owner (CHE-11371: a merge by an agent or Fast Lane bot
+identity never deploys, even when it is in `C00_DEPLOY_AUTHORIZERS`, which now
+covers `workflow_dispatch` only), and `candidate-preflight` found the commit
 eligible, `prepare-release-candidate`, `admission` and `deploy` run with no
 dispatch click. A merge by anyone else, or a commit with no merged `main` pull
 request, runs `candidate-preflight` and `notify-approval` and stops: no C00 job

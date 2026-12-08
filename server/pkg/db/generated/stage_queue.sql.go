@@ -111,6 +111,52 @@ func (q *Queries) ListGateStageEntries(ctx context.Context, arg ListGateStageEnt
 	return items, nil
 }
 
+const listIssueStageWaiting = `-- name: ListIssueStageWaiting :many
+SELECT w.issue_id, w.agent_id, w.queued_at, w.actor_user_id, w.trigger_comment_id
+FROM stage_queue_waiting w
+WHERE w.issue_id = $1::uuid
+  AND NOT EXISTS (SELECT 1 FROM agent_task_queue t
+                   WHERE t.issue_id = w.issue_id AND t.agent_id = w.agent_id
+                     AND t.created_at >= w.queued_at)
+ORDER BY w.queued_at DESC, w.agent_id
+`
+
+type ListIssueStageWaitingRow struct {
+	IssueID          pgtype.UUID        `json:"issue_id"`
+	AgentID          pgtype.UUID        `json:"agent_id"`
+	QueuedAt         pgtype.Timestamptz `json:"queued_at"`
+	ActorUserID      pgtype.UUID        `json:"actor_user_id"`
+	TriggerCommentID pgtype.UUID        `json:"trigger_comment_id"`
+}
+
+// Active stage-queue deferrals for one issue: rows whose waiting agent has not
+// yet had a task created at or after queued_at (CHE-11108).
+func (q *Queries) ListIssueStageWaiting(ctx context.Context, issueID pgtype.UUID) ([]ListIssueStageWaitingRow, error) {
+	rows, err := q.db.Query(ctx, listIssueStageWaiting, issueID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListIssueStageWaitingRow{}
+	for rows.Next() {
+		var i ListIssueStageWaitingRow
+		if err := rows.Scan(
+			&i.IssueID,
+			&i.AgentID,
+			&i.QueuedAt,
+			&i.ActorUserID,
+			&i.TriggerCommentID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listReviewStageEntries = `-- name: ListReviewStageEntries :many
 SELECT i.id AS run_issue_id,
        i.id AS pr_key,

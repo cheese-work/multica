@@ -54,6 +54,7 @@ func init() {
 	// Core commands
 	issueCmd.GroupID = groupCore
 	inboxCmd.GroupID = groupCore
+	docCmd.GroupID = groupCore
 	issueStatusCatalogCmd.GroupID = groupCore
 	projectCmd.GroupID = groupCore
 	labelCmd.GroupID = groupCore
@@ -69,10 +70,13 @@ func init() {
 	skillCmd.GroupID = groupCore
 	squadCmd.GroupID = groupCore
 	chatCmd.GroupID = groupCore
+	decisionCmd.GroupID = groupCore
 
 	// Runtime commands
 	daemonCmd.GroupID = groupRuntime
 	runtimeCmd.GroupID = groupRuntime
+	environmentCmd.GroupID = groupRuntime
+	browserCmd.GroupID = groupRuntime
 
 	// Additional commands
 	authCmd.GroupID = groupAdditional
@@ -87,6 +91,9 @@ func init() {
 	githubCmd.GroupID = groupAdditional
 	gitCmd.GroupID = groupAdditional
 	guardCmd.GroupID = groupAdditional
+	auditCmd.GroupID = groupAdditional
+	ciWatchCmd.GroupID = groupAdditional
+	system1Cmd.GroupID = groupAdditional
 
 	rootCmd.AddCommand(issueCmd)
 	rootCmd.AddCommand(inboxCmd)

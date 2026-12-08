@@ -44,7 +44,8 @@ func TestStaleDispatchRecoveryIgnoresPlanCachedAgainstPublicTables(t *testing.T)
 	}
 	if _, err := db.New(pool).ReclaimStaleDispatchedTasksForRuntimes(ctx, db.ReclaimStaleDispatchedTasksForRuntimesParams{
 		RuntimeIds: []pgtype.UUID{{Bytes: [16]byte{1}, Valid: true}}, PrepareLeaseSecs: 60,
-		ClaimRecoverySecs: 30, RuntimeStaleSecs: RuntimeClaimFreshnessSeconds, MaxTasks: 1,
+		ClaimRecoverySecs: 30, DeliveryWindowSecs: DispatchDeliveryWindow.Seconds(),
+		RuntimeStaleSecs: RuntimeClaimFreshnessSeconds, MaxTasks: 1,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +103,8 @@ func assertStaleDispatchBatchLimit(t *testing.T, pool *pgxpool.Pool, limit int32
 	queries := db.New(tx)
 	params := db.ReclaimStaleDispatchedTasksForRuntimesParams{
 		RuntimeIds: []pgtype.UUID{runtimeID}, PrepareLeaseSecs: 60,
-		ClaimRecoverySecs: 30, RuntimeStaleSecs: RuntimeClaimFreshnessSeconds, MaxTasks: limit,
+		ClaimRecoverySecs: 30, DeliveryWindowSecs: DispatchDeliveryWindow.Seconds(),
+		RuntimeStaleSecs: RuntimeClaimFreshnessSeconds, MaxTasks: limit,
 	}
 	claimed := 0
 	for {
@@ -219,10 +221,11 @@ func TestRuntimeHealthGatesClaimsAndStaleDispatchRecovery(t *testing.T) {
 	}
 	reclaimOne := func() (db.ReclaimStaleDispatchedTaskForRuntimeRow, error) {
 		return q.ReclaimStaleDispatchedTaskForRuntime(ctx, db.ReclaimStaleDispatchedTaskForRuntimeParams{
-			RuntimeID:         util.MustParseUUID(runtimeID),
-			PrepareLeaseSecs:  60,
-			ClaimRecoverySecs: 30,
-			RuntimeStaleSecs:  RuntimeClaimFreshnessSeconds,
+			RuntimeID:          util.MustParseUUID(runtimeID),
+			PrepareLeaseSecs:   60,
+			ClaimRecoverySecs:  30,
+			DeliveryWindowSecs: DispatchDeliveryWindow.Seconds(),
+			RuntimeStaleSecs:   RuntimeClaimFreshnessSeconds,
 		})
 	}
 
@@ -255,11 +258,12 @@ func TestRuntimeHealthGatesClaimsAndStaleDispatchRecovery(t *testing.T) {
 		t.Fatalf("mark runtime offline before batch reclaim: %v", err)
 	}
 	batchParams := db.ReclaimStaleDispatchedTasksForRuntimesParams{
-		RuntimeIds:        []pgtype.UUID{util.MustParseUUID(runtimeID)},
-		PrepareLeaseSecs:  60,
-		ClaimRecoverySecs: 30,
-		RuntimeStaleSecs:  RuntimeClaimFreshnessSeconds,
-		MaxTasks:          10,
+		RuntimeIds:         []pgtype.UUID{util.MustParseUUID(runtimeID)},
+		PrepareLeaseSecs:   60,
+		ClaimRecoverySecs:  30,
+		DeliveryWindowSecs: DispatchDeliveryWindow.Seconds(),
+		RuntimeStaleSecs:   RuntimeClaimFreshnessSeconds,
+		MaxTasks:           10,
 	}
 	batch, err := q.ReclaimStaleDispatchedTasksForRuntimes(ctx, batchParams)
 	if err != nil {

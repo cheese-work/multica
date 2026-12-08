@@ -535,6 +535,49 @@ func ensureSkillFrontmatter(content, slug, description string) string {
 	return content[:fmStart] + "name: " + slug + "\n" + content[fmStart:]
 }
 
+func ensureCodexSkillFrontmatter(content, slug, description string) string {
+	if strings.TrimSpace(description) == "" {
+		description = "Instructions for " + slug + " skill."
+	}
+	return ensureSkillDescription(ensureSkillFrontmatter(content, slug, description), description)
+}
+
+func ensureSkillDescription(content, description string) string {
+	fmBody, body, ok := frontmatterParts(content)
+	if !ok {
+		return content
+	}
+	var doc yaml.Node
+	if yaml.Unmarshal([]byte(fmBody), &doc) != nil || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return content
+	}
+	mapping := doc.Content[0]
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if mapping.Content[i].Value != "description" {
+			continue
+		}
+		value := mapping.Content[i+1]
+		if value.Kind == yaml.ScalarNode && value.Tag == "!!str" && strings.TrimSpace(value.Value) != "" {
+			return content
+		}
+		value.Kind, value.Tag, value.Value = yaml.ScalarNode, "!!str", description
+		value.Style, value.Content, value.Anchor = 0, nil, ""
+		marshaled, err := yaml.Marshal(&doc)
+		if err != nil {
+			return content
+		}
+		return "---\n" + string(marshaled) + "---\n" + body
+	}
+	key := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "description"}
+	value := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: description}
+	mapping.Content = append(mapping.Content, key, value)
+	marshaled, err := yaml.Marshal(&doc)
+	if err != nil {
+		return content
+	}
+	return "---\n" + string(marshaled) + "---\n" + body
+}
+
 // frontmatterHasNameKey reports whether content's frontmatter parses as a
 // mapping carrying a top-level `name` key, whatever its spelling or value.
 //
@@ -985,6 +1028,14 @@ func writeSkillFilesWithNames(skillsDir string, skills []SkillContextForEnv, man
 // non-nil, each successful write's absolute directory by skill ID, so
 // explicit invocation never has to repeat the allocator.
 func writeSkillFilesWithNamesTracked(skillsDir string, skills []SkillContextForEnv, manifest *sidecarManifest, installed map[string]string) ([]string, error) {
+	return writeSkillFilesWithNamesTrackedForCodex(skillsDir, skills, manifest, installed, false)
+}
+
+func writeCodexSkillFilesWithNamesTracked(skillsDir string, skills []SkillContextForEnv, installed map[string]string) ([]string, error) {
+	return writeSkillFilesWithNamesTrackedForCodex(skillsDir, skills, nil, installed, true)
+}
+
+func writeSkillFilesWithNamesTrackedForCodex(skillsDir string, skills []SkillContextForEnv, manifest *sidecarManifest, installed map[string]string, codex bool) ([]string, error) {
 	if err := recordMkdirAll(skillsDir, 0o755, manifest); err != nil {
 		return nil, fmt.Errorf("create skills dir: %w", err)
 	}
@@ -1012,7 +1063,12 @@ func writeSkillFilesWithNamesTracked(skillsDir string, skills []SkillContextForE
 		// may differ from baseSlug on collision) so the YAML name
 		// matches the directory name; runtimes that key on either
 		// stay consistent.
-		body := ensureSkillFrontmatter(skill.Content, slug, skill.Description)
+		var body string
+		if codex {
+			body = ensureCodexSkillFrontmatter(skill.Content, slug, skill.Description)
+		} else {
+			body = ensureSkillFrontmatter(skill.Content, slug, skill.Description)
+		}
 		if err := recordWriteFile(filepath.Join(dir, "SKILL.md"), []byte(body), 0o644, manifest); err != nil {
 			return nil, err
 		}

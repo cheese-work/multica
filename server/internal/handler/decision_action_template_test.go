@@ -112,17 +112,55 @@ func textSetFixture(idKey, textKey string) string {
 	return `{"` + idKey + `":"` + fixtureID + `","` + textKey + `":"x","base_sha256":"` + decisionaction.TextDigest("") + `","after_sha256":"` + decisionaction.TextDigest("x") + `"}`
 }
 
+func batchDeleteTemplateFixture() string {
+	items := []decisionaction.ConfigBatchDeleteItem{{
+		Field: "agent.instructions", TargetID: fixtureID, After: "x",
+		BaseSHA256: decisionaction.TextDigest("xy"), AfterSHA256: decisionaction.TextDigest("x"),
+	}}
+	raw, _ := json.Marshal(decisionaction.ConfigBatchDeleteParams{
+		WorkspaceID: fixtureID, Items: items,
+		BaseSHA256:  decisionaction.BatchDeleteDigest(fixtureID, items, false),
+		AfterSHA256: decisionaction.BatchDeleteDigest(fixtureID, items, true),
+	})
+	return string(raw)
+}
+
+func skillTrimBatchTemplateFixture() string {
+	targets := []decisionaction.AgentSkillsTrimBatchTarget{{
+		AgentID:     fixtureID,
+		SkillIDs:    []string{},
+		BaseSHA256:  decisionaction.TextDigest("xy"),
+		AfterSHA256: decisionaction.TextDigest(""),
+	}}
+	raw, _ := json.Marshal(decisionaction.AgentSkillsTrimBatchParams{
+		WorkspaceID: fixtureID, Targets: targets,
+		BaseSHA256:  decisionaction.AgentSkillsTrimBatchDigest(fixtureID, targets, false),
+		AfterSHA256: decisionaction.AgentSkillsTrimBatchDigest(fixtureID, targets, true),
+	})
+	return string(raw)
+}
+
 var actionFixtures = map[string]string{
+	"agent.create":                   `{"name":"Agent","runtime_id":"` + fixtureID + `"}`,
 	"agent.copy":                     `{"source_agent_id":"` + fixtureID + `","name":"Copy","runtime_id":"` + fixtureID + `"}`,
 	"agent.env.patch":                `{"agent_id":"` + fixtureID + `","unset":["KEY"]}`,
 	"agent.pause":                    `{"agent_id":"` + fixtureID + `"}`,
 	"agent.resume":                   `{"agent_id":"` + fixtureID + `"}`,
 	"issue.run_budget.raise":         `{"issue_id":"` + fixtureID + `","new_cap":10,"window_id":"2026-01-01T00:00:00Z"}`,
 	"issue.run_budget.top_up":        `{"issue_id":"` + fixtureID + `","window_id":"2026-01-01T00:00:00Z"}`,
+	"issue.run_guard.allow":          `{"issue_id":"` + fixtureID + `","guard_refusal_id":"` + fixtureID + `","runs":10}`,
+	"doop.deploy_lift":               `{"marker_value":"ci-ready","repo":"cheese-work/multica"}`,
+	"issue.project.quick_set":        `{"issue_id":"` + fixtureID + `","project_id":"` + fixtureID + `","before":{"source":"none"},"after":{"source":"none"}}`,
+	"issue.project.set":              `{"issue_id":"` + fixtureID + `","project_id":"` + fixtureID + `"}`,
+	"issue.workflow.set":             `{"issue_id":"` + fixtureID + `","before":{"source":"none"},"after":{"source":"none"}}`,
+	"project.workflow.quick_set":     `{"project_id":"` + fixtureID + `","status_mapping":{},"required":[],"total_issues":0,"overrides":[],"before":{"source":"none"},"after":{"source":"none"}}`,
+	"project.workflow.set":           `{"projects":[{"project_id":"` + fixtureID + `","status_mapping":{},"required":[],"total_issues":0,"overrides":[],"before":{"source":"none"},"after":{"source":"none"}}]}`,
 	"agent.instructions.set":         textSetFixture("agent_id", "instructions"),
 	"squad.instructions.set":         textSetFixture("squad_id", "instructions"),
 	"workspace.context.set":          textSetFixture("workspace_id", "context"),
+	"config.batch.delete":            batchDeleteTemplateFixture(),
 	"agent.skills.set":               `{"agent_id":"` + fixtureID + `","skill_ids":[],"base_sha256":"` + decisionaction.TextDigest("") + `","after_sha256":"` + decisionaction.TextDigest("") + `"}`,
+	"agent.skills.trim_batch":        skillTrimBatchTemplateFixture(),
 	"workflow.budget.set":            `{"workflow_id":"` + fixtureID + `","base_sha256":"` + decisionaction.TextDigest("") + `","max_runs_per_issue":5}`,
 	"workflow.steps.set":             `{"workflow_id":"` + fixtureID + `","steps":[{"status_key":"in_progress"}],"base_sha256":"` + decisionaction.TextDigest("") + `","after_sha256":"` + decisionaction.TextDigest("") + `"}`,
 	"workflow.step.instructions.set": `{"workflow_id":"` + fixtureID + `","status_key":"in_progress","base_sha256":"` + decisionaction.TextDigest("") + `","instructions":"x"}`,

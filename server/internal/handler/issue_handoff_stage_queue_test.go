@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/multica-ai/multica/server/internal/service"
+	"github.com/multica-ai/multica/server/internal/stagequeue"
 	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
@@ -70,7 +71,7 @@ func taskCount(t *testing.T, issueID string) (n int) {
 func TestHandoffIntoFullReviewStageRecordsNoRun(t *testing.T) {
 	seedTestCatalog(t)
 	agentID := reviewerAgent(t, "codex", "gpt-5.5")
-	reviewerFull(t, agentID, 2)
+	reviewerFull(t, agentID, stagequeue.DefaultLimits().For(stagequeue.StageReview))
 	issueID := reviewHandoffIssue(t, agentID)
 	ids := recordActivityIDs(t, issueID)
 
@@ -112,7 +113,7 @@ func TestHandoffIntoReviewStageWithFreeSlotRecordsRun(t *testing.T) {
 func TestRefusedReviewHandoffStartsWhenSlotFrees(t *testing.T) {
 	seedTestCatalog(t)
 	agentID := reviewerAgent(t, "codex", "gpt-5.5")
-	reviewerFull(t, agentID, 2)
+	reviewerFull(t, agentID, stagequeue.DefaultLimits().For(stagequeue.StageReview))
 	issueID := reviewHandoffIssue(t, agentID)
 
 	testutil.Call(t, testHandler.MoveIssue, moveStatus(issueID, "agent_review")).Want(http.StatusOK)
@@ -237,7 +238,7 @@ func wantOutcome(t *testing.T, got outcomesResp, agentID string, status Dispatch
 func TestRefusedReviewHandoffTellsTheCaller(t *testing.T) {
 	seedTestCatalog(t)
 	agentID := reviewerAgent(t, "codex", "gpt-5.5")
-	reviewerFull(t, agentID, 2)
+	reviewerFull(t, agentID, stagequeue.DefaultLimits().For(stagequeue.StageReview))
 	issueID := reviewHandoffIssue(t, agentID)
 
 	var out outcomesResp
@@ -270,7 +271,7 @@ func TestReassignSameReviewerAtAgentReviewStartsOneRun(t *testing.T) {
 func TestReassignSameReviewerWhileStageFullIsQueued(t *testing.T) {
 	seedTestCatalog(t)
 	agentID := reviewerAgent(t, "codex", "gpt-5.5")
-	reviewerFull(t, agentID, 2)
+	reviewerFull(t, agentID, stagequeue.DefaultLimits().For(stagequeue.StageReview))
 	issueID := reviewHandoffIssue(t, agentID)
 	dbfx.Exec(t, `UPDATE issue SET status = 'agent_review', assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, issueID, agentID)
 
@@ -310,7 +311,7 @@ func freeOneReviewSlot(t *testing.T, agentID string) {
 func TestRecoveryReassignRespectsStageLimitAndNeverDuplicates(t *testing.T) {
 	seedTestCatalog(t)
 	agentID := reviewerAgent(t, "codex", "gpt-5.5")
-	reviewerFull(t, agentID, 2)
+	reviewerFull(t, agentID, stagequeue.DefaultLimits().For(stagequeue.StageReview))
 	issueID := reviewHandoffIssue(t, agentID)
 
 	testutil.Call(t, testHandler.MoveIssue, moveStatus(issueID, "agent_review")).Want(http.StatusOK)
@@ -365,7 +366,7 @@ func TestEnterAgentReviewWithReviewerAlreadyAssignedStartsOneRun(t *testing.T) {
 func TestEnterAgentReviewWithReviewerAlreadyAssignedWhileFullIsQueued(t *testing.T) {
 	seedTestCatalog(t)
 	agentID := reviewerAgent(t, "codex", "gpt-5.5")
-	reviewerFull(t, agentID, 2)
+	reviewerFull(t, agentID, stagequeue.DefaultLimits().For(stagequeue.StageReview))
 	issueID := reviewHandoffIssue(t, agentID)
 	dbfx.Exec(t, `UPDATE issue SET assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, issueID, agentID)
 

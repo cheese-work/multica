@@ -2,7 +2,7 @@ import { z } from "zod";
 import { parseWithFallback } from "../api/schema";
 
 // Mirrors service.RunBudgetSnapshot (server/internal/service/run_budget_snapshot.go).
-export const RUN_BUDGET_STATES = ["ok", "near", "at_limit", "over"] as const;
+export const RUN_BUDGET_STATES = ["ok", "near", "at_limit", "over", "warn"] as const;
 export type RunBudgetState = (typeof RUN_BUDGET_STATES)[number];
 
 const schema = z
