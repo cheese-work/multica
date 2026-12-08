@@ -971,43 +971,44 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 
 func shouldSkipTodoOnCreate(ctx context.Context, qtx *db.Queries, p IssueCreateParams, project db.Project, def *issueworkflow.Definition, properties []byte, labels []db.IssueLabel) (bool, error) {
 	if p.Status != issuestatus.Todo || !project.ID.Valid || project.ArchivedAt.Valid || ProjectInactive(project.Status) ||
-		def == nil || !def.Has(issuestatus.InProgress) || len(p.BlockedBy) > 0 || HasTodoBypassBlockerLabel(labels) {
+		def == nil || !def.Has(issuestatus.InProgress) || len(p.BlockedBy) > 0 {
 		return false, nil
 	}
 	todoStep, ok := def.Step(issuestatus.Todo)
-	if !ok || (todoStep.Handler.Type != issueworkflow.HandlerAgent && todoStep.Handler.Type != issueworkflow.HandlerSquad) || len(todoStep.Entry) > 0 {
+	inProgressStep, inProgOK := def.Step(issuestatus.InProgress)
+	if !ok || !inProgOK || (todoStep.Handler.Type != issueworkflow.HandlerAgent && todoStep.Handler.Type != issueworkflow.HandlerSquad) || len(todoStep.Entry) > 0 || len(inProgressStep.Entry) > 0 {
+		return false, nil
+	}
+	policy, err := TodoSkipPolicyForWorkspace(ctx, qtx, p.WorkspaceID)
+	if err != nil {
+		return false, err
+	}
+	if HasTodoBypassBlockerLabel(labels, policy) {
 		return false, nil
 	}
 	ready, err := HasIssueReadinessReady(ctx, qtx, p.WorkspaceID, properties)
 	if err != nil || !ready {
 		return false, err
 	}
-	explicitEligible := false
-	if p.AssigneeNamed {
-		ok, err := EligibleTodoSkipAssignee(ctx, qtx, p.WorkspaceID, p.AssigneeType.String, p.AssigneeID)
-		if err != nil || !ok {
+	var resolvedType pgtype.Text
+	var resolvedID pgtype.UUID
+	if inProgressStep.HandsOff() {
+		if p.HandoffResolver == nil {
+			return false, nil
+		}
+		resolvedType, resolvedID, err = p.HandoffResolver(ctx, inProgressStep, project)
+		if err != nil {
 			return false, err
 		}
-		explicitEligible = true
 	}
-	inProgressStep, _ := def.Step(issuestatus.InProgress)
-	if len(inProgressStep.Entry) > 0 {
+	hasExpectedAgent := resolvedID.Valid && resolvedType.String == "agent"
+	if p.AssigneeNamed {
+		return EligibleTodoSkipAssignee(ctx, qtx, p.WorkspaceID, p.AssigneeType.String, p.AssigneeID, resolvedID, hasExpectedAgent, policy)
+	}
+	if !resolvedID.Valid {
 		return false, nil
 	}
-	if !inProgressStep.HandsOff() {
-		return explicitEligible, nil
-	}
-	if p.HandoffResolver == nil {
-		return false, nil
-	}
-	assigneeType, assigneeID, err := p.HandoffResolver(ctx, inProgressStep, project)
-	if err != nil {
-		return false, err
-	}
-	if !assigneeID.Valid {
-		return explicitEligible, nil
-	}
-	return EligibleTodoSkipAssignee(ctx, qtx, p.WorkspaceID, assigneeType.String, assigneeID)
+	return EligibleTodoSkipAssignee(ctx, qtx, p.WorkspaceID, resolvedType.String, resolvedID, resolvedID, hasExpectedAgent, policy)
 }
 
 // validateIssueCreateProperties returns the canonical JSONB bag to put on the

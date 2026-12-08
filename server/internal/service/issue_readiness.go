@@ -23,6 +23,30 @@ type readinessPropertyConfig struct {
 	} `json:"options"`
 }
 
+// TodoSkipPolicy configures workspace-specific exceptions to the Readiness=ready
+// todo triage bypass via workspace.settings["todo_skip"].
+type TodoSkipPolicy struct {
+	BlockedLabels           []string `json:"blocked_labels"`
+	AllowedHostLabels       []string `json:"allowed_host_labels"`
+	BlockedAssigneePrefixes []string `json:"blocked_assignee_prefixes"`
+}
+
+// TodoSkipPolicyForWorkspace reads optional workspace.settings["todo_skip"].
+// Missing or malformed entries fall back to empty (fail-closed for all host:* labels).
+func TodoSkipPolicyForWorkspace(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID) (TodoSkipPolicy, error) {
+	ws, err := q.GetWorkspace(ctx, workspaceID)
+	if err != nil {
+		return TodoSkipPolicy{}, err
+	}
+	var root struct {
+		TodoSkip TodoSkipPolicy `json:"todo_skip"`
+	}
+	if len(ws.Settings) > 0 {
+		_ = json.Unmarshal(ws.Settings, &root)
+	}
+	return root.TodoSkip, nil
+}
+
 // HasIssueReadinessReady reports whether the workspace defines an active
 // select property named "Readiness" and the given properties JSON selects its
 // "ready" option. Missing, ambiguous, archived, or non-"ready" values fail
@@ -71,46 +95,67 @@ func HasIssueReadinessReady(ctx context.Context, q *db.Queries, workspaceID pgty
 }
 
 // HasTodoBypassBlockerLabel reports whether any label requires normal todo
-// triage/routing instead of skipping straight into in_progress.
-func HasTodoBypassBlockerLabel(labels []db.IssueLabel) bool {
+// triage/routing instead of skipping straight into in_progress. Any host:*
+// label blocks the bypass unless explicitly listed in policy.AllowedHostLabels.
+func HasTodoBypassBlockerLabel(labels []db.IssueLabel, policy TodoSkipPolicy) bool {
 	return slices.ContainsFunc(labels, func(l db.IssueLabel) bool {
-		switch strings.ToLower(strings.TrimSpace(l.Name)) {
-		case "investigating", "needs-info", "host:c00", "host:macbook":
+		lower := strings.ToLower(strings.TrimSpace(l.Name))
+		switch lower {
+		case "investigating", "needs-info":
+			return true
+		}
+		for _, blocked := range policy.BlockedLabels {
+			if lower == strings.ToLower(strings.TrimSpace(blocked)) {
+				return true
+			}
+		}
+		if strings.HasPrefix(lower, "host:") {
+			for _, allowed := range policy.AllowedHostLabels {
+				if lower == strings.ToLower(strings.TrimSpace(allowed)) {
+					return false
+				}
+			}
 			return true
 		}
 		return false
 	})
 }
 
-// IsNonX99HostAgentName reports whether an agent name routes to C00 or MacBook
-// rather than X99, which todo triage must keep in todo.
-func IsNonX99HostAgentName(name string) bool {
+func matchesBlockedAssigneePrefix(name string, prefixes []string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
-	return strings.HasPrefix(lower, "c00-") || strings.HasPrefix(lower, "mbp-")
-}
-
-// ActiveNonHostAgent reports whether agentID is an active workspace agent
-// eligible to run on the default X99 execution lane.
-func ActiveNonHostAgent(ctx context.Context, q *db.Queries, workspaceID, agentID pgtype.UUID) (bool, error) {
-	agent, err := q.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: agentID, WorkspaceID: workspaceID})
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && agent.ArchivedAt.Valid) {
-		return false, nil
+	for _, p := range prefixes {
+		prefix := strings.ToLower(strings.TrimSpace(p))
+		if prefix != "" && strings.HasPrefix(lower, prefix) {
+			return true
+		}
 	}
-	if err != nil {
-		return false, err
-	}
-	return !IsNonX99HostAgentName(agent.Name), nil
+	return false
 }
 
 // EligibleTodoSkipAssignee reports whether an assignee may receive the
-// direct in_progress handoff when bypassing the todo triage hop.
-func EligibleTodoSkipAssignee(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID, assigneeType string, assigneeID pgtype.UUID) (bool, error) {
+// direct in_progress handoff when bypassing the todo triage hop. When the
+// in_progress step resolves to a concrete agent (expectedAgentID), any distinct
+// pre-assigned agent stays in todo rather than bypassing or overriding routing.
+func EligibleTodoSkipAssignee(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID, assigneeType string, assigneeID, expectedAgentID pgtype.UUID, hasExpectedAgent bool, policy TodoSkipPolicy) (bool, error) {
 	if !assigneeID.Valid {
 		return false, nil
 	}
 	switch assigneeType {
 	case "agent":
-		return ActiveNonHostAgent(ctx, q, workspaceID, assigneeID)
+		agent, err := q.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: assigneeID, WorkspaceID: workspaceID})
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && agent.ArchivedAt.Valid) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if matchesBlockedAssigneePrefix(agent.Name, policy.BlockedAssigneePrefixes) {
+			return false, nil
+		}
+		if hasExpectedAgent && assigneeID != expectedAgentID {
+			return false, nil
+		}
+		return true, nil
 	case "squad":
 		squad, err := q.GetSquadInWorkspace(ctx, db.GetSquadInWorkspaceParams{ID: assigneeID, WorkspaceID: workspaceID})
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && squad.ArchivedAt.Valid) {

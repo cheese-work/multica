@@ -9,14 +9,14 @@ import (
 )
 
 type readinessSkipFixture struct {
-	projectID   string
-	workflowID  string
-	todoAgentID string
-	authorID    string
-	c00AgentID  string
-	readinessID string
-	readyOptID  string
-	gatedOptID  string
+	projectID         string
+	workflowID        string
+	todoAgentID       string
+	authorID          string
+	remoteHostAgentID string
+	readinessID       string
+	readyOptID        string
+	gatedOptID        string
 }
 
 func newReadinessSkipFixture(t *testing.T) readinessSkipFixture {
@@ -29,7 +29,7 @@ func newReadinessSkipFixture(t *testing.T) readinessSkipFixture {
 	dbfx.QueryRow(t, `SELECT runtime_id::text FROM agent WHERE id = $1`, authorID).Scan(&runtimeID)
 
 	todoAgentID := dbfx.Agent(t, "readiness-todo-triage-"+suffix, runtimeID)
-	c00AgentID := dbfx.Agent(t, "c00-hermes-devops-"+suffix, runtimeID)
+	remoteHostAgentID := dbfx.Agent(t, "remote-host-agent-"+suffix, runtimeID)
 
 	steps := []map[string]any{
 		{"status_key": "backlog"},
@@ -61,7 +61,7 @@ func newReadinessSkipFixture(t *testing.T) readinessSkipFixture {
 
 	return readinessSkipFixture{
 		projectID: projectID, workflowID: wf.ID,
-		todoAgentID: todoAgentID, authorID: authorID, c00AgentID: c00AgentID,
+		todoAgentID: todoAgentID, authorID: authorID, remoteHostAgentID: remoteHostAgentID,
 		readinessID: readinessID, readyOptID: readyOptID, gatedOptID: gatedOptID,
 	}
 }
@@ -180,7 +180,7 @@ func TestNonReadyOrBlockedIssuesStayInTodo(t *testing.T) {
 	}
 	invLabel := insertLabel("investigating")
 	needsInfoLabel := insertLabel("needs-info")
-	c00Label := insertLabel("host:c00")
+	hostLabel := insertLabel("host:remote")
 
 	cases := map[string]map[string]any{
 		"no Readiness property set": {
@@ -198,13 +198,13 @@ func TestNonReadyOrBlockedIssuesStayInTodo(t *testing.T) {
 			"title": "feat(sync): needs-info " + suffix, "project_id": f.projectID,
 			"properties": map[string]any{f.readinessID: f.readyOptID}, "label_ids": []string{needsInfoLabel},
 		},
-		"host:c00 label": {
-			"title": "feat(sync): host c00 " + suffix, "project_id": f.projectID,
-			"properties": map[string]any{f.readinessID: f.readyOptID}, "label_ids": []string{c00Label},
+		"host routing label": {
+			"title": "feat(sync): host remote " + suffix, "project_id": f.projectID,
+			"properties": map[string]any{f.readinessID: f.readyOptID}, "label_ids": []string{hostLabel},
 		},
-		"c00 agent assignee": {
-			"title": "feat(sync): c00 assignee " + suffix, "project_id": f.projectID,
-			"properties": map[string]any{f.readinessID: f.readyOptID}, "assignee_type": "agent", "assignee_id": f.c00AgentID,
+		"remote host agent assignee": {
+			"title": "feat(sync): remote assignee " + suffix, "project_id": f.projectID,
+			"properties": map[string]any{f.readinessID: f.readyOptID}, "assignee_type": "agent", "assignee_id": f.remoteHostAgentID,
 		},
 		"human member assignee": {
 			"title": "feat(sync): member assignee " + suffix, "project_id": f.projectID,
@@ -277,4 +277,51 @@ func TestNonReadyOrBlockedIssuesStayInTodo(t *testing.T) {
 			t.Fatalf("open-decision promote status = %q, want todo", status)
 		}
 	})
+}
+
+func TestReadinessReadyTodoSkipPolicySettings(t *testing.T) {
+	f := newReadinessSkipFixture(t)
+	suffix := workflowTestSuffix()
+	defaultHostLabel := dbfx.Insert(t, "issue_label", testutil.Cols{"workspace_id": testWorkspaceID, "name": "host:default", "color": "#00aa00", "resource_type": "issue"})
+	blockedPrefixAgent := dbfx.Agent(t, "remote-worker-"+suffix, func() string {
+		var rt string
+		dbfx.QueryRow(t, `SELECT runtime_id::text FROM agent WHERE id = $1`, f.authorID).Scan(&rt)
+		return rt
+	}())
+
+	policy, _ := json.Marshal(map[string]any{
+		"allowed_host_labels":       []string{"host:default"},
+		"blocked_assignee_prefixes": []string{"remote-"},
+	})
+	dbfx.Exec(t, `UPDATE workspace SET settings = settings || jsonb_build_object('todo_skip', $2::jsonb) WHERE id = $1`, testWorkspaceID, string(policy))
+	t.Cleanup(func() {
+		dbfx.Exec(t, `UPDATE workspace SET settings = settings - 'todo_skip' WHERE id = $1`, testWorkspaceID)
+	})
+
+	// Allowed host label skips todo cleanly.
+	allowed := f.createIssue(t, map[string]any{
+		"title": "feat(sync): allowed host label " + suffix, "project_id": f.projectID,
+		"properties": map[string]any{f.readinessID: f.readyOptID}, "label_ids": []string{defaultHostLabel},
+	})
+	if allowed.Status != "in_progress" {
+		t.Fatalf("allowed host label status = %q, want in_progress", allowed.Status)
+	}
+
+	// Blocked assignee prefix stays in todo even if in_progress routes to that agent.
+	customSteps := []map[string]any{
+		{"status_key": "backlog"},
+		{"status_key": "todo", "handler": map[string]any{"type": "agent", "id": f.todoAgentID}},
+		{"status_key": "in_progress", "handler": map[string]any{"type": "agent", "id": blockedPrefixAgent}},
+	}
+	wf := createTestWorkflowSteps(t, "Blocked Prefix Skip "+suffix, customSteps)
+	proj := createWorkflowTestProject(t, "Blocked Prefix Proj "+suffix)
+	setProjectWorkflow(t, proj, map[string]any{"workflow_id": wf.ID}).Want(http.StatusOK)
+
+	blocked := f.createIssue(t, map[string]any{
+		"title": "feat(sync): blocked prefix agent " + suffix, "project_id": proj,
+		"properties": map[string]any{f.readinessID: f.readyOptID},
+	})
+	if blocked.Status != "todo" {
+		t.Fatalf("blocked assignee prefix status = %q, want todo", blocked.Status)
+	}
 }

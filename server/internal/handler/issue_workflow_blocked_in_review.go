@@ -34,11 +34,11 @@ func blockedToInReviewRefusal(def issueworkflow.Definition, reason string) error
 }
 
 // checkVerifiedBlockedToInReview permits an agent's direct blocked -> in_review
-// transition in a single write when all PR, CI, Cheese-stop and cross-lab PASS
+// transition in a single write when all PR, CI, delivery-stop and cross-lab PASS
 // gates hold on every open PR's current head (CHE-11882).
 func (h *Handler) checkVerifiedBlockedToInReview(ctx context.Context, q *db.Queries, issue db.Issue, def issueworkflow.Definition) error {
 	if hasCheeseStopLine(issue.Description.String) {
-		return blockedToInReviewRefusal(def, "held by Cheese stop")
+		return blockedToInReviewRefusal(def, "held by delivery stop")
 	}
 	if issue.ParentIssueID.Valid {
 		parent, err := q.GetIssue(ctx, issue.ParentIssueID)

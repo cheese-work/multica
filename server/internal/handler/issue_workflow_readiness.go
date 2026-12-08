@@ -3,6 +3,8 @@ package handler
 import (
 	"context"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/multica-ai/multica/server/internal/issuestatus"
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
 	"github.com/multica-ai/multica/server/internal/service"
@@ -25,6 +27,10 @@ func (h *Handler) shouldSkipTodoOnPromotion(ctx context.Context, q *db.Queries, 
 	if !ok || !inProgOK || (todoStep.Handler.Type != issueworkflow.HandlerAgent && todoStep.Handler.Type != issueworkflow.HandlerSquad) || len(todoStep.Entry) > 0 || len(inProgressStep.Entry) > 0 {
 		return false, nil
 	}
+	policy, err := service.TodoSkipPolicyForWorkspace(ctx, q, prev.WorkspaceID)
+	if err != nil {
+		return false, err
+	}
 	ready, err := service.HasIssueReadinessReady(ctx, q, prev.WorkspaceID, prev.Properties)
 	if err != nil || !ready {
 		return false, err
@@ -33,7 +39,7 @@ func (h *Handler) shouldSkipTodoOnPromotion(ctx context.Context, q *db.Queries, 
 	if err != nil {
 		return false, err
 	}
-	if service.HasTodoBypassBlockerLabel(labels) {
+	if service.HasTodoBypassBlockerLabel(labels, policy) {
 		return false, nil
 	}
 	if blocked, err := q.HasOpenIssueBlockers(ctx, db.HasOpenIssueBlockersParams{WorkspaceID: prev.WorkspaceID, IssueID: prev.ID}); err != nil || blocked {
@@ -43,26 +49,34 @@ func (h *Handler) shouldSkipTodoOnPromotion(ctx context.Context, q *db.Queries, 
 		return false, err
 	}
 
+	var resolvedType string
+	var resolvedID pgtype.UUID
+	var resolved bool
+	if inProgressStep.HandsOff() {
+		humans, err := h.workflowHumans(ctx, q, inProgressStep, project, prev.WorkspaceID, prev.RequestedByID, subjectOf(prev))
+		if err != nil {
+			return false, err
+		}
+		resolvedType, resolvedID, resolved = issueworkflow.ResolveHandler(inProgressStep, project, prev.CreatorType, prev.CreatorID, humans)
+		if resolved && h.handoffTargetRetired(ctx, q, prev.WorkspaceID, resolvedType, resolvedID) {
+			resolved = false
+			resolvedType = ""
+			resolvedID = pgtype.UUID{}
+		}
+	}
+	hasExpectedAgent := resolved && resolvedType == issueworkflow.HandlerAgent && resolvedID.Valid
+
 	if assigneeTouched {
-		return service.EligibleTodoSkipAssignee(ctx, q, prev.WorkspaceID, params.AssigneeType.String, params.AssigneeID)
+		return service.EligibleTodoSkipAssignee(ctx, q, prev.WorkspaceID, params.AssigneeType.String, params.AssigneeID, resolvedID, hasExpectedAgent, policy)
 	}
 	if prev.AssigneeID.Valid {
-		ok, err := service.EligibleTodoSkipAssignee(ctx, q, prev.WorkspaceID, prev.AssigneeType.String, prev.AssigneeID)
+		ok, err := service.EligibleTodoSkipAssignee(ctx, q, prev.WorkspaceID, prev.AssigneeType.String, prev.AssigneeID, resolvedID, hasExpectedAgent, policy)
 		if err != nil || !ok {
 			return false, err
 		}
 	}
-
-	if !inProgressStep.HandsOff() {
-		return prev.AssigneeID.Valid, nil
+	if !resolved {
+		return !inProgressStep.HandsOff() && prev.AssigneeID.Valid, nil
 	}
-	humans, err := h.workflowHumans(ctx, q, inProgressStep, project, prev.WorkspaceID, prev.RequestedByID, subjectOf(prev))
-	if err != nil {
-		return false, err
-	}
-	assigneeType, assigneeID, resolved := issueworkflow.ResolveHandler(inProgressStep, project, prev.CreatorType, prev.CreatorID, humans)
-	if !resolved || h.handoffTargetRetired(ctx, q, prev.WorkspaceID, assigneeType, assigneeID) {
-		return false, nil
-	}
-	return service.EligibleTodoSkipAssignee(ctx, q, prev.WorkspaceID, assigneeType, assigneeID)
+	return service.EligibleTodoSkipAssignee(ctx, q, prev.WorkspaceID, resolvedType, resolvedID, resolvedID, hasExpectedAgent, policy)
 }

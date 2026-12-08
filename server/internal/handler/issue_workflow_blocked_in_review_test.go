@@ -182,9 +182,9 @@ func TestBlockedToInReviewRefusedWhenGatePreconditionsFail(t *testing.T) {
 			f.recordPassActivity(t, f.reviewerID, f.headSHA, time.Now().Add(-time.Minute))
 			dbfx.Exec(t, `DELETE FROM issue_pull_request WHERE issue_id = $1`, f.issueID)
 		},
-		"cheese stop line on issue": func(t *testing.T, f blockedInReviewFixture) {
+		"delivery stop line on issue": func(t *testing.T, f blockedInReviewFixture) {
 			f.recordPassActivity(t, f.reviewerID, f.headSHA, time.Now().Add(-time.Minute))
-			dbfx.Exec(t, `UPDATE issue SET description = 'Blockers: Cheese stop 01a0.' WHERE id = $1`, f.issueID)
+			dbfx.Exec(t, `UPDATE issue SET description = $2 WHERE id = $1`, f.issueID, cheeseStopPrefix+" 01a0.")
 		},
 		"author lab unknown": func(t *testing.T, f blockedInReviewFixture) {
 			f.recordPassActivity(t, f.reviewerID, f.headSHA, time.Now().Add(-time.Minute))
