@@ -143,6 +143,9 @@ func TestPREventSettlementTimeoutStillScans(t *testing.T) {
 			return err
 		case prEventStageRead:
 			scanned = true
+			if got := e.s.prEvents.limit(); got != prEventShrunkBatch {
+				return fmt.Errorf("batch after settlement timeout = %d, want %d", got, prEventShrunkBatch)
+			}
 		}
 		return nil
 	}

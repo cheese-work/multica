@@ -136,6 +136,7 @@ func (s *IssueWakeupService) queueNextTurnPREvents(ctx context.Context, workspac
 	expired := prEventExpired(ctx, settleCtx, err)
 	settleCancel()
 	if expired {
+		s.prEvents.expired(s.prEvents.limit(), nil)
 		slog.WarnContext(ctx, "pr event settlement: expired", "error", err)
 	} else if err != nil {
 		return err
