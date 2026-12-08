@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
-	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 // snapshot is the run record of one claim generation (CHE-2247).
@@ -640,7 +639,7 @@ func TestClaimPreset_PrecedenceOverridesAndCommentExclusion(t *testing.T) {
 	createTestCustomStatus(t, "investigating", "started")
 
 	stepOwner, ownerRT, ownerDaemon := onlinePresetAgent(t, "co-owner", "claude", "claude-opus-5-5", "high")
-	primary, primaryRT, primaryDaemon := onlinePresetAgent(t, "co-primary", "claude", "claude-opus-5-5", "high")
+	primary, _, _ := onlinePresetAgent(t, "co-primary", "claude", "claude-opus-5-5", "high")
 	projAgent, projRT, projDaemon := onlinePresetAgent(t, "co-proj", "claude", "claude-opus-5-5", "high")
 	authorAgent, authorRT, authorDaemon := onlinePresetAgent(t, "co-author", "claude", "claude-opus-5-5", "high")
 	reviewerAgent, reviewerRT, reviewerDaemon := onlinePresetAgent(t, "co-reviewer", "claude", "claude-opus-5-5", "high")
@@ -797,12 +796,6 @@ func TestClaimPreset_PrecedenceOverridesAndCommentExclusion(t *testing.T) {
 			t.Fatalf("routed comment with label = %+v, want lbl-p via issue_label", s)
 		}
 	})
-
-	// Keep primary used so static checks don't complain.
-	_ = primary
-	_ = primaryRT
-	_ = primaryDaemon
-	_ = protocol.DaemonCapabilityWorkflowStatusRulesV1
 }
 
 // AC3: Stale route or reachability after enqueue, missing preset, unknown/incompatible model,
