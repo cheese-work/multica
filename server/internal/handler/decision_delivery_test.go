@@ -46,7 +46,8 @@ func TestDecisionDeliveryBranches(test *testing.T) {
 					dbfx.Exec(test, `UPDATE agent_task_queue SET context = '{"head_sha":"other-head"}' WHERE id = $1`, active)
 					pullID := dbfx.Insert(test, "github_pull_request", testutil.Cols{"workspace_id": testWorkspaceID, "installation_id": 1, "repo_owner": "test", "repo_name": "decision", "pr_number": 1750, "title": "Decision", "state": "open", "html_url": "https://example.test/pr/1750", "pr_created_at": time.Now(), "pr_updated_at": time.Now(), "head_sha": "current-head"})
 					dbfx.Exec(test, `INSERT INTO issue_pull_request (issue_id, pull_request_id) VALUES ($1, $2)`, fixture.issueID, pullID)
-					outcome = ""
+					// A running task at another PR head rejects planned input, so delivery falls back to an admitted fresh run.
+					outcome = "run_enqueued"
 				} else if branch == "queued" {
 					outcome = "merged_into_queued"
 				} else {
