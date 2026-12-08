@@ -609,3 +609,144 @@ func TestTrailingEnqueuePriorityRespectsNewRateLimitCooldown(t *testing.T) {
 	}
 	t.Fatal("trailing request was not deferred behind rateUntil with priority cleared")
 }
+
+func TestPriorityProbeDoesNotExtendActiveInstallationPause(t *testing.T) {
+	m := NewManager(enabledClient(t), nil, nil, nil)
+	var nowMu sync.Mutex
+	now := time.Unix(50000, 0)
+	m.now = func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return now
+	}
+	m.jitter = func() time.Duration { return 0 }
+	m.concurrency = 1
+	m.sweepInterval = time.Hour
+	m.listRows = func(context.Context, db.ListGitHubPRRowsByAddressParams) ([]db.ListGitHubPRRowsByAddressRow, error) {
+		return []db.ListGitHubPRRowsByAddressRow{{State: "open"}}, nil
+	}
+
+	initialDeadline := now.Add(2 * time.Minute)
+	m.ExtendRateLimit(1, 2*time.Minute)
+
+	// Advance 1 minute into the active pause, then let a priority probe hit a
+	// secondary RateLimitError (5m). It must cool down that PR without sliding
+	// the installation-wide pause forward past initialDeadline.
+	nowMu.Lock()
+	now = now.Add(time.Minute)
+	nowMu.Unlock()
+
+	calls := make(chan int32, 4)
+	m.fetch = func(_ context.Context, _ *Client, _ int64, _ string, _ string, number int32) (*PRSnapshot, error) {
+		calls <- number
+		return nil, &RateLimitError{RetryAfter: 5 * time.Minute}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	m.Start(ctx)
+
+	m.EnqueuePriority(1, "o", "r", 20)
+	select {
+	case got := <-calls:
+		if got != 20 {
+			t.Fatalf("fetched PR %d, want 20", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("priority probe did not run")
+	}
+
+	// Wait until process/finish completes.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		m.mu.Lock()
+		active := m.active[address{InstallationID: 1, Owner: "o", Repo: "r", Number: 20}]
+		m.mu.Unlock()
+		if !active {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	until, paused := m.RateLimitUntil(1)
+	if !paused || !until.Equal(initialDeadline) {
+		t.Fatalf("RateLimitUntil(1) = %v (paused=%v), want unchanged %v", until, paused, initialDeadline)
+	}
+}
+
+func TestPrimaryRateLimitBlocksPriorityProbeUntilReset(t *testing.T) {
+	m := NewManager(enabledClient(t), nil, nil, nil)
+	now := time.Unix(55000, 0)
+	m.now = func() time.Time { return now }
+	m.jitter = func() time.Duration { return 0 }
+	m.concurrency = 1
+	m.sweepInterval = time.Hour
+	m.listRows = func(context.Context, db.ListGitHubPRRowsByAddressParams) ([]db.ListGitHubPRRowsByAddressRow, error) {
+		return []db.ListGitHubPRRowsByAddressRow{{State: "open"}}, nil
+	}
+
+	calls := make(chan int32, 4)
+	m.fetch = func(_ context.Context, _ *Client, _ int64, _ string, _ string, number int32) (*PRSnapshot, error) {
+		calls <- number
+		return nil, &RateLimitError{RetryAfter: 5 * time.Minute, Primary: true}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	m.Start(ctx)
+
+	m.EnqueuePriority(1, "o", "r", 20)
+	select {
+	case <-calls:
+	case <-time.After(time.Second):
+		t.Fatal("first priority probe did not run")
+	}
+
+	// A different priority PR on the same exhausted installation must not send
+	// doomed 403 requests while the primary rate limit pause is active.
+	m.EnqueuePriority(1, "o", "r", 21)
+	select {
+	case got := <-calls:
+		t.Fatalf("priority PR %d bypassed primary rate limit exhaustion", got)
+	case <-time.After(80 * time.Millisecond):
+	}
+}
+
+func TestEnqueueCICoalescesNonCompletedBursts(t *testing.T) {
+	m := NewManager(enabledClient(t), nil, nil, nil)
+	now := time.Unix(60000, 0)
+	m.now = func() time.Time { return now }
+
+	addr := address{InstallationID: 1, Owner: "o", Repo: "r", Number: 10}
+	m.recordSuccess(addr)
+
+	// Non-completed CI event within cooldown is skipped (avoids 100x in_progress churn).
+	m.EnqueueCI(1, "o", "r", 10, false)
+	if len(m.queue) != 0 {
+		t.Fatalf("non-completed CI burst queued %d items within cooldown, want 0", len(m.queue))
+	}
+
+	// Completed CI event always triggers an immediate refresh.
+	m.EnqueueCI(1, "o", "r", 10, true)
+	if len(m.queue) != 1 {
+		t.Fatalf("completed CI event queued %d items, want 1", len(m.queue))
+	}
+}
+
+func TestLowRateHeadroomCheck(t *testing.T) {
+	c := enabledClient(t)
+	now := time.Unix(70000, 0)
+	c.now = func() time.Time { return now }
+
+	if c.LowRateHeadroom(1, 1000) {
+		t.Fatal("unobserved installation must not report low headroom")
+	}
+	c.recordRateHeadroom(1, 400, now.Add(20*time.Minute))
+	if !c.LowRateHeadroom(1, 1000) {
+		t.Fatal("expected low headroom when remaining=400 < floor=1000")
+	}
+	c.recordRateHeadroom(2, 2500, now.Add(20*time.Minute))
+	if c.LowRateHeadroom(2, 1000) {
+		t.Fatal("installation 2 has 2500 remaining >= 1000")
+	}
+}
