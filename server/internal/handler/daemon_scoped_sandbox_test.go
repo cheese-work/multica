@@ -574,10 +574,10 @@ func TestGitHubDaemonToken_ScopedSnapshotAndMismatchRefusal(t *testing.T) {
 	callToken := func(taskRouteID, bodyTaskID, wsID, reqDaemonID, launchPath string, sandbox json.RawMessage) int {
 		t.Helper()
 		req := newDaemonTokenRequest(http.MethodPost, "/api/daemon/tasks/"+taskRouteID+"/github/token", map[string]any{
-			"task_id":       bodyTaskID,
-			"launch_path":   launchPath,
-			"repo_id":       repoID,
-			"permissions":   map[string]string{"contents": "read", "metadata": "read"},
+			"task_id":        bodyTaskID,
+			"launch_path":    launchPath,
+			"repo_id":        repoID,
+			"permissions":    map[string]string{"contents": "read", "metadata": "read"},
 			"daemon_sandbox": sandbox,
 		}, wsID, reqDaemonID)
 		req = withURLParam(req, "id", taskRouteID)
@@ -593,13 +593,13 @@ func TestGitHubDaemonToken_ScopedSnapshotAndMismatchRefusal(t *testing.T) {
 
 	// Refusal cases (C3 old-server off state, audit, stored/request mismatch, mismatched identities, missing registration).
 	cases := []struct {
-		name         string
-		routeTaskID  string
-		bodyTaskID   string
-		wsID         string
-		reqDaemonID  string
-		launchPath   string
-		sandbox      json.RawMessage
+		name        string
+		routeTaskID string
+		bodyTaskID  string
+		wsID        string
+		reqDaemonID string
+		launchPath  string
+		sandbox     json.RawMessage
 	}{
 		{"native off row refuses even with on attestation", nativeTaskID, nativeTaskID, testWorkspaceID, daemonID, "/workspace/scoped-run/repo", onJSON},
 		{"C3 off stored row refuses off attestation", nativeTaskID, nativeTaskID, testWorkspaceID, daemonID, "/workspace/scoped-run/repo", json.RawMessage(`{"mode":"off","isolated":false,"broker":"off","unsandboxed_paths":[]}`)},

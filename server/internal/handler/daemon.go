@@ -1219,9 +1219,6 @@ func resolveRuntimeSandboxState(hasPerRuntime bool, raw json.RawMessage, topLeve
 	}
 	switch state.Mode {
 	case "off":
-		if state.Isolated || (state.Broker != "" && state.Broker != "off") || len(state.UnsandboxedPaths) > 0 {
-			return clearedDaemonSandboxState()
-		}
 		return clearedDaemonSandboxState()
 	case "audit":
 		if status != "online" || state.Isolated || (state.Broker != "" && state.Broker != "off") || len(state.UnsandboxedPaths) > 0 {
@@ -7229,11 +7226,11 @@ func (h *Handler) ReportTaskMessages(w http.ResponseWriter, r *http.Request) {
 			// in order, so the conversion is checked by the compiler and breaks
 			// loudly if the query ever stops returning the whole row.
 			h.Bus.Publish(events.Event{
-				Type:               protocol.EventTaskMessage,
-				WorkspaceID:        workspaceID,
-				ActorType:          "system",
-				TaskID:             taskID,
-				ChatSessionID:      chatSessionID,
+				Type:                  protocol.EventTaskMessage,
+				WorkspaceID:           workspaceID,
+				ActorType:             "system",
+				TaskID:                taskID,
+				ChatSessionID:         chatSessionID,
 				ChatSessionOwnerID:    scope.ChatSessionOwnerID,
 				Payload:               taskMessageToPayload(db.TaskMessage(m), taskID, uuidToString(task.IssueID)),
 				ToolDetailsRestricted: audience.restricted,
