@@ -73,3 +73,58 @@ func TestWorkspaceGitHubReviewMappingFields(t *testing.T) {
 		}
 	}
 }
+
+// CHE-11683: stored workspace settings JSONB carrying legacy Wave 1 keys still
+// decodes through GetWorkspace and survives unrelated UpdateWorkspace patches.
+func TestWorkspaceLegacySettingsJSONBDecodeCompat(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("database not available")
+	}
+	ctx := context.Background()
+	workspace, err := testHandler.Queries.GetWorkspace(ctx, parseUUID(testWorkspaceID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		dbfx.Exec(t, `UPDATE workspace SET settings = $1 WHERE id = $2`, workspace.Settings, testWorkspaceID)
+	})
+
+	legacy := map[string]any{
+		"compact_prompt":         "Keep SHAs.",
+		"step_watchdog":          map[string]any{"mode": "shadow"},
+		"interactive_dm":         true,
+		"long_thread_member_ask": "off",
+		"quick_first":            map[string]any{"enabled": false},
+		"github_review_members":  map[string]any{"42": testUserID},
+	}
+	raw, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbfx.Exec(t, `UPDATE workspace SET settings = $1 WHERE id = $2`, raw, testWorkspaceID)
+
+	var detail struct {
+		Settings map[string]any `json:"settings"`
+	}
+	testutil.Call(t, testHandler.GetWorkspace, withURLParam(newRequest(http.MethodGet, "/api/workspaces/"+testWorkspaceID, nil), "id", testWorkspaceID)).Want(http.StatusOK).JSON(&detail)
+	if _, ok := detail.Settings["step_watchdog"]; !ok {
+		t.Fatalf("GetWorkspace dropped legacy step_watchdog key: %v", detail.Settings)
+	}
+
+	req := withURLParam(newRequest(http.MethodPatch, "/api/workspaces/"+testWorkspaceID, map[string]any{
+		"compact_prompt": "Updated.",
+	}), "id", testWorkspaceID)
+	testutil.Call(t, testHandler.UpdateWorkspace, req).Want(http.StatusOK)
+
+	stored, err := testHandler.Queries.GetWorkspace(ctx, parseUUID(testWorkspaceID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(stored.Settings, &got); err != nil {
+		t.Fatalf("stored settings JSONB decode failed: %v", err)
+	}
+	if got["compact_prompt"] != "Updated." || got["step_watchdog"] == nil || got["interactive_dm"] != true {
+		t.Fatalf("legacy settings JSONB lost keys after patch: %v", got)
+	}
+}

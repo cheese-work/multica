@@ -112,11 +112,5 @@
   },
   "server/pkg/agent/hermes_gateway_windows.go": {
     "person-name": 1
-  },
-  "server/pkg/db/generated/step_watchdog.sql.go": {
-    "person-name": 1
-  },
-  "server/pkg/db/queries/step_watchdog.sql": {
-    "person-name": 1
   }
 }

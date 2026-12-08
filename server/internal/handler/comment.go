@@ -3448,21 +3448,6 @@ func logCommentEnqueueFailure(msg string, err error, attrs ...any) {
 	slog.Warn(msg, append(attrs, "error", err)...)
 }
 
-func (h *Handler) resolveCommentTriggerOriginator(ctx context.Context, issue db.Issue, triggerCommentID pgtype.UUID) (authorType, authorID, leaderOriginator string) {
-	if triggerCommentID.Valid {
-		if c, err := h.Queries.GetComment(ctx, triggerCommentID); err == nil {
-			authorType = c.AuthorType
-			authorID = uuidToString(c.AuthorID)
-		}
-	}
-	if authorType == "member" {
-		leaderOriginator = authorID
-	} else {
-		leaderOriginator = uuidToString(h.TaskService.OriginatorForIssueTask(ctx, issue, triggerCommentID))
-	}
-	return authorType, authorID, leaderOriginator
-}
-
 // commentRunOrigin: only a comment a person wrote names its agents. An agent's
 // mention or reply is derived, so it stops at a spent run budget (CHE-2297 L2a);
 // a comment that cannot be read counts as derived.

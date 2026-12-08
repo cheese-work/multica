@@ -116,7 +116,7 @@ Rows in a cycle are ordered as one unit in [UPSTREAM-READINESS.md](UPSTREAM-READ
 | H02 | C03 | hard | server/internal/handler/pr_auto_complete.go:304 h.childStatusResolver / isTerminalChildStatus defined in handler/issue_child_done.go:704 |
 | H05 | W05 | soft | server/internal/handler/github.go:1403 fires SystemRulePRAttention; recheck still refreshes without the wakeup |
 | H08 | C05 | hard | server/internal/handler/auth.go:762 requires X-Actor-Source interactive_jwt, set from JWT amr claim at server/internal/middleware/auth.go:331 |
-| H09 | H10 | hard | server/internal/handler/github_review.go:115 calls GitHubDispatchHalted (queries/github_dispatch_halt.sql, CHE-2220) |
+| H09 | H10 | soft | server/internal/handler/github_review.go removed in CHE-11683 (superseded by H10 intake) |
 | H10 | H09 | hard | server/internal/handler/github_intake_worker.go:308 calls TaskService.PrepareTaskForMention / EnqueuePreparedTaskForMentionInTx defined in service/task.go:1769 by #389 |
 | H11 | D08 | hard | server/internal/daemon/duplicate_delivery.go:94 startTaskWithCurrentClaim (defined by #358, return type changed by #535) |
 | H11 | W05 | soft | server/pkg/db/queries/task_pr_event.sql:204 ListPROnlyRunIDs matches wakeup receipt types written by service/issue_wakeup_system.go:163 |
@@ -277,7 +277,7 @@ Rows in a cycle are ordered as one unit in [UPSTREAM-READINESS.md](UPSTREAM-READ
 - **H05**: BaseSHA/BaseRef in snapshot.go come from H11, not H05.
 - **H07**: Only migration bookkeeping references remain.
 - **H08**: #206 also bundles unrelated chat decision-request changes.
-- **H09**: handlePullRequestReviewEvent has no production caller since H10 intake took over; mutual dependency with H10.
+- **H09**: `handlePullRequestReviewEvent` (`github_review.go`) deleted in CHE-11683; H10 intake owns review routing.
 - **H10**: Dependency cycle with H09.
 - **H11**: task_supplement.go is upstream code (MUL-7565) extended by H11.
 - **W01**: Fork cmd_workflow.go builds on the upstream file; fork-only parts depend on W15-W19 server schema only at API level.

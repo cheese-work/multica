@@ -20,28 +20,3 @@ INSERT INTO protocol_lint_run (
     sqlc.arg('task_id'), sqlc.narg('issue_id'), sqlc.arg('violation_count'), sqlc.arg('violation_codes')
 )
 RETURNING *;
-
--- name: ReportProtocolLintOmissionRate :one
--- Base-rate summary over [since, until): total turns checked, how many had
--- zero violations, and the zero-violation percentage. Percentage is computed
--- in Go from the two counts (avoids a division-by-zero / rounding footgun in
--- SQL for the zero-rows case) — see BuildProtocolLintOmissionReport in
--- server/internal/handler/protocol_lint_report.go.
-SELECT
-    count(*)::bigint AS total_checked,
-    count(*) FILTER (WHERE violation_count = 0)::bigint AS zero_violation_count
-FROM protocol_lint_run
-WHERE checked_at >= sqlc.arg('since') AND checked_at < sqlc.arg('until');
-
--- name: ReportProtocolLintViolationBreakdown :many
--- Violation-code breakdown over the same window: how many times each
--- protocollint.Violation.Code fired, across every checked run. unnest over
--- violation_codes so a single run with two different violation codes counts
--- once per code, not once per run.
-SELECT
-    code::text AS code,
-    count(*)::bigint AS occurrences
-FROM protocol_lint_run, unnest(violation_codes) AS code
-WHERE checked_at >= sqlc.arg('since') AND checked_at < sqlc.arg('until')
-GROUP BY code
-ORDER BY occurrences DESC, code ASC;
