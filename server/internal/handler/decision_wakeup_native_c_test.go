@@ -133,7 +133,7 @@ func TestNativeDecisionBoundWakeupPathC_CHE11663(t *testing.T) {
 	}
 
 	t.Run("positive native join and settlement", func(t *testing.T) {
-		const instruction = "Consume Cheese decision answer and execute next step."
+		const instruction = "Consume decision answer and execute next step."
 		s := setupAnswered(t, instruction)
 
 		// Pre-claim scheduler tick defers behind the carrier without firing or queuing a duplicate run.

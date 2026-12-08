@@ -555,10 +555,14 @@ func TestDecisionBoundWakeupUndoGraceAndHold_CHE11663(t *testing.T) {
 func TestBatchChoiceCoveredWakeup_CHE11663(t *testing.T) {
 	resetDecisionLease(t)
 	fixture := newBatchFixture(t, 2)
-	runtimeID := dbfx.Runtime(t, "ab-batch-"+uuid.NewString()[:8])
-	for _, card := range fixture.covered {
-		dbfx.Exec(t, `UPDATE agent SET runtime_id = $1 WHERE id = $2`, runtimeID, card.agentID)
+	var runtimeID string
+	for i, card := range fixture.covered {
+		cardRuntime := dbfx.Runtime(t, "ab-batch-"+uuid.NewString()[:8])
+		dbfx.Exec(t, `UPDATE agent SET runtime_id = $1 WHERE id = $2`, cardRuntime, card.agentID)
 		dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed' WHERE id IN ($1, $2)`, card.taskID, card.chatTaskID)
+		if i == 0 {
+			runtimeID = cardRuntime
+		}
 	}
 	target := fixture.covered[0]
 	wakeupID := createBoundMemberWakeupForTest(t, target.issueID, target.agentID, fixture.batch.humanID, uuidToString(target.decision.ID), "Consume covered batch answer.")
