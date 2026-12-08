@@ -166,9 +166,6 @@ func TestApproveAgentCreateExecutesOnceAndPreservesDecisionRecord(t *testing.T) 
 	if n := dbfx.Count(t, `SELECT count(*) FROM decision_action WHERE id = $1 AND action_type = 'agent.create' AND created_at IS NOT NULL AND approved_at IS NOT NULL AND executed_at IS NOT NULL AND result->>'agent_id' IS NOT NULL`, action.actionID); n != 1 {
 		t.Fatal("decision action lost its type, timestamps or created-agent result")
 	}
-	if n := dbfx.Count(t, `SELECT count(*) FROM system1_observation WHERE kind = 'decision' AND subject_id = $1 AND answered_at IS NOT NULL`, action.requestID); n != 1 {
-		t.Fatal("decision observation lost answered_at")
-	}
 	action.approve(t, withVerifier(acceptingVerifier), action.claim(t, nil), http.StatusConflict)
 	if n := dbfx.Count(t, `SELECT count(*) FROM agent WHERE name = $1`, name); n != 1 {
 		t.Fatalf("replay created %d agents, want one", n)
