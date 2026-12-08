@@ -59,23 +59,28 @@ type daemonMintError struct {
 	stage          string
 	upstreamOp     string
 	upstreamStatus int
+	upstreamReason string
 }
 
 func (e *daemonMintError) Error() string {
 	return "daemon github token mint failed at stage " + e.stage
 }
 
-func (e *daemonMintError) refusalMessage() string {
-	switch {
-	case e.upstreamStatus > 0 && e.upstreamOp != "":
-		return fmt.Sprintf("GitHub App token mint failed (mint_stage=%s, upstream_op=%s, upstream_status=%d)", e.stage, e.upstreamOp, e.upstreamStatus)
-	case e.upstreamStatus > 0:
-		return fmt.Sprintf("GitHub App token mint failed (mint_stage=%s, upstream_status=%d)", e.stage, e.upstreamStatus)
-	case e.upstreamOp != "":
-		return fmt.Sprintf("GitHub App token mint failed (mint_stage=%s, upstream_op=%s)", e.stage, e.upstreamOp)
-	default:
-		return fmt.Sprintf("GitHub App token mint failed (mint_stage=%s)", e.stage)
+func (e *daemonMintError) refusalMessage(attemptsSummary string) string {
+	parts := []string{"mint_stage=" + e.stage}
+	if e.upstreamOp != "" {
+		parts = append(parts, "upstream_op="+e.upstreamOp)
 	}
+	if e.upstreamStatus > 0 {
+		parts = append(parts, fmt.Sprintf("upstream_status=%d", e.upstreamStatus))
+	}
+	if e.upstreamReason != "" {
+		parts = append(parts, "upstream_reason="+e.upstreamReason)
+	}
+	if attemptsSummary != "" {
+		parts = append(parts, "installation_attempts="+attemptsSummary)
+	}
+	return fmt.Sprintf("GitHub App token mint failed (%s)", strings.Join(parts, ", "))
 }
 
 func sanitizeUpstreamOp(op string) string {
@@ -87,12 +92,22 @@ func sanitizeUpstreamOp(op string) string {
 	}
 }
 
+func sanitizeUpstreamReason(reason string) string {
+	switch reason {
+	case "rate_limit", "permissions", "repository_ids":
+		return reason
+	default:
+		return ""
+	}
+}
+
 func wrapDaemonMintErr(stage string, err error) *daemonMintError {
 	out := &daemonMintError{stage: stage}
 	var up *mint.UpstreamError
 	if errors.As(err, &up) && up != nil {
 		out.upstreamOp = sanitizeUpstreamOp(up.Op)
 		out.upstreamStatus = up.Status
+		out.upstreamReason = sanitizeUpstreamReason(up.Reason)
 		if stage == mintStageMint && strings.HasPrefix(up.Op, "mint scope") {
 			out.stage = mintStageMintScope
 		}
@@ -120,9 +135,76 @@ func classifyDaemonMintError(err error) *daemonMintError {
 			stage:          stage,
 			upstreamOp:     sanitizeUpstreamOp(up.Op),
 			upstreamStatus: up.Status,
+			upstreamReason: sanitizeUpstreamReason(up.Reason),
 		}
 	}
 	return &daemonMintError{stage: mintStageMint}
+}
+
+type installationMintAttempt struct {
+	installationID int64
+	err            *daemonMintError
+}
+
+func daemonMintErrorPriority(err *daemonMintError) int {
+	if err == nil {
+		return 0
+	}
+	switch err.stage {
+	case mintStageAppLogin:
+		return 60
+	case mintStageRepoNotConfigured:
+		return 50
+	case mintStageRepoFullName:
+		return 40
+	case mintStageMintScope:
+		return 30
+	case mintStageMint:
+		switch {
+		case err.upstreamReason == "rate_limit" || err.upstreamReason == "permissions" ||
+			err.upstreamStatus == http.StatusForbidden || err.upstreamStatus == http.StatusTooManyRequests ||
+			err.upstreamStatus >= http.StatusInternalServerError:
+			return 25
+		case err.upstreamReason == "repository_ids" || err.upstreamStatus == http.StatusNotFound:
+			return 20
+		default:
+			return 22
+		}
+	case mintStageNewMinter:
+		return 10
+	default:
+		return 15
+	}
+}
+
+func selectBestDaemonMintError(attempts []installationMintAttempt) *daemonMintError {
+	var best *daemonMintError
+	bestPriority := -1
+	for _, attempt := range attempts {
+		if p := daemonMintErrorPriority(attempt.err); p > bestPriority {
+			best = attempt.err
+			bestPriority = p
+		}
+	}
+	return best
+}
+
+func formatInstallationMintAttempts(attempts []installationMintAttempt) string {
+	const maxEntries = 8
+	limit := min(len(attempts), maxEntries)
+	parts := make([]string, 0, limit+1)
+	for i := 0; i < limit; i++ {
+		a := attempts[i]
+		entry := fmt.Sprintf("%d:%s:%d", a.installationID, a.err.stage, a.err.upstreamStatus)
+		if a.err.upstreamReason != "" {
+			entry += ":" + a.err.upstreamReason
+		}
+		parts = append(parts, entry)
+	}
+	if len(attempts) > maxEntries {
+		parts = append(parts, fmt.Sprintf("+%d_more", len(attempts)-maxEntries))
+	}
+	return strings.Join(parts, ";")
 }
 
 func (githubAppDaemonTokenMinter) Mint(ctx context.Context, installationID, repositoryID int64, permissions mint.Permissions, configuredRepos []string) (daemonGitHubToken, error) {
@@ -138,10 +220,13 @@ func (githubAppDaemonTokenMinter) Mint(ctx context.Context, installationID, repo
 		return daemonGitHubToken{}, wrapDaemonMintErr(mintStageMint, err)
 	}
 	revoke := func() { _ = minter.Revoke(ctx, token.Value) }
-	fullName, err := minter.RepositoryFullName(ctx, token.Value, repositoryID)
-	if err != nil {
-		revoke()
-		return daemonGitHubToken{}, wrapDaemonMintErr(mintStageRepoFullName, err)
+	fullName := strings.TrimSpace(token.RepositoryFullName)
+	if fullName == "" {
+		fullName, err = minter.RepositoryFullName(ctx, token.Value, repositoryID)
+		if err != nil {
+			revoke()
+			return daemonGitHubToken{}, wrapDaemonMintErr(mintStageRepoFullName, err)
+		}
 	}
 	configured := false
 	for _, repo := range configuredRepos {
@@ -170,6 +255,8 @@ func (h *Handler) RequestDaemonGitHubToken(w http.ResponseWriter, r *http.Reques
 	mintStage := ""
 	upstreamOp := ""
 	upstreamStatus := 0
+	upstreamReason := ""
+	installationAttempts := ""
 	skippedInstallations := -1
 	defer func() {
 		attrs := []any{"task_id", taskID, "repo_id", repoID, "outcome", outcome}
@@ -184,6 +271,12 @@ func (h *Handler) RequestDaemonGitHubToken(w http.ResponseWriter, r *http.Reques
 			if upstreamOp != "" {
 				attrs = append(attrs, "upstream_op", upstreamOp)
 			}
+			if upstreamReason != "" {
+				attrs = append(attrs, "upstream_reason", upstreamReason)
+			}
+		}
+		if installationAttempts != "" {
+			attrs = append(attrs, "installation_attempts", installationAttempts)
 		}
 		slog.InfoContext(r.Context(), "daemon GitHub token request", attrs...)
 	}()
@@ -270,7 +363,7 @@ func (h *Handler) RequestDaemonGitHubToken(w http.ResponseWriter, r *http.Reques
 	var token daemonGitHubToken
 	var minted bool
 	skippedInstallations = 0
-	var lastMintErr *daemonMintError
+	attempts := make([]installationMintAttempt, 0, len(installations))
 	for _, installation := range installations {
 		if !workspaceHasGitHubOwner(configuredRepos, installation.AccountLogin) || !h.githubInstallationAllowed(installation) {
 			skippedInstallations++
@@ -282,14 +375,21 @@ func (h *Handler) RequestDaemonGitHubToken(w http.ResponseWriter, r *http.Reques
 			minted = true
 			break
 		}
-		lastMintErr = classifyDaemonMintError(mintErr)
+		attempts = append(attempts, installationMintAttempt{
+			installationID: installation.InstallationID,
+			err:            classifyDaemonMintError(mintErr),
+		})
 	}
 	if !minted {
-		if lastMintErr != nil {
-			mintStage = lastMintErr.stage
-			upstreamOp = lastMintErr.upstreamOp
-			upstreamStatus = lastMintErr.upstreamStatus
-			refuse(lastMintErr.refusalMessage())
+		if bestErr := selectBestDaemonMintError(attempts); bestErr != nil {
+			mintStage = bestErr.stage
+			upstreamOp = bestErr.upstreamOp
+			upstreamStatus = bestErr.upstreamStatus
+			upstreamReason = bestErr.upstreamReason
+			if len(attempts) > 1 {
+				installationAttempts = formatInstallationMintAttempts(attempts)
+			}
+			refuse(bestErr.refusalMessage(installationAttempts))
 			return
 		}
 		refuse(fmt.Sprintf("no allowed GitHub App installation covers the configured repository (skipped_installations=%d); connect or select the matching workspace installation", skippedInstallations))
