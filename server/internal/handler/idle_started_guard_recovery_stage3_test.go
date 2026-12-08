@@ -720,3 +720,133 @@ func TestStage3_SaturationFairnessAndWaitReleaseQuiescence(t *testing.T) {
 		t.Fatalf("wait release minted extra task: %d", n)
 	}
 }
+
+// TestStage3_F1PreDeliveryExemptionAndModeOffFence verifies assessRecoveryLedger:
+// an unstarted claim superseded with reason="stopped" (or "protected_continuation") does not
+// fence a subsequent genuine ordinary status change on the same nonempty PR head, whereas
+// a claim superseded with reason="mode_off" still fences that unchanged head.
+func TestStage3_F1PreDeliveryExemptionAndModeOffFence(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Superseded "stopped" with no task -> later genuine ordinary status change on same head IS admitted.
+	fStop := setupStage2RecoveryFixture(t, true)
+	_, intentStop := seedPendingRecoveryClaim(t, fStop, 20*time.Second, "sha-f1-stopped")
+	dbfx.Exec(t, `UPDATE issue SET metadata = metadata || '{"delivery_stop":"stopped"}'::jsonb, revision = revision + 1 WHERE id = $1`, fStop.issueID)
+	sweepHandoffs()
+
+	var stopOutcome string
+	var stopState, stopSkip string
+	dbfx.QueryRow(t, `SELECT outcome FROM issue_step_watchdog_action WHERE issue_id = $1 AND action = 'recover'`, fStop.issueID).Scan(&stopOutcome)
+	dbfx.QueryRow(t, `SELECT state, COALESCE(skip_reason, '') FROM issue_handoff_dispatch WHERE id = $1`, intentStop).Scan(&stopState, &stopSkip)
+	if stopOutcome != recoveryOutcomeSuperseded || stopState != "skipped" || stopSkip != "stopped" {
+		t.Fatalf("stopped supersede = (outcome=%s, intent=%s/%s), want (superseded, skipped/stopped)", stopOutcome, stopState, stopSkip)
+	}
+	if detStop := decodeRecoveryDetails(t, fStop.recoverRows(t)[0].Details); detStop.TaskID != "" || detStop.Reason != "stopped" {
+		t.Fatalf("stopped details = %+v, want empty task_id and reason=stopped", detStop)
+	}
+
+	// Lift stop, record a new genuine ordinary status change, assign reviewer, keep SAME nonempty head sha-f1-stopped.
+	dbfx.Exec(t, `UPDATE issue SET metadata = metadata - 'delivery_stop', assignee_id = $2, revision = revision + 1 WHERE id = $1`, fStop.issueID, fStop.reviewer)
+	fStop.addOrdinaryStatusChange(t, "in_progress", "agent_review", "ui_or_api")
+	fStop.ageSignals(t, 15*time.Minute)
+
+	resAdmit, err := testHandler.executeStepWatchdogRecovery(ctx, fStop.reload(t), recoveryDispatchPlan{
+		ToStatus:  "agent_review",
+		Target:    recoveryTarget{Type: "agent", ID: fStop.reviewer},
+		Reason:    "re-eligible-after-stop",
+		IdleSince: time.Now().Add(-15 * time.Minute),
+	})
+	if err != nil || resAdmit.Outcome != recoveryOutcomeMonitoringTask || !resAdmit.TaskID.Valid {
+		t.Fatalf("post-stopped ordinary change with same head = (%+v, %v), want admitted monitoring_task", resAdmit, err)
+	}
+
+	// 2. Superseded "mode_off" with no task -> STILL fences unchanged nonempty head after mode returns "on".
+	fOff := setupStage2RecoveryFixture(t, true)
+	_, intentOff := seedPendingRecoveryClaim(t, fOff, 20*time.Second, "sha-f1-modeoff")
+	setWatchdogMode(t, "off")
+	sweepHandoffs()
+
+	var offOutcome, offState, offSkip string
+	dbfx.QueryRow(t, `SELECT outcome FROM issue_step_watchdog_action WHERE issue_id = $1 AND action = 'recover'`, fOff.issueID).Scan(&offOutcome)
+	dbfx.QueryRow(t, `SELECT state, COALESCE(skip_reason, '') FROM issue_handoff_dispatch WHERE id = $1`, intentOff).Scan(&offState, &offSkip)
+	if offOutcome != recoveryOutcomeSuperseded || offState != "skipped" || offSkip != "mode_off" {
+		t.Fatalf("mode_off supersede = (outcome=%s, intent=%s/%s), want (superseded, skipped/mode_off)", offOutcome, offState, offSkip)
+	}
+
+	setWatchdogMode(t, "on")
+	dbfx.Exec(t, `UPDATE issue SET assignee_id = $2, revision = revision + 1 WHERE id = $1`, fOff.issueID, fOff.reviewer)
+	fOff.addOrdinaryStatusChange(t, "in_progress", "agent_review", "ui_or_api")
+	fOff.ageSignals(t, 15*time.Minute)
+
+	resFenced, err := testHandler.executeStepWatchdogRecovery(ctx, fOff.reload(t), recoveryDispatchPlan{
+		ToStatus:  "agent_review",
+		Target:    recoveryTarget{Type: "agent", ID: fOff.reviewer},
+		Reason:    "must-fence-modeoff",
+		IdleSince: time.Now().Add(-15 * time.Minute),
+	})
+	if err != nil || resFenced.Outcome != recoveryOutcomeHeld || resFenced.Reason != recoveryReasonFencedUnchangedHead {
+		t.Fatalf("post-mode_off unchanged head = (%+v, %v), want held (%s)", resFenced, err, recoveryReasonFencedUnchangedHead)
+	}
+}
+
+// TestStage3_F2CorrectedCandidatesResumedReceiptRetirement verifies ListCorrectedIdleStartedGuardIssues:
+// a resumed issue_idle_guard receipt with moved_at and matching status hides the issue;
+// an automatic/recovery status_changed entry after moved_at keeps it hidden;
+// a genuine ordinary status_changed entry after moved_at exposes the issue again.
+func TestStage3_F2CorrectedCandidatesResumedReceiptRetirement(t *testing.T) {
+	ctx := context.Background()
+	f := setupStage2RecoveryFixture(t, true)
+	f.ageSignals(t, 20*time.Minute)
+
+	hasIssue := func() bool {
+		rows, err := testHandler.Queries.ListCorrectedIdleStartedGuardIssues(ctx, db.ListCorrectedIdleStartedGuardIssuesParams{
+			WorkspaceID:  parseUUID(testWorkspaceID),
+			IssueID:      parseUUID(f.issueID),
+			Statuses:     idleGuardDefaultStatuses,
+			AfterSeconds: 300,
+			StopPrefix:   cheeseStopPrefix + "%",
+		})
+		if err != nil {
+			t.Fatalf("ListCorrectedIdleStartedGuardIssues: %v", err)
+		}
+		return len(rows) > 0
+	}
+
+	if !hasIssue() {
+		t.Fatal("baseline idle issue not returned by ListCorrectedIdleStartedGuardIssues")
+	}
+
+	// Seed settled resumed projection matching current status -> hides the issue.
+	dbfx.Exec(t, `
+		INSERT INTO issue_idle_guard (issue_id, workspace_id, state, kind, from_status, to_status, idle_since, moved_at)
+		VALUES ($1, $2, 'resumed', 'no_continuation', 'in_progress', 'in_progress', now() - interval '20 minutes', now() - interval '15 minutes')
+	`, f.issueID, testWorkspaceID)
+	if hasIssue() {
+		t.Fatal("resumed receipt with moved_at and unchanged status still exposed issue")
+	}
+
+	// Automatic/recovery status_changed after moved_at (cause=idle_guard_recovery, then watchdog) -> MUST stay hidden!
+	dbfx.Exec(t, `
+		INSERT INTO activity_log (id, workspace_id, issue_id, actor_type, actor_id, action, details, created_at)
+		VALUES
+			($1, $2, $3, 'system', NULL, 'status_changed', '{"from":"todo","to":"in_progress","trigger":{"v":1,"cause":{"kind":"idle_guard_recovery"}}}'::jsonb, now() - interval '12 minutes'),
+			($4, $2, $3, 'system', NULL, 'status_changed', '{"from":"todo","to":"in_progress","trigger":{"v":1,"cause":{"kind":"watchdog"}}}'::jsonb, now() - interval '11 minutes')
+	`, uuid.NewString(), testWorkspaceID, f.issueID, uuid.NewString())
+	if hasIssue() {
+		t.Fatal("automatic recovery/watchdog status_changed un-hid resumed receipt")
+	}
+
+	// Genuine ordinary status_changed after moved_at (same status via human transition, then new status) -> exposes issue again!
+	f.addOrdinaryStatusChange(t, "todo", "in_progress", "ui_or_api")
+	dbfx.Exec(t, `UPDATE activity_log SET created_at = now() - interval '10 minutes' WHERE issue_id = $1 AND details->'trigger'->'cause'->>'kind' = 'ui_or_api'`, f.issueID)
+	if !hasIssue() {
+		t.Fatal("genuine ordinary status_changed after moved_at kept resumed issue hidden")
+	}
+
+	// Changing issue status to another tracked status ('agent_review') via ordinary transition also exposes it.
+	dbfx.Exec(t, `UPDATE activity_log SET details = details || '{"from":"in_progress","to":"agent_review"}'::jsonb WHERE issue_id = $1 AND details->'trigger'->'cause'->>'kind' = 'ui_or_api'`, f.issueID)
+	dbfx.Exec(t, `UPDATE issue SET status = 'agent_review' WHERE id = $1`, f.issueID)
+	if !hasIssue() {
+		t.Fatal("ordinary status change away from resumed g.to_status kept issue hidden")
+	}
+}
