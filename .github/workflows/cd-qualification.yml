@@ -13,9 +13,9 @@ permissions:
 
 concurrency:
   group: cd-qualification-build-${{ github.ref }}
-  # Qualification runs only on main pushes; newer pushes cancel obsolete
-  # in-progress builds instead of queueing behind them.
-  cancel-in-progress: true
+  # Qualification runs only on main pushes; keep the active in-progress build
+  # running while newer pushes replace older queued runs.
+  cancel-in-progress: false
 
 jobs:
   fork-changelog:
