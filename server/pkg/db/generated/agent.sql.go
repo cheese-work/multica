@@ -294,6 +294,10 @@ WHERE id = (
       AND t.is_leader_task = ($4::uuid IS NOT NULL)
       AND t.squad_id IS NOT DISTINCT FROM $4::uuid
       AND (
+          t.workflow_step IS NULL
+          OR t.workflow_step = (SELECT i.status FROM issue i WHERE i.id = t.issue_id)
+      )
+      AND (
           COALESCE($5::text, '') = ''
           OR t.context->>'head_sha' = $5::text
       )
@@ -3087,6 +3091,183 @@ RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, c
 // otherwise no longer look blocked.
 func (q *Queries) CancelSupersededDeferredRetriesForRuntimes(ctx context.Context, runtimeIds []pgtype.UUID) ([]AgentTaskQueue, error) {
 	rows, err := q.db.Query(ctx, cancelSupersededDeferredRetriesForRuntimes, runtimeIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AgentTaskQueue{}
+	for rows.Next() {
+		var i AgentTaskQueue
+		if err := rows.Scan(
+			&i.ID,
+			&i.AgentID,
+			&i.IssueID,
+			&i.Status,
+			&i.Priority,
+			&i.DispatchedAt,
+			&i.StartedAt,
+			&i.CompletedAt,
+			&i.Result,
+			&i.Error,
+			&i.CreatedAt,
+			&i.Context,
+			&i.RuntimeID,
+			&i.SessionID,
+			&i.WorkDir,
+			&i.TriggerCommentID,
+			&i.ChatSessionID,
+			&i.AutopilotRunID,
+			&i.Attempt,
+			&i.MaxAttempts,
+			&i.ParentTaskID,
+			&i.FailureReason,
+			&i.TriggerSummary,
+			&i.ForceFreshSession,
+			&i.IsLeaderTask,
+			&i.WaitReason,
+			&i.InitiatorUserID,
+			&i.HandoffNote,
+			&i.PrepareLeaseExpiresAt,
+			&i.SquadID,
+			&i.RuntimeMcpOverlay,
+			&i.EscalationForTaskID,
+			&i.FireAt,
+			&i.OriginatorUserID,
+			&i.RuntimeConnectedApps,
+			&i.CoalescedCommentIds,
+			&i.DeliveredCommentIds,
+			&i.ChatInputTaskID,
+			&i.ChatFinalizeDeferredAt,
+			&i.OriginatorSource,
+			&i.DelegatedFromTaskID,
+			&i.RetryOfTaskID,
+			&i.RerunOfTaskID,
+			&i.RuleVersionID,
+			&i.TriggerEvidenceKind,
+			&i.TriggerEvidenceRefID,
+			&i.AccountableUserID,
+			&i.SessionRolloutMissing,
+			&i.RetiredSessionID,
+			&i.QuickActionsDisabled,
+			&i.RegenerateQuickActionsFor,
+			&i.BranchName,
+			&i.DurableWorkDir,
+			&i.ChannelContextRevision,
+			&i.CommentThreadID,
+			&i.CancelledByType,
+			&i.CancelledByID,
+			&i.CancelledByName,
+			&i.IssueSnapshot,
+			&i.ContextTokens,
+			&i.ContextWindow,
+			&i.TaskKind,
+			&i.CompactReason,
+			&i.CompactTriggerTokens,
+			&i.WorkflowStep,
+			&i.ClaimedModel,
+			&i.ChatCompactionEpoch,
+			&i.PresetName,
+			&i.PresetSource,
+			&i.PresetSkips,
+			&i.ClaimedThinkingLevel,
+			&i.ClaimedServiceTier,
+			&i.ClaimedContextArgs,
+			&i.CancelAckedAt,
+			&i.StopUnconfirmedAt,
+			&i.PullRequestID,
+			&i.ReplacementReleasedAt,
+			&i.StopHoldIssueWide,
+			&i.TaintIds,
+			&i.AppliedModel,
+			&i.AppliedThinkingLevel,
+			&i.AppliedServiceTier,
+			&i.AppliedContextArgs,
+			&i.AppliedReportedAt,
+			&i.ExternalRead,
+			&i.Purpose,
+			&i.CancelAckReason,
+			&i.SourceChatSessionID,
+			&i.TriggerKind,
+			&i.HandoffDispatchID,
+			&i.FirstDispatchedAt,
+			&i.UsageSquadID,
+			&i.DocID,
+			&i.DocThreadID,
+			&i.DocCommentID,
+			&i.TranscriptPurgedAt,
+			&i.TranscriptPurgedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const cancelSupersededStepTasksOnCompletion = `-- name: CancelSupersededStepTasksOnCompletion :many
+WITH current_issue AS (
+    SELECT i.status FROM issue i
+    WHERE i.id = $3
+    FOR SHARE OF i
+)
+UPDATE agent_task_queue q
+SET status = 'cancelled',
+    completed_at = now(),
+    error = $1,
+    failure_reason = $2,
+    prepare_lease_expires_at = NULL,
+    cancelled_by_type = 'system',
+    cancelled_by_id = NULL,
+    cancelled_by_name = NULL
+FROM current_issue
+WHERE q.issue_id = $3
+  AND q.agent_id = $4
+  AND q.id <> $5
+  AND q.status IN ('queued', 'deferred')
+  AND q.context->>'wakeup_id' IS NULL
+  AND (q.trigger_comment_id IS NULL OR q.trigger_kind = 'status_handoff')
+  AND COALESCE(cardinality(q.coalesced_comment_ids), 0) = 0
+  AND (
+      (q.workflow_step IS NOT NULL AND q.workflow_step <> current_issue.status)
+      OR (
+          q.workflow_step IS NULL
+          AND EXISTS (
+              SELECT 1 FROM activity_log a
+              WHERE a.issue_id = $3
+                AND a.action = 'status_changed'
+                AND a.created_at >= q.created_at
+          )
+      )
+  )
+RETURNING q.id, q.agent_id, q.issue_id, q.status, q.priority, q.dispatched_at, q.started_at, q.completed_at, q.result, q.error, q.created_at, q.context, q.runtime_id, q.session_id, q.work_dir, q.trigger_comment_id, q.chat_session_id, q.autopilot_run_id, q.attempt, q.max_attempts, q.parent_task_id, q.failure_reason, q.trigger_summary, q.force_fresh_session, q.is_leader_task, q.wait_reason, q.initiator_user_id, q.handoff_note, q.prepare_lease_expires_at, q.squad_id, q.runtime_mcp_overlay, q.escalation_for_task_id, q.fire_at, q.originator_user_id, q.runtime_connected_apps, q.coalesced_comment_ids, q.delivered_comment_ids, q.chat_input_task_id, q.chat_finalize_deferred_at, q.originator_source, q.delegated_from_task_id, q.retry_of_task_id, q.rerun_of_task_id, q.rule_version_id, q.trigger_evidence_kind, q.trigger_evidence_ref_id, q.accountable_user_id, q.session_rollout_missing, q.retired_session_id, q.quick_actions_disabled, q.regenerate_quick_actions_for, q.branch_name, q.durable_work_dir, q.channel_context_revision, q.comment_thread_id, q.cancelled_by_type, q.cancelled_by_id, q.cancelled_by_name, q.issue_snapshot, q.context_tokens, q.context_window, q.task_kind, q.compact_reason, q.compact_trigger_tokens, q.workflow_step, q.claimed_model, q.chat_compaction_epoch, q.preset_name, q.preset_source, q.preset_skips, q.claimed_thinking_level, q.claimed_service_tier, q.claimed_context_args, q.cancel_acked_at, q.stop_unconfirmed_at, q.pull_request_id, q.replacement_released_at, q.stop_hold_issue_wide, q.taint_ids, q.applied_model, q.applied_thinking_level, q.applied_service_tier, q.applied_context_args, q.applied_reported_at, q.external_read, q.purpose, q.cancel_ack_reason, q.source_chat_session_id, q.trigger_kind, q.handoff_dispatch_id, q.first_dispatched_at, q.usage_squad_id, q.doc_id, q.doc_thread_id, q.doc_comment_id, q.transcript_purged_at, q.transcript_purged_by
+`
+
+type CancelSupersededStepTasksOnCompletionParams struct {
+	ErrorMessage    pgtype.Text `json:"error_message"`
+	FailureReason   pgtype.Text `json:"failure_reason"`
+	IssueID         pgtype.UUID `json:"issue_id"`
+	AgentID         pgtype.UUID `json:"agent_id"`
+	CompletedTaskID pgtype.UUID `json:"completed_task_id"`
+}
+
+// CHE-11873: when an issue run completes and the issue's status has
+// transitioned past a queued or deferred task's workflow_step, atomically
+// cancel those superseded duplicate tasks for the same (issue, agent) inside
+// the completion transaction. Excludes wakeup tasks, comment-triggered tasks
+// (preserving @mention follow-ups queued before or after transition), and any
+// task carrying coalesced_comment_ids, while preserving tasks stamped for the
+// current status or created after the latest status transition.
+func (q *Queries) CancelSupersededStepTasksOnCompletion(ctx context.Context, arg CancelSupersededStepTasksOnCompletionParams) ([]AgentTaskQueue, error) {
+	rows, err := q.db.Query(ctx, cancelSupersededStepTasksOnCompletion,
+		arg.ErrorMessage,
+		arg.FailureReason,
+		arg.IssueID,
+		arg.AgentID,
+		arg.CompletedTaskID,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -12306,6 +12487,11 @@ WHERE t.issue_id = m.issue_id AND t.agent_id = m.agent_id AND t.id <> m.id
   AND m.trigger_comment_id IS NOT NULL AND m.trigger_kind IS DISTINCT FROM 'status_handoff'
   AND t.is_leader_task = m.is_leader_task
   AND t.squad_id IS NOT DISTINCT FROM m.squad_id
+  AND (
+      t.workflow_step IS NULL
+      OR m.workflow_step IS NULL
+      OR t.workflow_step = m.workflow_step
+  )
   AND COALESCE(t.context->>'head_sha', '') = COALESCE(m.context->>'head_sha', '')
 ORDER BY (t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff') DESC, t.created_at, t.id
 LIMIT 1
@@ -12683,6 +12869,10 @@ WHERE id = (
           t.status = 'queued'
           OR (t.status = 'deferred' AND t.context->>'channel_issue_media_pending' = 'true')
       )
+      AND (
+          t.workflow_step IS NULL
+          OR t.workflow_step = (SELECT i.status FROM issue i WHERE i.id = t.issue_id)
+      )
       -- Head-scoped (TEN-356, #5914): never fold across HEADs. The physical
       -- unique index is per (issue_id, agent_id, thread), so an insert-race loser can
       -- collide with a pending task stamped for a DIFFERENT head_sha; merging
@@ -12912,6 +13102,10 @@ WHERE id = (
       AND ($14::uuid IS NULL OR t.id = $14::uuid)
       AND t.is_leader_task = ($15::uuid IS NOT NULL)
       AND t.squad_id IS NOT DISTINCT FROM $15::uuid
+      AND (
+          t.workflow_step IS NULL
+          OR t.workflow_step = (SELECT i.status FROM issue i WHERE i.id = t.issue_id)
+      )
       AND (
           COALESCE($16::text, '') = ''
           OR t.context->>'head_sha' = $16::text
