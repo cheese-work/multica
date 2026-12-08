@@ -750,6 +750,7 @@ func init() {
 	issuePullRequestsLinkCmd.Flags().String("output", "table", "Output format: table or json")
 
 	issueChildrenCmd.Flags().String("output", "table", "Output format: table or json")
+	issueChildrenCmd.Flags().Bool("summary", false, "JSON output only: return compact child fields (id, identifier, stage, status, assignee_id, title) instead of full issue objects")
 	issueUrgentOrphansCmd.Flags().String("output", "table", "Output format: table or json")
 	issueChildrenCmd.Flags().Bool("full-id", false, "Show full UUIDs in table output")
 
@@ -1794,6 +1795,7 @@ func runIssueChildren(cmd *cobra.Command, args []string) error {
 
 	// JSON: group by stage so an agent can see, at a glance, how many
 	// sub-issues there are and which stage each belongs to.
+	summary, _ := cmd.Flags().GetBool("summary")
 	type stageGroup struct {
 		Stage  int              `json:"stage"`
 		Total  int              `json:"total"`
@@ -1806,6 +1808,9 @@ func runIssueChildren(cmd *cobra.Command, args []string) error {
 	for _, c := range children {
 		s, ok := childStage(c)
 		if !ok {
+			if summary {
+				c = summarizeChildIssue(c)
+			}
 			unstaged = append(unstaged, c)
 			continue
 		}
@@ -1815,17 +1820,31 @@ func runIssueChildren(cmd *cobra.Command, args []string) error {
 			gi = len(stages) - 1
 			idxByStage[s] = gi
 		}
-		stages[gi].Issues = append(stages[gi].Issues, c)
-		stages[gi].Total++
 		if isTerminalChildIssue(c) {
 			stages[gi].Done++
 		}
+		if summary {
+			c = summarizeChildIssue(c)
+		}
+		stages[gi].Issues = append(stages[gi].Issues, c)
+		stages[gi].Total++
 	}
 	return cli.PrintJSON(os.Stdout, map[string]any{
 		"total":    len(children),
 		"stages":   stages,
 		"unstaged": unstaged,
 	})
+}
+
+func summarizeChildIssue(c map[string]any) map[string]any {
+	return map[string]any{
+		"id":          c["id"],
+		"identifier":  c["identifier"],
+		"stage":       c["stage"],
+		"status":      c["status"],
+		"assignee_id": c["assignee_id"],
+		"title":       c["title"],
+	}
 }
 
 // isTerminalChildIssue reports whether a child issue counts as finished for
