@@ -21,7 +21,7 @@ func TestRunRuntimeBreakerListPrintsBreakers(t *testing.T) {
 	var gotPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.Method + " " + r.URL.Path
-		w.Write([]byte(`{"breakers":[{"provider":"openai","state":"open","failure_count":3,"opened_at":"2026-11-07T05:00:00Z","next_probe_at":"2026-11-07T05:05:00Z"}]}`))
+		w.Write([]byte(`{"breakers":[{"provider":"openai","state":"half_open","failure_count":3,"opened_at":"2026-11-07T05:00:00Z","next_probe_at":"2026-11-07T05:05:00Z","canary_task_id":"task-canary-1"}]}`))
 	}))
 	defer srv.Close()
 
@@ -32,7 +32,7 @@ func TestRunRuntimeBreakerListPrintsBreakers(t *testing.T) {
 	if gotPath != "GET /api/workspaces/ws-123/provider-breakers" {
 		t.Fatalf("request = %q", gotPath)
 	}
-	for _, want := range []string{"openai", "open", "3", "2026-11-07T05:05:00Z"} {
+	for _, want := range []string{"openai", "half_open", "3", "2026-11-07T05:05:00Z", "task-canary-1"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("output missing %q:\n%s", want, out)
 		}

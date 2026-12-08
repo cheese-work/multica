@@ -560,6 +560,25 @@ func (q *Queries) RecordProviderSuccess(ctx context.Context, arg RecordProviderS
 	return result.RowsAffected(), nil
 }
 
+const releaseProviderBreakerCanaryByTasks = `-- name: ReleaseProviderBreakerCanaryByTasks :execrows
+UPDATE provider_breaker
+SET canary_task_id = NULL,
+    next_probe_at = now(),
+    version = version + 1
+WHERE state = 'half_open'
+  AND canary_task_id = ANY($1::uuid[])
+`
+
+// Clears a half_open canary when its task settles via cancellation or non-5xx
+// failure so next_probe_at does not remain locked for the 30m canary deadline.
+func (q *Queries) ReleaseProviderBreakerCanaryByTasks(ctx context.Context, taskIds []pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, releaseProviderBreakerCanaryByTasks, taskIds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const releaseProviderHeldRow = `-- name: ReleaseProviderHeldRow :one
 WITH target AS MATERIALIZED (
     SELECT t.id, (t.context->>'wakeup_id' IS NULL OR (
