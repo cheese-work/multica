@@ -109,7 +109,7 @@ type routeResponse struct {
 	Run           routeRun `json:"run"`
 }
 
-func TestRouteEndpointMovesTheIssueAndWritesOneLabel(t *testing.T) {
+func TestRouteEndpointMovesTheIssueWithoutWritingALabel(t *testing.T) {
 	c := newRouteCase(t)
 
 	resp := c.route(t, routeBody("in_review", nil), nil).Want(http.StatusOK)
@@ -126,20 +126,13 @@ func TestRouteEndpointMovesTheIssueAndWritesOneLabel(t *testing.T) {
 	if !out.Run.Started || out.Run.Refused != "" {
 		t.Fatalf("run = %+v, want started", out.Run)
 	}
-	if n := c.routeRows(t); n != 1 {
-		t.Fatalf("route rows = %d, want 1", n)
+	if n := c.routeRows(t); n != 0 {
+		t.Fatalf("route rows = %d, want 0", n)
 	}
-	var obsID, obsEvent, via, source, observed string
-	dbfx.QueryRow(t, `SELECT id::text, event_id::text, inputs->>'via', decision_source, inputs->>'observed_status' FROM system1_observation WHERE kind = 'route' AND subject_id = $1`, c.issueID).
-		Scan(&obsID, &obsEvent, &via, &source, &observed)
 	var statusChangedID string
 	dbfx.QueryRow(t, `SELECT id::text FROM activity_log WHERE issue_id = $1 AND action = 'status_changed'`, c.issueID).Scan(&statusChangedID)
-	if via != "route" || source != "human" || observed != "in_progress" {
-		t.Fatalf("label via/source/observed = %s/%s/%s, want route/human/in_progress", via, source, observed)
-	}
-	if obsEvent != statusChangedID || out.EventID != statusChangedID || out.ObservationID != obsID {
-		t.Fatalf("ids: label event %s, response event %s / observation %s, status_changed %s, label %s",
-			obsEvent, out.EventID, out.ObservationID, statusChangedID, obsID)
+	if out.EventID != statusChangedID || out.ObservationID != "" {
+		t.Fatalf("response event %s / observation %s, status_changed %s", out.EventID, out.ObservationID, statusChangedID)
 	}
 	var reason, event, confidence string
 	dbfx.QueryRow(t, `SELECT details->>'reason', details->>'event_id', details->>'confidence' FROM activity_log WHERE issue_id = $1 AND action = 'routed'`, c.issueID).
@@ -152,18 +145,27 @@ func TestRouteEndpointMovesTheIssueAndWritesOneLabel(t *testing.T) {
 	}
 }
 
-func TestRouteEndpointRecordsAnAgentCallerAsAgentDecision(t *testing.T) {
+func TestRouteEndpointAgentCallerWritesNoLabel(t *testing.T) {
 	c := newRouteCase(t)
 	caller := c.otherAgent(t)
 
 	headers := c.agentRun(t, caller, "in_progress")
 	c.route(t, routeBody("in_review", nil), headers).Want(http.StatusOK)
 
-	var source, taskID string
-	dbfx.QueryRow(t, `SELECT decision_source, COALESCE(inputs->>'task_id', '') FROM system1_observation WHERE kind = 'route' AND subject_id = $1`, c.issueID).Scan(&source, &taskID)
-	if source != "agent" || taskID != headers["X-Task-ID"] {
-		t.Fatalf("label source/task = %s/%s, want agent/%s", source, taskID, headers["X-Task-ID"])
+	if n := c.routeRows(t); n != 0 {
+		t.Fatalf("route rows = %d, want 0", n)
 	}
+}
+
+func TestRouteEndpointLeavesHistoricalObservationUntouched(t *testing.T) {
+	c := newRouteCase(t)
+	dbfx.Exec(t, `INSERT INTO system1_observation (workspace_id, kind, subject_id, class) VALUES ($1, 'route', $2, 'reversible')`, testWorkspaceID, c.issueID)
+
+	c.route(t, routeBody("in_review", nil), nil).Want(http.StatusOK)
+	if n := c.routeRows(t); n != 1 {
+		t.Fatalf("route rows = %d, want the historical row only", n)
+	}
+	wantReversed(t, c.issueID, false)
 }
 
 func TestRouteEndpointRefusesAnExitTheStepDoesNotAllow(t *testing.T) {
@@ -297,10 +299,10 @@ func TestRouteEndpointCommitsTheMoveWhenTheRunIsRefused(t *testing.T) {
 			if status, _, _ := issueStatusAndAssignee(t, c.issueID); status != "in_review" {
 				t.Fatalf("status = %q, the move must commit", status)
 			}
-			if n := c.routeRows(t); n != 1 {
-				t.Fatalf("route rows = %d, want 1", n)
+			if n := c.routeRows(t); n != 0 {
+				t.Fatalf("route rows = %d, want 0", n)
 			}
-			if out.ObservationID == "" || out.EventID == "" {
+			if out.ObservationID != "" || out.EventID == "" {
 				t.Fatalf("response ids = %+v", out)
 			}
 		})
@@ -348,8 +350,8 @@ func TestRouteEndpointNoStartSkipsTheRunOfTheCaller(t *testing.T) {
 	if status, _, _ := issueStatusAndAssignee(t, c.issueID); status != "in_review" {
 		t.Fatalf("status = %q, want in_review", status)
 	}
-	if n := c.routeRows(t); n != 1 {
-		t.Fatalf("route rows = %d, want 1", n)
+	if n := c.routeRows(t); n != 0 {
+		t.Fatalf("route rows = %d, want 0", n)
 	}
 }
 
@@ -513,15 +515,6 @@ func ownerBody(status, ownerType, ownerID string, over map[string]any) map[strin
 	return body
 }
 
-func (c routeCase) wantOwnerExplicit(t *testing.T, want bool) {
-	t.Helper()
-	var got bool
-	dbfx.QueryRow(t, `SELECT (inputs->>'owner_explicit')::boolean FROM system1_observation WHERE kind = 'route' AND subject_id = $1`, c.issueID).Scan(&got)
-	if got != want {
-		t.Fatalf("label owner_explicit = %v, want %v", got, want)
-	}
-}
-
 func TestRouteEndpointExplicitAgentOwnerReplacesTheWorkflowHandler(t *testing.T) {
 	c := newRouteCase(t)
 	owner := c.otherAgent(t)
@@ -542,7 +535,6 @@ func TestRouteEndpointExplicitAgentOwnerReplacesTheWorkflowHandler(t *testing.T)
 	if out.EventID != statusChangedID {
 		t.Fatalf("event_id = %s, want status_changed %s", out.EventID, statusChangedID)
 	}
-	c.wantOwnerExplicit(t, true)
 }
 
 func TestRouteEndpointExplicitSquadOwnerStartsTheLeader(t *testing.T) {
@@ -558,7 +550,6 @@ func TestRouteEndpointExplicitSquadOwnerStartsTheLeader(t *testing.T) {
 	if runs := pendingStepRuns(t, c.issueID, leader); len(runs) != 1 || !out.Run.Started {
 		t.Fatalf("leader runs = %v, run = %+v, want one started run", runs, out.Run)
 	}
-	c.wantOwnerExplicit(t, true)
 }
 
 func TestRouteEndpointExplicitMemberOwnerStartsNoRun(t *testing.T) {
@@ -572,7 +563,6 @@ func TestRouteEndpointExplicitMemberOwnerStartsNoRun(t *testing.T) {
 	if runs := pendingStepRuns(t, c.issueID, c.handlerID); len(runs) != 0 || out.Run.Started {
 		t.Fatalf("handler runs = %v, run = %+v, want none", runs, out.Run)
 	}
-	c.wantOwnerExplicit(t, true)
 }
 
 func TestRouteEndpointRefusesAnExplicitOwnerTheCallerCannotInvoke(t *testing.T) {
@@ -599,9 +589,8 @@ func TestRouteEndpointRejectsAHalfOwner(t *testing.T) {
 	c.wantNothingWritten(t, "in_progress")
 }
 
-// A route that keeps the status and changes only the owner is allowed; its
-// label has no event id, because no status change happens.
-func TestRouteEndpointOwnerOnlyWritesALabelWithoutAnEvent(t *testing.T) {
+// A route that keeps the status and changes only the owner has no status event.
+func TestRouteEndpointOwnerOnlyWritesNoLabelOrEvent(t *testing.T) {
 	c := newRouteCase(t)
 	owner := c.otherAgent(t)
 	var out routeResponse
@@ -616,13 +605,12 @@ func TestRouteEndpointOwnerOnlyWritesALabelWithoutAnEvent(t *testing.T) {
 	if n := c.activityRows(t, "routed"); n != 1 {
 		t.Fatalf("routed rows = %d, want 1", n)
 	}
-	if n := dbfx.Count(t, `SELECT count(*) FROM system1_observation WHERE kind = 'route' AND subject_id = $1 AND event_id IS NULL`, c.issueID); n != 1 {
-		t.Fatalf("route rows without an event id = %d, want 1", n)
+	if n := c.routeRows(t); n != 0 {
+		t.Fatalf("route rows = %d, want 0", n)
 	}
-	if out.EventID != "" || out.ObservationID == "" {
-		t.Fatalf("event_id = %q, observation_id = %q, want no event and a label", out.EventID, out.ObservationID)
+	if out.EventID != "" || out.ObservationID != "" {
+		t.Fatalf("event_id = %q, observation_id = %q, want neither", out.EventID, out.ObservationID)
 	}
-	c.wantOwnerExplicit(t, true)
 }
 
 func TestRouteEndpointRefusesANoOpWithTheSameOwner(t *testing.T) {
@@ -652,16 +640,13 @@ func TestRouteEndpointNoStartHonoursAnExplicitOwner(t *testing.T) {
 	}
 }
 
-func TestRouteEndpointAgentCallerWithAnExplicitOwnerIsAnAgentDecision(t *testing.T) {
+func TestRouteEndpointAgentCallerWithAnExplicitOwnerWritesNoLabel(t *testing.T) {
 	c := newRouteCase(t)
 	// The seeded handler is the agent other agents may invoke.
 	headers := c.agentRun(t, c.otherAgent(t), "in_progress")
 	c.route(t, ownerBody("in_review", "agent", c.handlerID, nil), headers).Want(http.StatusOK)
 
-	var source string
-	dbfx.QueryRow(t, `SELECT decision_source FROM system1_observation WHERE kind = 'route' AND subject_id = $1`, c.issueID).Scan(&source)
-	if source != "agent" {
-		t.Fatalf("decision_source = %q, want agent", source)
+	if n := c.routeRows(t); n != 0 {
+		t.Fatalf("route rows = %d, want 0", n)
 	}
-	c.wantOwnerExplicit(t, true)
 }
