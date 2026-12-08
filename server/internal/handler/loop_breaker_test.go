@@ -170,3 +170,46 @@ func TestLoopBreakerNoticeUsesHandlerIDWhenAgentIsMissing(t *testing.T) {
 		t.Fatalf("notice does not identify the missing handler by ID: %q", body)
 	}
 }
+
+func TestLoopBreakerGroupedRunawayOffAndWarn(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	t.Run("run_guards.runaway=off admits 6th run", func(t *testing.T) {
+		c := loopCase(t, 5135007)
+		dbfx.Exec(t, `UPDATE workspace SET settings=COALESCE(settings,'{}') || '{"run_guards":{"runaway":"off"}}'::jsonb WHERE id=$1`, testWorkspaceID)
+		seedRuns(t, c, c.agentID, 5, 10*time.Minute)
+		if err := c.enqueue(t); err != nil {
+			t.Fatalf("off mode refused run: %v", err)
+		}
+		if got := c.status(t); got != "in_progress" {
+			t.Fatalf("status = %s, want in_progress", got)
+		}
+	})
+	t.Run("run_guards.runaway=warn admits 6th run and warns without blocking", func(t *testing.T) {
+		c := loopCase(t, 5135008)
+		dbfx.Exec(t, `UPDATE workspace SET settings=COALESCE(settings,'{}') || '{"run_guards":{"runaway":"warn"}}'::jsonb WHERE id=$1`, testWorkspaceID)
+		seedRuns(t, c, c.agentID, 5, 10*time.Minute)
+		events := make(chan service.LoopBreakerTripped, 1)
+		service.SetOnLoopBreakerTripped(func(_ context.Context, e service.LoopBreakerTripped) { events <- e })
+		t.Cleanup(func() { service.SetOnLoopBreakerTripped(testHandler.onLoopBreakerTripped) })
+		if err := c.enqueue(t); err != nil {
+			t.Fatalf("warn mode refused run: %v", err)
+		}
+		select {
+		case e := <-events:
+			if !e.Warn {
+				t.Fatal("expected Warn=true event")
+			}
+			testHandler.onLoopBreakerTripped(context.Background(), e)
+		case <-time.After(5 * time.Second):
+			t.Fatal("no loop-breaker warn event")
+		}
+		if got := c.status(t); got != "in_progress" {
+			t.Fatalf("warn mode changed issue status to %s, want in_progress", got)
+		}
+		if n := c.loopNotices(t); n != 1 {
+			t.Fatalf("loop-breaker warn comments = %d, want 1", n)
+		}
+	})
+}

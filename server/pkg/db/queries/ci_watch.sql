@@ -31,8 +31,14 @@ ON CONFLICT (workspace_id, subject_id) WHERE kind = 'ci_event' DO NOTHING;
 -- makes a rolling upgrade and a binary rollback lossless.
 INSERT INTO ci_event (workspace_id, subject_id, class, decision_source, inputs,
     predicted_key, predicted_confidence, predicted_precedents, predicted_at, choice_key)
-VALUES ($1, $2, $3, 'rule', $4, $5, $6, $7,
-    CASE WHEN $5 IS NOT NULL THEN clock_timestamp() END, sqlc.arg('choice_key')::text)
+VALUES (
+    $1, $2, $3, 'rule', $4,
+    sqlc.narg('predicted_key')::text,
+    sqlc.narg('predicted_confidence')::real,
+    sqlc.narg('predicted_precedents')::int,
+    CASE WHEN sqlc.narg('predicted_key')::text IS NOT NULL THEN clock_timestamp() END,
+    sqlc.arg('choice_key')::text
+)
 ON CONFLICT (workspace_id, subject_id) DO NOTHING;
 
 -- name: LockWorkspaceForCIWrite :one

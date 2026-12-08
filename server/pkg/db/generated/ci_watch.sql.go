@@ -52,8 +52,14 @@ func (q *Queries) CIWatchNewerRuns(ctx context.Context, arg CIWatchNewerRunsPara
 const createCIEvent = `-- name: CreateCIEvent :execrows
 INSERT INTO ci_event (workspace_id, subject_id, class, decision_source, inputs,
     predicted_key, predicted_confidence, predicted_precedents, predicted_at, choice_key)
-VALUES ($1, $2, $3, 'rule', $4, $5, $6, $7,
-    CASE WHEN $5 IS NOT NULL THEN clock_timestamp() END, $8::text)
+VALUES (
+    $1, $2, $3, 'rule', $4,
+    $5::text,
+    $6::real,
+    $7::int,
+    CASE WHEN $5::text IS NOT NULL THEN clock_timestamp() END,
+    $8::text
+)
 ON CONFLICT (workspace_id, subject_id) DO NOTHING
 `
 

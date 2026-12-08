@@ -278,7 +278,10 @@ func (q *Queries) ListIdleStartedGuardIssues(ctx context.Context, arg ListIdleSt
 
 const listIdleStartedGuardWorkspaces = `-- name: ListIdleStartedGuardWorkspaces :many
 SELECT id, settings FROM workspace
-WHERE settings -> 'idle_started_guard' ->> 'mode' IN ('shadow', 'act')
+WHERE COALESCE(
+  NULLIF(settings -> 'run_guards' ->> 'stall', ''),
+  settings -> 'idle_started_guard' ->> 'mode'
+) IN ('warn', 'shadow', 'block', 'act')
 `
 
 type ListIdleStartedGuardWorkspacesRow struct {

@@ -1,6 +1,9 @@
 -- name: ListIdleStartedGuardWorkspaces :many
 SELECT id, settings FROM workspace
-WHERE settings -> 'idle_started_guard' ->> 'mode' IN ('shadow', 'act');
+WHERE COALESCE(
+  NULLIF(settings -> 'run_guards' ->> 'stall', ''),
+  settings -> 'idle_started_guard' ->> 'mode'
+) IN ('warn', 'shadow', 'block', 'act');
 
 -- name: ListIdleStartedGuardIssues :many
 -- Main scan. idle_since is the newest human or agent signal on the issue; system

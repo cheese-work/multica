@@ -52,3 +52,34 @@ func TestEffectivePathUsesLegacyOnlyWhenSiblingIsAbsent(t *testing.T) {
 		t.Fatalf("grouped mode = %q, %v", got, err)
 	}
 }
+
+func TestEffectiveStallMappingMatrix(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		settings string
+		actMode  Mode
+		want     Mode
+		wantOK   bool
+		wantErr  bool
+	}{
+		{name: "absent", settings: `{"idle_started_guard":{"mode":"act"}}`, actMode: Block, wantOK: false},
+		{name: "off", settings: `{"run_guards":{"stall":"off"}}`, actMode: Block, want: Off, wantOK: true},
+		{name: "warn for block guard", settings: `{"run_guards":{"stall":"warn"}}`, actMode: Block, want: Warn, wantOK: true},
+		{name: "warn for idle act guard", settings: `{"run_guards":{"stall":"warn"}}`, actMode: Act, want: Mode("shadow"), wantOK: true},
+		{name: "block for block guard", settings: `{"run_guards":{"stall":"block"}}`, actMode: Block, want: Block, wantOK: true},
+		{name: "block for idle act guard", settings: `{"run_guards":{"stall":"block"}}`, actMode: Act, want: Act, wantOK: true},
+		{name: "act for block guard", settings: `{"run_guards":{"stall":"act"}}`, actMode: Block, want: Block, wantOK: true},
+		{name: "act for idle act guard", settings: `{"run_guards":{"stall":"act"}}`, actMode: Act, want: Act, wantOK: true},
+		{name: "invalid", settings: `{"run_guards":{"stall":"bogus"}}`, actMode: Block, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok, err := EffectiveStall([]byte(tc.settings), tc.actMode)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr=%v", err, tc.wantErr)
+			}
+			if ok != tc.wantOK || got != tc.want {
+				t.Fatalf("got (%q, %v), want (%q, %v)", got, ok, tc.want, tc.wantOK)
+			}
+		})
+	}
+}

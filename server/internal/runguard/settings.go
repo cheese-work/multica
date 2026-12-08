@@ -183,3 +183,30 @@ func Effective(settings []byte, groupKey, legacyKey string, fallback Mode) (Mode
 	}
 	return Legacy(settings, legacyKey, fallback)
 }
+
+// EffectiveStall resolves run_guards.stall when explicitly configured, mapping
+// "block"/"act" to actMode ("block" or "act") and "warn" to "shadow" when
+// actMode is "act". Returns ok=false when run_guards.stall is absent so each
+// legacy stall guard keeps its historical default and settings key.
+func EffectiveStall(settings []byte, actMode Mode) (Mode, bool, error) {
+	m, err := Parse(settings)
+	if err != nil {
+		return "", false, err
+	}
+	if !m.HasStall {
+		return "", false, nil
+	}
+	switch m.Stall {
+	case Off:
+		return Off, true, nil
+	case Warn:
+		if actMode == Act {
+			return Mode("shadow"), true, nil
+		}
+		return Warn, true, nil
+	case Block, Act:
+		return actMode, true, nil
+	default:
+		return "", false, fmt.Errorf("run_guards.stall has an invalid mode %q", m.Stall)
+	}
+}
