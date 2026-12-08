@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -45,23 +46,102 @@ type daemonGitHubTokenMinter interface {
 
 type githubAppDaemonTokenMinter struct{}
 
+const (
+	mintStageNewMinter         = "new_minter"
+	mintStageMint              = "mint"
+	mintStageMintScope         = "mint_scope"
+	mintStageRepoFullName      = "repo_full_name"
+	mintStageRepoNotConfigured = "repo_not_configured"
+	mintStageAppLogin          = "app_login"
+)
+
+type daemonMintError struct {
+	stage          string
+	upstreamOp     string
+	upstreamStatus int
+}
+
+func (e *daemonMintError) Error() string {
+	return "daemon github token mint failed at stage " + e.stage
+}
+
+func (e *daemonMintError) refusalMessage() string {
+	switch {
+	case e.upstreamStatus > 0 && e.upstreamOp != "":
+		return fmt.Sprintf("GitHub App token mint failed (mint_stage=%s, upstream_op=%s, upstream_status=%d)", e.stage, e.upstreamOp, e.upstreamStatus)
+	case e.upstreamStatus > 0:
+		return fmt.Sprintf("GitHub App token mint failed (mint_stage=%s, upstream_status=%d)", e.stage, e.upstreamStatus)
+	case e.upstreamOp != "":
+		return fmt.Sprintf("GitHub App token mint failed (mint_stage=%s, upstream_op=%s)", e.stage, e.upstreamOp)
+	default:
+		return fmt.Sprintf("GitHub App token mint failed (mint_stage=%s)", e.stage)
+	}
+}
+
+func sanitizeUpstreamOp(op string) string {
+	switch op {
+	case "mint", "mint scope", "mint scope; revoke failed, token may be live", "repository identity", "app identity":
+		return op
+	default:
+		return "unknown"
+	}
+}
+
+func wrapDaemonMintErr(stage string, err error) *daemonMintError {
+	out := &daemonMintError{stage: stage}
+	var up *mint.UpstreamError
+	if errors.As(err, &up) && up != nil {
+		out.upstreamOp = sanitizeUpstreamOp(up.Op)
+		out.upstreamStatus = up.Status
+		if stage == mintStageMint && strings.HasPrefix(up.Op, "mint scope") {
+			out.stage = mintStageMintScope
+		}
+	}
+	return out
+}
+
+func classifyDaemonMintError(err error) *daemonMintError {
+	var dm *daemonMintError
+	if errors.As(err, &dm) && dm != nil {
+		return dm
+	}
+	var up *mint.UpstreamError
+	if errors.As(err, &up) && up != nil {
+		stage := mintStageMint
+		switch {
+		case strings.HasPrefix(up.Op, "mint scope"):
+			stage = mintStageMintScope
+		case up.Op == "repository identity":
+			stage = mintStageRepoFullName
+		case up.Op == "app identity":
+			stage = mintStageAppLogin
+		}
+		return &daemonMintError{
+			stage:          stage,
+			upstreamOp:     sanitizeUpstreamOp(up.Op),
+			upstreamStatus: up.Status,
+		}
+	}
+	return &daemonMintError{stage: mintStageMint}
+}
+
 func (githubAppDaemonTokenMinter) Mint(ctx context.Context, installationID, repositoryID int64, permissions mint.Permissions, configuredRepos []string) (daemonGitHubToken, error) {
 	minter, err := mint.NewGitHubMinter(mint.GitHubConfig{
 		BaseURL: githubAPIBase, AppID: strings.TrimSpace(os.Getenv("GITHUB_APP_ID")),
 		InstallationID: installationID, PrivateKeyPEM: []byte(strings.TrimSpace(os.Getenv("GITHUB_APP_PRIVATE_KEY"))),
 	})
 	if err != nil {
-		return daemonGitHubToken{}, err
+		return daemonGitHubToken{}, &daemonMintError{stage: mintStageNewMinter}
 	}
 	token, err := minter.Mint(ctx, repositoryID, permissions)
 	if err != nil {
-		return daemonGitHubToken{}, err
+		return daemonGitHubToken{}, wrapDaemonMintErr(mintStageMint, err)
 	}
 	revoke := func() { _ = minter.Revoke(ctx, token.Value) }
 	fullName, err := minter.RepositoryFullName(ctx, token.Value, repositoryID)
 	if err != nil {
 		revoke()
-		return daemonGitHubToken{}, err
+		return daemonGitHubToken{}, wrapDaemonMintErr(mintStageRepoFullName, err)
 	}
 	configured := false
 	for _, repo := range configuredRepos {
@@ -72,12 +152,12 @@ func (githubAppDaemonTokenMinter) Mint(ctx context.Context, installationID, repo
 	}
 	if !configured {
 		revoke()
-		return daemonGitHubToken{}, errors.New("repository is not configured in workspace")
+		return daemonGitHubToken{}, &daemonMintError{stage: mintStageRepoNotConfigured}
 	}
 	botLogin, err := minter.AppLogin(ctx)
 	if err != nil {
 		revoke()
-		return daemonGitHubToken{}, err
+		return daemonGitHubToken{}, wrapDaemonMintErr(mintStageAppLogin, err)
 	}
 	return daemonGitHubToken{Value: token.Value, ExpiresAt: token.ExpiresAt, BotLogin: botLogin, RepoName: fullName}, nil
 }
@@ -87,10 +167,23 @@ func (h *Handler) RequestDaemonGitHubToken(w http.ResponseWriter, r *http.Reques
 	repoID := int64(0)
 	outcome := "refused"
 	tokenHash := ""
+	mintStage := ""
+	upstreamOp := ""
+	upstreamStatus := 0
+	skippedInstallations := -1
 	defer func() {
 		attrs := []any{"task_id", taskID, "repo_id", repoID, "outcome", outcome}
 		if tokenHash != "" {
 			attrs = append(attrs, "token_sha256_prefix", tokenHash)
+		}
+		if skippedInstallations >= 0 {
+			attrs = append(attrs, "skipped_installations", skippedInstallations)
+		}
+		if mintStage != "" {
+			attrs = append(attrs, "mint_stage", mintStage, "upstream_status", upstreamStatus)
+			if upstreamOp != "" {
+				attrs = append(attrs, "upstream_op", upstreamOp)
+			}
 		}
 		slog.InfoContext(r.Context(), "daemon GitHub token request", attrs...)
 	}()
@@ -176,8 +269,11 @@ func (h *Handler) RequestDaemonGitHubToken(w http.ResponseWriter, r *http.Reques
 	}
 	var token daemonGitHubToken
 	var minted bool
+	skippedInstallations = 0
+	var lastMintErr *daemonMintError
 	for _, installation := range installations {
 		if !workspaceHasGitHubOwner(configuredRepos, installation.AccountLogin) || !h.githubInstallationAllowed(installation) {
+			skippedInstallations++
 			continue
 		}
 		candidate, mintErr := minter.Mint(r.Context(), installation.InstallationID, repoID, mint.Permissions(req.Permissions), configuredRepos)
@@ -186,9 +282,17 @@ func (h *Handler) RequestDaemonGitHubToken(w http.ResponseWriter, r *http.Reques
 			minted = true
 			break
 		}
+		lastMintErr = classifyDaemonMintError(mintErr)
 	}
 	if !minted {
-		refuse("no allowed GitHub App installation covers the configured repository; connect or select the matching workspace installation")
+		if lastMintErr != nil {
+			mintStage = lastMintErr.stage
+			upstreamOp = lastMintErr.upstreamOp
+			upstreamStatus = lastMintErr.upstreamStatus
+			refuse(lastMintErr.refusalMessage())
+			return
+		}
+		refuse(fmt.Sprintf("no allowed GitHub App installation covers the configured repository (skipped_installations=%d); connect or select the matching workspace installation", skippedInstallations))
 		return
 	}
 	sum := sha256.Sum256([]byte(token.Value.Reveal()))
