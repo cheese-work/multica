@@ -478,10 +478,12 @@ func (h *Handler) SetIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if err := service.PreserveRunBudgetOnWorkflowSwitch(ctx, qtx, issue, beforeDef, next); err != nil {
-		slog.Warn("set issue workflow: preserve run budget", append(logger.RequestAttrs(r), "error", err)...)
-		writeError(w, http.StatusInternalServerError, "failed to set workflow")
-		return
+	if !isInteractiveRequest(r) && strings.TrimSpace(req.DecisionID) == "" {
+		if err := service.PreserveRunBudgetOnWorkflowSwitch(ctx, qtx, issue, beforeDef, next); err != nil {
+			slog.Warn("set issue workflow: preserve run budget", append(logger.RequestAttrs(r), "error", err)...)
+			writeError(w, http.StatusInternalServerError, "failed to set workflow")
+			return
+		}
 	}
 	updated, err := qtx.SetIssueWorkflow(ctx, db.SetIssueWorkflowParams{ID: issue.ID, WorkspaceID: issue.WorkspaceID, WorkflowID: target})
 	if err != nil {

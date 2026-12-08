@@ -678,6 +678,96 @@ func TestSetIssueWorkflowAgentNonWideningSucceedsAndAudits(t *testing.T) {
 			t.Fatalf("created workflow_id = %v, want %s", created.WorkflowID, f.pilotWF.ID)
 		}
 	})
+
+	// CHE-11864 R1 F1: runtime-owner (workspace admin) task_token is the live X99 production path.
+	t.Run("admin-owned task_token binds approved non-widening workflow without card and preserves balance", func(t *testing.T) {
+		issueID := dbfx.Issue(t, "admin agent pilot "+workflowTestSuffix(), testutil.Cols{
+			"project_id": f.projectID, "status": "in_progress",
+			"assignee_type": "agent", "assignee_id": f.authorAgent,
+		})
+		for range 3 {
+			taskID := dbfx.Task(t, f.authorAgent, testutil.Cols{
+				"issue_id": issueID, "status": "completed", "runtime_id": testRuntimeID,
+			})
+			dbfx.Exec(t, `UPDATE agent_task_queue SET created_at = now() - interval '30 minutes' WHERE id = $1`, taskID)
+		}
+		if _, err := service.OpenRunBudgetWindow(context.Background(), testHandler.Queries, util.MustParseUUID(issueID)); err != nil {
+			t.Fatal(err)
+		}
+		beforeBal := dbfx.Count(t, `SELECT COALESCE(SUM(runs_delta), 0) FROM issue_run_budget_entry WHERE issue_id = $1`, issueID)
+		if beforeBal != 22 {
+			t.Fatalf("setup balance = %d, want 22", beforeBal)
+		}
+
+		req := withURLParam(newRequest("PUT", "/api/issues/"+issueID+"/workflow", map[string]any{"workflow_id": f.pilotWF.ID}), "id", issueID)
+		req.Header.Set("X-User-ID", testUserID)
+		req.Header.Set("X-Actor-Source", "task_token")
+		req.Header.Set("X-Agent-ID", f.agentID)
+		testutil.Call(t, testHandler.SetIssueWorkflow, req).Want(http.StatusOK)
+
+		if got := issueOverride(t, issueID); got != f.pilotWF.ID {
+			t.Fatalf("override = %q, want %q", got, f.pilotWF.ID)
+		}
+		if got := pendingWorkflowSetActions(t, issueID); got != 0 {
+			t.Fatalf("pending issue.workflow.set cards = %d, want 0", got)
+		}
+		if _, err := service.OpenRunBudgetWindow(context.Background(), testHandler.Queries, util.MustParseUUID(issueID)); err != nil {
+			t.Fatal(err)
+		}
+		afterBal := dbfx.Count(t, `SELECT COALESCE(SUM(runs_delta), 0) FROM issue_run_budget_entry WHERE issue_id = $1`, issueID)
+		if afterBal != 22 {
+			t.Fatalf("balance after admin-agent non-widening switch = %d, want 22 (no free runs)", afterBal)
+		}
+	})
+
+	t.Run("admin-owned task_token creates issue with approved non-widening workflow without card", func(t *testing.T) {
+		req := newRequest("POST", "/api/issues?workspace_id="+testWorkspaceID, map[string]any{
+			"title":       "admin agent create pilot " + workflowTestSuffix(),
+			"project_id":  f.projectID,
+			"workflow_id": f.pilotWF.ID,
+			"status":      "todo",
+		})
+		req.Header.Set("X-User-ID", testUserID)
+		req.Header.Set("X-Actor-Source", "task_token")
+		req.Header.Set("X-Agent-ID", f.agentID)
+		var created struct {
+			ID         string  `json:"id"`
+			WorkflowID *string `json:"workflow_id"`
+		}
+		testutil.Call(t, testHandler.CreateIssue, req).Want(http.StatusCreated).JSON(&created)
+		t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM issue WHERE id = $1`, created.ID) })
+		if created.WorkflowID == nil || *created.WorkflowID != f.pilotWF.ID {
+			t.Fatalf("created workflow_id = %v, want %s", created.WorkflowID, f.pilotWF.ID)
+		}
+		if got := pendingWorkflowSetActions(t, created.ID); got != 0 {
+			t.Fatalf("pending issue.workflow.set cards = %d, want 0", got)
+		}
+	})
+
+	// CHE-11864 R1 F2: interactive admin switch keeps prior fresh-window behavior.
+	t.Run("interactive admin switch keeps prior fresh budget window behavior", func(t *testing.T) {
+		issueID := dbfx.Issue(t, "interactive fresh window "+workflowTestSuffix(), testutil.Cols{
+			"project_id": f.projectID, "status": "in_progress",
+			"assignee_type": "agent", "assignee_id": f.authorAgent,
+		})
+		for range 3 {
+			taskID := dbfx.Task(t, f.authorAgent, testutil.Cols{
+				"issue_id": issueID, "status": "completed", "runtime_id": testRuntimeID,
+			})
+			dbfx.Exec(t, `UPDATE agent_task_queue SET created_at = now() - interval '30 minutes' WHERE id = $1`, taskID)
+		}
+		if _, err := service.OpenRunBudgetWindow(context.Background(), testHandler.Queries, util.MustParseUUID(issueID)); err != nil {
+			t.Fatal(err)
+		}
+		putIssueWorkflow(t, issueID, f.pilotWF.ID).Want(http.StatusOK)
+		if _, err := service.OpenRunBudgetWindow(context.Background(), testHandler.Queries, util.MustParseUUID(issueID)); err != nil {
+			t.Fatal(err)
+		}
+		afterBal := dbfx.Count(t, `SELECT COALESCE(SUM(runs_delta), 0) FROM issue_run_budget_entry WHERE issue_id = $1`, issueID)
+		if afterBal != 47 {
+			t.Fatalf("interactive switch balance = %d, want 47 (fresh window preserved)", afterBal)
+		}
+	})
 }
 
 func TestSetIssueWorkflowAgentNonWideningRefusals(t *testing.T) {
