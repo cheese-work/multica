@@ -2900,6 +2900,47 @@ WHERE agent_task_queue.id = $1
   )
 RETURNING *;
 
+-- name: CancelSupersededStepTasksOnCompletion :many
+-- CHE-11873: when an issue run completes and the issue's status has
+-- transitioned past a queued or deferred task's workflow_step, atomically
+-- cancel those superseded duplicate tasks for the same (issue, agent) inside
+-- the completion transaction. Excludes wakeup tasks (which have their own
+-- retirement rules) and preserves any task stamped for the current status or
+-- created after the latest status transition.
+WITH current_issue AS (
+    SELECT i.status FROM issue i
+    WHERE i.id = @issue_id
+    FOR SHARE OF i
+)
+UPDATE agent_task_queue q
+SET status = 'cancelled',
+    completed_at = now(),
+    error = @error_message,
+    failure_reason = @failure_reason,
+    prepare_lease_expires_at = NULL,
+    cancelled_by_type = 'system',
+    cancelled_by_id = NULL,
+    cancelled_by_name = NULL
+FROM current_issue
+WHERE q.issue_id = @issue_id
+  AND q.agent_id = @agent_id
+  AND q.id <> @completed_task_id
+  AND q.status IN ('queued', 'deferred')
+  AND q.context->>'wakeup_id' IS NULL
+  AND (
+      (q.workflow_step IS NOT NULL AND q.workflow_step <> current_issue.status)
+      OR (
+          q.workflow_step IS NULL
+          AND EXISTS (
+              SELECT 1 FROM activity_log a
+              WHERE a.issue_id = @issue_id
+                AND a.action = 'status_changed'
+                AND a.created_at >= q.created_at
+          )
+      )
+  )
+RETURNING q.*;
+
 -- name: HasPendingTaskForIssueAndAgentInThread :one
 -- Same pending/head rules as HasPendingTaskForIssueAndAgent, scoped to one
 -- root comment and all descendants. NULL selects assignment-level work.
@@ -3062,6 +3103,10 @@ WHERE id = (
           t.status = 'queued'
           OR (t.status = 'deferred' AND t.context->>'channel_issue_media_pending' = 'true')
       )
+      AND (
+          t.workflow_step IS NULL
+          OR t.workflow_step = (SELECT i.status FROM issue i WHERE i.id = t.issue_id)
+      )
       -- Head-scoped (TEN-356, #5914): never fold across HEADs. The physical
       -- unique index is per (issue_id, agent_id, thread), so an insert-race loser can
       -- collide with a pending task stamped for a DIFFERENT head_sha; merging
@@ -3120,6 +3165,10 @@ WHERE id = (
       AND t.is_leader_task = (sqlc.narg('squad_id')::uuid IS NOT NULL)
       AND t.squad_id IS NOT DISTINCT FROM sqlc.narg('squad_id')::uuid
       AND (
+          t.workflow_step IS NULL
+          OR t.workflow_step = (SELECT i.status FROM issue i WHERE i.id = t.issue_id)
+      )
+      AND (
           COALESCE(sqlc.narg('head_sha')::text, '') = ''
           OR t.context->>'head_sha' = sqlc.narg('head_sha')::text
       )
@@ -3160,6 +3209,10 @@ WHERE id = (
       )
       AND t.is_leader_task = (sqlc.narg('squad_id')::uuid IS NOT NULL)
       AND t.squad_id IS NOT DISTINCT FROM sqlc.narg('squad_id')::uuid
+      AND (
+          t.workflow_step IS NULL
+          OR t.workflow_step = (SELECT i.status FROM issue i WHERE i.id = t.issue_id)
+      )
       AND (
           COALESCE(sqlc.narg('head_sha')::text, '') = ''
           OR t.context->>'head_sha' = sqlc.narg('head_sha')::text
@@ -3231,6 +3284,11 @@ WHERE t.issue_id = m.issue_id AND t.agent_id = m.agent_id AND t.id <> m.id
   AND m.trigger_comment_id IS NOT NULL AND m.trigger_kind IS DISTINCT FROM 'status_handoff'
   AND t.is_leader_task = m.is_leader_task
   AND t.squad_id IS NOT DISTINCT FROM m.squad_id
+  AND (
+      t.workflow_step IS NULL
+      OR m.workflow_step IS NULL
+      OR t.workflow_step = m.workflow_step
+  )
   AND COALESCE(t.context->>'head_sha', '') = COALESCE(m.context->>'head_sha', '')
 ORDER BY (t.trigger_comment_id IS NULL OR t.trigger_kind = 'status_handoff') DESC, t.created_at, t.id
 LIMIT 1

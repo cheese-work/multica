@@ -6571,6 +6571,12 @@ func (s *TaskService) CompleteTaskWithTransition(ctx context.Context, taskID pgt
 // context window, as the daemon measured them. nil means unknown.
 type RunContext struct{ Tokens, Window int64 }
 
+// FailureReasonSupersededByCompletedStep marks a queued or deferred duplicate
+// task cancelled atomically when an in-flight run for the same (issue, agent)
+// completes after the issue's status has transitioned past that task's step
+// (CHE-11873).
+const FailureReasonSupersededByCompletedStep = "superseded_by_completed_step"
+
 // CompleteTaskWithRunContext is CompleteTaskWithTransition that also records
 // the run's context size in the same terminal transaction. A context that
 // cannot be trusted (nil, negative tokens, non-positive window) is stored as
@@ -6591,6 +6597,7 @@ func (s *TaskService) CompleteTaskWithRunContext(ctx context.Context, taskID pgt
 	// transaction as the reply and announced only after the commit.
 	var dmNotified *dmnotify.Notified
 	var queuedChat []db.AgentTaskQueue
+	var superseded []db.AgentTaskQueue
 	if err := s.runInTx(ctx, func(qtx *db.Queries) error {
 		if err := lockChatSessionForTaskWrite(ctx, qtx, taskID); err != nil {
 			return err
@@ -6619,9 +6626,28 @@ func (s *TaskService) CompleteTaskWithRunContext(ctx context.Context, taskID pgt
 			return err
 		}
 
+		// CHE-11873: atomically cancel queued/deferred duplicate runs for the
+		// same (issue, agent) that were enqueued for a superseded step/status
+		// before settling terminal obligations.
+		if t.IssueID.Valid && t.AgentID.Valid {
+			superseded, err = qtx.CancelSupersededStepTasksOnCompletion(ctx, db.CancelSupersededStepTasksOnCompletionParams{
+				ErrorMessage:    pgtype.Text{String: "superseded by completed step", Valid: true},
+				FailureReason:   pgtype.Text{String: FailureReasonSupersededByCompletedStep, Valid: true},
+				IssueID:         t.IssueID,
+				AgentID:         t.AgentID,
+				CompletedTaskID: t.ID,
+			})
+			if err != nil {
+				return fmt.Errorf("cancel superseded step tasks: %w", err)
+			}
+		}
+
 		// Atomic with the status flip: a crash between the two would leave a
 		// finished obligation looking pending forever.
-		queuedChat, err = settleTerminalTaskState(ctx, qtx, t)
+		settledTasks := make([]db.AgentTaskQueue, 0, 1+len(superseded))
+		settledTasks = append(settledTasks, t)
+		settledTasks = append(settledTasks, superseded...)
+		queuedChat, err = settleTerminalTaskState(ctx, qtx, settledTasks...)
 		if err != nil {
 			return err
 		}
@@ -6721,6 +6747,20 @@ func (s *TaskService) CompleteTaskWithRunContext(ctx context.Context, taskID pgt
 	s.publishRequeuedChatTasks(ctx, queuedChat)
 	slog.Info("task completed", "task_id", util.UUIDToString(task.ID), "issue_id", util.UUIDToString(task.IssueID))
 	s.captureTaskCompleted(ctx, task)
+	for _, cancelled := range superseded {
+		slog.Info("task cancelled: superseded by completed step",
+			"task_id", util.UUIDToString(cancelled.ID),
+			"completed_task_id", util.UUIDToString(task.ID),
+			"issue_id", util.UUIDToString(cancelled.IssueID),
+			"agent_id", util.UUIDToString(cancelled.AgentID),
+			"workflow_step", cancelled.WorkflowStep.String,
+			"failure_reason", FailureReasonSupersededByCompletedStep,
+		)
+		s.captureTaskCancelled(ctx, cancelled)
+		s.broadcastTaskEvent(ctx, protocol.EventTaskCancelled, cancelled, map[string]any{
+			"failure_reason": FailureReasonSupersededByCompletedStep,
+		})
+	}
 
 	// Invariant: every completed issue task must have at least one agent
 	// comment on the issue, so the user always sees something when a run
