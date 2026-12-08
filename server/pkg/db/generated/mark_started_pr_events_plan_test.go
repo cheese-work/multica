@@ -59,7 +59,7 @@ func seedMarkStartedPlan(ctx context.Context, t *testing.T, tx pgx.Tx) string {
 		`INSERT INTO issue_wakeup_receipt (id, wakeup_id, revision, event_key, event_type, payload, task_id, processed_at)
 		 SELECT gen_random_uuid(), w.id, 1, 'k' || k, 'pr.event',
 		        jsonb_build_object('event_id', (SELECT e.id::text FROM issue_pr_event e WHERE e.issue_id = i.id), 'head_sha', 'h' || i.g, 'repo_owner', 'acme', 'repo_name', 'widget', 'pr_number', i.g::text,
-		                           'detail', (SELECT string_agg(md5(random()::text || g), '') FROM generate_series(1, 45) g WHERE k > 0)),
+		                           'detail', repeat('x', 1440)),
 		        NULL, now()
 		 FROM issue_wakeup w
 		 JOIN plan_issue i ON i.id = w.issue_id AND w.system_rule = 'pr_needs_attention'
@@ -68,7 +68,7 @@ func seedMarkStartedPlan(ctx context.Context, t *testing.T, tx pgx.Tx) string {
 		`INSERT INTO issue_wakeup_receipt (id, wakeup_id, revision, event_key, event_type, payload, task_id, processed_at)
 		 SELECT gen_random_uuid(), w.id, 1, 'k' || k, 'pr.checks_failed',
 		        jsonb_build_object('head_sha', 'z' || k, 'repo_owner', 'acme', 'repo_name', 'widget', 'pr_number', '1',
-		                           'detail', (SELECT string_agg(md5(random()::text || g), '') FROM generate_series(1, 45) g WHERE k > 0)),
+		                           'detail', repeat('x', 1440)),
 		        (SELECT id FROM plan_task), now()
 		 FROM issue_wakeup w, generate_series(1, $5::int) k
 		 WHERE w.workspace_id = $1::uuid AND w.system_rule = 'pr_checks_failed'`,
