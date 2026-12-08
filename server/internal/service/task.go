@@ -62,7 +62,12 @@ type TaskService struct {
 	PollStats *ClaimPollStats
 	Analytics analytics.Client
 	Metrics   *obsmetrics.BusinessMetrics
-	Wakeup    TaskWakeupNotifier
+	// LoadSmoothing tracks the per-lab trailing 60m token window and calibrated
+	// band decisions independently of Metrics so deployments with METRICS_ADDR=""
+	// still evaluate and persist durable rollups. Zero-value safe via loadSmoothingTracker().
+	LoadSmoothing        *obsmetrics.LoadSmoothingTracker
+	defaultLoadSmoothing obsmetrics.LoadSmoothingTracker
+	Wakeup               TaskWakeupNotifier
 	// RecoveryClaims is the one claim store every automatic retry writer
 	// claims through before it dispatches (CHE-1126 Layer 2, CHE-4568). Nil
 	// leaves the writers unclaimed, as in isolated test services.
@@ -428,7 +433,7 @@ func NewTaskService(q *db.Queries, tx TxStarter, hub *realtime.Hub, bus *events.
 	if len(wakeups) > 0 {
 		wakeup = wakeups[0]
 	}
-	svc := &TaskService{Queries: q, TxStarter: tx, Hub: hub, Bus: bus, Wakeup: wakeup, PollStats: NewClaimPollStats()}
+	svc := &TaskService{Queries: q, TxStarter: tx, Hub: hub, Bus: bus, Wakeup: wakeup, PollStats: NewClaimPollStats(), LoadSmoothing: obsmetrics.NewLoadSmoothingTracker()}
 	// CHE-5594: without a facts source every merge_eligibility rule stays pending.
 	if tx != nil {
 		svc.MergeFacts = &StoredMergeFacts{Tx: tx, Queries: q}
@@ -1153,12 +1158,20 @@ func (s *TaskService) CaptureTaskUsage(ctx context.Context, task db.AgentTaskQue
 }
 
 func (s *TaskService) CaptureTaskUsageWithCacheWrite1h(ctx context.Context, task db.AgentTaskQueue, provider, model string, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens int64, cacheWrite1hTokens *int64, costUSDTicks int64) {
-	if s.Metrics == nil {
-		return
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	source, runtimeMode, _ := s.taskMetricsContext(ctx, task)
-	s.Metrics.RecordLLMUsageWithCacheWrite1h(source, runtimeMode, provider, model, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cacheWrite1hTokens, costUSDTicks)
-	s.Metrics.RecordLoadSmoothingUsage(provider, time.Now(), inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
+	now := time.Now()
+	total, nonCache := s.loadSmoothingTracker().Add(provider, now, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
+	lab := obsmetrics.LoadSmoothingLab(provider)
+	if s.Metrics != nil {
+		source, runtimeMode, _ := s.taskMetricsContext(ctx, task)
+		s.Metrics.RecordLLMUsageWithCacheWrite1h(source, runtimeMode, provider, model, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cacheWrite1hTokens, costUSDTicks)
+		s.Metrics.ObserveLoadSmoothingTokens(lab, total, nonCache)
+	}
+	if s.Queries != nil {
+		s.recordLoadSmoothingUsageRollup(ctx, task, lab, now, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, total, nonCache)
+	}
 }
 
 func (s *TaskService) CaptureQueuedExpiredTasks(ctx context.Context, tasks []db.AgentTaskQueue) {
@@ -5233,6 +5246,7 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 		}
 
 		claimedTask := task
+		decisionDetail.workspaceID = agent.WorkspaceID
 		decisionDetail.shadowProvider = agent.Name
 		if provider, ok := ResolveModelProvider(agent.Model.String); ok {
 			decisionDetail.shadowProvider = provider
