@@ -366,7 +366,8 @@ type DaemonRegisterRequest struct {
 		// runtime_profile (MUL-3284). Empty = built-in runtime (legacy path).
 		// Type carries the protocol family for both built-in and custom rows
 		// so task routing (agent.New) is unchanged.
-		ProfileID string `json:"profile_id"`
+		ProfileID     string          `json:"profile_id"`
+		DaemonSandbox json.RawMessage `json:"daemon_sandbox,omitempty"`
 	} `json:"runtimes"`
 	FailedProfiles []struct {
 		ProfileID   string `json:"profile_id"`
@@ -812,6 +813,14 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	hasPerRuntimeSandbox := false
+	for _, rt := range req.Runtimes {
+		if len(bytes.TrimSpace(rt.DaemonSandbox)) > 0 {
+			hasPerRuntimeSandbox = true
+			break
+		}
+	}
+
 	resp := make([]AgentRuntimeResponse, 0, len(req.Runtimes))
 	for _, runtime := range req.Runtimes {
 		provider := normalizeProvider(runtime.Type)
@@ -835,23 +844,26 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 		if runtime.Status == "offline" {
 			status = "offline"
 		}
-		// Persist what this daemon advertised, so surfaces that cannot see the
-		// live request — the resource-save gate and the UI — decide from the
-		// same signal the claim path uses, instead of re-deriving it from a
-		// version string (MUL-5707).
-		metadataFields := map[string]any{
-			"version":      runtime.Version,
-			"cli_version":  req.CLIVersion,
-			"cli_commit":   req.CLICommit,
-			"cli_os":       req.CLIOS,
-			"cli_arch":     req.CLIArch,
-			"launched_by":  req.LaunchedBy,
-			"capabilities": requestClientCapabilities(r),
+		buildMetadata := func(resolvedProvider string) []byte {
+			// Persist what this daemon advertised, so surfaces that cannot see the
+			// live request — the resource-save gate and the UI — decide from the
+			// same signal the claim path uses, instead of re-deriving it from a
+			// version string (MUL-5707).
+			metadataFields := map[string]any{
+				"version":      runtime.Version,
+				"cli_version":  req.CLIVersion,
+				"cli_commit":   req.CLICommit,
+				"cli_os":       req.CLIOS,
+				"cli_arch":     req.CLIArch,
+				"launched_by":  req.LaunchedBy,
+				"capabilities": requestClientCapabilities(r),
+			}
+			if sandboxState := resolveRuntimeSandboxState(hasPerRuntimeSandbox, runtime.DaemonSandbox, req.DaemonSandbox, resolvedProvider, status); sandboxState != nil {
+				metadataFields["daemon_sandbox"] = sandboxState
+			}
+			encoded, _ := json.Marshal(metadataFields)
+			return encoded
 		}
-		if req.DaemonSandbox != nil {
-			metadataFields["daemon_sandbox"] = req.DaemonSandbox
-		}
-		metadata, _ := json.Marshal(metadataFields)
 
 		var registered db.AgentRuntime
 		var inserted bool
@@ -871,15 +883,16 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 				wsUUID,
 				profileUUID,
 				func(profile db.RuntimeProfile) db.UpsertAgentRuntimeWithProfileParams {
+					resolvedProvider := agent.ProfileRuntimeType(profile.RuntimeType, profile.ProtocolFamily)
 					return db.UpsertAgentRuntimeWithProfileParams{
 						WorkspaceID: wsUUID,
 						DaemonID:    strToText(req.DaemonID),
 						Name:        name,
 						RuntimeMode: "local",
-						Provider:    agent.ProfileRuntimeType(profile.RuntimeType, profile.ProtocolFamily),
+						Provider:    resolvedProvider,
 						Status:      status,
 						DeviceInfo:  deviceInfo,
-						Metadata:    metadata,
+						Metadata:    buildMetadata(resolvedProvider),
 						OwnerID:     ownerID,
 						ProfileID:   profileUUID,
 						// Ownership fence: zero (no fence) on the daemon-token
@@ -950,7 +963,7 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 				Provider:    provider,
 				Status:      status,
 				DeviceInfo:  deviceInfo,
-				Metadata:    metadata,
+				Metadata:    buildMetadata(provider),
 				OwnerID:     ownerID,
 				// See the profile branch: the SQL fence that backs the
 				// pre-check against a concurrent registration.
@@ -1105,9 +1118,8 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 					"runtime_profile_registration_error": true,
 					"runtime_profile_failure_reason":     reason,
 					"command_name":                       resolvedCommandName,
-				}
-				if req.DaemonSandbox != nil {
-					metadataFields["daemon_sandbox"] = req.DaemonSandbox
+					// Failed profiles never inherit a top-level on/ready snapshot.
+					"daemon_sandbox": clearedDaemonSandboxState(),
 				}
 				metadata, _ := json.Marshal(metadataFields)
 				return db.UpsertAgentRuntimeWithProfileParams{
@@ -1169,15 +1181,73 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 	}
 
 	body := map[string]any{
-		"runtimes":      resp,
-		"repos":         repoResp.Repos,
-		"repos_version": repoResp.ReposVersion,
-		"settings":      repoResp.Settings,
+		"runtimes":           resp,
+		"repos":              repoResp.Repos,
+		"repos_version":      repoResp.ReposVersion,
+		"settings":           repoResp.Settings,
+		"scoped_sandbox_ack": true,
 	}
 	if repoResp.CACerts != "" {
 		body["ca_certs"] = repoResp.CACerts
 	}
 	writeJSON(w, http.StatusOK, body)
+}
+
+func clearedDaemonSandboxState() protocol.DaemonSandboxState {
+	return protocol.DaemonSandboxState{
+		Mode:             "off",
+		Isolated:         false,
+		Broker:           "off",
+		UnsandboxedPaths: []string{},
+	}
+}
+
+func resolveRuntimeSandboxState(hasPerRuntime bool, raw json.RawMessage, topLevel *protocol.DaemonSandboxState, provider, status string) any {
+	if !hasPerRuntime {
+		if topLevel == nil {
+			return nil
+		}
+		return topLevel
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return clearedDaemonSandboxState()
+	}
+	var state protocol.DaemonSandboxState
+	if err := json.Unmarshal(trimmed, &state); err != nil {
+		return clearedDaemonSandboxState()
+	}
+	switch state.Mode {
+	case "off":
+		if state.Isolated || (state.Broker != "" && state.Broker != "off") || len(state.UnsandboxedPaths) > 0 {
+			return clearedDaemonSandboxState()
+		}
+		return clearedDaemonSandboxState()
+	case "audit":
+		if status != "online" || state.Isolated || (state.Broker != "" && state.Broker != "off") || len(state.UnsandboxedPaths) > 0 {
+			return clearedDaemonSandboxState()
+		}
+		return protocol.DaemonSandboxState{
+			Mode:             "audit",
+			Isolated:         false,
+			Broker:           "off",
+			UnsandboxedPaths: []string{},
+		}
+	case "on":
+		supportedProvider := provider == "claude" || provider == "codex"
+		validBroker := state.Broker == "ready" || state.Broker == "unconfigured"
+		if status != "online" || !supportedProvider || !state.Isolated || !validBroker || state.UnsandboxedPaths == nil || len(state.UnsandboxedPaths) > 0 {
+			return clearedDaemonSandboxState()
+		}
+		return protocol.DaemonSandboxState{
+			Mode:             "on",
+			Isolated:         true,
+			Broker:           state.Broker,
+			UnsandboxedPaths: []string{},
+		}
+	default:
+		return clearedDaemonSandboxState()
+	}
 }
 
 // mergeLegacyRuntimes folds every runtime row keyed on a prior hostname-derived
@@ -2989,7 +3059,8 @@ func remoteMCPDaemonTokenForClaim(resp AgentTaskResponse, runtime db.AgentRuntim
 	}
 	brokerReady := strings.TrimSpace(os.Getenv("MULTICA_GITHUB_TOKEN_SOURCE")) == "on" &&
 		json.Unmarshal(runtime.Metadata, &metadata) == nil && metadata.Sandbox.Mode == "on" &&
-		metadata.Sandbox.Isolated && metadata.Sandbox.Broker == "ready"
+		metadata.Sandbox.Isolated && metadata.Sandbox.Broker == "ready" &&
+		len(metadata.Sandbox.UnsandboxedPaths) == 0
 	if len(resp.RemoteMCPConnections) == 0 && !brokerReady {
 		return "", nil, nil
 	}
