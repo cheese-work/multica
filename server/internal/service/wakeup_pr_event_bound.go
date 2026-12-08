@@ -93,6 +93,7 @@ func prEventExpired(parent, bounded context.Context, err error) bool {
 
 // Seam stages of the bridge transaction, for tests that hold it open.
 const (
+	prEventStageSettle = "settle"
 	prEventStageRead   = "read"
 	prEventStageBridge = "bridge"
 )
