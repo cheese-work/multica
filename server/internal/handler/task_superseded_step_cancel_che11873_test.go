@@ -235,4 +235,51 @@ func TestCompleteTaskCancelsSupersededQueuedAndDeferredRuns_CHE11873(t *testing.
 			t.Fatalf("same-step follow-up %s status = %q, want queued", sameStepFollowUpID, got)
 		}
 	})
+
+	t.Run("preserves human comment arriving during run before status transition", func(t *testing.T) {
+		seedTestCatalog(t)
+		runtimeID := dbfx.Runtime(t, "che11873 pre-transition comment runtime")
+		authorAgent := dbfx.Agent(t, "che11873 pre-transition comment author", runtimeID, testutil.Cols{
+			"visibility": "workspace", "permission_mode": "public_to",
+			"max_concurrent_tasks": 8,
+		})
+		dbfx.Exec(t, `INSERT INTO agent_invocation_target (agent_id, target_type, target_id) VALUES ($1, 'workspace', $2) ON CONFLICT DO NOTHING`, authorAgent, testWorkspaceID)
+
+		projectID := deliveryProject(t, "che11873 pre-transition comment project", authorAgent)
+		issueID := dbfx.Issue(t, "che11873 pre-transition comment issue", testutil.Cols{
+			"project_id": projectID, "status": "in_progress",
+			"assignee_type": "agent", "assignee_id": authorAgent,
+		})
+		t.Cleanup(func() { dbfx.Exec(t, `DELETE FROM agent_task_queue WHERE issue_id = $1`, issueID) })
+
+		runningID := dbfx.Task(t, authorAgent, testutil.Cols{
+			"runtime_id": runtimeID, "issue_id": issueID,
+			"originator_user_id": testUserID, "accountable_user_id": testUserID,
+			"status": "running", "workflow_step": "in_progress",
+			"started_at": testutil.Raw("now() - interval '2 minutes'"),
+		})
+
+		// Human posts an @mention comment DURING the in_progress run, BEFORE the transition.
+		mention := "[@author](mention://agent/" + authorAgent + ")"
+		preTransitionCommentID := postIssueComment(t, issueID, mention+" question before status move", "")
+
+		var preTransitionTaskID string
+		if err := testPool.QueryRow(context.Background(), `
+			SELECT id::text FROM agent_task_queue
+			WHERE issue_id = $1 AND agent_id = $2 AND trigger_comment_id = $3 AND status = 'queued'
+			ORDER BY created_at DESC LIMIT 1
+		`, issueID, authorAgent, preTransitionCommentID).Scan(&preTransitionTaskID); err != nil {
+			t.Fatalf("expected queued pre-transition comment task: %v", err)
+		}
+
+		// Author transitions issue to in_review, then completes runningID.
+		agentUpdateIssue(t, issueID, authorAgent, runningID, map[string]any{"status": "in_review"}).Want(http.StatusOK)
+		if w := completeTaskViaHandler(t, runningID, "moved to in_review"); w.Code != http.StatusOK {
+			t.Fatalf("CompleteTask: expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+
+		if got := taskStatus(t, preTransitionTaskID); got != "queued" {
+			t.Fatalf("pre-transition comment task %s status = %q, want queued", preTransitionTaskID, got)
+		}
+	})
 }

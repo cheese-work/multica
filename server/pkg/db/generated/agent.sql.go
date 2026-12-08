@@ -3228,6 +3228,8 @@ WHERE q.issue_id = $3
   AND q.id <> $5
   AND q.status IN ('queued', 'deferred')
   AND q.context->>'wakeup_id' IS NULL
+  AND (q.trigger_comment_id IS NULL OR q.trigger_kind = 'status_handoff')
+  AND COALESCE(cardinality(q.coalesced_comment_ids), 0) = 0
   AND (
       (q.workflow_step IS NOT NULL AND q.workflow_step <> current_issue.status)
       OR (
@@ -3254,9 +3256,10 @@ type CancelSupersededStepTasksOnCompletionParams struct {
 // CHE-11873: when an issue run completes and the issue's status has
 // transitioned past a queued or deferred task's workflow_step, atomically
 // cancel those superseded duplicate tasks for the same (issue, agent) inside
-// the completion transaction. Excludes wakeup tasks (which have their own
-// retirement rules) and preserves any task stamped for the current status or
-// created after the latest status transition.
+// the completion transaction. Excludes wakeup tasks, comment-triggered tasks
+// (preserving @mention follow-ups queued before or after transition), and any
+// task carrying coalesced_comment_ids, while preserving tasks stamped for the
+// current status or created after the latest status transition.
 func (q *Queries) CancelSupersededStepTasksOnCompletion(ctx context.Context, arg CancelSupersededStepTasksOnCompletionParams) ([]AgentTaskQueue, error) {
 	rows, err := q.db.Query(ctx, cancelSupersededStepTasksOnCompletion,
 		arg.ErrorMessage,
