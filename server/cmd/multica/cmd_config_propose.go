@@ -61,7 +61,7 @@ func init() {
 var uuidShape = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 // objectMergeKeys mirrors the server: these settings are merged field by field.
-var objectMergeKeys = []string{"auto_compact", "idle_started_guard"}
+var objectMergeKeys = []string{"auto_compact", "idle_started_guard", "step_watchdog"}
 
 // proposal is the action file plus the digests shown to the person.
 type proposal struct {

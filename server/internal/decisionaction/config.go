@@ -70,7 +70,7 @@ const ConfigBatchDeleteField = "config.batch_delete"
 // gates, reviewer identity, merge switches, redaction, server-stamped keys and
 // any key not yet written stay out.
 var settingsKeys = []string{
-	"compact_prompt", "auto_compact", "idle_started_guard", "wakeups_paused",
+	"compact_prompt", "auto_compact", "idle_started_guard", "step_watchdog", "wakeups_paused",
 	"github_auto_link_prs_enabled", "github_pr_sidebar_enabled", "co_authored_by_enabled", "commit_author_app",
 	"github_wake_on_pr_merge", "github_wake_on_ci_failure", "github_wake_on_ci_success", "github_wake_on_pr_attention",
 	"pr_event_capture", "system_wakeup_child_done", "system_wakeup_child_done_instruction",
