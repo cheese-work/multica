@@ -40,8 +40,13 @@ func Parse(settings []byte) (Modes, error) {
 		return m, nil
 	}
 	var group map[string]any
-	if err := json.Unmarshal(raw, &group); err != nil {
+	if err := json.Unmarshal(raw, &group); err != nil || group == nil {
 		return Modes{}, fmt.Errorf("run_guards must be an object")
+	}
+	for key := range group {
+		if key != "runaway" && key != "ask" && key != "stall" {
+			return Modes{}, fmt.Errorf("unknown run_guards key %q", key)
+		}
 	}
 	for key, dst := range map[string]*Mode{"runaway": &m.Runaway, "ask": &m.Ask, "stall": &m.Stall} {
 		v, present := group[key]
@@ -52,7 +57,7 @@ func Parse(settings []byte) (Modes, error) {
 		if !ok || !valid(key, Mode(s)) {
 			return Modes{}, fmt.Errorf("run_guards.%s has an invalid mode", key)
 		}
-		*dst, _ = Mode(s)
+		*dst = Mode(s)
 		switch key {
 		case "runaway":
 			m.HasRunaway = true

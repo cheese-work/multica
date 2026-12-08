@@ -736,6 +736,18 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 		params.Context = pgtype.Text{String: *req.Context, Valid: true}
 	}
 	if req.Settings != nil {
+		if settings, ok := req.Settings.(map[string]any); ok {
+			if value, present := settings["run_guards"]; present {
+				raw, err := json.Marshal(value)
+				if err == nil {
+					err = validateSettingsPatchValue("run_guards", raw)
+				}
+				if err != nil {
+					writeError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+			}
+		}
 		if err := validateMemberOwnedSweepSetting(req.Settings); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return

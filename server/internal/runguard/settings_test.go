@@ -28,6 +28,14 @@ func TestGroupedModesAreSiblingsAndValidateStallAct(t *testing.T) {
 	}
 }
 
+func TestGroupedModesRejectInvalidObjects(t *testing.T) {
+	for _, raw := range []string{`{"run_guards":null}`, `{"run_guards":[]}`, `{"run_guards":{"typo":"block"}}`, `{"run_guards":{"ask":null}}`} {
+		if _, err := Parse([]byte(raw)); err == nil {
+			t.Errorf("accepted %s", raw)
+		}
+	}
+}
+
 func TestEffectivePathUsesLegacyOnlyWhenSiblingIsAbsent(t *testing.T) {
 	raw := []byte(`{"run_guard":{"mode":"warn","stop_loss":{"mode":"off"}},"run_budget":{"mode":"off"}}`)
 	got, err := EffectivePath(raw, "runaway", []string{"run_guard", "mode"}, Block)

@@ -20,6 +20,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/intakehold"
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
 	"github.com/multica-ai/multica/server/internal/reviewindependence"
+	"github.com/multica-ai/multica/server/internal/runguard"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/workflowfailover"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -130,6 +131,8 @@ func validateSettingsPatchValue(key string, raw json.RawMessage) error {
 		err = validateProviderHoldSetting(map[string]any{key: value})
 	case key == "guard_policy":
 		err = validateGuardPolicySetting(map[string]any{key: value})
+	case key == "run_guards":
+		_, err = runguard.Parse(append(append([]byte(`{"run_guards":`), raw...), '}'))
 	case key == decisiontx.SettingCannotDoMode || key == decisiontx.SettingCannotDo:
 		err = validateAgentCannotDoSetting(map[string]any{key: value})
 	case key == decisiontx.SettingCardLintMode:

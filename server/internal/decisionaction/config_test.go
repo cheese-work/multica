@@ -68,6 +68,7 @@ func TestCheckConfigChangeDeniesByDefault(t *testing.T) {
 		{"workflow failover", "workspace.settings", []string{"workflow_failover"}, false},
 		{"review independence", "workspace.settings", []string{"review_independence"}, false},
 		{"ask guard mode", "workspace.settings", []string{"ask_guard_mode"}, false},
+		{"grouped guards", "workspace.settings", []string{"run_guards"}, false},
 		{"quick create discovery", "workspace.settings", []string{"quick_create_discovery"}, false},
 		{"decision ask park", "workspace.settings", []string{"decision_ask_park"}, false},
 		{"design card guard", "workspace.settings", []string{"design_card_guard"}, false},
