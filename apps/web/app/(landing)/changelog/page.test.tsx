@@ -2,8 +2,9 @@ import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createLandingDict } from "@/features/landing/i18n/dictionary";
+import type { Locale } from "@/features/landing/i18n/types";
 
-const localeState = vi.hoisted(() => ({ locale: "en" as "en" | "ja" }));
+const localeState = vi.hoisted(() => ({ locale: "en" as Locale }));
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   const readFileSync = vi.fn();
@@ -66,5 +67,50 @@ describe("build-time changelog page seam", () => {
     expect(await renderPage()).toContain("No fork entries yet");
     vi.mocked(readFileSync).mockImplementation(() => { throw new Error("must not read again"); });
     expect(await renderPage()).toContain("No fork entries yet");
+  });
+
+  it("orders multi-version upstream jumps above older fork deploys and keeps release anchors across locales", async () => {
+    const payload = JSON.stringify({
+      entries: [
+        {
+          id: "fork-pr-2",
+          number: 2,
+          date: "2026-12-07",
+          mergedAt: "2026-12-07T16:25:00Z",
+          section: "Bug Fixes",
+          text: "Synced 0.14.1.",
+          deploy: "live",
+        },
+        {
+          id: "fork-pr-1",
+          number: 1,
+          date: "2026-12-07",
+          mergedAt: "2026-12-07T08:00:00Z",
+          section: "Improvements",
+          text: "Earlier 0.13.0 change.",
+          deploy: "d0",
+        },
+      ],
+      deploys: [
+        { sha: "d1", version: "0.14.1-20261208-0010", deployedAt: "2026-12-07T17:10:00Z", hiddenCount: 0, live: true },
+        { sha: "d0", version: "0.13.0-20261207-1500", deployedAt: "2026-12-07T08:00:00Z", hiddenCount: 0 },
+      ],
+    });
+
+    for (const locale of ["en", "zh-Hans", "ja", "ko", "pt-BR"] as const) {
+      vi.resetModules();
+      localeState.locale = locale;
+      vi.mocked(readFileSync).mockReturnValue(payload);
+      const html = await renderPage();
+      const idxFork08 = html.indexOf('id="release-fork-2026-12-08"');
+      const idx0141 = html.indexOf('id="release-0-14-1"');
+      const idx0140 = html.indexOf('id="release-0-14-0"');
+      const idxFork07 = html.indexOf('id="release-fork-2026-12-07"');
+      expect(idxFork08).toBeGreaterThan(-1);
+      expect(idx0141).toBeGreaterThan(idxFork08);
+      expect(idx0140).toBeGreaterThan(idx0141);
+      expect(idxFork07).toBeGreaterThan(idx0140);
+      expect(html).toContain('href="#release-0-14-0"');
+    }
   });
 });
