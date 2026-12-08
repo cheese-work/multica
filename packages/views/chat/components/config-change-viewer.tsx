@@ -93,6 +93,7 @@ export function ConfigChangeViewer({ change }: { change: DecisionConfigChange })
       case "workspace.delegated_writes": return t(($) => $.decision.config_change.field_workspace_delegated_writes);
       case "agent.skills": return t(($) => $.decision.config_change.field_agent_skills);
       case "workspace.settings": return t(($) => $.decision.config_change.field_workspace_settings);
+      case "config.batch_delete": return t(($) => $.decision.config_change.field_config_batch_delete);
       default: return change.field;
     }
   })();

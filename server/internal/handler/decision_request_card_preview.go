@@ -199,6 +199,16 @@ func (handler *Handler) cardConfigChange(ctx context.Context, action db.Decision
 			return nil
 		}
 	}
+	if stored.Preview.Field == decisionaction.ConfigBatchDeleteField {
+		request, err := handler.Queries.GetDecisionRequest(ctx, db.GetDecisionRequestParams{WorkspaceID: action.WorkspaceID, ID: action.DecisionRequestID})
+		if err == nil {
+			err = handler.batchDeleteAgentsVisible(ctx, action.WorkspaceID, action.Params, request.HumanUserID)
+		}
+		if err != nil {
+			slog.WarnContext(ctx, "decision card config change withheld", "action_id", uuidToString(action.ID), "error", err)
+			return nil
+		}
+	}
 	card := stored.Preview
 	card.SHA256 = stored.PreviewSHA256
 	if card.Keys == nil {

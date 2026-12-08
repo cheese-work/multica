@@ -489,3 +489,104 @@ func TestProposeModeSettingsDryRunAcceptsNull(t *testing.T) {
 		t.Fatalf("null refused: %v", err)
 	}
 }
+
+func TestProposeConfigBatchDeleteWritesMultiTargetAction(t *testing.T) {
+	wsID := "44444444-4444-4444-8444-444444444444"
+	proposeServer(t, map[string]any{
+		"/api/agents/" + proposeAgentID:  map[string]any{"instructions": "keep agent\ndrop me"},
+		"/api/squads/" + proposeSquadID:  map[string]any{"instructions": "First rule. Dead sentence. Last rule."},
+		"/api/workspaces/" + wsID:       map[string]any{"context": "ctx keep\nctx drop"},
+	})
+	t.Setenv("MULTICA_WORKSPACE_ID", wsID)
+
+	dir := t.TempDir()
+	agentFile := filepath.Join(dir, "agent.md")
+	if err := os.WriteFile(agentFile, []byte("keep agent"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(dir, "manifest.json")
+	rawManifest, _ := json.Marshal([]map[string]any{
+		{"field": "workspace.context", "after": "ctx keep"},
+		{"field": "squad.instructions", "target_id": proposeSquadID, "after": "First rule. Last rule."},
+		{"field": "agent.instructions", "target_id": proposeAgentID, "file": "agent.md", "base_sha256": sha("keep agent\ndrop me")},
+	})
+	if err := os.WriteFile(manifest, rawManifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out := filepath.Join(dir, "batch-action.json")
+	stdout, err := propose(t, map[string]string{"file": manifest, "out": out}, "config.batch_delete")
+	if err != nil {
+		t.Fatalf("propose config.batch_delete: %v", err)
+	}
+	action := readAction(t, out)
+	if action.Type != decisionaction.ConfigBatchDelete || action.Version != 1 {
+		t.Fatalf("action = %+v", action)
+	}
+	if _, err := decisionaction.Normalize(decisionaction.Request{
+		Type: action.Type, Version: action.Version,
+		Params: func() json.RawMessage { b, _ := json.Marshal(action.Params); return b }(),
+	}); err != nil {
+		t.Fatalf("emitted action fails decisionaction.Normalize: %v", err)
+	}
+	if !strings.Contains(stdout, action.str(t, "base_sha256")) || !strings.Contains(stdout, action.str(t, "after_sha256")) {
+		t.Fatalf("stdout lacks digests:\n%s", stdout)
+	}
+}
+
+func TestProposeConfigBatchDeleteRefusesBadManifestAndNonDeletion(t *testing.T) {
+	wsID := "44444444-4444-4444-8444-444444444444"
+	seen := proposeServer(t, map[string]any{
+		"/api/agents/" + proposeAgentID: map[string]any{"instructions": "keep agent\ndrop me"},
+	})
+	t.Setenv("MULTICA_WORKSPACE_ID", wsID)
+
+	for name, tc := range map[string]struct {
+		manifest string
+		wantHTTP int
+		wantErr  string
+	}{
+		"unsupported field before http": {
+			manifest: `[{"field":"member.role","target_id":"` + proposeAgentID + `","after":"x"}]`,
+			wantHTTP: 0,
+			wantErr:  "denylisted",
+		},
+		"duplicate target before http": {
+			manifest: `[{"field":"agent.instructions","target_id":"` + proposeAgentID + `","after":"a"},{"field":"agent.instructions","target_id":"` + proposeAgentID + `","after":"b"}]`,
+			wantHTTP: 0,
+			wantErr:  "duplicate",
+		},
+		"unexpected positional target before http": {
+			manifest: `[{"field":"agent.instructions","target_id":"` + proposeAgentID + `","after":"keep agent"}]`,
+			wantHTTP: 0,
+			wantErr:  "target id",
+		},
+		"added byte rejected": {
+			manifest: `[{"field":"agent.instructions","target_id":"` + proposeAgentID + `","after":"keep agent!"}]`,
+			wantHTTP: 1,
+			wantErr:  "not_deletion_only",
+		},
+		"drifted base_sha256 rejected": {
+			manifest: `[{"field":"agent.instructions","target_id":"` + proposeAgentID + `","after":"keep agent","base_sha256":"` + strings.Repeat("0", 64) + `"}]`,
+			wantHTTP: 1,
+			wantErr:  "precondition_drift",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			*seen = nil
+			m := writeInput(t, tc.manifest)
+			args := []string{"config.batch_delete"}
+			if name == "unexpected positional target before http" {
+				args = append(args, proposeAgentID)
+			}
+			_, err := propose(t, map[string]string{"file": m, "dry-run": "true"}, args...)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want %q", err, tc.wantErr)
+			}
+			if len(*seen) != tc.wantHTTP {
+				t.Fatalf("HTTP requests = %d (%v), want %d", len(*seen), *seen, tc.wantHTTP)
+			}
+		})
+	}
+}
+

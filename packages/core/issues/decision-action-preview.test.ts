@@ -67,6 +67,7 @@ describe("approvableConfigChange", () => {
     ["workspace.routing_agent.set", "workspace.routing_agent", "json"],
     ["workspace.delegated_writes.set", "workspace.delegated_writes", "json"],
     ["agent.skills.set", "agent.skills", "lines"],
+    ["config.batch.delete", "config.batch_delete", "text"],
   ] as const)("accepts the %s change and the field it writes (CHE-4490)", (action_type, field, diff_kind) => {
     const config_change = { ...change, field, diff_kind, meta: undefined };
     expect(approvableConfigChange(action({ action_type, config_change }))).toEqual(config_change);

@@ -656,6 +656,7 @@
       "field_workspace_routing_agent": "Agent de routage",
       "field_workspace_delegated_writes": "Écritures gouvernées déléguées",
       "field_agent_skills": "Compétences de l’agent",
+      "field_config_batch_delete": "Suppression par lot",
       "counts": "Caractères : {{before}} → {{after}}",
       "counts_cap": "Caractères : {{before}} → {{after}} sur {{cap}} autorisés"
     },

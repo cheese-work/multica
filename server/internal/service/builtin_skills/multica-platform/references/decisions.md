@@ -161,6 +161,7 @@ multica config propose workflow.steps <workflow-id> --file ./steps.json --out ./
 multica config propose agent.instructions <agent-id> --file ./i.md --out ./action.json
 multica config propose squad.instructions <squad-id> --file ./i.md --out ./action.json
 multica config propose workspace.context --file ./c.md --out ./action.json
+multica config propose config.batch_delete --file ./manifest.json --out ./action.json
 ```
 
 Use `workflow.step.instructions` when only one step's instructions change;
@@ -264,6 +265,7 @@ secret, takes no `secret_slots`, and changes nothing until the owner approves.
 | `workspace.routing_agent.set` | the routing agent setting | settings digest |
 | `workspace.delegated_writes.set` | the delegated governed writes setting | settings digest |
 | `agent.skills.set` | one agent's skill list | skill-set digest |
+| `config.batch.delete` | strict deletions across multiple text targets (1–25) | batch-delete digest over sorted items |
 
 `base_sha256` is the digest of the live value you read. `after_sha256` is the
 digest of the value you want. The server recomputes both; a stale base is
@@ -443,6 +445,38 @@ re-enable a skill for itself.
     ],
     "base_sha256": "d6a47789d494253b9e3f96999ba50883304297fde3a3f61c5a473729c48c38a2",
     "after_sha256": "a7694e72cc6cad647e1742339da5113eae1b8b208132b369b326b287884a9744"
+  }
+}
+```
+
+### config.batch.delete
+
+Applies strictly deletion-only text changes (`after ⊂ before`, zero added bytes, same line order, `governed:human` untouched) across 1–25 `agent.instructions`, `squad.instructions`, and `workspace.context` targets in one atomic passkey approval. Drift on any target refuses the whole batch. Prefer `multica config propose config.batch_delete --file ./manifest.json --out ./action.json`.
+
+```json
+{
+  "type": "config.batch.delete",
+  "version": 1,
+  "params": {
+    "workspace_id": "2f4c8a1e-6b3d-4e5f-9a70-1c2d3e4f5a6b",
+    "items": [
+      {
+        "field": "agent.instructions",
+        "target_id": "9d1e7c3a-5b24-4f68-8a0c-3e5f7a9b1d2c",
+        "after": "Review PRs.\n",
+        "base_sha256": "dfae190ea4f6641651e5faa7d45a6386abf0d5df8e3ab9fac1974e3cf01645ad",
+        "after_sha256": "9cc0cb00eec6ef16a5716369155246ffcfe43668eff4f463eca4fe6e4884f7bd"
+      },
+      {
+        "field": "workspace.context",
+        "target_id": "2f4c8a1e-6b3d-4e5f-9a70-1c2d3e4f5a6b",
+        "after": "Keep invariant.\n",
+        "base_sha256": "f4054f614103aaf22577d5d24cb4c41187baeda2ff921cdea8d42167ec1573ba",
+        "after_sha256": "8d394a286ab635fc870d8f1040793d69622c98ca941533c458b3f293dc85e9b1"
+      }
+    ],
+    "base_sha256": "abc5aa361027e36bc35df8f062b181dac325de1ab4808f43e49101e178f01518",
+    "after_sha256": "f2b77de6369b525605da3d077e8415700ca89bd64da2ce70a724ded3bbdaf3dd"
   }
 }
 ```

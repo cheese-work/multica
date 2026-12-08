@@ -636,6 +636,7 @@
       "field_workspace_routing_agent": "ルーティングエージェント",
       "field_workspace_delegated_writes": "委任されたガバナンス書き込み",
       "field_agent_skills": "エージェントのスキル",
+      "field_config_batch_delete": "一括削除",
       "counts": "文字数: {{before}} → {{after}}",
       "counts_cap": "文字数: {{before}} → {{after}}（上限 {{cap}}）"
     },

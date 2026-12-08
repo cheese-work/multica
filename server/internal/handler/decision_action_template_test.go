@@ -112,6 +112,19 @@ func textSetFixture(idKey, textKey string) string {
 	return `{"` + idKey + `":"` + fixtureID + `","` + textKey + `":"x","base_sha256":"` + decisionaction.TextDigest("") + `","after_sha256":"` + decisionaction.TextDigest("x") + `"}`
 }
 
+func batchDeleteTemplateFixture() string {
+	items := []decisionaction.ConfigBatchDeleteItem{{
+		Field: "agent.instructions", TargetID: fixtureID, After: "x",
+		BaseSHA256: decisionaction.TextDigest("xy"), AfterSHA256: decisionaction.TextDigest("x"),
+	}}
+	raw, _ := json.Marshal(decisionaction.ConfigBatchDeleteParams{
+		WorkspaceID: fixtureID, Items: items,
+		BaseSHA256:  decisionaction.BatchDeleteDigest(fixtureID, items, false),
+		AfterSHA256: decisionaction.BatchDeleteDigest(fixtureID, items, true),
+	})
+	return string(raw)
+}
+
 var actionFixtures = map[string]string{
 	"agent.create":                   `{"name":"Agent","runtime_id":"` + fixtureID + `"}`,
 	"agent.copy":                     `{"source_agent_id":"` + fixtureID + `","name":"Copy","runtime_id":"` + fixtureID + `"}`,
@@ -130,6 +143,7 @@ var actionFixtures = map[string]string{
 	"agent.instructions.set":         textSetFixture("agent_id", "instructions"),
 	"squad.instructions.set":         textSetFixture("squad_id", "instructions"),
 	"workspace.context.set":          textSetFixture("workspace_id", "context"),
+	"config.batch.delete":            batchDeleteTemplateFixture(),
 	"agent.skills.set":               `{"agent_id":"` + fixtureID + `","skill_ids":[],"base_sha256":"` + decisionaction.TextDigest("") + `","after_sha256":"` + decisionaction.TextDigest("") + `"}`,
 	"workflow.budget.set":            `{"workflow_id":"` + fixtureID + `","base_sha256":"` + decisionaction.TextDigest("") + `","max_runs_per_issue":5}`,
 	"workflow.steps.set":             `{"workflow_id":"` + fixtureID + `","steps":[{"status_key":"in_progress"}],"base_sha256":"` + decisionaction.TextDigest("") + `","after_sha256":"` + decisionaction.TextDigest("") + `"}`,

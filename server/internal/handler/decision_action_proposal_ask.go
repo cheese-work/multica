@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/decisionaction"
 	"github.com/multica-ai/multica/server/internal/decisiontx"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -59,6 +60,11 @@ func (handler *Handler) proposalChange(ctx context.Context, issue db.Issue, agen
 		}
 		if strings.HasPrefix(read.Field, "agent.") { // the card withholds the same preview
 			if _, err := handler.agentForAction(ctx, issue.WorkspaceID, read.TargetID, recipient); err != nil {
+				return ""
+			}
+		}
+		if read.Field == decisionaction.ConfigBatchDeleteField {
+			if err := handler.batchDeleteAgentsVisible(ctx, issue.WorkspaceID, draft.Params, recipient); err != nil {
 				return ""
 			}
 		}
