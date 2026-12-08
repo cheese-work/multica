@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -501,4 +502,350 @@ func TestCommentSubIssueWithAWorkflowOverride(t *testing.T) {
 		Want(http.StatusBadRequest)
 	create(map[string]any{"title": "comment bad " + workflowTestSuffix(), "workflow_id": "not-a-uuid"}).
 		Want(http.StatusBadRequest)
+}
+
+// CHE-11864: non-admin agent callers can bind approved, non-widening workflows
+// in the issue's project scope without per-issue admin decision cards, while
+// widening, unapproved, cross-project, or review-weakening switches fail closed.
+type che11864Fixture struct {
+	projectID   string
+	baseWF      IssueWorkflowResponse
+	pilotWF     IssueWorkflowResponse
+	memberUser  string
+	agentID     string
+	authorAgent string
+	reviewAgent string
+}
+
+func newCHE11864Fixture(t *testing.T) che11864Fixture {
+	t.Helper()
+	seedTestCatalog(t)
+	resetDefaultWorkflow(t)
+	setWorkspaceSettings(t, `{"run_budget":{"mode":"block"}}`)
+	createTestCustomStatus(t, "agent_review", "started")
+
+	suffix := workflowTestSuffix()
+	authorAgent := dbfx.Agent(t, "Author "+suffix, testRuntimeID)
+	reviewAgent := dbfx.Agent(t, "Reviewer "+suffix, testRuntimeID)
+	callerAgent := dbfx.Agent(t, "Coordinator "+suffix, testRuntimeID)
+	memberUser := dbfx.User(t, "Agent Member "+suffix, "agent-member-"+suffix+"@example.com")
+	dbfx.Member(t, testWorkspaceID, memberUser, "member")
+	t.Cleanup(func() {
+		testPool.Exec(context.Background(), `DELETE FROM member WHERE user_id = $1`, memberUser)
+		testPool.Exec(context.Background(), `DELETE FROM "user" WHERE id = $1`, memberUser)
+	})
+
+	baseSteps := []map[string]any{
+		{"status_key": "backlog"},
+		{"status_key": "todo", "handler": map[string]any{"type": "agent", "id": callerAgent}},
+		{"status_key": "in_progress", "handler": map[string]any{"type": "agent", "id": authorAgent}},
+		{"status_key": "agent_review", "handler": map[string]any{"type": "agent", "id": reviewAgent}},
+		{"status_key": "in_review", "handler": map[string]any{"type": "member", "id": testUserID}},
+		{"status_key": "blocked"},
+		{"status_key": "done"},
+		{"status_key": "cancelled"},
+	}
+	pilotSteps := []map[string]any{
+		{"status_key": "backlog"},
+		{"status_key": "todo", "handler": map[string]any{"type": "author"}},
+		{"status_key": "in_progress", "handler": map[string]any{"type": "author"}},
+		{"status_key": "agent_review", "handler": map[string]any{"type": "reviewer"}},
+		{"status_key": "in_review", "handler": map[string]any{"type": "member", "id": testUserID}},
+		{"status_key": "blocked"},
+		{"status_key": "done"},
+		{"status_key": "cancelled"},
+	}
+	baseWF := createTestWorkflowSteps(t, "Base "+suffix, baseSteps)
+	pilotWF := createTestWorkflowSteps(t, "Sticky Pilot "+suffix, pilotSteps)
+	// Match real Default -> Sticky Owner Pilot: equal 25-run cap, pilot created later.
+	dbfx.Exec(t, `UPDATE issue_workflow SET max_runs_per_issue = 25, run_budget_since = now() - interval '2 hours' WHERE id = $1`, baseWF.ID)
+	dbfx.Exec(t, `UPDATE issue_workflow SET max_runs_per_issue = 25, run_budget_since = now() - interval '10 minutes' WHERE id = $1`, pilotWF.ID)
+
+	projectID := createWorkflowTestProject(t, "CHE11864 Project "+suffix)
+	setProjectWorkflow(t, projectID, map[string]any{"workflow_id": baseWF.ID}).Want(http.StatusOK)
+	// Simulate an agent-led project (like Multica Sync) where the member lead check is false.
+	dbfx.Exec(t, `UPDATE project SET lead_type = 'agent', lead_id = $2 WHERE id = $1`, projectID, callerAgent)
+
+	return che11864Fixture{
+		projectID:   projectID,
+		baseWF:      baseWF,
+		pilotWF:     pilotWF,
+		memberUser:  memberUser,
+		agentID:     callerAgent,
+		authorAgent: authorAgent,
+		reviewAgent: reviewAgent,
+	}
+}
+
+func (f che11864Fixture) asAgent(req *http.Request) *http.Request {
+	req.Header.Set("X-User-ID", f.memberUser)
+	req.Header.Set("X-Actor-Source", "task_token")
+	req.Header.Set("X-Agent-ID", f.agentID)
+	return req
+}
+
+func (f che11864Fixture) setWorkflow(t *testing.T, issueID string, body map[string]any) *testutil.Response {
+	t.Helper()
+	req := withURLParam(f.asAgent(newRequest("PUT", "/api/issues/"+issueID+"/workflow", body)), "id", issueID)
+	return testutil.Call(t, testHandler.SetIssueWorkflow, req)
+}
+
+func TestSetIssueWorkflowAgentNonWideningSucceedsAndAudits(t *testing.T) {
+	f := newCHE11864Fixture(t)
+
+	t.Run("fresh issue binds approved non-widening workflow without card and logs audit", func(t *testing.T) {
+		issueID := dbfx.Issue(t, "bind pilot "+workflowTestSuffix(), testutil.Cols{"project_id": f.projectID, "status": "todo"})
+		f.setWorkflow(t, issueID, map[string]any{"workflow_id": f.pilotWF.ID}).Want(http.StatusOK)
+
+		if got := issueOverride(t, issueID); got != f.pilotWF.ID {
+			t.Fatalf("override = %q, want %q", got, f.pilotWF.ID)
+		}
+		if got := pendingWorkflowSetActions(t, issueID); got != 0 {
+			t.Fatalf("pending issue.workflow.set cards = %d, want 0", got)
+		}
+
+		var actorType, actorID string
+		var detailsRaw []byte
+		err := testPool.QueryRow(context.Background(),
+			`SELECT COALESCE(actor_type,''), COALESCE(actor_id::text,''), details
+			 FROM activity_log WHERE issue_id = $1 AND action = 'issue_workflow_changed'
+			 ORDER BY created_at DESC LIMIT 1`, issueID).Scan(&actorType, &actorID, &detailsRaw)
+		if err != nil {
+			t.Fatalf("audit activity_log missing: %v", err)
+		}
+		if actorType != "agent" || actorID != f.agentID {
+			t.Fatalf("activity actor = (%q, %q), want (agent, %q)", actorType, actorID, f.agentID)
+		}
+		var details map[string]string
+		if err := json.Unmarshal(detailsRaw, &details); err != nil {
+			t.Fatalf("unmarshal details: %v", err)
+		}
+		if details["to_workflow_id"] != f.pilotWF.ID || details["acting_agent_id"] != f.agentID {
+			t.Fatalf("activity details = %+v, want to_workflow_id=%s acting_agent_id=%s", details, f.pilotWF.ID, f.agentID)
+		}
+
+		// Clearing override back to project workflow also works for non-admin agent.
+		f.setWorkflow(t, issueID, map[string]any{"workflow_id": nil}).Want(http.StatusOK)
+		if got := issueOverride(t, issueID); got != "" {
+			t.Fatalf("override after clear = %q, want empty", got)
+		}
+	})
+
+	t.Run("issue with prior runs preserves remaining budget balance across later run_budget_since", func(t *testing.T) {
+		issueID := dbfx.Issue(t, "budget preserved "+workflowTestSuffix(), testutil.Cols{
+			"project_id": f.projectID, "status": "in_progress",
+			"assignee_type": "agent", "assignee_id": f.authorAgent,
+		})
+		// Record 3 completed tasks in the old window and materialize the ledger.
+		for range 3 {
+			taskID := dbfx.Task(t, f.authorAgent, testutil.Cols{
+				"issue_id": issueID, "status": "completed", "runtime_id": testRuntimeID,
+			})
+			dbfx.Exec(t, `UPDATE agent_task_queue SET created_at = now() - interval '30 minutes' WHERE id = $1`, taskID)
+		}
+		if _, err := service.OpenRunBudgetWindow(context.Background(), testHandler.Queries, util.MustParseUUID(issueID)); err != nil {
+			t.Fatal(err)
+		}
+		beforeBal := dbfx.Count(t, `SELECT COALESCE(SUM(runs_delta), 0) FROM issue_run_budget_entry WHERE issue_id = $1`, issueID)
+		if beforeBal != 22 {
+			t.Fatalf("setup balance = %d, want 22", beforeBal)
+		}
+
+		f.setWorkflow(t, issueID, map[string]any{"workflow_id": f.pilotWF.ID}).Want(http.StatusOK)
+		if _, err := service.OpenRunBudgetWindow(context.Background(), testHandler.Queries, util.MustParseUUID(issueID)); err != nil {
+			t.Fatal(err)
+		}
+		afterBal := dbfx.Count(t, `SELECT COALESCE(SUM(runs_delta), 0) FROM issue_run_budget_entry WHERE issue_id = $1`, issueID)
+		if afterBal != 22 {
+			t.Fatalf("balance after non-widening switch = %d, want 22 (no free runs)", afterBal)
+		}
+	})
+
+	t.Run("create issue with approved non-widening workflow succeeds for non-admin agent", func(t *testing.T) {
+		req := f.asAgent(newRequest("POST", "/api/issues?workspace_id="+testWorkspaceID, map[string]any{
+			"title":       "agent create pilot " + workflowTestSuffix(),
+			"project_id":  f.projectID,
+			"workflow_id": f.pilotWF.ID,
+			"status":      "todo",
+		}))
+		var created struct {
+			ID         string  `json:"id"`
+			WorkflowID *string `json:"workflow_id"`
+		}
+		testutil.Call(t, testHandler.CreateIssue, req).Want(http.StatusCreated).JSON(&created)
+		t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM issue WHERE id = $1`, created.ID) })
+		if created.WorkflowID == nil || *created.WorkflowID != f.pilotWF.ID {
+			t.Fatalf("created workflow_id = %v, want %s", created.WorkflowID, f.pilotWF.ID)
+		}
+	})
+}
+
+func TestSetIssueWorkflowAgentNonWideningRefusals(t *testing.T) {
+	f := newCHE11864Fixture(t)
+	suffix := workflowTestSuffix()
+
+	validSteps := func() []map[string]any {
+		return []map[string]any{
+			{"status_key": "backlog"},
+			{"status_key": "todo", "handler": map[string]any{"type": "author"}},
+			{"status_key": "in_progress", "handler": map[string]any{"type": "agent", "id": f.authorAgent}},
+			{"status_key": "agent_review", "handler": map[string]any{"type": "agent", "id": f.reviewAgent}},
+			{"status_key": "in_review", "handler": map[string]any{"type": "member", "id": testUserID}},
+			{"status_key": "blocked"},
+			{"status_key": "done"},
+			{"status_key": "cancelled"},
+		}
+	}
+
+	// 1. Widening run cap (50 > 25)
+	wideCapWF := createTestWorkflowSteps(t, "Wide Cap "+suffix, validSteps())
+	dbfx.Exec(t, `UPDATE issue_workflow SET max_runs_per_issue = 50, run_budget_since = now() - interval '3 hours' WHERE id = $1`, wideCapWF.ID)
+
+	// 2. Drops human in_review
+	noInReviewWF := createTestWorkflowSteps(t, "No InReview "+suffix, []map[string]any{
+		{"status_key": "backlog"},
+		{"status_key": "todo"},
+		{"status_key": "in_progress", "handler": map[string]any{"type": "agent", "id": f.authorAgent}},
+		{"status_key": "agent_review", "handler": map[string]any{"type": "agent", "id": f.reviewAgent}},
+		{"status_key": "blocked"},
+		{"status_key": "done"},
+		{"status_key": "cancelled"},
+	})
+	dbfx.Exec(t, `UPDATE issue_workflow SET max_runs_per_issue = 25 WHERE id = $1`, noInReviewWF.ID)
+
+	// 3. Replaces human in_review with agent handler
+	agentInReviewWF := createTestWorkflowSteps(t, "Agent InReview "+suffix, []map[string]any{
+		{"status_key": "backlog"},
+		{"status_key": "todo"},
+		{"status_key": "in_progress", "handler": map[string]any{"type": "agent", "id": f.authorAgent}},
+		{"status_key": "agent_review", "handler": map[string]any{"type": "agent", "id": f.reviewAgent}},
+		{"status_key": "in_review", "handler": map[string]any{"type": "agent", "id": f.authorAgent}},
+		{"status_key": "blocked"},
+		{"status_key": "done"},
+		{"status_key": "cancelled"},
+	})
+	dbfx.Exec(t, `UPDATE issue_workflow SET max_runs_per_issue = 25 WHERE id = $1`, agentInReviewWF.ID)
+
+	// 4. Weakens cross-lab review (self-review agent == authorAgent)
+	selfReviewWF := createTestWorkflowSteps(t, "Self Review "+suffix, []map[string]any{
+		{"status_key": "backlog"},
+		{"status_key": "todo"},
+		{"status_key": "in_progress", "handler": map[string]any{"type": "agent", "id": f.authorAgent}},
+		{"status_key": "agent_review", "handler": map[string]any{"type": "agent", "id": f.authorAgent}},
+		{"status_key": "in_review", "handler": map[string]any{"type": "member", "id": testUserID}},
+		{"status_key": "blocked"},
+		{"status_key": "done"},
+		{"status_key": "cancelled"},
+	})
+	dbfx.Exec(t, `UPDATE issue_workflow SET max_runs_per_issue = 25 WHERE id = $1`, selfReviewWF.ID)
+
+	// 5. Unapproved workflow (created by non-admin memberUser; role handlers avoid private-agent ownership checks)
+	memberSteps := []map[string]any{
+		{"status_key": "backlog"},
+		{"status_key": "todo", "handler": map[string]any{"type": "author"}},
+		{"status_key": "in_progress", "handler": map[string]any{"type": "author"}},
+		{"status_key": "agent_review", "handler": map[string]any{"type": "reviewer"}},
+		{"status_key": "in_review", "handler": map[string]any{"type": "member", "id": testUserID}},
+		{"status_key": "blocked"},
+		{"status_key": "done"},
+		{"status_key": "cancelled"},
+	}
+	var unapprovedID string
+	reqCreateWF := newRequest("POST", "/api/issue-workflows?workspace_id="+testWorkspaceID, map[string]any{
+		"name":  "Member Unapproved " + suffix,
+		"steps": memberSteps,
+	})
+	reqCreateWF.Header.Set("X-User-ID", f.memberUser)
+	reqCreateWF.Header.Set("X-Actor-Source", "interactive_jwt")
+	var unapprovedResp IssueWorkflowResponse
+	testutil.Call(t, testHandler.CreateIssueWorkflow, reqCreateWF).Want(http.StatusCreated).JSON(&unapprovedResp)
+	unapprovedID = unapprovedResp.ID
+	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM issue_workflow WHERE id = $1`, unapprovedID) })
+	dbfx.Exec(t, `UPDATE issue_workflow SET max_runs_per_issue = 25 WHERE id = $1`, unapprovedID)
+
+	// 6. Cross-project workflow (scoped exclusively to otherProject)
+	otherProject := createWorkflowTestProject(t, "Other Project "+suffix)
+	otherProjWF := createTestWorkflowSteps(t, "Other Proj WF "+suffix, validSteps())
+	dbfx.Exec(t, `UPDATE issue_workflow SET max_runs_per_issue = 25 WHERE id = $1`, otherProjWF.ID)
+	setProjectWorkflow(t, otherProject, map[string]any{"workflow_id": otherProjWF.ID}).Want(http.StatusOK)
+
+	// 7. Quick workflow (de-escalation into Quick)
+	quickWF := createTestWorkflowSteps(t, "Quick", validSteps())
+	dbfx.Exec(t, `UPDATE issue_workflow SET max_runs_per_issue = 25 WHERE id = $1`, quickWF.ID)
+
+	cases := []struct {
+		name       string
+		workflowID string
+	}{
+		{"widening cap", wideCapWF.ID},
+		{"drops human in_review", noInReviewWF.ID},
+		{"non-human in_review", agentInReviewWF.ID},
+		{"weakens cross-lab review", selfReviewWF.ID},
+		{"unapproved member workflow", unapprovedID},
+		{"cross-project scoped workflow", otherProjWF.ID},
+		{"quick workflow", quickWF.ID},
+	}
+
+	for _, tc := range cases {
+		t.Run("SetIssueWorkflow/"+tc.name, func(t *testing.T) {
+			issueID := dbfx.Issue(t, "refuse "+tc.name+" "+suffix, testutil.Cols{"project_id": f.projectID, "status": "todo"})
+			f.setWorkflow(t, issueID, map[string]any{"workflow_id": tc.workflowID}).Want(http.StatusForbidden)
+			if got := issueOverride(t, issueID); got != "" {
+				t.Fatalf("refused switch wrote override %q", got)
+			}
+			if got := pendingWorkflowSetActions(t, issueID); got != 0 {
+				t.Fatalf("non-admin agent opened %d cards", got)
+			}
+		})
+		t.Run("CreateIssue/"+tc.name, func(t *testing.T) {
+			req := f.asAgent(newRequest("POST", "/api/issues?workspace_id="+testWorkspaceID, map[string]any{
+				"title":       "refuse create " + tc.name + " " + suffix,
+				"project_id":  f.projectID,
+				"workflow_id": tc.workflowID,
+				"status":      "todo",
+			}))
+			testutil.Call(t, testHandler.CreateIssue, req).Want(http.StatusForbidden)
+		})
+	}
+}
+
+func TestSetIssueWorkflowExistingGuardsIntactForAgents(t *testing.T) {
+	f := newCHE11864Fixture(t)
+
+	t.Run("live task refused with 409", func(t *testing.T) {
+		issueID := dbfx.Issue(t, "live task "+workflowTestSuffix(), testutil.Cols{"project_id": f.projectID, "status": "todo"})
+		taskInState(t, f.agentID, issueID, "running")
+		if code := f.setWorkflow(t, issueID, map[string]any{"workflow_id": f.pilotWF.ID}).Want(http.StatusConflict).Map()["code"]; code != "issue_has_live_task" {
+			t.Fatalf("code = %v, want issue_has_live_task", code)
+		}
+	})
+
+	t.Run("invalid status refused with 400", func(t *testing.T) {
+		customKey := "only_base_" + workflowTestSuffix()
+		createTestCustomStatus(t, customKey, "started")
+		baseWithCustom := createTestWorkflowSteps(t, "Base Custom "+workflowTestSuffix(), []map[string]any{
+			{"status_key": "backlog"},
+			{"status_key": "todo"},
+			{"status_key": customKey},
+			{"status_key": "agent_review", "handler": map[string]any{"type": "agent", "id": f.reviewAgent}},
+			{"status_key": "in_review", "handler": map[string]any{"type": "member", "id": testUserID}},
+			{"status_key": "blocked"},
+			{"status_key": "done"},
+			{"status_key": "cancelled"},
+		})
+		dbfx.Exec(t, `UPDATE issue_workflow SET max_runs_per_issue = 25 WHERE id = $1`, baseWithCustom.ID)
+		setProjectWorkflow(t, f.projectID, map[string]any{"workflow_id": baseWithCustom.ID}).Want(http.StatusOK)
+
+		issueID := dbfx.Issue(t, "invalid status "+workflowTestSuffix(), testutil.Cols{"project_id": f.projectID, "status": customKey})
+		f.setWorkflow(t, issueID, map[string]any{"workflow_id": f.pilotWF.ID}).Want(http.StatusBadRequest)
+	})
+
+	t.Run("expected_revision CAS enforced", func(t *testing.T) {
+		issueID := dbfx.Issue(t, "cas "+workflowTestSuffix(), testutil.Cols{"project_id": f.projectID, "status": "todo"})
+		var rev int64
+		dbfx.QueryRow(t, `SELECT revision FROM issue WHERE id = $1`, issueID).Scan(&rev)
+		if code := f.setWorkflow(t, issueID, map[string]any{"workflow_id": f.pilotWF.ID, "expected_revision": rev + 5}).Want(http.StatusConflict).Map()["code"]; code != "revision_conflict" {
+			t.Fatalf("code = %v, want revision_conflict", code)
+		}
+	})
 }
