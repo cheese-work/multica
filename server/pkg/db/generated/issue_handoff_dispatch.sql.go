@@ -18,6 +18,7 @@ SET attempts = attempts + 1,
 WHERE id IN (
     SELECT d.id FROM issue_handoff_dispatch d
     WHERE d.state = 'pending'
+      AND d.handoff_write <> 'watchdog:recover'
       AND d.created_at <= $2::timestamptz
       AND d.next_attempt_at <= $1::timestamptz
     ORDER BY d.created_at
@@ -38,6 +39,74 @@ type ClaimDueHandoffDispatchesParams struct {
 // also the lease: another sweeper skips the row until the backoff ends.
 func (q *Queries) ClaimDueHandoffDispatches(ctx context.Context, arg ClaimDueHandoffDispatchesParams) ([]IssueHandoffDispatch, error) {
 	rows, err := q.db.Query(ctx, claimDueHandoffDispatches, arg.Now, arg.CreatedBefore, arg.BatchSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []IssueHandoffDispatch{}
+	for rows.Next() {
+		var i IssueHandoffDispatch
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.IssueID,
+			&i.StatusHistoryID,
+			&i.TargetType,
+			&i.TargetID,
+			&i.ActorType,
+			&i.ActorID,
+			&i.SourceTaskID,
+			&i.ContextCommentIds,
+			&i.HandoffWrite,
+			&i.State,
+			&i.TaskID,
+			&i.SkipReason,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const claimDueRecoveryHandoffDispatches = `-- name: ClaimDueRecoveryHandoffDispatches :many
+UPDATE issue_handoff_dispatch
+SET attempts = attempts + 1,
+    next_attempt_at = LEAST(
+        created_at + interval '2 minutes',
+        $1::timestamptz + (CASE WHEN attempts < 2 THEN 15 ELSE 30 END) * interval '1 second'
+    )
+WHERE id IN (
+    SELECT d.id FROM issue_handoff_dispatch d
+    WHERE d.state = 'pending'
+      AND d.handoff_write = 'watchdog:recover'
+      AND (
+        d.next_attempt_at <= $1::timestamptz
+        OR d.created_at + interval '2 minutes' <= $1::timestamptz
+      )
+    ORDER BY d.created_at ASC, d.id ASC
+    LIMIT $2
+    FOR UPDATE SKIP LOCKED
+)
+RETURNING id, workspace_id, issue_id, status_history_id, target_type, target_id, actor_type, actor_id, source_task_id, context_comment_ids, handoff_write, state, task_id, skip_reason, attempts, next_attempt_at, created_at
+`
+
+type ClaimDueRecoveryHandoffDispatchesParams struct {
+	Now       pgtype.Timestamptz `json:"now"`
+	BatchSize int32              `json:"batch_size"`
+}
+
+// Deadline-first recovery intent claim (CHE-11668). Claims pending
+// watchdog:recover intents whose backoff elapsed or whose 2-minute transport
+// deadline expired, keeping retries inside the transport deadline.
+func (q *Queries) ClaimDueRecoveryHandoffDispatches(ctx context.Context, arg ClaimDueRecoveryHandoffDispatchesParams) ([]IssueHandoffDispatch, error) {
+	rows, err := q.db.Query(ctx, claimDueRecoveryHandoffDispatches, arg.Now, arg.BatchSize)
 	if err != nil {
 		return nil, err
 	}

@@ -25,6 +25,11 @@ const (
 	recoveryOutcomeClaimed        = "claimed"
 	recoveryOutcomeMonitoringTask = "monitoring_task"
 	recoveryOutcomeHeld           = "held"
+	recoveryOutcomeSuperseded     = "superseded"
+
+	recoveryTransportDeadline = 2 * time.Minute
+	recoveryRefreshTimeout    = 30 * time.Second
+	recoveryMaxProofAge       = 30 * time.Minute
 
 	recoveryReasonFencedUnchangedHead      = "recovery-fenced-unchanged-head"
 	recoveryReasonFencedConsumedOccurrence = "recovery-fenced-consumed-occurrence"
@@ -71,41 +76,51 @@ type recoveryTarget struct {
 }
 
 type recoveryLedgerDetails struct {
-	Protocol              string              `json:"protocol"`
-	State                 string              `json:"state"`
-	OccurrenceKey         string              `json:"occurrence_key"`
-	OriginalOccurrence    string              `json:"original_occurrence"`
-	SourceOccurrence      string              `json:"source_occurrence"`
-	CurrentOccurrence     string              `json:"current_occurrence"`
-	PredecessorOccurrence string              `json:"predecessor_occurrence,omitempty"`
-	Provenance            string              `json:"provenance"`
-	SourceTerminalTaskID  string              `json:"source_terminal_task_id,omitempty"`
-	HeadVector            []recoveryHeadEntry `json:"head_vector"`
-	Reason                string              `json:"reason,omitempty"`
-	OldTarget             *recoveryTarget     `json:"old_target,omitempty"`
-	NewTarget             *recoveryTarget     `json:"new_target,omitempty"`
-	Owner                 *recoveryTarget     `json:"owner,omitempty"`
-	AuthorUnion           []string            `json:"author_union,omitempty"`
-	IntentID              string              `json:"intent_id,omitempty"`
-	TaskID                string              `json:"task_id,omitempty"`
-	StatusActivityID      string              `json:"status_activity_id,omitempty"`
-	ResultingStatus       string              `json:"resulting_status,omitempty"`
-	ClaimCommentID        string              `json:"claim_comment_id,omitempty"`
-	TerminalCommentID     string              `json:"terminal_comment_id,omitempty"`
-	FirstRefusedAt        string              `json:"first_refused_at,omitempty"`
-	EligibilityDeadlineAt string              `json:"eligibility_deadline_at,omitempty"`
-	TerminalHoldDueAt     string              `json:"terminal_hold_due_at,omitempty"`
-	TerminalOutcome       string              `json:"terminal_outcome,omitempty"`
-	SettledAt             string              `json:"settled_at,omitempty"`
+	Protocol                   string              `json:"protocol"`
+	State                      string              `json:"state"`
+	OccurrenceKey              string              `json:"occurrence_key"`
+	OriginalOccurrence         string              `json:"original_occurrence"`
+	SourceOccurrence           string              `json:"source_occurrence"`
+	CurrentOccurrence          string              `json:"current_occurrence"`
+	PredecessorOccurrence      string              `json:"predecessor_occurrence,omitempty"`
+	Provenance                 string              `json:"provenance"`
+	SourceTerminalTaskID       string              `json:"source_terminal_task_id,omitempty"`
+	HeadVector                 []recoveryHeadEntry `json:"head_vector"`
+	Reason                     string              `json:"reason,omitempty"`
+	OldTarget                  *recoveryTarget     `json:"old_target,omitempty"`
+	NewTarget                  *recoveryTarget     `json:"new_target,omitempty"`
+	Owner                      *recoveryTarget     `json:"owner,omitempty"`
+	AuthorUnion                []string            `json:"author_union,omitempty"`
+	IntentID                   string              `json:"intent_id,omitempty"`
+	TaskID                     string              `json:"task_id,omitempty"`
+	StatusActivityID           string              `json:"status_activity_id,omitempty"`
+	ResultingStatus            string              `json:"resulting_status,omitempty"`
+	ClaimCommentID             string              `json:"claim_comment_id,omitempty"`
+	TerminalCommentID          string              `json:"terminal_comment_id,omitempty"`
+	FirstRefusedAt             string              `json:"first_refused_at,omitempty"`
+	EligibilityDeadlineAt      string              `json:"eligibility_deadline_at,omitempty"`
+	DeliveryDeadlineAt         string              `json:"delivery_deadline_at,omitempty"`
+	OrdinaryProgressAnchor     string              `json:"ordinary_progress_anchor,omitempty"`
+	QuiescenceAnchorAt         string              `json:"quiescence_anchor_at,omitempty"`
+	FirstObservedMissingAt     string              `json:"first_observed_missing_at,omitempty"`
+	TaskTerminalStatus         string              `json:"task_terminal_status,omitempty"`
+	TaskCompletedAt            string              `json:"task_completed_at,omitempty"`
+	TerminalHoldDueAt          string              `json:"terminal_hold_due_at,omitempty"`
+	TerminalOutcome            string              `json:"terminal_outcome,omitempty"`
+	SettledAt                  string              `json:"settled_at,omitempty"`
+	ProofRefreshed             bool                `json:"proof_refreshed,omitempty"`
+	ActiveContinuationObserved bool                `json:"active_continuation_observed,omitempty"`
+	SupersedingActivityID      string              `json:"superseding_activity_id,omitempty"`
 }
 
 type recoveryDispatchPlan struct {
-	ToStatus       string
-	Target         recoveryTarget
-	Reason         string
-	RefusalReason  string
-	IdleSince      time.Time
-	AfterWriteHook func(ctx context.Context, q *db.Queries, updated db.Issue) error
+	ToStatus              string
+	Target                recoveryTarget
+	Reason                string
+	RefusalReason         string
+	IdleSince             time.Time
+	EligibilityDeadlineAt time.Time
+	AfterWriteHook        func(ctx context.Context, q *db.Queries, updated db.Issue) error
 }
 
 type recoveryResult struct {
@@ -339,9 +354,13 @@ func assessRecoveryLedger(actions []db.IssueStepWatchdogAction, occKey string, h
 
 		var det struct {
 			HeadVector []recoveryHeadEntry `json:"head_vector"`
+			TaskID     string              `json:"task_id"`
+			Reason     string              `json:"reason"`
 		}
 		if len(row.Details) > 0 && json.Unmarshal(row.Details, &det) == nil && headVectorsEqual(det.HeadVector, headVector) {
-			if row.Action != "recover" || row.OccurrenceKey != occKey {
+			skipUnstartedPreDelivery := row.Action == "recover" && row.Outcome == recoveryOutcomeSuperseded &&
+				det.TaskID == "" && (det.Reason == "stopped" || det.Reason == "protected_continuation")
+			if !skipUnstartedPreDelivery && (row.Action != "recover" || row.OccurrenceKey != occKey) {
 				headFenced = true
 			}
 		}
@@ -467,15 +486,17 @@ func (h *Handler) tryExecuteStepWatchdogRecoveryOnce(ctx context.Context, issue 
 			existingID = assessed.ExistingSameOcc.ID
 		}
 		holdRes, holdErr := h.settleRecoveryTasklessHold(ctx, recoveryHoldRequest{
-			IssueID:              issue.ID,
-			WorkspaceID:          issue.WorkspaceID,
-			ExistingRecoveryID:   existingID,
-			Reason:               holdReason,
-			PreferredOwner:       &plan.Target,
-			SourceTerminalTaskID: sourceTaskID,
-			HeadVector:           headVector,
-			AuthorUnion:          authorUnion,
-			IdleSince:            plan.IdleSince,
+			IssueID:               issue.ID,
+			WorkspaceID:           issue.WorkspaceID,
+			ExistingRecoveryID:    existingID,
+			Reason:                holdReason,
+			PreferredOwner:        &plan.Target,
+			SourceTerminalTaskID:  sourceTaskID,
+			HeadVector:            headVector,
+			AuthorUnion:           authorUnion,
+			IdleSince:             plan.IdleSince,
+			EligibilityDeadlineAt: plan.EligibilityDeadlineAt,
+			RequireIdleThreshold:  true,
 		})
 		if errors.Is(holdErr, errRecoveryProtectedSkip) || isStaleMove(holdErr) {
 			return recoveryResult{}, false, nil
@@ -490,13 +511,15 @@ func (h *Handler) tryExecuteStepWatchdogRecoveryOnce(ctx context.Context, issue 
 	targetID, err := util.ParseUUID(plan.Target.ID)
 	if err != nil || (plan.Target.Type != "agent" && plan.Target.Type != "squad") {
 		holdRes, holdErr := h.settleRecoveryTasklessHold(ctx, recoveryHoldRequest{
-			IssueID:              issue.ID,
-			WorkspaceID:          issue.WorkspaceID,
-			Reason:               recoveryReasonMissingHandler,
-			SourceTerminalTaskID: sourceTaskID,
-			HeadVector:           headVector,
-			AuthorUnion:          authorUnion,
-			IdleSince:            plan.IdleSince,
+			IssueID:               issue.ID,
+			WorkspaceID:           issue.WorkspaceID,
+			Reason:                recoveryReasonMissingHandler,
+			SourceTerminalTaskID:  sourceTaskID,
+			HeadVector:            headVector,
+			AuthorUnion:           authorUnion,
+			IdleSince:             plan.IdleSince,
+			EligibilityDeadlineAt: plan.EligibilityDeadlineAt,
+			RequireIdleThreshold:  true,
 		})
 		if errors.Is(holdErr, errRecoveryProtectedSkip) || isStaleMove(holdErr) {
 			return recoveryResult{}, false, nil
@@ -589,26 +612,39 @@ func (h *Handler) tryExecuteStepWatchdogRecoveryOnce(ctx context.Context, issue 
 		}
 		oldTarget := recoveryTargetFromIssue(issue)
 		newTarget := &recoveryTarget{Type: updated.AssigneeType.String, ID: uuidToString(updated.AssigneeID)}
+		now := time.Now().UTC()
+		deliveryDeadline := now.Add(recoveryTransportDeadline)
+		eligDeadline := plan.EligibilityDeadlineAt
+		if eligDeadline.IsZero() {
+			eligDeadline = deliveryDeadline
+		}
+		var progressAnchor string
+		if !plan.IdleSince.IsZero() {
+			progressAnchor = plan.IdleSince.UTC().Format(time.RFC3339Nano)
+		}
 		details := recoveryLedgerDetails{
-			Protocol:              idleGuardRecoveryProtocol,
-			State:                 recoveryOutcomeClaimed,
-			OccurrenceKey:         occ.Key,
-			OriginalOccurrence:    occ.Key,
-			SourceOccurrence:      occ.Key,
-			CurrentOccurrence:     occ.Key,
-			PredecessorOccurrence: assessed.PredecessorOccurrence,
-			Provenance:            occ.Provenance,
-			SourceTerminalTaskID:  sourceTaskID,
-			HeadVector:            headVector,
-			Reason:                plan.Reason,
-			OldTarget:             oldTarget,
-			NewTarget:             newTarget,
-			Owner:                 newTarget,
-			AuthorUnion:           authorUnion,
-			IntentID:              util.UUIDToString(intentID),
-			StatusActivityID:      uuidToString(activityID(activity)),
-			ResultingStatus:       updated.Status,
-			ClaimCommentID:        util.UUIDToString(claimComment.ID),
+			Protocol:               idleGuardRecoveryProtocol,
+			State:                  recoveryOutcomeClaimed,
+			OccurrenceKey:          occ.Key,
+			OriginalOccurrence:     occ.Key,
+			SourceOccurrence:       occ.Key,
+			CurrentOccurrence:      occ.Key,
+			PredecessorOccurrence:  assessed.PredecessorOccurrence,
+			Provenance:             occ.Provenance,
+			SourceTerminalTaskID:   sourceTaskID,
+			HeadVector:             headVector,
+			Reason:                 plan.Reason,
+			OldTarget:              oldTarget,
+			NewTarget:              newTarget,
+			Owner:                  newTarget,
+			AuthorUnion:            authorUnion,
+			IntentID:               util.UUIDToString(intentID),
+			StatusActivityID:       uuidToString(activityID(activity)),
+			ResultingStatus:        updated.Status,
+			ClaimCommentID:         util.UUIDToString(claimComment.ID),
+			EligibilityDeadlineAt:  eligDeadline.UTC().Format(time.RFC3339Nano),
+			DeliveryDeadlineAt:     deliveryDeadline.UTC().Format(time.RFC3339Nano),
+			OrdinaryProgressAnchor: progressAnchor,
 		}
 		rawDetails, err := json.Marshal(details)
 		if err != nil {
@@ -659,15 +695,17 @@ func (h *Handler) tryExecuteStepWatchdogRecoveryOnce(ctx context.Context, issue 
 	switch {
 	case errors.As(moveErr, &preRefusal):
 		holdRes, holdErr := h.settleRecoveryTasklessHold(ctx, recoveryHoldRequest{
-			IssueID:              issue.ID,
-			WorkspaceID:          issue.WorkspaceID,
-			ExistingRecoveryID:   preRefusal.existingRecoveryID,
-			Reason:               preRefusal.reason,
-			PreferredOwner:       &plan.Target,
-			SourceTerminalTaskID: sourceTaskID,
-			HeadVector:           headVector,
-			AuthorUnion:          authorUnion,
-			IdleSince:            plan.IdleSince,
+			IssueID:               issue.ID,
+			WorkspaceID:           issue.WorkspaceID,
+			ExistingRecoveryID:    preRefusal.existingRecoveryID,
+			Reason:                preRefusal.reason,
+			PreferredOwner:        &plan.Target,
+			SourceTerminalTaskID:  sourceTaskID,
+			HeadVector:            headVector,
+			AuthorUnion:           authorUnion,
+			IdleSince:             plan.IdleSince,
+			EligibilityDeadlineAt: plan.EligibilityDeadlineAt,
+			RequireIdleThreshold:  true,
 		})
 		if errors.Is(holdErr, errRecoveryProtectedSkip) || isStaleMove(holdErr) {
 			return recoveryResult{}, false, nil
@@ -679,14 +717,16 @@ func (h *Handler) tryExecuteStepWatchdogRecoveryOnce(ctx context.Context, issue 
 			reason = recoveryReasonDiversityBlocked + ":" + revIndErr.Reason
 		}
 		holdRes, holdErr := h.settleRecoveryTasklessHold(ctx, recoveryHoldRequest{
-			IssueID:              issue.ID,
-			WorkspaceID:          issue.WorkspaceID,
-			Reason:               reason,
-			PreferredOwner:       &plan.Target,
-			SourceTerminalTaskID: sourceTaskID,
-			HeadVector:           headVector,
-			AuthorUnion:          authorUnion,
-			IdleSince:            plan.IdleSince,
+			IssueID:               issue.ID,
+			WorkspaceID:           issue.WorkspaceID,
+			Reason:                reason,
+			PreferredOwner:        &plan.Target,
+			SourceTerminalTaskID:  sourceTaskID,
+			HeadVector:            headVector,
+			AuthorUnion:           authorUnion,
+			IdleSince:             plan.IdleSince,
+			EligibilityDeadlineAt: plan.EligibilityDeadlineAt,
+			RequireIdleThreshold:  true,
 		})
 		if errors.Is(holdErr, errRecoveryProtectedSkip) || isStaleMove(holdErr) {
 			return recoveryResult{}, false, nil

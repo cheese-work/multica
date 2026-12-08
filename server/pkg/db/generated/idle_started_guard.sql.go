@@ -99,7 +99,27 @@ CROSS JOIN LATERAL (
 WHERE i.workspace_id = $1
   AND ($2::uuid IS NULL OR i.id = $2::uuid)
   AND i.status = ANY ($3::text[])
-  AND ($4::bool IS TRUE OR NOT EXISTS (SELECT 1 FROM issue_idle_guard g WHERE g.issue_id = i.id))
+  AND ($4::bool IS TRUE OR NOT EXISTS (
+    SELECT 1 FROM issue_idle_guard g
+    WHERE g.issue_id = i.id
+      AND (
+        g.state <> 'resumed'
+        OR g.moved_at IS NULL
+        OR (
+          i.status = g.to_status
+          AND NOT EXISTS (
+            SELECT 1 FROM activity_log a
+            WHERE a.issue_id = i.id
+              AND a.action = 'status_changed'
+              AND a.created_at > g.moved_at
+              AND COALESCE(a.details->>'from', '') IS DISTINCT FROM COALESCE(a.details->>'to', '')
+              AND COALESCE(a.details->'trigger'->'cause'->>'kind', '') NOT IN (
+                'idle_guard_recovery', 'idle_guard_recovery_hold', 'watchdog', 'step_watchdog_budget', 'workflow_remap'
+              )
+          )
+        )
+      )
+  ))
   AND clock.idle_since <= now() - make_interval(secs => $5::float8)
   AND NOT EXISTS (
     SELECT 1 FROM agent_task_queue t

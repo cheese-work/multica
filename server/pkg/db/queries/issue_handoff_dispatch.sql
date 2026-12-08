@@ -74,9 +74,34 @@ SET attempts = attempts + 1,
 WHERE id IN (
     SELECT d.id FROM issue_handoff_dispatch d
     WHERE d.state = 'pending'
+      AND d.handoff_write <> 'watchdog:recover'
       AND d.created_at <= sqlc.arg(created_before)::timestamptz
       AND d.next_attempt_at <= sqlc.arg(now)::timestamptz
     ORDER BY d.created_at
+    LIMIT @batch_size
+    FOR UPDATE SKIP LOCKED
+)
+RETURNING *;
+
+-- name: ClaimDueRecoveryHandoffDispatches :many
+-- Deadline-first recovery intent claim (CHE-11668). Claims pending
+-- watchdog:recover intents whose backoff elapsed or whose 2-minute transport
+-- deadline expired, keeping retries inside the transport deadline.
+UPDATE issue_handoff_dispatch
+SET attempts = attempts + 1,
+    next_attempt_at = LEAST(
+        created_at + interval '2 minutes',
+        sqlc.arg(now)::timestamptz + (CASE WHEN attempts < 2 THEN 15 ELSE 30 END) * interval '1 second'
+    )
+WHERE id IN (
+    SELECT d.id FROM issue_handoff_dispatch d
+    WHERE d.state = 'pending'
+      AND d.handoff_write = 'watchdog:recover'
+      AND (
+        d.next_attempt_at <= sqlc.arg(now)::timestamptz
+        OR d.created_at + interval '2 minutes' <= sqlc.arg(now)::timestamptz
+      )
+    ORDER BY d.created_at ASC, d.id ASC
     LIMIT @batch_size
     FOR UPDATE SKIP LOCKED
 )

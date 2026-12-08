@@ -556,6 +556,20 @@ func (manager *Manager) process(ctx context.Context, addr address) {
 	manager.processWithPriority(ctx, addr, false)
 }
 
+// RefreshPullRequestSync performs one bounded synchronous priority refresh
+// outside row locks (CHE-11668).
+func (manager *Manager) RefreshPullRequestSync(ctx context.Context, installationID int64, owner, repo string, number int32) {
+	if !manager.Enabled() {
+		return
+	}
+	manager.processWithPriority(ctx, address{
+		InstallationID: installationID,
+		Owner:          owner,
+		Repo:           repo,
+		Number:         number,
+	}, true)
+}
+
 func (manager *Manager) processWithPriority(ctx context.Context, addr address, bypass bool) {
 	// Per-request jitter smooths bursts. Installation-scoped rate-limit waits
 	// are handled before this point so they never consume a worker slot.
