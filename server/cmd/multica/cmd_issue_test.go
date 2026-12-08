@@ -8432,3 +8432,140 @@ func TestRunIssueCommentAddRefusesOverLimitContentLocally(t *testing.T) {
 		t.Fatalf("err = %v, want a local refusal pointing to --attachment", err)
 	}
 }
+
+func TestRunIssueChildrenSummary(t *testing.T) {
+	if f := issueChildrenCmd.Flag("summary"); f == nil || f.DefValue != "false" {
+		t.Fatalf("issue children --summary flag = %v, want bool default false", f)
+	}
+
+	t.Chdir(t.TempDir())
+	t.Setenv("MULTICA_AGENT_ID", "")
+	t.Setenv("MULTICA_TASK_ID", "")
+
+	parentID := "11111111-1111-1111-1111-111111111111"
+	longDesc := strings.Repeat("Long issue specification body with acceptance criteria and context.\n", 70)
+	longMeta := strings.Repeat("summary_payload_", 40)
+
+	children := make([]map[string]any, 0, 18)
+	for i := 1; i <= 18; i++ {
+		status := "in_progress"
+		category := "in_progress"
+		if i <= 6 {
+			status = "gate_approved"
+			category = "done"
+		} else if i == 7 {
+			status = "cancelled"
+			category = "cancelled"
+		}
+		var stage any = 1
+		if i > 12 {
+			stage = nil
+		} else if i > 8 {
+			stage = 2
+		}
+		var assignee any = fmt.Sprintf("agent-%02d", i)
+		if i == 18 {
+			assignee = nil
+		}
+		children = append(children, map[string]any{
+			"id":              fmt.Sprintf("00000000-0000-0000-0000-%012d", i),
+			"identifier":      fmt.Sprintf("MUL-%d", 100+i),
+			"stage":           stage,
+			"status":          status,
+			"status_category": category,
+			"assignee_id":     assignee,
+			"title":           fmt.Sprintf("Child task %d", i),
+			"priority":        "medium",
+			"description":     longDesc,
+			"metadata":        map[string]any{"status_summary": longMeta, "extra": longMeta},
+			"properties":      map[string]any{"prop-1": "opt-1", "prop-2": "opt-2"},
+			"labels":          []string{"backend", "cli"},
+		})
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/issues/"+parentID+"/children" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"issues": children})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	setCLITestServerEnv(t, srv.URL)
+
+	runChildren := func(output string, summary bool) string {
+		cmd := &cobra.Command{Use: "children"}
+		cmd.Flags().String("output", output, "")
+		cmd.Flags().Bool("summary", summary, "")
+		cmd.Flags().Bool("full-id", false, "")
+		cmd.Flags().String("profile", "", "")
+		out, err := captureStdout(t, func() error { return runIssueChildren(cmd, []string{parentID}) })
+		if err != nil {
+			t.Fatalf("runIssueChildren(output=%s, summary=%v): %v", output, summary, err)
+		}
+		return out
+	}
+
+	fullOut := runChildren("json", false)
+	if !strings.Contains(fullOut, `"description"`) || !strings.Contains(fullOut, `"metadata"`) {
+		t.Fatalf("default JSON output missing expected full fields")
+	}
+
+	summaryOut := runChildren("json", true)
+	if len(summaryOut)*100 > len(fullOut)*20 {
+		t.Fatalf("summary payload too large: %d bytes vs full %d bytes (want >=80%% reduction)", len(summaryOut), len(fullOut))
+	}
+
+	var parsed struct {
+		Total  int `json:"total"`
+		Stages []struct {
+			Stage  int              `json:"stage"`
+			Total  int              `json:"total"`
+			Done   int              `json:"done"`
+			Issues []map[string]any `json:"issues"`
+		} `json:"stages"`
+		Unstaged []map[string]any `json:"unstaged"`
+	}
+	if err := json.Unmarshal([]byte(summaryOut), &parsed); err != nil {
+		t.Fatalf("unmarshal summary JSON: %v\n%s", err, summaryOut)
+	}
+	if parsed.Total != 18 || len(parsed.Stages) != 2 || len(parsed.Unstaged) != 6 {
+		t.Fatalf("unexpected counts: total=%d stages=%d unstaged=%d", parsed.Total, len(parsed.Stages), len(parsed.Unstaged))
+	}
+	if parsed.Stages[0].Stage != 1 || parsed.Stages[0].Total != 8 || parsed.Stages[0].Done != 7 {
+		t.Fatalf("stage 1 = %+v, want stage=1 total=8 done=7 (isTerminalChildIssue computed before projecting)", parsed.Stages[0])
+	}
+
+	wantKeys := []string{"assignee_id", "id", "identifier", "stage", "status", "title"}
+	checkChildKeys := func(item map[string]any) {
+		t.Helper()
+		if len(item) != len(wantKeys) {
+			t.Fatalf("child keys = %v, want %v", item, wantKeys)
+		}
+		for _, k := range wantKeys {
+			if _, ok := item[k]; !ok {
+				t.Fatalf("child missing key %q: %v", k, item)
+			}
+		}
+	}
+	for _, st := range parsed.Stages {
+		for _, item := range st.Issues {
+			checkChildKeys(item)
+		}
+	}
+	for _, item := range parsed.Unstaged {
+		checkChildKeys(item)
+	}
+	if parsed.Stages[0].Issues[0]["identifier"] != "MUL-101" || parsed.Stages[0].Issues[0]["status"] != "gate_approved" {
+		t.Fatalf("first child = %v", parsed.Stages[0].Issues[0])
+	}
+	if parsed.Unstaged[5]["assignee_id"] != nil || parsed.Unstaged[5]["stage"] != nil {
+		t.Fatalf("last unstaged child should preserve nil assignee_id/stage: %v", parsed.Unstaged[5])
+	}
+
+	tableOut := runChildren("table", true)
+	if !strings.Contains(tableOut, "MUL-101") || !strings.Contains(tableOut, "Child task 1") {
+		t.Fatalf("table output broken with --summary: %s", tableOut)
+	}
+}

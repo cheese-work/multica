@@ -172,6 +172,7 @@ func init() {
 
 	// agent get
 	agentGetCmd.Flags().String("output", "json", "Output format: table or json")
+	agentGetCmd.Flags().Bool("summary", false, "JSON output only: omit instructions and compact skills to names while preserving core agent metadata")
 
 	// agent create
 	agentCreateCmd.Flags().String("name", "", "Agent name (required)")
@@ -643,6 +644,9 @@ func runAgentGet(cmd *cobra.Command, args []string) error {
 
 	output, _ := cmd.Flags().GetString("output")
 	if output == "json" {
+		if summary, _ := cmd.Flags().GetBool("summary"); summary {
+			agent = summarizeAgent(agent)
+		}
 		return cli.PrintJSON(os.Stdout, agent)
 	}
 
@@ -660,6 +664,30 @@ func runAgentGet(cmd *cobra.Command, args []string) error {
 	}}
 	cli.PrintTable(os.Stdout, headers, rows)
 	return nil
+}
+
+func summarizeAgent(agent map[string]any) map[string]any {
+	delete(agent, "instructions")
+	delete(agent, "system_instructions")
+	if rawSkills, ok := agent["skills"].([]any); ok {
+		names := make([]string, 0, len(rawSkills))
+		for _, raw := range rawSkills {
+			switch s := raw.(type) {
+			case map[string]any:
+				if name := strVal(s, "name"); name != "" {
+					names = append(names, name)
+				} else if id := strVal(s, "id"); id != "" {
+					names = append(names, id)
+				}
+			case string:
+				if s != "" {
+					names = append(names, s)
+				}
+			}
+		}
+		agent["skills"] = names
+	}
+	return agent
 }
 
 // roleScopeCell renders an agent's role_scope (CHE-9192); "all" is an agent with
