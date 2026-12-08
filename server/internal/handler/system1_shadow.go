@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"time"
 
@@ -92,39 +91,6 @@ func recordWaiverPredictions(ctx context.Context, q *db.Queries, workspaceID, re
 
 // textOrNull maps an empty key (an abstention) to NULL.
 func textOrNull(key string) pgtype.Text { return pgtype.Text{String: key, Valid: key != ""} }
-
-// recordSystem1Routing notes a workflow handoff (a rule chose the handler) or a
-// person replacing the handler a handoff just chose. It runs after the write and
-// never fails it.
-func (h *Handler) recordSystem1Routing(ctx context.Context, prev, issue db.Issue, handoff *workflowHandoff, actorType string) {
-	switch {
-	case handoff != nil:
-		class := handoff.def.Name + "/" + handoff.step.StatusKey
-		choice := issue.AssigneeType.String + ":" + uuidToString(issue.AssigneeID)
-		precedents, err := h.Queries.ListSystem1PrecedentKeys(ctx, db.ListSystem1PrecedentKeysParams{WorkspaceID: issue.WorkspaceID, Kind: "routing", Class: class})
-		if err == nil {
-			prediction := system1.Predict(precedents)
-			inputs, _ := json.Marshal(map[string]string{
-				"workflow": handoff.def.Name, "from_status": prev.Status, "to_status": issue.Status, "actor_type": actorType,
-				"from_assignee": prev.AssigneeType.String + ":" + uuidToString(prev.AssigneeID), "project_id": uuidToString(issue.ProjectID),
-			})
-			err = h.Queries.CreateSystem1Observation(ctx, db.CreateSystem1ObservationParams{
-				WorkspaceID: issue.WorkspaceID, Kind: "routing", SubjectID: issue.ID, Class: class,
-				DecisionSource: pgtype.Text{String: "rule", Valid: true}, Inputs: inputs,
-				PredictedKey: pgtype.Text{String: prediction.Key, Valid: true}, PredictedConfidence: pgtype.Float4{Float32: float32(prediction.Confidence), Valid: prediction.Key != ""},
-				PredictedPrecedents: pgtype.Int4{Int32: int32(prediction.Precedents), Valid: true},
-				ChoiceKey:           pgtype.Text{String: choice, Valid: true}, Outcome: pgtype.Text{String: "applied", Valid: true},
-			})
-		}
-		if err != nil {
-			slog.Warn("system1 routing observation", "issue_id", uuidToString(issue.ID), "error", err)
-		}
-	case actorType == "member":
-		if err := h.Queries.MarkSystem1RoutingOverridden(ctx, issue.ID); err != nil {
-			slog.Warn("system1 routing override", "issue_id", uuidToString(issue.ID), "error", err)
-		}
-	}
-}
 
 type system1ClassReport struct {
 	Class          string  `json:"class"`
