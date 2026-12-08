@@ -794,6 +794,21 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 			return IssueCreateResult{}, fmt.Errorf("record workflow split: %w", err)
 		}
 	}
+	if p.WorkflowID.Valid && p.WorkflowSource == issueworkflow.WorkflowSourceCaller && p.CreatorType == "agent" {
+		details, _ := json.Marshal(map[string]string{
+			"from_workflow_id": "",
+			"to_workflow_id":   util.UUIDToString(p.WorkflowID),
+			"acting_agent_id":  util.UUIDToString(p.CreatorID),
+			"source":           "create",
+		})
+		if _, err := qtx.CreateActivity(ctx, db.CreateActivityParams{
+			WorkspaceID: issue.WorkspaceID, IssueID: issue.ID,
+			ActorType: pgtype.Text{String: "agent", Valid: true}, ActorID: p.CreatorID,
+			Action: "issue_workflow_changed", Details: details,
+		}); err != nil {
+			return IssueCreateResult{}, fmt.Errorf("record issue workflow change: %w", err)
+		}
+	}
 	// An issue created into an author step keeps its first assignee as its
 	// author, so a later capability_routing change does not move it (CHE-7677).
 	if def != nil && issue.AssigneeID.Valid && issue.AssigneeType.Valid {
