@@ -429,7 +429,7 @@ WHERE t.issue_id = $1
   )
   AND NOT (
     (
-      (t.status = 'cancelled' AND t.dispatched_at IS NULL AND t.started_at IS NULL)
+      (t.status IN ('queued', 'deferred', 'cancelled') AND t.dispatched_at IS NULL AND t.started_at IS NULL)
       OR (
         EXISTS (SELECT 1 FROM activity_log a WHERE a.issue_id = t.issue_id AND a.action = 'workflow_role'
                   AND a.details->>'task_id' = t.id::text)
