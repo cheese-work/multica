@@ -333,6 +333,84 @@ func TestReviewerHandler_ReviewAndWakeupRunsDoNotMakeTheReviewerAnAuthor(t *test
 	}
 }
 
+func TestReviewerHandler_HistoricalReviewWakeupDoesNotCountAsAuthor(t *testing.T) {
+	setting := map[string]any{"review_independence": map[string]any{
+		"attribute": "lab", "rule": reviewindependence.Rule,
+		"agent_values": map[string]any{"codex/*": "openai", "gemini/*": "google", "claude/*": "anthropic"},
+	}}
+	openai := reviewerAgent(t, "codex", "gpt-5.5")
+	google := reviewerAgent(t, "gemini", "gemini-3")
+	claude := reviewerAgent(t, "claude", "claude-sonnet-5-5")
+	c := newReviewerCaseWith(t, setting, openai, google, claude)
+	issueID := c.issue(t)
+	roleTask(t, issueID, openai, "agent", "in_progress")
+
+	historicalWakeupTask(t, issueID, openai, google, "agent_review", false)
+
+	updateIssueForTest(t, issueID, map[string]any{"status": "in_review"}).Want(http.StatusOK)
+	if status, typ, id := issueStatusAndAssignee(t, issueID); status != "in_review" || typ != "agent" || id != google {
+		t.Fatalf("issue = (%s, %s, %s), want in_review assigned to eligible Google reviewer %s", status, typ, id, google)
+	}
+}
+
+func TestReviewerHandler_BlockedWakeupHandoffDoesNotBecomeAuthor(t *testing.T) {
+	setting := map[string]any{"review_independence": map[string]any{
+		"attribute": "lab", "rule": reviewindependence.Rule,
+		"agent_values": map[string]any{"codex/*": "openai", "gemini/*": "google", "claude/*": "anthropic"},
+	}}
+	openai := reviewerAgent(t, "codex", "gpt-5.5")
+	google := reviewerAgent(t, "gemini", "gemini-3")
+	claude := reviewerAgent(t, "claude", "claude-sonnet-5-5")
+	c := newReviewerCaseWith(t, setting, openai, google, claude)
+	issueID := c.issue(t)
+	roleTask(t, issueID, openai, "agent", "in_progress")
+	historicalWakeupTask(t, issueID, openai, google, "blocked", true)
+
+	updateIssueForTest(t, issueID, map[string]any{"status": "in_review"}).Want(http.StatusOK)
+	if status, typ, id := issueStatusAndAssignee(t, issueID); status != "in_review" || typ != "agent" || id != google {
+		t.Fatalf("issue = (%s, %s, %s), want in_review assigned to eligible Google reviewer %s", status, typ, id, google)
+	}
+}
+
+func TestReviewerHandler_WorkStepWakeupRemainsAuthor(t *testing.T) {
+	setting := map[string]any{"review_independence": map[string]any{
+		"attribute": "lab", "rule": reviewindependence.Rule,
+		"agent_values": map[string]any{"codex/*": "openai", "gemini/*": "google"},
+	}}
+	openai := reviewerAgent(t, "codex", "gpt-5.5")
+	google := reviewerAgent(t, "gemini", "gemini-3")
+	c := newReviewerCaseWith(t, setting, openai, openai, google)
+	issueID := c.issue(t)
+	roleTask(t, issueID, openai, "agent", "in_progress")
+	historicalWakeupTask(t, issueID, openai, google, "in_progress", false)
+
+	wantReviewerRefusal(t, updateIssueForTest(t, issueID, map[string]any{"status": "in_review"}), issueID, "in_progress", "google")
+}
+
+func historicalWakeupTask(t *testing.T, issueID, authorID, wakeupAgentID, enqueueStep string, laterHandoffRole bool) string {
+	t.Helper()
+	dbfx.Exec(t, `UPDATE issue SET status = $2 WHERE id = $1`, issueID, enqueueStep)
+	dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details, created_at)
+		VALUES ($1, $2, 'agent', $3::text::uuid, 'status_changed', jsonb_build_object('from', 'in_progress', 'to', $4::text), now() - interval '1 second')`,
+		testWorkspaceID, issueID, authorID, enqueueStep)
+	var runtimeID, model string
+	dbfx.QueryRow(t, `SELECT runtime_id::text, COALESCE(model, '') FROM agent WHERE id = $1`, wakeupAgentID).Scan(&runtimeID, &model)
+	taskID := dbfx.Task(t, wakeupAgentID, testutil.Cols{
+		"issue_id": issueID, "runtime_id": runtimeID, "status": "completed", "applied_model": model,
+		"context": `{"wakeup_id":"00000000-0000-0000-0000-000000000001"}`,
+	})
+	if laterHandoffRole {
+		dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details, created_at)
+			VALUES ($1, $2, 'agent', $3::text::uuid, 'routed', jsonb_build_object('from_status', $4::text, 'to_status', 'todo', 'owner_type', 'agent', 'owner_id', $5::text), now() + interval '1 second')`,
+			testWorkspaceID, issueID, wakeupAgentID, enqueueStep, authorID)
+		dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details)
+			VALUES ($1, $2, 'agent', $3::text::uuid, 'workflow_role', jsonb_build_object('task_id', $4::text, 'role', 'agent', 'status', 'todo'))`,
+			testWorkspaceID, issueID, wakeupAgentID, taskID)
+	}
+	dbfx.Exec(t, `UPDATE issue SET status = 'in_progress' WHERE id = $1`, issueID)
+	return taskID
+}
+
 func TestReviewerHandler_LegacyReviewerHandoffDoesNotMakeReviewerAnAuthor(t *testing.T) {
 	setting := map[string]any{"review_independence": map[string]any{
 		"attribute": "lab", "rule": reviewindependence.Rule,
