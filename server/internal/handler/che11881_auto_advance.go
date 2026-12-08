@@ -632,8 +632,11 @@ func (h *Handler) prepareGitHubPRForInReview(ctx context.Context, pr db.ListPull
 			"query":     "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { id isDraft } } }",
 			"variables": map[string]string{"id": details.NodeID},
 		}, &gqlOut)
-		if err != nil || len(gqlOut.Errors) > 0 || gqlOut.Data.Mark == nil || gqlOut.Data.Mark.PullRequest == nil || gqlOut.Data.Mark.PullRequest.IsDraft {
-			return fmt.Errorf("undraft pr failed (err=%v, errors=%v)", err, gqlOut.Errors)
+		if err != nil {
+			return fmt.Errorf("undraft pr failed: %w", err)
+		}
+		if len(gqlOut.Errors) > 0 || gqlOut.Data.Mark == nil || gqlOut.Data.Mark.PullRequest == nil || gqlOut.Data.Mark.PullRequest.IsDraft {
+			return fmt.Errorf("undraft pr failed (errors=%v)", gqlOut.Errors)
 		}
 		if h.DB != nil {
 			_, _ = h.DB.Exec(ctx, `UPDATE github_pull_request SET state = 'open', updated_at = now() WHERE id = $1 AND state = 'draft'`, pr.ID)
