@@ -602,6 +602,21 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 			return IssueCreateResult{}, err
 		}
 	}
+	// Validate labels before status bypass / counter decisions so a stale or
+	// wrong-scope selection fails the create cheaply. The de-duplicated rows
+	// are attached to the issue below, inside this same transaction, and
+	// echoed back as the authoritative snapshot in the result.
+	labels, err := validateIssueLabels(ctx, qtx, p.WorkspaceID, p.LabelIDs)
+	if err != nil {
+		return IssueCreateResult{}, err
+	}
+
+	if skip, err := shouldSkipTodoOnCreate(ctx, qtx, p, workflowProject, def, properties, labels); err != nil {
+		return IssueCreateResult{}, err
+	} else if skip {
+		p.Status = issuestatus.InProgress
+	}
+
 	// The handler of the step the issue lands on comes from the workflow as it
 	// stands under the locks. An earlier unlocked read can name the former
 	// workflow's handler, or none, after a switch.
@@ -644,15 +659,6 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 			}
 			return IssueCreateResult{}, err
 		}
-	}
-
-	// Validate labels before we increment the issue counter so a stale or
-	// wrong-scope selection fails the create cheaply. The de-duplicated rows
-	// are attached to the issue below, inside this same transaction, and
-	// echoed back as the authoritative snapshot in the result.
-	labels, err := validateIssueLabels(ctx, qtx, p.WorkspaceID, p.LabelIDs)
-	if err != nil {
-		return IssueCreateResult{}, err
 	}
 
 	duplicate, found, err := issueguard.LockAndFindActiveDuplicate(ctx, qtx, p.WorkspaceID, projectID, p.ParentIssueID, p.Title, p.AllowDuplicate)
@@ -961,6 +967,48 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 	}
 
 	return IssueCreateResult{Issue: issue, Attachments: attachments, Labels: labels, AssignedTaskID: assignedTaskID}, nil
+}
+
+func shouldSkipTodoOnCreate(ctx context.Context, qtx *db.Queries, p IssueCreateParams, project db.Project, def *issueworkflow.Definition, properties []byte, labels []db.IssueLabel) (bool, error) {
+	if p.Status != issuestatus.Todo || !project.ID.Valid || project.ArchivedAt.Valid || ProjectInactive(project.Status) ||
+		def == nil || !def.Has(issuestatus.InProgress) || len(p.BlockedBy) > 0 {
+		return false, nil
+	}
+	todoStep, ok := def.Step(issuestatus.Todo)
+	inProgressStep, inProgOK := def.Step(issuestatus.InProgress)
+	if !ok || !inProgOK || (todoStep.Handler.Type != issueworkflow.HandlerAgent && todoStep.Handler.Type != issueworkflow.HandlerSquad) || len(todoStep.Entry) > 0 || len(inProgressStep.Entry) > 0 {
+		return false, nil
+	}
+	policy, err := TodoSkipPolicyForWorkspace(ctx, qtx, p.WorkspaceID)
+	if err != nil {
+		return false, err
+	}
+	if HasTodoBypassBlockerLabel(labels, policy) {
+		return false, nil
+	}
+	ready, err := HasIssueReadinessReady(ctx, qtx, p.WorkspaceID, properties)
+	if err != nil || !ready {
+		return false, err
+	}
+	var resolvedType pgtype.Text
+	var resolvedID pgtype.UUID
+	if inProgressStep.HandsOff() {
+		if p.HandoffResolver == nil {
+			return false, nil
+		}
+		resolvedType, resolvedID, err = p.HandoffResolver(ctx, inProgressStep, project)
+		if err != nil {
+			return false, err
+		}
+	}
+	hasExpectedAgent := resolvedID.Valid && resolvedType.String == "agent"
+	if p.AssigneeNamed {
+		return EligibleTodoSkipAssignee(ctx, qtx, p.WorkspaceID, p.AssigneeType.String, p.AssigneeID, resolvedID, hasExpectedAgent, policy)
+	}
+	if !resolvedID.Valid {
+		return false, nil
+	}
+	return EligibleTodoSkipAssignee(ctx, qtx, p.WorkspaceID, resolvedType.String, resolvedID, resolvedID, hasExpectedAgent, policy)
 }
 
 // validateIssueCreateProperties returns the canonical JSONB bag to put on the
