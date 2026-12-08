@@ -1,0 +1,119 @@
+# ci-policy: class=deploy
+name: Post-deploy agent adoption
+
+# CHE-11713: durable post-deploy + daily catch-up adoption trigger.
+# Runs only default-branch code (workflow_run after a successful CD deploy to C00 on main,
+# daily 09:00 ICT catch-up schedule, or manual workflow_dispatch), keeping cd-deploy.yml
+# deploy authorization and suspension gates untouched.
+#
+# Idempotency: concurrency group `agent-adoption-daily` never cancels an in-progress run,
+# and `scripts/agent-adoption.mjs daily` checks C00 /readyz + /api/config against the
+# checkpoint marker in the newest `Agent adoption: C00 deploy <sha>` issue before and
+# immediately prior to creation, so retries and overlapping triggers never open duplicates.
+
+on:
+  workflow_run:
+    workflows: ["CD deploy to C00"]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Verify C00 readback and print planned adoption issue without creating it"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-adoption-daily
+  cancel-in-progress: false
+
+jobs:
+  adoption:
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || github.event_name == 'schedule'
+      || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
+    runs-on: ${{ fromJSON(vars.ADOPTION_RUNNER_LABELS || '["ubuntu-24.04"]') }}
+    timeout-minutes: 15
+    environment: ci-app-token
+    steps:
+      - name: Check runner and endpoint configuration
+        id: gate
+        env:
+          RUNNER_CFG: ${{ vars.ADOPTION_RUNNER_LABELS }}
+          RAW_API_URL: ${{ vars.C00_API_URL || vars.GUARD_POLICY_SERVER_URL || vars.C00_CONFIG_URL }}
+          RAW_TOKEN: ${{ secrets.ADOPTION_MULTICA_TOKEN || secrets.PR_MAIN_SYNC_MULTICA_TOKEN }}
+        run: |
+          set -euo pipefail
+          api_url="${RAW_API_URL%/}"
+          api_url="${api_url%/api/config}"
+          if [ -z "$RUNNER_CFG" ] || [ -z "$api_url" ] || [ -z "$RAW_TOKEN" ]; then
+            echo "::notice::ADOPTION_RUNNER_LABELS, C00 API URL, or Multica token is unset; skipping post-deploy adoption in this workflow"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+            echo "api_url=$api_url" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout default branch
+        if: steps.gate.outputs.go == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Setup Node
+        if: steps.gate.outputs.go == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Setup Go
+        if: steps.gate.outputs.go == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: "~1.27.3"
+          cache: ${{ runner.environment != 'self-hosted' }}
+          cache-dependency-path: server/go.sum
+
+      - name: Build the multica CLI
+        if: steps.gate.outputs.go == 'true'
+        working-directory: server
+        run: go build -o "$RUNNER_TEMP/multica" ./cmd/multica
+
+      - name: Mint GitHub App read token
+        if: steps.gate.outputs.go == 'true'
+        id: app
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.C00_MULTICADO_APP_ID }}
+          private-key: ${{ secrets.C00_MULTICADO_CI_PRIVATE_KEY }}
+          repositories: multica
+          permission-metadata: read
+          permission-contents: read
+          permission-pull-requests: read
+
+      - name: Run idempotent post-deploy adoption check
+        if: steps.gate.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          C00_API_URL: ${{ steps.gate.outputs.api_url }}
+          MULTICA_CLI_PATH: ${{ runner.temp }}/multica
+          MULTICA_SERVER_URL: ${{ steps.gate.outputs.api_url }}
+          MULTICA_TOKEN: ${{ secrets.ADOPTION_MULTICA_TOKEN || secrets.PR_MAIN_SYNC_MULTICA_TOKEN }}
+          MULTICA_WORKSPACE_ID: ${{ vars.GUARD_POLICY_WORKSPACE_ID }}
+          ADOPTION_PROJECT_ID: ${{ vars.ADOPTION_PROJECT_ID }}
+          ADOPTION_ASSIGNEE_ID: ${{ vars.ADOPTION_ASSIGNEE_ID }}
+          ADOPTION_INITIAL_SHA: ${{ vars.ADOPTION_INITIAL_SHA }}
+          ADOPTION_HOSTS: ${{ vars.ADOPTION_HOSTS }}
+          DRY_RUN: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && '--dry-run' || '' }}
+        run: |
+          set -euo pipefail
+          node scripts/agent-adoption.mjs daily --repo "$GITHUB_REPOSITORY" $DRY_RUN
