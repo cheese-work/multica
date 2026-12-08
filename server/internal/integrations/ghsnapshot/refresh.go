@@ -771,6 +771,12 @@ func (manager *Manager) finish(addr address) {
 	delete(manager.trailing, addr)
 	delete(manager.inFlight, addr)
 	prioritized := manager.priority[addr]
+	if prioritized {
+		if blockedUntil, ok := manager.priorityBlockedUntil[addr]; ok && manager.now().Before(blockedUntil) {
+			delete(manager.priority, addr)
+			prioritized = false
+		}
+	}
 	manager.mu.Unlock()
 
 	if prioritized {

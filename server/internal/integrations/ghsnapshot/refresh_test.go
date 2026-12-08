@@ -545,3 +545,67 @@ func TestEnqueuePriorityRespectsPerPRCooldownOnRateLimit(t *testing.T) {
 		t.Fatal("priority probe did not resume after per-PR cooldown expired")
 	}
 }
+
+func TestTrailingEnqueuePriorityRespectsNewRateLimitCooldown(t *testing.T) {
+	m := NewManager(enabledClient(t), nil, nil, nil)
+	now := time.Unix(45000, 0)
+	m.now = func() time.Time { return now }
+	m.jitter = func() time.Duration { return 0 }
+	m.concurrency = 1
+	m.sweepInterval = time.Hour
+	m.listRows = func(context.Context, db.ListGitHubPRRowsByAddressParams) ([]db.ListGitHubPRRowsByAddressRow, error) {
+		return []db.ListGitHubPRRowsByAddressRow{{State: "open"}}, nil
+	}
+
+	inFetch := make(chan struct{}, 1)
+	releaseFetch := make(chan struct{})
+	calls := make(chan struct{}, 4)
+	var once sync.Once
+	m.fetch = func(context.Context, *Client, int64, string, string, int32) (*PRSnapshot, error) {
+		calls <- struct{}{}
+		once.Do(func() {
+			inFetch <- struct{}{}
+			<-releaseFetch
+		})
+		return nil, &RateLimitError{RetryAfter: 2 * time.Minute}
+	}
+
+	addr := address{InstallationID: 1, Owner: "o", Repo: "r", Number: 77}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		m.release(addr)
+	})
+	m.Start(ctx)
+
+	m.Enqueue(1, "o", "r", 77)
+	select {
+	case <-inFetch:
+		<-calls
+	case <-time.After(time.Second):
+		t.Fatal("initial fetch did not start")
+	}
+
+	// EnqueuePriority arrives while the initial fetch is in flight and before it hits RateLimitError.
+	m.EnqueuePriority(1, "o", "r", 77)
+	close(releaseFetch)
+
+	select {
+	case <-calls:
+		t.Fatal("trailing EnqueuePriority bypassed newly recorded per-PR cooldown")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		m.mu.Lock()
+		deferred := m.deferred[addr] != nil
+		prioritized := m.priority[addr]
+		m.mu.Unlock()
+		if deferred && !prioritized {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("trailing request was not deferred behind rateUntil with priority cleared")
+}
