@@ -62,6 +62,7 @@ func TestCheckConfigChangeDeniesByDefault(t *testing.T) {
 		{"allowed settings keys", "workspace.settings", []string{"compact_prompt", "wakeups_paused", "mermaid_orientation"}, false},
 		{"provider hold deadline", "workspace.settings", []string{"provider_breaker_max_hold_seconds"}, false},
 		{"guard policy", "workspace.settings", []string{"guard_policy"}, false},
+		{"member sweep", "workspace.settings", []string{"member_owned_sweep"}, false},
 		{"title type to workflow map", "workspace.settings", []string{"workflow_by_type"}, false},
 		{"capability routing", "workspace.settings", []string{"capability_routing"}, false},
 		{"workflow failover", "workspace.settings", []string{"workflow_failover"}, false},
