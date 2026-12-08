@@ -871,8 +871,8 @@ func TestDaemonRegister_RecordsRuntimeProfileRegistrationFailure(t *testing.T) {
 		t.Fatalf("failure reason metadata = %#v", meta["runtime_profile_failure_reason"])
 	}
 	sandboxState, ok := meta["daemon_sandbox"].(map[string]any)
-	if !ok || sandboxState["mode"] != "on" || sandboxState["broker"] != "ready" || sandboxState["isolated"] != true {
-		t.Fatalf("sandbox state missing from failed-profile metadata: %#v", meta["daemon_sandbox"])
+	if !ok || sandboxState["mode"] != "off" || sandboxState["broker"] != "off" || sandboxState["isolated"] != false {
+		t.Fatalf("failed-profile metadata must clear sandbox readiness: %#v", meta["daemon_sandbox"])
 	}
 	// This row is written AFTER the successful runtimes of the same request, so
 	// its last_seen_at is the newest for the daemon until the first heartbeat —
