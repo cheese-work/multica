@@ -18,7 +18,7 @@ func TestListProviderBreakersActiveProviders(t *testing.T) {
 	f := testutil.New(testPool, ws, testUserID)
 	f.Agent(t, "active", "", testutil.Cols{"model": "gpt-5.5"})
 	f.Agent(t, "duplicate", "", testutil.Cols{"model": "gpt-5.5"})
-	f.Agent(t, "custom-hermes", "", testutil.Cols{"model": "custom:c00-openai:gpt-6.1-sol"})
+	f.Agent(t, "custom-agent", "", testutil.Cols{"model": "custom:edge-openai:gpt-6.1-sol"})
 	f.Agent(t, "archived", "", testutil.Cols{"model": "gemini-4-carbon-high", "archived_at": testutil.Raw("now()")})
 	f.Agent(t, "unresolved", "", testutil.Cols{"model": "unresolved-che-11594"})
 	dbfx.Exec(t, `INSERT INTO provider_breaker (workspace_id, provider, state) VALUES ($1, 'unknown', 'open'), ($1, 'anthropic', 'open')`, ws)
@@ -30,7 +30,7 @@ func TestListProviderBreakersActiveProviders(t *testing.T) {
 	}
 	testutil.Call(t, testHandler.ListProviderBreakers, req).Want(http.StatusOK).JSON(&out)
 	if len(out.Breakers) != 3 {
-		t.Fatalf("breakers=%+v, want anthropic, custom:c00-openai, and openai", out.Breakers)
+		t.Fatalf("breakers=%+v, want anthropic, custom:edge-openai, and openai", out.Breakers)
 	}
 	if !sort.SliceIsSorted(out.Breakers, func(i, j int) bool { return out.Breakers[i].Provider < out.Breakers[j].Provider }) {
 		t.Fatalf("not sorted: %+v", out.Breakers)
@@ -38,7 +38,7 @@ func TestListProviderBreakersActiveProviders(t *testing.T) {
 	if out.Breakers[0].Provider != "anthropic" || out.Breakers[0].State != "open" {
 		t.Fatalf("persisted breaker=%+v", out.Breakers[0])
 	}
-	if out.Breakers[1].Provider != "custom:c00-openai" || out.Breakers[1].State != "closed" {
+	if out.Breakers[1].Provider != "custom:edge-openai" || out.Breakers[1].State != "closed" {
 		t.Fatalf("synthesized custom breaker=%+v", out.Breakers[1])
 	}
 	b := out.Breakers[2]

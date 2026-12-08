@@ -139,12 +139,12 @@ func TestTaskToResponseSurfacesDeferredHoldMetadata(t *testing.T) {
 		ID:      pgtype.UUID{Bytes: uuid.New(), Valid: true},
 		AgentID: pgtype.UUID{Bytes: uuid.New(), Valid: true},
 		Status:  "deferred",
-		Context: []byte(`{"provider_hold":{"provider":"custom:c00-openai","since":"` + since + `","max_hold_until":"` + until + `"}}`),
+		Context: []byte(`{"provider_hold":{"provider":"custom:edge-openai","since":"` + since + `","max_hold_until":"` + until + `"}}`),
 		FireAt:  pgtype.Timestamptz{Time: fireAt, Valid: true},
 	}
 	resp := taskToResponse(held, "ws-1")
-	if resp.HoldProvider != "custom:c00-openai" {
-		t.Fatalf("HoldProvider = %q, want custom:c00-openai", resp.HoldProvider)
+	if resp.HoldProvider != "custom:edge-openai" {
+		t.Fatalf("HoldProvider = %q, want custom:edge-openai", resp.HoldProvider)
 	}
 	if resp.HoldSince == nil || *resp.HoldSince != since {
 		t.Fatalf("HoldSince = %v, want %s", resp.HoldSince, since)
@@ -152,8 +152,8 @@ func TestTaskToResponseSurfacesDeferredHoldMetadata(t *testing.T) {
 	if resp.MaxHoldUntil == nil || *resp.MaxHoldUntil != until {
 		t.Fatalf("MaxHoldUntil = %v, want %s", resp.MaxHoldUntil, until)
 	}
-	if resp.WaitReason != "provider_breaker:custom:c00-openai" {
-		t.Fatalf("WaitReason = %q, want provider_breaker:custom:c00-openai", resp.WaitReason)
+	if resp.WaitReason != "provider_breaker:custom:edge-openai" {
+		t.Fatalf("WaitReason = %q, want provider_breaker:custom:edge-openai", resp.WaitReason)
 	}
 	if resp.FireAt == nil || *resp.FireAt == "" {
 		t.Fatalf("FireAt = %v, want non-empty timestamp", resp.FireAt)
