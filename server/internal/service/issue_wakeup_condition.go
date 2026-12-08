@@ -71,6 +71,7 @@ var (
 	errPRSnapshotsUnavailable = errors.New("PR checks cannot be evaluated: GitHub snapshot refresh is unavailable on this server; ask the server administrator to configure the GitHub App snapshot client")
 	errPRNotLinked            = errors.New("no pull request is linked to this issue; link the PR to this issue (a parent issue's PR is not included), or wait for the linking webhook")
 	errPRSnapshotPending      = errors.New("PR check snapshot is not available yet; inspect this issue's pull-requests snapshot_available field and ask the server administrator to check snapshot refresh if it persists")
+	errPRSnapshotRateLimited  = errors.New("PR check snapshot refresh is paused by GitHub rate limit")
 	errPRConflictsUnsupported = errors.New("Merge conflicts can only be detected on GitHub pull requests; this issue links only self-hosted (Forgejo/Gitea/GitLab) pull requests")
 	errGHRunNoEvents          = errors.New("no GitHub workflow events have been received for this repository; ask the server administrator to check that the GitHub App is subscribed to Workflow run and Workflow job events")
 	errGHRunNoMatch           = errors.New("no matching workflow run has been observed yet; the run may not have started, or its event was not delivered")
@@ -79,9 +80,43 @@ var (
 )
 
 func conditionDiagnostic(err error) bool {
-	return errors.Is(err, errPRSnapshotsUnavailable) || errors.Is(err, errPRNotLinked) || errors.Is(err, errPRSnapshotPending) || errors.Is(err, errPRConflictsUnsupported) ||
+	return errors.Is(err, errPRSnapshotsUnavailable) || errors.Is(err, errPRNotLinked) || errors.Is(err, errPRSnapshotPending) || errors.Is(err, errPRSnapshotRateLimited) || errors.Is(err, errPRConflictsUnsupported) ||
 		errors.Is(err, errGHRunNoEvents) || errors.Is(err, errGHRunNoMatch) || errors.Is(err, errGHRunAgedOut) || errors.Is(err, errGHRunStale) ||
 		errors.Is(err, errMergeFactsUnavailable) || errors.Is(err, errMergePolicyMissing) || errors.Is(err, errMergePauseUnknown)
+}
+
+func prSnapshotRateLimitedError(until time.Time) error {
+	return fmt.Errorf("%w (until %s); snapshot will refresh when the rate limit clears or on check completion", errPRSnapshotRateLimited, until.UTC().Format(time.RFC3339))
+}
+
+func (s *IssueWakeupService) waitingPRRateLimit(ctx context.Context, tx pgx.Tx, issueID pgtype.UUID, event string) (time.Time, bool, error) {
+	if s.Tasks == nil || s.Tasks.PRSnapshotRateLimitUntil == nil {
+		return time.Time{}, false, nil
+	}
+	stateFilter := "pr.state <> 'closed'"
+	if event == "conflicts" {
+		stateFilter = "pr.state IN ('open','draft')"
+	}
+	rows, err := tx.Query(ctx, `SELECT DISTINCT pr.installation_id FROM github_pull_request pr JOIN issue_pull_request ipr ON ipr.pull_request_id=pr.id WHERE ipr.issue_id=$1 AND `+stateFilter, issueID)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	defer rows.Close()
+	var earliest time.Time
+	pausedAny := false
+	for rows.Next() {
+		var instID int64
+		if err := rows.Scan(&instID); err != nil {
+			return time.Time{}, false, err
+		}
+		if until, paused := s.Tasks.PRSnapshotRateLimitUntil(instID); paused {
+			if !pausedAny || until.Before(earliest) {
+				earliest = until
+				pausedAny = true
+			}
+		}
+	}
+	return earliest, pausedAny, rows.Err()
 }
 
 func badCondition(msg string) error {
@@ -345,7 +380,7 @@ func (s *IssueWakeupService) evaluateCondition(ctx context.Context, tx pgx.Tx, q
 		if err != nil {
 			return false, "", nil, err
 		}
-		linked, missingSnapshot := 0, false
+		linked, missingSnapshot, waitingOnSnapshot := 0, false, false
 		var keys []string
 		var prs []map[string]any
 		var prRepos [][2]string
@@ -368,18 +403,25 @@ func (s *IssueWakeupService) evaluateCondition(ctx context.Context, tx pgx.Tx, q
 					prRepos = append(prRepos, [2]string{repoOwner, repoName})
 				}
 			case "checks_finished":
-				if !githubChecks || held || state == "closed" {
+				if !githubChecks || state == "closed" {
+					continue
+				}
+				if held {
+					waitingOnSnapshot = true
 					continue
 				}
 				// A snapshot from an older head says nothing about the pushed one.
 				if head == "" || (currentHead != "" && head != currentHead) {
 					missingSnapshot = true
+					waitingOnSnapshot = true
 					continue
 				}
 				if slices.Contains([]string{"SUCCESS", "FAILURE", "ERROR"}, checks) {
 					keys = append(keys, prChecksKey(number, head, checks))
 					prs = append(prs, map[string]any{"number": number, "head_sha": head, "checks": strings.ToLower(checks), "head_current": head == currentHead})
 					prRepos = append(prRepos, [2]string{repoOwner, repoName})
+				} else {
+					waitingOnSnapshot = true
 				}
 			case "conflicts":
 				if !githubChecks || (state != "open" && state != "draft") {
@@ -388,6 +430,7 @@ func (s *IssueWakeupService) evaluateCondition(ctx context.Context, tx pgx.Tx, q
 				// A verdict for an older head says nothing about the pushed one.
 				if head == "" || head != currentHead {
 					missingSnapshot = true
+					waitingOnSnapshot = true
 					continue
 				}
 				// PR numbers and heads can repeat across repositories (forks).
@@ -396,6 +439,8 @@ func (s *IssueWakeupService) evaluateCondition(ctx context.Context, tx pgx.Tx, q
 					keys = append(keys, key)
 					prs = append(prs, map[string]any{"number": number, "head_sha": head, "mergeable": "conflicting"})
 					prRepos = append(prRepos, [2]string{repoOwner, repoName})
+				} else {
+					waitingOnSnapshot = true
 				}
 			}
 		}
@@ -493,6 +538,13 @@ func (s *IssueWakeupService) evaluateCondition(ctx context.Context, tx pgx.Tx, q
 			}
 			if c.Event == "conflicts" && linked == 0 {
 				return false, "", nil, errPRConflictsUnsupported
+			}
+			if c.Event != "merged" && waitingOnSnapshot {
+				if until, paused, err := s.waitingPRRateLimit(ctx, tx, w.IssueID, c.Event); err != nil {
+					return false, "", nil, err
+				} else if paused {
+					return false, "", nil, prSnapshotRateLimitedError(until)
+				}
 			}
 			if c.Event != "merged" && missingSnapshot {
 				return false, "", nil, errPRSnapshotPending
