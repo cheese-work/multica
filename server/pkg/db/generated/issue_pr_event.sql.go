@@ -478,19 +478,27 @@ WITH eligible_events AS MATERIALIZED (
     FROM issue_pr_event
     WHERE status IN ('accepted', 'next_turn', 'notified')
       AND ($1::uuid[] IS NULL OR workspace_id = ANY($1::uuid[]))
+), started_pr_event_receipts AS MATERIALIZED (
+    -- Drive receipt probes from started tasks; the task-leading partial index
+    -- avoids scanning all historical receipts that name a run.
+    SELECT r.wakeup_id, r.payload->>'event_id' AS event_id
+    FROM agent_task_queue t
+    CROSS JOIN LATERAL (
+        SELECT r.wakeup_id, r.payload
+        FROM issue_wakeup_receipt r
+        WHERE r.task_id = t.id AND r.event_type = 'pr.event'
+    ) r
+    WHERE t.started_at IS NOT NULL
 )
 UPDATE issue_pr_event e
 SET status = 'delivered'
 FROM (
     -- A next-turn pr.event receipt names the event.
     SELECT ce.id
-    FROM eligible_events ce
-    JOIN issue_wakeup w ON w.issue_id = ce.issue_id AND w.system_rule = 'pr_needs_attention'
-    JOIN issue_wakeup_receipt r ON r.wakeup_id = w.id AND r.event_type = 'pr.event'
-        AND r.task_id IS NOT NULL
-        AND r.payload->>'event_id' = ce.id::text
-    JOIN agent_task_queue t ON t.id = r.task_id
-    WHERE t.started_at IS NOT NULL
+    FROM started_pr_event_receipts r
+    JOIN eligible_events ce ON r.event_id = ce.id::text
+    JOIN issue_wakeup w ON w.id = r.wakeup_id AND w.issue_id = ce.issue_id
+        AND w.system_rule = 'pr_needs_attention'
     UNION
     -- The legacy checks-failed rule's receipt for the same head.
     SELECT ce.id

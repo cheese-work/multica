@@ -105,6 +105,7 @@ func seedMarkStartedPlan(ctx context.Context, t *testing.T, tx pgx.Tx) string {
 		`CREATE INDEX IF NOT EXISTS issue_wakeup_receipt_mergeability_head_sha_idx ON issue_wakeup_receipt (wakeup_id, (payload->>'head_sha')) WHERE event_type = 'pr.mergeability'`,
 		`CREATE INDEX IF NOT EXISTS issue_wakeup_receipt_dirty_mergeability_idx ON issue_wakeup_receipt (wakeup_id, (payload->>'head_sha'), (COALESCE(payload->>'base_sha', ''))) INCLUDE (task_id) WHERE event_type = 'pr.mergeability' AND payload->>'merge_state' = 'DIRTY' AND task_id IS NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS issue_wakeup_receipt_checks_failed_head_sha_idx ON issue_wakeup_receipt (wakeup_id, (payload->>'head_sha')) WHERE event_type = 'pr.checks_failed'`,
+		`CREATE INDEX IF NOT EXISTS issue_wakeup_receipt_pr_event_started_task_idx ON issue_wakeup_receipt (task_id, wakeup_id, (payload->>'event_id')) WHERE event_type = 'pr.event' AND task_id IS NOT NULL`,
 	} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("fixture index: %v\n%s", err, statement)
@@ -165,19 +166,16 @@ func TestMarkStartedPREventsDeliveredPlanUsesReceiptIndexes(t *testing.T) {
 			t.Errorf("plan scans issue_wakeup_receipt in full: %s\n%s", strings.TrimSpace(line), plan)
 		}
 	}
-	// The partial index holds only receipts that name a run; the full
-	// (event_id, wakeup_id) index would read every receipt of the event.
-	if !strings.Contains(plan, "idx_issue_wakeup_receipt_pr_event_id_task") {
-		t.Errorf("plan does not use idx_issue_wakeup_receipt_pr_event_id_task\n%s", plan)
+	// Start from the small set of started tasks instead of scanning all
+	// historical pr.event receipts that name a task.
+	if !strings.Contains(plan, "issue_wakeup_receipt_pr_event_started_task_idx") {
+		t.Errorf("plan does not drive started pr.event receipts from the task index\n%s", plan)
 	}
 	if !strings.Contains(plan, "issue_wakeup_receipt_dirty_mergeability_idx") {
 		t.Errorf("plan does not use the selective DIRTY mergeability receipt index\n%s", plan)
 	}
 	if !strings.Contains(plan, "issue_wakeup_receipt_checks_failed_head_sha_idx") {
 		t.Errorf("plan does not use the checks-failed-only head SHA index\n%s", plan)
-	}
-	if strings.Contains(plan, "using idx_issue_wakeup_receipt_pr_event_id on") {
-		t.Errorf("plan reads the full receipt event_id index, which holds receipts that name no run\n%s", plan)
 	}
 
 	if _, err := tx.Exec(ctx, `CREATE TEMP TABLE plan_event_status ON COMMIT DROP AS SELECT id, status FROM issue_pr_event WHERE workspace_id = $1::uuid`, ws); err != nil {

@@ -1,0 +1,1 @@
+DROP INDEX CONCURRENTLY IF EXISTS issue_wakeup_receipt_pr_event_started_task_idx;

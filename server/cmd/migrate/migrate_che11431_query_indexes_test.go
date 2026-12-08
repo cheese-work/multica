@@ -14,6 +14,7 @@ func TestCHE11431QueryIndexesAreConcurrentAndRecoverable(t *testing.T) {
 		{"99zzza2_decision_request_live_intent_idx", "decision_request_live_intent_idx", "decision_request", "decision_intent_id", "status <> 'cancelled'"},
 		{"99zzza3_issue_wakeup_receipt_checks_failed_head_sha_idx", "issue_wakeup_receipt_checks_failed_head_sha_idx", "issue_wakeup_receipt", "wakeup_id", "event_type = 'pr.checks_failed'"},
 		{"99zzza4_issue_wakeup_receipt_dirty_mergeability_idx", "issue_wakeup_receipt_dirty_mergeability_idx", "issue_wakeup_receipt", "wakeup_id", "DIRTY"},
+		{"99zzza5_issue_wakeup_receipt_pr_event_started_task_idx", "issue_wakeup_receipt_pr_event_started_task_idx", "issue_wakeup_receipt", "task_id", "event_type = 'pr.event'"},
 	}
 	for _, index := range indexes {
 		index := index
