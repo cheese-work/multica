@@ -125,6 +125,21 @@ func batchDeleteTemplateFixture() string {
 	return string(raw)
 }
 
+func skillTrimBatchTemplateFixture() string {
+	targets := []decisionaction.AgentSkillsTrimBatchTarget{{
+		AgentID:     fixtureID,
+		SkillIDs:    []string{},
+		BaseSHA256:  decisionaction.TextDigest("xy"),
+		AfterSHA256: decisionaction.TextDigest(""),
+	}}
+	raw, _ := json.Marshal(decisionaction.AgentSkillsTrimBatchParams{
+		WorkspaceID: fixtureID, Targets: targets,
+		BaseSHA256:  decisionaction.AgentSkillsTrimBatchDigest(fixtureID, targets, false),
+		AfterSHA256: decisionaction.AgentSkillsTrimBatchDigest(fixtureID, targets, true),
+	})
+	return string(raw)
+}
+
 var actionFixtures = map[string]string{
 	"agent.create":                   `{"name":"Agent","runtime_id":"` + fixtureID + `"}`,
 	"agent.copy":                     `{"source_agent_id":"` + fixtureID + `","name":"Copy","runtime_id":"` + fixtureID + `"}`,
@@ -145,6 +160,7 @@ var actionFixtures = map[string]string{
 	"workspace.context.set":          textSetFixture("workspace_id", "context"),
 	"config.batch.delete":            batchDeleteTemplateFixture(),
 	"agent.skills.set":               `{"agent_id":"` + fixtureID + `","skill_ids":[],"base_sha256":"` + decisionaction.TextDigest("") + `","after_sha256":"` + decisionaction.TextDigest("") + `"}`,
+	"agent.skills.trim_batch":        skillTrimBatchTemplateFixture(),
 	"workflow.budget.set":            `{"workflow_id":"` + fixtureID + `","base_sha256":"` + decisionaction.TextDigest("") + `","max_runs_per_issue":5}`,
 	"workflow.steps.set":             `{"workflow_id":"` + fixtureID + `","steps":[{"status_key":"in_progress"}],"base_sha256":"` + decisionaction.TextDigest("") + `","after_sha256":"` + decisionaction.TextDigest("") + `"}`,
 	"workflow.step.instructions.set": `{"workflow_id":"` + fixtureID + `","status_key":"in_progress","base_sha256":"` + decisionaction.TextDigest("") + `","instructions":"x"}`,
