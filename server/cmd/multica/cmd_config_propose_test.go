@@ -254,6 +254,27 @@ func TestProposeSettingsPatchDigestsTheNamedKeysOnly(t *testing.T) {
 	}
 }
 
+func TestProposeSettingsPatchStepWatchdogObjectMerge(t *testing.T) {
+	workspace := map[string]any{"settings": map[string]any{"step_watchdog": map[string]any{"mode": "on", "after_minutes": 15}}}
+	proposeServer(t, map[string]any{"/api/workspaces/ws-1": workspace})
+	out := filepath.Join(t.TempDir(), "action.json")
+	flags := map[string]string{"out": out, "set": `step_watchdog:={"mode":"off"}`}
+	if _, err := propose(t, flags, "workspace.settings"); err != nil {
+		t.Fatal(err)
+	}
+	action := readAction(t, out)
+	raw := func(s string) json.RawMessage { return json.RawMessage(s) }
+	wantBase, _ := decisionaction.SettingsDigest("ws-1", map[string]json.RawMessage{
+		"step_watchdog": raw(`{"after_minutes":15,"mode":"on"}`),
+	})
+	wantAfter, _ := decisionaction.SettingsDigest("ws-1", map[string]json.RawMessage{
+		"step_watchdog": raw(`{"after_minutes":15,"mode":"off"}`),
+	})
+	if action.str(t, "base_sha256") != wantBase || action.str(t, "after_sha256") != wantAfter {
+		t.Fatalf("digests = %s / %s, want %s / %s", action.str(t, "base_sha256"), action.str(t, "after_sha256"), wantBase, wantAfter)
+	}
+}
+
 func TestProposeRefusesDeniedFieldsAndKeysBeforeReadingAnything(t *testing.T) {
 	seen := proposeServer(t, map[string]any{})
 	input := writeInput(t, "x")

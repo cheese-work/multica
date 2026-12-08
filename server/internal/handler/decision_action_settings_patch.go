@@ -105,7 +105,7 @@ func settingsPatchKeys(patch map[string]json.RawMessage) []string {
 
 // objectMergeSettings keep the stored fields a patch does not name, as the
 // ordinary workspace update does for them.
-var objectMergeSettings = map[string]bool{"auto_compact": true, "idle_started_guard": true}
+var objectMergeSettings = map[string]bool{"auto_compact": true, "idle_started_guard": true, "step_watchdog": true}
 
 var settingsBoolKeys = []string{
 	"github_auto_link_prs_enabled", "github_pr_sidebar_enabled", "co_authored_by_enabled", "commit_author_app",
@@ -167,6 +167,8 @@ func validateSettingsPatchValue(key string, raw json.RawMessage) error {
 		err = validateAutoCompactConfig(map[string]any{key: value})
 	case key == "idle_started_guard":
 		err = validateIdleGuardPatch(raw)
+	case key == "step_watchdog":
+		err = validateStepWatchdogPatch(raw)
 	case key == "system_wakeup_child_done_instruction":
 		if text, isString := value.(string); !isString || len(text) > 16384 {
 			err = fmt.Errorf("%s must be a string of at most 16384 bytes", key)
