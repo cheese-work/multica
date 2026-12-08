@@ -387,6 +387,27 @@ func TestReviewerHandler_WorkStepWakeupRemainsAuthor(t *testing.T) {
 	wantReviewerRefusal(t, updateIssueForTest(t, issueID, map[string]any{"status": "in_review"}), issueID, "in_progress", "google")
 }
 
+func TestReviewerHandler_ChainedWakeupIntoWorkStepRemainsAuthor(t *testing.T) {
+	setting := map[string]any{"review_independence": map[string]any{
+		"attribute": "lab", "rule": reviewindependence.Rule,
+		"agent_values": map[string]any{"codex/*": "openai", "gemini/*": "google"},
+	}}
+	openai := reviewerAgent(t, "codex", "gpt-5.5")
+	google := reviewerAgent(t, "gemini", "gemini-3")
+	c := newReviewerCaseWith(t, setting, openai, openai, google)
+	issueID := c.issue(t)
+	roleTask(t, issueID, openai, "agent", "in_progress")
+	wakeupTask := historicalWakeupTask(t, issueID, openai, google, "blocked", false)
+	dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, action, details)
+		VALUES ($1, $2, 'agent', 'chained_run_entered', jsonb_build_object('task_id', $3::text, 'step', 'in_progress'))`,
+		testWorkspaceID, issueID, wakeupTask)
+	dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details)
+		VALUES ($1, $2, 'agent', $3::text::uuid, 'workflow_role', jsonb_build_object('task_id', $4::text, 'agent_id', $3::text, 'role', 'agent', 'status', 'in_progress'))`,
+		testWorkspaceID, issueID, google, wakeupTask)
+
+	wantReviewerRefusal(t, updateIssueForTest(t, issueID, map[string]any{"status": "in_review"}), issueID, "in_progress", "google")
+}
+
 func historicalWakeupTask(t *testing.T, issueID, authorID, wakeupAgentID, enqueueStep string, laterHandoffRole bool) string {
 	t.Helper()
 	dbfx.Exec(t, `UPDATE issue SET status = $2 WHERE id = $1`, issueID, enqueueStep)

@@ -148,6 +148,14 @@ WHERE t.issue_id = @issue_id
       WHERE enqueue_step.status IN ('agent_review', 'in_review', 'need_decision', 'merged', 'approved', 'agent_accepted', 'blocked')
     )
     AND NOT EXISTS (
+      SELECT 1
+      FROM activity_log chained
+      WHERE chained.issue_id = t.issue_id
+        AND chained.action = 'chained_run_entered'
+        AND chained.details->>'task_id' = t.id::text
+        AND COALESCE(chained.details->>'step', '') NOT IN ('', 'agent_review', 'in_review', 'need_decision', 'merged', 'approved', 'agent_accepted', 'blocked')
+    )
+    AND NOT EXISTS (
       SELECT 1 FROM issue_pull_request l JOIN github_pull_request p ON p.id = l.pull_request_id
       WHERE l.issue_id = t.issue_id AND p.branch IS NOT NULL AND p.branch <> ''
         AND (right(p.branch, 12) = right(replace(t.id::text, '-', ''), 12)
