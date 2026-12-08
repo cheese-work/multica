@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/multica-ai/multica/server/internal/runguard"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/dbid"
@@ -34,6 +35,13 @@ const (
 // on; a missing, null or invalid value is off, so a comment never fails
 // because of a setting.
 func askLoopBackEnabled(raw []byte) bool {
+	grouped, err := runguard.Parse(raw)
+	if err != nil {
+		return false
+	}
+	if grouped.HasAsk {
+		return grouped.Ask != runguard.Off
+	}
 	if len(raw) == 0 {
 		return false
 	}

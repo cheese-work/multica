@@ -28,14 +28,14 @@ var verdictFieldRE = regexp.MustCompile(`^(Reviewer|Signed|Head SHA|Reviewed hea
 // comment. A line carrying ", signed by" is a relay of someone else's verdict;
 // the relaying agent did not sign it, so it is not one.
 func parseVerdict(content string) (word, head string, ok bool) {
-	word, head, _, ok = parseVerdictAttestation(content)
+	word, head, _, ok = ParseVerdictAttestation(content)
 	return word, head, ok
 }
 
-// parseVerdictAttestation also returns a Reviewer when the explicit multiline
+// ParseVerdictAttestation also returns a Reviewer when the explicit multiline
 // format is used. Its Signed line is an attestation field; signer identity is
 // still established by the authenticated comment and source task below.
-func parseVerdictAttestation(content string) (word, head, reviewer string, ok bool) {
+func ParseVerdictAttestation(content string) (word, head, reviewer string, ok bool) {
 	first, _, _ := strings.Cut(strings.TrimSpace(content), "\n")
 	if strings.Contains(strings.ToLower(first), "signed by") {
 		return "", "", "", false

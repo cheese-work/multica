@@ -17,9 +17,10 @@ WHERE task_id = $1 AND operation_kind = $2 AND payload_sha256 = $3 AND mode = $4
 -- can be down for days. The NOT EXISTS makes a handled intent drop out; the
 -- batch limit bounds one pass.
 SELECT intent.id AS intent_id, intent.workspace_id, intent.issue_id, intent.task_id, target.human_user_id,
-       (workspace.settings->>'ask_guard_mode')::text AS mode
+       COALESCE(NULLIF(workspace.settings->'run_guards'->>'ask', ''), workspace.settings->>'ask_guard_mode')::text AS mode
 FROM decision_intent intent
-JOIN workspace ON workspace.id = intent.workspace_id AND workspace.settings->>'ask_guard_mode' IN ('warn', 'block')
+JOIN workspace ON workspace.id = intent.workspace_id
+  AND COALESCE(NULLIF(workspace.settings->'run_guards'->>'ask', ''), workspace.settings->>'ask_guard_mode') IN ('warn', 'block')
 JOIN decision_intent_target target ON target.decision_intent_id = intent.id AND target.consumed_at IS NULL
 JOIN agent_task_queue task ON task.id = intent.task_id AND task.status IN ('completed', 'failed', 'cancelled')
 JOIN issue ON issue.id = intent.issue_id AND issue.workspace_id = intent.workspace_id

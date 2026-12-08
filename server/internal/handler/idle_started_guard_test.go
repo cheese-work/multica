@@ -292,3 +292,53 @@ func TestIdleStartedGuardOpenUnparkedRequest(test *testing.T) {
 		})
 	}
 }
+
+func TestIdleStartedGuardGroupedStallModes(test *testing.T) {
+	runGuardsSetting := func(test *testing.T, patch string) {
+		test.Helper()
+		dbfx.Exec(test, `UPDATE workspace SET settings = settings || $1::jsonb WHERE id = $2`, patch, testWorkspaceID)
+	}
+	test.Run("run_guards.stall=off overrides legacy act", func(test *testing.T) {
+		fixture := newIdleGuardFixture(test, 5)
+		runGuardsSetting(test, `{"idle_started_guard":{"mode":"act"},"run_guards":{"stall":"off"}}`)
+		if fixture.found(test) {
+			test.Fatal("run_guards.stall=off must suppress findings")
+		}
+	})
+	test.Run("run_guards.stall=warn enables shadow mode without legacy key", func(test *testing.T) {
+		fixture := newIdleGuardFixture(test, 5)
+		runGuardsSetting(test, `{"idle_started_guard":{},"run_guards":{"stall":"warn"}}`)
+		findings, err := testHandler.checkIdleStartedIssues(context.Background())
+		if err != nil {
+			test.Fatal(err)
+		}
+		var matched *idleGuardFinding
+		for i := range findings {
+			if uuidToString(findings[i].IssueID) == fixture.issue {
+				matched = &findings[i]
+				break
+			}
+		}
+		if matched == nil || matched.mode != "shadow" {
+			test.Fatalf("matched finding = %+v, want mode=shadow", matched)
+		}
+	})
+	test.Run("run_guards.stall=block maps to act mode", func(test *testing.T) {
+		fixture := newIdleGuardFixture(test, 5)
+		runGuardsSetting(test, `{"idle_started_guard":{"mode":"off"},"run_guards":{"stall":"block"}}`)
+		findings, err := testHandler.checkIdleStartedIssues(context.Background())
+		if err != nil {
+			test.Fatal(err)
+		}
+		var matched *idleGuardFinding
+		for i := range findings {
+			if uuidToString(findings[i].IssueID) == fixture.issue {
+				matched = &findings[i]
+				break
+			}
+		}
+		if matched == nil || matched.mode != "act" {
+			test.Fatalf("matched finding = %+v, want mode=act", matched)
+		}
+	})
+}
