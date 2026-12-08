@@ -493,8 +493,8 @@ func TestProposeModeSettingsDryRunAcceptsNull(t *testing.T) {
 func TestProposeConfigBatchDeleteWritesMultiTargetAction(t *testing.T) {
 	wsID := "44444444-4444-4444-8444-444444444444"
 	proposeServer(t, map[string]any{
-		"/api/agents/" + proposeAgentID:  map[string]any{"instructions": "keep agent\ndrop me"},
-		"/api/squads/" + proposeSquadID:  map[string]any{"instructions": "First rule. Dead sentence. Last rule."},
+		"/api/agents/" + proposeAgentID: map[string]any{"instructions": "keep agent\ndrop me"},
+		"/api/squads/" + proposeSquadID: map[string]any{"instructions": "First rule. Dead sentence. Last rule."},
 		"/api/workspaces/" + wsID:       map[string]any{"context": "ctx keep\nctx drop"},
 	})
 	t.Setenv("MULTICA_WORKSPACE_ID", wsID)
@@ -589,4 +589,3 @@ func TestProposeConfigBatchDeleteRefusesBadManifestAndNonDeletion(t *testing.T) 
 		})
 	}
 }
-
