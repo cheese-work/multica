@@ -100,7 +100,7 @@ func (h *Handler) recordClaimSnapshot(ctx context.Context, task *db.AgentTaskQue
 // for. Any lookup failure means no step preset: the run never fails because of
 // one.
 func (h *Handler) workflowStepHandler(ctx context.Context, task *db.AgentTaskQueue) *agentpreset.StepHandler {
-	if !task.WorkflowStep.Valid || task.WorkflowStep.String == "" {
+	if !task.WorkflowStep.Valid || task.WorkflowStep.String == "" || task.TriggerCommentID.Valid {
 		return nil
 	}
 	issue, err := h.Queries.GetIssue(ctx, task.IssueID)
@@ -108,7 +108,7 @@ func (h *Handler) workflowStepHandler(ctx context.Context, task *db.AgentTaskQue
 		slog.Warn("daemon claim: could not load issue for step preset", "task_id", uuidToString(task.ID), "error", err)
 		return nil
 	}
-	def, _, err := issueworkflow.ForIssue(ctx, h.Queries, issue.WorkspaceID, issue.WorkflowID, issue.ProjectID)
+	def, project, err := issueworkflow.ForIssue(ctx, h.Queries, issue.WorkspaceID, issue.WorkflowID, issue.ProjectID)
 	if err != nil || def == nil {
 		if err != nil {
 			slog.Warn("daemon claim: could not load workflow for step preset", "task_id", uuidToString(task.ID), "error", err)
@@ -120,10 +120,11 @@ func (h *Handler) workflowStepHandler(ctx context.Context, task *db.AgentTaskQue
 		return nil
 	}
 	id := step.Handler.ID
-	if (step.Handler.Type == issueworkflow.HandlerAuthor || step.Handler.Type == issueworkflow.HandlerReviewer) && task.TriggerCommentID.Valid {
-		return nil
-	}
 	switch step.Handler.Type {
+	case issueworkflow.HandlerAgent:
+		if routed := routingAgentFor(ctx, h.Queries, issue.WorkspaceID, issue.WorkflowID, project, step.StatusKey); routed.Valid {
+			id = uuidToString(routed)
+		}
 	case issueworkflow.HandlerAuthor:
 		assignee, err := issueworkflow.StickyStepAssignee(ctx, h.Queries, issue.WorkspaceID, issue.ID, issueworkflow.AuthorStepKey)
 		if err != nil || assignee == nil || assignee.Type != issueworkflow.HandlerAgent || uuidToString(assignee.ID) != uuidToString(task.AgentID) {

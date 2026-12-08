@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 // snapshot is the run record of one claim generation (CHE-2247).
@@ -505,4 +506,500 @@ func TestClaimPreset_G4_EveryDispatchedAtWriterResetsSnapshot(t *testing.T) {
 	if writers < 4 {
 		t.Fatalf("found %d dispatched_at writers, want at least the 4 known (claim, requeue, 2 reclaims)", writers)
 	}
+}
+
+// onlinePresetAgent creates an agent on its own live online runtime in testWorkspaceID
+// with workspace visibility so workflow routing and claim tests can reach it.
+func onlinePresetAgent(t *testing.T, name, provider, model, thinking string) (agentID, runtimeID, daemonID string) {
+	t.Helper()
+	ctx := context.Background()
+	runtimeID = createClaimReclaimRuntime(t, ctx, "rt-"+name)
+	daemonID = "daemon-" + name + "-" + workflowTestSuffix()
+	dbfx.Exec(t, `UPDATE agent_runtime SET provider = $1, daemon_id = $2, status = 'online', last_seen_at = now() WHERE id = $3`,
+		provider, daemonID, runtimeID)
+	agentID = dbfx.Agent(t, name+"-"+workflowTestSuffix(), runtimeID, testutil.Cols{
+		"workspace_id":   testWorkspaceID,
+		"visibility":     "workspace",
+		"model":          model,
+		"thinking_level": thinking,
+	})
+	return agentID, runtimeID, daemonID
+}
+
+// attachPresetLabel attaches `preset:<name>` to issueID and cleans up the label.
+func attachPresetLabel(t *testing.T, issueID, name string) {
+	t.Helper()
+	var labelID string
+	dbfx.QueryRow(t, `INSERT INTO issue_label (workspace_id, name, color) VALUES ($1, $2, '#000') RETURNING id`,
+		testWorkspaceID, "preset:"+name).Scan(&labelID)
+	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM issue_label WHERE id = $1`, labelID) })
+	dbfx.Exec(t, `INSERT INTO issue_to_label (issue_id, label_id) VALUES ($1, $2)`, issueID, labelID)
+}
+
+func cleanupRoutingSettings(t *testing.T) {
+	t.Helper()
+	t.Cleanup(func() {
+		dbfx.Exec(t, `UPDATE workspace SET settings = settings - 'routing_agent' - 'background_agents' WHERE id = $1`, testWorkspaceID)
+	})
+}
+
+// AC1: Routed direct HandlerAgent claims on todo, blocked, merged, and need_decision
+// receive the workflow step preset and persist preset_source=workflow_step while
+// keeping the routed agent as task.AgentID.
+func TestClaimPreset_RoutedHandlerAgentStatuses(t *testing.T) {
+	requireDB(t)
+	seedTestCatalog(t)
+	resetDefaultWorkflow(t)
+	cleanupRoutingSettings(t)
+	createTestCustomStatus(t, "merged", "started")
+	createTestCustomStatus(t, "need_decision", "started")
+
+	stepOwner, _, _ := onlinePresetAgent(t, "step-owner", "claude", "claude-opus-5-5", "high")
+	primary, primaryRT, primaryDaemon := onlinePresetAgent(t, "routed-primary", "claude", "claude-opus-5-5", "high")
+	override, overrideRT, overrideDaemon := onlinePresetAgent(t, "routed-override", "claude", "claude-opus-5-5", "high")
+
+	addPreset(t, primary, "dflt", presetSpec{thinking: sp("low"), isDefault: true})
+	addPreset(t, primary, "step-todo", presetSpec{model: sp("claude-sonnet-5-5"), thinking: sp("low"), ctxArgs: []string{"--autocompact", "100k"}})
+	addPreset(t, primary, "step-blocked", presetSpec{model: sp("claude-sonnet-5-5"), thinking: sp("medium"), ctxArgs: []string{"--autocompact", "150k"}})
+	addPreset(t, primary, "step-merged", presetSpec{thinking: sp("low"), ctxArgs: []string{"--autocompact", "120k"}})
+
+	addPreset(t, override, "dflt", presetSpec{thinking: sp("low"), isDefault: true})
+	addPreset(t, override, "step-need", presetSpec{model: sp("claude-sonnet-5-5"), thinking: sp("low"), ctxArgs: []string{"--autocompact", "80k"}})
+
+	// Stored HandlerAgent points to stepOwner, NOT primary/override.
+	steps := []map[string]any{
+		{"status_key": "backlog"},
+		{"status_key": "todo", "handler": map[string]any{"type": "agent", "id": stepOwner, "preset": "step-todo"}, "instructions": "triage"},
+		{"status_key": "blocked", "handler": map[string]any{"type": "agent", "id": stepOwner, "preset": "step-blocked"}, "instructions": "unblock"},
+		{"status_key": "merged", "handler": map[string]any{"type": "agent", "id": stepOwner, "preset": "step-merged"}, "instructions": "closeout"},
+		{"status_key": "need_decision", "handler": map[string]any{"type": "agent", "id": stepOwner, "preset": "step-need"}, "instructions": "decision"},
+	}
+	wf := createTestWorkflowSteps(t, "Routed Step Presets "+workflowTestSuffix(), steps)
+	projectID := createWorkflowTestProject(t, "Routed Step Presets Project "+workflowTestSuffix())
+	setProjectWorkflow(t, projectID, map[string]any{"workflow_id": wf.ID}).Want(http.StatusOK)
+
+	putRoutingAgent(t, testWorkspaceID, map[string]any{
+		"agent_id":  primary,
+		"statuses":  []string{"todo", "blocked", "merged", "need_decision"},
+		"overrides": map[string]string{"need_decision": override},
+	}, nil).Want(http.StatusOK)
+
+	cases := []struct {
+		status       string
+		wantAgent    string
+		runtimeID    string
+		daemonID     string
+		wantPreset   string
+		wantModel    string
+		wantThinking string
+		wantCtx      string
+		wantArgs     []string
+	}{
+		{"todo", primary, primaryRT, primaryDaemon, "step-todo", "claude-sonnet-5-5", "low", `["--autocompact", "100k"]`, []string{"--autocompact", "100k"}},
+		{"blocked", primary, primaryRT, primaryDaemon, "step-blocked", "claude-sonnet-5-5", "medium", `["--autocompact", "150k"]`, []string{"--autocompact", "150k"}},
+		{"merged", primary, primaryRT, primaryDaemon, "step-merged", "claude-opus-5-5", "low", `["--autocompact", "120k"]`, []string{"--autocompact", "120k"}},
+		{"need_decision", override, overrideRT, overrideDaemon, "step-need", "claude-sonnet-5-5", "low", `["--autocompact", "80k"]`, []string{"--autocompact", "80k"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.status, func(t *testing.T) {
+			issue := createIssueForTest(t, map[string]any{"title": "routed " + tc.status, "project_id": projectID, "status": "backlog"})
+			updateIssueForTest(t, issue.ID, map[string]any{"status": tc.status}).Want(http.StatusOK)
+
+			claimed := claimForkTask(t, tc.runtimeID, tc.daemonID)
+			t.Cleanup(func() { finishTask(t, claimed.ID) })
+
+			if claimed.AgentID != tc.wantAgent || claimed.Agent.ID != tc.wantAgent {
+				t.Fatalf("claimed agent = %s/%s, want routed %s", claimed.AgentID, claimed.Agent.ID, tc.wantAgent)
+			}
+			if claimed.Agent.Model != tc.wantModel || claimed.Agent.ThinkingLevel != tc.wantThinking {
+				t.Fatalf("claimed model/thinking = %q/%q, want %q/%q", claimed.Agent.Model, claimed.Agent.ThinkingLevel, tc.wantModel, tc.wantThinking)
+			}
+			if !reflect.DeepEqual(claimed.Agent.CustomArgs, tc.wantArgs) {
+				t.Fatalf("claimed custom_args = %v, want %v", claimed.Agent.CustomArgs, tc.wantArgs)
+			}
+
+			s := readSnapshot(t, claimed.ID)
+			if str(s.PresetName) != tc.wantPreset || str(s.PresetSource) != "workflow_step" ||
+				str(s.Model) != tc.wantModel || str(s.Thinking) != tc.wantThinking ||
+				string(s.ContextArgs) != tc.wantCtx || string(s.Skips) != "[]" {
+				t.Fatalf("snapshot = %+v (skips %s, ctx %s), want %s via workflow_step", s, s.Skips, s.ContextArgs, tc.wantPreset)
+			}
+		})
+	}
+}
+
+// AC2: Label precedence, agent-default/base fallback, direct/author/reviewer/squad
+// handlers, project/workflow overrides, and comment-triggered exclusion.
+func TestClaimPreset_PrecedenceOverridesAndCommentExclusion(t *testing.T) {
+	requireDB(t)
+	seedTestCatalog(t)
+	resetDefaultWorkflow(t)
+	cleanupRoutingSettings(t)
+	createTestCustomStatus(t, "agent_review", "started")
+	createTestCustomStatus(t, "investigating", "started")
+
+	stepOwner, ownerRT, ownerDaemon := onlinePresetAgent(t, "co-owner", "claude", "claude-opus-5-5", "high")
+	primary, primaryRT, primaryDaemon := onlinePresetAgent(t, "co-primary", "claude", "claude-opus-5-5", "high")
+	projAgent, projRT, projDaemon := onlinePresetAgent(t, "co-proj", "claude", "claude-opus-5-5", "high")
+	authorAgent, authorRT, authorDaemon := onlinePresetAgent(t, "co-author", "claude", "claude-opus-5-5", "high")
+	reviewerAgent, reviewerRT, reviewerDaemon := onlinePresetAgent(t, "co-reviewer", "claude", "claude-opus-5-5", "high")
+	squadLeader, squadRT, squadDaemon := onlinePresetAgent(t, "co-leader", "claude", "claude-opus-5-5", "high")
+	squadMember, memberRT, memberDaemon := onlinePresetAgent(t, "co-member", "claude", "claude-opus-5-5", "high")
+
+	for _, id := range []string{stepOwner, primary, projAgent, authorAgent, reviewerAgent, squadLeader, squadMember} {
+		addPreset(t, id, "dflt", presetSpec{thinking: sp("low"), isDefault: true})
+		addPreset(t, id, "step-p", presetSpec{thinking: sp("max")})
+		addPreset(t, id, "lbl-p", presetSpec{model: sp("claude-sonnet-5-5"), thinking: sp("medium")})
+	}
+
+	squadID := dbfx.Squad(t, "co-squad-"+workflowTestSuffix(), squadLeader, testutil.Cols{"handoff_mode": "leader"})
+	dbfx.SquadMember(t, squadID, "agent", squadLeader, testutil.Cols{"role": "leader"})
+	dbfx.SquadMember(t, squadID, "agent", squadMember, testutil.Cols{"role": "member"})
+
+	steps := []map[string]any{
+		{"status_key": "backlog"},
+		{"status_key": "todo", "handler": map[string]any{"type": "agent", "id": stepOwner, "preset": "step-p"}, "instructions": "todo"},
+		{"status_key": "in_progress", "handler": map[string]any{"type": "author", "preset": "step-p"}, "instructions": "build"},
+		{"status_key": "agent_review", "handler": map[string]any{"type": "reviewer", "preset": "step-p"}, "instructions": "review"},
+		{"status_key": "investigating", "handler": map[string]any{"type": "squad", "id": squadID, "preset": "step-p"}, "instructions": "squad"},
+		{"status_key": "blocked", "handler": map[string]any{"type": "agent", "id": stepOwner, "preset": "step-p"}, "instructions": "direct"},
+	}
+	wf := createTestWorkflowSteps(t, "Precedence WF "+workflowTestSuffix(), steps)
+	projectID := createWorkflowTestProject(t, "Precedence Project "+workflowTestSuffix())
+	setProjectWorkflow(t, projectID, map[string]any{"workflow_id": wf.ID}).Want(http.StatusOK)
+
+	// Configure primary for todo, and project workflow override <wf.ID>:todo -> projAgent.
+	// Note blocked is NOT in statuses, so blocked stays direct to stepOwner.
+	putRoutingAgent(t, testWorkspaceID, map[string]any{
+		"agent_id":  primary,
+		"statuses":  []string{"todo"},
+		"overrides": map[string]string{wf.ID + ":todo": projAgent},
+	}, nil).Want(http.StatusOK)
+
+	t.Run("workflow override selects routed projAgent", func(t *testing.T) {
+		issue := createIssueForTest(t, map[string]any{"title": "override todo", "project_id": projectID, "status": "backlog"})
+		updateIssueForTest(t, issue.ID, map[string]any{"status": "todo"}).Want(http.StatusOK)
+		claimed := claimForkTask(t, projRT, projDaemon)
+		defer finishTask(t, claimed.ID)
+		s := readSnapshot(t, claimed.ID)
+		if claimed.AgentID != projAgent || str(s.PresetName) != "step-p" || str(s.PresetSource) != "workflow_step" {
+			t.Fatalf("got agent=%s snapshot=%+v, want projAgent step-p via workflow_step", claimed.AgentID, s)
+		}
+	})
+
+	t.Run("issue label overrides routed workflow_step and explicit base beats default", func(t *testing.T) {
+		issue := createIssueForTest(t, map[string]any{"title": "label overrides step", "project_id": projectID, "status": "backlog"})
+		attachPresetLabel(t, issue.ID, "lbl-p")
+		updateIssueForTest(t, issue.ID, map[string]any{"status": "todo"}).Want(http.StatusOK)
+		claimed := claimForkTask(t, projRT, projDaemon)
+		finishTask(t, claimed.ID)
+		s := readSnapshot(t, claimed.ID)
+		if str(s.PresetName) != "lbl-p" || str(s.PresetSource) != "issue_label" || str(s.Model) != "claude-sonnet-5-5" {
+			t.Fatalf("label snapshot = %+v, want lbl-p via issue_label", s)
+		}
+
+		issueBase := createIssueForTest(t, map[string]any{"title": "base label overrides step", "project_id": projectID, "status": "backlog"})
+		attachPresetLabel(t, issueBase.ID, "base")
+		updateIssueForTest(t, issueBase.ID, map[string]any{"status": "todo"}).Want(http.StatusOK)
+		claimedBase := claimForkTask(t, projRT, projDaemon)
+		defer finishTask(t, claimedBase.ID)
+		sb := readSnapshot(t, claimedBase.ID)
+		if str(sb.PresetName) != "base" || str(sb.PresetSource) != "issue_label" || str(sb.Thinking) != "high" {
+			t.Fatalf("base label snapshot = %+v, want base via issue_label", sb)
+		}
+	})
+
+	t.Run("direct unrouted agent step works on non-routed status", func(t *testing.T) {
+		issue := createIssueForTest(t, map[string]any{"title": "direct blocked", "project_id": projectID, "status": "backlog"})
+		updateIssueForTest(t, issue.ID, map[string]any{"status": "blocked"}).Want(http.StatusOK)
+		claimed := claimForkTask(t, ownerRT, ownerDaemon)
+		defer finishTask(t, claimed.ID)
+		s := readSnapshot(t, claimed.ID)
+		if claimed.AgentID != stepOwner || str(s.PresetName) != "step-p" || str(s.PresetSource) != "workflow_step" {
+			t.Fatalf("direct snapshot = %+v, want step-p via workflow_step", s)
+		}
+	})
+
+	t.Run("comment-triggered claims exclude workflow_step across routed, direct, author, reviewer, squad", func(t *testing.T) {
+		issue := createIssueForTest(t, map[string]any{"title": "comment exclusion", "project_id": projectID, "status": "backlog"})
+		commentID := dbfx.Comment(t, issue.ID, "comment trigger")
+		ctx := context.Background()
+
+		// Routed HandlerAgent comment run (without label) -> agent_default
+		taskID := seedQueuedIssueTask(t, ctx, projAgent, projRT, issue.ID)
+		dbfx.Exec(t, `UPDATE agent_task_queue SET workflow_step = 'todo', trigger_comment_id = $2 WHERE id = $1`, taskID, commentID)
+		claimed := claimForkTask(t, projRT, projDaemon)
+		finishTask(t, claimed.ID)
+		if s := readSnapshot(t, taskID); str(s.PresetName) != "dflt" || str(s.PresetSource) != "agent_default" {
+			t.Fatalf("routed comment without label = %+v, want dflt via agent_default", s)
+		}
+
+		// Direct (unrouted) HandlerAgent comment run (without label) -> agent_default (CHE-11915)
+		directTask := seedQueuedIssueTask(t, ctx, stepOwner, ownerRT, issue.ID)
+		dbfx.Exec(t, `UPDATE agent_task_queue SET workflow_step = 'blocked', trigger_comment_id = $2 WHERE id = $1`, directTask, commentID)
+		claimedDirect := claimForkTask(t, ownerRT, ownerDaemon)
+		finishTask(t, claimedDirect.ID)
+		if s := readSnapshot(t, directTask); str(s.PresetName) != "dflt" || str(s.PresetSource) != "agent_default" {
+			t.Fatalf("direct comment without label = %+v, want dflt via agent_default", s)
+		}
+
+		// Author/reviewer/squad comment runs -> agent_default
+		dbfx.Exec(t, `INSERT INTO issue_step_assignee (issue_id, status_key, workspace_id, assignee_type, assignee_id, set_by_type) VALUES ($1, '$author', $2, 'agent', $3, 'agent')`,
+			issue.ID, testWorkspaceID, authorAgent)
+		t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM issue_step_assignee WHERE issue_id = $1`, issue.ID) })
+		authorTask := seedQueuedIssueTask(t, ctx, authorAgent, authorRT, issue.ID)
+		dbfx.Exec(t, `UPDATE agent_task_queue SET workflow_step = 'in_progress', trigger_comment_id = $2 WHERE id = $1`, authorTask, commentID)
+		finishTask(t, claimForkTask(t, authorRT, authorDaemon).ID)
+		if s := readSnapshot(t, authorTask); str(s.PresetName) != "dflt" || str(s.PresetSource) != "agent_default" {
+			t.Fatalf("author comment = %+v, want dflt via agent_default", s)
+		}
+
+		dbfx.Exec(t, `UPDATE issue SET status = 'agent_review', assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, issue.ID, reviewerAgent)
+		revTask := seedQueuedIssueTask(t, ctx, reviewerAgent, reviewerRT, issue.ID)
+		dbfx.Exec(t, `UPDATE agent_task_queue SET workflow_step = 'agent_review', trigger_comment_id = $2 WHERE id = $1`, revTask, commentID)
+		finishTask(t, claimForkTask(t, reviewerRT, reviewerDaemon).ID)
+		if s := readSnapshot(t, revTask); str(s.PresetName) != "dflt" || str(s.PresetSource) != "agent_default" {
+			t.Fatalf("reviewer comment = %+v, want dflt via agent_default", s)
+		}
+
+		squadCommentTask := seedQueuedIssueTask(t, ctx, squadLeader, squadRT, issue.ID)
+		dbfx.Exec(t, `UPDATE agent_task_queue SET workflow_step = 'investigating', squad_id = $2, is_leader_task = true, trigger_comment_id = $3 WHERE id = $1`,
+			squadCommentTask, squadID, commentID)
+		finishTask(t, claimForkTask(t, squadRT, squadDaemon).ID)
+		if s := readSnapshot(t, squadCommentTask); str(s.PresetName) != "dflt" || str(s.PresetSource) != "agent_default" {
+			t.Fatalf("squad comment = %+v, want dflt via agent_default", s)
+		}
+
+		// Non-comment squad leader gets workflow_step; squad member gets agent_default.
+		squadStepTask := seedQueuedIssueTask(t, ctx, squadLeader, squadRT, issue.ID)
+		dbfx.Exec(t, `UPDATE agent_task_queue SET workflow_step = 'investigating', squad_id = $2, is_leader_task = true WHERE id = $1`,
+			squadStepTask, squadID)
+		finishTask(t, claimForkTask(t, squadRT, squadDaemon).ID)
+		if s := readSnapshot(t, squadStepTask); str(s.PresetName) != "step-p" || str(s.PresetSource) != "workflow_step" {
+			t.Fatalf("squad step leader = %+v, want step-p via workflow_step", s)
+		}
+
+		squadMemberTask := seedQueuedIssueTask(t, ctx, squadMember, memberRT, issue.ID)
+		dbfx.Exec(t, `UPDATE agent_task_queue SET workflow_step = 'investigating', squad_id = $2, is_leader_task = false WHERE id = $1`,
+			squadMemberTask, squadID)
+		finishTask(t, claimForkTask(t, memberRT, memberDaemon).ID)
+		if s := readSnapshot(t, squadMemberTask); str(s.PresetName) != "dflt" || str(s.PresetSource) != "agent_default" {
+			t.Fatalf("squad member = %+v, want dflt via agent_default", s)
+		}
+
+		// Routed comment WITH explicit label -> issue_label
+		attachPresetLabel(t, issue.ID, "lbl-p")
+		labeledCommentTask := seedQueuedIssueTask(t, ctx, projAgent, projRT, issue.ID)
+		dbfx.Exec(t, `UPDATE agent_task_queue SET workflow_step = 'todo', trigger_comment_id = $2 WHERE id = $1`, labeledCommentTask, commentID)
+		finishTask(t, claimForkTask(t, projRT, projDaemon).ID)
+		if s := readSnapshot(t, labeledCommentTask); str(s.PresetName) != "lbl-p" || str(s.PresetSource) != "issue_label" {
+			t.Fatalf("routed comment with label = %+v, want lbl-p via issue_label", s)
+		}
+	})
+
+	// Keep primary used so static checks don't complain.
+	_ = primary
+	_ = primaryRT
+	_ = primaryDaemon
+	_ = protocol.DaemonCapabilityWorkflowStatusRulesV1
+}
+
+// AC3: Stale route or reachability after enqueue, missing preset, unknown/incompatible model,
+// unknown lab mapping, cross-lab model rejection, and Antigravity same-lab medium tier.
+func TestClaimPreset_StaleRouteReachabilityAndAntigravityLabLock(t *testing.T) {
+	requireDB(t)
+	seedTestCatalog(t)
+	resetDefaultWorkflow(t)
+	cleanupRoutingSettings(t)
+
+	t.Setenv("MULTICA_VOTE_GATE_LABS", `{
+		"claude/claude-opus-5-5":"anthropic",
+		"antigravity/gemini-4-hydrogen-high":"google",
+		"antigravity/gemini-4-hydrogen-medium":"google",
+		"antigravity/claude-4.5-sonnet":"anthropic"
+	}`)
+
+	stepOwner, _, _ := onlinePresetAgent(t, "stale-owner", "claude", "claude-opus-5-5", "high")
+	primary, primaryRT, primaryDaemon := onlinePresetAgent(t, "stale-primary", "antigravity", "gemini-4-hydrogen-high", "")
+	fallback, _, _ := onlinePresetAgent(t, "stale-fallback", "antigravity", "gemini-4-hydrogen-high", "")
+	other, _, _ := onlinePresetAgent(t, "stale-other", "claude", "claude-opus-5-5", "high")
+
+	addPreset(t, primary, "dflt", presetSpec{isDefault: true})
+	addPreset(t, primary, "agy-med", presetSpec{model: sp("gemini-4-hydrogen-medium")})
+	addPreset(t, primary, "agy-unmapped", presetSpec{model: sp("gemini-4-hydrogen-unmapped")})
+	addPreset(t, primary, "agy-crosslab", presetSpec{model: sp("claude-4.5-sonnet")})
+
+	claudeAgent, claudeRT, claudeDaemon := onlinePresetAgent(t, "stale-claude", "claude", "claude-opus-5-5", "high")
+	addPreset(t, claudeAgent, "dflt", presetSpec{thinking: sp("low"), isDefault: true})
+	addPreset(t, claudeAgent, "bad-model", presetSpec{model: sp("gpt-6.1-sol")})
+
+	steps := []map[string]any{
+		{"status_key": "backlog"},
+		{"status_key": "todo", "handler": map[string]any{"type": "agent", "id": stepOwner, "preset": "agy-med"}, "instructions": "med"},
+		{"status_key": "blocked", "handler": map[string]any{"type": "agent", "id": stepOwner, "preset": "missing-preset"}, "instructions": "missing"},
+	}
+	wf := createTestWorkflowSteps(t, "Stale Route WF "+workflowTestSuffix(), steps)
+	projectID := createWorkflowTestProject(t, "Stale Route Project "+workflowTestSuffix())
+	setProjectWorkflow(t, projectID, map[string]any{"workflow_id": wf.ID}).Want(http.StatusOK)
+
+	putRoutingAgent(t, testWorkspaceID, map[string]any{
+		"agent_id":          primary,
+		"fallback_agent_id": fallback,
+		"statuses":          []string{"todo", "blocked"},
+	}, nil).Want(http.StatusOK)
+
+	t.Run("antigravity medium tier passes with explicit same-lab mapping and null thinking", func(t *testing.T) {
+		issue := createIssueForTest(t, map[string]any{"title": "agy med", "project_id": projectID, "status": "backlog"})
+		updateIssueForTest(t, issue.ID, map[string]any{"status": "todo"}).Want(http.StatusOK)
+		claimed := claimForkTask(t, primaryRT, primaryDaemon)
+		defer finishTask(t, claimed.ID)
+		if claimed.AgentID != primary || claimed.Agent.Model != "gemini-4-hydrogen-medium" || claimed.Agent.ThinkingLevel != "" {
+			t.Fatalf("claimed = agent %s model=%q thinking=%q, want %s / gemini-4-hydrogen-medium / empty",
+				claimed.AgentID, claimed.Agent.Model, claimed.Agent.ThinkingLevel, primary)
+		}
+		s := readSnapshot(t, claimed.ID)
+		if str(s.PresetName) != "agy-med" || str(s.PresetSource) != "workflow_step" || str(s.Thinking) != "" {
+			t.Fatalf("snapshot = %+v, want agy-med via workflow_step with empty thinking", s)
+		}
+	})
+
+	t.Run("missing preset on routed agent records skip and falls back to default", func(t *testing.T) {
+		issue := createIssueForTest(t, map[string]any{"title": "missing preset", "project_id": projectID, "status": "backlog"})
+		updateIssueForTest(t, issue.ID, map[string]any{"status": "blocked"}).Want(http.StatusOK)
+		claimed := claimForkTask(t, primaryRT, primaryDaemon)
+		defer finishTask(t, claimed.ID)
+		s := readSnapshot(t, claimed.ID)
+		if str(s.PresetName) != "dflt" || str(s.PresetSource) != "agent_default" {
+			t.Fatalf("snapshot = %+v, want dflt via agent_default", s)
+		}
+		wantSkip(t, s, "workflow_step", "missing-preset", "unknown_preset")
+	})
+
+	t.Run("stale routing config after enqueue drops step preset without changing task agent", func(t *testing.T) {
+		issue := createIssueForTest(t, map[string]any{"title": "stale route", "project_id": projectID, "status": "backlog"})
+		updateIssueForTest(t, issue.ID, map[string]any{"status": "todo"}).Want(http.StatusOK)
+		// Re-route todo to `other` after task was queued for `primary`.
+		putRoutingAgent(t, testWorkspaceID, map[string]any{
+			"agent_id": other,
+			"statuses": []string{"todo", "blocked"},
+		}, nil).Want(http.StatusOK)
+
+		claimed := claimForkTask(t, primaryRT, primaryDaemon)
+		defer finishTask(t, claimed.ID)
+		if claimed.AgentID != primary || claimed.Agent.ID != primary {
+			t.Fatalf("task agent mutated: %s/%s, want %s", claimed.AgentID, claimed.Agent.ID, primary)
+		}
+		s := readSnapshot(t, claimed.ID)
+		if str(s.PresetName) != "dflt" || str(s.PresetSource) != "agent_default" {
+			t.Fatalf("stale route snapshot = %+v, want dflt via agent_default", s)
+		}
+	})
+
+	t.Run("stale reachability (primary archived after enqueue) drops step preset without changing task agent", func(t *testing.T) {
+		putRoutingAgent(t, testWorkspaceID, map[string]any{
+			"agent_id":          primary,
+			"fallback_agent_id": fallback,
+			"statuses":          []string{"todo", "blocked"},
+		}, nil).Want(http.StatusOK)
+		issue := createIssueForTest(t, map[string]any{"title": "stale reachability", "project_id": projectID, "status": "backlog"})
+		updateIssueForTest(t, issue.ID, map[string]any{"status": "todo"}).Want(http.StatusOK)
+		// Archive primary after enqueue while fallback stays reachable.
+		dbfx.Exec(t, `UPDATE agent SET archived_at = now() WHERE id = $1`, primary)
+		t.Cleanup(func() {
+			dbfx.Exec(t, `UPDATE agent SET archived_at = NULL WHERE id = $1`, primary)
+		})
+
+		claimed := claimForkTask(t, primaryRT, primaryDaemon)
+		defer finishTask(t, claimed.ID)
+		if claimed.AgentID != primary || claimed.Agent.ID != primary {
+			t.Fatalf("task agent mutated: %s/%s, want %s", claimed.AgentID, claimed.Agent.ID, primary)
+		}
+		s := readSnapshot(t, claimed.ID)
+		if str(s.PresetName) != "dflt" || str(s.PresetSource) != "agent_default" {
+			t.Fatalf("stale reachability snapshot = %+v, want dflt via agent_default", s)
+		}
+	})
+
+	t.Run("fallback-routed task drops step preset if primary becomes reachable before claim (CHE-11915)", func(t *testing.T) {
+		fallbackRT := ""
+		dbfx.QueryRow(t, `SELECT runtime_id::text FROM agent WHERE id = $1`, fallback).Scan(&fallbackRT)
+		var fallbackDaemon string
+		dbfx.QueryRow(t, `SELECT daemon_id FROM agent_runtime WHERE id = $1`, fallbackRT).Scan(&fallbackDaemon)
+		addPreset(t, fallback, "dflt", presetSpec{isDefault: true})
+		addPreset(t, fallback, "agy-med", presetSpec{model: sp("gemini-4-hydrogen-medium")})
+
+		putRoutingAgent(t, testWorkspaceID, map[string]any{
+			"agent_id":          primary,
+			"fallback_agent_id": fallback,
+			"statuses":          []string{"todo", "blocked"},
+		}, nil).Want(http.StatusOK)
+		// Primary unreachable at enqueue -> workflow entry routes todo to fallback.
+		dbfx.Exec(t, `UPDATE agent_runtime SET last_seen_at = now() - interval '1 hour' WHERE id = $1`, primaryRT)
+		t.Cleanup(func() {
+			dbfx.Exec(t, `UPDATE agent_runtime SET last_seen_at = now() WHERE id = $1`, primaryRT)
+		})
+		issue := createIssueForTest(t, map[string]any{"title": "fallback recovery", "project_id": projectID, "status": "backlog"})
+		updateIssueForTest(t, issue.ID, map[string]any{"status": "todo"}).Want(http.StatusOK)
+
+		// Primary becomes reachable again before fallback claims.
+		dbfx.Exec(t, `UPDATE agent_runtime SET last_seen_at = now() WHERE id = $1`, primaryRT)
+
+		claimed := claimForkTask(t, fallbackRT, fallbackDaemon)
+		defer finishTask(t, claimed.ID)
+		if claimed.AgentID != fallback || claimed.Agent.ID != fallback {
+			t.Fatalf("fallback task agent mutated: %s/%s, want %s", claimed.AgentID, claimed.Agent.ID, fallback)
+		}
+		s := readSnapshot(t, claimed.ID)
+		if str(s.PresetName) != "dflt" || str(s.PresetSource) != "agent_default" {
+			t.Fatalf("fallback recovery snapshot = %+v, want dflt via agent_default", s)
+		}
+	})
+
+	t.Run("antigravity unmapped model, cross-lab model, and incompatible claude model reject via skip", func(t *testing.T) {
+		// Unmapped Antigravity model
+		stepsBad := []map[string]any{
+			{"status_key": "backlog"},
+			{"status_key": "todo", "handler": map[string]any{"type": "agent", "id": stepOwner, "preset": "agy-unmapped"}, "instructions": "u"},
+			{"status_key": "blocked", "handler": map[string]any{"type": "agent", "id": stepOwner, "preset": "agy-crosslab"}, "instructions": "c"},
+			{"status_key": "in_progress", "handler": map[string]any{"type": "agent", "id": claudeAgent, "preset": "bad-model"}, "instructions": "m"},
+		}
+		wfBad := createTestWorkflowSteps(t, "Bad Model WF "+workflowTestSuffix(), stepsBad)
+		projBad := createWorkflowTestProject(t, "Bad Model Project "+workflowTestSuffix())
+		setProjectWorkflow(t, projBad, map[string]any{"workflow_id": wfBad.ID}).Want(http.StatusOK)
+		putRoutingAgent(t, testWorkspaceID, map[string]any{
+			"agent_id": primary,
+			"statuses": []string{"todo", "blocked"},
+		}, nil).Want(http.StatusOK)
+
+		issueU := createIssueForTest(t, map[string]any{"title": "unmapped agy", "project_id": projBad, "status": "backlog"})
+		updateIssueForTest(t, issueU.ID, map[string]any{"status": "todo"}).Want(http.StatusOK)
+		cu := claimForkTask(t, primaryRT, primaryDaemon)
+		finishTask(t, cu.ID)
+		su := readSnapshot(t, cu.ID)
+		if str(su.PresetSource) != "agent_default" || str(su.Model) != "gemini-4-hydrogen-high" {
+			t.Fatalf("unmapped agy snapshot = %+v, want agent_default with base model", su)
+		}
+		wantSkip(t, su, "workflow_step", "agy-unmapped", "lab")
+
+		issueC := createIssueForTest(t, map[string]any{"title": "cross-lab agy", "project_id": projBad, "status": "backlog"})
+		updateIssueForTest(t, issueC.ID, map[string]any{"status": "blocked"}).Want(http.StatusOK)
+		cc := claimForkTask(t, primaryRT, primaryDaemon)
+		finishTask(t, cc.ID)
+		sc := readSnapshot(t, cc.ID)
+		if str(sc.PresetSource) != "agent_default" || str(sc.Model) != "gemini-4-hydrogen-high" {
+			t.Fatalf("cross-lab agy snapshot = %+v, want agent_default with base model", sc)
+		}
+		wantSkip(t, sc, "workflow_step", "agy-crosslab", "lab")
+
+		issueM := createIssueForTest(t, map[string]any{"title": "bad model claude", "project_id": projBad, "status": "backlog"})
+		updateIssueForTest(t, issueM.ID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+		cm := claimForkTask(t, claudeRT, claudeDaemon)
+		finishTask(t, cm.ID)
+		sm := readSnapshot(t, cm.ID)
+		if str(sm.PresetSource) != "agent_default" || str(sm.Model) != "claude-opus-5-5" {
+			t.Fatalf("bad model claude snapshot = %+v, want agent_default with base model", sm)
+		}
+		wantSkip(t, sm, "workflow_step", "bad-model", "model")
+	})
 }
