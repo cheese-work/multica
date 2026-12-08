@@ -33,8 +33,10 @@ func WriteGHShim(dir, realGH, multica string) (string, error) {
 			return "", fmt.Errorf("broker shim: %q is not a plain absolute path", p)
 		}
 	}
-	script := fmt.Sprintf("#!/bin/sh\nt=$('%s' git read-token) || exit 1\n[ -n \"$t\" ] || exit 1\n"+
-		"unset GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN\nGH_TOKEN=$t\nexport GH_TOKEN\nexec '%s' \"$@\"\n", multica, realGH)
+	script := fmt.Sprintf("#!/bin/sh\nunset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN\n"+
+		"case \"$1\" in\n  --version|version|--help|-h|help)\n    exec '%s' \"$@\"\n    ;;\nesac\n"+
+		"t=$('%s' git read-token) || exit 1\n[ -n \"$t\" ] || exit 1\n"+
+		"GH_TOKEN=$t\nexport GH_TOKEN\nexec '%s' \"$@\"\n", realGH, multica, realGH)
 	path := filepath.Join(dir, "gh")
 	return path, os.WriteFile(path, []byte(script), 0o755)
 }

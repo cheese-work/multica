@@ -552,6 +552,48 @@ func TestArgsBindCredentialGatewaySocket(t *testing.T) {
 	}
 }
 
+func TestArgsEgressSocketStripsAndPinsNoProxy(t *testing.T) {
+	l := newLayout(t)
+	dir, err := os.MkdirTemp("/tmp", "eg-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "egress.sock")
+	listener, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	// Without CredentialSocket or DaemonSocket, inherited NO_PROXY is stripped
+	// and 127.0.0.1 is not pinned (preserves host-loopback proxy boundary probes).
+	spec := Spec{
+		WorkDir: l.work, TempDir: l.tmp, Home: l.home, Argv: []string{"/bin/true"}, NoDaemonAPI: true,
+		Env:          []string{"NO_PROXY=*.ts.net,*", "no_proxy=*.ts.net"},
+		EgressSocket: sock,
+	}
+	for _, kv := range spec.environ() {
+		if strings.HasPrefix(strings.ToUpper(kv), "NO_PROXY=") {
+			t.Errorf("egress-only spec kept NO_PROXY bypass: %s", kv)
+		}
+	}
+
+	// With CredentialSocket, NO_PROXY is pinned to loopback only.
+	spec.CredentialSocket = sock
+	got := spec.environ()
+	for _, want := range []string{"NO_PROXY=127.0.0.1,localhost", "no_proxy=127.0.0.1,localhost"} {
+		if !hasEnv(got, want) {
+			t.Errorf("missing %q: %v", want, got)
+		}
+	}
+	for _, kv := range got {
+		if strings.HasPrefix(strings.ToUpper(kv), "NO_PROXY=") && kv != "NO_PROXY=127.0.0.1,localhost" && kv != "no_proxy=127.0.0.1,localhost" {
+			t.Errorf("conflicting proxy bypass: %s", kv)
+		}
+	}
+}
+
 func hasEnv(env []string, want string) bool {
 	for _, value := range env {
 		if value == want {

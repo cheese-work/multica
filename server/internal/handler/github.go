@@ -22,6 +22,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -41,6 +42,17 @@ import (
 // githubAPIBase is the base URL for GitHub's REST API. Mutable so tests can
 // point App-authenticated calls at an httptest server without touching GitHub.
 var githubAPIBase = "https://api.github.com"
+
+// OverrideGitHubAPIBaseForTesting swaps githubAPIBase during cross-package tests
+// and returns a restore function. Refuses non-test execution.
+func OverrideGitHubAPIBaseForTesting(baseURL string) func() {
+	if !testing.Testing() {
+		panic("OverrideGitHubAPIBaseForTesting called outside tests")
+	}
+	prev := githubAPIBase
+	githubAPIBase = baseURL
+	return func() { githubAPIBase = prev }
+}
 
 // githubOAuthBase is separate because GitHub's OAuth exchange uses github.com,
 // while all identity and installation authority checks use api.github.com.
