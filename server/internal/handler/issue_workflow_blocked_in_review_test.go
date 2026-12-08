@@ -88,7 +88,7 @@ func newBlockedInReviewFixture(t *testing.T) blockedInReviewFixture {
 		"workspace_id": testWorkspaceID, "installation_id": installID,
 		"repo_owner": "acme", "repo_name": "multica", "pr_number": int32(installID % 100000),
 		"title": "PR for blocked gate", "state": "open",
-		"html_url": fmt.Sprintf("https://github.com/acme/multica/pull/%d", installID%100000),
+		"html_url":      fmt.Sprintf("https://github.com/acme/multica/pull/%d", installID%100000),
 		"pr_created_at": testutil.Raw("now()"), "pr_updated_at": testutil.Raw("now()"),
 		"head_sha": headSHA, "snapshot_head_sha": headSHA,
 		"snapshot_fetched_at": testutil.Raw("now()"), "checks_rollup_state": "SUCCESS",
