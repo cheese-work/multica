@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -942,4 +943,331 @@ func TestRequestDaemonGitHubTokenMintStageDiagnosticsAndSecretSafety(t *testing.
 		}
 		assertNoSecrets(t, body, logOut)
 	})
+}
+
+type multiInstallDaemonGitHubTokenMinter struct {
+	errsByInstall map[int64]error
+	calls         []int64
+}
+
+func (m *multiInstallDaemonGitHubTokenMinter) Mint(_ context.Context, installationID, _ int64, _ mint.Permissions, _ []string) (daemonGitHubToken, error) {
+	m.calls = append(m.calls, installationID)
+	if err, ok := m.errsByInstall[installationID]; ok {
+		return daemonGitHubToken{}, err
+	}
+	return daemonGitHubToken{}, &mint.UpstreamError{Op: "mint", Status: http.StatusUnprocessableEntity}
+}
+
+func TestRequestDaemonGitHubTokenMultipleInstallationsPreserveMatchingFailure(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("handler test fixture not initialized (no DB?)")
+	}
+	t.Setenv("MULTICA_GITHUB_TOKEN_SOURCE", "on")
+	const daemonID = "github-token-multi-install-test"
+	const repoID = int64(555123)
+	taskID := uuid.NewString()
+	runtimeID := uuid.NewString()
+	issueID := uuid.NewString()
+	agentID := uuid.NewString()
+	baseInstall := time.Now().UnixNano()%900000000 + 100000000
+	instFirst := baseInstall + 1
+	instMatch := baseInstall + 2
+	instLast := baseInstall + 3
+
+	sandbox := json.RawMessage(`{"mode":"on","isolated":true,"broker":"ready","unsandboxed_paths":[]}`)
+	metadata, err := json.Marshal(map[string]json.RawMessage{"daemon_sandbox": sandbox})
+	if err != nil {
+		t.Fatalf("marshal runtime metadata: %v", err)
+	}
+	if _, err := testPool.Exec(t.Context(), `INSERT INTO agent_runtime (id, workspace_id, daemon_id, name, runtime_mode, provider, status, device_info, metadata, owner_id, last_seen_at) VALUES ($1,$2,$3,'token-multi-test','cloud','test','online','test',$4,$5,now())`, runtimeID, testWorkspaceID, daemonID, metadata, testUserID); err != nil {
+		t.Fatalf("insert runtime: %v", err)
+	}
+	t.Cleanup(func() { _, _ = testPool.Exec(context.Background(), `DELETE FROM agent_runtime WHERE id=$1`, runtimeID) })
+	if _, err := testPool.Exec(t.Context(), `INSERT INTO agent (id, workspace_id, name, description, runtime_mode, runtime_config, runtime_id, owner_id) VALUES ($1,$2,'daemon-token-multi-test','','local','{}',$3,$4)`, agentID, testWorkspaceID, runtimeID, testUserID); err != nil {
+		t.Fatalf("insert agent: %v", err)
+	}
+	t.Cleanup(func() { _, _ = testPool.Exec(context.Background(), `DELETE FROM agent WHERE id=$1`, agentID) })
+	if _, err := testPool.Exec(t.Context(), `INSERT INTO issue (id, workspace_id, title, status, priority, creator_id, creator_type, number, position) VALUES ($1,$2,'daemon token multi install test','in_progress','none',$3,'member',(SELECT COALESCE(MAX(number),0)+1 FROM issue WHERE workspace_id=$2),0)`, issueID, testWorkspaceID, testUserID); err != nil {
+		t.Fatalf("insert issue: %v", err)
+	}
+	t.Cleanup(func() { _, _ = testPool.Exec(context.Background(), `DELETE FROM issue WHERE id=$1`, issueID) })
+	if _, err := testPool.Exec(t.Context(), `INSERT INTO agent_task_queue (id, agent_id, runtime_id, issue_id, status, priority, work_dir) VALUES ($1,$2,$3,$4,'running',0,'/workspace/daemon-token-multi')`, taskID, agentID, runtimeID, issueID); err != nil {
+		t.Fatalf("insert task: %v", err)
+	}
+	t.Cleanup(func() { _, _ = testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id=$1`, taskID) })
+
+	setHandlerTestWorkspaceRepos(t, []map[string]string{
+		{"url": "https://github.com/org-first/repo-a.git"},
+		{"url": "https://github.com/org-match/widget.git"},
+		{"url": "https://github.com/org-last/repo-z.git"},
+	})
+
+	baseTime := time.Date(2026, 9, 10, 0, 0, 0, 0, time.UTC)
+	for i, inst := range []struct {
+		id    int64
+		login string
+	}{
+		{instFirst, "org-first"},
+		{instMatch, "org-match"},
+		{instLast, "org-last"},
+	} {
+		if _, err := testHandler.Queries.CreateGitHubInstallation(t.Context(), db.CreateGitHubInstallationParams{
+			WorkspaceID: parseUUID(testWorkspaceID), InstallationID: inst.id, AccountLogin: inst.login, AccountType: "Organization",
+		}); err != nil {
+			t.Fatalf("insert installation %d: %v", inst.id, err)
+		}
+		if _, err := testPool.Exec(t.Context(), `UPDATE github_installation SET created_at=$2 WHERE installation_id=$1`, inst.id, baseTime.Add(time.Duration(i)*time.Hour)); err != nil {
+			t.Fatalf("set created_at for installation %d: %v", inst.id, err)
+		}
+		t.Cleanup(func() {
+			_, _ = testPool.Exec(context.Background(), `DELETE FROM github_installation WHERE installation_id=$1`, inst.id)
+		})
+	}
+
+	callHandler := func(t *testing.T, minter daemonGitHubTokenMinter) (int, string, string) {
+		t.Helper()
+		h := &Handler{Queries: testHandler.Queries, githubDaemonTokenMinter: minter}
+		request := map[string]any{
+			"task_id": taskID, "launch_path": "/workspace/daemon-token-multi/multica", "repo_id": repoID,
+			"permissions": map[string]string{
+				"contents": "read", "pull_requests": "read", "issues": "read",
+				"checks": "read", "actions": "read", "metadata": "read",
+			},
+			"daemon_sandbox": json.RawMessage(sandbox),
+		}
+		req := newDaemonTokenRequest(http.MethodPost, "/api/daemon/tasks/"+taskID+"/github/token", request, testWorkspaceID, daemonID)
+		req = withURLParam(req, "id", taskID)
+		logs := new(strings.Builder)
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+		t.Cleanup(func() { slog.SetDefault(prev) })
+		w := httptest.NewRecorder()
+		h.RequestDaemonGitHubToken(w, req)
+		return w.Code, w.Body.String(), logs.String()
+	}
+
+	cases := []struct {
+		name        string
+		errs        map[int64]error
+		wantLogSub  []string
+		wantBodySub []string
+	}{
+		{
+			name: "matching repo_full_name 403 not masked by trailing unrelated 422",
+			errs: map[int64]error{
+				instFirst: &mint.UpstreamError{Op: "mint", Status: http.StatusUnprocessableEntity, Reason: "repository_ids"},
+				instMatch: &mint.UpstreamError{Op: "repository identity", Status: http.StatusForbidden, Reason: "rate_limit"},
+				instLast:  &mint.UpstreamError{Op: "mint", Status: http.StatusUnprocessableEntity, Reason: "repository_ids"},
+			},
+			wantLogSub:  []string{"mint_stage=repo_full_name", "upstream_status=403", `upstream_op="repository identity"`, "upstream_reason=rate_limit", "installation_attempts="},
+			wantBodySub: []string{"mint_stage=repo_full_name", "upstream_op=repository identity", "upstream_status=403", "upstream_reason=rate_limit"},
+		},
+		{
+			name: "matching mint 403 rate_limit not masked by unrelated 422 before or after",
+			errs: map[int64]error{
+				instFirst: &mint.UpstreamError{Op: "mint", Status: http.StatusUnprocessableEntity, Reason: "repository_ids"},
+				instMatch: &mint.UpstreamError{Op: "mint", Status: http.StatusForbidden, Reason: "rate_limit"},
+				instLast:  &mint.UpstreamError{Op: "mint", Status: http.StatusUnprocessableEntity, Reason: "repository_ids"},
+			},
+			wantLogSub:  []string{"mint_stage=mint", "upstream_status=403", "upstream_reason=rate_limit", "installation_attempts="},
+			wantBodySub: []string{"mint_stage=mint", "upstream_status=403", "upstream_reason=rate_limit"},
+		},
+		{
+			name: "matching mint 422 permissions not masked by unrelated 422 repository_ids",
+			errs: map[int64]error{
+				instFirst: &mint.UpstreamError{Op: "mint", Status: http.StatusUnprocessableEntity, Reason: "repository_ids"},
+				instMatch: &mint.UpstreamError{Op: "mint", Status: http.StatusUnprocessableEntity, Reason: "permissions"},
+				instLast:  &mint.UpstreamError{Op: "mint", Status: http.StatusUnprocessableEntity, Reason: "repository_ids"},
+			},
+			wantLogSub:  []string{"mint_stage=mint", "upstream_status=422", "upstream_reason=permissions", "installation_attempts="},
+			wantBodySub: []string{"mint_stage=mint", "upstream_status=422", "upstream_reason=permissions"},
+		},
+		{
+			name: "matching mint_scope 201 not masked by trailing unrelated 422",
+			errs: map[int64]error{
+				instFirst: &mint.UpstreamError{Op: "mint", Status: http.StatusUnprocessableEntity},
+				instMatch: &mint.UpstreamError{Op: "mint scope", Status: http.StatusCreated},
+				instLast:  &mint.UpstreamError{Op: "mint", Status: http.StatusUnprocessableEntity},
+			},
+			wantLogSub:  []string{"mint_stage=mint_scope", "upstream_status=201", `upstream_op="mint scope"`},
+			wantBodySub: []string{"mint_stage=mint_scope", "upstream_op=mint scope", "upstream_status=201"},
+		},
+		{
+			name: "matching repo_not_configured not masked by trailing unrelated 422",
+			errs: map[int64]error{
+				instFirst: &mint.UpstreamError{Op: "mint", Status: http.StatusUnprocessableEntity},
+				instMatch: &daemonMintError{stage: mintStageRepoNotConfigured},
+				instLast:  &mint.UpstreamError{Op: "mint", Status: http.StatusUnprocessableEntity},
+			},
+			wantLogSub:  []string{"mint_stage=repo_not_configured", "upstream_status=0"},
+			wantBodySub: []string{"mint_stage=repo_not_configured"},
+		},
+		{
+			name: "matching first before unrelated 422",
+			errs: map[int64]error{
+				instFirst: &mint.UpstreamError{Op: "repository identity", Status: http.StatusForbidden, Reason: "rate_limit"},
+				instMatch: &mint.UpstreamError{Op: "mint", Status: http.StatusUnprocessableEntity, Reason: "repository_ids"},
+				instLast:  &mint.UpstreamError{Op: "mint", Status: http.StatusUnprocessableEntity, Reason: "repository_ids"},
+			},
+			wantLogSub:  []string{"mint_stage=repo_full_name", "upstream_status=403", "upstream_reason=rate_limit"},
+			wantBodySub: []string{"mint_stage=repo_full_name", "upstream_status=403", "upstream_reason=rate_limit"},
+		},
+		{
+			name: "matching last after unrelated 422s",
+			errs: map[int64]error{
+				instFirst: &mint.UpstreamError{Op: "mint", Status: http.StatusUnprocessableEntity, Reason: "repository_ids"},
+				instMatch: &mint.UpstreamError{Op: "mint", Status: http.StatusUnprocessableEntity, Reason: "repository_ids"},
+				instLast:  &mint.UpstreamError{Op: "app identity", Status: http.StatusInternalServerError},
+			},
+			wantLogSub:  []string{"mint_stage=app_login", "upstream_status=500"},
+			wantBodySub: []string{"mint_stage=app_login", "upstream_status=500"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, body, logOut := callHandler(t, &multiInstallDaemonGitHubTokenMinter{errsByInstall: tc.errs})
+			if code != http.StatusForbidden {
+				t.Fatalf("status=%d body=%s, want 403", code, body)
+			}
+			for _, want := range tc.wantLogSub {
+				if !strings.Contains(logOut, want) {
+					t.Fatalf("log missing %q; log=%s", want, logOut)
+				}
+			}
+			for _, want := range tc.wantBodySub {
+				if !strings.Contains(body, want) {
+					t.Fatalf("body missing %q; body=%s", want, body)
+				}
+			}
+		})
+	}
+
+	t.Run("real minter succeeds across multiple installations when repo GET is rate-limited", func(t *testing.T) {
+		validPEM := generateTestAppKeyPEM(t)
+		t.Setenv("GITHUB_APP_ID", "123456")
+		t.Setenv("GITHUB_APP_PRIVATE_KEY", validPEM)
+
+		var repoGetCalls int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == fmt.Sprintf("/app/installations/%d/access_tokens", instMatch):
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"token":                "ghs_matching_install_secret",
+					"expires_at":           "2026-12-08T13:00:00Z",
+					"permissions":          map[string]string{"contents": "read", "pull_requests": "read", "issues": "read", "checks": "read", "actions": "read", "metadata": "read"},
+					"repository_selection": "selected",
+					"repositories":         []map[string]any{{"id": repoID, "full_name": "org-match/widget"}},
+				})
+			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/access_tokens"):
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = io.WriteString(w, `{"message":"Some repositories are not accessible to this installation","errors":[{"resource":"Installation","field":"repository_ids","code":"invalid"}]}`)
+			case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repositories/"):
+				repoGetCalls++
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, fmt.Sprintf(`{"message":"API rate limit exceeded for installation ID %d."}`, instMatch))
+			case r.Method == http.MethodGet && r.URL.Path == "/app":
+				_ = json.NewEncoder(w).Encode(map[string]string{"slug": "example-app"})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+		oldBase := githubAPIBase
+		githubAPIBase = srv.URL
+		t.Cleanup(func() { githubAPIBase = oldBase })
+
+		code, body, logOut := callHandler(t, githubAppDaemonTokenMinter{})
+		if code != http.StatusOK {
+			t.Fatalf("status=%d body=%s, want 200", code, body)
+		}
+		if repoGetCalls != 0 {
+			t.Fatalf("expected 0 GET /repositories/{id} calls when access_tokens includes full_name, got %d", repoGetCalls)
+		}
+		if !strings.Contains(body, "example-app[bot]") {
+			t.Fatalf("expected bot_login in response, got %s", body)
+		}
+		if strings.Contains(logOut, "ghs_matching_install_secret") {
+			t.Fatalf("token leaked into logs: %s", logOut)
+		}
+	})
+
+	t.Run("real minter preserves rate_limit 403 and revokes token when repo GET is fallback and fails", func(t *testing.T) {
+		validPEM := generateTestAppKeyPEM(t)
+		t.Setenv("GITHUB_APP_ID", "123456")
+		t.Setenv("GITHUB_APP_PRIVATE_KEY", validPEM)
+
+		var revoked bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == fmt.Sprintf("/app/installations/%d/access_tokens", instMatch):
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"token":                "ghs_revoke_on_403_secret",
+					"expires_at":           "2026-12-08T13:00:00Z",
+					"permissions":          map[string]string{"contents": "read", "pull_requests": "read", "issues": "read", "checks": "read", "actions": "read", "metadata": "read"},
+					"repository_selection": "selected",
+					"repositories":         []map[string]any{{"id": repoID}},
+				})
+			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/access_tokens"):
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = io.WriteString(w, `{"message":"Some repositories are not accessible","errors":[{"field":"repository_ids"}]}`)
+			case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repositories/"):
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, fmt.Sprintf(`{"message":"API rate limit exceeded for installation ID %d. ghs_BODYSECRET"}`, instMatch))
+			case r.Method == http.MethodDelete && r.URL.Path == "/installation/token":
+				revoked = true
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+		oldBase := githubAPIBase
+		githubAPIBase = srv.URL
+		t.Cleanup(func() { githubAPIBase = oldBase })
+
+		code, body, logOut := callHandler(t, githubAppDaemonTokenMinter{})
+		if code != http.StatusForbidden {
+			t.Fatalf("status=%d body=%s, want 403", code, body)
+		}
+		if !revoked {
+			t.Fatal("expected minted token to be revoked after repo_full_name 403")
+		}
+		for _, want := range []string{"mint_stage=repo_full_name", "upstream_status=403", "upstream_reason=rate_limit"} {
+			if !strings.Contains(body, want) || !strings.Contains(logOut, want) {
+				t.Fatalf("missing %q in body=%s or log=%s", want, body, logOut)
+			}
+		}
+		for _, secret := range []string{"ghs_revoke_on_403_secret", "ghs_BODYSECRET", "API rate limit exceeded"} {
+			if strings.Contains(body, secret) || strings.Contains(logOut, secret) {
+				t.Fatalf("raw body/secret %q leaked into body=%s or log=%s", secret, body, logOut)
+			}
+		}
+	})
+}
+
+func TestGithubAppDaemonTokenMinterUsesAccessTokenRepoFullNameWhenRepoGetRateLimited(t *testing.T) {
+	validPEM := generateTestAppKeyPEM(t)
+	t.Setenv("GITHUB_APP_ID", "123456")
+	t.Setenv("GITHUB_APP_PRIVATE_KEY", validPEM)
+
+	fg := newFakeDaemonGitHubUpstream(t)
+	fg.repoStatus = http.StatusForbidden
+	fg.mintBody = map[string]any{
+		"token":                "ghs_test_ephemeral_token",
+		"expires_at":           "2026-12-08T13:00:00Z",
+		"permissions":          map[string]string{"contents": "read", "metadata": "read"},
+		"repository_selection": "selected",
+		"repositories":         []map[string]any{{"id": 555123, "full_name": "org-match/widget"}},
+	}
+	perms := mint.Permissions{"contents": "read", "metadata": "read"}
+	tok, err := (githubAppDaemonTokenMinter{}).Mint(t.Context(), 990002, 555123, perms, []string{"org-match/widget"})
+	if err != nil {
+		t.Fatalf("expected Mint to succeed from access_tokens repositories[].full_name even when GET /repositories/{id} returns 403, got err=%v", err)
+	}
+	if tok.RepoName != "org-match/widget" || tok.BotLogin != "test-app[bot]" {
+		t.Fatalf("unexpected token metadata: %+v", tok)
+	}
 }
