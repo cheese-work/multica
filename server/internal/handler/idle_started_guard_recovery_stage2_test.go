@@ -736,11 +736,26 @@ func TestStage2_HoldExitForbiddenVsPermittedAndRollbackParity(t *testing.T) {
 		t.Fatalf("status = %q, forbidden exit must preserve status", fForbid.reload(t).Status)
 	}
 
+	// 2b. Claim path (monitoring_task with nonempty head) -> completed task + aged idle -> writes legacy rollback projection!
+	fClaimRoll := setupStage2RecoveryFixture(t, true)
+	fClaimRoll.addPR(t, "open", "sha-claim-rollback", "SUCCESS", 81099)
+	resClaimRoll, err := testHandler.executeStepWatchdogRecovery(ctx, fClaimRoll.reload(t), recoveryDispatchPlan{
+		ToStatus:  "in_progress",
+		Target:    recoveryTarget{Type: "agent", ID: fClaimRoll.authorID},
+		Reason:    "claim-rollback-parity",
+		IdleSince: time.Now().Add(-15 * time.Minute),
+	})
+	if err != nil || resClaimRoll.Outcome != recoveryOutcomeMonitoringTask || !resClaimRoll.TaskID.Valid {
+		t.Fatalf("claim-rollback recovery = (%+v, %v), want monitoring_task with valid task", resClaimRoll, err)
+	}
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', completed_at = now() - interval '15 minutes' WHERE id = $1`, util.UUIDToString(resClaimRoll.TaskID))
+	fClaimRoll.ageSignals(t, 15*time.Minute)
+
 	// 3. Old-reader & external-reader rollback parity checks:
-	// Mode toggled to 'off' + legacy idle_started_guard = 'act': legacy scanner & episode sweeper & external signal MUST leave both issues alone!
+	// Mode toggled to 'off' + legacy idle_started_guard = 'act': legacy scanner & episode sweeper & external signal MUST leave all three issues alone!
 	setWatchdogMode(t, "off")
 	idleGuardSetting(t, `{"mode":"act","after_hours":1}`)
-	for _, checkID := range []string{issPerm, fForbid.issueID} {
+	for _, checkID := range []string{issPerm, fForbid.issueID, fClaimRoll.issueID} {
 		var state, toStatus string
 		var alertValid, movedValid bool
 		var notifiedTo string
@@ -763,8 +778,8 @@ func TestStage2_HoldExitForbiddenVsPermittedAndRollbackParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range legacyCandidates {
-		if id := util.UUIDToString(c.ID); id == issPerm || id == fForbid.issueID {
-			t.Fatalf("pinned ListIdleStartedGuardIssues leaked held issue %s", id)
+		if id := util.UUIDToString(c.ID); id == issPerm || id == fForbid.issueID || id == fClaimRoll.issueID {
+			t.Fatalf("pinned ListIdleStartedGuardIssues leaked settled issue %s", id)
 		}
 	}
 	episodes, err := testHandler.Queries.ListIdleStartedGuardEpisodes(ctx, parseUUID(testWorkspaceID))
@@ -772,17 +787,22 @@ func TestStage2_HoldExitForbiddenVsPermittedAndRollbackParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, ep := range episodes {
-		if id := util.UUIDToString(ep.ID); id == issPerm || id == fForbid.issueID {
+		if id := util.UUIDToString(ep.ID); id == issPerm || id == fForbid.issueID || id == fClaimRoll.issueID {
 			t.Fatalf("pinned ListIdleStartedGuardEpisodes selected settled recovery issue %s", id)
 		}
 	}
-	commentsBefore := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1`, fForbid.issueID)
-	_ = testHandler.SweepIdleStartedIssues(ctx)
-	if got := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1`, fForbid.issueID); got != commentsBefore {
-		t.Fatalf("SweepIdleStartedIssues in mode=off/act added comments (%d -> %d)", commentsBefore, got)
+	commentsBefore := map[string]int{
+		fForbid.issueID:    dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1`, fForbid.issueID),
+		fClaimRoll.issueID: dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1`, fClaimRoll.issueID),
 	}
-	if got := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND is_leader_task`, fForbid.issueID); got != 0 {
-		t.Fatalf("SweepIdleStartedIssues minted leader alert tasks (%d)", got)
+	_ = testHandler.SweepIdleStartedIssues(ctx)
+	for _, checkID := range []string{fForbid.issueID, fClaimRoll.issueID} {
+		if got := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1`, checkID); got != commentsBefore[checkID] {
+			t.Fatalf("SweepIdleStartedIssues in mode=off/act added comments to %s (%d -> %d)", checkID, commentsBefore[checkID], got)
+		}
+		if got := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND is_leader_task`, checkID); got != 0 {
+			t.Fatalf("SweepIdleStartedIssues minted leader alert tasks on %s (%d)", checkID, got)
+		}
 	}
 
 	// 4. Existing legacy settled hold ('notified') MUST NOT be overwritten by compatibility projection.
@@ -803,6 +823,3 @@ func TestStage2_HoldExitForbiddenVsPermittedAndRollbackParity(t *testing.T) {
 		t.Fatalf("legacy settled notified hold overwritten: state=%q alertValid=%v", legState, legAlertValid)
 	}
 }
-
-// Keep unused imports check quiet if helpers differ across sub-tests.
-var _ = bareSteps

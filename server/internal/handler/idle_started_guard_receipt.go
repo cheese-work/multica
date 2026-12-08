@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -112,9 +111,6 @@ func isLegacySettledIdleGuardHold(prior idleGuardReceipt, status string) bool {
 	}
 	return false
 }
-
-// Keep unused util import satisfied even when AlertID formatting stays UUID-typed.
-var _ = util.UUIDToString
 
 // deleteIdleGuardReceipt ends the episode: the row and the watchdog signal go together.
 func deleteIdleGuardReceipt(ctx context.Context, q *db.Queries, workspaceID, issueID pgtype.UUID) error {
