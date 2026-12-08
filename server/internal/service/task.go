@@ -9566,6 +9566,17 @@ func settleTerminalTaskState(ctx context.Context, q *db.Queries, tasks ...db.Age
 	if err := SettleDeliveredDelegatedFailureRecoveries(ctx, q, tasks...); err != nil {
 		return nil, err
 	}
+	var releaseCanaryIDs []pgtype.UUID
+	for _, task := range tasks {
+		if task.Status == "cancelled" || (task.Status == "failed" && task.FailureReason.String != taskfailure.ReasonAgentProviderServerError.String()) {
+			releaseCanaryIDs = append(releaseCanaryIDs, task.ID)
+		}
+	}
+	if len(releaseCanaryIDs) > 0 {
+		if _, err := q.ReleaseProviderBreakerCanaryByTasks(ctx, releaseCanaryIDs); err != nil {
+			return nil, fmt.Errorf("release provider breaker canary: %w", err)
+		}
+	}
 	var failedTaskIDs, issueIDs []pgtype.UUID
 	for _, task := range tasks {
 		if task.Status == "failed" && task.IssueID.Valid {

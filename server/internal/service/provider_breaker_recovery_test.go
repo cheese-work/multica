@@ -297,3 +297,42 @@ func TestProviderBreakerRequeuedCanaryIsReelected(t *testing.T) {
 		t.Fatalf("state %q canary %v; want half_open bound to the re-claimed task", state, c)
 	}
 }
+
+func TestProviderBreakerHalfOpenCanaryNon5xxFailureAndCancelReleaseImmediately(t *testing.T) {
+	for _, mode := range []string{"non_5xx_fail", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			r := newBreakerRig(t)
+			ctx := context.Background()
+			svc := &TaskService{Queries: db.New(r.pool), TxStarter: r.pool, Bus: events.New()}
+			first := r.task(t, "queued", "", 0)
+			second := r.task(t, "queued", "", 0)
+			r.breaker(t, "open", -time.Second, 300, pgtype.UUID{})
+
+			canary, err := svc.ClaimTask(ctx, r.agentID)
+			if err != nil || canary == nil || canary.ID != first {
+				t.Fatalf("canary claim = %v, %v; want %v", canary, err, first)
+			}
+
+			if mode == "non_5xx_fail" {
+				if _, err := svc.FailTask(ctx, canary.ID, "codex semantic inactivity", "", "", "", "codex_semantic_inactivity", false, "", ""); err != nil {
+					t.Fatalf("FailTask: %v", err)
+				}
+			} else {
+				if _, err := svc.CancelTask(ctx, canary.ID); err != nil {
+					t.Fatalf("CancelTask: %v", err)
+				}
+			}
+
+			state, _, c, _ := r.row(t)
+			if state != "half_open" || c.Valid {
+				t.Fatalf("after %s: state=%q canary_valid=%v; want half_open with cleared canary", mode, state, c.Valid)
+			}
+
+			// The next queued task must be claimable immediately instead of waiting 30m.
+			next, err := svc.ClaimTask(ctx, r.agentID)
+			if err != nil || next == nil || next.ID != second {
+				t.Fatalf("immediate next claim after %s = %v, %v; want %v", mode, next, err, second)
+			}
+		})
+	}
+}

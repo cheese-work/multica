@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -126,5 +127,42 @@ func TestTaskToResponseIncludesSquadID(t *testing.T) {
 	}
 	if resp.IsLeaderTask {
 		t.Fatalf("resp.IsLeaderTask = true, want false for delegated member task")
+	}
+}
+
+func TestTaskToResponseSurfacesDeferredHoldMetadata(t *testing.T) {
+	since := "2026-12-08T11:47:49Z"
+	until := "2026-12-08T17:47:49Z"
+	fireAt := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	held := db.AgentTaskQueue{
+		ID:      pgtype.UUID{Bytes: uuid.New(), Valid: true},
+		AgentID: pgtype.UUID{Bytes: uuid.New(), Valid: true},
+		Status:  "deferred",
+		Context: []byte(`{"provider_hold":{"provider":"custom:c00-openai","since":"` + since + `","max_hold_until":"` + until + `"}}`),
+		FireAt:  pgtype.Timestamptz{Time: fireAt, Valid: true},
+	}
+	resp := taskToResponse(held, "ws-1")
+	if resp.HoldProvider != "custom:c00-openai" {
+		t.Fatalf("HoldProvider = %q, want custom:c00-openai", resp.HoldProvider)
+	}
+	if resp.HoldSince == nil || *resp.HoldSince != since {
+		t.Fatalf("HoldSince = %v, want %s", resp.HoldSince, since)
+	}
+	if resp.MaxHoldUntil == nil || *resp.MaxHoldUntil != until {
+		t.Fatalf("MaxHoldUntil = %v, want %s", resp.MaxHoldUntil, until)
+	}
+	if resp.WaitReason != "provider_breaker:custom:c00-openai" {
+		t.Fatalf("WaitReason = %q, want provider_breaker:custom:c00-openai", resp.WaitReason)
+	}
+	if resp.FireAt == nil || *resp.FireAt == "" {
+		t.Fatalf("FireAt = %v, want non-empty timestamp", resp.FireAt)
+	}
+
+	// Non-deferred terminal task must not emit deferred hold fields or stale wait_reason.
+	held.Status = "completed"
+	doneResp := taskToResponse(held, "ws-1")
+	if doneResp.HoldProvider != "" || doneResp.MaxHoldUntil != nil || doneResp.FireAt != nil || doneResp.WaitReason != "" {
+		t.Fatalf("completed task leaked deferred fields: %+v", doneResp)
 	}
 }
