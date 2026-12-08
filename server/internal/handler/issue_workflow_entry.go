@@ -177,6 +177,11 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 			return h.recoverInvalidatedPass(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller, def, statusAgentReview, answered)
 		}
 	}
+	if skip, err := h.shouldSkipTodoOnPromotion(ctx, q, prev, params, *def, project, statusExplicit, assigneeTouched, projectMoving, caller); err != nil {
+		return nil, err
+	} else if skip {
+		params.Status = pgtype.Text{String: issuestatus.InProgress, Valid: true}
+	}
 	if assigneeTouched || prev.TriageState.Valid {
 		// A move that names the assignee itself still enters the step: a
 		// reviewer step holds that assignee to the independence rule.
@@ -616,7 +621,11 @@ func (h *Handler) checkAgentMove(ctx context.Context, q *db.Queries, prev db.Iss
 		return err
 	}
 	if !def.HasConditionalExit(prev.Status, params.Status.String) {
-		return issueworkflow.CheckAgentMove(*def, prev.Status, params.Status.String)
+		err := issueworkflow.CheckAgentMove(*def, prev.Status, params.Status.String)
+		if err != nil && prev.Status == issuestatus.Blocked && params.Status.String == issuestatus.InReview && def.Has(issuestatus.InReview) {
+			return h.checkVerifiedBlockedToInReview(ctx, q, prev, *def)
+		}
+		return err
 	}
 	// An exit gated by a stored fact (human_done, pr.all_merged) opens only when
 	// the fact holds now (CHE-9259).

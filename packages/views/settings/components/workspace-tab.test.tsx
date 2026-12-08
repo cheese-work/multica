@@ -655,6 +655,43 @@ describe("WorkspaceTab — automatic updates", () => {
     expect(server.settings).toMatchObject(others);
   });
 
+  it("preserves step_watchdog when saving legacy idle_started_guard hours form", async () => {
+    const user = setupUser();
+    let server = {
+      ...workspaceRef.current,
+      settings: {
+        idle_started_guard: { mode: "act", after_hours: 4 },
+        step_watchdog: { mode: "on", after_minutes: 5 },
+      } as Record<string, unknown>,
+    };
+    workspaceRef.current = server;
+    mockUpdateWorkspace.mockImplementation(async (_id: string, body: Record<string, unknown>) => {
+      const saved = (server.settings.idle_started_guard ?? {}) as Record<string, unknown>;
+      server = {
+        ...server,
+        settings: {
+          ...server.settings,
+          idle_started_guard: { ...saved, ...(body.idle_started_guard as object) },
+        },
+      };
+      return server;
+    });
+
+    render(<WorkspaceTab />, { wrapper: I18nWrapper });
+    const hours = screen.getByRole("spinbutton", { name: "After (hours)" });
+    await user.clear(hours);
+    await user.type(hours, "6");
+    await user.tab();
+
+    await waitFor(() =>
+      expect(mockUpdateWorkspace).toHaveBeenLastCalledWith("workspace-1", {
+        idle_started_guard: { after_hours: 6 },
+      }),
+    );
+    expect(server.settings.step_watchdog).toEqual({ mode: "on", after_minutes: 5 });
+    expect(server.settings.idle_started_guard).toEqual({ mode: "act", after_hours: 6 });
+  });
+
   it("saves the idle guard one request at a time, in the order the owner made them", async () => {
     const user = setupUser();
     const releases: (() => void)[] = [];

@@ -20,6 +20,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/intakehold"
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
 	"github.com/multica-ai/multica/server/internal/reviewindependence"
+	"github.com/multica-ai/multica/server/internal/runguard"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/workflowfailover"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -105,7 +106,7 @@ func settingsPatchKeys(patch map[string]json.RawMessage) []string {
 
 // objectMergeSettings keep the stored fields a patch does not name, as the
 // ordinary workspace update does for them.
-var objectMergeSettings = map[string]bool{"auto_compact": true, "idle_started_guard": true}
+var objectMergeSettings = map[string]bool{"auto_compact": true, "idle_started_guard": true, "step_watchdog": true}
 
 var settingsBoolKeys = []string{
 	"github_auto_link_prs_enabled", "github_pr_sidebar_enabled", "co_authored_by_enabled", "commit_author_app",
@@ -130,6 +131,8 @@ func validateSettingsPatchValue(key string, raw json.RawMessage) error {
 		err = validateProviderHoldSetting(map[string]any{key: value})
 	case key == "guard_policy":
 		err = validateGuardPolicySetting(map[string]any{key: value})
+	case key == "run_guards":
+		_, err = runguard.Parse(append(append([]byte(`{"run_guards":`), raw...), '}'))
 	case key == decisiontx.SettingCannotDoMode || key == decisiontx.SettingCannotDo:
 		err = validateAgentCannotDoSetting(map[string]any{key: value})
 	case key == decisiontx.SettingCardLintMode:
@@ -142,6 +145,8 @@ func validateSettingsPatchValue(key string, raw json.RawMessage) error {
 		err = validateAutoClosePatch(raw)
 	case key == "blocked_run_skip":
 		err = validateBlockedRunSkipPatch(raw)
+	case key == "member_owned_sweep":
+		err = validateMemberOwnedSweepSetting(map[string]any{key: value})
 	case key == "run_guard" || key == "run_budget" || key == "wakeup_live_join":
 		err = decisionaction.ValidateModeSetting(key, raw)
 	case key == designguard.SettingKey:
@@ -167,6 +172,8 @@ func validateSettingsPatchValue(key string, raw json.RawMessage) error {
 		err = validateAutoCompactConfig(map[string]any{key: value})
 	case key == "idle_started_guard":
 		err = validateIdleGuardPatch(raw)
+	case key == "step_watchdog":
+		err = validateStepWatchdogPatch(raw)
 	case key == "system_wakeup_child_done_instruction":
 		if text, isString := value.(string); !isString || len(text) > 16384 {
 			err = fmt.Errorf("%s must be a string of at most 16384 bytes", key)

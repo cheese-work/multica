@@ -206,3 +206,13 @@ SET state = 'closed', drain_cutoff_at = NULL, canary_task_id = NULL, next_canary
     canary_cool_off_s = @default_cool_off_seconds, version = version + 1
 WHERE workspace_id = @workspace_id AND provider = @provider
   AND state = 'draining' AND version = @expected_version;
+
+-- name: ReleaseProviderBreakerCanaryByTasks :execrows
+-- Clears a half_open canary when its task settles via cancellation or non-5xx
+-- failure so next_probe_at does not remain locked for the 30m canary deadline.
+UPDATE provider_breaker
+SET canary_task_id = NULL,
+    next_probe_at = now(),
+    version = version + 1
+WHERE state = 'half_open'
+  AND canary_task_id = ANY(@task_ids::uuid[]);

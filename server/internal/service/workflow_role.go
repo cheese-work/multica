@@ -75,7 +75,11 @@ func recordEnqueuedRole(ctx context.Context, q *db.Queries, task db.AgentTaskQue
 	if err != nil {
 		return fmt.Errorf("workflow role: load issue: %w", err)
 	}
-	return RecordWorkflowRole(ctx, q, issue, task, task.WorkflowStep.String)
+	step := task.WorkflowStep.String
+	if step == "" {
+		step = issue.Status
+	}
+	return RecordWorkflowRole(ctx, q, issue, task, step)
 }
 
 // CopyWorkflowRoleToRetry gives a retry the role its parent worked in.

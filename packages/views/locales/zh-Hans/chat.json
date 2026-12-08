@@ -636,6 +636,7 @@
       "field_workspace_routing_agent": "路由智能体",
       "field_workspace_delegated_writes": "委托的受管写入",
       "field_agent_skills": "智能体 skill",
+      "field_config_batch_delete": "批量删除",
       "counts": "字符数：{{before}} → {{after}}",
       "counts_cap": "字符数：{{before}} → {{after}}（上限 {{cap}}）"
     },

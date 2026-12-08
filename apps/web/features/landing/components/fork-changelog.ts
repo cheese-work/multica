@@ -157,11 +157,70 @@ export function parseForkChangelog(contents: string): ForkChangelog {
 // The build stamp shows the same name as the Live divider.
 export const liveVersion = (fork: ForkChangelog) => fork.releases.flatMap((release) => release.deploys ?? []).find((deploy) => deploy.live)?.version;
 
+type Semver = readonly [major: number, minor: number, patch: number];
+
+function parseLeadingSemver(version: string): Semver | null {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:$|[-+])/.exec(version.trim());
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+function compareSemver(left: Semver, right: Semver) {
+  return left[0] - right[0] || left[1] - right[1] || left[2] - right[2];
+}
+
+function isForkRelease(release: ChangelogRelease) {
+  return release.version.startsWith("fork-");
+}
+
+function compareReleaseSemverDesc(left: ChangelogRelease, right: ChangelogRelease) {
+  const leftSemver = isForkRelease(left) ? null : parseLeadingSemver(left.version);
+  const rightSemver = isForkRelease(right) ? null : parseLeadingSemver(right.version);
+  if (leftSemver && rightSemver) return compareSemver(rightSemver, leftSemver);
+  if (leftSemver || rightSemver) return rightSemver ? 1 : -1;
+  return right.version.localeCompare(left.version);
+}
+
+function alignUpstreamToDeploys(upstream: readonly ChangelogRelease[], fork: ForkChangelog): ChangelogRelease[] {
+  const chronologicalDeploys = fork.releases
+    .flatMap((release) => release.deploys ?? [])
+    .flatMap((deploy) => {
+      const semver = parseLeadingSemver(deploy.version);
+      return semver && Number.isFinite(Date.parse(deploy.deployedAt)) ? [{ deploy, semver }] : [];
+    })
+    .sort((left, right) => Date.parse(left.deploy.deployedAt) - Date.parse(right.deploy.deployedAt) || right.deploy.rank - left.deploy.rank);
+
+  const oldest = chronologicalDeploys[0];
+  if (!oldest) return [...upstream];
+  const oldestDay = ictDay(oldest.deploy.deployedAt);
+
+  return upstream.map((entry) => {
+    const entrySemver = isForkRelease(entry) ? null : parseLeadingSemver(entry.version);
+    if (!entrySemver) return entry;
+
+    // Pre-baseline releases already present in or before the oldest recorded deploy keep their historical dates.
+    const vsOldest = compareSemver(entrySemver, oldest.semver);
+    if (vsOldest < 0 || (vsOldest === 0 && entry.date <= oldestDay)) return entry;
+
+    // First recorded deploy shipping >= entrySemver (handles multi-version sync jumps). Unshipped entries above Live stay as-is.
+    const firstShipped = chronologicalDeploys.find((candidate) => compareSemver(candidate.semver, entrySemver) >= 0);
+    if (!firstShipped) return entry;
+
+    return {
+      ...entry,
+      date: ictDay(firstShipped.deploy.deployedAt),
+      mergedAt: firstShipped.deploy.deployedAt,
+    };
+  });
+}
+
 export function mergeChangelogReleases(upstream: readonly ChangelogRelease[], fork: ForkChangelog) {
-  return [...upstream, ...fork.releases].sort((left, right) =>
+  return [...alignUpstreamToDeploys(upstream, fork), ...fork.releases].sort((left, right) =>
     right.date.localeCompare(left.date) ||
     Date.parse(right.mergedAt ?? `${right.date}T00:00:00+07:00`) - Date.parse(left.mergedAt ?? `${left.date}T00:00:00+07:00`) ||
-    (right.number ?? 0) - (left.number ?? 0));
+    Number(isForkRelease(right)) - Number(isForkRelease(left)) ||
+    (right.number ?? 0) - (left.number ?? 0) ||
+    compareReleaseSemverDesc(left, right));
 }
 
 export function forkBuildStamp(version?: string, buildDate?: string) {
