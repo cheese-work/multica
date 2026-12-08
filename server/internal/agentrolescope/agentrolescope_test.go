@@ -8,7 +8,7 @@ import (
 const sol = "11111111-1111-4111-8111-111111111111"
 
 func TestParseSeedAndClasses(t *testing.T) {
-	cfg, err := Parse([]byte(`{"agents":{"` + sol + `":["plan","plan_review","decision","debate","security_cosign"]}}`))
+	cfg, err := Parse([]byte(`{"agents":{"` + sol + `":["plan","plan_review","decision","debate","security_cosign","spike","report"]}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -17,6 +17,8 @@ func TestParseSeedAndClasses(t *testing.T) {
 		{"plan(x): shape", "", Plan},
 		{"decision: pick", "", Decision},
 		{"debate(x): weigh", "", Debate},
+		{"spike(x): audit", "", Spike},
+		{"report(x): status", "", Report},
 		// A co-sign is a gate issue under the work it gates; a bare type or a
 		// title alone is not one.
 		{"security gate: CHE-9192", parent, SecurityCosign},
@@ -30,6 +32,8 @@ func TestParseSeedAndClasses(t *testing.T) {
 		{"no type here", "", Execution},
 		{"review(plan): the rollout plan", "", PlanReview},
 		{"review(design): the schema", "", PlanReview},
+		{"review(spike): audit", "", PlanReview},
+		{"review(report): status", "", PlanReview},
 		{"review(code): review PR 2121", "", CodeReview},
 		{"review: review PR 2121", "", CodeReview},
 		{"review(security): review the auth diff", "", CodeReview},
@@ -44,8 +48,17 @@ func TestParseSeedAndClasses(t *testing.T) {
 	if got := cfg.ReviewClassOf("plan(x): shape", ""); got != Plan {
 		t.Errorf("ReviewClassOf(plan) = %q, want plan", got)
 	}
+	if got := cfg.ReviewClassOf("spike(x): audit", ""); got != Spike {
+		t.Errorf("ReviewClassOf(spike) = %q, want spike", got)
+	}
+	if got := cfg.ReviewClassOf("report(x): status", ""); got != Report {
+		t.Errorf("ReviewClassOf(report) = %q, want report", got)
+	}
 	if cfg.Allows(sol, Execution) || cfg.Allows(sol, CodeReview) {
 		t.Error("Sol must not be allowed execution or code review")
+	}
+	if !cfg.Allows(sol, Spike) || !cfg.Allows(sol, Report) {
+		t.Error("Sol must be allowed spike and report when configured")
 	}
 	if !cfg.Allows(sol, SecurityCosign) || !cfg.Allows("22222222-2222-4222-8222-222222222222", Execution) {
 		t.Error("Sol keeps its seat; an agent with no entry is unrestricted")

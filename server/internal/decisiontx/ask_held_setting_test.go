@@ -40,6 +40,8 @@ func TestHeldModeFromSettings(test *testing.T) {
 		{"off", `{"held_setting_ask_mode":"off"}`, "off", ""},
 		{"warn", `{"held_setting_ask_mode":"warn"}`, "warn", ""},
 		{"block", `{"held_setting_ask_mode":"block"}`, "block", ""},
+		{"grouped overrides legacy", `{"run_guards":{"ask":"warn"},"held_setting_ask_mode":"block"}`, "warn", ""},
+		{"other group preserves legacy", `{"run_guards":{"runaway":"block"},"held_setting_ask_mode":"off"}`, "off", ""},
 		{"bad value", `{"held_setting_ask_mode":"loud"}`, "", "held_setting_ask_mode must be off, warn or block"},
 		{"null", `{"held_setting_ask_mode":null}`, "", "held_setting_ask_mode must be off, warn or block"},
 		{"not json", `{`, "", "workspace settings"},

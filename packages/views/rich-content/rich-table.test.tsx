@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 const copyText = vi.hoisted(() => vi.fn(async () => true));
@@ -54,14 +54,57 @@ const TABLE = [
   "| #9250 PATH key | none | 100 |",
 ].join("\n");
 
+// jsdom never lays out, so its observers never report. This one reports when
+// told to, to every observer at once, as a browser does after layout.
+const observers: [ResizeObserverCallback, Element[]][] = [];
+class ReportingResizeObserver {
+  targets: Element[] = [];
+  constructor(callback: ResizeObserverCallback) {
+    observers.push([callback, this.targets]);
+  }
+  observe(target: Element) {
+    this.targets.push(target);
+  }
+  unobserve(target: Element) {
+    this.targets.splice(this.targets.indexOf(target), 1);
+  }
+  disconnect() {
+    this.targets.length = 0;
+  }
+}
+function reportSizes() {
+  act(() =>
+    observers.forEach(([notify, targets]) =>
+      notify(
+        targets.map((target) => ({ target }) as ResizeObserverEntry),
+        {} as ResizeObserver,
+      ),
+    ),
+  );
+}
+
+// Renders, then lets the observers report the first layout.
+function renderContent(content: string) {
+  const view = render(<RichContent content={content} />);
+  reportSizes();
+  return view;
+}
+
 function renderTable() {
-  const view = render(<RichContent content={TABLE} />);
+  const view = renderContent(TABLE);
   const table = view.container.querySelector("table");
   if (!table) throw new Error("table not rendered");
   return { ...view, table };
 }
 
+beforeEach(() => {
+  observers.length = 0;
+  vi.stubGlobal("ResizeObserver", ReportingResizeObserver);
+});
+
 afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
   window.localStorage.clear();
   copyText.mockClear();
 });
@@ -261,7 +304,6 @@ describe("RichTable", () => {
       }
     });
   });
-
   it("measures again for web fonts only while they are still loading", async () => {
     const rect = vi.spyOn(HTMLTableCellElement.prototype, "getBoundingClientRect").mockReturnValue({ width: 100 } as DOMRect);
     const clientWidth = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(560);

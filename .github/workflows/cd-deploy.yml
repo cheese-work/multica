@@ -116,7 +116,7 @@ jobs:
   # no concurrency group: it never queues behind a deploy.
   schedule-resolve:
     if: (github.event_name == 'schedule' || inputs.schedule_backup != '')
-    runs-on: [self-hosted, linux, x64, cheese-x99]
+    runs-on: [self-hosted, linux, x64, cd-gate]
     timeout-minutes: 10
     outputs:
       sha: ${{ steps.resolve.outputs.sha }}
@@ -181,7 +181,7 @@ jobs:
   notify-approval:
     needs: [schedule-resolve, candidate-preflight, authorize-c00]
     if: always() && (github.event_name == 'schedule' || inputs.schedule_backup != '') && needs.candidate-preflight.outputs.eligible == 'true' && needs.authorize-c00.outputs.authorized != 'true'
-    runs-on: [self-hosted, linux, x64, cheese-x99]
+    runs-on: [self-hosted, linux, x64, cd-gate]
     timeout-minutes: 2
     # One notice at a time, so two candidates cannot both read "no open ask" and
     # post. The script also checks freshness at the write.
@@ -217,7 +217,7 @@ jobs:
     # deploy are skipped. Nothing needs a rerun: the next 12-hour schedule slot re-evaluates the variable.
     # The manual workflow_dispatch path is a deliberate human act and is not paused. A schedule_backup dispatch takes the scheduled path and is paused.
     if: always() && (github.event_name == 'schedule' || inputs.schedule_backup != '') && needs.schedule-resolve.outputs.sha != '' && vars.MAIN_RED_PAUSED == ''
-    runs-on: [self-hosted, linux, x64, cheese-x99]
+    runs-on: [self-hosted, linux, x64, cd-gate]
     timeout-minutes: 65
     # CHE-4251: own API budget for the read path; main-only environment holding the c00-multicado CI key.
     environment: ci-app-token
@@ -319,7 +319,7 @@ jobs:
   notify-stale-candidate:
     needs: resolve-candidate
     if: always() && needs.resolve-candidate.outputs.notice != ''
-    runs-on: [self-hosted, linux, x64, cheese-x99]
+    runs-on: [self-hosted, linux, x64, cd-gate]
     timeout-minutes: 2
     steps:
       - uses: actions/checkout@v7

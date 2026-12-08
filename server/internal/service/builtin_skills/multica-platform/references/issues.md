@@ -306,7 +306,7 @@ with.
 ## Sub-issues: todo starts work now, backlog parks it
 
 On an agent-assigned issue, create status decides whether the assignee fires
-immediately. A non-backlog status (e.g. `todo`) enqueues the agent when no unfinished blockers remain; `backlog` sets the assignee without triggering, even after blockers end.
+immediately. A non-backlog status (e.g. `todo`) enqueues the agent when no unfinished blockers remain; `backlog` sets the assignee without triggering, even after blockers end. Making one issue wait for another (`--blocked-by`) lives in `references/dependencies.md`; order sub-issues of one parent with stages, not `--blocked-by` chains.
 
 Parallel children — all start now:
 

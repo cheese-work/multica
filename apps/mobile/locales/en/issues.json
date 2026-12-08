@@ -316,6 +316,7 @@
       "compaction_start_timeout": "Compaction start timed out",
       "dispatch_blocked_provider_hold": "Provider is on hold",
       "agent_error_provider_policy_refusal": "Safety refusal",
+      "agent_error_provider_content_filter": "Content filtered",
       "agent_error_process_failure": "Process crashed",
       "agent_error_empty_or_unparseable_output": "No usable output",
       "agent_error_agent_timeout": "Agent timeout",

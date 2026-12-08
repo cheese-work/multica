@@ -80,9 +80,10 @@ type DecisionRequestAnswer struct {
 	// Run is the run that resumed the issue after the record, set with picked_up.
 	Run *DecisionRequestRun `json:"run,omitempty"`
 	// ChosenOptionIndex is 0-based into the card's options, absent for a free-text answer.
-	ChosenOptionIndex *int   `json:"chosen_option_index,omitempty"`
-	OptionLabel       string `json:"option_label,omitempty"`
-	AnsweredAt        string `json:"answered_at"`
+	ChosenOptionIndex *int    `json:"chosen_option_index,omitempty"`
+	OptionLabel       string  `json:"option_label,omitempty"`
+	AnsweredAt        string  `json:"answered_at"`
+	EffectiveAt       *string `json:"effective_at,omitempty"`
 	// UndoUntil is set only while the undo grace runs.
 	UndoUntil *string `json:"undo_until,omitempty"`
 }
@@ -97,7 +98,7 @@ func decisionRequestAnswerFromRow(row db.ListDecisionRequestCardsRow) *DecisionR
 	if !row.AnswerID.Valid {
 		return nil
 	}
-	answer := &DecisionRequestAnswer{State: "recorded", AnsweredAt: timestampToString(row.AnswerCreatedAt)}
+	answer := &DecisionRequestAnswer{State: "recorded", AnsweredAt: timestampToString(row.AnswerCreatedAt), EffectiveAt: timestampToPtr(row.AnswerEffectiveAt)}
 	answer.ChosenOptionIndex, answer.OptionLabel = chosenOption(row.Options, row.AnswerChosenOptionIndex)
 	answer.UndoUntil = runningUndoUntil(row.AnswerUndoUntil, row.AnswerDisclaimedAt)
 	switch {

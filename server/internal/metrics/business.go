@@ -57,7 +57,7 @@ type BusinessMetrics struct {
 	taskClaimDecision     *prometheus.CounterVec
 	loadSmoothingDecision *prometheus.CounterVec
 	loadSmoothingTokens   *prometheus.GaugeVec
-	loadSmoothing         loadSmoothingWindow
+	loadSmoothing         LoadSmoothingTracker
 
 	llmTokens         *prometheus.CounterVec
 	llmCostUSD        *prometheus.CounterVec

@@ -566,5 +566,97 @@
   {
     "from": "755_task_usage_hourly_rollup_hour_key",
     "to": "99zzz95_task_usage_hourly_rollup_hour_key"
+  },
+  {
+    "from": "756_task_transcript_purge",
+    "to": "99zzzz00_task_transcript_purge"
+  },
+  {
+    "from": "757_verification_code_hash_and_lockout",
+    "to": "99zzzz01_verification_code_hash_and_lockout"
+  },
+  {
+    "from": "758_verification_code_lockout_email_idx",
+    "to": "99zzzz02_verification_code_lockout_email_idx"
+  },
+  {
+    "from": "759_agent_secret_sealed_columns",
+    "to": "99zzzz03_agent_secret_sealed_columns"
+  },
+  {
+    "from": "760_data_encryption_key",
+    "to": "99zzzz04_data_encryption_key"
+  },
+  {
+    "from": "761_agent_tool_details_visibility",
+    "to": "99zzzz05_agent_tool_details_visibility"
+  },
+  {
+    "from": "762_issue_blocker_stage_covers_manual",
+    "to": "99zzzz06_issue_blocker_stage_covers_manual"
+  },
+  {
+    "from": "763_workspace_object_purge",
+    "to": "99zzzz07_workspace_object_purge"
+  },
+  {
+    "from": "764_account_deletion",
+    "to": "99zzzz08_account_deletion"
+  },
+  {
+    "from": "765_account_deletion_user_idx",
+    "to": "99zzzz09_account_deletion_user_idx"
+  },
+  {
+    "from": "766_account_deletion_due_idx",
+    "to": "99zzzz10_account_deletion_due_idx"
+  },
+  {
+    "from": "767_agent_task_queue_cancelled_by_idx",
+    "to": "99zzzz11_agent_task_queue_cancelled_by_idx"
+  },
+  {
+    "from": "768_workspace_deletion_pending",
+    "to": "99zzzz12_workspace_deletion_pending"
+  },
+  {
+    "from": "769_agent_task_first_dispatched_at",
+    "to": "99zzzz13_agent_task_first_dispatched_at"
+  },
+  {
+    "from": "770_task_token_user_idx",
+    "to": "99zzzz14_task_token_user_idx"
+  },
+  {
+    "from": "771_daemon_token_owner_idx",
+    "to": "99zzzz15_daemon_token_owner_idx"
+  },
+  {
+    "from": "772_cloud_agent_connection_owner_idx",
+    "to": "99zzzz16_cloud_agent_connection_owner_idx"
+  },
+  {
+    "from": "773_issue_unread_user_idx",
+    "to": "99zzzz17_issue_unread_user_idx"
+  },
+  {
+    "from": "774_pinned_item_user_idx",
+    "to": "99zzzz18_pinned_item_user_idx"
+  },
+  {
+    "from": "775_notification_preference_user_idx",
+    "to": "99zzzz19_notification_preference_user_idx"
+  },
+  {
+    "from": "776_member_search_access_user_idx",
+    "to": "99zzzz20_member_search_access_user_idx"
+  },
+  {
+    "from": "777_plugin_storage_user_scope_idx",
+    "to": "99zzzz21_plugin_storage_user_scope_idx"
+  },
+  {
+    "from": "778_chat_pinned_agent_user_idx",
+    "to": "99zzzz22_chat_pinned_agent_user_idx"
   }
 ]

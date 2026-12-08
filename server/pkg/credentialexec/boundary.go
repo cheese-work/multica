@@ -23,6 +23,7 @@ import (
 
 const HelperArg = "__multica_credential_runner"
 const NativePlaceholder = "multica-task-gateway-only"
+const GatewayPort = "3129"
 
 var ErrUnavailable = errors.New("credential execution boundary unavailable")
 
@@ -44,6 +45,7 @@ type GatewayCredential struct {
 	Binding Binding
 	BaseURL string
 	Key     string
+	Bearer  bool
 }
 
 type Boundary struct {
@@ -73,6 +75,24 @@ func (binding Binding) Validate() error {
 
 func (boundary *Boundary) WorkDir() string { return filepath.Join(boundary.state, "workdir") }
 func (boundary *Boundary) Home() string    { return filepath.Join(boundary.state, "home") }
+func (boundary *Boundary) GatewaySocket() string {
+	boundary.mutex.Lock()
+	defer boundary.mutex.Unlock()
+	return boundary.socket
+}
+
+// GatewayEnvironment returns only non-secret routing values for the launch
+// environment. The real key remains in the host-side gateway.
+func (boundary *Boundary) GatewayEnvironment() map[string]string {
+	return map[string]string{
+		"OPENAI_API_KEY": NativePlaceholder, "ANTHROPIC_API_KEY": NativePlaceholder,
+		"OPENAI_BASE_URL":             "http://127.0.0.1:" + GatewayPort + "/v1",
+		"ANTHROPIC_BASE_URL":          "http://127.0.0.1:" + GatewayPort,
+		"MULTICA_CREDENTIAL_PROVIDER": boundary.spec.Provider,
+		"MULTICA_TASK_ID":             boundary.spec.Binding.TaskID,
+		"AWS_EC2_METADATA_DISABLED":   "true",
+	}
+}
 
 func (boundary *Boundary) Validate(taskID, provider, executable string) error {
 	if boundary == nil {
@@ -114,7 +134,7 @@ func (boundary *Boundary) BindGateway(ctx context.Context, credential GatewayCre
 		return fmt.Errorf("%w: gateway credential binding rejected", ErrUnavailable)
 	}
 	upstream, err := url.Parse(credential.BaseURL)
-	if err != nil || upstream.Host == "" || upstream.User != nil || upstream.RawQuery != "" || upstream.Fragment != "" || upstream.Path != "" && upstream.Path != "/" || upstream.Scheme != "http" && upstream.Scheme != "https" {
+	if err != nil || upstream.Host == "" || upstream.User != nil || upstream.RawQuery != "" || upstream.Fragment != "" || upstream.RawPath != "" || strings.Contains(upstream.Path, "..") || upstream.Scheme != "http" && upstream.Scheme != "https" {
 		return fmt.Errorf("%w: unsupported gateway endpoint", ErrUnavailable)
 	}
 	if boundary.server != nil {
@@ -167,15 +187,31 @@ func (boundary *Boundary) BindGateway(ctx context.Context, credential GatewayCre
 		return fmt.Errorf("%w: secure gateway socket", ErrUnavailable)
 	}
 	transport := &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 4}
+	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 64 * 1024, Handler: gatewayHandler(boundary, credential, upstream, transport)}
+	boundary.socket, boundary.listener, boundary.server, boundary.credential = socket, listener, server, credential
+	boundary.transport = transport
+	boundary.serveDone = make(chan struct{})
+	go func() { defer close(boundary.serveDone); _ = server.Serve(listener) }()
+	return nil
+}
+
+func gatewayHandler(boundary *Boundary, credential GatewayCredential, upstream *url.URL, transport *http.Transport) http.Handler {
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(request *httputil.ProxyRequest) {
+			basePath := strings.TrimSuffix(upstream.Path, "/")
+			requestPath := request.In.URL.Path
+			if basePath != "" && strings.HasPrefix(requestPath, basePath+"/") {
+				requestPath = strings.TrimPrefix(requestPath, basePath)
+			}
 			request.SetURL(upstream)
+			request.Out.URL.Path = basePath + requestPath
+			request.Out.URL.RawPath = ""
 			request.Out.Header.Del("Authorization")
 			request.Out.Header.Del("X-Api-Key")
 			request.Out.Header.Del("Cookie")
 			request.Out.Header.Del("Proxy-Authorization")
 			request.Out.Header.Set("X-Multica-Task-Id", boundary.spec.Binding.TaskID)
-			if boundary.spec.Provider == "claude" {
+			if boundary.spec.Provider == "claude" && !credential.Bearer {
 				request.Out.Header.Set("X-Api-Key", credential.Key)
 			} else {
 				request.Out.Header.Set("Authorization", "Bearer "+credential.Key)
@@ -187,18 +223,13 @@ func (boundary *Boundary) BindGateway(ctx context.Context, credential GatewayCre
 		},
 		FlushInterval: -1,
 	}
-	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 64 * 1024, Handler: http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if !allowedGatewayRequest(boundary.spec.Provider, request) {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if !allowedGatewayRequest(boundary.spec.Provider, request) || !hasGatewayPlaceholder(boundary.spec.Provider, request) {
 			http.Error(writer, "unsupported task gateway route", http.StatusForbidden)
 			return
 		}
 		proxy.ServeHTTP(writer, request)
-	})}
-	boundary.socket, boundary.listener, boundary.server, boundary.credential = socket, listener, server, credential
-	boundary.transport = transport
-	boundary.serveDone = make(chan struct{})
-	go func() { defer close(boundary.serveDone); _ = server.Serve(listener) }()
-	return nil
+	})
 }
 
 func allowedGatewayRequest(provider string, request *http.Request) bool {
@@ -215,6 +246,13 @@ func allowedGatewayRequest(provider string, request *http.Request) bool {
 		return request.URL.Path == "/v1/messages" || request.URL.Path == "/v1/messages/count_tokens"
 	}
 	return request.URL.Path == "/v1/responses" || request.URL.Path == "/v1/chat/completions"
+}
+
+func hasGatewayPlaceholder(provider string, request *http.Request) bool {
+	if request.Header.Get("Authorization") == "Bearer "+NativePlaceholder {
+		return true
+	}
+	return provider == "claude" && request.Header.Get("X-Api-Key") == NativePlaceholder
 }
 
 func (boundary *Boundary) Close() error {
@@ -239,7 +277,7 @@ func RunHelper(arguments []string) error {
 	if socket == "" {
 		return errors.New("credential runner: missing scoped gateway")
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := net.Listen("tcp", "127.0.0.1:"+GatewayPort)
 	if err != nil {
 		return errors.New("credential runner: loopback listener unavailable")
 	}

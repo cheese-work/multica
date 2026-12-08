@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -303,4 +304,86 @@ func TestNewGitHubMinterRejectsBadConfig(t *testing.T) {
 	if _, err := NewGitHubMinter(GitHubConfig{PrivateKeyPEM: nil}); err == nil {
 		t.Fatal("want error for missing config")
 	}
+}
+
+func TestGitHubMintCapturesRepoFullNameAndClassifiesBoundedErrors(t *testing.T) {
+	t.Run("captures repo full_name from 201 access_tokens response", func(t *testing.T) {
+		_, m := newFakeGitHub(t)
+		tok, err := m.Mint(context.Background(), 42, Permissions{"contents": "read"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tok.RepositoryFullName != "cheese-work/multica" {
+			t.Fatalf("RepositoryFullName = %q, want %q", tok.RepositoryFullName, "cheese-work/multica")
+		}
+	})
+
+	t.Run("classifies 403 rate_limit and 422 validation fields without leaking body", func(t *testing.T) {
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var bodyToSend string
+		var statusToSend int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(statusToSend)
+			_, _ = io.WriteString(w, bodyToSend)
+		}))
+		defer srv.Close()
+		der := x509.MarshalPKCS1PrivateKey(key)
+		pemKey := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: der})
+		m, err := NewGitHubMinter(GitHubConfig{
+			BaseURL: srv.URL, AppID: "123456", InstallationID: 990002, PrivateKeyPEM: pemKey,
+			Now: func() time.Time { return t0 },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		cases := []struct {
+			name       string
+			status     int
+			body       string
+			wantReason string
+		}{
+			{
+				name:       "403 installation rate limit",
+				status:     http.StatusForbidden,
+				body:       `{"message":"API rate limit exceeded for installation ID 990002. ghs_SECRET","documentation_url":"https://docs.github.com"}`,
+				wantReason: "rate_limit",
+			},
+			{
+				name:       "422 permissions field",
+				status:     http.StatusUnprocessableEntity,
+				body:       `{"message":"Permissions requested are not granted to this installation. ghs_SECRET","errors":[{"resource":"Installation","field":"permissions","code":"invalid"}]}`,
+				wantReason: "permissions",
+			},
+			{
+				name:       "422 repository_ids field",
+				status:     http.StatusUnprocessableEntity,
+				body:       `{"message":"Invalid repositories ghs_SECRET","errors":[{"resource":"Installation","field":"repository_ids","code":"invalid"}]}`,
+				wantReason: "repository_ids",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				statusToSend = tc.status
+				bodyToSend = tc.body
+				_, err := m.Mint(context.Background(), 555123, Permissions{"contents": "read"})
+				if err == nil {
+					t.Fatal("want error")
+				}
+				if strings.Contains(err.Error(), "ghs_SECRET") {
+					t.Fatalf("error leaked secret: %v", err)
+				}
+				var up *UpstreamError
+				if !errors.As(err, &up) {
+					t.Fatalf("want *UpstreamError, got %T", err)
+				}
+				if up.Reason != tc.wantReason {
+					t.Fatalf("UpstreamError.Reason = %q, want %q", up.Reason, tc.wantReason)
+				}
+			})
+		}
+	})
 }

@@ -111,8 +111,10 @@ const MODEL_PRICING: Record<string, ModelPricingEntry> = {
   //    = 1.25x input (see the header note above). Mirror
   //    server/internal/metrics/pricing.go.
   "gpt-6-astra":        { input: 10,   output: 50,   cacheRead: 1.00,  cacheWrite: 12.50 },
-  // GPT-6.1 Sol and Terra's cached input is 0.05x input; GPT-6 Sol's is 0.1x.
+  // GPT-6.2 Sol, GPT-6.1 Sol, and GPT-6.1 Terra cache reads cost 0.05x input.
+  // GPT-6 Sol cache reads cost 0.1x input.
   "gpt-6.1-sol":        { input: 2,    output: 10,   cacheRead: 0.10,  cacheWrite: 2.50 },
+  "gpt-6.2-sol":        { input: 2,    output: 10,   cacheRead: 0.10,  cacheWrite: 2.50 },
   "gpt-6.1-terra":      { input: 1,    output: 5,    cacheRead: 0.05,  cacheWrite: 1.25 },
   // GPT-6 Sol / Luna (2026-09-22): permanent Standard-tier rates, same cache
   // shape as 5.6. Mirror server/internal/metrics/pricing.go.
@@ -143,7 +145,7 @@ const MODEL_PRICING: Record<string, ModelPricingEntry> = {
   //    cannot distinguish their rates. Mirror server/internal/metrics/pricing.go. --
   "gemini-4-neon": { input: 3, output: 15, cacheRead: 0.15, cacheWrite: 3, over200k: { input: 6, output: 22.5, cacheRead: 0.3, cacheWrite: 6 } },
   "gemini-4-hydrogen": { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 1.5, over200k: { input: 3, output: 11.25, cacheRead: 0.15, cacheWrite: 3 } },
-  "gemini-4-argon": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2, over200k: { input: 4, output: 15, cacheRead: 0.2, cacheWrite: 4 } },
+  "gemini-4-argon": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 4, over200k: { input: 8, output: 30, cacheRead: 0.4, cacheWrite: 8 } },
   // Gemini 4 Carbon post-2026-11-30 standard list rate ($4 / $20, cached $0.20).
   "gemini-4-carbon": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 4, over200k: { input: 8, output: 30, cacheRead: 0.4, cacheWrite: 8 } },
   "gemini-3.8-flash": { input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0.75 },
@@ -210,6 +212,17 @@ const MODEL_PRICING: Record<string, ModelPricingEntry> = {
   "deepseek-chat":               { input: 0.30, output: 1.20, cacheRead: 0.006, cacheWrite: 0.30 },
   "deepseek-reasoner":           { input: 0.30, output: 1.20, cacheRead: 0.006, cacheWrite: 0.30 },
   "deepseek-v4-pro":    { input: 1.74, output: 3.48, cacheRead: 0.0145, cacheWrite: 1.74 },
+
+  // -- MiniMax (platform.minimax.io/docs/pricing/overview). M3 uses the
+  //    standard tier: rollups aggregate requests, so >512K inputs cannot be
+  //    identified and long requests may be underestimated. Cache writes mirror
+  //    input for M3 and M3.1-Flash. MiniMax reports mixed-case ids
+  //    (`MiniMax-M3`); `canonicalCandidates` lowercases `minimax-*`.
+  //    Mirror pricing.go. --
+  "minimax-m3":             { input: 0.30, output: 1.20, cacheRead: 0.06,  cacheWrite: 0.30 },
+  "minimax-m3.1-flash":     { input: 0.15, output: 0.60, cacheRead: 0.015, cacheWrite: 0.15 },
+  "minimax-m2.7":           { input: 0.30, output: 1.20, cacheRead: 0.06,  cacheWrite: 0.375 },
+  "minimax-m2.7-highspeed": { input: 0.60, output: 2.40, cacheRead: 0.06,  cacheWrite: 0.375 },
 
   // -- Moonshot Kimi (kimi.com/resources/kimi-k2-6-pricing).
   //    Only K2.6 is on the official price sheet today; earlier K2 variants
@@ -643,6 +656,10 @@ function canonicalCandidates(model: string): string[] {
   // semantic, so we leave `gpt-5.4` etc. alone.
   const canonAnthropic = (s: string) =>
     s.startsWith("claude-") ? s.replace(/\./g, "-") : s;
+  // MiniMax reports `MiniMax-M3`; the backend lowercases every id before
+  // matching, so lowercase this family to price the same rows.
+  const canonMinimax = (s: string) =>
+    /^minimax-/i.test(s) ? s.toLowerCase() : s;
   // Amazon Bedrock prefixes Anthropic ids with a region family (`us.`, `eu.`,
   // `apac.`, `global.`) and the vendor (`anthropic.`), and appends the
   // inference-profile version to snapshot ids (`...-20250929-v1:0`). A Bedrock
@@ -694,6 +711,7 @@ function canonicalCandidates(model: string): string[] {
   push(stripDate(bedrock));
   push(canonGemini(noTag));
   push(canonGemini(stripDate(noTag)));
+  push(canonMinimax(noTag));
   canonicalCandidatesCache.set(model, out);
   return out;
 }

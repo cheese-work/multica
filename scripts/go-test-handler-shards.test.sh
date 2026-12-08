@@ -34,14 +34,14 @@ printf '#!/usr/bin/env bash\nexec "$@"\n' >"$TEST_DIR/exec"
 chmod 755 "$TEST_DIR/exec"
 
 run_shards() {
-  PATH="$TEST_DIR/bin:$PATH" MULTICA_TEST_EXEC="$TEST_DIR/exec" MULTICA_HANDLER_SHARDS=3 \
+  PATH="$TEST_DIR/bin:$PATH" MULTICA_TEST_EXEC="$TEST_DIR/exec" MULTICA_HANDLER_SHARDS=5 \
     bash "$SCRIPT_DIR/go-test-handler-shards.sh" "$@"
 }
 
 run_shards -race
 [ "$(wc -l <"$TEST_DIR/builds")" -eq 1 ] || { echo "want exactly one build" >&2; exit 1; }
 grep -q -- '-race' "$TEST_DIR/builds" || { echo "build lost the -race flag" >&2; exit 1; }
-[ "$(wc -l <"$TEST_DIR/runs")" -eq 3 ] || { echo "want 3 shard runs" >&2; exit 1; }
+[ "$(wc -l <"$TEST_DIR/runs")" -eq 5 ] || { echo "want 5 shard runs" >&2; exit 1; }
 
 # Every top-level test in the package appears in exactly one shard's regex.
 expected=$(grep -hoE '^func (Test|Example|Fuzz)[A-Za-z0-9_]*\(' "$REPO_ROOT"/server/internal/handler/*_test.go \
@@ -68,12 +68,12 @@ done
 # CHE-4268: MULTICA_HANDLER_SHARD_INDEX runs one shard (a CI job each). Across
 # all indexes the shards still cover every test exactly once, with one build each.
 : >"$TEST_DIR/runs"
-for i in 0 1 2; do
+for i in 0 1 2 3 4; do
   : >"$TEST_DIR/builds"
   MULTICA_HANDLER_SHARD_INDEX=$i run_shards -race
   [ "$(wc -l <"$TEST_DIR/builds")" -eq 1 ] || { echo "index $i: want exactly one build" >&2; exit 1; }
 done
-[ "$(wc -l <"$TEST_DIR/runs")" -eq 3 ] || { echo "indexed runs: want 3 shard runs in total" >&2; exit 1; }
+[ "$(wc -l <"$TEST_DIR/runs")" -eq 5 ] || { echo "indexed runs: want 5 shard runs in total" >&2; exit 1; }
 covered=$(sed -E 's/.*-test\.run ([^ ]+).*/\1/' "$TEST_DIR/runs" | sed -E 's/^\^\((.*)\)\$$/\1/' | tr '|' '\n' | sort)
 [ "$covered" = "$expected" ] || { echo "indexed shards do not cover each test exactly once" >&2; exit 1; }
 # The CI matrix uses eight independent indexed jobs.
@@ -86,7 +86,7 @@ done
 covered=$(sed -E 's/.*-test\.run ([^ ]+).*/\1/' "$TEST_DIR/runs" | sed -E 's/^\^\((.*)\)\$$/\1/' | tr '|' '\n' | sort)
 [ "$covered" = "$expected" ] || { echo "eight indexed shards do not cover each test exactly once" >&2; exit 1; }
 # An index outside 0..shards-1 would run nothing and still pass: fail before compiling.
-for bad in 3 -1 abc 01; do
+for bad in 5 -1 abc 01; do
   : >"$TEST_DIR/builds"
   : >"$TEST_DIR/runs"
   if MULTICA_HANDLER_SHARD_INDEX=$bad run_shards >/dev/null 2>&1; then
@@ -135,7 +135,7 @@ rerun_case() {
   [ -z "$4" ] || echo "$4" >"$TEST_DIR/flakes/rerun-decision"
   local status=0
   MULTICA_TEST_RERUN_FAILS=1 MULTICA_FLAKE_DIR="$TEST_DIR/flakes" MULTICA_RERUN_WAIT=2 PATH="$TEST_DIR/bin:$PATH" \
-    MULTICA_TEST_EXEC="$TEST_DIR/exec" MULTICA_HANDLER_SHARDS=3 \
+    MULTICA_TEST_EXEC="$TEST_DIR/exec" MULTICA_HANDLER_SHARDS=5 \
     bash "$SCRIPT_DIR/go-test-handler-shards.sh" >/dev/null 2>&1 || status=$?
   [ "$status" -eq "$2" ] || { echo "$1: exit $status, want $2" >&2; exit 1; }
   local reruns
@@ -205,7 +205,7 @@ FIRST_EXIT=0 FIRST_OUT=ok RERUN_EXIT=0 rerun_case "all pass" 0 0 ""
 rm -rf "$TEST_DIR/failed-1" "$TEST_DIR/failed-2"
 : >"$TEST_DIR/runs"
 status=0
-RERUN_EXIT=0 PATH="$TEST_DIR/bin:$PATH" MULTICA_TEST_EXEC="$TEST_DIR/exec" MULTICA_HANDLER_SHARDS=3 \
+RERUN_EXIT=0 PATH="$TEST_DIR/bin:$PATH" MULTICA_TEST_EXEC="$TEST_DIR/exec" MULTICA_HANDLER_SHARDS=5 \
   bash "$SCRIPT_DIR/go-test-handler-shards.sh" >/dev/null 2>&1 || status=$?
 [ "$status" -eq 1 ] || { echo "rerun off: exit $status, want 1" >&2; exit 1; }
 ! grep -qF -- "-test.run $RERUN_RE " "$TEST_DIR/runs" || { echo "rerun off must not rerun" >&2; exit 1; }
@@ -214,10 +214,10 @@ RERUN_EXIT=0 PATH="$TEST_DIR/bin:$PATH" MULTICA_TEST_EXEC="$TEST_DIR/exec" MULTI
 # must reach every shard, and a malformed value must fail before compiling.
 : >"$TEST_DIR/runs"
 run_shards >/dev/null
-[ "$(grep -c -- '-test.timeout=20m' "$TEST_DIR/runs")" -eq 3 ] || { echo "want -test.timeout=20m on all 3 shards by default" >&2; exit 1; }
+[ "$(grep -c -- '-test.timeout=20m' "$TEST_DIR/runs")" -eq 5 ] || { echo "want -test.timeout=20m on all 5 shards by default" >&2; exit 1; }
 : >"$TEST_DIR/runs"
 MULTICA_HANDLER_SHARD_TIMEOUT=45m run_shards >/dev/null
-[ "$(grep -c -- '-test.timeout=45m' "$TEST_DIR/runs")" -eq 3 ] || { echo "MULTICA_HANDLER_SHARD_TIMEOUT must reach every shard" >&2; exit 1; }
+[ "$(grep -c -- '-test.timeout=45m' "$TEST_DIR/runs")" -eq 5 ] || { echo "MULTICA_HANDLER_SHARD_TIMEOUT must reach every shard" >&2; exit 1; }
 for bad in 0 abc 10 -5m 1h30m; do
   : >"$TEST_DIR/builds"
   if MULTICA_HANDLER_SHARD_TIMEOUT=$bad run_shards >/dev/null 2>&1; then

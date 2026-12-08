@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/agentsecret"
 	"github.com/multica-ai/multica/server/internal/decisionaction"
 	"github.com/multica-ai/multica/server/internal/entitlement"
 	"github.com/multica-ai/multica/server/internal/githubrepo"
@@ -48,7 +49,8 @@ func (failure actionFailure) Error() string { return failure.Message }
 // transaction, the rows the approval already locked, and the secret values
 // supplied with this click (never stored by the approval itself).
 type decisionActionExecution struct {
-	Queries  *db.Queries
+	Queries      *db.Queries
+	AgentSecrets *agentsecret.Codec
 	Approver verifiedApprover
 	Action   db.DecisionAction
 	Agent    db.Agent
@@ -584,7 +586,7 @@ func (handler *Handler) executeApproved(ctx context.Context, transaction pgx.Tx,
 		return empty, errNotPermitted
 	}
 	finish, err := executeInSavepoint(ctx, transaction, queries, plan.executor, decisionActionExecution{
-		Queries: queries, Approver: verifiedApprover{UserID: caller.userID, DecisionActionID: action.ID},
+		Queries: queries, AgentSecrets: handler.AgentSecrets, Approver: verifiedApprover{UserID: caller.userID, DecisionActionID: action.ID},
 		Action: action, Agent: targets.agent, Runtime: locked.runtime, Secrets: secrets, Workflow: targets.workflow, Squad: targets.squad, Workspace: targets.workspace,
 		CredentialID: credential, IssueID: current.IssueID, Tx: transaction, ProjectID: plan.project, GitHubRepos: handler.GitHubRepoCreator,
 		AvatarURLAuthorizer: func(ctx context.Context, raw string) (string, bool) {
@@ -845,7 +847,7 @@ func executeEnvPatchAction(ctx context.Context, execution decisionActionExecutio
 	for key, value := range execution.Secrets {
 		set[key] = value
 	}
-	updated, _, err := applyAgentEnvPatch(ctx, execution.Queries, execution.Agent, PatchAgentEnvRequest{Set: set, Unset: params.Unset}, execution.Approver)
+	updated, _, err := applyAgentEnvPatch(ctx, execution.Queries, execution.AgentSecrets, execution.Agent, PatchAgentEnvRequest{Set: set, Unset: params.Unset}, execution.Approver)
 	var rejected qoderEnvRejection
 	if errors.As(err, &rejected) {
 		return nil, actionFailure{Code: "qoder_env_rejected", Message: rejected.Error()}

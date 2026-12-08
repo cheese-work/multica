@@ -16,9 +16,10 @@ type Minter interface {
 
 // Token is a minted installation token.
 type Token struct {
-	Value       Secret
-	ExpiresAt   time.Time
-	Permissions Permissions
+	Value              Secret
+	ExpiresAt          time.Time
+	Permissions        Permissions
+	RepositoryFullName string
 }
 
 // Row is one audit row (rule 10). It has no field for a token or a JWT.

@@ -17,11 +17,12 @@ import (
 
 // homeLayout is the input to the restricted-run HOME layout (CHE-2216 A2b).
 type homeLayout struct {
-	RootDir   string // task root; the per-run HOME lives under it, so task GC removes it
-	UserHome  string // the daemon user's real home: the credential source
-	Template  string // optional shared config template (settings, plugins), copied in
-	Provider  string
-	CodexHome string // per-task CODEX_HOME, already prepared
+	RootDir            string // task root; the per-run HOME lives under it, so task GC removes it
+	UserHome           string // the daemon user's real home: the credential source
+	Template           string // optional shared config template (settings, plugins), copied in
+	Provider           string
+	CodexHome          string // per-task CODEX_HOME, already prepared
+	CredentialMediated bool
 }
 
 // prepareRestrictedHome builds the writable per-run HOME and puts the one
@@ -41,6 +42,19 @@ func prepareRestrictedHome(l homeLayout) (string, error) {
 		return "", fmt.Errorf("restricted home: %w", err)
 	}
 	defer homeRoot.Close()
+	if l.CredentialMediated {
+		if l.Provider == "codex" && l.CodexHome != "" {
+			codexRoot, err := openVerifiedRoot(l.CodexHome)
+			if err != nil {
+				return "", fmt.Errorf("restricted home mediated Codex state: %w", err)
+			}
+			defer codexRoot.Close()
+			if err := codexRoot.Remove("auth.json"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return "", fmt.Errorf("restricted home mediated Codex credential: %w", err)
+			}
+		}
+		return home, nil
+	}
 	if l.Template != "" {
 		if err := copyTemplate(l.Template, homeRoot); err != nil {
 			return "", fmt.Errorf("restricted home template: %w", err)

@@ -35,7 +35,7 @@ class DeploySchedule(unittest.TestCase):
         job = JOBS[FIRST]
         self.assertNotIn("needs", job)
         self.assertIn("schedule", job["if"])
-        self.assertEqual(job["runs-on"], ["self-hosted", "linux", "x64", "cheese-x99"])
+        self.assertEqual(job["runs-on"], ["self-hosted", "linux", "x64", "cd-gate"])
         for key in ("environment", "concurrency"):
             self.assertNotIn(key, job)
         dumped = yaml.safe_dump(job)
@@ -43,6 +43,12 @@ class DeploySchedule(unittest.TestCase):
         self.assertNotIn("cd-deploy-c00", dumped)
         self.assertNotIn("secrets.C00_COMPOSE_DIR", dumped)
         self.assertIn("sha", job["outputs"])
+
+    def test_lightweight_jobs_use_cd_gate_runners(self):
+        gate_runner = ["self-hosted", "linux", "x64", "cd-gate"]
+        for name in ("schedule-resolve", "notify-approval", "candidate-preflight", "notify-stale-candidate"):
+            with self.subTest(job=name):
+                self.assertEqual(JOBS[name]["runs-on"], gate_runner)
 
     def test_scheduled_chain_runs_only_when_there_is_something_new(self):
         for name in ("authorize-c00", "candidate-preflight"):

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -1146,8 +1147,9 @@ func (d *Daemon) sweepTaskArtifacts(ctx context.Context, taskDir string, matcher
 			return nil
 		}
 		if !eligible {
-			if retainedBytes, sizeErr := dirSizeContext(ctx, path); sizeErr == nil {
-				d.logger.Debug("gc: artifact retained", "path", path, "retained_bytes", retainedBytes)
+			if d.logger.Enabled(ctx, slog.LevelDebug) {
+				retainedBytes, _ := dirSizeContext(ctx, path)
+				d.logger.DebugContext(ctx, "gc: artifact directory retained to preserve git content", "path", path, "pattern", pattern, "retained_bytes", retainedBytes)
 			}
 			return filepath.SkipDir
 		}

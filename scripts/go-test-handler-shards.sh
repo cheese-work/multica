@@ -2,7 +2,8 @@
 # CHE-2418 B1: internal/handler is one package, so `go test -p 4` ran it in a
 # single process (392 s under -race, the floor of the backend Test step). Build
 # its test binary once, then run it as MULTICA_HANDLER_SHARDS processes (default
-# 3), each taking every Nth top-level test and, via go-test-db-exec.sh, its own
+# 5, keeping each shard's -test.run regex under Linux MAX_ARG_STRLEN 128 KiB),
+# each taking every Nth top-level test and, via go-test-db-exec.sh, its own
 # cloned database. Same runner, same cores: the package just stops being serial.
 # CHE-4268: MULTICA_HANDLER_SHARD_INDEX=N (0-based) runs only shard N, so CI can
 # give each shard its own runner; every job still computes the same split.
@@ -15,7 +16,7 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 GUARD_SCRIPT="$SCRIPT_DIR/go-test-with-agent-cli-guard.sh"
 EXEC_WRAPPER=${MULTICA_TEST_EXEC:-$SCRIPT_DIR/go-test-db-exec.sh}
-shards=${MULTICA_HANDLER_SHARDS:-3}
+shards=${MULTICA_HANDLER_SHARDS:-5}
 package_dir="$REPO_ROOT/server/internal/handler"
 
 case $shards in

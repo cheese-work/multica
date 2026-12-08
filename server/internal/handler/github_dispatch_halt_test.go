@@ -307,9 +307,9 @@ func TestGitHubDispatchHaltStopsCIGreenAdvance(t *testing.T) {
 	}
 }
 
-// A PR review wakes the PR author through its own path, not the wakeup service.
+// A PR review intake stops at projected while halted and dispatches after resume.
 func TestGitHubDispatchHaltDropsPRReviewWakeup(t *testing.T) {
-	fixture := newGitHubReviewFixture(t)
+	fixture := newGitHubIntakeFixture(t)
 	t.Cleanup(func() {
 		testPool.Exec(context.Background(), `DELETE FROM github_dispatch_halt WHERE workspace_id = $1`, testWorkspaceID)
 	})
@@ -317,24 +317,23 @@ func TestGitHubDispatchHaltDropsPRReviewWakeup(t *testing.T) {
 		return dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id=$1 AND agent_id=$2`, fixture.issueID, fixture.author)
 	}
 
-	// The webhook route now defers reviews to durable intake; the legacy helper is
-	// the only path that still wakes the author, so the halt check is driven there.
-	body, err := json.Marshal(fixture.payload)
-	if err != nil {
-		t.Fatal(err)
-	}
 	setHalt(t, "acme", true, false)
-	if err := fixture.handler.handlePullRequestReviewEvent(context.Background(), body); err != nil {
+	first := postIntakeForWorker(t, fixture, "-halt-review-1")
+	if _, err := intakeWorkerForTest(t, fixture).runOnce(context.Background()); err != nil {
 		t.Fatalf("halted review: %v", err)
 	}
+	assertIntakeWorkerState(t, first, "projected")
 	if got := authorRuns(); got != 0 {
 		t.Fatalf("halted review woke the author %d times, want 0", got)
 	}
 
 	setHalt(t, "acme", false, false)
-	if err := fixture.handler.handlePullRequestReviewEvent(context.Background(), body); err != nil {
+	fixture.payload["review"].(map[string]any)["id"] = 78
+	second := postIntakeForWorker(t, fixture, "-halt-review-2")
+	if _, err := intakeWorkerForTest(t, fixture).runOnce(context.Background()); err != nil {
 		t.Fatalf("resumed review: %v", err)
 	}
+	assertIntakeWorkerState(t, second, "dispatched")
 	if got := authorRuns(); got != 1 {
 		t.Fatalf("review after the resume woke the author %d times, want 1", got)
 	}
@@ -466,7 +465,7 @@ func TestGitHubDispatchHaltIgnoresHaltedCheckRemovalBesideLivePR(t *testing.T) {
 		testPool.Exec(context.Background(), `DELETE FROM github_dispatch_halt WHERE workspace_id = $1`, testWorkspaceID)
 	})
 	finish := func(id pgtype.UUID, head, rollup string) {
-		dbfx.Exec(t, `UPDATE github_pull_request SET checks_rollup_state=$3, snapshot_head_sha=$2 WHERE id=$1`, id, head, rollup)
+		dbfx.Exec(t, `UPDATE github_pull_request SET checks_rollup_state=$3, snapshot_head_sha=$2, head_sha=$2 WHERE id=$1`, id, head, rollup)
 	}
 	poll := func(ruleID string) {
 		dbfx.Exec(t, `UPDATE issue_wakeup SET next_fire_at = now() WHERE id = $1`, ruleID)

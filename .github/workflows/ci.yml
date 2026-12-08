@@ -300,7 +300,10 @@ jobs:
           node-version: 22
 
       - name: Test CI selection and gates
-        run: node --test scripts/ci-scope.test.mjs scripts/go-test-flakes.test.mjs scripts/check-image-budget.test.mjs scripts/brief-replay-check.test.mjs scripts/upstream-version.test.mjs scripts/governance-perf-summarize.test.mjs scripts/daemon-artifact-version.test.mjs scripts/release-build-stamp.test.mjs scripts/dockerfile-patches.test.mjs scripts/pr-changelog-line.test.mjs scripts/agent-adoption.test.mjs scripts/pr-issue-link-check.test.mjs scripts/fork-changelog.test.mjs scripts/fork-changelog-fetch.test.mjs scripts/fork-sync-guard.test.mjs scripts/identity-literals.test.mjs scripts/public-fork-guard.test.mjs scripts/upstream-pr-watch.test.mjs scripts/fork-ledger-stale.test.mjs scripts/upstream-watch-stale.test.mjs scripts/upstream-watch-run.test.mjs scripts/ci-runners.test.mjs scripts/pr-guards-upstream-base.test.mjs scripts/pr-guards-guard-check.test.mjs scripts/ci-download-resilience.test.mjs scripts/ci-required-jobs.test.mjs scripts/ci-locale-parity.test.mjs scripts/ci-vitest-timeout.test.mjs scripts/merge-queue-fallback.test.mjs scripts/pr-main-sync.test.mjs scripts/page-load-report.test.mjs scripts/phone-network.test.mjs scripts/ux-explorer-negative-authz.test.mjs scripts/security-weekly/summarize.test.mjs scripts/security-weekly/seal.test.mjs scripts/security-weekly/workflow.test.mjs scripts/security-weekly/triage.test.mjs scripts/security-weekly/trusted.test.mjs scripts/ux-explorer/findings.test.mjs scripts/dependabot-config.test.mjs scripts/background-agent-usage.test.mjs scripts/quick-ab-measure.test.mjs scripts/ci-backend-shards.test.mjs scripts/e2e-warmup-timeout.test.mjs scripts/browser-config-manifest/manifest.test.mjs deploy/cd/release-manifest.test.mjs deploy/cd/drift-receipt.test.mjs deploy/cd/quiescence.test.mjs scripts/mwg-baseline.test.mjs
+        run: node --test scripts/ci-scope.test.mjs scripts/go-test-flakes.test.mjs scripts/check-image-budget.test.mjs scripts/brief-replay-check.test.mjs scripts/upstream-version.test.mjs scripts/governance-perf-summarize.test.mjs scripts/daemon-artifact-version.test.mjs scripts/release-build-stamp.test.mjs scripts/dockerfile-patches.test.mjs scripts/pr-changelog-line.test.mjs scripts/agent-adoption.test.mjs scripts/post-deploy-adoption.test.mjs scripts/pr-issue-link-check.test.mjs scripts/fork-changelog.test.mjs scripts/fork-changelog-fetch.test.mjs scripts/fork-sync-guard.test.mjs scripts/identity-literals.test.mjs scripts/public-fork-guard.test.mjs scripts/upstream-pr-watch.test.mjs scripts/fork-ledger-stale.test.mjs scripts/fork-map-check.test.mjs scripts/upstream-watch-stale.test.mjs scripts/upstream-watch-run.test.mjs scripts/ci-runners.test.mjs scripts/pr-guards-upstream-base.test.mjs scripts/pr-guards-guard-check.test.mjs scripts/ci-download-resilience.test.mjs scripts/ci-required-jobs.test.mjs scripts/ci-locale-parity.test.mjs scripts/ci-vitest-timeout.test.mjs scripts/merge-queue-fallback.test.mjs scripts/pr-main-sync.test.mjs scripts/page-load-report.test.mjs scripts/phone-network.test.mjs scripts/ux-explorer-negative-authz.test.mjs scripts/security-weekly/summarize.test.mjs scripts/security-weekly/seal.test.mjs scripts/security-weekly/workflow.test.mjs scripts/security-weekly/triage.test.mjs scripts/security-weekly/trusted.test.mjs scripts/ux-explorer/findings.test.mjs scripts/dependabot-config.test.mjs scripts/background-agent-usage.test.mjs scripts/quick-ab-measure.test.mjs scripts/ci-backend-shards.test.mjs scripts/e2e-warmup-timeout.test.mjs scripts/browser-config-manifest/manifest.test.mjs deploy/cd/release-manifest.test.mjs deploy/cd/drift-receipt.test.mjs deploy/cd/quiescence.test.mjs scripts/mwg-baseline.test.mjs
+
+      - name: Check FORK-MAP sync
+        run: node scripts/fork-map-check.mjs --warn-stale
 
       - name: Filter paths
         id: filter
@@ -654,6 +657,10 @@ jobs:
           --health-retries 20
     env:
       DATABASE_URL: postgres://multica:multica@localhost:5432/multica?sslmode=disable
+      APP_ENV: test
+      MULTICA_DEV_VERIFICATION_CODE: "888888"
+      RATE_LIMIT_AUTH: "1000"
+      RATE_LIMIT_AUTH_VERIFY: "1000"
       PORT: "8080"
       FRONTEND_PORT: "3000"
       FRONTEND_ORIGIN: http://localhost:3000
@@ -734,15 +741,15 @@ jobs:
       # Only the specs run in the image. Host networking reaches the API, the
       # web app and Postgres on localhost, and the checkout is mounted at its
       # own path because pnpm's bin shims hold absolute paths.
-      - name: Run the guest, Inbox header and rail labels specs
+      - name: Run browser interaction smoke specs
         env:
           IMAGE: ${{ steps.playwright.outputs.image }}
         run: >-
           docker run --rm --network host --ipc host
           -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -w "$GITHUB_WORKSPACE"
-          -e CI -e DATABASE_URL -e PORT -e FRONTEND_ORIGIN -e PLAYWRIGHT_BASE_URL
+          -e CI -e DATABASE_URL -e PORT -e FRONTEND_ORIGIN -e PLAYWRIGHT_BASE_URL -e MULTICA_DEV_VERIFICATION_CODE
           "$IMAGE"
-          node_modules/.bin/playwright test e2e/guest.spec.ts e2e/inbox-section-header-locales.spec.ts e2e/app-rail-labels-locales.spec.ts
+          node_modules/.bin/playwright test e2e/guest.spec.ts e2e/inbox-section-header-locales.spec.ts e2e/app-rail-labels-locales.spec.ts e2e/issue-sidebar-settings.spec.ts e2e/project-mobile-header.spec.ts
 
       - name: Upload logs and Playwright results
         if: ${{ failure() }}
@@ -1166,6 +1173,9 @@ jobs:
           FRONTEND_ORIGIN: http://localhost:3000
           REMOTE_API_URL: http://localhost:8080
           JWT_SECRET: ci-decision-card-e2e-secret
+          APP_ENV: test
+          RATE_LIMIT_AUTH: "1000"
+          RATE_LIMIT_AUTH_VERIFY: "1000"
           # The login fixture signs in with a fixed code: the database stores
           # only a hash of the emailed one. Ignored when APP_ENV=production.
           MULTICA_DEV_VERIFICATION_CODE: "888888"

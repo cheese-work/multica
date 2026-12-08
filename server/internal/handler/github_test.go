@@ -28,6 +28,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/middleware"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/dbid"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
@@ -3977,7 +3978,6 @@ func TestWebhook_UninstallDeletesAllBindings(t *testing.T) {
 		t.Errorf("deleted broadcasts must cover both workspaces; saw %v", seen)
 	}
 }
-
 // CHE-3622: setup callback returns to the origin that started the install,
 // only when it is in CORS_ALLOWED_ORIGINS; otherwise FRONTEND_ORIGIN.
 func TestGitHubSetupCallbackReturnsToStartingOrigin(t *testing.T) {
@@ -4178,5 +4178,203 @@ func TestGitHubSetupCallbackCorrelatesDesktopConnection(t *testing.T) {
 				t.Fatalf("web callback = %d %q, want redirect to repository settings with the installation", rec.Code, loc)
 			}
 		})
+	}
+}
+
+func TestParseCIEventTargets(t *testing.T) {
+	base := `"installation":{"id":42},"repository":{"name":"multica","owner":{"login":"multica-ai"}}`
+	for _, tc := range []struct {
+		name        string
+		body        string
+		wantNumbers []int32
+		wantSHA     string
+		wantOK      bool
+	}{
+		{
+			name:    "check_run with head_sha and empty pull_requests",
+			body:    `{` + base + `,"check_run":{"head_sha":"abc123","pull_requests":[]}}`,
+			wantSHA: "abc123",
+			wantOK:  true,
+		},
+		{
+			name:    "check_run falls back to check_suite head_sha",
+			body:    `{` + base + `,"check_run":{"pull_requests":[],"check_suite":{"head_sha":"suite456"}}}`,
+			wantSHA: "suite456",
+			wantOK:  true,
+		},
+		{
+			name:        "workflow_run with pull_requests",
+			body:        `{` + base + `,"workflow_run":{"head_sha":"wf789","pull_requests":[{"number":11563},{"number":11563}]}}`,
+			wantNumbers: []int32{11563},
+			wantSHA:     "wf789",
+			wantOK:      true,
+		},
+		{
+			name:    "workflow_run with empty pull_requests falls back to head_sha",
+			body:    `{` + base + `,"workflow_run":{"head_sha":"wf999","pull_requests":[]}}`,
+			wantSHA: "wf999",
+			wantOK:  true,
+		},
+		{
+			name:    "status event uses top-level sha",
+			body:    `{` + base + `,"sha":"status111"}`,
+			wantSHA: "status111",
+			wantOK:  true,
+		},
+		{
+			name:   "missing installation is ignored",
+			body:   `{"repository":{"name":"multica","owner":{"login":"multica-ai"}},"sha":"abc"}`,
+			wantOK: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			instID, owner, repo, numbers, sha, ok := parseCIEventTargets([]byte(tc.body))
+			if ok != tc.wantOK {
+				t.Fatalf("ok=%t, want %t", ok, tc.wantOK)
+			}
+			if !ok {
+				return
+			}
+			if instID != 42 || owner != "multica-ai" || repo != "multica" {
+				t.Fatalf("target=(%d,%s/%s), want (42,multica-ai/multica)", instID, owner, repo)
+			}
+			if !reflect.DeepEqual(numbers, tc.wantNumbers) || sha != tc.wantSHA {
+				t.Fatalf("numbers=%v sha=%q, want numbers=%v sha=%q", numbers, sha, tc.wantNumbers, tc.wantSHA)
+			}
+		})
+	}
+}
+
+func TestTriggerPRRefreshFromCIEventPrioritizesChecksWatchedPRs(t *testing.T) {
+	ctx := context.Background()
+	instID := int64(99_116_951)
+	repoOwner := "acme-che11695"
+	repoName := "multica-test"
+	defer func() {
+		_, _ = testPool.Exec(ctx, `DELETE FROM issue_wakeup WHERE workspace_id = $1`, testWorkspaceID)
+		_, _ = testPool.Exec(ctx, `DELETE FROM github_pull_request WHERE workspace_id = $1 AND installation_id = $2`, testWorkspaceID, instID)
+		_, _ = testPool.Exec(ctx, `DELETE FROM github_installation WHERE installation_id = $1`, instID)
+	}()
+
+	if _, err := testPool.Exec(ctx, `INSERT INTO github_installation (workspace_id, installation_id, account_login, account_type, connected_by_id)
+		VALUES ($1, $2, $3, 'Organization', $4)
+		ON CONFLICT (workspace_id, installation_id) DO NOTHING`, testWorkspaceID, instID, repoOwner, testUserID); err != nil {
+		t.Fatal(err)
+	}
+
+	var issueID, agentID, prWatchedID, prPlainID pgtype.UUID
+	if err := testPool.QueryRow(ctx, `INSERT INTO issue (workspace_id, title, status, priority, position, creator_type, creator_id)
+		VALUES ($1, 'CHE-11695 test', 'agent_review', 'high', 1, 'member', $2) RETURNING id`, testWorkspaceID, testUserID).Scan(&issueID); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_, _ = testPool.Exec(ctx, `DELETE FROM issue WHERE id = $1`, issueID)
+	}()
+	if err := testPool.QueryRow(ctx, `INSERT INTO agent (workspace_id, name, runtime_mode, runtime_config, custom_args, status)
+		VALUES ($1, 'che11695-agent', 'cloud', '{}', '[]', 'idle') RETURNING id`, testWorkspaceID).Scan(&agentID); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_, _ = testPool.Exec(ctx, `DELETE FROM agent WHERE id = $1`, agentID)
+	}()
+
+	insertPR := func(num int32, head string) pgtype.UUID {
+		var id pgtype.UUID
+		if err := testPool.QueryRow(ctx, `INSERT INTO github_pull_request (
+			workspace_id, installation_id, repo_owner, repo_name, pr_number, title, state, html_url, pr_created_at, pr_updated_at, head_sha, snapshot_head_sha, checks_rollup_state
+		) VALUES ($1, $2, $3, $4, $5, 'PR', 'open', 'https://example.test/pr', now(), now(), $6, $6, 'PENDING') RETURNING id`,
+			testWorkspaceID, instID, repoOwner, repoName, num, head).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	prWatchedID = insertPR(101, "head-101")
+	prPlainID = insertPR(102, "head-102")
+	if _, err := testPool.Exec(ctx, `INSERT INTO issue_pull_request (issue_id, pull_request_id) VALUES ($1, $2)`, issueID, prWatchedID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testPool.Exec(ctx, `INSERT INTO issue_wakeup (
+		id, workspace_id, issue_id, agent_id, created_by, instruction, kind, mode, enabled, condition
+	) VALUES ($1, $2, $3, $4, $5, 'Check CI', 'event', 'once', true, '{"type":"pull_request","event":"checks_finished"}')`,
+		dbid.NewV7(), testWorkspaceID, issueID, agentID, testUserID); err != nil {
+		t.Fatal(err)
+	}
+
+	fetched := make(chan int32, 4)
+	key, _ := generateTestRSAKeyPEM(t)
+	t.Setenv("GITHUB_APP_ID", "123")
+	t.Setenv("GITHUB_APP_PRIVATE_KEY", string(key))
+	client, err := ghsnapshot.NewClientFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := ghsnapshot.NewManagerWithFetcher(client, testHandler.Queries, testPool, func(_ context.Context, _ *ghsnapshot.Client, _ int64, _ string, _ string, number int32) (*ghsnapshot.PRSnapshot, error) {
+		fetched <- number
+		head := "head-101"
+		if number == 102 {
+			head = "head-102"
+		}
+		return &ghsnapshot.PRSnapshot{
+			HeadSHA:     head,
+			Mergeable:   "MERGEABLE",
+			HasChecks:   true,
+			RollupState: "SUCCESS",
+		}, nil
+	}, nil)
+	mgr.ExtendRateLimit(instID, 5*time.Minute)
+
+	prev := testHandler.PRRefresh
+	testHandler.PRRefresh = mgr
+	t.Cleanup(func() { testHandler.PRRefresh = prev })
+
+	mgrCtx, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
+	mgr.Start(mgrCtx)
+
+	// Non-completed check_suite ("requested") must respect rate-limit pause even for watched PR 101.
+	reqBody := fmt.Sprintf(`{"action":"requested","installation":{"id":%d},"repository":{"name":%q,"owner":{"login":%q}},"check_suite":{"status":"queued","head_sha":"head-101","pull_requests":[{"number":101}]}}`, instID, repoName, repoOwner)
+	testHandler.triggerPRRefreshFromCIEvent(ctx, []byte(reqBody))
+	select {
+	case n := <-fetched:
+		t.Fatalf("non-completed check_suite unexpectedly bypassed pause for PR %d", n)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Completed check_suite must bypass pause for watched PR 101, while unwatched PR 102 stays paused.
+	compBody := fmt.Sprintf(`{"action":"completed","installation":{"id":%d},"repository":{"name":%q,"owner":{"login":%q}},"check_suite":{"status":"completed","head_sha":"head-101","pull_requests":[{"number":101},{"number":102}]}}`, instID, repoName, repoOwner)
+	testHandler.triggerPRRefreshFromCIEvent(ctx, []byte(compBody))
+
+	select {
+	case n := <-fetched:
+		if n != 101 {
+			t.Fatalf("refreshed PR %d, want 101", n)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("completed check_suite did not refresh watched PR 101 while paused")
+	}
+	select {
+	case n := <-fetched:
+		t.Fatalf("unwatched PR %d unexpectedly bypassed pause", n)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Verify PR 101 snapshot updated to SUCCESS in DB while PR 102 stayed PENDING.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		var rollup string
+		if err := testPool.QueryRow(ctx, `SELECT COALESCE(checks_rollup_state,'') FROM github_pull_request WHERE id = $1`, prWatchedID).Scan(&rollup); err == nil && rollup == "SUCCESS" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("watched PR 101 snapshot did not update to SUCCESS")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	var plainRollup string
+	if err := testPool.QueryRow(ctx, `SELECT COALESCE(checks_rollup_state,'') FROM github_pull_request WHERE id = $1`, prPlainID).Scan(&plainRollup); err != nil {
+		t.Fatal(err)
+	}
+	if plainRollup != "PENDING" {
+		t.Fatalf("unwatched PR 102 rollup = %q, want PENDING", plainRollup)
 	}
 }

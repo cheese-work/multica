@@ -31,6 +31,8 @@ ARG VERSION=dev
 ARG BUILD=
 ARG COMMIT=unknown
 ARG DATE=unknown
+RUN --mount=type=cache,target=/root/.cache/go-build --mount=type=cache,target=/go/pkg/mod cd server && CGO_ENABLED=0 go build -ldflags "-s -w" -o bin/agent_secrets ./cmd/agent_secrets
+RUN --mount=type=cache,target=/root/.cache/go-build --mount=type=cache,target=/go/pkg/mod cd server && CGO_ENABLED=0 go build -ldflags "-s -w" -o bin/rekey_secrets ./cmd/rekey_secrets
 RUN --mount=type=cache,target=/root/.cache/go-build --mount=type=cache,target=/go/pkg/mod cd server && CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=${VERSION} -X main.build=${BUILD} -X main.commit=${COMMIT}" -o bin/server ./cmd/server
 
 FROM deps AS daemon-builder
@@ -61,6 +63,8 @@ COPY --from=builder /src/server/bin/maintenance .
 COPY --from=builder /src/server/bin/backfill_task_usage_hourly .
 COPY --from=builder /src/server/bin/backfill_codex_usage_cache .
 COPY --from=builder /src/server/bin/backfill_issue_created_via .
+COPY --from=builder /src/server/bin/agent_secrets .
+COPY --from=builder /src/server/bin/rekey_secrets .
 COPY server/migrations/ ./migrations/
 COPY LICENSE NOTICE ./
 COPY docker/entrypoint.sh docker/entrypoint.cd.sh .

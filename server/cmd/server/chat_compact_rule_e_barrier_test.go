@@ -271,8 +271,9 @@ func TestRuleE_BarrierCompactBesideOtherAgentsInFlightClaim(t *testing.T) {
 	go func() { claimed <- ruleEClaimUntil(t, svc, b.runtimeID, queued, 30*time.Second) }()
 	ruleEWaitParked(t, key)
 
-	// The settled caller is refused before the handler takes the DM lock, so
-	// the compact does not wait; it must not change the DM either way.
+	// The settled caller is refused before the handler takes the DM lock (401 at
+	// GetTaskTokenByHash for terminal tasks per #11378, or 403/409 in handler),
+	// so the compact does not wait and must not change the DM either way.
 	if code, body := postCompact(t, fx.token, "x"); code != http.StatusUnauthorized {
 		t.Fatalf("compact with a settled caller token beside a parked claim = %d %s, want 401", code, body)
 	}

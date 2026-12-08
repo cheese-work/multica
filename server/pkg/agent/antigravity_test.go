@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -25,7 +26,7 @@ func TestBuildAntigravityArgsBasic(t *testing.T) {
 		"/tmp/agy.log",
 		20*time.Minute,
 		ExecOptions{Cwd: "/work"},
-		quietAntigravityLogger(),
+		false, quietAntigravityLogger(),
 	)
 
 	want := []string{
@@ -52,7 +53,7 @@ func TestBuildAntigravityArgsModel(t *testing.T) {
 		"/tmp/agy.log",
 		20*time.Minute,
 		ExecOptions{Cwd: "/work", Model: "Claude Opus 4.6 (Thinking)"},
-		quietAntigravityLogger(),
+		false, quietAntigravityLogger(),
 	)
 
 	want := []string{
@@ -69,7 +70,7 @@ func TestBuildAntigravityArgsModel(t *testing.T) {
 	}
 
 	// Empty model must omit the flag entirely so agy resolves its own default.
-	bare := buildAntigravityArgs("hi", "/tmp/agy.log", 0, ExecOptions{}, quietAntigravityLogger())
+	bare := buildAntigravityArgs("hi", "/tmp/agy.log", 0, ExecOptions{}, false, quietAntigravityLogger())
 	if slices.Contains(bare, "--model") {
 		t.Fatalf("--model must be omitted when opts.Model is empty; got %v", bare)
 	}
@@ -88,7 +89,7 @@ func TestBuildAntigravityArgsNoCapUsesLargePrintTimeout(t *testing.T) {
 		"/tmp/agy.log",
 		0,
 		ExecOptions{Cwd: "/work"},
-		quietAntigravityLogger(),
+		false, quietAntigravityLogger(),
 	)
 
 	want := []string{
@@ -201,7 +202,7 @@ func TestBuildAntigravityArgsResume(t *testing.T) {
 		"/tmp/agy.log",
 		20*time.Minute,
 		ExecOptions{ResumeSessionID: "b8b263a4-4b2f-4339-acc9-78b248e2b606"},
-		quietAntigravityLogger(),
+		false, quietAntigravityLogger(),
 	)
 
 	joined := strings.Join(args, " ")
@@ -219,12 +220,12 @@ func TestBuildAntigravityArgsFiltersBlockedCustomArgs(t *testing.T) {
 		time.Minute,
 		ExecOptions{
 			ExtraArgs: []string{
-				"--settings", "/tmp/biz-gate.json", // Claude Code-only daemon/profile arg; agy rejects it
+				"--settings", "/tmp/biz-gate.json", // daemon settings may use another provider's schema
 			},
 			// Each blocked flag below must be stripped silently — the daemon
 			// owns these because they're required for non-interactive,
 			// resume-aware operation, or because the flag is unsupported by
-			// Antigravity.
+			// this CLI.
 			CustomArgs: []string{
 				"-p", "hijacked-prompt",
 				"-i",
@@ -241,7 +242,7 @@ func TestBuildAntigravityArgsFiltersBlockedCustomArgs(t *testing.T) {
 				"--add-dir", "/extra", // user-added workspace dir should survive
 			},
 		},
-		quietAntigravityLogger(),
+		false, quietAntigravityLogger(),
 	)
 
 	joined := strings.Join(args, " ")
@@ -275,7 +276,7 @@ func TestBuildAntigravityArgsFiltersBlockedCustomArgs(t *testing.T) {
 		t.Errorf("custom --log-file value leaked through filter: %v", args)
 	}
 	if strings.Contains(joined, "--settings") || strings.Contains(joined, "biz-gate.json") || strings.Contains(joined, "agent-settings.json") {
-		t.Errorf("Antigravity-incompatible --settings flag leaked through filter: %v", args)
+		t.Errorf("unverified --settings flag leaked through filter: %v", args)
 	}
 	if !strings.Contains(joined, "--add-dir /extra") {
 		t.Errorf("non-blocked --add-dir flag should pass through: %v", args)
@@ -1616,6 +1617,86 @@ cat <<'JSONL'
 			}
 			if tc.completed && (!strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), fmt.Sprintf("err=%q", tc.cause))) {
 				t.Fatalf("missing warning with original error: %s", logs.String())
+			}
+		})
+	}
+}
+
+func TestAntigravitySettledReplyRecovery(t *testing.T) {
+	const start = `printf '%s\n' '{"event":"init","conversation_id":"test-session"}' '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}'`
+	const answer = `printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"First.","usage":{"input_tokens":12,"output_tokens":3}}}'`
+	const provider = `while [ "$#" -gt 0 ]; do if [ "$1" = --log-file ]; then shift; printf '%s\n' 'agent executor error: expected tool step' > "$1"; break; fi; shift; done`
+	cases := []struct {
+		name, script, status, output string
+		timeout                      time.Duration
+	}{
+		{"hang", start + "\n" + answer + "\nsleep 5", "completed", "First.", 3 * time.Second},
+		{"tool", start + "\n" + answer + `
+sleep 0.05
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"test"}}'
+sleep 0.5
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"test"}}' '{"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"agent_response","text_delta":"Final."}}' '{"event":"result","result":{"status":"COMPLETED","response":"First.Final."}}'`, "completed", "First.Final.", 10 * time.Second},
+		{"unsettled", start + "\nsleep 5", "timeout", "", 600 * time.Millisecond},
+		{"active unnamed tool", start + `
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"tool"}}' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"First."}}'
+sleep 5`, "timeout", "First.", 800 * time.Millisecond},
+		{"active subagent", start + `
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"subagent"}}' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"First."}}'
+sleep 5`, "timeout", "First.", 800 * time.Millisecond},
+		{"recovered error", provider + "\n" + start + "\n" + answer + `
+printf '%s\n' '{"event":"result","result":{"status":"COMPLETED","response":"First."}}'`, "completed", "First.", 10 * time.Second},
+		{"unrecovered error", provider, "failed", "", 10 * time.Second},
+		{"error after answer", provider + "\n" + start + "\n" + answer + `
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"error_message"}}' '{"event":"result","result":{"status":"COMPLETED","response":"First."}}'`, "failed", "First.", 10 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "agy")
+			script := tc.script
+			pidPath := filepath.Join(t.TempDir(), "child.pid")
+			if tc.name == "hang" {
+				script = fmt.Sprintf("sleep 5 & child=$!; printf '%%s\\n' \"$child\" > %q\n%s\n%s\nwait \"$child\"", pidPath, start, answer)
+			}
+			writeTestExecutable(t, path, []byte("#!/bin/sh\n"+script+"\n"))
+			backend := &antigravityBackend{cfg: Config{ExecutablePath: path, Logger: quietAntigravityLogger()}, settleDelay: 350 * time.Millisecond}
+			ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
+			defer cancel()
+			session, err := backend.Execute(ctx, "test", ExecOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range session.Messages {
+			}
+			result := <-session.Result
+			if result.Status != tc.status || result.Output != tc.output {
+				t.Fatalf("got %+v, want status %s output %q", result, tc.status, tc.output)
+			}
+			if tc.name == "hang" && (result.SessionID != "test-session" || result.Usage["unknown"].InputTokens != 12) {
+				t.Fatalf("lost session or usage: %+v", result)
+			}
+			if tc.name == "hang" && runtime.GOOS == "linux" {
+				pid, err := os.ReadFile(pidPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				statPath := filepath.Join(string(filepath.Separator), "proc", strings.TrimSpace(string(pid)), "stat")
+				deadline := time.Now().Add(2 * time.Second)
+				for {
+					stat, err := os.ReadFile(statPath)
+					if os.IsNotExist(err) || (err == nil && len(strings.Fields(string(stat))) >= 3 && strings.Fields(string(stat))[2] == "Z") {
+						break
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("child still running: %s", stat)
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			if tc.name == "unrecovered error" && !strings.Contains(result.Error, "agy provider error:") {
+				t.Fatalf("missing provider error: %+v", result)
 			}
 		})
 	}

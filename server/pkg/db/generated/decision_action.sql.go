@@ -650,7 +650,7 @@ func (q *Queries) LockDecisionActionNowait(ctx context.Context, arg LockDecision
 }
 
 const lockDecisionAgentsNowait = `-- name: LockDecisionAgentsNowait :many
-SELECT id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visibility, status, max_concurrent_tasks, owner_id, created_at, updated_at, description, runtime_id, instructions, archived_at, archived_by, custom_env, custom_args, mcp_config, model, thinking_level, composio_toolkit_allowlist, permission_mode, kind, system_key, disabled_runtime_skills, service_tier, conversation_starters, custom_env_version, scheduling_paused_at, scheduling_paused_by, scheduling_paused_reason FROM agent
+SELECT id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visibility, status, max_concurrent_tasks, owner_id, created_at, updated_at, description, runtime_id, instructions, archived_at, archived_by, custom_env, custom_args, mcp_config, model, thinking_level, composio_toolkit_allowlist, permission_mode, kind, system_key, disabled_runtime_skills, service_tier, conversation_starters, custom_env_version, scheduling_paused_at, scheduling_paused_by, scheduling_paused_reason, custom_env_sealed, custom_args_sealed, mcp_config_sealed, tool_details_visibility FROM agent
 WHERE workspace_id = $1 AND id = ANY($2::uuid[])
 ORDER BY id
 FOR UPDATE NOWAIT
@@ -705,6 +705,10 @@ func (q *Queries) LockDecisionAgentsNowait(ctx context.Context, arg LockDecision
 			&i.SchedulingPausedAt,
 			&i.SchedulingPausedBy,
 			&i.SchedulingPausedReason,
+			&i.CustomEnvSealed,
+			&i.CustomArgsSealed,
+			&i.McpConfigSealed,
+			&i.ToolDetailsVisibility,
 		); err != nil {
 			return nil, err
 		}
@@ -968,7 +972,7 @@ func (q *Queries) LockDecisionWorkflowNowaitCols(ctx context.Context, arg LockDe
 }
 
 const lockDecisionWorkspaceNowait = `-- name: LockDecisionWorkspaceNowait :one
-SELECT id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, attribution_fail_closed, export_redaction_mode, export_manifest_retention_days, decision_passkey_gate, policy_revision, scheduling_paused_at, scheduling_paused_by FROM workspace WHERE id = $1 FOR NO KEY UPDATE NOWAIT
+SELECT id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, attribution_fail_closed, export_redaction_mode, export_manifest_retention_days, decision_passkey_gate, policy_revision, scheduling_paused_at, scheduling_paused_by, deletion_pending_at FROM workspace WHERE id = $1 FOR NO KEY UPDATE NOWAIT
 `
 
 // A workspace-target action rewrites a column of the row row 1 holds FOR KEY
@@ -996,6 +1000,7 @@ func (q *Queries) LockDecisionWorkspaceNowait(ctx context.Context, id pgtype.UUI
 		&i.PolicyRevision,
 		&i.SchedulingPausedAt,
 		&i.SchedulingPausedBy,
+		&i.DeletionPendingAt,
 	)
 	return i, err
 }

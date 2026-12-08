@@ -333,6 +333,18 @@ func (c *Client) claimTasksWithHints(ctx context.Context, daemonID string, runti
 	return c.claimTasksWithLimit(ctx, daemonID, runtimeIDs, maxTasks, nil, forceRecheckIDs...)
 }
 
+// claimTasksWithBody posts an already-built batch-claim body, so the WS-first
+// policy can send the same body (including max_non_dm_tasks and held_task_ids) over HTTP.
+func (c *Client) claimTasksWithBody(ctx context.Context, body map[string]any) (claimTasksResult, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, batchClaimRequestTimeout)
+	defer cancel()
+	var resp claimTasksResult
+	if err := c.postJSON(reqCtx, "/api/daemon/tasks/claim", body, &resp); err != nil {
+		return claimTasksResult{}, err
+	}
+	return resp, nil
+}
+
 // claimTasksBody is the shared request body of the batch claim, over HTTP and
 // the tasks.claim WS RPC, so both transports stay byte-identical.
 // force_recheck_runtime_ids (#7452) lists the runtimes woken since the last
@@ -1389,11 +1401,12 @@ func (c *Client) Deregister(ctx context.Context, runtimeIDs []string, reasons ma
 
 // RegisterResponse holds the server's response to a daemon registration.
 type RegisterResponse struct {
-	Runtimes     []Runtime       `json:"runtimes"`
-	Repos        []RepoData      `json:"repos"`
-	ReposVersion string          `json:"repos_version"`
-	Settings     json.RawMessage `json:"settings,omitempty"`
-	CACerts      string          `json:"ca_certs,omitempty"`
+	Runtimes         []Runtime       `json:"runtimes"`
+	Repos            []RepoData      `json:"repos"`
+	ReposVersion     string          `json:"repos_version"`
+	Settings         json.RawMessage `json:"settings,omitempty"`
+	CACerts          string          `json:"ca_certs,omitempty"`
+	ScopedSandboxAck bool            `json:"scoped_sandbox_ack,omitempty"`
 }
 
 func (c *Client) Register(ctx context.Context, req map[string]any) (*RegisterResponse, error) {

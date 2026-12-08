@@ -60,7 +60,7 @@ func (h *Handler) requireMachineReadAccess(w http.ResponseWriter, r *http.Reques
 		return rt, member, false
 	}
 	isAdmin := member.Role == "owner" || member.Role == "admin"
-	if !(adminOverride && isAdmin) && !canPauseDaemon(member, rt) && !canUseRuntimeForAgent(member, rt) {
+	if !(adminOverride && isAdmin) && !canPauseDaemon(member, rt) && !h.canUseRuntimeForAgent(r, member, rt) {
 		writeError(w, http.StatusNotFound, "runtime not found")
 		return rt, member, false
 	}

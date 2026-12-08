@@ -26,6 +26,21 @@ FROM workspace WHERE workspace.id = sqlc.arg('workspace_id')
 FOR KEY SHARE OF workspace
 ON CONFLICT (workspace_id, subject_id) WHERE kind = 'ci_event' DO NOTHING;
 
+-- name: CreateCIEvent :execrows
+-- Dual-write the ciwatch row while old binaries still read System1. This
+-- makes a rolling upgrade and a binary rollback lossless.
+INSERT INTO ci_event (workspace_id, subject_id, class, decision_source, inputs,
+    predicted_key, predicted_confidence, predicted_precedents, predicted_at, choice_key)
+VALUES (
+    $1, $2, $3, 'rule', $4,
+    sqlc.narg('predicted_key')::text,
+    sqlc.narg('predicted_confidence')::real,
+    sqlc.narg('predicted_precedents')::int,
+    CASE WHEN sqlc.narg('predicted_key')::text IS NOT NULL THEN clock_timestamp() END,
+    sqlc.arg('choice_key')::text
+)
+ON CONFLICT (workspace_id, subject_id) DO NOTHING;
+
 -- name: LockWorkspaceForCIWrite :one
 -- Takes a KEY SHARE lock on the workspace row until the transaction ends: a
 -- workspace delete waits for the CI writes, and a workspace already deleted
