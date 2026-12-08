@@ -429,7 +429,17 @@ WHERE t.issue_id = $1
   )
   AND NOT (
     (
-      (t.status IN ('queued', 'deferred', 'cancelled') AND t.dispatched_at IS NULL AND t.started_at IS NULL)
+      (t.status = 'cancelled' AND t.dispatched_at IS NULL AND t.started_at IS NULL)
+      OR (
+        t.context->>'wakeup_id' IS NOT NULL
+        AND EXISTS (
+          SELECT 1
+          FROM issue_wakeup iw
+          WHERE iw.id::text = t.context->>'wakeup_id'
+            AND iw.issue_id = t.issue_id
+            AND iw.condition->>'type' = 'merge_eligibility'
+        )
+      )
       OR (
         EXISTS (SELECT 1 FROM activity_log a WHERE a.issue_id = t.issue_id AND a.action = 'workflow_role'
                   AND a.details->>'task_id' = t.id::text)
