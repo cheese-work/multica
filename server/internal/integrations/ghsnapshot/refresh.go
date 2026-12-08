@@ -115,6 +115,7 @@ type Manager struct {
 	chaseBackoff   []time.Duration
 	now            func() time.Time
 	jitter         func() time.Duration
+	afterFunc      func(time.Duration, func()) *time.Timer
 	// fetch is the snapshot fetcher, a seam so tests can drive the queue /
 	// backoff without a live GitHub. Defaults to FetchPRSnapshot.
 	fetch func(ctx context.Context, c *Client, installationID int64, owner, repo string, number int32) (*PRSnapshot, error)
@@ -231,6 +232,7 @@ func newManager(client *Client, queries *db.Queries, pool TxBeginner, fetch func
 		chaseBackoff:         defaultChaseBackoff,
 		now:                  time.Now,
 		jitter:               func() time.Duration { return time.Duration(rand.Int63n(int64(250 * time.Millisecond))) },
+		afterFunc:            time.AfterFunc,
 		fetch:                fetch,
 		queue:                make(chan address, queueBuffer),
 		priorityQueue:        make(chan address, queueBuffer),
@@ -1028,7 +1030,11 @@ func (manager *Manager) scheduleChaseWithFirstDelay(addr address, firstDelay tim
 // shutting down.
 func (manager *Manager) scheduleRetry(addr address, delay time.Duration) {
 	ctx := manager.ctx
-	time.AfterFunc(delay, func() {
+	after := manager.afterFunc
+	if after == nil {
+		after = time.AfterFunc
+	}
+	after(delay, func() {
 		if ctx != nil && ctx.Err() != nil {
 			return
 		}
