@@ -636,6 +636,7 @@
       "field_workspace_routing_agent": "라우팅 에이전트",
       "field_workspace_delegated_writes": "위임된 거버넌스 쓰기",
       "field_agent_skills": "에이전트 스킬",
+      "field_config_batch_delete": "일괄 삭제",
       "counts": "글자 수: {{before}} → {{after}}",
       "counts_cap": "글자 수: {{before}} → {{after}} (상한 {{cap}})"
     },

@@ -593,6 +593,7 @@
       "field_workspace_routing_agent": "路由代理",
       "field_workspace_delegated_writes": "委派的受管寫入",
       "field_agent_skills": "代理技能",
+      "field_config_batch_delete": "批次刪除",
       "counts": "字元數：{{before}} → {{after}}",
       "counts_cap": "字元數：{{before}} → {{after}}（上限 {{cap}}）"
     },

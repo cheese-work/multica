@@ -56,10 +56,14 @@ var configFields = []string{
 	// Dedicated identities (CHE-4462 E0a): none is a settings key, so the generic
 	// patch still refuses routing_agent and delegated_governed_writes.
 	"workspace.routing_agent", "workspace.delegated_writes", "agent.skills",
+	ConfigBatchDeleteField,
 }
 
 // SettingsField is the field a workspace settings patch writes.
 const SettingsField = "workspace.settings"
+
+// ConfigBatchDeleteField is the config-change field name for ConfigBatchDelete.
+const ConfigBatchDeleteField = "config.batch_delete"
 
 // settingsKeys is the allow table of plain operational workspace settings keys
 // (CHE-3474). A key not listed is refused: the delegation setting, the decision

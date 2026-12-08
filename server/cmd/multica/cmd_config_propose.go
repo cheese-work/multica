@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -37,6 +38,7 @@ Fields:
   workflow.step.instructions    <workflow-id>  --status-key <key> --file <text>
   workflow.budget               <workflow-id>  --max-runs N (0 clears) and/or --include-child-prs=true|false
   workspace.settings                           --set key=value | key:=<json> (repeatable)
+  config.batch_delete                          --file <deletion manifest JSON array>
 
 Any other field, and any settings key off the allow table, is refused before
 anything is read. Use --dry-run to print both digests and the action.`,
@@ -113,7 +115,7 @@ func runConfigPropose(cmd *cobra.Command, args []string) error {
 	if len(args) == 2 {
 		target = args[1]
 	}
-	wantsTarget := field != "workspace.context" && field != decisionaction.SettingsField
+	wantsTarget := field != "workspace.context" && field != decisionaction.SettingsField && field != decisionaction.ConfigBatchDeleteField
 	if wantsTarget != (target != "") {
 		return fmt.Errorf("%s: target id %s", field, map[bool]string{true: "is required", false: "is not accepted"}[wantsTarget])
 	}
@@ -129,6 +131,12 @@ func runConfigPropose(cmd *cobra.Command, args []string) error {
 			return errors.New("input must not contain a NUL byte")
 		}
 	}
+	var batchEntries []batchManifestEntry
+	if field == decisionaction.ConfigBatchDeleteField {
+		if batchEntries, err = parseBatchDeleteManifest(file, text); err != nil {
+			return err
+		}
+	}
 
 	client, err := newAPIClient(cmd)
 	if err != nil {
@@ -137,7 +145,8 @@ func runConfigPropose(cmd *cobra.Command, args []string) error {
 	ctx, cancel := cli.APIContext(context.Background())
 	defer cancel()
 	var p *proposal
-	if field == workflowBudgetField {
+	switch field {
+	case workflowBudgetField:
 		var maxRuns *int
 		var includeChildPRs *bool
 		if cmd.Flags().Changed("max-runs") {
@@ -149,7 +158,9 @@ func runConfigPropose(cmd *cobra.Command, args []string) error {
 			includeChildPRs = &b
 		}
 		p, err = workflowBudgetProposal(ctx, client, target, maxRuns, includeChildPRs)
-	} else {
+	case decisionaction.ConfigBatchDeleteField:
+		p, err = batchDeleteProposal(ctx, client, batchEntries)
+	default:
 		p, err = buildProposal(ctx, client, field, target, text, statusKey, settings)
 	}
 	if err != nil {
@@ -186,7 +197,7 @@ func emitProposal(p *proposal, expires int, out string, dryRun bool) error {
 func checkProposeField(field string, settings map[string]json.RawMessage) error {
 	gateField := field
 	switch field {
-	case "agent.instructions", "squad.instructions", "workspace.context", "workflow.steps", workflowBudgetField, decisionaction.SettingsField:
+	case "agent.instructions", "squad.instructions", "workspace.context", "workflow.steps", workflowBudgetField, decisionaction.SettingsField, decisionaction.ConfigBatchDeleteField:
 	case "workflow.step.instructions":
 		gateField = "workflow.instructions"
 	default:
@@ -316,6 +327,140 @@ func liveText(live map[string]json.RawMessage, key string) (string, error) {
 		return "", nil
 	}
 	return *value, nil
+}
+
+type batchManifestEntry struct {
+	Field      string  `json:"field"`
+	TargetID   string  `json:"target_id"`
+	After      *string `json:"after"`
+	File       string  `json:"file"`
+	BaseSHA256 string  `json:"base_sha256"`
+	afterText  string
+}
+
+func parseBatchDeleteManifest(manifestPath, raw string) ([]batchManifestEntry, error) {
+	var entries []batchManifestEntry
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&entries); err != nil {
+		return nil, errors.New("config.batch_delete manifest must be a JSON array of targets")
+	}
+	if dec.More() {
+		return nil, errors.New("config.batch_delete manifest has trailing content")
+	}
+	if len(entries) == 0 || len(entries) > decisionaction.MaxBatchDeleteItems {
+		return nil, fmt.Errorf("config.batch_delete manifest must contain 1 to %d targets", decisionaction.MaxBatchDeleteItems)
+	}
+	baseDir := filepath.Dir(manifestPath)
+	seen := make(map[string]bool, len(entries))
+	for i := range entries {
+		e := &entries[i]
+		if !slices.Contains(decisionaction.BatchDeleteAllowedFields, e.Field) {
+			return nil, fmt.Errorf("%s: unsupported batch delete field %q", decisionaction.CodeDenylisted, e.Field)
+		}
+		if e.Field == "workspace.context" {
+			if e.TargetID != "" && !uuidShape.MatchString(e.TargetID) {
+				return nil, fmt.Errorf("target id %q is not a UUID", e.TargetID)
+			}
+			e.TargetID = strings.ToLower(e.TargetID)
+			if seen["workspace.context"] {
+				return nil, errors.New("duplicate target in batch: workspace.context")
+			}
+			seen["workspace.context"] = true
+		} else {
+			if !uuidShape.MatchString(e.TargetID) {
+				return nil, fmt.Errorf("%s target id %q is not a UUID", e.Field, e.TargetID)
+			}
+			e.TargetID = strings.ToLower(e.TargetID)
+			key := e.Field + ":" + e.TargetID
+			if seen[key] {
+				return nil, fmt.Errorf("duplicate target in batch: %s", key)
+			}
+			seen[key] = true
+		}
+		if (e.After == nil) == (e.File == "") {
+			return nil, fmt.Errorf("item %s must set exactly one of after or file", e.Field)
+		}
+		if e.After != nil {
+			e.afterText = *e.After
+		} else {
+			p := e.File
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(baseDir, p)
+			}
+			loaded, err := readDecisionText(p, "item file")
+			if err != nil {
+				return nil, err
+			}
+			e.afterText = loaded
+		}
+		if strings.ContainsRune(e.afterText, 0) {
+			return nil, errors.New("item text must not contain a NUL byte")
+		}
+	}
+	return entries, nil
+}
+
+func batchDeleteProposal(ctx context.Context, client *cli.APIClient, entries []batchManifestEntry) (*proposal, error) {
+	items := make([]decisionaction.ConfigBatchDeleteItem, 0, len(entries))
+	for _, e := range entries {
+		targetID := e.TargetID
+		var path, key string
+		switch e.Field {
+		case "agent.instructions":
+			path, key = "/api/agents/"+url.PathEscape(targetID), "instructions"
+		case "squad.instructions":
+			path, key = "/api/squads/"+url.PathEscape(targetID), "instructions"
+		case "workspace.context":
+			if targetID == "" {
+				targetID = strings.ToLower(client.WorkspaceID)
+			} else if targetID != strings.ToLower(client.WorkspaceID) {
+				return nil, fmt.Errorf("workspace.context target_id %q must match workspace %q", targetID, client.WorkspaceID)
+			}
+			path, key = "/api/workspaces/"+url.PathEscape(client.WorkspaceID), "context"
+		}
+		live, err := getLive(ctx, client, path)
+		if err != nil {
+			return nil, err
+		}
+		before, err := liveText(live, key)
+		if err != nil {
+			return nil, err
+		}
+		beforeDigest := decisionaction.TextDigest(before)
+		if e.BaseSHA256 != "" && e.BaseSHA256 != beforeDigest {
+			return nil, fmt.Errorf("precondition_drift: %s:%s live digest %s != manifest base_sha256 %s", e.Field, targetID, beforeDigest, e.BaseSHA256)
+		}
+		if !decisionaction.IsStrictDeletionOnly(before, e.afterText) {
+			return nil, fmt.Errorf("not_deletion_only: %s:%s must strictly delete text with zero added bytes", e.Field, targetID)
+		}
+		items = append(items, decisionaction.ConfigBatchDeleteItem{
+			Field:       e.Field,
+			TargetID:    targetID,
+			After:       e.afterText,
+			BaseSHA256:  beforeDigest,
+			AfterSHA256: decisionaction.TextDigest(e.afterText),
+		})
+	}
+	slices.SortFunc(items, func(a, b decisionaction.ConfigBatchDeleteItem) int {
+		if c := strings.Compare(a.Field, b.Field); c != 0 {
+			return c
+		}
+		return strings.Compare(a.TargetID, b.TargetID)
+	})
+	baseDigest := decisionaction.BatchDeleteDigest(strings.ToLower(client.WorkspaceID), items, false)
+	afterDigest := decisionaction.BatchDeleteDigest(strings.ToLower(client.WorkspaceID), items, true)
+	return &proposal{
+		Type:        decisionaction.ConfigBatchDelete,
+		BaseSHA256:  baseDigest,
+		AfterSHA256: afterDigest,
+		Params: map[string]any{
+			"workspace_id": strings.ToLower(client.WorkspaceID),
+			"items":        items,
+			"base_sha256":  baseDigest,
+			"after_sha256": afterDigest,
+		},
+	}, nil
 }
 
 func textProposal(ctx context.Context, client *cli.APIClient, path, key, actionType, idKey, id, text string) (*proposal, error) {
