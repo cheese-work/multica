@@ -662,7 +662,7 @@ func (handler *Handler) dispatchDecisionWake(ctx context.Context, queries *db.Qu
 // running task. An empty outcome is a refusal.
 func (handler *Handler) dispatchDecisionInputs(ctx context.Context, queries *db.Queries, snapshot decisionWakeSnapshot, trigger db.Comment, commentIDs []pgtype.UUID, summary string) (string, db.AgentTaskQueue, error) {
 	var empty db.AgentTaskQueue
-	if !snapshot.task.ID.Valid {
+	enqueue := func() (string, db.AgentTaskQueue, error) {
 		// An undelivered answer is a progress event, so the weekly run guard
 		// lets its run through (CHE-6239). A re-ask, a retraction and an
 		// episode without a live answer (an agent withdrawal) are not: an
@@ -672,6 +672,9 @@ func (handler *Handler) dispatchDecisionInputs(ctx context.Context, queries *db.
 		}
 		task, err := handler.TaskService.EnqueueDecisionTaskInTx(ctx, queries, snapshot.issue, snapshot.recipient.ID, snapshot.squadID, trigger.ID, commentIDs, summary)
 		return "run_enqueued", task, err
+	}
+	if !snapshot.task.ID.Valid {
+		return enqueue()
 	}
 	var taskID pgtype.UUID
 	outcome := ""
@@ -685,7 +688,7 @@ func (handler *Handler) dispatchDecisionInputs(ctx context.Context, queries *db.
 		}
 		row, err := queries.MergeCommentIntoQueuedIssueTask(ctx, db.MergeCommentIntoQueuedIssueTaskParams{TargetTaskID: snapshot.task.ID, IssueID: snapshot.issue.ID, AgentID: snapshot.recipient.ID, SquadID: snapshot.squadID, HeadSha: snapshot.head, NewTriggerCommentID: params.NewTriggerCommentID, NewTriggerSummary: params.NewTriggerSummary, NewOriginatorUserID: params.NewOriginatorUserID, NewAccountableUserID: params.NewAccountableUserID, NewOriginatorSource: params.NewOriginatorSource, NewDelegatedFromTaskID: params.NewDelegatedFromTaskID, NewRuleVersionID: params.NewRuleVersionID, NewTriggerEvidenceKind: params.NewTriggerEvidenceKind, NewTriggerEvidenceRefID: params.NewTriggerEvidenceRefID, NewRuntimeMcpOverlay: params.NewRuntimeMcpOverlay, NewRuntimeConnectedApps: params.NewRuntimeConnectedApps})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", empty, nil
+			return handler.fallbackIncompatibleDecisionTask(ctx, queries, snapshot.task, enqueue)
 		}
 		if err != nil {
 			return "", empty, err
@@ -694,7 +697,7 @@ func (handler *Handler) dispatchDecisionInputs(ctx context.Context, queries *db.
 	} else {
 		row, err := queries.RegisterPlannedCommentForActiveTask(ctx, db.RegisterPlannedCommentForActiveTaskParams{TargetTaskID: snapshot.task.ID, IssueID: snapshot.issue.ID, AgentID: snapshot.recipient.ID, CommentID: trigger.ID, HeadSha: snapshot.head})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", empty, nil
+			return handler.fallbackIncompatibleDecisionTask(ctx, queries, snapshot.task, enqueue)
 		}
 		if err != nil {
 			return "", empty, err
@@ -709,6 +712,18 @@ func (handler *Handler) dispatchDecisionInputs(ctx context.Context, queries *db.
 		err = errors.New("decision input target changed")
 	}
 	return outcome, empty, err
+}
+
+func (handler *Handler) fallbackIncompatibleDecisionTask(ctx context.Context, queries *db.Queries, target db.AgentTaskQueue, enqueue func() (string, db.AgentTaskQueue, error)) (string, db.AgentTaskQueue, error) {
+	var empty db.AgentTaskQueue
+	current, err := queries.GetAgentTask(ctx, target.ID)
+	if err != nil {
+		return "", empty, err
+	}
+	if current.Status != target.Status {
+		return "", empty, errors.New("decision dispatch target changed status before delivery")
+	}
+	return enqueue()
 }
 
 // captureDecisionAnswerWakeup records the answer comment as a comment.created
