@@ -49,6 +49,44 @@ func (q *Queries) CIWatchNewerRuns(ctx context.Context, arg CIWatchNewerRunsPara
 	return i, err
 }
 
+const createCIEvent = `-- name: CreateCIEvent :execrows
+INSERT INTO ci_event (workspace_id, subject_id, class, decision_source, inputs,
+    predicted_key, predicted_confidence, predicted_precedents, predicted_at, choice_key)
+VALUES ($1, $2, $3, 'rule', $4, $5, $6, $7,
+    CASE WHEN $5 IS NOT NULL THEN clock_timestamp() END, $8::text)
+ON CONFLICT (workspace_id, subject_id) DO NOTHING
+`
+
+type CreateCIEventParams struct {
+	WorkspaceID         pgtype.UUID   `json:"workspace_id"`
+	SubjectID           pgtype.UUID   `json:"subject_id"`
+	Class               string        `json:"class"`
+	Inputs              []byte        `json:"inputs"`
+	PredictedKey        pgtype.Text   `json:"predicted_key"`
+	PredictedConfidence pgtype.Float4 `json:"predicted_confidence"`
+	PredictedPrecedents pgtype.Int4   `json:"predicted_precedents"`
+	ChoiceKey           string        `json:"choice_key"`
+}
+
+// Dual-write the ciwatch row while old binaries still read System1. This
+// makes a rolling upgrade and a binary rollback lossless.
+func (q *Queries) CreateCIEvent(ctx context.Context, arg CreateCIEventParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createCIEvent,
+		arg.WorkspaceID,
+		arg.SubjectID,
+		arg.Class,
+		arg.Inputs,
+		arg.PredictedKey,
+		arg.PredictedConfidence,
+		arg.PredictedPrecedents,
+		arg.ChoiceKey,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const createSystem1CIObservation = `-- name: CreateSystem1CIObservation :execrows
 INSERT INTO system1_observation (workspace_id, kind, subject_id, class, decision_source, inputs, predicted_key, predicted_confidence, predicted_precedents, predicted_at, choice_key)
 SELECT workspace.id, 'ci_event', $1::uuid, $2::text, 'rule', $3::jsonb, $4::text, $5::real, $6::int, CASE WHEN $4::text IS NOT NULL THEN clock_timestamp() END, $7::text

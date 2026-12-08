@@ -47,6 +47,12 @@ type ObservationWriter interface {
 	CreateSystem1CIObservation(ctx context.Context, arg db.CreateSystem1CIObservationParams) (int64, error)
 }
 
+// CIEventWriter is the decoupled ciwatch store. It is optional in direct
+// Observer tests; the transactional pipeline supplies it in production.
+type CIEventWriter interface {
+	CreateCIEvent(ctx context.Context, arg db.CreateCIEventParams) (int64, error)
+}
+
 // LabelSetter applies an outcome label to the observation of run.
 type LabelSetter interface {
 	Set(ctx context.Context, run Run, label string) error
