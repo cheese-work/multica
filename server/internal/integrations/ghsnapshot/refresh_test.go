@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -420,4 +421,191 @@ func TestHungRefreshDoesNotWedgeWorker(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("a hung refresh wedged the only worker")
 	}
+}
+
+func TestEnqueuePriorityBypassesRateLimitAndCancelsDeferral(t *testing.T) {
+	m := NewManager(enabledClient(t), nil, nil, nil)
+	m.concurrency = 2
+	m.sweepInterval = time.Hour
+	m.jitter = func() time.Duration { return 0 }
+	m.listRows = func(context.Context, db.ListGitHubPRRowsByAddressParams) ([]db.ListGitHubPRRowsByAddressRow, error) {
+		return []db.ListGitHubPRRowsByAddressRow{{State: "open"}}, nil
+	}
+	m.extendRateLimit(1, 5*time.Minute)
+
+	fetched := make(chan int32, 4)
+	m.fetch = func(_ context.Context, _ *Client, _ int64, _ string, _ string, number int32) (*PRSnapshot, error) {
+		fetched <- number
+		return nil, errors.New("stop after fetch")
+	}
+
+	// Both addresses enter the normal queue and become deferred behind the 5m pause.
+	m.Enqueue(1, "o", "r", 10)
+	m.Enqueue(1, "o", "r", 20)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	m.Start(ctx)
+
+	// Wait until both normal enqueues have been picked up and deferred.
+	deadline := time.Now().Add(time.Second)
+	for {
+		m.mu.Lock()
+		nDeferred := len(m.deferred)
+		m.mu.Unlock()
+		if nDeferred == 2 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Priority enqueue cancels PR 20's deferral timer and fetches it immediately,
+	// while PR 10 and the installation pause stay intact.
+	m.EnqueuePriority(1, "o", "r", 20)
+
+	select {
+	case got := <-fetched:
+		if got != 20 {
+			t.Fatalf("fetched PR %d, want 20", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("priority enqueue did not bypass rate-limit deferral")
+	}
+	select {
+	case unexpected := <-fetched:
+		t.Fatalf("background PR %d unexpectedly bypassed rate limit", unexpected)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if _, paused := m.RateLimitUntil(1); !paused {
+		t.Fatal("installation rate limit pause must remain active for background sweeps")
+	}
+}
+
+func TestEnqueuePriorityRespectsPerPRCooldownOnRateLimit(t *testing.T) {
+	m := NewManager(enabledClient(t), nil, nil, nil)
+	var nowMu sync.Mutex
+	now := time.Unix(40000, 0)
+	m.now = func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return now
+	}
+	m.jitter = func() time.Duration { return 0 }
+	m.concurrency = 1
+	m.sweepInterval = time.Hour
+	m.listRows = func(context.Context, db.ListGitHubPRRowsByAddressParams) ([]db.ListGitHubPRRowsByAddressRow, error) {
+		return []db.ListGitHubPRRowsByAddressRow{{State: "open"}}, nil
+	}
+
+	calls := make(chan struct{}, 4)
+	m.fetch = func(context.Context, *Client, int64, string, string, int32) (*PRSnapshot, error) {
+		calls <- struct{}{}
+		return nil, &RateLimitError{RetryAfter: 2 * time.Minute}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	m.Start(ctx)
+
+	// First priority probe hits 403/429 and sets a 2m per-PR cooldown.
+	m.EnqueuePriority(1, "o", "r", 99)
+	select {
+	case <-calls:
+	case <-time.After(time.Second):
+		t.Fatal("first priority probe did not run")
+	}
+	// Wait for finish() to clear active[addr].
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		m.mu.Lock()
+		active := m.active[address{InstallationID: 1, Owner: "o", Repo: "r", Number: 99}]
+		m.mu.Unlock()
+		if !active {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Second priority probe inside the cooldown must defer rather than hammer GitHub.
+	m.EnqueuePriority(1, "o", "r", 99)
+	select {
+	case <-calls:
+		t.Fatal("priority probe hammered GitHub inside per-PR cooldown")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Once the cooldown expires, priority probing runs again.
+	nowMu.Lock()
+	now = now.Add(3 * time.Minute)
+	nowMu.Unlock()
+	m.EnqueuePriority(1, "o", "r", 99)
+	select {
+	case <-calls:
+	case <-time.After(time.Second):
+		t.Fatal("priority probe did not resume after per-PR cooldown expired")
+	}
+}
+
+func TestTrailingEnqueuePriorityRespectsNewRateLimitCooldown(t *testing.T) {
+	m := NewManager(enabledClient(t), nil, nil, nil)
+	now := time.Unix(45000, 0)
+	m.now = func() time.Time { return now }
+	m.jitter = func() time.Duration { return 0 }
+	m.concurrency = 1
+	m.sweepInterval = time.Hour
+	m.listRows = func(context.Context, db.ListGitHubPRRowsByAddressParams) ([]db.ListGitHubPRRowsByAddressRow, error) {
+		return []db.ListGitHubPRRowsByAddressRow{{State: "open"}}, nil
+	}
+
+	inFetch := make(chan struct{}, 1)
+	releaseFetch := make(chan struct{})
+	calls := make(chan struct{}, 4)
+	var once sync.Once
+	m.fetch = func(context.Context, *Client, int64, string, string, int32) (*PRSnapshot, error) {
+		calls <- struct{}{}
+		once.Do(func() {
+			inFetch <- struct{}{}
+			<-releaseFetch
+		})
+		return nil, &RateLimitError{RetryAfter: 2 * time.Minute}
+	}
+
+	addr := address{InstallationID: 1, Owner: "o", Repo: "r", Number: 77}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		m.release(addr)
+	})
+	m.Start(ctx)
+
+	m.Enqueue(1, "o", "r", 77)
+	select {
+	case <-inFetch:
+		<-calls
+	case <-time.After(time.Second):
+		t.Fatal("initial fetch did not start")
+	}
+
+	// EnqueuePriority arrives while the initial fetch is in flight and before it hits RateLimitError.
+	m.EnqueuePriority(1, "o", "r", 77)
+	close(releaseFetch)
+
+	select {
+	case <-calls:
+		t.Fatal("trailing EnqueuePriority bypassed newly recorded per-PR cooldown")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		m.mu.Lock()
+		deferred := m.deferred[addr] != nil
+		prioritized := m.priority[addr]
+		m.mu.Unlock()
+		if deferred && !prioritized {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("trailing request was not deferred behind rateUntil with priority cleared")
 }

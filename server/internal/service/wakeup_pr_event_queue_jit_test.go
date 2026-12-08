@@ -22,13 +22,9 @@ func (tx *jitRecordingTx) Exec(_ context.Context, sql string, _ ...any) (pgconn.
 func (tx *jitRecordingTx) Commit(context.Context) error   { return nil }
 func (tx *jitRecordingTx) Rollback(context.Context) error { return nil }
 
-type jitRecordingStarter struct{ tx *jitRecordingTx }
-
-func (s jitRecordingStarter) Begin(context.Context) (pgx.Tx, error) { return s.tx, nil }
-
 func TestMarkStartedPREventsDeliveredDisablesJITInQueryTransaction(t *testing.T) {
 	tx := &jitRecordingTx{}
-	err := markStartedPREventsDelivered(context.Background(), jitRecordingStarter{tx}, db.New(tx), nil)
+	err := markStartedPREventsDelivered(context.Background(), tx, db.New(tx), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

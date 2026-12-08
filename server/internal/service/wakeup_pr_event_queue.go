@@ -106,10 +106,41 @@ func (c *prEventCursor) expired(batch int, events []db.ListNextTurnPREventsRow) 
 // read the cursor moves past them so later events still progress. The walk
 // rewinds at its end as before, so the skipped events are retried then.
 func (s *IssueWakeupService) queueNextTurnPREvents(ctx context.Context, workspaceIDs []pgtype.UUID) error {
-	if err := markStartedPREventsDelivered(ctx, s.Tasks.TxStarter, s.Tasks.Queries, workspaceIDs); err != nil {
+	limits := s.prEventLimits.orDefault()
+	settleCtx, settleCancel := context.WithTimeout(ctx, limits.Client)
+	err := func() error {
+		tx, err := s.Tasks.TxStarter.Begin(settleCtx)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), limits.Rollback)
+			defer cancel()
+			if err := tx.Rollback(rollbackCtx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+				slog.WarnContext(ctx, "pr event settlement: rollback failed", "error", err)
+			}
+		}()
+		if err := setPREventBounds(settleCtx, tx, limits); err != nil {
+			return err
+		}
+		if s.prEventSeam != nil {
+			if err := s.prEventSeam(settleCtx, tx, prEventStageSettle, nil); err != nil {
+				return err
+			}
+		}
+		if err := markStartedPREventsDelivered(settleCtx, tx, s.Tasks.Queries, workspaceIDs); err != nil {
+			return err
+		}
+		return tx.Commit(settleCtx)
+	}()
+	expired := prEventExpired(ctx, settleCtx, err)
+	settleCancel()
+	if expired {
+		s.prEvents.expired(s.prEvents.limit(), nil)
+		slog.WarnContext(ctx, "pr event settlement: expired", "error", err)
+	} else if err != nil {
 		return err
 	}
-	limits := s.prEventLimits.orDefault()
 	batch := s.prEvents.limit()
 	afterAt, afterID := s.prEvents.position()
 	boundedCtx, cancel := context.WithTimeout(ctx, limits.Client)
@@ -121,7 +152,7 @@ func (s *IssueWakeupService) queueNextTurnPREvents(ctx context.Context, workspac
 		readTook  time.Duration
 	)
 	began := time.Now()
-	err := func() error {
+	err = func() error {
 		tx, err := s.Tasks.TxStarter.Begin(boundedCtx)
 		if err != nil {
 			return err
@@ -212,19 +243,14 @@ func (s *IssueWakeupService) queueNextTurnPREvents(ctx context.Context, workspac
 // Its plan is already index-backed; compiling that plan costs seconds and
 // exceeds the wakeup tick's useful work window. The setting is transaction
 // local and cannot affect later queries on the pooled connection.
-func markStartedPREventsDelivered(ctx context.Context, starter TxStarter, queries *db.Queries, workspaceIDs []pgtype.UUID) error {
-	tx, err := starter.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+func markStartedPREventsDelivered(ctx context.Context, tx pgx.Tx, queries *db.Queries, workspaceIDs []pgtype.UUID) error {
 	if _, err := tx.Exec(ctx, `SET LOCAL jit = off`); err != nil {
 		return err
 	}
 	if _, err := queries.WithTx(tx).MarkStartedPREventsDelivered(ctx, workspaceIDs); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	return nil
 }
 
 func (s *IssueWakeupService) bridgePREvent(ctx context.Context, tx pgx.Tx, q *db.Queries, e db.ListNextTurnPREventsRow) ([]db.AgentTaskQueue, []wakeupActivity, error) {

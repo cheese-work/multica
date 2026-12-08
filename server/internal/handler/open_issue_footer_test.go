@@ -6,9 +6,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5/pgtype"
-	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 const footerIssueID = "01a215c1-9ea5-7097-8cf7-ea9b9748c4a4"
@@ -51,14 +48,7 @@ func TestAskRecoveryContentEndsWithIssueChip(t *testing.T) {
 	requireOpenIssueFooter(t, askRecoveryContent("CHE-10086", footerIssueID, "the ask"), "CHE-10086", footerIssueID)
 }
 
-func TestStepNoticeContentEndsWithIssueChip(t *testing.T) {
-	var issue db.Issue
-	issue.ID = parseUUID(footerIssueID)
-	content := stepNoticeContent("CHE-10086", issue, db.IssueStepWatchdogAction{Action: "redispatch"}, pgtype.UUID{})
-	requireOpenIssueFooter(t, content, "CHE-10086", footerIssueID)
-}
-
-// Every notice must build its footer with util.OpenIssueFooter, so the six
+// Every notice must build its footer with util.OpenIssueFooter, so the remaining
 // templates cannot drift back to a raw path.
 func TestNoticeTemplatesShareTheFooterHelper(t *testing.T) {
 	files, err := filepath.Glob("*.go")

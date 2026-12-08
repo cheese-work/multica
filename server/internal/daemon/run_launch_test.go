@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/multica-ai/multica/server/internal/daemon/gatesuite"
+	"github.com/multica-ai/multica/server/internal/daemon/repocache"
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
 )
 
@@ -236,5 +237,41 @@ func TestRunTaskOnCodexPackageBinaryExecutesInsideBwrap(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "ran-codex") || !strings.Contains(string(out), "secret-hidden") {
 		t.Fatalf("unexpected output:\n%s", out)
+	}
+}
+
+func TestRunTaskOnSkipsAbsentAndVanishedBareRepoObjectsPin(t *testing.T) {
+	d, task, _ := launchDaemon(t, sandbox.ModeOn, hostSandbox(t))
+	d.repoCache = repocache.New(t.TempDir(), quietLog())
+
+	// Case 1: workspace repo is uncached on disk (e.g. private repo clone failed).
+	task.Repos = []RepoData{{URL: "https://github.com/acme/private-repo.git"}}
+	res, err := d.runTask(context.Background(), task, "claude", 0, quietLog())
+	if err != nil || res.Status != "completed" {
+		t.Fatalf("uncached repo broke sandbox launch: res=%+v err=%v", res, err)
+	}
+
+	// Case 2: a repo's objects dir existed when buildRunSandboxSpec ran, then vanished
+	// before Launcher.Wrap ran (simulating concurrent clone cleanup / GC).
+	f := newSpecFixture(t)
+	ephemeralBare := filepath.Join(t.TempDir(), "ephemeral.git")
+	ephemeralObjs := repocache.ObjectsDir(ephemeralBare)
+	mkdirs(t, ephemeralObjs)
+	in := f.in
+	in.NoDaemonAPI = true
+	in.Repos = []runSandboxRepo{{URL: "https://github.com/acme/private-repo.git", Bare: ephemeralBare}}
+	spec, _ := buildRunSandboxSpec(in)
+	hook := newRunLaunchHook(hostSandbox(t), spec, []string{ephemeralObjs})
+	if err := os.RemoveAll(ephemeralBare); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/true")
+	cmd.Dir = f.in.WorkDir
+	if err := hook.Wrap(cmd); err != nil {
+		t.Fatalf("Wrap failed after bare repo objects dir vanished: %v", err)
+	}
+	defer hook.close(quietLog())
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("wrapped command failed: %v", err)
 	}
 }
