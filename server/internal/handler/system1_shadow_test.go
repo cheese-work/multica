@@ -215,7 +215,7 @@ func TestSystem1UnstructuredRecommendationIsRefused(t *testing.T) {
 	}
 }
 
-func TestSystem1RoutingObservationAndOverride(t *testing.T) {
+func TestWorkflowRoutingDoesNotWriteShadowObservation(t *testing.T) {
 	reviewer := seededReadyAgentID(t)
 	wf := createTestWorkflowSteps(t, "System1 "+workflowTestSuffix(), []map[string]any{
 		{"status_key": "backlog"}, {"status_key": "in_progress"},
@@ -230,17 +230,19 @@ func TestSystem1RoutingObservationAndOverride(t *testing.T) {
 	req := withURLParam(newRequest(http.MethodPatch, "/api/issues/"+issueID, map[string]any{"status": "in_review", "suppress_run": true}), "id", issueID)
 	req.Header.Set("X-Actor-Source", "interactive_jwt")
 	testutil.Call(t, testHandler.UpdateIssue, req).Want(http.StatusOK)
-	row := loadObservation(t, "routing", issueID)
-	if row.source == nil || *row.source != "rule" || row.choice == nil || *row.choice != "agent:"+reviewer || row.outcome == nil || *row.outcome != "applied" || row.hasRev || !row.hasPredictedAt {
-		t.Fatalf("routing observation = %+v", row)
+	if n := dbfx.Count(t, `SELECT count(*) FROM issue WHERE id = $1 AND status = 'in_review' AND assignee_type = 'agent' AND assignee_id = $2`, issueID, reviewer); n != 1 {
+		t.Fatal("workflow did not apply status and handler")
 	}
 
-	// A person replacing the handler marks the observation overridden.
+	// A person can still replace the handler.
 	req = withURLParam(newRequest(http.MethodPatch, "/api/issues/"+issueID, map[string]any{"assignee_type": "member", "assignee_id": testUserID}), "id", issueID)
 	req.Header.Set("X-Actor-Source", "interactive_jwt")
 	testutil.Call(t, testHandler.UpdateIssue, req).Want(http.StatusOK)
-	if row = loadObservation(t, "routing", issueID); !row.hasRev {
-		t.Fatal("manual reassignment not recorded as an override")
+	if n := dbfx.Count(t, `SELECT count(*) FROM issue WHERE id = $1 AND assignee_type = 'member' AND assignee_id = $2`, issueID, testUserID); n != 1 {
+		t.Fatal("manual reassignment was not applied")
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM system1_observation WHERE kind = 'routing' AND subject_id = $1`, issueID); n != 0 {
+		t.Fatalf("routing wrote %d shadow observations", n)
 	}
 	_ = context.Background
 }
