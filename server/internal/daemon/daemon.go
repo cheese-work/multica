@@ -10278,17 +10278,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		agentEnv["MULTICA_RUN_BINDING_ID"] = ""
 	}
 	taskWarmPool := selectTaskWarmPool(d.warmPool, usesCustomProfileCommand, env.LocalWorktree != nil)
-	codexShellEnv := agentEnv
-	if provider == "codex" && taskWarmPool != nil {
-		// Ensure Codex's managed shell_environment_policy allowlist permits
-		// MULTICA_TASK_ENV_FILE so warm pooled sessions can deliver fresh
-		// per-turn credentials to `multica` CLI subprocesses.
-		codexShellEnv = make(map[string]string, len(agentEnv)+1)
-		for k, v := range agentEnv {
-			codexShellEnv[k] = v
-		}
-		codexShellEnv[agent.TaskEnvFileEnv] = "1"
-	}
+	codexShellEnv := codexShellEnvForLaunch(provider, d.cfg.SandboxMode, agentEnv, taskWarmPool != nil)
 	if err := configureCodexTaskShellEnvironment(provider, env.CodexHome, agent.BaseEnviron(), codexShellEnv, agentCustomEnv, d.logger); err != nil {
 		return TaskResult{}, err
 	}
@@ -12895,6 +12885,34 @@ func runBindingSpec(provider, dir string, task Task) *runbinding.Spec {
 		return nil
 	}
 	return &runbinding.Spec{Dir: dir, AgentID: task.AgentID, TaskID: task.ID, IssueID: task.IssueIdentifier}
+}
+
+func codexShellEnvForLaunch(provider string, sandboxMode sandbox.Mode, agentEnv map[string]string, warmPool bool) map[string]string {
+	if provider != "codex" || (!warmPool && sandboxMode != sandbox.ModeOn) {
+		return agentEnv
+	}
+	codexShellEnv := make(map[string]string, len(agentEnv)+7)
+	for k, v := range agentEnv {
+		codexShellEnv[k] = v
+	}
+	if warmPool {
+		// Ensure Codex's managed shell_environment_policy allowlist permits
+		// MULTICA_TASK_ENV_FILE so warm pooled sessions can deliver fresh
+		// per-turn credentials to `multica` CLI subprocesses.
+		codexShellEnv[agent.TaskEnvFileEnv] = "1"
+	}
+	if sandboxMode == sandbox.ModeOn {
+		// sandbox.Spec.environ injects the egress proxy variables after
+		// configureCodexTaskShellEnvironment runs; keep them in include_only so
+		// Codex shell tool subprocesses (e.g. `multica`) route via the proxy
+		// instead of trying direct DNS inside --unshare-net. Pass uppercase
+		// names so CodexShellEnvAllowlist's case-insensitive deduplication
+		// emits deterministic canonical keys (Codex matching is case-insensitive).
+		for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"} {
+			codexShellEnv[k] = "1"
+		}
+	}
+	return codexShellEnv
 }
 
 func configureCodexTaskShellEnvironment(provider, codexHome string, inherited []string, agentEnv, agentCustomEnv map[string]string, logger *slog.Logger) error {

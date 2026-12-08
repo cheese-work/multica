@@ -341,7 +341,7 @@ func (h *Handler) updateIssueWithStatusGuard(ctx context.Context, workspaceID pg
 	var issue, current db.Issue
 	var cancelledWakeups []db.AgentTaskQueue
 	moveGuard := issueMoveGuardFrom(ctx)
-	err := h.runWithIssueStatusGuard(ctx, workspaceID, statusKey, wf != nil || moveGuard != nil || statusRecordFrom(ctx) != nil || routeCaptureFrom(ctx) != nil || memberRouteOverrideArmed(ctx) || len(issueWriteTaint(ctx)) > 0 || ctx.Value(issueWriteExternalReadKey{}) != nil, func(q *db.Queries) error {
+	err := h.runWithIssueStatusGuard(ctx, workspaceID, statusKey, wf != nil || moveGuard != nil || statusRecordFrom(ctx) != nil || len(issueWriteTaint(ctx)) > 0 || ctx.Value(issueWriteExternalReadKey{}) != nil, func(q *db.Queries) error {
 		if err := claimHandoffOperation(ctx, q); err != nil {
 			return err
 		}
@@ -400,12 +400,6 @@ func (h *Handler) writeIssueLocked(ctx context.Context, q *db.Queries, workspace
 		if err := moveGuard(ctx, q, &params); err != nil {
 			return db.Issue{}, current, nil, err
 		}
-	}
-	if err := markMemberRouteOverride(ctx, q, workspaceID, params); err != nil {
-		return db.Issue{}, current, nil, err
-	}
-	if err := captureRouteLabel(ctx, q, params); err != nil {
-		return db.Issue{}, current, nil, err
 	}
 	if err := h.applyDecisionEpisode(ctx, q, workspaceID, wf, &params); err != nil {
 		return db.Issue{}, current, nil, err
@@ -4434,11 +4428,14 @@ func (h *Handler) resolveCreateWorkflow(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 	def, project, err := issueworkflow.ForIssue(r.Context(), h.Queries, wsUUID, overrideID, workflowProjectID)
+	var isManager bool
 	if overrideID.Valid {
 		if !h.requireProjectWorkflowsV1(w, r) {
 			return overrideID, nil, project, false
 		}
-		if _, ok := h.requireIssueWorkflowManager(w, r, workspaceID, project); !ok {
+		var callerOK bool
+		_, isManager, callerOK = h.requireIssueWorkflowCaller(w, r, workspaceID, wsUUID, project)
+		if !callerOK {
 			return overrideID, nil, project, false
 		}
 	}
@@ -4450,16 +4447,34 @@ func (h *Handler) resolveCreateWorkflow(w http.ResponseWriter, r *http.Request, 
 		writeError(w, http.StatusInternalServerError, "failed to resolve project workflow")
 		return overrideID, nil, project, false
 	}
-	// One widening rule for create, update and set (CHE-5228): a non-interactive
-	// credential cannot name a workflow whose budget is wider than the one the
-	// issue would follow without the override.
+	// One widening rule for create, update and set (CHE-5228, CHE-11864): a
+	// non-interactive credential cannot widen the run budget or weaken safety
+	// boundaries; authenticated agent runs may bind approved non-widening
+	// workflows in project scope without an owner card.
 	if overrideID.Valid && !isInteractiveRequest(r) {
-		before, berr := issueBinding(r.Context(), h.Queries, wsUUID, pgtype.UUID{}, workflowProjectID, pgtype.Int4{})
-		if berr != nil {
+		ctx := r.Context()
+		var beforeDef *issueworkflow.Definition
+		if workflowProjectID.Valid {
+			bdef, _, berr := issueworkflow.ForIssue(ctx, h.Queries, wsUUID, pgtype.UUID{}, workflowProjectID)
+			if berr != nil && !errors.Is(berr, issueworkflow.ErrOverrideMissing) {
+				writeError(w, http.StatusInternalServerError, "failed to resolve project workflow")
+				return overrideID, nil, project, false
+			}
+			if berr == nil {
+				beforeDef = bdef
+			}
+		}
+		policy, perr := evaluateWorkflowSwitchPolicy(ctx, h.Queries, r, wsUUID, project, beforeDef, def, overrideID, pgtype.Int4{}, isManager, binding.DecisionID)
+		if perr != nil {
 			writeError(w, http.StatusInternalServerError, "failed to resolve project workflow")
 			return overrideID, nil, project, false
 		}
-		if budgetWidens(before, workflowBinding(def, pgtype.Int4{})) && !h.approveCreateWidening(w, r, wsUUID, binding, workflowProjectID, overrideID) {
+		if !isManager {
+			if !policy.nonManagerAllowed() {
+				policy.writeNonManagerRefusal(w)
+				return overrideID, nil, project, false
+			}
+		} else if !policy.nonWideningAgentApproved && budgetWidens(policy.before, policy.after) && !h.approveCreateWidening(w, r, wsUUID, binding, workflowProjectID, overrideID) {
 			return overrideID, nil, project, false
 		}
 	}
@@ -5469,12 +5484,6 @@ func (h *Handler) updateIssueAtomically(ctx context.Context, workspaceID pgtype.
 		}
 	}
 	refreshUntouchedNullableIssueParams(&params, current, rawFields, false)
-	if err := markMemberRouteOverride(ctx, qtx, workspaceID, params); err != nil {
-		return db.Issue{}, current, false, err
-	}
-	if err := captureRouteLabel(ctx, qtx, params); err != nil {
-		return db.Issue{}, current, false, err
-	}
 	if err := h.applyDecisionEpisode(ctx, qtx, workspaceID, wf, &params); err != nil {
 		return db.Issue{}, current, false, err
 	}
@@ -6054,20 +6063,8 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		if handoff != nil && handed.agent != "" {
 			armHandoffIntent(statusRec, r, actorType, actorID, existingContext, req.HandoffNote, handed.write)
 		}
-		// Status-only fallback label (CHE-4439 decision 14): an agent run
-		// leaving the step it works on. The capture decides under the issue
-		// lock whether that step is a routing step.
-		if params.Status.Valid && actorType == "agent" && callerRun != nil && callerRun.WorkflowStep.String != "" {
-			writeCtx = withRouteCapture(writeCtx, &routeCapture{
-				Via: "status", DecisionSource: "agent", Fallback: true,
-				Caller: workflowCaller{run: callerRun, agent: true}, RunStep: callerRun.WorkflowStep.String,
-			})
-		}
 	}
 	writeCtx = withStatusRecord(writeCtx, statusRec)
-	if actorType == "member" {
-		writeCtx = withMemberRouteOverride(writeCtx)
-	}
 	// The response of this write. The receipt stores the same response in the
 	// move's transaction (CHE-5491), so a retry returns the whole first response.
 	buildResponse := func(moved db.Issue) IssueResponse {
@@ -6182,7 +6179,6 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	assigneeChanged := (req.AssigneeType != nil || req.AssigneeID != nil || handoff != nil) &&
 		(prevIssue.AssigneeType.String != issue.AssigneeType.String || uuidToString(prevIssue.AssigneeID) != uuidToString(issue.AssigneeID))
 	if assigneeChanged {
-		h.recordSystem1Routing(r.Context(), prevIssue, issue, handoff, actorType)
 		h.followDecisionSteward(r.Context(), issue)
 	}
 	statusChanged := (req.Status != nil || params.Status.Valid) && prevIssue.Status != issue.Status

@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -75,6 +76,8 @@ func NewGitHub(t testing.TB, o GitHubOptions) *GitHub {
 	t.Helper()
 	g := &GitHub{AppID: "123", InstallationID: 77, Key: appKey(t), repos: o.Repos}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /app", g.handleApp)
+	mux.HandleFunc("GET /repositories/{id}", g.handleRepositoryByID)
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", g.handleMint)
 	mux.HandleFunc("DELETE /installation/token", g.handleRevoke)
 	mux.HandleFunc("/repos/{owner}/{repo}/{rest...}", g.handleAPI)
@@ -148,8 +151,51 @@ func (g *GitHub) handleMint(w http.ResponseWriter, r *http.Request) {
 	rec := &mintRec{Mint: Mint{Seq: seq, RepoIDs: req.RepositoryIDs, Perms: req.Permissions}, token: fmt.Sprintf("ghs_fake%d", seq)}
 	g.mints = append(g.mints, rec)
 	g.mu.Unlock()
+	type repoEntry struct {
+		ID int64 `json:"id"`
+	}
+	repos := make([]repoEntry, 0, len(req.RepositoryIDs))
+	for _, id := range req.RepositoryIDs {
+		repos = append(repos, repoEntry{ID: id})
+	}
 	w.WriteHeader(http.StatusCreated)
-	_ = json.NewEncoder(w).Encode(map[string]string{"token": rec.token, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"token":                rec.token,
+		"expires_at":           time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		"permissions":          req.Permissions,
+		"repository_selection": "selected",
+		"repositories":         repos,
+	})
+}
+
+func (g *GitHub) handleApp(w http.ResponseWriter, r *http.Request) {
+	if err := g.verifyAppJWT(bearer(r)); err != nil {
+		http.Error(w, "bad app jwt: "+err.Error(), http.StatusUnauthorized)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]string{"slug": "multica-test-app"})
+}
+
+func (g *GitHub) handleRepositoryByID(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		http.Error(w, "bad repo id", http.StatusBadRequest)
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	rec := g.find(bearer(r))
+	if rec == nil || !slices.Contains(rec.RepoIDs, id) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	for name, repoID := range g.repos {
+		if repoID == id {
+			_ = json.NewEncoder(w).Encode(map[string]string{"full_name": name})
+			return
+		}
+	}
+	http.Error(w, "not found", http.StatusNotFound)
 }
 
 // verifyAppJWT checks the RS256 signature and issuer of the App JWT by hand.

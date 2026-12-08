@@ -19,13 +19,16 @@ const (
 	defaultBaseURL = "https://api.github.com"
 	httpTimeout    = 10 * time.Second
 	maxBody        = 1 << 20
+	maxErrorBody   = 16 << 10
 )
 
-// UpstreamError is a GitHub call that failed. It carries the operation and the
-// HTTP status only: never a response body, a header or a token.
+// UpstreamError is a GitHub call that failed. It carries the operation, the
+// HTTP status, and an optional bounded allowlisted Reason only: never a response
+// body, a header or a token.
 type UpstreamError struct {
 	Op     string
 	Status int
+	Reason string
 }
 
 func (e *UpstreamError) Error() string {
@@ -112,8 +115,13 @@ func (m *GitHubMinter) do(ctx context.Context, op, method, path, bearer string, 
 	}
 	defer res.Body.Close()
 	if res.StatusCode != want {
+		raw, _ := io.ReadAll(io.LimitReader(res.Body, maxErrorBody))
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, maxBody))
-		return &UpstreamError{Op: op, Status: res.StatusCode}
+		return &UpstreamError{
+			Op:     op,
+			Status: res.StatusCode,
+			Reason: classifyUpstreamErrorReason(res.StatusCode, raw),
+		}
 	}
 	if out == nil {
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, maxBody))
@@ -125,13 +133,52 @@ func (m *GitHubMinter) do(ctx context.Context, op, method, path, bearer string, 
 	return nil
 }
 
+func classifyUpstreamErrorReason(status int, raw []byte) string {
+	if len(raw) == 0 || (status != http.StatusForbidden && status != http.StatusTooManyRequests && status != http.StatusUnprocessableEntity) {
+		return ""
+	}
+	var payload struct {
+		Message string `json:"message"`
+		Errors  []struct {
+			Field string `json:"field"`
+		} `json:"errors"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return ""
+	}
+	msg := strings.ToLower(payload.Message)
+	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
+		if strings.Contains(msg, "rate limit") {
+			return "rate_limit"
+		}
+		return ""
+	}
+	for _, e := range payload.Errors {
+		switch strings.ToLower(strings.TrimSpace(e.Field)) {
+		case "permissions":
+			return "permissions"
+		case "repository_ids", "repositories":
+			return "repository_ids"
+		}
+	}
+	switch {
+	case strings.Contains(msg, "permission"):
+		return "permissions"
+	case strings.Contains(msg, "repositor"):
+		return "repository_ids"
+	default:
+		return ""
+	}
+}
+
 type accessTokenResponse struct {
 	Token               string            `json:"token"`
 	ExpiresAt           time.Time         `json:"expires_at"`
 	Permissions         map[string]string `json:"permissions"`
 	RepositorySelection string            `json:"repository_selection"`
 	Repositories        []struct {
-		ID int64 `json:"id"`
+		ID       int64  `json:"id"`
+		FullName string `json:"full_name"`
 	} `json:"repositories"`
 }
 
@@ -198,6 +245,9 @@ func (m *GitHubMinter) mint(ctx context.Context, op string, repoIDs []int64, per
 			}
 		}
 		return Token{}, &UpstreamError{Op: opName, Status: http.StatusCreated}
+	}
+	if len(repoIDs) == 1 && len(res.Repositories) == 1 {
+		tok.RepositoryFullName = strings.TrimSpace(res.Repositories[0].FullName)
 	}
 	return tok, nil
 }

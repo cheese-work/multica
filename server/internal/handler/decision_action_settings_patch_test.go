@@ -609,6 +609,14 @@ func TestValidateSettingsPatchValueRunCuttingModes(test *testing.T) {
 		{"wakeup_live_join", `{"mode":"on"}`, true},
 		{"wakeup_live_join", `"block"`, true},
 		{"blocked_run_skip", `{"mode":"block","extra":1}`, true},
+		{"member_owned_sweep", `{"mode":"on"}`, false},
+		{"member_owned_sweep", `{"mode":"off"}`, false},
+		{"member_owned_sweep", `{"mode":"warn"}`, true},
+		{"member_owned_sweep", `{"mode":"on","extra":1}`, true},
+		{"run_guards", `{"runaway":"block","ask":"warn","stall":"act"}`, false},
+		{"run_guards", `{"ask":"act"}`, true},
+		{"run_guards", `{"typo":"block"}`, true},
+		{"run_guards", `[]`, true},
 	} {
 		err := validateSettingsPatchValue(tc.key, json.RawMessage(tc.value))
 		if (err != nil) != tc.refused {

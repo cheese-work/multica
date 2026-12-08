@@ -22,7 +22,7 @@ func PgxTx(b interface {
 			return err
 		}
 		q := db.New(tx)
-		if err := fn(Writers{Workspace: q, Events: q, Observations: q}); err != nil {
+		if err := fn(Writers{Workspace: q, Events: q, Observations: q, CIEvents: q}); err != nil {
 			_ = tx.Rollback(ctx)
 			return err
 		}

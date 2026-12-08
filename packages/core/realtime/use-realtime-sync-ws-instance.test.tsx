@@ -825,12 +825,53 @@ describe("useRealtimeSync — ws instance change", () => {
       queryKey: chatKeys.sessions("ws-1"),
     }));
 
-		invalidateSpy.mockClear();
-		(sessionCreated as (payload: unknown) => void)({
-			workspace_id: "ws-2",
-			chat_session_id: "other-workspace-session",
-		});
-		expect(invalidateSpy).not.toHaveBeenCalled();
+    invalidateSpy.mockClear();
+    (sessionCreated as (payload: unknown) => void)({
+      workspace_id: "ws-2",
+      chat_session_id: "other-workspace-session",
+    });
+    expect(invalidateSpy).not.toHaveBeenCalled();
+  });
+
+  it("restarts an initial linked PR load when pull_request:updated arrives mid-flight", async () => {
+    type PRResp = { pull_requests: { number: number; checks_passed: number; checks_running: number; checks_rollup: string }[] };
+    let finishFirst!: (value: PRResp) => void;
+    const staleResp: PRResp = {
+      pull_requests: [{ number: 2421, checks_passed: 25, checks_running: 13, checks_rollup: "pending" }],
+    };
+    const freshResp: PRResp = {
+      pull_requests: [{ number: 2421, checks_passed: 52, checks_running: 0, checks_rollup: "success" }],
+    };
+    const fetchPRs = vi.fn()
+      .mockImplementationOnce(() => new Promise<PRResp>((resolve) => { finishFirst = resolve; }))
+      .mockResolvedValue(freshResp);
+    const prQc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    const observer = new QueryObserver(prQc, {
+      queryKey: githubKeys.pullRequests("issue-1"),
+      queryFn: fetchPRs,
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    const ws = createMockWs();
+    const hook = renderHook(() => useRealtimeSync(ws, stores), { wrapper: createWrapper(prQc) });
+    const onAny = vi.mocked(ws.onAny).mock.calls[0]?.[0];
+    expect(onAny).toBeDefined();
+    try {
+      await waitFor(() => expect(fetchPRs).toHaveBeenCalledTimes(1));
+      // Simulate check completion arriving over WS while initial fetch is still in flight.
+      act(() => {
+        onAny!({
+          type: "pull_request:updated",
+          payload: { linked_issue_ids: ["issue-1"], pull_request: { number: 2421 } },
+        } as never);
+      });
+      await waitFor(() => expect(fetchPRs).toHaveBeenCalledTimes(2));
+      finishFirst(staleResp);
+      await waitFor(() => expect(observer.getCurrentResult().data).toEqual(freshResp));
+    } finally {
+      hook.unmount();
+      unsubscribe();
+      prQc.clear();
+    }
   });
 });
 

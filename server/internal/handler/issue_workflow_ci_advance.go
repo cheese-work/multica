@@ -185,32 +185,44 @@ type edgeRunSettle func(ctx context.Context, tx pgx.Tx, taskID pgtype.UUID) (fun
 // tryMoveIssueOnEdgeSettle is tryMoveIssueOnEdgeIf with a settle step that
 // shares the move's transaction (CHE-5241).
 func (h *Handler) tryMoveIssueOnEdgeSettle(ctx context.Context, issue db.Issue, to, source string, extra map[string]any, startHandler bool, guard func(context.Context, *db.Queries) (bool, error), settle edgeRunSettle) (moved, ranHandler bool, err error) {
+	moved, ranHandler, _, err = h.tryMoveIssueOnEdgeCore(ctx, issue, to, source, extra, startHandler, workflowCaller{}, guard, settle, nil)
+	return moved, ranHandler, err
+}
+
+func (h *Handler) tryMoveIssueOnEdgeWithRecovery(ctx context.Context, issue db.Issue, to, source string, extra map[string]any, startHandler bool, caller workflowCaller, guard func(context.Context, *db.Queries) (bool, error), recovery *edgeRecoveryHook) (moved, ranHandler bool, move edgeMove, err error) {
+	return h.tryMoveIssueOnEdgeCore(ctx, issue, to, source, extra, startHandler, caller, guard, nil, recovery)
+}
+
+func (h *Handler) tryMoveIssueOnEdgeCore(ctx context.Context, issue db.Issue, to, source string, extra map[string]any, startHandler bool, caller workflowCaller, guard func(context.Context, *db.Queries) (bool, error), settle edgeRunSettle, recovery *edgeRecoveryHook) (moved, ranHandler bool, move edgeMove, err error) {
 	// The lock holds through the commit, so a person's move cannot read this
 	// issue's status between this write and its grant. The block an exhausted
 	// budget causes neither grants nor needs it: it runs under the refused
 	// admission's locks, after that admission wrote the window's ledger row, and
 	// the boundary lock comes before those locks everywhere else.
 	// The overlay can call the network: build it before any lock or transaction.
-	overlay := h.prepareEdgeRunOverlay(ctx, issue, to, startHandler)
+	var overlay *service.PreparedRuntimeMCPOverlay
+	if startHandler && (recovery == nil || recovery.intentSeed == nil) {
+		overlay = h.prepareEdgeRunOverlay(ctx, issue, to, startHandler)
+	}
 	release := func() {}
 	if source != "run_budget" {
 		if release, err = h.lockRunBudgetBoundary(ctx, issue.ID); err != nil {
-			return false, false, fmt.Errorf("run budget boundary: %w", err)
+			return false, false, edgeMove{}, fmt.Errorf("run budget boundary: %w", err)
 		}
 	}
 	defer release()
 	tx, err := h.beginWakeupWrite(ctx)
 	if err != nil {
-		return false, false, err
+		return false, false, edgeMove{}, err
 	}
 	defer tx.Rollback(ctx)
 	if guard != nil {
 		ok, err := guard(ctx, h.Queries.WithTx(tx))
 		if err != nil || !ok {
-			return false, false, err
+			return false, false, edgeMove{}, err
 		}
 	}
-	move, err := h.moveIssueOnEdgeTx(ctx, h.Queries.WithTx(tx), issue, to, source, extra, startHandler, overlay)
+	move, err = h.moveIssueOnEdgeTxWithRecovery(ctx, h.Queries.WithTx(tx), issue, to, source, extra, startHandler, overlay, caller, recovery)
 	if err != nil {
 		var notConfirmed *service.StopNotConfirmedError
 		if errors.As(err, &notConfirmed) {
@@ -218,16 +230,16 @@ func (h *Handler) tryMoveIssueOnEdgeSettle(ctx context.Context, issue db.Issue, 
 			_ = tx.Rollback(ctx)
 			h.recordStopNotConfirmed(ctx, issue, "system", "", notConfirmed)
 		}
-		return false, false, err
+		return false, false, edgeMove{}, err
 	}
 	var afterSettle func(context.Context)
 	if settle != nil && move.RunRefused == nil && move.TaskID.Valid {
 		if afterSettle, err = settle(ctx, tx, move.TaskID); err != nil {
-			return false, false, err
+			return false, false, edgeMove{}, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return false, false, fmt.Errorf("commit edge move: %w", err)
+		return false, false, edgeMove{}, fmt.Errorf("commit edge move: %w", err)
 	}
 	release()
 	if afterSettle != nil {
@@ -237,7 +249,7 @@ func (h *Handler) tryMoveIssueOnEdgeSettle(ctx context.Context, issue db.Issue, 
 		slog.Debug("workflow edge: run refused", "err", move.RunRefused, "issue_id", uuidToString(issue.ID), "to", to, "source", source)
 	}
 	ranHandler = move.AfterCommit(ctx)
-	return true, ranHandler, nil
+	return true, ranHandler, move, nil
 }
 
 // edgeMoveCause maps the source of an edge move to the cause kind its history
@@ -252,6 +264,10 @@ func edgeMoveCause(source string) string {
 		return "run_budget"
 	case "idle_started_guard":
 		return "watchdog"
+	case edgeSourceIdleGuardRecovery:
+		return edgeSourceIdleGuardRecovery
+	case edgeSourceIdleGuardRecoveryHold:
+		return edgeSourceIdleGuardRecoveryHold
 	case "step_watchdog_budget":
 		return "step_watchdog_budget"
 	case "pr_automation":

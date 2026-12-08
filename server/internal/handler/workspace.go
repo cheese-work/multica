@@ -498,6 +498,9 @@ type UpdateWorkspaceRequest struct {
 	// IdleStartedGuard patches settings.idle_started_guard alone (CHE-3296):
 	// named fields overwrite, absent fields keep their saved value. Owner only.
 	IdleStartedGuard json.RawMessage `json:"idle_started_guard"`
+	// StepWatchdog patches settings.step_watchdog alone (CHE-11666):
+	// named fields overwrite, absent fields keep their saved value. Owner only.
+	StepWatchdog json.RawMessage `json:"step_watchdog"`
 	// TimeWakeupSkip sets settings.time_wakeup_skip alone (CHE-5987): the
 	// object {"mode": off|warn|block}. Owner only.
 	TimeWakeupSkip json.RawMessage `json:"time_wakeup_skip"`
@@ -640,7 +643,7 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 	if refuseMachineCoveredWrite(w, r, actorType, req.Context != nil, workspaceContextAction) {
 		return
 	}
-	if refuseMachineCoveredWrite(w, r, actorType, req.CompactPrompt != nil || req.AutoCompact != nil || req.IdleStartedGuard != nil || req.WakeupsPaused != nil || req.CommitAuthorApp != nil, settingsPatchAction) {
+	if refuseMachineCoveredWrite(w, r, actorType, req.CompactPrompt != nil || req.AutoCompact != nil || req.IdleStartedGuard != nil || req.StepWatchdog != nil || req.WakeupsPaused != nil || req.CommitAuthorApp != nil, settingsPatchAction) {
 		return
 	}
 	// Workspace configuration fields outside description and non-covered
@@ -736,9 +739,25 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 		params.Context = pgtype.Text{String: *req.Context, Valid: true}
 	}
 	if req.Settings != nil {
+		if settings, ok := req.Settings.(map[string]any); ok {
+			if value, present := settings["run_guards"]; present {
+				raw, err := json.Marshal(value)
+				if err == nil {
+					err = validateSettingsPatchValue("run_guards", raw)
+				}
+				if err != nil {
+					writeError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+			}
+		}
+		if err := validateMemberOwnedSweepSetting(req.Settings); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		// What depends on the stored settings (the pause guard, the PR merge
 		// switch) is decided under the workspace row lock in saveWorkspace.
-		if err := errors.Join(validateCompactConfig(req.Settings), validateAskGuardSetting(req.Settings), validateLongThreadSettings(req.Settings), validateAskLoopBackSetting(req.Settings), validateDecisionAskParkSetting(req.Settings), validateHeldSettingModeSetting(req.Settings), validateBlockedDispatchDedupSetting(req.Settings), validateReviewFindingsCategorySetting(req.Settings), validateProviderHoldSetting(req.Settings), validateIncidentResponseSetting(req.Settings), validateGuardPolicySetting(req.Settings), validateAutopilotAssignGateSetting(req.Settings), validateAgentCannotDoSetting(req.Settings), h.validateCannotDoAgents(r.Context(), idUUID, req.Settings), validateCardLintSetting(req.Settings), validateCardThreadSetting(req.Settings), validateServerActionSetting(req.Settings), validateIntakeHoldSetting(req.Settings), validateQuickFirstSetting(req.Settings), validateDesignGuardSetting(req.Settings), validateCommitAuthorAppSetting(req.Settings), ghstack.ValidateSetting(req.Settings), mergequeue.ValidateSetting(req.Settings), queueorder.ValidateSetting(req.Settings)); err != nil {
+		if err := errors.Join(validateCompactConfig(req.Settings), validateAskGuardSetting(req.Settings), validateLongThreadSettings(req.Settings), validateAskLoopBackSetting(req.Settings), validateDecisionAskParkSetting(req.Settings), validateHeldSettingModeSetting(req.Settings), validateBlockedDispatchDedupSetting(req.Settings), validateReviewFindingsCategorySetting(req.Settings), validateProviderHoldSetting(req.Settings), validateIncidentResponseSetting(req.Settings), validateGuardPolicySetting(req.Settings), validateAutopilotAssignGateSetting(req.Settings), validateAgentCannotDoSetting(req.Settings), h.validateCannotDoAgents(r.Context(), idUUID, req.Settings), validateCardLintSetting(req.Settings), validateCardThreadSetting(req.Settings), validateServerActionSetting(req.Settings), validateIntakeHoldSetting(req.Settings), validateQuickFirstSetting(req.Settings), validateDesignGuardSetting(req.Settings), validateCommitAuthorAppSetting(req.Settings), validateStepWatchdogSetting(req.Settings), ghstack.ValidateSetting(req.Settings), mergequeue.ValidateSetting(req.Settings), queueorder.ValidateSetting(req.Settings)); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -805,6 +824,17 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		params.IdleStartedGuard = req.IdleStartedGuard
+	}
+	if req.StepWatchdog != nil {
+		// The route admits admins; this switch is the owner's.
+		if _, ok := h.requireWorkspaceRole(w, r, id, "workspace not found", "owner"); !ok {
+			return
+		}
+		if err := validateStepWatchdogPatch(req.StepWatchdog); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		params.StepWatchdog = req.StepWatchdog
 	}
 	if req.TimeWakeupSkip != nil {
 		if _, ok := h.requireWorkspaceRole(w, r, id, "workspace not found", "owner"); !ok {
@@ -1836,6 +1866,7 @@ func lockTaskPageIssuesFirst(ctx context.Context, qtx *db.Queries, ownerID pgtyp
 	}
 	return locked, nil
 }
+
 // sweepTasksForOwner deletes one owner's tasks, then re-verifies that owner.
 //
 // Each pass walks the owner's tasks by keyset and deletes each page. A pass that

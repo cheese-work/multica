@@ -517,6 +517,10 @@ deleted_ci_flake_increments AS (
 deleted_ci_watch_events AS (
     DELETE FROM ci_watch_event WHERE workspace_id = $1
 ),
+-- CHE-11685 ciwatch decoupled observation store: workspace-owned leaf, no FK.
+deleted_ci_events AS (
+    DELETE FROM ci_event WHERE workspace_id = $1
+),
 deleted_comment_reactions AS (
     DELETE FROM comment_reaction WHERE workspace_id = $1
 ),

@@ -567,7 +567,7 @@ func resolveStepInputs(ctx context.Context, qtx *db.Queries, wsUUID pgtype.UUID,
 			AutoClose:           in.AutoClose,
 		}
 		if in.Handler != nil {
-			step.Handler = issueworkflow.Handler{Type: in.Handler.Type, ID: in.Handler.ID, Step: in.Handler.Step}
+			step.Handler = issueworkflow.Handler{Type: in.Handler.Type, ID: in.Handler.ID, Step: in.Handler.Step, Preset: in.Handler.Preset}
 		}
 		if in.NewStatus != nil {
 			entry, isNew, msg, err := createWorkflowStatus(ctx, qtx, wsUUID, *in.NewStatus, allowCreate)

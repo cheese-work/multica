@@ -102,6 +102,7 @@ UPDATE workspace SET
     -- key each; the other survives.
     -- CHE-3296: idle_started_guard merges named fields into the saved object, so
     -- the statuses list and any unnamed field keep their value.
+    -- CHE-11666: step_watchdog merges named fields into the saved object.
     -- CHE-3706: harness_profile sets or (reset) removes one settings key.
     -- CHE-6969: auto_close replaces its one settings key.
     -- CHE-6973: blocked_run_skip replaces its one settings key.
@@ -158,6 +159,10 @@ UPDATE workspace SET
             ELSE t.v
         END AS v
         FROM (SELECT CASE
+            WHEN sqlc.narg('step_watchdog')::jsonb IS NOT NULL THEN jsonb_set(sw.v, '{step_watchdog}', (CASE WHEN jsonb_typeof(sw.v -> 'step_watchdog') = 'object' THEN sw.v -> 'step_watchdog' ELSE '{}'::jsonb END) || sqlc.narg('step_watchdog')::jsonb)
+            ELSE sw.v
+        END AS v
+        FROM (SELECT CASE
             WHEN sqlc.narg('idle_started_guard')::jsonb IS NOT NULL THEN jsonb_set(g.v, '{idle_started_guard}', COALESCE(g.v -> 'idle_started_guard', '{}'::jsonb) || sqlc.narg('idle_started_guard')::jsonb)
             ELSE g.v
         END AS v
@@ -177,7 +182,7 @@ UPDATE workspace SET
             WHEN sqlc.narg('compact_prompt_reset')::bool THEN COALESCE(sqlc.narg('settings')::jsonb, settings) - 'compact_prompt'
             WHEN sqlc.narg('compact_prompt')::text IS NOT NULL THEN jsonb_set(COALESCE(sqlc.narg('settings')::jsonb, settings), '{compact_prompt}', to_jsonb(sqlc.narg('compact_prompt')::text))
             ELSE COALESCE(sqlc.narg('settings')::jsonb, settings)
-        END AS v) AS base) AS a) AS m) AS g) AS t) AS c) AS b) AS k) AS l) AS y) AS x) AS d) AS h) AS w) AS q
+        END AS v) AS base OFFSET 0) AS a) AS m) AS g OFFSET 0) AS sw OFFSET 0) AS t) AS c) AS b OFFSET 0) AS k) AS l) AS y) AS x OFFSET 0) AS d) AS h) AS w) AS q
     ),
     repos = COALESCE(sqlc.narg('repos'), repos),
     issue_prefix = COALESCE(sqlc.narg('issue_prefix'), issue_prefix),

@@ -34,7 +34,7 @@ func loopBreakerWindowText(d time.Duration) string {
 // blocks the issue (unless it is finished, already blocked, or its workflow has
 // no blocked status) and posts one system comment per issue and agent per hour
 // that names the agent, lists the trigger types of its last runs and mentions
-// the blocked step's agent handler (Tofu).
+// the blocked step's agent handler.
 func (h *Handler) onLoopBreakerTripped(ctx context.Context, e service.LoopBreakerTripped) {
 	issue, err := h.Queries.GetIssue(ctx, e.IssueID)
 	if err != nil {
@@ -48,7 +48,7 @@ func (h *Handler) onLoopBreakerTripped(ctx context.Context, e service.LoopBreake
 	reason := loopBreakerReason(agentName, e)
 	// A deferred review run waits in the stage queue and starts when the window
 	// clears (CHE-9722): the issue stays where it is, and the notice is the log.
-	if !e.Deferred && !service.IsFinishedStatus(ctx, h.Queries, issue.WorkspaceID, issue.Status) {
+	if !e.Warn && !e.Deferred && !service.IsFinishedStatus(ctx, h.Queries, issue.WorkspaceID, issue.Status) {
 		h.blockLoopBreakerIssue(ctx, issue, reason, e)
 	}
 	h.postLoopBreakerNotice(ctx, issue, agentName, reason, e)
@@ -121,20 +121,24 @@ func (h *Handler) postLoopBreakerNotice(ctx context.Context, issue db.Issue, age
 
 func (h *Handler) loopBreakerNoticeText(ctx context.Context, issue db.Issue, agentName, reason string, e service.LoopBreakerTripped) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "**Loop breaker.** %s. The next run was refused", reason)
-	if e.Deferred {
-		fmt.Fprintf(&b, " and is queued: it starts on its own once fewer than the limit of runs fall inside the window, and the issue stays in %s", issue.Status)
-	} else if issue.Status != issuestatus.Blocked && !service.IsFinishedStatus(ctx, h.Queries, issue.WorkspaceID, issue.Status) {
-		b.WriteString(" and the issue is blocked")
+	if e.Warn {
+		fmt.Fprintf(&b, "**Loop breaker.** %s. The next run would have been refused (warn mode)", reason)
+	} else {
+		fmt.Fprintf(&b, "**Loop breaker.** %s. The next run was refused", reason)
+		if e.Deferred {
+			fmt.Fprintf(&b, " and is queued: it starts on its own once fewer than the limit of runs fall inside the window, and the issue stays in %s", issue.Status)
+		} else if issue.Status != issuestatus.Blocked && !service.IsFinishedStatus(ctx, h.Queries, issue.WorkspaceID, issue.Status) {
+			b.WriteString(" and the issue is blocked")
+		}
 	}
 	fmt.Fprintf(&b, ".\n\n- Agent: %s\n- Trigger types of the last %d runs, newest first: %s\n", agentName, len(e.Triggers), strings.Join(e.Triggers, ", "))
-	if e.Deferred {
+	if e.Deferred || e.Warn {
 		return b.String()
 	}
 	if id, ok := h.blockedAgentHandler(ctx, issue); ok {
-		name := "Tofu"
-		if tofu, err := h.Queries.GetAgent(ctx, parseUUID(id)); err == nil {
-			name = tofu.Name
+		name := id
+		if agent, err := h.Queries.GetAgent(ctx, parseUUID(id)); err == nil {
+			name = agent.Name
 		}
 		fmt.Fprintf(&b, "\n[@%s](mention://agent/%s): find the cause of the loop, then move the issue out of blocked.", name, id)
 	}

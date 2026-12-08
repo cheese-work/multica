@@ -207,17 +207,7 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 	if handoff != nil {
 		rec.enterHandoff(handoff)
 	}
-	hook := &routeCapture{Via: "route", DecisionSource: "human", Caller: caller, OwnerExplicit: ownerGiven, Confidence: pgtype.Float4{Float32: float32(*req.Confidence), Valid: true}}
-	if callerRun != nil {
-		hook.RunStep = callerRun.WorkflowStep.String
-	}
-	if actorType == "agent" {
-		hook.DecisionSource = "agent"
-	}
-	writeCtx = withRouteCapture(withStatusRecord(writeCtx, rec), hook)
-	if actorType == "member" {
-		writeCtx = withMemberRouteOverride(writeCtx)
-	}
+	writeCtx = withStatusRecord(writeCtx, rec)
 
 	next := prev
 	next.AssigneeType, next.AssigneeID = params.AssigneeType, params.AssigneeID
@@ -231,7 +221,6 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 		updated          db.Issue
 		cancelledWakeups []db.AgentTaskQueue
 		outcome          routeRunOutcome
-		observationID    pgtype.UUID
 		eventID          pgtype.UUID
 		runAfter         func()
 		cancelAfter      func()
@@ -327,8 +316,7 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 		}); err != nil {
 			return err
 		}
-		observationID, err = q.GetLatestSystem1RouteObservation(writeCtx, updated.ID)
-		return err
+		return nil
 	})
 	if err != nil {
 		var notConfirmed *service.StopNotConfirmedError
@@ -403,7 +391,7 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 	h.newReadFilter(r).stubDescription(h, updated, &resp)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"issue":          resp,
-		"observation_id": util.UUIDToString(observationID),
+		"observation_id": "",
 		"event_id":       util.UUIDToString(eventID),
 		"run":            outcome,
 	})

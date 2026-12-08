@@ -4195,6 +4195,9 @@ func runIssueRuns(cmd *cobra.Command, args []string) error {
 			completed = completed[:16]
 		}
 		errMsg := strVal(r, "error")
+		if errMsg == "" {
+			errMsg = strVal(r, "wait_reason")
+		}
 		if utf8.RuneCountInString(errMsg) > 50 {
 			runes := []rune(errMsg)
 			errMsg = string(runes[:47]) + "..."

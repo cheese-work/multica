@@ -5,8 +5,11 @@ import (
 	"crypto/rand"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1342,5 +1345,119 @@ func TestChecksWatchSweepRefreshesPendingWatchedPRs(t *testing.T) {
 		if !gotMap[n] {
 			t.Fatalf("checks-watch sweep enqueued %v, missing PR %d", got, n)
 		}
+	}
+}
+
+func TestProcessHeadMismatchFirstChaseUsesShortDelay(t *testing.T) {
+	pool := testDBPool(t)
+	q := db.New(pool)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	pr := seedPRAt(t, pool, q, 7_313_000_010, "short-chase-"+randHex(t), 12, "B")
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM github_pull_request_check_run WHERE pr_id=$1`, pr.ID)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM github_pull_request WHERE id=$1`, pr.ID)
+	})
+
+	var mu sync.Mutex
+	var delays []time.Duration
+	m := NewManager(enabledClient(t), q, pool, nil)
+	m.ctx = ctx
+	m.jitter = func() time.Duration { return 0 }
+	m.afterFunc = func(d time.Duration, _ func()) *time.Timer {
+		mu.Lock()
+		delays = append(delays, d)
+		mu.Unlock()
+		return time.NewTimer(time.Hour)
+	}
+	m.fetch = func(context.Context, *Client, int64, string, string, int32) (*PRSnapshot, error) {
+		return &PRSnapshot{HeadSHA: "A", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", HasChecks: true, RollupState: "FAILURE"}, nil
+	}
+
+	addr := address{InstallationID: pr.InstallationID, Owner: pr.RepoOwner, Repo: pr.RepoName, Number: pr.PrNumber}
+	m.process(ctx, addr)
+	m.process(ctx, addr)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(delays) != 2 {
+		t.Fatalf("recorded %d chase delays %v, want 2", len(delays), delays)
+	}
+	if delays[0] != headMismatchRetry {
+		t.Fatalf("first head-mismatch delay = %s, want %s (not chaseBackoff[0]=%s)", delays[0], headMismatchRetry, defaultChaseBackoff[0])
+	}
+	if delays[1] != defaultChaseBackoff[1] {
+		t.Fatalf("second head-mismatch delay = %s, want %s", delays[1], defaultChaseBackoff[1])
+	}
+}
+
+func TestSweepUndecidedSkipsLowHeadroomInstallationFromRESTHeaders(t *testing.T) {
+	pool := testDBPool(t)
+	q := db.New(pool)
+	ctx := context.Background()
+
+	const lowInstID int64 = 7_313_000_011
+	const okInstID int64 = 7_313_000_012
+	now := time.Unix(1_700_001_000, 0)
+	resetHeader := strconv.FormatInt(now.Add(20*time.Minute).Unix(), 10)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"token":"tok","expires_at":"2099-01-01T00:00:00Z"}`))
+			return
+		}
+		if r.URL.Path == "/repos/low/repo" {
+			w.Header().Set("X-RateLimit-Remaining", "400")
+		} else {
+			w.Header().Set("X-RateLimit-Remaining", "2500")
+		}
+		w.Header().Set("X-RateLimit-Reset", resetHeader)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	c := enabledClient(t)
+	c.apiBase = srv.URL
+	c.httpClient = srv.Client()
+	c.now = func() time.Time { return now }
+
+	if _, err := c.restGet(ctx, lowInstID, "/repos/low/repo"); err != nil {
+		t.Fatalf("restGet lowInst: %v", err)
+	}
+	if _, err := c.restGet(ctx, okInstID, "/repos/ok/repo"); err != nil {
+		t.Fatalf("restGet okInst: %v", err)
+	}
+
+	repo := "headroom-sweep-" + randHex(t)
+	lowPR := seedPRAt(t, pool, q, lowInstID, repo, 1, "head-1")
+	okPR := seedPRAt(t, pool, q, okInstID, repo, 2, "head-2")
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM github_pull_request WHERE id IN ($1, $2)`, lowPR.ID, okPR.ID)
+	})
+	staleAt := now.Add(-20 * time.Minute)
+	if _, err := pool.Exec(ctx, `UPDATE github_pull_request SET snapshot_fetched_at=$1 WHERE id IN ($2, $3)`, staleAt, lowPR.ID, okPR.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewManager(c, q, pool, nil)
+	m.now = func() time.Time { return now }
+	m.sweepAfter = address{InstallationID: lowInstID - 1}
+	m.sweepUndecided(ctx)
+
+	seen := map[int64]bool{}
+	for len(m.queue) > 0 {
+		addr := <-m.queue
+		if addr.Repo == repo {
+			seen[addr.InstallationID] = true
+		}
+	}
+	if seen[lowInstID] {
+		t.Fatalf("sweepUndecided unexpectedly enqueued low-headroom installation %d", lowInstID)
+	}
+	if !seen[okInstID] {
+		t.Fatalf("sweepUndecided did not enqueue healthy-headroom installation %d (seen=%v)", okInstID, seen)
 	}
 }

@@ -59,6 +59,9 @@ func (e *InstallationGoneError) Error() string {
 // the X-RateLimit-Reset header, or a conservative default.
 type RateLimitError struct {
 	RetryAfter time.Duration
+	// Primary is true when X-RateLimit-Remaining reached 0 (core bucket
+	// exhausted until X-RateLimit-Reset), rather than a secondary burst limit.
+	Primary bool
 	// Header is the throttling response's headers, unclamped. Nil when the
 	// error was not built from a response.
 	Header http.Header
@@ -66,6 +69,26 @@ type RateLimitError struct {
 
 func (e *RateLimitError) Error() string {
 	return fmt.Sprintf("github rate limited, retry after %s", e.RetryAfter)
+}
+
+const (
+	enrichCacheTTL     = 60 * time.Second
+	enrichCacheMaxSize = 512
+)
+
+type rateHeadroom struct {
+	remaining int
+	reset     time.Time
+}
+
+type cachedRules struct {
+	expiresAt time.Time
+	required  map[string]bool
+}
+
+type cachedRed struct {
+	expiresAt time.Time
+	red       map[string]bool
 }
 
 // Client is an installation-token-authenticated GitHub API client. A nil
@@ -79,8 +102,11 @@ type Client struct {
 	httpClient *http.Client
 	now        func() time.Time
 
-	mu     sync.Mutex
-	tokens map[int64]cachedToken
+	mu           sync.Mutex
+	tokens       map[int64]cachedToken
+	rateHeadroom map[int64]rateHeadroom
+	rulesCache   map[string]cachedRules
+	redCache     map[string]cachedRed
 	// sf collapses concurrent token mints for the same installation into a
 	// single HTTP call, so the N workers of one installation don't each mint a
 	// token on a cold cache or a simultaneous renew.
@@ -305,15 +331,127 @@ func (client *Client) restDoFull(ctx context.Context, installationID int64, meth
 		return nil, nil, errors.New("github REST: failed to read response")
 	}
 	if isRateLimited(resp, body) {
-		return nil, nil, rateLimitFromResponse(resp, client.now())
+		rl := rateLimitFromResponse(resp, client.now())
+		if rl.Primary {
+			client.recordRateHeadroom(installationID, 0, client.now().Add(rl.RetryAfter))
+		}
+		return nil, nil, rl
 	}
 	if !slices.Contains(okStatus, resp.StatusCode) {
 		return nil, nil, &StatusError{Status: resp.StatusCode}
 	}
+	client.recordResponseRateHeaders(installationID, resp.Header)
 	if len(body) > maxBody {
 		return nil, nil, errors.New("github REST: response exceeds size limit")
 	}
 	return body, resp.Header, nil
+}
+
+func (client *Client) recordResponseRateHeaders(installationID int64, header http.Header) {
+	if client == nil || header == nil {
+		return
+	}
+	remRaw := strings.TrimSpace(header.Get("X-RateLimit-Remaining"))
+	resetRaw := strings.TrimSpace(header.Get("X-RateLimit-Reset"))
+	if remRaw == "" || resetRaw == "" {
+		return
+	}
+	rem, err := strconv.Atoi(remRaw)
+	if err != nil {
+		return
+	}
+	resetUnix, err := strconv.ParseInt(resetRaw, 10, 64)
+	if err != nil {
+		return
+	}
+	client.recordRateHeadroom(installationID, rem, time.Unix(resetUnix, 0))
+}
+
+func (client *Client) recordRateHeadroom(installationID int64, remaining int, reset time.Time) {
+	if client == nil {
+		return
+	}
+	client.mu.Lock()
+	if client.rateHeadroom == nil {
+		client.rateHeadroom = map[int64]rateHeadroom{}
+	}
+	client.rateHeadroom[installationID] = rateHeadroom{remaining: remaining, reset: reset}
+	client.mu.Unlock()
+}
+
+// LowRateHeadroom reports whether the installation's observed GitHub REST core
+// remaining count is below floor before its window reset. Background sweeps
+// yield when true so real-time CI webhooks retain quota.
+func (client *Client) LowRateHeadroom(installationID int64, floor int) bool {
+	if client == nil || floor <= 0 {
+		return false
+	}
+	now := client.now()
+	client.mu.Lock()
+	h, ok := client.rateHeadroom[installationID]
+	client.mu.Unlock()
+	if !ok || !now.Before(h.reset) {
+		return false
+	}
+	return h.remaining < floor
+}
+
+func (client *Client) cachedRequiredRules(key string) (map[string]bool, bool) {
+	if client == nil {
+		return nil, false
+	}
+	now := client.now()
+	client.mu.Lock()
+	entry, ok := client.rulesCache[key]
+	client.mu.Unlock()
+	if !ok || !now.Before(entry.expiresAt) {
+		return nil, false
+	}
+	return entry.required, true
+}
+
+func (client *Client) storeRequiredRules(key string, required map[string]bool) {
+	if client == nil || required == nil {
+		return
+	}
+	now := client.now()
+	client.mu.Lock()
+	if client.rulesCache == nil {
+		client.rulesCache = map[string]cachedRules{}
+	} else if len(client.rulesCache) >= enrichCacheMaxSize {
+		clear(client.rulesCache)
+	}
+	client.rulesCache[key] = cachedRules{expiresAt: now.Add(enrichCacheTTL), required: required}
+	client.mu.Unlock()
+}
+
+func (client *Client) cachedRedContexts(key string) (map[string]bool, bool) {
+	if client == nil {
+		return nil, false
+	}
+	now := client.now()
+	client.mu.Lock()
+	entry, ok := client.redCache[key]
+	client.mu.Unlock()
+	if !ok || !now.Before(entry.expiresAt) {
+		return nil, false
+	}
+	return entry.red, true
+}
+
+func (client *Client) storeRedContexts(key string, red map[string]bool) {
+	if client == nil || red == nil {
+		return
+	}
+	now := client.now()
+	client.mu.Lock()
+	if client.redCache == nil {
+		client.redCache = map[string]cachedRed{}
+	} else if len(client.redCache) >= enrichCacheMaxSize {
+		clear(client.redCache)
+	}
+	client.redCache[key] = cachedRed{expiresAt: now.Add(enrichCacheTTL), red: red}
+	client.mu.Unlock()
 }
 
 func isRateLimited(resp *http.Response, body []byte) bool {
@@ -358,5 +496,6 @@ func rateLimitFromResponse(resp *http.Response, now time.Time) *RateLimitError {
 	if wait > 5*time.Minute {
 		wait = 5 * time.Minute
 	}
-	return &RateLimitError{RetryAfter: wait, Header: resp.Header.Clone()}
+	primary := strings.TrimSpace(resp.Header.Get("X-RateLimit-Remaining")) == "0"
+	return &RateLimitError{RetryAfter: wait, Primary: primary, Header: resp.Header.Clone()}
 }

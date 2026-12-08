@@ -161,9 +161,13 @@ func (s Spec) args(pins []*os.File, bridgeExe string) []string {
 // environ is the exact environment handed to bwrap and, through it, to the
 // command. A non-nil empty slice means "empty", never "inherit".
 func (s Spec) environ() []string {
-	env := make([]string, 0, len(s.Env)+6)
+	env := make([]string, 0, len(s.Env)+8)
+	stripNoProxy := s.EgressSocket != "" || s.CredentialSocket != ""
 	for _, kv := range s.Env {
 		if s.EgressSocket != "" && isProxyVar(kv) {
+			continue
+		}
+		if stripNoProxy && isNoProxyVar(kv) {
 			continue
 		}
 		if s.BrokerSocket != "" && strings.HasPrefix(kv, "MULTICA_BROKER_SOCKET=") {
@@ -172,7 +176,7 @@ func (s Spec) environ() []string {
 		if s.DaemonSocket != "" && strings.HasPrefix(kv, "MULTICA_DAEMON_PORT=") {
 			continue
 		}
-		if s.CredentialSocket != "" && (strings.HasPrefix(kv, "MULTICA_CREDENTIAL_GATEWAY_SOCKET=") || strings.HasPrefix(kv, "ANTHROPIC_BASE_URL=") || strings.HasPrefix(kv, "OPENAI_BASE_URL=") || strings.HasPrefix(strings.ToUpper(kv), "NO_PROXY=")) {
+		if s.CredentialSocket != "" && (strings.HasPrefix(kv, "MULTICA_CREDENTIAL_GATEWAY_SOCKET=") || strings.HasPrefix(kv, "ANTHROPIC_BASE_URL=") || strings.HasPrefix(kv, "OPENAI_BASE_URL=")) {
 			continue
 		}
 		env = append(env, kv)
@@ -194,6 +198,10 @@ func (s Spec) environ() []string {
 			"NO_PROXY=127.0.0.1,localhost", "no_proxy=127.0.0.1,localhost")
 	}
 	return env
+}
+
+func isNoProxyVar(kv string) bool {
+	return strings.HasPrefix(strings.ToUpper(kv), "NO_PROXY=")
 }
 
 func (l *Launcher) validate(spec Spec) error {

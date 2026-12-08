@@ -29,6 +29,7 @@ type providerBreakerResponse struct {
 	OpenedAt      *string  `json:"opened_at"`
 	NextProbeAt   *string  `json:"next_probe_at"`
 	LastSuccessAt *string  `json:"last_success_at"`
+	CanaryTaskID  *string  `json:"canary_task_id"`
 	TripEvidence  []string `json:"trip_evidence"`
 }
 
@@ -78,13 +79,17 @@ func (h *Handler) ListProviderBreakers(w http.ResponseWriter, r *http.Request) {
 			s := timestampToString(row.LastSuccessAt)
 			item.LastSuccessAt = &s
 		}
+		if row.CanaryTaskID.Valid {
+			s := uuidToString(row.CanaryTaskID)
+			item.CanaryTaskID = &s
+		}
 		out = append(out, item)
 	}
 	for _, agent := range agents {
 		if agent.ArchivedAt.Valid || !agent.Model.Valid {
 			continue
 		}
-		provider, ok := service.ResolveModelProvider(agent.Model.String)
+		provider, ok := service.ResolveBreakerProvider(agent.Model.String)
 		if !ok || provider == "unknown" || seen[provider] {
 			continue
 		}
