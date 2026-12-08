@@ -165,7 +165,11 @@ func TestRouteEndpointLeavesHistoricalObservationUntouched(t *testing.T) {
 	if n := c.routeRows(t); n != 1 {
 		t.Fatalf("route rows = %d, want the historical row only", n)
 	}
-	wantReversed(t, c.issueID, false)
+	var reversed bool
+	dbfx.QueryRow(t, `SELECT reversed_at IS NOT NULL FROM system1_observation WHERE kind = 'route' AND subject_id = $1`, c.issueID).Scan(&reversed)
+	if reversed {
+		t.Fatal("historical observation was reversed")
+	}
 }
 
 func TestRouteEndpointRefusesAnExitTheStepDoesNotAllow(t *testing.T) {

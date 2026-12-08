@@ -341,7 +341,7 @@ func (h *Handler) updateIssueWithStatusGuard(ctx context.Context, workspaceID pg
 	var issue, current db.Issue
 	var cancelledWakeups []db.AgentTaskQueue
 	moveGuard := issueMoveGuardFrom(ctx)
-	err := h.runWithIssueStatusGuard(ctx, workspaceID, statusKey, wf != nil || moveGuard != nil || statusRecordFrom(ctx) != nil || routeCaptureFrom(ctx) != nil || memberRouteOverrideArmed(ctx) || len(issueWriteTaint(ctx)) > 0 || ctx.Value(issueWriteExternalReadKey{}) != nil, func(q *db.Queries) error {
+	err := h.runWithIssueStatusGuard(ctx, workspaceID, statusKey, wf != nil || moveGuard != nil || statusRecordFrom(ctx) != nil || len(issueWriteTaint(ctx)) > 0 || ctx.Value(issueWriteExternalReadKey{}) != nil, func(q *db.Queries) error {
 		if err := claimHandoffOperation(ctx, q); err != nil {
 			return err
 		}
@@ -400,12 +400,6 @@ func (h *Handler) writeIssueLocked(ctx context.Context, q *db.Queries, workspace
 		if err := moveGuard(ctx, q, &params); err != nil {
 			return db.Issue{}, current, nil, err
 		}
-	}
-	if err := markMemberRouteOverride(ctx, q, workspaceID, params); err != nil {
-		return db.Issue{}, current, nil, err
-	}
-	if err := captureRouteLabel(ctx, q, params); err != nil {
-		return db.Issue{}, current, nil, err
 	}
 	if err := h.applyDecisionEpisode(ctx, q, workspaceID, wf, &params); err != nil {
 		return db.Issue{}, current, nil, err
@@ -5458,12 +5452,6 @@ func (h *Handler) updateIssueAtomically(ctx context.Context, workspaceID pgtype.
 		}
 	}
 	refreshUntouchedNullableIssueParams(&params, current, rawFields, false)
-	if err := markMemberRouteOverride(ctx, qtx, workspaceID, params); err != nil {
-		return db.Issue{}, current, false, err
-	}
-	if err := captureRouteLabel(ctx, qtx, params); err != nil {
-		return db.Issue{}, current, false, err
-	}
 	if err := h.applyDecisionEpisode(ctx, qtx, workspaceID, wf, &params); err != nil {
 		return db.Issue{}, current, false, err
 	}
@@ -6040,22 +6028,10 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 			armHandoffIntent(statusRec, r, actorType, actorID, existingContext, req.HandoffNote, handed.write)
 		}
 		writeCtx = withStatusRecord(writeCtx, statusRec)
-		// Status-only fallback label (CHE-4439 decision 14): an agent run
-		// leaving the step it works on. The capture decides under the issue
-		// lock whether that step is a routing step.
-		if params.Status.Valid && actorType == "agent" && callerRun != nil && callerRun.WorkflowStep.String != "" {
-			writeCtx = withRouteCapture(writeCtx, &routeCapture{
-				Via: "status", DecisionSource: "agent", Fallback: true,
-				Caller: workflowCaller{run: callerRun, agent: true}, RunStep: callerRun.WorkflowStep.String,
-			})
-		}
 	}
 	if commentSeed != nil && statusRec == nil {
 		writeErrorCode(w, http.StatusConflict, "handoff_comment_unsupported_move", "handoff_comment cannot ride a duplicate-mark move")
 		return
-	}
-	if actorType == "member" {
-		writeCtx = withMemberRouteOverride(writeCtx)
 	}
 	// The response of this write. The receipt stores the same response in the
 	// move's transaction (CHE-5491), so a retry returns the whole first response.
