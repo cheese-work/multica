@@ -2465,7 +2465,7 @@ func (h *Handler) triggerPRRefreshFromCIEvent(ctx context.Context, body []byte) 
 		if watched[number] {
 			h.PRRefresh.EnqueuePriority(installationID, owner, repo, number)
 		} else {
-			h.PRRefresh.Enqueue(installationID, owner, repo, number)
+			h.PRRefresh.EnqueueCI(installationID, owner, repo, number, completed)
 		}
 	}
 }
