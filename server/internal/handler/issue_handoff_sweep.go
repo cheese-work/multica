@@ -39,8 +39,11 @@ func (h *Handler) RunHandoffIntentSweeper(ctx context.Context) {
 	}
 }
 
-// SweepHandoffIntents recovers every due pending intent once.
+// SweepHandoffIntents recovers every due pending intent once and advances
+// active continuation-recovery transport/terminal monitoring rows.
 func (h *Handler) SweepHandoffIntents(ctx context.Context, now time.Time) {
+	h.sweepRecoveryHandoffIntents(ctx, now)
+	h.sweepRecoveryMonitors(ctx, now)
 	claimed, err := h.Queries.ClaimDueHandoffDispatches(ctx, db.ClaimDueHandoffDispatchesParams{
 		Now:           pgtype.Timestamptz{Time: now, Valid: true},
 		CreatedBefore: pgtype.Timestamptz{Time: now.Add(-handoffSweepMinAge), Valid: true},

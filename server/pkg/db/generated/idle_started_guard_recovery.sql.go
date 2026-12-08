@@ -120,6 +120,225 @@ func (q *Queries) GetLatestRecoverySourceTask(ctx context.Context, issueID pgtyp
 	return i, err
 }
 
+const getRecoveryContinuationState = `-- name: GetRecoveryContinuationState :one
+WITH RECURSIVE recovery_tasks(task_id) AS (
+    SELECT t.id
+    FROM agent_task_queue t
+    LEFT JOIN issue_handoff_dispatch d ON d.id = t.handoff_dispatch_id
+    WHERE t.issue_id = $6::uuid
+      AND (
+        t.id = $7::uuid
+        OR t.is_leader_task IS TRUE
+        OR d.handoff_write = 'watchdog:recover'
+      )
+    UNION
+    SELECT d.task_id
+    FROM recovery_tasks rt
+    JOIN issue_handoff_dispatch d
+      ON d.issue_id = $6::uuid
+     AND d.source_task_id = rt.task_id
+     AND d.task_id IS NOT NULL
+)
+SELECT
+  EXISTS (
+    SELECT 1 FROM agent_task_queue t
+    WHERE t.issue_id = i.id
+      AND t.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
+  )::boolean AS has_active_task,
+  EXISTS (
+    SELECT 1 FROM issue_wakeup w
+    WHERE w.issue_id = i.id AND w.enabled AND w.paused_reason IS NULL
+      AND (
+        (w.system_rule IS NULL AND w.kind IN ('at', 'every', 'cron') AND w.next_fire_at IS NOT NULL)
+        OR (w.system_rule IS NULL AND w.kind = 'event' AND w.condition IS NULL
+            AND (
+              (w.filter_actor_type IN ('agent', 'member')
+                AND EXISTS (SELECT 1 FROM unnest(w.event_types) e WHERE e NOT LIKE 'task.%'))
+              OR (w.filter_actor_type IS NULL
+                AND EXISTS (SELECT 1 FROM unnest(w.event_types) e WHERE e NOT LIKE 'comment.%' AND e NOT LIKE 'task.%'))
+              OR ((w.filter_actor_type IS NULL OR w.filter_actor_type = 'agent')
+                AND EXISTS (SELECT 1 FROM unnest(w.event_types) e WHERE e LIKE 'task.%')
+                AND EXISTS (
+                  SELECT 1 FROM agent_task_queue t
+                  WHERE t.issue_id = i.id
+                    AND t.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
+                    AND (w.filter_task_id IS NULL OR t.id = w.filter_task_id)
+                ))
+            ))
+        OR (w.system_rule IS NULL AND w.condition ->> 'type' IN ('children_done', 'pull_request', 'github_run', 'other_issue'))
+      )
+  )::boolean AS has_live_wakeup,
+  COALESCE(
+    (SELECT c.author_type = 'agent' AND c.content LIKE '%mention://member/%'
+     FROM comment c
+     WHERE c.issue_id = i.id AND c.deleted_at IS NULL AND c.author_type <> 'system'
+     ORDER BY c.created_at DESC, c.id DESC LIMIT 1),
+    false
+  )::boolean AS has_human_wait,
+  EXISTS (
+    SELECT 1 FROM issue child
+    WHERE child.parent_issue_id = i.id AND child.status NOT IN ('done', 'cancelled')
+      AND NOT EXISTS (
+        SELECT 1 FROM issue_status s
+        WHERE s.workspace_id = child.workspace_id AND s.key = child.status AND s.category IN ('done', 'closed'))
+  )::boolean AS has_open_child,
+  EXISTS (
+    SELECT 1 FROM issue_pull_request ip JOIN github_pull_request p ON p.id = ip.pull_request_id
+    WHERE ip.issue_id = i.id AND p.state IN ('open', 'draft') AND p.checks_rollup_state = 'PENDING'
+  )::boolean AS has_pending_pr,
+  EXISTS (
+    SELECT 1 FROM decision_request r
+    WHERE r.issue_id = i.id AND r.status = 'open' AND r.created_at > now() - interval '72 hours'
+      AND NOT EXISTS (SELECT 1 FROM issue_decision_park d WHERE d.issue_id = i.id)
+  )::boolean AS has_open_decision,
+  EXISTS (
+    SELECT 1 FROM project p
+    WHERE p.id = i.project_id AND p.workspace_id = i.workspace_id
+      AND p.status IN ('paused', 'cancelled', 'completed')
+  )::boolean AS project_stopped,
+  COALESCE(
+    COALESCE(i.description, '') LIKE $1::text
+    OR COALESCE(i.metadata ->> 'delivery_stop', '') = 'stopped'
+    OR COALESCE(i.metadata -> 'delivery_stop' ->> 'state', '') = 'stopped'
+    OR EXISTS (
+      SELECT 1 FROM issue p
+      WHERE p.id = i.parent_issue_id
+        AND (COALESCE(p.metadata ->> 'delivery_stop', '') = 'stopped'
+             OR COALESCE(p.metadata -> 'delivery_stop' ->> 'state', '') = 'stopped')
+    ),
+    false
+  )::boolean AS self_or_parent_stopped,
+  NULLIF(GREATEST(
+    COALESCE((
+      SELECT max(c.created_at) FROM comment c
+      WHERE c.issue_id = i.id
+        AND c.deleted_at IS NULL
+        AND c.author_type IN ('member', 'agent')
+        AND c.created_at > $2::timestamptz
+        AND (c.source_task_id IS NULL OR c.source_task_id NOT IN (SELECT task_id FROM recovery_tasks))
+        AND NOT (
+          c.author_type = 'agent'
+          AND c.source_task_id IS NULL
+          AND $3::uuid IS NOT NULL
+          AND c.author_id = $3::uuid
+          AND $4::timestamptz IS NOT NULL
+          AND c.created_at >= $4::timestamptz
+          AND ($5::timestamptz IS NULL OR c.created_at <= $5::timestamptz)
+        )
+    ), '-infinity'::timestamptz),
+    COALESCE((
+      SELECT max(GREATEST(t.created_at, t.completed_at)) FROM agent_task_queue t
+      WHERE t.issue_id = i.id
+        AND t.id NOT IN (SELECT task_id FROM recovery_tasks)
+        AND NOT (t.status = 'cancelled' AND t.dispatched_at IS NULL AND t.started_at IS NULL)
+        AND COALESCE(t.completed_at, t.created_at) > $2::timestamptz
+    ), '-infinity'::timestamptz),
+    COALESCE((
+      SELECT max(a.created_at) FROM activity_log a
+      WHERE a.issue_id = i.id
+        AND a.actor_type IN ('member', 'agent')
+        AND a.action <> 'workflow_role'
+        AND a.created_at > $2::timestamptz
+        AND COALESCE(a.details->'trigger'->'cause'->>'kind', '') NOT IN (
+          'idle_guard_recovery', 'idle_guard_recovery_hold', 'watchdog', 'step_watchdog_budget', 'workflow_remap', 'ci_advance'
+        )
+    ), '-infinity'::timestamptz)
+  ), '-infinity'::timestamptz)::timestamptz AS last_ordinary_progress_at,
+  (
+    SELECT max(t.completed_at) FROM agent_task_queue t
+    WHERE t.issue_id = i.id
+      AND t.status IN ('completed', 'failed', 'cancelled')
+      AND t.completed_at IS NOT NULL
+      AND t.completed_at > $2::timestamptz
+      AND t.id NOT IN (SELECT task_id FROM recovery_tasks)
+  )::timestamptz AS latest_non_recovery_task_ended_at
+FROM issue i
+WHERE i.id = $6::uuid
+`
+
+type GetRecoveryContinuationStateParams struct {
+	StopPrefix              string             `json:"stop_prefix"`
+	AfterTs                 pgtype.Timestamptz `json:"after_ts"`
+	RecoveryAgentID         pgtype.UUID        `json:"recovery_agent_id"`
+	RecoveryTaskStartedAt   pgtype.Timestamptz `json:"recovery_task_started_at"`
+	RecoveryTaskCompletedAt pgtype.Timestamptz `json:"recovery_task_completed_at"`
+	IssueID                 pgtype.UUID        `json:"issue_id"`
+	RecoveryTaskID          pgtype.UUID        `json:"recovery_task_id"`
+}
+
+type GetRecoveryContinuationStateRow struct {
+	HasActiveTask                bool               `json:"has_active_task"`
+	HasLiveWakeup                bool               `json:"has_live_wakeup"`
+	HasHumanWait                 bool               `json:"has_human_wait"`
+	HasOpenChild                 bool               `json:"has_open_child"`
+	HasPendingPr                 bool               `json:"has_pending_pr"`
+	HasOpenDecision              bool               `json:"has_open_decision"`
+	ProjectStopped               bool               `json:"project_stopped"`
+	SelfOrParentStopped          bool               `json:"self_or_parent_stopped"`
+	LastOrdinaryProgressAt       pgtype.Timestamptz `json:"last_ordinary_progress_at"`
+	LatestNonRecoveryTaskEndedAt pgtype.Timestamptz `json:"latest_non_recovery_task_ended_at"`
+}
+
+// Evaluates genuine live continuations, stops, and independent ordinary progress
+// on an issue while excluding recovery-owned tasks, output/fallback comments,
+// automatic transitions, and transport/notice descendants.
+func (q *Queries) GetRecoveryContinuationState(ctx context.Context, arg GetRecoveryContinuationStateParams) (GetRecoveryContinuationStateRow, error) {
+	row := q.db.QueryRow(ctx, getRecoveryContinuationState,
+		arg.StopPrefix,
+		arg.AfterTs,
+		arg.RecoveryAgentID,
+		arg.RecoveryTaskStartedAt,
+		arg.RecoveryTaskCompletedAt,
+		arg.IssueID,
+		arg.RecoveryTaskID,
+	)
+	var i GetRecoveryContinuationStateRow
+	err := row.Scan(
+		&i.HasActiveTask,
+		&i.HasLiveWakeup,
+		&i.HasHumanWait,
+		&i.HasOpenChild,
+		&i.HasPendingPr,
+		&i.HasOpenDecision,
+		&i.ProjectStopped,
+		&i.SelfOrParentStopped,
+		&i.LastOrdinaryProgressAt,
+		&i.LatestNonRecoveryTaskEndedAt,
+	)
+	return i, err
+}
+
+const getStepWatchdogRecoveryByIntentID = `-- name: GetStepWatchdogRecoveryByIntentID :one
+SELECT id, workspace_id, issue_id, occurrence_key, action, outcome, details, created_at
+FROM issue_step_watchdog_action
+WHERE issue_id = $1
+  AND action = 'recover'
+  AND details->>'protocol' = 'idle_guard_recovery_v1'
+  AND details->>'intent_id' = $2::text
+LIMIT 1
+`
+
+type GetStepWatchdogRecoveryByIntentIDParams struct {
+	IssueID  pgtype.UUID `json:"issue_id"`
+	IntentID string      `json:"intent_id"`
+}
+
+func (q *Queries) GetStepWatchdogRecoveryByIntentID(ctx context.Context, arg GetStepWatchdogRecoveryByIntentIDParams) (IssueStepWatchdogAction, error) {
+	row := q.db.QueryRow(ctx, getStepWatchdogRecoveryByIntentID, arg.IssueID, arg.IntentID)
+	var i IssueStepWatchdogAction
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.IssueID,
+		&i.OccurrenceKey,
+		&i.Action,
+		&i.Outcome,
+		&i.Details,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const listIssueStepWatchdogActionsForIssue = `-- name: ListIssueStepWatchdogActionsForIssue :many
 SELECT id, workspace_id, issue_id, occurrence_key, action, outcome, details, created_at
 FROM issue_step_watchdog_action
@@ -167,6 +386,58 @@ FOR UPDATE
 // Serializes recovery claimers against historical suppression rows and prior recover claims.
 func (q *Queries) ListIssueStepWatchdogActionsForUpdate(ctx context.Context, issueID pgtype.UUID) ([]IssueStepWatchdogAction, error) {
 	rows, err := q.db.Query(ctx, listIssueStepWatchdogActionsForUpdate, issueID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []IssueStepWatchdogAction{}
+	for rows.Next() {
+		var i IssueStepWatchdogAction
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.IssueID,
+			&i.OccurrenceKey,
+			&i.Action,
+			&i.Outcome,
+			&i.Details,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMonitoredStepWatchdogRecoveries = `-- name: ListMonitoredStepWatchdogRecoveries :many
+SELECT id, workspace_id, issue_id, occurrence_key, action, outcome, details, created_at
+FROM issue_step_watchdog_action
+WHERE action = 'recover'
+  AND details->>'protocol' = 'idle_guard_recovery_v1'
+  AND outcome IN ('claimed', 'monitoring_task')
+  AND (
+    $1::timestamptz IS NULL
+    OR (created_at, id) > ($1::timestamptz, $2::uuid)
+  )
+ORDER BY created_at ASC, id ASC
+LIMIT $3
+`
+
+type ListMonitoredStepWatchdogRecoveriesParams struct {
+	AfterCreatedAt pgtype.Timestamptz `json:"after_created_at"`
+	AfterID        pgtype.UUID        `json:"after_id"`
+	BatchSize      int32              `json:"batch_size"`
+}
+
+// Protocol-only active recovery rows (claimed or monitoring_task) backed by
+// issue_step_watchdog_action_recovery_monitor_idx. Keyset pagination avoids
+// scanning historical rows or notice debt.
+func (q *Queries) ListMonitoredStepWatchdogRecoveries(ctx context.Context, arg ListMonitoredStepWatchdogRecoveriesParams) ([]IssueStepWatchdogAction, error) {
+	rows, err := q.db.Query(ctx, listMonitoredStepWatchdogRecoveries, arg.AfterCreatedAt, arg.AfterID, arg.BatchSize)
 	if err != nil {
 		return nil, err
 	}
