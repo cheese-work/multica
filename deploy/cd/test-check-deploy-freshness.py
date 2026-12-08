@@ -139,6 +139,9 @@ class RerunTest(unittest.TestCase):
     def test_failed_first_attempt_is_rerun_once(self):
         self.assertEqual(fresh.rerun_id([qual("failure")]), 10)
 
+    def test_cancelled_first_attempt_at_tip_is_rerun_once(self):
+        self.assertEqual(fresh.rerun_id([qual("cancelled")]), 10)
+
     def test_second_attempt_failure_is_not_rerun_again(self):
         self.assertIsNone(fresh.rerun_id([qual("failure", attempt=2)]))
 
@@ -148,8 +151,8 @@ class RerunTest(unittest.TestCase):
         self.assertIsNone(fresh.rerun_id([old, new]))
         self.assertIsNone(fresh.rerun_id([new, old]))
 
-    def test_success_running_and_cancelled_are_not_rerun(self):
-        for conclusion in ("success", None, "cancelled", "skipped"):
+    def test_success_running_and_skipped_are_not_rerun(self):
+        for conclusion in ("success", None, "skipped"):
             self.assertIsNone(fresh.rerun_id([qual(conclusion)]), conclusion)
 
     def test_no_qualification_run_is_not_rerun(self):
@@ -363,7 +366,7 @@ class FailurePathTest(AlarmCase):
         rc, out, seen = self.run_main(qual_runs=[qual("failure")], deploy_runs=runs, commits=[commit_at(SHA, at(11, 30))], now=at(12, 0),
                                       schedule_runs=[], dispatch_fails=False)
         self.assertEqual(self.dispatches(seen), [self.DISPATCH])
-        self.assertEqual(self.reruns(seen), [("run", "rerun", "10", "--failed", "-R", REPO)])
+        self.assertEqual(self.reruns(seen), [("run", "rerun", "10", "-R", REPO)])
         self.assertIn("::error::rule 2 could not read deploy receipts: ", out)
         self.assertIn("HTTP 500", out)
         self.assertEqual(rc, 1)
@@ -403,7 +406,7 @@ class MainTest(AlarmCase):
     def test_failed_build_is_rerun_once_and_not_yet_alerted(self):
         rc, out, seen = self.run_main([qual("failure")], [], 30)
         self.assertEqual(rc, 0)
-        self.assertEqual(self.reruns(seen), [("run", "rerun", "10", "--failed", "-R", REPO)])
+        self.assertEqual(self.reruns(seen), [("run", "rerun", "10", "-R", REPO)])
 
     def test_second_attempt_failure_after_the_deadline_alerts_with_run_url_and_first_error(self):
         rc, out, seen = self.run_main([qual("failure", attempt=2)], [], 420)
@@ -472,7 +475,7 @@ class MainTest(AlarmCase):
         rc, out, seen = self.run_main([qual("failure")], [], 30, schedule_runs=[], dispatch_fails=True)
         self.assertEqual(rc, 1)
         self.assertIn("backup dispatch failed", out)
-        self.assertEqual(self.reruns(seen), [("run", "rerun", "10", "--failed", "-R", REPO)])
+        self.assertEqual(self.reruns(seen), [("run", "rerun", "10", "-R", REPO)])
 
 
 class LiveTest(AlarmCase):
