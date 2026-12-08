@@ -465,6 +465,85 @@ func (q *Queries) InvalidateOpenGitHubPRMergeStateOnBase(ctx context.Context, ar
 	return items, nil
 }
 
+const listChecksWatchedGitHubPRNumbers = `-- name: ListChecksWatchedGitHubPRNumbers :many
+WITH watched_issue_prs AS (
+    SELECT ipr.pull_request_id AS pr_id
+    FROM issue_wakeup AS w
+    JOIN issue_pull_request AS ipr ON ipr.issue_id = w.issue_id
+    WHERE w.enabled
+      AND w.condition->>'type' = 'pull_request'
+      AND w.condition->>'event' = 'checks_finished'
+),
+watched_chat_prs AS (
+    SELECT pr.id AS pr_id
+    FROM chat_wakeup AS cw
+    JOIN github_pull_request AS pr
+      ON pr.workspace_id = cw.workspace_id
+     AND lower(pr.repo_owner) = lower(split_part(cw.condition->>'repo', '/', 1))
+     AND lower(pr.repo_name) = lower(split_part(cw.condition->>'repo', '/', 2))
+     AND pr.pr_number = CASE
+         WHEN COALESCE(cw.condition->>'number', '') ~ '^[0-9]{1,9}$' THEN (cw.condition->>'number')::INTEGER
+     END
+    WHERE cw.status = 'active'
+      AND cw.kind = 'condition'
+      AND cw.condition->>'type' = 'pull_request'
+      AND cw.condition->>'event' = 'checks_finished'
+)
+SELECT DISTINCT pr.pr_number
+FROM github_pull_request AS pr
+WHERE pr.installation_id = $1
+  AND pr.repo_owner = $2
+  AND pr.repo_name = $3
+  AND pr.pr_number = ANY($4::INTEGER[])
+  AND pr.state <> 'closed'
+  AND (
+      pr.id IN (SELECT pr_id FROM watched_issue_prs)
+      OR pr.id IN (SELECT pr_id FROM watched_chat_prs)
+  )
+  AND EXISTS (
+      SELECT 1
+      FROM workspace w
+      WHERE w.id = pr.workspace_id
+        AND (w.settings ->> 'github_enabled') IS DISTINCT FROM 'false'
+  )
+`
+
+type ListChecksWatchedGitHubPRNumbersParams struct {
+	InstallationID int64   `json:"installation_id"`
+	RepoOwner      string  `json:"repo_owner"`
+	RepoName       string  `json:"repo_name"`
+	PrNumbers      []int32 `json:"pr_numbers"`
+}
+
+// Returns the subset of pr_numbers in one repository that are currently watched
+// by an enabled "checks finished" wakeup (issue or chat), so CI completion
+// webhooks can prioritize and refresh them even while installation background
+// sweeps are rate-limit paused.
+func (q *Queries) ListChecksWatchedGitHubPRNumbers(ctx context.Context, arg ListChecksWatchedGitHubPRNumbersParams) ([]int32, error) {
+	rows, err := q.db.Query(ctx, listChecksWatchedGitHubPRNumbers,
+		arg.InstallationID,
+		arg.RepoOwner,
+		arg.RepoName,
+		arg.PrNumbers,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int32{}
+	for rows.Next() {
+		var pr_number int32
+		if err := rows.Scan(&pr_number); err != nil {
+			return nil, err
+		}
+		items = append(items, pr_number)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listConflictWatchedGitHubPRNumbersInRepo = `-- name: ListConflictWatchedGitHubPRNumbersInRepo :many
 SELECT DISTINCT pr.pr_number
 FROM issue_pull_request AS ipr

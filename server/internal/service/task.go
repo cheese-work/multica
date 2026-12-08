@@ -81,6 +81,9 @@ type TaskService struct {
 	ReadSelector *dbreader.Selector
 	// PRSnapshotsEnabled reports whether the server can refresh GitHub check snapshots.
 	PRSnapshotsEnabled bool
+	// PRSnapshotRateLimitUntil reports whether GitHub snapshot refreshes for
+	// installationID are currently paused until a deadline.
+	PRSnapshotRateLimitUntil func(installationID int64) (time.Time, bool)
 	// MergeFacts is the facts source every wakeup service built on this task
 	// service reads when it judges a merge_eligibility candidate, so the claim
 	// and start checks in the daemon handler see what the scheduler saw.
