@@ -679,7 +679,7 @@ func TestSetIssueWorkflowAgentNonWideningSucceedsAndAudits(t *testing.T) {
 		}
 	})
 
-	// CHE-11864 R1 F1: runtime-owner (workspace admin) task_token is the live X99 production path.
+	// CHE-11864 R1 F1: a runtime-owner (workspace admin) task_token is the common production path.
 	t.Run("admin-owned task_token binds approved non-widening workflow without card and preserves balance", func(t *testing.T) {
 		issueID := dbfx.Issue(t, "admin agent pilot "+workflowTestSuffix(), testutil.Cols{
 			"project_id": f.projectID, "status": "in_progress",
