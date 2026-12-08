@@ -2,21 +2,20 @@
 name: Post-deploy agent adoption
 
 # CHE-11713: durable post-deploy + daily catch-up adoption trigger.
-# Runs only default-branch code (workflow_run after a successful CD deploy to C00 on main,
-# daily 09:00 ICT catch-up schedule, or manual workflow_dispatch), keeping cd-deploy.yml
-# deploy authorization and suspension gates untouched.
+# Runs default-branch code 30 minutes after each scheduled deploy slot (00:47 and 12:47 ICT,
+# after the 00:17 / 12:17 ICT deploy + 15-minute readback window), at 09:00 ICT daily catch-up,
+# or via manual workflow_dispatch. Uses schedule triggers (no workflow_run cascade, CHE-4385)
+# and keeps cd-deploy.yml deploy authorization and suspension gates untouched.
+# Stays inert until ADOPTION_RUNNER_LABELS names a tailnet-connected runner that can reach C00.
 #
 # Idempotency: concurrency group `agent-adoption-daily` never cancels an in-progress run,
 # and `scripts/agent-adoption.mjs daily` checks C00 /readyz + /api/config against the
 # checkpoint marker in the newest `Agent adoption: C00 deploy <sha>` issue before and
-# immediately prior to creation, so retries and overlapping triggers never open duplicates.
+# immediately prior to creation, so retries and no-op windows never open duplicates.
 
 on:
-  workflow_run:
-    workflows: ["CD deploy to C00"]
-    types: [completed]
-    branches: [main]
   schedule:
+    - cron: "47 5,17 * * *"
     - cron: "0 2 * * *"
   workflow_dispatch:
     inputs:
@@ -34,10 +33,6 @@ concurrency:
 
 jobs:
   adoption:
-    if: >-
-      github.event_name == 'workflow_dispatch'
-      || github.event_name == 'schedule'
-      || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
     runs-on: ${{ fromJSON(vars.ADOPTION_RUNNER_LABELS || '["ubuntu-24.04"]') }}
     timeout-minutes: 15
     environment: ci-app-token
