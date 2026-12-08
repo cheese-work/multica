@@ -608,6 +608,14 @@ func TestValidateSettingsPatchValueRunCuttingModes(test *testing.T) {
 		{"wakeup_live_join", `{"mode":"block"}`, false},
 		{"wakeup_live_join", `{"mode":"on"}`, true},
 		{"wakeup_live_join", `"block"`, true},
+		{"auto_advance_in_review", `{"mode":"off"}`, false},
+		{"auto_advance_in_review", `{"mode":"warn"}`, false},
+		{"auto_advance_in_review", `{"mode":"block"}`, false},
+		{"auto_advance_in_review", `{"mode":"bogus"}`, true},
+		{"merged_auto_close", `{"mode":"off"}`, false},
+		{"merged_auto_close", `{"mode":"warn"}`, false},
+		{"merged_auto_close", `{"mode":"block"}`, false},
+		{"merged_auto_close", `{"mode":"block","extra":1}`, true},
 		{"blocked_run_skip", `{"mode":"block","extra":1}`, true},
 	} {
 		err := validateSettingsPatchValue(tc.key, json.RawMessage(tc.value))

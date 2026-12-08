@@ -2479,10 +2479,7 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 	}
 	if comment.AuthorType == "agent" {
 		if word, head, ok := service.ParseVerdict(comment.Content); ok && word == "PASS" && head != "" {
-			if h.autoAdvanceIssueToInReviewOnPassComment(r.Context(), issue, head) {
-				writeJSON(w, http.StatusCreated, resp)
-				return
-			}
+			h.autoAdvanceIssueToInReviewOnPassComment(r.Context(), issue, head)
 		}
 	}
 	originatorUserID := h.invokeOriginatorFromRequest(r, authorType, authorID)

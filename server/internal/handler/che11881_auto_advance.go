@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/decisionaction"
 	"github.com/multica-ai/multica/server/internal/issuestatus"
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
 	"github.com/multica-ai/multica/server/internal/service"
@@ -25,7 +26,58 @@ import (
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
-const statusInReview = "in_review"
+const (
+	statusInReview                   = "in_review"
+	settingAutoAdvanceInReview       = "auto_advance_in_review"
+	settingMergedAutoClose           = "merged_auto_close"
+	activityAutoAdvanceInReviewWould = "auto_advance_in_review_would_advance"
+)
+
+func validateAutoAdvanceAndMergedAutoCloseSettings(value any) error {
+	settings, ok := value.(map[string]any)
+	if !ok {
+		return nil
+	}
+	for _, key := range []string{settingAutoAdvanceInReview, settingMergedAutoClose} {
+		rawVal, exists := settings[key]
+		if !exists || rawVal == nil {
+			continue
+		}
+		encoded, err := json.Marshal(rawVal)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		if err := decisionaction.ValidateModeSetting(key, encoded); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (h *Handler) workspaceAutomationMode(ctx context.Context, workspaceID pgtype.UUID, key string) string {
+	ws, err := h.Queries.GetWorkspace(ctx, workspaceID)
+	if err != nil {
+		return "off"
+	}
+	if len(ws.Settings) == 0 {
+		return "block"
+	}
+	var settings map[string]json.RawMessage
+	if json.Unmarshal(ws.Settings, &settings) != nil {
+		return "off"
+	}
+	raw, set := settings[key]
+	if !set || len(raw) == 0 || string(raw) == "null" {
+		return "block"
+	}
+	var setting struct {
+		Mode string `json:"mode"`
+	}
+	if json.Unmarshal(raw, &setting) != nil || (setting.Mode != "off" && setting.Mode != "warn" && setting.Mode != "block") {
+		return "off"
+	}
+	return setting.Mode
+}
 
 // ── Part A: Server Auto-Advance to in_review ────────────────────────────────
 
@@ -102,6 +154,10 @@ func (h *Handler) autoAdvanceIssueToInReview(ctx context.Context, issueID pgtype
 	if err != nil || issue.TriageState.Valid || (!issue.ProjectID.Valid && !issue.WorkflowID.Valid) {
 		return false
 	}
+	mode := h.workspaceAutomationMode(ctx, issue.WorkspaceID, settingAutoAdvanceInReview)
+	if mode == "off" {
+		return false
+	}
 	if issue.ProjectID.Valid {
 		projStatus, err := h.Queries.GetIssueProjectStatus(ctx, issue.ID)
 		if err != nil || service.ProjectInactive(projStatus) {
@@ -152,6 +208,14 @@ func (h *Handler) autoAdvanceIssueToInReview(ctx context.Context, issueID pgtype
 
 	verdictCommentID, ok := h.verifiedCrossLabPassOnHead(ctx, issue, pr, headSHA)
 	if !ok {
+		return false
+	}
+	if mode == "warn" {
+		h.recordActivityJSON(ctx, issue.ID, "system", "", activityAutoAdvanceInReviewWould, map[string]any{
+			"head_sha":   headSHA,
+			"verdict_id": verdictCommentID,
+			"pr_number":  pr.PrNumber,
+		})
 		return false
 	}
 
@@ -405,9 +469,11 @@ func (h *Handler) verifiedCrossLabPassOnHead(ctx context.Context, issue db.Issue
 	if err != nil || breaks > 0 {
 		return "", false
 	}
-	// If the latest verdict activity row is not a clean PASS (e.g. carries P0/P1 or is CHANGES), fail closed.
+	// If a newer verdict activity row was written at or after verdictAt and is not a
+	// clean PASS (e.g. carries P0/P1 or is CHANGES), fail closed. Ignore verdict rows
+	// older than verdictAt (round-1 CHANGES rows before round-2 PASS comment).
 	verdict, err := qtx.GetLatestIssueVerdict(ctx, issue.ID)
-	if err == nil {
+	if err == nil && verdict.CreatedAt.Valid && !verdict.CreatedAt.Time.Before(verdictAt) {
 		if verdict.Action != activityPassed {
 			return "", false
 		}
@@ -425,7 +491,7 @@ func (h *Handler) verifiedCrossLabPassOnHead(ctx context.Context, issue db.Issue
 				}
 			}
 		}
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+	} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", false
 	}
 	return commentID, true
@@ -930,6 +996,10 @@ func (h *Handler) tryAutoCloseMergedIssue(ctx context.Context, issue db.Issue, d
 	if h.autoCloseMode(ctx, issue.WorkspaceID) == "off" {
 		return false, nil
 	}
+	mode := h.workspaceAutomationMode(ctx, issue.WorkspaceID, settingMergedAutoClose)
+	if mode == "off" {
+		return false, nil
+	}
 	def, err := h.issueWorkflowDef(ctx, issue)
 	if err != nil || def == nil || !def.Has(issuestatus.Done) {
 		return false, err
@@ -941,6 +1011,13 @@ func (h *Handler) tryAutoCloseMergedIssue(ctx context.Context, issue db.Issue, d
 	ok, err := h.canAutoCloseMergedIssue(ctx, h.DB, h.Queries, issue)
 	if err != nil || !ok {
 		return false, err
+	}
+	if mode == "warn" {
+		h.recordReviewActivity(ctx, issue.ID, "system", "", activityAutoCloseWould, map[string]string{
+			"predicates": "prs_merged_into_default,no_open_child,no_post_merge_work",
+			"source":     settingMergedAutoClose,
+		})
+		return false, nil
 	}
 
 	receiptText := h.formatMergedAutoCloseReceipt(ctx, h.DB, issue.ID, d.PRs)

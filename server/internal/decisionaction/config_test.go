@@ -71,6 +71,8 @@ func TestCheckConfigChangeDeniesByDefault(t *testing.T) {
 		{"decision ask park", "workspace.settings", []string{"decision_ask_park"}, false},
 		{"design card guard", "workspace.settings", []string{"design_card_guard"}, false},
 		{"auto close mode", "workspace.settings", []string{"auto_close"}, false},
+		{"auto advance in review mode", "workspace.settings", []string{"auto_advance_in_review"}, false},
+		{"merged auto close mode", "workspace.settings", []string{"merged_auto_close"}, false},
 		{"blocked run skip mode", "workspace.settings", []string{"blocked_run_skip"}, false},
 		{"run guard mode", "workspace.settings", []string{"run_guard"}, false},
 		{"run budget mode", "workspace.settings", []string{"run_budget"}, false},
