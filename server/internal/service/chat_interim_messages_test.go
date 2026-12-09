@@ -333,4 +333,26 @@ func TestWriteChatCompletionOutcomeDeduplicatesMultiSubturnConcatenatedOutput(t 
 		f.complete(t, first+"\n\n"+second+"\n\n"+third)
 		f.wantRows(t, first, second, third)
 	})
+
+	t.Run("single live-published block replaced by matching completion output", func(t *testing.T) {
+		f := newInterimFixture(t)
+		f.addSteps(t,
+			interimStep{"text", "Done."},
+			interimStep{"tool_use", ""},
+		)
+		if err := f.svc.PublishChatInterimMessages(f.ctx, f.task); err != nil {
+			t.Fatalf("PublishChatInterimMessages: %v", err)
+		}
+		f.wantRows(t, "Done.")
+
+		f.complete(t, "Done.")
+		f.wantRows(t, "Done.")
+
+		var taskIDSet bool
+		if err := f.pool.QueryRow(f.ctx, `
+			SELECT task_id = $2 FROM chat_message
+			WHERE chat_session_id = $1 AND role = 'assistant'`, f.chatSessionID, f.taskID).Scan(&taskIDSet); err != nil || !taskIDSet {
+			t.Fatalf("expected remaining assistant row to be the task-bound completion row (taskIDSet=%v, err=%v)", taskIDSet, err)
+		}
+	})
 }
