@@ -58,3 +58,14 @@ test("synthetic policy: real and clean synthetic workflows return 0 hits, and se
     { file: "post-deploy-adoption.yml", line: 10, id: "synth-person" },
   ]);
 });
+
+test("CHE-12047: adoption job reads GitHub with its own pull-requests read grant and a budget-checked token, not the exhausted App token", () => {
+  const text = readFileSync(workflowUrl, "utf8");
+  const adoption = text.slice(text.indexOf("\n  adoption:\n"));
+  assert.match(adoption, /\n    permissions:\n      contents: read\n      pull-requests: read\n/);
+  assert.match(adoption, /-\s*name:\s*Pick GitHub read token[\s\S]*?run:\s*bash deploy\/cd\/pick-api-token\.sh/);
+  assert.match(adoption, /APP_TOKEN:\s*\$\{\{\s*steps\.app\.outputs\.token\s*\}\}/);
+  assert.match(adoption, /FALLBACK_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}/);
+  assert.match(adoption, /GH_TOKEN:\s*\$\{\{\s*steps\.pick\.outputs\.token\s*\}\}/);
+  assert.doesNotMatch(adoption, /GH_TOKEN:\s*\$\{\{\s*steps\.app\.outputs\.token \|\| github\.token\s*\}\}/);
+});
