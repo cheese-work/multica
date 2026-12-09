@@ -229,7 +229,7 @@ Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md)
 | B03 | fork-only | - | no | high | upstream/main has no budget recovery, top-up or server-origin decision code (no dispatch/recovery.go budget caller marker, no run_budget_decision.go). |
 | B04 | fork-only | - | no | high | upstream/main has no server/internal/decisionaction package, run_budget_refusal.go or issue.run_budget action types. |
 | B05 | fork-only | - | no | high | upstream/main has no issue_run_budget_request.go, cmd_issue_budget.go or cmd_decision_propose.go. |
-| S01 | overlaps | - | no | medium | Upstream has IsolatedGitMetadata (repocache/cache.go:752-758, unchanged since v0.7.0) but no daemon/sandbox, restricted_home.go, run_capability_grant, bwrap or netns. |
+| S01 | overlaps | - | no | medium | Upstream has IsolatedGitMetadata (repocache/cache.go:752-758, unchanged since v0.7.0) and custom runtime `--fixed-args` profiles, but no `daemon/sandbox`, `restricted_home.go`, `run_policy.go` scoped `daemon_sandbox`/`scoped_sandbox_ack`, `cmd_runtime_profile_sandbox.go`, `run_capability_grant`, `bwrap`, or netns. |
 | S02 | fork-only | - | no | high | No egress package, bridge or netns code upstream. |
 | S03 | fork-only | - | no | high | No broker, readproxy or elevated checkout upstream. |
 | S04 | fork-only | - | no | high | Upstream has no taint code (no issue_taint queries, no taint tables). |
