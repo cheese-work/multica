@@ -144,7 +144,7 @@ func (p *taskRemoteAuthProvider) AuthorizeRemoteRead(ctx context.Context, repoUR
 	}
 	launchPath, err := taskRepoLaunchPath(p.activeTask.WorkDir, repoURL)
 	if err != nil {
-		return repocache.RemoteAuthGrant{}, fmt.Errorf("%w: %v", repocache.ErrRemoteAuthUnavailable, err)
+		return repocache.RemoteAuthGrant{}, fmt.Errorf("%w: %w", repocache.ErrRemoteAuthUnavailable, err)
 	}
 	daemonSandbox := d.sandboxState
 	if p.activeTask.HasSandboxSnapshot {

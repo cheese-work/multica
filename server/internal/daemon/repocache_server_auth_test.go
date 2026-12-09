@@ -205,7 +205,7 @@ func TestServerModeRepoCheckoutAuthMatrix(t *testing.T) {
 	d.registerActiveRepoCheckoutTask(agentToken, activeRepoCheckoutTask{
 		WorkspaceID:        wsID,
 		TaskID:             taskID,
-		AgentName:          "x99-agy-hydrogen",
+		AgentName:          "test-agent",
 		WorkDir:            taskWorkDir,
 		DaemonToken:        "mdt_test",
 		HasSandboxSnapshot: true,
@@ -266,7 +266,7 @@ func TestServerModeRepoCheckoutAuthMatrix(t *testing.T) {
 	d.registerActiveRepoCheckoutTask("mat_intake", activeRepoCheckoutTask{
 		WorkspaceID:        wsID,
 		TaskID:             taskID,
-		AgentName:          "x99-agy-hydrogen",
+		AgentName:          "test-agent",
 		WorkDir:            taskWorkDir,
 		DaemonToken:        "mdt_test",
 		IntakeRun:          true,

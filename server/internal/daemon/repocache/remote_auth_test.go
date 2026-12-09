@@ -385,7 +385,7 @@ func TestRemoteAuth_ColdCloneAndWarmFetch_RealHTTPS(t *testing.T) {
 		WorkspaceID:         "ws-1",
 		RepoURL:             repoURL,
 		WorkDir:             t.TempDir(),
-		AgentName:           "x99-agy-hydrogen",
+		AgentName:           "test-agent",
 		TaskID:              "01a25696-2603-71f7-a984-728f4a65233f",
 		IsolatedGitMetadata: true,
 	})

@@ -157,7 +157,11 @@ func fallbackIsolatedPromisorSyncContext(ctx context.Context, barePath, checkout
 	if strings.HasPrefix(baseRef, "refs/") {
 		targetSpec = baseRef + ":" + baseRef
 	}
-	if _, err := runGitCombinedOutputContext(ctx, "-C", checkoutPath, "fetch", "--force", "--no-tags", barePath, targetSpec); err == nil {
+	offlineFetch := runGitCombinedOutputContext
+	if remoteAuthRequiredFromContext(ctx) {
+		offlineFetch = runGitNoLazyFetchCombinedOutputContext
+	}
+	if _, err := offlineFetch(ctx, "-C", checkoutPath, "fetch", "--force", "--no-tags", barePath, targetSpec); err == nil {
 		return nil
 	}
 	if errors.Is(remoteErr, ErrRemoteAuthUnavailable) {
