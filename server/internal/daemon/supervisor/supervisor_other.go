@@ -12,6 +12,7 @@ type State string
 const (
 	StateStarting State = "starting"
 	StateActive   State = "active"
+	StateQuiesced State = "quiesced"
 	StateStopping State = "stopping"
 	StateStopped  State = "stopped"
 )
@@ -49,6 +50,9 @@ type Snapshot struct {
 
 type WorkerCallbacks struct {
 	OnPrepared    func() (PreparedInfo, error)
+	OnActivate    func(ctx context.Context, epoch uint64) error
+	OnQuiesce     func(ctx context.Context) (QuiescedPayload, error)
+	OnResume      func(ctx context.Context, epoch uint64) error
 	OnShutdown    func(ctx context.Context) error
 	OnParentDeath func()
 }
@@ -64,6 +68,14 @@ func (s *Supervisor) Snapshot() Snapshot {
 }
 
 func (s *Supervisor) Run(_ context.Context) error {
+	return ErrUnsupportedPlatform
+}
+
+func (s *Supervisor) Quiesce(_ context.Context, _ string) (QuiescedPayload, error) {
+	return QuiescedPayload{}, ErrUnsupportedPlatform
+}
+
+func (s *Supervisor) Resume(_ context.Context) error {
 	return ErrUnsupportedPlatform
 }
 

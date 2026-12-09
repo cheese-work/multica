@@ -136,6 +136,23 @@ type ActiveAckPayload struct {
 	Epoch uint64 `json:"epoch"`
 }
 
+type QuiescePayload struct {
+	Reason string `json:"reason,omitempty"`
+}
+
+type QuiescedPayload struct {
+	Epoch                uint64   `json:"epoch"`
+	TaskListenAddr       string   `json:"task_listen_addr,omitempty"`
+	ActiveTasks          int64    `json:"active_tasks"`
+	HeldTaskIDs          []string `json:"held_task_ids,omitempty"`
+	ClaimRecoveryPending bool     `json:"claim_recovery_pending,omitempty"`
+	Settled              bool     `json:"settled"`
+}
+
+type ResumePayload struct {
+	Epoch uint64 `json:"epoch"`
+}
+
 type ShutdownPayload struct {
 	Reason string `json:"reason,omitempty"`
 }

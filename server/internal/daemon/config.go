@@ -120,6 +120,9 @@ type Config struct {
 	Agents                         map[string]AgentEntry // keyed by provider: claude, codebuddy, codex, copilot, opencode, codearts, deveco, openclaw, hermes, pi, cursor, kimi, reasonix, dsh, kiro, antigravity, qoder, qoderclicn, traecli, grok, qwen, qwenpaw, droid, amp, mcode, muse, devin, dim, zeroclaw, museapp (plus built-in runtime identities from agent.BuiltinRuntimes, e.g. omp)
 	WorkspacesRoot                 string                // base path for execution envs (default: ~/multica_workspaces)
 	HealthPort                     int                   // local HTTP port for health checks (default: 19514)
+	TaskListenAddr                 string                // generation-private loopback HTTP listener addr for task routes (e.g. "127.0.0.1:0"); empty uses HealthPort
+	WorkerMode                     bool                  // supervised worker mode: supervisor owns HealthPort/daemon.pid, worker binds TaskListenAddr
+	StartPaused                    bool                  // start with claims paused until Resume/Activate is called
 	MaxConcurrentTasks             int                   // max tasks running in parallel (default: 20)
 	ReservedChatSlots              int                   // slots only DM (chat) runs may use; issue runs get MaxConcurrentTasks-ReservedChatSlots (default: 0)
 	SandboxMode                    sandbox.Mode          // MULTICA_SANDBOX_MODE: off (default), audit or on. On gives every run an env allowlist, a per-run HOME and a read-only provider credential copy (CHE-2216)

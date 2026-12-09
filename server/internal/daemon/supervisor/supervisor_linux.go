@@ -28,6 +28,7 @@ type State string
 const (
 	StateStarting State = "starting"
 	StateActive   State = "active"
+	StateQuiesced State = "quiesced"
 	StateStopping State = "stopping"
 	StateStopped  State = "stopped"
 )
@@ -49,13 +50,14 @@ type Config struct {
 }
 
 type WorkerInfo struct {
-	GenerationID string          `json:"generation_id"`
-	Role         string          `json:"role"`
-	Epoch        uint64          `json:"epoch"`
-	Process      ProcessIdentity `json:"process"`
-	BinaryDigest string          `json:"binary_digest"`
-	CLIVersion   string          `json:"cli_version,omitempty"`
-	CLICommit    string          `json:"cli_commit,omitempty"`
+	GenerationID   string          `json:"generation_id"`
+	Role           string          `json:"role"`
+	Epoch          uint64          `json:"epoch"`
+	Process        ProcessIdentity `json:"process"`
+	BinaryDigest   string          `json:"binary_digest"`
+	TaskListenAddr string          `json:"task_listen_addr,omitempty"`
+	CLIVersion     string          `json:"cli_version,omitempty"`
+	CLICommit      string          `json:"cli_commit,omitempty"`
 }
 
 type Snapshot struct {
@@ -65,14 +67,48 @@ type Snapshot struct {
 	ActiveWorker *WorkerInfo `json:"active_worker,omitempty"`
 }
 
+type controlOp int
+
+const (
+	controlOpQuiesce controlOp = iota + 1
+	controlOpResume
+)
+
+type controlRequest struct {
+	op     controlOp
+	ctx    context.Context
+	reason string
+	resp   chan controlResponse
+}
+
+type controlResponse struct {
+	quiesced QuiescedPayload
+	err      error
+}
+
+type workerSession struct {
+	sock   *os.File
+	pid    int
+	waitCh <-chan error
+	genID  string
+	outSeq uint64
+	inSeq  uint64
+}
+
+func (ws *workerSession) nextOutSeq() uint64 {
+	ws.outSeq++
+	return ws.outSeq
+}
+
 type Supervisor struct {
-	cfg     Config
-	epochs  EpochTracker
-	mu      sync.RWMutex
-	state   State
-	port    int
-	active  *WorkerInfo
-	startAt time.Time
+	cfg       Config
+	epochs    EpochTracker
+	mu        sync.RWMutex
+	state     State
+	port      int
+	active    *WorkerInfo
+	startAt   time.Time
+	controlCh chan controlRequest
 }
 
 func New(cfg Config) (*Supervisor, error) {
@@ -89,8 +125,9 @@ func New(cfg Config) (*Supervisor, error) {
 		cfg.ShutdownTimeout = 10 * time.Second
 	}
 	return &Supervisor{
-		cfg:   cfg,
-		state: StateStarting,
+		cfg:       cfg,
+		state:     StateStarting,
+		controlCh: make(chan controlRequest),
 	}, nil
 }
 
@@ -221,12 +258,20 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		waitCh <- cmd.Wait()
 	}()
 
-	cleanupChild := func() error {
-		return s.shutdownWorker(parentSock, cmd.Process.Pid, waitCh, genID)
-	}
-
 	var outSeq uint64
 	var inSeq uint64
+	sess := &workerSession{
+		sock:   parentSock,
+		pid:    cmd.Process.Pid,
+		waitCh: waitCh,
+		genID:  genID,
+	}
+
+	cleanupChild := func() error {
+		sess.outSeq = outSeq
+		sess.inSeq = inSeq
+		return s.shutdownWorker(sess)
+	}
 
 	_ = parentSock.SetReadDeadline(time.Now().Add(s.cfg.PrepareTimeout))
 	prepEnv, err := ReadEnvelope(parentSock)
@@ -314,50 +359,199 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		_ = cleanupChild()
 		return fmt.Errorf("%w: expected %s, got %s", ErrInvalidEnvelope, MsgActiveAck, ackEnv.Type)
 	}
+	inSeq = ackEnv.Seq
+	sess.outSeq = outSeq
+	sess.inSeq = inSeq
 
 	s.mu.Lock()
 	s.state = StateActive
 	s.active = &WorkerInfo{
-		GenerationID: genID,
-		Role:         RoleActive,
-		Epoch:        firstEpoch,
-		Process:      workerID,
-		BinaryDigest: buildID.Digest,
-		CLIVersion:   prep.CLIVersion,
-		CLICommit:    prep.CLICommit,
+		GenerationID:   genID,
+		Role:           RoleActive,
+		Epoch:          firstEpoch,
+		Process:        workerID,
+		BinaryDigest:   buildID.Digest,
+		TaskListenAddr: prep.TaskListenAddr,
+		CLIVersion:     prep.CLIVersion,
+		CLICommit:      prep.CLICommit,
 	}
 	s.mu.Unlock()
 
-	select {
-	case <-ctx.Done():
-		s.setState(StateStopping)
-		err = s.shutdownWorker(parentSock, cmd.Process.Pid, waitCh, genID)
-		s.setState(StateStopped)
-		if err != nil {
-			return err
+	for {
+		select {
+		case <-ctx.Done():
+			s.setState(StateStopping)
+			err = s.shutdownWorker(sess)
+			s.setState(StateStopped)
+			if err != nil {
+				return err
+			}
+			return ctx.Err()
+		case waitErr := <-waitCh:
+			s.setState(StateStopped)
+			if waitErr != nil {
+				return fmt.Errorf("active worker exited unexpectedly: %w", waitErr)
+			}
+			return errors.New("active worker exited unexpectedly")
+		case req := <-s.controlCh:
+			switch req.op {
+			case controlOpQuiesce:
+				qPayload, qerr := s.quiesceWorker(req.ctx, sess, req.reason)
+				if qerr == nil {
+					s.setState(StateQuiesced)
+				}
+				req.resp <- controlResponse{quiesced: qPayload, err: qerr}
+			case controlOpResume:
+				rerr := s.resumeWorker(req.ctx, sess)
+				if rerr == nil {
+					s.setState(StateActive)
+				}
+				req.resp <- controlResponse{err: rerr}
+			}
 		}
-		return ctx.Err()
-	case waitErr := <-waitCh:
-		s.setState(StateStopped)
-		if waitErr != nil {
-			return fmt.Errorf("active worker exited unexpectedly: %w", waitErr)
-		}
-		return errors.New("active worker exited unexpectedly")
 	}
 }
 
-func (s *Supervisor) shutdownWorker(parentSock *os.File, workerPID int, waitCh <-chan error, genID string) error {
-	env, err := NewEnvelope(MsgShutdown, genID, s.epochs.Current(), 999999, ShutdownPayload{Reason: "supervisor_shutdown"})
+func (s *Supervisor) Quiesce(ctx context.Context, reason string) (QuiescedPayload, error) {
+	if s.controlCh == nil {
+		return QuiescedPayload{}, errors.New("supervisor not initialized")
+	}
+	req := controlRequest{
+		op:     controlOpQuiesce,
+		ctx:    ctx,
+		reason: reason,
+		resp:   make(chan controlResponse, 1),
+	}
+	select {
+	case s.controlCh <- req:
+	case <-ctx.Done():
+		return QuiescedPayload{}, ctx.Err()
+	}
+	select {
+	case resp := <-req.resp:
+		return resp.quiesced, resp.err
+	case <-ctx.Done():
+		return QuiescedPayload{}, ctx.Err()
+	}
+}
+
+func (s *Supervisor) Resume(ctx context.Context) error {
+	if s.controlCh == nil {
+		return errors.New("supervisor not initialized")
+	}
+	req := controlRequest{
+		op:   controlOpResume,
+		ctx:  ctx,
+		resp: make(chan controlResponse, 1),
+	}
+	select {
+	case s.controlCh <- req:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case resp := <-req.resp:
+		return resp.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Supervisor) quiesceWorker(ctx context.Context, sess *workerSession, reason string) (QuiescedPayload, error) {
+	if s.Snapshot().State != StateActive {
+		return QuiescedPayload{}, fmt.Errorf("cannot quiesce worker in state %s", s.Snapshot().State)
+	}
+	epoch := s.epochs.Current()
+	env, err := NewEnvelope(MsgQuiesce, sess.genID, epoch, sess.nextOutSeq(), QuiescePayload{Reason: reason})
+	if err != nil {
+		return QuiescedPayload{}, err
+	}
+	if err := WriteEnvelope(sess.sock, env); err != nil {
+		return QuiescedPayload{}, fmt.Errorf("send quiesce: %w", err)
+	}
+
+	deadline, hasDeadline := ctx.Deadline()
+	if !hasDeadline {
+		deadline = time.Now().Add(s.cfg.PrepareTimeout)
+	}
+	_ = sess.sock.SetReadDeadline(deadline)
+	reply, err := ReadEnvelope(sess.sock)
+	_ = sess.sock.SetReadDeadline(time.Time{})
+	if err != nil {
+		return QuiescedPayload{}, fmt.Errorf("read quiesced: %w", err)
+	}
+	if err := reply.Validate(sess.genID, epoch, sess.inSeq); err != nil {
+		return QuiescedPayload{}, err
+	}
+	sess.inSeq = reply.Seq
+	if reply.Type == MsgError {
+		var errPayload ErrorPayload
+		_ = json.Unmarshal(reply.Payload, &errPayload)
+		return QuiescedPayload{}, fmt.Errorf("worker quiesce failed: %s", errPayload.Message)
+	}
+	if reply.Type != MsgQuiesced {
+		return QuiescedPayload{}, fmt.Errorf("%w: expected %s, got %s", ErrInvalidEnvelope, MsgQuiesced, reply.Type)
+	}
+	var payload QuiescedPayload
+	if err := json.Unmarshal(reply.Payload, &payload); err != nil {
+		return QuiescedPayload{}, fmt.Errorf("%w: decode quiesced payload: %w", ErrInvalidEnvelope, err)
+	}
+	if !payload.Settled {
+		return QuiescedPayload{}, errors.New("worker reported unsettled quiesce")
+	}
+	return payload, nil
+}
+
+func (s *Supervisor) resumeWorker(ctx context.Context, sess *workerSession) error {
+	if s.Snapshot().State != StateQuiesced {
+		return fmt.Errorf("cannot resume worker in state %s", s.Snapshot().State)
+	}
+	epoch := s.epochs.Current()
+	env, err := NewEnvelope(MsgResume, sess.genID, epoch, sess.nextOutSeq(), ResumePayload{Epoch: epoch})
+	if err != nil {
+		return err
+	}
+	if err := WriteEnvelope(sess.sock, env); err != nil {
+		return fmt.Errorf("send resume: %w", err)
+	}
+
+	deadline, hasDeadline := ctx.Deadline()
+	if !hasDeadline {
+		deadline = time.Now().Add(s.cfg.PrepareTimeout)
+	}
+	_ = sess.sock.SetReadDeadline(deadline)
+	reply, err := ReadEnvelope(sess.sock)
+	_ = sess.sock.SetReadDeadline(time.Time{})
+	if err != nil {
+		return fmt.Errorf("read resume active ack: %w", err)
+	}
+	if err := reply.Validate(sess.genID, epoch, sess.inSeq); err != nil {
+		return err
+	}
+	sess.inSeq = reply.Seq
+	if reply.Type == MsgError {
+		var errPayload ErrorPayload
+		_ = json.Unmarshal(reply.Payload, &errPayload)
+		return fmt.Errorf("worker resume failed: %s", errPayload.Message)
+	}
+	if reply.Type != MsgActiveAck {
+		return fmt.Errorf("%w: expected %s, got %s", ErrInvalidEnvelope, MsgActiveAck, reply.Type)
+	}
+	return nil
+}
+
+func (s *Supervisor) shutdownWorker(sess *workerSession) error {
+	env, err := NewEnvelope(MsgShutdown, sess.genID, s.epochs.Current(), sess.nextOutSeq(), ShutdownPayload{Reason: "supervisor_shutdown"})
 	if err == nil {
-		_ = WriteEnvelope(parentSock, env)
+		_ = WriteEnvelope(sess.sock, env)
 	}
 
 	readDone := make(chan error, 1)
 	go func() {
-		_ = parentSock.SetReadDeadline(time.Now().Add(s.cfg.ShutdownTimeout))
+		_ = sess.sock.SetReadDeadline(time.Now().Add(s.cfg.ShutdownTimeout))
 		var ack Envelope
-		rerr := ReadEnvelopeInto(parentSock, &ack)
-		_ = parentSock.SetReadDeadline(time.Time{})
+		rerr := ReadEnvelopeInto(sess.sock, &ack)
+		_ = sess.sock.SetReadDeadline(time.Time{})
 		if rerr == nil && ack.Type != MsgCleanupAck {
 			rerr = fmt.Errorf("unexpected shutdown response %q", ack.Type)
 		}
@@ -369,7 +563,7 @@ func (s *Supervisor) shutdownWorker(parentSock *os.File, workerPID int, waitCh <
 	defer timer.Stop()
 
 	select {
-	case waitErr := <-waitCh:
+	case waitErr := <-sess.waitCh:
 		select {
 		case ackErr = <-readDone:
 		default:
@@ -380,21 +574,21 @@ func (s *Supervisor) shutdownWorker(parentSock *os.File, workerPID int, waitCh <
 		return nil
 	case ackErr = <-readDone:
 		select {
-		case <-waitCh:
+		case <-sess.waitCh:
 			return ackErr
 		case <-timer.C:
 		}
 	case <-timer.C:
 	}
 
-	_ = syscall.Kill(workerPID, syscall.SIGTERM)
+	_ = syscall.Kill(sess.pid, syscall.SIGTERM)
 	select {
-	case <-waitCh:
+	case <-sess.waitCh:
 		return errors.New("worker required SIGTERM during shutdown")
 	case <-time.After(2 * time.Second):
 	}
-	_ = syscall.Kill(workerPID, syscall.SIGKILL)
-	<-waitCh
+	_ = syscall.Kill(sess.pid, syscall.SIGKILL)
+	<-sess.waitCh
 	return errors.New("worker required SIGKILL during shutdown")
 }
 
@@ -429,6 +623,9 @@ func (s *Supervisor) healthMux() http.Handler {
 
 type WorkerCallbacks struct {
 	OnPrepared    func() (PreparedInfo, error)
+	OnActivate    func(ctx context.Context, epoch uint64) error
+	OnQuiesce     func(ctx context.Context) (QuiescedPayload, error)
+	OnResume      func(ctx context.Context, epoch uint64) error
 	OnShutdown    func(ctx context.Context) error
 	OnParentDeath func()
 }
@@ -506,6 +703,11 @@ func RunWorker(ctx context.Context, getenv func(string) string, cb WorkerCallbac
 		return err
 	}
 	inSeq = actEnv.Seq
+	if cb.OnActivate != nil {
+		if err := cb.OnActivate(ctx, epochs.Current()); err != nil {
+			return err
+		}
+	}
 
 	outSeq++
 	ackEnv, err := NewEnvelope(MsgActiveAck, genID, epochs.Current(), outSeq, ActiveAckPayload{Epoch: epochs.Current()})
@@ -566,7 +768,64 @@ func RunWorker(ctx context.Context, getenv func(string) string, cb WorkerCallbac
 				return err
 			}
 			inSeq = res.env.Seq
-			if res.env.Type == MsgShutdown {
+			switch res.env.Type {
+			case MsgQuiesce:
+				var qPayload QuiescedPayload
+				var qErr error
+				if cb.OnQuiesce != nil {
+					qPayload, qErr = cb.OnQuiesce(ctx)
+				} else {
+					qPayload = QuiescedPayload{
+						Epoch:          epochs.Current(),
+						TaskListenAddr: prepInfo.TaskListenAddr,
+						Settled:        true,
+					}
+				}
+				if qErr != nil {
+					outSeq++
+					errEnv, merr := NewEnvelope(MsgError, genID, epochs.Current(), outSeq, ErrorPayload{Message: qErr.Error()})
+					if merr == nil {
+						_ = WriteEnvelope(conn, errEnv)
+					}
+					continue
+				}
+				qPayload.Epoch = epochs.Current()
+				if qPayload.TaskListenAddr == "" {
+					qPayload.TaskListenAddr = prepInfo.TaskListenAddr
+				}
+				outSeq++
+				qEnv, merr := NewEnvelope(MsgQuiesced, genID, epochs.Current(), outSeq, qPayload)
+				if merr != nil {
+					return merr
+				}
+				if err := WriteEnvelope(conn, qEnv); err != nil {
+					return fmt.Errorf("send quiesced: %w", err)
+				}
+			case MsgResume:
+				if res.env.Epoch > epochs.Current() {
+					if err := epochs.ValidateGrant(res.env.Epoch); err != nil {
+						return err
+					}
+				}
+				if cb.OnResume != nil {
+					if rErr := cb.OnResume(ctx, epochs.Current()); rErr != nil {
+						outSeq++
+						errEnv, merr := NewEnvelope(MsgError, genID, epochs.Current(), outSeq, ErrorPayload{Message: rErr.Error()})
+						if merr == nil {
+							_ = WriteEnvelope(conn, errEnv)
+						}
+						continue
+					}
+				}
+				outSeq++
+				rEnv, merr := NewEnvelope(MsgActiveAck, genID, epochs.Current(), outSeq, ActiveAckPayload{Epoch: epochs.Current()})
+				if merr != nil {
+					return merr
+				}
+				if err := WriteEnvelope(conn, rEnv); err != nil {
+					return fmt.Errorf("send resume active ack: %w", err)
+				}
+			case MsgShutdown:
 				var cleanErr error
 				if cb.OnShutdown != nil {
 					cleanErr = cb.OnShutdown(ctx)
