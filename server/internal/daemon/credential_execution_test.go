@@ -15,7 +15,11 @@ import (
 )
 
 func TestCredentialExclusiveDaemonRefusesBeforePreparation(test *testing.T) {
-	task := Task{ID: "00000000-0000-4000-8000-000000000001", WorkspaceID: "00000000-0000-4000-8000-000000000002", RequireCredentialIsolation: true}
+	task := Task{
+		ID: "00000000-0000-4000-8000-000000000001", WorkspaceID: "00000000-0000-4000-8000-000000000002",
+		AgentID: "00000000-0000-4000-8000-000000000005", Agent: &AgentData{ID: "00000000-0000-4000-8000-000000000005"},
+		RequireCredentialIsolation: true,
+	}
 	daemon := &Daemon{}
 	if _, err := daemon.runTask(context.Background(), task, "codex", 0, nil); err == nil || !strings.Contains(err.Error(), "authenticated") {
 		test.Fatalf("missing binding: %v", err)
