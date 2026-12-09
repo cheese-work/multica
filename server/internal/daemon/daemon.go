@@ -837,8 +837,19 @@ type Daemon struct {
 	// race where a new task slipping in during the release-metadata fetch
 	// would be cancelled by triggerRestart's root-ctx cancel.
 	claimMu        sync.Mutex
-	pauseClaims    bool // when true, the batch poller skips claiming
-	claimsInFlight int  // pollers that have decided to claim but haven't yet handed the task off to handleTask
+	pauseClaims    bool          // when true, the batch poller skips claiming
+	claimsInFlight int           // pollers that have decided to claim but haven't yet handed the task off to handleTask
+	claimSettledCh chan struct{} // closed under claimMu when claimsInFlight drops to 0
+
+	taskPortMu     sync.RWMutex
+	taskLn         net.Listener
+	taskPort       int
+	taskListenAddr string
+
+	controlMu      sync.Mutex
+	controlCancel  context.CancelFunc
+	controlRetired atomic.Bool
+	pollerNudge    func()
 	// reloadKick wakes autoUpdateLoop the moment a pending reload finds the
 	// daemon idle. See kickReloadIfIdle.
 	reloadKick chan struct{} // cap 1; created in New
@@ -1007,6 +1018,7 @@ func New(cfg Config, logger *slog.Logger) *Daemon {
 		skillCache:                  NewSkillBundleCache(skillCacheRoot),
 		warmPool:                    agent.NewWarmSessionPoolFromEnv(logger),
 		logger:                      logger,
+		pauseClaims:                 cfg.StartPaused,
 		terminalReports:             newTerminalReportStore(cfg),
 		terminalReportWakeup:        make(chan struct{}, 1),
 		reloadKick:                  make(chan struct{}, 1),
@@ -2339,14 +2351,16 @@ func (d *Daemon) clearWSHeartbeatAcks() {
 
 // Run starts the daemon: resolves auth, registers runtimes, then polls for tasks.
 func (d *Daemon) Run(ctx context.Context) error {
-	// Direct callers hold no profile lock. The CLI start path calls
-	// RunWithHealthListener instead and already holds this same daemon.lock
-	// (acquireDaemonProfileLock), so locking it again there would refuse itself.
-	instanceLock, err := acquireDaemonInstanceLock(d.cfg.Profile)
-	if err != nil {
-		return err
+	// Direct callers hold no profile lock (except supervised worker mode, where
+	// the supervisor owns daemon.lock for its entire lifetime). The CLI start path
+	// calls RunWithHealthListener instead and already holds this same daemon.lock.
+	if !d.cfg.WorkerMode {
+		instanceLock, err := acquireDaemonInstanceLock(d.cfg.Profile)
+		if err != nil {
+			return err
+		}
+		defer instanceLock.Close()
 	}
-	defer instanceLock.Close()
 	return d.run(ctx, nil)
 }
 
@@ -2359,35 +2373,55 @@ func (d *Daemon) RunWithHealthListener(ctx context.Context, healthLn net.Listene
 
 func (d *Daemon) run(ctx context.Context, healthLn net.Listener) error {
 	var err error
-	// Wrap context so handleUpdate can cancel the daemon for restart.
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	d.cancelFunc = cancel
-	d.setLifecycleCtx(ctx)
-	d.rootCtx = ctx
+	// taskCtx governs in-flight tasks, their pipes, run APIs, brokers, proxies,
+	// and the generation-private task HTTP listener. controlCtx governs claim
+	// polling and registration loops and may retire independently during drain.
+	taskCtx, taskCancel := context.WithCancel(ctx)
+	defer taskCancel()
+	d.cancelFunc = taskCancel
+	d.setLifecycleCtx(taskCtx)
+	d.rootCtx = taskCtx
 
-	// Bind health port early to detect another running daemon.
-	if healthLn == nil {
-		healthLn, err = d.listenHealth()
-		if err != nil {
+	controlCtx, controlCancel := context.WithCancel(taskCtx)
+	defer controlCancel()
+	d.controlMu.Lock()
+	d.controlCancel = controlCancel
+	d.controlMu.Unlock()
+
+	defer d.clearAllRepoCheckoutTasks()
+	defer d.closeTaskListener()
+
+	if !d.cfg.WorkerMode {
+		// Bind health port early to detect another running daemon.
+		if healthLn == nil {
+			healthLn, err = d.listenHealth()
+			if err != nil {
+				return err
+			}
+		}
+		defer healthLn.Close()
+
+		// Written only after the health bind, so a refused start never replaces
+		// the running daemon's PID file (CHE-1463).
+		if dir, dirErr := cli.ProfileDir(d.cfg.Profile); dirErr == nil {
+			pidPath := filepath.Join(dir, "daemon.pid")
+			_ = os.WriteFile(pidPath, []byte(strconv.Itoa(os.Getpid())), 0o644)
+			defer os.Remove(pidPath)
+		}
+	}
+
+	if d.cfg.WorkerMode || strings.TrimSpace(d.cfg.TaskListenAddr) != "" {
+		if _, err := d.StartTaskListener(); err != nil {
 			return err
 		}
 	}
-	defer healthLn.Close()
+
 	defer d.closeGoSlots()
 	defer func() {
 		if d.warmPool != nil && !d.warmPool.Close() {
 			d.cleanupUnconfirmed.Store(true)
 		}
 	}()
-
-	// Written only after the health bind, so a refused start never replaces
-	// the running daemon's PID file (CHE-1463).
-	if dir, dirErr := cli.ProfileDir(d.cfg.Profile); dirErr == nil {
-		pidPath := filepath.Join(dir, "daemon.pid")
-		_ = os.WriteFile(pidPath, []byte(strconv.Itoa(os.Getpid())), 0o644)
-		defer os.Remove(pidPath)
-	}
 
 	agentNames := make([]string, 0, len(d.agents()))
 	for name := range d.agents() {
@@ -2421,46 +2455,62 @@ func (d *Daemon) run(ctx context.Context, healthLn net.Listener) error {
 		return err
 	}
 
-	// Bind and serve the health port before the (potentially slow) preflight,
-	// so `daemon start` and the desktop see a live "starting" daemon instead
-	// of connection-refused while preflightAuth runs. preflightAuth's initial
-	// workspace sync detects every configured agent's version by exec'ing it,
-	// which on a cold cache with many agents takes ~20s. Liveness (port up) and
-	// readiness (status:"running") are reported separately: /health stays
-	// "starting" until d.ready is set after preflight, so a slow or *failing*
-	// preflight is never misreported as a started daemon. resolveAuth has
-	// already run, so a missing token still fails fast before we begin serving.
-	go d.serveHealth(ctx, healthLn, time.Now())
+	startedAt := time.Now()
+	if healthLn != nil {
+		// Bind and serve the health port before the (potentially slow) preflight,
+		// so `daemon start` and the desktop see a live "starting" daemon instead
+		// of connection-refused while preflightAuth runs.
+		go d.serveHealth(controlCtx, healthLn, startedAt)
+	}
+	d.taskPortMu.RLock()
+	taskLn := d.taskLn
+	d.taskPortMu.RUnlock()
+	if taskLn != nil {
+		taskSrvDone := make(chan struct{})
+		go func() {
+			defer close(taskSrvDone)
+			d.serveTaskListener(taskCtx, taskLn, startedAt)
+		}()
+		defer func() {
+			taskCancel()
+			<-taskSrvDone
+		}()
+	}
 
 	// Renew the PAT before the first API call, then do the initial
 	// workspace sync. Both steps live in preflightAuth so the ordering
 	// invariant (renew first) is enforced at one site instead of
 	// scattered into Run, and tests can exercise the failure paths
 	// without the full Run setup.
-	if err := d.preflightAuth(ctx); err != nil {
+	if err := d.preflightAuth(controlCtx); err != nil {
 		return err
 	}
 
 	// Deregister runtimes on shutdown (uses a fresh context since ctx will be cancelled).
-	defer d.deregisterRuntimes()
+	// A draining worker whose control retired leaves registration to its successor.
+	defer func() {
+		if !d.controlRetired.Load() {
+			d.deregisterRuntimes()
+		}
+	}()
 
 	// Start workspace sync loop to discover newly created workspaces.
-	go d.workspaceSyncLoop(ctx)
-	go d.terminalReportReplayLoop(ctx)
+	go d.workspaceSyncLoop(controlCtx)
+	go d.terminalReportReplayLoop(taskCtx)
 
 	// Discover agent CLIs installed after startup (MUL-5439). Separate from the
 	// workspace sync loop because that one runs on a thirty-minute consistency
 	// interval — far too slow for "install a CLI, see it under Runtimes".
-	go d.agentDiscoveryLoop(ctx)
+	go d.agentDiscoveryLoop(controlCtx)
 
 	taskWakeups := make(chan taskWakeup, 256)
-	go d.taskWakeupLoop(ctx, taskWakeups)
-	go d.hostSampler.Run(ctx, hostSampleWarmup, protocol.HostSampleInterval, d.logger)
-	go d.heartbeatLoop(ctx)
-	go d.gcLoop(ctx)
-	go d.autoUpdateLoop(ctx)
-	go d.tokenRenewalLoop(ctx)
-	go d.environments.run(ctx)
+	go d.taskWakeupLoop(controlCtx, taskWakeups)
+	go d.hostSampler.Run(controlCtx, hostSampleWarmup, protocol.HostSampleInterval, d.logger)
+	go d.heartbeatLoop(controlCtx)
+	go d.gcLoop(controlCtx)
+	go d.autoUpdateLoop(controlCtx)
+	go d.tokenRenewalLoop(taskCtx)
+	go d.environments.run(taskCtx)
 
 	// Preflight succeeded and the background loops are up: the daemon has
 	// registered its runtimes and can now claim and run tasks. Flip /health
@@ -2469,7 +2519,7 @@ func (d *Daemon) run(ctx context.Context, healthLn net.Listener) error {
 	// actually completed, not merely because the health port came up.
 	d.ready.Store(true)
 	d.logger.Debug("background loops launched (workspace-sync, terminal-report-replay, task-wakeup, heartbeat, gc, auto-update, token-renewal); health now reporting ready")
-	err = d.pollLoop(ctx, taskWakeups)
+	err = d.pollLoopWithTaskContext(controlCtx, taskCtx, taskWakeups)
 	d.logger.Debug("daemon main loop returning", "error", err)
 	return err
 }
@@ -5997,6 +6047,9 @@ func (d *Daemon) tryEnterClaim() bool {
 	if d.pauseClaims || d.heldPauseNow() != nil {
 		return false
 	}
+	if d.claimsInFlight == 0 && d.claimSettledCh == nil {
+		d.claimSettledCh = make(chan struct{})
+	}
 	d.claimsInFlight++
 	return true
 }
@@ -6005,8 +6058,105 @@ func (d *Daemon) tryEnterClaim() bool {
 func (d *Daemon) exitClaim() {
 	d.claimMu.Lock()
 	d.claimsInFlight--
+	if d.claimsInFlight == 0 && d.claimSettledCh != nil {
+		close(d.claimSettledCh)
+		d.claimSettledCh = nil
+	}
 	d.claimMu.Unlock()
 	d.kickReloadIfIdle()
+}
+
+// QuiesceState reports the settled claim-pause snapshot returned by Quiesce.
+type QuiesceState struct {
+	TaskListenAddr       string
+	ActiveTasks          int64
+	HeldTaskIDs          []string
+	ClaimRecoveryPending bool
+	Settled              bool
+}
+
+// Quiesce pauses new task claims at a settled claim boundary without cancelling
+// in-flight claims or active task contexts.
+func (d *Daemon) Quiesce(ctx context.Context) (QuiesceState, error) {
+	d.claimMu.Lock()
+	d.pauseClaims = true
+	settledCh := d.claimSettledCh
+	if d.claimsInFlight == 0 {
+		settledCh = nil
+	}
+	d.claimMu.Unlock()
+
+	if settledCh != nil {
+		select {
+		case <-settledCh:
+		case <-ctx.Done():
+			return QuiesceState{}, ctx.Err()
+		}
+	}
+
+	d.claimRecoveryMu.Lock()
+	held := make([]string, 0, len(d.heldTasks))
+	for id := range d.heldTasks {
+		held = append(held, id)
+	}
+	sort.Strings(held)
+	recoveryPending := d.claimRecoveryPending
+	d.claimRecoveryMu.Unlock()
+
+	return QuiesceState{
+		TaskListenAddr:       d.TaskListenAddr(),
+		ActiveTasks:          d.activeTasks.Load(),
+		HeldTaskIDs:          held,
+		ClaimRecoveryPending: recoveryPending,
+		Settled:              true,
+	}, nil
+}
+
+// Resume clears the claim pause once any outstanding claim has settled and wakes
+// the poller to claim eligible work again.
+func (d *Daemon) Resume(ctx context.Context) error {
+	for {
+		d.claimMu.Lock()
+		if d.claimsInFlight == 0 {
+			d.pauseClaims = false
+			d.claimMu.Unlock()
+			break
+		}
+		settledCh := d.claimSettledCh
+		d.claimMu.Unlock()
+		if settledCh == nil {
+			continue
+		}
+		select {
+		case <-settledCh:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	d.controlMu.Lock()
+	nudge := d.pollerNudge
+	d.controlMu.Unlock()
+	if nudge != nil {
+		nudge()
+	}
+	return nil
+}
+
+// RetireControl stops the worker's control and claim polling loops without
+// cancelling active task contexts, allowing in-flight tasks to finish naturally.
+func (d *Daemon) RetireControl() {
+	d.claimMu.Lock()
+	d.pauseClaims = true
+	d.claimMu.Unlock()
+
+	d.controlRetired.Store(true)
+	d.controlMu.Lock()
+	cancel := d.controlCancel
+	d.controlMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 // trySetClaimBarrier atomically pauses new ClaimTask calls if the daemon is
@@ -6131,6 +6281,10 @@ func (d *Daemon) restartTargetBinary() (string, error) {
 // per-request timeout (WS) / the client's timeout (HTTP fallback), and the
 // server-side batch claim is index-backed + short.
 func (d *Daemon) pollLoop(ctx context.Context, taskWakeups <-chan taskWakeup) error {
+	return d.pollLoopWithTaskContext(ctx, ctx, taskWakeups)
+}
+
+func (d *Daemon) pollLoopWithTaskContext(controlCtx, taskCtx context.Context, taskWakeups <-chan taskWakeup) error {
 	sem := newTaskSlotSemaphore(d.cfg.MaxConcurrentTasks)
 	var taskWG sync.WaitGroup // tracks in-flight handleTask goroutines
 
@@ -6141,28 +6295,55 @@ func (d *Daemon) pollLoop(ctx context.Context, taskWakeups <-chan taskWakeup) er
 	nudge := func() {
 		signalPollerWakeup(wakeup)
 	}
+	d.controlMu.Lock()
+	d.pollerNudge = nudge
+	d.controlMu.Unlock()
+	defer func() {
+		d.controlMu.Lock()
+		d.pollerNudge = nil
+		d.controlMu.Unlock()
+	}()
 
-	pollerCtx, pollerCancel := context.WithCancel(ctx)
+	pollerCtx, pollerCancel := context.WithCancel(controlCtx)
 	pollerDone := make(chan struct{})
 	go func() {
 		defer close(pollerDone)
-		d.runBatchPoller(pollerCtx, ctx, sem, wakeup, &taskWG)
+		d.runBatchPoller(pollerCtx, taskCtx, sem, wakeup, &taskWG)
 	}()
 
 	for {
 		select {
-		case <-ctx.Done():
+		case <-controlCtx.Done():
 			d.logger.Info("poll loop stopping, waiting for in-flight tasks", "max_wait", "30s")
 			pollerCancel()
 			// Wait for the poller to fully return before waiting on taskWG so a
 			// poller between ClaimTasksWSFirst and taskWG.Add(1) cannot race
 			// taskWG.Wait at a zero counter.
 			<-pollerDone
-			d.waitForTaskCleanup(&taskWG, 30*time.Second)
+			if taskCtx.Err() != nil {
+				d.waitForTaskCleanup(&taskWG, 30*time.Second)
+			} else {
+				tasksDone := make(chan struct{})
+				go func() {
+					taskWG.Wait()
+					close(tasksDone)
+				}()
+				select {
+				case <-tasksDone:
+				case <-taskCtx.Done():
+					d.waitForTaskCleanup(&taskWG, 30*time.Second)
+				}
+			}
 			if d.warmPool != nil && !d.warmPool.Close() {
 				d.cleanupUnconfirmed.Store(true)
 			}
-			return ctx.Err()
+			if taskCtx.Err() != nil {
+				return taskCtx.Err()
+			}
+			if d.controlRetired.Load() {
+				return nil
+			}
+			return controlCtx.Err()
 		case <-runtimeSetCh:
 			// The batch poller re-derives allRuntimeIDs() each cycle; nudge it to
 			// pick up a registered/removed runtime promptly.
@@ -10204,7 +10385,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		taskLog.Error("task auth token invalid; refusing to start agent", "error", err)
 		return TaskResult{}, err
 	}
-	agentEnv := taskMulticaEnvironment(task, provider, agentName, agentToken, env.MulticaConfigRoot, d.cfg.WorkspacesRoot, d.cfg.ServerBaseURL, d.cfg.HealthPort, slot, taskTempDir)
+	agentEnv := taskMulticaEnvironment(task, provider, agentName, agentToken, env.MulticaConfigRoot, d.cfg.WorkspacesRoot, d.cfg.ServerBaseURL, d.effectiveTaskPort(), slot, taskTempDir)
 	if checkoutMode := repoCheckoutModeFor(provider, runtime.GOOS, policy.Mode); checkoutMode != "" {
 		agentEnv[repoCheckoutModeEnv] = checkoutMode
 	}
