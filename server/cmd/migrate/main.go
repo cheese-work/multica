@@ -144,7 +144,6 @@ var pgBigmOperatorClass = extensionOperatorClass{
 // they are still pending: a fresh self-hosted install, which is exactly where an
 // interrupted build would otherwise leave a permanently unusable index.
 var concurrentIndexCleanups = map[string]string{
-	"9999978_issue_wakeup_receipt_started_legacy_pr_idx":       "idx_issue_wakeup_receipt_started_legacy_pr",
 	"942_issue_workflow_lint_override_log_idx":                 "idx_issue_workflow_lint_override_workflow",
 	"9999918_skill_version_index":                              "idx_skill_version_skill_version",
 	"962_agent_task_queue_one_active_per_chat":                 "idx_agent_task_queue_one_active_per_chat",
@@ -206,6 +205,9 @@ var concurrentIndexCleanups = map[string]string{
 	"9999971_issue_handoff_operation_created_idx":          "idx_issue_handoff_operation_created",
 	"9999975_plugin_guard_metadata_key_installation_index": "idx_plugin_guard_metadata_key_installation",
 	"9999976_plugin_guard_metadata_key_declared_index":     "idx_plugin_guard_metadata_key_declared",
+	"9999978_issue_wakeup_receipt_started_legacy_pr_idx":   "idx_issue_wakeup_receipt_started_legacy_pr",
+	"99zzzz27_decision_request_live_intent_idx":            "idx_decision_request_live_intent",
+	"99zzzz28_issue_wakeup_receipt_dirty_mergeability_idx": "idx_issue_wakeup_receipt_started_dirty_mergeability",
 	"910_ask_guard_event_intent_target_index":              "idx_ask_guard_event_intent_target",
 	"911_ask_guard_event_request_index":                    "idx_ask_guard_event_cleared_by_request",
 	"915_ask_recovery_notice_event_index":                  "idx_ask_recovery_notice_event",
@@ -232,6 +234,7 @@ var concurrentIndexCleanups = map[string]string{
 	"952_wecom_install_session_due_idx":                    "idx_wecom_install_session_due",
 	"888_issue_search_text_workspace_idx":                  "idx_issue_search_text_workspace",
 	"889_comment_search_text_workspace_idx":                "idx_comment_search_text_workspace",
+	"9999979_comment_search_text_workspace_issue_idx":      "idx_comment_search_text_workspace_issue",
 	"908_wakeup_decision_request_index":                    "idx_issue_wakeup_decision_request",
 	"906_ask_guard_event_operation_key":                    "idx_ask_guard_event_operation_key",
 	"865_idx_recovery_claim_workspace_issue":               "recovery_claim_workspace_issue_idx",

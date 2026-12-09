@@ -12,22 +12,27 @@ type State string
 const (
 	StateStarting State = "starting"
 	StateActive   State = "active"
+	StateQuiesced State = "quiesced"
 	StateStopping State = "stopping"
 	StateStopped  State = "stopped"
 )
 
 type Config struct {
-	Profile         string
-	StateDir        string
-	WorkerBinary    string
-	ExpectedHash    string
-	WorkerArgs      []string
-	WorkerEnv       []string
-	HealthPort      int
-	CLIVersion      string
-	CLICommit       string
-	PrepareTimeout  time.Duration
-	ShutdownTimeout time.Duration
+	Profile            string
+	StateDir           string
+	WorkerBinary       string
+	ExpectedHash       string
+	WorkerArgs         []string
+	WorkerEnv          []string
+	HealthPort         int
+	CLIVersion         string
+	CLICommit          string
+	PrepareTimeout     time.Duration
+	ShutdownTimeout    time.Duration
+	MaxConcurrentTasks int
+	ReservedChatSlots  int
+	MemoryBudget       int64
+	RDefault           int64
 }
 
 type WorkerInfo struct {
@@ -48,9 +53,13 @@ type Snapshot struct {
 }
 
 type WorkerCallbacks struct {
-	OnPrepared    func() (PreparedInfo, error)
-	OnShutdown    func(ctx context.Context) error
-	OnParentDeath func()
+	OnPrepared      func() (PreparedInfo, error)
+	OnServiceClient func(client *ServiceClient)
+	OnActivate      func(ctx context.Context, epoch uint64) error
+	OnQuiesce       func(ctx context.Context) (QuiescedPayload, error)
+	OnResume        func(ctx context.Context, epoch uint64) error
+	OnShutdown      func(ctx context.Context) error
+	OnParentDeath   func()
 }
 
 type Supervisor struct{}
@@ -67,6 +76,22 @@ func (s *Supervisor) Run(_ context.Context) error {
 	return ErrUnsupportedPlatform
 }
 
+func (s *Supervisor) Quiesce(_ context.Context, _ string) (QuiescedPayload, error) {
+	return QuiescedPayload{}, ErrUnsupportedPlatform
+}
+
+func (s *Supervisor) Resume(_ context.Context) error {
+	return ErrUnsupportedPlatform
+}
+
 func RunWorker(_ context.Context, _ func(string) string, _ WorkerCallbacks) error {
+	return ErrUnsupportedPlatform
+}
+
+func (s *Supervisor) Budget() *AdmissionBudget {
+	return nil
+}
+
+func (s *Supervisor) SetMaxConcurrentTasks(_ int) error {
 	return ErrUnsupportedPlatform
 }

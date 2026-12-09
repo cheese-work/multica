@@ -185,6 +185,12 @@ func (d *Daemon) clearActiveRepoCheckoutTask(token string) {
 	d.repoCheckoutTasksMu.Unlock()
 }
 
+func (d *Daemon) clearAllRepoCheckoutTasks() {
+	d.repoCheckoutTasksMu.Lock()
+	clear(d.repoCheckoutTasks)
+	d.repoCheckoutTasksMu.Unlock()
+}
+
 // repoCheckoutAuthResult distinguishes the two ways /repo/checkout auth fails.
 // They look identical to a caller but have completely different fixes, and
 // collapsing them into one 401 is what made #7520 take 13 hours to diagnose.
@@ -507,6 +513,95 @@ func (d *Daemon) healthMux(startedAt time.Time) *http.ServeMux {
 	mux.HandleFunc("/environments/focus", d.environmentFocusHandler())
 	mux.HandleFunc("/browser/lease", d.browserLeaseHandler())
 	return mux
+}
+
+// taskMux serves the generation-private task HTTP endpoints (/repo/checkout,
+// /environments/*, /browser/lease, plus read-only /health). Control routes
+// (/shutdown, /maintenance/*) are intentionally absent so task tokens cannot
+// reach supervisor or worker lifecycle controls.
+func (d *Daemon) taskMux(startedAt time.Time) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", d.healthHandler(startedAt))
+	mux.HandleFunc("/repo/checkout", d.repoCheckoutHandler())
+	mux.HandleFunc("/environments/start", d.environmentStartHandler())
+	mux.HandleFunc("/environments/stop", d.environmentStopHandler())
+	mux.HandleFunc("/environments/list", d.environmentListHandler())
+	mux.HandleFunc("/environments/focus", d.environmentFocusHandler())
+	mux.HandleFunc("/browser/lease", d.browserLeaseHandler())
+	return mux
+}
+
+// StartTaskListener binds the generation-private loopback task HTTP listener
+// (idempotent) and returns its address. Used by supervised workers during
+// preparation before task claiming begins.
+func (d *Daemon) StartTaskListener() (string, error) {
+	d.taskPortMu.Lock()
+	defer d.taskPortMu.Unlock()
+	if d.taskLn != nil {
+		return d.taskListenAddr, nil
+	}
+	addr := strings.TrimSpace(d.cfg.TaskListenAddr)
+	if addr == "" {
+		addr = "127.0.0.1:0"
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return "", fmt.Errorf("bind task listener %s: %w", addr, err)
+	}
+	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		_ = ln.Close()
+		return "", fmt.Errorf("unexpected task listener address %T", ln.Addr())
+	}
+	d.taskLn = ln
+	d.taskPort = tcpAddr.Port
+	d.taskListenAddr = ln.Addr().String()
+	return d.taskListenAddr, nil
+}
+
+// TaskListenAddr returns the bound generation-private task listener address,
+// or empty string if running in legacy single-port mode.
+func (d *Daemon) TaskListenAddr() string {
+	d.taskPortMu.RLock()
+	defer d.taskPortMu.RUnlock()
+	return d.taskListenAddr
+}
+
+// effectiveTaskPort returns the port injected into task MULTICA_DAEMON_PORT:
+// the generation-private task listener port when bound, else HealthPort.
+func (d *Daemon) effectiveTaskPort() int {
+	d.taskPortMu.RLock()
+	p := d.taskPort
+	d.taskPortMu.RUnlock()
+	if p > 0 {
+		return p
+	}
+	return d.cfg.HealthPort
+}
+
+func (d *Daemon) closeTaskListener() {
+	d.taskPortMu.Lock()
+	ln := d.taskLn
+	d.taskLn = nil
+	d.taskPort = 0
+	d.taskListenAddr = ""
+	d.taskPortMu.Unlock()
+	if ln != nil {
+		_ = ln.Close()
+	}
+}
+
+// serveTaskListener serves taskMux on ln until ctx is cancelled.
+func (d *Daemon) serveTaskListener(ctx context.Context, ln net.Listener, startedAt time.Time) {
+	srv := &http.Server{Handler: d.taskMux(startedAt)}
+	go func() {
+		<-ctx.Done()
+		_ = srv.Close()
+	}()
+	d.logger.Info("task listener serving", "addr", ln.Addr().String())
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		d.logger.Warn("task listener error", "error", err)
+	}
 }
 
 // serveHealth runs the health HTTP server on the given listener.

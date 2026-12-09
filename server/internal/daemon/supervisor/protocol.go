@@ -22,23 +22,25 @@ var (
 	ErrStaleSequence      = errors.New("stale or replayed IPC sequence number")
 	ErrFrameTooLarge      = errors.New("supervisor IPC frame exceeds maximum size")
 	ErrInvalidEnvelope    = errors.New("invalid supervisor IPC envelope")
+	ErrSupervisorLost     = errors.New("supervisor IPC channel or parent process lost")
 )
 
 type MessageType string
 
 const (
-	MsgPrepared       MessageType = "prepared"
-	MsgQuiesce        MessageType = "quiesce"
-	MsgQuiesced       MessageType = "quiesced"
-	MsgActivate       MessageType = "activate"
-	MsgActiveAck      MessageType = "active_ack"
-	MsgResume         MessageType = "resume"
-	MsgSnapshot       MessageType = "snapshot"
-	MsgEnqueueReport  MessageType = "enqueue_report"
-	MsgServiceRequest MessageType = "service_request"
-	MsgShutdown       MessageType = "shutdown"
-	MsgCleanupAck     MessageType = "cleanup_ack"
-	MsgError          MessageType = "error"
+	MsgPrepared        MessageType = "prepared"
+	MsgQuiesce         MessageType = "quiesce"
+	MsgQuiesced        MessageType = "quiesced"
+	MsgActivate        MessageType = "activate"
+	MsgActiveAck       MessageType = "active_ack"
+	MsgResume          MessageType = "resume"
+	MsgSnapshot        MessageType = "snapshot"
+	MsgEnqueueReport   MessageType = "enqueue_report"
+	MsgServiceRequest  MessageType = "service_request"
+	MsgServiceResponse MessageType = "service_response"
+	MsgShutdown        MessageType = "shutdown"
+	MsgCleanupAck      MessageType = "cleanup_ack"
+	MsgError           MessageType = "error"
 )
 
 type Envelope struct {
@@ -136,6 +138,23 @@ type ActiveAckPayload struct {
 	Epoch uint64 `json:"epoch"`
 }
 
+type QuiescePayload struct {
+	Reason string `json:"reason,omitempty"`
+}
+
+type QuiescedPayload struct {
+	Epoch                uint64   `json:"epoch"`
+	TaskListenAddr       string   `json:"task_listen_addr,omitempty"`
+	ActiveTasks          int64    `json:"active_tasks"`
+	HeldTaskIDs          []string `json:"held_task_ids,omitempty"`
+	ClaimRecoveryPending bool     `json:"claim_recovery_pending,omitempty"`
+	Settled              bool     `json:"settled"`
+}
+
+type ResumePayload struct {
+	Epoch uint64 `json:"epoch"`
+}
+
 type ShutdownPayload struct {
 	Reason string `json:"reason,omitempty"`
 }
@@ -147,6 +166,44 @@ type CleanupAckPayload struct {
 
 type ErrorPayload struct {
 	Message string `json:"message"`
+}
+
+type ServiceOp string
+
+const (
+	ServiceOpReserveBudget ServiceOp = "reserve_budget"
+	ServiceOpCommitClaim   ServiceOp = "commit_claim"
+	ServiceOpAbandonClaim  ServiceOp = "abandon_claim"
+	ServiceOpReserveLocal  ServiceOp = "reserve_local"
+	ServiceOpParkTask      ServiceOp = "park_task"
+	ServiceOpResumeTask    ServiceOp = "resume_task"
+	ServiceOpReleaseTask   ServiceOp = "release_task"
+)
+
+type BudgetTaskSpec struct {
+	TaskID  string `json:"task_id"`
+	IsNonDM bool   `json:"is_non_dm,omitempty"`
+}
+
+type ServiceRequestPayload struct {
+	RequestID     string           `json:"request_id"`
+	Op            ServiceOp        `json:"op"`
+	WantSlots     int              `json:"want_slots,omitempty"`
+	ReservationID string           `json:"reservation_id,omitempty"`
+	Tasks         []BudgetTaskSpec `json:"tasks,omitempty"`
+	TaskID        string           `json:"task_id,omitempty"`
+	IsNonDM       bool             `json:"is_non_dm,omitempty"`
+}
+
+type ServiceResponsePayload struct {
+	RequestID          string   `json:"request_id"`
+	OK                 bool     `json:"ok"`
+	Error              string   `json:"error,omitempty"`
+	ReservationID      string   `json:"reservation_id,omitempty"`
+	GrantedSlots       int      `json:"granted_slots,omitempty"`
+	MaxNonDMTasks      *int     `json:"max_non_dm_tasks,omitempty"`
+	MaxConcurrentTasks int      `json:"max_concurrent_tasks,omitempty"`
+	AcceptedTaskIDs    []string `json:"accepted_task_ids,omitempty"`
 }
 
 func WriteEnvelope(w io.Writer, env Envelope) error {

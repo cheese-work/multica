@@ -3,6 +3,7 @@
 package supervisor
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -127,6 +129,12 @@ func TestSupervisorHelperMain(t *testing.T) {
 	switch mode {
 	case "worker":
 		os.Exit(runSupervisorHelperWorker(markerPath))
+	case "worker-quiesce":
+		os.Exit(runSupervisorQuiesceHelperWorker(markerPath))
+	case "worker-budget":
+		os.Exit(runSupervisorBudgetHelperWorker(markerPath))
+	case "worker-quiesce-budget":
+		os.Exit(runSupervisorQuiesceBudgetHelperWorker(markerPath))
 
 	case "parent-die":
 		// Spawn a child worker and exit without sending Shutdown so the worker
@@ -559,4 +567,577 @@ func TestSupervisorRealParentWorkerSmokeAndSingleOwner(t *testing.T) {
 		t.Fatalf("health port still bound after shutdown: %v", err)
 	}
 	_ = ln.Close()
+}
+
+func runSupervisorQuiesceHelperWorker(markerDir string) int {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	// Bind a generation-private task listener and run a live pipe subprocess
+	// whose lifetime is tied to ctx (must survive Quiesce/Resume and close only on Shutdown).
+	taskLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	taskSrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("task-ok"))
+	})}
+	go func() { _ = taskSrv.Serve(taskLn) }()
+
+	// Spawn a real live pipe child inside the worker.
+	pipeCmd := exec.CommandContext(ctx, "sh", "-c", "while true; do echo pipe-tick; sleep 0.05; done")
+	stdout, err := pipeCmd.StdoutPipe()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if err := pipeCmd.Start(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	var pipeLines atomic.Int64
+	go func() {
+		sc := bufio.NewScanner(stdout)
+		for sc.Scan() {
+			n := pipeLines.Add(1)
+			if markerDir != "" {
+				_ = os.WriteFile(filepath.Join(markerDir, "pipe-count"), []byte(strconv.FormatInt(n, 10)), 0o600)
+			}
+		}
+	}()
+
+	err = RunWorker(ctx, os.Getenv, WorkerCallbacks{
+		OnPrepared: func() (PreparedInfo, error) {
+			return PreparedInfo{
+				CLIVersion:     "test-v1",
+				CLICommit:      strings.Repeat("b", 40),
+				TaskListenAddr: taskLn.Addr().String(),
+				Ready:          true,
+			}, nil
+		},
+		OnQuiesce: func(qctx context.Context) (QuiescedPayload, error) {
+			if markerDir != "" {
+				_ = os.WriteFile(filepath.Join(markerDir, "quiesced"), []byte(taskLn.Addr().String()), 0o600)
+			}
+			return QuiescedPayload{
+				TaskListenAddr: taskLn.Addr().String(),
+				ActiveTasks:    1,
+				HeldTaskIDs:    []string{"task-pipe-1"},
+				Settled:        true,
+			}, nil
+		},
+		OnResume: func(rctx context.Context, epoch uint64) error {
+			if markerDir != "" {
+				_ = os.WriteFile(filepath.Join(markerDir, "resumed"), []byte(strconv.FormatUint(epoch, 10)), 0o600)
+			}
+			return nil
+		},
+		OnShutdown: func(sctx context.Context) error {
+			cancel()
+			_ = taskSrv.Close()
+			_ = pipeCmd.Wait()
+			if markerDir != "" {
+				_ = os.WriteFile(filepath.Join(markerDir, "clean-shutdown"), []byte("ok"), 0o600)
+			}
+			return nil
+		},
+	})
+	_ = taskSrv.Close()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
+func TestSupervisorQuiesceResumeAndMonotonicShutdownSeq(t *testing.T) {
+	harness := newOSProcessHarness(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	profile := "supervisor-quiesce"
+	stateDir := filepath.Join(home, ".multica", "profiles", profile)
+	markerDir := t.TempDir()
+
+	binID, err := VerifyBinaryFile(exe, "")
+	if err != nil {
+		t.Fatalf("VerifyBinaryFile self: %v", err)
+	}
+
+	sup, err := New(Config{
+		Profile:      profile,
+		StateDir:     stateDir,
+		WorkerBinary: exe,
+		ExpectedHash: binID.Digest,
+		WorkerArgs:   []string{"-test.run=^TestSupervisorHelperMain$"},
+		WorkerEnv: []string{
+			testSupervisorHelperModeEnv + "=worker-quiesce",
+			testSupervisorMarkerEnv + "=" + markerDir,
+			testSupervisorHomeEnv + "=" + home,
+		},
+		HealthPort: 0,
+		CLIVersion: "test-sup-v1",
+		CLICommit:  strings.Repeat("c", 40),
+	})
+	if err != nil {
+		t.Fatalf("supervisor.New: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- sup.Run(ctx)
+	}()
+
+	var status Snapshot
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		status = sup.Snapshot()
+		if status.State == StateActive && status.ActiveWorker != nil {
+			break
+		}
+		select {
+		case runErr := <-errCh:
+			t.Fatalf("supervisor exited prematurely: %v", runErr)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if status.State != StateActive || status.ActiveWorker == nil {
+		t.Fatalf("supervisor did not reach active state: %+v", status)
+	}
+	harness.record("worker", status.ActiveWorker.Process)
+
+	// Quiesce over real socketpair.
+	qPayload, err := sup.Quiesce(ctx, "slice2-test")
+	if err != nil {
+		t.Fatalf("sup.Quiesce: %v", err)
+	}
+	if !qPayload.Settled || qPayload.Epoch != 1 || qPayload.TaskListenAddr == "" {
+		t.Fatalf("unexpected QuiescedPayload: %+v", qPayload)
+	}
+	if sup.Snapshot().State != StateQuiesced {
+		t.Fatalf("state after Quiesce = %q, want %q", sup.Snapshot().State, StateQuiesced)
+	}
+
+	// Verify live pipe keeps producing ticks and task listener keeps serving while quiesced.
+	beforePipe, _ := os.ReadFile(filepath.Join(markerDir, "pipe-count"))
+	beforeN, _ := strconv.ParseInt(strings.TrimSpace(string(beforePipe)), 10, 64)
+	pipeMoved := false
+	for d := time.Now().Add(2 * time.Second); time.Now().Before(d); {
+		afterPipe, _ := os.ReadFile(filepath.Join(markerDir, "pipe-count"))
+		afterN, _ := strconv.ParseInt(strings.TrimSpace(string(afterPipe)), 10, 64)
+		if afterN > beforeN {
+			pipeMoved = true
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !pipeMoved {
+		t.Fatalf("live pipe stalled during Quiesce (count stayed at %d)", beforeN)
+	}
+	resp, err := http.Get("http://" + qPayload.TaskListenAddr + "/")
+	if err != nil {
+		t.Fatalf("task listener unreachable during Quiesce: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("task listener status = %d, want 200", resp.StatusCode)
+	}
+
+	// Resume without granting a new epoch.
+	if err := sup.Resume(ctx); err != nil {
+		t.Fatalf("sup.Resume: %v", err)
+	}
+	if sup.Snapshot().State != StateActive || sup.Snapshot().Epoch != 1 {
+		t.Fatalf("unexpected state after Resume: %+v", sup.Snapshot())
+	}
+
+	// Shutdown must cleanly close task listener and send monotonic outSeq (verified in unit test below).
+	cancel()
+	select {
+	case runErr := <-errCh:
+		if runErr != nil && !errors.Is(runErr, context.Canceled) {
+			t.Fatalf("supervisor shutdown error: %v", runErr)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("supervisor did not shut down cleanly")
+	}
+	if _, err := os.Stat(filepath.Join(markerDir, "clean-shutdown")); err != nil {
+		t.Fatalf("missing clean-shutdown marker: %v", err)
+	}
+}
+
+func TestShutdownWorkerUsesMonotonicOutSeq(t *testing.T) {
+	parentSock, childSock, err := NewSocketPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parentSock.Close()
+	defer childSock.Close()
+
+	sup, err := New(Config{
+		Profile:      "seq-test",
+		StateDir:     t.TempDir(),
+		WorkerBinary: "/bin/true",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = sup.epochs.ValidateGrant(1)
+
+	gotCh := make(chan Envelope, 1)
+	go func() {
+		env, rerr := ReadEnvelope(childSock)
+		if rerr == nil {
+			gotCh <- env
+			ack, _ := NewEnvelope(MsgCleanupAck, "gen-seq", 1, 2, CleanupAckPayload{CleanupConfirmed: true})
+			_ = WriteEnvelope(childSock, ack)
+		}
+	}()
+
+	cmd := exec.Command("true")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
+
+	sess := &workerSession{
+		sock:   parentSock,
+		pid:    cmd.Process.Pid,
+		waitCh: waitCh,
+		genID:  "gen-seq",
+		outSeq: 3, // Activate(1), Quiesce(2), Resume(3) -> next must be 4
+	}
+	if err := sup.shutdownWorker(sess); err != nil {
+		t.Fatalf("shutdownWorker: %v", err)
+	}
+	env := <-gotCh
+	if env.Type != MsgShutdown || env.Seq != 4 {
+		t.Fatalf("shutdown envelope = {type=%s seq=%d}, want {type=%s seq=4}", env.Type, env.Seq, MsgShutdown)
+	}
+}
+
+func runSupervisorBudgetHelperWorker(markerDir string) int {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	var clientReady atomic.Pointer[ServiceClient]
+	err := RunWorker(ctx, os.Getenv, WorkerCallbacks{
+		OnPrepared: func() (PreparedInfo, error) {
+			return PreparedInfo{
+				CLIVersion: "test-v1",
+				CLICommit:  strings.Repeat("b", 40),
+				Ready:      true,
+			}, nil
+		},
+		OnServiceClient: func(client *ServiceClient) {
+			clientReady.Store(client)
+			go func() {
+				res, ok, rerr := client.Reserve(ctx, 2)
+				if rerr == nil && ok {
+					_, _ = client.CommitClaim(ctx, res.ID, []BudgetTaskSpec{
+						{TaskID: "ipc-issue-1", IsNonDM: true},
+					})
+				}
+				if markerDir != "" {
+					snap := fmt.Sprintf("ok=%v err=%v granted=%d", ok, rerr, res.GrantedSlots)
+					_ = os.WriteFile(filepath.Join(markerDir, "budget-reserved"), []byte(snap), 0o600)
+				}
+			}()
+		},
+		OnShutdown: func(sctx context.Context) error {
+			if c := clientReady.Load(); c != nil {
+				c.ReleaseTask(sctx, "ipc-issue-1")
+			}
+			cancel()
+			return nil
+		},
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
+func TestSupervisorRunWorkerServiceClientBudgetAndCrashRelease(t *testing.T) {
+	harness := newOSProcessHarness(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	profile := "supervisor-budget"
+	stateDir := filepath.Join(home, ".multica", "profiles", profile)
+	markerDir := t.TempDir()
+
+	binID, err := VerifyBinaryFile(exe, "")
+	if err != nil {
+		t.Fatalf("VerifyBinaryFile self: %v", err)
+	}
+
+	sup, err := New(Config{
+		Profile:      profile,
+		StateDir:     stateDir,
+		WorkerBinary: exe,
+		ExpectedHash: binID.Digest,
+		WorkerArgs:   []string{"-test.run=^TestSupervisorHelperMain$"},
+		WorkerEnv: []string{
+			testSupervisorHelperModeEnv + "=worker-budget",
+			testSupervisorMarkerEnv + "=" + markerDir,
+			testSupervisorHomeEnv + "=" + home,
+		},
+		HealthPort:         0,
+		CLIVersion:         "test-sup-v1",
+		CLICommit:          strings.Repeat("c", 40),
+		MaxConcurrentTasks: 2,
+		ReservedChatSlots:  1,
+	})
+	if err != nil {
+		t.Fatalf("supervisor.New: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- sup.Run(ctx)
+	}()
+
+	var status Snapshot
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		status = sup.Snapshot()
+		if status.State == StateActive && status.ActiveWorker != nil {
+			break
+		}
+		select {
+		case runErr := <-errCh:
+			t.Fatalf("supervisor exited prematurely: %v", runErr)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	harness.record("worker", status.ActiveWorker.Process)
+
+	// Wait for worker to reserve & commit ipc-issue-1 via MsgServiceRequest over socketpair.
+	markerPath := filepath.Join(markerDir, "budget-reserved")
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(markerPath); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := os.Stat(markerPath); err != nil {
+		t.Fatalf("worker never completed MsgServiceRequest budget commit: %v", err)
+	}
+	snap := sup.Budget().Snapshot()
+	if snap.ActiveNonParked != 1 || snap.ActiveNonDM != 1 {
+		t.Fatalf("unexpected supervisor budget snapshot: %+v", snap)
+	}
+
+	// Non-DM cap is 2-1=1, so another non-DM reservation must see MaxNonDMTasks == 0.
+	rOther, ok := sup.Budget().Reserve("gen-other", 1)
+	if !ok || rOther.MaxNonDMTasks == nil || *rOther.MaxNonDMTasks != 0 {
+		t.Fatalf("other generation reserve = %+v, ok=%v; want MaxNonDMTasks=0", rOther, ok)
+	}
+	sup.Budget().Abandon("gen-other", rOther.ID)
+
+	// SIGKILL the worker process (unexpected crash): supervisor must observe exit
+	// and automatically release generation's budget entries.
+	if err := syscall.Kill(status.ActiveWorker.Process.PID, syscall.SIGKILL); err != nil {
+		t.Fatalf("SIGKILL worker: %v", err)
+	}
+	select {
+	case <-errCh:
+	case <-time.After(10 * time.Second):
+		t.Fatal("supervisor did not exit after worker SIGKILL")
+	}
+
+	afterCrash := sup.Budget().Snapshot()
+	if afterCrash.ActiveTotal != 0 || afterCrash.ActiveNonDM != 0 || afterCrash.ReservedSlots != 0 {
+		t.Fatalf("budget leaked after worker SIGKILL: %+v", afterCrash)
+	}
+}
+
+func runSupervisorQuiesceBudgetHelperWorker(markerDir string) int {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	var clientReady atomic.Pointer[ServiceClient]
+	err := RunWorker(ctx, os.Getenv, WorkerCallbacks{
+		OnPrepared: func() (PreparedInfo, error) {
+			return PreparedInfo{
+				CLIVersion: "test-v1",
+				CLICommit:  strings.Repeat("b", 40),
+				Ready:      true,
+			}, nil
+		},
+		OnServiceClient: func(client *ServiceClient) {
+			clientReady.Store(client)
+		},
+		OnQuiesce: func(qctx context.Context) (QuiescedPayload, error) {
+			c := clientReady.Load()
+			if c == nil {
+				return QuiescedPayload{}, errors.New("service client not initialized")
+			}
+			rpcCtx, rpcCancel := context.WithTimeout(qctx, 1500*time.Millisecond)
+			defer rpcCancel()
+			start := time.Now()
+			res, ok, rerr := c.Reserve(rpcCtx, 1)
+			var commitErr error
+			if rerr == nil && ok {
+				_, commitErr = c.CommitClaim(rpcCtx, res.ID, []BudgetTaskSpec{
+					{TaskID: "quiesce-rpc-1", IsNonDM: true},
+				})
+			}
+			elapsed := time.Since(start)
+			if markerDir != "" {
+				snap := fmt.Sprintf("reserve_ok=%v reserve_err=%v commit_err=%v elapsed=%s", ok, rerr, commitErr, elapsed)
+				_ = os.WriteFile(filepath.Join(markerDir, "quiesce-rpc-result"), []byte(snap), 0o600)
+			}
+			if rerr != nil {
+				return QuiescedPayload{}, fmt.Errorf("reserve during quiesce: %w", rerr)
+			}
+			if !ok {
+				return QuiescedPayload{}, errors.New("reserve during quiesce denied")
+			}
+			if commitErr != nil {
+				return QuiescedPayload{}, fmt.Errorf("commit during quiesce: %w", commitErr)
+			}
+			return QuiescedPayload{
+				ActiveTasks: 1,
+				HeldTaskIDs: []string{"quiesce-rpc-1"},
+				Settled:     true,
+			}, nil
+		},
+		OnShutdown: func(sctx context.Context) error {
+			if c := clientReady.Load(); c != nil {
+				_ = c.ReleaseTask(sctx, "quiesce-rpc-1")
+			}
+			cancel()
+			return nil
+		},
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
+func TestSupervisorQuiesceWithInFlightBudgetRPC(t *testing.T) {
+	harness := newOSProcessHarness(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	profile := "supervisor-quiesce-budget"
+	stateDir := filepath.Join(home, ".multica", "profiles", profile)
+	markerDir := t.TempDir()
+
+	binID, err := VerifyBinaryFile(exe, "")
+	if err != nil {
+		t.Fatalf("VerifyBinaryFile self: %v", err)
+	}
+
+	const prepareTimeout = 4 * time.Second
+	sup, err := New(Config{
+		Profile:      profile,
+		StateDir:     stateDir,
+		WorkerBinary: exe,
+		ExpectedHash: binID.Digest,
+		WorkerArgs:   []string{"-test.run=^TestSupervisorHelperMain$"},
+		WorkerEnv: []string{
+			testSupervisorHelperModeEnv + "=worker-quiesce-budget",
+			testSupervisorMarkerEnv + "=" + markerDir,
+			testSupervisorHomeEnv + "=" + home,
+		},
+		HealthPort:         0,
+		CLIVersion:         "test-sup-v1",
+		CLICommit:          strings.Repeat("c", 40),
+		PrepareTimeout:     prepareTimeout,
+		MaxConcurrentTasks: 2,
+		ReservedChatSlots:  1,
+	})
+	if err != nil {
+		t.Fatalf("supervisor.New: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- sup.Run(ctx)
+	}()
+
+	var status Snapshot
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		status = sup.Snapshot()
+		if status.State == StateActive && status.ActiveWorker != nil {
+			break
+		}
+		select {
+		case runErr := <-errCh:
+			t.Fatalf("supervisor exited prematurely: %v", runErr)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if status.State != StateActive || status.ActiveWorker == nil {
+		t.Fatalf("supervisor did not reach active state: %+v", status)
+	}
+	harness.record("worker", status.ActiveWorker.Process)
+
+	qCtx, qCancel := context.WithTimeout(ctx, prepareTimeout)
+	defer qCancel()
+	start := time.Now()
+	qPayload, err := sup.Quiesce(qCtx, "budget-rpc-during-quiesce")
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("sup.Quiesce failed after %s (marker=%q): %v", elapsed, func() string {
+			b, _ := os.ReadFile(filepath.Join(markerDir, "quiesce-rpc-result"))
+			return string(b)
+		}(), err)
+	}
+	if !qPayload.Settled {
+		t.Fatalf("expected settled quiesce payload, got %+v", qPayload)
+	}
+	if elapsed >= prepareTimeout/2 {
+		t.Fatalf("sup.Quiesce took %s (>= PrepareTimeout/2 %s), expected fast non-blocking reply", elapsed, prepareTimeout/2)
+	}
+
+	markerBytes, err := os.ReadFile(filepath.Join(markerDir, "quiesce-rpc-result"))
+	if err != nil {
+		t.Fatalf("read quiesce-rpc-result: %v", err)
+	}
+	marker := string(markerBytes)
+	if !strings.Contains(marker, "reserve_ok=true reserve_err=<nil> commit_err=<nil>") {
+		t.Fatalf("unexpected quiesce budget RPC result: %q", marker)
+	}
+
+	snap := sup.Budget().Snapshot()
+	if snap.ActiveNonParked != 1 || snap.ActiveNonDM != 1 {
+		t.Fatalf("unexpected budget snapshot after quiesce RPC: %+v", snap)
+	}
+
+	cancel()
+	select {
+	case runErr := <-errCh:
+		if runErr != nil && !errors.Is(runErr, context.Canceled) {
+			t.Fatalf("supervisor shutdown error: %v", runErr)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("supervisor did not shut down cleanly")
+	}
+	if after := sup.Budget().Snapshot(); after.ActiveTotal != 0 || after.ActiveNonDM != 0 {
+		t.Fatalf("budget leaked after clean shutdown: %+v", after)
+	}
 }

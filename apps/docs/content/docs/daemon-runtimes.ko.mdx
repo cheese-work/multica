@@ -358,6 +358,14 @@ multica runtime profile show-sandbox [profile-id]
 multica runtime profile clear-sandbox <profile-id>
 ```
 
+범위 지정 샌드박스 프로필의 운영 제한 및 복구 절차:
+
+- **지원 범위**: 프로필별 `on` 격리는 호환되는 `claude` 및 `codex` 프로필에만 Linux `bwrap` 네임스페이스, 제한된 `HOME`, 환경 변수 허용 목록, 이그레스 프록시, 브로커 게이트를 적용합니다. 커스텀 프로필에서는 웜 풀, 세션 재개, `output-only` 백그라운드 작업이 비활성화됩니다(`on` 및 `audit`). Linux 테스트로 Darwin 실행을 주장할 수 없습니다.
+- **audit 모드 제한**: `audit` 모드는 `bwrap`, 제한된 `HOME`, 환경 격리, 브로커 준비 없이 실행됩니다(`isolated: false`, `broker: "off"`). `audit` 에서 거부가 0건이더라도 `on` 격리 안전성이 입증되지 않습니다.
+- **OAuth vs API 키 중개 구분**: 파일 기반 CLI 로그인(`~/.claude/.credentials.json` 또는 `$CODEX_HOME/auth.json`)은 실행마다 `0400` 권한으로 격리된 홈에 복사됩니다. 옵트인 API 키 게이트웨이 중개(`ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`, `OPENAI_API_KEY`)는 허용된 경로(`/v1/messages`, `/v1/responses`)에서만 게이트웨이가 키를 치환하며 OAuth 로그인과 별도입니다.
+- **일시 중지 권한 및 제한된 드레인**: 바이너리나 샌드박스 모드 변경 전 머신 소유자 또는 워크스페이스 소유자만 **Runtimes** UI에서 머신을 일시 중지할 수 있습니다(`maintenance` 사유, TTL 2시간, 원본 워크스페이스 외부에서는 `paused_by` 가 숨겨지며 일반 관리자나 에이전트 토큰은 중지할 수 없습니다). 연결된 모든 워크스페이스의 실행 중/대기 중/종료 대기 작업이 0이 될 때까지 최대 30분 드레인을 기다린 뒤 데몬 태스크 외부 셸에서 `multica daemon maintenance acquire --ttl 30m` 잠금을 획득하고 재시작하세요. PID, 버전/커밋, `daemon_sandbox`/`scoped_sandbox_ack` 등록 상태를 확인한 뒤 유지보수 해제 및 재개를 진행합니다.
+- **롤백**: 프로필 재정의를 제거하려면 `multica runtime profile clear-sandbox <profile-id>` 를 실행하거나, 동일한 일시 중지/드레인/유지보수 절차로 백업된 데몬 바이너리와 `config.json` 을 복원한 뒤 재시작과 확인을 거쳐 재개하세요.
+
 설정 변경은 이후 가져가는 실행에만 적용됩니다.
 
 - **컴퓨터 한 대의 사용을 종료하는 경우.** 커스텀 프로필이 남아 있으면 해당 런타임 인스턴스를 직접 삭제할 수 없습니다. 해당 컴퓨터에서 데몬을 중지해 인스턴스가 다시 등록되지 않도록 하세요. 오프라인 상태가 7일 이상 지속되고 활성 에이전트나 미완료 태스크가 없으면 자동 정리 대상이 됩니다. 이전 방식의 프로필이 생성자의 컴퓨터에 인스턴스를 계속 보관한다면 프로필을 편집해 인스턴스를 유지할 컴퓨터를 선택하세요.
