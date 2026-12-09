@@ -1205,3 +1205,91 @@ func (q *Queries) StartAgentTaskWithSupplement(ctx context.Context, arg StartAge
 	)
 	return i, err
 }
+
+const steerRunningTasksOnMachine = `-- name: SteerRunningTasksOnMachine :many
+WITH targets AS MATERIALIZED (
+    SELECT t.id AS task_id, t.issue_id, t.runtime_id, t.trigger_comment_id, r.workspace_id,
+           md5(t.id::text || ':' || $1::text)::uuid AS request_id
+    FROM agent_task_queue t
+    JOIN agent_runtime r ON r.id = t.runtime_id
+    JOIN task_supplement_capability cap ON cap.task_id = t.id
+    JOIN issue i ON i.id = t.issue_id
+    WHERE t.status = 'running'
+      AND cap.capability = 'task-supplement-v1'
+      AND r.provider IN ('codex', 'claude', 'grok', 'cursor', 'kiro', 'pi', 'antigravity', 'hermes')
+      AND ($2::uuid IS NULL
+           OR (COALESCE(r.owner_id, r.workspace_id) = $2::uuid AND r.daemon_id = $3::text))
+      AND ($4::uuid IS NULL OR i.project_id = $4::uuid)
+      AND NOT EXISTS (
+          SELECT 1 FROM task_supplement s
+          WHERE s.task_id = t.id AND s.client_request_id = md5(t.id::text || ':' || $1::text)::uuid)
+    FOR UPDATE OF t
+), inserted_comment AS (
+    -- One comment per issue: several turns on one issue share it, so the
+    -- (task, comment) rows never cross-join into a unique-key violation.
+    INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content, type, parent_id)
+    SELECT DISTINCT ON (x.issue_id) x.issue_id, x.workspace_id, 'system', '00000000-0000-0000-0000-000000000000'::uuid,
+           $5::text, 'comment', x.trigger_comment_id
+    FROM targets x
+    ORDER BY x.issue_id, x.task_id
+    RETURNING id, issue_id
+), touched_issue AS (
+    -- A comment insert must bump the issue revision in the same statement.
+    UPDATE issue
+    SET revision = revision + 1,
+        updated_at = now(),
+        last_activity_at = now()
+    WHERE id IN (SELECT issue_id FROM inserted_comment)
+    RETURNING id
+), inserted AS (
+    INSERT INTO task_supplement (task_id, workspace_id, issue_id, comment_id, author_id, client_request_id, status)
+    SELECT x.task_id, x.workspace_id, x.issue_id, c.id, '00000000-0000-0000-0000-000000000000'::uuid, x.request_id, 'pending'
+    FROM targets x
+    JOIN inserted_comment c ON c.issue_id = x.issue_id
+    RETURNING task_id
+)
+SELECT x.task_id, x.runtime_id FROM targets x JOIN inserted ON inserted.task_id = x.task_id
+`
+
+type SteerRunningTasksOnMachineParams struct {
+	Kind           string      `json:"kind"`
+	MachineOwnerID pgtype.UUID `json:"machine_owner_id"`
+	DaemonID       string      `json:"daemon_id"`
+	ProjectID      pgtype.UUID `json:"project_id"`
+	Content        string      `json:"content"`
+}
+
+type SteerRunningTasksOnMachineRow struct {
+	TaskID    pgtype.UUID `json:"task_id"`
+	RuntimeID pgtype.UUID `json:"runtime_id"`
+}
+
+// CHE-12024: binds one system-authored steering comment to every running,
+// steer-capable issue turn on a machine (or, with project_id, of one project).
+// The client_request_id is derived from (task, kind), so a repeat call adds
+// nothing: each turn receives the message at most once per kind.
+func (q *Queries) SteerRunningTasksOnMachine(ctx context.Context, arg SteerRunningTasksOnMachineParams) ([]SteerRunningTasksOnMachineRow, error) {
+	rows, err := q.db.Query(ctx, steerRunningTasksOnMachine,
+		arg.Kind,
+		arg.MachineOwnerID,
+		arg.DaemonID,
+		arg.ProjectID,
+		arg.Content,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SteerRunningTasksOnMachineRow{}
+	for rows.Next() {
+		var i SteerRunningTasksOnMachineRow
+		if err := rows.Scan(&i.TaskID, &i.RuntimeID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
