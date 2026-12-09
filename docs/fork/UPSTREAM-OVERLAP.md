@@ -233,9 +233,9 @@ Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md)
 | S02 | fork-only | - | no | high | No egress package, bridge or netns code upstream. |
 | S03 | fork-only | - | no | high | No broker, readproxy or elevated checkout upstream. |
 | S04 | fork-only | - | no | high | Upstream has no taint code (no issue_taint queries, no taint tables). |
-| S05 | fork-only | - | no | high | upstream/main has no server/internal/daemon/broker package and no `multica git` push/pr verbs (git ls-tree upstream/main); nothing comparable. |
-| S06 | fork-only | - | no | high | upstream/main has no server/internal/daemon/broker package (git ls-tree upstream/main). |
-| S07 | fork-only | - | no | high | upstream/main has no server/internal/daemon/broker package, so no read-token mint. |
+| S05 | fork-only | - | no | high | upstream/main has no `server/internal/daemon/broker` package, no `serverTokenSource`/`github_daemon_token.go`, no `repocache` task-bound remote auth, and no `multica git` push/pr verbs (`git ls-tree upstream/main`); nothing comparable. |
+| S06 | fork-only | - | no | high | upstream/main has no `server/internal/daemon/broker` package, no unpinned 403 mutation guard, and no atomic first-checkout pin or fence serialization (`git ls-tree upstream/main`). |
+| S07 | fork-only | - | no | high | upstream/main has no `server/internal/daemon/broker` package, so no pre-checkout read-token mint, task-derived `LaunchAuthority`, `--gh-args` selector, or TLS smart-HTTP `gatesuite` bwrap contract. |
 | S08 | fork-only | - | no | high | upstream/main has no server/internal/daemon/readproxy package. |
 | S09 | fork-only | - | no | high | upstream/main has no elevated_read_filter.go in server/internal/handler. |
 | S10 | fork-only | - | no | high | upstream/main claude.go passes --disallowedTools AskUserQuestion only (no WebSearch or WebFetch); upstream has no daemon/gatesuite or sandbox/gateprobe package. |

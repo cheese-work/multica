@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -37,6 +38,7 @@ type BrokerConfig struct {
 	APIBase        string           `json:"api_base"` // default https://api.github.com
 	ReadMarginSec  int              `json:"read_margin_seconds"`
 	RepoIDs        map[string]int64 `json:"repo_ids"`
+	HTTPClient     *http.Client     `json:"-"`
 }
 
 type serverTokenSource struct {
@@ -220,17 +222,18 @@ func (p *taskRemoteAuthProvider) AuthorizeRemoteRead(ctx context.Context, repoUR
 	scopeURL, serr := repocache.OriginScopeURL(repoURL)
 	if serr != nil {
 		// Best-effort revoke before failing if URL somehow cannot produce scope.
-		_ = broker.RevokeToken(context.Background(), d.cfg.Broker.APIBase, nil, tok)
+		_ = broker.RevokeToken(context.Background(), d.cfg.Broker.APIBase, d.cfg.Broker.HTTPClient, tok)
 		return repocache.RemoteAuthGrant{}, serr
 	}
 	header := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+tok))
 	apiBase := d.cfg.Broker.APIBase
+	httpClient := d.cfg.Broker.HTTPClient
 	return repocache.RemoteAuthGrant{
 		Token:    tok,
 		ScopeURL: scopeURL,
 		Header:   header,
 		Revoke: func(revokeCtx context.Context) error {
-			return broker.RevokeToken(revokeCtx, apiBase, nil, tok)
+			return broker.RevokeToken(revokeCtx, apiBase, httpClient, tok)
 		},
 	}, nil
 }
@@ -320,7 +323,7 @@ func (c *BrokerConfig) tokens(source broker.TokenSource) (*broker.Tokens, error)
 		if source == nil {
 			return nil, errors.New("server token source is unavailable")
 		}
-		return &broker.Tokens{APIBase: api, Source: source,
+		return &broker.Tokens{APIBase: api, Source: source, HTTP: c.HTTPClient,
 			ReadMargin: time.Duration(c.ReadMarginSec) * time.Second}, nil
 	}
 	raw, err := os.ReadFile(c.KeyFile)
@@ -331,7 +334,7 @@ func (c *BrokerConfig) tokens(source broker.TokenSource) (*broker.Tokens, error)
 	if err != nil {
 		return nil, errors.New("parse App key failed") // never echo key material
 	}
-	return &broker.Tokens{APIBase: api, AppID: c.AppID, InstallationID: c.InstallationID, Key: key,
+	return &broker.Tokens{APIBase: api, AppID: c.AppID, InstallationID: c.InstallationID, Key: key, HTTP: c.HTTPClient,
 		ReadMargin: time.Duration(c.ReadMarginSec) * time.Second}, nil
 }
 

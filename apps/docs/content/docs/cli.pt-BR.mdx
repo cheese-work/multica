@@ -331,6 +331,8 @@ multica runtime profile create --display-name "Internal Claude wrapper" \
 
 Excluir um runtime que ainda tem agentes ativos vinculados é recusado por padrão. `multica runtime delete <id> --cascade` desvincula esses agentes, preserva a configuração e o histórico deles e cancela suas execuções ativas.
 
+Em execuções com sandbox cujo daemon usa tokens GitHub emitidos pelo servidor (`"token_source": "server"` em `MULTICA_BROKER_CONFIG`), `multica repo checkout <url>` autentica clones bare, fetches e fallbacks isolados por tarefa tanto para repositórios **públicos quanto privados**. Se faltar `repo_ids["owner/repo"]` em `MULTICA_BROKER_CONFIG` ou uma instalação do GitHub App conectada ao workspace, o checkout falha de forma fechada com `no GitHub repository ID configured for ...` ou `mint_stage=repo_not_configured` sem chamadas Git anônimas; adicione `"owner/repo": <id>` em `repo_ids`, verifique a instalação em **Configurações → Código** e reinicie o daemon. Execuções restritas também podem rodar `gh` somente leitura antes do checkout dentro do escopo autorizado (`HTTP 403` em mutações até o primeiro checkout próprio; `HTTP 403` nas rotas brutas de leitura para execuções elevadas, que mantêm o proxy mediado). Operadores podem testar emissão e revogação imediata com `multica daemon github-token-probe`.
+
 Veja [Daemon e runtimes](/daemon-runtimes) para saber como funciona e como configurar perfis personalizados.
 
 ## Ambientes [#environments]
