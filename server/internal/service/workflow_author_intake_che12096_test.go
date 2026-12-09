@@ -149,3 +149,63 @@ func TestIssueAuthorIntakeKeepsInProgressAuthor(t *testing.T) {
 		t.Fatalf("in_progress author %s lost authorship", task)
 	}
 }
+
+// A same-agent routing event in a later run must not erase an earlier author.
+func TestIssueAuthorIntakeLaterRouteDoesNotEraseEarlierAuthor(t *testing.T) {
+	x := newIntakeFx(t)
+	author := x.task(t, false)
+	x.role(t, author, "in_progress")
+	// The same agent's next run unblocks the issue to in_progress.
+	later := x.task(t, false)
+	x.role(t, later, "blocked")
+	x.route(t, "blocked", "in_progress")
+	got := x.authors(t)
+	if !got[author] {
+		t.Fatalf("earlier in_progress author %s erased by a later route", author)
+	}
+	if got[later] {
+		t.Fatalf("later unblock run %s counted as author", later)
+	}
+}
+
+// The real three-lab sequence: google backlog->todo wakeup, anthropic
+// todo->blocked->in_progress router with no owner, openai in_progress author.
+// Only openai may remain.
+func TestIssueAuthorIntakeThreeLabSequenceKeepsOnlyAuthor(t *testing.T) {
+	x := newIntakeFx(t)
+	labByModel := map[string]string{"gemini": "google", "claude": "anthropic", "gpt": "openai"}
+	setModel := func(task, model string) {
+		x.f.Exec(t, `UPDATE agent_task_queue SET applied_model = $2 WHERE id = $1`, task, model)
+	}
+
+	wakeup := x.task(t, true)
+	setModel(wakeup, "gemini")
+	x.role(t, wakeup, "backlog")
+	x.move(t, "backlog", "todo")
+
+	router := x.task(t, false)
+	setModel(router, "claude")
+	x.role(t, router, "todo")
+	x.move(t, "todo", "blocked")
+	x.route(t, "blocked", "in_progress")
+
+	author := x.task(t, false)
+	setModel(author, "gpt")
+	x.role(t, author, "in_progress")
+	x.move(t, "in_progress", "agent_review")
+
+	got, err := IssueAuthors(context.Background(), x.f.q, util.MustParseUUID(x.issue), func(_, m string) string { return labByModel[m] })
+	if err != nil {
+		t.Fatalf("IssueAuthors: %v", err)
+	}
+	labs := map[string]bool{}
+	for _, a := range got {
+		labs[a.Lab] = true
+		if a.TaskID != author {
+			t.Fatalf("non-author task %s in authors (lab %s)", a.TaskID, a.Lab)
+		}
+	}
+	if len(got) != 1 || !labs["openai"] {
+		t.Fatalf("authors = %+v, want only the openai author", got)
+	}
+}

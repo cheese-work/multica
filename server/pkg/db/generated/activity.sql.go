@@ -503,6 +503,8 @@ WHERE t.issue_id = $1
       SELECT 1 FROM activity_log a
       WHERE a.issue_id = t.issue_id AND a.actor_type = 'agent' AND a.actor_id = t.agent_id
         AND a.created_at >= t.created_at
+        AND a.created_at < COALESCE((SELECT min(n.created_at) FROM agent_task_queue n
+              WHERE n.issue_id = t.issue_id AND n.agent_id = t.agent_id AND n.created_at > t.created_at), 'infinity'::timestamptz)
         AND (
           (a.action = 'status_changed'
            AND COALESCE(a.details->>'from', '') IN ('backlog', 'todo', 'blocked', 'need_decision', 'investigating')
@@ -516,6 +518,8 @@ WHERE t.issue_id = $1
       SELECT 1 FROM activity_log a
       WHERE a.issue_id = t.issue_id AND a.actor_type = 'agent' AND a.actor_id = t.agent_id
         AND a.created_at >= t.created_at
+        AND a.created_at < COALESCE((SELECT min(n.created_at) FROM agent_task_queue n
+              WHERE n.issue_id = t.issue_id AND n.agent_id = t.agent_id AND n.created_at > t.created_at), 'infinity'::timestamptz)
         AND (
           (a.action = 'status_changed'
            AND COALESCE(a.details->>'to', '') IN ('agent_review', 'in_review', 'merged', 'approved', 'agent_accepted'))
