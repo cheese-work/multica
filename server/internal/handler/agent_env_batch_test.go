@@ -341,3 +341,29 @@ func TestBatchUpdateAgentEnv_SkipsQoderAgents(t *testing.T) {
 		t.Fatalf("local agent env = %v", got)
 	}
 }
+
+func TestBatchUpdateAgentEnv_WritesRedactedAuditEvent(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("database not available")
+	}
+	agentID, ownerUserID := agentEnvOwnerFixture(t, "env-batch-audit-agent", "env-batch-audit@multica.test")
+	const secretVal = "super-secret-batch-token-value"
+	postBatchAgentEnv(t, ownerUserID, map[string]any{
+		"agent_ids": []string{agentID},
+		"set":       map[string]string{"NEW_TOKEN": secretVal},
+	}).Want(http.StatusOK)
+
+	var auditCount int
+	var raw string
+	if err := testPool.QueryRow(context.Background(),
+		`SELECT count(*), coalesce(string_agg("before"::text || "after"::text, ' '), '') FROM workspace_audit_event WHERE kind = 'agent.env.update' AND target_id = $1`, agentID).
+		Scan(&auditCount, &raw); err != nil {
+		t.Fatalf("query audit rows: %v", err)
+	}
+	if auditCount != 1 {
+		t.Fatalf("agent.env.update audit rows = %d; want 1", auditCount)
+	}
+	if strings.Contains(raw, secretVal) {
+		t.Fatalf("audit row leaked secret value: %s", raw)
+	}
+}

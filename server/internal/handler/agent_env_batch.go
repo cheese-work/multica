@@ -359,6 +359,12 @@ func (h *Handler) batchUpdateOneAgentEnv(r *http.Request, wsUUID pgtype.UUID, me
 	}); err != nil {
 		return fail("audit write failed; rolled back", err)
 	}
+	if err := h.writeAudit(ctx, qtx, r, auditInput{
+		Kind: "agent.env.update", WorkspaceID: locked.WorkspaceID, TargetID: locked.ID,
+		Before: envAuditFields(existing), After: envAuditFields(plan.merged),
+	}); err != nil {
+		return fail("audit write failed; rolled back", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fail("commit failed", err)
 	}
