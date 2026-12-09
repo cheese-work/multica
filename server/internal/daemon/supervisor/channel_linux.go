@@ -5,12 +5,23 @@ package supervisor
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
 )
+
+func shutdownSocket(conn io.Closer) {
+	if f, ok := conn.(*os.File); ok {
+		if rc, err := f.SyscallConn(); err == nil {
+			_ = rc.Control(func(fd uintptr) {
+				_ = unix.Shutdown(int(fd), unix.SHUT_RDWR)
+			})
+		}
+	}
+}
 
 const (
 	// WorkerHelperArg is os.Args[1] for a supervisor-launched worker process.
