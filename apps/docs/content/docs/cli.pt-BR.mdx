@@ -592,6 +592,7 @@ Migração da análise em CSV: substitua `--attachment a,b` por `--attachment a 
 | `runtime` | `list/usage/activity/update/rename/delete` | Ver e gerenciar runtimes | `usage`: `--days` (padrão 90, máx. 365); `update`: `--target-version` (obrigatório), `--wait`; `delete`: `--cascade` (desvincula agentes ligados, preserva seus dados e cancela suas execuções) |
 | | `profile list/create/update/delete` | Gerenciar perfis personalizados de runtime | `create`: `--display-name`, `--command-name` (ambos obrigatórios), `--runtime-type` (ou o antigo `--protocol-family`), `--description`; `update`: `--enabled` |
 | | `profile set-path/unset-path <profile-id>` | Fixar um caminho de executável local (apenas local, nunca enviado ao servidor) | |
+| | `profile set-sandbox/show-sandbox/clear-sandbox <profile-id>` | Definir, exibir ou limpar o modo de sandbox local de um perfil (`audit` ou `on`; apenas operador, requer reinício do daemon) | `set-sandbox`: `--mode` (`audit` ou `on`); `show-sandbox`: `--output` (`table` ou `json`) |
 | `env` | `start <name>` / `stop <name>` / `list` | Iniciar, parar ou listar os ambientes declarados desta tarefa; apenas dentro de uma execução de agente. Veja [Ambientes](/environments) | `start`: `--wait` (padrão `true`); todos: `--output` (`table` ou `json`) |
 
 ### Adicionais

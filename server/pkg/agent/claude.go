@@ -1966,6 +1966,17 @@ func buildEnv(extra map[string]string) []string {
 	return mergeEnv(BaseEnviron(), extra)
 }
 
+func BaseEnvironForConfig(cfg Config) []string {
+	if cfg.RestrictedEnv != nil {
+		return BaseEnvironFor(*cfg.RestrictedEnv)
+	}
+	return BaseEnviron()
+}
+
+func buildEnvForConfig(cfg Config, extra map[string]string) []string {
+	return mergeEnv(BaseEnvironForConfig(cfg), extra)
+}
+
 func claudeRootSudoPreflight(args, env []string) error {
 	if !argsRequestBypassPermissions(args) || os.Geteuid() != 0 || envHasSandbox(env) {
 		return nil

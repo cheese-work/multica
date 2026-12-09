@@ -350,6 +350,14 @@ multica runtime profile set-path <profile-id> --path /absolute/path/to/command
 multica runtime profile unset-path <profile-id>
 ```
 
+このマシン上の単一ランタイムプロファイルにサンドボックスモード（`audit` または `on`）を上書き設定するには（オペレーター専用。反映にはデーモンの再起動が必要です）:
+
+```bash
+multica runtime profile set-sandbox <profile-id> --mode on
+multica runtime profile show-sandbox [profile-id]
+multica runtime profile clear-sandbox <profile-id>
+```
+
 プロファイルの変更は、それ以降に取得される実行にのみ影響します。
 
 - **特定のマシンの利用を終了する。** カスタムプロファイルが残っている間は、ランタイムインスタンスを直接削除できません。対象マシンのデーモンを停止して、インスタンスが再登録されないようにします。オフラインになってから 7 日が経過し、アクティブなエージェントや未完了のタスクがなくなったインスタンスは、自動クリーンアップの対象になります。旧形式のプロファイルで作成者のマシンにインスタンスが残っている場合は、プロファイルを編集して、インスタンスを残すマシンを選択します。

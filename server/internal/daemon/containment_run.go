@@ -19,13 +19,20 @@ import (
 // parseContainmentMode reads MULTICA_CONTAINMENT: off (default) or on. The run
 // has one launch hook, which sandbox enforcement on already owns, so the two do
 // not combine.
-func parseContainmentMode(v string, sbx sandbox.Mode) (bool, error) {
+func parseContainmentMode(v string, sbx sandbox.Mode, profileModes ...map[string]string) (bool, error) {
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "", "off", "0", "false":
 		return false, nil
 	case "on", "1", "true":
 		if sbx == sandbox.ModeOn {
 			return false, fmt.Errorf("containment cannot be combined with MULTICA_SANDBOX_MODE=on (one launch hook per run)")
+		}
+		for _, m := range profileModes {
+			for profileID, rawMode := range m {
+				if strings.EqualFold(strings.TrimSpace(rawMode), string(sandbox.ModeOn)) {
+					return false, fmt.Errorf("containment cannot be combined with per-profile sandbox mode on (profile %s, one launch hook per run)", profileID)
+				}
+			}
 		}
 		return true, nil
 	default:
