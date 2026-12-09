@@ -17,17 +17,24 @@ import (
 )
 
 type recoveryHoldRequest struct {
-	IssueID               pgtype.UUID
-	WorkspaceID           pgtype.UUID
-	ExistingRecoveryID    pgtype.UUID
-	Reason                string
-	PreferredOwner        *recoveryTarget
-	SourceTerminalTaskID  string
-	HeadVector            []recoveryHeadEntry
-	AuthorUnion           []string
-	IdleSince             time.Time
-	EligibilityDeadlineAt time.Time
-	AllowOffMode          bool
+	IssueID                pgtype.UUID
+	WorkspaceID            pgtype.UUID
+	ExistingRecoveryID     pgtype.UUID
+	RecoveryTaskID         pgtype.UUID
+	Reason                 string
+	PreferredOwner         *recoveryTarget
+	SourceTerminalTaskID   string
+	HeadVector             []recoveryHeadEntry
+	AuthorUnion            []string
+	IdleSince              time.Time
+	EligibilityDeadlineAt  time.Time
+	TerminalHoldDueAt      time.Time
+	FirstObservedMissingAt time.Time
+	QuiescenceAnchorAt     time.Time
+	TaskTerminalStatus     string
+	TaskCompletedAt        time.Time
+	RequireIdleThreshold   bool
+	AllowOffMode           bool
 }
 
 type errRecoverySettlementShortCircuit struct {
@@ -90,7 +97,7 @@ func (h *Handler) trySettleHoldWithBlockedMove(ctx context.Context, issue db.Iss
 		commentToPub db.Comment
 	)
 	guard := func(ctx context.Context, q *db.Queries, params *db.UpdateIssueParams) error {
-		locked, _, err := revalidateRecoveryEligibilityInTx(ctx, q, req.WorkspaceID, req.IssueID, &params.ExpectedRevision.Int64, req.AllowOffMode)
+		locked, _, err := revalidateRecoverySettlementInTx(ctx, q, req, &params.ExpectedRevision.Int64)
 		if err != nil {
 			return err
 		}
@@ -215,7 +222,7 @@ func (h *Handler) settleHoldInPlace(ctx context.Context, issue db.Issue, req rec
 		}
 	}
 
-	locked, _, err = revalidateRecoveryEligibilityInTx(ctx, q, req.WorkspaceID, req.IssueID, nil, req.AllowOffMode)
+	locked, _, err = revalidateRecoverySettlementInTx(ctx, q, req, nil)
 	if err != nil {
 		return recoveryResult{}, err
 	}
@@ -423,6 +430,24 @@ func (h *Handler) commitHoldReceiptInLockedTx(ctx context.Context, q *db.Queries
 	details.EligibilityDeadlineAt = deadlineStr
 	details.TerminalOutcome = recoveryOutcomeHeld
 	details.SettledAt = now.Format(time.RFC3339Nano)
+	if req.TaskTerminalStatus != "" && details.TaskTerminalStatus == "" {
+		details.TaskTerminalStatus = req.TaskTerminalStatus
+	}
+	if !req.TaskCompletedAt.IsZero() && details.TaskCompletedAt == "" {
+		details.TaskCompletedAt = req.TaskCompletedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if !req.FirstObservedMissingAt.IsZero() && details.FirstObservedMissingAt == "" {
+		details.FirstObservedMissingAt = req.FirstObservedMissingAt.UTC().Format(time.RFC3339Nano)
+	}
+	if !req.QuiescenceAnchorAt.IsZero() && details.QuiescenceAnchorAt == "" {
+		details.QuiescenceAnchorAt = req.QuiescenceAnchorAt.UTC().Format(time.RFC3339Nano)
+	}
+	if !req.TerminalHoldDueAt.IsZero() && details.TerminalHoldDueAt == "" {
+		details.TerminalHoldDueAt = req.TerminalHoldDueAt.UTC().Format(time.RFC3339Nano)
+	}
+	if !req.IdleSince.IsZero() && details.OrdinaryProgressAnchor == "" {
+		details.OrdinaryProgressAnchor = req.IdleSince.UTC().Format(time.RFC3339Nano)
+	}
 	if activity != nil && details.StatusActivityID == "" {
 		details.StatusActivityID = util.UUIDToString(activity.ID)
 	}
@@ -488,6 +513,24 @@ func (h *Handler) adoptLiveWinnerInTx(ctx context.Context, q *db.Queries, locked
 					Reason:     det.Reason,
 					Status:     locked.Status,
 				}, true, nil
+			}
+			if gerr == nil && intent.State == handoffDispatched && det.TaskID == "" {
+				taskID := intent.TaskID
+				if !taskID.Valid {
+					taskID, _ = q.GetTaskByHandoffDispatch(ctx, intent.ID)
+				}
+				if taskID.Valid {
+					if task, terr := q.GetAgentTask(ctx, taskID); terr == nil && isRecoveryActiveTaskStatus(task.Status) {
+						return recoveryResult{
+							Outcome:    recoveryOutcomeMonitoringTask,
+							RecoveryID: existing.ID,
+							IntentID:   intent.ID,
+							TaskID:     task.ID,
+							Reason:     det.Reason,
+							Status:     locked.Status,
+						}, true, nil
+					}
+				}
 			}
 		}
 	}

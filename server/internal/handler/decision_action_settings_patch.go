@@ -147,7 +147,7 @@ func validateSettingsPatchValue(key string, raw json.RawMessage) error {
 		err = validateBlockedRunSkipPatch(raw)
 	case key == "member_owned_sweep":
 		err = validateMemberOwnedSweepSetting(map[string]any{key: value})
-	case key == "run_guard" || key == "run_budget" || key == "wakeup_live_join":
+	case key == "run_guard" || key == "run_budget" || key == "wakeup_live_join" || key == settingAutoAdvanceInReview || key == settingMergedAutoClose:
 		err = decisionaction.ValidateModeSetting(key, raw)
 	case key == designguard.SettingKey:
 		err = validateDesignGuardSetting(map[string]any{key: value})

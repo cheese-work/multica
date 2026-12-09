@@ -3445,6 +3445,22 @@ type LarkUserBinding struct {
 	BoundAt        pgtype.Timestamptz `json:"bound_at"`
 }
 
+type LoadSmoothingHourlyRollup struct {
+	WorkspaceID            pgtype.UUID        `json:"workspace_id"`
+	HourUtc                pgtype.Timestamptz `json:"hour_utc"`
+	Lab                    string             `json:"lab"`
+	TotalTokens            int64              `json:"total_tokens"`
+	NonCacheTokens         int64              `json:"non_cache_tokens"`
+	MaxTrailing60mTotal    int64              `json:"max_trailing_60m_total"`
+	MaxTrailing60mNonCache int64              `json:"max_trailing_60m_non_cache"`
+	WouldDefer             int64              `json:"would_defer"`
+	Deferred               int64              `json:"deferred"`
+	WouldFill              int64              `json:"would_fill"`
+	InBand                 int64              `json:"in_band"`
+	ProtectedBypass        int64              `json:"protected_bypass"`
+	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
+}
+
 type MachineBannerDismissal struct {
 	WorkspaceID    pgtype.UUID        `json:"workspace_id"`
 	UserID         pgtype.UUID        `json:"user_id"`

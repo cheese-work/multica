@@ -383,9 +383,10 @@ type DaemonSandboxState struct {
 
 // RuntimeInfo describes an available agent runtime on the daemon's machine.
 type RuntimeInfo struct {
-	Type    string `json:"type"`
-	Version string `json:"version"`
-	Status  string `json:"status"`
+	Type          string              `json:"type"`
+	Version       string              `json:"version"`
+	Status        string              `json:"status"`
+	DaemonSandbox *DaemonSandboxState `json:"daemon_sandbox,omitempty"`
 }
 
 // ChatMessagePayload is broadcast when a new chat message is created.

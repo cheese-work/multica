@@ -2477,6 +2477,11 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusCreated, resp)
 		return
 	}
+	if comment.AuthorType == "agent" {
+		if word, head, ok := service.ParseVerdict(comment.Content); ok && word == "PASS" && head != "" {
+			h.autoAdvanceIssueToInReviewOnPassComment(r.Context(), issue, head)
+		}
+	}
 	originatorUserID := h.invokeOriginatorFromRequest(r, authorType, authorID)
 	// The comment is already saved; a blocked mention must not fail the whole
 	// request. Surface the per-target outcomes so the client can show partial
