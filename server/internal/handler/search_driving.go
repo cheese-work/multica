@@ -108,7 +108,7 @@ func (h *Handler) pickDrivingTerm(ctx context.Context, wsUUID pgtype.UUID, terms
 // probeSearchStrategy inspects term selectivity and the size of the eligible
 // issue slice in one bounded query so SearchIssues can switch from global
 // trigram/bitmap scans to the bounded issue-first path when all terms are common.
-func (h *Handler) probeSearchStrategy(ctx context.Context, wsUUID pgtype.UUID, terms []string, includeClosed bool, terminalStatusKeys []string, projectID pgtype.UUID, hiddenProjectIDs ...pgtype.UUID) searchStrategy {
+func (h *Handler) probeSearchStrategy(ctx context.Context, wsUUID pgtype.UUID, terms []string, includeClosed bool, terminalStatusKeys []string, projectID pgtype.UUID, hiddenProjectIDs ...pgtype.UUID) (searchStrategy, error) {
 	var eligible []int
 	for i, term := range terms {
 		if utf8.RuneCountInString(foldDiacritics(term)) > 2 {
@@ -116,7 +116,7 @@ func (h *Handler) probeSearchStrategy(ctx context.Context, wsUUID pgtype.UUID, t
 		}
 	}
 	if len(eligible) == 0 {
-		return searchStrategy{drivingTerm: -1}
+		return searchStrategy{drivingTerm: -1}, nil
 	}
 	probeTerms := make([]string, len(eligible))
 	for i, idx := range eligible {
@@ -154,7 +154,7 @@ func (h *Handler) probeSearchStrategy(ctx context.Context, wsUUID pgtype.UUID, t
 		return rows.Scan(dest...)
 	})
 	if err != nil {
-		return searchStrategy{drivingTerm: -1}
+		return searchStrategy{drivingTerm: -1}, err
 	}
 	best := 0
 	for i := 1; i < len(eligible); i++ {
@@ -172,5 +172,5 @@ func (h *Handler) probeSearchStrategy(ctx context.Context, wsUUID pgtype.UUID, t
 		drivingTerm:   drivingTerm,
 		common:        counts[best] >= drivingProbeCap,
 		boundedIssues: eligibleIssues <= boundedIssueScanCap,
-	}
+	}, nil
 }

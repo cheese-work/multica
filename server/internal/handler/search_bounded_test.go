@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/testutil"
+	"github.com/multica-ai/multica/server/internal/util"
 )
 
 func runBoundedSearchForParity(t *testing.T, phrase string, includeClosed bool, terminalKeys []string, projectID pgtype.UUID, boundedIssues bool, limit, offset int, hidden ...pgtype.UUID) []searchParityRow {
@@ -116,6 +117,43 @@ func TestSearchBounded_ParityWithBuildSearchQuery(t *testing.T) {
 			})
 		}
 	}
+
+	// Project filter and hidden-project filter parity across boundedIssues={true,false}.
+	targetProjID := dbfx.Project(t, "bounded target "+token)
+	hiddenProjID := dbfx.Project(t, "bounded hidden "+token)
+	projToken := "proj" + token
+	inTargetIssue := dbfx.Issue(t, projToken+" target issue", testutil.Cols{"project_id": targetProjID, "updated_at": baseTime.Add(15 * time.Minute)})
+	hiddenIssue := dbfx.Issue(t, projToken+" hidden issue", testutil.Cols{"project_id": hiddenProjID, "updated_at": baseTime.Add(16 * time.Minute)})
+	dbfx.Comment(t, hiddenIssue, projToken+" hidden comment", testutil.Cols{"created_at": baseTime.Add(16 * time.Minute)})
+	unscopedIssue := dbfx.Issue(t, projToken+" unscoped issue", testutil.Cols{"updated_at": baseTime.Add(17 * time.Minute)})
+	_ = inTargetIssue
+	_ = unscopedIssue
+
+	targetUUID := util.MustParseUUID(targetProjID)
+	hiddenUUID := util.MustParseUUID(hiddenProjID)
+	for _, filter := range []struct {
+		name      string
+		projectID pgtype.UUID
+		hidden    []pgtype.UUID
+	}{
+		{"project_id", targetUUID, nil},
+		{"hidden_project", pgtype.UUID{}, []pgtype.UUID{hiddenUUID}},
+	} {
+		for _, boundedIssues := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/boundedIssues=%t", filter.name, boundedIssues), func(t *testing.T) {
+				terms := splitSearchTerms(projToken)
+				refQuery, refArgs := buildSearchQuery(projToken, append([]string(nil), terms...), 0, false, true, terminal, filter.projectID, filter.hidden...)
+				refArgs[3] = testWorkspaceID
+				refArgs[len(refArgs)-2] = 20
+				refArgs[len(refArgs)-1] = 0
+				want := runCandidateSearchForParity(t, refQuery, refArgs)
+				got := runBoundedSearchForParity(t, projToken, true, terminal, filter.projectID, boundedIssues, 20, 0, filter.hidden...)
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("scope parity mismatch:\ngot:  %#v\nwant: %#v", got, want)
+				}
+			})
+		}
+	}
 }
 
 func TestSearchBounded_CommonTermSkipsCommentScanAndUsesIndex(t *testing.T) {
@@ -148,9 +186,9 @@ func TestSearchBounded_CommonTermSkipsCommentScanAndUsesIndex(t *testing.T) {
 	}
 
 	wsUUID := parseUUID(wsID)
-	strategy := testHandler.probeSearchStrategy(ctx, wsUUID, splitSearchTerms("Scope cut"), false, []string{"done", "cancelled"}, pgtype.UUID{})
-	if !strategy.common || !strategy.boundedIssues {
-		t.Fatalf("strategy = %+v, want common=true boundedIssues=true", strategy)
+	strategy, err := testHandler.probeSearchStrategy(ctx, wsUUID, splitSearchTerms("Scope cut"), false, []string{"done", "cancelled"}, pgtype.UUID{})
+	if err != nil || !strategy.common || !strategy.boundedIssues {
+		t.Fatalf("strategy = %+v err=%v, want common=true boundedIssues=true", strategy, err)
 	}
 
 	// Verify EXPLAIN ANALYZE skips scanning comment_search_text for comment_matches when >=20 live title/description hits exist.

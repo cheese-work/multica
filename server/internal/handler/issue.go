@@ -2617,7 +2617,14 @@ func (h *Handler) SearchIssues(w http.ResponseWriter, r *http.Request) {
 			sqlQuery, args = buildTitleSearchQuery(terms, includeClosed, terminalStatusKeys, projectFilter, hidden.Param()...)
 			wsArg = 0
 		} else {
-			strategy := h.probeSearchStrategy(ctx, wsUUID, terms, includeClosed, terminalStatusKeys, projectFilter, hidden.Param()...)
+			strategy := searchStrategy{drivingTerm: -1}
+			if !isDigitsOnly(q) && !identifierNumberRe.MatchString(strings.TrimSpace(q)) {
+				var probeErr error
+				strategy, probeErr = h.probeSearchStrategy(ctx, wsUUID, terms, includeClosed, terminalStatusKeys, projectFilter, hidden.Param()...)
+				if probeErr != nil && writeQueryCancellation(w, r, probeErr) {
+					return
+				}
+			}
 			if strategy.common {
 				sqlQuery, args = buildBoundedSearchQuery(q, terms, queryNum, hasNum, includeClosed, terminalStatusKeys, projectFilter, strategy.drivingTerm, strategy.boundedIssues, limit, offset, hidden.Param()...)
 			} else {
