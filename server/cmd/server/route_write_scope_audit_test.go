@@ -51,6 +51,7 @@ var scopedWriteRoutes = []string{
 	"POST /api/decisions/",
 	"POST /api/decisions/ask",
 	"POST /api/decisions/ci",
+	"POST /api/decisions/open/archive-stale",
 	"POST /api/decisions/{id}/supersede",
 	"POST /api/decisions/{id}/withdraw",
 	"POST /api/plugin-bridge/v1/hooks/{key}",

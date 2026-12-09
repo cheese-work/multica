@@ -1388,6 +1388,21 @@ export const DecisionArtifactListSchema = z.lazy(() => z.object({
   }).loose()).catch([]),
 }).loose());
 
+export const OpenDecisionCountsSchema = z.object({
+  active: z.number().catch(0),
+  paused_parked: z.number().catch(0),
+  total: z.number().catch(0),
+}).loose();
+
+export const ArchiveStaleResultSchema = z.object({
+  scope: z.string().catch(""),
+  count: z.number().catch(0),
+  archived: z.number().catch(0),
+  dry_run: z.boolean().catch(false),
+  reason: z.string().catch(""),
+  failed_ids: z.array(z.string()).catch([]),
+}).loose();
+
 export const OpenDecisionRequestListSchema = z.lazy(() => z.array(z.object({
   id: z.string(),
   issue_id: z.string(),

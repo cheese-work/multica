@@ -30,7 +30,7 @@ import type {
   CreateDocFolderRequest,
 } from "../types/doc";
 import type { ZodType } from "zod";
-import type { DecisionArtifact, DecisionRequestCard, OpenDecisionRequest } from "../types/decision";
+import type { ArchiveStaleResult, ArchiveStaleScope, DecisionArtifact, DecisionRequestCard, OpenDecisionCounts, OpenDecisionRequest, OpenDecisionScope } from "../types/decision";
 import {
   AgentRuntimeSchema,
   EMPTY_MACHINE_AUDIT,
@@ -394,6 +394,8 @@ import {
   DelegatedWritesSchema,
   type DelegatedWrites,
   OpenDecisionRequestListSchema,
+  OpenDecisionCountsSchema,
+  ArchiveStaleResultSchema,
   DecisionRequestCardListSchema,
   DecisionArtifactListSchema,
   RuntimeProfileListSchema,
@@ -5374,10 +5376,28 @@ export class ApiClient {
     return parsePasskeyResponse(raw, PasskeyDecisionOutcomeSchema, "GET /api/decision-actions/:id/outcome");
   }
 
-  async listOpenDecisionRequests(): Promise<OpenDecisionRequest[]> {
-    const raw: unknown = await this.fetch("/api/decisions/open");
+  async listOpenDecisionRequests(scope: OpenDecisionScope = "active"): Promise<OpenDecisionRequest[]> {
+    const raw: unknown = await this.fetch(`/api/decisions/open?scope=${scope}`);
     return parseWithFallback(raw, OpenDecisionRequestListSchema, [], {
       endpoint: "GET /api/decisions/open",
+    });
+  }
+
+  async getOpenDecisionCounts(): Promise<OpenDecisionCounts> {
+    const raw: unknown = await this.fetch("/api/decisions/open/counts");
+    return parseWithFallback(raw, OpenDecisionCountsSchema, { active: 0, paused_parked: 0, total: 0 }, {
+      endpoint: "GET /api/decisions/open/counts",
+    });
+  }
+
+  /** Owner/admin only. dryRun previews the count the confirm dialog shows; nothing is cancelled. */
+  async archiveStaleDecisions(input: { scope: ArchiveStaleScope; olderThanDays?: number; dryRun?: boolean }): Promise<ArchiveStaleResult> {
+    const raw: unknown = await this.fetch("/api/decisions/open/archive-stale", {
+      method: "POST",
+      body: JSON.stringify({ scope: input.scope, older_than_days: input.olderThanDays, dry_run: input.dryRun ?? false }),
+    });
+    return parseWithFallback(raw, ArchiveStaleResultSchema, { scope: input.scope, count: 0, archived: 0, dry_run: !!input.dryRun, reason: "", failed_ids: [] }, {
+      endpoint: "POST /api/decisions/open/archive-stale",
     });
   }
 

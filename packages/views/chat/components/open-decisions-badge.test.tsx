@@ -12,7 +12,13 @@ vi.mock("@multica/core/paths", async (importOriginal) => ({
   useWorkspaceSlug: () => "test-ws",
 }));
 vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws-1" }));
-vi.mock("@multica/core/api", () => ({ api: { listOpenDecisionRequests: listOpen } }));
+const getCounts = vi.hoisted(() => vi.fn());
+const archiveStale = vi.hoisted(() => vi.fn());
+const role = vi.hoisted(() => ({ value: "owner" as string | null }));
+vi.mock("@multica/core/api", () => ({
+  api: { listOpenDecisionRequests: listOpen, getOpenDecisionCounts: getCounts, archiveStaleDecisions: archiveStale },
+}));
+vi.mock("@multica/core/permissions", () => ({ useCurrentMember: () => ({ role: role.value }) }));
 vi.mock("../../navigation", () => ({
   AppLink: ({ children, href, ...rest }: { children: ReactNode; href: string }) => (
     <a href={href} {...rest}>{children}</a>
@@ -47,7 +53,12 @@ function renderBadge() {
 }
 
 describe("OpenDecisionsBadge", () => {
-  beforeEach(() => listOpen.mockReset());
+  beforeEach(() => {
+    listOpen.mockReset();
+    getCounts.mockReset().mockResolvedValue({ active: 2, paused_parked: 3, total: 5 });
+    archiveStale.mockReset();
+    role.value = "owner";
+  });
 
   it("renders nothing while no decision is open", async () => {
     listOpen.mockResolvedValue([]);
@@ -77,5 +88,39 @@ describe("OpenDecisionsBadge", () => {
       "/test-ws/chat?session=session-2",
     ]);
     expect(within(links[0]!).getByText("Pick option 1?")).toBeInTheDocument();
+  });
+
+  it("badge counts the active scope; the Paused / Parked tab lists the rest", async () => {
+    listOpen.mockImplementation(async (scope: string) =>
+      scope === "paused_parked" ? [request("9")] : [request("1"), request("2")]);
+    renderBadge();
+    fireEvent.click(await screen.findByRole("button", { name: /2 decisions need you/i }));
+    fireEvent.click(await screen.findByRole("tab", { name: /Paused \/ Parked \(3\)/ }));
+    const links = await screen.findAllByRole("link");
+    expect(links.map((l) => l.getAttribute("href"))).toEqual(["/test-ws/chat?session=session-9"]);
+    expect(listOpen).toHaveBeenCalledWith("paused_parked");
+  });
+
+  it("owner previews the count, confirms, and archives stale cards", async () => {
+    listOpen.mockResolvedValue([request("1"), request("2")]);
+    archiveStale.mockImplementation(async (input: { dryRun?: boolean }) =>
+      ({ scope: "paused_parked", count: 3, archived: input.dryRun ? 0 : 3, dry_run: !!input.dryRun, reason: "r", failed_ids: [] }));
+    renderBadge();
+    fireEvent.click(await screen.findByRole("button", { name: /2 decisions need you/i }));
+    fireEvent.click(await screen.findByRole("tab", { name: /Paused/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Archive stale cards" }));
+    expect(await screen.findByText(/Open cards from paused or parked work to cancel: 3/)).toBeInTheDocument();
+    expect(archiveStale).toHaveBeenCalledWith({ scope: "paused_parked", dryRun: true });
+    fireEvent.click(screen.getByRole("button", { name: "Archive 3" }));
+    await vi.waitFor(() => expect(archiveStale).toHaveBeenCalledWith({ scope: "paused_parked" }));
+  });
+
+  it("hides the archive button from non owner/admin members", async () => {
+    role.value = "member";
+    listOpen.mockResolvedValue([request("1")]);
+    renderBadge();
+    fireEvent.click(await screen.findByRole("button", { name: /1 decision needs you/i }));
+    fireEvent.click(await screen.findByRole("tab", { name: /Paused/ }));
+    expect(screen.queryByRole("button", { name: "Archive stale cards" })).toBeNull();
   });
 });

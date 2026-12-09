@@ -1,11 +1,26 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@multica/ui/components/ui/alert-dialog";
+import { api } from "@multica/core/api";
+import { useCurrentMember } from "@multica/core/permissions";
+import type { OpenDecisionScope } from "@multica/core/types";
 import { Button } from "@multica/ui/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@multica/ui/components/ui/popover";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { paths, useWorkspaceSlug } from "@multica/core/paths";
-import { openDecisionRequestsOptions } from "@multica/core/chat/queries";
+import { chatKeys, openDecisionCountsOptions, openDecisionRequestsOptions } from "@multica/core/chat/queries";
 import { useT } from "../../i18n";
 import { AppLink } from "../../navigation";
 import { decisionHeadline } from "./needs-you-list";
@@ -19,9 +34,29 @@ export function OpenDecisionsBadge() {
   const wsId = useWorkspaceId();
   const slug = useWorkspaceSlug();
   const { t } = useT("chat");
-  const { data } = useQuery(openDecisionRequestsOptions(wsId));
-  if (!slug || !data?.length) return null;
-  const requests = [...data].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+  const qc = useQueryClient();
+  const [scope, setScope] = useState<OpenDecisionScope>("active");
+  const [confirming, setConfirming] = useState(false);
+  const { role } = useCurrentMember(wsId);
+  const canArchive = role === "owner" || role === "admin";
+  // The badge always counts the active scope; the tabs only change what the popover lists.
+  const { data: activeData } = useQuery(openDecisionRequestsOptions(wsId, "active"));
+  const { data: listed } = useQuery(openDecisionRequestsOptions(wsId, scope));
+  const { data: counts } = useQuery(openDecisionCountsOptions(wsId));
+  const preview = useQuery({
+    queryKey: [...chatKeys.openDecisions(wsId), "archive-preview"],
+    queryFn: () => api.archiveStaleDecisions({ scope: "paused_parked", dryRun: true }),
+    enabled: confirming,
+    staleTime: 0,
+    gcTime: 0,
+  });
+  const archive = useMutation({
+    mutationFn: () => api.archiveStaleDecisions({ scope: "paused_parked" }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: chatKeys.openDecisions(wsId) }),
+    onError: () => toast.error(t(($) => $.needs_you.archive.failed)),
+  });
+  if (!slug || !activeData?.length) return null;
+  const requests = [...(listed ?? [])].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
   return (
     <Popover>
       <PopoverTrigger
@@ -34,10 +69,25 @@ export function OpenDecisionsBadge() {
           />
         }
       >
-        {t(($) => $.needs_you.chip, { count: requests.length })}
+        {t(($) => $.needs_you.chip, { count: activeData.length })}
       </PopoverTrigger>
       <PopoverContent align="end" className="w-80">
         <div className="text-caption font-medium text-muted-foreground">{t(($) => $.needs_you.decisions)}</div>
+        <div role="tablist" className="my-1 flex gap-1">
+          {(["active", "paused_parked", "all"] as const).map((key) => (
+            <Button
+              key={key}
+              role="tab"
+              aria-selected={scope === key}
+              variant={scope === key ? "secondary" : "ghost"}
+              size="xs"
+              onClick={() => setScope(key)}
+            >
+              {t(($) => $.needs_you.scope[key])}
+              {counts ? ` (${counts[key === "all" ? "total" : key]})` : ""}
+            </Button>
+          ))}
+        </div>
         <ul className="flex max-h-64 flex-col overflow-y-auto">
           {requests.map((request) => {
             const params = new URLSearchParams({ session: request.chat_session_id });
@@ -58,6 +108,34 @@ export function OpenDecisionsBadge() {
             );
           })}
         </ul>
+        {canArchive && scope === "paused_parked" && (counts?.paused_parked ?? 0) > 0 && (
+          <Button variant="outline" size="sm" className="mt-2 w-full" onClick={() => setConfirming(true)}>
+            {t(($) => $.needs_you.archive.button)}
+          </Button>
+        )}
+        <AlertDialog open={confirming} onOpenChange={setConfirming}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{t(($) => $.needs_you.archive.title)}</AlertDialogTitle>
+              <AlertDialogDescription>
+                {preview.data
+                  ? preview.data.count > 0
+                    ? t(($) => $.needs_you.archive.body, { count: preview.data.count })
+                    : t(($) => $.needs_you.archive.none)
+                  : "…"}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t(($) => $.needs_you.archive.cancel)}</AlertDialogCancel>
+              <AlertDialogAction
+                disabled={!preview.data?.count || archive.isPending}
+                onClick={() => archive.mutateAsync().then(() => setConfirming(false), () => undefined)}
+              >
+                {t(($) => $.needs_you.archive.confirm, { count: preview.data?.count ?? 0 })}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </PopoverContent>
     </Popover>
   );

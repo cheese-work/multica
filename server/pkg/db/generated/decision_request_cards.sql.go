@@ -11,6 +11,37 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countOpenDecisionRequestsByScope = `-- name: CountOpenDecisionRequestsByScope :one
+SELECT
+    count(*) FILTER (WHERE NOT decision_issue_inactive(request.workspace_id, request.issue_id))::int AS active,
+    count(*) FILTER (WHERE decision_issue_inactive(request.workspace_id, request.issue_id))::int AS paused_parked,
+    count(*)::int AS total
+FROM decision_request request
+WHERE request.authority = 'human' AND request.workspace_id = $1
+    AND request.human_user_id = $2
+    AND request.status = 'open'
+    AND NOT EXISTS (SELECT 1 FROM decision_backing_lane backing WHERE backing.session_id = request.chat_session_id)
+`
+
+type CountOpenDecisionRequestsByScopeParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	HumanUserID pgtype.UUID `json:"human_user_id"`
+}
+
+type CountOpenDecisionRequestsByScopeRow struct {
+	Active       int32 `json:"active"`
+	PausedParked int32 `json:"paused_parked"`
+	Total        int32 `json:"total"`
+}
+
+// The three tab counts of the open-decisions list, same visibility rules as ListOpenDecisionRequestsForHuman.
+func (q *Queries) CountOpenDecisionRequestsByScope(ctx context.Context, arg CountOpenDecisionRequestsByScopeParams) (CountOpenDecisionRequestsByScopeRow, error) {
+	row := q.db.QueryRow(ctx, countOpenDecisionRequestsByScope, arg.WorkspaceID, arg.HumanUserID)
+	var i CountOpenDecisionRequestsByScopeRow
+	err := row.Scan(&i.Active, &i.PausedParked, &i.Total)
+	return i, err
+}
+
 const getDecisionCancelMessageForRequest = `-- name: GetDecisionCancelMessageForRequest :one
 SELECT id, chat_session_id, role, content, task_id, created_at, failure_reason, elapsed_ms, message_kind, channel_media_pending_until, channel_ingested, quick_actions, channel_context_revision, channel_outbound_type, channel_outbound_installation_id, channel_outbound_chat_id, channel_outbound_message_ids, channel_typing_settled, sent_via, decision_answer_id, lineage_message_ids, decision_request_ids, client_message_id, reanchored_at, wakeup_id FROM chat_message
 WHERE chat_session_id = $1
@@ -343,12 +374,18 @@ WHERE request.authority = 'human' AND request.workspace_id = $1
     AND request.status = 'open'
     -- The pill and the DM badge count visible DMs only; the decisions screen reads by member (plan r4 3.7).
     AND NOT EXISTS (SELECT 1 FROM decision_backing_lane backing WHERE backing.session_id = request.chat_session_id)
+    -- scope: NULL or 'all' = every open card; 'active' = cards whose issue is not in a paused/cancelled/completed
+    -- project and not Readiness=parked; 'paused_parked' = the rest (CHE-12043).
+    AND ($3::text IS NULL OR $3::text = 'all'
+        OR ($3::text = 'active' AND NOT decision_issue_inactive(request.workspace_id, request.issue_id))
+        OR ($3::text = 'paused_parked' AND decision_issue_inactive(request.workspace_id, request.issue_id)))
 ORDER BY request.created_at, request.id
 `
 
 type ListOpenDecisionRequestsForHumanParams struct {
 	WorkspaceID pgtype.UUID `json:"workspace_id"`
 	HumanUserID pgtype.UUID `json:"human_user_id"`
+	Scope       pgtype.Text `json:"scope"`
 }
 
 type ListOpenDecisionRequestsForHumanRow struct {
@@ -368,7 +405,7 @@ type ListOpenDecisionRequestsForHumanRow struct {
 }
 
 func (q *Queries) ListOpenDecisionRequestsForHuman(ctx context.Context, arg ListOpenDecisionRequestsForHumanParams) ([]ListOpenDecisionRequestsForHumanRow, error) {
-	rows, err := q.db.Query(ctx, listOpenDecisionRequestsForHuman, arg.WorkspaceID, arg.HumanUserID)
+	rows, err := q.db.Query(ctx, listOpenDecisionRequestsForHuman, arg.WorkspaceID, arg.HumanUserID, arg.Scope)
 	if err != nil {
 		return nil, err
 	}
@@ -401,6 +438,52 @@ func (q *Queries) ListOpenDecisionRequestsForHuman(ctx context.Context, arg List
 	return items, nil
 }
 
+const listStaleOpenDecisionRequestIDs = `-- name: ListStaleOpenDecisionRequestIDs :many
+SELECT request.id
+FROM decision_request request
+WHERE request.authority = 'human' AND request.workspace_id = $1
+    AND request.human_user_id = $2
+    AND request.status = 'open'
+    AND NOT EXISTS (SELECT 1 FROM decision_backing_lane backing WHERE backing.session_id = request.chat_session_id)
+    AND (($3::text = 'paused_parked' AND decision_issue_inactive(request.workspace_id, request.issue_id))
+        OR ($3::text = 'older_than_days' AND request.created_at <= clock_timestamp() - make_interval(days => $4::int)))
+ORDER BY request.created_at, request.id
+`
+
+type ListStaleOpenDecisionRequestIDsParams struct {
+	WorkspaceID   pgtype.UUID `json:"workspace_id"`
+	HumanUserID   pgtype.UUID `json:"human_user_id"`
+	Scope         string      `json:"scope"`
+	OlderThanDays int32       `json:"older_than_days"`
+}
+
+// Open cards the archive button would cancel. scope 'paused_parked' = inactive issue; 'older_than_days' = open for
+// at least that many days. Same visibility rules as the open list, so the confirm count matches the tab.
+func (q *Queries) ListStaleOpenDecisionRequestIDs(ctx context.Context, arg ListStaleOpenDecisionRequestIDsParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listStaleOpenDecisionRequestIDs,
+		arg.WorkspaceID,
+		arg.HumanUserID,
+		arg.Scope,
+		arg.OlderThanDays,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []pgtype.UUID{}
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const stampDecisionCancelMessageRequests = `-- name: StampDecisionCancelMessageRequests :exec
 UPDATE chat_message SET decision_request_ids = $1::uuid[]
 WHERE id = $2 AND chat_session_id = $3
@@ -414,5 +497,29 @@ type StampDecisionCancelMessageRequestsParams struct {
 
 func (q *Queries) StampDecisionCancelMessageRequests(ctx context.Context, arg StampDecisionCancelMessageRequestsParams) error {
 	_, err := q.db.Exec(ctx, stampDecisionCancelMessageRequests, arg.RequestIds, arg.ID, arg.ChatSessionID)
+	return err
+}
+
+const stampDecisionStaleArchiveAudit = `-- name: StampDecisionStaleArchiveAudit :exec
+UPDATE decision_request SET withdraw_reason = $1, withdrawn_at = clock_timestamp(), withdrawn_by_user_id = $2
+WHERE authority = 'human' AND workspace_id = $3 AND id = $4
+    AND status = 'cancelled' AND cancel_reason = 'stale_archived'
+`
+
+type StampDecisionStaleArchiveAuditParams struct {
+	Reason      string      `json:"reason"`
+	UserID      pgtype.UUID `json:"user_id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	ID          pgtype.UUID `json:"id"`
+}
+
+// The audit trail of an archived card: who archived it and why.
+func (q *Queries) StampDecisionStaleArchiveAudit(ctx context.Context, arg StampDecisionStaleArchiveAuditParams) error {
+	_, err := q.db.Exec(ctx, stampDecisionStaleArchiveAudit,
+		arg.Reason,
+		arg.UserID,
+		arg.WorkspaceID,
+		arg.ID,
+	)
 	return err
 }
