@@ -44,7 +44,7 @@ func (b *Broker) OwnMessage(sha string, msg []byte) bool {
 func (b *Broker) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	began := time.Now()
 	root, status, err := b.refreshBase(r.Context(), w)
-	b.log.Info("broker base refresh", "task", b.pin.Task, "repo", b.pin.Repo, "root", root, "status", status, "elapsed", time.Since(began), "error", err)
+	b.log.Info("broker base refresh", "task", b.task, "repo", b.pinRepo(), "root", root, "status", status, "elapsed", time.Since(began), "error", err)
 	if err != nil && status != 0 {
 		http.Error(w, err.Error(), status)
 		return
@@ -55,9 +55,13 @@ func (b *Broker) handleRefresh(w http.ResponseWriter, r *http.Request) {
 // the pin. It returns the HTTP status to answer with when it wrote nothing;
 // status 0 with an error means the reply broke off after it began.
 func (b *Broker) refreshBase(ctx context.Context, w http.ResponseWriter) (root string, status int, err error) {
+	pin, pinned := b.snapshotPin()
+	if !pinned {
+		return "", http.StatusForbidden, errors.New("broker is read-only until an owned checkout pins it")
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.pin.Synthetic == nil {
+	if pin.Synthetic == nil {
 		return "", http.StatusBadRequest, errors.New("this run has no synthetic base to refresh")
 	}
 	b.fmu.Lock()
@@ -70,7 +74,7 @@ func (b *Broker) refreshBase(ctx context.Context, w http.ResponseWriter) (root s
 	// like a push: the server is asked now, not trusted to have sent a fence.
 	// A refresh writes nothing to the remote, so any failure provably applied
 	// nothing.
-	op, status, err := b.authorize(ctx, inputHash("refresh", b.pin.Repo, b.pin.Ref, b.pin.Synthetic.Root))
+	op, status, err := b.authorize(ctx, inputHash("refresh", pin.Repo, pin.Ref, pin.Synthetic.Root))
 	if err != nil {
 		return "", status, err
 	}
@@ -81,7 +85,7 @@ func (b *Broker) refreshBase(ctx context.Context, w http.ResponseWriter) (root s
 		b.finish(op, err)
 	}()
 	var auth []string
-	if b.pin.Tokens != nil {
+	if b.tokens != nil {
 		g, status, err := b.mint(ctx, false)
 		if err != nil {
 			return "", status, err
@@ -89,7 +93,7 @@ func (b *Broker) refreshBase(ctx context.Context, w http.ResponseWriter) (root s
 		defer b.revoke(g)
 		auth = basicAuthEnv(g.token)
 	}
-	ctx, cancel := context.WithTimeout(ctx, b.pin.deadline())
+	ctx, cancel := context.WithTimeout(ctx, pin.deadline())
 	defer cancel()
 	defRef, err := b.defaultBranch(ctx, auth)
 	if err != nil {

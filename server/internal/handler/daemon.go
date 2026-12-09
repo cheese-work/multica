@@ -352,11 +352,12 @@ type DaemonRegisterRequest struct {
 	LaunchedBy      string   `json:"launched_by"` // "desktop" when spawned by the Electron app
 	// CLICommit/CLIOS/CLIArch identify the daemon build so the server can
 	// compute the per-runtime update verdict (CHE-2641). Older daemons omit them.
-	CLICommit     string                       `json:"cli_commit"`
-	CLIOS         string                       `json:"cli_os"`
-	CLIArch       string                       `json:"cli_arch"`
-	DaemonSandbox *protocol.DaemonSandboxState `json:"daemon_sandbox,omitempty"`
-	Runtimes      []struct {
+	CLICommit        string                       `json:"cli_commit"`
+	CLIOS            string                       `json:"cli_os"`
+	CLIArch          string                       `json:"cli_arch"`
+	DaemonSandbox    *protocol.DaemonSandboxState `json:"daemon_sandbox,omitempty"`
+	IssueDaemonToken bool                         `json:"issue_daemon_token,omitempty"`
+	Runtimes         []struct {
 		Name        string `json:"name"`
 		RuntimeMode string `json:"runtime_mode,omitempty"`
 		Type        string `json:"type"`
@@ -1160,6 +1161,33 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 		}, prow.Inserted)
 	}
 
+	var (
+		rawDaemonToken       string
+		daemonTokenExpiresAt time.Time
+	)
+	if req.IssueDaemonToken && middleware.DaemonAuthPathFromContext(r.Context()) != middleware.DaemonAuthPathDaemonToken && ownerID.Valid && !isQoderManagedDaemonID(req.DaemonID) {
+		raw, err := auth.GenerateDaemonToken()
+		if err != nil {
+			slog.Warn("register: generate daemon token failed", append(logger.RequestAttrs(r), "error", err)...)
+			writeError(w, http.StatusInternalServerError, "failed to register runtime")
+			return
+		}
+		expiresAt := time.Now().Add(24 * time.Hour).UTC()
+		if _, err := qtx.CreateDaemonToken(r.Context(), db.CreateDaemonTokenParams{
+			TokenHash:   auth.HashToken(raw),
+			WorkspaceID: wsUUID,
+			DaemonID:    req.DaemonID,
+			ExpiresAt:   pgtype.Timestamptz{Time: expiresAt, Valid: true},
+			OwnerID:     ownerID,
+		}); err != nil {
+			slog.Warn("register: store daemon token failed", append(logger.RequestAttrs(r), "error", err)...)
+			writeError(w, http.StatusInternalServerError, "failed to register runtime")
+			return
+		}
+		rawDaemonToken = raw
+		daemonTokenExpiresAt = expiresAt
+	}
+
 	if err := tx.Commit(r.Context()); err != nil {
 		slog.Warn("register: commit failed", append(logger.RequestAttrs(r), "error", err)...)
 		writeError(w, http.StatusInternalServerError, "failed to register runtime")
@@ -1189,6 +1217,10 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	if repoResp.CACerts != "" {
 		body["ca_certs"] = repoResp.CACerts
+	}
+	if rawDaemonToken != "" {
+		body["daemon_token"] = rawDaemonToken
+		body["daemon_token_expires_at"] = daemonTokenExpiresAt
 	}
 	writeJSON(w, http.StatusOK, body)
 }

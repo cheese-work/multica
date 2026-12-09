@@ -1401,12 +1401,14 @@ func (c *Client) Deregister(ctx context.Context, runtimeIDs []string, reasons ma
 
 // RegisterResponse holds the server's response to a daemon registration.
 type RegisterResponse struct {
-	Runtimes         []Runtime       `json:"runtimes"`
-	Repos            []RepoData      `json:"repos"`
-	ReposVersion     string          `json:"repos_version"`
-	Settings         json.RawMessage `json:"settings,omitempty"`
-	CACerts          string          `json:"ca_certs,omitempty"`
-	ScopedSandboxAck bool            `json:"scoped_sandbox_ack,omitempty"`
+	Runtimes             []Runtime       `json:"runtimes"`
+	Repos                []RepoData      `json:"repos"`
+	ReposVersion         string          `json:"repos_version"`
+	Settings             json.RawMessage `json:"settings,omitempty"`
+	CACerts              string          `json:"ca_certs,omitempty"`
+	ScopedSandboxAck     bool            `json:"scoped_sandbox_ack,omitempty"`
+	DaemonToken          string          `json:"daemon_token,omitempty"`
+	DaemonTokenExpiresAt *time.Time      `json:"daemon_token_expires_at,omitempty"`
 }
 
 func (c *Client) Register(ctx context.Context, req map[string]any) (*RegisterResponse, error) {

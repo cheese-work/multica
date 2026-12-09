@@ -15,7 +15,12 @@ import (
 // spec is built the way runTask builds it and rendered to a bwrap argv.
 func TestRunSocketNotInOtherRunSandbox(t *testing.T) {
 	fx := newSpecFixture(t)
-	t.Setenv("TMPDIR", t.TempDir()) // both brokers' directories now share one parent
+	sharedParent, err := os.MkdirTemp("", "iso-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sharedParent) })
+	t.Setenv("TMPDIR", sharedParent) // both brokers' directories now share one parent
 	gh := gatesuite.NewGitHub(t, gatesuite.GitHubOptions{Repos: map[string]int64{"o/r": 42}})
 	cfg := brokerTestConfig(t, gh)
 	brokerFakeTools(t)
@@ -23,7 +28,7 @@ func TestRunSocketNotInOtherRunSandbox(t *testing.T) {
 	t.Cleanup(func() { multicaExe = os.Executable })
 
 	start := func() *runBroker {
-		rb, err := applyRunBroker(sandbox.ModeOn, true, cfg, nil, map[string]string{}, quietLog())
+		rb, err := applyRunBroker(sandbox.ModeOn, true, cfg, nil, Task{}, "", map[string]string{}, quietLog())
 		if err != nil || rb == nil {
 			t.Fatalf("applyRunBroker: %v, %v", rb, err)
 		}

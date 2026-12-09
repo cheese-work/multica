@@ -355,6 +355,14 @@ multica runtime profile show-sandbox [profile-id]
 multica runtime profile clear-sandbox <profile-id>
 ```
 
+Limites operacionais e recuperação para perfis com sandbox por perfil:
+
+- **Escopo compatível**: O isolamento `on` por perfil aplica namespaces Linux `bwrap`, `HOME` restrito, lista de variáveis permitidas, proxy de saída e controle de broker apenas para perfis `claude` e `codex` compatíveis. Perfis personalizados desabilitam pool aquecido, retomada de sessão e tarefas de fundo `output-only` (`on` e `audit`). Testes em Linux não comprovam execução no Darwin.
+- **Limitações do modo audit**: O modo `audit` executa sem `bwrap`, sem `HOME` restrito, sem isolamento de ambiente e sem broker pronto (`isolated: false`, `broker: "off"`). Zero recusas em `audit` não comprovam compatibilidade nem segurança em `on`.
+- **OAuth vs mediação de chave de API**: Logins em arquivo (`~/.claude/.credentials.json` ou `$CODEX_HOME/auth.json`) são copiados por execução (`0400`) para dentro do diretório isolado. A mediação opcional por gateway de chave de API (para `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` e `OPENAI_API_KEY`) substitui chaves apenas nas rotas aprovadas (`/v1/messages`, `/v1/responses`) e é separada dos logins OAuth.
+- **Permissões de pausa e drenagem limitada**: Antes de reiniciar o daemon para trocar o binário ou o modo de sandbox, somente o dono da máquina/runtime ou o proprietário do espaço de trabalho pode pausar a máquina pela interface **Runtimes** (motivo `maintenance`, TTL de 2 horas; `paused_by` é ocultado fora do espaço de trabalho de origem; administradores sem propriedade e tokens de agente não podem pausar). Aguarde em drenagem limitada (até 30 minutos) até zerar tarefas em execução, aguardando recurso e em conclusão em todos os espaços conectados, adquira a trava local fora de qualquer tarefa do daemon (`multica daemon maintenance acquire --ttl 30m`) e reinicie. Confirme PID, versão/commit e leitura de `daemon_sandbox`/`scoped_sandbox_ack` antes de liberar a manutenção e retomar a máquina.
+- **Rollback**: Limpe a substituição por perfil (`multica runtime profile clear-sandbox <profile-id>`), ou restaure o binário e `config.json` salvos seguindo a mesma sequência de pausa, drenagem limitada e manutenção, reinicie, valide as leituras e retome.
+
 Editar um perfil afeta apenas execuções assumidas depois da alteração.
 
 - **Desativar uma máquina.** Você não pode excluir uma instância de runtime diretamente enquanto o perfil personalizado dela existir. Pare o daemon na máquina desativada para que ela não possa registrar a instância novamente. Uma instância offline fica elegível para limpeza automática após 7 dias, assim que não tiver agentes ativos nem execuções inacabadas. Se um perfil legado ainda mantiver uma cópia na máquina do criador, edite o perfil e selecione a máquina que deve mantê-lo.
