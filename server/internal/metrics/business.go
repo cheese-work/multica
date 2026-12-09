@@ -369,7 +369,7 @@ func NewBusinessMetrics() *BusinessMetrics {
 			}
 		}
 	}
-	for _, reason := range []string{"resumed", "no_prior_session", "force_fresh", "runtime_mismatch", "claude_cache_ttl", "leader_too_large", "taint_refused"} {
+	for _, reason := range []string{"resumed", "no_prior_session", "force_fresh", "runtime_mismatch", "claude_cache_ttl", "model_cache_ttl", "leader_too_large", "taint_refused"} {
 		for _, stepChanged := range []string{"false", "true"} {
 			m.issueClaimResume.WithLabelValues(reason, stepChanged).Add(0)
 		}
@@ -439,6 +439,7 @@ func (m *BusinessMetrics) ObserveIssueClaimResume(reason string, stepChanged boo
 		"force_fresh",
 		"runtime_mismatch",
 		"claude_cache_ttl",
+		"model_cache_ttl",
 		"leader_too_large",
 		"taint_refused",
 	)
