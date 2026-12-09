@@ -452,13 +452,15 @@ multica issue create --title "Step 2" --parent <issue-id> --assignee <agent> --s
 multica issue create --title "Step 3" --parent <issue-id> --assignee <agent> --stage 3 --status backlog
 ```
 
-## Comments: update, delete, resolve, search, subscribers
+## Comments: update, delete, resolve, pin, search, subscribers
 
 ```bash
 multica issue comment update <comment-id> --expected-revision <n> --content-file ./body.md
 multica issue comment delete <comment-id>
 multica issue comment resolve <comment-id> [--known-as-of <RFC3339Nano>]
 multica issue comment unresolve <comment-id>
+multica issue comment pin <comment-id>
+multica issue comment unpin <comment-id>
 multica issue search "<query>" [--include-closed] [--limit 20] --output json
 multica issue subscriber list <issue-id>
 multica issue subscriber add <issue-id> [--user <name> | --user-id <uuid>]
@@ -477,6 +479,9 @@ multica issue subscriber remove <issue-id> [--user <name> | --user-id <uuid>]
   `created_at` you loaded) so the server rejects the resolve with a
   `thread_changed` conflict if a reply landed since, instead of folding an
   unread reply away. `unresolve` reopens it.
+- **Pin** lists a comment above the issue's activity and includes it in
+  `pinned_comments` on `issue get` (up to 3 pinned comments per issue). `unpin`
+  removes the pin.
 - **Search** matches titles, descriptions and comment bodies, so a conclusion
   that only lives in a thread is findable. `match_source` is a display hint,
   not a filter. A bare number or identifier-shaped query matches by number and
