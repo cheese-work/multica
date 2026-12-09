@@ -111,19 +111,6 @@ func initLocalBareRepo(t *testing.T, realGit string) (bareDir, baseCommit string
 	return bareDir, baseCommit
 }
 
-// unusedLocalPort returns a free ephemeral loopback port so an unsandboxed run
-// can never accidentally talk to a live host daemon on 19514.
-func unusedLocalPort(t *testing.T) int {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	_ = ln.Close()
-	return port
-}
-
 // TestRunTaskOnCheckoutGHShimRefreshAndRevoke proves CHE-11402 AC 1 to 4
 // through real runTask + bwrap + S5 daemon API + broker shims + gatesuite.
 func TestRunTaskOnCheckoutGHShimRefreshAndRevoke(t *testing.T) {

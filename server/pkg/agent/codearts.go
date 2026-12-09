@@ -131,7 +131,7 @@ func (b *codeartsBackend) Execute(ctx context.Context, prompt string, opts ExecO
 		cmd.Dir = opts.Cwd
 	}
 
-	env := buildCodeArtsEnv(b.cfg.Env)
+	env := buildCodeArtsEnvForConfig(b.cfg, b.cfg.Env)
 	// Override PWD as well as cmd.Dir because the underlying CodeArts engine
 	// consults it while resolving project configuration and skills.
 	if opts.Cwd != "" {
@@ -728,6 +728,10 @@ type codeartsErrData struct {
 // launcher when the daemon bypasses its Windows batch shim. Agent custom_env
 // wins over these defaults, matching the rest of the backend contract.
 func buildCodeArtsEnv(extra map[string]string) []string {
+	return buildCodeArtsEnvForConfig(Config{}, extra)
+}
+
+func buildCodeArtsEnvForConfig(cfg Config, extra map[string]string) []string {
 	defaults := map[string]string{
 		"package_tag":                    "undefined",
 		"CODEAGENT_USE_MESSAGE_FEEDBACK": "false",
@@ -750,7 +754,7 @@ func buildCodeArtsEnv(extra map[string]string) []string {
 	for key, value := range extra {
 		defaults[key] = value
 	}
-	return mergeEnv(BaseEnviron(), defaults)
+	return mergeEnv(BaseEnvironForConfig(cfg), defaults)
 }
 
 // buildCodeArtsMCPConfigContent uses the configuration schema shared by the
