@@ -103,7 +103,7 @@ const (
 // route in the family is reviewed.
 var otherWriteFamilies = map[string]writeFamily{
 	"api/agent-builder":            {3, byWorkspace},
-	"api/agent-decisions":          {2, byHuman},
+	"api/agent-decisions":          {3, byHuman + "; POST /brief reads metrics with a large jev_ask list in the body instead of an oversized URL"},
 	"api/agents":                   {23, byWorkspace},
 	"api/auth":                     {2, byPublic},
 	"api/autopilots":               {12, byWorkspace},

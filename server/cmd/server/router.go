@@ -2569,6 +2569,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			// token carries the owner's user id, so the setting needs a human.
 			r.Route("/api/agent-decisions", func(r chi.Router) {
 				r.Get("/brief", h.GetAgentDecisionBrief)
+				r.Post("/brief", h.PostAgentDecisionBrief)
 				r.With(handler.RequireHumanActor).Put("/setting", h.SetAgentDecisionSetting)
 				r.With(handler.RequireHumanActor).Put("/jev", h.SetAgentDecisionJev)
 			})
