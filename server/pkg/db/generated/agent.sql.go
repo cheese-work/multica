@@ -8858,28 +8858,6 @@ func (q *Queries) HasQueuedRunCarryingIssueWrite(ctx context.Context, arg HasQue
 	return has_queued, err
 }
 
-const hasRecentProviderServerFailure = `-- name: HasRecentProviderServerFailure :one
-SELECT EXISTS (
-    SELECT 1 FROM agent_task_queue
-    WHERE agent_id = $1
-      AND status = 'failed'
-      AND failure_reason IN ('agent_error.provider_server_error', 'agent_error.provider_capacity_or_rate_limit')
-      AND completed_at > $2::timestamptz
-)
-`
-
-type HasRecentProviderServerFailureParams struct {
-	AgentID     pgtype.UUID        `json:"agent_id"`
-	FailedSince pgtype.Timestamptz `json:"failed_since"`
-}
-
-func (q *Queries) HasRecentProviderServerFailure(ctx context.Context, arg HasRecentProviderServerFailureParams) (bool, error) {
-	row := q.db.QueryRow(ctx, hasRecentProviderServerFailure, arg.AgentID, arg.FailedSince)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
 const hasRetryTaskForParent = `-- name: HasRetryTaskForParent :one
 SELECT count(*) > 0
 FROM agent_task_queue
@@ -10830,6 +10808,43 @@ func (q *Queries) ListQueuedClaimCandidatesByRuntimes(ctx context.Context, arg L
 			&i.TranscriptPurgedAt,
 			&i.TranscriptPurgedBy,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRecentAgentTaskOutcomes = `-- name: ListRecentAgentTaskOutcomes :many
+SELECT status, failure_reason, completed_at
+FROM agent_task_queue
+WHERE agent_id = $1
+  AND status IN ('completed', 'failed')
+ORDER BY completed_at DESC NULLS LAST, created_at DESC, id DESC
+LIMIT 20
+`
+
+type ListRecentAgentTaskOutcomesRow struct {
+	Status        string             `json:"status"`
+	FailureReason pgtype.Text        `json:"failure_reason"`
+	CompletedAt   pgtype.Timestamptz `json:"completed_at"`
+}
+
+// Ordered to match idx_agent_task_queue_agent_terminal_latest verbatim so
+// ClaimTask checks consecutive 5xx cooldowns and 429 holds in one index scan.
+func (q *Queries) ListRecentAgentTaskOutcomes(ctx context.Context, agentID pgtype.UUID) ([]ListRecentAgentTaskOutcomesRow, error) {
+	rows, err := q.db.Query(ctx, listRecentAgentTaskOutcomes, agentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRecentAgentTaskOutcomesRow{}
+	for rows.Next() {
+		var i ListRecentAgentTaskOutcomesRow
+		if err := rows.Scan(&i.Status, &i.FailureReason, &i.CompletedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

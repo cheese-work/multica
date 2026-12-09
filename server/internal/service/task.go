@@ -5079,17 +5079,12 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 			return nil
 		}
 
-		coolingDown, err := qtx.HasRecentProviderServerFailure(ctx, db.HasRecentProviderServerFailureParams{
-			AgentID: agentID,
-			FailedSince: pgtype.Timestamptz{
-				Time: time.Now().Add(-gatewayFailureCooldown), Valid: true,
-			},
-		})
+		recentOutcomes, err := qtx.ListRecentAgentTaskOutcomes(ctx, agentID)
 		if err != nil {
 			outcome = "error_gateway_cooldown_check"
 			return fmt.Errorf("check gateway failure cooldown: %w", err)
 		}
-		if coolingDown {
+		if isAgentGatewayCooldownActive(recentOutcomes, time.Now()) {
 			outcome = "gateway_failure_cooldown"
 			slog.Debug("task claim skipped: gateway failure cooldown", "agent_id", util.UUIDToString(agentID))
 			return nil
@@ -8042,16 +8037,70 @@ var retryableReasons = map[string]bool{
 // final attempt instead of firing back-to-back. Every other retryable reason
 // keeps the task's generic max_attempts ceiling and retries immediately.
 const (
-	// gatewayFailureCooldown holds every new claim of an agent after a provider 5xx
-	// or 429 failure, so queued work does not burn a run into the same saturated route.
-	gatewayFailureCooldown        = 10 * time.Minute
 	runtimeOfflineRetryDeferral   = time.Second
 	providerNetworkMaxAttempts    = 3
 	providerNetworkFinalRetryWait = 5 * time.Second
 	// providerCapacityRetryWait defers the one retry of a 429 / concurrency-limit
-	// failure so it does not fire back into the saturated provider.
+	// failure and holds new claims so they do not fire back into the saturated provider.
 	providerCapacityRetryWait = 10 * time.Minute
 )
+
+// gatewayFailureCooldowns backs off consecutive gateway 5xx failures
+// (agent_error.provider_server_error): 1st -> 15s, 2nd -> 60s, 3rd+ -> 5m cap.
+// A completed run resets the streak to 0. 429 capacity/rate-limit holds keep
+// providerCapacityRetryWait (10m) separately so saturated providers are not hammered.
+var gatewayFailureCooldowns = [...]time.Duration{
+	15 * time.Second,
+	60 * time.Second,
+	5 * time.Minute,
+}
+
+func gatewayCooldownForStreak(consecutive5xx int) time.Duration {
+	if consecutive5xx <= 0 {
+		return 0
+	}
+	i := consecutive5xx - 1
+	if i >= len(gatewayFailureCooldowns) {
+		i = len(gatewayFailureCooldowns) - 1
+	}
+	return gatewayFailureCooldowns[i]
+}
+
+// isAgentGatewayCooldownActive reports whether recent terminal outcomes keep an
+// agent in claim cooldown: consecutive 5xx failures since the latest completed
+// run use gatewayFailureCooldowns (15s -> 60s -> 5m), while 429 capacity/rate-limit
+// failures keep their flat 10m providerCapacityRetryWait hold.
+func isAgentGatewayCooldownActive(outcomes []db.ListRecentAgentTaskOutcomesRow, now time.Time) bool {
+	var consecutive5xx int
+	var latest5xxAt time.Time
+	sawCompleted := false
+	for _, row := range outcomes {
+		if !row.CompletedAt.Valid {
+			continue
+		}
+		if row.Status == "failed" && row.FailureReason.Valid && row.FailureReason.String == string(taskfailure.ReasonAgentProviderCapacityOrRateLimit) {
+			if now.Sub(row.CompletedAt.Time) < providerCapacityRetryWait {
+				return true
+			}
+		}
+		if sawCompleted {
+			continue
+		}
+		switch {
+		case row.Status == "completed":
+			sawCompleted = true
+		case row.Status == "failed" && row.FailureReason.Valid && row.FailureReason.String == string(taskfailure.ReasonAgentProviderServerError):
+			if consecutive5xx == 0 {
+				latest5xxAt = row.CompletedAt.Time
+			}
+			consecutive5xx++
+		}
+	}
+	if consecutive5xx == 0 {
+		return false
+	}
+	return now.Sub(latest5xxAt) < gatewayCooldownForStreak(consecutive5xx)
+}
 
 // retryAttemptCeiling reports how many attempts the auto-retry path allows for
 // a failure reason. It only ever WIDENS the task's generic max_attempts, and
@@ -8097,8 +8146,8 @@ func retryDelayForAttempt(reason string, failedAttempt int32) time.Duration {
 
 // concurrencyLimitRetryWaits is the backoff after the first and second failure
 // of a provider account concurrency rejection (CHE-9849). The cap reuses
-// gatewayFailureCooldown, the longest wait any provider failure already has.
-var concurrencyLimitRetryWaits = [...]time.Duration{2 * time.Minute, gatewayFailureCooldown}
+// providerCapacityRetryWait (10m), keeping the 429/concurrency hold separate from 5xx backoff.
+var concurrencyLimitRetryWaits = [...]time.Duration{2 * time.Minute, providerCapacityRetryWait}
 
 // retryDelayForFailure is retryDelayForAttempt with the failure text in view:
 // an account concurrency rejection (provider_network by reason) waits through
