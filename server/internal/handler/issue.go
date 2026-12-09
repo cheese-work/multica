@@ -6584,7 +6584,8 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	// suppress_run, an unready agent), the wakeup is the only delivery left.
 	assigneeSupplied := req.AssigneeType != nil || req.AssigneeID != nil
 	chained := chainsSameOwner(actorType, callerRun, handoff, params)
-	suppressRun := req.SuppressRun || chained || (handoff != nil && handoff.suppressRun)
+	noStart, noStartReason := h.noStartForHandoff(r.Context(), callerRun, prevIssue, params, handoff, req.SuppressRun)
+	suppressRun := noStart || chained || (handoff != nil && handoff.suppressRun)
 	writeCtx, handed := withWakeupHandedTo(r.Context(), h.handedToAgentIfRun(r, actorType, actorID, prevIssue, params, assigneeSupplied, handoff != nil, suppressRun))
 	writeCtx = withQuickMoveCard(withBudgetActor(writeCtx, r), r)
 	// The handoff comment rides to the run as context. A run that will start
@@ -6878,7 +6879,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	// refresh more than this issue when its blockers change.
 	updatedPayload["blockers_changed"] = blockers.changes()
 	if handoff != nil {
-		ran, reason := h.deferHandoffRun(r.Context(), issue, willRun, "")
+		ran, reason := h.deferHandoffRun(r.Context(), issue, willRun, noStartReason)
 		if handoff.reviewHeadAnswered != nil {
 			reason = "review_head_answered"
 		} else if handoff.allLabsContributed != nil {
@@ -7917,7 +7918,8 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 
 		writeCtx := r.Context()
 		var handed wakeupHandoff
-		suppressRun := req.Updates.SuppressRun || (handoff != nil && handoff.suppressRun)
+		noStart, noStartReason := h.noStartForHandoff(r.Context(), callerRun, prevIssue, params, handoff, req.Updates.SuppressRun)
+		suppressRun := noStart || (handoff != nil && handoff.suppressRun)
 		releaseMove := func() {}
 		var statusRec *statusRecord
 		if hasFieldUpdate {
@@ -8108,7 +8110,7 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 				"prev_duplicate_of_issue_id": liveDuplicateMark(prevIssue.Status, prevIssue.DuplicateOfIssueID),
 			}
 			if handoff != nil {
-				ran, reason := h.deferHandoffRun(r.Context(), issue, willRun, "")
+				ran, reason := h.deferHandoffRun(r.Context(), issue, willRun, noStartReason)
 				handoffPayload := workflowHandoffPayload(issue, handoff, h.workflowHandoffBrief(r.Context(), issue, handoff), ran, reason)
 				batchPayload["workflow_handoff"] = handoffPayload
 				h.finishRecordedHandoff(r.Context(), statusRec, handoffPayload)

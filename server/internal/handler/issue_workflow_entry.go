@@ -659,6 +659,35 @@ func (h *Handler) createHandoffResolver(r *http.Request, workspaceID, creatorTyp
 // the run until the scheduler releases it (CHE-3611).
 const handoffRunReasonStageQueueFull = "stage_queue_full"
 
+// handoffRunReasonSuppressed records that a handoff started no run because the
+// caller asked for none (--no-start).
+const handoffRunReasonSuppressed = "run_suppressed"
+
+// handoffRunReasonTargetDiffers records that a handoff run started although the
+// caller asked for none: the caller is an agent run working this issue and the
+// step's handler is another agent.
+const handoffRunReasonTargetDiffers = "handoff_target_differs"
+
+// noStartForHandoff is the write's --no-start after the handoff rule, with the
+// reason the handoff records. --no-start says the caller's own work is
+// underway. A run working this issue that hands it to another agent's step is
+// that agent's request, so the flag does not drop the handler's run: nobody
+// else would start it. A move from outside the issue (a person, or a run on
+// another issue moving many issues at once) keeps the flag (CHE-4964).
+func (h *Handler) noStartForHandoff(ctx context.Context, callerRun *db.AgentTaskQueue, prev db.Issue, params db.UpdateIssueParams, handoff *workflowHandoff, requested bool) (suppress bool, reason string) {
+	if !requested || handoff == nil {
+		return requested, ""
+	}
+	if callerRun == nil || (callerRun.Status != "running" && callerRun.Status != "dispatched") {
+		return true, handoffRunReasonSuppressed
+	}
+	target := h.handedToAgent(ctx, prev, params, true)
+	if target == "" || target == uuidToString(callerRun.AgentID) {
+		return true, handoffRunReasonSuppressed
+	}
+	return false, handoffRunReasonTargetDiffers
+}
+
 // deferHandoffRun is the run flag and reason a handoff records once the stage
 // queue is consulted: a run the queue will refuse is not started. It reads the
 // queue and writes nothing; the enqueue that follows stays the authority.
@@ -782,7 +811,7 @@ func workflowHandoffPayload(issue db.Issue, hand *workflowHandoff, note string, 
 	if hand.allLabsContributed != nil {
 		runReason = reasonCodeAllLabsContributed
 	}
-	if runReason != "" && (runStarted || runReason == handoffRunReasonStageQueueFull || runReason == "review_head_answered" || runReason == "review_provider_diversity_blocked" || runReason == reasonCodeAllLabsContributed) {
+	if runReason != "" && (runStarted || runReason == handoffRunReasonStageQueueFull || runReason == handoffRunReasonSuppressed || runReason == "review_head_answered" || runReason == "review_provider_diversity_blocked" || runReason == reasonCodeAllLabsContributed) {
 		out["run_reason"] = runReason
 	}
 	return out
