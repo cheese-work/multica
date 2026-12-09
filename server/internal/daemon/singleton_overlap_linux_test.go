@@ -1,0 +1,160 @@
+//go:build linux
+
+package daemon
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"testing"
+	"time"
+
+	"github.com/multica-ai/multica/server/internal/daemon/supervisor"
+)
+
+// TestSingletonReportWorker is invoked as a separate worker by the test below.
+func TestSingletonReportWorker(t *testing.T) {
+	if os.Getenv("MULTICA_SINGLETON_TEST_WORKER") != "1" {
+		return
+	}
+	sock := os.NewFile(3, "supervisor-socket")
+	client := supervisor.NewServiceClient(sock, os.Getenv("MULTICA_SINGLETON_TEST_GEN"), 1)
+	client.Start()
+	defer client.Close()
+	d := New(Config{
+		WorkerMode: true, BudgetClient: client,
+		WorkspacesRoot: os.Getenv("MULTICA_SINGLETON_TEST_ROOT"),
+		ServerBaseURL:  os.Getenv("MULTICA_SINGLETON_TEST_SERVER"),
+		DaemonID:       "singleton-test",
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := os.WriteFile(os.Getenv("MULTICA_SINGLETON_TEST_READY"), []byte("ready"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := d.reportTerminalTask(context.Background(), terminalTaskReport{
+		kind: terminalTaskReportComplete, taskID: "task-1", output: "original result",
+	})
+	if err != nil {
+		t.Fatalf("report terminal task: %v", err)
+	}
+}
+
+// Two workers must not concurrently send the same task's terminal callback.
+func TestSingletonReportRetryAcrossWorkerProcesses(t *testing.T) {
+	root := t.TempDir()
+	arrivals := make(chan struct{}, 2)
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/daemon/tasks/task-1/complete" {
+			http.Error(w, "unexpected endpoint", http.StatusNotFound)
+			return
+		}
+		arrivals <- struct{}{}
+		<-release
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer server.Close()
+	sup, err := supervisor.New(supervisor.Config{
+		StateDir: t.TempDir(), WorkerBinary: "/bin/true", MaxConcurrentTasks: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type worker struct {
+		cmd        *exec.Cmd
+		done       chan error
+		sock       *os.File
+		serverDone chan error
+	}
+	var workers []worker
+	defer func() {
+		close(release)
+		for _, w := range workers {
+			select {
+			case <-w.done:
+			case <-time.After(5 * time.Second):
+				_ = w.cmd.Process.Kill()
+				<-w.done
+			}
+			_ = w.sock.Close()
+			<-w.serverDone
+		}
+	}()
+	start := func(gen string) {
+		parent, child, err := supervisor.NewSocketPair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		serverDone := make(chan error, 1)
+		go func() { serverDone <- sup.ServeWorkerBudget(ctx, gen, 1, parent) }()
+		cmd := exec.Command(os.Args[0], "-test.run=^TestSingletonReportWorker$")
+		cmd.Env = append(os.Environ(), "MULTICA_SINGLETON_TEST_WORKER=1", "MULTICA_SINGLETON_TEST_GEN="+gen,
+			"MULTICA_SINGLETON_TEST_ROOT="+root, "MULTICA_SINGLETON_TEST_SERVER="+server.URL,
+			"MULTICA_SINGLETON_TEST_READY="+root+"/ready-"+gen)
+		cmd.ExtraFiles = []*os.File{child}
+		cmd.Stderr = os.Stderr
+		if err := cmd.Start(); err != nil {
+			child.Close()
+			parent.Close()
+			t.Fatal(err)
+		}
+		_ = child.Close()
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		workers = append(workers, worker{cmd, done, parent, serverDone})
+	}
+	start("generation-1")
+	select {
+	case <-arrivals:
+	case <-time.After(10 * time.Second):
+		t.Fatal("first worker did not deliver its report")
+	}
+	// A worker may retire as soon as the supervisor has durably enqueued the
+	// report, even while delivery to the server is still blocked.
+	select {
+	case err := <-workers[0].done:
+		workers[0].done <- err
+		if err != nil {
+			t.Fatalf("first worker failed before durable enqueue: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not receive a durable enqueue acknowledgement while delivery was blocked")
+	}
+	store := newTerminalReportStore(Config{WorkspacesRoot: root, ServerBaseURL: server.URL, DaemonID: "singleton-test"})
+	items, err := store.list()
+	if err != nil || len(items) != 1 || items[0].report.taskID != "task-1" || items[0].report.output != "original result" {
+		t.Fatalf("durable queue does not contain the original report: items=%v err=%v", items, err)
+	}
+	start("generation-2")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(root + "/ready-generation-2"); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("second worker did not reach report call")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case <-arrivals:
+		t.Fatal("retry started a second delivery while the first was in flight")
+	case err := <-workers[1].done:
+		// Put the result back for the common cleanup path.
+		workers[1].done <- err
+		if err != nil {
+			t.Fatalf("second worker failed before first delivery was released: %v", err)
+		}
+		items, err := store.list()
+		if err != nil || len(items) != 1 || items[0].report.output != "original result" {
+			t.Fatalf("duplicate enqueue changed the durable report: items=%v err=%v", items, err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("duplicate enqueue was not acknowledged while delivery was blocked")
+	}
+}
