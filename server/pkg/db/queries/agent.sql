@@ -1107,14 +1107,15 @@ RETURNING *;
 SELECT * FROM agent_task_queue
 WHERE id = $1;
 
--- name: HasRecentProviderServerFailure :one
-SELECT EXISTS (
-    SELECT 1 FROM agent_task_queue
-    WHERE agent_id = sqlc.arg('agent_id')
-      AND status = 'failed'
-      AND failure_reason IN ('agent_error.provider_server_error', 'agent_error.provider_capacity_or_rate_limit')
-      AND completed_at > sqlc.arg('failed_since')::timestamptz
-);
+-- name: ListRecentAgentTaskOutcomes :many
+-- Ordered to match idx_agent_task_queue_agent_terminal_latest verbatim so
+-- ClaimTask checks consecutive 5xx cooldowns and 429 holds in one index scan.
+SELECT status, failure_reason, completed_at
+FROM agent_task_queue
+WHERE agent_id = sqlc.arg('agent_id')
+  AND status IN ('completed', 'failed')
+ORDER BY completed_at DESC NULLS LAST, created_at DESC, id DESC
+LIMIT 20;
 
 -- name: GetAgentTaskStatus :one
 -- Hot-path status polling needs only the task status and the owning agent's
