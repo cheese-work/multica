@@ -50,6 +50,9 @@ type Config struct {
 	MemoryBudget       int64
 	RDefault           int64
 	ServiceHandler     func(string, ServiceRequestPayload) ServiceResponsePayload
+	// StartServices starts profile-owned services while the profile lock is held.
+	// Its stop function must wait for the services to finish.
+	StartServices func(context.Context) (func(), error)
 }
 
 type WorkerInfo struct {
@@ -201,6 +204,16 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		return err
 	}
 	defer lockFile.Close()
+	if s.cfg.StartServices != nil {
+		stop, err := s.cfg.StartServices(ctx)
+		if err != nil {
+			return fmt.Errorf("start supervisor services: %w", err)
+		}
+		if stop == nil {
+			return errors.New("start supervisor services: missing stop function")
+		}
+		defer stop()
+	}
 
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", s.cfg.HealthPort))
 	if err != nil {

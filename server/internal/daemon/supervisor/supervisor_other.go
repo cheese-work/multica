@@ -34,6 +34,7 @@ type Config struct {
 	MemoryBudget       int64
 	RDefault           int64
 	ServiceHandler     func(string, ServiceRequestPayload) ServiceResponsePayload
+	StartServices      func(context.Context) (func(), error)
 }
 
 type WorkerInfo struct {

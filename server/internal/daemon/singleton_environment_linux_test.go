@@ -8,12 +8,14 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/multica-ai/multica/server/internal/cli"
 	"github.com/multica-ai/multica/server/internal/daemon/localenv"
 	"github.com/multica-ai/multica/server/internal/daemon/supervisor"
 )
@@ -68,13 +70,25 @@ func TestSingletonEnvironmentAcrossWorkerExit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, ".multica", "environments.toml"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	service := newEnvironmentService(Config{WorkspacesRoot: root}, &recordingEnvironmentReporter{}, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	t.Setenv("MULTICA_TASK_CONFIG_ROOT", t.TempDir())
+	if err := cli.SaveCLIConfig(cli.CLIConfig{Token: "test-token"}); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, `{}`) }))
+	defer server.Close()
+	owner := NewSupervisorDataServices(Config{WorkspacesRoot: root, ServerBaseURL: server.URL}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	service := owner.daemon.environments
+	service.client = &recordingEnvironmentReporter{}
+	stopService, err := owner.Start(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stopService()
 	t.Cleanup(func() {
 		_ = service.manager.Load()
 		_, _ = service.manager.Stop(localenv.Task{TaskID: "task", IssueID: "issue", WorkspaceID: "workspace", RootDir: root}, "web")
 	})
-	owner := newSupervisorEnvironmentService(service)
-	sup, err := supervisor.New(supervisor.Config{StateDir: t.TempDir(), WorkerBinary: "/bin/true", MaxConcurrentTasks: 2, ServiceHandler: owner.handle})
+	sup, err := supervisor.New(supervisor.Config{StateDir: t.TempDir(), WorkerBinary: "/bin/true", MaxConcurrentTasks: 2, ServiceHandler: owner.Handle})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,12 +154,7 @@ func TestSingletonEnvironmentAcrossWorkerExit(t *testing.T) {
 	if restarted.Status != http.StatusOK || restarted.Body.Environment == nil || restarted.Body.Environment.ExpiresAt == nil {
 		t.Fatalf("restart: %+v", restarted)
 	}
-	// Run the owner loop, just as the long-lived supervisor must. Expiry must
-	// happen without a worker or the test driving the manager's Tick.
-	serviceCtx, stopService := context.WithCancel(context.Background())
-	serviceDone := make(chan struct{})
-	go func() { defer close(serviceDone); service.run(serviceCtx) }()
-	defer func() { stopService(); <-serviceDone }()
+	// Expiry must happen without a worker or the test driving the manager's Tick.
 	if delay := time.Until(*restarted.Body.Environment.ExpiresAt) + 100*time.Millisecond; delay > 0 {
 		time.Sleep(delay)
 	}

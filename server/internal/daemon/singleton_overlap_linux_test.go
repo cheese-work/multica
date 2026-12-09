@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/multica-ai/multica/server/internal/cli"
 	"github.com/multica-ai/multica/server/internal/daemon/supervisor"
 )
 
@@ -55,6 +56,10 @@ func TestSingletonReportRetryAfterLostEnqueueAck(t *testing.T) {
 	arrivals := make(chan struct{}, 2)
 	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/tokens/current/renew" {
+			_, _ = io.WriteString(w, `{}`)
+			return
+		}
 		arrivals <- struct{}{}
 		<-release
 		_, _ = io.WriteString(w, `{}`)
@@ -189,6 +194,10 @@ func TestSingletonReportRetryAcrossWorkerProcesses(t *testing.T) {
 	arrivals := make(chan struct{}, 2)
 	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/tokens/current/renew" {
+			_, _ = io.WriteString(w, `{}`)
+			return
+		}
 		if r.URL.Path != "/api/daemon/tasks/task-1/complete" {
 			http.Error(w, "unexpected endpoint", http.StatusNotFound)
 			return
@@ -304,12 +313,17 @@ func TestSingletonReportRetryAcrossWorkerProcesses(t *testing.T) {
 
 func newSingletonReportTestService(t *testing.T, root, serverURL string) *supervisorReportService {
 	t.Helper()
-	d := New(Config{WorkspacesRoot: root, ServerBaseURL: serverURL, DaemonID: "singleton-test"}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { defer close(done); d.terminalReportReplayLoop(ctx) }()
-	t.Cleanup(func() { cancel(); <-done })
-	return &supervisorReportService{daemon: d}
+	t.Setenv("MULTICA_TASK_CONFIG_ROOT", t.TempDir())
+	if err := cli.SaveCLIConfig(cli.CLIConfig{Token: "test-token"}); err != nil {
+		t.Fatal(err)
+	}
+	services := NewSupervisorDataServices(Config{WorkspacesRoot: root, ServerBaseURL: serverURL, DaemonID: "singleton-test"}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	stop, err := services.Start(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	return services.reports
 }
 
 // A worker exits after enqueue; the supervisor must retain a rejected success
