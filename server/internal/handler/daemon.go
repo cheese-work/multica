@@ -3940,6 +3940,21 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 				message: "failed to load project context",
 			}
 		}
+		isRoutingTask, routingErr := service.IsRoutingTask(r.Context(), h.Queries, issue, task.AgentID)
+		if routingErr != nil {
+			slog.Error("issue claim: identify routing task failed; preserving task for redelivery",
+				"task_id", uuidToString(task.ID), "issue_id", uuidToString(issue.ID), "error", routingErr)
+			return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount, &claimBuildFailure{
+				outcome: "error_routing_task", status: http.StatusInternalServerError,
+				message: "failed to identify routing task",
+			}
+		}
+		if isRoutingTask {
+			// Routing only needs the issue summary and workflow instructions. Do
+			// not expose repo resources that would cause automatic checkout.
+			projectCtx.Resources = nil
+			projectCtx.Repos = nil
+		}
 		projectCtx.applyTo(&resp)
 		// Project workflow (MUL-7420): resolved above, before the leader
 		// briefing. Best-effort, like the status catalog below — a failure
@@ -4175,10 +4190,10 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			if !task.WorkflowStep.Valid || currentStep == "" {
 				currentStep = issue.Status
 			}
-			if task.ForceFreshSession {
+			if task.ForceFreshSession || isRoutingTask {
 				_, reason := issueResumeDecision(issueResumeInput{ForceFresh: true})
 				h.Metrics.ObserveIssueClaimResume(reason, false)
-				if task.RetryOfTaskID.Valid {
+				if !isRoutingTask && task.RetryOfTaskID.Valid {
 					// Automatic retry that must start a fresh session: continue in the
 					// parent's workdir, never its session. A force_fresh task with no
 					// retry lineage still resumes nothing.
