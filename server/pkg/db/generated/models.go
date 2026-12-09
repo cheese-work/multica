@@ -293,6 +293,7 @@ type AgentTaskQueue struct {
 	DocCommentID       pgtype.UUID        `json:"doc_comment_id"`
 	TranscriptPurgedAt pgtype.Timestamptz `json:"transcript_purged_at"`
 	TranscriptPurgedBy pgtype.UUID        `json:"transcript_purged_by"`
+	EligibleAt         pgtype.Timestamptz `json:"eligible_at"`
 }
 
 type AgentToLabel struct {
@@ -1095,6 +1096,25 @@ type CiBrokerAudit struct {
 	Permissions       []byte             `json:"permissions"`
 	Result            string             `json:"result"`
 	Reason            string             `json:"reason"`
+}
+
+type CiEvent struct {
+	ID                  pgtype.UUID        `json:"id"`
+	WorkspaceID         pgtype.UUID        `json:"workspace_id"`
+	SubjectID           pgtype.UUID        `json:"subject_id"`
+	Class               string             `json:"class"`
+	DecisionSource      pgtype.Text        `json:"decision_source"`
+	Inputs              []byte             `json:"inputs"`
+	PredictedKey        pgtype.Text        `json:"predicted_key"`
+	PredictedConfidence pgtype.Float4      `json:"predicted_confidence"`
+	PredictedPrecedents pgtype.Int4        `json:"predicted_precedents"`
+	PredictedAt         pgtype.Timestamptz `json:"predicted_at"`
+	ChoiceKey           pgtype.Text        `json:"choice_key"`
+	OutcomeLabel        pgtype.Text        `json:"outcome_label"`
+	TimeToGreenMs       pgtype.Int8        `json:"time_to_green_ms"`
+	LabeledAt           pgtype.Timestamptz `json:"labeled_at"`
+	ReversedAt          pgtype.Timestamptz `json:"reversed_at"`
+	CreatedAt           pgtype.Timestamptz `json:"created_at"`
 }
 
 type CiFailureEvent struct {
@@ -3424,6 +3444,22 @@ type LarkUserBinding struct {
 	LarkOpenID     string             `json:"lark_open_id"`
 	UnionID        pgtype.Text        `json:"union_id"`
 	BoundAt        pgtype.Timestamptz `json:"bound_at"`
+}
+
+type LoadSmoothingHourlyRollup struct {
+	WorkspaceID            pgtype.UUID        `json:"workspace_id"`
+	HourUtc                pgtype.Timestamptz `json:"hour_utc"`
+	Lab                    string             `json:"lab"`
+	TotalTokens            int64              `json:"total_tokens"`
+	NonCacheTokens         int64              `json:"non_cache_tokens"`
+	MaxTrailing60mTotal    int64              `json:"max_trailing_60m_total"`
+	MaxTrailing60mNonCache int64              `json:"max_trailing_60m_non_cache"`
+	WouldDefer             int64              `json:"would_defer"`
+	Deferred               int64              `json:"deferred"`
+	WouldFill              int64              `json:"would_fill"`
+	InBand                 int64              `json:"in_band"`
+	ProtectedBypass        int64              `json:"protected_bypass"`
+	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
 }
 
 type MachineBannerDismissal struct {

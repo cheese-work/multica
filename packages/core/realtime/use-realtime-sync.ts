@@ -1191,11 +1191,6 @@ export function useRealtimeSync(
         const wsId = getCurrentWsId();
         if (wsId) qc.invalidateQueries({ queryKey: telegramKeys.installations(wsId) });
       },
-      pull_request: () => {
-        // PR list is keyed by issue id, not workspace, so we invalidate all
-        // PR queries — the open issue detail page will refetch its own list.
-        qc.invalidateQueries({ queryKey: githubKeys.pullRequestsAll() });
-      },
       environment: () => {
         const wsId = getCurrentWsId();
         if (wsId) qc.invalidateQueries({ queryKey: issueKeys.environmentsAll(wsId) });
@@ -1410,9 +1405,42 @@ export function useRealtimeSync(
       armIssueRefresh(wsId);
     };
 
+    // Cancel in-flight initial PR loads before invalidating so a pre-event
+    // response resolving late cannot overwrite the update with stale checks.
+    let prPending = false;
+    let prTimer: ReturnType<typeof setTimeout> | undefined;
+    let prInFlight = false;
+    let prCauses: SyncCauses = [];
+    const armPullRequestRefresh = () => {
+      if (prTimer || prInFlight) return;
+      prTimer = setTimeout(async () => {
+        prTimer = undefined;
+        prPending = false;
+        prInFlight = true;
+        const causes = prCauses;
+        prCauses = [];
+        try {
+          await qc.cancelQueries({ queryKey: githubKeys.pullRequestsAll() });
+          await runWithSyncCauses(causes, () => qc.invalidateQueries({ queryKey: githubKeys.pullRequestsAll() }));
+        } finally {
+          prInFlight = false;
+          if (!disposed && prPending) armPullRequestRefresh();
+        }
+      }, 100);
+    };
+    const schedulePullRequestRefresh = () => {
+      prPending = true;
+      prCauses = holdSyncCauses(prCauses);
+      armPullRequestRefresh();
+    };
+
     const unsubAny = ws.onAny((msg) => {
       if (specificEvents.has(msg.type)) return;
       const prefix = msg.type.split(":")[0] ?? "";
+      if (prefix === "pull_request") {
+        schedulePullRequestRefresh();
+        return;
+      }
       if (prefix === "task" && msg.type !== "task:progress") {
         const payload = msg.payload as { issue_id?: unknown; doc_id?: unknown };
         const issueId = typeof payload?.issue_id === "string" && payload.issue_id ? payload.issue_id : null;
@@ -2535,6 +2563,13 @@ export function useRealtimeSync(
       inboxTimers.forEach(clearTimeout);
       for (const key of inboxPending) {
         void runWithSyncCauses(inboxCauses.get(key) ?? [], () => qc.invalidateQueries({ queryKey: key === "summary" ? inboxKeys.unreadSummary() : inboxKeys.all(key), refetchType: "none" }));
+      }
+      if (prTimer) {
+        clearTimeout(prTimer);
+        prTimer = undefined;
+      }
+      if (prPending) {
+        void runWithSyncCauses(prCauses, () => qc.invalidateQueries({ queryKey: githubKeys.pullRequestsAll(), refetchType: "none" }));
       }
       commentTimers.forEach(clearTimeout);
       issueRefreshTimers.forEach(clearTimeout);

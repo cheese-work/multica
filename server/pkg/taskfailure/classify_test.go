@@ -134,6 +134,8 @@ func TestClassifyRules(t *testing.T) {
 		{"pi request timed out with exit status wins over process failure", "Request timed out.; pi exited with error: exit status 1", ReasonAgentProviderNetwork},
 		{"omp connection error with exit status wins over process failure", "Connection error.; omp exited with error: exit status 1", ReasonAgentProviderNetwork},
 		{"codearts step open at EOF", "codearts stream ended without a terminal signal (step still open at EOF)", ReasonAgentProviderNetwork},
+		{"codex reconnect-only first turn timeout", `codex app-server no progress timeout after 2m0s: Codex kept reconnecting to the model service and made no progress (last reconnect: Reconnecting... 2/5)`, ReasonAgentProviderNetwork},
+		{"codex reconnect-only semantic inactivity timeout", `codex semantic inactivity timeout after 10m0s: Codex kept reconnecting to the model service without agent progress (last reconnect: Reconnecting... 2/5)`, ReasonAgentProviderNetwork},
 
 		// 8. Model not found / unavailable.
 		{"model not found", "Error: model claude-3-opus-99 not found", ReasonAgentModelNotFoundOrUnavailable},

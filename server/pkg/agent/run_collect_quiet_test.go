@@ -32,18 +32,18 @@ func writePrintThenHangCLI(t *testing.T, payload, helperPidFile string) string {
 	t.Helper()
 	dir := t.TempDir()
 	script := filepath.Join(dir, "fake-cli")
+	stall, _, _ := stalledChild(t)
 	fork := ""
 	if helperPidFile != "" {
 		// $!, not $$ from inside a subshell: see writeForkingCLIOutput. Naming
 		// the direct child here would make the reaping assertion vacuous.
-		fork = `sleep 300 &
+		fork = stall + ` &
 echo $! > "` + helperPidFile + `"
 `
 	}
 	body := "#!/bin/sh\n" + fork + `printf '%s\n' '` + payload + `'
 # The defining behaviour: answer delivered, process refuses to exit.
-sleep 300
-`
+` + stall + "\n"
 	writeTestExecutable(t, script, []byte(body))
 	return script
 }
@@ -155,11 +155,12 @@ func TestRunCollectQuietWaitsForTheAnswerAfterAPrompt(t *testing.T) {
 
 	// Banner, a pause well past the idle grace, then the real answer, then hang.
 	const idleGrace = 100 * time.Millisecond
+	stall, _, _ := stalledChild(t)
 	cli := writeCLI(t, "#!/bin/sh\n"+
 		"echo 'warning: run openclaw doctor to inspect config'\n"+
 		"sleep 0.4\n"+
 		"printf '%s\\n' '"+quietTestJSON+"'\n"+
-		"sleep 300\n")
+		stall+"\n")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -220,11 +221,12 @@ func TestRunCollectQuietWithoutCompletenessRuleWaitsForExit(t *testing.T) {
 	t.Parallel()
 
 	marker := filepath.Join(t.TempDir(), "answer-delivered")
+	stall, _, _ := stalledChild(t)
 	cli := writeCLI(t, "#!/bin/sh\n"+
 		`printf '%s\n' '`+quietTestJSON+"'\n"+
 		"touch '"+marker+"'\n"+
 		"# The defining behaviour: answer delivered, process refuses to exit.\n"+
-		"sleep 300\n")
+		stall+"\n")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

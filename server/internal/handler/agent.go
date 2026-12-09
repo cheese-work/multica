@@ -534,6 +534,11 @@ type AgentTaskResponse struct {
 	DispatchedAt       *string                  `json:"dispatched_at"`
 	StartedAt          *string                  `json:"started_at"`
 	CompletedAt        *string                  `json:"completed_at"`
+	FireAt             *string                  `json:"fire_at,omitempty"`
+	WaitReason         string                   `json:"wait_reason,omitempty"`
+	HoldProvider       string                   `json:"hold_provider,omitempty"`
+	HoldSince          *string                  `json:"hold_since,omitempty"`
+	MaxHoldUntil       *string                  `json:"max_hold_until,omitempty"`
 	TranscriptPurgedAt *string                  `json:"transcript_purged_at,omitempty"`
 	TranscriptPurgedBy string                   `json:"transcript_purged_by,omitempty"`
 	Result             any                      `json:"result"`
@@ -1059,6 +1064,49 @@ func taskToResponse(t db.AgentTaskQueue, workspaceID string) AgentTaskResponse {
 		SystemRule string `json:"wakeup_system"`
 	}
 	_ = json.Unmarshal(t.Context, &wakeupContext)
+	var holdContext struct {
+		ProviderHold *struct {
+			Provider     string `json:"provider"`
+			Since        string `json:"since"`
+			MaxHoldUntil string `json:"max_hold_until"`
+		} `json:"provider_hold"`
+		ChannelMediaPending bool `json:"channel_issue_media_pending"`
+	}
+	_ = json.Unmarshal(t.Context, &holdContext)
+	var fireAtPtr, holdSincePtr, maxHoldUntilPtr *string
+	var waitReason, holdProvider string
+	if t.Status == "waiting_local_directory" && t.WaitReason.Valid {
+		waitReason = strings.TrimSpace(t.WaitReason.String)
+	} else if t.Status == "deferred" {
+		fireAtPtr = timestampToPtr(t.FireAt)
+		if t.WaitReason.Valid {
+			waitReason = strings.TrimSpace(t.WaitReason.String)
+		}
+		if holdContext.ProviderHold != nil {
+			holdProvider = holdContext.ProviderHold.Provider
+			if holdContext.ProviderHold.Since != "" {
+				s := holdContext.ProviderHold.Since
+				holdSincePtr = &s
+			}
+			if holdContext.ProviderHold.MaxHoldUntil != "" {
+				s := holdContext.ProviderHold.MaxHoldUntil
+				maxHoldUntilPtr = &s
+			}
+			if waitReason == "" {
+				if holdProvider != "" {
+					waitReason = "provider_breaker:" + holdProvider
+				} else {
+					waitReason = "provider_hold"
+				}
+			}
+		} else if waitReason == "" {
+			if holdContext.ChannelMediaPending {
+				waitReason = "channel_issue_media_pending"
+			} else if t.FireAt.Valid {
+				waitReason = "scheduled_deferral"
+			}
+		}
+	}
 	handoffNote := ""
 	if t.HandoffNote.Valid {
 		handoffNote = t.HandoffNote.String
@@ -1080,6 +1128,11 @@ func taskToResponse(t db.AgentTaskQueue, workspaceID string) AgentTaskResponse {
 		DispatchedAt:           timestampToPtr(t.DispatchedAt),
 		StartedAt:              timestampToPtr(t.StartedAt),
 		CompletedAt:            timestampToPtr(t.CompletedAt),
+		FireAt:                 fireAtPtr,
+		WaitReason:             waitReason,
+		HoldProvider:           holdProvider,
+		HoldSince:              holdSincePtr,
+		MaxHoldUntil:           maxHoldUntilPtr,
 		TranscriptPurgedAt:     timestampToPtr(t.TranscriptPurgedAt),
 		TranscriptPurgedBy:     uuidToString(t.TranscriptPurgedBy),
 		Result:                 result,

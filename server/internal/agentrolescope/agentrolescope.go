@@ -27,11 +27,13 @@ const (
 	Decision       = "decision"
 	Debate         = "debate"
 	SecurityCosign = "security_cosign"
+	Spike          = "spike"
+	Report         = "report"
 	CodeReview     = "code_review"
 	Execution      = "execution"
 )
 
-var classes = []string{Plan, PlanReview, Decision, Debate, SecurityCosign, CodeReview, Execution}
+var classes = []string{Plan, PlanReview, Decision, Debate, SecurityCosign, Spike, Report, CodeReview, Execution}
 
 // typeClass maps an issue type prefix (the Conventional Commit type of the
 // title) to its work class. A type not listed is execution work.
@@ -39,6 +41,8 @@ var typeClass = map[string]string{
 	"plan": Plan, "design": Plan, "spec": Plan,
 	"decision": Decision,
 	"debate":   Debate,
+	"spike":    Spike,
+	"report":   Report,
 }
 
 // Config is the stored setting.
@@ -144,7 +148,7 @@ func isSecurityGate(title, parentIdentifier string) bool {
 // reviewClass is the class of a review(scope) issue.
 func reviewClass(scope string) string {
 	switch scope {
-	case "plan", "design", "spec", "decision", "debate":
+	case "plan", "design", "spec", "decision", "debate", "spike", "report":
 		return PlanReview
 	}
 	return CodeReview

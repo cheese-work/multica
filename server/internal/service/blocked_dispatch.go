@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/events"
+	"github.com/multica-ai/multica/server/internal/runguard"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/dbid"
@@ -57,12 +58,21 @@ func blockedDispatchMode(ctx context.Context, q *db.Queries, workspaceID pgtype.
 	if err != nil {
 		return "off"
 	}
+	return blockedDispatchModeFromSettings(workspace.Settings)
+}
+
+func blockedDispatchModeFromSettings(raw []byte) string {
+	if mode, ok, err := runguard.EffectiveStall(raw, runguard.Block); err != nil {
+		return "off"
+	} else if ok {
+		return string(mode)
+	}
 	var settings struct {
 		Dedup struct {
 			Mode string `json:"mode"`
 		} `json:"blocked_dispatch_dedup"`
 	}
-	if err := json.Unmarshal(workspace.Settings, &settings); err != nil {
+	if err := json.Unmarshal(raw, &settings); err != nil {
 		return "off"
 	}
 	mode := settings.Dedup.Mode

@@ -255,6 +255,8 @@ type Handler struct {
 	// handoffDispatchHook is a test seam (CHE-5488): it is called at named points of
 	// dispatchHandoffIntent, and an error it returns fails the dispatch there.
 	handoffDispatchHook func(point string) error
+	// recoveryPRRefreshHook overrides bounded PR refresh in Stage 3 tests (CHE-11668).
+	recoveryPRRefreshHook func(ctx context.Context, pr db.ListEdgePullRequestsRow) error
 	// MergeReceiptBroker verifies the GitHub Actions OIDC token of the workflow
 	// that writes merge receipts (CHE-5594). Nil leaves the route off.
 	MergeReceiptBroker *cibroker.Broker
@@ -723,6 +725,7 @@ func New(queries *db.Queries, txStarter txStarter, hub *realtime.Hub, bus *event
 		return err
 	})
 	taskSvc.PRSnapshotsEnabled = h.PRRefresh.Enabled()
+	taskSvc.PRSnapshotRateLimitUntil = h.PRRefresh.RateLimitUntil
 	service.SetAdmissionSnapshotRefresh(func(pr db.GithubPullRequest) {
 		h.PRRefresh.Enqueue(pr.InstallationID, pr.RepoOwner, pr.RepoName, pr.PrNumber)
 	})

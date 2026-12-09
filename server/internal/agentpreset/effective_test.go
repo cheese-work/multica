@@ -7,10 +7,13 @@ import (
 )
 
 var labs = Labs{
-	"claude/claude-opus-5-5":   "anthropic",
-	"claude/claude-sonnet-5-5": "anthropic",
-	"claude/claude-gamma-1":    "other",
-	"codex/gpt-6.1-sol":        "openai",
+	"claude/claude-opus-5-5":               "anthropic",
+	"claude/claude-sonnet-5-5":             "anthropic",
+	"claude/claude-gamma-1":                "other",
+	"codex/gpt-6.1-sol":                    "openai",
+	"antigravity/gemini-4-hydrogen-high":   "google",
+	"antigravity/gemini-4-hydrogen-medium": "google",
+	"antigravity/claude-4.5-sonnet":        "anthropic",
 }
 
 func TestEffective(t *testing.T) {
@@ -93,6 +96,36 @@ func TestEffective(t *testing.T) {
 			agent:  Agent{Provider: "claude", Model: "claude-unlisted-1"},
 			preset: Preset{Name: "p", Model: sp("claude-other-lab")},
 			want:   Settings{Model: "claude-other-lab"},
+		},
+		{
+			name:   "antigravity medium tier passes with explicit same-lab mapping and null thinking",
+			agent:  Agent{Provider: "antigravity", Model: "gemini-4-hydrogen-high"},
+			preset: Preset{Name: "fast", Model: sp("gemini-4-hydrogen-medium")},
+			want:   Settings{Model: "gemini-4-hydrogen-medium"},
+		},
+		{
+			name:       "antigravity unmapped model rejected with lab when base is mapped",
+			agent:      Agent{Provider: "antigravity", Model: "gemini-4-hydrogen-high"},
+			preset:     Preset{Name: "fast", Model: sp("gemini-4-hydrogen-unmapped")},
+			wantReason: ReasonLab,
+		},
+		{
+			name:       "antigravity cross-lab model rejected with lab",
+			agent:      Agent{Provider: "antigravity", Model: "gemini-4-hydrogen-high"},
+			preset:     Preset{Name: "fast", Model: sp("claude-4.5-sonnet")},
+			wantReason: ReasonLab,
+		},
+		{
+			name:       "antigravity non-empty thinking level rejected",
+			agent:      Agent{Provider: "antigravity", Model: "gemini-4-hydrogen-high"},
+			preset:     Preset{Name: "fast", ThinkingLevel: sp("medium")},
+			wantReason: ReasonThinkingLevel,
+		},
+		{
+			name:       "antigravity context args rejected",
+			agent:      Agent{Provider: "antigravity", Model: "gemini-4-hydrogen-high"},
+			preset:     Preset{Name: "fast", ContextArgs: autocompact},
+			wantReason: ReasonContextArgs,
 		},
 	}
 	for _, tc := range tests {

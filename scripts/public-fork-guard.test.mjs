@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { checkAddedLines, checkPaths, checkText, loadRules, sanitizeCommitMessage } from "./public-fork-guard.mjs";
+import { checkAddedLines, checkPaths, checkText, loadRules, run, sanitizeCommitMessage } from "./public-fork-guard.mjs";
 
 // The fixtures build every workspace name at run time, so this file carries none of them.
 const AGENT = ["x99", "claude", "opus"].join("-");
@@ -318,4 +318,174 @@ test("step: green on a clean PR; reads title and body live, so an edit that adds
 test("step: red when the fetched PR head differs from the head the API reports", () => {
   const r = stepFixture({ tamper: true });
   assert.equal(r.status, 2, r.stdout + r.stderr);
+});
+
+// --- Synthetic fixture coverage (CHE-11813) ---------------------------------
+
+const SYNTHETIC_RULES_PATH = fileURLToPath(new URL("./public-fork-guard/fixtures/synthetic-rules.json", import.meta.url));
+const SYNTHETIC_REMOVED_PATHS = JSON.parse(
+  readFileSync(new URL("./public-fork-guard/fixtures/synthetic-removed-paths.sample.json", import.meta.url), "utf8"),
+);
+const syntheticRules = loadRules(SYNTHETIC_RULES_PATH);
+const cliWithRules = ({ dir, base, head }, rulesPath, env = {}) =>
+  spawnSync("node", [SCRIPT, "--base", base, "--head", head, "--rules", rulesPath], { cwd: dir, encoding: "utf8", env: { ...process.env, ...env } });
+
+test("synthetic fixture: benign paths, text, diff, run(), and CLI return result=0", () => {
+  assert.deepEqual(checkPaths(["server/main.go", "docs/fork/PROCESS.md", "scripts/public-fork-guard/fixtures/synthetic-rules.json"], syntheticRules), []);
+  assert.deepEqual(checkText("t", "see cheese-work/multica#12 and CHE-123", syntheticRules), []);
+  assert.deepEqual(
+    checkAddedLines(
+      ["diff --git a/src/ok.go b/src/ok.go", "--- a/src/ok.go", "+++ b/src/ok.go", "@@ -0,0 +1 @@", "+package ok"].join("\n"),
+      syntheticRules,
+    ),
+    [],
+  );
+
+  const clean = repo({ "src/ok.go": "package ok\n" });
+  const origCwd = process.cwd();
+  try {
+    process.chdir(clean.dir);
+    const res = run({ base: clean.base, head: clean.head, rulesPath: SYNTHETIC_RULES_PATH, title: "test(guard): benign", body: "clean body" });
+    assert.deepEqual(res.hits, []);
+    assert.equal(res.fix, syntheticRules.fix);
+  } finally {
+    process.chdir(origCwd);
+  }
+
+  const cliRes = cliWithRules(clean, SYNTHETIC_RULES_PATH, { PR_TITLE: "test(guard): benign", PR_BODY: "clean body" });
+  assert.equal(cliRes.status, 0, cliRes.stdout + cliRes.stderr);
+  assert.match(cliRes.stdout, /public-fork-guard: clean/);
+});
+
+test("synthetic fixture: seeded forbidden paths, names, added lines, commit, title, and body fail with expected IDs and counts", () => {
+  const pathHits = checkPaths(SYNTHETIC_REMOVED_PATHS, syntheticRules);
+  assert.equal(pathHits.length, 6);
+  assert.deepEqual(
+    pathHits.map((h) => h.id),
+    ["synth-path-plans", "synth-path-plans", "synth-path-evidence", "synth-path-evidence", "synth-path-policy", "synth-path-policy"],
+  );
+
+  const textHits = checkText("t", "runner synth-runner via box1-fast for acme-internal by AlexExample and example-private-ops", syntheticRules);
+  assert.equal(textHits.length, 5);
+  assert.deepEqual(
+    ids(textHits),
+    ["synth-agent-lane", "synth-agent-name", "synth-person", "synth-product-org", "synth-workspace-repo"],
+  );
+
+  const diffHits = checkAddedLines(
+    [
+      "diff --git a/src/a.go b/src/a.go",
+      "--- a/src/a.go",
+      "+++ b/src/a.go",
+      "@@ -1 +1,3 @@",
+      "-// removed synth-runner",
+      "+// added synth-runner",
+      "+// added acme-internal",
+    ].join("\n"),
+    syntheticRules,
+  );
+  assert.deepEqual(diffHits, [
+    { file: "src/a.go", line: 1, id: "synth-agent-name" },
+    { file: "src/a.go", line: 2, id: "synth-product-org" },
+  ]);
+
+  const badPathsAndLines = cliWithRules(
+    repo({
+      ".synth-plans/EX-9-plan.md": "clean\n",
+      "synth-config/internal-x.json": "{}\n",
+      "src/a.go": "// synth-runner\n// acme-internal\n",
+    }),
+    SYNTHETIC_RULES_PATH,
+  );
+  assert.equal(badPathsAndLines.status, 1);
+  assert.match(badPathsAndLines.stdout, /public-fork-guard: 4 violation\(s\)/);
+  assert.match(badPathsAndLines.stdout, /synth-path-plans/);
+  assert.match(badPathsAndLines.stdout, /synth-path-policy/);
+  assert.match(badPathsAndLines.stdout, /line=1::public-fork-guard synth-agent-name/);
+  assert.match(badPathsAndLines.stdout, /line=2::public-fork-guard synth-product-org/);
+  assert.ok(!badPathsAndLines.stdout.includes("synth-runner") && !badPathsAndLines.stdout.includes("acme-internal"));
+
+  const badCommit = repo({ "src/ok.go": "package ok\n" });
+  git(badCommit.dir, "commit", "-q", "--amend", "-m", "reviewed by synth-runner");
+  badCommit.head = git(badCommit.dir, "rev-parse", "HEAD");
+  const badCommitRes = cliWithRules(badCommit, SYNTHETIC_RULES_PATH);
+  assert.equal(badCommitRes.status, 1);
+  assert.match(badCommitRes.stdout, /public-fork-guard: 1 violation\(s\)/);
+  assert.match(badCommitRes.stdout, /commit [0-9a-f]{12},line=1::public-fork-guard synth-agent-name/);
+
+  const clean = repo({ "src/ok.go": "package ok\n" });
+  const badMeta = cliWithRules(clean, SYNTHETIC_RULES_PATH, { PR_TITLE: "fix synth-runner", PR_BODY: "requested by AlexExample" });
+  assert.equal(badMeta.status, 1);
+  assert.match(badMeta.stdout, /public-fork-guard: 2 violation\(s\)/);
+  assert.match(badMeta.stdout, /file=PR title,line=1::public-fork-guard synth-agent-name/);
+  assert.match(badMeta.stdout, /file=PR body,line=1::public-fork-guard synth-person/);
+});
+
+test("synthetic fixture: merge-subject handling and exemptions remain enforced", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pfg-synth-"));
+  git(dir, "init", "-q", "-b", "main");
+  git(dir, "config", "user.email", "t@example.invalid");
+  git(dir, "config", "user.name", "t");
+  writeFileSync(join(dir, "README.md"), "base\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "base");
+
+  const branch = "agent/synth-runner/che-123";
+  git(dir, "checkout", "-qb", branch);
+  writeFileSync(join(dir, "feature.txt"), "change\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "feat: add change");
+
+  git(dir, "checkout", "-q", "main");
+  writeFileSync(join(dir, "main.txt"), "upstream\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "chore: main update");
+  const base = git(dir, "rev-parse", "HEAD");
+  git(dir, "update-ref", "refs/remotes/origin/main", base);
+
+  git(dir, "checkout", "-q", branch);
+  git(dir, "merge", "-q", "--no-edit", "origin/main");
+  const mergeHead = git(dir, "rev-parse", "HEAD");
+
+  assert.equal(cliWithRules({ dir, base, head: mergeHead }, SYNTHETIC_RULES_PATH).status, 0);
+
+  git(dir, "commit", "-q", "--amend", "-m", `Merge remote-tracking branch 'origin/main' into ${branch}\n\nreviewed by synth-runner`);
+  const mergeWithBody = cliWithRules({ dir, base, head: git(dir, "rev-parse", "HEAD") }, SYNTHETIC_RULES_PATH);
+  assert.equal(mergeWithBody.status, 1);
+  assert.match(mergeWithBody.stdout, /public-fork-guard: 1 violation\(s\)/);
+  assert.match(mergeWithBody.stdout, /line=3::public-fork-guard synth-agent-name/);
+
+  // A 1-parent non-merge commit with the exact same merge subject still fails.
+  const remoteSubject = `Merge remote-tracking branch 'origin/main' into ${branch}`;
+  assert.equal(sanitizeCommitMessage(remoteSubject, true), "Merge remote-tracking branch 'origin/main'");
+  git(dir, "reset", "-q", "--hard", `${mergeHead}^1`);
+  writeFileSync(join(dir, "spoof.txt"), "spoof\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", remoteSubject);
+  const badSpoof = cliWithRules({ dir, base, head: git(dir, "rev-parse", "HEAD") }, SYNTHETIC_RULES_PATH);
+  assert.equal(badSpoof.status, 1);
+  assert.match(badSpoof.stdout, /public-fork-guard: 1 violation\(s\)/);
+  assert.match(badSpoof.stdout, /synth-agent-name/);
+
+  // Exemptions: exact path and trailing-slash prefix pass; non-exempt sibling fails.
+  const exemptClean = cliWithRules(
+    repo({
+      "docs/exempt-exact.md": "synth-runner acme-internal\n",
+      "fixtures/exempt-dir/nested.txt": "AlexExample\n",
+    }),
+    SYNTHETIC_RULES_PATH,
+  );
+  assert.equal(exemptClean.status, 0, exemptClean.stdout + exemptClean.stderr);
+
+  const nonExemptSibling = cliWithRules(
+    repo({
+      "docs/exempt-exact.md.bak": "synth-runner\n",
+      "fixtures/exempt-dir-other/a.txt": "acme-internal\n",
+    }),
+    SYNTHETIC_RULES_PATH,
+  );
+  assert.equal(nonExemptSibling.status, 1);
+  assert.match(nonExemptSibling.stdout, /public-fork-guard: 2 violation\(s\)/);
+  assert.match(nonExemptSibling.stdout, /synth-agent-name/);
+  assert.match(nonExemptSibling.stdout, /synth-product-org/);
 });

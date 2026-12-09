@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sync/atomic"
 	"testing"
 )
 
@@ -112,5 +113,45 @@ func TestEnrichChecksLeavesCauseUnknownWhenEvidenceIsUnreadable(t *testing.T) {
 		if got := enriched(t, c.e, c.check)[c.check]; got != c.want {
 			t.Errorf("%s: RedCause = %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+func TestEnrichChecksCachesBranchRulesAndBaseTip(t *testing.T) {
+	var rulesCalls, baseRunCalls, baseStatusCalls int32
+	baseServe := (enrichServer{}).serve(t)
+	srv := snapshotServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/o/r/rules/branches/main":
+			atomic.AddInt32(&rulesCalls, 1)
+		case "/repos/o/r/commits/base1/check-runs":
+			atomic.AddInt32(&baseRunCalls, 1)
+		case "/repos/o/r/commits/base1/status":
+			atomic.AddInt32(&baseStatusCalls, 1)
+		}
+		baseServe(w, r)
+	})
+	defer srv.Close()
+
+	client := newTestClient(t, srv.URL)
+	for i := 0; i < 2; i++ {
+		snap := &PRSnapshot{
+			HeadSHA:  "head1",
+			BaseRef:  "main",
+			BaseSHA:  "base1",
+			Contexts: []CheckContext{failing("backend-tests"), failing("typecheck")},
+		}
+		EnrichChecks(context.Background(), client, 1, "o", "r", snap)
+		if snap.Contexts[0].RedCause != CauseInfra || snap.Contexts[1].RedCause != CausePR {
+			t.Fatalf("run %d: unexpected RedCause %+v", i, snap.Contexts)
+		}
+	}
+	if got := atomic.LoadInt32(&rulesCalls); got != 1 {
+		t.Fatalf("rules calls = %d, want 1 (cached)", got)
+	}
+	if got := atomic.LoadInt32(&baseRunCalls); got != 1 {
+		t.Fatalf("base check-runs calls = %d, want 1 (cached)", got)
+	}
+	if got := atomic.LoadInt32(&baseStatusCalls); got != 1 {
+		t.Fatalf("base status calls = %d, want 1 (cached)", got)
 	}
 }

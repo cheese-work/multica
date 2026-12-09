@@ -479,6 +479,44 @@ func TestCodexTaskShellEnvInheritsRealHome(t *testing.T) {
 	}
 }
 
+func TestCodexShellEnvForLaunchSandboxOnIncludesProxyVars(t *testing.T) {
+	t.Parallel()
+
+	codexHome := t.TempDir()
+	agentEnv := map[string]string{
+		"CODEX_HOME":         codexHome,
+		"MULTICA_TOKEN":      "mat_task",
+		"MULTICA_SERVER_URL": "https://server.tailnet.example:19443",
+	}
+	codexEnv := codexShellEnvForLaunch("codex", sandbox.ModeOn, agentEnv, false)
+	if err := configureCodexTaskShellEnvironment("codex", codexHome, nil, codexEnv, nil, slog.Default()); err != nil {
+		t.Fatalf("configureCodexTaskShellEnvironment: %v", err)
+	}
+	// agentEnv itself must stay clean so sandbox.Spec.environ owns actual proxy values.
+	for _, k := range []string{"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"} {
+		if _, ok := agentEnv[k]; ok {
+			t.Errorf("agentEnv unexpectedly mutated with %s", k)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(codexHome, "config.toml"))
+	if err != nil {
+		t.Fatalf("read config.toml: %v", err)
+	}
+	var parsed struct {
+		ShellEnvironmentPolicy struct {
+			IncludeOnly []string `toml:"include_only"`
+		} `toml:"shell_environment_policy"`
+	}
+	if err := toml.Unmarshal(data, &parsed); err != nil {
+		t.Fatalf("parse config.toml: %v\n%s", err, data)
+	}
+	for _, want := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"} {
+		if !slices.Contains(parsed.ShellEnvironmentPolicy.IncludeOnly, want) {
+			t.Errorf("include_only missing %q under sandbox=on, got %v", want, parsed.ShellEnvironmentPolicy.IncludeOnly)
+		}
+	}
+}
+
 func TestCodexShellAuthorizedCustomEnvNamesUsesDaemonBlocklist(t *testing.T) {
 	t.Parallel()
 

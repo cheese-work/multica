@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/multica-ai/multica/server/internal/daemon/repocache"
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
 	"github.com/multica-ai/multica/server/pkg/credentialexec"
 )
@@ -122,15 +123,45 @@ type runLaunch struct {
 // start several processes per run (turns, probes); each gets its own cgroup,
 // released by Close.
 type runLaunchHook struct {
-	l    runLauncher
-	spec sandbox.Spec
+	l          runLauncher
+	spec       sandbox.Spec
+	optionalRO map[string]bool
 
 	mu   sync.Mutex
 	runs []*sandbox.Run
 }
 
+func newRunLaunchHook(l runLauncher, spec sandbox.Spec, optionalReadOnly []string) *runLaunchHook {
+	var opt map[string]bool
+	if len(optionalReadOnly) > 0 {
+		opt = make(map[string]bool, len(optionalReadOnly))
+		for _, p := range optionalReadOnly {
+			if p != "" {
+				opt[filepath.Clean(p)] = true
+			}
+		}
+	}
+	return &runLaunchHook{l: l, spec: spec, optionalRO: opt}
+}
+
+func (h *runLaunchHook) specForWrap() sandbox.Spec {
+	spec := h.spec
+	if len(h.optionalRO) == 0 || len(spec.ReadOnly) == 0 {
+		return spec
+	}
+	filtered := make([]string, 0, len(spec.ReadOnly))
+	for _, p := range spec.ReadOnly {
+		if h.optionalRO[p] && !exists(p) {
+			continue
+		}
+		filtered = append(filtered, p)
+	}
+	spec.ReadOnly = filtered
+	return spec
+}
+
 func (h *runLaunchHook) Wrap(cmd *exec.Cmd) error {
-	run, err := h.l.Wrap(cmd, h.spec)
+	run, err := h.l.Wrap(cmd, h.specForWrap())
 	if err != nil {
 		return err
 	}
@@ -228,10 +259,14 @@ func (d *Daemon) startRunLaunch(in runLaunchInput, log *slog.Logger) (*runLaunch
 	rl.stopAPI = stop
 
 	repos := make([]runSandboxRepo, 0, len(in.Task.Repos))
+	var optionalRO []string
 	for _, r := range in.Task.Repos {
 		repo := runSandboxRepo{URL: r.URL}
 		if d.repoCache != nil {
 			repo.Bare = d.repoCache.Lookup(in.Task.WorkspaceID, r.URL)
+			if repo.Bare != "" {
+				optionalRO = append(optionalRO, repocache.ObjectsDir(repo.Bare))
+			}
 		}
 		repos = append(repos, repo)
 	}
@@ -242,7 +277,7 @@ func (d *Daemon) startRunLaunch(in runLaunchInput, log *slog.Logger) (*runLaunch
 	}
 	spec.DaemonSocket, spec.DaemonPort = sock, in.Env["MULTICA_DAEMON_PORT"]
 	spec.CredentialSocket = in.CredentialSocket
-	rl.hook = &runLaunchHook{l: d.launcher, spec: spec}
+	rl.hook = newRunLaunchHook(d.launcher, spec, optionalRO)
 	return rl, nil
 }
 
