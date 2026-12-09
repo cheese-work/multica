@@ -44,7 +44,7 @@ export const MAP_PATH = "design/ui-map.yml";
 const CHECK_PATH = "scripts/design/check-ui-map.mjs";
 export const ROUTES_PATH = "apps/desktop/src/renderer/src/routes.tsx";
 // The only files and routes an `upstream` entry may own (CHE-9575 v0.10.0 allowlist: 55 files and 1 route;
-// extended in CHE-11436 for v0.14.1: +8 files, 63 files and 1 route total). Exact paths only: no glob, no directory.
+// extended in CHE-11436 for v0.14.1: +8 files, and CHE-11951 for v0.14.2: +2 files, 65 files and 1 route total). Exact paths only: no glob, no directory.
 // A new upstream file or route needs its own design lock entry, or a new decision that edits this list.
 export const UPSTREAM_ALLOWLIST = {
   paths: [
@@ -102,10 +102,12 @@ export const UPSTREAM_ALLOWLIST = {
     "packages/views/docs/components/doc-comments-panel.tsx",
     "packages/views/docs/components/doc-history-page.tsx",
     "packages/views/docs/components/doc-mention-card.tsx",
+    "packages/views/docs/components/doc-outline.tsx",
     "packages/views/docs/components/doc-page.tsx",
     "packages/views/docs/components/doc-tree.tsx",
     "packages/views/docs/components/docs-home-page.tsx",
     "packages/views/docs/components/docs-intro.tsx",
+    "packages/views/docs/components/move-dialog.tsx",
     "packages/views/star-prompt/star-prompt.tsx",
     "packages/views/voice/dialog-footer.tsx",
     "packages/views/voice/voice-models.tsx",

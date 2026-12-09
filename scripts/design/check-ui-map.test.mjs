@@ -279,7 +279,7 @@ test("the committed design/ui-map.yml passes rules 3 and 4 on the working tree",
 });
 
 // ---- upstream-owned screens (no design lock) ----
-// An `upstream` entry may own only the explicit allowlist (UPSTREAM_ALLOWLIST: 63 files and 1 route, CHE-9575 + CHE-11436).
+// An `upstream` entry may own only the explicit allowlist (UPSTREAM_ALLOWLIST: 65 files and 1 route, CHE-9575 + CHE-11436 + CHE-11951).
 const UP_PAGE = "apps/web/app/(landing)/blog/page.tsx";
 const UP_FILE = "packages/views/voice/voice-ui.tsx";
 const UP_ROUTE = "issues/:id/deliverables/:name";
@@ -351,7 +351,7 @@ test("upstream scope: a new file next to an allowlisted one is not owned (no dir
   assert.deepEqual(reasons(r), ["unowned-screen"]);
 });
 
-// ---- the v0.10.0 merge (CHE-9575) and v0.14.1 merge (CHE-11436): 63 files and 1 route need a named owner ----
+// ---- the v0.10.0 merge (CHE-9575), v0.14.1 merge (CHE-11436), and v0.14.2 merge (CHE-11951): 65 files and 1 route need a named owner ----
 const REPORTED_FILES = [
   "apps/web/app/(landing)/blog/page.tsx",
   "apps/web/app/(landing)/careers/page.tsx",
@@ -407,10 +407,12 @@ const REPORTED_FILES = [
   "packages/views/docs/components/doc-comments-panel.tsx",
   "packages/views/docs/components/doc-history-page.tsx",
   "packages/views/docs/components/doc-mention-card.tsx",
+  "packages/views/docs/components/doc-outline.tsx",
   "packages/views/docs/components/doc-page.tsx",
   "packages/views/docs/components/doc-tree.tsx",
   "packages/views/docs/components/docs-home-page.tsx",
   "packages/views/docs/components/docs-intro.tsx",
+  "packages/views/docs/components/move-dialog.tsx",
   "packages/views/star-prompt/star-prompt.tsx",
   "packages/views/voice/dialog-footer.tsx",
   "packages/views/voice/voice-models.tsx",
@@ -419,10 +421,10 @@ const REPORTED_FILES = [
 ];
 const REPORTED_ROUTES = ["issues/:id/deliverables/:name"];
 
-test("the upstream allowlist is exactly the files and routes reported by CHE-9575 and CHE-11436", () => {
+test("the upstream allowlist is exactly the files and routes reported by CHE-9575, CHE-11436, and CHE-11951", () => {
   assert.deepEqual([...UPSTREAM_ALLOWLIST.paths].sort(), [...REPORTED_FILES].sort());
   assert.deepEqual([...UPSTREAM_ALLOWLIST.routes].sort(), [...REPORTED_ROUTES].sort());
-  assert.equal(UPSTREAM_ALLOWLIST.paths.length + UPSTREAM_ALLOWLIST.routes.length, 64);
+  assert.equal(UPSTREAM_ALLOWLIST.paths.length + UPSTREAM_ALLOWLIST.routes.length, 66);
 });
 
 test("the committed map has no glob in an upstream entry and owns each allowlisted file exactly", () => {
