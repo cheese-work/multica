@@ -466,15 +466,14 @@ func (q *Queries) InvalidateOpenGitHubPRMergeStateOnBase(ctx context.Context, ar
 }
 
 const listChecksWatchedGitHubPRNumbers = `-- name: ListChecksWatchedGitHubPRNumbers :many
-WITH watched_issue_prs AS (
+WITH watched_prs AS (
     SELECT ipr.pull_request_id AS pr_id
     FROM issue_wakeup AS w
     JOIN issue_pull_request AS ipr ON ipr.issue_id = w.issue_id
     WHERE w.enabled
       AND w.condition->>'type' = 'pull_request'
       AND w.condition->>'event' = 'checks_finished'
-),
-watched_chat_prs AS (
+    UNION
     SELECT pr.id AS pr_id
     FROM chat_wakeup AS cw
     JOIN github_pull_request AS pr
@@ -491,15 +490,12 @@ watched_chat_prs AS (
 )
 SELECT DISTINCT pr.pr_number
 FROM github_pull_request AS pr
+JOIN watched_prs AS wp ON wp.pr_id = pr.id
 WHERE pr.installation_id = $1
   AND pr.repo_owner = $2
   AND pr.repo_name = $3
   AND pr.pr_number = ANY($4::INTEGER[])
   AND pr.state <> 'closed'
-  AND (
-      pr.id IN (SELECT pr_id FROM watched_issue_prs)
-      OR pr.id IN (SELECT pr_id FROM watched_chat_prs)
-  )
   AND EXISTS (
       SELECT 1
       FROM workspace w
@@ -741,15 +737,14 @@ func (q *Queries) ListGitHubPRRowsByAddress(ctx context.Context, arg ListGitHubP
 }
 
 const listStaleChecksWatchedGitHubPRs = `-- name: ListStaleChecksWatchedGitHubPRs :many
-WITH watched_issue_prs AS (
+WITH watched_prs AS (
     SELECT ipr.pull_request_id AS pr_id
     FROM issue_wakeup AS w
     JOIN issue_pull_request AS ipr ON ipr.issue_id = w.issue_id
     WHERE w.enabled
       AND w.condition->>'type' = 'pull_request'
       AND w.condition->>'event' = 'checks_finished'
-),
-watched_chat_prs AS (
+    UNION
     SELECT pr.id AS pr_id
     FROM chat_wakeup AS cw
     JOIN github_pull_request AS pr
@@ -766,16 +761,13 @@ watched_chat_prs AS (
 ),
 candidates AS (
     SELECT pr.installation_id, pr.repo_owner, pr.repo_name, pr.pr_number
-    FROM github_pull_request AS pr
+    FROM watched_prs AS wp
+    JOIN github_pull_request AS pr ON pr.id = wp.pr_id
     WHERE pr.state IN ('open', 'draft')
       AND (
           pr.snapshot_fetched_at IS NULL
           OR (pr.head_sha <> '' AND pr.snapshot_head_sha <> pr.head_sha)
           OR pr.snapshot_fetched_at < $6
-      )
-      AND (
-          pr.id IN (SELECT pr_id FROM watched_issue_prs)
-          OR pr.id IN (SELECT pr_id FROM watched_chat_prs)
       )
       AND EXISTS (
           SELECT 1
