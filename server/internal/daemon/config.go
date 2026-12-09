@@ -200,6 +200,11 @@ type Config struct {
 	// prefers a matching, executable override over resolving the profile's
 	// command_name on PATH. nil/empty means "always resolve via PATH".
 	ProfileCommandOverrides map[string]string
+
+	// RuntimeProfileSandboxModes maps a custom runtime profile_id -> operator
+	// sandbox mode ("audit" or "on"), sourced from local CLI config.
+	// Absent entries inherit Config.SandboxMode.
+	RuntimeProfileSandboxModes map[string]string
 }
 
 // Overrides allows CLI flags to override environment variables and defaults.
@@ -278,6 +283,7 @@ func LoadConfig(overrides Overrides) (Config, error) {
 	// purely from env-var configuration. We log a warning and proceed with
 	// no overrides.
 	var profileCommandOverrides map[string]string
+	var runtimeProfileSandboxModes map[string]string
 	if cliCfg, err := cli.LoadCLIConfigForProfile(overrides.Profile); err != nil {
 		slog.Warn("could not load CLI config for backend overrides; proceeding without",
 			"profile", overrides.Profile, "err", err)
@@ -295,6 +301,16 @@ func LoadConfig(overrides Overrides) (Config, error) {
 					continue
 				}
 				profileCommandOverrides[id] = path
+			}
+		}
+		if len(cliCfg.RuntimeProfileSandboxModes) > 0 {
+			runtimeProfileSandboxModes = make(map[string]string, len(cliCfg.RuntimeProfileSandboxModes))
+			for id, mode := range cliCfg.RuntimeProfileSandboxModes {
+				id = strings.TrimSpace(id)
+				if id == "" {
+					continue
+				}
+				runtimeProfileSandboxModes[id] = strings.ToLower(strings.TrimSpace(mode))
 			}
 		}
 	}
@@ -631,7 +647,7 @@ func LoadConfig(overrides Overrides) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("MULTICA_SANDBOX_MODE: %w", err)
 	}
-	containmentOn, err := parseContainmentMode(os.Getenv("MULTICA_CONTAINMENT"), sandboxMode)
+	containmentOn, err := parseContainmentMode(os.Getenv("MULTICA_CONTAINMENT"), sandboxMode, runtimeProfileSandboxModes)
 	if err != nil {
 		return Config{}, fmt.Errorf("MULTICA_CONTAINMENT: %w", err)
 	}
@@ -795,6 +811,7 @@ func LoadConfig(overrides Overrides) (Config, error) {
 		AmpArgs:                         ampArgs,
 		QwenpawArgs:                     qwenpawArgs,
 		ProfileCommandOverrides:         profileCommandOverrides,
+		RuntimeProfileSandboxModes:      runtimeProfileSandboxModes,
 	}, nil
 }
 
