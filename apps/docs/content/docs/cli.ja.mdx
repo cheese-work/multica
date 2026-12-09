@@ -835,6 +835,7 @@ CSV 形式からの移行: 2 つのファイルを添付する場合は `--attac
 | `runtime` | `list/usage/activity/update/rename/delete` | ランタイムを表示・管理 | `usage`: `--days`（既定 90、最大 365）；`update`: `--target-version`（必須）、`--wait`；`delete`: `--cascade`（紐付くエージェントを解除してデータを保持し、その実行をキャンセル） |
 | | `profile list/create/update/delete` | カスタムランタイムプロファイルを管理 | `create`: `--display-name`、`--command-name`（いずれも必須）、`--runtime-type`（または古い `--protocol-family`）、`--description`；`update`: `--enabled` |
 | | `profile set-path/unset-path <profile-id>` | ローカルの実行ファイルパスを固定（ローカルのみ有効。サーバーには送信されません） | |
+| | `profile set-sandbox/show-sandbox/clear-sandbox <profile-id>` | プロファイルのローカルサンドボックス上書きを設定・表示・解除（`audit` または `on`、オペレーター専用、デーモン再起動が必要） | `set-sandbox`: `--mode`（`audit` または `on`）；`show-sandbox`: `--output`（`table` または `json`） |
 | | `breaker list/reset <provider>` | プロバイダーのサーキットブレーカーを表示、または強制的に閉じる | `reset`：ワークスペースのオーナーまたは管理者のみ |
 | `env` | `start <name>` / `stop <name>` / `list` | このタスクの宣言された環境を起動・停止・一覧表示。エージェントの実行の中でのみ使えます。[環境](/environments)を参照 | `start`: `--wait`（既定 `true`）；すべて: `--output`（`table` または `json`） |
 

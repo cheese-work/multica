@@ -22,13 +22,13 @@ import (
 // The provider gets: a new empty workdir, the bounded prompt from the task
 // context, the agent's model and custom_env, and the provider's no-tool
 // launch mode. It gets no MULTICA_* env, no skills, no MCP config and no repo.
-func (d *Daemon) runBackgroundTask(ctx context.Context, task Task, provider string, taskLog *slog.Logger) (TaskResult, error) {
+func (d *Daemon) runBackgroundTask(ctx context.Context, task Task, provider string, policy resolvedRunSandboxPolicy, taskLog *slog.Logger) (TaskResult, error) {
 	if reason := agent.OutputOnlyIneligibleReason(provider); reason != "" {
 		return TaskResult{}, fmt.Errorf("output_only background job %q refused: %s", task.BackgroundJob, reason)
 	}
 	// A custom runtime profile launches an arbitrary command that only speaks
 	// the provider's protocol; its tool flags are unverified.
-	if _, custom := d.customProfileLaunchForRuntime(task.RuntimeID); custom {
+	if _, custom := d.customProfileLaunchForRuntime(task.RuntimeID); custom || policy.SelectedProfile {
 		return TaskResult{}, fmt.Errorf("output_only background job %q refused: custom runtime profile commands have no verified no-tool mode", task.BackgroundJob)
 	}
 	entry, ok := d.agents()[provider]
@@ -69,13 +69,14 @@ func (d *Daemon) runBackgroundTask(ctx context.Context, task Task, provider stri
 		customEnv = task.Agent.CustomEnv
 	}
 	agentEnv := map[string]string{}
-	if d.cfg.SandboxMode == sandbox.ModeOn && os.Getenv("PATH") != "" {
+	if policy.Mode == sandbox.ModeOn && os.Getenv("PATH") != "" {
 		path := os.Getenv("PATH")
 		agentEnv["PATH"] = path
 	}
+	customEnv = sanitizeCustomEnvForMode(policy.Mode, customEnv)
 	layerCustomEnvAndHermesHome(agentEnv, customEnv, "", d.logger)
 	userHome, _ := os.UserHomeDir()
-	homeDone, err := applyRestrictedHome(d.cfg.SandboxMode, homeLayout{
+	homeDone, err := applyRestrictedHome(policy.Mode, homeLayout{
 		RootDir: env.RootDir, UserHome: userHome, Provider: provider,
 	}, agentEnv, taskLog)
 	if err != nil {
@@ -87,7 +88,7 @@ func (d *Daemon) runBackgroundTask(ctx context.Context, task Task, provider stri
 	if lookErr != nil {
 		agentExe = entry.Path
 	}
-	launch, err := d.startIsolatedTaskLaunch(provider, env.WorkDir, env.RootDir, agentEnv["HOME"], agentExe, agentEnv, nil, taskLog)
+	launch, err := d.startIsolatedTaskLaunchForPolicy(policy, provider, env.WorkDir, env.RootDir, agentEnv["HOME"], agentExe, agentEnv, nil, taskLog)
 	if err != nil {
 		return TaskResult{}, fmt.Errorf("prepare sandbox launch: %w", err)
 	}
@@ -96,8 +97,9 @@ func (d *Daemon) runBackgroundTask(ctx context.Context, task Task, provider stri
 	if launch != nil {
 		launchHook = launch.hook
 	}
+	restrictedEnv := policy.RestrictedEnv
 	backend, err := agent.ResolveBackend(provider, agent.Config{
-		ExecutablePath: entry.Path, CLIVersion: resolvedVersion, Env: agentEnv,
+		ExecutablePath: entry.Path, CLIVersion: resolvedVersion, Env: agentEnv, RestrictedEnv: &restrictedEnv,
 		Logger: d.logger, TaskID: task.ID, RuntimeID: task.RuntimeID,
 		DaemonVersion: d.cfg.CLIVersion, BuiltinRuntime: true, Launch: launchHook,
 	})

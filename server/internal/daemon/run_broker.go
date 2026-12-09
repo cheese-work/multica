@@ -87,12 +87,16 @@ func (s *serverTokenSource) setLaunchPath(path string) {
 var appBotLogin = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\[bot\]$`)
 
 func (d *Daemon) brokerTokenSource(task Task) broker.TokenSource {
+	return d.brokerTokenSourceForPolicy(task, resolvedRunSandboxPolicy{BrokerSnapshot: d.sandboxState})
+}
+
+func (d *Daemon) brokerTokenSourceForPolicy(task Task, policy resolvedRunSandboxPolicy) broker.TokenSource {
 	if d.cfg.Broker == nil || d.cfg.Broker.TokenSource != "server" {
 		return nil
 	}
 	return &serverTokenSource{
 		client: d.client, daemonToken: task.RemoteMCPDaemonToken, taskID: task.ID,
-		daemonSandbox: d.sandboxState,
+		daemonSandbox: policy.BrokerSnapshot,
 	}
 }
 

@@ -183,7 +183,7 @@ func antigravityHelp(ctx context.Context, cfg Config, executable string, opts Ex
 	defer cancel()
 	cmd := cfg.commandAt(executable).exec(probeCtx, "--help")
 	cmd.Dir = opts.Cwd
-	cmd.Env = buildEnv(cfg.Env)
+	cmd.Env = buildEnvForConfig(cfg, cfg.Env)
 	cmd.WaitDelay = time.Second
 	output := &tailBuffer{max: 128 << 10}
 	cmd.Stdout, cmd.Stderr = output, output
