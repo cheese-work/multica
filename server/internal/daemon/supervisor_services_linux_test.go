@@ -26,7 +26,7 @@ func TestSupervisorServicesWorker(t *testing.T) {
 		OnServiceClient: func(client *supervisor.ServiceClient) {
 			go func() {
 				d := New(Config{WorkerMode: true, BudgetClient: client, WorkspacesRoot: os.Getenv("SINGLETON_SERVICE_ROOT")}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-				err := d.reportTerminalTask(context.Background(), terminalTaskReport{kind: terminalTaskReportComplete, taskID: "task-1", output: "result"})
+				err := d.enqueueSupervisorReport(context.Background(), terminalTaskReport{kind: terminalTaskReportComplete, taskID: "task-1", output: "result"})
 				if err != nil {
 					_ = os.WriteFile(os.Getenv("SINGLETON_SERVICE_ERROR"), []byte(err.Error()), 0o600)
 				}

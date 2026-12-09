@@ -25,6 +25,16 @@ type environmentWorkerResult struct {
 	Body   environmentResponse `json:"body"`
 }
 
+func TestWorkerEnvironmentRemainsLocalWithoutSupervisor(t *testing.T) {
+	root := t.TempDir()
+	d := New(Config{WorkerMode: true, WorkspacesRoot: root}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	d.registerActiveRepoCheckoutTask("mat_valid", activeRepoCheckoutTask{TaskID: "task", IssueID: "issue", WorkspaceID: "workspace", WorkDir: root})
+	rec := doEnvironmentRequest(d.environmentListHandler(), "/environments/list", "mat_valid", `{}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("worker local environment list: status %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestSingletonEnvironmentWorker(t *testing.T) {
 	if os.Getenv("SINGLETON_ENV_WORKER") != "1" {
 		return
@@ -37,7 +47,26 @@ func TestSingletonEnvironmentWorker(t *testing.T) {
 	d.registerActiveRepoCheckoutTask("mat_valid", activeRepoCheckoutTask{TaskID: "task-" + os.Getenv("SINGLETON_ENV_GEN"), IssueID: "issue", WorkspaceID: "workspace", WorkDir: root})
 	d.registerActiveRepoCheckoutTask("mat_other", activeRepoCheckoutTask{TaskID: "other", IssueID: "other", WorkspaceID: "workspace", WorkDir: root})
 	action := os.Getenv("SINGLETON_ENV_ACTION")
-	handler := map[string]http.HandlerFunc{"start": d.environmentStartHandler(), "list": d.environmentListHandler(), "stop": d.environmentStopHandler()}[action]
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		task, ok := d.environmentTask(w, r)
+		if !ok {
+			return
+		}
+		call := supervisorEnvironmentRequest{Task: task, Action: action}
+		switch action {
+		case "start":
+			if err := json.NewDecoder(r.Body).Decode(&call.Start); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		case "stop":
+			if err := json.NewDecoder(r.Body).Decode(&call.Stop); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		d.serveSupervisorEnvironment(w, r, call)
+	}
 	body := `{}`
 	if action == "start" {
 		body = `{"name":"web","dir":"` + root + `","wait":true}`

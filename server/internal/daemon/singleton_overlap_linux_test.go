@@ -43,7 +43,7 @@ func TestSingletonReportWorker(t *testing.T) {
 	report := terminalTaskReport{
 		kind: terminalTaskReportComplete, taskID: "task-1", output: "original result",
 	}
-	err := d.reportTerminalTask(context.Background(), report)
+	err := d.enqueueSupervisorReport(context.Background(), report)
 	if err != nil {
 		t.Fatalf("report terminal task: %v", err)
 	}
