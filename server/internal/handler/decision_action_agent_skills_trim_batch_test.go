@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -575,10 +574,17 @@ func TestAgentSkillsTrimBatchProposalToPasskeyFlow(test *testing.T) {
 		}
 		// Every target's retained skills, counts and per-target/aggregate digests must appear.
 		var diffText strings.Builder
+		removedSkillLines := 0
 		for _, h := range cc.Diff {
 			for _, l := range h.Lines {
 				diffText.WriteString(l)
 				diffText.WriteByte('\n')
+				if strings.HasPrefix(l, "-") && strings.Contains(l, s.skills[1]) {
+					removedSkillLines++
+				}
+				if strings.HasPrefix(l, "+") && strings.Contains(l, s.skills[1]) {
+					test.Fatalf("removed skill %s appeared as added in diff:\n%s", s.skills[1], diffText.String())
+				}
 			}
 		}
 		var afterText strings.Builder
@@ -591,8 +597,8 @@ func TestAgentSkillsTrimBatchProposalToPasskeyFlow(test *testing.T) {
 				test.Fatalf("after preview missing %q:\n%s", want, afterText.String())
 			}
 		}
-		if !strings.Contains(diffText.String(), "-"+fmt.Sprintf("%s", "")) || !strings.Contains(diffText.String(), s.skills[1]) {
-			test.Fatalf("diff preview missing removed skill %s:\n%s", s.skills[1], diffText.String())
+		if removedSkillLines != 2 {
+			test.Fatalf("diff preview removed skill %s lines = %d, want 2:\n%s", s.skills[1], removedSkillLines, diffText.String())
 		}
 		params := s.paramsFor(test, [][]int{{0, 2}, {2}})
 		if cc.BeforeSHA256 != params["base_sha256"] || cc.AfterSHA256 != params["after_sha256"] {
@@ -683,14 +689,11 @@ func TestAgentSkillsTrimBatchProposalToPasskeyFlow(test *testing.T) {
 
 		// Hidden target agent withholds card preview and proposal diff; non-owner approval refused; expiry does nothing.
 		dbfx.Exec(test, `UPDATE agent SET owner_id = $2, permission_mode = 'private' WHERE id = $1`, s.agents[1], testUserID)
-		otherOwner := dbfx.User(test, "other-owner", "owner2-"+uuid.NewString()[:8]+"@test.invalid")
-		dbfx.Insert(test, "member", testutil.Cols{"workspace_id": testWorkspaceID, "user_id": otherOwner, "role": "admin"})
-		dbfx.Cleanup(test, `DELETE FROM member WHERE workspace_id = $1 AND user_id = $2`, testWorkspaceID, otherOwner)
 		// Hidden agent makes recipient fail preview visibility; restore owner role on humanID after check.
 		dbfx.Exec(test, `UPDATE member SET role = 'member' WHERE workspace_id = $1 AND user_id = $2`, testWorkspaceID, s.fixture.humanID)
 		_, _ = proposeViaAPI(s, [][]int{{0}, {2}}, s.fixture.humanID, http.StatusForbidden)
 		dbfx.Exec(test, `UPDATE member SET role = 'owner' WHERE workspace_id = $1 AND user_id = $2`, testWorkspaceID, s.fixture.humanID)
-		hiddenView, hiddenAct := proposeViaAPI(s, [][]int{{0}, {2}}, s.fixture.humanID, http.StatusCreated)
+		_, hiddenAct := proposeViaAPI(s, [][]int{{0}, {2}}, s.fixture.humanID, http.StatusCreated)
 		dbfx.Exec(test, `UPDATE member SET role = 'member' WHERE workspace_id = $1 AND user_id = $2`, testWorkspaceID, s.fixture.humanID)
 		if card := hiddenAct.cardAction(test); card == nil || card.ConfigChange != nil {
 			test.Fatalf("expected card preview withheld when target agent hidden from recipient, got %+v", card)
@@ -706,7 +709,5 @@ func TestAgentSkillsTrimBatchProposalToPasskeyFlow(test *testing.T) {
 		mustContain(test, hiddenAct.approve(test, withVerifier(acceptingVerifier), claim, http.StatusConflict), "expired")
 		s.wantLiveMap(test, 0, []int{0, 1}, nil)
 		s.wantLiveMap(test, 1, []int{1, 2}, nil)
-		_ = hiddenView
-		_ = slices.Clone([]string{})
 	})
 }
