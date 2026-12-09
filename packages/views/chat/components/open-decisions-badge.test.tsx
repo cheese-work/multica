@@ -104,7 +104,7 @@ describe("OpenDecisionsBadge", () => {
   it("owner previews the count, confirms, and archives stale cards", async () => {
     listOpen.mockResolvedValue([request("1"), request("2")]);
     archiveStale.mockImplementation(async (input: { dryRun?: boolean }) =>
-      ({ scope: "paused_parked", count: 3, archived: input.dryRun ? 0 : 3, dry_run: !!input.dryRun, reason: "r", failed_ids: [] }));
+      ({ scope: "paused_parked", count: 3, archived: input.dryRun ? 0 : 3, dry_run: !!input.dryRun, reason: "r", ids: ["a", "b", "c"], failed_ids: [] }));
     renderBadge();
     fireEvent.click(await screen.findByRole("button", { name: /2 decisions need you/i }));
     fireEvent.click(await screen.findByRole("tab", { name: /Paused/ }));
@@ -112,7 +112,17 @@ describe("OpenDecisionsBadge", () => {
     expect(await screen.findByText(/Open cards from paused or parked work to cancel: 3/)).toBeInTheDocument();
     expect(archiveStale).toHaveBeenCalledWith({ scope: "paused_parked", dryRun: true });
     fireEvent.click(screen.getByRole("button", { name: "Archive 3" }));
-    await vi.waitFor(() => expect(archiveStale).toHaveBeenCalledWith({ scope: "paused_parked" }));
+    await vi.waitFor(() => expect(archiveStale).toHaveBeenCalledWith({ scope: "paused_parked", expectedIds: ["a", "b", "c"] }));
+  });
+
+  it("stays reachable with zero active cards while stale ones remain, and offers archive", async () => {
+    getCounts.mockResolvedValue({ active: 0, paused_parked: 3, total: 3 });
+    listOpen.mockImplementation(async (scope: string) => (scope === "paused_parked" ? [request("9")] : []));
+    renderBadge();
+    fireEvent.click(await screen.findByRole("button", { name: /0 decisions need you/i }));
+    fireEvent.click(await screen.findByRole("tab", { name: /Paused \/ Parked \(3\)/ }));
+    expect(await screen.findAllByRole("link")).toHaveLength(1);
+    expect(await screen.findByRole("button", { name: "Archive stale cards" })).toBeInTheDocument();
   });
 
   it("hides the archive button from non owner/admin members", async () => {

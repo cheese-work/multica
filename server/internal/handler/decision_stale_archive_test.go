@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -113,8 +114,10 @@ func TestArchiveStaleDecisionsPreviewThenCancelWithAudit(test *testing.T) {
 		test.Fatal("dry run must not cancel anything")
 	}
 
+	staleCall(test, http.MethodPost, "/api/decisions/open/archive-stale", `{"scope":"paused_parked"}`, testHandler.ArchiveStaleDecisions).Want(http.StatusBadRequest)
+	confirm, _ := json.Marshal(map[string]any{"scope": "paused_parked", "expected_ids": preview.IDs})
 	var done archiveStaleResponse
-	staleCall(test, http.MethodPost, "/api/decisions/open/archive-stale", `{"scope":"paused_parked"}`, testHandler.ArchiveStaleDecisions).Want(http.StatusOK).JSON(&done)
+	staleCall(test, http.MethodPost, "/api/decisions/open/archive-stale", string(confirm), testHandler.ArchiveStaleDecisions).Want(http.StatusOK).JSON(&done)
 	if done.Archived != preview.Count || len(done.FailedIDs) != 0 {
 		test.Fatalf("archive = %+v, want %d archived, none failed", done, preview.Count)
 	}
@@ -131,4 +134,30 @@ func TestArchiveStaleDecisionsPreviewThenCancelWithAudit(test *testing.T) {
 func TestArchiveStaleDecisionsRejectsBadScope(test *testing.T) {
 	staleCall(test, http.MethodPost, "/api/decisions/open/archive-stale", `{"scope":"everything"}`, testHandler.ArchiveStaleDecisions).Want(http.StatusBadRequest)
 	staleCall(test, http.MethodPost, "/api/decisions/open/archive-stale", `{"scope":"older_than_days"}`, testHandler.ArchiveStaleDecisions).Want(http.StatusBadRequest)
+}
+
+// A card that turns stale between the preview and the confirm must not be cancelled unseen.
+func TestArchiveStaleDecisionsRefusesWhenSetChangedSincePreview(test *testing.T) {
+	resetDecisionLease(test)
+	fixture := newCardFixture(test)
+	dbfx.Exec(test, `UPDATE decision_request SET human_user_id = $2 WHERE id = $1`, fixture.decision.ID, testUserID)
+	id := uuidToString(fixture.decision.ID)
+
+	var preview archiveStaleResponse
+	staleCall(test, http.MethodPost, "/api/decisions/open/archive-stale", `{"scope":"paused_parked","dry_run":true}`, testHandler.ArchiveStaleDecisions).Want(http.StatusOK).JSON(&preview)
+	if hasID(preview.IDs, id) {
+		test.Fatal("control: card is not stale yet")
+	}
+	projectID := dbfx.Insert(test, "project", testutil.Cols{"workspace_id": testWorkspaceID, "title": "Paused work", "status": "paused"})
+	test.Cleanup(func() {
+		dbfx.Exec(test, `UPDATE issue SET project_id = NULL WHERE id = $1`, fixture.issueID)
+		dbfx.Exec(test, `DELETE FROM project WHERE id = $1`, projectID)
+	})
+	dbfx.Exec(test, `UPDATE issue SET project_id = $1 WHERE id = $2`, projectID, fixture.issueID)
+
+	confirm, _ := json.Marshal(map[string]any{"scope": "paused_parked", "expected_ids": preview.IDs})
+	staleCall(test, http.MethodPost, "/api/decisions/open/archive-stale", string(confirm), testHandler.ArchiveStaleDecisions).Want(http.StatusConflict)
+	if !hasID(openIDs(test, "paused_parked"), id) {
+		test.Error("refused confirm must leave the newly stale card open")
+	}
 }

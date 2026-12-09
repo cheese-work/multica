@@ -5390,13 +5390,13 @@ export class ApiClient {
     });
   }
 
-  /** Owner/admin only. dryRun previews the count the confirm dialog shows; nothing is cancelled. */
-  async archiveStaleDecisions(input: { scope: ArchiveStaleScope; olderThanDays?: number; dryRun?: boolean }): Promise<ArchiveStaleResult> {
+  /** Owner/admin only. dryRun previews the count the confirm dialog shows; nothing is cancelled. A real archive sends the previewed ids back as expectedIds and is refused (409) if the set changed. */
+  async archiveStaleDecisions(input: { scope: ArchiveStaleScope; olderThanDays?: number; dryRun?: boolean; expectedIds?: string[] }): Promise<ArchiveStaleResult> {
     const raw: unknown = await this.fetch("/api/decisions/open/archive-stale", {
       method: "POST",
-      body: JSON.stringify({ scope: input.scope, older_than_days: input.olderThanDays, dry_run: input.dryRun ?? false }),
+      body: JSON.stringify({ scope: input.scope, older_than_days: input.olderThanDays, dry_run: input.dryRun ?? false, expected_ids: input.expectedIds }),
     });
-    return parseWithFallback(raw, ArchiveStaleResultSchema, { scope: input.scope, count: 0, archived: 0, dry_run: !!input.dryRun, reason: "", failed_ids: [] }, {
+    return parseWithFallback(raw, ArchiveStaleResultSchema, { scope: input.scope, count: 0, archived: 0, dry_run: !!input.dryRun, reason: "", ids: [], failed_ids: [] }, {
       endpoint: "POST /api/decisions/open/archive-stale",
     });
   }

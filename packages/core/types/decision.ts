@@ -17,6 +17,7 @@ export interface ArchiveStaleResult {
   archived: number;
   dry_run: boolean;
   reason: string;
+  ids: string[];
   failed_ids: string[];
 }
 

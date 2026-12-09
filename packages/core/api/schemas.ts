@@ -1400,6 +1400,7 @@ export const ArchiveStaleResultSchema = z.object({
   archived: z.number().catch(0),
   dry_run: z.boolean().catch(false),
   reason: z.string().catch(""),
+  ids: z.array(z.string()).catch([]),
   failed_ids: z.array(z.string()).catch([]),
 }).loose();
 

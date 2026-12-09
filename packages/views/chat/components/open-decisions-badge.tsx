@@ -51,11 +51,17 @@ export function OpenDecisionsBadge() {
     gcTime: 0,
   });
   const archive = useMutation({
-    mutationFn: () => api.archiveStaleDecisions({ scope: "paused_parked" }),
+    mutationFn: () => api.archiveStaleDecisions({ scope: "paused_parked", expectedIds: preview.data?.ids ?? [] }),
     onSuccess: () => qc.invalidateQueries({ queryKey: chatKeys.openDecisions(wsId) }),
-    onError: () => toast.error(t(($) => $.needs_you.archive.failed)),
+    onError: () => {
+      toast.error(t(($) => $.needs_you.archive.failed));
+      // The stale set may have changed: show the new count before another confirm.
+      void preview.refetch();
+    },
   });
-  if (!slug || !activeData?.length) return null;
+  // Stay reachable when nothing is active but stale cards remain, so they can still be viewed and archived.
+  const activeCount = activeData?.length ?? 0;
+  if (!slug || (!activeCount && !counts?.paused_parked)) return null;
   const requests = [...(listed ?? [])].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
   return (
     <Popover>
@@ -69,7 +75,7 @@ export function OpenDecisionsBadge() {
           />
         }
       >
-        {t(($) => $.needs_you.chip, { count: activeData.length })}
+        {t(($) => $.needs_you.chip, { count: activeCount })}
       </PopoverTrigger>
       <PopoverContent align="end" className="w-80">
         <div className="text-caption font-medium text-muted-foreground">{t(($) => $.needs_you.decisions)}</div>

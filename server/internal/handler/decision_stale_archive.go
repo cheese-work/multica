@@ -48,6 +48,10 @@ type archiveStaleRequest struct {
 	Scope         string `json:"scope"`           // paused_parked | older_than_days
 	OlderThanDays int32  `json:"older_than_days"` // required for older_than_days
 	DryRun        bool   `json:"dry_run"`         // count only, cancel nothing: the confirm dialog's preview
+	// ExpectedIDs is the card set the dry run returned. A real archive must send it back; if the stale set
+	// changed since the preview the request is refused (409) so the caller re-previews. Without it the
+	// confirm could cancel cards the user never saw counted.
+	ExpectedIDs []string `json:"expected_ids"`
 }
 
 type archiveStaleResponse struct {
@@ -56,6 +60,7 @@ type archiveStaleResponse struct {
 	Archived  int      `json:"archived"`
 	DryRun    bool     `json:"dry_run"`
 	Reason    string   `json:"reason"`
+	IDs       []string `json:"ids"` // the previewed set; echo it as expected_ids to confirm
 	FailedIDs []string `json:"failed_ids,omitempty"`
 }
 
@@ -82,6 +87,10 @@ func (handler *Handler) ArchiveStaleDecisions(writer http.ResponseWriter, reques
 		writeError(writer, http.StatusBadRequest, "scope must be paused_parked or older_than_days")
 		return
 	}
+	if !body.DryRun && body.ExpectedIDs == nil {
+		writeError(writer, http.StatusBadRequest, "expected_ids is required: preview first with dry_run")
+		return
+	}
 	ctx := request.Context()
 	ids, err := handler.Queries.ListStaleOpenDecisionRequestIDs(ctx, db.ListStaleOpenDecisionRequestIDsParams{WorkspaceID: member.WorkspaceID, HumanUserID: member.UserID, Scope: body.Scope, OlderThanDays: body.OlderThanDays})
 	if err != nil {
@@ -92,7 +101,14 @@ func (handler *Handler) ArchiveStaleDecisions(writer http.ResponseWriter, reques
 	if body.Scope == "older_than_days" {
 		reason = fmt.Sprintf("Archived as stale (open for %d days or more)", body.OlderThanDays)
 	}
-	response := archiveStaleResponse{Scope: body.Scope, Count: len(ids), DryRun: body.DryRun, Reason: reason}
+	response := archiveStaleResponse{Scope: body.Scope, Count: len(ids), DryRun: body.DryRun, Reason: reason, IDs: make([]string, 0, len(ids))}
+	for _, id := range ids {
+		response.IDs = append(response.IDs, uuidToString(id))
+	}
+	if !body.DryRun && !sameIDSet(response.IDs, body.ExpectedIDs) {
+		writeError(writer, http.StatusConflict, "the stale card set changed since the preview; preview again")
+		return
+	}
 	if !body.DryRun {
 		for _, id := range ids {
 			if _, err := handler.cancelDecisionLifecycle(ctx, member.WorkspaceID, id, "stale_archived", member.UserID, reason); err != nil {
@@ -103,4 +119,22 @@ func (handler *Handler) ArchiveStaleDecisions(writer http.ResponseWriter, reques
 		}
 	}
 	writeJSON(writer, http.StatusOK, response)
+}
+
+// sameIDSet reports whether a and b hold the same ids, ignoring order.
+func sameIDSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := make(map[string]bool, len(a))
+	for _, id := range a {
+		seen[id] = true
+	}
+	for _, id := range b {
+		if !seen[id] {
+			return false
+		}
+		delete(seen, id)
+	}
+	return len(seen) == 0
 }
