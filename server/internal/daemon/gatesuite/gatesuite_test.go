@@ -369,6 +369,18 @@ func TestTLSSmartHTTPBackendRequiresAuthAndTrustsTestCA(t *testing.T) {
 		t.Fatalf("TLS mint status %d", resp.StatusCode)
 	}
 
+	// Verify /api/v3/repos/... (used by `gh api` when GH_HOST targets a non-github.com host) is routed and authorized.
+	v3Req, _ := http.NewRequest(http.MethodGet, g.URL+"/api/v3/repos/o/r/pulls/1", nil)
+	v3Req.Header.Set("Authorization", "Bearer "+g.Token(1))
+	v3Resp, err := g.HTTPClient.Do(v3Req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v3Resp.Body.Close()
+	if v3Resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("GET /api/v3/repos/o/r/pulls/1 status = %d, want 403", v3Resp.StatusCode)
+	}
+
 	dest := filepath.Join(t.TempDir(), "clone")
 	authCmd := exec.Command("git", "-c", "http.extraHeader=Authorization: Bearer "+g.Token(1), "clone", g.GitURL("o/r"), dest)
 	authCmd.Env = append(os.Environ(), "GIT_SSL_CAINFO="+g.CAFile, "GIT_TERMINAL_PROMPT=0")

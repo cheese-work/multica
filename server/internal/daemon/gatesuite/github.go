@@ -94,6 +94,7 @@ func NewGitHub(t testing.TB, o GitHubOptions) *GitHub {
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", g.handleMint)
 	mux.HandleFunc("DELETE /installation/token", g.handleRevoke)
 	mux.HandleFunc("/repos/{owner}/{repo}/{rest...}", g.handleAPI)
+	mux.HandleFunc("/api/v3/repos/{owner}/{repo}/{rest...}", g.handleAPI)
 	if o.Remote != "" {
 		git, err := exec.LookPath("git")
 		if err != nil {
@@ -146,7 +147,7 @@ func newTestTLSCA(t testing.TB) (tls.Certificate, string) {
 		NotAfter:              time.Now().Add(24 * time.Hour),
 		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		DNSNames:              []string{"localhost", "localhost.localdomain"},
+		DNSNames:              []string{"localhost", "localhost.localdomain", "github.localhost"},
 		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1"), net.IPv6loopback},
 		IsCA:                  true,
 		BasicConstraintsValid: true,
