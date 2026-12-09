@@ -95,7 +95,10 @@ import type {
   UpdateAgentRequest,
   AgentEnvResponse,
   UpdateAgentEnvRequest,
+  BatchUpdateAgentEnvRequest,
+  BatchUpdateAgentEnvResponse,
   AgentTask,
+  ReassignTaskResponse,
   AgentActivityBucket,
   AgentRunCount,
   WorkspaceWorkingAgent,
@@ -494,6 +497,7 @@ import {
   CreateIssueResponseSchema,
   IssueSchema,
   AgentTaskSchema,
+  ReassignTaskResponseSchema,
   SourceContextPreviewSchema,
   CommentPreviewSchema,
   CommentSubIssueTaskResponseSchema,
@@ -545,6 +549,8 @@ import {
   WorkspaceSubscriptionSummarySchema,
   BatchUpdateIssuesResponseSchema,
   UNCONFIRMED_BATCH_UPDATE,
+  BatchUpdateAgentEnvResponseSchema,
+  UNCONFIRMED_BATCH_AGENT_ENV,
   WorkspaceSubscriptionPricesSchema,
   CreateWorkspaceAutopilotAddonCheckoutResponseSchema,
   WorkspaceAutopilotAddonCheckoutSchema,
@@ -1299,6 +1305,24 @@ export class ApiClient {
   }
   async deleteDocFolder(id: string): Promise<void> {
     await this.fetch(`/api/doc-folders/${id}`, { method: "DELETE" });
+  }
+  async reorderDocTree({
+    kind,
+    parentId,
+    orderedIds,
+  }: {
+    kind: "folder" | "doc";
+    parentId: string | null;
+    orderedIds: string[];
+  }): Promise<void> {
+    await this.fetch("/api/docs/reorder", {
+      method: "POST",
+      body: JSON.stringify({
+        kind,
+        parent_id: parentId,
+        ordered_ids: orderedIds,
+      }),
+    });
   }
   private baseUrl: string;
   private token: string | null = null;
@@ -2603,6 +2627,14 @@ export class ApiClient {
     return this.fetch(`/api/comments/${commentId}/resolve`, { method: "DELETE" });
   }
 
+  async pinComment(commentId: string): Promise<Comment> {
+    return this.fetch(`/api/comments/${commentId}/pin`, { method: "POST" });
+  }
+
+  async unpinComment(commentId: string): Promise<Comment> {
+    return this.fetch(`/api/comments/${commentId}/pin`, { method: "DELETE" });
+  }
+
   async addReaction(commentId: string, emoji: string): Promise<Reaction> {
     return this.fetch(`/api/comments/${commentId}/reactions`, {
       method: "POST",
@@ -2854,6 +2886,21 @@ export class ApiClient {
     return this.fetch(`/api/agents/${id}/env`, {
       method: "PUT",
       body: JSON.stringify(data),
+    });
+  }
+
+  /**
+   * Sets or removes the same env keys on many agents (MUL-7653). The server
+   * merges per agent, skips agents the caller cannot manage, and never
+   * returns values; `dry_run` reports the outcome without writing.
+   */
+  async batchUpdateAgentEnv(data: BatchUpdateAgentEnvRequest): Promise<BatchUpdateAgentEnvResponse> {
+    const raw = await this.fetch<unknown>("/api/agents/env/batch", {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+    return parseWithFallback(raw, BatchUpdateAgentEnvResponseSchema, UNCONFIRMED_BATCH_AGENT_ENV, {
+      endpoint: "POST /api/agents/env/batch",
     });
   }
 
@@ -3982,6 +4029,18 @@ export class ApiClient {
       method: "POST",
       body: JSON.stringify(taskId ? { task_id: taskId } : {}),
     });
+  }
+
+  async reassignTask(taskId: string, agentId: string): Promise<ReassignTaskResponse> {
+    const raw = await this.fetch<unknown>(`/api/tasks/${taskId}/reassign`, {
+      method: "POST",
+      body: JSON.stringify({ agent_id: agentId }),
+    });
+    const parsed = parseWithFallback<ReassignTaskResponse | null>(raw, ReassignTaskResponseSchema, null, {
+      endpoint: "POST /api/tasks/:taskId/reassign",
+    });
+    if (!parsed) throw new Error("Invalid task reassignment response");
+    return parsed;
   }
 
   async retrySourceContextQuickCreate(taskId: string): Promise<AgentTask> {

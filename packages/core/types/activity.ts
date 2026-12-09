@@ -27,6 +27,9 @@ export interface TimelineEntry extends DecisionCommentFields {
   resolved_at?: string | null;
   resolved_by_type?: CommentAuthorType | null;
   resolved_by_id?: string | null;
+  pinned_at?: string | null;
+  pinned_by_type?: CommentAuthorType | null;
+  pinned_by_id?: string | null;
   source_task_id?: string | null;
   superseded_by_id?: string | null;
   supersedes?: CommentSupersedeLink[];

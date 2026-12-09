@@ -658,5 +658,33 @@
   {
     "from": "778_chat_pinned_agent_user_idx",
     "to": "99zzzz22_chat_pinned_agent_user_idx"
+  },
+  {
+    "from": "779_comment_pinned_at",
+    "to": "99zzzz26_comment_pinned_at"
+  },
+  {
+    "from": "780_comment_issue_pinned_idx",
+    "to": "99zzzz27_comment_issue_pinned_idx"
+  },
+  {
+    "from": "781_comment_pinned_at_validate",
+    "to": "99zzzz28_comment_pinned_at_validate"
+  },
+  {
+    "from": "782_doc_position",
+    "to": "99zzzz29_doc_position"
+  },
+  {
+    "from": "783_project_folder_parent",
+    "to": "99zzzz30_project_folder_parent"
+  },
+  {
+    "from": "784_project_folder_parent_name_idx",
+    "to": "99zzzz31_project_folder_parent_name_idx"
+  },
+  {
+    "from": "785_project_folder_drop_workspace_name_idx",
+    "to": "99zzzz32_project_folder_drop_workspace_name_idx"
   }
 ]

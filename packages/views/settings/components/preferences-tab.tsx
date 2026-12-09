@@ -90,6 +90,7 @@ export function PreferencesTab() {
           <StickyCommentBarRow />
           <RunningAgentReplyRow />
           <CommentImageLayoutRow />
+          <AutoFoldLongCommentsRow />
           <FloatingChatRow />
           <RecentAgentsRow />
           <QuickChatAgentRow />
@@ -255,6 +256,26 @@ function CommentImageLayoutRow() {
           ]}
         />
       </div>
+    </SettingsRow>
+  );
+}
+
+function AutoFoldLongCommentsRow() {
+  const { t } = useT("settings");
+  const autoFold = useCommentComposerStore((s) => s.autoFoldLongComments);
+  const setAutoFold = useCommentComposerStore((s) => s.setAutoFoldLongComments);
+  const label = t(($) => $.preferences.auto_fold_comments.title);
+  return (
+    <SettingsRow
+      anchor="auto-fold-comments"
+      label={label}
+      description={t(($) => $.preferences.auto_fold_comments.hint)}
+    >
+      <Switch
+        checked={autoFold}
+        onCheckedChange={setAutoFold}
+        aria-label={label}
+      />
     </SettingsRow>
   );
 }

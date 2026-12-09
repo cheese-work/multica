@@ -970,5 +970,3 @@ export function useChatController(opts?: { isActive?: boolean }) {
     setSelectedAgentId,
   };
 }
-
-export type ChatController = ReturnType<typeof useChatController>;

@@ -103,7 +103,7 @@ function AnnotationNoteEditor({ inputRef, initialNote, label, showLabel, placeho
 type CapturedSelection = NonNullable<ReturnType<typeof captureCommentSelection>>;
 type SourceAnchor = { id: string; range: Range; root: HTMLElement };
 
-export function useCommentAnnotations({ issueId, draftKey, sources, enabled, onAdded, onOpen, onRevealSource, editable = false, surface = "issue", labels, markerZIndex }: {
+export function useCommentAnnotations({ issueId, draftKey, sources, enabled, onAdded, onOpen, onRevealSource, onRevealCollapsed, editable = false, surface = "issue", labels, markerZIndex }: {
   issueId?: string;
   draftKey: CommentDraftKey;
   sources: { id: string; name: string; revision?: number }[];
@@ -117,6 +117,8 @@ export function useCommentAnnotations({ issueId, draftKey, sources, enabled, onA
   /** `chat` renders markers inside the message (reading order) and returns focus to them. */
   surface?: "issue" | "chat";
   labels?: AnnotationLabels;
+  /** Called before scrolling to an annotation inside a folded comment body. */
+  onRevealCollapsed?: (sourceCommentId: string) => void;
   /** Markers must stack above a floating host such as the chat window. */
   markerZIndex?: number;
 }) {
@@ -199,6 +201,8 @@ export function useCommentAnnotations({ issueId, draftKey, sources, enabled, onA
   sourcesRef.current = sources;
   const onOpenRef = useRef(onOpen);
   onOpenRef.current = onOpen;
+  const onRevealCollapsedRef = useRef(onRevealCollapsed);
+  onRevealCollapsedRef.current = onRevealCollapsed;
   const onAddedRef = useRef(onAdded);
   onAddedRef.current = onAdded;
   const anchorKey = annotations.map((a) => a.id).join(",");
@@ -462,17 +466,28 @@ export function useCommentAnnotations({ issueId, draftKey, sources, enabled, onA
     if (annotation && !root) return onRevealSource?.(annotation) ?? false;
     const range = root && annotation && annotationRange(root, annotation, editable);
     if (!root || !range || !annotation) return false;
-    pendingMarkerFocus.current = null;
-    if (scrollToSource) {
-      const element = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
-      element?.scrollIntoView({ block: "center", behavior: "instant" });
+    const openTarget = () => {
+      pendingMarkerFocus.current = null;
+      if (scrollToSource) {
+        const element = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
+        element?.scrollIntoView({ block: "center", behavior: "instant" });
+      }
+      claimEditor();
+      onOpenRef.current?.();
+      dismissedRef.current = false;
+      useCommentDraftStore.getState().clearPendingAnnotation(draftKey);
+      pendingFocusId.current = id; positionedId.current = undefined;
+      setSelection({ ...annotation, range, root }); setEditor({ annotation, existing: true }); setError(false);
+    };
+    // If the quote lives inside a folded long comment body, expand that body
+    // first so we never scroll into an overflow-hidden clipped region.
+    const collapsedBody = root.closest<HTMLElement>("[data-comment-body-collapsed]");
+    if (collapsedBody && onRevealCollapsedRef.current) {
+      onRevealCollapsedRef.current(annotation.sourceCommentId);
+      requestAnimationFrame(openTarget);
+      return true;
     }
-    claimEditor();
-    onOpenRef.current?.();
-    dismissedRef.current = false;
-    useCommentDraftStore.getState().clearPendingAnnotation(draftKey);
-    pendingFocusId.current = id; positionedId.current = undefined;
-    setSelection({ ...annotation, range, root }); setEditor({ annotation, existing: true }); setError(false);
+    openTarget();
     return true;
   };
 
@@ -617,6 +632,7 @@ export function useCommentAnnotations({ issueId, draftKey, sources, enabled, onA
     setActiveId,
     addSelection,
     activeSourceCommentId: editing?.sourceCommentId ?? pendingSourceCommentId,
+    hasActiveOverlay: !!selection || !!editing,
     // Reading the slot claims the open editor for the reader (reply input, description
     // composer); the popup then draws only the add action. The chat never claims it.
     get composer() {

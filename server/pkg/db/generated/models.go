@@ -1318,6 +1318,9 @@ type Comment struct {
 	ExternalRead        bool               `json:"external_read"`
 	NotifyOnly          pgtype.Bool        `json:"notify_only"`
 	AskSourceRootID     pgtype.UUID        `json:"ask_source_root_id"`
+	PinnedAt            pgtype.Timestamptz `json:"pinned_at"`
+	PinnedByType        pgtype.Text        `json:"pinned_by_type"`
+	PinnedByID          pgtype.UUID        `json:"pinned_by_id"`
 }
 
 type CommentContentEdit struct {
@@ -1946,6 +1949,7 @@ type Doc struct {
 	UpdatedByID   pgtype.UUID        `json:"updated_by_id"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	Position      pgtype.Float8      `json:"position"`
 }
 
 type DocCollabState struct {
@@ -1984,6 +1988,7 @@ type DocFolder struct {
 	CreatedByID   pgtype.UUID        `json:"created_by_id"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	Position      pgtype.Float8      `json:"position"`
 }
 
 type DocRevision struct {
@@ -3977,6 +3982,7 @@ type ProjectFolder struct {
 	CreatorID   pgtype.UUID        `json:"creator_id"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	ParentID    pgtype.UUID        `json:"parent_id"`
 }
 
 type ProjectMember struct {

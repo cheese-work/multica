@@ -22,9 +22,9 @@ export function isSkippedRun(task: AgentTask): boolean {
   return task.failure_reason === "review_head_answered";
 }
 
-/** Retry only makes sense for terminal-but-not-success runs that were tasks. */
+/** Retry only makes sense for terminal-but-not-success runs that were tasks and weren't switched away. */
 export function canRetryRun(task: AgentTask): boolean {
-  return !isSkippedRun(task) && (task.status === "failed" || task.status === "cancelled");
+  return !isSkippedRun(task) && (task.status === "failed" || task.status === "cancelled") && !task.reassigned_to_task_id;
 }
 
 // Re-runs one specific past run. Shared by the execution log's rows and the

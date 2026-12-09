@@ -1146,6 +1146,35 @@ export function useResolveComment(issueId: string) {
   });
 }
 
+export function usePinComment(issueId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ commentId, pinned }: { commentId: string; pinned: boolean }) =>
+      pinned ? api.pinComment(commentId) : api.unpinComment(commentId),
+    onMutate: async ({ commentId, pinned }) => {
+      await qc.cancelQueries({ queryKey: issueKeys.timeline(issueId) });
+      const prev = qc.getQueryData<TimelineCache>(issueKeys.timeline(issueId));
+      qc.setQueryData<TimelineCache>(issueKeys.timeline(issueId), (old) =>
+        old?.map((e) => {
+          if (e.id !== commentId || !!e.pinned_at === pinned) return e;
+          return pinned
+            ? { ...e, pinned_at: new Date().toISOString() }
+            : { ...e, pinned_at: null, pinned_by_type: null, pinned_by_id: null };
+        }),
+      );
+      return { prev };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev !== undefined) {
+        qc.setQueryData(issueKeys.timeline(issueId), ctx.prev);
+      }
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: issueKeys.timeline(issueId) });
+    },
+  });
+}
+
 export function useToggleCommentReaction(issueId: string) {
   const qc = useQueryClient();
   return useMutation({
@@ -1324,5 +1353,26 @@ export function useRetryIssueRun(issueId: string) {
   return useMutation({
     mutationFn: (taskId: string) => api.rerunIssue(issueId, taskId),
     onSuccess: () => client.invalidateQueries({ queryKey: issueKeys.tasks(issueId) }),
+  });
+}
+
+export function useReassignQueuedIssueRun(issueId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ taskId, agentId }: { taskId: string; agentId: string }) =>
+      api.reassignTask(taskId, agentId),
+    onSuccess: (res) => {
+      void client.invalidateQueries({ queryKey: issueKeys.tasks(issueId) });
+      const wsId = getCurrentWsId();
+      if (wsId && res.assignee_updated) {
+        void client.invalidateQueries({ queryKey: issueKeys.detail(wsId, issueId) });
+        void client.invalidateQueries({ queryKey: issueKeys.list(wsId) });
+      }
+    },
+    onError: () => {
+      // Refresh active tasks on conflict (e.g. task was just claimed) so the UI
+      // settles onto the live running state immediately.
+      void client.invalidateQueries({ queryKey: issueKeys.tasks(issueId) });
+    },
   });
 }

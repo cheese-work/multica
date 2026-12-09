@@ -383,6 +383,9 @@ var concurrentIndexCleanups = map[string]string{
 	"99zzzz20_member_search_access_user_idx":                    "idx_member_search_access_user",
 	"99zzzz21_plugin_storage_user_scope_idx":                    "idx_plugin_storage_user_scope",
 	"99zzzz22_chat_pinned_agent_user_idx":                       "idx_chat_pinned_agent_user",
+	// v0.14.2 upstream sync (CHE-11951):
+	"99zzzz27_comment_issue_pinned_idx":                         "comment_issue_pinned_idx",
+	"99zzzz31_project_folder_parent_name_idx":                   "uq_project_folder_parent_name",
 	"535_github_pr_address_index":                               "idx_github_pull_request_pr_owner_repo",
 	"539_task_supplement_request_index":                         "task_supplement_task_request_uidx",
 	"540_task_supplement_capability_index":                      "task_supplement_capability_task_uidx",
@@ -964,6 +967,7 @@ var concurrentDownIndexCleanups = map[string]string{
 	"99zzz80_task_usage_hourly_drop_legacy_key":             "uq_task_usage_hourly_key",
 	"99zzz81_task_usage_hourly_dirty_drop_legacy_key":       "uq_task_usage_hourly_dirty_key",
 	"99zzz70_drop_remote_app_connection_owner_idx":          "uq_remote_app_connection_owner",
+	"99zzzz32_project_folder_drop_workspace_name_idx":       "uq_project_folder_workspace_name",
 	"144_drop_agent_task_queue_chat_pending_v1":             "idx_agent_task_queue_chat_pending",
 	"171_drop_legacy_label_namespace_index":                 "issue_label_workspace_name_lower_idx",
 	"256_drop_agent_task_queue_chat_pending_v2":             "idx_agent_task_queue_chat_pending_v2",

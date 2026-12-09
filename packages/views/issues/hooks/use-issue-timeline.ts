@@ -32,6 +32,7 @@ import {
   useUpdateComment,
   useDeleteComment,
   useResolveComment,
+  usePinComment,
   useToggleCommentReaction,
   type ToggleCommentReactionVars,
 } from "@multica/core/issues/mutations";
@@ -47,6 +48,8 @@ import {
 } from "@multica/core/issues/comment-trigger-outcomes";
 import { useWSEvent, useWSReconnect } from "@multica/core/realtime";
 import { removeCommentSubtree } from "@multica/core/issues/comment-deletion";
+import { MAX_PINNED_COMMENTS } from "@multica/core/issues/pinned-comments";
+import { errorCode } from "@multica/core/api";
 import { toast } from "sonner";
 import { rejectInvalidAgentMentions, type InvalidMentionRejection } from "../invalid-agent-mentions-copy";
 import { useT } from "../../i18n";
@@ -95,6 +98,41 @@ export function applyCommentSnapshot(
   }
 }
 
+function appendTimelineEntry(
+  qc: QueryClient,
+  issueId: string,
+  entry: TimelineEntry,
+) {
+  const queryKey = issueKeys.timeline(issueId);
+  const fetching =
+    typeof qc.isFetching === "function" &&
+    qc.isFetching({ queryKey, exact: true }) > 0;
+  let missingCache = false;
+  qc.setQueryData<TLCache>(queryKey, (old) => {
+    if (!old) {
+      missingCache = true;
+      return old;
+    }
+    if (old.some((e) => e.id === entry.id)) return old;
+    return sortTimelineEntriesAsc([...old, entry]);
+  });
+  if (missingCache) {
+    // Do not seed a 1-entry stub when the full timeline has not loaded yet:
+    // cancel any in-flight initial load (which may predate this event) and
+    // refetch the authoritative timeline instead.
+    void Promise.resolve(qc.cancelQueries({ queryKey, exact: true })).then(() =>
+      qc.invalidateQueries({ queryKey, exact: true }),
+    );
+    return;
+  }
+  if (fetching) {
+    // An HTTP listTimeline fetch that started before this event committed is
+    // still in flight; its older response would overwrite this entry when it
+    // resolves. Invalidate so TanStack cancels it and fetches post-event state.
+    qc.invalidateQueries({ queryKey, exact: true });
+  }
+}
+
 export function useIssueTimeline(issueId: string, userId?: string, focusCommentId?: string) {
   const { t } = useT("issues");
   const qc = useQueryClient();
@@ -124,6 +162,7 @@ export function useIssueTimeline(issueId: string, userId?: string, focusCommentI
   const { mutateAsync: updateComment } = useUpdateComment(issueId);
   const { mutateAsync: deleteCommentAsync } = useDeleteComment(issueId);
   const { mutateAsync: resolveCommentAsync } = useResolveComment(issueId);
+  const { mutateAsync: pinCommentAsync } = usePinComment(issueId);
   const { mutate: toggleCommentReaction } = useToggleCommentReaction(issueId);
 
   // Reconnect recovery: invalidate so the next render refetches the full
@@ -142,24 +181,7 @@ export function useIssueTimeline(issueId: string, userId?: string, focusCommentI
       (payload: unknown) => {
         const { comment } = payload as CommentCreatedPayload;
         if (comment.issue_id !== issueId) return;
-        const queryKey = issueKeys.timeline(issueId);
-        const recoveringFetch = qc.getQueryState?.(queryKey)?.fetchStatus === "fetching";
-        const writeComment = (): void => {
-          qc.setQueryData<TLCache>(queryKey, (old) => {
-            const entry = commentToTimelineEntry(comment);
-            if (!old) return [entry];
-            if (old.some((e) => e.id === comment.id)) return old;
-            return sortTimelineEntriesAsc([...old, entry]);
-          });
-          if (recoveringFetch) {
-            void qc.invalidateQueries({ queryKey, refetchType: "active" });
-          }
-        };
-        if (recoveringFetch) {
-          void qc.cancelQueries({ queryKey }).then(writeComment);
-        } else {
-          writeComment();
-        }
+        appendTimelineEntry(qc, issueId, commentToTimelineEntry(comment));
       },
       [qc, issueId],
     ),
@@ -232,11 +254,7 @@ export function useIssueTimeline(issueId: string, userId?: string, focusCommentI
         if (p.issue_id !== issueId) return;
         const entry = p.entry;
         if (!entry || !entry.id) return;
-        qc.setQueryData<TLCache>(issueKeys.timeline(issueId), (old) => {
-          if (!old) return [entry];
-          if (old.some((e) => e.id === entry.id)) return old;
-          return sortTimelineEntriesAsc([...old, entry]);
-        });
+        appendTimelineEntry(qc, issueId, entry);
       },
       [qc, issueId],
     ),
@@ -445,6 +463,25 @@ export function useIssueTimeline(issueId: string, userId?: string, focusCommentI
     [resolveCommentAsync, t],
   );
 
+  const togglePinComment = useCallback(
+    async (commentId: string, pinned: boolean) => {
+      try {
+        await pinCommentAsync({ commentId, pinned });
+      } catch (err) {
+        toast.error(
+          errorCode(err) === "pinned_comment_limit"
+            ? t(($) => $.comment.pin.limit_reached, { max: MAX_PINNED_COMMENTS })
+            : err instanceof Error && err.message
+              ? err.message
+              : pinned
+                ? t(($) => $.comment.pin.pin_failed)
+                : t(($) => $.comment.pin.unpin_failed),
+        );
+      }
+    },
+    [pinCommentAsync, t],
+  );
+
   // --- Optimistic UI for comment reactions ---
   // Derive at render time from pending mutation variables instead of writing
   // temp data into the cache (which would race with WS events).
@@ -536,6 +573,7 @@ export function useIssueTimeline(issueId: string, userId?: string, focusCommentI
     editComment,
     deleteComment,
     toggleResolveComment,
+    togglePinComment,
     toggleReaction,
   };
 }
