@@ -15,13 +15,15 @@ COPY apps/web/source.config.ts apps/web/source.config.ts
 # Root pnpm patchedDependencies is read even without the mobile workspace.
 COPY patches/ patches/
 COPY apps/mobile/patches/ apps/mobile/patches/
-COPY patches/ patches/
 COPY packages/core/package.json packages/core/
 COPY packages/ui/package.json packages/ui/
 COPY packages/views/package.json packages/views/
 COPY packages/ee/package.json packages/ee/
 COPY packages/tsconfig/package.json packages/tsconfig/
 COPY packages/eslint-config/package.json packages/eslint-config/
+
+# Avoid 17-27s startup stalls checking https://registry.npmjs.org/pnpm on cold deps builds.
+ENV npm_config_update_notifier=false
 
 RUN corepack enable && \
     PNPM_VERSION="$(node -p 'require("./package.json").packageManager')" && \

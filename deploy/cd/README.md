@@ -875,7 +875,7 @@ candidate SHA and the skip reason. API or tooling errors still fail closed.
 `cd-qualification.yml` groups pushes by `github.ref` with
 `cancel-in-progress: false`: the active in-progress qualification build finishes
 while a newer `main` push replaces only the older queued run (at most one
-running and one queued), and `build-images` is capped at 25 minutes. The
+running and one queued), and `build-images` is capped at 60 minutes (step caps: 45m backend compile, 55m web build). The
 freshness checker reruns the newest cancelled first-attempt tip once, so the
 current commit can still qualify after a timeout. A finished older build is not
 wasted: `require-current.sh` accepts a qualified older `main` commit that is a

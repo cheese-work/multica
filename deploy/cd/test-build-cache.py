@@ -333,6 +333,8 @@ echo bin > "$2"
 
     def test_pnpm_installs_share_the_explicit_cache_store(self):
         web = (ROOT / 'Dockerfile.web').read_text()
+        self.assertEqual(web.count('COPY patches/ patches/'), 1)
+        self.assertIn('ENV npm_config_update_notifier=false', web)
         installs = [line for line in web.splitlines() if line.startswith('RUN ') and 'pnpm install' in line]
         self.assertEqual(len(installs), 2)
         for command in installs:
@@ -738,7 +740,15 @@ class CdBackendBinariesTests(unittest.TestCase):
     def test_unrelated_workflow_parts_are_unchanged(self):
         self.assertEqual(self.workflow['concurrency']['group'], 'cd-qualification-build-${{ github.ref }}')
         self.assertIs(self.workflow['concurrency']['cancel-in-progress'], False)
-        self.assertEqual(self.workflow['jobs']['build-images']['timeout-minutes'], 25)
+        self.assertEqual(self.workflow['jobs']['build-images']['timeout-minutes'], 60)
+        compile_step = next(s for s in self.workflow['jobs']['build-images']['steps']
+                            if s.get('name') == 'Compile backend binaries on the runner')
+        web_step = next(s for s in self.workflow['jobs']['build-images']['steps']
+                        if s.get('name') == 'Build and publish immutable amd64 web')
+        self.assertEqual(compile_step['timeout-minutes'], 45)
+        self.assertEqual(web_step['timeout-minutes'], 55)
+        self.assertIn('--builder "$BUILDX_BUILDER"', web_step['run'])
+        self.assertIn('test -n "$BUILDX_BUILDER"', web_step['run'])
         self.assertEqual(sorted(self.workflow['jobs']), ['build-images', 'cd-qualification', 'd1-fixtures', 'fork-changelog'])
 
 
