@@ -108,6 +108,10 @@ const (
 	// intentionally independent from AgentTimeout, which only governs the
 	// provider process after the task reaches running.
 	defaultTaskPrepareTimeout = 5 * time.Minute
+	// defaultPinWorkDirTimeout bounds the synchronous post-StartTask work_dir
+	// persistence call so a stalled /session request trips the prepare bound
+	// instead of hanging until the 5m prepare timeout.
+	defaultPinWorkDirTimeout = 5 * time.Second
 	// pendingWorkHeartbeatTimeout bounds the out-of-band heartbeat a
 	// server-pushed daemon:pending_work hint triggers (MUL-5444). Short on
 	// purpose: the hint is only a latency optimisation, and the scheduled
@@ -917,6 +921,9 @@ type Daemon struct {
 	// the production default; zero-valued test daemons fall back to the same
 	// default in effectiveTaskPrepareTimeout.
 	taskPrepareTimeout time.Duration
+	// pinWorkDirTimeout bounds the synchronous post-StartTask work_dir
+	// persistence call; zero falls back to defaultPinWorkDirTimeout.
+	pinWorkDirTimeout time.Duration
 	// prepareLeaseRefresh is how often a preparing task extends its prepare
 	// lease. New sets the production default; zero-valued test daemons fall
 	// back to the same default in startTaskPrepareLeaseExtender.
@@ -1030,6 +1037,7 @@ func New(cfg Config, logger *slog.Logger) *Daemon {
 		taskSupplementReadyInterval: defaultTaskSupplementReadyInterval,
 		envRootBusyWait:             15 * time.Second,
 		taskPrepareTimeout:          defaultTaskPrepareTimeout,
+		pinWorkDirTimeout:           defaultPinWorkDirTimeout,
 		prepareLeaseRefresh:         taskPrepareLeaseRefresh,
 		reconcile:                   newReconcileBroadcaster(),
 		workspaceChanges:            newWorkspaceChangeSignal(),
@@ -8890,6 +8898,13 @@ func (d *Daemon) effectiveTaskPrepareTimeout() time.Duration {
 	return defaultTaskPrepareTimeout
 }
 
+func (d *Daemon) effectivePinWorkDirTimeout() time.Duration {
+	if d.pinWorkDirTimeout > 0 {
+		return d.pinWorkDirTimeout
+	}
+	return defaultPinWorkDirTimeout
+}
+
 func skillRefKey(source, id string) string {
 	return source + "\x00" + id
 }
@@ -10014,6 +10029,21 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if err != nil {
 		stopPrepareLease()
 		return TaskResult{}, fmt.Errorf("start task failed: %w", err)
+	}
+	// Persist work_dir synchronously before cancelPrepare/provider launch so
+	// token routing holds before the first tool call even when Codex never
+	// flushes a rollout (CHE-11872 step 1). Session ID pinning stays behind
+	// rollout verification in executeAndDrain.
+	pinCtx, cancelPin := context.WithTimeoutCause(prepareCtx, d.effectivePinWorkDirTimeout(), errTaskPrepareTimeout)
+	pinErr := d.client.PinTaskSession(pinCtx, task.ID, "", env.WorkDir)
+	pinCause := context.Cause(pinCtx)
+	cancelPin()
+	if pinErr != nil {
+		stopPrepareLease()
+		if errors.Is(pinCause, errTaskPrepareTimeout) && (errors.Is(pinErr, context.DeadlineExceeded) || errors.Is(pinErr, errTaskPrepareTimeout)) {
+			return TaskResult{}, fmt.Errorf("pin task work_dir: %w: %w", errTaskPrepareTimeout, pinErr)
+		}
+		return TaskResult{}, fmt.Errorf("pin task work_dir: %w", pinErr)
 	}
 	if negotiation.Supplement || negotiation.PREvent {
 		// Register before provider launch so a hint cannot arrive in the gap
