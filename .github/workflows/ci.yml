@@ -1693,6 +1693,7 @@ jobs:
           python3 deploy/cd/test-candidate-preflight.py
           python3 deploy/cd/test-deploy-approval.py
           python3 deploy/cd/test-authorize-c00.py
+          python3 deploy/cd/test-deploy-marker.py
           python3 deploy/cd/test-deploy-job-guard.py
           python3 deploy/cd/test-deploy-schedule.py
           python3 deploy/cd/test-post-deploy-readback.py

@@ -147,7 +147,7 @@ class DeployApprovalTests(unittest.TestCase):
 
     def test_readback_confirm_verifies_the_native_health_journal_on_the_c00_runner(self):
         confirm = self.jobs["readback-confirm"]
-        self.assertEqual(sorted(needs(confirm)), ["admission", "readback", "readback-delay"])
+        self.assertEqual(sorted(needs(confirm)), ["admission", "deploy", "readback", "readback-delay"])
         self.assertEqual(confirm["runs-on"], C00_RUNNER)
         self.assertEqual(confirm["environment"], RUNTIME)
         self.assertNotIn("concurrency", confirm)
@@ -163,7 +163,7 @@ class DeployApprovalTests(unittest.TestCase):
 
     def test_failed_readback_or_confirm_rolls_back_under_the_c00_lock(self):
         rollback = self.jobs["rollback"]
-        self.assertEqual(sorted(needs(rollback)), ["admission", "readback", "readback-confirm", "readback-delay"])
+        self.assertEqual(sorted(needs(rollback)), ["admission", "deploy", "readback", "readback-confirm", "readback-delay"])
         self.assertEqual(rollback["runs-on"], C00_RUNNER)
         self.assertEqual(rollback["environment"], RUNTIME)
         self.assertEqual(rollback["concurrency"]["group"], "cd-deploy-c00")
@@ -478,7 +478,7 @@ class StaleStageEvictionTests(unittest.TestCase):
     def test_workflow_uses_the_queue_that_never_evicts(self):
         queues = {n: j["concurrency"]["queue"] for n, j in self.jobs.items()
                   if j.get("concurrency", {}).get("group") == LOCK}
-        self.assertEqual(queues, {"prepare-release-candidate": "max", "deploy": "max", "rollback": "max"})
+        self.assertEqual(queues, {"prepare-release-candidate": "max", "deploy": "max", "rollback": "max", "lift": "max"})
         steps = {step.get("id"): step for step in self.jobs["deploy"]["steps"]}
         self.assertIn("verify-deploy-baseline.mjs", steps["deploy"]["run"])
 

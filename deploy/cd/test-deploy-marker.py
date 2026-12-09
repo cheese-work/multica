@@ -1,0 +1,421 @@
+#!/usr/bin/env python3
+"""Host-file deploy suspension marker and audited lift tests (CHE-9878, C-10).
+
+Covers:
+- Marker grammar (`clear`, `armed`, `suspended`) and atomic 0600 file writes.
+- `predeploy`: train (`schedule`, `schedule_backup`) vs manual dispatch; absent,
+  unreadable, malformed, `armed` and `suspended` markers stop train runs;
+  `MAIN_RED_PAUSED` recheck under lock stops train runs; manual dispatch from
+  `clear` arms and from suspended/absent writes `suspended:*:recovery`.
+- `restore`: restores `clear:*:restore` only over this run's own `armed:*`;
+  never clears `suspended:*` or another run's marker.
+- `suspend`: writes `suspended:*:<reason>` over `MARKER_EXPECT` or `--any`;
+  `--if-matches` preserves a newer run's marker without clobbering it.
+- `lift`: allowlisted non-bot lifter, recorded `<issue>:<comment-uuid>` decision,
+  verified health, running backend/web digests and 40-hex revision, compare-and-set
+  write to `clear:*:<run_id>`, ICT timestamps in `lift-evidence.json` and summary.
+- Static CD workflow checks: no GitHub App/PAT/repo-variable write for deploy state,
+  `deploy/cd/pick-api-token.sh` keeps its `GITHUB_TOKEN` fallback, and C00 jobs
+  wire arm/restore/suspend/lift.
+"""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import tempfile
+import unittest
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "deploy/cd/deploy-marker.py"
+WORKFLOW = ROOT / ".github/workflows/cd-deploy.yml"
+PICK_TOKEN = ROOT / "deploy/cd/pick-api-token.sh"
+
+SHA1 = "a" * 40
+SHA2 = "b" * 40
+DIGEST1 = "sha256:" + "1" * 64
+DIGEST2 = "sha256:" + "2" * 64
+DECISION = "CHE-9878:00000000-0000-0000-0000-000000000001"
+
+
+def load_module():
+    spec = importlib.util.spec_from_file_location("deploy_marker", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class DeployMarkerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.dir = Path(self.temp.name)
+        self.state_dir = self.dir / "state"
+        self.state_dir.mkdir(mode=0o700)
+        self.marker_path = self.state_dir / "deploy-marker"
+        self.output = self.dir / "github_output"
+        self.summary = self.dir / "step_summary"
+        self.evidence = self.dir / "lift-evidence.json"
+
+    def run_cli(self, *args, env_overrides=None):
+        self.output.write_text("")
+        self.summary.write_text("")
+        env = {
+            **os.environ,
+            "C00_STATE_DIR": str(self.state_dir),
+            "GITHUB_OUTPUT": str(self.output),
+            "GITHUB_STEP_SUMMARY": str(self.summary),
+            "RUN_ID": "101",
+            "SHA": SHA1,
+            **(env_overrides or {}),
+        }
+        res = subprocess.run(["python3", str(SCRIPT), *args], env=env, text=True, capture_output=True)
+        outputs = dict(line.split("=", 1) for line in self.output.read_text().splitlines() if "=" in line)
+        return res.returncode, outputs, res.stdout + res.stderr
+
+    def seed(self, text):
+        self.marker_path.write_text(text + "\n", encoding="utf-8")
+        self.marker_path.chmod(0o600)
+
+    def read_disk(self):
+        return self.marker_path.read_text(encoding="utf-8").rstrip("\n")
+
+    def make_baseline(self, sha=SHA1, backend_digest=DIGEST1, web_digest=DIGEST2):
+        path = self.dir / "baseline.json"
+        path.write_text(json.dumps({
+            "application_sha": sha,
+            "images": {
+                "backend": {"digest": backend_digest},
+                "web": {"digest": web_digest},
+            },
+        }), encoding="utf-8")
+        return path
+
+    # -- grammar and atomic file store ----------------------------------------
+    def test_kind_of_matches_exact_shapes_only(self):
+        m = load_module()
+        nonce = "f" * 32
+        self.assertEqual(m.kind_of(f"clear:{nonce}:restore"), "clear")
+        self.assertEqual(m.kind_of(f"clear:{nonce}:48215273516"), "clear")
+        self.assertEqual(m.kind_of(f"armed:{nonce}:101:{SHA1}"), "armed")
+        self.assertEqual(m.kind_of(f"suspended:{nonce}:101:{SHA1}:readback_failed"), "suspended")
+        for bad in [
+            None,
+            "",
+            f"clear:{nonce}:restore\nextra",
+            f"clear:short:restore",
+            f"clear:{nonce}:bad space",
+            f"armed:{nonce}:notanumber:{SHA1}",
+            f"armed:{nonce}:101:shortsha",
+            f"suspended:{nonce}:101:{SHA1}:",
+            f"suspended:{nonce}:101:{SHA1}:bad/reason",
+        ]:
+            with self.subTest(bad=bad):
+                self.assertIsNone(m.kind_of(bad))
+
+    def test_relative_or_tilde_marker_path_fails_closed(self):
+        for bad in ["relative/state", "~/state", ""]:
+            with self.subTest(path=bad):
+                code, _, text = self.run_cli("predeploy", env_overrides={
+                    "C00_STATE_DIR": bad,
+                    "C00_MARKER_FILE": "",
+                    "EVENT_NAME": "schedule",
+                })
+                self.assertNotEqual(code, 0, text)
+
+    # -- predeploy: train vs manual dispatch ----------------------------------
+    def test_train_skips_when_marker_is_absent_armed_or_suspended(self):
+        nonce = "a" * 32
+        cases = {
+            "absent": None,
+            "armed": f"armed:{nonce}:99:{SHA2}",
+            "suspended": f"suspended:{nonce}:99:{SHA2}:confirm_failed",
+        }
+        for name, initial in cases.items():
+            for event, backup in [("schedule", ""), ("workflow_dispatch", "true")]:
+                with self.subTest(case=name, event=event):
+                    if initial is None:
+                        self.marker_path.unlink(missing_ok=True)
+                    else:
+                        self.seed(initial)
+                    code, out, text = self.run_cli("predeploy", env_overrides={
+                        "EVENT_NAME": event,
+                        "INPUT_SCHEDULE_BACKUP": backup,
+                        "MAIN_RED_PAUSED": "",
+                    })
+                    self.assertEqual(code, 0, text)
+                    self.assertEqual(out.get("go"), "false")
+                    self.assertEqual(out.get("marker", ""), "")
+                    self.assertIn("suspended", text.lower())
+                    if initial is None:
+                        self.assertFalse(self.marker_path.exists())
+                    else:
+                        self.assertEqual(self.read_disk(), initial)
+
+    def test_train_skips_under_lock_when_main_red_paused(self):
+        nonce = "a" * 32
+        clear = f"clear:{nonce}:restore"
+        self.seed(clear)
+        code, out, text = self.run_cli("predeploy", env_overrides={
+            "EVENT_NAME": "schedule",
+            "MAIN_RED_PAUSED": "sha backend failing",
+        })
+        self.assertEqual(code, 0, text)
+        self.assertEqual(out.get("go"), "false")
+        self.assertEqual(self.read_disk(), clear)
+
+    def test_unreadable_or_malformed_marker_fails_train_closed(self):
+        # Malformed text in marker file -> unreadable/corrupt, fails closed.
+        self.seed("corrupt-garbage-value")
+        code, out, text = self.run_cli("predeploy", env_overrides={
+            "EVENT_NAME": "schedule",
+            "MAIN_RED_PAUSED": "",
+        })
+        self.assertNotEqual(code, 0, text)
+        self.assertNotEqual(out.get("go"), "true")
+        self.assertEqual(self.read_disk(), "corrupt-garbage-value")
+
+        # Directory at marker path -> OS read error, fails closed.
+        self.marker_path.unlink()
+        self.marker_path.mkdir()
+        try:
+            code, out, _ = self.run_cli("predeploy", env_overrides={
+                "EVENT_NAME": "schedule",
+                "MAIN_RED_PAUSED": "",
+            })
+            self.assertNotEqual(code, 0)
+            self.assertNotEqual(out.get("go"), "true")
+        finally:
+            self.marker_path.rmdir()
+
+    def test_train_arms_from_clear_with_0600_mode(self):
+        self.seed(f"clear:{'c' * 32}:restore")
+        code, out, text = self.run_cli("predeploy", env_overrides={
+            "EVENT_NAME": "schedule",
+            "MAIN_RED_PAUSED": "",
+        })
+        self.assertEqual(code, 0, text)
+        self.assertEqual(out.get("go"), "true")
+        armed = out["marker"]
+        self.assertRegex(armed, rf"^armed:[0-9a-f]{{32}}:101:{SHA1}$")
+        self.assertEqual(self.read_disk(), armed)
+        mode = stat.S_IMODE(self.marker_path.stat().st_mode)
+        self.assertEqual(mode, 0o600)
+
+    def test_manual_dispatch_from_clear_arms_and_from_suspended_or_absent_stays_suspended(self):
+        # Healthy clear -> arms so a routine dispatch preserves clear after confirm passes.
+        self.seed(f"clear:{'c' * 32}:restore")
+        code, out, text = self.run_cli("predeploy", env_overrides={
+            "EVENT_NAME": "workflow_dispatch",
+            "INPUT_SCHEDULE_BACKUP": "",
+        })
+        self.assertEqual(code, 0, text)
+        self.assertEqual(out.get("go"), "true")
+        self.assertTrue(out["marker"].startswith("armed:"))
+
+        # Absent or already suspended -> recovery dispatch writes suspended:*:recovery (never clear).
+        for initial in [None, f"suspended:{'d' * 32}:88:{SHA2}:readback_failed", f"armed:{'e' * 32}:89:{SHA2}"]:
+            with self.subTest(initial=initial):
+                if initial is None:
+                    self.marker_path.unlink(missing_ok=True)
+                else:
+                    self.seed(initial)
+                code, out, text = self.run_cli("predeploy", env_overrides={
+                    "EVENT_NAME": "workflow_dispatch",
+                    "INPUT_SCHEDULE_BACKUP": "",
+                })
+                self.assertEqual(code, 0, text)
+                self.assertEqual(out.get("go"), "true")
+                self.assertRegex(out["marker"], rf"^suspended:[0-9a-f]{{32}}:101:{SHA1}:recovery$")
+                self.assertEqual(self.read_disk(), out["marker"])
+
+    # -- restore & suspend ----------------------------------------------------
+    def test_restore_clears_only_own_armed_marker(self):
+        own = f"armed:{'1' * 32}:101:{SHA1}"
+        self.seed(own)
+        code, out, text = self.run_cli("restore", env_overrides={"MARKER_EXPECT": own})
+        self.assertEqual(code, 0, text)
+        self.assertRegex(out["marker"], r"^clear:[0-9a-f]{32}:restore$")
+        self.assertEqual(self.read_disk(), out["marker"])
+
+    def test_restore_never_clears_a_recovery_suspended_or_superseded_marker(self):
+        own = f"armed:{'1' * 32}:101:{SHA1}"
+        recovery = f"suspended:{'2' * 32}:102:{SHA2}:recovery"
+        # Calling restore with a suspended MARKER_EXPECT fails closed.
+        self.seed(recovery)
+        code, _, _ = self.run_cli("restore", env_overrides={"MARKER_EXPECT": recovery})
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.read_disk(), recovery)
+
+        # Calling restore --if-matches when a newer run already superseded the marker leaves the newer marker intact.
+        code, out, text = self.run_cli("restore", "--if-matches", env_overrides={"MARKER_EXPECT": own})
+        self.assertEqual(code, 0, text)
+        self.assertEqual(out.get("restored"), "false")
+        self.assertEqual(self.read_disk(), recovery)
+
+    def test_suspend_sets_reason_and_if_matches_does_not_clobber_newer_run(self):
+        own = f"armed:{'1' * 32}:101:{SHA1}"
+        self.seed(own)
+        code, out, text = self.run_cli("suspend", "--reason", "readback_failed", env_overrides={"MARKER_EXPECT": own})
+        self.assertEqual(code, 0, text)
+        suspended = out["marker"]
+        self.assertRegex(suspended, rf"^suspended:[0-9a-f]{{32}}:101:{SHA1}:readback_failed$")
+        self.assertEqual(self.read_disk(), suspended)
+
+        # Newer run took over with armed:...:102:SHA2; delayed failure from 101 with --if-matches must not overwrite 102.
+        newer = f"armed:{'3' * 32}:102:{SHA2}"
+        self.seed(newer)
+        code, out, text = self.run_cli("suspend", "--reason", "rollback", "--if-matches", env_overrides={"MARKER_EXPECT": own})
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.read_disk(), newer)
+
+    # -- audited lift (C-10.3 & C-10.4) ---------------------------------------
+    def test_lift_verifies_actor_decision_health_digests_revision_and_records_ict_evidence(self):
+        standing = f"suspended:{'9' * 32}:100:{SHA1}:confirm_failed"
+        self.seed(standing)
+        baseline = self.make_baseline()
+        code, out, text = self.run_cli(
+            "lift",
+            "--baseline", str(baseline),
+            "--evidence", str(self.evidence),
+            env_overrides={
+                "RUN_ID": "202",
+                "RUN_ATTEMPT": "1",
+                "ACTOR": "congvc-dev",
+                "LIFTER": "congvc-dev",
+                "EXTRA_AUTHORIZERS": "",
+                "DECISION": DECISION,
+                "MARKER_EXPECT": standing,
+                "HEALTH_OK": "true",
+            },
+        )
+        self.assertEqual(code, 0, text)
+        self.assertRegex(out["marker"], r"^clear:[0-9a-f]{32}:202$")
+        self.assertEqual(self.read_disk(), out["marker"])
+        ev = json.loads(self.evidence.read_text(encoding="utf-8"))
+        self.assertEqual(ev["outcome"], "lifted")
+        self.assertEqual(ev["lifter"], "congvc-dev")
+        self.assertEqual(ev["decision_issue"], "CHE-9878")
+        self.assertEqual(ev["decision_comment"], "00000000-0000-0000-0000-000000000001")
+        self.assertEqual(ev["marker_before"], standing)
+        self.assertEqual(ev["marker_after"], out["marker"])
+        self.assertEqual(ev["health"], "healthy")
+        self.assertEqual(ev["revision"], SHA1)
+        self.assertEqual(ev["backend_digest"], DIGEST1)
+        self.assertEqual(ev["web_digest"], DIGEST2)
+        self.assertRegex(ev["started_ict"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} ICT$")
+        self.assertRegex(ev["finished_ict"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} ICT$")
+        self.assertIn("ICT", self.summary.read_text(encoding="utf-8"))
+
+    def test_lift_can_initialize_absent_host_marker_once_verified(self):
+        self.marker_path.unlink(missing_ok=True)
+        baseline = self.make_baseline()
+        code, out, text = self.run_cli(
+            "lift",
+            "--baseline", str(baseline),
+            "--evidence", str(self.evidence),
+            env_overrides={
+                "RUN_ID": "203",
+                "RUN_ATTEMPT": "1",
+                "ACTOR": "congvc-dev",
+                "LIFTER": "congvc-dev",
+                "DECISION": DECISION,
+                "MARKER_EXPECT": "",
+                "HEALTH_OK": "true",
+            },
+        )
+        self.assertEqual(code, 0, text)
+        self.assertTrue(self.read_disk().startswith("clear:"))
+        ev = json.loads(self.evidence.read_text(encoding="utf-8"))
+        self.assertEqual(ev["marker_before"], "absent")
+        self.assertEqual(ev["outcome"], "lifted")
+
+    def test_lift_refuses_bad_actor_decision_health_digest_rerun_or_changed_marker(self):
+        standing = f"suspended:{'9' * 32}:100:{SHA1}:confirm_failed"
+        good_baseline = self.make_baseline()
+        bad_digest = self.make_baseline(backend_digest="not-a-digest")
+        bad_sha = self.make_baseline(sha="short")
+
+        base_env = {
+            "RUN_ID": "204",
+            "RUN_ATTEMPT": "1",
+            "ACTOR": "congvc-dev",
+            "LIFTER": "congvc-dev",
+            "EXTRA_AUTHORIZERS": "ops-helper",
+            "DECISION": DECISION,
+            "MARKER_EXPECT": "",
+            "HEALTH_OK": "true",
+        }
+        cases = [
+            ("unlisted actor", {**base_env, "ACTOR": "stranger"}, good_baseline, standing),
+            ("bot lifter", {**base_env, "ACTOR": "app[bot]", "LIFTER": "app[bot]", "EXTRA_AUTHORIZERS": "app[bot]"}, good_baseline, standing),
+            ("rerun attempt 2", {**base_env, "RUN_ATTEMPT": "2"}, good_baseline, standing),
+            ("missing decision", {**base_env, "DECISION": ""}, good_baseline, standing),
+            ("decision missing comment uuid", {**base_env, "DECISION": "CHE-9878:not-a-uuid"}, good_baseline, standing),
+            ("unhealthy c00", {**base_env, "HEALTH_OK": "false"}, good_baseline, standing),
+            ("bad digest", base_env, bad_digest, standing),
+            ("bad revision", base_env, bad_sha, standing),
+            ("mismatched expected marker", {**base_env, "MARKER_EXPECT": f"suspended:{'0' * 32}:1:{SHA2}:other"}, good_baseline, standing),
+            ("already clear", base_env, good_baseline, f"clear:{'c' * 32}:restore"),
+        ]
+        for label, env_ov, bl, seed_val in cases:
+            with self.subTest(case=label):
+                self.seed(seed_val)
+                code, _, _ = self.run_cli("lift", "--baseline", str(bl), "--evidence", str(self.evidence), env_overrides=env_ov)
+                self.assertNotEqual(code, 0, label)
+                self.assertEqual(self.read_disk(), seed_val, label)
+                ev = json.loads(self.evidence.read_text(encoding="utf-8"))
+                self.assertEqual(ev["outcome"], "refused", label)
+
+
+class WorkflowHostMarkerContractTests(unittest.TestCase):
+    def setUp(self):
+        self.text = WORKFLOW.read_text(encoding="utf-8")
+        self.workflow = yaml.safe_load(self.text)
+        self.jobs = self.workflow["jobs"]
+        self.triggers = self.workflow.get("on", self.workflow.get(True))
+
+    def test_workflow_dispatch_stays_within_github_ten_input_limit(self):
+        inputs = self.triggers["workflow_dispatch"]["inputs"]
+        self.assertLessEqual(len(inputs), 10, list(inputs))
+        self.assertIn("lift_decision", inputs)
+
+    def test_no_repo_variable_or_app_token_write_for_deploy_state(self):
+        self.assertNotIn("actions/variables", self.text)
+        self.assertNotIn("permission-actions-variables", self.text)
+        self.assertNotIn("permission-variables", self.text)
+        # Only candidate-preflight mints the read-only App token with GITHUB_TOKEN fallback.
+        mint_jobs = [
+            name for name, job in self.jobs.items()
+            if any(str(s.get("uses", "")).startswith("actions/create-github-app-token@") for s in job.get("steps", []))
+        ]
+        self.assertEqual(mint_jobs, ["candidate-preflight"])
+        mint_step = next(
+            s for s in self.jobs["candidate-preflight"]["steps"]
+            if str(s.get("uses", "")).startswith("actions/create-github-app-token@")
+        )
+        for key, perm in mint_step["with"].items():
+            if key.startswith("permission-"):
+                self.assertEqual(perm, "read", key)
+
+    def test_pick_api_token_keeps_github_token_fallback(self):
+        pick = PICK_TOKEN.read_text(encoding="utf-8")
+        self.assertIn("FALLBACK_TOKEN", pick)
+        self.assertIn("falling back to GITHUB_TOKEN", pick)
+        preflight_steps = json.dumps(self.jobs["candidate-preflight"]["steps"])
+        self.assertIn("deploy/cd/pick-api-token.sh", preflight_steps)
+        self.assertIn("secrets.GITHUB_TOKEN", preflight_steps)
+
+    def test_c00_jobs_wire_host_marker_and_lift(self):
+        for name in ("deploy", "readback", "readback-confirm", "rollback", "lift"):
+            self.assertIn(name, self.jobs)
+            self.assertIn("deploy-marker.py", yaml.safe_dump(self.jobs[name]), name)
+        self.assertIn("needs.deploy.outputs.decision == 'deploy'", self.jobs["readback"]["if"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
