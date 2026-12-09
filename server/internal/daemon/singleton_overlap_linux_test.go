@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"syscall"
 	"testing"
 	"time"
 
@@ -34,11 +35,151 @@ func TestSingletonReportWorker(t *testing.T) {
 	if err := os.WriteFile(os.Getenv("MULTICA_SINGLETON_TEST_READY"), []byte("ready"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := d.reportTerminalTask(context.Background(), terminalTaskReport{
+	report := terminalTaskReport{
 		kind: terminalTaskReportComplete, taskID: "task-1", output: "original result",
-	})
+	}
+	if os.Getenv("MULTICA_SINGLETON_TEST_DROP_ACK") == "1" {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		err := d.reportTerminalTask(ctx, report)
+		cancel()
+		if err == nil {
+			t.Fatal("first enqueue unexpectedly acknowledged")
+		}
+	}
+	err := d.reportTerminalTask(context.Background(), report)
 	if err != nil {
 		t.Fatalf("report terminal task: %v", err)
+	}
+}
+
+// Drop the first supervisor response after it has been produced. The worker
+// retries the same report; the original durable record must remain unique.
+func TestSingletonReportRetryAfterLostEnqueueAck(t *testing.T) {
+	root := t.TempDir()
+	arrivals := make(chan struct{}, 2)
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrivals <- struct{}{}
+		<-release
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer server.Close()
+	sup, err := supervisor.New(supervisor.Config{StateDir: t.TempDir(), WorkerBinary: "/bin/true", MaxConcurrentTasks: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workerSide, child, err := supervisor.NewSocketPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	supervisorSide, proxySide, err := supervisor.NewSocketPair()
+	if err != nil {
+		workerSide.Close()
+		child.Close()
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- sup.ServeWorkerBudget(ctx, "generation-1", 1, supervisorSide) }()
+	proxyDone := make(chan struct{}, 2)
+	dropped := make(chan struct{}, 1)
+	go func() {
+		defer func() { proxyDone <- struct{}{} }()
+		for {
+			env, err := supervisor.ReadEnvelope(workerSide)
+			if err != nil || supervisor.WriteEnvelope(proxySide, env) != nil {
+				return
+			}
+		}
+	}()
+	go func() {
+		defer func() { proxyDone <- struct{}{} }()
+		lost := false
+		for {
+			env, err := supervisor.ReadEnvelope(proxySide)
+			if err != nil {
+				return
+			}
+			if !lost && env.Type == supervisor.MsgServiceResponse {
+				lost = true
+				dropped <- struct{}{}
+				continue
+			}
+			if supervisor.WriteEnvelope(workerSide, env) != nil {
+				return
+			}
+		}
+	}()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSingletonReportWorker$")
+	cmd.Env = append(os.Environ(), "MULTICA_SINGLETON_TEST_WORKER=1", "MULTICA_SINGLETON_TEST_DROP_ACK=1",
+		"MULTICA_SINGLETON_TEST_GEN=generation-1", "MULTICA_SINGLETON_TEST_ROOT="+root,
+		"MULTICA_SINGLETON_TEST_SERVER="+server.URL, "MULTICA_SINGLETON_TEST_READY="+root+"/ready")
+	cmd.ExtraFiles = []*os.File{child}
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		child.Close()
+		cancel()
+		_ = syscall.Shutdown(int(workerSide.Fd()), syscall.SHUT_RDWR)
+		_ = syscall.Shutdown(int(proxySide.Fd()), syscall.SHUT_RDWR)
+		_ = syscall.Shutdown(int(supervisorSide.Fd()), syscall.SHUT_RDWR)
+		workerSide.Close()
+		proxySide.Close()
+		supervisorSide.Close()
+		<-serveDone
+		<-proxyDone
+		<-proxyDone
+		t.Fatal(err)
+	}
+	child.Close()
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	defer func() {
+		close(release)
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			_ = cmd.Process.Kill()
+			<-done
+		}
+		cancel()
+		_ = syscall.Shutdown(int(workerSide.Fd()), syscall.SHUT_RDWR)
+		_ = syscall.Shutdown(int(proxySide.Fd()), syscall.SHUT_RDWR)
+		_ = syscall.Shutdown(int(supervisorSide.Fd()), syscall.SHUT_RDWR)
+		workerSide.Close()
+		proxySide.Close()
+		supervisorSide.Close()
+		<-serveDone
+		<-proxyDone
+		<-proxyDone
+	}()
+	select {
+	case <-dropped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no supervisor enqueue acknowledgement was available to drop")
+	}
+	select {
+	case <-arrivals:
+	case <-time.After(5 * time.Second):
+		t.Fatal("supervisor did not replay the enqueued report")
+	}
+	select {
+	case err := <-done:
+		done <- err
+		if err != nil {
+			t.Fatalf("retry after lost acknowledgement failed: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("retry after lost acknowledgement did not complete")
+	}
+	store := newTerminalReportStore(Config{WorkspacesRoot: root, ServerBaseURL: server.URL, DaemonID: "singleton-test"})
+	items, err := store.list()
+	if err != nil || len(items) != 1 || items[0].report.output != "original result" {
+		t.Fatalf("retry did not retain exactly the original durable report: items=%v err=%v", items, err)
+	}
+	select {
+	case <-arrivals:
+		t.Fatal("lost acknowledgement retry started a concurrent duplicate delivery")
+	case <-time.After(250 * time.Millisecond):
 	}
 }
 
