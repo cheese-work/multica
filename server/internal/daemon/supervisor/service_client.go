@@ -198,6 +198,10 @@ func decodeServiceError(msg string) error {
 	}
 }
 
+// Reserve acquires a generation-scoped pre-claim budget reservation.
+// If Reserve times out before the reply arrives, the caller has no reservation
+// ID to Abandon, so any supervisor-side grant stays reserved until this worker
+// generation exits and ReleaseGeneration runs.
 func (c *ServiceClient) Reserve(ctx context.Context, wantSlots int) (BudgetReservation, bool, error) {
 	resp, err := c.Call(ctx, ServiceRequestPayload{
 		Op:        ServiceOpReserveBudget,

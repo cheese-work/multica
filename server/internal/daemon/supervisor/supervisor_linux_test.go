@@ -133,6 +133,8 @@ func TestSupervisorHelperMain(t *testing.T) {
 		os.Exit(runSupervisorQuiesceHelperWorker(markerPath))
 	case "worker-budget":
 		os.Exit(runSupervisorBudgetHelperWorker(markerPath))
+	case "worker-quiesce-budget":
+		os.Exit(runSupervisorQuiesceBudgetHelperWorker(markerPath))
 
 	case "parent-die":
 		// Spawn a child worker and exit without sending Shutdown so the worker
@@ -961,5 +963,181 @@ func TestSupervisorRunWorkerServiceClientBudgetAndCrashRelease(t *testing.T) {
 	afterCrash := sup.Budget().Snapshot()
 	if afterCrash.ActiveTotal != 0 || afterCrash.ActiveNonDM != 0 || afterCrash.ReservedSlots != 0 {
 		t.Fatalf("budget leaked after worker SIGKILL: %+v", afterCrash)
+	}
+}
+
+func runSupervisorQuiesceBudgetHelperWorker(markerDir string) int {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	var clientReady atomic.Pointer[ServiceClient]
+	err := RunWorker(ctx, os.Getenv, WorkerCallbacks{
+		OnPrepared: func() (PreparedInfo, error) {
+			return PreparedInfo{
+				CLIVersion: "test-v1",
+				CLICommit:  strings.Repeat("b", 40),
+				Ready:      true,
+			}, nil
+		},
+		OnServiceClient: func(client *ServiceClient) {
+			clientReady.Store(client)
+		},
+		OnQuiesce: func(qctx context.Context) (QuiescedPayload, error) {
+			c := clientReady.Load()
+			if c == nil {
+				return QuiescedPayload{}, errors.New("service client not initialized")
+			}
+			rpcCtx, rpcCancel := context.WithTimeout(qctx, 1500*time.Millisecond)
+			defer rpcCancel()
+			start := time.Now()
+			res, ok, rerr := c.Reserve(rpcCtx, 1)
+			var commitErr error
+			if rerr == nil && ok {
+				_, commitErr = c.CommitClaim(rpcCtx, res.ID, []BudgetTaskSpec{
+					{TaskID: "quiesce-rpc-1", IsNonDM: true},
+				})
+			}
+			elapsed := time.Since(start)
+			if markerDir != "" {
+				snap := fmt.Sprintf("reserve_ok=%v reserve_err=%v commit_err=%v elapsed=%s", ok, rerr, commitErr, elapsed)
+				_ = os.WriteFile(filepath.Join(markerDir, "quiesce-rpc-result"), []byte(snap), 0o600)
+			}
+			if rerr != nil {
+				return QuiescedPayload{}, fmt.Errorf("reserve during quiesce: %w", rerr)
+			}
+			if !ok {
+				return QuiescedPayload{}, errors.New("reserve during quiesce denied")
+			}
+			if commitErr != nil {
+				return QuiescedPayload{}, fmt.Errorf("commit during quiesce: %w", commitErr)
+			}
+			return QuiescedPayload{
+				ActiveTasks: 1,
+				HeldTaskIDs: []string{"quiesce-rpc-1"},
+				Settled:     true,
+			}, nil
+		},
+		OnShutdown: func(sctx context.Context) error {
+			if c := clientReady.Load(); c != nil {
+				_ = c.ReleaseTask(sctx, "quiesce-rpc-1")
+			}
+			cancel()
+			return nil
+		},
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
+func TestSupervisorQuiesceWithInFlightBudgetRPC(t *testing.T) {
+	harness := newOSProcessHarness(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	profile := "supervisor-quiesce-budget"
+	stateDir := filepath.Join(home, ".multica", "profiles", profile)
+	markerDir := t.TempDir()
+
+	binID, err := VerifyBinaryFile(exe, "")
+	if err != nil {
+		t.Fatalf("VerifyBinaryFile self: %v", err)
+	}
+
+	const prepareTimeout = 4 * time.Second
+	sup, err := New(Config{
+		Profile:      profile,
+		StateDir:     stateDir,
+		WorkerBinary: exe,
+		ExpectedHash: binID.Digest,
+		WorkerArgs:   []string{"-test.run=^TestSupervisorHelperMain$"},
+		WorkerEnv: []string{
+			testSupervisorHelperModeEnv + "=worker-quiesce-budget",
+			testSupervisorMarkerEnv + "=" + markerDir,
+			testSupervisorHomeEnv + "=" + home,
+		},
+		HealthPort:         0,
+		CLIVersion:         "test-sup-v1",
+		CLICommit:          strings.Repeat("c", 40),
+		PrepareTimeout:     prepareTimeout,
+		MaxConcurrentTasks: 2,
+		ReservedChatSlots:  1,
+	})
+	if err != nil {
+		t.Fatalf("supervisor.New: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- sup.Run(ctx)
+	}()
+
+	var status Snapshot
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		status = sup.Snapshot()
+		if status.State == StateActive && status.ActiveWorker != nil {
+			break
+		}
+		select {
+		case runErr := <-errCh:
+			t.Fatalf("supervisor exited prematurely: %v", runErr)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if status.State != StateActive || status.ActiveWorker == nil {
+		t.Fatalf("supervisor did not reach active state: %+v", status)
+	}
+	harness.record("worker", status.ActiveWorker.Process)
+
+	qCtx, qCancel := context.WithTimeout(ctx, prepareTimeout)
+	defer qCancel()
+	start := time.Now()
+	qPayload, err := sup.Quiesce(qCtx, "budget-rpc-during-quiesce")
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("sup.Quiesce failed after %s (marker=%q): %v", elapsed, func() string {
+			b, _ := os.ReadFile(filepath.Join(markerDir, "quiesce-rpc-result"))
+			return string(b)
+		}(), err)
+	}
+	if !qPayload.Settled {
+		t.Fatalf("expected settled quiesce payload, got %+v", qPayload)
+	}
+	if elapsed >= prepareTimeout/2 {
+		t.Fatalf("sup.Quiesce took %s (>= PrepareTimeout/2 %s), expected fast non-blocking reply", elapsed, prepareTimeout/2)
+	}
+
+	markerBytes, err := os.ReadFile(filepath.Join(markerDir, "quiesce-rpc-result"))
+	if err != nil {
+		t.Fatalf("read quiesce-rpc-result: %v", err)
+	}
+	marker := string(markerBytes)
+	if !strings.Contains(marker, "reserve_ok=true reserve_err=<nil> commit_err=<nil>") {
+		t.Fatalf("unexpected quiesce budget RPC result: %q", marker)
+	}
+
+	snap := sup.Budget().Snapshot()
+	if snap.ActiveNonParked != 1 || snap.ActiveNonDM != 1 {
+		t.Fatalf("unexpected budget snapshot after quiesce RPC: %+v", snap)
+	}
+
+	cancel()
+	select {
+	case runErr := <-errCh:
+		if runErr != nil && !errors.Is(runErr, context.Canceled) {
+			t.Fatalf("supervisor shutdown error: %v", runErr)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("supervisor did not shut down cleanly")
+	}
+	if after := sup.Budget().Snapshot(); after.ActiveTotal != 0 || after.ActiveNonDM != 0 {
+		t.Fatalf("budget leaked after clean shutdown: %+v", after)
 	}
 }

@@ -859,17 +859,31 @@ func RunWorker(ctx context.Context, getenv func(string) string, cb WorkerCallbac
 	}
 
 	type readResult struct {
-		env Envelope
-		err error
+		env     Envelope
+		err     error
+		invalid bool
 	}
 	msgCh := make(chan readResult, 1)
 	go func() {
 		for {
 			env, rerr := ReadEnvelope(conn)
-			msgCh <- readResult{env: env, err: rerr}
 			if rerr != nil {
+				msgCh <- readResult{err: rerr}
 				return
 			}
+			// Validate sequence/epoch and dispatch service responses directly in the
+			// reader goroutine so budget RPCs cannot deadlock while OnQuiesce blocks
+			// the control loop.
+			if verr := env.Validate(genID, epochs.Current(), inSeq); verr != nil {
+				msgCh <- readResult{err: verr, invalid: true}
+				return
+			}
+			inSeq = env.Seq
+			if env.Type == MsgServiceResponse {
+				_ = svcClient.deliverEnvelope(env)
+				continue
+			}
+			msgCh <- readResult{env: env}
 		}
 	}()
 
@@ -897,6 +911,9 @@ func RunWorker(ctx context.Context, getenv func(string) string, cb WorkerCallbac
 			}
 		case res := <-msgCh:
 			if res.err != nil {
+				if res.invalid {
+					return res.err
+				}
 				if errors.Is(res.err, io.EOF) || errors.Is(res.err, io.ErrUnexpectedEOF) {
 					notifyParentDeath()
 					return ErrSupervisorLost
@@ -904,13 +921,7 @@ func RunWorker(ctx context.Context, getenv func(string) string, cb WorkerCallbac
 				notifyParentDeath()
 				return fmt.Errorf("%w: %w", ErrSupervisorLost, res.err)
 			}
-			if err := res.env.Validate(genID, epochs.Current(), inSeq); err != nil {
-				return err
-			}
-			inSeq = res.env.Seq
 			switch res.env.Type {
-			case MsgServiceResponse:
-				_ = svcClient.deliverEnvelope(res.env)
 			case MsgQuiesce:
 				var qPayload QuiescedPayload
 				var qErr error
