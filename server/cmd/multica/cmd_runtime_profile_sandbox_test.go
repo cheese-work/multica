@@ -156,9 +156,7 @@ func TestRuntimeProfileSandboxCLI_SetShowClearAndHumanLocalGuard(t *testing.T) {
 	if err := runRuntimeProfileShowSandbox(taskShowCmd, nil); err == nil || !strings.Contains(err.Error(), "daemon-managed task") {
 		t.Fatalf("show-sandbox inside task should fail closed, got %v", err)
 	}
-	// Owner config must remain untouched.
-	cfgAfter, err := cli.LoadCLIConfigForProfile("")
-	// Under TaskConfigRoot, LoadCLIConfigForProfile reads task root; read owner path directly:
+	// Owner config must remain untouched; under TaskConfigRoot, read the owner path directly.
 	rawOwner, err := os.ReadFile(filepath.Join(home, ".multica", "config.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -167,7 +165,6 @@ func TestRuntimeProfileSandboxCLI_SetShowClearAndHumanLocalGuard(t *testing.T) {
 	if err := json.Unmarshal(rawOwner, &ownerCfg); err != nil {
 		t.Fatal(err)
 	}
-	_ = cfgAfter
 	if ownerCfg.RuntimeProfileSandboxModes["prof-claude"] != "on" {
 		t.Fatalf("task mutated owner config: %+v", ownerCfg.RuntimeProfileSandboxModes)
 	}

@@ -353,6 +353,14 @@ multica runtime profile set-path <profile-id> --path /absolute/path/to/command
 multica runtime profile unset-path <profile-id>
 ```
 
+若仅在本机为单个运行时 profile 覆盖沙箱模式（`audit` 或 `on`，仅操作员可用；修改后需重启守护进程）：
+
+```bash
+multica runtime profile set-sandbox <profile-id> --mode on
+multica runtime profile show-sandbox [profile-id]
+multica runtime profile clear-sandbox <profile-id>
+```
+
 修改配置只影响之后领取的运行。
 
 - **停用一台机器。** 自定义配置仍存在时，不能直接删除它的运行时实例。请停止该机器上的守护进程，以免重新注册实例。实例离线满 7 天且没有活动智能体或未完成任务后，即可自动清理。如果旧版配置仍在创建者的机器上保留实例，请编辑配置并选择要保留实例的机器。

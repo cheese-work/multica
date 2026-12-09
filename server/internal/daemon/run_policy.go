@@ -110,7 +110,7 @@ func sandboxSnapshotsEqual(a, b protocol.DaemonSandboxState) bool {
 	return true
 }
 
-func (d *Daemon) selectedRuntimeReadyLocked(ctx context.Context, rt Runtime, ws *workspaceState) bool {
+func (d *Daemon) selectedRuntimeReadyLocked(rt Runtime, ws *workspaceState, launcherOK bool) bool {
 	if rt.ProfileID == "" {
 		return true
 	}
@@ -136,7 +136,7 @@ func (d *Daemon) selectedRuntimeReadyLocked(ctx context.Context, rt Runtime, ws 
 		if d.cfg.Containment || !isSandboxSupportedProvider(rt.Provider) {
 			return false
 		}
-		if !d.launcherSelfCheckOK(ctx) {
+		if !launcherOK {
 			return false
 		}
 		expected := daemonSandboxStateForMode(sandbox.ModeOn, d.cfg, true)
@@ -159,6 +159,10 @@ func (d *Daemon) selectedRuntimeReadyLocked(ctx context.Context, rt Runtime, ws 
 // Selected scoped runtimes stay unclaimable until the server acknowledges the
 // scoped contract and stores a matching safe sandbox snapshot.
 func (d *Daemon) claimableRuntimeIDs() []string {
+	launcherOK := false
+	if requiresEnforcedLauncher(d.cfg) {
+		launcherOK = d.launcherSelfCheckOK(context.Background())
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if len(d.cfg.RuntimeProfileSandboxModes) == 0 {
@@ -180,7 +184,7 @@ func (d *Daemon) claimableRuntimeIDs() []string {
 		if ws == nil && rt.WorkspaceID != "" {
 			ws = d.workspaces[rt.WorkspaceID]
 		}
-		if !d.selectedRuntimeReadyLocked(context.Background(), rt, ws) {
+		if !d.selectedRuntimeReadyLocked(rt, ws, launcherOK) {
 			continue
 		}
 		ids = append(ids, id)

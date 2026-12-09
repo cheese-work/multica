@@ -347,6 +347,14 @@ Remova a substituição de caminho:
 multica runtime profile unset-path <profile-id>
 ```
 
+Para substituir o modo de sandbox (`audit` ou `on`) de um perfil apenas nesta máquina (apenas operador; requer reinício do daemon):
+
+```bash
+multica runtime profile set-sandbox <profile-id> --mode on
+multica runtime profile show-sandbox [profile-id]
+multica runtime profile clear-sandbox <profile-id>
+```
+
 Editar um perfil afeta apenas execuções assumidas depois da alteração.
 
 - **Desativar uma máquina.** Você não pode excluir uma instância de runtime diretamente enquanto o perfil personalizado dela existir. Pare o daemon na máquina desativada para que ela não possa registrar a instância novamente. Uma instância offline fica elegível para limpeza automática após 7 dias, assim que não tiver agentes ativos nem execuções inacabadas. Se um perfil legado ainda mantiver uma cópia na máquina do criador, edite o perfil e selecione a máquina que deve mantê-lo.
