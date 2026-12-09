@@ -1,0 +1,194 @@
+package supervisor
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+)
+
+// ProtocolVersion is the wire version for supervisor <-> worker socketpair IPC.
+const ProtocolVersion uint32 = 1
+
+// MaxFrameBytes bounds each length-prefixed JSON frame on the supervisor IPC channel.
+const MaxFrameBytes = 1 << 20
+
+var (
+	ErrProtocolMismatch   = errors.New("supervisor protocol version mismatch")
+	ErrGenerationMismatch = errors.New("worker generation identity mismatch")
+	ErrReplayedEpoch      = errors.New("stale or replayed control epoch")
+	ErrStaleSequence      = errors.New("stale or replayed IPC sequence number")
+	ErrFrameTooLarge      = errors.New("supervisor IPC frame exceeds maximum size")
+	ErrInvalidEnvelope    = errors.New("invalid supervisor IPC envelope")
+)
+
+type MessageType string
+
+const (
+	MsgPrepared       MessageType = "prepared"
+	MsgQuiesce        MessageType = "quiesce"
+	MsgQuiesced       MessageType = "quiesced"
+	MsgActivate       MessageType = "activate"
+	MsgActiveAck      MessageType = "active_ack"
+	MsgResume         MessageType = "resume"
+	MsgSnapshot       MessageType = "snapshot"
+	MsgEnqueueReport  MessageType = "enqueue_report"
+	MsgServiceRequest MessageType = "service_request"
+	MsgShutdown       MessageType = "shutdown"
+	MsgCleanupAck     MessageType = "cleanup_ack"
+	MsgError          MessageType = "error"
+)
+
+type Envelope struct {
+	ProtocolVersion uint32          `json:"protocol_version"`
+	Type            MessageType     `json:"type"`
+	GenerationID    string          `json:"generation_id"`
+	Epoch           uint64          `json:"epoch"`
+	Seq             uint64          `json:"seq"`
+	Payload         json.RawMessage `json:"payload,omitempty"`
+}
+
+func NewEnvelope(msgType MessageType, genID string, epoch, seq uint64, payload any) (Envelope, error) {
+	var raw json.RawMessage
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return Envelope{}, err
+		}
+		raw = b
+	}
+	return Envelope{
+		ProtocolVersion: ProtocolVersion,
+		Type:            msgType,
+		GenerationID:    genID,
+		Epoch:           epoch,
+		Seq:             seq,
+		Payload:         raw,
+	}, nil
+}
+
+// Validate checks protocol version, generation identity, monotonic epoch floor,
+// and strictly increasing sequence number.
+func (e Envelope) Validate(expectedGen string, minEpoch, lastSeq uint64) error {
+	if e.ProtocolVersion != ProtocolVersion {
+		return fmt.Errorf("%w: got %d, want %d", ErrProtocolMismatch, e.ProtocolVersion, ProtocolVersion)
+	}
+	if e.Type == "" {
+		return fmt.Errorf("%w: empty message type", ErrInvalidEnvelope)
+	}
+	if expectedGen == "" || e.GenerationID != expectedGen {
+		return fmt.Errorf("%w: got %q, want %q", ErrGenerationMismatch, e.GenerationID, expectedGen)
+	}
+	if e.Epoch < minEpoch {
+		return fmt.Errorf("%w: got epoch %d, require >= %d", ErrReplayedEpoch, e.Epoch, minEpoch)
+	}
+	if e.Seq <= lastSeq {
+		return fmt.Errorf("%w: got seq %d, last %d", ErrStaleSequence, e.Seq, lastSeq)
+	}
+	return nil
+}
+
+// EpochTracker enforces strictly monotonic non-zero control epochs.
+type EpochTracker struct {
+	mu      sync.Mutex
+	current uint64
+}
+
+func (t *EpochTracker) ValidateGrant(epoch uint64) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if epoch == 0 || epoch <= t.current {
+		return fmt.Errorf("%w: got epoch %d, current %d", ErrReplayedEpoch, epoch, t.current)
+	}
+	t.current = epoch
+	return nil
+}
+
+func (t *EpochTracker) Current() uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.current
+}
+
+type PreparedInfo struct {
+	CLIVersion     string `json:"cli_version,omitempty"`
+	CLICommit      string `json:"cli_commit,omitempty"`
+	TaskListenAddr string `json:"task_listen_addr,omitempty"`
+	Ready          bool   `json:"ready"`
+}
+
+type PreparedPayload struct {
+	Worker         ProcessIdentity `json:"worker"`
+	BinaryDigest   string          `json:"binary_digest"`
+	CLIVersion     string          `json:"cli_version,omitempty"`
+	CLICommit      string          `json:"cli_commit,omitempty"`
+	TaskListenAddr string          `json:"task_listen_addr,omitempty"`
+	Ready          bool            `json:"ready"`
+}
+
+type ActivatePayload struct {
+	Epoch uint64 `json:"epoch"`
+}
+
+type ActiveAckPayload struct {
+	Epoch uint64 `json:"epoch"`
+}
+
+type ShutdownPayload struct {
+	Reason string `json:"reason,omitempty"`
+}
+
+type CleanupAckPayload struct {
+	CleanupConfirmed bool   `json:"cleanup_confirmed"`
+	Error            string `json:"error,omitempty"`
+}
+
+type ErrorPayload struct {
+	Message string `json:"message"`
+}
+
+func WriteEnvelope(w io.Writer, env Envelope) error {
+	body, err := json.Marshal(env)
+	if err != nil {
+		return err
+	}
+	if len(body) > MaxFrameBytes {
+		return fmt.Errorf("%w: %d bytes", ErrFrameTooLarge, len(body))
+	}
+	var hdr [4]byte
+	binary.BigEndian.PutUint32(hdr[:], uint32(len(body)))
+	if _, err := w.Write(hdr[:]); err != nil {
+		return err
+	}
+	_, err = w.Write(body)
+	return err
+}
+
+func ReadEnvelope(r io.Reader) (Envelope, error) {
+	var env Envelope
+	if err := ReadEnvelopeInto(r, &env); err != nil {
+		return Envelope{}, err
+	}
+	return env, nil
+}
+
+func ReadEnvelopeInto(r io.Reader, out *Envelope) error {
+	var hdr [4]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return err
+	}
+	size := binary.BigEndian.Uint32(hdr[:])
+	if size == 0 || size > MaxFrameBytes {
+		return fmt.Errorf("%w: %d bytes", ErrFrameTooLarge, size)
+	}
+	buf := make([]byte, size)
+	if _, err := io.ReadFull(r, buf); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(buf, out); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidEnvelope, err)
+	}
+	return nil
+}
