@@ -1388,13 +1388,13 @@ export const DecisionArtifactListSchema = z.lazy(() => z.object({
   }).loose()).catch([]),
 }).loose());
 
-export const OpenDecisionCountsSchema = z.object({
+export const OpenDecisionCountsSchema = z.lazy(() => z.object({
   active: z.number().catch(0),
   paused_parked: z.number().catch(0),
   total: z.number().catch(0),
-}).loose();
+}).loose());
 
-export const ArchiveStaleResultSchema = z.object({
+export const ArchiveStaleResultSchema = z.lazy(() => z.object({
   scope: z.string().catch(""),
   count: z.number().catch(0),
   archived: z.number().catch(0),
@@ -1402,7 +1402,7 @@ export const ArchiveStaleResultSchema = z.object({
   reason: z.string().catch(""),
   ids: z.array(z.string()).catch([]),
   failed_ids: z.array(z.string()).catch([]),
-}).loose();
+}).loose());
 
 export const OpenDecisionRequestListSchema = z.lazy(() => z.array(z.object({
   id: z.string(),
