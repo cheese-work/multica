@@ -26,8 +26,8 @@ func TestConcurrencyLimitRetryBackoff(t *testing.T) {
 	if second <= first {
 		t.Errorf("delay after second failure = %s, want growing past %s", second, first)
 	}
-	if second > gatewayFailureCooldown {
-		t.Errorf("delay after second failure = %s, want <= %s cap", second, gatewayFailureCooldown)
+	if second > providerCapacityRetryWait {
+		t.Errorf("delay after second failure = %s, want <= %s cap", second, providerCapacityRetryWait)
 	}
 
 	// Every other failure keeps its existing schedule.
