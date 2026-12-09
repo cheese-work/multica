@@ -119,11 +119,7 @@ func (s *TaskService) EnqueueIssueRunInTx(ctx context.Context, q *db.Queries, is
 	}
 	txCtx, notifyAfterCommit := deferEnqueuedTaskHook(ctx)
 	txCtx, absorbedCancelled := withAbsorbedCancelledCollector(txCtx)
-	forceFresh, err := IsRoutingTask(ctx, q, issue, issue.AssigneeID)
-	if err != nil {
-		return pgtype.UUID{}, nil, fmt.Errorf("check routing task: %w", err)
-	}
-	task, attr, err := s.enqueueIssueTaskWithQueriesAndOverlay(txCtx, q, issue, triggerCommentID, nil, forceFresh, "", actorUserID, pgtype.UUID{}, pgtype.Timestamptz{}, OriginDerived, overlay)
+	task, attr, err := s.enqueueIssueTaskWithQueriesAndOverlay(txCtx, q, issue, triggerCommentID, nil, false, "", actorUserID, pgtype.UUID{}, pgtype.Timestamptz{}, OriginDerived, overlay)
 	if err != nil {
 		return pgtype.UUID{}, nil, err
 	}

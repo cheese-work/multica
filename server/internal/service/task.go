@@ -1891,6 +1891,13 @@ func (s *TaskService) prepareIssueTaskWithQueriesAndOverlay(ctx context.Context,
 		slog.Error("task enqueue failed", "issue_id", util.UUIDToString(issue.ID), "error", "issue has no assignee")
 		return db.CreateAgentTaskParams{}, attribution.Result{}, fmt.Errorf("issue has no assignee")
 	}
+	if !forceFreshSession && (!issue.AssigneeType.Valid || issue.AssigneeType.String == "agent") {
+		isRouting, err := IsRoutingTask(ctx, queries, issue, issue.AssigneeID)
+		if err != nil {
+			return db.CreateAgentTaskParams{}, attribution.Result{}, fmt.Errorf("check routing task: %w", err)
+		}
+		forceFreshSession = isRouting
+	}
 	var triggerKind pgtype.Text
 	handoffComment := statusHandoffFor(ctx, triggerCommentID)
 	if handoffComment.Valid {

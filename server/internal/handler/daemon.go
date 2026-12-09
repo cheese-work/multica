@@ -4190,10 +4190,10 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			if !task.WorkflowStep.Valid || currentStep == "" {
 				currentStep = issue.Status
 			}
-			if task.ForceFreshSession {
+			if task.ForceFreshSession || isRoutingTask {
 				_, reason := issueResumeDecision(issueResumeInput{ForceFresh: true})
 				h.Metrics.ObserveIssueClaimResume(reason, false)
-				if task.RetryOfTaskID.Valid {
+				if !isRoutingTask && task.RetryOfTaskID.Valid {
 					// Automatic retry that must start a fresh session: continue in the
 					// parent's workdir, never its session. A force_fresh task with no
 					// retry lineage still resumes nothing.
