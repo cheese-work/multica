@@ -126,6 +126,23 @@ describe("BackgroundAgentsTab routing statuses", () => {
     expect(write.mock.calls[0]![2]).toBe('"v1"');
   });
 
+  it("two toggles before the first save resolves both survive", async () => {
+    let release!: () => void;
+    write.mockReset()
+      .mockImplementationOnce(
+        (_ws, value) => new Promise((r) => { release = () => r({ value, etag: '"v2"' } as never); }),
+      )
+      .mockImplementation(async (_ws, value) => ({ value, etag: '"v3"' }) as never);
+    mount();
+    await screen.findByText("Routing statuses");
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Need Decision" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Todo" }));
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    release();
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(2));
+    expect(write.mock.calls[1]![1]).toMatchObject({ routing: { statuses: ["blocked", "need_decision"] } });
+  });
+
   it("a member cannot toggle statuses", async () => {
     role.current = "member";
     mount();

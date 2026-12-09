@@ -83,10 +83,18 @@ export function BackgroundAgentsTab() {
     id === "" ? t(($) => $.background_agents.none)
       : (agents.find((a) => a.id === id)?.name ?? t(($) => $.background_agents.unknown_agent));
 
-  function save(job: Job, change: Change) {
+  // A status toggle is applied to the latest queued state, so two quick
+  // toggles before the first save resolves both survive.
+  function save(job: Job, requested: Change, toggle?: { key: string; on: boolean }) {
     const run = async () => {
       const latest = qc.getQueryData<BackgroundAgentsRead | null>(queryKey);
       if (!latest) return;
+      let change = requested;
+      if (toggle) {
+        const current = (latest.value.routing as { statuses?: string[] } | undefined)?.statuses ?? [];
+        const rest = current.filter((k) => k !== toggle.key);
+        change = { statuses: toggle.on ? [...rest, toggle.key] : rest };
+      }
       const next = { ...latest.value, [job]: { ...latest.value[job], ...change } };
       // An unset slot goes out as null; the server rejects an empty string.
       const wire = Object.fromEntries(
@@ -204,13 +212,7 @@ export function BackgroundAgentsTab() {
               <Checkbox
                 checked={routingStatuses.includes(s.key)}
                 disabled={!writable}
-                onCheckedChange={(on) =>
-                  save("routing", {
-                    statuses: on
-                      ? [...routingStatuses, s.key]
-                      : routingStatuses.filter((k) => k !== s.key),
-                  })
-                }
+                onCheckedChange={(on) => save("routing", {}, { key: s.key, on: !!on })}
               />
               {s.name}
             </label>
