@@ -2,7 +2,12 @@
 
 package supervisor
 
-import "errors"
+import (
+	"errors"
+	"io"
+)
+
+func shutdownSocket(_ io.Closer) {}
 
 const (
 	WorkerHelperArg        = "__daemon-worker"

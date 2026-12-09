@@ -131,6 +131,8 @@ func TestSupervisorHelperMain(t *testing.T) {
 		os.Exit(runSupervisorHelperWorker(markerPath))
 	case "worker-quiesce":
 		os.Exit(runSupervisorQuiesceHelperWorker(markerPath))
+	case "worker-budget":
+		os.Exit(runSupervisorBudgetHelperWorker(markerPath))
 
 	case "parent-die":
 		// Spawn a child worker and exit without sending Shutdown so the worker
@@ -816,5 +818,148 @@ func TestShutdownWorkerUsesMonotonicOutSeq(t *testing.T) {
 	env := <-gotCh
 	if env.Type != MsgShutdown || env.Seq != 4 {
 		t.Fatalf("shutdown envelope = {type=%s seq=%d}, want {type=%s seq=4}", env.Type, env.Seq, MsgShutdown)
+	}
+}
+
+func runSupervisorBudgetHelperWorker(markerDir string) int {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	var clientReady atomic.Pointer[ServiceClient]
+	err := RunWorker(ctx, os.Getenv, WorkerCallbacks{
+		OnPrepared: func() (PreparedInfo, error) {
+			return PreparedInfo{
+				CLIVersion: "test-v1",
+				CLICommit:  strings.Repeat("b", 40),
+				Ready:      true,
+			}, nil
+		},
+		OnServiceClient: func(client *ServiceClient) {
+			clientReady.Store(client)
+			go func() {
+				res, ok, rerr := client.Reserve(ctx, 2)
+				if rerr == nil && ok {
+					_, _ = client.CommitClaim(ctx, res.ID, []BudgetTaskSpec{
+						{TaskID: "ipc-issue-1", IsNonDM: true},
+					})
+				}
+				if markerDir != "" {
+					snap := fmt.Sprintf("ok=%v err=%v granted=%d", ok, rerr, res.GrantedSlots)
+					_ = os.WriteFile(filepath.Join(markerDir, "budget-reserved"), []byte(snap), 0o600)
+				}
+			}()
+		},
+		OnShutdown: func(sctx context.Context) error {
+			if c := clientReady.Load(); c != nil {
+				c.ReleaseTask(sctx, "ipc-issue-1")
+			}
+			cancel()
+			return nil
+		},
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
+func TestSupervisorRunWorkerServiceClientBudgetAndCrashRelease(t *testing.T) {
+	harness := newOSProcessHarness(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	profile := "supervisor-budget"
+	stateDir := filepath.Join(home, ".multica", "profiles", profile)
+	markerDir := t.TempDir()
+
+	binID, err := VerifyBinaryFile(exe, "")
+	if err != nil {
+		t.Fatalf("VerifyBinaryFile self: %v", err)
+	}
+
+	sup, err := New(Config{
+		Profile:      profile,
+		StateDir:     stateDir,
+		WorkerBinary: exe,
+		ExpectedHash: binID.Digest,
+		WorkerArgs:   []string{"-test.run=^TestSupervisorHelperMain$"},
+		WorkerEnv: []string{
+			testSupervisorHelperModeEnv + "=worker-budget",
+			testSupervisorMarkerEnv + "=" + markerDir,
+			testSupervisorHomeEnv + "=" + home,
+		},
+		HealthPort:         0,
+		CLIVersion:         "test-sup-v1",
+		CLICommit:          strings.Repeat("c", 40),
+		MaxConcurrentTasks: 2,
+		ReservedChatSlots:  1,
+	})
+	if err != nil {
+		t.Fatalf("supervisor.New: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- sup.Run(ctx)
+	}()
+
+	var status Snapshot
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		status = sup.Snapshot()
+		if status.State == StateActive && status.ActiveWorker != nil {
+			break
+		}
+		select {
+		case runErr := <-errCh:
+			t.Fatalf("supervisor exited prematurely: %v", runErr)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	harness.record("worker", status.ActiveWorker.Process)
+
+	// Wait for worker to reserve & commit ipc-issue-1 via MsgServiceRequest over socketpair.
+	markerPath := filepath.Join(markerDir, "budget-reserved")
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(markerPath); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := os.Stat(markerPath); err != nil {
+		t.Fatalf("worker never completed MsgServiceRequest budget commit: %v", err)
+	}
+	snap := sup.Budget().Snapshot()
+	if snap.ActiveNonParked != 1 || snap.ActiveNonDM != 1 {
+		t.Fatalf("unexpected supervisor budget snapshot: %+v", snap)
+	}
+
+	// Non-DM cap is 2-1=1, so another non-DM reservation must see MaxNonDMTasks == 0.
+	rOther, ok := sup.Budget().Reserve("gen-other", 1)
+	if !ok || rOther.MaxNonDMTasks == nil || *rOther.MaxNonDMTasks != 0 {
+		t.Fatalf("other generation reserve = %+v, ok=%v; want MaxNonDMTasks=0", rOther, ok)
+	}
+	sup.Budget().Abandon("gen-other", rOther.ID)
+
+	// SIGKILL the worker process (unexpected crash): supervisor must observe exit
+	// and automatically release generation's budget entries.
+	if err := syscall.Kill(status.ActiveWorker.Process.PID, syscall.SIGKILL); err != nil {
+		t.Fatalf("SIGKILL worker: %v", err)
+	}
+	select {
+	case <-errCh:
+	case <-time.After(10 * time.Second):
+		t.Fatal("supervisor did not exit after worker SIGKILL")
+	}
+
+	afterCrash := sup.Budget().Snapshot()
+	if afterCrash.ActiveTotal != 0 || afterCrash.ActiveNonDM != 0 || afterCrash.ReservedSlots != 0 {
+		t.Fatalf("budget leaked after worker SIGKILL: %+v", afterCrash)
 	}
 }
