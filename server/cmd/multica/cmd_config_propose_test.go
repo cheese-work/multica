@@ -829,3 +829,47 @@ func TestProposeAgentSkillsTrimBatchRefusesBadManifestDriftAndNonSubset(t *testi
 		})
 	}
 }
+
+func TestProposeRoutingStatusesDigestsOnlyTheNestedKey(t *testing.T) {
+	routing := `{"agent_id":"` + proposeAgentID + `","overrides":{"todo":"` + proposeSquadID + `"},"dm_title":"x","statuses":["todo","blocked"]}`
+	var jobs map[string]any
+	_ = json.Unmarshal([]byte(`{"routing":`+routing+`,"other":{"k":1}}`), &jobs)
+	proposeServer(t, map[string]any{"/api/workspaces/ws-1": map[string]any{"settings": map[string]any{"background_agents": jobs}}})
+	out := filepath.Join(t.TempDir(), "action.json")
+	flags := map[string]string{"out": out, "set": `background_agents.routing.statuses:=[" Approved","agent_accepted","approved"]`}
+	if _, err := propose(t, flags, "workspace.settings"); err != nil {
+		t.Fatal(err)
+	}
+	action := readAction(t, out)
+	key := decisionaction.RoutingStatusesKey
+	wantBase, _ := decisionaction.SettingsDigest("ws-1", map[string]json.RawMessage{key: json.RawMessage(`["todo","blocked"]`)})
+	wantAfter, _ := decisionaction.SettingsDigest("ws-1", map[string]json.RawMessage{key: json.RawMessage(`["approved","agent_accepted"]`)})
+	if action.str(t, "base_sha256") != wantBase || action.str(t, "after_sha256") != wantAfter {
+		t.Fatalf("digests = %s / %s, want %s / %s", action.str(t, "base_sha256"), action.str(t, "after_sha256"), wantBase, wantAfter)
+	}
+}
+
+func TestProposeRoutingStatusesRefusesBadValuesAndMissingRouting(t *testing.T) {
+	proposeServer(t, map[string]any{"/api/workspaces/ws-1": map[string]any{"settings": map[string]any{}}})
+	for name, set := range map[string]string{
+		"empty array":      `background_agents.routing.statuses:=[]`,
+		"blank key":        `background_agents.routing.statuses:=["todo"," "]`,
+		"not an array":     `background_agents.routing.statuses:="todo"`,
+		"scoped key":       `background_agents.routing.statuses:=["wf:todo"]`,
+		"no routing job":   `background_agents.routing.statuses:=["todo"]`,
+		"sibling field":    `background_agents.routing.agent_id="x"`,
+		"whole background": `background_agents:={"routing":{}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := propose(t, map[string]string{"out": filepath.Join(t.TempDir(), "a.json"), "set": set}, "workspace.settings")
+			if err == nil {
+				t.Fatal("want a refusal")
+			}
+			if strings.HasPrefix(name, "sibling") || strings.HasPrefix(name, "whole") {
+				if !strings.Contains(err.Error(), "denylisted") {
+					t.Fatalf("err = %v, want denylisted", err)
+				}
+			}
+		})
+	}
+}

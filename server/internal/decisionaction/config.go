@@ -84,6 +84,7 @@ var settingsKeys = []string{
 	"workflow_by_type", "capability_routing", "agent_role_scope", "review_independence", "workflow_failover",
 	"intake_hold", "quick_first", "quick_create_discovery", "decision_server_actions", "standing_answers",
 	"merge_queue_dequeue_routing", "merge_queue_actor_bindings", "merge_queue_watch_issue",
+	RoutingStatusesKey,
 }
 
 // SettingsKeys lists the allow table keys.

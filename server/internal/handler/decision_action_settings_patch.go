@@ -18,6 +18,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/decisiontx"
 	"github.com/multica-ai/multica/server/internal/designguard"
 	"github.com/multica-ai/multica/server/internal/intakehold"
+	"github.com/multica-ai/multica/server/internal/issuestatus"
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
 	"github.com/multica-ai/multica/server/internal/reviewindependence"
 	"github.com/multica-ai/multica/server/internal/runguard"
@@ -128,6 +129,8 @@ func validateSettingsPatchValue(key string, raw json.RawMessage) error {
 	}
 	var err error
 	switch {
+	case key == decisionaction.RoutingStatusesKey:
+		_, err = decisionaction.NormalizeRoutingStatuses(raw)
 	case key == "provider_breaker_max_hold_seconds":
 		err = validateProviderHoldSetting(map[string]any{key: value})
 	case key == "guard_policy":
@@ -231,6 +234,10 @@ func settingsPatchAfter(stored, patch map[string]json.RawMessage) (map[string]js
 		if err := validateSettingsPatchValue(key, value); err != nil {
 			return nil, err
 		}
+		if key == decisionaction.RoutingStatusesKey {
+			after[key], _ = decisionaction.NormalizeRoutingStatuses(value) // validated above
+			continue
+		}
 		if key == wakeupsPausedKey {
 			// An unpaused workspace stores no switch (reconcileWakeupsPause), so
 			// false reads back as unset, the same as null.
@@ -278,7 +285,7 @@ func decodeStoredSettings(raw []byte) (map[string]json.RawMessage, error) {
 func namedSettings(stored map[string]json.RawMessage, keys []string) map[string]json.RawMessage {
 	named := make(map[string]json.RawMessage, len(keys))
 	for _, key := range keys {
-		named[key] = stored[key]
+		named[key] = decisionaction.SettingValue(stored, key)
 	}
 	return named
 }
@@ -330,6 +337,9 @@ func readSettingsPatch(ctx context.Context, queries *db.Queries, workspaceID pgt
 	if err := checkAgentRoleScopeAgents(ctx, queries, workspaceID, params.Settings); err != nil {
 		return read, err
 	}
+	if err := checkRoutingStatuses(ctx, queries, workspaceID, stored, params.Settings); err != nil {
+		return read, err
+	}
 	before := namedSettings(stored, keys)
 	if read.LiveSHA256, err = decisionaction.SettingsDigest(read.TargetID, before); err != nil {
 		return read, err
@@ -363,11 +373,12 @@ func applySettingsPatch(ctx context.Context, execution decisionActionExecution, 
 	if err := refuseNewCannotDoGapRaw(stored, after); err != nil {
 		return settingsInvalid("%v", err)
 	}
+	if err := checkRoutingStatuses(ctx, execution.Queries, execution.Action.WorkspaceID, stored, params.Settings); err != nil {
+		return err
+	}
 	for key, value := range after {
-		if value == nil {
-			delete(stored, key)
-		} else {
-			stored[key] = value
+		if err := decisionaction.SetSettingValue(stored, key, value); err != nil {
+			return settingsInvalid("%v", err)
 		}
 	}
 	pauseAction := ""
@@ -460,5 +471,32 @@ func publishSettingsPatch(ctx context.Context, handler *Handler, action db.Decis
 		userIDs = append(userIDs, uuidToString(member.UserID))
 	}
 	handler.notifyDaemonWorkspacesChanged(userIDs...)
+	return nil
+}
+
+// checkRoutingStatuses refuses a patch of background_agents.routing.statuses
+// when the workspace has no routing job to hold it or when a status key is not
+// an active status of the workspace (system or custom), as the ordinary status
+// write resolves it.
+func checkRoutingStatuses(ctx context.Context, queries *db.Queries, workspaceID pgtype.UUID, stored, patch map[string]json.RawMessage) error {
+	raw, named := patch[decisionaction.RoutingStatusesKey]
+	if !named || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil
+	}
+	if len(routingJobRaw(stored)) == 0 {
+		return settingsInvalid("%s needs routing set up first (background_agents.routing has no agent_id)", decisionaction.RoutingStatusesKey)
+	}
+	normalized, err := decisionaction.NormalizeRoutingStatuses(raw)
+	if err != nil {
+		return settingsInvalid("%v", err)
+	}
+	var keys []string
+	_ = json.Unmarshal(normalized, &keys)
+	for _, key := range keys {
+		entry, err := issuestatus.Resolve(ctx, queries, workspaceID, key)
+		if err != nil || entry.Key != key {
+			return settingsInvalid("%s: unknown status key %q", decisionaction.RoutingStatusesKey, key)
+		}
+	}
 	return nil
 }

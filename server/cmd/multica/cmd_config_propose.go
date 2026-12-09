@@ -225,6 +225,11 @@ func checkProposeField(field string, settings map[string]json.RawMessage) error 
 	}
 	// A null removes the key; any other value must pass the server's request check.
 	for _, key := range keys {
+		if key == decisionaction.RoutingStatusesKey && !isJSONNull(settings[key]) {
+			if _, err := decisionaction.NormalizeRoutingStatuses(settings[key]); err != nil {
+				return fmt.Errorf("%s: %w", decisionaction.CodeInvalidParams, err)
+			}
+		}
 		if slices.Contains(decisionaction.ModeSettingKeys, key) && !isJSONNull(settings[key]) {
 			if err := decisionaction.ValidateModeSetting(key, settings[key]); err != nil {
 				return fmt.Errorf("%s: %w", decisionaction.CodeInvalidParams, err)
@@ -764,12 +769,15 @@ func settingsProposal(ctx context.Context, client *cli.APIClient, patch map[stri
 	before := make(map[string]json.RawMessage, len(patch))
 	after := make(map[string]json.RawMessage, len(patch))
 	for key, value := range patch {
-		if isJSONNull(stored[key]) {
+		if current := decisionaction.SettingValue(stored, key); isJSONNull(current) {
 			before[key] = nil
 		} else {
-			before[key] = stored[key]
+			before[key] = current
 		}
-		after[key] = settingAfter(key, value, stored[key])
+		if key == decisionaction.RoutingStatusesKey && !isJSONNull(value) && !decisionaction.RoutingJobPresent(stored) {
+			return nil, fmt.Errorf("%s: %s needs routing set up first (background_agents.routing has no agent_id)", decisionaction.CodeInvalidParams, key)
+		}
+		after[key] = settingAfter(key, value, decisionaction.SettingValue(stored, key))
 	}
 	p := &proposal{Type: "workspace.settings.patch"}
 	if p.BaseSHA256, err = decisionaction.SettingsDigest(client.WorkspaceID, before); err != nil {
@@ -797,6 +805,9 @@ func settingAfter(key string, value, stored json.RawMessage) json.RawMessage {
 			return value
 		}
 		return nil
+	case key == decisionaction.RoutingStatusesKey:
+		normalized, _ := decisionaction.NormalizeRoutingStatuses(value) // checked before any read
+		return normalized
 	case !slices.Contains(objectMergeKeys, key):
 		return value
 	}
