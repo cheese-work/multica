@@ -17,14 +17,14 @@ cd "$root_dir"
 
 fail() { echo "test-passkey-overlay-compose: $*" >&2; exit 1; }
 
-keys=(MULTICA_WEBAUTHN_RP_ID MULTICA_WEBAUTHN_ORIGINS MULTICA_PASSKEY_ENROLL_KEY MULTICA_REVIEW_ADMISSION MULTICA_REVIEW_ADMISSION_CHECKS MULTICA_REVIEW_ADMISSION_REVIEWERS MULTICA_MERGE_RECEIPT_OIDC_POLICY MULTICA_MERGE_RECEIPT_WORKSPACE_ID)
+keys=(MULTICA_WEBAUTHN_RP_ID MULTICA_WEBAUTHN_ORIGINS MULTICA_PASSKEY_ENROLL_KEY MULTICA_REVIEW_ADMISSION MULTICA_REVIEW_ADMISSION_CHECKS MULTICA_REVIEW_ADMISSION_REVIEWERS MULTICA_MERGE_RECEIPT_OIDC_POLICY MULTICA_MERGE_RECEIPT_WORKSPACE_ID MULTICA_STALE_SESSION_MODEL_TTL_MINUTES)
 flags_file="$root_dir/deploy/cd/fixtures/jev-feature-flags.synthetic.yaml"
 
 # render <set|unset> -> JSON on stdout
 render() {
   local -a vars=(JWT_SECRET=synthetic-jwt-secret MULTICA_FEATURE_FLAGS_FILE="$flags_file" MULTICA_JEV_FLAGS_FILE="$flags_file")
   if [ "$1" = set ]; then
-    vars+=(MULTICA_WEBAUTHN_RP_ID=synthetic.example MULTICA_WEBAUTHN_ORIGINS=https://synthetic.example:1 MULTICA_PASSKEY_ENROLL_KEY=synthetic-enroll-key MULTICA_REVIEW_ADMISSION=true MULTICA_REVIEW_ADMISSION_CHECKS=synthetic-a,synthetic-b MULTICA_REVIEW_ADMISSION_REVIEWERS=synthetic-agent-id MULTICA_MERGE_RECEIPT_OIDC_POLICY=/etc/multica/synthetic-policy.json MULTICA_MERGE_RECEIPT_WORKSPACE_ID=synthetic-workspace-id)
+    vars+=(MULTICA_WEBAUTHN_RP_ID=synthetic.example MULTICA_WEBAUTHN_ORIGINS=https://synthetic.example:1 MULTICA_PASSKEY_ENROLL_KEY=synthetic-enroll-key MULTICA_REVIEW_ADMISSION=true MULTICA_REVIEW_ADMISSION_CHECKS=synthetic-a,synthetic-b MULTICA_REVIEW_ADMISSION_REVIEWERS=synthetic-agent-id MULTICA_MERGE_RECEIPT_OIDC_POLICY=/etc/multica/synthetic-policy.json MULTICA_MERGE_RECEIPT_WORKSPACE_ID=synthetic-workspace-id MULTICA_STALE_SESSION_MODEL_TTL_MINUTES='{"synthetic-rt/antigravity/gemini-4-neon-high":55}')
   fi
   env -i HOME="$HOME" PATH="$PATH" "${vars[@]}" docker compose \
     -f docker-compose.selfhost.yml -f deploy/cd/docker-compose.ab.yml -f deploy/cd/docker-compose.flags.yml \
@@ -37,7 +37,7 @@ check() { # check <set|unset>
   printf '%s' "$json" | node -e '
     const m = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
     const [mode, ...keys] = process.argv.slice(1);
-    const want = { MULTICA_WEBAUTHN_RP_ID: "synthetic.example", MULTICA_WEBAUTHN_ORIGINS: "https://synthetic.example:1", MULTICA_PASSKEY_ENROLL_KEY: "synthetic-enroll-key", MULTICA_REVIEW_ADMISSION: "true", MULTICA_REVIEW_ADMISSION_CHECKS: "synthetic-a,synthetic-b", MULTICA_REVIEW_ADMISSION_REVIEWERS: "synthetic-agent-id", MULTICA_MERGE_RECEIPT_OIDC_POLICY: "/etc/multica/synthetic-policy.json", MULTICA_MERGE_RECEIPT_WORKSPACE_ID: "synthetic-workspace-id" };
+    const want = { MULTICA_WEBAUTHN_RP_ID: "synthetic.example", MULTICA_WEBAUTHN_ORIGINS: "https://synthetic.example:1", MULTICA_PASSKEY_ENROLL_KEY: "synthetic-enroll-key", MULTICA_REVIEW_ADMISSION: "true", MULTICA_REVIEW_ADMISSION_CHECKS: "synthetic-a,synthetic-b", MULTICA_REVIEW_ADMISSION_REVIEWERS: "synthetic-agent-id", MULTICA_MERGE_RECEIPT_OIDC_POLICY: "/etc/multica/synthetic-policy.json", MULTICA_MERGE_RECEIPT_WORKSPACE_ID: "synthetic-workspace-id", MULTICA_STALE_SESSION_MODEL_TTL_MINUTES: JSON.stringify({ "synthetic-rt/antigravity/gemini-4-neon-high": 55 }) };
     for (const s of ["backend-blue", "backend-green"]) {
       const e = m.services[s].environment;
       for (const k of keys) {
