@@ -227,6 +227,51 @@ WHERE t.issue_id = @issue_id
         AND (right(p.branch, 12) = right(replace(t.id::text, '-', ''), 12)
              OR (t.branch_name = p.branch AND t.created_at <= p.pr_created_at)))
   )
+  -- Intake and router runs: the agent moved the issue out of backlog, todo,
+  -- blocked, need_decision or investigating into a step another handler owns
+  -- (in_progress, todo, blocked, backlog, need_decision, investigating), with
+  -- no owner needed in the details. Such a run is not authorship unless it
+  -- also moved the issue to a review or acceptance step, chained into work,
+  -- or authored a linked PR.
+  AND NOT (
+    EXISTS (
+      SELECT 1 FROM activity_log a
+      WHERE a.issue_id = t.issue_id AND a.actor_type = 'agent' AND a.actor_id = t.agent_id
+        AND a.created_at >= t.created_at
+        AND (
+          (a.action = 'status_changed'
+           AND COALESCE(a.details->>'from', '') IN ('backlog', 'todo', 'blocked', 'need_decision', 'investigating')
+           AND COALESCE(a.details->>'to', '') IN ('in_progress', 'todo', 'blocked', 'backlog', 'need_decision', 'investigating'))
+          OR (a.action = 'routed'
+           AND COALESCE(a.details->>'from_status', '') IN ('backlog', 'todo', 'blocked', 'need_decision', 'investigating')
+           AND COALESCE(a.details->>'to_status', '') IN ('in_progress', 'todo', 'blocked', 'backlog', 'need_decision', 'investigating'))
+        )
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM activity_log a
+      WHERE a.issue_id = t.issue_id AND a.actor_type = 'agent' AND a.actor_id = t.agent_id
+        AND a.created_at >= t.created_at
+        AND (
+          (a.action = 'status_changed'
+           AND COALESCE(a.details->>'to', '') IN ('agent_review', 'in_review', 'merged', 'approved', 'agent_accepted'))
+          OR (a.action = 'routed'
+           AND COALESCE(a.details->>'to_status', '') IN ('agent_review', 'in_review', 'merged', 'approved', 'agent_accepted'))
+        )
+    )
+    AND NOT EXISTS (
+      SELECT 1
+      FROM activity_log chained
+      WHERE chained.issue_id = t.issue_id
+        AND chained.action = 'chained_run_entered'
+        AND chained.details->>'task_id' = t.id::text
+        AND COALESCE(chained.details->>'step', '') NOT IN ('', 'agent_review', 'in_review', 'need_decision', 'merged', 'approved', 'agent_accepted', 'blocked')
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM issue_pull_request l JOIN github_pull_request p ON p.id = l.pull_request_id
+      WHERE l.issue_id = t.issue_id AND p.branch IS NOT NULL AND p.branch <> ''
+        AND (right(p.branch, 12) = right(replace(t.id::text, '-', ''), 12)
+             OR (t.branch_name = p.branch AND t.created_at <= p.pr_created_at)))
+  )
 ORDER BY t.created_at, t.id;
 
 -- name: CopyWorkflowRoleToRetry :exec
