@@ -122,3 +122,39 @@ func TestAntigravityAutoCompactFailureNeverFailsTheRun(t *testing.T) {
 		t.Fatalf("a compact failure changed the run: status %q output %q error %q", result.Status, result.Output, result.Error)
 	}
 }
+
+// A turn that fails after completed steps already reached the limit leaves an
+// oversized conversation; the next resume would fail again, so compact it too.
+func TestAntigravityAutoCompactRunsAfterFailedTurn(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	rec := filepath.Join(dir, "rec")
+	fakePath := filepath.Join(dir, "agy")
+	writeTestExecutable(t, fakePath, []byte(`#!/bin/sh
+if [ "$1" = "conversations" ]; then printf '%s\n' "$*" >> "$REC"; exit 0; fi
+cat <<'JSONL'
+{"event":"step_update","step_update":{"conversation_id":"07a6d8f2-8523-46fc-8fc9-87e630cbe295","step_index":2,"state":"DONE","step_type":"agent_response","usage":{"input_tokens":450000,"output_tokens":5,"total_tokens":5}}}
+{"event":"result","result":{"conversation_id":"07a6d8f2-8523-46fc-8fc9-87e630cbe295","status":"ERROR","error":"context window exceeded"}}
+JSONL
+exit 1
+`))
+	backend, err := New("antigravity", Config{ExecutablePath: fakePath, Logger: quietAntigravityLogger(),
+		Env: map[string]string{"REC": rec, antigravityAutoCompactEnv: "400000"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := backend.Execute(context.Background(), "p", ExecOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range session.Messages {
+	}
+	result := <-session.Result
+	if result.Status != "failed" {
+		t.Fatalf("status = %q, want failed", result.Status)
+	}
+	got, _ := os.ReadFile(rec)
+	if !strings.Contains(string(got), "conversations compact --yes 07a6d8f2-8523-46fc-8fc9-87e630cbe295") {
+		t.Fatalf("failed turn at 450k was not compacted; recorded %q", got)
+	}
+}

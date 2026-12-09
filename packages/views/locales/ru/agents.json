@@ -1213,7 +1213,7 @@
     "hint": "Leave a field empty to use the workspace value.",
     "inherit_placeholder": "Workspace default",
     "antigravity_label": "Compaction limit (tokens)",
-    "antigravity_hint": "Antigravity compacts an idle conversation once a turn reaches this many tokens. Leave empty for the default, 400000.",
+    "antigravity_hint": "Antigravity compacts an idle conversation once a turn reaches this many tokens. Leave empty to use the workspace limit, or 400000 if none is set.",
     "save_failed": "Could not save the auto-compact setting."
   },
   "scheduling": {

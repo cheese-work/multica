@@ -892,8 +892,9 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 		}
 
 		// CHE-12082: agy exited, so the conversation is idle. Compact it when
-		// this turn's prompt reached the configured limit; best effort.
-		if finalStatus == "completed" {
+		// this turn's prompt reached the configured limit; best effort. A failed
+		// turn counts too: a context-limit failure would otherwise recur on resume.
+		if finalStatus != "cancelled" {
 			compactAntigravityConversation(b.cfg, execPath, sessionID, antigravityContextTokens(streamStepUsage), antigravityCompactLimit(b.cfg.Env))
 		}
 
