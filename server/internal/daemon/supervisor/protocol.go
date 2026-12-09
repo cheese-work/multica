@@ -178,6 +178,7 @@ const (
 	ServiceOpParkTask      ServiceOp = "park_task"
 	ServiceOpResumeTask    ServiceOp = "resume_task"
 	ServiceOpReleaseTask   ServiceOp = "release_task"
+	ServiceOpEnqueueReport ServiceOp = "enqueue_report"
 )
 
 type BudgetTaskSpec struct {
@@ -193,6 +194,7 @@ type ServiceRequestPayload struct {
 	Tasks         []BudgetTaskSpec `json:"tasks,omitempty"`
 	TaskID        string           `json:"task_id,omitempty"`
 	IsNonDM       bool             `json:"is_non_dm,omitempty"`
+	Data          json.RawMessage  `json:"data,omitempty"`
 }
 
 type ServiceResponsePayload struct {

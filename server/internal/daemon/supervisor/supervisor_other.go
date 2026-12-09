@@ -33,6 +33,7 @@ type Config struct {
 	ReservedChatSlots  int
 	MemoryBudget       int64
 	RDefault           int64
+	ServiceHandler     func(string, ServiceRequestPayload) ServiceResponsePayload
 }
 
 type WorkerInfo struct {

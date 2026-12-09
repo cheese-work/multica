@@ -2506,7 +2506,9 @@ func (d *Daemon) run(ctx context.Context, healthLn net.Listener) error {
 
 	// Start workspace sync loop to discover newly created workspaces.
 	go d.workspaceSyncLoop(controlCtx)
-	go d.terminalReportReplayLoop(taskCtx)
+	if !d.cfg.WorkerMode {
+		go d.terminalReportReplayLoop(taskCtx)
+	}
 
 	// Discover agent CLIs installed after startup (MUL-5439). Separate from the
 	// workspace sync loop because that one runs on a thirty-minute consistency
@@ -7918,6 +7920,11 @@ func (d *Daemon) reportTaskResult(ctx context.Context, taskID string, result Tas
 // 30-second drain, but terminal callbacks must still use that remaining window.
 // The explicit timeout keeps this detached work bounded during normal runs.
 func (d *Daemon) reportTerminalTask(parentCtx context.Context, report terminalTaskReport) error {
+	if d.cfg.WorkerMode {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), terminalTaskReportTimeout)
+		defer cancel()
+		return d.enqueueSupervisorReport(ctx, report)
+	}
 	if _, err := persistedTerminalReport(report, time.Now()); err != nil {
 		return err
 	}

@@ -49,6 +49,7 @@ type Config struct {
 	ReservedChatSlots  int
 	MemoryBudget       int64
 	RDefault           int64
+	ServiceHandler     func(string, ServiceRequestPayload) ServiceResponsePayload
 }
 
 type WorkerInfo struct {
@@ -516,7 +517,7 @@ func (s *Supervisor) startSessionReader(sess *workerSession) {
 					_ = sess.sendEnvelope(MsgServiceResponse, epoch, resp)
 					continue
 				}
-				resp := s.budget.HandleServiceRequest(sess.genID, req)
+				resp := s.handleServiceRequest(sess.genID, req)
 				_ = sess.sendEnvelope(MsgServiceResponse, epoch, resp)
 				continue
 			}
@@ -563,11 +564,21 @@ func (s *Supervisor) ServeWorkerBudget(ctx context.Context, genID string, epoch 
 			_ = sess.sendEnvelope(MsgServiceResponse, epoch, ServiceResponsePayload{Error: uerr.Error()})
 			continue
 		}
-		resp := s.budget.HandleServiceRequest(genID, req)
+		resp := s.handleServiceRequest(genID, req)
 		if werr := sess.sendEnvelope(MsgServiceResponse, epoch, resp); werr != nil {
 			return werr
 		}
 	}
+}
+
+func (s *Supervisor) handleServiceRequest(genID string, req ServiceRequestPayload) ServiceResponsePayload {
+	if req.Op == ServiceOpEnqueueReport && s.cfg.ServiceHandler != nil {
+		return s.cfg.ServiceHandler(genID, req)
+	}
+	if s.budget == nil {
+		return ServiceResponsePayload{RequestID: req.RequestID, Error: "service unavailable"}
+	}
+	return s.budget.HandleServiceRequest(genID, req)
 }
 
 func (s *Supervisor) readControlReply(ctx context.Context, sess *workerSession, timeout time.Duration) (Envelope, error) {

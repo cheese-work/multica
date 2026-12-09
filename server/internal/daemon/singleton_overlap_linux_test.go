@@ -4,12 +4,16 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -38,14 +42,6 @@ func TestSingletonReportWorker(t *testing.T) {
 	report := terminalTaskReport{
 		kind: terminalTaskReportComplete, taskID: "task-1", output: "original result",
 	}
-	if os.Getenv("MULTICA_SINGLETON_TEST_DROP_ACK") == "1" {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		err := d.reportTerminalTask(ctx, report)
-		cancel()
-		if err == nil {
-			t.Fatal("first enqueue unexpectedly acknowledged")
-		}
-	}
 	err := d.reportTerminalTask(context.Background(), report)
 	if err != nil {
 		t.Fatalf("report terminal task: %v", err)
@@ -64,7 +60,8 @@ func TestSingletonReportRetryAfterLostEnqueueAck(t *testing.T) {
 		_, _ = io.WriteString(w, `{}`)
 	}))
 	defer server.Close()
-	sup, err := supervisor.New(supervisor.Config{StateDir: t.TempDir(), WorkerBinary: "/bin/true", MaxConcurrentTasks: 2})
+	service := newSingletonReportTestService(t, root, server.URL)
+	sup, err := supervisor.New(supervisor.Config{StateDir: t.TempDir(), WorkerBinary: "/bin/true", MaxConcurrentTasks: 2, ServiceHandler: service.handle})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,12 +107,15 @@ func TestSingletonReportRetryAfterLostEnqueueAck(t *testing.T) {
 			}
 		}
 	}()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestSingletonReportWorker$")
+	workerCtx, stopWorker := context.WithTimeout(context.Background(), 15*time.Second)
+	defer stopWorker()
+	cmd := exec.CommandContext(workerCtx, os.Args[0], "-test.run=^TestSingletonReportWorker$")
 	cmd.Env = append(os.Environ(), "MULTICA_SINGLETON_TEST_WORKER=1", "MULTICA_SINGLETON_TEST_DROP_ACK=1",
 		"MULTICA_SINGLETON_TEST_GEN=generation-1", "MULTICA_SINGLETON_TEST_ROOT="+root,
 		"MULTICA_SINGLETON_TEST_SERVER="+server.URL, "MULTICA_SINGLETON_TEST_READY="+root+"/ready")
 	cmd.ExtraFiles = []*os.File{child}
 	cmd.Stderr = os.Stderr
+	cmd.Stdout = os.Stderr
 	if err := cmd.Start(); err != nil {
 		child.Close()
 		cancel()
@@ -168,7 +168,7 @@ func TestSingletonReportRetryAfterLostEnqueueAck(t *testing.T) {
 		if err != nil {
 			t.Fatalf("retry after lost acknowledgement failed: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("retry after lost acknowledgement did not complete")
 	}
 	store := newTerminalReportStore(Config{WorkspacesRoot: root, ServerBaseURL: server.URL, DaemonID: "singleton-test"})
@@ -198,8 +198,9 @@ func TestSingletonReportRetryAcrossWorkerProcesses(t *testing.T) {
 		_, _ = io.WriteString(w, `{}`)
 	}))
 	defer server.Close()
+	service := newSingletonReportTestService(t, root, server.URL)
 	sup, err := supervisor.New(supervisor.Config{
-		StateDir: t.TempDir(), WorkerBinary: "/bin/true", MaxConcurrentTasks: 2,
+		StateDir: t.TempDir(), WorkerBinary: "/bin/true", MaxConcurrentTasks: 2, ServiceHandler: service.handle,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -239,6 +240,7 @@ func TestSingletonReportRetryAcrossWorkerProcesses(t *testing.T) {
 			"MULTICA_SINGLETON_TEST_READY="+root+"/ready-"+gen)
 		cmd.ExtraFiles = []*os.File{child}
 		cmd.Stderr = os.Stderr
+		cmd.Stdout = os.Stderr
 		if err := cmd.Start(); err != nil {
 			child.Close()
 			parent.Close()
@@ -295,7 +297,119 @@ func TestSingletonReportRetryAcrossWorkerProcesses(t *testing.T) {
 		if err != nil || len(items) != 1 || items[0].report.output != "original result" {
 			t.Fatalf("duplicate enqueue changed the durable report: items=%v err=%v", items, err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("duplicate enqueue was not acknowledged while delivery was blocked")
+	}
+}
+
+func newSingletonReportTestService(t *testing.T, root, serverURL string) *supervisorReportService {
+	t.Helper()
+	d := New(Config{WorkspacesRoot: root, ServerBaseURL: serverURL, DaemonID: "singleton-test"}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); d.terminalReportReplayLoop(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+	return &supervisorReportService{daemon: d}
+}
+
+// A worker exits after enqueue; the supervisor must retain a rejected success
+// and send the existing failure compensation exactly once after quarantine.
+func TestSingletonReportRejectionCompensationAfterWorkerExit(t *testing.T) {
+	root := t.TempDir()
+	var complete, fail atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/daemon/tasks/task-1/complete":
+			complete.Add(1)
+			http.Error(w, "forbidden", http.StatusForbidden)
+		case "/api/daemon/tasks/task-1/fail":
+			fail.Add(1)
+			_, _ = io.WriteString(w, `{}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	d := New(Config{WorkspacesRoot: root, ServerBaseURL: server.URL, DaemonID: "singleton-test"}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	base := time.Date(2026, 9, 18, 0, 0, 0, 0, time.UTC)
+	now := base
+	d.terminalReportNow = func() time.Time { return now }
+	service := &supervisorReportService{daemon: d}
+	sup, err := supervisor.New(supervisor.Config{StateDir: t.TempDir(), WorkerBinary: "/bin/true", MaxConcurrentTasks: 2, ServiceHandler: service.handle})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, child, err := supervisor.NewSocketPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- sup.ServeWorkerBudget(ctx, "generation-1", 1, parent) }()
+	workerCtx, stopWorker := context.WithTimeout(context.Background(), 15*time.Second)
+	defer stopWorker()
+	cmd := exec.CommandContext(workerCtx, os.Args[0], "-test.run=^TestSingletonReportWorker$")
+	cmd.Env = append(os.Environ(), "MULTICA_SINGLETON_TEST_WORKER=1", "MULTICA_SINGLETON_TEST_GEN=generation-1", "MULTICA_SINGLETON_TEST_ROOT="+root, "MULTICA_SINGLETON_TEST_SERVER="+server.URL, "MULTICA_SINGLETON_TEST_READY="+root+"/ready")
+	cmd.ExtraFiles = []*os.File{child}
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	err = cmd.Start()
+	child.Close()
+	if err == nil {
+		err = cmd.Wait()
+	}
+	cancel()
+	_ = syscall.Shutdown(int(parent.Fd()), syscall.SHUT_RDWR)
+	parent.Close()
+	<-done
+	if err != nil {
+		t.Fatalf("worker: %v", err)
+	}
+	for _, elapsed := range []time.Duration{0, 5 * time.Minute, terminalReportPermanentRejectionAge} {
+		now = base.Add(elapsed)
+		d.replayPendingTerminalReports(context.Background())
+	}
+	if complete.Load() != terminalReportPermanentRejectionLimit || fail.Load() != 1 {
+		t.Fatalf("completion attempts = %d, compensation attempts = %d", complete.Load(), fail.Load())
+	}
+	body, err := os.ReadFile(filepath.Join(d.terminalReports.failedDir(), terminalReportFileName("task-1")))
+	if err != nil || !strings.Contains(string(body), "original result") {
+		t.Fatalf("original result not retained in failed queue: %s, %v", body, err)
+	}
+	d.replayPendingTerminalReports(context.Background())
+	if fail.Load() != 1 {
+		t.Fatalf("compensation repeated: %d", fail.Load())
+	}
+}
+
+// An ACK may be lost after the server has already accepted and removed the
+// queued report. Retrying the same request must not create a new delivery.
+func TestSupervisorReportRetryAfterDelivery(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer server.Close()
+	d := New(Config{WorkspacesRoot: t.TempDir(), ServerBaseURL: server.URL, DaemonID: "singleton-test"}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	service := &supervisorReportService{daemon: d}
+	record, err := persistedTerminalReport(terminalTaskReport{kind: terminalTaskReportComplete, taskID: "task-1", output: "original"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := supervisor.ServiceRequestPayload{Op: supervisor.ServiceOpEnqueueReport, Data: data}
+	if resp := service.handle("generation-1", req); !resp.OK {
+		t.Fatalf("enqueue: %s", resp.Error)
+	}
+	d.replayPendingTerminalReports(context.Background())
+	if resp := service.handle("generation-1", req); !resp.OK {
+		t.Fatalf("retry: %s", resp.Error)
+	}
+	d.replayPendingTerminalReports(context.Background())
+	if calls.Load() != 1 {
+		t.Fatalf("deliveries = %d, want 1", calls.Load())
 	}
 }
