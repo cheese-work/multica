@@ -36,6 +36,13 @@ class DeployApprovalTests(unittest.TestCase):
         self.workflow = yaml.safe_load((ROOT / ".github/workflows/cd-deploy.yml").read_text())
         self.jobs = self.workflow["jobs"]
 
+    def test_skip_marker_requires_a_successful_skip_and_readback_requires_deploy(self):
+        markers = [s for s in self.jobs["deploy"]["steps"]
+                   if s.get("name") == "C00 deploy skipped without cutover"]
+        self.assertEqual(len(markers), 1)
+        self.assertEqual(markers[0]["if"], "success() && steps.deploy.outcome == 'success' && steps.deploy.outputs.decision == 'skip'")
+        self.assertIn("needs.deploy.outputs.decision == 'deploy'", self.jobs["readback"]["if"])
+
     def test_baseline_reads_use_one_shared_capture_path(self):
         for name in ["prepare-release-candidate", "deploy"]:
             with self.subTest(job=name):

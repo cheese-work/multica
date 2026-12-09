@@ -38,6 +38,7 @@ print(json.dumps(value))
 PR_NUMBER = 1234
 
 MARKER = "C00 deploy deferred by quiescence preflight"
+SKIP_MARKER = "C00 deploy skipped without cutover"
 DEPLOY_JOBS = ("deploy", "readback", "readback-delay", "readback-confirm")
 
 
@@ -95,6 +96,12 @@ def silent_run(rid):
     return (rid, [("authorize-c00", "success"), ("deploy", "skipped"), ("readback", "skipped")], {"run_attempt": 1, "event": "schedule"})
 
 
+def marked_skip(rid, event="workflow_dispatch"):
+    return (rid, [("deploy", "success", [(SKIP_MARKER, "success")]),
+                  ("readback", "skipped"), ("readback-delay", "skipped"),
+                  ("readback-confirm", "skipped")], {"run_attempt": 1, "event": event})
+
+
 def load_module():
     spec = importlib.util.spec_from_file_location("authorize_c00", SCRIPT)
     module = importlib.util.module_from_spec(spec)
@@ -145,6 +152,45 @@ def pull(sha=SHA, merged_by="congvc-dev", base="main", merged=True, number=PR_NU
 
 
 class AuthorizeC00Tests(unittest.TestCase):
+    def test_marked_skip_does_not_hide_a_failed_confirmation(self):
+        failed = (10, [("deploy", "success"), ("readback", "success"),
+                       ("readback-delay", "success"), ("readback-confirm", "failure")])
+        code, output, text = self.authorize("schedule", pulls=[pull()], runs=[marked_skip(11), failed])
+        self.assertEqual(code, 0, text)
+        self.assertEqual(output["authorized"], "false")
+
+    def test_marked_skip_never_overrides_a_deploy_or_readback_failure(self):
+        module = load_module()
+        for name in DEPLOY_JOBS:
+            with self.subTest(job=name):
+                jobs = [{"name": "deploy", "conclusion": "success", "steps": [
+                    {"name": SKIP_MARKER, "conclusion": "success"}]}]
+                if name == "deploy":
+                    jobs[0]["conclusion"] = "failure"
+                else:
+                    jobs.append({"name": name, "conclusion": "failure"})
+                self.assertEqual(module.classify({}, jobs), "failure")
+
+    def test_marked_skips_preserve_suspension_across_pages(self):
+        runs = [marked_skip(i) for i in range(201, 0, -1)] + [failure_run(500)]
+        code, output, text = self.authorize("schedule", pulls=[pull()], runs=runs)
+        self.assertEqual(code, 0, text)
+        self.assertEqual(output["authorized"], "false")
+        self.assertIn("run 500 failed", text)
+
+    def test_marked_skip_does_not_prevent_a_real_success_from_lifting_suspension(self):
+        code, output, text = self.authorize("schedule", pulls=[pull()],
+                                            runs=[marked_skip(3), success_run(2), failure_run(1)])
+        self.assertEqual(code, 0, text)
+        self.assertEqual(output["authorized"], "true")
+
+    def test_failed_or_missing_skip_marker_keeps_legacy_classification(self):
+        module = load_module()
+        for steps in ([], [{"name": SKIP_MARKER, "conclusion": "failure"}]):
+            jobs = [{"name": "deploy", "conclusion": "success", "steps": steps},
+                    {"name": "readback", "conclusion": "skipped"}]
+            self.assertEqual(module.classify({}, jobs), "success")
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

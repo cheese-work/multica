@@ -41,6 +41,7 @@ DEPLOY_JOBS = ("deploy", "readback", "readback-delay", "readback-confirm")
 RUNS_PER_PAGE = 100
 RUN_PAGES = 5
 MARKER_STEP = "C00 deploy deferred by quiescence preflight"  # cd-deploy.yml, `deploy` job (CHE-9367)
+SKIP_MARKER_STEP = "C00 deploy skipped without cutover"
 MAX_DEFERRALS = 3  # only `--explain` uses it; nothing enforces it yet (CHE-9330)
 
 
@@ -83,15 +84,23 @@ def classify(run, jobs):
     A deferral is a first-attempt run the quiescence preflight deferred (CHE-9223): the
     `deploy` job failed, its marker step succeeded, and no readback job ran. Any other run
     with a failure in the deploy jobs is a failure (reruns, legacy unmarked deferrals,
-    observation_failed, malformed cases). A success without a failure is a success;
-    anything else (built and stopped, cancelled) is silent.
+    observation_failed, malformed cases). A clean marked skip is silent, so it
+    cannot lift suspension; other successes retain the historical rule.
+    Anything else (built and stopped, cancelled) is silent.
     """
     deploy_jobs = [j for j in jobs if j.get("name") in DEPLOY_JOBS]
     results = [j.get("conclusion") for j in deploy_jobs]
-    if "failure" not in results:
-        return "success" if "success" in results else "silent"
     deploy = [j for j in deploy_jobs if j.get("name") == "deploy"]
     readback = [j for j in deploy_jobs if j.get("name") != "deploy"]
+    if "failure" not in results:
+        skip_marked = any(
+            step.get("name") == SKIP_MARKER_STEP and step.get("conclusion") == "success"
+            for job in deploy for step in job.get("steps") or []
+        )
+        if (deploy and all(j.get("conclusion") == "success" for j in deploy)
+                and skip_marked and all(j.get("conclusion") == "skipped" for j in readback)):
+            return "silent"
+        return "success" if "success" in results else "silent"
     marked = any(
         step.get("name") == MARKER_STEP and step.get("conclusion") == "success"
         for job in deploy

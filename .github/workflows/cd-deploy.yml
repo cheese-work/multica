@@ -808,6 +808,10 @@ jobs:
 
           exit "$deploy_status"
 
+      - name: C00 deploy skipped without cutover
+        if: success() && steps.deploy.outcome == 'success' && steps.deploy.outputs.decision == 'skip'
+        run: echo "::notice title=C00 deploy skipped::No cutover or observation was started."
+
       # CHE-9367 (CHE-9223 S1): marks a run whose deploy step was deferred by the
       # quiescence preflight. The output is written in this attempt by the
       # deploy step, so no workspace file is read. It only
@@ -854,7 +858,7 @@ jobs:
   # candidate ref. A candidate cut before a script existed does not have it.
   readback:
     needs: [admission, deploy]
-    if: always() && needs.deploy.result == 'success'
+    if: always() && needs.deploy.result == 'success' && needs.deploy.outputs.decision == 'deploy'
     runs-on: [self-hosted, linux, x64, cheese-c00-deploy]
     timeout-minutes: 10
     environment: c00-runtime
