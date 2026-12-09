@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -7001,8 +7002,15 @@ func (s *TaskService) writeChatCompletionOutcome(ctx context.Context, qtx *db.Qu
 	if err != nil {
 		return nil, err
 	}
-	if _, err := writeChatInterimMessages(ctx, qtx, task, replySessionID, body, true); err != nil {
-		return nil, err
+	if isEmpty {
+		if _, err := writeChatInterimMessages(ctx, qtx, task, replySessionID, body, true); err != nil {
+			return nil, err
+		}
+	} else {
+		body, err = reconcileChatInterimOnCompletion(ctx, qtx, task, replySessionID, body)
+		if err != nil {
+			return nil, err
+		}
 	}
 	params := db.CreateChatMessageParams{
 		ID:            dbid.NewV7(),
@@ -7126,6 +7134,65 @@ type chatInterimMessage struct {
 // dropped. With no match (an empty finalBody, or an Output that differs from the
 // streamed text) every block is written; the cost is a repeat only when the
 // Output restates a block in different words.
+func matchSingleChatBlock(blocks []chatInterimBlock, finalBody string) int {
+	finalBody = strings.TrimSpace(finalBody)
+	if finalBody == "" {
+		return -1
+	}
+	for i := len(blocks) - 1; i >= 0; i-- {
+		if strings.HasSuffix(chatInterimBody(blocks[i].text), finalBody) {
+			return i
+		}
+	}
+	return -1
+}
+
+// matchConcatenatedChatBlocks finds the latest contiguous slice blocks[start..end]
+// (start < end, with at least two non-empty blocks) whose chatInterimBody texts
+// concatenate, separated by optional whitespace, to finalBody. Providers such
+// as AGY emit the whole turn's assistant blocks joined by "\n\n" in
+// result.response rather than only the final block.
+func matchConcatenatedChatBlocks(blocks []chatInterimBlock, finalBody string) (start, end int, ok bool) {
+	target := strings.TrimSpace(finalBody)
+	if target == "" || len(blocks) < 2 {
+		return 0, 0, false
+	}
+	for e := len(blocks) - 1; e >= 1; e-- {
+		if chatInterimBody(blocks[e].text) == "" {
+			continue
+		}
+		for s := e - 1; s >= 0; s-- {
+			if chatInterimBody(blocks[s].text) == "" {
+				continue
+			}
+			if blocksConcatEqual(blocks[s:e+1], target) {
+				return s, e, true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+func blocksConcatEqual(blocks []chatInterimBlock, target string) bool {
+	rest := target
+	nonEmpty := 0
+	for _, b := range blocks {
+		part := chatInterimBody(b.text)
+		if part == "" {
+			continue
+		}
+		nonEmpty++
+		if nonEmpty > 1 {
+			rest = strings.TrimLeftFunc(rest, unicode.IsSpace)
+		}
+		if !strings.HasPrefix(rest, part) {
+			return false
+		}
+		rest = rest[len(part):]
+	}
+	return nonEmpty >= 2 && strings.TrimSpace(rest) == ""
+}
+
 func selectChatInterimMessages(blocks []chatInterimBlock, finalBody string, completing bool) []chatInterimMessage {
 	finalBody = strings.TrimSpace(finalBody)
 	var out []chatInterimMessage
@@ -7135,13 +7202,8 @@ func selectChatInterimMessages(blocks []chatInterimBlock, finalBody string, comp
 		}
 	}
 	final := -1
-	if completing && finalBody != "" {
-		for i := len(blocks) - 1; i >= 0; i-- {
-			if strings.HasSuffix(chatInterimBody(blocks[i].text), finalBody) {
-				final = i
-				break
-			}
-		}
+	if completing {
+		final = matchSingleChatBlock(blocks, finalBody)
 	}
 	for i, b := range blocks {
 		switch {
@@ -7171,6 +7233,113 @@ func chatInterimMessageID(taskID pgtype.UUID, seq int32) pgtype.UUID {
 	return pgtype.UUID{Bytes: id, Valid: true}
 }
 
+func writeSelectedChatInterimMessages(ctx context.Context, qtx *db.Queries, sessionID, taskID pgtype.UUID, msgs []chatInterimMessage) ([]db.ChatMessage, error) {
+	var created []db.ChatMessage
+	for _, m := range msgs {
+		id := chatInterimMessageID(taskID, m.seq)
+		if _, err := qtx.GetChatMessage(ctx, id); err == nil {
+			continue
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("check interim chat message: %w", err)
+		}
+		row, err := createAssistantChatMessage(ctx, qtx, db.CreateChatMessageParams{
+			ID:            id,
+			ChatSessionID: sessionID,
+			Role:          "assistant",
+			Content:       redact.Prose(m.body),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("create interim chat message: %w", err)
+		}
+		created = append(created, row)
+	}
+	return created, nil
+}
+
+// reconcileChatInterimOnCompletion reconciles streamed interim blocks against
+// a non-empty completion output so neither live interim rows nor the final
+// completion row duplicate assistant text (CHE-4704, CHE-11952).
+func reconcileChatInterimOnCompletion(ctx context.Context, qtx *db.Queries, task db.AgentTaskQueue, sessionID pgtype.UUID, rawBody string) (string, error) {
+	if !task.ChatInputTaskID.Valid {
+		return rawBody, nil
+	}
+	if channelIngested, err := qtx.TaskHasChannelIngestedMessages(ctx, task.ChatInputTaskID); err != nil {
+		return "", fmt.Errorf("check interim chat channel provenance: %w", err)
+	} else if channelIngested {
+		return rawBody, nil
+	}
+	steps, err := qtx.ListTaskTextSteps(ctx, task.ID)
+	if err != nil {
+		return "", fmt.Errorf("list chat task steps: %w", err)
+	}
+	blocks := chatInterimBlocks(steps)
+	finalBody := strings.TrimSpace(redact.Prose(rawBody))
+
+	if finalIdx := matchSingleChatBlock(blocks, finalBody); finalIdx >= 0 {
+		if _, err := writeSelectedChatInterimMessages(ctx, qtx, sessionID, task.ID, selectChatInterimMessages(blocks, finalBody, true)); err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(strings.TrimSuffix(chatInterimBody(blocks[finalIdx].text), finalBody)) == "" {
+			if err := qtx.DeleteInterimChatMessage(ctx, db.DeleteInterimChatMessageParams{
+				ID:            chatInterimMessageID(task.ID, blocks[finalIdx].seq),
+				ChatSessionID: sessionID,
+			}); err != nil {
+				return "", fmt.Errorf("delete superseded interim chat message: %w", err)
+			}
+		}
+		return rawBody, nil
+	}
+
+	if start, end, ok := matchConcatenatedChatBlocks(blocks, finalBody); ok {
+		if _, err := writeSelectedChatInterimMessages(ctx, qtx, sessionID, task.ID, selectChatInterimMessages(blocks[:start], "", true)); err != nil {
+			return "", err
+		}
+		adjusted := finalBody
+		firstUnpersisted := start
+		for k := start; k < end; k++ {
+			part := chatInterimBody(blocks[k].text)
+			if part == "" {
+				if firstUnpersisted == k {
+					firstUnpersisted = k + 1
+				}
+				continue
+			}
+			id := chatInterimMessageID(task.ID, blocks[k].seq)
+			if _, err := qtx.GetChatMessage(ctx, id); err == nil {
+				trimmed := strings.TrimLeftFunc(adjusted, unicode.IsSpace)
+				if strings.HasPrefix(trimmed, part) {
+					adjusted = strings.TrimLeftFunc(trimmed[len(part):], unicode.IsSpace)
+					firstUnpersisted = k + 1
+					continue
+				}
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return "", fmt.Errorf("check interim chat message: %w", err)
+			}
+			break
+		}
+		for k := firstUnpersisted; k <= end; k++ {
+			if chatInterimBody(blocks[k].text) == "" {
+				continue
+			}
+			if err := qtx.DeleteInterimChatMessage(ctx, db.DeleteInterimChatMessageParams{
+				ID:            chatInterimMessageID(task.ID, blocks[k].seq),
+				ChatSessionID: sessionID,
+			}); err != nil {
+				return "", fmt.Errorf("delete superseded interim chat message: %w", err)
+			}
+		}
+		if _, err := writeSelectedChatInterimMessages(ctx, qtx, sessionID, task.ID, selectChatInterimMessages(blocks[end+1:], "", true)); err != nil {
+			return "", err
+		}
+		return adjusted, nil
+	}
+
+	if _, err := writeSelectedChatInterimMessages(ctx, qtx, sessionID, task.ID, selectChatInterimMessages(blocks, finalBody, true)); err != nil {
+		return "", err
+	}
+	return rawBody, nil
+}
+
 // writeChatInterimMessages writes the agent's earlier messages of a direct-chat
 // turn as ordinary assistant rows (CHE-4704). Only the final Output became a
 // chat_message, so status lines and multi-part replies stayed in task_message,
@@ -7192,26 +7361,7 @@ func writeChatInterimMessages(ctx context.Context, qtx *db.Queries, task db.Agen
 	if err != nil {
 		return nil, fmt.Errorf("list chat task steps: %w", err)
 	}
-	var created []db.ChatMessage
-	for _, m := range selectChatInterimMessages(chatInterimBlocks(steps), finalBody, completing) {
-		id := chatInterimMessageID(task.ID, m.seq)
-		if _, err := qtx.GetChatMessage(ctx, id); err == nil {
-			continue
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("check interim chat message: %w", err)
-		}
-		row, err := createAssistantChatMessage(ctx, qtx, db.CreateChatMessageParams{
-			ID:            id,
-			ChatSessionID: sessionID,
-			Role:          "assistant",
-			Content:       redact.Prose(m.body),
-		})
-		if err != nil {
-			return nil, fmt.Errorf("create interim chat message: %w", err)
-		}
-		created = append(created, row)
-	}
-	return created, nil
+	return writeSelectedChatInterimMessages(ctx, qtx, sessionID, task.ID, selectChatInterimMessages(chatInterimBlocks(steps), finalBody, completing))
 }
 
 // PublishChatInterimMessages shows the agent's finished messages in the DM

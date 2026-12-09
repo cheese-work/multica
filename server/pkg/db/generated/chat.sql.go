@@ -1521,6 +1521,21 @@ func (q *Queries) DeleteChatSession(ctx context.Context, arg DeleteChatSessionPa
 	return err
 }
 
+const deleteInterimChatMessage = `-- name: DeleteInterimChatMessage :exec
+DELETE FROM chat_message
+WHERE id = $1 AND chat_session_id = $2 AND role = 'assistant' AND task_id IS NULL
+`
+
+type DeleteInterimChatMessageParams struct {
+	ID            pgtype.UUID `json:"id"`
+	ChatSessionID pgtype.UUID `json:"chat_session_id"`
+}
+
+func (q *Queries) DeleteInterimChatMessage(ctx context.Context, arg DeleteInterimChatMessageParams) error {
+	_, err := q.db.Exec(ctx, deleteInterimChatMessage, arg.ID, arg.ChatSessionID)
+	return err
+}
+
 const deleteUserChatMessageByTask = `-- name: DeleteUserChatMessageByTask :one
 DELETE FROM chat_message AS message
 WHERE message.task_id = $1
