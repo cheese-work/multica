@@ -166,6 +166,18 @@ func (t *Tokens) GitIdentity(ctx context.Context, repoID int64) (GitIdentity, er
 	return g.identity, nil
 }
 
+// RevokeToken immediately revokes a GitHub installation access token via
+// DELETE /installation/token. A 401 means the token is already dead.
+func RevokeToken(ctx context.Context, apiBase string, client *http.Client, token string) error {
+	if strings.TrimSpace(token) == "" {
+		return errors.New("revoke token: empty token")
+	}
+	if apiBase == "" {
+		apiBase = "https://api.github.com"
+	}
+	return (&Tokens{APIBase: apiBase, HTTP: client}).drop(ctx, grant{token: token})
+}
+
 // drop calls DELETE /installation/token. A 401 means the token is already
 // dead, which is what we want.
 func (t *Tokens) drop(ctx context.Context, g grant) error {

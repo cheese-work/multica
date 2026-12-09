@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/daemon/repocache"
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
 	"github.com/multica-ai/multica/server/pkg/protocol"
+	"github.com/multica-ai/multica/server/pkg/redact"
 )
 
 // BrokerConfig is the GitHub App the per-run push/read broker mints tokens
@@ -85,6 +87,97 @@ func (s *serverTokenSource) setLaunchPath(path string) {
 }
 
 var appBotLogin = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\[bot\]$`)
+
+func (d *Daemon) usesServerTokenSource() bool {
+	return d != nil && d.cfg.Broker != nil && d.cfg.Broker.TokenSource == "server"
+}
+
+type taskRemoteAuthProvider struct {
+	daemon     *Daemon
+	activeTask activeRepoCheckoutTask
+}
+
+func (d *Daemon) newTaskRemoteAuthProvider(activeTask activeRepoCheckoutTask) repocache.RemoteAuthProvider {
+	return &taskRemoteAuthProvider{daemon: d, activeTask: activeTask}
+}
+
+func taskRepoLaunchPath(taskWorkDir, repoURL string) (string, error) {
+	cleanRoot := filepath.Clean(strings.TrimSpace(taskWorkDir))
+	if cleanRoot == "" || cleanRoot == "." || !filepath.IsAbs(cleanRoot) {
+		return "", errors.New("task workdir must be a clean absolute path")
+	}
+	if resolvedRoot, err := filepath.EvalSymlinks(cleanRoot); err == nil {
+		cleanRoot = resolvedRoot
+	}
+	dirName := repocache.RepoDirName(repoURL)
+	if dirName == "" || dirName == "." || dirName == ".." || strings.ContainsAny(dirName, `/\`) {
+		return "", fmt.Errorf("invalid repository directory name for %s", redact.Text(repoURL))
+	}
+	launchPath := filepath.Join(cleanRoot, dirName)
+	rel, err := filepath.Rel(cleanRoot, launchPath)
+	if err != nil || rel != dirName || rel == "." || strings.HasPrefix(rel, "..") {
+		return "", fmt.Errorf("repository launch path escapes task workdir")
+	}
+	if info, lerr := os.Lstat(launchPath); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+		resolvedLaunch, rerr := filepath.EvalSymlinks(launchPath)
+		if rerr != nil {
+			return "", fmt.Errorf("resolve repository launch path: %w", rerr)
+		}
+		resolvedRel, rerr := filepath.Rel(cleanRoot, resolvedLaunch)
+		if rerr != nil || resolvedRel == "." || strings.HasPrefix(resolvedRel, "..") {
+			return "", fmt.Errorf("repository launch symlink escapes task workdir")
+		}
+		launchPath = resolvedLaunch
+	}
+	return launchPath, nil
+}
+
+func (p *taskRemoteAuthProvider) AuthorizeRemoteRead(ctx context.Context, repoURL string) (repocache.RemoteAuthGrant, error) {
+	d := p.daemon
+	if !d.usesServerTokenSource() {
+		return repocache.RemoteAuthGrant{}, fmt.Errorf("%w: server token source is not configured", repocache.ErrRemoteAuthUnavailable)
+	}
+	slug, ok := strings.CutPrefix(repocache.RepoIdentity(repoURL), "github.com/")
+	repoID, known := d.cfg.Broker.RepoIDs[slug]
+	if !ok || !known || repoID <= 0 {
+		return repocache.RemoteAuthGrant{}, fmt.Errorf("%w: no GitHub repository ID configured for %s", repocache.ErrRemoteAuthUnavailable, redact.Text(repoURL))
+	}
+	launchPath, err := taskRepoLaunchPath(p.activeTask.WorkDir, repoURL)
+	if err != nil {
+		return repocache.RemoteAuthGrant{}, fmt.Errorf("%w: %v", repocache.ErrRemoteAuthUnavailable, err)
+	}
+	daemonSandbox := d.sandboxState
+	if p.activeTask.HasSandboxSnapshot {
+		daemonSandbox = p.activeTask.DaemonSandbox
+	}
+	src := &serverTokenSource{
+		client:        d.client,
+		daemonToken:   p.activeTask.DaemonToken,
+		taskID:        p.activeTask.TaskID,
+		launchPath:    launchPath,
+		daemonSandbox: daemonSandbox,
+	}
+	tok, _, _, err := src.Mint(ctx, repoID, map[string]string{"contents": "read", "metadata": "read"})
+	if err != nil {
+		return repocache.RemoteAuthGrant{}, err
+	}
+	scopeURL, serr := repocache.OriginScopeURL(repoURL)
+	if serr != nil {
+		// Best-effort revoke before failing if URL somehow cannot produce scope.
+		_ = broker.RevokeToken(context.Background(), d.cfg.Broker.APIBase, nil, tok)
+		return repocache.RemoteAuthGrant{}, serr
+	}
+	header := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+tok))
+	apiBase := d.cfg.Broker.APIBase
+	return repocache.RemoteAuthGrant{
+		Token:    tok,
+		ScopeURL: scopeURL,
+		Header:   header,
+		Revoke: func(revokeCtx context.Context) error {
+			return broker.RevokeToken(revokeCtx, apiBase, nil, tok)
+		},
+	}, nil
+}
 
 func (d *Daemon) brokerTokenSource(task Task) broker.TokenSource {
 	return d.brokerTokenSourceForPolicy(task, resolvedRunSandboxPolicy{BrokerSnapshot: d.sandboxState})
