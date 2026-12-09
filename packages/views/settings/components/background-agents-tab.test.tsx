@@ -11,7 +11,13 @@ const mockToastError = vi.hoisted(() => vi.fn());
 const role = vi.hoisted(() => ({ current: "owner" as "owner" | "admin" | "member" }));
 
 vi.mock("@multica/core/api", () => ({
-  api: { getBackgroundAgents: vi.fn(), updateBackgroundAgents: vi.fn(), listAgents: vi.fn() },
+  api: {
+    getBackgroundAgents: vi.fn(),
+    updateBackgroundAgents: vi.fn(),
+    listAgents: vi.fn(),
+    listRuntimes: vi.fn(),
+    listIssueStatuses: vi.fn(),
+  },
   clientErrorMessage: (e: unknown) => (e instanceof Error ? e.message : undefined),
 }));
 vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws" }));
@@ -25,7 +31,20 @@ vi.mock("@multica/core/workspace/queries", () => ({
   }),
   memberListOptions: () => ({ queryKey: ["members", "ws"], queryFn: async () => [] }),
 }));
-vi.mock("@multica/core/paths", () => ({ useCurrentWorkspace: () => ({ id: "ws", name: "Acme" }) }));
+const workspaceSettings = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
+vi.mock("@multica/core/paths", () => ({
+  useCurrentWorkspace: () => ({ id: "ws", name: "Acme", settings: workspaceSettings.current }),
+}));
+vi.mock("@multica/core/runtimes/queries", () => ({
+  runtimeListOptions: (wsId: string) => ({ queryKey: ["runtimes", wsId], queryFn: () => api.listRuntimes({ workspace_id: wsId }) }),
+}));
+vi.mock("@multica/core/issue-statuses/queries", () => ({
+  issueStatusListOptions: (wsId: string) => ({
+    queryKey: ["issue-statuses", wsId],
+    queryFn: () => api.listIssueStatuses(true),
+    select: (d: { statuses: unknown[] }) => d.statuses,
+  }),
+}));
 vi.mock("../../navigation", () => ({
   useNavigation: () => ({ pathname: "/acme/settings", searchParams: new URLSearchParams("tab=background-agents") }),
   AppLink: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a>,
@@ -35,6 +54,8 @@ vi.mock("sonner", () => ({ toast: { error: mockToastError, success: vi.fn() } })
 const read = vi.mocked(api.getBackgroundAgents);
 const write = vi.mocked(api.updateBackgroundAgents);
 const agents = vi.mocked(api.listAgents);
+const runtimes = vi.mocked(api.listRuntimes);
+const statusList = vi.mocked(api.listIssueStatuses);
 
 const agent = (id: string, name: string, extra: Record<string, unknown> = {}) =>
   ({ id, name, archived_at: null, visibility: "workspace", ...extra }) as never;
@@ -61,15 +82,87 @@ async function choose(name: string, option: string) {
 
 beforeEach(() => {
   role.current = "owner";
+  workspaceSettings.current = {
+    capability_routing: {
+      feat: { author: "a-luna", reviewers: ["a-haiku"] },
+      fix: { author: "a-luna", reviewers: ["a-dana"] },
+      default: { author: "a-ghost", reviewers: ["a-haiku"] },
+    },
+  };
+  runtimes.mockReset().mockResolvedValue([
+    { id: "r-claude", provider: "claude" },
+    { id: "r-codex", provider: "codex" },
+  ] as never);
+  statusList.mockReset().mockResolvedValue({
+    statuses: ["todo", "blocked", "merged", "need_decision", "in_review"].map((key) => ({
+      key,
+      name: { need_decision: "Need Decision", in_review: "In review" }[key] ?? key[0]!.toUpperCase() + key.slice(1),
+      archived_at: null,
+    })),
+  } as never);
   mockToastError.mockReset();
   agents.mockReset().mockResolvedValue([
-    agent("a-haiku", "Haiku router"),
-    agent("a-luna", "Luna"),
+    agent("a-haiku", "Haiku router", { runtime_id: "r-claude" }),
+    agent("a-luna", "Luna", { runtime_id: "r-codex" }),
     agent("a-old", "Retired", { archived_at: "2026-11-01T00:00:00Z" }),
-    agent("a-dana", "Dana notes bot", { visibility: "private" }),
+    agent("a-dana", "Dana notes bot", { visibility: "private", runtime_id: "r-codex" }),
   ]);
   read.mockReset().mockResolvedValue({ value: structuredClone(stored), etag: '"v1"' } as never);
   write.mockReset().mockImplementation(async (_ws, value) => ({ value, etag: '"v2"' }) as never);
+});
+
+describe("BackgroundAgentsTab routing statuses", () => {
+  it("shows the stored statuses checked and saves a toggle with every other field kept", async () => {
+    mount();
+    await screen.findByText("Routing statuses");
+    const need = await screen.findByRole("checkbox", { name: "Need Decision" });
+    expect(screen.getByRole("checkbox", { name: "Todo" })).toBeChecked();
+    expect(need).not.toBeChecked();
+    await userEvent.click(need);
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    expect(write.mock.calls[0]![1]).toMatchObject({
+      routing: { agent_id: "a-luna", statuses: ["todo", "blocked", "need_decision"], overrides: { todo: "a-haiku" } },
+    });
+    expect(write.mock.calls[0]![2]).toBe('"v1"');
+  });
+
+  it("a member cannot toggle statuses", async () => {
+    role.current = "member";
+    mount();
+    expect(await screen.findByText("Routing statuses")).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+  });
+});
+
+describe("BackgroundAgentsTab capability routing", () => {
+  it("lists each issue type with author, reviewers and lab badges from live agents", async () => {
+    mount();
+    const feat = await screen.findByRole("row", { name: /feat/ });
+    expect(feat).toHaveTextContent("Luna");
+    expect(feat).toHaveTextContent("OpenAI");
+    expect(feat).toHaveTextContent("Haiku router");
+    expect(feat).toHaveTextContent("Anthropic");
+    expect(feat).not.toHaveTextContent("Same lab");
+  });
+
+  it("flags a reviewer from the author's lab and an unknown agent", async () => {
+    mount();
+    expect(await screen.findByRole("row", { name: /fix/ })).toHaveTextContent("Same lab as author");
+    expect(screen.getByRole("row", { name: /default/ })).toHaveTextContent("Unknown agent");
+  });
+
+  it("is read-only: no editing control and no write call", async () => {
+    mount();
+    await screen.findByRole("row", { name: /feat/ });
+    expect(screen.getByText(/passkey/i)).toBeInTheDocument();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("shows a not-set note when the workspace has no table", async () => {
+    workspaceSettings.current = {};
+    mount();
+    expect(await screen.findByText("Not set. Routing uses each step's own agent.")).toBeInTheDocument();
+  });
 });
 
 describe("BackgroundAgentsTab", () => {
@@ -86,7 +179,7 @@ describe("BackgroundAgentsTab", () => {
   it("a member sees the picks read-only with a link to Personal background agents", async () => {
     role.current = "member";
     mount();
-    expect(await screen.findByText("Haiku router")).toBeInTheDocument();
+    expect((await screen.findAllByText("Haiku router")).length).toBeGreaterThan(0);
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Personal → Background agents" })).toHaveAttribute(
       "href",

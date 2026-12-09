@@ -2872,7 +2872,9 @@
         "hint": "ルーティングのみのワークフローステップを処理します: `todo`、`blocked`、`merged`、`need decision`。",
         "no_agent": "エージェントなし: 各ステップは自分のエージェントのままです。"
       }
-    }
+    },
+    "routing_statuses_title": "Routing statuses",
+    "routing_statuses_hint": "Issues entering a checked status go to the routing agent. Leave all unchecked to use the defaults."
   },
   "personal_background_agents": {
     "title": "バックグラウンドエージェント",
@@ -2900,5 +2902,15 @@
     "routing_before": "ルーティングはワークスペース全体で設定されます。オーナーと管理者が次の場所で変更できます:",
     "routing_link": "ワークスペース → バックグラウンドエージェント",
     "routing_after": "。"
+  },
+  "capability_routing": {
+    "title": "Capability routing",
+    "description": "Which agent authors and which agents review each issue type. A reviewer from the author's lab is flagged.",
+    "not_set": "Not set. Routing uses each step's own agent.",
+    "col_type": "Issue type",
+    "col_author": "Author",
+    "col_reviewers": "Reviewers",
+    "same_lab": "Same lab as author",
+    "governed_note": "Read-only here. Changes need a passkey-approved workspace settings patch."
   }
 }

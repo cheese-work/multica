@@ -2899,7 +2899,9 @@
         "hint": "Gère les étapes de workflow de routage seul : todo, blocked, merged et need decision.",
         "no_agent": "Aucun agent : chaque étape garde son propre agent."
       }
-    }
+    },
+    "routing_statuses_title": "Routing statuses",
+    "routing_statuses_hint": "Issues entering a checked status go to the routing agent. Leave all unchecked to use the defaults."
   },
   "personal_background_agents": {
     "title": "Agents d'arrière-plan",
@@ -2927,5 +2929,15 @@
     "routing_before": "Le routage est défini pour tout l'espace de travail. Les propriétaires et administrateurs le modifient dans",
     "routing_link": "Espace de travail → Agents d'arrière-plan",
     "routing_after": "."
+  },
+  "capability_routing": {
+    "title": "Capability routing",
+    "description": "Which agent authors and which agents review each issue type. A reviewer from the author's lab is flagged.",
+    "not_set": "Not set. Routing uses each step's own agent.",
+    "col_type": "Issue type",
+    "col_author": "Author",
+    "col_reviewers": "Reviewers",
+    "same_lab": "Same lab as author",
+    "governed_note": "Read-only here. Changes need a passkey-approved workspace settings patch."
   }
 }

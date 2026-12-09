@@ -13,7 +13,9 @@ import {
 } from "@multica/core/api/schemas";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useCurrentMember } from "@multica/core/permissions";
+import { issueStatusListOptions } from "@multica/core/issue-statuses/queries";
 import { agentListOptions } from "@multica/core/workspace/queries";
+import { Checkbox } from "@multica/ui/components/ui/checkbox";
 import { Button } from "@multica/ui/components/ui/button";
 import {
   Select,
@@ -32,6 +34,7 @@ import {
   SettingsTab,
 } from "./settings-layout";
 import { settingsHref } from "./settings-navigation";
+import { CapabilityRoutingSection } from "./capability-routing-section";
 
 // Select values cannot be "" (the empty selection); agent ids are UUIDs.
 const NONE = "none";
@@ -40,6 +43,7 @@ const NONE = "none";
 const JOBS = ["dm_title", "quick_actions", "routing"] as const;
 type Job = (typeof JOBS)[number];
 type Slot = "agent_id" | "fallback_agent_id";
+type Change = Partial<Record<Slot, string>> & { statuses?: string[] };
 
 /**
  * Workspace picks for the background jobs: one row per job, an agent and a
@@ -66,8 +70,9 @@ export function BackgroundAgentsTab() {
     refetchOnMount: "always",
   });
   const { data: agents = [] } = useQuery(agentListOptions(wsId));
+  const { data: statusCatalog = [] } = useQuery(issueStatusListOptions(wsId));
   const queue = useRef<Promise<unknown>>(Promise.resolve());
-  const [conflict, setConflict] = useState<{ job: Job; change: Partial<Record<Slot, string>>; current: BackgroundAgents } | null>(null);
+  const [conflict, setConflict] = useState<{ job: Job; change: Change; current: BackgroundAgents } | null>(null);
   // A malformed response resolves to null: unreadable, never "nothing set".
   const unreadable = isError || (data === null && !isFetching);
   const value = unreadable ? undefined : data?.value;
@@ -78,7 +83,7 @@ export function BackgroundAgentsTab() {
     id === "" ? t(($) => $.background_agents.none)
       : (agents.find((a) => a.id === id)?.name ?? t(($) => $.background_agents.unknown_agent));
 
-  function save(job: Job, change: Partial<Record<Slot, string>>) {
+  function save(job: Job, change: Change) {
     const run = async () => {
       const latest = qc.getQueryData<BackgroundAgentsRead | null>(queryKey);
       if (!latest) return;
@@ -180,6 +185,43 @@ export function BackgroundAgentsTab() {
     </dl>
   );
 
+  // Stored keys the catalog no longer lists stay visible so a save cannot drop them unseen.
+  const routingStatuses = (value?.routing as { statuses?: string[] } | undefined)?.statuses ?? [];
+  const statusOptions = [
+    ...statusCatalog.filter((s) => !s.archived_at || routingStatuses.includes(s.key)).map((s) => ({ key: s.key, name: s.name })),
+    ...routingStatuses.filter((k) => !statusCatalog.some((s) => s.key === k)).map((k) => ({ key: k, name: k })),
+  ];
+  const statusesRow = (
+    <SettingsRow
+      anchor="background-agents-routing-statuses"
+      label={t(($) => $.background_agents.routing_statuses_title)}
+      description={t(($) => $.background_agents.routing_statuses_hint)}
+    >
+      <div className="flex flex-wrap gap-x-4 gap-y-2">
+        {statusOptions.map((s) =>
+          canEdit ? (
+            <label key={s.key} className="flex items-center gap-2 text-caption">
+              <Checkbox
+                checked={routingStatuses.includes(s.key)}
+                disabled={!writable}
+                onCheckedChange={(on) =>
+                  save("routing", {
+                    statuses: on
+                      ? [...routingStatuses, s.key]
+                      : routingStatuses.filter((k) => k !== s.key),
+                  })
+                }
+              />
+              {s.name}
+            </label>
+          ) : routingStatuses.includes(s.key) ? (
+            <span key={s.key} className="text-caption">{s.name}</span>
+          ) : null,
+        )}
+      </div>
+    </SettingsRow>
+  );
+
   const personalHref = settingsHref(navigation.pathname, navigation.searchParams, "personal-background-agents");
 
   return (
@@ -264,9 +306,11 @@ export function BackgroundAgentsTab() {
               t(($) => $.background_agents.fallback_label),
               t(($) => $.background_agents.fallback_hint),
             )}
+            {job === "routing" ? statusesRow : null}
           </SettingsCard>
         </SettingsSection>
       ))}
+      {value ? <CapabilityRoutingSection /> : null}
     </SettingsTab>
   );
 }

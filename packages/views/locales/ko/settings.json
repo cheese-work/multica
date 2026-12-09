@@ -2872,7 +2872,9 @@
         "hint": "라우팅 전용 워크플로 단계를 처리합니다: `todo`, `blocked`, `merged`, `need decision`.",
         "no_agent": "에이전트 없음: 각 단계가 자체 에이전트를 유지합니다."
       }
-    }
+    },
+    "routing_statuses_title": "Routing statuses",
+    "routing_statuses_hint": "Issues entering a checked status go to the routing agent. Leave all unchecked to use the defaults."
   },
   "personal_background_agents": {
     "title": "백그라운드 에이전트",
@@ -2900,5 +2902,15 @@
     "routing_before": "라우팅은 워크스페이스 전체에 설정됩니다. 소유자와 관리자가 다음에서 변경합니다:",
     "routing_link": "워크스페이스 → 백그라운드 에이전트",
     "routing_after": "."
+  },
+  "capability_routing": {
+    "title": "Capability routing",
+    "description": "Which agent authors and which agents review each issue type. A reviewer from the author's lab is flagged.",
+    "not_set": "Not set. Routing uses each step's own agent.",
+    "col_type": "Issue type",
+    "col_author": "Author",
+    "col_reviewers": "Reviewers",
+    "same_lab": "Same lab as author",
+    "governed_note": "Read-only here. Changes need a passkey-approved workspace settings patch."
   }
 }

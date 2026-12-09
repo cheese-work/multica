@@ -2872,7 +2872,9 @@
         "hint": "處理僅路由的工作流程步驟：`todo`、`blocked`、`merged` 和 `need decision`。",
         "no_agent": "無智慧體：每個步驟保持自己的智慧體。"
       }
-    }
+    },
+    "routing_statuses_title": "Routing statuses",
+    "routing_statuses_hint": "Issues entering a checked status go to the routing agent. Leave all unchecked to use the defaults."
   },
   "personal_background_agents": {
     "title": "背景智慧體",
@@ -2900,5 +2902,15 @@
     "routing_before": "路由在整個工作區統一設定。擁有者與管理員可在以下位置變更：",
     "routing_link": "工作區 → 背景智慧體",
     "routing_after": "。"
+  },
+  "capability_routing": {
+    "title": "Capability routing",
+    "description": "Which agent authors and which agents review each issue type. A reviewer from the author's lab is flagged.",
+    "not_set": "Not set. Routing uses each step's own agent.",
+    "col_type": "Issue type",
+    "col_author": "Author",
+    "col_reviewers": "Reviewers",
+    "same_lab": "Same lab as author",
+    "governed_note": "Read-only here. Changes need a passkey-approved workspace settings patch."
   }
 }
