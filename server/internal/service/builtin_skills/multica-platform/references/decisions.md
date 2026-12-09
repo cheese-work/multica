@@ -44,15 +44,10 @@ multica issue human-in-charge <issue> --output json   # who to address; `human` 
   member and may invoke you, with `source`; otherwise `human: null` and a `reason`.
 - `--for` is the named person's user or workspace member id (a real UUID). It
   may be omitted only when an open intent already names the person.
-- `--parent <comment-id>` replies under a comment; it is not allowed with an
-  open intent.
-- `--footer-file` appends text to the issue comment only (not the DM), for
-  example handoff lines.
-- `withdraw` works only on an unanswered request, and `--reason` is shown to
-  the person.
-- `supersede` closes an open duplicate request by linking `--by-decision` (an
-  already-answered request of the same or higher class for the same target
-  human) and recording `--reason`.
+- `--parent <comment-id>` replies under a comment; it is not allowed with an open intent.
+- `--footer-file` appends text to the issue comment only (not the DM), for example handoff lines.
+- `withdraw` works only on an unanswered request, and `--reason` is shown to the person.
+- `supersede` closes an open duplicate request by linking `--by-decision` (an already-answered request of the same or higher class for the same target human) and recording `--reason`.
 
 ## Choosing the DM lane
 
