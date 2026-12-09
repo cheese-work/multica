@@ -341,6 +341,15 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 		if err != nil {
 			return nil, err
 		}
+		if keep && step.Handler.Type == issueworkflow.HandlerAuthor && assigneeType == issueworkflow.HandlerAgent &&
+			prev.AssigneeType.String == issueworkflow.HandlerAgent {
+			// A Router never stays on an author step (CHE-12075): the resolved
+			// author wins over the kept Router.
+			isRouter := routerAgentSet(ctx, q, prev.WorkspaceID)
+			if isRouter(prev.AssigneeID) && assigneeID.Valid && !isRouter(assigneeID) {
+				keep = false
+			}
+		}
 		if keep {
 			// The step still hands off, to the assignee it found: entering a
 			// step starts that assignee's run, which a plain status move
