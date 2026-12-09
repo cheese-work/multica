@@ -137,6 +137,14 @@ func (h *Handler) moveIssueOnEdgeTxWithRecovery(ctx context.Context, q *db.Queri
 		}, service.IssueTriggerProbe{})
 		willRun = willRun && !handoff.suppressRun
 	}
+	if willRun {
+		if reason, err := h.redundantRoutingRunReason(ctx, q, updated); err != nil {
+			return edgeMove{}, fmt.Errorf("check redundant routing run: %w", err)
+		} else if reason != "" {
+			willRun = false
+			slog.Info("background routing run skipped", "issue_id", uuidToString(updated.ID), "reason", reason)
+		}
+	}
 	// One close check before the run is enqueued (CHE-7671): a clean issue that
 	// enters an auto-close step takes its done edge in this transaction, and one
 	// that waits for its merge starts no run.
