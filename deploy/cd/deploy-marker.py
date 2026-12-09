@@ -2,7 +2,7 @@
 """Host-file deploy suspension marker and audited lift for C00 (CHE-9878, C-10).
 
 The deploy suspension marker lives on the C00 host at `$C00_MARKER_FILE`
-(default `$C00_STATE_DIR/deploy-marker`, mode 0600, single line). Only C00-runner
+(default `$C00_STATE_DIR/deploy-marker`, mode 0600, single line). Only C00 runner
 jobs read or write it; no GitHub App, PAT, or repository-variable write is used
 for deploy state.
 
@@ -15,6 +15,7 @@ Marker values (exact match, never prefix):
 An absent file reads as suspended; an unreadable or malformed file fails closed.
 """
 import datetime as dt
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -22,7 +23,17 @@ import re
 import secrets
 import sys
 
-OWNER = "congvc-dev"
+
+def _load_owner() -> str:
+    path = Path(__file__).with_name("authorize-c00.py")
+    spec = importlib.util.spec_from_file_location("authorize_c00", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return str(module.OWNER)
+
+
+OWNER = _load_owner()
 NONCE_RE = r"[0-9a-f]{32}"
 SHA40_RE = re.compile(r"^[0-9a-f]{40}\Z")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}\Z")

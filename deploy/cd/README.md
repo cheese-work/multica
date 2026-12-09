@@ -963,7 +963,7 @@ without it the first run creates the environment with no wait timer and the
 window is not watched.
 
 Durable suspension state lives on the C00 host at `$C00_MARKER_FILE` (default
-`$C00_STATE_DIR/deploy-marker`, mode `0600`), read and written only by C00-runner
+`$C00_STATE_DIR/deploy-marker`, mode `0600`), read and written only by C00 runner
 jobs through `deploy/cd/deploy-marker.py` (CHE-9878, C-10; no GitHub App, PAT or
 repository-variable write is used for deploy state, while `candidate-preflight`
 keeps its read-only `deploy/cd/pick-api-token.sh` fallback to `GITHUB_TOKEN`).
@@ -977,11 +977,12 @@ suspended; an unreadable or malformed marker fails closed. A failed `deploy`,
 run-history paging and reruns. A manual `workflow_dispatch` from `clear:*` arms
 and restores on confirm; a manual recovery `workflow_dispatch` while suspended
 or absent writes `suspended:*:recovery` and deploys without auto-lifting.
-Lifting a suspension runs the `lift` job of `cd-deploy.yml` (`lift_decision` as
-`<ISSUE-KEY>:<comment-uuid>`, optional `lift_marker`) on `main` (attempt 1) by
-an allowlisted human login: under `cd-deploy-c00` it verifies live route/upstream
-health, running backend/web digests and 40-hex revision before clearing the
-marker, and records ICT timestamps in `lift-evidence.json` and the step summary.
+Lifting a suspension runs the lift steps in the `rollback` job of `cd-deploy.yml`
+(`lift_decision` as `<ISSUE-KEY>:<comment-uuid>`, optional `lift_marker`) on `main`
+(attempt 1) by an allowlisted human login: under `cd-deploy-c00` it verifies live
+route/upstream health, running backend/web digests and 40-hex revision before
+clearing the marker, and records ICT timestamps in `lift-evidence.json` and the
+step summary.
 A failed cutover rolls back by digest inside `cutover.sh`. A failed `readback`, `readback-delay` or `readback-confirm` also starts the `rollback`
 job, under the C00 lock: `rollback-failed-readback.sh` runs `cutover.sh
 rollback` (retained predecessor, no down migration, no restore) and reads back

@@ -49,6 +49,9 @@ def load_module():
     return module
 
 
+OWNER = load_module().OWNER
+
+
 class DeployMarkerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -285,8 +288,8 @@ class DeployMarkerTests(unittest.TestCase):
             env_overrides={
                 "RUN_ID": "202",
                 "RUN_ATTEMPT": "1",
-                "ACTOR": "congvc-dev",
-                "LIFTER": "congvc-dev",
+                "ACTOR": OWNER,
+                "LIFTER": OWNER,
                 "EXTRA_AUTHORIZERS": "",
                 "DECISION": DECISION,
                 "MARKER_EXPECT": standing,
@@ -298,7 +301,7 @@ class DeployMarkerTests(unittest.TestCase):
         self.assertEqual(self.read_disk(), out["marker"])
         ev = json.loads(self.evidence.read_text(encoding="utf-8"))
         self.assertEqual(ev["outcome"], "lifted")
-        self.assertEqual(ev["lifter"], "congvc-dev")
+        self.assertEqual(ev["lifter"], OWNER)
         self.assertEqual(ev["decision_issue"], "CHE-9878")
         self.assertEqual(ev["decision_comment"], "00000000-0000-0000-0000-000000000001")
         self.assertEqual(ev["marker_before"], standing)
@@ -321,8 +324,8 @@ class DeployMarkerTests(unittest.TestCase):
             env_overrides={
                 "RUN_ID": "203",
                 "RUN_ATTEMPT": "1",
-                "ACTOR": "congvc-dev",
-                "LIFTER": "congvc-dev",
+                "ACTOR": OWNER,
+                "LIFTER": OWNER,
                 "DECISION": DECISION,
                 "MARKER_EXPECT": "",
                 "HEALTH_OK": "true",
@@ -343,8 +346,8 @@ class DeployMarkerTests(unittest.TestCase):
         base_env = {
             "RUN_ID": "204",
             "RUN_ATTEMPT": "1",
-            "ACTOR": "congvc-dev",
-            "LIFTER": "congvc-dev",
+            "ACTOR": OWNER,
+            "LIFTER": OWNER,
             "EXTRA_AUTHORIZERS": "ops-helper",
             "DECISION": DECISION,
             "MARKER_EXPECT": "",
@@ -411,10 +414,20 @@ class WorkflowHostMarkerContractTests(unittest.TestCase):
         self.assertIn("secrets.GITHUB_TOKEN", preflight_steps)
 
     def test_c00_jobs_wire_host_marker_and_lift(self):
-        for name in ("deploy", "readback", "readback-confirm", "rollback", "lift"):
+        self.assertNotIn("lift", self.jobs)
+        for name in ("deploy", "readback", "readback-confirm", "rollback"):
             self.assertIn(name, self.jobs)
             self.assertIn("deploy-marker.py", yaml.safe_dump(self.jobs[name]), name)
         self.assertIn("needs.deploy.outputs.decision == 'deploy'", self.jobs["readback"]["if"])
+        rollback = self.jobs["rollback"]
+        self.assertIn("needs.authorize-c00.result == 'success'", rollback["if"])
+        self.assertIn("inputs.lift_decision != ''", rollback["if"])
+        self.assertIn("github.ref == 'refs/heads/main'", rollback["if"])
+        self.assertIn("github.run_attempt == 1", rollback["if"])
+        rollback_step = next(s for s in rollback["steps"] if "rollback-failed-readback.sh" in s.get("run", ""))
+        self.assertIn("inputs.lift_decision == ''", rollback_step["if"])
+        lift_step = next(s for s in rollback["steps"] if "deploy-marker.py lift" in s.get("run", ""))
+        self.assertIn("inputs.lift_decision != ''", lift_step["if"])
 
 
 if __name__ == "__main__":

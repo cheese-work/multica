@@ -4,9 +4,10 @@
 The owner's merge into `main` authorizes a scheduled candidate; suspension is
 enforced on the C00 runner via the host marker file, not derived from GitHub
 Actions run history. A manual deploy or lift dispatch needs an allowlisted
-identity (`congvc-dev` or `C00_DEPLOY_AUTHORIZERS`).
+identity (the repository owner or `C00_DEPLOY_AUTHORIZERS`).
 `gh` is a stub that serves canned API responses; nothing here reaches GitHub.
 """
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,16 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "deploy/cd/authorize-c00.py"
+
+
+def _load_owner():
+    spec = importlib.util.spec_from_file_location("authorize_c00", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.OWNER
+
+
+OWNER = _load_owner()
 REPO = "cheese-work/multica"
 SHA = "a" * 40
 OTHER_SHA = "b" * 40
@@ -266,7 +277,7 @@ class AuthorizeC00Tests(unittest.TestCase):
 
     # -- CHE-9878 / C-10.3: audited lift admission ----------------------------
     def test_lift_dispatch_by_allowlisted_human_admits_lift_and_skips_deploy_chain(self):
-        for actor, extra in [("congvc-dev", ""), ("ops-helper", "ops-helper")]:
+        for actor, extra in [(OWNER, ""), ("ops-helper", "ops-helper")]:
             with self.subTest(actor=actor):
                 code, out, text = self.authorize(
                     "workflow_dispatch",
@@ -281,14 +292,14 @@ class AuthorizeC00Tests(unittest.TestCase):
     def test_lift_dispatch_refuses_bad_actor_bot_rerun_branch_or_mixed_inputs(self):
         cases = {
             "unlisted actor": dict(actor="stranger", lift_decision=VALID_DECISION),
-            "unlisted re-triggering actor": dict(actor="congvc-dev", triggering_actor="stranger", lift_decision=VALID_DECISION),
+            "unlisted re-triggering actor": dict(actor=OWNER, triggering_actor="stranger", lift_decision=VALID_DECISION),
             "bot actor": dict(actor="helper[bot]", extra="helper[bot]", lift_decision=VALID_DECISION),
-            "non-main branch": dict(actor="congvc-dev", lift_decision=VALID_DECISION, ref="refs/heads/feature"),
-            "rerun attempt 2": dict(actor="congvc-dev", lift_decision=VALID_DECISION, attempt="2"),
-            "malformed decision": dict(actor="congvc-dev", lift_decision="CHE-100:not-a-uuid"),
-            "mixed with schedule_backup": dict(actor="congvc-dev", lift_decision=VALID_DECISION, backup="true"),
-            "mixed with candidate_sha": dict(actor="congvc-dev", lift_decision=VALID_DECISION, candidate=SHA),
-            "mixed with manifest_path": dict(actor="congvc-dev", lift_decision=VALID_DECISION, manifest_path="m.json"),
+            "non-main branch": dict(actor=OWNER, lift_decision=VALID_DECISION, ref="refs/heads/feature"),
+            "rerun attempt 2": dict(actor=OWNER, lift_decision=VALID_DECISION, attempt="2"),
+            "malformed decision": dict(actor=OWNER, lift_decision="CHE-100:not-a-uuid"),
+            "mixed with schedule_backup": dict(actor=OWNER, lift_decision=VALID_DECISION, backup="true"),
+            "mixed with candidate_sha": dict(actor=OWNER, lift_decision=VALID_DECISION, candidate=SHA),
+            "mixed with manifest_path": dict(actor=OWNER, lift_decision=VALID_DECISION, manifest_path="m.json"),
         }
         for name, kwargs in cases.items():
             with self.subTest(case=name):

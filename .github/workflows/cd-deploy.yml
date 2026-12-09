@@ -35,7 +35,7 @@ run-name: CD deploy to C00 · ${{ inputs.lift_decision && format('lift ({0})', i
 # 10 seconds on the C00 runner and verifies the journal (one healthy sample for
 # every slot, none failed or missing), `docker events` since T0 and the restart
 # count. Durable suspension lives on the C00 host (`$C00_STATE_DIR/deploy-marker`),
-# read and written only by C00-runner jobs via `deploy/cd/deploy-marker.py`
+# read and written only by C00 runner jobs via `deploy/cd/deploy-marker.py`
 # (CHE-9878, C-10; no GitHub App, PAT or repo-variable write for deploy state).
 # A scheduled deploy arms `clear:*` -> `armed:*` before cutover and restores
 # `clear:*` only after `readback-confirm` passes; a failed `deploy`, `readback`,
@@ -1087,9 +1087,27 @@ jobs:
   # person's decision and is not rolled back.
   # CHE-5144: it runs the workflow revision's cutover.sh and scripts, not the
   # candidate's, for the same reason as readback.
+  # CHE-9878 (C-10.3, C-10.4): on a `lift_decision` workflow_dispatch (main,
+  # attempt 1, after authorize-c00 admits the allowlisted human lifter while
+  # keeping the deploy chain skipped), this job instead verifies live health,
+  # running digests and revision under the C00 lock, clears the host marker, and
+  # uploads lift-evidence.json.
   rollback:
-    needs: [admission, deploy, readback, readback-delay, readback-confirm]
-    if: always() && (needs.readback.result == 'failure' || needs.readback-delay.result == 'failure' || needs.readback-confirm.result == 'failure')
+    needs: [authorize-c00, admission, deploy, readback, readback-delay, readback-confirm]
+    if: >-
+      always() && (
+        needs.readback.result == 'failure'
+        || needs.readback-delay.result == 'failure'
+        || needs.readback-confirm.result == 'failure'
+        || (
+          github.event_name == 'workflow_dispatch'
+          && inputs.lift_decision != ''
+          && inputs.schedule_backup == ''
+          && github.ref == 'refs/heads/main'
+          && github.run_attempt == 1
+          && needs.authorize-c00.result == 'success'
+        )
+      )
     runs-on: [self-hosted, linux, x64, cheese-c00-deploy]
     timeout-minutes: 30
     environment: c00-runtime
@@ -1114,6 +1132,7 @@ jobs:
           package-manager-cache: false
 
       - name: Roll C00 back to the retained predecessor
+        if: github.event_name != 'workflow_dispatch' || inputs.lift_decision == ''
         shell: bash
         env:
           SOURCE_SHA: ${{ needs.admission.outputs.source_sha }}
@@ -1125,7 +1144,7 @@ jobs:
         run: bash deploy/cd/rollback-failed-readback.sh "$SOURCE_SHA"
 
       - name: Suspend C00 deploy marker
-        if: always() && !cancelled() && needs.deploy.outputs.marker != ''
+        if: always() && !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.lift_decision == '') && needs.deploy.outputs.marker != ''
         shell: bash
         env:
           C00_STATE_DIR: ${{ secrets.C00_STATE_DIR }}
@@ -1135,41 +1154,8 @@ jobs:
           REASON: ${{ needs.readback-delay.result == 'failure' && 'readback_delay_failed' || 'rollback' }}
         run: python3 deploy/cd/deploy-marker.py suspend --reason "$REASON" --if-matches
 
-  # CHE-9878 (C-10.3, C-10.4): audited lift of the C00 host suspension marker.
-  # Runs only on main (attempt 1) after authorize-c00 admits an allowlisted
-  # human lifter and a '<ISSUE-KEY>:<comment-uuid>' decision reference. Verifies
-  # live health, running digests and revision under the C00 lock before clearing
-  # the host marker, and uploads lift-evidence.json. No GitHub App, PAT or
-  # repository-variable write takes part.
-  lift:
-    needs: authorize-c00
-    if: >-
-      always() && github.event_name == 'workflow_dispatch' && inputs.lift_decision != ''
-      && inputs.schedule_backup == '' && github.ref == 'refs/heads/main'
-      && github.run_attempt == 1 && needs.authorize-c00.result == 'success'
-    runs-on: [self-hosted, linux, x64, cheese-c00-deploy]
-    timeout-minutes: 10
-    environment: c00-runtime
-    permissions:
-      contents: read
-    concurrency:
-      group: cd-deploy-c00
-      queue: max
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Setup Node
-        uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          package-manager-cache: false
-
       - name: Verify C00 health and lift deploy suspension marker
+        if: github.event_name == 'workflow_dispatch' && inputs.lift_decision != ''
         shell: bash
         env:
           RUN_ID: ${{ github.run_id }}
@@ -1203,7 +1189,7 @@ jobs:
             --evidence lift-evidence.json
 
       - name: Upload lift evidence
-        if: always()
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.lift_decision != ''
         uses: actions/upload-artifact@v7
         with:
           name: cd-lift-evidence-${{ github.run_id }}

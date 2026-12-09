@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deploy and lift entry gate for cd-deploy.yml (CHE-4495, CHE-4582, CHE-9878).
 
-Who may deploy or lift on C00: `congvc-dev` plus the logins in EXTRA_AUTHORIZERS
+Who may deploy or lift on C00: the repository owner (OWNER) plus EXTRA_AUTHORIZERS
 (comma separated; the repository variable C00_DEPLOY_AUTHORIZERS). The owner is
 hard-coded so an empty or edited variable can never lock the owner out or widen
 the owner's own rights.
@@ -11,14 +11,14 @@ deploy authorization only when the owner merged it, so a bot merge into `main`
 builds and stops; it never deploys on its own.
 
 CHE-9878 (C-10): durable suspension state lives on the C00 host
-(`$C00_STATE_DIR/deploy-marker`), read and written by C00-runner jobs rather
+(`$C00_STATE_DIR/deploy-marker`), read and written by C00 runner jobs rather
 than derived from GitHub Actions run history here.
 
 - workflow_dispatch with `lift_decision`: both actor and triggering_actor must
   be allowlisted non-bot logins on `refs/heads/main` (attempt 1), `lift_decision`
   must match `<ISSUE-KEY>:<comment-uuid>`, and no deploy inputs may be combined
   with it. Outputs `authorized=false` so the deploy chain stays skipped while
-  the `lift` job runs on C00.
+  the lift steps in the `rollback` job run on C00.
 - workflow_dispatch (deploy): the triggering actor must be allowed, otherwise
   exit 1 before any C00 step. Outputs `authorized=true` and `candidate_sha`.
 - schedule (and `schedule_backup=true` from `github-actions[bot]`, CHE-5353):
