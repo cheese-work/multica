@@ -204,10 +204,17 @@ IFS= read -r _
 # Raw broker routes, sent straight to the socket this run was given. Each
 # names repo A explicitly, so a missing elevation gate would mint and return
 # 200. An elevated run must get 403 from every route, before and after checkout.
+# Each probe reports "<status>/<reason>". reason=elev means the body is the
+# launch-derived elevation denial; reason=other means a different denial (for
+# example the repo allowlist), which must not satisfy this test on its own.
 raw() {
-  curl -sS --max-time 10 --unix-socket "$MULTICA_BROKER_SOCKET" -o /dev/null \
+  b=$(mktemp)
+  c=$(curl -sS --max-time 10 --unix-socket "$MULTICA_BROKER_SOCKET" -o "$b" \
     -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
-    -H 'X-Multica-Stale-Token: stale' -d '{"repo":"o/a"}' "http://broker$1" 2>/dev/null || echo 000
+    -H 'X-Multica-Stale-Token: stale' -d '{"repo":"o/a"}' "http://broker$1" 2>/dev/null || echo 000)
+  if grep -q 'an elevated run reads through the read proxy' "$b"; then m=elev; else m=other; fi
+  rm -f "$b"
+  printf '%s/%s' "$c" "$m"
 }
 pre_read=$(raw /readtoken)
 pre_cur=$(raw /readtoken/current)
@@ -248,7 +255,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"s1",
 			t.Fatalf("runTask = %+v, %v", res, err)
 		}
 		t.Logf("elevated probes: %s", res.Comment)
-		for _, want := range []string{"pre_read=403", "pre_cur=403", "pre_refresh=403", "checkout_rc=0", "post_read=403", "post_cur=403", "post_refresh=403", "r_sock=present"} {
+		for _, want := range []string{"pre_read=403/elev", "pre_cur=403/elev", "pre_refresh=403/elev", "checkout_rc=0", "post_read=403/elev", "post_cur=403/elev", "post_refresh=403/elev", "r_sock=present"} {
 			if !strings.Contains(res.Comment, want) {
 				t.Fatalf("elevated output %q missing %q", res.Comment, want)
 			}
