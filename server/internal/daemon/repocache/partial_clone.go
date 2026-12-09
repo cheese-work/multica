@@ -2,6 +2,7 @@ package repocache
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -42,12 +43,12 @@ func repairPartialCloneFetchContext(ctx context.Context, barePath string, fetchE
 	if fetchErr == nil || !isPartialCloneContext(ctx, barePath) || !isPromisorError(nil, fetchErr) {
 		return fetchErr
 	}
-	if out, err := runGitCombinedOutputContext(ctx, "-C", barePath, "fetch", "--filter="+partialCloneFilter, "--prune", "origin"); err == nil {
+	if out, err := runRemoteGitCombinedOutputContext(ctx, "-C", barePath, "fetch", "--filter="+partialCloneFilter, "--prune", "origin"); err == nil {
 		return nil
 	} else if !isPromisorError(out, err) {
 		return fetchErr
 	}
-	out, err := runGitCombinedOutputContext(ctx, "-C", barePath, "fetch", "--filter="+partialCloneFilter, "--prune", "--refetch", "origin")
+	out, err := runRemoteGitCombinedOutputContext(ctx, "-C", barePath, "fetch", "--filter="+partialCloneFilter, "--prune", "--refetch", "origin")
 	if err == nil {
 		return nil
 	}
@@ -107,42 +108,64 @@ func syncPartialCloneObjectsContext(barePath, checkoutPath string) error {
 // prunes stale remote-tracking refs in barePath best-effort, and falls back to
 // importing only baseRef when origin is unreachable.
 func fallbackIsolatedPromisorSyncContext(ctx context.Context, barePath, checkoutPath, baseRef string, syncErr error) error {
-	// Prune deleted upstream branches in the bare cache best-effort so later
-	// checkouts do not trip over stale unreferenced promisor refs.
-	_, _ = runGitCombinedOutputContext(ctx, "-C", barePath, "remote", "prune", "origin")
-
-	originArgs := []string{
-		"-C", checkoutPath,
-		"fetch", "--filter=" + partialCloneFilter, "--force", "--prune", "--no-tags",
-		"origin",
-		"+refs/heads/*:refs/remotes/origin/*",
-		"+refs/tags/*:refs/tags/*",
+	originURL, _ := isolatedCheckoutOriginContext(ctx, checkoutPath)
+	if originURL == "" {
+		originURL, _ = isolatedCheckoutOriginContext(ctx, barePath)
 	}
-	if _, err := runGitCombinedOutputContext(ctx, originArgs...); err == nil {
-		// Ensure baseRef itself is resolvable in checkoutPath (for example when
-		// baseRef is a raw commit SHA or non-branch ref).
-		if strings.HasPrefix(baseRef, "refs/remotes/origin/") || strings.HasPrefix(baseRef, "refs/tags/") {
+	errRemoteSyncFailed := errors.New("isolated origin promisor sync failed")
+	remoteErr := withRemoteReadAuth(ctx, RemoteAuthAmbient, nil, originURL, func(authCtx context.Context) error {
+		// Prune deleted upstream branches in the bare cache best-effort so later
+		// checkouts do not trip over stale unreferenced promisor refs.
+		_, _ = runRemoteGitCombinedOutputContext(authCtx, "-C", barePath, "remote", "prune", "origin")
+
+		originArgs := []string{
+			"-C", checkoutPath,
+			"fetch", "--filter=" + partialCloneFilter, "--force", "--prune", "--no-tags",
+			"origin",
+			"+refs/heads/*:refs/remotes/origin/*",
+			"+refs/tags/*:refs/tags/*",
+		}
+		if _, err := runRemoteGitCombinedOutputContext(authCtx, originArgs...); err == nil {
+			// Ensure baseRef itself is resolvable in checkoutPath (for example when
+			// baseRef is a raw commit SHA or non-branch ref).
+			if strings.HasPrefix(baseRef, "refs/remotes/origin/") || strings.HasPrefix(baseRef, "refs/tags/") {
+				if gitRefExistsContext(ctx, checkoutPath, baseRef+"^{commit}") {
+					return nil
+				}
+			}
+			if _, berr := runRemoteGitCombinedOutputContext(authCtx, "-C", checkoutPath, "fetch", "--filter="+partialCloneFilter, "--force", "--no-tags", "origin", baseRef); berr == nil {
+				return nil
+			}
 			if gitRefExistsContext(ctx, checkoutPath, baseRef+"^{commit}") {
 				return nil
 			}
 		}
-		if _, berr := runGitCombinedOutputContext(ctx, "-C", checkoutPath, "fetch", "--filter="+partialCloneFilter, "--force", "--no-tags", "origin", baseRef); berr == nil {
-			return nil
-		}
-		if gitRefExistsContext(ctx, checkoutPath, baseRef+"^{commit}") {
-			return nil
-		}
+		return errRemoteSyncFailed
+	})
+	if remoteErr == nil {
+		return nil
+	}
+	if errors.Is(remoteErr, ErrTokenRevokeFailed) {
+		return remoteErr
 	}
 
 	// Offline / cached-only fallback: import only baseRef from barePath so an
 	// unrelated broken remote-tracking ref in barePath cannot block checkout or
-	// merge-ancestry verification of a cached commit.
+	// merge-ancestry verification of a cached commit. Cannot contact origin and
+	// needs no remote grant.
 	targetSpec := baseRef
 	if strings.HasPrefix(baseRef, "refs/") {
 		targetSpec = baseRef + ":" + baseRef
 	}
-	if _, err := runGitCombinedOutputContext(ctx, "-C", checkoutPath, "fetch", "--force", "--no-tags", barePath, targetSpec); err == nil {
+	offlineFetch := runGitCombinedOutputContext
+	if remoteAuthRequiredFromContext(ctx) {
+		offlineFetch = runGitNoLazyFetchCombinedOutputContext
+	}
+	if _, err := offlineFetch(ctx, "-C", checkoutPath, "fetch", "--force", "--no-tags", barePath, targetSpec); err == nil {
 		return nil
+	}
+	if errors.Is(remoteErr, ErrRemoteAuthUnavailable) {
+		return fmt.Errorf("%w: %w", remoteErr, syncErr)
 	}
 	return syncErr
 }

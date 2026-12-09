@@ -510,18 +510,25 @@ if [ "$1" = "--version" ]; then echo "gh version 2.99.0"; exit 0; fi
 		t.Errorf("egress log missing localhost.localdomain:\n%s", logBuf.String())
 	}
 
-	// Verify scoped mint (1st mint for o/r=42 read perms, plus 1 rejected+revoked
-	// mint for unconfigured repo 99999; 0 mints for write/mixed perms), and
-	// run end revoked every minted token.
+	// Verify scoped mint (repocache clone + pre-checkout fetch for o/r=42 with
+	// contents:read+metadata:read, plus 1 broker o/r=42 read perms mint for gh api,
+	// plus 1 rejected+revoked mint for unconfigured repo 99999; 0 mints for write/mixed perms),
+	// and verify every minted token was revoked.
+	repocacheReadPerms := map[string]string{"contents": "read", "metadata": "read"}
 	mints := gh.Mints()
-	if len(mints) != 2 {
-		t.Fatalf("mints = %d, want 2 (1 valid o/r read + 1 unconfigured repo rejected & revoked): %+v", len(mints), mints)
+	if len(mints) != 4 {
+		t.Fatalf("mints = %d, want 4 (2 repocache o/r read + 1 broker o/r read + 1 unconfigured repo rejected & revoked): %+v", len(mints), mints)
 	}
-	if !slices.Equal(mints[0].RepoIDs, []int64{42}) || !reflect.DeepEqual(mints[0].Perms, gatesuite.ReadPerms) {
-		t.Errorf("mint[0] = %+v, want RepoIDs=[42] Perms=%v", mints[0], gatesuite.ReadPerms)
+	for i := 0; i < 2; i++ {
+		if !slices.Equal(mints[i].RepoIDs, []int64{42}) || !reflect.DeepEqual(mints[i].Perms, repocacheReadPerms) {
+			t.Errorf("mint[%d] = %+v, want RepoIDs=[42] Perms=%v", i, mints[i], repocacheReadPerms)
+		}
 	}
-	if !slices.Equal(mints[1].RepoIDs, []int64{99999}) {
-		t.Errorf("mint[1] = %+v, want RepoIDs=[99999] (revoked unconfigured repo check)", mints[1])
+	if !slices.Equal(mints[2].RepoIDs, []int64{42}) || !reflect.DeepEqual(mints[2].Perms, gatesuite.ReadPerms) {
+		t.Errorf("mint[2] = %+v, want RepoIDs=[42] Perms=%v", mints[2], gatesuite.ReadPerms)
+	}
+	if !slices.Equal(mints[3].RepoIDs, []int64{99999}) {
+		t.Errorf("mint[3] = %+v, want RepoIDs=[99999] (revoked unconfigured repo check)", mints[3])
 	}
 	calls := gh.Calls()
 	if !slices.Contains(calls, "GET /repos/o/r/pulls/1 200") {
@@ -533,7 +540,7 @@ if [ "$1" = "--version" ]; then echo "gh version 2.99.0"; exit 0; fi
 			revokeCount++
 		}
 	}
-	if revokeCount < 2 {
-		t.Errorf("expected at least 2 revocations (1 unconfigured + 1 run-end), got %d in %v", revokeCount, calls)
+	if revokeCount < 4 {
+		t.Errorf("expected at least 4 revocations (2 repocache + 1 unconfigured + 1 run-end), got %d in %v", revokeCount, calls)
 	}
 }
