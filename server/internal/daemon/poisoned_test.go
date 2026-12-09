@@ -405,6 +405,25 @@ func TestClassifyResumeUnsafeTimeout(t *testing.T) {
 			wantReason: FailureReasonCodexSemanticInactivity,
 		},
 		{
+			name:     "codex reconnect-only first turn timeout is not poisoned",
+			provider: "codex",
+			errMsg:   agent.CodexFirstTurnNoProgressMarker + ` after 2m0s: Codex kept reconnecting to the model service and made no progress (last reconnect: Reconnecting... waiting for network; Connection failed: error sending request; codex_version="0.166.0" thread_id="thr-1" turn_id="turn-1" model="gpt-5.4")`,
+			wantOK:   false,
+		},
+		{
+			name:     "codex reconnect-only semantic inactivity timeout is not poisoned",
+			provider: "codex",
+			errMsg:   agent.CodexSemanticInactivityMarker + ` after 10m0s: Codex kept reconnecting to the model service without agent progress (last reconnect: Reconnecting... waiting for network; last activity: item/completed:agentMessage:msg-1; codex_version="0.166.0" thread_id="thr-1" turn_id="turn-1" model="gpt-5.4")`,
+			wantOK:   false,
+		},
+		{
+			name:       "spoofed reconnect text in codex stderr still poisons",
+			provider:   "codex",
+			errMsg:     agent.CodexFirstTurnNoProgressMarker + ` after 1m0s: received turn start but no item, message, tool, turn/completed, or error event; codex stderr: Codex kept reconnecting to the model service`,
+			wantOK:     true,
+			wantReason: FailureReasonCodexSemanticInactivity,
+		},
+		{
 			name:     "codex ordinary timeout remains resumable",
 			provider: "codex",
 			errMsg:   "codex timed out after 30m0s",
@@ -432,6 +451,64 @@ func TestClassifyResumeUnsafeTimeout(t *testing.T) {
 			}
 			if ok && reason != tc.wantReason {
 				t.Fatalf("classifyResumeUnsafeTimeout(%q, %q) reason=%q, want %q", tc.provider, tc.errMsg, reason, tc.wantReason)
+			}
+		})
+	}
+}
+
+func TestClassifyTransientTimeout(t *testing.T) {
+	cases := []struct {
+		name       string
+		provider   string
+		errMsg     string
+		wantOK     bool
+		wantReason string
+	}{
+		{
+			name:       "codex reconnect-only first turn timeout",
+			provider:   "codex",
+			errMsg:     agent.CodexFirstTurnNoProgressMarker + ` after 2m0s: Codex kept reconnecting to the model service and made no progress (last reconnect: Reconnecting... waiting for network)`,
+			wantOK:     true,
+			wantReason: string(taskfailure.ReasonAgentProviderNetwork),
+		},
+		{
+			name:       "codex reconnect-only semantic inactivity timeout",
+			provider:   "codex",
+			errMsg:     agent.CodexSemanticInactivityMarker + ` after 10m0s: Codex kept reconnecting to the model service without agent progress (last reconnect: Reconnecting... waiting for network; last activity: item/completed:agentMessage:msg-1)`,
+			wantOK:     true,
+			wantReason: string(taskfailure.ReasonAgentProviderNetwork),
+		},
+		{
+			name:     "codex non-reconnect first turn timeout is not transient",
+			provider: "codex",
+			errMsg:   agent.CodexFirstTurnNoProgressMarker + ` after 1m0s: received turn start but no item, message, tool, turn/completed, or error event`,
+			wantOK:   false,
+		},
+		{
+			name:     "spoofed reconnect text in codex stderr is not transient",
+			provider: "codex",
+			errMsg:   agent.CodexFirstTurnNoProgressMarker + ` after 1m0s: received turn start but no item, message, tool, turn/completed, or error event; codex stderr: Codex kept reconnecting to the model service`,
+			wantOK:   false,
+		},
+		{
+			name:     "other provider same text is not classified",
+			provider: "claude",
+			errMsg:   agent.CodexFirstTurnNoProgressMarker + ` after 2m0s: Codex kept reconnecting to the model service and made no progress`,
+			wantOK:   false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reason, ok := classifyTransientTimeout(tc.provider, tc.errMsg)
+			if ok != tc.wantOK {
+				t.Fatalf("classifyTransientTimeout(%q, %q) ok=%v, want %v", tc.provider, tc.errMsg, ok, tc.wantOK)
+			}
+			if ok && reason != tc.wantReason {
+				t.Fatalf("classifyTransientTimeout(%q, %q) reason=%q, want %q", tc.provider, tc.errMsg, reason, tc.wantReason)
+			}
+			if ok && service.ResumeUnsafeFailure(reason, tc.errMsg) {
+				t.Fatalf("transient timeout reason %q must remain resume-safe", reason)
 			}
 		})
 	}
