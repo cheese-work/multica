@@ -185,13 +185,17 @@ expect_usage_failure "missing partition name" --partition
 cat >"$BIN_DIR/gotestsum" <<'FAKE'
 #!/usr/bin/env bash
 echo "gotestsum $*" >>"$MULTICA_TEST_GO_CALLS"
-json= rerun=
+json= packages= rerun=
 for arg in "$@"; do
   [ "$prev" = --jsonfile ] && json=$arg
+  [ "$prev" = --packages ] && packages=$arg
   [ "$arg" = -run ] && rerun=1
   prev=$arg
 done
 : >"$json"
+if [ "$packages" = ./cmd/migrate ]; then
+  exit 0
+fi
 if [ -n "$rerun" ]; then
   [ -z "${FAKE_RERUN_NOJSON:-}" ] || { rm -f "$json"; exit 0; }
   for t in ${FAKE_FAIL:-}; do
