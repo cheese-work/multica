@@ -58,7 +58,57 @@ func TestRestrictedHomeClaudeCredentialCopy(t *testing.T) {
 	}
 }
 
+func TestRestrictedHomeStagesClaudeRouterSettingsAndOnboarding(t *testing.T) {
+	user, root := hostHome(t), t.TempDir()
+	putFile(t, filepath.Join(user, ".claude", "settings.json"), `{"env":{"ANTHROPIC_BASE_URL":"https://router.invalid","ANTHROPIC_AUTH_TOKEN":"secret-token"},"disableLoginPrompt":true,"hooks":{"SessionStart":[{"command":"/host/hook"}]},"other":"drop"}`, 0o600)
+	putFile(t, filepath.Join(user, ".claude.json"), `{"hasCompletedOnboarding":true,"oauthAccount":{"email":"private@example.invalid"}}`, 0o600)
+	home, err := prepareRestrictedHome(homeLayout{RootDir: root, UserHome: user, Provider: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	settingsPath := filepath.Join(home, ".claude", "settings.json")
+	fi, err := os.Lstat(settingsPath)
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o400 {
+		t.Fatalf("settings copy: %v %v", fi, err)
+	}
+	settings, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"ANTHROPIC_BASE_URL":"https://router.invalid"`, `"ANTHROPIC_AUTH_TOKEN":"secret-token"`, `"disableLoginPrompt":true`} {
+		if !strings.Contains(string(settings), want) {
+			t.Errorf("settings missing %s", want)
+		}
+	}
+	for _, forbidden := range []string{"/host/hook", "other"} {
+		if strings.Contains(string(settings), forbidden) {
+			t.Errorf("settings retained %q", forbidden)
+		}
+	}
+	claudeJSON := filepath.Join(home, ".claude.json")
+	fi, err = os.Lstat(claudeJSON)
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o400 {
+		t.Fatalf("onboarding copy: %v %v", fi, err)
+	}
+	if b, err := os.ReadFile(claudeJSON); err != nil || !strings.Contains(string(b), `"hasCompletedOnboarding":true`) || strings.Contains(string(b), "private@example.invalid") {
+		t.Fatalf("onboarding content not safely filtered: %s, %v", b, err)
+	}
+}
+
+func TestRestrictedHomeRefusesClaudeSettingsSymlink(t *testing.T) {
+	user, root, outside := hostHome(t), t.TempDir(), t.TempDir()
+	victim := filepath.Join(outside, "settings.json")
+	putFile(t, victim, `{"env":{"ANTHROPIC_AUTH_TOKEN":"secret"}}`, 0o600)
+	if err := os.Symlink(victim, filepath.Join(user, ".claude", "settings.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareRestrictedHome(homeLayout{RootDir: root, UserHome: user, Provider: "claude"}); err == nil {
+		t.Fatal("expected source symlink to be refused")
+	}
+}
+
 func TestRestrictedHomeCodexReplacesSharedSymlink(t *testing.T) {
+	t.Setenv("CODEX_HOME", "")
 	user, root := hostHome(t), t.TempDir()
 	codexHome := filepath.Join(root, "codex-home")
 	if err := os.MkdirAll(codexHome, 0o755); err != nil {
@@ -91,6 +141,38 @@ func TestRestrictedHomeMissingCredentialIsNotAnError(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(home, ".claude", ".credentials.json")); err == nil {
 		t.Error("credential appeared from nothing")
+	}
+}
+
+func TestRestrictedHomeMediatedRunOmitsCredentialAndTemplates(t *testing.T) {
+	user, root, template := hostHome(t), t.TempDir(), t.TempDir()
+	putFile(t, filepath.Join(template, ".claude", "settings.json"), `{"env":{"ANTHROPIC_AUTH_TOKEN":"template-secret"}}`, 0o600)
+	home, err := prepareRestrictedHome(homeLayout{RootDir: root, UserHome: user, Template: template, Provider: "claude", CredentialMediated: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{".claude/.credentials.json", ".claude/settings.json", ".claude.json"} {
+		if _, err := os.Lstat(filepath.Join(home, rel)); err == nil {
+			t.Errorf("mediated HOME contains %s", rel)
+		}
+	}
+}
+
+func TestRestrictedHomeMediatedCodexRemovesTaskAuthLink(t *testing.T) {
+	user, root, codexHome := hostHome(t), t.TempDir(), t.TempDir()
+	sharedAuth := filepath.Join(user, ".codex", "auth.json")
+	if err := os.Symlink(sharedAuth, filepath.Join(codexHome, "auth.json")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := prepareRestrictedHome(homeLayout{RootDir: root, UserHome: user, Provider: "codex", CodexHome: codexHome, CredentialMediated: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(codexHome, "auth.json")); !os.IsNotExist(err) {
+		t.Fatalf("mediated CODEX_HOME retains auth.json: %v", err)
+	}
+	if contents, err := os.ReadFile(sharedAuth); err != nil || string(contents) != "codex-secret" {
+		t.Fatalf("shared OAuth credential changed: %q, %v", contents, err)
 	}
 }
 
@@ -280,6 +362,7 @@ func TestRestrictedHomeCodexUsesCustomSharedHome(t *testing.T) {
 }
 
 func TestRestrictedHomeCodexMissingSourceLeavesNoCredential(t *testing.T) {
+	t.Setenv("CODEX_HOME", "")
 	user, root, custom := hostHome(t), t.TempDir(), t.TempDir() // custom has no auth.json
 	t.Setenv("CODEX_HOME", custom)
 	codexHome := filepath.Join(root, "codex-home")

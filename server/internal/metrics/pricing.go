@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"math"
 	"regexp"
 	"strings"
 )
@@ -62,8 +63,10 @@ var modelPrices = map[string]ModelPrice{
 	// cache shape as 5.6. Long-prompt (>272K) surcharges are per request and
 	// not expressible on an aggregated usage row, same trade-off as Grok.
 	// Standard short-context rates from developers.openai.com/api/docs/models/.
-	// GPT-6.1 Sol and Terra cache at 0.05x input, not GPT-6 Sol's 0.1x.
+	// GPT-6.2 Sol, GPT-6.1 Sol, and GPT-6.1 Terra cache reads cost 0.05x input.
+	// GPT-6 Sol cache reads cost 0.1x input.
 	"openai:gpt-6.1-sol":   {Provider: "openai", Model: "gpt-6.1-sol", InputPerM: 2.00, CacheReadPerM: 0.10, CacheWritePerM: 2.50, OutputPerM: 10.00},
+	"openai:gpt-6.2-sol":   {Provider: "openai", Model: "gpt-6.2-sol", InputPerM: 2.00, CacheReadPerM: 0.10, CacheWritePerM: 2.50, OutputPerM: 10.00},
 	"openai:gpt-6.1-terra": {Provider: "openai", Model: "gpt-6.1-terra", InputPerM: 1.00, CacheReadPerM: 0.05, CacheWritePerM: 1.25, OutputPerM: 5.00},
 	"openai:gpt-6-sol":     {Provider: "openai", Model: "gpt-6-sol", InputPerM: 2.00, CacheReadPerM: 0.20, CacheWritePerM: 2.50, OutputPerM: 10.00},
 	"openai:gpt-6-luna":    {Provider: "openai", Model: "gpt-6-luna", InputPerM: 0.10, CacheReadPerM: 0.01, CacheWritePerM: 0.125, OutputPerM: 0.50},
@@ -75,6 +78,15 @@ var modelPrices = map[string]ModelPrice{
 	"openai:gpt-5.4-mini":  {Provider: "openai", Model: "gpt-5.4-mini", InputPerM: 0.75, CacheReadPerM: 0.075, CacheWritePerM: 0.75, OutputPerM: 4.50},
 	"openai:gpt-5.3-codex": {Provider: "openai", Model: "gpt-5.3-codex", InputPerM: 1.75, CacheReadPerM: 0.175, CacheWritePerM: 1.75, OutputPerM: 14.00},
 	"openai:gpt-5.2-codex": {Provider: "openai", Model: "gpt-5.2-codex", InputPerM: 1.75, CacheReadPerM: 0.175, CacheWritePerM: 1.75, OutputPerM: 14.00},
+	"openai:gpt-5-codex":   {Provider: "openai", Model: "gpt-5-codex", InputPerM: 1.25, CacheReadPerM: 0.125, CacheWritePerM: 1.25, OutputPerM: 10.00},
+	"openai:gpt-5-mini":    {Provider: "openai", Model: "gpt-5-mini", InputPerM: 0.25, CacheReadPerM: 0.025, CacheWritePerM: 0.25, OutputPerM: 2.00},
+	"openai:gpt-5-nano":    {Provider: "openai", Model: "gpt-5-nano", InputPerM: 0.05, CacheReadPerM: 0.005, CacheWritePerM: 0.05, OutputPerM: 0.40},
+	"openai:gpt-5":         {Provider: "openai", Model: "gpt-5", InputPerM: 1.25, CacheReadPerM: 0.125, CacheWritePerM: 1.25, OutputPerM: 10.00},
+	"openai:o3-mini":       {Provider: "openai", Model: "o3-mini", InputPerM: 1.10, CacheReadPerM: 0.55, CacheWritePerM: 1.10, OutputPerM: 4.40},
+	"openai:o3":            {Provider: "openai", Model: "o3", InputPerM: 2.00, CacheReadPerM: 0.50, CacheWritePerM: 2.00, OutputPerM: 8.00},
+	"openai:o4-mini":       {Provider: "openai", Model: "o4-mini", InputPerM: 1.10, CacheReadPerM: 0.275, CacheWritePerM: 1.10, OutputPerM: 4.40},
+	"openai:gpt-4o-mini":   {Provider: "openai", Model: "gpt-4o-mini", InputPerM: 0.15, CacheReadPerM: 0.075, CacheWritePerM: 0.15, OutputPerM: 0.60},
+	"openai:gpt-4o":        {Provider: "openai", Model: "gpt-4o", InputPerM: 2.50, CacheReadPerM: 1.25, CacheWritePerM: 2.50, OutputPerM: 10.00},
 	// Anthropic's Sonnet 5 launch price is $2 / $10 through 2026-08-31. This
 	// static table cannot schedule the published post-intro $3 / $15 change yet,
 	// so keep the intro rate here and update the row when catalog support exists.
@@ -100,6 +112,10 @@ var modelPrices = map[string]ModelPrice{
 	"anthropic:claude-sonnet-4.6": {Provider: "anthropic", Model: "claude-sonnet-4.6", InputPerM: 3.00, CacheReadPerM: 0.30, CacheWritePerM: 3.75, CacheWrite1hPerM: 6.00, OutputPerM: 15.00},
 	"anthropic:claude-sonnet-4.5": {Provider: "anthropic", Model: "claude-sonnet-4.5", InputPerM: 3.00, CacheReadPerM: 0.30, CacheWritePerM: 3.75, CacheWrite1hPerM: 6.00, OutputPerM: 15.00},
 	"anthropic:claude-haiku-4.5":  {Provider: "anthropic", Model: "claude-haiku-4.5", InputPerM: 1.00, CacheReadPerM: 0.10, CacheWritePerM: 1.25, CacheWrite1hPerM: 2.00, OutputPerM: 5.00},
+	"anthropic:claude-opus-4.1":   {Provider: "anthropic", Model: "claude-opus-4.1", InputPerM: 15.00, CacheReadPerM: 1.50, CacheWritePerM: 18.75, CacheWrite1hPerM: 30.00, OutputPerM: 75.00},
+	"anthropic:claude-opus-4":     {Provider: "anthropic", Model: "claude-opus-4", InputPerM: 15.00, CacheReadPerM: 1.50, CacheWritePerM: 18.75, CacheWrite1hPerM: 30.00, OutputPerM: 75.00},
+	"anthropic:claude-sonnet-4":   {Provider: "anthropic", Model: "claude-sonnet-4", InputPerM: 3.00, CacheReadPerM: 0.30, CacheWritePerM: 3.75, CacheWrite1hPerM: 6.00, OutputPerM: 15.00},
+	"anthropic:claude-haiku-3.5":  {Provider: "anthropic", Model: "claude-haiku-3.5", InputPerM: 0.80, CacheReadPerM: 0.08, CacheWritePerM: 1.00, CacheWrite1hPerM: 1.60, OutputPerM: 4.00},
 	"deepseek:v4-pro":             {Provider: "deepseek", Model: "v4-pro", InputPerM: 1.74, CacheReadPerM: 0.0145, CacheWritePerM: 1.74, OutputPerM: 3.48},
 	// DeepSeek Flash: api-docs.deepseek.com/quick_start/pricing/ (2026-10-27).
 	// The English sheet supplies USD; the Chinese sheet lists CNY. Use peak
@@ -112,14 +128,17 @@ var modelPrices = map[string]ModelPrice{
 	// inputs. As with xAI below, use the standard tier; long requests may be
 	// underestimated. Cache writes mirror input for newly cached input tokens,
 	// not an additional write fee (https://platform.minimax.io/docs/api-reference/text-prompt-caching).
+	// MiniMax rows mirror packages/views/runtimes/utils.ts.
 	"minimax:m3":             {Provider: "minimax", Model: "m3", InputPerM: 0.30, CacheReadPerM: 0.06, CacheWritePerM: 0.30, OutputPerM: 1.20},
+	// MiniMax-M3.1-Flash flat list rate (https://platform.minimax.io/docs/pricing/overview).
+	"minimax:m3.1-flash":     {Provider: "minimax", Model: "m3.1-flash", InputPerM: 0.15, CacheReadPerM: 0.015, CacheWritePerM: 0.15, OutputPerM: 0.60},
 	"minimax:m2.7":           {Provider: "minimax", Model: "m2.7", InputPerM: 0.30, CacheReadPerM: 0.06, CacheWritePerM: 0.375, OutputPerM: 1.20},
 	"minimax:m2.7-highspeed": {Provider: "minimax", Model: "m2.7-highspeed", InputPerM: 0.60, CacheReadPerM: 0.06, CacheWritePerM: 0.375, OutputPerM: 2.40},
 	// Google standard token prices: ai.google.dev/gemini-api/docs/pricing
-	// (2026-10-19; Gemini 4 Neon and Hydrogen 2026-11-23). Mirror
-	// packages/views/runtimes/utils.ts.
-	// Argon's intro rate expires 2026-11-30; Flash 3.6/3.8, Robotics and
-	// 3.8 TTS promotions expire 2026-12-31. Update these static rows at expiry.
+	// (2026-10-19; Gemini 4 Neon and Hydrogen 2026-11-23; Gemini 4 Argon and
+	// Carbon 2026-12-01). Mirror packages/views/runtimes/utils.ts.
+	// Flash 3.6/3.8, Robotics and 3.8 TTS promotions expire 2026-12-31.
+	// Update these static rows at expiry.
 	// As documented at ai.google.dev/gemini-api/docs/deprecations, 3.5 Flash
 	// routes to 3.6 and 3.7 routes to 3.8; use the destination's current rate.
 	// Pro estimates use the <=200K prompt tier; Flash/Lite use text/image/video
@@ -130,8 +149,8 @@ var modelPrices = map[string]ModelPrice{
 	// storage cannot be inferred from these token totals.
 	"google:gemini-4-neon":                          {Provider: "google", Model: "gemini-4-neon", InputPerM: 3, CacheReadPerM: 0.15, CacheWritePerM: 3, OutputPerM: 15},
 	"google:gemini-4-hydrogen":                      {Provider: "google", Model: "gemini-4-hydrogen", InputPerM: 1.5, CacheReadPerM: 0.075, CacheWritePerM: 1.5, OutputPerM: 7.5},
-	"google:gemini-4-argon":                         {Provider: "google", Model: "gemini-4-argon", InputPerM: 2, CacheReadPerM: 0.1, CacheWritePerM: 2, OutputPerM: 10},
-	"google:gemini-4-carbon":                        {Provider: "google", Model: "gemini-4-carbon", InputPerM: 2, CacheReadPerM: 0.1, CacheWritePerM: 2, OutputPerM: 10}, // shares Argon's intro rate through 2026-11-30 (checked 2026-11-11)
+	"google:gemini-4-argon":                         {Provider: "google", Model: "gemini-4-argon", InputPerM: 4, CacheReadPerM: 0.2, CacheWritePerM: 4, OutputPerM: 20},
+	"google:gemini-4-carbon":                        {Provider: "google", Model: "gemini-4-carbon", InputPerM: 4, CacheReadPerM: 0.2, CacheWritePerM: 4, OutputPerM: 20}, // post-2026-11-30 standard list rate ($4 / $20, cached $0.20)
 	"google:gemini-3.8-flash":                       {Provider: "google", Model: "gemini-3.8-flash", InputPerM: 0.75, CacheReadPerM: 0.075, CacheWritePerM: 0.75, OutputPerM: 3.75},
 	"google:gemini-3.7-flash":                       {Provider: "google", Model: "gemini-3.7-flash", InputPerM: 0.75, CacheReadPerM: 0.075, CacheWritePerM: 0.75, OutputPerM: 3.75},
 	"google:gemini-3.6-flash":                       {Provider: "google", Model: "gemini-3.6-flash", InputPerM: 0.75, CacheReadPerM: 0.075, CacheWritePerM: 0.75, OutputPerM: 3.75},
@@ -192,14 +211,28 @@ var modelPrices = map[string]ModelPrice{
 	// Moonshot Kimi K3 (platform.kimi.ai/docs/pricing/chat-k3 via models.dev
 	// providers/moonshotai/models/kimi-k3.toml). Moonshot bills no separate
 	// cache write, so CacheWritePerM mirrors Input.
-	"moonshotai:kimi-k3": {Provider: "moonshotai", Model: "kimi-k3", InputPerM: 3.0, CacheReadPerM: 0.30, CacheWritePerM: 3.0, OutputPerM: 15.0},
+	"moonshotai:kimi-k2.6": {Provider: "moonshotai", Model: "kimi-k2.6", InputPerM: 0.95, CacheReadPerM: 0.16, CacheWritePerM: 0.95, OutputPerM: 4.0},
+	"moonshotai:kimi-k3":   {Provider: "moonshotai", Model: "kimi-k3", InputPerM: 3.0, CacheReadPerM: 0.30, CacheWritePerM: 3.0, OutputPerM: 15.0},
 	// Kimi K3.1 Pro (platform.kimi.ai/docs/pricing/chat via models.dev
 	// providers/moonshotai/models/kimi-k3.1-pro.toml, 2026-11-11); default 5m
 	// cache write is 1x Input, like kimi-k3.
 	"moonshotai:kimi-k3.1-pro": {Provider: "moonshotai", Model: "kimi-k3.1-pro", InputPerM: 2.0, CacheReadPerM: 0.20, CacheWritePerM: 2.0, OutputPerM: 10.0},
 	// GLM-5.3 / GLM-5.3-Flash (docs.z.ai/guides/overview/pricing, 2026-11-11); the 5.3 Flash tier is paid.
-	"zai:glm-5.3":       {Provider: "zai", Model: "glm-5.3", InputPerM: 1.4, CacheReadPerM: 0.26, CacheWritePerM: 1.4, OutputPerM: 4.4},
-	"zai:glm-5.3-flash": {Provider: "zai", Model: "glm-5.3-flash", InputPerM: 0.15, CacheReadPerM: 0.03, CacheWritePerM: 0.15, OutputPerM: 0.5},
+	"zai:glm-5.3":        {Provider: "zai", Model: "glm-5.3", InputPerM: 1.4, CacheReadPerM: 0.26, CacheWritePerM: 1.4, OutputPerM: 4.4},
+	"zai:glm-5.3-flash":  {Provider: "zai", Model: "glm-5.3-flash", InputPerM: 0.15, CacheReadPerM: 0.03, CacheWritePerM: 0.15, OutputPerM: 0.5},
+	"zai:glm-5.1":        {Provider: "zai", Model: "glm-5.1", InputPerM: 1.4, CacheReadPerM: 0.26, CacheWritePerM: 1.4, OutputPerM: 4.4},
+	"zai:glm-5":          {Provider: "zai", Model: "glm-5", InputPerM: 1.0, CacheReadPerM: 0.2, CacheWritePerM: 1.0, OutputPerM: 3.2},
+	"zai:glm-5-turbo":    {Provider: "zai", Model: "glm-5-turbo", InputPerM: 1.2, CacheReadPerM: 0.24, CacheWritePerM: 1.2, OutputPerM: 4.0},
+	"zai:glm-4.7":        {Provider: "zai", Model: "glm-4.7", InputPerM: 0.6, CacheReadPerM: 0.11, CacheWritePerM: 0.6, OutputPerM: 2.2},
+	"zai:glm-4.7-flashx": {Provider: "zai", Model: "glm-4.7-flashx", InputPerM: 0.07, CacheReadPerM: 0.01, CacheWritePerM: 0.07, OutputPerM: 0.4},
+	"zai:glm-4.7-flash":  {Provider: "zai", Model: "glm-4.7-flash", InputPerM: 0, CacheReadPerM: 0, CacheWritePerM: 0, OutputPerM: 0},
+	"zai:glm-4.6":        {Provider: "zai", Model: "glm-4.6", InputPerM: 0.6, CacheReadPerM: 0.11, CacheWritePerM: 0.6, OutputPerM: 2.2},
+	"zai:glm-4.5":        {Provider: "zai", Model: "glm-4.5", InputPerM: 0.6, CacheReadPerM: 0.11, CacheWritePerM: 0.6, OutputPerM: 2.2},
+	"zai:glm-4.5-x":      {Provider: "zai", Model: "glm-4.5-x", InputPerM: 2.2, CacheReadPerM: 0.45, CacheWritePerM: 2.2, OutputPerM: 8.9},
+	"zai:glm-4.5-air":    {Provider: "zai", Model: "glm-4.5-air", InputPerM: 0.2, CacheReadPerM: 0.03, CacheWritePerM: 0.2, OutputPerM: 1.1},
+	"zai:glm-4.5-airx":   {Provider: "zai", Model: "glm-4.5-airx", InputPerM: 1.1, CacheReadPerM: 0.22, CacheWritePerM: 1.1, OutputPerM: 4.5},
+	"zai:glm-4.5-flash":  {Provider: "zai", Model: "glm-4.5-flash", InputPerM: 0, CacheReadPerM: 0, CacheWritePerM: 0, OutputPerM: 0},
+	"cursor:cursor":      {Provider: "cursor", Model: "cursor", InputPerM: 3, CacheReadPerM: 0.5, CacheWritePerM: 0, OutputPerM: 15},
 	// Volcengine Ark (ark.cn-beijing.volces.com). `ark-code-latest` is a
 	// rolling alias whose target can be switched in the Volcengine console
 	// (across model families), so it is not a stable model identity; the
@@ -247,6 +280,7 @@ var modelAliasRules = []struct {
 	// as unmapped on both sides rather than silently borrowing a tier here.
 	{regexp.MustCompile(`(^|/|:)gpt-6-astra$`), "openai:gpt-6-astra"},
 	{regexp.MustCompile(`(^|/|:)gpt-6\.1-sol$`), "openai:gpt-6.1-sol"},
+	{regexp.MustCompile(`(^|/|:)gpt-6\.2-sol$`), "openai:gpt-6.2-sol"},
 	{regexp.MustCompile(`(^|/|:)gpt-6\.1-terra$`), "openai:gpt-6.1-terra"},
 	{regexp.MustCompile(`(^|/|:)gpt-6-sol$`), "openai:gpt-6-sol"},
 	{regexp.MustCompile(`(^|/|:)gpt-6-luna$`), "openai:gpt-6-luna"},
@@ -258,6 +292,15 @@ var modelAliasRules = []struct {
 	{regexp.MustCompile(`(^|/|:)gpt-5[.-]4-mini($|[^a-z0-9])`), "openai:gpt-5.4-mini"},
 	{regexp.MustCompile(`(^|/|:)gpt-5[.-]3-codex$`), "openai:gpt-5.3-codex"},
 	{regexp.MustCompile(`(^|/|:)gpt-5[.-]2-codex$`), "openai:gpt-5.2-codex"},
+	{regexp.MustCompile(`(^|/|:)gpt-5-codex(?:-20\d{2}-\d{2}-\d{2}|-20\d{6}|-latest)?$`), "openai:gpt-5-codex"},
+	{regexp.MustCompile(`(^|/|:)gpt-5-mini(?:-20\d{2}-\d{2}-\d{2}|-20\d{6}|-latest)?$`), "openai:gpt-5-mini"},
+	{regexp.MustCompile(`(^|/|:)gpt-5-nano(?:-20\d{2}-\d{2}-\d{2}|-20\d{6}|-latest)?$`), "openai:gpt-5-nano"},
+	{regexp.MustCompile(`(^|/|:)gpt-5(?:-20\d{2}-\d{2}-\d{2}|-20\d{6}|-latest)?$`), "openai:gpt-5"},
+	{regexp.MustCompile(`(^|/|:)o3-mini(?:-20\d{2}-\d{2}-\d{2}|-20\d{6}|-latest)?$`), "openai:o3-mini"},
+	{regexp.MustCompile(`(^|/|:)o3(?:-20\d{2}-\d{2}-\d{2}|-20\d{6}|-latest)?$`), "openai:o3"},
+	{regexp.MustCompile(`(^|/|:)o4-mini(?:-20\d{2}-\d{2}-\d{2}|-20\d{6}|-latest)?$`), "openai:o4-mini"},
+	{regexp.MustCompile(`(^|/|:)gpt-4o-mini(?:-20\d{2}-\d{2}-\d{2}|-20\d{6}|-latest)?$`), "openai:gpt-4o-mini"},
+	{regexp.MustCompile(`(^|/|:)gpt-4o(?:-20\d{2}-\d{2}-\d{2}|-20\d{6}|-latest)?$`), "openai:gpt-4o"},
 	// Sonnet 5.5 halves Sonnet 5's cache-read rate. End both rules at their
 	// own version so later SKUs cannot inherit either tier.
 	{regexp.MustCompile(`claude-sonnet-5[-.]5` + claudeVersionEnd), "anthropic:claude-sonnet-5-5"},
@@ -283,11 +326,16 @@ var modelAliasRules = []struct {
 	{regexp.MustCompile(`claude-sonnet-4[-.]6|claude-4[-.]6-sonnet`), "anthropic:claude-sonnet-4.6"},
 	{regexp.MustCompile(`claude-sonnet-4[-.]5|claude-4[-.]5-sonnet`), "anthropic:claude-sonnet-4.5"},
 	{regexp.MustCompile(`claude-haiku-4[-.]5`), "anthropic:claude-haiku-4.5"},
+	{regexp.MustCompile(`claude-opus-4[-.]1` + claudeVersionEnd), "anthropic:claude-opus-4.1"},
+	{regexp.MustCompile(`claude-opus-4` + claudeVersionEnd), "anthropic:claude-opus-4"},
+	{regexp.MustCompile(`(?:claude-sonnet-4|claude-4-sonnet)` + claudeVersionEnd), "anthropic:claude-sonnet-4"},
+	{regexp.MustCompile(`claude-haiku-3[-.]5` + claudeVersionEnd), "anthropic:claude-haiku-3.5"},
 	// The official Flash name and retired v4 aliases serve V4.1-Flash-1017.
 	// Preserve chat/reasoner's existing Flash routing. Only known spellings
 	// and the 1017 snapshot resolve, matching the frontend's exact keys.
 	{regexp.MustCompile(`(^|/|:)deepseek-(?:flash|v4-flash(?:-vision-exp)?|v4\.1-flash(?:-1017)?|chat|reasoner)$`), "deepseek:v4.1-flash"},
 	{regexp.MustCompile(`deepseek-v4-pro`), "deepseek:v4-pro"},
+	{regexp.MustCompile(`(^|/|:)minimax-m3\.1-flash$`), "minimax:m3.1-flash"},
 	{regexp.MustCompile(`(^|/|:)minimax-m3$`), "minimax:m3"},
 	{regexp.MustCompile(`minimax-m2[.]7.*highspeed|highspeed.*minimax-m2[.]7`), "minimax:m2.7-highspeed"},
 	{regexp.MustCompile(`minimax-m2[.]7`), "minimax:m2.7"},
@@ -346,15 +394,29 @@ var modelAliasRules = []struct {
 	{regexp.MustCompile(`(^|/|:)qwen3[.-]8-max-preview(\[[^\]]+\])?$`), "alibaba:qwen3.8-max-preview"},
 	// Kimi K3. Anchored so the distinct CodeBuddy SKU `kimi-k3-1` stays
 	// unmapped; `kimi-code/k3` (Kimi Code CLI) resolves via the `/k3$` form.
+	{regexp.MustCompile(`(^|/|:)kimi-k2\.6$`), "moonshotai:kimi-k2.6"},
 	{regexp.MustCompile(`(^|/|:)kimi-k3$`), "moonshotai:kimi-k3"},
 	{regexp.MustCompile(`(^|/|:)k3$`), "moonshotai:kimi-k3"},
 	// Kimi K3.1 Pro. Anchored so CodeBuddy's `kimi-k3-1` and the highspeed
 	// SKU stay unmapped; `kimi-code/k3.1-pro` resolves via the `/k3.1-pro$` form.
 	{regexp.MustCompile(`(^|/|:)kimi-k3\.1-pro$`), "moonshotai:kimi-k3.1-pro"},
 	{regexp.MustCompile(`(^|/|:)k3\.1-pro$`), "moonshotai:kimi-k3.1-pro"},
-	// Zhipu GLM-5.3. Anchored so unknown suffixed variants stay unmapped.
+	// Zhipu GLM-5.3 and earlier GLM rows. Anchored so unknown suffixed variants stay unmapped.
 	{regexp.MustCompile(`(^|/|:)glm-5\.3$`), "zai:glm-5.3"},
 	{regexp.MustCompile(`(^|/|:)glm-5\.3-flash$`), "zai:glm-5.3-flash"},
+	{regexp.MustCompile(`(^|/|:)glm-5\.1$`), "zai:glm-5.1"},
+	{regexp.MustCompile(`(^|/|:)glm-5-turbo$`), "zai:glm-5-turbo"},
+	{regexp.MustCompile(`(^|/|:)glm-5$`), "zai:glm-5"},
+	{regexp.MustCompile(`(^|/|:)glm-4\.7-flashx$`), "zai:glm-4.7-flashx"},
+	{regexp.MustCompile(`(^|/|:)glm-4\.7-flash$`), "zai:glm-4.7-flash"},
+	{regexp.MustCompile(`(^|/|:)glm-4\.7$`), "zai:glm-4.7"},
+	{regexp.MustCompile(`(^|/|:)glm-4\.6$`), "zai:glm-4.6"},
+	{regexp.MustCompile(`(^|/|:)glm-4\.5-airx$`), "zai:glm-4.5-airx"},
+	{regexp.MustCompile(`(^|/|:)glm-4\.5-air$`), "zai:glm-4.5-air"},
+	{regexp.MustCompile(`(^|/|:)glm-4\.5-flash$`), "zai:glm-4.5-flash"},
+	{regexp.MustCompile(`(^|/|:)glm-4\.5-x$`), "zai:glm-4.5-x"},
+	{regexp.MustCompile(`(^|/|:)glm-4\.5$`), "zai:glm-4.5"},
+	{regexp.MustCompile(`^cursor$`), "cursor:cursor"},
 	// Volcengine Ark `ark-code-latest` is deliberately absent: it is a
 	// console-switchable rolling alias across model families, not a stable
 	// model identity, so it stays unmapped.
@@ -489,4 +551,214 @@ func tokenCostUSD(tokens int64, pricePerM float64) float64 {
 		return 0
 	}
 	return float64(tokens) * pricePerM / 1_000_000
+}
+
+// ContextTier names an explicit per-request prompt context tier. Cumulative
+// per-run token totals sum across turns and must NEVER be used to infer a
+// request-level context tier.
+type ContextTier string
+
+const (
+	ContextTierUnknown  ContextTier = ""
+	ContextTierStandard ContextTier = "standard"
+	ContextTierOver200K ContextTier = "over_200k"
+)
+
+// CostBasis records how a usage row's USD figure was derived.
+type CostBasis string
+
+const (
+	CostBasisReconciled CostBasis = "reconciled"
+	CostBasisEstimated  CostBasis = "estimated"
+	CostBasisIncomplete CostBasis = "incomplete"
+)
+
+// ValidCostBasis reports whether s is one of the persisted cost_basis values.
+func ValidCostBasis(s string) bool {
+	switch CostBasis(s) {
+	case CostBasisReconciled, CostBasisEstimated, CostBasisIncomplete:
+		return true
+	default:
+		return false
+	}
+}
+
+// modelLongContextPrices holds >200K-prompt tier rates keyed by
+// `Provider + ":" + Model`, mirroring `over200k` in
+// packages/core/runtimes/pricing.ts.
+var modelLongContextPrices = map[string]ModelPrice{
+	"google:gemini-4-neon":                      {Provider: "google", Model: "gemini-4-neon", InputPerM: 6, CacheReadPerM: 0.3, CacheWritePerM: 6, OutputPerM: 22.5},
+	"google:gemini-4-hydrogen":                  {Provider: "google", Model: "gemini-4-hydrogen", InputPerM: 3, CacheReadPerM: 0.15, CacheWritePerM: 3, OutputPerM: 11.25},
+	"google:gemini-4-argon":                     {Provider: "google", Model: "gemini-4-argon", InputPerM: 8, CacheReadPerM: 0.4, CacheWritePerM: 8, OutputPerM: 30},
+	"google:gemini-4-carbon":                    {Provider: "google", Model: "gemini-4-carbon", InputPerM: 8, CacheReadPerM: 0.4, CacheWritePerM: 8, OutputPerM: 30},
+	"google:gemini-3.1-pro":                     {Provider: "google", Model: "gemini-3.1-pro", InputPerM: 4, CacheReadPerM: 0.4, CacheWritePerM: 4, OutputPerM: 18},
+	"google:gemini-3.1-pro-preview":             {Provider: "google", Model: "gemini-3.1-pro-preview", InputPerM: 4, CacheReadPerM: 0.4, CacheWritePerM: 4, OutputPerM: 18},
+	"google:gemini-3.1-pro-preview-customtools": {Provider: "google", Model: "gemini-3.1-pro-preview-customtools", InputPerM: 4, CacheReadPerM: 0.4, CacheWritePerM: 4, OutputPerM: 18},
+	"google:gemini-2.5-pro":                     {Provider: "google", Model: "gemini-2.5-pro", InputPerM: 2.5, CacheReadPerM: 0.25, CacheWritePerM: 2.5, OutputPerM: 15},
+}
+
+// unverifiedRateModels marks SKUs whose billing factor has not yet been
+// reconciled within parity tolerance; their estimates remain lower/provisional
+// bounds with cost_basis=incomplete until verified.
+var unverifiedRateModels = map[string]bool{
+	"google:gemini-4-neon": true,
+}
+
+func modelPriceKey(p ModelPrice) string {
+	return p.Provider + ":" + p.Model
+}
+
+// HasContextTierPricing reports whether p has a distinct >200K context tier.
+func HasContextTierPricing(p ModelPrice) bool {
+	_, ok := modelLongContextPrices[modelPriceKey(p)]
+	return ok
+}
+
+// IsModelRateUnverified reports whether p's rate awaits billing-factor verification.
+func IsModelRateUnverified(p ModelPrice) bool {
+	return unverifiedRateModels[modelPriceKey(p)]
+}
+
+// PriceForRuntimeModelWithTier resolves the rate row for (provider, model) and
+// applies the >200K tier when explicitly requested. Unknown or standard tier
+// returns the base <=200K row; tier is never inferred from token counts.
+func PriceForRuntimeModelWithTier(provider, model string, tier ContextTier) (ModelPrice, bool) {
+	base, ok := PriceForRuntimeModel(provider, model)
+	if !ok {
+		return ModelPrice{}, false
+	}
+	if tier == ContextTierOver200K {
+		if over, hasOver := modelLongContextPrices[modelPriceKey(base)]; hasOver {
+			return over, true
+		}
+	}
+	return base, true
+}
+
+// USDToTicks converts a USD estimate to whole 1e-10 USD ticks.
+func USDToTicks(usd float64) int64 {
+	if usd <= 0 {
+		return 0
+	}
+	return int64(math.Round(usd * float64(CostUSDTicksPerUSD)))
+}
+
+// TicksToUSD converts 1e-10 USD ticks to float64 USD.
+func TicksToUSD(ticks int64) float64 {
+	return float64(ticks) / float64(CostUSDTicksPerUSD)
+}
+
+// UsageCostInput carries the raw signals for one usage slice.
+type UsageCostInput struct {
+	Provider           string
+	Model              string
+	InputTokens        int64
+	OutputTokens       int64
+	CacheReadTokens    int64
+	CacheWriteTokens   int64
+	CacheWrite1hTokens *int64
+	CostUSDTicks       *int64
+	ContextTier        ContextTier
+	Snapshot           bool
+}
+
+// UsageCostEvaluation holds the resolved cost provenance for one usage slice.
+// CostUSDEstTicks and TotalUSDTicks are nil when the model is unmapped and no
+// provider cost was reported, so unknown cost is never conflated with $0.
+type UsageCostEvaluation struct {
+	Priced          bool
+	CostUSDTicks    *int64
+	CostUSDEstTicks *int64
+	TotalUSDTicks   *int64
+	CostBasis       CostBasis
+}
+
+// EvaluateUsageCost derives estimated USD ticks and cost_basis without
+// overwriting provider-reported ticks or inferring request-level context tiers.
+func EvaluateUsageCost(in UsageCostInput) UsageCostEvaluation {
+	if in.CostUSDTicks != nil && *in.CostUSDTicks > 0 {
+		reported := *in.CostUSDTicks
+		basis := CostBasisReconciled
+		if in.Snapshot {
+			basis = CostBasisIncomplete
+		}
+		return UsageCostEvaluation{
+			Priced:        true,
+			CostUSDTicks:  &reported,
+			TotalUSDTicks: &reported,
+			CostBasis:     basis,
+		}
+	}
+
+	tierValid := in.ContextTier == ContextTierUnknown || in.ContextTier == ContextTierStandard || in.ContextTier == ContextTierOver200K
+	effectiveTier := in.ContextTier
+	if !tierValid {
+		effectiveTier = ContextTierUnknown
+	}
+
+	basePrice, ok := PriceForRuntimeModel(in.Provider, in.Model)
+	if !ok {
+		return UsageCostEvaluation{
+			Priced:    false,
+			CostBasis: CostBasisIncomplete,
+		}
+	}
+	effectivePrice, _ := PriceForRuntimeModelWithTier(in.Provider, in.Model, effectiveTier)
+	estTicks := USDToTicks(effectivePrice.EstimateUSD(
+		in.InputTokens,
+		in.OutputTokens,
+		in.CacheReadTokens,
+		in.CacheWriteTokens,
+		in.CacheWrite1hTokens,
+	))
+
+	basis := CostBasisEstimated
+	hasTokens := in.InputTokens > 0 || in.OutputTokens > 0 || in.CacheReadTokens > 0 || in.CacheWriteTokens > 0
+	switch {
+	case in.Snapshot:
+		basis = CostBasisIncomplete
+	case !tierValid:
+		basis = CostBasisIncomplete
+	case IsModelRateUnverified(basePrice) && hasTokens:
+		basis = CostBasisIncomplete
+	case HasContextTierPricing(basePrice) && in.ContextTier == ContextTierUnknown && hasTokens:
+		basis = CostBasisIncomplete
+	case basePrice.CacheWrite1hPerM > 0 && in.CacheWriteTokens > 0 && in.CacheWrite1hTokens == nil:
+		basis = CostBasisIncomplete
+	}
+
+	return UsageCostEvaluation{
+		Priced:          true,
+		CostUSDEstTicks: &estTicks,
+		TotalUSDTicks:   &estTicks,
+		CostBasis:       basis,
+	}
+}
+
+// MergeCostBasis folds per-row cost_basis values into a single aggregate basis.
+// Any incomplete row makes the aggregate incomplete; all reconciled stays
+// reconciled; a mix of reconciled and estimated (with zero incomplete) is estimated.
+func MergeCostBasis(bases []CostBasis, hasUnreported bool) CostBasis {
+	if hasUnreported {
+		return CostBasisIncomplete
+	}
+	if len(bases) == 0 {
+		return CostBasisReconciled
+	}
+	hasEstimated := false
+	for _, b := range bases {
+		switch b {
+		case CostBasisIncomplete:
+			return CostBasisIncomplete
+		case CostBasisEstimated:
+			hasEstimated = true
+		case CostBasisReconciled:
+		default:
+			return CostBasisIncomplete
+		}
+	}
+	if hasEstimated {
+		return CostBasisEstimated
+	}
+	return CostBasisReconciled
 }

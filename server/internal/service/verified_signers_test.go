@@ -89,6 +89,26 @@ func TestVerifiedSignersTwoAgentsAreTwoSigners(t *testing.T) {
 	}
 }
 
+func TestVerifiedSignersAcceptsAuthenticatedMultilinePASS(t *testing.T) {
+	m := passFixture(t)
+	signer := m.signer(t, "sol", "gpt-6.1-sol")
+	var name string
+	if err := m.f.Pool.QueryRow(context.Background(), "SELECT name FROM agent WHERE id=$1", signer).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	content := fmt.Sprintf("Verdict: PASS (code review)\nReviewer: %s (OpenAI)\nReviewed head: a\nSigned: 2026-12-04 12:04 ICT", name)
+	m.say(t, "agent", signer, content, m.clock.Add(-time.Hour))
+	m.wantSigners(t, signer)
+}
+
+func TestVerifiedSignersRejectsMultilinePASSWithWrongReviewer(t *testing.T) {
+	m := passFixture(t)
+	signer := m.signer(t, "sol", "gpt-6.1-sol")
+	content := "Verdict: PASS\nReviewer: another-agent\nReviewed head: a\nSigned: 2026-12-04 12:04 ICT"
+	m.say(t, "agent", signer, content, m.clock.Add(-time.Hour))
+	m.wantSigners(t)
+}
+
 func TestVerifiedSignersEditedPassDoesNotCount(t *testing.T) {
 	m := passFixture(t)
 	id := m.say(t, "agent", m.signer(t, "terra", "gpt-6.1-terra"), verdictBy("PASS", "a", "reviewer-one"), m.clock.Add(-2*time.Hour))

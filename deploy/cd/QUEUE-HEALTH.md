@@ -1,9 +1,19 @@
 # C00 deployment queue health
 
-`queue-watch.yml` (with the merge queue alarm) runs a read-only alarm on a GitHub-hosted runner every
-15 minutes (GitHub schedules can be delayed) and on manual dispatch. It has
-no deploy concurrency group, production environment, C00 secrets, or write
-permissions. A queue cannot hide its own failure behind its unavailable runner.
+`cd-freshness-watch.yml` runs the read-only `cd-queue-alarm` job in parallel on a
+GitHub-hosted runner (without `needs` on `freshness-alarm`, no deploy concurrency
+group, no production environment, no C00 secrets, and job-local read-only
+permissions). It follows the focused 12/day alarm schedule:
+
+- `18,48 5,6,17,18 * * *` (including `+31m` after the `05:17` / `17:17` UTC
+  scheduled deploy slots at `05:48` / `17:48` UTC for slot-queued jobs)
+- `48 1,13 * * *`
+- `18 10,22 * * *`
+
+Maximum nominal gap between alarm samples is 3.5 hours (210 minutes) in
+off-window hours. Manual queue detection worst-case latency approaches ~4 hours
+plus any GitHub schedule trigger delay (GitHub schedules can be delayed). A queue
+cannot hide its own failure behind an unavailable self-hosted runner.
 
 A current-attempt `deploy` job in `queued`, `pending`, or `waiting` for at least
 30 minutes fails the alarm with the exact job URL. Age starts at job creation

@@ -108,8 +108,8 @@ describe("ChatMessageList — decision cards", () => {
     renderList({ messages: [{ ...message("ask", { role: "assistant", message_kind: "decision_request" }), decision_request: requestCard }] });
     const region = screen.getByRole("region", { name: "Decision request: Open" });
     expect(region).toHaveTextContent(requestCard.ask);
-    expect(screen.getByRole("link", { name: "CHE-2088" })).toHaveAttribute("href", "/acme/issues/issue-1");
-    expect(screen.getByRole("link", { name: "Source comment" })).toHaveAttribute("href", "/acme/issues/issue-1#comment-source-1");
+    expect(screen.getByRole("link", { name: "CHE-2088" })).toHaveAttribute("href", "/acme/issues/CHE-2088");
+    expect(screen.getByRole("link", { name: "Source comment" })).toHaveAttribute("href", "/acme/issues/CHE-2088#comment-source-1");
     expect(region).toHaveTextContent("12:00 ICT");
   });
 

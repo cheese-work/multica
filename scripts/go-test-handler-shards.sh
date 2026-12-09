@@ -2,7 +2,8 @@
 # CHE-2418 B1: internal/handler is one package, so `go test -p 4` ran it in a
 # single process (392 s under -race, the floor of the backend Test step). Build
 # its test binary once, then run it as MULTICA_HANDLER_SHARDS processes (default
-# 3), each taking every Nth top-level test and, via go-test-db-exec.sh, its own
+# 5, keeping each shard's -test.run regex under Linux MAX_ARG_STRLEN 128 KiB),
+# each taking every Nth top-level test and, via go-test-db-exec.sh, its own
 # cloned database. Same runner, same cores: the package just stops being serial.
 # CHE-4268: MULTICA_HANDLER_SHARD_INDEX=N (0-based) runs only shard N, so CI can
 # give each shard its own runner; every job still computes the same split.
@@ -15,7 +16,7 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 GUARD_SCRIPT="$SCRIPT_DIR/go-test-with-agent-cli-guard.sh"
 EXEC_WRAPPER=${MULTICA_TEST_EXEC:-$SCRIPT_DIR/go-test-db-exec.sh}
-shards=${MULTICA_HANDLER_SHARDS:-3}
+shards=${MULTICA_HANDLER_SHARDS:-5}
 package_dir="$REPO_ROOT/server/internal/handler"
 
 case $shards in
@@ -62,8 +63,8 @@ fi
 verbose=()
 case " ${GOFLAGS:-} " in *" -v "*) verbose=(-test.v) ;; esac
 
-# CHE-4270: in merge_group (MULTICA_TEST_RERUN_FAILS=1) failed tests rerun once
-# so a flake does not eject the PR from the queue, but only on a job-wide
+# CHE-4270 / CHE-11407: on main push (MULTICA_TEST_RERUN_FAILS=1) failed tests rerun once
+# so a single flake does not fail main CI, but only on a job-wide
 # decision: this script publishes its first-pass failures (plan lines
 # `internal/handler\t<root>\t<leaf>`, one per failed leaf test, or `!` for a panic, a timeout, a data race or a
 # failure with no test name, which a rerun proves nothing about) in

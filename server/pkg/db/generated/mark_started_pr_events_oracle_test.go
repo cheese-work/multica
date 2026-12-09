@@ -112,3 +112,94 @@ func TestMarkStartedPREventsDeliveredExaminesBoundedRows(t *testing.T) {
 		t.Errorf("control examined %d rows, want more than %d: the oracle does not separate an index from a scan", controlWork.rowsExamined, 10*oracleMaxRowsExamined)
 	}
 }
+
+func TestMarkStartedLegacyNullReceiptsUsePartialIndex(t *testing.T) {
+	ctx, tx := oracleTx(t)
+	ws := seedMarkStartedOracle(ctx, t, tx)
+	// Both legacy kinds share the head of pending events; an unfiltered head
+	// index must visit every unassigned receipt before it can reject it.
+	if _, err := tx.Exec(ctx, `UPDATE issue_pr_event SET kind='conflict' WHERE workspace_id=$1 AND id IN (SELECT id FROM issue_pr_event WHERE workspace_id=$1 LIMIT 100)`, ws); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO issue_wakeup_receipt (id, wakeup_id, revision, event_key, event_type, payload, processed_at)
+		SELECT gen_random_uuid(), w.id, 1, 'null-' || k,
+		 CASE WHEN w.system_rule='pr_checks_failed' THEN 'pr.checks_failed' ELSE 'pr.mergeability' END,
+		 jsonb_build_object('head_sha','h1','repo_owner','acme','repo_name','widget','pr_number','1','merge_state','DIRTY','base_sha','b'), now()
+		FROM issue_wakeup w, generate_series(1, 250) k WHERE w.workspace_id=$1`, ws); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `ANALYZE issue_wakeup_receipt`); err != nil {
+		t.Fatal(err)
+	}
+	indexed, _, err := explainOracle(ctx, tx, markStartedPREventsDelivered, []string{ws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if indexed.rowsExamined > oracleMaxRowsExamined || indexed.buffers > oracleMaxBuffers {
+		t.Fatalf("indexed: rows=%d buffers=%d, limits=%d/%d", indexed.rowsExamined, indexed.buffers, oracleMaxRowsExamined, oracleMaxBuffers)
+	}
+	if _, err := tx.Exec(ctx, `DROP INDEX idx_issue_wakeup_receipt_started_legacy_pr`); err != nil {
+		t.Fatal(err)
+	}
+	control, _, err := explainOracle(ctx, tx, markStartedPREventsDelivered, []string{ws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("indexed rows=%d buffers=%d; without index rows=%d buffers=%d", indexed.rowsExamined, indexed.buffers, control.rowsExamined, control.buffers)
+	if control.rowsExamined <= oracleMaxRowsExamined && control.buffers <= oracleMaxBuffers {
+		t.Fatal("negative control did not exceed a work bound")
+	}
+}
+
+// CHE-11953: Arm 3 of MarkStartedPREventsDelivered looks up pr.mergeability
+// receipts with merge_state='DIRTY' and task_id IS NOT NULL. When a wakeup
+// holds many non-DIRTY pr.mergeability receipts (CLEAN/UNKNOWN/BLOCKED) on the
+// same head_sha, idx_issue_wakeup_receipt_started_legacy_pr includes all of
+// them, forcing heap fetches to filter merge_state. The DIRTY partial index
+// excludes non-DIRTY receipts from the index altogether.
+func TestMarkStartedDirtyMergeabilityUsesPartialIndex(t *testing.T) {
+	ctx, tx := oracleTx(t)
+	ws := seedMarkStartedOracle(ctx, t, tx)
+	if _, err := tx.Exec(ctx, `UPDATE issue_pr_event SET kind='conflict' WHERE workspace_id=$1`, ws); err != nil {
+		t.Fatal(err)
+	}
+	// 100 non-DIRTY pr.mergeability receipts per pr_needs_attention wakeup on the
+	// matching head_sha (20,000 total) with started task_id.
+	if _, err := tx.Exec(ctx, `INSERT INTO issue_wakeup_receipt (id, wakeup_id, revision, event_key, event_type, payload, task_id, processed_at)
+		SELECT gen_random_uuid(), w.id, 1, 'clean-' || k, 'pr.mergeability',
+		       jsonb_build_object('head_sha','h1','repo_owner','acme','repo_name','widget','pr_number','1','merge_state','CLEAN','base_sha','b'),
+		       (SELECT id FROM oracle_task), now()
+		FROM issue_wakeup w, generate_series(1, 100) k
+		WHERE w.workspace_id=$1 AND w.system_rule='pr_needs_attention'`, ws); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `ANALYZE issue_wakeup_receipt`); err != nil {
+		t.Fatal(err)
+	}
+
+	plan := plainPlan(ctx, t, tx, markStartedPREventsDelivered)
+	if !strings.Contains(plan, "idx_issue_wakeup_receipt_started_dirty_mergeability") {
+		t.Fatalf("plan does not use idx_issue_wakeup_receipt_started_dirty_mergeability:\n%s", plan)
+	}
+
+	indexed, _, err := explainOracle(ctx, tx, markStartedPREventsDelivered, []string{ws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if indexed.rowsExamined > oracleMaxRowsExamined || indexed.buffers > oracleMaxBuffers {
+		t.Fatalf("indexed: rows=%d buffers=%d, limits=%d/%d", indexed.rowsExamined, indexed.buffers, oracleMaxRowsExamined, oracleMaxBuffers)
+	}
+
+	if _, err := tx.Exec(ctx, `DROP INDEX idx_issue_wakeup_receipt_started_dirty_mergeability`); err != nil {
+		t.Fatal(err)
+	}
+	control, _, err := explainOracle(ctx, tx, markStartedPREventsDelivered, []string{ws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("DIRTY partial index: rows=%d buffers=%d; without DIRTY index: rows=%d buffers=%d",
+		indexed.rowsExamined, indexed.buffers, control.rowsExamined, control.buffers)
+	if control.rowsExamined <= oracleMaxRowsExamined && control.buffers <= oracleMaxBuffers {
+		t.Fatal("negative control without DIRTY partial index did not exceed a work bound")
+	}
+}

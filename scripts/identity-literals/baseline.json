@@ -2,18 +2,6 @@
   "apps/web/features/landing/components/provider-marks.tsx": {
     "person-name": 1
   },
-  "apps/web/features/landing/i18n/en.ts": {
-    "person-name": 38
-  },
-  "apps/web/features/landing/i18n/ja.ts": {
-    "person-name": 33
-  },
-  "apps/web/features/landing/i18n/ko.ts": {
-    "person-name": 33
-  },
-  "apps/web/features/landing/i18n/zh.ts": {
-    "person-name": 38
-  },
   "apps/web/features/landing/site/demo/mock-kit.tsx": {
     "person-name": 1
   },
@@ -123,12 +111,6 @@
     "person-name": 4
   },
   "server/pkg/agent/hermes_gateway_windows.go": {
-    "person-name": 1
-  },
-  "server/pkg/db/generated/step_watchdog.sql.go": {
-    "person-name": 1
-  },
-  "server/pkg/db/queries/step_watchdog.sql": {
     "person-name": 1
   }
 }

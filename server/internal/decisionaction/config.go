@@ -56,24 +56,32 @@ var configFields = []string{
 	// Dedicated identities (CHE-4462 E0a): none is a settings key, so the generic
 	// patch still refuses routing_agent and delegated_governed_writes.
 	"workspace.routing_agent", "workspace.delegated_writes", "agent.skills",
+	ConfigBatchDeleteField, AgentSkillsTrimBatchField,
 }
 
 // SettingsField is the field a workspace settings patch writes.
 const SettingsField = "workspace.settings"
+
+// ConfigBatchDeleteField is the config-change field name for ConfigBatchDelete.
+const ConfigBatchDeleteField = "config.batch_delete"
+
+// AgentSkillsTrimBatchField is the config-change field name for AgentSkillsTrimBatch.
+const AgentSkillsTrimBatchField = "agent.skills_trim_batch"
 
 // settingsKeys is the allow table of plain operational workspace settings keys
 // (CHE-3474). A key not listed is refused: the delegation setting, the decision
 // gates, reviewer identity, merge switches, redaction, server-stamped keys and
 // any key not yet written stay out.
 var settingsKeys = []string{
-	"compact_prompt", "auto_compact", "idle_started_guard", "wakeups_paused",
+	"compact_prompt", "auto_compact", "idle_started_guard", "step_watchdog", "wakeups_paused",
 	"github_auto_link_prs_enabled", "github_pr_sidebar_enabled", "co_authored_by_enabled", "commit_author_app",
+	"load_smoothing_ceiling_enabled",
 	"github_wake_on_pr_merge", "github_wake_on_ci_failure", "github_wake_on_ci_success", "github_wake_on_pr_attention",
 	"pr_event_capture", "system_wakeup_child_done", "system_wakeup_child_done_instruction",
 	"agent_comment_wake_policy_enabled", "mermaid_orientation",
 	"provider_breaker_max_hold_seconds", "guard_policy", "ask_guard_mode", "reversible_ask_guard", "owner_script_guard", "decision_ask_park", "held_setting_ask_mode", "agent_cannot_do_mode", "agent_cannot_do", "decision_card_lint_mode", "decision_card_thread", "design_card_guard",
-	"auto_close", "blocked_run_skip", "run_guard", "run_budget", "wakeup_live_join",
-	"workflow_by_type", "capability_routing", "agent_role_scope", "review_independence",
+	"auto_close", "auto_advance_in_review", "merged_auto_close", "blocked_run_skip", "run_guard", "run_guards", "run_budget", "wakeup_live_join", "member_owned_sweep",
+	"workflow_by_type", "capability_routing", "agent_role_scope", "review_independence", "workflow_failover",
 	"intake_hold", "quick_first", "quick_create_discovery", "decision_server_actions", "standing_answers",
 	"merge_queue_dequeue_routing", "merge_queue_actor_bindings", "merge_queue_watch_issue",
 }
@@ -131,7 +139,7 @@ func WorkflowDigest(workflowID string, steps json.RawMessage) (string, error) {
 }
 
 // ModeSettingKeys are the settings whose value is exactly {"mode": "off"|"warn"|"block"}.
-var ModeSettingKeys = []string{"auto_close", "blocked_run_skip", "run_guard", "run_budget", "wakeup_live_join"}
+var ModeSettingKeys = []string{"auto_close", "auto_advance_in_review", "merged_auto_close", "blocked_run_skip", "run_guard", "run_budget", "wakeup_live_join"}
 
 // ValidateModeSetting checks a non-null value of a ModeSettingKeys key: an
 // object holding exactly a mode of off, warn or block. run_guard may also hold

@@ -1068,6 +1068,30 @@ func TestLoadConfig_OpenCodeIdleWatchdog(t *testing.T) {
 	}
 }
 
+func TestAntigravityIdleWatchdogResolution(t *testing.T) {
+	stageFakeAgent(t)
+	for _, tc := range []struct {
+		value string
+		want  time.Duration
+	}{{"", 20 * time.Minute}, {"7m", 7 * time.Minute}, {"bad", 2 * time.Hour}, {"-1m", 2 * time.Hour}, {"0", 2 * time.Hour}} {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Setenv("MULTICA_ANTIGRAVITY_IDLE_WATCHDOG", tc.value)
+			cfg, err := LoadConfig(Overrides{ServerURL: "http://localhost:8080", WorkspacesRoot: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.idleWatchdogFor("antigravity"); got != tc.want {
+				t.Fatalf("antigravity = %v, want %v", got, tc.want)
+			}
+			for _, provider := range []string{"codex", "claude"} {
+				if got := cfg.idleWatchdogFor(provider); got != 2*time.Hour {
+					t.Fatalf("%s = %v", provider, got)
+				}
+			}
+		})
+	}
+}
+
 // TestLoadConfig_AutoUpdateDefault_CloudOn confirms the symmetric case: a
 // daemon pointed at Multica's hosted cloud keeps the historical opt-in
 // auto-update default. We pass the WSS form of the URL to also exercise that

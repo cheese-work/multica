@@ -61,6 +61,152 @@ func TestClaimTasksForRuntimes_PromotesDeferredAndEmitsQueuedEvent(t *testing.T)
 	}
 }
 
+// A retry may be scheduled before its issue becomes overdue and fire later.
+func TestClaimDeferredRetryRecordsOverdueSignal(t *testing.T) {
+	for _, path := range []string{"batch", "single"} {
+		t.Run(path, func(t *testing.T) {
+			ctx := context.Background()
+			pool := newTaskClaimRacePool(t)
+			rt, taskID := deferredBatchFixture(t, ctx, pool)
+			t.Cleanup(func() {
+				_, _ = pool.Exec(context.Background(), `DELETE FROM activity_log WHERE issue_id = (SELECT issue_id FROM agent_task_queue WHERE id = $1)`, taskID)
+			})
+			if _, err := pool.Exec(ctx, `UPDATE issue SET due_date = current_date - 2
+		WHERE id = (SELECT issue_id FROM agent_task_queue WHERE id = $1)`, taskID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `UPDATE agent_task_queue SET retry_of_task_id = id WHERE id = $1`, taskID); err != nil {
+				t.Fatal(err)
+			}
+			svc := NewTaskService(db.New(pool), pool, nil, events.New())
+			if path == "batch" {
+				got, _, err := svc.ClaimTasksForRuntimes(ctx, []pgtype.UUID{util.MustParseUUID(rt)}, 5)
+				if err != nil || len(got) != 1 {
+					t.Fatalf("claim = %d tasks, %v", len(got), err)
+				}
+			} else if err := svc.PromoteDueDeferredTasksForRuntime(ctx, util.MustParseUUID(rt)); err != nil {
+				t.Fatal(err)
+			}
+			var count int
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM activity_log
+		WHERE issue_id = (SELECT issue_id FROM agent_task_queue WHERE id = $1) AND action = 'overdue_run'`, taskID).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if count != 1 {
+				t.Fatalf("overdue signals = %d, want 1", count)
+			}
+		})
+	}
+}
+
+func TestDeferredPromotionRollsBackWhenOverdueSignalFails(t *testing.T) {
+	ctx := context.Background()
+	pool := newTaskClaimRacePool(t)
+	rt, taskID := deferredBatchFixture(t, ctx, pool)
+	if _, err := pool.Exec(ctx, `UPDATE issue SET due_date = current_date - 2
+		WHERE id = (SELECT issue_id FROM agent_task_queue WHERE id = $1)`, taskID); err != nil {
+		t.Fatal(err)
+	}
+	name := fmt.Sprintf("fail_overdue_%d", time.Now().UnixNano())
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN IF NEW.issue_id = (SELECT issue_id FROM agent_task_queue WHERE id = '%s') AND NEW.action = 'overdue_run'
+		THEN RAISE EXCEPTION 'test signal failure'; END IF; RETURN NEW; END $$`, name, taskID)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), "DROP FUNCTION "+name+"() CASCADE") })
+	if _, err := pool.Exec(ctx, "CREATE TRIGGER "+name+" BEFORE INSERT ON activity_log FOR EACH ROW EXECUTE FUNCTION "+name+"()"); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewTaskService(db.New(pool), pool, nil, events.New())
+	if err := svc.PromoteDueDeferredTasksForRuntime(ctx, util.MustParseUUID(rt)); err == nil {
+		t.Fatal("expected signal failure")
+	}
+	var status string
+	if err := pool.QueryRow(ctx, `SELECT status FROM agent_task_queue WHERE id = $1`, taskID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "deferred" {
+		t.Fatalf("status = %s, want deferred after rollback", status)
+	}
+}
+
+func TestConcurrentDeferredPromotionRecordsOneOverdueSignal(t *testing.T) {
+	ctx := context.Background()
+	pool := newTaskClaimRacePool(t)
+	rt, taskID := deferredBatchFixture(t, ctx, pool)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM activity_log WHERE issue_id = (SELECT issue_id FROM agent_task_queue WHERE id = $1)`, taskID)
+	})
+	if _, err := pool.Exec(ctx, `UPDATE issue SET due_date = current_date - 2
+		WHERE id = (SELECT issue_id FROM agent_task_queue WHERE id = $1)`, taskID); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewTaskService(db.New(pool), pool, nil, events.New())
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() {
+			<-start
+			errs <- svc.PromoteDueDeferredTasksForRuntime(ctx, util.MustParseUUID(rt))
+		}()
+	}
+	close(start)
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM activity_log
+		WHERE issue_id = (SELECT issue_id FROM agent_task_queue WHERE id = $1) AND action = 'overdue_run'`, taskID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("overdue signals = %d, want 1", count)
+	}
+}
+
+func TestDeferredPromotionRetriesWhenIssueIsLocked(t *testing.T) {
+	ctx := context.Background()
+	pool := newTaskClaimRacePool(t)
+	rt, taskID := deferredBatchFixture(t, ctx, pool)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM activity_log WHERE issue_id = (SELECT issue_id FROM agent_task_queue WHERE id = $1)`, taskID)
+	})
+	if _, err := pool.Exec(ctx, `UPDATE issue SET due_date = current_date - 2
+		WHERE id = (SELECT issue_id FROM agent_task_queue WHERE id = $1)`, taskID); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT id FROM issue WHERE id = (SELECT issue_id FROM agent_task_queue WHERE id = $1) FOR NO KEY UPDATE`, taskID); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewTaskService(db.New(pool), pool, nil, events.New())
+	limited, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if err := svc.PromoteDueDeferredTasksForRuntime(limited, util.MustParseUUID(rt)); err != nil || limited.Err() != nil {
+		t.Fatalf("expected immediate contention skip, got %v (context %v)", err, limited.Err())
+	}
+	var status string
+	if err := pool.QueryRow(ctx, `SELECT status FROM agent_task_queue WHERE id = $1`, taskID).Scan(&status); err != nil || status != "deferred" {
+		t.Fatalf("status after contention = %q, %v", status, err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.PromoteDueDeferredTasksForRuntime(ctx, util.MustParseUUID(rt)); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM activity_log WHERE issue_id = (SELECT issue_id FROM agent_task_queue WHERE id = $1) AND action = 'overdue_run'`, taskID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("signals after retry = %d, %v", count, err)
+	}
+}
+
 // deferredBatchFixture provisions one runtime + agent with a single DEFERRED
 // task whose fire_at is already due. Returns the runtime id and the task id.
 func deferredBatchFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) (runtimeID, taskID string) {

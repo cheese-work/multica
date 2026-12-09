@@ -159,6 +159,7 @@ export interface DecisionRequestAnswer {
   chosen_option_index?: number;
   option_label?: string;
   answered_at: string;
+  effective_at?: string | null;
 }
 
 export type DecisionCommentKind = "ask" | "quote" | "disclaim" | "delivery" | "cancel" | "veto";

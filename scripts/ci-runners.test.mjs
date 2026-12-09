@@ -57,16 +57,17 @@ test("security-gate.yml runs on a GitHub-hosted runner", () => {
   }
 });
 
-// CHE-7067: dispatch CI runs (agents chain them) shared the 60-job hosted pool; 8 parallel
-// runs held 42 slots. One shared group, never cancelled, queues them. PR/merge_group/schedule
-// keep the per-PR group with cancel-in-progress (CI standard R2).
-test("ci.yml runs one workflow_dispatch CI at a time and keeps cancel for other events (CHE-7067)", () => {
+// CHE-7067 & CHE-11344: dispatch CI runs share one non-cancelling group; main pushes get
+// SHA-specific uncancelled concurrency so rapid merges never drop a SHA; PR runs cancel superseded runs.
+test("ci.yml runs one workflow_dispatch CI at a time, keeps SHA-specific uncancelled push concurrency, and cancels PR runs", () => {
   const ci = read("ci.yml");
   const block = ci.match(/^concurrency:\n((?:[ \t]+.*\n)+)/m)?.[1] ?? "";
   const group = block.match(/group: \$\{\{ (.*) \}\}/)?.[1] ?? "";
   // dispatch branch of the group expression is a constant string
   assert.match(group, /^github\.event_name == 'workflow_dispatch' && '[a-z-]+' \|\| /);
-  // every other event keeps the per-PR/ref group
-  assert.match(group, /github\.workflow.*github\.event_name.*github\.event\.pull_request\.number \|\| github\.ref/);
-  assert.match(block, /cancel-in-progress: \$\{\{ github\.event_name != 'workflow_dispatch' \}\}/);
+  // push uses SHA-specific key so three quick merges keep distinct concurrency groups
+  assert.match(group, /github\.event_name == 'push' && github\.sha/);
+  // PR/other events keep the per-PR/ref group
+  assert.match(group, /github\.workflow.*github\.event_name.*github\.event\.pull_request\.number \|\| .* \|\| github\.ref/);
+  assert.match(block, /cancel-in-progress: \$\{\{ github\.event_name != 'workflow_dispatch' && github\.event_name != 'push' \}\}/);
 });

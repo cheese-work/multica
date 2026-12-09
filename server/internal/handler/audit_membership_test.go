@@ -112,6 +112,36 @@ func invitationRowCount(t *testing.T, workspaceID string) int {
 	return dbfx.Count(t, `SELECT count(*) FROM workspace_invitation WHERE workspace_id = $1`, workspaceID)
 }
 
+func TestSetMemberProjects_WritesAuditInMutationTransaction(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	f := newGuestFixture(t)
+	req := withURLParams(newRequest(http.MethodPut, "/api/workspaces/"+testWorkspaceID+"/members/"+f.guestMember+"/projects",
+		SetMemberProjectsRequest{ProjectIDs: []string{f.other}}), "id", testWorkspaceID, "memberId", f.guestMember)
+	testutil.Call(t, testHandler.SetMemberProjects, req).Want(http.StatusOK)
+	row := requireOneAuditRow(t, "guest.projects.update", f.guestMember)
+	if row.TargetType != "member" || row.After["project_ids"] == nil {
+		t.Errorf("audit row = %+v; want member target and project_ids", row)
+	}
+}
+
+func TestSetMemberProjects_AuditFailureRollsBackMutation(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	f := newGuestFixture(t)
+	failAuditInsertForKind(t, "guest.projects.update", testWorkspaceID)
+	req := withURLParams(newRequest(http.MethodPut, "/api/workspaces/"+testWorkspaceID+"/members/"+f.guestMember+"/projects",
+		SetMemberProjectsRequest{ProjectIDs: []string{f.other}}), "id", testWorkspaceID, "memberId", f.guestMember)
+	w := httptest.NewRecorder()
+	testHandler.SetMemberProjects(w, req)
+	requireAuditFailure(t, w)
+	if got := guestProjectIDs(t, f.guest); fmt.Sprint(got) != fmt.Sprint([]string{f.shared}) {
+		t.Fatalf("guest projects after audit failure = %v; want original project %s", got, f.shared)
+	}
+}
+
 // --- invitation.create ---
 
 func TestCreateInvitation_WritesAuditRowWithoutEmail(t *testing.T) {

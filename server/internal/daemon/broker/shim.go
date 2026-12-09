@@ -33,20 +33,26 @@ func WriteGHShim(dir, realGH, multica string) (string, error) {
 			return "", fmt.Errorf("broker shim: %q is not a plain absolute path", p)
 		}
 	}
-	script := fmt.Sprintf("#!/bin/sh\nt=$('%s' git read-token) || exit 1\n[ -n \"$t\" ] || exit 1\n"+
-		"unset GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN\nGH_TOKEN=$t\nexport GH_TOKEN\nexec '%s' \"$@\"\n", multica, realGH)
+	script := fmt.Sprintf("#!/bin/sh\nunset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN\n"+
+		"case \"$1\" in\n  --version|version|--help|-h|help)\n    exec '%s' \"$@\"\n    ;;\nesac\n"+
+		"t=$('%s' git read-token) || exit 1\n[ -n \"$t\" ] || exit 1\n"+
+		"GH_TOKEN=$t\nexport GH_TOKEN\nexec '%s' \"$@\"\n", realGH, multica, realGH)
 	path := filepath.Join(dir, "gh")
 	return path, os.WriteFile(path, []byte(script), 0o755)
 }
 
-// InstallShims writes the `git` and `gh` wrappers a restricted run puts first
-// on its PATH. Call it once while the run's sandbox is set up, then prepend dir
+// InstallShims writes the `git` wrapper and, when available, the `gh` wrapper
+// a restricted run puts first on its PATH. Call it once during sandbox setup,
+// then prepend dir
 // to PATH. Neither wrapper holds a credential: git push goes through the
 // broker, and gh gets its token from the broker per call.
 func InstallShims(dir, realGit, realGH, multica string) error {
 	if _, err := WriteShim(dir, realGit, multica); err != nil {
 		return err
 	}
-	_, err := WriteGHShim(dir, realGH, multica)
-	return err
+	if realGH != "" {
+		_, err := WriteGHShim(dir, realGH, multica)
+		return err
+	}
+	return nil
 }

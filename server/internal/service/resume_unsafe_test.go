@@ -2,6 +2,12 @@ package service
 
 import "testing"
 
+func TestIdleWatchdogIsResumeUnsafe(t *testing.T) {
+	if !ResumeUnsafeFailure("idle_watchdog", "") {
+		t.Fatal("watchdog session must not resume")
+	}
+}
+
 func TestResumeUnsafeFailureIgnoresCodebuddyProtocolSummary(t *testing.T) {
 	const summary = "\n[codebuddy protocol: exit_code=0 stdout_bytes=1400 stderr_bytes=0 event_count=1 invalid_event_count=0 assistant_event_count=0 tool_use_count=0 saw_result=true result_is_error=true result_bytes=0 last_assistant_bytes=0 scanner_error=false]"
 	for _, tc := range []struct {

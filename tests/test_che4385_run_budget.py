@@ -41,12 +41,12 @@ class OneWorkflowPerPrPush(unittest.TestCase):
 
     def test_pr_guards_is_the_only_workflow_besides_ci_that_a_pr_push_starts(self):
         starters = {p.name for p in WF.glob("*.yml") if PR_EVENTS & triggers(load(p.name))}
-        # CI (needs the PR merge commit) stays. Others start only on a path-filtered `pull_request` or a rare `dequeued`.
+        # CI (needs the PR merge commit) stays. Others start only on a path-filtered `pull_request` or edit/reviewer removal.
         for name in starters - {"ci.yml", "pr-guards.yml"}:
             on = load(name)["on"]
             types = on.get("pull_request_target", {}).get("types")
             # pr-guard-rules-edit (CHE-5208) starts only on a title/body/base edit or a removed reviewer, never on a push.
-            self.assertTrue("paths" in on.get("pull_request", {}) or types in (["dequeued"], ["edited", "review_request_removed"]), name)
+            self.assertTrue("paths" in on.get("pull_request", {}) or types == ["edited", "review_request_removed"], name)
         self.assertIn("pr-guards.yml", starters)
         self.assertEqual(starters & set(MERGED_AWAY), set())
 
@@ -108,11 +108,14 @@ class NoCommentOrCascadeRuns(unittest.TestCase):
         # No push-to-main workflow listens to another one's push through `workflow_run` on CI or the gates.
         self.assertNotIn("CI", [w for ws in chains.values() for w in ws])
 
-    def test_main_build_runs_cache_maintenance_after_the_warm_jobs(self):
+    def test_main_build_runs_cache_maintenance_after_daemon_artifact(self):
         self.assertEqual(triggers(load("cache-maintenance.yml")), {"schedule", "workflow_dispatch", "workflow_call"})
-        job = load("main-build.yml")["jobs"]["cache-maintenance"]
+        main_jobs = load("main-build.yml")["jobs"]
+        self.assertEqual(set(main_jobs), {"daemon-artifact", "cache-maintenance"})
+        job = main_jobs["cache-maintenance"]
         self.assertEqual(job["uses"], "./.github/workflows/cache-maintenance.yml")
-        self.assertEqual(set(job["needs"]), {"push-go-cache-warm", "push-turbo-cache-warm", "daemon-artifact"})
+        needs = job["needs"]
+        self.assertEqual({needs} if isinstance(needs, str) else set(needs), {"daemon-artifact"})
         self.assertEqual(job["if"].strip(), "${{ always() }}")  # it ran after every completed Main Build before
         self.assertEqual(job["permissions"], {"contents": "read", "actions": "write"})
 

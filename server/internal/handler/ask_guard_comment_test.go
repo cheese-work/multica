@@ -389,3 +389,33 @@ func TestAskGuardCommentEditChangingUnprovenAsk(t *testing.T) {
 		}
 	})
 }
+
+func TestAskGuardCommentAskFixMatchesActionRequestsGate(t *testing.T) {
+	setAskGuardMode(t, "block")
+	const ask = "Please open Workspace settings → Delegated governed writes and run bash scripts/setup.sh <token>."
+
+	t.Run("disabled omits --kind action and names decision fallback", func(t *testing.T) {
+		enableActionRequests(t, false)
+		f := newAskGuardCommentFixture(t)
+		res := f.post(t, map[string]any{"content": ask}).Want(http.StatusUnprocessableEntity)
+		msg, _ := res.Map()["error"].(string)
+		if strings.Contains(msg, "--kind action") {
+			t.Errorf("422 body recommended disabled --kind action: %s", msg)
+		}
+		for _, want := range []string{"multica decision request --for <member-id>", "human_steps", "--notify-only"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("422 body lacks %q: %s", want, msg)
+			}
+		}
+	})
+
+	t.Run("enabled keeps --kind action", func(t *testing.T) {
+		enableActionRequests(t, true)
+		f := newAskGuardCommentFixture(t)
+		res := f.post(t, map[string]any{"content": ask}).Want(http.StatusUnprocessableEntity)
+		msg, _ := res.Map()["error"].(string)
+		if !strings.Contains(msg, "multica decision request --kind action") {
+			t.Errorf("422 body lacks --kind action when enabled: %s", msg)
+		}
+	})
+}

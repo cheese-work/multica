@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -45,7 +46,8 @@ func TestDecisionDeliveryBranches(test *testing.T) {
 					dbfx.Exec(test, `UPDATE agent_task_queue SET context = '{"head_sha":"other-head"}' WHERE id = $1`, active)
 					pullID := dbfx.Insert(test, "github_pull_request", testutil.Cols{"workspace_id": testWorkspaceID, "installation_id": 1, "repo_owner": "test", "repo_name": "decision", "pr_number": 1750, "title": "Decision", "state": "open", "html_url": "https://example.test/pr/1750", "pr_created_at": time.Now(), "pr_updated_at": time.Now(), "head_sha": "current-head"})
 					dbfx.Exec(test, `INSERT INTO issue_pull_request (issue_id, pull_request_id) VALUES ($1, $2)`, fixture.issueID, pullID)
-					outcome = ""
+					// A running task at another PR head rejects planned input, so delivery falls back to an admitted fresh run.
+					outcome = "run_enqueued"
 				} else if branch == "queued" {
 					outcome = "merged_into_queued"
 				} else {
@@ -379,16 +381,18 @@ type decisionDeliveryTransaction struct {
 
 type decisionDeliveryScheduleStarter struct {
 	txStarter
-	name       string
-	started    chan<- decisionDeliveryTransaction
-	committing chan<- decisionDeliveryTransaction
-	release    <-chan struct{}
+	name         string
+	started      chan<- decisionDeliveryTransaction
+	committing   chan<- decisionDeliveryTransaction
+	release      <-chan struct{}
+	pauseOnQuery string
 }
 
 type decisionDeliveryScheduleTx struct {
 	pgx.Tx
 	starter decisionDeliveryScheduleStarter
 	pid     int
+	matched *atomic.Bool
 }
 
 func (starter decisionDeliveryScheduleStarter) Begin(ctx context.Context) (pgx.Tx, error) {
@@ -407,21 +411,44 @@ func (starter decisionDeliveryScheduleStarter) Begin(ctx context.Context) (pgx.T
 		default:
 		}
 	}
-	return decisionDeliveryScheduleTx{Tx: transaction, starter: starter, pid: pid}, nil
+	return decisionDeliveryScheduleTx{Tx: transaction, starter: starter, pid: pid, matched: &atomic.Bool{}}, nil
+}
+
+func (transaction decisionDeliveryScheduleTx) recordSQL(sql string) {
+	if transaction.starter.pauseOnQuery != "" && strings.Contains(sql, transaction.starter.pauseOnQuery) {
+		transaction.matched.Store(true)
+	}
+}
+
+func (transaction decisionDeliveryScheduleTx) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	transaction.recordSQL(sql)
+	return transaction.Tx.Exec(ctx, sql, arguments...)
+}
+
+func (transaction decisionDeliveryScheduleTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	transaction.recordSQL(sql)
+	return transaction.Tx.Query(ctx, sql, args...)
+}
+
+func (transaction decisionDeliveryScheduleTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	transaction.recordSQL(sql)
+	return transaction.Tx.QueryRow(ctx, sql, args...)
 }
 
 func (transaction decisionDeliveryScheduleTx) Commit(ctx context.Context) error {
-	if transaction.starter.committing != nil {
-		select {
-		case transaction.starter.committing <- decisionDeliveryTransaction{name: transaction.starter.name, pid: transaction.pid}:
-		default:
+	if transaction.starter.pauseOnQuery == "" || transaction.matched.Load() {
+		if transaction.starter.committing != nil {
+			select {
+			case transaction.starter.committing <- decisionDeliveryTransaction{name: transaction.starter.name, pid: transaction.pid}:
+			default:
+			}
 		}
-	}
-	if transaction.starter.release != nil {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-transaction.starter.release:
+		if transaction.starter.release != nil {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-transaction.starter.release:
+			}
 		}
 	}
 	return transaction.Tx.Commit(ctx)

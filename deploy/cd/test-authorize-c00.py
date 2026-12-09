@@ -191,13 +191,25 @@ class AuthorizeC00Tests(unittest.TestCase):
         self.assertEqual(out["authorized"], "true")
         self.assertEqual(out["candidate_sha"], SHA)
 
-    def test_merge_by_an_allowlisted_agent_identity_is_authorized(self):
+    def test_merge_by_an_allowlisted_agent_identity_builds_and_stops(self):
+        # CHE-11371: a Fast Lane bot merge is not a C00 deploy authorization. Only the
+        # owner's merge deploys; the allowlist (C00_DEPLOY_AUTHORIZERS) covers dispatch.
         for extra in ["agent-merger", "someone, agent-merger ,x"]:
             with self.subTest(extra=extra):
                 self.output.write_text("")
                 code, out, text = self.authorize("workflow_run", pulls=[pull(merged_by="agent-merger")], extra=extra)
                 self.assertEqual(code, 0, text)
-                self.assertEqual(out["authorized"], "true")
+                self.assertEqual(out["authorized"], "false")
+                self.assertEqual(out.get("candidate_sha", ""), "")
+                self.assertIn("built, not deployed", text)
+
+    def test_backup_dispatch_of_an_allowlisted_agent_merge_builds_and_stops(self):
+        code, out, text = self.authorize("workflow_dispatch", actor="github-actions[bot]", backup="true", pulls=[pull(merged_by="agent-merger")], extra="agent-merger")
+        self.assertEqual((code, out["authorized"]), (0, "false"), text)
+
+    def test_dispatch_by_an_allowlisted_agent_identity_is_still_authorized(self):
+        code, out, text = self.authorize("workflow_dispatch", actor="agent-merger", candidate=SHA, extra="agent-merger")
+        self.assertEqual((code, out["authorized"], out["candidate_sha"]), (0, "true", SHA), text)
 
     # -- (b) any other merger builds and stops --------------------------------
     def test_merge_by_anyone_else_builds_and_stops_without_failing(self):

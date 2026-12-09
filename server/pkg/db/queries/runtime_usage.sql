@@ -23,7 +23,17 @@ SELECT
     SUM(COALESCE(uncosted_output_tokens, output_tokens))::bigint         AS uncosted_output_tokens,
     SUM(COALESCE(uncosted_cache_read_tokens, cache_read_tokens))::bigint AS uncosted_cache_read_tokens,
     SUM(COALESCE(uncosted_cache_write_tokens, cache_write_tokens))::bigint AS uncosted_cache_write_tokens,
-    SUM(COALESCE(uncosted_cache_write_1h_tokens, 0))::bigint AS uncosted_cache_write_1h_tokens
+    SUM(COALESCE(uncosted_cache_write_1h_tokens, 0))::bigint AS uncosted_cache_write_1h_tokens,
+    COALESCE(SUM(cost_usd_est_ticks), 0)::bigint AS cost_usd_est_ticks,
+    COUNT(*) FILTER (
+        WHERE COALESCE(uncosted_input_tokens, input_tokens)
+            + COALESCE(uncosted_output_tokens, output_tokens)
+            + COALESCE(uncosted_cache_read_tokens, cache_read_tokens)
+            + COALESCE(uncosted_cache_write_tokens, cache_write_tokens) > 0
+          AND cost_usd_est_ticks IS NULL
+    )::bigint AS missing_est_bucket_count,
+    SUM(COALESCE(incomplete_event_count, 0))::bigint AS incomplete_event_count,
+    COUNT(*) FILTER (WHERE incomplete_event_count IS NULL)::bigint AS legacy_bucket_count
 FROM task_usage_hourly
 WHERE runtime_id = $1
   AND bucket_hour >= sqlc.arg('since')::timestamptz

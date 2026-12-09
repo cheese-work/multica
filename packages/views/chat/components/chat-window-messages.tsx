@@ -25,10 +25,12 @@ export function ChatWindowMessages({
   pendingTaskLoading,
   availability,
   onQuickAction,
+  onEditQuickAction,
   quickActionsDisabled,
   quickActionsPendingMessageId,
   onQuoteMessage,
   onReady,
+  onTrailingWakeupsChange,
   children,
 }: {
   sessionId: string | null;
@@ -48,11 +50,13 @@ export function ChatWindowMessages({
   pendingTaskLoading: boolean;
   availability: AgentAvailability | undefined;
   onQuickAction: (action: ChatQuickAction) => void | Promise<unknown>;
+  onEditQuickAction?: (action: ChatQuickAction) => void;
   quickActionsDisabled: boolean;
   quickActionsPendingMessageId: string | null;
   onQuoteMessage?: (content: string) => void;
   /** This area has something to show — the window can fade in around it. */
   onReady?: () => void;
+  onTrailingWakeupsChange?: (ids: string[]) => void;
   children: ReactNode;
 }) {
   const isPresent = useIsPresent();
@@ -133,6 +137,7 @@ export function ChatWindowMessages({
           isFetchingOlderMessages={isFetchingNextPage}
           onLoadOlderMessages={() => void fetchNextPage()}
           onQuickAction={onQuickAction}
+          onEditQuickAction={onEditQuickAction}
           quickActionsDisabled={quickActionsDisabled}
           onRegenerateQuickActions={(message) => sessionId
             ? regenerateQuickActions.mutateAsync({ sessionId, messageId: message.id })
@@ -140,6 +145,7 @@ export function ChatWindowMessages({
           quickActionsPendingMessageId={quickActionsPendingMessageId}
           onQuoteMessage={onQuoteMessage}
           wakeups={wakeups}
+          onTrailingWakeupsChange={onTrailingWakeupsChange}
         />
       ) : children}
     </motion.div>

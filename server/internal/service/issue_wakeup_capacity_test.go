@@ -240,11 +240,12 @@ func TestIssueWakeupWorkspaceCapacitySerializesDifferentIssues(t *testing.T) {
 	f, s, issue, agent := wakeFixture(t)
 	f.Cleanup(t, "DELETE FROM issue_wakeup WHERE workspace_id=$1", f.WorkspaceID)
 	issues := []pgtype.UUID{issue}
-	for n := 0; n < 33; n++ {
+	for n := 0; n < 158; n++ {
 		issues = append(issues, parseTestUUID(t, f.Issue(t, "capacity issue")))
 	}
+	seedIssues := issues[2:]
 	f.Exec(t, `INSERT INTO issue_wakeup(id,workspace_id,issue_id,agent_id,created_by,instruction,kind,mode)
- SELECT gen_random_uuid(),$1,($2::uuid[])[1+(n%34)],$3,$4,'check','event','continuous' FROM generate_series(1,999) n`, f.WorkspaceID, issues, agent, f.UserID)
+	 SELECT gen_random_uuid(),$1,($2::uuid[])[1+(n%157)],$3,$4,'check','event','continuous' FROM generate_series(1,4999) n`, f.WorkspaceID, seedIssues, agent, f.UserID)
 	errs := make(chan error, 2)
 	for _, id := range issues[:2] {
 		go func(id pgtype.UUID) {

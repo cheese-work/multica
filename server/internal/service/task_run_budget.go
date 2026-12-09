@@ -126,7 +126,7 @@ func (g ReviewGate) Apply(p *db.CreateAgentTaskParams) {
 // createAgentTask inserts the task row. A review run over a spent budget that
 // lost the head's admission to a concurrent enqueue writes no row and counts as
 // a duplicate: the winner is the review.
-func createAgentTask(ctx context.Context, q *db.Queries, p db.CreateAgentTaskParams) (db.AgentTaskQueue, error) {
+func createAgentTask(ctx context.Context, q *db.Queries, p db.CreateAgentTaskParams, origin RunOrigin) (db.AgentTaskQueue, error) {
 	acting, err := ActingTaskTaint(ctx, q)
 	if err != nil {
 		return db.AgentTaskQueue{}, err
@@ -139,6 +139,9 @@ func createAgentTask(ctx context.Context, q *db.Queries, p db.CreateAgentTaskPar
 	}
 	if err == nil {
 		err = noteRunInserted(ctx, q, p.IssueID, task.ID)
+	}
+	if err == nil && origin == OriginDerived {
+		err = signalAdmittedOverdueRun(ctx, q, p.IssueID)
 	}
 	if err == nil {
 		err = recordEnqueuedRole(ctx, q, task)

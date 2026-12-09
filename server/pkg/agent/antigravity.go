@@ -45,7 +45,8 @@ import (
 // through a PreInvocation workspace hook instead (see
 // antigravitySupplementSession).
 type antigravityBackend struct {
-	cfg Config
+	cfg         Config
+	settleDelay time.Duration
 }
 
 type antigravityStreamUsage struct {
@@ -94,6 +95,7 @@ func antigravityToolInput(parameters map[string]any) map[string]any {
 		{"CommandLine", "command", false},
 		{"AbsolutePath", "file_path", false},
 		{"TargetFile", "file_path", false},
+		{"Path", "file_path", false},
 		{"CodeContent", "content", true},
 		{"TargetContent", "old_string", true},
 		{"ReplacementContent", "new_string", true},
@@ -196,6 +198,7 @@ type antigravityStreamEvent struct {
 type antigravityStepSummary struct {
 	kind, state string
 	hasText     bool
+	doneSeq     int
 }
 
 type antigravityTurn struct {
@@ -204,11 +207,13 @@ type antigravityTurn struct {
 	// guidance was in flight; checkTranscript is set until the transcript
 	// shows which guidance they carried, and rescanTranscript until the next
 	// check has read it from the start.
-	injected         map[int]bool
-	checkTranscript  bool
-	rescanTranscript bool
-	steps            map[int]antigravityStepSummary
-	invalid          bool
+	injected          map[int]bool
+	checkTranscript   bool
+	rescanTranscript  bool
+	steps             map[int]antigravityStepSummary
+	seq               int
+	lastActionDoneSeq int
+	invalid           bool
 }
 
 // observeUserInput classifies a user_input step. The first one opens the turn;
@@ -247,6 +252,36 @@ func (t *antigravityTurn) confirmInjected(supplements *antigravitySupplementSess
 	t.checkTranscript = supplements.awaitingReceipt()
 }
 
+func (t *antigravityTurn) observeStep(index int, kind, state, textDelta string, supplements *antigravitySupplementSession) {
+	if kind == "user_input" {
+		t.observeUserInput(index, supplements)
+	}
+	if t.steps == nil {
+		t.steps = make(map[int]antigravityStepSummary)
+	}
+	prev := t.steps[index]
+	upper := strings.ToUpper(state)
+	doneSeq := prev.doneSeq
+	if upper == "DONE" && prev.state != "DONE" {
+		t.seq++
+		doneSeq = t.seq
+		if kind == "tool" || kind == "subagent" || kind == "system_message" {
+			t.lastActionDoneSeq = doneSeq
+		}
+	}
+	t.steps[index] = antigravityStepSummary{
+		kind:    kind,
+		state:   upper,
+		hasText: prev.hasText || strings.TrimSpace(textDelta) != "",
+		doneSeq: doneSeq,
+	}
+}
+
+func (t *antigravityTurn) noteToolResult() {
+	t.seq++
+	t.lastActionDoneSeq = t.seq
+}
+
 func (t *antigravityTurn) settledResponse() int {
 	latest := -1
 	for index, step := range t.steps {
@@ -254,19 +289,49 @@ func (t *antigravityTurn) settledResponse() int {
 			latest = index
 		}
 	}
+	if latest < 0 || t.steps[latest].state != "DONE" || t.steps[latest].doneSeq <= t.lastActionDoneSeq {
+		return -1
+	}
 	for index, step := range t.steps {
-		if index > latest && (step.state != "DONE" || step.kind == "error_message" ||
-			step.kind == "tool" || step.kind == "subagent" || step.kind == "agent_response" || step.kind == "user_input") {
+		if index > latest && (step.state != "DONE" || step.kind != "checkpoint") {
 			return -1
 		}
 	}
 	return latest
 }
 
+func (t *antigravityTurn) hasUnansweredWakeup() bool {
+	if t.settledResponse() >= 0 {
+		return false
+	}
+	latestAgentIdx := -1
+	latestTextDoneSeq := 0
+	maxWakeupIdx := -1
+	for index, step := range t.steps {
+		switch step.kind {
+		case "agent_response":
+			if index > latestAgentIdx {
+				latestAgentIdx = index
+			}
+			if step.state == "DONE" && step.hasText && step.doneSeq > latestTextDoneSeq {
+				latestTextDoneSeq = step.doneSeq
+			}
+		case "system_message":
+			if index > maxWakeupIdx {
+				maxWakeupIdx = index
+			}
+		}
+	}
+	if maxWakeupIdx > latestAgentIdx {
+		return true
+	}
+	return latestTextDoneSeq > 0 && t.lastActionDoneSeq > latestTextDoneSeq
+}
+
 func (t *antigravityTurn) completed(response string) bool {
 	latest := t.settledResponse()
 	return !t.invalid && strings.TrimSpace(response) != "" && t.start != nil && t.steps[*t.start].state == "DONE" &&
-		latest > *t.start && t.steps[latest].state == "DONE" && t.steps[latest].hasText
+		latest >= 0 && latest > *t.start && t.steps[latest].state == "DONE" && t.steps[latest].hasText
 }
 
 // antigravityNetworkIssueError is the provider sentence some agy releases
@@ -436,7 +501,8 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 		prompt = opts.SkillInvocation.antigravityPrompt(supportsAntigravitySlashSkills(runCtx, b.cfg, execPath, opts))
 	}
 
-	args := buildAntigravityArgs(prompt, logPath, timeout, opts, b.cfg.Logger)
+	allowSettings := supportsAntigravitySessionSettings(runCtx, b.cfg, execPath, opts)
+	args := buildAntigravityArgs(prompt, logPath, timeout, opts, allowSettings, b.cfg.Logger)
 
 	cmd := b.cfg.commandAt(execPath).exec(runCtx, args...)
 	hideAgentWindow(cmd)
@@ -445,7 +511,7 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 	if opts.Cwd != "" {
 		cmd.Dir = opts.Cwd
 	}
-	cmd.Env = buildEnv(b.cfg.Env)
+	cmd.Env = buildEnvForConfig(b.cfg, b.cfg.Env)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -482,7 +548,7 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 
 	go func() {
 		<-runCtx.Done()
-		_ = stdout.Close()
+		closePiReadPipe(stdout)
 	}()
 
 	go func() {
@@ -508,6 +574,56 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 		var finalError string
 
 		scanner := newAgentStreamScanner(stdout)
+		lines := make(chan string)
+		scanDone := make(chan error, 1)
+		scanExited := make(chan struct{})
+		go func() {
+			defer close(scanExited)
+			for scanner.Scan() {
+				select {
+				case lines <- scanner.Text():
+				case <-runCtx.Done():
+					return
+				}
+			}
+			scanDone <- scanner.Err()
+		}()
+		delay := b.settleDelay
+		if delay <= 0 {
+			delay = 30 * time.Second
+		}
+		var timer *time.Timer
+		var timerC <-chan time.Time
+		settled := false
+		resultSeen := false
+		disarm := func() {
+			if timer != nil {
+				timer.Stop()
+			}
+			timerC = nil
+		}
+		defer disarm()
+		arm := func() {
+			if resultSeen || !turn.completed(output.String()) || supplements.awaitingReceipt() {
+				return
+			}
+			for _, step := range turn.steps {
+				if (step.kind == "tool" || step.kind == "subagent") && step.state != "DONE" {
+					return
+				}
+			}
+			for _, state := range streamTools {
+				if !state.done {
+					return
+				}
+			}
+			if timer == nil {
+				timer = time.NewTimer(delay)
+			} else {
+				timer.Reset(delay)
+			}
+			timerC = timer.C
+		}
 
 		trySend(msgCh, Message{Type: MessageStatus, Status: "running"})
 		// Announce the conversation id the moment agy names it so the daemon
@@ -522,10 +638,46 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 			announcedSessionID = id
 			trySend(msgCh, Message{Type: MessageStatus, Status: "running", SessionID: id})
 		}
+		currentSessionID := func() string {
+			if streamSessionID != "" {
+				return streamSessionID
+			}
+			return readAntigravityConversationID(logPath)
+		}
 
 	streamLoop:
-		for scanner.Scan() {
-			line := scanner.Text()
+		for {
+			var line string
+			select {
+			case line = <-lines:
+				disarm()
+			case err := <-scanDone:
+				if err != nil && runCtx.Err() == nil {
+					b.cfg.Logger.Warn("agy stdout scanner error", "err", err)
+				}
+				break streamLoop
+			case <-timerC:
+				// Consume a line already read before treating the stream as idle.
+				select {
+				case line = <-lines:
+					disarm()
+				default:
+					if supplements.awaitingReceipt() || !turn.completed(output.String()) ||
+						scanAntigravityTranscriptState(logPath, currentSessionID()).hasUnansweredWakeup(turn.settledResponse()) {
+						disarm()
+						continue
+					}
+					if runCtx.Err() != nil {
+						break streamLoop
+					}
+					settled = true
+					b.cfg.Logger.Warn("agy did not exit after settled response", "pid", cmd.Process.Pid, "settle_delay", delay)
+					cancel()
+					break streamLoop
+				}
+			case <-runCtx.Done():
+				break streamLoop
+			}
 			var event antigravityStreamEvent
 			if err := json.Unmarshal([]byte(line), &event); err == nil && event.Event != "" {
 				switch event.Event {
@@ -543,13 +695,7 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 					if idx := step.StepIndex; idx == nil || *idx < 0 {
 						turn.invalid = true
 					} else {
-						if step.StepType == "user_input" {
-							turn.observeUserInput(*idx, supplements)
-						}
-						turn.steps[*idx] = antigravityStepSummary{
-							kind: step.StepType, state: strings.ToUpper(step.State),
-							hasText: turn.steps[*idx].hasText || strings.TrimSpace(step.TextDelta) != "",
-						}
+						turn.observeStep(*idx, step.StepType, step.State, step.TextDelta, supplements)
 					}
 					if event.StepUpdate.ConversationID != "" {
 						streamSessionID = event.StepUpdate.ConversationID
@@ -558,6 +704,9 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 					}
 					turn.confirmInjected(supplements, transcript, streamSessionID)
 					for _, message := range antigravityToolMessages(event.StepUpdate, streamTools) {
+						if message.Type == MessageToolResult {
+							turn.noteToolResult()
+						}
 						// Tool lifecycle events also drive the daemon's in-flight
 						// counter. Unlike best-effort text, neither half may be
 						// dropped when a transcript consumer temporarily falls behind.
@@ -576,8 +725,14 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 						// index makes the final DONE snapshot replace, not duplicate,
 						// an earlier copy of the same step.
 						streamStepUsage[*event.StepUpdate.StepIndex] = event.StepUpdate.Usage.tokenUsage()
+						if opts.OnUsage != nil {
+							usage, _ := sumAntigravityStepUsage(streamStepUsage)
+							model := readAntigravitySelectedModel(logPath, streamModel, opts.Model)
+							opts.OnUsage(map[string]TokenUsage{model: usage})
+						}
 					}
 				case "result":
+					resultSeen = true
 					if event.Result == nil {
 						continue
 					}
@@ -593,6 +748,7 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 						streamResultUsage = event.Result.Usage
 					}
 				}
+				arm()
 				continue
 			}
 			// The daemon concatenates streamed MessageText with no separator
@@ -612,13 +768,12 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 			if chunk != "" {
 				trySend(msgCh, Message{Type: MessageText, Content: chunk})
 			}
-		}
-		if err := scanner.Err(); err != nil {
-			b.cfg.Logger.Warn("agy stdout scanner error", "err", err)
+			arm()
 		}
 
 		turn.confirmInjected(supplements, transcript, streamSessionID)
 		supplements.end()
+		waitUntil(scanExited, time.Now().Add(time.Second))
 		waitErr := cmd.Wait()
 		releaseProcessGroup(cmd)
 		// Remove the managed hooks before the result is reported, so a
@@ -626,21 +781,21 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 		supplements.close()
 		duration := time.Since(startTime)
 
-		sessionID := streamSessionID
-		if sessionID == "" {
-			sessionID = readAntigravityConversationID(logPath)
-		}
+		sessionID := currentSessionID()
+		settledStep := turn.settledResponse()
+		transcriptState := scanAntigravityTranscriptState(logPath, sessionID)
+		transcriptUnsettled := transcriptState.hasUnansweredWakeup(settledStep)
 
 		if runCtx.Err() == context.DeadlineExceeded {
 			finalStatus = "timeout"
 			finalError = fmt.Sprintf("agy timed out after %s", timeout)
-		} else if runCtx.Err() == context.Canceled {
+		} else if (runCtx.Err() == context.Canceled && !settled) || ctx.Err() == context.Canceled {
 			finalStatus = "aborted"
 			finalError = "execution cancelled"
 		} else if status := antigravityResultStatus(streamResultStatus); finalStatus == "completed" && status != "completed" {
-			recovered := strings.EqualFold(strings.TrimSpace(streamResultStatus), "ERROR") && waitErr == nil && turn.completed(streamResponse)
-			if latest := turn.settledResponse(); turn.start == nil && latest >= 0 {
-				recovered = antigravityCompletedDespiteTrailingNetworkError(streamResultError, streamResponse, turn.steps[latest].state == "DONE", waitErr == nil)
+			recovered := !transcriptUnsettled && strings.EqualFold(strings.TrimSpace(streamResultStatus), "ERROR") && waitErr == nil && turn.completed(streamResponse)
+			if !transcriptUnsettled && turn.start == nil && settledStep >= 0 {
+				recovered = antigravityCompletedDespiteTrailingNetworkError(streamResultError, streamResponse, turn.steps[settledStep].state == "DONE", waitErr == nil)
 			}
 			if recovered {
 				b.cfg.Logger.Warn("agy reported an error after a completed response", "err", streamResultError)
@@ -653,9 +808,13 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 					finalError = fmt.Sprintf("agy returned status %s", streamResultStatus)
 				}
 			}
-		} else if waitErr != nil && finalStatus == "completed" {
+		} else if waitErr != nil && !settled && finalStatus == "completed" {
 			finalStatus = "failed"
-			finalError = fmt.Sprintf("agy exited with error: %v", waitErr)
+			if providerErr := antigravityProviderError(logPath); providerErr != "" {
+				finalError = fmt.Sprintf("agy provider error: %s (%v)", providerErr, waitErr)
+			} else {
+				finalError = fmt.Sprintf("agy exited with error: %v", waitErr)
+			}
 		} else if finalStatus == "completed" && antigravityPrintTimedOut(logPath) {
 			// agy hit its own --print-timeout: it printed "Error: timed out
 			// waiting for response" to stdout and EXITED 0, so runCtx never
@@ -671,8 +830,19 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 			// agy can also surface terminal model/provider failures only in the
 			// per-run log while exiting 0 with empty stdout. Without promoting
 			// that marker, the daemon records a failed turn as a blank success.
+			resolved := output.String()
+			if streamResponse != "" {
+				resolved = streamResponse
+			}
+			if (waitErr == nil || settled) && !transcriptUnsettled && turn.completed(resolved) {
+				b.cfg.Logger.Warn("agy logged provider error before completed response", "err", providerErr)
+			} else {
+				finalStatus = "failed"
+				finalError = fmt.Sprintf("agy provider error: %s", providerErr)
+			}
+		} else if finalStatus == "completed" && (transcriptUnsettled || (!transcriptState.settled && turn.hasUnansweredWakeup())) {
 			finalStatus = "failed"
-			finalError = fmt.Sprintf("agy provider error: %s", providerErr)
+			finalError = "agy exited with unanswered post-response wakeup"
 		}
 		if finalError != "" {
 			finalError = withAgentStderr(finalError, "agy", stderrBuf.Tail())
@@ -712,7 +882,7 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 		// again. A terminal result remains the fallback for failures that emit
 		// no completed step usage.
 		usage, hasStepUsage := sumAntigravityStepUsage(streamStepUsage)
-		if !hasStepUsage && streamResultUsage != nil {
+		if !hasStepUsage && streamResultUsage != nil && opts.ResumeSessionID == "" {
 			usage = streamResultUsage.tokenUsage()
 		}
 		usageByModel := map[string]TokenUsage{}
@@ -841,10 +1011,120 @@ var antigravityAppDataDirRe = regexp.MustCompile(`CLI app data directory:\s*(.+)
 // step — it is RawMessage so a null or non-string value is skipped rather than
 // failing the whole line.
 type antigravityTranscriptRecord struct {
-	Type    string          `json:"type"`
-	Source  string          `json:"source"`
-	Status  string          `json:"status"`
-	Content json.RawMessage `json:"content"`
+	StepIndex *int            `json:"step_index"`
+	Type      string          `json:"type"`
+	Source    string          `json:"source"`
+	Status    string          `json:"status"`
+	Content   json.RawMessage `json:"content"`
+	ToolCalls json.RawMessage `json:"tool_calls"`
+}
+
+type antigravityTranscriptState struct {
+	exists       bool
+	settled      bool
+	partial      bool
+	maxStepIndex int
+}
+
+func antigravityTranscriptHasToolCalls(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("[]")) {
+		return false
+	}
+	var calls []json.RawMessage
+	if err := json.Unmarshal(trimmed, &calls); err != nil {
+		return true
+	}
+	return len(calls) > 0
+}
+
+func antigravityTranscriptIsStringContent(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return false
+	}
+	var text string
+	return json.Unmarshal(trimmed, &text) == nil
+}
+
+func scanAntigravityTranscriptState(logPath, conversationID string) antigravityTranscriptState {
+	state := antigravityTranscriptState{maxStepIndex: -1}
+	if logPath == "" || conversationID == "" || conversationID == "." || conversationID == ".." ||
+		filepath.Base(conversationID) != conversationID || strings.ContainsAny(conversationID, `/\`) {
+		return state
+	}
+	appDataDir := readAntigravityAppDataDir(logPath)
+	if appDataDir == "" {
+		return state
+	}
+	transcriptPath := filepath.Join(
+		appDataDir, "brain", conversationID, ".system_generated", "logs", "transcript.jsonl",
+	)
+	f, err := os.Open(transcriptPath)
+	if err != nil {
+		return state
+	}
+	defer f.Close()
+
+	reader := bufio.NewReader(f)
+	for {
+		line, err := readAgentStreamLine(reader)
+		if errors.Is(err, bufio.ErrTooLong) {
+			state.exists = true
+			state.settled = false
+			state.partial = true
+			continue
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				state.exists = true
+				state.settled = false
+				state.partial = true
+			}
+			break
+		}
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var rec antigravityTranscriptRecord
+		if err := json.Unmarshal(line, &rec); err != nil {
+			state.exists = true
+			state.settled = false
+			state.partial = true
+			continue
+		}
+		state.exists = true
+		state.partial = false
+		if rec.StepIndex != nil && *rec.StepIndex > state.maxStepIndex {
+			state.maxStepIndex = *rec.StepIndex
+		}
+		switch rec.Type {
+		case "CONVERSATION_HISTORY":
+			// Compaction summary header before replayed steps.
+		case "CHECKPOINT":
+			if !strings.EqualFold(rec.Status, "DONE") {
+				state.settled = false
+			}
+		case "PLANNER_RESPONSE":
+			state.settled = rec.Source == "MODEL" &&
+				strings.EqualFold(rec.Status, "DONE") &&
+				!antigravityTranscriptHasToolCalls(rec.ToolCalls) &&
+				antigravityTranscriptIsStringContent(rec.Content)
+		default:
+			state.settled = false
+		}
+	}
+	return state
+}
+
+func (s antigravityTranscriptState) hasUnansweredWakeup(settledStepIndex int) bool {
+	if !s.exists || s.settled {
+		return false
+	}
+	if !s.partial && settledStepIndex >= 0 && s.maxStepIndex >= 0 && settledStepIndex > s.maxStepIndex {
+		return false
+	}
+	return true
 }
 
 // readAntigravityTranscriptOutput recovers the assistant's text from agy's
@@ -1046,7 +1326,19 @@ var antigravityBlockedArgs = map[string]blockedArgMode{
 	"--print-timeout":                blockedWithValue,
 	"--dangerously-skip-permissions": blockedStandalone, // always-on in daemon mode
 	"--log-file":                     blockedWithValue,  // daemon needs it for session capture
-	"--settings":                     blockedWithValue,  // Claude Code-only flag; agy rejects it
+	"--settings":                     blockedWithValue,  // daemon-wide settings may use another provider's schema
+}
+
+var antigravitySettingsFlagRe = regexp.MustCompile(`(?m)^\s*--settings(?:[ =\t]|$)`)
+
+func supportsAntigravitySessionSettings(ctx context.Context, cfg Config, executable string, opts ExecOptions) bool {
+	for _, arg := range opts.CustomArgs {
+		flag, _, _ := strings.Cut(unshellQuoteArg(arg), "=")
+		if flag == "--settings" {
+			return antigravitySettingsFlagRe.MatchString(antigravityHelp(ctx, cfg, executable, opts))
+		}
+	}
+	return false
 }
 
 // buildAntigravityArgs assembles the argv for a daemon-compatible one-shot agy
@@ -1069,7 +1361,7 @@ var antigravityBlockedArgs = map[string]blockedArgMode{
 // and rejects an unrecognised value up front (see antigravityModelError) —
 // by the time we build argv the value is either empty or known-good. When
 // opts.Model is empty we omit the flag and agy resolves its own default.
-func buildAntigravityArgs(prompt, logPath string, timeout time.Duration, opts ExecOptions, logger *slog.Logger) []string {
+func buildAntigravityArgs(prompt, logPath string, timeout time.Duration, opts ExecOptions, allowSettings bool, logger *slog.Logger) []string {
 	args := []string{
 		"-p", prompt,
 		"--dangerously-skip-permissions",
@@ -1094,7 +1386,12 @@ func buildAntigravityArgs(prompt, logPath string, timeout time.Duration, opts Ex
 		args = append(args, "--add-dir", filepath.Clean(opts.Cwd))
 	}
 	args = append(args, filterCustomArgs(opts.ExtraArgs, antigravityBlockedArgs, logger)...)
-	args = append(args, filterCustomArgs(opts.CustomArgs, antigravityBlockedArgs, logger)...)
+	customBlocked := antigravityBlockedArgs
+	if allowSettings {
+		customBlocked = maps.Clone(antigravityBlockedArgs)
+		delete(customBlocked, "--settings")
+	}
+	args = append(args, filterCustomArgs(opts.CustomArgs, customBlocked, logger)...)
 	return args
 }
 

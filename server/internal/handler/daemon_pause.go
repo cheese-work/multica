@@ -176,7 +176,7 @@ func (h *Handler) requireMachineOwnerAccess(w http.ResponseWriter, r *http.Reque
 		return db.AgentRuntime{}, db.Member{}, false
 	}
 	if !canPauseDaemon(member, rt) {
-		if !canUseRuntimeForAgent(member, rt) {
+		if !h.canUseRuntimeForAgent(r, member, rt) {
 			writeError(w, http.StatusNotFound, "runtime not found")
 			return rt, member, false
 		}

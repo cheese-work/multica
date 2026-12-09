@@ -1,6 +1,4 @@
 import { test, expect, type FileChooser, type Page } from "@playwright/test";
-// Docs sits behind the docs_v1 flag: run the server with FF_DOCS_V1=true.
-//
 // The spec passes with or without collab, and each covers a different save path:
 // - `make up` (API + collab + Web): docs edit live, the header says "Live",
 //   and collab stores the body. Reads pass `flush` so they see what was typed
@@ -23,17 +21,8 @@ async function docMode(page: Page): Promise<DocMode> {
 
 let api: TestApiClient;
 let slug: string;
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || `http://localhost:${process.env.PORT || "8080"}`;
-let docsEnabledPromise: Promise<boolean> | null = null;
-function isDocsEnabled() {
-  return (docsEnabledPromise ??= fetch(`${API_BASE}/api/config`)
-    .then((res) => (res.ok ? res.json() : null))
-    .then((body: { feature_flags?: { docs_v1?: boolean } } | null) => body?.feature_flags?.docs_v1 === true)
-    .catch(() => false));
-}
 
 test.beforeEach(async ({ page }) => {
-  test.skip(!(await isDocsEnabled()), "Docs is off; start the API with FF_DOCS_V1=true.");
   page.on("pageerror", (error) => {
     throw error;
   });
@@ -334,7 +323,7 @@ test("docs link from issues, show up in Cmd+K, and reorganize from the tree", as
   });
 
   // A doc mention renders as a chip that opens the doc.
-  await page.goto(`/${slug}/issues/${issue.id}`);
+  await page.goto(`/${slug}/issues/${issue.identifier}`);
   const chip = page.locator("a.doc-mention").filter({ hasText: "Release runbook" }).first();
   await expect(chip).toHaveAttribute("href", new RegExp(`/${slug}/docs/${doc.id}$`));
 
@@ -401,7 +390,7 @@ test("a doc or project mention's link is no wider than its truncated chip", asyn
 
   // The description renders through the editor, the comment through the
   // readonly renderer: two of each chip on both.
-  await page.goto(`/${slug}/issues/${issue.id}`);
+  await page.goto(`/${slug}/issues/${issue.identifier}`);
   await expect(page.locator(".doc-chip").filter({ hasText: "GEO baseline report" })).toHaveCount(4);
   await expect(page.locator(".project-chip").filter({ hasText: "GEO observability" })).toHaveCount(4);
 
@@ -494,4 +483,11 @@ test("comment on selected text, reply, find it again after reload, resolve and r
   await panel.getByRole("button", { name: "Reopen", exact: true }).click();
   await expect(panel.getByRole("tab", { name: "Open 1" })).toHaveAttribute("aria-selected", "true");
   await expect(panel.getByRole("group", { name: selected! })).toBeVisible();
+
+  // Clicking elsewhere in the text lets go of it: the card folds to its first
+  // message and a reply count.
+  await expect(panel.getByRole("group", { name: selected! }).getByText("Yes, with CONCURRENTLY.", { exact: true })).toBeVisible();
+  await editor.getByText("Confirm the rollback owner.").click();
+  await expect(panel.getByRole("group", { name: selected! }).getByText("Yes, with CONCURRENTLY.", { exact: true })).toHaveCount(0);
+  await expect(panel.getByRole("group", { name: selected! })).toContainText("1 reply");
 });

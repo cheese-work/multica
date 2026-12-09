@@ -77,7 +77,8 @@ func newFakeOpencodeACP(t *testing.T, version, mode string) (Backend, string) {
 	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "opencode")
-	writeTestExecutable(t, bin, []byte(fakeOpencodeACPScript()))
+	stall, _, _ := stalledChild(t)
+	writeTestExecutable(t, bin, []byte(strings.Replace(fakeOpencodeACPScript(), "exec sleep 60", "exec "+stall, 2)))
 	logPath := filepath.Join(dir, "requests.log")
 	backend, err := New("opencode", Config{
 		ExecutablePath: bin,

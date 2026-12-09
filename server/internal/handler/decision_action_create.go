@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/agentconfig"
 	"github.com/multica-ai/multica/server/internal/decisionaction"
+	"github.com/multica-ai/multica/server/internal/service"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -28,7 +29,7 @@ func executeAgentCreateAction(ctx context.Context, execution decisionActionExecu
 	if err != nil {
 		return nil, err
 	}
-	if !canUseRuntimeForAgent(member, execution.Runtime) {
+	if !service.RuntimeAllowsUser(execution.Runtime, member.UserID) {
 		return nil, actionFailure{Code: "stale_base", Message: "the requested runtime is no longer available"}
 	}
 	starters := make([]AgentConversationStarter, len(params.ConversationStarters))
@@ -147,19 +148,19 @@ func executeAgentCreateAction(ctx context.Context, execution decisionActionExecu
 			return nil, actionFailure{Code: "stale_base", Message: "a proposed skill is no longer available"}
 		}
 	}
-	created, err := execution.Queries.CreateAgent(ctx, db.CreateAgentParams{
+	created, err := createAgentWithSecrets(ctx, execution.Queries, execution.AgentSecrets, db.CreateAgentParams{
 		WorkspaceID: execution.Action.WorkspaceID,
 		Name:        params.Name, Description: params.Description, Instructions: params.Instructions,
 		AvatarUrl:   pgtype.Text{String: avatarURL, Valid: true},
 		RuntimeMode: execution.Runtime.RuntimeMode, RuntimeConfig: runtimeConfigJSON, RuntimeID: execution.Runtime.ID,
 		Visibility: permission.legacyVisibility(), PermissionMode: permission.mode, MaxConcurrentTasks: maxConcurrent,
-		OwnerID: execution.Approver.UserID, CustomEnv: customEnvJSON, CustomArgs: customArgs, McpConfig: mcpConfig,
+		OwnerID:                  execution.Approver.UserID,
 		Model:                    pgtype.Text{String: params.Model, Valid: params.Model != ""},
 		ThinkingLevel:            pgtype.Text{String: params.ThinkingLevel, Valid: params.ThinkingLevel != ""},
 		ServiceTier:              pgtype.Text{String: params.ServiceTier, Valid: params.ServiceTier != ""},
 		ConversationStarters:     startersJSON,
 		ComposioToolkitAllowlist: allowlist,
-	})
+	}, customEnvJSON, customArgs, mcpConfig)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "agent_workspace_name_unique" {
 		return nil, actionFailure{Code: "stale_base", Message: fmt.Sprintf("an agent named %q already exists in this workspace", params.Name)}

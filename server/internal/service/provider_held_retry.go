@@ -66,12 +66,18 @@ func (s *TaskService) planHeldProviderRetry(ctx context.Context, reason string, 
 			"task_id", util.UUIDToString(parent.ID), "agent_id", util.UUIDToString(parent.AgentID), "error", err)
 		return heldProviderRetry{engaged: true, reason: reason}, true
 	}
+	overlay, oerr := s.buildRuntimeMCPOverlay(ctx, parent.OriginatorUserID, agent)
+	if oerr != nil {
+		slog.Error("held provider retry: skipped, runtime overlay cannot be sealed",
+			"task_id", util.UUIDToString(parent.ID), "error", oerr)
+		return heldProviderRetry{}, false
+	}
 	plan := heldProviderRetry{
 		engaged:     true,
 		reason:      reason,
 		workspaceID: agent.WorkspaceID,
 		maxAttempts: pgtype.Int4{Int32: retryAttemptCeiling(reason, parent.MaxAttempts), Valid: true},
-		overlay:     s.buildRuntimeMCPOverlay(ctx, parent.OriginatorUserID, agent),
+		overlay:     overlay,
 	}
 	plan.fireAt = pgtype.Timestamptz{Time: time.Now().Add(retryDelayForAttempt(reason, parent.Attempt)), Valid: true}
 	plan.holdProvider, plan.holdSeconds, err = issueProviderHoldConfig(ctx, s.Queries, parent.AgentID)
@@ -134,14 +140,14 @@ func createHeldProviderRetry(ctx context.Context, qtx *db.Queries, tx pgx.Tx, fa
 		ChangedCondition: "recovery_reserved",
 		RecoveryTaskID:   childID,
 	}, func(ctx context.Context, sp pgx.Tx) error {
-		// The release controller treats a missing breaker row as unknown state
-		// and releases nothing, and only a trip or a success writes one. Make the
-		// breaker known (closed) so a first failure's held row can get a canary
-		// instead of expiring. Rolls back with the savepoint.
-		if err := db.New(sp).EnsureProviderBreaker(ctx, db.EnsureProviderBreakerParams{
-			WorkspaceID: plan.workspaceID, Provider: plan.holdProvider.String,
-		}); err != nil {
-			return fmt.Errorf("ensure provider breaker for held retry: %w", err)
+		// Known providers need a closed breaker so their first held retry can get
+		// a canary. Unresolved providers stay held until expiry, without a row.
+		if plan.holdProvider.String != heldUnknownProvider {
+			if err := db.New(sp).EnsureProviderBreaker(ctx, db.EnsureProviderBreakerParams{
+				WorkspaceID: plan.workspaceID, Provider: plan.holdProvider.String,
+			}); err != nil {
+				return fmt.Errorf("ensure provider breaker for held retry: %w", err)
+			}
 		}
 		created, err := create(ctx, db.New(sp), db.CreateRetryTaskParams{
 			NewTaskID:            childID,
@@ -160,6 +166,9 @@ func createHeldProviderRetry(ctx context.Context, qtx *db.Queries, tx pgx.Tx, fa
 			return fmt.Errorf("create held retry task: %w", err)
 		}
 		if err := noteRunInserted(ctx, db.New(sp), failed.IssueID, created.ID); err != nil {
+			return err
+		}
+		if err := signalAdmittedOverdueRun(ctx, db.New(sp), failed.IssueID); err != nil {
 			return err
 		}
 		if err := db.New(sp).CopyChannelTaskDelivery(ctx, db.CopyChannelTaskDeliveryParams{ChildTaskID: created.ID, ParentTaskID: failed.ID}); err != nil {

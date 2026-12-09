@@ -129,7 +129,16 @@ func (q *Queries) LatestMemberStatusMove(ctx context.Context, issueID pgtype.UUI
 const listEdgePullRequests = `-- name: ListEdgePullRequests :many
 SELECT pr.state::text AS state,
        COALESCE(pr.checks_rollup_state, '')::text AS checks_rollup_state,
-       (pr.snapshot_head_sha <> '' AND pr.snapshot_head_sha = pr.head_sha)::boolean AS head_fresh,
+       (pr.snapshot_head_sha <> ''
+        AND pr.snapshot_head_sha = pr.head_sha
+        AND NOT (
+            COALESCE(pr.checks_rollup_state, '') IN ('FAILURE', 'ERROR')
+            AND pr.snapshot_fetched_at IS NOT NULL
+            AND (
+                pr.snapshot_fetched_at < clock_timestamp() - interval '30 minutes'
+                OR pr.snapshot_fetched_at < pr.pr_updated_at
+            )
+        ))::boolean AS head_fresh,
        pr.snapshot_head_sha::text AS head_sha,
        pr.head_sha::text AS pr_head_sha,
        (CASE WHEN pr.review_head_sha = pr.head_sha THEN pr.review_state ELSE '' END)::text AS review,
@@ -143,10 +152,13 @@ SELECT pr.state::text AS state,
         END)::text AS red_cause,
        pr.id AS pr_id,
        'github'::text AS provider,
+       pr.installation_id AS installation_id,
        pr.pr_number AS pr_number,
        pr.repo_owner::text AS repo_owner,
        pr.repo_name::text AS repo_name,
-       pr.merge_commit_sha::text AS merge_commit_sha
+       pr.merge_commit_sha::text AS merge_commit_sha,
+       pr.snapshot_fetched_at AS snapshot_fetched_at,
+       pr.pr_updated_at AS pr_updated_at
 FROM github_pull_request pr
 JOIN issue_pull_request ipr ON ipr.pull_request_id = pr.id
 CROSS JOIN LATERAL (
@@ -165,40 +177,46 @@ CROSS JOIN LATERAL (
 WHERE ipr.issue_id = ANY($1::uuid[])
 UNION ALL
 SELECT pr.state::text, ''::text, false, ''::text, ''::text, ''::text, ''::text,
-       pr.id, pr.provider::text, pr.pr_number, pr.repo_owner::text, pr.repo_name::text, ''::text
+       pr.id, pr.provider::text, 0::bigint, pr.pr_number, pr.repo_owner::text, pr.repo_name::text, ''::text,
+       NULL::timestamptz, NULL::timestamptz
 FROM vcs_pull_request pr
 JOIN issue_vcs_pull_request ipr ON ipr.pull_request_id = pr.id
 WHERE ipr.issue_id = ANY($1::uuid[])
 `
 
 type ListEdgePullRequestsRow struct {
-	State             string      `json:"state"`
-	ChecksRollupState string      `json:"checks_rollup_state"`
-	HeadFresh         bool        `json:"head_fresh"`
-	HeadSha           string      `json:"head_sha"`
-	PrHeadSha         string      `json:"pr_head_sha"`
-	Review            string      `json:"review"`
-	RedCause          string      `json:"red_cause"`
-	PrID              pgtype.UUID `json:"pr_id"`
-	Provider          string      `json:"provider"`
-	PrNumber          int32       `json:"pr_number"`
-	RepoOwner         string      `json:"repo_owner"`
-	RepoName          string      `json:"repo_name"`
-	MergeCommitSha    string      `json:"merge_commit_sha"`
+	State             string             `json:"state"`
+	ChecksRollupState string             `json:"checks_rollup_state"`
+	HeadFresh         bool               `json:"head_fresh"`
+	HeadSha           string             `json:"head_sha"`
+	PrHeadSha         string             `json:"pr_head_sha"`
+	Review            string             `json:"review"`
+	RedCause          string             `json:"red_cause"`
+	PrID              pgtype.UUID        `json:"pr_id"`
+	Provider          string             `json:"provider"`
+	InstallationID    int64              `json:"installation_id"`
+	PrNumber          int32              `json:"pr_number"`
+	RepoOwner         string             `json:"repo_owner"`
+	RepoName          string             `json:"repo_name"`
+	MergeCommitSha    string             `json:"merge_commit_sha"`
+	SnapshotFetchedAt pgtype.Timestamptz `json:"snapshot_fetched_at"`
+	PrUpdatedAt       pgtype.Timestamptz `json:"pr_updated_at"`
 }
 
 // Every PR linked to the given issues, GitHub and self-hosted, as the facts
 // edge guards read. Only a GitHub PR carries a checks snapshot; head_fresh says
-// the snapshot belongs to the PR's newest head; review is the latest human
-// review decision, and counts only while it is on the PR's current head.
+// the snapshot belongs to the PR's newest head and, for a failing rollup, has
+// not gone stale (> 30m old or older than pr_updated_at, CHE-11289); review is
+// the latest human review decision, and counts only while it is on the PR's
+// current head.
 // pr_head_sha is the PR's own newest head, which a checks snapshot may not have
 // caught up with. red_cause is why the failing checks are red (CHE-3257):
 // 'pr' when any failing check is PR-caused; ” when nothing fails (or no
 // per-check rows exist yet); 'unknown' when a failing check has no cause; then
 // 'infra' or 'optional'. 'flaky' when nothing fails now but a check was marked
 // flaky on this head: red earlier, green on a rerun of the same head.
-// The last six columns identify the PR for the PR merge rule's activity entry
-// and its refs (CHE-5242); the edge guards ignore them.
+// The trailing columns identify the PR for the PR merge rule's activity entry,
+// its refs (CHE-5242), and loadEdgeFacts' installation rate-limit check.
 func (q *Queries) ListEdgePullRequests(ctx context.Context, issueIds []pgtype.UUID) ([]ListEdgePullRequestsRow, error) {
 	rows, err := q.db.Query(ctx, listEdgePullRequests, issueIds)
 	if err != nil {
@@ -218,10 +236,13 @@ func (q *Queries) ListEdgePullRequests(ctx context.Context, issueIds []pgtype.UU
 			&i.RedCause,
 			&i.PrID,
 			&i.Provider,
+			&i.InstallationID,
 			&i.PrNumber,
 			&i.RepoOwner,
 			&i.RepoName,
 			&i.MergeCommitSha,
+			&i.SnapshotFetchedAt,
+			&i.PrUpdatedAt,
 		); err != nil {
 			return nil, err
 		}

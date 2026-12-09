@@ -6,7 +6,7 @@
 # CHE-9846: security-gate-queue.yml and the queue-handoff job are removed (27 of 27 runs skipped while the gate is off);
 # revert the CHE-9846 PR with CHE-5148 to bring the queue path back.
 #
-# Runs: `workflow_call` (pr-guards.yml, once per PR event), `workflow_dispatch` (input `pr`) and `merge_group`.
+# Runs: `workflow_call` (pr-guards.yml, once per PR event) and `workflow_dispatch` (input `pr`).
 # No `issue_comment` trigger: a comment cannot change a status that is always `success`, and a skipped run still counts
 # toward the daily run budget (CHE-4385).
 # Nothing from a PR head is checked out or executed; the job holds no secret.
@@ -21,8 +21,6 @@ on:
         description: Pull request number to mark green
         required: true
         type: string
-  merge_group:
-    types: [checks_requested]
 
 permissions:
   contents: read
@@ -39,16 +37,12 @@ jobs:
     env:
       PR_NUMBER: ${{ github.event.pull_request.number || github.event.inputs.pr }}
       GH_TOKEN: ${{ github.token }}
-      MERGE_GROUP_SHA: ${{ github.event.merge_group.head_sha }}
     steps:
       - name: Post security-gate success (gate off, CHE-5126)
         run: |
           set -euo pipefail
-          sha="$MERGE_GROUP_SHA"
-          if [ -z "$sha" ]; then
-            [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "pr must be digits only" >&2; exit 1; }
-            sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)"
-          fi
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "pr must be digits only" >&2; exit 1; }
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)"
           gh api "repos/$GITHUB_REPOSITORY/statuses/$sha" -f state=success -f context=security-gate \
             -f "description=security gate off (CHE-5126)" \
             -f "target_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

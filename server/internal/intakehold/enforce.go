@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -32,6 +33,35 @@ func (e *HoldError) Error() string {
 // returns *HoldError; mode warn logs one line and refuses nothing. An exempt
 // pass is logged. `what` names the write ("status" or "create").
 func Enforce(loaded Loaded, what, actorType, actorID string) error {
+	return EnforceContext(context.Background(), loaded, what, actorType, actorID)
+}
+
+type warningScopeKey struct{}
+type warningScope struct {
+	mu     sync.Mutex
+	issues map[string]bool
+}
+
+// WithWarningScope groups the warnings from one decision delivery.
+func WithWarningScope(ctx context.Context) context.Context {
+	return context.WithValue(ctx, warningScopeKey{}, &warningScope{issues: make(map[string]bool)})
+}
+
+// WarnOnce logs once per issue in a scope; without a scope every warning logs.
+func WarnOnce(ctx context.Context, issueID string, attrs ...any) {
+	if scope, ok := ctx.Value(warningScopeKey{}).(*warningScope); ok {
+		scope.mu.Lock()
+		defer scope.mu.Unlock()
+		if scope.issues[issueID] {
+			return
+		}
+		scope.issues[issueID] = true
+	}
+	slog.Warn("intake_hold_warn", attrs...)
+}
+
+// EnforceContext preserves enforcement while grouping warnings in a delivery.
+func EnforceContext(ctx context.Context, loaded Loaded, what, actorType, actorID string) error {
 	verdict, applies := Evaluate(loaded.Issue, loaded.Entry, loaded.Now)
 	if !applies {
 		return nil
@@ -41,7 +71,7 @@ func Enforce(loaded Loaded, what, actorType, actorID string) error {
 	case strings.HasPrefix(verdict.Reason, "exempt_"):
 		slog.Info("intake_hold_exempt", attrs...)
 	case verdict.Held && loaded.Entry.Mode == ModeWarn:
-		slog.Warn("intake_hold_warn", attrs...)
+		WarnOnce(ctx, loaded.Issue.ID, attrs...)
 	case verdict.Held:
 		slog.Warn("intake_hold", attrs...)
 		return &HoldError{EndsAt: loaded.Entry.EndsAt, Source: loaded.Entry.Source}

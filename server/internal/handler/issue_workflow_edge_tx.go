@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/dispatch"
+	"github.com/multica-ai/multica/server/internal/issueworkflow"
 	"github.com/multica-ai/multica/server/internal/service"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
@@ -26,6 +27,9 @@ type edgeMove struct {
 	// pending run that held the slot (a duplicate). Invalid when no run was
 	// started or found (CHE-2860).
 	TaskID pgtype.UUID
+	// IntentID is the durable handoff dispatch intent created in this move's
+	// transaction, when armed by recovery.
+	IntentID pgtype.UUID
 	// AfterCommit publishes the move and runs the work that follows a commit;
 	// it reports whether a run for the next step's handler now exists. Call it
 	// only after the caller's transaction committed.
@@ -50,9 +54,19 @@ func (h *Handler) moveIssueOnEdgeTx(ctx context.Context, q *db.Queries, issue db
 	return h.moveIssueOnEdgeTxAs(ctx, q, issue, to, source, extra, startHandler, overlay, workflowCaller{})
 }
 
+type edgeRecoveryHook struct {
+	intentSeed    *handoffIntentSeed
+	forceAssignee *issueworkflow.StepAssignee
+	afterWrite    func(ctx context.Context, q *db.Queries, updated db.Issue, activity *db.ActivityLog, intentID pgtype.UUID) error
+}
+
 // moveIssueOnEdgeTxAs is moveIssueOnEdgeTx for a move that carries a caller's
 // handoff options (the deferred switch re-enters the current step).
 func (h *Handler) moveIssueOnEdgeTxAs(ctx context.Context, q *db.Queries, issue db.Issue, to, source string, extra map[string]any, startHandler bool, overlay *service.PreparedRuntimeMCPOverlay, caller workflowCaller) (edgeMove, error) {
+	return h.moveIssueOnEdgeTxWithRecovery(ctx, q, issue, to, source, extra, startHandler, overlay, caller, nil)
+}
+
+func (h *Handler) moveIssueOnEdgeTxWithRecovery(ctx context.Context, q *db.Queries, issue db.Issue, to, source string, extra map[string]any, startHandler bool, overlay *service.PreparedRuntimeMCPOverlay, caller workflowCaller, recovery *edgeRecoveryHook) (edgeMove, error) {
 	th := h.onQueries(q)
 	params := db.UpdateIssueParams{
 		ID:               issue.ID,
@@ -69,12 +83,23 @@ func (h *Handler) moveIssueOnEdgeTxAs(ctx context.Context, q *db.Queries, issue 
 	if err := assertIssueStatusStillActive(ctx, q, issue.WorkspaceID, to); err != nil {
 		return edgeMove{}, err
 	}
-	handoff, write, err := h.decideIssueWorkflowWith(ctx, q, issue, &params, true, false, false, caller)
+	assigneeTouched := false
+	if recovery != nil && recovery.forceAssignee != nil {
+		if params.AssigneeType.String != recovery.forceAssignee.Type || params.AssigneeID != recovery.forceAssignee.ID {
+			params.AssigneeType = pgtype.Text{String: recovery.forceAssignee.Type, Valid: true}
+			params.AssigneeID = recovery.forceAssignee.ID
+			assigneeTouched = true
+		}
+	}
+	handoff, write, err := h.decideIssueWorkflowWith(ctx, q, issue, &params, true, assigneeTouched, false, caller)
 	if err != nil {
 		return edgeMove{}, fmt.Errorf("workflow refused the move: %w", err)
 	}
 	write.system = true
 	rec := &statusRecord{workspaceID: issue.WorkspaceID, trigger: statusTriggerFromSystem(edgeMoveCause(source))}
+	if recovery != nil && recovery.intentSeed != nil {
+		rec.intent = recovery.intentSeed
+	}
 	// The block an exhausted budget causes names its refusal, so a later refusal
 	// can find the status and target the block hid.
 	if id, ok := extra["refusal_id"].(string); ok && source == "run_budget" {
@@ -106,10 +131,11 @@ func (h *Handler) moveIssueOnEdgeTxAs(ctx context.Context, q *db.Queries, issue 
 		(issue.AssigneeType.String != updated.AssigneeType.String || uuidToString(issue.AssigneeID) != uuidToString(updated.AssigneeID))
 	var willRun bool
 	var trigger service.IssueRunTrigger
-	if handoff != nil && startHandler {
+	if handoff != nil && startHandler && (recovery == nil || recovery.intentSeed == nil) {
 		trigger, willRun = th.IssueService.WillEnqueueRun(ctx, service.IssueTriggerInput{
 			Issue: updated, PrevStatus: issue.Status, AssigneeChanged: true, StatusChanged: true, EnteredHandoffStep: true,
 		}, service.IssueTriggerProbe{})
+		willRun = willRun && !handoff.suppressRun
 	}
 	// One close check before the run is enqueued (CHE-7671): a clean issue that
 	// enters an auto-close step takes its done edge in this transaction, and one
@@ -135,13 +161,17 @@ func (h *Handler) moveIssueOnEdgeTxAs(ctx context.Context, q *db.Queries, issue 
 	}
 	var handoffDetails map[string]string
 	if handoff != nil {
-		handoffDetails = workflowHandoffPayload(updated, handoff, th.workflowHandoffBrief(ctx, updated, handoff), willRun, "")
+		reason := ""
+		if handoff.reviewHeadAnswered != nil {
+			reason = "review_head_answered"
+		}
+		handoffDetails = workflowHandoffPayload(updated, handoff, th.workflowHandoffBrief(ctx, updated, handoff), willRun, reason)
 	}
 	// The block an exhausted budget causes is a consequence of exhaustion, and
 	// it lands before the window's exhaustion claim: it must not grant. The
 	// grant comes before the run is admitted, so the run reads the balance it
 	// grants.
-	if source != "run_budget" {
+	if source != "run_budget" && source != edgeSourceIdleGuardRecovery && source != edgeSourceIdleGuardRecoveryHold {
 		if err := service.GrantRunBudgetStep(ctx, q, updated, issue.Status, dispatch.BudgetRecoveryCaller(ctx)); err != nil {
 			return edgeMove{}, fmt.Errorf("grant run budget step: %w", err)
 		}
@@ -166,11 +196,15 @@ func (h *Handler) moveIssueOnEdgeTxAs(ctx context.Context, q *db.Queries, issue 
 		if err := service.StopGate(ctx, q, updated.ID); errors.As(err, &notConfirmed) {
 			return edgeMove{}, err
 		}
-		if cancelAfter, err = th.TaskService.CancelStaleStepRunsInTx(ctx, q, updated, trigger.AgentID); err != nil {
-			return edgeMove{}, err
+		if !trigger.WorkflowHandoff {
+			if cancelAfter, err = th.TaskService.CancelStaleStepRunsInTx(ctx, q, updated, trigger.AgentID); err != nil {
+				return edgeMove{}, err
+			}
 		}
 		if trigger.AssigneeType == "agent" {
 			runTaskID, runAfter, err = th.TaskService.EnqueueIssueRunInTx(ctx, q, updated, pgtype.UUID{}, pgtype.UUID{}, overlay)
+		} else if trigger.WorkflowHandoff {
+			runTaskID, runAfter, err = th.enqueueWorkflowSquadLeaderRunInTx(ctx, q, updated)
 		} else {
 			runTaskID, runAfter, err = th.enqueueSquadLeaderRunInTx(ctx, q, updated)
 		}
@@ -254,7 +288,12 @@ func (h *Handler) moveIssueOnEdgeTxAs(ctx context.Context, q *db.Queries, issue 
 	if closed != nil {
 		updated = closed.Issue
 	}
-	return edgeMove{Issue: updated, StatusActivityID: activityID, RunRefused: runRefused, TaskID: runTaskID, AfterCommit: afterCommit}, nil
+	if recovery != nil && recovery.afterWrite != nil {
+		if err := recovery.afterWrite(ctx, q, updated, rec.activity, rec.intentID); err != nil {
+			return edgeMove{}, err
+		}
+	}
+	return edgeMove{Issue: updated, StatusActivityID: activityID, RunRefused: runRefused, TaskID: runTaskID, IntentID: rec.intentID, AfterCommit: afterCommit}, nil
 }
 
 // prepareEdgeRunOverlay builds, outside any transaction, the Composio overlay
@@ -303,16 +342,39 @@ func (h *Handler) enqueueSquadLeaderRunAsInTx(ctx context.Context, q *db.Queries
 // enqueueSquadLeaderRunWithOverlayInTx is enqueueSquadLeaderRunAsInTx for a run
 // whose Composio overlay was built before the transaction opened.
 func (h *Handler) enqueueSquadLeaderRunWithOverlayInTx(ctx context.Context, q *db.Queries, issue db.Issue, triggerCommentID pgtype.UUID, actorType, actorID string, overlay *service.PreparedRuntimeMCPOverlay) (pgtype.UUID, func(), error) {
+	return h.enqueueSquadLeaderRunModeInTx(ctx, q, issue, triggerCommentID, actorType, actorID, overlay, false)
+}
+
+func (h *Handler) enqueueWorkflowSquadLeaderRunInTx(ctx context.Context, q *db.Queries, issue db.Issue) (pgtype.UUID, func(), error) {
+	return h.enqueueWorkflowSquadLeaderRunAsInTx(ctx, q, issue, pgtype.UUID{}, "system", "")
+}
+
+func (h *Handler) enqueueWorkflowSquadLeaderRunAsInTx(ctx context.Context, q *db.Queries, issue db.Issue, triggerCommentID pgtype.UUID, actorType, actorID string) (pgtype.UUID, func(), error) {
+	return h.enqueueWorkflowSquadLeaderRunWithOverlayInTx(ctx, q, issue, triggerCommentID, actorType, actorID, nil)
+}
+
+func (h *Handler) enqueueWorkflowSquadLeaderRunWithOverlayInTx(ctx context.Context, q *db.Queries, issue db.Issue, triggerCommentID pgtype.UUID, actorType, actorID string, overlay *service.PreparedRuntimeMCPOverlay) (pgtype.UUID, func(), error) {
+	return h.enqueueSquadLeaderRunModeInTx(ctx, q, issue, triggerCommentID, actorType, actorID, overlay, true)
+}
+
+func (h *Handler) enqueueSquadLeaderRunModeInTx(ctx context.Context, q *db.Queries, issue db.Issue, triggerCommentID pgtype.UUID, actorType, actorID string, overlay *service.PreparedRuntimeMCPOverlay, workflowHandoff bool) (pgtype.UUID, func(), error) {
 	squad, err := q.GetSquadInWorkspace(ctx, db.GetSquadInWorkspaceParams{ID: issue.AssigneeID, WorkspaceID: issue.WorkspaceID})
 	if err != nil {
 		return pgtype.UUID{}, nil, errSquadLeaderNotAdmitted
 	}
 	originator := actorID
 	if actorType != "member" {
-		originator = uuidToString(h.TaskService.OriginatorForIssueTask(ctx, issue, triggerCommentID))
+		if handoffOriginator, ok := h.TaskService.StatusHandoffOriginator(ctx, issue); ok {
+			originator = uuidToString(handoffOriginator)
+		} else {
+			originator = uuidToString(h.TaskService.OriginatorForIssueTask(ctx, issue, triggerCommentID))
+		}
 	}
 	if !h.canEnqueueSquadLeader(ctx, squad.LeaderID, actorType, actorID, originator, uuidToString(issue.WorkspaceID)) {
 		return pgtype.UUID{}, nil, errSquadLeaderNotAdmitted
+	}
+	if workflowHandoff {
+		return h.TaskService.EnqueueWorkflowSquadLeaderRunInTx(ctx, q, issue, squad.LeaderID, squad.ID, triggerCommentID, memberActorUserID(actorType, actorID), overlay)
 	}
 	return h.TaskService.EnqueueSquadLeaderRunInTx(ctx, q, issue, squad.LeaderID, squad.ID, triggerCommentID, memberActorUserID(actorType, actorID), overlay)
 }

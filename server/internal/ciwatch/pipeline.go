@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 // ErrWorkspaceGone means the workspace was deleted before the CI rows could be
@@ -25,6 +26,7 @@ type Writers struct {
 	Workspace    WorkspaceLocker
 	Events       EventWriter
 	Observations ObservationWriter
+	CIEvents     CIEventWriter
 }
 
 // InTx runs fn in one database transaction: every write fn makes commits, or
@@ -79,6 +81,17 @@ func (p Pipeline) Process(ctx context.Context, in Input, h History) (Result, err
 			return nil
 		}
 		_, err := w.Observations.CreateSystem1CIObservation(ctx, *obs)
+		if err != nil {
+			return err
+		}
+		if w.CIEvents != nil {
+			_, err = w.CIEvents.CreateCIEvent(ctx, db.CreateCIEventParams{
+				WorkspaceID: obs.WorkspaceID, SubjectID: obs.SubjectID, Class: obs.Class,
+				Inputs: obs.Inputs, PredictedKey: obs.PredictedKey,
+				PredictedConfidence: obs.PredictedConfidence, PredictedPrecedents: obs.PredictedPrecedents,
+				ChoiceKey: obs.ChoiceKey,
+			})
+		}
 		return err
 	}); err != nil {
 		return res, err

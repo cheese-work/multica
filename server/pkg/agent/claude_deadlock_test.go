@@ -41,8 +41,9 @@ func TestMain(m *testing.M) {
 	switch mode := os.Getenv("CLAUDE_FAKE_MODE"); mode {
 	case "":
 		// Preserve the production relationships while avoiding hundreds of
-		// milliseconds of intentional silence in every ACP fixture.
-		acpNotificationQuietTime = 100 * time.Millisecond
+		// milliseconds of intentional silence in every ACP fixture. Keep enough
+		// margin above 50ms shell `sleep 0.05` late-chunk fixtures under -race.
+		acpNotificationQuietTime = 200 * time.Millisecond
 		hermesNotificationQuietTime = 100 * time.Millisecond
 		grokNotificationQuietTime = 100 * time.Millisecond
 		zeroclawNotificationQuietTime = 100 * time.Millisecond
@@ -60,7 +61,10 @@ func TestMain(m *testing.M) {
 		// -race the runtime sleeps atexit_sleep_ms (1s by default) before every
 		// exit, which each of those fake CLIs would otherwise add to its test.
 		os.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
-		os.Exit(m.Run())
+		cleanupCodexHome := isolateUnitTestCodexHome()
+		code := m.Run()
+		cleanupCodexHome()
+		os.Exit(code)
 	case "usage_fixture":
 		runFakeClaudeUsageFixture()
 		os.Exit(0)

@@ -249,8 +249,9 @@ var budgetBindingQueries = map[string]string{
 	"SetIssueWorkflow":                     "guarded: SetIssueWorkflow",
 	"SetProjectWorkflow":                   "guarded: SetProjectWorkflow",
 	"DeleteIssueWorkflow":                  "guarded: DeleteIssueWorkflow",
-	"UpdateIssueWorkflow":                  "guarded: workflow budget fields (S1b)",
+	"UpdateIssueWorkflowCols":              "guarded: workflow budget fields (S1b)",
 	"RemoveStatusFromDefaultIssueWorkflow": "exempt: writes steps only, no budget column",
+	"TransferSquadWorkflowStepsToLeader":   "exempt: writes steps only, no budget column",
 	"DeleteIssueWorkflowsForWorkspace":     "exempt: workspace teardown",
 }
 
@@ -343,10 +344,12 @@ func TestBudgetRebindingNeutralProjectSwitchWithIssueOverride(t *testing.T) {
 // budgetGuardFor lists, per rewriting query, the guard its caller must invoke.
 // The query inventory above cannot see a second caller of the same query.
 var budgetGuardFor = map[string][]string{
-	"SetProjectWorkflow":          {"projectSwitchWidensBudget"},
-	"SetIssueWorkflow":            {"issueBinding"},
-	"DeleteIssueWorkflow":         {"workflowDeleteWidensBudget"},
-	"UpdateIssue":                 {"guardIssueProjectRebinding", "PreserveProject"},
+	"SetProjectWorkflow": {"projectSwitchWidensBudget"},
+	// The approved action recomputes and compares its sealed before/after binding.
+	"SetIssueWorkflow":    {"issueBinding", "issueWorkflowSetParams"},
+	"DeleteIssueWorkflow": {"workflowDeleteWidensBudget"},
+	// Description writes preserve the project from the locked current issue.
+	"UpdateIssue":                 {"guardIssueProjectRebinding", "PreserveProject", "descriptionOnlyParams"},
 	"SetIssueProjectFromDecision": {"loadIssueProjectMove"},
 	// The shared write tails: each caller prices the move before calling them.
 	"applyIssueProjectMove": {"loadIssueProjectMove"},

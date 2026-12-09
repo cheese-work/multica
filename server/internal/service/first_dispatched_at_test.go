@@ -53,8 +53,9 @@ func TestFirstDispatchedAtSetOnceAtFirstClaimAndKeptByRequeue(t *testing.T) {
 		t.Fatalf("first_dispatched_at %v != dispatched_at %v at the first claim", first.firstDispatchedAt.Time, first.dispatchedAt.Time)
 	}
 
-	// The claim response was lost: the requeue clears dispatched_at (agent.sql
-	// RequeueAgentTaskAfterClaimFailure) and the next poll dispatches again.
+	// The claim response was lost: the requeue clears both dispatched_at and
+	// first_dispatched_at (agent.sql RequeueAgentTaskAfterClaimFailure, GH #12028)
+	// so the next claim generation starts a fresh delivery window.
 	if _, err := f.svc.Queries.RequeueAgentTaskAfterClaimFailure(ctx, db.RequeueAgentTaskAfterClaimFailureParams{
 		TaskID:       claimed.ID,
 		RuntimeID:    f.runtimeID,
@@ -66,8 +67,8 @@ func TestFirstDispatchedAtSetOnceAtFirstClaimAndKeptByRequeue(t *testing.T) {
 	if requeued.dispatchedAt.Valid {
 		t.Fatalf("requeued task still has dispatched_at %v", requeued.dispatchedAt.Time)
 	}
-	if !requeued.firstDispatchedAt.Valid || !requeued.firstDispatchedAt.Time.Equal(first.firstDispatchedAt.Time) {
-		t.Fatalf("requeue changed first_dispatched_at to %v, want %v", requeued.firstDispatchedAt, first.firstDispatchedAt.Time)
+	if requeued.firstDispatchedAt.Valid {
+		t.Fatalf("requeue kept first_dispatched_at %v, want NULL", requeued.firstDispatchedAt.Time)
 	}
 
 	time.Sleep(20 * time.Millisecond)
@@ -78,15 +79,15 @@ func TestFirstDispatchedAtSetOnceAtFirstClaimAndKeptByRequeue(t *testing.T) {
 	if !second.dispatchedAt.Time.After(first.dispatchedAt.Time) {
 		t.Fatalf("second dispatched_at %v is not after the first %v", second.dispatchedAt.Time, first.dispatchedAt.Time)
 	}
-	if !second.firstDispatchedAt.Time.Equal(first.firstDispatchedAt.Time) {
-		t.Fatalf("reclaimed run moved first_dispatched_at from %v to %v", first.firstDispatchedAt.Time, second.firstDispatchedAt.Time)
+	if !second.firstDispatchedAt.Valid || !second.firstDispatchedAt.Time.Equal(second.dispatchedAt.Time) {
+		t.Fatalf("second claim first_dispatched_at = %v, want %v", second.firstDispatchedAt, second.dispatchedAt.Time)
 	}
 }
 
 func TestFirstDispatchedAtKeptWhenStaleDispatchIsReclaimed(t *testing.T) {
 	f := newClaimDecisionFixture(t, 5)
 	ctx := context.Background()
-	taskID := f.insertTask(t, "dispatched") // dispatched_at 10 minutes ago, lease expired
+	taskID := f.insertTask(t, "dispatched") // dispatched_at 2 minutes ago, lease expired
 	if _, err := f.pool.Exec(ctx, `UPDATE agent_task_queue SET first_dispatched_at = dispatched_at WHERE id = $1`, taskID); err != nil {
 		t.Fatalf("seed first_dispatched_at: %v", err)
 	}

@@ -226,7 +226,7 @@ func TestDecisionRequestCoreRefusals(test *testing.T) {
 
 func TestDecisionRequestCoreSpoofedProvenance(test *testing.T) {
 	fixture := newRequestCoreFixture(test, false)
-	protected := middleware.Auth(testHandler.Queries, nil, provenanceCloudVerifier(test), nil)(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	protected := middleware.Auth(testHandler.Queries, nil, nil)(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		_, err := testHandler.createDecisionRequest(request, fixture.issue, fixture.input())
 		var refusal decisionIntentRefusal
 		if !errors.As(err, &refusal) {
@@ -239,7 +239,11 @@ func TestDecisionRequestCoreSpoofedProvenance(test *testing.T) {
 		test.Run(source, func(test *testing.T) {
 			request := fixture.request()
 			request.Header.Set("Authorization", "Bearer "+token)
-			testutil.Call(test, protected.ServeHTTP, request).Want(http.StatusForbidden)
+			want := http.StatusForbidden
+			if source == "cloud_pat" {
+				want = http.StatusUnauthorized
+			}
+			testutil.Call(test, protected.ServeHTTP, request).Want(want)
 			fixture.assertCounts(test, 0)
 		})
 	}
@@ -756,5 +760,98 @@ func TestDecisionRequestActionGate(test *testing.T) {
 	if refused["code"] != "action_requests_unavailable" {
 		test.Fatalf("gate response = %+v", refused)
 	}
+	if !strings.Contains(refused["error"], "--kind decision") || !strings.Contains(refused["error"], "human_steps") {
+		test.Fatalf("gate error lacks fallback guidance: %+v", refused)
+	}
 	fixture.assertCounts(test, 0)
+}
+
+func TestDecisionRequestInlineSourceCommentAtomic(test *testing.T) {
+	test.Run("creates and binds source comment atomically and replays idempotently", func(test *testing.T) {
+		fixture := newSingleCallFixture(test)
+		ask := fixture.details
+		ask.SourceCommentID = ""
+		body := map[string]any{
+			"issue_id":               fixture.issueID,
+			"for":                    fixture.humanID,
+			"escalation_class":       "deploy",
+			"ask":                    ask,
+			"source_comment_content": "Scoped context mentioning " + fixture.mention(),
+		}
+		var first, replay map[string]any
+		testutil.Call(test, testHandler.RequestDecision, fixture.call(body)).Want(http.StatusCreated).JSON(&first)
+		testutil.Call(test, testHandler.RequestDecision, fixture.call(body)).Want(http.StatusOK).JSON(&replay)
+		if first["id"] != replay["id"] {
+			test.Fatalf("retry created second request: first=%v replay=%v", first["id"], replay["id"])
+		}
+		// 2 new comments beyond fixture.sourceID: 1 inline source comment + 1 ask card comment.
+		if comments, messages, pings := fixture.counts(test); comments != 2 || messages != 1 || pings != 1 {
+			test.Fatalf("comments=%d messages=%d pings=%d, want 2/1/1", comments, messages, pings)
+		}
+		var sourceID, snapshot, askJSONSource string
+		dbfx.QueryRow(test, `SELECT source_comment_id::text, source_content_snapshot, ask_json->>'source_comment_id' FROM decision_request WHERE id = $1`, first["id"]).Scan(&sourceID, &snapshot, &askJSONSource)
+		if sourceID == "" || sourceID == fixture.sourceID || snapshot != body["source_comment_content"] || askJSONSource != sourceID {
+			test.Fatalf("source binding mismatch: sourceID=%q askJSONSource=%q snapshot=%q", sourceID, askJSONSource, snapshot)
+		}
+	})
+
+	test.Run("disabled action kind with inline source comment writes zero comments", func(test *testing.T) {
+		enableActionRequests(test, false)
+		fixture := newSingleCallFixture(test)
+		body := map[string]any{
+			"issue_id":               fixture.issueID,
+			"for":                    fixture.humanID,
+			"escalation_class":       "deploy",
+			"kind":                   "action",
+			"source_comment_content": "Unbound risk " + fixture.mention(),
+			"ask": map[string]any{
+				"context_eli10": "A host check is needed.", "agent_did": "Checked host state.",
+				"why_human": "Owner-only.", "steps": []string{"Run check."},
+				"done_when": "Output posted.", "default_if_no_reply": "Stay blocked.",
+				"source_issue_id": fixture.issueID, "state_claims": testStateClaimMaps(),
+			},
+		}
+		var refused map[string]string
+		testutil.Call(test, testHandler.RequestDecision, fixture.call(body)).Want(http.StatusBadRequest).JSON(&refused)
+		if refused["code"] != "action_requests_unavailable" {
+			test.Fatalf("refused = %+v", refused)
+		}
+		if comments, messages, pings := fixture.counts(test); comments != 0 || messages != 0 || pings != 0 {
+			test.Fatalf("disabled --kind action left comments=%d messages=%d pings=%d", comments, messages, pings)
+		}
+	})
+
+	test.Run("reversible guard refusal with inline source comment writes zero comments", func(test *testing.T) {
+		setReversibleAskGuard(test, "block")
+		fixture := newSingleCallFixture(test)
+		ask := fixture.details
+		ask.SourceCommentID = ""
+		body := map[string]any{
+			"issue_id":               fixture.issueID,
+			"for":                    fixture.humanID,
+			"escalation_class":       "reversible",
+			"ask":                    ask,
+			"source_comment_content": "Would be unbound " + fixture.mention(),
+		}
+		testutil.Call(test, testHandler.RequestDecision, fixture.call(body)).Want(http.StatusUnprocessableEntity)
+		if comments, messages, pings := fixture.counts(test); comments != 0 || messages != 0 || pings != 0 {
+			test.Fatalf("refused reversible ask left comments=%d messages=%d pings=%d", comments, messages, pings)
+		}
+	})
+
+	test.Run("rejects combining inline source comment with open intent", func(test *testing.T) {
+		fixture := newRequestCoreFixture(test, false)
+		ask := fixture.structuredAsk()
+		ask.SourceCommentID = ""
+		req := fixture.apiRequest()
+		req.Body = ioBody(mustDecisionJSON(test, map[string]any{
+			"issue_id":               fixture.issueID,
+			"session_id":             fixture.sessionID,
+			"escalation_class":       "deploy",
+			"ask":                    ask,
+			"source_comment_content": "Duplicate source",
+		}))
+		testutil.Call(test, testHandler.RequestDecision, req).Want(http.StatusBadRequest)
+		fixture.assertCounts(test, 0)
+	})
 }

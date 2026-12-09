@@ -60,7 +60,7 @@ func TestAuthPATCacheProvenance(test *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+rawToken)
 	req.Header.Set("X-Actor-Source", "interactive_jwt")
 	response := httptest.NewRecorder()
-	Auth(nil, cache, nil, nil)(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	Auth(nil, cache, nil)(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if got := request.Header.Get("X-Actor-Source"); got != "pat" {
 			test.Errorf("cached PAT auth path = %q, want pat", got)
 		}

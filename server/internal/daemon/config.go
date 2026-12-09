@@ -44,7 +44,8 @@ const (
 	// events incrementally, so a completely silent interval here covers both a
 	// missing first model token and a stalled response stream. The generic
 	// AgentIdleWatchdog remains the global enable/disable switch.
-	DefaultOpenCodeIdleWatchdog = 10 * time.Minute
+	DefaultOpenCodeIdleWatchdog    = 10 * time.Minute
+	DefaultAntigravityIdleWatchdog = 20 * time.Minute
 	// DefaultAgentIdleWatchdog is the per-task safety net that force-stops a
 	// run when the backend has emitted no message for this long AND its
 	// message queue is empty. Backends like Claude Code can hang indefinitely
@@ -119,6 +120,9 @@ type Config struct {
 	Agents                         map[string]AgentEntry // keyed by provider: claude, codebuddy, codex, copilot, opencode, codearts, deveco, openclaw, hermes, pi, cursor, kimi, reasonix, dsh, kiro, antigravity, qoder, qoderclicn, traecli, grok, qwen, qwenpaw, droid, amp, mcode, muse, devin, dim, zeroclaw, museapp (plus built-in runtime identities from agent.BuiltinRuntimes, e.g. omp)
 	WorkspacesRoot                 string                // base path for execution envs (default: ~/multica_workspaces)
 	HealthPort                     int                   // local HTTP port for health checks (default: 19514)
+	TaskListenAddr                 string                // generation-private loopback HTTP listener addr for task routes (e.g. "127.0.0.1:0"); empty uses HealthPort
+	WorkerMode                     bool                  // supervised worker mode: supervisor owns HealthPort/daemon.pid, worker binds TaskListenAddr
+	StartPaused                    bool                  // start with claims paused until Resume/Activate is called
 	MaxConcurrentTasks             int                   // max tasks running in parallel (default: 20)
 	ReservedChatSlots              int                   // slots only DM (chat) runs may use; issue runs get MaxConcurrentTasks-ReservedChatSlots (default: 0)
 	SandboxMode                    sandbox.Mode          // MULTICA_SANDBOX_MODE: off (default), audit or on. On gives every run an env allowlist, a per-run HOME and a read-only provider credential copy (CHE-2216)
@@ -126,6 +130,8 @@ type Config struct {
 	Containment                    bool                  // MULTICA_CONTAINMENT: on gives each run a cgroup leaf (CHE-7168); off (default) is today's launch path
 	ContainmentRoot                string                // MULTICA_CONTAINMENT_ROOT: runs cgroup holding the leaves; empty derives it from the daemon's own cgroup
 	GoSlotDir                      string                // MULTICA_GO_SLOT_DIR: shared host Go admission slot directory; empty disables admission
+	ExecutionSlotDir               string                // MULTICA_EXECUTION_SLOT_DIR: profile-scoped flock execution slot directory (WorkerMode defaults to <profileDir>/execution-slots)
+	BudgetClient                   DaemonBudget          // optional supervisor-mediated admission/DM budget client for WorkerMode
 	ContainmentStateDir            string                // MULTICA_CONTAINMENT_STATE_DIR: attempt records; empty is <profile dir>/containment/attempts
 	ContainmentCharge              int64                 // MULTICA_CONTAINMENT_CHARGE_BYTES: memory charge recorded per attempt; required when containment is on until admission supplies it
 	RunBindingsDir                 string                // MULTICA_RUN_BINDINGS_DIR: opt-in private host registry for cooperative Codex and Claude task bindings
@@ -168,6 +174,7 @@ type Config struct {
 	CodexTurnInterruptTimeout   time.Duration
 	CodexThreadHandshakeTimeout time.Duration
 	OpenCodeIdleWatchdog        time.Duration // OpenCode-specific no-message window; 0 falls back to AgentIdleWatchdog and values above it cannot extend the global bound
+	AntigravityIdleWatchdog     time.Duration // 0 falls back to the global window
 	AgentIdleWatchdog           time.Duration // force-stop a run when the backend goes silent this long with an empty queue (0 = disabled)
 	AgentToolWatchdog           time.Duration // force-stop a run when a single tool call stays in flight (silent) this long (0 = never force-stop during a tool call, which now also covers a live Cursor background shell); defaults to AgentIdleWatchdog, so operators tune one number unless they deliberately want a wider tool budget
 	AgentSilenceWarnAfter       time.Duration // mark the transcript when a run is silent (no message, no tool in flight) this long (0 = off)
@@ -198,6 +205,11 @@ type Config struct {
 	// prefers a matching, executable override over resolving the profile's
 	// command_name on PATH. nil/empty means "always resolve via PATH".
 	ProfileCommandOverrides map[string]string
+
+	// RuntimeProfileSandboxModes maps a custom runtime profile_id -> operator
+	// sandbox mode ("audit" or "on"), sourced from local CLI config.
+	// Absent entries inherit Config.SandboxMode.
+	RuntimeProfileSandboxModes map[string]string
 }
 
 // Overrides allows CLI flags to override environment variables and defaults.
@@ -276,6 +288,7 @@ func LoadConfig(overrides Overrides) (Config, error) {
 	// purely from env-var configuration. We log a warning and proceed with
 	// no overrides.
 	var profileCommandOverrides map[string]string
+	var runtimeProfileSandboxModes map[string]string
 	if cliCfg, err := cli.LoadCLIConfigForProfile(overrides.Profile); err != nil {
 		slog.Warn("could not load CLI config for backend overrides; proceeding without",
 			"profile", overrides.Profile, "err", err)
@@ -293,6 +306,16 @@ func LoadConfig(overrides Overrides) (Config, error) {
 					continue
 				}
 				profileCommandOverrides[id] = path
+			}
+		}
+		if len(cliCfg.RuntimeProfileSandboxModes) > 0 {
+			runtimeProfileSandboxModes = make(map[string]string, len(cliCfg.RuntimeProfileSandboxModes))
+			for id, mode := range cliCfg.RuntimeProfileSandboxModes {
+				id = strings.TrimSpace(id)
+				if id == "" {
+					continue
+				}
+				runtimeProfileSandboxModes[id] = strings.ToLower(strings.TrimSpace(mode))
 			}
 		}
 	}
@@ -417,6 +440,11 @@ func LoadConfig(overrides Overrides) (Config, error) {
 	openCodeIdleWatchdog, err := durationFromEnv("MULTICA_OPENCODE_IDLE_WATCHDOG", DefaultOpenCodeIdleWatchdog)
 	if err != nil {
 		return Config{}, err
+	}
+	antigravityIdleWatchdog, agyErr := durationFromEnv("MULTICA_ANTIGRAVITY_IDLE_WATCHDOG", DefaultAntigravityIdleWatchdog)
+	if agyErr != nil || antigravityIdleWatchdog < 0 {
+		slog.Warn("invalid MULTICA_ANTIGRAVITY_IDLE_WATCHDOG; using global idle window")
+		antigravityIdleWatchdog = 0
 	}
 
 	// The in-flight-tool budget defaults to the idle budget: the tool window
@@ -624,7 +652,7 @@ func LoadConfig(overrides Overrides) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("MULTICA_SANDBOX_MODE: %w", err)
 	}
-	containmentOn, err := parseContainmentMode(os.Getenv("MULTICA_CONTAINMENT"), sandboxMode)
+	containmentOn, err := parseContainmentMode(os.Getenv("MULTICA_CONTAINMENT"), sandboxMode, runtimeProfileSandboxModes)
 	if err != nil {
 		return Config{}, fmt.Errorf("MULTICA_CONTAINMENT: %w", err)
 	}
@@ -736,6 +764,7 @@ func LoadConfig(overrides Overrides) (Config, error) {
 		Containment:                     containmentOn,
 		ContainmentRoot:                 strings.TrimSpace(os.Getenv("MULTICA_CONTAINMENT_ROOT")),
 		GoSlotDir:                       strings.TrimSpace(os.Getenv("MULTICA_GO_SLOT_DIR")),
+		ExecutionSlotDir:                strings.TrimSpace(os.Getenv("MULTICA_EXECUTION_SLOT_DIR")),
 		ContainmentStateDir:             strings.TrimSpace(os.Getenv("MULTICA_CONTAINMENT_STATE_DIR")),
 		ContainmentCharge:               containmentCharge,
 		Broker:                          brokerCfg,
@@ -775,6 +804,7 @@ func LoadConfig(overrides Overrides) (Config, error) {
 		StableCwdAgents:                 patternsFromEnv("MULTICA_STABLE_CWD_AGENTS", nil),
 		CostTrialLever:                  costTrialLeverFromEnv(),
 		OpenCodeIdleWatchdog:            openCodeIdleWatchdog,
+		AntigravityIdleWatchdog:         antigravityIdleWatchdog,
 		AgentIdleWatchdog:               agentIdleWatchdog,
 		AgentSilenceWarnAfter:           silenceWarnAfter,
 		AgentSilenceAlertAfter:          silenceAlertAfter,
@@ -787,6 +817,7 @@ func LoadConfig(overrides Overrides) (Config, error) {
 		AmpArgs:                         ampArgs,
 		QwenpawArgs:                     qwenpawArgs,
 		ProfileCommandOverrides:         profileCommandOverrides,
+		RuntimeProfileSandboxModes:      runtimeProfileSandboxModes,
 	}, nil
 }
 
@@ -1619,6 +1650,22 @@ func applyOpenclawOverride(oc *cli.OpenClawOverride) {
 			_ = os.Setenv(execenv.OpenclawCLITimeoutEnv, oc.CLITimeout)
 		}
 	}
+}
+
+// idleWatchdogFor resolves the no-message window without extending the global bound.
+func (c Config) idleWatchdogFor(provider string) time.Duration {
+	window := c.AgentIdleWatchdog
+	var override time.Duration
+	switch provider {
+	case "antigravity":
+		override = c.AntigravityIdleWatchdog
+	case "opencode", "codearts":
+		override = c.OpenCodeIdleWatchdog
+	}
+	if window > 0 && override > 0 && override < window {
+		return override
+	}
+	return window
 }
 
 // agentTimeoutFor returns the absolute run cap for provider.

@@ -92,7 +92,7 @@ func ProviderBreakerAdmit(ctx context.Context, queries *db.Queries, workspaceID 
 }
 
 func providerBreakerVerdict(ctx context.Context, lookup RuntimeLookup, agent db.Agent) (AgentVerdict, error) {
-	provider, ok := ResolveModelProvider(agent.Model.String)
+	provider, ok := ResolveBreakerProvider(agent.Model.String)
 	if !ok || lookup.Queries == nil {
 		return AgentVerdict{}, nil
 	}
@@ -160,7 +160,7 @@ func recordProviderServerFailure(ctx context.Context, queries *db.Queries, task 
 	if err != nil {
 		return fmt.Errorf("load agent for provider breaker: %w", err)
 	}
-	provider, ok := ResolveModelProvider(agent.Model.String)
+	provider, ok := ResolveBreakerProvider(agent.Model.String)
 	if !ok {
 		return nil
 	}
@@ -194,7 +194,7 @@ func recordProviderServerFailure(ctx context.Context, queries *db.Queries, task 
 	var evidence []pgtype.UUID
 	for _, row := range rows {
 		if row.Model.Valid {
-			if failedProvider, found := ResolveModelProvider(row.Model.String); found && failedProvider == provider {
+			if failedProvider, found := ResolveBreakerProvider(row.Model.String); found && failedProvider == provider {
 				failedAt = append(failedAt, row.FailedAt.Time)
 				evidence = append(evidence, row.ID)
 			}
@@ -226,7 +226,7 @@ func recordProviderSuccess(ctx context.Context, queries *db.Queries, task db.Age
 	if err != nil {
 		return fmt.Errorf("load agent for provider success: %w", err)
 	}
-	provider, ok := ResolveModelProvider(agent.Model.String)
+	provider, ok := ResolveBreakerProvider(agent.Model.String)
 	if !ok {
 		return nil
 	}
@@ -293,7 +293,7 @@ var errProviderBreakerCanaryTaken = errors.New("provider breaker canary taken")
 // breaker is due, so the claimed task must be bound as its canary
 // (acquireProviderBreakerCanary) in the same transaction.
 func providerBreakerClaimGate(ctx context.Context, queries *db.Queries, agent db.Agent) (provider string, held, canary bool, err error) {
-	provider, ok := ResolveModelProvider(agent.Model.String)
+	provider, ok := ResolveBreakerProvider(agent.Model.String)
 	if !ok {
 		return "", false, false, nil
 	}

@@ -29,10 +29,10 @@ type workflowSubject struct {
 	Title string
 	// The rest is what a same_as step reads: the workflow the issue follows,
 	// its status and its assignee.
-	WorkflowID, ProjectID pgtype.UUID
-	Status                string
-	AssigneeType          string
-	AssigneeID            pgtype.UUID
+	WorkflowID, ProjectID, ParentIssueID pgtype.UUID
+	Status                               string
+	AssigneeType                         string
+	AssigneeID                           pgtype.UUID
 	// PassSigner is the agent whose write is itself the PASS verdict for the
 	// move being decided; invalid otherwise.
 	PassSigner pgtype.UUID
@@ -40,11 +40,15 @@ type workflowSubject struct {
 	// review the exact head of every linked PR. No older PASS stands in for it:
 	// passSignerHumans refuses, so the issue is not handed to a stale signer.
 	PassRunOffHead bool
+	// Pre-lock external PR commit snapshot carried from decideIssueWorkflowWith to verify.
+	prSnapshot     *service.ExternalPREvidenceSnapshot
+	prSnapshotOnly bool
+	prSnapshotOut  **service.ExternalPREvidenceSnapshot
 }
 
 func subjectOf(issue db.Issue) workflowSubject {
 	return workflowSubject{
-		ID: issue.ID, Title: issue.Title, WorkflowID: issue.WorkflowID, ProjectID: issue.ProjectID,
+		ID: issue.ID, Title: issue.Title, WorkflowID: issue.WorkflowID, ProjectID: issue.ProjectID, ParentIssueID: issue.ParentIssueID,
 		Status: issue.Status, AssigneeType: issue.AssigneeType.String, AssigneeID: issue.AssigneeID,
 	}
 }

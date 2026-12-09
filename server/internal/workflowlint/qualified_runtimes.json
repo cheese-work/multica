@@ -1,4 +1,11 @@
 {
+  "antigravity": [
+    {
+      "version": "1.5.26",
+      "runtime_id": "ad21b263-a072-4a93-a336-60b789180a0e",
+      "note": "CHE-11742: Antigravity runtime, write-qualified on 1.5.26 under CHE-11284 routing; replaces 1.5.25 (CHE-11313), which this runtime no longer reports. Evidence: Antigravity-authored work on 1.5.26 (task run 01a253d1-586d-7a84-82da-e2d580715671 and CHE-11742 PR)."
+    }
+  ],
   "claude": [
     {
       "version": "2.1.318",

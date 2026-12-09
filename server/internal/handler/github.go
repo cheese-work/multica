@@ -22,6 +22,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -41,6 +42,17 @@ import (
 // githubAPIBase is the base URL for GitHub's REST API. Mutable so tests can
 // point App-authenticated calls at an httptest server without touching GitHub.
 var githubAPIBase = "https://api.github.com"
+
+// OverrideGitHubAPIBaseForTesting swaps githubAPIBase during cross-package tests
+// and returns a restore function. Refuses non-test execution.
+func OverrideGitHubAPIBaseForTesting(baseURL string) func() {
+	if !testing.Testing() {
+		panic("OverrideGitHubAPIBaseForTesting called outside tests")
+	}
+	prev := githubAPIBase
+	githubAPIBase = baseURL
+	return func() { githubAPIBase = prev }
+}
 
 // githubOAuthBase is separate because GitHub's OAuth exchange uses github.com,
 // while all identity and installation authority checks use api.github.com.
@@ -1749,6 +1761,10 @@ func (h *Handler) broadcastPRSnapshotApplied(ctx context.Context, prID pgtype.UU
 		(pr.State == "open" || pr.State == "draft") {
 		wakeup := service.IssueWakeupService{Tasks: h.TaskService}
 		for _, issueID := range issueIDs {
+			// CHE-11881: advance directly to in_review if CI green + cross-lab PASS both hold.
+			if checksGreen && h.autoAdvanceIssueToInReviewUnlessHalted(ctx, pr, issueID) {
+				continue
+			}
 			// A move that already started the next handler is the wake.
 			if checksGreen && h.advanceIssueOnCIGreenUnlessHalted(ctx, pr, issueID) {
 				continue
@@ -1852,6 +1868,7 @@ func (h *Handler) HandleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "failed to process workflow_run event")
 			return
 		}
+		h.triggerPRRefreshFromCIEvent(ctx, body)
 	case "workflow_job":
 		if err := h.handleWorkflowJobEvent(ctx, body); err != nil {
 			slog.Error("github: workflow_job event failed", "err", err, "delivery_guid", deliveryGUID)
@@ -2302,9 +2319,12 @@ func (h *Handler) resolvePRLinkPolicy(ctx context.Context, insts []db.GithubInst
 }
 
 // ghCIEventPayload captures the shared shape of the check_suite / check_run /
-// status webhooks — enough to resolve which PR to refresh. These events are
-// pure triggers under Plan C: their payload data is never read for display.
+// status / workflow_run webhooks — enough to resolve which PR to refresh. These
+// events are pure triggers under Plan C: their payload data is never read for
+// display.
 type ghCIEventPayload struct {
+	Action       string `json:"action"`
+	State        string `json:"state"`
 	Installation struct {
 		ID int64 `json:"id"`
 	} `json:"installation"`
@@ -2317,12 +2337,15 @@ type ghCIEventPayload struct {
 	// status events: top-level commit SHA, no PR number.
 	SHA        string `json:"sha"`
 	CheckSuite struct {
+		Status       string `json:"status"`
 		HeadSHA      string `json:"head_sha"`
 		PullRequests []struct {
 			Number int32 `json:"number"`
 		} `json:"pull_requests"`
 	} `json:"check_suite"`
 	CheckRun struct {
+		Status       string `json:"status"`
+		HeadSHA      string `json:"head_sha"`
 		PullRequests []struct {
 			Number int32 `json:"number"`
 		} `json:"pull_requests"`
@@ -2330,69 +2353,134 @@ type ghCIEventPayload struct {
 			HeadSHA string `json:"head_sha"`
 		} `json:"check_suite"`
 	} `json:"check_run"`
+	WorkflowRun struct {
+		Status       string `json:"status"`
+		HeadSHA      string `json:"head_sha"`
+		PullRequests []struct {
+			Number int32 `json:"number"`
+		} `json:"pull_requests"`
+	} `json:"workflow_run"`
+}
+
+func isCompletedCIEvent(p ghCIEventPayload) bool {
+	if strings.EqualFold(strings.TrimSpace(p.Action), "completed") {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(p.CheckSuite.Status), "completed") ||
+		strings.EqualFold(strings.TrimSpace(p.CheckRun.Status), "completed") ||
+		strings.EqualFold(strings.TrimSpace(p.WorkflowRun.Status), "completed") {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(p.State)) {
+	case "success", "failure", "error":
+		return true
+	}
+	return false
 }
 
 // triggerPRRefreshFromCIEvent enqueues an API refresh for the PR(s) a
-// check_suite / check_run / status webhook concerns. check_suite/check_run
-// carry the PR numbers directly; status events carry only a commit SHA, so we
-// map it back to the mirrored head_sha to find the PR(s).
+// check_suite / check_run / status / workflow_run webhook concerns. Check and
+// workflow events may carry the PR numbers directly; status events (and check
+// events with an empty pull_requests list) carry a commit SHA, which we map
+// back to the mirrored head_sha to find the PR(s).
+func parseCIEventTargets(body []byte) (installationID int64, owner, repo string, numbers []int32, headSHA string, ok bool) {
+	installationID, owner, repo, numbers, headSHA, _, ok = parseCIEventTargetsWithCompletion(body)
+	return installationID, owner, repo, numbers, headSHA, ok
+}
+
+func parseCIEventTargetsWithCompletion(body []byte) (installationID int64, owner, repo string, numbers []int32, headSHA string, completed bool, ok bool) {
+	var p ghCIEventPayload
+	if err := json.Unmarshal(body, &p); err != nil {
+		return 0, "", "", nil, "", false, false
+	}
+	if p.Installation.ID == 0 || p.Repository.Name == "" {
+		return 0, "", "", nil, "", false, false
+	}
+	seen := map[int32]struct{}{}
+	add := func(number int32) {
+		if number == 0 {
+			return
+		}
+		if _, dup := seen[number]; dup {
+			return
+		}
+		seen[number] = struct{}{}
+		numbers = append(numbers, number)
+	}
+	for _, pr := range p.CheckSuite.PullRequests {
+		add(pr.Number)
+	}
+	for _, pr := range p.CheckRun.PullRequests {
+		add(pr.Number)
+	}
+	for _, pr := range p.WorkflowRun.PullRequests {
+		add(pr.Number)
+	}
+	headSHA = firstNonEmpty(p.SHA, p.CheckSuite.HeadSHA, p.CheckRun.HeadSHA, p.CheckRun.CheckSuite.HeadSHA, p.WorkflowRun.HeadSHA)
+	return p.Installation.ID, p.Repository.Owner.Login, p.Repository.Name, numbers, headSHA, isCompletedCIEvent(p), true
+}
+
 func (h *Handler) triggerPRRefreshFromCIEvent(ctx context.Context, body []byte) {
 	if !h.PRRefresh.Enabled() {
 		return
 	}
-	var p ghCIEventPayload
-	if err := json.Unmarshal(body, &p); err != nil {
+	installationID, owner, repo, numbers, sha, completed, ok := parseCIEventTargetsWithCompletion(body)
+	if !ok {
 		return
 	}
-	if p.Installation.ID == 0 || p.Repository.Name == "" {
+	if allowed, err := h.allowedGitHubInstallations(ctx, installationID); err != nil || len(allowed) == 0 {
 		return
 	}
-	if allowed, err := h.allowedGitHubInstallations(ctx, p.Installation.ID); err != nil || len(allowed) == 0 {
-		return
-	}
-	owner, repo := p.Repository.Owner.Login, p.Repository.Name
-
-	seen := map[int32]struct{}{}
-	enqueue := func(number int32) {
-		if number == 0 {
+	if len(numbers) == 0 {
+		// No PR number in the payload (status event, or a check/workflow event whose
+		// pull_requests array was empty) — resolve by head SHA.
+		if sha == "" {
 			return
 		}
-		if _, ok := seen[number]; ok {
+		resolved, err := h.Queries.ListGitHubPRNumbersByHeadSHA(ctx, db.ListGitHubPRNumbersByHeadSHAParams{
+			InstallationID: installationID,
+			RepoOwner:      owner,
+			RepoName:       repo,
+			HeadSha:        sha,
+		})
+		if err != nil {
 			return
 		}
-		seen[number] = struct{}{}
-		h.PRRefresh.Enqueue(p.Installation.ID, owner, repo, number)
+		numbers = resolved
 	}
-	for _, pr := range p.CheckSuite.PullRequests {
-		enqueue(pr.Number)
-	}
-	for _, pr := range p.CheckRun.PullRequests {
-		enqueue(pr.Number)
-	}
-	if len(seen) > 0 {
+	if len(numbers) == 0 {
 		return
 	}
-	// No PR number in the payload (status event, or a check event whose
-	// pull_requests array was empty) — resolve by head SHA.
-	sha := p.SHA
-	if sha == "" {
-		sha = coalesce(p.CheckSuite.HeadSHA, p.CheckRun.CheckSuite.HeadSHA)
-	}
-	if sha == "" {
-		return
-	}
-	numbers, err := h.Queries.ListGitHubPRNumbersByHeadSHA(ctx, db.ListGitHubPRNumbersByHeadSHAParams{
-		InstallationID: p.Installation.ID,
-		RepoOwner:      owner,
-		RepoName:       repo,
-		HeadSha:        sha,
-	})
-	if err != nil {
-		return
+	var watched map[int32]bool
+	if completed {
+		if list, err := h.Queries.ListChecksWatchedGitHubPRNumbers(ctx, db.ListChecksWatchedGitHubPRNumbersParams{
+			InstallationID: installationID,
+			RepoOwner:      owner,
+			RepoName:       repo,
+			PrNumbers:      numbers,
+		}); err == nil && len(list) > 0 {
+			watched = make(map[int32]bool, len(list))
+			for _, n := range list {
+				watched[n] = true
+			}
+		}
 	}
 	for _, number := range numbers {
-		enqueue(number)
+		if watched[number] {
+			h.PRRefresh.EnqueuePriority(installationID, owner, repo, number)
+		} else {
+			h.PRRefresh.EnqueueCI(installationID, owner, repo, number, completed)
+		}
 	}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 // mirrorPullRequestForWorkspace mirrors a pull_request webhook into a single
@@ -2552,6 +2640,9 @@ func (h *Handler) mirrorPullRequestForWorkspace(ctx context.Context, wsID pgtype
 			RepoOwner: p.Repository.Owner.Login, RepoName: p.Repository.Name, Number: p.PullRequest.Number, URL: p.PullRequest.HTMLURL,
 			HeadSHA: p.PullRequest.Head.SHA, BaseBranch: p.PullRequest.Base.Ref, HeadBranch: p.PullRequest.Head.Ref,
 		})
+		if hasPostMergeOrStackMarker(p.PullRequest.Body) || hasPostMergeOrStackMarker(p.PullRequest.Title) {
+			ctx = withMergedPRPostMergeMarker(ctx, true)
+		}
 	}
 	for _, err := range h.attemptPRMergeOwed(ctx, wsID, owed, issuestatus.NewResolver(wsID)) {
 		if isOwedClosedReplay(ctx) {

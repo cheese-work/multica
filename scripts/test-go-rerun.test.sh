@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -eu
 
-# CHE-4270: end to end, with the real gotestsum. test-go.sh runs a fixture Go
-# module in merge_group mode: a test that fails once then passes must pass the
+# CHE-4270 / CHE-11407: end to end, with the real gotestsum. test-go.sh runs a fixture Go
+# module in main-push rerun mode: a test that fails once then passes must pass the
 # run and be recorded as one flake; a test that fails twice, or more than 3
-# failures at once, must fail it. Needs gotestsum on PATH (CI installs it in
-# merge_group runs, where this test runs).
+# failures at once, must fail it. Needs gotestsum on PATH (CI installs it on
+# push to main, where this test runs).
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 command -v gotestsum >/dev/null || { echo "gotestsum not on PATH" >&2; exit 1; }

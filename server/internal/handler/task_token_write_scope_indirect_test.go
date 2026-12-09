@@ -85,6 +85,7 @@ func TestTaskTokenWriteScopeIndirectRoutes(t *testing.T) {
 		{"DELETE", "/api/attachments/" + f.ownAttachment},
 		{"DELETE", "/api/attachments/" + f.pendingOwn},
 		{"POST", "/api/decisions/" + f.ownDecision + "/withdraw"},
+		{"POST", "/api/decisions/" + f.ownDecision + "/supersede"},
 	}
 	outOfScope := []route{
 		{"PUT", "/api/comments/" + f.foreignComment},
@@ -107,6 +108,8 @@ func TestTaskTokenWriteScopeIndirectRoutes(t *testing.T) {
 		{"POST", "/api/tasks/00000000-0000-4000-8000-0000000000aa/cancel"},
 		{"POST", "/api/decisions/" + f.foreignDecision + "/withdraw"},
 		{"POST", "/api/decisions/00000000-0000-4000-8000-0000000000aa/withdraw"},
+		{"POST", "/api/decisions/" + f.foreignDecision + "/supersede"},
+		{"POST", "/api/decisions/00000000-0000-4000-8000-0000000000aa/supersede"},
 		{"PATCH", "/api/plugin-bridge/v1/issues/" + f.own},
 		{"POST", "/api/plugin-bridge/v1/issues/" + f.own + "/comments"},
 		{"PATCH", "/api/plugin-bridge/v1/issues/" + f.foreign},

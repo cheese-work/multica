@@ -52,10 +52,11 @@ func runtimeProfileAuditFields(p db.RuntimeProfile) map[string]any {
 // workspaceMcpServerAuditFields snapshots a library entry. The config is in
 // the snapshot only for the diff; the transport is the one non-secret
 // summary of it.
-func workspaceMcpServerAuditFields(s db.WorkspaceMcpServer) map[string]any {
+func (h *Handler) workspaceMcpServerAuditFields(s db.WorkspaceMcpServer) map[string]any {
+	transport, config := h.workspaceMcpServerAuditConfig(s)
 	return map[string]any{
 		"name":      s.Name,
-		"transport": mcpTransportOf(s.Config),
-		"config":    string(s.Config),
+		"transport": transport,
+		"config":    config,
 	}
 }

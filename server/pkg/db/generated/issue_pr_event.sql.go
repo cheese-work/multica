@@ -109,7 +109,7 @@ func (q *Queries) InsertIssuePREvent(ctx context.Context, arg InsertIssuePREvent
 }
 
 const lastWorkingAgentOnIssue = `-- name: LastWorkingAgentOnIssue :one
-SELECT a.id, a.workspace_id, a.name, a.avatar_url, a.runtime_mode, a.runtime_config, a.visibility, a.status, a.max_concurrent_tasks, a.owner_id, a.created_at, a.updated_at, a.description, a.runtime_id, a.instructions, a.archived_at, a.archived_by, a.custom_env, a.custom_args, a.mcp_config, a.model, a.thinking_level, a.composio_toolkit_allowlist, a.permission_mode, a.kind, a.system_key, a.disabled_runtime_skills, a.service_tier, a.conversation_starters, a.custom_env_version, a.scheduling_paused_at, a.scheduling_paused_by, a.scheduling_paused_reason
+SELECT a.id, a.workspace_id, a.name, a.avatar_url, a.runtime_mode, a.runtime_config, a.visibility, a.status, a.max_concurrent_tasks, a.owner_id, a.created_at, a.updated_at, a.description, a.runtime_id, a.instructions, a.archived_at, a.archived_by, a.custom_env, a.custom_args, a.mcp_config, a.model, a.thinking_level, a.composio_toolkit_allowlist, a.permission_mode, a.kind, a.system_key, a.disabled_runtime_skills, a.service_tier, a.conversation_starters, a.custom_env_version, a.scheduling_paused_at, a.scheduling_paused_by, a.scheduling_paused_reason, a.custom_env_sealed, a.custom_args_sealed, a.mcp_config_sealed, a.tool_details_visibility
 FROM agent_task_queue t
 JOIN agent a ON a.id = t.agent_id
 WHERE t.issue_id = $1
@@ -166,6 +166,10 @@ func (q *Queries) LastWorkingAgentOnIssue(ctx context.Context, arg LastWorkingAg
 		&i.SchedulingPausedAt,
 		&i.SchedulingPausedBy,
 		&i.SchedulingPausedReason,
+		&i.CustomEnvSealed,
+		&i.CustomArgsSealed,
+		&i.McpConfigSealed,
+		&i.ToolDetailsVisibility,
 	)
 	return i, err
 }
@@ -489,7 +493,7 @@ FROM (
     FROM issue_pr_event ce
     JOIN github_pull_request cpr ON cpr.id = ce.pull_request_id
     JOIN issue_wakeup lw ON lw.issue_id = ce.issue_id AND lw.system_rule = 'pr_checks_failed'
-    JOIN issue_wakeup_receipt lr ON lr.wakeup_id = lw.id AND lr.event_type = 'pr.checks_failed'
+    JOIN issue_wakeup_receipt lr ON lr.wakeup_id = lw.id AND lr.event_type = 'pr.checks_failed' AND lr.task_id IS NOT NULL
         AND lr.payload->>'head_sha' = ce.head_sha
         AND lr.payload->>'repo_owner' = cpr.repo_owner
         AND lr.payload->>'repo_name' = cpr.repo_name
@@ -505,7 +509,7 @@ FROM (
     FROM issue_pr_event ce
     JOIN github_pull_request cpr ON cpr.id = ce.pull_request_id
     JOIN issue_wakeup lw ON lw.issue_id = ce.issue_id AND lw.system_rule = 'pr_needs_attention'
-    JOIN issue_wakeup_receipt lr ON lr.wakeup_id = lw.id AND lr.event_type = 'pr.mergeability'
+    JOIN issue_wakeup_receipt lr ON lr.wakeup_id = lw.id AND lr.event_type = 'pr.mergeability' AND lr.task_id IS NOT NULL
         AND lr.payload->>'head_sha' = ce.head_sha
         AND lr.payload->>'repo_owner' = cpr.repo_owner
         AND lr.payload->>'repo_name' = cpr.repo_name

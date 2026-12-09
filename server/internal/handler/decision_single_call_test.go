@@ -342,12 +342,16 @@ func TestDecisionSingleCallAtomicRollback(test *testing.T) {
 
 func TestDecisionSingleCallAuthCannotBeForged(test *testing.T) {
 	fixture := newSingleCallFixture(test)
-	protected := middleware.Auth(testHandler.Queries, nil, provenanceCloudVerifier(test), nil)(http.HandlerFunc(testHandler.RequestDecision))
+	protected := middleware.Auth(testHandler.Queries, nil, nil)(http.HandlerFunc(testHandler.RequestDecision))
 	for source, token := range provenanceCredentials(test, fixture.agentID) {
 		test.Run(source, func(test *testing.T) {
 			request := fixture.call(fixture.body())
 			request.Header.Set("Authorization", "Bearer "+token)
-			testutil.Call(test, protected.ServeHTTP, request).Want(http.StatusForbidden)
+			want := http.StatusForbidden
+			if source == "cloud_pat" {
+				want = http.StatusUnauthorized
+			}
+			testutil.Call(test, protected.ServeHTTP, request).Want(want)
 			if comments, messages, pings := fixture.counts(test); comments != 0 || messages != 0 || pings != 0 {
 				test.Fatalf("forged %s left writes: %d/%d/%d", source, comments, messages, pings)
 			}

@@ -1,7 +1,22 @@
-import type { NotificationPreferences } from "../types";
+import type { NotificationGroupKey, NotificationPreferences } from "../types";
 
 type PreferenceKey = keyof NotificationPreferences;
 type PreferenceValues = Record<PreferenceKey, string | undefined>;
+
+export const NOTIFICATION_GROUP_KEYS = [
+  "unassigned_activity",
+  "assignments",
+  "status_changes",
+  "comments",
+  "squad_handoffs",
+  "chat_replies",
+  "mentions",
+  "reactions",
+  "updates",
+  "new_issues",
+  "agent_activity",
+  "system_notifications",
+] as const satisfies readonly NotificationGroupKey[];
 
 /**
  * The value each key means when it is missing. Every key the settings UI can

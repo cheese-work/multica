@@ -57,9 +57,9 @@ func runDecisionListOpenAsks(command *cobra.Command, memberID string) error {
 	if output, _ := command.Flags().GetString("output"); output == "table" {
 		rows := make([][]string, 0, len(asks))
 		for _, ask := range asks {
-			rows = append(rows, []string{ask.IssueIdentifier, ask.Class, ask.CreatedAt, ask.Ask})
+			rows = append(rows, []string{ask.IssueIdentifier, oneLine(ask.Ask, 100), "open / " + ask.Class, ask.CardLink, ask.ID})
 		}
-		cli.PrintTable(os.Stdout, []string{"ISSUE", "CLASS", "CREATED", "ASK"}, rows)
+		cli.PrintTable(os.Stdout, []string{"ISSUE", "DECISION", "STATUS / CLASS", "CARD", "ID"}, rows)
 		return nil
 	}
 	if asks == nil {

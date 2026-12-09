@@ -117,3 +117,28 @@ func TestBlockedDispatchDatabaseFingerprintTracksReasonPRAndComments(t *testing.
 		t.Fatal("fingerprint did not change after another agent comment")
 	}
 }
+
+func TestBlockedDispatchAndTimeWakeupGroupedStallModes(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		settings     string
+		wantDispatch string
+		wantTimeSkip string
+	}{
+		{name: "defaults preserve legacy", settings: `{}`, wantDispatch: "block", wantTimeSkip: "off"},
+		{name: "legacy mixed preserved", settings: `{"blocked_dispatch_dedup":{"mode":"warn"},"time_wakeup_skip":{"mode":"block"}}`, wantDispatch: "warn", wantTimeSkip: "block"},
+		{name: "grouped stall off overrides", settings: `{"blocked_dispatch_dedup":{"mode":"block"},"time_wakeup_skip":{"mode":"block"},"run_guards":{"stall":"off"}}`, wantDispatch: "off", wantTimeSkip: "off"},
+		{name: "grouped stall warn overrides", settings: `{"blocked_dispatch_dedup":{"mode":"off"},"time_wakeup_skip":{"mode":"off"},"run_guards":{"stall":"warn"}}`, wantDispatch: "warn", wantTimeSkip: "warn"},
+		{name: "grouped stall act maps to block", settings: `{"blocked_dispatch_dedup":{"mode":"off"},"time_wakeup_skip":{"mode":"off"},"run_guards":{"stall":"act"}}`, wantDispatch: "block", wantTimeSkip: "block"},
+		{name: "grouped stall block maps to block", settings: `{"run_guards":{"stall":"block"}}`, wantDispatch: "block", wantTimeSkip: "block"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := blockedDispatchModeFromSettings([]byte(tc.settings)); got != tc.wantDispatch {
+				t.Fatalf("blockedDispatchMode = %q, want %q", got, tc.wantDispatch)
+			}
+			if got := timeWakeupSkipModeFromSettings([]byte(tc.settings)); got != tc.wantTimeSkip {
+				t.Fatalf("timeWakeupSkipMode = %q, want %q", got, tc.wantTimeSkip)
+			}
+		})
+	}
+}

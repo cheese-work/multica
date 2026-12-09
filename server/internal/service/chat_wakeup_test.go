@@ -609,6 +609,9 @@ func TestChatWakeupFinishedCheckWhoseReportFailedCanRetry(t *testing.T) {
 	f := newChatWakeupFixture(t)
 	ctx := context.Background()
 	w := f.create(t, ChatWakeupInput{IntervalSeconds: 600, ExpiresInSeconds: 3600})
+	// The fixture's original request task has completed by the time its wakeup
+	// runs in production; release its active-chat slot before starting the check.
+	f.fx.Exec(t, "UPDATE agent_task_queue SET status = 'failed', completed_at = now() WHERE id = $1", util.UUIDToString(f.source.ID))
 	f.at(f.clock.Add(11 * time.Minute))
 	task, _ := f.turn(t, f.process(t, w.ID))
 	f.fx.Exec(t, "UPDATE agent_task_queue SET status = 'running' WHERE id = $1", util.UUIDToString(task.ID))
@@ -616,7 +619,6 @@ func TestChatWakeupFinishedCheckWhoseReportFailedCanRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.fx.Exec(t, "UPDATE agent_task_queue SET status = 'failed', completed_at = now() WHERE id = $1", util.UUIDToString(task.ID))
-
 	retried, err := f.svc.Retry(ctx, f.source.ChatSessionID, w.ID)
 	if err != nil {
 		t.Fatalf("retry of a finished check whose report failed: %v", err)

@@ -42,7 +42,7 @@ export function useTimelineReadingAnchor(
   useEffect(() => {
     if (!scrollEl || !contentEl || typeof ResizeObserver === "undefined") return;
     const guard = createCorrectionGuard();
-    let anchor: { el: Element; row: Element; top: number } | null = null;
+    let anchor: { el: Element; row: Element | null; top: number } | null = null;
     const watched = new Set<Element>();
     const observer = new ResizeObserver(() => hold());
     const watch = (el: Element) => {
@@ -58,12 +58,14 @@ export function useTimelineReadingAnchor(
       }
       watch(contentEl);
       for (const row of scrollEl.querySelectorAll("[data-item-index]")) watch(row);
-      if (anchor) {
+      if (anchor?.row) {
         let n = 0;
         for (const el of anchor.row.querySelectorAll("*")) {
           if (++n > MAX_WATCHED_DESCENDANTS) break;
           watch(el);
         }
+      }
+      if (anchor) {
         // Content before the anchor moves it when it resizes, even though the
         // timeline wrapper itself keeps its size.
         for (let node: Element | null = anchor.el; node && node !== scrollEl; node = node.parentElement) {
@@ -98,6 +100,16 @@ export function useTimelineReadingAnchor(
     const capture = () => {
       anchor = null;
       const { top: viewportTop, bottom: viewportBottom } = scrollEl.getBoundingClientRect();
+      for (const el of scrollEl.querySelectorAll(
+        "#issue-decision-banner, [data-issue-scroll-anchor]",
+      )) {
+        const rect = el.getBoundingClientRect();
+        if (rect.bottom > viewportTop && rect.top < viewportBottom) {
+          anchor = { el, row: null, top: rect.top - viewportTop };
+          sync();
+          return;
+        }
+      }
       for (const row of scrollEl.querySelectorAll("[data-item-index]")) {
         const { top, bottom } = row.getBoundingClientRect();
         if (bottom <= viewportTop) continue;

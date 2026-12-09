@@ -22,15 +22,18 @@ import (
 const maxPreviewTriggerIssues = 500
 
 // issueTriggerWriteProbe builds the probe the write paths feed to
-// WillEnqueueRun. The private-agent gate is already enforced at the HTTP
-// boundary (validateAssigneePair on assign) and inside enqueueSquadLeaderTask
-// (canEnqueueSquadLeader), so a write must NOT re-run or sink it — it passes
-// allow-all. The self-loop check needs the request's X-Task-ID header.
-func (h *Handler) issueTriggerWriteProbe(r *http.Request, actorType, actorID string, issue db.Issue) service.IssueTriggerProbe {
+// WillEnqueueRun. It enforces the same canInvokeAgent gate as preview and
+// validateAssigneePair so promoting an issue out of backlog cannot start a
+// private or restricted agent the caller is not allowed to invoke. The
+// self-loop check needs the request's X-Task-ID header.
+func (h *Handler) issueTriggerWriteProbe(r *http.Request, actorType, actorID, workspaceID string, issue db.Issue) service.IssueTriggerProbe {
+	originatorUserID := h.invokeOriginatorFromRequest(r, actorType, actorID)
 	return service.IssueTriggerProbe{
-		CanAccessAgent: nil, // allow-all; gate lives at the write boundary
 		CanResumeBlockedIssue: func(agent db.Agent) bool {
 			return actorType == "member" && h.canInvokeAgent(r.Context(), agent, actorType, actorID, actorID, uuidToString(issue.WorkspaceID))
+		},
+		CanAccessAgent: func(agent db.Agent) bool {
+			return h.canInvokeAgent(r.Context(), agent, actorType, actorID, originatorUserID, workspaceID)
 		},
 		IsSelfLoop: func(targetAgentID pgtype.UUID) bool {
 			return h.isAgentRunningOnIssue(r, actorType, issue, targetAgentID)
@@ -122,8 +125,15 @@ type IssueRunOutcome struct {
 // resolveIssueRunCtx starts the run an issue write decided on and reports the
 // result. willRun is the predicate's decision before suppress_run; a write
 // that could not have started a run (no reason either) reports nothing. It runs
-// under the context the run starts under,
-// which carries the workflow handoff intent and the status handoff comments.
+// under the context the run starts under, which carries the workflow handoff
+// intent and the status handoff comments.
+//
+// When the caller cannot invoke the assigned agent (for example, promoting a
+// backlog issue assigned to someone else's private agent), the write probe
+// declines the run. The caller then gets invocation_not_allowed whatever the
+// underlying cause, so the response never reveals the agent's readiness, and
+// the issue gets a system notice so the status change is not read as a run
+// that silently failed to start.
 // started reports whether an executable run now carries the write (see
 // dispatchIssueRunOutcome); it is true even when the caller gets no outcome.
 func (h *Handler) resolveIssueRunCtx(dispatchCtx context.Context, r *http.Request, issue db.Issue, trigger service.IssueRunTrigger, willRun, suppressRun bool, actorType, actorID, workspaceID, handoffNote string) (outcome *IssueRunOutcome, started bool) {
@@ -134,7 +144,7 @@ func (h *Handler) resolveIssueRunCtx(dispatchCtx context.Context, r *http.Reques
 	var reason DispatchReasonCode
 	switch {
 	case willRun && suppressRun:
-		status, reason = DispatchDeferred, ReasonDeferred
+		status, reason = DispatchDeferred, ReasonRunSuppressed
 		// Otherwise the dependency rule starts on its next pass the run this
 		// write declined.
 		if err := h.Queries.DismissIssueBlockerRelease(r.Context(), issue.ID); err != nil {
@@ -142,13 +152,26 @@ func (h *Handler) resolveIssueRunCtx(dispatchCtx context.Context, r *http.Reques
 		}
 	case willRun:
 		status, reason, started = h.dispatchIssueRunOutcome(dispatchCtx, issue, trigger, actorType, actorID, handoffNote)
+		if reason == ReasonInvocationNotAllowed {
+			if err := h.Queries.DismissIssueBlockerRelease(r.Context(), issue.ID); err != nil {
+				slog.Warn("dismiss blocker release failed", "issue_id", uuidToString(issue.ID), "error", err)
+			}
+		}
 	case trigger.DeclineReason != "":
 		status, reason = declinedRunStatus(trigger.DeclineReason), trigger.DeclineReason
+		if trigger.DeclineReason == ReasonInvocationNotAllowed {
+			if err := h.Queries.DismissIssueBlockerRelease(r.Context(), issue.ID); err != nil {
+				slog.Warn("dismiss blocker release failed", "issue_id", uuidToString(issue.ID), "error", err)
+			}
+		}
 	default:
 		return nil, false
 	}
+	if reason == ReasonInvocationNotAllowed && !suppressRun {
+		h.noteTriggerFailure(r.Context(), issue, issueRunInvocationDeniedNotice, pgtype.UUID{})
+	}
 	if !h.callerCanInvokeIssueAssignee(r, issue, actorType, actorID, workspaceID) {
-		return nil, started
+		status, reason = DispatchBlocked, ReasonInvocationNotAllowed
 	}
 	return &IssueRunOutcome{
 		TargetType: issue.AssigneeType.String,
@@ -157,6 +180,10 @@ func (h *Handler) resolveIssueRunCtx(dispatchCtx context.Context, r *http.Reques
 		ReasonCode: reason,
 	}, started
 }
+
+// issueRunInvocationDeniedNotice names neither the mover nor the agent's access
+// settings, so every member who can read the issue may see it.
+const issueRunInvocationDeniedNotice = "This change did not start the assignee: whoever made it is not allowed to invoke it, and it will not start on its own when blockers finish. Someone allowed to invoke it can start it, for example by mentioning it in a comment."
 
 // declinedRunStatus maps a decline reason to its status, matching the comment
 // path: a run already pending or active covers the write, backlog parks it,

@@ -47,9 +47,9 @@ class GateOff(unittest.TestCase):
     def test_sweep_is_dispatch_only(self):
         self.assertEqual(set(load("security-gate-sweep.yml")["on"]), {"workflow_dispatch"})
 
-    def test_gate_has_no_comment_trigger(self):
+    def test_gate_has_no_comment_or_merge_group_trigger(self):
         self.assertEqual(
-            set(load("security-gate.yml")["on"]), {"workflow_call", "workflow_dispatch", "merge_group"}
+            set(load("security-gate.yml")["on"]), {"workflow_call", "workflow_dispatch"}
         )
 
     def test_gate_job_name_is_stable(self):

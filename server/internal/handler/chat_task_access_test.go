@@ -32,10 +32,8 @@ func TestChatSessionTaskTokenOwnerAccess(t *testing.T) {
 		"runtime_id": chatRuntimeID, "chat_session_id": sessionID, "status": "queued",
 		"originator_user_id": testUserID, "accountable_user_id": testUserID,
 	})
-	issueID := dbfx.Issue(t, "Chat task access", nil)
-
 	serve := func(handler func(*Handler, http.ResponseWriter, *http.Request)) http.HandlerFunc {
-		return middleware.Auth(testHandler.Queries, nil, nil, nil)(
+		return middleware.Auth(testHandler.Queries, nil, nil)(
 			middleware.RequireWorkspaceMember(testHandler.Queries)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				handler(testHandler, w, r)
 			})),
@@ -58,17 +56,15 @@ func TestChatSessionTaskTokenOwnerAccess(t *testing.T) {
 		{"no human started the run", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			runtimeID := dbfx.Runtime(t, "Chat access runtime")
-			agentID := dbfx.Agent(t, "Chat access task agent", runtimeID)
 			accountable := tc.originator
 			if accountable == nil {
 				accountable = testUserID
 			}
-			taskID := dbfx.Task(t, agentID, testutil.Cols{
-				"runtime_id": runtimeID, "issue_id": issueID, "status": "running",
+			taskID := dbfx.Task(t, chatAgentID, testutil.Cols{
+				"runtime_id": chatRuntimeID, "chat_session_id": sessionID, "status": "running",
 				"originator_user_id": tc.originator, "accountable_user_id": accountable,
 			})
-			token := inboxTaskCredential(t, taskID, agentID, testWorkspaceID, testUserID)
+			token := inboxTaskCredential(t, taskID, chatAgentID, testWorkspaceID, testUserID)
 
 			list := testutil.Call(t, serve((*Handler).ListChatSessions),
 				request(token, http.MethodGet, "/api/chat/sessions?status=all", nil))

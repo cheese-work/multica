@@ -171,7 +171,8 @@ func TestRepoCheckoutCommitAuthorAppIdentityMatrix(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			revokeCalls.Store(0)
-			var mintCalls atomic.Int32
+			var identityMintCalls atomic.Int32
+			var repoReadMintCalls atomic.Int32
 			workDir := t.TempDir()
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
@@ -183,11 +184,6 @@ func TestRepoCheckoutCommitAuthorAppIdentityMatrix(t *testing.T) {
 						Settings:     json.RawMessage(c.settings),
 					})
 				case r.Method == http.MethodPost && r.URL.Path == "/api/daemon/tasks/"+taskID+"/github/token":
-					mintCalls.Add(1)
-					if c.refuseMint {
-						http.Error(w, "token source disabled", http.StatusForbidden)
-						return
-					}
 					var req struct {
 						TaskID      string            `json:"task_id"`
 						LaunchPath  string            `json:"launch_path"`
@@ -197,6 +193,16 @@ func TestRepoCheckoutCommitAuthorAppIdentityMatrix(t *testing.T) {
 					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 						t.Errorf("decode mint req: %v", err)
 					}
+					isIdentityMint := len(req.Permissions) == 1 && req.Permissions["metadata"] == "read"
+					if isIdentityMint {
+						identityMintCalls.Add(1)
+					} else {
+						repoReadMintCalls.Add(1)
+					}
+					if c.refuseMint && isIdentityMint {
+						http.Error(w, "token source disabled", http.StatusForbidden)
+						return
+					}
 					if req.TaskID != taskID {
 						t.Errorf("mint task_id = %q, want %q", req.TaskID, taskID)
 					}
@@ -204,10 +210,10 @@ func TestRepoCheckoutCommitAuthorAppIdentityMatrix(t *testing.T) {
 						t.Errorf("mint launch_path = %q, want descendant of %q", req.LaunchPath, workDir)
 					}
 					if _, hasPR := req.Permissions["pull_requests"]; hasPR {
-						t.Errorf("identity mint requested disallowed pull_requests permission: %v", req.Permissions)
+						t.Errorf("mint requested disallowed pull_requests permission: %v", req.Permissions)
 					}
 					if req.Permissions["contents"] == "write" {
-						t.Errorf("identity mint requested write permission: %v", req.Permissions)
+						t.Errorf("mint requested write permission: %v", req.Permissions)
 					}
 					_ = json.NewEncoder(w).Encode(map[string]any{
 						"token":      "ghs_server_identity_tok",
@@ -262,8 +268,15 @@ func TestRepoCheckoutCommitAuthorAppIdentityMatrix(t *testing.T) {
 			if rec.Code != c.wantStatus {
 				t.Fatalf("checkout status = %d, want %d: %s", rec.Code, c.wantStatus, rec.Body.String())
 			}
-			if got := mintCalls.Load(); got != c.wantMint {
-				t.Fatalf("mint calls = %d, want %d", got, c.wantMint)
+			if got := identityMintCalls.Load(); got != c.wantMint {
+				t.Fatalf("identity mint calls = %d, want %d", got, c.wantMint)
+			}
+			wantRepoRead := int32(0)
+			if c.tokenSource == "server" {
+				wantRepoRead = 2
+			}
+			if got := repoReadMintCalls.Load(); got != wantRepoRead {
+				t.Fatalf("repocache read mint calls = %d, want %d", got, wantRepoRead)
 			}
 			if c.wantStatus != http.StatusOK {
 				if c.refuseMint {
@@ -279,8 +292,9 @@ func TestRepoCheckoutCommitAuthorAppIdentityMatrix(t *testing.T) {
 				}
 				return
 			}
-			if c.wantMint > 0 && revokeCalls.Load() != c.wantMint {
-				t.Fatalf("revoke calls = %d, want %d", revokeCalls.Load(), c.wantMint)
+			wantTotalRevokes := c.wantMint + wantRepoRead
+			if wantTotalRevokes > 0 && revokeCalls.Load() != wantTotalRevokes {
+				t.Fatalf("revoke calls = %d, want %d", revokeCalls.Load(), wantTotalRevokes)
 			}
 
 			var res repocache.WorktreeResult

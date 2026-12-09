@@ -32,7 +32,7 @@ func TestChatRenameWorkspaceAgent(test *testing.T) {
 	credentials := provenanceCredentials(test, caller)
 	request := chatRenameRequest(test, sessionID, caller, "", " Decision lane ")
 	request.Header.Set("Authorization", "Bearer "+credentials["task_token"])
-	protected := middleware.Auth(testHandler.Queries, nil, nil, nil)(http.HandlerFunc(testHandler.UpdateChatSession))
+	protected := middleware.Auth(testHandler.Queries, nil, nil)(http.HandlerFunc(testHandler.UpdateChatSession))
 	var response map[string]any
 	testutil.Call(test, protected.ServeHTTP, request).Want(http.StatusOK).JSON(&response)
 	if response["id"] != sessionID || response["title"] != "Decision lane" || response["previous_title"] != "Old lane" || response["message_id"] == "" || response["message_id"] == nil || len(response) != 4 {
@@ -49,7 +49,7 @@ func TestChatRenameWorkspaceAgent(test *testing.T) {
 	for _, endpoint := range []http.HandlerFunc{testHandler.GetChatSession, testHandler.ListChatMessages} {
 		read := chatRenameRequest(test, sessionID, caller, "", "")
 		read.Header.Set("Authorization", "Bearer "+credentials["task_token"])
-		guarded := middleware.Auth(testHandler.Queries, nil, nil, nil)(endpoint)
+		guarded := middleware.Auth(testHandler.Queries, nil, nil)(endpoint)
 		testutil.Call(test, guarded.ServeHTTP, read).Want(http.StatusForbidden)
 	}
 }
@@ -92,7 +92,7 @@ func TestChatRenameForgedCredentials(test *testing.T) {
 	sessionID := createHandlerTestChatSession(test, agentID)
 	dbfx.Exec(test, `UPDATE chat_session SET creator_id = $2 WHERE id = $1`, sessionID, owner)
 	credentials := provenanceCredentials(test, agentID)
-	protected := middleware.Auth(testHandler.Queries, nil, provenanceCloudVerifier(test), nil)(http.HandlerFunc(testHandler.UpdateChatSession))
+	protected := middleware.Auth(testHandler.Queries, nil, nil)(http.HandlerFunc(testHandler.UpdateChatSession))
 	for source, token := range credentials {
 		if source == "task_token" {
 			continue
@@ -100,7 +100,11 @@ func TestChatRenameForgedCredentials(test *testing.T) {
 		test.Run(source, func(test *testing.T) {
 			request := chatRenameRequest(test, sessionID, agentID, "forged-task", "Denied")
 			request.Header.Set("Authorization", "Bearer "+token)
-			testutil.Call(test, protected.ServeHTTP, request).Want(http.StatusForbidden)
+			want := http.StatusForbidden
+			if source == "cloud_pat" {
+				want = http.StatusUnauthorized
+			}
+			testutil.Call(test, protected.ServeHTTP, request).Want(want)
 		})
 	}
 	if count := dbfx.Count(test, `SELECT count(*) FROM chat_message WHERE chat_session_id = $1`, sessionID); count != 0 {
