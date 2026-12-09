@@ -167,13 +167,13 @@ func newBroker(cfg UnpinnedConfig, initialPin *Pin, socket string, log *slog.Log
 		return nil, fmt.Errorf("broker: %w", err)
 	}
 	b := &Broker{
-		tokens: cfg.Tokens,
-		task:   cfg.Task,
-		launch: cfg.Launch.Clone(),
-		log:    log,
-		ln:     ln,
-		socket: socket,
-		open:   map[*elevOp]struct{}{},
+		tokens:  cfg.Tokens,
+		task:    cfg.Task,
+		launch:  cfg.Launch.Clone(),
+		log:     log,
+		ln:      ln,
+		socket:  socket,
+		open:    map[*elevOp]struct{}{},
 		changed: make(chan struct{}),
 	}
 	if initialPin != nil {

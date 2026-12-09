@@ -201,21 +201,27 @@ printf '%s\n' "$GH_TOKEN"
 		script := `#!/bin/sh
 case "$*" in *--version*) echo 9.9.9; exit 0;; esac
 IFS= read -r _
-pre_gh=ok
-gh pr view 1 >/dev/null 2>&1 && pre_gh=allowed || pre_gh=denied
-pre_api=ok
-gh api /repos/o/a/pulls/1 >/dev/null 2>&1 && pre_api=allowed || pre_api=denied
+# Raw broker routes, sent straight to the socket this run was given. Each
+# names repo A explicitly, so a missing elevation gate would mint and return
+# 200. An elevated run must get 403 from every route, before and after checkout.
+raw() {
+  curl -sS --max-time 10 --unix-socket "$MULTICA_BROKER_SOCKET" -o /dev/null \
+    -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+    -H 'X-Multica-Stale-Token: stale' -d '{"repo":"o/a"}' "http://broker$1" 2>/dev/null || echo 000
+}
+pre_read=$(raw /readtoken)
+pre_cur=$(raw /readtoken/current)
+pre_refresh=$(raw /readtoken/refresh)
 checkout_dir=$("$MULTICA_CLI_PATH" repo checkout "$REPO_A" 2>/dev/null)
 checkout_rc=$?
-post_gh=ok
-gh pr view 1 >/dev/null 2>&1 && post_gh=allowed || post_gh=denied
-post_api=ok
-gh api /repos/o/a/pulls/1 >/dev/null 2>&1 && post_api=allowed || post_api=denied
+post_read=$(raw /readtoken)
+post_cur=$(raw /readtoken/current)
+post_refresh=$(raw /readtoken/refresh)
 r_sock=absent
 if [ -n "$` + readproxy.SocketEnv + `" ] && [ -S "$` + readproxy.SocketEnv + `" ]; then r_sock=present; fi
 printf '%s\n' '{"type":"system","session_id":"s1"}'
-printf '{"type":"result","subtype":"success","is_error":false,"session_id":"s1","result":"pre_gh=%s pre_api=%s checkout_rc=%d post_gh=%s post_api=%s r_sock=%s"}\n' \
-  "$pre_gh" "$pre_api" "$checkout_rc" "$post_gh" "$post_api" "$r_sock"
+printf '{"type":"result","subtype":"success","is_error":false,"session_id":"s1","result":"pre_read=%s pre_cur=%s pre_refresh=%s checkout_rc=%d post_read=%s post_cur=%s post_refresh=%s r_sock=%s"}\n' \
+  "$pre_read" "$pre_cur" "$pre_refresh" "$checkout_rc" "$post_read" "$post_cur" "$post_refresh" "$r_sock"
 `
 		d, gh, mints, mu := newEnv(t, script)
 		if err := d.repoCache.Sync("ws-auth", []repocache.RepoInfo{{URL: repoA}}); err != nil {
@@ -241,7 +247,8 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"s1",
 		if err != nil || res.Status != "completed" {
 			t.Fatalf("runTask = %+v, %v", res, err)
 		}
-		for _, want := range []string{"pre_gh=denied", "pre_api=denied", "checkout_rc=0", "post_gh=denied", "post_api=denied", "r_sock=present"} {
+		t.Logf("elevated probes: %s", res.Comment)
+		for _, want := range []string{"pre_read=403", "pre_cur=403", "pre_refresh=403", "checkout_rc=0", "post_read=403", "post_cur=403", "post_refresh=403", "r_sock=present"} {
 			if !strings.Contains(res.Comment, want) {
 				t.Fatalf("elevated output %q missing %q", res.Comment, want)
 			}

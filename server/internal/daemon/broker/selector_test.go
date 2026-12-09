@@ -174,10 +174,13 @@ func TestUnpinnedBrokerRefusesMutationsAndPinBeforeFirstOwnedCheckout(t *testing
 
 func TestElevatedLaunchAuthorityDeniesRawRoutesEvenWithNilPinElevation(t *testing.T) {
 	t.Parallel()
+	// The allowlist permits o/r, so only the launch-derived elevation gate
+	// stands between these raw reads and a mint. Removing that gate must make
+	// this test fail.
 	r, f, b := unpinnedRig(t, LaunchAuthority{
 		TaskID:       "task-1",
 		Elevated:     true,
-		AllowedRepos: nil,
+		AllowedRepos: map[string]int64{"o/r": 42},
 	})
 	for _, call := range []func() error{
 		func() error { _, err := GetReadToken(context.Background(), r.socket); return err },
