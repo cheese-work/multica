@@ -90,10 +90,7 @@ func init() {
 			routes: []string{
 				"POST /api/cloud-billing/checkout-sessions",
 				"POST /api/cloud-billing/portal-sessions",
-				"POST /api/cloud-subscriptions/autopilot-addon/checkout-sessions",
 				"POST /api/cloud-subscriptions/checkout-sessions",
-				"POST /api/cloud-subscriptions/plan-changes",
-				"POST /api/cloud-subscriptions/plan-changes/preview",
 				"POST /api/cloud-subscriptions/portal-sessions",
 				"POST /api/cloud-subscriptions/seats/purchase-preview",
 				"POST /api/cloud-subscriptions/seats/purchases",

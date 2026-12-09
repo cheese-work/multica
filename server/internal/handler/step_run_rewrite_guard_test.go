@@ -25,6 +25,8 @@ func newStepRunFixture(t *testing.T, name string) issueFoldFixture {
 	t.Helper()
 	fx := newIssueFoldFixture(t, name)
 	dbfx.Exec(t, "UPDATE agent SET max_concurrent_tasks = 8 WHERE id = $1", fx.agentID)
+	dbfx.Exec(t, "UPDATE issue SET status = 'agent_review' WHERE id = $1", fx.issueID)
+	fx.issue.Status = "agent_review"
 	return fx
 }
 

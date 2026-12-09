@@ -159,6 +159,10 @@ func (h *Handler) escalateRunBudgetAnomaly(ctx context.Context, issue db.Issue, 
 		if err != nil {
 			return err
 		}
+		// Serialize workspace anomaly batch checks so concurrent escalations open one card per day.
+		if err := q.LockRunBudgetAutoEnvelope(ctx, uuidToString(issue.WorkspaceID)); err != nil {
+			return fmt.Errorf("lock envelope: %w", err)
+		}
 		// The batch card goes to the workspace owners: they alone see anomalies.
 		recipients, err := q.ListWorkspaceOwnerUserIDs(ctx, issue.WorkspaceID)
 		if err == nil && len(recipients) == 0 {

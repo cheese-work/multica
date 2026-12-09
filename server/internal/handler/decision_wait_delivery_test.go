@@ -391,6 +391,7 @@ var terminalMap = map[string]string{
 	"answered/live":                   "answered",
 	"answered/disclaimed":             "other_terminal",
 	"disclaimed":                      "other_terminal",
+	"superseded":                      "other_terminal",
 	"cancelled/human_removed":         "reask",
 	"cancelled/lane_archived":         "reask",
 	"cancelled/expired":               "expired",
@@ -455,6 +456,10 @@ func TestDecisionEpisodeTerminalStateMapIsTotal(t *testing.T) {
 				}
 			case "disclaimed":
 				dbfx.Exec(t, `UPDATE decision_request SET status = 'disclaimed' WHERE id = $1`, f.requestID)
+			case "superseded":
+				parentIssueID := dbfx.Issue(t, "umbrella", nil)
+				byID, answerID := seedAnsweredParentDecision(t, testWorkspaceID, parentIssueID, f.agentID, f.humanID, "reversible", &f.humanID, false)
+				dbfx.Exec(t, `UPDATE decision_request SET status = 'superseded', superseded_by_decision_id = $2, superseded_by_answer_id = $3, superseded_at = clock_timestamp() WHERE id = $1`, f.requestID, byID, answerID)
 			case "cancelled":
 				f.cancelRequest(t, f.requestID, parts[1])
 				if parts[1] == "agent_withdrawn" && parts[2] == "human" {

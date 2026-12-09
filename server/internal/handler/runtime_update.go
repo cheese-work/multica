@@ -640,9 +640,9 @@ func (h *Handler) ReportUpdateResult(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, errUpdateWithdrawn) && (req.Status == "completed" || req.Status == "failed"):
 		slog.Debug("ignoring stale update report", "runtime_id", runtimeID, "update_id", updateID, "status", req.Status)
-	case errors.Is(err, errUpdateWithdrawn) && req.Status == "running" && updateRequestTerminal(existing.Status):
+	case errors.Is(err, errUpdateWithdrawn) && req.Status == "running" && (existing.Status == UpdateCompleted || existing.Status == UpdateFailed):
 		// Late download progress must not reopen or mutate an update that has
-		// already reached a terminal state. Acknowledge it like a late result.
+		// already finished. A cancelled update stays 409 so the daemon stops.
 		slog.Debug("ignoring stale update progress", "runtime_id", runtimeID, "update_id", updateID)
 	case errors.Is(err, errUpdateWithdrawn):
 		writeError(w, http.StatusConflict, err.Error())

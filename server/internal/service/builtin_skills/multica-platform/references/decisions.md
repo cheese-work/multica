@@ -44,12 +44,10 @@ multica issue human-in-charge <issue> --output json   # who to address; `human` 
   member and may invoke you, with `source`; otherwise `human: null` and a `reason`.
 - `--for` is the named person's user or workspace member id (a real UUID). It
   may be omitted only when an open intent already names the person.
-- `--parent <comment-id>` replies under a comment; it is not allowed with an
-  open intent.
-- `--footer-file` appends text to the issue comment only (not the DM), for
-  example handoff lines.
-- `withdraw` works only on an unanswered request, and `--reason` is shown to
-  the person.
+- `--parent <comment-id>` replies under a comment; it is not allowed with an open intent.
+- `--footer-file` appends text to the issue comment only (not the DM), for example handoff lines.
+- `withdraw` works only on an unanswered request, and `--reason` is shown to the person.
+- `supersede` closes an open duplicate request by linking `--by-decision` (an already-answered request of the same or higher class for the same target human) and recording `--reason`.
 
 ## Choosing the DM lane
 
@@ -491,13 +489,7 @@ Applies strictly deletion-only text changes (`after ⊂ before`, zero added byte
 
 Read-only commands; output is JSON only.
 
-- `multica decision shadow-report [--since <RFC3339>] [--until <RFC3339>]` reads
-  the shadow predictor report. The window defaults to the 24 h before `--until`;
-  `--until` defaults to now.
-- `multica system1 report [--scope <scope>]` reads the qualification report,
-  optionally for one scope such as `test_first_waiver` or `ci:<repo>:P1`.
-- `multica system1 label-queue --kind burn_in|eval --scope <scope>` reads the
-  blind label queue: observation ids and typed features, never a prediction.
-- `multica system1 label submit --kind burn_in|eval --observation <id> --label <value> [--supersedes <label-id>]`
-  writes one label for one observation from the queue. `--supersedes` names the
-  live label it corrects.
+- `multica decision shadow-report [--since <RFC3339>] [--until <RFC3339>]` reads the shadow predictor report. The window defaults to the 24 h before `--until`; `--until` defaults to now.
+- `multica system1 report [--scope <scope>]` reads the qualification report, optionally for one scope such as `test_first_waiver` or `ci:<repo>:P1`.
+- `multica system1 label-queue --kind burn_in|eval --scope <scope>` reads the blind label queue: observation ids and typed features, never a prediction.
+- `multica system1 label submit --kind burn_in|eval --observation <id> --label <value> [--supersedes <label-id>]` writes one label for one observation from the queue. `--supersedes` names the live label it corrects.
