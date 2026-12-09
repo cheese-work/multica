@@ -22,6 +22,10 @@ class TeeGuardTest(unittest.TestCase):
     def test_multiline_pipeline_is_checked(self):
         self.assertTrue(violations('      - name: Test\n        run: |\n          go test ./... |\n            tee test.log\n'))
 
+    def test_unnamed_step_does_not_inherit_previous_shell(self):
+        safe = '      - name: Safe\n        shell: bash\n        run: echo ok | tee safe.log\n'
+        self.assertTrue(violations(safe + '      - run: go test ./... | tee test.log\n'))
+
 
 if __name__ == '__main__':
     unittest.main()

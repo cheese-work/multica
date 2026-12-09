@@ -6,9 +6,9 @@ from pathlib import Path
 
 
 def violations(workflow):
-    # CI steps start with an indented '- name:' or '- uses:'. Treat every tee
-    # pipeline as needing protection, including future test and lint commands.
-    steps = re.split(r'(?m)^(?=\s*- (?:name|uses):)', workflow)
+    # Workflow steps may start with any key, including an unnamed '- run:'.
+    # Treat every tee pipeline as needing protection.
+    steps = re.split(r'(?m)^(?=      - [\w-]+:)', workflow)
     errors = []
     for step in steps:
         if not re.search(r'\|&?\s*(?:\\\s*\n\s*)?tee\b', step):
