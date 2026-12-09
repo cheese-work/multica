@@ -8,28 +8,26 @@ import (
 	"github.com/multica-ai/multica/server/pkg/agent"
 )
 
-// armBriefFile is the arm-1 runtime brief inside the task env root; the managed
+// armBriefFile is the lever runtime brief inside the task env root; the managed
 // profile writes the same file (execenv.managedClaudeBriefFile).
 const armBriefFile = "runtime-brief.md"
 
 func costTrialLeverFromEnv() bool { return boolFromEnv("MULTICA_COST_TRIAL_LEVER", false) }
 
-// bootPrefixFor decides the boot prefix of one Claude run (CHE-6540). lever is
-// true only when the config turns it on, the run is in trial arm 1, bwrap is
-// there and the stable cwd resolves; then the run gets the stable cwd and the
-// arm-1 brief layout (see deliverBrief). Every other run is control: the
-// stable cwd stays what MULTICA_STABLE_CWD_AGENTS says, and the brief goes
-// into the workdir CLAUDE.md.
+// bootPrefixFor decides the boot prefix of one Claude run (CHE-6540, CHE-11940).
+// lever is true when the config turns it on, provider is Claude, bwrap is
+// available, and the stable cwd resolves; then 100% of Claude runs get the
+// stable cwd and the split brief layout (see deliverBrief). Every other run
+// keeps the control layout: stable cwd stays what MULTICA_STABLE_CWD_AGENTS
+// says, and the brief goes into the workdir CLAUDE.md.
 func (c Config) bootPrefixFor(task Task, provider string, hasBwrap bool) (stableCwd string, lever bool) {
 	agentName := ""
 	if task.Agent != nil {
 		agentName = task.Agent.Name
 	}
 	if c.CostTrialLever && provider == "claude" && hasBwrap {
-		if root, ok := task.RootIssueKey(); ok && TrialArm(root) == 1 {
-			if cwd := c.stableCwdFor(provider, agentName, task.AgentID, true); cwd != "" {
-				return cwd, true
-			}
+		if cwd := c.stableCwdFor(provider, agentName, task.AgentID, true); cwd != "" {
+			return cwd, true
 		}
 	}
 	return c.stableCwdFor(provider, agentName, task.AgentID, false), false
