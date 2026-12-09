@@ -13014,6 +13014,11 @@ func (d *Daemon) timeoutTaskResult(ctx context.Context, provider string, result 
 			"failure_reason", reason,
 		)
 		failureReason = reason
+	} else if reason, ok := classifyTransientTimeout(provider, comment); ok {
+		taskLog.Warn("agent timed out while reconnecting, classifying as transient provider_network",
+			"failure_reason", reason,
+		)
+		failureReason = reason
 	}
 	return TaskResult{
 		Status:            "blocked",

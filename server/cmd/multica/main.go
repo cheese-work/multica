@@ -12,6 +12,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 	"github.com/multica-ai/multica/server/internal/daemon/readproxy"
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
+	"github.com/multica-ai/multica/server/internal/daemon/supervisor"
 	"github.com/multica-ai/multica/server/pkg/agent"
 	"github.com/multica-ai/multica/server/pkg/credentialexec"
 )
@@ -146,6 +147,9 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == readproxy.ShimHelperArg {
 		os.Exit(readproxy.ShimMain(os.Args[2:], os.Getenv, os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == supervisor.WorkerHelperArg {
+		os.Exit(runDaemonWorker(os.Args[2:]))
 	}
 	if err := agent.ApplyTaskEnvFileOverlay(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
