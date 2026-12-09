@@ -148,7 +148,13 @@ type ReadToken struct {
 // GetReadToken asks the broker for a read-only token. The broker revokes it
 // when the run ends.
 func GetReadToken(ctx context.Context, socket string) (ReadToken, error) {
-	return readToken(ctx, socket, "/readtoken", "")
+	return GetReadTokenRequest(ctx, socket, ReadTokenRequest{})
+}
+
+// GetReadTokenRequest asks the broker for a read-only token for the target
+// selected by req.
+func GetReadTokenRequest(ctx context.Context, socket string, req ReadTokenRequest) (ReadToken, error) {
+	return readToken(ctx, socket, "/readtoken", "", req)
 }
 
 // RefreshReadToken swaps the token the caller holds, stale, for a new one. The
@@ -157,18 +163,35 @@ func GetReadToken(ctx context.Context, socket string) (ReadToken, error) {
 // gets that newer token back, not a third one. An empty stale mints like
 // GetReadToken.
 func RefreshReadToken(ctx context.Context, socket, stale string) (ReadToken, error) {
+	return RefreshReadTokenRequest(ctx, socket, stale, ReadTokenRequest{})
+}
+
+// RefreshReadTokenRequest swaps stale for a new token scoped to the target
+// selected by req.
+func RefreshReadTokenRequest(ctx context.Context, socket, stale string, req ReadTokenRequest) (ReadToken, error) {
 	id := ""
 	if stale != "" {
 		id = grant{token: stale}.id()
 	}
-	return readToken(ctx, socket, "/readtoken/refresh", id)
+	return readToken(ctx, socket, "/readtoken/refresh", id, req)
 }
 
-func readToken(ctx context.Context, socket, path, staleID string) (ReadToken, error) {
+func readToken(ctx context.Context, socket, path, staleID string, payload ReadTokenRequest) (ReadToken, error) {
 	var t ReadToken
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://broker"+path, nil)
+	var bodyReader io.Reader
+	if payload.HasGHArgs || len(payload.GHArgs) > 0 || payload.GHRepo != "" || payload.CWDRepo != "" || payload.CWDError != "" || payload.Repo != "" || payload.RepoID != 0 {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return t, err
+		}
+		bodyReader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://broker"+path, bodyReader)
 	if err != nil {
 		return t, err
+	}
+	if bodyReader != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	if staleID != "" {
 		req.Header.Set(staleTokenHeader, staleID)
@@ -239,6 +262,11 @@ const staleTokenHeader = "X-Multica-Stale-Token"
 // expiry, revoking the old one. The client keeps nothing, so no token value is
 // written to disk (plan 3.9).
 func CurrentReadToken(ctx context.Context, socket string) (string, error) {
-	t, err := readToken(ctx, socket, "/readtoken/current", "")
+	return CurrentReadTokenRequest(ctx, socket, ReadTokenRequest{})
+}
+
+// CurrentReadTokenRequest sends literal target evidence to /readtoken/current.
+func CurrentReadTokenRequest(ctx context.Context, socket string, req ReadTokenRequest) (string, error) {
+	t, err := readToken(ctx, socket, "/readtoken/current", "", req)
 	return t.Token, err
 }

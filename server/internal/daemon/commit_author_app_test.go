@@ -251,7 +251,7 @@ func TestRepoCheckoutCommitAuthorAppIdentityMatrix(t *testing.T) {
 				logger: slog.New(slog.NewTextHandler(bytes.NewBuffer(nil), nil)),
 			}
 			task := Task{ID: taskID, WorkspaceID: workspaceID, RemoteMCPDaemonToken: "daemon-tok", Agent: &AgentData{Name: "Test Agent"}}
-			rb, err := applyRunBroker(sandbox.ModeOn, true, brokerCfg, d.brokerTokenSource(task), map[string]string{}, quietLog())
+			rb, err := applyRunBroker(sandbox.ModeOn, true, brokerCfg, d.brokerTokenSource(task), task, workDir, map[string]string{}, quietLog())
 			if err != nil {
 				t.Fatalf("applyRunBroker: %v", err)
 			}
@@ -280,8 +280,9 @@ func TestRepoCheckoutCommitAuthorAppIdentityMatrix(t *testing.T) {
 			}
 			if c.wantStatus != http.StatusOK {
 				if c.refuseMint {
+					pinned := rb.isPinned()
 					rb.mu.Lock()
-					pinned, closed := rb.b != nil, rb.closed
+					closed := rb.closed
 					rb.mu.Unlock()
 					if pinned || !closed {
 						t.Fatalf("broker state after refused App identity mint: pinned=%t closed=%t; want pinned=false closed=true", pinned, closed)
@@ -412,7 +413,7 @@ func TestRepoCheckoutCommitAuthorAppRevertsToHostWhenToggledOff(t *testing.T) {
 		currentSettings.Store(`{"commit_author_app":true}`)
 		runCheckout := func(taskID string) string {
 			task := Task{ID: taskID, WorkspaceID: workspaceID, RemoteMCPDaemonToken: "daemon-tok", Agent: &AgentData{Name: "Test Agent"}}
-			rb, err := applyRunBroker(sandbox.ModeOn, true, brokerCfg, d.brokerTokenSource(task), map[string]string{}, quietLog())
+			rb, err := applyRunBroker(sandbox.ModeOn, true, brokerCfg, d.brokerTokenSource(task), task, modeDir, map[string]string{}, quietLog())
 			if err != nil {
 				t.Fatalf("applyRunBroker: %v", err)
 			}

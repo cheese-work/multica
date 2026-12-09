@@ -205,12 +205,12 @@ func TestRunTaskOnCheckoutGHShimRefreshAndRevoke(t *testing.T) {
 	t.Logf("fake claude saw: %s", res.Comment)
 	t.Logf("fake GitHub calls: %v", gh.Calls())
 
-	// AC 1: multica repo checkout inside bwrap creates a shared-objects checkout and starts the broker.
+	// AC 1: broker socket already exists in unpinned read-only mode before checkout; multica repo checkout creates a shared-objects checkout and pins the broker.
 	if !strings.Contains(res.Comment, "pid1=bwrap") {
 		t.Errorf("AC1: fake claude did not run inside bwrap: %q", res.Comment)
 	}
-	if !strings.Contains(res.Comment, "before_sock=absent") {
-		t.Errorf("AC1: broker socket already existed before checkout: %q", res.Comment)
+	if !strings.Contains(res.Comment, "before_sock=present") {
+		t.Errorf("AC1: broker socket missing before checkout: %q", res.Comment)
 	}
 	if !strings.Contains(res.Comment, "checkout_rc=0") || !strings.Contains(res.Comment, "layout=shared") {
 		t.Errorf("AC1: multica repo checkout did not create a shared-objects checkout: %q", res.Comment)
