@@ -81,6 +81,17 @@ func TestFilterStaleRuntimesByLiveness_NoopStorePassesThrough(t *testing.T) {
 	}
 }
 
+func TestFilterStaleRuntimesByLiveness_NilStorePassesThrough(t *testing.T) {
+	a := "11111111-1111-1111-1111-111111111111"
+	candidates := []db.SelectStaleOnlineRuntimesRow{candidateRow(t, a)}
+
+	got := filterStaleRuntimesByLiveness(context.Background(), candidates, nil)
+
+	if want := []string{a}; !reflect.DeepEqual(sortedIDStrings(got), want) {
+		t.Fatalf("nil store should pass every candidate through: got=%v want=%v", sortedIDStrings(got), want)
+	}
+}
+
 // TestFilterStaleRuntimesByLiveness_AliveCandidatesSkipped confirms the core
 // optimization: candidates whose Redis liveness is fresh are NOT marked
 // offline, even though their DB last_seen_at is stale.

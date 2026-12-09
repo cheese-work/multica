@@ -878,7 +878,7 @@ func TestWriteMcpConfigToTemp(t *testing.T) {
 	t.Parallel()
 
 	raw := json.RawMessage(`{"mcpServers":{"test":{"command":"echo","args":["hello"]}}}`)
-	path, err := writeMcpConfigToTemp(raw)
+	path, err := writeMcpConfigToTemp(raw, "")
 	if err != nil {
 		t.Fatalf("writeMcpConfigToTemp: %v", err)
 	}
@@ -1501,5 +1501,81 @@ func TestClaudeExecuteReportsRateLimits(t *testing.T) {
 		}
 	default:
 		t.Fatal("rate_limit_event did not reach OnRateLimits")
+	}
+}
+
+func TestClaudeExecuteWritesMcpConfigUnderTaskTmpDir(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fixture is POSIX-only")
+	}
+
+	taskTmp := t.TempDir()
+	argsCapture := filepath.Join(t.TempDir(), "args.txt")
+	fakePath := filepath.Join(t.TempDir(), "claude")
+	script := "#!/bin/sh\n" +
+		"printf '%s\\n' \"$@\" > \"" + argsCapture + "\"\n" +
+		"IFS= read -r _\n" +
+		"printf '%s\\n' '{\"type\":\"system\",\"session_id\":\"sess-mcp-tmp\"}'\n" +
+		"printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"sess-mcp-tmp\",\"result\":\"done\"}'\n"
+	writeTestExecutable(t, fakePath, []byte(script))
+
+	pool := NewWarmSessionPool(WarmSessionPoolConfig{IdleTTL: time.Minute, MaxIdle: 2})
+	defer pool.Close()
+
+	hook := &recordingHook{}
+	backend, err := New("claude", Config{
+		ExecutablePath: fakePath,
+		Env:            map[string]string{"TMPDIR": taskTmp, "IS_SANDBOX": "1"},
+		Launch:         hook,
+		WarmPool:       pool,
+		Logger:         slog.Default(),
+	})
+	if err != nil {
+		t.Fatalf("new claude backend: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	session, err := backend.Execute(ctx, "prompt", ExecOptions{
+		Timeout:   5 * time.Second,
+		McpConfig: json.RawMessage(`{"mcpServers":{"test":{"command":"echo"}}}`),
+	})
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	go func() {
+		for range session.Messages {
+		}
+	}()
+	select {
+	case res := <-session.Result:
+		if res.Error != "" {
+			t.Fatalf("unexpected result error: %s", res.Error)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("timeout waiting for result")
+	}
+
+	rawArgs, err := os.ReadFile(argsCapture)
+	if err != nil {
+		t.Fatalf("read captured args: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(rawArgs)), "\n")
+	var mcpPath string
+	for i := 0; i+1 < len(lines); i++ {
+		if lines[i] == "--mcp-config" {
+			mcpPath = lines[i+1]
+			break
+		}
+	}
+	if mcpPath == "" {
+		t.Fatalf("missing --mcp-config in %v", lines)
+	}
+	if !strings.HasPrefix(mcpPath, taskTmp+string(filepath.Separator)) {
+		t.Fatalf("mcp-config path %q is outside task TMPDIR %q", mcpPath, taskTmp)
+	}
+	if len(hook.snapshot()) != 1 {
+		t.Fatalf("launch hook calls = %d, want 1", len(hook.snapshot()))
 	}
 }

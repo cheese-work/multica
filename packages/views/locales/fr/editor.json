@@ -137,7 +137,11 @@
     "table_columns_other": "{{count}} colonnes",
     "address": "Adresse",
     "address_hint": "?paramètres",
-    "reload": "Actualiser"
+    "reload": "Actualiser",
+    "preparing_download": "Préparation du fichier…",
+    "download_ready": "{{filename}} est prêt",
+    "save_file": "Enregistrer",
+    "back": "Retour"
   },
   "link_hover": {
     "copy_link": "Copier le lien",
@@ -211,7 +215,6 @@
     "in_progress": "Envoi…",
     "interrupted": "Envoi interrompu — le fichier n'a pas été enregistré. Joignez-le de nouveau.",
     "remove": "Supprimer",
-    "uploading_label": "Envoi de {{filename}}…",
     "failed_label": "Impossible d'envoyer {{filename}}"
   },
   "title_editor": {
@@ -318,5 +321,9 @@
   },
   "next_self_mention": {
     "label": "Ma prochaine mention"
+  },
+  "plain_text": {
+    "notice": "Trop long pour être mis en forme, affiché en texte brut.",
+    "download": "Télécharger en .txt"
   }
 }

@@ -326,13 +326,15 @@ echo bin > "$2"
         backend = (ROOT / 'Dockerfile').read_text()
         consumers = [line for line in backend.splitlines() if line.startswith('RUN ') and
                      any(command in line for command in ['go mod download', 'go build', 'sh scripts/build-daemon-binaries.sh'])]
-        self.assertEqual(len(consumers), 8)
+        self.assertEqual(len(consumers), 10)
         for command in consumers:
             with self.subTest(command=command):
                 self.assertIn('--mount=type=cache,target=/go/pkg/mod', command)
 
     def test_pnpm_installs_share_the_explicit_cache_store(self):
         web = (ROOT / 'Dockerfile.web').read_text()
+        self.assertEqual(web.count('COPY patches/ patches/'), 1)
+        self.assertIn('ENV npm_config_update_notifier=false', web)
         installs = [line for line in web.splitlines() if line.startswith('RUN ') and 'pnpm install' in line]
         self.assertEqual(len(installs), 2)
         for command in installs:
@@ -381,7 +383,7 @@ import textwrap
 
 SERVER_BINARIES = ['server', 'multica', 'migrate', 'maintenance',
                    'backfill_task_usage_hourly', 'backfill_codex_usage_cache',
-                   'backfill_issue_created_via']
+                   'backfill_issue_created_via', 'agent_secrets', 'rekey_secrets']
 DAEMON_KEYS = ['linux-amd64', 'linux-arm64', 'darwin-arm64', 'darwin-amd64']
 SHA = 'a' * 40
 VERSION = '1.2.3'
@@ -509,7 +511,7 @@ class CdBackendBinariesTests(unittest.TestCase):
             return sorted(m.groups() for m in re.finditer(pattern, path.read_text()))
         original = builds(ROOT / 'Dockerfile', r'go build -ldflags "([^"]*)" -o bin/(\w+) \./(cmd/\w+)')
         script = builds(COMPILE_SCRIPT, r'go build -ldflags "([^"]*)" -o "\$out/(\w+)" \./(cmd/\w+)')
-        self.assertEqual(len(original), 6)
+        self.assertEqual(len(original), 8)
         self.assertEqual(script, original)
         text = COMPILE_SCRIPT.read_text()
         self.assertIn('scripts/build-daemon-binaries.sh', text)
@@ -738,6 +740,15 @@ class CdBackendBinariesTests(unittest.TestCase):
     def test_unrelated_workflow_parts_are_unchanged(self):
         self.assertEqual(self.workflow['concurrency']['group'], 'cd-qualification-build-${{ github.ref }}')
         self.assertIs(self.workflow['concurrency']['cancel-in-progress'], False)
+        self.assertEqual(self.workflow['jobs']['build-images']['timeout-minutes'], 60)
+        compile_step = next(s for s in self.workflow['jobs']['build-images']['steps']
+                            if s.get('name') == 'Compile backend binaries on the runner')
+        web_step = next(s for s in self.workflow['jobs']['build-images']['steps']
+                        if s.get('name') == 'Build and publish immutable amd64 web')
+        self.assertEqual(compile_step['timeout-minutes'], 45)
+        self.assertEqual(web_step['timeout-minutes'], 55)
+        self.assertIn('--builder "$BUILDX_BUILDER"', web_step['run'])
+        self.assertIn('test -n "$BUILDX_BUILDER"', web_step['run'])
         self.assertEqual(sorted(self.workflow['jobs']), ['build-images', 'cd-qualification', 'd1-fixtures', 'fork-changelog'])
 
 

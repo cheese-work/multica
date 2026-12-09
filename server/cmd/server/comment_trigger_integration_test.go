@@ -722,8 +722,8 @@ func TestCommentThreadsFoldIntoQueuedAssignment(t *testing.T) {
 	if n := countPendingTasks(t, issueID); n != 1 {
 		t.Fatalf("expected first comment to fold into the assignment task, got %d pending tasks", n)
 	}
-	if triggerID := latestTriggerCommentID(t, issueID); triggerID != first {
-		t.Fatalf("expected first comment as the assignment task's trigger, got %q", triggerID)
+	if triggerID := latestTriggerCommentID(t, issueID); triggerID != "" {
+		t.Fatalf("expected assignment task trigger_comment_id to remain NULL, got %q", triggerID)
 	}
 	second := postComment(t, issueID, "Second comment", nil)
 
@@ -732,17 +732,17 @@ func TestCommentThreadsFoldIntoQueuedAssignment(t *testing.T) {
 	}
 	var taskID, triggerID string
 	var coalescedIDs []string
-	if err := testPool.QueryRow(context.Background(), `SELECT id::text, trigger_comment_id::text, coalesced_comment_ids::text[] FROM agent_task_queue WHERE issue_id=$1 AND agent_id=$2 AND status='queued'`, issueID, agentID).Scan(&taskID, &triggerID, &coalescedIDs); err != nil {
+	if err := testPool.QueryRow(context.Background(), `SELECT id::text, COALESCE(trigger_comment_id::text, ''), coalesced_comment_ids::text[] FROM agent_task_queue WHERE issue_id=$1 AND agent_id=$2 AND status='queued'`, issueID, agentID).Scan(&taskID, &triggerID, &coalescedIDs); err != nil {
 		t.Fatal(err)
 	}
 	if taskID != assignmentTaskID {
 		t.Errorf("expected original assignment task %s, got %s", assignmentTaskID, taskID)
 	}
-	if triggerID != second {
-		t.Errorf("expected latest comment %s as trigger, got %s", second, triggerID)
+	if triggerID != "" {
+		t.Errorf("expected assignment task trigger_comment_id to remain NULL, got %s", triggerID)
 	}
-	if len(coalescedIDs) != 1 || coalescedIDs[0] != first {
-		t.Errorf("expected only earlier comment %s in coalesced context, got %v", first, coalescedIDs)
+	if len(coalescedIDs) != 2 || coalescedIDs[0] != first || coalescedIDs[1] != second {
+		t.Errorf("expected comments [%s %s] in coalesced context, got %v", first, second, coalescedIDs)
 	}
 }
 

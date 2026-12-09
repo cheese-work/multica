@@ -300,7 +300,9 @@ func TestSettingsPatchApproveRefusals(test *testing.T) {
 	test.Run("preview digest absent", func(test *testing.T) {
 		request, _ := requestSettings(test, http.StatusCreated, patch, nil)
 		makeApproverOwner(test, request.action, "owner")
-		mustContain(test, request.action.approve(test, withVerifier(acceptingVerifier), request.action.claim(test, map[string]string{}), http.StatusConflict), "preview_required")
+		claim := request.action.claim(test, map[string]string{})
+		delete(claim, "preview_sha256")
+		mustContain(test, request.action.approve(test, withVerifier(acceptingVerifier), claim, http.StatusConflict), "preview_required")
 		request.assertNotApplied(test)
 	})
 	test.Run("no valid passkey assertion", func(test *testing.T) {
@@ -606,7 +608,23 @@ func TestValidateSettingsPatchValueRunCuttingModes(test *testing.T) {
 		{"wakeup_live_join", `{"mode":"block"}`, false},
 		{"wakeup_live_join", `{"mode":"on"}`, true},
 		{"wakeup_live_join", `"block"`, true},
+		{"auto_advance_in_review", `{"mode":"off"}`, false},
+		{"auto_advance_in_review", `{"mode":"warn"}`, false},
+		{"auto_advance_in_review", `{"mode":"block"}`, false},
+		{"auto_advance_in_review", `{"mode":"bogus"}`, true},
+		{"merged_auto_close", `{"mode":"off"}`, false},
+		{"merged_auto_close", `{"mode":"warn"}`, false},
+		{"merged_auto_close", `{"mode":"block"}`, false},
+		{"merged_auto_close", `{"mode":"block","extra":1}`, true},
 		{"blocked_run_skip", `{"mode":"block","extra":1}`, true},
+		{"member_owned_sweep", `{"mode":"on"}`, false},
+		{"member_owned_sweep", `{"mode":"off"}`, false},
+		{"member_owned_sweep", `{"mode":"warn"}`, true},
+		{"member_owned_sweep", `{"mode":"on","extra":1}`, true},
+		{"run_guards", `{"runaway":"block","ask":"warn","stall":"act"}`, false},
+		{"run_guards", `{"ask":"act"}`, true},
+		{"run_guards", `{"typo":"block"}`, true},
+		{"run_guards", `[]`, true},
 	} {
 		err := validateSettingsPatchValue(tc.key, json.RawMessage(tc.value))
 		if (err != nil) != tc.refused {

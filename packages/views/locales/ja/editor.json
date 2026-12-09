@@ -133,7 +133,11 @@
     "table_columns_other": "{{count}} 列",
     "address": "アドレス",
     "address_hint": "?パラメータ",
-    "reload": "再読み込み"
+    "reload": "再読み込み",
+    "preparing_download": "ファイルを準備中…",
+    "download_ready": "{{filename}} の準備ができました",
+    "save_file": "保存",
+    "back": "戻る"
   },
   "link_hover": {
     "copy_link": "リンクをコピー",
@@ -186,7 +190,6 @@
     "in_progress": "アップロード中…",
     "interrupted": "アップロードが中断されました—ファイルは保存されていません。もう一度添付してください。",
     "remove": "削除",
-    "uploading_label": "{{filename}} をアップロード中…",
     "failed_label": "{{filename}} をアップロードできませんでした"
   },
   "title_editor": {
@@ -314,5 +317,9 @@
   },
   "next_self_mention": {
     "label": "次の自分へのメンション"
+  },
+  "plain_text": {
+    "notice": "長すぎるため、プレーンテキストで表示しています。",
+    "download": ".txt でダウンロード"
   }
 }

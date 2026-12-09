@@ -22,6 +22,7 @@ type requestCoreFixture struct {
 	intentFixture
 	issue                      db.Issue
 	intentID, tagID, sessionID string
+	observedAt                 string
 }
 
 func newRequestCoreFixture(test *testing.T, group bool) requestCoreFixture {
@@ -43,7 +44,7 @@ func newRequestCoreFixture(test *testing.T, group bool) requestCoreFixture {
 			test.Error(err)
 		}
 	})
-	return requestCoreFixture{intentFixture: fixture, issue: issue, intentID: intentID, tagID: tagID, sessionID: sessionID}
+	return requestCoreFixture{intentFixture: fixture, issue: issue, intentID: intentID, tagID: tagID, sessionID: sessionID, observedAt: time.Now().Format(time.RFC3339)}
 }
 
 func (fixture requestCoreFixture) input() decisionRequestInput {
@@ -226,7 +227,7 @@ func TestDecisionRequestCoreRefusals(test *testing.T) {
 
 func TestDecisionRequestCoreSpoofedProvenance(test *testing.T) {
 	fixture := newRequestCoreFixture(test, false)
-	protected := middleware.Auth(testHandler.Queries, nil, provenanceCloudVerifier(test), nil)(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	protected := middleware.Auth(testHandler.Queries, nil, nil)(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		_, err := testHandler.createDecisionRequest(request, fixture.issue, fixture.input())
 		var refusal decisionIntentRefusal
 		if !errors.As(err, &refusal) {
@@ -239,7 +240,11 @@ func TestDecisionRequestCoreSpoofedProvenance(test *testing.T) {
 		test.Run(source, func(test *testing.T) {
 			request := fixture.request()
 			request.Header.Set("Authorization", "Bearer "+token)
-			testutil.Call(test, protected.ServeHTTP, request).Want(http.StatusForbidden)
+			want := http.StatusForbidden
+			if source == "cloud_pat" {
+				want = http.StatusUnauthorized
+			}
+			testutil.Call(test, protected.ServeHTTP, request).Want(want)
 			fixture.assertCounts(test, 0)
 		})
 	}

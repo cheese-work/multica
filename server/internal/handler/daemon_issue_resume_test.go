@@ -57,6 +57,24 @@ func TestIssueResumeDecision(t *testing.T) {
 			wantReason: issueResumeReasonClaudeCacheTTL,
 		},
 		{
+			name:       "model_cache_ttl",
+			in:         issueResumeInput{HasPriorSession: true, SameRuntime: true, ModelCacheStale: true, TaintInherited: true},
+			wantResume: false,
+			wantReason: issueResumeReasonModelCacheTTL,
+		},
+		{
+			name:       "runtime_mismatch takes precedence over model_cache_ttl",
+			in:         issueResumeInput{HasPriorSession: true, SameRuntime: false, ModelCacheStale: true, LeaderTooLarge: true, TaintInherited: false},
+			wantResume: false,
+			wantReason: issueResumeReasonRuntimeMismatch,
+		},
+		{
+			name:       "model_cache_ttl takes precedence over leader_too_large and taint",
+			in:         issueResumeInput{HasPriorSession: true, SameRuntime: true, ModelCacheStale: true, LeaderTooLarge: true, TaintInherited: false},
+			wantResume: false,
+			wantReason: issueResumeReasonModelCacheTTL,
+		},
+		{
 			name:       "leader_too_large",
 			in:         issueResumeInput{HasPriorSession: true, SameRuntime: true, LeaderTooLarge: true, TaintInherited: true},
 			wantResume: false,

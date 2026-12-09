@@ -247,9 +247,13 @@ func TestMachineAudit_OnlyThisMachineAndAccess(t *testing.T) {
 			t.Fatalf("%s audit = %d, want 404: %s", name, w.Code, w.Body.String())
 		}
 	}
-	// An agent token is refused, as on the workspace audit reader.
-	if w := getMachine(t, testHandler.GetMachineAudit, f.adminA, rtA, "audit", "", map[string]string{"X-Actor-Source": "task_token"}); w.Code != http.StatusForbidden {
-		t.Fatalf("task token audit = %d, want 403", w.Code)
+	// An agent token in the runtime's workspace is refused with 403, as on the
+	// workspace audit reader; one bound to another workspace gets 404.
+	if w := getMachine(t, testHandler.GetMachineAudit, f.adminA, rtA, "audit", "", map[string]string{"X-Actor-Source": "task_token", "X-Workspace-ID": f.wsA}); w.Code != http.StatusForbidden {
+		t.Fatalf("same-workspace task token audit = %d, want 403", w.Code)
+	}
+	if w := getMachine(t, testHandler.GetMachineAudit, f.adminA, rtA, "audit", "", map[string]string{"X-Actor-Source": "task_token", "X-Workspace-ID": f.wsB}); w.Code != http.StatusNotFound {
+		t.Fatalf("cross-workspace task token audit = %d, want 404", w.Code)
 	}
 }
 

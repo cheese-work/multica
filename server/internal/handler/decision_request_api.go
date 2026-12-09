@@ -502,6 +502,28 @@ func (handler *Handler) answerReceiptState(ctx context.Context, stored db.Decisi
 	return nil, nil
 }
 
+// loadDecisionIssueForUser verifies that a decision request's project and issue
+// are visible to the caller, answering hidden projects with notFoundMsg so they
+// stay indistinguishable from a missing decision request.
+func (handler *Handler) loadDecisionIssueForUser(writer http.ResponseWriter, request *http.Request, workspaceUUID pgtype.UUID, stored db.DecisionRequest, notFoundMsg string) (db.Issue, bool) {
+	workspaceID := uuidToString(workspaceUUID)
+	if stored.ProjectID.Valid && !handler.requireProjectVisible(writer, request, workspaceID, stored.ProjectID, http.StatusNotFound, notFoundMsg) {
+		return db.Issue{}, false
+	}
+	issue, err := handler.Queries.GetIssueInWorkspace(request.Context(), db.GetIssueInWorkspaceParams{ID: stored.IssueID, WorkspaceID: workspaceUUID})
+	if err != nil {
+		if writeQueryCancellation(writer, request, err) {
+			return db.Issue{}, false
+		}
+		writeError(writer, http.StatusNotFound, notFoundMsg)
+		return db.Issue{}, false
+	}
+	if !handler.requireProjectVisible(writer, request, workspaceID, issue.ProjectID, http.StatusNotFound, notFoundMsg) {
+		return db.Issue{}, false
+	}
+	return issue, handler.allowIssueProjectWrite(writer, request, issue)
+}
+
 // loadDecisionForRead resolves {id} for a workspace member who can read the
 // request's issue; it writes the refusal itself when it returns false.
 func (handler *Handler) loadDecisionForRead(writer http.ResponseWriter, request *http.Request) (db.DecisionRequest, db.Issue, bool) {
@@ -526,7 +548,7 @@ func (handler *Handler) loadDecisionForRead(writer http.ResponseWriter, request 
 		writeError(writer, http.StatusInternalServerError, "failed to read decision request")
 		return stored, db.Issue{}, false
 	}
-	issue, ok := handler.loadIssueForUser(writer, request, uuidToString(stored.IssueID))
+	issue, ok := handler.loadDecisionIssueForUser(writer, request, workspaceUUID, stored, "decision request not found")
 	return stored, issue, ok
 }
 
@@ -569,6 +591,9 @@ func (handler *Handler) GetDecisionRequestPreview(writer http.ResponseWriter, re
 			return
 		}
 		writeError(writer, http.StatusNotFound, "decision request not found")
+		return
+	}
+	if stored.ProjectID.Valid && !handler.requireProjectVisible(writer, request, workspaceID, stored.ProjectID, http.StatusNotFound, "decision request not found") {
 		return
 	}
 	issue, err := handler.Queries.GetIssueInWorkspace(request.Context(), db.GetIssueInWorkspaceParams{ID: stored.IssueID, WorkspaceID: workspaceUUID})

@@ -236,7 +236,7 @@ func (handler *Handler) settleIdleGuardEpisodes(ctx context.Context) error {
 	var failures error
 	for _, workspace := range workspaces {
 		var settings idleGuardSettings
-		if err := json.Unmarshal(workspace.Settings, &settings); err != nil || settings.Guard.Mode != "act" {
+		if err := json.Unmarshal(workspace.Settings, &settings); err != nil || settings.effectiveMode(workspace.Settings) != "act" {
 			continue
 		}
 		episodes, err := handler.Queries.ListIdleStartedGuardEpisodes(ctx, workspace.ID)

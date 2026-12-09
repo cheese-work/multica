@@ -281,39 +281,40 @@ func TestReviewerHandler_AllLabsContributedBlocksWithExplicitReason(t *testing.T
 
 // CHE-11089: Paused-project issues surface project_paused: true across issue/board
 // APIs, hide active wakeup badges, classify under paused wakeups, and are excluded
-// from idle_started_guard and stalled-WIP step_watchdog until resumed.
+// from idle_started_guard until resumed.
 func TestPausedProjectBoardDiagnosticsAndGuardExclusion(t *testing.T) {
 	idleGuardSetting(t, `{"mode":"shadow"}`)
-	wf := newWatchdogFixture(t)
-
-	pausedProjectID := dbfx.Project(t, "Paused board project", testutil.Cols{"status": "paused", "workflow_id": wf.workflowID})
-	activeProjectID := wf.projectID
+	agentID := createHandlerTestAgent(t, "paused-board-agent", []byte("[]"))
+	wf := createTestWorkflowSteps(t, "PausedBoard "+workflowTestSuffix(), []map[string]any{
+		{"status_key": "backlog"}, {"status_key": "todo"}, {"status_key": "in_progress"},
+		{"status_key": "in_review"}, {"status_key": "blocked"},
+	})
+	activeProjectID := createWorkflowTestProject(t, "Active board project")
+	setProjectWorkflow(t, activeProjectID, map[string]any{"workflow_id": wf.ID})
+	pausedProjectID := dbfx.Project(t, "Paused board project", testutil.Cols{"status": "paused", "workflow_id": wf.ID})
 
 	pausedIdleIssue := dbfx.Issue(t, "paused idle issue", testutil.Cols{
 		"project_id":    pausedProjectID,
 		"status":        "in_progress",
 		"assignee_type": "agent",
-		"assignee_id":   wf.agentID,
+		"assignee_id":   agentID,
 	})
 	activeIdleIssue := dbfx.Issue(t, "active idle issue", testutil.Cols{
 		"project_id":    activeProjectID,
 		"status":        "in_progress",
 		"assignee_type": "agent",
-		"assignee_id":   wf.agentID,
+		"assignee_id":   agentID,
 	})
 	for _, id := range []string{pausedIdleIssue, activeIdleIssue} {
 		dbfx.Exec(t, `UPDATE issue SET created_at = now() - interval '6 hours' WHERE id = $1`, id)
-		task := dbfx.Task(t, wf.agentID, testutil.Cols{"issue_id": id, "status": "completed", "runtime_id": handlerTestRuntimeID(t)})
+		task := dbfx.Task(t, agentID, testutil.Cols{"issue_id": id, "status": "completed", "runtime_id": handlerTestRuntimeID(t)})
 		dbfx.Exec(t, `UPDATE agent_task_queue SET created_at = now() - interval '5 hours', completed_at = now() - interval '5 hours' WHERE id = $1`, task)
 		dbfx.Insert(t, "issue_wakeup", testutil.Cols{
-			"id": testutil.Raw("gen_random_uuid()"), "workspace_id": testWorkspaceID, "issue_id": id, "agent_id": wf.agentID,
+			"id": testutil.Raw("gen_random_uuid()"), "workspace_id": testWorkspaceID, "issue_id": id, "agent_id": agentID,
 			"created_by": testUserID, "instruction": "resume", "kind": "event", "mode": "continuous",
 			"event_types": testutil.Raw(`ARRAY['comment.created']`), "filter_actor_type": "member", "filter_actor_id": testUserID,
 		})
 	}
-
-	pausedStalledIssue := wf.stalledIssue(t, 26*time.Hour, 1, testutil.Cols{"project_id": pausedProjectID})
-	activeStalledIssue := wf.stalledIssue(t, 26*time.Hour, 1, testutil.Cols{"project_id": activeProjectID})
 
 	// 1. GET /api/issues/{id} exposes project_paused: true on paused project, omits on active.
 	var pausedDetail, activeDetail map[string]any
@@ -415,7 +416,7 @@ func TestPausedProjectBoardDiagnosticsAndGuardExclusion(t *testing.T) {
 		t.Fatalf("GET /api/wakeups?scope=paused did not include paused-project wakeup: %s", rawWakeups)
 	}
 
-	// 5. idle_started_guard and step_watchdog exclude paused-project issues while detecting active ones.
+	// 5. idle_started_guard excludes paused-project issues while detecting active ones.
 	findings, err := testHandler.checkIdleStartedIssues(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -434,12 +435,6 @@ func TestPausedProjectBoardDiagnosticsAndGuardExclusion(t *testing.T) {
 	}
 	if !sawActiveIdle {
 		t.Fatal("idle_started_guard missed the active-project control issue")
-	}
-	if _, ok := candidateFor(t, pausedStalledIssue); ok {
-		t.Fatal("step_watchdog selected a stalled issue belonging to a paused project")
-	}
-	if _, ok := candidateFor(t, activeStalledIssue); !ok {
-		t.Fatal("step_watchdog missed the active-project control issue")
 	}
 
 	// 6. Resume project -> in_progress: project_paused clears and guards resume cleanly.
@@ -461,8 +456,5 @@ func TestPausedProjectBoardDiagnosticsAndGuardExclusion(t *testing.T) {
 	}
 	if !resumedIdleDetected {
 		t.Fatal("idle_started_guard did not resume checking the issue after project returned to in_progress")
-	}
-	if _, ok := candidateFor(t, pausedStalledIssue); !ok {
-		t.Fatal("step_watchdog did not resume checking the issue after project returned to in_progress")
 	}
 }

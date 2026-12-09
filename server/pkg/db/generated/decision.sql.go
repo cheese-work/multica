@@ -647,6 +647,23 @@ func (q *Queries) DecisionAnswerSourceRemoved(ctx context.Context, arg DecisionA
 	return removed, err
 }
 
+const decisionCardEffectiveAt = `-- name: DecisionCardEffectiveAt :one
+SELECT (clock_timestamp() + CASE WHEN kind = 'action' OR escalation_class IN ('reversible', 'product_direction') THEN interval '0 seconds' ELSE interval '1 minute' END)::timestamptz AS effective_at
+FROM decision_request WHERE authority = 'human' AND workspace_id = $1 AND id = $2
+`
+
+type DecisionCardEffectiveAtParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	ID          pgtype.UUID `json:"id"`
+}
+
+func (q *Queries) DecisionCardEffectiveAt(ctx context.Context, arg DecisionCardEffectiveAtParams) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, decisionCardEffectiveAt, arg.WorkspaceID, arg.ID)
+	var effective_at pgtype.Timestamptz
+	err := row.Scan(&effective_at)
+	return effective_at, err
+}
+
 const decisionHumanAuthority = `-- name: DecisionHumanAuthority :one
 SELECT (member.role = 'owner')::boolean AS is_owner,
     COALESCE((

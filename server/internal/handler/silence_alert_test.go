@@ -203,3 +203,22 @@ func TestSilenceAlertLosesToConcurrentCompletion(t *testing.T) {
 		t.Fatalf("alert posted %d comments for a task that completed first, want 0", got)
 	}
 }
+
+func TestSilenceAlertDisabledByGroupedStallOff(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	var previous string
+	dbfx.QueryRow(t, `SELECT settings::text FROM workspace WHERE id = $1`, testWorkspaceID).Scan(&previous)
+	t.Cleanup(func() {
+		dbfx.Exec(t, `UPDATE workspace SET settings = $1::jsonb WHERE id = $2`, previous, testWorkspaceID)
+	})
+	dbfx.Exec(t, `UPDATE workspace SET settings = COALESCE(settings, '{}'::jsonb) || '{"run_guards":{"stall":"off"}}'::jsonb WHERE id = $1`, testWorkspaceID)
+
+	taskID := seedBatchTask(t, "silence-stall-off")
+	body := map[string]any{"segment_id": "seg-off", "silent_for_seconds": 300}
+	testutil.Call(t, testHandler.ReportSilenceAlert, silenceAlertRequest(t, taskID, body)).Want(http.StatusOK)
+	if got := countSystemComments(t, taskID); got != 0 {
+		t.Fatalf("stall=off posted %d comments, want 0", got)
+	}
+}

@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/multica-ai/multica/server/internal/cli"
+	"github.com/multica-ai/multica/server/internal/fieldlimit"
 	"github.com/multica-ai/multica/server/internal/handler"
 )
 
@@ -6981,6 +6982,50 @@ func TestRunIssueRunsRendersStageQueuedEntry(t *testing.T) {
 	}
 }
 
+func TestRunIssueRunsRendersDeferredWaitReasonInTableAndJSON(t *testing.T) {
+	issueID := "1881a167-4bb6-4602-944b-f40ce4192fe6"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/issues/"+issueID+"/task-runs" {
+			_ = json.NewEncoder(w).Encode([]map[string]any{{
+				"id":             "01a255b4-505c-7e8f-91ee-a6777fc484f0",
+				"agent_id":       "agent-1",
+				"status":         "deferred",
+				"wait_reason":    "provider_breaker:openai",
+				"hold_provider":  "openai",
+				"max_hold_until": "2026-12-08T18:50:10Z",
+				"created_at":     "2026-12-08T12:50:10Z",
+			}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	t.Setenv("MULTICA_SERVER_URL", srv.URL)
+	t.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
+	t.Setenv("MULTICA_TOKEN", "test-token")
+
+	tableOut, err := captureStdout(t, func() error { return runIssueRuns(newIssueRunsTestCmd(t, "table"), []string{issueID}) })
+	if err != nil {
+		t.Fatalf("table issue runs: %v", err)
+	}
+	for _, want := range []string{"deferred", "provider_breaker:openai"} {
+		if !strings.Contains(tableOut, want) {
+			t.Fatalf("table missing %q:\n%s", want, tableOut)
+		}
+	}
+
+	jsonOut, err := captureStdout(t, func() error { return runIssueRuns(newIssueRunsTestCmd(t, "json"), []string{issueID}) })
+	if err != nil {
+		t.Fatalf("json issue runs: %v", err)
+	}
+	for _, want := range []string{`"wait_reason": "provider_breaker:openai"`, `"hold_provider": "openai"`, `"max_hold_until": "2026-12-08T18:50:10Z"`} {
+		if !strings.Contains(jsonOut, want) {
+			t.Fatalf("json missing %q:\n%s", want, jsonOut)
+		}
+	}
+}
+
 // A capped family read and a complete one are identical in the body. If the CLI
 // swallows the server's truncation header, an agent reads "no run on that
 // sibling" off a list that was simply cut off — the one wrong conclusion this
@@ -8363,5 +8408,164 @@ func TestRunIssuePullRequestsLinkExplainsUnsyncedPR(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "not in this workspace yet") {
 		t.Fatalf("err = %v, want the not-synced explanation", err)
+	}
+}
+
+func TestRunIssueCommentAddRefusesOverLimitContentLocally(t *testing.T) {
+	t.Chdir(t.TempDir())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("over-limit content reached the server: %s %s", r.Method, r.URL.Path)
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	setCLITestServerEnv(t, srv.URL)
+	t.Setenv("MULTICA_TOKEN", "mat_test-token")
+
+	// Counted in characters, as the server counts them.
+	if err := os.WriteFile("long.md", []byte(strings.Repeat("界", fieldlimit.CommentContentMaxChars+1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newIssueCommentAddTestCmd()
+	_ = cmd.Flags().Set("content-file", "long.md")
+	err := runIssueCommentAdd(cmd, []string{"MUL-1"})
+	if err == nil || !strings.Contains(err.Error(), "65537 characters") || !strings.Contains(err.Error(), "--attachment") {
+		t.Fatalf("err = %v, want a local refusal pointing to --attachment", err)
+	}
+}
+
+func TestRunIssueChildrenSummary(t *testing.T) {
+	if f := issueChildrenCmd.Flag("summary"); f == nil || f.DefValue != "false" {
+		t.Fatalf("issue children --summary flag = %v, want bool default false", f)
+	}
+
+	t.Chdir(t.TempDir())
+	t.Setenv("MULTICA_AGENT_ID", "")
+	t.Setenv("MULTICA_TASK_ID", "")
+
+	parentID := "11111111-1111-1111-1111-111111111111"
+	longDesc := strings.Repeat("Long issue specification body with acceptance criteria and context.\n", 70)
+	longMeta := strings.Repeat("summary_payload_", 40)
+
+	children := make([]map[string]any, 0, 18)
+	for i := 1; i <= 18; i++ {
+		status := "in_progress"
+		category := "in_progress"
+		if i <= 6 {
+			status = "gate_approved"
+			category = "done"
+		} else if i == 7 {
+			status = "cancelled"
+			category = "cancelled"
+		}
+		var stage any = 1
+		if i > 12 {
+			stage = nil
+		} else if i > 8 {
+			stage = 2
+		}
+		var assignee any = fmt.Sprintf("agent-%02d", i)
+		if i == 18 {
+			assignee = nil
+		}
+		children = append(children, map[string]any{
+			"id":              fmt.Sprintf("00000000-0000-0000-0000-%012d", i),
+			"identifier":      fmt.Sprintf("MUL-%d", 100+i),
+			"stage":           stage,
+			"status":          status,
+			"status_category": category,
+			"assignee_id":     assignee,
+			"title":           fmt.Sprintf("Child task %d", i),
+			"priority":        "medium",
+			"description":     longDesc,
+			"metadata":        map[string]any{"status_summary": longMeta, "extra": longMeta},
+			"properties":      map[string]any{"prop-1": "opt-1", "prop-2": "opt-2"},
+			"labels":          []string{"backend", "cli"},
+		})
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/issues/"+parentID+"/children" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"issues": children})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	setCLITestServerEnv(t, srv.URL)
+
+	runChildren := func(output string, summary bool) string {
+		cmd := &cobra.Command{Use: "children"}
+		cmd.Flags().String("output", output, "")
+		cmd.Flags().Bool("summary", summary, "")
+		cmd.Flags().Bool("full-id", false, "")
+		cmd.Flags().String("profile", "", "")
+		out, err := captureStdout(t, func() error { return runIssueChildren(cmd, []string{parentID}) })
+		if err != nil {
+			t.Fatalf("runIssueChildren(output=%s, summary=%v): %v", output, summary, err)
+		}
+		return out
+	}
+
+	fullOut := runChildren("json", false)
+	if !strings.Contains(fullOut, `"description"`) || !strings.Contains(fullOut, `"metadata"`) {
+		t.Fatalf("default JSON output missing expected full fields")
+	}
+
+	summaryOut := runChildren("json", true)
+	if len(summaryOut)*100 > len(fullOut)*20 {
+		t.Fatalf("summary payload too large: %d bytes vs full %d bytes (want >=80%% reduction)", len(summaryOut), len(fullOut))
+	}
+
+	var parsed struct {
+		Total  int `json:"total"`
+		Stages []struct {
+			Stage  int              `json:"stage"`
+			Total  int              `json:"total"`
+			Done   int              `json:"done"`
+			Issues []map[string]any `json:"issues"`
+		} `json:"stages"`
+		Unstaged []map[string]any `json:"unstaged"`
+	}
+	if err := json.Unmarshal([]byte(summaryOut), &parsed); err != nil {
+		t.Fatalf("unmarshal summary JSON: %v\n%s", err, summaryOut)
+	}
+	if parsed.Total != 18 || len(parsed.Stages) != 2 || len(parsed.Unstaged) != 6 {
+		t.Fatalf("unexpected counts: total=%d stages=%d unstaged=%d", parsed.Total, len(parsed.Stages), len(parsed.Unstaged))
+	}
+	if parsed.Stages[0].Stage != 1 || parsed.Stages[0].Total != 8 || parsed.Stages[0].Done != 7 {
+		t.Fatalf("stage 1 = %+v, want stage=1 total=8 done=7 (isTerminalChildIssue computed before projecting)", parsed.Stages[0])
+	}
+
+	wantKeys := []string{"assignee_id", "id", "identifier", "stage", "status", "title"}
+	checkChildKeys := func(item map[string]any) {
+		t.Helper()
+		if len(item) != len(wantKeys) {
+			t.Fatalf("child keys = %v, want %v", item, wantKeys)
+		}
+		for _, k := range wantKeys {
+			if _, ok := item[k]; !ok {
+				t.Fatalf("child missing key %q: %v", k, item)
+			}
+		}
+	}
+	for _, st := range parsed.Stages {
+		for _, item := range st.Issues {
+			checkChildKeys(item)
+		}
+	}
+	for _, item := range parsed.Unstaged {
+		checkChildKeys(item)
+	}
+	if parsed.Stages[0].Issues[0]["identifier"] != "MUL-101" || parsed.Stages[0].Issues[0]["status"] != "gate_approved" {
+		t.Fatalf("first child = %v", parsed.Stages[0].Issues[0])
+	}
+	if parsed.Unstaged[5]["assignee_id"] != nil || parsed.Unstaged[5]["stage"] != nil {
+		t.Fatalf("last unstaged child should preserve nil assignee_id/stage: %v", parsed.Unstaged[5])
+	}
+
+	tableOut := runChildren("table", true)
+	if !strings.Contains(tableOut, "MUL-101") || !strings.Contains(tableOut, "Child task 1") {
+		t.Fatalf("table output broken with --summary: %s", tableOut)
 	}
 }

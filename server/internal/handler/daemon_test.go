@@ -134,6 +134,36 @@ func TestRemoteMCPDaemonTokenForClaim(t *testing.T) {
 	}
 }
 
+func TestBrokerDaemonTokenForClaimWithoutRemoteMCP(t *testing.T) {
+	t.Setenv("MULTICA_GITHUB_TOKEN_SOURCE", "on")
+	runtime := db.AgentRuntime{
+		WorkspaceID: parseUUID(testWorkspaceID),
+		DaemonID:    strToText("daemon-broker"),
+		OwnerID:     parseUUID(testUserID),
+		Metadata:    []byte(`{"daemon_sandbox":{"mode":"on","isolated":true,"broker":"ready"}}`),
+	}
+	raw, params, err := remoteMCPDaemonTokenForClaim(AgentTaskResponse{}, runtime)
+	if err != nil || raw == "" || len(params) != 1 {
+		t.Fatalf("broker claim: credential present=%t, records=%d, err=%v", raw != "", len(params), err)
+	}
+	if params[0].TokenHash != auth.HashToken(raw) || params[0].WorkspaceID != runtime.WorkspaceID || params[0].DaemonID != runtime.DaemonID.String || params[0].OwnerID != runtime.OwnerID {
+		t.Fatal("broker credential is not bound to the runtime identity")
+	}
+	for _, metadata := range []string{`{}`, `invalid`, `{"daemon_sandbox":{"mode":"off","isolated":true,"broker":"ready"}}`, `{"daemon_sandbox":{"mode":"on","isolated":false,"broker":"ready"}}`, `{"daemon_sandbox":{"mode":"on","isolated":true,"broker":"off"}}`} {
+		runtime.Metadata = []byte(metadata)
+		raw, params, err = remoteMCPDaemonTokenForClaim(AgentTaskResponse{}, runtime)
+		if err != nil || raw != "" || len(params) != 0 {
+			t.Fatalf("unsafe metadata %s issued credential: present=%t, records=%d, err=%v", metadata, raw != "", len(params), err)
+		}
+	}
+	runtime.Metadata = []byte(`{"daemon_sandbox":{"mode":"on","isolated":true,"broker":"ready"}}`)
+	t.Setenv("MULTICA_GITHUB_TOKEN_SOURCE", "off")
+	raw, params, err = remoteMCPDaemonTokenForClaim(AgentTaskResponse{}, runtime)
+	if err != nil || raw != "" || len(params) != 0 {
+		t.Fatalf("disabled token source issued credential: present=%t, records=%d, err=%v", raw != "", len(params), err)
+	}
+}
+
 func TestListDaemonWorkspaces_UserScopedAndConditional(t *testing.T) {
 	w := testutil.Call(t, testHandler.ListDaemonWorkspaces, newRequest(http.MethodGet, "/api/daemon/workspaces", nil)).Want(http.StatusOK)
 
@@ -841,8 +871,8 @@ func TestDaemonRegister_RecordsRuntimeProfileRegistrationFailure(t *testing.T) {
 		t.Fatalf("failure reason metadata = %#v", meta["runtime_profile_failure_reason"])
 	}
 	sandboxState, ok := meta["daemon_sandbox"].(map[string]any)
-	if !ok || sandboxState["mode"] != "on" || sandboxState["broker"] != "ready" || sandboxState["isolated"] != true {
-		t.Fatalf("sandbox state missing from failed-profile metadata: %#v", meta["daemon_sandbox"])
+	if !ok || sandboxState["mode"] != "off" || sandboxState["broker"] != "off" || sandboxState["isolated"] != false {
+		t.Fatalf("failed-profile metadata must clear sandbox readiness: %#v", meta["daemon_sandbox"])
 	}
 	// This row is written AFTER the successful runtimes of the same request, so
 	// its last_seen_at is the newest for the daemon until the first heartbeat —

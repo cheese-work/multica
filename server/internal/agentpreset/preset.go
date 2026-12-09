@@ -35,7 +35,7 @@ const (
 	ReasonThinkingLevel = "thinking_level"
 	ReasonServiceTier   = "service_tier"
 	ReasonModel         = "model"
-	ReasonLabLock       = "lab_lock"
+	ReasonLab           = "lab"
 )
 
 // Preset is one agent_preset row. A nil field inherits the agent row. For
@@ -195,7 +195,7 @@ func Effective(a Agent, labs Labs, p Preset) (Settings, string) {
 		// unlisted base has no lock; the vote gate already treats an unlisted
 		// pair as not independent. An inherited model passes by construction.
 		if baseLab := labs[a.Provider+"/"+a.Model]; baseLab != "" && labs[a.Provider+"/"+*p.Model] != baseLab {
-			return Settings{}, ReasonLabLock
+			return Settings{}, ReasonLab
 		}
 		s.Model = *p.Model
 	}
@@ -292,13 +292,13 @@ func base(in Input, level Source, skips []Skip) Result {
 }
 
 // stepPreset is the step's preset when its handler is this agent, or this run
-// is that squad's leader task. A mention run on the same status, or a squad
-// member task, does not get the step's preset.
+// is that squad's leader task. A comment-triggered run (IsMention) on the same
+// status, or a squad member task, does not get the step's preset.
 func stepPreset(h *StepHandler, t Task) string {
 	if h == nil || h.Preset == "" {
 		return ""
 	}
-	if t.IsMention && (h.Type == "author" || h.Type == "reviewer") {
+	if t.IsMention {
 		return ""
 	}
 	switch h.Type {

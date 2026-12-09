@@ -323,6 +323,14 @@ func (h *Handler) autoCompleteIssue(ctx context.Context, workspaceID, issueID pg
 		}
 	}
 
+	if d.Target == statusMerged {
+		if closed, err := h.tryAutoCloseMergedIssue(ctx, issue, d); err != nil {
+			return err
+		} else if closed {
+			return nil
+		}
+	}
+
 	handsOff, err := h.prMergeHandsOff(ctx, issue, d.Target)
 	if err != nil {
 		return fmt.Errorf("workflow: %w", err)

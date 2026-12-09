@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/daemon/repocache"
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
 	"github.com/multica-ai/multica/server/pkg/agent"
+	"github.com/pelletier/go-toml/v2"
 )
 
 // CHE-11402 (replaces CHE-6506, A4d-7b): real runTask + bwrap evidence that a
@@ -70,57 +72,6 @@ code=$(curl -sS --max-time 15 --proxytunnel -o /dev/null -w '%{http_code}' \
 echo "$code"
 [ "$code" = "200" ]
 `
-
-// initLocalBareRepo creates a local bare git repository with one commit on
-// main and returns its path and HEAD commit SHA.
-func initLocalBareRepo(t *testing.T, realGit string) (bareDir, baseCommit string) {
-	t.Helper()
-	root := t.TempDir()
-	bareDir = filepath.Join(root, "origin.git")
-	work := filepath.Join(root, "seed")
-	run := func(dir string, args ...string) string {
-		t.Helper()
-		cmd := exec.Command(realGit, args...)
-		cmd.Dir = dir
-		cmd.Env = []string{
-			"PATH=" + filepath.Dir(realGit) + ":/usr/bin:/bin",
-			"HOME=" + root,
-			"GIT_AUTHOR_NAME=test",
-			"GIT_AUTHOR_EMAIL=test@example.test",
-			"GIT_COMMITTER_NAME=test",
-			"GIT_COMMITTER_EMAIL=test@example.test",
-			"GIT_TERMINAL_PROMPT=0",
-		}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	run(root, "init", "--bare", "-b", "main", bareDir)
-	run(root, "init", "-b", "main", work)
-	if err := os.WriteFile(filepath.Join(work, "README.md"), []byte("seed\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	run(work, "add", "README.md")
-	run(work, "commit", "-m", "initial")
-	baseCommit = run(work, "rev-parse", "HEAD")
-	run(work, "push", bareDir, "main")
-	return bareDir, baseCommit
-}
-
-// unusedLocalPort returns a free ephemeral loopback port so an unsandboxed run
-// can never accidentally talk to a live host daemon on 19514.
-func unusedLocalPort(t *testing.T) int {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	_ = ln.Close()
-	return port
-}
 
 // TestRunTaskOnCheckoutGHShimRefreshAndRevoke proves CHE-11402 AC 1 to 4
 // through real runTask + bwrap + S5 daemon API + broker shims + gatesuite.
@@ -216,12 +167,12 @@ func TestRunTaskOnCheckoutGHShimRefreshAndRevoke(t *testing.T) {
 	t.Logf("fake claude saw: %s", res.Comment)
 	t.Logf("fake GitHub calls: %v", gh.Calls())
 
-	// AC 1: multica repo checkout inside bwrap creates a shared-objects checkout and starts the broker.
+	// AC 1: broker socket already exists in unpinned read-only mode before checkout; multica repo checkout creates a shared-objects checkout and pins the broker.
 	if !strings.Contains(res.Comment, "pid1=bwrap") {
 		t.Errorf("AC1: fake claude did not run inside bwrap: %q", res.Comment)
 	}
-	if !strings.Contains(res.Comment, "before_sock=absent") {
-		t.Errorf("AC1: broker socket already existed before checkout: %q", res.Comment)
+	if !strings.Contains(res.Comment, "before_sock=present") {
+		t.Errorf("AC1: broker socket missing before checkout: %q", res.Comment)
 	}
 	if !strings.Contains(res.Comment, "checkout_rc=0") || !strings.Contains(res.Comment, "layout=shared") {
 		t.Errorf("AC1: multica repo checkout did not create a shared-objects checkout: %q", res.Comment)
@@ -255,4 +206,157 @@ func TestRunTaskOnCheckoutGHShimRefreshAndRevoke(t *testing.T) {
 
 	// AC 4: run end revoked every remaining token and every mint stayed within read scope.
 	gh.AssertClean(t, 42, gatesuite.ReadPerms)
+}
+
+// TestRunTaskOnCodexShellEnvAndMulticaCLIServerHostnameThroughBwrap verifies
+// that when sandbox=on launches with a hostname-based MULTICA_SERVER_URL (such
+// as a Tailscale MagicDNS host) and a Codex-style shell_environment_policy
+// allowlist, `multica` CLI subprocesses retain HTTP_PROXY/HTTPS_PROXY/NO_PROXY
+// and reach the server through the egress proxy without in-sandbox DNS.
+func TestRunTaskOnCodexShellEnvAndMulticaCLIServerHostnameThroughBwrap(t *testing.T) {
+	mc := guardMulticaBin(t)
+	origResolve, origExe := resolveSelfExecutable, multicaExe
+	resolveSelfExecutable = func() (string, error) { return mc, nil }
+	multicaExe = func() (string, error) { return mc, nil }
+	t.Cleanup(func() { resolveSelfExecutable, multicaExe = origResolve, origExe })
+
+	const serverHost = "server.tailnet.example"
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/issues/00000000-0000-0000-0000-000000000001" {
+			_, _ = w.Write([]byte(`{"id":"00000000-0000-0000-0000-000000000001","identifier":"CHE-1","title":"ok"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer apiSrv.Close()
+	apiAddr := strings.TrimPrefix(apiSrv.URL, "http://")
+	_, apiPort, _ := net.SplitHostPort(apiAddr)
+
+	// Host-side proxy socket standing in for egress.Proxy resolving serverHost
+	// on the host and dialing apiSrv.
+	egDir, err := os.MkdirTemp("", "eg-dns-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(egDir) })
+	egSock := filepath.Join(egDir, "e.sock")
+	egLn, err := net.Listen("unix", egSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer egLn.Close()
+	proxySeen := make(chan string, 4)
+	go func() {
+		for {
+			c, err := egLn.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				var buf [4096]byte
+				n, err := c.Read(buf[:])
+				if err != nil || n == 0 {
+					return
+				}
+				line, _, _ := strings.Cut(string(buf[:n]), "\r\n")
+				proxySeen <- line
+				up, err := net.Dial("tcp", apiAddr)
+				if err != nil {
+					return
+				}
+				defer up.Close()
+				if strings.HasPrefix(line, "CONNECT ") {
+					_, _ = c.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+				} else {
+					_, _ = up.Write(buf[:n])
+				}
+				go func() { _, _ = io.Copy(up, c) }()
+				_, _ = io.Copy(c, up)
+			}()
+		}
+	}()
+
+	f := newSpecFixture(t)
+	codexHome := filepath.Join(f.root, "codex-home")
+	mkdirs(t, codexHome)
+	agentEnv := map[string]string{
+		"PATH":               filepath.Dir(mc) + ":/usr/bin:/bin",
+		"CODEX_HOME":         codexHome,
+		"MULTICA_TOKEN":      "mat_dns_test",
+		"MULTICA_SERVER_URL": "http://" + serverHost + ":" + apiPort,
+	}
+	codexEnv := codexShellEnvForLaunch("codex", sandbox.ModeOn, agentEnv, false)
+	if err := configureCodexTaskShellEnvironment("codex", codexHome, nil, codexEnv, nil, quietLog()); err != nil {
+		t.Fatalf("configureCodexTaskShellEnvironment: %v", err)
+	}
+	cfgBytes, err := os.ReadFile(filepath.Join(codexHome, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		ShellEnvironmentPolicy struct {
+			IncludeOnly []string `toml:"include_only"`
+		} `toml:"shell_environment_policy"`
+	}
+	if err := toml.Unmarshal(cfgBytes, &parsed); err != nil {
+		t.Fatalf("parse config.toml: %v\n%s", err, cfgBytes)
+	}
+	for _, want := range []string{"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"} {
+		if !slices.Contains(parsed.ShellEnvironmentPolicy.IncludeOnly, want) {
+			t.Fatalf("config.toml missing %s in include_only %v:\n%s", want, parsed.ShellEnvironmentPolicy.IncludeOnly, cfgBytes)
+		}
+	}
+
+	dDir, err := os.MkdirTemp("", "eg-dapi-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dDir) })
+	dSock := filepath.Join(dDir, "d.sock")
+	dLn, err := net.Listen("unix", dSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dLn.Close()
+
+	in := f.in
+	in.Env = agentEnv
+	in.Env["NO_PROXY"] = "*.example,*"
+	in.Env["no_proxy"] = "*.example"
+	in.DaemonExe = mc
+	in.EgressSocket = egSock
+	in.NoDaemonAPI = true
+	spec, _ := buildRunSandboxSpec(in)
+	spec.CredentialSocket = dSock
+	// Simulate Codex filtering the sandboxed process environment down to
+	// shell_environment_policy.include_only keys (removing everything else),
+	// then invoke `multica issue get` against the hostname URL.
+	spec.Argv = []string{"/bin/sh", "-c", `
+set -e
+# Confirm Codex allowlist keys survived into the sandboxed process and NO_PROXY was pinned.
+[ "$NO_PROXY" = "127.0.0.1,localhost" ]
+[ -n "$HTTP_PROXY" ] && [ -n "$HTTPS_PROXY" ]
+exec env -i PATH="$PATH" HTTP_PROXY="$HTTP_PROXY" HTTPS_PROXY="$HTTPS_PROXY" NO_PROXY="$NO_PROXY" http_proxy="$http_proxy" https_proxy="$https_proxy" no_proxy="$no_proxy" MULTICA_TOKEN="$MULTICA_TOKEN" MULTICA_SERVER_URL="$MULTICA_SERVER_URL" "` + mc + `" issue get 00000000-0000-0000-0000-000000000001 --output json`}
+	l := hostSandbox(t)
+	run, err := l.Command(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("Command: %v", err)
+	}
+	defer run.Close()
+	out, err := run.Cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("multica inside bwrap failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), `"identifier": "CHE-1"`) && !strings.Contains(string(out), `"identifier":"CHE-1"`) {
+		t.Fatalf("unexpected multica output:\n%s", out)
+	}
+	select {
+	case reqLine := <-proxySeen:
+		if !strings.Contains(reqLine, serverHost+":"+apiPort) {
+			t.Fatalf("proxy saw %q, want %s:%s", reqLine, serverHost, apiPort)
+		}
+	default:
+		t.Fatal("proxy saw no proxied request")
+	}
 }

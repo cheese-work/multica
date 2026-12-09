@@ -3,8 +3,6 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { CommandBarContext } from "@multica/core/command-bar";
-import { useFeatureEnabled } from "@multica/core/config";
-import { DOCS_V1_FLAG } from "@multica/core/feature-flags";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { WORKSPACE_PAGES, type WorkspacePageKey } from "@multica/core/paths";
 import { chatSessionsOptions, openDecisionRequestsOptions } from "@multica/core/chat/queries";
@@ -18,6 +16,7 @@ import { useChatMessageSearch, type ChatMessageSearch } from "./commands/chat-me
 import { useAgentCommandGroup, useAutopilotCommandGroup, useChatCommandGroup, useInboxCommandGroup, useProjectCommandGroup } from "./commands/context-commands";
 import { useGlobalCommands } from "./commands/global-commands";
 import { useIssueCommandGroup } from "./commands/issue-commands";
+import { withCursorLast } from "./issue-target";
 import { parseScope, scoreRow, scoreText, type SearchScope } from "./matching";
 import type { IssueTarget, PaletteCommand, PaletteCommandGroup } from "./types";
 import type { AgentEntry } from "./use-actor-directory";
@@ -194,9 +193,10 @@ function useChatChipFilter(chips: readonly ChatChip[], active: boolean) {
 
 export function useRootModel(
   rawQuery: string,
-  contexts: readonly CommandBarContext[],
+  registeredContexts: readonly CommandBarContext[],
   options: { active: boolean; chips?: readonly ChatChip[] },
 ): RootModel {
+  const contexts = useMemo(() => withCursorLast(registeredContexts), [registeredContexts]);
   const { t: tNav } = useT("layout");
   const { scope, text } = parseScope(rawQuery);
   const q = text.toLowerCase();
@@ -236,22 +236,21 @@ export function useRootModel(
   const rawMessages = useChatMessageSearch(text, active && scope === "all" && member);
   const { chatFilter, filterMessages } = useChatChipFilter(options.chips ?? NO_CHIPS, active);
   const messages = useMemo(() => filterMessages(rawMessages), [filterMessages, rawMessages]);
-  const docsEnabled = useFeatureEnabled(DOCS_V1_FLAG, false);
   // A guest (MUL-9420) has no docs; the server refuses doc search.
   const guest = useIsGuest(useWorkspaceId());
-  const docSearch = useDocSearch(searching, scope === "all" && docsEnabled && !guest);
+  const docSearch = useDocSearch(searching, scope === "all" && !guest);
   const objects = useObjectSearch(scope === "issues" || scope === "commands" ? "" : q, active, chatFilter);
   const recent = useRecentItems(active && !rawQuery.trim());
 
   const appsAvailable = useComposioAvailable();
   const navPages = useMemo<NavPage[]>(
     () =>
-      NAV_PAGE_KEYS.filter((key) => (key !== "docs" || docsEnabled) && (key !== "apps" || appsAvailable)).map((key) => ({
+      NAV_PAGE_KEYS.filter((key) => key !== "apps" || appsAvailable).map((key) => ({
         key,
         label: tNav(($) => $.nav[WORKSPACE_PAGES[key].navKey]),
         keywords: PAGE_KEYWORDS[key],
       })),
-    [docsEnabled, tNav, appsAvailable],
+    [tNav, appsAvailable],
   );
 
   return useMemo<RootModel>(() => {

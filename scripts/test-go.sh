@@ -14,8 +14,9 @@ usage() {
 # selects one half so CI can give each its own runner; the default still runs
 # both for `make test`, check.sh, and the release workflow.
 # CHE-4268: `--partition` cuts the regular half so CI runs it as parallel jobs:
-# handler-N = shard N of internal/handler, service = internal/service, rest =
-# every other regular package. The partitions together equal the whole half.
+# handler-N = shard N of internal/handler, service = internal/service,
+# ciwatch = internal/ciwatch, rest = every other regular package.
+# The partitions together equal the whole half.
 go_test_args=(test)
 only=all
 partition=
@@ -37,7 +38,7 @@ while [ "$#" -gt 0 ]; do
       ;;
     --partition)
       case "${2:-}" in
-        handler-[0-9]*|service|rest) partition=$2 ;;
+        handler-[0-9]*|service|ciwatch|rest) partition=$2 ;;
         *)
           usage
           exit 2
@@ -165,6 +166,8 @@ if [ "$only" != agent ]; then
         */internal/handler:*) ;;
         */internal/service: | */internal/service:service) other_packages+=("$package") ;;
         */internal/service:*) ;;
+        */internal/ciwatch: | */internal/ciwatch:ciwatch) other_packages+=("$package") ;;
+        */internal/ciwatch:*) ;;
         *: | *:rest) other_packages+=("$package") ;;
       esac
     done

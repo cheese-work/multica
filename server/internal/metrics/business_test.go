@@ -194,7 +194,7 @@ func TestBusinessMetricsRegistryExposesAllFamilies(t *testing.T) {
 	m.RecordGithubEventReceived("pull_request", "opened")
 	m.RecordGithubPRReview("approved")
 	m.ObserveGithubPRMergeSeconds(120)
-	m.RecordCloudRuntimeRequest("provision", "ok", 0.5)
+	m.RecordCloudRequest("provision", "ok", 0.5)
 	m.RecordDaemonWSMessageReceived("heartbeat")
 	m.RecordChatOutputLocalPath("file_url")
 	m.RecordEntitlementConfigError()
@@ -462,6 +462,7 @@ func TestBusinessMetricsIssueClaimResume(t *testing.T) {
 	m.ObserveIssueClaimResume("resumed", true)
 	m.ObserveIssueClaimResume("resumed", false)
 	m.ObserveIssueClaimResume("claude_cache_ttl", true)
+	m.ObserveIssueClaimResume("model_cache_ttl", true)
 	m.ObserveIssueClaimResume("unknown_reason", false)
 
 	if got := testutil.ToFloat64(m.issueClaimResume.WithLabelValues("resumed", "true")); got != 1 {
@@ -472,6 +473,12 @@ func TestBusinessMetricsIssueClaimResume(t *testing.T) {
 	}
 	if got := testutil.ToFloat64(m.issueClaimResume.WithLabelValues("claude_cache_ttl", "true")); got != 1 {
 		t.Errorf("claude_cache_ttl step_changed=true = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(m.issueClaimResume.WithLabelValues("model_cache_ttl", "true")); got != 1 {
+		t.Errorf("model_cache_ttl step_changed=true = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(m.issueClaimResume.WithLabelValues("model_cache_ttl", "false")); got != 0 {
+		t.Errorf("model_cache_ttl step_changed=false prewarm = %v, want 0", got)
 	}
 	if got := testutil.ToFloat64(m.issueClaimResume.WithLabelValues("other", "false")); got != 1 {
 		t.Errorf("unknown reason collapsed to other = %v, want 1", got)

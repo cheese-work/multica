@@ -83,6 +83,11 @@ const (
 	// background job's chain (CHE-4098); it fires after the commit.
 	EventWorkspaceBackgroundAgentChanged = "workspace.background_agent_changed"
 
+	// Account events. account:deleted is delivered only to the deleted
+	// account's own connections, which every node then closes. Payload:
+	// `user_id`.
+	EventAccountDeleted = "account:deleted"
+
 	// Member events
 	EventMemberAdded   = "member:added"
 	EventMemberUpdated = "member:updated"

@@ -26,12 +26,8 @@ func TestDaemonSandboxRegistrationPayload(t *testing.T) {
 	if !ok {
 		t.Fatalf("unsandboxed_paths missing or invalid: %s", raw)
 	}
-	seen := map[string]bool{}
-	for _, path := range paths {
-		seen[path.(string)] = true
-	}
-	if !seen["background"] || !seen["script"] {
-		t.Fatalf("unrouted task launch paths = %v, want background and script", paths)
+	if len(paths) != 0 {
+		t.Fatalf("unrouted task launch paths = %v, want none", paths)
 	}
 }
 
@@ -42,5 +38,8 @@ func TestDaemonSandboxReadyBrokerRequiresIsolation(t *testing.T) {
 	}
 	if got := daemonSandboxState(cfg, true).Broker; got != "ready" {
 		t.Fatalf("broker with isolation = %q, want ready", got)
+	}
+	if got := daemonSandboxState(cfg, true).UnsandboxedPaths; got == nil || len(got) != 0 {
+		t.Fatalf("isolated registration unrouted paths = %v, want empty array", got)
 	}
 }

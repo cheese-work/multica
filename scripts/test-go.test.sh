@@ -34,6 +34,7 @@ case "${1:-}" in
       github.com/multica-ai/multica/server/pkg/agent/internal/testutil
     # CHE-4268: a partition run must also see internal/service, set apart from the rest.
     [ -z "${MULTICA_TEST_GO_WITH_SERVICE:-}" ] || echo github.com/multica-ai/multica/server/internal/service
+    [ -z "${MULTICA_TEST_GO_WITH_SERVICE:-}" ] || echo github.com/multica-ai/multica/server/internal/ciwatch
     ;;
   test)
     printf '%s\n' "$*" >>"$MULTICA_TEST_GO_CALLS"
@@ -140,6 +141,8 @@ run_partition handler-1
 expect_calls "--partition handler-1" "handler-shards -race index=1"
 run_partition service
 expect_calls "--partition service" "$(partition_call $svc)"
+run_partition ciwatch
+expect_calls "--partition ciwatch" "$(partition_call $base/internal/ciwatch)"
 run_partition rest
 expect_calls "--partition rest" "$(partition_call $base $base/internal/daemon)"
 # Without per-package databases a partition would race shared tables: refuse.

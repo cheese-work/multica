@@ -16,8 +16,8 @@ import (
 // allowlisted command under the task token, with no model session. It never
 // resolves a provider, skill bundle or execution env. The allowlist lives in
 // <profile dir>/scripts; with none present every script task fails closed.
-func (d *Daemon) runScriptTask(ctx context.Context, task Task, taskLog *slog.Logger) (TaskResult, error) {
-	if err := d.requireSandboxLauncher(ctx); err != nil {
+func (d *Daemon) runScriptTask(ctx context.Context, task Task, policy resolvedRunSandboxPolicy, taskLog *slog.Logger) (TaskResult, error) {
+	if err := d.requireSandboxLauncherForPolicy(ctx, policy); err != nil {
 		return TaskResult{}, fmt.Errorf("prepare sandbox launch: %w", err)
 	}
 	token, err := taskScopedAuthToken(task)
@@ -48,17 +48,17 @@ func (d *Daemon) runScriptTask(ctx context.Context, task Task, taskLog *slog.Log
 		"MULTICA_AUTOPILOT_RUN_ID": task.AutopilotRunID, "TMPDIR": workDir,
 	}
 	var home string
-	if d.cfg.SandboxMode == sandbox.ModeOn {
+	if policy.Mode == sandbox.ModeOn {
 		home = filepath.Join(workDir, "home")
 		if err := os.MkdirAll(home, 0o700); err != nil {
 			return TaskResult{}, fmt.Errorf("script home: %w", err)
 		}
 		agentEnv["HOME"] = home
 	}
-	if d.cfg.SandboxMode != sandbox.ModeOn {
+	if policy.Mode != sandbox.ModeOn {
 		delete(agentEnv, "PATH")
 	}
-	launch, err := d.startIsolatedTaskLaunch("", workDir, workDir, home, "", agentEnv, []string{scriptsDir}, taskLog)
+	launch, err := d.startIsolatedTaskLaunchForPolicy(policy, "", workDir, workDir, home, "", agentEnv, []string{scriptsDir}, taskLog)
 	if err != nil {
 		return TaskResult{}, fmt.Errorf("prepare sandbox launch: %w", err)
 	}
@@ -67,9 +67,10 @@ func (d *Daemon) runScriptTask(ctx context.Context, task Task, taskLog *slog.Log
 	if launch != nil {
 		launchHook = launch.hook
 	}
+	restrictedEnv := policy.RestrictedEnv
 	backend, err := agent.New("script", agent.Config{
 		Script: &agent.ScriptSpec{Dir: scriptsDir, Name: task.Script.Name, Args: task.Script.Args, Timeout: d.cfg.ScriptTimeout},
-		Env:    agentEnv, Launch: launchHook,
+		Env:    agentEnv, RestrictedEnv: &restrictedEnv, Launch: launchHook,
 		Logger: taskLog,
 		TaskID: task.ID,
 	})

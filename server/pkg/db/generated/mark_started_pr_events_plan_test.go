@@ -127,9 +127,15 @@ func TestMarkStartedPREventsDeliveredPlanUsesReceiptIndexes(t *testing.T) {
 	if strings.Contains(plan, "SubPlan") {
 		t.Errorf("plan holds a SubPlan: the OR of EXISTS arms cannot be a semi-join, and a hashed SubPlan reads every pr.event receipt each tick\n%s", plan)
 	}
-	for _, line := range strings.Split(plan, "\n") {
+	lines := strings.Split(plan, "\n")
+	for i, line := range lines {
 		if strings.Contains(line, "Seq Scan on issue_wakeup_receipt") {
 			t.Errorf("plan scans issue_wakeup_receipt in full: %s\n%s", strings.TrimSpace(line), plan)
+		}
+		if strings.Contains(line, "Index Scan using idx_issue_wakeup_receipt_") && strings.Contains(line, "on issue_wakeup_receipt") {
+			if i+1 >= len(lines) || !strings.Contains(lines[i+1], "Index Cond:") || !strings.Contains(lines[i+1], "wakeup_id = ") {
+				t.Errorf("receipt index scan must be constrained by wakeup_id: %s\n%s", strings.TrimSpace(line), plan)
+			}
 		}
 	}
 	// The partial index holds only receipts that name a run; the full

@@ -8,6 +8,7 @@ const (
 	issueResumeReasonForceFresh      = "force_fresh"
 	issueResumeReasonRuntimeMismatch = "runtime_mismatch"
 	issueResumeReasonClaudeCacheTTL  = "claude_cache_ttl"
+	issueResumeReasonModelCacheTTL   = "model_cache_ttl"
 	issueResumeReasonLeaderTooLarge  = "leader_too_large"
 	issueResumeReasonTaintRefused    = "taint_refused"
 )
@@ -17,6 +18,7 @@ type issueResumeInput struct {
 	HasPriorSession  bool
 	SameRuntime      bool
 	ClaudeCacheStale bool
+	ModelCacheStale  bool
 	LeaderTooLarge   bool
 	TaintInherited   bool
 }
@@ -33,6 +35,8 @@ func issueResumeDecision(in issueResumeInput) (bool, string) {
 		return false, issueResumeReasonRuntimeMismatch
 	case in.ClaudeCacheStale:
 		return false, issueResumeReasonClaudeCacheTTL
+	case in.ModelCacheStale:
+		return false, issueResumeReasonModelCacheTTL
 	case in.LeaderTooLarge:
 		return false, issueResumeReasonLeaderTooLarge
 	case !in.TaintInherited:

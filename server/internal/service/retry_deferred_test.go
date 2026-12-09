@@ -463,7 +463,7 @@ func TestFailTaskConcurrencyLimitBacksOffAndLogs(t *testing.T) {
 	for _, tc := range []struct {
 		attempt   int32
 		wantAfter time.Duration
-	}{{1, 2 * time.Minute}, {2, gatewayFailureCooldown}} {
+	}{{1, 2 * time.Minute}, {2, providerCapacityRetryWait}} {
 		var parentID pgtype.UUID
 		if err := pool.QueryRow(ctx, `
 			INSERT INTO agent_task_queue (agent_id, runtime_id, issue_id, status, priority, attempt, max_attempts, session_id, work_dir)
@@ -524,7 +524,7 @@ func TestMaybeRetryFailedTaskConcurrencyLimitBacksOffAndLogs(t *testing.T) {
 	for _, tc := range []struct {
 		attempt   int32
 		wantAfter time.Duration
-	}{{1, 2 * time.Minute}, {2, gatewayFailureCooldown}} {
+	}{{1, 2 * time.Minute}, {2, providerCapacityRetryWait}} {
 		var parentID pgtype.UUID
 		if err := pool.QueryRow(ctx, `
 			INSERT INTO agent_task_queue (agent_id, runtime_id, issue_id, status, priority, attempt, max_attempts, failure_reason, error, session_id, work_dir)

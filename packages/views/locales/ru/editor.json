@@ -103,7 +103,11 @@
     "table_rows_few": "{{count}} строки",
     "table_rows_many": "{{count}} строк",
     "table_columns_few": "{{count}} столбца",
-    "table_columns_many": "{{count}} столбцов"
+    "table_columns_many": "{{count}} столбцов",
+    "preparing_download": "Подготовка файла…",
+    "download_ready": "Файл {{filename}} готов",
+    "save_file": "Сохранить",
+    "back": "Назад"
   },
   "link_hover": {
     "copy_link": "Скопировать ссылку",
@@ -177,7 +181,6 @@
     "in_progress": "Загрузка…",
     "interrupted": "Загрузка прервана — файл не сохранён. Прикрепите его снова.",
     "remove": "Удалить",
-    "uploading_label": "Загрузка {{filename}}…",
     "failed_label": "Не удалось загрузить {{filename}}"
   },
   "title_editor": {
@@ -326,5 +329,9 @@
   },
   "next_self_mention": {
     "label": "Next mention of me"
+  },
+  "plain_text": {
+    "notice": "Слишком длинный текст для форматирования, показан как обычный текст.",
+    "download": "Скачать как .txt"
   }
 }

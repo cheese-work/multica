@@ -137,7 +137,11 @@
     "table_columns_other": "{{count}} columns",
     "address": "Address",
     "address_hint": "?query",
-    "reload": "Reload"
+    "reload": "Reload",
+    "preparing_download": "Preparing file...",
+    "download_ready": "{{filename}} is ready",
+    "save_file": "Save",
+    "back": "Back"
   },
   "link_hover": {
     "copy_link": "Copy link",
@@ -211,7 +215,6 @@
     "in_progress": "Uploading...",
     "interrupted": "Upload interrupted — the file wasn’t saved. Attach it again.",
     "remove": "Remove",
-    "uploading_label": "Uploading {{filename}}...",
     "failed_label": "Couldn’t upload {{filename}}"
   },
   "title_editor": {
@@ -318,5 +321,9 @@
   },
   "next_self_mention": {
     "label": "Next mention of me"
+  },
+  "plain_text": {
+    "notice": "Too long to format, shown as plain text.",
+    "download": "Download as .txt"
   }
 }

@@ -78,7 +78,10 @@ var gitEnv = []string{
 
 // Broker serves one run's pin on one Unix socket.
 type Broker struct {
-	pin    Pin
+	tokens *Tokens
+	task   string
+	launch LaunchAuthority
+
 	log    *slog.Logger
 	ln     net.Listener
 	srv    *http.Server
@@ -94,28 +97,63 @@ type Broker struct {
 	rmu      sync.Mutex
 	receipts []Receipt
 
-	pinMu    sync.RWMutex // guards Base, Synthetic and baseRepo against a base refresh
-	baseRepo string       // bare repo holding refreshed default-branch tips; "" until the first refresh
+	pinMu    sync.RWMutex // guards pinned, pin, Base, Synthetic and baseRepo
+	pinned   bool
+	pin      Pin
+	baseRepo string // bare repo holding refreshed default-branch tips; "" until the first refresh
 
 	fmu     sync.Mutex // guards fenced, open, changed and the elevOp fields
 	fenced  bool
 	open    map[*elevOp]struct{} // authorized, not yet acknowledged by the server
 	changed chan struct{}        // closed and replaced when open or its state changes
 
-	refmu     sync.Mutex            // one read-token refresh at a time
-	rdmu      sync.Mutex            // guards reads
-	reads     []grant               // read tokens handed to the run, revoked by Close
-	pending   int                   // mints in flight that hold a slot under maxReadTokens
-	unrevoked map[string]*staleRead // replaced read tokens whose revoke has not succeeded yet, by token id
+	refmu         sync.Mutex            // one read-token refresh at a time
+	rdmu          sync.Mutex            // guards reads, pending, unrevoked, knownReadRepo
+	reads         []grant               // read tokens handed to the run, revoked by Close
+	pending       int                   // mints in flight that hold a slot under maxReadTokens
+	unrevoked     map[string]*staleRead // replaced read tokens whose revoke has not succeeded yet, by token id
+	knownReadRepo map[string]int64      // token hash prefix -> repoID for every read grant issued by this broker
 
 	beforeWrite, afterWrite func() // test hooks around the remote write
 }
 
-// New starts a broker listening on socket (mode 0600).
+// UnpinnedConfig starts a broker listener in explicit read-only/unpinned mode
+// with immutable LaunchAuthority derived from the Task at launch time.
+type UnpinnedConfig struct {
+	Task   string
+	Tokens *Tokens
+	Launch LaunchAuthority
+}
+
+// NewUnpinned starts a read-only/unpinned broker listening on socket (mode 0600).
+func NewUnpinned(cfg UnpinnedConfig, socket string, log *slog.Logger) (*Broker, error) {
+	return newBroker(cfg, nil, socket, log)
+}
+
+// New starts a broker listening on socket (mode 0600) already pinned to p.
 func New(p Pin, socket string, log *slog.Logger) (*Broker, error) {
 	if err := p.validate(); err != nil {
 		return nil, err
 	}
+	var allowed map[string]int64
+	if p.Tokens != nil {
+		if id, err := p.repoID(); err == nil {
+			allowed = map[string]int64{strings.ToLower(p.Slug): id}
+		}
+	}
+	cfg := UnpinnedConfig{
+		Task:   p.Task,
+		Tokens: p.Tokens,
+		Launch: LaunchAuthority{
+			TaskID:       p.Task,
+			Elevated:     p.Elevation != nil,
+			AllowedRepos: allowed,
+		},
+	}
+	return newBroker(cfg, &p, socket, log)
+}
+
+func newBroker(cfg UnpinnedConfig, initialPin *Pin, socket string, log *slog.Logger) (*Broker, error) {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -128,10 +166,23 @@ func New(p Pin, socket string, log *slog.Logger) (*Broker, error) {
 		ln.Close()
 		return nil, fmt.Errorf("broker: %w", err)
 	}
-	b := &Broker{pin: p, log: log, ln: ln, socket: socket, open: map[*elevOp]struct{}{}, changed: make(chan struct{})}
+	b := &Broker{
+		tokens:  cfg.Tokens,
+		task:    cfg.Task,
+		launch:  cfg.Launch.Clone(),
+		log:     log,
+		ln:      ln,
+		socket:  socket,
+		open:    map[*elevOp]struct{}{},
+		changed: make(chan struct{}),
+	}
+	if initialPin != nil {
+		b.pin = *initialPin
+		b.pinned = true
+	}
 	b.bg, b.stop = context.WithCancel(context.Background())
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /pin", b.handlePin)
+	mux.HandleFunc("GET /pin", b.track(b.handlePin))
 	mux.HandleFunc("POST /push", b.track(b.handlePush))
 	mux.HandleFunc("POST /pr", b.track(b.handlePR))
 	mux.HandleFunc("POST /readtoken", b.track(b.handleReadToken))
@@ -145,6 +196,64 @@ func New(p Pin, socket string, log *slog.Logger) (*Broker, error) {
 		}
 	}()
 	return b, nil
+}
+
+// Pin atomically transitions an unpinned broker to its first owned checkout pin.
+// Later calls leave the existing pin unchanged. A closed broker or a fenced
+// elevated broker lacking Elevation refuses to pin.
+func (b *Broker) Pin(p Pin) error {
+	if err := p.validate(); err != nil {
+		return err
+	}
+	b.opsMu.Lock()
+	defer b.opsMu.Unlock()
+	if b.closed {
+		return errors.New("broker is closed")
+	}
+	b.fmu.Lock()
+	fenced := b.fenced
+	b.fmu.Unlock()
+	if fenced && b.launch.Elevated && p.Elevation == nil {
+		return errors.New("fenced elevated broker cannot pin without elevation")
+	}
+	b.pinMu.Lock()
+	defer b.pinMu.Unlock()
+	if b.pinned {
+		return nil
+	}
+	if b.launch.IntakeRun {
+		if !b.launch.IntakeValid || (p.Slug != "" && strings.ToLower(p.Slug) != b.launch.PinnedRepo) {
+			return errors.New("checkout repository does not match intake pin")
+		}
+	}
+	if p.Tokens == nil && b.tokens != nil {
+		p.Tokens = b.tokens
+	}
+	if b.task == "" && p.Task != "" {
+		b.task = p.Task
+	}
+	b.pin = p
+	b.pinned = true
+	return nil
+}
+
+// IsPinned reports whether the broker has been pinned to an owned checkout.
+func (b *Broker) IsPinned() bool {
+	b.pinMu.RLock()
+	defer b.pinMu.RUnlock()
+	return b.pinned
+}
+
+func (b *Broker) snapshotPin() (Pin, bool) {
+	b.pinMu.RLock()
+	defer b.pinMu.RUnlock()
+	return b.pin, b.pinned
+}
+
+func (b *Broker) pinRepo() string {
+	b.pinMu.RLock()
+	defer b.pinMu.RUnlock()
+	return b.pin.Repo
 }
 
 // track counts a request so Close can wait for it and its token revoke.
@@ -177,8 +286,11 @@ func (b *Broker) Close() error {
 	b.stop()
 	b.wg.Wait()
 	b.revokeLeftovers()
-	if b.baseRepo != "" {
-		_ = os.RemoveAll(b.baseRepo)
+	b.pinMu.RLock()
+	baseRepo := b.baseRepo
+	b.pinMu.RUnlock()
+	if baseRepo != "" {
+		_ = os.RemoveAll(baseRepo)
 	}
 	return err
 }
@@ -224,20 +336,24 @@ func validRef(ref string) bool {
 
 // handlePin tells the in-sandbox client what to bundle.
 func (b *Broker) handlePin(w http.ResponseWriter, _ *http.Request) {
-	b.pinMu.RLock()
-	defer b.pinMu.RUnlock()
-	_ = json.NewEncoder(w).Encode(b.pin)
+	pin, pinned := b.snapshotPin()
+	if !pinned {
+		http.Error(w, "broker is read-only until an owned checkout pins it", http.StatusForbidden)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(pin)
 }
 
 func (b *Broker) handlePush(w http.ResponseWriter, r *http.Request) {
 	began := time.Now()
 	sha, status, err := b.push(r)
-	b.log.Info("broker push", "task", b.pin.Task, "repo", b.pin.Repo, "ref", b.pin.Ref, "sha", sha, "status", status, "elapsed", time.Since(began), "error", err)
+	pin, _ := b.snapshotPin()
+	b.log.Info("broker push", "task", b.task, "repo", pin.Repo, "ref", pin.Ref, "sha", sha, "status", status, "elapsed", time.Since(began), "error", err)
 	if err != nil {
 		http.Error(w, err.Error(), status)
 		return
 	}
-	_ = json.NewEncoder(w).Encode(map[string]string{"ref": b.pin.Ref, "sha": sha})
+	_ = json.NewEncoder(w).Encode(map[string]string{"ref": pin.Ref, "sha": sha})
 }
 
 // push runs the pin checks, unpacks the bundle in a scratch repository and
@@ -245,11 +361,15 @@ func (b *Broker) handlePush(w http.ResponseWriter, r *http.Request) {
 // value is the remote tip the caller expects to replace. It returns an HTTP
 // status for a refusal or failure.
 func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
+	pin, pinned := b.snapshotPin()
+	if !pinned {
+		return "", http.StatusForbidden, errors.New("broker is read-only until an owned checkout pins it")
+	}
 	q := r.URL.Query()
-	if q.Get("ref") != b.pin.Ref {
+	if q.Get("ref") != pin.Ref {
 		return "", http.StatusForbidden, errors.New("ref is not this run's task branch")
 	}
-	if repo := q.Get("repo"); repo != "" && repo != b.pin.Repo {
+	if repo := q.Get("repo"); repo != "" && repo != pin.Repo {
 		return "", http.StatusForbidden, errors.New("repository is not this run's repository")
 	}
 	lease := q.Get("lease")
@@ -394,14 +514,27 @@ func (b *Broker) mint(ctx context.Context, pr bool) (grant, int, error) {
 }
 
 func (b *Broker) mintWith(ctx context.Context, perms map[string]string) (grant, int, error) {
+	pin, pinned := b.snapshotPin()
+	if !pinned {
+		return grant{}, http.StatusForbidden, errors.New("broker is read-only until an owned checkout pins it")
+	}
+	id, _ := pin.repoID() // checked in New/Pin
+	return b.mintFor(ctx, id, perms)
+}
+
+func (b *Broker) mintFor(ctx context.Context, repoID int64, perms map[string]string) (grant, int, error) {
+	if b.tokens == nil {
+		return grant{}, http.StatusNotImplemented, errors.New("this run has no GitHub access")
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	id, _ := b.pin.repoID() // checked in New
-	g, err := b.pin.Tokens.mint(ctx, id, perms)
+	g, err := b.tokens.mint(ctx, repoID, perms)
 	if err != nil {
 		return grant{}, http.StatusBadGateway, err
 	}
-	b.log.Info("broker token minted", "repo", b.pin.Repo, "token", g.id(), "expires_at", g.expires, "perms", perms)
+	g.repoID = repoID
+	g.permsKey = canonicalPermsKey(perms)
+	b.log.Info("broker token minted", "repo", repoID, "token", g.id(), "expires_at", g.expires, "perms", perms)
 	return g, 0, nil
 }
 

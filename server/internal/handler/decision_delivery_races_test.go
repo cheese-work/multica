@@ -184,7 +184,14 @@ func TestDecisionDeliveryWorkspaceTeardownConcurrent(test *testing.T) {
 			defer unblockDelivery()
 
 			deleteHandler := *testHandler
-			deleteHandler.TxStarter = decisionDeliveryTaskStarter("workspace-delete", deleteStarted, deleteCommitting, deleteRelease)
+			deleteHandler.TxStarter = decisionDeliveryScheduleStarter{
+				txStarter:    testPool,
+				name:         "workspace-delete",
+				started:      deleteStarted,
+				committing:   deleteCommitting,
+				release:      deleteRelease,
+				pauseOnQuery: "LockWorkspaceForDelete",
+			}
 			deleteRequest := newRequest(http.MethodDelete, "/api/workspaces/"+workspaceID, nil)
 			deleteRequest.Header.Set("X-Workspace-ID", workspaceID)
 			deleteRequest = withURLParam(deleteRequest.WithContext(ctx), "id", workspaceID)

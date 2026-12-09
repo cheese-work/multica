@@ -1061,10 +1061,10 @@ func TestPreviewCommentTriggers_AllSuppressesAssigneeAndNewThreadKeepsAssignment
 	postCommentForTriggerPreviewTest(t, issueID, map[string]any{
 		"content": "can you continue here?",
 	})
-	// CHE-9605: the queued assignment run is a step run and is never rewritten,
-	// so the comment queues its own run beside it.
-	if got := countQueuedCommentTriggerTasks(t, issueID, agentID); got != 2 {
-		t.Fatalf("assignment and new comment thread queued tasks = %d, want 2", got)
+	// CHE-11109: the queued assignment run keeps its step identity while
+	// absorbing the new comment into coalesced_comment_ids, so 1 queued run stays.
+	if got := countQueuedCommentTriggerTasks(t, issueID, agentID); got != 1 {
+		t.Fatalf("assignment and new comment thread queued tasks = %d, want 1", got)
 	}
 }
 
