@@ -10693,7 +10693,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		return TaskResult{}, fmt.Errorf("prepare restricted home: %w", err)
 	}
 	defer homeDone()
-	runBrk, err := applyRunBroker(policy.Mode, policy.Isolated, d.cfg.Broker, d.brokerTokenSourceForPolicy(task, policy), agentEnv, taskLog)
+	runBrk, err := applyRunBroker(policy.Mode, policy.Isolated, d.cfg.Broker, d.brokerTokenSourceForPolicy(task, policy), task, env.WorkDir, agentEnv, taskLog)
 	if err != nil {
 		return TaskResult{}, fmt.Errorf("prepare run broker: %w", err)
 	}

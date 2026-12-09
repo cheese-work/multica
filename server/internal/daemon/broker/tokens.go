@@ -9,7 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -65,9 +68,39 @@ type Alert struct {
 }
 
 type grant struct {
+	repoID   int64
+	permsKey string
 	token    string
 	expires  time.Time
 	identity GitIdentity
+}
+
+func (g grant) repoLabel(fallback string) string {
+	if g.repoID > 0 {
+		return strconv.FormatInt(g.repoID, 10)
+	}
+	return fallback
+}
+
+func canonicalPermsKey(perms map[string]string) string {
+	if len(perms) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(perms))
+	for k := range perms {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for i, k := range keys {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(perms[k])
+	}
+	return b.String()
 }
 
 // id is the log-safe name of a token.
@@ -217,7 +250,10 @@ func RevokeInstallationToken(ctx context.Context, httpClient *http.Client, apiBa
 // retries in the background with doubling backoff for RetryFor, then alerts
 // with the expiry time. Close cuts the retry short and alerts the same way.
 func (b *Broker) revoke(g grant) {
-	t := b.pin.Tokens
+	t := b.tokens
+	if t == nil {
+		return
+	}
 	err := b.dropOnce(t, g)
 	if err == nil {
 		return
@@ -235,7 +271,7 @@ func (b *Broker) dropOnce(t *Tokens, g grant) error {
 	err := t.drop(ctx, g)
 	if err == nil {
 		b.settle(g)
-		b.log.Info("broker token revoked", "repo", b.pin.Repo, "token", g.id())
+		b.log.Info("broker token revoked", "repo", g.repoLabel(b.pinRepo()), "token", g.id())
 	}
 	return err
 }
@@ -244,7 +280,7 @@ func (b *Broker) retryRevoke(t *Tokens, g grant, err error) {
 	wait, giveUp := or(t.RetryBase, time.Second), time.NewTimer(or(t.RetryFor, 5*time.Minute))
 	defer giveUp.Stop()
 	for {
-		b.log.Warn("broker token revoke failed, retrying", "repo", b.pin.Repo, "token", g.id(), "error", err)
+		b.log.Warn("broker token revoke failed, retrying", "repo", g.repoLabel(b.pinRepo()), "token", g.id(), "error", err)
 		select {
 		case <-time.After(wait):
 			if err = b.dropOnce(t, g); err == nil {
@@ -266,7 +302,7 @@ func (b *Broker) retryRevoke(t *Tokens, g grant, err error) {
 }
 
 func (b *Broker) alert(t *Tokens, g grant, err error) {
-	a := Alert{Repo: b.pin.Repo, TokenSHA256: g.id(), ExpiresAt: g.expires, Err: err}
+	a := Alert{Repo: g.repoLabel(b.pinRepo()), TokenSHA256: g.id(), ExpiresAt: g.expires, Err: err}
 	b.log.Error("broker token not revoked", "repo", a.Repo, "token", a.TokenSHA256, "expires_at", a.ExpiresAt, "error", err)
 	if t.Alert != nil {
 		t.Alert(a)
@@ -282,41 +318,95 @@ func or(d, def time.Duration) time.Duration {
 
 // readTokenAllowed refuses a run that may not hold a read token. The token is
 // the one credential that enters the sandbox (plan 3.2). An elevated run reads
-// through the read proxy instead, so it gets none.
+// through the read proxy instead, so it gets none — enforced via immutable
+// launch authority even when pin.Elevation is nil.
 func (b *Broker) readTokenAllowed(w http.ResponseWriter) bool {
-	switch {
-	case b.pin.Tokens == nil:
+	if b.tokens == nil {
 		http.Error(w, "this run has no GitHub access", http.StatusNotImplemented)
 		return false
-	case b.pin.Elevation != nil:
+	}
+	if b.launch.Elevated {
+		http.Error(w, "an elevated run reads through the read proxy", http.StatusForbidden)
+		return false
+	}
+	if pin, pinned := b.snapshotPin(); pinned && pin.Elevation != nil {
 		http.Error(w, "an elevated run reads through the read proxy", http.StatusForbidden)
 		return false
 	}
 	return true
 }
 
-// handleReadToken hands the run a read-only token for its own repository. The
-// broker keeps its own copy and revokes it when the run ends.
+func (b *Broker) decodeAndAuthorizeRead(r *http.Request) (repoID int64, status int, err error) {
+	var req ReadTokenRequest
+	if r.Body != nil {
+		raw, rerr := io.ReadAll(io.LimitReader(r.Body, 64<<10+1))
+		if rerr != nil {
+			return 0, http.StatusBadRequest, fmt.Errorf("bad request: %w", rerr)
+		}
+		if len(raw) > 64<<10 {
+			return 0, http.StatusBadRequest, errors.New("request body too large")
+		}
+		if len(bytes.TrimSpace(raw)) > 0 {
+			dec := json.NewDecoder(bytes.NewReader(raw))
+			dec.DisallowUnknownFields()
+			if derr := dec.Decode(&req); derr != nil {
+				return 0, http.StatusBadRequest, fmt.Errorf("bad request: %w", derr)
+			}
+		}
+	}
+	q := r.URL.Query()
+	if qr := strings.TrimSpace(q.Get("repo")); qr != "" {
+		if req.Repo != "" && req.Repo != qr {
+			return 0, http.StatusBadRequest, errors.New("conflicting repository parameters")
+		}
+		req.Repo = qr
+	}
+	if qid := strings.TrimSpace(q.Get("repo_id")); qid != "" {
+		id, perr := strconv.ParseInt(qid, 10, 64)
+		if perr != nil || id <= 0 {
+			return 0, http.StatusBadRequest, errors.New("invalid repo_id query parameter")
+		}
+		if req.RepoID != 0 && req.RepoID != id {
+			return 0, http.StatusBadRequest, errors.New("conflicting repository ID parameters")
+		}
+		req.RepoID = id
+	}
+	pin, pinned := b.snapshotPin()
+	var pinnedID int64
+	if pinned {
+		pinnedID, _ = pin.repoID()
+	}
+	_, repoID, status, err = resolveReadTarget(req, b.launch, pinned, strings.ToLower(pin.Slug), pinnedID)
+	return repoID, status, err
+}
+
+// handleReadToken hands the run a read-only token for an authorized repository.
+// The broker keeps its own copy and revokes it when the run ends.
 func (b *Broker) handleReadToken(w http.ResponseWriter, r *http.Request) {
 	if !b.readTokenAllowed(w) {
+		return
+	}
+	repoID, status, err := b.decodeAndAuthorizeRead(r)
+	if err != nil {
+		http.Error(w, err.Error(), status)
 		return
 	}
 	if !b.reserveRead() {
 		http.Error(w, "this run holds the most read tokens it may", http.StatusTooManyRequests)
 		return
 	}
-	g, status, err := b.mintWith(r.Context(), readPerms)
+	g, status, err := b.mintFor(r.Context(), repoID, readPerms)
 	if err != nil {
 		b.rdmu.Lock()
 		b.pending--
 		b.rdmu.Unlock()
-		b.log.Warn("broker read token", "task", b.pin.Task, "repo", b.pin.Repo, "status", status, "error", err)
+		b.log.Warn("broker read token", "task", b.task, "repo", repoID, "status", status, "error", err)
 		http.Error(w, err.Error(), status)
 		return
 	}
 	b.rdmu.Lock()
 	b.pending--
-	b.reads = append(b.reads, g)
+	b.recordReadGrantLocked(g)
 	b.rdmu.Unlock()
 	_ = json.NewEncoder(w).Encode(ReadToken{Token: g.token, ExpiresAt: g.expires})
 }
@@ -327,6 +417,14 @@ func (b *Broker) handleReadToken(w http.ResponseWriter, r *http.Request) {
 type staleRead struct {
 	g       grant
 	alerted bool // the expiry alert is out; Close does not repeat it
+}
+
+func (b *Broker) recordReadGrantLocked(g grant) {
+	if b.knownReadRepo == nil {
+		b.knownReadRepo = map[string]int64{}
+	}
+	b.knownReadRepo[g.id()] = g.repoID
+	b.reads = append(b.reads, g)
 }
 
 func (b *Broker) settle(g grant) {
@@ -355,50 +453,73 @@ func (b *Broker) handleReadRefresh(w http.ResponseWriter, r *http.Request) {
 	if !b.readTokenAllowed(w) {
 		return
 	}
-	b.refmu.Lock()
-	defer b.refmu.Unlock()
-	b.refreshRead(w, r, r.Header.Get(staleTokenHeader))
-}
-
-// handleReadCurrent hands the run its read token and keeps it in the broker's
-// memory only (plan 3.9: no token value on disk). The token is reused until it
-// is within ReadMargin of expiry; then it is replaced and the old one revoked.
-func (b *Broker) handleReadCurrent(w http.ResponseWriter, r *http.Request) {
-	if !b.readTokenAllowed(w) {
+	repoID, status, err := b.decodeAndAuthorizeRead(r)
+	if err != nil {
+		http.Error(w, err.Error(), status)
 		return
 	}
 	b.refmu.Lock()
 	defer b.refmu.Unlock()
+	b.refreshRead(w, r, repoID, canonicalPermsKey(readPerms), r.Header.Get(staleTokenHeader))
+}
+
+// handleReadCurrent hands the run its read token for the resolved repository and
+// keeps it in the broker's memory only (plan 3.9: no token value on disk). The
+// token is reused until it is within ReadMargin of expiry; then it is replaced
+// and the old one revoked.
+func (b *Broker) handleReadCurrent(w http.ResponseWriter, r *http.Request) {
+	if !b.readTokenAllowed(w) {
+		return
+	}
+	repoID, status, err := b.decodeAndAuthorizeRead(r)
+	if err != nil {
+		http.Error(w, err.Error(), status)
+		return
+	}
+	permsKey := canonicalPermsKey(readPerms)
+	b.refmu.Lock()
+	defer b.refmu.Unlock()
 	stale := ""
-	if g, ok := b.newestRead(); ok {
-		if time.Until(g.expires) > or(b.pin.Tokens.ReadMargin, 10*time.Minute) {
+	if g, ok := b.newestReadFor(repoID, permsKey); ok {
+		if time.Until(g.expires) > or(b.tokens.ReadMargin, 10*time.Minute) {
 			_ = json.NewEncoder(w).Encode(ReadToken{Token: g.token, ExpiresAt: g.expires})
 			return
 		}
 		stale = g.id()
 	}
-	b.refreshRead(w, r, stale)
+	b.refreshRead(w, r, repoID, permsKey, stale)
 }
 
 // refreshRead mints a replacement and revokes stale. The caller holds refmu.
-func (b *Broker) refreshRead(w http.ResponseWriter, r *http.Request, stale string) {
-	idx := b.readIndex(stale)
-	if stale != "" && idx < 0 {
-		if g, ok := b.newestRead(); ok { // another caller already replaced it
-			_ = json.NewEncoder(w).Encode(ReadToken{Token: g.token, ExpiresAt: g.expires})
+func (b *Broker) refreshRead(w http.ResponseWriter, r *http.Request, repoID int64, permsKey, stale string) {
+	if stale != "" {
+		b.rdmu.Lock()
+		knownRepo, known := b.knownReadRepo[stale]
+		idx := b.readIndexLocked(stale)
+		if known && knownRepo != repoID {
+			b.rdmu.Unlock()
+			http.Error(w, "stale token does not match requested repository", http.StatusForbidden)
 			return
 		}
+		if idx < 0 {
+			if g, ok := b.newestReadForLocked(repoID, permsKey); ok { // another caller already replaced it
+				b.rdmu.Unlock()
+				_ = json.NewEncoder(w).Encode(ReadToken{Token: g.token, ExpiresAt: g.expires})
+				return
+			}
+		}
+		b.rdmu.Unlock()
 	}
 	if !b.reserveRead() { // a swap needs a slot too: the old token stays live until its revoke succeeds
 		http.Error(w, "this run holds the most read tokens it may", http.StatusTooManyRequests)
 		return
 	}
-	g, status, err := b.mintWith(r.Context(), readPerms)
+	g, status, err := b.mintFor(r.Context(), repoID, readPerms)
 	b.rdmu.Lock()
 	b.pending--
 	if err != nil {
 		b.rdmu.Unlock()
-		b.log.Warn("broker read token refresh", "task", b.pin.Task, "repo", b.pin.Repo, "status", status, "error", err)
+		b.log.Warn("broker read token refresh", "task", b.task, "repo", repoID, "status", status, "error", err)
 		http.Error(w, err.Error(), status)
 		return
 	}
@@ -412,18 +533,12 @@ func (b *Broker) refreshRead(w http.ResponseWriter, r *http.Request, stale strin
 		}
 		b.unrevoked[o.id()] = &staleRead{g: o}
 	}
-	b.reads = append(b.reads, g)
+	b.recordReadGrantLocked(g)
 	b.rdmu.Unlock()
 	if old != nil {
 		b.revoke(*old) // a failure retries in the background, then alerts; the refresh already succeeded
 	}
 	_ = json.NewEncoder(w).Encode(ReadToken{Token: g.token, ExpiresAt: g.expires})
-}
-
-func (b *Broker) readIndex(id string) int {
-	b.rdmu.Lock()
-	defer b.rdmu.Unlock()
-	return b.readIndexLocked(id)
 }
 
 func (b *Broker) readIndexLocked(id string) int {
@@ -438,13 +553,20 @@ func (b *Broker) readIndexLocked(id string) int {
 	return -1
 }
 
-func (b *Broker) newestRead() (grant, bool) {
+func (b *Broker) newestReadFor(repoID int64, permsKey string) (grant, bool) {
 	b.rdmu.Lock()
 	defer b.rdmu.Unlock()
-	if len(b.reads) == 0 {
-		return grant{}, false
+	return b.newestReadForLocked(repoID, permsKey)
+}
+
+func (b *Broker) newestReadForLocked(repoID int64, permsKey string) (grant, bool) {
+	for i := len(b.reads) - 1; i >= 0; i-- {
+		g := b.reads[i]
+		if g.repoID == repoID && g.permsKey == permsKey {
+			return g, true
+		}
 	}
-	return b.reads[len(b.reads)-1], true
+	return grant{}, false
 }
 
 // reserveRead takes one of the maxReadTokens slots before a mint starts, so
@@ -490,7 +612,10 @@ func (b *Broker) revokeLeftovers() {
 		left = append(left, s)
 	}
 	b.rdmu.Unlock()
-	t := b.pin.Tokens
+	t := b.tokens
+	if t == nil {
+		return
+	}
 	var wg sync.WaitGroup
 	for _, s := range left {
 		wg.Add(1)

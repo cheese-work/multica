@@ -374,7 +374,7 @@ func TestGHShimVersionPassthroughAndTokenRequirement(t *testing.T) {
 		t.Fatal("gh repo view succeeded when read-token failed")
 	}
 	b, _ := os.ReadFile(log)
-	want := "gh --version token=unset:unset\nmultica git read-token\n"
+	want := "gh --version token=unset:unset\nmultica git read-token --gh-args -- repo view o/r\n"
 	if string(b) != want {
 		t.Fatalf("calls:\n%s\nwant:\n%s", b, want)
 	}
