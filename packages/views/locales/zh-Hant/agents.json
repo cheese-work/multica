@@ -1116,6 +1116,8 @@
     "title": "自動壓縮",
     "hint": "留空則使用工作區的值。",
     "inherit_placeholder": "工作區預設值",
+    "antigravity_label": "Compaction limit (tokens)",
+    "antigravity_hint": "Antigravity compacts an idle conversation once a turn reaches this many tokens. Leave empty for the default, 400000.",
     "save_failed": "無法儲存自動壓縮設定。"
   },
   "scheduling": {

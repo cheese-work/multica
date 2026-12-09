@@ -891,6 +891,12 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 			usageByModel[model] = usage
 		}
 
+		// CHE-12082: agy exited, so the conversation is idle. Compact it when
+		// this turn's prompt reached the configured limit; best effort.
+		if finalStatus == "completed" {
+			compactAntigravityConversation(b.cfg, execPath, sessionID, antigravityContextTokens(streamStepUsage), antigravityCompactLimit(b.cfg.Env))
+		}
+
 		resCh <- Result{
 			Status:     finalStatus,
 			Output:     finalOutput,

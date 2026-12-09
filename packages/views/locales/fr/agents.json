@@ -1148,6 +1148,8 @@
     "title": "Compactage automatique",
     "hint": "Laissez un champ vide pour utiliser la valeur de l’espace de travail.",
     "inherit_placeholder": "Valeur de l’espace de travail",
+    "antigravity_label": "Compaction limit (tokens)",
+    "antigravity_hint": "Antigravity compacts an idle conversation once a turn reaches this many tokens. Leave empty for the default, 400000.",
     "save_failed": "Impossible d’enregistrer le réglage de compactage automatique."
   },
   "scheduling": {
