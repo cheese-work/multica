@@ -350,6 +350,12 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 	}
 	stepHandler := issueworkflow.StepAssignee{Type: assigneeType, ID: assigneeID}
 	assignee, overridden, kept := issueworkflow.ResolveStepAssignee(stepHandler, caller.handoffAssignee, sticky)
+	if step.Handler.Type == issueworkflow.HandlerAuthor && caller.handoffAssignee == nil {
+		// The Router never holds an author step such as in_progress (CHE-12075).
+		if routed := issueworkflow.RouterNotImplementer(assignee, stepHandler, routerAgentSet(ctx, q, prev.WorkspaceID)); routed != assignee {
+			assignee, overridden, kept = routed, false, false
+		}
+	}
 	if guard != nil {
 		if err := h.checkReviewerAssignee(ctx, q, prev.WorkspaceID, guard, assignee); err != nil {
 			return nil, err
