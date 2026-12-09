@@ -135,3 +135,52 @@ func TestConnectedApps_TaintArrivingMidCallStopsWrite(t *testing.T) {
 	}
 	f.wantDenied(t, token, "GMAIL_SEND_EMAIL")
 }
+
+// A legacy request approved after the run became restricted is refused: the
+// approval path is a write path too. Fail closed, record the failed request.
+func TestConnectedApps_PendingWriteApprovedAfterRestrictionIsRefused(t *testing.T) {
+	for _, r := range appsRunRestrictions {
+		t.Run(r.name, func(t *testing.T) {
+			f := newAppsFixture(t)
+			req := f.submitSend(t) // pending while the run was still trusted
+			r.apply(t, f)
+			before := len(f.sdk.executions())
+			out := f.approve(t, req.ID, nil)
+			if got := len(f.sdk.executions()); got != before {
+				t.Fatalf("restricted run executed %d approved write(s)", got-before)
+			}
+			if got := f.requestStatus(t, req.ID); got != "failed" || out.Status != "failed" {
+				t.Fatalf("request status = %s (response %s), want failed", got, out.Status)
+			}
+			if n := dbfx.Count(t, `SELECT count(*) FROM app_tool_call WHERE task_id=$1 AND outcome='blocked'`, f.taskID); n != 1 {
+				t.Fatalf("audited blocked calls = %d, want 1", n)
+			}
+		})
+	}
+}
+
+// Read control: a restricted run's pending read still runs on approval.
+func TestConnectedApps_PendingReadApprovedAfterRestrictionRuns(t *testing.T) {
+	f := newAppsFixture(t)
+	f.putAgentApps(t, testUserID, []map[string]string{{"toolkit_slug": "gmail", "account_scope": "personal", "level": "confirm_writes"}})
+	f.executionAccount(t, "personal")
+	req := f.legacyRequest(t, "personal", "gmail", "GMAIL_FETCH_EMAILS", "read", map[string]any{"user_id": "me"}, "")
+	appsRunRestrictions[0].apply(t, f)
+	before := len(f.sdk.executions())
+	f.approve(t, req.ID, nil)
+	if got := len(f.sdk.executions()); got != before+1 {
+		t.Fatalf("executions = %d, want %d", got, before+1)
+	}
+}
+
+// Control: a trusted run's pending write still runs on approval.
+func TestConnectedApps_PendingWriteApprovedUntaintedRuns(t *testing.T) {
+	f := newAppsFixture(t)
+	req := f.submitSend(t)
+	f.executionAccount(t, "personal")
+	before := len(f.sdk.executions())
+	f.approve(t, req.ID, nil)
+	if got := len(f.sdk.executions()); got != before+1 {
+		t.Fatalf("executions = %d, want %d", got, before+1)
+	}
+}
