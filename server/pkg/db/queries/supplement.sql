@@ -413,11 +413,22 @@ WITH targets AS MATERIALIZED (
           WHERE s.task_id = t.id AND s.client_request_id = md5(t.id::text || ':' || @kind::text)::uuid)
     FOR UPDATE OF t
 ), inserted_comment AS (
+    -- One comment per issue: several turns on one issue share it, so the
+    -- (task, comment) rows never cross-join into a unique-key violation.
     INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content, type, parent_id)
-    SELECT x.issue_id, x.workspace_id, 'system', '00000000-0000-0000-0000-000000000000'::uuid,
+    SELECT DISTINCT ON (x.issue_id) x.issue_id, x.workspace_id, 'system', '00000000-0000-0000-0000-000000000000'::uuid,
            @content::text, 'comment', x.trigger_comment_id
     FROM targets x
+    ORDER BY x.issue_id, x.task_id
     RETURNING id, issue_id
+), touched_issue AS (
+    -- A comment insert must bump the issue revision in the same statement.
+    UPDATE issue
+    SET revision = revision + 1,
+        updated_at = now(),
+        last_activity_at = now()
+    WHERE id IN (SELECT issue_id FROM inserted_comment)
+    RETURNING id
 ), inserted AS (
     INSERT INTO task_supplement (task_id, workspace_id, issue_id, comment_id, author_id, client_request_id, status)
     SELECT x.task_id, x.workspace_id, x.issue_id, c.id, '00000000-0000-0000-0000-000000000000'::uuid, x.request_id, 'pending'
