@@ -133,13 +133,14 @@ func TestWF005QualifiesAntigravityRuntime(t *testing.T) {
 	at := func(rt, version string) Env {
 		return Env{Agents: map[string]Agent{"a": {Provider: "antigravity", RuntimeID: rt, RuntimeVersion: version, RuntimeOnline: true}}}
 	}
-	if fs := LintWith(clean(), at(x99Antigravity, "1.5.26")); countRule(fs, "WF005") != 0 {
-		t.Fatalf("antigravity 1.5.26: want no WF005, got %v", rules(fs))
+	if fs := LintWith(clean(), at(x99Antigravity, "1.5.27")); countRule(fs, "WF005") != 0 {
+		t.Fatalf("antigravity 1.5.27: want no WF005, got %v", rules(fs))
 	}
 	for name, env := range map[string]Env{
-		"antigravity retired version": at(x99Antigravity, "1.5.25"),
-		"antigravity other version":   at(x99Antigravity, "1.5.27"),
-		"other antigravity runtime":   at("another-runtime", "1.5.26"),
+		"antigravity retired 1.5.25":  at(x99Antigravity, "1.5.25"),
+		"antigravity retired 1.5.26":  at(x99Antigravity, "1.5.26"),
+		"antigravity unknown version": at(x99Antigravity, "1.5.28"),
+		"other antigravity runtime":   at("another-runtime", "1.5.27"),
 	} {
 		if fs := LintWith(clean(), env); !has(fs, "WF005", "todo") {
 			t.Fatalf("%s: want WF005, got %v", name, rules(fs))
@@ -312,8 +313,8 @@ func TestWF013Unused(t *testing.T) {
 }
 
 func TestEmbeddedConfigsParse(t *testing.T) {
-	if len(qualified) != 3 || len(qualified["claude"]) != 2 || len(qualified["codex"]) != 2 || qualified["codex"][0].Version != "0.166.0" || len(qualified["antigravity"]) != 1 || qualified["antigravity"][0].Version != "1.5.26" || qualified["antigravity"][0].RuntimeID != x99Antigravity {
-		t.Fatalf("seed: want codex 0.166.0 and antigravity 1.5.26, got %v", qualified)
+	if len(qualified) != 3 || len(qualified["claude"]) != 2 || len(qualified["codex"]) != 2 || qualified["codex"][0].Version != "0.166.0" || len(qualified["antigravity"]) != 1 || qualified["antigravity"][0].Version != "1.5.27" || qualified["antigravity"][0].RuntimeID != x99Antigravity {
+		t.Fatalf("seed: want codex 0.166.0 and antigravity 1.5.27, got %v", qualified)
 	}
 	if lab, ok := labs.of(Agent{Provider: "codex"}); !ok || lab != "OpenAI" {
 		t.Fatalf("codex lab: got %q %v", lab, ok)
