@@ -179,8 +179,64 @@ func TestLoadSmoothingDecisionBandsAndMetricsMirroring(t *testing.T) {
 	if got := len(families["multica_load_smoothing_trailing_60m_tokens"].Metric); got != 8 {
 		t.Fatalf("prewarmed token series = %d, want 8", got)
 	}
-	if got := len(families["multica_load_smoothing_shadow_decision_total"].Metric); got != 48 {
-		t.Fatalf("prewarmed decision series = %d, want 48", got)
+	if got := len(families["multica_load_smoothing_shadow_decision_total"].Metric); got != 60 {
+		t.Fatalf("prewarmed decision series = %d, want 60", got)
+	}
+}
+
+func TestLoadSmoothingCeilingDeferralBoundsAndHysteresis(t *testing.T) {
+	now := time.Unix(50_000*60, 0)
+
+	// Below ceiling -> not deferred.
+	var tr LoadSmoothingTracker
+	tr.Add("google", now, 1_000_000, 0, 100_000_000, 0)
+	if above, delay, _, _ := tr.CeilingDeferral("google", now); above || delay != 0 {
+		t.Fatalf("below ceiling = (%v, %v), want (false, 0)", above, delay)
+	}
+
+	// Exactly at total ceiling (260M) -> 10% excess over 90% exit = 6m delay.
+	tr.Add("google", now, 0, 0, 159_000_000, 0)
+	above, delay, total, nonCache := tr.CeilingDeferral("google", now)
+	if !above || delay != 6*time.Minute || total != 260_000_000 || nonCache != 1_000_000 {
+		t.Fatalf("at ceiling = (%v, %v, %d, %d), want (true, 6m, 260000000, 1000000)", above, delay, total, nonCache)
+	}
+
+	// Massive burst -> clamped to 15m max.
+	tr.Add("google", now, 0, 0, 400_000_000, 0)
+	above, delay, _, _ = tr.CeilingDeferral("google", now)
+	if !above || delay != 15*time.Minute {
+		t.Fatalf("large burst = (%v, %v), want (true, 15m)", above, delay)
+	}
+
+	// Just above 90% hysteresis recovery (235M total vs 234M exit) -> clamped to 1m min.
+	var hyst LoadSmoothingTracker
+	hyst.Add("google", now, 0, 0, 260_000_000, 0)
+	if above, _, _, _ := hyst.CeilingDeferral("google", now); !above {
+		t.Fatal("expected ceiling trip")
+	}
+	t1 := now.Add(time.Hour)
+	hyst.Add("google", t1, 0, 0, 235_000_000, 0)
+	above, delay, _, _ = hyst.CeilingDeferral("google", t1)
+	if !above || delay != time.Minute {
+		t.Fatalf("hysteresis near exit = (%v, %v), want (true, 1m)", above, delay)
+	}
+
+	// Dropping to 234M clears hysteresis.
+	t2 := now.Add(2 * time.Hour)
+	hyst.Add("google", t2, 0, 0, 234_000_000, 0)
+	if above, delay, _, _ := hyst.CeilingDeferral("google", t2); above || delay != 0 {
+		t.Fatalf("at recovery threshold = (%v, %v), want (false, 0)", above, delay)
+	}
+
+	// Non-cache ceiling triggers even when total < total ceiling, and non-deferrable "other" stays in_band.
+	var nc LoadSmoothingTracker
+	nc.Add("anthropic", now, 2_500_000, 0, 0, 0)
+	above, delay, _, _ = nc.CeilingDeferral("anthropic", now)
+	if !above || delay != 6*time.Minute {
+		t.Fatalf("anthropic non_cache ceiling = (%v, %v), want (true, 6m)", above, delay)
+	}
+	if decision, _, _, _ := nc.Evaluate("anthropic", "other", now); decision != "in_band" {
+		t.Fatalf("other Evaluate() above ceiling = %s, want in_band", decision)
 	}
 }
 
