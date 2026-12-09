@@ -169,7 +169,28 @@ func (t *Tokens) GitIdentity(ctx context.Context, repoID int64) (GitIdentity, er
 // drop calls DELETE /installation/token. A 401 means the token is already
 // dead, which is what we want.
 func (t *Tokens) drop(ctx context.Context, g grant) error {
-	resp, err := t.call(ctx, http.MethodDelete, "/installation/token", g.token, nil)
+	return RevokeInstallationToken(ctx, t.client(), t.APIBase, g.token)
+}
+
+// RevokeInstallationToken deletes a minted GitHub installation token via
+// DELETE /installation/token. A 204 or 401 means the token is dead.
+func RevokeInstallationToken(ctx context.Context, httpClient *http.Client, apiBase, token string) error {
+	if strings.TrimSpace(token) == "" {
+		return errors.New("revoke token: empty token")
+	}
+	if httpClient == nil {
+		httpClient = http.DefaultClient
+	}
+	if strings.TrimSpace(apiBase) == "" {
+		apiBase = "https://api.github.com"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, strings.TrimRight(apiBase, "/")+"/installation/token", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return err
 	}

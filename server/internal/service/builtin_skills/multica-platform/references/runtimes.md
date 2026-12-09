@@ -308,6 +308,7 @@ that is running you. If the work seems to need one, report it and stop.
 | `multica daemon logs`, `multica daemon disk-usage` | Read daemon logs and disk use |
 | `multica daemon autostart status`, `multica daemon autostart enable`, `multica daemon autostart disable` | Whether the daemon starts at login |
 | `multica daemon maintenance status`, `multica daemon maintenance acquire`, `multica daemon maintenance release` | Host maintenance lock |
+| `multica daemon github-token-probe` | Probe daemon-authenticated GitHub token mint and refusal controls (revokes minted probe token immediately) |
 | `multica update`, `multica version` | Update the binary; print the build |
 
 Never terminate a `multica` process by name: a matching process may be the

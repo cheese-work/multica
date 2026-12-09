@@ -3291,18 +3291,19 @@ func (d *Daemon) registerRuntimesForWorkspaceBatchLocked(ctx context.Context, wo
 	}
 
 	req := map[string]any{
-		"workspace_id":      workspaceID,
-		"daemon_id":         d.cfg.DaemonID,
-		"legacy_daemon_ids": d.cfg.LegacyDaemonIDs,
-		"device_name":       d.cfg.DeviceName,
-		"cli_version":       d.cfg.CLIVersion,
-		"cli_commit":        d.cfg.CLICommit,
-		"cli_os":            runtime.GOOS,
-		"cli_arch":          runtime.GOARCH,
-		"launched_by":       d.cfg.LaunchedBy,
-		"runtimes":          runtimes,
-		"failed_profiles":   failedProfiles,
-		"daemon_sandbox":    d.sandboxState,
+		"workspace_id":       workspaceID,
+		"daemon_id":          d.cfg.DaemonID,
+		"legacy_daemon_ids":  d.cfg.LegacyDaemonIDs,
+		"device_name":        d.cfg.DeviceName,
+		"cli_version":        d.cfg.CLIVersion,
+		"cli_commit":         d.cfg.CLICommit,
+		"cli_os":             runtime.GOOS,
+		"cli_arch":           runtime.GOARCH,
+		"launched_by":        d.cfg.LaunchedBy,
+		"runtimes":           runtimes,
+		"failed_profiles":    failedProfiles,
+		"daemon_sandbox":     d.sandboxState,
+		"issue_daemon_token": true,
 	}
 
 	resp, err := d.client.Register(ctx, req)
@@ -3312,6 +3313,7 @@ func (d *Daemon) registerRuntimesForWorkspaceBatchLocked(ctx context.Context, wo
 	if len(resp.Runtimes) == 0 && len(failedProfiles) == 0 {
 		return nil, "", fmt.Errorf("register runtimes: empty response")
 	}
+	d.persistRegisteredDaemonToken(workspaceID, resp)
 	d.logger.Debug("register response", "workspace_id", workspaceID, "runtimes", len(resp.Runtimes), "repos", len(resp.Repos), "repos_version", resp.ReposVersion)
 	d.recordBuiltinVersionsSent(workspaceID, runtimes)
 	return resp, profileSig, nil
@@ -3352,8 +3354,9 @@ func (d *Daemon) registerBuiltinRuntimesForWorkspaceLocked(ctx context.Context, 
 		"runtimes":          runtimes,
 		// Deliberately empty: this call carries no profiles, so it must not
 		// report profile failures either.
-		"failed_profiles": []map[string]string{},
-		"daemon_sandbox":  d.sandboxState,
+		"failed_profiles":    []map[string]string{},
+		"daemon_sandbox":     d.sandboxState,
+		"issue_daemon_token": true,
 	}
 	resp, err := d.client.Register(ctx, req)
 	if err != nil {
@@ -3362,9 +3365,29 @@ func (d *Daemon) registerBuiltinRuntimesForWorkspaceLocked(ctx context.Context, 
 	if len(resp.Runtimes) == 0 {
 		return nil, fmt.Errorf("register builtin runtimes: empty response")
 	}
+	d.persistRegisteredDaemonToken(workspaceID, resp)
 	d.logger.Debug("builtin register response", "workspace_id", workspaceID, "runtimes", len(resp.Runtimes))
 	d.recordBuiltinVersionsSent(workspaceID, runtimes)
 	return resp, nil
+}
+
+func (d *Daemon) persistRegisteredDaemonToken(workspaceID string, resp *RegisterResponse) {
+	if resp == nil || resp.DaemonToken == "" || d.cfg.DaemonID == "" {
+		return
+	}
+	expiresAt := time.Now().Add(24 * time.Hour).UTC()
+	if resp.DaemonTokenExpiresAt != nil && !resp.DaemonTokenExpiresAt.IsZero() {
+		expiresAt = resp.DaemonTokenExpiresAt.UTC()
+	}
+	if err := SaveDaemonCredential(d.cfg.Profile, DaemonCredential{
+		Token:       resp.DaemonToken,
+		ExpiresAt:   expiresAt,
+		WorkspaceID: workspaceID,
+		DaemonID:    d.cfg.DaemonID,
+		ServerURL:   d.cfg.ServerBaseURL,
+	}); err != nil {
+		d.logger.Warn("failed to persist daemon credential", "workspace_id", workspaceID, "error", err)
+	}
 }
 
 // appendProfileRuntimes fetches the workspace's enabled custom runtime
@@ -4705,6 +4728,18 @@ func (d *Daemon) syncWorkspacesFromAPI(ctx context.Context, reconcileProfiles bo
 			// here either — ensureRepoReady holds repoRefreshMu from the
 			// original pointer.
 			if !d.workspaceNeedsRuntimeRecovery(id) {
+				if DaemonCredentialExpiringSoon(d.cfg.Profile, d.cfg.ServerBaseURL, id, d.cfg.DaemonID, 6*time.Hour) {
+					if err := d.withWorkspaceRegisterLock(id, func() error {
+						builtins := probeBuiltins()
+						if len(builtins) == 0 {
+							return nil
+						}
+						_, err := d.registerBuiltinRuntimesForWorkspaceLocked(ctx, id, builtins)
+						return err
+					}); err != nil {
+						d.logger.Debug("daemon credential refresh failed", "workspace_id", id, "error", err)
+					}
+				}
 				continue
 			}
 			d.logger.Info("workspace has no runtimes; retrying registration", "workspace_id", id, "name", name)
