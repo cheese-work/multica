@@ -1010,6 +1010,10 @@ func New(cfg Config, logger *slog.Logger) *Daemon {
 		isolated = launcher.SelfCheck(checkCtx) == nil
 		cancel()
 	}
+	repoCache := repocache.New(cacheRoot, logger)
+	if cfg.Broker != nil && cfg.Broker.TokenSource == "server" {
+		repoCache = repocache.NewWithAuth(cacheRoot, logger, repocache.RemoteAuthRequired, nil)
+	}
 	d := &Daemon{
 		cfg:                         cfg,
 		launcher:                    launcher,
@@ -1017,7 +1021,7 @@ func New(cfg Config, logger *slog.Logger) *Daemon {
 		sandboxState:                daemonSandboxState(cfg, isolated),
 		hostSampler:                 newHostSampler(newProcHostCollector()),
 		client:                      client,
-		repoCache:                   repocache.New(cacheRoot, logger),
+		repoCache:                   repoCache,
 		skillCache:                  NewSkillBundleCache(skillCacheRoot),
 		warmPool:                    agent.NewWarmSessionPoolFromEnv(logger),
 		logger:                      logger,
@@ -4025,6 +4029,10 @@ func (d *Daemon) syncWorkspaceReposContext(ctx context.Context, workspaceID stri
 	if d.repoCache == nil {
 		return nil
 	}
+	if d.usesServerTokenSource() && !repocache.HasRemoteAuth(ctx) {
+		d.logger.Info("repo cache: skipping background network sync in server token mode", "workspace_id", workspaceID, "repos", len(repos))
+		return nil
+	}
 	var err error
 	if cache, ok := d.repoCache.(interface {
 		SyncContext(context.Context, string, []repocache.RepoInfo) error
@@ -4540,7 +4548,14 @@ func (d *Daemon) ensureRepoReady(ctx context.Context, workspaceID, repoURL strin
 		return registeredURL, nil
 	}
 
-	syncErr := d.syncWorkspaceReposContext(ctx, workspaceID, resp.Repos)
+	reposToSync := resp.Repos
+	if d.usesServerTokenSource() {
+		if !repocache.HasRemoteAuth(ctx) {
+			return "", fmt.Errorf("repo is configured but not synced: %w", repocache.ErrRemoteAuthUnavailable)
+		}
+		reposToSync = []RepoData{{URL: registeredURL}}
+	}
+	syncErr := d.syncWorkspaceReposContext(ctx, workspaceID, reposToSync)
 	if err := ctx.Err(); err != nil {
 		return "", context.Cause(ctx)
 	}
@@ -11013,6 +11028,8 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	checkoutTask.StableDir = stableCwd
 	checkoutTask.Broker = runBrk
 	checkoutTask.IssueID = task.IssueID
+	checkoutTask.HasSandboxSnapshot = true
+	checkoutTask.DaemonSandbox = policy.BrokerSnapshot
 	d.registerActiveRepoCheckoutTask(agentToken, checkoutTask)
 	defer d.clearActiveRepoCheckoutTask(agentToken)
 	defer d.environments.trackTask(env.RootDir, localenv.Task{

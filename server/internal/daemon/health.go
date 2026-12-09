@@ -17,6 +17,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/daemon/repocache"
 	"github.com/multica-ai/multica/server/internal/guard"
 	"github.com/multica-ai/multica/server/internal/util"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 // HealthResponse is returned by the daemon's local health endpoint.
@@ -161,6 +162,9 @@ type activeRepoCheckoutTask struct {
 	Elevated      bool
 	PinnedBaseSHA string
 	PinnedHeadSHA string
+	// Sandbox state snapshot captured at run launch for server token attestation.
+	HasSandboxSnapshot bool
+	DaemonSandbox      protocol.DaemonSandboxState
 	// Broker, when set, is pinned to the run's first successful checkout.
 	Broker *runBroker
 }
@@ -735,15 +739,23 @@ func (d *Daemon) repoCheckoutHandler() http.HandlerFunc {
 			return
 		}
 
-		registeredURL, err := d.ensureRepoReady(r.Context(), req.WorkspaceID, req.URL)
+		checkoutCtx := r.Context()
+		if d.usesServerTokenSource() {
+			checkoutCtx = repocache.WithRemoteAuth(checkoutCtx, d.newTaskRemoteAuthProvider(activeTask))
+		}
+
+		registeredURL, err := d.ensureRepoReady(checkoutCtx, req.WorkspaceID, req.URL)
 		if err != nil {
-			if r.Context().Err() != nil {
+			if checkoutCtx.Err() != nil {
 				d.logger.Debug("repo checkout readiness cancelled", "url", req.URL, "error", err)
 				return
 			}
 			statusCode := http.StatusInternalServerError
-			if errors.Is(err, ErrRepoNotConfigured) {
+			switch {
+			case errors.Is(err, ErrRepoNotConfigured):
 				statusCode = http.StatusBadRequest
+			case errors.Is(err, repocache.ErrRemoteAuthUnavailable):
+				statusCode = http.StatusForbidden
 			}
 			d.logger.Error("repo checkout readiness failed", "workspace_id", req.WorkspaceID, "url", req.URL, "error", err)
 			http.Error(w, err.Error(), statusCode)
@@ -751,7 +763,7 @@ func (d *Daemon) repoCheckoutHandler() http.HandlerFunc {
 		}
 		req.URL = registeredURL
 
-		req.WorkDir = checkoutWorkDirOutsideOwnCheckout(r.Context(), taskRoot, authorizedWorkDir, d.repoCache.Lookup(req.WorkspaceID, req.URL))
+		req.WorkDir = checkoutWorkDirOutsideOwnCheckout(checkoutCtx, taskRoot, authorizedWorkDir, d.repoCache.Lookup(req.WorkspaceID, req.URL))
 		if req.WorkDir != authorizedWorkDir {
 			d.logger.Info("repo checkout: requested workdir is inside a checkout of this repository, using its parent",
 				"task_id", activeTask.TaskID,
@@ -761,7 +773,7 @@ func (d *Daemon) repoCheckoutHandler() http.HandlerFunc {
 		}
 
 		if activeTask.Elevated {
-			d.serveElevatedCheckout(w, r.Context(), activeTask, req.URL, req.WorkDir)
+			d.serveElevatedCheckout(w, checkoutCtx, activeTask, req.URL, req.WorkDir)
 			return
 		}
 
@@ -794,7 +806,7 @@ func (d *Daemon) repoCheckoutHandler() http.HandlerFunc {
 		if cache, ok := d.repoCache.(interface {
 			CreateWorktreeContext(context.Context, repocache.WorktreeParams) (*repocache.WorktreeResult, error)
 		}); ok {
-			result, err = cache.CreateWorktreeContext(r.Context(), params)
+			result, err = cache.CreateWorktreeContext(checkoutCtx, params)
 		} else {
 			result, err = d.repoCache.CreateWorktree(params)
 		}
@@ -805,7 +817,7 @@ func (d *Daemon) repoCheckoutHandler() http.HandlerFunc {
 				http.Error(w, "repository is busy with another operation; retry later", http.StatusServiceUnavailable)
 				return
 			}
-			if r.Context().Err() != nil {
+			if checkoutCtx.Err() != nil {
 				d.logger.Debug("repo checkout cancelled", "url", req.URL, "error", err)
 				return
 			}
@@ -814,12 +826,17 @@ func (d *Daemon) repoCheckoutHandler() http.HandlerFunc {
 				http.Error(w, err.Error(), http.StatusConflict)
 				return
 			}
+			if errors.Is(err, repocache.ErrRemoteAuthUnavailable) {
+				d.logger.Warn("repo checkout rejected", "reason", "remote_auth_unavailable", "url", req.URL, "error", err)
+				http.Error(w, err.Error(), http.StatusForbidden)
+				return
+			}
 			d.logger.Error("repo checkout failed", "url", req.URL, "error", err)
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 
-		if err := d.startRunBroker(r.Context(), activeTask, req, result); err != nil {
+		if err := d.startRunBroker(checkoutCtx, activeTask, req, result); err != nil {
 			d.logger.Error("repo checkout: App commit identity failed", "url", req.URL, "error", err)
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
