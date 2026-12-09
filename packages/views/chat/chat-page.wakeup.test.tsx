@@ -1,16 +1,12 @@
 // @vitest-environment jsdom
 
-import { StrictMode, useState } from "react";
+import { StrictMode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { useSyncExternalStore } from "react";
-import { useAppearanceStore } from "@multica/core/appearance";
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import type { Agent } from "@multica/core/types";
 import { useChatStore } from "@multica/core/chat";
-import { useSearchStore } from "@multica/core/command-bar";
 import { chatKeys } from "@multica/core/chat/queries";
-import { setCurrentWorkspace } from "@multica/core/platform";
 import { I18nProvider } from "@multica/core/i18n/react";
 import enCommon from "../locales/en/common.json";
 import enChat from "../locales/en/chat.json";
