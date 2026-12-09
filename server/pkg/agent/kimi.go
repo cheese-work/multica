@@ -74,7 +74,7 @@ func (b *kimiBackend) Execute(ctx context.Context, prompt string, opts ExecOptio
 	if opts.Cwd != "" {
 		cmd.Dir = opts.Cwd
 	}
-	cmd.Env = buildEnv(b.cfg.Env)
+	cmd.Env = buildEnvForConfig(b.cfg, b.cfg.Env)
 	kimiHome := kimiChildHome(cmd.Env, cmd.Dir)
 
 	stdout, err := cmd.StdoutPipe()
@@ -146,7 +146,7 @@ func (b *kimiBackend) Execute(ctx context.Context, prompt string, opts ExecOptio
 		terminalEnabled: true,
 		terminalCtx:     runCtx,
 		terminalCwd:     opts.Cwd,
-		terminalEnv:     buildEnv(b.cfg.Env),
+		terminalEnv:     buildEnvForConfig(b.cfg, b.cfg.Env),
 		terminals:       make(map[string]*acpTerminal),
 		acceptNotification: func(string) bool {
 			return streamingCurrentTurn.Load()

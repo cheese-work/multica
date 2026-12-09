@@ -346,6 +346,14 @@ multica runtime profile set-path <profile-id> --path /absolute/path/to/command
 multica runtime profile unset-path <profile-id>
 ```
 
+若僅在本機為單一執行時 profile 覆蓋沙箱模式（`audit` 或 `on`，僅操作員可用；修改後需重啟守護程序）：
+
+```bash
+multica runtime profile set-sandbox <profile-id> --mode on
+multica runtime profile show-sandbox [profile-id]
+multica runtime profile clear-sandbox <profile-id>
+```
+
 修改配置只影響之後領取的執行。
 
 - **停用一臺電腦。** 自訂配置仍存在時，無法直接刪除其執行時例項。請停止該電腦上的守護程序，以免重新註冊例項。例項離線滿 7 天，且沒有活動 AI 代理或未完成的任務後，即可自動清理。如果舊版配置仍在建立者的電腦上保留例項，請編輯配置並選擇要保留例項的電腦。

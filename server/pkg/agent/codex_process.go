@@ -389,7 +389,7 @@ func (b *codexBackend) spawnCodexProcess(
 	if opts.Cwd != "" {
 		cmd.Dir = opts.Cwd
 	}
-	cmd.Env = buildEnv(childEnv)
+	cmd.Env = buildEnvForConfig(b.cfg, childEnv)
 	var binding *runbinding.Publisher
 	if b.cfg.RunBinding != nil {
 		if b.cfg.CredentialBoundary != nil || b.cfg.RequireCredentialIsolation {

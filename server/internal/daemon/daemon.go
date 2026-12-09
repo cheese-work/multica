@@ -108,6 +108,10 @@ const (
 	// intentionally independent from AgentTimeout, which only governs the
 	// provider process after the task reaches running.
 	defaultTaskPrepareTimeout = 5 * time.Minute
+	// defaultPinWorkDirTimeout bounds the synchronous post-StartTask work_dir
+	// persistence call so a stalled /session request trips the prepare bound
+	// instead of hanging until the 5m prepare timeout.
+	defaultPinWorkDirTimeout = 5 * time.Second
 	// pendingWorkHeartbeatTimeout bounds the out-of-band heartbeat a
 	// server-pushed daemon:pending_work hint triggers (MUL-5444). Short on
 	// purpose: the hint is only a latency optimisation, and the scheduled
@@ -482,7 +486,8 @@ type workspaceState struct {
 	// re-creates the mismatch for its own workspace, and the next round
 	// revisits it. A failed register records nothing, so the workspace stays
 	// behind and is retried. Guarded by Daemon.mu.
-	builtinVersions map[string]string
+	builtinVersions  map[string]string
+	scopedSandboxAck bool
 }
 
 // contextLock is a zero-value-ready mutex whose wait can be cancelled. Repo
@@ -916,6 +921,9 @@ type Daemon struct {
 	// the production default; zero-valued test daemons fall back to the same
 	// default in effectiveTaskPrepareTimeout.
 	taskPrepareTimeout time.Duration
+	// pinWorkDirTimeout bounds the synchronous post-StartTask work_dir
+	// persistence call; zero falls back to defaultPinWorkDirTimeout.
+	pinWorkDirTimeout time.Duration
 	// prepareLeaseRefresh is how often a preparing task extends its prepare
 	// lease. New sets the production default; zero-valued test daemons fall
 	// back to the same default in startTaskPrepareLeaseExtender.
@@ -977,8 +985,11 @@ func New(cfg Config, logger *slog.Logger) *Daemon {
 	// Tag every daemon HTTP request with the daemon's CLI version so the
 	// server can split logs/metrics by client version (parallel to the CLI).
 	client.SetVersion(cfg.CLIVersion)
-	agent.SetRestrictedEnv(cfg.SandboxMode == sandbox.ModeOn)
-	launcher := newRunLauncher(cfg.SandboxMode, logger)
+	launcherMode := effectiveDaemonSandboxMode(cfg.SandboxMode)
+	if requiresEnforcedLauncher(cfg) {
+		launcherMode = sandbox.ModeOn
+	}
+	launcher := newRunLauncher(launcherMode, logger)
 	isolated := false
 	if launcher != nil {
 		checkCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -1026,6 +1037,7 @@ func New(cfg Config, logger *slog.Logger) *Daemon {
 		taskSupplementReadyInterval: defaultTaskSupplementReadyInterval,
 		envRootBusyWait:             15 * time.Second,
 		taskPrepareTimeout:          defaultTaskPrepareTimeout,
+		pinWorkDirTimeout:           defaultPinWorkDirTimeout,
 		prepareLeaseRefresh:         taskPrepareLeaseRefresh,
 		reconcile:                   newReconcileBroadcaster(),
 		workspaceChanges:            newWorkspaceChangeSignal(),
@@ -1789,6 +1801,7 @@ func (d *Daemon) applyRegisterResponseInPlace(workspaceID string, resp *Register
 	if profileSig != "" {
 		ws.profileSetSig = profileSig
 	}
+	ws.scopedSandboxAck = resp.ScopedSandboxAck
 	return newIDs, droppedIDs, true
 }
 
@@ -1883,6 +1896,7 @@ func (d *Daemon) mergeBuiltinRegisterResponse(workspaceID string, resp *Register
 	if len(resp.Settings) > 0 {
 		ws.settings = resp.Settings
 	}
+	ws.scopedSandboxAck = resp.ScopedSandboxAck
 	return newIDs, revived, true
 }
 
@@ -3243,6 +3257,35 @@ func preserveProvidersFromProbe(unavailable map[string]string, demotable map[str
 	return preserve
 }
 
+func (d *Daemon) attachRuntimeSandboxPayloads(ctx context.Context, runtimes []map[string]string) []map[string]any {
+	emitPerRuntime := len(d.cfg.RuntimeProfileSandboxModes) > 0
+	out := make([]map[string]any, 0, len(runtimes))
+	launcherIsolated := false
+	checkedLauncher := false
+	for _, rt := range runtimes {
+		entry := make(map[string]any, len(rt)+1)
+		for k, v := range rt {
+			entry[k] = v
+		}
+		if !emitPerRuntime {
+			out = append(out, entry)
+			continue
+		}
+		profileID := rt["profile_id"]
+		if profileID == "" {
+			entry["daemon_sandbox"] = d.sandboxState
+		} else {
+			if !checkedLauncher {
+				launcherIsolated = d.launcherSelfCheckOK(ctx)
+				checkedLauncher = true
+			}
+			entry["daemon_sandbox"] = d.runtimeSandboxStateForProfile(profileID, rt["type"], launcherIsolated)
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 // registerRuntimesForWorkspaceBatch registers one workspace against an already
 // detected built-in runtime payload.
 //
@@ -3300,7 +3343,7 @@ func (d *Daemon) registerRuntimesForWorkspaceBatchLocked(ctx context.Context, wo
 		"cli_os":            runtime.GOOS,
 		"cli_arch":          runtime.GOARCH,
 		"launched_by":       d.cfg.LaunchedBy,
-		"runtimes":          runtimes,
+		"runtimes":          d.attachRuntimeSandboxPayloads(ctx, runtimes),
 		"failed_profiles":   failedProfiles,
 		"daemon_sandbox":    d.sandboxState,
 	}
@@ -3349,7 +3392,7 @@ func (d *Daemon) registerBuiltinRuntimesForWorkspaceLocked(ctx context.Context, 
 		"cli_os":            runtime.GOOS,
 		"cli_arch":          runtime.GOARCH,
 		"launched_by":       d.cfg.LaunchedBy,
-		"runtimes":          runtimes,
+		"runtimes":          d.attachRuntimeSandboxPayloads(ctx, runtimes),
 		// Deliberately empty: this call carries no profiles, so it must not
 		// report profile failures either.
 		"failed_profiles": []map[string]string{},
@@ -3424,6 +3467,30 @@ func (d *Daemon) appendProfileRuntimes(ctx context.Context, workspaceID string, 
 				"reason":       reason,
 			})
 			continue
+		}
+		if rawMode, hasOverride := d.cfg.RuntimeProfileSandboxModes[profile.ID]; hasOverride {
+			parsedMode, modeErr := parseProfileSandboxMode(rawMode)
+			if modeErr != nil {
+				d.logger.Warn("skip custom runtime profile: invalid local sandbox mode",
+					"workspace_id", workspaceID, "profile_id", profile.ID, "error", modeErr)
+				*failedProfiles = append(*failedProfiles, map[string]string{
+					"profile_id":   profile.ID,
+					"command_name": profile.CommandName,
+					"reason":       modeErr.Error(),
+				})
+				continue
+			}
+			if parsedMode == sandbox.ModeOn && (d.cfg.Containment || !isSandboxSupportedProvider(runtimeType)) {
+				reason := fmt.Sprintf("sandbox mode on unsupported for runtime_type %q or containment=%v", runtimeType, d.cfg.Containment)
+				d.logger.Warn("skip custom runtime profile: scoped sandbox on unsupported",
+					"workspace_id", workspaceID, "profile_id", profile.ID, "reason", reason)
+				*failedProfiles = append(*failedProfiles, map[string]string{
+					"profile_id":   profile.ID,
+					"command_name": profile.CommandName,
+					"reason":       reason,
+				})
+				continue
+			}
 		}
 		// Resolve the executable to launch for this profile. A per-machine
 		// path override (MUL-3284, `multica runtime profile set-path`) wins
@@ -4747,6 +4814,7 @@ func (d *Daemon) syncWorkspacesFromAPI(ctx context.Context, reconcileProfiles bo
 				d.logger.Info("registered runtime", "workspace_id", id, "runtime_id", rt.ID, "provider", rt.Provider)
 			}
 			ws := newWorkspaceState(id, runtimeIDs, resp.ReposVersion, resp.Repos, resp.Settings)
+			ws.scopedSandboxAck = resp.ScopedSandboxAck
 			// Seed the profile signature so later on-demand change notifications can
 			// detect drift without re-registering on duplicates (empty sig is the
 			// explicit "unknown — keep the previous value" sentinel from
@@ -6133,7 +6201,7 @@ func (d *Daemon) runBatchPoller(pollerCtx, parentCtx context.Context, sem chan i
 			return
 		}
 
-		runtimeIDs := d.allRuntimeIDs()
+		runtimeIDs := d.claimableRuntimeIDs()
 		if len(runtimeIDs) == 0 {
 			if err := sleepWithContextOrWakeup(pollerCtx, d.cfg.PollInterval, wakeup); err != nil {
 				return
@@ -8830,6 +8898,13 @@ func (d *Daemon) effectiveTaskPrepareTimeout() time.Duration {
 	return defaultTaskPrepareTimeout
 }
 
+func (d *Daemon) effectivePinWorkDirTimeout() time.Duration {
+	if d.pinWorkDirTimeout > 0 {
+		return d.pinWorkDirTimeout
+	}
+	return defaultPinWorkDirTimeout
+}
+
 func skillRefKey(source, id string) string {
 	return source + "\x00" + id
 }
@@ -9077,9 +9152,6 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		if task.CredentialExecutionBinding == nil || task.CredentialExecutionBinding.Validate() != nil || task.CredentialExecutionBinding.TaskID != task.ID || task.CredentialExecutionBinding.WorkspaceID != task.WorkspaceID {
 			return TaskResult{}, fmt.Errorf("credential execution boundary unavailable: missing authenticated task/owner binding")
 		}
-		if d.cfg.SandboxMode != sandbox.ModeOn {
-			return TaskResult{}, fmt.Errorf("credential execution boundary unavailable: mediated runs require sandbox enforcement")
-		}
 	}
 	phaseRecorder := taskPhaseRecorderFromContext(ctx)
 	phaseRecorder.Mark(taskPhasePrepareStarted)
@@ -9102,22 +9174,29 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if task.WorkspaceID == "" {
 		return TaskResult{}, fmt.Errorf("refusing to spawn agent: task has no workspace_id (task_id=%s)", task.ID)
 	}
-	// Under enforcement on, a task that cannot start in the sandbox stops here,
-	// before the background early return below. Script tasks have no model
-	// provider and get their own sandbox path (CHE-6507).
-	if task.Script == nil {
-		if err := d.requireSandboxLaunch(ctx, provider); err != nil {
-			return TaskResult{}, err
+	policy, err := d.resolveRunSandboxPolicy(ctx, task, provider)
+	if err != nil {
+		return TaskResult{}, err
+	}
+	if task.RequireCredentialIsolation && policy.Mode != sandbox.ModeOn {
+		return TaskResult{}, fmt.Errorf("credential execution boundary unavailable: mediated runs require sandbox enforcement")
+	}
+	if !policy.AllowSessionResume && task.PriorSessionID != "" {
+		if taskLog != nil {
+			taskLog.Info("dropping prior session: scoped sandbox run starts fresh",
+				"provider", provider, "session_id", task.PriorSessionID, "runtime_id", task.RuntimeID)
 		}
+		task.PriorSessionID = ""
+		task.PriorSessionResumeUnavailable = true
 	}
 	// CHE-4101: an output_only background task never enters the full pipeline.
 	if task.BackgroundJob != "" {
-		return d.runBackgroundTask(ctx, task, provider, taskLog)
+		return d.runBackgroundTask(ctx, task, provider, policy, taskLog)
 	}
 
 	// Script mode (CHE-4678 S9 P4): no model session, no execution env.
 	if task.Script != nil {
-		return d.runScriptTask(ctx, task, taskLog)
+		return d.runScriptTask(ctx, task, policy, taskLog)
 	}
 
 	prepareTimeout := d.effectiveTaskPrepareTimeout()
@@ -9573,13 +9652,22 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		reasonixEnv = sanitizeAgentEnv(agentEnvOverrides)
 	}
 	envReused := false
-	priorClaim, priorWorkDir, lockedPriorInfo, reusable, reuseErr := d.lockReusablePriorEnvRoot(ctx, task, localAssignment, envClaim.RootDir())
-	if reuseErr != nil {
-		// Cancelled while waiting for the previous run to let go of its
-		// directory. Ending here IS the behaviour: falling through would
-		// prepare a whole environment — repo checkout included — for a task
-		// nobody is waiting for any more.
-		return TaskResult{}, reuseErr
+	var (
+		priorClaim      *execenv.EnvRootClaim
+		priorWorkDir    string
+		lockedPriorInfo os.FileInfo
+		reusable        bool
+		reuseErr        error
+	)
+	if policy.AllowSessionResume {
+		priorClaim, priorWorkDir, lockedPriorInfo, reusable, reuseErr = d.lockReusablePriorEnvRoot(ctx, task, localAssignment, envClaim.RootDir())
+		if reuseErr != nil {
+			// Cancelled while waiting for the previous run to let go of its
+			// directory. Ending here IS the behaviour: falling through would
+			// prepare a whole environment — repo checkout included — for a task
+			// nobody is waiting for any more.
+			return TaskResult{}, reuseErr
+		}
 	}
 	if reusable {
 		defer priorClaim.Release()
@@ -9942,6 +10030,21 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		stopPrepareLease()
 		return TaskResult{}, fmt.Errorf("start task failed: %w", err)
 	}
+	// Persist work_dir synchronously before cancelPrepare/provider launch so
+	// token routing holds before the first tool call even when Codex never
+	// flushes a rollout (CHE-11872 step 1). Session ID pinning stays behind
+	// rollout verification in executeAndDrain.
+	pinCtx, cancelPin := context.WithTimeoutCause(prepareCtx, d.effectivePinWorkDirTimeout(), errTaskPrepareTimeout)
+	pinErr := d.client.PinTaskSession(pinCtx, task.ID, "", env.WorkDir)
+	pinCause := context.Cause(pinCtx)
+	cancelPin()
+	if pinErr != nil {
+		stopPrepareLease()
+		if errors.Is(pinCause, errTaskPrepareTimeout) && (errors.Is(pinErr, context.DeadlineExceeded) || errors.Is(pinErr, errTaskPrepareTimeout)) {
+			return TaskResult{}, fmt.Errorf("pin task work_dir: %w: %w", errTaskPrepareTimeout, pinErr)
+		}
+		return TaskResult{}, fmt.Errorf("pin task work_dir: %w", pinErr)
+	}
 	if negotiation.Supplement || negotiation.PREvent {
 		// Register before provider launch so a hint cannot arrive in the gap
 		// between the committed server transition and turn/started. The row is
@@ -10102,7 +10205,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		return TaskResult{}, err
 	}
 	agentEnv := taskMulticaEnvironment(task, provider, agentName, agentToken, env.MulticaConfigRoot, d.cfg.WorkspacesRoot, d.cfg.ServerBaseURL, d.cfg.HealthPort, slot, taskTempDir)
-	if checkoutMode := repoCheckoutModeFor(provider, runtime.GOOS, d.cfg.SandboxMode); checkoutMode != "" {
+	if checkoutMode := repoCheckoutModeFor(provider, runtime.GOOS, policy.Mode); checkoutMode != "" {
 		agentEnv[repoCheckoutModeEnv] = checkoutMode
 	}
 	if task.AutopilotRunID != "" {
@@ -10189,7 +10292,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	// malicious override of daemon-set values.
 	var agentCustomEnv map[string]string
 	if task.Agent != nil {
-		agentCustomEnv = task.Agent.CustomEnv
+		agentCustomEnv = sanitizeCustomEnvForMode(policy.Mode, task.Agent.CustomEnv)
 	}
 	layerCustomEnvAndHermesHome(agentEnv, agentCustomEnv, env.HermesHome, d.logger)
 	var credentialBoundary *credentialexec.Boundary
@@ -10217,7 +10320,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	// after custom_env so a configured HOME cannot point the run back at the
 	// daemon user's home. A no-op unless MULTICA_SANDBOX_MODE is on or audit.
 	userHome, _ := os.UserHomeDir()
-	homeDone, err := applyRestrictedHome(d.cfg.SandboxMode, homeLayout{
+	homeDone, err := applyRestrictedHome(policy.Mode, homeLayout{
 		RootDir: env.RootDir, UserHome: userHome, Template: d.cfg.SandboxHomeTemplate,
 		Provider: provider, CodexHome: env.CodexHome, CredentialMediated: credentialBoundary != nil,
 	}, agentEnv, taskLog)
@@ -10225,7 +10328,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		return TaskResult{}, fmt.Errorf("prepare restricted home: %w", err)
 	}
 	defer homeDone()
-	runBrk, err := applyRunBroker(d.cfg.SandboxMode, d.isolated(ctx), d.cfg.Broker, d.brokerTokenSource(task), agentEnv, taskLog)
+	runBrk, err := applyRunBroker(policy.Mode, policy.Isolated, d.cfg.Broker, d.brokerTokenSourceForPolicy(task, policy), agentEnv, taskLog)
 	if err != nil {
 		return TaskResult{}, fmt.Errorf("prepare run broker: %w", err)
 	}
@@ -10277,9 +10380,9 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if provider == "codex" {
 		agentEnv["MULTICA_RUN_BINDING_ID"] = ""
 	}
-	taskWarmPool := selectTaskWarmPool(d.warmPool, usesCustomProfileCommand, env.LocalWorktree != nil)
-	codexShellEnv := codexShellEnvForLaunch(provider, d.cfg.SandboxMode, agentEnv, taskWarmPool != nil)
-	if err := configureCodexTaskShellEnvironment(provider, env.CodexHome, agent.BaseEnviron(), codexShellEnv, agentCustomEnv, d.logger); err != nil {
+	taskWarmPool := selectTaskWarmPool(d.warmPool, usesCustomProfileCommand || !policy.AllowWarmPool, env.LocalWorktree != nil)
+	codexShellEnv := codexShellEnvForLaunch(provider, policy.Mode, agentEnv, taskWarmPool != nil)
+	if err := configureCodexTaskShellEnvironment(provider, env.CodexHome, agent.BaseEnvironFor(policy.RestrictedEnv), codexShellEnv, agentCustomEnv, d.logger); err != nil {
 		return TaskResult{}, err
 	}
 	// The overlay is authoritative once built, so nothing on the command line
@@ -10309,7 +10412,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if lookErr != nil {
 		agentExe = entry.Path
 	}
-	runLaunch, err := d.startRunLaunch(runLaunchInput{
+	runLaunch, err := d.startRunLaunchForPolicy(policy, runLaunchInput{
 		Task: task, Provider: provider, WorkDir: env.WorkDir, TempDir: taskTempDir, Env: agentEnv,
 		ManagedClaudeConfigDir: managedClaude.ConfigDir,
 		AgentExe:               agentExe, GuardShimDir: guardShimDir, Broker: runBrk, DaemonExe: selfBin,
@@ -10324,11 +10427,13 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		return TaskResult{}, fmt.Errorf("prepare sandbox launch: %w", err)
 	}
 	defer runLaunch.Close(taskLog)
+	restrictedEnv := policy.RestrictedEnv
 	backendConfig := agent.Config{
 		ExecutablePath:             entry.Path,
 		LaunchPrefix:               profileFixedArgs,
 		CLIVersion:                 resolvedVersion,
 		Env:                        agentEnv,
+		RestrictedEnv:              &restrictedEnv,
 		Logger:                     d.logger,
 		TaskID:                     task.ID,
 		RuntimeID:                  task.RuntimeID,

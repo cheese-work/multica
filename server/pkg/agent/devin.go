@@ -89,7 +89,7 @@ func (b *devinBackend) Execute(ctx context.Context, prompt string, opts ExecOpti
 	cmd.WaitDelay = devinReaderDrainGrace
 	b.cfg.logAgentCommand(cmd, newAgentCommandLogArgs(devinArgs, trustAgentCommandPositional(0, "acp")))
 	cmd.Dir = cwd
-	cmd.Env = buildEnv(b.cfg.Env)
+	cmd.Env = buildEnvForConfig(b.cfg, b.cfg.Env)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
