@@ -572,7 +572,7 @@ func (s *Supervisor) ServeWorkerBudget(ctx context.Context, genID string, epoch 
 }
 
 func (s *Supervisor) handleServiceRequest(genID string, req ServiceRequestPayload) ServiceResponsePayload {
-	if req.Op == ServiceOpEnqueueReport && s.cfg.ServiceHandler != nil {
+	if (req.Op == ServiceOpEnqueueReport || req.Op == ServiceOpEnvironment) && s.cfg.ServiceHandler != nil {
 		return s.cfg.ServiceHandler(genID, req)
 	}
 	if s.budget == nil {

@@ -179,6 +179,7 @@ const (
 	ServiceOpResumeTask    ServiceOp = "resume_task"
 	ServiceOpReleaseTask   ServiceOp = "release_task"
 	ServiceOpEnqueueReport ServiceOp = "enqueue_report"
+	ServiceOpEnvironment   ServiceOp = "environment"
 )
 
 type BudgetTaskSpec struct {
@@ -198,14 +199,15 @@ type ServiceRequestPayload struct {
 }
 
 type ServiceResponsePayload struct {
-	RequestID          string   `json:"request_id"`
-	OK                 bool     `json:"ok"`
-	Error              string   `json:"error,omitempty"`
-	ReservationID      string   `json:"reservation_id,omitempty"`
-	GrantedSlots       int      `json:"granted_slots,omitempty"`
-	MaxNonDMTasks      *int     `json:"max_non_dm_tasks,omitempty"`
-	MaxConcurrentTasks int      `json:"max_concurrent_tasks,omitempty"`
-	AcceptedTaskIDs    []string `json:"accepted_task_ids,omitempty"`
+	RequestID          string          `json:"request_id"`
+	OK                 bool            `json:"ok"`
+	Error              string          `json:"error,omitempty"`
+	Data               json.RawMessage `json:"data,omitempty"`
+	ReservationID      string          `json:"reservation_id,omitempty"`
+	GrantedSlots       int             `json:"granted_slots,omitempty"`
+	MaxNonDMTasks      *int            `json:"max_non_dm_tasks,omitempty"`
+	MaxConcurrentTasks int             `json:"max_concurrent_tasks,omitempty"`
+	AcceptedTaskIDs    []string        `json:"accepted_task_ids,omitempty"`
 }
 
 func WriteEnvelope(w io.Writer, env Envelope) error {

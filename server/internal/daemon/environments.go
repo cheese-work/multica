@@ -456,6 +456,10 @@ func (d *Daemon) environmentStartHandler() http.HandlerFunc {
 			http.Error(w, "invalid request body: "+err.Error(), http.StatusBadRequest)
 			return
 		}
+		if d.cfg.WorkerMode {
+			d.serveSupervisorEnvironment(w, r, supervisorEnvironmentRequest{Task: task, Action: "start", Start: req})
+			return
+		}
 		if req.Dir == "" {
 			req.Dir = task.RootDir
 		}
@@ -490,6 +494,10 @@ func (d *Daemon) environmentStopHandler() http.HandlerFunc {
 			http.Error(w, "invalid request body: "+err.Error(), http.StatusBadRequest)
 			return
 		}
+		if d.cfg.WorkerMode {
+			d.serveSupervisorEnvironment(w, r, supervisorEnvironmentRequest{Task: task, Action: "stop", Stop: req})
+			return
+		}
 		env, err := d.environments.manager.Stop(task, strings.TrimSpace(req.Name))
 		if errors.Is(err, localenv.ErrNotFound) {
 			http.Error(w, fmt.Sprintf("no running environment named %q on this issue", req.Name), http.StatusNotFound)
@@ -508,6 +516,10 @@ func (d *Daemon) environmentListHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		task, ok := d.environmentTask(w, r)
 		if !ok {
+			return
+		}
+		if d.cfg.WorkerMode {
+			d.serveSupervisorEnvironment(w, r, supervisorEnvironmentRequest{Task: task, Action: "list"})
 			return
 		}
 		envs := d.environments.manager.List(task)
