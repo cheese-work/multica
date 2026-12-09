@@ -4,6 +4,9 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/multica-ai/multica/server/internal/testutil"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 func steerCount(t *testing.T, taskID string) int {
@@ -74,5 +77,45 @@ func TestOpenCycleSteersRunningTurns(t *testing.T) {
 	}
 	if got := steerCount(t, f.taskID); got != 1 {
 		t.Fatalf("steering messages after drain = %d, want 1", got)
+	}
+}
+
+func TestSteerMachineGracefulStopTwoTasksOnOneIssue(t *testing.T) {
+	// Two running turns on the same issue must both be steered, with one
+	// shared system comment (the per-issue insert must not cross-join).
+	f := newSupplementFixture(t, "claude", "running", true)
+	m := machineOf(t, f, "steer-drain-5")
+	dbfx.Cleanup(t, `DELETE FROM comment WHERE issue_id = $1 AND author_type = 'system'`, f.issueID)
+
+	second := dbfx.Task(t, f.agentID, testutil.Cols{
+		"issue_id":           f.issueID,
+		"runtime_id":         f.runtimeID,
+		"trigger_comment_id": f.triggerID,
+		"status":             "running",
+		"started_at":         testutil.Raw("now()"),
+	})
+	dbfx.Exec(t, `
+		INSERT INTO task_supplement_capability (task_id, workspace_id, issue_id, capability)
+		VALUES ($1, $2, $3, $4)
+	`, second, testWorkspaceID, f.issueID, protocol.DaemonCapabilityTaskSupplementV1)
+	dbfx.Cleanup(t, `DELETE FROM task_supplement_capability WHERE task_id = $1`, second)
+	dbfx.Cleanup(t, `DELETE FROM task_supplement WHERE task_id = $1`, second)
+
+	if n := testHandler.SteerMachineGracefulStop(context.Background(), m.OwnerID, m.DaemonID, "draining"); n != 2 {
+		t.Fatalf("steered %d turns, want 2", n)
+	}
+	if got := steerCount(t, f.taskID); got != 1 {
+		t.Fatalf("first task steering messages = %d, want 1", got)
+	}
+	if got := steerCount(t, second); got != 1 {
+		t.Fatalf("second task steering messages = %d, want 1", got)
+	}
+	var comments int
+	if err := testPool.QueryRow(context.Background(),
+		`SELECT count(*) FROM comment WHERE issue_id = $1 AND author_type = 'system'`, f.issueID).Scan(&comments); err != nil {
+		t.Fatal(err)
+	}
+	if comments != 1 {
+		t.Fatalf("system comments on issue = %d, want 1 shared", comments)
 	}
 }
