@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/multica-ai/multica/server/internal/decisionaction"
+	"github.com/multica-ai/multica/server/pkg/skillbundle"
 )
 
 const (
@@ -597,6 +599,223 @@ func TestProposeConfigBatchDeleteRefusesBadManifestAndNonDeletion(t *testing.T) 
 			*seen = nil
 			m := writeInput(t, tc.manifest)
 			args := []string{"config.batch_delete"}
+			if name == "unexpected positional target before http" {
+				args = append(args, proposeAgentID)
+			}
+			_, err := propose(t, map[string]string{"file": m, "dry-run": "true"}, args...)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want %q", err, tc.wantErr)
+			}
+			if len(*seen) != tc.wantHTTP {
+				t.Fatalf("HTTP requests = %d (%v), want %d", len(*seen), *seen, tc.wantHTTP)
+			}
+		})
+	}
+}
+
+func testSkillBundleHash(id, name, desc, content string, files []skillbundle.File) string {
+	return skillbundle.BuildManifest(skillbundle.Skill{
+		ID:          id,
+		Source:      skillbundle.SourceWorkspace,
+		Name:        name,
+		Description: desc,
+		Content:     content,
+		Files:       files,
+	}).Hash
+}
+
+func TestProposeAgentSkillsTrimBatchWritesMultiTargetAction(t *testing.T) {
+	wsID := "44444444-4444-4444-8444-444444444444"
+	agentB := "11111111-1111-4111-8111-111111111112"
+	agentA := "11111111-1111-4111-8111-111111111111"
+	skill1 := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1"
+	skill2 := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2"
+	skill3 := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3"
+
+	skill1Files := []skillbundle.File{{Path: "refs/a.md", Content: "alpha"}}
+	m1 := testSkillBundleHash(skill1, "alpha", "d1", "c1", skill1Files)
+	m2 := testSkillBundleHash(skill2, "beta", "d2", "c2", nil)
+	m3 := testSkillBundleHash(skill3, "gamma", "d3", "c3", nil)
+
+	seen := proposeServer(t, map[string]any{
+		"/api/agents/" + agentA + "/skills": []map[string]any{
+			{"id": skill2, "name": "beta", "description": "d2", "enabled": true},
+			{"id": skill1, "name": "alpha", "description": "d1", "enabled": true},
+			{"id": skill3, "name": "gamma", "description": "d3", "enabled": false},
+		},
+		"/api/agents/" + agentB + "/skills": []map[string]any{
+			{"id": skill2, "name": "beta", "description": "d2", "enabled": true},
+			{"id": skill3, "name": "gamma", "description": "d3", "enabled": true},
+		},
+		"/api/skills/" + skill1: map[string]any{
+			"id": skill1, "name": "alpha", "description": "d1", "content": "c1",
+			"files": []map[string]any{{"path": "refs/a.md", "content": "alpha"}},
+		},
+		"/api/skills/" + skill2: map[string]any{
+			"id": skill2, "name": "beta", "description": "d2", "content": "c2", "files": []any{},
+		},
+		"/api/skills/" + skill3: map[string]any{
+			"id": skill3, "name": "gamma", "description": "d3", "content": "c3", "files": []any{},
+		},
+	})
+	t.Setenv("MULTICA_WORKSPACE_ID", wsID)
+
+	baseA := sha("skill-set/v1\n" + skill1 + ":true:" + m1 + "\n" + skill2 + ":true:" + m2 + "\n" + skill3 + ":false:" + m3 + "\n")
+	afterA := sha("skill-set/v1\n" + skill1 + ":true:" + m1 + "\n")
+	baseB := sha("skill-set/v1\n" + skill2 + ":true:" + m2 + "\n" + skill3 + ":true:" + m3 + "\n")
+	afterB := sha("skill-set/v1\n")
+
+	manifest := writeInput(t, fmt.Sprintf(`[
+		{"agent_id": %q, "skill_ids": [], "base_sha256": %q},
+		{"agent_id": %q, "skill_ids": [%q, %q]}
+	]`, agentB, baseB, agentA, skill1, skill1))
+	out := filepath.Join(t.TempDir(), "trim-action.json")
+	stdout, err := propose(t, map[string]string{"file": manifest, "out": out}, "agent.skills_trim_batch")
+	if err != nil {
+		t.Fatalf("propose agent.skills_trim_batch: %v", err)
+	}
+	action := readAction(t, out)
+	if action.Type != decisionaction.AgentSkillsTrimBatch || action.Version != 1 {
+		t.Fatalf("action = %+v", action)
+	}
+	rawParams, _ := json.Marshal(action.Params)
+	norm, err := decisionaction.Normalize(decisionaction.Request{Type: action.Type, Version: action.Version, Params: rawParams})
+	if err != nil {
+		t.Fatalf("emitted action fails decisionaction.Normalize: %v", err)
+	}
+	var params decisionaction.AgentSkillsTrimBatchParams
+	if err := json.Unmarshal(norm.Params, &params); err != nil {
+		t.Fatal(err)
+	}
+	if params.WorkspaceID != wsID || len(params.Targets) != 2 {
+		t.Fatalf("params = %+v", params)
+	}
+	if params.Targets[0].AgentID != agentA || params.Targets[0].BaseSHA256 != baseA || params.Targets[0].AfterSHA256 != afterA {
+		t.Fatalf("target[0] = %+v, want %s/%s", params.Targets[0], baseA, afterA)
+	}
+	if params.Targets[1].AgentID != agentB || params.Targets[1].BaseSHA256 != baseB || params.Targets[1].AfterSHA256 != afterB {
+		t.Fatalf("target[1] = %+v, want %s/%s", params.Targets[1], baseB, afterB)
+	}
+	if !strings.Contains(stdout, params.BaseSHA256) || !strings.Contains(stdout, params.AfterSHA256) {
+		t.Fatalf("stdout lacks aggregate digests:\n%s", stdout)
+	}
+	// Each unique skill should be fetched once (3 skills + 2 agents = 5 GETs).
+	if len(*seen) != 5 {
+		t.Fatalf("HTTP GET count = %d (%v), want 5 (deduped skill fetches)", len(*seen), *seen)
+	}
+}
+
+func TestProposeAgentSkillsTrimBatchSupportsMaxTargets(t *testing.T) {
+	wsID := "44444444-4444-4444-8444-444444444444"
+	skill1 := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1"
+	skill2 := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2"
+	routes := map[string]any{
+		"/api/skills/" + skill1: map[string]any{"id": skill1, "name": "s1", "description": "d1", "content": "c1", "files": []any{}},
+		"/api/skills/" + skill2: map[string]any{"id": skill2, "name": "s2", "description": "d2", "content": "c2", "files": []any{}},
+	}
+	manifestItems := make([]map[string]any, decisionaction.MaxAgentSkillsTrimTargets)
+	for i := range manifestItems {
+		agentID := fmt.Sprintf("11111111-1111-4111-8111-%012d", i+1)
+		routes["/api/agents/"+agentID+"/skills"] = []map[string]any{
+			{"id": skill1, "name": "s1", "description": "d1", "enabled": true},
+			{"id": skill2, "name": "s2", "description": "d2", "enabled": true},
+		}
+		manifestItems[i] = map[string]any{"agent_id": agentID, "skill_ids": []string{skill1}}
+	}
+	proposeServer(t, routes)
+	t.Setenv("MULTICA_WORKSPACE_ID", wsID)
+	raw, _ := json.Marshal(manifestItems)
+	out := filepath.Join(t.TempDir(), "trim-25.json")
+	if _, err := propose(t, map[string]string{"file": writeInput(t, string(raw)), "out": out}, "agent.skills_trim_batch"); err != nil {
+		t.Fatalf("propose 25 targets: %v", err)
+	}
+	action := readAction(t, out)
+	var targets []decisionaction.AgentSkillsTrimBatchTarget
+	if err := json.Unmarshal(action.Params["targets"], &targets); err != nil || len(targets) != decisionaction.MaxAgentSkillsTrimTargets {
+		t.Fatalf("targets len = %d (err=%v), want 25", len(targets), err)
+	}
+}
+
+func TestProposeAgentSkillsTrimBatchRefusesBadManifestDriftAndNonSubset(t *testing.T) {
+	wsID := "44444444-4444-4444-8444-444444444444"
+	skill1 := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1"
+	skill2 := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2"
+	skill3 := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3"
+	seen := proposeServer(t, map[string]any{
+		"/api/agents/" + proposeAgentID + "/skills": []map[string]any{
+			{"id": skill1, "name": "s1", "description": "d1", "enabled": true},
+			{"id": skill2, "name": "s2", "description": "d2", "enabled": false},
+		},
+		"/api/skills/" + skill1: map[string]any{"id": skill1, "name": "s1", "description": "d1", "content": "c1", "files": []any{}},
+		"/api/skills/" + skill2: map[string]any{"id": skill2, "name": "s2", "description": "d2", "content": "c2", "files": []any{}},
+	})
+	t.Setenv("MULTICA_WORKSPACE_ID", wsID)
+
+	tooMany := make([]string, decisionaction.MaxAgentSkillsTrimTargets+1)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf(`{"agent_id":"11111111-1111-4111-8111-%012d","skill_ids":[]}`, i+1)
+	}
+
+	for name, tc := range map[string]struct {
+		manifest string
+		wantHTTP int
+		wantErr  string
+	}{
+		"empty manifest before http": {
+			manifest: `[]`,
+			wantHTTP: 0,
+			wantErr:  "1 to 25",
+		},
+		"26 targets before http": {
+			manifest: `[` + strings.Join(tooMany, ",") + `]`,
+			wantHTTP: 0,
+			wantErr:  "1 to 25",
+		},
+		"duplicate agent before http": {
+			manifest: `[{"agent_id":"` + proposeAgentID + `","skill_ids":[]},{"agent_id":"` + proposeAgentID + `","skill_ids":[]}]`,
+			wantHTTP: 0,
+			wantErr:  "duplicate",
+		},
+		"null skill_ids before http": {
+			manifest: `[{"agent_id":"` + proposeAgentID + `"}]`,
+			wantHTTP: 0,
+			wantErr:  "skill_ids",
+		},
+		"unknown field before http": {
+			manifest: `[{"agent_id":"` + proposeAgentID + `","skill_ids":[],"extra":1}]`,
+			wantHTTP: 0,
+			wantErr:  "JSON array",
+		},
+		"unexpected positional target before http": {
+			manifest: `[{"agent_id":"` + proposeAgentID + `","skill_ids":[]}]`,
+			wantHTTP: 0,
+			wantErr:  "target id",
+		},
+		"adding unassigned skill rejected": {
+			manifest: `[{"agent_id":"` + proposeAgentID + `","skill_ids":["` + skill3 + `"]}]`,
+			wantHTTP: 1,
+			wantErr:  "not_subset_only",
+		},
+		"re-enabling disabled skill rejected": {
+			manifest: `[{"agent_id":"` + proposeAgentID + `","skill_ids":["` + skill1 + `","` + skill2 + `"]}]`,
+			wantHTTP: 1,
+			wantErr:  "not_subset_only",
+		},
+		"ineffective no-op trim rejected": {
+			manifest: `[{"agent_id":"` + proposeAgentID + `","skill_ids":["` + skill1 + `"]}]`,
+			wantHTTP: 1,
+			wantErr:  "not_subset_only",
+		},
+		"drifted base_sha256 rejected": {
+			manifest: `[{"agent_id":"` + proposeAgentID + `","skill_ids":[],"base_sha256":"` + strings.Repeat("0", 64) + `"}]`,
+			wantHTTP: 3,
+			wantErr:  "precondition_drift",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			*seen = nil
+			m := writeInput(t, tc.manifest)
+			args := []string{"agent.skills_trim_batch"}
 			if name == "unexpected positional target before http" {
 				args = append(args, proposeAgentID)
 			}

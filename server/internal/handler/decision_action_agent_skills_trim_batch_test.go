@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/decisionaction"
 	"github.com/multica-ai/multica/server/internal/events"
+	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
@@ -513,5 +516,197 @@ func TestAgentSkillsTrimBatchNonOwnerDeclineExpiryAndVisibility(test *testing.T)
 		if card := req.action.cardAction(test); card == nil || card.ConfigChange != nil {
 			test.Fatalf("expected card preview withheld for private target agent, got %+v", card)
 		}
+	})
+}
+
+func TestAgentSkillsTrimBatchProposalToPasskeyFlow(test *testing.T) {
+	useProposalGuard(test)
+
+	proposeViaAPI := func(s trimBatchScenario, afterByAgent [][]int, recipient string, wantStatus int) (proposalView, pendingAction) {
+		test.Helper()
+		dbfx.Cleanup(test, `DELETE FROM decision_action WHERE requested_by_agent_id = $1`, s.fixture.agentID)
+		params := s.paramsFor(test, afterByAgent)
+		body := map[string]any{
+			"issue_id":    s.fixture.issueID,
+			"action_type": decisionaction.AgentSkillsTrimBatch,
+			"version":     1,
+			"for":         recipient,
+			"params":      params,
+			"reason":      "trim excess skills",
+		}
+		var view proposalView
+		req := s.fixture.proposeRequest(body)
+		testutil.Call(test, testHandler.ProposeDecisionAction, req).Want(wantStatus).JSON(&view)
+		if wantStatus != http.StatusCreated {
+			return view, pendingAction{}
+		}
+		var actionID string
+		dbfx.QueryRow(test, `SELECT id::text FROM decision_action WHERE decision_request_id = $1`, view.ID).Scan(&actionID)
+		dbfx.Cleanup(test, `DELETE FROM decision_answer WHERE decision_request_id = $1`, view.ID)
+		return view, pendingAction{s.fixture, view.ID, actionID}
+	}
+
+	test.Run("proposal produces owner passkey card with full preview and commits atomically", func(test *testing.T) {
+		s := newTrimBatchScenario(test, 2)
+		s.setAgentSkills(test, 0, []int{0, 1, 2}, []int{3})
+		s.setAgentSkills(test, 1, []int{1, 2}, nil)
+		view, act := proposeViaAPI(s, [][]int{{0, 2}, {2}}, s.fixture.humanID, http.StatusCreated)
+		if view.Action == nil || view.Action.ActionType != decisionaction.AgentSkillsTrimBatch {
+			test.Fatalf("unexpected proposal view: %+v", view)
+		}
+		if !strings.Contains(view.Ask, "**Before → after**") || !strings.Contains(view.Ask, "```diff\n") {
+			test.Fatalf("proposal ask lacks diff preview:\n%s", view.Ask)
+		}
+
+		card := act.cardAction(test)
+		if card == nil || !card.OwnerOnly || card.ConfigChange == nil {
+			test.Fatalf("expected owner-only config change card, got %+v", card)
+		}
+		cc := card.ConfigChange
+		if cc.Field != decisionaction.AgentSkillsTrimBatchField || cc.DiffKind != "lines" {
+			test.Fatalf("unexpected card field/diff_kind: %+v", cc)
+		}
+		if cc.Meta["target_count"] != float64(2) || cc.Meta["skills_before"] != float64(5) || cc.Meta["skills_after"] != float64(3) {
+			test.Fatalf("unexpected card counts in meta: %+v", cc.Meta)
+		}
+		afterLines, ok := cc.After.([]any)
+		if !ok || len(afterLines) == 0 {
+			test.Fatalf("expected after lines in generic viewer payload, got %#v", cc.After)
+		}
+		// Every target's retained skills, counts and per-target/aggregate digests must appear.
+		var diffText strings.Builder
+		for _, h := range cc.Diff {
+			for _, l := range h.Lines {
+				diffText.WriteString(l)
+				diffText.WriteByte('\n')
+			}
+		}
+		var afterText strings.Builder
+		for _, l := range afterLines {
+			afterText.WriteString(fmt.Sprint(l))
+			afterText.WriteByte('\n')
+		}
+		for _, want := range []string{s.agents[0], s.agents[1], s.skills[0], s.skills[2], "enabled: 2 | digest:", "enabled: 1 | digest:"} {
+			if !strings.Contains(afterText.String(), want) {
+				test.Fatalf("after preview missing %q:\n%s", want, afterText.String())
+			}
+		}
+		if !strings.Contains(diffText.String(), "-"+fmt.Sprintf("%s", "")) || !strings.Contains(diffText.String(), s.skills[1]) {
+			test.Fatalf("diff preview missing removed skill %s:\n%s", s.skills[1], diffText.String())
+		}
+		params := s.paramsFor(test, [][]int{{0, 2}, {2}})
+		if cc.BeforeSHA256 != params["base_sha256"] || cc.AfterSHA256 != params["after_sha256"] {
+			test.Fatalf("card aggregate digests %s/%s != %s/%s", cc.BeforeSHA256, cc.AfterSHA256, params["base_sha256"], params["after_sha256"])
+		}
+
+		var mu sync.Mutex
+		var published []string
+		testHandler.Bus.Subscribe(protocol.EventAgentStatus, func(event events.Event) {
+			raw, _ := json.Marshal(event.Payload)
+			var payload struct {
+				AgentID string `json:"agent_id"`
+			}
+			_ = json.Unmarshal(raw, &payload)
+			if payload.AgentID == s.agents[0] || payload.AgentID == s.agents[1] {
+				mu.Lock()
+				published = append(published, payload.AgentID)
+				mu.Unlock()
+			}
+		})
+
+		device, _ := act.enrollPasskey(test)
+		makeApproverOwner(test, act, "owner")
+		h := passkeyHandler(test)
+		var previewSHA string
+		dbfx.QueryRow(test, `SELECT preconditions->>'preview_sha256' FROM decision_action WHERE id = $1`, act.actionID).Scan(&previewSHA)
+		claim := act.claim(test, map[string]string{})
+		claim["preview_sha256"] = previewSHA
+		claim["assertion"] = act.assertion(test, device, act.issue(test, h), passkeyStart+1)
+		act.approve(test, h, claim, http.StatusOK)
+
+		s.wantLiveMap(test, 0, []int{0, 2}, nil)
+		s.wantLiveMap(test, 1, []int{2}, nil)
+		if n := act.activityCount(test, "config_change_applied"); n != 1 {
+			test.Fatalf("config_change_applied rows = %d, want 1", n)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(published) != 2 {
+			test.Fatalf("published agent:status count = %d, want 2", len(published))
+		}
+	})
+
+	test.Run("max 25 targets fit in one proposal and passkey execution", func(test *testing.T) {
+		s := newTrimBatchScenario(test, decisionaction.MaxAgentSkillsTrimTargets)
+		after := make([][]int, decisionaction.MaxAgentSkillsTrimTargets)
+		for i := range after {
+			s.setAgentSkills(test, i, []int{0, 1, 2}, nil)
+			after[i] = []int{0, 2}
+		}
+		_, act := proposeViaAPI(s, after, s.fixture.humanID, http.StatusCreated)
+		card := act.cardAction(test)
+		if card == nil || card.ConfigChange == nil || card.ConfigChange.Meta["target_count"] != float64(25) {
+			test.Fatalf("expected 25-target card preview, got %+v", card)
+		}
+		device, _ := act.enrollPasskey(test)
+		makeApproverOwner(test, act, "owner")
+		h := passkeyHandler(test)
+		var previewSHA string
+		dbfx.QueryRow(test, `SELECT preconditions->>'preview_sha256' FROM decision_action WHERE id = $1`, act.actionID).Scan(&previewSHA)
+		claim := act.claim(test, map[string]string{})
+		claim["preview_sha256"] = previewSHA
+		claim["assertion"] = act.assertion(test, device, act.issue(test, h), passkeyStart+1)
+		act.approve(test, h, claim, http.StatusOK)
+		for i := range after {
+			s.wantLiveMap(test, i, []int{0, 2}, nil)
+		}
+	})
+
+	test.Run("decline expiry non-owner wrong-recipient and hidden-target visibility refused", func(test *testing.T) {
+		s := newTrimBatchScenario(test, 2)
+		s.setAgentSkills(test, 0, []int{0, 1}, nil)
+		s.setAgentSkills(test, 1, []int{1, 2}, nil)
+
+		// Wrong/non-owner recipient cannot be proposed to.
+		nonOwner := dbfx.User(test, "non-owner", "nonowner-"+uuid.NewString()[:8]+"@test.invalid")
+		dbfx.Insert(test, "member", testutil.Cols{"workspace_id": testWorkspaceID, "user_id": nonOwner, "role": "member"})
+		dbfx.Cleanup(test, `DELETE FROM member WHERE workspace_id = $1 AND user_id = $2`, testWorkspaceID, nonOwner)
+		proposeViaAPI(s, [][]int{{0}, {2}}, nonOwner, http.StatusForbidden)
+		s.wantLiveMap(test, 0, []int{0, 1}, nil)
+		s.wantLiveMap(test, 1, []int{1, 2}, nil)
+
+		// Decline does nothing.
+		_, declAct := proposeViaAPI(s, [][]int{{0}, {2}}, s.fixture.humanID, http.StatusCreated)
+		declAct.reject(test, withVerifier(acceptingVerifier), http.StatusOK)
+		s.wantLiveMap(test, 0, []int{0, 1}, nil)
+		s.wantLiveMap(test, 1, []int{1, 2}, nil)
+
+		// Hidden target agent withholds card preview and proposal diff; non-owner approval refused; expiry does nothing.
+		dbfx.Exec(test, `UPDATE agent SET owner_id = $2, permission_mode = 'private' WHERE id = $1`, s.agents[1], testUserID)
+		otherOwner := dbfx.User(test, "other-owner", "owner2-"+uuid.NewString()[:8]+"@test.invalid")
+		dbfx.Insert(test, "member", testutil.Cols{"workspace_id": testWorkspaceID, "user_id": otherOwner, "role": "admin"})
+		dbfx.Cleanup(test, `DELETE FROM member WHERE workspace_id = $1 AND user_id = $2`, testWorkspaceID, otherOwner)
+		// Hidden agent makes recipient fail preview visibility; restore owner role on humanID after check.
+		dbfx.Exec(test, `UPDATE member SET role = 'member' WHERE workspace_id = $1 AND user_id = $2`, testWorkspaceID, s.fixture.humanID)
+		_, _ = proposeViaAPI(s, [][]int{{0}, {2}}, s.fixture.humanID, http.StatusForbidden)
+		dbfx.Exec(test, `UPDATE member SET role = 'owner' WHERE workspace_id = $1 AND user_id = $2`, testWorkspaceID, s.fixture.humanID)
+		hiddenView, hiddenAct := proposeViaAPI(s, [][]int{{0}, {2}}, s.fixture.humanID, http.StatusCreated)
+		dbfx.Exec(test, `UPDATE member SET role = 'member' WHERE workspace_id = $1 AND user_id = $2`, testWorkspaceID, s.fixture.humanID)
+		if card := hiddenAct.cardAction(test); card == nil || card.ConfigChange != nil {
+			test.Fatalf("expected card preview withheld when target agent hidden from recipient, got %+v", card)
+		}
+		var previewSHA string
+		dbfx.QueryRow(test, `SELECT preconditions->>'preview_sha256' FROM decision_action WHERE id = $1`, hiddenAct.actionID).Scan(&previewSHA)
+		claim := hiddenAct.claim(test, map[string]string{})
+		claim["preview_sha256"] = previewSHA
+		mustContain(test, hiddenAct.approve(test, withVerifier(acceptingVerifier), claim, http.StatusForbidden), "class_needs_owner")
+
+		dbfx.Exec(test, `UPDATE member SET role = 'owner' WHERE workspace_id = $1 AND user_id = $2`, testWorkspaceID, s.fixture.humanID)
+		dbfx.Exec(test, `UPDATE decision_action SET expires_at = clock_timestamp() - interval '1 minute' WHERE id = $1`, hiddenAct.actionID)
+		mustContain(test, hiddenAct.approve(test, withVerifier(acceptingVerifier), claim, http.StatusConflict), "expired")
+		s.wantLiveMap(test, 0, []int{0, 1}, nil)
+		s.wantLiveMap(test, 1, []int{1, 2}, nil)
+		_ = hiddenView
+		_ = slices.Clone([]string{})
 	})
 }
