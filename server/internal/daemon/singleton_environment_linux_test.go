@@ -140,11 +140,16 @@ func TestSingletonEnvironmentAcrossWorkerExit(t *testing.T) {
 	if restarted.Status != http.StatusOK || restarted.Body.Environment == nil || restarted.Body.Environment.ExpiresAt == nil {
 		t.Fatalf("restart: %+v", restarted)
 	}
+	// Run the owner loop, just as the long-lived supervisor must. Expiry must
+	// happen without a worker or the test driving the manager's Tick.
+	serviceCtx, stopService := context.WithCancel(context.Background())
+	serviceDone := make(chan struct{})
+	go func() { defer close(serviceDone); service.run(serviceCtx) }()
+	defer func() { stopService(); <-serviceDone }()
 	if delay := time.Until(*restarted.Body.Environment.ExpiresAt) + 100*time.Millisecond; delay > 0 {
 		time.Sleep(delay)
 	}
-	service.manager.Tick()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(environmentTickInterval + 10*time.Second)
 	for {
 		expired := call("new", "list", "mat_valid")
 		for _, env := range expired.Body.Environments {
