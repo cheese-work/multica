@@ -999,13 +999,6 @@ func TestWorkflowFailoverSelector_BaselineReviewPreservedOnMissingPREvidenceWhen
 		t.Fatal(err)
 	}
 
-	failedFetchSnap, err := CaptureExternalPREvidence(ctx, q, f.workspaceID, f.issueID, func(context.Context, int64, string, string, int32) ([]reviewindependence.PRCommit, error) {
-		return nil, errors.New("github outage")
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	baseReviewIn := func(agentID pgtype.UUID, snap *ExternalPREvidenceSnapshot) FailoverSelectInput {
 		in := f.baseInput(agentID)
 		in.Step = "agent_review"
@@ -1045,7 +1038,7 @@ func TestWorkflowFailoverSelector_BaselineReviewPreservedOnMissingPREvidenceWhen
 
 	// Capture failed fetch after review_independence is set so CommitsAvailable=false is exercised.
 	setCfg(false)
-	failedFetchSnap, err = CaptureExternalPREvidence(ctx, q, f.workspaceID, f.issueID, func(context.Context, int64, string, string, int32) ([]reviewindependence.PRCommit, error) {
+	failedFetchSnap, err := CaptureExternalPREvidence(ctx, q, f.workspaceID, f.issueID, func(context.Context, int64, string, string, int32) ([]reviewindependence.PRCommit, error) {
 		return nil, errors.New("github outage")
 	})
 	if err != nil {
