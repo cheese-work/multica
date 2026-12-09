@@ -302,3 +302,88 @@ func TestMintRefusesAnAppJWTSignedByAnotherKey(t *testing.T) {
 		t.Error("a refused request must not mint")
 	}
 }
+
+func TestTLSSmartHTTPBackendRequiresAuthAndTrustsTestCA(t *testing.T) {
+	gitBin := "git"
+	if _, err := os.Stat("/usr/bin/git"); err == nil {
+		gitBin = "/usr/bin/git"
+	}
+	root := t.TempDir()
+	bare := NewBareRepo(t, root, "o/r")
+	work := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command(gitBin, append([]string{"-C", work}, args...)...)
+		cmd.Env = []string{
+			"PATH=/usr/bin:/bin",
+			"HOME=" + work,
+			"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@test.com",
+			"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@test.com",
+			"GIT_TERMINAL_PROMPT=0",
+		}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(work, "README.md"), []byte("tls-seed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "README.md")
+	runGit("commit", "-m", "seed")
+	runGit("push", bare, "main")
+
+	g := NewGitHub(t, GitHubOptions{TLS: true, Repos: map[string]int64{"o/r": repoID}, Remote: root})
+	if !strings.HasPrefix(g.URL, "https://") || g.CAPEM == "" || g.CAFile == "" || g.HTTPClient == nil {
+		t.Fatalf("TLS gatesuite missing fields: URL=%q CAPEM=%d CAFile=%q HTTPClient=%v", g.URL, len(g.CAPEM), g.CAFile, g.HTTPClient)
+	}
+
+	// Default client without test CA must reject the TLS cert.
+	if _, err := http.DefaultClient.Get(g.URL + "/repos/o/r/pulls/1"); err == nil {
+		t.Fatal("default client unexpectedly trusted test-only CA")
+	}
+
+	// Unauthenticated git ls-remote with test CA must fail 401.
+	noAuthCmd := exec.Command("git", "ls-remote", g.GitURL("o/r"))
+	noAuthCmd.Env = append(os.Environ(), "GIT_SSL_CAINFO="+g.CAFile, "GIT_TERMINAL_PROMPT=0")
+	if out, err := noAuthCmd.CombinedOutput(); err == nil {
+		t.Fatalf("unauthenticated TLS git ls-remote succeeded unexpectedly:\n%s", out)
+	}
+
+	// Mint token using g.HTTPClient and clone via real git http-backend over TLS.
+	jwtStr, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.RegisteredClaims{
+		Issuer: g.AppID, ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Minute)),
+	}).SignedString(g.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]any{"repository_ids": []int64{repoID}, "permissions": Perms{"contents": "read", "metadata": "read"}})
+	req, _ := http.NewRequest("POST", fmt.Sprintf("%s/app/installations/%d/access_tokens", g.URL, g.InstallationID), bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+jwtStr)
+	resp, err := g.HTTPClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("TLS mint status %d", resp.StatusCode)
+	}
+
+	dest := filepath.Join(t.TempDir(), "clone")
+	authCmd := exec.Command("git", "-c", "http.extraHeader=Authorization: Bearer "+g.Token(1), "clone", g.GitURL("o/r"), dest)
+	authCmd.Env = append(os.Environ(), "GIT_SSL_CAINFO="+g.CAFile, "GIT_TERMINAL_PROMPT=0")
+	if out, err := authCmd.CombinedOutput(); err != nil {
+		t.Fatalf("authenticated TLS clone failed: %v\n%s", err, out)
+	}
+	revokeReq, _ := http.NewRequest("DELETE", g.URL+"/installation/token", nil)
+	revokeReq.Header.Set("Authorization", "Bearer "+g.Token(1))
+	revokeResp, err := g.HTTPClient.Do(revokeReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revokeResp.Body.Close()
+	if revokeResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("TLS revoke status %d", revokeResp.StatusCode)
+	}
+	g.AssertClean(t, repoID, Perms{"contents": "read", "metadata": "read"})
+}

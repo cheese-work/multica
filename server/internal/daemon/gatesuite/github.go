@@ -6,18 +6,27 @@ package gatesuite
 
 import (
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -41,6 +50,7 @@ var (
 type GitHubOptions struct {
 	Repos  map[string]int64 // "owner/name" to numeric repository ID
 	Remote string           // root of the bare repositories, <root>/<owner>/<name>.git; empty: no git endpoint
+	TLS    bool             // serve over HTTPS with a test-only CA certificate
 }
 
 // Mint is one installation-token request as GitHub received it. The token
@@ -65,6 +75,9 @@ type GitHub struct {
 	AppID          string
 	InstallationID int64
 	Key            *rsa.PrivateKey
+	CAPEM          string       // populated when GitHubOptions.TLS is true
+	CAFile         string       // path to test CA bundle when GitHubOptions.TLS is true
+	HTTPClient     *http.Client // trusts test CA when GitHubOptions.TLS is true
 
 	repos map[string]int64
 	mu    sync.Mutex
@@ -94,10 +107,83 @@ func NewGitHub(t testing.TB, o GitHubOptions) *GitHub {
 			}
 		})
 	}
-	srv := httptest.NewServer(mux)
+	var srv *httptest.Server
+	if o.TLS {
+		cert, certPEM := newTestTLSCA(t)
+		caFile := writeTestCABundle(t, certPEM)
+		pool, _ := x509.SystemCertPool()
+		if pool == nil {
+			pool = x509.NewCertPool()
+		}
+		if !pool.AppendCertsFromPEM([]byte(certPEM)) {
+			t.Fatal("append test CA cert failed")
+		}
+		g.CAPEM = certPEM
+		g.CAFile = caFile
+		g.HTTPClient = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}
+		srv = httptest.NewUnstartedServer(mux)
+		srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+		srv.StartTLS()
+	} else {
+		srv = httptest.NewServer(mux)
+		g.HTTPClient = srv.Client()
+	}
 	t.Cleanup(srv.Close)
 	g.URL = srv.URL
 	return g
+}
+
+func newTestTLSCA(t testing.TB) (tls.Certificate, string) {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "gatesuite-test-ca"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:              []string{"localhost", "localhost.localdomain"},
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1"), net.IPv6loopback},
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyDER, err := x509.MarshalECPrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert, string(certPEM)
+}
+
+func writeTestCABundle(t testing.TB, certPEM string) string {
+	t.Helper()
+	var buf []byte
+	for _, p := range []string{"/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/cert.pem", "/etc/pki/tls/certs/ca-bundle.crt"} {
+		if b, err := os.ReadFile(p); err == nil {
+			buf = append(buf, b...)
+			buf = append(buf, '\n')
+			break
+		}
+	}
+	buf = append(buf, certPEM...)
+	caFile := filepath.Join(t.TempDir(), "gatesuite-ca.pem")
+	if err := os.WriteFile(caFile, buf, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return caFile
 }
 
 var (
@@ -120,6 +206,9 @@ func appKey(t testing.TB) *rsa.PrivateKey {
 func NewBareRepo(t testing.TB, root, repo string) string {
 	t.Helper()
 	dir := filepath.Join(root, repo+".git")
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		t.Fatalf("mkdir bare repo parent: %v", err)
+	}
 	if out, err := exec.Command("git", "init", "--bare", "-b", "main", dir).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v: %s", err, out)
 	}

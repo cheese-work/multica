@@ -216,6 +216,10 @@ cd ~/.multica/cursor-mcp-auth/<agent-id>/user-login/workdir && CURSOR_DATA_DIR=~
 
 快取在三個條件同時滿足時刪除：已經沒有工作區或專案引用這個倉庫，沒有剩餘 worktree，並且 30 天內沒有執行從它檢出。之後需要時會重新克隆。清理刪掉過期的 AI 代理分支後，守護程序會在沒有執行執行時對快取執行 `git reflog expire --expire=30.days --all` 和 `git gc --prune=30.days`。
 
+當守護程序啟用服務端簽發的 GitHub 權杖（`MULTICA_BROKER_CONFIG` 中 `"token_source": "server"` 且服務端設定 `MULTICA_GITHUB_TOKEN_SOURCE=on`）時，快取的遠端克隆、拉取、遠端清理以及隔離檢出的源站回退操作都必須繫結執行中的任務，並使用單次操作作用域的唯讀權杖（`contents:read`、`metadata:read`）進行認證，在 Git 指令完成後立即吊銷。服務端模式對**公開與私有倉庫皆採故障關閉（fail-closed）策略**：若倉庫缺少 `MULTICA_BROKER_CONFIG` 中 `repo_ids["owner/repo"]` 的正整數對應，或工作區未連線相符的 GitHub App 安裝，操作會在任何匿名 Git 呼叫、credential helper/PAT/本機私鑰回退或快取更新前明確失敗並報錯（例如 `no GitHub repository ID configured for ...` 或 `mint_stage=repo_not_configured`）。現有的有效本機快取會完整保留（僅本機快取／陳舊恢復路徑不存取網路），而無任務上下文的背景同步會略過網路操作。若要補齊缺少的倉庫對應，請在 `MULTICA_BROKER_CONFIG` 指向的 JSON 檔案之 `repo_ids` 中加入 `"owner/repo": <數字倉庫 ID>`，確認工作區在 **設定 → 程式碼** 已連線對應的 GitHub App 安裝，然後重啟守護程序以載入配置。
+
+啟用沙箱的執行亦會在任務啟動時以唯讀、未鎖定（unpinned）狀態監聽 broker socket（`MULTICA_BROKER_SOCKET`），並採用基於任務啟動屬性的權限邊界：一般受限執行在檢出前即可對已配置倉庫執行唯讀 `gh` 指令；intake 執行嚴格將 `gh` 讀取限制在已驗證的固定倉庫與 `repo_ids` 的交集內；提權（elevated）執行在檢出前後一律以 `HTTP 403` 拒絕所有原始讀權杖路由，同時保留受中介的唯讀代理。變更路由（`/pin`、`/push`、`/pr`、`/base-refresh`）在首次歸屬本任務的 `multica repo checkout` 原子固定寫入範圍前皆回傳 `HTTP 403`。
+
 ### 會話、記憶與臨時目錄
 
 | 資料 | 位置 | 保留 |

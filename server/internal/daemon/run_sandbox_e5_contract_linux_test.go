@@ -11,6 +11,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -58,6 +59,8 @@ read -r p1 < /proc/1/comm
 
 ca="${TMPDIR:-/tmp}/e5-ca.pem"
 printf '%s\n' "$CA_PEM" > "$ca"
+export CURL_CA_BUNDLE="$ca"
+export SSL_CERT_FILE="$ca"
 
 gh_ver=failed
 if gh --version >/dev/null 2>&1; then gh_ver=ok; fi
@@ -77,6 +80,20 @@ fi
 
 printf '%s\n' '{"type":"system","session_id":"s1"}'
 
+# Pre-checkout gh read via broker socket before any repo checkout.
+pre_gh=$(gh api /repos/o/r/pulls/1 2>/dev/null | tr -d '\r\n')
+[ -n "$pre_gh" ] || pre_gh=failed
+
+# Pre-pin mutation routes on the broker socket must all refuse with 403.
+mut_code() {
+  curl -sS --max-time 5 --unix-socket "$MULTICA_BROKER_SOCKET" -o /dev/null -w '%{http_code}' -X "$1" -d "$3" "http://broker$2" 2>/dev/null || echo 000
+}
+pre_mut="$(mut_code GET /pin '')/$(mut_code POST /push '{}')/$(mut_code POST /pr '{}')/$(mut_code POST /base-refresh '{}')"
+
+# Unconfigured private repo checkout must fail explicitly.
+"$MULTICA_CLI_PATH" repo checkout "$ABSENT_REPO_URL" >/dev/null 2>&1
+absent_rc=$?
+
 checkout_dir=$("$MULTICA_CLI_PATH" repo checkout "$REPO_URL" 2>/dev/null)
 checkout_rc=$?
 layout=missing
@@ -90,7 +107,7 @@ while [ ! -f .pin-ready ] && [ "$i" -lt 100 ]; do
   i=$((i+1))
 done
 
-gh_api=$(gh api /repos/o/r/pulls/1 2>/dev/null | tr -d '\r\n')
+gh_api=$(cd "$checkout_dir" && gh api /repos/o/r/pulls/2 2>/dev/null | tr -d '\r\n')
 [ -n "$gh_api" ] || gh_api=failed
 
 printf '%s\n' "$checkout_dir" > .refusal-ready
@@ -100,8 +117,8 @@ while [ ! -f .proceed ] && [ "$j" -lt 100 ]; do
   j=$((j+1))
 done
 
-printf '{"type":"result","subtype":"success","is_error":false,"session_id":"s1","result":"pid1=%s gh_ver=%s issue=%s checkout_rc=%d layout=%s gh_api=%s"}\n' \
-  "$p1" "$gh_ver" "$issue_ident" "$checkout_rc" "$layout" "$gh_api"
+printf '{"type":"result","subtype":"success","is_error":false,"session_id":"s1","result":"pid1=%s gh_ver=%s issue=%s pre_gh=%s pre_mut=%s absent_rc=%d checkout_rc=%d layout=%s gh_api=%s"}\n' \
+  "$p1" "$gh_ver" "$issue_ident" "$pre_gh" "$pre_mut" "$absent_rc" "$checkout_rc" "$layout" "$gh_api"
 `
 
 func newLocalhostDomainTLS(t *testing.T) (tls.Certificate, string) {
@@ -139,19 +156,57 @@ func newLocalhostDomainTLS(t *testing.T) (tls.Certificate, string) {
 	return cert, string(certPEM)
 }
 
+func requireOrSkipE5Prereq(t *testing.T, reason string) {
+	t.Helper()
+	if os.Getenv("MULTICA_REQUIRE_E5_CONTRACT") == "1" {
+		t.Fatalf("E5 contract prerequisite missing: %s", reason)
+	}
+	t.Skip(reason)
+}
+
+func seedBareRepoForE5TLS(t *testing.T, realGit, remoteRoot, slug string) {
+	t.Helper()
+	bare := gatesuite.NewBareRepo(t, remoteRoot, slug)
+	work := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command(realGit, append([]string{"-C", work}, args...)...)
+		cmd.Env = []string{
+			"PATH=" + filepath.Dir(realGit) + ":/usr/bin:/bin",
+			"HOME=" + work,
+			"GIT_AUTHOR_NAME=test",
+			"GIT_AUTHOR_EMAIL=test@example.test",
+			"GIT_COMMITTER_NAME=test",
+			"GIT_COMMITTER_EMAIL=test@example.test",
+			"GIT_TERMINAL_PROMPT=0",
+		}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	run("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(work, "README.md"), []byte("seed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "README.md")
+	run("commit", "-m", "initial")
+	run("push", bare, "main")
+}
+
 // TestE5SandboxContractEmptyCacheToRealBwrapBrokerAndServerHandler proves the
 // integrated E5 path without mocked boundaries:
-// empty bare-cache (+ failing private repo) -> real bwrap + egress proxy ->
-// real guarded gh shim -> real broker socket -> real serverTokenSource ->
+// empty bare-cache (+ failing unconfigured private repo) -> real TLS smart-HTTP
+// git http-backend -> real bwrap + egress proxy -> real guarded gh shim ->
+// pre/postcheckout gh & denied mutations -> real broker socket -> real serverTokenSource ->
 // real DaemonAuth + handler.RequestDaemonGitHubToken + githubAppDaemonTokenMinter ->
-// gatesuite, plus real HTTP 403 refusal checks and run-end token revocation.
+// gatesuite, plus real HTTP 403 refusal checks, secret scan and run-end token revocation.
 func TestE5SandboxContractEmptyCacheToRealBwrapBrokerAndServerHandler(t *testing.T) {
 	realGit := "/usr/bin/git"
 	if _, err := os.Stat(realGit); err != nil {
-		t.Skip("no /usr/bin/git")
+		requireOrSkipE5Prereq(t, "no /usr/bin/git")
 	}
 	if _, err := exec.LookPath("curl"); err != nil {
-		t.Skip("no curl")
+		requireOrSkipE5Prereq(t, "no curl")
 	}
 
 	dbURL := os.Getenv("DATABASE_URL")
@@ -164,14 +219,14 @@ func TestE5SandboxContractEmptyCacheToRealBwrapBrokerAndServerHandler(t *testing
 		if ci := os.Getenv("CI"); ci == "true" || ci == "1" {
 			t.Fatalf("database unavailable in CI: %v", err)
 		}
-		t.Skipf("database unavailable: %v", err)
+		requireOrSkipE5Prereq(t, fmt.Sprintf("database unavailable: %v", err))
 	}
 	t.Cleanup(pool.Close)
 	if err := pool.Ping(ctx); err != nil {
 		if ci := os.Getenv("CI"); ci == "true" || ci == "1" {
 			t.Fatalf("database ping failed in CI: %v", err)
 		}
-		t.Skipf("database unavailable: %v", err)
+		requireOrSkipE5Prereq(t, fmt.Sprintf("database unavailable: %v", err))
 	}
 
 	// Build real multica CLI binary before narrowing PATH.
@@ -183,24 +238,33 @@ func TestE5SandboxContractEmptyCacheToRealBwrapBrokerAndServerHandler(t *testing
 
 	const repoURL = "https://github.com/o/r.git"
 	const absentPrivateRepoURL = "https://github.com/acme/private-repo.git"
-	localBare, _ := initLocalBareRepo(t, realGit)
-	failingRemote := filepath.Join(t.TempDir(), "does-not-exist.git")
+	remoteRoot := t.TempDir()
+	seedBareRepoForE5TLS(t, realGit, remoteRoot, "o/r")
 
-	t.Setenv("GIT_CONFIG_COUNT", "2")
-	t.Setenv("GIT_CONFIG_KEY_0", "url."+localBare+".insteadOf")
-	t.Setenv("GIT_CONFIG_VALUE_0", repoURL)
-	t.Setenv("GIT_CONFIG_KEY_1", "url."+failingRemote+".insteadOf")
-	t.Setenv("GIT_CONFIG_VALUE_1", absentPrivateRepoURL)
+	gh := gatesuite.NewGitHub(t, gatesuite.GitHubOptions{
+		TLS:    true,
+		Remote: remoteRoot,
+		Repos: map[string]int64{
+			"o/r":                42,
+			"other/unconfigured": 99999,
+		},
+	})
+	if !strings.HasPrefix(gh.URL, "https://") {
+		t.Fatalf("expected HTTPS gatesuite URL, got %q", gh.URL)
+	}
+
+	// Route https://github.com/ -> TLS gatesuite smart-HTTP git-http-backend and
+	// trust only the test CA bundle (no SSL verification disable, no local bare path bypass).
+	t.Setenv("GIT_SSL_CAINFO", gh.CAFile)
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "url."+gh.URL+"/git/.insteadOf")
+	t.Setenv("GIT_CONFIG_VALUE_0", "https://github.com/")
 	t.Setenv("GH_TOKEN", "e5-contract-ambient-secret")
 	// Inherited NO_PROXY wildcard must be stripped by sandbox.Spec.environ so
 	// `multica` inside bwrap still uses HTTPS_PROXY for localhost.localdomain.
 	t.Setenv("NO_PROXY", "*.localdomain,*")
 	t.Setenv("no_proxy", "*.localdomain")
 
-	gh := gatesuite.NewGitHub(t, gatesuite.GitHubOptions{Repos: map[string]int64{
-		"o/r":                42,
-		"other/unconfigured": 99999,
-	}})
 	keyDER := x509.MarshalPKCS1PrivateKey(gh.Key)
 	keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: keyDER}))
 
@@ -208,6 +272,7 @@ func TestE5SandboxContractEmptyCacheToRealBwrapBrokerAndServerHandler(t *testing
 	t.Setenv("GITHUB_APP_ID", gh.AppID)
 	t.Setenv("GITHUB_APP_PRIVATE_KEY", keyPEM)
 	t.Cleanup(handler.OverrideGitHubAPIBaseForTesting(gh.URL))
+	t.Cleanup(handler.OverrideGitHubHTTPClientForTesting(gh.HTTPClient))
 
 	runEgressAllowLoopback = true
 	t.Cleanup(func() { runEgressAllowLoopback = false })
@@ -324,14 +389,14 @@ if [ "$1" = "--version" ]; then echo "gh version 2.99.0"; exit 0; fi
 	cfg := Config{
 		DaemonID: daemonID, WorkspacesRoot: wsRoot, AgentTimeout: 30 * time.Second,
 		ServerBaseURL: serverURL, HealthPort: unusedLocalPort(t), SandboxMode: sandbox.ModeOn,
-		Broker: &BrokerConfig{TokenSource: "server", APIBase: gh.URL, RepoIDs: map[string]int64{"o/r": 42}},
+		Broker: &BrokerConfig{TokenSource: "server", APIBase: gh.URL, HTTPClient: gh.HTTPClient, RepoIDs: map[string]int64{"o/r": 42}},
 		Agents: map[string]AgentEntry{"claude": {Path: fakeClaude}},
 	}
 	logger, logBuf := egressTestLog()
 	d := New(cfg, logger)
 	t.Cleanup(func() { agent.SetRestrictedEnv(false) })
 	if !d.sandboxState.Isolated {
-		t.Skipf("host cannot run the sandbox: %+v", d.sandboxState)
+		requireOrSkipE5Prereq(t, fmt.Sprintf("host cannot run the sandbox: %+v", d.sandboxState))
 	}
 	d.client.token = patRaw
 	d.client.client = srv.Client()
@@ -381,10 +446,11 @@ if [ "$1" = "--version" ]; then echo "gh version 2.99.0"; exit 0; fi
 
 	task.Repos = []RepoData{{URL: repoURL}, {URL: absentPrivateRepoURL}}
 	task.Agent.CustomEnv = map[string]string{
-		"REPO_URL":    repoURL,
-		"FAKE_GH_API": gh.URL,
-		"CA_PEM":      caPEM,
-		"ISSUE_ID":    issueID,
+		"REPO_URL":        repoURL,
+		"ABSENT_REPO_URL": absentPrivateRepoURL,
+		"FAKE_GH_API":     gh.URL,
+		"CA_PEM":          caPEM + "\n" + gh.CAPEM,
+		"ISSUE_ID":        issueID,
 	}
 
 	// Verify bare cache starts completely empty before launch.
@@ -491,10 +557,13 @@ if [ "$1" = "--version" ]; then echo "gh version 2.99.0"; exit 0; fi
 	if status != "completed" {
 		t.Fatalf("task status = %q, want completed; output=%q\nlog:\n%s", status, result.Output, logBuf.String())
 	}
-	for _, want := range []string{"pid1=bwrap", "gh_ver=ok", "checkout_rc=0", "layout=shared", "gh_api=200"} {
+	for _, want := range []string{"pid1=bwrap", "gh_ver=ok", "pre_gh=200", "pre_mut=403/403/403/403", "checkout_rc=0", "layout=shared", "gh_api=200"} {
 		if !strings.Contains(result.Output, want) {
 			t.Errorf("result missing %q: %q\nlog:\n%s", want, result.Output, logBuf.String())
 		}
+	}
+	if strings.Contains(result.Output, "absent_rc=0") {
+		t.Errorf("unconfigured private repo checkout unexpectedly exited 0: %q\nlog:\n%s", result.Output, logBuf.String())
 	}
 	if strings.Contains(result.Output, "issue=failed") || strings.Contains(result.Output, "issue=missing") || !strings.Contains(result.Output, "issue=") {
 		t.Errorf("multica issue get failed inside bwrap through egress proxy: %q\nlog:\n%s", result.Output, logBuf.String())
@@ -510,29 +579,36 @@ if [ "$1" = "--version" ]; then echo "gh version 2.99.0"; exit 0; fi
 		t.Errorf("egress log missing localhost.localdomain:\n%s", logBuf.String())
 	}
 
-	// Verify scoped mint (repocache clone + pre-checkout fetch for o/r=42 with
-	// contents:read+metadata:read, plus 1 broker o/r=42 read perms mint for gh api,
-	// plus 1 rejected+revoked mint for unconfigured repo 99999; 0 mints for write/mixed perms),
-	// and verify every minted token was revoked.
+	// Verify scoped mints:
+	// - mint[0]: pre-checkout gh api /repos/o/r/pulls/1 (o/r=42, gatesuite.ReadPerms)
+	// - mint[1..2]: repocache TLS clone + pre-checkout fetch (o/r=42, contents:read+metadata:read)
+	// - mint[3]: postToken(99999) rejected & immediately revoked by server minter
+	// and verify zero unrevoked tokens remain plus real TLS git http-backend calls occurred.
 	repocacheReadPerms := map[string]string{"contents": "read", "metadata": "read"}
 	mints := gh.Mints()
 	if len(mints) != 4 {
-		t.Fatalf("mints = %d, want 4 (2 repocache o/r read + 1 broker o/r read + 1 unconfigured repo rejected & revoked): %+v", len(mints), mints)
+		t.Fatalf("mints = %d, want 4 (1 precheckout gh + 2 repocache o/r read + 1 unconfigured repo rejected & revoked): %+v", len(mints), mints)
 	}
-	for i := 0; i < 2; i++ {
+	if !slices.Equal(mints[0].RepoIDs, []int64{42}) || !reflect.DeepEqual(mints[0].Perms, gatesuite.ReadPerms) {
+		t.Errorf("mint[0] = %+v, want RepoIDs=[42] Perms=%v", mints[0], gatesuite.ReadPerms)
+	}
+	for i := 1; i <= 2; i++ {
 		if !slices.Equal(mints[i].RepoIDs, []int64{42}) || !reflect.DeepEqual(mints[i].Perms, repocacheReadPerms) {
 			t.Errorf("mint[%d] = %+v, want RepoIDs=[42] Perms=%v", i, mints[i], repocacheReadPerms)
 		}
-	}
-	if !slices.Equal(mints[2].RepoIDs, []int64{42}) || !reflect.DeepEqual(mints[2].Perms, gatesuite.ReadPerms) {
-		t.Errorf("mint[2] = %+v, want RepoIDs=[42] Perms=%v", mints[2], gatesuite.ReadPerms)
 	}
 	if !slices.Equal(mints[3].RepoIDs, []int64{99999}) {
 		t.Errorf("mint[3] = %+v, want RepoIDs=[99999] (revoked unconfigured repo check)", mints[3])
 	}
 	calls := gh.Calls()
-	if !slices.Contains(calls, "GET /repos/o/r/pulls/1 200") {
-		t.Errorf("missing expected gh api call in %v", calls)
+	for _, wantCall := range []string{
+		"GET /repos/o/r/pulls/1 200",
+		"GET /git/o/r.git/info/refs 200",
+		"GET /repos/o/r/pulls/2 200",
+	} {
+		if !slices.Contains(calls, wantCall) {
+			t.Errorf("missing expected call %q in %v", wantCall, calls)
+		}
 	}
 	revokeCount := 0
 	for _, c := range calls {
@@ -541,6 +617,59 @@ if [ "$1" = "--version" ]; then echo "gh version 2.99.0"; exit 0; fi
 		}
 	}
 	if revokeCount < 4 {
-		t.Errorf("expected at least 4 revocations (2 repocache + 1 unconfigured + 1 run-end), got %d in %v", revokeCount, calls)
+		t.Errorf("expected at least 4 revocations, got %d in %v", revokeCount, calls)
+	}
+	if unrevoked := gh.Unrevoked(); len(unrevoked) != 0 {
+		t.Errorf("mints left unrevoked: %v", unrevoked)
+	}
+
+	// Secret scan: neither literal tokens nor base64 Basic headers appear in logs or on disk.
+	for i := 1; i <= len(mints); i++ {
+		tok := gh.Token(i)
+		b64Basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + tok))
+		for _, needle := range []string{tok, b64Basic} {
+			if strings.Contains(logBuf.String(), needle) {
+				t.Fatalf("daemon logs contain secret/encoded form for mint %d", i)
+			}
+			_ = filepath.WalkDir(wsRoot, func(p string, entry os.DirEntry, werr error) error {
+				if werr != nil || entry.IsDir() {
+					return nil
+				}
+				if b, rerr := os.ReadFile(p); rerr == nil && bytes.Contains(b, []byte(needle)) {
+					t.Fatalf("disk file %s contains secret/encoded form for mint %d", p, i)
+				}
+				return nil
+			})
+		}
+	}
+}
+
+func TestE5TLSGitBackendRejectsUnauthenticatedClone(t *testing.T) {
+	realGit := "/usr/bin/git"
+	if _, err := os.Stat(realGit); err != nil {
+		requireOrSkipE5Prereq(t, "no /usr/bin/git")
+	}
+	remoteRoot := t.TempDir()
+	seedBareRepoForE5TLS(t, realGit, remoteRoot, "o/r")
+	gh := gatesuite.NewGitHub(t, gatesuite.GitHubOptions{
+		TLS:    true,
+		Remote: remoteRoot,
+		Repos:  map[string]int64{"o/r": 42},
+	})
+	cmd := exec.Command(realGit, "-c", "url."+gh.URL+"/git/.insteadOf=https://github.com/", "clone", "https://github.com/o/r.git", filepath.Join(t.TempDir(), "clone"))
+	cmd.Env = []string{
+		"PATH=" + filepath.Dir(realGit) + ":/usr/bin:/bin",
+		"GIT_SSL_CAINFO=" + gh.CAFile,
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_SYSTEM=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0",
+	}
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("unauthenticated TLS git clone succeeded unexpectedly:\n%s", out)
+	}
+	if !slices.Contains(gh.Calls(), "GET /git/o/r.git/info/refs 401") {
+		t.Fatalf("expected 401 challenge from TLS git http-backend, got calls=%v\nout:\n%s", gh.Calls(), out)
 	}
 }
