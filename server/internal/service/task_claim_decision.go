@@ -45,6 +45,7 @@ import (
 // Outcomes produced inside claimTask, shared by every caller.
 const (
 	claimOutcomeClaimed                = "claimed"
+	claimOutcomeCeilingDeferred        = "ceiling_deferred"
 	claimOutcomeNoTasks                = "no_tasks"
 	claimOutcomeNoCapacity             = "no_capacity"
 	claimOutcomeRuntimeNoCapacity      = "runtime_no_capacity"
@@ -79,6 +80,7 @@ const (
 // candidate query itself saw nothing claimable.
 const (
 	claimReasonClaimed               = "claimed"
+	claimReasonCeilingDeferred       = "ceiling_deferred"
 	claimReasonNoVisibleCandidates   = "no_visible_candidates"
 	claimReasonCandidatesUnclaimed   = "candidates_unclaimed"
 	claimReasonUnknownCandidates     = "unknown_candidates"
@@ -147,7 +149,9 @@ type claimDecisionDetail struct {
 func shadowTaskClass(task db.AgentTaskQueue) string {
 	kind := strings.ToLower(task.TriggerEvidenceKind.String)
 	source := strings.ToLower(task.OriginatorSource.String)
-	if task.ChatSessionID.Valid || source == "direct_human" {
+	if task.ChatSessionID.Valid || source == "direct_human" ||
+		task.WorkflowStep.String == "agent_review" || task.WorkflowStep.String == "need_decision" ||
+		task.Priority >= 4 {
 		return "protected"
 	}
 	switch kind {
@@ -159,6 +163,9 @@ func shadowTaskClass(task db.AgentTaskQueue) string {
 		if task.Priority <= 2 {
 			return "deferrable"
 		}
+	}
+	if task.AutopilotRunID.Valid || (source == "delegation" && task.Priority <= 2) {
+		return "deferrable"
 	}
 	return "other"
 }
@@ -186,6 +193,8 @@ func claimReasonFor(outcome string, scope claimScope) string {
 		return claimReasonAgentUnbound
 	case claimOutcomeClaimed:
 		return claimReasonClaimed
+	case claimOutcomeCeilingDeferred:
+		return claimReasonCeilingDeferred
 	case claimOutcomeEmptyCacheHit:
 		return claimReasonEmptyCache
 	case claimOutcomeEmptyDB:

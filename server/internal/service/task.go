@@ -65,9 +65,10 @@ type TaskService struct {
 	// LoadSmoothing tracks the per-lab trailing 60m token window and calibrated
 	// band decisions independently of Metrics so deployments with METRICS_ADDR=""
 	// still evaluate and persist durable rollups. Zero-value safe via loadSmoothingTracker().
-	LoadSmoothing        *obsmetrics.LoadSmoothingTracker
-	defaultLoadSmoothing obsmetrics.LoadSmoothingTracker
-	Wakeup               TaskWakeupNotifier
+	LoadSmoothing          *obsmetrics.LoadSmoothingTracker
+	defaultLoadSmoothing   obsmetrics.LoadSmoothingTracker
+	loadSmoothingAfterFunc func(time.Duration, func()) *time.Timer
+	Wakeup                 TaskWakeupNotifier
 	// RecoveryClaims is the one claim store every automatic retry writer
 	// claims through before it dispatches (CHE-1126 Layer 2, CHE-4568). Nil
 	// leaves the writers unclaimed, as in isolated test services.
@@ -1362,11 +1363,14 @@ func taskQueueWaitSeconds(task db.AgentTaskQueue) float64 {
 }
 
 // taskClaimableWaitSeconds excludes an intentional deferred delay when fire_at
-// is still available on the claimed row. Immediate tasks start at creation.
+// or eligible_at is still available on the claimed row. Immediate tasks start at creation.
 func taskClaimableWaitSeconds(task db.AgentTaskQueue) float64 {
 	claimableAt := task.CreatedAt
 	if task.FireAt.Valid && (!claimableAt.Valid || task.FireAt.Time.After(claimableAt.Time)) {
 		claimableAt = task.FireAt
+	}
+	if task.EligibleAt.Valid && (!claimableAt.Valid || task.EligibleAt.Time.After(claimableAt.Time)) {
+		claimableAt = task.EligibleAt
 	}
 	return durationSeconds(claimableAt, task.DispatchedAt)
 }
@@ -5005,6 +5009,11 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 	var claimed *db.AgentTaskQueue
 	var reclaimCheckAfter time.Time
 	var decisionDetail claimDecisionDetail
+	var deferredTasks []db.AgentTaskQueue
+	var deferredWorkspaceID pgtype.UUID
+	var deferredLab string
+	var deferredDelay time.Duration
+	var deferredTotal, deferredNonCache int64
 	defer func() {
 		s.maybeLogClaimSlow(agentID, outcome, start, getAgentMs, countRunningMs, claimAgentMs, reanchorMs, updateStatusMs, dispatchMs)
 		s.recordClaimDecision(agentID, runtimeID, outcome, scope, decisionDetail)
@@ -5168,7 +5177,48 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 			claimParams.UptoCreatedAt = b.createdAt
 			claimParams.UptoID = b.id
 		}
-		task, err := qtx.ClaimAgentTask(ctx, claimParams)
+
+		var task db.AgentTaskQueue
+		ceilingEnforced := false
+		if minPriority < priorityToInt("urgent") && !scope.chatOnly {
+			provider := agentProviderForLoadSmoothing(agent)
+			if above, delay, total, nonCache := s.loadSmoothingTracker().CeilingDeferral(provider, t0); above {
+				ws, werr := qtx.GetWorkspace(ctx, agent.WorkspaceID)
+				if werr != nil {
+					outcome = "error_claim"
+					return fmt.Errorf("load workspace for ceiling check: %w", werr)
+				}
+				if loadSmoothingCeilingEnabled(ws.Settings) {
+					ceilingEnforced = true
+					protectedParams := claimParams
+					protectedParams.ProtectedOnly = true
+					task, err = qtx.ClaimAgentTask(ctx, protectedParams)
+					if errors.Is(err, pgx.ErrNoRows) {
+						deferred, derr := qtx.DeferAgentCeilingTasks(ctx, db.DeferAgentCeilingTasksParams{
+							AgentID:    agentID,
+							RuntimeID:  claimRuntimeID,
+							EligibleAt: pgtype.Timestamptz{Time: t0.Add(delay), Valid: true},
+						})
+						if derr != nil {
+							outcome = "error_claim"
+							return fmt.Errorf("defer ceiling tasks: %w", derr)
+						}
+						if len(deferred) > 0 {
+							deferredTasks = deferred
+							deferredWorkspaceID = agent.WorkspaceID
+							deferredLab = obsmetrics.LoadSmoothingLab(provider)
+							deferredDelay = delay
+							deferredTotal = total
+							deferredNonCache = nonCache
+						}
+						task, err = qtx.ClaimAgentTask(ctx, claimParams)
+					}
+				}
+			}
+		}
+		if !ceilingEnforced {
+			task, err = qtx.ClaimAgentTask(ctx, claimParams)
+		}
 		claimAgentMs = time.Since(t0).Milliseconds()
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -5267,7 +5317,22 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 		}
 		return nil, outcome, err
 	}
+	if len(deferredTasks) > 0 {
+		now := time.Now()
+		for _, dt := range deferredTasks {
+			s.scheduleCeilingWakeup(dt, deferredDelay)
+			if s.Metrics != nil {
+				s.Metrics.ObserveLoadSmoothingDecision(deferredLab, "deferred", "deferrable", deferredTotal, deferredNonCache)
+			}
+			if s.Queries != nil && deferredWorkspaceID.Valid {
+				s.recordLoadSmoothingDecisionRollup(deferredWorkspaceID, deferredLab, "deferred", now, deferredTotal, deferredNonCache)
+			}
+		}
+	}
 	if claimed == nil {
+		if len(deferredTasks) > 0 {
+			outcome = claimOutcomeCeilingDeferred
+		}
 		return nil, outcome, nil
 	}
 	s.trackTaskForReclaim(*claimed, reclaimCheckAfter)
@@ -5461,7 +5526,7 @@ func (s *TaskService) ClaimTaskForRuntime(ctx context.Context, runtimeID pgtype.
 			// The runtime is full: every later attempt would fail the same way.
 			break
 		}
-		if claimOutcome != claimOutcomeNoTasks {
+		if claimOutcome != claimOutcomeNoTasks && claimOutcome != claimOutcomeCeilingDeferred {
 			skippedAgents[agentKey] = struct{}{}
 		}
 	}
@@ -6137,7 +6202,7 @@ func (s *TaskService) ClaimTasksForRuntimesWithNonDMLimitAndRecovery(ctx context
 		if claimOutcome == claimOutcomeRuntimeNoCapacity {
 			fullRuntimes[runtimeKey] = struct{}{}
 		}
-		if claimOutcome != claimOutcomeNoTasks {
+		if claimOutcome != claimOutcomeNoTasks && claimOutcome != claimOutcomeCeilingDeferred {
 			skippedAgents[agentKey] = struct{}{}
 		}
 		if task == nil {
@@ -10892,6 +10957,39 @@ func (s *TaskService) notifyRuntimeMayHaveWork(runtimeID pgtype.UUID, taskID str
 		return
 	}
 	s.Wakeup.NotifyTaskAvailable(runtimeKey, taskID)
+}
+
+func agentProviderForLoadSmoothing(agent db.Agent) string {
+	if provider, ok := ResolveModelProvider(agent.Model.String); ok {
+		return provider
+	}
+	return agent.Name
+}
+
+func loadSmoothingCeilingEnabled(settings []byte) bool {
+	if len(settings) == 0 {
+		return true
+	}
+	var parsed struct {
+		Enabled *bool `json:"load_smoothing_ceiling_enabled"`
+	}
+	if err := json.Unmarshal(settings, &parsed); err != nil || parsed.Enabled == nil {
+		return true
+	}
+	return *parsed.Enabled
+}
+
+func (s *TaskService) scheduleCeilingWakeup(task db.AgentTaskQueue, delay time.Duration) {
+	if !task.RuntimeID.Valid || delay <= 0 {
+		return
+	}
+	afterFn := s.loadSmoothingAfterFunc
+	if afterFn == nil {
+		afterFn = time.AfterFunc
+	}
+	afterFn(delay, func() {
+		s.notifyTaskAvailable(task)
+	})
 }
 
 // backgroundDispatchKeys are the task-context keys safe to fan out workspace-wide.
