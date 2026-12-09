@@ -188,7 +188,7 @@ func ReadEnvelopeInto(r io.Reader, out *Envelope) error {
 		return err
 	}
 	if err := json.Unmarshal(buf, out); err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidEnvelope, err)
+		return fmt.Errorf("%w: %w", ErrInvalidEnvelope, err)
 	}
 	return nil
 }

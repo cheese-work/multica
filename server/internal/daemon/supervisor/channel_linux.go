@@ -23,7 +23,7 @@ const (
 
 var (
 	ErrMissingParentChannel = errors.New("worker requires an inherited supervisor socketpair channel")
-	ErrUnsupportedPlatform  = errors.New("Linux daemon supervisor is only supported on Linux")
+	ErrUnsupportedPlatform  = errors.New("linux daemon supervisor is only supported on linux")
 )
 
 // NewSocketPair creates a connected AF_UNIX SOCK_STREAM socketpair with CLOEXEC

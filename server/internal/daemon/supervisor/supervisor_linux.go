@@ -137,7 +137,11 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		return fmt.Errorf("bind supervisor health port: %w", err)
 	}
 	defer ln.Close()
-	actualPort := ln.Addr().(*net.TCPAddr).Port
+	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		return fmt.Errorf("unexpected health listener address %T", ln.Addr())
+	}
+	actualPort := tcpAddr.Port
 
 	supPID := os.Getpid()
 	pidPath := filepath.Join(s.cfg.StateDir, "daemon.pid")
@@ -244,7 +248,7 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	var prep PreparedPayload
 	if err := json.Unmarshal(prepEnv.Payload, &prep); err != nil {
 		_ = cleanupChild()
-		return fmt.Errorf("%w: decode prepared payload: %v", ErrInvalidEnvelope, err)
+		return fmt.Errorf("%w: decode prepared payload: %w", ErrInvalidEnvelope, err)
 	}
 	if !prep.Ready {
 		_ = cleanupChild()
@@ -371,7 +375,7 @@ func (s *Supervisor) shutdownWorker(parentSock *os.File, workerPID int, waitCh <
 		default:
 		}
 		if waitErr != nil && ackErr != nil {
-			return fmt.Errorf("worker exit %v (cleanup ack: %v)", waitErr, ackErr)
+			return fmt.Errorf("worker exit %w (cleanup ack: %w)", waitErr, ackErr)
 		}
 		return nil
 	case ackErr = <-readDone:
@@ -556,7 +560,7 @@ func RunWorker(ctx context.Context, getenv func(string) string, cb WorkerCallbac
 					return ErrSupervisorLost
 				}
 				notifyParentDeath()
-				return fmt.Errorf("%w: %v", ErrSupervisorLost, res.err)
+				return fmt.Errorf("%w: %w", ErrSupervisorLost, res.err)
 			}
 			if err := res.env.Validate(genID, epochs.Current(), inSeq); err != nil {
 				return err

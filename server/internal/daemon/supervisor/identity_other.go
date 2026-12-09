@@ -7,7 +7,7 @@ import (
 	"os"
 )
 
-var ErrUnsupportedPlatform = errors.New("Linux daemon supervisor is only supported on Linux")
+var ErrUnsupportedPlatform = errors.New("linux daemon supervisor is only supported on linux")
 
 func verifyBinaryOwner(_ os.FileInfo) error {
 	return nil

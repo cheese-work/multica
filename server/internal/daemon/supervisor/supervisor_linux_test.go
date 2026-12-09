@@ -82,6 +82,36 @@ func (h *osProcessHarness) cleanupAll() {
 	}
 }
 
+func runSupervisorHelperWorker(markerPath string) int {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	err := RunWorker(ctx, os.Getenv, WorkerCallbacks{
+		OnPrepared: func() (PreparedInfo, error) {
+			return PreparedInfo{
+				CLIVersion: "test-v1",
+				CLICommit:  strings.Repeat("b", 40),
+				Ready:      true,
+			}, nil
+		},
+		OnShutdown: func(ctx context.Context) error {
+			if markerPath != "" {
+				_ = os.WriteFile(markerPath, []byte("clean-shutdown"), 0o600)
+			}
+			return nil
+		},
+		OnParentDeath: func() {
+			if markerPath != "" {
+				_ = os.WriteFile(markerPath, []byte("parent-death"), 0o600)
+			}
+		},
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
 func TestSupervisorHelperMain(t *testing.T) {
 	mode := os.Getenv(testSupervisorHelperModeEnv)
 	if mode == "" {
@@ -96,33 +126,7 @@ func TestSupervisorHelperMain(t *testing.T) {
 
 	switch mode {
 	case "worker":
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		err := RunWorker(ctx, os.Getenv, WorkerCallbacks{
-			OnPrepared: func() (PreparedInfo, error) {
-				return PreparedInfo{
-					CLIVersion: "test-v1",
-					CLICommit:  strings.Repeat("b", 40),
-					Ready:      true,
-				}, nil
-			},
-			OnShutdown: func(ctx context.Context) error {
-				if markerPath != "" {
-					_ = os.WriteFile(markerPath, []byte("clean-shutdown"), 0o600)
-				}
-				return nil
-			},
-			OnParentDeath: func() {
-				if markerPath != "" {
-					_ = os.WriteFile(markerPath, []byte("parent-death"), 0o600)
-				}
-			},
-		})
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		os.Exit(0)
+		os.Exit(runSupervisorHelperWorker(markerPath))
 
 	case "parent-die":
 		// Spawn a child worker and exit without sending Shutdown so the worker
@@ -391,11 +395,11 @@ func TestSupervisorRealParentWorkerSmokeAndSingleOwner(t *testing.T) {
 	}
 
 	sup, err := New(Config{
-		Profile:       profile,
-		StateDir:      stateDir,
-		WorkerBinary:  exe,
-		ExpectedHash:  binID.Digest,
-		WorkerArgs:    []string{"-test.run=^TestSupervisorHelperMain$"},
+		Profile:      profile,
+		StateDir:     stateDir,
+		WorkerBinary: exe,
+		ExpectedHash: binID.Digest,
+		WorkerArgs:   []string{"-test.run=^TestSupervisorHelperMain$"},
 		WorkerEnv: []string{
 			testSupervisorHelperModeEnv + "=worker",
 			testSupervisorMarkerEnv + "=" + markerPath,

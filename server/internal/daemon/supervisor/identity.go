@@ -167,7 +167,7 @@ func ReadGenerationReceipt(path string) (GenerationReceipt, error) {
 	}
 	var rec GenerationReceipt
 	if err := json.Unmarshal(data, &rec); err != nil {
-		return GenerationReceipt{}, fmt.Errorf("%w: %v", ErrInvalidReceipt, err)
+		return GenerationReceipt{}, fmt.Errorf("%w: %w", ErrInvalidReceipt, err)
 	}
 	return rec, nil
 }
