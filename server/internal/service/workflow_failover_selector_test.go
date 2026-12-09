@@ -561,6 +561,14 @@ func TestWorkflowFailoverSelector_EveryRejectionAndPrecedenceBranch(t *testing.T
 			})),
 			AuthorIDs:    map[string]bool{util.UUIDToString(c3Author): true},
 			AuthorValues: []string{"anthropic", "openai"},
+			AllowedPool: map[string]bool{
+				util.UUIDToString(c1):           true,
+				util.UUIDToString(c2):           true,
+				util.UUIDToString(c3Author):     true,
+				util.UUIDToString(c4AuthorLab):  true,
+				util.UUIDToString(c5UnknownLab): true,
+				util.UUIDToString(c6Scope):      true,
+			},
 		}
 		dec, err := SelectWorkflowFailover(ctx, q, in)
 		if err != nil {
@@ -799,6 +807,22 @@ func TestWorkflowFailoverSelector_ExternalPREvidenceSnapshotAndFingerprintRevali
 	in := f.baseInput(primary)
 	in.Step = "agent_review"
 	in.IsReview = true
+	in.Reviewer = &FailoverReviewerFilter{
+		Values: ReviewValuesFromSettings(mustJSONBytes(t, map[string]any{
+			"review_independence": map[string]any{
+				"attribute":         "lab",
+				"rule":              reviewindependence.Rule,
+				"agent_values":      map[string]any{"codex/*": "openai", "antigravity/*": "google"},
+				"commit_identities": map[string]any{"openai@example.com": "openai"},
+			},
+		})),
+		AuthorIDs:    map[string]bool{util.UUIDToString(primary): true},
+		AuthorValues: []string{"openai"},
+		AllowedPool: map[string]bool{
+			util.UUIDToString(alt1): true,
+			util.UUIDToString(alt2): true,
+		},
+	}
 	in.ExternalEvidence = snap
 	preDec, err := SelectWorkflowFailover(ctx, q, in)
 	if err != nil {
@@ -901,5 +925,217 @@ func TestWorkflowFailoverSelector_ExternalPREvidenceSnapshotAndFingerprintRevali
 	_ = tx.Rollback(ctx)
 	if !errors.Is(err, ErrFailoverFingerprintStale) {
 		t.Fatalf("stale health err = %v, want ErrFailoverFingerprintStale", err)
+	}
+}
+
+func TestWorkflowFailoverSelector_MemberMayInvokeAgentPreservesMissingMemberBaseline(t *testing.T) {
+	f := newFailoverFixture(t)
+	ctx := context.Background()
+	q := db.New(f.pool)
+
+	rtGoogle := f.addRuntime(t, "rt-google", "antigravity")
+	ownedAgent := f.addAgent(t, "owned-removed-member", rtGoogle, "gemini-4-hydrogen-high")
+	if _, err := f.pool.Exec(ctx, `UPDATE agent SET permission_mode = 'private' WHERE id = $1`, ownedAgent); err != nil {
+		t.Fatal(err)
+	}
+	memberTargetAgent := f.addAgent(t, "member-target-removed", rtGoogle, "gemini-4-neon-high")
+	if _, err := f.pool.Exec(ctx, `DELETE FROM agent_invocation_target WHERE agent_id = $1`, memberTargetAgent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(ctx, `INSERT INTO agent_invocation_target (agent_id, target_type, target_id) VALUES ($1, 'member', $2)`, memberTargetAgent, f.otherUserID); err != nil {
+		t.Fatal(err)
+	}
+	// Remove both members from the workspace so GetMemberByUserAndWorkspace returns pgx.ErrNoRows.
+	if _, err := f.pool.Exec(ctx, `DELETE FROM member WHERE workspace_id = $1 AND user_id IN ($2, $3)`, f.workspaceID, f.ownerID, f.otherUserID); err != nil {
+		t.Fatal(err)
+	}
+
+	ownedRow, err := q.GetAgent(ctx, ownedAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed, err := memberMayInvokeAgent(ctx, q, ownedRow, f.ownerID, f.workspaceID)
+	if err != nil || !allowed {
+		t.Fatalf("memberMayInvokeAgent(owner missing member row) = (%v, %v), want (true, nil)", allowed, err)
+	}
+
+	targetRow, err := q.GetAgent(ctx, memberTargetAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed, err = memberMayInvokeAgent(ctx, q, targetRow, f.otherUserID, f.workspaceID)
+	if err != nil || !allowed {
+		t.Fatalf("memberMayInvokeAgent(member target missing member row) = (%v, %v), want (true, nil)", allowed, err)
+	}
+
+	// Selector path (CanActorInvokeAgent) keeps strict non-member rejection.
+	selectorAllowed, err := CanActorInvokeAgent(ctx, q, ownedRow, "member", util.UUIDToString(f.ownerID), "", util.UUIDToString(f.workspaceID))
+	if err != nil || selectorAllowed {
+		t.Fatalf("CanActorInvokeAgent(missing member row) = (%v, %v), want (false, nil)", selectorAllowed, err)
+	}
+}
+
+func TestWorkflowFailoverSelector_BaselineReviewPreservedOnMissingPREvidenceWhenDisabledUnmatchedOrHealthy(t *testing.T) {
+	f := newFailoverFixture(t)
+	ctx := context.Background()
+	q := db.New(f.pool)
+
+	rtOpenAI := f.addRuntime(t, "rt-openai", "codex")
+	rtGoogle := f.addRuntime(t, "rt-google", "antigravity")
+	primary := f.addAgent(t, "primary", rtOpenAI, "gpt-5.6-sol")
+	alt := f.addAgent(t, "alt", rtGoogle, "gemini-4-hydrogen-high")
+	unmatched := f.addAgent(t, "unmatched", rtOpenAI, "gpt-5.6-terra")
+
+	// Link an open PR and configure review_independence so ValidateExternalPREvidenceLocked fails when called.
+	var prID pgtype.UUID
+	if err := f.pool.QueryRow(ctx, `
+		INSERT INTO github_pull_request (workspace_id, installation_id, repo_owner, repo_name, pr_number, title, state, html_url, head_sha, pr_created_at, pr_updated_at)
+		VALUES ($1, 1, 'cheese-work', 'multica', 991539, 'b2 baseline pr', 'open', 'https://example.test/pr', 'sha-b2-1', now(), now())
+		RETURNING id
+	`, f.workspaceID).Scan(&prID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(ctx, `INSERT INTO issue_pull_request (issue_id, pull_request_id) VALUES ($1, $2)`, f.issueID, prID); err != nil {
+		t.Fatal(err)
+	}
+
+	failedFetchSnap, err := CaptureExternalPREvidence(ctx, q, f.workspaceID, f.issueID, func(context.Context, int64, string, string, int32) ([]reviewindependence.PRCommit, error) {
+		return nil, errors.New("github outage")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	baseReviewIn := func(agentID pgtype.UUID, snap *ExternalPREvidenceSnapshot) FailoverSelectInput {
+		in := f.baseInput(agentID)
+		in.Step = "agent_review"
+		in.IsReview = true
+		in.ExternalEvidence = snap
+		in.Reviewer = &FailoverReviewerFilter{
+			Values: ReviewValuesFromSettings(mustJSONBytes(t, map[string]any{
+				"review_independence": map[string]any{
+					"attribute":    "lab",
+					"rule":         reviewindependence.Rule,
+					"agent_values": map[string]any{"codex/*": "openai", "antigravity/*": "google"},
+				},
+			})),
+			AuthorIDs:    map[string]bool{util.UUIDToString(agentID): true},
+			AuthorValues: []string{"openai"},
+			AllowedPool:  map[string]bool{util.UUIDToString(alt): true},
+		}
+		return in
+	}
+
+	routes := map[string][]workflowfailover.Alternative{
+		util.UUIDToString(primary): {{AgentID: util.UUIDToString(alt), RuntimeID: util.UUIDToString(rtGoogle)}},
+	}
+	setCfg := func(enabled bool) {
+		f.setSettings(t, map[string]any{
+			workflowfailover.SettingsKey: map[string]any{
+				"enabled": enabled,
+				"routes":  routes,
+			},
+			"review_independence": map[string]any{
+				"attribute":    "lab",
+				"rule":         reviewindependence.Rule,
+				"agent_values": map[string]any{"codex/*": "openai", "antigravity/*": "google"},
+			},
+		})
+	}
+
+	// Capture failed fetch after review_independence is set so CommitsAvailable=false is exercised.
+	setCfg(false)
+	failedFetchSnap, err = CaptureExternalPREvidence(ctx, q, f.workspaceID, f.issueID, func(context.Context, int64, string, string, int32) ([]reviewindependence.PRCommit, error) {
+		return nil, errors.New("github outage")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failedFetchSnap.CommitsAvailable {
+		t.Fatal("expected CommitsAvailable=false on failed fetch")
+	}
+
+	for _, tc := range []struct {
+		name string
+		snap *ExternalPREvidenceSnapshot
+	}{
+		{"nil_snapshot", nil},
+		{"failed_fetch_snapshot", failedFetchSnap},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// 1. Disabled config even with open breaker -> baseline preserved, no error.
+			f.setBreaker(t, "openai", "open", "5 minutes")
+			setCfg(false)
+			dec, err := SelectWorkflowFailover(ctx, q, baseReviewIn(primary, tc.snap))
+			if err != nil || dec.Rerouted || dec.SelectedAgentID != primary {
+				t.Fatalf("disabled review failover = (%+v, %v), want baseline without error", dec, err)
+			}
+
+			// 2. Enabled config, unmatched primary -> baseline preserved, no error.
+			setCfg(true)
+			dec, err = SelectWorkflowFailover(ctx, q, baseReviewIn(unmatched, tc.snap))
+			if err != nil || dec.Rerouted || dec.SelectedAgentID != unmatched {
+				t.Fatalf("unmatched review failover = (%+v, %v), want baseline without error", dec, err)
+			}
+
+			// 3. Enabled config, healthy primary -> baseline preserved, no error.
+			f.setBreaker(t, "openai", "closed", "-1 minute")
+			dec, err = SelectWorkflowFailover(ctx, q, baseReviewIn(primary, tc.snap))
+			if err != nil || dec.Rerouted || dec.SelectedAgentID != primary {
+				t.Fatalf("healthy review failover = (%+v, %v), want baseline without error", dec, err)
+			}
+		})
+	}
+
+	// 4. Held primary with enabled route and missing/failed external PR evidence MUST fail closed.
+	f.setBreaker(t, "openai", "open", "5 minutes")
+	setCfg(true)
+	if _, err := SelectWorkflowFailover(ctx, q, baseReviewIn(primary, nil)); !errors.Is(err, ErrExternalEvidenceMissing) {
+		t.Fatalf("held review with nil snapshot = %v, want ErrExternalEvidenceMissing", err)
+	}
+	if _, err := SelectWorkflowFailover(ctx, q, baseReviewIn(primary, failedFetchSnap)); !errors.Is(err, ErrExternalEvidenceMissing) {
+		t.Fatalf("held review with failed fetch = %v, want ErrExternalEvidenceMissing", err)
+	}
+}
+
+func TestWorkflowFailoverSelector_ReviewFailsClosedWithoutReviewerFilterOrPool(t *testing.T) {
+	f := newFailoverFixture(t)
+	ctx := context.Background()
+	q := db.New(f.pool)
+
+	rtOpenAI := f.addRuntime(t, "rt-openai", "codex")
+	rtGoogle := f.addRuntime(t, "rt-google", "antigravity")
+	primary := f.addAgent(t, "primary", rtOpenAI, "gpt-5.6-sol")
+	alt := f.addAgent(t, "alt", rtGoogle, "gemini-4-hydrogen-high")
+
+	f.setFailover(t, true, map[string][]workflowfailover.Alternative{
+		util.UUIDToString(primary): {{AgentID: util.UUIDToString(alt), RuntimeID: util.UUIDToString(rtGoogle)}},
+	})
+	f.setBreaker(t, "openai", "open", "5 minutes")
+
+	// 1. IsReview=true with nil Reviewer fails closed.
+	inNil := f.baseInput(primary)
+	inNil.Step = "agent_review"
+	inNil.IsReview = true
+	dec, err := SelectWorkflowFailover(ctx, q, inNil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dec.SelectedAgentID.Valid || dec.Rerouted || dec.Reason != FailoverReasonProviderDiversityNotSatisfiable || len(dec.Candidates) != 1 || dec.Candidates[0].RejectionCode != RejectionRoleScope {
+		t.Fatalf("IsReview with nil Reviewer = %+v; want fail-closed role_scope exhaustion", dec)
+	}
+
+	// 2. IsReview=true with non-nil Reviewer but nil AllowedPool fails closed.
+	inNilPool := inNil
+	inNilPool.Reviewer = &FailoverReviewerFilter{
+		AuthorIDs:    map[string]bool{util.UUIDToString(primary): true},
+		AuthorValues: []string{"openai"},
+	}
+	dec, err = SelectWorkflowFailover(ctx, q, inNilPool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dec.SelectedAgentID.Valid || dec.Rerouted || dec.Reason != FailoverReasonProviderDiversityNotSatisfiable || len(dec.Candidates) != 1 || dec.Candidates[0].RejectionCode != RejectionRoleScope {
+		t.Fatalf("IsReview with nil AllowedPool = %+v; want fail-closed role_scope exhaustion", dec)
 	}
 }

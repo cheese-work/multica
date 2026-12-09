@@ -275,12 +275,6 @@ func SelectWorkflowFailover(ctx context.Context, q *db.Queries, in FailoverSelec
 		return dec, nil
 	}
 
-	if in.IsReview && in.IssueID.Valid {
-		if err := ValidateExternalPREvidenceLocked(ctx, q, in.WorkspaceID, in.IssueID, in.ExternalEvidence); err != nil {
-			return FailoverDecision{}, err
-		}
-	}
-
 	if !cfg.Enabled {
 		dec.Fingerprint = buildFailoverFingerprint(dec, in.ExternalEvidence, "disabled")
 		return dec, nil
@@ -326,6 +320,12 @@ func SelectWorkflowFailover(ctx context.Context, q *db.Queries, in FailoverSelec
 	if dec.PrimaryAdmit != "hold" {
 		dec.Fingerprint = buildFailoverFingerprint(dec, in.ExternalEvidence, "primary_normal")
 		return dec, nil
+	}
+
+	if in.IsReview && in.IssueID.Valid {
+		if err := ValidateExternalPREvidenceLocked(ctx, q, in.WorkspaceID, in.IssueID, in.ExternalEvidence); err != nil {
+			return FailoverDecision{}, err
+		}
 	}
 
 	dec.FailoverTriggered = true
@@ -411,6 +411,9 @@ func evaluateFailoverAlternate(
 		return ev, db.Agent{}, "", false, nil
 	}
 
+	if in.IsReview && (in.Reviewer == nil || in.Reviewer.AllowedPool == nil) {
+		return reject(RejectionRoleScope)
+	}
 	if in.Reviewer != nil && in.Reviewer.AllowedPool != nil && !in.Reviewer.AllowedPool[alt.AgentID] {
 		return reject(RejectionRoleScope)
 	}

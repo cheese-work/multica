@@ -35,7 +35,49 @@ func CanMemberInvokeAgent(ctx context.Context, queries *db.Queries, agent db.Age
 // transient database error into a message the platform will never redeliver
 // and a person told they lack a permission they have.
 func memberMayInvokeAgent(ctx context.Context, queries *db.Queries, agent db.Agent, memberUserID pgtype.UUID, workspaceID pgtype.UUID) (bool, error) {
-	return CanActorInvokeAgent(ctx, queries, agent, "member", util.UUIDToString(memberUserID), "", util.UUIDToString(workspaceID))
+	userID := util.UUIDToString(memberUserID)
+	if userID == "" {
+		return false, nil
+	}
+	isWorkspaceMember := false
+	switch member, err := queries.GetMemberByUserAndWorkspace(ctx, db.GetMemberByUserAndWorkspaceParams{
+		UserID:      memberUserID,
+		WorkspaceID: workspaceID,
+	}); {
+	case err == nil:
+		// Guests never run agents (MUL-9420).
+		if projectaccess.IsGuestRole(member.Role) {
+			return false, nil
+		}
+		isWorkspaceMember = true
+	case errors.Is(err, pgx.ErrNoRows):
+		// Not a member. A fact, not a failure.
+	default:
+		return false, fmt.Errorf("load workspace member: %w", err)
+	}
+	if util.UUIDToString(agent.OwnerID) == userID {
+		return true, nil
+	}
+	if agent.PermissionMode != "public_to" {
+		return false, nil
+	}
+	targets, err := queries.ListAgentInvocationTargets(ctx, agent.ID)
+	if err != nil {
+		return false, fmt.Errorf("list agent invocation targets: %w", err)
+	}
+	for _, t := range targets {
+		switch t.TargetType {
+		case "workspace":
+			if isWorkspaceMember {
+				return true, nil
+			}
+		case "member":
+			if util.UUIDToString(t.TargetID) == userID {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // CanActorInvokeAgent evaluates whether actorType/actorID (and for agent/system
