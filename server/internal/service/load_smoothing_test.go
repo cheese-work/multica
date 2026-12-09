@@ -280,12 +280,19 @@ func TestTaskServiceLoadSmoothingCeilingDeferralAndOneShotWake(t *testing.T) {
 		t.Fatalf("wakeup.calls = %d, want 2 after one-shot timers fire", len(wakeup.calls))
 	}
 
-	// Once eligible_at arrives and lab window returns in-band, task claims immediately.
+	// Once eligible_at arrives while the lab is STILL above its ceiling, the task
+	// must claim without re-deferring and without incrementing deferred again (one-shot).
 	fx.Exec(t, `UPDATE agent_task_queue SET eligible_at = now() - interval '1 second' WHERE id = $1`, autoTaskID)
-	svc.LoadSmoothing = obsmetrics.NewLoadSmoothingTracker()
 	claimed, outcome, err = svc.claimTaskOutcome(ctx, util.MustParseUUID(googleAgentID), util.MustParseUUID(runtimeID), claimScope{claimPath: claimPathRuntime, candidates: 2})
-	if err != nil || outcome != claimOutcomeClaimed || claimed == nil {
-		t.Fatalf("post-expiry claim = (%v, %s, %v), want claimed", claimed, outcome, err)
+	if err != nil || outcome != claimOutcomeClaimed || claimed == nil || util.UUIDToString(claimed.ID) != autoTaskID {
+		t.Fatalf("post-expiry above-ceiling claim = (%v, %s, %v), want task %s claimed", claimed, outcome, err, autoTaskID)
+	}
+	rows, err = queries.ListLoadSmoothingRollups(ctx, db.ListLoadSmoothingRollupsParams{
+		WorkspaceID: util.MustParseUUID(workspaceID),
+		Since:       pgtype.Timestamptz{Time: time.Now().UTC().Add(-2 * time.Hour), Valid: true},
+	})
+	if err != nil || len(rows) != 1 || rows[0].Deferred != 2 {
+		t.Fatalf("post-expiry rollups = (%+v, %v), want 1 row with deferred=2", rows, err)
 	}
 }
 

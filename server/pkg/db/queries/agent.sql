@@ -1345,7 +1345,7 @@ SET eligible_at = @eligible_at
 WHERE atq.agent_id = @agent_id
   AND atq.runtime_id = @runtime_id
   AND atq.status = 'queued'
-  AND (atq.eligible_at IS NULL OR atq.eligible_at <= now())
+  AND atq.eligible_at IS NULL
   AND NOT (COALESCE(atq.context, '{}'::jsonb) ? 'provider_hold')
   AND NOT (
       atq.chat_session_id IS NOT NULL

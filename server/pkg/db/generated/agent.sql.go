@@ -5999,7 +5999,7 @@ SET eligible_at = $1
 WHERE atq.agent_id = $2
   AND atq.runtime_id = $3
   AND atq.status = 'queued'
-  AND (atq.eligible_at IS NULL OR atq.eligible_at <= now())
+  AND atq.eligible_at IS NULL
   AND NOT (COALESCE(atq.context, '{}'::jsonb) ? 'provider_hold')
   AND NOT (
       atq.chat_session_id IS NOT NULL
