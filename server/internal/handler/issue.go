@@ -1770,6 +1770,599 @@ func buildSearchQueryDriving(phrase string, terms []string, queryNum int, hasNum
 	return query, args
 }
 
+// buildBoundedSearchQuery builds the bounded search pipeline used when every
+// search term is common (>= drivingProbeCap).
+//
+// When boundedIssues is true (open-issue or single-project slices up to
+// boundedIssueScanCap rows), it evaluates title/description flags across those
+// issues first, stops without scanning comments if limit+offset live rank 0..6
+// matches already exist, and otherwise probes comment_search_text per remaining
+// candidate issue via idx_comment_search_text_workspace_issue.
+//
+// When boundedIssues is false (e.g. include_closed=true on a large workspace),
+// it scans only issue_search_text matches for the driving term first, stops if
+// limit+offset live rank 0..6 matches exist, and otherwise scans comments once
+// without ARRAY_AGG. Matching comment snippets are hydrated via LATERAL only
+// for the final page_candidates rows.
+func buildBoundedSearchQuery(phrase string, terms []string, queryNum int, hasNum bool, includeClosed bool, terminalStatusKeys []string, projectID pgtype.UUID, drivingTerm int, boundedIssues bool, limit, offset int, hiddenProjectIDs ...pgtype.UUID) (string, []any) {
+	lowerPhrase := strings.ToLower(phrase)
+	lowerTerms := make([]string, len(terms))
+	foldedTerms := make([]string, len(terms))
+	for i, term := range terms {
+		lowerTerms[i] = strings.ToLower(term)
+		foldedTerms[i] = foldDiacritics(term)
+	}
+	phrase = foldDiacritics(phrase)
+	terms = foldedTerms
+	exactDiacritics := lowerPhrase != phrase
+
+	args := []any{}
+	nextArg := func(value any) string {
+		args = append(args, value)
+		return fmt.Sprintf("$%d", len(args))
+	}
+
+	escapedPhrase := escapeLike(phrase)
+	phraseParam := nextArg(escapedPhrase)                     // $1
+	phraseContainsParam := nextArg("%" + escapedPhrase + "%") // $2
+	phraseStartsWithParam := nextArg(escapedPhrase + "%")     // $3
+	wsParam := nextArg(nil)                                   // $4: workspace_id, filled by caller
+
+	var termContainsParams []string
+	if len(terms) > 1 {
+		for _, term := range terms {
+			termContainsParams = append(termContainsParams, nextArg("%"+escapeLike(term)+"%"))
+		}
+	}
+	textLikeParams := append([]string{phraseContainsParam}, termContainsParams...)
+
+	numParam := ""
+	if hasNum {
+		numParam = nextArg(queryNum)
+	}
+
+	const shortTermLen = 2
+	drivingParam, longest := "", shortTermLen
+	if len(terms) == 1 {
+		if hasNum || utf8.RuneCountInString(terms[0]) > longest {
+			drivingParam = phraseContainsParam
+		}
+	} else if drivingTerm >= 0 && drivingTerm < len(terms) && utf8.RuneCountInString(terms[drivingTerm]) > shortTermLen {
+		drivingParam = termContainsParams[drivingTerm]
+	} else {
+		for index, term := range terms {
+			if n := utf8.RuneCountInString(term); n > longest {
+				drivingParam, longest = termContainsParams[index], n
+			}
+		}
+	}
+
+	commentReadParams := []string{phraseContainsParam}
+	shortTerm := make([]bool, len(termContainsParams))
+	for index, term := range terms {
+		if len(termContainsParams) == 0 {
+			break
+		}
+		if utf8.RuneCountInString(term) <= shortTermLen {
+			shortTerm[index] = true
+			continue
+		}
+		commentReadParams = append(commentReadParams, termContainsParams[index])
+	}
+
+	terminalStatusesParam := ""
+	if !includeClosed {
+		terminalStatusesParam = nextArg(terminalStatusKeys)
+	}
+
+	casedMatch := func(string) string { return "FALSE" }
+	if exactDiacritics {
+		casedParts := []string{"%s LIKE " + nextArg("%"+escapeLike(lowerPhrase)+"%")}
+		if len(termContainsParams) > 1 {
+			var casedTerms []string
+			for _, term := range lowerTerms {
+				casedTerms = append(casedTerms, "%s LIKE "+nextArg("%"+escapeLike(term)+"%"))
+			}
+			casedParts = append(casedParts, "("+strings.Join(casedTerms, " AND ")+")")
+		}
+		casedPattern := "(" + strings.Join(casedParts, " OR ") + ")"
+		casedMatch = func(rawLower string) string {
+			return strings.ReplaceAll(casedPattern, "%s", rawLower)
+		}
+	}
+
+	hiddenProjectsParam := ""
+	if len(hiddenProjectIDs) > 0 {
+		hiddenProjectsParam = nextArg(hiddenProjectIDs)
+	}
+	projectParam := ""
+	if projectID.Valid {
+		projectParam = nextArg(projectID)
+	}
+
+	skipComments := isDigitsOnly(phrase) || drivingParam == ""
+	useEarlyExit := !skipComments && !exactDiacritics
+	limitPlusOffsetParam := ""
+	if useEarlyExit {
+		if limit < 1 {
+			limit = 20
+		}
+		if offset < 0 {
+			offset = 0
+		}
+		limitPlusOffsetParam = nextArg(limit + offset)
+	}
+	limitParam := nextArg(nil)
+	offsetParam := nextArg(nil)
+
+	issueWhere := "i.workspace_id = " + wsParam
+	if projectParam != "" {
+		issueWhere += " AND i.project_id = " + projectParam
+	}
+	if terminalStatusesParam != "" {
+		issueWhere += fmt.Sprintf(" AND NOT (i.status = ANY(%s::text[]))", terminalStatusesParam)
+	}
+	if hiddenProjectsParam != "" {
+		issueWhere += " AND " + hiddenProjectPredicate("i.project_id", hiddenProjectsParam)
+	}
+
+	const (
+		loweredIssueTitle       = "lowered_issue_title.lowered"
+		loweredIssueDescription = "lowered_issue_description.lowered"
+	)
+	titlePhrasePredicate := fmt.Sprintf("%s LIKE %s", loweredIssueTitle, phraseContainsParam)
+	titleTermPredicates := make([]string, 0, len(termContainsParams))
+	for _, termParam := range termContainsParams {
+		titleTermPredicates = append(titleTermPredicates, fmt.Sprintf("%s LIKE %s", loweredIssueTitle, termParam))
+	}
+	titleMatchParts := []string{titlePhrasePredicate}
+	if len(termContainsParams) > 1 {
+		titleMatchParts = append(titleMatchParts, "("+strings.Join(titleTermPredicates, " AND ")+")")
+	}
+	titleMatchExpr := "(" + strings.Join(titleMatchParts, " OR ") + ")"
+
+	issueFlagColumns := []string{
+		"i.id AS issue_id",
+		"i.status",
+		"i.updated_at",
+		fmt.Sprintf("%s = %s AS title_exact", loweredIssueTitle, phraseParam),
+		fmt.Sprintf("%s LIKE %s AS title_starts_with", loweredIssueTitle, phraseStartsWithParam),
+		fmt.Sprintf("%s AS title_phrase", titlePhrasePredicate),
+		fmt.Sprintf("COALESCE(%s LIKE %s, FALSE) AS description_phrase", loweredIssueDescription, phraseContainsParam),
+	}
+	if hasNum {
+		issueFlagColumns = append(issueFlagColumns, fmt.Sprintf("i.number = %s AS number_exact", numParam))
+	}
+	for index, termParam := range termContainsParams {
+		issueFlagColumns = append(issueFlagColumns,
+			fmt.Sprintf("%s AS title_term_%d", titleTermPredicates[index], index),
+			fmt.Sprintf("COALESCE(%s LIKE %s, FALSE) AS description_term_%d", loweredIssueDescription, termParam, index),
+		)
+	}
+	if exactDiacritics {
+		issueFlagColumns = append(issueFlagColumns,
+			"COALESCE("+casedMatch("ist.title_accents")+", FALSE) AS title_cased",
+			"COALESCE("+casedMatch("ist.description_accents")+", FALSE) AS description_cased",
+		)
+	}
+
+	issueSelectFrom := func(fromClause, extraWhere string) string {
+		where := issueWhere
+		if extraWhere != "" {
+			where += " AND " + extraWhere
+		}
+		return fmt.Sprintf(`SELECT %s
+		FROM %s
+		CROSS JOIN LATERAL (
+			SELECT ist.title_folded AS lowered
+			OFFSET 0
+		) lowered_issue_title
+		LEFT JOIN LATERAL (
+			SELECT ist.description_folded AS lowered
+			WHERE NOT %s
+			OFFSET 0
+		) lowered_issue_description ON TRUE
+		WHERE %s`,
+			strings.Join(issueFlagColumns, ",\n\t\t\t"),
+			fromClause,
+			titleMatchExpr,
+			where,
+		)
+	}
+
+	directMatchParts := []string{"im.title_phrase", "im.description_phrase"}
+	if len(termContainsParams) > 1 {
+		var titleTerms, descTerms []string
+		for index := range termContainsParams {
+			titleTerms = append(titleTerms, fmt.Sprintf("im.title_term_%d", index))
+			descTerms = append(descTerms, fmt.Sprintf("im.description_term_%d", index))
+		}
+		directMatchParts = append(directMatchParts,
+			"("+strings.Join(titleTerms, " AND ")+")",
+			"("+strings.Join(descTerms, " AND ")+")",
+		)
+	}
+	if hasNum {
+		directMatchParts = append(directMatchParts, "im.number_exact")
+	}
+	directMatchExpr := "(" + strings.Join(directMatchParts, " OR ") + ")"
+
+	directHitParts := []string{"im.title_exact"}
+	if hasNum {
+		directHitParts = append(directHitParts, "im.number_exact")
+	}
+	cancelledZeroExpr := fmt.Sprintf("(im.status <> 'cancelled' OR %s)", strings.Join(directHitParts, " OR "))
+
+	var ctes []string
+	issueCTE := "issue_matches"
+	if boundedIssues || skipComments {
+		var fromClause string
+		if boundedIssues {
+			fromClause = "issue i\n\t\tJOIN issue_search_text ist ON ist.issue_id = i.id AND ist.workspace_id = i.workspace_id"
+		} else {
+			var arms []string
+			if drivingParam != "" {
+				arms = []string{
+					fmt.Sprintf("SELECT issue_id FROM issue_search_text WHERE workspace_id = %s AND title_folded LIKE %s", wsParam, drivingParam),
+					fmt.Sprintf("SELECT issue_id FROM issue_search_text WHERE workspace_id = %s AND description_folded LIKE %s", wsParam, drivingParam),
+				}
+			} else {
+				arms = []string{
+					fmt.Sprintf("SELECT issue_id FROM issue_search_text WHERE workspace_id = %s AND (%s)", wsParam, foldedLikeAny("title_folded", textLikeParams)),
+				}
+			}
+			if numParam != "" {
+				arms = append(arms, fmt.Sprintf("SELECT id AS issue_id FROM issue WHERE workspace_id = %s AND number = %s", wsParam, numParam))
+			}
+			fromClause = "(\n\t\t\t" + strings.Join(arms, "\n\t\t\tUNION\n\t\t\t") + "\n\t\t) candidate\n\t\tJOIN issue i ON i.id = candidate.issue_id AND i.workspace_id = " + wsParam + "\n\t\tJOIN issue_search_text ist ON ist.issue_id = i.id AND ist.workspace_id = i.workspace_id"
+		}
+		ctes = append(ctes, fmt.Sprintf(`issue_matches AS MATERIALIZED (
+		%s
+	)`, issueSelectFrom(fromClause, "")))
+	} else {
+		issueCTE = "issue_hits"
+		var arms []string
+		if drivingParam != "" {
+			arms = []string{
+				fmt.Sprintf("SELECT issue_id FROM issue_search_text WHERE workspace_id = %s AND title_folded LIKE %s", wsParam, drivingParam),
+				fmt.Sprintf("SELECT issue_id FROM issue_search_text WHERE workspace_id = %s AND description_folded LIKE %s", wsParam, drivingParam),
+			}
+		} else {
+			arms = []string{
+				fmt.Sprintf("SELECT issue_id FROM issue_search_text WHERE workspace_id = %s AND (%s)", wsParam, foldedLikeAny("title_folded", textLikeParams)),
+			}
+		}
+		if numParam != "" {
+			arms = append(arms, fmt.Sprintf("SELECT id AS issue_id FROM issue WHERE workspace_id = %s AND number = %s", wsParam, numParam))
+		}
+		ctes = append(ctes, fmt.Sprintf(`issue_hits AS MATERIALIZED (
+		%s
+	)`, issueSelectFrom("(\n\t\t\t"+strings.Join(arms, "\n\t\t\tUNION\n\t\t\t")+"\n\t\t) candidate\n\t\tJOIN issue i ON i.id = candidate.issue_id AND i.workspace_id = "+wsParam+"\n\t\tJOIN issue_search_text ist ON ist.issue_id = i.id AND ist.workspace_id = i.workspace_id", "")))
+	}
+
+	needCommentsExpr := "TRUE"
+	if skipComments {
+		needCommentsExpr = "FALSE"
+	} else if useEarlyExit {
+		ctes = append(ctes, fmt.Sprintf(`sufficient_direct AS MATERIALIZED (
+		SELECT 1
+		FROM %s im
+		WHERE (%s) AND %s
+		LIMIT %s
+	)`, issueCTE, directMatchExpr, cancelledZeroExpr, limitPlusOffsetParam))
+		needCommentsExpr = fmt.Sprintf("(SELECT count(*) FROM sufficient_direct) < %s", limitPlusOffsetParam)
+	}
+
+	if skipComments {
+		emptyCols := []string{"NULL::uuid AS issue_id", "FALSE AS comment_phrase"}
+		for index := range termContainsParams {
+			if !shortTerm[index] {
+				emptyCols = append(emptyCols, fmt.Sprintf("FALSE AS comment_term_%d", index))
+			}
+		}
+		if len(termContainsParams) > 1 {
+			emptyCols = append(emptyCols, "FALSE AS comment_all_terms")
+		}
+		if exactDiacritics {
+			emptyCols = append(emptyCols, "FALSE AS comment_diacritic_match")
+		}
+		ctes = append(ctes, fmt.Sprintf(`comment_matches AS (
+		SELECT %s
+		WHERE FALSE
+	)`, strings.Join(emptyCols, ", ")))
+	} else {
+		innerCols := []string{
+			"cst.issue_id",
+			fmt.Sprintf("cst.content_folded LIKE %s AS c_phrase", phraseContainsParam),
+		}
+		outerCols := []string{
+			"b.issue_id",
+			"BOOL_OR(b.c_phrase) AS comment_phrase",
+		}
+		havingFlags := []string{"BOOL_OR(b.c_phrase)"}
+		var allTermCols []string
+		for index, termParam := range termContainsParams {
+			innerCols = append(innerCols, fmt.Sprintf("cst.content_folded LIKE %s AS c_term_%d", termParam, index))
+			allTermCols = append(allTermCols, fmt.Sprintf("b.c_term_%d", index))
+			if shortTerm[index] {
+				continue
+			}
+			outerCols = append(outerCols, fmt.Sprintf("BOOL_OR(b.c_term_%d) AS comment_term_%d", index, index))
+			havingFlags = append(havingFlags, fmt.Sprintf("BOOL_OR(b.c_term_%d)", index))
+		}
+		if len(termContainsParams) > 1 {
+			outerCols = append(outerCols, fmt.Sprintf("BOOL_OR(%s) AS comment_all_terms", strings.Join(allTermCols, " AND ")))
+		}
+		if exactDiacritics {
+			innerCols = append(innerCols, "COALESCE("+casedMatch("cst.content_accents")+", FALSE) AS c_diacritic")
+			outerCols = append(outerCols, "BOOL_OR(b.c_diacritic) AS comment_diacritic_match")
+		}
+
+		resolvedCond := directMatchExpr
+		if exactDiacritics {
+			resolvedCond = fmt.Sprintf("((%s) AND (im.title_cased OR im.description_cased))", directMatchExpr)
+		}
+		if boundedIssues {
+			ctes = append(ctes, fmt.Sprintf(`comment_matches AS MATERIALIZED (
+		SELECT %s
+		FROM issue_matches im
+		JOIN LATERAL (
+			SELECT %s
+			FROM comment_search_text cst
+			WHERE cst.workspace_id = %s
+				AND cst.issue_id = im.issue_id
+				AND (%s)
+			OFFSET 0
+		) b ON TRUE
+		WHERE (%s)
+			AND NOT %s
+		GROUP BY b.issue_id
+		HAVING %s
+	)`,
+				strings.Join(outerCols, ",\n\t\t\t"),
+				strings.Join(innerCols, ",\n\t\t\t\t"),
+				wsParam,
+				foldedLikeAny("cst.content_folded", commentReadParams),
+				needCommentsExpr,
+				resolvedCond,
+				strings.Join(havingFlags, " OR "),
+			))
+		} else {
+			// Single-term queries never split across fields/comments, so scanning
+			// comments matching drivingParam suffices. Multi-term queries also check
+			// comments on driving issues (partial issue hits or comment_driving_issues)
+			// so spread terms like title:alpha + comment:beta still meet.
+			if len(terms) <= 1 {
+				ctes = append(ctes, fmt.Sprintf(`comment_matches AS MATERIALIZED (
+		SELECT %s
+		FROM (
+			SELECT %s
+			FROM comment_search_text cst
+			WHERE (%s)
+				AND cst.workspace_id = %s
+				AND cst.content_folded LIKE %s
+				AND EXISTS (SELECT 1 FROM issue i WHERE i.id = cst.issue_id AND %s)
+			OFFSET 0
+		) b
+		GROUP BY b.issue_id
+		HAVING %s
+	)`,
+					strings.Join(outerCols, ",\n\t\t\t"),
+					strings.Join(innerCols, ",\n\t\t\t\t"),
+					needCommentsExpr,
+					wsParam,
+					drivingParam,
+					issueWhere,
+					strings.Join(havingFlags, " OR "),
+				))
+			} else {
+				ctes = append(ctes, fmt.Sprintf(`driving_comment_targets AS (
+		SELECT im.issue_id
+		FROM issue_hits im
+		WHERE (%s) AND NOT %s
+		UNION
+		SELECT cst.issue_id
+		FROM comment_search_text cst
+		WHERE (%s)
+			AND cst.workspace_id = %s
+			AND cst.content_folded LIKE %s
+			AND EXISTS (SELECT 1 FROM issue i WHERE i.id = cst.issue_id AND %s)
+	)`,
+					needCommentsExpr,
+					resolvedCond,
+					needCommentsExpr,
+					wsParam,
+					drivingParam,
+					issueWhere,
+				))
+				ctes = append(ctes, fmt.Sprintf(`comment_matches AS MATERIALIZED (
+		SELECT %s
+		FROM driving_comment_targets dt
+		JOIN LATERAL (
+			SELECT %s
+			FROM comment_search_text cst
+			WHERE cst.workspace_id = %s
+				AND cst.issue_id = dt.issue_id
+				AND (%s)
+			OFFSET 0
+		) b ON TRUE
+		GROUP BY b.issue_id
+		HAVING %s
+	)`,
+					strings.Join(outerCols, ",\n\t\t\t"),
+					strings.Join(innerCols, ",\n\t\t\t\t"),
+					wsParam,
+					foldedLikeAny("cst.content_folded", commentReadParams),
+					strings.Join(havingFlags, " OR "),
+				))
+			}
+			ctes = append(ctes, fmt.Sprintf(`extra_issue_matches AS (
+		%s
+	)`, issueSelectFrom(
+				"comment_matches cm\n\t\tJOIN issue i ON i.id = cm.issue_id AND i.workspace_id = "+wsParam+"\n\t\tJOIN issue_search_text ist ON ist.issue_id = i.id AND ist.workspace_id = i.workspace_id",
+				fmt.Sprintf("(%s) AND NOT EXISTS (SELECT 1 FROM issue_hits ih WHERE ih.issue_id = cm.issue_id)", needCommentsExpr),
+			)))
+			ctes = append(ctes, `issue_matches AS (
+		SELECT * FROM issue_hits
+		UNION ALL
+		SELECT * FROM extra_issue_matches
+	)`)
+		}
+	}
+
+	diacriticRank := "0"
+	if exactDiacritics {
+		diacriticRank = "CASE WHEN im.title_cased OR im.description_cased OR COALESCE(cm.comment_diacritic_match, FALSE) THEN 0 ELSE 1 END"
+	}
+
+	eligibleParts := []string{
+		"im.title_phrase",
+		"im.description_phrase",
+		"COALESCE(cm.comment_phrase, FALSE)",
+	}
+	if len(termContainsParams) > 1 {
+		var allTerms []string
+		for index := range termContainsParams {
+			commentHasTerm := fmt.Sprintf("COALESCE(cm.comment_term_%d, FALSE)", index)
+			if shortTerm[index] {
+				commentHasTerm = fmt.Sprintf(
+					"(%s AND EXISTS (SELECT 1 FROM comment_search_text cst WHERE cst.workspace_id = %s AND cst.issue_id = im.issue_id AND cst.content_folded LIKE %s))",
+					needCommentsExpr, wsParam, termContainsParams[index])
+			}
+			allTerms = append(allTerms, fmt.Sprintf(
+				"(im.title_term_%[1]d OR im.description_term_%[1]d OR %[2]s)", index, commentHasTerm))
+		}
+		eligibleParts = append(eligibleParts, "("+strings.Join(allTerms, " AND ")+")")
+	}
+	if hasNum {
+		eligibleParts = append(eligibleParts, "im.number_exact")
+	}
+	eligibleExpr := "(" + strings.Join(eligibleParts, " OR ") + ")"
+
+	rankCases := []string{}
+	if hasNum {
+		rankCases = append(rankCases, "WHEN im.number_exact THEN 0")
+	}
+	rankCases = append(rankCases,
+		"WHEN im.title_exact THEN 1",
+		"WHEN im.title_starts_with THEN 2",
+		"WHEN im.title_phrase THEN 3",
+	)
+	if len(termContainsParams) > 1 {
+		var titleTerms []string
+		for index := range termContainsParams {
+			titleTerms = append(titleTerms, fmt.Sprintf("im.title_term_%d", index))
+		}
+		rankCases = append(rankCases, "WHEN ("+strings.Join(titleTerms, " AND ")+") THEN 4")
+	}
+	rankCases = append(rankCases, "WHEN im.description_phrase THEN 5")
+	if len(termContainsParams) > 1 {
+		var descriptionTerms []string
+		for index := range termContainsParams {
+			descriptionTerms = append(descriptionTerms, fmt.Sprintf("im.description_term_%d", index))
+		}
+		rankCases = append(rankCases, "WHEN ("+strings.Join(descriptionTerms, " AND ")+") THEN 6")
+	}
+	rankCases = append(rankCases, "WHEN COALESCE(cm.comment_phrase, FALSE) THEN 7")
+	if len(termContainsParams) > 1 {
+		rankCases = append(rankCases, "WHEN COALESCE(cm.comment_all_terms, FALSE) THEN 8")
+	}
+	rankExpr := "CASE " + strings.Join(rankCases, " ") + " ELSE 9 END"
+
+	cancelledRank := fmt.Sprintf("CASE WHEN NOT %s THEN 1 ELSE 0 END", cancelledZeroExpr)
+	statusRank := `CASE im.status
+		WHEN 'in_progress' THEN 0
+		WHEN 'in_review' THEN 1
+		WHEN 'todo' THEN 2
+		WHEN 'blocked' THEN 3
+		WHEN 'backlog' THEN 4
+		WHEN 'done' THEN 5
+		WHEN 'cancelled' THEN 6
+		ELSE 7
+	END`
+
+	matchSourceParts := []string{"WHEN im.title_phrase THEN 'title'"}
+	if len(termContainsParams) > 1 {
+		var titleTerms []string
+		for index := range termContainsParams {
+			titleTerms = append(titleTerms, fmt.Sprintf("im.title_term_%d", index))
+		}
+		matchSourceParts = append(matchSourceParts, "WHEN ("+strings.Join(titleTerms, " AND ")+") THEN 'title'")
+	}
+	matchSourceParts = append(matchSourceParts, "WHEN im.description_phrase THEN 'description'")
+	if len(termContainsParams) > 1 {
+		var descriptionTerms []string
+		for index := range termContainsParams {
+			descriptionTerms = append(descriptionTerms, fmt.Sprintf("im.description_term_%d", index))
+		}
+		matchSourceParts = append(matchSourceParts, "WHEN ("+strings.Join(descriptionTerms, " AND ")+") THEN 'description'")
+	}
+	matchSourceExpr := "CASE " + strings.Join(matchSourceParts, " ") + " ELSE 'comment' END"
+
+	ctes = append(ctes, fmt.Sprintf(`ranked_candidates AS (
+		SELECT im.issue_id, im.updated_at,
+			%s AS cancelled_rank,
+			%s AS relevance_rank,
+			%s AS status_rank,
+			%s AS diacritic_rank,
+			%s AS match_source
+		FROM issue_matches im
+		LEFT JOIN comment_matches cm ON cm.issue_id = im.issue_id
+		WHERE %s
+	)`, cancelledRank, rankExpr, statusRank, diacriticRank, matchSourceExpr, eligibleExpr))
+
+	ctes = append(ctes, fmt.Sprintf(`page_candidates AS MATERIALIZED (
+		SELECT issue_id, updated_at, cancelled_rank, relevance_rank, status_rank, diacritic_rank, match_source
+		FROM ranked_candidates
+		ORDER BY cancelled_rank, relevance_rank, status_rank, diacritic_rank, updated_at DESC, issue_id ASC
+		LIMIT %s OFFSET %s
+	)`, limitParam, offsetParam))
+
+	snippetSelect := "'' AS matched_comment_content"
+	snippetJoin := ""
+	if !skipComments {
+		snippetPred := fmt.Sprintf("cst.content_folded LIKE %s", phraseContainsParam)
+		if len(termContainsParams) > 1 {
+			parts := make([]string, len(termContainsParams))
+			for index, tp := range termContainsParams {
+				parts[index] = fmt.Sprintf("cst.content_folded LIKE %s", tp)
+			}
+			snippetPred += " OR (" + strings.Join(parts, " AND ") + ")"
+		}
+		snippetSelect = "COALESCE(matched_comment.content, '') AS matched_comment_content"
+		snippetJoin = fmt.Sprintf(`
+	LEFT JOIN LATERAL (
+		SELECT c.content
+		FROM comment_search_text cst
+		JOIN comment c ON c.id = cst.comment_id AND c.workspace_id = cst.workspace_id
+		WHERE cst.workspace_id = %s
+			AND cst.issue_id = pc.issue_id
+			AND (%s)
+		ORDER BY cst.created_at DESC, cst.comment_id DESC
+		LIMIT 1
+	) matched_comment ON TRUE`, wsParam, snippetPred)
+	}
+
+	query := fmt.Sprintf(`WITH %s
+	SELECT i.id, i.workspace_id, i.title, i.description, i.status, i.priority,
+		i.assignee_type, i.assignee_id, i.creator_type, i.creator_id, i.requester_user_id,
+		i.parent_issue_id, i.acceptance_criteria, i.context_refs, i.position,
+		i.start_date, i.due_date, i.created_at, i.updated_at, i.last_activity_at, i.number, i.project_id,
+		i.revision, i.duplicate_of_issue_id, i.description_external_read,
+		pc.match_source,
+		%s
+	FROM page_candidates pc
+	JOIN issue i ON i.id = pc.issue_id AND i.workspace_id = %s%s
+	ORDER BY pc.cancelled_rank, pc.relevance_rank, pc.status_rank, pc.diacritic_rank, pc.updated_at DESC, pc.issue_id ASC`,
+		strings.Join(ctes, ",\n\t"),
+		snippetSelect,
+		wsParam,
+		snippetJoin,
+	)
+
+	return query, args
+}
+
 // titleTierScanWindow is how many of the newest issues of a workspace the instant
 // tier probes first. A window that already holds limit matches is the exact answer;
 // otherwise buildTitleTailQuery answers from the trigram index.
@@ -2024,8 +2617,12 @@ func (h *Handler) SearchIssues(w http.ResponseWriter, r *http.Request) {
 			sqlQuery, args = buildTitleSearchQuery(terms, includeClosed, terminalStatusKeys, projectFilter, hidden.Param()...)
 			wsArg = 0
 		} else {
-			drivingTerm := h.pickDrivingTerm(ctx, wsUUID, terms)
-			sqlQuery, args = buildSearchQueryDriving(q, terms, queryNum, hasNum, includeClosed, terminalStatusKeys, projectFilter, drivingTerm, hidden.Param()...)
+			strategy := h.probeSearchStrategy(ctx, wsUUID, terms, includeClosed, terminalStatusKeys, projectFilter, hidden.Param()...)
+			if strategy.common {
+				sqlQuery, args = buildBoundedSearchQuery(q, terms, queryNum, hasNum, includeClosed, terminalStatusKeys, projectFilter, strategy.drivingTerm, strategy.boundedIssues, limit, offset, hidden.Param()...)
+			} else {
+				sqlQuery, args = buildSearchQueryDriving(q, terms, queryNum, hasNum, includeClosed, terminalStatusKeys, projectFilter, strategy.drivingTerm, hidden.Param()...)
+			}
 		}
 		// Fill placeholder args: workspace_id, last two = limit, offset
 		args[wsArg] = wsUUID
