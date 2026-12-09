@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/multica-ai/multica/server/internal/bgagents"
@@ -115,27 +116,36 @@ func (c RoutingAgentConfig) FailoverFor(failed, workflowScope, status string) st
 }
 
 // IsRoutingTask reports whether agentID is the configured routing agent for
-// this issue's current workflow step.
+// this issue's current workflow step. Stale, missing, or cross-workspace soft
+// references and malformed stored settings JSON degrade to unconfigured or
+// no-project rather than failing enqueue or claim, while real database errors
+// are returned.
 func IsRoutingTask(ctx context.Context, q *db.Queries, issue db.Issue, agentID pgtype.UUID) (bool, error) {
 	if !agentID.Valid {
 		return false, nil
 	}
 	ws, err := q.GetWorkspace(ctx, issue.WorkspaceID)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
 		return false, fmt.Errorf("load routing workspace settings: %w", err)
 	}
 	var settings map[string]any
-	if err := json.Unmarshal(ws.Settings, &settings); err != nil {
-		return false, fmt.Errorf("decode routing workspace settings: %w", err)
+	if len(ws.Settings) > 0 {
+		_ = json.Unmarshal(ws.Settings, &settings)
+	}
+	cfg := RoutingAgentFromSettings(settings)
+	if cfg.AgentID == "" {
+		return false, nil
 	}
 	var project db.Project
 	if issue.ProjectID.Valid {
 		project, err = q.GetProjectInWorkspace(ctx, db.GetProjectInWorkspaceParams{ID: issue.ProjectID, WorkspaceID: issue.WorkspaceID})
-		if err != nil {
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, fmt.Errorf("load routing project: %w", err)
 		}
 	}
-	cfg := RoutingAgentFromSettings(settings)
 	primary := cfg.AgentFor(WorkflowScope(ctx, q, issue.WorkflowID, project), issue.Status)
 	return primary == util.UUIDToString(agentID) || (primary != "" && cfg.FallbackAgentID == util.UUIDToString(agentID)), nil
 }

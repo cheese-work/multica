@@ -395,3 +395,59 @@ func TestRoutingTaskClaimNeverAdoptsPriorSessionAndOmitsRepos(t *testing.T) {
 		t.Fatal("routing claim omitted the compact project summary")
 	}
 }
+
+func TestRoutingTaskForeignProjectDegradesWithoutFailingEnqueueOrClaim(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	ctx := context.Background()
+	setHandlerTestWorkspaceRepos(t, []map[string]string{{"url": localFallbackRepoURL, "description": "local"}})
+	_, foreignProjectID := foreignWorkspaceWithProject(t, "foreign-routing-project-ws", "FRP")
+
+	issueID, routingAgentID := routingRunSkipIssue(t, "blocked")
+	dbfx.Exec(t, `UPDATE issue SET project_id=$2 WHERE id=$1`, issueID, foreignProjectID)
+	runtimeID := handlerTestRuntimeID(t)
+	dbfx.Exec(t, `UPDATE agent SET runtime_id=$2 WHERE id=$1`, routingAgentID, runtimeID)
+
+	issue, err := testHandler.Queries.GetIssue(ctx, parseUUID(issueID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := testHandler.TaskService.EnqueueTaskForIssueWithHandoff(ctx, issue, "route foreign project", pgtype.UUID{})
+	if err != nil {
+		t.Fatalf("enqueue routing task with foreign project_id: %v", err)
+	}
+	if !task.ForceFreshSession {
+		t.Fatal("routing task with foreign project_id did not set force_fresh_session")
+	}
+
+	req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/runtimes/"+runtimeID+"/claim", nil)
+	req = withURLParam(req, "runtimeId", runtimeID)
+	w := testutil.Call(t, testHandler.ClaimTaskByRuntime, req).Want(http.StatusOK)
+	assertNoForeignContext(t, w.Text(), foreignProjectID)
+
+	var resp struct {
+		Task *claimProjectFields `json:"task"`
+	}
+	w.JSON(&resp)
+	if resp.Task == nil {
+		t.Fatal("claim returned no task")
+	}
+	if len(resp.Task.Repos) != 0 || len(resp.Task.ProjectResources) != 0 {
+		t.Fatalf("routing claim with foreign project_id exposed checkout inputs: repos=%+v resources=%+v", resp.Task.Repos, resp.Task.ProjectResources)
+	}
+
+	// Empty or non-object workspace settings JSON degrades to unconfigured rather
+	// than wedging enqueue or claim.
+	setWorkspaceSettings(t, `[]`)
+	otherAgentID := createHandlerTestAgent(t, "non-routing foreign project agent", nil)
+	dbfx.Exec(t, `UPDATE agent SET runtime_id=$2 WHERE id=$1`, otherAgentID, runtimeID)
+	dbfx.Exec(t, `UPDATE issue SET assignee_type='agent', assignee_id=$2 WHERE id=$1`, issueID, otherAgentID)
+	issue, err = testHandler.Queries.GetIssue(ctx, parseUUID(issueID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testHandler.TaskService.EnqueueTaskForIssueWithHandoff(ctx, issue, "non-routing enqueue", pgtype.UUID{}); err != nil {
+		t.Fatalf("enqueue with non-object workspace settings failed: %v", err)
+	}
+}
