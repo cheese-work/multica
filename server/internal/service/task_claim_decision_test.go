@@ -27,6 +27,7 @@ func TestClaimDecisionReasonFor(t *testing.T) {
 		want    string
 	}{
 		{name: "claimed stays claimed", outcome: claimOutcomeClaimed, scope: claimScope{claimPath: claimPathAgent}, want: claimReasonClaimed},
+		{name: "ceiling deferred maps to ceiling_deferred", outcome: claimOutcomeCeilingDeferred, scope: claimScope{claimPath: claimPathRuntime, candidates: 1}, want: claimReasonCeilingDeferred},
 		{name: "claimed via runtime poll", outcome: claimOutcomeClaimed, scope: claimScope{claimPath: claimPathRuntime, candidates: 3}, want: claimReasonClaimed},
 		{name: "no capacity maps to concurrency cap", outcome: claimOutcomeNoCapacity, scope: claimScope{claimPath: claimPathRuntime}, want: claimReasonAgentConcurrencyCap},
 		{name: "runtime no capacity maps to runtime cap", outcome: claimOutcomeRuntimeNoCapacity, scope: claimScope{claimPath: claimPathBatch}, want: claimReasonRuntimeConcurrencyCap},
@@ -105,6 +106,11 @@ func TestShadowTaskClass(t *testing.T) {
 		{name: "member initiated comment", task: db.AgentTaskQueue{TriggerEvidenceKind: pgtype.Text{String: "comment", Valid: true}, OriginatorSource: pgtype.Text{String: "direct_human", Valid: true}}, want: "protected"},
 		{name: "human initiated assignment stays protected", task: db.AgentTaskQueue{TriggerEvidenceKind: pgtype.Text{String: "issue_assignment", Valid: true}, OriginatorSource: pgtype.Text{String: "direct_human", Valid: true}, Priority: 2}, want: "protected"},
 		{name: "human chat", task: db.AgentTaskQueue{ChatSessionID: pgtype.UUID{Valid: true}}, want: "protected"},
+		{name: "agent_review step is protected", task: db.AgentTaskQueue{WorkflowStep: pgtype.Text{String: "agent_review", Valid: true}, OriginatorSource: pgtype.Text{String: "delegation", Valid: true}, Priority: 2}, want: "protected"},
+		{name: "need_decision step is protected", task: db.AgentTaskQueue{WorkflowStep: pgtype.Text{String: "need_decision", Valid: true}, OriginatorSource: pgtype.Text{String: "delegation", Valid: true}, Priority: 1}, want: "protected"},
+		{name: "urgent task is protected even if autopilot", task: db.AgentTaskQueue{TriggerEvidenceKind: pgtype.Text{String: "autopilot_run", Valid: true}, Priority: 4}, want: "protected"},
+		{name: "medium delegation without issue_assignment evidence is deferrable", task: db.AgentTaskQueue{OriginatorSource: pgtype.Text{String: "delegation", Valid: true}, Priority: 2}, want: "deferrable"},
+		{name: "autopilot_run_id without evidence kind is deferrable", task: db.AgentTaskQueue{AutopilotRunID: pgtype.UUID{Valid: true}}, want: "deferrable"},
 		{name: "medium assignment from agent", task: db.AgentTaskQueue{TriggerEvidenceKind: pgtype.Text{String: "issue_assignment", Valid: true}, Priority: 2}, want: "deferrable"},
 		{name: "high assignment", task: db.AgentTaskQueue{TriggerEvidenceKind: pgtype.Text{String: "issue_assignment", Valid: true}, Priority: 3}, want: "other"},
 		{name: "autopilot", task: db.AgentTaskQueue{TriggerEvidenceKind: pgtype.Text{String: "autopilot_run", Valid: true}}, want: "deferrable"},

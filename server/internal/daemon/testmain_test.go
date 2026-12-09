@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -61,3 +62,16 @@ func TestMain(m *testing.M) {
 }
 
 var redirectTestHome = testutil.RedirectUserHome
+
+// unusedLocalPort returns a free ephemeral loopback port so an unsandboxed run
+// can never accidentally talk to a live host daemon on 19514.
+func unusedLocalPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}

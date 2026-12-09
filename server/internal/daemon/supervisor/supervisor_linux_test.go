@@ -1,0 +1,562 @@
+//go:build linux
+
+package supervisor
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const (
+	testSupervisorHelperModeEnv = "MULTICA_TEST_SUPERVISOR_HELPER_MODE"
+	testSupervisorMarkerEnv     = "MULTICA_TEST_SUPERVISOR_MARKER"
+	testSupervisorProfileEnv    = "MULTICA_TEST_SUPERVISOR_PROFILE"
+	testSupervisorHomeEnv       = "MULTICA_TEST_SUPERVISOR_HOME"
+)
+
+type recordedProcess struct {
+	Role string
+	ID   ProcessIdentity
+}
+
+type osProcessHarness struct {
+	t         *testing.T
+	mu        sync.Mutex
+	processes []recordedProcess
+}
+
+func newOSProcessHarness(t *testing.T) *osProcessHarness {
+	t.Helper()
+	h := &osProcessHarness{t: t}
+	t.Cleanup(func() {
+		h.cleanupAll()
+	})
+	return h
+}
+
+func (h *osProcessHarness) record(role string, id ProcessIdentity) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.processes = append(h.processes, recordedProcess{Role: role, ID: id})
+}
+
+func (h *osProcessHarness) cleanupAll() {
+	h.mu.Lock()
+	procs := append([]recordedProcess(nil), h.processes...)
+	h.mu.Unlock()
+
+	for i := len(procs) - 1; i >= 0; i-- {
+		p := procs[i]
+		if p.ID.PID <= 1 {
+			continue
+		}
+		cur, err := ReadProcessIdentity(p.ID.PID)
+		if err != nil || !p.ID.Matches(cur) {
+			continue
+		}
+		_ = syscall.Kill(p.ID.PID, syscall.SIGKILL)
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			cur, err := ReadProcessIdentity(p.ID.PID)
+			if err != nil || !p.ID.Matches(cur) {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}
+
+func runSupervisorHelperWorker(markerPath string) int {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	err := RunWorker(ctx, os.Getenv, WorkerCallbacks{
+		OnPrepared: func() (PreparedInfo, error) {
+			return PreparedInfo{
+				CLIVersion: "test-v1",
+				CLICommit:  strings.Repeat("b", 40),
+				Ready:      true,
+			}, nil
+		},
+		OnShutdown: func(ctx context.Context) error {
+			if markerPath != "" {
+				_ = os.WriteFile(markerPath, []byte("clean-shutdown"), 0o600)
+			}
+			return nil
+		},
+		OnParentDeath: func() {
+			if markerPath != "" {
+				_ = os.WriteFile(markerPath, []byte("parent-death"), 0o600)
+			}
+		},
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
+func TestSupervisorHelperMain(t *testing.T) {
+	mode := os.Getenv(testSupervisorHelperModeEnv)
+	if mode == "" {
+		return
+	}
+	home := os.Getenv(testSupervisorHomeEnv)
+	if home != "" {
+		t.Setenv("HOME", home)
+		t.Setenv("MULTICA_TASK_CONFIG_ROOT", home)
+	}
+	markerPath := os.Getenv(testSupervisorMarkerEnv)
+
+	switch mode {
+	case "worker":
+		os.Exit(runSupervisorHelperWorker(markerPath))
+
+	case "parent-die":
+		// Spawn a child worker and exit without sending Shutdown so the worker
+		// observes parent death / IPC loss.
+		exe, err := os.Executable()
+		if err != nil {
+			os.Exit(2)
+		}
+		parentSock, childSock, err := NewSocketPair()
+		if err != nil {
+			os.Exit(2)
+		}
+		cmd := exec.Command(exe, "-test.run=^TestSupervisorHelperMain$")
+		cmd.Env = append(os.Environ(),
+			testSupervisorHelperModeEnv+"=worker",
+			testSupervisorMarkerEnv+"="+markerPath,
+			WorkerChannelEnv+"=3",
+			WorkerGenIDEnv+"=gen-parent-die",
+			WorkerSupervisorPIDEnv+"="+strconv.Itoa(os.Getpid()),
+		)
+		cmd.ExtraFiles = []*os.File{childSock}
+		if err := cmd.Start(); err != nil {
+			os.Exit(2)
+		}
+		_ = childSock.Close()
+		genID := "gen-parent-die"
+		var env Envelope
+		if err := ReadEnvelopeInto(parentSock, &env); err != nil {
+			os.Exit(2)
+		}
+		if err := env.Validate(genID, 0, 0); err != nil || env.Type != MsgPrepared {
+			os.Exit(2)
+		}
+		// Persist child PID so outer test can track and verify exact exit.
+		if pidFile := os.Getenv("MULTICA_TEST_CHILD_PID_FILE"); pidFile != "" {
+			id, _ := ReadProcessIdentity(cmd.Process.Pid)
+			data, _ := json.Marshal(id)
+			_ = os.WriteFile(pidFile, data, 0o600)
+		}
+		if err := WriteEnvelope(parentSock, Envelope{
+			ProtocolVersion: ProtocolVersion,
+			Type:            MsgActivate,
+			GenerationID:    genID,
+			Epoch:           1,
+			Seq:             1,
+		}); err != nil {
+			os.Exit(2)
+		}
+		if err := ReadEnvelopeInto(parentSock, &env); err != nil || env.Type != MsgActiveAck {
+			os.Exit(2)
+		}
+		// Exit immediately without closing cleanly / sending MsgShutdown.
+		os.Exit(0)
+	}
+}
+
+func TestWorkerRejectsDirectLaunchWithoutInheritedChannel(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("no env var", func(t *testing.T) {
+		cmd := exec.Command(exe, "-test.run=^TestSupervisorHelperMain$")
+		cmd.Env = append(os.Environ(), testSupervisorHelperModeEnv+"=worker")
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("expected direct worker launch to fail, output: %s", out)
+		}
+		if !strings.Contains(string(out), ErrMissingParentChannel.Error()) {
+			t.Fatalf("expected %q in output, got: %s", ErrMissingParentChannel, out)
+		}
+	})
+
+	t.Run("non-socket fd (regular file)", func(t *testing.T) {
+		f, err := os.CreateTemp(t.TempDir(), "not-a-socket")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		cmd := exec.Command(exe, "-test.run=^TestSupervisorHelperMain$")
+		cmd.Env = append(os.Environ(),
+			testSupervisorHelperModeEnv+"=worker",
+			WorkerChannelEnv+"=3",
+			WorkerGenIDEnv+"=gen-fake",
+			WorkerSupervisorPIDEnv+"="+strconv.Itoa(os.Getppid()),
+		)
+		cmd.ExtraFiles = []*os.File{f}
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("expected worker with regular-file FD to fail, output: %s", out)
+		}
+		if !strings.Contains(string(out), ErrMissingParentChannel.Error()) {
+			t.Fatalf("expected %q in output, got: %s", ErrMissingParentChannel, out)
+		}
+	})
+}
+
+func TestWorkerExitsOnParentDeath(t *testing.T) {
+	harness := newOSProcessHarness(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	markerPath := filepath.Join(dir, "worker-marker")
+	childPIDFile := filepath.Join(dir, "child-id.json")
+
+	cmd := exec.Command(exe, "-test.run=^TestSupervisorHelperMain$")
+	cmd.Env = append(os.Environ(),
+		testSupervisorHelperModeEnv+"=parent-die",
+		testSupervisorMarkerEnv+"="+markerPath,
+		"MULTICA_TEST_CHILD_PID_FILE="+childPIDFile,
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("parent-die launcher failed: %v\n%s", err, out)
+	}
+
+	rawID, err := os.ReadFile(childPIDFile)
+	if err != nil {
+		t.Fatalf("read child identity: %v", err)
+	}
+	var childID ProcessIdentity
+	if err := json.Unmarshal(rawID, &childID); err != nil {
+		t.Fatal(err)
+	}
+	harness.record("worker", childID)
+
+	// Child worker must observe parent death / IPC loss and exit cleanly.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(markerPath)
+		if err == nil && string(data) == "parent-death" {
+			// Also confirm process actually terminated.
+			cur, rerr := ReadProcessIdentity(childID.PID)
+			if rerr != nil || !childID.Matches(cur) {
+				return
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("worker PID %d did not exit on parent death (marker=%q)", childID.PID, func() string {
+		b, _ := os.ReadFile(markerPath)
+		return string(b)
+	}())
+}
+
+func TestWorkerRejectsWrongProtocolAndReplayedEpochOverSocketpair(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("wrong protocol in Activate", func(t *testing.T) {
+		harness := newOSProcessHarness(t)
+		parentSock, childSock, err := NewSocketPair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer parentSock.Close()
+		cmd := exec.Command(exe, "-test.run=^TestSupervisorHelperMain$")
+		cmd.Env = append(os.Environ(),
+			testSupervisorHelperModeEnv+"=worker",
+			WorkerChannelEnv+"=3",
+			WorkerGenIDEnv+"=gen-bad-proto",
+			WorkerSupervisorPIDEnv+"="+strconv.Itoa(os.Getpid()),
+		)
+		cmd.ExtraFiles = []*os.File{childSock}
+		var outBuf strings.Builder
+		cmd.Stdout = &outBuf
+		cmd.Stderr = &outBuf
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		_ = childSock.Close()
+		if id, rerr := ReadProcessIdentity(cmd.Process.Pid); rerr == nil {
+			harness.record("worker", id)
+		}
+
+		var env Envelope
+		if err := ReadEnvelopeInto(parentSock, &env); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteEnvelope(parentSock, Envelope{
+			ProtocolVersion: ProtocolVersion + 7,
+			Type:            MsgActivate,
+			GenerationID:    "gen-bad-proto",
+			Epoch:           1,
+			Seq:             1,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		err = cmd.Wait()
+		if err == nil {
+			t.Fatalf("expected worker to fail on wrong protocol, output: %s", outBuf.String())
+		}
+		if !strings.Contains(outBuf.String(), ErrProtocolMismatch.Error()) {
+			t.Fatalf("expected %q in stderr, got: %s", ErrProtocolMismatch, outBuf.String())
+		}
+	})
+
+	t.Run("replayed zero epoch in Activate", func(t *testing.T) {
+		harness := newOSProcessHarness(t)
+		parentSock, childSock, err := NewSocketPair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer parentSock.Close()
+		cmd := exec.Command(exe, "-test.run=^TestSupervisorHelperMain$")
+		cmd.Env = append(os.Environ(),
+			testSupervisorHelperModeEnv+"=worker",
+			WorkerChannelEnv+"=3",
+			WorkerGenIDEnv+"=gen-bad-epoch",
+			WorkerSupervisorPIDEnv+"="+strconv.Itoa(os.Getpid()),
+		)
+		cmd.ExtraFiles = []*os.File{childSock}
+		var outBuf strings.Builder
+		cmd.Stdout = &outBuf
+		cmd.Stderr = &outBuf
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		_ = childSock.Close()
+		if id, rerr := ReadProcessIdentity(cmd.Process.Pid); rerr == nil {
+			harness.record("worker", id)
+		}
+
+		var env Envelope
+		if err := ReadEnvelopeInto(parentSock, &env); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteEnvelope(parentSock, Envelope{
+			ProtocolVersion: ProtocolVersion,
+			Type:            MsgActivate,
+			GenerationID:    "gen-bad-epoch",
+			Epoch:           0,
+			Seq:             1,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		err = cmd.Wait()
+		if err == nil {
+			t.Fatalf("expected worker to fail on epoch 0, output: %s", outBuf.String())
+		}
+		if !strings.Contains(outBuf.String(), ErrReplayedEpoch.Error()) {
+			t.Fatalf("expected %q in stderr, got: %s", ErrReplayedEpoch, outBuf.String())
+		}
+	})
+}
+
+func TestSupervisorRealParentWorkerSmokeAndSingleOwner(t *testing.T) {
+	harness := newOSProcessHarness(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	profile := "supervisor-smoke"
+	stateDir := filepath.Join(home, ".multica", "profiles", profile)
+	markerPath := filepath.Join(home, "clean-marker")
+
+	binID, err := VerifyBinaryFile(exe, "")
+	if err != nil {
+		t.Fatalf("VerifyBinaryFile self: %v", err)
+	}
+
+	sup, err := New(Config{
+		Profile:      profile,
+		StateDir:     stateDir,
+		WorkerBinary: exe,
+		ExpectedHash: binID.Digest,
+		WorkerArgs:   []string{"-test.run=^TestSupervisorHelperMain$"},
+		WorkerEnv: []string{
+			testSupervisorHelperModeEnv + "=worker",
+			testSupervisorMarkerEnv + "=" + markerPath,
+			testSupervisorHomeEnv + "=" + home,
+		},
+		HealthPort: 0,
+		CLIVersion: "test-sup-v1",
+		CLICommit:  strings.Repeat("c", 40),
+	})
+	if err != nil {
+		t.Fatalf("supervisor.New: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- sup.Run(ctx)
+	}()
+
+	// Wait for supervisor to report active worker and live health listener.
+	var status Snapshot
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		status = sup.Snapshot()
+		if status.State == StateActive && status.HealthPort > 0 && status.ActiveWorker != nil {
+			break
+		}
+		select {
+		case runErr := <-errCh:
+			t.Fatalf("supervisor exited prematurely: %v", runErr)
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	if status.State != StateActive || status.ActiveWorker == nil || status.HealthPort <= 0 {
+		t.Fatalf("supervisor did not reach active state: %+v", status)
+	}
+	harness.record("worker", status.ActiveWorker.Process)
+
+	// 1. Verify single lock owner: competing flock on daemon.lock must fail EWOULDBLOCK.
+	lockPath := filepath.Join(stateDir, "daemon.lock")
+	lockFile, err := os.OpenFile(lockPath, os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatalf("open daemon.lock: %v", err)
+	}
+	flockErr := unix.Flock(int(lockFile.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+	_ = lockFile.Close()
+	if !errors.Is(flockErr, unix.EWOULDBLOCK) {
+		t.Fatalf("expected daemon.lock to be held exclusively by supervisor, got %v", flockErr)
+	}
+
+	// 2. Verify single PID file owner == supervisor PID (not worker PID).
+	pidBytes, err := os.ReadFile(filepath.Join(stateDir, "daemon.pid"))
+	if err != nil {
+		t.Fatalf("read daemon.pid: %v", err)
+	}
+	if strings.TrimSpace(string(pidBytes)) != strconv.Itoa(os.Getpid()) {
+		t.Fatalf("daemon.pid = %q, want supervisor PID %d (worker PID %d)", string(pidBytes), os.Getpid(), status.ActiveWorker.Process.PID)
+	}
+
+	// 3. Verify daemon.port and fixed /health listener report supervisor PID and active generation.
+	portBytes, err := os.ReadFile(filepath.Join(stateDir, "daemon.port"))
+	if err != nil {
+		t.Fatalf("read daemon.port: %v", err)
+	}
+	var portRec struct {
+		Port int `json:"port"`
+		PID  int `json:"pid"`
+	}
+	if err := json.Unmarshal(portBytes, &portRec); err != nil {
+		t.Fatal(err)
+	}
+	if portRec.PID != os.Getpid() || portRec.Port != status.HealthPort {
+		t.Fatalf("daemon.port = %+v, want pid=%d port=%d", portRec, os.Getpid(), status.HealthPort)
+	}
+
+	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/health", status.HealthPort))
+	if err != nil {
+		t.Fatalf("GET /health: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /health status = %d: %s", resp.StatusCode, body)
+	}
+	var health map[string]any
+	if err := json.Unmarshal(body, &health); err != nil {
+		t.Fatal(err)
+	}
+	if health["pid"] != float64(os.Getpid()) {
+		t.Fatalf("health pid = %v, want supervisor PID %d", health["pid"], os.Getpid())
+	}
+	if health["status"] != "running" {
+		t.Fatalf("health status = %v, want running", health["status"])
+	}
+	if health["profile"] != profile {
+		t.Fatalf("health profile = %v, want %q", health["profile"], profile)
+	}
+
+	// 4. Verify generation receipt persisted atomically with process identity and binary digest.
+	receipts, err := ListGenerationReceipts(filepath.Join(stateDir, "generations"))
+	if err != nil {
+		t.Fatalf("ListGenerationReceipts: %v", err)
+	}
+	if len(receipts) != 1 {
+		t.Fatalf("receipts count = %d, want 1", len(receipts))
+	}
+	rec := receipts[0]
+	if rec.GenerationID != status.ActiveWorker.GenerationID || rec.Epoch != 1 || rec.BinaryDigest != binID.Digest {
+		t.Fatalf("unexpected generation receipt: %+v", rec)
+	}
+	if rec.Supervisor.PID != os.Getpid() || rec.Worker.PID != status.ActiveWorker.Process.PID {
+		t.Fatalf("receipt PIDs mismatch: %+v", rec)
+	}
+
+	// 5. Graceful shutdown cleans child, port, pid, and lock.
+	cancel()
+	select {
+	case runErr := <-errCh:
+		if runErr != nil && !errors.Is(runErr, context.Canceled) {
+			t.Fatalf("supervisor shutdown error: %v", runErr)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("supervisor did not shut down cleanly")
+	}
+
+	marker, err := os.ReadFile(markerPath)
+	if err != nil || string(marker) != "clean-shutdown" {
+		t.Fatalf("worker clean shutdown marker = %q (%v), want clean-shutdown", string(marker), err)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "daemon.port")); !os.IsNotExist(err) {
+		t.Fatalf("daemon.port should be removed on shutdown, stat err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "daemon.pid")); !os.IsNotExist(err) {
+		t.Fatalf("daemon.pid should be removed on shutdown, stat err = %v", err)
+	}
+
+	// Lock must now be free.
+	lockFile2, err := os.OpenFile(lockPath, os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lockFile2.Close()
+	if err := unix.Flock(int(lockFile2.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		t.Fatalf("daemon.lock still held after supervisor exit: %v", err)
+	}
+
+	// Worker process must be dead.
+	if cur, err := ReadProcessIdentity(status.ActiveWorker.Process.PID); err == nil && status.ActiveWorker.Process.Matches(cur) {
+		t.Fatalf("worker PID %d still alive after supervisor shutdown", status.ActiveWorker.Process.PID)
+	}
+
+	// Confirm legacy net.Listen check works (no residual port listener).
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", status.HealthPort))
+	if err != nil {
+		t.Fatalf("health port still bound after shutdown: %v", err)
+	}
+	_ = ln.Close()
+}

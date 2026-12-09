@@ -75,6 +75,7 @@ const AgentSkillsTrimBatchField = "agent.skills_trim_batch"
 var settingsKeys = []string{
 	"compact_prompt", "auto_compact", "idle_started_guard", "step_watchdog", "wakeups_paused",
 	"github_auto_link_prs_enabled", "github_pr_sidebar_enabled", "co_authored_by_enabled", "commit_author_app",
+	"load_smoothing_ceiling_enabled",
 	"github_wake_on_pr_merge", "github_wake_on_ci_failure", "github_wake_on_ci_success", "github_wake_on_pr_attention",
 	"pr_event_capture", "system_wakeup_child_done", "system_wakeup_child_done_instruction",
 	"agent_comment_wake_policy_enabled", "mermaid_orientation",

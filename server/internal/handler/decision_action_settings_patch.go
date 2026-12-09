@@ -110,6 +110,7 @@ var objectMergeSettings = map[string]bool{"auto_compact": true, "idle_started_gu
 
 var settingsBoolKeys = []string{
 	"github_auto_link_prs_enabled", "github_pr_sidebar_enabled", "co_authored_by_enabled", "commit_author_app",
+	"load_smoothing_ceiling_enabled",
 	"github_wake_on_pr_merge", "github_wake_on_ci_failure", "github_wake_on_ci_success", "github_wake_on_pr_attention",
 	"system_wakeup_child_done", "agent_comment_wake_policy_enabled", wakeupsPausedKey,
 }

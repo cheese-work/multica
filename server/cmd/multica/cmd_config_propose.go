@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +20,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/cli"
 	"github.com/multica-ai/multica/server/internal/decisionaction"
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
+	"github.com/multica-ai/multica/server/pkg/skillbundle"
 )
 
 // configProposeCmd builds the action file for a workspace config change. It
@@ -38,6 +41,7 @@ Fields:
   workflow.step.instructions    <workflow-id>  --status-key <key> --file <text>
   workflow.budget               <workflow-id>  --max-runs N (0 clears) and/or --include-child-prs=true|false
   workspace.settings                           --set key=value | key:=<json> (repeatable)
+  agent.skills_trim_batch                      --file <skill-trim manifest JSON array>
   config.batch_delete                          --file <deletion manifest JSON array>
 
 Any other field, and any settings key off the allow table, is refused before
@@ -115,7 +119,7 @@ func runConfigPropose(cmd *cobra.Command, args []string) error {
 	if len(args) == 2 {
 		target = args[1]
 	}
-	wantsTarget := field != "workspace.context" && field != decisionaction.SettingsField && field != decisionaction.ConfigBatchDeleteField
+	wantsTarget := field != "workspace.context" && field != decisionaction.SettingsField && field != decisionaction.ConfigBatchDeleteField && field != decisionaction.AgentSkillsTrimBatchField
 	if wantsTarget != (target != "") {
 		return fmt.Errorf("%s: target id %s", field, map[bool]string{true: "is required", false: "is not accepted"}[wantsTarget])
 	}
@@ -134,6 +138,12 @@ func runConfigPropose(cmd *cobra.Command, args []string) error {
 	var batchEntries []batchManifestEntry
 	if field == decisionaction.ConfigBatchDeleteField {
 		if batchEntries, err = parseBatchDeleteManifest(file, text); err != nil {
+			return err
+		}
+	}
+	var skillTrimEntries []skillTrimManifestEntry
+	if field == decisionaction.AgentSkillsTrimBatchField {
+		if skillTrimEntries, err = parseSkillTrimBatchManifest(text); err != nil {
 			return err
 		}
 	}
@@ -160,6 +170,8 @@ func runConfigPropose(cmd *cobra.Command, args []string) error {
 		p, err = workflowBudgetProposal(ctx, client, target, maxRuns, includeChildPRs)
 	case decisionaction.ConfigBatchDeleteField:
 		p, err = batchDeleteProposal(ctx, client, batchEntries)
+	case decisionaction.AgentSkillsTrimBatchField:
+		p, err = skillTrimBatchProposal(ctx, client, skillTrimEntries)
 	default:
 		p, err = buildProposal(ctx, client, field, target, text, statusKey, settings)
 	}
@@ -197,7 +209,7 @@ func emitProposal(p *proposal, expires int, out string, dryRun bool) error {
 func checkProposeField(field string, settings map[string]json.RawMessage) error {
 	gateField := field
 	switch field {
-	case "agent.instructions", "squad.instructions", "workspace.context", "workflow.steps", workflowBudgetField, decisionaction.SettingsField, decisionaction.ConfigBatchDeleteField:
+	case "agent.instructions", "squad.instructions", "workspace.context", "workflow.steps", workflowBudgetField, decisionaction.SettingsField, decisionaction.ConfigBatchDeleteField, decisionaction.AgentSkillsTrimBatchField:
 	case "workflow.step.instructions":
 		gateField = "workflow.instructions"
 	default:
@@ -461,6 +473,178 @@ func batchDeleteProposal(ctx context.Context, client *cli.APIClient, entries []b
 			"after_sha256": afterDigest,
 		},
 	}, nil
+}
+
+type skillTrimManifestEntry struct {
+	AgentID    string   `json:"agent_id"`
+	SkillIDs   []string `json:"skill_ids"`
+	BaseSHA256 string   `json:"base_sha256"`
+}
+
+var digestHexPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func parseSkillTrimBatchManifest(raw string) ([]skillTrimManifestEntry, error) {
+	var entries []skillTrimManifestEntry
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&entries); err != nil {
+		return nil, errors.New("agent.skills_trim_batch manifest must be a JSON array of targets")
+	}
+	if dec.More() {
+		return nil, errors.New("agent.skills_trim_batch manifest has trailing content")
+	}
+	if len(entries) == 0 || len(entries) > decisionaction.MaxAgentSkillsTrimTargets {
+		return nil, fmt.Errorf("agent.skills_trim_batch manifest must contain 1 to %d targets", decisionaction.MaxAgentSkillsTrimTargets)
+	}
+	seen := make(map[string]bool, len(entries))
+	for i := range entries {
+		e := &entries[i]
+		if !uuidShape.MatchString(e.AgentID) {
+			return nil, fmt.Errorf("agent_id %q is not a UUID", e.AgentID)
+		}
+		e.AgentID = strings.ToLower(e.AgentID)
+		if seen[e.AgentID] {
+			return nil, fmt.Errorf("duplicate target in batch: %s", e.AgentID)
+		}
+		seen[e.AgentID] = true
+		if e.SkillIDs == nil {
+			return nil, fmt.Errorf("target %s skill_ids is required; use [] to trim all skills", e.AgentID)
+		}
+		cleanIDs := make([]string, 0, len(e.SkillIDs))
+		for _, id := range e.SkillIDs {
+			if !uuidShape.MatchString(id) {
+				return nil, fmt.Errorf("target %s skill_id %q is not a UUID", e.AgentID, id)
+			}
+			cleanIDs = append(cleanIDs, strings.ToLower(id))
+		}
+		slices.Sort(cleanIDs)
+		cleanIDs = slices.Compact(cleanIDs)
+		if len(cleanIDs) > 50 {
+			return nil, fmt.Errorf("target %s skill_ids holds at most 50 distinct skills", e.AgentID)
+		}
+		e.SkillIDs = cleanIDs
+		if e.BaseSHA256 != "" && !digestHexPattern.MatchString(e.BaseSHA256) {
+			return nil, fmt.Errorf("target %s base_sha256 must be a lowercase hex sha256 digest", e.AgentID)
+		}
+	}
+	return entries, nil
+}
+
+type liveAgentSkillSummary struct {
+	ID      string `json:"id"`
+	Enabled *bool  `json:"enabled"`
+}
+
+type liveSkillBundle struct {
+	ID          string             `json:"id"`
+	Name        string             `json:"name"`
+	Description string             `json:"description"`
+	Content     string             `json:"content"`
+	Files       []skillbundle.File `json:"files"`
+}
+
+func skillTrimBatchProposal(ctx context.Context, client *cli.APIClient, entries []skillTrimManifestEntry) (*proposal, error) {
+	manifests := map[string]string{}
+	loadManifest := func(skillID string) (string, error) {
+		if hash, ok := manifests[skillID]; ok {
+			return hash, nil
+		}
+		var detail liveSkillBundle
+		if err := client.GetJSON(ctx, "/api/skills/"+url.PathEscape(skillID)+"?include=content", &detail); err != nil {
+			return "", fmt.Errorf("read live skill %s: %w", skillID, err)
+		}
+		id := detail.ID
+		if id == "" {
+			id = skillID
+		}
+		hash := skillbundle.BuildManifest(skillbundle.Skill{
+			ID:          strings.ToLower(id),
+			Source:      skillbundle.SourceWorkspace,
+			Name:        detail.Name,
+			Description: detail.Description,
+			Content:     detail.Content,
+			Files:       detail.Files,
+		}).Hash
+		manifests[skillID] = hash
+		return hash, nil
+	}
+
+	targets := make([]decisionaction.AgentSkillsTrimBatchTarget, 0, len(entries))
+	for _, e := range entries {
+		var live []liveAgentSkillSummary
+		if err := client.GetJSON(ctx, "/api/agents/"+url.PathEscape(e.AgentID)+"/skills", &live); err != nil {
+			return nil, fmt.Errorf("read live agent skills for %s: %w", e.AgentID, err)
+		}
+		liveEnabled := make(map[string]bool, len(live))
+		enabledCount := 0
+		for _, item := range live {
+			if item.Enabled == nil {
+				return nil, fmt.Errorf("live skill %s on agent %s is missing enabled state", item.ID, e.AgentID)
+			}
+			id := strings.ToLower(item.ID)
+			liveEnabled[id] = *item.Enabled
+			if *item.Enabled {
+				enabledCount++
+			}
+		}
+		if len(e.SkillIDs) >= enabledCount {
+			return nil, fmt.Errorf("not_subset_only: agent %s skill_ids must be a strict subset of currently enabled skills", e.AgentID)
+		}
+		afterEnabled := make(map[string]bool, len(e.SkillIDs))
+		for _, id := range e.SkillIDs {
+			if !liveEnabled[id] {
+				return nil, fmt.Errorf("not_subset_only: agent %s skill_ids must be a strict subset of currently enabled skills", e.AgentID)
+			}
+			afterEnabled[id] = true
+		}
+		for id := range liveEnabled {
+			if _, err := loadManifest(id); err != nil {
+				return nil, err
+			}
+		}
+		baseDigest := computeSkillSetDigest(liveEnabled, manifests)
+		if e.BaseSHA256 != "" && e.BaseSHA256 != baseDigest {
+			return nil, fmt.Errorf("precondition_drift: agent %s live skill digest %s != manifest base_sha256 %s", e.AgentID, baseDigest, e.BaseSHA256)
+		}
+		afterDigest := computeSkillSetDigest(afterEnabled, manifests)
+		targets = append(targets, decisionaction.AgentSkillsTrimBatchTarget{
+			AgentID:     e.AgentID,
+			SkillIDs:    e.SkillIDs,
+			BaseSHA256:  baseDigest,
+			AfterSHA256: afterDigest,
+		})
+	}
+	slices.SortFunc(targets, func(a, b decisionaction.AgentSkillsTrimBatchTarget) int {
+		return strings.Compare(a.AgentID, b.AgentID)
+	})
+	wsID := strings.ToLower(client.WorkspaceID)
+	baseAggregate := decisionaction.AgentSkillsTrimBatchDigest(wsID, targets, false)
+	afterAggregate := decisionaction.AgentSkillsTrimBatchDigest(wsID, targets, true)
+	return &proposal{
+		Type:        decisionaction.AgentSkillsTrimBatch,
+		BaseSHA256:  baseAggregate,
+		AfterSHA256: afterAggregate,
+		Params: map[string]any{
+			"workspace_id": wsID,
+			"targets":      targets,
+			"base_sha256":  baseAggregate,
+			"after_sha256": afterAggregate,
+		},
+	}, nil
+}
+
+func computeSkillSetDigest(enabled map[string]bool, manifests map[string]string) string {
+	ids := make([]string, 0, len(enabled))
+	for id := range enabled {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	h := sha256.New()
+	fmt.Fprint(h, "skill-set/v1\n")
+	for _, id := range ids {
+		fmt.Fprintf(h, "%s:%t:%s\n", id, enabled[id], manifests[id])
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func textProposal(ctx context.Context, client *cli.APIClient, path, key, actionType, idKey, id, text string) (*proposal, error) {

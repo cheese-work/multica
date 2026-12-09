@@ -126,9 +126,9 @@ jobs:
     # This label is reserved for the separate cheese-work runner set on X99;
     # it cannot match the unrelated tevo-web runners labeled tevo-cicd.
     runs-on: [self-hosted, linux, x64, cheese-x99]
-    # Cap image legs at 25m so a stalled build fails fast (6 of the last 25
-    # green runs on CHE-11556 exceeded 25m: 25.5-52.2m).
-    timeout-minutes: 25
+    # Keep headroom above observed healthy web builds (25-56m under self-hosted DinD
+    # contention) while still bounding a truly wedged job (CHE-11959).
+    timeout-minutes: 60
     env:
       REGISTRY: ghcr.io
       BACKEND_IMAGE: ghcr.io/${{ github.repository_owner }}/multica-backend
@@ -180,7 +180,7 @@ jobs:
       # only packages and verifies them.
       - name: Compile backend binaries on the runner
         if: matrix.image == 'backend'
-        timeout-minutes: 25
+        timeout-minutes: 45
         env:
           GOCACHE: ${{ runner.temp }}/cd-go/build
           GOMODCACHE: ${{ runner.temp }}/cd-go/mod
@@ -307,11 +307,13 @@ jobs:
 
       - name: Build and publish immutable amd64 web
         if: matrix.image == 'web'
+        timeout-minutes: 55
         env:
           BUILDX_BUILDER: ${{ steps.buildx.outputs.name }}
         shell: bash
         run: |
           set -euo pipefail
+          test -n "$BUILDX_BUILDER"
           upstream_version="$(tr -d '[:space:]' < UPSTREAM_VERSION)"
           if [[ ! "$upstream_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Invalid UPSTREAM_VERSION: '$upstream_version'."
@@ -320,6 +322,7 @@ jobs:
           build_date="$(git show -s --format=%cI "$GITHUB_SHA")"
           build_stamp="$(sh scripts/release-stamp.sh "$build_date")"
           docker buildx build \
+            --builder "$BUILDX_BUILDER" \
             --platform linux/amd64 \
             --cache-from type=gha,scope=cd-${{ matrix.image }},version=2 \
             --cache-to type=gha,mode=max,scope=cd-${{ matrix.image }},version=2 \

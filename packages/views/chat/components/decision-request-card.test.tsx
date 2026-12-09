@@ -913,6 +913,7 @@ describe("DecisionRequestCard answering", () => {
         ["workspace.routing_agent.set", "workspace.routing_agent", "json"],
         ["workspace.delegated_writes.set", "workspace.delegated_writes", "json"],
         ["agent.skills.set", "agent.skills", "lines"],
+        ["agent.skills.trim_batch", "agent.skills_trim_batch", "lines"],
       ] as const)("shows the %s preview and enables Approve for the owner (CHE-4490)", async (action_type, field, diff_kind) => {
         show({ ...configAction, action_type, config_change: { ...change, field, diff_kind } });
         await userEvent.setup().click(await screen.findByRole("button", { name: /Details/ }));
