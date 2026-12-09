@@ -126,7 +126,7 @@ jobs:
     # This label is reserved for the separate cheese-work runner set on X99;
     # it cannot match the unrelated tevo-web runners labeled tevo-cicd.
     runs-on: [self-hosted, linux, x64, cheese-x99]
-    # Keep headroom above observed healthy web builds (25-56m under X99 DinD
+    # Keep headroom above observed healthy web builds (25-56m under self-hosted DinD
     # contention) while still bounding a truly wedged job (CHE-11959).
     timeout-minutes: 60
     env:
