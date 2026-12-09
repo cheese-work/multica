@@ -594,6 +594,7 @@ CLI 配置檔案包含可代表你訪問 Multica 的令牌。不要提交到倉�
 | `runtime` | `list/usage/activity/update/rename/delete` | 檢視和管理執行時 | `usage`：`--days`（預設 90，最多 365）；`update`：`--target-version`（必填）、`--wait`；`delete`：`--cascade`（解綁繫結的 AI 代理、保留其資料並取消其執行） |
 | | `profile list/create/update/delete` | 管理自定義執行時 profile | `create`：`--display-name`、`--command-name`（均必填）、`--runtime-type`（或舊的 `--protocol-family`）、`--description`；`update`：`--enabled` |
 | | `profile set-path/unset-path <profile-id>` | 固定本機可執行檔案路徑（僅本地生效，不上傳伺服器） | |
+| | `profile set-sandbox/show-sandbox/clear-sandbox <profile-id>` | 設定、檢視或清除本機 profile 沙箱覆蓋（`audit` 或 `on`；僅操作員可用，需重啟守護程序） | `set-sandbox`：`--mode`（`audit` 或 `on`）；`show-sandbox`：`--output`（`table` 或 `json`） |
 | `env` | `start <name>` / `stop <name>` / `list` | 啟動、停止或列出這條任務的宣告式環境；只能在 AI 代理的執行中使用。見[環境](/environments) | `start`：`--wait`（預設 `true`）；全部：`--output`（`table` 或 `json`） |
 
 ### Additional

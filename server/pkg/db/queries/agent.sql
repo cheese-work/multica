@@ -1107,14 +1107,15 @@ RETURNING *;
 SELECT * FROM agent_task_queue
 WHERE id = $1;
 
--- name: HasRecentProviderServerFailure :one
-SELECT EXISTS (
-    SELECT 1 FROM agent_task_queue
-    WHERE agent_id = sqlc.arg('agent_id')
-      AND status = 'failed'
-      AND failure_reason IN ('agent_error.provider_server_error', 'agent_error.provider_capacity_or_rate_limit')
-      AND completed_at > sqlc.arg('failed_since')::timestamptz
-);
+-- name: ListRecentAgentTaskOutcomes :many
+-- Ordered to match idx_agent_task_queue_agent_terminal_latest verbatim so
+-- ClaimTask checks consecutive 5xx cooldowns and 429 holds in one index scan.
+SELECT status, failure_reason, completed_at
+FROM agent_task_queue
+WHERE agent_id = sqlc.arg('agent_id')
+  AND status IN ('completed', 'failed')
+ORDER BY completed_at DESC NULLS LAST, created_at DESC, id DESC
+LIMIT 20;
 
 -- name: GetAgentTaskStatus :one
 -- Hot-path status polling needs only the task status and the owning agent's
@@ -1235,6 +1236,15 @@ WHERE id = (
             AND r.status = 'online'
             AND COALESCE(r.last_seen_at, r.updated_at) >=
                 now() - make_interval(secs => @runtime_stale_secs::double precision)
+            AND (
+                atq.eligible_at IS NULL
+                OR atq.eligible_at <= now()
+                OR EXISTS (
+                    SELECT 1 FROM workspace lsw
+                    WHERE lsw.id = a.workspace_id
+                      AND lsw.settings->>'load_smoothing_ceiling_enabled' = 'false'
+                )
+            )
             -- CHE-4100: an output_only background task (context.type =
             -- 'background') goes only to a daemon that advertises the runner.
             -- Keep the literal equal to protocol.DaemonCapabilityBackgroundOutputOnlyV1.
@@ -1285,6 +1295,16 @@ WHERE id = (
               WHERE ctd.task_id = atq.id AND ctd.chat_type = 'group'
           )
       ))
+      -- CHE-11904: when a lab is above its calibrated ceiling, protected classes
+      -- (human chat/direct_human, RGS-1 agent_review, need_decision, urgent/incident)
+      -- claim ahead of deferrable work.
+      AND (NOT @protected_only::boolean OR (
+          atq.chat_session_id IS NOT NULL
+          OR lower(COALESCE(atq.originator_source, '')) = 'direct_human'
+          OR COALESCE(atq.workflow_step, '') IN ('agent_review', 'need_decision')
+          OR lower(COALESCE(atq.trigger_evidence_kind, '')) IN ('decision', 'incident', 'review', 'rgs_review')
+          OR atq.priority >= 4
+      ))
       -- CHE-10088: optional upper bound in claim order (aged priority DESC,
       -- aged workflow-step rank DESC, created_at ASC, id ASC). A runtime poll that walks candidates across
       -- agents passes the last candidate key of this agent's consecutive group,
@@ -1313,6 +1333,39 @@ WHERE id = (
     LIMIT 1
     FOR UPDATE SKIP LOCKED
 )
+RETURNING *;
+
+-- name: DeferAgentCeilingTasks :many
+-- CHE-11904: sets a bounded one-shot eligible_at on queued deferrable tasks
+-- (autopilot_run and <= medium delegations) for an agent whose lab is above
+-- its calibrated ceiling, keeping status='queued' so pending-slot uniqueness
+-- and comment coalescing stay intact. Protected and high-priority tasks are
+-- never deferred.
+UPDATE agent_task_queue atq
+SET eligible_at = @eligible_at
+WHERE atq.agent_id = @agent_id
+  AND atq.runtime_id = @runtime_id
+  AND atq.status = 'queued'
+  AND atq.eligible_at IS NULL
+  AND NOT (COALESCE(atq.context, '{}'::jsonb) ? 'provider_hold')
+  AND NOT (
+      atq.chat_session_id IS NOT NULL
+      OR lower(COALESCE(atq.originator_source, '')) = 'direct_human'
+      OR COALESCE(atq.workflow_step, '') IN ('agent_review', 'need_decision')
+      OR lower(COALESCE(atq.trigger_evidence_kind, '')) IN ('decision', 'incident', 'review', 'rgs_review')
+      OR atq.priority >= 4
+  )
+  AND (
+      lower(COALESCE(atq.trigger_evidence_kind, '')) = 'autopilot_run'
+      OR atq.autopilot_run_id IS NOT NULL
+      OR (
+          atq.priority <= 2
+          AND (
+              lower(COALESCE(atq.originator_source, '')) = 'delegation'
+              OR lower(COALESCE(atq.trigger_evidence_kind, '')) = 'issue_assignment'
+          )
+      )
+  )
 RETURNING *;
 
 -- name: RebaseClaimedChatTaskEpoch :exec
@@ -3791,6 +3844,15 @@ WHERE atq.runtime_id = @runtime_id
             WHERE pw.id = a.workspace_id AND pw.scheduling_paused_at IS NOT NULL
         )
         AND (
+            atq.eligible_at IS NULL
+            OR atq.eligible_at <= now()
+            OR EXISTS (
+                SELECT 1 FROM workspace lsw
+                WHERE lsw.id = a.workspace_id
+                  AND lsw.settings->>'load_smoothing_ceiling_enabled' = 'false'
+            )
+        )
+        AND (
             r.visibility = 'public'
             OR r.visibility = 'private'
         )
@@ -3922,6 +3984,15 @@ WHERE atq.runtime_id = ANY(@runtime_ids::uuid[])
             WHERE pw.id = a.workspace_id AND pw.scheduling_paused_at IS NOT NULL
         )
         AND (
+            atq.eligible_at IS NULL
+            OR atq.eligible_at <= now()
+            OR EXISTS (
+                SELECT 1 FROM workspace lsw
+                WHERE lsw.id = a.workspace_id
+                  AND lsw.settings->>'load_smoothing_ceiling_enabled' = 'false'
+            )
+        )
+        AND (
             r.visibility = 'public'
             OR r.visibility = 'private'
         )
@@ -3939,32 +4010,55 @@ ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoc
 -- promoted must not advertise an immediate follow-up claim. The response
 -- converts the timestamp to a relative delay, avoiding any dependency on
 -- daemon/server clock synchronization.
-SELECT MIN(fire_at)::timestamptz
-FROM agent_task_queue t
-WHERE t.runtime_id = ANY(@runtime_ids::uuid[])
-  AND t.status = 'deferred'
-  AND NOT (COALESCE(t.context, '{}'::jsonb) ? 'provider_hold')
-  AND EXISTS (
-    SELECT 1 FROM agent_runtime r
-    WHERE r.id = t.runtime_id
+SELECT MIN(next_at)::timestamptz
+FROM (
+    SELECT t.fire_at AS next_at
+    FROM agent_task_queue t
+    WHERE t.runtime_id = ANY(@runtime_ids::uuid[])
+      AND t.status = 'deferred'
+      AND NOT (COALESCE(t.context, '{}'::jsonb) ? 'provider_hold')
+      AND EXISTS (
+        SELECT 1 FROM agent_runtime r
+        WHERE r.id = t.runtime_id
+          AND r.status = 'online'
+          AND COALESCE(r.last_seen_at, r.updated_at) >=
+              now() - make_interval(secs => @runtime_stale_secs::double precision)
+      )
+      AND (
+        t.fire_at > now()
+        OR NOT EXISTS (
+          SELECT 1 FROM agent_task_queue occupant
+          WHERE occupant.issue_id = t.issue_id
+            AND occupant.agent_id = t.agent_id
+              AND occupant.comment_thread_id IS NOT DISTINCT FROM t.comment_thread_id
+            AND occupant.id <> t.id
+            AND (
+              occupant.status IN ('queued', 'dispatched')
+              OR (occupant.status = 'deferred' AND occupant.context->>'channel_issue_media_pending' = 'true')
+            )
+        )
+      )
+    UNION ALL
+    SELECT t.eligible_at AS next_at
+    FROM agent_task_queue t
+    JOIN agent a ON a.id = t.agent_id
+    JOIN agent_runtime r ON r.id = t.runtime_id
+    WHERE t.runtime_id = ANY(@runtime_ids::uuid[])
+      AND t.status = 'queued'
+      AND t.eligible_at IS NOT NULL
+      AND t.eligible_at > now()
+      AND NOT (COALESCE(t.context, '{}'::jsonb) ? 'provider_hold')
+      AND a.runtime_id = t.runtime_id
+      AND a.scheduling_paused_at IS NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM workspace pw
+          WHERE pw.id = a.workspace_id
+            AND (pw.scheduling_paused_at IS NOT NULL OR pw.settings->>'load_smoothing_ceiling_enabled' = 'false')
+      )
       AND r.status = 'online'
       AND COALESCE(r.last_seen_at, r.updated_at) >=
           now() - make_interval(secs => @runtime_stale_secs::double precision)
-  )
-  AND (
-    t.fire_at > now()
-    OR NOT EXISTS (
-      SELECT 1 FROM agent_task_queue occupant
-      WHERE occupant.issue_id = t.issue_id
-        AND occupant.agent_id = t.agent_id
-          AND occupant.comment_thread_id IS NOT DISTINCT FROM t.comment_thread_id
-        AND occupant.id <> t.id
-        AND (
-          occupant.status IN ('queued', 'dispatched')
-          OR (occupant.status = 'deferred' AND occupant.context->>'channel_issue_media_pending' = 'true')
-        )
-    )
-  );
+) next_candidates;
 
 -- name: PromoteDueDeferredTasksForRuntimes :many
 -- Batch variant of PromoteDueDeferredTasksForRuntime (MUL-4257): promotes all

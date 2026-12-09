@@ -32,9 +32,13 @@ type loadBucket struct {
 	nonCache int64
 }
 
-// LoadSmoothingTracker maintains a fixed-size per-lab trailing 60-minute token
-// window and per-lab hysteresis state without requiring Prometheus metrics.
-// Its zero value is ready to use.
+// LoadSmoothingTracker maintains a fixed-size, process-wide per-lab trailing
+// 60-minute token window and per-lab hysteresis state without requiring
+// Prometheus metrics. Its zero value is ready to use.
+//
+// Note (CHE-11903/CHE-11904): the window and max_trailing_60m_* rollup peaks are
+// tracked per lab across the server process rather than per workspace (intended
+// for single-workspace or shared-provider-quota deployments).
 type LoadSmoothingTracker struct {
 	mu      sync.Mutex
 	buckets [4][60]loadBucket
@@ -134,7 +138,10 @@ func (t *LoadSmoothingTracker) Evaluate(provider, taskClass string, at time.Time
 
 	if t.state[lab] == 1 {
 		if total > ceilingExitTotal || nonCache > ceilingExitNonCache {
-			return "would_defer", 0, total, nonCache
+			if taskClass == "deferrable" {
+				return "would_defer", 0, total, nonCache
+			}
+			return "in_band", 0, total, nonCache
 		}
 		t.state[lab] = 0
 	} else if t.state[lab] == -1 {
@@ -146,13 +153,64 @@ func (t *LoadSmoothingTracker) Evaluate(provider, taskClass string, at time.Time
 
 	if total >= band.CeilingTotal || nonCache >= band.CeilingNonCache {
 		t.state[lab] = 1
-		return "would_defer", 0, total, nonCache
+		if taskClass == "deferrable" {
+			return "would_defer", 0, total, nonCache
+		}
+		return "in_band", 0, total, nonCache
 	}
 	if total < band.FloorTotal && nonCache < band.FloorNonCache {
 		t.state[lab] = -1
 		return "would_fill", max(int64(0), band.FloorTotal-total), total, nonCache
 	}
 	return "in_band", 0, total, nonCache
+}
+
+// CeilingDeferral evaluates whether provider's lab is above its calibrated
+// ceiling at at (using 10% hysteresis on both total and non_cache) and returns
+// a bounded one-shot deferral delay: min(15m, max(1m, deficit/R)) where deficit
+// is the excess above the 90% hysteresis recovery threshold and R is the lab's
+// calibrated hourly ceiling.
+func (t *LoadSmoothingTracker) CeilingDeferral(provider string, at time.Time) (above bool, delay time.Duration, total, nonCache int64) {
+	lab := loadLab(provider)
+	band := loadSmoothingBands[lab]
+	minute := at.Unix() / 60
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	total, nonCache = t.sumLocked(lab, minute)
+
+	ceilingExitTotal := band.CeilingTotal * 9 / 10
+	ceilingExitNonCache := band.CeilingNonCache * 9 / 10
+	if t.state[lab] == 1 {
+		if total <= ceilingExitTotal && nonCache <= ceilingExitNonCache {
+			t.state[lab] = 0
+			return false, 0, total, nonCache
+		}
+	} else if total >= band.CeilingTotal || nonCache >= band.CeilingNonCache {
+		t.state[lab] = 1
+	} else {
+		return false, 0, total, nonCache
+	}
+
+	var maxFrac float64
+	if band.CeilingTotal > 0 && total > ceilingExitTotal {
+		if f := float64(total-ceilingExitTotal) / float64(band.CeilingTotal); f > maxFrac {
+			maxFrac = f
+		}
+	}
+	if band.CeilingNonCache > 0 && nonCache > ceilingExitNonCache {
+		if f := float64(nonCache-ceilingExitNonCache) / float64(band.CeilingNonCache); f > maxFrac {
+			maxFrac = f
+		}
+	}
+	delay = time.Duration(maxFrac * float64(time.Hour))
+	if delay < time.Minute {
+		delay = time.Minute
+	}
+	if delay > 15*time.Minute {
+		delay = 15 * time.Minute
+	}
+	return true, delay, total, nonCache
 }
 
 func normalizeLoadSmoothingTaskClass(taskClass string) string {

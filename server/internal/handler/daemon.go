@@ -4172,18 +4172,21 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 					// A Claude session idle past the prompt-cache TTL is treated the
 					// same way: resuming it would re-write the whole transcript at
 					// the cache-write price (CHE-2567).
-					stale := staleClaudeSession(runtime.Provider, prior.CompletedAt, prior.StartedAt, time.Now())
-					if stale {
-						slog.Info("daemon claim: prior claude session idle past cache TTL; starting fresh",
+					claudeStale, modelStale := staleSessionForClaim(runtimeID, runtime.Provider, preset.Settings.Model, prior.CompletedAt, prior.StartedAt, time.Now())
+					if claudeStale || modelStale {
+						slog.Info("daemon claim: prior session idle past cache TTL; starting fresh",
 							"task_id", uuidToString(task.ID),
 							"agent_id", uuidToString(task.AgentID),
 							"issue_id", uuidToString(task.IssueID),
+							"provider", runtime.Provider,
+							"model", preset.Settings.Model,
 						)
 					}
 					resumeIn = issueResumeInput{
 						HasPriorSession:  true,
 						SameRuntime:      prior.RuntimeID == task.RuntimeID,
-						ClaudeCacheStale: stale,
+						ClaudeCacheStale: claudeStale,
+						ModelCacheStale:  modelStale,
 						LeaderTooLarge:   leaderSessionTooLarge(resp.IsLeaderTask, prior.ContextTokens),
 						TaintInherited:   true,
 					}

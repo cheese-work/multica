@@ -350,6 +350,14 @@ Supprimer le remplacement de chemin :
 multica runtime profile unset-path <profile-id>
 ```
 
+Pour remplacer le mode sandbox (`audit` ou `on`) d'un profil sur cette machine uniquement (opérateur uniquement ; redémarrage du daemon requis) :
+
+```bash
+multica runtime profile set-sandbox <profile-id> --mode on
+multica runtime profile show-sandbox [profile-id]
+multica runtime profile clear-sandbox <profile-id>
+```
+
 Modifier un profil n’affecte que les exécutions prises en charge par la suite.
 
 - **Retirer une seule machine.** Vous ne pouvez pas supprimer directement une instance de runtime tant que son profil personnalisé existe. Arrêtez le daemon de la machine retirée pour éviter qu’il ne réenregistre l’instance. Une instance hors ligne peut être nettoyée automatiquement après 7 jours si aucun agent actif ni aucune tâche inachevée n’y est associé. Si un ancien profil conserve une instance sur la machine de la personne qui l’a créé, modifiez le profil et sélectionnez la machine qui doit la conserver.

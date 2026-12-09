@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -47,6 +48,9 @@ func newInterimFixture(t *testing.T) *interimFixture {
 		VALUES ($1, (SELECT runtime_id FROM agent WHERE id = $1), $2, 'running', 2) RETURNING id::text`,
 		agentID, chatSessionID).Scan(&taskID); err != nil {
 		t.Fatalf("seed task: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE agent_task_queue SET chat_input_task_id = id WHERE id = $1`, taskID); err != nil {
+		t.Fatalf("set chat_input_task_id: %v", err)
 	}
 	t.Cleanup(func() {
 		pool.Exec(context.Background(), `DELETE FROM task_message WHERE task_id = $1`, taskID)
@@ -244,4 +248,111 @@ func TestPublishChatInterimMessagesShowsSealedTextWhileTurnRuns(t *testing.T) {
 	f.addSteps(t, interimStep{"text", " now."})
 	f.complete(t, "Still typing now.")
 	f.wantRows(t, "Creating the issue…", "Still typing now.")
+}
+
+// TestWriteChatCompletionOutcomeDeduplicatesMultiSubturnConcatenatedOutput pins
+// CHE-11952: agy -p concatenates every agent_response step of a multi-subturn
+// turn into result.response (e.g. first + "\n\n" + second). When an async tool
+// call seals the earlier subturn and PublishChatInterimMessages persists it
+// live, completion must not persist the second block as a synthetic interim
+// message AND also persist the full concatenated output.
+func TestWriteChatCompletionOutcomeDeduplicatesMultiSubturnConcatenatedOutput(t *testing.T) {
+	first := "Checking the background task now. " + strings.Repeat("a", 203-len("Checking the background task now. "))
+	second := "Background task finished. " + strings.Repeat("b", 2496-len("Background task finished. "))
+	third := "Final wrap-up."
+
+	t.Run("published first block live before concatenated result", func(t *testing.T) {
+		f := newInterimFixture(t)
+		f.addSteps(t,
+			interimStep{"text", first},
+			interimStep{"tool_use", ""},
+		)
+		if err := f.svc.PublishChatInterimMessages(f.ctx, f.task); err != nil {
+			t.Fatalf("PublishChatInterimMessages: %v", err)
+		}
+		f.wantRows(t, first)
+
+		f.addSteps(t,
+			interimStep{"tool_result", ""},
+			interimStep{"text", second},
+		)
+		result, _ := json.Marshal(protocol.TaskCompletedPayload{Output: first + "\n\n" + second})
+		if _, _, err := f.svc.CompleteTaskWithRunContext(f.ctx, f.task.ID, result, "conv-1", "", "", false, "", "", nil); err != nil {
+			t.Fatalf("CompleteTaskWithRunContext: %v", err)
+		}
+		f.wantRows(t, first, second)
+	})
+
+	t.Run("no live interim publish before concatenated result", func(t *testing.T) {
+		f := newInterimFixture(t)
+		f.addSteps(t,
+			interimStep{"text", first},
+			interimStep{"tool_use", ""},
+			interimStep{"tool_result", ""},
+			interimStep{"text", second},
+		)
+		f.complete(t, first+"\n\n"+second)
+		f.wantRows(t, first+"\n\n"+second)
+	})
+
+	t.Run("all blocks already published live before concatenated result", func(t *testing.T) {
+		f := newInterimFixture(t)
+		f.addSteps(t,
+			interimStep{"text", first},
+			interimStep{"tool_use", ""},
+			interimStep{"tool_result", ""},
+			interimStep{"text", second},
+			interimStep{"tool_use", ""},
+			interimStep{"tool_result", ""},
+		)
+		if err := f.svc.PublishChatInterimMessages(f.ctx, f.task); err != nil {
+			t.Fatalf("PublishChatInterimMessages: %v", err)
+		}
+		f.wantRows(t, first, second)
+
+		f.complete(t, first+"\n\n"+second)
+		f.wantRows(t, first, second)
+	})
+
+	t.Run("three subturns with first two published live", func(t *testing.T) {
+		f := newInterimFixture(t)
+		f.addSteps(t,
+			interimStep{"text", first},
+			interimStep{"tool_use", ""},
+			interimStep{"tool_result", ""},
+			interimStep{"text", second},
+			interimStep{"tool_use", ""},
+		)
+		if err := f.svc.PublishChatInterimMessages(f.ctx, f.task); err != nil {
+			t.Fatalf("PublishChatInterimMessages: %v", err)
+		}
+		f.addSteps(t,
+			interimStep{"tool_result", ""},
+			interimStep{"text", third},
+		)
+		f.complete(t, first+"\n\n"+second+"\n\n"+third)
+		f.wantRows(t, first, second, third)
+	})
+
+	t.Run("single live-published block replaced by matching completion output", func(t *testing.T) {
+		f := newInterimFixture(t)
+		f.addSteps(t,
+			interimStep{"text", "Done."},
+			interimStep{"tool_use", ""},
+		)
+		if err := f.svc.PublishChatInterimMessages(f.ctx, f.task); err != nil {
+			t.Fatalf("PublishChatInterimMessages: %v", err)
+		}
+		f.wantRows(t, "Done.")
+
+		f.complete(t, "Done.")
+		f.wantRows(t, "Done.")
+
+		var taskIDSet bool
+		if err := f.pool.QueryRow(f.ctx, `
+			SELECT task_id = $2 FROM chat_message
+			WHERE chat_session_id = $1 AND role = 'assistant'`, f.chatSessionID, f.taskID).Scan(&taskIDSet); err != nil || !taskIDSet {
+			t.Fatalf("expected remaining assistant row to be the task-bound completion row (taskIDSet=%v, err=%v)", taskIDSet, err)
+		}
+	})
 }

@@ -237,16 +237,32 @@ func (q *Queries) ListReviewStageEntries(ctx context.Context, arg ListReviewStag
 }
 
 const listWaitingStageOwners = `-- name: ListWaitingStageOwners :many
+WITH still_waiting AS MATERIALIZED (
+    SELECT w.issue_id, w.agent_id
+    FROM stage_queue_waiting w
+    LEFT JOIN LATERAL (
+        SELECT 1 AS settled
+        FROM agent_task_queue t
+        WHERE t.issue_id = w.issue_id
+          AND t.agent_id = w.agent_id
+          AND t.created_at >= w.queued_at
+        ORDER BY t.created_at DESC
+        LIMIT 1
+    ) latest ON true
+    WHERE latest.settled IS NULL
+)
 SELECT DISTINCT CASE
          WHEN i.title ILIKE 'device gate:%' THEN 'device'
          WHEN i.title ILIKE 'browser gate:%' THEN 'browser'
          ELSE 'review' END AS stage,
-       w.agent_id
-FROM stage_queue_waiting w
-JOIN issue i ON i.id = w.issue_id
-WHERE NOT EXISTS (SELECT 1 FROM agent_task_queue t
-                   WHERE t.issue_id = w.issue_id AND t.agent_id = w.agent_id
-                     AND t.created_at >= w.queued_at)
+       sw.agent_id
+FROM still_waiting sw
+CROSS JOIN LATERAL (
+    SELECT iss.title
+    FROM issue iss
+    WHERE iss.id = sw.issue_id
+    LIMIT 1
+) i
 `
 
 type ListWaitingStageOwnersRow struct {
@@ -256,6 +272,8 @@ type ListWaitingStageOwnersRow struct {
 
 // Every (stage, agent) with a refused PR still waiting: the release job's work
 // list. Whether a slot is free is decided per owner from the entries.
+// Probe only the latest task per (issue_id, agent_id) via LATERAL LIMIT 1 and
+// look up issue titles by primary key only for rows still waiting.
 func (q *Queries) ListWaitingStageOwners(ctx context.Context) ([]ListWaitingStageOwnersRow, error) {
 	rows, err := q.db.Query(ctx, listWaitingStageOwners)
 	if err != nil {
