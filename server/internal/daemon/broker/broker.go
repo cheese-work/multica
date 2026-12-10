@@ -237,6 +237,15 @@ func (b *Broker) Pin(p Pin) error {
 	return nil
 }
 
+// Unpin drops the checkout pin: pushes and PR operations are refused until a
+// later Pin. The socket and read-only paths stay up.
+func (b *Broker) Unpin() {
+	b.pinMu.Lock()
+	defer b.pinMu.Unlock()
+	b.pin = Pin{}
+	b.pinned = false
+}
+
 // IsPinned reports whether the broker has been pinned to an owned checkout.
 func (b *Broker) IsPinned() bool {
 	b.pinMu.RLock()
