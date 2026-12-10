@@ -102,3 +102,29 @@ func TestS3_PausedLeaderKeepsHoldWithoutTasks(t *testing.T) {
 		t.Fatalf("held rows = %d, want 1", got)
 	}
 }
+
+// Test 3 (S2 safety control 7 on the real path): an in_progress issue whose
+// author is scheduling-paused, with old ordinary progress. Sweeps must not
+// loop: at most one recover row and at most one Leader task, and the sweeps
+// mint no task for the paused author. Replays add nothing.
+func TestS3_PausedAuthorSafetyControlNeverLoopsLeader(t *testing.T) {
+	ctx := context.Background()
+	fx := setupStage2RecoveryFixture(t, true)
+	fx.addOrdinaryStatusChange(t, "todo", "in_progress", "ui_or_api")
+	fx.ageSignals(t, 15*time.Minute)
+	dbfx.Exec(t, `UPDATE agent SET scheduling_paused_at = now() WHERE id = $1`, fx.authorID)
+	authorTasksBefore := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2`, fx.issueID, fx.authorID)
+
+	for i := 0; i < 6; i++ {
+		_ = testHandler.SweepIdleStartedIssues(ctx)
+	}
+	if got := len(fx.recoverRows(t)); got > 1 {
+		t.Fatalf("recover rows = %d, want <= 1", got)
+	}
+	if got := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2`, fx.issueID, fx.authorID); got != authorTasksBefore {
+		t.Fatalf("sweeps minted paused-author tasks: %d -> %d", authorTasksBefore, got)
+	}
+	if got := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND is_leader_task`, fx.issueID); got > 1 {
+		t.Fatalf("leader tasks = %d, want <= 1", got)
+	}
+}
