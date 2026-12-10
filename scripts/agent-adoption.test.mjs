@@ -20,6 +20,7 @@ import {
   parseAdoptionSpec,
   parseAgentFacing,
   parseUpstreamChecklist,
+  reconcileSupersededDeployIssues,
   touchesAgentSurface,
   withAdoptionLock,
 } from "./agent-adoption.mjs";
@@ -998,4 +999,135 @@ test("CHE-11713: withAdoptionLock serializes or skips a concurrent run holding t
   assert.equal(outer, "ran-once");
   assert.equal(innerResult, null, "nested/concurrent non-blocking lock acquisition returns null instead of running twice");
   assert.equal(withAdoptionLock(lockPath, () => "ran-after-release"), "ran-after-release");
+});
+
+// Superseded C00 deploy issues (notify-only reconcile).
+const sha = (c) => c.repeat(40);
+const target = sha("1");
+const live = sha("2");
+const deployIssue = (identifier, over = {}) => ({
+  identifier,
+  status: "in_progress",
+  title: `deploy plan: C00 deploy of ${target}`,
+  description: "Ship it to C00.",
+  ...over,
+});
+const openLister = (...issues) => (status, offset) =>
+  offset === 0 ? pageOf(issues.filter((i) => i.status === status)) : pageOf([]);
+const comment = (content) => ({ content });
+function reconcileDeps(issues, over = {}) {
+  const posted = [];
+  return {
+    posted,
+    live,
+    listOpen: openLister(...issues),
+    compare: () => ({ status: "ahead", ahead_by: 496, behind_by: 0 }),
+    comments: () => JSON.stringify([]),
+    notify: (n) => posted.push(n),
+    ...over,
+  };
+}
+
+test("reconcile: an open deploy issue whose target is an ancestor of the live SHA gets exactly one marked notice", () => {
+  const d = reconcileDeps([deployIssue("CHE-10580")]);
+  const out = reconcileSupersededDeployIssues(d);
+  assert.equal(d.posted.length, 1);
+  assert.equal(d.posted[0].identifier, "CHE-10580");
+  assert.ok(d.posted[0].body.startsWith(`<!-- c00-deploy-superseded: ${target} -->`));
+  assert.match(d.posted[0].body, /496 commits/);
+  assert.deepEqual(out.notified, ["CHE-10580"]);
+});
+
+test("reconcile: an existing marker for the same target makes the re-run post nothing", () => {
+  const d = reconcileDeps([deployIssue("CHE-10580")], {
+    comments: () => JSON.stringify([comment(`<!-- c00-deploy-superseded: ${target} -->\nearlier notice`)]),
+  });
+  reconcileSupersededDeployIssues(d);
+  assert.equal(d.posted.length, 0);
+});
+
+test("reconcile: a marker for a different target does not suppress the notice", () => {
+  const d = reconcileDeps([deployIssue("CHE-10580")], {
+    comments: () => JSON.stringify([comment(`<!-- c00-deploy-superseded: ${sha("3")} -->`)]),
+  });
+  reconcileSupersededDeployIssues(d);
+  assert.equal(d.posted.length, 1);
+});
+
+test("reconcile: behind, diverged or unknown relations post nothing", () => {
+  for (const status of ["behind", "diverged", "weird"]) {
+    const d = reconcileDeps([deployIssue("CHE-1")], { compare: () => ({ status, ahead_by: 0, behind_by: 5 }) });
+    reconcileSupersededDeployIssues(d);
+    assert.equal(d.posted.length, 0, status);
+  }
+  const both = reconcileDeps([deployIssue("CHE-1")], { compare: () => ({ status: "ahead", ahead_by: 2, behind_by: 1 }) });
+  reconcileSupersededDeployIssues(both);
+  assert.equal(both.posted.length, 0, "ahead with behind_by > 0 is not an ancestor");
+});
+
+test("reconcile: identical to the live SHA counts as already deployed", () => {
+  const d = reconcileDeps([deployIssue("CHE-7")], { compare: () => ({ status: "identical", ahead_by: 0, behind_by: 0 }) });
+  reconcileSupersededDeployIssues(d);
+  assert.equal(d.posted.length, 1);
+  assert.match(d.posted[0].body, /runs `[0-9a-f]{12}`, the target/);
+});
+
+test("reconcile: non-deploy issues, adoption issues, and issues without a full SHA post nothing", () => {
+  const d = reconcileDeps([
+    deployIssue("CHE-2", { title: `fix parser for ${target}` }),
+    deployIssue("CHE-3", { title: "Agent adoption: C00 deploy 111111111111", description: `Deployed to C00: \`${target}\`` }),
+    deployIssue("CHE-4", { title: "deploy plan for C00", description: "abc1234 is short" }),
+  ]);
+  reconcileSupersededDeployIssues(d);
+  assert.equal(d.posted.length, 0);
+});
+
+test("reconcile: an explicit `commit <sha>` marker in the description names the target", () => {
+  const d = reconcileDeps([deployIssue("CHE-5", { title: "cd-deploy precondition", description: `Blocked on other ${sha("9")}.\ncommit ${target}` })]);
+  reconcileSupersededDeployIssues(d);
+  assert.equal(d.posted.length, 1);
+  assert.match(d.posted[0].body, new RegExp(target));
+});
+
+test("reconcile: closed statuses are never read as open", () => {
+  const d = reconcileDeps([deployIssue("CHE-6", { status: "done" }), deployIssue("CHE-8", { status: "cancelled" })]);
+  reconcileSupersededDeployIssues(d);
+  assert.equal(d.posted.length, 0);
+});
+
+test("reconcile: --dry-run plans the notice and writes nothing", () => {
+  const d = reconcileDeps([deployIssue("CHE-10580")], { dry: true });
+  const out = reconcileSupersededDeployIssues(d);
+  assert.equal(d.posted.length, 0);
+  assert.deepEqual(out.planned, ["CHE-10580"]);
+  assert.match(out.log.join("\n"), /dry run.*CHE-10580/);
+});
+
+test("reconcile: an API error is logged and skipped, never thrown, and later issues still run", () => {
+  let calls = 0;
+  const d = reconcileDeps([deployIssue("CHE-10"), deployIssue("CHE-11")], {
+    compare: () => { if (++calls === 1) throw new Error("boom"); return { status: "ahead", ahead_by: 1, behind_by: 0 }; },
+  });
+  const out = reconcileSupersededDeployIssues(d);
+  assert.deepEqual(d.posted.map((n) => n.identifier), ["CHE-11"]);
+  assert.match(out.log.join("\n"), /warning.*CHE-10.*boom/);
+
+  const bad = reconcileDeps([deployIssue("CHE-12")], { listOpen: () => "not json" });
+  assert.doesNotThrow(() => reconcileSupersededDeployIssues(bad));
+  assert.equal(bad.posted.length, 0);
+});
+
+test("reconcile: a failing comment read skips the issue rather than risking a duplicate", () => {
+  const d = reconcileDeps([deployIssue("CHE-13")], { comments: () => { throw new Error("down"); } });
+  reconcileSupersededDeployIssues(d);
+  assert.equal(d.posted.length, 0);
+});
+
+test("reconcile: the same target compared once and posts are capped per run", () => {
+  const many = Array.from({ length: 30 }, (_, i) => deployIssue(`CHE-${100 + i}`));
+  let compares = 0;
+  const d = reconcileDeps(many, { compare: () => (compares++, { status: "ahead", ahead_by: 3, behind_by: 0 }) });
+  reconcileSupersededDeployIssues(d);
+  assert.equal(compares, 1);
+  assert.equal(d.posted.length, 20);
 });
