@@ -18,6 +18,8 @@ export interface AnchorSummary {
   /** Transitions where the anchor moved unasked by more than `JUMP_THRESHOLD_PX`. */
   jump_count: number;
   max_delta_px: number;
+  /** Sum of the unasked movement over all transitions, in px (a slow drift adds up here). */
+  total_px: number;
   /** Transitions with no visible row in common: the reader's place was lost outright. */
   lost_frames: number;
 }
@@ -58,7 +60,7 @@ export function createAnchorMeter(page: Page, options: AnchorMeterOptions): Anch
         const w = window as unknown as Page_;
         w.__anchorMeter?.stop();
 
-        const summary: AnchorSummary = { frames: 0, jump_count: 0, max_delta_px: 0, lost_frames: 0 };
+        const summary: AnchorSummary = { frames: 0, jump_count: 0, max_delta_px: 0, total_px: 0, lost_frames: 0 };
         let previous: Map<string, number> | null = null;
         let commanded = 0;
         let running = true;
@@ -97,6 +99,7 @@ export function createAnchorMeter(page: Page, options: AnchorMeterOptions): Anch
               const delta = Math.abs(moved);
               if (delta > threshold || lostFirst) summary.jump_count += 1;
               summary.max_delta_px = Math.max(summary.max_delta_px, delta);
+              summary.total_px += delta;
             }
           }
           previous = current;
@@ -105,7 +108,11 @@ export function createAnchorMeter(page: Page, options: AnchorMeterOptions): Anch
         };
 
         w.__anchorMeter = {
-          summary: () => ({ ...summary, max_delta_px: Math.round(summary.max_delta_px * 100) / 100 }),
+          summary: () => ({
+            ...summary,
+            max_delta_px: Math.round(summary.max_delta_px * 100) / 100,
+            total_px: Math.round(summary.total_px * 100) / 100,
+          }),
           stop: () => { running = false; },
           scrollBy: (px, frames) => new Promise<void>((done) => {
             let left = frames;
