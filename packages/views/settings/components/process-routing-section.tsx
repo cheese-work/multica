@@ -7,14 +7,13 @@ import { api } from "@multica/core/api";
 import type { Workspace } from "@multica/core/types";
 import { agentListOptions, workspaceKeys } from "@multica/core/workspace/queries";
 import { Button } from "@multica/ui/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@multica/ui/components/ui/select";
 import { useT } from "../../i18n";
 import { SettingsCard, SettingsRow, SettingsSection } from "./settings-layout";
 
 export type ProcessRoutingMode = "off" | "warn" | "route";
 
 const MODES: readonly ProcessRoutingMode[] = ["off", "warn", "route"];
-const SELECT_CLASS =
-  "h-8 w-full rounded-md border border-input bg-background px-2 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60";
 
 /** Reads settings.decision_process_routing; anything unreadable is "off" with no leader. */
 export function readProcessRouting(settings: Record<string, unknown> | undefined): {
@@ -54,7 +53,8 @@ export function ProcessRoutingSection({ workspace, canEdit }: { workspace: Works
   const shownLeader = leader ?? saved.leaderAgentId;
   const dirty = shownMode !== saved.mode || shownLeader !== saved.leaderAgentId;
   const needsLeader = shownMode !== "off" && !shownLeader;
-  const choices = agents.filter((a) => !a.archived_at || a.id === shownLeader);
+  const leaderItems = agents.filter((a) => !a.archived_at || a.id === shownLeader).map((a) => ({ value: a.id, label: a.name }));
+  const modeItems = MODES.map((m) => ({ value: m, label: modeLabel(m) }));
 
   const save = async () => {
     setSaving(true);
@@ -86,31 +86,40 @@ export function ProcessRoutingSection({ workspace, canEdit }: { workspace: Works
           description={modeHint(shownMode)}
           size="select"
         >
-          <select
-            aria-label={t(($) => $.process_routing.mode_label)}
-            className={SELECT_CLASS}
+          <Select
+            items={modeItems}
             value={shownMode}
             disabled={!canEdit}
-            onChange={(e) => setMode(e.target.value as ProcessRoutingMode)}
+            onValueChange={(value) => value && setMode(value as ProcessRoutingMode)}
           >
-            {MODES.map((m) => (
-              <option key={m} value={m}>{modeLabel(m)}</option>
-            ))}
-          </select>
+            <SelectTrigger aria-label={t(($) => $.process_routing.mode_label)} className="w-full">
+              <span className="truncate">{modeLabel(shownMode)}</span>
+            </SelectTrigger>
+            <SelectContent>
+              {modeItems.map((m) => (
+                <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </SettingsRow>
         <SettingsRow label={t(($) => $.process_routing.leader_label)} description={t(($) => $.process_routing.leader_hint)} size="select">
-          <select
-            aria-label={t(($) => $.process_routing.leader_label)}
-            className={SELECT_CLASS}
-            value={shownLeader}
+          <Select
+            items={leaderItems}
+            value={shownLeader || null}
             disabled={!canEdit}
-            onChange={(e) => setLeader(e.target.value)}
+            onValueChange={(value) => value && setLeader(value)}
           >
-            <option value="">{t(($) => $.process_routing.leader_none)}</option>
-            {choices.map((a) => (
-              <option key={a.id} value={a.id}>{a.name}</option>
-            ))}
-          </select>
+            <SelectTrigger aria-label={t(($) => $.process_routing.leader_label)} className="w-full">
+              <span className="truncate">
+                {leaderItems.find((a) => a.value === shownLeader)?.label ?? t(($) => $.process_routing.leader_none)}
+              </span>
+            </SelectTrigger>
+            <SelectContent>
+              {leaderItems.map((a) => (
+                <SelectItem key={a.value} value={a.value}>{a.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </SettingsRow>
         {canEdit ? (
           <div className="flex items-center justify-end gap-3 px-4 py-3">
