@@ -117,6 +117,7 @@ func runGuardExec(cmd *cobra.Command, args []string) error {
 
 	e := &guard.Engine{
 		Policy: pol,
+		Agent:  os.Getenv("MULTICA_AGENT_ID"),
 		Log:    logw,
 		Out:    cmd.OutOrStdout(),
 		Err:    cmd.ErrOrStderr(),
