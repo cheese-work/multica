@@ -41,7 +41,8 @@ describe("ProcessRoutingSection", () => {
   it("will not save warn or route without a leader", async () => {
     const user = userEvent.setup();
     mount({});
-    await user.selectOptions(screen.getByRole("combobox", { name: "Reversible asks" }), "route");
+    await user.click(screen.getByRole("combobox", { name: "Reversible asks" }));
+    await user.click(await screen.findByRole("option", { name: "Route to the leader" }));
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
     expect(screen.getByRole("note")).toHaveTextContent("Choose a leader agent");
   });
@@ -49,10 +50,12 @@ describe("ProcessRoutingSection", () => {
   it("saves mode route with the leader and keeps the other settings", async () => {
     const user = userEvent.setup();
     mount({ other_key: 1 });
-    await user.selectOptions(screen.getByRole("combobox", { name: "Reversible asks" }), "route");
-    await waitFor(() => expect(screen.getByRole("option", { name: "Leader" })).toBeInTheDocument());
+    await user.click(screen.getByRole("combobox", { name: "Reversible asks" }));
+    await user.click(await screen.findByRole("option", { name: "Route to the leader" }));
+    await user.click(screen.getByRole("combobox", { name: "Leader agent" }));
+    expect(await screen.findByRole("option", { name: "Leader" })).toBeInTheDocument();
     expect(screen.queryByRole("option", { name: "Gone" })).toBeNull(); // archived agents are not offered
-    await user.selectOptions(screen.getByRole("combobox", { name: "Leader agent" }), LEADER);
+    await user.click(screen.getByRole("option", { name: "Leader" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(api.updateWorkspace).toHaveBeenCalledWith("ws", {
