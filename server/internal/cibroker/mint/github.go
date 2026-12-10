@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,13 +25,18 @@ const (
 )
 
 // UpstreamError is a GitHub call that failed. It carries the operation, the
-// HTTP status, and an optional bounded allowlisted Reason only: never a response
-// body, a header or a token.
+// HTTP status, an optional bounded allowlisted Reason, and for a 403 or 429
+// only the bounded "message" field and the time the rate limit resets: never
+// the rest of a response body, a header or a token.
 type UpstreamError struct {
-	Op     string
-	Status int
-	Reason string
+	Op      string
+	Status  int
+	Reason  string
+	Message string    // GitHub's "message" of a 403 or 429, at most maxMessage bytes
+	Reset   time.Time // when a rate limit lifts, from X-RateLimit-Reset or Retry-After
 }
+
+const maxMessage = 200
 
 func (e *UpstreamError) Error() string {
 	if e.Status == 0 {
@@ -117,11 +124,16 @@ func (m *GitHubMinter) do(ctx context.Context, op, method, path, bearer string, 
 	if res.StatusCode != want {
 		raw, _ := io.ReadAll(io.LimitReader(res.Body, maxErrorBody))
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, maxBody))
-		return &UpstreamError{
+		up := &UpstreamError{
 			Op:     op,
 			Status: res.StatusCode,
 			Reason: classifyUpstreamErrorReason(res.StatusCode, raw),
 		}
+		if res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusTooManyRequests {
+			up.Message = upstreamMessage(raw)
+			up.Reset = upstreamReset(res.Header, m.now())
+		}
+		return up
 	}
 	if out == nil {
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, maxBody))
@@ -131,6 +143,41 @@ func (m *GitHubMinter) do(ctx context.Context, op, method, path, bearer string, 
 		return &UpstreamError{Op: op, Status: res.StatusCode}
 	}
 	return nil
+}
+
+var tokenLike = regexp.MustCompile(`gh[pousr]_[A-Za-z0-9_]+`)
+
+// upstreamMessage is GitHub's "message" field, printable and bounded.
+func upstreamMessage(raw []byte) string {
+	var payload struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return ""
+	}
+	msg := strings.Map(func(r rune) rune {
+		if r < ' ' || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, payload.Message)
+	msg = strings.TrimSpace(tokenLike.ReplaceAllString(msg, "[redacted]"))
+	if len(msg) > maxMessage {
+		msg = strings.ToValidUTF8(msg[:maxMessage], "")
+	}
+	return msg
+}
+
+// upstreamReset is when the rate limit lifts: X-RateLimit-Reset (Unix
+// seconds), else Retry-After (seconds) from now. Zero when neither is usable.
+func upstreamReset(h http.Header, now time.Time) time.Time {
+	if s, err := strconv.ParseInt(strings.TrimSpace(h.Get("X-RateLimit-Reset")), 10, 64); err == nil && s > 0 {
+		return time.Unix(s, 0).UTC()
+	}
+	if s, err := strconv.Atoi(strings.TrimSpace(h.Get("Retry-After"))); err == nil && s > 0 {
+		return now.Add(time.Duration(s) * time.Second).UTC().Truncate(time.Second)
+	}
+	return time.Time{}
 }
 
 func classifyUpstreamErrorReason(status int, raw []byte) string {

@@ -180,6 +180,7 @@ func TestPRCloseClosesOwnPRAndNeverMerges(t *testing.T) {
 	t.Parallel()
 	r, f, _ := tokenRig(t, nil)
 	own := f.addPR(r.branch, 42)
+	own.Draft = true
 	if code, out := r.pr(t, `{"op":"close","number":1}`); code != 200 {
 		t.Fatalf("status %d: %s", code, out)
 	}
@@ -247,6 +248,7 @@ func TestPRCloseSameIssueDraftPR(t *testing.T) {
 	t.Parallel()
 	r, f := closeRig(t)
 	own := f.addPR(closeRef, 42)
+	own.Draft = true
 	sibling := f.addPR("agent/e5/che-1-aaa111", 42)
 	sibling.Draft = true
 	for _, p := range []*fakePR{own, sibling} {
@@ -286,6 +288,9 @@ func TestPRCloseRefusals(t *testing.T) {
 		"foreign repo same branch":    add("agent/e5/che-1-aaa111", 99, nil),
 		"same issue merged":           add("agent/e5/che-1-aaa111", 42, func(p *fakePR) { p.Merged, p.Closed = true, true }),
 		"same issue already closed":   add("agent/e5/che-1-aaa111", 42, func(p *fakePR) { p.Closed = true }),
+		"own branch ready PR":         add(closeRef, 42, func(p *fakePR) { p.Draft = false }),
+		"own branch merged":           add(closeRef, 42, func(p *fakePR) { p.Merged, p.Closed = true, true }),
+		"own branch already closed":   add(closeRef, 42, func(p *fakePR) { p.Closed = true }),
 		"unrelated branch":            add("feature/x", 42, nil),
 		"nested under same prefix":    add("agent/e5/che-1-aaa/extra", 42, nil),
 		"same issue, empty task key":  add("agent/e5/che-1-", 42, nil),

@@ -194,18 +194,18 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 }
 
 // closableBy reports whether the run may act on pr with op. The PR must be in
-// the pinned repository and carry the task branch. A close also accepts an
-// open, unmerged draft whose head is a sibling task branch of the same agent
-// and issue; nothing else reaches another branch's PR.
+// the pinned repository. Other operations need the task branch. A close takes
+// only an open, unmerged draft, on the task branch or on a sibling task branch
+// of the same agent and issue.
 func closableBy(pin Pin, op string, pr ghPR) bool {
 	if id, _ := pin.repoID(); pr.Head.Repo.ID != id {
 		return false
 	}
 	branch := strings.TrimPrefix(pin.Ref, "refs/heads/")
-	if pr.Head.Ref == branch {
-		return true
+	if op != "close" {
+		return pr.Head.Ref == branch
 	}
-	return op == "close" && pr.Draft && pr.State == "open" && !pr.Merged && sameIssueBranch(branch, pr.Head.Ref)
+	return pr.Draft && pr.State == "open" && !pr.Merged && (pr.Head.Ref == branch || sameIssueBranch(branch, pr.Head.Ref))
 }
 
 // sameIssueBranch reports whether other is a task branch of the same agent and

@@ -42,6 +42,7 @@ type UpstreamError struct {
 	RetryAfter time.Duration // from Retry-After, zero when absent
 	Reset      time.Time     // from X-RateLimit-Reset, zero when absent
 	Exhausted  bool          // X-RateLimit-Remaining was 0
+	Limited    bool          // the source says outright that this is a rate limit
 }
 
 func (e *UpstreamError) Error() string {
@@ -84,7 +85,7 @@ func truncate(s string) string {
 // both 403 and 429 for a limit, and only the headers and message separate a
 // limit from a missing grant.
 func (e *UpstreamError) rateLimited() bool {
-	return e.Status == http.StatusTooManyRequests ||
+	return e.Limited || e.Status == http.StatusTooManyRequests ||
 		(e.Status == http.StatusForbidden && (e.Exhausted || e.RetryAfter > 0 || strings.Contains(strings.ToLower(e.Message), "rate limit")))
 }
 
@@ -116,10 +117,4 @@ func (e *UpstreamError) resetText() string {
 		return ""
 	}
 	return " (" + strings.Join(parts, ", ") + ")"
-}
-
-// NewUpstreamError wraps a refusal the server relayed from GitHub, which
-// carries the status and body but no rate-limit headers.
-func NewUpstreamError(status int, body string) *UpstreamError {
-	return newUpstreamError(status, http.Header{}, []byte(body))
 }
