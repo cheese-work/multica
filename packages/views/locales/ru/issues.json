@@ -980,6 +980,7 @@
     "chip_agents_working_other": "{{count}} агента работают",
     "issues_count_one": "{{count}} задача",
     "issues_count_other": "{{count}} задачи",
+    "breakdown_title": "Хост: {{host}} · Среда выполнения: {{runtime}} · Модель: {{model}} · Пресет: {{preset}}",
     "chip_agents_working_unknown": "Работающие агенты: —",
     "hover_header_few": "{{count}} агента работают",
     "hover_header_many": "{{count}} агентов работает",
