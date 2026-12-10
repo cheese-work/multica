@@ -445,7 +445,7 @@ multica autopilot trigger-update <autopilot-id> <trigger-id> --clear-event-filte
 multica github pr-signers --repo OWNER/NAME --pr 206 --head <40-char-sha> --issue CHE-10198 --output json
 ```
 
-JSON 包含 `repo`、`pr`、`head_sha`、`issue_id`、`linked`、`comment_protection`、`pr_author`（未知時為 `null`）和 `signers`。每個簽署者包含 `agent_id`、`agent_name`、`lab`（未知時為 `""`）、`comment_id` 和 `verdict_at`。簽署者是互不相同的 agent，絕不包括 PR 作者。只有在 agent 執行寫入、無人編輯或刪除、位於確切 head 上、且同一 agent 沒有更新的結論將其撤回時，PASS 才算數。agent 可以編輯其他 agent 的留言時，`comment_protection` 為 `false`。伺服器只回傳事實；合併規則由呼叫方決定。`--head` 是完整的 40 位 SHA。repo、pr、head 或 issue 無效時回傳 400；PR 未儲存或 issue 不存在時回傳 404；issue 未關聯該 PR 時回傳 409。
+JSON 包含 `repo`、`pr`、`head_sha`、`issue_id`、`linked`、`comment_protection`、`pr_author`（未知時為 `null`）、`author_labs`、`author_agent_ids`、`author_evidence`、`author_source` 和 `signers`。`author_labs` 列出所有去重後的貢獻者 lab（作者 lab 未對應時為 `"unknown"`），`author_agent_ids` 列出貢獻者 agent ID，`author_evidence` 為每個 lab 提供 `"pr_author <id>"`、`"commit <sha>"` 或 `"run <id>"` 證據，`author_source` 標明 `"commit_identities"`、`"work_step_runs"`、`"pr_author"` 或 `"none"`。每個簽署者包含 `agent_id`、`agent_name`、`lab`（未知時為 `""`）、`comment_id` 和 `verdict_at`。簽署者是互不相同的 agent，絕不包括 `author_agent_ids` 中的成員（PR 作者或工作步驟貢獻者）。只有在 agent 執行寫入、無人編輯或刪除、位於確切 head 上、且同一 agent 沒有更新的結論將其撤回時，PASS 才算數。agent 可以編輯其他 agent 的留言時，`comment_protection` 為 `false`。伺服器只回傳事實；合併規則由呼叫方決定。`--head` 是完整的 40 位 SHA。repo、pr、head 或 issue 無效時回傳 400；PR 未儲存或 issue 不存在時回傳 404；issue 未關聯該 PR 時回傳 409。
 
 ## ID 和輸出格式
 

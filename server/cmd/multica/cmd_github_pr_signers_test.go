@@ -12,7 +12,7 @@ import (
 
 // CHE-10268 (S3 of CHE-10198): `multica github pr-signers`.
 
-const prSignersTestBody = `{"repo":"acme/widget","pr":206,"head_sha":"0123456789012345678901234567890123456789","issue_id":"01a216e3-7195-7649-819f-023aafeeb7f4","linked":true,"comment_protection":true,"pr_author":{"agent_id":"11111111-1111-4111-8111-111111111111","agent_name":"author-agent","lab":"anthropic"},"signers":[{"agent_id":"22222222-2222-4222-8222-222222222222","agent_name":"reviewer-agent","lab":"openai","comment_id":"33333333-3333-4333-8333-333333333333","verdict_at":"2026-11-27T03:00:00Z"}],"future_field":"kept"}`
+const prSignersTestBody = `{"repo":"acme/widget","pr":206,"head_sha":"0123456789012345678901234567890123456789","issue_id":"01a216e3-7195-7649-819f-023aafeeb7f4","linked":true,"comment_protection":true,"pr_author":{"agent_id":"11111111-1111-4111-8111-111111111111","agent_name":"author-agent","lab":"anthropic"},"author_labs":["anthropic","google"],"author_agent_ids":["11111111-1111-4111-8111-111111111111","44444444-4444-4444-8444-444444444444"],"author_evidence":{"anthropic":["pr_author 11111111"],"google":["run 55555555"]},"author_source":"work_step_runs","signers":[{"agent_id":"22222222-2222-4222-8222-222222222222","agent_name":"reviewer-agent","lab":"openai","comment_id":"33333333-3333-4333-8333-333333333333","verdict_at":"2026-11-27T03:00:00Z"}],"future_field":"kept"}`
 
 func newPRSignersTestCmd(output, repo string, pr int, head, issue string) *cobra.Command {
 	cmd := &cobra.Command{Use: "pr-signers"}
@@ -49,13 +49,17 @@ func TestGitHubPRSignersSendsTheFlagsAsAGetAndPrintsTheContractJSON(t *testing.T
 		}
 	}
 	var parsed struct {
-		Signers []struct {
+		AuthorLabs     []string            `json:"author_labs"`
+		AuthorAgentIDs []string            `json:"author_agent_ids"`
+		AuthorEvidence map[string][]string `json:"author_evidence"`
+		AuthorSource   string              `json:"author_source"`
+		Signers        []struct {
 			AgentName string `json:"agent_name"`
 		} `json:"signers"`
 		FutureField       string `json:"future_field"`
 		CommentProtection bool   `json:"comment_protection"`
 	}
-	if err := json.Unmarshal([]byte(out), &parsed); err != nil || len(parsed.Signers) != 1 || parsed.Signers[0].AgentName != "reviewer-agent" || !parsed.CommentProtection || parsed.FutureField != "kept" {
+	if err := json.Unmarshal([]byte(out), &parsed); err != nil || len(parsed.Signers) != 1 || parsed.Signers[0].AgentName != "reviewer-agent" || !parsed.CommentProtection || parsed.FutureField != "kept" || len(parsed.AuthorLabs) != 2 || len(parsed.AuthorAgentIDs) != 2 || parsed.AuthorSource != "work_step_runs" || len(parsed.AuthorEvidence["google"]) != 1 {
 		t.Fatalf("--output json = %q, %v: want the server body unchanged", out, err)
 	}
 }
@@ -73,7 +77,7 @@ func TestGitHubPRSignersTableListsTheAuthorAndSigners(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"author-agent", "reviewer-agent", "openai", "comment protection: on"} {
+	for _, want := range []string{"author-agent", "author labs: anthropic, google (source: work_step_runs)", "author evidence: anthropic=pr_author 11111111; google=run 55555555", "reviewer-agent", "openai", "comment protection: on"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("table output missing %q:\n%s", want, out)
 		}

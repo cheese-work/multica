@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -18,8 +20,8 @@ import (
 var githubPRSignersCmd = &cobra.Command{
 	Use:   "pr-signers",
 	Short: "Show the verified PASS signers on the exact head of a pull request",
-	Long: "Prints the distinct agents whose trusted PASS verdict stands on --head, in a comment on --issue, plus the PR author and whether comment protection is on.\n" +
-		"A PASS is trusted when an agent run wrote it, nobody edited or deleted it, it is on the exact head and no newer verdict from the same agent withdrew it. The PR author never counts.\n" +
+	Long: "Prints the distinct agents whose trusted PASS verdict stands on --head, in a comment on --issue, plus the PR author, contributor author set (author_labs, author_agent_ids, author_evidence, author_source) and whether comment protection is on.\n" +
+		"A PASS is trusted when an agent run wrote it, nobody edited or deleted it, it is on the exact head and no newer verdict from the same agent withdrew it. Agents in author_agent_ids (the PR author and work-step contributors) never count.\n" +
 		"The server returns facts only; any merge rule lives in the caller. Exit is non-zero when the server answers 400 (bad repo, pr, head or issue),\n" +
 		"404 (PR not stored, or no such issue) or 409 (the issue is not linked to the PR).",
 	Example: "  multica github pr-signers --repo OWNER/NAME --pr 206 --head <40-char-sha> --issue CHE-10198 --output json",
@@ -45,7 +47,11 @@ type githubPRSigners struct {
 		AgentName string `json:"agent_name"`
 		Lab       string `json:"lab"`
 	} `json:"pr_author"`
-	Signers []struct {
+	AuthorLabs     []string            `json:"author_labs"`
+	AuthorAgentIDs []string            `json:"author_agent_ids"`
+	AuthorEvidence map[string][]string `json:"author_evidence"`
+	AuthorSource   string              `json:"author_source"`
+	Signers        []struct {
 		AgentName string `json:"agent_name"`
 		Lab       string `json:"lab"`
 		CommentID string `json:"comment_id"`
@@ -91,6 +97,27 @@ func runGitHubPRSigners(cmd *cobra.Command, _ []string) error {
 		fmt.Printf("author: %s (%s)\n", resp.PRAuthor.AgentName, labOrUnknown(resp.PRAuthor.Lab))
 	} else {
 		fmt.Println("author: unknown")
+	}
+	if len(resp.AuthorLabs) > 0 {
+		source := resp.AuthorSource
+		if source == "" {
+			source = "unknown"
+		}
+		fmt.Printf("author labs: %s (source: %s)\n", strings.Join(resp.AuthorLabs, ", "), source)
+	} else if resp.AuthorSource != "" {
+		fmt.Printf("author labs: none (source: %s)\n", resp.AuthorSource)
+	}
+	if len(resp.AuthorEvidence) > 0 {
+		labs := make([]string, 0, len(resp.AuthorEvidence))
+		for lab := range resp.AuthorEvidence {
+			labs = append(labs, lab)
+		}
+		sort.Strings(labs)
+		parts := make([]string, 0, len(labs))
+		for _, lab := range labs {
+			parts = append(parts, fmt.Sprintf("%s=%s", lab, strings.Join(resp.AuthorEvidence[lab], ", ")))
+		}
+		fmt.Printf("author evidence: %s\n", strings.Join(parts, "; "))
 	}
 	if resp.CommentProtection {
 		fmt.Println("comment protection: on")
