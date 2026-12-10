@@ -131,7 +131,10 @@ type decisionRequestResult struct {
 	BackingLane bool
 	Warnings    []string
 	Replayed    bool
-	Action      *db.DecisionAction
+	// ServedByOpenCard marks a replay of another agent's open card for the same
+	// scope: --recovers clears its event against that card.
+	ServedByOpenCard bool
+	Action           *db.DecisionAction
 	// PingItem is set only when the ping was recorded inside the request
 	// transaction (single-call path); PingRecorded distinguishes "recorded,
 	// no item for a departed recipient" from "not yet recorded".
@@ -158,6 +161,9 @@ func (handler *Handler) createDecisionRequest(request *http.Request, issue db.Is
 		return result, err
 	}
 	taskID, _ := util.ParseUUID(request.Header.Get("X-Task-ID")) // createDecisionRequestOnce already required it
+	if result.ServedByOpenCard {
+		return result, serveAskGuardEventByOpenCard(request.Context(), handler.Queries, issue, input.Recovers, result.Request.HumanUserID, taskID)
+	}
 	return result, clearAskGuardEvent(request.Context(), handler.Queries, issue, input.Recovers, result.Request.HumanUserID, result.Request.ID, taskID)
 }
 
@@ -547,15 +553,10 @@ func (handler *Handler) createDecisionRequestTx(request *http.Request, issue db.
 	if category == issuestatus.CategoryDone || category == issuestatus.CategoryClosed {
 		return empty, decisionIntentRefusal{http.StatusForbidden, "decision request refuses a terminal issue"}
 	}
-	scopeKey := effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed)
-	if input.Proposal == nil && input.Batch == nil {
-		if open, found, err := findOpenSameIssueScopeCard(ctx, queries, issue, located.AgentID, session.CreatorID, input.EscalationClass, scopeKey); err != nil || found {
-			return decisionRequestResult{Request: open, Replayed: found}, err
-		}
-	}
 	if err := requireNoRecentReask(ctx, queries, issue, located.AgentID, session.CreatorID, input.askIdentity()); err != nil {
 		return empty, err
 	}
+	scopeKey := effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed)
 	if err := requireNoDuplicateParentDecision(ctx, queries, issue, input.EscalationClass, scopeKey); err != nil {
 		return empty, err
 	}
@@ -608,6 +609,30 @@ func (handler *Handler) createDecisionRequestTx(request *http.Request, issue db.
 	}
 	if err != nil {
 		return empty, err
+	}
+	// Another agent's open card already asks this person this scope: the window
+	// is spent on that card, as a new request would have spent it.
+	if input.Proposal == nil && input.Batch == nil {
+		open, found, err := findOpenSameIssueScopeCard(ctx, queries, issue, intent.AgentID, session.CreatorID, input.EscalationClass, effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed))
+		if err != nil {
+			return empty, err
+		}
+		if found {
+			consumed, err := queries.ConsumeDecisionIntentTarget(ctx, db.ConsumeDecisionIntentTargetParams{WorkspaceID: issue.WorkspaceID, DecisionIntentID: intent.ID, HumanUserID: session.CreatorID, RequestID: open.ID})
+			if err != nil {
+				return empty, err
+			}
+			if consumed != 1 {
+				return empty, deny
+			}
+			if err := queries.CompleteDecisionIntent(ctx, db.CompleteDecisionIntentParams{WorkspaceID: issue.WorkspaceID, ID: intent.ID, RequestID: open.ID}); err != nil {
+				return empty, err
+			}
+			if err := transaction.Commit(ctx); err != nil {
+				return empty, err
+			}
+			return decisionRequestResult{Request: open, Replayed: true, ServedByOpenCard: true}, nil
+		}
 	}
 	if newDM {
 		session, err = createDecisionDM(ctx, queries, issue, session)
@@ -966,7 +991,7 @@ func (handler *Handler) singleCallDecisionIn(request *http.Request, queries *db.
 	if input.Proposal == nil && input.Batch == nil {
 		scopeKey := effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed)
 		if open, found, err := findOpenSameIssueScopeCard(ctx, queries, issue, agentID, input.HumanUserID, input.EscalationClass, scopeKey); err != nil || found {
-			return decisionRequestResult{Request: open, Replayed: found}, err
+			return decisionRequestResult{Request: open, Replayed: found, ServedByOpenCard: found}, err
 		}
 	}
 	authorityStatus := http.StatusConflict
