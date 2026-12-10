@@ -332,9 +332,16 @@ func (client *Client) restGetShared(ctx context.Context, installationID int64, p
 		return body, header, err
 	}
 	key := strconv.FormatInt(installationID, 10) + "|" + path
-	if _, hit := client.quota.cached(key); !hit && !isEssential(ctx) {
+	if !isEssential(ctx) {
 		if wait, shed := client.shouldShed(installationID); shed {
 			client.quota.counter(class).shed.Add(1)
+			// A revalidation that finds a changed resource returns a full
+			// 200 and spends quota, so below the floor a cached path is
+			// served from the cache without a request. A cold path is
+			// refused.
+			if entry, hit := client.quota.cached(key); hit {
+				return entry.body, entry.header, nil
+			}
 			return nil, nil, &RateLimitError{RetryAfter: wait, Shed: true}
 		}
 	}
