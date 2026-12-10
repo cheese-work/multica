@@ -117,18 +117,11 @@ func (h *Handler) autoAdvanceIssueToInReviewOnPassComment(ctx context.Context, i
 	if err != nil {
 		return false
 	}
-	var openPR *db.ListPullRequestsByIssueRow
-	for i := range prs {
-		if prs[i].State == "open" || prs[i].State == "draft" {
-			if openPR != nil {
-				return false
-			}
-			openPR = &prs[i]
-		}
-	}
-	if openPR == nil {
+	opened := openPRsAfterSuperseded(prs, headSHA)
+	if len(opened) != 1 {
 		return false
 	}
+	openPR := &opened[0]
 	tx, err := h.TxStarter.Begin(ctx)
 	if err != nil {
 		return false
@@ -367,6 +360,36 @@ func (h *Handler) isCIBlockedOnly(ctx context.Context, issue db.Issue) bool {
 	return strings.HasPrefix(guard, "pr.checks_")
 }
 
+// openPRsAfterSuperseded returns the open or draft PRs that still count when an
+// issue advances on headSHA. When exactly one open PR carries the head the
+// verdict signed, an older draft on another head is a superseded duplicate: it
+// is left out, so a dirty or failing leftover cannot hold a passed issue back.
+// An open PR that is not a draft always counts.
+func openPRsAfterSuperseded(rows []db.ListPullRequestsByIssueRow, headSHA string) []db.ListPullRequestsByIssueRow {
+	var opened []db.ListPullRequestsByIssueRow
+	var signed []db.ListPullRequestsByIssueRow
+	for _, row := range rows {
+		if row.State != "open" && row.State != "draft" {
+			continue
+		}
+		opened = append(opened, row)
+		if headSHA != "" && row.HeadSha == headSHA {
+			signed = append(signed, row)
+		}
+	}
+	if len(signed) != 1 {
+		return opened
+	}
+	kept := opened[:0:0]
+	for _, row := range opened {
+		if row.ID != signed[0].ID && row.State == "draft" && row.PrCreatedAt.Time.Before(signed[0].PrCreatedAt.Time) {
+			continue
+		}
+		kept = append(kept, row)
+	}
+	return kept
+}
+
 func (h *Handler) singleGreenOpenPR(ctx context.Context, issueID pgtype.UUID, headSHA string) (db.ListPullRequestsByIssueRow, bool) {
 	vcsRows, err := h.Queries.ListVCSPullRequestsByIssue(ctx, issueID)
 	if err != nil {
@@ -381,12 +404,7 @@ func (h *Handler) singleGreenOpenPR(ctx context.Context, issueID pgtype.UUID, he
 	if err != nil {
 		return db.ListPullRequestsByIssueRow{}, false
 	}
-	var opened []db.ListPullRequestsByIssueRow
-	for _, row := range rows {
-		if row.State == "open" || row.State == "draft" {
-			opened = append(opened, row)
-		}
-	}
+	opened := openPRsAfterSuperseded(rows, headSHA)
 	if len(opened) != 1 {
 		return db.ListPullRequestsByIssueRow{}, false
 	}
