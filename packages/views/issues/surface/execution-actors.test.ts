@@ -136,4 +136,112 @@ describe("collapseWorkingAgentsWithSnapshot", () => {
       },
     ]);
   });
+
+  describe("breakdown", () => {
+    const hostA = {
+      host_name: "host-a",
+      runtime_name: "rt-a",
+      model: "model-x",
+      preset_name: "default",
+    };
+    const hostB = {
+      host_name: "host-b",
+      runtime_name: "rt-b",
+      model: "model-y",
+      preset_name: "quick",
+    };
+
+    it("carries a single agent's breakdown onto its unit", () => {
+      const units = collapseWorkingAgentsWithSnapshot(
+        [{ id: "emacs", running_task_count: 3, breakdown: [{ ...hostA, count: 3 }] }],
+        [],
+        null,
+      );
+      expect(units[0]?.breakdown).toEqual([{ ...hostA, count: 3 }]);
+    });
+
+    it("keeps multi-tuple order from the server for one agent", () => {
+      const breakdown = [
+        { ...hostA, count: 2 },
+        { ...hostB, count: 1 },
+      ];
+      const units = collapseWorkingAgentsWithSnapshot(
+        [{ id: "emacs", running_task_count: 3, breakdown }],
+        [],
+        null,
+      );
+      expect(units[0]?.breakdown).toEqual(breakdown);
+    });
+
+    it("merges member breakdowns when agents collapse into one squad unit", () => {
+      const snapshot: AgentTask[] = [
+        makeTask({ id: "t1", agent_id: "emacs", squad_id: "jsquad" }),
+        makeTask({ id: "t2", agent_id: "lambda", squad_id: "jsquad" }),
+        makeTask({ id: "t3", agent_id: "lambda", squad_id: "jsquad" }),
+      ];
+      const units = collapseWorkingAgentsWithSnapshot(
+        [
+          { id: "emacs", running_task_count: 1, breakdown: [{ ...hostA, count: 1 }] },
+          {
+            id: "lambda",
+            running_task_count: 2,
+            breakdown: [{ ...hostA, count: 1 }, { ...hostB, count: 1 }],
+          },
+        ],
+        snapshot,
+        new Set(["jsquad"]),
+      );
+      expect(units).toHaveLength(1);
+      expect(units[0]?.breakdown).toEqual([
+        { ...hostA, count: 2 },
+        { ...hostB, count: 1 },
+      ]);
+    });
+
+    it("omits a partial breakdown instead of presenting it as the whole", () => {
+      const snapshot: AgentTask[] = [
+        makeTask({ id: "t1", agent_id: "emacs", squad_id: "jsquad" }),
+        makeTask({ id: "t2", agent_id: "lambda", squad_id: "jsquad" }),
+      ];
+      const units = collapseWorkingAgentsWithSnapshot(
+        [
+          { id: "emacs", running_task_count: 1, breakdown: [{ ...hostA, count: 1 }] },
+          { id: "lambda", running_task_count: 1 },
+        ],
+        snapshot,
+        new Set(["jsquad"]),
+      );
+      expect(units[0]?.runningTaskCount).toBe(2);
+      expect(units[0]?.breakdown).toBeUndefined();
+    });
+
+    it("does not attribute tuples when an agent splits across squad and standalone units", () => {
+      const snapshot: AgentTask[] = [
+        makeTask({ id: "t1", agent_id: "emacs", squad_id: "jsquad" }),
+        makeTask({ id: "t2", agent_id: "emacs" }),
+      ];
+      const units = collapseWorkingAgentsWithSnapshot(
+        [
+          {
+            id: "emacs",
+            running_task_count: 2,
+            breakdown: [{ ...hostA, count: 1 }, { ...hostB, count: 1 }],
+          },
+        ],
+        snapshot,
+        new Set(["jsquad"]),
+      );
+      expect(units).toHaveLength(2);
+      for (const unit of units) expect(unit.breakdown).toBeUndefined();
+    });
+
+    it("leaves units without a server breakdown untouched (older servers)", () => {
+      const units = collapseWorkingAgentsWithSnapshot(
+        [{ id: "emacs", running_task_count: 2 }],
+        [],
+        null,
+      );
+      expect(units[0]).not.toHaveProperty("breakdown");
+    });
+  });
 });
