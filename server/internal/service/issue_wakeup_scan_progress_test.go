@@ -24,7 +24,7 @@ func TestWakeupCappedPassesReachEveryRule(t *testing.T) {
 		Condition: condition(t, map[string]any{"type": "issue_field", "field": "status", "value": "blocked"})})
 	f.Exec(t, "UPDATE issue_wakeup SET next_fire_at=now()-interval '1 second', updated_at=now() WHERE id=$1", w.ID)
 
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	pass := func() {
 		t.Helper()
 		// Keep every idle rule due, as a held rule that stays unchanged is:
@@ -36,19 +36,30 @@ func TestWakeupCappedPassesReachEveryRule(t *testing.T) {
 			WHERE w.id=o.id`, f.WorkspaceID)
 		err := s.tickWith(context.Background(), []pgtype.UUID{ws}, tickLimits{
 			budget:         300 * time.Millisecond,
-			beforeDispatch: func(r db.IssueWakeup) { seen[util.UUIDToString(r.ID)] = true; time.Sleep(15 * time.Millisecond) },
+			beforeDispatch: func(r db.IssueWakeup) { seen[util.UUIDToString(r.ID)]++; time.Sleep(15 * time.Millisecond) },
 		})
 		if err != nil && !isLockTimeout(err) {
 			t.Fatal(err)
 		}
 	}
 	// Each pass reaches a few dozen rules; without scan progress the same
-	// first rules would repeat forever.
-	for i := 0; i < 40 && len(seen) < idle+1; i++ {
+	// first rules would repeat forever, and without a renewed cursor the tail
+	// would starve after the first rotation. Run until every idle rule was
+	// dispatched in two full rotations.
+	rotations := func(n int) bool {
+		got := 0
+		for _, c := range seen {
+			if c >= n {
+				got++
+			}
+		}
+		return got >= idle
+	}
+	for i := 0; i < 150 && !rotations(2); i++ {
 		pass()
 	}
-	if len(seen) < idle+1 {
-		t.Fatalf("capped passes reached %d of %d rules: scan progress is not kept", len(seen), idle+1)
+	if !rotations(2) {
+		t.Fatalf("capped passes did not dispatch all %d idle rules twice: scan progress is not kept or not renewed", idle)
 	}
 	f.Exec(t, `UPDATE issue SET status='blocked', revision=revision+1 WHERE id=$1`, issue)
 	for i := 0; i < 40 && wakeRuns(t, f, w.ID) == 0; i++ {

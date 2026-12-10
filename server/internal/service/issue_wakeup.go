@@ -167,9 +167,10 @@ type IssueWakeupService struct {
 	blockersBackfilled atomic.Bool
 	// scanVisited holds the rules a capped scheduler pass visited, so the next
 	// pass scans them last. It replaces a per-visit updated_at write (CHE-12223).
+	// One set per lane, so one lane's rotation never wipes the other's progress.
 	scanVisited struct {
 		sync.Mutex
-		ids map[pgtype.UUID]struct{}
+		input, due map[pgtype.UUID]struct{}
 	}
 	// weeklyResume holds where the weekly-guard resume sweep stopped (CHE-6193).
 	weeklyResume struct {
@@ -1017,7 +1018,7 @@ func (s *IssueWakeupService) tickWith(ctx context.Context, workspaceIDs []pgtype
 	// claimed holds every rule visited or queued in this pass. Never nil:
 	// "id = ANY(NULL)" is NULL and would exclude every rule.
 	claimed := []pgtype.UUID{}
-	visited := s.visitedIDs()
+	inputVisited, dueVisited := s.visitedIDs(false), s.visitedIDs(true)
 	var inputQ, dueQ []db.IssueWakeup
 	inputDrained, dueDrained := false, false
 	var inputSpent time.Duration
@@ -1039,9 +1040,12 @@ func (s *IssueWakeupService) tickWith(ctx context.Context, workspaceIDs []pgtype
 		room := wakeupTickMaxRules - len(claimed)
 		if len(inputQ) == 0 && !inputDrained && room > 0 {
 			limit := min(wakeupTickInputShare, room)
-			rows, err := s.Tasks.Queries.ListInputWakeups(ctx, db.ListInputWakeupsParams{WorkspaceIds: workspaceIDs, SkipIds: claimed, VisitedIds: visited, RowLimit: int32(limit)})
+			rows, err := s.Tasks.Queries.ListInputWakeups(ctx, db.ListInputWakeupsParams{WorkspaceIds: workspaceIDs, SkipIds: claimed, VisitedIds: inputVisited, RowLimit: int32(limit)})
 			if err != nil {
 				return errors.Join(append(errs, err)...)
+			}
+			if s.renewVisited(false, rows) {
+				inputVisited = nil
 			}
 			inputDrained = len(rows) < limit
 			inputQ = rows
@@ -1052,9 +1056,12 @@ func (s *IssueWakeupService) tickWith(ctx context.Context, workspaceIDs []pgtype
 		}
 		if len(dueQ) == 0 && !dueDrained && room > 0 {
 			limit := min(wakeupTickBatch-len(inputQ), room)
-			rows, err := s.Tasks.Queries.ListDueWakeups(ctx, db.ListDueWakeupsParams{WorkspaceIds: workspaceIDs, SkipIds: claimed, VisitedIds: visited, RowLimit: int32(limit)})
+			rows, err := s.Tasks.Queries.ListDueWakeups(ctx, db.ListDueWakeupsParams{WorkspaceIds: workspaceIDs, SkipIds: claimed, VisitedIds: dueVisited, RowLimit: int32(limit)})
 			if err != nil {
 				return errors.Join(append(errs, err)...)
+			}
+			if s.renewVisited(true, rows) {
+				dueVisited = nil
 			}
 			dueDrained = len(rows) < limit
 			dueQ = rows
@@ -1100,7 +1107,7 @@ func (s *IssueWakeupService) finishTick(ctx context.Context, workspaceIDs []pgty
 	if stop == "drained" {
 		// Every ready rule was visited: the next pass starts from the usual order.
 		s.scanVisited.Lock()
-		s.scanVisited.ids = nil
+		s.scanVisited.input, s.scanVisited.due = nil, nil
 		s.scanVisited.Unlock()
 	}
 	if workspaceIDs == nil {
@@ -1163,23 +1170,52 @@ func (s *IssueWakeupService) dispatchFromTick(ctx context.Context, w db.IssueWak
 // wakeupScanVisitedMax bounds the in-memory visited set; past it the set resets.
 const wakeupScanVisitedMax = 20000
 
-func (s *IssueWakeupService) visitedIDs() []pgtype.UUID {
+func (s *IssueWakeupService) visitedSet(due bool) *map[pgtype.UUID]struct{} {
+	if due {
+		return &s.scanVisited.due
+	}
+	return &s.scanVisited.input
+}
+
+func (s *IssueWakeupService) visitedIDs(due bool) []pgtype.UUID {
 	s.scanVisited.Lock()
 	defer s.scanVisited.Unlock()
-	out := make([]pgtype.UUID, 0, len(s.scanVisited.ids))
-	for id := range s.scanVisited.ids {
+	set := *s.visitedSet(due)
+	out := make([]pgtype.UUID, 0, len(set))
+	for id := range set {
 		out = append(out, id)
 	}
 	return out
 }
 
+// renewVisited starts a new rotation for a lane. Visited rules sort after the
+// unvisited ones, so a batch whose first row is already visited means no
+// unvisited candidate is left: the lane has been through every rule. Without
+// this the set would grow until it held every candidate and the scan order
+// would fall back to the same updated_at prefix on every pass.
+func (s *IssueWakeupService) renewVisited(due bool, batch []db.IssueWakeup) bool {
+	if len(batch) == 0 {
+		return false
+	}
+	s.scanVisited.Lock()
+	defer s.scanVisited.Unlock()
+	set := s.visitedSet(due)
+	if _, ok := (*set)[batch[0].ID]; !ok {
+		return false
+	}
+	*set = nil
+	return true
+}
+
 func (s *IssueWakeupService) markVisited(id pgtype.UUID) {
 	s.scanVisited.Lock()
 	defer s.scanVisited.Unlock()
-	if s.scanVisited.ids == nil || len(s.scanVisited.ids) >= wakeupScanVisitedMax {
-		s.scanVisited.ids = map[pgtype.UUID]struct{}{}
+	for _, set := range []*map[pgtype.UUID]struct{}{&s.scanVisited.input, &s.scanVisited.due} {
+		if *set == nil || len(*set) >= wakeupScanVisitedMax {
+			*set = map[pgtype.UUID]struct{}{}
+		}
+		(*set)[id] = struct{}{}
 	}
-	s.scanVisited.ids[id] = struct{}{}
 }
 
 // logTick reports one global pass: how many rules each lane visited, how long
