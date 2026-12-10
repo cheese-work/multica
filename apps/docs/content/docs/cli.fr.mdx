@@ -79,6 +79,16 @@ multica login --token
 
 La commande vous invite à coller le jeton dans le terminal, ce qui évite que sa valeur complète n'apparaisse dans l'historique du shell.
 
+Pour créer un jeton destiné à un script ou à un job CI, exécutez `multica auth token create`. Elle écrit le jeton brut uniquement dans le fichier donné par `--out` (mode 0600 ; un fichier existant n'est jamais écrasé) et n'affiche que l'identifiant, le préfixe, les scopes et l'expiration :
+
+```bash
+multica auth token create --name ci-read --scope issues:read --expires-in-days 90 --out ./ci-read.token
+multica auth token list
+multica auth token revoke <id>
+```
+
+Répétez `--scope` pour accorder plusieurs scopes ; sans `--scope`, le jeton a tous les droits de votre compte. `--expires-in-days` doit valoir 1 ou plus : cette commande ne crée jamais de jeton sans expiration. `list` affiche l'identifiant, le nom, le préfixe, les scopes, l'expiration et la dernière utilisation de chaque jeton. `revoke` prend effet immédiatement. Ces commandes agissent sur le compte du `--profile` actif et sont indisponibles dans une exécution d'agent.
+
 ## Choisir un espace de travail
 
 Listez les espaces de travail et changez celui par défaut :
@@ -637,7 +647,7 @@ Le serveur renvoie l'URL de la passerelle depuis `MULTICA_BROWSER_GATEWAY_URLS`,
 | `env` | Démarrer, arrêter et lister les environnements déclarés par un dépôt (pendant l'exécution d'un agent uniquement) |
 | `attachment` | Envoyer ou télécharger des pièces jointes |
 | `user profile` | Consulter ou mettre à jour le profil de l'utilisateur actuel |
-| `auth`, `login`, `setup` | Se connecter, vérifier l'état de l'authentification et initialiser une connexion |
+| `auth`, `login`, `setup` | Se connecter, vérifier l'état de l'authentification, créer, lister et révoquer des jetons d'accès personnels (`auth token`) et initialiser une connexion |
 | `config` | Consulter ou modifier la configuration locale du profil CLI actuel |
 | `update`, `version` | Mettre à jour le CLI ou afficher la version |
 | `guard` | Vérifier les appels d'outils des agents selon la politique de l'espace de travail |
@@ -864,6 +874,7 @@ Migration depuis l'ancien découpage CSV : remplacez `--attachment a,b` par `--a
 | Commande | Sous-commande | Rôle | Options principales |
 | --- | --- | --- | --- |
 | `auth` | `status` / `logout` | Vérifier l'état de l'authentification ; `logout` supprime seulement le jeton enregistré localement et ne le révoque pas côté serveur | |
+| | `token create` / `token list` / `token revoke <id>` | Créer un jeton d'accès personnel et l'écrire dans un fichier 0600 (jamais affiché), lister vos jetons ou en révoquer un ; indisponible dans une exécution d'agent | `create` : `--name`, `--scope` (répétable), `--expires-in-days` (1 ou plus, 90 par défaut), `--out` (obligatoire ; le fichier ne doit pas exister) |
 | `user` | `profile get/update` | Consulter ou mettre à jour le profil de l'utilisateur actuel | |
 | `login` | — | Se connecter via le navigateur et configurer automatiquement tous les espaces de travail | `--token` (demande la saisie de façon interactive dans le terminal lorsque l'option est passée sans valeur) |
 | `setup` | `cloud` (par défaut), `self-host` | Enregistrer l'adresse du serveur, finaliser la connexion et démarrer le daemon | `self-host` : `--server-url`, `--app-url`, `--port`, `--frontend-port` |

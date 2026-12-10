@@ -79,6 +79,16 @@ multica login --token
 
 명령이 터미널에서 token 붙여넣기를 요청하므로 전체 값이 shell history에 남지 않습니다.
 
+스크립트나 CI 작업용 토큰을 만들려면 `multica auth token create`를 실행합니다. 원본 토큰은 `--out`으로 지정한 파일에만 기록되며(권한 0600, 이미 있는 파일은 덮어쓰지 않음), 터미널에는 id, 접두사, 스코프, 만료 시각만 출력됩니다.
+
+```bash
+multica auth token create --name ci-read --scope issues:read --expires-in-days 90 --out ./ci-read.token
+multica auth token list
+multica auth token revoke <id>
+```
+
+`--scope`를 반복하면 여러 스코프를 부여할 수 있습니다. `--scope`를 생략하면 토큰은 계정의 모든 권한을 가집니다. `--expires-in-days`는 1 이상이어야 하므로 이 명령은 만료 없는 토큰을 만들지 않습니다. `list`는 각 토큰의 id, 이름, 접두사, 스코프, 만료 시각, 마지막 사용 시각을 보여 줍니다. `revoke`는 즉시 적용됩니다. 이 명령들은 활성 `--profile`의 계정에 대해 동작하며 에이전트 작업 안에서는 사용할 수 없습니다.
+
 ## 워크스페이스 선택
 
 기본 워크스페이스를 나열하고 전환합니다.
@@ -637,7 +647,7 @@ multica browser status <lease-id>
 | `env` | 저장소가 선언한 환경 시작, 중지, 나열(에이전트의 실행 안에서만) |
 | `attachment` | 첨부 파일 업로드 또는 다운로드 |
 | `user profile` | 현재 사용자 profile 확인 또는 업데이트 |
-| `auth`, `login`, `setup` | 로그인, 인증 상태 확인, 연결 초기화 |
+| `auth`, `login`, `setup` | 로그인, 인증 상태 확인, 개인 액세스 토큰 생성·목록·폐기(`auth token`), 연결 초기화 |
 | `config` | 현재 CLI profile의 로컬 설정 확인 또는 변경 |
 | `update`, `version` | CLI 업데이트 또는 버전 확인 |
 | `guard` | 에이전트의 도구 호출을 워크스페이스 정책에 따라 검사 |
@@ -856,6 +866,7 @@ CLI 설정 파일에는 사용자를 대신해 Multica에 접근할 수 있는 t
 | 명령 | 하위 명령 | 용도 | 주요 flag |
 | --- | --- | --- | --- |
 | `auth` | `status` / `logout` | 인증 상태 확인. `logout`은 로컬에 저장된 token만 삭제하고 서버 token은 취소하지 않음 | |
+| | `token create` / `token list` / `token revoke <id>` | 개인 액세스 토큰을 만들어 권한 0600 파일에 기록(화면에는 출력하지 않음)하거나, 토큰을 나열하거나, 폐기합니다. 에이전트 작업 안에서는 사용할 수 없음 | `create`: `--name`, `--scope`(반복 가능), `--expires-in-days`(1 이상, 기본 90), `--out`(필수, 파일이 없어야 함) |
 | `user` | `profile get/update` | 현재 사용자 profile 확인 또는 업데이트 | |
 | `login` | — | 브라우저에서 로그인하고 모든 워크스페이스 자동 설정 | `--token`(값을 함께 쓰지 않으면 터미널에서 대화형 입력) |
 | `setup` | `cloud`(기본), `self-host` | 서비스 주소 저장, 로그인 완료, 데몬 시작 | `self-host`: `--server-url`, `--app-url`, `--port`, `--frontend-port` |
