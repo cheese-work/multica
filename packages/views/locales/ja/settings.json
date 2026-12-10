@@ -1297,7 +1297,7 @@
     "runtime_profile_managed": "マネージド",
     "runtime_profile_inherit": "ワークスペース既定",
     "idle_guard_label": "アイドル課題ガード",
-    "idle_guard_hint": "実行もウェイクアップもない開始済みの課題を N 時間後に移動します。Shadow は記録のみ行います。",
+    "idle_guard_hint": "実行もウェイクアップもない開始済みの課題を N 時間後に移動します。未完了のサブ課題に実行中の run・ウェイクアップ・保留中の PR チェック・未解決の判断依頼がない親課題も対象です。Shadow は記録のみ行います。",
     "idle_guard_off": "オフ",
     "idle_guard_shadow": "Shadow",
     "idle_guard_act": "Act",

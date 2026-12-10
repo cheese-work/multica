@@ -606,7 +606,7 @@ describe("WorkspaceTab — automatic updates", () => {
     expect(screen.getByRole("spinbutton", { name: "After (hours)" })).toHaveValue(4);
     expect(
       screen.getByText(
-        "Moves started issues with no run and no wakeup after N hours. Shadow only logs.",
+        "Moves started issues with no run and no wakeup after N hours, including parents whose open sub-issues have no live run, wakeup, pending PR check or open decision. Shadow only logs.",
       ),
     ).toBeInTheDocument();
   });
