@@ -26,8 +26,8 @@ const (
 
 // UpstreamError is a GitHub call that failed. It carries the operation, the
 // HTTP status, an optional bounded allowlisted Reason, and for a 403 or 429
-// only the bounded "message" field and the time the rate limit resets: never
-// the rest of a response body, a header or a token.
+// the time a rate limit resets and, unless it is a rate limit, the bounded
+// "message" field: never the rest of a response body, a header or a token.
 type UpstreamError struct {
 	Op      string
 	Status  int
@@ -130,7 +130,11 @@ func (m *GitHubMinter) do(ctx context.Context, op, method, path, bearer string, 
 			Reason: classifyUpstreamErrorReason(res.StatusCode, raw),
 		}
 		if res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusTooManyRequests {
-			up.Message = upstreamMessage(raw)
+			// A rate limit is named by Reason and Reset; its message adds nothing and
+			// stays off the wire, as the daemon token endpoint never relays it.
+			if up.Reason != "rate_limit" {
+				up.Message = upstreamMessage(raw)
+			}
 			up.Reset = upstreamReset(res.Header, m.now())
 		}
 		return up

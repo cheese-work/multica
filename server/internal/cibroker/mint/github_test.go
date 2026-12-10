@@ -356,11 +356,17 @@ func TestGitHubMintCapturesRepoFullNameAndClassifiesBoundedErrors(t *testing.T) 
 			{
 				name:       "403 installation rate limit",
 				header:     map[string]string{"X-RateLimit-Reset": "1796931411"},
-				wantMsg:    "API rate limit exceeded for installation ID 990002. [redacted]",
+				wantMsg:    "",
 				wantReset:  time.Unix(1796931411, 0).UTC(),
 				status:     http.StatusForbidden,
 				body:       `{"message":"API rate limit exceeded for installation ID 990002. ghs_SECRET","documentation_url":"https://docs.github.com"}`,
 				wantReason: "rate_limit",
+			},
+			{
+				name:    "403 permission message is kept and redacted",
+				status:  http.StatusForbidden,
+				body:    `{"message":"Resource not accessible by integration ghs_SECRET"}`,
+				wantMsg: "Resource not accessible by integration [redacted]",
 			},
 			{
 				name:       "422 permissions field",
