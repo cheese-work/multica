@@ -1,9 +1,9 @@
 {
   "antigravity": [
     {
-      "version": "1.5.26",
+      "version": "1.5.27",
       "runtime_id": "ad21b263-a072-4a93-a336-60b789180a0e",
-      "note": "CHE-11742: Antigravity runtime, write-qualified on 1.5.26 under CHE-11284 routing; replaces 1.5.25 (CHE-11313), which this runtime no longer reports. Evidence: Antigravity-authored work on 1.5.26 (task run 01a253d1-586d-7a84-82da-e2d580715671 and CHE-11742 PR)."
+      "note": "CHE-12076 (owner decision f468ab82-0a2c-40fc-a860-517d9c6f822f, answer a9a483c6-c23c-44a5-bca0-f73a28271adc, 9 Dec 2026): Antigravity runtime, write-qualified on 1.5.27 under CHE-11284 routing; replaces 1.5.26 (CHE-11742), which this runtime no longer reports and is not retained, as CHE-11742 did for 1.5.25 (CHE-11313). Evidence: runtime reports 1.5.27 (metadata.version, updated 9 Dec 2026 10:02 UTC); Antigravity-authored work after that, task runs 01a25b1e-b917-74c6-a8bf-942c24f3aa20 and 01a25b5b-ab8d-79bf-9a0e-796e1f94ce6f (CHE-11940), native commit f7c49f2d1d and draft PR #2474 merged at 322dc84dca."
     }
   ],
   "claude": [

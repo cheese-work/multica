@@ -956,6 +956,7 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 				ProfileID:      prow.ProfileID,
 			}
 		} else {
+			baseline := h.runtimeRecoveryBaseline(r.Context(), qtx, wsUUID, req.DaemonID, provider)
 			row, err := qtx.UpsertAgentRuntime(r.Context(), db.UpsertAgentRuntimeParams{
 				WorkspaceID: wsUUID,
 				DaemonID:    strToText(req.DaemonID),
@@ -989,6 +990,10 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			inserted = row.Inserted
+			if kind, key, ok := service.RuntimeRecoveryTransition(baseline, row.Status, row.Metadata, time.Now()); ok {
+				workspaceID, runtimeID := row.WorkspaceID, row.ID
+				afterCommit = append(afterCommit, func() { h.wakeBlockedIssuesAsync(workspaceID, runtimeID, kind, key) })
+			}
 			registered = db.AgentRuntime{
 				ID:             row.ID,
 				WorkspaceID:    row.WorkspaceID,
@@ -1984,6 +1989,9 @@ func (h *Handler) recordHeartbeatState(
 			return err
 		}
 		if flipped > 0 {
+			if kind, key, ok := service.RuntimeRecoveryOfflineKey(state.LastSeenAt, state.LastSeenAtValid, now); ok && state.WorkspaceID.Valid {
+				h.wakeBlockedIssuesAsync(state.WorkspaceID, runtimeUUID, kind, key)
+			}
 			// Reuse daemon:register so web and mobile invalidate both runtime and
 			// agent projections. Ordinary online heartbeats stay silent.
 			if state.WorkspaceID.Valid {
@@ -3645,6 +3653,18 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		if ws, err := h.Queries.GetWorkspace(r.Context(), parseUUID(runtimeWorkspaceID)); err != nil {
 			slog.Warn("daemon claim: load workspace for auto-compact env failed", "task_id", uuidToString(task.ID), "error", err)
 		} else if extra := service.ClaudeCompactEnv(runtime.Provider, preset.Settings.Model, task.ChatSessionID.Valid, ws.Settings, agent.RuntimeConfig, customEnv); len(extra) > 0 {
+			if customEnv == nil {
+				customEnv = map[string]string{}
+			}
+			maps.Copy(customEnv, extra)
+		}
+	}
+	// CHE-12082: Antigravity has no auto-compact flag; the daemon compacts the
+	// idle conversation at this limit. Same source rule, never stored in agent env.
+	if runtime.Provider == "antigravity" {
+		if ws, err := h.Queries.GetWorkspace(r.Context(), parseUUID(runtimeWorkspaceID)); err != nil {
+			slog.Warn("daemon claim: load workspace for antigravity auto-compact env failed", "task_id", uuidToString(task.ID), "error", err)
+		} else if extra := service.AntigravityCompactEnv(runtime.Provider, ws.Settings, agent.RuntimeConfig, customEnv); len(extra) > 0 {
 			if customEnv == nil {
 				customEnv = map[string]string{}
 			}

@@ -969,6 +969,12 @@ jobs:
       - name: Run migrations
         run: cd server && go run ./cmd/migrate up
 
+      - name: Verify CI tee pipeline protection
+        if: ${{ matrix.partition == 'rest' }}
+        run: |
+          python3 -m unittest discover -s scripts -p test_ci_tee_guard.py
+          python3 scripts/ci_tee_guard.py
+
       - name: Verify Go test wrapper
         if: ${{ matrix.partition == 'rest' }}
         run: bash scripts/test-go.test.sh

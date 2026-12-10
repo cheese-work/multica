@@ -4315,6 +4315,16 @@ type RuntimeRateLimit struct {
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 }
 
+type RuntimeRecoveryWake struct {
+	ID            pgtype.UUID        `json:"id"`
+	WorkspaceID   pgtype.UUID        `json:"workspace_id"`
+	RuntimeID     pgtype.UUID        `json:"runtime_id"`
+	IssueID       pgtype.UUID        `json:"issue_id"`
+	TransitionKey string             `json:"transition_key"`
+	TaskID        pgtype.UUID        `json:"task_id"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+}
+
 type SearchIndexChange struct {
 	EntityType  string             `json:"entity_type"`
 	EntityID    pgtype.UUID        `json:"entity_id"`

@@ -285,13 +285,21 @@ func (h *Handler) guardChangesVerdict(ctx context.Context, q *db.Queries, prev d
 // unless the reviewer's run passes designguard A1 to A5 against every author
 // of the issue (CHE-7658 step 14). Authors come from the workflow_role
 // evidence of the issue's tasks, never from the current assignee, so a CHANGES
-// round or a reassignment cannot drop the first author. It runs before the
-// verdict row, so a refusal writes none.
+// round or a reassignment cannot drop the first author. Labs come from the
+// resolver reviewer routing uses (service.ReviewValues: the workspace
+// review_independence setting, else service.LabOf), so a reviewer that routing
+// picked as independent is judged by the same values (CHE-12119). It runs
+// before the verdict row, so a refusal writes none.
 func (h *Handler) guardReviewerIndependence(ctx context.Context, q *db.Queries, prev db.Issue, def *issueworkflow.Definition, caller workflowCaller) error {
 	if step, ok := def.Step(prev.Status); !ok || step.Handler.Type != issueworkflow.HandlerReviewer {
 		return nil
 	}
-	authors, err := service.IssueAuthors(ctx, q, prev.ID, voteLab)
+	ws, err := q.GetWorkspace(ctx, prev.WorkspaceID)
+	if err != nil {
+		return err
+	}
+	values := service.ReviewValuesFromSettings(ws.Settings)
+	authors, err := service.IssueAuthors(ctx, q, prev.ID, values.AgentValue)
 	if err != nil {
 		return err
 	}
@@ -339,7 +347,7 @@ func (h *Handler) guardReviewerIndependence(ctx context.Context, q *db.Queries, 
 	tasks = append(tasks, designguard.Task{ID: reviewer.TaskID, AgentID: reviewer.AgentID, Provider: provider, Model: run.AppliedModel.String})
 	code, err := designguard.CheckIndependence(ctx, view, reviewer, "", designguard.Deps{
 		Tasks: func(context.Context, []string) ([]designguard.Task, error) { return tasks, nil },
-		Lab:   voteLab,
+		Lab:   values.AgentValue,
 	})
 	if err != nil {
 		return err

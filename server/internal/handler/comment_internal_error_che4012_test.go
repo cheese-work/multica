@@ -28,6 +28,8 @@ func TestCommentEnqueueFailureReasonTypesDispatchRefusals(t *testing.T) {
 		{"stage queue full, wrapped", fmt.Errorf("enqueue: %w", service.ErrStageQueueFull), ReasonStageQueueFull},
 		{"run budget exhausted", service.ErrRunBudgetExhausted, ReasonRunBudgetExhausted},
 		{"issue in triage", service.ErrIssueInTriage, ReasonIssueInTriage},
+		{"issue has blockers", service.ErrIssueHasBlockers, ReasonIssueHasBlockers},
+		{"issue has blockers, wrapped", fmt.Errorf("enqueue: %w", service.ErrIssueHasBlockers), ReasonIssueHasBlockers},
 		{"rate limited", service.ErrCommentTriggerRateLimited, ReasonCommentTriggerRateLimited},
 		{"attribution fail-closed", service.ErrAttributionFailClosed, ReasonAttributionBlocked},
 		{"unknown error stays internal", errors.New("db down"), ReasonInternalError},
