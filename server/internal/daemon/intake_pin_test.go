@@ -192,3 +192,63 @@ func TestContinuesPR(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskDecodesContinuationPin(t *testing.T) {
+	t.Parallel()
+	var task Task
+	if err := json.Unmarshal([]byte(`{"id":"t","continue_pr":true,"pinned_branch":"agent/a/che-1-abc","pinned_repo":"github.com/org/repo"}`), &task); err != nil {
+		t.Fatal(err)
+	}
+	if task.IntakeRun || !task.ContinuePR || task.PinnedBranch != "agent/a/che-1-abc" || task.PinnedRepo != "github.com/org/repo" {
+		t.Fatalf("task = %+v", task)
+	}
+}
+
+// A claimed continuation run reaches the real checkout handler: the existing PR
+// branch is what the cache checks out (and so what the broker pins), whatever
+// ref the request names. Another repository, and a run with no continuation
+// flag, keep the ordinary task branch.
+func TestRepoCheckoutOfContinuationRunUsesPRBranch(t *testing.T) {
+	t.Parallel()
+	const workspaceID = "ws-checkout"
+	const prRepo = "https://github.com/org/repo.git"
+	const otherRepo = "https://github.com/org/other.git"
+	const prBranch = "agent/author/che-1-abc123"
+	for _, c := range []struct {
+		name       string
+		url        string
+		continuePR bool
+		wantBranch string
+	}{
+		{"pinned repo continues the PR", prRepo, true, prBranch},
+		{"other repo keeps the task branch", otherRepo, true, ""},
+		{"no continuation flag", prRepo, false, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			cache := &recordingRepoCache{lookupPath: "/cache/org/repo.git"}
+			workDir := t.TempDir()
+			d := newRepoCheckoutTestDaemonWithRepos(t, workspaceID, []string{prRepo, otherRepo}, workDir, cache)
+			// The claim's Task is what registers the checkout, so the claim
+			// fields must survive that copy.
+			d.registerActiveRepoCheckoutTask("mat_repo_checkout_test", newActiveRepoCheckoutTask(Task{
+				ID: "task-1", WorkspaceID: workspaceID, Agent: &AgentData{ID: "agent-1", Name: "Test Agent"},
+				ContinuePR: c.continuePR, PinnedBranch: prBranch, PinnedRepo: "github.com/org/repo",
+			}, workDir))
+
+			rec := httptest.NewRecorder()
+			body := strings.NewReader(`{"url":"` + c.url + `","workspace_id":"` + workspaceID + `","workdir":"` + workDir + `","task_id":"task-1","ref":"someone-else:main"}`)
+			d.repoCheckoutHandler().ServeHTTP(rec, authorizedRepoCheckoutRequest(body))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+			}
+			got := cache.lastCreateParams()
+			if got.Branch != c.wantBranch {
+				t.Fatalf("CreateWorktree Branch=%q, want %q", got.Branch, c.wantBranch)
+			}
+			if c.wantBranch != "" && got.Ref != c.wantBranch {
+				t.Fatalf("CreateWorktree Ref=%q, want %q", got.Ref, c.wantBranch)
+			}
+		})
+	}
+}

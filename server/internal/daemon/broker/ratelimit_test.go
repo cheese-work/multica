@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -189,5 +190,34 @@ func TestCheckProtectedFetchRateLimitIsTyped(t *testing.T) {
 	}
 	if !errors.As(err, new(notApplied)) {
 		t.Fatalf("err %v is not marked not applied", err)
+	}
+}
+
+// A rate limit at the final push (after preflight passed and the operation was
+// authorized) reaches the client as a typed error with a reset time, and the
+// push is marked not applied: the remote is untouched.
+func TestFinalPushRateLimitIsTyped(t *testing.T) {
+	t.Parallel()
+	r, _, _ := tokenRig(t, nil)
+	hook := filepath.Join(r.remote, "hooks", "pre-receive")
+	script := "#!/bin/sh\necho 'remote: API rate limit exceeded for installation.' >&2\nexit 1\n"
+	if err := os.WriteFile(hook, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.commits(t, 1)
+	before := time.Now()
+	err := Push(context.Background(), r.socket, r.work, io.Discard)
+	var rl *RateLimitedError
+	if !errors.As(err, &rl) {
+		t.Fatalf("err %v, want a typed rate limit", err)
+	}
+	if !rl.ResetAt.After(before) {
+		t.Fatalf("reset_at %v is not after %v", rl.ResetAt, before)
+	}
+	if got := git(t, r.remote, "rev-parse", "--verify", "--quiet", "refs/heads/main"); got != r.base {
+		t.Fatalf("main moved to %q", got)
+	}
+	if r.remoteRef(t, r.pin.Ref) != "" {
+		t.Fatal("the task branch reached the remote")
 	}
 }
