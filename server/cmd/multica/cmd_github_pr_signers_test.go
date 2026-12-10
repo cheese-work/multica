@@ -12,7 +12,7 @@ import (
 
 // CHE-10268 (S3 of CHE-10198): `multica github pr-signers`.
 
-const prSignersTestBody = `{"repo":"acme/widget","pr":206,"head_sha":"0123456789012345678901234567890123456789","issue_id":"01a216e3-7195-7649-819f-023aafeeb7f4","linked":true,"comment_protection":true,"pr_author":{"agent_id":"11111111-1111-4111-8111-111111111111","agent_name":"author-agent","lab":"anthropic"},"signers":[{"agent_id":"22222222-2222-4222-8222-222222222222","agent_name":"reviewer-agent","lab":"openai","comment_id":"33333333-3333-4333-8333-333333333333","verdict_at":"2026-11-27T03:00:00Z"}],"future_field":"kept"}`
+const prSignersTestBody = `{"repo":"acme/widget","pr":206,"head_sha":"0123456789012345678901234567890123456789","issue_id":"01a216e3-7195-7649-819f-023aafeeb7f4","linked":true,"comment_protection":true,"pr_author":{"agent_id":"11111111-1111-4111-8111-111111111111","agent_name":"author-agent","lab":"anthropic"},"signers":[{"agent_id":"22222222-2222-4222-8222-222222222222","agent_name":"reviewer-agent","lab":"openai","comment_id":"33333333-3333-4333-8333-333333333333","verdict_at":"2026-11-27T03:00:00Z"}],"reviewers":[{"agent_id":"22222222-2222-4222-8222-222222222222","agent_name":"reviewer-agent","lab":"openai","verdict":"PASS","withdrew_pass":false,"comment_id":"33333333-3333-4333-8333-333333333333","verdict_at":"2026-11-27T03:00:00Z"},{"agent_id":"44444444-4444-4444-8444-444444444444","agent_name":"strict-agent","lab":"google","verdict":"FAIL","withdrew_pass":true,"comment_id":"55555555-5555-4555-8555-555555555555","verdict_at":"2026-11-27T04:00:00Z"}],"future_field":"kept"}`
 
 func newPRSignersTestCmd(output, repo string, pr int, head, issue string) *cobra.Command {
 	cmd := &cobra.Command{Use: "pr-signers"}
@@ -111,5 +111,27 @@ func TestGitHubPRSignersSurfacesAServerRefusal(t *testing.T) {
 	err := runGitHubPRSigners(newPRSignersTestCmd("json", "a/b", 206, "0123456789012345678901234567890123456789", "CHE-1"), nil)
 	if err == nil || !strings.Contains(err.Error(), "409") {
 		t.Fatalf("err = %v, want the 409 from the server", err)
+	}
+}
+
+// CHE-12334: the table shows every reviewer's latest verdict, so a hold reads
+// without --output json.
+func TestGitHubPRSignersTableListsEveryReviewerVerdict(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(prSignersTestBody))
+	}))
+	defer srv.Close()
+	setCLITestServerEnv(t, srv.URL)
+
+	out, err := captureStdout(t, func() error {
+		return runGitHubPRSigners(newPRSignersTestCmd("table", "acme/widget", 206, "0123456789012345678901234567890123456789", "CHE-12334"), nil)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"REVIEWER", "VERDICT", "WITHDREW_PASS", "strict-agent", "FAIL", "google"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("table output missing %q:\n%s", want, out)
+		}
 	}
 }

@@ -45,6 +45,15 @@ type signersTestBody struct {
 		CommentID string `json:"comment_id"`
 		VerdictAt string `json:"verdict_at"`
 	} `json:"signers"`
+	Reviewers []struct {
+		AgentID      string `json:"agent_id"`
+		AgentName    string `json:"agent_name"`
+		Lab          string `json:"lab"`
+		Verdict      string `json:"verdict"`
+		WithdrewPass bool   `json:"withdrew_pass"`
+		CommentID    string `json:"comment_id"`
+		VerdictAt    string `json:"verdict_at"`
+	} `json:"reviewers"`
 }
 
 // newSignersFixture stores a PR, links it to an issue, binds an author agent to
@@ -87,6 +96,13 @@ func newSignersFixture(t *testing.T, link bool) signersTestFixture {
 func (f signersTestFixture) pass(t *testing.T, at time.Time) string {
 	t.Helper()
 	return dbfx.Comment(t, f.issueID, "**Verdict: PASS** — PR #"+strconv.Itoa(f.prNumber)+", head `"+signersTestHead+"`.\n\nReviewer: signers-endpoint-reviewer.", testutil.Cols{
+		"author_type": "agent", "author_id": f.reviewer, "source_task_id": f.revTask, "created_at": at,
+	})
+}
+
+func (f signersTestFixture) verdict(t *testing.T, word string, at time.Time) string {
+	t.Helper()
+	return dbfx.Comment(t, f.issueID, "**Verdict: "+word+"** — PR #"+strconv.Itoa(f.prNumber)+", head `"+signersTestHead+"`.\n\nReviewer: signers-endpoint-reviewer.", testutil.Cols{
 		"author_type": "agent", "author_id": f.reviewer, "source_task_id": f.revTask, "created_at": at,
 	})
 }
@@ -201,4 +217,33 @@ func TestGetPullRequestSignersIs409WhenTheIssueIsNotLinkedToThePR(t *testing.T) 
 	f := newSignersFixture(t, false)
 	f.pass(t, time.Now().Add(-time.Hour))
 	getSigners(t, memberSignersRequest(f.query("acme/widget", signersTestHead, f.issueID))).Want(http.StatusConflict)
+}
+
+// CHE-12334: a non-PASS verdict is a fact on the wire, so a caller holds
+// readiness without parsing comments.
+func TestGetPullRequestSignersReturnsNonPassVerdictsAsReviewers(t *testing.T) {
+	f := newSignersFixture(t, true)
+	f.pass(t, time.Now().Add(-2*time.Hour))
+	failID := f.verdict(t, "FAIL", time.Now().Add(-time.Hour))
+
+	var got signersTestBody
+	getSigners(t, memberSignersRequest(f.query("acme/widget", signersTestHead, f.issueID))).Want(http.StatusOK).JSON(&got)
+	if len(got.Signers) != 0 {
+		t.Fatalf("signers = %+v, want none after a later FAIL", got.Signers)
+	}
+	if len(got.Reviewers) != 1 {
+		t.Fatalf("reviewers = %+v, want the one reviewer", got.Reviewers)
+	}
+	r := got.Reviewers[0]
+	if r.AgentID != f.reviewer || r.AgentName != "signers-endpoint-reviewer" || r.Verdict != "FAIL" || !r.WithdrewPass || r.CommentID != failID || r.VerdictAt == "" {
+		t.Fatalf("reviewer = %+v, want a FAIL on comment %s that withdrew a PASS", r, failID)
+	}
+}
+
+func TestGetPullRequestSignersWithNoVerdictReturnsEmptyReviewers(t *testing.T) {
+	f := newSignersFixture(t, true)
+	rec := getSigners(t, memberSignersRequest(f.query("acme/widget", signersTestHead, f.issueID))).Want(http.StatusOK)
+	if body := rec.Map(); body["reviewers"] == nil {
+		t.Fatalf("reviewers = null in %s, want []", rec.Text())
+	}
 }

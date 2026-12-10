@@ -30,11 +30,39 @@ type VerifiedSigner struct {
 	VerdictAt time.Time `json:"verdict_at"`
 }
 
+// Verdict values VerifiedReviewer.Verdict takes besides the word an agent
+// wrote. Only VerdictPass is a pass; every other value holds readiness.
+const (
+	VerdictPass = "PASS"
+	// VerdictUntrusted is a PASS that does not count: edited, written outside
+	// the agent's own run, or naming another reviewer.
+	VerdictUntrusted = "UNTRUSTED"
+	// VerdictWithdrawn is a later comment of the agent that was edited and no
+	// longer reads as a verdict on this head. The edit store keeps no prior
+	// text, so it may have been a FAIL; it ends the agent's earlier PASS.
+	VerdictWithdrawn = "WITHDRAWN"
+)
+
+// VerifiedReviewer is the latest verdict of one agent on the exact head
+// (CHE-12334). Verdict is VerdictPass, VerdictUntrusted, VerdictWithdrawn or the
+// upper-cased word the agent wrote (FAIL, CHANGES, BLOCKED, ...). WithdrewPass is
+// true when that agent had a trusted PASS on this head that a later verdict
+// ended. Unlike Signers, a non-PASS agent appears here, so a caller can hold
+// readiness on a negative verdict without parsing comments itself.
+type VerifiedReviewer struct {
+	VerifiedAgent
+	Verdict      string    `json:"verdict"`
+	WithdrewPass bool      `json:"withdrew_pass"`
+	CommentID    string    `json:"comment_id"`
+	VerdictAt    time.Time `json:"verdict_at"`
+}
+
 // VerifiedSignersResult holds facts only. Any merge rule lives in the consumer.
 type VerifiedSignersResult struct {
-	CommentProtection bool             `json:"comment_protection"`
-	PRAuthor          *VerifiedAgent   `json:"pr_author"`
-	Signers           []VerifiedSigner `json:"signers"`
+	CommentProtection bool               `json:"comment_protection"`
+	PRAuthor          *VerifiedAgent     `json:"pr_author"`
+	Signers           []VerifiedSigner   `json:"signers"`
+	Reviewers         []VerifiedReviewer `json:"reviewers"`
 }
 
 // VerifiedSigners reads the distinct agents whose trusted PASS stands on c's
@@ -82,7 +110,7 @@ func VerifiedSigners(ctx context.Context, tx pgx.Tx, q *db.Queries, c MergeCandi
 // comment, an agent comment with no task, or one whose task belongs to another
 // agent is not an agent run's verdict.
 func verifiedSigners(ctx context.Context, tx pgx.Tx, workspaceID, issueID pgtype.UUID, head string, authorID pgtype.UUID) (VerifiedSignersResult, error) {
-	out := VerifiedSignersResult{Signers: []VerifiedSigner{}}
+	out := VerifiedSignersResult{Signers: []VerifiedSigner{}, Reviewers: []VerifiedReviewer{}}
 	if authorID.Valid {
 		if a, found, err := agentIdentity(ctx, tx, workspaceID, authorID); err != nil {
 			return out, err
@@ -103,6 +131,8 @@ func verifiedSigners(ctx context.Context, tx pgx.Tx, workspaceID, issueID pgtype
 	}
 	type latest struct {
 		pass      bool
+		verdict   string
+		hadPass   bool // a trusted PASS stood earlier on this head
 		commentID pgtype.UUID
 		at        time.Time
 	}
@@ -118,12 +148,21 @@ func verifiedSigners(ctx context.Context, tx pgx.Tx, workspaceID, issueID pgtype
 			return out, err
 		}
 		if word, h, reviewer, ok := ParseVerdictAttestation(content); h == head && (word != "" && word != "PASS" || ok) {
-			bySigner[signer] = latest{pass: word == "PASS" && (reviewer == "" || reviewer == signerName) && ownTask && !edited, commentID: id, at: created}
+			prev := bySigner[signer]
+			pass := word == "PASS" && (reviewer == "" || reviewer == signerName) && ownTask && !edited
+			verdict := word
+			switch {
+			case pass:
+				verdict = VerdictPass
+			case word == "PASS" || word == "":
+				verdict = VerdictUntrusted
+			}
+			bySigner[signer] = latest{pass: pass, verdict: verdict, hadPass: prev.hadPass || prev.pass, commentID: id, at: created}
 		} else if prev, seen := bySigner[signer]; edited && seen && prev.pass && created.After(prev.at) {
 			// The edit store keeps no prior text, so an edited comment that no
 			// longer reads as a verdict on this head may have been a FAIL when it
 			// was posted. Written after the PASS, it withdraws it.
-			bySigner[signer] = latest{pass: false, commentID: id, at: created}
+			bySigner[signer] = latest{verdict: VerdictWithdrawn, hadPass: true, commentID: id, at: created}
 		}
 	}
 	rows.Close()
@@ -131,7 +170,7 @@ func verifiedSigners(ctx context.Context, tx pgx.Tx, workspaceID, issueID pgtype
 		return out, err
 	}
 	for signer, v := range bySigner {
-		if !v.pass || signer == authorID {
+		if signer == authorID {
 			continue
 		}
 		a, found, err := agentIdentity(ctx, tx, workspaceID, signer)
@@ -141,9 +180,14 @@ func verifiedSigners(ctx context.Context, tx pgx.Tx, workspaceID, issueID pgtype
 		if !found {
 			a = VerifiedAgent{AgentID: util.UUIDToString(signer)}
 		}
-		out.Signers = append(out.Signers, VerifiedSigner{VerifiedAgent: a, CommentID: util.UUIDToString(v.commentID), VerdictAt: v.at})
+		commentID := util.UUIDToString(v.commentID)
+		out.Reviewers = append(out.Reviewers, VerifiedReviewer{VerifiedAgent: a, Verdict: v.verdict, WithdrewPass: v.hadPass && !v.pass, CommentID: commentID, VerdictAt: v.at})
+		if v.pass {
+			out.Signers = append(out.Signers, VerifiedSigner{VerifiedAgent: a, CommentID: commentID, VerdictAt: v.at})
+		}
 	}
 	sort.Slice(out.Signers, func(i, j int) bool { return out.Signers[i].AgentID < out.Signers[j].AgentID })
+	sort.Slice(out.Reviewers, func(i, j int) bool { return out.Reviewers[i].AgentID < out.Reviewers[j].AgentID })
 	return out, nil
 }
 

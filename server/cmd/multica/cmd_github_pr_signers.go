@@ -17,8 +17,9 @@ import (
 
 var githubPRSignersCmd = &cobra.Command{
 	Use:   "pr-signers",
-	Short: "Show the verified PASS signers on the exact head of a pull request",
+	Short: "Show the verified PASS signers and every reviewer verdict on the exact head of a pull request",
 	Long: "Prints the distinct agents whose trusted PASS verdict stands on --head, in a comment on --issue, plus the PR author and whether comment protection is on.\n" +
+		"It also prints every reviewer's latest verdict on that head (reviewers): PASS, FAIL, CHANGES, BLOCKED, UNTRUSTED (a PASS that does not count) or WITHDRAWN (an edit ended it), and whether a later verdict withdrew an earlier PASS (withdrew_pass). Only PASS is a pass; any other value holds.\n" +
 		"A PASS is trusted when an agent run wrote it, nobody edited or deleted it, it is on the exact head and no newer verdict from the same agent withdrew it. The PR author never counts.\n" +
 		"The server returns facts only; any merge rule lives in the caller. Exit is non-zero when the server answers 400 (bad repo, pr, head or issue),\n" +
 		"404 (PR not stored, or no such issue) or 409 (the issue is not linked to the PR).",
@@ -51,6 +52,14 @@ type githubPRSigners struct {
 		CommentID string `json:"comment_id"`
 		VerdictAt string `json:"verdict_at"`
 	} `json:"signers"`
+	Reviewers []struct {
+		AgentName    string `json:"agent_name"`
+		Lab          string `json:"lab"`
+		Verdict      string `json:"verdict"`
+		WithdrewPass bool   `json:"withdrew_pass"`
+		CommentID    string `json:"comment_id"`
+		VerdictAt    string `json:"verdict_at"`
+	} `json:"reviewers"`
 }
 
 func runGitHubPRSigners(cmd *cobra.Command, _ []string) error {
@@ -102,6 +111,12 @@ func runGitHubPRSigners(cmd *cobra.Command, _ []string) error {
 		rows = append(rows, []string{s.AgentName, labOrUnknown(s.Lab), s.CommentID, s.VerdictAt})
 	}
 	cli.PrintTable(os.Stdout, []string{"SIGNER", "LAB", "COMMENT", "VERDICT_AT"}, rows)
+	reviewerRows := make([][]string, 0, len(resp.Reviewers))
+	for _, r := range resp.Reviewers {
+		reviewerRows = append(reviewerRows, []string{r.AgentName, labOrUnknown(r.Lab), r.Verdict, strconv.FormatBool(r.WithdrewPass), r.CommentID, r.VerdictAt})
+	}
+	fmt.Println()
+	cli.PrintTable(os.Stdout, []string{"REVIEWER", "LAB", "VERDICT", "WITHDREW_PASS", "COMMENT", "VERDICT_AT"}, reviewerRows)
 	return nil
 }
 

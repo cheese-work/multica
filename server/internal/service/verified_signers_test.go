@@ -250,3 +250,93 @@ func TestVerifiedSignersReportsCommentProtection(t *testing.T) {
 		}
 	}
 }
+
+// CHE-12334: Reviewers carries the latest verdict of every agent on the head, so
+// a consumer can hold readiness on a negative verdict through native facts.
+
+func (m *mergeFix) reviewer(t *testing.T, agent string) VerifiedReviewer {
+	t.Helper()
+	for _, r := range m.read(t, protectionOn).Reviewers {
+		if r.AgentID == agent {
+			return r
+		}
+	}
+	t.Fatalf("reviewers = %+v, missing %s", m.read(t, protectionOn).Reviewers, agent)
+	return VerifiedReviewer{}
+}
+
+func TestVerifiedReviewersReportsEveryNonPassVerdict(t *testing.T) {
+	for _, word := range []string{"FAIL", "CHANGES", "BLOCKED"} {
+		t.Run(word, func(t *testing.T) {
+			m := passFixture(t)
+			terra := m.signer(t, "terra", "gpt-6.1-terra")
+			at := m.clock.Add(-time.Hour).UTC()
+			id := m.say(t, "agent", terra, verdictBy(word, "a", "x"), at)
+			m.wantSigners(t)
+			got := m.reviewer(t, terra)
+			if got.Verdict != word || got.WithdrewPass || got.CommentID != id || !got.VerdictAt.Equal(at) || got.Lab != "openai" || got.AgentName == "" {
+				t.Fatalf("reviewer = %+v, want %s on comment %s at %s, no withdrawn PASS", got, word, id, at)
+			}
+		})
+	}
+}
+
+func TestVerifiedReviewersAPassIsPassAndASigner(t *testing.T) {
+	m := passFixture(t)
+	terra := m.signer(t, "terra", "gpt-6.1-terra")
+	m.say(t, "agent", terra, verdictBy("PASS", "a", "x"), m.clock.Add(-time.Hour))
+	m.wantSigners(t, terra)
+	if got := m.reviewer(t, terra); got.Verdict != VerdictPass || got.WithdrewPass {
+		t.Fatalf("reviewer = %+v, want a standing PASS", got)
+	}
+}
+
+func TestVerifiedReviewersANewerFailMarksTheWithdrawnPass(t *testing.T) {
+	m := passFixture(t)
+	terra, sol := m.signer(t, "terra", "gpt-6.1-terra"), m.signer(t, "sol", "gpt-6.1-sol")
+	m.say(t, "agent", terra, verdictBy("PASS", "a", "x"), m.clock.Add(-3*time.Hour))
+	m.say(t, "agent", terra, verdictBy("FAIL", "a", "x"), m.clock.Add(-2*time.Hour))
+	// A FAIL then a PASS: the PASS stands and withdrew nothing.
+	m.say(t, "agent", sol, verdictBy("FAIL", "a", "x"), m.clock.Add(-3*time.Hour))
+	m.say(t, "agent", sol, verdictBy("PASS", "a", "x"), m.clock.Add(-2*time.Hour))
+	if got := m.reviewer(t, terra); got.Verdict != "FAIL" || !got.WithdrewPass {
+		t.Fatalf("terra = %+v, want FAIL that withdrew a PASS", got)
+	}
+	if got := m.reviewer(t, sol); got.Verdict != VerdictPass || got.WithdrewPass {
+		t.Fatalf("sol = %+v, want a standing PASS", got)
+	}
+}
+
+func TestVerifiedReviewersAnEditedPassIsUntrusted(t *testing.T) {
+	m := passFixture(t)
+	terra := m.signer(t, "terra", "gpt-6.1-terra")
+	id := m.say(t, "agent", terra, verdictBy("FAIL", "a", "x"), m.clock.Add(-2*time.Hour))
+	m.edit(t, id, verdictBy("PASS", "a", "x"))
+	m.wantSigners(t)
+	if got := m.reviewer(t, terra); got.Verdict != VerdictUntrusted || got.WithdrewPass {
+		t.Fatalf("reviewer = %+v, want an untrusted PASS that holds", got)
+	}
+}
+
+// A FAIL edited into notes still holds and still ends the earlier PASS.
+func TestVerifiedReviewersAFailEditedIntoNotesIsWithdrawn(t *testing.T) {
+	m := passFixture(t)
+	terra := m.signer(t, "terra", "gpt-6.1-terra")
+	m.say(t, "agent", terra, verdictBy("PASS", "a", "x"), m.clock.Add(-3*time.Hour))
+	id := m.say(t, "agent", terra, verdictBy("FAIL", "a", "x"), m.clock.Add(-2*time.Hour))
+	m.edit(t, id, "Notes only, no verdict.")
+	m.wantSigners(t)
+	if got := m.reviewer(t, terra); got.Verdict != VerdictWithdrawn || !got.WithdrewPass {
+		t.Fatalf("reviewer = %+v, want a withdrawn verdict that ended the PASS", got)
+	}
+}
+
+func TestVerifiedReviewersIgnoresOtherHeadsAndTheAuthor(t *testing.T) {
+	m := passFixture(t)
+	terra := m.signer(t, "terra", "gpt-6.1-terra")
+	m.say(t, "agent", terra, verdictBy("FAIL", "z", "x"), m.clock.Add(-time.Hour))
+	m.say(t, "agent", m.author, verdictBy("FAIL", "a", "x"), m.clock.Add(-time.Hour))
+	if got := m.read(t, protectionOn); len(got.Reviewers) != 0 || got.Reviewers == nil {
+		t.Fatalf("reviewers = %+v, want an empty list: other head and the PR author do not count", got.Reviewers)
+	}
+}
