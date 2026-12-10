@@ -97,6 +97,14 @@ func newVerdictFixture(t *testing.T) *verdictFixture {
 	return f
 }
 
+// agentOn is an agent bound to runtimeID.
+func (f *verdictFixture) agentOn(t *testing.T, name, runtimeID string) string {
+	t.Helper()
+	id := createHandlerTestAgent(t, name+"-"+safeTestName(t), nil)
+	dbfx.Exec(t, `UPDATE agent SET runtime_id = $1 WHERE id = $2`, runtimeID, id)
+	return id
+}
+
 func (f *verdictFixture) setGuard(t *testing.T, guard any) {
 	t.Helper()
 	raw, _ := json.Marshal(map[string]any{"design_card_guard": guard})
@@ -289,7 +297,7 @@ func TestDesignVerdict_RefusalMatrix(t *testing.T) {
 		code     string
 		design   *string        // issue Design url; nil keeps the default
 		view     map[string]any // attestation view changes
-		reviewer string         // "cross" (default), "author", "same"
+		reviewer string         // "cross" (default), "author", "same", "unplaceable"
 		model    string         // reviewer claimed model; "" keeps the lab's
 	}
 	str := func(s string) *string { return &s }
@@ -309,7 +317,7 @@ func TestDesignVerdict_RefusalMatrix(t *testing.T) {
 		"A1 task Multica does not know": {code: designguard.CodeAuthorUnknown, view: map[string]any{"authors": []map[string]any{{"kind": "agent", "agentId": "00000000-0000-0000-0000-0000000000aa", "taskId": "00000000-0000-0000-0000-0000000000bb"}}}},
 		"A3 reviewer is an author":      {code: designguard.CodeSelfReview, reviewer: "author"},
 		"A5 reviewer of the author lab": {code: designguard.CodeSameLab, reviewer: "same"},
-		"A4 reviewer lab unlisted":      {code: designguard.CodeReviewerLabUnknown, model: "unlisted-model"},
+		"A4 reviewer lab unplaceable":   {code: designguard.CodeReviewerLabUnknown, reviewer: "unplaceable", model: "unlisted-model"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -324,6 +332,9 @@ func TestDesignVerdict_RefusalMatrix(t *testing.T) {
 				agent, runtime, model = f.authorID, f.claudeRuntime, "claude-test"
 			case "same":
 				agent, runtime, model = f.sameLabID, f.claudeRuntime, "claude-test"
+			case "unplaceable":
+				runtime = dbfx.Runtime(t, "che12143-hermes-"+safeTestName(t), testutil.Cols{"provider": "hermes"})
+				agent = f.agentOn(t, "che12143-unplaceable", runtime)
 			}
 			if c.model != "" {
 				model = c.model
@@ -445,4 +456,51 @@ func TestDesignVerdict_NewestVerdictPerAttestation(t *testing.T) {
 func newestParams(t *testing.T, issueID, attestation string) db.GetNewestDesignVerdictParams {
 	t.Helper()
 	return db.GetNewestDesignVerdictParams{IssueID: parseUUID(issueID), AttestationID: attestation}
+}
+
+// CHE-12143: labs at verdict write come from the workspace resolver, not the
+// MULTICA_VOTE_GATE_LABS registry. A Google author on the Antigravity runtime
+// (gemini-4-neon-high) is placed, so an Anthropic or OpenAI reviewer's PASS is
+// recorded with an empty registry, and a same-lab reviewer is still refused.
+func TestDesignVerdict_LabsComeFromTheWorkspaceResolverNotTheRegistry(t *testing.T) {
+	setup := func(t *testing.T) *verdictFixture {
+		f := newVerdictFixture(t)
+		t.Setenv("MULTICA_VOTE_GATE_LABS", "")
+		agy := dbfx.Runtime(t, "che12143-agy-"+safeTestName(t), testutil.Cols{"provider": "antigravity"})
+		neon := f.agentOn(t, "che12143-neon", agy)
+		neonTask := f.task(t, neon, agy, "gemini-4-neon-high", "completed")
+		f.serve(map[string]any{"authors": []map[string]any{{"kind": "agent", "agentId": neon, "taskId": neonTask}}})
+		return f
+	}
+	for name, c := range map[string]struct{ agent func(*verdictFixture) string }{
+		"OpenAI reviewer":    {func(f *verdictFixture) string { return f.crossLabID }},
+		"Anthropic reviewer": {func(f *verdictFixture) string { return f.sameLabID }},
+	} {
+		t.Run(name+" passes a Google author", func(t *testing.T) {
+			f := setup(t)
+			agent := c.agent(f)
+			runtime, model := f.codexRuntime, "gpt-test"
+			if agent == f.sameLabID {
+				runtime, model = f.claudeRuntime, "claude-test"
+			}
+			task := f.reviewer(t, agent, runtime, model)
+			f.post(t, agent, task, passBody()).Want(http.StatusCreated)
+			var details []byte
+			dbfx.QueryRow(t, `SELECT details FROM activity_log WHERE issue_id = $1 AND action = 'design_review_verdict'`, f.issueID).Scan(&details)
+			var d map[string]any
+			if err := json.Unmarshal(details, &d); err != nil {
+				t.Fatal(err)
+			}
+			if labs, _ := d["author_labs"].([]any); len(labs) != 1 || labs[0] != "google" {
+				t.Errorf("author_labs = %v, want [google]", d["author_labs"])
+			}
+		})
+	}
+	t.Run("a Google reviewer of a Google author is refused", func(t *testing.T) {
+		f := setup(t)
+		agy := dbfx.Runtime(t, "che12143-agy2-"+safeTestName(t), testutil.Cols{"provider": "antigravity"})
+		other := f.agentOn(t, "che12143-neon2", agy)
+		task := f.reviewer(t, other, agy, "gemini-4-carbon-high")
+		f.wantCode(t, f.post(t, other, task, passBody()), http.StatusConflict, designguard.CodeSameLab)
+	})
 }

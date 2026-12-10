@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/designguard"
 	"github.com/multica-ai/multica/server/internal/doopread"
+	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -121,6 +122,8 @@ func (h *Handler) RecordDesignVerdict(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reviewer := designguard.Reviewer{AgentID: uuidToString(agentID), TaskID: uuidToString(taskID)}
+	// The same resolver reviewer routing and the card guard use (CHE-12119).
+	labOf := service.ReviewValuesFromSettings(workspace.Settings).AgentValue
 
 	if body.Verdict == "PASS" {
 		attestation := designguard.Attestation{CanvasID: view.CanvasID, PageID: view.PageID, PageIssueID: view.PageIssueID, Complete: view.Complete, Current: view.Current}
@@ -133,7 +136,7 @@ func (h *Handler) RecordDesignVerdict(w http.ResponseWriter, r *http.Request) {
 		}
 		code, err := designguard.CheckIndependence(ctx, independenceView(view), reviewer, "", designguard.Deps{
 			Tasks: func(context.Context, []string) ([]designguard.Task, error) { return rows, nil },
-			Lab:   voteLab,
+			Lab:   labOf,
 		})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to check reviewer independence")
@@ -161,7 +164,7 @@ func (h *Handler) RecordDesignVerdict(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if t, found := byID[*a.TaskID]; found {
-			if lab := voteLab(t.Provider, t.Model); lab != "" && !slices.Contains(authorLabs, lab) {
+			if lab := labOf(t.Provider, t.Model); lab != "" && !slices.Contains(authorLabs, lab) {
 				authorLabs = append(authorLabs, lab)
 			}
 		}

@@ -24,6 +24,9 @@ func TestReviewValuesAbsentSettingKeepsLabOf(t *testing.T) {
 func TestLabOfUsesCanonicalIdentityBeforeRuntimeFallback(t *testing.T) {
 	for _, tc := range []struct{ model, runtime, want string }{
 		{"gemini-4-carbon-high", "antigravity", "google"},
+		{"gemini-4-neon-high", "antigravity", "google"},
+		{"gemini-4-hydrogen-high", "antigravity", "google"},
+		{"gemini-4-neon-high", "", "google"},
 		{"claude-sonnet-5-5", "antigravity", "anthropic"},
 		{"gpt-5.2", "antigravity", "openai"},
 		{"grok-composer-2.5-fast", "antigravity", "xai"},
