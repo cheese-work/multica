@@ -72,6 +72,9 @@ func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[st
 		"daemon_sandbox": daemonSandbox,
 	}
 	if err := s.client.postJSONWithToken(ctx, path, s.daemonToken, request, &response); err != nil {
+		if throttled := throttledFromRequestError(err); throttled != nil {
+			return "", time.Time{}, broker.GitIdentity{}, throttled
+		}
 		return "", time.Time{}, broker.GitIdentity{}, fmt.Errorf("server token request: %w", err)
 	}
 	if response.Token == "" || response.ExpiresAt.IsZero() {
@@ -83,6 +86,21 @@ func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[st
 	return response.Token, response.ExpiresAt, broker.GitIdentity{
 		Name: response.BotLogin, Email: response.BotLogin + "@users.noreply.github.com",
 	}, nil
+}
+
+// throttledFromRequestError turns the server's 429 (the shared GitHub quota is
+// below the write-headroom floor) into the broker's throttle error, keeping the
+// Retry-After the server advertised.
+func throttledFromRequestError(err error) *broker.ThrottledError {
+	var reqErr *requestError
+	if !errors.As(err, &reqErr) || reqErr.StatusCode != http.StatusTooManyRequests {
+		return nil
+	}
+	retry, convErr := strconv.Atoi(strings.TrimSpace(reqErr.RetryAfter))
+	if convErr != nil || retry < 0 {
+		retry = 0
+	}
+	return &broker.ThrottledError{RetryAfter: time.Duration(retry) * time.Second, Message: reqErr.Body}
 }
 
 func (s *serverTokenSource) resolveLaunch(repoID int64) (string, protocol.DaemonSandboxState, error) {

@@ -52,7 +52,7 @@ type githubAppDaemonTokenMinter struct{}
 // the shared App quota (ghsnapshot.Client). It is the one place the push
 // broker, the gh read shim and the read proxy all pass through to get a token.
 type githubTokenAdmitter interface {
-	AdmitBrokerToken(ctx context.Context, installationID int64, write bool) error
+	AdmitBrokerToken(ctx context.Context, installationID int64, kind ghsnapshot.BrokerTokenKind) error
 }
 
 func (h *Handler) githubTokenAdmission() githubTokenAdmitter {
@@ -67,15 +67,20 @@ func (h *Handler) githubTokenAdmission() githubTokenAdmitter {
 	return nil
 }
 
-// daemonGitHubTokenIsWrite reports whether the token can change GitHub data.
-// Only the read-only set is ever shed; a push or PR write token is not.
-func daemonGitHubTokenIsWrite(permissions map[string]string) bool {
+// daemonGitHubTokenKind classifies a token request by its permissions. Only
+// the read-only set is ever shed. A token that can write is never shed, and
+// neither is the metadata-only identity probe: the run's broker mints it at
+// start-up and closes without it, which would cost the run its pushes.
+func daemonGitHubTokenKind(permissions map[string]string) ghsnapshot.BrokerTokenKind {
 	for _, level := range permissions {
 		if level != "read" {
-			return true
+			return ghsnapshot.BrokerTokenWrite
 		}
 	}
-	return false
+	if len(permissions) == 1 && permissions["metadata"] == "read" {
+		return ghsnapshot.BrokerTokenIdentity
+	}
+	return ghsnapshot.BrokerTokenRead
 }
 
 // admitDaemonGitHubToken asks the quota gate about one installation. It
@@ -86,10 +91,60 @@ func admitDaemonGitHubToken(ctx context.Context, admitter githubTokenAdmitter, i
 		return 0, false
 	}
 	var rl *ghsnapshot.RateLimitError
-	if err := admitter.AdmitBrokerToken(ctx, installationID, daemonGitHubTokenIsWrite(permissions)); errors.As(err, &rl) && rl.Shed {
+	if err := admitter.AdmitBrokerToken(ctx, installationID, daemonGitHubTokenKind(permissions)); errors.As(err, &rl) && rl.Shed {
 		return rl.RetryAfter, true
 	}
 	return 0, false
+}
+
+type daemonTokenMintResult struct {
+	token    daemonGitHubToken
+	minted   bool
+	skipped  int
+	attempts []installationMintAttempt
+	// shedWait is the longest wait among installations whose quota gate
+	// refused the token; no mint was attempted for them.
+	shedWait time.Duration
+}
+
+// mintDaemonGitHubToken tries each allowed installation in turn. An
+// installation below its quota floor is skipped for a read token without
+// calling GitHub.
+func (h *Handler) mintDaemonGitHubToken(ctx context.Context, installations []db.GithubInstallation, configuredRepos []string, repoID int64, permissions map[string]string) daemonTokenMintResult {
+	minter := h.githubDaemonTokenMinter
+	if minter == nil {
+		minter = githubAppDaemonTokenMinter{}
+	}
+	admitter := h.githubTokenAdmission()
+	res := daemonTokenMintResult{attempts: make([]installationMintAttempt, 0, len(installations))}
+	for _, installation := range installations {
+		if !workspaceHasGitHubOwner(configuredRepos, installation.AccountLogin) || !h.githubInstallationAllowed(installation) {
+			res.skipped++
+			continue
+		}
+		if wait, shed := admitDaemonGitHubToken(ctx, admitter, installation.InstallationID, permissions); shed {
+			res.shedWait = max(res.shedWait, wait)
+			continue
+		}
+		candidate, mintErr := minter.Mint(ctx, installation.InstallationID, repoID, mint.Permissions(permissions), configuredRepos)
+		if mintErr == nil {
+			res.token, res.minted = candidate, true
+			return res
+		}
+		res.attempts = append(res.attempts, installationMintAttempt{
+			installationID: installation.InstallationID,
+			err:            classifyDaemonMintError(mintErr),
+		})
+	}
+	return res
+}
+
+// writeDaemonTokenShed answers a refused read token: 429 with Retry-After, so
+// the broker can pass the throttle on to the read shim.
+func writeDaemonTokenShed(w http.ResponseWriter, wait time.Duration) {
+	seconds := int(wait.Seconds() + 0.999)
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	writeError(w, http.StatusTooManyRequests, fmt.Sprintf("GitHub App quota is below the write-headroom floor; read tokens resume in about %ds. Push and PR writes are not affected.", seconds))
 }
 
 const (
@@ -403,41 +458,11 @@ func (h *Handler) RequestDaemonGitHubToken(w http.ResponseWriter, r *http.Reques
 		refuse("workspace GitHub installation is unavailable; retry after installation state is restored")
 		return
 	}
-	minter := h.githubDaemonTokenMinter
-	if minter == nil {
-		minter = githubAppDaemonTokenMinter{}
-	}
-	var token daemonGitHubToken
-	var minted bool
-	skippedInstallations = 0
-	attempts := make([]installationMintAttempt, 0, len(installations))
-	admitter := h.githubTokenAdmission()
-	var shedWait time.Duration
-	for _, installation := range installations {
-		if !workspaceHasGitHubOwner(configuredRepos, installation.AccountLogin) || !h.githubInstallationAllowed(installation) {
-			skippedInstallations++
-			continue
-		}
-		if wait, shed := admitDaemonGitHubToken(r.Context(), admitter, installation.InstallationID, req.Permissions); shed {
-			shedWait = max(shedWait, wait)
-			continue
-		}
-		candidate, mintErr := minter.Mint(r.Context(), installation.InstallationID, repoID, mint.Permissions(req.Permissions), configuredRepos)
-		if mintErr == nil {
-			token = candidate
-			minted = true
-			break
-		}
-		attempts = append(attempts, installationMintAttempt{
-			installationID: installation.InstallationID,
-			err:            classifyDaemonMintError(mintErr),
-		})
-	}
-	if !minted && len(attempts) == 0 && shedWait > 0 {
+	result := h.mintDaemonGitHubToken(r.Context(), installations, configuredRepos, repoID, req.Permissions)
+	token, minted, attempts, skippedInstallations := result.token, result.minted, result.attempts, result.skipped
+	if !minted && len(attempts) == 0 && result.shedWait > 0 {
 		outcome = "shed"
-		seconds := int(shedWait.Seconds() + 0.999)
-		w.Header().Set("Retry-After", strconv.Itoa(seconds))
-		writeError(w, http.StatusTooManyRequests, fmt.Sprintf("GitHub App quota is below the write-headroom floor; read tokens resume in about %ds. Push and PR writes are not affected.", seconds))
+		writeDaemonTokenShed(w, result.shedWait)
 		return
 	}
 	if !minted {

@@ -191,20 +191,42 @@ type rateResource struct {
 	Reset     int64 `json:"reset"`
 }
 
+// BrokerTokenKind is what an installation token issued to an agent run is for.
+type BrokerTokenKind int
+
+const (
+	// BrokerTokenRead is a read-only token for the gh read shim or the read
+	// proxy. It is the only kind that is shed.
+	BrokerTokenRead BrokerTokenKind = iota
+	// BrokerTokenWrite can push or edit pull requests. It is never shed.
+	BrokerTokenWrite
+	// BrokerTokenIdentity is the metadata-only token the broker mints and
+	// revokes at once to learn the App's commit identity. Without it the run's
+	// broker closes and the run loses its pushes, so it is never shed.
+	BrokerTokenIdentity
+)
+
+// BrokerIdentityClass is the caller class of identity probes.
+const BrokerIdentityClass = "broker identity-token"
+
 // AdmitBrokerToken decides whether the server may issue an installation token
-// to an agent run. A write token (push, PR create or edit) is counted and
-// never refused. A read token (the gh read shim, the read proxy) is refused
-// with a Shed *RateLimitError while either the core or the GraphQL bucket is
-// below the write-headroom floor, so the last quota stays with writes. The
-// reading is refreshed from GET /rate_limit when older than 30 seconds, since
-// the runs' own calls never pass through this server. A token already issued
-// keeps working until it expires or its run ends.
-func (client *Client) AdmitBrokerToken(ctx context.Context, installationID int64, write bool) error {
+// to an agent run. Write and identity tokens are counted and never refused.
+// A read token (the gh read shim, the read proxy) is refused with a Shed
+// *RateLimitError while either the core or the GraphQL bucket is below the
+// write-headroom floor, so the last quota stays with writes. The reading is
+// refreshed from GET /rate_limit when older than 30 seconds, since the runs'
+// own calls never pass through this server. A token already issued keeps
+// working until it expires or its run ends.
+func (client *Client) AdmitBrokerToken(ctx context.Context, installationID int64, kind BrokerTokenKind) error {
 	if !client.Enabled() {
 		return nil
 	}
-	if write {
+	switch kind {
+	case BrokerTokenWrite:
 		client.quota.counter(BrokerWriteClass).network.Add(1)
+		return nil
+	case BrokerTokenIdentity:
+		client.quota.counter(BrokerIdentityClass).network.Add(1)
 		return nil
 	}
 	stats := client.quota.counter(BrokerReadClass)
@@ -221,31 +243,37 @@ func (client *Client) AdmitBrokerToken(ctx context.Context, installationID int64
 	return nil
 }
 
-// refreshIfStale probes /rate_limit when either bucket's reading is old. At
-// most one probe per installation runs at a time, and a failed probe is not
-// retried within the reading age, so a GitHub outage cannot become a stampede.
+// refreshIfStale probes /rate_limit when either bucket's reading is old. All
+// concurrent callers of an installation wait on one probe, so none admits on a
+// reading the probe is about to replace. A probe that fails is not repeated
+// within the reading age, so a GitHub outage cannot become a stampede.
 func (client *Client) refreshIfStale(ctx context.Context, installationID int64) {
-	now := client.now()
-	fresh := func(h rateHeadroom, ok bool) bool { return ok && now.Sub(h.observed) <= brokerReadingMaxAge }
-	core, coreOK := client.coreHeadroomFor(installationID)
-	gql, gqlOK := client.graphqlHeadroomFor(installationID)
-	if fresh(core, coreOK) && fresh(gql, gqlOK) {
-		return
+	fresh := func() bool {
+		now := client.now()
+		core, coreOK := client.coreHeadroomFor(installationID)
+		gql, gqlOK := client.graphqlHeadroomFor(installationID)
+		return coreOK && gqlOK && now.Sub(core.observed) <= brokerReadingMaxAge && now.Sub(gql.observed) <= brokerReadingMaxAge
 	}
-	client.mu.Lock()
-	if client.lastProbe == nil {
-		client.lastProbe = map[int64]time.Time{}
-	}
-	recent := now.Sub(client.lastProbe[installationID]) <= brokerReadingMaxAge
-	if !recent {
-		client.lastProbe[installationID] = now
-	}
-	client.mu.Unlock()
-	if recent {
+	if fresh() {
 		return
 	}
 	_, _, _ = client.quota.sf.Do("probe|"+strconv.FormatInt(installationID, 10), func() (any, error) {
+		if fresh() {
+			return nil, nil
+		}
+		client.mu.Lock()
+		if client.lastProbe == nil {
+			client.lastProbe = map[int64]time.Time{}
+		}
+		recent := client.now().Sub(client.lastProbe[installationID]) <= brokerReadingMaxAge
+		client.mu.Unlock()
+		if recent {
+			return nil, nil
+		}
 		_, _, err := client.refreshRates(ctx, installationID)
+		client.mu.Lock()
+		client.lastProbe[installationID] = client.now()
+		client.mu.Unlock()
 		return nil, err
 	})
 }
