@@ -428,6 +428,54 @@ func RetireOutgoingStepWakeups(ctx context.Context, q *db.Queries, fromStatus st
 	})
 }
 
+// RedirectReassignedWakeups handles an issue moving from agent prev to a new
+// assignee (CHE-12142). When the new assignee is an agent, prev's live wakeups
+// on the issue follow it. In every case prev's unstarted assignment runs, and
+// the runs of the wakeups that moved, are cancelled, so old queued work never
+// fires after the reassignment. followAssignee is false when the same write
+// changed the status (a workflow handoff): there the old agent's wakeups stay
+// as its observers. Wakeups aimed at other agents and running work
+// are untouched. Call it in the write's transaction; broadcast the returned
+// runs after commit.
+func RedirectReassignedWakeups(ctx context.Context, q *db.Queries, prev, issue db.Issue, followAssignee bool) ([]db.AgentTaskQueue, error) {
+	if prev.AssigneeType.String != "agent" || !prev.AssigneeID.Valid {
+		return nil, nil
+	}
+	if issue.AssigneeType.String == prev.AssigneeType.String && issue.AssigneeID == prev.AssigneeID {
+		return nil, nil
+	}
+	var moved []string
+	if followAssignee && issue.AssigneeType.String == "agent" && issue.AssigneeID.Valid {
+		if _, err := q.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: issue.AssigneeID, WorkspaceID: issue.WorkspaceID}); err == nil {
+			ids, err := q.RepointReassignedWakeups(ctx, db.RepointReassignedWakeupsParams{
+				IssueID: issue.ID, OldAgentID: prev.AssigneeID, NewAgentID: issue.AssigneeID,
+			})
+			if err != nil {
+				return nil, err
+			}
+			for _, id := range ids {
+				moved = append(moved, util.UUIDToString(id))
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+	}
+	cancelled, err := q.CancelUnstartedReassignedTasks(ctx, db.CancelUnstartedReassignedTasksParams{
+		IssueID: issue.ID, OldAgentID: prev.AssigneeID, WakeupIds: moved,
+	})
+	if err != nil || len(cancelled) == 0 {
+		return nil, err
+	}
+	taskIDs := make([]pgtype.UUID, len(cancelled))
+	for i, t := range cancelled {
+		taskIDs[i] = t.ID
+	}
+	if err := q.ReleaseReceiptsOfTasks(ctx, taskIDs); err != nil {
+		return nil, err
+	}
+	return cancelled, nil
+}
+
 // StopClosedIssueWakeups applies the close rule after a status write: once an
 // issue is done or closed, every wakeup on it is disabled and wakeup runs that
 // have not started are cancelled. Running work keeps its ordinary Stop

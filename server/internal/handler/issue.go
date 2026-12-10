@@ -484,6 +484,13 @@ func updateIssueStoppingWakeups(ctx context.Context, q *db.Queries, params db.Up
 		}
 		prevParent = prior.ParentIssueID
 	}
+	var prevAssigned db.Issue
+	if params.AssigneeType.Valid || params.AssigneeID.Valid {
+		var err error
+		if prevAssigned, err = q.GetIssue(ctx, params.ID); err != nil {
+			return db.Issue{}, nil, fmt.Errorf("read issue assignee: %w", err)
+		}
+	}
 	issue, err := q.UpdateIssue(ctx, params)
 	if err != nil {
 		return issue, nil, err
@@ -576,6 +583,14 @@ func updateIssueStoppingWakeups(ctx context.Context, q *db.Queries, params db.Up
 			return db.Issue{}, nil, fmt.Errorf("stop closed issue wakeups: %w", err)
 		}
 		cancelled = append(cancelled, closedCancelled...)
+	}
+	// After the step rules: they disable outgoing wakeups, which must not follow.
+	if prevAssigned.ID.Valid {
+		redirected, err := service.RedirectReassignedWakeups(ctx, q, prevAssigned, issue, !params.Status.Valid || fromStatus == issue.Status)
+		if err != nil {
+			return db.Issue{}, nil, fmt.Errorf("redirect reassigned wakeups: %w", err)
+		}
+		cancelled = append(cancelled, redirected...)
 	}
 	if issue.ProjectID.Valid {
 		status, err := q.GetIssueProjectStatus(ctx, issue.ID)
