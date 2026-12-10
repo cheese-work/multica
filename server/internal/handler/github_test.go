@@ -3978,6 +3978,7 @@ func TestWebhook_UninstallDeletesAllBindings(t *testing.T) {
 		t.Errorf("deleted broadcasts must cover both workspaces; saw %v", seen)
 	}
 }
+
 // CHE-3622: setup callback returns to the origin that started the install,
 // only when it is in CORS_ALLOWED_ORIGINS; otherwise FRONTEND_ORIGIN.
 func TestGitHubSetupCallbackReturnsToStartingOrigin(t *testing.T) {
