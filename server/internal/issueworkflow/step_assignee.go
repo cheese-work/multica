@@ -59,3 +59,21 @@ func ClearStepAssignee(ctx context.Context, q *db.Queries, workspaceID, issueID 
 	n, err := q.DeleteIssueStepAssignee(ctx, db.DeleteIssueStepAssigneeParams{IssueID: issueID, StatusKey: statusKey, WorkspaceID: workspaceID})
 	return n > 0, err
 }
+
+// RouterNotImplementer keeps a routing agent (background_agents.routing) from
+// holding an author step (CHE-12075). The Router owns routing-only statuses;
+// an issue that moves into an author step such as in_progress must go to the
+// step's author handler, not stay with the Router because a sticky row, a
+// kept assignee or a live-executor lookup named it. isRouter reports whether
+// an agent is a configured Router (primary, fallback or override). The
+// handler is used only when it is a different, valid agent. A move that
+// names the assignee on purpose is not passed here.
+func RouterNotImplementer(assignee, handler StepAssignee, isRouter func(pgtype.UUID) bool) StepAssignee {
+	if assignee.Type != HandlerAgent || !assignee.ID.Valid || isRouter == nil || !isRouter(assignee.ID) {
+		return assignee
+	}
+	if handler.Type != HandlerAgent || !handler.ID.Valid || handler.ID == assignee.ID || isRouter(handler.ID) {
+		return assignee
+	}
+	return handler
+}
