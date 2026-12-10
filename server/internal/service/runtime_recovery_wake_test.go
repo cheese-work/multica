@@ -46,6 +46,8 @@ func TestRuntimeRecoveryTransition(t *testing.T) {
 	}
 }
 
+const testStopPrefix = "Blockers: hold"
+
 // recoveryEnv is a blocked issue whose last run failed on the agent's runtime.
 type recoveryEnv struct {
 	f       principalFixture
@@ -70,7 +72,7 @@ func newRecoveryEnv(t *testing.T) recoveryEnv {
 
 func (e recoveryEnv) wake(t *testing.T, key string) int {
 	t.Helper()
-	n, err := e.s.WakeBlockedIssuesForRuntime(context.Background(), parseTestUUID(t, e.f.WorkspaceID), parseTestUUID(t, e.runtime), RuntimeRecoveryBrokerReady, key)
+	n, err := e.s.WakeBlockedIssuesForRuntime(context.Background(), parseTestUUID(t, e.f.WorkspaceID), parseTestUUID(t, e.runtime), RuntimeRecoveryBrokerReady, key, testStopPrefix)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,8 +109,8 @@ func TestRuntimeRecoveryLeavesHeldIssuesAlone(t *testing.T) {
 		{"already running", func(t *testing.T, e recoveryEnv) {
 			e.f.Task(t, e.agent, testutil.Cols{"issue_id": e.issue, "status": "running", "runtime_id": e.runtime})
 		}},
-		{"Cheese stop first line", func(t *testing.T, e recoveryEnv) {
-			e.f.Exec(t, `UPDATE issue SET description=E'Blockers: Cheese stop\nrest' WHERE id=$1`, e.issue)
+		{"stop line first", func(t *testing.T, e recoveryEnv) {
+			e.f.Exec(t, `UPDATE issue SET description=E'Blockers: hold now\nrest' WHERE id=$1`, e.issue)
 		}},
 		{"parent delivery stop", func(t *testing.T, e recoveryEnv) {
 			p := e.f.Issue(t, "stopped parent", testutil.Cols{"metadata": testutil.Raw(`'{"delivery_stop":"stopped"}'::jsonb`)})

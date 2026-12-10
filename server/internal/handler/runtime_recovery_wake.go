@@ -38,7 +38,7 @@ func (h *Handler) wakeBlockedIssuesAsync(workspaceID, runtimeID pgtype.UUID, kin
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		n, err := h.TaskService.WakeBlockedIssuesForRuntime(ctx, workspaceID, runtimeID, kind, key)
+		n, err := h.TaskService.WakeBlockedIssuesForRuntime(ctx, workspaceID, runtimeID, kind, key, cheeseStopPrefix)
 		if err != nil {
 			slog.Warn("runtime recovery wake failed", "runtime_id", util.UUIDToString(runtimeID), "transition", kind, "error", err)
 			return

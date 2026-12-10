@@ -82,7 +82,10 @@ WHERE i.workspace_id = $1
   AND ltrim(split_part(COALESCE(i.description, ''), E'\n', 1)) NOT LIKE $2::text
   AND NOT EXISTS (
         SELECT 1 FROM issue par WHERE par.id = i.parent_issue_id
-          AND par.metadata->>'delivery_stop' = 'stopped')
+          AND (COALESCE(par.metadata->>'delivery_stop', '') = 'stopped'
+               OR COALESCE(par.metadata->'delivery_stop'->>'state', '') = 'stopped'))
+  AND COALESCE(i.metadata->>'delivery_stop', '') <> 'stopped'
+  AND COALESCE(i.metadata->'delivery_stop'->>'state', '') <> 'stopped'
   AND NOT EXISTS (
         SELECT 1 FROM decision_request d WHERE d.issue_id = i.id AND d.status = 'open')
   AND NOT issue_has_open_blockers(i.workspace_id, i.id)

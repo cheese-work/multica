@@ -29,8 +29,6 @@ const (
 	// RuntimeRecoveryMaxFanout bounds the issues one recovery event may wake.
 	RuntimeRecoveryMaxFanout = 25
 
-	runtimeRecoveryStopPrefix = "Blockers: Cheese stop%"
-
 	RuntimeRecoveryBrokerReady = "broker_ready"
 	RuntimeRecoveryCLIUpgrade  = "cli_commit"
 	RuntimeRecoveryOnline      = "online"
@@ -102,11 +100,12 @@ func parseRuntimeRecoveryMetadata(raw []byte) runtimeRecoveryMetadata {
 // parked, decision-waiting, dependency-blocked and running issues are never
 // selected, and the enqueue guards (loop breaker, run budget, paused project)
 // still apply. Each (issue, runtime, key) wakes at most once. It returns the
-// number of runs enqueued.
-func (s *TaskService) WakeBlockedIssuesForRuntime(ctx context.Context, workspaceID, runtimeID pgtype.UUID, kind, key string) (int, error) {
+// number of runs enqueued. An issue whose first description line starts with
+// stopPrefix is held and never woken.
+func (s *TaskService) WakeBlockedIssuesForRuntime(ctx context.Context, workspaceID, runtimeID pgtype.UUID, kind, key, stopPrefix string) (int, error) {
 	ids, err := s.Queries.ListRuntimeRecoveryWakeCandidates(ctx, db.ListRuntimeRecoveryWakeCandidatesParams{
 		WorkspaceID: workspaceID, RuntimeID: runtimeID, TransitionKey: key,
-		StopPrefix: runtimeRecoveryStopPrefix, PageLimit: RuntimeRecoveryMaxFanout,
+		StopPrefix: stopPrefix + "%", PageLimit: RuntimeRecoveryMaxFanout,
 	})
 	if err != nil {
 		return 0, fmt.Errorf("list runtime recovery candidates: %w", err)
