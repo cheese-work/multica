@@ -1,10 +1,15 @@
 package handler
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/multica-ai/multica/server/internal/testutil"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 const failoverExhaustedReason = "review-gate: provider diversity not satisfiable: reviewer pool exhausted by breaker"
@@ -237,6 +242,47 @@ func TestWorkflowFailoverAuthorStickyUpdatedAndRoleHistoryInsertOnly(t *testing.
 	}
 	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_role' AND details->>'agent_id' = $2`, issueID, c.anthropicAuthor); n != 1 {
 		t.Fatalf("original author role rows = %d, want the seeded 1 untouched", n)
+	}
+}
+
+func TestWorkflowFailoverAuthorDecisionDriftBetweenDecideAndWriteRefused(t *testing.T) {
+	c := newFailoverAuthorCase(t)
+	seedProviderBreaker(t, "anthropic", "open")
+	issueID := todoIssue(t, c, "fix(router): author drift")
+	prev, err := testHandler.Queries.GetIssue(context.Background(), parseUUID(issueID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := db.UpdateIssueParams{
+		ID: prev.ID, ProjectID: prev.ProjectID,
+		Title:         pgtype.Text{String: prev.Title, Valid: true},
+		Description:   prev.Description,
+		Status:        pgtype.Text{String: "in_progress", Valid: true},
+		Priority:      pgtype.Text{String: prev.Priority, Valid: true},
+		AssigneeType:  prev.AssigneeType,
+		AssigneeID:    prev.AssigneeID,
+		DueDate:       prev.DueDate,
+		StartDate:     prev.StartDate,
+		ParentIssueID: prev.ParentIssueID,
+		Position:      pgtype.Float8{Float64: prev.Position, Valid: true},
+	}
+	_, wfWrite, err := testHandler.decideIssueWorkflow(context.Background(), prev, &params, true, false, false, workflowCaller{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := uuidToString(params.AssigneeID); got != c.googleAuthor {
+		t.Fatalf("pre-lock decision assignee = %s, want rerouted google author %s", got, c.googleAuthor)
+	}
+	// The breaker closes between the decision and the locked write.
+	dbfx.Exec(t, `DELETE FROM provider_breaker WHERE workspace_id = $1 AND provider = 'anthropic'`, testWorkspaceID)
+	tx, err := testPool.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	err = wfWrite.lockIssueAndVerify(context.Background(), testHandler, testHandler.Queries.WithTx(tx))
+	if !errors.Is(err, errWorkflowChanged) {
+		t.Fatalf("verify after breaker drift = %v, want errWorkflowChanged", err)
 	}
 }
 
