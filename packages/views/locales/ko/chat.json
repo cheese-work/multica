@@ -464,6 +464,12 @@
       "label": "프리셋",
       "inherit": "상속",
       "base": "기본"
+    },
+    "runtime": {
+      "label": "런타임",
+      "override": "재정의",
+      "offline": "오프라인",
+      "reset": "기본값으로 재설정"
     }
   },
   "annotations": {

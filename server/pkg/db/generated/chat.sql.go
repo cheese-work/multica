@@ -104,11 +104,37 @@ func (q *Queries) AdvanceCancelledChatSessionPointer(ctx context.Context, taskID
 	return err
 }
 
+const agentHasChatRuntimeOverrideOnRuntime = `-- name: AgentHasChatRuntimeOverrideOnRuntime :one
+SELECT EXISTS (
+    SELECT 1 FROM agent_task_queue atq
+    JOIN chat_session cs ON cs.id = atq.chat_session_id
+    WHERE atq.agent_id = $1
+      AND atq.runtime_id = $2
+      AND atq.status = 'queued'
+      AND cs.runtime_override_id = $2
+) AS has_override
+`
+
+type AgentHasChatRuntimeOverrideOnRuntimeParams struct {
+	AgentID   pgtype.UUID `json:"agent_id"`
+	RuntimeID pgtype.UUID `json:"runtime_id"`
+}
+
+// CHE-12133: true when one of the agent's queued chat tasks is bound to this
+// runtime by its session's override. The claim's runtime fence uses it to let
+// a poll from a runtime that is not the agent's binding through.
+func (q *Queries) AgentHasChatRuntimeOverrideOnRuntime(ctx context.Context, arg AgentHasChatRuntimeOverrideOnRuntimeParams) (bool, error) {
+	row := q.db.QueryRow(ctx, agentHasChatRuntimeOverrideOnRuntime, arg.AgentID, arg.RuntimeID)
+	var has_override bool
+	err := row.Scan(&has_override)
+	return has_override, err
+}
+
 const archiveContinuedChatSession = `-- name: ArchiveContinuedChatSession :one
 UPDATE chat_session
 SET status = 'archived', continued_into_session_id = $2, pinned_at = NULL, updated_at = now()
 WHERE id = $1
-RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified
+RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified, runtime_override_id
 `
 
 type ArchiveContinuedChatSessionParams struct {
@@ -154,6 +180,7 @@ func (q *Queries) ArchiveContinuedChatSession(ctx context.Context, arg ArchiveCo
 		&i.ChainRootSessionID,
 		&i.TaintIds,
 		&i.TaintVerified,
+		&i.RuntimeOverrideID,
 	)
 	return i, err
 }
@@ -516,7 +543,7 @@ SET compaction_epoch = compaction_epoch + 1, session_id = NULL, runtime_id = NUL
     segment_floor_at = (SELECT m.created_at FROM chat_message m WHERE m.id = $1),
     segment_floor_id = $1
 WHERE chat_session.id = $2
-RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified
+RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified, runtime_override_id
 `
 
 type CompactChatSessionInPlaceParams struct {
@@ -565,6 +592,7 @@ func (q *Queries) CompactChatSessionInPlace(ctx context.Context, arg CompactChat
 		&i.ChainRootSessionID,
 		&i.TaintIds,
 		&i.TaintVerified,
+		&i.RuntimeOverrideID,
 	)
 	return i, err
 }
@@ -844,7 +872,7 @@ func (q *Queries) CreateChatMessage(ctx context.Context, arg CreateChatMessagePa
 const createChatSession = `-- name: CreateChatSession :one
 INSERT INTO chat_session (workspace_id, agent_id, creator_id, title, runtime_id, is_agent_intro, project_id, id, decision_topic_id)
 VALUES ($1, $2, $3, $4, (SELECT runtime_id FROM agent WHERE id = $2), $5, $6, COALESCE($7::uuid, gen_random_uuid()), $8)
-RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified
+RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified, runtime_override_id
 `
 
 type CreateChatSessionParams struct {
@@ -905,16 +933,18 @@ func (q *Queries) CreateChatSession(ctx context.Context, arg CreateChatSessionPa
 		&i.ChainRootSessionID,
 		&i.TaintIds,
 		&i.TaintVerified,
+		&i.RuntimeOverrideID,
 	)
 	return i, err
 }
 
 const createChatTask = `-- name: CreateChatTask :one
 WITH enqueue_agent AS MATERIALIZED (
-    SELECT a.id, COALESCE(a.runtime_id, $19::uuid) AS runtime_id
+    -- CHE-12133: the passed runtime wins only when the session was switched to it.
+    SELECT a.id, chat_task_effective_runtime(COALESCE(a.runtime_id, $19::uuid), $19::uuid, $4::uuid) AS runtime_id
     FROM agent a
     WHERE a.id = $1
-      AND lock_task_owner_rows(a.id, NULL, COALESCE(a.runtime_id, $19::uuid))
+      AND lock_task_owner_rows(a.id, NULL, chat_task_effective_runtime(COALESCE(a.runtime_id, $19::uuid), $19::uuid, $4::uuid))
     FOR KEY SHARE OF a
 )
 INSERT INTO agent_task_queue (
@@ -1677,7 +1707,7 @@ func (q *Queries) GetChatContinuationSummary(ctx context.Context, chatSessionID 
 }
 
 const getChatForkByOperation = `-- name: GetChatForkByOperation :one
-SELECT id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified FROM chat_session
+SELECT id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified, runtime_override_id FROM chat_session
 WHERE forked_from_session_id = $1 AND fork_idempotency_key = $2
 `
 
@@ -1724,6 +1754,7 @@ func (q *Queries) GetChatForkByOperation(ctx context.Context, arg GetChatForkByO
 		&i.ChainRootSessionID,
 		&i.TaintIds,
 		&i.TaintVerified,
+		&i.RuntimeOverrideID,
 	)
 	return i, err
 }
@@ -1900,7 +1931,7 @@ func (q *Queries) GetChatMessageByTaskAssistant(ctx context.Context, taskID pgty
 }
 
 const getChatSession = `-- name: GetChatSession :one
-SELECT id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified FROM chat_session
+SELECT id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified, runtime_override_id FROM chat_session
 WHERE id = $1
 `
 
@@ -1942,12 +1973,13 @@ func (q *Queries) GetChatSession(ctx context.Context, id pgtype.UUID) (ChatSessi
 		&i.ChainRootSessionID,
 		&i.TaintIds,
 		&i.TaintVerified,
+		&i.RuntimeOverrideID,
 	)
 	return i, err
 }
 
 const getChatSessionInWorkspace = `-- name: GetChatSessionInWorkspace :one
-SELECT id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified FROM chat_session
+SELECT id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified, runtime_override_id FROM chat_session
 WHERE id = $1 AND workspace_id = $2
 `
 
@@ -1994,6 +2026,7 @@ func (q *Queries) GetChatSessionInWorkspace(ctx context.Context, arg GetChatSess
 		&i.ChainRootSessionID,
 		&i.TaintIds,
 		&i.TaintVerified,
+		&i.RuntimeOverrideID,
 	)
 	return i, err
 }
@@ -2403,7 +2436,7 @@ func (q *Queries) GetLatestCompactionSummary(ctx context.Context, chatSessionID 
 }
 
 const getOldestActiveChatSessionForCreatorAgent = `-- name: GetOldestActiveChatSessionForCreatorAgent :one
-SELECT id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified FROM chat_session
+SELECT id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified, runtime_override_id FROM chat_session
 WHERE workspace_id = $1
   AND creator_id = $2
   AND agent_id = $3
@@ -2461,6 +2494,7 @@ func (q *Queries) GetOldestActiveChatSessionForCreatorAgent(ctx context.Context,
 		&i.ChainRootSessionID,
 		&i.TaintIds,
 		&i.TaintVerified,
+		&i.RuntimeOverrideID,
 	)
 	return i, err
 }
@@ -2495,7 +2529,7 @@ func (q *Queries) GetPendingChatTask(ctx context.Context, chatSessionID pgtype.U
 }
 
 const getPublicChatSessionInWorkspace = `-- name: GetPublicChatSessionInWorkspace :one
-SELECT cs.id, cs.workspace_id, cs.agent_id, cs.creator_id, cs.title, cs.session_id, cs.work_dir, cs.status, cs.created_at, cs.updated_at, cs.unread_since, cs.runtime_id, cs.last_read_at, cs.is_agent_intro, cs.pinned_at, cs.project_id, cs.explicitly_created_at, cs.continued_from_session_id, cs.continued_into_session_id, cs.channel_origin_at, cs.forked_from_session_id, cs.fork_idempotency_key, cs.fork_last_message_id, cs.fork_message_count, cs.fork_source_message_id, cs.title_manually_set, cs.compaction_epoch, cs.preset_name, cs.decision_topic_id, cs.segment_floor_at, cs.segment_floor_id, cs.chain_root_session_id, cs.taint_ids, cs.taint_verified FROM chat_session AS cs
+SELECT cs.id, cs.workspace_id, cs.agent_id, cs.creator_id, cs.title, cs.session_id, cs.work_dir, cs.status, cs.created_at, cs.updated_at, cs.unread_since, cs.runtime_id, cs.last_read_at, cs.is_agent_intro, cs.pinned_at, cs.project_id, cs.explicitly_created_at, cs.continued_from_session_id, cs.continued_into_session_id, cs.channel_origin_at, cs.forked_from_session_id, cs.fork_idempotency_key, cs.fork_last_message_id, cs.fork_message_count, cs.fork_source_message_id, cs.title_manually_set, cs.compaction_epoch, cs.preset_name, cs.decision_topic_id, cs.segment_floor_at, cs.segment_floor_id, cs.chain_root_session_id, cs.taint_ids, cs.taint_verified, cs.runtime_override_id FROM chat_session AS cs
 WHERE cs.id = $1
   AND cs.workspace_id = $2
   AND (
@@ -2557,6 +2591,7 @@ func (q *Queries) GetPublicChatSessionInWorkspace(ctx context.Context, arg GetPu
 		&i.ChainRootSessionID,
 		&i.TaintIds,
 		&i.TaintVerified,
+		&i.RuntimeOverrideID,
 	)
 	return i, err
 }
@@ -2815,7 +2850,7 @@ WHERE session.id = $2
       AND other_message.message_kind != 'channel_command'
       AND other_message.id != $3
   )
-RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified
+RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified, runtime_override_id
 `
 
 type InitializeChatSessionMediaTitleParams struct {
@@ -2862,6 +2897,7 @@ func (q *Queries) InitializeChatSessionMediaTitle(ctx context.Context, arg Initi
 		&i.ChainRootSessionID,
 		&i.TaintIds,
 		&i.TaintVerified,
+		&i.RuntimeOverrideID,
 	)
 	return i, err
 }
@@ -2878,7 +2914,7 @@ WHERE session.id = $2
       AND message.role = 'user'
       AND message.message_kind != 'channel_command'
   )
-RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified
+RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified, runtime_override_id
 `
 
 type InitializeChatSessionTitleParams struct {
@@ -2924,6 +2960,7 @@ func (q *Queries) InitializeChatSessionTitle(ctx context.Context, arg Initialize
 		&i.ChainRootSessionID,
 		&i.TaintIds,
 		&i.TaintVerified,
+		&i.RuntimeOverrideID,
 	)
 	return i, err
 }
@@ -3154,7 +3191,7 @@ func (q *Queries) ListAgentBuilderSessionsByCreator(ctx context.Context, arg Lis
 }
 
 const listAllChatSessionsByCreator = `-- name: ListAllChatSessionsByCreator :many
-SELECT cs.id, cs.workspace_id, cs.agent_id, cs.creator_id, cs.title, cs.session_id, cs.work_dir, cs.status, cs.created_at, cs.updated_at, cs.unread_since, cs.runtime_id, cs.last_read_at, cs.is_agent_intro, cs.pinned_at, cs.project_id, cs.explicitly_created_at, cs.continued_from_session_id, cs.continued_into_session_id, cs.channel_origin_at, cs.forked_from_session_id, cs.fork_idempotency_key, cs.fork_last_message_id, cs.fork_message_count, cs.fork_source_message_id, cs.title_manually_set, cs.compaction_epoch, cs.preset_name, cs.decision_topic_id, cs.segment_floor_at, cs.segment_floor_id, cs.chain_root_session_id, cs.taint_ids, cs.taint_verified,
+SELECT cs.id, cs.workspace_id, cs.agent_id, cs.creator_id, cs.title, cs.session_id, cs.work_dir, cs.status, cs.created_at, cs.updated_at, cs.unread_since, cs.runtime_id, cs.last_read_at, cs.is_agent_intro, cs.pinned_at, cs.project_id, cs.explicitly_created_at, cs.continued_from_session_id, cs.continued_into_session_id, cs.channel_origin_at, cs.forked_from_session_id, cs.fork_idempotency_key, cs.fork_last_message_id, cs.fork_message_count, cs.fork_source_message_id, cs.title_manually_set, cs.compaction_epoch, cs.preset_name, cs.decision_topic_id, cs.segment_floor_at, cs.segment_floor_id, cs.chain_root_session_id, cs.taint_ids, cs.taint_verified, cs.runtime_override_id,
        CASE WHEN cs.status = 'archived' THEN 0
             ELSE (SELECT count(*) FROM chat_message m
                     WHERE m.chat_session_id = cs.id
@@ -3256,6 +3293,7 @@ type ListAllChatSessionsByCreatorRow struct {
 	ChainRootSessionID       pgtype.UUID        `json:"chain_root_session_id"`
 	TaintIds                 []string           `json:"taint_ids"`
 	TaintVerified            bool               `json:"taint_verified"`
+	RuntimeOverrideID        pgtype.UUID        `json:"runtime_override_id"`
 	UnreadCount              int32              `json:"unread_count"`
 	LastMessageContent       string             `json:"last_message_content"`
 	LastMessageID            pgtype.UUID        `json:"last_message_id"`
@@ -3319,6 +3357,7 @@ func (q *Queries) ListAllChatSessionsByCreator(ctx context.Context, arg ListAllC
 			&i.ChainRootSessionID,
 			&i.TaintIds,
 			&i.TaintVerified,
+			&i.RuntimeOverrideID,
 			&i.UnreadCount,
 			&i.LastMessageContent,
 			&i.LastMessageID,
@@ -4476,8 +4515,62 @@ func (q *Queries) ListChatSessionCreators(ctx context.Context, ids []pgtype.UUID
 	return items, nil
 }
 
+const listChatSessionEffectiveRuntimes = `-- name: ListChatSessionEffectiveRuntimes :many
+SELECT cs.id AS chat_session_id,
+       r.id AS runtime_id,
+       COALESCE(r.custom_name, r.name)::text AS name,
+       r.device_info::text AS host,
+       r.status::text AS status,
+       r.provider::text AS provider,
+       (cs.runtime_override_id IS NOT NULL)::bool AS overridden
+FROM chat_session cs
+JOIN agent a ON a.id = cs.agent_id
+JOIN agent_runtime r ON r.id = COALESCE(cs.runtime_override_id, a.runtime_id)
+WHERE cs.id = ANY($1::uuid[])
+`
+
+type ListChatSessionEffectiveRuntimesRow struct {
+	ChatSessionID pgtype.UUID `json:"chat_session_id"`
+	RuntimeID     pgtype.UUID `json:"runtime_id"`
+	Name          string      `json:"name"`
+	Host          string      `json:"host"`
+	Status        string      `json:"status"`
+	Provider      string      `json:"provider"`
+	Overridden    bool        `json:"overridden"`
+}
+
+// CHE-12133: where each session's next turn runs, COALESCE(runtime_override_id,
+// agent.runtime_id), for the chat header's runtime pill.
+func (q *Queries) ListChatSessionEffectiveRuntimes(ctx context.Context, ids []pgtype.UUID) ([]ListChatSessionEffectiveRuntimesRow, error) {
+	rows, err := q.db.Query(ctx, listChatSessionEffectiveRuntimes, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListChatSessionEffectiveRuntimesRow{}
+	for rows.Next() {
+		var i ListChatSessionEffectiveRuntimesRow
+		if err := rows.Scan(
+			&i.ChatSessionID,
+			&i.RuntimeID,
+			&i.Name,
+			&i.Host,
+			&i.Status,
+			&i.Provider,
+			&i.Overridden,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listChatSessionsByCreator = `-- name: ListChatSessionsByCreator :many
-SELECT cs.id, cs.workspace_id, cs.agent_id, cs.creator_id, cs.title, cs.session_id, cs.work_dir, cs.status, cs.created_at, cs.updated_at, cs.unread_since, cs.runtime_id, cs.last_read_at, cs.is_agent_intro, cs.pinned_at, cs.project_id, cs.explicitly_created_at, cs.continued_from_session_id, cs.continued_into_session_id, cs.channel_origin_at, cs.forked_from_session_id, cs.fork_idempotency_key, cs.fork_last_message_id, cs.fork_message_count, cs.fork_source_message_id, cs.title_manually_set, cs.compaction_epoch, cs.preset_name, cs.decision_topic_id, cs.segment_floor_at, cs.segment_floor_id, cs.chain_root_session_id, cs.taint_ids, cs.taint_verified,
+SELECT cs.id, cs.workspace_id, cs.agent_id, cs.creator_id, cs.title, cs.session_id, cs.work_dir, cs.status, cs.created_at, cs.updated_at, cs.unread_since, cs.runtime_id, cs.last_read_at, cs.is_agent_intro, cs.pinned_at, cs.project_id, cs.explicitly_created_at, cs.continued_from_session_id, cs.continued_into_session_id, cs.channel_origin_at, cs.forked_from_session_id, cs.fork_idempotency_key, cs.fork_last_message_id, cs.fork_message_count, cs.fork_source_message_id, cs.title_manually_set, cs.compaction_epoch, cs.preset_name, cs.decision_topic_id, cs.segment_floor_at, cs.segment_floor_id, cs.chain_root_session_id, cs.taint_ids, cs.taint_verified, cs.runtime_override_id,
        (SELECT count(*) FROM chat_message m
           WHERE m.chat_session_id = cs.id
             AND m.role = 'assistant'
@@ -4578,6 +4671,7 @@ type ListChatSessionsByCreatorRow struct {
 	ChainRootSessionID       pgtype.UUID        `json:"chain_root_session_id"`
 	TaintIds                 []string           `json:"taint_ids"`
 	TaintVerified            bool               `json:"taint_verified"`
+	RuntimeOverrideID        pgtype.UUID        `json:"runtime_override_id"`
 	UnreadCount              int32              `json:"unread_count"`
 	LastMessageContent       string             `json:"last_message_content"`
 	LastMessageID            pgtype.UUID        `json:"last_message_id"`
@@ -4637,6 +4731,7 @@ func (q *Queries) ListChatSessionsByCreator(ctx context.Context, arg ListChatSes
 			&i.ChainRootSessionID,
 			&i.TaintIds,
 			&i.TaintVerified,
+			&i.RuntimeOverrideID,
 			&i.UnreadCount,
 			&i.LastMessageContent,
 			&i.LastMessageID,
@@ -5120,7 +5215,7 @@ func (q *Queries) LockChatSessionForDelete(ctx context.Context, id pgtype.UUID) 
 }
 
 const lockChatSessionForDraftWrite = `-- name: LockChatSessionForDraftWrite :one
-SELECT id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified FROM chat_session
+SELECT id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified, runtime_override_id FROM chat_session
 WHERE id = $1
 FOR UPDATE
 `
@@ -5183,12 +5278,13 @@ func (q *Queries) LockChatSessionForDraftWrite(ctx context.Context, id pgtype.UU
 		&i.ChainRootSessionID,
 		&i.TaintIds,
 		&i.TaintVerified,
+		&i.RuntimeOverrideID,
 	)
 	return i, err
 }
 
 const lockChatSessionForEnqueue = `-- name: LockChatSessionForEnqueue :one
-SELECT id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified FROM chat_session
+SELECT id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified, runtime_override_id FROM chat_session
 WHERE id = $1
 FOR NO KEY UPDATE
 `
@@ -5267,6 +5363,7 @@ func (q *Queries) LockChatSessionForEnqueue(ctx context.Context, id pgtype.UUID)
 		&i.ChainRootSessionID,
 		&i.TaintIds,
 		&i.TaintVerified,
+		&i.RuntimeOverrideID,
 	)
 	return i, err
 }
@@ -5501,7 +5598,7 @@ const markChatSessionExplicitlyCreated = `-- name: MarkChatSessionExplicitlyCrea
 UPDATE chat_session
 SET explicitly_created_at = COALESCE(explicitly_created_at, now())
 WHERE id = $1
-RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified
+RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified, runtime_override_id
 `
 
 func (q *Queries) MarkChatSessionExplicitlyCreated(ctx context.Context, id pgtype.UUID) (ChatSession, error) {
@@ -5542,6 +5639,7 @@ func (q *Queries) MarkChatSessionExplicitlyCreated(ctx context.Context, id pgtyp
 		&i.ChainRootSessionID,
 		&i.TaintIds,
 		&i.TaintVerified,
+		&i.RuntimeOverrideID,
 	)
 	return i, err
 }
@@ -6332,7 +6430,7 @@ WHERE session.id = $2
       AND message.role = 'user'
       AND message.message_kind != 'channel_command'
   )
-RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified
+RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified, runtime_override_id
 `
 
 type ReplaceImplicitChatSessionTitleParams struct {
@@ -6382,6 +6480,7 @@ func (q *Queries) ReplaceImplicitChatSessionTitle(ctx context.Context, arg Repla
 		&i.ChainRootSessionID,
 		&i.TaintIds,
 		&i.TaintVerified,
+		&i.RuntimeOverrideID,
 	)
 	return i, err
 }
@@ -6404,7 +6503,7 @@ SET continued_from_session_id = $2,
     last_read_at = $3::timestamptz - interval '1 microsecond',
     pinned_at = $4
 WHERE chat_session.id = $1
-RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified
+RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified, runtime_override_id
 `
 
 type SetChatContinuationSourceParams struct {
@@ -6461,6 +6560,7 @@ func (q *Queries) SetChatContinuationSource(ctx context.Context, arg SetChatCont
 		&i.ChainRootSessionID,
 		&i.TaintIds,
 		&i.TaintVerified,
+		&i.RuntimeOverrideID,
 	)
 	return i, err
 }
@@ -6486,7 +6586,7 @@ SET forked_from_session_id = $1,
     runtime_id = NULL,
     last_read_at = (SELECT max(m.created_at) FROM chat_message m WHERE m.chat_session_id = $6)
 WHERE chat_session.id = $6
-RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified
+RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified, runtime_override_id
 `
 
 type SetChatForkSourceParams struct {
@@ -6546,6 +6646,7 @@ func (q *Queries) SetChatForkSource(ctx context.Context, arg SetChatForkSourcePa
 		&i.ChainRootSessionID,
 		&i.TaintIds,
 		&i.TaintVerified,
+		&i.RuntimeOverrideID,
 	)
 	return i, err
 }
@@ -6643,7 +6744,7 @@ SET status = CASE WHEN $2::bool THEN 'archived' ELSE 'active' END,
     pinned_at = CASE WHEN $2::bool THEN NULL ELSE pinned_at END,
     updated_at = now()
 WHERE id = $1
-RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified
+RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified, runtime_override_id
 `
 
 type SetChatSessionArchivedParams struct {
@@ -6694,6 +6795,7 @@ func (q *Queries) SetChatSessionArchived(ctx context.Context, arg SetChatSession
 		&i.ChainRootSessionID,
 		&i.TaintIds,
 		&i.TaintVerified,
+		&i.RuntimeOverrideID,
 	)
 	return i, err
 }
@@ -6703,7 +6805,7 @@ UPDATE chat_session
 SET pinned_at = CASE WHEN $2::bool THEN COALESCE(pinned_at, now()) ELSE NULL END
 WHERE id = $1
   AND (NOT $2::bool OR status <> 'archived')
-RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified
+RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified, runtime_override_id
 `
 
 type SetChatSessionPinnedParams struct {
@@ -6756,6 +6858,63 @@ func (q *Queries) SetChatSessionPinned(ctx context.Context, arg SetChatSessionPi
 		&i.ChainRootSessionID,
 		&i.TaintIds,
 		&i.TaintVerified,
+		&i.RuntimeOverrideID,
+	)
+	return i, err
+}
+
+const setChatSessionRuntimeOverride = `-- name: SetChatSessionRuntimeOverride :one
+UPDATE chat_session SET runtime_override_id = $1
+WHERE id = $2
+RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified, runtime_override_id
+`
+
+type SetChatSessionRuntimeOverrideParams struct {
+	RuntimeOverrideID pgtype.UUID `json:"runtime_override_id"`
+	ID                pgtype.UUID `json:"id"`
+}
+
+// CHE-12133: points the session at another runtime (or back at the agent's with
+// NULL). Does not touch updated_at: it is not chat activity.
+func (q *Queries) SetChatSessionRuntimeOverride(ctx context.Context, arg SetChatSessionRuntimeOverrideParams) (ChatSession, error) {
+	row := q.db.QueryRow(ctx, setChatSessionRuntimeOverride, arg.RuntimeOverrideID, arg.ID)
+	var i ChatSession
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.AgentID,
+		&i.CreatorID,
+		&i.Title,
+		&i.SessionID,
+		&i.WorkDir,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.UnreadSince,
+		&i.RuntimeID,
+		&i.LastReadAt,
+		&i.IsAgentIntro,
+		&i.PinnedAt,
+		&i.ProjectID,
+		&i.ExplicitlyCreatedAt,
+		&i.ContinuedFromSessionID,
+		&i.ContinuedIntoSessionID,
+		&i.ChannelOriginAt,
+		&i.ForkedFromSessionID,
+		&i.ForkIdempotencyKey,
+		&i.ForkLastMessageID,
+		&i.ForkMessageCount,
+		&i.ForkSourceMessageID,
+		&i.TitleManuallySet,
+		&i.CompactionEpoch,
+		&i.PresetName,
+		&i.DecisionTopicID,
+		&i.SegmentFloorAt,
+		&i.SegmentFloorID,
+		&i.ChainRootSessionID,
+		&i.TaintIds,
+		&i.TaintVerified,
+		&i.RuntimeOverrideID,
 	)
 	return i, err
 }
@@ -6988,7 +7147,7 @@ const updateChatSessionProject = `-- name: UpdateChatSessionProject :one
 UPDATE chat_session
 SET project_id = $1
 WHERE id = $2 AND workspace_id = $3
-RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified
+RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified, runtime_override_id
 `
 
 type UpdateChatSessionProjectParams struct {
@@ -7037,6 +7196,7 @@ func (q *Queries) UpdateChatSessionProject(ctx context.Context, arg UpdateChatSe
 		&i.ChainRootSessionID,
 		&i.TaintIds,
 		&i.TaintVerified,
+		&i.RuntimeOverrideID,
 	)
 	return i, err
 }
@@ -7083,7 +7243,7 @@ func (q *Queries) UpdateChatSessionSession(ctx context.Context, arg UpdateChatSe
 const updateChatSessionTitle = `-- name: UpdateChatSessionTitle :one
 UPDATE chat_session SET title = $2, title_manually_set = true, updated_at = now()
 WHERE id = $1
-RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified
+RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified, runtime_override_id
 `
 
 type UpdateChatSessionTitleParams struct {
@@ -7129,6 +7289,7 @@ func (q *Queries) UpdateChatSessionTitle(ctx context.Context, arg UpdateChatSess
 		&i.ChainRootSessionID,
 		&i.TaintIds,
 		&i.TaintVerified,
+		&i.RuntimeOverrideID,
 	)
 	return i, err
 }
@@ -7136,7 +7297,7 @@ func (q *Queries) UpdateChatSessionTitle(ctx context.Context, arg UpdateChatSess
 const updateChatSessionTitleIfCurrent = `-- name: UpdateChatSessionTitleIfCurrent :one
 UPDATE chat_session SET title = $1, updated_at = now()
 WHERE id = $2 AND title = $3 AND NOT title_manually_set
-RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified
+RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified, runtime_override_id
 `
 
 type UpdateChatSessionTitleIfCurrentParams struct {
@@ -7191,6 +7352,7 @@ func (q *Queries) UpdateChatSessionTitleIfCurrent(ctx context.Context, arg Updat
 		&i.ChainRootSessionID,
 		&i.TaintIds,
 		&i.TaintVerified,
+		&i.RuntimeOverrideID,
 	)
 	return i, err
 }

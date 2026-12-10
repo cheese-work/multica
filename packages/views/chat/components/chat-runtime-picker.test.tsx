@@ -1,0 +1,91 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { I18nProvider } from "@multica/core/i18n/react";
+import type { AgentRuntime, ChatSession } from "@multica/core/types";
+import enChat from "../../locales/en/chat.json";
+import enCommon from "../../locales/en/common.json";
+
+const mutate = vi.hoisted(() => vi.fn());
+const listRuntimes = vi.hoisted(() => vi.fn());
+
+vi.mock("@multica/core/chat/mutations", () => ({
+  useSetChatSessionRuntime: () => ({ mutate }),
+}));
+vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws-1" }));
+vi.mock("@multica/core/api", () => ({ api: { listRuntimes } }));
+
+import { ChatRuntimePicker } from "./chat-runtime-picker";
+
+const rt = (id: string, name: string, status: "online" | "offline", provider = "claude") =>
+  ({ id, name, status, provider, custom_name: null }) as unknown as AgentRuntime;
+
+function session(overridden: boolean): ChatSession {
+  return {
+    id: "s-1", workspace_id: "ws-1", agent_id: "a-1", creator_id: "u-1", title: "t",
+    status: "active", has_unread: false, created_at: "", updated_at: "",
+    runtime_override_id: overridden ? "r-mbp" : null,
+    effective_runtime: {
+      id: overridden ? "r-mbp" : "r-home",
+      name: overridden ? "mbp-claude" : "home-claude",
+      host: overridden ? "MacBook" : "Server",
+      status: "online", provider: "claude", overridden,
+    },
+  };
+}
+
+function renderPicker(s: ChatSession) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={qc}>
+      <I18nProvider locale="en" resources={{ en: { chat: enChat, common: enCommon } }}>
+        <ChatRuntimePicker session={s} />
+      </I18nProvider>
+    </QueryClientProvider>,
+  );
+}
+
+afterEach(() => {
+  cleanup();
+  mutate.mockReset();
+  listRuntimes.mockReset();
+});
+
+describe("ChatRuntimePicker", () => {
+  it("renders nothing when the server reports no effective runtime", () => {
+    const s = { ...session(false), effective_runtime: undefined };
+    const { container } = renderPicker(s);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("shows the host and no override badge on the default runtime", () => {
+    listRuntimes.mockResolvedValue([]);
+    renderPicker(session(false));
+    expect(screen.getByRole("button", { name: "Runtime" })).toHaveTextContent("Server · home-claude");
+    expect(screen.queryByText("override")).not.toBeInTheDocument();
+  });
+
+  it("badges an override, lists same-provider runtimes, switches and resets", async () => {
+    listRuntimes.mockResolvedValue([
+      rt("r-home", "home-claude", "online"),
+      rt("r-mbp", "mbp-claude", "online"),
+      rt("r-off", "off-claude", "offline"),
+      rt("r-codex", "x99-codex", "online", "codex"),
+    ]);
+    renderPicker(session(true));
+    expect(screen.getByRole("button", { name: "Runtime" })).toHaveTextContent("MacBook · mbp-claude");
+    expect(screen.getByText("override")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Runtime" }));
+    expect(await screen.findByRole("menuitem", { name: /home-claude/ })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /x99-codex/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /off-claude/ })).toHaveAttribute("aria-disabled", "true");
+
+    fireEvent.click(screen.getByRole("menuitem", { name: /home-claude/ }));
+    expect(mutate).toHaveBeenCalledWith({ sessionId: "s-1", runtimeId: "r-home" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Runtime" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Reset to default" }));
+    expect(mutate).toHaveBeenLastCalledWith({ sessionId: "s-1", runtimeId: null });
+  });
+});

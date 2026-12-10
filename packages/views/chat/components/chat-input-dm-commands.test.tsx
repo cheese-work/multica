@@ -194,4 +194,19 @@ describe("ChatInput DM commands", () => {
       enChat.input.placeholder_archived_send,
     );
   });
+
+  // /runtime is answered by the server (like /preset): the composer must pass
+  // every form through as an ordinary message, not intercept or drop it.
+  it.each(["/runtime mbp", "/runtime reset", "/runtime default", "/runtime", "/runtime x99"])(
+    "sends %s to the server untouched",
+    async (text) => {
+      const { editor, onSend } = renderInput();
+      await type(editor, text);
+
+      fireEvent.click(screen.getByRole("button", { name: /Send/ }));
+
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(onSend.mock.calls[0]![0]).toBe(text);
+    },
+  );
 });

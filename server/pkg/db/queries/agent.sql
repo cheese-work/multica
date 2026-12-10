@@ -778,7 +778,7 @@ INSERT INTO agent_task_queue (
     channel_context_revision, handoff_note, workflow_step, purpose, trigger_kind, source_chat_session_id, id
 )
 SELECT
-    p.agent_id, COALESCE(a.runtime_id, p.runtime_id), p.issue_id, p.chat_session_id, p.autopilot_run_id,
+    p.agent_id, chat_task_effective_runtime(COALESCE(a.runtime_id, p.runtime_id), p.runtime_id, p.chat_session_id), p.issue_id, p.chat_session_id, p.autopilot_run_id,
     p.doc_id, p.doc_thread_id, p.doc_comment_id,
     CASE WHEN sqlc.narg(fire_at)::timestamptz IS NOT NULL THEN 'deferred' ELSE 'queued' END,
     CASE WHEN p.chat_session_id IS NOT NULL THEN GREATEST(p.priority, 3) ELSE p.priority END,
@@ -794,7 +794,7 @@ SELECT
     CASE WHEN p.failure_reason IS NOT DISTINCT FROM 'codex_semantic_inactivity'
               OR p.error ILIKE '%failed to create unified exec process%'
               OR p.error ILIKE '%failed to record rollout items: thread % not found%'
-              OR COALESCE(a.runtime_id, p.runtime_id) IS DISTINCT FROM p.runtime_id THEN NULL
+              OR chat_task_effective_runtime(COALESCE(a.runtime_id, p.runtime_id), p.runtime_id, p.chat_session_id) IS DISTINCT FROM p.runtime_id THEN NULL
          ELSE p.session_id END,
     p.work_dir,
     p.attempt + 1, COALESCE(sqlc.narg(max_attempts)::int, p.max_attempts), p.id,
@@ -1218,7 +1218,8 @@ WHERE id = (
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
             -- A task's persisted runtime is not authority after an agent rebind.
-            AND a.runtime_id = atq.runtime_id
+            -- A chat session switched to another runtime (CHE-12133) is the one exception.
+            AND chat_task_runtime_authorized(atq.runtime_id, a.runtime_id, atq.chat_session_id)
             -- Scheduling pause: neither the agent nor its workspace is paused.
             AND a.scheduling_paused_at IS NULL
             AND NOT EXISTS (
@@ -1453,7 +1454,7 @@ WITH enqueue_agent AS MATERIALIZED (
 ), upd AS (
 UPDATE agent_task_queue AS task
 SET status = 'queued',
-    runtime_id = COALESCE(enqueue_agent.runtime_id, task.runtime_id),
+    runtime_id = chat_task_effective_runtime(COALESCE(enqueue_agent.runtime_id, task.runtime_id), task.runtime_id, task.chat_session_id),
     dispatched_at = NULL,
     first_dispatched_at = NULL,
     preset_name = NULL, preset_source = NULL, preset_skips = NULL,
@@ -1524,7 +1525,7 @@ WHERE id = (
           FROM agent a
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
-            AND a.runtime_id = atq.runtime_id
+            AND chat_task_runtime_authorized(atq.runtime_id, a.runtime_id, atq.chat_session_id)
             AND (
                 r.visibility = 'public'
                 OR (
@@ -1592,7 +1593,7 @@ WITH candidates AS MATERIALIZED (
           FROM agent a
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
-            AND a.runtime_id = atq.runtime_id
+            AND chat_task_runtime_authorized(atq.runtime_id, a.runtime_id, atq.chat_session_id)
             AND (
                 r.visibility = 'public'
                 OR (
@@ -1668,7 +1669,7 @@ WITH candidates AS MATERIALIZED (
           FROM agent a
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
-            AND a.runtime_id = atq.runtime_id
+            AND chat_task_runtime_authorized(atq.runtime_id, a.runtime_id, atq.chat_session_id)
             AND (
                 r.visibility = 'public'
                 OR (
@@ -3836,7 +3837,7 @@ WHERE atq.runtime_id = @runtime_id
       FROM agent a
       JOIN agent_runtime r ON r.id = atq.runtime_id
       WHERE a.id = atq.agent_id
-        AND a.runtime_id = atq.runtime_id
+        AND chat_task_runtime_authorized(atq.runtime_id, a.runtime_id, atq.chat_session_id)
         -- Scheduling pause: neither the agent nor its workspace is paused.
         AND a.scheduling_paused_at IS NULL
         AND NOT EXISTS (
@@ -3976,7 +3977,7 @@ WHERE atq.runtime_id = ANY(@runtime_ids::uuid[])
       FROM agent a
       JOIN agent_runtime r ON r.id = atq.runtime_id
       WHERE a.id = atq.agent_id
-        AND a.runtime_id = atq.runtime_id
+        AND chat_task_runtime_authorized(atq.runtime_id, a.runtime_id, atq.chat_session_id)
         -- Scheduling pause: neither the agent nor its workspace is paused.
         AND a.scheduling_paused_at IS NULL
         AND NOT EXISTS (

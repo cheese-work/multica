@@ -2877,7 +2877,7 @@ func (h *Handler) finalizeClaimDelivery(
 		if aerr != nil {
 			return fmt.Errorf("re-read agent for delivery authorization: %w", aerr)
 		}
-		if agent.RuntimeID != task.RuntimeID {
+		if agent.RuntimeID != task.RuntimeID && !h.chatTaskRuntimeOverridden(ctx, qtx, *task) {
 			return &service.ClaimDeliveryAuthzError{
 				Reason: "error_agent_runtime_changed",
 				Detail: "agent runtime changed before delivery",
@@ -3466,7 +3466,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	// changing task state, but Agent mutations do not stay locked through HTTP
 	// response assembly. Recheck the freshly loaded Agent here so a rebind or
 	// owner change that committed after the claim cannot reach the daemon.
-	if agent.RuntimeID != task.RuntimeID {
+	if agent.RuntimeID != task.RuntimeID && !h.chatTaskRuntimeOverridden(r.Context(), h.Queries, *task) {
 		slog.Warn("daemon claim: agent runtime changed before delivery; refusing dispatch",
 			"task_id", uuidToString(task.ID),
 			"agent_id", uuidToString(task.AgentID),
@@ -8904,4 +8904,16 @@ func (h *Handler) resolveClaimHarnessProfile(ctx context.Context, agent db.Agent
 		return "", fmt.Errorf("load workspace for harness profile: %w", err)
 	}
 	return service.ResolveHarnessProfile(ws.Settings, agent.RuntimeConfig), nil
+}
+
+// chatTaskRuntimeOverridden reports whether a chat task runs on a runtime other
+// than its agent's because the session was switched there (CHE-12133). The
+// claim's delivery gates compare agent.runtime_id with task.runtime_id; this is
+// the one sanctioned difference.
+func (h *Handler) chatTaskRuntimeOverridden(ctx context.Context, q *db.Queries, task db.AgentTaskQueue) bool {
+	if !task.ChatSessionID.Valid {
+		return false
+	}
+	cs, err := q.GetChatSession(ctx, task.ChatSessionID)
+	return err == nil && cs.RuntimeOverrideID.Valid && cs.RuntimeOverrideID == task.RuntimeID
 }

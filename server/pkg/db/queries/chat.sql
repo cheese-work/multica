@@ -1804,10 +1804,11 @@ WHERE id = $1 AND chat_session_id = $2 AND role = 'assistant' AND task_id IS NUL
 -- attribution provenance is stamped so this path is not a NULL-source enqueue
 -- bypass (MUL-4302 §2).
 WITH enqueue_agent AS MATERIALIZED (
-    SELECT a.id, COALESCE(a.runtime_id, sqlc.narg(runtime_id)::uuid) AS runtime_id
+    -- CHE-12133: the passed runtime wins only when the session was switched to it.
+    SELECT a.id, chat_task_effective_runtime(COALESCE(a.runtime_id, sqlc.narg(runtime_id)::uuid), sqlc.narg(runtime_id)::uuid, sqlc.narg(chat_session_id)::uuid) AS runtime_id
     FROM agent a
     WHERE a.id = sqlc.arg(agent_id)
-      AND lock_task_owner_rows(a.id, NULL, COALESCE(a.runtime_id, sqlc.narg(runtime_id)::uuid))
+      AND lock_task_owner_rows(a.id, NULL, chat_task_effective_runtime(COALESCE(a.runtime_id, sqlc.narg(runtime_id)::uuid), sqlc.narg(runtime_id)::uuid, sqlc.narg(chat_session_id)::uuid))
     FOR KEY SHARE OF a
 )
 INSERT INTO agent_task_queue (
@@ -2730,3 +2731,38 @@ SELECT * FROM chat_message
 WHERE chat_session_id = $1 AND message_kind = 'compaction_summary'
 ORDER BY created_at DESC, id DESC
 LIMIT 1;
+
+-- name: SetChatSessionRuntimeOverride :one
+-- CHE-12133: points the session at another runtime (or back at the agent's with
+-- NULL). Does not touch updated_at: it is not chat activity.
+UPDATE chat_session SET runtime_override_id = sqlc.narg('runtime_override_id')
+WHERE id = @id
+RETURNING *;
+
+-- name: AgentHasChatRuntimeOverrideOnRuntime :one
+-- CHE-12133: true when one of the agent's queued chat tasks is bound to this
+-- runtime by its session's override. The claim's runtime fence uses it to let
+-- a poll from a runtime that is not the agent's binding through.
+SELECT EXISTS (
+    SELECT 1 FROM agent_task_queue atq
+    JOIN chat_session cs ON cs.id = atq.chat_session_id
+    WHERE atq.agent_id = @agent_id
+      AND atq.runtime_id = @runtime_id
+      AND atq.status = 'queued'
+      AND cs.runtime_override_id = @runtime_id
+) AS has_override;
+
+-- name: ListChatSessionEffectiveRuntimes :many
+-- CHE-12133: where each session's next turn runs, COALESCE(runtime_override_id,
+-- agent.runtime_id), for the chat header's runtime pill.
+SELECT cs.id AS chat_session_id,
+       r.id AS runtime_id,
+       COALESCE(r.custom_name, r.name)::text AS name,
+       r.device_info::text AS host,
+       r.status::text AS status,
+       r.provider::text AS provider,
+       (cs.runtime_override_id IS NOT NULL)::bool AS overridden
+FROM chat_session cs
+JOIN agent a ON a.id = cs.agent_id
+JOIN agent_runtime r ON r.id = COALESCE(cs.runtime_override_id, a.runtime_id)
+WHERE cs.id = ANY(@ids::uuid[]);

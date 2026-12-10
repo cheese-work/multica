@@ -284,6 +284,10 @@ func (h *Handler) ListChatSessions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to load chat compaction state")
 		return
 	}
+	if err := h.hydrateChatSessionRuntime(r.Context(), resp); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load chat runtime")
+		return
+	}
 	if err := h.hydrateChatSessionAttention(r.Context(), resp, parseUUID(workspaceID), parseUUID(userID)); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load chat attention")
 		return
@@ -452,6 +456,10 @@ func (h *Handler) GetChatSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.hydrateChatSessionCompacting(r.Context(), responses); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load chat compaction state")
+		return
+	}
+	if err := h.hydrateChatSessionRuntime(r.Context(), responses); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load chat runtime")
 		return
 	}
 	writeJSON(w, http.StatusOK, responses[0])
@@ -1181,6 +1189,15 @@ func (h *Handler) SendChatMessage(w http.ResponseWriter, r *http.Request) {
 	}) {
 		return
 	}
+	// /runtime (CHE-12133): per-session runtime override, same gate as /preset.
+	if arg, isRuntime := parseRuntimeCommand(req.Content); isRuntime {
+		if len(attachmentIDs) > 0 || decisionRequestID.Valid {
+			writeError(w, http.StatusBadRequest, "/runtime cannot carry attachments or a decision reply")
+			return
+		}
+		h.runRuntimeCommand(w, r, session, agent, workspaceID, userID, arg)
+		return
+	}
 	// /preset needs the same permission as any send, so it comes after the gate.
 	if arg, isPreset := parsePresetCommand(req.Content); isPreset {
 		if len(attachmentIDs) > 0 || decisionRequestID.Valid {
@@ -1245,6 +1262,7 @@ func (h *Handler) SendChatMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		var refusal decisionIntentRefusal
+		var runtimeUnavailable *service.ChatRuntimeUnavailableError
 		if errors.As(err, &refusal) {
 			writeDecisionError(w, err, "decision reply")
 			return
@@ -1260,6 +1278,8 @@ func (h *Handler) SendChatMessage(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "chat agent is archived")
 		case errors.Is(err, service.ErrChatTaskAgentNoRuntime):
 			writeError(w, http.StatusConflict, "chat agent has no runtime")
+		case errors.As(err, &runtimeUnavailable):
+			writeJSON(w, http.StatusConflict, map[string]string{"error": runtimeUnavailable.Error(), "code": "chat_runtime_offline", "reason_code": "chat_runtime_offline"})
 		case errors.Is(err, service.ErrChatAskNotOpen):
 			writeError(w, http.StatusBadRequest, "ask_ids must be your open asks in this chat")
 		case errors.Is(err, service.ErrChatCompacting):
@@ -2559,6 +2579,11 @@ type ChatSessionResponse struct {
 	// PresetName is the DM's explicit preset choice: null = inherit, "base" or
 	// a preset name = chosen.
 	PresetName *string `json:"preset_name"`
+	// RuntimeOverrideID is the runtime this DM was switched to with /runtime
+	// (CHE-12133); null = the agent's own. EffectiveRuntime is where the next
+	// turn runs either way. Both are filled by hydrateChatSessionRuntime.
+	RuntimeOverrideID *string               `json:"runtime_override_id"`
+	EffectiveRuntime  *ChatEffectiveRuntime `json:"effective_runtime"`
 	// ChannelSource is present only for Chats created from an external channel.
 	// IsCurrentChannelRoute distinguishes the active route generation from an
 	// older Chat that remains readable and writable in Multica.

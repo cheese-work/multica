@@ -50,6 +50,7 @@ import { useNavigation } from "../../navigation";
 import { useT } from "../../i18n";
 import { ChatContextMeter } from "./chat-context-meter";
 import { ChatPresetPicker } from "./chat-preset-picker";
+import { ChatRuntimePicker } from "./chat-runtime-picker";
 import { OpenDecisionsBadge } from "./open-decisions-badge";
 import { TooltipHint } from "@multica/ui/components/common/tooltip-hint";
 import { ChatWakeupHeaderButton, useChatWakeups } from "./chat-wakeups";
@@ -309,6 +310,8 @@ export function ChatSessionHeader({
                 lastTurnTokens={lastTurnTokens}
               />
             )}
+
+            {isArchived ? null : <ChatRuntimePicker session={session} />}
 
             {isArchived || !agent || !onSetPreset ? null : (
               <ChatPresetPicker

@@ -392,6 +392,12 @@
       "label": "Preset",
       "inherit": "Inherit",
       "base": "Base"
+    },
+    "runtime": {
+      "label": "Entorno de ejecución",
+      "override": "anulado",
+      "offline": "sin conexión",
+      "reset": "Restablecer al predeterminado"
     }
   },
   "decision_banner": {

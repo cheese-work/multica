@@ -942,6 +942,7 @@ type ChatSession struct {
 	ChainRootSessionID     pgtype.UUID        `json:"chain_root_session_id"`
 	TaintIds               []string           `json:"taint_ids"`
 	TaintVerified          bool               `json:"taint_verified"`
+	RuntimeOverrideID      pgtype.UUID        `json:"runtime_override_id"`
 }
 
 type ChatSubmissionReceipt struct {

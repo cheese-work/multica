@@ -464,6 +464,12 @@
       "label": "プリセット",
       "inherit": "継承",
       "base": "ベース"
+    },
+    "runtime": {
+      "label": "ランタイム",
+      "override": "上書き",
+      "offline": "オフライン",
+      "reset": "デフォルトに戻す"
     }
   },
   "annotations": {

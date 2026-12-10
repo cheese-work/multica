@@ -224,6 +224,7 @@ export {
 } from "./attachment-url";
 export type {
   ChatSession,
+  ChatEffectiveRuntime,
   ChatAttentionView,
   ChatAttentionBatch,
   ChatStaleLevel,

@@ -1,0 +1,79 @@
+"use client";
+
+import { useQuery } from "@tanstack/react-query";
+import { Server } from "@multica/ui/icons";
+import { Badge } from "@multica/ui/components/ui/badge";
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+} from "@multica/ui/components/ui/dropdown-menu";
+import { useSetChatSessionRuntime } from "@multica/core/chat/mutations";
+import { runtimeListOptions } from "@multica/core/runtimes/queries";
+import { useWorkspaceId } from "@multica/core/hooks";
+import type { ChatSession } from "@multica/core/types";
+import { useT } from "../../i18n";
+
+/**
+ * Header pill for the chat's runtime (CHE-12133): shows where sends go, flags
+ * an override, and lists the other runtimes of the same provider. Nothing is
+ * hardcoded — the choices are the workspace's live runtimes. It renders only
+ * when the server reports `effective_runtime`, so older servers show nothing.
+ */
+export function ChatRuntimePicker({ session }: { session: ChatSession }) {
+  if (!session.effective_runtime) return null;
+  return <RuntimePill session={session} />;
+}
+
+function RuntimePill({ session }: { session: ChatSession }) {
+  const { t } = useT("chat");
+  const wsId = useWorkspaceId();
+  const effective = session.effective_runtime!;
+  const overridden = effective.overridden;
+  const setRuntime = useSetChatSessionRuntime();
+  const { data: runtimes = [] } = useQuery(runtimeListOptions(wsId));
+  const choices = runtimes.filter((r) => r.provider === effective.provider);
+  const label = effective.host ? `${effective.host} · ${effective.name}` : effective.name;
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        aria-label={t(($) => $.header.runtime.label)}
+        className="inline-flex max-w-48 items-center gap-1.5 rounded-md border px-2 py-1 text-xs text-muted-foreground hover:bg-accent"
+      >
+        <Server className="h-3.5 w-3.5 shrink-0" />
+        <span className="truncate">{label}</span>
+        {overridden ? (
+          <Badge variant="secondary" className="px-1 py-0 text-[10px]">
+            {t(($) => $.header.runtime.override)}
+          </Badge>
+        ) : null}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        {choices.map((r) => (
+          <DropdownMenuItem
+            key={r.id}
+            disabled={r.status !== "online" && r.id !== effective.id}
+            onClick={() => setRuntime.mutate({ sessionId: session.id, runtimeId: r.id })}
+          >
+            <span className="truncate">{r.custom_name || r.name}</span>
+            {r.status !== "online" ? (
+              <span className="ml-2 text-xs text-muted-foreground">{t(($) => $.header.runtime.offline)}</span>
+            ) : null}
+            {r.id === effective.id ? <span className="ml-2 text-xs">✓</span> : null}
+          </DropdownMenuItem>
+        ))}
+        {overridden ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => setRuntime.mutate({ sessionId: session.id, runtimeId: null })}>
+              {t(($) => $.header.runtime.reset)}
+            </DropdownMenuItem>
+          </>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
