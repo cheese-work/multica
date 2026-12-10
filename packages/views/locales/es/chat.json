@@ -457,6 +457,13 @@
       "paused_parked": "Paused / Parked",
       "all": "All"
     },
+    "source": {
+      "label": "Origen de la decisión",
+      "human": "Humano / CHE-584",
+      "leader": "Delegado al líder",
+      "empty": "Ninguna solicitud delegada al líder.",
+      "handled_by": "Lo gestiona {{name}}"
+    },
     "archive": {
       "button": "Archive stale cards",
       "title": "Archive stale cards?",

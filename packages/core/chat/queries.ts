@@ -144,6 +144,15 @@ export function openDecisionRequestsOptions(wsId: string, scope: OpenDecisionSco
   });
 }
 
+export function delegatedDecisionsOptions(wsId: string) {
+  return queryOptions({
+    queryKey: [...chatKeys.openDecisions(wsId), "delegated"] as const,
+    queryFn: () => api.listDelegatedDecisions(),
+    staleTime: Infinity,
+    enabled: !!wsId,
+  });
+}
+
 export function openDecisionCountsOptions(wsId: string) {
   return queryOptions({
     queryKey: [...chatKeys.openDecisions(wsId), "counts"] as const,

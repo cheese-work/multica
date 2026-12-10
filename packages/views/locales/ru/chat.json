@@ -489,6 +489,13 @@
       "paused_parked": "Paused / Parked",
       "all": "All"
     },
+    "source": {
+      "label": "Источник решения",
+      "human": "Человек / CHE-584",
+      "leader": "Передано лидеру",
+      "empty": "Лидеру ничего не передано.",
+      "handled_by": "Обрабатывает {{name}}"
+    },
     "archive": {
       "button": "Archive stale cards",
       "title": "Archive stale cards?",
