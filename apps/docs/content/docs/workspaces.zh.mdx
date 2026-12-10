@@ -157,6 +157,8 @@ PASS 所指 head 的 PR 仍未合并时，如果该步骤有到 `done` 的 `pr.m
 
 工作区设置 `reversible_ask_guard`（默认 `off`，可选 `warn`、`block`）针对智能体发出的、类别为 `reversible` 的普通决策请求：智能体请求人批准本可自行决定并执行的工作。`warn` 只记录日志，`block` 以 `422` 拒绝。操作、提案和批量请求不受影响。改回 `off` 即可还原，不涉及数据变更。同一设置也适用于智能体在 `blocked` 或 `need_decision` 状态的议题上，对成员评论的普通回复，这类回复无需决策请求即可向该成员提问：`warn` 只记录日志，`block` 以 `422` 拒绝。顶层评论、对智能体的回复、提及智能体或小队的评论、带 `--notify-only` 的评论和决策请求不受影响。
 
+当决策请求要求人把 `release/*` 集成分支合并到默认分支，而该事项已有关联 PR 合并进同一个 `release/*` 分支时，请求会被以 `400`（`release_integration_merge_ask`）拒绝：该 PR 的工作已经落地，发布切分是发布事项上的另一项决策。没有 PR 合并进该分支的事项的请求，以及其他所有请求，不受影响。没有对应设置；拒绝依据卡片文本和事项的关联 PR 判定。
+
 工作区设置 `owner_script_guard`（`off`、`warn`、`block`；未设置时为 `warn`）适用于智能体的决策请求、操作请求和 `multica decision ask` 卡片：所有者不读 shell，所以卡片要求人运行命令就是请求本身的缺陷。八条规则（R1 至 R8，规则集版本 1）读取卡片文字及其步骤：shell 代码围栏、围栏或行内代码中的命令、`human_steps` 命令、脚本附件，以及紧邻命令或紧跟在已被标记的消息之后的运行提示词（如 “run”“paste”）。`warn` 照常送达并记录命中。`block` 以 `422` 拒绝，指出命中的规则和字段，并建议改用 `multica config propose`、`multica decision propose <type>` 或申请机器人权限。`off` 不做检查。每次检查写入一条事件，即一行 `owner_script_guard` 活动记录：卡片送达时与卡片在同一事务中，被拒绝时单独提交。事件包含 ID、结果、`delivered`、`rule_hits`、命令的带密钥哈希（`cmd_hmacs`）和 `retry_of`，不含消息文本。议题时间线不显示这些行。改回 `warn` 或 `off` 即可还原，不涉及数据变更。
 
 工作区设置 `waiting_audience_guard`（默认 `off`，可选 `warn`、`block`）针对智能体在 `in_review`、`blocked` 或 `need_decision` 状态的事项上发表的评论。这类评论必须指明受众：成员提及、`notify_only`、决策评论、`ask`（下一个行动的成员）或 `no_ask`。提及智能体或小队，或回复智能体的评论，也算有受众。只读取这些类型化字段和链接，不读取评论文本。`warn` 记录一次命中并正常发布评论；`block` 记录命中并以 `422` 拒绝评论。聊天通道的运行只会警告。改回 `off` 即可还原，不涉及数据变更。
