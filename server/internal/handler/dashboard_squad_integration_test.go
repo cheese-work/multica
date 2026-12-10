@@ -521,7 +521,9 @@ func TestSquadInheritanceAndDaemonClaimSafety(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnqueueTaskForIssue(direct human reply): %v", err)
 	}
-	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, uuidToString(directReplyTask.ID)) })
+	t.Cleanup(func() {
+		testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, uuidToString(directReplyTask.ID))
+	})
 	if directReplyTask.UsageSquadID.Valid || directReplyTask.SquadID.Valid {
 		t.Fatalf("human reply on agent-assigned squad sub-issue must be standalone, got usage_squad=%q squad=%q",
 			uuidToString(directReplyTask.UsageSquadID), uuidToString(directReplyTask.SquadID))
@@ -566,7 +568,9 @@ func TestSquadInheritanceAndDaemonClaimSafety(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnqueueTaskForMention(standalone->leader): %v", err)
 	}
-	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, uuidToString(standaloneToLeaderTask.ID)) })
+	t.Cleanup(func() {
+		testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, uuidToString(standaloneToLeaderTask.ID))
+	})
 	if standaloneToLeaderTask.UsageSquadID.Valid || standaloneToLeaderTask.SquadID.Valid {
 		t.Fatalf("handoff from standalone run on agent-assigned sub-issue must stay standalone, got usage_squad=%q squad=%q",
 			uuidToString(standaloneToLeaderTask.UsageSquadID), uuidToString(standaloneToLeaderTask.SquadID))
@@ -590,7 +594,9 @@ func TestSquadInheritanceAndDaemonClaimSafety(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnqueueTaskForIssueByActor(child): %v", err)
 	}
-	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, uuidToString(manualAssignTask.ID)) })
+	t.Cleanup(func() {
+		testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, uuidToString(manualAssignTask.ID))
+	})
 	if manualAssignTask.UsageSquadID.Valid || manualAssignTask.SquadID.Valid {
 		t.Fatalf("manual human assign on agent-assigned squad sub-issue must be standalone, got usage_squad=%q squad=%q",
 			uuidToString(manualAssignTask.UsageSquadID), uuidToString(manualAssignTask.SquadID))
@@ -604,7 +610,9 @@ func TestSquadInheritanceAndDaemonClaimSafety(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnqueueTaskForSquadLeader(child): %v", err)
 	}
-	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, uuidToString(explicitLeaderTask.ID)) })
+	t.Cleanup(func() {
+		testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, uuidToString(explicitLeaderTask.ID))
+	})
 	if uuidToString(explicitLeaderTask.UsageSquadID) != squadID || uuidToString(explicitLeaderTask.SquadID) != squadID {
 		t.Fatalf("explicit @squad on agent-assigned sub-issue got usage_squad=%q squad=%q, want %q",
 			uuidToString(explicitLeaderTask.UsageSquadID), uuidToString(explicitLeaderTask.SquadID), squadID)
@@ -617,12 +625,16 @@ func TestSquadInheritanceAndDaemonClaimSafety(t *testing.T) {
 	`, testWorkspaceID, childIssueID, leaderID, uuidToString(explicitLeaderTask.ID)).Scan(&leaderOnChildCommentID); err != nil {
 		t.Fatalf("create leader delegation comment on child: %v", err)
 	}
-	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM comment WHERE id = $1`, leaderOnChildCommentID) })
+	t.Cleanup(func() {
+		testPool.Exec(context.Background(), `DELETE FROM comment WHERE id = $1`, leaderOnChildCommentID)
+	})
 	leaderDelegatedOnChild, err := testHandler.TaskService.EnqueueTaskForMention(ctx, childIssue, parseUUID(memberID), parseUUID(leaderOnChildCommentID), service.OriginNamed)
 	if err != nil {
 		t.Fatalf("EnqueueTaskForMention(leader->member on child): %v", err)
 	}
-	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, uuidToString(leaderDelegatedOnChild.ID)) })
+	t.Cleanup(func() {
+		testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, uuidToString(leaderDelegatedOnChild.ID))
+	})
 	if uuidToString(leaderDelegatedOnChild.UsageSquadID) != squadID {
 		t.Fatalf("leader delegation on agent-assigned sub-issue usage_squad_id = %q, want %q",
 			uuidToString(leaderDelegatedOnChild.UsageSquadID), squadID)

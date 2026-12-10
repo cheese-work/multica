@@ -307,7 +307,7 @@ function DecisionAnswerForm({
       {tooLong && <p role="alert" className="text-caption text-destructive">{t(($) => $.decision.answer_too_long)}</p>}
       <div className="flex flex-wrap items-center gap-2">
         <Button type="submit" size="sm" disabled={decide ? (mode === "" ? !canSubmit : !decideReady) : !canSend} className="disabled:opacity-70 max-sm:h-11">
-          {answer.isPending && <Loader2 className="size-4 animate-spin" aria-hidden />}
+          {answer.isPending && <Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden />}
           {mode === "approve" && <KeyRound className="size-4" aria-hidden />}
           {decide
             ? t(($) => (mode === "approve" ? $.decision.send_approve : mode === "reject" ? $.decision.send_reject : $.decision.send_discuss), { shortcut: sendShortcut })

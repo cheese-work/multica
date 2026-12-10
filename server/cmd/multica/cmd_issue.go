@@ -1778,6 +1778,7 @@ func loadPinnedComments(ctx context.Context, client *cli.APIClient, issueID stri
 	}
 	return pinned, true
 }
+
 // childStage extracts the integer stage from a child issue response map.
 // Returns ok=false when the child is unstaged (stage null/absent).
 func childStage(m map[string]any) (int, bool) {

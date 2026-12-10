@@ -125,7 +125,7 @@ func (s *mcodeSupplementSession) send(ctx context.Context, text string) error {
 		// message, which is the turn-ended case rather than a rejection.
 		var rpcErr *acpRPCError
 		if errors.As(err, &rpcErr) && rpcErr.Code == -32602 {
-			return fmt.Errorf("mcode: %w (%v)", ErrSupplementTurnEnded, err)
+			return fmt.Errorf("mcode: %w (%w)", ErrSupplementTurnEnded, err)
 		}
 		return fmt.Errorf("mcode/session/steer failed: %w", err)
 	}
@@ -404,9 +404,6 @@ func (b *mcodeBackend) Execute(ctx context.Context, prompt string, opts ExecOpti
 					// The member picked this model, so name it and say how to
 					// recover rather than surfacing a raw RPC error.
 					finalError = fmt.Sprintf("mcode rejected model %q: %v; pick another model or clear it to use the CLI default", opts.Model, err)
-				}
-				if setupFailureWithholdsSessionID(opts) {
-					sessionID = ""
 				}
 				resCh <- Result{Status: finalStatus, Error: finalError, DurationMs: time.Since(startTime).Milliseconds()}
 				return

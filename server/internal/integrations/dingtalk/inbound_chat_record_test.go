@@ -74,10 +74,10 @@ func TestRenderDingTalkChatRecord_CapsEntries(t *testing.T) {
 }
 
 func TestMatchChatRecordSenders(t *testing.T) {
-	rich := func(sender string) chatRecordEntry { return chatRecordEntry{SenderId: sender, MsgType: "richText"} }
+	rich := func(sender string) chatRecordEntry { return chatRecordEntry{SenderID: sender, MsgType: "richText"} }
 	text := func(sender, content string) chatRecordEntry {
 		raw, _ := json.Marshal(content)
-		return chatRecordEntry{SenderId: sender, MsgType: "text", Content: raw}
+		return chatRecordEntry{SenderID: sender, MsgType: "text", Content: raw}
 	}
 	for _, tc := range []struct {
 		name    string

@@ -219,7 +219,22 @@ func (f *cardFlattener) markdown(content string) string {
 			return ast.WalkSkipChildren, nil
 		}
 		out.Write(source[last:pos])
-		out.WriteString(f.image(key, string(goldmarkutil.UnescapePunctuations(image.Text(source)))))
+		var alt strings.Builder
+		_ = ast.Walk(image, func(child ast.Node, entering bool) (ast.WalkStatus, error) {
+			if entering {
+				switch value := child.(type) {
+				case *ast.Text:
+					alt.Write(value.Value(source))
+					if value.SoftLineBreak() {
+						alt.WriteByte('\n')
+					}
+				case *ast.String:
+					alt.Write(value.Value)
+				}
+			}
+			return ast.WalkContinue, nil
+		})
+		out.WriteString(f.image(key, string(goldmarkutil.UnescapePunctuations([]byte(alt.String())))))
 		last = end
 		return ast.WalkSkipChildren, nil
 	})

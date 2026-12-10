@@ -1155,7 +1155,7 @@ function InlineEditPopover({
               {t(($) => $.name_editor.cancel)}
             </Button>
             <Button size="sm" onClick={() => void commit()} disabled={saving || draft === value}>
-              {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : t(($) => $.name_editor.save)}
+              {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" /> : t(($) => $.name_editor.save)}
             </Button>
           </div>
         </div>
@@ -1497,7 +1497,7 @@ function SquadDescriptionEditorBody({
       <DialogFooter>
         <Button variant="ghost" size="sm" onClick={() => { discard(); onClose(); }} disabled={saving}>{t(($) => $.description_dialog.cancel)}</Button>
         <Button size="sm" onClick={() => void commit()} disabled={saving || !dirty}>
-          {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : t(($) => $.description_dialog.save)}
+          {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" /> : t(($) => $.description_dialog.save)}
         </Button>
       </DialogFooter>
     </>

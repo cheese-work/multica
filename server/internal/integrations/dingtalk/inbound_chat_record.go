@@ -23,7 +23,7 @@ type chatRecordContent struct {
 // name. DingTalk erases standalone pictures, voice messages, videos and files
 // to {"msgType":"unknownMsgType"}.
 type chatRecordEntry struct {
-	SenderId string            `json:"senderId"`
+	SenderID string            `json:"senderId"`
 	MsgType  string            `json:"msgType"`
 	Content  json.RawMessage   `json:"content"`
 	RichText []json.RawMessage `json:"richText"`
@@ -138,15 +138,15 @@ func matchChatRecordSenders(entries []chatRecordEntry, summary []string) []strin
 		}
 		next++
 		names[i] = dingTalkPlainLabel(name)
-		if entry.SenderId != "" {
-			if _, seen := bySender[entry.SenderId]; !seen {
-				bySender[entry.SenderId] = names[i]
+		if entry.SenderID != "" {
+			if _, seen := bySender[entry.SenderID]; !seen {
+				bySender[entry.SenderID] = names[i]
 			}
 		}
 	}
 	for i, entry := range entries {
-		if names[i] == "" && entry.SenderId != "" {
-			names[i] = bySender[entry.SenderId]
+		if names[i] == "" && entry.SenderID != "" {
+			names[i] = bySender[entry.SenderID]
 		}
 	}
 	return names

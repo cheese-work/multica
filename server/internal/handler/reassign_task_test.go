@@ -74,7 +74,9 @@ func TestReassignTaskByUser_CommentTriggeredPreservesPlanAndAssignee(t *testing.
 	var resp ReassignTaskResponse
 	testutil.Call(t, testHandler.ReassignTaskByUser, withChatTestWorkspaceCtx(t, reassignTaskRequest(testUserID, sourceTaskID, targetAgentID))).
 		Want(http.StatusOK).JSON(&resp)
-	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, resp.Task.ID) })
+	t.Cleanup(func() {
+		testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, resp.Task.ID)
+	})
 
 	if resp.Coalesced {
 		t.Fatalf("expected fresh replacement task, got coalesced=true")
@@ -137,7 +139,9 @@ func TestReassignTaskByUser_DirectAssignUpdatesAssigneeAndStripsSquad(t *testing
 	var resp ReassignTaskResponse
 	testutil.Call(t, testHandler.ReassignTaskByUser, withChatTestWorkspaceCtx(t, reassignTaskRequest(testUserID, sourceTaskID, targetAgentID))).
 		Want(http.StatusOK).JSON(&resp)
-	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, resp.Task.ID) })
+	t.Cleanup(func() {
+		testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, resp.Task.ID)
+	})
 
 	if !resp.AssigneeUpdated {
 		t.Fatalf("expected direct-assign reassign to update issue assignee")

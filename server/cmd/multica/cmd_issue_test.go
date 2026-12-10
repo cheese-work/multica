@@ -4153,6 +4153,7 @@ func TestRunIssueGetIncludesPinnedComments(t *testing.T) {
 		}
 	})
 }
+
 // TestRunIssueCommentListFlagGuards locks the CLI-side flag combination
 // matrix. Three behaviours matter here:
 //

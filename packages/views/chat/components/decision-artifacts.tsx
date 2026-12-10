@@ -91,7 +91,7 @@ function PreviewView({ artifact }: { artifact: DecisionArtifact }) {
   if (preview.isPending) {
     return (
       <div role="status" aria-label={t(($) => $.decision.artifacts.loading_preview)} className="flex items-center gap-2 text-caption text-muted-foreground">
-        <Loader2 className="size-4 animate-spin" aria-hidden />
+        <Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden />
         {t(($) => $.decision.artifacts.loading_preview)}
       </div>
     );
