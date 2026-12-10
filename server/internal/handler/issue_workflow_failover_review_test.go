@@ -301,6 +301,10 @@ func TestWorkflowFailoverAuthorActorCannotInvokeRoutedAgentKeepsOriginal(t *test
 	if _, _, id := issueStatusAndAssignee(t, ctl); id != c.googleAuthor {
 		t.Fatalf("control: owner actor got assignee %s, want routed google author %s", id, c.googleAuthor)
 	}
+	// The agent stays otherwise eligible: its runtime is public, so the
+	// selector's owner/runtime filters admit it. Only the caller (a non-owner
+	// member) may not invoke this private agent.
+	dbfx.Exec(t, `UPDATE agent_runtime SET visibility = 'public' WHERE id = $1`, agentRuntime(t, c.googleAuthor))
 	dbfx.Exec(t, `UPDATE agent SET owner_id = $2 WHERE id = $1`, c.googleAuthor, ownerID)
 	issueID := todoIssue(t, c, "fix(router): author actor access")
 	updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)

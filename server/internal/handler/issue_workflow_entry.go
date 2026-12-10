@@ -387,7 +387,7 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 		assignee.ID = final
 	}
 	if step.Handler.Type == issueworkflow.HandlerAuthor && caller.handoffAssignee == nil && assignee.Type == issueworkflow.HandlerAgent {
-		final, err := h.failoverAuthorFinal(ctx, q, prev, entering, assignee.ID)
+		final, err := h.failoverAuthorFinal(ctx, q, prev, entering, assignee.ID, caller)
 		if err != nil {
 			return nil, err
 		}
@@ -1024,6 +1024,9 @@ func writeIssueWorkflowError(ctx context.Context, w http.ResponseWriter, err err
 type workflowCaller struct {
 	run   *db.AgentTaskQueue
 	agent bool
+	// actorType, actorID and originator name who makes the call, so a failover
+	// route never picks an agent that caller may not invoke (CHE-11538).
+	actorType, actorID, originator string
 	// findings come with a reviewer's verdict (CHE-3243).
 	findings []ReviewFinding
 	// handoffAssignee is the assignee this move names for its handoff, in

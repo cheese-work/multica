@@ -90,19 +90,22 @@ func (h *Handler) failoverReviewerFinal(ctx context.Context, q *db.Queries, work
 // failoverAuthorFinal applies the workflow_failover route of the final
 // automatic author through the shared selector (CHE-11538). Without a healthy
 // route member the original stays, as in baseline. Behind the internal seam.
-func (h *Handler) failoverAuthorFinal(ctx context.Context, q *db.Queries, issue db.Issue, step string, original pgtype.UUID) (pgtype.UUID, error) {
+func (h *Handler) failoverAuthorFinal(ctx context.Context, q *db.Queries, issue db.Issue, step string, original pgtype.UUID, caller workflowCaller) (pgtype.UUID, error) {
 	if !h.workflowFailoverFinalDecision || !original.Valid {
 		return original, nil
 	}
 	dec, err := service.SelectWorkflowFailover(ctx, q, service.FailoverSelectInput{
-		WorkspaceID:    issue.WorkspaceID,
-		IssueID:        issue.ID,
-		ProjectID:      issue.ProjectID,
-		ParentID:       issue.ParentIssueID,
-		Title:          issue.Title,
-		Step:           step,
-		PrimaryAgentID: original,
-		AccountableID:  original,
+		WorkspaceID:      issue.WorkspaceID,
+		IssueID:          issue.ID,
+		ProjectID:        issue.ProjectID,
+		ParentID:         issue.ParentIssueID,
+		Title:            issue.Title,
+		Step:             step,
+		PrimaryAgentID:   original,
+		AccountableID:    original,
+		ActorType:        caller.actorType,
+		ActorID:          caller.actorID,
+		OriginatorUserID: caller.originator,
 	})
 	if err != nil {
 		return original, err
