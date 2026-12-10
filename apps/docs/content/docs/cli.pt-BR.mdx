@@ -79,6 +79,16 @@ multica login --token
 
 O comando solicita que você cole o token no terminal, mantendo o valor completo fora do histórico do shell.
 
+Para criar um token para um script ou job de CI, execute `multica auth token create`. Ele grava o token bruto somente no arquivo indicado por `--out` (modo 0600; um arquivo existente nunca é sobrescrito) e imprime apenas o id, o prefixo, os escopos e a expiração:
+
+```bash
+multica auth token create --name ci-read --scope issues:read --expires-in-days 90 --out ./ci-read.token
+multica auth token list
+multica auth token revoke <id>
+```
+
+Repita `--scope` para conceder vários escopos; sem `--scope`, o token tem todos os direitos da sua conta. `--expires-in-days` deve ser 1 ou mais, então este comando nunca cria um token sem expiração. `list` mostra id, nome, prefixo, escopos, expiração e último uso de cada token. `revoke` vale imediatamente. Esses comandos agem na conta do `--profile` ativo e ficam indisponíveis dentro de uma tarefa de agente.
+
 ## Escolhendo um espaço de trabalho
 
 Liste espaços de trabalho e troque o padrão:
@@ -431,7 +441,7 @@ multica autopilot trigger-update <autopilot-id> <trigger-id> --clear-event-filte
 | `env` | Iniciar, parar e listar os ambientes declarados por um repositório (apenas dentro de execuções de agente) |
 | `attachment` | Enviar ou baixar anexos |
 | `user profile` | Visualizar ou atualizar o perfil do usuário atual |
-| `auth`, `login`, `setup` | Fazer login, conferir status de autenticação e inicializar uma conexão |
+| `auth`, `login`, `setup` | Fazer login, conferir status de autenticação, criar, listar e revogar tokens de acesso pessoal (`auth token`) e inicializar uma conexão |
 | `config` | Visualizar ou editar a configuração local do perfil atual da CLI |
 | `update`, `version` | Atualizar a CLI ou imprimir a versão |
 
@@ -602,6 +612,7 @@ Migração da análise em CSV: substitua `--attachment a,b` por `--attachment a 
 | Comando | Subcomando | Finalidade | Principais flags |
 | --- | --- | --- | --- |
 | `auth` | `status` / `logout` | Verificar status de autenticação; `logout` remove apenas o token salvo localmente e não o revoga no servidor | |
+| | `token create` / `token list` / `token revoke <id>` | Criar um token de acesso pessoal e gravá-lo em um arquivo 0600 (nunca impresso), listar seus tokens ou revogar um; indisponível dentro de uma tarefa de agente | `create`: `--name`, `--scope` (repetível), `--expires-in-days` (1 ou mais, padrão 90), `--out` (obrigatório; o arquivo não pode existir) |
 | `user` | `profile get/update` | Ver ou atualizar o perfil do usuário atual | |
 | `login` | — | Fazer login pelo navegador e configurar todos os espaços de trabalho automaticamente | `--token` (solicita interativamente no terminal quando passado sem valor) |
 | `setup` | `cloud` (padrão), `self-host` | Salvar o endereço do servidor, concluir login e iniciar o daemon | `self-host`: `--server-url`, `--app-url`, `--port`, `--frontend-port` |

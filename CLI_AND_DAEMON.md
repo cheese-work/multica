@@ -210,6 +210,25 @@ multica auth logout
 
 Removes the stored authentication token.
 
+### Personal Access Tokens
+
+```bash
+multica auth token create --name ci-read --scope issues:read --expires-in-days 90 --out ./ci-read.token
+multica auth token list
+multica auth token revoke <id>
+```
+
+`create` writes the raw token only to the file named by `--out`. The file is created with mode `0600`, an existing file is never overwritten, and the token is never printed to the terminal. The command prints the token id, prefix, scopes and expiry.
+
+| Flag | Meaning |
+| --- | --- |
+| `--name` | Token name (required) |
+| `--scope` | Scope to grant, for example `issues:read`; repeat for several. With no `--scope` the token has the full rights of the account |
+| `--expires-in-days` | Days until expiry. Must be 1 or more (default 90); this command never creates a non-expiring token |
+| `--out` | File for the raw token (required; must not exist) |
+
+`list` shows each token's id, name, prefix, scopes, expiry and last use. `revoke <id>` takes effect immediately. These commands act on the account of the active `--profile` and are not available inside a daemon-managed task.
+
 ## Agent Daemon
 
 The daemon is the local agent runtime. It detects available AI CLIs on your machine, registers them with the Multica server, and executes tasks when agents are assigned work.

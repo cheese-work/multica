@@ -305,6 +305,7 @@ that is running you. If the work seems to need one, report it and stop.
 | Command | What it does |
 |---|---|
 | `multica login`, `multica auth status`, `multica auth logout` | Human sign-in and credential state |
+| `multica auth token create`, `multica auth token list`, `multica auth token revoke` | Mint, list and revoke the signed-in human's personal access tokens; `create` writes the raw token only to a 0600 `--out` file. Refused inside a task |
 | `multica setup cloud`, `multica setup self-host` | First-time bootstrap of the CLI profile |
 | `multica config show`, `multica config set` | Local CLI profile values, not workspace state |
 | `multica runtime profile set-sandbox`, `show-sandbox`, `clear-sandbox` | Local per-profile sandbox mode (`audit` or `on`), requires daemon restart |

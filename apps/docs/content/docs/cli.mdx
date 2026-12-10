@@ -79,6 +79,16 @@ multica login --token
 
 The command prompts you to paste the token in the terminal, keeping the full value out of shell history.
 
+To create a token for a script or CI job, run `multica auth token create`. It writes the raw token to the file you name with `--out` (mode 0600; an existing file is never overwritten) and prints only the id, prefix, scopes and expiry:
+
+```bash
+multica auth token create --name ci-read --scope issues:read --expires-in-days 90 --out ./ci-read.token
+multica auth token list
+multica auth token revoke <id>
+```
+
+Repeat `--scope` to grant several scopes; without `--scope` the token has the full rights of your account. `--expires-in-days` must be 1 or more, so this command never creates a non-expiring token. `list` shows each token's id, name, prefix, scopes, expiry and last use. `revoke` takes effect immediately. These commands act on the account of the active `--profile` and are unavailable inside an agent task.
+
 ## Choosing a workspace
 
 List workspaces and switch the default:
@@ -675,7 +685,7 @@ The server returns the gateway URL from `MULTICA_BROWSER_GATEWAY_URLS`, a JSON o
 | `env` | Start, stop, and list the environments a repository declares (inside agent runs only) |
 | `attachment` | Upload or download attachments |
 | `user profile` | View or update the current user's profile |
-| `auth`, `login`, `setup` | Log in, check auth status, and initialize a connection |
+| `auth`, `login`, `setup` | Log in, check auth status, create, list and revoke personal access tokens (`auth token`), and initialize a connection |
 | `config` | View or edit the current CLI profile's local configuration |
 | `update`, `version` | Update the CLI or print the version |
 | `guard` | Check agent tool calls against the workspace policy |
@@ -1026,6 +1036,7 @@ Migration from CSV parsing: replace `--attachment a,b` with `--attachment a --at
 | Command | Subcommand | Purpose | Key flags |
 | --- | --- | --- | --- |
 | `auth` | `status` / `logout` | Check auth status; `logout` only deletes the locally saved token and does not revoke it on the server | |
+| | `token create` / `token list` / `token revoke <id>` | Create a personal access token and write it to a 0600 file (never printed), list your tokens, or revoke one; not available inside an agent task | `create`: `--name`, `--scope` (repeatable), `--expires-in-days` (1 or more, default 90), `--out` (required; must not exist) |
 | `user` | `profile get/update` | View or update the current user's profile | |
 | `login` | — | Sign in via the browser and configure all workspaces automatically | `--token` (prompts interactively in the terminal when passed without a value) |
 | `setup` | `cloud` (default), `self-host` | Save the server address, complete sign-in, and start the daemon | `self-host`: `--server-url`, `--app-url`, `--port`, `--frontend-port` |
