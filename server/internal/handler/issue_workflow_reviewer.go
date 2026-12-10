@@ -86,6 +86,9 @@ type reviewerGuard struct {
 	authorIDs    map[string]bool
 	authorValues []string
 	evidence     map[string][]string
+	// issueID and snapshot feed the failover selector's evidence check.
+	issueID  pgtype.UUID
+	snapshot *service.ExternalPREvidenceSnapshot
 }
 
 func (g *reviewerGuard) refusal(reason string) *ReviewIndependenceError {
@@ -129,6 +132,7 @@ func (h *Handler) loadReviewerGuardWithCaller(ctx context.Context, q *db.Queries
 	}
 	rv := service.ReviewValuesFromSettings(ws.Settings)
 	var commits []reviewindependence.PRCommit
+	var snapshot *service.ExternalPREvidenceSnapshot
 	if caller.prSnapshotOnly {
 		if err := service.ValidatePRHeadBindingsLocked(ctx, q, issue.WorkspaceID, issueID, caller.prSnapshot); err != nil {
 			if errors.Is(err, service.ErrExternalEvidenceMissing) || errors.Is(err, service.ErrExternalEvidenceChanged) {
@@ -137,6 +141,7 @@ func (h *Handler) loadReviewerGuardWithCaller(ctx context.Context, q *db.Queries
 			return nil, err
 		}
 		commits = caller.prSnapshot.Commits
+		snapshot = caller.prSnapshot
 	} else {
 		snap := caller.prSnapshot
 		if snap == nil {
@@ -149,12 +154,13 @@ func (h *Handler) loadReviewerGuardWithCaller(ctx context.Context, q *db.Queries
 			}
 		}
 		commits = snap.Commits
+		snapshot = snap
 	}
 	set, err := rv.IssueAuthorSet(ctx, q, issueID, commits)
 	if err != nil {
 		return nil, err
 	}
-	g := &reviewerGuard{values: rv, authorIDs: set.AgentIDs, authorValues: set.Values, evidence: map[string][]string{}}
+	g := &reviewerGuard{values: rv, authorIDs: set.AgentIDs, authorValues: set.Values, evidence: map[string][]string{}, issueID: issueID, snapshot: snapshot}
 	for value, evidence := range set.Evidence {
 		for _, e := range evidence {
 			addEvidence(g.evidence, value, e)
