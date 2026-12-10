@@ -288,6 +288,49 @@ with m.marker_transaction(pathlib.Path(sys.argv[2])):
         self.assertEqual(outputs, {})
         self.assertEqual(self.read_disk(), old)
 
+    def test_baseline_skip_workflow_restores_only_its_own_armed_token(self):
+        workflow = yaml.safe_load(WORKFLOW.read_text())
+        steps = workflow["jobs"]["deploy"]["steps"]
+        restore = next(step for step in steps if step.get("name") == "Restore C00 deploy marker on baseline skip")
+        self.assertEqual(restore["env"]["MARKER_EXPECT"], "${{ steps.marker.outputs.marker }}")
+        self.assertEqual(restore["run"], "python3 .cd-control/deploy/cd/deploy-marker.py restore --if-matches")
+        expression = restore["if"].replace("success()", "True").replace("&&", " and ")
+        expression = expression.replace("steps.deploy.outputs.decision", "decision")
+        expression = expression.replace("steps.marker.outputs.marker", "token")
+        expression = expression.replace("startsWith(", "starts_with(")
+        (self.dir / ".cd-control").symlink_to(ROOT, target_is_directory=True)
+        for case in ("own", "foreign", "suspended", "denied"):
+            with self.subTest(case=case):
+                if case == "denied":
+                    self.seed(f"suspended:{'a' * 32}:100:{SHA1}:recovery")
+                else:
+                    self.seed(f"clear:{'a' * 32}:restore")
+                code, marker_outputs, text = self.run_cli("predeploy", env_overrides={"EVENT_NAME": "schedule"})
+                self.assertEqual(code, 0, text)
+                token = marker_outputs["marker"]
+                if case == "foreign":
+                    self.seed(f"armed:{'b' * 32}:102:{SHA2}")
+                elif case == "suspended":
+                    self.seed(f"suspended:{'c' * 32}:102:{SHA2}:recovery")
+                before = self.read_disk()
+                condition = eval(expression, {"__builtins__": {}}, {
+                    "decision": "skip", "token": token,
+                    "starts_with": lambda value, prefix: value.startswith(prefix),
+                })
+                self.assertEqual(condition, case != "denied")
+                if condition:
+                    env = {**os.environ, "C00_STATE_DIR": str(self.state_dir),
+                           "MARKER_EXPECT": token, "GITHUB_OUTPUT": str(self.output)}
+                    self.output.write_text("")
+                    result = subprocess.run(["/bin/bash", "-c", restore["run"]], cwd=self.dir,
+                                            env=env, text=True, capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("restored=" + ("true" if case == "own" else "false"), self.output.read_text())
+                if case == "own":
+                    self.assertRegex(self.read_disk(), r"^clear:[0-9a-f]{32}:restore$")
+                else:
+                    self.assertEqual(self.read_disk(), before)
+
     def test_kind_of_matches_exact_shapes_only(self):
         m = load_module()
         nonce = "f" * 32
