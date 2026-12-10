@@ -169,6 +169,7 @@ func unparkIssueAfterDecision(ctx context.Context, queries *db.Queries, issue db
 			if issue, err = queries.UpdateIssue(ctx, db.UpdateIssueParams{
 				ID: issue.ID, Status: pgtype.Text{String: target, Valid: true},
 				AssigneeType: pgtype.Text{String: issueworkflow.HandlerAgent, Valid: true}, AssigneeID: engineer,
+				PreserveProject: pgtype.Bool{Bool: true, Valid: true},
 			}); err != nil {
 				return previous, nil, err
 			}
