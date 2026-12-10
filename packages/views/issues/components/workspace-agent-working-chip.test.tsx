@@ -312,6 +312,22 @@ describe("WorkingAgentsHoverContent breakdown", () => {
     expect(screen.getByText("×1")).toBeTruthy();
   });
 
+  it("falls back to the runtime name when the host is unknown", () => {
+    renderWithI18n(
+      <WorkingAgentsHoverContent
+        agents={[
+          {
+            id: "agent-1",
+            running_task_count: 1,
+            breakdown: [entry({ host_name: "  ", runtime_name: " rt-a ", model: "  " })],
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("rt-a · — · default")).toBeTruthy();
+  });
+
   it("shows a dash for fields the server could not resolve", () => {
     renderWithI18n(
       <WorkingAgentsHoverContent
@@ -319,7 +335,7 @@ describe("WorkingAgentsHoverContent breakdown", () => {
           {
             id: "agent-1",
             running_task_count: 1,
-            breakdown: [entry({ host_name: "", model: "  " })],
+            breakdown: [entry({ host_name: "", runtime_name: " ", model: "  " })],
           },
         ]}
       />,

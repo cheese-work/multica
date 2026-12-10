@@ -120,3 +120,82 @@ func TestIssueTableWorkingAgentsFacetBreakdown(t *testing.T) {
 		t.Errorf("workspace count = %d, want 5", got)
 	}
 }
+
+// CHE-12151. The breakdown must never carry a tuple the count excludes: DM
+// (chat session), autopilot and issue-less runs are not surface work, and an
+// agent the viewer may not see is absent from the facet, breakdown included.
+func TestIssueTableWorkingAgentsFacetBreakdownExcludesHiddenWork(t *testing.T) {
+	projectID := dbfx.Project(t, "breakdown hidden project")
+	issueID := dbfx.Issue(t, "breakdown hidden issue", testutil.Cols{"project_id": projectID})
+	rt := dbfx.Runtime(t, "breakdown-hidden-rt", testutil.Cols{"device_info": "host-a"})
+	memberID := dbfx.User(t, "breakdown member", "breakdown-member@multica.test")
+	dbfx.Member(t, testWorkspaceID, memberID, "member")
+	ownedID := dbfx.Agent(t, "breakdown owned agent", "", testutil.Cols{"owner_id": memberID})
+	privateID := dbfx.Agent(t, "breakdown private agent", "")
+
+	runningOn := func(agent, issue string, over testutil.Cols) {
+		t.Helper()
+		cols := testutil.Cols{"runtime_id": rt, "issue_id": issue, "status": "running", "claimed_model": "model-x"}
+		for k, v := range over {
+			cols[k] = v
+		}
+		dbfx.Task(t, agent, cols)
+	}
+	// One counted run on a project issue.
+	runningOn(ownedID, issueID, nil)
+	// A DM run for the same agent: chat tasks have no issue and one active
+	// task per chat session.
+	chatID := dbfx.ChatSession(t, ownedID)
+	dbfx.Task(t, ownedID, testutil.Cols{
+		"runtime_id": rt, "status": "running", "chat_session_id": chatID,
+		"claimed_model": "model-dm", "preset_name": "dm-preset",
+	})
+	// An autopilot run and a run with no issue.
+	autopilotID := insertListTestAutopilot(t, ownedID, "breakdown-hidden-autopilot")
+	runID := dbfx.Insert(t, "autopilot_run", testutil.Cols{
+		"autopilot_id": autopilotID, "source": "manual", "status": "running",
+	})
+	dbfx.Task(t, ownedID, testutil.Cols{
+		"runtime_id": rt, "status": "running", "autopilot_run_id": runID,
+		"claimed_model": "model-autopilot", "preset_name": "autopilot-preset",
+	})
+	dbfx.Task(t, ownedID, testutil.Cols{
+		"runtime_id": rt, "status": "running",
+		"claimed_model": "model-no-issue", "preset_name": "no-issue-preset",
+	})
+	// An agent the member may not see, running on the very same issue.
+	runningOn(privateID, issueID, testutil.Cols{"claimed_model": "model-private"})
+
+	scope := map[string]any{"kind": "project", "project_id": projectID}
+	req := workingAgentsFacetRequest(scope, nil)
+	req.Header.Set("X-User-ID", memberID)
+	values := workingAgentsFacetValues(t, req)
+
+	if _, leaked := values[privateID]; leaked {
+		t.Errorf("agent hidden from the member appeared in the facet: %+v", values[privateID])
+	}
+	got, ok := values[ownedID]
+	if !ok {
+		t.Fatalf("owned agent missing from facet: %+v", values)
+	}
+	want := []issueTableWorkingAgentBreakdown{
+		{HostName: "host-a", RuntimeName: "breakdown-hidden-rt", Model: "model-x", PresetName: "default", Count: 1},
+	}
+	if got.Count != 1 || !reflect.DeepEqual(got.Breakdown, want) {
+		t.Errorf("owned agent: count = %d, breakdown = %+v; want count 1, breakdown %+v (DM, autopilot and issue-less runs excluded)", got.Count, got.Breakdown, want)
+	}
+
+	// The workspace owner sees the private agent, still without any DM tuple.
+	ownerValues := workingAgentsFacetValues(t, workingAgentsFacetRequest(scope, nil))
+	if _, ok := ownerValues[privateID]; !ok {
+		t.Errorf("workspace owner should see the private agent: %+v", ownerValues)
+	}
+	for _, v := range ownerValues {
+		for _, entry := range v.Breakdown {
+			switch entry.Model {
+			case "model-dm", "model-autopilot", "model-no-issue":
+				t.Errorf("excluded run leaked into the breakdown: %+v", entry)
+			}
+		}
+	}
+}

@@ -51,7 +51,9 @@ export function WorkingAgentBreakdownLines({
   return (
     <div className="flex flex-col gap-0.5 pl-7" data-testid="working-agent-breakdown">
       {breakdown.map((entry) => {
-        const host = orUnknown(entry.host_name);
+        // Host falls back to the runtime's name before giving up: a runtime
+        // without device info is still a place the run executes.
+        const host = orUnknown(entry.host_name.trim() || entry.runtime_name.trim());
         const model = orUnknown(entry.model);
         const preset = orUnknown(entry.preset_name);
         const title = t(($) => $.agent_activity.breakdown_title, {
