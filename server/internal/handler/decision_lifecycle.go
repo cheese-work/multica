@@ -244,8 +244,15 @@ func decisionCancelNoteRequests(ctx context.Context, queries *db.Queries, reason
 // (CHE-12195). Expiry is not an answer, but the owner must not stay parked on a
 // card nobody will answer. A request bound to a wait episode is resumed by the
 // episode's own close, so it gets no second wake.
+//
+// A card that expires on a paused or parked issue stays expired: no wake, so the
+// owner does not ask the same question again on a project nobody is working.
 func (handler *Handler) wakeOwnerOnExpiry(ctx context.Context, queries *db.Queries, request db.DecisionRequest, cancelCommentID pgtype.UUID) error {
-	_, err := queries.GetBindingDecisionWait(ctx, db.GetBindingDecisionWaitParams{WorkspaceID: request.WorkspaceID, RequestID: request.ID})
+	inactive, err := queries.IsDecisionIssueInactive(ctx, db.IsDecisionIssueInactiveParams{WorkspaceID: request.WorkspaceID, IssueID: request.IssueID})
+	if err != nil || inactive {
+		return err
+	}
+	_, err = queries.GetBindingDecisionWait(ctx, db.GetBindingDecisionWaitParams{WorkspaceID: request.WorkspaceID, RequestID: request.ID})
 	if err == nil {
 		return nil
 	}

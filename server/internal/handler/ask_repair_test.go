@@ -388,6 +388,19 @@ func TestAskRepairMessageNamesClass(t *testing.T) {
 	}
 }
 
+// TestAskRepairMessageOmitsPlaceholderPerson: an event without a member gives a
+// command with no --for and no placeholder, since the server picks the person.
+func TestAskRepairMessageOmitsPlaceholderPerson(t *testing.T) {
+	issue := db.Issue{ID: parseUUID(uuid.NewString())}
+	if message := askRepairMessage(db.AskGuardEvent{ID: parseUUID(uuid.NewString())}, issue); strings.Contains(message, "--for") || strings.Contains(message, "<person") {
+		t.Fatalf("run message names a person it does not have:\n%s", message)
+	}
+	member := uuid.NewString()
+	if message := askRepairMessage(db.AskGuardEvent{ID: parseUUID(uuid.NewString()), MemberID: parseUUID(member)}, issue); !strings.Contains(message, "--for "+member) {
+		t.Fatalf("run message lacks the named person:\n%s", message)
+	}
+}
+
 // TestAskRepairDoesNotUseReviewException: the producing agent is the reviewer of
 // an in_review issue whose budget is spent and whose head is unreviewed. A repair
 // is not a review, so the budget refuses it and no head admission is consumed.
