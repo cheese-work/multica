@@ -131,7 +131,10 @@ type decisionRequestResult struct {
 	BackingLane bool
 	Warnings    []string
 	Replayed    bool
-	Action      *db.DecisionAction
+	// ServedByOpenCard marks a replay of another run's open card for the same
+	// scope: --recovers clears its event against that card.
+	ServedByOpenCard bool
+	Action           *db.DecisionAction
 	// PingItem is set only when the ping was recorded inside the request
 	// transaction (single-call path); PingRecorded distinguishes "recorded,
 	// no item for a departed recipient" from "not yet recorded".
@@ -158,6 +161,9 @@ func (handler *Handler) createDecisionRequest(request *http.Request, issue db.Is
 		return result, err
 	}
 	taskID, _ := util.ParseUUID(request.Header.Get("X-Task-ID")) // createDecisionRequestOnce already required it
+	if result.ServedByOpenCard {
+		return result, serveAskGuardEventByOpenCard(request.Context(), handler.Queries, issue, input.Recovers, result.Request.HumanUserID, taskID)
+	}
 	return result, clearAskGuardEvent(request.Context(), handler.Queries, issue, input.Recovers, result.Request.HumanUserID, result.Request.ID, taskID)
 }
 
@@ -551,6 +557,9 @@ func (handler *Handler) createDecisionRequestTx(request *http.Request, issue db.
 		return empty, err
 	}
 	scopeKey := effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed)
+	if open, err := requireNoDuplicateOpenDecision(ctx, queries, issue, input.EscalationClass, scopeKey, located.AgentID, session.CreatorID, input.Batch.batchID(), input.Recovers); err != nil || open.Request.ID.Valid {
+		return open, err
+	}
 	if err := requireNoDuplicateParentDecision(ctx, queries, issue, input.EscalationClass, scopeKey); err != nil {
 		return empty, err
 	}
@@ -961,10 +970,17 @@ func (handler *Handler) singleCallDecisionIn(request *http.Request, queries *db.
 	authorityStatus := http.StatusConflict
 	if input.Proposal != nil {
 		authorityStatus = http.StatusForbidden // D3's guard owns the re-ask rule
-	} else if err := requireNoRecentReask(ctx, queries, issue, agentID, input.HumanUserID, input.askIdentity()); err != nil {
-		return empty, err
-	} else if err := requireNoDuplicateParentDecision(ctx, queries, issue, input.EscalationClass, effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed)); err != nil {
-		return empty, err
+	} else {
+		if err := requireNoRecentReask(ctx, queries, issue, agentID, input.HumanUserID, input.askIdentity()); err != nil {
+			return empty, err
+		}
+		scopeKey := effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed)
+		if open, err := requireNoDuplicateOpenDecision(ctx, queries, issue, input.EscalationClass, scopeKey, agentID, input.HumanUserID, input.Batch.batchID(), input.Recovers); err != nil || open.Request.ID.Valid {
+			return open, err
+		}
+		if err := requireNoDuplicateParentDecision(ctx, queries, issue, input.EscalationClass, scopeKey); err != nil {
+			return empty, err
+		}
 	}
 	if err := handler.checkDecisionTarget(request, queries, issue, agent, input.HumanUserID); err != nil {
 		return empty, err

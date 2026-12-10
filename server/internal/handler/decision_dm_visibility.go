@@ -17,7 +17,10 @@ import (
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
-const duplicateParentDecisionCode = "duplicate_parent_decision"
+const (
+	duplicateParentDecisionCode = "duplicate_parent_decision"
+	duplicateOpenDecisionCode   = "duplicate_open_decision"
+)
 
 // effectiveDecisionScopeKey resolves the normalized dedup scope key for a
 // decision request: an explicit scope_key if provided, otherwise the canonical
@@ -61,6 +64,40 @@ func storedDecisionScopeKey(row db.DecisionRequest) string {
 		return ""
 	}
 	return key
+}
+
+// requireNoDuplicateOpenDecision stops a second agent from opening a card the
+// issue already has open: same escalation class and scope key, whatever the
+// prose. The asking agent's own cards are left to requireNoRecentReask, which
+// owns the re-ask window. Cards of the request's own batch are siblings, not
+// duplicates. A request that recovers an ask guard event of the card's person
+// is answered with that card, so the event clears and no second card exists;
+// any other request is refused naming the card.
+func requireNoDuplicateOpenDecision(ctx context.Context, queries *db.Queries, issue db.Issue, escalationClass, scopeKey string, agentID, humanID, batchID, recovers pgtype.UUID) (decisionRequestResult, error) {
+	if scopeKey == "" {
+		return decisionRequestResult{}, nil
+	}
+	openCards, err := queries.ListOpenDecisionRequestsByIssueAndClass(ctx, db.ListOpenDecisionRequestsByIssueAndClassParams{
+		WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, EscalationClass: escalationClass,
+	})
+	if err != nil {
+		return decisionRequestResult{}, err
+	}
+	for _, open := range openCards {
+		if open.AskingAgentID == agentID || storedDecisionScopeKey(open) != scopeKey || batchID.Valid && open.BatchID == batchID {
+			continue
+		}
+		if recovers.Valid && open.HumanUserID == humanID {
+			return decisionRequestResult{Request: open, Replayed: true, ServedByOpenCard: true}, nil
+		}
+		return decisionRequestResult{}, decisionCodedRefusal{
+			status: http.StatusConflict,
+			code:   duplicateOpenDecisionCode,
+			message: fmt.Sprintf("this issue already has an open %s decision card (%s) for the same scope; wait on that card instead of opening a duplicate",
+				escalationClass, uuidToString(open.ID)),
+		}
+	}
+	return decisionRequestResult{}, nil
 }
 
 // requireNoDuplicateParentDecision refuses opening a decision card on a child
