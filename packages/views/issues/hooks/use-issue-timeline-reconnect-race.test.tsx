@@ -26,6 +26,7 @@ vi.mock("@multica/core/issues/mutations", () => ({
   useUpdateComment: () => ({ mutateAsync: vi.fn(), mutate: vi.fn(), isPending: false }),
   useDeleteComment: () => ({ mutateAsync: vi.fn(), mutate: vi.fn(), isPending: false }),
   useResolveComment: () => ({ mutateAsync: vi.fn(), mutate: vi.fn(), isPending: false }),
+  usePinComment: () => ({ mutateAsync: vi.fn(), mutate: vi.fn(), isPending: false }),
   useToggleCommentReaction: () => ({ mutateAsync: vi.fn(), mutate: vi.fn(), isPending: false }),
 }));
 
