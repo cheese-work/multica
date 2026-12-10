@@ -1,1 +1,0 @@
-DROP INDEX CONCURRENTLY IF EXISTS idx_issue_pr_event_next_turn_pending;
