@@ -79,6 +79,16 @@ multica login --token
 
 このコマンドはターミナル上でトークンの貼り付けを促すため、完全な値が shell history に残りません。
 
+スクリプトや CI ジョブ用のトークンを作成するには、`multica auth token create` を実行します。生のトークンは `--out` で指定したファイルにだけ書き込まれ（権限 0600、既存のファイルは上書きしません）、ターミナルには id、プレフィックス、スコープ、有効期限だけが表示されます:
+
+```bash
+multica auth token create --name ci-read --scope issues:read --expires-in-days 90 --out ./ci-read.token
+multica auth token list
+multica auth token revoke <id>
+```
+
+`--scope` を繰り返すと複数のスコープを付与できます。`--scope` を指定しない場合、トークンはアカウントのすべての権限を持ちます。`--expires-in-days` は 1 以上でなければならないため、このコマンドは無期限のトークンを作成しません。`list` は各トークンの id、名前、プレフィックス、スコープ、有効期限、最終使用日時を表示します。`revoke` はすぐに有効になります。これらのコマンドは現在の `--profile` のアカウントに対して動作し、エージェントのタスク内では使えません。
+
 ## ワークスペースを選ぶ
 
 ワークスペースを一覧し、デフォルトを切り替えます:
@@ -640,7 +650,7 @@ multica browser status <lease-id>
 | `env` | リポジトリが宣言した環境の起動・停止・一覧（エージェントの実行の中でのみ） |
 | `attachment` | 添付ファイルのアップロードとダウンロード |
 | `user profile` | 現在のユーザーのプロフィールを表示・更新 |
-| `auth`、`login`、`setup` | サインイン、認証状態の確認、接続の初期化 |
+| `auth`、`login`、`setup` | サインイン、認証状態の確認、個人アクセストークンの作成・一覧・失効（`auth token`）、接続の初期化 |
 | `config` | 現在の CLI プロファイルのローカル設定を表示・編集 |
 | `update`、`version` | CLI の更新とバージョンの表示 |
 | `guard` | エージェントのツール呼び出しをワークスペースのポリシーで検査 |
@@ -859,6 +869,7 @@ CSV 形式からの移行: 2 つのファイルを添付する場合は `--attac
 | コマンド | サブコマンド | 用途 | 主なフラグ |
 | --- | --- | --- | --- |
 | `auth` | `status` / `logout` | 認証状態を確認。`logout` はローカルに保存されたトークンを削除するだけで、サーバー側のトークンは失効させません | |
+| | `token create` / `token list` / `token revoke <id>` | 個人アクセストークンを作成して権限 0600 のファイルに書き込む（画面には表示しない）、トークンを一覧表示する、または失効させる。エージェントのタスク内では使えない | `create`: `--name`、`--scope`（複数指定可）、`--expires-in-days`（1 以上、既定 90）、`--out`（必須、ファイルが存在しないこと） |
 | `user` | `profile get/update` | 現在のユーザーのプロフィールを表示・更新 | |
 | `login` | — | ブラウザでサインインし、すべてのワークスペースを自動設定 | `--token`（値なしで渡すとターミナルで対話的に入力） |
 | `setup` | `cloud`（デフォルト）、`self-host` | サーバーアドレスを保存し、サインインを完了してデーモンを起動 | `self-host`: `--server-url`、`--app-url`、`--port`、`--frontend-port` |

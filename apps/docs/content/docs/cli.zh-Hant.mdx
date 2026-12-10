@@ -79,6 +79,16 @@ multica login --token
 
 命令會在終端中提示貼上令牌，避免把完整值留在 shell history 中。
 
+要為腳本或 CI 任務建立令牌，執行 `multica auth token create`。它把原始令牌寫入 `--out` 指定的檔案（權限 0600，已存在的檔案不會被覆蓋），終端只列印 id、前綴、範圍（scope）和到期時間：
+
+```bash
+multica auth token create --name ci-read --scope issues:read --expires-in-days 90 --out ./ci-read.token
+multica auth token list
+multica auth token revoke <id>
+```
+
+重複使用 `--scope` 可授予多個範圍；不帶 `--scope` 時，令牌擁有你帳戶的全部權限。`--expires-in-days` 必須不小於 1，因此該命令不會建立永不過期的令牌。`list` 顯示每個令牌的 id、名稱、前綴、範圍、到期時間和最近使用時間。`revoke` 立即生效。這些命令作用於目前 `--profile` 對應的帳戶，在智慧體任務內不可用。
+
 ## 選擇工作區
 
 列出並切換預設工作區：
@@ -435,7 +445,7 @@ multica autopilot trigger-update <autopilot-id> <trigger-id> --clear-event-filte
 | `env` | 啟動、停止和列出倉庫宣告的環境（只能在 AI 代理的執行中使用） |
 | `attachment` | 上傳或下載附件 |
 | `user profile` | 檢視或更新當前使用者資料 |
-| `auth`、`login`、`setup` | 登入、檢視認證狀態和初始化連線 |
+| `auth`、`login`、`setup` | 登入、檢視認證狀態、建立/列出/撤銷個人訪問令牌（`auth token`）和初始化連線 |
 | `config` | 檢視或修改當前 CLI profile 的本地配置 |
 | `update`、`version` | 更新 CLI 或檢視版本 |
 
@@ -618,6 +628,7 @@ CLI 配置檔案包含可代表你訪問 Multica 的令牌。不要提交到倉�
 | 命令 | 子命令 | 用途 | 關鍵 flag |
 | --- | --- | --- | --- |
 | `auth` | `status` / `logout` | 檢視認證狀態；`logout` 只刪除本地儲存的令牌，不弔銷服務端令牌 | |
+| | `token create` / `token list` / `token revoke <id>` | 建立個人訪問令牌並寫入權限為 0600 的檔案（不在終端列印）、列出令牌或撤銷令牌；在智慧體任務內不可用 | `create`：`--name`、`--scope`（可重複）、`--expires-in-days`（不小於 1，預設 90）、`--out`（必填，檔案必須不存在） |
 | `user` | `profile get/update` | 檢視或更新當前使用者資料 | |
 | `login` | — | 瀏覽器登入並自動配置全部工作區 | `--token`（不帶值時在終端互動式輸入） |
 | `setup` | `cloud`（預設）、`self-host` | 儲存服務地址、完成登入並啟動守護程序 | `self-host`：`--server-url`、`--app-url`、`--port`、`--frontend-port` |

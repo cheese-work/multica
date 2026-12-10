@@ -79,6 +79,16 @@ multica login --token
 
 命令会在终端中提示粘贴令牌，避免把完整值留在 shell history 中。
 
+要为脚本或 CI 任务创建令牌，运行 `multica auth token create`。它把原始令牌写入 `--out` 指定的文件（权限 0600，已存在的文件不会被覆盖），终端只打印 id、前缀、范围（scope）和过期时间：
+
+```bash
+multica auth token create --name ci-read --scope issues:read --expires-in-days 90 --out ./ci-read.token
+multica auth token list
+multica auth token revoke <id>
+```
+
+重复使用 `--scope` 可授予多个范围；不带 `--scope` 时，令牌拥有你账户的全部权限。`--expires-in-days` 必须不小于 1，因此该命令不会创建永不过期的令牌。`list` 显示每个令牌的 id、名称、前缀、范围、过期时间和最近使用时间。`revoke` 立即生效。这些命令作用于当前 `--profile` 对应的账户，在智能体任务内不可用。
+
 ## 选择工作区
 
 列出并切换默认工作区：
@@ -640,7 +650,7 @@ multica browser status <lease-id>
 | `env` | 启动、停止和列出仓库声明的环境（只能在智能体的运行中使用） |
 | `attachment` | 上传或下载附件 |
 | `user profile` | 查看或更新当前用户资料 |
-| `auth`、`login`、`setup` | 登录、查看认证状态和初始化连接 |
+| `auth`、`login`、`setup` | 登录、查看认证状态、创建/列出/撤销个人访问令牌（`auth token`）和初始化连接 |
 | `config` | 查看或修改当前 CLI profile 的本地配置 |
 | `update`、`version` | 更新 CLI 或查看版本 |
 | `guard` | 按工作区策略检查智能体的工具调用 |
@@ -859,6 +869,7 @@ CLI 配置文件包含可代表你访问 Multica 的令牌。不要提交到仓�
 | 命令 | 子命令 | 用途 | 关键 flag |
 | --- | --- | --- | --- |
 | `auth` | `status` / `logout` | 查看认证状态；`logout` 只删除本地保存的令牌，不吊销服务端令牌 | |
+| | `token create` / `token list` / `token revoke <id>` | 创建个人访问令牌并写入权限为 0600 的文件（不在终端打印）、列出令牌或撤销令牌；在智能体任务内不可用 | `create`：`--name`、`--scope`（可重复）、`--expires-in-days`（不小于 1，默认 90）、`--out`（必填，文件必须不存在） |
 | `user` | `profile get/update` | 查看或更新当前用户资料 | |
 | `login` | — | 浏览器登录并自动配置全部工作区 | `--token`（不带值时在终端交互式输入） |
 | `setup` | `cloud`（默认）、`self-host` | 保存服务地址、完成登录并启动守护进程 | `self-host`：`--server-url`、`--app-url`、`--port`、`--frontend-port` |
