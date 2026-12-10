@@ -420,6 +420,12 @@ SELECT EXISTS (
     SELECT 1 FROM comment
     WHERE issue_id = $1 AND author_type = 'agent' AND author_id = $2
       AND deleted_at IS NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM activity_log moved
+          WHERE moved.issue_id = comment.issue_id AND moved.action = 'status_changed'
+            AND moved.details->>'to' = (SELECT i.status FROM issue i WHERE i.id = comment.issue_id)
+            AND moved.created_at > comment.created_at
+      )
       AND content ~ '(?n)^[*_ ]*(Verdict[*_]*:[*_ \t]*(PASS|FAIL|CHANGES REQUESTED|BLOCKED|NOT-RUN)|(BLOCKED|NOT-RUN))\M'
       AND content ~* ('(?n)^[*_ ]*(Candidate|Head)\M[^\n]*' || left($3::text, 7))
 )
@@ -439,6 +445,9 @@ type HasAgentVerdictForHeadParams struct {
 // verdict for another head from counting. The markers are upper case on
 // purpose, so prose such as "this may fail" is not a verdict. A comment in
 // another shape does not match, and the run starts as before.
+// A verdict answers the review request it was posted under: one that a later
+// move into the issue's current status follows (the author fixed the findings
+// or the PR body and asked again on the same head) no longer counts.
 func (q *Queries) HasAgentVerdictForHead(ctx context.Context, arg HasAgentVerdictForHeadParams) (bool, error) {
 	row := q.db.QueryRow(ctx, hasAgentVerdictForHead, arg.IssueID, arg.AgentID, arg.HeadSha)
 	var exists bool
