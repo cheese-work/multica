@@ -16,9 +16,10 @@ var (
 	ErrSignersIssueNotLinked = errors.New("issue is not linked to the pull request")
 )
 
-// PullRequestSigners reads VerifiedSigners for a stored pull request after
-// checking that c.IssueID is linked to it, so a caller cannot read the signers
-// of a head through an unrelated issue (CHE-10268). q must run on tx.
+// PullRequestSigners reads VerifiedSigners (including the full contributor
+// author set) for a stored pull request after checking that c.IssueID is linked
+// to it, so a caller cannot read the signers of a head through an unrelated
+// issue (CHE-10268, CHE-11863). q must run on tx.
 func PullRequestSigners(ctx context.Context, tx pgx.Tx, q *db.Queries, c MergeCandidate, protection CommentProtection) (VerifiedSignersResult, error) {
 	pull, err := q.GetGitHubPullRequest(ctx, db.GetGitHubPullRequestParams{WorkspaceID: c.WorkspaceID, RepoOwner: c.Owner, RepoName: c.Repo, PrNumber: c.Number})
 	if errors.Is(err, pgx.ErrNoRows) {

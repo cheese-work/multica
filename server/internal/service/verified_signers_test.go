@@ -2,12 +2,17 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/multica-ai/multica/server/internal/reviewindependence"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 // CHE-10267: VerifiedSigners reads who signed a PASS on the exact head, from
@@ -248,5 +253,255 @@ func TestVerifiedSignersReportsCommentProtection(t *testing.T) {
 		if got := m.read(t, c.probe).CommentProtection; got != c.want {
 			t.Fatalf("%s: comment_protection = %v, want %v", name, got, c.want)
 		}
+	}
+}
+
+// seedAuthorTask creates a completed work-step (in_progress) run on m.issue for
+// agentID with appliedModel, plus its workflow_role activity row.
+func (m *mergeFix) seedAuthorTask(t *testing.T, agentID, appliedModel string) string {
+	t.Helper()
+	var runtimeID string
+	if err := m.f.Pool.QueryRow(context.Background(), "SELECT runtime_id FROM agent WHERE id=$1", agentID).Scan(&runtimeID); err != nil {
+		t.Fatal(err)
+	}
+	task := m.f.Task(t, agentID, testutil.Cols{
+		"issue_id":     util.UUIDToString(m.issue),
+		"runtime_id":   runtimeID,
+		"status":       "completed",
+		"completed_at": testutil.Raw("now()"),
+	})
+	if appliedModel != "" {
+		m.f.Exec(t, "UPDATE agent_task_queue SET applied_model=$2 WHERE id=$1", task, appliedModel)
+	}
+	m.f.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, action, details)
+		VALUES ($1, $2, 'agent', 'workflow_role', jsonb_build_object('task_id', $3::text, 'agent_id', $4::text, 'role', 'author', 'status', 'in_progress'))`,
+		m.f.WorkspaceID, util.UUIDToString(m.issue), task, agentID)
+	return task
+}
+
+func TestVerifiedSignersSinglePRAuthorPopulatesAuthorSet(t *testing.T) {
+	m := passFixture(t)
+	got := m.read(t, protectionOn)
+	if got.AuthorSource != AuthorSourcePRAuthor {
+		t.Fatalf("author_source = %q, want %q", got.AuthorSource, AuthorSourcePRAuthor)
+	}
+	if !slices.Equal(got.AuthorLabs, []string{"anthropic"}) {
+		t.Fatalf("author_labs = %v, want [anthropic]", got.AuthorLabs)
+	}
+	if !slices.Equal(got.AuthorAgentIDs, []string{m.author}) {
+		t.Fatalf("author_agent_ids = %v, want [%s]", got.AuthorAgentIDs, m.author)
+	}
+	wantEv := "pr_author " + shortID(m.author)
+	if !slices.Equal(got.AuthorEvidence["anthropic"], []string{wantEv}) {
+		t.Fatalf("author_evidence = %v, want anthropic:[%s]", got.AuthorEvidence, wantEv)
+	}
+}
+
+func TestVerifiedSignersMultiAgentWorkStepRunsWithoutReviewIndependence(t *testing.T) {
+	m := passFixture(t)
+	coAuthorOpenAI := m.signer(t, "coauthor-openai", "gpt-6.1-terra")
+	coAuthorGoogle := m.signer(t, "coauthor-google", "gemini-4-carbon-high")
+	reviewer := m.signer(t, "independent-reviewer", "grok-composer-2.5-fast")
+
+	task1 := m.seedAuthorTask(t, m.author, "claude-sonnet-5-5")
+	task2 := m.seedAuthorTask(t, coAuthorOpenAI, "gpt-6.1-terra")
+	task3 := m.seedAuthorTask(t, coAuthorGoogle, "gemini-4-carbon-high")
+	// Reviewer run on agent_review must NOT enter the author set.
+	m.say(t, "agent", reviewer, verdictBy("PASS", "a", "independent-reviewer"), m.clock.Add(-time.Hour))
+
+	got := m.read(t, protectionOn)
+	if got.AuthorSource != AuthorSourceIssueRuns {
+		t.Fatalf("author_source = %q, want %q", got.AuthorSource, AuthorSourceIssueRuns)
+	}
+	wantLabs := []string{"anthropic", "google", "openai"}
+	if !slices.Equal(got.AuthorLabs, wantLabs) {
+		t.Fatalf("author_labs = %v, want %v", got.AuthorLabs, wantLabs)
+	}
+	wantIDs := []string{m.author, coAuthorOpenAI, coAuthorGoogle}
+	slices.Sort(wantIDs)
+	if !slices.Equal(got.AuthorAgentIDs, wantIDs) {
+		t.Fatalf("author_agent_ids = %v, want %v", got.AuthorAgentIDs, wantIDs)
+	}
+	if !slices.Contains(got.AuthorEvidence["anthropic"], "run "+shortID(task1)) ||
+		!slices.Contains(got.AuthorEvidence["anthropic"], "pr_author "+shortID(m.author)) ||
+		!slices.Equal(got.AuthorEvidence["openai"], []string{"run " + shortID(task2)}) ||
+		!slices.Equal(got.AuthorEvidence["google"], []string{"run " + shortID(task3)}) {
+		t.Fatalf("author_evidence = %v, missing expected run/pr_author provenance", got.AuthorEvidence)
+	}
+	if len(got.Signers) != 1 || got.Signers[0].AgentID != reviewer {
+		t.Fatalf("signers = %+v, want only independent reviewer %s", got.Signers, reviewer)
+	}
+}
+
+func TestVerifiedSignersExcludesEveryContributorInAuthorAgentIDsFromSigners(t *testing.T) {
+	m := passFixture(t)
+	coAuthor := m.signer(t, "coauthor-openai", "gpt-6.1-terra")
+	reviewer := m.signer(t, "reviewer-google", "gemini-4-carbon-high")
+
+	// coAuthor worked on the issue during in_progress, then later posted a PASS on agent_review.
+	m.seedAuthorTask(t, coAuthor, "gpt-6.1-terra")
+	m.say(t, "agent", coAuthor, verdictBy("PASS", "a", "coauthor-openai"), m.clock.Add(-2*time.Hour))
+	m.say(t, "agent", reviewer, verdictBy("PASS", "a", "reviewer-google"), m.clock.Add(-time.Hour))
+
+	got := m.read(t, protectionOn)
+	if !slices.Contains(got.AuthorAgentIDs, coAuthor) {
+		t.Fatalf("author_agent_ids = %v, expected coAuthor %s", got.AuthorAgentIDs, coAuthor)
+	}
+	if len(got.Signers) != 1 || got.Signers[0].AgentID != reviewer {
+		t.Fatalf("signers = %+v, want only %s (co-author %s must not pass as signer)", got.Signers, reviewer, coAuthor)
+	}
+}
+
+func TestVerifiedSignersUsesStoredCommitIdentitiesAndFallsBackFailClosed(t *testing.T) {
+	byX := reviewindependence.PRCommit{SHA: "111111111111aaaa", AuthorEmail: "a@vendor-x.example", CommitterEmail: "a@vendor-x.example"}
+	byY := reviewindependence.PRCommit{SHA: "222222222222bbbb", AuthorEmail: "b@vendor-y.example", CommitterEmail: "b@vendor-y.example"}
+	unmapped := reviewindependence.PRCommit{SHA: "333333333333cccc", AuthorEmail: "c@unmapped.example", CommitterEmail: "c@unmapped.example"}
+
+	t.Run("head-matched mapped commits use commit_identities", func(t *testing.T) {
+		m := passFixture(t)
+		m.setProvider(t, m.author, "prov-a")
+		m.commitSetting(t)
+		m.storeCommits(t, "a", byX, byY)
+
+		got := m.read(t, protectionOn)
+		if got.AuthorSource != AuthorSourceCommitIdentities {
+			t.Fatalf("author_source = %q, want %q", got.AuthorSource, AuthorSourceCommitIdentities)
+		}
+		if !slices.Equal(got.AuthorLabs, []string{"x", "y"}) {
+			t.Fatalf("author_labs = %v, want [x y]", got.AuthorLabs)
+		}
+		if !slices.Equal(got.AuthorAgentIDs, []string{m.author}) {
+			t.Fatalf("author_agent_ids = %v, want [%s]", got.AuthorAgentIDs, m.author)
+		}
+		if !slices.Contains(got.AuthorEvidence["x"], "commit 111111111111") || !slices.Equal(got.AuthorEvidence["y"], []string{"commit 222222222222"}) {
+			t.Fatalf("author_evidence = %v, want commit provenance for x and y", got.AuthorEvidence)
+		}
+	})
+
+	for name, setup := range map[string]func(*testing.T, *mergeFix){
+		"missing stored commits": func(t *testing.T, m *mergeFix) {},
+		"stale stored commits": func(t *testing.T, m *mergeFix) {
+			m.storeCommits(t, "stale-head", byX, byY)
+		},
+		"unmapped stored commit": func(t *testing.T, m *mergeFix) {
+			m.storeCommits(t, "a", byX, unmapped)
+		},
+	} {
+		t.Run(name+" falls back fail-closed to work-step runs", func(t *testing.T) {
+			m := passFixture(t)
+			coAuthorZ := m.signer(t, "coauthor-z", "model-z")
+			m.setProvider(t, m.author, "prov-a")
+			m.setProvider(t, coAuthorZ, "prov-c")
+			m.commitSetting(t)
+			runZ := m.seedAuthorTask(t, coAuthorZ, "model-z")
+			setup(t, m)
+
+			got := m.read(t, protectionOn)
+			if got.AuthorSource != AuthorSourceIssueRuns {
+				t.Fatalf("author_source = %q, want %q", got.AuthorSource, AuthorSourceIssueRuns)
+			}
+			if !slices.Equal(got.AuthorLabs, []string{"x", "z"}) {
+				t.Fatalf("author_labs = %v, want [x z]", got.AuthorLabs)
+			}
+			wantIDs := []string{m.author, coAuthorZ}
+			slices.Sort(wantIDs)
+			if !slices.Equal(got.AuthorAgentIDs, wantIDs) {
+				t.Fatalf("author_agent_ids = %v, want %v", got.AuthorAgentIDs, wantIDs)
+			}
+			if !slices.Equal(got.AuthorEvidence["z"], []string{"run " + shortID(runZ)}) {
+				t.Fatalf("author_evidence = %v, want run provenance for z", got.AuthorEvidence)
+			}
+		})
+	}
+}
+
+func TestVerifiedSignersUnknownLabAndEmptyAuthorHandling(t *testing.T) {
+	t.Run("unknown-lab PR author and work-step run report unknown lab", func(t *testing.T) {
+		m := passFixture(t)
+		m.f.Exec(t, "UPDATE agent SET model='some-local-model' WHERE id=$1", m.author)
+		m.setProvider(t, m.author, "custom-local")
+		mystery := m.signer(t, "mystery-worker", "another-local-model")
+		m.setProvider(t, mystery, "custom-local")
+		task := m.seedAuthorTask(t, mystery, "another-local-model")
+
+		got := m.read(t, protectionOn)
+		if got.AuthorSource != AuthorSourceIssueRuns {
+			t.Fatalf("author_source = %q, want %q", got.AuthorSource, AuthorSourceIssueRuns)
+		}
+		if !slices.Equal(got.AuthorLabs, []string{LabUnknown}) {
+			t.Fatalf("author_labs = %v, want [%s]", got.AuthorLabs, LabUnknown)
+		}
+		if !slices.Contains(got.AuthorEvidence[LabUnknown], "run "+shortID(task)) ||
+			!slices.Contains(got.AuthorEvidence[LabUnknown], "pr_author "+shortID(m.author)) {
+			t.Fatalf("author_evidence = %v, want unknown evidence for run and pr_author", got.AuthorEvidence)
+		}
+	})
+
+	t.Run("no PR author and no runs serializes non-null empty author set", func(t *testing.T) {
+		m := passFixture(t)
+		m.f.Exec(t, "UPDATE workspace SET settings=settings - 'github_review_authors' WHERE id=$1", m.f.WorkspaceID)
+		got := m.read(t, protectionOn)
+		if got.PRAuthor != nil || got.AuthorSource != AuthorSourceNone {
+			t.Fatalf("pr_author=%+v author_source=%q, want nil and %q", got.PRAuthor, got.AuthorSource, AuthorSourceNone)
+		}
+		if len(got.AuthorLabs) != 0 || len(got.AuthorAgentIDs) != 0 || len(got.AuthorEvidence) != 0 {
+			t.Fatalf("author set = %+v, want empty collections", got)
+		}
+		raw, err := json.Marshal(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatal(err)
+		}
+		for _, field := range []string{"author_labs", "author_agent_ids", "author_evidence"} {
+			if body[field] == nil {
+				t.Fatalf("JSON %s = null in %s, want non-null empty collection", field, string(raw))
+			}
+		}
+	})
+}
+
+func TestPullRequestSignersChecksLinkageAndReturnsContributorAuthorSet(t *testing.T) {
+	m := passFixture(t)
+	coAuthor := m.signer(t, "pr-signers-coauthor", "gpt-6.1-terra")
+	m.seedAuthorTask(t, coAuthor, "gpt-6.1-terra")
+
+	ctx := context.Background()
+	tx, err := m.f.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := db.New(tx)
+	wsID := parseTestUUID(t, m.f.WorkspaceID)
+
+	_, err = PullRequestSigners(ctx, tx, q, MergeCandidate{
+		WorkspaceID: wsID, IssueID: m.issue, Owner: "fixture", Repo: "merge", Number: 9999, HeadSHA: "a",
+	}, protectionOn)
+	if !errors.Is(err, ErrSignersPRNotStored) {
+		t.Fatalf("unstored PR err = %v, want ErrSignersPRNotStored", err)
+	}
+
+	otherIssue := m.f.Insert(t, "issue", testutil.Cols{
+		"workspace_id": m.f.WorkspaceID, "title": "unlinked", "status": "todo", "priority": "none",
+		"creator_type": "member", "creator_id": m.f.UserID, "number": 90099,
+	})
+	_, err = PullRequestSigners(ctx, tx, q, MergeCandidate{
+		WorkspaceID: wsID, IssueID: parseTestUUID(t, otherIssue), Owner: "fixture", Repo: "merge", Number: 9, HeadSHA: "a",
+	}, protectionOn)
+	if !errors.Is(err, ErrSignersIssueNotLinked) {
+		t.Fatalf("unlinked issue err = %v, want ErrSignersIssueNotLinked", err)
+	}
+
+	got, err := PullRequestSigners(ctx, tx, q, MergeCandidate{
+		WorkspaceID: wsID, IssueID: m.issue, Owner: "fixture", Repo: "merge", Number: 9, HeadSHA: "a",
+	}, protectionOn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AuthorSource != AuthorSourceIssueRuns || !slices.Equal(got.AuthorLabs, []string{"anthropic", "openai"}) {
+		t.Fatalf("PullRequestSigners author set = %+v, want issue_runs with [anthropic openai]", got)
 	}
 }

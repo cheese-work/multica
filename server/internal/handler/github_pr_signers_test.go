@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -38,7 +39,11 @@ type signersTestBody struct {
 		AgentName string `json:"agent_name"`
 		Lab       string `json:"lab"`
 	} `json:"pr_author"`
-	Signers []struct {
+	AuthorLabs     []string            `json:"author_labs"`
+	AuthorAgentIDs []string            `json:"author_agent_ids"`
+	AuthorEvidence map[string][]string `json:"author_evidence"`
+	AuthorSource   string              `json:"author_source"`
+	Signers        []struct {
 		AgentID   string `json:"agent_id"`
 		AgentName string `json:"agent_name"`
 		Lab       string `json:"lab"`
@@ -58,6 +63,9 @@ func newSignersFixture(t *testing.T, link bool) signersTestFixture {
 	f.issueID = dbfx.Issue(t, "pr signers endpoint")
 	f.reviewer = createHandlerTestAgent(t, "signers-endpoint-reviewer", nil)
 	f.revTask = createHandlerTestTaskForAgentOnIssue(t, f.reviewer, f.issueID)
+	dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, action, details)
+		VALUES ($1, $2, 'agent', 'workflow_role', jsonb_build_object('task_id', $3::text, 'agent_id', $4::text, 'role', 'reviewer', 'status', 'agent_review'))`,
+		testWorkspaceID, f.issueID, f.revTask, f.reviewer)
 	f.author = createHandlerTestAgent(t, "signers-endpoint-author", nil)
 
 	var prID string
@@ -120,8 +128,63 @@ func TestGetPullRequestSignersReturnsTheContractShape(t *testing.T) {
 	if got.PRAuthor == nil || got.PRAuthor.AgentID != f.author || got.PRAuthor.AgentName != "signers-endpoint-author" {
 		t.Fatalf("pr_author = %+v, want the bound author agent", got.PRAuthor)
 	}
+	wantAuthorLab := got.PRAuthor.Lab
+	if wantAuthorLab == "" {
+		wantAuthorLab = "unknown"
+	}
+	if got.AuthorSource != "pr_author" || !slices.Equal(got.AuthorLabs, []string{wantAuthorLab}) || !slices.Equal(got.AuthorAgentIDs, []string{f.author}) {
+		t.Fatalf("author set = labs:%v ids:%v source:%q, want [%s], [%s], pr_author", got.AuthorLabs, got.AuthorAgentIDs, got.AuthorSource, wantAuthorLab, f.author)
+	}
+	if !slices.Equal(got.AuthorEvidence[wantAuthorLab], []string{"pr_author " + f.author[:8]}) {
+		t.Fatalf("author_evidence = %v, want %s:[pr_author %s]", got.AuthorEvidence, wantAuthorLab, f.author[:8])
+	}
 	if len(got.Signers) != 1 || got.Signers[0].AgentID != f.reviewer || got.Signers[0].AgentName != "signers-endpoint-reviewer" || got.Signers[0].CommentID != commentID || got.Signers[0].VerdictAt == "" {
 		t.Fatalf("signers = %+v, want the reviewer with its PASS comment %s", got.Signers, commentID)
+	}
+}
+
+func TestGetPullRequestSignersExposesMultiAgentContributorAuthorSet(t *testing.T) {
+	f := newSignersFixture(t, true)
+	dbfx.Exec(t, `UPDATE agent SET model = 'claude-sonnet-5-5' WHERE id = $1`, f.author)
+	dbfx.Exec(t, `UPDATE agent SET model = 'gemini-4-carbon-high' WHERE id = $1`, f.reviewer)
+
+	coAuthor := createHandlerTestAgent(t, "signers-endpoint-coauthor", nil)
+	dbfx.Exec(t, `UPDATE agent SET model = 'gpt-6.1-terra' WHERE id = $1`, coAuthor)
+	coWorkTask := createHandlerTestTaskForAgentOnIssue(t, coAuthor, f.issueID)
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', completed_at = now(), applied_model = 'gpt-6.1-terra' WHERE id = $1`, coWorkTask)
+	dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, action, details)
+		VALUES ($1, $2, 'agent', 'workflow_role', jsonb_build_object('task_id', $3::text, 'agent_id', $4::text, 'role', 'author', 'status', 'in_progress'))`,
+		testWorkspaceID, f.issueID, coWorkTask, coAuthor)
+
+	// Co-author attempts to sign PASS on a later review run; must be excluded from signers.
+	coRevTask := createHandlerTestTaskForAgentOnIssue(t, coAuthor, f.issueID)
+	dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, action, details)
+		VALUES ($1, $2, 'agent', 'workflow_role', jsonb_build_object('task_id', $3::text, 'agent_id', $4::text, 'role', 'reviewer', 'status', 'agent_review'))`,
+		testWorkspaceID, f.issueID, coRevTask, coAuthor)
+	dbfx.Comment(t, f.issueID, "**Verdict: PASS** — PR #"+strconv.Itoa(f.prNumber)+", head `"+signersTestHead+"`.\n\nReviewer: signers-endpoint-coauthor.", testutil.Cols{
+		"author_type": "agent", "author_id": coAuthor, "source_task_id": coRevTask, "created_at": time.Now().Add(-2 * time.Hour),
+	})
+	commentID := f.pass(t, time.Now().Add(-time.Hour))
+
+	var got signersTestBody
+	getSigners(t, memberSignersRequest(f.query("acme/widget", signersTestHead, f.issueID))).Want(http.StatusOK).JSON(&got)
+
+	if got.AuthorSource != "issue_runs" {
+		t.Fatalf("author_source = %q, want issue_runs", got.AuthorSource)
+	}
+	if !slices.Equal(got.AuthorLabs, []string{"anthropic", "openai"}) {
+		t.Fatalf("author_labs = %v, want [anthropic openai]", got.AuthorLabs)
+	}
+	wantIDs := []string{f.author, coAuthor}
+	slices.Sort(wantIDs)
+	if !slices.Equal(got.AuthorAgentIDs, wantIDs) {
+		t.Fatalf("author_agent_ids = %v, want %v", got.AuthorAgentIDs, wantIDs)
+	}
+	if !slices.Equal(got.AuthorEvidence["openai"], []string{"run " + coWorkTask[:8]}) || !slices.Contains(got.AuthorEvidence["anthropic"], "pr_author "+f.author[:8]) {
+		t.Fatalf("author_evidence = %v, want openai run and anthropic pr_author provenance", got.AuthorEvidence)
+	}
+	if len(got.Signers) != 1 || got.Signers[0].AgentID != f.reviewer || got.Signers[0].CommentID != commentID {
+		t.Fatalf("signers = %+v, want only independent reviewer %s (excluding co-author %s)", got.Signers, f.reviewer, coAuthor)
 	}
 }
 

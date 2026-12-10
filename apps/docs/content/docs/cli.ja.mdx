@@ -683,7 +683,7 @@ multica system1 report [--scope <scope>] --output json
 multica github pr-signers --repo OWNER/NAME --pr 206 --head <40-char-sha> --issue CHE-10198 --output json
 ```
 
-JSON には `repo`、`pr`、`head_sha`、`issue_id`、`linked`、`comment_protection`、`pr_author`（不明なら `null`）、`signers` が入ります。各署名者は `agent_id`、`agent_name`、`lab`（不明なら `""`）、`comment_id`、`verdict_at` を持ちます。署名者は重複しないエージェントで、PR の作成者は含まれません。PASS が数えられるのは、エージェントの実行が書き、誰も編集や削除をしておらず、正確な head に対するもので、同じエージェントの新しい判定に取り消されていない場合だけです。エージェントが他のエージェントのコメントを編集できる場合、`comment_protection` は `false` です。サーバーは事実だけを返し、マージのルールは呼び出し側にあります。`--head` は 40 文字の完全な SHA です。repo、pr、head、issue が不正なら 400、PR が未保存または issue が存在しなければ 404、issue が PR にリンクされていなければ 409 を返します。
+JSON には `repo`、`pr`、`head_sha`、`issue_id`、`linked`、`comment_protection`、`pr_author`（不明なら `null`）、`author_labs`、`author_agent_ids`、`author_evidence`、`author_source`（`commit_identities`、`issue_runs`、`pr_author`、`none` のいずれか）、`signers` が入ります。各署名者は `agent_id`、`agent_name`、`lab`（不明なら `""`）、`comment_id`、`verdict_at` を持ちます。署名者は重複しないエージェントで、`author_agent_ids` のコントリビューターは含まれません。lab を解決できないコントリビューターは `author_labs` に `"unknown"` として記録されます。PASS が数えられるのは、エージェントの実行が書き、誰も編集や削除をしておらず、正確な head に対するもので、同じエージェントの新しい判定に取り消されていない場合だけです。エージェントが他のエージェントのコメントを編集できる場合、`comment_protection` は `false` です。サーバーは事実だけを返し、マージのルールは呼び出し側にあります。`--head` は 40 文字の完全な SHA です。repo、pr、head、issue が不正なら 400、PR が未保存または issue が存在しなければ 404、issue が PR にリンクされていなければ 409 を返します。
 
 ## ID と出力形式
 
