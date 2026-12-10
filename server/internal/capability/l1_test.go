@@ -30,3 +30,13 @@ func TestL1Table(t *testing.T) {
 		}
 	}
 }
+
+// A controlled provider on an unknown surface fails closed.
+func TestL1UnknownSurfaceFailsClosed(t *testing.T) {
+	for _, p := range []Provider{ProviderClaude, ProviderCodex} {
+		got := L1(p, "")
+		if !got.Controlled || got.Allowed || got.Default != ValueOff {
+			t.Errorf("L1(%s, \"\") = %+v", p, got)
+		}
+	}
+}
