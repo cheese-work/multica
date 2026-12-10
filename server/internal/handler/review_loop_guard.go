@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"slices"
@@ -34,11 +35,8 @@ const (
 	activityChangesRequested = "review_changes_requested"
 	activityPassed           = "review_passed"
 	activityRoundsCapped     = "review_rounds_capped"
-	// activityPlanFollowUps records the findings a capped plan review turned
-	// into implementation follow-ups instead of another rewrite (CHE-12321).
-	activityPlanFollowUps = "review_followups_recorded"
-	statusAgentReview     = "agent_review"
-	statusNeedDecision    = "need_decision"
+	statusAgentReview        = "agent_review"
+	statusNeedDecision       = "need_decision"
 )
 
 // ReviewFinding is one finding of a review verdict.
@@ -490,6 +488,12 @@ func (w *workflowWrite) recordVerdict(ctx context.Context, q *db.Queries, moved 
 		return nil
 	}
 	action := map[string]string{"CHANGES": activityChangesRequested, "PASS": activityPassed}[verdictOf(def, prev.Status, w.pre.Status.String, w.caller.findings)]
+	// A capped plan round that the guard turned into a PASS exit is an effective
+	// PASS: it carries no blocker, and its findings are deferred (CHE-12321).
+	deferred := planFollowUpsConverted(def, prev, w.pre.Status.String, moved.Status, action)
+	if deferred {
+		action = activityPassed
+	}
 	if action == "" || (action == activityPassed && w.handoff != nil && w.handoff.signerMissing != "") {
 		// A PASS the workflow could not route to its signer stands for
 		// nothing: recording it would make this agent the latest signer while
@@ -498,7 +502,11 @@ func (w *workflowWrite) recordVerdict(ctx context.Context, q *db.Queries, moved 
 	}
 	prID, head := runReviewHead(w.caller.run)
 	findings, _ := json.Marshal(w.caller.findings)
-	details, _ := json.Marshal(map[string]string{"findings": string(findings), "pull_request_id": prID, "head_sha": head})
+	record := map[string]string{"findings": string(findings), "pull_request_id": prID, "head_sha": head}
+	if deferred {
+		record["findings"], record["deferred_findings"] = "[]", string(findings)
+	}
+	details, _ := json.Marshal(record)
 	if _, err = q.CreateActivity(ctx, db.CreateActivityParams{
 		ID:          dbid.NewV7(),
 		WorkspaceID: prev.WorkspaceID,
@@ -510,13 +518,10 @@ func (w *workflowWrite) recordVerdict(ctx context.Context, q *db.Queries, moved 
 	}); err != nil {
 		return err
 	}
-	if planFollowUpsConverted(def, prev, w.pre.Status.String, moved.Status, action) {
-		// The guard turned this plan's capped CHANGES verdict into a PASS
-		// exit: keep the findings as the follow-ups of the implementation.
-		_, err = q.CreateActivity(ctx, db.CreateActivityParams{
-			ID: dbid.NewV7(), WorkspaceID: prev.WorkspaceID, IssueID: prev.ID,
-			ActorType: strToText("agent"), ActorID: w.caller.run.AgentID,
-			Action: activityPlanFollowUps, Details: details,
+	if deferred {
+		_, err = q.CreateComment(ctx, db.CreateCommentParams{
+			ID: dbid.NewV7(), IssueID: prev.ID, WorkspaceID: prev.WorkspaceID, AuthorType: "system",
+			AuthorID: pgtype.UUID{Valid: true}, Content: planFollowUpChecklist(w.caller.findings), Type: "system",
 		})
 		return err
 	}
@@ -542,4 +547,19 @@ func planFollowUpsConverted(def *issueworkflow.Definition, prev db.Issue, reques
 	return action == activityChangesRequested && moved != requested && moved != statusNeedDecision &&
 		def.VerdictOf(prev.Status, moved) == "PASS" &&
 		(agentrolescope.Config{}).ClassOf(prev.Title, "") == agentrolescope.Plan
+}
+
+// planFollowUpChecklist is the comment that carries a capped plan review's
+// findings to the implementation: one unchecked item per finding.
+func planFollowUpChecklist(findings []ReviewFinding) string {
+	var b strings.Builder
+	b.WriteString("Plan review reached its round cap. These findings are not blockers; check each one during implementation or code review.\n\n")
+	for _, f := range findings {
+		category := ""
+		if f.Category != "" {
+			category = " " + f.Category + ":"
+		}
+		fmt.Fprintf(&b, "- [ ] [%s]%s %s\n", f.Severity, category, strings.Join(strings.Fields(f.Summary), " "))
+	}
+	return b.String()
 }

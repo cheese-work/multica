@@ -75,13 +75,15 @@ func TestCriticalFinding(t *testing.T) {
 		want bool
 	}{
 		{Finding{Severity: "P0", Category: "security"}, true},
-		{Finding{Severity: "P1", Category: "security"}, true},
-		{Finding{Severity: "P1", Category: "security_authz"}, true},
-		{Finding{Severity: "P1", Category: "Security-Leak"}, true},
+		{Finding{Severity: "P1", Category: "security"}, false},
+		{Finding{Severity: "P0", Category: "security_authz"}, true},
+		{Finding{Severity: "P0", Category: "Security-Leak"}, true},
 		{Finding{Severity: "P0", Category: "data_loss"}, true},
-		{Finding{Severity: "P1", Category: "data-loss-risk"}, true},
-		{Finding{Severity: "P1", Category: "irreversible_contract"}, true},
-		{Finding{Severity: "P1", Category: "irreversible"}, true},
+		{Finding{Severity: "P0", Category: "data-loss-risk"}, true},
+		{Finding{Severity: "P0", Category: "irreversible_contract"}, true},
+		{Finding{Severity: "P0", Category: "irreversible"}, true},
+		// P1 never blocks past the cap, even in a critical category.
+		{Finding{Severity: "P1", Category: "data_loss"}, false},
 		// A P0 nobody tagged cannot be shown harmless: it fails closed.
 		{Finding{Severity: "P0", Category: ""}, true},
 		// Everything else converts.
@@ -101,7 +103,7 @@ func TestCriticalFinding(t *testing.T) {
 
 func TestEscalates(t *testing.T) {
 	scope := Finding{Severity: "P1", Category: "scope_creep"}
-	sec := Finding{Severity: "P1", Category: "security"}
+	sec := Finding{Severity: "P0", Category: "security"}
 	if Escalates([]Finding{scope, scope}) {
 		t.Error("non-security findings must not escalate")
 	}

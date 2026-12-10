@@ -91,17 +91,17 @@ type Finding struct {
 // -) that keep a plan blocked past the cap.
 var criticalCategories = []string{"security", "data_loss", "irreversible"}
 
-// Critical reports whether the finding may still block a plan past the cap:
-// a P0 or P1 whose category tag is security, data loss or an irreversible
-// contract, or a P0 nobody tagged (an untagged P0 cannot be shown harmless).
-// P2 and P3 never block.
+// Critical reports whether the finding may still block a plan past the cap: a
+// P0 whose category tag is security, data loss or an irreversible contract, or
+// a P0 nobody tagged (an untagged P0 cannot be shown harmless). Every other
+// finding, P1 included, is deferred to the implementation.
 func (f Finding) Critical() bool {
-	if f.Severity != "P0" && f.Severity != "P1" {
+	if f.Severity != "P0" {
 		return false
 	}
 	category := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(f.Category)), "-", "_")
 	if category == "" {
-		return f.Severity == "P0"
+		return true
 	}
 	for _, c := range criticalCategories {
 		if category == c || strings.HasPrefix(category, c+"_") {
