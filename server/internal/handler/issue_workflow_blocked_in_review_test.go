@@ -281,3 +281,49 @@ func TestBlockedToInReviewAllowedWithoutOpenPR(t *testing.T) {
 		})
 	}
 }
+
+// CHE-12129 review: a newer CHANGES from a different reviewer, or an open
+// decision request, keeps a no-open-PR issue blocked.
+func TestBlockedToInReviewNoOpenPRStaysBlocked(t *testing.T) {
+	otherReviewer := func(t *testing.T, f blockedInReviewFixture) string {
+		var runtimeID string
+		dbfx.QueryRow(t, `SELECT runtime_id::text FROM agent WHERE id = $1`, f.reviewerID).Scan(&runtimeID)
+		id := createHandlerTestAgent(t, "blocked-gate-reviewer2-"+workflowTestSuffix(), nil)
+		dbfx.Exec(t, `UPDATE agent SET runtime_id = $1, model = 'claude-opus-4-5' WHERE id = $2`, runtimeID, id)
+		return id
+	}
+	cases := map[string]func(t *testing.T, f blockedInReviewFixture){
+		"comment PASS then CHANGES by another reviewer": func(t *testing.T, f blockedInReviewFixture) {
+			f.postReviewerComment(t, f.reviewerID, "agent_review", "reviewer", "**Verdict: PASS** — ops readback ok.", time.Now().Add(-2*time.Minute))
+			f.postReviewerComment(t, otherReviewer(t, f), "agent_review", "reviewer", "Verdict: CHANGES\nreadback missing", time.Now().Add(-time.Minute))
+		},
+		"activity PASS then CHANGES comment by another reviewer": func(t *testing.T, f blockedInReviewFixture) {
+			f.recordPassActivity(t, f.reviewerID, "", time.Now().Add(-2*time.Minute))
+			f.postReviewerComment(t, otherReviewer(t, f), "agent_review", "reviewer", "Verdict: CHANGES\nreadback missing", time.Now().Add(-time.Minute))
+		},
+		"open decision request": func(t *testing.T, f blockedInReviewFixture) {
+			f.recordPassActivity(t, f.reviewerID, "", time.Now().Add(-time.Minute))
+			dbfx.Exec(t, `INSERT INTO decision_request (workspace_id, issue_id, asking_agent_id, human_user_id, chat_session_id, ask, ask_json, escalation_class, status, origin)
+				VALUES ($1, $2, $3, $4, gen_random_uuid(), 'Pick', '{"options":[{"label":"A"},{"label":"B"}]}', 'reversible', 'open', 'asked')`,
+				testWorkspaceID, f.issueID, f.authorID, testUserID)
+			t.Cleanup(func() { dbfx.Exec(t, `DELETE FROM decision_request WHERE issue_id = $1`, f.issueID) })
+		},
+	}
+	for name, setup := range cases {
+		for _, shape := range []string{"0 PRs", "merged PR"} {
+			t.Run(name+"/"+shape, func(t *testing.T) {
+				f := newBlockedInReviewFixture(t)
+				if shape == "0 PRs" {
+					dbfx.Exec(t, `DELETE FROM issue_pull_request WHERE issue_id = $1`, f.issueID)
+				} else {
+					dbfx.Exec(t, `UPDATE github_pull_request SET state = 'merged' WHERE id IN (SELECT pull_request_id FROM issue_pull_request WHERE issue_id = $1)`, f.issueID)
+				}
+				setup(t, f)
+				agentUpdateIssue(t, f.issueID, f.authorID, f.blockedTask, map[string]any{"status": "in_review"}).Want(http.StatusBadRequest)
+				if status, _, _ := issueStatusAndAssignee(t, f.issueID); status != "blocked" {
+					t.Fatalf("status = %q, want blocked", status)
+				}
+			})
+		}
+	}
+}

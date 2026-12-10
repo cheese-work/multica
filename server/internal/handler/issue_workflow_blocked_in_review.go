@@ -74,10 +74,13 @@ func (h *Handler) checkVerifiedBlockedToInReview(ctx context.Context, q *db.Quer
 			openHeads = append(openHeads, p.HeadSha)
 		}
 	}
-	if hasOpen, err := q.HasOpenDecisionRequestCoveringIssue(ctx, db.HasOpenDecisionRequestCoveringIssueParams{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID}); err != nil {
-		return err
-	} else if hasOpen {
-		return blockedToInReviewRefusal(def, "an open decision request is pending")
+	if len(openHeads) == 0 {
+		// Only the no-open-PR path adds this gate; the PR path stays as in CHE-11882.
+		if hasOpen, err := q.HasOpenDecisionRequestCoveringIssue(ctx, db.HasOpenDecisionRequestCoveringIssueParams{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID}); err != nil {
+			return err
+		} else if hasOpen {
+			return blockedToInReviewRefusal(def, "an open decision request is pending")
+		}
 	}
 
 	guard, err := h.loadReviewerGuard(ctx, q, issue.ID)
@@ -136,7 +139,27 @@ func (h *Handler) checkStandingPassWithoutOpenPR(ctx context.Context, q *db.Quer
 	refuse := func() error {
 		return blockedToInReviewRefusal(def, "a verified cross-lab PASS verdict is required")
 	}
-	if verr == nil && verdict.Action == activityPassed && verdict.ActorID.Valid && verdict.CreatedAt.Time.After(closedUnmergedAt) {
+	comments, err := loadAgentVerdictComments(ctx, q, issue)
+	if err != nil {
+		return err
+	}
+	// A CHANGES from any reviewer, in a comment or the activity log, voids every
+	// earlier PASS; so does a close of an unmerged PR.
+	floor := latestChangesAt
+	raise := func(t time.Time) {
+		if floor == nil || t.After(*floor) {
+			floor = &t
+		}
+	}
+	if !closedUnmergedAt.IsZero() {
+		raise(closedUnmergedAt)
+	}
+	for _, c := range comments {
+		if w := headlessVerdictWord(c); w != "" && w != "PASS" {
+			raise(c.effectiveAt)
+		}
+	}
+	if verr == nil && verdict.Action == activityPassed && verdict.ActorID.Valid && (floor == nil || verdict.CreatedAt.Time.After(*floor)) {
 		var details struct {
 			Findings string `json:"findings"`
 		}
@@ -157,14 +180,6 @@ func (h *Handler) checkStandingPassWithoutOpenPR(ctx context.Context, q *db.Quer
 				}
 			}
 		}
-	}
-	comments, err := loadAgentVerdictComments(ctx, q, issue)
-	if err != nil {
-		return err
-	}
-	floor := latestChangesAt
-	if !closedUnmergedAt.IsZero() && (floor == nil || closedUnmergedAt.After(*floor)) {
-		floor = &closedUnmergedAt
 	}
 	passed, err := h.hasVerifiedPassCommentOnHead(ctx, q, issue, "", comments, floor, guard, ghPRs)
 	if err != nil {
@@ -305,6 +320,19 @@ func (h *Handler) hasVerifiedPassCommentOnHead(ctx context.Context, q *db.Querie
 		}
 	}
 	return false, nil
+}
+
+// headlessVerdictWord returns the verdict word an agent comment carries, in a
+// signed attestation or a reviewer-task first line, or "" when it has none.
+func headlessVerdictWord(c agentVerdictComment) string {
+	if word, _, _, _ := service.ParseVerdictAttestation(c.content); word != "" {
+		return word
+	}
+	if c.isReviewTask {
+		word, _ := parseHeadlessReviewTaskVerdict(c.content)
+		return word
+	}
+	return ""
 }
 
 // parseHeadlessReviewTaskVerdict reads the verdict word of a reviewer-task
