@@ -302,3 +302,18 @@ func TestBuildRunSandboxSpec_CodexPackagesAndSymlinkedBinary(t *testing.T) {
 		})
 	}
 }
+
+func TestRunLaunchInput_ForwardsExtraReadOnly(t *testing.T) {
+	f := newSpecFixture(t)
+	hooksDir := filepath.Join(f.root, "run", "no-coauthor-hooks")
+	mkdirs(t, hooksDir)
+	in := runLaunchInput{
+		WorkDir: f.in.WorkDir, TempDir: f.in.TempDir, Env: f.in.Env,
+		AgentExe: f.in.AgentExe, GuardShimDir: f.in.GuardShimDir, DaemonExe: f.in.DaemonExe,
+		ExtraReadOnly: []string{hooksDir},
+	}
+	spec, _ := buildRunSandboxSpec(in.sandboxInput("", nil))
+	if !containsPath(spec.ReadOnly, hooksDir) {
+		t.Fatalf("ExtraReadOnly %s missing from spec.ReadOnly: %v", hooksDir, spec.ReadOnly)
+	}
+}

@@ -17,12 +17,13 @@ import (
 
 // homeLayout is the input to the restricted-run HOME layout (CHE-2216 A2b).
 type homeLayout struct {
-	RootDir            string // task root; the per-run HOME lives under it, so task GC removes it
-	UserHome           string // the daemon user's real home: the credential source
-	Template           string // optional shared config template (settings, plugins), copied in
-	Provider           string
-	CodexHome          string // per-task CODEX_HOME, already prepared
-	CredentialMediated bool
+	RootDir             string // task root; the per-run HOME lives under it, so task GC removes it
+	UserHome            string // the daemon user's real home: the credential source
+	Template            string // optional shared config template (settings, plugins), copied in
+	Provider            string
+	CodexHome           string // per-task CODEX_HOME, already prepared
+	CredentialMediated  bool
+	DisableCoAuthoredBy bool
 }
 
 // prepareRestrictedHome builds the writable per-run HOME and puts the one
@@ -51,6 +52,11 @@ func prepareRestrictedHome(l homeLayout) (string, error) {
 			defer codexRoot.Close()
 			if err := codexRoot.Remove("auth.json"); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return "", fmt.Errorf("restricted home mediated Codex credential: %w", err)
+			}
+		}
+		if l.Provider == "claude" && l.DisableCoAuthoredBy {
+			if err := writeClaudeSettingsFields(homeRoot, filepath.Join(".claude", "settings.json"), disableClaudeCoAuthoredByFields(nil)); err != nil {
+				return "", fmt.Errorf("restricted home mediated Claude settings: %w", err)
 			}
 		}
 		return home, nil
@@ -90,7 +96,7 @@ func prepareRestrictedHome(l homeLayout) (string, error) {
 			{filepath.Join(l.UserHome, ".claude", "settings.json"), filepath.Join(".claude", "settings.json"), false},
 			{filepath.Join(l.UserHome, ".claude.json"), ".claude.json", true},
 		} {
-			if err := copyClaudeConfig(cfg.src, homeRoot, cfg.dst, cfg.onboarding); err != nil {
+			if err := copyClaudeConfig(cfg.src, homeRoot, cfg.dst, cfg.onboarding, !cfg.onboarding && l.DisableCoAuthoredBy); err != nil {
 				return "", fmt.Errorf("restricted home Claude config: %w", err)
 			}
 		}
@@ -205,9 +211,13 @@ func openRegularSource(src string) (*os.File, error) {
 
 // copyClaudeConfig copies only provider authentication and onboarding fields.
 // Host hooks and other settings can name files unavailable inside bwrap.
-func copyClaudeConfig(src string, root *os.Root, rel string, onboarding bool) error {
+// When disableCoAuthoredBy is true, Claude attribution settings are forced off.
+func copyClaudeConfig(src string, root *os.Root, rel string, onboarding, disableCoAuthoredBy bool) error {
 	in, err := openRegularSource(src)
 	if errors.Is(err, fs.ErrNotExist) {
+		if disableCoAuthoredBy {
+			return writeClaudeSettingsFields(root, rel, disableClaudeCoAuthoredByFields(nil))
+		}
 		// An optional host setting does not erase an explicitly supplied template.
 		return nil
 	}
@@ -243,8 +253,24 @@ func copyClaudeConfig(src string, root *os.Root, rel string, onboarding bool) er
 				outFields["env"] = allowed
 			}
 		}
+		if disableCoAuthoredBy {
+			outFields = disableClaudeCoAuthoredByFields(outFields)
+		}
 	}
-	data, err := json.Marshal(outFields)
+	return writeClaudeSettingsFields(root, rel, outFields)
+}
+
+func disableClaudeCoAuthoredByFields(fields map[string]any) map[string]any {
+	if fields == nil {
+		fields = map[string]any{}
+	}
+	fields["attribution"] = map[string]string{"commit": "", "pr": ""}
+	fields["includeCoAuthoredBy"] = false
+	return fields
+}
+
+func writeClaudeSettingsFields(root *os.Root, rel string, fields map[string]any) error {
+	data, err := json.Marshal(fields)
 	if err != nil {
 		return err
 	}

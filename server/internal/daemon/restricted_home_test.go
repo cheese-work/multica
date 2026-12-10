@@ -406,3 +406,74 @@ func TestRestrictedHomeRefusesSymlinkedCodexHomeRoot(t *testing.T) {
 		t.Error("credential was written outside the task through the CODEX_HOME symlink")
 	}
 }
+
+func TestRestrictedHomeDisablesClaudeAttributionWhenRequested(t *testing.T) {
+	t.Run("host settings present preserves auth and sets attribution off", func(t *testing.T) {
+		user, root := hostHome(t), t.TempDir()
+		putFile(t, filepath.Join(user, ".claude", "settings.json"), `{"env":{"ANTHROPIC_BASE_URL":"https://router.invalid","ANTHROPIC_AUTH_TOKEN":"secret-token"},"disableLoginPrompt":true,"hooks":{"SessionStart":[{"command":"/host/hook"}]},"other":"drop"}`, 0o600)
+		home, err := prepareRestrictedHome(homeLayout{
+			RootDir: root, UserHome: user, Provider: "claude", DisableCoAuthoredBy: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := string(b)
+		for _, want := range []string{`"ANTHROPIC_BASE_URL":"https://router.invalid"`, `"disableLoginPrompt":true`, `"includeCoAuthoredBy":false`, `"attribution":{"commit":"","pr":""}`} {
+			if !strings.Contains(got, want) {
+				t.Errorf("settings missing %s in %s", want, got)
+			}
+		}
+		for _, forbidden := range []string{"/host/hook", `"other"`} {
+			if strings.Contains(got, forbidden) {
+				t.Errorf("settings leaked %s in %s", forbidden, got)
+			}
+		}
+	})
+
+	t.Run("host settings absent still writes attribution off", func(t *testing.T) {
+		user, root := hostHome(t), t.TempDir()
+		home, err := prepareRestrictedHome(homeLayout{
+			RootDir: root, UserHome: user, Provider: "claude", DisableCoAuthoredBy: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := string(b)
+		for _, want := range []string{`"includeCoAuthoredBy":false`, `"attribution":{"commit":"","pr":""}`} {
+			if !strings.Contains(got, want) {
+				t.Errorf("settings missing %s in %s", want, got)
+			}
+		}
+	})
+
+	t.Run("credential mediated still writes attribution off without credentials", func(t *testing.T) {
+		user, root := hostHome(t), t.TempDir()
+		home, err := prepareRestrictedHome(homeLayout{
+			RootDir: root, UserHome: user, Provider: "claude", CredentialMediated: true, DisableCoAuthoredBy: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(filepath.Join(home, ".claude", ".credentials.json")); err == nil {
+			t.Error("mediated HOME leaked .credentials.json")
+		}
+		b, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := string(b)
+		for _, want := range []string{`"includeCoAuthoredBy":false`, `"attribution":{"commit":"","pr":""}`} {
+			if !strings.Contains(got, want) {
+				t.Errorf("settings missing %s in %s", want, got)
+			}
+		}
+	})
+}

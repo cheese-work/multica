@@ -138,12 +138,24 @@ func managedClaudeAuthEnv(sourceConfigDir string) map[string]string {
 	return kept
 }
 
+// ClaudeHomeOptions configures optional settings written into a managed Claude
+// home.
+type ClaudeHomeOptions struct {
+	DisableCoAuthoredBy bool
+}
+
 // PrepareManagedClaudeHome builds the allowlisted CLAUDE_CONFIG_DIR for one
 // task: credentials, a minimal settings.json (auto-memory off, no hooks, only
 // the allowlisted auth/route `env` keys of the personal one) and
 // the runtime brief as a standalone file. Missing credentials are not an error
 // (API-key and keychain auth carry them elsewhere).
 func PrepareManagedClaudeHome(envRoot, sourceConfigDir, brief string, skills []SkillContextForEnv, mcpConfig json.RawMessage) (ManagedClaudeHome, error) {
+	return PrepareManagedClaudeHomeWithOptions(envRoot, sourceConfigDir, brief, skills, mcpConfig, ClaudeHomeOptions{})
+}
+
+// PrepareManagedClaudeHomeWithOptions builds the allowlisted CLAUDE_CONFIG_DIR
+// with optional workspace policy settings such as attribution suppression.
+func PrepareManagedClaudeHomeWithOptions(envRoot, sourceConfigDir, brief string, skills []SkillContextForEnv, mcpConfig json.RawMessage, opts ClaudeHomeOptions) (ManagedClaudeHome, error) {
 	configDir := filepath.Join(envRoot, managedClaudeHomeDir)
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		return ManagedClaudeHome{}, fmt.Errorf("create managed claude home: %w", err)
@@ -159,6 +171,10 @@ func PrepareManagedClaudeHome(envRoot, sourceConfigDir, brief string, skills []S
 	}
 	authEnv := managedClaudeAuthEnv(sourceConfigDir)
 	settings := map[string]any{"autoMemoryEnabled": false}
+	if opts.DisableCoAuthoredBy {
+		settings["attribution"] = map[string]string{"commit": "", "pr": ""}
+		settings["includeCoAuthoredBy"] = false
+	}
 	envKeys := []string{"CLAUDE_CONFIG_DIR"}
 	if len(authEnv) > 0 {
 		settings["env"] = authEnv

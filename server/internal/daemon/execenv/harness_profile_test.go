@@ -640,3 +640,29 @@ func TestPrepareManagedClaudeHome_MalformedSourceSettingsIsNotAnError(t *testing
 		t.Fatal(err)
 	}
 }
+
+func TestPrepareManagedClaudeHomeWithOptions_DisablesAttribution(t *testing.T) {
+	src := t.TempDir()
+	envRoot := t.TempDir()
+	home, err := PrepareManagedClaudeHomeWithOptions(envRoot, src, "brief", nil, nil, ClaudeHomeOptions{
+		DisableCoAuthoredBy: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(home.ConfigDir, "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings map[string]any
+	if err := json.Unmarshal(raw, &settings); err != nil {
+		t.Fatalf("parse settings.json: %v", err)
+	}
+	if settings["includeCoAuthoredBy"] != false {
+		t.Errorf("includeCoAuthoredBy = %v, want false", settings["includeCoAuthoredBy"])
+	}
+	attr, ok := settings["attribution"].(map[string]any)
+	if !ok || attr["commit"] != "" || attr["pr"] != "" {
+		t.Errorf("attribution = %#v, want empty commit and pr", settings["attribution"])
+	}
+}

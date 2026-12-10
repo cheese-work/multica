@@ -292,3 +292,28 @@ func TestEnsureCodexShellEnvPolicyConfigIsIdempotent(t *testing.T) {
 		t.Fatalf("expected exactly one managed block, got %d:\n%s", n, s)
 	}
 }
+
+func TestCodexShellEnvAllowlistKeepsExplicitGitConfigKeys(t *testing.T) {
+	t.Parallel()
+
+	inherited := []string{
+		"PATH=/usr/bin",
+		"GIT_CONFIG_KEY_0=ambient.secret",
+	}
+	explicit := map[string]string{
+		"GIT_CONFIG_COUNT":   "1",
+		"GIT_CONFIG_KEY_0":   "core.hooksPath",
+		"GIT_CONFIG_VALUE_0": "/tmp/hooks",
+		"OTHER_KEY":          "drop-me",
+	}
+	got := CodexShellEnvAllowlist(inherited, explicit, nil)
+	want := []string{
+		"GIT_CONFIG_COUNT",
+		"GIT_CONFIG_KEY_0",
+		"GIT_CONFIG_VALUE_0",
+		"PATH",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("CodexShellEnvAllowlist() = %#v, want %#v", got, want)
+	}
+}

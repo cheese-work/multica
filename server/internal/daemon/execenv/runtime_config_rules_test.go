@@ -485,3 +485,104 @@ func TestAntigravityRuleFilesThroughRepositoryLinkStayOutOfCommits(t *testing.T)
 		t.Fatalf("cleanup must restore the repository exactly:\n%s", status)
 	}
 }
+
+func TestPrepareNoCoAuthoredByHooksDirStripsTrailersAndSuppressesRepoHooks(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	envRoot := t.TempDir()
+	hooksDir, err := PrepareNoCoAuthoredByHooksDir(envRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Calling again on an existing envRoot (e.g. reuse) must remain idempotent even with 0555 hooks.
+	if hooksDir2, err := PrepareNoCoAuthoredByHooksDir(envRoot); err != nil || hooksDir2 != hooksDir {
+		t.Fatalf("second PrepareNoCoAuthoredByHooksDir = (%q, %v), want %q", hooksDir2, err, hooksDir)
+	}
+
+	repo := t.TempDir()
+	agentEnv := map[string]string{
+		"GIT_CONFIG_COUNT":   "1",
+		"GIT_CONFIG_KEY_0":   "core.excludesFile",
+		"GIT_CONFIG_VALUE_0": "/dev/null",
+	}
+	AppendGitConfigEnv(agentEnv, "core.hooksPath", hooksDir, false)
+	if agentEnv["GIT_CONFIG_COUNT"] != "2" || agentEnv["GIT_CONFIG_KEY_1"] != "core.hooksPath" || agentEnv["GIT_CONFIG_VALUE_1"] != hooksDir {
+		t.Fatalf("unexpected GIT_CONFIG_* env: %v", agentEnv)
+	}
+
+	git := func(withHookEnv bool, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(),
+			"GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_CONFIG_SYSTEM=/dev/null",
+			"GIT_AUTHOR_NAME=Agent",
+			"GIT_AUTHOR_EMAIL=agent@example.com",
+			"GIT_COMMITTER_NAME=Agent",
+			"GIT_COMMITTER_EMAIL=agent@example.com",
+		)
+		if !withHookEnv {
+			cmd.Env = append(cmd.Env, "GIT_CONFIG_COUNT=0")
+		} else {
+			for k, v := range agentEnv {
+				cmd.Env = append(cmd.Env, k+"="+v)
+			}
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+
+	git(false, "init", "-q")
+	untrustedMarker := filepath.Join(repo, "untrusted-hook-ran")
+	for _, hookName := range []string{"pre-commit", "commit-msg"} {
+		hookScript := "#!/bin/sh\ntouch '" + untrustedMarker + "'\nexit 1\n"
+		if err := os.WriteFile(filepath.Join(repo, ".git", "hooks", hookName), []byte(hookScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(true, "add", "a.txt")
+	msg := "feat(test): verify trailer stripping\n\nBody line.\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\nCo-authored-by: multica-agent <github@multica.ai>\n"
+	git(true, "commit", "-q", "-m", msg)
+
+	if _, err := os.Stat(untrustedMarker); !os.IsNotExist(err) {
+		t.Fatalf("untrusted repo hook ran despite core.hooksPath override")
+	}
+	got := git(true, "log", "-1", "--format=%B")
+	if strings.Contains(strings.ToLower(got), "co-authored-by:") {
+		t.Fatalf("Co-Authored-By trailer survived commit:\n%q", got)
+	}
+	want := "feat(test): verify trailer stripping\n\nBody line.\n\n"
+	if got != want {
+		t.Fatalf("commit message = %q, want %q", got, want)
+	}
+
+	// Verify --no-verify also cannot bypass trailer stripping.
+	if err := os.WriteFile(filepath.Join(repo, "b.txt"), []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(true, "add", "b.txt")
+	git(true, "commit", "--no-verify", "-q", "-m", "fix(test): no-verify\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n")
+	gotNoVerify := git(true, "log", "-1", "--format=%B")
+	if strings.Contains(strings.ToLower(gotNoVerify), "co-authored-by:") {
+		t.Fatalf("Co-Authored-By trailer survived --no-verify:\n%q", gotNoVerify)
+	}
+}
+
+func TestAppendGitConfigEnvResetsBrokenProcessCountWhenRestricted(t *testing.T) {
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "user.name")
+	agentEnv := map[string]string{}
+	AppendGitConfigEnv(agentEnv, "core.hooksPath", "/hooks", false)
+	if agentEnv["GIT_CONFIG_COUNT"] != "1" || agentEnv["GIT_CONFIG_KEY_0"] != "core.hooksPath" || agentEnv["GIT_CONFIG_VALUE_0"] != "/hooks" {
+		t.Fatalf("restricted AppendGitConfigEnv inherited host GIT_CONFIG_COUNT: %v", agentEnv)
+	}
+}

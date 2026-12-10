@@ -219,6 +219,7 @@ type runLaunchInput struct {
 	Broker                 *runBroker
 	CredentialSocket       string
 	DaemonExe              string
+	ExtraReadOnly          []string
 }
 
 func (in runLaunchInput) sandboxInput(egressSocket string, repos []runSandboxRepo) runSandboxInput {
@@ -227,7 +228,7 @@ func (in runLaunchInput) sandboxInput(egressSocket string, repos []runSandboxRep
 		CodexHome: in.Env["CODEX_HOME"], ClaudeConfigDir: in.ManagedClaudeConfigDir,
 		AgentExe: in.AgentExe, GuardShimDir: in.GuardShimDir, EgressSocket: egressSocket,
 		CredentialSocket: in.CredentialSocket,
-		DaemonExe:        in.DaemonExe, Repos: repos,
+		DaemonExe:        in.DaemonExe, Repos: repos, ExtraReadOnly: in.ExtraReadOnly,
 	}
 	if in.Broker != nil {
 		si.BrokerSocket, si.BrokerShimDir = in.Broker.Socket, in.Broker.ShimDir

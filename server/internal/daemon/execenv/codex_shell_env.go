@@ -71,6 +71,10 @@ func CodexShellEnvAllowlist(inherited []string, explicit map[string]string, auth
 			if !isExplicit {
 				return
 			}
+		} else if isGitConfigKeyEnvVar(upper) {
+			if !isExplicit {
+				return
+			}
 		} else if codexDefaultExcludesEnvKey(upper) {
 			if !isExplicit {
 				return
@@ -101,6 +105,15 @@ func CodexShellEnvAllowlist(inherited []string, explicit map[string]string, auth
 		return strings.ToUpper(keys[i]) < strings.ToUpper(keys[j])
 	})
 	return keys
+}
+
+var gitConfigKeyEnvRe = regexp.MustCompile(`^GIT_CONFIG_KEY_[0-9]+$`)
+
+// isGitConfigKeyEnvVar reports whether upperKey is GIT_CONFIG_KEY_<N>, which
+// carries a git config key name (such as core.hooksPath) rather than a secret,
+// so explicit daemon/agent entries must survive Codex's KEY substring filter.
+func isGitConfigKeyEnvVar(upperKey string) bool {
+	return gitConfigKeyEnvRe.MatchString(upperKey)
 }
 
 func codexDefaultExcludesEnvKey(upperKey string) bool {

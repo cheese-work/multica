@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -275,4 +276,98 @@ func TestRunTaskOnSkipsAbsentAndVanishedBareRepoObjectsPin(t *testing.T) {
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("wrapped command failed: %v", err)
 	}
+}
+
+func TestRunTaskOnDisablesCoAuthoredByAndMountsReadOnlyHooksInsideBwrap(t *testing.T) {
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not available")
+	}
+	if _, err := os.Stat("/usr/bin/git"); err == nil {
+		realGit = "/usr/bin/git"
+	}
+
+	hookTestClaude := `#!/bin/sh
+case "$*" in *--version*) echo 9.9.9; exit 0;; esac
+IFS= read -r _
+printf '%s\n' '{"type":"system","session_id":"s1"}'
+
+settings=$(cat "$HOME/.claude/settings.json" 2>/dev/null || echo missing)
+ro_check="writable"
+if [ -n "$GIT_CONFIG_VALUE_0" ] && ! touch "$GIT_CONFIG_VALUE_0/probe" 2>/dev/null; then
+  ro_check="readonly"
+fi
+
+repo=$(mktemp -d)
+"` + realGit + `" -C "$repo" init -q
+mkdir -p "$repo/.git/hooks"
+printf '#!/bin/sh\ntouch "%s/untrusted-ran"\nexit 0\n' "$repo" > "$repo/.git/hooks/pre-commit"
+chmod +x "$repo/.git/hooks/pre-commit"
+printf 'hello\n' > "$repo/file.txt"
+"` + realGit + `" -C "$repo" add file.txt
+"` + realGit + `" -C "$repo" -c user.name=Test -c user.email=test@example.com commit -q -m "feat(e5): test commit
+
+Body line.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Co-authored-by: multica-agent <github@multica.ai>"
+hook_ran="no"
+[ -e "$repo/untrusted-ran" ] && hook_ran="yes"
+coauthor_count=$("` + realGit + `" -C "$repo" log -1 --format=%B | grep -ci 'co-authored-by:' || true)
+subject=$("` + realGit + `" -C "$repo" log -1 --format=%s)
+body_lines=$("` + realGit + `" -C "$repo" log -1 --format=%b | tr '\n' '|')
+
+printf '{"type":"result","subtype":"success","is_error":false,"session_id":"s1","result":"ro=%s hook_ran=%s coauthor=%s subject=%s body=%s settings=%s count=%s key0=%s"}\n' \
+  "$ro_check" "$hook_ran" "$coauthor_count" "$subject" "$body_lines" "$(printf '%s' "$settings" | tr '"' "'")" "$GIT_CONFIG_COUNT" "$GIT_CONFIG_KEY_0"
+`
+
+	t.Run("co_authored_by_enabled false enforces hook and claude settings inside bwrap", func(t *testing.T) {
+		d, task, _ := launchDaemon(t, sandbox.ModeOn, hostSandbox(t))
+		d.workspaces[task.WorkspaceID] = newWorkspaceState(task.WorkspaceID, nil, "", nil, json.RawMessage(`{"co_authored_by_enabled":false}`))
+		fake := filepath.Join(t.TempDir(), "claude")
+		writeTestExecutable(t, fake, []byte(hookTestClaude))
+		d.cfg.Agents = map[string]AgentEntry{"claude": {Path: fake}}
+
+		res, err := d.runTask(context.Background(), task, "claude", 0, quietLog())
+		if err != nil || res.Status != "completed" {
+			t.Fatalf("runTask = %+v, %v", res, err)
+		}
+		for _, want := range []string{
+			"ro=readonly",
+			"hook_ran=no",
+			"coauthor=0",
+			"subject=feat(e5): test commit",
+			"body=Body line.|",
+			"'includeCoAuthoredBy':false",
+			"'attribution':{'commit':'','pr':''}",
+			"count=1",
+			"key0=core.hooksPath",
+		} {
+			if !strings.Contains(res.Comment, want) {
+				t.Errorf("result missing %q: %s", want, res.Comment)
+			}
+		}
+	})
+
+	t.Run("co_authored_by_enabled true leaves hooks and claude settings uninjected", func(t *testing.T) {
+		d, task, _ := launchDaemon(t, sandbox.ModeOn, hostSandbox(t))
+		d.workspaces[task.WorkspaceID] = newWorkspaceState(task.WorkspaceID, nil, "", nil, json.RawMessage(`{"co_authored_by_enabled":true}`))
+		fake := filepath.Join(t.TempDir(), "claude")
+		writeTestExecutable(t, fake, []byte(hookTestClaude))
+		d.cfg.Agents = map[string]AgentEntry{"claude": {Path: fake}}
+
+		res, err := d.runTask(context.Background(), task, "claude", 0, quietLog())
+		if err != nil || res.Status != "completed" {
+			t.Fatalf("runTask = %+v, %v", res, err)
+		}
+		if !strings.Contains(res.Comment, "hook_ran=yes") || !strings.Contains(res.Comment, "coauthor=2") {
+			t.Errorf("expected enabled workspace to keep repo hooks and trailers, got: %s", res.Comment)
+		}
+		if !strings.Contains(res.Comment, "count= key0=") {
+			t.Errorf("expected no GIT_CONFIG_* injection when enabled, got: %s", res.Comment)
+		}
+		if strings.Contains(res.Comment, "includeCoAuthoredBy") {
+			t.Errorf("expected no forced includeCoAuthoredBy when enabled, got: %s", res.Comment)
+		}
+	})
 }

@@ -10498,6 +10498,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		brief := execenv.RuntimeBrief(provider, taskCtx)
 		return brief, os.WriteFile(managedClaude.BriefPath, []byte(brief), 0o600)
 	}
+	coAuthoredByEnabled := d.workspaceCoAuthoredByEnabled(task.WorkspaceID)
 	var runtimeBrief string
 	if isManagedClaude {
 		// A managed failure must not fall back to the personal config.
@@ -10505,7 +10506,9 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		if bootLever {
 			homeBrief, _ = execenv.SplitRuntimeBrief(provider, taskCtx)
 		}
-		managedClaude, err = execenv.PrepareManagedClaudeHome(env.RootDir, execenv.SourceClaudeConfigDir(), homeBrief, taskCtx.AgentSkills, effectiveMcpConfig)
+		managedClaude, err = execenv.PrepareManagedClaudeHomeWithOptions(env.RootDir, execenv.SourceClaudeConfigDir(), homeBrief, taskCtx.AgentSkills, effectiveMcpConfig, execenv.ClaudeHomeOptions{
+			DisableCoAuthoredBy: !coAuthoredByEnabled,
+		})
 		if err != nil {
 			return TaskResult{}, fmt.Errorf("prepare managed claude home: %w", err)
 		}
@@ -10688,6 +10691,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	homeDone, err := applyRestrictedHome(policy.Mode, homeLayout{
 		RootDir: env.RootDir, UserHome: userHome, Template: d.cfg.SandboxHomeTemplate,
 		Provider: provider, CodexHome: env.CodexHome, CredentialMediated: credentialBoundary != nil,
+		DisableCoAuthoredBy: !coAuthoredByEnabled,
 	}, agentEnv, taskLog)
 	if err != nil {
 		return TaskResult{}, fmt.Errorf("prepare restricted home: %w", err)
@@ -10724,6 +10728,15 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		if err := execenv.ExcludeRuntimeRuleFilesFromGit(agentEnv, env.WorkDir, env.RootDir); err != nil {
 			return TaskResult{}, fmt.Errorf("exclude runtime brief rule files from git: %w", err)
 		}
+	}
+	var extraReadOnly []string
+	if !coAuthoredByEnabled {
+		hooksDir, err := execenv.PrepareNoCoAuthoredByHooksDir(env.RootDir)
+		if err != nil {
+			return TaskResult{}, fmt.Errorf("prepare no-coauthor git hooks: %w", err)
+		}
+		execenv.AppendGitConfigEnv(agentEnv, "core.hooksPath", hooksDir, !policy.RestrictedEnv)
+		extraReadOnly = append(extraReadOnly, hooksDir)
 	}
 	if provider == "reasonix" {
 		reasonixStateHome, err := prepareReasonixTaskStateHome(d.cfg.Profile, task.RuntimeID, task.AgentID)
@@ -10781,6 +10794,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		Task: task, Provider: provider, WorkDir: env.WorkDir, TempDir: taskTempDir, Env: agentEnv,
 		ManagedClaudeConfigDir: managedClaude.ConfigDir,
 		AgentExe:               agentExe, GuardShimDir: guardShimDir, Broker: runBrk, DaemonExe: selfBin,
+		ExtraReadOnly: extraReadOnly,
 		CredentialSocket: func() string {
 			if credentialBoundary != nil {
 				return credentialBoundary.GatewaySocket()

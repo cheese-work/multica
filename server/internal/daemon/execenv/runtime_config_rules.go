@@ -337,16 +337,124 @@ func ExcludeRuntimeRuleFilesFromGit(agentEnv map[string]string, workDir, envRoot
 		return fmt.Errorf("write git excludes file: %w", err)
 	}
 
+	AppendGitConfigEnv(agentEnv, "core.excludesFile", path, true)
+	return nil
+}
+
+const noCoAuthoredByHooksDirName = "no-coauthor-hooks"
+
+const stripCoAuthoredByHookScript = `#!/bin/sh
+set -eu
+PATH="${PATH:+$PATH:}/usr/bin:/bin"
+msg_file="${1:-}"
+[ -n "$msg_file" ] && [ -f "$msg_file" ] || exit 0
+tmp_file="${msg_file}.multica-strip.$$"
+trap 'rm -f "$tmp_file"' EXIT
+awk '
+  {
+    sub(/\r$/, "")
+    if (tolower($0) ~ /^[ \t]*co-authored-by:/) {
+      next
+    }
+    if ($0 ~ /^[ \t]*$/) {
+      blank = blank "\n"
+      next
+    }
+    if (seen) {
+      printf "%s", blank
+    }
+    blank = ""
+    seen = 1
+    printf "%s\n", $0
+  }
+' "$msg_file" > "$tmp_file"
+mv "$tmp_file" "$msg_file"
+`
+
+// PrepareNoCoAuthoredByHooksDir writes a read-only commit-msg and
+// prepare-commit-msg hook directory under envRoot that strips every
+// Co-Authored-By trailer (case-insensitive) and trims trailing blank lines.
+// Pointing core.hooksPath at this directory also suppresses untrusted
+// repository .git/hooks during agent runs.
+func PrepareNoCoAuthoredByHooksDir(envRoot string) (string, error) {
+	if strings.TrimSpace(envRoot) == "" {
+		return "", errors.New("env root is empty")
+	}
+	hooksDir := filepath.Join(envRoot, noCoAuthoredByHooksDirName)
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		return "", fmt.Errorf("create hooks dir: %w", err)
+	}
+	for _, name := range []string{"commit-msg", "prepare-commit-msg"} {
+		if err := writeReadOnlyHook(filepath.Join(hooksDir, name), stripCoAuthoredByHookScript); err != nil {
+			return "", fmt.Errorf("write %s hook: %w", name, err)
+		}
+	}
+	return hooksDir, nil
+}
+
+func writeReadOnlyHook(path, content string) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".hook-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.WriteString(content); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Chmod(tmpName, 0o555); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if _, err := os.Lstat(path); err == nil {
+		_ = os.Chmod(path, 0o700)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+// AppendGitConfigEnv appends key=value to agentEnv using Git's
+// GIT_CONFIG_COUNT / GIT_CONFIG_KEY_N / GIT_CONFIG_VALUE_N interface.
+// When inheritProcessEnv is true and agentEnv has no GIT_CONFIG_COUNT, any
+// existing process-level GIT_CONFIG_COUNT is preserved if its keys are present.
+func AppendGitConfigEnv(agentEnv map[string]string, key, value string, inheritProcessEnv bool) {
 	count := 0
 	if v, ok := agentEnv["GIT_CONFIG_COUNT"]; ok {
-		count, _ = strconv.Atoi(v)
-	} else if v := os.Getenv("GIT_CONFIG_COUNT"); v != "" {
-		count, _ = strconv.Atoi(v)
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
+			count = n
+		}
+	} else if inheritProcessEnv {
+		if v := os.Getenv("GIT_CONFIG_COUNT"); v != "" {
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
+				count = n
+			}
+		}
 	}
-	agentEnv[fmt.Sprintf("GIT_CONFIG_KEY_%d", count)] = "core.excludesFile"
-	agentEnv[fmt.Sprintf("GIT_CONFIG_VALUE_%d", count)] = path
+	for i := 0; i < count; i++ {
+		k := fmt.Sprintf("GIT_CONFIG_KEY_%d", i)
+		if _, ok := agentEnv[k]; ok {
+			continue
+		}
+		if inheritProcessEnv {
+			if _, ok := os.LookupEnv(k); ok {
+				continue
+			}
+		}
+		count = 0
+		break
+	}
+	agentEnv[fmt.Sprintf("GIT_CONFIG_KEY_%d", count)] = key
+	agentEnv[fmt.Sprintf("GIT_CONFIG_VALUE_%d", count)] = value
 	agentEnv["GIT_CONFIG_COUNT"] = strconv.Itoa(count + 1)
-	return nil
 }
 
 // userGitExcludesFile returns the excludes file git would use in workDir
