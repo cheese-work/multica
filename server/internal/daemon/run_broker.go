@@ -72,6 +72,10 @@ func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[st
 		"daemon_sandbox": daemonSandbox,
 	}
 	if err := s.client.postJSONWithToken(ctx, path, s.daemonToken, request, &response); err != nil {
+		var reqErr *requestError
+		if errors.As(err, &reqErr) {
+			err = broker.NewUpstreamError(reqErr.StatusCode, reqErr.Body)
+		}
 		return "", time.Time{}, broker.GitIdentity{}, fmt.Errorf("server token request: %w", err)
 	}
 	if response.Token == "" || response.ExpiresAt.IsZero() {
@@ -594,7 +598,9 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 	}
 	// A kept checkout with local work may sit on a branch the agent picked, not
 	// this task's own (or the server-pinned) branch. Keep the work, grant nothing.
-	if res.Kept == repocache.KeptLocalWork {
+	// The exception is an earlier run's task branch for the same agent and
+	// issue: a follow-up run continues that work, so it pins that branch.
+	if res.Kept == repocache.KeptLocalWork && !repocache.IsSameIssueTaskBranch(res.BranchName, req.AgentName, t.IssueIdentifier) {
 		d.logger.Warn("run broker not pinned", "task_id", t.TaskID, "reason", "checkout kept on a branch not owned by this task")
 		return nil
 	}
