@@ -2712,6 +2712,16 @@
     "save_failed": "Não foi possível salvar o roteamento de pedidos de processo.",
     "member_note": "Só proprietários e administradores do workspace podem alterar isto."
   },
+  "plan_review": {
+    "title": "Rodadas de revisão de planos",
+    "description": "Após esta rodada, achados que não sejam de segurança, perda de dados ou contrato irreversível viram acompanhamentos em vez de outra reescrita.",
+    "max_rounds_label": "Máx. de rodadas de revisão de planos",
+    "invalid": "Informe um número inteiro de 1 a 5.",
+    "save": "Salvar",
+    "saved": "Rodadas de revisão de planos salvas.",
+    "save_failed": "Não foi possível salvar as rodadas de revisão de planos.",
+    "member_note": "Somente proprietários e administradores do workspace podem alterar isto."
+  },
   "delegated_writes": {
     "title": "Delegated governed writes",
     "description": "Which agents may write which governed fields, and whether a person must decide first.",

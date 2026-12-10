@@ -63,6 +63,7 @@ import { DelegatedWritesSection } from "./delegated-writes-section";
 import { DeleteWorkspaceDialog } from "./delete-workspace-dialog";
 import { PrivateProjectsSection } from "./private-projects-section";
 import { ProcessRoutingSection } from "./process-routing-section";
+import { PlanReviewSection } from "./plan-review-section";
 import { useT } from "../../i18n";
 import {
   SettingsCard,
@@ -745,7 +746,10 @@ export function WorkspaceTab() {
       )}
 
       {membersFetched && (
-        <ProcessRoutingSection workspace={workspace} canEdit={canManageWorkspace} />
+        <>
+          <ProcessRoutingSection workspace={workspace} canEdit={canManageWorkspace} />
+          <PlanReviewSection workspace={workspace} canEdit={canManageWorkspace} />
+        </>
       )}
 
       {membersFetched && isOwner ? <PrivateProjectsSection /> : null}

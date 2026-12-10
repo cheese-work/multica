@@ -167,6 +167,10 @@ import { WorkflowDemo } from "@/components/demos/workflow-demo";
 
 在 `reviewer` 步骤上，如果评审者的运行不独立于 任务的每个作者，PASS 结论也会被 `409` 拒绝。实验室取自与评审者路由相同的值：`review_independence` 设置，未设置时用内置的实验室规则。代码为 `design_author_unknown`、`design_author_lab_unknown`（某个作者没有实验室）、`design_verdict_self_review`、`design_reviewer_lab_unknown` 和 `design_verdict_same_lab`。被拒绝的 PASS 不记录结论，任务留在原步骤。
 
+## 计划评审轮数 [#plan-review-rounds]
+
+计划、设计或规格 issue（标题以 `plan:`、`design:` 或 `spec:` 开头）最多收到 `plan_review.max_rounds` 次要求修改的判定（默认 `2`，范围 1 到 5），而不是三次。要求修改的判定达到该轮且没有严重发现时，会改走该步骤的 PASS 出口而不退回计划，评审者必须通过与 PASS 相同的独立性检查，发现则记为 `review_followups_recorded` 活动行，交由实现接手。严重发现是指标记为 `security`、`data_loss` 或 `irreversible`（或以其开头的标签，例如 `security_authz`）的 P0 或 P1，或没有类别的 P0。该轮的严重发现仍会进入 `need_decision`，超过上限后再送回评审的计划也一样。所有者和管理员在 **设置 → 工作区 → 计划评审轮数** 设置上限；超出 1 到 5 的值会以 `400` 拒绝。其他 issue 保持三轮上限。
+
 ## 相关指引
 
 - [项目](/projects) — 组织使用同一套流程的任务。

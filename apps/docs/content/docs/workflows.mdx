@@ -167,6 +167,10 @@ The server refuses a reviewer's verdict with `400` and one of three codes: `revi
 
 On a `reviewer` step, a PASS verdict is also refused with `409` unless the reviewer's run is independent of every author of the issue. The labs come from the same values reviewer routing uses: the `review_independence` setting, else the built-in lab rule. The codes are `design_author_unknown`, `design_author_lab_unknown` (an author has no lab), `design_verdict_self_review`, `design_reviewer_lab_unknown` and `design_verdict_same_lab`. A refused PASS records no verdict and leaves the issue in its step.
 
+## Plan review rounds [#plan-review-rounds]
+
+A plan, design or spec issue (a title that starts `plan:`, `design:` or `spec:`) gets `plan_review.max_rounds` changes verdicts (default `2`, from 1 to 5), not three. When a changes verdict reaches that round and none of its findings is critical, the verdict takes the step's PASS exit instead of sending the plan back, the reviewer must pass the same independence check as a PASS, and the findings are recorded as a `review_followups_recorded` activity row for the implementation to pick up. A finding is critical when it is a P0 or P1 tagged `security`, `data_loss` or `irreversible` (or a tag that starts with one of them, for example `security_authz`), or a P0 with no category. A critical finding at that round still goes to `need_decision`, and a plan sent back into review after the cap does too. Owners and admins set the cap under **Settings → Workspace → Plan review rounds**; a settings write outside 1 to 5 is refused with `400`. Other issues keep the three-round cap.
+
 ## Related guides
 
 - [Projects](/projects) — organize the issues that follow a workflow.

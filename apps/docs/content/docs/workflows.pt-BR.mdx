@@ -90,6 +90,10 @@ Remover uma coluna pode pedir que você escolha um novo status para as tarefas q
 
 Para excluir um fluxo de trabalho, primeiro mude os projetos que o usam para outro fluxo. As tarefas mantêm seu status atual.
 
+## Rodadas de revisão de planos [#plan-review-rounds]
+
+Uma issue de plano, design ou especificação (título que começa com `plan:`, `design:` ou `spec:`) recebe `plan_review.max_rounds` veredictos de alterações (padrão `2`, de 1 a 5), e não três. Quando um veredicto de alterações chega a essa rodada sem nenhum achado crítico, ele segue a saída PASS da etapa em vez de devolver o plano, o revisor precisa passar na mesma verificação de independência de um PASS e os achados são registrados em uma linha de atividade `review_followups_recorded` para a implementação. Um achado é crítico quando é P0 ou P1 com a etiqueta `security`, `data_loss` ou `irreversible` (ou uma etiqueta que comece com uma delas, como `security_authz`), ou P0 sem categoria. Um achado crítico nessa rodada ainda vai para `need_decision`, assim como um plano devolvido à revisão depois do limite. Proprietários e administradores definem o limite em **Configurações → Workspace → Rodadas de revisão de planos**; um valor fora de 1 a 5 é recusado com `400`. As demais issues mantêm o limite de três rodadas.
+
 ## Guias relacionados
 
 - [Projetos](/projects) — organize as tarefas que seguem um fluxo de trabalho.
