@@ -135,8 +135,8 @@ func (q *quotaState) counter(class string) *counters {
 	if c == nil {
 		if len(q.callers) >= maxCallerClasses {
 			class = otherClass
-			if c = q.callers[class]; c != nil {
-				return c
+			if other := q.callers[class]; other != nil {
+				return other
 			}
 		}
 		c = &counters{}
