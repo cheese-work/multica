@@ -538,6 +538,9 @@ type UpdateWorkspaceRequest struct {
 	// CommitAuthorApp sets settings.commit_author_app alone (CHE-10671):
 	// boolean true or false. Owner or admin; defaults off.
 	CommitAuthorApp json.RawMessage `json:"commit_author_app"`
+	// LoadSmoothingCeilingEnabled sets settings.load_smoothing_ceiling_enabled
+	// alone (CHE-11904): boolean true or false. Owner or admin; defaults on.
+	LoadSmoothingCeilingEnabled json.RawMessage `json:"load_smoothing_ceiling_enabled"`
 	// GitHubReviewMembers and GitHubReviewAuthors each replace one settings
 	// map alone (CHE-2269); validateGitHubReviewMapping checks the entries.
 	GitHubReviewMembers json.RawMessage `json:"github_review_members"`
@@ -592,19 +595,27 @@ func validateAndNormalizeWorkspaceRepos(value any) ([]byte, error) {
 	return out, nil
 }
 
-func validateCommitAuthorAppSetting(value any) error {
+func validateBoolWorkspaceSetting(key string, value any) error {
 	config, ok := value.(map[string]any)
 	if !ok {
 		return nil
 	}
-	v, present := config["commit_author_app"]
+	v, present := config[key]
 	if !present {
 		return nil
 	}
 	if _, isBool := v.(bool); !isBool {
-		return errors.New("commit_author_app must be a boolean")
+		return fmt.Errorf("%s must be a boolean", key)
 	}
 	return nil
+}
+
+func validateCommitAuthorAppSetting(value any) error {
+	return validateBoolWorkspaceSetting("commit_author_app", value)
+}
+
+func validateLoadSmoothingCeilingEnabledSetting(value any) error {
+	return validateBoolWorkspaceSetting("load_smoothing_ceiling_enabled", value)
 }
 
 func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
@@ -643,7 +654,7 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 	if refuseMachineCoveredWrite(w, r, actorType, req.Context != nil, workspaceContextAction) {
 		return
 	}
-	if refuseMachineCoveredWrite(w, r, actorType, req.CompactPrompt != nil || req.AutoCompact != nil || req.IdleStartedGuard != nil || req.StepWatchdog != nil || req.WakeupsPaused != nil || req.CommitAuthorApp != nil, settingsPatchAction) {
+	if refuseMachineCoveredWrite(w, r, actorType, req.CompactPrompt != nil || req.AutoCompact != nil || req.IdleStartedGuard != nil || req.StepWatchdog != nil || req.WakeupsPaused != nil || req.CommitAuthorApp != nil || req.LoadSmoothingCeilingEnabled != nil, settingsPatchAction) {
 		return
 	}
 	// Workspace configuration fields outside description and non-covered
@@ -757,7 +768,7 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 		}
 		// What depends on the stored settings (the pause guard, the PR merge
 		// switch) is decided under the workspace row lock in saveWorkspace.
-		if err := errors.Join(validateCompactConfig(req.Settings), validateAskGuardSetting(req.Settings), validateLongThreadSettings(req.Settings), validateAskLoopBackSetting(req.Settings), validateDecisionAskParkSetting(req.Settings), validateHeldSettingModeSetting(req.Settings), validateBlockedDispatchDedupSetting(req.Settings), validateReviewFindingsCategorySetting(req.Settings), validateProviderHoldSetting(req.Settings), validateIncidentResponseSetting(req.Settings), validateGuardPolicySetting(req.Settings), validateAutopilotAssignGateSetting(req.Settings), validateAgentCannotDoSetting(req.Settings), h.validateCannotDoAgents(r.Context(), idUUID, req.Settings), validateCardLintSetting(req.Settings), validateCardThreadSetting(req.Settings), validateServerActionSetting(req.Settings), validateIntakeHoldSetting(req.Settings), validateQuickFirstSetting(req.Settings), validateDesignGuardSetting(req.Settings), validateCommitAuthorAppSetting(req.Settings), validateStepWatchdogSetting(req.Settings), ghstack.ValidateSetting(req.Settings), mergequeue.ValidateSetting(req.Settings), queueorder.ValidateSetting(req.Settings)); err != nil {
+		if err := errors.Join(validateCompactConfig(req.Settings), validateAskGuardSetting(req.Settings), validateLongThreadSettings(req.Settings), validateAskLoopBackSetting(req.Settings), validateDecisionAskParkSetting(req.Settings), validateHeldSettingModeSetting(req.Settings), validateBlockedDispatchDedupSetting(req.Settings), validateAutoAdvanceAndMergedAutoCloseSettings(req.Settings), validateReviewFindingsCategorySetting(req.Settings), validateProviderHoldSetting(req.Settings), validateIncidentResponseSetting(req.Settings), validateGuardPolicySetting(req.Settings), validateAutopilotAssignGateSetting(req.Settings), validateAgentCannotDoSetting(req.Settings), h.validateCannotDoAgents(r.Context(), idUUID, req.Settings), validateCardLintSetting(req.Settings), validateCardThreadSetting(req.Settings), validateServerActionSetting(req.Settings), validateIntakeHoldSetting(req.Settings), validateQuickFirstSetting(req.Settings), validateDesignGuardSetting(req.Settings), validateCommitAuthorAppSetting(req.Settings), validateLoadSmoothingCeilingEnabledSetting(req.Settings), validateStepWatchdogSetting(req.Settings), ghstack.ValidateSetting(req.Settings), mergequeue.ValidateSetting(req.Settings), queueorder.ValidateSetting(req.Settings)); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -956,6 +967,21 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		params.CommitAuthorApp = req.CommitAuthorApp
+	}
+	if req.LoadSmoothingCeilingEnabled != nil {
+		if _, ok := h.requireWorkspaceRole(w, r, id, "workspace not found", "owner", "admin"); !ok {
+			return
+		}
+		var enabled any
+		if err := json.Unmarshal(req.LoadSmoothingCeilingEnabled, &enabled); err != nil {
+			writeError(w, http.StatusBadRequest, "load_smoothing_ceiling_enabled must be a boolean")
+			return
+		}
+		if _, isBool := enabled.(bool); !isBool {
+			writeError(w, http.StatusBadRequest, "load_smoothing_ceiling_enabled must be a boolean")
+			return
+		}
+		params.LoadSmoothingCeilingEnabled = req.LoadSmoothingCeilingEnabled
 	}
 	for _, mapping := range []struct {
 		field string

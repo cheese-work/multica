@@ -58,13 +58,16 @@ func (handler *Handler) proposalChange(ctx context.Context, issue db.Issue, agen
 		if err != nil {
 			return ""
 		}
-		if strings.HasPrefix(read.Field, "agent.") { // the card withholds the same preview
-			if _, err := handler.agentForAction(ctx, issue.WorkspaceID, read.TargetID, recipient); err != nil {
-				return ""
-			}
-		}
 		if read.Field == decisionaction.ConfigBatchDeleteField {
 			if err := handler.batchDeleteAgentsVisible(ctx, issue.WorkspaceID, draft.Params, recipient); err != nil {
+				return ""
+			}
+		} else if read.Field == decisionaction.AgentSkillsTrimBatchField {
+			if err := handler.skillTrimBatchAgentsVisible(ctx, issue.WorkspaceID, draft.Params, recipient); err != nil {
+				return ""
+			}
+		} else if strings.HasPrefix(read.Field, "agent.") { // the card withholds the same preview
+			if _, err := handler.agentForAction(ctx, issue.WorkspaceID, read.TargetID, recipient); err != nil {
 				return ""
 			}
 		}

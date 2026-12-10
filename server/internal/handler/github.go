@@ -54,6 +54,19 @@ func OverrideGitHubAPIBaseForTesting(baseURL string) func() {
 	return func() { githubAPIBase = prev }
 }
 
+var githubHTTPClient *http.Client
+
+// OverrideGitHubHTTPClientForTesting swaps githubHTTPClient during cross-package
+// tests and returns a restore function. Refuses non-test execution.
+func OverrideGitHubHTTPClientForTesting(client *http.Client) func() {
+	if !testing.Testing() {
+		panic("OverrideGitHubHTTPClientForTesting called outside tests")
+	}
+	prev := githubHTTPClient
+	githubHTTPClient = client
+	return func() { githubHTTPClient = prev }
+}
+
 // githubOAuthBase is separate because GitHub's OAuth exchange uses github.com,
 // while all identity and installation authority checks use api.github.com.
 // Tests point both at the same local server.
@@ -1761,6 +1774,10 @@ func (h *Handler) broadcastPRSnapshotApplied(ctx context.Context, prID pgtype.UU
 		(pr.State == "open" || pr.State == "draft") {
 		wakeup := service.IssueWakeupService{Tasks: h.TaskService}
 		for _, issueID := range issueIDs {
+			// CHE-11881: advance directly to in_review if CI green + cross-lab PASS both hold.
+			if checksGreen && h.autoAdvanceIssueToInReviewUnlessHalted(ctx, pr, issueID) {
+				continue
+			}
 			// A move that already started the next handler is the wake.
 			if checksGreen && h.advanceIssueOnCIGreenUnlessHalted(ctx, pr, issueID) {
 				continue
@@ -2636,6 +2653,9 @@ func (h *Handler) mirrorPullRequestForWorkspace(ctx context.Context, wsID pgtype
 			RepoOwner: p.Repository.Owner.Login, RepoName: p.Repository.Name, Number: p.PullRequest.Number, URL: p.PullRequest.HTMLURL,
 			HeadSHA: p.PullRequest.Head.SHA, BaseBranch: p.PullRequest.Base.Ref, HeadBranch: p.PullRequest.Head.Ref,
 		})
+		if hasPostMergeOrStackMarker(p.PullRequest.Body) || hasPostMergeOrStackMarker(p.PullRequest.Title) {
+			ctx = withMergedPRPostMergeMarker(ctx, true)
+		}
 	}
 	for _, err := range h.attemptPRMergeOwed(ctx, wsID, owed, issuestatus.NewResolver(wsID)) {
 		if isOwedClosedReplay(ctx) {

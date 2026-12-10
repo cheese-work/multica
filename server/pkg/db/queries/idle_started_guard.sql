@@ -5,6 +5,12 @@ WHERE COALESCE(
   settings -> 'idle_started_guard' ->> 'mode'
 ) IN ('warn', 'shadow', 'block', 'act');
 
+-- name: ListStepWatchdogOnWorkspaces :many
+-- Workspaces where step_watchdog.mode is explicitly on; independent of the
+-- legacy idle_started_guard mode.
+SELECT id, settings FROM workspace
+WHERE settings -> 'step_watchdog' ->> 'mode' = 'on';
+
 -- name: ListIdleStartedGuardIssues :many
 -- Main scan. idle_since is the newest human or agent signal on the issue; system
 -- comments, system activity and metadata writes never count, so the guard's own
@@ -162,7 +168,27 @@ CROSS JOIN LATERAL (
 WHERE i.workspace_id = sqlc.arg('workspace_id')
   AND (sqlc.narg('issue_id')::uuid IS NULL OR i.id = sqlc.narg('issue_id')::uuid)
   AND i.status = ANY (sqlc.arg('statuses')::text[])
-  AND (sqlc.narg('episode')::bool IS TRUE OR NOT EXISTS (SELECT 1 FROM issue_idle_guard g WHERE g.issue_id = i.id))
+  AND (sqlc.narg('episode')::bool IS TRUE OR NOT EXISTS (
+    SELECT 1 FROM issue_idle_guard g
+    WHERE g.issue_id = i.id
+      AND (
+        g.state <> 'resumed'
+        OR g.moved_at IS NULL
+        OR (
+          i.status = g.to_status
+          AND NOT EXISTS (
+            SELECT 1 FROM activity_log a
+            WHERE a.issue_id = i.id
+              AND a.action = 'status_changed'
+              AND a.created_at > g.moved_at
+              AND COALESCE(a.details->>'from', '') IS DISTINCT FROM COALESCE(a.details->>'to', '')
+              AND COALESCE(a.details->'trigger'->'cause'->>'kind', '') NOT IN (
+                'idle_guard_recovery', 'idle_guard_recovery_hold', 'watchdog', 'step_watchdog_budget', 'workflow_remap'
+              )
+          )
+        )
+      )
+  ))
   AND clock.idle_since <= now() - make_interval(secs => sqlc.arg('after_seconds')::float8)
   AND NOT EXISTS (
     SELECT 1 FROM agent_task_queue t

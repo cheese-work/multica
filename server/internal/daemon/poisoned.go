@@ -170,18 +170,45 @@ func classifyResumeUnsafeTransport(provider, errMsg string) (string, bool) {
 	return "", false
 }
 
+func isCodexReconnectOnlyTimeout(errMsg string) bool {
+	if idx := strings.Index(strings.ToLower(errMsg), "codex stderr:"); idx >= 0 {
+		errMsg = errMsg[:idx]
+	}
+	lowered := strings.ToLower(errMsg)
+	return (strings.Contains(lowered, strings.ToLower(agent.CodexSemanticInactivityMarker)) ||
+		strings.Contains(lowered, strings.ToLower(agent.CodexFirstTurnNoProgressMarker))) &&
+		strings.Contains(lowered, strings.ToLower(agent.CodexReconnectDiagnosticMarker))
+}
+
 // classifyResumeUnsafeTimeout reports whether a timeout means the recorded
 // session should not be resumed. Keep this intentionally provider-specific:
-// ordinary daemon/backend timeouts are infrastructure-shaped and should keep
-// the resume pointer so retries can continue the in-flight conversation.
+// ordinary daemon/backend timeouts (and Codex reconnect-only timeouts caused
+// by transient model-service network drops) should keep the resume pointer so
+// retries can continue the warm conversation.
 func classifyResumeUnsafeTimeout(provider, errMsg string) (string, bool) {
 	if strings.ToLower(strings.TrimSpace(provider)) != "codex" || errMsg == "" {
+		return "", false
+	}
+	if isCodexReconnectOnlyTimeout(errMsg) {
 		return "", false
 	}
 	lowered := strings.ToLower(errMsg)
 	if strings.Contains(lowered, strings.ToLower(agent.CodexSemanticInactivityMarker)) ||
 		strings.Contains(lowered, strings.ToLower(agent.CodexFirstTurnNoProgressMarker)) {
 		return FailureReasonCodexSemanticInactivity, true
+	}
+	return "", false
+}
+
+// classifyTransientTimeout reports whether a timeout represents a transient
+// provider-network failure (Codex reconnect-only timeouts) that should retry
+// as agent_error.provider_network without poisoning the warm session.
+func classifyTransientTimeout(provider, errMsg string) (string, bool) {
+	if strings.ToLower(strings.TrimSpace(provider)) != "codex" || errMsg == "" {
+		return "", false
+	}
+	if isCodexReconnectOnlyTimeout(errMsg) {
+		return string(taskfailure.ReasonAgentProviderNetwork), true
 	}
 	return "", false
 }

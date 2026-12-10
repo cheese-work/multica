@@ -292,13 +292,13 @@ func base(in Input, level Source, skips []Skip) Result {
 }
 
 // stepPreset is the step's preset when its handler is this agent, or this run
-// is that squad's leader task. A mention run on the same status, or a squad
-// member task, does not get the step's preset.
+// is that squad's leader task. A comment-triggered run (IsMention) on the same
+// status, or a squad member task, does not get the step's preset.
 func stepPreset(h *StepHandler, t Task) string {
 	if h == nil || h.Preset == "" {
 		return ""
 	}
-	if t.IsMention && (h.Type == "author" || h.Type == "reviewer") {
+	if t.IsMention {
 		return ""
 	}
 	switch h.Type {

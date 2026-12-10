@@ -189,20 +189,28 @@ func (handler *Handler) cardConfigChange(ctx context.Context, action db.Decision
 		slog.WarnContext(ctx, "decision card config change unreadable", "action_id", uuidToString(action.ID), "error", err)
 		return nil
 	}
-	if strings.HasPrefix(stored.Preview.Field, "agent.") {
+	if stored.Preview.Field == decisionaction.ConfigBatchDeleteField {
 		request, err := handler.Queries.GetDecisionRequest(ctx, db.GetDecisionRequestParams{WorkspaceID: action.WorkspaceID, ID: action.DecisionRequestID})
 		if err == nil {
-			_, err = handler.agentForAction(ctx, action.WorkspaceID, stored.Preview.TargetID, request.HumanUserID)
+			err = handler.batchDeleteAgentsVisible(ctx, action.WorkspaceID, action.Params, request.HumanUserID)
 		}
 		if err != nil {
 			slog.WarnContext(ctx, "decision card config change withheld", "action_id", uuidToString(action.ID), "error", err)
 			return nil
 		}
-	}
-	if stored.Preview.Field == decisionaction.ConfigBatchDeleteField {
+	} else if stored.Preview.Field == decisionaction.AgentSkillsTrimBatchField {
 		request, err := handler.Queries.GetDecisionRequest(ctx, db.GetDecisionRequestParams{WorkspaceID: action.WorkspaceID, ID: action.DecisionRequestID})
 		if err == nil {
-			err = handler.batchDeleteAgentsVisible(ctx, action.WorkspaceID, action.Params, request.HumanUserID)
+			err = handler.skillTrimBatchAgentsVisible(ctx, action.WorkspaceID, action.Params, request.HumanUserID)
+		}
+		if err != nil {
+			slog.WarnContext(ctx, "decision card config change withheld", "action_id", uuidToString(action.ID), "error", err)
+			return nil
+		}
+	} else if strings.HasPrefix(stored.Preview.Field, "agent.") {
+		request, err := handler.Queries.GetDecisionRequest(ctx, db.GetDecisionRequestParams{WorkspaceID: action.WorkspaceID, ID: action.DecisionRequestID})
+		if err == nil {
+			_, err = handler.agentForAction(ctx, action.WorkspaceID, stored.Preview.TargetID, request.HumanUserID)
 		}
 		if err != nil {
 			slog.WarnContext(ctx, "decision card config change withheld", "action_id", uuidToString(action.ID), "error", err)

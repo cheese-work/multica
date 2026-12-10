@@ -19,7 +19,9 @@ statement and trigger; this section holds the rest.
 - **Step 3, `--no-start`.** The default start behavior of assign, update and
   status is for handing off fresh work. When the change only records ownership
   or progress for work already underway, pass `--no-start` on every such
-  command so no extra run starts.
+  command so no extra run starts. A move into the next workflow step (such as
+  `agent_review`) hands the work on: leave `--no-start` off. From your run on
+  the same issue, a handoff to another agent starts that agent's run anyway.
 - **Status summary.** The issue page shows it above the description.
 - **Children close themselves.** Stage barriers and parent notifications fire
   only when every child in the stage is terminal, so a child parked at

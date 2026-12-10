@@ -53,6 +53,12 @@ func (s *TaskService) stampBlockedDispatchSnapshot(ctx context.Context, q *db.Qu
 	}
 }
 
+// EffectiveBlockedDispatchMode reports the dedup mode SkipBlockedDispatch will
+// use for the workspace, after run_guards.stall precedence (CHE-12102 tests).
+func EffectiveBlockedDispatchMode(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID) string {
+	return blockedDispatchMode(ctx, q, workspaceID)
+}
+
 func blockedDispatchMode(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID) string {
 	workspace, err := q.GetWorkspace(ctx, workspaceID)
 	if err != nil {

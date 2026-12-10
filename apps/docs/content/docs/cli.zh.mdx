@@ -456,6 +456,8 @@ multica runtime profile create --display-name "内部 Claude 封装" \
 
 `multica runtime breaker list` 显示各服务商的熔断器，`multica runtime breaker reset <provider>` 强制关闭熔断器（仅所有者或管理员）。参见[服务商熔断器](/daemon-runtimes#provider-breaker)。
 
+当守护进程使用服务端签发的 GitHub 令牌（`MULTICA_BROKER_CONFIG` 中 `"token_source": "server"`）时，沙箱运行中的 `multica repo checkout <url>` 会按任务对裸仓库克隆、拉取与隔离源站回退进行认证，**公开与私有仓库一视同仁**。如果 `MULTICA_BROKER_CONFIG` 缺少 `repo_ids["owner/repo"]` 或工作区未连接匹配的 GitHub App 安装，检出会在发起任何匿名 Git 请求前故障关闭并返回 `no GitHub repository ID configured for ...` 或 `mint_stage=repo_not_configured`；请在 `repo_ids` 中补全 `"owner/repo": <id>`，在 **设置 → 代码** 确认安装并重启守护进程。受限运行在检出前也可在授权范围内执行只读 `gh` 命令（在首次归属本任务的检出固定范围前变更操作返回 `HTTP 403`；提权运行对所有原始读令牌路由返回 `HTTP 403` 并继续使用受中介的只读代理）。运维人员可用 `multica daemon github-token-probe` 验证签发与立即吊销。
+
 运行机制和自定义 profile 见[守护进程与运行时](/daemon-runtimes)。
 
 ## 环境 [#environments]
@@ -835,6 +837,7 @@ CLI 配置文件包含可代表你访问 Multica 的令牌。不要提交到仓�
 | `runtime` | `list/usage/activity/update/rename/delete` | 查看和管理运行时 | `usage`：`--days`（默认 90，最多 365）；`update`：`--target-version`（必填）、`--wait`；`delete`：`--cascade`（解绑绑定的智能体、保留其数据并取消其运行） |
 | | `profile list/create/update/delete` | 管理自定义运行时 profile | `create`：`--display-name`、`--command-name`（均必填）、`--runtime-type`（或旧的 `--protocol-family`）、`--description`；`update`：`--enabled` |
 | | `profile set-path/unset-path <profile-id>` | 固定本机可执行文件路径（仅本地生效，不上传服务器） | |
+| | `profile set-sandbox/show-sandbox/clear-sandbox <profile-id>` | 设置、查看或清除本机 profile 沙箱覆盖（`audit` 或 `on`；仅操作员可用，需重启守护进程） | `set-sandbox`：`--mode`（`audit` 或 `on`）；`show-sandbox`：`--output`（`table` 或 `json`） |
 | | `breaker list/reset <provider>` | 查看或强制关闭服务商熔断器 | `reset`：仅工作区所有者或管理员 |
 | `env` | `start <name>` / `stop <name>` / `list` | 启动、停止或列出这条任务的声明式环境；只能在智能体的运行中使用。见[环境](/environments) | `start`：`--wait`（默认 `true`）；全部：`--output`（`table` 或 `json`） |
 

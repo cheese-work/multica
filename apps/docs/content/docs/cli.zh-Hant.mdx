@@ -331,6 +331,8 @@ multica runtime profile create --display-name "內部 Claude 封裝" \
 
 刪除仍繫結活躍 AI 代理的執行時時，命令預設拒絕。`multica runtime delete <id> --cascade` 會解綁這些 AI 代理、保留其配置與歷史記錄，並取消它們的活動執行。
 
+當守護程序使用服務端簽發的 GitHub 權杖（`MULTICA_BROKER_CONFIG` 中 `"token_source": "server"`）時，沙箱執行中的 `multica repo checkout <url>` 會依任務對裸倉庫克隆、拉取與隔離源站回退進行認證，**公開與私有倉庫一視同仁**。若 `MULTICA_BROKER_CONFIG` 缺少 `repo_ids["owner/repo"]` 或工作區未連線相符的 GitHub App 安裝，檢出會在發起任何匿名 Git 請求前故障關閉並回傳 `no GitHub repository ID configured for ...` 或 `mint_stage=repo_not_configured`；請在 `repo_ids` 中補齊 `"owner/repo": <id>`，在 **設定 → 程式碼** 確認安裝並重啟守護程序。受限執行在檢出前亦可於授權範圍內執行唯讀 `gh` 指令（在首次歸屬本任務的檢出固定範圍前變更操作回傳 `HTTP 403`；提權執行對所有原始讀權杖路由回傳 `HTTP 403` 並繼續使用受中介的唯讀代理）。維運人員可用 `multica daemon github-token-probe` 驗證簽發與立即吊銷。
+
 執行機制和自定義 profile 見[守護程序與執行時](/daemon-runtimes)。
 
 ## 環境 [#environments]
@@ -594,6 +596,7 @@ CLI 配置檔案包含可代表你訪問 Multica 的令牌。不要提交到倉�
 | `runtime` | `list/usage/activity/update/rename/delete` | 檢視和管理執行時 | `usage`：`--days`（預設 90，最多 365）；`update`：`--target-version`（必填）、`--wait`；`delete`：`--cascade`（解綁繫結的 AI 代理、保留其資料並取消其執行） |
 | | `profile list/create/update/delete` | 管理自定義執行時 profile | `create`：`--display-name`、`--command-name`（均必填）、`--runtime-type`（或舊的 `--protocol-family`）、`--description`；`update`：`--enabled` |
 | | `profile set-path/unset-path <profile-id>` | 固定本機可執行檔案路徑（僅本地生效，不上傳伺服器） | |
+| | `profile set-sandbox/show-sandbox/clear-sandbox <profile-id>` | 設定、檢視或清除本機 profile 沙箱覆蓋（`audit` 或 `on`；僅操作員可用，需重啟守護程序） | `set-sandbox`：`--mode`（`audit` 或 `on`）；`show-sandbox`：`--output`（`table` 或 `json`） |
 | `env` | `start <name>` / `stop <name>` / `list` | 啟動、停止或列出這條任務的宣告式環境；只能在 AI 代理的執行中使用。見[環境](/environments) | `start`：`--wait`（預設 `true`）；全部：`--output`（`table` 或 `json`） |
 
 ### Additional

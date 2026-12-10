@@ -338,6 +338,23 @@ func TestRouteEndpointNoStartSkipsTheRunOfADifferentHandler(t *testing.T) {
 	}
 }
 
+// An agent run working the issue that routes it to another handler with
+// --no-start still starts that handler: the route is the handoff (CHE-12090).
+func TestRouteEndpointNoStartFromAnotherAgentsRunStartsTheHandler(t *testing.T) {
+	c := newRouteCase(t)
+	headers := c.agentRun(t, c.otherAgent(t), "in_progress")
+
+	var out routeResponse
+	c.route(t, routeBody("in_review", map[string]any{"suppress_run": true}), headers).Want(http.StatusOK).JSON(&out)
+
+	if !out.Run.Started {
+		t.Fatalf("run = %+v, want the handler's run", out.Run)
+	}
+	if steps := pendingStepRuns(t, c.issueID, c.handlerID); len(steps) != 1 {
+		t.Fatalf("handler runs = %v, want one", steps)
+	}
+}
+
 func TestRouteEndpointNoStartSkipsTheRunOfTheCaller(t *testing.T) {
 	c := newRouteCase(t)
 	headers := c.agentRun(t, c.handlerID, "in_progress")

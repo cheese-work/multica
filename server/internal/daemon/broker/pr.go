@@ -42,8 +42,13 @@ type ghPR struct {
 }
 
 func (b *Broker) handlePR(w http.ResponseWriter, r *http.Request) {
-	if b.pin.Tokens == nil {
+	if b.tokens == nil {
 		http.Error(w, "this run has no GitHub access", http.StatusNotImplemented)
+		return
+	}
+	pin, pinned := b.snapshotPin()
+	if !pinned {
+		http.Error(w, "broker is read-only until an owned checkout pins it", http.StatusForbidden)
 		return
 	}
 	var req PRRequest
@@ -54,8 +59,8 @@ func (b *Broker) handlePR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	began := time.Now()
-	res, status, err := b.prOp(r.Context(), req)
-	b.log.Info("broker pr", "repo", b.pin.Repo, "op", req.Op, "number", res.Number, "status", status, "elapsed", time.Since(began), "error", err)
+	res, status, err := b.prOp(r.Context(), pin, req)
+	b.log.Info("broker pr", "repo", pin.Repo, "op", req.Op, "number", res.Number, "status", status, "elapsed", time.Since(began), "error", err)
 	if err != nil {
 		http.Error(w, err.Error(), status)
 		return
@@ -64,7 +69,7 @@ func (b *Broker) handlePR(w http.ResponseWriter, r *http.Request) {
 }
 
 // check refuses what the broker will never do, before any token exists.
-func (b *Broker) check(req PRRequest) (int, error) {
+func (b *Broker) check(pin Pin, req PRRequest) (int, error) {
 	bad := func(format string, a ...any) (int, error) { return http.StatusBadRequest, fmt.Errorf(format, a...) }
 	if req.Op != "create" && (req.Base != "" || req.Draft) {
 		return bad("base and draft apply to create only")
@@ -77,12 +82,12 @@ func (b *Broker) check(req PRRequest) (int, error) {
 		if req.Number != 0 {
 			return bad("create takes no number")
 		}
-		for _, base := range b.pin.Bases {
+		for _, base := range pin.Bases {
 			if req.Base == base {
 				return 0, nil
 			}
 		}
-		return http.StatusForbidden, fmt.Errorf("base %q is not one of %v", req.Base, b.pin.Bases)
+		return http.StatusForbidden, fmt.Errorf("base %q is not one of %v", req.Base, pin.Bases)
 	case "edit", "ready", "comment":
 		if req.Number <= 0 {
 			return bad("%s needs a PR number", req.Op)
@@ -100,14 +105,14 @@ func (b *Broker) check(req PRRequest) (int, error) {
 	return bad("unknown op %q: only create, edit, ready and comment exist", req.Op)
 }
 
-func (b *Broker) prOp(parent context.Context, req PRRequest) (res PRResult, status int, err error) {
-	if status, err = b.check(req); err != nil {
+func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRResult, status int, err error) {
+	if status, err = b.check(pin, req); err != nil {
 		return res, status, err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	in, _ := json.Marshal(req)
-	op, status, err := b.authorize(parent, inputHash("pr", b.pin.Repo, b.pin.Ref, string(in)))
+	op, status, err := b.authorize(parent, inputHash("pr", pin.Repo, pin.Ref, string(in)))
 	if err != nil {
 		return res, status, err
 	}
@@ -117,16 +122,16 @@ func (b *Broker) prOp(parent context.Context, req PRRequest) (res PRResult, stat
 		return res, status, err
 	}
 	defer b.revoke(g)
-	ctx, cancel := context.WithTimeout(parent, b.pin.deadline())
+	ctx, cancel := context.WithTimeout(parent, pin.deadline())
 	defer cancel()
 
-	repo := "/repos/" + b.pin.Slug
+	repo := "/repos/" + pin.Slug
 	var pr ghPR
 	if req.Op == "create" {
 		if err := b.write(op); err != nil {
 			return res, http.StatusForbidden, err
 		}
-		in := map[string]any{"title": *req.Title, "head": strings.TrimPrefix(b.pin.Ref, "refs/heads/"), "base": req.Base, "draft": req.Draft}
+		in := map[string]any{"title": *req.Title, "head": strings.TrimPrefix(pin.Ref, "refs/heads/"), "base": req.Base, "draft": req.Draft}
 		if req.Body != nil {
 			in["body"] = *req.Body
 		}
@@ -142,7 +147,7 @@ func (b *Broker) prOp(parent context.Context, req PRRequest) (res PRResult, stat
 	if status, err = b.gh(ctx, g, http.MethodGet, pulls, nil, &pr); err != nil {
 		return res, status, err
 	}
-	if id, _ := b.pin.repoID(); pr.Head.Ref != strings.TrimPrefix(b.pin.Ref, "refs/heads/") || pr.Head.Repo.ID != id {
+	if id, _ := pin.repoID(); pr.Head.Ref != strings.TrimPrefix(pin.Ref, "refs/heads/") || pr.Head.Repo.ID != id {
 		return res, http.StatusForbidden, errors.New("that PR is not this run's own")
 	}
 	res = PRResult{pr.Number, pr.HTMLURL}
@@ -204,7 +209,7 @@ func readyOutcome(data json.RawMessage, hasErrors bool) error {
 // gh makes one authorized call and returns the HTTP status to answer with if
 // it failed. GitHub's own error message is passed on; it never holds a token.
 func (b *Broker) gh(ctx context.Context, g grant, method, path string, in, out any) (int, error) {
-	resp, err := b.pin.Tokens.call(ctx, method, path, g.token, in)
+	resp, err := b.tokens.call(ctx, method, path, g.token, in)
 	if err != nil {
 		return http.StatusBadGateway, fmt.Errorf("github %s %s: %w", method, path, err)
 	}

@@ -626,6 +626,20 @@ func (h *Handler) UploadFile(w http.ResponseWriter, r *http.Request) {
 			params.ChatSessionID = task.ChatSessionID
 		}
 
+		// All attachment targets are authorized before looking up an existing
+		// upload or linking a new revision.
+		replaces := r.FormValue("replaces")
+		if existing, found := h.identicalIssueUpload(r.Context(), params, replaces, data); found {
+			resp := h.attachmentToResponse(existing, attachmentURLModeFromRequest(r))
+			resp.WebURL = h.workspaceWebURL(r.Context(), existing.WorkspaceID, func(ws db.Workspace) string { return weblink.Attachment(ws.Slug, resp.ID) })
+			writeJSON(w, http.StatusOK, resp)
+			return
+		}
+		if status, message := h.chainAttachmentRevision(r.Context(), &params, replaces, data); status != 0 {
+			writeError(w, status, message)
+			return
+		}
+
 		// Every field is validated; check the storage limit before writing
 		// the object, so a refused upload stores nothing.
 		if err := h.storageQuota().Admit(r.Context(), params.WorkspaceID, params.SizeBytes, service.StorageSourceUpload); err != nil {

@@ -177,3 +177,18 @@ describe("chip", () => {
     expect(activity.wakeupActivityChip(entry("wakeup_triggered", { wakeup: prRule, rule: "pr_merged", ...pr }), t, text, getActorName)).toBe("System rule");
   });
 });
+
+describe("runtime_recovery_wake rows name the runtime change and the outcome", () => {
+  it("is a wakeup timeline action", () => {
+    expect(activity.WAKEUP_ACTIVITY_ACTIONS.has("runtime_recovery_wake")).toBe(true);
+  });
+
+  it("names each transition and whether the assignee was woken", () => {
+    const format = read();
+    expect(format(entry("runtime_recovery_wake", { transition: "broker_ready", outcome: "woke", task_id: "t1" }))).toBe("Runtime sandbox broker became ready · woke the assignee");
+    expect(format(entry("runtime_recovery_wake", { transition: "cli_commit", outcome: "woke" }))).toBe("Runtime was upgraded · woke the assignee");
+    expect(format(entry("runtime_recovery_wake", { transition: "online", outcome: "skipped", reason: "run budget reached" }))).toBe(
+      "Runtime came back online · assignee not woken: run budget reached",
+    );
+  });
+});

@@ -112,11 +112,16 @@ UPDATE workspace SET
     -- CHE-7408: merge_queue is an object holding only the merge-queue keys the
     -- handler validated; it replaces those keys and leaves every other key.
     -- CHE-10671: commit_author_app sets settings.commit_author_app alone.
+    -- CHE-11904: load_smoothing_ceiling_enabled sets settings.load_smoothing_ceiling_enabled alone.
     settings = (
         SELECT CASE
+            WHEN sqlc.narg('load_smoothing_ceiling_enabled')::jsonb IS NOT NULL THEN jsonb_set(ls.v, '{load_smoothing_ceiling_enabled}', sqlc.narg('load_smoothing_ceiling_enabled')::jsonb)
+            ELSE ls.v
+        END
+        FROM (SELECT CASE
             WHEN sqlc.narg('commit_author_app')::jsonb IS NOT NULL THEN jsonb_set(q.v, '{commit_author_app}', sqlc.narg('commit_author_app')::jsonb)
             ELSE q.v
-        END
+        END AS v
         FROM (SELECT CASE
             WHEN sqlc.narg('merge_queue')::jsonb IS NOT NULL THEN w.v || sqlc.narg('merge_queue')::jsonb
             ELSE w.v
@@ -182,7 +187,7 @@ UPDATE workspace SET
             WHEN sqlc.narg('compact_prompt_reset')::bool THEN COALESCE(sqlc.narg('settings')::jsonb, settings) - 'compact_prompt'
             WHEN sqlc.narg('compact_prompt')::text IS NOT NULL THEN jsonb_set(COALESCE(sqlc.narg('settings')::jsonb, settings), '{compact_prompt}', to_jsonb(sqlc.narg('compact_prompt')::text))
             ELSE COALESCE(sqlc.narg('settings')::jsonb, settings)
-        END AS v) AS base OFFSET 0) AS a) AS m) AS g OFFSET 0) AS sw OFFSET 0) AS t) AS c) AS b OFFSET 0) AS k) AS l) AS y) AS x OFFSET 0) AS d) AS h) AS w) AS q
+        END AS v) AS base OFFSET 0) AS a) AS m) AS g OFFSET 0) AS sw OFFSET 0) AS t) AS c) AS b OFFSET 0) AS k) AS l) AS y) AS x OFFSET 0) AS d) AS h) AS w) AS q) AS ls
     ),
     repos = COALESCE(sqlc.narg('repos'), repos),
     issue_prefix = COALESCE(sqlc.narg('issue_prefix'), issue_prefix),

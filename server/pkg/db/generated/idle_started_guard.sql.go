@@ -99,7 +99,27 @@ CROSS JOIN LATERAL (
 WHERE i.workspace_id = $1
   AND ($2::uuid IS NULL OR i.id = $2::uuid)
   AND i.status = ANY ($3::text[])
-  AND ($4::bool IS TRUE OR NOT EXISTS (SELECT 1 FROM issue_idle_guard g WHERE g.issue_id = i.id))
+  AND ($4::bool IS TRUE OR NOT EXISTS (
+    SELECT 1 FROM issue_idle_guard g
+    WHERE g.issue_id = i.id
+      AND (
+        g.state <> 'resumed'
+        OR g.moved_at IS NULL
+        OR (
+          i.status = g.to_status
+          AND NOT EXISTS (
+            SELECT 1 FROM activity_log a
+            WHERE a.issue_id = i.id
+              AND a.action = 'status_changed'
+              AND a.created_at > g.moved_at
+              AND COALESCE(a.details->>'from', '') IS DISTINCT FROM COALESCE(a.details->>'to', '')
+              AND COALESCE(a.details->'trigger'->'cause'->>'kind', '') NOT IN (
+                'idle_guard_recovery', 'idle_guard_recovery_hold', 'watchdog', 'step_watchdog_budget', 'workflow_remap'
+              )
+          )
+        )
+      )
+  ))
   AND clock.idle_since <= now() - make_interval(secs => $5::float8)
   AND NOT EXISTS (
     SELECT 1 FROM agent_task_queue t
@@ -429,6 +449,38 @@ func (q *Queries) ListIdleStartedGuardWorkspaces(ctx context.Context) ([]ListIdl
 	items := []ListIdleStartedGuardWorkspacesRow{}
 	for rows.Next() {
 		var i ListIdleStartedGuardWorkspacesRow
+		if err := rows.Scan(&i.ID, &i.Settings); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStepWatchdogOnWorkspaces = `-- name: ListStepWatchdogOnWorkspaces :many
+SELECT id, settings FROM workspace
+WHERE settings -> 'step_watchdog' ->> 'mode' = 'on'
+`
+
+type ListStepWatchdogOnWorkspacesRow struct {
+	ID       pgtype.UUID `json:"id"`
+	Settings []byte      `json:"settings"`
+}
+
+// Workspaces where step_watchdog.mode is explicitly on; independent of the
+// legacy idle_started_guard mode.
+func (q *Queries) ListStepWatchdogOnWorkspaces(ctx context.Context) ([]ListStepWatchdogOnWorkspacesRow, error) {
+	rows, err := q.db.Query(ctx, listStepWatchdogOnWorkspaces)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListStepWatchdogOnWorkspacesRow{}
+	for rows.Next() {
+		var i ListStepWatchdogOnWorkspacesRow
 		if err := rows.Scan(&i.ID, &i.Settings); err != nil {
 			return nil, err
 		}

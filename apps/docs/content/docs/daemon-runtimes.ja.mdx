@@ -219,6 +219,10 @@ Multica が管理する作業ディレクトリを使う未アーカイブのチ
 
 キャッシュが削除されるのは、どのワークスペースやプロジェクトからもリポジトリが参照されず、worktree が残っておらず、30 日間どの実行もそこからチェックアウトしていない、という 3 つがそろったときだけです。必要になれば再びクローンされます。古いエージェントブランチを消したあと、デーモンは実行中の実行がないときにキャッシュに対して `git reflog expire --expire=30.days --all` と `git gc --prune=30.days` を実行します。
 
+デーモンがサーバー発行の GitHub トークン（`MULTICA_BROKER_CONFIG` で `"token_source": "server"`、サーバー側で `MULTICA_GITHUB_TOKEN_SOURCE=on`）を使う場合、キャッシュのクローン、fetch、リモート prune、独立チェックアウト時の origin フォールバックなどのリモート Git 操作は実行中タスクの文脈を必要とし、操作単位の読み取りトークン（`contents:read`、`metadata:read`）で認証して Git 操作完了直後に失効させます。サーバーモードは**パブリック・プライベートを問わず**フェイルクローズで動作します。`MULTICA_BROKER_CONFIG` の `repo_ids["owner/repo"]` に正の数値 ID がない、またはワークスペースに GitHub App インストールが接続されていない場合、未認証の Git 実行、認証ヘルパー／PAT／ローカル鍵へのフォールバック、キャッシュ更新は一切行わず、欠落エラー（`no GitHub repository ID configured for ...` / `mint_stage=repo_not_configured`）を明示して失敗します。既存の有効なキャッシュは保持され（キャッシュのみ／stale 回復はネットワークを使いません）、タスク外のバックグラウンド同期ではネットワーク処理をスキップします。不足しているマッピングを追加するには、`MULTICA_BROKER_CONFIG` の JSON ファイル内の `repo_ids` に `"owner/repo": <リポジトリ数値 ID>` を追記し、**設定 → コード** で GitHub App インストールの対象を確認したうえでデーモンを再起動してください。
+
+サンドボックス有効時の実行では、チェックアウト前からブローカーソケット（`MULTICA_BROKER_SOCKET`）がタスク起動権限に基づく読み取り専用・未ピン状態で待機します。通常の制限付き実行はチェックアウト前に設定済みリポジトリに対する読み取り専用の `gh` コマンドを実行でき、インテーク実行は検証済みピン留めリポジトリと `repo_ids` の共通集合のみに制限されます。昇格（elevated）実行はチェックアウト前後を問わず生の読み取りトークンルートをすべて `HTTP 403` で拒否し、専用の仲介読み取りプロキシを維持します。また `/pin`、`/push`、`/pr`、`/base-refresh` などの変更系ルートは、最初の `multica repo checkout` が所有権をアトミックにピン留めするまで `HTTP 403` で拒否されます。
+
 ### セッション、メモリ、一時ディレクトリ
 
 | データ | 場所 | 保持 |
@@ -349,6 +353,22 @@ multica runtime profile set-path <profile-id> --path /absolute/path/to/command
 ```bash
 multica runtime profile unset-path <profile-id>
 ```
+
+このマシン上の単一ランタイムプロファイルにサンドボックスモード（`audit` または `on`）を上書き設定するには（オペレーター専用。反映にはデーモンの再起動が必要です）:
+
+```bash
+multica runtime profile set-sandbox <profile-id> --mode on
+multica runtime profile show-sandbox [profile-id]
+multica runtime profile clear-sandbox <profile-id>
+```
+
+スコープ付きサンドボックスプロファイルの運用上の制約と復旧手順:
+
+- **対象範囲**: プロファイル単位の `on` 分離は、互換性のある `claude` および `codex` プロファイルにのみ Linux `bwrap` 名前空間、制限付き `HOME`、環境変数許可リスト、通信プロキシ、ブローカー制御を適用します。カスタムプロファイルではウォームプール、セッション再開、バックグラウンド `output-only` ジョブが無効化されます（`on` / `audit` 共通）。Linux のテストでは Darwin の実行は保証されません。
+- **audit モードの制限**: `audit` は `bwrap`、制限付き `HOME`、環境分離、ブローカー待機なしで実行されます（`isolated: false`、`broker: "off"`）。`audit` で拒否が 0 件でも、`on` での互換性や安全性は証明されません。
+- **OAuth と API キー仲介の違い**: ファイルベースの CLI ログイン（`~/.claude/.credentials.json` または `$CODEX_HOME/auth.json`）は実行ごとに `0400` で分離ホームへコピーされます。オプトインの API キー仲介（`ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` および `OPENAI_API_KEY` 用）は許可エンドポイント（`/v1/messages`、`/v1/responses`）でのみ外部ゲートウェイ側でキーを差し替える仕組みであり、OAuth ログインとは別経路です。
+- **一時停止権限と期限付きドレイン**: バイナリ更新やサンドボックス切替の前に、マシン所有者またはワークスペース所有者のみが **Runtimes** 画面からマシンを一時停止できます（`maintenance` 理由、TTL 2 時間。元のワークスペース外では `paused_by` が非表示になり、管理者単独やエージェントトークンは停止できません）。接続中の全ワークスペースで実行中・待機中タスクが 0 件になるまで最長 30 分のドレインを待ち、デーモンタスク外のシェルで `multica daemon maintenance acquire --ttl 30m` を取得してから再起動してください。PID、バージョン/コミット、`daemon_sandbox`/`scoped_sandbox_ack` の登録結果を確認したうえでメンテナンス解除と再開を行います。
+- **ロールバック**: プロファイルの上書きを解除するには `multica runtime profile clear-sandbox <profile-id>` を実行するか、同じ一時停止・ドレイン・メンテナンス取得の手順でバックアップ済みバイナリと `config.json` を復元し、再起動と状態確認後に再開します。
 
 プロファイルの変更は、それ以降に取得される実行にのみ影響します。
 

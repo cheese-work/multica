@@ -16,6 +16,12 @@ import (
 )
 
 func (handler *Handler) CancelDecisionLifecycle(ctx context.Context, workspaceID, requestID pgtype.UUID) (decisiontx.Withdrawal, error) {
+	return handler.cancelDecisionLifecycle(ctx, workspaceID, requestID, "", pgtype.UUID{}, "")
+}
+
+// cancelDecisionLifecycle runs the lifecycle cancel. With forcedReason empty the reason is derived from the
+// request's state; otherwise the caller (the stale-card archive) names it and records actor and note as audit.
+func (handler *Handler) cancelDecisionLifecycle(ctx context.Context, workspaceID, requestID pgtype.UUID, forcedReason string, actor pgtype.UUID, auditNote string) (decisiontx.Withdrawal, error) {
 	var result decisiontx.Withdrawal
 	located, err := handler.Queries.GetDecisionRequest(ctx, db.GetDecisionRequestParams{WorkspaceID: workspaceID, ID: requestID})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -65,13 +71,23 @@ func (handler *Handler) CancelDecisionLifecycle(ctx context.Context, workspaceID
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return result, err
 	}
-	reason, err := queries.DecisionLifecycleReason(ctx, db.DecisionLifecycleReasonParams{WorkspaceID: workspaceID, ID: requestID})
-	if err != nil || reason == "" {
-		return result, err
+	reason := forcedReason
+	if reason == "" {
+		reason, err = queries.DecisionLifecycleReason(ctx, db.DecisionLifecycleReasonParams{WorkspaceID: workspaceID, ID: requestID})
+		if err != nil || reason == "" {
+			return result, err
+		}
+	} else if current.Status != "open" {
+		return result, nil
 	}
 	out, err := cancelDecisionLifecycleLocked(ctx, queries, current, answer, root, reason)
 	if err != nil {
 		return result, err
+	}
+	if forcedReason == "stale_archived" {
+		if err := queries.StampDecisionStaleArchiveAudit(ctx, db.StampDecisionStaleArchiveAuditParams{WorkspaceID: workspaceID, ID: requestID, Reason: auditNote, UserID: actor}); err != nil {
+			return result, err
+		}
 	}
 	if err := transaction.Commit(ctx); err != nil {
 		return decisiontx.Withdrawal{}, err

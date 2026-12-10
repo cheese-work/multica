@@ -57,7 +57,7 @@ type BusinessMetrics struct {
 	taskClaimDecision     *prometheus.CounterVec
 	loadSmoothingDecision *prometheus.CounterVec
 	loadSmoothingTokens   *prometheus.GaugeVec
-	loadSmoothing         loadSmoothingWindow
+	loadSmoothing         LoadSmoothingTracker
 
 	llmTokens         *prometheus.CounterVec
 	llmCostUSD        *prometheus.CounterVec
@@ -363,13 +363,13 @@ func NewBusinessMetrics() *BusinessMetrics {
 		for _, scope := range []string{"total", "non_cache"} {
 			m.loadSmoothingTokens.WithLabelValues(lab, scope).Set(0)
 		}
-		for _, decision := range []string{"would_defer", "would_fill", "in_band", "protected_bypass"} {
+		for _, decision := range []string{"would_defer", "deferred", "would_fill", "in_band", "protected_bypass"} {
 			for _, taskClass := range []string{"protected", "deferrable", "other"} {
 				m.loadSmoothingDecision.WithLabelValues(lab, decision, taskClass).Add(0)
 			}
 		}
 	}
-	for _, reason := range []string{"resumed", "no_prior_session", "force_fresh", "runtime_mismatch", "claude_cache_ttl", "leader_too_large", "taint_refused"} {
+	for _, reason := range []string{"resumed", "no_prior_session", "force_fresh", "runtime_mismatch", "claude_cache_ttl", "model_cache_ttl", "leader_too_large", "taint_refused"} {
 		for _, stepChanged := range []string{"false", "true"} {
 			m.issueClaimResume.WithLabelValues(reason, stepChanged).Add(0)
 		}
@@ -439,6 +439,7 @@ func (m *BusinessMetrics) ObserveIssueClaimResume(reason string, stepChanged boo
 		"force_fresh",
 		"runtime_mismatch",
 		"claude_cache_ttl",
+		"model_cache_ttl",
 		"leader_too_large",
 		"taint_refused",
 	)
@@ -951,6 +952,7 @@ type claimDecisionSeriesKey struct{ claimPath, outcome, reason string }
 func claimDecisionSeries() []claimDecisionSeriesKey {
 	claimTaskOutcomes := []claimDecisionSeriesKey{
 		{"", "claimed", "claimed"},
+		{"", "ceiling_deferred", "ceiling_deferred"},
 		{"", "no_capacity", "agent_concurrency_cap"},
 		{"", "runtime_no_capacity", "runtime_concurrency_cap"},
 		{"", "no_runtime", "agent_unbound"},

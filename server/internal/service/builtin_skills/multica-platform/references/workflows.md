@@ -111,7 +111,9 @@ multica workflow webhook list <workflow-id>                    # never shows sec
   with `issue status`; an explicit owner (member, agent or squad) replaces it.
   Keeping the status and changing only the owner is allowed; the same status
   and owner is refused with 409. `--no-start` starts no run, not even the
-  handler's. `--expected-revision` refuses the route if the issue changed.
+  handler's, unless the caller is an agent run on this issue and the handler is
+  another agent: that route is the handoff, so the handler's run starts.
+  `--expected-revision` refuses the route if the issue changed.
 - `multica issue description history <id> [--output json]` lists the recorded
   description revisions. `multica issue description diff <id> --from N --to M`
   prints the unified diff between two of them. Read these before you rewrite a

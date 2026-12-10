@@ -750,6 +750,7 @@ func init() {
 	issuePullRequestsLinkCmd.Flags().String("output", "table", "Output format: table or json")
 
 	issueChildrenCmd.Flags().String("output", "table", "Output format: table or json")
+	issueChildrenCmd.Flags().Bool("summary", false, "JSON output only: return compact child fields (id, identifier, stage, status, assignee_id, title) instead of full issue objects")
 	issueUrgentOrphansCmd.Flags().String("output", "table", "Output format: table or json")
 	issueChildrenCmd.Flags().Bool("full-id", false, "Show full UUIDs in table output")
 
@@ -806,7 +807,7 @@ func init() {
 	issueUpdateCmd.Flags().StringArray("remove-blocked-by", nil, "Remove a manual blocker (repeatable; stage waits follow stage/parent)")
 	issueUpdateCmd.Flags().Int("stage", 0, "Stage ordinal (>=1) for this sub-issue; see `issue create --stage`")
 	issueUpdateCmd.Flags().Float64("position", 0, "Ordering position within the board column (lower sorts first); prefer `issue reorder` for relative moves")
-	issueUpdateCmd.Flags().Bool("no-start", false, "Apply the update without starting an agent run, including a workflow step handler's run.")
+	issueUpdateCmd.Flags().Bool("no-start", false, "Apply the update without starting an agent run, including a workflow step handler's run. A run working this issue that hands it to another agent's workflow step still starts that agent's run.")
 	issueUpdateCmd.Flags().String("duplicate-of", "", "Mark the issue as a duplicate of this original issue (key like MUL-123, or full UUID) and cancel it; --status, if given, must be cancelled, and description/attachment changes must go in a separate update")
 	issueUpdateCmd.Flags().String("output", "json", "Output format: table or json")
 	issueUpdateCmd.Flags().Int64("expected-revision", 0, "Reject the update with a conflict error if the issue's revision on the server no longer matches this value (optimistic concurrency; re-read the issue and retry on conflict)")
@@ -820,7 +821,7 @@ func init() {
 	issueEditDescriptionCmd.Flags().String("output", "json", "Output format: table or json")
 
 	// issue status
-	issueStatusCmd.Flags().Bool("no-start", false, "Change status without starting an agent run, including a workflow step handler's run.")
+	issueStatusCmd.Flags().Bool("no-start", false, "Change status without starting an agent run, including a workflow step handler's run. A run working this issue that hands it to another agent's workflow step still starts that agent's run.")
 	issueStatusCmd.Flags().String("duplicate-of", "", "Mark the issue as a duplicate of this original issue (key like MUL-123, or full UUID); the status must be cancelled")
 	issueStatusCmd.Flags().StringArray("finding", nil, "Review finding as <P0-P3>@<category>[@revision]:<summary>; repeatable. A changes-requested verdict needs at least one P0 or P1; from round 2 a new P0/P1 needs @revision (the revision introduced it)")
 	issueStatusCmd.Flags().String("blocked-on", "", "With status blocked: what the issue waits for (see the forms in --help)")
@@ -842,7 +843,7 @@ func init() {
 	issueRouteCmd.Flags().String("owner-id", "", "New owner UUID — member, agent, or squad (mutually exclusive with --owner)")
 	issueRouteCmd.Flags().String("reason", "", "Why this route (1-500 characters, required)")
 	issueRouteCmd.Flags().Float64("confidence", 0, "Confidence in the route, 0 to 1 (required)")
-	issueRouteCmd.Flags().Bool("no-start", false, "Route without starting an agent run")
+	issueRouteCmd.Flags().Bool("no-start", false, "Route without starting an agent run, including a workflow step handler's run. A run working this issue that hands it to another agent's workflow step still starts that agent's run.")
 	issueRouteCmd.Flags().Int64("expected-revision", 0, "Refuse the route if the issue's revision differs")
 	issueRouteCmd.Flags().String("output", "json", "Output format: table or json")
 	issueAssignCmd.Flags().String("to", "", "Assignee name (member, agent, or squad; fuzzy match)")
@@ -1794,6 +1795,7 @@ func runIssueChildren(cmd *cobra.Command, args []string) error {
 
 	// JSON: group by stage so an agent can see, at a glance, how many
 	// sub-issues there are and which stage each belongs to.
+	summary, _ := cmd.Flags().GetBool("summary")
 	type stageGroup struct {
 		Stage  int              `json:"stage"`
 		Total  int              `json:"total"`
@@ -1806,6 +1808,9 @@ func runIssueChildren(cmd *cobra.Command, args []string) error {
 	for _, c := range children {
 		s, ok := childStage(c)
 		if !ok {
+			if summary {
+				c = summarizeChildIssue(c)
+			}
 			unstaged = append(unstaged, c)
 			continue
 		}
@@ -1815,17 +1820,31 @@ func runIssueChildren(cmd *cobra.Command, args []string) error {
 			gi = len(stages) - 1
 			idxByStage[s] = gi
 		}
-		stages[gi].Issues = append(stages[gi].Issues, c)
-		stages[gi].Total++
 		if isTerminalChildIssue(c) {
 			stages[gi].Done++
 		}
+		if summary {
+			c = summarizeChildIssue(c)
+		}
+		stages[gi].Issues = append(stages[gi].Issues, c)
+		stages[gi].Total++
 	}
 	return cli.PrintJSON(os.Stdout, map[string]any{
 		"total":    len(children),
 		"stages":   stages,
 		"unstaged": unstaged,
 	})
+}
+
+func summarizeChildIssue(c map[string]any) map[string]any {
+	return map[string]any{
+		"id":          c["id"],
+		"identifier":  c["identifier"],
+		"stage":       c["stage"],
+		"status":      c["status"],
+		"assignee_id": c["assignee_id"],
+		"title":       c["title"],
+	}
 }
 
 // isTerminalChildIssue reports whether a child issue counts as finished for

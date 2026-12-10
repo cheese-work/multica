@@ -974,6 +974,32 @@ func TestCodexFirstTurnNoProgressTimeoutExplicitOverride(t *testing.T) {
 	}
 }
 
+func TestCodexFirstTurnNoProgressTimeoutForTurn(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name       string
+		semantic   time.Duration
+		configured time.Duration
+		extended   bool
+		want       time.Duration
+	}{
+		{name: "cold turn stays at 60s", semantic: 10 * time.Minute, extended: false, want: 60 * time.Second},
+		{name: "resumed or reconnecting turn gets 120s", semantic: 10 * time.Minute, extended: true, want: 120 * time.Second},
+		{name: "unset semantic uses 120s when extended", semantic: 0, extended: true, want: 120 * time.Second},
+		{name: "smaller semantic scales below 120s", semantic: 90 * time.Second, extended: true, want: 72 * time.Second},
+		{name: "explicit override wins over extended grace", semantic: 10 * time.Minute, configured: 45 * time.Second, extended: true, want: 45 * time.Second},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := codexFirstTurnNoProgressTimeoutForTurn(tc.semantic, tc.configured, tc.extended); got != tc.want {
+				t.Fatalf("codexFirstTurnNoProgressTimeoutForTurn(%s, %s, %t) = %s, want %s", tc.semantic, tc.configured, tc.extended, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCodexSetTurnErrorFirstWins(t *testing.T) {
 	t.Parallel()
 
@@ -5508,6 +5534,170 @@ func TestCodexExecuteCatalogRefreshRetryAfterUserMessageEcho(t *testing.T) {
 		t.Fatalf("expected the recovered thread id, got %q", result.SessionID)
 	}
 	assertCodexAttemptCount(t, fakePath, "2")
+}
+
+// TestCodexExecuteFirstTurnColdVsResumedAndReconnectGrace pins CHE-11937:
+// cold turns without reconnects time out at 60s (150ms here), whereas resumed
+// turns or cold turns that observe a Codex reconnect notification get the 120s
+// grace (600ms here) without letting repeated reconnects postpone past 120s.
+func TestCodexExecuteFirstTurnColdVsResumedAndReconnectGrace(t *testing.T) {
+	// Not t.Parallel(): mutates package-level timeout hooks.
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fixture is POSIX-only")
+	}
+	codexGracefulShutdownTimeoutNanos.Store(int64(50 * time.Millisecond))
+	codexFirstTurnNoProgressTimeoutNanos.Store(int64(150 * time.Millisecond))
+	codexFirstTurnReconnectNoProgressTimeoutNanos.Store(int64(600 * time.Millisecond))
+	t.Cleanup(func() {
+		codexGracefulShutdownTimeoutNanos.Store(0)
+		codexFirstTurnNoProgressTimeoutNanos.Store(0)
+		codexFirstTurnReconnectNoProgressTimeoutNanos.Store(0)
+	})
+
+	t.Run("cold without reconnect times out at cold ceiling", func(t *testing.T) {
+		fakePath := writeFakeCodexAppServer(t, ""+
+			`read line`+"\n"+
+			`echo '{"jsonrpc":"2.0","id":1,"result":{}}'`+"\n"+
+			`read line`+"\n"+
+			`read line`+"\n"+
+			`echo '{"jsonrpc":"2.0","id":2,"result":{"thread":{"id":"thr-cold"}}}'`+"\n"+
+			`read line`+"\n"+
+			`echo '{"jsonrpc":"2.0","id":3,"result":{}}'`+"\n"+
+			`echo '{"jsonrpc":"2.0","method":"turn/started","params":{"threadId":"thr-cold","turn":{"id":"turn-cold"}}}'`+"\n"+
+			`sleep 2`+"\n")
+
+		result := executeFakeCodex(t, fakePath, ExecOptions{
+			Timeout:                   5 * time.Second,
+			SemanticInactivityTimeout: 2 * time.Second,
+		})
+		if result.Status != "timeout" {
+			t.Fatalf("expected timeout, got status=%q error=%q", result.Status, result.Error)
+		}
+		if !strings.Contains(result.Error, CodexFirstTurnNoProgressMarker+" after 150ms:") {
+			t.Fatalf("expected %q after 150ms, got %q", CodexFirstTurnNoProgressMarker, result.Error)
+		}
+		if strings.Contains(result.Error, CodexReconnectDiagnosticMarker) {
+			t.Fatalf("cold timeout without reconnect must not claim reconnect: %q", result.Error)
+		}
+		if result.DurationMs >= 450 {
+			t.Fatalf("cold turn waited too long (%dms), expected ~150ms cold ceiling", result.DurationMs)
+		}
+	})
+
+	t.Run("cold turn observing reconnect extends to reconnect grace and succeeds", func(t *testing.T) {
+		fakePath := writeFakeCodexAppServer(t, ""+
+			`read line`+"\n"+
+			`echo '{"jsonrpc":"2.0","id":1,"result":{}}'`+"\n"+
+			`read line`+"\n"+
+			`read line`+"\n"+
+			`echo '{"jsonrpc":"2.0","id":2,"result":{"thread":{"id":"thr-reconn-ok"}}}'`+"\n"+
+			`read line`+"\n"+
+			`echo '{"jsonrpc":"2.0","id":3,"result":{}}'`+"\n"+
+			`echo '{"jsonrpc":"2.0","method":"turn/started","params":{"threadId":"thr-reconn-ok","turn":{"id":"turn-reconn-ok"}}}'`+"\n"+
+			`sleep 0.02`+"\n"+
+			`echo '{"jsonrpc":"2.0","method":"error","params":{"threadId":"thr-reconn-ok","error":{"message":"Reconnecting... waiting for network"},"willRetry":true}}'`+"\n"+
+			`sleep 0.28`+"\n"+
+			`echo '{"jsonrpc":"2.0","method":"item/completed","params":{"threadId":"thr-reconn-ok","item":{"type":"agentMessage","id":"msg-ok","text":"Recovered after reconnect"}}}'`+"\n"+
+			`echo '{"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"thr-reconn-ok","turn":{"id":"turn-reconn-ok","status":"completed"}}}'`+"\n")
+
+		result := executeFakeCodex(t, fakePath, ExecOptions{
+			Timeout:                   5 * time.Second,
+			SemanticInactivityTimeout: 2 * time.Second,
+		})
+		if result.Status != "completed" {
+			t.Fatalf("expected completed inside reconnect grace, got status=%q error=%q", result.Status, result.Error)
+		}
+		if result.Output != "Recovered after reconnect" {
+			t.Fatalf("output = %q, want %q", result.Output, "Recovered after reconnect")
+		}
+	})
+
+	t.Run("repeated reconnects without progress still time out at reconnect ceiling", func(t *testing.T) {
+		fakePath := writeFakeCodexAppServer(t, ""+
+			`read line`+"\n"+
+			`echo '{"jsonrpc":"2.0","id":1,"result":{}}'`+"\n"+
+			`read line`+"\n"+
+			`read line`+"\n"+
+			`echo '{"jsonrpc":"2.0","id":2,"result":{"thread":{"id":"thr-reconn-loop"}}}'`+"\n"+
+			`read line`+"\n"+
+			`echo '{"jsonrpc":"2.0","id":3,"result":{}}'`+"\n"+
+			`echo '{"jsonrpc":"2.0","method":"turn/started","params":{"threadId":"thr-reconn-loop","turn":{"id":"turn-reconn-loop"}}}'`+"\n"+
+			codexReconnectLoopFixture("thr-reconn-loop"))
+
+		result := executeFakeCodex(t, fakePath, ExecOptions{
+			Timeout:                   5 * time.Second,
+			SemanticInactivityTimeout: 2 * time.Second,
+		})
+		if result.Status != "timeout" {
+			t.Fatalf("expected timeout, got status=%q error=%q", result.Status, result.Error)
+		}
+		for _, want := range []string{CodexFirstTurnNoProgressMarker + " after 600ms:", CodexReconnectDiagnosticMarker} {
+			if !strings.Contains(result.Error, want) {
+				t.Fatalf("expected %q in %q", want, result.Error)
+			}
+		}
+		if result.DurationMs < 450 || result.DurationMs >= 1500 {
+			t.Fatalf("reconnect timeout duration = %dms, expected ~600ms ceiling (above 150ms cold, below 2s semantic)", result.DurationMs)
+		}
+	})
+
+	t.Run("resumed turn gets reconnect ceiling without reconnect notifications", func(t *testing.T) {
+		fakePath := writeFakeCodexAppServer(t, ""+
+			`read line`+"\n"+
+			`echo '{"jsonrpc":"2.0","id":1,"result":{}}'`+"\n"+
+			`read line`+"\n"+
+			`read line`+"\n"+
+			`echo '{"jsonrpc":"2.0","id":2,"result":{"thread":{"id":"thr-resumed-ok"}}}'`+"\n"+
+			`read line`+"\n"+
+			`echo '{"jsonrpc":"2.0","id":3,"result":{}}'`+"\n"+
+			`echo '{"jsonrpc":"2.0","method":"turn/started","params":{"threadId":"thr-resumed-ok","turn":{"id":"turn-resumed-ok"}}}'`+"\n"+
+			`sleep 0.28`+"\n"+
+			`echo '{"jsonrpc":"2.0","method":"item/completed","params":{"threadId":"thr-resumed-ok","item":{"type":"agentMessage","id":"msg-res","text":"Resumed cleanly"}}}'`+"\n"+
+			`echo '{"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"thr-resumed-ok","turn":{"id":"turn-resumed-ok","status":"completed"}}}'`+"\n")
+
+		result := executeFakeCodex(t, fakePath, ExecOptions{
+			ResumeSessionID:           "thr-resumed-ok",
+			Timeout:                   5 * time.Second,
+			SemanticInactivityTimeout: 2 * time.Second,
+		})
+		if result.Status != "completed" {
+			t.Fatalf("expected completed on resumed turn inside extended ceiling, got status=%q error=%q", result.Status, result.Error)
+		}
+		if result.Output != "Resumed cleanly" {
+			t.Fatalf("output = %q, want %q", result.Output, "Resumed cleanly")
+		}
+	})
+
+	t.Run("resumed turn wedged without reconnect times out at extended ceiling without reconnect marker", func(t *testing.T) {
+		fakePath := writeFakeCodexAppServer(t, ""+
+			`read line`+"\n"+
+			`echo '{"jsonrpc":"2.0","id":1,"result":{}}'`+"\n"+
+			`read line`+"\n"+
+			`read line`+"\n"+
+			`echo '{"jsonrpc":"2.0","id":2,"result":{"thread":{"id":"thr-resumed-stuck"}}}'`+"\n"+
+			`read line`+"\n"+
+			`echo '{"jsonrpc":"2.0","id":3,"result":{}}'`+"\n"+
+			`echo '{"jsonrpc":"2.0","method":"turn/started","params":{"threadId":"thr-resumed-stuck","turn":{"id":"turn-resumed-stuck"}}}'`+"\n"+
+			`sleep 2`+"\n")
+
+		result := executeFakeCodex(t, fakePath, ExecOptions{
+			ResumeSessionID:           "thr-resumed-stuck",
+			Timeout:                   5 * time.Second,
+			SemanticInactivityTimeout: 2 * time.Second,
+		})
+		if result.Status != "timeout" {
+			t.Fatalf("expected timeout, got status=%q error=%q", result.Status, result.Error)
+		}
+		if !strings.Contains(result.Error, CodexFirstTurnNoProgressMarker+" after 600ms:") {
+			t.Fatalf("expected %q after 600ms, got %q", CodexFirstTurnNoProgressMarker, result.Error)
+		}
+		if strings.Contains(result.Error, CodexReconnectDiagnosticMarker) {
+			t.Fatalf("wedged resumed turn without reconnect must not claim reconnect: %q", result.Error)
+		}
+		if result.DurationMs < 450 || result.DurationMs >= 1500 {
+			t.Fatalf("wedged resumed timeout duration = %dms, expected ~600ms ceiling", result.DurationMs)
+		}
+	})
 }
 
 func TestCodexExecuteTurnCompletionCanPrecedeTurnStartResponse(t *testing.T) {

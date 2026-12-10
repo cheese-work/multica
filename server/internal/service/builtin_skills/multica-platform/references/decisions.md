@@ -44,12 +44,10 @@ multica issue human-in-charge <issue> --output json   # who to address; `human` 
   member and may invoke you, with `source`; otherwise `human: null` and a `reason`.
 - `--for` is the named person's user or workspace member id (a real UUID). It
   may be omitted only when an open intent already names the person.
-- `--parent <comment-id>` replies under a comment; it is not allowed with an
-  open intent.
-- `--footer-file` appends text to the issue comment only (not the DM), for
-  example handoff lines.
-- `withdraw` works only on an unanswered request, and `--reason` is shown to
-  the person.
+- `--parent <comment-id>` replies under a comment; it is not allowed with an open intent.
+- `--footer-file` appends text to the issue comment only (not the DM), for example handoff lines.
+- `withdraw` works only on an unanswered request, and `--reason` is shown to the person.
+- `supersede` closes an open duplicate request by linking `--by-decision` (an already-answered request of the same or higher class for the same target human) and recording `--reason`.
 
 ## Choosing the DM lane
 
@@ -161,6 +159,7 @@ multica config propose workflow.steps <workflow-id> --file ./steps.json --out ./
 multica config propose agent.instructions <agent-id> --file ./i.md --out ./action.json
 multica config propose squad.instructions <squad-id> --file ./i.md --out ./action.json
 multica config propose workspace.context --file ./c.md --out ./action.json
+multica config propose agent.skills_trim_batch --file ./trim-manifest.json --out ./action.json
 multica config propose config.batch_delete --file ./manifest.json --out ./action.json
 ```
 
@@ -265,6 +264,7 @@ secret, takes no `secret_slots`, and changes nothing until the owner approves.
 | `workspace.routing_agent.set` | the routing agent setting | settings digest |
 | `workspace.delegated_writes.set` | the delegated governed writes setting | settings digest |
 | `agent.skills.set` | one agent's skill list | skill-set digest |
+| `agent.skills.trim_batch` | strict subset-only skill trims across 1–25 active agents | batch skill-trim digest over sorted targets |
 | `config.batch.delete` | strict deletions across multiple text targets (1–25) | batch-delete digest over sorted items |
 
 `base_sha256` is the digest of the live value you read. `after_sha256` is the
@@ -449,6 +449,10 @@ re-enable a skill for itself.
 }
 ```
 
+### agent.skills.trim_batch
+
+Applies strict subset-only skill trims (`after_skill_ids ⊂ currently_enabled_skill_ids`, zero additions or re-enabling of disabled skills) across 1–25 active agents in one atomic passkey approval. Drift on any target or skill bundle refuses the whole batch. Prefer `multica config propose agent.skills_trim_batch --file ./trim-manifest.json --out ./action.json`.
+
 ### config.batch.delete
 
 Applies strictly deletion-only text changes (`after ⊂ before`, zero added bytes, same line order, `governed:human` untouched) across 1–25 `agent.instructions`, `squad.instructions`, and `workspace.context` targets in one atomic passkey approval. Drift on any target refuses the whole batch. Prefer `multica config propose config.batch_delete --file ./manifest.json --out ./action.json`.
@@ -485,13 +489,7 @@ Applies strictly deletion-only text changes (`after ⊂ before`, zero added byte
 
 Read-only commands; output is JSON only.
 
-- `multica decision shadow-report [--since <RFC3339>] [--until <RFC3339>]` reads
-  the shadow predictor report. The window defaults to the 24 h before `--until`;
-  `--until` defaults to now.
-- `multica system1 report [--scope <scope>]` reads the qualification report,
-  optionally for one scope such as `test_first_waiver` or `ci:<repo>:P1`.
-- `multica system1 label-queue --kind burn_in|eval --scope <scope>` reads the
-  blind label queue: observation ids and typed features, never a prediction.
-- `multica system1 label submit --kind burn_in|eval --observation <id> --label <value> [--supersedes <label-id>]`
-  writes one label for one observation from the queue. `--supersedes` names the
-  live label it corrects.
+- `multica decision shadow-report [--since <RFC3339>] [--until <RFC3339>]` reads the shadow predictor report. The window defaults to the 24 h before `--until`; `--until` defaults to now.
+- `multica system1 report [--scope <scope>]` reads the qualification report, optionally for one scope such as `test_first_waiver` or `ci:<repo>:P1`.
+- `multica system1 label-queue --kind burn_in|eval --scope <scope>` reads the blind label queue: observation ids and typed features, never a prediction.
+- `multica system1 label submit --kind burn_in|eval --observation <id> --label <value> [--supersedes <label-id>]` writes one label for one observation from the queue. `--supersedes` names the live label it corrects.
