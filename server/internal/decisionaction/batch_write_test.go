@@ -2,6 +2,7 @@ package decisionaction
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -97,9 +98,7 @@ func TestNormalizeConfigBatchWriteRefusals(t *testing.T) {
 }
 
 func asError(err error, target **Error) bool {
-	coded, ok := err.(*Error)
-	*target = coded
-	return ok
+	return errors.As(err, target)
 }
 
 func TestNormalizeConfigBatchWriteRefusesSecretSlotsAndBadDigest(t *testing.T) {
