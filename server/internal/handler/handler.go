@@ -246,6 +246,10 @@ type RuntimeRecoveryNotifier interface {
 }
 
 type Handler struct {
+	// livePRProbe and livePRPass replace the GitHub read and the independent
+	// PASS check of the merge-ask guard (CHE-12075); nil uses the real ones.
+	livePRProbe func(context.Context, db.GithubPullRequest) (livePRState, error)
+	livePRPass  func(context.Context, db.Issue, db.GithubPullRequest, string) bool
 	// threadRelationsForTest replaces the thread relation read (CHE-6428).
 	threadRelationsForTest func(context.Context, threadRelationQuery) (threadRelationSet, error)
 	// invokeGuardForTest replaces the plugin guard call (CHE-10256).
