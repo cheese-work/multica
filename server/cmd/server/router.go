@@ -2556,6 +2556,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			r.Get("/api/github/intake", h.ListGitHubIntake)
 			// Verified PR signers (CHE-10268): facts only, any member or agent token reads.
 			r.Get("/api/github/pull-requests/signers", h.GetPullRequestSigners)
+			// in_review gate check results (CHE-12341): newest CI run and security-gate, facts only.
+			r.Get("/api/github/pull-requests/gate-checks", h.GetPullRequestGateChecks)
 
 			// Local search index sync for Web/Desktop (MUL-7754). Human clients
 			// only: agents search through /api/issues/search.

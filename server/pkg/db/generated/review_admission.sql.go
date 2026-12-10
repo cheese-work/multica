@@ -155,6 +155,51 @@ func (q *Queries) ListAdmissionCheckRuns(ctx context.Context, arg ListAdmissionC
 	return items, nil
 }
 
+const listGateCheckRuns = `-- name: ListGateCheckRuns :many
+SELECT name, status, conclusion, is_status_context FROM github_pull_request_check_run
+WHERE pr_id = $1 AND head_sha = $2
+ORDER BY ordinal
+`
+
+type ListGateCheckRunsParams struct {
+	PrID    pgtype.UUID `json:"pr_id"`
+	HeadSha string      `json:"head_sha"`
+}
+
+type ListGateCheckRunsRow struct {
+	Name            string      `json:"name"`
+	Status          string      `json:"status"`
+	Conclusion      pgtype.Text `json:"conclusion"`
+	IsStatusContext bool        `json:"is_status_context"`
+}
+
+// CHE-12341: the stored checks of one PR head with their kind, for the in_review
+// gate facts. Rows of another head are not evidence.
+func (q *Queries) ListGateCheckRuns(ctx context.Context, arg ListGateCheckRunsParams) ([]ListGateCheckRunsRow, error) {
+	rows, err := q.db.Query(ctx, listGateCheckRuns, arg.PrID, arg.HeadSha)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListGateCheckRunsRow{}
+	for rows.Next() {
+		var i ListGateCheckRunsRow
+		if err := rows.Scan(
+			&i.Name,
+			&i.Status,
+			&i.Conclusion,
+			&i.IsStatusContext,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listReviewAdmissionDeferrals = `-- name: ListReviewAdmissionDeferrals :many
 SELECT issue_id, agent_id, trigger, head_sha, expires_at, actor_user_id, trigger_comment_id, taint_ids
 FROM review_admission_deferral

@@ -45,7 +45,7 @@
 
 ## 3. Fork CLI Command Groups (`server/cmd/multica/`)
 
-- **Fork-only top-level (10):** `audit`, `browser`, `ci-watch`, `decision`, `git` (broker push/PR), `github` (intake, repo create, pr-signers, stack-autolink), `guard` (`log`, `stats`, `plugin`), `provenance`, `system1`, `wakeup-definition`.
+- **Fork-only top-level (10):** `audit`, `browser`, `ci-watch`, `decision`, `git` (broker push/PR), `github` (intake, repo create, pr-signers, gate-checks, stack-autolink), `guard` (`log`, `stats`, `plugin`), `provenance`, `system1`, `wakeup-definition`.
 - **Shared top-level w/ fork subcommands:**
   - `issue`: `budget`, `follow`/`unfollow`/`follows`/`mute-follow`/`unmute-follow`, `relations`, `human-in-charge`, `close-check`, `review-findings`, `actual-timeline`, `description`, `design-verdict`, `urgent-orphans`, `blocked-on`, `read-page`, `route`, `workflow escalate`
   - `chat`: `attention`, `reply-state`, `unseen`, `continue`, `compact`, `fork`, `rename`, `wakeup`, `count`, `lanes`, `segment`
