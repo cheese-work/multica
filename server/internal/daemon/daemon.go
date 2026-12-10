@@ -3333,13 +3333,13 @@ func (d *Daemon) attachRuntimeSandboxPayloads(ctx context.Context, runtimes []ma
 		}
 		profileID := rt["profile_id"]
 		if profileID == "" {
-			entry["daemon_sandbox"] = d.sandboxState
+			entry["daemon_sandbox"] = d.withRunBrokerSockets(d.sandboxState)
 		} else {
 			if !checkedLauncher {
 				launcherIsolated = d.launcherSelfCheckOK(ctx)
 				checkedLauncher = true
 			}
-			entry["daemon_sandbox"] = d.runtimeSandboxStateForProfile(profileID, rt["type"], launcherIsolated)
+			entry["daemon_sandbox"] = d.withRunBrokerSockets(d.runtimeSandboxStateForProfile(profileID, rt["type"], launcherIsolated))
 		}
 		out = append(out, entry)
 	}
@@ -3405,7 +3405,7 @@ func (d *Daemon) registerRuntimesForWorkspaceBatchLocked(ctx context.Context, wo
 		"launched_by":        d.cfg.LaunchedBy,
 		"runtimes":           d.attachRuntimeSandboxPayloads(ctx, runtimes),
 		"failed_profiles":    failedProfiles,
-		"daemon_sandbox":     d.sandboxState,
+		"daemon_sandbox":     d.withRunBrokerSockets(d.sandboxState),
 		"issue_daemon_token": true,
 	}
 
@@ -3458,7 +3458,7 @@ func (d *Daemon) registerBuiltinRuntimesForWorkspaceLocked(ctx context.Context, 
 		// Deliberately empty: this call carries no profiles, so it must not
 		// report profile failures either.
 		"failed_profiles":    []map[string]string{},
-		"daemon_sandbox":     d.sandboxState,
+		"daemon_sandbox":     d.withRunBrokerSockets(d.sandboxState),
 		"issue_daemon_token": true,
 	}
 	resp, err := d.client.Register(ctx, req)

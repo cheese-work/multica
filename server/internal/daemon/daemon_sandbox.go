@@ -60,3 +60,21 @@ func sandboxStateWithBrokerSocket(state protocol.DaemonSandboxState, socket stri
 	}
 	return state
 }
+
+// withRunBrokerSockets is the state a registration reports: the startup state,
+// or "unavailable" while any active run's broker socket is gone. The server
+// reads "unavailable" as no sandbox, so the runtime stops being claimable for
+// brokered work until the next registration after that run ends.
+func (d *Daemon) withRunBrokerSockets(state protocol.DaemonSandboxState) protocol.DaemonSandboxState {
+	d.repoCheckoutTasksMu.RLock()
+	defer d.repoCheckoutTasksMu.RUnlock()
+	for _, task := range d.repoCheckoutTasks {
+		if task.Broker == nil {
+			continue
+		}
+		if state = sandboxStateWithBrokerSocket(state, task.Broker.Socket); state.Broker == "unavailable" {
+			break
+		}
+	}
+	return state
+}
