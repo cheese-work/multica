@@ -2687,6 +2687,25 @@
     "reset_success": "Disjoncteur réinitialisé.",
     "reset_error": "Impossible de réinitialiser le disjoncteur."
   },
+  "process_routing": {
+    "title": "Routage des demandes de processus",
+    "description": "Seules les demandes de dépense, de déploiement, de publication, irréversibles et d'orientation produit (CHE-584) peuvent déranger une personne. Choisissez où va une demande de processus réversible.",
+    "mode_label": "Demandes réversibles",
+    "mode_off": "Désactivé",
+    "mode_warn": "Avertir seulement",
+    "mode_route": "Envoyer au responsable",
+    "mode_off_hint": "Une demande réversible suit la garde des demandes comme avant.",
+    "mode_warn_hint": "Le serveur journalise la demande qu'il routerait et ne change rien.",
+    "mode_route_hint": "Personne ne reçoit de carte. L'agent responsable décide et le consigne sur le ticket. Les demandes déléguées restent listées dans Décisions.",
+    "leader_label": "Agent responsable",
+    "leader_hint": "L'agent qui reçoit les demandes routées. Ce ne peut pas être l'agent demandeur.",
+    "leader_none": "Aucun responsable choisi",
+    "needs_leader": "Choisissez un agent responsable pour utiliser Avertir seulement ou Envoyer au responsable.",
+    "save": "Enregistrer",
+    "saved": "Routage des demandes de processus enregistré.",
+    "save_failed": "Impossible d'enregistrer le routage des demandes de processus.",
+    "member_note": "Seuls les propriétaires et administrateurs de l'espace de travail peuvent le modifier."
+  },
   "delegated_writes": {
     "title": "Écritures gouvernées déléguées",
     "description": "Quels agents peuvent écrire quels champs gouvernés, et si une personne doit d’abord décider.",

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -65,6 +66,25 @@ func processAskEligible(input decisionRequestInput, parsed decisiontx.Ask, hasAc
 	return true
 }
 
+// validateProcessRouteSetting refuses a settings write whose decision_process_routing
+// is malformed or names mode warn or route with no usable leader id, so a bad value
+// is stopped at the write instead of surfacing as a refused ask.
+func validateProcessRouteSetting(settings any) error {
+	config, ok := settings.(map[string]any)
+	if !ok {
+		return nil
+	}
+	if _, present := config[askguard.ProcessRouteSettingKey]; !present {
+		return nil
+	}
+	raw, err := json.Marshal(map[string]any{askguard.ProcessRouteSettingKey: config[askguard.ProcessRouteSettingKey]})
+	if err != nil {
+		return err
+	}
+	_, err = askguard.ProcessRouteFromSettings(raw)
+	return err
+}
+
 const processRouteUnavailable = "process ask routing is on and this reversible question cannot be routed: the leader agent is unset, archived, has no runtime, or is you. " +
 	"Decide it yourself under Standing Delivery Authorization (CHE-584) and record the decision on the issue; ask a person only for spend, deploy, publish, irreversible or product_direction"
 
@@ -72,7 +92,7 @@ const processRouteUnavailable = "process ask routing is on and this reversible q
 type processRouteDecision int
 
 const (
-	processRoutePass   processRouteDecision = iota // keep the normal path (mode off or warn, or an unreadable setting)
+	processRoutePass   processRouteDecision = iota // keep the normal path (mode off or warn, or a setting that names no mode)
 	processRouteLeader                             // hand the ask to the leader agent
 	processRouteRefuse                             // routing is on but cannot run: refuse, never ask a person
 )
@@ -83,6 +103,11 @@ const (
 func (handler *Handler) resolveProcessRoute(ctx context.Context, issue db.Issue, workspace db.Workspace, askingAgent pgtype.UUID) (db.Agent, processRouteDecision) {
 	route, err := askguard.ProcessRouteFromSettings(workspace.Settings)
 	if err != nil {
+		if route.Mode == askguard.ProcessRouteRoute {
+			// The setting asks for route but names no usable leader: refuse, never fall back to a person.
+			slog.Warn("process ask routing: route mode has an invalid leader; refusing the ask", "workspace_id", uuidToString(issue.WorkspaceID), "error", err)
+			return db.Agent{}, processRouteRefuse
+		}
 		slog.Warn("process ask routing: setting unreadable; keeping the normal path", "workspace_id", uuidToString(issue.WorkspaceID), "error", err)
 		return db.Agent{}, processRoutePass
 	}
@@ -162,6 +187,7 @@ func (handler *Handler) routeProcessAsk(request *http.Request, issue db.Issue, l
 		return empty, err
 	}
 	handler.publish(protocol.EventCommentCreated, uuidToString(issue.WorkspaceID), "agent", uuidToString(askingAgent), map[string]any{"comment": commentToResponse(comment.Comment(), nil, nil)})
+	handler.publish(protocol.EventDecisionDelegationCreated, uuidToString(issue.WorkspaceID), "agent", uuidToString(askingAgent), map[string]any{"delegation_id": uuidToString(delegation.ID), "issue_id": uuidToString(issue.ID)})
 	if task.ID.Valid {
 		handler.TaskService.PublishTaskEnqueued(ctx, task)
 	}
@@ -205,7 +231,8 @@ type delegatedDecisionResponse struct {
 
 // ListDecisionDelegations lists, newest first, the process asks the server routed
 // to the leader agent, so a person keeps full visibility without a card or inbox
-// item. It pages with limit (default 50, at most 100) and the before and before_id
+// item. created_at is RFC 3339 with fractional seconds: it is the paging cursor,
+// and a whole-second value would skip rows that share the second. It pages with limit (default 50, at most 100) and the before and before_id
 // cursor of the last row seen.
 func (handler *Handler) ListDecisionDelegations(writer http.ResponseWriter, request *http.Request) {
 	if isMachineCredentialActor(request) {
@@ -254,7 +281,7 @@ func (handler *Handler) ListDecisionDelegations(writer http.ResponseWriter, requ
 			AskingAgentID: uuidToString(row.AskingAgentID), AskingAgentName: row.AskingAgentName,
 			LeaderAgentID: uuidToString(row.LeaderAgentID), LeaderAgentName: row.LeaderAgentName,
 			EscalationClass: row.EscalationClass, Ask: row.Ask, SourceCommentID: uuidToString(row.CommentID),
-			CreatedAt: timestampToString(row.CreatedAt),
+			CreatedAt: row.CreatedAt.Time.UTC().Format(time.RFC3339Nano),
 		})
 	}
 	writeJSON(writer, http.StatusOK, out)

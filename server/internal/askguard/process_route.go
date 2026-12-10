@@ -35,7 +35,9 @@ type ProcessRoute struct {
 // ProcessRouteFromSettings reads ProcessRouteSettingKey from a workspace.settings
 // value. A missing key is off. A malformed value is an error: callers must not
 // guess a mode. Modes warn and route need a leader agent id so the setting never
-// names a route that has no destination.
+// names a route that has no destination. When the setting names mode route but
+// its leader id is missing or invalid, the error comes with Mode route (and no
+// leader) so a caller can refuse the ask instead of falling back to a person.
 func ProcessRouteFromSettings(raw []byte) (ProcessRoute, error) {
 	off := ProcessRoute{Mode: ProcessRouteOff}
 	if len(raw) == 0 {
@@ -65,6 +67,9 @@ func ProcessRouteFromSettings(raw []byte) (ProcessRoute, error) {
 		return ProcessRoute{}, fmt.Errorf("%s.mode must be off, warn or route", ProcessRouteSettingKey)
 	}
 	if _, err := uuid.Parse(route.LeaderAgentID); err != nil {
+		if route.Mode == ProcessRouteRoute {
+			return ProcessRoute{Mode: ProcessRouteRoute}, fmt.Errorf("%s.leader_agent_id must be an agent id", ProcessRouteSettingKey)
+		}
 		return ProcessRoute{}, fmt.Errorf("%s.leader_agent_id must be an agent id", ProcessRouteSettingKey)
 	}
 	return route, nil
