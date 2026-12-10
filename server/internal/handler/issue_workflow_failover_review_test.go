@@ -147,6 +147,22 @@ func TestWorkflowFailoverReviewerHandlerlessBlockedStepParks(t *testing.T) {
 	}
 }
 
+func TestWorkflowFailoverReviewerMissingBlockedStepRefusesAndPreserves(t *testing.T) {
+	c := newFailoverReviewCase(t, false, nil)
+	seedProviderBreaker(t, "openai", "open")
+	seedProviderBreaker(t, "google", "open")
+	// A workflow with no blocked step at all (not a handlerless one).
+	dbfx.Exec(t, `UPDATE issue_workflow SET steps = (SELECT coalesce(jsonb_agg(s), '[]'::jsonb) FROM jsonb_array_elements(steps) s WHERE s->>'status_key' <> 'blocked') WHERE id = $1`, projectWorkflowID(t, c.projectID))
+	issueID := c.issue(t, "fix(router): missing blocked step", c.anthropicAuthor)
+	updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusConflict)
+	if status, _, _ := issueStatusAndAssignee(t, issueID); status != "in_progress" {
+		t.Fatalf("status = %q, want in_progress preserved", status)
+	}
+	if failoverActiveTasks(t, issueID) != 0 || failoverTypedActivities(t, issueID) != 0 {
+		t.Fatal("want no task and no blocked-outcome activity")
+	}
+}
+
 func seedStickyReviewer(t *testing.T, issueID, agentID string) {
 	t.Helper()
 	dbfx.Exec(t, `INSERT INTO issue_step_assignee (issue_id, status_key, workspace_id, assignee_type, assignee_id, set_by_type, set_by_id)
