@@ -167,6 +167,10 @@ Quick ワークフローへの紐付けのたびに、課題のアクティビ�
 
 `reviewer` ステップでは、レビュアーの実行がタスクのすべての作成者から独立していない場合、PASS 判定も `409` で拒否されます。ラボはレビュアーのルーティングと同じ値から決まります。`review_independence` 設定、なければ組み込みのラボ規則です。コードは `design_author_unknown`、`design_author_lab_unknown`（作成者のラボが不明）、`design_verdict_self_review`、`design_reviewer_lab_unknown`、`design_verdict_same_lab` です。拒否された PASS は判定を記録せず、タスクはそのステップに残ります。
 
+## プランレビューのラウンド数 [#plan-review-rounds]
+
+プラン、設計、仕様の issue（タイトルが `plan:`、`design:`、`spec:` で始まるもの）は、3回ではなく `plan_review.max_rounds` 回（既定 `2`、1〜5）まで変更要求の判定を受けます。この回に達した変更要求の指摘に重大なものがなければ、プランを差し戻さずステップの PASS 出口に進み、レビュアーは PASS と同じ独立性チェックを通る必要があり、指摘は実装向けに `review_followups_recorded` アクティビティとして記録されます。重大な指摘とは、`security`、`data_loss`、`irreversible`（またはそれらで始まるタグ。例: `security_authz`）のタグが付いた P0／P1、またはカテゴリのない P0 です。この回の重大な指摘は引き続き `need_decision` に進み、上限後に再びレビューへ戻されたプランも同様です。オーナーと管理者は **設定 → ワークスペース → プランレビューのラウンド数** で上限を設定します。1〜5 以外の値は `400` で拒否されます。他の issue は3回の上限のままです。
+
 ## 関連ガイド
 
 - [プロジェクト](/projects) — 同じ流れで進むタスクをまとめます。

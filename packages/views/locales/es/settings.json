@@ -2706,6 +2706,16 @@
     "save_failed": "No se pudo guardar el enrutamiento de solicitudes de proceso.",
     "member_note": "Solo los propietarios y administradores del espacio de trabajo pueden cambiarlo."
   },
+  "plan_review": {
+    "title": "Rondas de revisión de planes",
+    "description": "Tras esta ronda, los hallazgos que no sean de seguridad, pérdida de datos o contratos irreversibles pasan a seguimientos en lugar de otra reescritura.",
+    "max_rounds_label": "Máx. rondas de revisión de planes",
+    "invalid": "Introduce un número entero del 1 al 5.",
+    "save": "Guardar",
+    "saved": "Rondas de revisión de planes guardadas.",
+    "save_failed": "No se pudieron guardar las rondas de revisión de planes.",
+    "member_note": "Solo los propietarios y administradores del espacio de trabajo pueden cambiar esto."
+  },
   "delegated_writes": {
     "title": "Delegated governed writes",
     "description": "Which agents may write which governed fields, and whether a person must decide first.",

@@ -2706,6 +2706,16 @@
     "save_failed": "Impossible d'enregistrer le routage des demandes de processus.",
     "member_note": "Seuls les propriétaires et administrateurs de l'espace de travail peuvent le modifier."
   },
+  "plan_review": {
+    "title": "Tours de revue des plans",
+    "description": "Après ce tour, les constats qui ne concernent ni la sécurité, ni la perte de données, ni un contrat irréversible deviennent des suivis au lieu d'une nouvelle réécriture.",
+    "max_rounds_label": "Nombre max. de tours de revue des plans",
+    "invalid": "Saisissez un entier de 1 à 5.",
+    "save": "Enregistrer",
+    "saved": "Tours de revue des plans enregistrés.",
+    "save_failed": "Impossible d'enregistrer les tours de revue des plans.",
+    "member_note": "Seuls les propriétaires et administrateurs de l'espace de travail peuvent modifier ceci."
+  },
   "delegated_writes": {
     "title": "Écritures gouvernées déléguées",
     "description": "Quels agents peuvent écrire quels champs gouvernés, et si une personne doit d’abord décider.",

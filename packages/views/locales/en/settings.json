@@ -2706,6 +2706,16 @@
     "save_failed": "Could not save process-ask routing.",
     "member_note": "Only workspace owners and admins can change this."
   },
+  "plan_review": {
+    "title": "Plan review rounds",
+    "description": "After this round, findings that are not security, data-loss or irreversible-contract issues become follow-ups instead of another rewrite.",
+    "max_rounds_label": "Max plan review rounds",
+    "invalid": "Enter a whole number from 1 to 5.",
+    "save": "Save",
+    "saved": "Plan review rounds saved.",
+    "save_failed": "Could not save plan review rounds.",
+    "member_note": "Only workspace owners and admins can change this."
+  },
   "delegated_writes": {
     "title": "Delegated governed writes",
     "description": "Which agents may write which governed fields, and whether a person must decide first.",
