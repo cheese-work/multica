@@ -357,7 +357,10 @@ func (client *Client) restGetShared(ctx context.Context, installationID int64, p
 		if err != nil {
 			return nil, nil, err
 		}
-		res := v.(getResult)
+		res, ok := v.(getResult)
+		if !ok {
+			return nil, nil, fmt.Errorf("github: unexpected single-flight result %T", v)
+		}
 		return res.body, res.header, nil
 	}
 }
