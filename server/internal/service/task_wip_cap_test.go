@@ -145,7 +145,8 @@ func TestWIPCapExcludesPassiveCoordinators(t *testing.T) {
 		f.fx.Issue(t, "open child", testutil.Cols{"status": "in_progress", "parent_issue_id": parent})
 		// the child holds the only slot's worth of work; the parent is passive.
 		f.fx.Exec(t, `UPDATE issue SET status = 'backlog' WHERE parent_issue_id = $1`, parent)
-		return f, f.task(t, f.issue(t, "fresh", "todo"), "queued", 2)
+		fresh := f.issue(t, "fresh", "todo")
+		return f, f.task(t, fresh, "queued", 2)
 	}
 	t.Run("excluded by default", func(t *testing.T) {
 		f, queued := setup(wipCap1)
@@ -288,5 +289,25 @@ func TestWIPCapUnblockingRunBypassIsAudited(t *testing.T) {
 	}
 	if n := f.activityCount(t, prereq, "wip_cap_bypass"); n != 1 {
 		t.Fatalf("wip_cap_bypass audit rows = %d, want 1", n)
+	}
+}
+
+// A status write that no handler hook sees (SQL, a scheduler) frees a slot
+// without calling ReleaseWIPHeld. Admission is decided at claim, so the next
+// poll still starts the held run.
+func TestWIPCapSlotFreedByAnyWriterIsClaimed(t *testing.T) {
+	f := newWIPFixture(t, wipCap1)
+	busy := f.issue(t, "busy", "in_progress")
+	first := f.task(t, f.issue(t, "first", "todo"), "queued", 3)
+	second := f.task(t, f.issue(t, "second", "todo"), "queued", 2)
+	if got := f.claim(t); got != "" {
+		t.Fatalf("claimed %q at the cap", got)
+	}
+	f.fx.Exec(t, `UPDATE issue SET status = 'done' WHERE id = $1`, busy)
+	if got := f.claim(t); got != first {
+		t.Fatalf("claimed %q after the slot freed, want %s", got, first)
+	}
+	if got := f.claim(t); got != "" {
+		t.Fatalf("claimed %q past the cap (second %s)", got, second)
 	}
 }
