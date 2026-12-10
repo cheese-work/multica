@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/dbid"
 )
 
@@ -371,5 +372,31 @@ func TestDeferredWakeupGateReleasesAtExpiry(t *testing.T) {
 	}
 	if e.f.Count(t, `SELECT count(*) FROM issue_wakeup WHERE id=$1 AND timed_out_at IS NOT NULL`, id) != 1 {
 		t.Fatal("expired deferred rule did not time out on the next pass")
+	}
+}
+
+// CHE-12223: the gate caches what the deferral transaction proved, not a
+// snapshot read after it committed. A watched input that changes between the
+// deferral commit and the cache write must still reach the next pass.
+func TestDeferredWakeupGateKeepsChangeBetweenDeferralAndCache(t *testing.T) {
+	e := newSkipEnv(t, false)
+	id := e.deferred(t, "issue")
+	ctx := context.Background()
+	e.s.deferredGate.forget(id)
+	w, err := e.s.Tasks.Queries.GetIssueWakeup(ctx, db.GetIssueWakeupParams{ID: id, WorkspaceID: parseTestUUID(t, e.f.WorkspaceID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The deferral commits (nothing changed so far) ...
+	if err := e.s.dispatch(ctx, w); err != nil {
+		t.Fatal(err)
+	}
+	// ... then a watched input moves before dispatchFromTick records the cache.
+	e.finishRuns(t, "completed")
+	e.f.Exec(t, `UPDATE issue SET status='in_review', revision=revision+1 WHERE id=$1`, e.issue)
+	e.s.rememberDeferral(w)
+	e.tick(t)
+	if got := wakeRuns(t, e.f, id); got != 2 {
+		t.Fatalf("a change between the deferral and the cache write was swallowed: runs = %d, want 2", got)
 	}
 }

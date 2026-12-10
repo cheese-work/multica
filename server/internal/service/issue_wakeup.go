@@ -1129,6 +1129,7 @@ func (s *IssueWakeupService) dispatchFromTick(ctx context.Context, w db.IssueWak
 	}
 	// Outcome writes must not turn a busy rule row into another batch-wide
 	// wait. Use the batch context, not dispatch's expired per-rule context.
+	s.deferredGate.take(w.ID)
 	dispatch := s.dispatch
 	if w.SystemRule.Valid {
 		dispatch = s.dispatchSystem
@@ -1172,7 +1173,9 @@ func (s *IssueWakeupService) dispatchFromTick(ctx context.Context, w db.IssueWak
 	// (CHE-12223).
 	s.markVisited(w.ID)
 	if len(errs) == 0 && len(w.WatchInputs) > 0 {
-		s.rememberDeferral(ctx, w)
+		s.rememberDeferral(w)
+	} else {
+		s.deferredGate.take(w.ID)
 	}
 	return errs
 }
@@ -1970,6 +1973,7 @@ func (s *IssueWakeupService) dispatch(ctx context.Context, prev db.IssueWakeup) 
 							return err
 						}
 					}
+					s.proveDeferral(ctx, tx, w, declaredFP, mode, w.Enabled, next)
 					return commit()
 				}
 			}

@@ -25,7 +25,28 @@ const deferredGateMax = 20000
 type deferredGate struct {
 	mu      sync.Mutex
 	sig     map[pgtype.UUID]string
+	proven  map[pgtype.UUID]string
 	skipped atomic.Int64
+}
+
+// prove stores the signature a deferral transaction evaluated; it is only
+// trusted after that transaction commits and dispatch reports success.
+func (g *deferredGate) prove(id pgtype.UUID, sig string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.proven == nil || len(g.proven) >= deferredGateMax {
+		g.proven = map[pgtype.UUID]string{}
+	}
+	g.proven[id] = sig
+}
+
+// take removes and returns the proven signature of a rule.
+func (g *deferredGate) take(id pgtype.UUID) (string, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	v, ok := g.proven[id]
+	delete(g.proven, id)
+	return v, ok
 }
 
 func (g *deferredGate) get(id pgtype.UUID) (string, bool) {
@@ -76,7 +97,29 @@ func (s *IssueWakeupService) deferredSignature(ctx context.Context, w db.IssueWa
 		return "", false
 	}
 	mode := timeWakeupSkipMode(ctx, s.Tasks.Queries, w.WorkspaceID)
-	return fmt.Sprintf("%s|%d|%s|%s|%v|%v|%v", fp, pending, maxID, mode, w.Enabled, w.NextFireAt.Time.UnixMicro(), w.ExpiresAt.Time.UnixMicro()), true
+	return deferredSigString(fp, pending, maxID, mode, w.Enabled, w.NextFireAt, w.ExpiresAt), true
+}
+
+func deferredSigString(fp string, pending int, maxID, mode string, enabled bool, next, expires pgtype.Timestamptz) string {
+	return fmt.Sprintf("%s|%d|%s|%s|%v|%v|%v", fp, pending, maxID, mode, enabled, next.Time.UnixMicro(), expires.Time.UnixMicro())
+}
+
+// proveDeferral runs inside the deferral transaction, after the fires were
+// stamped deferred and before commit. It records the signature of exactly the
+// state that transaction evaluated: its fingerprint, its receipts and the row
+// values it writes. Nothing is re-read after the commit, so an input change
+// that lands later is never mistaken for the evaluated state.
+func (s *IssueWakeupService) proveDeferral(ctx context.Context, tx rowQuerier, w db.IssueWakeup, fp, mode string, enabled bool, next pgtype.Timestamptz) {
+	if fp == "" || w.SystemRule.Valid || w.DefaultRuleKey.Valid || !w.SourceTaskID.Valid || len(w.WatchInputs) == 0 {
+		return
+	}
+	var pending, deferred int
+	var maxID string
+	if err := tx.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE payload ? 'deferred_at'), COALESCE(max(id::text),'')
+		FROM issue_wakeup_receipt WHERE wakeup_id=$1 AND processed_at IS NULL`, w.ID).Scan(&pending, &deferred, &maxID); err != nil || pending == 0 || pending != deferred {
+		return
+	}
+	s.deferredGate.prove(w.ID, deferredSigString(fp, pending, maxID, mode, enabled, next, w.ExpiresAt))
 }
 
 // deferredHeld reports whether the rule is still in the deferral the gate
@@ -94,15 +137,10 @@ func (s *IssueWakeupService) deferredHeld(ctx context.Context, w db.IssueWakeup)
 	return false
 }
 
-// rememberDeferral records the deferral a dispatch just reached, read from the
-// rule as the dispatch left it.
-func (s *IssueWakeupService) rememberDeferral(ctx context.Context, w db.IssueWakeup) {
-	cur, err := s.Tasks.Queries.GetIssueWakeup(ctx, db.GetIssueWakeupParams{ID: w.ID, WorkspaceID: w.WorkspaceID})
-	if err != nil {
-		s.deferredGate.forget(w.ID)
-		return
-	}
-	if sig, ok := s.deferredSignature(ctx, cur); ok {
+// rememberDeferral caches the signature the committed deferral proved, and
+// forgets the rule when the dispatch did not end in such a deferral.
+func (s *IssueWakeupService) rememberDeferral(w db.IssueWakeup) {
+	if sig, ok := s.deferredGate.take(w.ID); ok {
 		s.deferredGate.set(w.ID, sig)
 		return
 	}
