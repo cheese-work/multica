@@ -29,7 +29,6 @@ func TestParseGHPRArgs(t *testing.T) {
 		{"edit -F short", []string{"pr", "edit", "7", "-F", "body.md"}, PRRequest{Op: "edit", Number: 7, Body: strp("from file\n")}},
 		{"edit flags first", []string{"pr", "edit", "--title", "T", "--body=B", "9"}, PRRequest{Op: "edit", Number: 9, Title: strp("T"), Body: strp("B")}},
 		{"edit hash number", []string{"pr", "edit", "#9", "-t", "T"}, PRRequest{Op: "edit", Number: 9, Title: strp("T")}},
-		{"edit url", []string{"pr", "edit", "https://github.com/o/r/pull/12", "-b", "x"}, PRRequest{Op: "edit", Number: 12, Body: strp("x")}},
 		{"ready", []string{"pr", "ready", "3"}, PRRequest{Op: "ready", Number: 3}},
 		{"comment", []string{"pr", "comment", "3", "--body", "hi"}, PRRequest{Op: "comment", Number: 3, Body: strp("hi")}},
 		{"create", []string{"pr", "create", "-t", "T", "-B", "main", "--draft", "-F", "body.md"}, PRRequest{Op: "create", Title: strp("T"), Base: "main", Draft: true, Body: strp("from file\n")}},
@@ -52,6 +51,11 @@ func TestParseGHPRArgsRefusals(t *testing.T) {
 		msg  string
 	}{
 		"edit no number":       {[]string{"pr", "edit", "--body", "x"}, "multica git pr edit"},
+		"edit foreign url":     {[]string{"pr", "edit", "https://github.com/other/repo/pull/12", "-b", "x"}, "not a PR number"},
+		"edit same-repo url":   {[]string{"pr", "edit", "https://github.com/o/r/pull/12", "-b", "x"}, "not a PR number"},
+		"global -R before pr":  {[]string{"-R", "other/repo", "pr", "edit", "1", "-b", "x"}, "multica git pr edit"},
+		"-R between pr and op": {[]string{"pr", "-R", "other/repo", "edit", "1", "-b", "x"}, "multica git pr edit"},
+		"global --repo=":       {[]string{"--repo=other/repo", "pr", "edit", "1", "-b", "x"}, "multica git pr edit"},
 		"edit branch":          {[]string{"pr", "edit", "my-branch", "--body", "x"}, "not a PR number"},
 		"edit add-label":       {[]string{"pr", "edit", "1", "--add-label", "x"}, "multica git pr edit"},
 		"edit base":            {[]string{"pr", "edit", "1", "--base", "x"}, "multica git pr edit"},
@@ -97,6 +101,9 @@ func TestGHShimRoutesPRMutationsToBroker(t *testing.T) {
 		{"pr", "create", "-t", "T", "-B", "main"},
 		{"pr", "ready", "1"},
 		{"pr", "comment", "1", "-b", "x y"},
+		{"-R", "other/repo", "pr", "edit", "1", "-b", "x"},
+		{"--repo", "other/repo", "pr", "ready", "1"},
+		{"--repo=other/repo", "pr", "comment", "1", "-b", "x"},
 	} {
 		os.Remove(log)
 		out, err := exec.Command(shim, args...).CombinedOutput()
@@ -110,7 +117,7 @@ func TestGHShimRoutesPRMutationsToBroker(t *testing.T) {
 		}
 	}
 	// Reads and other pr subcommands still take the read-token path.
-	for _, args := range [][]string{{"pr", "view", "1"}, {"pr", "checks", "1"}, {"api", "repos/o/r/pulls/1"}, {"pr", "list"}} {
+	for _, args := range [][]string{{"pr", "view", "1"}, {"pr", "checks", "1"}, {"api", "repos/o/r/pulls/1"}, {"pr", "list"}, {"-R", "o/r", "pr", "view", "1"}, {"api", "-X", "GET", "pr"}} {
 		os.Remove(log)
 		out, err := exec.Command(shim, args...).CombinedOutput()
 		if err != nil || strings.TrimSpace(string(out)) != "REALGH "+strings.Join(args, " ") {
