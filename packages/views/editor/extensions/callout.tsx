@@ -1,16 +1,9 @@
 "use client";
 
-import { useState, type ComponentType } from "react";
+import { useState } from "react";
 import { NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer } from "@tiptap/react";
 import type { NodeViewProps } from "@tiptap/react";
 import { TextSelection } from "@tiptap/pm/state";
-import {
-  AlertCircle,
-  AlertTriangle,
-  Info,
-  Lightbulb,
-  Megaphone,
-} from "@multica/ui/icons";
 import {
   Popover,
   PopoverContent,
@@ -19,22 +12,14 @@ import {
 import { cn } from "@multica/ui/lib/utils";
 import { useT } from "../../i18n";
 import {
+  CALLOUT_TONE_ICONS,
   CALLOUT_TONES,
-  CalloutSchema,
   isCalloutTone,
   type CalloutTone,
-} from "../schema/callout";
+} from "../../rich-content/callout-tones";
+import { CalloutSchema } from "../schema/callout";
 
-export const CALLOUT_TONE_ICONS: Record<
-  CalloutTone,
-  ComponentType<{ className?: string }>
-> = {
-  note: Info,
-  important: Megaphone,
-  tip: Lightbulb,
-  warning: AlertTriangle,
-  caution: AlertCircle,
-};
+export { CALLOUT_TONE_ICONS } from "../../rich-content/callout-tones";
 
 declare module "@tiptap/core" {
   interface Commands<ReturnType> {

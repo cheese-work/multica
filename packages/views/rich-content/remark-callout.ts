@@ -1,4 +1,4 @@
-import { isCalloutTone, type CalloutTone } from "../editor/schema/callout";
+import { isCalloutTone, type CalloutTone } from "./callout-tones";
 
 interface MdastNode {
   type: string;

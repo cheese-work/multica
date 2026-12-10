@@ -12,20 +12,9 @@
  * CLI readers.
  */
 import { Node, mergeAttributes } from "@tiptap/core";
+import { isCalloutTone, type CalloutTone } from "../../rich-content/callout-tones";
 
-export const CALLOUT_TONES = [
-  "note",
-  "important",
-  "tip",
-  "warning",
-  "caution",
-] as const;
-
-export type CalloutTone = (typeof CALLOUT_TONES)[number];
-
-export function isCalloutTone(value: unknown): value is CalloutTone {
-  return typeof value === "string" && (CALLOUT_TONES as readonly string[]).includes(value);
-}
+export { CALLOUT_TONES, isCalloutTone, type CalloutTone } from "../../rich-content/callout-tones";
 
 const CALLOUT_START_RE = /^[ \t]{0,3}>[ \t]*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(?:\n|$)/i;
 const CALLOUT_FIND_RE = /^[ \t]{0,3}>[ \t]*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/im;
