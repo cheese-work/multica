@@ -102,8 +102,9 @@ func (h *Handler) reconcileWorkspaceLiveness(ctx context.Context, workspaceID pg
 	key := util.UUIDToString(workspaceID)
 	var cursor *db.ListLivenessOrphansRow
 	if saved, ok := livenessCursors.Load(key); ok {
-		row := saved.(db.ListLivenessOrphansRow)
-		cursor = &row
+		if row, ok := saved.(db.ListLivenessOrphansRow); ok {
+			cursor = &row
+		}
 	}
 	actions := 0
 	for page := 0; page < livenessMaxPages && actions < livenessMaxActions; page++ {
@@ -235,7 +236,7 @@ func (h *Handler) reconcileOrphan(ctx context.Context, workspaceID, issueID pgty
 		IssueID: issue.ID, WorkspaceID: issue.WorkspaceID, Status: issue.Status, Reason: pgtype.Text{String: reason, Valid: true},
 		ResetSeconds: livenessAttemptsReset.Seconds(),
 	}); err != nil {
-		return false, fmt.Errorf("record refusal: %w (cause: %v)", err, resumeErr)
+		return false, fmt.Errorf("record refusal: %w (cause: %w)", err, resumeErr)
 	}
 	return false, resumeErr
 }
