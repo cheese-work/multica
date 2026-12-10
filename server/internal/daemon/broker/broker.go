@@ -350,7 +350,7 @@ func (b *Broker) handlePush(w http.ResponseWriter, r *http.Request) {
 	pin, _ := b.snapshotPin()
 	b.log.Info("broker push", "task", b.task, "repo", pin.Repo, "ref", pin.Ref, "sha", sha, "status", status, "elapsed", time.Since(began), "error", err)
 	if err != nil {
-		http.Error(w, err.Error(), status)
+		writeRefusal(w, err, status)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]string{"ref": pin.Ref, "sha": sha})
@@ -484,6 +484,9 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 	if out, err := b.git(ctx, work, auth, args...); err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return expired(sha)
+		}
+		if rl, ok := rateLimitedFromGit(out, time.Now()); ok {
+			return sha, http.StatusTooManyRequests, notApplied{rl}
 		}
 		err = fmt.Errorf("push: %s", b.scrub(pushReason(out)))
 		if strings.Contains(out, "rejected]") { // git names a ref the remote refused
