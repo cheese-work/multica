@@ -162,3 +162,33 @@ func TestTaskDecodesIntakePin(t *testing.T) {
 		t.Fatalf("task = %+v", task)
 	}
 }
+
+// Same-issue PR continuation (CHE-12232): the claim pin applies only to the
+// pinned repository, only to an agent head ref, and never to an intake run.
+func TestContinuesPR(t *testing.T) {
+	t.Parallel()
+	const repoURL = "https://github.com/acme/widget.git"
+	base := Task{Agent: &AgentData{}, ContinuePR: true, PinnedBranch: "agent/author/che-1-abc", PinnedRepo: "github.com/acme/widget"}
+	cases := []struct {
+		name   string
+		mutate func(*Task)
+		url    string
+		want   bool
+	}{
+		{"pinned repo and agent branch", func(*Task) {}, repoURL, true},
+		{"other repo keeps the task branch", func(*Task) {}, "https://github.com/acme/other.git", false},
+		{"no continuation flag", func(t *Task) { t.ContinuePR = false }, repoURL, false},
+		{"intake run uses the intake pin", func(t *Task) { t.IntakeRun = true }, repoURL, false},
+		{"default branch", func(t *Task) { t.PinnedBranch = "main" }, repoURL, false},
+		{"human branch", func(t *Task) { t.PinnedBranch = "feature/x" }, repoURL, false},
+		{"malformed branch", func(t *Task) { t.PinnedBranch = "agent/a..b" }, repoURL, false},
+		{"no repo", func(t *Task) { t.PinnedRepo = "" }, repoURL, false},
+	}
+	for _, c := range cases {
+		task := base
+		c.mutate(&task)
+		if got := newActiveRepoCheckoutTask(task, "/w").continuesPR(c.url); got != c.want {
+			t.Errorf("%s: continuesPR = %v, want %v", c.name, got, c.want)
+		}
+	}
+}

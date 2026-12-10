@@ -769,6 +769,9 @@ type AgentTaskResponse struct {
 	IntakeRun    bool   `json:"intake_run,omitempty"`
 	PinnedBranch string `json:"pinned_branch,omitempty"`
 	PinnedRepo   string `json:"pinned_repo,omitempty"`
+	// ContinuePR is claim-only (CHE-12232): PinnedBranch and PinnedRepo are the
+	// open PR the issue's assignee continues, not an intake pin.
+	ContinuePR bool `json:"continue_pr,omitempty"`
 
 	// ChatFeishuSource is the Feishu ids of the message this task answers,
 	// from its frozen delivery. Absent for other surfaces.

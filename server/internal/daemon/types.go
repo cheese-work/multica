@@ -113,6 +113,9 @@ type Task struct {
 	IntakeRun    bool   `json:"intake_run,omitempty"`
 	PinnedBranch string `json:"pinned_branch,omitempty"`
 	PinnedRepo   string `json:"pinned_repo,omitempty"`
+	// ContinuePR marks PinnedBranch/PinnedRepo as the issue's open PR that this
+	// run continues (CHE-12232), not an intake pin.
+	ContinuePR bool `json:"continue_pr,omitempty"`
 	// RemoteMCPDaemonToken stays inside the daemon and authenticates the local
 	// broker's credential-resolution calls. It must never enter agent env/config.
 	RemoteMCPDaemonToken string `json:"remote_mcp_daemon_token,omitempty"`
