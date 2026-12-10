@@ -203,18 +203,36 @@ func (h *Handler) switchChatRuntime(r *http.Request, member db.Member, session d
 	// A queued, running or deferred turn is already bound to the runtime it was
 	// enqueued for, and the claim fence only admits the session's current
 	// override. Switching under it would strand that turn, so wait for it.
-	if override != session.RuntimeOverrideID {
-		if busy, err := h.Queries.HasActiveChatTaskForSession(ctx, session.ID); err != nil {
+	// The busy check and the update run under the enqueue lock, so a send that
+	// enqueues concurrently either lands first (and the switch is refused) or
+	// waits and then reads the new override.
+	tx, err := h.TxStarter.Begin(ctx)
+	if err != nil {
+		return session, home, switchErr(http.StatusInternalServerError, "failed to start the runtime switch")
+	}
+	defer tx.Rollback(ctx)
+	qtx := h.Queries.WithTx(tx)
+	locked, err := qtx.LockChatSessionForEnqueue(ctx, session.ID)
+	if err != nil {
+		return session, home, switchErr(http.StatusNotFound, "chat session not found")
+	}
+	if override != locked.RuntimeOverrideID {
+		busy, err := qtx.HasActiveChatTaskForSession(ctx, session.ID)
+		if err != nil {
 			return session, home, switchErr(http.StatusInternalServerError, "failed to check the chat's active turn")
-		} else if busy {
+		}
+		if busy {
 			return session, home, &chatRuntimeSwitchError{status: http.StatusConflict, body: map[string]any{
 				"error": "a turn is still in flight for this chat; switch the runtime once it finishes",
 				"code":  "chat_runtime_switch_busy",
 			}}
 		}
 	}
-	updated, err := h.Queries.SetChatSessionRuntimeOverride(ctx, db.SetChatSessionRuntimeOverrideParams{ID: session.ID, RuntimeOverrideID: override})
+	updated, err := qtx.SetChatSessionRuntimeOverride(ctx, db.SetChatSessionRuntimeOverrideParams{ID: session.ID, RuntimeOverrideID: override})
 	if err != nil {
+		return session, home, switchErr(http.StatusInternalServerError, "failed to set the chat runtime")
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return session, home, switchErr(http.StatusInternalServerError, "failed to set the chat runtime")
 	}
 	if !quiet && updated.RuntimeOverrideID != session.RuntimeOverrideID {

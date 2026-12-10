@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/multica-ai/multica/server/internal/testutil"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 func patchChatRuntime(t *testing.T, sessionID string, body map[string]any) *testutil.Response {
@@ -233,5 +235,60 @@ func TestChatRuntimeOverride_SwitchRefusedWhileTurnQueued(t *testing.T) {
 	patchChatRuntime(t, sessionID, map[string]any{"runtime_id": nil}).Want(http.StatusOK)
 	if got := chatOverride(t, sessionID); got != "<NULL>" {
 		t.Fatalf("after the turn finished override = %q", got)
+	}
+}
+
+// A send that enqueues while a switch waits on the enqueue lock must win: the
+// switch then sees the queued turn and is refused instead of stranding it.
+func TestChatRuntimeOverride_SwitchWaitsForConcurrentEnqueue(t *testing.T) {
+	requireDB(t)
+	ctx := context.Background()
+	agentID, sessionID, homeRuntime, _ := setupDirectChatSession(t, ctx, "runtime override race")
+	dbfx.Exec(t, `UPDATE agent_runtime SET provider = 'claude' WHERE id = $1`, homeRuntime)
+	other := dbfx.Runtime(t, "other-host", testutil.Cols{"provider": "claude"})
+
+	tx, err := testPool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := db.New(tx).LockChatSessionForEnqueue(ctx, parseUUID(sessionID)); err != nil {
+		t.Fatal(err)
+	}
+
+	status := make(chan int, 1)
+	go func() {
+		status <- patchChatRuntime(t, sessionID, map[string]any{"runtime_id": other}).Code
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for dbfx.Count(t, `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%chat_session%'`) == 0 {
+		if time.Now().After(deadline) {
+			select {
+			case got := <-status:
+				t.Fatalf("switch returned %d before blocking on the lock", got)
+			default:
+			}
+			t.Fatal("switch never blocked on the enqueue lock")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// The enqueue lands first, on the agent's own runtime.
+	if _, err := tx.Exec(ctx, `INSERT INTO agent_task_queue (agent_id, chat_session_id, status, priority, context, runtime_id)
+		VALUES ($1, $2, 'queued', 0, '{}'::jsonb, $3)`, agentID, sessionID, homeRuntime); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-status:
+		if got != http.StatusConflict {
+			t.Fatalf("switch status = %d, want 409", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("switch never returned")
+	}
+	if got := chatOverride(t, sessionID); got != "<NULL>" {
+		t.Fatalf("override = %q after refused switch", got)
 	}
 }
