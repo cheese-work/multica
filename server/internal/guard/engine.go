@@ -24,6 +24,9 @@ type Engine struct {
 	// Env reads an environment variable. nil reads none: only `guard check-pr`
 	// sets it, so no other call can take the merge-queue Git path.
 	Env func(string) string
+	// Agent is the ID of the agent making the call (MULTICA_AGENT_ID); the
+	// wakeup-route check reads it as the creator of a wakeup.
+	Agent string
 
 	eff  *Policy // Policy resolved for the current call
 	path string  // the call's directory inside its repository
@@ -212,6 +215,8 @@ func (e *Engine) decide(ctx context.Context, pl *Plugin, args []string) (decisio
 		return ghAPI(args), nil
 	case pl.Builtin == "multica-wakeup":
 		return e.wakeupShadow(ctx, args)
+	case pl.Builtin == "wakeup-route":
+		return e.wakeupRoute(ctx, pl, args)
 	case pl.Action == ActionDeny:
 		return refuse(2, "%s", pl.Message), nil
 	}
