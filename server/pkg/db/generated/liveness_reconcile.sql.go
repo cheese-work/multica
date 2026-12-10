@@ -19,11 +19,19 @@ ON CONFLICT (issue_id) DO UPDATE SET
     WHEN liveness_reconcile.status = EXCLUDED.status
      AND liveness_reconcile.last_reconciled_at > now() - make_interval(secs => $4::float8)
     THEN liveness_reconcile.attempts + 1 ELSE 1 END,
+  refusals = CASE
+    WHEN liveness_reconcile.status = EXCLUDED.status
+     AND liveness_reconcile.last_reconciled_at > now() - make_interval(secs => $4::float8)
+    THEN liveness_reconcile.refusals ELSE 0 END,
+  last_refusal = CASE
+    WHEN liveness_reconcile.status = EXCLUDED.status
+     AND liveness_reconcile.last_reconciled_at > now() - make_interval(secs => $4::float8)
+    THEN liveness_reconcile.last_refusal ELSE NULL END,
   status = EXCLUDED.status,
   last_reconciled_at = clock_timestamp(),
   task_id = NULL
 WHERE liveness_reconcile.last_reconciled_at < now() - make_interval(secs => $5::float8)
-RETURNING attempts
+RETURNING attempts, refusals, COALESCE(last_refusal, '')::text AS last_refusal
 `
 
 type ClaimLivenessReconcileParams struct {
@@ -34,11 +42,17 @@ type ClaimLivenessReconcileParams struct {
 	CooldownSeconds float64     `json:"cooldown_seconds"`
 }
 
-// Counts one reconcile of an issue. The count restarts when the status changed
+type ClaimLivenessReconcileRow struct {
+	Attempts    int32  `json:"attempts"`
+	Refusals    int32  `json:"refusals"`
+	LastRefusal string `json:"last_refusal"`
+}
+
+// Counts one reconcile of an issue. Both counts restart when the status changed
 // since the last reconcile or the last one is older than reset_seconds, so an
 // issue that moved on is not held for an old stall. Returns pgx.ErrNoRows when
 // another tick reconciled it within cooldown_seconds.
-func (q *Queries) ClaimLivenessReconcile(ctx context.Context, arg ClaimLivenessReconcileParams) (int32, error) {
+func (q *Queries) ClaimLivenessReconcile(ctx context.Context, arg ClaimLivenessReconcileParams) (ClaimLivenessReconcileRow, error) {
 	row := q.db.QueryRow(ctx, claimLivenessReconcile,
 		arg.IssueID,
 		arg.WorkspaceID,
@@ -46,9 +60,9 @@ func (q *Queries) ClaimLivenessReconcile(ctx context.Context, arg ClaimLivenessR
 		arg.ResetSeconds,
 		arg.CooldownSeconds,
 	)
-	var attempts int32
-	err := row.Scan(&attempts)
-	return attempts, err
+	var i ClaimLivenessReconcileRow
+	err := row.Scan(&i.Attempts, &i.Refusals, &i.LastRefusal)
+	return i, err
 }
 
 const listLivenessOrphans = `-- name: ListLivenessOrphans :many
@@ -185,6 +199,48 @@ func (q *Queries) ListLivenessReconcilerWorkspaces(ctx context.Context) ([]ListL
 		return nil, err
 	}
 	return items, nil
+}
+
+const recordLivenessRefusal = `-- name: RecordLivenessRefusal :one
+INSERT INTO liveness_reconcile (issue_id, workspace_id, status, attempts, refusals, last_refusal, last_reconciled_at)
+VALUES ($1, $2, $3, 0, 1, $4, clock_timestamp())
+ON CONFLICT (issue_id) DO UPDATE SET
+  refusals = CASE
+    WHEN liveness_reconcile.status = EXCLUDED.status
+     AND liveness_reconcile.last_reconciled_at > now() - make_interval(secs => $5::float8)
+    THEN liveness_reconcile.refusals + 1 ELSE 1 END,
+  attempts = CASE
+    WHEN liveness_reconcile.status = EXCLUDED.status
+     AND liveness_reconcile.last_reconciled_at > now() - make_interval(secs => $5::float8)
+    THEN liveness_reconcile.attempts ELSE 0 END,
+  last_refusal = EXCLUDED.last_refusal,
+  status = EXCLUDED.status,
+  last_reconciled_at = clock_timestamp()
+RETURNING refusals
+`
+
+type RecordLivenessRefusalParams struct {
+	IssueID      pgtype.UUID `json:"issue_id"`
+	WorkspaceID  pgtype.UUID `json:"workspace_id"`
+	Status       string      `json:"status"`
+	Reason       pgtype.Text `json:"reason"`
+	ResetSeconds float64     `json:"reset_seconds"`
+}
+
+// Counts a reconcile whose run could not start (the claim rolled back with it).
+// Runs on its own, after the rollback, and restarts the wait so refusals are
+// spaced by the orphan window.
+func (q *Queries) RecordLivenessRefusal(ctx context.Context, arg RecordLivenessRefusalParams) (int32, error) {
+	row := q.db.QueryRow(ctx, recordLivenessRefusal,
+		arg.IssueID,
+		arg.WorkspaceID,
+		arg.Status,
+		arg.Reason,
+		arg.ResetSeconds,
+	)
+	var refusals int32
+	err := row.Scan(&refusals)
+	return refusals, err
 }
 
 const setLivenessReconcileTask = `-- name: SetLivenessReconcileTask :exec

@@ -54,7 +54,7 @@ ORDER BY clock.orphaned_since ASC, i.id ASC
 LIMIT @page_limit;
 
 -- name: ClaimLivenessReconcile :one
--- Counts one reconcile of an issue. The count restarts when the status changed
+-- Counts one reconcile of an issue. Both counts restart when the status changed
 -- since the last reconcile or the last one is older than reset_seconds, so an
 -- issue that moved on is not held for an old stall. Returns pgx.ErrNoRows when
 -- another tick reconciled it within cooldown_seconds.
@@ -65,11 +65,39 @@ ON CONFLICT (issue_id) DO UPDATE SET
     WHEN liveness_reconcile.status = EXCLUDED.status
      AND liveness_reconcile.last_reconciled_at > now() - make_interval(secs => @reset_seconds::float8)
     THEN liveness_reconcile.attempts + 1 ELSE 1 END,
+  refusals = CASE
+    WHEN liveness_reconcile.status = EXCLUDED.status
+     AND liveness_reconcile.last_reconciled_at > now() - make_interval(secs => @reset_seconds::float8)
+    THEN liveness_reconcile.refusals ELSE 0 END,
+  last_refusal = CASE
+    WHEN liveness_reconcile.status = EXCLUDED.status
+     AND liveness_reconcile.last_reconciled_at > now() - make_interval(secs => @reset_seconds::float8)
+    THEN liveness_reconcile.last_refusal ELSE NULL END,
   status = EXCLUDED.status,
   last_reconciled_at = clock_timestamp(),
   task_id = NULL
 WHERE liveness_reconcile.last_reconciled_at < now() - make_interval(secs => @cooldown_seconds::float8)
-RETURNING attempts;
+RETURNING attempts, refusals, COALESCE(last_refusal, '')::text AS last_refusal;
+
+-- name: RecordLivenessRefusal :one
+-- Counts a reconcile whose run could not start (the claim rolled back with it).
+-- Runs on its own, after the rollback, and restarts the wait so refusals are
+-- spaced by the orphan window.
+INSERT INTO liveness_reconcile (issue_id, workspace_id, status, attempts, refusals, last_refusal, last_reconciled_at)
+VALUES (@issue_id, @workspace_id, @status, 0, 1, @reason, clock_timestamp())
+ON CONFLICT (issue_id) DO UPDATE SET
+  refusals = CASE
+    WHEN liveness_reconcile.status = EXCLUDED.status
+     AND liveness_reconcile.last_reconciled_at > now() - make_interval(secs => @reset_seconds::float8)
+    THEN liveness_reconcile.refusals + 1 ELSE 1 END,
+  attempts = CASE
+    WHEN liveness_reconcile.status = EXCLUDED.status
+     AND liveness_reconcile.last_reconciled_at > now() - make_interval(secs => @reset_seconds::float8)
+    THEN liveness_reconcile.attempts ELSE 0 END,
+  last_refusal = EXCLUDED.last_refusal,
+  status = EXCLUDED.status,
+  last_reconciled_at = clock_timestamp()
+RETURNING refusals;
 
 -- name: SetLivenessReconcileTask :exec
 UPDATE liveness_reconcile SET task_id = @task_id WHERE issue_id = @issue_id;

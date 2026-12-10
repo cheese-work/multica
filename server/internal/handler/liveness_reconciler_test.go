@@ -336,13 +336,75 @@ func TestLivenessReconcilerRechecksUnderTheIssueLock(t *testing.T) {
 	}
 }
 
-// An enqueue the run limits refuse leaves nothing behind, not even the claim.
-func TestLivenessReconcilerRefusedRunLeavesNoClaim(t *testing.T) {
+// An enqueue the run limits refuse starts nothing and rolls the claim back, but
+// the refusal is counted: a persistent one ends in a typed hold that names it,
+// not in a retry on every sweep.
+func TestLivenessReconcilerRepeatedRefusalsEndInATypedHold(t *testing.T) {
+	f := newLivenessFixture(t, "active")
+	addBlockedStatus(t)
+	dbfx.Exec(t, `UPDATE agent SET scheduling_paused_at = now() WHERE id = $1`, f.agent)
+	for i := 1; i <= livenessMaxRefusals; i++ {
+		f.sweep(t)
+		if f.tasks(t) != 0 || f.status(t) != "in_progress" {
+			t.Fatalf("refusal %d: tasks=%d status=%s, want no run and no move yet", i, f.tasks(t), f.status(t))
+		}
+		if got := dbfx.Count(t, `SELECT count(*) FROM liveness_reconcile WHERE issue_id = $1 AND refusals = $2 AND attempts = 0 AND last_refusal <> ''`, f.issue, i); got != 1 {
+			t.Fatalf("after refusal %d the counter row is wrong", i)
+		}
+		f.age(t, 30)
+	}
+	f.sweep(t)
+	if got := f.status(t); got != "blocked" {
+		t.Fatalf("status after %d refusals = %q, want blocked", livenessMaxRefusals, got)
+	}
+	if got := dbfx.Count(t, `SELECT count(*) FROM issue WHERE id = $1 AND metadata ->> 'blocked_reason' = $2`, f.issue, livenessBlockedReasonRefused); got != 1 {
+		t.Fatal("blocked_reason is not the typed refusal hold")
+	}
+	if got := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1 AND author_type = 'system' AND content LIKE 'Liveness reconciler%last refusal was%'`, f.issue); got != 1 {
+		t.Fatal("the hold comment does not name the refusal")
+	}
+	if f.tasks(t) != 0 {
+		t.Fatalf("tasks = %d, want none", f.tasks(t))
+	}
+}
+
+// A refusal that clears before the cap does not hold the issue.
+func TestLivenessReconcilerRefusalThenSuccessStartsTheRun(t *testing.T) {
 	f := newLivenessFixture(t, "active")
 	dbfx.Exec(t, `UPDATE agent SET scheduling_paused_at = now() WHERE id = $1`, f.agent)
 	f.sweep(t)
-	if f.tasks(t) != 0 || dbfx.Count(t, `SELECT count(*) FROM liveness_reconcile WHERE issue_id = $1`, f.issue) != 0 {
-		t.Fatalf("a refused run left tasks=%d or a claim", f.tasks(t))
+	dbfx.Exec(t, `UPDATE agent SET scheduling_paused_at = NULL WHERE id = $1`, f.agent)
+	f.age(t, 30)
+	f.sweep(t)
+	if f.tasks(t) != 1 || f.status(t) != "in_progress" {
+		t.Fatalf("tasks=%d status=%s, want one run and no hold", f.tasks(t), f.status(t))
+	}
+}
+
+// A pass that stops before the end of the list resumes after its cursor, so
+// persistent earlier orphans cannot starve a later one.
+func TestLivenessReconcilerCursorReachesOrphansBeyondOnePass(t *testing.T) {
+	oldLimit, oldPages := livenessPageLimit, livenessMaxPages
+	livenessPageLimit, livenessMaxPages = 5, 1
+	livenessCursors.Delete(testWorkspaceID)
+	t.Cleanup(func() {
+		livenessPageLimit, livenessMaxPages = oldLimit, oldPages
+		livenessCursors.Delete(testWorkspaceID)
+	})
+	f := newLivenessFixture(t, "active")
+	f.age(t, 30)
+	waitingAgent := createHandlerTestAgent(t, "liveness cursor "+t.Name(), []byte("[]"))
+	const waiting = 12
+	for i := 0; i < waiting; i++ {
+		issue := dbfx.Issue(t, "waits on a person", testutil.Cols{"status": "in_progress", "assignee_type": "agent", "assignee_id": waitingAgent})
+		dbfx.Exec(t, `UPDATE issue SET updated_at = now() - interval '90 minutes' WHERE id = $1`, issue)
+		dbfx.Comment(t, issue, "waiting for [@Reviewer](mention://member/"+testUserID+")", testutil.Cols{"author_type": "agent", "author_id": waitingAgent})
+	}
+	for pass := 1; pass <= 6 && f.tasks(t) == 0; pass++ {
+		f.sweep(t)
+	}
+	if got := f.tasks(t); got != 1 {
+		t.Fatalf("tasks for the orphan behind %d person waits after six 5-row passes = %d, want 1", waiting, got)
 	}
 }
 
@@ -352,13 +414,13 @@ func TestLivenessReconcilerPagesPastPersonWaits(t *testing.T) {
 	f := newLivenessFixture(t, "active")
 	f.age(t, 30)
 	waitingAgent := createHandlerTestAgent(t, "liveness waiting "+t.Name(), []byte("[]"))
-	for i := 0; i < livenessPageLimit+5; i++ {
+	for i := 0; i < int(livenessPageLimit)+5; i++ {
 		issue := dbfx.Issue(t, "waits on a person", testutil.Cols{"status": "in_progress", "assignee_type": "agent", "assignee_id": waitingAgent})
 		dbfx.Exec(t, `UPDATE issue SET updated_at = now() - interval '90 minutes' WHERE id = $1`, issue)
 		dbfx.Comment(t, issue, "waiting for [@Reviewer](mention://member/"+testUserID+")", testutil.Cols{"author_type": "agent", "author_id": waitingAgent})
 	}
 	f.sweep(t)
 	if got := f.tasks(t); got != 1 {
-		t.Fatalf("tasks for the orphan behind %d person waits = %d, want 1", livenessPageLimit+5, got)
+		t.Fatalf("tasks for the orphan behind %d person waits = %d, want 1", int(livenessPageLimit)+5, got)
 	}
 }

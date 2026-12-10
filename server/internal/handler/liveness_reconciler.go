@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,11 +26,10 @@ import (
 const (
 	livenessSweepInterval = 5 * time.Minute
 	livenessSweepTimeout  = 2 * time.Minute
-	livenessPageLimit     = 100
-	// livenessMaxPages bounds the pages one workspace pass reads, so a very
-	// large backlog cannot hold a tick; the next tick starts from the oldest
-	// orphan again, and every orphan acted on has left the set by then.
-	livenessMaxPages = 50
+	// livenessMaxRefusals is how many reconciles in a row may fail to start a
+	// run (a run limit, a workflow refusal) before the issue is held with the
+	// refusal as the reason.
+	livenessMaxRefusals = 3
 	// livenessMaxActions bounds the runs and holds one workspace pass starts.
 	livenessMaxActions = 25
 	// livenessMaxReconciles is how many runs in a row the reconciler starts for
@@ -45,8 +45,21 @@ const (
 // livenessStatuses are the statuses whose handler is an agent.
 var livenessStatuses = []string{"todo", issuestatus.InProgress, "agent_review"}
 
-// livenessBlockedReason is the typed reason on a held issue.
-const livenessBlockedReason = "liveness-reconcile-no-progress"
+// The typed blocked_reason of a held issue.
+const (
+	livenessBlockedReason        = "liveness-reconcile-no-progress"
+	livenessBlockedReasonRefused = "liveness-reconcile-refused"
+)
+
+// livenessPageLimit and livenessMaxPages bound the orphans one workspace pass
+// reads. They are variables so a test can shrink them. A pass that stops
+// before the end of the list leaves its cursor in livenessCursors, and the next
+// pass resumes after it, so no orphan is starved behind persistent earlier ones.
+var (
+	livenessPageLimit int32    = 100
+	livenessMaxPages           = 50
+	livenessCursors   sync.Map // workspace id string -> db.ListLivenessOrphansRow
+)
 
 // RunLivenessReconciler sweeps until ctx ends.
 func (h *Handler) RunLivenessReconciler(ctx context.Context) {
@@ -86,7 +99,12 @@ func (h *Handler) SweepLiveness(ctx context.Context) {
 }
 
 func (h *Handler) reconcileWorkspaceLiveness(ctx context.Context, workspaceID pgtype.UUID, policy livenessPolicy) error {
+	key := util.UUIDToString(workspaceID)
 	var cursor *db.ListLivenessOrphansRow
+	if saved, ok := livenessCursors.Load(key); ok {
+		row := saved.(db.ListLivenessOrphansRow)
+		cursor = &row
+	}
 	actions := 0
 	for page := 0; page < livenessMaxPages && actions < livenessMaxActions; page++ {
 		params := livenessOrphanParams(workspaceID, policy)
@@ -103,6 +121,7 @@ func (h *Handler) reconcileWorkspaceLiveness(ctx context.Context, workspaceID pg
 				return ctx.Err()
 			}
 			if actions >= livenessMaxActions {
+				livenessCursors.Store(key, *cursor)
 				return nil
 			}
 			cursor = &orphans[i]
@@ -110,9 +129,13 @@ func (h *Handler) reconcileWorkspaceLiveness(ctx context.Context, workspaceID pg
 				actions++
 			}
 		}
-		if len(orphans) < livenessPageLimit {
+		if int32(len(orphans)) < livenessPageLimit {
+			livenessCursors.Delete(key) // reached the end: the next pass starts over
 			return nil
 		}
+	}
+	if cursor != nil {
+		livenessCursors.Store(key, *cursor)
 	}
 	return nil
 }
@@ -178,7 +201,7 @@ func (h *Handler) reconcileOrphan(ctx context.Context, workspaceID, issueID pgty
 	if err != nil || len(still) == 0 {
 		return false, err
 	}
-	attempts, err := qtx.ClaimLivenessReconcile(ctx, db.ClaimLivenessReconcileParams{
+	claim, err := qtx.ClaimLivenessReconcile(ctx, db.ClaimLivenessReconcileParams{
 		IssueID: issue.ID, WorkspaceID: issue.WorkspaceID, Status: issue.Status,
 		ResetSeconds: livenessAttemptsReset.Seconds(), CooldownSeconds: policy.OrphanAfter().Seconds(),
 	})
@@ -188,10 +211,33 @@ func (h *Handler) reconcileOrphan(ctx context.Context, workspaceID, issueID pgty
 	if err != nil {
 		return false, fmt.Errorf("claim: %w", err)
 	}
-	if int(attempts) > livenessMaxReconciles {
-		return true, h.holdLivenessIssue(ctx, lk, int(attempts)-1)
+	switch {
+	case int(claim.Refusals) >= livenessMaxRefusals:
+		return true, h.holdLivenessIssue(ctx, lk, livenessBlockedReasonRefused,
+			fmt.Sprintf("%d reconciles in a row could not start a run; the last refusal was: %s.", claim.Refusals, claim.LastRefusal))
+	case int(claim.Attempts) > livenessMaxReconciles:
+		return true, h.holdLivenessIssue(ctx, lk, livenessBlockedReason,
+			fmt.Sprintf("%d continuation runs did not move it.", int(claim.Attempts)-1))
 	}
-	return true, h.resumeLivenessIssue(ctx, lk, int(attempts))
+	resumeErr := h.resumeLivenessIssue(ctx, lk, int(claim.Attempts))
+	if resumeErr == nil {
+		return true, nil
+	}
+	// The run was not started, so the claim rolls back with the transaction. Count
+	// the refusal on its own so a persistent one ends in a hold, not a retry on
+	// every sweep.
+	lk.close(ctx)
+	reason := resumeErr.Error()
+	if len(reason) > 300 {
+		reason = reason[:300]
+	}
+	if _, err := h.Queries.RecordLivenessRefusal(ctx, db.RecordLivenessRefusalParams{
+		IssueID: issue.ID, WorkspaceID: issue.WorkspaceID, Status: issue.Status, Reason: pgtype.Text{String: reason, Valid: true},
+		ResetSeconds: livenessAttemptsReset.Seconds(),
+	}); err != nil {
+		return false, fmt.Errorf("record refusal: %w (cause: %v)", err, resumeErr)
+	}
+	return false, resumeErr
 }
 
 // resumeLivenessIssue starts the run of the step's resolved handler. A step
@@ -262,7 +308,7 @@ func livenessHandlerStep(def *issueworkflow.Definition, status string) (handsOff
 // with a system comment and a typed blocked_reason, so the stall is visible. A
 // workflow with no way to blocked keeps the issue on its step and still records
 // the comment and the reason once.
-func (h *Handler) holdLivenessIssue(ctx context.Context, lk *lockedDeferredSwitchIssue, reconciles int) error {
+func (h *Handler) holdLivenessIssue(ctx context.Context, lk *lockedDeferredSwitchIssue, reason, detail string) error {
 	qtx, issue := lk.qtx, lk.issue
 	canBlock, err := statusAvailableToIssue(ctx, qtx, issue, issuestatus.Blocked)
 	if err != nil {
@@ -270,7 +316,7 @@ func (h *Handler) holdLivenessIssue(ctx context.Context, lk *lockedDeferredSwitc
 	}
 	var move *edgeMove
 	if canBlock {
-		m, err := h.moveIssueOnEdgeTx(ctx, qtx, issue, issuestatus.Blocked, livenessMoveSource, map[string]any{"kind": "no_progress", "reconciles": reconciles}, true, nil)
+		m, err := h.moveIssueOnEdgeTx(ctx, qtx, issue, issuestatus.Blocked, livenessMoveSource, map[string]any{"kind": reason, "detail": detail}, true, nil)
 		switch {
 		case err == nil:
 			move = &m
@@ -286,7 +332,7 @@ func (h *Handler) holdLivenessIssue(ctx context.Context, lk *lockedDeferredSwitc
 			return err
 		}
 	}
-	if move == nil && recordedBlockedReason(issue.Metadata) == livenessBlockedReason {
+	if move == nil && recordedBlockedReason(issue.Metadata) == reason {
 		return nil
 	}
 	outcome := "Holding it in blocked so a person or the blocked handler decides next."
@@ -295,13 +341,13 @@ func (h *Handler) holdLivenessIssue(ctx context.Context, lk *lockedDeferredSwitc
 	}
 	created, err := qtx.CreateComment(ctx, db.CreateCommentParams{
 		ID: dbid.NewV7(), IssueID: issue.ID, WorkspaceID: issue.WorkspaceID, AuthorType: "system", AuthorID: pgtype.UUID{Valid: true}, Type: "system",
-		Content: fmt.Sprintf("Liveness reconciler (`%s`): this issue had no run, wakeup or decision wait in %s, and %d continuation runs did not move it. %s",
-			livenessBlockedReason, lk.issue.Status, reconciles, outcome),
+		Content: fmt.Sprintf("Liveness reconciler (`%s`): this issue had no run, wakeup or decision wait in %s. %s %s",
+			reason, lk.issue.Status, detail, outcome),
 	})
 	if err != nil {
 		return err
 	}
-	if _, err := setIssueMetadataValue(ctx, qtx, issue.WorkspaceID, issue.ID, "blocked_reason", livenessBlockedReason); err != nil {
+	if _, err := setIssueMetadataValue(ctx, qtx, issue.WorkspaceID, issue.ID, "blocked_reason", reason); err != nil {
 		return err
 	}
 	if err := lk.tx.Commit(ctx); err != nil {
@@ -311,7 +357,7 @@ func (h *Handler) holdLivenessIssue(ctx context.Context, lk *lockedDeferredSwitc
 	if move != nil {
 		move.AfterCommit(ctx)
 	}
-	slog.Info("liveness reconciler held", "issue_id", util.UUIDToString(issue.ID), "from", lk.issue.Status, "reconciles", reconciles)
+	slog.Info("liveness reconciler held", "issue_id", util.UUIDToString(issue.ID), "from", lk.issue.Status, "reason", reason)
 	h.publishIdleGuardComment(ctx, issue.WorkspaceID, issue.ID, created.Comment())
 	return nil
 }

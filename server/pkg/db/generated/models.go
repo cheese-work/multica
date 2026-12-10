@@ -3452,6 +3452,8 @@ type LivenessReconcile struct {
 	Status           string             `json:"status"`
 	Attempts         int32              `json:"attempts"`
 	LastReconciledAt pgtype.Timestamptz `json:"last_reconciled_at"`
+	Refusals         int32              `json:"refusals"`
+	LastRefusal      pgtype.Text        `json:"last_refusal"`
 	TaskID           pgtype.UUID        `json:"task_id"`
 }
 
