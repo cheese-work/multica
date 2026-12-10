@@ -4736,13 +4736,19 @@ func (q *Queries) ListForkAttachmentIndex(ctx context.Context, arg ListForkAttac
 }
 
 const listLatestRunContextForChatSessions = `-- name: ListLatestRunContextForChatSessions :many
-SELECT DISTINCT ON (t.chat_session_id) t.chat_session_id, t.context_tokens, t.context_window
-FROM agent_task_queue t
-JOIN chat_session cs ON cs.id = t.chat_session_id
-WHERE t.chat_session_id = ANY($1::uuid[])
-  AND t.status = 'completed'
-  AND COALESCE(t.chat_compaction_epoch, 0) = cs.compaction_epoch
-ORDER BY t.chat_session_id, t.completed_at DESC, t.id DESC
+SELECT latest.chat_session_id, latest.context_tokens, latest.context_window
+FROM chat_session cs
+CROSS JOIN LATERAL (
+    SELECT t.chat_session_id, t.context_tokens, t.context_window
+    FROM agent_task_queue t
+    WHERE t.chat_session_id = cs.id
+      AND t.status = 'completed'
+      AND COALESCE(t.chat_compaction_epoch, 0) = cs.compaction_epoch
+    ORDER BY t.completed_at DESC, t.id DESC
+    LIMIT 1
+) latest
+WHERE cs.id = ANY($1::uuid[])
+ORDER BY cs.id
 `
 
 type ListLatestRunContextForChatSessionsRow struct {
@@ -4751,10 +4757,12 @@ type ListLatestRunContextForChatSessionsRow struct {
 	ContextWindow pgtype.Int8 `json:"context_window"`
 }
 
-// CHE-1808: the context meter reads the LATEST completed run of each DM. A run
-// that reported nothing stays in the result with NULL columns, so the meter
+// CHE-1808 / CHE-12146: the context meter reads the LATEST completed run of each DM.
+// A run that reported nothing stays in the result with NULL columns, so the meter
 // hides instead of showing an older run's stale numbers. Runs of an earlier
 // compaction epoch do not count: the meter hides until the first post-compact run.
+// LATERAL LIMIT 1 probes idx_agent_task_queue_chat_completed_epoch_latest once per
+// requested session instead of scanning all historical rows across epochs.
 func (q *Queries) ListLatestRunContextForChatSessions(ctx context.Context, dollar_1 []pgtype.UUID) ([]ListLatestRunContextForChatSessionsRow, error) {
 	rows, err := q.db.Query(ctx, listLatestRunContextForChatSessions, dollar_1)
 	if err != nil {
