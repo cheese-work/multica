@@ -3017,6 +3017,9 @@ func commentEnqueueFailureReason(err error) DispatchReasonCode {
 	if errors.Is(err, service.ErrIntakeHold) {
 		return ReasonIntakeHold
 	}
+	if errors.Is(err, service.ErrIssueHasBlockers) {
+		return ReasonIssueHasBlockers
+	}
 	return ReasonInternalError
 }
 

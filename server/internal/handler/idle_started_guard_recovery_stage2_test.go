@@ -273,9 +273,13 @@ func TestStage2_CanonicalClaimOccurrenceIdentityAndNonRearm(t *testing.T) {
 	if res2.Outcome != recoveryOutcomeHeld || res2.Reason != recoveryReasonFencedConsumedOccurrence {
 		t.Fatalf("second run = %+v, want held (%s)", res2, recoveryReasonFencedConsumedOccurrence)
 	}
-	if n := taskCount(t, f.issueID); n != 2 { // initial seed task + 1 recovery task
-		t.Fatalf("taskCount = %d, want 2 (zero second recovery task)", n)
+	if n := taskCount(t, f.issueID); n != 3 { // initial seed task + 1 recovery task + 1 blocked handler task (CHE-12102)
+		t.Fatalf("taskCount = %d, want 3 (zero second recovery task)", n)
 	}
+
+	// The hold started the blocked handler (CHE-12102); it finishes before the
+	// issue moves on, so no live run shields the next occurrence.
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', completed_at = now() - interval '15 minutes' WHERE issue_id = $1 AND status IN ('queued','dispatched','running')`, f.issueID)
 
 	// Now advance with a new ordinary status_changed + NEW PR head -> qualifies once with predecessor_occurrence linked!
 	ordID := f.addOrdinaryStatusChange(t, "blocked", "agent_review", "ui_or_api")
@@ -349,8 +353,8 @@ func TestStage2_HeadVectorFenceAndEmptyVectorSemantics(t *testing.T) {
 	if det.Protocol != idleGuardRecoveryProtocol || det.IntentID != "" || det.TaskID != "" || det.TerminalCommentID == "" || det.Reason != recoveryReasonFencedUnchangedHead {
 		t.Fatalf("unchanged-head receipt details = %+v", det)
 	}
-	if n := taskCount(t, f.issueID); n != 2 {
-		t.Fatalf("taskCount = %d, want 2 (no second recovery or blocked handler task)", n)
+	if n := taskCount(t, f.issueID); n != 3 { // seed + 1 recovery + 1 blocked handler task from the hold (CHE-12102)
+		t.Fatalf("taskCount = %d, want 3 (no second recovery or second blocked handler task)", n)
 	}
 
 	// Part B: Empty head_vector (no open/draft PRs, only merged/closed PRs) NEVER acts as a global head fence.
@@ -682,7 +686,7 @@ func TestStage2_ConcurrencyCrashRollbackAndProtectedRaces(t *testing.T) {
 func TestStage2_HoldExitForbiddenVsPermittedAndRollbackParity(t *testing.T) {
 	ctx := context.Background()
 
-	// 1. Permitted hold on workflow WITH blocked handler configured must use startHandler=false (zero blocked handler task!).
+	// 1. Permitted hold on workflow WITH blocked handler configured starts the blocked handler exactly once (CHE-12102).
 	addWorkflowStatuses(t)
 	setWatchdogMode(t, "on")
 	dbfx.Exec(t, `UPDATE workspace SET settings = jsonb_set(settings, '{step_watchdog,after_minutes}', '5') WHERE id = $1`, testWorkspaceID)
@@ -711,8 +715,8 @@ func TestStage2_HoldExitForbiddenVsPermittedAndRollbackParity(t *testing.T) {
 	if err != nil || holdPerm.Outcome != recoveryOutcomeHeld {
 		t.Fatalf("permitted hold = (%+v, %v)", holdPerm, err)
 	}
-	if got := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1`, issPerm); got != 0 {
-		t.Fatalf("blocked handler started %d tasks, want 0 (startHandler=false)", got)
+	if got := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2`, issPerm, blockedAgent); got != 1 {
+		t.Fatalf("blocked handler started %d tasks, want exactly 1 (CHE-12102)", got)
 	}
 	var sysCommentContent string
 	dbfx.QueryRow(t, `SELECT content FROM comment WHERE id = $1`, util.UUIDToString(holdPerm.CommentID)).Scan(&sysCommentContent)
