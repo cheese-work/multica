@@ -56,6 +56,13 @@
       "paused_parked": "Paused / Parked",
       "all": "All"
     },
+    "source": {
+      "label": "결정 출처",
+      "human": "사람 / CHE-584",
+      "leader": "리더에게 위임됨",
+      "empty": "리더에게 위임된 요청이 없습니다.",
+      "handled_by": "{{name}} 처리 중"
+    },
     "archive": {
       "button": "Archive stale cards",
       "title": "Archive stale cards?",
