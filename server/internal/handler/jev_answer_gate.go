@@ -30,9 +30,9 @@ type jevAnswerFacts struct {
 func jevAnswerRefusal(facts jevAnswerFacts) error {
 	switch {
 	case facts.RegisteredAgentID == "" || facts.CallerAgentID != facts.RegisteredAgentID:
-		return permanentJevRefusal("caller is not the registered Jev agent")
+		return permanentJevRefusal("caller is not the registered decider agent")
 	case facts.Mode != agentDecisionJevLive:
-		return permanentJevRefusal("Jev is not in live mode")
+		return permanentJevRefusal("decider is not in live mode")
 	case !facts.DecisionsEnabled:
 		return permanentJevRefusal("agent decisions are disabled")
 	case facts.Status != "open":
