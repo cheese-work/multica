@@ -1401,6 +1401,20 @@ func (s *IssueWakeupService) dispatch(ctx context.Context, prev db.IssueWakeup) 
 	if err := dropLateIfResumed(ctx, q, w, pauseState); err != nil {
 		return err
 	}
+	// A self-wakeup (aimed at the agent whose run created it) left behind by a
+	// reassignment follows the issue to its current agent (CHE-12142). This runs
+	// before any decision about the old target (archived, unauthorized, a queued
+	// or pending run of it). Wakeups aimed at another agent, observers and
+	// wakeups of an earlier workflow step keep their target.
+	if cancelled, moved, err := s.followReassignedAssignee(ctx, q, tx, issue, w); err != nil {
+		return err
+	} else if moved {
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+		s.publishWithdrawn(ctx, cancelled)
+		return nil
+	}
 	// A default-derived instance runs the configuration its rule resolves to
 	// now; one whose rule moved or stopped does not run in this pass.
 	var custom *builtinWakeup
@@ -2031,15 +2045,6 @@ func (s *IssueWakeupService) dispatch(ctx context.Context, prev db.IssueWakeup) 
 			}
 			return commit()
 		}
-		// A self-wakeup (aimed at the agent whose run created it) left behind by a
-		// reassignment follows the issue to its current agent (CHE-12142). Wakeups
-		// aimed at another agent, observers and wakeups of an earlier workflow step
-		// keep their target. The receipt stays pending for the next pass.
-		if moved, err := s.followReassignedAssignee(ctx, q, tx, issue, w); err != nil {
-			return err
-		} else if moved {
-			return commit()
-		}
 		// A paused agent's wakeup is skipped and logged, not retried. A
 		// recurring wakeup fires again on its next schedule after a resume; a
 		// one-shot or condition wakeup is consumed here and does not fire after
@@ -2637,37 +2642,57 @@ func (s *IssueWakeupService) DispatchRule(ctx context.Context, workspaceID, id p
 }
 
 // followReassignedAssignee repoints a stale self-wakeup to the issue's current
-// agent assignee. It reports whether the rule moved.
-func (s *IssueWakeupService) followReassignedAssignee(ctx context.Context, q *db.Queries, tx pgx.Tx, issue db.Issue, w db.IssueWakeup) (bool, error) {
+// agent assignee, withdraws the old agent's unstarted runs of the rule and
+// reopens the firings they held. It reports whether the rule moved.
+func (s *IssueWakeupService) followReassignedAssignee(ctx context.Context, q *db.Queries, tx pgx.Tx, issue db.Issue, w db.IssueWakeup) ([]db.AgentTaskQueue, bool, error) {
 	if issue.AssigneeType.String != "agent" || !issue.AssigneeID.Valid || issue.AssigneeID == w.AgentID ||
-		!w.SourceTaskID.Valid || w.SystemRule.Valid || w.FollowupInstanceID.Valid || w.Purpose.String == "observe" ||
+		!w.SourceTaskID.Valid || w.DisabledAt.Valid || w.SystemRule.Valid || w.FollowupInstanceID.Valid || w.Purpose.String == "observe" ||
 		(w.WorkflowStep.Valid && w.WorkflowStep.String != issue.Status) {
-		return false, nil
+		return nil, false, nil
+	}
+	if active, err := wakeupIssueActive(ctx, q, issue); err != nil || !active {
+		return nil, false, err
 	}
 	src, err := q.GetAgentTask(ctx, w.SourceTaskID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 	if src.AgentID != w.AgentID {
-		return false, nil // explicit cross-agent target
+		return nil, false, nil // explicit cross-agent target
 	}
 	if src.WorkflowStep.Valid && src.WorkflowStep.String != issue.Status {
-		return false, nil // the step moved since the creating run: an observer
+		return nil, false, nil // the step moved since the creating run: an observer
 	}
 	target, err := q.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: issue.AssigneeID, WorkspaceID: w.WorkspaceID})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 	if target.ArchivedAt.Valid || target.SchedulingPausedAt.Valid || s.authorizeRun(ctx, q, issue, w.CreatedBy, target) != nil {
-		return false, nil
+		return nil, false, nil
 	}
 	reason := fmt.Sprintf("Issue reassigned; wakeup moved from %s to %s.", util.UUIDToString(w.AgentID), util.UUIDToString(target.ID))
 	tag, err := tx.Exec(ctx, `UPDATE issue_wakeup SET agent_id=$2,last_error=$3,updated_at=clock_timestamp() WHERE id=$1 AND revision=$4`, w.ID, target.ID, reason, w.Revision)
-	return err == nil && tag.RowsAffected() == 1, err
+	if err != nil || tag.RowsAffected() != 1 {
+		return nil, false, err
+	}
+	cancelled, err := q.CancelUnstartedWakeupTasks(ctx, util.UUIDToString(w.ID))
+	if err != nil {
+		return nil, false, err
+	}
+	if len(cancelled) > 0 {
+		ids := make([]pgtype.UUID, len(cancelled))
+		for i, t := range cancelled {
+			ids[i] = t.ID
+		}
+		if err := q.ReopenFiringsOfTasks(ctx, db.ReopenFiringsOfTasksParams{TaskIds: ids, WakeupIds: []pgtype.UUID{w.ID}}); err != nil {
+			return nil, false, err
+		}
+	}
+	return cancelled, true, nil
 }

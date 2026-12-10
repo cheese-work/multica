@@ -243,3 +243,73 @@ func TestDispatchResolvesStaleSelfWakeupButKeepsExplicitTarget(t *testing.T) {
 		t.Fatalf("explicit cross-agent wakeup must stay on C, got %s", agentID)
 	}
 }
+
+func claimableFor(t *testing.T, agentID, issueID string) int {
+	t.Helper()
+	var n int
+	testPool.QueryRow(context.Background(), `SELECT count(*) FROM agent_task_queue WHERE agent_id=$1 AND issue_id=$2 AND status IN ('queued','dispatched')`, agentID, issueID).Scan(&n)
+	return n
+}
+
+// Stale wakeup whose old agent was archived: it still reaches the new assignee.
+func TestDispatchStaleWakeupWithArchivedOldAgent(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	a := createHandlerTestAgent(t, "ArchStaleA", []byte("[]"))
+	b := createHandlerTestAgent(t, "ArchStaleB", []byte("[]"))
+	issueID := insertAgentAssignedIssue(t, a, 92124, "stale-archived")
+	src := insertFinishedSourceTask(t, a, issueID)
+	w := insertTimedSelfWakeup(t, issueID, a, src)
+	if _, err := testPool.Exec(context.Background(), `UPDATE issue SET assignee_id=$2 WHERE id=$1`, issueID, b); err != nil {
+		t.Fatal(err)
+	}
+	testPool.Exec(context.Background(), `UPDATE agent_task_queue SET status='cancelled' WHERE issue_id=$1 AND agent_id=$2 AND status IN ('queued','dispatched')`, issueID, a)
+	if _, err := testPool.Exec(context.Background(), `UPDATE agent SET archived_at=now() WHERE id=$1`, a); err != nil {
+		t.Fatal(err)
+	}
+	dispatchWakeup(t, w)
+	testPool.Exec(context.Background(), `UPDATE agent_task_queue SET status='completed', completed_at=now() WHERE issue_id=$1 AND agent_id=$2 AND status IN ('queued','dispatched')`, issueID, b)
+	dispatchWakeup(t, w)
+	if _, agentID, st := wakeupTaskAgent(t, w); agentID != b || st != "queued" {
+		t.Fatalf("archived-A wakeup must run on B: agent=%s status=%s", agentID, st)
+	}
+	if n := claimableFor(t, a, issueID); n != 0 {
+		t.Fatalf("archived A must have no claimable run, got %d", n)
+	}
+}
+
+// Stale wakeup with a queued run of the old agent: the run is withdrawn (not
+// claimable by A) and the firing is delivered once to the new assignee.
+func TestDispatchStaleWakeupWithQueuedOldAgentRun(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	a := createHandlerTestAgent(t, "QueuedStaleA", []byte("[]"))
+	b := createHandlerTestAgent(t, "QueuedStaleB", []byte("[]"))
+	issueID := insertAgentAssignedIssue(t, a, 92125, "stale-queued")
+	src := insertFinishedSourceTask(t, a, issueID)
+	w := insertTimedSelfWakeup(t, issueID, a, src)
+	dispatchWakeup(t, w)
+	oldTask, oldAgent, st := wakeupTaskAgent(t, w)
+	if oldAgent != a || st != "queued" {
+		t.Fatalf("setup: agent=%s status=%s", oldAgent, st)
+	}
+	// Reassign without the write hook, so only dispatch can resolve it.
+	if _, err := testPool.Exec(context.Background(), `UPDATE issue SET assignee_id=$2 WHERE id=$1`, issueID, b); err != nil {
+		t.Fatal(err)
+	}
+	dispatchWakeup(t, w)
+	if got := taskStatus(t, oldTask); got != "cancelled" {
+		t.Fatalf("A's queued wakeup run must be withdrawn, got %q", got)
+	}
+	testPool.Exec(context.Background(), `UPDATE agent_task_queue SET status='completed', completed_at=now() WHERE issue_id=$1 AND agent_id=$2 AND status IN ('queued','dispatched')`, issueID, b)
+	dispatchWakeup(t, w)
+	taskID, agentID, st := wakeupTaskAgent(t, w)
+	if taskID == oldTask || agentID != b || st != "queued" {
+		t.Fatalf("firing must reach B once: task=%s agent=%s status=%s", taskID, agentID, st)
+	}
+	if n := claimableFor(t, a, issueID); n != 0 {
+		t.Fatalf("A must have no claimable run, got %d", n)
+	}
+}
