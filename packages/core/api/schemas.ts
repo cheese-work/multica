@@ -1392,6 +1392,7 @@ export const OpenDecisionCountsSchema = z.lazy(() => z.object({
   active: z.number().catch(0),
   paused_parked: z.number().catch(0),
   total: z.number().catch(0),
+  delegated: z.number().catch(0),
 }).loose());
 
 export const ArchiveStaleResultSchema = z.lazy(() => z.object({
@@ -1403,6 +1404,20 @@ export const ArchiveStaleResultSchema = z.lazy(() => z.object({
   ids: z.array(z.string()).catch([]),
   failed_ids: z.array(z.string()).catch([]),
 }).loose());
+
+export const DelegatedDecisionListSchema = z.lazy(() => z.array(z.object({
+  id: z.string(),
+  issue_id: z.string(),
+  issue_identifier: z.string().catch(""),
+  asking_agent_id: z.string(),
+  asking_agent_name: z.string().catch(""),
+  leader_agent_id: z.string(),
+  leader_agent_name: z.string().catch(""),
+  escalation_class: z.string().catch("reversible"),
+  ask: z.string().catch(""),
+  source_comment_id: z.string().catch(""),
+  created_at: z.string(),
+}).loose()));
 
 export const OpenDecisionRequestListSchema = z.lazy(() => z.array(z.object({
   id: z.string(),
