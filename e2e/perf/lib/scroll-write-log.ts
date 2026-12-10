@@ -126,7 +126,6 @@ interface BrowserWriteLog {
   frame: number;
   readerInput: boolean;
   exited: boolean;
-  anchorDepth: number;
   anchorWrite(px: number): void;
   markInput(): void;
   markLandingExit(): void;
@@ -146,13 +145,16 @@ export function installWriteLog(page: Page, scroller: string): WriteLog {
           frame: 0,
           readerInput: false,
           exited: false,
-          anchorDepth: 0,
           anchorWrite(px: number) {
-            log.anchorDepth += 1;
+            // Same registry key as packages/views/issues/hooks/anchor-correction.ts.
+            // Inlined: this body is serialized into the page, so no outer constants.
+            const g = globalThis as unknown as Record<symbol, number | undefined>;
+            const key = Symbol.for("multica.anchorCorrectionDepth");
+            g[key] = (g[key] ?? 0) + 1;
             try {
               el.scrollTop = el.scrollTop + px;
             } finally {
-              log.anchorDepth -= 1;
+              g[key] = (g[key] ?? 1) - 1;
             }
           },
           markInput() {
@@ -192,7 +194,8 @@ export function installWriteLog(page: Page, scroller: string): WriteLog {
           set(value: number) {
             const before = topDesc.get!.call(el);
             topDesc.set!.call(el, value);
-            record("app", before, topDesc.get!.call(el), log.anchorDepth > 0);
+            const g = globalThis as unknown as Record<symbol, number | undefined>;
+            record("app", before, topDesc.get!.call(el), (g[Symbol.for("multica.anchorCorrectionDepth")] ?? 0) > 0);
           },
         });
 
