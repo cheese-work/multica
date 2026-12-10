@@ -189,6 +189,12 @@ func TestSingletonEnvironmentAcrossWorkerExit(t *testing.T) {
 	if restarted.Status != http.StatusOK || restarted.Body.Environment == nil || restarted.Body.Environment.ExpiresAt == nil {
 		t.Fatalf("restart: %+v", restarted)
 	}
+	// The production-handler variant stops here: the real-time expiry wait below runs once, in
+	// TestSingletonEnvironmentAcrossWorkerExit, because expiry belongs to the supervisor service,
+	// not to the worker handlers. Running it twice added about 77s to the package under -race.
+	if os.Getenv("SINGLETON_ENV_PRODUCTION") == "1" {
+		return
+	}
 	// Expiry must happen without a worker or the test driving the manager's Tick.
 	if delay := time.Until(*restarted.Body.Environment.ExpiresAt) + 100*time.Millisecond; delay > 0 {
 		time.Sleep(delay)

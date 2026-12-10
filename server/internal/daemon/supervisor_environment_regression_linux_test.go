@@ -58,3 +58,60 @@ func TestSupervisorEnvironmentStopWaitsBeyondDefaultTimeout(t *testing.T) {
 		t.Fatalf("stop: status=%d err=%v", result.Status, err)
 	}
 }
+
+// A slow stop holds only the reader of the generation that sent it. Another generation's
+// calls are answered at once; within one generation the delay is bounded by the stop call
+// deadline the worker waits for (TestSupervisorEnvironmentStopWaitsBeyondDefaultTimeout).
+func TestSupervisorEnvironmentSlowStopDoesNotDelayOtherGeneration(t *testing.T) {
+	const stopDelay = 3 * time.Second
+	sup, err := supervisor.New(supervisor.Config{StateDir: t.TempDir(), WorkerBinary: "/bin/true", MaxConcurrentTasks: 2,
+		ServiceHandler: func(gen string, req supervisor.ServiceRequestPayload) supervisor.ServiceResponsePayload {
+			if gen == "slow" {
+				time.Sleep(stopDelay)
+			}
+			data, _ := json.Marshal(supervisorEnvironmentResponse{Status: http.StatusOK})
+			return supervisor.ServiceResponsePayload{RequestID: req.RequestID, OK: true, Data: data}
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var served []chan error
+	callers := map[string]*Daemon{}
+	for _, gen := range []string{"slow", "fast"} {
+		parent, child, err := supervisor.NewSocketPair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := supervisor.NewServiceClient(child, gen, 1)
+		client.Start()
+		done := make(chan error, 1)
+		served = append(served, done)
+		go func() { done <- sup.ServeWorkerBudget(ctx, gen, 1, parent) }()
+		defer parent.Close()
+		defer client.Close()
+		callers[gen] = New(Config{WorkerMode: true, BudgetClient: client, WorkspacesRoot: t.TempDir()}, nil)
+	}
+	defer func() {
+		cancel()
+		for _, done := range served {
+			<-done
+		}
+	}()
+	slowDone := make(chan error, 1)
+	go func() {
+		_, err := callers["slow"].supervisorEnvironmentCall(context.Background(), supervisorEnvironmentRequest{Action: "stop"})
+		slowDone <- err
+	}()
+	time.Sleep(200 * time.Millisecond) // let the slow stop reach the supervisor first
+	started := time.Now()
+	if _, err := callers["fast"].supervisorEnvironmentCall(context.Background(), supervisorEnvironmentRequest{Action: "list"}); err != nil {
+		t.Fatalf("other generation list: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed >= stopDelay/2 {
+		t.Fatalf("other generation waited %s behind a slow stop", elapsed)
+	}
+	if err := <-slowDone; err != nil {
+		t.Fatalf("slow stop: %v", err)
+	}
+}
