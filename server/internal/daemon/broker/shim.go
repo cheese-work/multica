@@ -40,7 +40,8 @@ func WriteGHShim(dir, realGH, multica string) (string, error) {
 	}
 	script := fmt.Sprintf("#!/bin/sh\nunset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN\n"+
 		"case \"$1\" in\n  --version|version|--help|-h|help)\n    exec '%s' \"$@\"\n    ;;\nesac\n"+
-		"case \"$1 $2\" in\n  'pr create'|'pr edit'|'pr ready'|'pr comment')\n    exec '%s' git pr --gh-args -- \"$@\"\n    ;;\nesac\n"+
+		"n=0\nskip=0\nfor a in \"$@\"; do\n  if [ $skip = 1 ]; then skip=0; continue; fi\n  case \"$a\" in\n    --) break ;;\n    -R|--repo|--hostname) skip=1 ;;\n    -*) ;;\n    *) n=$((n+1)); if [ $n = 1 ]; then first=$a; else second=$a; break; fi ;;\n  esac\ndone\n"+
+		"case \"$first $second\" in\n  'pr create'|'pr edit'|'pr ready'|'pr comment')\n    exec '%s' git pr --gh-args -- \"$@\"\n    ;;\nesac\n"+
 		"t=$('%s' git read-token --gh-args -- \"$@\") || exit 1\n[ -n \"$t\" ] || exit 1\n"+
 		"GH_TOKEN=$t\nexport GH_TOKEN\nexec '%s' \"$@\"\n", realGH, multica, multica, realGH)
 	path := filepath.Join(dir, "gh")
