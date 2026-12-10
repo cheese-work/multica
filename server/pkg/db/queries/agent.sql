@@ -1204,11 +1204,18 @@ WHERE id = (
       )
       AND NOT (COALESCE(atq.context, '{}'::jsonb) ? 'provider_hold')
       -- CHE-12093: at the workspace WIP cap a run of a todo issue is not
-      -- claimable (urgent runs pass when the bypass is on). Every other entry
-      -- path is untouched.
+      -- claimable. Urgent runs and runs that unblock open work pass (the
+      -- latter audited). Every other entry path is untouched.
       AND (NOT @wip_todo_blocked::boolean
           OR atq.issue_id IS NULL
           OR (@wip_urgent_bypass::boolean AND atq.priority >= 4)
+          OR EXISTS (SELECT 1 FROM effective_issue_blocker ub
+              JOIN issue ui ON ui.id = ub.issue_id AND ui.workspace_id = ub.workspace_id
+              WHERE ub.blocker_issue_id = atq.issue_id
+                AND ui.status NOT IN ('done', 'cancelled')
+                AND NOT EXISTS (SELECT 1 FROM issue_status s
+                    WHERE s.workspace_id = ui.workspace_id AND s.key = ui.status
+                      AND s.category IN ('done', 'closed')))
           OR NOT EXISTS (SELECT 1 FROM issue wti WHERE wti.id = atq.issue_id AND wti.status = 'todo'))
       -- 0 for a normal claim; 4 (urgent) when the agent is at its cap and only
       -- the reserved urgent slot is left (CHE-5118).

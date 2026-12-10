@@ -64,6 +64,25 @@ func (q *Queries) CountWIPInFlight(ctx context.Context, arg CountWIPInFlightPara
 	return column_1, err
 }
 
+const issueUnblocksOpenWork = `-- name: IssueUnblocksOpenWork :one
+SELECT EXISTS (SELECT 1 FROM effective_issue_blocker ub
+    JOIN issue ui ON ui.id = ub.issue_id AND ui.workspace_id = ub.workspace_id
+    WHERE ub.blocker_issue_id = $1
+      AND ui.status NOT IN ('done', 'cancelled')
+      AND NOT EXISTS (SELECT 1 FROM issue_status s
+          WHERE s.workspace_id = ui.workspace_id AND s.key = ui.status
+            AND s.category IN ('done', 'closed')))::boolean
+`
+
+// True when the issue is a blocker of at least one open issue. Such a todo run
+// is admitted at the WIP cap and audited (CHE-12093 review).
+func (q *Queries) IssueUnblocksOpenWork(ctx context.Context, issueID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, issueUnblocksOpenWork, issueID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const lockWorkspaceWIPCap = `-- name: LockWorkspaceWIPCap :exec
 
 SELECT pg_advisory_xact_lock(hashtextextended('wip-cap:' || $1::uuid::text, 0))
@@ -89,6 +108,13 @@ WHERE atq.agent_id = $3
   AND atq.status = 'queued'
   AND NOT (COALESCE(atq.context, '{}'::jsonb) ? 'wip_hold')
   AND NOT ($5::boolean AND atq.priority >= 4)
+  AND NOT EXISTS (SELECT 1 FROM effective_issue_blocker ub
+      JOIN issue ui ON ui.id = ub.issue_id AND ui.workspace_id = ub.workspace_id
+      WHERE ub.blocker_issue_id = atq.issue_id
+        AND ui.status NOT IN ('done', 'cancelled')
+        AND NOT EXISTS (SELECT 1 FROM issue_status s
+            WHERE s.workspace_id = ui.workspace_id AND s.key = ui.status
+              AND s.category IN ('done', 'closed')))
   AND EXISTS (SELECT 1 FROM issue ti WHERE ti.id = atq.issue_id AND ti.status = 'todo')
 `
 

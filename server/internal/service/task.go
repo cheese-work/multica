@@ -9820,6 +9820,11 @@ func (s *TaskService) HandleFailedTasks(ctx context.Context, tasks []db.AgentTas
 							// the next write touches it (#4648 / MUL-3782).
 							(&IssueWakeupService{Tasks: s}).publishWakeupActivities(wakeupActivity{row: activity, actorType: "system", details: activity.Details})
 							s.broadcastIssueUpdatedWith(ctx, updatedIssue, issue.Status, map[string]any{"activity_id": util.UUIDToString(activity.ID)})
+							if issue.Status == "in_progress" {
+								if _, rerr := s.ReleaseWIPHeld(ctx, issue.WorkspaceID); rerr != nil {
+									slog.Warn("release wip held after reset failed", "issue_id", issueKey, "error", rerr)
+								}
+							}
 						}
 					}
 				}
