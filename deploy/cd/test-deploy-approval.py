@@ -172,7 +172,7 @@ class DeployApprovalTests(unittest.TestCase):
         })
         validator = next(step for step in confirm["steps"] if step.get("name") == "Validate confirmation outputs")
         self.assertEqual(validator["env"], {"CONFIRMED": "${{ steps.confirm.outputs.confirmed }}",
-                                             "SUPERSESEDED": "${{ steps.confirm.outputs.superseded }}"})
+                                             "SUPERSEDED": "${{ steps.confirm.outputs.superseded }}"})
         for confirmed, superseded, accepted in [
             ("true", "false", True), ("false", "true", True),
             ("", "", False), ("true", "true", False), ("false", "false", False),
@@ -180,7 +180,7 @@ class DeployApprovalTests(unittest.TestCase):
         ]:
             with self.subTest(confirmed=confirmed, superseded=superseded):
                 result = subprocess.run(["bash", "-c", validator["run"]],
-                                        env={**os.environ, "CONFIRMED": confirmed, "SUPERSESEDED": superseded},
+                                        env={**os.environ, "CONFIRMED": confirmed, "SUPERSEDED": superseded},
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode == 0, accepted, result.stdout + result.stderr)
 

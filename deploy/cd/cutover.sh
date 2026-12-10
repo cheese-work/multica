@@ -40,7 +40,7 @@ Commands:
       gate failure, leaves the previously-active colour serving and exits
       nonzero without activating the router.
 
-  rollback --compose-dir PATH --state-dir PATH
+  rollback --compose-dir PATH --state-dir PATH --generation ID --observation ID
       Gate admission, verify the retained predecessor colour against the
       CURRENT schema, start it without migrations, restore its router
       generation. Never runs a down migration or restores from backup —
@@ -104,6 +104,8 @@ compose_dir=""
 state_dir=""
 check_colour=""
 check_image=""
+generation=""
+observation=""
 
 while (($#)); do
   case "$1" in
@@ -113,6 +115,8 @@ while (($#)); do
     --state-dir) state_dir=${2:?}; shift 2 ;;
     --colour) check_colour=${2:?}; shift 2 ;;
     --image) check_image=${2:?}; shift 2 ;;
+    --generation) generation=${2:?}; shift 2 ;;
+    --observation) observation=${2:?}; shift 2 ;;
     --help) usage; exit 0 ;;
     *) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -718,6 +722,70 @@ fi
 if [ "$command" != contract-check ] && ! flock -w "$lock_wait_seconds" 9; then
   echo "could not acquire deploy lock within ${lock_wait_seconds}s — another deploy/cutover is running" >&2
   exit 1
+fi
+
+# This admission is inside deploy.lock and precedes even the Compose overlay
+# probes. A valid stale owner is non-actionable; unknown authority fails shut.
+if [ "$command" = rollback ]; then
+  owner_status=0
+  node - "$cutover_state_file" "$generation" "$observation" <<'NODE' || owner_status=$?
+const fs = require('node:fs');
+const [file, generation, observation] = process.argv.slice(2);
+const owner = /^[1-9][0-9]*-[1-9][0-9]*$/;
+const sha = /^[0-9a-f]{40}$/;
+const cid = /^[0-9a-f]{64}$/;
+const image = /^sha256:[0-9a-f]{64}$/;
+const reference = /^[^\s@]+@sha256:[0-9a-f]{64}$/;
+const matches = (pattern, value) => typeof value === 'string' && pattern.test(value);
+const validOwner = (g, o, s) => matches(owner, o) && matches(sha, s) && g === `${o}-${s}`;
+try {
+  const suffix = generation.slice(observation.length + 1);
+  if (!validOwner(generation, observation, suffix)) throw Error('invalid requested owner');
+  const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (!s || !['blue', 'green'].includes(s.active_colour) ||
+      s.router_generation_colour !== s.active_colour ||
+      !validOwner(s.generation, s.observation_owner, s.source_sha) ||
+      !s.container_tuple || !matches(cid, s.container_tuple.backend) || !matches(cid, s.container_tuple.frontend) ||
+      !s.image_tuple || !matches(reference, s.image_tuple.backend) || !matches(reference, s.image_tuple.web) ||
+      !s.image_id_tuple || !matches(image, s.image_id_tuple.backend) || !matches(image, s.image_id_tuple.web) ||
+      typeof s.migration_ledger_version !== 'string' || !s.migration_ledger_version ||
+      typeof s.minimum_rollback_version !== 'string' || !s.minimum_rollback_version) {
+    throw Error('missing or malformed committed authority');
+  }
+  if (s.generation !== generation || s.observation_owner !== observation) {
+    console.log('stale observation owner; rollback is non-actionable');
+    process.exit(3);
+  }
+} catch (error) {
+  console.error(`rollback refused: ${error.message}`);
+  process.exit(1);
+}
+NODE
+  [ "$owner_status" -ne 3 ] || exit 0
+  [ "$owner_status" -eq 0 ] || exit "$owner_status"
+
+  # The committed tuple is authority only while it still identifies the
+  # controller's active containers. They may be stopped after a failure.
+  owner_colour="$(json_field "$cutover_state_file" active_colour)"
+  for owner_service in backend frontend; do
+    owner_image_key=web
+    [ "$owner_service" != backend ] || owner_image_key=backend
+    owner_expected_cid="$(json_field "$cutover_state_file" "container_tuple.$owner_service")"
+    owner_expected_image="$(json_field "$cutover_state_file" "image_id_tuple.$owner_image_key")"
+    owner_cids="$(compose ps --all -q "${owner_service}-${owner_colour}" 2>/dev/null)" || {
+      echo "rollback refused: active owner identity cannot be listed" >&2; exit 1;
+    }
+    if [ "$(printf '%s\n' "$owner_cids" | sed '/^$/d' | wc -l)" -ne 1 ]; then
+      echo "rollback refused: active owner identity is ambiguous" >&2; exit 1
+    fi
+    owner_actual="$(docker inspect --format '{{.Id}} {{.Image}}' "$owner_cids" 2>/dev/null)" || {
+      echo "rollback refused: active owner identity cannot be inspected" >&2; exit 1;
+    }
+    if [ "$owner_actual" != "$owner_expected_cid $owner_expected_image" ]; then
+      echo "rollback refused: active owner identity changed" >&2; exit 1
+    fi
+  done
+  echo "active owner identity verified"
 fi
 
 if [ "$command" != status ] && [ "$command" != contract-check ]; then

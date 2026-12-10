@@ -1048,9 +1048,9 @@ jobs:
         shell: bash
         env:
           CONFIRMED: ${{ steps.confirm.outputs.confirmed }}
-          SUPERSESEDED: ${{ steps.confirm.outputs.superseded }}
+          SUPERSEDED: ${{ steps.confirm.outputs.superseded }}
         run: |
-          case "$CONFIRMED:$SUPERSESEDED" in
+          case "$CONFIRMED:$SUPERSEDED" in
             true:false|false:true) ;;
             *) echo "::error::invalid or missing confirmation outputs" >&2; exit 1 ;;
           esac
