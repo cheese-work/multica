@@ -4,9 +4,8 @@
 # suspends automatic deploys, unless, within that wait:
 #   - the public route and the router-selected upstream turn healthy
 #     (ab-health-check.sh, read-only, one sample per try); and
-#   - C00 runs the deployed commit, or a descendant of it (a newer deploy may
-#     have landed; then this readback leaves the journal and the digests to
-#     that deploy and passes without arming); and
+#   - the committed generation and observation belong to this invocation;
+#     a validated superseded owner passes without arming; and
 #   - when C00 runs exactly the deployed commit, the native health observer is
 #     armed for the whole 15-minute window and its timer has sampled once
 #     (health-window.mjs arm, which re-checks the live commit under its lock;
@@ -33,6 +32,22 @@ manifest=${3:-}
 : "${C00_COMPOSE_DIR:?C00_COMPOSE_DIR is required}"
 : "${C00_STATE_DIR:?C00_STATE_DIR is required}"
 : "${OBSERVATION_ID:?OBSERVATION_ID is required}"
+: "${DEPLOY_GENERATION:?DEPLOY_GENERATION is required}"
+
+check_owner() {
+  local result
+  result="$(node deploy/cd/health-window.mjs check-owner --id "$OBSERVATION_ID" --sha "$sha" \
+    --generation "$DEPLOY_GENERATION" --cutover-state-dir "$C00_CUTOVER_STATE_DIR")" || return 1
+  case "$result" in
+    stale)
+      [ -z "${GITHUB_OUTPUT:-}" ] || echo 'superseded=true' >> "$GITHUB_OUTPUT"
+      echo "Observation owner superseded; readback is non-actionable."
+      exit 0 ;;
+    current) return 0 ;;
+    *) echo '::error::invalid observation owner result' >&2; return 1 ;;
+  esac
+}
+check_owner
 
 # Wait for health, bounded: one sample per try, so the wait ends at the first
 # healthy sample or at the deadline, whichever comes first.
@@ -53,21 +68,14 @@ trap 'rm -f "$live"' EXIT
 field() {
   node -e 'const v=process.argv[2].split(".").reduce((a,k)=>a?.[k],JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")));process.stdout.write(v==null?"":String(v))' "$1" "$2"
 }
-# Read the live commit, then decide: a newer deploy that already landed owns the
-# journal, so this readback must not arm (a delayed older readback would
-# otherwise supersede the newer deploy's journal). Returns 0 and prints nothing
-# when C00 runs exactly $sha; exits 0 for a descendant, 1 for anything else.
+# Read the live commit. A different commit is only superseded when the
+# committed authority confirms it; ancestry alone is not ownership proof.
 read_live() {
   bash deploy/cd/capture-remote-baseline.sh "$live"
   running="$(field "$live" application_sha)"
   [ "$running" = "$sha" ] && return 0
-  if git merge-base --is-ancestor "$sha" "$running" 2>/dev/null; then
-    echo "C00 runs ${running}, a descendant of the deployed ${sha}; its own deploy arms the journal and checks the digests."
-    # No journal was armed for this run: tell the workflow to skip the delay and the confirm.
-    [ -z "${GITHUB_OUTPUT:-}" ] || echo "superseded=true" >> "$GITHUB_OUTPUT"
-    exit 0
-  fi
-  echo "::error title=C00 readback::C00 runs ${running:-<unknown>}, not ${sha} or a descendant" >&2
+  check_owner
+  echo "::error title=C00 readback::C00 runs ${running:-<unknown>}, not ${sha}" >&2
   exit 1
 }
 read_live
@@ -77,12 +85,14 @@ read_live
 # since the read above).
 arm_status=0
 node deploy/cd/health-window.mjs arm --dir "${C00_STATE_DIR%/}/health-observer" --id "$OBSERVATION_ID" --sha "$sha" \
+  --generation "$DEPLOY_GENERATION" \
   --window 900 --interval 10 --verify-seconds "${READBACK_ARM_VERIFY_SECONDS:-30}" \
   --compose-dir "$C00_COMPOSE_DIR" --cutover-state-dir "$C00_CUTOVER_STATE_DIR" \
   --router-state-dir "${C00_ROUTER_STATE_DIR%/}" --health-script deploy/cd/ab-health-check.sh \
   --live-sha-script deploy/cd/live-application-sha.sh || arm_status=$?
 if [ "$arm_status" -eq 3 ]; then
-  read_live  # a descendant exits 0 here; anything else exits 1
+  check_owner # a superseded generation exits without judging the new owner
+  read_live
   echo "::error title=C00 readback::C00 changed during arming but runs ${running} again; refusing to pass" >&2
   exit 1
 elif [ "$arm_status" -ne 0 ]; then

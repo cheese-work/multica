@@ -141,9 +141,25 @@ function assertOwner(opts, colour, containers) {
     throw new StaleDeployError("observation owner was superseded");
   }
   const expected = [state.container_tuple.backend, state.container_tuple.frontend].sort();
-  if (state.active_colour !== colour || expected.join() !== containers.join()) {
+  if (colour !== undefined && (state.active_colour !== colour || expected.join() !== containers.join())) {
     throw new Error("committed observation identity changed");
   }
+}
+
+// Check the committed owner under the same lock as the controller.  This is
+// admission only; a current result is not proof of health or live identity.
+async function checkOwner(opts) {
+  need(opts, "id", "sha", "generation", "cutover-state-dir");
+  return withDeployLock(opts["cutover-state-dir"], () => {
+    try {
+      assertOwner(opts);
+      console.log("current");
+    } catch (error) {
+      if (!(error instanceof StaleDeployError)) throw error;
+      console.log("stale");
+    }
+    return 0;
+  });
 }
 
 function readJson(file) {
@@ -399,7 +415,7 @@ async function arm(opts) {
   throw new Error(`no sample from the native timer (multica-health-observer.timer) within ${verifySeconds}s: it is not installed or not running`);
 }
 
-function verify(opts) {
+function verify(opts, quiet = false) {
   need(opts, "dir", "id", "sha");
   const od = path.join(opts.dir, opts.id);
   const problems = [];
@@ -432,10 +448,10 @@ function verify(opts) {
     if (found.length > 1) problems.push(`slot ${slot}: ${found.length} samples`);
     const row = found[0];
     const scheduled = meta.t0 + slot * meta.interval;
-    if (row.scheduled !== scheduled || row.start < scheduled || row.start >= scheduled + meta.interval) {
+    if (row.scheduled !== scheduled || !Number.isSafeInteger(row.start) || row.start < scheduled || row.start >= scheduled + meta.interval) {
       problems.push(`slot ${slot}: sample is not in its scheduled slot`);
     }
-    const native = row.source === "timer" && row.invocation;
+    const native = row.source === "timer" && typeof row.invocation === "string" && row.invocation.length > 0;
     if (!native && !(slot === 0 && row.source === "arm")) {
       problems.push(`slot ${slot}: sample source is ${row.source}, not the native timer`);
     }
@@ -445,8 +461,54 @@ function verify(opts) {
   if (problems.length > 0) {
     throw new Error(`${problems.length} problem(s) in journal ${opts.id}:\n${problems.slice(0, 8).join("\n")}`);
   }
-  console.log(`==> health journal ok: ${rows.filter((r) => r.kind === "sample").length} samples, slots 0..${through} (${meta.interval}s) healthy for ${opts.id}`);
+  if (!quiet) console.log(`==> health journal ok: ${rows.filter((r) => r.kind === "sample").length} samples, slots 0..${through} (${meta.interval}s) healthy for ${opts.id}`);
   return 0;
+}
+
+// Final proof is evaluated under the controller lock and then the journal
+// lock, the same order as arm/tick. A SHA match alone never establishes it.
+async function verifyOwned(opts) {
+  need(opts, "dir", "id", "sha", "generation", "cutover-state-dir", "compose-dir", "t0", "manifest");
+  if (!/^[0-9]+$/.test(opts.t0)) throw new UsageError("--t0 must be whole seconds");
+  return withDeployLock(opts["cutover-state-dir"], async () => {
+    try {
+      assertOwner(opts);
+    } catch (error) {
+      if (!(error instanceof StaleDeployError)) throw error;
+      console.log("superseded");
+      return 0;
+    }
+    const result = await withLock(opts.dir, 30_000, () => {
+      const state = readJson(path.join(opts["cutover-state-dir"], "cutover-state.json"));
+      const od = path.join(opts.dir, opts.id);
+      const meta = readJson(path.join(od, "meta.json"));
+      const active = fs.readFileSync(path.join(opts.dir, "active"), "utf8").trim();
+      if (active !== opts.id || meta.generation !== opts.generation || meta.t0 !== Number(opts.t0) ||
+          meta.window !== 900 || meta.interval !== 10 || meta.cutover_state_dir !== path.resolve(opts["cutover-state-dir"]) ||
+          meta.compose_dir !== path.resolve(opts["compose-dir"])) throw new Error("journal does not bind the requested full window and owner");
+      const containers = containersOf(opts["compose-dir"], state.active_colour);
+      if (containers.length !== 2 || !Array.isArray(meta.containers) ||
+          containers.join() !== meta.containers.join() || meta.colour !== state.active_colour) {
+        throw new Error("journal or live container identities changed");
+      }
+      assertOwner(opts, state.active_colour, containers);
+      const manifest = readJson(opts.manifest);
+      for (const [service, imageKey] of [["backend", "backend"], ["frontend", "web"]]) {
+        const cid = state.container_tuple[service];
+        const inspection = spawnSync("docker", ["inspect", "--format", "{{.Id}} {{.Image}}", cid],
+          { encoding: "utf8", timeout: 30_000 });
+        if (inspection.status !== 0 || inspection.stdout.trim() !== `${cid} ${state.image_id_tuple[imageKey]}` ||
+            manifest.image_digests?.[imageKey] !== state.image_tuple[imageKey].split("@")[1]) {
+          throw new Error(`committed ${service} container or admitted image changed`);
+        }
+      }
+      verify(opts, true);
+      return true;
+    });
+    if (!result) throw new Error("could not lock the observation journal for confirmation");
+    console.log("confirmed");
+    return 0;
+  });
 }
 
 async function main() {
@@ -456,6 +518,8 @@ async function main() {
     if (command === "arm") return await arm(opts);
     if (command === "tick") return await tick(opts);
     if (command === "verify") return verify(opts);
+    if (command === "check-owner") return await checkOwner(opts);
+    if (command === "verify-owned") return await verifyOwned(opts);
     throw new UsageError(`usage: health-window.mjs arm|tick|verify ...`);
   } catch (error) {
     console.error(`::error title=Multica health journal::${error.message}`);

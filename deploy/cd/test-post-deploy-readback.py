@@ -32,6 +32,7 @@ class ReadbackTests(unittest.TestCase):
         self.arm_args = self.dir / "arm-args"
         self.arm_fails = False
         self.arm_exit = None
+        self.owners = ["current"]
         self.manifest = self.dir / "manifest.json"
         self.manifest.write_text(json.dumps({"image_digests": {"backend": DIGEST, "web": DIGEST}}))
 
@@ -40,12 +41,17 @@ class ReadbackTests(unittest.TestCase):
 
     def env(self, **extra):
         # health-window.mjs is stubbed: its own suite covers the journal.
+        owner_reads = self.dir / "owner-reads"
+        owner_reads.write_text("0")
         (self.dir / "deploy/cd/health-window.mjs").write_text(
-            f'import fs from "node:fs";\nfs.writeFileSync("{self.arm_args}", process.argv.slice(2).join(" "));\n'
+            f'import fs from "node:fs";\n'
+            f'if (process.argv[2] === "check-owner") {{ const p="{owner_reads}"; const n=Number(fs.readFileSync(p,"utf8")); fs.writeFileSync(p,String(n+1)); const owners={json.dumps(self.owners)}; console.log(owners[Math.min(n,owners.length-1)]); process.exit(0); }}\n'
+            f'fs.writeFileSync("{self.arm_args}", process.argv.slice(2).join(" "));\n'
             + ('console.error("::error::no sample from the native timer");process.exit(1);\n' if self.arm_fails else "")
             + (f'console.error("::error::C00 no longer runs the armed commit");process.exit({self.arm_exit});\n' if self.arm_exit else ""))
         return {**os.environ, "C00_ROUTER_STATE_DIR": "/r", "C00_CUTOVER_STATE_DIR": "/c", "C00_COMPOSE_DIR": "/compose",
-                "C00_STATE_DIR": "/state", "OBSERVATION_ID": "run-7-1", **extra}
+                "C00_STATE_DIR": "/state", "OBSERVATION_ID": "123-1",
+                "DEPLOY_GENERATION": "123-1-" + self.commits["deployed"], **extra}
 
     def output(self):
         out = self.dir / "gh-output"
@@ -87,8 +93,8 @@ class ReadbackTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not", result.stderr)
 
-    def test_a_descendant_running_commit_passes(self):
-        self.assertEqual(self.readback(running="newer").returncode, 0)
+    def test_a_descendant_alone_does_not_prove_supersession(self):
+        self.assertNotEqual(self.readback(running="newer").returncode, 0)
 
     def test_a_descendant_reports_superseded_so_the_workflow_skips_the_old_window(self):
         # Without t0 and observation the confirm job cannot judge this deploy; the workflow
@@ -97,6 +103,7 @@ class ReadbackTests(unittest.TestCase):
             with self.subTest(**kwargs):
                 (self.dir / "gh-output").unlink(missing_ok=True)
                 self.arm_exit = 3 if "then" in kwargs else None
+                self.owners = ["current", "stale"] if "then" in kwargs else ["stale"]
                 result = self.readback(**kwargs)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("superseded=true", self.output())
@@ -132,7 +139,7 @@ class ReadbackTests(unittest.TestCase):
         self.assertEqual(self.readback().returncode, 0)
         args = self.arm_args.read_text()
         sha = self.commits["deployed"]
-        for part in ["arm", "--dir /state/health-observer", "--id run-7-1", f"--sha {sha}", "--window 900", "--interval 10",
+        for part in ["arm", "--dir /state/health-observer", "--id 123-1", f"--sha {sha}", f"--generation 123-1-{sha}", "--window 900", "--interval 10",
                      "--verify-seconds 30", "--compose-dir /compose", "--cutover-state-dir /c", "--router-state-dir /r",
                      "--health-script deploy/cd/ab-health-check.sh", "--live-sha-script deploy/cd/live-application-sha.sh"]:
             self.assertIn(part, args)
@@ -149,15 +156,17 @@ class ReadbackTests(unittest.TestCase):
 
     def test_a_newer_deploy_that_already_landed_is_never_armed_over(self):
         # CHE-5175: a delayed older readback must not supersede the newer deploy's journal.
+        self.owners = ["stale"]
         result = self.readback(running="newer")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(self.arm_args.exists())
 
     def test_a_newer_deploy_that_lands_while_arming_passes_without_a_journal(self):
         self.arm_exit = 3
+        self.owners = ["current", "stale"]
         result = self.readback(running="deployed", then="newer")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("descendant", result.stdout)
+        self.assertIn("superseded", result.stdout)
 
     def test_arming_refused_for_an_unrelated_commit_fails(self):
         self.arm_exit = 3

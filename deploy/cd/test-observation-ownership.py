@@ -218,6 +218,69 @@ esac
                 self.assertFalse((self.root / "capture-calls").exists())
                 self.assertFalse((self.root / "docker-calls").exists())
 
+    def test_confirm_refuses_missing_or_malformed_authority_before_capture(self):
+        bash = self.bin / "bash"
+        bash.write_text(f'#!/bin/sh\necho called >> "{self.root}/capture-calls"\nexit 9\n')
+        bash.chmod(0o755)
+        output = self.root / "output"
+        env = {**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
+               "C00_CUTOVER_STATE_DIR": str(self.state), "C00_STATE_DIR": str(self.root),
+               "C00_ROUTER_STATE_DIR": str(self.root / "router"), "C00_COMPOSE_DIR": str(self.compose),
+               "DEPLOY_GENERATION": "123-1-" + SHA, "GITHUB_OUTPUT": str(output)}
+        for state in (None, {"active_colour": "blue"}, {**committed(123), "source_sha": [SHA]}):
+            with self.subTest(state=state):
+                path = self.state / "cutover-state.json"
+                if state is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_text(json.dumps(state))
+                output.write_text("")
+                result = subprocess.run(["/bin/bash", str(CONFIRM), "check", SHA, "1", "0", "123-1"],
+                                        cwd=ROOT, env=env, text=True, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(dict(line.split("=", 1) for line in output.read_text().splitlines()),
+                                 {"confirmed": "false", "superseded": "false"})
+                self.assertFalse((self.root / "capture-calls").exists())
+
+    def test_confirm_checks_owner_after_waiting_for_deploy_lock(self):
+        state_path = self.state / "cutover-state.json"
+        state_path.write_text(json.dumps(committed(123)))
+        lock = (self.state / "deploy.lock").open("w")
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        ready = self.root / "waiting"
+        flock = self.bin / "flock"
+        flock.write_text(f'#!/bin/sh\necho ready > "{ready}"\nexec /usr/bin/flock "$@"\n')
+        flock.chmod(0o755)
+        bash = self.bin / "bash"
+        bash.write_text(f'#!/bin/sh\necho called >> "{self.root}/capture-calls"\nexit 9\n')
+        bash.chmod(0o755)
+        output = self.root / "output"
+        env = {**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
+               "C00_CUTOVER_STATE_DIR": str(self.state), "C00_STATE_DIR": str(self.root),
+               "C00_ROUTER_STATE_DIR": str(self.root / "router"), "C00_COMPOSE_DIR": str(self.compose),
+               "DEPLOY_GENERATION": "123-1-" + SHA, "GITHUB_OUTPUT": str(output)}
+        proc = subprocess.Popen(["/bin/bash", str(CONFIRM), "check", SHA, "1", "0", "123-1"],
+                                cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            deadline = time.monotonic() + 10
+            while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(ready.exists(), "confirm never reached deploy.lock")
+            self.assertIsNone(proc.poll())
+            state_path.write_text(json.dumps(committed(124)))
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            stdout, stderr = proc.communicate(timeout=10)
+            self.assertEqual(proc.returncode, 0, stdout + stderr)
+            self.assertEqual(dict(line.split("=", 1) for line in output.read_text().splitlines()),
+                             {"confirmed": "false", "superseded": "true"})
+            self.assertFalse((self.root / "capture-calls").exists())
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate(timeout=10)
+
     def test_stale_same_sha_readback_never_arms_an_observer(self):
         current = committed(124)
         (self.state / "cutover-state.json").write_text(json.dumps(current))
@@ -228,7 +291,7 @@ esac
                         f'esac\nexit 9\n')
         bash.chmod(0o755)
         node = self.bin / "node"
-        node.write_text(f'#!/bin/sh\ncase "$1" in *health-window.mjs) '
+        node.write_text(f'#!/bin/sh\ncase "$1:$2" in *health-window.mjs:arm) '
                         f'echo armed >> "{self.root}/arm-calls"; exit 9;; esac\nexec /usr/bin/node "$@"\n')
         node.chmod(0o755)
         output = self.root / "output"
@@ -396,11 +459,13 @@ esac
         (self.state / "cutover-state.json").write_text(json.dumps(committed(123)))
         journal_dir = self.root / "health-observer" / "123-1"
         journal_dir.mkdir(parents=True)
+        (journal_dir.parent / "active").write_text("123-1\n")
         t0 = 1700000000
         containers = ["d" * 64, "e" * 64]
         (journal_dir / "meta.json").write_text(json.dumps({
             "id": "123-1", "sha": SHA, "generation": "123-1-" + SHA,
             "t0": t0, "window": 900, "interval": 10, "colour": "blue", "containers": containers,
+            "cutover_state_dir": str(self.state), "compose_dir": str(self.compose),
         }))
         rows = [{"kind": "sample", "slot": i, "scheduled": t0 + 10 * i,
                  "start": t0 + 10 * i, "source": "arm" if i == 0 else "timer",
@@ -423,7 +488,18 @@ esac
 ''')
         script.chmod(0o755)
         docker = self.bin / "docker"
-        docker.write_text("#!/bin/sh\n[ \"$1\" = events ]\n")
+        docker.write_text(f'''#!/bin/sh
+case "$1" in
+  events) exit 0 ;;
+  compose) printf '%s\\n%s\\n' {'d' * 64} {'e' * 64} ;;
+  inspect) case "$4" in
+    {'d' * 64}) echo '{'d' * 64} sha256:{'b' * 64}' ;;
+    {'e' * 64}) echo '{'e' * 64} sha256:{'c' * 64}' ;;
+    *) exit 1 ;;
+  esac ;;
+  *) exit 1 ;;
+esac
+''')
         docker.chmod(0o755)
         output = self.root / "confirm-output"
         env = {**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
@@ -441,6 +517,52 @@ esac
                 self.assertEqual(values.get("confirmed"), "true" if complete else "false")
                 self.assertEqual(values.get("superseded"), "false")
 
+        # A complete journal is insufficient if its time base or identity is wrong.
+        (journal_dir / "samples.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+        original = json.loads((journal_dir / "meta.json").read_text())
+        for field, invalid in (("t0", t0 + 1), ("window", 10), ("generation", "124-1-" + SHA),
+                               ("cutover_state_dir", str(self.root / "other")),
+                               ("containers", ["d" * 64, "f" * 64])):
+            with self.subTest(field=field):
+                (journal_dir / "meta.json").write_text(json.dumps({**original, field: invalid}))
+                output.write_text("")
+                result = subprocess.run(["/bin/bash", str(CONFIRM), "check", SHA, str(t0), "0", "123-1", str(manifest)],
+                                        env=env, text=True, capture_output=True, cwd=ROOT)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(values, {"confirmed": "false", "superseded": "false"})
+
+        (journal_dir / "meta.json").write_text(json.dumps(original))
+        for invalid_sample in ({**rows[1], "start": "not-a-number"}, {**rows[1], "invocation": 123}):
+            with self.subTest(invalid_sample=invalid_sample):
+                invalid_rows = list(rows)
+                invalid_rows[1] = invalid_sample
+                (journal_dir / "samples.jsonl").write_text("".join(json.dumps(row) + "\n" for row in invalid_rows))
+                output.write_text("")
+                result = subprocess.run(["/bin/bash", str(CONFIRM), "check", SHA, str(t0), "0", "123-1", str(manifest)],
+                                        env=env, text=True, capture_output=True, cwd=ROOT)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(dict(line.split("=", 1) for line in output.read_text().splitlines()),
+                                 {"confirmed": "false", "superseded": "false"})
+
+        # A new same-SHA owner committing during capture wins over this proof.
+        (journal_dir / "meta.json").write_text(json.dumps(original))
+        (journal_dir / "samples.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+        script.write_text(f'''#!/bin/sh
+case "$1" in
+  *capture-remote-baseline.sh) echo '{live}' > "$2"; echo '{json.dumps(committed(124))}' > '{self.state / "cutover-state.json"}' ;;
+  *ab-health-check.sh) exit 0 ;;
+  *restart-count.sh) echo 0 ;;
+  *) exit 9 ;;
+esac
+''')
+        output.write_text("")
+        result = subprocess.run(["/bin/bash", str(CONFIRM), "check", SHA, str(t0), "0", "123-1", str(manifest)],
+                                env=env, text=True, capture_output=True, cwd=ROOT)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(dict(line.split("=", 1) for line in output.read_text().splitlines()),
+                         {"confirmed": "false", "superseded": "true"})
+
 
 class WorkflowConfirmationTests(unittest.TestCase):
     def setUp(self):
@@ -452,7 +574,7 @@ class WorkflowConfirmationTests(unittest.TestCase):
                             lambda match: repr(values.get(match.group(), "")), expression)
         expression = expression.replace("always()", "True").replace("success()", "True")
         expression = expression.replace("&&", " and ").replace("||", " or ")
-        return bool(eval(expression, {"__builtins__": {}}, {}))
+        return bool(eval(expression, {"__builtins__": {}, "startsWith": lambda value, prefix: value.startswith(prefix)}, {}))
 
     def test_confirm_outputs_bind_producer(self):
         confirm = self.jobs["readback-confirm"]
@@ -477,6 +599,23 @@ class WorkflowConfirmationTests(unittest.TestCase):
                                                     "needs.deploy.outputs.decision": "skip"}))
         self.assertTrue(self.evaluate(expression, {"needs.deploy.result": "success",
                                                    "needs.deploy.outputs.decision": "deploy"}))
+
+    def test_stale_confirmation_disables_all_three_consumers(self):
+        confirm = self.jobs["readback-confirm"]
+        restore = next(s for s in confirm["steps"] if s["name"] == "Restore C00 deploy marker after confirmed window")
+        markers = ["clear:token:restore", "armed:own:123:sha", "armed:foreign:124:sha", "suspended:token:recovery"]
+        for marker in markers:
+            with self.subTest(marker=marker):
+                values = {"steps.confirm.outputs.confirmed": "false", "needs.deploy.outputs.marker": marker,
+                          "needs.deploy.result": "success", "needs.deploy.outputs.decision": "deploy",
+                          "needs.readback.result": "success", "needs.readback-delay.result": "success",
+                          "needs.readback-confirm.result": "success", "needs.readback-confirm.outputs.confirmed": "false",
+                          "needs.deploy.outputs.receipt_old": "old", "needs.deploy.outputs.receipt_digest": "digest",
+                          "github.event_name": "push", "github.ref": "refs/heads/main", "github.run_attempt": 1,
+                          "inputs.lift_decision": "", "inputs.schedule_backup": "", "needs.authorize-c00.result": "success"}
+                self.assertFalse(self.evaluate(restore["if"], values))
+                self.assertFalse(self.evaluate(self.jobs["release-receipt"]["if"], values))
+                self.assertFalse(self.evaluate(self.jobs["rollback"]["if"], values))
 
 
 if __name__ == "__main__":
