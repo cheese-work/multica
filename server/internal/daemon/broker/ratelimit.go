@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"errors"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -123,15 +124,9 @@ func writeRefusal(w http.ResponseWriter, err error, status int) {
 }
 
 func asRateLimited(err error) (*RateLimitedError, bool) {
-	for err != nil {
-		if rl, ok := err.(*RateLimitedError); ok {
-			return rl, true
-		}
-		u, ok := err.(interface{ Unwrap() error })
-		if !ok {
-			return nil, false
-		}
-		err = u.Unwrap()
+	var rl *RateLimitedError
+	if errors.As(err, &rl) {
+		return rl, true
 	}
 	return nil, false
 }

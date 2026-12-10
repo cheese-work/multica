@@ -3,7 +3,10 @@ package broker
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -114,5 +117,77 @@ func TestRateLimitedFromGit(t *testing.T) {
 	}
 	if _, ok := rateLimitedFromGit("! [rejected] x -> x (non-fast-forward)", now); ok {
 		t.Fatal("a non-fast-forward rejection is not a rate limit")
+	}
+}
+
+// A remote that answers every request with one status, so the preflight git
+// calls (default branch lookup, default branch fetch) fail the way GitHub does.
+func statusRemote(t *testing.T, status int) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "refused", status)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + "/repo.git"
+}
+
+// A rate limit during the push's own preflight reaches the client as a typed
+// error with a reset time, and nothing reaches the remote. An ordinary
+// refusal at the same step stays untyped.
+func TestPushPreflightRateLimitIsTyped(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		status  int
+		limited bool
+	}{
+		{"limited", http.StatusTooManyRequests, true},
+		{"plain", http.StatusInternalServerError, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.write(t, "src/a.go", "package a // limited\n")
+			real := r.pin.RemoteURL
+			r.pin.RemoteURL = statusRemote(t, c.status)
+			r.start(t)
+			before := time.Now()
+			err := Push(context.Background(), r.socket, r.work, io.Discard)
+			var rl *RateLimitedError
+			if got := errors.As(err, &rl); got != c.limited {
+				t.Fatalf("typed = %v, want %v (err %v)", got, c.limited, err)
+			}
+			if c.limited && !rl.ResetAt.After(before) {
+				t.Fatalf("reset_at %v is not after %v", rl.ResetAt, before)
+			}
+			if err == nil {
+				t.Fatal("push succeeded against a refusing remote")
+			}
+			if got := git(t, real, "rev-parse", "--verify", "--quiet", "refs/heads/main"); got != r.base {
+				t.Fatalf("main moved to %q", got)
+			}
+			if r.remoteRef(t, r.pin.Ref) != "" {
+				t.Fatal("the task branch reached the remote")
+			}
+		})
+	}
+}
+
+// The protected-path check fetches the default branch; a rate limit there is
+// typed and marks the push as not applied.
+func TestCheckProtectedFetchRateLimitIsTyped(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.pin.RemoteURL = statusRemote(t, http.StatusTooManyRequests)
+	b := r.start(t)
+	work := filepath.Join(t.TempDir(), "work.git")
+	git(t, filepath.Dir(work), "init", "--bare", work)
+	status, err := b.checkProtected(context.Background(), work, "refs/heads/main", r.base, nil, nil)
+	var rl *RateLimitedError
+	if !errors.As(err, &rl) || status != http.StatusTooManyRequests {
+		t.Fatalf("status %d err %v, want 429 and a typed rate limit", status, err)
+	}
+	if !errors.As(err, new(notApplied)) {
+		t.Fatalf("err %v is not marked not applied", err)
 	}
 }
