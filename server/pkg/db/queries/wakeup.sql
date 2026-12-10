@@ -125,22 +125,29 @@ ORDER BY w.updated_at,w.id LIMIT @row_limit;
 -- name: ListDueWakeups :many
 -- Scheduler lane 2: schedules, deadlines and condition checks that are due.
 -- Rules already visited in this pass are skipped.
-WITH candidates AS (
- SELECT id FROM issue_wakeup WHERE enabled AND kind<>'event' AND next_fire_at<=now()
- UNION
- SELECT id FROM issue_wakeup WHERE enabled AND expires_at<=now()
- UNION
- SELECT id FROM issue_wakeup WHERE enabled AND condition IS NOT NULL AND next_fire_at<=now()
- UNION
- -- Rate-paused PR rules recover by the clock, on any issue PR dispatch accepts
- -- (everything but the closed category; see systemWakeupIssueActive).
- SELECT w.id FROM issue_wakeup w JOIN issue i ON i.id=w.issue_id AND i.workspace_id=w.workspace_id
- WHERE NOT w.enabled AND w.paused_reason='rate' AND w.system_rule IN ('pr_merged','pr_checks_failed','pr_needs_attention','pr_checks_passed','pr_dequeued')
+-- Shape (CHE-12116): one issue_wakeup scan whose OR arms each match a partial
+-- index (issue_wakeup_due_idx, issue_wakeup_expiry_idx,
+-- idx_issue_wakeup_paused_reason), so the planner reads the due rows once in a
+-- BitmapOr and filters them in place. A UNION of ids joined back to
+-- issue_wakeup re-read every candidate through issue_wakeup_id_idx and
+-- scanned the due index twice. The arms need no UNION: the rate arm is NOT
+-- enabled, the others are enabled.
+-- Rate-paused PR rules recover by the clock, on any issue PR dispatch accepts
+-- (everything but the closed category; see systemWakeupIssueActive). They are
+-- few, so rate_paused resolves their issue check once from
+-- idx_issue_wakeup_paused_reason and the scan probes its hash. A correlated
+-- issue probe in the OR arm is costed for every scanned row.
+WITH rate_paused AS MATERIALIZED (
+ SELECT r.id FROM issue_wakeup r JOIN issue i ON i.id=r.issue_id AND i.workspace_id=r.workspace_id
+ WHERE NOT r.enabled AND r.paused_reason='rate' AND r.system_rule IN ('pr_merged','pr_checks_failed','pr_needs_attention','pr_checks_passed','pr_dequeued')
   AND i.status<>'cancelled'
   AND NOT EXISTS(SELECT 1 FROM issue_status s WHERE s.workspace_id=i.workspace_id AND s.key=i.status AND s.category='closed')
 )
-SELECT w.* FROM candidates c JOIN issue_wakeup w ON w.id=c.id
-WHERE (sqlc.narg('workspace_ids')::uuid[] IS NULL OR w.workspace_id = ANY(sqlc.narg('workspace_ids')::uuid[]))
+SELECT w.* FROM issue_wakeup w
+WHERE ((w.enabled AND w.next_fire_at<=now() AND (w.kind<>'event' OR w.condition IS NOT NULL))
+    OR (w.enabled AND w.expires_at<=now())
+    OR (NOT w.enabled AND w.paused_reason='rate' AND w.id IN (SELECT id FROM rate_paused)))
+  AND (sqlc.narg('workspace_ids')::uuid[] IS NULL OR w.workspace_id = ANY(sqlc.narg('workspace_ids')::uuid[]))
   AND NOT (w.id = ANY(@skip_ids::uuid[]))
   -- An instance a full aggregate counter delayed waits for its retry time.
   AND (w.aggregate_retry_at IS NULL OR w.aggregate_retry_at<=now())

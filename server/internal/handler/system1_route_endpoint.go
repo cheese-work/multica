@@ -184,7 +184,7 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	suppress := req.SuppressRun
+	suppress, noStartReason := h.noStartForHandoff(r.Context(), callerRun, prev, params, handoff, req.SuppressRun)
 	writeCtx, handed := withWakeupHandedTo(h.actingTaskContext(r), h.handedToAgentIfRun(r, actorType, actorID, prev, params, ownerGiven, handoff != nil, suppress))
 	writeCtx = withBudgetActor(writeCtx, r)
 	if ownerGiven || handoff != nil {
@@ -342,7 +342,7 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 	h.broadcastCancelledWakeups(r.Context(), prev.WorkspaceID, cancelledWakeups)
 	var handoffDetails map[string]string
 	if handoff != nil {
-		reason := ""
+		reason := noStartReason
 		if handoff.reviewHeadAnswered != nil {
 			reason = "review_head_answered"
 		}

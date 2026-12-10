@@ -175,6 +175,10 @@ Para gerenciar regras existentes:
 
 `list`, `get` e `runs` imprimem uma tabela com `--output table`. Para outros comandos, consulte [Usando a CLI](/cli).
 
+## Despertares na recuperação do runtime [#runtime-recovery]
+
+Uma issue `blocked` desperta uma vez quando o runtime que ela aguardava se recupera: o broker de credenciais passa de não pronto para pronto, o daemon é atualizado online ou o runtime volta a ficar online após pelo menos 2 minutos offline. Ela é elegível quando sua última execução rodou nesse runtime, ou quando o responsável usa esse runtime e uma PR aberta vinculada tem verificações falhando e nenhuma execução ativa. É ignorada se o projeto estiver pausado, sob uma linha de parada ou um pai parado, com pedido de decisão aberto, bloqueios pendentes ou execução já ativa. Cada issue desperta uma vez por transição, no máximo 25 por transição, e os limites de execução continuam valendo. A linha do tempo registra o despertar e a página do runtime mostra o estado do broker.
+
 ## Despertares e automações [#vs-autopilots]
 
 Uma [automação](/autopilots) inicia novos trabalhos repetidamente a partir de um agendamento ou webhook e pode criar uma nova tarefa a cada vez. Um despertar pertence a uma tarefa já existente: ele traz um agente de volta àquela tarefa depois de um tempo ou evento definido e termina quando a tarefa termina.
