@@ -123,7 +123,7 @@ func TestLivenessReconcilerLeavesNonOrphansAlone(t *testing.T) {
 			dbfx.Exec(t, `INSERT INTO decision_request(workspace_id,issue_id,asking_agent_id,human_user_id,chat_session_id,escalation_class,origin,status) VALUES ($1,$2,$3,$4,gen_random_uuid(),'reversible','asked','open')`, testWorkspaceID, f.issue, f.agent, testUserID)
 		}},
 		{"stop line", func(t *testing.T, f livenessFixture) {
-			dbfx.Exec(t, `UPDATE issue SET description = E'Blockers: Cheese stop\nrest' WHERE id = $1`, f.issue)
+			dbfx.Exec(t, `UPDATE issue SET description = $2 WHERE id = $1`, f.issue, cheeseStopPrefix+" CHE-1\nrest")
 			f.age(t, 30)
 		}},
 		{"member assignee", func(t *testing.T, f livenessFixture) {
@@ -135,7 +135,7 @@ func TestLivenessReconcilerLeavesNonOrphansAlone(t *testing.T) {
 			f.age(t, 30)
 		}},
 		{"waiting on a person", func(t *testing.T, f livenessFixture) {
-			dbfx.Comment(t, f.issue, "waiting for [@Cheese](mention://member/"+testUserID+")", testutil.Cols{"author_type": "agent", "author_id": f.agent})
+			dbfx.Comment(t, f.issue, "waiting for [@Reviewer](mention://member/"+testUserID+")", testutil.Cols{"author_type": "agent", "author_id": f.agent})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
