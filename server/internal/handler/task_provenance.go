@@ -31,8 +31,9 @@ func nonEmptyPtr(s string) *string {
 	return &s
 }
 
-// buildTaskProvenance is pure: rt may be nil (runtime deleted or not loaded).
-func buildTaskProvenance(t db.AgentTaskQueue, rt *db.AgentRuntime) *TaskProvenance {
+// buildTaskProvenance is pure: rt and ag may be nil. Unset run fields fall back
+// to the agent's configured model and thinking level (older runs recorded none).
+func buildTaskProvenance(t db.AgentTaskQueue, rt *db.AgentRuntime, ag *db.Agent) *TaskProvenance {
 	p := &TaskProvenance{PresetName: "default"}
 	if rt != nil {
 		if rt.CustomName.Valid {
@@ -53,6 +54,14 @@ func buildTaskProvenance(t db.AgentTaskQueue, rt *db.AgentRuntime) *TaskProvenan
 		}
 		if a := jsonStrings(t.AppliedContextArgs); len(a) > 0 {
 			args = a
+		}
+	}
+	if ag != nil {
+		if strings.TrimSpace(model.String) == "" {
+			model = ag.Model
+		}
+		if strings.TrimSpace(thinking.String) == "" {
+			thinking = ag.ThinkingLevel
 		}
 	}
 	p.Model = nonEmptyPtr(model.String)
@@ -86,7 +95,21 @@ func (h *Handler) hydrateTaskProvenance(ctx context.Context, r *http.Request, ta
 			}
 		}
 	}
+	agents := map[string]*db.Agent{}
+	for _, t := range tasks {
+		k := uuidToString(t.AgentID)
+		if _, done := agents[k]; done || !t.AgentID.Valid {
+			continue
+		}
+		agents[k] = nil
+		if ag, err := h.Queries.GetAgent(ctx, t.AgentID); err == nil {
+			agents[k] = &ag
+		}
+	}
 	for i, t := range tasks {
-		resp[i].Provenance = buildTaskProvenance(t, byID[uuidToString(t.RuntimeID)])
+		if resp[i].Restricted {
+			continue
+		}
+		resp[i].Provenance = buildTaskProvenance(t, byID[uuidToString(t.RuntimeID)], agents[uuidToString(t.AgentID)])
 	}
 }

@@ -22,7 +22,7 @@ func TestBuildTaskProvenance(t *testing.T) {
 			PresetName: provText("Deep"), ClaimedModel: provText("claude-sonnet-5-5"),
 			ClaimedThinkingLevel: provText("high"), ClaimedContextArgs: []byte(`["--ctx","200k"]`),
 		}
-		p := buildTaskProvenance(task, rt)
+		p := buildTaskProvenance(task, rt, nil)
 		if *p.RuntimeName != "congvc-e5" || *p.HostName != "congvc-e5.local" || *p.Model != "claude-sonnet-5-5" ||
 			p.PresetName != "Deep" || *p.ThinkingLevel != "high" || *p.ContextCap != "--ctx 200k" {
 			t.Fatalf("unexpected provenance: %s", mustJSON(t, p))
@@ -33,13 +33,13 @@ func TestBuildTaskProvenance(t *testing.T) {
 		task := db.AgentTaskQueue{
 			ClaimedModel: provText("a"), AppliedModel: provText("b"), AppliedReportedAt: pgtype.Timestamptz{Valid: true},
 		}
-		if got := *buildTaskProvenance(task, rt).Model; got != "b" {
+		if got := *buildTaskProvenance(task, rt, nil).Model; got != "b" {
 			t.Fatalf("model = %q, want applied b", got)
 		}
 	})
 
 	t.Run("legacy run: nulls and default preset", func(t *testing.T) {
-		p := buildTaskProvenance(db.AgentTaskQueue{}, nil)
+		p := buildTaskProvenance(db.AgentTaskQueue{}, nil, nil)
 		if p.PresetName != "default" || p.RuntimeName != nil || p.HostName != nil || p.Model != nil ||
 			p.ThinkingLevel != nil || p.ContextCap != nil {
 			t.Fatalf("legacy provenance must be nulls + default: %s", mustJSON(t, p))
@@ -49,8 +49,20 @@ func TestBuildTaskProvenance(t *testing.T) {
 		}
 	})
 
+	t.Run("legacy run falls back to the agent's model and thinking level", func(t *testing.T) {
+		ag := &db.Agent{Model: provText("claude-opus-5-5"), ThinkingLevel: provText("medium")}
+		p := buildTaskProvenance(db.AgentTaskQueue{}, rt, ag)
+		if *p.Model != "claude-opus-5-5" || *p.ThinkingLevel != "medium" || p.PresetName != "default" {
+			t.Fatalf("fallback: %s", mustJSON(t, p))
+		}
+		claimed := buildTaskProvenance(db.AgentTaskQueue{ClaimedModel: provText("x")}, rt, ag)
+		if *claimed.Model != "x" {
+			t.Fatalf("claimed must beat agent default: %s", mustJSON(t, claimed))
+		}
+	})
+
 	t.Run("runtime falls back to registered name", func(t *testing.T) {
-		p := buildTaskProvenance(db.AgentTaskQueue{}, &db.AgentRuntime{Name: "Codex (X99)"})
+		p := buildTaskProvenance(db.AgentTaskQueue{}, &db.AgentRuntime{Name: "Codex (X99)"}, nil)
 		if *p.RuntimeName != "Codex (X99)" || p.HostName != nil {
 			t.Fatalf("unexpected: %s", mustJSON(t, p))
 		}
@@ -59,7 +71,7 @@ func TestBuildTaskProvenance(t *testing.T) {
 
 // TestTaskReadsExposeProvenance: both run-history reads carry provenance with
 // the bound runtime's name and host, and a legacy run (nothing claimed) gets
-// nulls plus the "default" preset, never the agent's current model.
+// the agent's configured model as fallback and the "default" preset.
 func TestTaskReadsExposeProvenance(t *testing.T) {
 	if testHandler == nil || testPool == nil {
 		t.Skip("database not available")
@@ -113,7 +125,7 @@ func TestTaskReadsExposeProvenance(t *testing.T) {
 				got[r.ID] = string(r.Provenance)
 			}
 			wantRich := `{"runtime_name":"prov-box","host_name":"prov-host.local","model":"claude-sonnet-5-5","preset_name":"Deep","thinking_level":"high","context_cap":null}`
-			wantLegacy := `{"runtime_name":"prov-box","host_name":"prov-host.local","model":null,"preset_name":"default","thinking_level":null,"context_cap":null}`
+			wantLegacy := `{"runtime_name":"prov-box","host_name":"prov-host.local","model":"current-agent-model","preset_name":"default","thinking_level":null,"context_cap":null}`
 			if got[rich] != wantRich {
 				t.Errorf("rich provenance = %s, want %s", got[rich], wantRich)
 			}
@@ -121,5 +133,48 @@ func TestTaskReadsExposeProvenance(t *testing.T) {
 				t.Errorf("legacy provenance = %s, want %s", got[legacy], wantLegacy)
 			}
 		})
+	}
+}
+
+// TestActiveTaskForIssueExposesProvenance covers the live-run read: a running
+// task carries the same provenance object as run history.
+func TestActiveTaskForIssueExposesProvenance(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("database not available")
+	}
+	ctx := context.Background()
+	agentID := createHandlerTestAgent(t, "ProvenanceLiveAgent", []byte("[]"))
+	var issueID string
+	if err := testPool.QueryRow(ctx, `
+		INSERT INTO issue (workspace_id, title, status, priority, creator_id, creator_type, number, position)
+		VALUES ($1, 'provenance-live', 'todo', 'medium', $2, 'member', 92780, 0)
+		RETURNING id
+	`, testWorkspaceID, testUserID).Scan(&issueID); err != nil {
+		t.Fatalf("create issue: %v", err)
+	}
+	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM issue WHERE id = $1`, issueID) })
+	taskID := dbfx.Task(t, agentID, testutil.Cols{
+		"runtime_id": handlerTestRuntimeID(t), "issue_id": issueID, "status": "running",
+		"claimed_model": "claude-sonnet-5-5", "claimed_thinking_level": "high",
+	})
+	req := withURLParam(newRequest(http.MethodGet, "/api/issues/"+issueID+"/active-task", nil), "id", issueID)
+	body := testutil.Call(t, testHandler.GetActiveTaskForIssue, req).Want(http.StatusOK).Body.Bytes()
+	var out struct {
+		Tasks []struct {
+			ID         string `json:"id"`
+			Provenance *struct {
+				Model         *string `json:"model"`
+				ThinkingLevel *string `json:"thinking_level"`
+				PresetName    string  `json:"preset_name"`
+			} `json:"provenance"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Tasks) != 1 || out.Tasks[0].ID != taskID || out.Tasks[0].Provenance == nil ||
+		*out.Tasks[0].Provenance.Model != "claude-sonnet-5-5" || *out.Tasks[0].Provenance.ThinkingLevel != "high" ||
+		out.Tasks[0].Provenance.PresetName != "default" {
+		t.Fatalf("active task provenance: %s", body)
 	}
 }

@@ -129,6 +129,22 @@ describe("AgentActivityHoverContent", () => {
     makeTask({ id: "t3", agent_id: "agent-2" }),
   ];
 
+  it("shows the run provenance strip on each row", () => {
+    renderWithI18n(
+      <AgentActivityHoverContent
+        tasks={[
+          makeTask({
+            provenance: {
+              runtime_name: "congvc-e5", host_name: "h", model: "claude-sonnet-5-5",
+              preset_name: "Deep", thinking_level: "high", context_cap: null,
+            },
+          }),
+        ]}
+      />,
+    );
+    expect(screen.getByTestId("run-provenance")).toHaveTextContent("congvc-e5 · claude-sonnet-5-5 · high · preset: Deep");
+  });
+
   it("counts runs, not agents, in the header", () => {
     renderWithI18n(<AgentActivityHoverContent tasks={threeTasksTwoAgents} />);
 

@@ -45,6 +45,7 @@ import {
 import { taskStatusConfig } from "../../config";
 import { cancellationActorLabel, cancelReasonLabel, failureReasonLabel } from "./task-failure";
 import { Sparkline } from "../sparkline";
+import { RunProvenanceStrip } from "../../../common/task-transcript/run-provenance-strip";
 import { useT, useTimeAgo } from "../../../i18n";
 
 // Reveal cached rows in small batches and fetch another page only on demand.
@@ -690,6 +691,7 @@ function LiveTaskRow({
         <div className="flex min-w-0">
           <TaskTitle task={task} title={title} />
         </div>
+        <div className="flex min-w-0"><RunProvenanceStrip provenance={task.provenance} /></div>
       </div>
       <span className="hidden shrink-0 text-caption text-muted-foreground sm:inline">
         {activeTaskTimeText(task, t, timeAgo)}
@@ -775,6 +777,7 @@ const RecentTaskRow = memo(function RecentTaskRow({
       )}
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <TaskTitle task={task} title={title} />
+        <RunProvenanceStrip provenance={task.provenance} />
         {/* The localized reason is the whole user-facing explanation here;
             the raw `task.error` (untranslated, with absolute paths, #7411)
             lives in the transcript's Run details instead. */}

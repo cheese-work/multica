@@ -7656,6 +7656,7 @@ func (h *Handler) GetActiveTaskForIssue(w http.ResponseWriter, r *http.Request) 
 	}
 	// Same issue-facing attribution surface as ListTasksByIssue — hydrate names.
 	h.hydrateTaskAttributions(r.Context(), attributionsOf(resp))
+	h.hydrateTaskProvenance(r.Context(), r, tasks, resp)
 
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": resp})
 }
