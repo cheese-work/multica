@@ -78,9 +78,6 @@ var (
 	// bursts (queued/in_progress) while still allowing any completion event to
 	// refresh immediately.
 	ciPendingCooldown = 15 * time.Second
-	// sweepHeadroomFloor reserves installation REST quota for real-time webhook
-	// refreshes when background sweeps observe remaining quota below this floor.
-	sweepHeadroomFloor = 1000
 )
 
 // Manager owns the outbound GitHub API refresh pipeline. A Manager whose client
@@ -1174,7 +1171,7 @@ func (manager *Manager) sweepUndecided(ctx context.Context) {
 		manager.mu.Unlock()
 	}
 	for _, r := range rows {
-		if manager.client != nil && manager.client.LowRateHeadroom(r.InstallationID, sweepHeadroomFloor) {
+		if manager.client != nil && manager.client.LowRateHeadroom(r.InstallationID, manager.client.SweepFloor(r.InstallationID)) {
 			continue
 		}
 		manager.Enqueue(r.InstallationID, r.RepoOwner, r.RepoName, r.PrNumber)
@@ -1211,7 +1208,7 @@ func (manager *Manager) sweepRecheck(ctx context.Context) {
 		if r.OldestFetchedAt.Time.Before(oldest) {
 			oldest = r.OldestFetchedAt.Time
 		}
-		if manager.client != nil && manager.client.LowRateHeadroom(r.InstallationID, sweepHeadroomFloor) {
+		if manager.client != nil && manager.client.LowRateHeadroom(r.InstallationID, manager.client.SweepFloor(r.InstallationID)) {
 			continue
 		}
 		manager.Enqueue(r.InstallationID, r.RepoOwner, r.RepoName, r.PrNumber)
@@ -1249,7 +1246,7 @@ func (manager *Manager) sweepConflictWatched(ctx context.Context) {
 		manager.mu.Unlock()
 	}
 	for _, r := range rows {
-		if manager.client != nil && manager.client.LowRateHeadroom(r.InstallationID, sweepHeadroomFloor) {
+		if manager.client != nil && manager.client.LowRateHeadroom(r.InstallationID, manager.client.SweepFloor(r.InstallationID)) {
 			continue
 		}
 		manager.Enqueue(r.InstallationID, r.RepoOwner, r.RepoName, r.PrNumber)
