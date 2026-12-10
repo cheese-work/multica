@@ -444,3 +444,27 @@ func TestWorkflowFailoverAuthorNoStartReroutesWithoutTask(t *testing.T) {
 		t.Fatalf("active tasks = %d, want 0 under suppress_run", n)
 	}
 }
+
+// A reviewer PASS leaves the review step; failover only applies on entering
+// an author or reviewer step, so a PASS move is never rerouted even while
+// both route members' breakers are open.
+func TestWorkflowFailoverPassBoundaryMoveIsNotRerouted(t *testing.T) {
+	c := newFailoverReviewCase(t, true, nil)
+	seedProviderBreaker(t, "openai", "open")
+	seedProviderBreaker(t, "anthropic", "open")
+	issueID := c.issue(t, "fix(router): pass boundary", c.anthropicAuthor)
+	updateIssueForTest(t, issueID, map[string]any{
+		"status": statusAgentReview, "assignee_type": "agent", "assignee_id": c.openaiRev,
+	}).Want(http.StatusOK)
+	updateIssueForTest(t, issueID, map[string]any{"status": "done"}).Want(http.StatusOK)
+	status, _, id := issueStatusAndAssignee(t, issueID)
+	if status != "done" || id != c.openaiRev {
+		t.Fatalf("got (%s,%s), want done with the reviewer %s kept", status, id, c.openaiRev)
+	}
+	if id == c.googleRev || id == c.googleAuthor {
+		t.Fatalf("PASS move rerouted to failover member %s", id)
+	}
+	if failoverTypedActivities(t, issueID) != 0 {
+		t.Fatal("want no breaker-typed activity on a PASS move")
+	}
+}
