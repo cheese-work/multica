@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/multica-ai/multica/server/internal/daemon/localenv"
@@ -16,10 +17,12 @@ import (
 // Environment requests reach this service only over the private worker channel.
 // The worker authenticates the task token before sending the task identity.
 type supervisorEnvironmentRequest struct {
-	Task   localenv.Task           `json:"task"`
-	Action string                  `json:"action"`
-	Start  environmentStartRequest `json:"start,omitempty"`
-	Stop   environmentStopRequest  `json:"stop,omitempty"`
+	Task   localenv.Task `json:"task"`
+	Action string        `json:"action"`
+	// RuntimeID names the runtime of a command claim.
+	RuntimeID string                  `json:"runtime_id,omitempty"`
+	Start     environmentStartRequest `json:"start,omitempty"`
+	Stop      environmentStopRequest  `json:"stop,omitempty"`
 }
 
 type supervisorEnvironmentResponse struct {
@@ -28,13 +31,74 @@ type supervisorEnvironmentResponse struct {
 	Response environmentResponse `json:"response"`
 }
 
-type supervisorEnvironmentService struct{ service *environmentService }
+// supervisorEnvironmentService serves environment calls from every worker
+// generation. It also holds the task registry the generations share.
+type supervisorEnvironmentService struct {
+	service *environmentService
 
-func newSupervisorEnvironmentService(service *environmentService) *supervisorEnvironmentService {
-	return &supervisorEnvironmentService{service: service}
+	mu sync.Mutex
+	// ctx and wg bound the background work the service starts; Start sets ctx.
+	ctx context.Context
+	wg  sync.WaitGroup
+	// tracked holds each generation's releases, keyed by task ID.
+	tracked map[string]map[string]func()
 }
 
-func (s *supervisorEnvironmentService) handle(_ string, req supervisor.ServiceRequestPayload) supervisor.ServiceResponsePayload {
+func newSupervisorEnvironmentService(service *environmentService) *supervisorEnvironmentService {
+	return &supervisorEnvironmentService{service: service, ctx: context.Background(), tracked: make(map[string]map[string]func())}
+}
+
+func (s *supervisorEnvironmentService) setContext(ctx context.Context) {
+	s.mu.Lock()
+	s.ctx = ctx
+	s.mu.Unlock()
+}
+
+// generationDone releases every task the generation registered and did not release.
+func (s *supervisorEnvironmentService) generationDone(gen string) {
+	s.mu.Lock()
+	releases := s.tracked[gen]
+	delete(s.tracked, gen)
+	s.mu.Unlock()
+	for _, release := range releases {
+		release()
+	}
+}
+
+func (s *supervisorEnvironmentService) track(gen string, task localenv.Task) {
+	release := s.service.trackTask(task.RootDir, task)
+	s.mu.Lock()
+	if s.tracked[gen] == nil {
+		s.tracked[gen] = make(map[string]func())
+	}
+	previous := s.tracked[gen][task.TaskID]
+	s.tracked[gen][task.TaskID] = release
+	s.mu.Unlock()
+	if previous != nil {
+		previous()
+	}
+}
+
+func (s *supervisorEnvironmentService) untrack(gen string, task localenv.Task) {
+	s.mu.Lock()
+	release := s.tracked[gen][task.TaskID]
+	delete(s.tracked[gen], task.TaskID)
+	s.mu.Unlock()
+	if release != nil {
+		release()
+	}
+}
+
+// background runs fn under the service context; the service's stop waits for it.
+func (s *supervisorEnvironmentService) background(fn func(context.Context)) {
+	s.mu.Lock()
+	ctx := s.ctx
+	s.wg.Add(1)
+	s.mu.Unlock()
+	go func() { defer s.wg.Done(); fn(ctx) }()
+}
+
+func (s *supervisorEnvironmentService) handle(gen string, req supervisor.ServiceRequestPayload) supervisor.ServiceResponsePayload {
 	resp := supervisor.ServiceResponsePayload{RequestID: req.RequestID}
 	var call supervisorEnvironmentRequest
 	if err := json.Unmarshal(req.Data, &call); err != nil {
@@ -42,10 +106,32 @@ func (s *supervisorEnvironmentService) handle(_ string, req supervisor.ServiceRe
 		return resp
 	}
 	result := supervisorEnvironmentResponse{Status: http.StatusOK}
+	switch call.Action {
+	case "declare":
+		if s.service == nil || call.Task.TaskID == "" || call.Task.RootDir == "" {
+			result.Status, result.Error = http.StatusBadRequest, "invalid declared environment task"
+		} else {
+			task := call.Task
+			s.background(func(ctx context.Context) { s.service.reportDeclared(ctx, task.TaskID, task.RootDir) })
+		}
+		return s.respond(resp, result)
+	case "claim_commands":
+		if s.service == nil || call.RuntimeID == "" {
+			result.Status, result.Error = http.StatusBadRequest, "invalid command claim"
+		} else {
+			runtimeID := call.RuntimeID
+			s.background(func(ctx context.Context) { s.service.claimCommands(ctx, runtimeID) })
+		}
+		return s.respond(resp, result)
+	}
 	if s.service == nil || call.Task.TaskID == "" || call.Task.IssueID == "" || call.Task.WorkspaceID == "" || call.Task.RootDir == "" {
 		result.Status, result.Error = http.StatusBadRequest, "invalid environment task identity"
 	} else {
 		switch call.Action {
+		case "track":
+			s.track(gen, call.Task)
+		case "untrack":
+			s.untrack(gen, call.Task)
 		case "start":
 			if call.Start.Dir == "" {
 				call.Start.Dir = call.Task.RootDir
@@ -80,6 +166,10 @@ func (s *supervisorEnvironmentService) handle(_ string, req supervisor.ServiceRe
 			result.Status, result.Error = http.StatusBadRequest, "unknown environment action"
 		}
 	}
+	return s.respond(resp, result)
+}
+
+func (s *supervisorEnvironmentService) respond(resp supervisor.ServiceResponsePayload, result supervisorEnvironmentResponse) supervisor.ServiceResponsePayload {
 	data, err := json.Marshal(result)
 	if err != nil {
 		resp.Error = err.Error()
@@ -90,10 +180,8 @@ func (s *supervisorEnvironmentService) handle(_ string, req supervisor.ServiceRe
 }
 
 func (d *Daemon) supervisorEnvironmentCall(ctx context.Context, call supervisorEnvironmentRequest) (supervisorEnvironmentResponse, error) {
-	client, ok := d.cfg.BudgetClient.(interface {
-		Call(context.Context, supervisor.ServiceRequestPayload) (supervisor.ServiceResponsePayload, error)
-	})
-	if !ok {
+	client := d.supervisorCaller()
+	if client == nil {
 		return supervisorEnvironmentResponse{}, errors.New("supervisor environment service unavailable")
 	}
 	data, err := json.Marshal(call)

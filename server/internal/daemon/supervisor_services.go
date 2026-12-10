@@ -37,6 +37,7 @@ func NewDataSupervisor(cfg Config, supervisorCfg supervisor.Config, logger *slog
 	services := NewSupervisorDataServices(cfg, logger)
 	supervisorCfg.StartServices = services.Start
 	supervisorCfg.ServiceHandler = services.Handle
+	supervisorCfg.ServiceGenerationDone = services.GenerationDone
 	return supervisor.New(supervisorCfg)
 }
 
@@ -67,6 +68,7 @@ func (s *SupervisorDataServices) Start(ctx context.Context) (func(), error) {
 	// Restore manager and reported state before workers can issue requests.
 	s.daemon.environments.load()
 	serviceCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	s.environments.setContext(serviceCtx)
 	var wg sync.WaitGroup
 	for _, run := range []func(context.Context){s.daemon.terminalReportReplayLoop, s.daemon.environments.runLoaded, s.daemon.tokenRenewalLoop} {
 		wg.Add(1)
@@ -74,7 +76,7 @@ func (s *SupervisorDataServices) Start(ctx context.Context) (func(), error) {
 	}
 	s.started = true
 	var once sync.Once
-	return func() { once.Do(func() { cancel(); wg.Wait() }) }, nil
+	return func() { once.Do(func() { cancel(); wg.Wait(); s.environments.wg.Wait() }) }, nil
 }
 
 // Handle dispatches worker requests to the supervisor-owned services.
@@ -90,4 +92,4 @@ func (s *SupervisorDataServices) Handle(gen string, req supervisor.ServiceReques
 }
 
 // GenerationDone releases state a worker generation held in the services.
-func (s *SupervisorDataServices) GenerationDone(string) {}
+func (s *SupervisorDataServices) GenerationDone(gen string) { s.environments.generationDone(gen) }

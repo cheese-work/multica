@@ -7919,6 +7919,13 @@ func (d *Daemon) reportTerminalTask(parentCtx context.Context, report terminalTa
 	if _, err := persistedTerminalReport(report, time.Now()); err != nil {
 		return err
 	}
+	if d.supervisorCaller() != nil {
+		// The supervisor owns the durable queue and delivery. Return once it
+		// has durably accepted the report, so this generation may retire.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), terminalTaskReportTimeout)
+		defer cancel()
+		return d.enqueueSupervisorReport(ctx, report)
+	}
 	release, ok := d.beginTerminalReportDelivery(report.taskID)
 	if !ok {
 		return fmt.Errorf("terminal task report for %s is already being delivered", report.taskID)
