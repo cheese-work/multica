@@ -48,6 +48,7 @@ func (e *ProjectInactiveError) Message() string {
 const (
 	actionWrite  = "write to its issues"
 	actionCreate = "create issues"
+	actionMove   = "move issues in or out"
 )
 
 func RequireActiveProject(ctx context.Context, queries *db.Queries, workspaceID, projectID pgtype.UUID) error {
@@ -60,6 +61,19 @@ func RequireActiveProject(ctx context.Context, queries *db.Queries, workspaceID,
 // run: the DB fence and the trigger checks keep that block.
 func RequireProjectIntake(ctx context.Context, queries *db.Queries, workspaceID, projectID pgtype.UUID) error {
 	if err := requireProject(ctx, queries, workspaceID, projectID, pgtype.UUID{}, actionCreate); err != nil {
+		var inactive *ProjectInactiveError
+		if errors.As(err, &inactive) && inactive.Status == "paused" {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// RequireProjectMove is RequireProjectIntake for an agent moving an issue into or out of the
+// project (CHE-9934 S3). A paused project takes the move; cancelled and completed refuse it.
+func RequireProjectMove(ctx context.Context, queries *db.Queries, workspaceID, projectID pgtype.UUID) error {
+	if err := requireProject(ctx, queries, workspaceID, projectID, pgtype.UUID{}, actionMove); err != nil {
 		var inactive *ProjectInactiveError
 		if errors.As(err, &inactive) && inactive.Status == "paused" {
 			return nil

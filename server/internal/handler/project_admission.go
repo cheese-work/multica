@@ -15,6 +15,8 @@ type projectWriteScopeKey struct{}
 type projectWriteScope struct {
 	workspaceID pgtype.UUID
 	projectIDs  []pgtype.UUID
+	// moveProjectIDs are the source and target of a move-only write: intake admits a paused project.
+	moveProjectIDs []pgtype.UUID
 	// runProjectIDs are admitted for the run taskID, which may keep writing while its project drains.
 	runProjectIDs []pgtype.UUID
 	taskID        pgtype.UUID
@@ -67,6 +69,46 @@ func (handler *Handler) allowProjectWriteForRun(writer http.ResponseWriter, requ
 		scope.projectIDs = append(scope.projectIDs, projectID)
 	}
 	*request = *request.WithContext(context.WithValue(request.Context(), projectWriteScopeKey{}, scope))
+	return true
+}
+
+// allowProjectMove admits one side of a move-only write (CHE-9934 S3). It is the intake check: a
+// paused project takes the move, cancelled and completed refuse it. The same check runs again
+// under the commit locks in beginWakeupWrite.
+func (handler *Handler) allowProjectMove(writer http.ResponseWriter, request *http.Request, workspaceID, projectID pgtype.UUID) bool {
+	if !projectID.Valid {
+		return true
+	}
+	if request.Method == http.MethodGet || request.Method == http.MethodHead || request.Method == http.MethodOptions {
+		return true
+	}
+	actorType, _ := handler.resolveActor(request, requestUserID(request), uuidToString(workspaceID))
+	if actorType != "agent" {
+		return true
+	}
+	if err := service.RequireProjectMove(request.Context(), handler.Queries, workspaceID, projectID); err != nil {
+		if !writeProjectAdmissionError(writer, err) {
+			writeError(writer, http.StatusInternalServerError, "failed to verify project status")
+		}
+		return false
+	}
+	scope, _ := request.Context().Value(projectWriteScopeKey{}).(projectWriteScope)
+	scope.workspaceID = workspaceID
+	scope.moveProjectIDs = append(scope.moveProjectIDs, projectID)
+	*request = *request.WithContext(context.WithValue(request.Context(), projectWriteScopeKey{}, scope))
+	return true
+}
+
+// allowIssueProjectMove is allowIssueProjectWrite for a move-only write: the source project is
+// checked with intake, and the issue is observed so a concurrent project change is refused.
+func (handler *Handler) allowIssueProjectMove(writer http.ResponseWriter, request *http.Request, issue db.Issue) bool {
+	if !handler.allowProjectMove(writer, request, issue.WorkspaceID, issue.ProjectID) {
+		return false
+	}
+	if scope, ok := request.Context().Value(projectWriteScopeKey{}).(projectWriteScope); ok {
+		scope.issues = append(scope.issues, issue)
+		*request = *request.WithContext(context.WithValue(request.Context(), projectWriteScopeKey{}, scope))
+	}
 	return true
 }
 
