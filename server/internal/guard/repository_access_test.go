@@ -98,6 +98,14 @@ func TestPushUsesEffectiveDestination(t *testing.T) {
 		{"explicit rewrite", [][2]string{{"url.https://github.com/tevo-studio/sa041-downloader-5.git.pushInsteadOf", "approved:"}}, []string{"push", "approved:"}, true},
 		{"command config", nil, []string{"-c", "remote.origin.pushurl=https://github.com/tevo-studio/sa041-downloader-5.git", "push", "origin"}, true},
 		{"repo option plus positional", nil, []string{"push", "--repo=origin", "https://github.com/tevo-studio/sa041-downloader-5.git"}, true},
+		// Explicit URLs (no remote name). Git 2.43 cannot read a remote defined
+		// only with -c, so these must still resolve through a real config.
+		{"explicit allowed URL", nil, []string{"push", "https://github.com/tevo-studio/sa039-astrology.git", "HEAD"}, false},
+		{"explicit denied URL", nil, []string{"push", "https://github.com/tevo-studio/sa041-downloader-5.git", "HEAD"}, true},
+		{"explicit URL with allowed pushInsteadOf", [][2]string{{"url.https://github.com/tevo-studio/sa039-astrology.git.pushInsteadOf", "https://github.com/tevo-studio/sa041-downloader-5.git"}}, []string{"push", "https://github.com/tevo-studio/sa041-downloader-5.git", "HEAD"}, false},
+		{"explicit URL with denied pushInsteadOf", [][2]string{{"url.https://github.com/tevo-studio/sa041-downloader-5.git.pushInsteadOf", "https://github.com/tevo-studio/sa039-astrology.git"}}, []string{"push", "https://github.com/tevo-studio/sa039-astrology.git", "HEAD"}, true},
+		{"explicit URL with denied insteadOf", [][2]string{{"url.https://github.com/tevo-studio/sa041-downloader-5.git.insteadOf", "https://github.com/tevo-studio/sa039-astrology.git"}}, []string{"push", "https://github.com/tevo-studio/sa039-astrology.git", "HEAD"}, true},
+		{"explicit unresolvable destination", nil, []string{"push", "bogus:thing", "HEAD"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

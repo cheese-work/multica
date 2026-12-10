@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 )
@@ -186,6 +187,49 @@ func (e *Engine) stackAccess(ctx context.Context, args []string) error {
 	return e.Policy.CheckRepository(t.Repo)
 }
 
+// explicitPushURLs returns the push URLs Git would use for an explicit URL,
+// with the repository's url.<base>.pushInsteadOf and insteadOf rules applied.
+// Git 2.43 cannot read a remote that exists only as -c config, so the URL is
+// added as a remote in a throwaway repository, and the rules are passed to that
+// repository's get-url with -c. The checked repository is never changed. Any
+// failure returns ok=false, so the push is refused.
+func (e *Engine) explicitPushURLs(ctx context.Context, prefix []string, raw string) (string, bool) {
+	const remoteName = "multica-allowlist-target"
+	rules, err := e.Runner.Run(ctx, "git", append(append([]string{}, prefix...), "config", "--null", "--get-regexp", `^url\..+\.(push)?insteadof$`)...)
+	// Exit 1 means no rule matched; any other failure fails closed.
+	if err != nil || (rules.Exit != 0 && rules.Exit != 1) {
+		return "", false
+	}
+	var rewrites []string
+	for _, entry := range strings.Split(rules.Stdout, "\x00") {
+		if entry == "" {
+			continue
+		}
+		key, value, found := strings.Cut(entry, "\n")
+		if !found || strings.Contains(key, "=") || strings.ContainsAny(value, "\n") {
+			return "", false
+		}
+		rewrites = append(rewrites, "-c", key+"="+value)
+	}
+	dir, err := os.MkdirTemp("", "guard-push-url-")
+	if err != nil {
+		return "", false
+	}
+	defer os.RemoveAll(dir)
+	if r, err := e.Runner.Run(ctx, "git", "init", "-q", dir); err != nil || r.Exit != 0 {
+		return "", false
+	}
+	if r, err := e.Runner.Run(ctx, "git", "-C", dir, "remote", "add", remoteName, raw); err != nil || r.Exit != 0 {
+		return "", false
+	}
+	args := append(append([]string{"-C", dir}, rewrites...), "remote", "get-url", "--push", "--all", remoteName)
+	r, err := e.Runner.Run(ctx, "git", args...)
+	if err != nil || r.Exit != 0 {
+		return "", false
+	}
+	return strings.TrimSpace(r.Stdout), true
+}
+
 // pushAccess asks Git for effective push URLs (including pushurl and URL
 // rewrites), with the same global options as the eventual push. It never
 // invokes push, hooks or the network to discover a destination.
@@ -292,7 +336,7 @@ func (e *Engine) pushAccess(ctx context.Context, args []string) error {
 		if !strings.Contains(remote, ":") {
 			return fmt.Errorf("cannot resolve push remote")
 		}
-		urls, ok = run("-c", "remote.multica-allowlist-target.url="+remote, "remote", "get-url", "--push", "--all", "multica-allowlist-target")
+		urls, ok = e.explicitPushURLs(ctx, prefix, remote)
 	}
 	if !ok || urls == "" {
 		return fmt.Errorf("cannot resolve push destination")
