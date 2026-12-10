@@ -1,4 +1,8 @@
-import type { AgentTask, WorkingAgentSummary } from "@multica/core/types";
+import type {
+  AgentTask,
+  WorkingAgentBreakdownEntry,
+  WorkingAgentSummary,
+} from "@multica/core/types";
 
 export interface ExecutionActorRef {
   type: "agent" | "squad";
@@ -71,6 +75,32 @@ export function groupExecutionTasksByActor(
 export interface WorkingExecutionUnit extends ExecutionActorRef {
   runningTaskCount: number;
   memberAgentIds: string[];
+  /** Where this unit's runs execute, merged across member agents and ordered
+   *  by count. Absent unless it accounts for every one of the unit's runs, so
+   *  a partial answer is never shown as the whole. */
+  breakdown?: WorkingAgentBreakdownEntry[];
+}
+
+function breakdownKey(entry: WorkingAgentBreakdownEntry): string {
+  return JSON.stringify([
+    entry.host_name,
+    entry.runtime_name,
+    entry.model,
+    entry.preset_name,
+  ]);
+}
+
+function compareBreakdown(
+  a: WorkingAgentBreakdownEntry,
+  b: WorkingAgentBreakdownEntry,
+): number {
+  return (
+    b.count - a.count ||
+    a.host_name.localeCompare(b.host_name) ||
+    a.runtime_name.localeCompare(b.runtime_name) ||
+    a.model.localeCompare(b.model) ||
+    a.preset_name.localeCompare(b.preset_name)
+  );
 }
 
 /**
@@ -100,6 +130,32 @@ export function collapseWorkingAgentsWithSnapshot(
   }
 
   const units = new Map<string, WorkingExecutionUnit>();
+  const mergedBreakdown = new Map<
+    string,
+    Map<string, WorkingAgentBreakdownEntry>
+  >();
+  // Tuples carry no squad attribution, so they can only follow an agent whose
+  // whole count lands in one unit. A split agent contributes none, which makes
+  // the unit's sum fall short and the breakdown get dropped below.
+  const addBreakdown = (
+    type: "agent" | "squad",
+    id: string,
+    entries: readonly WorkingAgentBreakdownEntry[] | undefined,
+  ) => {
+    if (!entries) return;
+    const key = `${type}:${id}`;
+    let merged = mergedBreakdown.get(key);
+    if (!merged) {
+      merged = new Map();
+      mergedBreakdown.set(key, merged);
+    }
+    for (const entry of entries) {
+      const entryKey = breakdownKey(entry);
+      const existing = merged.get(entryKey);
+      if (existing) existing.count += entry.count;
+      else merged.set(entryKey, { ...entry });
+    }
+  };
   const addUnit = (
     type: "agent" | "squad",
     id: string,
@@ -122,6 +178,7 @@ export function collapseWorkingAgentsWithSnapshot(
     const runningTasks = runningByAgent.get(agent.id) ?? [];
     if (runningTasks.length === 0) {
       addUnit("agent", agent.id, agent.running_task_count);
+      addBreakdown("agent", agent.id, agent.breakdown);
       continue;
     }
 
@@ -141,6 +198,7 @@ export function collapseWorkingAgentsWithSnapshot(
 
     if (squadCounts.size === 0) {
       addUnit("agent", agent.id, agent.running_task_count);
+      addBreakdown("agent", agent.id, agent.breakdown);
       continue;
     }
 
@@ -148,19 +206,39 @@ export function collapseWorkingAgentsWithSnapshot(
     // narrowed view (e.g. a single project) never inflates counts with tasks
     // running outside that view.
     let remaining = agent.running_task_count;
+    const touched = new Map<string, ExecutionActorRef>();
     for (const [squadId, count] of squadCounts) {
       if (remaining <= 0) break;
       const take = Math.min(count, remaining);
       addUnit("squad", squadId, take, agent.id);
+      touched.set(`squad:${squadId}`, { type: "squad", id: squadId });
       remaining -= take;
     }
     if (remaining > 0 && standaloneCount > 0) {
       addUnit("agent", agent.id, remaining);
+      touched.set(`agent:${agent.id}`, { type: "agent", id: agent.id });
     } else if (remaining > 0) {
       // Any leftover projected count stays attributed to the first squad rather
       // than dropping tasks from the surface total.
       const firstSquad = squadCounts.keys().next().value;
-      if (firstSquad) addUnit("squad", firstSquad, remaining, agent.id);
+      if (firstSquad) {
+        addUnit("squad", firstSquad, remaining, agent.id);
+        touched.set(`squad:${firstSquad}`, { type: "squad", id: firstSquad });
+      }
+    }
+    if (touched.size === 1) {
+      const [only] = touched.values();
+      if (only) addBreakdown(only.type, only.id, agent.breakdown);
+    }
+  }
+
+  for (const [key, unit] of units) {
+    const merged = mergedBreakdown.get(key);
+    if (!merged) continue;
+    const entries = Array.from(merged.values());
+    const total = entries.reduce((sum, entry) => sum + entry.count, 0);
+    if (total === unit.runningTaskCount) {
+      unit.breakdown = entries.sort(compareBreakdown);
     }
   }
 

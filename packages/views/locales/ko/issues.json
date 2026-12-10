@@ -961,6 +961,7 @@
     "tasks_count_other": "실행 {{count}}개",
     "chip_agents_working_other": "작업 중인 에이전트 {{count}}개",
     "issues_count_other": "태스크 {{count}}개",
+    "breakdown_title": "호스트: {{host}} · 런타임: {{runtime}} · 모델: {{model}} · 프리셋: {{preset}}",
     "chip_agents_working_unknown": "작업 중인 에이전트: —"
   },
   "filtered_empty": {

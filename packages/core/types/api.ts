@@ -635,6 +635,9 @@ export interface IssueTableFacetsRequest {
 export interface IssueTableFacetValue {
   key: string;
   count: number;
+  /** `working_agents` only: this agent's scoped running tasks grouped by
+   *  where and how they run. Absent on other facets and on older servers. */
+  breakdown?: WorkingAgentBreakdownEntry[];
 }
 
 export interface IssueTableFacet {
@@ -649,6 +652,17 @@ export interface IssueTableFacetsResponse {
   facets: IssueTableFacet[];
 }
 
+/** One (host, runtime, model, preset) tuple of an agent's running tasks. An
+ *  empty string means the server could not resolve that field; render a
+ *  placeholder rather than guessing. */
+export interface WorkingAgentBreakdownEntry {
+  host_name: string;
+  runtime_name: string;
+  model: string;
+  preset_name: string;
+  count: number;
+}
+
 /** One agent running issue work inside a single issue surface. Projected from
  *  the `working_agents` facet, so the count is already narrowed by that
  *  surface's scope and every active filter. Name/avatar are resolved from the
@@ -656,6 +670,9 @@ export interface IssueTableFacetsResponse {
 export interface WorkingAgentSummary {
   id: string;
   running_task_count: number;
+  /** Where those runs execute. Absent when the server predates it; sums to
+   *  `running_task_count` when present. */
+  breakdown?: WorkingAgentBreakdownEntry[];
 }
 
 /** Per-category bucket in the issue list cache. The list's fetch sets `total` to the bucket's row count. */
