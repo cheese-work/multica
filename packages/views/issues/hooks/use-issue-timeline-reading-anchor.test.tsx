@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { act, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { anchorCorrectionDepth } from "./anchor-correction";
 import { useTimelineReadingAnchor } from "./use-issue-timeline-reading-anchor";
 
 // Row geometry is modelled from `heights`: a row resizing above the viewport
@@ -82,7 +83,7 @@ function mount(scrollTop = 250) {
   headerH = 0;
   decisionBanner.getBoundingClientRect = () =>
     ({ top: VIEWPORT_TOP - scroller.scrollTop + headerH, bottom: VIEWPORT_TOP - scroller.scrollTop + headerH + 40, height: 40 }) as DOMRect;
-  Object.defineProperty(scroller, "scrollTop", { value: scrollTop, writable: true });
+  Object.defineProperty(scroller, "scrollTop", { value: scrollTop, writable: true, configurable: true });
   rows = Array.from(scroller.querySelectorAll<HTMLElement>("[data-item-index]"));
   rows.forEach((row, i) => {
     row.getBoundingClientRect = () =>
@@ -102,6 +103,22 @@ const scrollTo = (top: number) => {
   scroller.scrollTop = top;
   fireEvent.scroll(scroller);
 };
+
+// Records every `scrollTop` write with whether the anchor marker was set, the
+// same signal the browser write log reads (CHE-10210).
+function recordWrites() {
+  let value = scroller.scrollTop;
+  const writes: { top: number; anchor: boolean }[] = [];
+  Object.defineProperty(scroller, "scrollTop", {
+    configurable: true,
+    get: () => value,
+    set: (v: number) => {
+      value = v;
+      writes.push({ top: v, anchor: anchorCorrectionDepth() > 0 });
+    },
+  });
+  return writes;
+}
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -233,6 +250,26 @@ describe("useTimelineReadingAnchor", () => {
     const writes = seen.filter((top, i) => top !== (i ? seen[i - 1] : 250)).length;
     expect(writes).toBeLessThanOrEqual(2);
     expect(new Set(seen.slice(-6)).size).toBe(1);
+  });
+
+  describe("write log contract (CHE-10210)", () => {
+    it("marks the hook's own correction so the harness does not flag it as a late write", () => {
+      mount();
+      fireEvent.wheel(scroller);
+      const writes = recordWrites();
+      resize(0, 80);
+      expect(writes.length).toBeGreaterThan(0);
+      expect(writes.every((w) => w.anchor)).toBe(true);
+      expect(anchorCorrectionDepth()).toBe(0);
+    });
+
+    it("leaves a genuine late app write after input unmarked, so the harness flags it", () => {
+      mount();
+      fireEvent.wheel(scroller);
+      const writes = recordWrites();
+      scroller.scrollTop = 120;
+      expect(writes).toEqual([{ top: 120, anchor: false }]);
+    });
   });
 
   describe("beginLanding", () => {
