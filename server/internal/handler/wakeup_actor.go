@@ -92,6 +92,15 @@ func (h *Handler) beginWakeupWrite(ctx context.Context) (pgx.Tx, error) {
 				return nil, err
 			}
 		}
+		sort.Slice(scope.moveProjectIDs, func(first, second int) bool {
+			return uuidToString(scope.moveProjectIDs[first]) < uuidToString(scope.moveProjectIDs[second])
+		})
+		for _, projectID := range scope.moveProjectIDs {
+			if err := service.RequireProjectMove(ctx, queries, scope.workspaceID, projectID); err != nil {
+				_ = tx.Rollback(ctx)
+				return nil, err
+			}
+		}
 		sort.Slice(scope.runProjectIDs, func(first, second int) bool {
 			return uuidToString(scope.runProjectIDs[first]) < uuidToString(scope.runProjectIDs[second])
 		})
