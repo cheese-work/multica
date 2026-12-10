@@ -2957,6 +2957,15 @@ export const TaskPresetRunSchema = z.lazy(() => z.object({
     .catch(null),
 }));
 
+export const TaskProvenanceSchema = z.lazy(() => z.object({
+  runtime_name: NullableStringSchema,
+  host_name: NullableStringSchema,
+  model: NullableStringSchema,
+  preset_name: z.string().catch("default"),
+  thinking_level: NullableStringSchema,
+  context_cap: NullableStringSchema,
+}));
+
 // Stale reasons are an open set, so `stale` stays a plain string.
 export const AgentPresetListSchema = z.lazy(() => z.array(
   z.object({
@@ -3029,6 +3038,7 @@ export const AgentTaskSchema = z.lazy(() => z.object({
   // the UI already renders as an em dash.
   usage: z.array(TaskUsageSchema).optional().catch(undefined),
   preset_run: TaskPresetRunSchema.optional().catch(undefined),
+  provenance: TaskProvenanceSchema.optional().catch(undefined),
 }).loose());
 
 // Outcome counts are required: every backend that serves this endpoint

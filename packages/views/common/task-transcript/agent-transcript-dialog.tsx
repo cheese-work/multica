@@ -133,6 +133,7 @@ import {
 import { formatBytes } from "../format-bytes";
 import { RunInitContextDetails, initContextOf } from "./run-init-context-details";
 import { RunPresetDetails } from "./run-preset-details";
+import { RunProvenanceDetails } from "./run-provenance-strip";
 import "../../editor/styles/code.css";
 import "./task-transcript.css";
 import { TooltipHint } from "@multica/ui/components/common/tooltip-hint";
@@ -1170,6 +1171,7 @@ export function AgentTranscriptDialog({
                           />
                         </>
                       )}
+                      <RunProvenanceDetails provenance={task.provenance} />
                       {task.preset_run && <RunPresetDetails run={task.preset_run} />}
                       <RunInitContextDetails report={initContextOf(task.result)} />
                       {usage && (

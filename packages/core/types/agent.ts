@@ -449,6 +449,16 @@ export interface TaskPresetRun {
   applied: (TaskPresetSettings & { reported_at: string }) | null;
 }
 
+/** Flat "who ran this" record on a run (CHE-12126); null fields = unrecorded (older runs). */
+export interface TaskProvenance {
+  runtime_name: string | null;
+  host_name: string | null;
+  model: string | null;
+  preset_name: string;
+  thinking_level: string | null;
+  context_cap: string | null;
+}
+
 /** One part of a run's first prompt, as the daemon accounted it (est. tokens = (bytes+3)/4). */
 export interface TaskInitContextPart {
   part: "instructions" | "tools" | "skills" | "memory" | "project" | "task" | "seed";
@@ -633,6 +643,8 @@ export interface AgentTask {
   usage?: TaskUsage[];
   /** Present only when the claim recorded a preset selection. */
   preset_run?: TaskPresetRun;
+  /** Present on run-history reads; absent on older backends. */
+  provenance?: TaskProvenance;
 }
 
 /**

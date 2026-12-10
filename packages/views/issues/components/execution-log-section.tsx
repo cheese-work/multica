@@ -23,6 +23,7 @@ import { ActorAvatar } from "../../common/actor-avatar";
 import { AgentAvatarStack } from "../../agents/components/agent-avatar-stack";
 import { formatDuration } from "../../agents/components/agent-activity-hover-content";
 import { TranscriptButton } from "../../common/task-transcript";
+import { RunProvenanceStrip } from "../../common/task-transcript/run-provenance-strip";
 import { cancellationActorLabel, cancelReasonLabel, failureReasonLabel } from "../../agents/components/tabs/task-failure";
 import { IssueSidebarCollapsible, IssueSidebarSectionHeader } from "./issue-sidebar-section";
 import { useT } from "../../i18n";
@@ -427,6 +428,7 @@ export function ActiveTaskRow({
           <TaskCommentCoverage task={task} />
         </>
       )}
+      <RunProvenanceStrip provenance={task.provenance} />
       <RowStatus title={label}>
         {task.status === "running" ? (
           <>
@@ -596,6 +598,7 @@ function PastRow({ task, issueId, showIssue = false }: { task: AgentTask; issueI
             {canRetryRun(task) && <RetryRunButton task={task} issueId={issueId} />}
           </RowActions>
         </div>
+        <div className="flex min-w-0"><RunProvenanceStrip provenance={task.provenance} /></div>
         {reason && (
           <p className="break-words text-micro text-muted-foreground">
             {agentName && (
