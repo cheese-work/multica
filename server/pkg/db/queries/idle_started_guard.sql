@@ -20,6 +20,8 @@ WHERE settings -> 'step_watchdog' ->> 'mode' = 'on';
 -- an issue that carries an issue_idle_guard receipt, for re-checking its own episode.
 -- An open decision request under 72 h old on an issue with no park record is a
 -- continuation too: the answer wakes the asker (CHE-6460 D1d).
+-- An issue an autopilot created more than 7 days ago is never idle-guarded: a
+-- dead recurring report must not wake an agent.
 SELECT i.id, i.workspace_id, i.status, clock.idle_since::timestamptz AS idle_since
 FROM issue i
 CROSS JOIN LATERAL (
@@ -71,6 +73,9 @@ WHERE i.workspace_id = sqlc.arg('workspace_id')
     SELECT 1 FROM project p
     WHERE p.id = i.project_id AND p.workspace_id = i.workspace_id
       AND p.status IN ('paused', 'cancelled', 'completed'))
+  AND NOT (
+    COALESCE(i.created_via, '') = 'autopilot'
+    AND i.created_at < now() - interval '7 days')
 ORDER BY clock.idle_since, i.id;
 
 -- name: IdleStartedGuardHumanWait :one
@@ -246,4 +251,7 @@ WHERE i.workspace_id = sqlc.arg('workspace_id')
     WHERE p.id = i.parent_issue_id
       AND (p.metadata ->> 'delivery_stop' = 'stopped'
            OR p.metadata -> 'delivery_stop' ->> 'state' = 'stopped'))
+  AND NOT (
+    COALESCE(i.created_via, '') = 'autopilot'
+    AND i.created_at < now() - interval '7 days')
 ORDER BY clock.idle_since, i.id;
