@@ -251,6 +251,40 @@ func TestCreatePersonalAccessTokenScopes(test *testing.T) {
 	testPool.Exec(context.Background(), `DELETE FROM personal_access_token WHERE name = 'sweep'`)
 }
 
+// issues:read is the one scope any workspace member may mint, not only the
+// owner; issues:write and every other unknown scope are refused.
+func TestCreatePersonalAccessTokenIssuesReadScope(test *testing.T) {
+	memberID := dbfx.User(test, "Issues read member", "issues-read-"+uuid.NewString()+"@test.invalid")
+	dbfx.Member(test, testWorkspaceID, memberID, "member")
+	test.Cleanup(func() {
+		testPool.Exec(context.Background(), `DELETE FROM personal_access_token WHERE name LIKE 'issues-read-%'`)
+	})
+	create := func(userID, body string) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		request := newRequestAs(userID, http.MethodPost, "/api/tokens", nil)
+		request.Body = ioBody(body)
+		request.Header.Set("X-Actor-Source", "interactive_jwt")
+		testHandler.CreatePersonalAccessToken(response, request)
+		return response
+	}
+	for name, userID := range map[string]string{"member": memberID, "owner": testUserID} {
+		response := create(userID, `{"name":"issues-read-`+name+`","scopes":["issues:read"],"expires_in_days":90}`)
+		if response.Code != http.StatusCreated || !bytes.Contains(response.Body.Bytes(), []byte(`"scopes":["issues:read"]`)) {
+			test.Fatalf("%s: issues:read create: %d %s", name, response.Code, response.Body.String())
+		}
+		var stored []string
+		if err := testPool.QueryRow(context.Background(), `SELECT scopes FROM personal_access_token WHERE name = $1`, "issues-read-"+name).Scan(&stored); err != nil || len(stored) != 1 || stored[0] != IssuesReadScope {
+			test.Fatalf("%s: stored scopes = %v, %v", name, stored, err)
+		}
+	}
+	for _, scope := range []string{"issues:write", "issues:*", "issues", "Issues:Read", "issues:read "} {
+		body, _ := json.Marshal(map[string]any{"name": "issues-read-bad", "scopes": []string{scope}})
+		if response := create(memberID, string(body)); response.Code != http.StatusBadRequest || !bytes.Contains(response.Body.Bytes(), []byte("unknown scope")) {
+			test.Fatalf("scope %q accepted: %d %s", scope, response.Code, response.Body.String())
+		}
+	}
+}
+
 // A held answer takes effect ten minutes after the human answered; the feed reports
 // the time the human answered, not the hold deadline.
 func TestDecisionFeedAnswerTimeIsNotTheHoldDeadline(test *testing.T) {

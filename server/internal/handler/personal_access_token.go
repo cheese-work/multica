@@ -54,10 +54,17 @@ func patToResponse(pat db.PersonalAccessToken) PersonalAccessTokenResponse {
 	}
 }
 
+// IssuesReadScope is the read-only PAT scope that opens the five GET routes an
+// external read-only integration needs: the issue list, one issue, its comments, its
+// task runs and the property definitions. The routes themselves are listed in
+// middleware.scopedPATMayCall. Unlike the decisions:* scopes any workspace
+// member may mint it: it returns only rows that member can already read.
+const IssuesReadScope = "issues:read"
+
 type CreatePATRequest struct {
 	Name          string `json:"name"`
 	ExpiresInDays *int   `json:"expires_in_days"`
-	// Scopes narrows the token to named capabilities; DecisionFeedScope, DecisionCIRequestScope or DecisionReadScope.
+	// Scopes narrows the token to named capabilities; DecisionFeedScope, DecisionCIRequestScope, DecisionReadScope or IssuesReadScope.
 	Scopes []string `json:"scopes"`
 }
 
@@ -86,7 +93,7 @@ func (h *Handler) CreatePersonalAccessToken(w http.ResponseWriter, r *http.Reque
 	}
 
 	for _, scope := range req.Scopes {
-		if scope != DecisionFeedScope && scope != DecisionCIRequestScope && scope != DecisionReadScope {
+		if scope != DecisionFeedScope && scope != DecisionCIRequestScope && scope != DecisionReadScope && scope != IssuesReadScope {
 			writeError(w, http.StatusBadRequest, "unknown scope: "+scope)
 			return
 		}

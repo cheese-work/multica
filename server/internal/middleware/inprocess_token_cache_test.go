@@ -271,6 +271,35 @@ func TestNoRedis_ScopedPATIsLookedUpOnEveryRequest(t *testing.T) {
 	}
 }
 
+// An issues:read PAT is never cached, so a cache hit cannot skip scopedPATMayCall
+// and widen it. Call 1 is the one on which a faulty cache insertion would store
+// the token; calls 2 and 3 must still reach the DB and be refused.
+func TestNoRedis_IssuesReadPATIsNotWidenedByCache(t *testing.T) {
+	e := newTokenCacheEnv(t)
+	raw, _ := e.newPAT(t, []string{"issues:read"}, time.Time{})
+	h := Auth(e.queries, auth.NewPATCache(nil), nil)(tcOKHandler)
+	const issue = "0b4f7c1e-1111-4222-8333-444455556666"
+	for i, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{http.MethodGet, "/api/issues/" + issue, http.StatusOK},
+		{http.MethodPut, "/api/issues/" + issue, http.StatusForbidden},
+		{http.MethodPost, "/api/issues/" + issue + "/comments", http.StatusForbidden},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("Authorization", "Bearer "+raw)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != tc.want {
+			t.Fatalf("call %d %s %s = %d, want %d", i+1, tc.method, tc.path, w.Code, tc.want)
+		}
+	}
+	if got := e.count.get("GetPersonalAccessTokenByHash"); got != 3 {
+		t.Errorf("PAT lookups = %d, want 3 (every call reaches the DB)", got)
+	}
+}
+
 // A request that read the token as valid, then lost a race with the revoke,
 // must not write the stale identity back into the cache: later requests would
 // accept a revoked token for up to AuthCacheTTL.
