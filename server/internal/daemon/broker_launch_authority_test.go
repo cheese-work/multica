@@ -167,7 +167,7 @@ printf '%s\n' "$GH_TOKEN"
 			cfg: Config{
 				DaemonID:       "daemon-auth",
 				WorkspacesRoot: t.TempDir(),
-				AgentTimeout:   20 * time.Second,
+				AgentTimeout:   60 * time.Second,
 				ServerBaseURL:  srv.URL,
 				HealthPort:     unusedLocalPort(t),
 				SandboxMode:    sandbox.ModeOn,
@@ -283,15 +283,22 @@ deny_cwd=ok
 (cd repo-b && gh pr view 1 >/dev/null 2>&1) && deny_cwd=allowed || deny_cwd=denied
 allow_a=failed
 tok_a=$(gh pr view 1 2>/dev/null) && [ -n "$tok_a" ] && allow_a=ok
+raw_code() {
+  curl -sS --max-time 5 --unix-socket "$MULTICA_BROKER_SOCKET" -o /dev/null -w '%{http_code}' \
+    -X POST -H 'Content-Type: application/json' -H "X-Multica-Stale-Token: $tok_a" \
+    -d "$2" "http://broker$1" 2>/dev/null || echo 000
+}
+pre_raw="$(raw_code /readtoken '{"repo":"o/b"}')/$(raw_code /readtoken '{"repo_id":43}')/$(raw_code /readtoken/refresh '{"repo_id":43}')"
 checkout_dir=$("$MULTICA_CLI_PATH" repo checkout "$REPO_A" 2>/dev/null)
 checkout_rc=$?
 post_deny_r=ok
 gh pr view 1 -R o/b >/dev/null 2>&1 && post_deny_r=allowed || post_deny_r=denied
+post_raw="$(raw_code /readtoken '{"repo":"o/b"}')/$(raw_code /readtoken '{"repo_id":43}')/$(raw_code /readtoken/refresh '{"repo_id":43}')"
 post_allow_a=failed
 tok_a2=$(cd "$checkout_dir" && gh pr view 1 2>/dev/null) && [ "$tok_a2" = "$tok_a" ] && post_allow_a=ok
 printf '%s\n' '{"type":"system","session_id":"s1"}'
-printf '{"type":"result","subtype":"success","is_error":false,"session_id":"s1","result":"r=%s url=%s api=%s cwd=%s a=%s checkout_rc=%d post_r=%s post_a=%s"}\n' \
-  "$deny_r" "$deny_url" "$deny_api" "$deny_cwd" "$allow_a" "$checkout_rc" "$post_deny_r" "$post_allow_a"
+printf '{"type":"result","subtype":"success","is_error":false,"session_id":"s1","result":"r=%s url=%s api=%s cwd=%s a=%s pre_raw=%s checkout_rc=%d post_r=%s post_raw=%s post_a=%s"}\n' \
+  "$deny_r" "$deny_url" "$deny_api" "$deny_cwd" "$allow_a" "$pre_raw" "$checkout_rc" "$post_deny_r" "$post_raw" "$post_allow_a"
 `
 		d, gh, mints, mu := newEnv(t, script)
 		task := Task{
@@ -304,7 +311,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"s1",
 		if err != nil || res.Status != "completed" {
 			t.Fatalf("runTask = %+v, %v", res, err)
 		}
-		for _, want := range []string{"r=denied", "url=denied", "api=denied", "cwd=denied", "a=ok", "checkout_rc=0", "post_r=denied", "post_a=ok"} {
+		for _, want := range []string{"r=denied", "url=denied", "api=denied", "cwd=denied", "a=ok", "pre_raw=403/403/403", "checkout_rc=0", "post_r=denied", "post_raw=403/403/403", "post_a=ok"} {
 			if !strings.Contains(res.Comment, want) {
 				t.Fatalf("intake output %q missing %q", res.Comment, want)
 			}
@@ -376,6 +383,52 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"s1",
 		}
 		if len(gh.Mints()) != 2 {
 			t.Fatalf("expected 2 mints (42 and 43), got %d", len(gh.Mints()))
+		}
+	})
+
+	t.Run("intake task with missing or malformed pin refuses all raw read routes before mint", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, repo, branch string
+		}{
+			{name: "missing branch", repo: "github.com/o/a", branch: ""},
+			{name: "malformed repo", repo: "not-a-github-repo", branch: "main"},
+			{name: "empty repo", repo: "", branch: "main"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				script := `#!/bin/sh
+case "$*" in *--version*) echo 9.9.9; exit 0;; esac
+IFS= read -r _
+raw() {
+  curl -sS --max-time 5 --unix-socket "$MULTICA_BROKER_SOCKET" -o /dev/null -w '%{http_code}' \
+    -X POST -H 'Content-Type: application/json' -d '{"repo":"o/a"}' "http://broker$1" 2>/dev/null || echo 000
+}
+r1=$(raw /readtoken)
+r2=$(raw /readtoken/current)
+r3=$(raw /readtoken/refresh)
+printf '%s\n' '{"type":"system","session_id":"s1"}'
+printf '{"type":"result","subtype":"success","is_error":false,"session_id":"s1","result":"probes=%s/%s/%s"}\n' "$r1" "$r2" "$r3"
+`
+				d, gh, mints, mu := newEnv(t, script)
+				task := Task{
+					ID: "task-intake-bad", WorkspaceID: "ws-auth", RuntimeID: "rt", IssueID: "issue-bad",
+					AgentID: "agent-1", AuthToken: "mat_bad", RemoteMCPDaemonToken: "mdt_bad",
+					Profile: "restricted", IntakeRun: true, PinnedRepo: tc.repo, PinnedBranch: tc.branch,
+					Agent: &AgentData{ID: "agent-1", Name: "intake-bad"},
+				}
+				res, err := d.runTask(context.Background(), task, "claude", 0, quietLog())
+				if err != nil || res.Status != "completed" {
+					t.Fatalf("runTask = %+v, %v", res, err)
+				}
+				if !strings.Contains(res.Comment, "probes=403/403/403") {
+					t.Fatalf("unexpected probe output %q, want probes=403/403/403", res.Comment)
+				}
+				mu.Lock()
+				gotMints := len(*mints)
+				mu.Unlock()
+				if gotMints != 0 || len(gh.Mints()) != 0 {
+					t.Fatalf("invalid intake pin minted %d/%d tokens", gotMints, len(gh.Mints()))
+				}
+			})
 		}
 	})
 }

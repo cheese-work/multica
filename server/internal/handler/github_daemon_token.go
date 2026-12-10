@@ -211,6 +211,7 @@ func (githubAppDaemonTokenMinter) Mint(ctx context.Context, installationID, repo
 	minter, err := mint.NewGitHubMinter(mint.GitHubConfig{
 		BaseURL: githubAPIBase, AppID: strings.TrimSpace(os.Getenv("GITHUB_APP_ID")),
 		InstallationID: installationID, PrivateKeyPEM: []byte(strings.TrimSpace(os.Getenv("GITHUB_APP_PRIVATE_KEY"))),
+		HTTPClient: githubHTTPClient,
 	})
 	if err != nil {
 		return daemonGitHubToken{}, &daemonMintError{stage: mintStageNewMinter}

@@ -51,11 +51,11 @@ func (failure actionFailure) Error() string { return failure.Message }
 type decisionActionExecution struct {
 	Queries      *db.Queries
 	AgentSecrets *agentsecret.Codec
-	Approver verifiedApprover
-	Action   db.DecisionAction
-	Agent    db.Agent
-	Runtime  db.AgentRuntime
-	Secrets  map[string]string
+	Approver     verifiedApprover
+	Action       db.DecisionAction
+	Agent        db.Agent
+	Runtime      db.AgentRuntime
+	Secrets      map[string]string
 	// Workflow, Squad and Workspace are the locked, re-read target of an action
 	// on that kind; only the one matching its target is set.
 	Workflow  db.IssueWorkflow

@@ -456,6 +456,8 @@ multica runtime profile create --display-name "社内 Claude ラッパー" \
 
 `multica runtime breaker list` は各プロバイダーのサーキットブレーカーを表示し、`multica runtime breaker reset <provider>` は強制的に閉じます（オーナーまたは管理者のみ）。[プロバイダーのサーキットブレーカー](/daemon-runtimes#provider-breaker)を参照してください。
 
+サーバー発行の GitHub トークン（`MULTICA_BROKER_CONFIG` で `"token_source": "server"`）を使うサンドボックス実行では、`multica repo checkout <url>` がパブリック・プライベートを問わずベアクローン、fetch、独立フォールバックをタスク単位で認証します。`MULTICA_BROKER_CONFIG` に `repo_ids["owner/repo"]` がないか GitHub App インストールが未接続の場合、匿名の Git 実行へフォールバックせず `no GitHub repository ID configured for ...` または `mint_stage=repo_not_configured` で明示的に失敗します。`repo_ids` に `"owner/repo": <id>` を追記し、**設定 → コード** でインストールを確認してデーモンを再起動してください。制限付き実行ではチェックアウト前も許可範囲内の読み取り専用 `gh` が利用できます（最初のチェックアウトまで変更系は `HTTP 403`、昇格実行は生の読み取りトークンルートすべて `HTTP 403` で仲介プロキシを維持）。運用者は `multica daemon github-token-probe` で発行と即時失効を確認できます。
+
 仕組みとカスタムプロファイルについては[デーモンとランタイム](/daemon-runtimes)を参照してください。
 
 ## 環境 [#environments]

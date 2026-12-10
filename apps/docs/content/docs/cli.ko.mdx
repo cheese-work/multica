@@ -456,6 +456,8 @@ multica runtime profile create --display-name "사내 Claude 래퍼" \
 
 `multica runtime breaker list`는 프로바이더별 서킷 브레이커를 보여 주고, `multica runtime breaker reset <provider>`는 강제로 닫습니다(소유자 또는 관리자만). [프로바이더 서킷 브레이커](/daemon-runtimes#provider-breaker)를 참고하세요.
 
+데몬이 서버 발급 GitHub 토큰(`MULTICA_BROKER_CONFIG`의 `"token_source": "server"`)을 사용하는 샌드박스 실행에서는 `multica repo checkout <url>`이 공개·비공개 저장소 모두에 대해 태스크 단위로 bare 클론·fetch·격리 폴백을 인증합니다. `MULTICA_BROKER_CONFIG`에 `repo_ids["owner/repo"]`가 없거나 워크스페이스에 GitHub App 설치가 연결되어 있지 않으면 익명 Git 호출 없이 `no GitHub repository ID configured for ...` 또는 `mint_stage=repo_not_configured` 오류로 fail-closed 실패합니다. `repo_ids`에 `"owner/repo": <id>`를 추가하고 **설정 → 코드**에서 설치를 확인한 뒤 데몬을 재시작하세요. 제한 실행은 체크아웃 전에도 허용된 범위에서 읽기 전용 `gh` 명령을 실행할 수 있습니다(첫 소유 체크아웃 전까지 변경 경로는 `HTTP 403`, 승격 실행은 원시 읽기 토큰 경로 모두 `HTTP 403` 및 중개 프록시 유지). 운영자는 `multica daemon github-token-probe`로 토큰 발급과 즉시 폐기를 점검할 수 있습니다.
+
 실행 메커니즘과 사용자 지정 profile은 [데몬과 런타임](/daemon-runtimes)을 참고하세요.
 
 ## 환경 [#environments]

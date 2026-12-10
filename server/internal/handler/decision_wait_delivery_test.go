@@ -400,6 +400,7 @@ var terminalMap = map[string]string{
 	"cancelled/issue_closed":          "system_cancelled",
 	"cancelled/agent_archived":        "system_cancelled",
 	"cancelled/agent_unavailable":     "system_cancelled",
+	"cancelled/stale_archived":        "system_cancelled",
 	"cancelled/record_disclaimed":     "other_terminal",
 	"cancelled/record_vetoed":         "other_terminal",
 	"cancelled/class_needs_owner":     "other_terminal",
