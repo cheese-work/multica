@@ -355,3 +355,41 @@ func TestWorkflowFailoverReviewerAuthorUnionExcludesBothLabs(t *testing.T) {
 		t.Fatal("want no task and no breaker-typed activity")
 	}
 }
+
+// agentCallerMove moves the issue as the running anthropic author, the way an
+// agent's own task token reaches the handler.
+func agentCallerMove(t *testing.T, c thirdLabCase, issueID string) *testutil.Response {
+	t.Helper()
+	taskID := dbfx.Task(t, c.anthropicAuthor, testutil.Cols{
+		"issue_id": issueID, "runtime_id": agentRuntime(t, c.anthropicAuthor), "status": "running", "workflow_step": "in_progress",
+		"originator_user_id": testUserID, "accountable_user_id": testUserID,
+	})
+	return agentUpdateIssue(t, issueID, c.anthropicAuthor, taskID, map[string]any{"status": statusAgentReview})
+}
+
+func TestWorkflowFailoverAgentCallerAutomaticMoveReroutesReviewer(t *testing.T) {
+	c := newFailoverReviewCase(t, true, nil)
+	seedProviderBreaker(t, "openai", "open")
+	issueID := c.issue(t, "fix(router): agent caller reroute", c.anthropicAuthor)
+	agentCallerMove(t, c, issueID).Want(http.StatusOK)
+	if status, _, id := issueStatusAndAssignee(t, issueID); status != statusAgentReview || id != c.googleRev {
+		t.Fatalf("got (%s,%s), want agent_review google reviewer", status, id)
+	}
+}
+
+func TestWorkflowFailoverAgentCallerAutomaticMoveExhaustedParksBlocked(t *testing.T) {
+	c := newFailoverReviewCase(t, true, nil)
+	seedProviderBreaker(t, "openai", "open")
+	seedProviderBreaker(t, "google", "open")
+	issueID := c.issue(t, "fix(router): agent caller exhausted", c.anthropicAuthor)
+	agentCallerMove(t, c, issueID).Want(http.StatusOK)
+	if status, _, _ := issueStatusAndAssignee(t, issueID); status != "blocked" {
+		t.Fatalf("status = %q, want blocked", status)
+	}
+	if failoverTypedActivities(t, issueID) != 1 {
+		t.Fatal("typed activity missing for agent caller")
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND status IN ('queued','dispatched')`, issueID); n != 0 {
+		t.Fatalf("queued tasks = %d, want 0", n)
+	}
+}
