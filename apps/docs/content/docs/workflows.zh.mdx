@@ -165,7 +165,7 @@ import { WorkflowDemo } from "@/components/demos/workflow-demo";
 
 服务器会用 `400` 和三个代码之一拒绝评审者的结论：`review_verdict_findings_required`（要求修改的结论需要 P0 或 P1 问题）、`review_finding_category_required`（每个问题都需要类别）和 `review_round_new_blocker`（第 2 轮起，新的 P0 或 P1 需要 `@revision`）。拒绝信息在 `error` 和 `cli_form` 中给出 CLI 写法：`--finding "P1@<category>:<summary>"`，`review_round_new_blocker` 则是 `--finding "P1@<category>@revision:<summary>"`。如果你的 CLI 早于 `0.10.0-20261125-1520`，`review_round_new_blocker` 还会说明这一点，并加上 `client_version`、`min_client_version` 和 `client_outdated`；请更新 multica CLI。服务器无法比较的 CLI 版本（`dev`、未提供）不会被判为过旧。
 
-在 `reviewer` 步骤上，如果评审者的运行不独立于 issue 的每个作者，PASS 结论也会被 `409` 拒绝。实验室取自与评审者路由相同的值：`review_independence` 设置，未设置时用内置的实验室规则。代码为 `design_author_unknown`、`design_author_lab_unknown`（某个作者没有实验室）、`design_verdict_self_review`、`design_reviewer_lab_unknown` 和 `design_verdict_same_lab`。被拒绝的 PASS 不记录结论，issue 留在原步骤。
+在 `reviewer` 步骤上，如果评审者的运行不独立于 任务的每个作者，PASS 结论也会被 `409` 拒绝。实验室取自与评审者路由相同的值：`review_independence` 设置，未设置时用内置的实验室规则。代码为 `design_author_unknown`、`design_author_lab_unknown`（某个作者没有实验室）、`design_verdict_self_review`、`design_reviewer_lab_unknown` 和 `design_verdict_same_lab`。被拒绝的 PASS 不记录结论，任务留在原步骤。
 
 ## 相关指引
 

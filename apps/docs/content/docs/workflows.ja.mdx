@@ -165,7 +165,7 @@ Quick ワークフローへの紐付けのたびに、課題のアクティビ�
 
 サーバーはレビュアーの判定を `400` と次の3つのコードのいずれかで拒否します。`review_verdict_findings_required`（変更依頼の判定には P0 または P1 の指摘が必要）、`review_finding_category_required`（すべての指摘にカテゴリが必要）、`review_round_new_blocker`（2回目以降の新しい P0 または P1 には `@revision` が必要）です。拒否の `error` と `cli_form` に CLI の形式が示されます。`--finding "P1@<category>:<summary>"`、`review_round_new_blocker` では `--finding "P1@<category>@revision:<summary>"` です。CLI が `0.10.0-20261125-1520` より古い場合、`review_round_new_blocker` はそれも伝え、`client_version`、`min_client_version`、`client_outdated` を加えます。multica CLI を更新してください。サーバーが比較できない CLI バージョン（`dev`、未送信）は、古いとは判定されません。
 
-`reviewer` ステップでは、レビュアーの実行が課題のすべての作成者から独立していない場合、PASS 判定も `409` で拒否されます。ラボはレビュアーのルーティングと同じ値から決まります。`review_independence` 設定、なければ組み込みのラボ規則です。コードは `design_author_unknown`、`design_author_lab_unknown`（作成者のラボが不明）、`design_verdict_self_review`、`design_reviewer_lab_unknown`、`design_verdict_same_lab` です。拒否された PASS は判定を記録せず、課題はそのステップに残ります。
+`reviewer` ステップでは、レビュアーの実行がタスクのすべての作成者から独立していない場合、PASS 判定も `409` で拒否されます。ラボはレビュアーのルーティングと同じ値から決まります。`review_independence` 設定、なければ組み込みのラボ規則です。コードは `design_author_unknown`、`design_author_lab_unknown`（作成者のラボが不明）、`design_verdict_self_review`、`design_reviewer_lab_unknown`、`design_verdict_same_lab` です。拒否された PASS は判定を記録せず、タスクはそのステップに残ります。
 
 ## 関連ガイド
 
