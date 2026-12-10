@@ -38,6 +38,10 @@ const (
 	// before any read has to be shed.
 	sweepFloorFactor = 2
 
+	// maxStaleBelowFloor bounds how old a cached body may be when it is served
+	// without a request because quota is below the floor.
+	maxStaleBelowFloor = 2 * time.Minute
+
 	etagCacheMaxEntries = 1024
 	etagCacheMaxBytes   = 64 << 20
 	maxCallerClasses    = 64
@@ -108,6 +112,8 @@ type etagEntry struct {
 	body   []byte
 	header http.Header
 	used   time.Time
+	// validated is when GitHub last confirmed this body (a 200 or a 304).
+	validated time.Time
 }
 
 type getResult struct {
@@ -153,6 +159,15 @@ func (q *quotaState) cached(key string) (*etagEntry, bool) {
 		e.used = time.Now()
 	}
 	return e, ok
+}
+
+// revalidated records that GitHub just confirmed the cached body for key.
+func (q *quotaState) revalidated(key string, at time.Time) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if e, ok := q.etags[key]; ok {
+		e.validated = at
+	}
 }
 
 func (q *quotaState) store(key string, e *etagEntry) {
