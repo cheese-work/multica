@@ -7,13 +7,6 @@ import (
 
 const failoverExhaustedReason = "review-gate: provider diversity not satisfiable: reviewer pool exhausted by breaker"
 
-// failoverReviewCase: author A (anthropic, run-based), configured reviewers
-// openai then google, both breaker-held, route openai -> google.
-type failoverReviewCase struct {
-	thirdLabCase
-	routeEnabled bool
-}
-
 func newFailoverReviewCase(t *testing.T, withBlocked bool, mutate func(c *thirdLabCase, settings map[string]any)) thirdLabCase {
 	t.Helper()
 	testHandler.workflowFailoverFinalDecision = true
