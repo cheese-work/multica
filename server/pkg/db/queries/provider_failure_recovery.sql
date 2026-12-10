@@ -26,7 +26,8 @@ WHERE run.trigger_id = @trigger_id
           AND COALESCE(task.originator_source, '') <> 'direct_human'
           AND COALESCE(task.context->>'wakeup_id', '') = ''
           AND (
-              (ap.assignee_type = 'agent' AND task.agent_id = ap.assignee_id AND task.squad_id IS NULL)
+              task.id = run.task_id
+              OR (ap.assignee_type = 'agent' AND task.agent_id = ap.assignee_id AND task.squad_id IS NULL)
               OR (ap.assignee_type = 'squad' AND task.squad_id = COALESCE(run.squad_id, ap.assignee_id) AND task.is_leader_task = TRUE)
           )
           AND (task.status = 'completed' OR run.status <> 'completed')
@@ -184,7 +185,8 @@ SELECT
                   AND COALESCE(task.originator_source, '') <> 'direct_human'
                   AND COALESCE(task.context->>'wakeup_id', '') = ''
                   AND (
-                      (ap.assignee_type = 'agent' AND task.agent_id = ap.assignee_id AND task.squad_id IS NULL)
+                      task.id = run.task_id
+                      OR (ap.assignee_type = 'agent' AND task.agent_id = ap.assignee_id AND task.squad_id IS NULL)
                       OR (ap.assignee_type = 'squad' AND task.squad_id = COALESCE(run.squad_id, ap.assignee_id) AND task.is_leader_task = TRUE)
                   )
                   AND (task.status = 'completed' OR run.status <> 'completed')
