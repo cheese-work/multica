@@ -536,7 +536,7 @@ attachment or object, and records no quota overage. Current behavior is
 expected-red; this does not implement the guard.
 
 Evidence: focused test selector and exit, safe diagnostics, effect readbacks,
-diff check and candidate SHA. This is one local X99 contract case.
+diff check and candidate SHA. This is one local contract case.
 
 Result: `go test -tags=secretguard_contract ./internal/handler -run
 '^TestSecretGuardUploadCredentialRefusedBeforeQuotaContract$' -count=1`
