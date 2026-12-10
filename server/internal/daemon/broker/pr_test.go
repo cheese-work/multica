@@ -42,7 +42,7 @@ func TestPRCreateUsesPinnedHeadAndWritePermission(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &out); err != nil || out.Number != 1 || out.URL == "" {
 		t.Fatalf("result %q (%v)", body, err)
 	}
-	if p := f.prs[1]; p == nil || p.HeadRef != r.branch || p.Base != "main" || p.Title != "T" || !p.Draft {
+	if p := f.prs[1]; p == nil || p.HeadRef != r.branch || p.Base != "main" || p.Title != "T [squash]" || !p.Draft {
 		t.Fatalf("created %+v, want head %s", p, r.branch)
 	}
 	want := mintReq{RepositoryIDs: []int64{42}, Permissions: map[string]string{"contents": "write", "pull_requests": "write"}}
@@ -105,7 +105,7 @@ func TestPROperationsOnOwnPR(t *testing.T) {
 			t.Fatalf("%s: status %d: %s", body, code, out)
 		}
 	}
-	if own.Title != "new" || own.Body != "b" || !own.Ready || !reflect.DeepEqual(own.Comment, []string{"hello"}) {
+	if own.Title != "new [squash]" || own.Body != "b" || !own.Ready || !reflect.DeepEqual(own.Comment, []string{"hello"}) {
 		t.Fatalf("pr after operations: %+v", own)
 	}
 	if len(f.minted) != 3 || len(f.revoked) != 3 || f.liveCount() != 0 {
@@ -153,7 +153,7 @@ func TestPRClient(t *testing.T) {
 	r, f, _ := tokenRig(t, nil)
 	title := "from client"
 	res, err := PR(context.Background(), r.socket, PRRequest{Op: "create", Title: &title, Base: "main"})
-	if err != nil || res.Number != 1 || f.prs[1].Title != title {
+	if err != nil || res.Number != 1 || f.prs[1].Title != title+" [squash]" {
 		t.Fatalf("create: %+v, %v", res, err)
 	}
 	if _, err := PR(context.Background(), r.socket, PRRequest{Op: "merge", Number: 1}); err == nil || !strings.Contains(err.Error(), "400") {
