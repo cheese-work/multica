@@ -9,6 +9,7 @@ import (
 	dbfx "github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
 
 // Routing agent failover (CHE-3627): when the routing agent's run dies on a
@@ -67,6 +68,17 @@ func TestRoutingFailoverRunsTheFallbackAgentOnProviderFailure(t *testing.T) {
 	}
 	if got := rows.Count(t, `SELECT count(*) FROM issue WHERE id = $1 AND status = 'todo'`, f.issueID); got != 1 {
 		t.Fatalf("issue left its routing status, count = %d", got)
+	}
+}
+
+// CHE-12184: a provider safety refusal of the routing agent (a false-positive
+// policy block on one prompt) must fail over to the fallback like any other
+// provider failure, not end the chain.
+func TestRoutingFailoverRunsTheFallbackAgentOnProviderPolicyRefusal(t *testing.T) {
+	f, svc, rows := routingFailoverFixture(t, "todo")
+	failSource(t, svc, f, string(taskfailure.ReasonAgentProviderPolicyRefusal))
+	if got := fallbackRuns(t, rows, f, f.worker); got != 1 {
+		t.Fatalf("fallback runs on provider_policy_refusal = %d, want 1", got)
 	}
 }
 

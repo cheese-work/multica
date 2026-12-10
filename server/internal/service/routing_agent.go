@@ -158,6 +158,7 @@ var providerFailureReasons = map[string]bool{
 	string(taskfailure.ReasonAgentProviderServerError):         true,
 	string(taskfailure.ReasonAgentProviderQuotaLimit):          true,
 	string(taskfailure.ReasonAgentProviderAuthOrAccess):        true,
+	string(taskfailure.ReasonAgentProviderPolicyRefusal):       true,
 }
 
 // failOverRoutingTask hands a routing step to the fallback agent after its
