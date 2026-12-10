@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 import unittest
 import yaml
 
@@ -245,9 +246,9 @@ esac
         self.assertFalse((self.root / "health-observer").exists())
 
     def observer_fixture(self):
-        (self.state / "cutover-state.json").write_text(json.dumps({"active_colour": "blue"}))
+        (self.state / "cutover-state.json").write_text(json.dumps(committed(123)))
         docker = self.bin / "docker"
-        docker.write_text('#!/bin/sh\nprintf "backend-id\\nfrontend-id\\n"\n')
+        docker.write_text(f'#!/bin/sh\nprintf "%s\\n%s\\n" {"d" * 64} {"e" * 64}\n')
         docker.chmod(0o755)
         health = self.root / "health.sh"
         health.write_text("#!/bin/sh\nexit 0\n")
@@ -258,12 +259,67 @@ esac
         output.write_text("")
         args = ["node", str(ROOT / "deploy/cd/health-window.mjs"), "arm", "--dir", str(obs),
                 "--id", "123-1", "--sha", SHA, "--window", "900", "--interval", "10",
+                "--generation", "123-1-" + SHA,
                 "--verify-seconds", "0", "--compose-dir", str(self.compose),
                 "--cutover-state-dir", str(self.state), "--router-state-dir", str(self.root),
                 "--health-script", str(health), "--live-sha-script", str(live)]
         env = {**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
                "HW_NOW": "1700000000", "GITHUB_OUTPUT": str(output)}
         return obs, output, args, env
+
+    def test_retry_after_same_sha_owner_change_does_not_touch_journal(self):
+        obs, output, args, env = self.observer_fixture()
+        first = subprocess.run(args, env=env, text=True, capture_output=True, cwd=ROOT)
+        self.assertNotEqual(first.returncode, 0)
+        before = {p.relative_to(obs): p.read_bytes() for p in obs.rglob("*") if p.is_file()}
+        (self.state / "cutover-state.json").write_text(json.dumps(committed(124)))
+        output.write_text("")
+        retry = subprocess.run(args, env=env, text=True, capture_output=True, cwd=ROOT)
+        self.assertEqual(retry.returncode, 3, retry.stdout + retry.stderr)
+        self.assertEqual(output.read_text(), "")
+        self.assertEqual({p.relative_to(obs): p.read_bytes() for p in obs.rglob("*") if p.is_file()}, before)
+
+    def test_arm_rechecks_owner_after_waiting_for_deploy_lock(self):
+        obs, output, args, env = self.observer_fixture()
+        lock = (self.state / "deploy.lock").open("w")
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        ready = self.root / "arm-waiting"
+        flock = self.bin / "flock"
+        flock.write_text(f'#!/bin/sh\necho ready > "{ready}"\nexec /usr/bin/flock "$@"\n')
+        flock.chmod(0o755)
+        proc = subprocess.Popen(args, env=env, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 30
+            while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(ready.exists(), "arm did not reach deploy.lock")
+            self.assertIsNone(proc.poll())
+            (self.state / "cutover-state.json").write_text(json.dumps(committed(124)))
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            stdout, stderr = proc.communicate(timeout=30)
+            self.assertEqual(proc.returncode, 3, stdout + stderr)
+            self.assertFalse(obs.exists())
+            self.assertEqual(output.read_text(), "")
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate(timeout=10)
+
+    def test_timer_does_not_sample_a_superseded_same_sha_owner(self):
+        obs, output, args, env = self.observer_fixture()
+        first = subprocess.run(args, env=env, text=True, capture_output=True, cwd=ROOT)
+        self.assertNotEqual(first.returncode, 0)
+        before = {p.relative_to(obs): p.read_bytes() for p in obs.rglob("*") if p.is_file()}
+        (self.state / "cutover-state.json").write_text(json.dumps(committed(124)))
+        env["HW_NOW"] = "1700000011"
+        env["INVOCATION_ID"] = "timer-fixture"
+        tick = subprocess.run(["node", str(ROOT / "deploy/cd/health-window.mjs"), "tick",
+                               "--dir", str(obs), "--source", "timer"],
+                              env=env, text=True, capture_output=True, cwd=ROOT)
+        self.assertEqual(tick.returncode, 0, tick.stdout + tick.stderr)
+        self.assertEqual({p.relative_to(obs): p.read_bytes() for p in obs.rglob("*") if p.is_file()}, before)
 
     def test_same_operation_retry_preserves_t0_and_failed_sample(self):
         # The existing observer CLI must eventually be bound to generation
@@ -306,6 +362,35 @@ esac
         self.assertIn("t0=1700000000", output.read_text())
         self.assertEqual((obs / "123-1" / "meta.json").read_bytes(), meta)
         self.assertEqual((obs / "123-1" / "samples.jsonl").read_bytes(), journal)
+
+        # A matching journal cannot authorize a retry after a container is replaced.
+        docker = self.bin / "docker"
+        docker.write_text(f'#!/bin/sh\nprintf "%s\\n%s\\n" {"d" * 64} {"f" * 64}\n')
+        docker.chmod(0o755)
+        output.write_text("")
+        changed = subprocess.run(args, env=env, text=True, capture_output=True, cwd=ROOT)
+        self.assertNotEqual(changed.returncode, 0, changed.stdout + changed.stderr)
+        self.assertEqual(output.read_text(), "")
+        self.assertEqual((obs / "123-1" / "samples.jsonl").read_bytes(), journal)
+
+    def test_retry_rejects_conflicting_window_or_active_journal_without_mutation(self):
+        for conflict in ("interval", "active"):
+            with self.subTest(conflict=conflict):
+                obs, output, args, env = self.observer_fixture()
+                first = subprocess.run(args, env=env, text=True, capture_output=True, cwd=ROOT)
+                self.assertNotEqual(first.returncode, 0)
+                if conflict == "interval":
+                    args[args.index("--interval") + 1] = "30"
+                else:
+                    (obs / "active").write_text("other\n")
+                before = {p.relative_to(obs): p.read_bytes() for p in obs.rglob("*") if p.is_file()}
+                output.write_text("")
+                retry = subprocess.run(args, env=env, text=True, capture_output=True, cwd=ROOT)
+                self.assertNotEqual(retry.returncode, 0, retry.stdout + retry.stderr)
+                self.assertEqual(output.read_text(), "")
+                self.assertEqual({p.relative_to(obs): p.read_bytes() for p in obs.rglob("*") if p.is_file()}, before)
+                import shutil
+                shutil.rmtree(obs)
 
     def test_only_full_owner_journal_can_emit_confirmed(self):
         (self.state / "cutover-state.json").write_text(json.dumps(committed(123)))

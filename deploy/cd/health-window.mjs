@@ -102,6 +102,50 @@ async function withLock(dir, waitMs, fn) {
   }
 }
 
+// Keep the controller lock while checking ownership and switching the journal.
+// flock operates on the inherited open file description; closing our fd in the
+// finally block releases it. Owned timer ticks take the same lock first.
+async function withDeployLock(stateDir, fn) {
+  const fd = fs.openSync(path.join(stateDir, "deploy.lock"), "a", 0o600);
+  try {
+    const result = spawnSync("flock", ["-x", "-w", "600", "3"], {
+      stdio: ["ignore", "ignore", "pipe", fd],
+    });
+    if (result.status !== 0) throw new Error(`cannot acquire deploy lock: ${result.stderr || result.error || result.status}`);
+    return await fn();
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function assertOwner(opts, colour, containers) {
+  const owner = /^[1-9][0-9]*-[1-9][0-9]*$/;
+  const cid = /^[0-9a-f]{64}$/;
+  const image = /^sha256:[0-9a-f]{64}$/;
+  const ref = /^[^\s@]+@sha256:[0-9a-f]{64}$/;
+  const matches = (pattern, value) => typeof value === "string" && pattern.test(value);
+  if (!matches(owner, opts.id) || !matches(SHA_RE, opts.sha) || opts.generation !== `${opts.id}-${opts.sha}`) {
+    throw new Error("invalid observation generation");
+  }
+  const state = readJson(path.join(opts["cutover-state-dir"], "cutover-state.json"));
+  const valid = state && ["blue", "green"].includes(state.active_colour) &&
+    state.router_generation_colour === state.active_colour && matches(SHA_RE, state.source_sha) &&
+    matches(owner, state.observation_owner) && state.generation === `${state.observation_owner}-${state.source_sha}` &&
+    matches(cid, state.container_tuple?.backend) && matches(cid, state.container_tuple?.frontend) &&
+    matches(image, state.image_id_tuple?.backend) && matches(image, state.image_id_tuple?.web) &&
+    matches(ref, state.image_tuple?.backend) && matches(ref, state.image_tuple?.web) &&
+    typeof state.migration_ledger_version === "string" && state.migration_ledger_version.length > 0 &&
+    typeof state.minimum_rollback_version === "string" && state.minimum_rollback_version.length > 0;
+  if (!valid) throw new Error("missing or malformed committed authority");
+  if (state.generation !== opts.generation || state.observation_owner !== opts.id) {
+    throw new StaleDeployError("observation owner was superseded");
+  }
+  const expected = [state.container_tuple.backend, state.container_tuple.frontend].sort();
+  if (state.active_colour !== colour || expected.join() !== containers.join()) {
+    throw new Error("committed observation identity changed");
+  }
+}
+
 function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
@@ -212,7 +256,27 @@ async function tick(opts) {
   const od = path.join(opts.dir, fs.readFileSync(activeFile, "utf8").trim());
   if (!fs.existsSync(path.join(od, "meta.json"))) return 0;
   const source = opts.source === "timer" && process.env.INVOCATION_ID ? "timer" : "manual";
-  await withLock(opts.dir, 1_000, () => sampleOnce(od, source));
+  const initial = readJson(path.join(od, "meta.json"));
+  if (!initial.generation) {
+    // Old journals are left on the legacy path until the workflow is wired
+    // to supply committed ownership. They cannot prove an owned retry.
+    await withLock(opts.dir, 1_000, () => sampleOnce(od, source));
+    return 0;
+  }
+  await withDeployLock(initial.cutover_state_dir, () => withLock(opts.dir, 1_000, () => {
+    if (fs.readFileSync(activeFile, "utf8").trim() !== initial.id) return null;
+    const meta = readJson(path.join(od, "meta.json"));
+    if (meta.id !== initial.id || meta.generation !== initial.generation ||
+        meta.cutover_state_dir !== initial.cutover_state_dir) throw new Error("observation metadata changed while waiting for deploy lock");
+    try {
+      assertOwner({ id: meta.id, sha: meta.sha, generation: meta.generation,
+        "cutover-state-dir": meta.cutover_state_dir }, meta.colour, meta.containers);
+    } catch (error) {
+      if (error instanceof StaleDeployError) return null;
+      throw error;
+    }
+    return sampleOnce(od, source);
+  }));
   return 0;
 }
 
@@ -237,51 +301,98 @@ async function arm(opts) {
   const verifySeconds = Number(opts["verify-seconds"] ?? 0);
 
   const od = path.join(opts.dir, opts.id);
-  if (fs.existsSync(od)) throw new Error(`observation ${opts.id} already exists`);
-  const colour = activeColour(opts["cutover-state-dir"]);
-  if (!colour) throw new Error("no active colour in cutover-state.json");
-  const containers = containersOf(opts["compose-dir"], colour);
-  if (containers.length !== 2) throw new Error(`expected 2 backend/frontend containers for ${colour}, found ${containers.length}`);
+  const first = await withDeployLock(opts["cutover-state-dir"], async () => {
+    const colour = activeColour(opts["cutover-state-dir"]);
+    if (!colour) throw new Error("no active colour in cutover-state.json");
+    const containers = containersOf(opts["compose-dir"], colour);
+    if (containers.length !== 2) throw new Error(`expected 2 backend/frontend containers for ${colour}, found ${containers.length}`);
+    if (opts.generation) assertOwner(opts, colour, containers);
+    fs.mkdirSync(opts.dir, { recursive: true });
+    return await withLock(opts.dir, 30_000, async () => {
+      assertStillLive(opts);
+      const activeFile = path.join(opts.dir, "active");
+      if (fs.existsSync(od)) {
+        // A retry is a continuation of the original window, never a new arm.
+        // Do not alter any file unless every persisted input still matches.
+        const meta = readJson(path.join(od, "meta.json"));
+        const active = fs.readFileSync(activeFile, "utf8").trim();
+        const same = !!opts.generation && meta.generation === opts.generation && active === opts.id &&
+          readJson(path.join(od, "state.json")).state === "open" &&
+          meta.id === opts.id && meta.sha === opts.sha && Number.isSafeInteger(meta.t0) &&
+          meta.window === window && meta.interval === interval && meta.colour === colour &&
+          Array.isArray(meta.containers) && meta.containers.join() === containers.join() &&
+          meta.compose_dir === path.resolve(opts["compose-dir"]) &&
+          meta.cutover_state_dir === path.resolve(opts["cutover-state-dir"]) &&
+          meta.router_state_dir === path.resolve(opts["router-state-dir"]);
+        if (!same) throw new Error(`observation ${opts.id} conflicts with its existing journal`);
+        const rows = readSamples(path.join(od, "samples.jsonl"));
+        if (!rows.length || rows[0].slot !== 0 || rows[0].source !== "arm") {
+          throw new Error(`observation ${opts.id} has no original first sample`);
+        }
+        return { row: rows[0], t0: meta.t0, retry: true };
+      }
+      // T0 starts here, not before the lock wait and the live-commit read: those can take longer
+      // than one interval, which would put slot 0 outside its schedule.
+      const t0 = now();
+      const meta = {
+        id: opts.id, sha: opts.sha, generation: opts.generation, t0, window, interval, colour, containers,
+        compose_dir: path.resolve(opts["compose-dir"]),
+        cutover_state_dir: path.resolve(opts["cutover-state-dir"]),
+        router_state_dir: path.resolve(opts["router-state-dir"]),
+      };
+      fs.mkdirSync(path.join(opts.dir, "bin"), { recursive: true });
+      fs.mkdirSync(od);
+      fs.copyFileSync(opts["health-script"], path.join(od, "ab-health-check.sh"));
+      fs.copyFileSync(fileURLToPath(import.meta.url), path.join(opts.dir, "bin/health-window.mjs.new"));
+      fs.renameSync(path.join(opts.dir, "bin/health-window.mjs.new"), path.join(opts.dir, "bin/health-window.mjs"));
+      writeFileAtomic(path.join(od, "meta.json"), `${JSON.stringify(meta)}\n`);
+      writeFileAtomic(path.join(od, "samples.jsonl"), "");
+      setState(od, "open");
 
-  fs.mkdirSync(opts.dir, { recursive: true });
-  const first = await withLock(opts.dir, 30_000, async () => {
-    assertStillLive(opts);
-    // T0 starts here, not before the lock wait and the live-commit read: those can take longer
-    // than one interval, which would put slot 0 outside its schedule.
-    const t0 = now();
-    const meta = {
-      id: opts.id, sha: opts.sha, t0, window, interval, colour, containers,
-      compose_dir: path.resolve(opts["compose-dir"]),
-      cutover_state_dir: path.resolve(opts["cutover-state-dir"]),
-      router_state_dir: path.resolve(opts["router-state-dir"]),
-    };
-    fs.mkdirSync(path.join(opts.dir, "bin"), { recursive: true });
-    fs.mkdirSync(od);
-    fs.copyFileSync(opts["health-script"], path.join(od, "ab-health-check.sh"));
-    fs.copyFileSync(fileURLToPath(import.meta.url), path.join(opts.dir, "bin/health-window.mjs.new"));
-    fs.renameSync(path.join(opts.dir, "bin/health-window.mjs.new"), path.join(opts.dir, "bin/health-window.mjs"));
-    writeFileAtomic(path.join(od, "meta.json"), `${JSON.stringify(meta)}\n`);
-    writeFileAtomic(path.join(od, "samples.jsonl"), "");
-    setState(od, "open");
-
-    const activeFile = path.join(opts.dir, "active");
-    if (fs.existsSync(activeFile)) {
-      const previous = path.join(opts.dir, fs.readFileSync(activeFile, "utf8").trim());
-      if (fs.existsSync(path.join(previous, "meta.json")) && stateOf(previous) === "open") setState(previous, "superseded");
-    }
-    writeFileAtomic(activeFile, `${opts.id}\n`);
-    if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `observation=${opts.id}\nt0=${t0}\n`);
-    return sampleOnce(od, "arm", 0);
+      if (fs.existsSync(activeFile)) {
+        const previous = path.join(opts.dir, fs.readFileSync(activeFile, "utf8").trim());
+        if (fs.existsSync(path.join(previous, "meta.json")) && stateOf(previous) === "open") setState(previous, "superseded");
+      }
+      writeFileAtomic(activeFile, `${opts.id}\n`);
+      if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `observation=${opts.id}\nt0=${t0}\n`);
+      return { row: sampleOnce(od, "arm", 0), t0, retry: false };
+    });
   });
-  if (!first) throw new Error("could not take the first sample");
-  if (!first.ok) throw new Error(`first sample is unhealthy: ${first.detail}`);
+  if (!first?.row) throw new Error("could not take the first sample");
+  if (!first.row.ok) throw new Error(`first sample is unhealthy: ${first.row.detail}`);
 
   const deadline = Date.now() + verifySeconds * 1000;
   for (;;) {
     const rows = readSamples(path.join(od, "samples.jsonl"));
     const failed = rows.find((row) => row.kind !== "sample" || row.ok === false);
     if (failed) throw new Error(`observation sample failed: ${failed.detail || failed.kind}`);
-    if (rows.some((row) => row.source === "timer" && row.invocation)) return 0;
+    if (rows.some((row) => row.source === "timer" && row.invocation)) {
+      if (opts.generation) {
+        const verified = await withDeployLock(opts["cutover-state-dir"], () => withLock(opts.dir, 30_000, () => {
+          const meta = readJson(path.join(od, "meta.json"));
+          if (fs.readFileSync(path.join(opts.dir, "active"), "utf8").trim() !== opts.id ||
+              meta.id !== opts.id || meta.generation !== opts.generation || meta.t0 !== first.t0 ||
+              readJson(path.join(od, "state.json")).state !== "open") {
+            throw new Error("observation changed before readback completed");
+          }
+          assertOwner(opts, meta.colour, meta.containers);
+          if (containersOf(opts["compose-dir"], meta.colour).join() !== meta.containers.join()) {
+            throw new Error("observation containers changed before readback completed");
+          }
+          const finalRows = readSamples(path.join(od, "samples.jsonl"));
+          if (finalRows.some((row) => row.kind !== "sample" || row.ok !== true) ||
+              !finalRows.some((row) => row.source === "timer" && row.invocation)) {
+            throw new Error("observation lost its healthy timer proof");
+          }
+          if (first.retry && process.env.GITHUB_OUTPUT) {
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `observation=${opts.id}\nt0=${first.t0}\n`);
+          }
+          return true;
+        }));
+        if (!verified) throw new Error("could not verify observation under journal lock");
+      }
+      return 0;
+    }
     if (Date.now() >= deadline) break;
     await sleep(500);
   }
