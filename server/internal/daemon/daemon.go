@@ -811,6 +811,10 @@ type Daemon struct {
 	// sandboxState is computed once from startup configuration and the launcher's
 	// self-check. Runtime registration sends this snapshot until the daemon restarts.
 	sandboxState protocol.DaemonSandboxState
+	// sentBroker is, per workspace ID, the daemon_sandbox.broker value the last
+	// accepted registration carried. The heartbeat tick re-registers a workspace
+	// whose current broker state differs (reportBrokerStateChange).
+	sentBroker sync.Map
 	// runningTasks counts live provider execution sessions, beginning only after
 	// backend.Execute returns. It can briefly lag the server-side running state,
 	// which starts during preparation before provider launch. resourceWaitTasks
@@ -3393,6 +3397,7 @@ func (d *Daemon) registerRuntimesForWorkspaceBatchLocked(ctx context.Context, wo
 		return nil, profileSig, ErrNoRuntimesToRegister
 	}
 
+	sandbox := d.withRunBrokerSockets(d.sandboxState)
 	req := map[string]any{
 		"workspace_id":       workspaceID,
 		"daemon_id":          d.cfg.DaemonID,
@@ -3405,7 +3410,7 @@ func (d *Daemon) registerRuntimesForWorkspaceBatchLocked(ctx context.Context, wo
 		"launched_by":        d.cfg.LaunchedBy,
 		"runtimes":           d.attachRuntimeSandboxPayloads(ctx, runtimes),
 		"failed_profiles":    failedProfiles,
-		"daemon_sandbox":     d.withRunBrokerSockets(d.sandboxState),
+		"daemon_sandbox":     sandbox,
 		"issue_daemon_token": true,
 	}
 
@@ -3413,6 +3418,7 @@ func (d *Daemon) registerRuntimesForWorkspaceBatchLocked(ctx context.Context, wo
 	if err != nil {
 		return nil, "", fmt.Errorf("register runtimes: %w", err)
 	}
+	d.sentBroker.Store(workspaceID, sandbox.Broker)
 	if len(resp.Runtimes) == 0 && len(failedProfiles) == 0 {
 		return nil, "", fmt.Errorf("register runtimes: empty response")
 	}
@@ -3444,6 +3450,7 @@ func (d *Daemon) registerBuiltinRuntimesForWorkspaceLocked(ctx context.Context, 
 	if len(runtimes) == 0 {
 		return nil, ErrNoRuntimesToRegister
 	}
+	sandbox := d.withRunBrokerSockets(d.sandboxState)
 	req := map[string]any{
 		"workspace_id":      workspaceID,
 		"daemon_id":         d.cfg.DaemonID,
@@ -3458,13 +3465,14 @@ func (d *Daemon) registerBuiltinRuntimesForWorkspaceLocked(ctx context.Context, 
 		// Deliberately empty: this call carries no profiles, so it must not
 		// report profile failures either.
 		"failed_profiles":    []map[string]string{},
-		"daemon_sandbox":     d.withRunBrokerSockets(d.sandboxState),
+		"daemon_sandbox":     sandbox,
 		"issue_daemon_token": true,
 	}
 	resp, err := d.client.Register(ctx, req)
 	if err != nil {
 		return nil, fmt.Errorf("register builtin runtimes: %w", err)
 	}
+	d.sentBroker.Store(workspaceID, sandbox.Broker)
 	if len(resp.Runtimes) == 0 {
 		return nil, fmt.Errorf("register builtin runtimes: empty response")
 	}
@@ -5111,6 +5119,9 @@ func (d *Daemon) runRuntimeHeartbeat(ctx context.Context, rid string) {
 // runHeartbeatTick returns true when the HTTP heartbeat hit a transient
 // failure that should count toward stale idle-connection cleanup.
 func (d *Daemon) runHeartbeatTick(ctx context.Context, rid string) bool {
+	// A run's broker socket can vanish after the last registration; report it
+	// now rather than at the next registration.
+	d.reportBrokerStateChange(ctx)
 	// Skip HTTP heartbeat for runtimes that successfully acked a recent
 	// WebSocket heartbeat. The WS path keeps last_seen_at fresh and delivers
 	// actions, so the HTTP write would be a duplicate DB update. If the WS

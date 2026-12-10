@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"os"
 
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
@@ -77,4 +78,34 @@ func (d *Daemon) withRunBrokerSockets(state protocol.DaemonSandboxState) protoco
 		}
 	}
 	return state
+}
+
+// reportBrokerStateChange re-registers every workspace whose last accepted
+// registration carried a different broker state than the one the daemon would
+// report now, so a missing run socket (and its return) reaches the server
+// without a manual registration. It re-registers the way profile drift does,
+// with no RecoverOrphans, and a failed attempt is retried by the next tick.
+func (d *Daemon) reportBrokerStateChange(ctx context.Context) {
+	current := d.withRunBrokerSockets(d.sandboxState).Broker
+	d.mu.Lock()
+	ids := make([]string, 0, len(d.workspaces))
+	for id := range d.workspaces {
+		ids = append(ids, id)
+	}
+	d.mu.Unlock()
+	for _, id := range ids {
+		if sent, ok := d.sentBroker.Load(id); !ok || sent == current {
+			continue
+		}
+		err := d.withWorkspaceRegisterLock(id, func() error {
+			// A concurrent tick may have reported it while this one waited.
+			if sent, _ := d.sentBroker.Load(id); sent == d.withRunBrokerSockets(d.sandboxState).Broker {
+				return nil
+			}
+			return d.applyProfileDriftRegistration(ctx, id)
+		})
+		if err != nil && ctx.Err() == nil {
+			d.logger.Warn("report broker state change failed", "workspace_id", id, "broker", current, "error", err)
+		}
+	}
 }

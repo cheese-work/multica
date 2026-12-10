@@ -55,3 +55,74 @@ func TestRegistrationReportsMissingRunBrokerSocket(t *testing.T) {
 		t.Fatalf("broker after the run ended = %q, want ready", got)
 	}
 }
+
+// An already-registered runtime must not keep saying "ready" after its run
+// broker socket disappears: the heartbeat tick, the daemon's recurring report,
+// re-registers the workspace with the new state without a manual register, and
+// again when the socket returns.
+func TestHeartbeatTickReportsRunBrokerSocketLossAndReturn(t *testing.T) {
+	t.Cleanup(stubAgentVersion(t))
+	fx := newProfileRegisterFixture(t, nil, http.StatusOK)
+	d := fx.daemon
+	d.cfg.Agents = map[string]AgentEntry{"qwen": {Path: "/usr/bin/true", Command: "qwen", Model: "m"}}
+	d.cfg.SandboxMode = sandbox.ModeOn
+	d.cfg.Broker = &BrokerConfig{}
+	d.sandboxState = daemonSandboxState(d.cfg, true)
+
+	// A unix socket path is capped near 108 bytes; t.TempDir() is too long here.
+	dir, err := os.MkdirTemp("/tmp", "hb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "b.sock")
+	listen := func() {
+		t.Helper()
+		l, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+	}
+	listen()
+	d.registerActiveRepoCheckoutTask("tok", activeRepoCheckoutTask{Broker: &runBroker{Socket: sock}})
+
+	// The daemon's normal registration: workspace tracked, runtime known.
+	resp, profileSig, _, err := d.registerRuntimesForWorkspaceLocked(context.Background(), "ws-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.workspaces["ws-1"] = newWorkspaceState("ws-1", []string{resp.Runtimes[0].ID}, "", nil, nil)
+	d.workspaces["ws-1"].profileSetSig = profileSig
+	d.runtimeIndex[resp.Runtimes[0].ID] = resp.Runtimes[0]
+	rid := resp.Runtimes[0].ID
+	if fx.sentSandbox == nil || fx.sentSandbox.Broker != "ready" {
+		t.Fatalf("initial registration broker = %+v, want ready", fx.sentSandbox)
+	}
+
+	// Nothing changed: the tick must not re-register.
+	before := fx.sentSandbox
+	d.runHeartbeatTick(context.Background(), rid)
+	if fx.sentSandbox != before {
+		t.Fatal("tick re-registered although the broker state did not change")
+	}
+
+	_ = os.Remove(sock)
+	d.runHeartbeatTick(context.Background(), rid)
+	if fx.sentSandbox == before || fx.sentSandbox.Broker != "unavailable" {
+		t.Fatalf("after socket loss the tick reported %+v, want a new registration with broker unavailable", fx.sentSandbox)
+	}
+
+	// Still gone: no repeat registration.
+	lost := fx.sentSandbox
+	d.runHeartbeatTick(context.Background(), rid)
+	if fx.sentSandbox != lost {
+		t.Fatal("tick re-registered although the unavailable state was already reported")
+	}
+
+	listen()
+	d.runHeartbeatTick(context.Background(), rid)
+	if fx.sentSandbox == lost || fx.sentSandbox.Broker != "ready" {
+		t.Fatalf("after the socket returned the tick reported %+v, want a new registration with broker ready", fx.sentSandbox)
+	}
+}
