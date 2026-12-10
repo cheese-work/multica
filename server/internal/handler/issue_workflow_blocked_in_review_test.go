@@ -178,9 +178,35 @@ func TestBlockedToInReviewRefusedWhenGatePreconditionsFail(t *testing.T) {
 			f.recordPassActivity(t, f.reviewerID, f.headSHA, time.Now().Add(-time.Minute))
 			dbfx.Exec(t, `UPDATE github_pull_request SET snapshot_head_sha = 'oldhead' WHERE id IN (SELECT pull_request_id FROM issue_pull_request WHERE issue_id = $1)`, f.issueID)
 		},
-		"no open PR": func(t *testing.T, f blockedInReviewFixture) {
-			f.recordPassActivity(t, f.reviewerID, f.headSHA, time.Now().Add(-time.Minute))
+		"no PR and no PASS": func(t *testing.T, f blockedInReviewFixture) {
 			dbfx.Exec(t, `DELETE FROM issue_pull_request WHERE issue_id = $1`, f.issueID)
+		},
+		"merged PR and no PASS": func(t *testing.T, f blockedInReviewFixture) {
+			dbfx.Exec(t, `UPDATE github_pull_request SET state = 'merged' WHERE id IN (SELECT pull_request_id FROM issue_pull_request WHERE issue_id = $1)`, f.issueID)
+		},
+		"no PR, same-lab PASS": func(t *testing.T, f blockedInReviewFixture) {
+			dbfx.Exec(t, `DELETE FROM issue_pull_request WHERE issue_id = $1`, f.issueID)
+			f.postReviewerComment(t, f.sameLabID, "agent_review", "reviewer", "**Verdict: PASS** — logic", time.Now().Add(-time.Minute))
+		},
+		"no PR, PASS withdrawn by later CHANGES": func(t *testing.T, f blockedInReviewFixture) {
+			dbfx.Exec(t, `DELETE FROM issue_pull_request WHERE issue_id = $1`, f.issueID)
+			f.postReviewerComment(t, f.reviewerID, "agent_review", "reviewer", "**Verdict: PASS** — logic", time.Now().Add(-2*time.Minute))
+			f.postReviewerComment(t, f.reviewerID, "agent_review", "reviewer", "Verdict: CHANGES\nfix it", time.Now().Add(-time.Minute))
+		},
+		"no PR, P1 finding": func(t *testing.T, f blockedInReviewFixture) {
+			dbfx.Exec(t, `DELETE FROM issue_pull_request WHERE issue_id = $1`, f.issueID)
+			dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details, created_at)
+				VALUES ($1, $2, 'agent', $3, 'review_passed', jsonb_build_object('findings', '[{"severity":"P1"}]', 'head_sha', ''), now() - interval '1 minute')`,
+				testWorkspaceID, f.issueID, f.reviewerID)
+		},
+		"no PR, delivery stop": func(t *testing.T, f blockedInReviewFixture) {
+			f.recordPassActivity(t, f.reviewerID, "", time.Now().Add(-time.Minute))
+			dbfx.Exec(t, `DELETE FROM issue_pull_request WHERE issue_id = $1`, f.issueID)
+			dbfx.Exec(t, `UPDATE issue SET description = $2 WHERE id = $1`, f.issueID, cheeseStopPrefix+" 01a0.")
+		},
+		"closed unmerged PR, PASS predates close": func(t *testing.T, f blockedInReviewFixture) {
+			f.recordPassActivity(t, f.reviewerID, "", time.Now().Add(-time.Hour))
+			dbfx.Exec(t, `UPDATE github_pull_request SET state = 'closed', pr_updated_at = now() WHERE id IN (SELECT pull_request_id FROM issue_pull_request WHERE issue_id = $1)`, f.issueID)
 		},
 		"delivery stop line on issue": func(t *testing.T, f blockedInReviewFixture) {
 			f.recordPassActivity(t, f.reviewerID, f.headSHA, time.Now().Add(-time.Minute))
@@ -222,5 +248,36 @@ func TestNonGateMultiHopFromBlockedStaysFenced(t *testing.T) {
 	body := agentUpdateIssue(t, f.issueID, f.authorID, f.blockedTask, map[string]any{"status": "in_review"}).Want(http.StatusConflict).Map()
 	if body["code"] != "workflow_step_moved" {
 		t.Fatalf("second hop error code = %v, want workflow_step_moved", body["code"])
+	}
+}
+
+func TestBlockedToInReviewAllowedWithoutOpenPR(t *testing.T) {
+	cases := map[string]func(t *testing.T, f blockedInReviewFixture){
+		"0 PRs, activity verdict": func(t *testing.T, f blockedInReviewFixture) {
+			dbfx.Exec(t, `DELETE FROM issue_pull_request WHERE issue_id = $1`, f.issueID)
+			f.recordPassActivity(t, f.reviewerID, "", time.Now().Add(-time.Minute))
+		},
+		"0 PRs, reviewer-task comment": func(t *testing.T, f blockedInReviewFixture) {
+			dbfx.Exec(t, `DELETE FROM issue_pull_request WHERE issue_id = $1`, f.issueID)
+			f.postReviewerComment(t, f.reviewerID, "agent_review", "reviewer", "**Verdict: PASS** — ops readback ok.", time.Now().Add(-time.Minute))
+		},
+		"all PRs merged, activity verdict": func(t *testing.T, f blockedInReviewFixture) {
+			dbfx.Exec(t, `UPDATE github_pull_request SET state = 'merged' WHERE id IN (SELECT pull_request_id FROM issue_pull_request WHERE issue_id = $1)`, f.issueID)
+			f.recordPassActivity(t, f.reviewerID, f.headSHA, time.Now().Add(-time.Minute))
+		},
+		"closed unmerged PR, PASS after close": func(t *testing.T, f blockedInReviewFixture) {
+			dbfx.Exec(t, `UPDATE github_pull_request SET state = 'closed', pr_updated_at = now() - interval '1 hour' WHERE id IN (SELECT pull_request_id FROM issue_pull_request WHERE issue_id = $1)`, f.issueID)
+			f.recordPassActivity(t, f.reviewerID, "", time.Now().Add(-time.Minute))
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newBlockedInReviewFixture(t)
+			setup(t, f)
+			agentUpdateIssue(t, f.issueID, f.authorID, f.blockedTask, map[string]any{"status": "in_review"}).Want(http.StatusOK)
+			if status, _, _ := issueStatusAndAssignee(t, f.issueID); status != "in_review" {
+				t.Fatalf("status = %q, want in_review", status)
+			}
+		})
 	}
 }
