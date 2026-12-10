@@ -288,6 +288,75 @@ with m.marker_transaction(pathlib.Path(sys.argv[2])):
         self.assertEqual(outputs, {})
         self.assertEqual(self.read_disk(), old)
 
+    def test_all_callable_and_cli_entrypoints_wait_for_the_same_lock(self):
+        old = f"armed:{'a' * 32}:101:{SHA1}"
+        self.seed(old)
+        # Invalid inputs make every command refuse after acquiring the lock.
+        # A pipe establishes that the independent process has started before
+        # checking exclusion; no command may mutate the isolated marker.
+        worker = '''
+import fcntl, importlib.util, os, runpy, sys
+script, mode, command = sys.argv[1:]
+real_flock = fcntl.flock
+def announced_flock(fd, operation):
+    print("attempt", flush=True)
+    return real_flock(fd, operation)
+fcntl.flock = announced_flock
+if mode == "cli":
+    sys.argv = [script, command]
+    runpy.run_path(script, run_name="__main__")
+    sys.exit(0)
+spec = importlib.util.spec_from_file_location("marker", script)
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+try:
+    fn = getattr(m, "cmd_" + command)
+    result = fn(dict(os.environ)) if command == "predeploy" else fn([], dict(os.environ))
+    sys.exit(result)
+except (m.MarkerError, m.Refusal):
+    sys.exit(1)
+'''
+        lock_path = Path(str(self.marker_path) + ".lock")
+        for mode in ("callable", "cli"):
+            for command in ("predeploy", "restore", "suspend", "lift"):
+                with self.subTest(mode=mode, command=command):
+                    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                    env = {**os.environ, "C00_MARKER_FILE": str(self.marker_path),
+                           "RUN_ID": "invalid", "SHA": SHA1, "MARKER_EXPECT": "invalid",
+                           "GITHUB_OUTPUT": str(self.output)}
+                    self.output.write_text("")
+                    proc = subprocess.Popen(["python3", "-u", "-c", worker, str(SCRIPT), mode, command],
+                                            cwd=self.dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    try:
+                        self.assertTrue(select.select([proc.stdout], [], [], 10)[0])
+                        self.assertEqual(proc.stdout.readline().strip(), b"attempt")
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            proc.wait(timeout=0.3)
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                        stdout, stderr = proc.communicate(timeout=10)
+                        self.assertNotEqual(proc.returncode, 0, stdout + stderr)
+                        self.assertEqual(self.read_disk(), old)
+                        self.assertEqual(self.output.read_text(), "")
+                    finally:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                        os.close(fd)
+                        if proc.poll() is None:
+                            proc.kill()
+                            proc.communicate(timeout=10)
+
+    def test_exception_releases_transaction_for_another_process(self):
+        module = load_module()
+        old = f"armed:{'a' * 32}:101:{SHA1}"
+        self.seed(old)
+        with self.assertRaisesRegex(RuntimeError, "injected"):
+            with module.marker_transaction(self.marker_path):
+                raise RuntimeError("injected")
+        code, output, text = self.run_cli("restore", "--if-matches", env_overrides={"MARKER_EXPECT": old})
+        self.assertEqual(code, 0, text)
+        self.assertEqual(output["restored"], "true")
+        self.assertRegex(self.read_disk(), r"^clear:[0-9a-f]{32}:restore$")
+
     def test_baseline_skip_workflow_restores_only_its_own_armed_token(self):
         workflow = yaml.safe_load(WORKFLOW.read_text())
         steps = workflow["jobs"]["deploy"]["steps"]
