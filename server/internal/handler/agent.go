@@ -2730,6 +2730,14 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// CHE-12272: a routed agent cannot be made private, or workspace routing
+	// would skip it silently.
+	if params.Visibility.Valid && params.Visibility.String != "workspace" && existing.Visibility == "workspace" {
+		if msg := h.capabilityRoutingVisibilityConflict(r.Context(), existing); msg != "" {
+			writeError(w, http.StatusBadRequest, msg)
+			return
+		}
+	}
 	if req.Status != nil {
 		params.Status = pgtype.Text{String: *req.Status, Valid: true}
 	}
