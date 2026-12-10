@@ -15,6 +15,9 @@ Marker values (exact match, never prefix):
 An absent file reads as suspended; an unreadable or malformed file fails closed.
 """
 import datetime as dt
+from contextlib import contextmanager
+import fcntl
+import functools
 import importlib.util
 import json
 import os
@@ -22,6 +25,7 @@ from pathlib import Path
 import re
 import secrets
 import sys
+import threading
 
 
 def _load_owner() -> str:
@@ -58,6 +62,59 @@ class Refusal(Exception):
     """Policy or verification refusal during an audited lift."""
 
 
+_registry_guard = threading.Lock()
+_thread_locks = {}
+_held = threading.local()
+
+
+def _after_fork():
+    global _registry_guard, _thread_locks, _held
+    for fd in getattr(_held, "fds", {}).values():
+        os.close(fd)
+    _registry_guard = threading.Lock()
+    _thread_locks = {}
+    _held = threading.local()
+
+
+os.register_at_fork(after_in_child=_after_fork)
+
+
+@contextmanager
+def marker_transaction(path: Path):
+    path = path.resolve()
+    with _registry_guard:
+        mutex = _thread_locks.setdefault(path, threading.RLock())
+    with mutex:
+        held = getattr(_held, "fds", None)
+        if held is None:
+            held = _held.fds = {}
+        if path in held:
+            yield
+            return
+        fd = None
+        try:
+            fd = os.open(f"{path}.lock", os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+            os.fchmod(fd, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            held[path] = fd
+            yield
+        except OSError as exc:
+            raise MarkerError(f"marker lock or transaction failed: {exc}") from exc
+        finally:
+            held.pop(path, None)
+            if fd is not None:
+                os.close(fd)
+
+
+def locked_command(func):
+    @functools.wraps(func)
+    def wrapper(*args):
+        env = args[-1]
+        with marker_transaction(marker_path(env)):
+            return func(*args)
+    return wrapper
+
+
 def nonce() -> str:
     return secrets.token_hex(16)
 
@@ -87,7 +144,7 @@ def marker_path(env: dict[str, str]) -> Path:
         raw = f"{state_dir.rstrip('/')}/deploy-marker"
     if not raw.startswith("/"):
         raise MarkerError(f"deploy marker path must be absolute, got '{raw}'")
-    return Path(raw)
+    return Path(raw).resolve()
 
 
 def read_marker(path: Path) -> str | None:
@@ -101,6 +158,12 @@ def read_marker(path: Path) -> str | None:
 
 
 def write_marker(path: Path, expected: str | None, next_value: str) -> str:
+    path = path.resolve()
+    with marker_transaction(path):
+        return _write_marker(path, expected, next_value)
+
+
+def _write_marker(path: Path, expected: str | None, next_value: str) -> str:
     if kind_of(next_value) is None:
         raise MarkerError("refusing to write a malformed marker value")
     now = read_marker(path)
@@ -148,6 +211,7 @@ def require_run_and_sha(env: dict[str, str]) -> tuple[str, str]:
     return run_id, sha
 
 
+@locked_command
 def cmd_predeploy(env: dict[str, str]) -> int:
     path = marker_path(env)
     run_id, sha = require_run_and_sha(env)
@@ -193,6 +257,7 @@ def cmd_predeploy(env: dict[str, str]) -> int:
     return 0
 
 
+@locked_command
 def cmd_restore(argv: list[str], env: dict[str, str]) -> int:
     if_matches = "--if-matches" in argv
     if any(a != "--if-matches" for a in argv):
@@ -214,6 +279,7 @@ def cmd_restore(argv: list[str], env: dict[str, str]) -> int:
     return 0
 
 
+@locked_command
 def cmd_suspend(argv: list[str], env: dict[str, str]) -> int:
     reason = ""
     any_standing = False
@@ -279,6 +345,7 @@ def _lift_summary(ev: dict[str, object]) -> str:
     return f"## C00 deploy lift\n\n| Field | Value |\n| --- | --- |\n{body}\n"
 
 
+@locked_command
 def cmd_lift(argv: list[str], env: dict[str, str]) -> int:
     baseline_path = ""
     evidence_path = "lift-evidence.json"

@@ -19,6 +19,7 @@ Covers:
   wire arm/restore/suspend/lift.
 """
 import importlib.util
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -99,6 +100,54 @@ class DeployMarkerTests(unittest.TestCase):
         return path
 
     # -- grammar and atomic file store ----------------------------------------
+    def test_cli_restore_waits_for_stable_marker_lock(self):
+        old = f"armed:{'a' * 32}:101:{SHA1}"
+        newer = f"suspended:{'b' * 32}:102:{SHA2}:recovery"
+        self.seed(old)
+        lock_path = Path(str(self.marker_path) + ".lock")
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        env = {**os.environ, "C00_MARKER_FILE": str(self.marker_path),
+               "MARKER_EXPECT": old, "GITHUB_OUTPUT": str(self.output)}
+        proc = subprocess.Popen(["python3", str(SCRIPT), "restore", "--if-matches"],
+                                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                proc.wait(timeout=1)
+            self.seed(newer)
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        stdout, stderr = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 0, stdout + stderr)
+        self.assertEqual(self.read_disk(), newer)
+        self.assertIn("restored=false", self.output.read_text())
+
+    def test_lock_inode_and_mode_survive_marker_replacements(self):
+        self.seed(f"clear:{'a' * 32}:restore")
+        code, outputs, text = self.run_cli("predeploy", env_overrides={"EVENT_NAME": "schedule"})
+        self.assertEqual(code, 0, text)
+        lock_path = Path(str(self.marker_path) + ".lock")
+        first = lock_path.stat()
+        self.assertEqual(stat.S_IMODE(first.st_mode), 0o600)
+        code, _, text = self.run_cli("restore", "--if-matches", env_overrides={
+            "MARKER_EXPECT": outputs["marker"]})
+        self.assertEqual(code, 0, text)
+        second = lock_path.stat()
+        self.assertEqual((first.st_dev, first.st_ino), (second.st_dev, second.st_ino))
+        self.assertEqual(stat.S_IMODE(second.st_mode), 0o600)
+
+    def test_direct_writer_is_reentrant_and_checks_expected_value(self):
+        module = load_module()
+        old = f"armed:{'a' * 32}:101:{SHA1}"
+        new = f"clear:{'b' * 32}:restore"
+        self.seed(old)
+        with module.marker_transaction(self.marker_path):
+            self.assertEqual(module.write_marker(self.marker_path, old, new), new)
+        with self.assertRaises(module.MarkerError):
+            module.write_marker(self.marker_path, old, new)
+        self.assertEqual(self.read_disk(), new)
+
     def test_kind_of_matches_exact_shapes_only(self):
         m = load_module()
         nonce = "f" * 32
