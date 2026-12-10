@@ -214,6 +214,10 @@ Trae CLI で `llm response empty stream` による切断が確認された場合
 
 `multica issue budget get` は `run_guard_mode` と `stop_loss_mode` も表示します。`off` は対応する上限が適用されないことを意味します。開始済みの課題で期限後に派生実行またはウェイクアップが受け付けられると、Multica は課題ごとに ICT の日単位で延滞シグナルを一件記録し、課題と期限をエージェントの意思決定ブリーフに表示します。プロバイダーのサイバーセキュリティ拒否のみの応答は、完了した回答ではなく失敗として記録されます。
 
+## ワークスペースの WIP 上限
+
+ワークスペースの `settings.wip_cap` で、実行枠を占有する Issue の数を制限します: `{"limit": 8, "exclude_coordinators": true, "urgent_bypass": true}`。`limit` が 0(既定)なら無効です。上限に達している間、`todo` Issue の実行は取得されず、実行に `wip_hold` の理由(`limit`、`in_flight`、`since`)が付いてキューに残ります。Issue が `in_progress` を離れると、保留中の実行が優先度順、同順位は古い順に解放されます。`exclude_coordinators` が有効な間、受動的なコーディネーター(未完了のサブ Issue があり、実行中の run がない Issue)は数えません。`urgent_bypass` が有効なら `urgent` の実行は上限を超えて受理され、`wip_cap_bypass` アクティビティとして記録されます。他の入口(`blocked`、`need_decision`、`agent_review`)はまだ対象外です。設定フォームとボードの表示は今回のリリースには含まれません。
+
 ## 次のステップ
 
 - [デーモンとランタイム](/daemon-runtimes) — 実行がどのコンピュータで実行されるかを知る。

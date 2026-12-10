@@ -216,6 +216,10 @@ All other failure reasons (auth, quota, configuration, model, and so on) never r
 
 `multica issue budget get` also shows `run_guard_mode` and `stop_loss_mode`; `off` means the corresponding guard does not enforce its limit. When a derived run or wakeup is admitted on a started issue after its due date, Multica records one overdue signal per issue and ICT day and includes the issue and due date in the agent decision brief. A standalone provider cybersecurity refusal is recorded as a failed run rather than published as a completed answer.
 
+## Workspace WIP cap
+
+Set `settings.wip_cap` on the workspace to limit how many issues hold an execution slot: `{"limit": 8, "exclude_coordinators": true, "urgent_bypass": true}`. `limit` 0 (the default) is off. A run of a `todo` issue is not claimed while the cap is reached; it stays queued with a `wip_hold` reason (`limit`, `in_flight`, `since`) on the run. When an issue leaves `in_progress`, held runs are released in priority, then oldest-first order. Passive coordinators (an issue with an open sub-issue and no live run) do not count while `exclude_coordinators` is on. An `urgent` run is admitted past the cap while `urgent_bypass` is on, and the bypass is recorded as a `wip_cap_bypass` activity. Other entry paths (`blocked`, `need_decision`, `agent_review`) are not capped yet. The settings form and board indicators are not in this release.
+
 ## Next steps
 
 - [Daemon and runtimes](/daemon-runtimes) — which computer a run executes on.

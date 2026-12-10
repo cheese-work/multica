@@ -6984,6 +6984,9 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	if statusChanged || prevIssue.ParentIssueID != issue.ParentIssueID || prevIssue.Stage != issue.Stage {
 		h.processChildEvents(r.Context(), issue.ParentIssueID, prevIssue.ParentIssueID)
 	}
+	if statusChanged {
+		h.releaseWIPHeld(r.Context(), prevIssue, issue)
+	}
 	if statusChanged && issue.ParentIssueID.Valid && h.childDoneSystemRuleEnabled(r.Context(), issue.ParentIssueID) {
 		h.notifyParentOfChildDone(r.Context(), prevIssue, issue)
 	}
@@ -8164,6 +8167,9 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			// No status change — not even → cancelled — cancels active tasks here,
 			// mirroring UpdateIssue (MUL-4465). See that handler for the rationale.
 
+			if statusChanged {
+				h.releaseWIPHeld(r.Context(), prevIssue, issue)
+			}
 			if statusChanged || prevIssue.ParentIssueID != issue.ParentIssueID || prevIssue.Stage != issue.Stage {
 				changedParents = append(changedParents, issue.ParentIssueID, prevIssue.ParentIssueID)
 			}
@@ -8319,4 +8325,16 @@ func (h *Handler) BatchDeleteIssues(w http.ResponseWriter, r *http.Request) {
 
 	slog.Info("batch delete issues", append(logger.RequestAttrs(r), "count", deleted)...)
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted, "results": results})
+}
+
+// releaseWIPHeld frees todo runs held by the workspace WIP cap when an issue
+// leaves in_progress (CHE-12093). The status write has committed; a failure is
+// logged and the next claim still admits the run, so nothing waits on it.
+func (h *Handler) releaseWIPHeld(ctx context.Context, prev, next db.Issue) {
+	if prev.Status != "in_progress" || next.Status == "in_progress" {
+		return
+	}
+	if _, err := h.TaskService.ReleaseWIPHeld(ctx, next.WorkspaceID); err != nil {
+		slog.Warn("release wip held runs failed", "workspace_id", uuidToString(next.WorkspaceID), "error", err)
+	}
 }

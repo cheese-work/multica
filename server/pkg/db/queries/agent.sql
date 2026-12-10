@@ -1203,6 +1203,13 @@ WHERE id = (
           OR atq.created_at >= now() - make_interval(secs => (atq.context->>'claim_deadline_seconds')::double precision)
       )
       AND NOT (COALESCE(atq.context, '{}'::jsonb) ? 'provider_hold')
+      -- CHE-12093: at the workspace WIP cap a run of a todo issue is not
+      -- claimable (urgent runs pass when the bypass is on). Every other entry
+      -- path is untouched.
+      AND (NOT @wip_todo_blocked::boolean
+          OR atq.issue_id IS NULL
+          OR (@wip_urgent_bypass::boolean AND atq.priority >= 4)
+          OR NOT EXISTS (SELECT 1 FROM issue wti WHERE wti.id = atq.issue_id AND wti.status = 'todo'))
       -- 0 for a normal claim; 4 (urgent) when the agent is at its cap and only
       -- the reserved urgent slot is left (CHE-5118).
       AND atq.priority >= @min_priority::int
