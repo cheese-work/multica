@@ -62,6 +62,13 @@
       "paused_parked": "Paused / Parked",
       "all": "All"
     },
+    "source": {
+      "label": "Decision source",
+      "human": "Human / CHE-584",
+      "leader": "Leader-delegated",
+      "empty": "No asks were delegated to the leader.",
+      "handled_by": "Handled by {{name}}"
+    },
     "archive": {
       "button": "Archive stale cards",
       "title": "Archive stale cards?",

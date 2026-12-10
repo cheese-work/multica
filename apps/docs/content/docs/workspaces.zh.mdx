@@ -157,6 +157,10 @@ PASS 所指 head 的 PR 仍未合并时，如果该步骤有到 `done` 的 `pr.m
 
 工作区设置 `reversible_ask_guard`（默认 `off`，可选 `warn`、`block`）针对智能体发出的、类别为 `reversible` 的普通决策请求：智能体请求人批准本可自行决定并执行的工作。`warn` 只记录日志，`block` 以 `422` 拒绝。操作、提案和批量请求不受影响。改回 `off` 即可还原，不涉及数据变更。同一设置也适用于智能体在 `blocked` 或 `need_decision` 状态的议题上，对成员评论的普通回复，这类回复无需决策请求即可向该成员提问：`warn` 只记录日志，`block` 以 `422` 拒绝。顶层评论、对智能体的回复、提及智能体或小队的评论、带 `--notify-only` 的评论和决策请求不受影响。
 
+工作区设置 `decision_process_routing`（`{"mode": "off" | "warn" | "route", "leader_agent_id": "<智能体 ID>"}`，未设置时为 `off`）把人的注意力留给 `spend`、`deploy`、`publish`、`irreversible` 和 `product_direction` 这五个类别。在 `route` 模式下，类别为 `reversible` 的普通决策请求会改为交给负责人智能体：服务器以提问智能体的名义发布一条提及负责人的议题评论，启动负责人的运行，并记录一次委派。它不会创建决策请求，因此不会有卡片或收件箱条目送到个人手中，`reversible_ask_guard` 也不再适用。响应带有 `routed: "leader"`；同一次运行中重复发送同一请求会返回同一个委派。`warn` 只记录 `route` 会做的事。负责人未设置、已归档、没有运行时或就是提问智能体本身时，以及操作、提案和批量请求、主题提问、Discovery 简报和来自私信的提问，仍走原有路径。私信顶部的待决策列表在 **人工 / CHE-584** 旁有 **已委派给负责人** 过滤器。把模式改回 `off` 即可还原，委派记录会保留。
+
+待决策请求无人回答而过期时，取消评论会写明超时处置，服务器会唤醒议题负责人和提问智能体一次。声明了 `default_if_no_reply` 的 `reversible` 请求采用该默认值；其他请求（包括上面五个类别）则安全搁置，不应用默认值。过期仍然不是答复，本身也不会执行任何操作。
+
 工作区设置 `owner_script_guard`（`off`、`warn`、`block`；未设置时为 `warn`）适用于智能体的决策请求、操作请求和 `multica decision ask` 卡片：所有者不读 shell，所以卡片要求人运行命令就是请求本身的缺陷。八条规则（R1 至 R8，规则集版本 1）读取卡片文字及其步骤：shell 代码围栏、围栏或行内代码中的命令、`human_steps` 命令、脚本附件，以及紧邻命令或紧跟在已被标记的消息之后的运行提示词（如 “run”“paste”）。`warn` 照常送达并记录命中。`block` 以 `422` 拒绝，指出命中的规则和字段，并建议改用 `multica config propose`、`multica decision propose <type>` 或申请机器人权限。`off` 不做检查。每次检查写入一条事件，即一行 `owner_script_guard` 活动记录：卡片送达时与卡片在同一事务中，被拒绝时单独提交。事件包含 ID、结果、`delivered`、`rule_hits`、命令的带密钥哈希（`cmd_hmacs`）和 `retry_of`，不含消息文本。议题时间线不显示这些行。改回 `warn` 或 `off` 即可还原，不涉及数据变更。
 
 工作区设置 `waiting_audience_guard`（默认 `off`，可选 `warn`、`block`）针对智能体在 `in_review`、`blocked` 或 `need_decision` 状态的事项上发表的评论。这类评论必须指明受众：成员提及、`notify_only`、决策评论、`ask`（下一个行动的成员）或 `no_ask`。提及智能体或小队，或回复智能体的评论，也算有受众。只读取这些类型化字段和链接，不读取评论文本。`warn` 记录一次命中并正常发布评论；`block` 记录命中并以 `422` 拒绝评论。聊天通道的运行只会警告。改回 `off` 即可还原，不涉及数据变更。

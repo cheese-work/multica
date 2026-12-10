@@ -19,8 +19,8 @@ import type { OpenDecisionScope } from "@multica/core/types";
 import { Button } from "@multica/ui/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@multica/ui/components/ui/popover";
 import { useWorkspaceId } from "@multica/core/hooks";
-import { paths, useWorkspaceSlug } from "@multica/core/paths";
-import { chatKeys, openDecisionCountsOptions, openDecisionRequestsOptions } from "@multica/core/chat/queries";
+import { issueRouteRef, paths, useWorkspaceSlug } from "@multica/core/paths";
+import { chatKeys, delegatedDecisionsOptions, openDecisionCountsOptions, openDecisionRequestsOptions } from "@multica/core/chat/queries";
 import { useT } from "../../i18n";
 import { AppLink } from "../../navigation";
 import { decisionHeadline } from "./needs-you-list";
@@ -37,12 +37,15 @@ export function OpenDecisionsBadge() {
   const qc = useQueryClient();
   const [scope, setScope] = useState<OpenDecisionScope>("active");
   const [confirming, setConfirming] = useState(false);
+  // Human / CHE-584 cards need a person; delegated asks went to the leader agent and are read-only here.
+  const [source, setSource] = useState<"human" | "leader">("human");
   const { role } = useCurrentMember(wsId);
   const canArchive = role === "owner" || role === "admin";
   // The badge always counts the active scope; the tabs only change what the popover lists.
   const { data: activeData } = useQuery(openDecisionRequestsOptions(wsId, "active"));
   const { data: listed } = useQuery(openDecisionRequestsOptions(wsId, scope));
   const { data: counts } = useQuery(openDecisionCountsOptions(wsId));
+  const { data: delegated } = useQuery({ ...delegatedDecisionsOptions(wsId), enabled: !!wsId && source === "leader" });
   const preview = useQuery({
     queryKey: [...chatKeys.openDecisions(wsId), "archive-preview"],
     queryFn: () => api.archiveStaleDecisions({ scope: "paused_parked", dryRun: true }),
@@ -79,6 +82,47 @@ export function OpenDecisionsBadge() {
       </PopoverTrigger>
       <PopoverContent align="end" className="w-80">
         <div className="text-caption font-medium text-muted-foreground">{t(($) => $.needs_you.decisions)}</div>
+        <div role="tablist" aria-label={t(($) => $.needs_you.source.label)} className="my-1 flex gap-1">
+          {(["human", "leader"] as const).map((key) => (
+            <Button
+              key={key}
+              role="tab"
+              aria-selected={source === key}
+              variant={source === key ? "secondary" : "ghost"}
+              size="xs"
+              onClick={() => setSource(key)}
+            >
+              {t(($) => $.needs_you.source[key])}
+            </Button>
+          ))}
+        </div>
+        {source === "leader" ? (
+          <ul className="flex max-h-64 flex-col overflow-y-auto" data-testid="delegated-decisions">
+            {(delegated ?? []).length === 0 && (
+              <li className="px-2 py-2 text-caption text-muted-foreground">{t(($) => $.needs_you.source.empty)}</li>
+            )}
+            {(delegated ?? []).map((item) => {
+              const issue = paths.workspace(slug).issueDetail(issueRouteRef({ id: item.issue_id, identifier: item.issue_identifier }));
+              return (
+                <li key={item.id}>
+                  <AppLink
+                    href={item.source_comment_id ? `${issue}#comment-${item.source_comment_id}` : issue}
+                    className="flex min-h-11 flex-col gap-1 rounded-md px-2 py-2 text-caption outline-none hover:bg-accent/50 focus-visible:ring-1 focus-visible:ring-ring"
+                  >
+                    <span className="flex items-center gap-2 text-muted-foreground">
+                      <span className="font-medium text-foreground">{item.issue_identifier}</span>
+                      <span className="min-w-0 flex-1 truncate">
+                        {t(($) => $.needs_you.source.handled_by, { name: item.leader_agent_name || item.leader_agent_id })}
+                      </span>
+                    </span>
+                    <span className="line-clamp-2 font-medium">{decisionHeadline(item.ask, item.issue_identifier)}</span>
+                  </AppLink>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+        <>
         <div role="tablist" className="my-1 flex gap-1">
           {(["active", "paused_parked", "all"] as const).map((key) => (
             <Button
@@ -114,7 +158,9 @@ export function OpenDecisionsBadge() {
             );
           })}
         </ul>
-        {canArchive && scope === "paused_parked" && (counts?.paused_parked ?? 0) > 0 && (
+        </>
+        )}
+        {source === "human" && canArchive && scope === "paused_parked" && (counts?.paused_parked ?? 0) > 0 && (
           <Button variant="outline" size="sm" className="mt-2 w-full" onClick={() => setConfirming(true)}>
             {t(($) => $.needs_you.archive.button)}
           </Button>
