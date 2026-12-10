@@ -360,7 +360,8 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 	}
 	stepHandler := issueworkflow.StepAssignee{Type: assigneeType, ID: assigneeID}
 	assignee, overridden, kept := issueworkflow.ResolveStepAssignee(stepHandler, caller.handoffAssignee, sticky)
-	if guard != nil && kept && !overridden && entering == statusAgentReview && assignee.Type == issueworkflow.HandlerAgent {
+	stickyFinal := sticky != nil && caller.handoffAssignee == nil
+	if guard != nil && stickyFinal && entering == statusAgentReview && assignee.Type == issueworkflow.HandlerAgent {
 		// A sticky reviewer is the final automatic pick, so the breaker route applies to it too.
 		final, exhausted, err := h.failoverReviewerFinal(ctx, q, prev.WorkspaceID, prev.Title, prev.ParentIssueID, guard, assignee.ID)
 		if err != nil {

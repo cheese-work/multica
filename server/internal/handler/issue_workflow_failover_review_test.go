@@ -139,3 +139,47 @@ func TestWorkflowFailoverReviewerHandlerlessBlockedStepParks(t *testing.T) {
 		t.Fatalf("tasks = %d, want 0", n)
 	}
 }
+
+func seedStickyReviewer(t *testing.T, issueID, agentID string) {
+	t.Helper()
+	dbfx.Exec(t, `INSERT INTO issue_step_assignee (issue_id, status_key, workspace_id, assignee_type, assignee_id, set_by_type, set_by_id)
+		VALUES ($1, $2, $3, 'agent', $4, 'member', $5)`, issueID, statusAgentReview, testWorkspaceID, agentID, testUserID)
+}
+
+func TestWorkflowFailoverReviewerStickyReroutesToHealthyRouteMember(t *testing.T) {
+	c := newFailoverReviewCase(t, true, nil)
+	seedProviderBreaker(t, "openai", "open")
+	issueID := c.issue(t, "fix(router): sticky reroute", c.anthropicAuthor)
+	seedStickyReviewer(t, issueID, c.openaiRev)
+	updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
+	if status, _, id := issueStatusAndAssignee(t, issueID); status != statusAgentReview || id != c.googleRev {
+		t.Fatalf("got (%s,%s), want agent_review google reviewer", status, id)
+	}
+}
+
+func TestWorkflowFailoverReviewerStickyExhaustedParksBlocked(t *testing.T) {
+	c := newFailoverReviewCase(t, true, nil)
+	seedProviderBreaker(t, "openai", "open")
+	seedProviderBreaker(t, "google", "open")
+	issueID := c.issue(t, "fix(router): sticky exhausted", c.anthropicAuthor)
+	seedStickyReviewer(t, issueID, c.openaiRev)
+	updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
+	if status, _, _ := issueStatusAndAssignee(t, issueID); status != "blocked" {
+		t.Fatalf("status = %q, want blocked", status)
+	}
+	if failoverTypedActivities(t, issueID) != 1 || failoverActiveTasks(t, issueID) != 0 {
+		t.Fatal("want one typed activity and no active task")
+	}
+}
+
+func TestWorkflowFailoverReviewerExplicitOverrideIsNotRerouted(t *testing.T) {
+	c := newFailoverReviewCase(t, true, nil)
+	seedProviderBreaker(t, "openai", "open")
+	issueID := c.issue(t, "fix(router): explicit override", c.anthropicAuthor)
+	updateIssueForTest(t, issueID, map[string]any{
+		"status": statusAgentReview, "assignee_type": "agent", "assignee_id": c.openaiRev,
+	}).Want(http.StatusOK)
+	if status, _, id := issueStatusAndAssignee(t, issueID); status != statusAgentReview || id != c.openaiRev {
+		t.Fatalf("got (%s,%s), want explicit openai reviewer kept", status, id)
+	}
+}
