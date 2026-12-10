@@ -1372,22 +1372,17 @@ func (q *Queries) GetWakeupDecisionRequest(ctx context.Context, arg GetWakeupDec
 }
 
 const listDueWakeups = `-- name: ListDueWakeups :many
-WITH candidates AS (
- SELECT id FROM issue_wakeup WHERE enabled AND kind<>'event' AND next_fire_at<=now()
- UNION
- SELECT id FROM issue_wakeup WHERE enabled AND expires_at<=now()
- UNION
- SELECT id FROM issue_wakeup WHERE enabled AND condition IS NOT NULL AND next_fire_at<=now()
- UNION
- -- Rate-paused PR rules recover by the clock, on any issue PR dispatch accepts
- -- (everything but the closed category; see systemWakeupIssueActive).
- SELECT w.id FROM issue_wakeup w JOIN issue i ON i.id=w.issue_id AND i.workspace_id=w.workspace_id
- WHERE NOT w.enabled AND w.paused_reason='rate' AND w.system_rule IN ('pr_merged','pr_checks_failed','pr_needs_attention','pr_checks_passed','pr_dequeued')
+WITH rate_paused AS MATERIALIZED (
+ SELECT r.id FROM issue_wakeup r JOIN issue i ON i.id=r.issue_id AND i.workspace_id=r.workspace_id
+ WHERE NOT r.enabled AND r.paused_reason='rate' AND r.system_rule IN ('pr_merged','pr_checks_failed','pr_needs_attention','pr_checks_passed','pr_dequeued')
   AND i.status<>'cancelled'
   AND NOT EXISTS(SELECT 1 FROM issue_status s WHERE s.workspace_id=i.workspace_id AND s.key=i.status AND s.category='closed')
 )
-SELECT w.id, w.workspace_id, w.issue_id, w.agent_id, w.created_by, w.source_task_id, w.parent_comment_id, w.instruction, w.kind, w.mode, w.event_types, w.filter_agent_id, w.filter_task_id, w.interval_seconds, w.cron_expression, w.timezone, w.next_fire_at, w.enabled, w.disabled_at, w.revision, w.last_task_id, w.last_error, w.created_at, w.updated_at, w.filter_actor_type, w.filter_actor_id, w.expires_at, w.expiry_seconds, w.on_timeout, w.timed_out_at, w.system_rule, w.customized_at, w.condition, w.condition_state, w.max_fires, w.fire_count, w.paused_reason, w.default_rule_key, w.default_scope_kind, w.default_scope_id, w.config_fingerprint, w.capacity_reason, w.aggregate_blocked_scope_kind, w.aggregate_blocked_scope_id, w.aggregate_retry_at, w.content_revision, w.workflow_step, w.purpose, w.decision_request_id, w.followup_instance_id, w.watch_inputs FROM candidates c JOIN issue_wakeup w ON w.id=c.id
-WHERE ($1::uuid[] IS NULL OR w.workspace_id = ANY($1::uuid[]))
+SELECT w.id, w.workspace_id, w.issue_id, w.agent_id, w.created_by, w.source_task_id, w.parent_comment_id, w.instruction, w.kind, w.mode, w.event_types, w.filter_agent_id, w.filter_task_id, w.interval_seconds, w.cron_expression, w.timezone, w.next_fire_at, w.enabled, w.disabled_at, w.revision, w.last_task_id, w.last_error, w.created_at, w.updated_at, w.filter_actor_type, w.filter_actor_id, w.expires_at, w.expiry_seconds, w.on_timeout, w.timed_out_at, w.system_rule, w.customized_at, w.condition, w.condition_state, w.max_fires, w.fire_count, w.paused_reason, w.default_rule_key, w.default_scope_kind, w.default_scope_id, w.config_fingerprint, w.capacity_reason, w.aggregate_blocked_scope_kind, w.aggregate_blocked_scope_id, w.aggregate_retry_at, w.content_revision, w.workflow_step, w.purpose, w.decision_request_id, w.followup_instance_id, w.watch_inputs FROM issue_wakeup w
+WHERE ((w.enabled AND w.next_fire_at<=now() AND (w.kind<>'event' OR w.condition IS NOT NULL))
+    OR (w.enabled AND w.expires_at<=now())
+    OR (NOT w.enabled AND w.paused_reason='rate' AND w.id IN (SELECT id FROM rate_paused)))
+  AND ($1::uuid[] IS NULL OR w.workspace_id = ANY($1::uuid[]))
   AND NOT (w.id = ANY($2::uuid[]))
   -- An instance a full aggregate counter delayed waits for its retry time.
   AND (w.aggregate_retry_at IS NULL OR w.aggregate_retry_at<=now())
@@ -1412,6 +1407,18 @@ type ListDueWakeupsParams struct {
 
 // Scheduler lane 2: schedules, deadlines and condition checks that are due.
 // Rules already visited in this pass are skipped.
+// Shape (CHE-12116): one issue_wakeup scan whose OR arms each match a partial
+// index (issue_wakeup_due_idx, issue_wakeup_expiry_idx,
+// idx_issue_wakeup_paused_reason), so the planner reads the due rows once in a
+// BitmapOr and filters them in place. A UNION of ids joined back to
+// issue_wakeup re-read every candidate through issue_wakeup_id_idx and
+// scanned the due index twice. The arms need no UNION: the rate arm is NOT
+// enabled, the others are enabled.
+// Rate-paused PR rules recover by the clock, on any issue PR dispatch accepts
+// (everything but the closed category; see systemWakeupIssueActive). They are
+// few, so rate_paused resolves their issue check once from
+// idx_issue_wakeup_paused_reason and the scan probes its hash. A correlated
+// issue probe in the OR arm is costed for every scanned row.
 // CHE-5252: a due one-shot (kind 'at') goes first. Every dispatch re-stamps
 // updated_at, so a fresh one-shot sorted behind all older recurring rules and
 // waited out whole passes of them.

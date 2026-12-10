@@ -17,6 +17,11 @@ Dependency direction is `views -> core + ui` (`core` and `ui` stay independent);
 - Keep `apps/docs/content/docs/developers/conventions*.mdx` (all locales) in sync when changing package boundaries.
 - Pre-workspace routes use a single word or `/{noun}/{verb}` (no hyphenated root paths). When changing reserved slugs, update `server/internal/handler/reserved_slugs.json`, run `pnpm generate:reserved-slugs`, and commit `packages/core/paths/reserved-slugs.ts`.
 
+## Fork Product Rules
+
+- **Web GUI parity first (CHE-11980):** A PR that adds or changes a user-facing setting, routing control, preset, slash command, or execution state must include its Web GUI surface or link an already-open or stacked GUI sibling PR. CLI/API-only PRs fail review.
+- **Clean-instance defaults:** Never hardcode workspace-specific agent names, UUIDs, hostnames, or private setup assumptions in product code, migrations, presets, or docs. Features must work out of the box on a freshly deployed fork instance.
+
 ## Settings-first features
 
 The fork ships capability; Cheese Work configuration stays outside fork runtime code. Before you design a change, run three tests (`F0 Boundary` in the multica-dotfiles fork checklist): (1) identity: if it names a person, agent, host, lab, language or issue of one workspace, it is configuration; (2) second workspace: if a fresh Solo workspace would not turn it on, it is a plugin or guard rule, default off; (3) primitive: if a settings value, guard policy, workflow step text, wakeup rule or skill can express it, it is configuration and needs no fork PR. Only a change that passes all three goes into fork core, with a neutral default.

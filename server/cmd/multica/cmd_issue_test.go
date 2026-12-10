@@ -8156,13 +8156,17 @@ func TestRunIssueCommentAddSendsSupersedes(t *testing.T) {
 	}
 }
 
-// --no-start starts no run, including a workflow step handler's run (CHE-4964).
-// The help must not promise an exception.
-func TestNoStartHelpHasNoHandoffException(t *testing.T) {
-	for name, cmd := range map[string]*cobra.Command{"status": issueStatusCmd, "update": issueUpdateCmd} {
+// --no-start starts no run, including a workflow step handler's run
+// (CHE-4964), except when a run working the issue hands it to another agent's
+// step (CHE-12090). The help states both, so an author does not expect the
+// flag to hold back its reviewer.
+func TestNoStartHelpStatesTheHandoffRule(t *testing.T) {
+	for name, cmd := range map[string]*cobra.Command{"status": issueStatusCmd, "update": issueUpdateCmd, "route": issueRouteCmd} {
 		usage := cmd.Flags().Lookup("no-start").Usage
-		if strings.Contains(usage, "Exception") {
-			t.Errorf("issue %s --no-start help = %q, want no handoff exception", name, usage)
+		for _, want := range []string{"including a workflow step handler's run", "still starts that agent's run"} {
+			if !strings.Contains(usage, want) {
+				t.Errorf("issue %s --no-start help = %q, want it to say %q", name, usage, want)
+			}
 		}
 	}
 }

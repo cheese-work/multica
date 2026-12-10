@@ -83,6 +83,10 @@ the user has not asked for a specific mutation, propose it instead of making it.
 normally enqueue a run. When the work is already underway and the write merely
 records ownership or progress, pass `--no-start` on EVERY command in that flow —
 suppressing the assignment alone does not suppress a later status update.
+Handing your issue to the next workflow step (for example `agent_review`) is
+not recording: that move is the handler's request, so leave `--no-start` off.
+From a run on the same issue, a handoff to another agent starts that agent's
+run even with the flag.
 
 **Status keys identify workflow states; categories describe lifecycle only.**
 Custom statuses do not inherit built-in automation behavior. For status side
