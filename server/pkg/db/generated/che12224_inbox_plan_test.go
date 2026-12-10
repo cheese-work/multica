@@ -545,16 +545,17 @@ func TestCHE12224CountUnreadInboxByWorkspaceOracleAndPlan(t *testing.T) {
 		}
 	}
 
-	// Negative control: legacy SQL scans all 1,000+ active inbox_item and issue rows.
+	// Negative control: legacy SQL scans all 1,000+ active inbox_item rows (PG may
+	// resolve the correlated private_project check via Nested Loop on issue or Hash/Memoize).
 	legacyStats, _, err := runInboxExplainPreparedWithMode(ctx, tx, "auto", "che12224_byws_legacy", legacyCountUnreadInboxByWorkspaceSQL, usrUUID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("legacy CountUnreadInboxByWorkspace control: inboxRows=%.0f issueRows=%.0f totalRows=%.0f buffers=%d execMs=%.2f",
 		legacyStats.relationRows["inbox_item"], legacyStats.relationRows["issue"], legacyStats.rowsExamined, legacyStats.buffers, legacyStats.executionMs)
-	if legacyStats.relationRows["inbox_item"] < 900 || legacyStats.relationRows["issue"] < 900 {
-		t.Fatalf("legacy control did not scan all active rows: inbox=%.0f issue=%.0f",
-			legacyStats.relationRows["inbox_item"], legacyStats.relationRows["issue"])
+	if legacyStats.relationRows["inbox_item"] < 900 || legacyStats.rowsExamined < 5000 {
+		t.Fatalf("legacy control did not scan all active rows: inbox=%.0f total=%.0f",
+			legacyStats.relationRows["inbox_item"], legacyStats.rowsExamined)
 	}
 }
 
