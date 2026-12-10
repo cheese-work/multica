@@ -17,7 +17,7 @@ import (
 
 func supersedeCand(id byte, state string, createdHoursAgo int) supersedeCandidate {
 	return supersedeCandidate{
-		ID: pgtype.UUID{Bytes: [16]byte{id}, Valid: true}, State: state, LinkKind: "closing",
+		ID: pgtype.UUID{Bytes: [16]byte{id}, Valid: true}, State: state, LinkKind: "closing", Branch: "agent/e/che-1-abc",
 		CreatedAt: time.Now().Add(-time.Duration(createdHoursAgo) * time.Hour),
 		RepoOwner: "acme", RepoName: "widget", Number: int32(id),
 	}
@@ -76,6 +76,13 @@ func TestSupersededDrafts(t *testing.T) {
 			t.Fatalf("reference winner closed drafts: %v", ids(got))
 		}
 	})
+	t.Run("a person's draft is preserved", func(t *testing.T) {
+		human := older
+		human.Branch = "feature/my-work"
+		if got := supersededDrafts(newer, []supersedeCandidate{human}); len(got) != 0 {
+			t.Fatalf("human draft closed: %v", ids(got))
+		}
+	})
 	t.Run("a draft in another repository is left alone", func(t *testing.T) {
 		other := older
 		other.RepoName = "gadget"
@@ -87,7 +94,8 @@ func TestSupersededDrafts(t *testing.T) {
 
 func advanceRow(id byte, state, head string, createdHoursAgo int) db.ListPullRequestsByIssueRow {
 	return db.ListPullRequestsByIssueRow{
-		ID: pgtype.UUID{Bytes: [16]byte{id}, Valid: true}, State: state, HeadSha: head,
+		ID: pgtype.UUID{Bytes: [16]byte{id}, Valid: true}, State: state, HeadSha: head, LinkKind: "closing",
+		RepoOwner: "acme", RepoName: "widget", Branch: pgtype.Text{String: "agent/e/che-1-abc", Valid: true},
 		PrCreatedAt: pgtype.Timestamptz{Time: time.Now().Add(-time.Duration(createdHoursAgo) * time.Hour), Valid: true},
 	}
 }
@@ -99,6 +107,22 @@ func TestOpenPRsAfterSuperseded(t *testing.T) {
 		}, "new")
 		if len(got) != 1 || got[0].HeadSha != "new" {
 			t.Fatalf("got %+v, want only the signed head", got)
+		}
+	})
+	t.Run("a draft in another repository still blocks", func(t *testing.T) {
+		other := advanceRow(1, "draft", "old", 20)
+		other.RepoName = "gadget"
+		got := openPRsAfterSuperseded([]db.ListPullRequestsByIssueRow{other, advanceRow(2, "draft", "new", 2)}, "new")
+		if len(got) != 2 {
+			t.Fatalf("got %d PRs, want 2", len(got))
+		}
+	})
+	t.Run("a person's draft still blocks", func(t *testing.T) {
+		human := advanceRow(1, "draft", "old", 20)
+		human.Branch = pgtype.Text{String: "feature/x", Valid: true}
+		got := openPRsAfterSuperseded([]db.ListPullRequestsByIssueRow{human, advanceRow(2, "draft", "new", 2)}, "new")
+		if len(got) != 2 {
+			t.Fatalf("got %d PRs, want 2", len(got))
 		}
 	})
 	t.Run("a non-draft open PR on another head still blocks", func(t *testing.T) {

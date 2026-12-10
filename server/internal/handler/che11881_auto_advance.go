@@ -362,12 +362,12 @@ func (h *Handler) isCIBlockedOnly(ctx context.Context, issue db.Issue) bool {
 
 // openPRsAfterSuperseded returns the open or draft PRs that still count when an
 // issue advances on headSHA. When exactly one open PR carries the head the
-// verdict signed, an older draft on another head is a superseded duplicate: it
-// is left out, so a dirty or failing leftover cannot hold a passed issue back.
-// An open PR that is not a draft always counts.
+// verdict signed, the drafts it supersedes (same rule as the cleanup: agent
+// drafts in the same repository with closing links, created earlier) are left
+// out, so a leftover duplicate cannot stop a passed issue. Any other open PR,
+// including a draft in another repository, still counts.
 func openPRsAfterSuperseded(rows []db.ListPullRequestsByIssueRow, headSHA string) []db.ListPullRequestsByIssueRow {
-	var opened []db.ListPullRequestsByIssueRow
-	var signed []db.ListPullRequestsByIssueRow
+	var opened, signed []db.ListPullRequestsByIssueRow
 	for _, row := range rows {
 		if row.State != "open" && row.State != "draft" {
 			continue
@@ -380,12 +380,19 @@ func openPRsAfterSuperseded(rows []db.ListPullRequestsByIssueRow, headSHA string
 	if len(signed) != 1 {
 		return opened
 	}
-	kept := opened[:0:0]
+	candidates := make([]supersedeCandidate, 0, len(opened))
 	for _, row := range opened {
-		if row.ID != signed[0].ID && row.State == "draft" && row.PrCreatedAt.Time.Before(signed[0].PrCreatedAt.Time) {
-			continue
+		candidates = append(candidates, supersedeCandidateFromRow(row))
+	}
+	dropped := map[pgtype.UUID]bool{}
+	for _, c := range supersededDrafts(supersedeCandidateFromRow(signed[0]), candidates) {
+		dropped[c.ID] = true
+	}
+	kept := make([]db.ListPullRequestsByIssueRow, 0, len(opened))
+	for _, row := range opened {
+		if !dropped[row.ID] {
+			kept = append(kept, row)
 		}
-		kept = append(kept, row)
 	}
 	return kept
 }

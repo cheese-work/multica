@@ -708,6 +708,11 @@ func (h *Handler) LinkIssuePullRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.attemptOwedAfterLink(r.Context(), issue.WorkspaceID, owed)
+	if pr.github && rows > 0 {
+		if row, err := h.Queries.GetGitHubPullRequestByID(r.Context(), pr.ID); err == nil {
+			h.closeSupersededDraftPRs(r.Context(), row, []pgtype.UUID{issue.ID})
+		}
+	}
 	h.publishIssuePullRequestsChanged(workspaceID, issue.ID)
 	h.ListPullRequestsForIssue(w, r)
 }
