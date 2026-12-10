@@ -49,6 +49,18 @@ test("issue run rows render host, runtime, model, reasoning and preset provenanc
     await expect(strip).toContainText("prov-model-x");
     await expect(strip).toContainText("preset: default");
     await page.screenshot({ path: "test-results/run-provenance.png" });
+
+    // Live refresh: realtime events carry identifiers only, so a new run must
+    // appear (with provenance) through the client's access-controlled refetch,
+    // with no page reload.
+    const before = await page.getByTestId("run-provenance").count();
+    const refetch = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith(`/issues/${issue.id}/task-runs`));
+    await api.updateIssue(issue.id, { assignee_type: "agent", assignee_id: agentId });
+    const live = await (await refetch).json();
+    expect(live.length).toBeGreaterThan(before);
+    expect(live.every((r: { provenance?: { runtime_name?: string } }) => r.provenance?.runtime_name === "Provenance runtime")).toBe(true);
+    await expect.poll(() => page.getByTestId("run-provenance").count()).toBeGreaterThan(before);
+    await page.screenshot({ path: "test-results/run-provenance-live.png" });
   } finally {
     await api.cleanup();
     if (agentId) await db.query("DELETE FROM agent_task_queue WHERE agent_id=$1", [agentId]);

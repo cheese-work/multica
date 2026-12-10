@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -176,5 +177,56 @@ func TestActiveTaskForIssueExposesProvenance(t *testing.T) {
 		*out.Tasks[0].Provenance.Model != "claude-sonnet-5-5" || *out.Tasks[0].Provenance.ThinkingLevel != "high" ||
 		out.Tasks[0].Provenance.PresetName != "default" {
 		t.Fatalf("active task provenance: %s", body)
+	}
+}
+
+// TestProvenanceWithheldFromRestrictedReaders: live events carry identifiers
+// only and clients refetch the reads. This pins that the refetch itself
+// withholds provenance for a run in a private project the reader cannot see,
+// while a member who can see the project still gets it.
+func TestProvenanceWithheldFromRestrictedReaders(t *testing.T) {
+	f := newPrivateProjectFixture(t)
+	agentID := seededHandlerTestAgent(t)
+	autopilotID := dbfx.Insert(t, "autopilot", testutil.Cols{
+		"workspace_id":    testWorkspaceID,
+		"title":           f.marker + " provenance autopilot",
+		"assignee_id":     agentID,
+		"execution_mode":  "run_only",
+		"project_id":      f.projectID,
+		"created_by_type": "member",
+		"created_by_id":   f.insider,
+	})
+	runID := dbfx.Insert(t, "autopilot_run", testutil.Cols{"autopilot_id": autopilotID, "source": "manual", "status": "running"})
+	taskID := dbfx.Task(t, agentID, testutil.Cols{
+		"runtime_id": testRuntimeID, "autopilot_run_id": runID,
+		"claimed_model": "secret-model-" + f.marker, "claimed_thinking_level": "high",
+	})
+
+	read := func(userID string) (raw string, task AgentTaskResponse) {
+		req := withURLParam(asUser(newRequest(http.MethodGet, "/api/agents/"+agentID+"/tasks", nil), userID), "id", agentID)
+		body := testutil.Call(t, testHandler.ListAgentTasks, req).Want(http.StatusOK).Body.Bytes()
+		var tasks []AgentTaskResponse
+		if err := json.Unmarshal(body, &tasks); err != nil {
+			t.Fatal(err)
+		}
+		for _, tk := range tasks {
+			if tk.ID == taskID {
+				return string(body), tk
+			}
+		}
+		t.Fatalf("run %s missing from %s's history", taskID, userID)
+		return
+	}
+
+	raw, hidden := read(f.outsider)
+	if !hidden.Restricted || hidden.Provenance != nil {
+		t.Errorf("outsider: restricted=%v provenance=%v, want restricted with none", hidden.Restricted, hidden.Provenance)
+	}
+	if strings.Contains(raw, "secret-model-"+f.marker) {
+		t.Errorf("outsider response leaks the claimed model: %s", raw)
+	}
+	if _, visible := read(f.insider); visible.Restricted || visible.Provenance == nil ||
+		visible.Provenance.Model == nil || *visible.Provenance.Model != "secret-model-"+f.marker {
+		t.Errorf("insider provenance = %+v, want the claimed model", visible.Provenance)
 	}
 }
