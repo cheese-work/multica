@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/multica-ai/multica/server/internal/decisiontx"
 	"github.com/multica-ai/multica/server/internal/designguard"
-	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -89,10 +88,12 @@ func (h *Handler) guardDesignCard(w http.ResponseWriter, r *http.Request, issue 
 		}
 		input.Options = append(input.Options, guarded)
 	}
+	lab, extraLab := independenceLabs(workspace.Settings)
 	deps := designguard.ValidateDeps{
 		Verdicts: designVerdicts{queries: h.Queries},
 		Independence: designguard.Deps{
-			Lab: service.ReviewValuesFromSettings(workspace.Settings).AgentValue,
+			Lab:      lab,
+			ExtraLab: extraLab,
 			Tasks: func(ctx context.Context, ids []string) ([]designguard.Task, error) {
 				return h.designTaskRows(ctx, ids)
 			},

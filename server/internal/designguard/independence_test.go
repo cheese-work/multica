@@ -89,3 +89,34 @@ func TestCheckIndependenceLookupError(t *testing.T) {
 		t.Fatalf("lookup error swallowed, got code %q", got)
 	}
 }
+
+// ExtraLab keeps the provider lab independent when Lab groups agents by a
+// custom value: two anthropic agents on different teams are still same-lab.
+func TestCheckIndependenceExtraLab(t *testing.T) {
+	teams := map[string]string{"claude/sonnet": "team-1", "claude/opus": "team-2", "codex/gpt": "team-2", "gemini/pro": "team-3"}
+	d := fakeDeps()
+	d.Lab = func(p, m string) string { return teams[p+"/"+m] }
+	cases := []struct {
+		name     string
+		extra    func(p, m string) string
+		view     View
+		reviewer Reviewer
+		want     string
+	}{
+		{"different teams, same provider lab, without ExtraLab", nil, complete(agent("A", "ta")), Reviewer{"A2", "ta2"}, ""},
+		{"different teams, same provider lab", fakeDeps().Lab, complete(agent("A", "ta")), Reviewer{"A2", "ta2"}, CodeSameLab},
+		{"same team, different provider lab", fakeDeps().Lab, complete(agent("A2", "ta2")), Reviewer{"B", "tb"}, CodeSameLab},
+		{"different team and provider lab", fakeDeps().Lab, complete(agent("A", "ta")), Reviewer{"S", "ts"}, ""},
+		{"author unknown to the extra lens", func(p, m string) string { return "" }, complete(agent("A", "ta")), Reviewer{"S", "ts"}, CodeAuthorLabUnknown},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d := d
+			d.ExtraLab = c.extra
+			got, err := CheckIndependence(context.Background(), c.view, c.reviewer, "B", d)
+			if err != nil || got != c.want {
+				t.Fatalf("got %q, %v; want %q", got, err, c.want)
+			}
+		})
+	}
+}

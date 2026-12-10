@@ -35,9 +35,13 @@ type Task struct{ ID, AgentID, Provider, Model string }
 
 // Deps are the lookups CheckIndependence needs. Tasks returns the rows it
 // knows among ids; Lab maps an exact provider and model to a lab, or "".
+// ExtraLab, when set, is a second lens held to the same rules A2, A4 and A5:
+// a configured Lab may group agents by a custom value, and ExtraLab keeps the
+// provider lab (RGS-1) independent as well.
 type Deps struct {
-	Tasks func(ctx context.Context, ids []string) ([]Task, error)
-	Lab   func(provider, model string) string
+	Tasks    func(ctx context.Context, ids []string) ([]Task, error)
+	Lab      func(provider, model string) string
+	ExtraLab func(provider, model string) string
 }
 
 // CheckIndependence returns "" when the reviewer is independent of every
@@ -81,15 +85,22 @@ func CheckIndependence(ctx context.Context, view View, reviewer Reviewer, asker 
 			return CodeAuthorUnknown, nil
 		}
 	}
+	lenses := []func(provider, model string) string{deps.Lab}
+	if deps.ExtraLab != nil {
+		lenses = append(lenses, deps.ExtraLab)
+	}
 	// A2: each author lab is known. Labs come from Multica's task rows only.
-	authorLabs := map[string]bool{}
-	for _, a := range authors {
-		t := byID[a.TaskID]
-		lab := deps.Lab(t.Provider, t.Model)
-		if lab == "" {
-			return CodeAuthorLabUnknown, nil
+	authorLabs := make([]map[string]bool, len(lenses))
+	for i, labOf := range lenses {
+		authorLabs[i] = map[string]bool{}
+		for _, a := range authors {
+			t := byID[a.TaskID]
+			lab := labOf(t.Provider, t.Model)
+			if lab == "" {
+				return CodeAuthorLabUnknown, nil
+			}
+			authorLabs[i][lab] = true
 		}
-		authorLabs[lab] = true
 	}
 	// A3: the reviewer is not an author.
 	for _, a := range authors {
@@ -102,13 +113,17 @@ func CheckIndependence(ctx context.Context, view View, reviewer Reviewer, asker 
 	if reviewer.TaskID == "" || !found || rt.AgentID != reviewer.AgentID {
 		return CodeReviewerLabUnknown, nil
 	}
-	lab := deps.Lab(rt.Provider, rt.Model)
-	if lab == "" {
-		return CodeReviewerLabUnknown, nil
+	reviewerLabs := make([]string, len(lenses))
+	for i, labOf := range lenses {
+		if reviewerLabs[i] = labOf(rt.Provider, rt.Model); reviewerLabs[i] == "" {
+			return CodeReviewerLabUnknown, nil
+		}
 	}
 	// A5: the reviewer's lab differs from every author lab.
-	if authorLabs[lab] {
-		return CodeSameLab, nil
+	for i, lab := range reviewerLabs {
+		if authorLabs[i][lab] {
+			return CodeSameLab, nil
+		}
 	}
 	// A6: card time only.
 	if asker != "" && asker == reviewer.AgentID {

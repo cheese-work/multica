@@ -281,6 +281,19 @@ func (h *Handler) guardChangesVerdict(ctx context.Context, q *db.Queries, prev d
 	return nil
 }
 
+// independenceLabs are the lab lookups of designguard's independence rules for
+// one workspace: the values reviewer routing uses (the review_independence
+// setting, else service.LabOf), and, when the setting groups agents by a custom
+// value, the provider lab as a second lens, so RGS-1 never depends on a
+// configured grouping alone (CHE-12119).
+func independenceLabs(settings []byte) (lab, extra func(provider, model string) string) {
+	values := service.ReviewValuesFromSettings(settings)
+	if !values.Configured() {
+		return values.AgentValue, nil
+	}
+	return values.AgentValue, func(provider, model string) string { return service.LabOf(model, provider) }
+}
+
 // guardReviewerIndependence refuses a PASS from a step with a reviewer handler
 // unless the reviewer's run passes designguard A1 to A5 against every author
 // of the issue (CHE-7658 step 14). Authors come from the workflow_role
@@ -298,8 +311,8 @@ func (h *Handler) guardReviewerIndependence(ctx context.Context, q *db.Queries, 
 	if err != nil {
 		return err
 	}
-	values := service.ReviewValuesFromSettings(ws.Settings)
-	authors, err := service.IssueAuthors(ctx, q, prev.ID, values.AgentValue)
+	lab, extra := independenceLabs(ws.Settings)
+	authors, err := service.IssueAuthors(ctx, q, prev.ID, lab)
 	if err != nil {
 		return err
 	}
@@ -346,8 +359,9 @@ func (h *Handler) guardReviewerIndependence(ctx context.Context, q *db.Queries, 
 	}
 	tasks = append(tasks, designguard.Task{ID: reviewer.TaskID, AgentID: reviewer.AgentID, Provider: provider, Model: run.AppliedModel.String})
 	code, err := designguard.CheckIndependence(ctx, view, reviewer, "", designguard.Deps{
-		Tasks: func(context.Context, []string) ([]designguard.Task, error) { return tasks, nil },
-		Lab:   values.AgentValue,
+		Tasks:    func(context.Context, []string) ([]designguard.Task, error) { return tasks, nil },
+		Lab:      lab,
+		ExtraLab: extra,
 	})
 	if err != nil {
 		return err

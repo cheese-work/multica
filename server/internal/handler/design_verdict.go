@@ -121,6 +121,7 @@ func (h *Handler) RecordDesignVerdict(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reviewer := designguard.Reviewer{AgentID: uuidToString(agentID), TaskID: uuidToString(taskID)}
+	lab, extraLab := independenceLabs(workspace.Settings)
 
 	if body.Verdict == "PASS" {
 		attestation := designguard.Attestation{CanvasID: view.CanvasID, PageID: view.PageID, PageIssueID: view.PageIssueID, Complete: view.Complete, Current: view.Current}
@@ -132,8 +133,9 @@ func (h *Handler) RecordDesignVerdict(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		code, err := designguard.CheckIndependence(ctx, independenceView(view), reviewer, "", designguard.Deps{
-			Tasks: func(context.Context, []string) ([]designguard.Task, error) { return rows, nil },
-			Lab:   voteLab,
+			Tasks:    func(context.Context, []string) ([]designguard.Task, error) { return rows, nil },
+			Lab:      lab,
+			ExtraLab: extraLab,
 		})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to check reviewer independence")
@@ -161,8 +163,8 @@ func (h *Handler) RecordDesignVerdict(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if t, found := byID[*a.TaskID]; found {
-			if lab := voteLab(t.Provider, t.Model); lab != "" && !slices.Contains(authorLabs, lab) {
-				authorLabs = append(authorLabs, lab)
+			if l := lab(t.Provider, t.Model); l != "" && !slices.Contains(authorLabs, l) {
+				authorLabs = append(authorLabs, l)
 			}
 		}
 	}

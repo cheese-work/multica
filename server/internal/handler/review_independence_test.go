@@ -213,3 +213,19 @@ func TestReviewIndependence_VerdictUsesTheReviewIndependenceSetting(t *testing.T
 	i.review(t, i.crossLabID, i.codexRuntime, "gpt-6.1-terra", "head-setting")
 	i.wantRefused(t, i.verdict(t, "in_review"), designguard.CodeSameLab)
 }
+
+// A configured grouping cannot split one provider lab: with the setting putting
+// two Anthropic models on different values, an Anthropic reviewer is still
+// refused as same-lab (RGS-1).
+func TestReviewIndependence_GroupingCannotSplitAProviderLab(t *testing.T) {
+	i := newUnregisteredIndependence(t)
+	var original string
+	dbfx.QueryRow(t, `SELECT settings::text FROM workspace WHERE id = $1`, testWorkspaceID).Scan(&original)
+	t.Cleanup(func() {
+		dbfx.Exec(t, `UPDATE workspace SET settings = $2::jsonb WHERE id = $1`, testWorkspaceID, original)
+	})
+	setting := `{"attribute":"team","rule":"reviewer_value_not_in_author_values","agent_values":{"claude/*":"team-a","claude/claude-other":"team-b","codex/*":"team-c"}}`
+	dbfx.Exec(t, `UPDATE workspace SET settings = settings || jsonb_build_object('review_independence', $2::jsonb) WHERE id = $1`, testWorkspaceID, setting)
+	i.review(t, i.sameLabID, i.claudeRuntime, "claude-other", "head-split")
+	i.wantRefused(t, i.verdict(t, "in_review"), designguard.CodeSameLab)
+}

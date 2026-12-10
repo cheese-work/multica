@@ -289,8 +289,7 @@ func TestDesignVerdict_RefusalMatrix(t *testing.T) {
 		code     string
 		design   *string        // issue Design url; nil keeps the default
 		view     map[string]any // attestation view changes
-		reviewer string         // "cross" (default), "author", "same"
-		model    string         // reviewer claimed model; "" keeps the lab's
+		reviewer string         // "cross" (default), "author", "same", "unplaced"
 	}
 	str := func(s string) *string { return &s }
 	cases := map[string]refusal{
@@ -309,7 +308,7 @@ func TestDesignVerdict_RefusalMatrix(t *testing.T) {
 		"A1 task Multica does not know": {code: designguard.CodeAuthorUnknown, view: map[string]any{"authors": []map[string]any{{"kind": "agent", "agentId": "00000000-0000-0000-0000-0000000000aa", "taskId": "00000000-0000-0000-0000-0000000000bb"}}}},
 		"A3 reviewer is an author":      {code: designguard.CodeSelfReview, reviewer: "author"},
 		"A5 reviewer of the author lab": {code: designguard.CodeSameLab, reviewer: "same"},
-		"A4 reviewer lab unlisted":      {code: designguard.CodeReviewerLabUnknown, model: "unlisted-model"},
+		"A4 reviewer lab unplaceable":   {code: designguard.CodeReviewerLabUnknown, reviewer: "unplaced"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -324,9 +323,11 @@ func TestDesignVerdict_RefusalMatrix(t *testing.T) {
 				agent, runtime, model = f.authorID, f.claudeRuntime, "claude-test"
 			case "same":
 				agent, runtime, model = f.sameLabID, f.claudeRuntime, "claude-test"
-			}
-			if c.model != "" {
-				model = c.model
+			case "unplaced":
+				// A provider and model that no lab resolver can place.
+				runtime, model = dbfx.Runtime(t, "che12119-hermes-"+safeTestName(t), testutil.Cols{"provider": "hermes"}), "unlisted-model"
+				agent = createHandlerTestAgent(t, "che12119-unplaced-"+safeTestName(t), nil)
+				dbfx.Exec(t, `UPDATE agent SET runtime_id = $1 WHERE id = $2`, runtime, agent)
 			}
 			task := f.reviewer(t, agent, runtime, model)
 			f.wantCode(t, f.post(t, agent, task, passBody()), http.StatusConflict, c.code)
@@ -445,4 +446,40 @@ func TestDesignVerdict_NewestVerdictPerAttestation(t *testing.T) {
 func newestParams(t *testing.T, issueID, attestation string) db.GetNewestDesignVerdictParams {
 	t.Helper()
 	return db.GetNewestDesignVerdictParams{IssueID: parseUUID(issueID), AttestationID: attestation}
+}
+
+// CHE-12119: the verdict endpoint judges labs with the workspace resolver the
+// reviewer step and the card guard use, not the MULTICA_VOTE_GATE_LABS registry.
+// The recorded row is what the card guard then reads.
+func TestDesignVerdict_LabsComeFromTheWorkspaceResolverNotTheRegistry(t *testing.T) {
+	t.Run("cross-lab pass is recorded and the card guard reads it", func(t *testing.T) {
+		f := newVerdictFixture(t)
+		t.Setenv("MULTICA_VOTE_GATE_LABS", "")
+		task := f.reviewer(t, f.crossLabID, f.codexRuntime, "gpt-test")
+		f.post(t, f.crossLabID, task, passBody()).Want(http.StatusCreated)
+		got, found, err := designVerdicts{queries: testHandler.Queries}.NewestDesignVerdict(t.Context(), f.issueID, verdictAttestation)
+		if err != nil || !found || got.Verdict != "PASS" || got.AgentID != f.crossLabID || got.TaskID != task {
+			t.Fatalf("newest verdict = %+v, found %v, err %v; want the recorded PASS of %s from task %s", got, found, err, f.crossLabID, task)
+		}
+		var labs []string
+		var raw []byte
+		dbfx.QueryRow(t, `SELECT details->'author_labs' FROM activity_log WHERE issue_id = $1 AND action = 'design_review_verdict'`, f.issueID).Scan(&raw)
+		if err := json.Unmarshal(raw, &labs); err != nil || len(labs) != 1 || labs[0] != "anthropic" {
+			t.Fatalf("author_labs = %s (%v), want [anthropic]", raw, err)
+		}
+	})
+	t.Run("same-lab pass is refused", func(t *testing.T) {
+		f := newVerdictFixture(t)
+		t.Setenv("MULTICA_VOTE_GATE_LABS", "")
+		task := f.reviewer(t, f.sameLabID, f.claudeRuntime, "claude-test")
+		f.wantCode(t, f.post(t, f.sameLabID, task, passBody()), http.StatusConflict, designguard.CodeSameLab)
+	})
+	t.Run("a grouping that splits one provider lab is still same-lab", func(t *testing.T) {
+		f := newVerdictFixture(t)
+		t.Setenv("MULTICA_VOTE_GATE_LABS", "")
+		setting := `{"attribute":"team","rule":"reviewer_value_not_in_author_values","agent_values":{"claude/claude-test":"team-a","claude/claude-other":"team-b","codex/*":"team-c"}}`
+		dbfx.Exec(t, `UPDATE workspace SET settings = settings || jsonb_build_object('review_independence', $2::jsonb) WHERE id = $1`, testWorkspaceID, setting)
+		task := f.reviewer(t, f.sameLabID, f.claudeRuntime, "claude-other")
+		f.wantCode(t, f.post(t, f.sameLabID, task, passBody()), http.StatusConflict, designguard.CodeSameLab)
+	})
 }
