@@ -4,7 +4,7 @@ import { useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useCommandBarContextStore } from "@multica/core/command-bar";
-import { issueRouteRef, useCurrentWorkspace, useWorkspacePaths } from "@multica/core/paths";
+import { issueRouteRef, paths as appPaths, useCurrentWorkspace } from "@multica/core/paths";
 import { useAuthStore } from "@multica/core/auth";
 import { quickActionListOptions } from "@multica/core/quick-actions";
 import { memberListOptions } from "@multica/core/workspace/queries";
@@ -12,7 +12,7 @@ import { getShortcut, shortcutMatchesEvent, type ShortcutActionId } from "@multi
 import { copyText } from "@multica/ui/lib/clipboard";
 import { isPageShortcutEvent } from "../common/page-shortcut";
 import { composerFocusFor } from "../issues/components/composer-focus";
-import { useNavigation } from "../navigation";
+import { useOptionalNavigation } from "../navigation";
 import { useT } from "../i18n";
 import { issueTargetFromContexts } from "./issue-target";
 import { stripEllipsis } from "./matching";
@@ -59,11 +59,12 @@ const ISSUE_VERBS: readonly IssueVerb[] = [
 export function IssueShortcuts() {
   const { t } = useT("search");
   const { t: tIssues } = useT("issues");
-  const navigation = useNavigation();
-  const paths = useWorkspacePaths();
+  const navigation = useOptionalNavigation();
+  const currentWorkspace = useCurrentWorkspace();
+  const wsPaths = currentWorkspace?.slug ? appPaths.workspace(currentWorkspace.slug) : null;
   // Mounted with the closed palette on every page, before the workspace may
   // have resolved.
-  const wsId = useCurrentWorkspace()?.id ?? "";
+  const wsId = currentWorkspace?.id ?? "";
   const userId = useAuthStore((s) => s.user?.id ?? null);
   const { data: members } = useQuery({
     ...memberListOptions(wsId),
@@ -86,9 +87,9 @@ export function IssueShortcuts() {
     const single = target.kind === "single" ? target.issue : null;
     if (verb === "replyToIssue") return single ? composerFocusFor(single.id) : null;
     if (verb === "copyIssueLink") {
-      if (!single) return null;
+      if (!single || !navigation || !wsPaths) return null;
       return () => {
-        const url = navigation.getShareableUrl(paths.issueDetail(issueRouteRef(single)));
+        const url = navigation.getShareableUrl(wsPaths.issueDetail(issueRouteRef(single)));
         void copyText(url).then((ok) => {
           if (ok) toast.success(tIssues(($) => $.detail.link_copied));
           else toast.error(tIssues(($) => $.detail.link_copy_failed));
