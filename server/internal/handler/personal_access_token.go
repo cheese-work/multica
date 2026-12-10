@@ -74,11 +74,19 @@ func patToResponse(pat db.PersonalAccessToken, wsByID map[string]patWorkspaceMet
 	return resp
 }
 
+// IssuesReadScope is the read-only PAT scope that opens the five GET routes an
+// external read-only integration needs: the issue list, one issue, its comments, its
+// task runs and the property definitions. The routes themselves are listed in
+// middleware.scopedPATMayCall. Unlike the decisions:* scopes any workspace
+// member may mint it: it returns only rows that member can already read.
+const IssuesReadScope = "issues:read"
+
 type CreatePATRequest struct {
 	Name          string `json:"name"`
 	ExpiresInDays *int   `json:"expires_in_days"`
 	// Scopes narrows the token to named capabilities: the fork decision scopes
-	// (DecisionFeedScope, DecisionCIRequestScope, DecisionReadScope) or the
+	// (DecisionFeedScope, DecisionCIRequestScope, DecisionReadScope,
+	// IssuesReadScope) or the
 	// upstream "full" / "mcp:read" / "mcp:write" scopes. The two families
 	// cannot be mixed in one token.
 	Scopes      []string `json:"scopes,omitempty"`
@@ -378,10 +386,10 @@ func (h *Handler) RevokePersonalAccessToken(w http.ResponseWriter, r *http.Reque
 }
 
 // normalizeRequestedPATScopes validates the scopes a caller asks for. Fork
-// decision scopes (decisions:*) are kept verbatim (deduplicated, in request
+// scopes (decisions:* and issues:read) are kept verbatim (deduplicated, in request
 // order); everything else goes through the upstream auth.NormalizePATScopes
 // (full / mcp:read / mcp:write). Mixing the two families is refused so a
-// decision-feed token can never also carry full or MCP access. Empty input
+// fork-scoped token can never also carry full or MCP access. Empty input
 // returns nil, which the query stores as '{}' (legacy full access).
 func normalizeRequestedPATScopes(raw []string) ([]string, error) {
 	var decisionScopes, otherScopes []string
@@ -389,7 +397,7 @@ func normalizeRequestedPATScopes(raw []string) ([]string, error) {
 	for _, item := range raw {
 		scope := strings.TrimSpace(item)
 		switch scope {
-		case DecisionFeedScope, DecisionCIRequestScope, DecisionReadScope:
+		case DecisionFeedScope, DecisionCIRequestScope, DecisionReadScope, IssuesReadScope:
 			if !seen[scope] {
 				seen[scope] = true
 				decisionScopes = append(decisionScopes, scope)
