@@ -40,7 +40,7 @@ func TestUnreadyPRMergeAsk(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := unreadyPRMergeAsk(tc.question, tc.class, tc.linked); len(got) != tc.want {
+			if got := unreadyPRMergeAsk(tc.question, tc.class, tc.linked, nil); len(got) != tc.want {
 				t.Fatalf("problems = %v, want %d", got, tc.want)
 			}
 		})

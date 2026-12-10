@@ -6,6 +6,8 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/multica-ai/multica/server/internal/issueworkflow"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/issuestatus"
@@ -143,6 +145,12 @@ func unparkIssueAfterDecision(ctx context.Context, queries *db.Queries, issue db
 				return previous, nil, err
 			}
 		}
+		if target != issue.Status && issue.AssigneeType.String == issueworkflow.HandlerAgent && routerHoldsAuthorStep(ctx, queries, issue, target) {
+			// The Router routes, it does not implement (CHE-12075): a resume must
+			// not hand an author step straight back to it. The issue stays on its
+			// routing step; the Router's own status write resolves the author.
+			target = issue.Status
+		}
 		if target != issue.Status {
 			if issue, err = queries.UpdateIssueStatus(ctx, db.UpdateIssueStatusParams{ID: issue.ID, Status: target, WorkspaceID: issue.WorkspaceID}); err != nil {
 				return previous, nil, err
@@ -200,4 +208,17 @@ func (handler *Handler) publishDecisionStatusChange(ctx context.Context, previou
 		"creator_id":       uuidToString(previous.CreatorID),
 		"source":           source,
 	})
+}
+
+// routerHoldsAuthorStep reports whether moving the issue to target would leave
+// the workspace's Router as assignee of a non-routing (author) step.
+func routerHoldsAuthorStep(ctx context.Context, queries *db.Queries, issue db.Issue, target string) bool {
+	if !routerAgentSet(ctx, queries, issue.WorkspaceID)(issue.AssigneeID) {
+		return false
+	}
+	cfg, err := loadRoutingAgent(ctx, queries, issue.WorkspaceID)
+	if err != nil {
+		return false
+	}
+	return !slices.Contains(cfg.Statuses, target)
 }

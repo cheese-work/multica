@@ -1,6 +1,9 @@
 package handler
 
 import (
+	"context"
+
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"net/http"
 	"testing"
 )
@@ -70,5 +73,34 @@ func TestRouterNeverKeepsAuthorStep_NamedAssigneeIsNotOverridden(t *testing.T) {
 
 	if _, _, id := issueStatusAndAssignee(t, issueID); id != c.person {
 		t.Fatalf("assignee = %s, want the explicitly named agent %s", id, c.person)
+	}
+}
+
+// A decision answer resumes a parked issue by a direct status write. The
+// Router must not be handed an author step that way (CHE-12075).
+func TestRouterHoldsAuthorStep_DecisionResume(t *testing.T) {
+	c := newAuthorCase(t)
+	c.setRouter(t, c.person)
+	routerIssue := c.issue(t)
+	dbfx.Exec(t, `UPDATE issue SET assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, routerIssue, c.person)
+	otherIssue := c.issue(t)
+	dbfx.Exec(t, `UPDATE issue SET assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, otherIssue, c.authorID)
+
+	load := func(id string) db.Issue {
+		issue, err := testHandler.Queries.GetIssueInWorkspace(context.Background(), db.GetIssueInWorkspaceParams{WorkspaceID: parseUUID(testWorkspaceID), ID: parseUUID(id)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return issue
+	}
+	ctx := context.Background()
+	if !routerHoldsAuthorStep(ctx, testHandler.Queries, load(routerIssue), "in_progress") {
+		t.Error("Router resuming into in_progress must be held")
+	}
+	if routerHoldsAuthorStep(ctx, testHandler.Queries, load(routerIssue), "todo") {
+		t.Error("a routing status is the Router's own step")
+	}
+	if routerHoldsAuthorStep(ctx, testHandler.Queries, load(otherIssue), "in_progress") {
+		t.Error("a non-Router assignee resumes normally")
 	}
 }

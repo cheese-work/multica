@@ -19,7 +19,7 @@ const unreadyPRMergeAskFix = "a person is asked to merge only a PR that is open,
 // other value, including empty (unknown), is a problem: the guard fails closed.
 // A GitHub PR URL in the ask that no linked PR matches cannot be verified and
 // is a problem too. Pure: callers pass the linked PR rows.
-func unreadyPRMergeAsk(question, class string, linked []db.GithubPullRequest) []string {
+func unreadyPRMergeAsk(question, class string, linked []db.GithubPullRequest, live func(db.GithubPullRequest) []string) []string {
 	probe := question
 	if pullURLInAsk.MatchString(strings.ToLower(question)) {
 		probe += " pr" // a pull URL makes it a PR ask
@@ -71,6 +71,9 @@ func unreadyPRMergeAsk(question, class string, linked []db.GithubPullRequest) []
 			problems = append(problems, ref+" checks are not green")
 		case pr.ReviewState != "approved":
 			problems = append(problems, ref+" has no independent review PASS")
+		case live != nil:
+			// The snapshot says ready: GitHub's live state decides.
+			problems = append(problems, live(pr)...)
 		}
 	}
 	return problems
@@ -100,7 +103,9 @@ func (handler *Handler) refuseUnreadyPRMergeAsk(ctx context.Context, issue db.Is
 		}
 		rows = append(rows, pr)
 	}
-	if problems := unreadyPRMergeAsk(question, input.EscalationClass, rows); len(problems) > 0 {
+	if problems := unreadyPRMergeAsk(question, input.EscalationClass, rows, func(pr db.GithubPullRequest) []string {
+		return handler.liveMergeAskProblems(ctx, issue, pr)
+	}); len(problems) > 0 {
 		return decisionIntentRefusal{http.StatusUnprocessableEntity, "this asks a person to merge a PR that is not ready (" + strings.Join(problems, "; ") + "); " + unreadyPRMergeAskFix}
 	}
 	return nil
