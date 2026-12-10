@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -51,10 +53,11 @@ const decisionRoutedLeader = "leader"
 const processAskEscalationNote = "A reversible question needs no person (CHE-584): the leader agent decides and records it on the issue. Ask a person only for spend, deploy, publish, irreversible or product_direction."
 
 // processAskEligible reports whether the request is the plain reversible card
-// that routing may take over.
-func processAskEligible(input decisionRequestInput, parsed decisiontx.Ask, hasAction bool, covers int, dmSession pgtype.UUID) bool {
+// that routing takes over. A DM-lane ask is eligible: a reversible question
+// needs no person wherever it is asked.
+func processAskEligible(input decisionRequestInput, parsed decisiontx.Ask, hasAction bool, covers int) bool {
 	switch {
-	case input.EscalationClass != "reversible", hasAction, covers > 0, dmSession.Valid:
+	case input.EscalationClass != "reversible", hasAction, covers > 0:
 		return false
 	case input.Kind != "" && input.Kind != decisiontx.KindDecision, parsed.Topic != "", parsed.IsDiscoveryBrief():
 		return false
@@ -62,35 +65,46 @@ func processAskEligible(input decisionRequestInput, parsed decisiontx.Ask, hasAc
 	return true
 }
 
-// loadProcessRouteLeader returns the leader agent when routing is on and the
-// leader can take the ask. ok is false when the ask keeps its normal path: the
-// mode is off or warn, the setting is unreadable, or the leader is missing,
-// archived, without a runtime, or the asker itself.
-func (handler *Handler) loadProcessRouteLeader(ctx context.Context, issue db.Issue, workspace db.Workspace, askingAgent pgtype.UUID) (db.Agent, bool) {
+const processRouteUnavailable = "process ask routing is on and this reversible question cannot be routed: the leader agent is unset, archived, has no runtime, or is you. " +
+	"Decide it yourself under Standing Delivery Authorization (CHE-584) and record the decision on the issue; ask a person only for spend, deploy, publish, irreversible or product_direction"
+
+// processRouteDecision is what the setting does with one eligible ask.
+type processRouteDecision int
+
+const (
+	processRoutePass   processRouteDecision = iota // keep the normal path (mode off or warn, or an unreadable setting)
+	processRouteLeader                             // hand the ask to the leader agent
+	processRouteRefuse                             // routing is on but cannot run: refuse, never ask a person
+)
+
+// resolveProcessRoute reads the setting. In route mode an ask never becomes a
+// person's card: when the leader cannot take it the ask is refused with a safe
+// error, so the asking agent decides under CHE-584 instead of waiting on a person.
+func (handler *Handler) resolveProcessRoute(ctx context.Context, issue db.Issue, workspace db.Workspace, askingAgent pgtype.UUID) (db.Agent, processRouteDecision) {
 	route, err := askguard.ProcessRouteFromSettings(workspace.Settings)
 	if err != nil {
-		slog.Warn("process ask routing: setting unreadable; asking a person", "workspace_id", uuidToString(issue.WorkspaceID), "error", err)
-		return db.Agent{}, false
+		slog.Warn("process ask routing: setting unreadable; keeping the normal path", "workspace_id", uuidToString(issue.WorkspaceID), "error", err)
+		return db.Agent{}, processRoutePass
 	}
-	if route.Mode == askguard.ProcessRouteOff {
-		return db.Agent{}, false
-	}
-	if route.Mode == askguard.ProcessRouteWarn {
+	switch route.Mode {
+	case askguard.ProcessRouteOff:
+		return db.Agent{}, processRoutePass
+	case askguard.ProcessRouteWarn:
 		slog.Warn("process ask routing: would route a reversible ask to the leader", "issue_id", uuidToString(issue.ID))
-		return db.Agent{}, false
+		return db.Agent{}, processRoutePass
 	}
 	leaderID, err := util.ParseUUID(route.LeaderAgentID)
 	if err != nil || leaderID == askingAgent {
-		return db.Agent{}, false
+		return db.Agent{}, processRouteRefuse
 	}
 	leader, err := handler.Queries.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: leaderID, WorkspaceID: issue.WorkspaceID})
 	if err != nil || leader.ArchivedAt.Valid || !leader.RuntimeID.Valid {
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			slog.Warn("process ask routing: leader lookup failed", "issue_id", uuidToString(issue.ID), "error", err)
 		}
-		return db.Agent{}, false
+		return db.Agent{}, processRouteRefuse
 	}
-	return leader, true
+	return leader, processRouteLeader
 }
 
 // routeProcessAsk delegates the ask to leader in one transaction: the comment,
@@ -169,6 +183,11 @@ func delegatedAskComment(leader, asker db.Agent, ask string) string {
 	return body.String()
 }
 
+const (
+	delegatedDecisionPageSize = 50
+	delegatedDecisionMaxPage  = 100
+)
+
 // delegatedDecisionResponse is one row of the Decisions view's Leader-delegated filter.
 type delegatedDecisionResponse struct {
 	ID              string `json:"id"`
@@ -184,8 +203,10 @@ type delegatedDecisionResponse struct {
 	CreatedAt       string `json:"created_at"`
 }
 
-// ListDecisionDelegations lists the latest process asks the server routed to
-// the leader agent, so a person keeps full visibility without a card or inbox item.
+// ListDecisionDelegations lists, newest first, the process asks the server routed
+// to the leader agent, so a person keeps full visibility without a card or inbox
+// item. It pages with limit (default 50, at most 100) and the before and before_id
+// cursor of the last row seen.
 func (handler *Handler) ListDecisionDelegations(writer http.ResponseWriter, request *http.Request) {
 	if isMachineCredentialActor(request) {
 		writeError(writer, http.StatusForbidden, "this endpoint is only available to human actors")
@@ -200,7 +221,27 @@ func (handler *Handler) ListDecisionDelegations(writer http.ResponseWriter, requ
 		writeError(writer, http.StatusInternalServerError, "failed to load workspace")
 		return
 	}
-	rows, err := handler.Queries.ListDecisionDelegations(request.Context(), member.WorkspaceID)
+	page := db.ListDecisionDelegationsParams{WorkspaceID: member.WorkspaceID, PageSize: delegatedDecisionPageSize}
+	if raw := request.URL.Query().Get("limit"); raw != "" {
+		limit, err := strconv.Atoi(raw)
+		if err != nil || limit < 1 || limit > delegatedDecisionMaxPage {
+			writeError(writer, http.StatusBadRequest, "limit must be between 1 and 100")
+			return
+		}
+		page.PageSize = int32(limit)
+	}
+	// A page is keyed by the last row of the previous one: (before, before_id) are its created_at and id.
+	if before := request.URL.Query().Get("before"); before != "" {
+		at, err := time.Parse(time.RFC3339Nano, before)
+		id, idErr := util.ParseUUID(request.URL.Query().Get("before_id"))
+		if err != nil || idErr != nil {
+			writeError(writer, http.StatusBadRequest, "before takes an RFC 3339 time and before_id the row id")
+			return
+		}
+		page.BeforeCreatedAt = pgtype.Timestamptz{Time: at, Valid: true}
+		page.BeforeID = id
+	}
+	rows, err := handler.Queries.ListDecisionDelegations(request.Context(), page)
 	if err != nil {
 		writeError(writer, http.StatusInternalServerError, "failed to list delegated decisions")
 		return

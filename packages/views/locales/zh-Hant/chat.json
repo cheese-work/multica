@@ -61,7 +61,9 @@
       "human": "人工 / CHE-584",
       "leader": "已委派給負責人",
       "empty": "沒有委派給負責人的請求。",
-      "handled_by": "由 {{name}} 處理"
+      "handled_by": "由 {{name}} 處理",
+      "chip_delegated": "已委派給負責人：{{count}}",
+      "load_more": "載入更多"
     },
     "archive": {
       "button": "Archive stale cards",

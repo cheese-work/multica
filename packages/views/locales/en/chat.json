@@ -67,7 +67,9 @@
       "human": "Human / CHE-584",
       "leader": "Leader-delegated",
       "empty": "No asks were delegated to the leader.",
-      "handled_by": "Handled by {{name}}"
+      "handled_by": "Handled by {{name}}",
+      "chip_delegated": "Leader-delegated: {{count}}",
+      "load_more": "Load more"
     },
     "archive": {
       "button": "Archive stale cards",

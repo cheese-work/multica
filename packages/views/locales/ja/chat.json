@@ -61,7 +61,9 @@
       "human": "人間 / CHE-584",
       "leader": "リーダーに委任",
       "empty": "リーダーに委任された依頼はありません。",
-      "handled_by": "{{name}} が対応"
+      "handled_by": "{{name}} が対応",
+      "chip_delegated": "リーダーに委任: {{count}}",
+      "load_more": "さらに読み込む"
     },
     "archive": {
       "button": "Archive stale cards",

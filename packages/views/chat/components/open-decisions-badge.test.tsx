@@ -56,7 +56,7 @@ function renderBadge() {
 describe("OpenDecisionsBadge", () => {
   beforeEach(() => {
     listOpen.mockReset();
-    getCounts.mockReset().mockResolvedValue({ active: 2, paused_parked: 3, total: 5 });
+    getCounts.mockReset().mockResolvedValue({ active: 2, paused_parked: 3, total: 5, delegated: 0 });
     archiveStale.mockReset();
     listDelegated.mockReset().mockResolvedValue([]);
     role.value = "owner";
@@ -124,6 +124,38 @@ describe("OpenDecisionsBadge", () => {
     ]);
   });
 
+  const delegatedRow = (id: string, createdAt: string) => ({
+    id, issue_id: `issue-${id}`, issue_identifier: `CHE-${id}`, asking_agent_id: "agent-1", asking_agent_name: "Alpha",
+    leader_agent_id: "leader-1", leader_agent_name: "Lead", escalation_class: "reversible",
+    ask: `**Decision**\nSplit round ${id}?`, source_comment_id: `c-${id}`, created_at: createdAt,
+  });
+
+  it("stays reachable with no human card when asks were delegated recently, and opens on that list", async () => {
+    getCounts.mockResolvedValue({ active: 0, paused_parked: 0, total: 0, delegated: 4 });
+    listOpen.mockResolvedValue([]);
+    listDelegated.mockResolvedValue([delegatedRow("7", "2026-12-10T04:00:00Z")]);
+    renderBadge();
+    fireEvent.click(await screen.findByRole("button", { name: "Leader-delegated: 4" }));
+    const links = await screen.findAllByRole("link");
+    expect(links.map((l) => l.getAttribute("href"))).toEqual(["/test-ws/issues/CHE-7#comment-c-7"]);
+    expect(screen.getByRole("tab", { name: "Leader-delegated", selected: true })).toBeInTheDocument();
+  });
+
+  it("pages the delegated list past the first screen by the last row's cursor", async () => {
+    getCounts.mockResolvedValue({ active: 0, paused_parked: 0, total: 0, delegated: 60 });
+    listOpen.mockResolvedValue([]);
+    const first = Array.from({ length: 50 }, (_, i) => delegatedRow(`a${i}`, `2026-12-10T04:${String(59 - i).padStart(2, "0")}:00Z`));
+    listDelegated.mockImplementation(async (page: { before?: { id: string } }) =>
+      page.before ? [delegatedRow("b1", "2026-12-09T00:00:00Z")] : first);
+    renderBadge();
+    fireEvent.click(await screen.findByRole("button", { name: "Leader-delegated: 60" }));
+    expect(await screen.findAllByRole("link")).toHaveLength(50);
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await vi.waitFor(() => expect(screen.getAllByRole("link")).toHaveLength(51));
+    expect(listDelegated).toHaveBeenLastCalledWith({ before: { created_at: first[49]!.created_at, id: "a49" }, limit: 50 });
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
   it("owner previews the count, confirms, and archives stale cards", async () => {
     listOpen.mockResolvedValue([request("1"), request("2")]);
     archiveStale.mockImplementation(async (input: { dryRun?: boolean }) =>
@@ -139,7 +171,7 @@ describe("OpenDecisionsBadge", () => {
   });
 
   it("stays reachable with zero active cards while stale ones remain, and offers archive", async () => {
-    getCounts.mockResolvedValue({ active: 0, paused_parked: 3, total: 3 });
+    getCounts.mockResolvedValue({ active: 0, paused_parked: 3, total: 3, delegated: 0 });
     listOpen.mockImplementation(async (scope: string) => (scope === "paused_parked" ? [request("9")] : []));
     renderBadge();
     fireEvent.click(await screen.findByRole("button", { name: /0 decisions need you/i }));

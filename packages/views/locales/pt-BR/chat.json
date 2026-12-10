@@ -67,7 +67,9 @@
       "human": "Humano / CHE-584",
       "leader": "Delegado ao líder",
       "empty": "Nenhum pedido delegado ao líder.",
-      "handled_by": "Tratado por {{name}}"
+      "handled_by": "Tratado por {{name}}",
+      "chip_delegated": "Delegado ao líder: {{count}}",
+      "load_more": "Carregar mais"
     },
     "archive": {
       "button": "Archive stale cards",
