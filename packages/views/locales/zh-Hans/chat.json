@@ -50,6 +50,20 @@
       "failed": "更新失败,请重试。",
       "done_aria": "标为完成:{{title}}",
       "later_aria": "稍后提醒:{{title}}"
+    },
+    "scope": {
+      "active": "Active",
+      "paused_parked": "Paused / Parked",
+      "all": "All"
+    },
+    "archive": {
+      "button": "Archive stale cards",
+      "title": "Archive stale cards?",
+      "body": "Open cards from paused or parked work to cancel: {{count}}. Each gets an audit note. This cannot be undone.",
+      "none": "No stale cards to archive.",
+      "cancel": "Cancel",
+      "confirm": "Archive {{count}}",
+      "failed": "Could not archive stale cards."
     }
   },
   "page": {

@@ -3353,6 +3353,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Post("/ci", h.CreateCIDecision)
 				r.Get("/", h.ListDecisions)
 				r.With(handler.RequireHumanActor).Get("/open", h.ListOpenDecisions)
+				r.With(handler.RequireHumanActor).Get("/open/counts", h.CountOpenDecisions)
+				r.With(handler.RequireHumanActor).Post("/open/archive-stale", h.ArchiveStaleDecisions)
 				r.With(handler.RequireHumanActor).Get("/issue-cards", h.ListIssueDecisionCards)
 				r.Get("/feed", h.ListDecisionFeed)
 				r.Get("/shadow-report", h.GetSystem1Report)
