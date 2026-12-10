@@ -60,6 +60,27 @@ esac
 window="${CONFIRM_WINDOW_SECONDS:-900}"
 [[ "$window" =~ ^[0-9]+$ ]] || { echo "::error::CONFIRM_WINDOW_SECONDS must be whole seconds" >&2; exit 2; }
 [ "$window" = 900 ] || { echo "::error::confirmation requires the full 900 second window" >&2; exit 2; }
+
+# A check can fail while a newer generation takes over. Only a validated stale
+# owner can turn that failure into a non-actionable result; unknown authority
+# and cancellation stay failures. The controller still fences any rollback.
+live=""
+finish() {
+  local status=$? owner_after
+  trap - EXIT
+  [ -z "$live" ] || rm -f "$live"
+  if [ "$status" -ne 0 ] && owner_after="$(node deploy/cd/health-window.mjs check-owner --id "$observation" --sha "$sha" \
+    --generation "$DEPLOY_GENERATION" --cutover-state-dir "$C00_CUTOVER_STATE_DIR")" && [ "$owner_after" = stale ]; then
+    if [ -z "${GITHUB_OUTPUT:-}" ] || echo 'superseded=true' >> "$GITHUB_OUTPUT"; then
+      echo "Observation owner superseded during confirmation; failure is non-actionable."
+      status=0
+    fi
+  fi
+  exit "$status"
+}
+trap finish EXIT
+trap 'trap - EXIT; [ -z "$live" ] || rm -f "$live"; exit 143' TERM
+trap 'trap - EXIT; [ -z "$live" ] || rm -f "$live"; exit 130' INT
 elapsed=$(($(date +%s) - t0))
 if [ "$elapsed" -lt "$window" ]; then
   echo "::error title=C00 confirm::the ${window}s window after T0 ${t0} has not elapsed (${elapsed}s)" >&2
@@ -70,7 +91,6 @@ field() {
   node -e 'const v=process.argv[2].split(".").reduce((a,k)=>a?.[k],JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")));process.stdout.write(v==null?"":String(v))' "$1" "$2"
 }
 live="$(mktemp)"
-trap 'rm -f "$live"' EXIT
 bash deploy/cd/capture-remote-baseline.sh "$live"
 running="$(field "$live" application_sha)"
 if [ "$running" != "$sha" ]; then

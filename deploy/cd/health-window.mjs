@@ -224,10 +224,11 @@ function stateOf(od) {
 
 // One sample for the slot that `at` falls in. Returns the row, or null when
 // there is nothing to do (journal closed, slot already sampled, window over).
-function sampleOnce(od, source, forcedSlot) {
-  const meta = readJson(path.join(od, "meta.json"));
+function sampleOnce(od, source, forcedSlot, initialMeta) {
+  const meta = initialMeta ?? readJson(path.join(od, "meta.json"));
   if (stateOf(od) !== "open") return null;
   const start = now();
+  if (initialMeta) meta.t0 = start;
   const slot = forcedSlot ?? Math.floor((start - meta.t0) / meta.interval);
   const last = meta.window / meta.interval;
   if (start < meta.t0 && forcedSlot === undefined) return null;
@@ -239,18 +240,24 @@ function sampleOnce(od, source, forcedSlot) {
   if (readSamples(journal).some((row) => row.slot === slot)) return null;
 
   const base = { slot, scheduled: meta.t0 + slot * meta.interval, start, source, invocation: source === "timer" ? process.env.INVOCATION_ID : undefined };
+  // For a new arm, T0 is the actual start of this sample. Persist its metadata
+  // before the row; an interruption between the writes leaves missing proof.
+  const record = (row) => {
+    if (initialMeta) writeFileAtomic(path.join(od, "meta.json"), `${JSON.stringify(meta)}\n`);
+    appendDurable(journal, `${JSON.stringify(row)}\n`);
+  };
   const colour = activeColour(meta.cutover_state_dir);
   const containers = colour === meta.colour ? containersOf(meta.compose_dir, meta.colour) : [];
   let row;
   if (colour !== meta.colour && colour !== "") {
     row = { ...base, kind: "identity", colour, containers: [], end: now() };
-    appendDurable(journal, `${JSON.stringify(row)}\n`);
+    record(row);
     setState(od, "replaced");
     return row;
   }
   if (containers.length === meta.containers.length && containers.join() !== meta.containers.join()) {
     row = { ...base, kind: "identity", colour: meta.colour, containers, end: now() };
-    appendDurable(journal, `${JSON.stringify(row)}\n`);
+    record(row);
     setState(od, "replaced");
     return row;
   }
@@ -260,7 +267,7 @@ function sampleOnce(od, source, forcedSlot) {
     const health = runHealth(od, meta);
     row = { ...base, kind: "sample", ...health, colour: meta.colour, containers, end: now() };
   }
-  appendDurable(journal, `${JSON.stringify(row)}\n`);
+  record(row);
   if (slot === last) setState(od, "complete");
   return row;
 }
@@ -345,23 +352,22 @@ async function arm(opts) {
         if (!rows.length || rows[0].slot !== 0 || rows[0].source !== "arm") {
           throw new Error(`observation ${opts.id} has no original first sample`);
         }
+        if (rows[0].start < meta.t0 || rows[0].start >= meta.t0 + meta.interval) {
+          throw new Error("first sample is outside its scheduled slot");
+        }
         return { row: rows[0], t0: meta.t0, retry: true };
       }
-      // T0 starts here, not before the lock wait and the live-commit read: those can take longer
-      // than one interval, which would put slot 0 outside its schedule.
-      const t0 = now();
-      const meta = {
-        id: opts.id, sha: opts.sha, generation: opts.generation, t0, window, interval, colour, containers,
-        compose_dir: path.resolve(opts["compose-dir"]),
-        cutover_state_dir: path.resolve(opts["cutover-state-dir"]),
-        router_state_dir: path.resolve(opts["router-state-dir"]),
-      };
       fs.mkdirSync(path.join(opts.dir, "bin"), { recursive: true });
       fs.mkdirSync(od);
       fs.copyFileSync(opts["health-script"], path.join(od, "ab-health-check.sh"));
       fs.copyFileSync(fileURLToPath(import.meta.url), path.join(opts.dir, "bin/health-window.mjs.new"));
       fs.renameSync(path.join(opts.dir, "bin/health-window.mjs.new"), path.join(opts.dir, "bin/health-window.mjs"));
-      writeFileAtomic(path.join(od, "meta.json"), `${JSON.stringify(meta)}\n`);
+      const meta = {
+        id: opts.id, sha: opts.sha, generation: opts.generation, window, interval, colour, containers,
+        compose_dir: path.resolve(opts["compose-dir"]),
+        cutover_state_dir: path.resolve(opts["cutover-state-dir"]),
+        router_state_dir: path.resolve(opts["router-state-dir"]),
+      };
       writeFileAtomic(path.join(od, "samples.jsonl"), "");
       setState(od, "open");
 
@@ -370,8 +376,11 @@ async function arm(opts) {
         if (fs.existsSync(path.join(previous, "meta.json")) && stateOf(previous) === "open") setState(previous, "superseded");
       }
       writeFileAtomic(activeFile, `${opts.id}\n`);
-      if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `observation=${opts.id}\nt0=${t0}\n`);
-      return { row: sampleOnce(od, "arm", 0), t0, retry: false };
+      const row = sampleOnce(od, "arm", 0, meta);
+      if (!row) throw new Error("could not take the first sample");
+      if (!row.ok) throw new Error(`first sample is unhealthy: ${row.detail}`);
+      if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `observation=${opts.id}\nt0=${meta.t0}\n`);
+      return { row, t0: meta.t0, retry: false };
     });
   });
   if (!first?.row) throw new Error("could not take the first sample");

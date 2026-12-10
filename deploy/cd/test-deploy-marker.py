@@ -28,6 +28,7 @@ import select
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 
@@ -277,6 +278,71 @@ with m.marker_transaction(pathlib.Path(sys.argv[2])):
         self.assertEqual(self.read_disk(), new)
         final = f"suspended:{'c' * 32}:102:{SHA2}:recovery"
         self.assertEqual(module.write_marker(self.marker_path, new, final), final)
+
+    def test_other_thread_cannot_reuse_held_transaction(self):
+        module = load_module()
+        old = f"armed:{'a' * 32}:101:{SHA1}"
+        new = f"clear:{'b' * 32}:restore"
+        self.seed(old)
+        attempted, finished = threading.Event(), threading.Event()
+        errors = []
+        def writer():
+            attempted.set()
+            try:
+                module.write_marker(self.marker_path, old, new)
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                finished.set()
+        with module.marker_transaction(self.marker_path):
+            thread = threading.Thread(target=writer)
+            thread.start()
+            self.assertTrue(attempted.wait(10))
+            self.assertFalse(finished.wait(0.2))
+            self.assertEqual(self.read_disk(), old)
+        thread.join(10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(self.read_disk(), new)
+
+    def test_forked_child_cannot_reuse_parent_transaction(self):
+        module = load_module()
+        old = f"armed:{'a' * 32}:101:{SHA1}"
+        new = f"clear:{'b' * 32}:restore"
+        self.seed(old)
+        read_fd, write_fd = os.pipe()
+        pid = None
+        try:
+            with module.marker_transaction(self.marker_path):
+                pid = os.fork()
+                if pid == 0:
+                    try:
+                        os.close(read_fd)
+                        os.write(write_fd, b"attempt\n")
+                        module.write_marker(self.marker_path, old, new)
+                        os.write(write_fd, b"done\n")
+                        os._exit(0)
+                    except BaseException:
+                        os._exit(1)
+                os.close(write_fd)
+                write_fd = None
+                self.assertTrue(select.select([read_fd], [], [], 10)[0])
+                self.assertEqual(os.read(read_fd, 8), b"attempt\n")
+                self.assertEqual(select.select([read_fd], [], [], 0.2)[0], [])
+                self.assertEqual(self.read_disk(), old)
+            self.assertTrue(select.select([read_fd], [], [], 10)[0])
+            self.assertEqual(os.read(read_fd, 5), b"done\n")
+            _, status = os.waitpid(pid, 0)
+            pid = None
+            self.assertEqual(os.waitstatus_to_exitcode(status), 0)
+            self.assertEqual(self.read_disk(), new)
+        finally:
+            os.close(read_fd)
+            if write_fd is not None:
+                os.close(write_fd)
+            if pid is not None:
+                os.kill(pid, 9)
+                os.waitpid(pid, 0)
 
     def test_unavailable_lock_fails_closed_without_outputs_or_marker_change(self):
         old = f"armed:{'a' * 32}:101:{SHA1}"

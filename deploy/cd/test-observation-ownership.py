@@ -5,6 +5,7 @@ import fcntl
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import tempfile
 import time
@@ -242,6 +243,69 @@ esac
                                  {"confirmed": "false", "superseded": "false"})
                 self.assertFalse((self.root / "capture-calls").exists())
 
+    def test_confirm_rechecks_owner_when_capture_fails(self):
+        state_path = self.state / "cutover-state.json"
+        output = self.root / "output"
+        marker = self.root / "marker"
+        marker.write_text("unchanged\n")
+        script = self.bin / "bash"
+        env = {**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
+               "C00_CUTOVER_STATE_DIR": str(self.state), "C00_STATE_DIR": str(self.root),
+               "C00_ROUTER_STATE_DIR": str(self.root), "C00_COMPOSE_DIR": str(self.compose),
+               "C00_MARKER_FILE": str(marker), "DEPLOY_GENERATION": "123-1-" + SHA,
+               "GITHUB_OUTPUT": str(output)}
+        for next_state, stale in ((committed(124), True), (committed(123), False), ({"active_colour": "blue"}, False)):
+            with self.subTest(stale=stale, state=next_state):
+                state_path.write_text(json.dumps(committed(123)))
+                script.write_text(f'''#!/bin/sh
+echo '{json.dumps(next_state)}' > '{state_path}'
+exit 1
+''')
+                script.chmod(0o755)
+                output.write_text("")
+                result = subprocess.run(["/bin/bash", str(CONFIRM), "check", SHA, "1", "0", "123-1", "manifest"],
+                                        cwd=ROOT, env=env, text=True, capture_output=True)
+                self.assertEqual(result.returncode == 0, stale, result.stdout + result.stderr)
+                values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(values, {"confirmed": "false", "superseded": str(stale).lower()})
+                self.assertEqual(marker.read_text(), "unchanged\n")
+                self.assertFalse((self.root / "docker-calls").exists())
+
+    def test_cancelled_confirm_is_not_converted_to_superseded(self):
+        state_path = self.state / "cutover-state.json"
+        state_path.write_text(json.dumps(committed(123)))
+        ready = self.root / "capture-ready"
+        script = self.bin / "bash"
+        script.write_text(f'''#!/bin/sh
+echo '{json.dumps(committed(124))}' > '{state_path}'
+touch '{ready}'
+exec sleep 30
+''')
+        script.chmod(0o755)
+        output = self.root / "output"
+        output.touch()
+        env = {**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
+               "C00_CUTOVER_STATE_DIR": str(self.state), "C00_STATE_DIR": str(self.root),
+               "C00_ROUTER_STATE_DIR": str(self.root), "C00_COMPOSE_DIR": str(self.compose),
+               "DEPLOY_GENERATION": "123-1-" + SHA, "GITHUB_OUTPUT": str(output)}
+        proc = subprocess.Popen(["/bin/bash", str(CONFIRM), "check", SHA, "1", "0", "123-1", "manifest"],
+                                cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                start_new_session=True)
+        try:
+            deadline = time.monotonic() + 10
+            while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(ready.exists())
+            os.killpg(proc.pid, signal.SIGTERM)
+            stdout, stderr = proc.communicate(timeout=10)
+            self.assertNotEqual(proc.returncode, 0, stdout + stderr)
+            self.assertEqual(dict(line.split("=", 1) for line in output.read_text().splitlines()),
+                             {"confirmed": "false", "superseded": "false"})
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.communicate(timeout=10)
+
     def test_confirm_checks_owner_after_waiting_for_deploy_lock(self):
         state_path = self.state / "cutover-state.json"
         state_path.write_text(json.dumps(committed(123)))
@@ -305,6 +369,64 @@ esac
                                 env=env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("superseded=true", output.read_text())
+
+    def test_readback_rechecks_owner_when_health_fails(self):
+        state_path = self.state / "cutover-state.json"
+        output = self.root / "output"
+        script = self.bin / "bash"
+        env = {**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
+               "C00_CUTOVER_STATE_DIR": str(self.state), "C00_STATE_DIR": str(self.root),
+               "C00_ROUTER_STATE_DIR": str(self.root), "C00_COMPOSE_DIR": str(self.compose),
+               "DEPLOY_GENERATION": "123-1-" + SHA, "OBSERVATION_ID": "123-1",
+               "READBACK_RETRY_SECONDS": "1", "GITHUB_OUTPUT": str(output)}
+        for next_state, stale in ((committed(124), True), (committed(123), False), ({"active_colour": "blue"}, False)):
+            with self.subTest(stale=stale, state=next_state):
+                state_path.write_text(json.dumps(committed(123)))
+                script.write_text(f'''#!/bin/sh
+echo '{json.dumps(next_state)}' > '{state_path}'
+exit 1
+''')
+                script.chmod(0o755)
+                output.write_text("")
+                result = subprocess.run(["/bin/bash", str(READBACK), SHA, "0"], cwd=ROOT, env=env,
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode == 0, stale, result.stdout + result.stderr)
+                self.assertEqual(output.read_text().strip(), "superseded=true" if stale else "")
+                self.assertFalse((self.root / "health-observer").exists())
+                self.assertFalse((self.root / "docker-calls").exists())
+
+    def test_cancelled_readback_is_not_converted_to_superseded(self):
+        state_path = self.state / "cutover-state.json"
+        state_path.write_text(json.dumps(committed(123)))
+        ready = self.root / "health-ready"
+        script = self.bin / "bash"
+        script.write_text(f'''#!/bin/sh
+echo '{json.dumps(committed(124))}' > '{state_path}'
+touch '{ready}'
+exec sleep 30
+''')
+        script.chmod(0o755)
+        output = self.root / "output"
+        output.touch()
+        env = {**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
+               "C00_CUTOVER_STATE_DIR": str(self.state), "C00_STATE_DIR": str(self.root),
+               "C00_ROUTER_STATE_DIR": str(self.root), "C00_COMPOSE_DIR": str(self.compose),
+               "DEPLOY_GENERATION": "123-1-" + SHA, "OBSERVATION_ID": "123-1", "GITHUB_OUTPUT": str(output)}
+        proc = subprocess.Popen(["/bin/bash", str(READBACK), SHA, "90"], cwd=ROOT, env=env,
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            deadline = time.monotonic() + 10
+            while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(ready.exists())
+            os.killpg(proc.pid, signal.SIGTERM)
+            stdout, stderr = proc.communicate(timeout=10)
+            self.assertNotEqual(proc.returncode, 0, stdout + stderr)
+            self.assertEqual(output.read_text(), "")
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.communicate(timeout=10)
         self.assertFalse((self.root / "arm-calls").exists())
         self.assertFalse((self.root / "health-observer").exists())
 
@@ -599,6 +721,12 @@ class WorkflowConfirmationTests(unittest.TestCase):
                                                     "needs.deploy.outputs.decision": "skip"}))
         self.assertTrue(self.evaluate(expression, {"needs.deploy.result": "success",
                                                    "needs.deploy.outputs.decision": "deploy"}))
+
+    def test_superseded_readback_skips_restart_sampling(self):
+        step = next(s for s in self.jobs["readback"]["steps"] if s.get("id") == "window")
+        self.assertIn("if", step)
+        self.assertFalse(self.evaluate(step["if"], {"steps.watch.outputs.superseded": "true"}))
+        self.assertTrue(self.evaluate(step["if"], {"steps.watch.outputs.superseded": ""}))
 
     def test_stale_confirmation_disables_all_three_consumers(self):
         confirm = self.jobs["readback-confirm"]

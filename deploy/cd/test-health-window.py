@@ -421,6 +421,54 @@ class ArmTests(Base):
         self.assertEqual((first["slot"], first["scheduled"]), (0, meta["t0"]))
         self.assertLess(first["start"], first["scheduled"] + 1)  # inside slot 0
 
+    def test_t0_follows_slow_observer_preparation(self):
+        # A slow copy must not consume the first scheduled slot before sampling.
+        hook = self.dir / "slow-copy.cjs"
+        hook.write_text('const fs = require("fs");\n'
+                        'let clock = Date.now(); Date.now = () => clock;\n'
+                        'const copy = fs.copyFileSync;\n'
+                        'fs.copyFileSync = (...args) => { clock += 2100; return copy(...args); };\n')
+        self.obs.mkdir()
+        self.run_node(*self.arm_args(run_id="slow-copy", verify=0, window=30, interval=1),
+                      NODE_OPTIONS=f"--require={hook}")
+        meta = json.loads((self.obs / "slow-copy/meta.json").read_text())
+        first = self.samples("slow-copy")[0]
+        self.assertEqual(first["slot"], 0)
+        self.assertLess(first["start"], meta["t0"] + 1)
+
+    def test_t0_is_actual_first_sample_after_slow_journal_switch(self):
+        hook = self.dir / "slow-active.cjs"
+        hook.write_text('const fs = require("fs");\n'
+                        'let clock = Date.now(); Date.now = () => clock;\n'
+                        'const rename = fs.renameSync;\n'
+                        'fs.renameSync = (src, dst) => { if (dst.endsWith("/active")) clock += 2100; return rename(src, dst); };\n')
+        output = self.dir / "output"
+        output.touch()
+        self.obs.mkdir()
+        result = self.run_node(*self.arm_args(run_id="late", verify=0, window=30, interval=1),
+                               NODE_OPTIONS=f"--require={hook}", GITHUB_OUTPUT=str(output))
+        self.assertNotEqual(result.returncode, 0)  # no native timer in this test
+        self.assertIn("timer", result.stderr)
+        meta = json.loads((self.obs / "late/meta.json").read_text())
+        first = self.samples("late")[0]
+        self.assertEqual((first["start"], first["scheduled"]), (meta["t0"], meta["t0"]))
+        self.assertIn(f't0={meta["t0"]}', output.read_text())
+
+    def test_interrupted_first_sample_does_not_reset_the_journal(self):
+        hook = self.dir / "fail-meta.cjs"
+        hook.write_text('const fs = require("fs");\n'
+                        'const rename = fs.renameSync;\n'
+                        'fs.renameSync = (src, dst) => { if (dst.endsWith("/meta.json")) throw Error("interrupted"); return rename(src, dst); };\n')
+        self.obs.mkdir()
+        first = self.run_node(*self.arm_args(run_id="interrupted", verify=0), NODE_OPTIONS=f"--require={hook}")
+        self.assertNotEqual(first.returncode, 0)
+        self.assertEqual((self.obs / "active").read_text().strip(), "interrupted")
+        self.assertFalse((self.obs / "interrupted/meta.json").exists())
+        retry = self.run_node(*self.arm_args(run_id="interrupted", verify=0))
+        self.assertNotEqual(retry.returncode, 0)
+        self.assertFalse((self.obs / "interrupted/meta.json").exists())
+        self.assertEqual((self.obs / "interrupted/samples.jsonl").read_text(), "")
+
     def test_bad_arguments_are_refused(self):
         self.obs.mkdir()
         for args in [self.arm_args(run_id="../x"), self.arm_args(sha="abc"), self.arm_args(window=95, interval=10), ["nope"]]:

@@ -53,6 +53,23 @@ check_owner
 # healthy sample or at the deadline, whichever comes first.
 retry="${READBACK_RETRY_SECONDS:-5}"
 [[ "$retry" =~ ^[0-9]+$ ]] || { echo "::error::READBACK_RETRY_SECONDS must be whole seconds" >&2; exit 2; }
+live=""
+finish() {
+  local status=$? owner_after
+  trap - EXIT
+  [ -z "$live" ] || rm -f "$live"
+  if [ "$status" -ne 0 ] && owner_after="$(node deploy/cd/health-window.mjs check-owner --id "$OBSERVATION_ID" --sha "$sha" \
+    --generation "$DEPLOY_GENERATION" --cutover-state-dir "$C00_CUTOVER_STATE_DIR")" && [ "$owner_after" = stale ]; then
+    if [ -z "${GITHUB_OUTPUT:-}" ] || echo 'superseded=true' >> "$GITHUB_OUTPUT"; then
+      echo "Observation owner superseded during readback; failure is non-actionable."
+      status=0
+    fi
+  fi
+  exit "$status"
+}
+trap finish EXIT
+trap 'trap - EXIT; [ -z "$live" ] || rm -f "$live"; exit 143' TERM
+trap 'trap - EXIT; [ -z "$live" ] || rm -f "$live"; exit 130' INT
 deadline=$((SECONDS + window))
 until bash deploy/cd/ab-health-check.sh --router-state-dir "${C00_ROUTER_STATE_DIR%/}" \
   --cutover-state-dir "$C00_CUTOVER_STATE_DIR" --window 0; do
@@ -64,7 +81,6 @@ until bash deploy/cd/ab-health-check.sh --router-state-dir "${C00_ROUTER_STATE_D
 done
 
 live="$(mktemp)"
-trap 'rm -f "$live"' EXIT
 field() {
   node -e 'const v=process.argv[2].split(".").reduce((a,k)=>a?.[k],JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")));process.stdout.write(v==null?"":String(v))' "$1" "$2"
 }
@@ -109,4 +125,5 @@ if [ -n "$manifest" ]; then
     fi
   done
 fi
+check_owner
 echo "C00 readback ok: ${running} healthy within ${window}s${manifest:+, image digests match the admitted manifest}."

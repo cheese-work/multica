@@ -957,6 +957,7 @@ jobs:
 
       - name: Record the restart count
         id: window
+        if: steps.watch.outputs.superseded != 'true'
         shell: bash
         env:
           C00_COMPOSE_DIR: ${{ secrets.C00_COMPOSE_DIR }}
