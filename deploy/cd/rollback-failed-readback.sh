@@ -21,6 +21,11 @@ set -euo pipefail
 
 sha=${1:?source sha is required}
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::source sha must be a full 40-hex commit SHA" >&2; exit 2; }
+: "${OBSERVATION_ID:?OBSERVATION_ID is required}"
+: "${DEPLOY_GENERATION:?DEPLOY_GENERATION is required}"
+[[ "$OBSERVATION_ID" =~ ^[1-9][0-9]*-[1-9][0-9]*$ && "$DEPLOY_GENERATION" = "$OBSERVATION_ID-$sha" ]] || {
+  echo "::error::invalid deployment owner" >&2; exit 2;
+}
 : "${C00_COMPOSE_DIR:?C00_COMPOSE_DIR is required}"
 : "${C00_CUTOVER_STATE_DIR:?C00_CUTOVER_STATE_DIR is required}"
 : "${C00_ROUTER_STATE_DIR:?C00_ROUTER_STATE_DIR is required}"
@@ -67,12 +72,14 @@ controller="$(cd deploy/cd && pwd)/cutover.sh"
 # refused before it drained or started anything) can be annotated with its reason.
 errlog="$(mktemp)"
 live="$(mktemp)"
-trap 'rm -f "$live" "$errlog"' EXIT
+controller_output="$(mktemp)"
+trap 'rm -f "$live" "$errlog" "$controller_output"' EXIT
 rc=0
 bash deploy/cd/render-cutover-remote-script.sh \
   --router-state-dir "$router_state_dir" \
-  -- bash -c "cd '$C00_COMPOSE_DIR' && . ./.env && $pins && export CUTOVER_DATABASE_URL=\"postgres://\${POSTGRES_USER:-multica}:\${POSTGRES_PASSWORD:-multica}@postgres:5432/\${POSTGRES_DB:-multica}?sslmode=disable\" && bash '$controller' rollback --compose-dir '$C00_COMPOSE_DIR' --state-dir '$C00_CUTOVER_STATE_DIR'" \
-  | env -i HOME="$HOME" PATH="$PATH" bash -s 2>"$errlog" || rc=$?
+  -- bash -c "cd '$C00_COMPOSE_DIR' && . ./.env && $pins && export CUTOVER_DATABASE_URL=\"postgres://\${POSTGRES_USER:-multica}:\${POSTGRES_PASSWORD:-multica}@postgres:5432/\${POSTGRES_DB:-multica}?sslmode=disable\" && bash '$controller' rollback --compose-dir '$C00_COMPOSE_DIR' --state-dir '$C00_CUTOVER_STATE_DIR' --generation '$DEPLOY_GENERATION' --observation '$OBSERVATION_ID'" \
+  | env -i HOME="$HOME" PATH="$PATH" bash -s >"$controller_output" 2>"$errlog" || rc=$?
+cat "$controller_output"
 cat "$errlog" >&2
 if [ "$rc" -eq 3 ]; then
   reason="$(sed -n 's/^rollback refused: //p' "$errlog" | head -n 1)"
@@ -80,6 +87,9 @@ if [ "$rc" -eq 3 ]; then
   exit 3
 fi
 [ "$rc" -eq 0 ] || exit "$rc"
+if grep -Fxq 'stale observation owner; rollback is non-actionable' "$controller_output"; then
+  exit 0
+fi
 
 bash deploy/cd/ab-health-check.sh --router-state-dir "$router_state_dir" --cutover-state-dir "$C00_CUTOVER_STATE_DIR" --window 60
 bash deploy/cd/capture-remote-baseline.sh "$live"
