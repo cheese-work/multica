@@ -83,8 +83,13 @@ FOR UPDATE;
 -- The carried-receipt probe stays correlated until after the PR join: this
 -- bounds the partial index by event without costing a probe for every settled
 -- event. The legacy probe also stays correlated to avoid a full receipt scan.
--- The legacy probe opens with the event kinds its arms can match, a one-time
--- filter on the outer row, so head_changed and closed events skip it (CHE-12116).
+-- The legacy probes open with the event kinds their arms can match, a one-time
+-- filter on the outer row, so head_changed and closed events skip them
+-- (CHE-12116). Like the pr.event test, the legacy test is split by receipt
+-- state: pending receipts (issue_wakeup_receipt_pending_idx) and receipts that
+-- name a run (idx_issue_wakeup_receipt_started_legacy_pr). Probing by head SHA
+-- alone (issue_wakeup_receipt_head_sha_idx) read every processed-with-no-run
+-- receipt of the head, which can never hold the event.
 -- idx_issue_pr_event_next_turn_pending covers the three selectable statuses,
 -- so the read touches pending events only, not the delivered history.
 SELECT e.id, e.workspace_id, e.issue_id, e.kind, e.head_sha, e.base_sha, e.observed_at,
@@ -148,13 +153,16 @@ WHERE e.kind NOT IN ('draft', 'ready', 'merged')
         AND (t.status IN ('queued', 'dispatched') OR t.started_at IS NOT NULL)
         AND pr.id = e.pull_request_id -- keep this probe after the PR join
       OFFSET 0)
+  -- Legacy rule receipts for this head hold the event too: pending ones, and
+  -- ones carried by a run that is queued, dispatched or has started.
   AND NOT EXISTS (
       SELECT 1
       FROM issue_wakeup lw
       JOIN issue_wakeup_receipt lr ON lr.wakeup_id = lw.id
-      LEFT JOIN agent_task_queue lt ON lt.id = lr.task_id
       WHERE e.kind IN ('checks_failed', 'conflict')
         AND lw.issue_id = e.issue_id
+        AND lr.processed_at IS NULL
+        AND lr.event_type IN ('pr.checks_failed', 'pr.mergeability')
         AND lr.payload->>'head_sha' = e.head_sha
         AND lr.payload->>'repo_owner' = pr.repo_owner
         AND lr.payload->>'repo_name' = pr.repo_name
@@ -162,7 +170,24 @@ WHERE e.kind NOT IN ('draft', 'ready', 'merged')
         AND ((e.kind = 'checks_failed' AND lw.system_rule = 'pr_checks_failed' AND lr.event_type = 'pr.checks_failed')
              OR (e.kind = 'conflict' AND lw.system_rule = 'pr_needs_attention' AND lr.event_type = 'pr.mergeability'
                  AND lr.payload->>'merge_state' = 'DIRTY' AND COALESCE(lr.payload->>'base_sha', '') = e.base_sha))
-        AND (lr.processed_at IS NULL OR lt.status IN ('queued', 'dispatched') OR lt.started_at IS NOT NULL)
+      OFFSET 0)
+  AND NOT EXISTS (
+      SELECT 1
+      FROM issue_wakeup lw
+      JOIN issue_wakeup_receipt lr ON lr.wakeup_id = lw.id
+      JOIN agent_task_queue lt ON lt.id = lr.task_id
+      WHERE e.kind IN ('checks_failed', 'conflict')
+        AND lw.issue_id = e.issue_id
+        AND lr.task_id IS NOT NULL
+        AND lr.event_type IN ('pr.checks_failed', 'pr.mergeability')
+        AND lr.payload->>'head_sha' = e.head_sha
+        AND lr.payload->>'repo_owner' = pr.repo_owner
+        AND lr.payload->>'repo_name' = pr.repo_name
+        AND lr.payload->>'pr_number' = pr.pr_number::text
+        AND ((e.kind = 'checks_failed' AND lw.system_rule = 'pr_checks_failed' AND lr.event_type = 'pr.checks_failed')
+             OR (e.kind = 'conflict' AND lw.system_rule = 'pr_needs_attention' AND lr.event_type = 'pr.mergeability'
+                 AND lr.payload->>'merge_state' = 'DIRTY' AND COALESCE(lr.payload->>'base_sha', '') = e.base_sha))
+        AND (lt.status IN ('queued', 'dispatched') OR lt.started_at IS NOT NULL)
       OFFSET 0)
   AND (sqlc.narg('workspace_ids')::uuid[] IS NULL OR e.workspace_id = ANY(sqlc.narg('workspace_ids')::uuid[]))
   AND (sqlc.narg('after_observed_at')::timestamptz IS NULL

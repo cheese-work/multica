@@ -231,12 +231,61 @@ func TestCHE12116ListDueWakeupsSingleScan(t *testing.T) {
 }
 
 // legacyListNextTurnLegacyProbeCHE12116 is the legacy-receipt probe of
-// ListNextTurnPREvents before CHE-12116, without its event-kind gate.
-const legacyListNextTurnLegacyProbeCHE12116 = "      WHERE lw.issue_id = e.issue_id\n"
+// ListNextTurnPREvents before CHE-12116: one probe by head SHA for pending and
+// carried receipts alike, with no event-kind gate.
+const legacyListNextTurnLegacyProbeCHE12116 = `  AND NOT EXISTS (
+      SELECT 1
+      FROM issue_wakeup lw
+      JOIN issue_wakeup_receipt lr ON lr.wakeup_id = lw.id
+      LEFT JOIN agent_task_queue lt ON lt.id = lr.task_id
+      WHERE lw.issue_id = e.issue_id
+        AND lr.payload->>'head_sha' = e.head_sha
+        AND lr.payload->>'repo_owner' = pr.repo_owner
+        AND lr.payload->>'repo_name' = pr.repo_name
+        AND lr.payload->>'pr_number' = pr.pr_number::text
+        AND ((e.kind = 'checks_failed' AND lw.system_rule = 'pr_checks_failed' AND lr.event_type = 'pr.checks_failed')
+             OR (e.kind = 'conflict' AND lw.system_rule = 'pr_needs_attention' AND lr.event_type = 'pr.mergeability'
+                 AND lr.payload->>'merge_state' = 'DIRTY' AND COALESCE(lr.payload->>'base_sha', '') = e.base_sha))
+        AND (lr.processed_at IS NULL OR lt.status IN ('queued', 'dispatched') OR lt.started_at IS NOT NULL)
+      OFFSET 0)
+`
+
+// legacyNextTurnQueryCHE12116 is the current statement with its two legacy
+// probes swapped back for the single pre-CHE-12116 probe.
+func legacyNextTurnQueryCHE12116(t *testing.T) string {
+	t.Helper()
+	const marker = "  -- Legacy rule receipts for this head hold the event too"
+	start := strings.Index(listNextTurnPREvents, marker)
+	if start < 0 {
+		t.Fatal("ListNextTurnPREvents lost its split legacy-receipt probes")
+	}
+	const tail = "      OFFSET 0)\n"
+	first := strings.Index(listNextTurnPREvents[start:], tail)
+	second := -1
+	if first >= 0 {
+		second = strings.Index(listNextTurnPREvents[start+first+len(tail):], tail)
+	}
+	if first < 0 || second < 0 {
+		t.Fatal("ListNextTurnPREvents legacy-receipt probes changed shape")
+	}
+	end := start + first + len(tail) + second + len(tail)
+	probes := listNextTurnPREvents[start:end]
+	for _, want := range []string{"lr.processed_at IS NULL", "lr.task_id IS NOT NULL", "e.kind IN ('checks_failed', 'conflict')"} {
+		if strings.Count(probes, want) == 0 {
+			t.Fatalf("legacy-receipt probes lost %q", want)
+		}
+	}
+	return listNextTurnPREvents[:start] + legacyListNextTurnLegacyProbeCHE12116 + listNextTurnPREvents[end:]
+}
 
 // che12116PREventSeed is a PR-event history: four settled (delivered or
-// superseded) events per PR and a small set of pending events across the
-// three statuses the fallback bridge selects.
+// superseded) events per PR, a small set of pending events across the three
+// statuses the fallback bridge selects, and the legacy rule receipts of each
+// pending checks_failed or conflict head. Almost all of those receipts were
+// processed with no run, so they can never hold an event. Three PRs are named:
+// PR 11 (checks_failed) is held by a pending legacy receipt, PR 31 (conflict)
+// by a receipt on a queued run, and PR 91 (checks_failed) only by a receipt on
+// a run that ended without starting, which does not hold it.
 const che12116PREventSeed = `
 CREATE TEMP TABLE c12116_pr ON COMMIT DROP AS SELECT gen_random_uuid() AS id, gen_random_uuid() AS issue_id, g FROM generate_series(1, 2500) g;
 INSERT INTO issue (id, workspace_id, number, title, status, creator_type, creator_id, assignee_type, assignee_id)
@@ -255,18 +304,41 @@ INSERT INTO issue_pr_event (workspace_id, issue_id, pull_request_id, kind, head_
 SELECT :ws, p.issue_id, p.id, (ARRAY['closed', 'checks_failed', 'head_changed', 'conflict'])[1 + (p.g / 10) % 4], md5(p.g::text || 'pending'),
        now() - (p.g || ' seconds')::interval, 'pending', (ARRAY['next_turn', 'notified', 'accepted'])[1 + p.g % 3]
 FROM c12116_pr p WHERE p.g % 10 = 1;
+INSERT INTO issue_wakeup_receipt (id, wakeup_id, revision, event_key, event_type, payload, processed_at)
+SELECT gen_random_uuid(), w.id, 1, 'legacy-' || p.g || '-' || k,
+       CASE WHEN e.kind = 'checks_failed' THEN 'pr.checks_failed' ELSE 'pr.mergeability' END,
+       jsonb_build_object('head_sha', e.head_sha, 'repo_owner', 'acme', 'repo_name', 'repo', 'pr_number', p.g::text,
+                          'merge_state', 'DIRTY', 'base_sha', '', 'detail', repeat('x', 200)),
+       now()
+FROM c12116_pr p
+JOIN issue_pr_event e ON e.pull_request_id = p.id AND e.dedupe_key = 'pending'
+JOIN issue_wakeup w ON w.issue_id = p.issue_id
+ AND w.system_rule = CASE WHEN e.kind = 'checks_failed' THEN 'pr_checks_failed' ELSE 'pr_needs_attention' END
+CROSS JOIN generate_series(1, 300) k
+WHERE e.kind IN ('checks_failed', 'conflict');
+INSERT INTO agent_runtime (id, workspace_id, name, runtime_mode, provider) VALUES (gen_random_uuid(), :ws, 'rt-nt', 'local', 'x');
+INSERT INTO agent_task_queue (id, agent_id, runtime_id, issue_id, status, started_at, completed_at)
+SELECT gen_random_uuid(), :ag, (SELECT id FROM agent_runtime WHERE workspace_id = :ws), p.issue_id, CASE WHEN p.g = 31 THEN 'queued' ELSE 'cancelled' END, NULL, CASE WHEN p.g = 31 THEN NULL ELSE now() END
+FROM c12116_pr p WHERE p.g IN (31, 91);
+INSERT INTO issue_wakeup_receipt (id, wakeup_id, revision, event_key, event_type, payload, task_id, processed_at)
+SELECT gen_random_uuid(), w.id, 1, 'held-' || p.g,
+       CASE WHEN e.kind = 'checks_failed' THEN 'pr.checks_failed' ELSE 'pr.mergeability' END,
+       jsonb_build_object('head_sha', e.head_sha, 'repo_owner', 'acme', 'repo_name', 'repo', 'pr_number', p.g::text,
+                          'merge_state', 'DIRTY', 'base_sha', ''),
+       t.id, CASE WHEN p.g = 11 THEN NULL ELSE now() END
+FROM c12116_pr p
+JOIN issue_pr_event e ON e.pull_request_id = p.id AND e.dedupe_key = 'pending'
+JOIN issue_wakeup w ON w.issue_id = p.issue_id
+ AND w.system_rule = CASE WHEN e.kind = 'checks_failed' THEN 'pr_checks_failed' ELSE 'pr_needs_attention' END
+LEFT JOIN agent_task_queue t ON t.issue_id = p.issue_id
+WHERE p.g IN (11, 31, 91);
 `
 
 func TestCHE12116ListNextTurnPREventsPendingOnly(t *testing.T) {
 	ctx, tx := oracleTx(t)
 	jitLimit := currentJITAboveCost(ctx, t, tx)
 
-	if !strings.Contains(listNextTurnPREvents, "WHERE e.kind IN ('checks_failed', 'conflict')\n        AND lw.issue_id = e.issue_id\n") {
-		t.Fatal("ListNextTurnPREvents lost the event-kind gate on its legacy-receipt probe")
-	}
-	legacyQuery := strings.Replace(listNextTurnPREvents,
-		"      WHERE e.kind IN ('checks_failed', 'conflict')\n        AND lw.issue_id = e.issue_id\n",
-		legacyListNextTurnLegacyProbeCHE12116, 1)
+	legacyQuery := legacyNextTurnQueryCHE12116(t)
 
 	var ws, ag string
 	if err := tx.QueryRow(ctx, `INSERT INTO workspace (name, slug, issue_prefix) VALUES ('next-turn', 'next-turn-12116', 'NT1') RETURNING id::text`).Scan(&ws); err != nil {
@@ -276,13 +348,40 @@ func TestCHE12116ListNextTurnPREventsPendingOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedCHE12116(ctx, t, tx, che12116PREventSeed, map[string]string{"ws": ws, "ag": ag})
-	for _, tbl := range []string{"issue_pr_event", "github_pull_request", "issue_wakeup", "issue"} {
+	for _, tbl := range []string{"issue_pr_event", "github_pull_request", "issue_wakeup", "issue_wakeup_receipt", "agent_task_queue", "issue"} {
 		if _, err := tx.Exec(ctx, "ANALYZE "+tbl); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	wsIDs := []pgtype.UUID{mustParseUUIDCHE12116(t, ws)}
+	// Every selectable event: rows equal the single-probe form, and the named
+	// PRs land on the right side.
+	allEvents, err := New(tx).ListNextTurnPREvents(ctx, ListNextTurnPREventsParams{WorkspaceIds: wsIDs, RowLimit: 10000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyAll := firstColumnUUIDs(ctx, t, tx, legacyQuery, wsIDs, pgtype.Timestamptz{}, pgtype.UUID{}, int32(10000))
+	if len(allEvents) != len(legacyAll) {
+		t.Fatalf("ListNextTurnPREvents returned %d events, single legacy probe %d", len(allEvents), len(legacyAll))
+	}
+	prs := map[int32]bool{}
+	for i, e := range allEvents {
+		if got := uuidTextCHE12116(e.ID.Bytes); got != legacyAll[i] {
+			t.Fatalf("event %d: got %s, single legacy probe %s", i, got, legacyAll[i])
+		}
+		prs[e.PrNumber] = true
+	}
+	if prs[11] {
+		t.Fatal("PR 11 selected although a pending legacy receipt holds it")
+	}
+	if prs[31] {
+		t.Fatal("PR 31 selected although a receipt on a queued run holds it")
+	}
+	if !prs[91] {
+		t.Fatal("PR 91 not selected; its only receipt is on a run that ended without starting")
+	}
+
 	params := ListNextTurnPREventsParams{WorkspaceIds: wsIDs, RowLimit: 100}
 	spy := &sqlSpy{DBTX: tx}
 	events, err := New(spy).ListNextTurnPREvents(ctx, params)
@@ -313,7 +412,7 @@ func TestCHE12116ListNextTurnPREventsPendingOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("ListNextTurnPREvents ungated probe: rowsExamined=%.0f buffers=%d totalCost=%.1f execMs=%.2f seqScans=%v indexes=%v",
+	t.Logf("ListNextTurnPREvents single legacy probe: rowsExamined=%.0f buffers=%d totalCost=%.1f execMs=%.2f seqScans=%v indexes=%v",
 		before.rowsExamined, before.buffers, before.totalCost, before.executionMs, before.seqScans, before.indexes)
 	t.Logf("ListNextTurnPREvents current: rowsExamined=%.0f buffers=%d totalCost=%.1f execMs=%.2f seqScans=%v indexes=%v",
 		stats.rowsExamined, stats.buffers, stats.totalCost, stats.executionMs, stats.seqScans, stats.indexes)
@@ -324,8 +423,11 @@ func TestCHE12116ListNextTurnPREventsPendingOnly(t *testing.T) {
 	if containsString(stats.seqScans, "issue_pr_event") {
 		t.Fatalf("unexpected Seq Scan on issue_pr_event:\n%s", raw)
 	}
-	if stats.buffers >= before.buffers {
-		t.Fatalf("gated probe touched %d buffers, ungated %d: want fewer\n%s", stats.buffers, before.buffers, raw)
+	if containsString(stats.indexes, "issue_wakeup_receipt_head_sha_idx") {
+		t.Fatalf("legacy-receipt probe reads every receipt of the head through issue_wakeup_receipt_head_sha_idx:\n%s", raw)
+	}
+	if stats.buffers*2 > before.buffers {
+		t.Fatalf("split probes touched %d buffers, single probe %d: want at most half\n%s", stats.buffers, before.buffers, raw)
 	}
 	if stats.totalCost >= jitLimit {
 		t.Fatalf("ListNextTurnPREvents totalCost %.1f >= jit_above_cost %.1f", stats.totalCost, jitLimit)
