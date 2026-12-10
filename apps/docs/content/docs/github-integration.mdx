@@ -123,7 +123,7 @@ The status change is written to the timeline as a system action naming the PRs, 
 
 ### Superseded draft PRs
 
-When an issue gets a newer linked PR, or any linked PR merges, the server closes the older linked `Draft` PRs for the same issue with a comment that names the PR that replaced it, and removes them from the issue so they stop holding it open. A PR that is `Open` (ready for review), a PR that only references the issue, and a PR from a fork are left alone. Closing needs the **Pull requests: write** permission on the GitHub App; without it the draft stays open and the server logs one warning.
+When an issue gets a newer linked PR, or any linked PR merges, the server closes the older linked `Draft` PRs for the same issue with a comment that names the PR that replaced it, and removes them from the issue so they stop holding it open. A PR that is `Open` (ready for review), a PR that only references the issue, a PR from a fork, a PR in another repository, and a draft on a branch that does not start with `agent/` are left alone. The check runs on every PR event for the issue and when you link a PR by hand, so a close that failed is retried. Closing needs the **Pull requests: write** permission on the GitHub App; without it the draft stays open and the server logs one warning.
 
 ### In a workflow
 
