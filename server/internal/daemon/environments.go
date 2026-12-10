@@ -46,6 +46,8 @@ type environmentService struct {
 	workspacesRoot string
 	stateDir       string
 	wake           chan struct{}
+	// onTick observes completed ticks when set by a test before the loop starts.
+	onTick func()
 
 	mu sync.Mutex
 	// tasks maps the env root of each running task to its identity, so a
@@ -203,6 +205,9 @@ func (s *environmentService) runLoaded(ctx context.Context) {
 	defer ticker.Stop()
 	for tick := 0; ; tick++ {
 		s.manager.Tick()
+		if s.onTick != nil {
+			s.onTick()
+		}
 		if tick%environmentDetectEvery == 0 {
 			s.detect(ctx)
 		}

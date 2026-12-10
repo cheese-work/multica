@@ -76,11 +76,31 @@ func TestProductionWorkerLoopsWorker(t *testing.T) {
 	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	if path := os.Getenv("PRODUCTION_TICK_FILE"); path != "" {
+		d.environments.onTick = func() {
+			if err := os.WriteFile(path, []byte("tick"), 0o600); err != nil {
+				panic(err)
+			}
+		}
+	}
 	d.startDataLoops(ctx)
 	if err := os.WriteFile(os.Getenv("PRODUCTION_LOOPS_READY"), []byte("ready"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(1500 * time.Millisecond)
+	if release := os.Getenv("PRODUCTION_TICK_RELEASE"); release != "" {
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			if _, err := os.Stat(release); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("worker release timed out")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	} else {
+		time.Sleep(1500 * time.Millisecond)
+	}
 }
 
 // Two overlapping worker generations must not replay the supervisor's queue:
@@ -364,4 +384,82 @@ func (c *claimCountingController) ClaimEnvironmentCommands(ctx context.Context, 
 		c.claims.Add(1)
 	}
 	return c.fakeEnvironmentController.ClaimEnvironmentCommands(ctx, runtimeID)
+}
+
+// Real worker processes overlap while the production supervisor loop executes Tick.
+func TestProductionOverlappingWorkersLeaveOneEnvironmentTickOwner(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("MULTICA_TASK_CONFIG_ROOT", t.TempDir())
+	if err := cli.SaveCLIConfig(cli.CLIConfig{Token: "test-token"}); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, `{}`) }))
+	defer server.Close()
+	owner := NewSupervisorDataServices(Config{WorkspacesRoot: root, ServerBaseURL: server.URL}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	var ticks atomic.Int32
+	owner.daemon.environments.onTick = func() { ticks.Add(1) }
+	stop, err := owner.Start(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	var workers []*exec.Cmd
+	for _, gen := range []string{"old", "new"} {
+		parent, child, err := supervisor.NewSocketPair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer parent.Close()
+		cmd := exec.Command(os.Args[0], "-test.run=^TestProductionWorkerLoopsWorker$")
+		cmd.Env = append(os.Environ(), "PRODUCTION_LOOPS_WORKER=1", "PRODUCTION_LOOPS_GEN="+gen, "PRODUCTION_LOOPS_ROOT="+root,
+			"PRODUCTION_LOOPS_SERVER="+server.URL, "PRODUCTION_LOOPS_READY="+filepath.Join(root, "ready-"+gen), "PRODUCTION_TICK_FILE="+filepath.Join(root, "tick-"+gen), "PRODUCTION_TICK_RELEASE="+filepath.Join(root, "release"))
+		cmd.ExtraFiles = []*os.File{child}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		child.Close()
+		workers = append(workers, cmd)
+		t.Cleanup(func() {
+			if cmd.ProcessState == nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+			}
+		})
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		_, oldErr := os.Stat(filepath.Join(root, "ready-old"))
+		_, newErr := os.Stat(filepath.Join(root, "ready-new"))
+		if oldErr == nil && newErr == nil && ticks.Load() > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("workers or supervisor Tick did not start")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	before := ticks.Load()
+	owner.daemon.environments.nudge()
+	for ticks.Load() == before {
+		if time.Now().After(deadline) {
+			t.Fatal("supervisor did not Tick during worker overlap")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := os.WriteFile(filepath.Join(root, "release"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range workers {
+		if err := cmd.Wait(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, gen := range []string{"old", "new"} {
+		if _, err := os.Stat(filepath.Join(root, "tick-"+gen)); !os.IsNotExist(err) {
+			t.Fatalf("worker %s ran Tick: %v", gen, err)
+		}
+	}
+	if got := ticks.Load(); got != before+1 {
+		t.Fatalf("supervisor Ticks after nudge = %d, want %d", got, before+1)
+	}
 }
