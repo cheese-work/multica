@@ -30,7 +30,7 @@ import type {
   CreateDocFolderRequest,
 } from "../types/doc";
 import type { ZodType } from "zod";
-import type { ArchiveStaleResult, ArchiveStaleScope, DecisionArtifact, DecisionRequestCard, OpenDecisionCounts, OpenDecisionRequest, OpenDecisionScope } from "../types/decision";
+import type { ArchiveStaleResult, ArchiveStaleScope, DecisionArtifact, DelegatedDecision, DecisionRequestCard, OpenDecisionCounts, OpenDecisionRequest, OpenDecisionScope } from "../types/decision";
 import {
   AgentRuntimeSchema,
   EMPTY_MACHINE_AUDIT,
@@ -393,6 +393,7 @@ import {
   type BackgroundAgentsRead,
   DelegatedWritesSchema,
   type DelegatedWrites,
+  DelegatedDecisionListSchema,
   OpenDecisionRequestListSchema,
   OpenDecisionCountsSchema,
   ArchiveStaleResultSchema,
@@ -5380,6 +5381,14 @@ export class ApiClient {
     const raw: unknown = await this.fetch(`/api/decisions/open?scope=${scope}`);
     return parseWithFallback(raw, OpenDecisionRequestListSchema, [], {
       endpoint: "GET /api/decisions/open",
+    });
+  }
+
+  /** Process asks the server routed to the leader agent; people see them here, never as a card. */
+  async listDelegatedDecisions(): Promise<DelegatedDecision[]> {
+    const raw: unknown = await this.fetch("/api/decisions/delegated");
+    return parseWithFallback(raw, DelegatedDecisionListSchema, [], {
+      endpoint: "GET /api/decisions/delegated",
     });
   }
 

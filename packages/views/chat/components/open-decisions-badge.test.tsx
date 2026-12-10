@@ -13,10 +13,11 @@ vi.mock("@multica/core/paths", async (importOriginal) => ({
 }));
 vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws-1" }));
 const getCounts = vi.hoisted(() => vi.fn());
+const listDelegated = vi.hoisted(() => vi.fn());
 const archiveStale = vi.hoisted(() => vi.fn());
 const role = vi.hoisted(() => ({ value: "owner" as string | null }));
 vi.mock("@multica/core/api", () => ({
-  api: { listOpenDecisionRequests: listOpen, getOpenDecisionCounts: getCounts, archiveStaleDecisions: archiveStale },
+  api: { listOpenDecisionRequests: listOpen, listDelegatedDecisions: listDelegated, getOpenDecisionCounts: getCounts, archiveStaleDecisions: archiveStale },
 }));
 vi.mock("@multica/core/permissions", () => ({ useCurrentMember: () => ({ role: role.value }) }));
 vi.mock("../../navigation", () => ({
@@ -57,6 +58,7 @@ describe("OpenDecisionsBadge", () => {
     listOpen.mockReset();
     getCounts.mockReset().mockResolvedValue({ active: 2, paused_parked: 3, total: 5 });
     archiveStale.mockReset();
+    listDelegated.mockReset().mockResolvedValue([]);
     role.value = "owner";
   });
 
@@ -99,6 +101,27 @@ describe("OpenDecisionsBadge", () => {
     const links = await screen.findAllByRole("link");
     expect(links.map((l) => l.getAttribute("href"))).toEqual(["/test-ws/chat?session=session-9"]);
     expect(listOpen).toHaveBeenCalledWith("paused_parked");
+  });
+
+  it("Leader-delegated filter lists asks the leader handles, linking to the issue comment", async () => {
+    listOpen.mockResolvedValue([request("1"), request("2")]);
+    listDelegated.mockResolvedValue([{
+      id: "d-1", issue_id: "issue-7", issue_identifier: "CHE-7", asking_agent_id: "agent-1", asking_agent_name: "Alpha",
+      leader_agent_id: "leader-1", leader_agent_name: "Lead", escalation_class: "reversible",
+      ask: "**Decision**\nSplit the round?", source_comment_id: "c-9", created_at: "2026-11-11T10:00:00Z",
+    }]);
+    renderBadge();
+    fireEvent.click(await screen.findByRole("button", { name: /2 decisions need you/i }));
+    expect(listDelegated).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("tab", { name: "Leader-delegated" }));
+    const links = await screen.findAllByRole("link");
+    expect(links.map((l) => l.getAttribute("href"))).toEqual(["/test-ws/issues/CHE-7#comment-c-9"]);
+    expect(within(links[0]!).getByText("Split the round?")).toBeInTheDocument();
+    expect(within(links[0]!).getByText("Handled by Lead")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Human / CHE-584" }));
+    expect((await screen.findAllByRole("link")).map((l) => l.getAttribute("href"))).toEqual([
+      "/test-ws/chat?session=session-1", "/test-ws/chat?session=session-2",
+    ]);
   });
 
   it("owner previews the count, confirms, and archives stale cards", async () => {
