@@ -24,11 +24,8 @@ out=
 while [ "$#" -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
 cat >"$out" <<'BIN'
 #!/usr/bin/env bash
-# Shards run in parallel and the line is far over PIPE_BUF: serialize the append
-# (mkdir lock, portable) or lines interleave and coverage fails at random.
-until mkdir "$SHARD_TEST_DIR/runs.lock" 2>/dev/null; do sleep 0.01; done
-printf '%s\n' "$*" >>"$SHARD_TEST_DIR/runs"
-rmdir "$SHARD_TEST_DIR/runs.lock"
+# Shards run in parallel; one locked append keeps long -test.run lines whole.
+{ flock 9; printf '%s\n' "$*" >>"$SHARD_TEST_DIR/runs"; } 9>"$SHARD_TEST_DIR/runs.lock"
 exit "${SHARD_TEST_EXIT:-0}"
 BIN
 chmod 755 "$out"
@@ -117,11 +114,7 @@ out=
 while [ "$#" -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
 cat >"$out" <<'BIN'
 #!/usr/bin/env bash
-# Shards run in parallel and the line is far over PIPE_BUF: serialize the append
-# (mkdir lock, portable) or lines interleave and coverage fails at random.
-until mkdir "$SHARD_TEST_DIR/runs.lock" 2>/dev/null; do sleep 0.01; done
 printf '%s\n' "$*" >>"$SHARD_TEST_DIR/runs"
-rmdir "$SHARD_TEST_DIR/runs.lock"
 case " $* " in
   *" -test.run $RERUN_RE "*) printf '%s\n' "${RERUN_OUT:-}"; exit "${RERUN_EXIT:-0}" ;;
 esac
