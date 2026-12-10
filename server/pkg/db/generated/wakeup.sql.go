@@ -1403,12 +1403,13 @@ WHERE ((w.enabled AND w.next_fire_at<=now() AND (w.kind<>'event' OR w.condition 
   -- prompt an evaluation of what still holds on resume.
   OR EXISTS(SELECT 1 FROM issue_wakeup_receipt r WHERE r.wakeup_id=w.id AND r.processed_at IS NULL AND NOT (w.kind='at' AND r.event_type='time.due') AND NOT (w.condition IS NOT NULL AND r.event_type NOT IN ('condition.met','wakeup.timeout','wakeup.manual')))
   OR (w.enabled AND w.kind IN ('every','cron') AND w.next_fire_at<=now()))
-ORDER BY (w.kind<>'at'),w.updated_at,w.id LIMIT $3
+ORDER BY (w.id = ANY($3::uuid[])),(w.kind<>'at'),w.updated_at,w.id LIMIT $4
 `
 
 type ListDueWakeupsParams struct {
 	WorkspaceIds []pgtype.UUID `json:"workspace_ids"`
 	SkipIds      []pgtype.UUID `json:"skip_ids"`
+	VisitedIds   []pgtype.UUID `json:"visited_ids"`
 	RowLimit     int32         `json:"row_limit"`
 }
 
@@ -1429,8 +1430,15 @@ type ListDueWakeupsParams struct {
 // CHE-5252: a due one-shot (kind 'at') goes first. Every dispatch re-stamps
 // updated_at, so a fresh one-shot sorted behind all older recurring rules and
 // waited out whole passes of them.
+// CHE-12223: rules an earlier capped pass already visited go last (see
+// ListInputWakeups); a due one-shot not yet visited still goes first.
 func (q *Queries) ListDueWakeups(ctx context.Context, arg ListDueWakeupsParams) ([]IssueWakeup, error) {
-	rows, err := q.db.Query(ctx, listDueWakeups, arg.WorkspaceIds, arg.SkipIds, arg.RowLimit)
+	rows, err := q.db.Query(ctx, listDueWakeups,
+		arg.WorkspaceIds,
+		arg.SkipIds,
+		arg.VisitedIds,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1510,12 +1518,13 @@ WHERE w.id IN (SELECT r.wakeup_id FROM issue_wakeup_receipt r WHERE r.processed_
   AND (w.aggregate_retry_at IS NULL OR w.aggregate_retry_at<=now())
   -- Inactive and paused projects freeze their issues' wakeups until resumed (CHE-11089).
   AND NOT EXISTS(SELECT 1 FROM issue ip JOIN project pp ON pp.id=ip.project_id AND pp.workspace_id=ip.workspace_id WHERE ip.id=w.issue_id AND pp.status IN ('paused','cancelled','completed'))
-ORDER BY w.updated_at,w.id LIMIT $3
+ORDER BY (w.id = ANY($3::uuid[])),w.updated_at,w.id LIMIT $4
 `
 
 type ListInputWakeupsParams struct {
 	WorkspaceIds []pgtype.UUID `json:"workspace_ids"`
 	SkipIds      []pgtype.UUID `json:"skip_ids"`
+	VisitedIds   []pgtype.UUID `json:"visited_ids"`
 	RowLimit     int32         `json:"row_limit"`
 }
 
@@ -1524,8 +1533,15 @@ type ListInputWakeupsParams struct {
 // rule that stopped still delivers the inputs it captured before stopping.
 // The subquery reads only pending rows (issue_wakeup_receipt_pending_idx).
 // Rules already visited in this pass are skipped.
+// CHE-12223: rules an earlier capped pass already visited go last, so scan
+// progress rotates without a row write (the scheduler keeps the ids in memory).
 func (q *Queries) ListInputWakeups(ctx context.Context, arg ListInputWakeupsParams) ([]IssueWakeup, error) {
-	rows, err := q.db.Query(ctx, listInputWakeups, arg.WorkspaceIds, arg.SkipIds, arg.RowLimit)
+	rows, err := q.db.Query(ctx, listInputWakeups,
+		arg.WorkspaceIds,
+		arg.SkipIds,
+		arg.VisitedIds,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -3285,17 +3301,6 @@ WHERE id= $1 AND jsonb_typeof(settings)='object'
 // against. The settings blob may not be an object in a legacy workspace.
 func (q *Queries) StampWakeupsResumed(ctx context.Context, id pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, stampWakeupsResumed, id)
-	return err
-}
-
-const touchWakeupDispatch = `-- name: TouchWakeupDispatch :exec
-UPDATE issue_wakeup SET updated_at=clock_timestamp() WHERE id= $1
-`
-
-// Move blocked configurations to the back of the scan so one noisy issue
-// cannot monopolize the bounded batch.
-func (q *Queries) TouchWakeupDispatch(ctx context.Context, id pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, touchWakeupDispatch, id)
 	return err
 }
 
