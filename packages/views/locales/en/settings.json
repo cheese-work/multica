@@ -2687,6 +2687,25 @@
     "reset_success": "Breaker reset.",
     "reset_error": "Could not reset the breaker."
   },
+  "process_routing": {
+    "title": "Process-ask routing",
+    "description": "Only spend, deploy, publish, irreversible and product-direction asks (CHE-584) may interrupt a person. Choose where a reversible process ask goes instead.",
+    "mode_label": "Reversible asks",
+    "mode_off": "Off",
+    "mode_warn": "Warn only",
+    "mode_route": "Route to the leader",
+    "mode_off_hint": "A reversible ask follows the ask guard as before.",
+    "mode_warn_hint": "The server logs the ask it would route and changes nothing.",
+    "mode_route_hint": "No person gets a card. The leader agent decides and records it on the issue. Delegated asks stay listed in Decisions.",
+    "leader_label": "Leader agent",
+    "leader_hint": "The agent that takes routed asks. It cannot be the asking agent.",
+    "leader_none": "No leader chosen",
+    "needs_leader": "Choose a leader agent to use Warn only or Route.",
+    "save": "Save",
+    "saved": "Process-ask routing saved.",
+    "save_failed": "Could not save process-ask routing.",
+    "member_note": "Only workspace owners and admins can change this."
+  },
   "delegated_writes": {
     "title": "Delegated governed writes",
     "description": "Which agents may write which governed fields, and whether a person must decide first.",

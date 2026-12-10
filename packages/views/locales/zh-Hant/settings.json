@@ -2662,6 +2662,25 @@
     "reset_success": "熔斷器已重設。",
     "reset_error": "無法重設熔斷器。"
   },
+  "process_routing": {
+    "title": "流程類請求路由",
+    "description": "只有支出、部署、發布、不可逆和產品方向請求（CHE-584）才可打擾真人。請選擇可逆的流程類請求改由誰處理。",
+    "mode_label": "可逆請求",
+    "mode_off": "關閉",
+    "mode_warn": "僅警告",
+    "mode_route": "轉交給負責人",
+    "mode_off_hint": "可逆請求照常經過請求守衛。",
+    "mode_warn_hint": "伺服器記錄將被轉交的請求，但不做任何變更。",
+    "mode_route_hint": "不向任何人發送卡片。負責人智慧體自行決定並記錄在工單上。已轉交的請求仍列在「決策」中。",
+    "leader_label": "負責人智慧體",
+    "leader_hint": "接收轉交請求的智慧體，不能是發起請求的智慧體。",
+    "leader_none": "未選擇負責人",
+    "needs_leader": "使用「僅警告」或「轉交」前，請先選擇負責人智慧體。",
+    "save": "儲存",
+    "saved": "流程類請求路由已儲存。",
+    "save_failed": "無法儲存流程類請求路由。",
+    "member_note": "只有工作區擁有者和管理員可以變更。"
+  },
   "delegated_writes": {
     "title": "委派的受管寫入",
     "description": "哪些代理可以寫入哪些受管欄位，以及是否需要先由人決定。",

@@ -2687,6 +2687,25 @@
     "reset_success": "Breaker reset.",
     "reset_error": "Could not reset the breaker."
   },
+  "process_routing": {
+    "title": "Enrutamiento de solicitudes de proceso",
+    "description": "Solo las solicitudes de gasto, despliegue, publicación, irreversibles y de dirección de producto (CHE-584) pueden interrumpir a una persona. Elige a dónde va una solicitud de proceso reversible.",
+    "mode_label": "Solicitudes reversibles",
+    "mode_off": "Desactivado",
+    "mode_warn": "Solo avisar",
+    "mode_route": "Enviar al líder",
+    "mode_off_hint": "Una solicitud reversible sigue la guarda de solicitudes como antes.",
+    "mode_warn_hint": "El servidor registra la solicitud que enrutaría y no cambia nada.",
+    "mode_route_hint": "Nadie recibe una tarjeta. El agente líder decide y lo registra en la incidencia. Las solicitudes delegadas siguen listadas en Decisiones.",
+    "leader_label": "Agente líder",
+    "leader_hint": "El agente que recibe las solicitudes enrutadas. No puede ser el agente que pregunta.",
+    "leader_none": "Sin líder elegido",
+    "needs_leader": "Elige un agente líder para usar Solo avisar o Enviar al líder.",
+    "save": "Guardar",
+    "saved": "Enrutamiento de solicitudes de proceso guardado.",
+    "save_failed": "No se pudo guardar el enrutamiento de solicitudes de proceso.",
+    "member_note": "Solo los propietarios y administradores del espacio de trabajo pueden cambiarlo."
+  },
   "delegated_writes": {
     "title": "Delegated governed writes",
     "description": "Which agents may write which governed fields, and whether a person must decide first.",
