@@ -219,3 +219,36 @@ export interface ListGitHubRepositoriesResponse {
   total_count: number;
   next_page: number | null;
 }
+
+/** One workspace GitHub App installation's live API quota (GET /api/github/rate-limit). */
+export interface GitHubRateLimitInstallation {
+  /** Only managers receive the numeric installation id. */
+  installation_id?: number;
+  account_login: string;
+  /** False until the server made a GitHub call for it since its last restart. */
+  observed: boolean;
+  remaining: number;
+  limit: number;
+  /** RFC 3339; null while not observed. */
+  reset_at: string | null;
+  /** Write-headroom floor: below it the server stops background reads. */
+  floor: number;
+  throttled: boolean;
+}
+
+/** Server GitHub requests of one API family since the server started. */
+export interface GitHubRateLimitCaller {
+  class: string;
+  /** Requests that reached GitHub and spent quota. */
+  network: number;
+  /** Conditional requests answered 304 (no quota). */
+  not_modified: number;
+  deduped: number;
+  shed: number;
+}
+
+export interface GitHubRateLimitResponse {
+  configured: boolean;
+  installations: GitHubRateLimitInstallation[];
+  callers: GitHubRateLimitCaller[];
+}
