@@ -85,17 +85,22 @@ func TestPlanReview_SecondRoundCriticalStillStopsForAPerson(t *testing.T) {
 	}
 }
 
+// Each fixture inserts the shared workspace's review statuses, so the two cases
+// run as subtests: the first fixture cleans up before the second is built.
 func TestPlanReview_ConfiguredCapMovesTheCappedRound(t *testing.T) {
 	setWorkspaceSettings(t, `{"plan_review":{"max_rounds":3}}`)
-	l := newPlanLoop(t)
-	l.priorChangesRounds(t, 1, "")
-	l.verdict(t, "in_progress", planFinding("P1", "scope_creep")).Want(http.StatusOK)
-	l.wantStatus(t, "in_progress")
-
-	l2 := newPlanLoop(t)
-	l2.priorChangesRounds(t, 2, "")
-	l2.verdict(t, "in_progress", planFinding("P1", "scope_creep")).Want(http.StatusOK)
-	l2.wantStatus(t, "in_review")
+	t.Run("below the cap", func(t *testing.T) {
+		l := newPlanLoop(t)
+		l.priorChangesRounds(t, 1, "")
+		l.verdict(t, "in_progress", planFinding("P1", "scope_creep")).Want(http.StatusOK)
+		l.wantStatus(t, "in_progress")
+	})
+	t.Run("at the cap", func(t *testing.T) {
+		l := newPlanLoop(t)
+		l.priorChangesRounds(t, 2, "")
+		l.verdict(t, "in_progress", planFinding("P1", "scope_creep")).Want(http.StatusOK)
+		l.wantStatus(t, "in_review")
+	})
 }
 
 func TestPlanReview_CodeIssueKeepsTheThreeRoundCap(t *testing.T) {
