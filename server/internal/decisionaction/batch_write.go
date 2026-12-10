@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -162,7 +163,8 @@ func normalizeConfigBatchWrite(raw json.RawMessage, slots []SecretSlot) (json.Ra
 
 // wrapItemError keeps the code of an item's refusal and names the item.
 func wrapItemError(index int, err error) error {
-	if coded, ok := err.(*Error); ok {
+	var coded *Error
+	if errors.As(err, &coded) {
 		return &Error{Code: coded.Code, Message: fmt.Sprintf("item %d: %s", index, coded.Message)}
 	}
 	return invalid("item %d: %v", index, err)
