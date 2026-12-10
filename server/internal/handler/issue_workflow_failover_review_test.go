@@ -286,6 +286,28 @@ func TestWorkflowFailoverAuthorDecisionDriftBetweenDecideAndWriteRefused(t *test
 	}
 }
 
+func TestWorkflowFailoverAuthorActorCannotInvokeRoutedAgentKeepsOriginal(t *testing.T) {
+	c := newFailoverAuthorCase(t)
+	seedProviderBreaker(t, "anthropic", "open")
+	var ownerID string
+	dbfx.QueryRow(t, `INSERT INTO "user" (name, email) VALUES ('Failover Route Owner', 'failover-route-owner@multica.test') RETURNING id::text`).Scan(&ownerID)
+	dbfx.Cleanup(t, `DELETE FROM "user" WHERE email = 'failover-route-owner@multica.test'`)
+	dbfx.Exec(t, `INSERT INTO member (workspace_id, user_id, role) VALUES ($1, $2, 'member')`, testWorkspaceID, ownerID)
+	dbfx.Exec(t, `UPDATE agent SET permission_mode = 'private', owner_id = $2 WHERE id = $1`, c.googleAuthor, ownerID)
+	dbfx.Exec(t, `UPDATE agent SET owner_id = $2 WHERE id = $1`, c.googleAuthor, testUserID)
+	ctl := todoIssue(t, c, "fix(router): author actor access control")
+	updateIssueForTest(t, ctl, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+	if _, _, id := issueStatusAndAssignee(t, ctl); id != c.googleAuthor {
+		t.Fatalf("control: owner actor got assignee %s, want routed google author %s", id, c.googleAuthor)
+	}
+	dbfx.Exec(t, `UPDATE agent SET owner_id = $2 WHERE id = $1`, c.googleAuthor, ownerID)
+	issueID := todoIssue(t, c, "fix(router): author actor access")
+	updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+	if _, _, id := issueStatusAndAssignee(t, issueID); id == c.googleAuthor {
+		t.Fatalf("assignee = routed google author %s, but the actor may not invoke it", id)
+	}
+}
+
 func seedStickyAuthor(t *testing.T, issueID, agentID string) {
 	t.Helper()
 	dbfx.Exec(t, `INSERT INTO issue_step_assignee (issue_id, status_key, workspace_id, assignee_type, assignee_id, set_by_type, set_by_id)
