@@ -124,4 +124,3 @@ func (h *Handler) failoverReviewerFinal(ctx context.Context, q *db.Queries, work
 	refusal.ReasonCode = reasonCodeReviewerPoolExhaustedByBreaker
 	return pgtype.UUID{}, refusal, nil
 }
-

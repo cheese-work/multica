@@ -3,7 +3,6 @@ package handler
 import (
 	"net/http"
 	"testing"
-
 )
 
 const failoverExhaustedReason = "review-gate: provider diversity not satisfiable: reviewer pool exhausted by breaker"
