@@ -312,7 +312,10 @@ func TestAskRepairSkipsChatLaneRuns(t *testing.T) {
 // brief with its agent and a source excerpt for a workspace member.
 func TestAskRepairFailureListedInBrief(t *testing.T) {
 	fixture := newIntentFixture(t)
-	eventID := repairEvent(t, fixture, "comment", nil, "please pick the plan")
+	// A recipient without access still goes to repair; a memberless ask would
+	// now be delivered to the default recipient instead.
+	outsider := dbfx.User(t, "Outsider", "outsider-"+uuid.NewString()+"@test.invalid")
+	eventID := repairEvent(t, fixture, "comment", outsider, "please pick the plan")
 	dbfx.Exec(t, `UPDATE agent SET archived_at = clock_timestamp() WHERE id = $1`, fixture.agentID)
 	admitRepairs(t)
 
@@ -518,6 +521,19 @@ func staleAskBy(t *testing.T, fixture intentFixture, agentID string, member, sou
 	return eventID
 }
 
+// staleMemberlessAsk is an unserved ask with no recorded member that recovery
+// sent to repair. Recovery now delivers a memberless ask to the default
+// recipient, so the repair state is set directly.
+func staleMemberlessAsk(t *testing.T, fixture intentFixture, source string) string {
+	t.Helper()
+	setAskGuardMode(t, "block")
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed' WHERE id = $1`, fixture.taskID)
+	task := dbfx.Task(t, fixture.agentID, testutil.Cols{"issue_id": fixture.issueID, "status": "completed", "runtime_id": handlerTestRuntimeID(t)})
+	eventID := insertRepairEvent(t, fixture, task, "comment", nil, source)
+	dbfx.Exec(t, `UPDATE ask_guard_event SET repair_reason = $2 WHERE id = $1`, eventID, askRecoveryNotSingle)
+	return eventID
+}
+
 // askCard seeds a decision request on the fixture's issue for person. A zero
 // created time keeps the database default (now).
 func askCard(t *testing.T, fixture intentFixture, person, status string, created time.Time) string {
@@ -559,7 +575,7 @@ func TestAskRepairCoalescesStaleAsksPerPerson(t *testing.T) {
 	events := []string{
 		staleAsk(t, fixture, fixture.humanID, nil),
 		staleAsk(t, fixture, fixture.humanID, nil),
-		staleAsk(t, fixture, nil, staleAskMention(fixture.humanID)),
+		staleMemberlessAsk(t, fixture, staleAskMention(fixture.humanID)),
 		staleAsk(t, fixture, fixture.humanID, nil),
 	}
 	admitRepairs(t)
