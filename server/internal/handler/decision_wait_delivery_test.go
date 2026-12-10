@@ -741,8 +741,10 @@ func TestEpisodeExpiredOnParkedIssueStartsNoContinuation(t *testing.T) {
 			f := newEpisodeFixture(t, false)
 			f.enter(t)
 			if parked {
-				propertyID := dbfx.Insert(t, "issue_property", testutil.Cols{"workspace_id": testWorkspaceID, "name": "Readiness", "type": "select", "config": `{"options":[{"id":"opt-parked","name":"parked"}]}`})
-				t.Cleanup(func() { dbfx.Exec(t, `DELETE FROM issue_property WHERE id = $1`, propertyID) })
+				// The fixture already created the Readiness property (its cleanup
+				// removes it); add the parked option to it.
+				var propertyID string
+				dbfx.QueryRow(t, `UPDATE issue_property SET config = '{"options":[{"id":"ready","name":"ready"},{"id":"opt-parked","name":"parked"}]}' WHERE workspace_id = $1 AND LOWER(name) = 'readiness' RETURNING id`, testWorkspaceID).Scan(&propertyID)
 				dbfx.Exec(t, `UPDATE issue SET properties = jsonb_build_object($1::text, 'opt-parked') WHERE id = $2`, propertyID, f.issueID)
 			}
 			f.cancelRequest(t, f.requestID, "expired")
