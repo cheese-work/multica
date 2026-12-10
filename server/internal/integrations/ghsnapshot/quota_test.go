@@ -115,14 +115,15 @@ func TestRestGetSingleflightCollapsesConcurrentReads(t *testing.T) {
 	}
 }
 
-func TestBelowFloorShedsUnconditionalReadsButNotWritesOrRevalidations(t *testing.T) {
+func TestBelowFloorShedsColdReadsAndServesCachedWithoutRequest(t *testing.T) {
 	var hits int32
 	srv := quotaServer(t, &hits, "5000")
 	c := newTestClient(t, srv.URL)
 	ctx := context.Background()
 
 	// Warm one cached path while quota is healthy.
-	if _, err := c.restGet(ctx, 1, "/repos/o/r/pulls/1"); err != nil {
+	warm, err := c.restGet(ctx, 1, "/repos/o/r/pulls/1")
+	if err != nil {
 		t.Fatal(err)
 	}
 	// Quota collapses: 100 of 5600 left, window open for 30 more minutes.
@@ -130,19 +131,24 @@ func TestBelowFloorShedsUnconditionalReadsButNotWritesOrRevalidations(t *testing
 	before := atomic.LoadInt32(&hits)
 
 	// A cold read is shed without touching GitHub.
-	_, err := c.restGet(ctx, 1, "/repos/o/r/pulls/2")
+	_, err = c.restGet(ctx, 1, "/repos/o/r/pulls/2")
 	var rl *RateLimitError
 	if !errors.As(err, &rl) || !rl.Shed || rl.Primary {
 		t.Fatalf("cold read below floor: err = %v, want a shed RateLimitError (not primary)", err)
 	}
+	// A cached path is served from the cache with no request: a changed
+	// resource would otherwise return a full 200 and spend quota.
+	got, err := c.restGet(ctx, 1, "/repos/o/r/pulls/1")
+	if err != nil {
+		t.Fatalf("cached read below floor: %v", err)
+	}
+	if string(got) != string(warm) {
+		t.Fatalf("cached read body = %s, want %s", got, warm)
+	}
 	if atomic.LoadInt32(&hits) != before {
-		t.Fatal("shed read still reached the server")
+		t.Fatal("shed reads still reached the server")
 	}
-	// Revalidating a cached path is allowed: a 304 costs no quota.
-	if _, err := c.restGet(ctx, 1, "/repos/o/r/pulls/1"); err != nil {
-		t.Fatalf("revalidation below floor: %v", err)
-	}
-	// An essential read (priority refresh) is allowed.
+	// An essential read (priority refresh) is allowed and goes to GitHub.
 	if _, err := c.restGet(WithEssential(ctx), 1, "/repos/o/r/pulls/3"); err != nil {
 		t.Fatalf("essential read below floor: %v", err)
 	}
@@ -150,8 +156,8 @@ func TestBelowFloorShedsUnconditionalReadsButNotWritesOrRevalidations(t *testing
 	if _, err := c.restDo(ctx, 1, http.MethodPost, "/repos/o/r/issues/1/comments", []byte(`{}`), http.StatusOK); err != nil {
 		t.Fatalf("write below floor: %v", err)
 	}
-	if st := callerStat(c, "pulls"); st.Shed != 1 {
-		t.Fatalf("shed = %d, want 1", st.Shed)
+	if st := callerStat(c, "pulls"); st.Shed != 2 {
+		t.Fatalf("shed = %d, want 2", st.Shed)
 	}
 }
 
