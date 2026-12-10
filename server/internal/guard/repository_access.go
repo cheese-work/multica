@@ -195,6 +195,15 @@ func (e *Engine) stackAccess(ctx context.Context, args []string) error {
 // failure returns ok=false, so the push is refused.
 func (e *Engine) explicitPushURLs(ctx context.Context, prefix []string, raw string) (string, bool) {
 	const remoteName = "multica-allowlist-target"
+	// The throwaway repository must see only the rules read above. Global and
+	// system config would let an includeIf that matches the temp directory
+	// rewrite the URL, so both are switched off for its commands. Without an
+	// env-capable runner, fail closed.
+	isolated, ok := e.Runner.(EnvRunner)
+	if !ok {
+		return "", false
+	}
+	scratchEnv := []string{"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1"}
 	rules, err := e.Runner.Run(ctx, "git", append(append([]string{}, prefix...), "config", "--null", "--get-regexp", `^url\..+\.(push)?insteadof$`)...)
 	// Exit 1 means no rule matched; any other failure fails closed.
 	if err != nil || (rules.Exit != 0 && rules.Exit != 1) {
@@ -216,14 +225,14 @@ func (e *Engine) explicitPushURLs(ctx context.Context, prefix []string, raw stri
 		return "", false
 	}
 	defer os.RemoveAll(dir)
-	if r, err := e.Runner.Run(ctx, "git", "init", "-q", dir); err != nil || r.Exit != 0 {
+	if r, err := isolated.RunEnv(ctx, scratchEnv, "git", "init", "-q", dir); err != nil || r.Exit != 0 {
 		return "", false
 	}
-	if r, err := e.Runner.Run(ctx, "git", "-C", dir, "remote", "add", remoteName, raw); err != nil || r.Exit != 0 {
+	if r, err := isolated.RunEnv(ctx, scratchEnv, "git", "-C", dir, "remote", "add", remoteName, raw); err != nil || r.Exit != 0 {
 		return "", false
 	}
 	args := append(append([]string{"-C", dir}, rewrites...), "remote", "get-url", "--push", "--all", remoteName)
-	r, err := e.Runner.Run(ctx, "git", args...)
+	r, err := isolated.RunEnv(ctx, scratchEnv, "git", args...)
 	if err != nil || r.Exit != 0 {
 		return "", false
 	}
