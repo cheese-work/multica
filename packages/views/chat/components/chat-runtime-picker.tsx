@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { Server } from "@multica/ui/icons";
+import { Check, Server } from "@multica/ui/icons";
 import { Badge } from "@multica/ui/components/ui/badge";
 import {
   DropdownMenu,
@@ -62,7 +62,7 @@ function RuntimePill({ session }: { session: ChatSession }) {
             {r.status !== "online" ? (
               <span className="ml-2 text-xs text-muted-foreground">{t(($) => $.header.runtime.offline)}</span>
             ) : null}
-            {r.id === effective.id ? <span className="ml-2 text-xs">✓</span> : null}
+            {r.id === effective.id ? <Check className="ml-2 h-3.5 w-3.5" /> : null}
           </DropdownMenuItem>
         ))}
         {overridden ? (

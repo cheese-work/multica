@@ -200,6 +200,19 @@ func (h *Handler) switchChatRuntime(r *http.Request, member db.Member, session d
 			override = rt.ID
 		}
 	}
+	// A queued, running or deferred turn is already bound to the runtime it was
+	// enqueued for, and the claim fence only admits the session's current
+	// override. Switching under it would strand that turn, so wait for it.
+	if override != session.RuntimeOverrideID {
+		if busy, err := h.Queries.HasActiveChatTaskForSession(ctx, session.ID); err != nil {
+			return session, home, switchErr(http.StatusInternalServerError, "failed to check the chat's active turn")
+		} else if busy {
+			return session, home, &chatRuntimeSwitchError{status: http.StatusConflict, body: map[string]any{
+				"error": "a turn is still in flight for this chat; switch the runtime once it finishes",
+				"code":  "chat_runtime_switch_busy",
+			}}
+		}
+	}
 	updated, err := h.Queries.SetChatSessionRuntimeOverride(ctx, db.SetChatSessionRuntimeOverrideParams{ID: session.ID, RuntimeOverrideID: override})
 	if err != nil {
 		return session, home, switchErr(http.StatusInternalServerError, "failed to set the chat runtime")

@@ -27,10 +27,10 @@ func TestChatRuntimeOverride_SetResetAndValidate(t *testing.T) {
 	requireDB(t)
 	_, sessionID, homeRuntime, _ := setupDirectChatSession(t, context.Background(), "runtime override")
 	dbfx.Exec(t, `UPDATE agent_runtime SET provider = 'claude' WHERE id = $1`, homeRuntime)
-	mbp := dbfx.Runtime(t, "mbp-claude", testutil.Cols{"provider": "claude", "device_info": "MacBook-Pro.local"})
-	codex := dbfx.Runtime(t, "x99-codex", testutil.Cols{"provider": "codex"})
+	alpha := dbfx.Runtime(t, "alpha-claude", testutil.Cols{"provider": "claude", "device_info": "alpha.local"})
+	codex := dbfx.Runtime(t, "other-codex", testutil.Cols{"provider": "codex"})
 
-	r := patchChatRuntime(t, sessionID, map[string]any{"runtime_id": mbp}).Want(http.StatusOK)
+	r := patchChatRuntime(t, sessionID, map[string]any{"runtime_id": alpha}).Want(http.StatusOK)
 	var resp struct {
 		RuntimeOverrideID *string `json:"runtime_override_id"`
 		EffectiveRuntime  struct {
@@ -41,26 +41,26 @@ func TestChatRuntimeOverride_SetResetAndValidate(t *testing.T) {
 	if err := json.Unmarshal(r.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if got := chatOverride(t, sessionID); got != mbp {
-		t.Fatalf("runtime_override_id = %q, want %q", got, mbp)
+	if got := chatOverride(t, sessionID); got != alpha {
+		t.Fatalf("runtime_override_id = %q, want %q", got, alpha)
 	}
-	if resp.RuntimeOverrideID == nil || *resp.RuntimeOverrideID != mbp || resp.EffectiveRuntime.ID != mbp ||
-		resp.EffectiveRuntime.Name != "mbp-claude" || resp.EffectiveRuntime.Host != "MacBook-Pro.local" ||
+	if resp.RuntimeOverrideID == nil || *resp.RuntimeOverrideID != alpha || resp.EffectiveRuntime.ID != alpha ||
+		resp.EffectiveRuntime.Name != "alpha-claude" || resp.EffectiveRuntime.Host != "alpha.local" ||
 		resp.EffectiveRuntime.Provider != "claude" || !resp.EffectiveRuntime.Overridden {
 		t.Fatalf("response = %s", r.Body.String())
 	}
-	if note := lastNotice(t, sessionID); !strings.Contains(note, "Switched runtime to mbp-claude") {
+	if note := lastNotice(t, sessionID); !strings.Contains(note, "Switched runtime to alpha-claude") {
 		t.Fatalf("divider = %q", note)
 	}
 
 	// Cross-provider, unknown and malformed targets are refused and change nothing.
 	mismatch := patchChatRuntime(t, sessionID, map[string]any{"runtime_id": codex}).Want(http.StatusBadRequest)
-	if !strings.Contains(mismatch.Body.String(), "runtime_provider_mismatch") || !strings.Contains(mismatch.Body.String(), "mbp-claude") {
+	if !strings.Contains(mismatch.Body.String(), "runtime_provider_mismatch") || !strings.Contains(mismatch.Body.String(), "alpha-claude") {
 		t.Fatalf("mismatch body should list compatible runtimes: %s", mismatch.Body.String())
 	}
 	patchChatRuntime(t, sessionID, map[string]any{"runtime_id": "00000000-0000-4000-8000-000000000001"}).Want(http.StatusNotFound)
 	patchChatRuntime(t, sessionID, map[string]any{"runtime_id": "nope"}).Want(http.StatusBadRequest)
-	if got := chatOverride(t, sessionID); got != mbp {
+	if got := chatOverride(t, sessionID); got != alpha {
 		t.Fatalf("a refused switch changed the override to %q", got)
 	}
 
@@ -134,11 +134,11 @@ func TestChatRuntimeOverride_SendTargetsOverrideAndClaimsThere(t *testing.T) {
 func TestChatRuntimeOverride_OfflineRuntimeRefusesSend(t *testing.T) {
 	requireDB(t)
 	_, sessionID, _, _ := setupDirectChatSession(t, context.Background(), "runtime override offline")
-	other := dbfx.Runtime(t, "sleepy-mbp", testutil.Cols{"status": "offline"})
+	other := dbfx.Runtime(t, "sleepy-alpha", testutil.Cols{"status": "offline"})
 	dbfx.Exec(t, `UPDATE chat_session SET runtime_override_id = $1 WHERE id = $2`, other, sessionID)
 
 	r := sendPresetCommand(t, sessionID, "anyone there?").Want(http.StatusConflict)
-	if !strings.Contains(r.Body.String(), "sleepy-mbp is offline") || !strings.Contains(r.Body.String(), "/runtime reset") {
+	if !strings.Contains(r.Body.String(), "sleepy-alpha is offline") || !strings.Contains(r.Body.String(), "/runtime reset") {
 		t.Fatalf("offline message = %s", r.Body.String())
 	}
 	if n := countRows(t, `SELECT count(*) FROM agent_task_queue WHERE chat_session_id = $1`, sessionID); n != 0 {
@@ -151,9 +151,9 @@ func TestChatRuntimeCommand_SwitchListAndReset(t *testing.T) {
 	requireDB(t)
 	_, sessionID, homeRuntime, _ := setupDirectChatSession(t, context.Background(), "runtime command")
 	dbfx.Exec(t, `UPDATE agent_runtime SET provider = 'claude' WHERE id = $1`, homeRuntime)
-	mbp := dbfx.Runtime(t, "zz-mbp-claude", testutil.Cols{"provider": "claude"})
-	dbfx.Runtime(t, "zz-x99-claude-a", testutil.Cols{"provider": "claude"})
-	dbfx.Runtime(t, "zz-x99-claude-b", testutil.Cols{"provider": "claude"})
+	alpha := dbfx.Runtime(t, "zz-alpha-claude", testutil.Cols{"provider": "claude"})
+	dbfx.Runtime(t, "zz-beta-claude-a", testutil.Cols{"provider": "claude"})
+	dbfx.Runtime(t, "zz-beta-claude-b", testutil.Cols{"provider": "claude"})
 	dbfx.Runtime(t, "zz-codex", testutil.Cols{"provider": "codex"})
 	off := dbfx.Runtime(t, "zz-off-claude", testutil.Cols{"provider": "claude", "status": "offline"})
 	_ = off
@@ -161,38 +161,77 @@ func TestChatRuntimeCommand_SwitchListAndReset(t *testing.T) {
 	send := func(c string) { sendPresetCommand(t, sessionID, c).Want(http.StatusCreated) }
 
 	send("/runtime")
-	if n := lastNotice(t, sessionID); !strings.Contains(n, "zz-mbp-claude") || strings.Contains(n, "zz-codex") {
+	if n := lastNotice(t, sessionID); !strings.Contains(n, "zz-alpha-claude") || strings.Contains(n, "zz-codex") {
 		t.Fatalf("bare list = %q", n)
 	}
-	send("/runtime ZZ-MBP")
-	if got := chatOverride(t, sessionID); got != mbp {
-		t.Fatalf("/runtime ZZ-MBP override = %q, want %q", got, mbp)
+	send("/runtime ZZ-ALPHA")
+	if got := chatOverride(t, sessionID); got != alpha {
+		t.Fatalf("/runtime ZZ-ALPHA override = %q, want %q", got, alpha)
 	}
-	if n := lastNotice(t, sessionID); !strings.Contains(n, "Switched runtime to zz-mbp-claude") {
+	if n := lastNotice(t, sessionID); !strings.Contains(n, "Switched runtime to zz-alpha-claude") {
 		t.Fatalf("notice = %q", n)
 	}
-	send("/runtime zz-x99")
-	if n := lastNotice(t, sessionID); !strings.Contains(n, "several") || chatOverride(t, sessionID) != mbp {
+	send("/runtime zz-beta")
+	if n := lastNotice(t, sessionID); !strings.Contains(n, "several") || chatOverride(t, sessionID) != alpha {
 		t.Fatalf("ambiguous: %q override=%s", n, chatOverride(t, sessionID))
 	}
 	send("/runtime nothing-like-this")
-	if n := lastNotice(t, sessionID); !strings.Contains(n, "No runtime matches") || !strings.Contains(n, "zz-mbp-claude") {
+	if n := lastNotice(t, sessionID); !strings.Contains(n, "No runtime matches") || !strings.Contains(n, "zz-alpha-claude") {
 		t.Fatalf("no match = %q", n)
 	}
 	send("/runtime zz-off")
-	if n := lastNotice(t, sessionID); !strings.Contains(n, "offline") || chatOverride(t, sessionID) != mbp {
+	if n := lastNotice(t, sessionID); !strings.Contains(n, "offline") || chatOverride(t, sessionID) != alpha {
 		t.Fatalf("offline = %q", n)
 	}
 	send("/runtime reset")
 	if got := chatOverride(t, sessionID); got != "<NULL>" {
 		t.Fatalf("after reset override = %q", got)
 	}
-	send("/runtime zz-mbp")
+	send("/runtime zz-alpha")
 	send("/runtime default")
 	if got := chatOverride(t, sessionID); got != "<NULL>" {
 		t.Fatalf("after default override = %q", got)
 	}
 	if n := countRows(t, `SELECT count(*) FROM agent_task_queue WHERE chat_session_id = $1`, sessionID); n != tasksBefore {
 		t.Fatalf("/runtime enqueued %d tasks", n-tasksBefore)
+	}
+}
+
+// A switch or reset while a turn is queued would strand it behind the claim
+// fence, so it is refused until the turn finishes, and then the turn completes.
+func TestChatRuntimeOverride_SwitchRefusedWhileTurnQueued(t *testing.T) {
+	requireDB(t)
+	_, sessionID, homeRuntime, _ := setupDirectChatSession(t, context.Background(), "runtime override busy")
+	other := dbfx.Runtime(t, "other-host", testutil.Cols{"provider": "handler_test_runtime"})
+	dbfx.Exec(t, `UPDATE chat_session SET runtime_override_id = $1 WHERE id = $2`, other, sessionID)
+
+	r := sendPresetCommand(t, sessionID, "queued turn").Want(http.StatusCreated)
+	var resp struct {
+		TaskID string `json:"task_id"`
+	}
+	if err := json.Unmarshal(r.Body.Bytes(), &resp); err != nil || resp.TaskID == "" {
+		t.Fatalf("send response %s: %v", r.Body.String(), err)
+	}
+
+	for _, body := range []map[string]any{{"runtime_id": nil}, {"runtime_id": homeRuntime}} {
+		busy := patchChatRuntime(t, sessionID, body).Want(http.StatusConflict)
+		if !strings.Contains(busy.Body.String(), "chat_runtime_switch_busy") {
+			t.Fatalf("busy body = %s", busy.Body.String())
+		}
+	}
+	if got := chatOverride(t, sessionID); got != other {
+		t.Fatalf("a refused switch changed the override to %q", got)
+	}
+	// The queued turn is still claimable on the runtime it was enqueued for.
+	task, err := testHandler.TaskService.ClaimTaskForRuntime(context.Background(), parseUUID(other))
+	if err != nil || task == nil || uuidToString(task.ID) != resp.TaskID {
+		t.Fatalf("queued turn was stranded: %v %v", task, err)
+	}
+	finishTask(t, resp.TaskID)
+
+	// Once the turn is done, the same switch goes through.
+	patchChatRuntime(t, sessionID, map[string]any{"runtime_id": nil}).Want(http.StatusOK)
+	if got := chatOverride(t, sessionID); got != "<NULL>" {
+		t.Fatalf("after the turn finished override = %q", got)
 	}
 }

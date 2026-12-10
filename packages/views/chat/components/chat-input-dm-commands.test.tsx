@@ -197,7 +197,7 @@ describe("ChatInput DM commands", () => {
 
   // /runtime is answered by the server (like /preset): the composer must pass
   // every form through as an ordinary message, not intercept or drop it.
-  it.each(["/runtime mbp", "/runtime reset", "/runtime default", "/runtime", "/runtime x99"])(
+  it.each(["/runtime alpha", "/runtime reset", "/runtime default", "/runtime", "/runtime beta"])(
     "sends %s to the server untouched",
     async (text) => {
       const { editor, onSend } = renderInput();

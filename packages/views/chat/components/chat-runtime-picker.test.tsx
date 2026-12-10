@@ -24,11 +24,11 @@ function session(overridden: boolean): ChatSession {
   return {
     id: "s-1", workspace_id: "ws-1", agent_id: "a-1", creator_id: "u-1", title: "t",
     status: "active", has_unread: false, created_at: "", updated_at: "",
-    runtime_override_id: overridden ? "r-mbp" : null,
+    runtime_override_id: overridden ? "r-alpha" : null,
     effective_runtime: {
-      id: overridden ? "r-mbp" : "r-home",
-      name: overridden ? "mbp-claude" : "home-claude",
-      host: overridden ? "MacBook" : "Server",
+      id: overridden ? "r-alpha" : "r-home",
+      name: overridden ? "alpha-claude" : "base-claude",
+      host: overridden ? "Laptop" : "Server",
       status: "online", provider: "claude", overridden,
     },
   };
@@ -61,27 +61,27 @@ describe("ChatRuntimePicker", () => {
   it("shows the host and no override badge on the default runtime", () => {
     listRuntimes.mockResolvedValue([]);
     renderPicker(session(false));
-    expect(screen.getByRole("button", { name: "Runtime" })).toHaveTextContent("Server · home-claude");
+    expect(screen.getByRole("button", { name: "Runtime" })).toHaveTextContent("Server · base-claude");
     expect(screen.queryByText("override")).not.toBeInTheDocument();
   });
 
   it("badges an override, lists same-provider runtimes, switches and resets", async () => {
     listRuntimes.mockResolvedValue([
-      rt("r-home", "home-claude", "online"),
-      rt("r-mbp", "mbp-claude", "online"),
+      rt("r-home", "base-claude", "online"),
+      rt("r-alpha", "alpha-claude", "online"),
       rt("r-off", "off-claude", "offline"),
-      rt("r-codex", "x99-codex", "online", "codex"),
+      rt("r-codex", "other-codex", "online", "codex"),
     ]);
     renderPicker(session(true));
-    expect(screen.getByRole("button", { name: "Runtime" })).toHaveTextContent("MacBook · mbp-claude");
+    expect(screen.getByRole("button", { name: "Runtime" })).toHaveTextContent("Laptop · alpha-claude");
     expect(screen.getByText("override")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Runtime" }));
-    expect(await screen.findByRole("menuitem", { name: /home-claude/ })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: /x99-codex/ })).not.toBeInTheDocument();
+    expect(await screen.findByRole("menuitem", { name: /base-claude/ })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /other-codex/ })).not.toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: /off-claude/ })).toHaveAttribute("aria-disabled", "true");
 
-    fireEvent.click(screen.getByRole("menuitem", { name: /home-claude/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /base-claude/ }));
     expect(mutate).toHaveBeenCalledWith({ sessionId: "s-1", runtimeId: "r-home" });
 
     fireEvent.click(screen.getByRole("button", { name: "Runtime" }));
