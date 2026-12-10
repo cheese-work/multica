@@ -3,6 +3,8 @@ package handler
 import (
 	"net/http"
 	"testing"
+
+	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
 const failoverExhaustedReason = "review-gate: provider diversity not satisfiable: reviewer pool exhausted by breaker"
@@ -181,5 +183,34 @@ func TestWorkflowFailoverReviewerExplicitOverrideIsNotRerouted(t *testing.T) {
 	}).Want(http.StatusOK)
 	if status, _, id := issueStatusAndAssignee(t, issueID); status != statusAgentReview || id != c.openaiRev {
 		t.Fatalf("got (%s,%s), want explicit openai reviewer kept", status, id)
+	}
+}
+
+func newFailoverAuthorCase(t *testing.T) thirdLabCase {
+	t.Helper()
+	c := newFailoverReviewCase(t, true, func(c *thirdLabCase, settings map[string]any) {
+		settings["capability_routing"].(map[string]any)["default"].(map[string]any)["author"] = c.anthropicAuthor
+		settings["workflow_failover"].(map[string]any)["routes"] = map[string]any{
+			c.anthropicAuthor: []map[string]string{{"agent_id": c.googleAuthor, "runtime_id": agentRuntime(t, c.googleAuthor)}},
+		}
+	})
+	setColumnHandoff(t, c.projectID, "in_progress", map[string]any{
+		"handler": map[string]any{"type": "author"}, "instructions": "Implement.",
+	}).Want(http.StatusOK)
+	return c
+}
+
+func todoIssue(t *testing.T, c thirdLabCase, title string) string {
+	t.Helper()
+	return dbfx.Issue(t, title+" "+workflowTestSuffix(), testutil.Cols{"project_id": c.projectID, "status": "todo"})
+}
+
+func TestWorkflowFailoverAuthorReroutesToHealthyRouteMember(t *testing.T) {
+	c := newFailoverAuthorCase(t)
+	seedProviderBreaker(t, "anthropic", "open")
+	issueID := todoIssue(t, c, "fix(router): author reroute")
+	updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+	if status, _, id := issueStatusAndAssignee(t, issueID); status != "in_progress" || id != c.googleAuthor {
+		t.Fatalf("got (%s,%s), want in_progress google author %s", status, id, c.googleAuthor)
 	}
 }
