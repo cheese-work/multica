@@ -62,6 +62,7 @@ import { AutoCompactTokensRow } from "./auto-compact-tokens-row";
 import { DelegatedWritesSection } from "./delegated-writes-section";
 import { DeleteWorkspaceDialog } from "./delete-workspace-dialog";
 import { PrivateProjectsSection } from "./private-projects-section";
+import { ProcessRoutingSection } from "./process-routing-section";
 import { useT } from "../../i18n";
 import {
   SettingsCard,
@@ -740,6 +741,10 @@ export function WorkspaceTab() {
 
       {membersFetched && (
         <DelegatedWritesSection wsId={workspace.id} canEdit={canManageWorkspace} />
+      )}
+
+      {membersFetched && (
+        <ProcessRoutingSection workspace={workspace} canEdit={canManageWorkspace} />
       )}
 
       {membersFetched && isOwner ? <PrivateProjectsSection /> : null}

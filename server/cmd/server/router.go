@@ -2549,6 +2549,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 
 			// GitHub dispatch kill switch (CHE-2220): any member reads; owner/admin writes.
 			r.Get("/api/github/dispatch-halt", h.GetGitHubDispatchHalt)
+			// Live GitHub App quota and per-caller request counts (CHE-12230): any member reads.
+			r.Get("/api/github/rate-limit", h.GetGitHubRateLimit)
 			r.With(middleware.RequireWorkspaceRole(queries, "owner", "admin")).Put("/api/github/dispatch-halt", h.SetGitHubDispatchHalt)
 			// Stack auto-link mode (CHE-4165, CHE-4143 step 5): any member reads; owner/admin writes.
 			r.Get("/api/github/stack-autolink", h.GetGitHubStackAutolink)
@@ -3374,6 +3376,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.With(handler.RequireHumanActor).Get("/open/counts", h.CountOpenDecisions)
 				r.With(handler.RequireHumanActor).Post("/open/archive-stale", h.ArchiveStaleDecisions)
 				r.With(handler.RequireHumanActor).Get("/issue-cards", h.ListIssueDecisionCards)
+				r.With(handler.RequireHumanActor).Get("/delegated", h.ListDecisionDelegations)
 				r.Get("/feed", h.ListDecisionFeed)
 				r.Get("/shadow-report", h.GetSystem1Report)
 				r.Post("/feed/{id}/ack", h.AckDecisionFeed)

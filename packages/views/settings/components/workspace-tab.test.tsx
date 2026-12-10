@@ -101,6 +101,12 @@ vi.mock("./delegated-writes-section", () => ({
   ),
 }));
 
+vi.mock("./process-routing-section", () => ({
+  ProcessRoutingSection: ({ canEdit }: { canEdit: boolean }) => (
+    <div data-testid="process-routing-section" data-can-edit={String(canEdit)} />
+  ),
+}));
+
 vi.mock("../../billing/storage-limit-notice", () => ({ useStorageLimitToast: () => () => false }));
 vi.mock("./delete-workspace-dialog", () => ({
   DeleteWorkspaceDialog: ({ open, onConfirm }: { open: boolean; onConfirm: () => void }) =>
@@ -402,6 +408,7 @@ describe("WorkspaceTab — automatic updates", () => {
     render(<WorkspaceTab />, { wrapper: I18nWrapper });
 
     expect(screen.getByTestId("delegated-writes-section")).toHaveAttribute("data-can-edit", canEdit);
+    expect(screen.getByTestId("process-routing-section")).toHaveAttribute("data-can-edit", canEdit);
   });
 
   // CHE-1806: settings.auto_compact saves through its own request field.

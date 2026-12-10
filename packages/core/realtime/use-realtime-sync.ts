@@ -1784,6 +1784,13 @@ export function useRealtimeSync(
       }
     });
 
+    // A routed process ask makes no decision card and no decision id on its
+    // comment, so it needs its own event to refresh an open Decisions view.
+    const unsubDecisionDelegationCreated = ws.on("decision_delegation:created", () => {
+      const wsId = getCurrentWsId();
+      if (wsId) qc.invalidateQueries({ queryKey: chatKeys.openDecisions(wsId) });
+    });
+
     const unsubCommentUpdated = ws.on("comment:updated", (p) => {
       const { comment, issue_revision } = p as CommentUpdatedPayload;
       if (!comment?.issue_id) return;
@@ -2552,6 +2559,7 @@ export function useRealtimeSync(
       unsubCommentResolved();
       unsubCommentUnresolved();
       unsubDecisionAnswerUpdated();
+      unsubDecisionDelegationCreated();
       unsubActivityCreated();
       unsubReactionAdded();
       unsubReactionRemoved();
