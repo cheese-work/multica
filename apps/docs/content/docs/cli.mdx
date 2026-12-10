@@ -802,8 +802,11 @@ multica config propose agent.instructions <agent-id> --file ./instructions.md --
 multica config propose workflow.step.instructions <workflow-id> --status-key review --file ./step.md --out ./action.json
 multica config propose workflow.budget <workflow-id> --max-runs 40 --include-child-prs=false --out ./action.json
 multica config propose workspace.settings --set compact_prompt="..." --set wakeups_paused:=false --out ./action.json
+multica config propose batch-write --file ./manifest.json --out ./action.json
 multica decision request --issue MUL-123 --for <user-id> --class reversible --ask-file ./ask.md --action-file ./action.json
 ```
+
+`multica config propose batch-write --file <manifest.json>` (field `config.batch_write`) puts up to 25 of these writes on one card with one passkey approval, all or none. The manifest is a JSON array; each item names a `field` (`agent.instructions`, `squad.instructions`, `workspace.context`, `workflow.steps`, `workflow.step.instructions` or `workspace.settings`), a `target_id` (none for `workspace.context` and `workspace.settings`) and the new value as `after`, `file` (relative to the manifest) or, for `workflow.steps`, `steps`; `workflow.step.instructions` also takes `status_key` and `workspace.settings` takes a `settings` object. Each item keeps the allow table, limits and proposer checks of its single write, and a field may appear once (a workflow counts once). One invalid item stops the whole manifest before anything is written. At approval every item's base digest is checked together: if one target changed, nothing is written and the refusal names the item. The card lists each target by name with its own diff, and the raw change sits behind Show full.
 
 ### Shadow report
 
