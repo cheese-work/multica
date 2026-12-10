@@ -121,7 +121,7 @@ PR 是怎么关联上的，不影响结果：标题、分支名和正文里的 `
 
 ### 被取代的草稿 PR
 
-当 issue 关联了更新的 PR，或任一关联 PR 合并时，服务器会关闭同一 issue 下更早的 `Draft` PR，并留下指明取代它的 PR 的评论，同时把它们从 issue 中移除，不再拖住 issue。`Open`(可评审)的 PR、仅引用该 issue 的 PR 以及来自 fork 的 PR 不受影响。关闭操作需要 GitHub App 的 **Pull requests: write** 权限；没有该权限时草稿保持打开，服务器记录一条警告。
+当 issue 关联了更新的 PR，或任一关联 PR 合并时，服务器会关闭同一 issue 下更早的 `Draft` PR，并留下指明取代它的 PR 的评论，同时把它们从 issue 中移除，不再拖住 issue。`Open`(可评审)的 PR、仅引用该 issue 的 PR、来自 fork 的 PR、其他仓库的 PR，以及分支名不以 `agent/` 开头的草稿不受影响。该检查在该 issue 的每个 PR 事件以及手动关联 PR 时运行，因此失败的关闭会被重试。关闭操作需要 GitHub App 的 **Pull requests: write** 权限；没有该权限时草稿保持打开，服务器记录一条警告。
 
 ### 在工作流中
 

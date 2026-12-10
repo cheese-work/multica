@@ -121,7 +121,7 @@ Le changement de statut est inscrit dans la chronologie comme une action systèm
 
 ### PR brouillon remplacées
 
-Quand une issue reçoit une PR liée plus récente, ou qu'une PR liée est fusionnée, le serveur ferme les PR `Draft` liées plus anciennes de la même issue avec un commentaire qui nomme la PR qui les remplace, et les retire de l'issue pour qu'elles ne la retiennent plus. Une PR `Open` (prête pour la revue), une PR qui ne fait que référencer l'issue et une PR d'un fork ne sont pas touchées. La fermeture demande l'autorisation **Pull requests: write** de l'application GitHub ; sans elle, le brouillon reste ouvert et le serveur journalise un avertissement.
+Quand une issue reçoit une PR liée plus récente, ou qu'une PR liée est fusionnée, le serveur ferme les PR `Draft` liées plus anciennes de la même issue avec un commentaire qui nomme la PR qui les remplace, et les retire de l'issue pour qu'elles ne la retiennent plus. Une PR `Open` (prête pour la revue), une PR qui ne fait que référencer l'issue, une PR d'un fork, une PR d'un autre dépôt et un brouillon sur une branche qui ne commence pas par `agent/` ne sont pas touchés. La vérification s'exécute à chaque événement de PR de l'issue et quand vous liez une PR à la main ; une fermeture échouée est donc retentée. La fermeture demande l'autorisation **Pull requests: write** de l'application GitHub ; sans elle, le brouillon reste ouvert et le serveur journalise un avertissement.
 
 ### Dans un workflow
 
