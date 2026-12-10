@@ -12,7 +12,11 @@ import {
 import { useWorkspaceId } from "@multica/core/hooks";
 import { agentTaskSnapshotOptions } from "@multica/core/agents";
 import { useActorName } from "@multica/core/workspace/hooks";
-import type { AgentTask, WorkingAgentSummary } from "@multica/core/types";
+import type {
+  AgentTask,
+  WorkingAgentBreakdownEntry,
+  WorkingAgentSummary,
+} from "@multica/core/types";
 import { AgentAvatarStack } from "../../agents/components/agent-avatar-stack";
 import {
   collapseWorkingAgentsWithSnapshot,
@@ -21,6 +25,58 @@ import {
 import { useT } from "../../i18n";
 
 const EMPTY_SNAPSHOT: AgentTask[] = [];
+
+/** Shown for a field the server could not resolve. Never guess a host. */
+const UNKNOWN_FIELD = "—";
+
+function orUnknown(value: string): string {
+  return value.trim() === "" ? UNKNOWN_FIELD : value;
+}
+
+/**
+ * Where an agent's active runs execute: `host · model · preset`, one line per
+ * distinct tuple. A single tuple needs no `×N` (the row above already says how
+ * many runs); several tuples each show their own count so a split across
+ * hosts, models or presets reads at a glance. Renders nothing when the server
+ * sent no breakdown, e.g. an older deploy.
+ */
+export function WorkingAgentBreakdownLines({
+  breakdown,
+}: {
+  breakdown: readonly WorkingAgentBreakdownEntry[] | undefined;
+}) {
+  const { t } = useT("issues");
+  if (!breakdown || breakdown.length === 0) return null;
+  const showCount = breakdown.length > 1;
+  return (
+    <div className="flex flex-col gap-0.5 pl-7" data-testid="working-agent-breakdown">
+      {breakdown.map((entry) => {
+        const host = orUnknown(entry.host_name);
+        const model = orUnknown(entry.model);
+        const preset = orUnknown(entry.preset_name);
+        const title = t(($) => $.agent_activity.breakdown_title, {
+          host,
+          runtime: orUnknown(entry.runtime_name),
+          model,
+          preset,
+        });
+        return (
+          <div
+            key={[entry.host_name, entry.runtime_name, entry.model, entry.preset_name].join("\u0000")}
+            className="flex items-center gap-2 text-micro text-muted-foreground"
+          >
+            <span className="min-w-0 flex-1 truncate" title={title}>
+              {[host, model, preset].join(" · ")}
+            </span>
+            {showCount ? (
+              <span className="shrink-0 tabular-nums">×{entry.count}</span>
+            ) : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 export function useWorkingExecutionUnits(
   agents: readonly WorkingAgentSummary[] | undefined,
@@ -152,26 +208,29 @@ export function WorkingAgentsHoverContent({
                   .join("、")
               : null;
           return (
-            <div key={`${unit.type}:${unit.id}`} className="flex items-center gap-2 text-caption">
-              <ActorAvatar
-                name={getActorName(unit.type, unit.id)}
-                initials={getActorInitials(unit.type, unit.id)}
-                avatarUrl={getActorAvatarUrl(unit.type, unit.id) ?? undefined}
-                isAgent={unit.type === "agent"}
-                isSquad={unit.type === "squad"}
-                size="sm"
-              />
-              <span className="min-w-0 flex-1 truncate">
-                <span className="font-medium">{getActorName(unit.type, unit.id)}</span>
-                {memberNames ? (
-                  <span className="ml-1 text-muted-foreground">({memberNames})</span>
-                ) : null}
-              </span>
-              <span className="shrink-0 tabular-nums text-muted-foreground">
-                {t(($) => $.agent_activity.tasks_count, {
-                  count: unit.runningTaskCount,
-                })}
-              </span>
+            <div key={`${unit.type}:${unit.id}`} className="flex flex-col gap-0.5">
+              <div className="flex items-center gap-2 text-caption">
+                <ActorAvatar
+                  name={getActorName(unit.type, unit.id)}
+                  initials={getActorInitials(unit.type, unit.id)}
+                  avatarUrl={getActorAvatarUrl(unit.type, unit.id) ?? undefined}
+                  isAgent={unit.type === "agent"}
+                  isSquad={unit.type === "squad"}
+                  size="sm"
+                />
+                <span className="min-w-0 flex-1 truncate">
+                  <span className="font-medium">{getActorName(unit.type, unit.id)}</span>
+                  {memberNames ? (
+                    <span className="ml-1 text-muted-foreground">({memberNames})</span>
+                  ) : null}
+                </span>
+                <span className="shrink-0 tabular-nums text-muted-foreground">
+                  {t(($) => $.agent_activity.tasks_count, {
+                    count: unit.runningTaskCount,
+                  })}
+                </span>
+              </div>
+              <WorkingAgentBreakdownLines breakdown={unit.breakdown} />
             </div>
           );
         })}
@@ -240,7 +299,7 @@ export function WorkspaceAgentWorkingChip({
   return (
     <HoverCard>
       <HoverCardTrigger render={trigger} />
-      <HoverCardContent align="end" className="w-72">
+      <HoverCardContent align="end" className="w-80">
         <WorkingAgentsHoverContent agents={agents} units={units} />
       </HoverCardContent>
     </HoverCard>

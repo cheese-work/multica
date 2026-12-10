@@ -901,6 +901,7 @@
     "chip_agents_working_other": "{{count}} agentes trabajando",
     "issues_count_one": "{{count}} tarea",
     "issues_count_other": "{{count}} tareas",
+    "breakdown_title": "Host: {{host}} · Runtime: {{runtime}} · Modelo: {{model}} · Preajuste: {{preset}}",
     "chip_agents_working_unknown": "Agentes trabajando: -",
     "unread_completed": "{{agent}} terminó · {{time}}",
     "unread_failed": "La ejecución de {{agent}} falló · {{time}}",

@@ -961,6 +961,7 @@
     "tasks_count_other": "{{count}} 次运行",
     "chip_agents_working_other": "{{count}} 个智能体工作中",
     "issues_count_other": "{{count}} 个任务",
+    "breakdown_title": "主机：{{host}} · 运行时：{{runtime}} · 模型：{{model}} · 预设：{{preset}}",
     "chip_agents_working_unknown": "工作中的智能体：—"
   },
   "filtered_empty": {
