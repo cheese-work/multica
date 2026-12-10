@@ -869,7 +869,7 @@ func TestClaimPreset_StaleRouteReachabilityAndAntigravityLabLock(t *testing.T) {
 		wantSkip(t, s, "workflow_step", "missing-preset", "unknown_preset")
 	})
 
-	t.Run("stale routing config after enqueue drops step preset without changing task agent", func(t *testing.T) {
+	t.Run("stale routing config after enqueue keeps step preset for the assigned agent", func(t *testing.T) {
 		issue := createIssueForTest(t, map[string]any{"title": "stale route", "project_id": projectID, "status": "backlog"})
 		updateIssueForTest(t, issue.ID, map[string]any{"status": "todo"}).Want(http.StatusOK)
 		// Re-route todo to `other` after task was queued for `primary`.
@@ -884,12 +884,12 @@ func TestClaimPreset_StaleRouteReachabilityAndAntigravityLabLock(t *testing.T) {
 			t.Fatalf("task agent mutated: %s/%s, want %s", claimed.AgentID, claimed.Agent.ID, primary)
 		}
 		s := readSnapshot(t, claimed.ID)
-		if str(s.PresetName) != "dflt" || str(s.PresetSource) != "agent_default" {
-			t.Fatalf("stale route snapshot = %+v, want dflt via agent_default", s)
+		if str(s.PresetName) != "agy-med" || str(s.PresetSource) != "workflow_step" {
+			t.Fatalf("stale route snapshot = %+v, want agy-med via workflow_step", s)
 		}
 	})
 
-	t.Run("stale reachability (primary archived after enqueue) drops step preset without changing task agent", func(t *testing.T) {
+	t.Run("stale reachability (primary archived after enqueue) keeps step preset for the assigned agent", func(t *testing.T) {
 		putRoutingAgent(t, testWorkspaceID, map[string]any{
 			"agent_id":          primary,
 			"fallback_agent_id": fallback,
@@ -909,12 +909,12 @@ func TestClaimPreset_StaleRouteReachabilityAndAntigravityLabLock(t *testing.T) {
 			t.Fatalf("task agent mutated: %s/%s, want %s", claimed.AgentID, claimed.Agent.ID, primary)
 		}
 		s := readSnapshot(t, claimed.ID)
-		if str(s.PresetName) != "dflt" || str(s.PresetSource) != "agent_default" {
-			t.Fatalf("stale reachability snapshot = %+v, want dflt via agent_default", s)
+		if str(s.PresetName) != "agy-med" || str(s.PresetSource) != "workflow_step" {
+			t.Fatalf("stale reachability snapshot = %+v, want agy-med via workflow_step", s)
 		}
 	})
 
-	t.Run("fallback-routed task drops step preset if primary becomes reachable before claim (CHE-11915)", func(t *testing.T) {
+	t.Run("fallback-routed task keeps step preset if primary becomes reachable before claim (CHE-11915)", func(t *testing.T) {
 		fallbackRT := ""
 		dbfx.QueryRow(t, `SELECT runtime_id::text FROM agent WHERE id = $1`, fallback).Scan(&fallbackRT)
 		var fallbackDaemon string
@@ -944,8 +944,29 @@ func TestClaimPreset_StaleRouteReachabilityAndAntigravityLabLock(t *testing.T) {
 			t.Fatalf("fallback task agent mutated: %s/%s, want %s", claimed.AgentID, claimed.Agent.ID, fallback)
 		}
 		s := readSnapshot(t, claimed.ID)
+		if str(s.PresetName) != "agy-med" || str(s.PresetSource) != "workflow_step" {
+			t.Fatalf("fallback recovery snapshot = %+v, want agy-med via workflow_step", s)
+		}
+	})
+
+	t.Run("identity rule: issue reassigned after enqueue gets no step preset (CHE-11915)", func(t *testing.T) {
+		putRoutingAgent(t, testWorkspaceID, map[string]any{
+			"agent_id":          primary,
+			"fallback_agent_id": fallback,
+			"statuses":          []string{"todo", "blocked"},
+		}, nil).Want(http.StatusOK)
+		issue := createIssueForTest(t, map[string]any{"title": "reassigned", "project_id": projectID, "status": "backlog"})
+		updateIssueForTest(t, issue.ID, map[string]any{"status": "todo"}).Want(http.StatusOK)
+		dbfx.Exec(t, `UPDATE issue SET assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, issue.ID, other)
+
+		claimed := claimForkTask(t, primaryRT, primaryDaemon)
+		defer finishTask(t, claimed.ID)
+		if claimed.AgentID != primary {
+			t.Fatalf("task agent mutated: %s, want %s", claimed.AgentID, primary)
+		}
+		s := readSnapshot(t, claimed.ID)
 		if str(s.PresetName) != "dflt" || str(s.PresetSource) != "agent_default" {
-			t.Fatalf("fallback recovery snapshot = %+v, want dflt via agent_default", s)
+			t.Fatalf("reassigned snapshot = %+v, want dflt via agent_default", s)
 		}
 	})
 
