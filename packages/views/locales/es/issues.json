@@ -737,6 +737,11 @@
     "wakeup_link_run": "View run",
     "trigger_pr_checks_passed": "las comprobaciones de {{pr}} pasaron",
     "trigger_pr_dequeued": "{{pr}} salió de la cola de fusión",
+    "runtime_recovery_broker_ready": "El broker del sandbox del runtime está listo",
+    "runtime_recovery_cli_commit": "El runtime se actualizó",
+    "runtime_recovery_online": "El runtime volvió a estar en línea",
+    "runtime_recovery_woke": "{{what}} · responsable despertado",
+    "runtime_recovery_skipped": "{{what}} · responsable no despertado: {{reason}}",
     "wakeup_rearmed": "Reprogramado el despertador tras fallar la ejecución"
   },
   "comment": {
