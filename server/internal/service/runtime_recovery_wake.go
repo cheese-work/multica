@@ -21,7 +21,7 @@ import (
 const (
 	// ActivityRuntimeRecoveryWake is the timeline action written when a runtime
 	// recovery wakes (or declines to wake) a blocked issue.
-	ActivityRuntimeRecoveryWake = "runtime_recovery_wake"
+	ActivityRuntimeRecoveryWake = wakeupActivityRuntimeRecovery
 
 	// RuntimeRecoveryMinOutage is the shortest offline window that counts as
 	// an outage worth a recovery wake.
