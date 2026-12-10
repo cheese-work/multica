@@ -294,6 +294,12 @@ func base(in Input, level Source, skips []Skip) Result {
 // stepPreset is the step's preset when its handler is this agent, or this run
 // is that squad's leader task. A comment-triggered run (IsMention) on the same
 // status, or a squad member task, does not get the step's preset.
+//
+// IsMention is set from the task's trigger comment, so it covers every
+// comment-triggered run, not only @-mentions. Since CHE-11918 that includes a
+// comment run of a direct (unrouted) `agent` handler, which got the step
+// preset before: a deliberate CHE-11420 contract change, pinned by
+// TestClaimPreset_PrecedenceOverridesAndCommentExclusion.
 func stepPreset(h *StepHandler, t Task) string {
 	if h == nil || h.Preset == "" {
 		return ""
