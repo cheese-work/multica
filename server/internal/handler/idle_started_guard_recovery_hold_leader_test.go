@@ -2,11 +2,14 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
 )
@@ -91,6 +94,7 @@ func TestS3_PausedLeaderKeepsHoldWithoutTasks(t *testing.T) {
 	}
 	for i := 0; i < 5; i++ {
 		settleS3Hold(t, issueID)
+		_ = testHandler.SweepIdleStartedIssues(context.Background())
 	}
 	if got := leaderTasks(t, issueID, leaderID); got != 0 {
 		t.Fatalf("paused leader tasks = %d, want 0", got)
@@ -103,28 +107,106 @@ func TestS3_PausedLeaderKeepsHoldWithoutTasks(t *testing.T) {
 	}
 }
 
-// Test 3 (S2 safety control 7 on the real path): an in_progress issue whose
-// author is scheduling-paused, with old ordinary progress. Sweeps must not
-// loop: at most one recover row and at most one Leader task, and the sweeps
-// mint no task for the paused author. Replays add nothing.
+func agentTasks(t *testing.T, issueID, agentID string) int {
+	return dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2`, issueID, agentID)
+}
+
+// S2 safety control (7) with a REAL Leader handler on the blocked step: the
+// issue's author is scheduling-paused and ordinary progress is old. Sweeps may
+// hold the issue, which starts the Leader at most once; they never loop and
+// never mint a task for the paused author.
 func TestS3_PausedAuthorSafetyControlNeverLoopsLeader(t *testing.T) {
 	ctx := context.Background()
-	fx := setupStage2RecoveryFixture(t, true)
+	leaderID := createHandlerTestAgent(t, "s3-ctl-leader-"+uuid.NewString()[:8], []byte("[]"))
+	fx := setupStage2RecoveryFixtureWithLeader(t, true, leaderID)
 	fx.addOrdinaryStatusChange(t, "todo", "in_progress", "ui_or_api")
 	fx.ageSignals(t, 15*time.Minute)
 	dbfx.Exec(t, `UPDATE agent SET scheduling_paused_at = now() WHERE id = $1`, fx.authorID)
-	authorTasksBefore := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2`, fx.issueID, fx.authorID)
+	authorBefore := agentTasks(t, fx.issueID, fx.authorID)
 
+	counts := make([]int, 0, 6)
 	for i := 0; i < 6; i++ {
 		_ = testHandler.SweepIdleStartedIssues(ctx)
+		counts = append(counts, agentTasks(t, fx.issueID, leaderID))
 	}
-	if got := len(fx.recoverRows(t)); got > 1 {
-		t.Fatalf("recover rows = %d, want <= 1", got)
+	rows := fx.recoverRows(t)
+	if len(rows) > 1 {
+		t.Fatalf("recover rows = %d, want <= 1", len(rows))
 	}
-	if got := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2`, fx.issueID, fx.authorID); got != authorTasksBefore {
-		t.Fatalf("sweeps minted paused-author tasks: %d -> %d", authorTasksBefore, got)
+	if got := agentTasks(t, fx.issueID, fx.authorID); got != authorBefore {
+		t.Fatalf("sweeps minted paused-author tasks: %d -> %d", authorBefore, got)
 	}
-	if got := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND is_leader_task`, fx.issueID); got > 1 {
-		t.Fatalf("leader tasks = %d, want <= 1", got)
+	for i, c := range counts {
+		if c > 1 {
+			t.Fatalf("leader tasks after sweep %d = %d, want <= 1 (%v)", i+1, c, counts)
+		}
+	}
+	if counts[len(counts)-1] != counts[0] {
+		t.Fatalf("leader tasks grew across sweeps: %v", counts)
+	}
+	// A hold must have started the Leader exactly once and state why.
+	if len(rows) == 1 {
+		if rows[0].Outcome != recoveryOutcomeHeld {
+			t.Fatalf("recover row outcome = %q, want held", rows[0].Outcome)
+		}
+		if det := decodeRecoveryDetails(t, rows[0].Details); det.Reason == "" {
+			t.Fatalf("hold without reason: %+v", det)
+		}
+		if got := counts[len(counts)-1]; got != 1 {
+			t.Fatalf("held issue leader tasks = %d, want 1", got)
+		}
+	}
+	t.Logf("recover rows=%d leader tasks per sweep=%v", len(rows), counts)
+}
+
+// Plan checks 1 and 2 over real sweeps: after the hold, five sweeps (the legacy
+// act path off, so no other mutator runs) add no Leader task, comment or row.
+func TestS3_HoldThenFiveSweepsKeepOneLeaderTask(t *testing.T) {
+	issueID, leaderID := holdLeaderFixture(t)
+	settleS3Hold(t, issueID)
+	idleGuardSetting(t, `{"mode":"off"}`)
+	commentsBefore := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1`, issueID)
+	for i := 0; i < 5; i++ {
+		_ = testHandler.SweepIdleStartedIssues(context.Background())
+	}
+	if got := leaderTasks(t, issueID, leaderID); got != 1 {
+		t.Fatalf("leader tasks after 5 sweeps = %d, want 1", got)
+	}
+	if got := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1`, issueID); got != commentsBefore {
+		t.Fatalf("comments %d -> %d across sweeps", commentsBefore, got)
+	}
+	if got := dbfx.Count(t, `SELECT count(*) FROM issue_step_watchdog_action WHERE issue_id = $1`, issueID); got > 1 {
+		t.Fatalf("watchdog rows = %d, want <= 1", got)
+	}
+}
+
+// Plan check 5 on the real enqueue path: a derived trigger on an issue with an
+// open blocker is refused with ErrIssueHasBlockers, typed issue_has_blockers.
+func TestS3_DerivedTriggerOnBlockedIssueReturnsTypedReason(t *testing.T) {
+	ctx := context.Background()
+	agentID := createHandlerTestAgent(t, "s3-derived-"+uuid.NewString()[:8], []byte("[]"))
+	issueID := dbfx.Issue(t, "s3 derived trigger", testutil.Cols{"status": "todo", "assignee_type": "agent", "assignee_id": agentID})
+	blockerID := dbfx.Issue(t, "s3 open blocker", testutil.Cols{"status": "in_progress"})
+	if err := service.AddIssueBlocker(ctx, testHandler.Queries, parseUUID(testWorkspaceID), parseUUID(issueID), parseUUID(blockerID), "member", parseUUID(testUserID)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM issue_blocker WHERE issue_id = $1`, issueID)
+	})
+	issue, err := testHandler.Queries.GetIssue(ctx, parseUUID(issueID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var commentID string
+	if err := testPool.QueryRow(ctx, `INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content, type) VALUES ($1, $2, 'member', $3, 'derived trigger', 'comment') RETURNING id`, issueID, testWorkspaceID, testUserID).Scan(&commentID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = testPool.Exec(context.Background(), `DELETE FROM comment WHERE id = $1`, commentID) })
+	_, err = testHandler.TaskService.EnqueueCommentTriggeredTask(ctx, issue, parseUUID(agentID), parseUUID(commentID), true, false, pgtype.UUID{}, "", pgtype.UUID{}, service.OriginDerived)
+	if !errors.Is(err, service.ErrIssueHasBlockers) {
+		t.Fatalf("derived enqueue err = %v, want ErrIssueHasBlockers", err)
+	}
+	if got := commentEnqueueFailureReason(err); got != ReasonIssueHasBlockers {
+		t.Fatalf("reason = %q, want %q", got, ReasonIssueHasBlockers)
 	}
 }

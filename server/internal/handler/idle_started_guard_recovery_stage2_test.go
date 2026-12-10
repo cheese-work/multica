@@ -28,6 +28,13 @@ type stage2RecoveryFixture struct {
 
 func setupStage2RecoveryFixture(t *testing.T, withBlocked bool) stage2RecoveryFixture {
 	t.Helper()
+	return setupStage2RecoveryFixtureWithLeader(t, withBlocked, "")
+}
+
+// setupStage2RecoveryFixtureWithLeader is the fixture with a real handler agent
+// (the Leader) on the blocked step when leaderID is set (CHE-12102).
+func setupStage2RecoveryFixtureWithLeader(t *testing.T, withBlocked bool, leaderID string) stage2RecoveryFixture {
+	t.Helper()
 	addWorkflowStatuses(t)
 	setWatchdogMode(t, "on")
 	dbfx.Exec(t, `UPDATE workspace SET settings = jsonb_set(settings, '{step_watchdog,after_minutes}', '5') WHERE id = $1`, testWorkspaceID)
@@ -48,7 +55,11 @@ func setupStage2RecoveryFixture(t *testing.T, withBlocked bool) stage2RecoveryFi
 		{"status_key": "done"},
 	}
 	if withBlocked {
-		steps = append(steps, map[string]any{"status_key": "blocked"})
+		blocked := map[string]any{"status_key": "blocked"}
+		if leaderID != "" {
+			blocked["handler"] = map[string]any{"type": "agent", "id": leaderID}
+		}
+		steps = append(steps, blocked)
 	}
 	wf := createTestWorkflowSteps(t, "S2-Rec-"+workflowTestSuffix(), steps)
 	projectID := createWorkflowTestProject(t, "Stage 2 Project")
