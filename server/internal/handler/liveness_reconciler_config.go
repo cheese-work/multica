@@ -96,8 +96,8 @@ func livenessPolicyFromSettings(settings []byte) livenessPolicy {
 	case livenessOff, livenessActive:
 		policy.Mode = doc.Reconciler.Mode
 	}
-	if validLivenessMinutes(doc.Reconciler.OrphanMinutes) {
-		policy.OrphanMinutes = int(doc.Reconciler.OrphanMinutes.(float64))
+	if mins, ok := doc.Reconciler.OrphanMinutes.(float64); ok && validLivenessMinutes(mins) {
+		policy.OrphanMinutes = int(mins)
 	}
 	return policy
 }
