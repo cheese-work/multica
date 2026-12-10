@@ -163,3 +163,26 @@ test("no scrollTop write under the reader's finger", async ({ page }) => {
   await oscillate(page, 8);
   expect(await writes(page)).toEqual([]);
 });
+
+// The sign-alternating shake (CHE-11028): a row above the reader re-measures every frame, +80 then back.
+// Converged = few corrections, at most one sign flip, and the reading point is on the same row afterwards.
+// Desktop WebKit gives the same counts on the list from main, so this is a convergence bound, not a red test:
+// the red test for the alternating guard is the unit test in chat-message-list.row-growth.test.tsx.
+test("a row that re-measures every frame does not shake the reader", async ({ page }) => {
+  const reading = () =>
+    page.evaluate(() => {
+      const el = document.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
+      const top = el.getBoundingClientRect().top;
+      const row = [...el.querySelectorAll<HTMLElement>("[data-message-id]")].find((r) => r.getBoundingClientRect().bottom > top)!;
+      return { id: row.dataset.messageId, off: Math.round(row.getBoundingClientRect().top - top) };
+    });
+  const before = await reading();
+  await oscillate(page, 24); // 24 frames, ends on the natural height
+  await frames(page, 10);
+  const w = await writes(page);
+  const flips = w.filter((v, i) => i && Math.sign(v) !== Math.sign(w[i - 1]!)).length;
+  console.log(`corrections=${w.length} alternating=${flips} writes=${JSON.stringify(w.map(Math.round))}`);
+  expect(w.length).toBeLessThanOrEqual(2);
+  expect(flips).toBeLessThanOrEqual(1);
+  expect(await reading()).toEqual(before);
+});
