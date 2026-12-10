@@ -271,6 +271,7 @@ import type {
   StartIssueEnvironmentRequest,
   IssuePullRequestSummariesResponse,
   ListGitHubInstallationsResponse,
+  GitHubRateLimitResponse,
   ListGitHubRepositoriesResponse,
   GitHubConnectResponse,
   ListVCSConnectionsResponse,
@@ -674,6 +675,8 @@ import {
   EMPTY_RESOURCE_LABELS_RESPONSE,
   GitHubConnectResponseSchema,
   ListGitHubInstallationsResponseSchema,
+  GitHubRateLimitResponseSchema,
+  EMPTY_GITHUB_RATE_LIMIT_RESPONSE,
   ListGitHubRepositoriesResponseSchema,
   EMPTY_GITHUB_CONNECT_RESPONSE,
   EMPTY_LIST_GITHUB_INSTALLATIONS_RESPONSE,
@@ -6932,6 +6935,18 @@ export class ApiClient {
       ListGitHubInstallationsResponseSchema,
       EMPTY_LIST_GITHUB_INSTALLATIONS_RESPONSE,
       { endpoint: "GET /api/workspaces/:id/github/installations" },
+    );
+  }
+
+  async getGitHubRateLimit(workspaceId: string): Promise<GitHubRateLimitResponse> {
+    const raw = await this.fetch<unknown>("/api/github/rate-limit", {
+      headers: workspaceHeader({ workspaceId }),
+    });
+    return parseWithFallback(
+      raw,
+      GitHubRateLimitResponseSchema,
+      EMPTY_GITHUB_RATE_LIMIT_RESPONSE,
+      { endpoint: "GET /api/github/rate-limit" },
     );
   }
 
