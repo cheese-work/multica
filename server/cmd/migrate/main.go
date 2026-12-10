@@ -184,6 +184,8 @@ var concurrentIndexCleanups = map[string]string{
 	"99zzzz34_issue_wakeup_pr_checks_finished_idx":             "idx_issue_wakeup_pr_checks_finished",
 	"99zzzz35_issue_wakeup_paused_reason_idx":                  "idx_issue_wakeup_paused_reason",
 	"99zzzz36_agent_task_queue_issue_agent_created_idx":        "idx_agent_task_queue_issue_agent_created_at",
+	"99zzzz38_agent_task_queue_chat_completed_epoch_latest_idx": "idx_agent_task_queue_chat_completed_epoch_latest",
+	"99zzzz39_decision_request_human_intent_idx":               "idx_decision_request_human_intent",
 	"99zzzz24_issue_step_watchdog_action_recovery_monitor_idx": "issue_step_watchdog_action_recovery_monitor_idx",
 	"975_chat_session_chain_root_idx":                          "idx_chat_session_chain_root",
 	"999z_decision_backing_lane_uidx":                          "decision_backing_lane_member_topic_uidx",
