@@ -56,6 +56,13 @@
       "paused_parked": "Paused / Parked",
       "all": "All"
     },
+    "source": {
+      "label": "判断の宛先",
+      "human": "人間 / CHE-584",
+      "leader": "リーダーに委任",
+      "empty": "リーダーに委任された依頼はありません。",
+      "handled_by": "{{name}} が対応"
+    },
     "archive": {
       "button": "Archive stale cards",
       "title": "Archive stale cards?",

@@ -96,6 +96,22 @@ describe("ApiClient decision cards", () => {
     }
   });
 
+  it("reads leader-delegated asks and degrades malformed responses", async () => {
+    const row = {
+      id: "d1", issue_id: "issue", issue_identifier: "CHE-1", asking_agent_id: "a", asking_agent_name: "Alpha",
+      leader_agent_id: "l", leader_agent_name: "Lead", escalation_class: "reversible", ask: "Split?",
+      source_comment_id: "c1", created_at: "2026-12-10T04:00:00Z",
+    };
+    const fetchMock = vi.fn().mockResolvedValue(json([row]));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await new ApiClient("https://api.example.test").listDelegatedDecisions()).toEqual([row]);
+    expect(fetchMock.mock.calls[0]![0]).toBe("https://api.example.test/api/decisions/delegated");
+    for (const body of [null, {}, [{ id: 7 }]]) {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json(body)));
+      expect(await new ApiClient("https://api.example.test").listDelegatedDecisions()).toEqual([]);
+    }
+  });
+
   it("keeps options and the source comment, and drops malformed options", async () => {
     const row = {
       id: "ask", issue_id: "issue", issue_identifier: "CHE-1", asking_agent_id: "agent", ask: "Approve?",

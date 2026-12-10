@@ -246,6 +246,19 @@ func (handler *Handler) RequestDecision(writer http.ResponseWriter, request *htt
 			return
 		}
 	}
+	if processAskEligible(decisionRequestInput{EscalationClass: input.EscalationClass, Kind: kind}, parsed, input.Action != nil, len(covers), dmSession) {
+		agentID, agentErr := util.ParseUUID(request.Header.Get("X-Agent-ID"))
+		taskID, taskErr := util.ParseUUID(request.Header.Get("X-Task-ID"))
+		if leader, ok := handler.loadProcessRouteLeader(request.Context(), issue, workspace, agentID); ok && agentErr == nil && taskErr == nil {
+			routed, err := handler.routeProcessAsk(request, issue, leader, agentID, taskID, ask, hints)
+			if err != nil {
+				writeDecisionError(writer, err, "decision request")
+				return
+			}
+			writeJSON(writer, http.StatusOK, routed)
+			return
+		}
+	}
 	askJSON, err := json.Marshal(parsed)
 	if err != nil {
 		writeError(writer, http.StatusInternalServerError, "failed to encode ask")
