@@ -727,8 +727,7 @@ fi
 # This admission is inside deploy.lock and precedes even the Compose overlay
 # probes. A valid stale owner is non-actionable; unknown authority fails shut.
 if [ "$command" = rollback ]; then
-  owner_status=0
-  node - "$cutover_state_file" "$generation" "$observation" <<'NODE' || owner_status=$?
+  if ! owner_result="$(node - "$cutover_state_file" "$generation" "$observation" <<'NODE'
 const fs = require('node:fs');
 const [file, generation, observation] = process.argv.slice(2);
 const owner = /^[1-9][0-9]*-[1-9][0-9]*$/;
@@ -753,16 +752,23 @@ try {
     throw Error('missing or malformed committed authority');
   }
   if (s.generation !== generation || s.observation_owner !== observation) {
-    console.log('stale observation owner; rollback is non-actionable');
-    process.exit(3);
+    console.log('stale');
+  } else {
+    console.log('current');
   }
 } catch (error) {
   console.error(`rollback refused: ${error.message}`);
   process.exit(1);
 }
 NODE
-  [ "$owner_status" -ne 3 ] || exit 0
-  [ "$owner_status" -eq 0 ] || exit "$owner_status"
+  )"; then
+    echo "rollback refused: owner validation failed" >&2; exit 1
+  fi
+  case "$owner_result" in
+    stale) echo "stale observation owner; rollback is non-actionable"; exit 0 ;;
+    current) : ;;
+    *) echo "rollback refused: invalid owner validation result" >&2; exit 1 ;;
+  esac
 
   # The committed tuple is authority only while it still identifies the
   # controller's active containers. They may be stopped after a failure.

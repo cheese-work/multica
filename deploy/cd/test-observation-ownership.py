@@ -74,6 +74,13 @@ class OwnershipTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("unknown argument", result.stderr)
 
+    def test_validator_process_error_is_not_a_stale_receipt(self):
+        node = self.bin / "node"
+        node.write_text("#!/bin/sh\nexit 3\n")
+        node.chmod(0o755)
+        result = self.rollback(committed(123))
+        self.assertNotEqual(result.returncode, 0)
+
     def test_incomplete_matching_authority_cannot_authorize_rollback(self):
         # Equality alone is not a committed container/image/route tuple.
         state = {"active_colour": "blue", "generation": "123-1-" + SHA,
