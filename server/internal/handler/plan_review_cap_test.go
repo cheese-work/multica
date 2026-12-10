@@ -36,38 +36,50 @@ func TestPlanReview_FirstChangesRoundStillMovesBack(t *testing.T) {
 	l := newPlanLoop(t)
 	l.verdict(t, "in_progress", planFinding("P1", "scope_creep")).Want(http.StatusOK)
 	l.wantStatus(t, "in_progress")
-	if n := l.count(t, "review_followups_recorded"); n != 0 {
-		t.Fatalf("follow-up rows = %d, want 0", n)
+	if n := l.count(t, "review_passed"); n != 0 {
+		t.Fatalf("review_passed rows = %d, want 0", n)
 	}
 }
 
+// The capped round is an effective PASS: a standing signer for the approval and
+// close checks, no blocker in its findings, and the findings handed on as an
+// unchecked checklist in the issue thread.
 func TestPlanReview_SecondRoundNonCriticalPassesWithFollowUps(t *testing.T) {
 	l := newPlanLoop(t)
 	l.priorChangesRounds(t, 1, "")
-	l.verdict(t, "in_progress", planFinding("P1", "scope_creep"), planFinding("P0", "missing_test_first")).Want(http.StatusOK)
+	l.verdict(t, "in_progress", planFinding("P1", "scope_creep"), planFinding("P1", "security")).Want(http.StatusOK)
 	l.wantStatus(t, "in_review")
-	if n := l.count(t, "review_followups_recorded"); n != 1 {
-		t.Fatalf("follow-up rows = %d, want 1", n)
+	if n := l.count(t, "review_passed"); n != 1 {
+		t.Fatalf("review_passed rows = %d, want 1", n)
 	}
-	if n := l.count(t, "review_changes_requested"); n != 2 {
-		t.Fatalf("recorded rounds = %d, want 2", n)
+	if n := l.count(t, "review_changes_requested"); n != 1 {
+		t.Fatalf("recorded CHANGES rounds = %d, want only the earlier one", n)
 	}
-	var details string
-	dbfx.QueryRow(t, `SELECT details::text FROM activity_log WHERE issue_id = $1 AND action = 'review_followups_recorded'`, l.issueID).Scan(&details)
-	if details == "" || !strings.Contains(details, "scope_creep") {
-		t.Fatalf("follow-up details %q lack the findings", details)
+	var findings, deferred string
+	dbfx.QueryRow(t, `SELECT details->>'findings', details->>'deferred_findings' FROM activity_log WHERE issue_id = $1 AND action = 'review_passed'`, l.issueID).Scan(&findings, &deferred)
+	if findings != "[]" || !strings.Contains(deferred, "scope_creep") || !strings.Contains(deferred, "security") {
+		t.Fatalf("PASS row: findings %q, deferred %q", findings, deferred)
+	}
+	signer, err := recordedPassSigner(t.Context(), testHandler.Queries, parseUUID(l.issueID))
+	if err != nil || !signer.Valid || uuidToString(signer) != l.agentID {
+		t.Fatalf("recordedPassSigner = %v, %v; want the reviewer %s", signer, err, l.agentID)
+	}
+	var comment string
+	dbfx.QueryRow(t, `SELECT content FROM comment WHERE issue_id = $1 AND content LIKE '%- [ ] %' ORDER BY created_at DESC LIMIT 1`, l.issueID).Scan(&comment)
+	if !strings.Contains(comment, "- [ ] [P1] scope_creep:") || !strings.Contains(comment, "- [ ] [P1] security:") {
+		t.Fatalf("follow-up checklist comment = %q", comment)
 	}
 }
 
 func TestPlanReview_SecondRoundCriticalStillStopsForAPerson(t *testing.T) {
-	for _, category := range []string{"security", "data_loss", "irreversible_contract"} {
-		t.Run(category, func(t *testing.T) {
+	for _, category := range []string{"security", "data_loss", "irreversible_contract", ""} {
+		t.Run("P0 "+category, func(t *testing.T) {
 			l := newPlanLoop(t)
 			l.priorChangesRounds(t, 1, "")
 			l.verdict(t, "in_progress", planFinding("P1", "scope_creep"), planFinding("P0", category)).Want(http.StatusOK)
 			l.wantStatus(t, "need_decision")
-			if n := l.count(t, "review_followups_recorded"); n != 0 {
-				t.Fatalf("follow-up rows = %d, want 0", n)
+			if n := l.count(t, "review_passed"); n != 0 {
+				t.Fatalf("review_passed rows = %d, want 0", n)
 			}
 		})
 	}
@@ -91,8 +103,8 @@ func TestPlanReview_CodeIssueKeepsTheThreeRoundCap(t *testing.T) {
 	l.priorChangesRounds(t, 1, "")
 	l.verdict(t, "in_progress", planFinding("P1", "scope_creep")).Want(http.StatusOK)
 	l.wantStatus(t, "in_progress")
-	if n := l.count(t, "review_followups_recorded"); n != 0 {
-		t.Fatalf("follow-up rows = %d, want 0", n)
+	if n := l.count(t, "review_passed"); n != 0 {
+		t.Fatalf("review_passed rows = %d, want 0", n)
 	}
 }
 
