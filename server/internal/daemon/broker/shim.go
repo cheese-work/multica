@@ -27,6 +27,11 @@ func WriteShim(dir, realGit, multica string) (string, error) {
 // replaces when it is close to expiry (revoking the old one), and runs the real
 // gh with only that token, set in gh's environment and never written to disk. With no token gh does not run: it never falls back to an ambient
 // credential.
+//
+// The read token cannot write, so `gh pr create|edit|ready|comment` never reach
+// real gh: the wrapper runs `multica git pr --gh-args -- ...`, which sends the
+// same operation through the broker's own-PR path (or refuses it with the exact
+// `multica git pr <op>` command to use). Other gh calls are unchanged.
 func WriteGHShim(dir, realGH, multica string) (string, error) {
 	for _, p := range []string{realGH, multica} {
 		if !filepath.IsAbs(p) || strings.ContainsAny(p, "'\n") {
@@ -35,8 +40,9 @@ func WriteGHShim(dir, realGH, multica string) (string, error) {
 	}
 	script := fmt.Sprintf("#!/bin/sh\nunset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN\n"+
 		"case \"$1\" in\n  --version|version|--help|-h|help)\n    exec '%s' \"$@\"\n    ;;\nesac\n"+
+		"case \"$1 $2\" in\n  'pr create'|'pr edit'|'pr ready'|'pr comment')\n    exec '%s' git pr --gh-args -- \"$@\"\n    ;;\nesac\n"+
 		"t=$('%s' git read-token --gh-args -- \"$@\") || exit 1\n[ -n \"$t\" ] || exit 1\n"+
-		"GH_TOKEN=$t\nexport GH_TOKEN\nexec '%s' \"$@\"\n", realGH, multica, realGH)
+		"GH_TOKEN=$t\nexport GH_TOKEN\nexec '%s' \"$@\"\n", realGH, multica, multica, realGH)
 	path := filepath.Join(dir, "gh")
 	return path, os.WriteFile(path, []byte(script), 0o755)
 }
