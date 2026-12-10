@@ -2,19 +2,32 @@
 
 Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md) (CHE-11644). Re-check of every ledger row against current upstream `main`.
 
-- Refresh 2026-12-07: Fork `main` `fb2bfe36f1cb031ac7b29607d536bfba5b62eebf` (2026-12-07 23:02 ICT) vs upstream `main` `4f53a9e1e5316c2e84138f05b53850acb77b4f17` (2026-12-07 22:43 ICT, 41 first-parent commits ahead of upstream tag `v0.14.1` `49e38a0be8`; fork `UPSTREAM_VERSION` is synced to `0.14.1` in PR #2382 / `fb2bfe36f1`, CHE-11436).
-- Delta since the 2026-11-09 pin (`73975653323750d04c27047ea9c986ef06bdf6a1` / `v0.8.1+15`): 1,093 upstream commits (`v0.14.1` merged in PR #2382, 41 first-parent upstream commits ahead) and 957 fork-only first-parent commits. Rows whose upstream files gained overlapping behavior were re-read (`C01`, `C31`, `C73`, `D05`, `D21`, `D22`, `O17`, `W23`); `W34`, `G32`, and 19 new rows (`C78`–`C82`, `H15`–`H17`, `W35`–`W39`, `G33`–`G34`, `D27`–`D30`) were verified against `upstream/main`.
+- Refresh 2026-12-10: Fork `main` `490c17849079f828116d0135f214650702dc17f3` (2026-12-10 ICT) vs upstream tag **`v0.14.3`** (`5258ad93a0001852ce81596c5bafcce2adaec56f`; fork `UPSTREAM_VERSION` updated from `0.14.1` to `0.14.3` in CHE-11951).
+- Delta `v0.14.1` (`49e38a0be8`) -> `v0.14.3` (`5258ad93a0`) & Cheese-approved Keep/Drop dispositions (`2026-12-10 15:29 ICT`, DM `01a25f12-0035-7583-b022-f7291f4d229c`): `C01`, `C73`, `C35`, `C22`/`O11`, `W01`–`W39`, and 10 zero-collision upstream migrations (`99zzzz38..47`, mapped in `server/cmd/migrate/renumber-map.json`). Prior pin (`2026-12-07`, `fb2bfe36f1` vs `4f53a9e1e5`) verified rows `C01`–`X16` against `upstream/main`.
 - Method: search upstream `main` for the row's code (`git grep`, `git ls-tree upstream/main`, `git log`). A title match alone is never `overlaps` or `upstreamed`; the evidence column names the upstream file, symbol or commit.
 - **fork-only**: no upstream code covers the behavior. **overlaps**: upstream covers part; the recommendation says what the fork still adds. **upstreamed**: upstream covers all of it. **removed**: retired from fork `main`.
 - **Changed since v0.7.0**: upstream touched the overlapping code after the tag (matters for the reconcile step).
 - Confidence `high` = direct file or symbol hit or a directory absent upstream; `medium` = absence search; `low` = one weak signal.
 
+## v0.14.1 -> v0.14.3 Overlap Dispositions (CHE-11951, 2026-12-10)
+
+Confirmed by Cheese (`2026-12-10 15:29 ICT`, DM `01a25f12-0035-7583-b022-f7291f4d229c`):
+
+| # | Area | Approved Disposition |
+| --- | --- | --- |
+| 1 | `C01` Long-comment auto-fold & activity folding (`#12181`, `#12195`, `#12186`) | Coexist in this sync PR (`autoFoldLongComments` default off; keep `DescriptionDisclosure`/`thread-disclosure.ts`); track any `thread-disclosure.ts` retirement in a separate follow-up PR. |
+| 2 | `C73` Mention gate vs leader fallback (`#12097`) & turn-settlement inbox cursor (`#12285`) | Keep fork C73 pre-save 422 gate + adopt upstream `#12097` leader fallback for valid-but-refused mentions and `#12285` `issue_notify_cursor` (`99zzzz45..47`). |
+| 3 | `C35` Steered attachments (`#11948`) vs `chat_supplement` | Adopt upstream `#11948` (issue-comment steer) and keep fork `chat_supplement`. |
+| 4 | `C22`/`O11` Command Palette Cmd+K (`#12271`, `#12312`) | Adopt upstream Cmd+K upgrades intact while keeping fork `search_fuzzy.go` and `opensearch`. |
+| 5 | `W01`–`W39` Queued-run agent switching (`#12198`) & `--until-pr checks` (`#12214`) | Adopt upstream `#12198` and `#12214` while keeping fork-only wakeup/stage-queue rules. |
+| 6 | Migrations `99zzzz38..47` & ledger pin | Zero-collision renumbering in `server/cmd/migrate/renumber-map.json` (`99zzzz38..47` free on `origin/main`), pin updated to `v0.14.3` (`5258ad93a0001852ce81596c5bafcce2adaec56f`), and disposition table included in PR body. |
+
 ## Totals
 
 | Status | Rows |
 | --- | --- |
-| fork-only | 214 |
-| overlaps | 37 |
+| fork-only | 213 |
+| overlaps | 38 |
 | upstreamed | 2 |
 | removed | 16 |
 
@@ -22,7 +35,7 @@ Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md)
 
 | Row | Status | Upstream refs | Changed since v0.7.0 | Confidence | Evidence |
 | --- | --- | --- | --- | --- | --- |
-| C01 | overlaps | f896cc483; f1560daff; MUL-8074; c5ef0def75 / MUL-10694; 0788511865 / MUL-10723 | yes | high | Prior overlap on issue-detail long-thread/description handling plus upstream comment auto-fold (`c5ef0def75`, `ecc09de432`) and process activity folding (`0788511865`, `v0.14.1+`); fork files `description-disclosure.tsx` and `thread-disclosure.ts` exist at HEAD. |
+| C01 | overlaps | f896cc483; f1560daff; MUL-8074; c5ef0def75 / MUL-10694; 0788511865 / MUL-10723; ecc09de432 / MUL-10733 | yes | high | Coexist in CHE-11951: upstream comment auto-fold (`c5ef0def75`, `ecc09de432`, default off) and process activity folding (`0788511865`) run alongside fork `description-disclosure.tsx` and `thread-disclosure.ts`; any `thread-disclosure.ts` retirement stays a separate follow-up PR. |
 | C02 | overlaps | 4b8873df3 | no | medium | Old overlap ref kept; fork comment.go/cmd_issue.go changes are in shared files; upstream still has the resolve path. |
 | C03 | overlaps | 5ed09342a; MUL-7680 | no | high | Upstream has the child_done system rule (server/internal/service/issue_wakeup_system.go, scheduler/jobs_child_done.go, issue_child_done_test.go); fork's issue_child_done.go plus migration 509_stage_completion_wake adds generation receipts and dedupe. |
 | C04 | fork-only | - | no | high | No upstream status/ETA/CI/PR-head answer path; upstream github.go issuePullRequestRowToResponse (github.go:232) is only reused by fork comment_status_query.go. |
@@ -43,7 +56,7 @@ Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md)
 | C19 | fork-only | - | no | medium | Upstream formats locale time only in chat-thread-list.tsx:49-54 (list rows); no message-time.ts or bubble timestamps. |
 | C20 | fork-only | - | no | medium | Upstream has reply annotations for issue comments (core/drafts/reply-annotation.ts, comment-annotation-selection.ts) which the fork reuses; no DM chat annotation components upstream. |
 | C21 | fork-only | - | no | medium | Upstream issue-chip.tsx has no refetchOnWindowFocus; fork issue-chip.tsx:70 sets it. |
-| C22 | fork-only | - | no | medium | Upstream has no opensearch.xml route or site-search-tab; only the openSearch shortcut id (core/shortcuts/definitions.ts:9,80) and the Cmd+K command bar. Cmd+K itself exists upstream (fb49f55924 reworked search-command.tsx). |
+| C22 | overlaps | #12271; 85d9fc08f6 / MUL-10837 (#12312) | yes | medium | Upstream Cmd+K upgrades (`#12271`, `#12312`) adopted intact; fork keeps `opensearch.xml`, `site-search-tab`, and `cmdk` search-command shortcuts (`issues-shortcuts` / fuzzy search). |
 | C23 | removed | - | no | none | Removed from fork main (#215/#236); only removal assertion tests remain. |
 | C24 | fork-only | - | no | high | No upstream decisiontx or dmnotify packages; upstream only has comment_decision_test.go and task_claim_decision*. |
 | C25 | fork-only | - | no | high | No upstream decision cards, answer receipts or chat_decision_block; upstream chat has no decision handling. |
@@ -56,7 +69,7 @@ Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md)
 | C32 | fork-only | - | no | high | No predecessor DM chain upstream (git grep predecessor/continued_from_session in chat and server empty). |
 | C33 | fork-only | - | no | high | No reading-anchor or jump-to-latest code upstream. |
 | C34 | fork-only | - | no | medium | Upstream has no chat_compact handler, compaction epoch or compact CLI (only codex compaction tests and chat_pinned_agent.go compact wording). |
-| C35 | overlaps | `packages/views/chat/components/chat-queue.tsx` | no | medium | upstream/main packages/views/chat/components/chat-queue.tsx:60,144 has a queue steer action (queue.steer), present at v0.7.0; no chat_supplement handler/service, chat-steer.ts or supplement status upstream. |
+| C35 | overlaps | `packages/views/chat/components/chat-queue.tsx`; c81016a077 (#11948) | yes | medium | Adopted upstream `#11948` (issue-comment steer attachments + server steer binding) alongside fork-only `chat_supplement` handler/service and `chat-steer.ts`. |
 | C36 | overlaps | `apps/mobile/app/(app)/[workspace]/(tabs)/chat.tsx` | no | low | upstream/main mobile chat.tsx:224,491 handles status "archived" (composer disabled) and server chat_archive_cancel_test.go archives sessions; no statistics dialog, chat usage summary or session pin commands upstream (upstream pins agents: chat_pinned_agent.go). |
 | C37 | fork-only | - | no | high | No opensearch descriptor or /api/search/suggestions proxy upstream (git grep opensearch in apps/web empty); upstream search commit fb49f55924 is the Cmd+K command bar, a different surface. |
 | C38 | fork-only | - | no | medium | Upstream rich-content.tsx has no viewer-mention or own-comment highlight and no next-mention jump; the only upstream rich-content change since v0.7.0 is icon pass f0c361ebca. |
@@ -94,7 +107,7 @@ Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md)
 | C70 | fork-only | - | no | medium | chat_task_authority.go and chat_read_access.go absent upstream/main; chat_history.go is shared. |
 | C71 | fork-only | - | no | high | upstream/main has no dm_progress file or migration (0 matches in git ls-tree). |
 | C72 | fork-only | - | no | high | dm_progress.go, cmd_issue_follow.go and dm_progress.sql absent from upstream main 7397565 |
-| C73 | overlaps | 4fac8d772f; 1354e151e1 (#12097) | yes | high | Upstream previews blocked targets (`commentBlockedTargetOutcomes`) and routes blocked-mention agent hand-offs to the leader (`1354e151e1`); fork adds server-side rejection (`comment_agent_mention_gate.go`) and CLI report. |
+| C73 | overlaps | 4fac8d772f; 1354e151e1 (#12097); 58aeb5da84 (#12285) | yes | high | Reconciled in CHE-11951: keep fork C73 pre-save `422 invalid_agent_mentions` gate (`comment_agent_mention_gate.go`), adopt upstream `#12097` squad-leader fallback for post-gate blocked mentions, and adopt `#12285` turn-settlement inbox cursor (`issue_notify_cursor`, `99zzzz45..47`). |
 | C74 | fork-only | - | no | high | decision_wake_receipt.go, decision_worker.go and the 943-945 tables absent from upstream main |
 | C75 | fork-only | - | no | high | askguard package and ask_guard*.go absent from upstream main |
 | C76 | fork-only | - | no | high | system1*.go, ask_waiver.go and the 9995x migrations absent from upstream main |
@@ -141,7 +154,7 @@ Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md)
 | W18 | fork-only | - | no | high | No issue_requested_by handler or migration 689 upstream; handoff-form handler-by-role UI absent. |
 | W19 | fork-only | - | no | high | No entry.go / entry-gate code upstream (git ls-tree upstream/main). |
 | W20 | fork-only | e720fe221 / MUL-8135 | no | high | Upstream --until-pr conditions exist (issue_wakeup_condition.go) but upstream has no integrations/ghrun package, workflow run/job tables or --until-gh-run flag. |
-| W21 | overlaps | 5ed09342a / MUL-7680 | no | medium | Upstream wakeup v2 has at/every/cron per-issue wakeups and scoped events in issue_wakeup.go; fork adds outbox, custom event/condition rules and instances. |
+| W21 | overlaps | 5ed09342a / MUL-7680; #12214; ccf5573527 / MUL-10739 (#12198) | yes | medium | Upstream wakeup v2 (`#12214` `--until-pr checks` count key adopted with fork `#2338` repeat checks) and queued-run agent switching (`#12198`) adopted while keeping fork-only outbox, custom event/condition rules, and stage-queue rules (`W01`–`W39`). |
 | W22 | fork-only | - | no | high | No daemon_pause handler or scheduling-pause columns upstream. |
 | W23 | fork-only | - | no | high | Listed UI files and `wakeup_activation.go` absent from upstream/main; upstream also removed `wakeups-tab.tsx` in `26fcf3976e` (MUL-9009 #10358). |
 | W24 | fork-only | - | no | high | wakeup_definition*.go and migration 946 absent from upstream main |
@@ -249,7 +262,7 @@ Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md)
 | O08 | fork-only | - | no | high | deploy/cd/release-packet.mjs:86-109 KNOWN_LEDGER_RENAMES maps fork migrations 614/622/630/653; no such file upstream. |
 | O09 | fork-only | - | no | high | Upstream has no deploy/cd directory and no cd-*.yml workflows. |
 | O10 | fork-only | b90696903d | yes | high | server/internal/testutil/nodb.go ExitWithoutDatabase fails when CI=true/1 and skips locally (used at integration_test.go:54,58, handler_test.go:58,62, commentguard/lock_test.go:33,37). Upstream TestMain always os.Exit(0) on no DB. Upstream gained testutil/isolated_db.go (b90696903d), unrelated. |
-| O11 | fork-only | 7c186016a5; fb49f55924 | yes | medium | description-disclosure.tsx is fork-only; e2e/issue-content-disclosure.spec.ts:167 is the fork test. Upstream rewrote quick-actions.spec.ts, local-search.spec.ts and search-command.test.tsx in 7c186016a5/fb49f55924, so the fork's selector fixes will conflict on sync. |
+| O11 | fork-only | 7c186016a5; fb49f55924; #12271; 85d9fc08f6 (#12312) | yes | medium | `description-disclosure.tsx` and `e2e/issue-content-disclosure.spec.ts` stay fork-only (`C01` coexistence); upstream `search-command.tsx` / Cmd+K upgrades (`#12271`, `#12312`) adopted intact with `IssueShortcuts` guarded outside workspace/nav context. |
 | O12 | upstreamed | ca593b3103; 3bacc41f84; ce5a2ba472 | yes | high | v0.7.0 go.mod already had go 1.26.9 and x/net v0.60.0; upstream main has x/net v0.62.0 and CI toolchain 1.27.3 (ce5a2ba472, #9420). Fork HEAD also has x/net v0.62.0. |
 | O13 | fork-only | - | no | high | scripts/paired-replay.mjs imports only node builtins; no equivalent upstream script. |
 | O14 | fork-only | - | no | high | Upstream only has server_version (server/internal/config/config.go:103-108); no server_build/server_commit field and no server/pkg/buildinfo. Fork adds config.go:105-110,149-154, buildinfo/version.go and release-stamp.sh (used by cd-qualification.yml:173,200 and release.yml:86). |
