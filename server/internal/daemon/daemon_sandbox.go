@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"os"
+
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
@@ -45,4 +47,16 @@ func daemonSandboxStateForMode(mode sandbox.Mode, cfg Config, launcherIsolated b
 		Broker:           brokerState,
 		UnsandboxedPaths: unsandboxed,
 	}
+}
+
+// sandboxStateWithBrokerSocket is the state a run reports for its own broker:
+// "ready" holds only while the run's socket is on disk.
+func sandboxStateWithBrokerSocket(state protocol.DaemonSandboxState, socket string) protocol.DaemonSandboxState {
+	if state.Broker != "ready" {
+		return state
+	}
+	if fi, err := os.Stat(socket); err != nil || fi.Mode()&os.ModeSocket == 0 {
+		state.Broker = "unavailable"
+	}
+	return state
 }

@@ -51,6 +51,7 @@ type serverTokenSource struct {
 	repoLaunchPaths map[int64]string
 	launchPath      string
 	daemonSandbox   protocol.DaemonSandboxState
+	brokerSocket    string // the run's broker socket; empty for daemon-side grants
 }
 
 func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[string]string) (string, time.Time, broker.GitIdentity, error) {
@@ -92,7 +93,11 @@ func (s *serverTokenSource) resolveLaunch(repoID int64) (string, protocol.Daemon
 	slug := s.repoSlugs[repoID]
 	fallback := s.launchPath
 	daemonSandbox := s.daemonSandbox
+	socket := s.brokerSocket
 	s.launchPathMu.RUnlock()
+	if socket != "" {
+		daemonSandbox = sandboxStateWithBrokerSocket(daemonSandbox, socket)
+	}
 	if launchPath != "" {
 		return launchPath, daemonSandbox, nil
 	}
@@ -120,6 +125,12 @@ func (s *serverTokenSource) configureWorkDir(workDir string, repoIDs map[string]
 			}
 		}
 	}
+	s.launchPathMu.Unlock()
+}
+
+func (s *serverTokenSource) setBrokerSocket(socket string) {
+	s.launchPathMu.Lock()
+	s.brokerSocket = socket
 	s.launchPathMu.Unlock()
 }
 
@@ -475,6 +486,9 @@ func applyRunBroker(mode sandbox.Mode, isolated bool, cfg *BrokerConfig, source 
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
+	if srvSrc, ok := source.(*serverTokenSource); ok {
+		srvSrc.setBrokerSocket(rb.Socket)
+	}
 	path := agentEnv["PATH"]
 	if path == "" {
 		path = os.Getenv("PATH")
@@ -528,6 +542,19 @@ func (rb *runBroker) start(c brokerCheckout) error {
 	}
 	rb.pinned = true
 	return nil
+}
+
+// unpin takes push and PR authority away while the socket stays up. Fail-closed
+// step for a checkout whose identity could not be set: an earlier pin must not
+// outlive it.
+func (rb *runBroker) unpin() {
+	rb.mu.Lock()
+	defer rb.mu.Unlock()
+	if rb.closed || rb.b == nil {
+		return
+	}
+	rb.b.Unpin()
+	rb.pinned = false
 }
 
 // Fence restricts the run's broker at once. Safe on repeat.
@@ -587,8 +614,9 @@ func (rb *runBroker) Close() {
 // pin failure is logged, not returned: the checkout itself worked, and an
 // unpinned broker has no GitHub push or PR path, which is the safe state.
 // When commit_author_app is enabled with server tokens, resolving or applying
-// the App identity fails the checkout and leaves the broker unpinned, so commits
-// do not fall back to host identity and nothing can be pushed. The broker stays
+// the App identity fails the checkout and leaves the broker unpinned (an earlier
+// pin is dropped), so commits do not fall back to host identity and nothing can
+// be pushed. The broker stays
 // up: the run's environment still names its socket, and a removed socket reads
 // as "broker unreachable" while the runtime reports the broker ready.
 func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, req repoCheckoutRequest, res *repocache.WorktreeResult) error {
@@ -601,7 +629,7 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 	// run may have none: write it so `git commit` works.
 	if res.Kept == repocache.KeptLocalWork {
 		d.logger.Warn("run broker not pinned", "task_id", t.TaskID, "reason", "checkout kept on a branch not owned by this task")
-		return d.applyCommitAuthorAppIdentity(ctx, t.Broker, req.WorkspaceID, req.URL, res.Path)
+		return d.applyIdentityOrUnpin(ctx, t.Broker, req, res.Path)
 	}
 	if t.Broker.tokens != nil {
 		if source, ok := t.Broker.tokens.Source.(*serverTokenSource); ok {
@@ -613,7 +641,7 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 			}
 		}
 	}
-	if err := d.applyCommitAuthorAppIdentity(ctx, t.Broker, req.WorkspaceID, req.URL, res.Path); err != nil {
+	if err := d.applyIdentityOrUnpin(ctx, t.Broker, req, res.Path); err != nil {
 		return err
 	}
 	if t.Broker.isPinned() {
@@ -644,6 +672,16 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 		return nil
 	}
 	return nil
+}
+
+// applyIdentityOrUnpin fails closed: when the identity cannot be applied, the
+// run's broker loses any earlier pin and keeps its socket.
+func (d *Daemon) applyIdentityOrUnpin(ctx context.Context, rb *runBroker, req repoCheckoutRequest, checkoutPath string) error {
+	err := d.applyCommitAuthorAppIdentity(ctx, rb, req.WorkspaceID, req.URL, checkoutPath)
+	if err != nil {
+		rb.unpin()
+	}
+	return err
 }
 
 func (d *Daemon) applyCommitAuthorAppIdentity(ctx context.Context, rb *runBroker, workspaceID, repoURL, checkoutPath string) error {
