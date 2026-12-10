@@ -1282,6 +1282,12 @@
     "pause": "Pausar funciones de GitHub",
     "resume": "Reanudar funciones de GitHub",
     "status_paused": "En pausa",
+    "rate_limit_label": "Cuota de la API de GitHub",
+    "rate_limit_remaining": "Quedan {{remaining}} de {{limit}} solicitudes · se restablece a las {{time}}",
+    "rate_limit_throttled": "Limitado",
+    "rate_limit_throttled_hint": "Las lecturas en segundo plano están en pausa para dejar margen a los push y a las escrituras de pull requests.",
+    "rate_limit_no_data": "Sin llamadas a GitHub desde que arrancó el servidor.",
+    "rate_limit_callers": "Solicitudes que gastaron cuota: {{callers}}",
     "add_account": "Añadir cuenta u organización",
     "disconnect_account": "Desconectar {{login}}",
     "errors": {
