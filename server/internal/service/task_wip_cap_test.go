@@ -270,3 +270,23 @@ func TestWIPCapReleaseNoopWhenStillFull(t *testing.T) {
 		t.Fatal("marker cleared with no free slot")
 	}
 }
+
+// A todo run whose issue blocks open work is admitted past the cap regardless
+// of urgency, and audited as unblocks_open_work (CHE-12093 review).
+func TestWIPCapUnblockingRunBypassIsAudited(t *testing.T) {
+	f := newWIPFixture(t, wipCap1)
+	f.issue(t, "busy", "in_progress")
+	prereq := f.issue(t, "prerequisite", "todo")
+	blocked := f.issue(t, "blocked work", "todo")
+	f.fx.Exec(t, `INSERT INTO issue_blocker (workspace_id, issue_id, blocker_issue_id, created_by_type, created_by_id)
+		VALUES ($1, $2, $3, 'member', $1)`, f.fx.WorkspaceID, blocked, prereq)
+	prereqTask := f.task(t, prereq, "queued", 2)
+	f.task(t, blocked, "queued", 2)
+
+	if got := f.claim(t); got != prereqTask {
+		t.Fatalf("claimed %q, want the prerequisite run %s admitted past the cap", got, prereqTask)
+	}
+	if n := f.activityCount(t, prereq, "wip_cap_bypass"); n != 1 {
+		t.Fatalf("wip_cap_bypass audit rows = %d, want 1", n)
+	}
+}

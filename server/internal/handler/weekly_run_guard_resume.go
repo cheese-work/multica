@@ -175,6 +175,7 @@ func (h *Handler) openWeeklyRunGuardCard(ctx context.Context, issue db.Issue, e 
 	}
 	if parkedActivity != nil {
 		h.publishDecisionStatusChange(ctx, issue, parked, parkedActivity, "stop_loss")
+		h.releaseWIPHeld(ctx, issue, parked)
 	}
 	if comment.ID.Valid {
 		h.publish(protocol.EventCommentCreated, uuidToString(issue.WorkspaceID), "system", "", map[string]any{
