@@ -330,6 +330,9 @@ func newPreMergeDeadlockFixture(t *testing.T, installationID int64) preMergeDead
 
 func (f preMergeDeadlockFixture) openCard(t *testing.T, class, decision string) string {
 	t.Helper()
+	// A merge ask is only legal on a ready PR (CHE-12075): green checks and an
+	// independent review PASS. Draft PRs stay draft so the guard tests keep it.
+	dbfx.Exec(t, `UPDATE github_pull_request SET checks_rollup_state = 'success', review_state = 'approved' WHERE installation_id = $1 AND state = 'open'`, f.installationID)
 	ask := structuredDecisionAsk(f.issueID, f.sourceID, decision)
 	ask.DefaultIfNoReply = "No action until you pick."
 	body := map[string]any{
@@ -491,6 +494,30 @@ func TestIssueDecisionStatusGuardKeepsNonMergeCardsOpenAfterPRMerge(t *testing.T
 					"X-Actor-Source": "task_token", "X-Agent-ID": f.closeoutAgent, "X-Task-ID": closeoutTask,
 				}).Want(http.StatusConflict)
 			}
+		})
+	}
+}
+
+func TestRequestDecisionRefusesMergeAskOnUnreadyLinkedPR(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate string
+		want   int
+	}{
+		{"draft PR refused", `state = 'draft'`, http.StatusUnprocessableEntity},
+		{"failing checks refused", `checks_rollup_state = 'failure', review_state = 'approved'`, http.StatusUnprocessableEntity},
+		{"no review PASS refused", `checks_rollup_state = 'success', review_state = ''`, http.StatusUnprocessableEntity},
+		{"ready PR accepted", `checks_rollup_state = 'success', review_state = 'approved'`, http.StatusCreated},
+	}
+	for index, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPreMergeDeadlockFixture(t, int64(91126500+index))
+			firePRWebhook(t, f.secret, f.installationID, 77, f.identifier+": slice", "Closes "+f.identifier, "feat/slice", "opened")
+			dbfx.Exec(t, `UPDATE github_pull_request SET `+tc.mutate+` WHERE installation_id = $1 AND pr_number = 77`, f.installationID)
+			ask := structuredDecisionAsk(f.issueID, f.sourceID, "Do you accept PR #77 for merge into main?")
+			ask.DefaultIfNoReply = "No action until you pick."
+			body := map[string]any{"issue_id": f.issueID, "for": f.humanID, "ask": ask, "footer": "Next owner: none", "escalation_class": "product_direction"}
+			testutil.Call(t, testHandler.RequestDecision, f.call(body)).Want(tc.want)
 		})
 	}
 }
