@@ -351,10 +351,7 @@ UPDATE issue_wakeup SET last_error=sqlc.narg(last_error),updated_at=clock_timest
 -- name: TouchWakeupDispatch :exec
 -- Move blocked configurations to the back of the scan so one noisy issue
 -- cannot monopolize the bounded batch.
--- CHE-12223: a rule that just advanced already has a fresh updated_at, so the
--- touch only rotates rules idle for 5 minutes: an unchanged deferred rule is
--- rewritten at most once per 5 minutes instead of every pass.
-UPDATE issue_wakeup SET updated_at=clock_timestamp() WHERE id= @id AND updated_at < clock_timestamp() - interval '5 minutes';
+UPDATE issue_wakeup SET updated_at=clock_timestamp() WHERE id= @id;
 
 -- name: SetWakeupMutationSource :exec
 SELECT set_config('multica.actor_type', @actor_type::text, true),

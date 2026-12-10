@@ -3289,14 +3289,11 @@ func (q *Queries) StampWakeupsResumed(ctx context.Context, id pgtype.UUID) error
 }
 
 const touchWakeupDispatch = `-- name: TouchWakeupDispatch :exec
-UPDATE issue_wakeup SET updated_at=clock_timestamp() WHERE id= $1 AND updated_at < clock_timestamp() - interval '5 minutes'
+UPDATE issue_wakeup SET updated_at=clock_timestamp() WHERE id= $1
 `
 
 // Move blocked configurations to the back of the scan so one noisy issue
 // cannot monopolize the bounded batch.
-// CHE-12223: a rule that just advanced already has a fresh updated_at, so the
-// touch only rotates rules idle for 5 minutes: an unchanged deferred rule is
-// rewritten at most once per 5 minutes instead of every pass.
 func (q *Queries) TouchWakeupDispatch(ctx context.Context, id pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, touchWakeupDispatch, id)
 	return err

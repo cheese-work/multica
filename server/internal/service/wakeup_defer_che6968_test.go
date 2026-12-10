@@ -320,29 +320,3 @@ func TestDeferredMarkSurvivesNextRecurringSlot(t *testing.T) {
 		}
 	}
 }
-
-// CHE-12223: scheduler passes over an unchanged deferred wakeup rewrite no row,
-// and the rule still fires once a watched input changes.
-func TestDeferredWakeupUnchangedPassesWriteNothing(t *testing.T) {
-	e := newSkipEnv(t, false)
-	id := e.deferred(t, "issue")
-	xmin := func() string {
-		var v string
-		e.f.QueryRow(t, `SELECT xmin::text FROM issue_wakeup WHERE id=$1`, id).Scan(&v)
-		return v
-	}
-	e.tick(t)
-	first := xmin()
-	for i := 0; i < 3; i++ {
-		e.tick(t)
-	}
-	if got := xmin(); got != first {
-		t.Fatalf("unchanged deferred passes rewrote the row: xmin %s -> %s", first, got)
-	}
-	e.finishRuns(t, "completed")
-	e.f.Exec(t, `UPDATE issue SET status='in_review', revision=revision+1 WHERE id=$1`, e.issue)
-	e.tick(t)
-	if got := wakeRuns(t, e.f, id); got != 2 {
-		t.Fatalf("runs after a change = %d, want 2", got)
-	}
-}
