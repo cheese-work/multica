@@ -3356,6 +3356,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.With(handler.RequireHumanActor).Get("/open/counts", h.CountOpenDecisions)
 				r.With(handler.RequireHumanActor).Post("/open/archive-stale", h.ArchiveStaleDecisions)
 				r.With(handler.RequireHumanActor).Get("/issue-cards", h.ListIssueDecisionCards)
+				r.With(handler.RequireHumanActor).Get("/delegated", h.ListDecisionDelegations)
 				r.Get("/feed", h.ListDecisionFeed)
 				r.Get("/shadow-report", h.GetSystem1Report)
 				r.Post("/feed/{id}/ack", h.AckDecisionFeed)
