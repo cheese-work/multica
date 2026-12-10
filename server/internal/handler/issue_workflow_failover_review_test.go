@@ -214,3 +214,55 @@ func TestWorkflowFailoverAuthorReroutesToHealthyRouteMember(t *testing.T) {
 		t.Fatalf("got (%s,%s), want in_progress google author %s", status, id, c.googleAuthor)
 	}
 }
+
+func TestWorkflowFailoverAuthorStickyUpdatedAndRoleHistoryInsertOnly(t *testing.T) {
+	c := newFailoverAuthorCase(t)
+	seedProviderBreaker(t, "anthropic", "open")
+	issueID := todoIssue(t, c, "fix(router): author sticky")
+	seedStickyAuthor(t, issueID, c.anthropicAuthor)
+	dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, action, details) VALUES ($1, $2, 'system', 'workflow_role', jsonb_build_object('role', 'author', 'status', 'in_progress', 'agent_id', $3::text))`,
+		testWorkspaceID, issueID, c.anthropicAuthor)
+	before := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_role'`, issueID)
+	updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+	if _, _, id := issueStatusAndAssignee(t, issueID); id != c.googleAuthor {
+		t.Fatalf("assignee = %s, want google author %s", id, c.googleAuthor)
+	}
+	var sticky string
+	dbfx.QueryRow(t, `SELECT assignee_id::text FROM issue_step_assignee WHERE issue_id = $1 AND status_key = '$author'`, issueID).Scan(&sticky)
+	if sticky != c.googleAuthor {
+		t.Fatalf("sticky author = %s, want rerouted %s", sticky, c.googleAuthor)
+	}
+	if after := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_role'`, issueID); after < before {
+		t.Fatalf("workflow_role history shrank: %d -> %d", before, after)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_role' AND details->>'agent_id' = $2`, issueID, c.anthropicAuthor); n != 1 {
+		t.Fatalf("original author role rows = %d, want the seeded 1 untouched", n)
+	}
+}
+
+func seedStickyAuthor(t *testing.T, issueID, agentID string) {
+	t.Helper()
+	dbfx.Exec(t, `INSERT INTO issue_step_assignee (issue_id, status_key, workspace_id, assignee_type, assignee_id, set_by_type, set_by_id)
+		VALUES ($1, '$author', $2, 'agent', $3, 'member', $4)`, issueID, testWorkspaceID, agentID, testUserID)
+}
+
+func TestWorkflowFailoverReviewerAuthorUnionExcludesBothLabs(t *testing.T) {
+	c := newFailoverReviewCase(t, true, func(c *thirdLabCase, settings map[string]any) {
+		settings["workflow_failover"].(map[string]any)["routes"] = map[string]any{
+			c.openaiRev: []map[string]string{{"agent_id": c.anthropicRev, "runtime_id": agentRuntime(t, c.anthropicRev)}},
+		}
+		settings["capability_routing"].(map[string]any)["default"].(map[string]any)["reviewers"] = []string{c.openaiRev, c.anthropicRev}
+	})
+	seedProviderBreaker(t, "openai", "open")
+	// Authors from Anthropic (A) and OpenAI (B): neither lab may review.
+	issueID := c.issue(t, "fix(router): author union", c.anthropicAuthor, c.openaiAuthor)
+	// Authors of both labs leave no reviewer; the refusal is the legacy
+	// all-author conflict (not the breaker code) and the state is preserved.
+	updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusConflict)
+	if status, _, _ := issueStatusAndAssignee(t, issueID); status != "in_progress" {
+		t.Fatalf("status = %q, want in_progress preserved", status)
+	}
+	if failoverActiveTasks(t, issueID) != 0 || failoverTypedActivities(t, issueID) != 0 {
+		t.Fatal("want no task and no breaker-typed activity")
+	}
+}
