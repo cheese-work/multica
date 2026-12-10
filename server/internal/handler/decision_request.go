@@ -547,10 +547,15 @@ func (handler *Handler) createDecisionRequestTx(request *http.Request, issue db.
 	if category == issuestatus.CategoryDone || category == issuestatus.CategoryClosed {
 		return empty, decisionIntentRefusal{http.StatusForbidden, "decision request refuses a terminal issue"}
 	}
+	scopeKey := effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed)
+	if input.Proposal == nil && input.Batch == nil {
+		if open, found, err := findOpenSameIssueScopeCard(ctx, queries, issue, located.AgentID, session.CreatorID, input.EscalationClass, scopeKey); err != nil || found {
+			return decisionRequestResult{Request: open, Replayed: found}, err
+		}
+	}
 	if err := requireNoRecentReask(ctx, queries, issue, located.AgentID, session.CreatorID, input.askIdentity()); err != nil {
 		return empty, err
 	}
-	scopeKey := effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed)
 	if err := requireNoDuplicateParentDecision(ctx, queries, issue, input.EscalationClass, scopeKey); err != nil {
 		return empty, err
 	}
@@ -957,6 +962,12 @@ func (handler *Handler) singleCallDecisionIn(request *http.Request, queries *db.
 	}
 	if agent.Kind == "system" {
 		return empty, deny
+	}
+	if input.Proposal == nil && input.Batch == nil {
+		scopeKey := effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed)
+		if open, found, err := findOpenSameIssueScopeCard(ctx, queries, issue, agentID, input.HumanUserID, input.EscalationClass, scopeKey); err != nil || found {
+			return decisionRequestResult{Request: open, Replayed: found}, err
+		}
 	}
 	authorityStatus := http.StatusConflict
 	if input.Proposal != nil {
