@@ -1,0 +1,260 @@
+package handler
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/multica-ai/multica/server/internal/issueworkflow"
+	"github.com/multica-ai/multica/server/internal/testutil"
+	"github.com/multica-ai/multica/server/internal/util"
+)
+
+func livenessSetting(t *testing.T, setting string) {
+	t.Helper()
+	var previous string
+	dbfx.QueryRow(t, `SELECT settings::text FROM workspace WHERE id = $1`, testWorkspaceID).Scan(&previous)
+	t.Cleanup(func() {
+		dbfx.Exec(t, `UPDATE workspace SET settings = $1::jsonb WHERE id = $2`, previous, testWorkspaceID)
+	})
+	dbfx.Exec(t, `UPDATE workspace SET settings = settings || jsonb_build_object('liveness_reconciler', $1::jsonb) WHERE id = $2`, setting, testWorkspaceID)
+}
+
+type livenessFixture struct{ issue, agent string }
+
+// newLivenessFixture is an in_progress issue owned by an agent, last touched
+// 30 minutes ago, with no run, wakeup or decision wait.
+func newLivenessFixture(t *testing.T, mode string) livenessFixture {
+	t.Helper()
+	livenessSetting(t, `{"mode":"`+mode+`"}`)
+	agent := createHandlerTestAgent(t, "liveness "+t.Name(), []byte("[]"))
+	issue := dbfx.Issue(t, "orphan", testutil.Cols{"status": "in_progress", "assignee_type": "agent", "assignee_id": agent})
+	dbfx.Cleanup(t, `DELETE FROM liveness_reconcile WHERE issue_id = $1`, issue)
+	f := livenessFixture{issue: issue, agent: agent}
+	f.age(t, 30)
+	return f
+}
+
+func (f livenessFixture) age(t *testing.T, minutes int) {
+	t.Helper()
+	dbfx.Exec(t, `UPDATE issue SET updated_at = now() - make_interval(mins => $1) WHERE id = $2`, minutes, f.issue)
+	dbfx.Exec(t, `UPDATE liveness_reconcile SET last_reconciled_at = now() - make_interval(mins => $1) WHERE issue_id = $2`, minutes, f.issue)
+}
+
+func (f livenessFixture) sweep(t *testing.T) {
+	t.Helper()
+	testHandler.SweepLiveness(context.Background())
+}
+
+func (f livenessFixture) tasks(t *testing.T) int {
+	t.Helper()
+	return dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1`, f.issue)
+}
+
+func (f livenessFixture) status(t *testing.T) string {
+	t.Helper()
+	var status string
+	dbfx.QueryRow(t, `SELECT status FROM issue WHERE id = $1`, f.issue).Scan(&status)
+	return status
+}
+
+func TestLivenessReconcilerActiveEnqueuesOneRunAndIsIdempotent(t *testing.T) {
+	f := newLivenessFixture(t, "active")
+	f.sweep(t)
+	if got := f.tasks(t); got != 1 {
+		t.Fatalf("tasks after first sweep = %d, want 1", got)
+	}
+	f.sweep(t)
+	f.sweep(t)
+	if got := f.tasks(t); got != 1 {
+		t.Fatalf("tasks after repeated sweeps = %d, want 1 (idempotent)", got)
+	}
+	var owner string
+	dbfx.QueryRow(t, `SELECT agent_id::text FROM agent_task_queue WHERE issue_id = $1`, f.issue).Scan(&owner)
+	if owner != f.agent {
+		t.Fatalf("run owner = %s, want the assignee %s", owner, f.agent)
+	}
+	if got := dbfx.Count(t, `SELECT count(*) FROM liveness_reconcile WHERE issue_id = $1 AND attempts = 1 AND task_id IS NOT NULL`, f.issue); got != 1 {
+		t.Fatalf("reconcile row with attempts=1 and the task = %d, want 1", got)
+	}
+}
+
+func TestLivenessReconcilerShadowAndOffWriteNothing(t *testing.T) {
+	for _, mode := range []string{"shadow", "off"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newLivenessFixture(t, mode)
+			var before string
+			snapshot := `SELECT concat_ws('|', status, revision, updated_at, metadata) FROM issue WHERE id = $1`
+			dbfx.QueryRow(t, snapshot, f.issue).Scan(&before)
+			f.sweep(t)
+			var after string
+			dbfx.QueryRow(t, snapshot, f.issue).Scan(&after)
+			if f.tasks(t) != 0 || before != after || dbfx.Count(t, `SELECT count(*) FROM liveness_reconcile WHERE issue_id = $1`, f.issue) != 0 {
+				t.Fatalf("%s mode wrote: tasks=%d, issue %q -> %q", mode, f.tasks(t), before, after)
+			}
+		})
+	}
+}
+
+func TestLivenessReconcilerLeavesNonOrphansAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, f livenessFixture)
+	}{
+		{"younger than the orphan window", func(t *testing.T, f livenessFixture) { f.age(t, 5) }},
+		{"queued run", func(t *testing.T, f livenessFixture) {
+			dbfx.Task(t, f.agent, testutil.Cols{"issue_id": f.issue, "status": "queued", "runtime_id": handlerTestRuntimeID(t)})
+		}},
+		{"running run", func(t *testing.T, f livenessFixture) {
+			dbfx.Task(t, f.agent, testutil.Cols{"issue_id": f.issue, "status": "running", "runtime_id": handlerTestRuntimeID(t)})
+		}},
+		{"enabled wakeup", func(t *testing.T, f livenessFixture) {
+			dbfx.Insert(t, "issue_wakeup", testutil.Cols{"id": testutil.Raw("gen_random_uuid()"), "workspace_id": testWorkspaceID, "issue_id": f.issue, "agent_id": f.agent,
+				"created_by": testUserID, "instruction": "resume", "kind": "event", "mode": "continuous", "event_types": testutil.Raw(`ARRAY['comment.created']`)})
+		}},
+		{"paused project", func(t *testing.T, f livenessFixture) {
+			p := dbfx.Project(t, "paused", testutil.Cols{"status": "paused"})
+			dbfx.Exec(t, `UPDATE issue SET project_id = $2 WHERE id = $1`, f.issue, p)
+			f.age(t, 30)
+		}},
+		{"open decision request", func(t *testing.T, f livenessFixture) {
+			dbfx.Cleanup(t, `DELETE FROM decision_request WHERE issue_id = $1`, f.issue)
+			dbfx.Exec(t, `INSERT INTO decision_request(workspace_id,issue_id,asking_agent_id,human_user_id,chat_session_id,escalation_class,origin,status) VALUES ($1,$2,$3,$4,gen_random_uuid(),'reversible','asked','open')`, testWorkspaceID, f.issue, f.agent, testUserID)
+		}},
+		{"stop line", func(t *testing.T, f livenessFixture) {
+			dbfx.Exec(t, `UPDATE issue SET description = E'Blockers: Cheese stop\nrest' WHERE id = $1`, f.issue)
+			f.age(t, 30)
+		}},
+		{"member assignee", func(t *testing.T, f livenessFixture) {
+			dbfx.Exec(t, `UPDATE issue SET assignee_type = 'member', assignee_id = $2 WHERE id = $1`, f.issue, testUserID)
+			f.age(t, 30)
+		}},
+		{"status outside the agent-owned set", func(t *testing.T, f livenessFixture) {
+			dbfx.Exec(t, `UPDATE issue SET status = 'in_review' WHERE id = $1`, f.issue)
+			f.age(t, 30)
+		}},
+		{"waiting on a person", func(t *testing.T, f livenessFixture) {
+			dbfx.Comment(t, f.issue, "waiting for [@Cheese](mention://member/"+testUserID+")", testutil.Cols{"author_type": "agent", "author_id": f.agent})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLivenessFixture(t, "active")
+			tc.setup(t, f)
+			// Backdate any run the case added, so only the exclusion under test
+			// (not a fresh clock) keeps the issue out.
+			dbfx.Exec(t, `UPDATE agent_task_queue SET created_at = now() - interval '30 minutes' WHERE issue_id = $1`, f.issue)
+			before := f.tasks(t)
+			f.sweep(t)
+			if got := f.tasks(t); got != before {
+				t.Fatalf("tasks %d -> %d, want no run", before, got)
+			}
+		})
+	}
+}
+
+func TestLivenessReconcilerHoldsAfterThreeReconcilesWithoutProgress(t *testing.T) {
+	f := newLivenessFixture(t, "active")
+	addBlockedStatus(t)
+	for i := 1; i <= livenessMaxReconciles; i++ {
+		f.sweep(t)
+		if got := f.tasks(t); got != i {
+			t.Fatalf("after reconcile %d: tasks = %d, want %d", i, got, i)
+		}
+		// The run ends without moving the issue, and the wait starts over.
+		dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', completed_at = now() - interval '30 minutes', created_at = now() - interval '31 minutes' WHERE issue_id = $1`, f.issue)
+		f.age(t, 30)
+	}
+	if f.status(t) != "in_progress" {
+		t.Fatalf("status before the cap = %q, want in_progress", f.status(t))
+	}
+	f.sweep(t)
+	if got := f.status(t); got != "blocked" {
+		t.Fatalf("status after the cap = %q, want blocked", got)
+	}
+	if got := dbfx.Count(t, `SELECT count(*) FROM issue WHERE id = $1 AND metadata ->> 'blocked_reason' = $2`, f.issue, livenessBlockedReason); got != 1 {
+		t.Fatal("blocked_reason is not the typed liveness hold")
+	}
+	if got := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1 AND author_type = 'system' AND content LIKE 'Liveness reconciler:%'`, f.issue); got != 1 {
+		t.Fatalf("hold comments = %d, want 1", got)
+	}
+}
+
+func TestLivenessReconcilerStatusChangeRestartsTheCount(t *testing.T) {
+	f := newLivenessFixture(t, "active")
+	for i := 0; i < livenessMaxReconciles; i++ {
+		f.sweep(t)
+		dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', completed_at = now() - interval '30 minutes', created_at = now() - interval '31 minutes' WHERE issue_id = $1`, f.issue)
+		f.age(t, 30)
+	}
+	// Progress: the issue moved to another agent-owned status.
+	dbfx.Exec(t, `UPDATE issue SET status = 'todo' WHERE id = $1`, f.issue)
+	f.age(t, 30)
+	f.sweep(t)
+	if got := f.status(t); got != "todo" {
+		t.Fatalf("status = %q, want todo: a status change is progress, not a hold", got)
+	}
+	if got := dbfx.Count(t, `SELECT count(*) FROM liveness_reconcile WHERE issue_id = $1 AND attempts = 1 AND status = 'todo'`, f.issue); got != 1 {
+		t.Fatal("count did not restart at 1 on the new status")
+	}
+}
+
+func addBlockedStatus(t *testing.T) {
+	t.Helper()
+	if dbfx.Count(t, `SELECT count(*) FROM issue_status WHERE workspace_id = $1 AND key = 'blocked'`, testWorkspaceID) == 0 {
+		dbfx.Insert(t, "issue_status", testutil.Cols{"workspace_id": testWorkspaceID, "key": "blocked", "name": "Blocked", "category": "started", "color": "#112233"})
+	}
+	if err := issueworkflow.AddToDefault(context.Background(), testHandler.Queries, util.MustParseUUID(testWorkspaceID), "blocked"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLivenessReconcilerSettingValidation(t *testing.T) {
+	for _, tc := range []struct {
+		patch string
+		ok    bool
+	}{
+		{`{"mode":"off"}`, true}, {`{"mode":"shadow"}`, true}, {`{"mode":"active","orphan_minutes":10}`, true},
+		{`{"orphan_minutes":1440}`, true}, {`{"mode":"on"}`, false}, {`{"orphan_minutes":0}`, false},
+		{`{"orphan_minutes":1.5}`, false}, {`{"orphan_minutes":1441}`, false}, {`{"orphan_minutes":"10"}`, false},
+		{`{"after":3}`, false}, {`null`, false}, {`[]`, false},
+	} {
+		if err := validateLivenessReconcilerPatch([]byte(tc.patch)); (err == nil) != tc.ok {
+			t.Errorf("patch %s: err = %v, want ok=%v", tc.patch, err, tc.ok)
+		}
+	}
+	for settings, want := range map[string]livenessPolicy{
+		`{}`: {livenessShadow, 10},
+		`{"liveness_reconciler":{"mode":"active","orphan_minutes":20}}`: {livenessActive, 20},
+		`{"liveness_reconciler":{"mode":"bogus","orphan_minutes":0}}`:   {livenessShadow, 10},
+		`{"liveness_reconciler":{"mode":"off"}}`:                        {livenessOff, 10},
+	} {
+		if got := livenessPolicyFromSettings([]byte(settings)); got != want {
+			t.Errorf("settings %s: policy %+v, want %+v", settings, got, want)
+		}
+	}
+}
+
+func TestWorkspaceLivenessReconcilerPatchMergesOwnerOnly(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("database not available")
+	}
+	setWorkspaceSettings(t, `{"compact_prompt":"Keep SHAs."}`)
+	t.Cleanup(func() { setRuntimeTestMemberRole(t, testUserID, "owner") })
+
+	mqUpdate(t, map[string]any{"liveness_reconciler": map[string]any{"mode": "active"}}).Want(http.StatusOK)
+	mqUpdate(t, map[string]any{"liveness_reconciler": map[string]any{"orphan_minutes": 15}}).Want(http.StatusOK)
+	s := mqSettings(t)
+	got, _ := s["liveness_reconciler"].(map[string]any)
+	if got["mode"] != "active" || got["orphan_minutes"] != float64(15) || s["compact_prompt"] != "Keep SHAs." {
+		t.Fatalf("settings after two patches = %v, want both fields kept and others untouched", s)
+	}
+	body := mqUpdate(t, map[string]any{"liveness_reconciler": map[string]any{"mode": "loud"}}).Want(http.StatusBadRequest).Body.String()
+	if !strings.Contains(body, "liveness_reconciler") {
+		t.Fatalf("body %q does not name liveness_reconciler", body)
+	}
+	mqUpdate(t, map[string]any{"settings": map[string]any{"liveness_reconciler": map[string]any{"mode": "nope"}}}).Want(http.StatusBadRequest)
+
+	setRuntimeTestMemberRole(t, testUserID, "admin")
+	mqUpdate(t, map[string]any{"liveness_reconciler": map[string]any{"mode": "off"}}).Want(http.StatusForbidden)
+}

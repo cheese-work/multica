@@ -262,6 +262,10 @@ When a PR event may owe an issue a status move, Multica also keeps one internal 
 
 A `blocked` issue wakes once when the runtime it was waiting on recovers: the credential broker goes from not ready to ready, the daemon upgrades while online, or the runtime comes back online after at least 2 minutes offline. It qualifies when its latest run ran on that runtime, or when its assignee uses that runtime and a linked open PR has failing checks and no run is active. Issues are skipped while their project is paused, under a stop-marker line or a stopped parent, with an open decision request, unmet blockers or a run already active. Each issue wakes once per transition, at most 25 per transition, and the run limits still apply. The timeline records the wake, and the runtime page shows broker readiness.
 
+## Liveness reconciler [#liveness-reconciler]
+
+Every 5 minutes the server looks for issues owned by an agent in `todo`, `in_progress` or `agent_review` that nothing will continue: no active run, no enabled wakeup, no open decision request, no person to wait on, no unmet blocker, no stop-marker line or stopped parent, and a project that is not paused. After the issue has sat that way for the orphan window (10 minutes by default, 1 to 1440 in Settings), `active` mode starts one run for the assignee through the normal run limits. After 3 such runs in a row with no status change, the issue moves to `blocked` with a system comment and the `liveness-reconcile-no-progress` reason. `shadow` mode, the default, only logs each candidate; `off` stops the scan. An owner sets the mode and window in **Settings → Workspace → Liveness reconciler**, or with the `liveness_reconciler` workspace setting.
+
 ## Wakeups and autopilots [#vs-autopilots]
 
 An [autopilot](/autopilots) starts new work again and again from a schedule or webhook, and can create a new issue each time. A wakeup belongs to one existing issue: it brings an agent back to that issue after a set time or event, and ends when the issue does.

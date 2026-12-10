@@ -655,6 +655,66 @@ describe("WorkspaceTab — automatic updates", () => {
     expect(server.settings).toMatchObject(others);
   });
 
+  // CHE-12196: settings.liveness_reconciler saves through its own request field,
+  // for the owner only.
+  it("shows the liveness reconciler defaults when nothing is saved", () => {
+    render(<WorkspaceTab />, { wrapper: I18nWrapper });
+
+    expect(screen.getByRole("combobox", { name: "Liveness reconciler" })).toHaveTextContent("Shadow");
+    expect(screen.getByRole("spinbutton", { name: "Orphaned after (minutes)" })).toHaveValue(10);
+  });
+
+  it("saves the liveness reconciler mode and window as one field each, leaving other settings alone", async () => {
+    const user = setupUser();
+    const others = { compact_prompt: "Keep SHAs.", step_watchdog: { mode: "on", after_minutes: 5 } };
+    let server = { ...workspaceRef.current, settings: { ...others } as Record<string, unknown> };
+    workspaceRef.current = server;
+    const bodies: Record<string, unknown>[] = [];
+    mockUpdateWorkspace.mockImplementation(async (_id: string, body: Record<string, unknown>) => {
+      bodies.push(body);
+      const saved = (server.settings.liveness_reconciler ?? {}) as Record<string, unknown>;
+      server = {
+        ...server,
+        settings: { ...server.settings, liveness_reconciler: { ...saved, ...(body.liveness_reconciler as object) } },
+      };
+      return server;
+    });
+    const first = render(<WorkspaceTab />, { wrapper: I18nWrapper });
+
+    await user.click(screen.getByRole("combobox", { name: "Liveness reconciler" }));
+    await user.click(await screen.findByRole("option", { name: "Active" }));
+    await waitFor(() => expect(server.settings.liveness_reconciler).toEqual({ mode: "active" }));
+    const minutes = screen.getByRole("spinbutton", { name: "Orphaned after (minutes)" });
+    await user.clear(minutes);
+    await user.type(minutes, "20");
+    await user.tab();
+    await waitFor(() =>
+      expect(server.settings.liveness_reconciler).toEqual({ mode: "active", orphan_minutes: 20 }),
+    );
+    expect(bodies.map((body) => Object.keys(body))).toEqual([["liveness_reconciler"], ["liveness_reconciler"]]);
+
+    first.unmount();
+    workspaceRef.current = server;
+    render(<WorkspaceTab />, { wrapper: I18nWrapper });
+
+    expect(screen.getByRole("combobox", { name: "Liveness reconciler" })).toHaveTextContent("Active");
+    expect(screen.getByRole("spinbutton", { name: "Orphaned after (minutes)" })).toHaveValue(20);
+    expect(server.settings).toMatchObject(others);
+  });
+
+  it("refuses an out-of-range liveness window without saving", async () => {
+    const user = setupUser();
+    render(<WorkspaceTab />, { wrapper: I18nWrapper });
+
+    const minutes = screen.getByRole("spinbutton", { name: "Orphaned after (minutes)" });
+    await user.clear(minutes);
+    await user.type(minutes, "2000");
+    await user.tab();
+
+    expect(await screen.findByText("Enter a whole number from 1 to 1440.")).toBeInTheDocument();
+    expect(mockUpdateWorkspace).not.toHaveBeenCalled();
+  });
+
   it("preserves step_watchdog when saving legacy idle_started_guard hours form", async () => {
     const user = setupUser();
     let server = {
