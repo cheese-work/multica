@@ -105,65 +105,57 @@ func TestRouterHoldsAuthorStep_DecisionResume(t *testing.T) {
 	}
 }
 
-// parkedRouterIssue parks an in_progress issue assigned to the Router and
-// returns it parked, ready for the answer's unpark.
-func (c authorCase) parkedRouterIssue(t *testing.T) (string, db.Issue) {
+// answeredRouterIssue parks a fresh decision-card issue under the Router and
+// delivers a real card answer through the delivery runner.
+func (c authorCase) answeredRouterIssue(t *testing.T) (issueID string, issueAfter func() (status, assignee string)) {
 	t.Helper()
-	issueID := c.issue(t)
-	dbfx.Exec(t, `UPDATE issue SET status = 'in_progress', assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, issueID, c.person)
-	issue, err := testHandler.Queries.GetIssue(context.Background(), parseUUID(issueID))
-	if err != nil {
+	resetDecisionLease(t)
+	fixture := newCardFixture(t)
+	issueID = fixture.issueID
+	dbfx.Exec(t, `UPDATE issue SET title = 'feat(x): router resume', assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, issueID, c.person)
+	dbfx.Exec(t, `UPDATE issue_decision_park SET prior_status = 'in_progress' WHERE issue_id = $1`, issueID)
+	// Isolate the park resume: a decision wait would restore its saved
+	// placement instead (the separate episode path).
+	dbfx.Exec(t, `DELETE FROM decision_wait WHERE issue_id = $1`, issueID)
+	if _, err := fixture.answerOnCard(decisionCardAnswerInput{Option: "Option B"}); err != nil {
 		t.Fatal(err)
 	}
-	parked, _, err := parkIssueForDecision(context.Background(), testHandler.Queries, issue)
-	if err != nil || parked.Status == "in_progress" {
-		t.Fatalf("park: status %q, err %v", parked.Status, err)
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed' WHERE id IN ($1, $2)`, fixture.taskID, fixture.chatTaskID)
+	_, runner := newDecisionRunnerFixture(t)
+	// The asker is gone, so the live-executor shortcut cannot resolve the
+	// author: only the capability table can.
+	dbfx.Exec(t, `UPDATE agent SET archived_at = now() WHERE id = $1`, fixture.agentID)
+	decisionPass(t, runner)
+	return issueID, func() (string, string) {
+		status, _, id := issueStatusAndAssignee(t, issueID)
+		return status, id
 	}
-	dbfx.Exec(t, `UPDATE issue SET assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, issueID, c.person)
-	parked, err = testHandler.Queries.GetIssue(context.Background(), parseUUID(issueID))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return issueID, parked
 }
 
-// End to end: the answer resumes a Router-assigned parked issue onto the
-// resolved author, never back onto the Router.
+// End to end: a delivered card answer resumes a Router-assigned parked issue
+// onto the resolved author, never back onto the Router.
 func TestRouterDecisionResume_AssignsResolvedAuthor(t *testing.T) {
 	c := newAuthorCase(t)
 	c.route(t, c.authorID)
 	c.setRouter(t, c.person)
-	issueID, parked := c.parkedRouterIssue(t)
+	_, after := c.answeredRouterIssue(t)
 
-	back, _, err := unparkIssueAfterDecision(context.Background(), testHandler.Queries, parked, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if back.Status != "in_progress" || uuidToString(back.AssigneeID) != c.authorID {
-		t.Fatalf("resume = (%s, %s), want in_progress for the author %s", back.Status, uuidToString(back.AssigneeID), c.authorID)
-	}
-	if status, _, id := issueStatusAndAssignee(t, issueID); status != "in_progress" || id != c.authorID {
-		t.Fatalf("stored = (%s, %s), want in_progress for %s", status, id, c.authorID)
+	if status, id := after(); status != "in_progress" || id != c.authorID {
+		t.Fatalf("after the answer = (%s, %s), want in_progress for the author %s (router %s)", status, id, c.authorID, c.person)
 	}
 }
 
-// When no author resolves, the resume is refused visibly: the issue keeps its
-// status and a system comment says why.
+// When no author resolves, the delivered answer's resume is refused visibly:
+// the issue never lands in_progress on the Router and a system comment says why.
 func TestRouterDecisionResume_RefusesVisiblyWithoutAuthor(t *testing.T) {
 	c := newAuthorCase(t)
 	c.setRouter(t, c.person)
-	issueID, parked := c.parkedRouterIssue(t)
+	issueID, after := c.answeredRouterIssue(t)
 
-	back, _, err := unparkIssueAfterDecision(context.Background(), testHandler.Queries, parked, nil)
-	if err != nil {
-		t.Fatal(err)
+	if status, id := after(); status == "in_progress" {
+		t.Fatalf("after the answer = (%s, %s): the Router would implement", status, id)
 	}
-	if back.Status == "in_progress" {
-		t.Fatalf("status = in_progress: the Router would implement")
-	}
-	var n int
-	dbfx.QueryRow(t, `SELECT count(*) FROM comment WHERE issue_id = $1 AND type = 'system' AND content LIKE '%resume to%refused%'`, issueID).Scan(&n)
-	if n != 1 {
+	if n := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1 AND type = 'system' AND content LIKE '%resume to%refused%'`, issueID); n != 1 {
 		t.Fatalf("refusal comments = %d, want 1", n)
 	}
 }
