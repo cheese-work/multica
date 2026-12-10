@@ -1,0 +1,165 @@
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+import { build } from "esbuild";
+
+/**
+ * Real-WebKit check of the DM reading-point hold on the REAL `ChatMessageList`
+ * with the real Virtuoso (CHE-11028). A restored DM keeps its reading point by
+ * writing `scrollTop` whenever a row above it resizes. When Virtuoso keeps
+ * re-measuring against that write, the correction flips sign every frame and
+ * the list shakes around one offset; under a finger it also fights the
+ * compositor. This bundles the list, mounts it with `page.setContent` (no app
+ * server, one routed page), resizes rows above the reader and counts the `scrollTop` writes.
+ * Run: `pnpm exec playwright test -c playwright.dm-scroll-virtuoso.config.ts`.
+ */
+
+const root = path.resolve(import.meta.dirname, "..");
+
+async function bundle(): Promise<string> {
+  const outfile = path.join(mkdtempSync(path.join(tmpdir(), "dm-virtuoso-")), "mount.js");
+  await build({
+    stdin: {
+      contents: `
+        import { createElement } from "react";
+        import { createRoot } from "react-dom/client";
+        import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+        import { I18nProvider } from "@multica/core/i18n/react";
+        import enChat from "./locales/en/chat.json";
+        import { ScrollRestorationProvider } from "./platform";
+        import { ChatMessageList } from "./chat/components/chat-message-list";
+        const messages = Array.from({ length: 60 }, (_, i) => ({
+          id: "m" + i, chat_session_id: "s1", role: i % 2 ? "assistant" : "user",
+          content: ("message " + i + " ").repeat(12 + (i % 5) * 10), task_id: null,
+          created_at: "2026-10-01T10:00:00Z",
+        }));
+        const store = new Map([["chat::s1", JSON.stringify({ itemId: "m30", offsetInItemPx: 40, atLiveEnd: false })]]);
+        const adapter = {
+          get: () => undefined,
+          getViewState: (k) => store.get(k),
+          setViewState: (k, v) => (v === undefined ? store.delete(k) : store.set(k, v)),
+        };
+        window.mount = () => createRoot(document.getElementById("root")).render(
+          createElement(I18nProvider, { locale: "en", resources: { en: { chat: enChat } } },
+            createElement(QueryClientProvider, { client: new QueryClient() },
+              createElement(ScrollRestorationProvider, { adapter },
+                createElement("div", { style: { height: 600, display: "flex", flexDirection: "column" } },
+                  createElement(ChatMessageList, { sessionId: "s1", messages, pendingTask: null, availability: undefined }))))));`,
+      resolveDir: path.join(root, "packages/views"),
+      loader: "tsx",
+    },
+    bundle: true,
+    platform: "browser",
+    format: "iife",
+    jsx: "automatic",
+    outfile,
+    absWorkingDir: root,
+    loader: { ".css": "empty", ".svg": "dataurl", ".png": "dataurl", ".woff2": "dataurl" },
+    define: { "process.env.NODE_ENV": '"development"' },
+    logLevel: "error",
+  });
+  return readFileSync(outfile, "utf8");
+}
+
+// The bundle drops the app's stylesheet; the list only needs its flex column and scroll box.
+const LAYOUT_CSS = `
+  .flex{display:flex}.flex-col{flex-direction:column}.flex-1{flex:1 1 0%}.min-h-0{min-height:0}
+  .relative{position:relative}.overflow-hidden{overflow:hidden}.overflow-y-auto{overflow-y:auto}
+  [data-tab-scroll-root]{overflow-y:auto}`;
+
+const frames = (page: Page, n: number) =>
+  page.evaluate(
+    (count) =>
+      new Promise<void>((resolve) => {
+        const step = (left: number) => (left ? requestAnimationFrame(() => step(left - 1)) : resolve());
+        step(count);
+      }),
+    n,
+  );
+
+type W = Window & {
+  mount: () => void;
+  writes: number[];
+  growAbove: (px: number) => void;
+};
+
+test.beforeEach(async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  // A real origin: the app reads storage, which about:blank (page.setContent) refuses.
+  await page.route("http://dm.test/", (route) =>
+    route.fulfill({ contentType: "text/html", body: `<!doctype html><html><head><style>${LAYOUT_CSS}</style></head><body style="margin:0"><div id="root"></div></body></html>` }),
+  );
+  await page.goto("http://dm.test/");
+  await page.addScriptTag({ content: await bundle() });
+  await page.evaluate(() => (window as unknown as W).mount());
+  await page.waitForSelector("[data-tab-scroll-root] [data-message-id]");
+  await page.waitForTimeout(1500); // the restore settles on its own (RESTORE_SETTLE_MS)
+  // The reader takes over from the restore: input, then a scroll. The list anchors on the row at the top.
+  await page.evaluate(() => {
+    const el = document.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
+    el.dispatchEvent(new Event("wheel"));
+    el.scrollTop -= 150;
+  });
+  await frames(page, 6);
+  await page.evaluate(() => {
+    const w = window as unknown as W;
+    const el = document.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
+    // Every write to scrollTop from now on is a correction (or the reader).
+    const native = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")!;
+    w.writes = [];
+    Object.defineProperty(el, "scrollTop", {
+      configurable: true,
+      get: () => native.get!.call(el),
+      set: (v: number) => {
+        w.writes.push(v - native.get!.call(el));
+        native.set!.call(el, v);
+      },
+    });
+    // The row above the reader whose height Virtuoso keeps re-measuring: it
+    // grows then shrinks, one step per frame, so the hold's correction flips sign.
+    const top = el.getBoundingClientRect().top;
+    const target = [...el.querySelectorAll<HTMLElement>("[data-message-id]")]
+      .filter((row) => row.getBoundingClientRect().bottom <= top)
+      .at(-1)!; // the row just above the reader, the same one on every step
+    const natural = target.getBoundingClientRect().height;
+    w.growAbove = (px: number) => {
+      target.style.minHeight = px ? `${natural + px}px` : "";
+    };
+  });
+});
+
+const writes = (page: Page) => page.evaluate(() => (window as unknown as W).writes);
+// One resize per animation frame, inside the page: the 30-60 Hz pace of the shake on a phone.
+const oscillate = (page: Page, steps: number) =>
+  page.evaluate(
+    (count) =>
+      new Promise<void>((resolve) => {
+        const w = window as unknown as W;
+        const step = (i: number) => {
+          if (i === count) return setTimeout(resolve, 100);
+          w.growAbove(i % 2 ? 0 : 80);
+          requestAnimationFrame(() => step(i + 1));
+        };
+        step(0);
+      }),
+    steps,
+  );
+
+test("a row that grows above the reader is corrected once, by its growth", async ({ page }) => {
+  await page.evaluate(() => (window as unknown as W).growAbove(80));
+  await frames(page, 6);
+  const w = await writes(page);
+  expect(w).toHaveLength(1);
+  expect(Math.abs(w[0]! - 80)).toBeLessThanOrEqual(2);
+});
+
+test("no scrollTop write under the reader's finger", async ({ page }) => {
+  await page.evaluate(() => {
+    const el = document.querySelector("[data-tab-scroll-root]")!;
+    const t = [{ identifier: 1, clientY: 300 }];
+    el.dispatchEvent(Object.assign(new Event("touchstart", { bubbles: true }), { touches: t, changedTouches: t }));
+  });
+  await oscillate(page, 8);
+  expect(await writes(page)).toEqual([]);
+});
