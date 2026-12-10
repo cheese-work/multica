@@ -447,6 +447,16 @@ multica github pr-signers --repo OWNER/NAME --pr 206 --head <40-char-sha> --issu
 
 JSON 包含 `repo`、`pr`、`head_sha`、`issue_id`、`linked`、`comment_protection`、`pr_author`（未知時為 `null`）和 `signers`。每個簽署者包含 `agent_id`、`agent_name`、`lab`（未知時為 `""`）、`comment_id` 和 `verdict_at`。簽署者是互不相同的 agent，絕不包括 PR 作者。只有在 agent 執行寫入、無人編輯或刪除、位於確切 head 上、且同一 agent 沒有更新的結論將其撤回時，PASS 才算數。agent 可以編輯其他 agent 的留言時，`comment_protection` 為 `false`。伺服器只回傳事實；合併規則由呼叫方決定。`--head` 是完整的 40 位 SHA。repo、pr、head 或 issue 無效時回傳 400；PR 未儲存或 issue 不存在時回傳 404；issue 未關聯該 PR 時回傳 409。
 
+### GitHub App rate limit
+
+Any workspace member or agent reads the shared GitHub App quota without calling `gh api rate_limit`:
+
+```bash
+multica github rate-limit [--output json]
+```
+
+Each installation shows `remaining/limit`, the reset time and `THROTTLED` while `remaining` is below the write-headroom floor (10% of the limit, at least 500; override with `GITHUB_API_HEADROOM_FLOOR` on the server). Below the floor the server stops its background reads so agent `pr create`, `pr edit` and `push` keep quota. The caller table counts the server's GitHub requests per API family since it started: `network` requests spent quota, `304` conditional revalidations did not, `deduped` reads shared another read's request and `shed` reads were refused below the floor. Only managers see the numeric installation id.
+
 ## ID 和輸出格式
 
 任務使用 `MUL-123` 這樣的 key 或完整 UUID，不接受 UUID 短字首。

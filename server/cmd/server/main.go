@@ -25,7 +25,6 @@ import (
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/handler"
 	"github.com/multica-ai/multica/server/internal/inbox"
-	"github.com/multica-ai/multica/server/internal/integrations/ghsnapshot"
 	"github.com/multica-ai/multica/server/internal/integrations/ghstack"
 	"github.com/multica-ai/multica/server/internal/integrations/wecom"
 	"github.com/multica-ai/multica/server/internal/logger"
@@ -1013,10 +1012,10 @@ func main() {
 	// the GitHub App the reader stays nil, the job is a no-op and the pause
 	// state stays unknown, which holds every merge_eligibility dispatch.
 	pauseVars := &service.IssueWakeupService{Tasks: taskSvc}
-	if ghClient, err := ghsnapshot.NewClientFromEnv(); err != nil {
-		slog.Warn("github: merge pause refresh disabled (invalid App private key)", "err", err)
-	} else if ghClient != nil {
-		pauseVars.PauseVars = ghClient // ponytail: own token cache, share the handler's client if App-JWT budget matters
+	// CHE-12230: share the handler's client so these reads use its ETag cache,
+	// single-flight and write-headroom floor, and count in its quota meter.
+	if h.PRRefresh.Enabled() {
+		pauseVars.PauseVars = h.PRRefresh.Client()
 	}
 	if err := schedulerMgr.Register(scheduler.MergePauseRefreshJob(pauseVars)); err != nil {
 		slog.Error("scheduler: register merge pause refresh", "error", err)

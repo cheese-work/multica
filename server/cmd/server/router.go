@@ -2541,6 +2541,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 
 			// GitHub dispatch kill switch (CHE-2220): any member reads; owner/admin writes.
 			r.Get("/api/github/dispatch-halt", h.GetGitHubDispatchHalt)
+			// Live GitHub App quota and per-caller request counts (CHE-12230): any member reads.
+			r.Get("/api/github/rate-limit", h.GetGitHubRateLimit)
 			r.With(middleware.RequireWorkspaceRole(queries, "owner", "admin")).Put("/api/github/dispatch-halt", h.SetGitHubDispatchHalt)
 			// Stack auto-link mode (CHE-4165, CHE-4143 step 5): any member reads; owner/admin writes.
 			r.Get("/api/github/stack-autolink", h.GetGitHubStackAutolink)

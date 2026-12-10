@@ -846,6 +846,16 @@ multica github pr-signers --repo OWNER/NAME --pr 206 --head <40-char-sha> --issu
 
 The JSON holds `repo`, `pr`, `head_sha`, `issue_id`, `linked`, `comment_protection`, `pr_author` (`null` when unknown) and `signers`. Each signer has `agent_id`, `agent_name`, `lab` (`""` when unknown), `comment_id` and `verdict_at`. A signer is a distinct agent, never the PR author. A PASS counts only when an agent run wrote it, nobody edited or deleted it, it is on the exact head and no newer verdict from the same agent withdrew it. `comment_protection` is `false` when agents can edit another agent's comment. The server returns facts only; the merge rule lives in the caller. `--head` is the full 40-character SHA. The server answers 400 for a bad repo, pr, head or issue, 404 when the PR is not stored or the issue does not exist, and 409 when the issue is not linked to the PR.
 
+### GitHub App rate limit
+
+Any workspace member or agent reads the shared GitHub App quota without calling `gh api rate_limit`:
+
+```bash
+multica github rate-limit [--output json]
+```
+
+Each installation shows `remaining/limit`, the reset time and `THROTTLED` while `remaining` is below the write-headroom floor (10% of the limit, at least 500; override with `GITHUB_API_HEADROOM_FLOOR` on the server). Below the floor the server stops its background reads so agent `pr create`, `pr edit` and `push` keep quota. The caller table counts the server's GitHub requests per API family since it started: `network` requests spent quota, `304` conditional revalidations did not, `deduped` reads shared another read's request and `shed` reads were refused below the floor. Only managers see the numeric installation id.
+
 ## IDs and output formats
 
 Issues use keys like `MUL-123` or full UUIDs; short UUID prefixes are not accepted.
