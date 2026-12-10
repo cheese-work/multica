@@ -39,6 +39,8 @@ func TestProviderFailureWithoutFailoverMovesIssueToBlocked(t *testing.T) {
 	for _, reason := range reasons {
 		t.Run(reason, func(t *testing.T) {
 			// agent_review is the CHE-11736 reproduction: a reviewer's refusal stranded there.
+			// The blocked handler is on the failed provider and no different-provider
+			// fallback exists: the issue parks in blocked and no run is queued (CHE-12184 review).
 			f, svc, rows := routingFailoverFixture(t, "agent_review")
 			setRoutingAgent(t, rows, f, f.coordinator, "")
 			strandWorkflow(t, f, f.worker)
@@ -47,10 +49,64 @@ func TestProviderFailureWithoutFailoverMovesIssueToBlocked(t *testing.T) {
 				f.issueID, f.worker); got != 1 {
 				t.Fatalf("issue not moved to blocked with the blocked handler assigned, count = %d", got)
 			}
-			if got := fallbackRuns(t, rows, f, f.worker); got != 1 {
-				t.Fatalf("blocked handler runs = %d, want 1", got)
+			if got := fallbackRuns(t, rows, f, f.worker); got != 0 {
+				t.Fatalf("same-provider blocked handler runs = %d, want 0 (no retry of the failed provider)", got)
 			}
 		})
+	}
+}
+
+// A blocked handler on another provider gets the run directly.
+func TestProviderFailureOtherProviderBlockedHandlerGetsTheRun(t *testing.T) {
+	f, svc, rows := routingFailoverFixture(t, "in_progress")
+	setRoutingAgent(t, rows, f, f.coordinator, "")
+	alt := seedOtherProviderAgent(t, f)
+	strandWorkflow(t, f, alt)
+	failSource(t, svc, f, string(taskfailure.ReasonAgentProviderPolicyRefusal))
+	if got := rows.Count(t, `SELECT count(*) FROM issue WHERE id = $1 AND status = 'blocked' AND assignee_id = $2`,
+		f.issueID, alt); got != 1 {
+		t.Fatalf("issue not moved to blocked with the other-provider handler, count = %d", got)
+	}
+	if got := fallbackRuns(t, rows, f, alt); got != 1 {
+		t.Fatalf("other-provider handler runs = %d, want 1", got)
+	}
+}
+
+// CHE-12184 review: a different agent on the failed provider as blocked handler
+// must not be queued; it routes to the different-provider fallback.
+func TestProviderFailureOtherAgentOnFailedProviderRoutesToFallback(t *testing.T) {
+	f, svc, rows := routingFailoverFixture(t, "in_progress")
+	setRoutingAgent(t, rows, f, f.coordinator, "")
+	strandWorkflow(t, f, f.worker)
+	alt := seedOtherProviderAgent(t, f)
+	setRoutingAgent(t, rows, f, f.coordinator, alt)
+	failSource(t, svc, f, string(taskfailure.ReasonAgentProviderPolicyRefusal))
+	if got := rows.Count(t, `SELECT count(*) FROM issue WHERE id = $1 AND status = 'blocked' AND assignee_id = $2`,
+		f.issueID, alt); got != 1 {
+		t.Fatalf("issue not moved to blocked with the different-provider fallback, count = %d", got)
+	}
+	if got := fallbackRuns(t, rows, f, f.worker); got != 0 {
+		t.Fatalf("same-provider blocked handler re-queued, runs = %d, want 0", got)
+	}
+	if got := fallbackRuns(t, rows, f, alt); got != 1 {
+		t.Fatalf("fallback runs = %d, want 1", got)
+	}
+}
+
+// CHE-12184 review: an unresolved blocked handler must not leave the issue in
+// its failed step with 0 runs; it moves to blocked, the failure is recorded, and
+// no run is queued.
+func TestProviderFailureUnresolvedBlockedHandlerParksInBlocked(t *testing.T) {
+	f, svc, rows := routingFailoverFixture(t, "agent_review")
+	setRoutingAgent(t, rows, f, f.coordinator, "")
+	strandWorkflow(t, f, "")
+	failSource(t, svc, f, string(taskfailure.ReasonAgentProviderPolicyRefusal))
+	if got := rows.Count(t, `SELECT count(*) FROM issue WHERE id = $1 AND status = 'blocked' AND assignee_id = $2`,
+		f.issueID, f.coordinator); got != 1 {
+		t.Fatalf("issue not parked in blocked with the failed agent as assignee, count = %d", got)
+	}
+	if got := fallbackRuns(t, rows, f, f.coordinator); got != 0 {
+		t.Fatalf("failed agent re-queued, runs = %d, want 0", got)
 	}
 }
 
@@ -123,5 +179,21 @@ func TestProviderFailureSameHandlerRoutesToDifferentProviderFallback(t *testing.
 	}
 	if got := fallbackRuns(t, rows, f, f.coordinator); got != 0 {
 		t.Fatalf("failed provider re-queued on the same agent, runs = %d, want 0", got)
+	}
+}
+
+// CHE-12184 review: the blocked handler is the failed agent and no fallback is
+// eligible: the issue parks in blocked, no run is queued for the failed agent.
+func TestProviderFailureSameHandlerWithoutFallbackParksInBlocked(t *testing.T) {
+	f, svc, rows := routingFailoverFixture(t, "in_progress")
+	setRoutingAgent(t, rows, f, f.coordinator, "")
+	strandWorkflow(t, f, f.coordinator)
+	failSource(t, svc, f, string(taskfailure.ReasonAgentProviderPolicyRefusal))
+	if got := rows.Count(t, `SELECT count(*) FROM issue WHERE id = $1 AND status = 'blocked' AND assignee_id = $2`,
+		f.issueID, f.coordinator); got != 1 {
+		t.Fatalf("issue not parked in blocked, count = %d", got)
+	}
+	if got := fallbackRuns(t, rows, f, f.coordinator); got != 0 {
+		t.Fatalf("failed provider re-queued, runs = %d, want 0", got)
 	}
 }

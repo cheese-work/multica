@@ -58,23 +58,27 @@ func (s *TaskService) strandProviderFailureToBlocked(ctx context.Context, failed
 	}
 	handlerType, handlerID, ok := issueworkflow.ResolveHandler(step, project, issue.CreatorType, issue.CreatorID, issueworkflow.Humans{})
 	if !ok || !handlerID.Valid {
-		slog.Warn("provider failure strand: no blocked handler; the issue keeps its assignee",
+		// No blocked handler resolves: park the step in blocked with the failed
+		// agent as assignee and queue no run (CHE-12184 review).
+		slog.Warn("provider failure strand: no blocked handler resolves; parking in blocked without a run",
 			"issue_id", util.UUIDToString(issue.ID), "failed_agent_id", util.UUIDToString(failed.AgentID), "reason", failureReason)
+		s.parkStrandedIssue(ctx, issue, failed, failureReason, issueworkflow.HandlerAgent, failed.AgentID)
 		return
 	}
-	// The blocked handler is the failed agent itself: re-running it would retry
-	// the same provider. Hand the blocked step to an eligible different-provider
-	// fallback instead (CHE-12184 review), or leave the issue as it was.
-	if handlerType == issueworkflow.HandlerAgent && handlerID == failed.AgentID {
+	// Any agent handler on the failed provider would retry that provider: the
+	// failed agent itself, or another agent on the same provider (CHE-12184
+	// review). Route to an eligible different-provider fallback instead, else park.
+	if handlerType == issueworkflow.HandlerAgent && s.onFailedProvider(ctx, issue, failed, handlerID) {
 		fallback, ok := s.differentProviderFallback(ctx, issue, failed)
 		if !ok {
-			slog.Warn("provider failure strand: blocked handler is the failed agent and no different-provider fallback is eligible; the issue keeps its assignee",
+			slog.Warn("provider failure strand: blocked handler is on the failed provider and no different-provider fallback is eligible; parking in blocked without a run",
 				"issue_id", util.UUIDToString(issue.ID), "failed_agent_id", util.UUIDToString(failed.AgentID), "reason", failureReason)
+			s.parkStrandedIssue(ctx, issue, failed, failureReason, handlerType, handlerID)
 			return
 		}
 		handlerID = fallback
 	}
-	if err := s.moveStrandedIssueToBlocked(ctx, issue, failed, handlerType, handlerID); err != nil {
+	if err := s.moveStrandedIssueToBlocked(ctx, issue, failed, handlerType, handlerID, true); err != nil {
 		slog.Warn("provider failure strand: move to blocked failed; the issue keeps its assignee",
 			"issue_id", util.UUIDToString(issue.ID), "error", err)
 		return
@@ -82,6 +86,41 @@ func (s *TaskService) strandProviderFailureToBlocked(ctx context.Context, failed
 	s.createAgentComment(ctx, issue.ID, failed.AgentID,
 		"Moved to blocked: the run failed on a provider error ("+failureReason+", task "+util.UUIDToString(failed.ID)+") and no fallback took over. The blocked handler now owns this step.",
 		"system", pgtype.UUID{}, failed.ID)
+}
+
+// parkStrandedIssue moves the issue to blocked and records the failure without
+// queuing a run, so the failed provider is never retried and the issue never
+// sits in its failed step with 0 runs.
+func (s *TaskService) parkStrandedIssue(ctx context.Context, issue db.Issue, failed db.AgentTaskQueue, failureReason, handlerType string, handlerID pgtype.UUID) {
+	if err := s.moveStrandedIssueToBlocked(ctx, issue, failed, handlerType, handlerID, false); err != nil {
+		slog.Warn("provider failure strand: park in blocked failed; the issue keeps its assignee",
+			"issue_id", util.UUIDToString(issue.ID), "error", err)
+		return
+	}
+	s.createAgentComment(ctx, issue.ID, failed.AgentID,
+		"Moved to blocked: the run failed on a provider error ("+failureReason+", task "+util.UUIDToString(failed.ID)+") and no different-provider handler could take over. No run was queued; the blocked step waits for an eligible handler or a person.",
+		"system", pgtype.UUID{}, failed.ID)
+}
+
+// onFailedProvider reports whether the agent runs on the failed run's provider.
+// True on any lookup error: the conservative answer parks instead of retrying.
+func (s *TaskService) onFailedProvider(ctx context.Context, issue db.Issue, failed db.AgentTaskQueue, agentID pgtype.UUID) bool {
+	if agentID == failed.AgentID {
+		return true
+	}
+	agent, err := s.Queries.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: agentID, WorkspaceID: issue.WorkspaceID})
+	if err != nil {
+		return true
+	}
+	failedRuntime, err := s.Queries.GetAgentRuntime(ctx, failed.RuntimeID)
+	if err != nil {
+		return true
+	}
+	rt, err := s.Queries.GetAgentRuntime(ctx, agent.RuntimeID)
+	if err != nil {
+		return true
+	}
+	return rt.Provider == failedRuntime.Provider
 }
 
 // differentProviderFallback returns the workspace's routing fallback agent when
@@ -120,14 +159,14 @@ func (s *TaskService) differentProviderFallback(ctx context.Context, issue db.Is
 // moveStrandedIssueToBlocked writes the blocked status and the handler in one
 // transaction and queues the handler's run. The locked row must still match the
 // snapshot: a status or assignee change in between skips the move.
-func (s *TaskService) moveStrandedIssueToBlocked(ctx context.Context, snapshot db.Issue, failed db.AgentTaskQueue, handlerType string, handlerID pgtype.UUID) error {
+func (s *TaskService) moveStrandedIssueToBlocked(ctx context.Context, snapshot db.Issue, failed db.AgentTaskQueue, handlerType string, handlerID pgtype.UUID, wakeHandler bool) error {
 	next := snapshot
 	next.Status = "blocked"
 	next.AssigneeType = pgtype.Text{String: handlerType, Valid: true}
 	next.AssigneeID = handlerID
 	var owned db.Issue
 	var task db.AgentTaskQueue
-	queueRun := handlerType == issueworkflow.HandlerAgent
+	queueRun := wakeHandler && handlerType == issueworkflow.HandlerAgent
 	var params db.CreateAgentTaskParams
 	if queueRun {
 		p, _, err := s.prepareIssueTaskWithQueriesAndOverlay(readOnlyRunBudget(ctx), s.Queries, next, pgtype.UUID{}, nil, false, "", failed.OriginatorUserID, pgtype.UUID{}, pgtype.Timestamptz{}, OriginDerived, nil)
