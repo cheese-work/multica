@@ -2506,7 +2506,7 @@ func (d *Daemon) run(ctx context.Context, healthLn net.Listener) error {
 
 	// Start workspace sync loop to discover newly created workspaces.
 	go d.workspaceSyncLoop(controlCtx)
-	go d.terminalReportReplayLoop(taskCtx)
+	d.startDataLoops(taskCtx)
 
 	// Discover agent CLIs installed after startup (MUL-5439). Separate from the
 	// workspace sync loop because that one runs on a thirty-minute consistency
@@ -2519,8 +2519,6 @@ func (d *Daemon) run(ctx context.Context, healthLn net.Listener) error {
 	go d.heartbeatLoop(controlCtx)
 	go d.gcLoop(controlCtx)
 	go d.autoUpdateLoop(controlCtx)
-	go d.tokenRenewalLoop(taskCtx)
-	go d.environments.run(taskCtx)
 
 	// Preflight succeeded and the background loops are up: the daemon has
 	// registered its runtimes and can now claim and run tasks. Flip /health
@@ -5237,7 +5235,7 @@ func (d *Daemon) handlePendingWorkHint(runtimeID, kind string) {
 	// waiting in the sidebar, so they skip the heartbeat and its rate limit.
 	if kind == protocol.PendingWorkKindEnvironmentCommand {
 		if ctx := d.recoveryContext(); ctx.Err() == nil {
-			d.environments.claimCommands(ctx, runtimeID)
+			d.claimEnvironmentCommands(ctx, runtimeID)
 		}
 		return
 	}
@@ -7424,7 +7422,7 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot *taskSlotLease)
 				taskLog.Warn("write gc meta failed (non-fatal)", "error", err)
 			}
 			if meta.Kind == execenv.GCKindIssue && !meta.LocalDirectory {
-				d.environments.reportDeclared(ctx, task.ID, result.EnvRoot)
+				d.reportDeclaredEnvironments(ctx, task.ID, result.EnvRoot)
 			}
 		}
 	}
@@ -11032,7 +11030,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	checkoutTask.DaemonSandbox = policy.BrokerSnapshot
 	d.registerActiveRepoCheckoutTask(agentToken, checkoutTask)
 	defer d.clearActiveRepoCheckoutTask(agentToken)
-	defer d.environments.trackTask(env.RootDir, localenv.Task{
+	defer d.trackEnvironmentTask(env.RootDir, localenv.Task{
 		TaskID: task.ID, IssueID: task.IssueID, WorkspaceID: task.WorkspaceID,
 	})()
 

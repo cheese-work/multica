@@ -43,7 +43,12 @@ func TestSingletonReportWorker(t *testing.T) {
 	report := terminalTaskReport{
 		kind: terminalTaskReportComplete, taskID: "task-1", output: "original result",
 	}
-	err := d.enqueueSupervisorReport(context.Background(), report)
+	send := d.enqueueSupervisorReport
+	if os.Getenv("MULTICA_SINGLETON_TEST_PRODUCTION") == "1" {
+		// The path a supervised worker takes when a task ends.
+		send = d.reportTerminalTask
+	}
+	err := send(context.Background(), report)
 	if err != nil {
 		t.Fatalf("report terminal task: %v", err)
 	}

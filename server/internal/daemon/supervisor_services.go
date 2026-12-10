@@ -88,3 +88,6 @@ func (s *SupervisorDataServices) Handle(gen string, req supervisor.ServiceReques
 		return supervisor.ServiceResponsePayload{RequestID: req.RequestID, Error: "unknown supervisor data service"}
 	}
 }
+
+// GenerationDone releases state a worker generation held in the services.
+func (s *SupervisorDataServices) GenerationDone(string) {}

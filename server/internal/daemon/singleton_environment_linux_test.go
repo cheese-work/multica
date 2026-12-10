@@ -74,6 +74,12 @@ func TestSingletonEnvironmentWorker(t *testing.T) {
 	if action == "stop" {
 		body = `{"name":"web"}`
 	}
+	if os.Getenv("SINGLETON_ENV_PRODUCTION") == "1" {
+		// Exercise the handlers a supervised worker serves to task CLIs.
+		handler = map[string]http.HandlerFunc{
+			"start": d.environmentStartHandler(), "stop": d.environmentStopHandler(), "list": d.environmentListHandler(),
+		}[action]
+	}
 	rec := doEnvironmentRequest(handler, "/environments/"+action, os.Getenv("SINGLETON_ENV_TOKEN"), body)
 	result := environmentWorkerResult{Status: rec.Code}
 	if rec.Code == http.StatusOK {

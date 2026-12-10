@@ -53,6 +53,9 @@ type Config struct {
 	// StartServices starts profile-owned services while the profile lock is held.
 	// Its stop function must wait for the services to finish.
 	StartServices func(context.Context) (func(), error)
+	// ServiceGenerationDone runs after a worker generation's service socket
+	// closes, so profile-owned services can release state it held.
+	ServiceGenerationDone func(genID string)
 }
 
 type WorkerInfo struct {
