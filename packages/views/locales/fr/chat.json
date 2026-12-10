@@ -661,6 +661,11 @@
       "field_workspace_delegated_writes": "Écritures gouvernées déléguées",
       "field_agent_skills": "Compétences de l’agent",
       "field_config_batch_delete": "Suppression par lot",
+      "field_config_batch_write": "Écriture par lot",
+      "batch_count": "Modifications : {{count}}",
+      "batch_items": "Modifications de ce lot",
+      "batch_item_show": "Afficher",
+      "batch_item_hide": "Masquer",
       "counts": "Caractères : {{before}} → {{after}}",
       "counts_cap": "Caractères : {{before}} → {{after}} sur {{cap}} autorisés"
     },

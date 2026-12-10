@@ -69,6 +69,7 @@ describe("approvableConfigChange", () => {
     ["agent.skills.set", "agent.skills", "lines"],
     ["agent.skills.trim_batch", "agent.skills_trim_batch", "lines"],
     ["config.batch.delete", "config.batch_delete", "text"],
+    ["config.batch_write", "config.batch_write", "text"],
   ] as const)("accepts the %s change and the field it writes (CHE-4490)", (action_type, field, diff_kind) => {
     const config_change = { ...change, field, diff_kind, meta: undefined };
     expect(approvableConfigChange(action({ action_type, config_change }))).toEqual(config_change);

@@ -598,6 +598,11 @@
       "field_workspace_delegated_writes": "委派的受管寫入",
       "field_agent_skills": "代理技能",
       "field_config_batch_delete": "批次刪除",
+      "field_config_batch_write": "批次寫入",
+      "batch_count": "變更：{{count}} 項",
+      "batch_items": "此批次中的變更",
+      "batch_item_show": "展開",
+      "batch_item_hide": "收合",
       "counts": "字元數：{{before}} → {{after}}",
       "counts_cap": "字元數：{{before}} → {{after}}（上限 {{cap}}）"
     },

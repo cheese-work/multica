@@ -641,6 +641,11 @@
       "field_workspace_delegated_writes": "委托的受管写入",
       "field_agent_skills": "智能体 skill",
       "field_config_batch_delete": "批量删除",
+      "field_config_batch_write": "批量写入",
+      "batch_count": "变更：{{count}} 项",
+      "batch_items": "此批次中的变更",
+      "batch_item_show": "展开",
+      "batch_item_hide": "收起",
       "counts": "字符数：{{before}} → {{after}}",
       "counts_cap": "字符数：{{before}} → {{after}}（上限 {{cap}}）"
     },

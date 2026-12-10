@@ -660,6 +660,11 @@
       "field_workspace_delegated_writes": "Delegated governed writes",
       "field_agent_skills": "Agent skills",
       "field_config_batch_delete": "Batch deletion",
+      "field_config_batch_write": "Batch write",
+      "batch_count": "Changes: {{count}}",
+      "batch_items": "Changes in this batch",
+      "batch_item_show": "Show",
+      "batch_item_hide": "Hide",
       "counts": "Characters: {{before}} → {{after}}",
       "counts_cap": "Characters: {{before}} → {{after}} of {{cap}} allowed"
     },
