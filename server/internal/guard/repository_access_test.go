@@ -100,11 +100,11 @@ func TestPushUsesEffectiveDestination(t *testing.T) {
 		{"repo option plus positional", nil, []string{"push", "--repo=origin", "https://github.com/tevo-studio/sa041-downloader-5.git"}, true},
 		// Explicit URLs (no remote name). Git 2.43 cannot read a remote defined
 		// only with -c, so these must still resolve through a real config.
-		{"explicit allowed URL", nil, []string{"push", "https://github.com/tevo-studio/sa039-astrology.git", "HEAD"}, false},
-		{"explicit denied URL", nil, []string{"push", "https://github.com/tevo-studio/sa041-downloader-5.git", "HEAD"}, true},
-		{"explicit URL with allowed pushInsteadOf", [][2]string{{"url.https://github.com/tevo-studio/sa039-astrology.git.pushInsteadOf", "https://github.com/tevo-studio/sa041-downloader-5.git"}}, []string{"push", "https://github.com/tevo-studio/sa041-downloader-5.git", "HEAD"}, false},
-		{"explicit URL with denied pushInsteadOf", [][2]string{{"url.https://github.com/tevo-studio/sa041-downloader-5.git.pushInsteadOf", "https://github.com/tevo-studio/sa039-astrology.git"}}, []string{"push", "https://github.com/tevo-studio/sa039-astrology.git", "HEAD"}, true},
-		{"explicit URL with denied insteadOf", [][2]string{{"url.https://github.com/tevo-studio/sa041-downloader-5.git.insteadOf", "https://github.com/tevo-studio/sa039-astrology.git"}}, []string{"push", "https://github.com/tevo-studio/sa039-astrology.git", "HEAD"}, true},
+		{"explicit allowed URL", nil, []string{"push", "https://github.com/example-org/app-one.git", "HEAD"}, false},
+		{"explicit denied URL", nil, []string{"push", "https://github.com/example-org/app-two.git", "HEAD"}, true},
+		{"explicit URL with allowed pushInsteadOf", [][2]string{{"url.https://github.com/example-org/app-one.git.pushInsteadOf", "https://github.com/example-org/app-two.git"}}, []string{"push", "https://github.com/example-org/app-two.git", "HEAD"}, false},
+		{"explicit URL with denied pushInsteadOf", [][2]string{{"url.https://github.com/example-org/app-two.git.pushInsteadOf", "https://github.com/example-org/app-one.git"}}, []string{"push", "https://github.com/example-org/app-one.git", "HEAD"}, true},
+		{"explicit URL with denied insteadOf", [][2]string{{"url.https://github.com/example-org/app-two.git.insteadOf", "https://github.com/example-org/app-one.git"}}, []string{"push", "https://github.com/example-org/app-one.git", "HEAD"}, true},
 		{"explicit unresolvable destination", nil, []string{"push", "bogus:thing", "HEAD"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -123,6 +123,7 @@ func TestPushUsesEffectiveDestination(t *testing.T) {
 			f := newFake()
 			p := DefaultPolicy()
 			p.RepositoryAllowlist = map[string][]string{"tevo-studio": {"sa039-astrology"}}
+			p.RepositoryAllowlist["example-org"] = []string{"app-one"}
 			var out, errs bytes.Buffer
 			e := Engine{Policy: p, Runner: repositoryRunner{f}, Out: &out, Err: &errs}
 			code, err := e.Exec(context.Background(), "git", append([]string{"-C", dir}, tc.args...))
