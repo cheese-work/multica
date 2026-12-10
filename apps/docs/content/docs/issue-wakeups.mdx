@@ -258,6 +258,10 @@ When the same merge also moves the issue into a workflow step with a handler, th
 
 When a PR event may owe an issue a status move, Multica also keeps one internal retry wakeup for that issue, `pr_merge_owed`. It starts no agent run. It repeats the status check until the check completes, then removes itself. See [When a check can't finish](/github-integration).
 
+## Runtime recovery wakeups [#runtime-recovery]
+
+A `blocked` issue wakes once when the runtime it was waiting on recovers: the credential broker goes from not ready to ready, the daemon upgrades while online, or the runtime comes back online after at least 2 minutes offline. It qualifies when its latest run ran on that runtime, or when its assignee uses that runtime and a linked open PR has failing checks and no run is active. Issues are skipped while their project is paused, under a `Blockers: Cheese stop` line or a stopped parent, with an open decision request, unmet blockers or a run already active. Each issue wakes once per transition, at most 25 per transition, and the run limits still apply. The timeline records the wake, and the runtime page shows broker readiness.
+
 ## Wakeups and autopilots [#vs-autopilots]
 
 An [autopilot](/autopilots) starts new work again and again from a schedule or webhook, and can create a new issue each time. A wakeup belongs to one existing issue: it brings an agent back to that issue after a set time or event, and ends when the issue does.
