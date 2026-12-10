@@ -333,16 +333,43 @@ func TestDeferredWakeupUnchangedPassesWriteNothing(t *testing.T) {
 	}
 	e.tick(t)
 	first := xmin()
+	skipped := e.s.deferredGate.skipped.Load()
 	for i := 0; i < 3; i++ {
 		e.tick(t)
 	}
 	if got := xmin(); got != first {
 		t.Fatalf("unchanged deferred passes rewrote the row: xmin %s -> %s", first, got)
 	}
+	// The first pass after the deferral was reached remembers it; the others
+	// skip the dispatch instead of repeating its locks, lookups and fingerprint.
+	if got := e.s.deferredGate.skipped.Load() - skipped; got < 3 {
+		t.Fatalf("unchanged deferred passes skipped %d dispatches, want at least 3", got)
+	}
 	e.finishRuns(t, "completed")
 	e.f.Exec(t, `UPDATE issue SET status='in_review', revision=revision+1 WHERE id=$1`, e.issue)
 	e.tick(t)
 	if got := wakeRuns(t, e.f, id); got != 2 {
 		t.Fatalf("runs after a change = %d, want 2", got)
+	}
+}
+
+// CHE-12223: the deferral gate never holds a rule past its expiry.
+func TestDeferredWakeupGateReleasesAtExpiry(t *testing.T) {
+	e := newSkipEnv(t, false)
+	id := e.deferred(t, "issue")
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	if _, ok := e.s.deferredGate.get(id); !ok {
+		t.Fatal("deferral was not remembered")
+	}
+	e.f.Exec(t, `UPDATE issue_wakeup SET expires_at=now()-interval '1 second' WHERE id=$1`, id)
+	skipped := e.s.deferredGate.skipped.Load()
+	e.tick(t)
+	if got := e.s.deferredGate.skipped.Load(); got != skipped {
+		t.Fatalf("an expired deferred rule was skipped by the gate")
+	}
+	if e.f.Count(t, `SELECT count(*) FROM issue_wakeup WHERE id=$1 AND timed_out_at IS NOT NULL`, id) != 1 {
+		t.Fatal("expired deferred rule did not time out on the next pass")
 	}
 }

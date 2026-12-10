@@ -168,7 +168,8 @@ type IssueWakeupService struct {
 	// scanVisited holds the rules a capped scheduler pass visited, so the next
 	// pass scans them last. It replaces a per-visit updated_at write (CHE-12223).
 	// One set per lane, so one lane's rotation never wipes the other's progress.
-	scanVisited struct {
+	deferredGate deferredGate
+	scanVisited  struct {
 		sync.Mutex
 		input, due map[pgtype.UUID]struct{}
 	}
@@ -1120,6 +1121,12 @@ func (s *IssueWakeupService) finishTick(ctx context.Context, workspaceIDs []pgty
 // outcome on the rule.
 func (s *IssueWakeupService) dispatchFromTick(ctx context.Context, w db.IssueWakeup) []error {
 	var errs []error
+	// A rule still in the deferral its last dispatch reached has nothing new to
+	// evaluate (CHE-12223): skip the dispatch, write nothing.
+	if s.deferredHeld(ctx, w) {
+		s.markVisited(w.ID)
+		return nil
+	}
 	// Outcome writes must not turn a busy rule row into another batch-wide
 	// wait. Use the batch context, not dispatch's expired per-rule context.
 	dispatch := s.dispatch
@@ -1164,6 +1171,9 @@ func (s *IssueWakeupService) dispatchFromTick(ctx context.Context, w db.IssueWak
 	// capped passes. This is in memory: an unchanged held rule writes no row
 	// (CHE-12223).
 	s.markVisited(w.ID)
+	if len(errs) == 0 && len(w.WatchInputs) > 0 {
+		s.rememberDeferral(ctx, w)
+	}
 	return errs
 }
 
