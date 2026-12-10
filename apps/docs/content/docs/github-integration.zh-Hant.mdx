@@ -140,7 +140,7 @@ Multica Cloud 無需執行本節。自託管需要先建立自己的 GitHub App�
 
 ### 被取代的草稿 PR
 
-當 issue 關聯了更新的 PR，或任一關聯 PR 合併時，伺服器會關閉同一 issue 下較早的 `Draft` PR，並留下指明取代它的 PR 的留言，同時把它們從 issue 中移除，不再拖住 issue。`Open`(可審查)的 PR、僅引用該 issue 的 PR 以及來自 fork 的 PR 不受影響。關閉操作需要 GitHub App 的 **Pull requests: write** 權限；沒有該權限時草稿保持開啟，伺服器記錄一則警告。
+當 issue 關聯了更新的 PR，或任一關聯 PR 合併時，伺服器會關閉同一 issue 下較早的 `Draft` PR，並留下指明取代它的 PR 的留言，同時把它們從 issue 中移除，不再拖住 issue。`Open`(可審查)的 PR、僅引用該 issue 的 PR、來自 fork 的 PR、其他儲存庫的 PR，以及分支名稱不以 `agent/` 開頭的草稿不受影響。此檢查會在該 issue 的每個 PR 事件以及手動關聯 PR 時執行，因此失敗的關閉會被重試。關閉操作需要 GitHub App 的 **Pull requests: write** 權限；沒有該權限時草稿保持開啟，伺服器記錄一則警告。
 
 ### 建立 GitHub App [#1-建立-github-app]
 
