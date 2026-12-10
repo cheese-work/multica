@@ -431,6 +431,19 @@ multica runtime breaker reset <provider>
 
 In the web app, **Settings → Provider breakers** shows the same state for every provider. Owners and admins see a **Reset** button behind a confirm dialog; other members see the state read-only.
 
+## Recovery claims [#recovery-claims]
+
+Automatic retries of failed runs wait while open recovery claims fill the workspace's paced slots. A claim normally settles when its retry task ends, and a background reaper settles claims whose writer stopped midway. If a claim stays open with nothing running behind it, it keeps holding a slot and blocks new retries.
+
+```bash
+multica recovery-claim list
+multica recovery-claim reconcile [--claim-id <id>]
+```
+
+`list` shows each open claim with its state, issue, failed and successor task, age, and whether it is `live`, `stale`, or `fresh`. `reconcile` runs the reaper, then marks every stale claim with no live task as reconciled, which frees its slot. A claim whose task is queued, dispatched, or running, or whose autopilot run has not finished, is never changed. Both commands are limited to workspace owners and admins using their own login; run-scoped agent tokens are refused. The API is `GET /api/workspaces/{id}/recovery-claims` and `POST /api/workspaces/{id}/recovery-claims/reconcile`, and each reconcile is written to the audit log.
+
+In the web app, **Settings → Recovery claims** shows the same list. Owners and admins see a **Reconcile** button per stale claim and one for all of them, each behind a confirm dialog.
+
 ## Troubleshooting an offline runtime
 
 Check in this order:

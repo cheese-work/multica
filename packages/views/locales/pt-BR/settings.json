@@ -766,6 +766,7 @@
       "workflows": "Fluxos de trabalho",
       "voice_input": "Entrada de voz",
       "provider_breakers": "Provider breakers",
+      "recovery_claims": "Reivindicações de recuperação",
       "guard": "Guard",
       "background_agents": "Background agents",
       "wakeups": "Wakeups",
@@ -2692,6 +2693,42 @@
     "resetting": "Resetting...",
     "reset_success": "Breaker reset.",
     "reset_error": "Could not reset the breaker."
+  },
+  "recovery_claims": {
+    "description": "As novas tentativas automáticas esperam enquanto reivindicações abertas ocupam as vagas controladas. Conciliar libera as reivindicações obsoletas sem tarefa ativa.",
+    "empty": "Nenhuma reivindicação de recuperação aberta.",
+    "load_error": "Não foi possível carregar as reivindicações de recuperação.",
+    "retry": "Tentar novamente",
+    "columns": {
+      "state": "Estado",
+      "issue": "Issue",
+      "failed_task": "Tarefa com falha",
+      "successor_task": "Tarefa sucessora",
+      "age": "Idade",
+      "status": "Situação",
+      "actions": "Ações"
+    },
+    "states": {
+      "claimed": "Reivindicada",
+      "submitted": "Enviada",
+      "ambiguous": "Ambígua"
+    },
+    "status": {
+      "live": "Ativa",
+      "stale": "Obsoleta",
+      "fresh": "Recente"
+    },
+    "none": "—",
+    "reconcile_all": "Conciliar reivindicações obsoletas",
+    "reconcile": "Conciliar",
+    "reconcile_label": "Conciliar a reivindicação {{id}}",
+    "confirm_title": "Conciliar as reivindicações de recuperação obsoletas?",
+    "confirm_description": "As reivindicações obsoletas sem tarefa ativa são marcadas como conciliadas e deixam de ocupar uma vaga. Uma reivindicação cuja tarefa está na fila, despachada ou em execução nunca é alterada. A ação fica registrada no log de auditoria.",
+    "cancel": "Cancelar",
+    "confirm": "Conciliar",
+    "working": "Conciliando...",
+    "success": "Reivindicações conciliadas: {{count}}.",
+    "error": "Não foi possível conciliar as reivindicações de recuperação."
   },
   "process_routing": {
     "title": "Roteamento de pedidos de processo",

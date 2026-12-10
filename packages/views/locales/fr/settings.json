@@ -766,6 +766,7 @@
       "workflows": "Workflows",
       "voice_input": "Saisie vocale",
       "provider_breakers": "Disjoncteurs des fournisseurs",
+      "recovery_claims": "Réclamations de reprise",
       "guard": "Guard",
       "background_agents": "Agents d'arrière-plan",
       "wakeups": "Réveils",
@@ -2692,6 +2693,42 @@
     "resetting": "Réinitialisation…",
     "reset_success": "Disjoncteur réinitialisé.",
     "reset_error": "Impossible de réinitialiser le disjoncteur."
+  },
+  "recovery_claims": {
+    "description": "Les nouvelles tentatives automatiques attendent tant que des réclamations ouvertes occupent les créneaux régulés. La réconciliation libère les réclamations périmées sans tâche active.",
+    "empty": "Aucune réclamation de reprise ouverte.",
+    "load_error": "Impossible de charger les réclamations de reprise.",
+    "retry": "Réessayer",
+    "columns": {
+      "state": "État",
+      "issue": "Ticket",
+      "failed_task": "Tâche en échec",
+      "successor_task": "Tâche suivante",
+      "age": "Ancienneté",
+      "status": "Statut",
+      "actions": "Actions"
+    },
+    "states": {
+      "claimed": "Réclamée",
+      "submitted": "Soumise",
+      "ambiguous": "Ambiguë"
+    },
+    "status": {
+      "live": "Active",
+      "stale": "Périmée",
+      "fresh": "Récente"
+    },
+    "none": "—",
+    "reconcile_all": "Réconcilier les réclamations périmées",
+    "reconcile": "Réconcilier",
+    "reconcile_label": "Réconcilier la réclamation {{id}}",
+    "confirm_title": "Réconcilier les réclamations de reprise périmées ?",
+    "confirm_description": "Les réclamations périmées sans tâche active sont marquées comme réconciliées et libèrent leur créneau. Une réclamation dont la tâche est en file, distribuée ou en cours n'est jamais modifiée. L'action est consignée dans le journal d'audit.",
+    "cancel": "Annuler",
+    "confirm": "Réconcilier",
+    "working": "Réconciliation...",
+    "success": "Réclamations réconciliées : {{count}}.",
+    "error": "Impossible de réconcilier les réclamations de reprise."
   },
   "process_routing": {
     "title": "Routage des demandes de processus",

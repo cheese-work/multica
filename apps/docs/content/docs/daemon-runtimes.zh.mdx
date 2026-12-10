@@ -428,6 +428,19 @@ multica runtime breaker reset <provider>
 
 在网页应用的 **设置 → 服务商熔断器** 中可以查看每个服务商的同样状态。所有者和管理员会看到带确认对话框的 **重置** 按钮；其他成员只能只读查看。
 
+## 恢复占位 [#recovery-claims]
+
+失败运行的自动重试会在未结的恢复占位占满工作区限速名额时等待。占位通常在重试任务结束后结清，写入方中途停止的占位由后台回收器结清。如果某个占位一直未结、背后又没有任何运行中的任务，它会持续占用名额，阻止新的重试。
+
+```bash
+multica recovery-claim list
+multica recovery-claim reconcile [--claim-id <id>]
+```
+
+`list` 显示每个未结占位的状态、工单、失败任务与后继任务、时长，以及它属于 `live`、`stale` 还是 `fresh`。`reconcile` 先运行回收器，再把所有没有活动任务的过期占位标记为已对账，从而释放名额。任务仍在排队、已派发或运行中的占位，或 autopilot 运行尚未结束的占位，不会被改动。两个命令都仅限工作区所有者和管理员用自己的登录身份使用，绑定到某次运行的智能体令牌会被拒绝。API 为 `GET /api/workspaces/{id}/recovery-claims` 和 `POST /api/workspaces/{id}/recovery-claims/reconcile`，每次对账都会写入审计日志。
+
+在 Web 应用中，**设置 → 恢复占位** 显示同样的列表。所有者和管理员会看到每个过期占位的 **对账** 按钮和一个全部对账按钮，二者都需要在确认对话框中确认。
+
 ## 运行时离线的排查
 
 按以下顺序检查：

@@ -758,6 +758,7 @@
       "workflows": "工作流",
       "voice_input": "语音输入",
       "provider_breakers": "服务商熔断器",
+      "recovery_claims": "恢复占位",
       "guard": "Guard",
       "background_agents": "后台智能体",
       "wakeups": "唤醒",
@@ -2667,6 +2668,42 @@
     "resetting": "正在重置...",
     "reset_success": "熔断器已重置。",
     "reset_error": "无法重置熔断器。"
+  },
+  "recovery_claims": {
+    "description": "只要未结占位占满限速名额，自动重试就会等待。对账会释放没有活动任务的过期占位。",
+    "empty": "没有未结的恢复占位。",
+    "load_error": "无法加载恢复占位。",
+    "retry": "重试",
+    "columns": {
+      "state": "状态",
+      "issue": "工单",
+      "failed_task": "失败任务",
+      "successor_task": "后继任务",
+      "age": "时长",
+      "status": "状况",
+      "actions": "操作"
+    },
+    "states": {
+      "claimed": "已占位",
+      "submitted": "已提交",
+      "ambiguous": "不明确"
+    },
+    "status": {
+      "live": "活动中",
+      "stale": "已过期",
+      "fresh": "新建"
+    },
+    "none": "—",
+    "reconcile_all": "对账过期占位",
+    "reconcile": "对账",
+    "reconcile_label": "对账占位 {{id}}",
+    "confirm_title": "对账过期的恢复占位？",
+    "confirm_description": "没有活动任务的过期占位会被标记为已对账，不再占用名额。任务仍在排队、已派发或运行中的占位不会被改动。此操作会记录在审计日志中。",
+    "cancel": "取消",
+    "confirm": "对账",
+    "working": "对账中...",
+    "success": "已对账占位：{{count}}。",
+    "error": "无法对账恢复占位。"
   },
   "process_routing": {
     "title": "流程类请求路由",

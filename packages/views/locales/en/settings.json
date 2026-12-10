@@ -766,6 +766,7 @@
       "workflows": "Workflows",
       "voice_input": "Voice input",
       "provider_breakers": "Provider breakers",
+      "recovery_claims": "Recovery claims",
       "guard": "Guard",
       "background_agents": "Background agents",
       "wakeups": "Wakeups",
@@ -2692,6 +2693,42 @@
     "resetting": "Resetting...",
     "reset_success": "Breaker reset.",
     "reset_error": "Could not reset the breaker."
+  },
+  "recovery_claims": {
+    "description": "Automatic retries wait while open claims fill the paced slots. Reconcile frees stale claims that have no live task.",
+    "empty": "No open recovery claims.",
+    "load_error": "Could not load recovery claims.",
+    "retry": "Retry",
+    "columns": {
+      "state": "State",
+      "issue": "Issue",
+      "failed_task": "Failed task",
+      "successor_task": "Successor task",
+      "age": "Age",
+      "status": "Status",
+      "actions": "Actions"
+    },
+    "states": {
+      "claimed": "Claimed",
+      "submitted": "Submitted",
+      "ambiguous": "Ambiguous"
+    },
+    "status": {
+      "live": "Live",
+      "stale": "Stale",
+      "fresh": "Fresh"
+    },
+    "none": "—",
+    "reconcile_all": "Reconcile stale claims",
+    "reconcile": "Reconcile",
+    "reconcile_label": "Reconcile claim {{id}}",
+    "confirm_title": "Reconcile stale recovery claims?",
+    "confirm_description": "Stale claims with no live task are marked reconciled and stop holding a slot. A claim whose task is queued, dispatched or running is never changed. The action is recorded in the audit log.",
+    "cancel": "Cancel",
+    "confirm": "Reconcile",
+    "working": "Reconciling...",
+    "success": "Claims reconciled: {{count}}.",
+    "error": "Could not reconcile recovery claims."
   },
   "process_routing": {
     "title": "Process-ask routing",

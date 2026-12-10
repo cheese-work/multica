@@ -699,6 +699,7 @@
       "passkeys": "Passkeys",
       "export_privacy": "Export Privacy",
       "provider_breakers": "Provider breakers",
+      "recovery_claims": "Reclamaciones de recuperación",
       "background_agents": "Background agents",
       "personal_background_agents": "Background agents",
       "guard": "Guardia"
@@ -2692,6 +2693,42 @@
     "resetting": "Resetting…",
     "reset_success": "Breaker reset.",
     "reset_error": "Could not reset the breaker."
+  },
+  "recovery_claims": {
+    "description": "Los reintentos automáticos esperan mientras las reclamaciones abiertas ocupan los espacios regulados. Conciliar libera las reclamaciones obsoletas sin tarea activa.",
+    "empty": "No hay reclamaciones de recuperación abiertas.",
+    "load_error": "No se pudieron cargar las reclamaciones de recuperación.",
+    "retry": "Reintentar",
+    "columns": {
+      "state": "Estado",
+      "issue": "Incidencia",
+      "failed_task": "Tarea fallida",
+      "successor_task": "Tarea sucesora",
+      "age": "Antigüedad",
+      "status": "Situación",
+      "actions": "Acciones"
+    },
+    "states": {
+      "claimed": "Reclamada",
+      "submitted": "Enviada",
+      "ambiguous": "Ambigua"
+    },
+    "status": {
+      "live": "Activa",
+      "stale": "Obsoleta",
+      "fresh": "Reciente"
+    },
+    "none": "—",
+    "reconcile_all": "Conciliar reclamaciones obsoletas",
+    "reconcile": "Conciliar",
+    "reconcile_label": "Conciliar la reclamación {{id}}",
+    "confirm_title": "¿Conciliar las reclamaciones de recuperación obsoletas?",
+    "confirm_description": "Las reclamaciones obsoletas sin tarea activa se marcan como conciliadas y dejan de ocupar un espacio. Una reclamación cuya tarea está en cola, enviada o en ejecución nunca se modifica. La acción queda en el registro de auditoría.",
+    "cancel": "Cancelar",
+    "confirm": "Conciliar",
+    "working": "Conciliando...",
+    "success": "Reclamaciones conciliadas: {{count}}.",
+    "error": "No se pudieron conciliar las reclamaciones de recuperación."
   },
   "process_routing": {
     "title": "Enrutamiento de solicitudes de proceso",

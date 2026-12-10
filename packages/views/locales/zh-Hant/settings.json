@@ -750,6 +750,7 @@
       "voice_input": "語音輸入",
       "export_privacy": "導出隱私",
       "provider_breakers": "服務商熔斷器",
+      "recovery_claims": "復原佔位",
       "guard": "Guard",
       "background_agents": "背景智慧體",
       "wakeups": "喚醒",
@@ -2667,6 +2668,42 @@
     "resetting": "正在重設…",
     "reset_success": "熔斷器已重設。",
     "reset_error": "無法重設熔斷器。"
+  },
+  "recovery_claims": {
+    "description": "只要未結佔位占滿限速名額，自動重試就會等待。對帳會釋放沒有執行中任務的過期佔位。",
+    "empty": "沒有未結的復原佔位。",
+    "load_error": "無法載入復原佔位。",
+    "retry": "重試",
+    "columns": {
+      "state": "狀態",
+      "issue": "工單",
+      "failed_task": "失敗任務",
+      "successor_task": "後續任務",
+      "age": "時長",
+      "status": "狀況",
+      "actions": "操作"
+    },
+    "states": {
+      "claimed": "已佔位",
+      "submitted": "已提交",
+      "ambiguous": "不明確"
+    },
+    "status": {
+      "live": "執行中",
+      "stale": "已過期",
+      "fresh": "新建"
+    },
+    "none": "—",
+    "reconcile_all": "對帳過期佔位",
+    "reconcile": "對帳",
+    "reconcile_label": "對帳佔位 {{id}}",
+    "confirm_title": "對帳過期的復原佔位？",
+    "confirm_description": "沒有執行中任務的過期佔位會被標記為已對帳，不再占用名額。任務仍在排隊、已派發或執行中的佔位不會被變更。此操作會記錄在稽核日誌中。",
+    "cancel": "取消",
+    "confirm": "對帳",
+    "working": "對帳中...",
+    "success": "已對帳佔位：{{count}}。",
+    "error": "無法對帳復原佔位。"
   },
   "process_routing": {
     "title": "流程類請求路由",

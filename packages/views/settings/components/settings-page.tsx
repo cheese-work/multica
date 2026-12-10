@@ -26,6 +26,7 @@ import {
   Users,
   X,
   Workflow,
+  RotateCcw,
   Zap,
 } from "@multica/ui/icons";
 import { prefersReducedMotion } from "@multica/core/appearance";
@@ -80,6 +81,7 @@ import { PanelHeader } from "../../layout/panel-nav";
 import { useListColumnCollapsed } from "../../layout/app-shell-context";
 import { ListColumn } from "../../layout/list-column";
 import { ProviderBreakersTab } from "./provider-breakers-tab";
+import { RecoveryClaimsTab } from "./recovery-claims-tab";
 import { GuardTab } from "./guard-tab";
 import { useT } from "../../i18n";
 
@@ -275,6 +277,13 @@ export function SettingsPage({ extraDeviceTabs = [] }: SettingsPageProps = {}) {
               Zap,
               <ProviderBreakersTab />,
               { wide: true },
+            ),
+            entry(
+              "recovery-claims",
+              t(($) => $.page.tabs.recovery_claims),
+              RotateCcw,
+              <RecoveryClaimsTab />,
+              { wide: true, adminOnly: true },
             ),
             entry("guard", t(($) => $.page.tabs.guard), ShieldCheck, <GuardTab />, { wide: true }),
             entry("labels", t(($) => $.page.tabs.labels), Tags, <LabelsTab />, {

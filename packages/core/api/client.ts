@@ -380,6 +380,13 @@ import {
   type CIWatchEvent,
 } from "../ci-watch/schema";
 import {
+  EMPTY_RECOVERY_CLAIMS,
+  RecoveryClaimListSchema,
+  RecoveryClaimReconcileSchema,
+  type RecoveryClaim,
+  type RecoveryClaimReconcileResult,
+} from "../recovery-claims/schema";
+import {
   DecisionActionViewSchema, PasskeyAnswerChallengeSchema, PasskeyChallengeSchema, PasskeyBatchOutcomeSchema, PasskeyDecisionOutcomeSchema, PasskeyEnrolledSchema, PasskeyEnrollStartSchema,
   GuardPolicyVersionSchema, PasskeyListSchema, PasskeyRevokeCodeStartSchema, PasskeyRevokedSchema, parsePasskeyResponse,
   type DecisionActionView, type GuardPolicyVersion, type PasskeyAnswerChallenge, type PasskeyAssertionEnvelope, type PasskeyBatchOutcome, type PasskeyChallenge, type PasskeyDecisionOutcome, type PasskeyEnrollStart, type PasskeySummary,
@@ -2066,6 +2073,25 @@ export class ApiClient {
     const parsed = parseWithFallback<{ breakers: ProviderBreaker[] } | null>(raw, ProviderBreakerListSchema, null, { endpoint: "GET /api/workspaces/:id/provider-breakers" });
     if (!parsed) throw new Error("Could not load provider breakers");
     return parsed.breakers;
+  }
+
+  /** Owner/admin, human only. */
+  async listRecoveryClaims(workspaceId: string): Promise<RecoveryClaim[]> {
+    const raw = await this.fetch<unknown>(`/api/workspaces/${encodeURIComponent(workspaceId)}/recovery-claims`);
+    return parseWithFallback(raw, RecoveryClaimListSchema, EMPTY_RECOVERY_CLAIMS, {
+      endpoint: "GET /api/workspaces/:id/recovery-claims",
+    });
+  }
+
+  /** Frees stale claims with no live task. `claimId` narrows it to one claim. */
+  async reconcileRecoveryClaims(workspaceId: string, claimId?: string): Promise<RecoveryClaimReconcileResult> {
+    const raw = await this.fetch<unknown>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/recovery-claims/reconcile`,
+      { method: "POST", body: JSON.stringify(claimId ? { claim_id: claimId } : {}) },
+    );
+    return parseOrThrow<RecoveryClaimReconcileResult>(raw, RecoveryClaimReconcileSchema, {
+      endpoint: "POST /api/workspaces/:id/recovery-claims/reconcile",
+    });
   }
 
   async getGuardStats(days: number): Promise<GuardStats> {

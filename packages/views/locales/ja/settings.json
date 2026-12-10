@@ -758,6 +758,7 @@
       "workflows": "ワークフロー",
       "voice_input": "音声入力",
       "provider_breakers": "プロバイダーのブレーカー",
+      "recovery_claims": "リカバリークレーム",
       "guard": "Guard",
       "background_agents": "バックグラウンドエージェント",
       "wakeups": "ウェイクアップ",
@@ -2667,6 +2668,42 @@
     "resetting": "リセット中…",
     "reset_success": "ブレーカーをリセットしました。",
     "reset_error": "ブレーカーをリセットできませんでした。"
+  },
+  "recovery_claims": {
+    "description": "開いているクレームがペース制御の枠を占めている間、自動リトライは待機します。照合すると、実行中のタスクがない古いクレームが解放されます。",
+    "empty": "開いているリカバリークレームはありません。",
+    "load_error": "リカバリークレームを読み込めませんでした。",
+    "retry": "再試行",
+    "columns": {
+      "state": "状態",
+      "issue": "課題",
+      "failed_task": "失敗したタスク",
+      "successor_task": "後続タスク",
+      "age": "経過時間",
+      "status": "ステータス",
+      "actions": "操作"
+    },
+    "states": {
+      "claimed": "確保済み",
+      "submitted": "送信済み",
+      "ambiguous": "不明"
+    },
+    "status": {
+      "live": "実行中",
+      "stale": "古い",
+      "fresh": "新しい"
+    },
+    "none": "—",
+    "reconcile_all": "古いクレームを照合",
+    "reconcile": "照合",
+    "reconcile_label": "クレーム {{id}} を照合",
+    "confirm_title": "古いリカバリークレームを照合しますか？",
+    "confirm_description": "実行中のタスクがない古いクレームは照合済みになり、枠を占有しなくなります。タスクがキュー待ち、配信済み、または実行中のクレームは変更されません。この操作は監査ログに記録されます。",
+    "cancel": "キャンセル",
+    "confirm": "照合",
+    "working": "照合中...",
+    "success": "照合したクレーム: {{count}}件。",
+    "error": "リカバリークレームを照合できませんでした。"
   },
   "process_routing": {
     "title": "プロセス依頼のルーティング",

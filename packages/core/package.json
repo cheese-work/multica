@@ -202,6 +202,7 @@
     "./billing/queries": "./billing/queries.ts",
     "./billing/mutations": "./billing/mutations.ts",
     "./ci-watch": "./ci-watch/index.ts",
+    "./recovery-claims": "./recovery-claims/index.ts",
     "./github": "./github/index.ts",
     "./github/queries": "./github/queries.ts",
     "./github/repo-ref": "./github/repo-ref.ts",

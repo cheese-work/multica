@@ -425,6 +425,19 @@ multica runtime breaker reset <provider>
 
 Dans l'application web, **Paramètres → Disjoncteurs des fournisseurs** affiche le même état pour chaque fournisseur. Les propriétaires et les admins voient un bouton **Réinitialiser** derrière une boîte de confirmation ; les autres membres voient l'état en lecture seule.
 
+## Réclamations de reprise [#recovery-claims]
+
+Les nouvelles tentatives automatiques des exécutions échouées attendent tant que des réclamations de reprise ouvertes occupent les créneaux régulés de l'espace de travail. Une réclamation se règle normalement quand sa tâche de nouvelle tentative se termine, et un collecteur en arrière-plan règle celles dont l'auteur s'est arrêté en cours de route. Si une réclamation reste ouverte sans rien d'actif derrière elle, elle garde son créneau et bloque les nouvelles tentatives.
+
+```bash
+multica recovery-claim list
+multica recovery-claim reconcile [--claim-id <id>]
+```
+
+`list` affiche chaque réclamation ouverte avec son état, son ticket, la tâche en échec et la tâche suivante, son ancienneté, et si elle est `live`, `stale` ou `fresh`. `reconcile` lance le collecteur, puis marque comme réconciliée chaque réclamation périmée sans tâche active, ce qui libère son créneau. Une réclamation dont la tâche est en file, distribuée ou en cours, ou dont l'exécution d'autopilot n'est pas terminée, n'est jamais modifiée. Les deux commandes sont réservées aux propriétaires et administrateurs de l'espace de travail avec leur propre connexion ; les jetons d'agent liés à une exécution sont refusés. L'API est `GET /api/workspaces/{id}/recovery-claims` et `POST /api/workspaces/{id}/recovery-claims/reconcile`, et chaque réconciliation est consignée dans le journal d'audit.
+
+Dans l'application web, **Paramètres → Réclamations de reprise** affiche la même liste. Les propriétaires et administrateurs voient un bouton **Réconcilier** par réclamation périmée et un pour toutes, chacun derrière une boîte de confirmation.
+
 ## Dépanner un runtime hors ligne
 
 Vérifiez dans cet ordre :

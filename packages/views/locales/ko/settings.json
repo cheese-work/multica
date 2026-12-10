@@ -758,6 +758,7 @@
       "workflows": "워크플로",
       "voice_input": "음성 입력",
       "provider_breakers": "공급자 차단기",
+      "recovery_claims": "복구 클레임",
       "guard": "Guard",
       "background_agents": "백그라운드 에이전트",
       "wakeups": "깨우기",
@@ -2667,6 +2668,42 @@
     "resetting": "초기화 중…",
     "reset_success": "차단기를 초기화했습니다.",
     "reset_error": "차단기를 초기화하지 못했습니다."
+  },
+  "recovery_claims": {
+    "description": "열린 클레임이 속도 제한 슬롯을 차지하는 동안 자동 재시도는 대기합니다. 조정하면 활성 작업이 없는 오래된 클레임이 해제됩니다.",
+    "empty": "열린 복구 클레임이 없습니다.",
+    "load_error": "복구 클레임을 불러오지 못했습니다.",
+    "retry": "다시 시도",
+    "columns": {
+      "state": "상태",
+      "issue": "이슈",
+      "failed_task": "실패한 작업",
+      "successor_task": "후속 작업",
+      "age": "경과 시간",
+      "status": "상태 표시",
+      "actions": "작업"
+    },
+    "states": {
+      "claimed": "확보됨",
+      "submitted": "제출됨",
+      "ambiguous": "불명확"
+    },
+    "status": {
+      "live": "진행 중",
+      "stale": "오래됨",
+      "fresh": "최근"
+    },
+    "none": "—",
+    "reconcile_all": "오래된 클레임 조정",
+    "reconcile": "조정",
+    "reconcile_label": "클레임 {{id}} 조정",
+    "confirm_title": "오래된 복구 클레임을 조정할까요?",
+    "confirm_description": "활성 작업이 없는 오래된 클레임은 조정됨으로 표시되어 슬롯을 더 이상 차지하지 않습니다. 작업이 대기 중, 전달됨 또는 실행 중인 클레임은 변경되지 않습니다. 이 작업은 감사 로그에 기록됩니다.",
+    "cancel": "취소",
+    "confirm": "조정",
+    "working": "조정 중...",
+    "success": "조정된 클레임: {{count}}개.",
+    "error": "복구 클레임을 조정하지 못했습니다."
   },
   "process_routing": {
     "title": "프로세스 요청 라우팅",

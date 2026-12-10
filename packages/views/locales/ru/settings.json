@@ -713,6 +713,7 @@
       "passkeys": "Passkeys",
       "export_privacy": "Export Privacy",
       "provider_breakers": "Provider breakers",
+      "recovery_claims": "Заявки на восстановление",
       "background_agents": "Background agents",
       "personal_background_agents": "Background agents",
       "guard": "Защита"
@@ -2742,6 +2743,42 @@
     "resetting": "Resetting…",
     "reset_success": "Breaker reset.",
     "reset_error": "Could not reset the breaker."
+  },
+  "recovery_claims": {
+    "description": "Автоматические повторы ждут, пока открытые заявки занимают регулируемые слоты. Сверка освобождает устаревшие заявки без активной задачи.",
+    "empty": "Открытых заявок на восстановление нет.",
+    "load_error": "Не удалось загрузить заявки на восстановление.",
+    "retry": "Повторить",
+    "columns": {
+      "state": "Состояние",
+      "issue": "Задача-тикет",
+      "failed_task": "Упавшая задача",
+      "successor_task": "Следующая задача",
+      "age": "Возраст",
+      "status": "Статус",
+      "actions": "Действия"
+    },
+    "states": {
+      "claimed": "Заявлена",
+      "submitted": "Отправлена",
+      "ambiguous": "Неоднозначна"
+    },
+    "status": {
+      "live": "Активна",
+      "stale": "Устарела",
+      "fresh": "Свежая"
+    },
+    "none": "—",
+    "reconcile_all": "Сверить устаревшие заявки",
+    "reconcile": "Сверить",
+    "reconcile_label": "Сверить заявку {{id}}",
+    "confirm_title": "Сверить устаревшие заявки на восстановление?",
+    "confirm_description": "Устаревшие заявки без активной задачи помечаются сверенными и перестают занимать слот. Заявка, задача которой в очереди, передана или выполняется, не изменяется. Действие записывается в журнал аудита.",
+    "cancel": "Отмена",
+    "confirm": "Сверить",
+    "working": "Сверка...",
+    "success": "Сверено заявок: {{count}}.",
+    "error": "Не удалось сверить заявки на восстановление."
   },
   "process_routing": {
     "title": "Маршрутизация процессных запросов",
