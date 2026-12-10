@@ -159,6 +159,40 @@ func TestVerifiedSignersANewerFailWithdrawsThePass(t *testing.T) {
 	m.wantSigners(t, sol)
 }
 
+func TestVerifiedSignersExposesTheLatestReviewerVerdict(t *testing.T) {
+	m := passFixture(t)
+	terra := m.signer(t, "terra", "gpt-6.1-terra")
+	m.say(t, "agent", terra, verdictBy("PASS", "a", "x"), m.clock.Add(-2*time.Hour))
+	m.say(t, "agent", terra, verdictBy("FAIL", "a", "x"), m.clock.Add(-time.Hour))
+
+	got := m.read(t, protectionOn)
+	if len(got.Reviewers) != 1 {
+		t.Fatalf("reviewers = %+v, want one reviewer verdict", got.Reviewers)
+	}
+	reviewer := got.Reviewers[0]
+	if reviewer.AgentID != terra || reviewer.LatestVerdict != "FAIL" || !reviewer.WithdrewPass {
+		t.Fatalf("reviewer = %+v, want FAIL with withdrew_pass=true", reviewer)
+	}
+	if len(got.Signers) != 0 {
+		t.Fatalf("signers = %+v, want the withdrawn PASS removed", got.Signers)
+	}
+}
+
+func TestVerifiedSignersKeepsPassFactsAndIgnoresOlderHeads(t *testing.T) {
+	m := passFixture(t)
+	terra := m.signer(t, "terra", "gpt-6.1-terra")
+	m.say(t, "agent", terra, verdictBy("FAIL", "old-head", "x"), m.clock.Add(-2*time.Hour))
+	commentID := m.say(t, "agent", terra, verdictBy("PASS", "a", "x"), m.clock.Add(-time.Hour))
+
+	got := m.read(t, protectionOn)
+	if len(got.Reviewers) != 1 || got.Reviewers[0].LatestVerdict != "PASS" || got.Reviewers[0].WithdrewPass {
+		t.Fatalf("reviewers = %+v, want current-head PASS with withdrew_pass=false", got.Reviewers)
+	}
+	if len(got.Signers) != 1 || got.Signers[0].CommentID != commentID {
+		t.Fatalf("signers = %+v, want the current-head PASS comment %s", got.Signers, commentID)
+	}
+}
+
 func TestVerifiedSignersAnEditedFailStillWithdraws(t *testing.T) {
 	m := passFixture(t)
 	terra := m.signer(t, "terra", "gpt-6.1-terra")
