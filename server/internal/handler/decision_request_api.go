@@ -152,6 +152,9 @@ func (handler *Handler) RequestDecision(writer http.ResponseWriter, request *htt
 		return
 	}
 	hints = append(hints, heldHints...)
+	if input.Action == nil && parsed.Topic == "" && !handler.checkCardRouting(writer, request, workspace, parsed) {
+		return
+	}
 	lintMode := "off"
 	if input.Action == nil && kind == decisiontx.KindDecision && parsed.Topic == "" {
 		cannotDoHints, ok := checkAgentCannotDo(writer, parsed, workspace.Settings, request.Header.Get("X-Agent-ID"))
