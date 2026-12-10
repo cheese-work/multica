@@ -14,11 +14,13 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/multica-ai/multica/server/internal/cibroker/mint"
+	"github.com/multica-ai/multica/server/internal/integrations/ghsnapshot"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/middleware"
 	"github.com/multica-ai/multica/server/internal/util"
@@ -45,6 +47,50 @@ type daemonGitHubTokenMinter interface {
 }
 
 type githubAppDaemonTokenMinter struct{}
+
+// githubTokenAdmitter gates the installation tokens handed to agent runs on
+// the shared App quota (ghsnapshot.Client). It is the one place the push
+// broker, the gh read shim and the read proxy all pass through to get a token.
+type githubTokenAdmitter interface {
+	AdmitBrokerToken(ctx context.Context, installationID int64, write bool) error
+}
+
+func (h *Handler) githubTokenAdmission() githubTokenAdmitter {
+	if h.githubTokenAdmitter != nil {
+		return h.githubTokenAdmitter
+	}
+	if h.PRRefresh != nil {
+		if c := h.PRRefresh.Client(); c != nil {
+			return c
+		}
+	}
+	return nil
+}
+
+// daemonGitHubTokenIsWrite reports whether the token can change GitHub data.
+// Only the read-only set is ever shed; a push or PR write token is not.
+func daemonGitHubTokenIsWrite(permissions map[string]string) bool {
+	for _, level := range permissions {
+		if level != "read" {
+			return true
+		}
+	}
+	return false
+}
+
+// admitDaemonGitHubToken asks the quota gate about one installation. It
+// returns the wait and true when a read token must be refused; any other
+// answer admits, so a quota-read problem never blocks a run.
+func admitDaemonGitHubToken(ctx context.Context, admitter githubTokenAdmitter, installationID int64, permissions map[string]string) (time.Duration, bool) {
+	if admitter == nil {
+		return 0, false
+	}
+	var rl *ghsnapshot.RateLimitError
+	if err := admitter.AdmitBrokerToken(ctx, installationID, daemonGitHubTokenIsWrite(permissions)); errors.As(err, &rl) && rl.Shed {
+		return rl.RetryAfter, true
+	}
+	return 0, false
+}
 
 const (
 	mintStageNewMinter         = "new_minter"
@@ -365,9 +411,15 @@ func (h *Handler) RequestDaemonGitHubToken(w http.ResponseWriter, r *http.Reques
 	var minted bool
 	skippedInstallations = 0
 	attempts := make([]installationMintAttempt, 0, len(installations))
+	admitter := h.githubTokenAdmission()
+	var shedWait time.Duration
 	for _, installation := range installations {
 		if !workspaceHasGitHubOwner(configuredRepos, installation.AccountLogin) || !h.githubInstallationAllowed(installation) {
 			skippedInstallations++
+			continue
+		}
+		if wait, shed := admitDaemonGitHubToken(r.Context(), admitter, installation.InstallationID, req.Permissions); shed {
+			shedWait = max(shedWait, wait)
 			continue
 		}
 		candidate, mintErr := minter.Mint(r.Context(), installation.InstallationID, repoID, mint.Permissions(req.Permissions), configuredRepos)
@@ -380,6 +432,13 @@ func (h *Handler) RequestDaemonGitHubToken(w http.ResponseWriter, r *http.Reques
 			installationID: installation.InstallationID,
 			err:            classifyDaemonMintError(mintErr),
 		})
+	}
+	if !minted && len(attempts) == 0 && shedWait > 0 {
+		outcome = "shed"
+		seconds := int(shedWait.Seconds() + 0.999)
+		w.Header().Set("Retry-After", strconv.Itoa(seconds))
+		writeError(w, http.StatusTooManyRequests, fmt.Sprintf("GitHub App quota is below the write-headroom floor; read tokens resume in about %ds. Push and PR writes are not affected.", seconds))
+		return
 	}
 	if !minted {
 		if bestErr := selectBestDaemonMintError(attempts); bestErr != nil {

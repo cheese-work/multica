@@ -420,6 +420,13 @@ export const GitHubRateLimitResponseSchema = z.lazy(() => z.object({
     reset_at: z.string().nullable().optional().default(null),
     floor: z.number().optional().default(0),
     throttled: z.boolean().optional().default(false),
+    graphql: z.object({
+      remaining: z.number().optional().default(0),
+      limit: z.number().optional().default(0),
+      reset_at: z.string().optional().default(""),
+      floor: z.number().optional().default(0),
+      throttled: z.boolean().optional().default(false),
+    }).loose().optional().catch(undefined),
   }).loose()).default([]),
   callers: z.array(z.object({
     class: z.string(),

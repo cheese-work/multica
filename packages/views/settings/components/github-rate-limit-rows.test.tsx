@@ -62,6 +62,22 @@ describe("GitHubRateLimitRows", () => {
     expect(screen.getByText("Requests that spent quota: pulls 1,200, actions/runs 300")).toBeInTheDocument();
   });
 
+  it("shows the GraphQL bucket and flags it throttled on its own", async () => {
+    respond({
+      installations: [
+        {
+          account_login: "cheese-work", observed: true, remaining: 5000, limit: 5600,
+          reset_at: "2026-12-10T12:30:00Z", floor: 560, throttled: false,
+          graphql: { remaining: 120, limit: 5000, reset_at: "2026-12-10T12:30:00Z", floor: 500, throttled: true },
+        },
+      ],
+    });
+    render(<GitHubRateLimitRows />, { wrapper: Wrapper });
+
+    expect(await screen.findByText("GraphQL: 120 of 5,000 requests left")).toBeInTheDocument();
+    expect(screen.getByText("Throttled")).toBeInTheDocument();
+  });
+
   it("stays quiet and unthrottled while quota is healthy", async () => {
     respond({
       installations: [

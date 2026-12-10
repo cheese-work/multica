@@ -111,8 +111,12 @@ type Client struct {
 	mu           sync.Mutex
 	tokens       map[int64]cachedToken
 	rateHeadroom map[int64]rateHeadroom
-	rulesCache   map[string]cachedRules
-	redCache     map[string]cachedRed
+	// graphqlHeadroom is the separate GraphQL bucket (graphql.go); lastProbe
+	// is when each installation's GET /rate_limit was last attempted.
+	graphqlHeadroom map[int64]rateHeadroom
+	lastProbe       map[int64]time.Time
+	rulesCache      map[string]cachedRules
+	redCache        map[string]cachedRed
 	// sf collapses concurrent token mints for the same installation into a
 	// single HTTP call, so the N workers of one installation don't each mint a
 	// token on a cold cache or a simultaneous renew.
