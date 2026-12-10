@@ -1406,6 +1406,7 @@
     "status_paused": "Paused",
     "rate_limit_label": "GitHub API quota",
     "rate_limit_remaining": "{{remaining}} of {{limit}} requests left · resets {{time}}",
+    "rate_limit_graphql": "GraphQL: {{remaining}} of {{limit}} requests left",
     "rate_limit_throttled": "Throttled",
     "rate_limit_throttled_hint": "Background reads are paused to keep room for pushes and pull request writes.",
     "rate_limit_no_data": "No GitHub calls since the server started.",

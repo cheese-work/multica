@@ -1394,6 +1394,7 @@
     "status_paused": "一時停止中",
     "rate_limit_label": "GitHub API クォータ",
     "rate_limit_remaining": "残り {{remaining}} / {{limit}} リクエスト · {{time}} にリセット",
+    "rate_limit_graphql": "GraphQL: 残り {{remaining}} / {{limit}} リクエスト",
     "rate_limit_throttled": "制限中",
     "rate_limit_throttled_hint": "プッシュやプルリクエストの書き込みに余裕を残すため、バックグラウンドの読み取りを一時停止しています。",
     "rate_limit_no_data": "サーバー起動後に GitHub 呼び出しはありません。",

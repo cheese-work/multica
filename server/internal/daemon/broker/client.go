@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -203,6 +204,11 @@ func readToken(ctx context.Context, socket, path, staleID string, payload ReadTo
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if resp.StatusCode == http.StatusTooManyRequests {
+			if secs, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && secs >= 0 {
+				return t, &ThrottledError{RetryAfter: time.Duration(secs) * time.Second, Message: fmt.Sprintf("read token refused (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))}
+			}
+		}
 		return t, fmt.Errorf("read token refused (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
 	}
 	err = json.NewDecoder(resp.Body).Decode(&t)

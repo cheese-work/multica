@@ -1304,6 +1304,7 @@
     "status_paused": "Приостановлено",
     "rate_limit_label": "Квота GitHub API",
     "rate_limit_remaining": "Осталось {{remaining}} из {{limit}} запросов · сброс в {{time}}",
+    "rate_limit_graphql": "GraphQL: осталось {{remaining}} из {{limit}} запросов",
     "rate_limit_throttled": "Ограничено",
     "rate_limit_throttled_hint": "Фоновое чтение приостановлено, чтобы оставить запас для push и записи в pull request.",
     "rate_limit_no_data": "С запуска сервера вызовов GitHub не было.",

@@ -314,6 +314,7 @@ export type {
   PRAutoCompleteState,
   PullRequestLinkSource,
   ListGitHubInstallationsResponse,
+  GitHubRateLimitBucket,
   GitHubRateLimitCaller,
   GitHubRateLimitInstallation,
   GitHubRateLimitResponse,

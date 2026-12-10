@@ -229,6 +229,13 @@ type githubRateLimit struct {
 		ResetAt        string `json:"reset_at"`
 		Floor          int    `json:"floor"`
 		Throttled      bool   `json:"throttled"`
+		GraphQL        *struct {
+			Remaining int    `json:"remaining"`
+			Limit     int    `json:"limit"`
+			ResetAt   string `json:"reset_at"`
+			Floor     int    `json:"floor"`
+			Throttled bool   `json:"throttled"`
+		} `json:"graphql,omitempty"`
 	} `json:"installations"`
 	Callers []struct {
 		Class       string `json:"class"`
@@ -260,16 +267,20 @@ func runGitHubRateLimit(cmd *cobra.Command, _ []string) error {
 	rows := make([][]string, 0, len(resp.Installations))
 	for _, in := range resp.Installations {
 		if !in.Observed {
-			rows = append(rows, []string{in.AccountLogin, "no data yet", "—", "—", "—"})
+			rows = append(rows, []string{in.AccountLogin, "no data yet", "—", "—", "—", "—"})
 			continue
 		}
 		state := "ok"
-		if in.Throttled {
+		graphql := "—"
+		if in.GraphQL != nil {
+			graphql = fmt.Sprintf("%d/%d", in.GraphQL.Remaining, in.GraphQL.Limit)
+		}
+		if in.Throttled || (in.GraphQL != nil && in.GraphQL.Throttled) {
 			state = "THROTTLED"
 		}
-		rows = append(rows, []string{in.AccountLogin, fmt.Sprintf("%d/%d", in.Remaining, in.Limit), relativeTimestamp(in.ResetAt), strconv.Itoa(in.Floor), state})
+		rows = append(rows, []string{in.AccountLogin, fmt.Sprintf("%d/%d", in.Remaining, in.Limit), graphql, relativeTimestamp(in.ResetAt), strconv.Itoa(in.Floor), state})
 	}
-	cli.PrintTable(os.Stdout, []string{"ACCOUNT", "REMAINING", "RESETS", "FLOOR", "STATE"}, rows)
+	cli.PrintTable(os.Stdout, []string{"ACCOUNT", "REMAINING", "GRAPHQL", "RESETS", "FLOOR", "STATE"}, rows)
 	if len(resp.Callers) == 0 {
 		return nil
 	}

@@ -1363,6 +1363,7 @@
     "status_paused": "已暫停",
     "rate_limit_label": "GitHub API 配額",
     "rate_limit_remaining": "剩餘 {{remaining}} / {{limit}} 次請求 · {{time}} 重設",
+    "rate_limit_graphql": "GraphQL：剩餘 {{remaining}} / {{limit}} 次請求",
     "rate_limit_throttled": "已限流",
     "rate_limit_throttled_hint": "已暫停背景讀取，為推送和拉取請求寫入保留餘量。",
     "rate_limit_no_data": "伺服器啟動後尚無 GitHub 呼叫。",

@@ -401,7 +401,7 @@ func (b *Broker) handleReadToken(w http.ResponseWriter, r *http.Request) {
 		b.pending--
 		b.rdmu.Unlock()
 		b.log.Warn("broker read token", "task", b.task, "repo", repoID, "status", status, "error", err)
-		http.Error(w, err.Error(), status)
+		writeMintError(w, err, status)
 		return
 	}
 	b.rdmu.Lock()
@@ -520,7 +520,7 @@ func (b *Broker) refreshRead(w http.ResponseWriter, r *http.Request, repoID int6
 	if err != nil {
 		b.rdmu.Unlock()
 		b.log.Warn("broker read token refresh", "task", b.task, "repo", repoID, "status", status, "error", err)
-		http.Error(w, err.Error(), status)
+		writeMintError(w, err, status)
 		return
 	}
 	var old *grant

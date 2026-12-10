@@ -234,6 +234,17 @@ export interface GitHubRateLimitInstallation {
   /** Write-headroom floor: below it the server stops background reads. */
   floor: number;
   throttled: boolean;
+  /** The separate GraphQL bucket; absent until the server has observed it. */
+  graphql?: GitHubRateLimitBucket;
+}
+
+/** One GraphQL quota window of an installation. */
+export interface GitHubRateLimitBucket {
+  remaining: number;
+  limit: number;
+  reset_at: string;
+  floor: number;
+  throttled: boolean;
 }
 
 /** Server GitHub requests of one API family since the server started. */
