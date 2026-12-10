@@ -2,8 +2,8 @@
 
 Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md) (CHE-11644). Re-check of every ledger row against current upstream `main`.
 
-- Refresh 2026-12-10: Fork `main` `490c17849079f828116d0135f214650702dc17f3` (2026-12-10 ICT) vs upstream tag **`v0.14.3`** (`5258ad93a0001852ce81596c5bafcce2adaec56f`; fork `UPSTREAM_VERSION` updated from `0.14.1` to `0.14.3` in CHE-11951).
-- Delta `v0.14.1` (`49e38a0be8`) -> `v0.14.3` (`5258ad93a0`) & Cheese-approved Keep/Drop dispositions (`2026-12-10 15:29 ICT`, DM `01a25f12-0035-7583-b022-f7291f4d229c`): `C01`, `C73`, `C35`, `C22`/`O11`, `W01`–`W39`, and 10 zero-collision upstream migrations (`99zzzz38..47`, mapped in `server/cmd/migrate/renumber-map.json`). Prior pin (`2026-12-07`, `fb2bfe36f1` vs `4f53a9e1e5`) verified rows `C01`–`X16` against `upstream/main`.
+- Refresh 2026-12-10: Fork `main` `fd65f645687f17135afd73686d7e763f7639d9bb` (2026-12-10 ICT) vs upstream tag **`v0.14.3`** (`5258ad93a0001852ce81596c5bafcce2adaec56f`; fork `UPSTREAM_VERSION` updated from `0.14.1` to `0.14.3` in CHE-11951).
+- Delta `v0.14.1` (`49e38a0be8`) -> `v0.14.3` (`5258ad93a0`) & Cheese-approved Keep/Drop dispositions (`2026-12-10 15:29 ICT`, DM `01a25f12-0035-7583-b022-f7291f4d229c`): `C01`, `C73`, `C35`, `C22`/`O11`, `W01`–`W39`, and 10 zero-collision upstream migrations (`99zzzz40..49`, mapped in `server/cmd/migrate/renumber-map.json` after `origin/main` `99zzzz38..39`). Prior pin (`2026-12-07`, `fb2bfe36f1` vs `4f53a9e1e5`) verified rows `C01`–`X16` against `upstream/main`.
 - Method: search upstream `main` for the row's code (`git grep`, `git ls-tree upstream/main`, `git log`). A title match alone is never `overlaps` or `upstreamed`; the evidence column names the upstream file, symbol or commit.
 - **fork-only**: no upstream code covers the behavior. **overlaps**: upstream covers part; the recommendation says what the fork still adds. **upstreamed**: upstream covers all of it. **removed**: retired from fork `main`.
 - **Changed since v0.7.0**: upstream touched the overlapping code after the tag (matters for the reconcile step).
@@ -16,11 +16,11 @@ Confirmed by Cheese (`2026-12-10 15:29 ICT`, DM `01a25f12-0035-7583-b022-f7291f4
 | # | Area | Approved Disposition |
 | --- | --- | --- |
 | 1 | `C01` Long-comment auto-fold & activity folding (`#12181`, `#12195`, `#12186`) | Coexist in this sync PR (`autoFoldLongComments` default off; keep `DescriptionDisclosure`/`thread-disclosure.ts`); track any `thread-disclosure.ts` retirement in a separate follow-up PR. |
-| 2 | `C73` Mention gate vs leader fallback (`#12097`) & turn-settlement inbox cursor (`#12285`) | Keep fork C73 pre-save 422 gate + adopt upstream `#12097` leader fallback for valid-but-refused mentions and `#12285` `issue_notify_cursor` (`99zzzz45..47`). |
+| 2 | `C73` Mention gate vs leader fallback (`#12097`) & turn-settlement inbox cursor (`#12285`) | Keep fork C73 pre-save 422 gate + adopt upstream `#12097` leader fallback for valid-but-refused mentions and `#12285` `issue_notify_cursor` (`99zzzz47..49`). |
 | 3 | `C35` Steered attachments (`#11948`) vs `chat_supplement` | Adopt upstream `#11948` (issue-comment steer) and keep fork `chat_supplement`. |
 | 4 | `C22`/`O11` Command Palette Cmd+K (`#12271`, `#12312`) | Adopt upstream Cmd+K upgrades intact while keeping fork `search_fuzzy.go` and `opensearch`. |
 | 5 | `W01`–`W39` Queued-run agent switching (`#12198`) & `--until-pr checks` (`#12214`) | Adopt upstream `#12198` and `#12214` while keeping fork-only wakeup/stage-queue rules. |
-| 6 | Migrations `99zzzz38..47` & ledger pin | Zero-collision renumbering in `server/cmd/migrate/renumber-map.json` (`99zzzz38..47` free on `origin/main`), pin updated to `v0.14.3` (`5258ad93a0001852ce81596c5bafcce2adaec56f`), and disposition table included in PR body. |
+| 6 | Migrations `99zzzz40..49` & ledger pin | Zero-collision renumbering in `server/cmd/migrate/renumber-map.json` (`99zzzz40..49` free on `origin/main` past `99zzzz38..39`), pin updated to `v0.14.3` (`5258ad93a0001852ce81596c5bafcce2adaec56f`), and disposition table included in PR body. |
 
 ## Totals
 
@@ -107,7 +107,7 @@ Confirmed by Cheese (`2026-12-10 15:29 ICT`, DM `01a25f12-0035-7583-b022-f7291f4
 | C70 | fork-only | - | no | medium | chat_task_authority.go and chat_read_access.go absent upstream/main; chat_history.go is shared. |
 | C71 | fork-only | - | no | high | upstream/main has no dm_progress file or migration (0 matches in git ls-tree). |
 | C72 | fork-only | - | no | high | dm_progress.go, cmd_issue_follow.go and dm_progress.sql absent from upstream main 7397565 |
-| C73 | overlaps | 4fac8d772f; 1354e151e1 (#12097); 58aeb5da84 (#12285) | yes | high | Reconciled in CHE-11951: keep fork C73 pre-save `422 invalid_agent_mentions` gate (`comment_agent_mention_gate.go`), adopt upstream `#12097` squad-leader fallback for post-gate blocked mentions, and adopt `#12285` turn-settlement inbox cursor (`issue_notify_cursor`, `99zzzz45..47`). |
+| C73 | overlaps | 4fac8d772f; 1354e151e1 (#12097); 58aeb5da84 (#12285) | yes | high | Reconciled in CHE-11951: keep fork C73 pre-save `422 invalid_agent_mentions` gate (`comment_agent_mention_gate.go`), adopt upstream `#12097` squad-leader fallback for post-gate blocked mentions, and adopt `#12285` turn-settlement inbox cursor (`issue_notify_cursor`, `99zzzz47..49`). |
 | C74 | fork-only | - | no | high | decision_wake_receipt.go, decision_worker.go and the 943-945 tables absent from upstream main |
 | C75 | fork-only | - | no | high | askguard package and ask_guard*.go absent from upstream main |
 | C76 | fork-only | - | no | high | system1*.go, ask_waiver.go and the 9995x migrations absent from upstream main |
