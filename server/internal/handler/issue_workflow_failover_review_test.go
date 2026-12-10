@@ -290,8 +290,9 @@ func TestWorkflowFailoverAuthorActorCannotInvokeRoutedAgentKeepsOriginal(t *test
 	c := newFailoverAuthorCase(t)
 	seedProviderBreaker(t, "anthropic", "open")
 	var ownerID string
-	dbfx.QueryRow(t, `INSERT INTO "user" (name, email) VALUES ('Failover Route Owner', 'failover-route-owner@multica.test') RETURNING id::text`).Scan(&ownerID)
 	dbfx.Cleanup(t, `DELETE FROM "user" WHERE email = 'failover-route-owner@multica.test'`)
+	dbfx.Exec(t, `DELETE FROM "user" WHERE email = 'failover-route-owner@multica.test'`)
+	dbfx.QueryRow(t, `INSERT INTO "user" (name, email) VALUES ('Failover Route Owner', 'failover-route-owner@multica.test') RETURNING id::text`).Scan(&ownerID)
 	dbfx.Exec(t, `INSERT INTO member (workspace_id, user_id, role) VALUES ($1, $2, 'member')`, testWorkspaceID, ownerID)
 	dbfx.Exec(t, `UPDATE agent SET permission_mode = 'private', owner_id = $2 WHERE id = $1`, c.googleAuthor, ownerID)
 	dbfx.Exec(t, `UPDATE agent SET owner_id = $2 WHERE id = $1`, c.googleAuthor, testUserID)
