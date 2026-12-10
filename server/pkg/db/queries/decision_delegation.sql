@@ -16,5 +16,11 @@ JOIN issue ON issue.id = delegation.issue_id AND issue.workspace_id = delegation
 JOIN agent asker ON asker.id = delegation.asking_agent_id AND asker.workspace_id = delegation.workspace_id
 JOIN agent leader ON leader.id = delegation.leader_agent_id AND leader.workspace_id = delegation.workspace_id
 WHERE delegation.workspace_id = sqlc.arg('workspace_id')
+  AND (sqlc.narg('before_created_at')::timestamptz IS NULL OR (delegation.created_at, delegation.id) < (sqlc.narg('before_created_at')::timestamptz, sqlc.narg('before_id')::uuid))
 ORDER BY delegation.created_at DESC, delegation.id DESC
-LIMIT 100;
+LIMIT sqlc.arg('page_size')::int;
+
+-- name: CountRecentDecisionDelegations :one
+-- Delegations of the last 7 days: what keeps the Decisions view reachable with no human card open.
+SELECT count(*)::int AS recent FROM decision_delegation
+WHERE workspace_id = sqlc.arg('workspace_id') AND created_at > clock_timestamp() - interval '7 days';
