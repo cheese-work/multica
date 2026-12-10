@@ -3416,6 +3416,7 @@ func (h *Handler) advanceIssueToDone(ctx context.Context, issue db.Issue, worksp
 
 	// The status write records a child event; process it after the write commits.
 	h.processChildEvents(ctx, updated.ParentIssueID)
+	h.releaseWIPHeld(ctx, issue, updated)
 
 	prefix := h.getIssuePrefix(ctx, issue.WorkspaceID)
 	resp := issueToResponse(updated, prefix)

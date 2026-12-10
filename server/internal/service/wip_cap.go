@@ -115,17 +115,29 @@ func wipAfterClaim(ctx context.Context, q *db.Queries, adm wipAdmission, agent d
 	}); err != nil {
 		return fmt.Errorf("mark wip held tasks: %w", err)
 	}
-	if claimed == nil || !claimed.IssueID.Valid || claimed.Priority < urgentTaskPriority {
+	if claimed == nil || !claimed.IssueID.Valid {
 		return nil
 	}
 	issue, err := q.GetIssue(ctx, claimed.IssueID)
 	if err != nil || issue.Status != "todo" {
 		return err
 	}
-	// An urgent todo run was claimed while the workspace is at its limit.
+	// A todo run claimed at the limit is audited when it is urgent or unblocks
+	// open work; the claim SQL admits only those two.
+	reason := "urgent"
+	if claimed.Priority < urgentTaskPriority {
+		unblocks, err := q.IssueUnblocksOpenWork(ctx, claimed.IssueID)
+		if err != nil {
+			return fmt.Errorf("check wip unblock: %w", err)
+		}
+		if !unblocks {
+			return nil
+		}
+		reason = "unblocks_open_work"
+	}
 	details, _ := json.Marshal(map[string]any{
-		"limit": adm.cap.Limit, "in_flight": adm.inFlight, "task_id": util.UUIDToString(claimed.ID),
-		"agent_id": util.UUIDToString(agent.ID),
+		"reason": reason, "limit": adm.cap.Limit, "in_flight": adm.inFlight,
+		"task_id": util.UUIDToString(claimed.ID), "agent_id": util.UUIDToString(agent.ID),
 	})
 	if _, err := q.CreateActivity(ctx, db.CreateActivityParams{
 		WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, ActorType: pgtype.Text{String: "system", Valid: true},
