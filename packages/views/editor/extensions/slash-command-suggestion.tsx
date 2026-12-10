@@ -362,14 +362,17 @@ export function createSlashCommandSuggestion(
     // (`/usr/local/bin`) never opens the skill picker (MUL-5429).
     shouldShow: ({ editor, range }) => isTriggerArmedAt(editor, range.from),
     items: ({ query, editor }) => {
-      const triggerFrom = Math.max(0, editor.state.selection.from - query.length - 1);
-      const before = editor.state.doc.textBetween(0, triggerFrom, "\n", (node) =>
-        node.type.name === "hardBreak" ? "\n" : "\ufffc",
-      );
-      const position = editor.state.selection.$from;
-      const firstWord = before.trim() === ""
-        && position.depth === 1
-        && position.parent.type.name === "paragraph";
+      let firstWord = false;
+      if (editor?.state) {
+        const triggerFrom = Math.max(0, editor.state.selection.from - query.length - 1);
+        const before = editor.state.doc.textBetween(0, triggerFrom, "\n", (node) =>
+          node.type.name === "hardBreak" ? "\n" : "\ufffc",
+        );
+        const position = editor.state.selection.$from;
+        firstWord = before.trim() === ""
+          && position.depth === 1
+          && position.parent.type.name === "paragraph";
+      }
       return buildItems(getSkills(), query, firstWord, canRename(), canFork(), canUse, canCompact(), canPreset());
     },
     command: ({ editor, range, props }) => {

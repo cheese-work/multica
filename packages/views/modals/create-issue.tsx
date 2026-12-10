@@ -279,7 +279,9 @@ export function ManualCreatePanel({
   const { t: tProjects } = useT("projects");
   const router = useNavigation();
   const p = useWorkspacePaths();
-  const workspaceName = useCurrentWorkspace()?.name;
+  const currentWorkspace = useCurrentWorkspace();
+  const workspaceName = currentWorkspace?.name;
+  const workspaceSettings = currentWorkspace?.settings;
   const anchorCommentId = typeof data?.anchor_comment_id === "string" ? data.anchor_comment_id : null;
   const sourcePreview = data?.source_context_preview as SourceContextPreview | undefined;
   const sourceContextLoading = data?.source_context_loading === true;
@@ -314,6 +316,9 @@ export function ManualCreatePanel({
   // and re-renders only when the title flips between empty and non-empty.
   const titleRef = useRef(draft.manual.title);
   const [hasTitle, setHasTitle] = useState(() => draft.manual.title.trim() !== "");
+  const [titleTypeId, setTitleTypeId] = useState(() =>
+    workflowIdForTitle(workspaceSettings, draft.manual.title),
+  );
   const [titleSeed, setTitleSeed] = useState(draft.manual.title);
   const [formResetKey, setFormResetKey] = useState(0);
   const titleEditorRef = useRef<TitleEditorRef>(null);
@@ -463,6 +468,7 @@ export function ManualCreatePanel({
   const updateTitle = (v: string) => {
     titleRef.current = v;
     setHasTitle(v.trim() !== "");
+    setTitleTypeId(workflowIdForTitle(workspaceSettings, v));
     setManual({ title: v });
   };
   const updateStatus = (v: IssueStatus) => { setStatus(v); setManual({ status: v }); };
@@ -490,7 +496,6 @@ export function ManualCreatePanel({
   // named (CHE-5271), so the form follows the same rule: an explicit choice,
   // else the workflow the title's type maps to, else the project's.
   const { workflows: catalog } = useIssueWorkflows(wsId);
-  const titleTypeId = workflowIdForTitle(useCurrentWorkspace()?.settings, title);
   const mappedWorkflowId = titleTypeId && catalog.some((w) => w.id === titleTypeId) ? titleTypeId : null;
   const effectiveWorkflowId = workflowId ?? mappedWorkflowId;
   const { workflow: issueWorkflow, defaultWorkflow: workspaceDefault } = useProjectWithWorkflow(wsId, projectId, effectiveWorkflowId);
@@ -533,6 +538,7 @@ export function ManualCreatePanel({
   const resetForNextIssue = () => {
     titleRef.current = "";
     setHasTitle(false);
+    setTitleTypeId(workflowIdForTitle(workspaceSettings, ""));
     setTitleSeed("");
     setStatus(status);
     setPriority("none");

@@ -22,7 +22,6 @@ import { docDetailOptions, docTreeOptions } from "@multica/core/docs";
 import { I18nProvider } from "@multica/core/i18n/react";
 import { issueDetailOptions, issueTasksOptions, issueTimelineOptions } from "@multica/core/issues/queries";
 import { autopilotListOptions } from "@multica/core/autopilots/queries";
-import { chatSessionsOptions } from "@multica/core/chat/queries";
 import { quickActionListOptions } from "@multica/core/quick-actions";
 import { configureShortcutPlatform } from "@multica/core/shortcuts";
 import { WORKSPACE_PAGES } from "@multica/core/paths";

@@ -115,6 +115,7 @@ entries:
       - apps/web/app/(landing)/security/page.tsx
       - apps/web/app/(landing)/solutions/[slug]/page.tsx
       - apps/web/app/(landing)/solutions/page.tsx
+      - apps/web/app/(landing)/terms/page.tsx
       - apps/web/features/landing/site/auto-advance.tsx
       - apps/web/features/landing/site/chat-page.tsx
       - apps/web/features/landing/site/cli-page.tsx
@@ -190,4 +191,10 @@ entries:
       - packages/views/voice/voice-models.tsx
       - packages/views/voice/voice-ui.tsx
       - packages/views/voice/workspace-words.tsx
+    state: upstream
+  - screen: upstream-apps
+    paths:
+      - apps/web/app/apps/return/page.tsx
+      - packages/views/apps/components/directory-card.tsx
+      - packages/views/apps/components/disconnect-account-dialog.tsx
     state: upstream

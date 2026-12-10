@@ -269,7 +269,10 @@ export function InboxPage() {
     enabled: lookupEnabled && lookupMissed,
   });
   const lookupItems = useMemo(() => deduplicateArchivedInboxItems(lookup.data?.items ?? []), [lookup.data]);
-  const presenceItems = lookupMissed ? presence.data?.items ?? [] : [];
+  const presenceItems = useMemo(
+    () => (lookupMissed ? (presence.data?.items ?? []) : []),
+    [lookupMissed, presence.data],
+  );
   // On desktop the lists live in the Work panel's Inbox section, which applies
   // the filters itself. The page only opens the notification the URL names,
   // so changing a filter in the sidebar (even on another tab) never closes the

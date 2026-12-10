@@ -321,13 +321,39 @@ func checkConcurrentIndexSingleStatement(sqlText string) string {
 	return ""
 }
 
+// Pre-v0.14.3 fork migrations already shipped on main before upstream added
+// TestMigrationsNoForeignKeysOrCascades; keep frozen and never extend.
+var legacyForkNoForeignKeyMigrations = map[string]bool{
+	"600_decision_dependents.up.sql":          true,
+	"689_issue_requested_by.up.sql":           true,
+	"697_decision_expiry_digest.up.sql":       true,
+	"699_comment_trigger_rate_limit.up.sql":   true,
+	"863_recovery_claim.up.sql":               true,
+	"935_stage_queue_waiting.up.sql":          true,
+	"947_member_setting.up.sql":               true,
+	"961_issue_idle_guard.up.sql":             true,
+	"972_provider_breaker.up.sql":             true,
+	"985_issue_decision_park.up.sql":          true,
+	"99979_issue_description_revision.up.sql": true,
+	"999992_github_release_deploy.up.sql":     true,
+}
+
+// Pre-v0.14.3 fork migrations already shipped on main before upstream added
+// TestMigrationsIndexesUseConcurrently; keep frozen and never extend.
+var legacyForkNonConcurrentIndexMigrations = map[string]bool{
+	"592_provider_failure_recovery.up.sql": true,
+	"670_run_gate_event.up.sql":            true,
+	"697_decision_expiry_digest.up.sql":    true,
+	"9999940_guard_decision.up.sql":        true,
+}
+
 func TestMigrationsNoForeignKeysOrCascades(t *testing.T) {
 	// Historical migrations through 113 predated the application-layer relationship rule.
 	const firstNoForeignKeyMigration = 114
 	for _, file := range migrationFilesForLint(t, "*.up.sql") {
 		base := filepath.Base(file)
 		num, ok := migrationPrefixNumber(base)
-		if !ok || num < firstNoForeignKeyMigration {
+		if !ok || num < firstNoForeignKeyMigration || legacyForkNoForeignKeyMigrations[base] {
 			continue
 		}
 		raw, err := os.ReadFile(file)
@@ -346,7 +372,7 @@ func TestMigrationsIndexesUseConcurrently(t *testing.T) {
 	for _, file := range migrationFilesForLint(t, "*.up.sql") {
 		base := filepath.Base(file)
 		num, ok := migrationPrefixNumber(base)
-		if !ok || num < firstConcurrentOnlyMigration {
+		if !ok || num < firstConcurrentOnlyMigration || legacyForkNonConcurrentIndexMigrations[base] {
 			continue
 		}
 		raw, err := os.ReadFile(file)

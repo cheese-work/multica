@@ -762,7 +762,7 @@ export function DecisionRequestCard({ card, inIssue = false }: { card: RequestCa
         )}
       </div>
       {card.covered_cards && card.covered_cards.length > 0 && (
-        <ul className="min-w-0 space-y-1 break-words border-b px-3 py-2 text-xs" data-testid="decision-request-covered-list">
+        <ul className="min-w-0 space-y-1 break-words border-b px-3 py-2 text-caption" data-testid="decision-request-covered-list">
           {card.covered_cards.map((covered) => (
             <li key={covered.id} data-testid="decision-request-covered-item">
               <AppLink href={paths.issueDetail(issueRouteRef({ id: covered.issue_id, identifier: covered.issue_identifier ?? null }))} className="font-medium hover:underline focus-visible:outline-2 focus-visible:outline-ring">
