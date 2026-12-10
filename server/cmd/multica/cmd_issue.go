@@ -427,7 +427,7 @@ var issueCommentAddCmd = &cobra.Command{
 		"`multica issue runs <issue-id> --active --output json`). A run that cannot take the message gets the " +
 		"normal trigger; the command reports per run whether it was steered or queued, coalesced, deferred or " +
 		"blocked. If a steered run ends before reading an agent's message, the message is handled in a follow-up " +
-		"run. Steering cannot carry attachments.\n\n" + audienceFixLine,
+		"run.\n\n" + audienceFixLine,
 	Args: exactArgs(1),
 	RunE: runIssueCommentAdd,
 }
@@ -1324,6 +1324,9 @@ func printIssuePullRequestsResult(cmd *cobra.Command, result map[string]any) err
 	printIssuePullRequestsTable(normalizePullRequestList(prs))
 	if autoComplete, ok := result["auto_complete"].(map[string]any); ok {
 		printIssuePRAutoComplete(autoComplete)
+	}
+	if autoLink, ok := result["auto_link"].(map[string]any); ok {
+		printIssuePRAutoLink(autoLink)
 	}
 	return nil
 }
@@ -3750,9 +3753,6 @@ func runIssueCommentAdd(cmd *cobra.Command, args []string) error {
 	steerActive, _ := cmd.Flags().GetBool("steer-active")
 	if (len(steerInputs) > 0 || steerActive) && (decisionRecord || decisionVeto) {
 		return fmt.Errorf("--steer / --steer-active cannot combine with --decision-record or --decision-veto: decision comments never bind to a running turn")
-	}
-	if (len(steerInputs) > 0 || steerActive) && len(attachments) > 0 {
-		return fmt.Errorf("--steer / --steer-active cannot be combined with --attachment: a running turn takes text only; post the files in a separate comment")
 	}
 	if len(attachments) > 0 {
 		timeout = cli.AtLeastAPITimeout(60 * time.Second)

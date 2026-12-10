@@ -640,6 +640,14 @@
       "showShortcuts": {
         "label": "Afficher les raccourcis clavier",
         "description": "Ouvre la liste des raccourcis, ceux de la page actuelle en premier."
+      },
+      "copyIssueLink": {
+        "label": "Copier le lien de la tâche",
+        "description": "Copie le lien partageable de la tâche."
+      },
+      "copyIssueId": {
+        "label": "Copier l’identifiant de la tâche",
+        "description": "Copie l’identifiant de la tâche (ex. MUL-123)."
       }
     },
     "fixed": {
@@ -683,6 +691,13 @@
         "list_clear": "Effacer la sélection",
         "editor_leave": "Quitter le champ"
       }
+    },
+    "fixed_conflicts": {
+      "listMoveDown": "Descendre (liste)",
+      "listMoveUp": "Monter (liste)",
+      "listSelect": "Sélectionner (liste)",
+      "listPeek": "Aperçu (liste)",
+      "collectionSearch": "Filtrer la liste"
     }
   },
   "chat": {

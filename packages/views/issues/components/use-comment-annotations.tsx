@@ -566,7 +566,7 @@ export function useCommentAnnotations({ issueId, draftKey, sources, enabled, onA
       <div className="bubble-menu max-w-[calc(100vw-16px)] focus-within:outline-1 focus-within:outline-ring">
         {children}
       </div>
-      {error && <p role="alert" className="mt-1 max-w-72 rounded-lg bg-popover p-2 text-caption text-destructive shadow-[var(--menu-shadow)]">
+      {error && <p role="alert" className="mt-1 max-w-72 rounded-lg bg-popover p-2 text-caption text-destructive shadow-menu">
         {selection.quote.length > MAX_ANNOTATION_QUOTE_LENGTH
           ? L.quoteLimit(MAX_ANNOTATION_QUOTE_LENGTH)
           : L.countLimit(MAX_REPLY_ANNOTATIONS)}

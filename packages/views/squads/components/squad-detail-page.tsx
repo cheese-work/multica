@@ -861,7 +861,7 @@ export function SquadInstructionsSection({
             </Button>
             <Button size="sm" onClick={() => void handleSave()} disabled={!isDirty || saving}>
               {saving ? (
-                <Loader2 className="size-3.5 animate-spin" />
+                <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />
               ) : (
                 <Save className="size-3.5" />
               )}
@@ -1324,7 +1324,7 @@ export function AddMemberDialog({
         <DialogFooter>
           <Button variant="ghost" onClick={() => { discardDraft(); onClose(); }}>{t(($) => $.add_member_dialog.cancel)}</Button>
           <Button onClick={() => void handleSubmit()} disabled={!canSubmit}>
-            {submitting ? <Loader2 className="size-3.5 animate-spin" /> : t(($) => $.add_member_dialog.add)}
+            {submitting ? <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" /> : t(($) => $.add_member_dialog.add)}
           </Button>
         </DialogFooter>
       </DialogContent>

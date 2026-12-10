@@ -632,6 +632,14 @@
       "showShortcuts": {
         "label": "키보드 단축키 보기",
         "description": "단축키 목록을 엽니다. 현재 페이지의 단축키가 먼저 나옵니다."
+      },
+      "copyIssueLink": {
+        "label": "태스크 링크 복사",
+        "description": "태스크의 공유 링크를 복사합니다."
+      },
+      "copyIssueId": {
+        "label": "태스크 ID 복사",
+        "description": "태스크 식별자(예: MUL-123)를 복사합니다."
       }
     },
     "fixed": {
@@ -675,6 +683,13 @@
         "list_clear": "선택 해제",
         "editor_leave": "입력란에서 나가기"
       }
+    },
+    "fixed_conflicts": {
+      "listMoveDown": "아래로 이동(목록)",
+      "listMoveUp": "위로 이동(목록)",
+      "listSelect": "선택(목록)",
+      "listPeek": "미리보기(목록)",
+      "collectionSearch": "목록 필터"
     }
   },
   "chat": {

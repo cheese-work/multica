@@ -677,7 +677,8 @@
     "filter_activity": "Actividad",
     "quiet_run_single": "se ejecutó sin comentar",
     "quiet_runs_summary_one": "{{count}} ejecución silenciosa",
-    "quiet_runs_summary_other": "{{count}} ejecuciones silenciosas"
+    "quiet_runs_summary_other": "{{count}} ejecuciones silenciosas",
+    "load_failed": "No se ha podido cargar la actividad."
   },
   "activity": {
     "created": "creó esta tarea",
@@ -859,7 +860,7 @@
       "unresolve_failed": "No se ha podido reabrir la conversación"
     },
     "recipient_steer": "Añadir a la ejecución actual",
-    "recipient_steer_desc": "{{name}} lo lee tras el paso actual y sigue trabajando en la tarea original. Solo texto.",
+    "recipient_steer_desc": "{{name}} lo lee tras el paso actual y sigue trabajando en la tarea original.",
     "recipient_after_run": "Empezar tras esta ejecución",
     "recipient_after_run_desc": "No interrumpe la ejecución actual; se procesa en una ejecución nueva después.",
     "recipient_restart": "Detener y empezar de nuevo",
@@ -871,7 +872,6 @@
     "recipient_state_queued": "En cola",
     "recipient_count_one": "{{count}} agente recibirá esto",
     "recipient_count_other": "{{count}} agentes recibirán esto",
-    "steer_attachment_notice": "Solo se puede añadir texto a una ejecución activa; los mensajes con archivos se atienden cuando termine.",
     "restart_send": "Detener y enviar",
     "restart_failed": "No se ha podido detener la ejecución actual. Tu mensaje no se envió.",
     "reply_action": "Responder",
@@ -918,7 +918,10 @@
       "find_action": "Buscar en el comentario",
       "locate_action": "Ir al comentario",
       "close_action": "Cerrar"
-    }
+    },
+    "sending": "Enviando...",
+    "retry_send": "Reintentar",
+    "discard_failed": "Descartar"
   },
   "reply": {
     "recipients_changed": "El destino de la respuesta ha cambiado. Revisa los destinatarios antes de volver a enviar.",
@@ -2566,5 +2569,15 @@
     "loading": "Loading changes",
     "load_failed": "Could not load the changes.",
     "no_changes": "No text changes."
+  },
+  "undo": {
+    "action": "Deshacer",
+    "failed": "No se pudo deshacer el cambio",
+    "status_updated": "Estado actualizado",
+    "assignee_updated": "Responsable actualizado",
+    "priority_updated": "Prioridad actualizada",
+    "project_updated": "Proyecto actualizado",
+    "issue_moved": "Tarea movida",
+    "issue_updated": "Tarea actualizada"
   }
 }

@@ -176,7 +176,7 @@ function CreateRunHint({
   return (
     <div
       className={cn(
-        "grid shrink-0 transition-[grid-template-rows,opacity] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
+        "grid shrink-0 transition-[grid-template-rows,opacity] duration-200 ease-ui-out motion-reduce:transition-none",
         ready ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
       )}
       aria-hidden={!ready}
@@ -241,7 +241,7 @@ function WorkflowHandoffHint({ projectId, workflowId, status }: { projectId?: st
   return (
     <div
       className={cn(
-        "grid shrink-0 transition-[grid-template-rows,opacity] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
+        "grid shrink-0 transition-[grid-template-rows,opacity] duration-200 ease-ui-out motion-reduce:transition-none",
         ready ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
       )}
       aria-hidden={!ready}
@@ -292,7 +292,11 @@ export function ManualCreatePanel({
   const onSourceContextExpandedChange = data?.source_context_on_expanded_change as ((expanded: boolean) => void) | undefined;
   const sourceContextFailureMessage = useSourceContextFailureMessage();
 
-  const draft = useIssueDraftStore((s) => s.draft);
+  // Read once, not subscribed: the draft only seeds this form's local state
+  // and the editors' initial text. A subscription re-rendered the whole form
+  // on every title input event (IME composition updates included), which made
+  // typing lag on slower machines (MUL-10485).
+  const [draft] = useState(() => useIssueDraftStore.getState().draft);
   const setManual = useIssueDraftStore((s) => s.setManual);
   const setShared = useIssueDraftStore((s) => s.setShared);
   const setAgent = useIssueDraftStore((s) => s.setAgent);
@@ -306,7 +310,11 @@ export function ManualCreatePanel({
   const manualFields = useIssueCreateSettingsStore((s) => s.manualCreateFields);
 
   const sendShortcut = useShortcut("send");
-  const [title, setTitle] = useState(draft.manual.title);
+  // The title editor owns its text. The form keeps the latest value in a ref
+  // and re-renders only when the title flips between empty and non-empty.
+  const titleRef = useRef(draft.manual.title);
+  const [hasTitle, setHasTitle] = useState(() => draft.manual.title.trim() !== "");
+  const [titleSeed, setTitleSeed] = useState(draft.manual.title);
   const [formResetKey, setFormResetKey] = useState(0);
   const titleEditorRef = useRef<TitleEditorRef>(null);
   const descEditorRef = useRef<ContentEditorRef>(null);
@@ -452,7 +460,11 @@ export function ManualCreatePanel({
 
   // Sync field changes to the draft store — manual-only fields to the manual
   // slot, project / priority / due date to the shared slot.
-  const updateTitle = (v: string) => { setTitle(v); setManual({ title: v }); };
+  const updateTitle = (v: string) => {
+    titleRef.current = v;
+    setHasTitle(v.trim() !== "");
+    setManual({ title: v });
+  };
   const updateStatus = (v: IssueStatus) => { setStatus(v); setManual({ status: v }); };
   const updatePriority = (v: IssuePriority) => { setPriority(v); setShared({ priority: v }); };
   const updateAssignee = (type?: IssueAssigneeType, id?: string) => {
@@ -519,7 +531,9 @@ export function ManualCreatePanel({
   const updateIssueMutation = useUpdateIssue();
   const attachLabelMutation = useAttachLabelToIssue();
   const resetForNextIssue = () => {
-    setTitle("");
+    titleRef.current = "";
+    setHasTitle(false);
+    setTitleSeed("");
     setStatus(status);
     setPriority("none");
     setStartDate(null);
@@ -591,7 +605,7 @@ export function ManualCreatePanel({
   const composer = useComposerSubmit({
     editorRef: descEditorRef,
     uploadGate: gate,
-    normalize: () => title.trim(),
+    normalize: () => titleRef.current.trim(),
     onSubmit: async (): Promise<boolean> => {
       setUnavailablePropertyRemoved(false);
       // Flush the description editor's pending debounce into the store BEFORE
@@ -620,7 +634,7 @@ export function ManualCreatePanel({
             mode: "manual",
             capture_token: sourcePreview.capture_token,
             issue: {
-              title: title.trim(),
+              title: titleRef.current.trim(),
               description,
               status,
               priority,
@@ -639,7 +653,7 @@ export function ManualCreatePanel({
         });
       } else {
         issue = await createIssueMutation.mutateAsync({
-          title: title.trim(),
+          title: titleRef.current.trim(),
           description,
           status,
           priority,
@@ -728,9 +742,9 @@ export function ManualCreatePanel({
       // reset + close/keep-open happens in onAccepted once we report success.
       {
         toast.custom((toastId) => (
-          <div className="bg-popover text-popover-foreground border rounded-lg shadow-lg p-4 w-[360px]">
+          <div className="bg-popover text-popover-foreground border rounded-lg shadow-floating p-4 w-[360px]">
             <div className="flex items-center gap-2 mb-2">
-              <div className="flex items-center justify-center size-5 rounded-full bg-emerald-500/15 text-emerald-500">
+              <div className="flex items-center justify-center size-5 rounded-full bg-success/15 text-success">
                 <Check className="size-3" />
               </div>
               <span className="text-body font-medium">{t(($) => $.create_issue.toast_created)}</span>
@@ -845,9 +859,9 @@ export function ManualCreatePanel({
         if (dup) {
           toast.custom(
             (toastId) => (
-              <div className="bg-popover text-popover-foreground border rounded-lg shadow-lg p-4 w-[360px]">
+              <div className="bg-popover text-popover-foreground border rounded-lg shadow-floating p-4 w-[360px]">
                 <div className="flex items-center gap-2 mb-2">
-                  <div className="flex items-center justify-center size-5 rounded-full bg-amber-500/15 text-amber-500">
+                  <div className="flex items-center justify-center size-5 rounded-full bg-warning/15 text-warning">
                     <AlertTriangle className="size-3" />
                   </div>
                   <span className="text-body font-medium">
@@ -922,7 +936,7 @@ export function ManualCreatePanel({
   // there).
   const handleSubmit = () => {
     if (anchorCommentId && !sourcePreview) return;
-    if (!title.trim()) {
+    if (!titleRef.current.trim()) {
       titleEditorRef.current?.focus();
       return;
     }
@@ -951,14 +965,15 @@ export function ManualCreatePanel({
     // otherwise drop it.
     setShared({ projectId, priority, dueDate });
     setManual({ assigneeType, assigneeId });
-    const existingPrompt = draft.agent.prompt;
+    const agentDraft = useIssueDraftStore.getState().draft.agent;
+    const existingPrompt = agentDraft.prompt;
     if (!existingPrompt.trim()) {
       const desc = descEditorRef.current?.getMarkdown()?.trim() ?? "";
-      const seeded = [title.trim(), desc].filter(Boolean).join("\n\n");
+      const seeded = [titleRef.current.trim(), desc].filter(Boolean).join("\n\n");
       if (seeded) setAgent({ prompt: seeded });
     }
     if (
-      !draft.agent.actorId &&
+      !agentDraft.actorId &&
       assigneeId &&
       (assigneeType === "agent" || assigneeType === "squad")
     ) {
@@ -990,7 +1005,7 @@ export function ManualCreatePanel({
         ? "uploading"
         : anchorCommentId && !sourcePreview
           ? "source_unavailable"
-          : !title.trim()
+          : !hasTitle
             ? "missing_title"
             : "ready";
   const submitBusy = submitState === "submitting" || submitState === "uploading";
@@ -1110,7 +1125,7 @@ export function ManualCreatePanel({
                 key={formResetKey}
                 ref={titleEditorRef}
                 autoFocus
-                defaultValue={draft.manual.title}
+                defaultValue={titleSeed}
                 placeholder={t(($) => $.create_issue.title_placeholder)}
                 className="text-title font-semibold"
                 onChange={(v) => updateTitle(v)}
@@ -1130,6 +1145,8 @@ export function ManualCreatePanel({
                 ref={descEditorRef}
                 defaultValue={draft.manual.description}
                 placeholder={t(($) => $.create_issue.description_placeholder)}
+                enableSlashCommands
+                slashCommandMode="blocks"
                 onUpdate={(md) => setManual({ description: md })}
                 onSubmit={handleSubmit}
                 onUploadFile={handleUpload}
@@ -1675,15 +1692,17 @@ export function manualDialogContentClass(isExpanded: boolean) {
 // import this module's modal version. Equivalent runtime behavior to the
 // pre-refactor component when used standalone.
 import { Dialog as DialogRoot } from "@multica/ui/components/ui/dialog";
+import { useDialogReturnFocus } from "../common/use-dialog-return-focus";
 export function CreateIssueModal(props: {
   onClose: () => void;
   data?: Record<string, unknown> | null;
 }) {
   const [isExpanded, setIsExpanded] = useState(false);
+  const finalFocus = useDialogReturnFocus(true);
   return (
     <DialogRoot open onOpenChange={(v) => { if (!v) props.onClose(); }}>
       <DialogContent
-        finalFocus={false}
+        finalFocus={finalFocus}
         showCloseButton={false}
         className={manualDialogContentClass(isExpanded)}
       >

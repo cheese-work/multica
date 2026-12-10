@@ -395,6 +395,9 @@ var concurrentIndexCleanups = map[string]string{
 	// v0.14.2 upstream sync (CHE-11951):
 	"99zzzz39_comment_issue_pinned_idx":                         "comment_issue_pinned_idx",
 	"99zzzz43_project_folder_parent_name_idx":                   "uq_project_folder_parent_name",
+	// v0.14.3 upstream sync (CHE-11951):
+	"99zzzz46_issue_notify_cursor_pending_idx":                  "idx_issue_notify_cursor_pending_since",
+	"99zzzz47_issue_notify_cursor_workspace_idx":                "idx_issue_notify_cursor_workspace_id",
 	"535_github_pr_address_index":                               "idx_github_pull_request_pr_owner_repo",
 	"539_task_supplement_request_index":                         "task_supplement_task_request_uidx",
 	"540_task_supplement_capability_index":                      "task_supplement_capability_task_uidx",

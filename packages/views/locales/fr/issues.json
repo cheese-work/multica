@@ -779,7 +779,8 @@
     "filter_activity": "Activité",
     "quiet_run_single": "s'est exécuté sans commenter",
     "quiet_runs_summary_one": "{{count}} exécution silencieuse",
-    "quiet_runs_summary_other": "{{count}} exécutions silencieuses"
+    "quiet_runs_summary_other": "{{count}} exécutions silencieuses",
+    "load_failed": "Impossible de charger l'activité."
   },
   "activity": {
     "created": "a créé cette tâche",
@@ -967,7 +968,7 @@
       "unresolve_failed": "Échec de la réouverture du fil"
     },
     "recipient_steer": "Ajouter à l'exécution en cours",
-    "recipient_steer_desc": "{{name}} le lit après l'étape en cours et poursuit la tâche d'origine. Texte uniquement.",
+    "recipient_steer_desc": "{{name}} le lit après l'étape en cours et poursuit la tâche d'origine.",
     "recipient_after_run": "Démarrer après cette exécution",
     "recipient_after_run_desc": "N'interrompt pas l'exécution en cours ; traité ensuite dans une nouvelle exécution.",
     "recipient_restart": "Arrêter et recommencer",
@@ -979,7 +980,6 @@
     "recipient_state_queued": "En file",
     "recipient_count_one": "{{count}} agent recevra ce message",
     "recipient_count_other": "{{count}} agents recevront ce message",
-    "steer_attachment_notice": "Seul du texte peut être ajouté à une exécution active ; les messages contenant des fichiers sont traités après sa fin.",
     "restart_send": "Arrêter et envoyer",
     "restart_failed": "Impossible d'arrêter l'exécution en cours. Votre message n'a pas été envoyé.",
     "reply_action": "Répondre",
@@ -1020,7 +1020,10 @@
       "find_action": "Rechercher dans le commentaire",
       "locate_action": "Aller au commentaire",
       "close_action": "Fermer"
-    }
+    },
+    "sending": "Envoi...",
+    "retry_send": "Réessayer",
+    "discard_failed": "Supprimer"
   },
   "reply": {
     "recipients_changed": "La cible de la réponse a changé. Vérifiez les destinataires avant de réessayer.",
@@ -2563,5 +2566,15 @@
     "loading": "Chargement des modifications",
     "load_failed": "Impossible de charger les modifications.",
     "no_changes": "Aucune modification du texte."
+  },
+  "undo": {
+    "action": "Annuler",
+    "failed": "Impossible d'annuler la modification",
+    "status_updated": "Statut mis à jour",
+    "assignee_updated": "Responsable mis à jour",
+    "priority_updated": "Priorité mise à jour",
+    "project_updated": "Projet mis à jour",
+    "issue_moved": "Tâche déplacée",
+    "issue_updated": "Tâche mise à jour"
   }
 }

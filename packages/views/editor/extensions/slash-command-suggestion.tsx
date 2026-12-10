@@ -8,24 +8,18 @@ import {
   useRef,
   useState,
 } from "react";
-import type { QueryClient } from "@tanstack/react-query";
 import type { Editor } from "@tiptap/core";
 import type { SuggestionOptions } from "@tiptap/suggestion";
 import { PluginKey } from "@tiptap/pm/state";
 import { closeHistory } from "@tiptap/pm/history";
-import { useAuthStore } from "@multica/core/auth";
-import { useChatStore } from "@multica/core/chat";
 import {
   CHAT_COMMANDS,
   getChatCommand,
   matchesChatCommandQuery,
   type ChatCommandId,
 } from "@multica/core/chat/commands";
-import { getCurrentWsId } from "@multica/core/platform";
-import { canAssignAgentToIssue } from "@multica/core/permissions";
 import { isImeComposing } from "@multica/core/utils";
-import { workspaceKeys } from "@multica/core/workspace/queries";
-import type { Agent, AgentSkillSummary, MemberWithUser } from "@multica/core/types";
+import type { AgentSkillSummary } from "@multica/core/types";
 import { useT } from "../../i18n";
 import {
   createSuggestionPopupRender,
@@ -131,7 +125,7 @@ export const SlashCommandList = forwardRef<
   if (items.length === 0) {
     if (hideOnEmpty) return null;
     return (
-      <div className="rounded-md border bg-popover p-2 text-caption text-muted-foreground shadow-md">
+      <div className="rounded-md border bg-popover p-2 text-caption text-muted-foreground shadow-menu">
         {t(($) =>
           query.trim()
             ? $.slash_command.no_results
@@ -174,7 +168,7 @@ export const SlashCommandList = forwardRef<
     <div
       data-mc="editor-menu"
       data-kind="slash"
-      className="rounded-md border bg-popover py-1 shadow-md w-72 max-h-[min(300px,var(--suggestion-available-height,300px))] overflow-y-auto"
+      className="rounded-md border bg-popover py-1 shadow-menu w-72 max-h-[min(300px,var(--suggestion-available-height,300px))] overflow-y-auto"
     >
       {items.map((item, index) => {
         const description = describe(item);
@@ -275,7 +269,7 @@ function rankSkillMatches<T extends { name: string; description?: string }>(
 }
 
 function buildItems(
-  qc: QueryClient,
+  rawSkills: AgentSkillSummary[],
   query: string,
   firstWord: boolean,
   canRename: boolean,
@@ -284,33 +278,9 @@ function buildItems(
   canCompact: boolean,
   canPreset: boolean,
 ): SlashCommandItem[] {
-  const wsId = getCurrentWsId();
-  if (!wsId) return [];
-
-  const agents: Agent[] = qc.getQueryData(workspaceKeys.agents(wsId)) ?? [];
-  const members: MemberWithUser[] =
-    qc.getQueryData(workspaceKeys.members(wsId)) ?? [];
-  // Tiptap calls suggestion items outside React render, so direct store reads
-  // are intentional here.
-  const { selectedAgentId } = useChatStore.getState();
-  const userId = useAuthStore.getState().user?.id ?? null;
-  const memberRole = members.find((m) => m.user_id === userId)?.role ?? null;
-
-  const availableAgents = agents.filter(
-    (a) =>
-      !a.archived_at &&
-      canAssignAgentToIssue(a, { userId, role: memberRole }).allowed,
-  );
-  const activeAgent =
-    availableAgents.find((a) => a.id === selectedAgentId) ??
-    availableAgents[0] ??
-    null;
-
   const q = query.toLowerCase();
-  const skills = rankSkillMatches(
-    (activeAgent?.skills ?? []).filter((skill) => skill.enabled !== false),
-    q,
-  )
+  const skills = rankSkillMatches(rawSkills, q)
+    .slice(0, MAX_ITEMS)
     .map((s) => ({ id: s.id, label: s.name, description: s.description ?? "" }));
   const commands: SlashCommandItem[] = firstWord
     ? CHAT_COMMANDS.filter((command) =>
@@ -367,8 +337,13 @@ function insertSlashSkill(
   window.getSelection()?.collapseToEnd();
 }
 
+/**
+ * The chat `/` picker. `getSkills` returns the enabled skills of the agent the
+ * composer talks to; the chat controller resolves that agent, so this menu
+ * never guesses it from the workspace's last selection.
+ */
 export function createSlashCommandSuggestion(
-  qc: QueryClient,
+  getSkills: () => AgentSkillSummary[],
   canRename = () => false,
   canFork = () => false,
   canUse: (command: DmClientCommand) => boolean = () => false,
@@ -395,7 +370,7 @@ export function createSlashCommandSuggestion(
       const firstWord = before.trim() === ""
         && position.depth === 1
         && position.parent.type.name === "paragraph";
-      return buildItems(qc, query, firstWord, canRename(), canFork(), canUse, canCompact(), canPreset());
+      return buildItems(getSkills(), query, firstWord, canRename(), canFork(), canUse, canCompact(), canPreset());
     },
     command: ({ editor, range, props }) => {
       if (isRegistryCommand(props) || props.id === "preset") {

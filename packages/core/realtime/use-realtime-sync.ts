@@ -507,7 +507,7 @@ export function applyChatSessionUpdatedToCache(
             pinned: payload.pinned ?? s.pinned,
             status: payload.status ?? s.status,
             ...(payload.compacting === undefined ? {} : { compacting: payload.compacting }),
-            updated_at: payload.updated_at ?? s.updated_at,
+            updated_at: payload.updated_at || s.updated_at,
             ...(payload.status === "archived"
               ? { unread_count: 0, has_unread: false }
               : {}),
@@ -1473,6 +1473,7 @@ export function useRealtimeSync(
               qc.invalidateQueries({ queryKey: issueKeys.timeline(issueId) });
               if (wsId) {
                 qc.invalidateQueries({ queryKey: issueKeys.detail(wsId, issueId) });
+                qc.invalidateQueries({ queryKey: ["issue-wakeup-summaries", wsId] });
               }
             });
           }
@@ -1629,7 +1630,12 @@ export function useRealtimeSync(
     // Personal; may belong to a workspace other than the open one.
     const unsubIssueUnreadChanged = ws.on("issue_unread:changed", (p) => {
       const { workspace_id } = p as IssueUnreadChangedPayload;
-      if (workspace_id) void refreshIssueUnread(qc, workspace_id);
+      if (workspace_id) {
+        void refreshIssueUnread(qc, workspace_id);
+        debouncedRefresh(`issue-wakeup-summaries:${workspace_id}`, () => {
+          qc.invalidateQueries({ queryKey: ["issue-wakeup-summaries", workspace_id] });
+        });
+      }
     });
 
     const unsubIssueAttachmentsChanged = ws.on("issue_attachments:changed", (p) => {
@@ -1815,10 +1821,18 @@ export function useRealtimeSync(
     });
 
     const unsubActivityCreated = ws.on("activity:created", (p) => {
-      const { issue_id } = p as ActivityCreatedPayload;
+      const { issue_id, entry } = p as ActivityCreatedPayload & { entry?: { action?: string } };
       if (issue_id) {
         invalidateTimeline(issue_id);
         refreshIssueGraph();
+      }
+      if (entry?.action?.startsWith("wakeup_")) {
+        const wsId = getCurrentWsId();
+        if (wsId) {
+          debouncedRefresh(`issue-wakeup-summaries:${wsId}`, () => {
+            qc.invalidateQueries({ queryKey: ["issue-wakeup-summaries", wsId] });
+          });
+        }
       }
     });
 

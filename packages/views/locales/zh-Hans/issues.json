@@ -759,7 +759,8 @@
     "filter_comments": "仅评论",
     "filter_activity": "系统动态",
     "quiet_run_single": "完成了静默运行（无评论）",
-    "quiet_runs_summary_other": "含 {{count}} 次静默运行"
+    "quiet_runs_summary_other": "含 {{count}} 次静默运行",
+    "load_failed": "无法加载动态。"
   },
   "activity": {
     "created": "创建了这个任务",
@@ -933,7 +934,7 @@
       "unresolve_failed": "重新打开失败"
     },
     "recipient_steer": "插话到当前运行",
-    "recipient_steer_desc": "{{name}} 会在当前步骤结束后读到，并继续完成原任务。仅支持文字。",
+    "recipient_steer_desc": "{{name}} 会在当前步骤结束后读到，并继续完成原任务。",
     "recipient_after_run": "本轮结束后开始",
     "recipient_after_run_desc": "不打断当前运行，结束后作为新一轮处理。",
     "recipient_restart": "停止并重新开始",
@@ -944,7 +945,6 @@
     "recipient_state_starting": "正在启动",
     "recipient_state_queued": "排队中",
     "recipient_count_other": "{{count}} 个智能体会收到",
-    "steer_attachment_notice": "插话只支持文字，带附件的消息会在本轮结束后处理。",
     "restart_send": "停止并发送",
     "restart_failed": "没能停止当前运行，消息还没有发送。",
     "reply_action": "回复",
@@ -985,7 +985,10 @@
       "find_action": "正文内查找",
       "locate_action": "定位到评论",
       "close_action": "关闭"
-    }
+    },
+    "sending": "发送中...",
+    "retry_send": "重试",
+    "discard_failed": "放弃"
   },
   "reply": {
     "recipients_changed": "回复目标已变更。重新发送前请先确认接收方。",
@@ -2455,5 +2458,15 @@
     "loading": "正在加载变更",
     "load_failed": "无法加载变更。",
     "no_changes": "文本没有变化。"
+  },
+  "undo": {
+    "action": "撤销",
+    "failed": "撤销失败",
+    "status_updated": "状态已更新",
+    "assignee_updated": "负责人已更新",
+    "priority_updated": "优先级已更新",
+    "project_updated": "项目已更新",
+    "issue_moved": "任务已移动",
+    "issue_updated": "任务已更新"
   }
 }

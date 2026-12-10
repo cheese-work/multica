@@ -707,7 +707,8 @@
     "filter_comments": "僅留言",
     "filter_activity": "系統動態",
     "quiet_run_single": "完成了靜默執行（無留言）",
-    "quiet_runs_summary_other": "含 {{count}} 次靜默執行"
+    "quiet_runs_summary_other": "含 {{count}} 次靜默執行",
+    "load_failed": "無法載入動態。"
   },
   "activity": {
     "created": "建立了這個任務",
@@ -878,7 +879,7 @@
       "unresolve_failed": "重新開啟失敗"
     },
     "recipient_steer": "插話到當前執行",
-    "recipient_steer_desc": "{{name}} 會在當前步驟結束後讀到，並繼續完成原任務。僅支援文字。",
+    "recipient_steer_desc": "{{name}} 會在當前步驟結束後讀到，並繼續完成原任務。",
     "recipient_after_run": "本輪結束後開始",
     "recipient_after_run_desc": "不打斷當前執行，結束後作為新一輪處理。",
     "recipient_restart": "停止並重新開始",
@@ -889,7 +890,6 @@
     "recipient_state_starting": "正在啟動",
     "recipient_state_queued": "排隊中",
     "recipient_count_other": "{{count}} 個 AI 代理會收到",
-    "steer_attachment_notice": "進行中的執行僅支援追加文字；附帶檔案的訊息會在執行結束後處理。",
     "restart_send": "停止併傳送",
     "restart_failed": "沒能停止當前執行，訊息還沒有傳送。",
     "reply_action": "回覆",
@@ -933,7 +933,10 @@
       "find_action": "內文搜尋",
       "locate_action": "定位到評論",
       "close_action": "關閉"
-    }
+    },
+    "sending": "傳送中...",
+    "retry_send": "重試",
+    "discard_failed": "捨棄"
   },
   "reply": {
     "recipients_changed": "回覆目標已變更。請重新確認收件者後再傳送。",
@@ -2455,5 +2458,15 @@
     "loading": "正在載入變更",
     "load_failed": "無法載入變更。",
     "no_changes": "文字沒有變化。"
+  },
+  "undo": {
+    "action": "復原",
+    "failed": "復原失敗",
+    "status_updated": "狀態已更新",
+    "assignee_updated": "負責人已更新",
+    "priority_updated": "優先順序已更新",
+    "project_updated": "專案已更新",
+    "issue_moved": "任務已移動",
+    "issue_updated": "任務已更新"
   }
 }

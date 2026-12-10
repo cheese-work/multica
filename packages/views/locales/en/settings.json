@@ -640,6 +640,14 @@
       "showShortcuts": {
         "label": "Show keyboard shortcuts",
         "description": "Open the list of shortcuts, with the current page's first."
+      },
+      "copyIssueLink": {
+        "label": "Copy issue link",
+        "description": "Copy the shareable link to the issue."
+      },
+      "copyIssueId": {
+        "label": "Copy issue ID",
+        "description": "Copy the issue identifier (e.g. MUL-123)."
       }
     },
     "fixed": {
@@ -683,6 +691,13 @@
         "list_clear": "Clear selection",
         "editor_leave": "Leave the field"
       }
+    },
+    "fixed_conflicts": {
+      "listMoveDown": "Move down (list)",
+      "listMoveUp": "Move up (list)",
+      "listSelect": "Select (list)",
+      "listPeek": "Preview (list)",
+      "collectionSearch": "Filter list"
     }
   },
   "chat": {

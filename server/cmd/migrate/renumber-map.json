@@ -686,5 +686,17 @@
   {
     "from": "785_project_folder_drop_workspace_name_idx",
     "to": "99zzzz44_project_folder_drop_workspace_name_idx"
+  },
+  {
+    "from": "786_issue_notify_cursor",
+    "to": "99zzzz45_issue_notify_cursor"
+  },
+  {
+    "from": "787_issue_notify_cursor_pending_idx",
+    "to": "99zzzz46_issue_notify_cursor_pending_idx"
+  },
+  {
+    "from": "788_issue_notify_cursor_workspace_idx",
+    "to": "99zzzz47_issue_notify_cursor_workspace_idx"
   }
 ]
