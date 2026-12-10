@@ -596,6 +596,10 @@ deleted_issue_run_taints AS (
 deleted_runtime_recovery_wakes AS (
     DELETE FROM runtime_recovery_wake WHERE workspace_id = $1
 ),
+-- CHE-12196 liveness reconcile counters: workspace-owned leaf, no FK.
+deleted_liveness_reconciles AS (
+    DELETE FROM liveness_reconcile WHERE workspace_id = $1
+),
 deleted_issue_checkpoints AS (
     DELETE FROM issue_checkpoint WHERE workspace_id = $1
 ),

@@ -501,6 +501,10 @@ type UpdateWorkspaceRequest struct {
 	// StepWatchdog patches settings.step_watchdog alone (CHE-11666):
 	// named fields overwrite, absent fields keep their saved value. Owner only.
 	StepWatchdog json.RawMessage `json:"step_watchdog"`
+	// LivenessReconciler patches settings.liveness_reconciler alone (CHE-12196):
+	// named fields (mode, orphan_minutes) overwrite, absent fields keep their
+	// saved value. Owner only.
+	LivenessReconciler json.RawMessage `json:"liveness_reconciler"`
 	// TimeWakeupSkip sets settings.time_wakeup_skip alone (CHE-5987): the
 	// object {"mode": off|warn|block}. Owner only.
 	TimeWakeupSkip json.RawMessage `json:"time_wakeup_skip"`
@@ -654,7 +658,7 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 	if refuseMachineCoveredWrite(w, r, actorType, req.Context != nil, workspaceContextAction) {
 		return
 	}
-	if refuseMachineCoveredWrite(w, r, actorType, req.CompactPrompt != nil || req.AutoCompact != nil || req.IdleStartedGuard != nil || req.StepWatchdog != nil || req.WakeupsPaused != nil || req.CommitAuthorApp != nil || req.LoadSmoothingCeilingEnabled != nil, settingsPatchAction) {
+	if refuseMachineCoveredWrite(w, r, actorType, req.CompactPrompt != nil || req.AutoCompact != nil || req.IdleStartedGuard != nil || req.StepWatchdog != nil || req.LivenessReconciler != nil || req.WakeupsPaused != nil || req.CommitAuthorApp != nil || req.LoadSmoothingCeilingEnabled != nil, settingsPatchAction) {
 		return
 	}
 	// Workspace configuration fields outside description and non-covered
@@ -768,7 +772,7 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 		}
 		// What depends on the stored settings (the pause guard, the PR merge
 		// switch) is decided under the workspace row lock in saveWorkspace.
-		if err := errors.Join(validateCompactConfig(req.Settings), validateAskGuardSetting(req.Settings), validateLongThreadSettings(req.Settings), validateAskLoopBackSetting(req.Settings), validateDecisionAskParkSetting(req.Settings), validateHeldSettingModeSetting(req.Settings), validateBlockedDispatchDedupSetting(req.Settings), validateAutoAdvanceAndMergedAutoCloseSettings(req.Settings), validateReviewFindingsCategorySetting(req.Settings), validateProviderHoldSetting(req.Settings), validateIncidentResponseSetting(req.Settings), validateGuardPolicySetting(req.Settings), validateAutopilotAssignGateSetting(req.Settings), validateAgentCannotDoSetting(req.Settings), h.validateCannotDoAgents(r.Context(), idUUID, req.Settings), validateCardLintSetting(req.Settings), validateCardThreadSetting(req.Settings), validateServerActionSetting(req.Settings), validateIntakeHoldSetting(req.Settings), validateQuickFirstSetting(req.Settings), validateDesignGuardSetting(req.Settings), validateCommitAuthorAppSetting(req.Settings), validateLoadSmoothingCeilingEnabledSetting(req.Settings), validateStepWatchdogSetting(req.Settings), ghstack.ValidateSetting(req.Settings), mergequeue.ValidateSetting(req.Settings), queueorder.ValidateSetting(req.Settings)); err != nil {
+		if err := errors.Join(validateCompactConfig(req.Settings), validateAskGuardSetting(req.Settings), validateLongThreadSettings(req.Settings), validateAskLoopBackSetting(req.Settings), validateDecisionAskParkSetting(req.Settings), validateHeldSettingModeSetting(req.Settings), validateBlockedDispatchDedupSetting(req.Settings), validateAutoAdvanceAndMergedAutoCloseSettings(req.Settings), validateReviewFindingsCategorySetting(req.Settings), validateProviderHoldSetting(req.Settings), validateIncidentResponseSetting(req.Settings), validateGuardPolicySetting(req.Settings), validateAutopilotAssignGateSetting(req.Settings), validateAgentCannotDoSetting(req.Settings), h.validateCannotDoAgents(r.Context(), idUUID, req.Settings), validateCardLintSetting(req.Settings), validateCardThreadSetting(req.Settings), validateServerActionSetting(req.Settings), validateIntakeHoldSetting(req.Settings), validateQuickFirstSetting(req.Settings), validateDesignGuardSetting(req.Settings), validateCommitAuthorAppSetting(req.Settings), validateLoadSmoothingCeilingEnabledSetting(req.Settings), validateStepWatchdogSetting(req.Settings), validateLivenessReconcilerSetting(req.Settings), ghstack.ValidateSetting(req.Settings), mergequeue.ValidateSetting(req.Settings), queueorder.ValidateSetting(req.Settings)); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -846,6 +850,16 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		params.StepWatchdog = req.StepWatchdog
+	}
+	if req.LivenessReconciler != nil {
+		if _, ok := h.requireWorkspaceRole(w, r, id, "workspace not found", "owner"); !ok {
+			return
+		}
+		if err := validateLivenessReconcilerPatch(req.LivenessReconciler); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		params.LivenessReconciler = req.LivenessReconciler
 	}
 	if req.TimeWakeupSkip != nil {
 		if _, ok := h.requireWorkspaceRole(w, r, id, "workspace not found", "owner"); !ok {
