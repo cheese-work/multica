@@ -6,9 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync"
 	"testing"
 
+	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/testutil"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 // CHE-12195: a reversible (process) ask routes to the leader agent and never
@@ -43,6 +46,28 @@ func delegationCount(t *testing.T, issueID string) int {
 	return dbfx.Count(t, `SELECT count(*) FROM decision_delegation WHERE issue_id = $1`, issueID)
 }
 
+// watchDelegations records every decision_delegation:created payload that names the issue.
+func watchDelegations(test *testing.T, issueID string) func() []map[string]any {
+	var mutex sync.Mutex
+	var seen []map[string]any
+	testHandler.Bus.Subscribe(protocol.EventDecisionDelegationCreated, func(event events.Event) {
+		raw, _ := json.Marshal(event.Payload)
+		var payload map[string]any
+		_ = json.Unmarshal(raw, &payload)
+		if payload["issue_id"] != issueID {
+			return
+		}
+		mutex.Lock()
+		seen = append(seen, payload)
+		mutex.Unlock()
+	})
+	return func() []map[string]any {
+		mutex.Lock()
+		defer mutex.Unlock()
+		return append([]map[string]any(nil), seen...)
+	}
+}
+
 func TestProcessAskRoutesToLeader(test *testing.T) {
 	fixture := newRequestCoreFixture(test, false)
 	leaderID := createHandlerTestAgent(test, "Process leader", []byte("[]"))
@@ -50,9 +75,14 @@ func TestProcessAskRoutesToLeader(test *testing.T) {
 	// block would refuse a reversible ask; route must win over it.
 	setReversibleAskGuard(test, "block")
 	setProcessRouting(test, "route", leaderID)
+	delegations := watchDelegations(test, fixture.issueID)
 
 	var routed decisionDelegationResponse
 	testutil.Call(test, testHandler.RequestDecision, fixture.classRequest("reversible")).Want(http.StatusOK).JSON(&routed)
+	// The event lets an open Decisions view refresh: the routed comment carries no decision id.
+	if sent := delegations(); len(sent) != 1 || sent[0]["delegation_id"] != uuidToString(routed.Delegation.ID) {
+		test.Fatalf("decision_delegation:created events = %+v, want exactly one for %s", sent, uuidToString(routed.Delegation.ID))
+	}
 	if routed.Routed != "leader" || routed.LeaderAgentID != leaderID || routed.Replayed {
 		test.Fatalf("routed = %+v", routed)
 	}
@@ -75,6 +105,9 @@ func TestProcessAskRoutesToLeader(test *testing.T) {
 	}
 	if n := delegationCount(test, fixture.issueID); n != 1 {
 		test.Fatalf("delegations after retry = %d, want 1", n)
+	}
+	if sent := delegations(); len(sent) != 1 {
+		test.Fatalf("a replay published an event: %+v", sent)
 	}
 	if n := dbfx.Count(test, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status IN ('queued','running','dispatched')`, fixture.issueID, leaderID); n != 1 {
 		test.Fatalf("leader runs after retry = %d, want 1", n)
@@ -134,6 +167,8 @@ func TestProcessAskRouteFailsClosedWhenTheLeaderCannotTakeIt(test *testing.T) {
 			dbfx.Exec(t, `UPDATE agent SET runtime_id = NULL WHERE id = $1`, leader)
 			setProcessRouting(t, "route", leader)
 		}},
+		{"leader id missing", func(t *testing.T, fixture requestCoreFixture) { setProcessRouting(t, "route", "") }},
+		{"leader id malformed", func(t *testing.T, fixture requestCoreFixture) { setProcessRouting(t, "route", "not-a-uuid") }},
 		{"leader unknown", func(t *testing.T, fixture requestCoreFixture) {
 			setProcessRouting(t, "route", "11111111-1111-4111-8111-111111111111")
 		}},
@@ -265,6 +300,35 @@ func TestDecisionDelegationsPageAndCount(test *testing.T) {
 	bad := httptest.NewRequest(http.MethodGet, "/api/decisions/delegated?limit=101", nil)
 	bad.Header.Set("X-User-ID", testUserID)
 	testutil.Call(test, testHandler.ListDecisionDelegations, withChatTestWorkspaceCtx(test, bad)).Want(http.StatusBadRequest)
+}
+
+// The cursor keeps the ordering key: rows in one second with different
+// fractional parts must each appear once when paged one at a time.
+func TestDecisionDelegationsPageKeepsFractionalSeconds(test *testing.T) {
+	fixture := newRequestCoreFixture(test, false)
+	leaderID := createHandlerTestAgent(test, "Process leader fraction", []byte("[]"))
+	dbfx.Cleanup(test, `DELETE FROM decision_delegation WHERE issue_id = $1`, fixture.issueID)
+	for index, stamp := range []string{"2026-12-01T00:00:00.900000Z", "2026-12-01T00:00:00.800000Z", "2026-12-01T00:00:00.700000Z"} {
+		dbfx.Exec(test, `INSERT INTO decision_delegation (id, workspace_id, issue_id, asking_agent_id, leader_agent_id, escalation_class, ask, fingerprint, comment_id, created_at)
+			VALUES (gen_random_uuid(), $1, $2, $3, $4, 'reversible', 'ask', $5, gen_random_uuid(), $6::timestamptz)`,
+			testWorkspaceID, fixture.issueID, fixture.agentID, leaderID, "frac-"+string(rune('a'+index)), stamp)
+	}
+	var seen []string
+	query := "?limit=1"
+	for guard := 0; guard < 500; guard++ {
+		page := listDelegatedPage(test, query)
+		if len(page) == 0 {
+			break
+		}
+		if page[0].IssueID == fixture.issueID {
+			seen = append(seen, page[0].CreatedAt)
+		}
+		query = "?limit=1&before=" + url.QueryEscape(page[0].CreatedAt) + "&before_id=" + page[0].ID
+	}
+	want := []string{"2026-12-01T00:00:00.9Z", "2026-12-01T00:00:00.8Z", "2026-12-01T00:00:00.7Z"}
+	if len(seen) != 3 || seen[0] != want[0] || seen[1] != want[1] || seen[2] != want[2] {
+		test.Fatalf("paged created_at = %v, want %v", seen, want)
+	}
 }
 
 func TestOpenDecisionCountsReportRecentDelegations(test *testing.T) {

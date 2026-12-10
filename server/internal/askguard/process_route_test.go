@@ -14,9 +14,10 @@ func TestProcessRouteFromSettings(t *testing.T) {
 		{"empty settings is off", ``, ProcessRoute{Mode: ProcessRouteOff}, false},
 		{"warn", `{"decision_process_routing":{"mode":"warn","leader_agent_id":"` + leader + `"}}`, ProcessRoute{Mode: ProcessRouteWarn, LeaderAgentID: leader}, false},
 		{"route", `{"decision_process_routing":{"mode":"route","leader_agent_id":"` + leader + `"}}`, ProcessRoute{Mode: ProcessRouteRoute, LeaderAgentID: leader}, false},
-		{"route without leader is an error", `{"decision_process_routing":{"mode":"route"}}`, ProcessRoute{}, true},
+		{"route without leader is an error that keeps mode route", `{"decision_process_routing":{"mode":"route"}}`, ProcessRoute{Mode: ProcessRouteRoute}, true},
 		{"unknown mode is an error", `{"decision_process_routing":{"mode":"block"}}`, ProcessRoute{}, true},
-		{"bad leader id is an error", `{"decision_process_routing":{"mode":"route","leader_agent_id":"nope"}}`, ProcessRoute{}, true},
+		{"bad leader id is an error that keeps mode route", `{"decision_process_routing":{"mode":"route","leader_agent_id":"nope"}}`, ProcessRoute{Mode: ProcessRouteRoute}, true},
+		{"warn with a bad leader id does not claim route", `{"decision_process_routing":{"mode":"warn","leader_agent_id":"nope"}}`, ProcessRoute{}, true},
 		{"not an object is an error", `{"decision_process_routing":"route"}`, ProcessRoute{}, true},
 		{"off needs no leader", `{"decision_process_routing":{"mode":"off"}}`, ProcessRoute{Mode: ProcessRouteOff}, false},
 	} {
@@ -25,7 +26,7 @@ func TestProcessRouteFromSettings(t *testing.T) {
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
 			}
-			if err == nil && got != tc.want {
+			if got != tc.want {
 				t.Fatalf("got %+v, want %+v", got, tc.want)
 			}
 		})
