@@ -1316,7 +1316,7 @@
     "runtime_profile_managed": "托管",
     "runtime_profile_inherit": "工作区默认",
     "idle_guard_label": "闲置议题守卫",
-    "idle_guard_hint": "已开始但没有运行和唤醒的议题，在 N 小时后被移动。Shadow 只记录日志。",
+    "idle_guard_hint": "已开始但没有运行和唤醒的议题，在 N 小时后被移动。若父议题的未完成子议题也没有进行中的运行、唤醒、待处理的 PR 检查或未决的决策请求，同样会被移动。Shadow 只记录日志。",
     "idle_guard_off": "关闭",
     "idle_guard_shadow": "Shadow",
     "idle_guard_act": "Act",

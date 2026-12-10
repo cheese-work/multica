@@ -1238,7 +1238,7 @@
     "runtime_profile_managed": "Managed",
     "runtime_profile_inherit": "Workspace default",
     "idle_guard_label": "Idle-issue guard",
-    "idle_guard_hint": "Moves started issues with no run and no wakeup after N hours. Shadow only logs.",
+    "idle_guard_hint": "Moves started issues with no run and no wakeup after N hours, including parents whose open sub-issues have no live run, wakeup, pending PR check or open decision. Shadow only logs.",
     "idle_guard_off": "Off",
     "idle_guard_shadow": "Shadow",
     "idle_guard_act": "Act",

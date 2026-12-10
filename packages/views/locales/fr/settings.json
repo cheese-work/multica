@@ -1328,7 +1328,7 @@
     "runtime_profile_managed": "Géré",
     "runtime_profile_inherit": "Valeur par défaut de l'espace de travail",
     "idle_guard_label": "Garde des tickets inactifs",
-    "idle_guard_hint": "Déplace les tickets démarrés sans exécution ni réveil après N heures. Shadow journalise seulement.",
+    "idle_guard_hint": "Déplace les tickets démarrés sans exécution ni réveil après N heures, y compris les parents dont les sous-tickets ouverts n'ont ni exécution active, ni réveil, ni vérification de PR en cours, ni décision ouverte. Shadow journalise seulement.",
     "idle_guard_off": "Désactivée",
     "idle_guard_shadow": "Shadow",
     "idle_guard_act": "Active",

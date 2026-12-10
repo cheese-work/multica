@@ -1319,7 +1319,7 @@
     "runtime_profile_managed": "受管",
     "runtime_profile_inherit": "工作區預設",
     "idle_guard_label": "閒置議題守衛",
-    "idle_guard_hint": "已開始但沒有執行和喚醒的議題，在 N 小時後被移動。Shadow 只記錄日誌。",
+    "idle_guard_hint": "已開始但沒有執行和喚醒的議題，在 N 小時後被移動。若父議題的未完成子議題也沒有進行中的執行、喚醒、待處理的 PR 檢查或未決的決策請求，同樣會被移動。Shadow 只記錄日誌。",
     "idle_guard_off": "關閉",
     "idle_guard_shadow": "Shadow",
     "idle_guard_act": "Act",

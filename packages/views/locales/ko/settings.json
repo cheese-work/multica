@@ -1316,7 +1316,7 @@
     "runtime_profile_managed": "관리형",
     "runtime_profile_inherit": "워크스페이스 기본값",
     "idle_guard_label": "유휴 이슈 가드",
-    "idle_guard_hint": "실행도 웨이크업도 없는 시작된 이슈를 N시간 후에 이동합니다. Shadow는 기록만 합니다.",
+    "idle_guard_hint": "실행도 웨이크업도 없는 시작된 이슈를 N시간 후에 이동합니다. 열린 하위 이슈에 활성 실행, 웨이크업, 대기 중인 PR 체크, 열린 결정 요청이 없는 상위 이슈도 포함됩니다. Shadow는 기록만 합니다.",
     "idle_guard_off": "꺼짐",
     "idle_guard_shadow": "Shadow",
     "idle_guard_act": "Act",

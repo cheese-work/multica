@@ -481,6 +481,18 @@ func (q *Queries) ListNotifyOnlyClearableAskGuardEvents(ctx context.Context, arg
 	return items, nil
 }
 
+const serveAskGuardEventByOpenCard = `-- name: ServeAskGuardEventByOpenCard :exec
+UPDATE ask_guard_event SET cleared_at = clock_timestamp()
+WHERE id = $1 AND cleared_at IS NULL
+`
+
+// An open card of the same person, class and scope already serves the event:
+// clear it without naming a clearing request, which stays free for its own event.
+func (q *Queries) ServeAskGuardEventByOpenCard(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, serveAskGuardEventByOpenCard, id)
+	return err
+}
+
 const serveAskGuardEventsForRequest = `-- name: ServeAskGuardEventsForRequest :exec
 UPDATE ask_guard_event SET cleared_at = clock_timestamp()
 WHERE workspace_id = $1 AND issue_id = $2 AND member_id = $3

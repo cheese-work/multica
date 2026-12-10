@@ -49,6 +49,10 @@ type Config struct {
 	ReservedChatSlots  int
 	MemoryBudget       int64
 	RDefault           int64
+	ServiceHandler     func(string, ServiceRequestPayload) ServiceResponsePayload
+	// StartServices starts profile-owned services while the profile lock is held.
+	// Its stop function must wait for the services to finish.
+	StartServices func(context.Context) (func(), error)
 }
 
 type WorkerInfo struct {
@@ -200,6 +204,16 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		return err
 	}
 	defer lockFile.Close()
+	if s.cfg.StartServices != nil {
+		stop, err := s.cfg.StartServices(ctx)
+		if err != nil {
+			return fmt.Errorf("start supervisor services: %w", err)
+		}
+		if stop == nil {
+			return errors.New("start supervisor services: missing stop function")
+		}
+		defer stop()
+	}
 
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", s.cfg.HealthPort))
 	if err != nil {
@@ -516,7 +530,7 @@ func (s *Supervisor) startSessionReader(sess *workerSession) {
 					_ = sess.sendEnvelope(MsgServiceResponse, epoch, resp)
 					continue
 				}
-				resp := s.budget.HandleServiceRequest(sess.genID, req)
+				resp := s.handleServiceRequest(sess.genID, req)
 				_ = sess.sendEnvelope(MsgServiceResponse, epoch, resp)
 				continue
 			}
@@ -563,11 +577,21 @@ func (s *Supervisor) ServeWorkerBudget(ctx context.Context, genID string, epoch 
 			_ = sess.sendEnvelope(MsgServiceResponse, epoch, ServiceResponsePayload{Error: uerr.Error()})
 			continue
 		}
-		resp := s.budget.HandleServiceRequest(genID, req)
+		resp := s.handleServiceRequest(genID, req)
 		if werr := sess.sendEnvelope(MsgServiceResponse, epoch, resp); werr != nil {
 			return werr
 		}
 	}
+}
+
+func (s *Supervisor) handleServiceRequest(genID string, req ServiceRequestPayload) ServiceResponsePayload {
+	if (req.Op == ServiceOpEnqueueReport || req.Op == ServiceOpEnvironment) && s.cfg.ServiceHandler != nil {
+		return s.cfg.ServiceHandler(genID, req)
+	}
+	if s.budget == nil {
+		return ServiceResponsePayload{RequestID: req.RequestID, Error: "service unavailable"}
+	}
+	return s.budget.HandleServiceRequest(genID, req)
 }
 
 func (s *Supervisor) readControlReply(ctx context.Context, sess *workerSession, timeout time.Duration) (Envelope, error) {
