@@ -48,7 +48,7 @@ MULTICA_PUBLIC_URL=https://api.multica.example.com
 | `LOG_LEVEL` | 应用默认 | 日志级别 |
 | `MULTICA_SHUTDOWN_HOLD_DURATION` | `0` | 收到终止信号后，开始优雅退出前等待多久 |
 | `MULTICA_RUNTIME_RECONNECT_GRACE` | `3h` | 运行时离线后可重新连接且不终止在途运行的宽限时间；低于 `150s` 时按 `150s` 处理 |
-| `MULTICA_REVIEW_GUARD_AGENT_IDS` | 空（关闭守卫） | 以逗号分隔的评审者智能体 ID。该智能体已针对 PR 的 head 发布 PASS、FAIL、BLOCKED 或 NOT-RUN，且 Issue 恰有一个打开的关联 PR 时，评审运行会以原因 `review_head_answered` 跳过；head 变化后会重新运行。评审结论是一行 `Verdict: PASS/FAIL/CHANGES REQUESTED/BLOCKED/NOT-RUN`（或以 `BLOCKED`、`NOT-RUN` 开头的一行），并带有写明 head SHA 的 `Candidate:` 或 `Head:` 行。跳过的运行会在运行列表中显示为已取消。定时检查不受影响 |
+| `MULTICA_REVIEW_GUARD_AGENT_IDS` | 空（关闭守卫） | 以逗号分隔的评审者智能体 ID。该智能体已针对 PR 的 head 发布 PASS、FAIL、BLOCKED 或 NOT-RUN，且 Issue 恰有一个打开的关联 PR 时，评审运行会以原因 `review_head_answered` 跳过；head 变化后会重新运行；重新请求评审时也会重新运行：其后又有一次移入 Issue 当前状态的评审结论不再计入。评审结论是一行 `Verdict: PASS/FAIL/CHANGES REQUESTED/BLOCKED/NOT-RUN`（或以 `BLOCKED`、`NOT-RUN` 开头的一行），并带有写明 head SHA 的 `Candidate:` 或 `Head:` 行。跳过的运行会在运行列表中显示为已取消。定时检查不受影响 |
 | `MULTICA_TASK_ASSERTION_SIGNING_KEY` | 空（关闭） | `<kid>:<base64 编码的 Ed25519 种子>`。设置后，任务 claim 响应还会返回 `doop_task_assertion`：一份带签名、有效期 24 小时的任务身份（任务、智能体、Issue、项目、运行时提供方、claim 时的模型），由 doop 用对应公钥验证。未设置：无该字段，claim 不变。格式错误的值只记录一次日志且不签发任何内容，claim 仍会成功。不会存储任何内容 |
 | `FF_LOCAL_SEARCH_INDEX` | `on` | Web 和 Desktop 为每个工作区维护本地搜索索引；设为 `off` 可切回由服务端搜索 |
 | `FF_DASHBOARD_HISTORY_365D` | `on` | 在数据统计页开启 365 天时间范围；如果整年统计查询对数据库压力过大可设为 `off` |
