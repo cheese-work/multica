@@ -165,6 +165,8 @@ Les deux garde-fous échouent par défaut : une valeur illisible compte comme un
 
 Le serveur refuse le verdict d'un relecteur avec `400` et l'un de trois codes : `review_verdict_findings_required` (un verdict de modifications demande un constat P0 ou P1), `review_finding_category_required` (chaque constat demande une catégorie) et `review_round_new_blocker` (dès le tour 2, un nouveau P0 ou P1 demande `@revision`). Le refus donne la forme CLI dans `error` et dans `cli_form` : `--finding "P1@<category>:<summary>"`, ou `--finding "P1@<category>@revision:<summary>"` pour `review_round_new_blocker`. Si votre CLI est plus ancienne que `0.10.0-20261125-1520`, `review_round_new_blocker` l'indique aussi et ajoute `client_version`, `min_client_version` et `client_outdated` ; mettez à jour la CLI multica. Une version de CLI que le serveur ne sait pas comparer (`dev`, absente) n'est jamais signalée comme obsolète.
 
+Sur une étape `reviewer`, un verdict PASS est aussi refusé avec `409` si l'exécution du relecteur n'est pas indépendante de chaque auteur du ticket. Les labs viennent des mêmes valeurs que le routage des relecteurs : le réglage `review_independence`, sinon la règle de lab intégrée. Les codes sont `design_author_unknown`, `design_author_lab_unknown` (un auteur n'a pas de lab), `design_verdict_self_review`, `design_reviewer_lab_unknown` et `design_verdict_same_lab`. Un PASS refusé n'enregistre aucun verdict et laisse le ticket à son étape.
+
 ## Guides associés
 
 - [Projets](/projects) — regrouper les tâches qui suivent un workflow.
