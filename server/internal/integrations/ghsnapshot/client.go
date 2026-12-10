@@ -62,6 +62,10 @@ type RateLimitError struct {
 	// Primary is true when X-RateLimit-Remaining reached 0 (core bucket
 	// exhausted until X-RateLimit-Reset), rather than a secondary burst limit.
 	Primary bool
+	// Shed is true when this client refused the read locally because the
+	// installation is below its write-headroom floor (quota.go). GitHub was
+	// not called; priority reads still run (WithEssential).
+	Shed bool
 	// Header is the throttling response's headers, unclamped. Nil when the
 	// error was not built from a response.
 	Header http.Header
@@ -331,7 +335,7 @@ func (client *Client) restGetShared(ctx context.Context, installationID int64, p
 	if _, hit := client.quota.cached(key); !hit && !isEssential(ctx) {
 		if wait, shed := client.shouldShed(installationID); shed {
 			client.quota.counter(class).shed.Add(1)
-			return nil, nil, &RateLimitError{RetryAfter: wait, Primary: true}
+			return nil, nil, &RateLimitError{RetryAfter: wait, Shed: true}
 		}
 	}
 	for attempt := 0; ; attempt++ {
