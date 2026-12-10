@@ -88,6 +88,9 @@ func TestGraphQLShedsReadsBelowFloorButNeverMutationsOrEssential(t *testing.T) {
 	if err := gqlCall(c, context.Background(), "mutation { x }"); err != nil {
 		t.Fatalf("mutation below floor: %v, want it sent (writes are never shed)", err)
 	}
+	// The mutation's response restored the bucket to 5000: drop it again so
+	// only the essential exemption can let the read through.
+	c.recordGraphQLRate(1, 100, 5000, time.Now().Add(time.Hour))
 	if err := gqlCall(c, WithEssential(context.Background()), "query { x }"); err != nil {
 		t.Fatalf("essential read below floor: %v, want it sent", err)
 	}
@@ -138,7 +141,7 @@ func TestAdmitBrokerTokenShedsReadsBelowFloorOnEitherBucket(t *testing.T) {
 			var g, p int32
 			srv := graphqlServer(t, &g, &p, tc.gql, tc.core, gqlOK)
 			c := newTestClient(t, srv.URL)
-			err := c.AdmitBrokerToken(context.Background(), 1, false)
+			err := c.AdmitBrokerToken(context.Background(), 1, BrokerTokenRead)
 			var rl *RateLimitError
 			if shed := errors.As(err, &rl) && rl.Shed; shed != tc.wantShed {
 				t.Fatalf("read token: err = %v, want shed=%v", err, tc.wantShed)
@@ -148,7 +151,7 @@ func TestAdmitBrokerTokenShedsReadsBelowFloorOnEitherBucket(t *testing.T) {
 				t.Fatalf("read-token stats = %+v", s)
 			}
 			// A write token is issued whatever the quota.
-			if err := c.AdmitBrokerToken(context.Background(), 1, true); err != nil {
+			if err := c.AdmitBrokerToken(context.Background(), 1, BrokerTokenWrite); err != nil {
 				t.Fatalf("write token: %v, want it never shed", err)
 			}
 			if w := callerStat(c, BrokerWriteClass); w.Network != 1 || w.Shed != 0 {
@@ -164,7 +167,7 @@ func TestAdmitBrokerTokenProbesOnlyWhenTheReadingIsStale(t *testing.T) {
 	c := newTestClient(t, srv.URL)
 	ctx := context.Background()
 	for i := 0; i < 3; i++ {
-		if err := c.AdmitBrokerToken(ctx, 1, false); err != nil {
+		if err := c.AdmitBrokerToken(ctx, 1, BrokerTokenRead); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -173,7 +176,7 @@ func TestAdmitBrokerTokenProbesOnlyWhenTheReadingIsStale(t *testing.T) {
 	}
 	now := time.Now().Add(time.Minute)
 	c.now = func() time.Time { return now }
-	if err := c.AdmitBrokerToken(ctx, 1, false); err != nil {
+	if err := c.AdmitBrokerToken(ctx, 1, BrokerTokenRead); err != nil {
 		t.Fatal(err)
 	}
 	if got := atomic.LoadInt32(&p); got != 2 {
@@ -183,7 +186,66 @@ func TestAdmitBrokerTokenProbesOnlyWhenTheReadingIsStale(t *testing.T) {
 
 func TestAdmitBrokerTokenOnDisabledClientAdmits(t *testing.T) {
 	var c *Client
-	if err := c.AdmitBrokerToken(context.Background(), 1, false); err != nil {
+	if err := c.AdmitBrokerToken(context.Background(), 1, BrokerTokenRead); err != nil {
 		t.Fatalf("nil client: %v, want nil", err)
+	}
+}
+
+func TestAdmitBrokerTokenNeverShedsIdentityProbe(t *testing.T) {
+	var g, p int32
+	srv := graphqlServer(t, &g, &p, 5000, 5000, gqlOK)
+	c := newTestClient(t, srv.URL)
+	c.recordRate(1, 10, 5600, time.Now().Add(time.Hour))
+	c.recordGraphQLRate(1, 10, 5000, time.Now().Add(time.Hour))
+	if err := c.AdmitBrokerToken(context.Background(), 1, BrokerTokenIdentity); err != nil {
+		t.Fatalf("identity probe below floor: %v, want it admitted (the run's broker needs it)", err)
+	}
+	if s := callerStat(c, BrokerIdentityClass); s.Network != 1 || s.Shed != 0 {
+		t.Fatalf("identity stats = %+v", s)
+	}
+}
+
+// A cold cache must not let followers admit while the first probe is still
+// reading the quota: every simultaneous admission waits for the one probe.
+func TestAdmitBrokerTokenFollowersAwaitTheInFlightProbe(t *testing.T) {
+	release := make(chan struct{})
+	var probes int32
+	reset := itoa(time.Now().Add(30 * time.Minute).Unix())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"token":"t","expires_at":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"}`))
+		case r.URL.Path == "/rate_limit":
+			atomic.AddInt32(&probes, 1)
+			<-release
+			_, _ = w.Write([]byte(`{"resources":{"core":{"limit":5600,"remaining":50,"reset":` + reset + `},"graphql":{"limit":5000,"remaining":5000,"reset":` + reset + `}}}`))
+		}
+	}))
+	defer srv.Close()
+	c := newTestClient(t, srv.URL)
+	if _, err := c.installationToken(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	const n = 6
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		go func() { errs <- c.AdmitBrokerToken(context.Background(), 1, BrokerTokenRead) }()
+	}
+	time.Sleep(200 * time.Millisecond) // every admission is now waiting on the probe
+	select {
+	case err := <-errs:
+		t.Fatalf("an admission returned (%v) before the probe finished", err)
+	default:
+	}
+	close(release)
+	for i := 0; i < n; i++ {
+		var rl *RateLimitError
+		if err := <-errs; !errors.As(err, &rl) || !rl.Shed {
+			t.Fatalf("admission %d: %v, want shed (core quota is 50)", i, err)
+		}
+	}
+	if got := atomic.LoadInt32(&probes); got != 1 {
+		t.Fatalf("probes = %d, want 1", got)
 	}
 }

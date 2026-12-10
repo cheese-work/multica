@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -148,4 +149,22 @@ func TestServerTokenSourceConcurrentLaunchPathAndMint(t *testing.T) {
 	}()
 	close(start)
 	wg.Wait()
+}
+
+// The server answers 429 + Retry-After while the shared GitHub quota is below
+// the floor. The token source must hand the broker a throttle with that wait,
+// not a generic mint failure.
+func TestServerTokenSourceCarriesQuotaThrottleRetryAfter(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "75")
+		http.Error(w, "GitHub App quota is below the write-headroom floor", http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	source := &serverTokenSource{client: &Client{baseURL: server.URL, client: server.Client()}, daemonToken: "daemon-token", taskID: "task",
+		launchPath: "/runs/task/worktree", daemonSandbox: protocol.DaemonSandboxState{Mode: "on", Isolated: true, Broker: "ready"}}
+	_, _, _, err := source.Mint(context.Background(), 42, map[string]string{"contents": "read"})
+	var throttled *broker.ThrottledError
+	if !errors.As(err, &throttled) || throttled.RetryAfter != 75*time.Second {
+		t.Fatalf("Mint error = %v, want a *broker.ThrottledError with RetryAfter 75s", err)
+	}
 }

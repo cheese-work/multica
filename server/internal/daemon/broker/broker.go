@@ -522,6 +522,30 @@ func (b *Broker) mintWith(ctx context.Context, perms map[string]string) (grant, 
 	return b.mintFor(ctx, id, perms)
 }
 
+// ThrottledError is a token source's refusal because the shared GitHub quota is
+// below the write-headroom floor. RetryAfter is how long the source asked to
+// wait; zero when it gave no time.
+type ThrottledError struct {
+	RetryAfter time.Duration
+	Message    string
+}
+
+func (e *ThrottledError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	return "GitHub quota is below the write-headroom floor; retry later"
+}
+
+// writeMintError answers a failed token mint, passing a throttle's Retry-After on.
+func writeMintError(w http.ResponseWriter, err error, status int) {
+	var throttled *ThrottledError
+	if errors.As(err, &throttled) && throttled.RetryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(throttled.RetryAfter.Seconds()+0.999)))
+	}
+	http.Error(w, err.Error(), status)
+}
+
 func (b *Broker) mintFor(ctx context.Context, repoID int64, perms map[string]string) (grant, int, error) {
 	if b.tokens == nil {
 		return grant{}, http.StatusNotImplemented, errors.New("this run has no GitHub access")
@@ -530,6 +554,10 @@ func (b *Broker) mintFor(ctx context.Context, repoID int64, perms map[string]str
 	defer cancel()
 	g, err := b.tokens.mint(ctx, repoID, perms)
 	if err != nil {
+		var throttled *ThrottledError
+		if errors.As(err, &throttled) {
+			return grant{}, http.StatusTooManyRequests, err
+		}
 		return grant{}, http.StatusBadGateway, err
 	}
 	g.repoID = repoID

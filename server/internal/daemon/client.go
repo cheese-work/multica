@@ -30,6 +30,9 @@ type requestError struct {
 	Path       string
 	StatusCode int
 	Body       string
+	// RetryAfter is the response's Retry-After header, kept so a throttle
+	// reaches the caller that has to wait.
+	RetryAfter string
 }
 
 func (e *requestError) Error() string {
@@ -1710,7 +1713,7 @@ func (c *Client) postJSONWithToken(ctx context.Context, path, token string, reqB
 
 	if resp.StatusCode >= 400 {
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return &requestError{Method: http.MethodPost, Path: path, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(data))}
+		return &requestError{Method: http.MethodPost, Path: path, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(data)), RetryAfter: resp.Header.Get("Retry-After")}
 	}
 	if respBody == nil {
 		io.Copy(io.Discard, resp.Body)
