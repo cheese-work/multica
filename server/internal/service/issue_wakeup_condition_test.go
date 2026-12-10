@@ -693,23 +693,38 @@ func TestWakeupConditionPullRequestChecksFireWhenTheSuiteGrows(t *testing.T) {
 	}
 	checks(1)
 
+	runtime := testutil.Raw("(SELECT runtime_id FROM agent WHERE id='" + agent + "')")
+	sourceTask := func() pgtype.UUID {
+		return parseTestUUID(t, f.Task(t, agent, testutil.Cols{"issue_id": issue, "status": "running", "runtime_id": runtime}))
+	}
 	in := WakeupInput{AgentID: agent, Kind: "event", Instruction: "Look at CI",
 		Condition: condition(t, map[string]any{"type": "pull_request", "event": "checks_finished"})}
-	w := wakeCreate(t, f, s, issue, in)
+	w, err := s.Create(context.Background(), issue, parseTestUUID(t, f.UserID), sourceTask(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
 	wakeTick(t, f, s, w.ID)
 	if n := wakeRuns(t, f, w.ID); n != 1 {
 		t.Fatalf("checks finished on current head started %d runs, want 1", n)
 	}
-	// Re-arming on the same head baselines the already-seen 1-check SUCCESS.
-	w = wakeCreate(t, f, s, issue, in)
+	// Mark the first run finished and move PR through a PENDING check phase so
+	// the agent's repeat registration retains the 1-check SUCCESS baseline:
+	// returning to 1 check is ignored, while growing to 3 fires.
+	f.Exec(t, "UPDATE agent_task_queue SET status='completed',completed_at=now() WHERE context->>'wakeup_id'=$1", util.UUIDToString(w.ID))
+	f.Exec(t, "UPDATE github_pull_request SET checks_rollup_state='PENDING' WHERE id=$1", pr)
+	w, err = s.Create(context.Background(), issue, parseTestUUID(t, f.UserID), sourceTask(), in)
+	if err != nil {
+		t.Fatalf("repeat create during pending: %v", err)
+	}
+	f.Exec(t, "UPDATE github_pull_request SET checks_rollup_state='SUCCESS' WHERE id=$1", pr)
 	checks(1)
-	if wakeTick(t, f, s, w.ID); wakeRuns(t, f, w.ID) != 1 {
+	if wakeTick(t, f, s, w.ID); wakeRuns(t, f, w.ID) != 0 {
 		t.Fatal("an unchanged result woke the agent again")
 	}
 	checks(3)
 	got := wakeTick(t, f, s, w.ID)
-	if n := wakeRuns(t, f, w.ID); n != 2 {
-		t.Fatalf("checks that finished after re-registration started %d runs, want 2", n)
+	if n := wakeRuns(t, f, w.ID); n != 1 {
+		t.Fatalf("checks that finished after registration started %d runs, want 1", n)
 	}
 	task, err := f.q.GetAgentTask(context.Background(), got.LastTaskID)
 	if err != nil {
@@ -720,8 +735,9 @@ func TestWakeupConditionPullRequestChecksFireWhenTheSuiteGrows(t *testing.T) {
 	}
 }
 
-// A failed rollup does not wait for the remaining checks, so a check that
-// joins a failed head is still running: it is not a new finished result.
+// A failed rollup does not wait for the remaining checks in finishedChecksKey,
+// and while any non-verdict check is queued the failure hold (CHE-5422 S2) keeps
+// the rule quiet; neither lets a check joining a failed head start a run.
 func TestWakeupConditionPullRequestChecksIgnoreChecksJoiningAFailedHead(t *testing.T) {
 	f, s, issue, agent := conditionFixture(t)
 	s.Tasks.PRSnapshotsEnabled = true
@@ -736,19 +752,30 @@ func TestWakeupConditionPullRequestChecksIgnoreChecksJoiningAFailedHead(t *testi
 	f.Cleanup(t, "DELETE FROM github_pull_request_check_run WHERE pr_id=$1", pr)
 	f.Exec(t, "INSERT INTO issue_pull_request(issue_id,pull_request_id) VALUES($1,$2)", issue, pr)
 	f.Exec(t, `INSERT INTO github_pull_request_check_run(pr_id,head_sha,ordinal,name,status,conclusion)
-		VALUES($1,'head',0,'lint','completed','failure'),($1,'head',1,'build','queued',NULL)`, pr)
+		VALUES($1,'head',0,'lint','completed','failure')`, pr)
 
+	runtime := testutil.Raw("(SELECT runtime_id FROM agent WHERE id='" + agent + "')")
+	sourceTask := func() pgtype.UUID {
+		return parseTestUUID(t, f.Task(t, agent, testutil.Cols{"issue_id": issue, "status": "running", "runtime_id": runtime}))
+	}
 	in := WakeupInput{AgentID: agent, Kind: "event", Instruction: "Look at CI",
 		Condition: condition(t, map[string]any{"type": "pull_request", "event": "checks_finished"})}
-	w := wakeCreate(t, f, s, issue, in)
+	w, err := s.Create(context.Background(), issue, parseTestUUID(t, f.UserID), sourceTask(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
 	wakeTick(t, f, s, w.ID)
 	if n := wakeRuns(t, f, w.ID); n != 1 {
 		t.Fatalf("failed checks on current head started %d runs, want 1", n)
 	}
-	w = wakeCreate(t, f, s, issue, in)
+	f.Exec(t, "UPDATE agent_task_queue SET status='completed',completed_at=now() WHERE context->>'wakeup_id'=$1", util.UUIDToString(w.ID))
+	w, err = s.Create(context.Background(), issue, parseTestUUID(t, f.UserID), sourceTask(), in)
+	if err != nil {
+		t.Fatalf("repeat create after failure: %v", err)
+	}
 	f.Exec(t, `INSERT INTO github_pull_request_check_run(pr_id,head_sha,ordinal,name,status,conclusion)
-		VALUES($1,'head',2,'e2e','queued',NULL)`, pr)
-	if wakeTick(t, f, s, w.ID); wakeRuns(t, f, w.ID) != 1 {
+		VALUES($1,'head',1,'build','queued',NULL),($1,'head',2,'e2e','queued',NULL)`, pr)
+	if wakeTick(t, f, s, w.ID); wakeRuns(t, f, w.ID) != 0 {
 		t.Fatal("a check that joined a failed head woke the agent before it finished")
 	}
 }
