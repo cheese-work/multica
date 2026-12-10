@@ -104,3 +104,66 @@ func TestRouterHoldsAuthorStep_DecisionResume(t *testing.T) {
 		t.Error("a non-Router assignee resumes normally")
 	}
 }
+
+// parkedRouterIssue parks an in_progress issue assigned to the Router and
+// returns it parked, ready for the answer's unpark.
+func (c authorCase) parkedRouterIssue(t *testing.T) (string, db.Issue) {
+	t.Helper()
+	issueID := c.issue(t)
+	dbfx.Exec(t, `UPDATE issue SET status = 'in_progress', assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, issueID, c.person)
+	issue, err := testHandler.Queries.GetIssue(context.Background(), parseUUID(issueID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parked, _, err := parkIssueForDecision(context.Background(), testHandler.Queries, issue)
+	if err != nil || parked.Status == "in_progress" {
+		t.Fatalf("park: status %q, err %v", parked.Status, err)
+	}
+	dbfx.Exec(t, `UPDATE issue SET assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, issueID, c.person)
+	parked, err = testHandler.Queries.GetIssue(context.Background(), parseUUID(issueID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return issueID, parked
+}
+
+// End to end: the answer resumes a Router-assigned parked issue onto the
+// resolved author, never back onto the Router.
+func TestRouterDecisionResume_AssignsResolvedAuthor(t *testing.T) {
+	c := newAuthorCase(t)
+	c.route(t, c.authorID)
+	c.setRouter(t, c.person)
+	issueID, parked := c.parkedRouterIssue(t)
+
+	back, _, err := unparkIssueAfterDecision(context.Background(), testHandler.Queries, parked, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.Status != "in_progress" || uuidToString(back.AssigneeID) != c.authorID {
+		t.Fatalf("resume = (%s, %s), want in_progress for the author %s", back.Status, uuidToString(back.AssigneeID), c.authorID)
+	}
+	if status, _, id := issueStatusAndAssignee(t, issueID); status != "in_progress" || id != c.authorID {
+		t.Fatalf("stored = (%s, %s), want in_progress for %s", status, id, c.authorID)
+	}
+}
+
+// When no author resolves, the resume is refused visibly: the issue keeps its
+// status and a system comment says why.
+func TestRouterDecisionResume_RefusesVisiblyWithoutAuthor(t *testing.T) {
+	c := newAuthorCase(t)
+	c.setRouter(t, c.person)
+	issueID, parked := c.parkedRouterIssue(t)
+
+	back, _, err := unparkIssueAfterDecision(context.Background(), testHandler.Queries, parked, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.Status == "in_progress" {
+		t.Fatalf("status = in_progress: the Router would implement")
+	}
+	var n int
+	dbfx.QueryRow(t, `SELECT count(*) FROM comment WHERE issue_id = $1 AND type = 'system' AND content LIKE '%resume to%refused%'`, issueID).Scan(&n)
+	if n != 1 {
+		t.Fatalf("refusal comments = %d, want 1", n)
+	}
+}

@@ -47,24 +47,79 @@ func probeLivePR(ctx context.Context, client *http.Client, token, apiBase string
 		return live, fmt.Errorf("get check runs: %w", err)
 	}
 	live.ChecksOK, live.Checks = true, ""
+	fail := func(why string) {
+		if live.ChecksOK {
+			live.ChecksOK, live.Checks = false, why
+		}
+	}
+	green := map[string]bool{} // contexts that passed: check-run names and status contexts
 	switch {
 	case runs.TotalCount > len(runs.CheckRuns):
-		live.ChecksOK, live.Checks = false, "more check runs than one page; cannot verify"
+		fail("more check runs than one page; cannot verify")
 	case len(runs.CheckRuns) == 0:
-		live.ChecksOK, live.Checks = false, "no check runs on the head"
+		fail("no check runs on the head")
 	}
 	for _, run := range runs.CheckRuns {
 		if run.Status != "completed" {
-			live.ChecksOK, live.Checks = false, run.Name+" is "+run.Status
-			break
+			fail(run.Name + " is " + run.Status)
+			continue
 		}
 		switch run.Conclusion {
 		case "success", "neutral", "skipped":
+			green[run.Name] = true
 		default:
-			live.ChecksOK, live.Checks = false, run.Name+" is "+run.Conclusion
+			fail(run.Name + " is " + run.Conclusion)
 		}
-		if !live.ChecksOK {
-			break
+	}
+	// Commit statuses (legacy contexts) are a separate list from check runs: a
+	// passing check run does not make a failing or pending status green.
+	var combined struct {
+		State      string `json:"state"`
+		TotalCount int    `json:"total_count"`
+		Statuses   []struct {
+			Context string `json:"context"`
+			State   string `json:"state"`
+		} `json:"statuses"`
+	}
+	if err := ghDoJSON(ctx, client, token, http.MethodGet, fmt.Sprintf("%s/commits/%s/status?per_page=100", repoPath, live.HeadSHA), nil, &combined); err != nil {
+		return live, fmt.Errorf("get commit status: %w", err)
+	}
+	if combined.TotalCount > len(combined.Statuses) {
+		fail("more commit statuses than one page; cannot verify")
+	}
+	if combined.TotalCount > 0 && combined.State != "success" {
+		fail("commit status is " + combined.State)
+	}
+	for _, status := range combined.Statuses {
+		if status.State == "success" {
+			green[status.Context] = true
+		}
+	}
+	// Required contexts come from branch protection. A required context with no
+	// passing check run or status is missing, whatever else is green. 404 means
+	// the base branch has no required checks; any other read failure fails closed.
+	if base := details.Base.Ref; base != "" {
+		var required struct {
+			Contexts []string `json:"contexts"`
+			Checks   []struct {
+				Context string `json:"context"`
+			} `json:"checks"`
+		}
+		err := ghDoJSON(ctx, client, token, http.MethodGet, fmt.Sprintf("%s/branches/%s/protection/required_status_checks", repoPath, url.PathEscape(base)), nil, &required)
+		switch {
+		case err == nil:
+			names := append([]string{}, required.Contexts...)
+			for _, check := range required.Checks {
+				names = append(names, check.Context)
+			}
+			for _, name := range names {
+				if !green[name] {
+					fail("required check " + name + " has no passing result")
+				}
+			}
+		case strings.Contains(err.Error(), "status 404"):
+		default:
+			return live, fmt.Errorf("get required checks: %w", err)
 		}
 	}
 	return live, nil

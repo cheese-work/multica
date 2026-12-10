@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
+	"github.com/multica-ai/multica/server/pkg/dbid"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -145,13 +146,33 @@ func unparkIssueAfterDecision(ctx context.Context, queries *db.Queries, issue db
 				return previous, nil, err
 			}
 		}
+		var engineer pgtype.UUID // set when the Router must give way to a resolved author
 		if target != issue.Status && issue.AssigneeType.String == issueworkflow.HandlerAgent && routerHoldsAuthorStep(ctx, queries, issue, target) {
-			// The Router routes, it does not implement (CHE-12075): a resume must
-			// not hand an author step straight back to it. The issue stays on its
-			// routing step; the Router's own status write resolves the author.
-			target = issue.Status
+			// The Router routes, it does not implement (CHE-12075): resolve the
+			// eligible author and hand the step to it; when none resolves the
+			// move is refused visibly and the issue keeps its routing status.
+			humans, herr := authorHumans(ctx, queries, issue.WorkspaceID, subjectOf(issue))
+			if herr == nil && humans.AuthorID.Valid && !routerAgentSet(ctx, queries, issue.WorkspaceID)(humans.AuthorID) {
+				engineer = humans.AuthorID
+			} else {
+				if _, cerr := queries.CreateComment(ctx, db.CreateCommentParams{
+					ID: dbid.NewV7(), IssueID: issue.ID, WorkspaceID: issue.WorkspaceID,
+					AuthorType: "system", AuthorID: pgtype.UUID{Valid: true}, Type: "system",
+					Content: "Decision answered, but the resume to `" + target + "` is refused: the routing agent cannot implement and no author resolves for this step. The issue stays in `" + issue.Status + "`. Configure an author in capability routing or name one, then move the issue.",
+				}); cerr != nil {
+					return previous, nil, cerr
+				}
+				target = issue.Status
+			}
 		}
-		if target != issue.Status {
+		if engineer.Valid {
+			if issue, err = queries.UpdateIssue(ctx, db.UpdateIssueParams{
+				ID: issue.ID, Status: pgtype.Text{String: target, Valid: true},
+				AssigneeType: pgtype.Text{String: issueworkflow.HandlerAgent, Valid: true}, AssigneeID: engineer,
+			}); err != nil {
+				return previous, nil, err
+			}
+		} else if target != issue.Status {
 			if issue, err = queries.UpdateIssueStatus(ctx, db.UpdateIssueStatusParams{ID: issue.ID, Status: target, WorkspaceID: issue.WorkspaceID}); err != nil {
 				return previous, nil, err
 			}
