@@ -1007,6 +1007,7 @@
     "chip_agents_working_other": "{{count}} agents working",
     "issues_count_one": "{{count}} issue",
     "issues_count_other": "{{count}} issues",
+    "breakdown_title": "Host: {{host}} · Runtime: {{runtime}} · Model: {{model}} · Preset: {{preset}}",
     "chip_agents_working_unknown": "Agents working: —"
   },
   "filtered_empty": {

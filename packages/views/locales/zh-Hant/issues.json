@@ -914,6 +914,7 @@
     "tasks_count_other": "{{count}} 次執行",
     "chip_agents_working_other": "{{count}} 個 AI 代理工作中",
     "issues_count_other": "{{count}} 個任務",
+    "breakdown_title": "主機：{{host}} · 執行環境：{{runtime}} · 模型：{{model}} · 預設：{{preset}}",
     "chip_agents_working_unknown": "工作中的 AI 代理：—"
   },
   "filtered_empty": {
