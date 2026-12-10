@@ -429,3 +429,18 @@ func TestWorkflowFailoverAuthorBatchActorCannotInvokeRoutedAgentKeepsOriginal(t 
 		t.Fatalf("got (%s,%s), want in_progress with original author %s kept (batch actor may not invoke the routed agent)", st, id, c.anthropicAuthor)
 	}
 }
+
+// A no-start move still resolves the final author through the selector; it
+// only withholds the run.
+func TestWorkflowFailoverAuthorNoStartReroutesWithoutTask(t *testing.T) {
+	c := newFailoverAuthorCase(t)
+	seedProviderBreaker(t, "anthropic", "open")
+	issueID := todoIssue(t, c, "fix(router): no-start reroute")
+	updateIssueForTest(t, issueID, map[string]any{"status": "in_progress", "suppress_run": true}).Want(http.StatusOK)
+	if status, _, id := issueStatusAndAssignee(t, issueID); status != "in_progress" || id != c.googleAuthor {
+		t.Fatalf("got (%s,%s), want in_progress google author %s", status, id, c.googleAuthor)
+	}
+	if n := failoverActiveTasks(t, issueID); n != 0 {
+		t.Fatalf("active tasks = %d, want 0 under suppress_run", n)
+	}
+}
