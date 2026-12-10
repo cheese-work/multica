@@ -83,6 +83,10 @@ FOR UPDATE;
 -- The carried-receipt probe stays correlated until after the PR join: this
 -- bounds the partial index by event without costing a probe for every settled
 -- event. The legacy probe also stays correlated to avoid a full receipt scan.
+-- The legacy probe opens with the event kinds its arms can match, a one-time
+-- filter on the outer row, so head_changed and closed events skip it (CHE-12116).
+-- idx_issue_pr_event_next_turn_pending covers the three selectable statuses,
+-- so the read touches pending events only, not the delivered history.
 SELECT e.id, e.workspace_id, e.issue_id, e.kind, e.head_sha, e.base_sha, e.observed_at,
        pr.pr_number, pr.repo_owner, pr.repo_name,
        COALESCE(NULLIF(e.previous_head_sha, ''), (
@@ -149,7 +153,8 @@ WHERE e.kind NOT IN ('draft', 'ready', 'merged')
       FROM issue_wakeup lw
       JOIN issue_wakeup_receipt lr ON lr.wakeup_id = lw.id
       LEFT JOIN agent_task_queue lt ON lt.id = lr.task_id
-      WHERE lw.issue_id = e.issue_id
+      WHERE e.kind IN ('checks_failed', 'conflict')
+        AND lw.issue_id = e.issue_id
         AND lr.payload->>'head_sha' = e.head_sha
         AND lr.payload->>'repo_owner' = pr.repo_owner
         AND lr.payload->>'repo_name' = pr.repo_name
