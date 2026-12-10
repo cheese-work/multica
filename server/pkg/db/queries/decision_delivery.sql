@@ -29,6 +29,8 @@ LIMIT LEAST(GREATEST(sqlc.arg('batch_size')::int, 0), 100);
 SELECT clock_timestamp()::timestamptz;
 
 -- name: ListDecisionDeliveryRequests :many
+-- CHE-12146: returns cancelled members too, so idx_decision_request_intent (all
+-- intent rows) and decision_request_id_uidx serve both OR arms under a generic plan.
 SELECT * FROM decision_request
 WHERE authority = 'human' AND workspace_id = sqlc.arg('workspace_id')
   AND (decision_intent_id = sqlc.narg('intent_id')::uuid OR id = sqlc.narg('request_id')::uuid)
