@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -63,6 +64,13 @@ type fakeGitHub struct {
 	dropReply, refuse bool
 	// gqlReply replaces the GraphQL answer; the mutation still applies.
 	gqlReply string
+	// limit, when set, answers every authorized API call with a GitHub 403.
+	limit *fakeLimit
+}
+
+type fakeLimit struct {
+	reset     time.Time
+	notALimit bool // a permission 403 with no rate-limit signal
 }
 
 func newFakeGitHub(t testing.TB, remote string) *fakeGitHub {
@@ -203,6 +211,17 @@ func (f *fakeGitHub) api(h func(http.ResponseWriter, *http.Request, []byte)) htt
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !f.isLive(bearer(r)) {
 			http.Error(w, "bad credentials", http.StatusUnauthorized)
+			return
+		}
+		if l := f.limit; l != nil {
+			if l.notALimit {
+				w.Header().Set("X-RateLimit-Remaining", "4000")
+				http.Error(w, `{"message":"Resource not accessible by integration"}`, http.StatusForbidden)
+				return
+			}
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(l.reset.Unix(), 10))
+			http.Error(w, `{"message":"API rate limit exceeded"}`, http.StatusForbidden)
 			return
 		}
 		body, _ := io.ReadAll(r.Body)
