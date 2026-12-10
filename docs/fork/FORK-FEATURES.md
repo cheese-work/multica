@@ -3,14 +3,14 @@
 This is the feature-level record for the 2026-10-23 upstream reconciliation.
 It describes the fork; it does not authorize implementation, merging or deployment.
 
-## Refresh 2026-12-10 (CHE-11951)
+## Refresh 2026-12-11 (CHE-11951)
 
-This refresh updates the upstream sync pin from `v0.14.1` to upstream tag `v0.14.3` (`5258ad93a0001852ce81596c5bafcce2adaec56f`) against fork `main` `b93cc49d90b205319d2ee93f2cc9b38703409193` (CHE-11951 / PR #2516).
+This refresh updates the upstream sync pin from `v0.14.1` to upstream tag `v0.14.3` (`5258ad93a0001852ce81596c5bafcce2adaec56f`) against fork `main` `3db26d54b64c035259d1effb9137131babe70b87` (CHE-11951 / PR #2516).
 It describes the fork; it does not authorize a PR, merge or deployment.
 
-- Fork `main` pin: `b93cc49d90b205319d2ee93f2cc9b38703409193` (2026-12-10 20:14 ICT).
+- Fork `main` pin: `3db26d54b64c035259d1effb9137131babe70b87` (2026-12-11 03:40 ICT).
 - Upstream tag pin: `v0.14.3` (`5258ad93a0001852ce81596c5bafcce2adaec56f`, 118 commits ahead of `v0.14.1` `49e38a0be8`).
-- Owner-approved overlap dispositions (2026-12-10 15:29 ICT): `C01` coexist (`autoFoldLongComments` off, keep `DescriptionDisclosure`/`thread-disclosure.ts`), `C73` + `#12097` + `#12285`, `C35` (`#11948` + `chat_supplement`), `C22`/`O11` (`#12271`/`#12312` + `search_fuzzy.go`), `W01`–`W39` (`#12198` + `#12214` + fork wakeup/stage-queue rules), and upstream migrations `779..788` shifted to `99zzzz40..49`. See [UPSTREAM-OVERLAP.md](UPSTREAM-OVERLAP.md) and [FORK-MAP.md](FORK-MAP.md).
+- Owner-approved overlap dispositions (2026-12-10 15:29 ICT): `C01` coexist (`autoFoldLongComments` off, keep `DescriptionDisclosure`/`thread-disclosure.ts`), `C73` + `#12097` + `#12285`, `C35` (`#11948` + `chat_supplement`), `C22`/`O11` (`#12271`/`#12312` + `search_fuzzy.go`), `W01`–`W39` (`#12198` + `#12214` + fork wakeup/stage-queue rules), and upstream migrations `779..788` shifted to `99zzzz44..53`. See [UPSTREAM-OVERLAP.md](UPSTREAM-OVERLAP.md) and [FORK-MAP.md](FORK-MAP.md).
 
 ## Refresh 2026-12-07 (CHE-11644)
 
