@@ -1405,7 +1405,7 @@ export const ArchiveStaleResultSchema = z.lazy(() => z.object({
   failed_ids: z.array(z.string()).catch([]),
 }).loose());
 
-export const DelegatedDecisionListSchema = z.array(z.object({
+export const DelegatedDecisionListSchema = z.lazy(() => z.array(z.object({
   id: z.string(),
   issue_id: z.string(),
   issue_identifier: z.string().catch(""),
@@ -1417,7 +1417,7 @@ export const DelegatedDecisionListSchema = z.array(z.object({
   ask: z.string().catch(""),
   source_comment_id: z.string().catch(""),
   created_at: z.string(),
-}).loose());
+}).loose()));
 
 export const OpenDecisionRequestListSchema = z.lazy(() => z.array(z.object({
   id: z.string(),
