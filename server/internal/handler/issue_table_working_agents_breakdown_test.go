@@ -199,3 +199,37 @@ func TestIssueTableWorkingAgentsFacetBreakdownExcludesHiddenWork(t *testing.T) {
 		}
 	}
 }
+
+// CHE-12151. An agent the viewer may see can also run on issues in a private
+// project the viewer is not a member of. Those runs must vanish from the count
+// and from the breakdown together, while a project member still sees them.
+func TestIssueTableWorkingAgentsFacetBreakdownExcludesPrivateProjectRuns(t *testing.T) {
+	f := newPrivateProjectFixture(t)
+	rt := dbfx.Runtime(t, "breakdown-private-rt", testutil.Cols{"device_info": "host-a"})
+	// Workspace-visible, so every viewer may see the agent itself; only the
+	// private project's runs differ between viewers.
+	agentID := dbfx.Agent(t, "breakdown private-project agent", "", testutil.Cols{"permission_mode": "public_to"})
+	dbfx.Insert(t, "agent_invocation_target", testutil.Cols{
+		"agent_id": agentID, "target_type": "workspace", "target_id": testWorkspaceID,
+	})
+	dbfx.Task(t, agentID, testutil.Cols{
+		"runtime_id": rt, "issue_id": f.publicIssue, "status": "running", "claimed_model": "model-visible",
+	})
+	dbfx.Task(t, agentID, testutil.Cols{
+		"runtime_id": rt, "issue_id": f.secretIssue, "status": "running", "claimed_model": "model-secret",
+	})
+
+	scope := map[string]any{"kind": "workspace"}
+	outsider := workingAgentsFacetValues(t, asUser(workingAgentsFacetRequest(scope, nil), f.outsider))[agentID]
+	wantVisible := []issueTableWorkingAgentBreakdown{
+		{HostName: "host-a", RuntimeName: "breakdown-private-rt", Model: "model-visible", PresetName: "default", Count: 1},
+	}
+	if outsider.Count != 1 || !reflect.DeepEqual(outsider.Breakdown, wantVisible) {
+		t.Errorf("outsider: count = %d, breakdown = %+v; want count 1, breakdown %+v", outsider.Count, outsider.Breakdown, wantVisible)
+	}
+
+	insider := workingAgentsFacetValues(t, asUser(workingAgentsFacetRequest(scope, nil), f.insider))[agentID]
+	if insider.Count != 2 || len(insider.Breakdown) != 2 {
+		t.Errorf("insider: count = %d, breakdown = %+v; want both runs", insider.Count, insider.Breakdown)
+	}
+}
