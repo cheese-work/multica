@@ -293,6 +293,7 @@ export function AgentAdvancedSettings({
                       <AgentAutoCompactSection
                         key={agent.id}
                         agent={agent}
+                        provider={runtime?.provider}
                         canEdit={canEdit}
                         onUpdate={onUpdate}
                       />
