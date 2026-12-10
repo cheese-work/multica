@@ -1786,6 +1786,10 @@ WHERE chat_session_id = $1 AND client_message_id = $2;
 SELECT * FROM chat_message
 WHERE id = $1;
 
+-- name: DeleteInterimChatMessage :exec
+DELETE FROM chat_message
+WHERE id = $1 AND chat_session_id = $2 AND role = 'assistant' AND task_id IS NULL;
+
 -- name: CreateChatTask :one
 -- Fenced against workspace teardown: lock_task_owner_rows (migration 284)
 -- locks the owners' workspace rows in the writer's own transaction and returns

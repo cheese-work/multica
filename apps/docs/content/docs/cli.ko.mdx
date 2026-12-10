@@ -459,6 +459,8 @@ multica runtime profile create --display-name "사내 Claude 래퍼" \
 
 `multica runtime breaker list`는 프로바이더별 서킷 브레이커를 보여 주고, `multica runtime breaker reset <provider>`는 강제로 닫습니다(소유자 또는 관리자만). [프로바이더 서킷 브레이커](/daemon-runtimes#provider-breaker)를 참고하세요.
 
+데몬이 서버 발급 GitHub 토큰(`MULTICA_BROKER_CONFIG`의 `"token_source": "server"`)을 사용하는 샌드박스 실행에서는 `multica repo checkout <url>`이 공개·비공개 저장소 모두에 대해 태스크 단위로 bare 클론·fetch·격리 폴백을 인증합니다. `MULTICA_BROKER_CONFIG`에 `repo_ids["owner/repo"]`가 없거나 워크스페이스에 GitHub App 설치가 연결되어 있지 않으면 익명 Git 호출 없이 `no GitHub repository ID configured for ...` 또는 `mint_stage=repo_not_configured` 오류로 fail-closed 실패합니다. `repo_ids`에 `"owner/repo": <id>`를 추가하고 **설정 → 코드**에서 설치를 확인한 뒤 데몬을 재시작하세요. 제한 실행은 체크아웃 전에도 허용된 범위에서 읽기 전용 `gh` 명령을 실행할 수 있습니다(첫 소유 체크아웃 전까지 변경 경로는 `HTTP 403`, 승격 실행은 원시 읽기 토큰 경로 모두 `HTTP 403` 및 중개 프록시 유지). 운영자는 `multica daemon github-token-probe`로 토큰 발급과 즉시 폐기를 점검할 수 있습니다.
+
 실행 메커니즘과 사용자 지정 profile은 [데몬과 런타임](/daemon-runtimes)을 참고하세요.
 
 ## 환경 [#environments]
@@ -838,6 +840,7 @@ CLI 설정 파일에는 사용자를 대신해 Multica에 접근할 수 있는 t
 | `runtime` | `list/usage/activity/update/rename/delete` | 런타임 확인 및 관리 | `usage`: `--days`(기본값 90, 최대 365). `update`: `--target-version`(필수), `--wait`. `delete`: `--cascade`(연결된 에이전트의 런타임을 해제하고 데이터를 보존하며 실행 취소) |
 | | `profile list/create/update/delete` | 사용자 지정 런타임 profile 관리 | `create`: `--display-name`, `--command-name`(모두 필수), `--runtime-type`(또는 예전 `--protocol-family`), `--description`, `--fixed-args`(JSON 배열). `update`: `--enabled`, `--fixed-args`(`'[]'`로 지움) |
 | | `profile set-path/unset-path <profile-id>` | 로컬 실행 파일 경로 고정(로컬에만 적용되고 서버에 업로드되지 않음) | |
+| | `profile set-sandbox/show-sandbox/clear-sandbox <profile-id>` | 프로필의 로컬 샌드박스 모드 재정의 설정·조회·해제(`audit` 또는 `on`, 운영자 전용, 데몬 재시작 필요) | `set-sandbox`: `--mode`(`audit` 또는 `on`), `show-sandbox`: `--output`(`table` 또는 `json`) |
 | | `breaker list/reset <provider>` | 프로바이더 서킷 브레이커 조회 또는 강제 닫기 | `reset`: 워크스페이스 소유자 또는 관리자만 |
 | `env` | `start <name>` / `stop <name>` / `list` | 이 태스크의 선언된 환경을 시작, 중지, 나열. 에이전트의 실행 안에서만 사용할 수 있습니다. [환경](/environments) 참고 | `start`: `--wait`(기본값 `true`). 모두: `--output`(`table` 또는 `json`) |
 

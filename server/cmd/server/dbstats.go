@@ -6,7 +6,9 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -59,14 +61,31 @@ const (
 	// the C00 query mix, with CPU not higher beyond run-to-run spread.
 	// An explicit statement_cache_capacity URL param on DATABASE_URL wins.
 	defaultPrimaryStatementCacheCapacity = 128
+
+	// pgx v5.13.0 defaults to 1h MaxConnLifetime and 30m MaxConnIdleTime.
+	// Tightening the primary pool bounds (5m idle, 20m lifetime + 2m jitter)
+	// returns idle burst connections toward MinConns=5 and recycles per-backend
+	// allocator/cache arenas without altering MaxConns=25 burst capacity.
+	defaultPrimaryMaxConnIdleTime       = 5 * time.Minute
+	defaultPrimaryMaxConnLifetime       = 20 * time.Minute
+	defaultPrimaryMaxConnLifetimeJitter = 2 * time.Minute
+
+	databaseJITEnv = "DATABASE_JIT"
 )
 
+var jitOptionPattern = regexp.MustCompile(`(?i)(?:^|\s|=|-)jit(?:\s|=|$)`)
+
 type dbPoolSizing struct {
-	maxConnsEnv            string
-	minConnsEnv            string
-	defaultMaxConns        int32
-	defaultMinConns        int32
-	defaultMaxConnLifetime time.Duration
+	maxConnsEnv              string
+	minConnsEnv              string
+	maxConnIdleTimeEnv       string
+	maxConnLifetimeEnv       string
+	maxConnLifetimeJitterEnv string
+	defaultMaxConns          int32
+	defaultMinConns          int32
+	defaultMaxConnIdleTime   time.Duration
+	defaultMaxConnLifetime   time.Duration
+	defaultMaxConnJitter     time.Duration
 	// statementCacheCapacity > 0 overrides pgx's default of 512 unless the
 	// DATABASE_URL sets statement_cache_capacity. 0 leaves pgx's default.
 	statementCacheCapacity int
@@ -76,21 +95,30 @@ type dbPoolSizing struct {
 
 var (
 	primaryPoolSizing = dbPoolSizing{
-		maxConnsEnv:     "DATABASE_MAX_CONNS",
-		minConnsEnv:     "DATABASE_MIN_CONNS",
-		defaultMaxConns: defaultMaxConns,
-		defaultMinConns: defaultMinConns,
+		maxConnsEnv:              "DATABASE_MAX_CONNS",
+		minConnsEnv:              "DATABASE_MIN_CONNS",
+		maxConnIdleTimeEnv:       "DATABASE_MAX_CONN_IDLE_TIME",
+		maxConnLifetimeEnv:       "DATABASE_MAX_CONN_LIFETIME",
+		maxConnLifetimeJitterEnv: "DATABASE_MAX_CONN_LIFETIME_JITTER",
+		defaultMaxConns:          defaultMaxConns,
+		defaultMinConns:          defaultMinConns,
+		defaultMaxConnIdleTime:   defaultPrimaryMaxConnIdleTime,
+		defaultMaxConnLifetime:   defaultPrimaryMaxConnLifetime,
+		defaultMaxConnJitter:     defaultPrimaryMaxConnLifetimeJitter,
 
 		statementCacheCapacity: defaultPrimaryStatementCacheCapacity,
 	}
 	replicaPoolSizing = dbPoolSizing{
-		maxConnsEnv:            "DATABASE_REPLICA_MAX_CONNS",
-		minConnsEnv:            "DATABASE_REPLICA_MIN_CONNS",
-		defaultMaxConns:        defaultReplicaMaxConns,
-		defaultMinConns:        defaultReplicaMinConns,
-		defaultMaxConnLifetime: defaultReplicaMaxConnLifetime,
-		allowZeroMin:           true,
-		requireReadOnly:        true,
+		maxConnsEnv:              "DATABASE_REPLICA_MAX_CONNS",
+		minConnsEnv:              "DATABASE_REPLICA_MIN_CONNS",
+		maxConnIdleTimeEnv:       "DATABASE_REPLICA_MAX_CONN_IDLE_TIME",
+		maxConnLifetimeEnv:       "DATABASE_REPLICA_MAX_CONN_LIFETIME",
+		maxConnLifetimeJitterEnv: "DATABASE_REPLICA_MAX_CONN_LIFETIME_JITTER",
+		defaultMaxConns:          defaultReplicaMaxConns,
+		defaultMinConns:          defaultReplicaMinConns,
+		defaultMaxConnLifetime:   defaultReplicaMaxConnLifetime,
+		allowZeroMin:             true,
+		requireReadOnly:          true,
 	}
 )
 
@@ -139,12 +167,41 @@ func applyPoolSizing(cfg *pgxpool.Config, dbURL string, sizing dbPoolSizing) {
 			cfg.ConnConfig.Config.ValidateConnect = pgconn.ValidateConnectTargetSessionAttrsReadOnly
 		}
 	}
+	lifetimeFallback := cfg.MaxConnLifetime
 	if sizing.defaultMaxConnLifetime > 0 && !urlParams["pool_max_conn_lifetime"] {
-		cfg.MaxConnLifetime = sizing.defaultMaxConnLifetime
+		lifetimeFallback = sizing.defaultMaxConnLifetime
 	}
+	if sizing.maxConnLifetimeEnv != "" {
+		cfg.MaxConnLifetime = envDuration(sizing.maxConnLifetimeEnv, lifetimeFallback)
+	} else {
+		cfg.MaxConnLifetime = lifetimeFallback
+	}
+
+	idleFallback := cfg.MaxConnIdleTime
+	if sizing.defaultMaxConnIdleTime > 0 && !urlParams["pool_max_conn_idle_time"] {
+		idleFallback = sizing.defaultMaxConnIdleTime
+	}
+	if sizing.maxConnIdleTimeEnv != "" {
+		cfg.MaxConnIdleTime = envDuration(sizing.maxConnIdleTimeEnv, idleFallback)
+	} else {
+		cfg.MaxConnIdleTime = idleFallback
+	}
+
+	jitterFallback := cfg.MaxConnLifetimeJitter
+	if sizing.defaultMaxConnJitter > 0 && !urlParams["pool_max_conn_lifetime_jitter"] {
+		jitterFallback = sizing.defaultMaxConnJitter
+	}
+	if sizing.maxConnLifetimeJitterEnv != "" {
+		cfg.MaxConnLifetimeJitter = envDuration(sizing.maxConnLifetimeJitterEnv, jitterFallback)
+	} else {
+		cfg.MaxConnLifetimeJitter = jitterFallback
+	}
+
 	if sizing.statementCacheCapacity > 0 && !urlParams["statement_cache_capacity"] {
 		cfg.ConnConfig.StatementCacheCapacity = sizing.statementCacheCapacity
 	}
+
+	applyPoolJITDefault(cfg)
 
 	// Compute the non-env fallback first: honor URL pool_* params if the
 	// operator set them, otherwise use our code default. This fallback is
@@ -228,6 +285,46 @@ func envNonNegativeInt32(name string, def int32) int32 {
 	return int32(v)
 }
 
+func applyPoolJITDefault(cfg *pgxpool.Config) {
+	if cfg.ConnConfig.Config.RuntimeParams == nil {
+		cfg.ConnConfig.Config.RuntimeParams = map[string]string{}
+	}
+	if envJIT, ok := parseEnvJIT(databaseJITEnv); ok {
+		cfg.ConnConfig.Config.RuntimeParams["jit"] = envJIT
+		return
+	}
+	if hasExplicitJIT(cfg.ConnConfig.Config.RuntimeParams) {
+		return
+	}
+	cfg.ConnConfig.Config.RuntimeParams["jit"] = "off"
+}
+
+func hasExplicitJIT(params map[string]string) bool {
+	if strings.TrimSpace(params["jit"]) != "" {
+		return true
+	}
+	if opts := params["options"]; opts != "" && jitOptionPattern.MatchString(opts) {
+		return true
+	}
+	return false
+}
+
+func parseEnvJIT(name string) (string, bool) {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return "", false
+	}
+	switch strings.ToLower(raw) {
+	case "on", "true", "1", "yes":
+		return "on", true
+	case "off", "false", "0", "no":
+		return "off", true
+	default:
+		slog.Warn("invalid env var, ignoring", "name", name, "value", raw)
+		return "", false
+	}
+}
+
 // logPoolConfig prints the effective pgxpool configuration once at startup.
 // Surfacing this is critical because pgxpool defaults are surprisingly small
 // (MaxConns = max(4, NumCPU)) — without seeing the value in the log it's
@@ -239,9 +336,11 @@ func logPoolConfig(role string, pool *pgxpool.Pool) {
 		"max_conns", cfg.MaxConns,
 		"min_conns", cfg.MinConns,
 		"max_conn_lifetime", cfg.MaxConnLifetime.String(),
+		"max_conn_lifetime_jitter", cfg.MaxConnLifetimeJitter.String(),
 		"max_conn_idle_time", cfg.MaxConnIdleTime.String(),
 		"health_check_period", cfg.HealthCheckPeriod.String(),
 		"statement_cache_capacity", cfg.ConnConfig.StatementCacheCapacity,
+		"jit", cfg.ConnConfig.Config.RuntimeParams["jit"],
 	)
 }
 

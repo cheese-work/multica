@@ -219,6 +219,10 @@ Les nouveaux noms de répertoire de cache utilisent jusqu'à 16 caractères ASCI
 
 Un cache n'est supprimé que si les trois conditions sont réunies : aucun espace de travail ni projet ne référence plus le dépôt, aucun worktree ne subsiste, et aucune exécution n'en a fait de checkout depuis 30 jours. Il est recloné au besoin. Après avoir supprimé les branches d'agent périmées, le daemon exécute `git reflog expire --expire=30.days --all` et `git gc --prune=30.days` sur le cache quand aucune exécution n'est en cours.
 
+Lorsque le daemon utilise les jetons GitHub émis par le serveur (`"token_source": "server"` dans `MULTICA_BROKER_CONFIG`, avec `MULTICA_GITHUB_TOKEN_SOURCE=on` côté serveur), les opérations distantes du cache (clonage, fetch, prune distant et repli d'origine des checkouts isolés) exigent le contexte d'une tâche active et s'authentifient avec un jeton de lecture limité à l'opération (`contents:read`, `metadata:read`), révoqué immédiatement après l'exécution Git. Le mode serveur échoue par défaut (**fail-closed**) pour les dépôts **publics comme privés** : si un dépôt n'a pas d'entrée positive `repo_ids["owner/repo"]` dans `MULTICA_BROKER_CONFIG` ni d'installation GitHub App liée sur l'espace de travail, l'opération échoue explicitement avant tout appel Git non authentifié, repli sur credential helper/PAT/clé locale ou mise à jour du cache (`no GitHub repository ID configured for ...` / `mint_stage=repo_not_configured`). Un cache local valide reste intact (le repli local hors ligne n'effectue aucun appel réseau), et la synchronisation en arrière-plan sans tâche active ignore les appels réseau. Pour ajouter un dépôt manquant, renseignez `"owner/repo": <id-numérique-du-dépôt>` dans `repo_ids` du fichier JSON `MULTICA_BROKER_CONFIG`, vérifiez l'installation GitHub App dans **Paramètres → Code**, puis redémarrez le daemon.
+
+Dans les exécutions en bac à sable, le socket du broker (`MULTICA_BROKER_SOCKET`) démarre en mode lecture seule non épinglé avant tout checkout, selon l'autorité de lancement de la tâche : les exécutions restreintes ordinaires peuvent lancer des lectures `gh` sur les dépôts configurés avant checkout ; les exécutions d'intake limitent strictement les lectures `gh` au dépôt épinglé validé intersecté avec `repo_ids` ; les exécutions élevées refusent toutes les routes brutes de jeton de lecture (`HTTP 403`) avant comme après checkout tout en conservant le proxy de lecture médié. Les routes de mutation (`/pin`, `/push`, `/pr`, `/base-refresh`) renvoient `HTTP 403` jusqu'au premier `multica repo checkout` possédé, qui épingle atomiquement le périmètre d'écriture.
+
 ### Sessions, mémoire et répertoires temporaires
 
 | Donnée | Emplacement | Conservation |
@@ -349,6 +353,22 @@ Supprimer le remplacement de chemin :
 ```bash
 multica runtime profile unset-path <profile-id>
 ```
+
+Pour remplacer le mode sandbox (`audit` ou `on`) d'un profil sur cette machine uniquement (opérateur uniquement ; redémarrage du daemon requis) :
+
+```bash
+multica runtime profile set-sandbox <profile-id> --mode on
+multica runtime profile show-sandbox [profile-id]
+multica runtime profile clear-sandbox <profile-id>
+```
+
+Limites opérationnelles et récupération pour les profils sandbox ciblés :
+
+- **Portée prise en charge** : L’isolation par profil en mode `on` applique les espaces de noms `bwrap` Linux, le dossier `HOME` restreint, le filtrage de l’environnement, le proxy de sortie et le broker uniquement pour les profils `claude` et `codex` compatibles. Les profils personnalisés désactivent le pool chaud de sessions, la reprise de session et les tâches d’arrière-plan `output-only` (`on` et `audit`). Les tests Linux ne prouvent pas l’exécution sur Darwin.
+- **Limites du mode audit** : Le mode `audit` s’exécute sans `bwrap`, sans `HOME` restreint, sans filtrage d’environnement ni broker prêt (`isolated: false`, `broker: "off"`). L’absence de refus en mode `audit` ne prouve pas la compatibilité ni la sécurité en mode `on`.
+- **Authentification OAuth et médiation par clé API** : Les connexions CLI par fichier (`~/.claude/.credentials.json` ou `$CODEX_HOME/auth.json`) sont copiées par exécution (`0400`) dans le dossier personnel isolé. La médiation optionnelle par passerelle de clé API (pour `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` et `OPENAI_API_KEY`) remplace les clés côté passerelle uniquement sur les routes autorisées (`/v1/messages`, `/v1/responses`) et est distincte des connexions OAuth.
+- **Permissions de pause et drainage borné** : Avant de redémarrer le daemon pour changer de binaire ou de mode sandbox, seul le propriétaire de la machine/du runtime ou le propriétaire de l’espace de travail peut mettre la machine en pause depuis l’interface **Runtimes** (motif `maintenance`, TTL de 2 heures ; `paused_by` est masqué hors de l’espace de travail d’origine ; les admins seuls et les jetons d’agent ne peuvent pas mettre en pause). Attendez en drainage borné (30 minutes max) que les compteurs d’exécutions actives, en attente de ressource et en attente de finalisation soient à zéro dans tous les espaces de travail rattachés, puis acquérez un verrou local (`multica daemon maintenance acquire --ttl 30m`) depuis un shell opérateur externe avant de redémarrer. Vérifiez le PID, la version/le commit et l’état `daemon_sandbox`/`scoped_sandbox_ack` avant de relâcher la maintenance et de reprendre la machine.
+- **Retour arrière** : Effacez les surcharges par profil (`multica runtime profile clear-sandbox <profile-id>`), ou restaurez le binaire sauvegardé et `config.json` sous la même séquence pause, drainage borné et verrou de maintenance, redémarrez, vérifiez les lectures de contrôle puis reprenez la machine.
 
 Modifier un profil n’affecte que les exécutions prises en charge par la suite.
 

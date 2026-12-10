@@ -22,10 +22,20 @@ const (
 	// drivingProbeCap bounds the rows counted per term. A term that reaches it is
 	// common enough that it never beats a rarer one.
 	drivingProbeCap = 200
+	// boundedIssueScanCap bounds the eligible-issue slice (typically open issues
+	// or a single project) that buildBoundedSearchQuery scans issue-first before
+	// probing comments by (workspace_id, issue_id).
+	boundedIssueScanCap = 5000
 	// drivingProbeTimeout bounds the probe. It is best-effort: on any failure the
 	// longest term drives, as before the probe existed.
 	drivingProbeTimeout = 500 * time.Millisecond
 )
+
+type searchStrategy struct {
+	drivingTerm   int
+	common        bool
+	boundedIssues bool
+}
 
 var drivingProbeSetup = []string{
 	fmt.Sprintf("SET LOCAL statement_timeout = %d", drivingProbeTimeout/time.Millisecond),
@@ -93,4 +103,74 @@ func (h *Handler) pickDrivingTerm(ctx context.Context, wsUUID pgtype.UUID, terms
 		}
 	}
 	return eligible[best]
+}
+
+// probeSearchStrategy inspects term selectivity and the size of the eligible
+// issue slice in one bounded query so SearchIssues can switch from global
+// trigram/bitmap scans to the bounded issue-first path when all terms are common.
+func (h *Handler) probeSearchStrategy(ctx context.Context, wsUUID pgtype.UUID, terms []string, includeClosed bool, terminalStatusKeys []string, projectID pgtype.UUID, hiddenProjectIDs ...pgtype.UUID) (searchStrategy, error) {
+	var eligible []int
+	for i, term := range terms {
+		if utf8.RuneCountInString(foldDiacritics(term)) > 2 {
+			eligible = append(eligible, i)
+		}
+	}
+	if len(eligible) == 0 {
+		return searchStrategy{drivingTerm: -1}, nil
+	}
+	probeTerms := make([]string, len(eligible))
+	for i, idx := range eligible {
+		probeTerms[i] = terms[idx]
+	}
+	query, args := buildDrivingProbeQuery(probeTerms)
+	args[0] = wsUUID
+
+	issueWhere := "i.workspace_id = $1"
+	if projectID.Valid {
+		args = append(args, projectID)
+		issueWhere += fmt.Sprintf(" AND i.project_id = $%d", len(args))
+	}
+	if !includeClosed {
+		args = append(args, terminalStatusKeys)
+		issueWhere += fmt.Sprintf(" AND NOT (i.status = ANY($%d::text[]))", len(args))
+	}
+	if len(hiddenProjectIDs) > 0 {
+		args = append(args, hiddenProjectIDs)
+		issueWhere += " AND " + hiddenProjectPredicate("i.project_id", fmt.Sprintf("$%d", len(args)))
+	}
+	query += fmt.Sprintf(", (SELECT count(*) FROM (SELECT 1 FROM issue i WHERE %s LIMIT %d) capped_issues)", issueWhere, boundedIssueScanCap+1)
+
+	counts := make([]int64, len(eligible))
+	var eligibleIssues int64
+	err := runSearchQueryWithSetup(ctx, h.TxStarter, drivingProbeSetup, query, args, func(rows pgx.Rows) error {
+		if !rows.Next() {
+			return rows.Err()
+		}
+		dest := make([]any, len(counts)+1)
+		for i := range counts {
+			dest[i] = &counts[i]
+		}
+		dest[len(counts)] = &eligibleIssues
+		return rows.Scan(dest...)
+	})
+	if err != nil {
+		return searchStrategy{drivingTerm: -1}, err
+	}
+	best := 0
+	for i := 1; i < len(eligible); i++ {
+		if counts[i] < counts[best] ||
+			(counts[i] == counts[best] &&
+				utf8.RuneCountInString(probeTerms[i]) > utf8.RuneCountInString(probeTerms[best])) {
+			best = i
+		}
+	}
+	drivingTerm := -1
+	if len(terms) >= 2 && len(eligible) >= 2 {
+		drivingTerm = eligible[best]
+	}
+	return searchStrategy{
+		drivingTerm:   drivingTerm,
+		common:        counts[best] >= drivingProbeCap,
+		boundedIssues: eligibleIssues <= boundedIssueScanCap,
+	}, nil
 }

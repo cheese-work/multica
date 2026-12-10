@@ -73,7 +73,20 @@ describe("ApiClient decision cards", () => {
     expect(await new ApiClient("https://api.example.test").listOpenDecisionRequests()).toEqual([
       { ...row, options: [], source_comment_id: null },
     ]);
-    expect(fetchMock.mock.calls[0]![0]).toBe("https://api.example.test/api/decisions/open");
+    expect(fetchMock.mock.calls[0]![0]).toBe("https://api.example.test/api/decisions/open?scope=active");
+  });
+
+  it("reads tab counts and archives stale cards with a dry-run preview", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json({ active: 7, paused_parked: 57, total: 64 }))
+      .mockResolvedValueOnce(json({ scope: "paused_parked", count: 57, archived: 0, dry_run: true, reason: "r" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new ApiClient("https://api.example.test");
+    expect(await client.getOpenDecisionCounts()).toMatchObject({ active: 7, paused_parked: 57, total: 64 });
+    expect(await client.archiveStaleDecisions({ scope: "paused_parked", dryRun: true })).toMatchObject({ count: 57, failed_ids: [] });
+    const [url, init] = fetchMock.mock.calls[1]!;
+    expect(url).toBe("https://api.example.test/api/decisions/open/archive-stale");
+    expect(JSON.parse((init as RequestInit).body as string)).toMatchObject({ scope: "paused_parked", dry_run: true });
   });
 
   it("safely degrades malformed open-decision responses", async () => {

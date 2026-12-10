@@ -2,10 +2,12 @@ package daemon
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -22,6 +24,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/daemon/repocache"
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
 	"github.com/multica-ai/multica/server/pkg/protocol"
+	"github.com/multica-ai/multica/server/pkg/redact"
 )
 
 // BrokerConfig is the GitHub App the per-run push/read broker mints tokens
@@ -35,22 +38,26 @@ type BrokerConfig struct {
 	APIBase        string           `json:"api_base"` // default https://api.github.com
 	ReadMarginSec  int              `json:"read_margin_seconds"`
 	RepoIDs        map[string]int64 `json:"repo_ids"`
+	HTTPClient     *http.Client     `json:"-"`
 }
 
 type serverTokenSource struct {
-	launchPathMu  sync.RWMutex
-	client        *Client
-	daemonToken   string
-	taskID        string
-	launchPath    string
-	daemonSandbox protocol.DaemonSandboxState
+	launchPathMu    sync.RWMutex
+	client          *Client
+	daemonToken     string
+	taskID          string
+	workDir         string
+	repoSlugs       map[int64]string
+	repoLaunchPaths map[int64]string
+	launchPath      string
+	daemonSandbox   protocol.DaemonSandboxState
 }
 
 func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[string]string) (string, time.Time, broker.GitIdentity, error) {
-	s.launchPathMu.RLock()
-	launchPath := s.launchPath
-	daemonSandbox := s.daemonSandbox
-	s.launchPathMu.RUnlock()
+	launchPath, daemonSandbox, err := s.resolveLaunch(repoID)
+	if err != nil {
+		return "", time.Time{}, broker.GitIdentity{}, err
+	}
 	if s.client == nil || s.daemonToken == "" || s.taskID == "" || launchPath == "" {
 		return "", time.Time{}, broker.GitIdentity{}, errors.New("server token source is missing task credentials or launch path")
 	}
@@ -78,21 +85,170 @@ func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[st
 	}, nil
 }
 
+func (s *serverTokenSource) resolveLaunch(repoID int64) (string, protocol.DaemonSandboxState, error) {
+	s.launchPathMu.RLock()
+	launchPath := s.repoLaunchPaths[repoID]
+	workDir := s.workDir
+	slug := s.repoSlugs[repoID]
+	fallback := s.launchPath
+	daemonSandbox := s.daemonSandbox
+	s.launchPathMu.RUnlock()
+	if launchPath != "" {
+		return launchPath, daemonSandbox, nil
+	}
+	if workDir != "" && slug != "" {
+		p, err := taskRepoLaunchPath(workDir, "https://github.com/"+slug+".git")
+		if err != nil {
+			return "", daemonSandbox, err
+		}
+		return p, daemonSandbox, nil
+	}
+	return fallback, daemonSandbox, nil
+}
+
+func (s *serverTokenSource) configureWorkDir(workDir string, repoIDs map[string]int64) {
+	if s == nil {
+		return
+	}
+	s.launchPathMu.Lock()
+	s.workDir = workDir
+	if len(repoIDs) > 0 {
+		s.repoSlugs = make(map[int64]string, len(repoIDs))
+		for slug, id := range repoIDs {
+			if id > 0 {
+				s.repoSlugs[id] = strings.ToLower(slug)
+			}
+		}
+	}
+	s.launchPathMu.Unlock()
+}
+
 func (s *serverTokenSource) setLaunchPath(path string) {
 	s.launchPathMu.Lock()
 	s.launchPath = path
 	s.launchPathMu.Unlock()
 }
 
+func (s *serverTokenSource) setLaunchPathForRepo(repoID int64, path string) {
+	s.launchPathMu.Lock()
+	if s.repoLaunchPaths == nil {
+		s.repoLaunchPaths = make(map[int64]string)
+	}
+	if repoID > 0 {
+		s.repoLaunchPaths[repoID] = path
+	}
+	s.launchPath = path
+	s.launchPathMu.Unlock()
+}
+
 var appBotLogin = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\[bot\]$`)
 
+func (d *Daemon) usesServerTokenSource() bool {
+	return d != nil && d.cfg.Broker != nil && d.cfg.Broker.TokenSource == "server"
+}
+
+type taskRemoteAuthProvider struct {
+	daemon     *Daemon
+	activeTask activeRepoCheckoutTask
+}
+
+func (d *Daemon) newTaskRemoteAuthProvider(activeTask activeRepoCheckoutTask) repocache.RemoteAuthProvider {
+	return &taskRemoteAuthProvider{daemon: d, activeTask: activeTask}
+}
+
+func taskRepoLaunchPath(taskWorkDir, repoURL string) (string, error) {
+	cleanRoot := filepath.Clean(strings.TrimSpace(taskWorkDir))
+	if cleanRoot == "" || cleanRoot == "." || !filepath.IsAbs(cleanRoot) || filepath.Dir(cleanRoot) == cleanRoot {
+		return "", errors.New("task workdir must be a clean non-root absolute path")
+	}
+	if resolvedRoot, err := filepath.EvalSymlinks(cleanRoot); err == nil {
+		cleanRoot = resolvedRoot
+	}
+	if filepath.Dir(cleanRoot) == cleanRoot {
+		return "", errors.New("task workdir must not resolve to filesystem root")
+	}
+	dirName := repocache.RepoDirName(repoURL)
+	if dirName == "" || dirName == "." || dirName == ".." || strings.ContainsAny(dirName, `/\`) {
+		return "", fmt.Errorf("invalid repository directory name for %s", redact.Text(repoURL))
+	}
+	launchPath := filepath.Join(cleanRoot, dirName)
+	rel, err := filepath.Rel(cleanRoot, launchPath)
+	if err != nil || rel != dirName || rel == "." || strings.HasPrefix(rel, "..") {
+		return "", fmt.Errorf("repository launch path escapes task workdir")
+	}
+	if info, lerr := os.Lstat(launchPath); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+		resolvedLaunch, rerr := filepath.EvalSymlinks(launchPath)
+		if rerr != nil {
+			return "", fmt.Errorf("resolve repository launch path: %w", rerr)
+		}
+		resolvedRel, rerr := filepath.Rel(cleanRoot, resolvedLaunch)
+		if rerr != nil || resolvedRel == "." || strings.HasPrefix(resolvedRel, "..") {
+			return "", fmt.Errorf("repository launch symlink escapes task workdir")
+		}
+		launchPath = resolvedLaunch
+	}
+	return launchPath, nil
+}
+
+func (p *taskRemoteAuthProvider) AuthorizeRemoteRead(ctx context.Context, repoURL string) (repocache.RemoteAuthGrant, error) {
+	d := p.daemon
+	if !d.usesServerTokenSource() {
+		return repocache.RemoteAuthGrant{}, fmt.Errorf("%w: server token source is not configured", repocache.ErrRemoteAuthUnavailable)
+	}
+	slug, ok := strings.CutPrefix(repocache.RepoIdentity(repoURL), "github.com/")
+	repoID, known := d.cfg.Broker.RepoIDs[slug]
+	if !ok || !known || repoID <= 0 {
+		return repocache.RemoteAuthGrant{}, fmt.Errorf("%w: no GitHub repository ID configured for %s", repocache.ErrRemoteAuthUnavailable, redact.Text(repoURL))
+	}
+	launchPath, err := taskRepoLaunchPath(p.activeTask.WorkDir, repoURL)
+	if err != nil {
+		return repocache.RemoteAuthGrant{}, fmt.Errorf("%w: %w", repocache.ErrRemoteAuthUnavailable, err)
+	}
+	daemonSandbox := d.sandboxState
+	if p.activeTask.HasSandboxSnapshot {
+		daemonSandbox = p.activeTask.DaemonSandbox
+	}
+	src := &serverTokenSource{
+		client:        d.client,
+		daemonToken:   p.activeTask.DaemonToken,
+		taskID:        p.activeTask.TaskID,
+		launchPath:    launchPath,
+		daemonSandbox: daemonSandbox,
+	}
+	tok, _, _, err := src.Mint(ctx, repoID, map[string]string{"contents": "read", "metadata": "read"})
+	if err != nil {
+		return repocache.RemoteAuthGrant{}, err
+	}
+	scopeURL, serr := repocache.OriginScopeURL(repoURL)
+	if serr != nil {
+		// Best-effort revoke before failing if URL somehow cannot produce scope.
+		_ = broker.RevokeToken(context.Background(), d.cfg.Broker.APIBase, d.cfg.Broker.HTTPClient, tok)
+		return repocache.RemoteAuthGrant{}, serr
+	}
+	header := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+tok))
+	apiBase := d.cfg.Broker.APIBase
+	httpClient := d.cfg.Broker.HTTPClient
+	return repocache.RemoteAuthGrant{
+		Token:    tok,
+		ScopeURL: scopeURL,
+		Header:   header,
+		Revoke: func(revokeCtx context.Context) error {
+			return broker.RevokeToken(revokeCtx, apiBase, httpClient, tok)
+		},
+	}, nil
+}
+
 func (d *Daemon) brokerTokenSource(task Task) broker.TokenSource {
+	return d.brokerTokenSourceForPolicy(task, resolvedRunSandboxPolicy{BrokerSnapshot: d.sandboxState})
+}
+
+func (d *Daemon) brokerTokenSourceForPolicy(task Task, policy resolvedRunSandboxPolicy) broker.TokenSource {
 	if d.cfg.Broker == nil || d.cfg.Broker.TokenSource != "server" {
 		return nil
 	}
 	return &serverTokenSource{
 		client: d.client, daemonToken: task.RemoteMCPDaemonToken, taskID: task.ID,
-		daemonSandbox: d.sandboxState,
+		daemonSandbox: policy.BrokerSnapshot,
 	}
 }
 
@@ -167,7 +323,7 @@ func (c *BrokerConfig) tokens(source broker.TokenSource) (*broker.Tokens, error)
 		if source == nil {
 			return nil, errors.New("server token source is unavailable")
 		}
-		return &broker.Tokens{APIBase: api, Source: source,
+		return &broker.Tokens{APIBase: api, Source: source, HTTP: c.HTTPClient,
 			ReadMargin: time.Duration(c.ReadMarginSec) * time.Second}, nil
 	}
 	raw, err := os.ReadFile(c.KeyFile)
@@ -178,17 +334,17 @@ func (c *BrokerConfig) tokens(source broker.TokenSource) (*broker.Tokens, error)
 	if err != nil {
 		return nil, errors.New("parse App key failed") // never echo key material
 	}
-	return &broker.Tokens{APIBase: api, AppID: c.AppID, InstallationID: c.InstallationID, Key: key,
+	return &broker.Tokens{APIBase: api, AppID: c.AppID, InstallationID: c.InstallationID, Key: key, HTTP: c.HTTPClient,
 		ReadMargin: time.Duration(c.ReadMarginSec) * time.Second}, nil
 }
 
 // multicaExe is the binary the shims call back into. A test replaces it.
 var multicaExe = os.Executable
 
-// runBroker is one run's broker. The shims and the socket path are fixed when
-// the run launches; the listener starts at the first checkout, when the task
-// branch, its base commit and the cache objects exist (the pin cannot be built
-// earlier). Close revokes every token the run still holds.
+// runBroker is one run's broker. The shims, socket and read-only listener
+// start when the run launches with immutable Task-derived authority; the first
+// owned checkout atomically pins mutation authority onto that same broker.
+// Close revokes every token the run still holds.
 type runBroker struct {
 	ShimDir, Socket string // host paths: bind ShimDir read-only and pass Socket as sandbox.Spec.BrokerSocket
 
@@ -199,20 +355,70 @@ type runBroker struct {
 
 	mu     sync.Mutex
 	b      *broker.Broker
+	pinned bool
 	closed bool
-	fenced bool // set by Fence and kept: a broker started later is born fenced
+	fenced bool
+}
+
+func launchAuthorityForTask(task Task, cfg *BrokerConfig) broker.LaunchAuthority {
+	if task.EffectiveProfile() == "elevated" {
+		return broker.LaunchAuthority{
+			TaskID:   task.ID,
+			Elevated: true,
+		}
+	}
+	configured := make(map[string]int64, len(cfg.RepoIDs))
+	for rawSlug, id := range cfg.RepoIDs {
+		if id <= 0 {
+			continue
+		}
+		if slug, err := broker.ParseRepoTarget(rawSlug); err == nil {
+			configured[slug] = id
+		}
+	}
+	if task.IntakeRun {
+		if !validPinnedBranch(task.PinnedBranch) {
+			return broker.LaunchAuthority{TaskID: task.ID, IntakeRun: true, IntakeValid: false}
+		}
+		slug, err := broker.ParseRepoTarget(task.PinnedRepo)
+		if err != nil {
+			return broker.LaunchAuthority{TaskID: task.ID, IntakeRun: true, IntakeValid: false}
+		}
+		var allowed map[string]int64
+		if id, ok := configured[slug]; ok && id > 0 {
+			allowed = map[string]int64{slug: id}
+		}
+		return broker.LaunchAuthority{
+			TaskID:       task.ID,
+			IntakeRun:    true,
+			IntakeValid:  true,
+			PinnedRepo:   slug,
+			AllowedRepos: allowed,
+		}
+	}
+	defaultRepo := ""
+	if task.PinnedRepo != "" {
+		if slug, err := broker.ParseRepoTarget(task.PinnedRepo); err == nil && configured[slug] > 0 {
+			defaultRepo = slug
+		}
+	}
+	return broker.LaunchAuthority{
+		TaskID:       task.ID,
+		DefaultRepo:  defaultRepo,
+		AllowedRepos: configured,
+	}
 }
 
 // applyRunBroker is the per-run hook next to applyRestrictedHome. Only
 // enforcement on with a broker config changes anything: git and gh wrappers
-// go first on the run's PATH and MULTICA_BROKER_SOCKET names the socket. Off,
-// audit and an unconfigured daemon keep today's behaviour; the run then has no
-// GitHub credential at all (the env allowlist drops them).
+// go first on the run's PATH, MULTICA_BROKER_SOCKET names the socket, and the
+// broker starts listening in unpinned read-only mode with immutable
+// Task-derived launch authority.
 //
 // isolated says the run sits behind enforced filesystem isolation that exposes
 // only its own broker socket. Without it every run shares the daemon UID, so
 // any run could connect to another run's socket: refuse to start a broker.
-func applyRunBroker(mode sandbox.Mode, isolated bool, cfg *BrokerConfig, source broker.TokenSource, agentEnv map[string]string, log *slog.Logger) (*runBroker, error) {
+func applyRunBroker(mode sandbox.Mode, isolated bool, cfg *BrokerConfig, source broker.TokenSource, task Task, workDir string, agentEnv map[string]string, log *slog.Logger) (*runBroker, error) {
 	if mode != sandbox.ModeOn {
 		return nil, nil
 	}
@@ -223,6 +429,9 @@ func applyRunBroker(mode sandbox.Mode, isolated bool, cfg *BrokerConfig, source 
 	if cfg == nil {
 		log.Warn("sandbox: no MULTICA_BROKER_CONFIG; run has no GitHub push or read path")
 		return nil, nil
+	}
+	if srvSrc, ok := source.(*serverTokenSource); ok {
+		srvSrc.configureWorkDir(workDir, cfg.RepoIDs)
 	}
 	tokens, err := cfg.tokens(source)
 	if err != nil {
@@ -255,6 +464,13 @@ func applyRunBroker(mode sandbox.Mode, isolated bool, cfg *BrokerConfig, source 
 	if err == nil {
 		err = broker.InstallShims(rb.ShimDir, realGit, realGH, mc)
 	}
+	if err == nil {
+		rb.b, err = broker.NewUnpinned(broker.UnpinnedConfig{
+			Task:   task.ID,
+			Tokens: tokens,
+			Launch: launchAuthorityForTask(task, cfg),
+		}, rb.Socket, log)
+	}
 	if err != nil {
 		_ = os.RemoveAll(dir)
 		return nil, err
@@ -278,11 +494,21 @@ type brokerCheckout struct {
 	Elevation *broker.Elevation
 }
 
-// start pins the broker to the run's first checkout; later calls change nothing.
+func (rb *runBroker) isPinned() bool {
+	if rb == nil {
+		return false
+	}
+	rb.mu.Lock()
+	defer rb.mu.Unlock()
+	return rb.pinned
+}
+
+// start atomically pins the broker to the run's first owned checkout; later
+// calls change nothing.
 func (rb *runBroker) start(c brokerCheckout) error {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
-	if rb.closed || rb.b != nil {
+	if rb.closed || rb.pinned || rb.b == nil {
 		return nil
 	}
 	slug, ok := strings.CutPrefix(repocache.RepoIdentity(c.RepoURL), "github.com/")
@@ -290,27 +516,21 @@ func (rb *runBroker) start(c brokerCheckout) error {
 	if !ok || !known {
 		return fmt.Errorf("broker: no GitHub repository ID configured for %s", c.RepoURL)
 	}
-	if source, ok := rb.tokens.Source.(*serverTokenSource); ok {
-		source.setLaunchPath(c.LaunchPath)
-	}
-	b, err := broker.New(broker.Pin{
+	if err := rb.b.Pin(broker.Pin{
 		Repo: strconv.FormatInt(id, 10), Ref: "refs/heads/" + c.Branch, Base: c.Base,
 		RemoteURL: c.RepoURL, Objects: c.Objects, Tokens: rb.tokens, Slug: slug, Bases: c.Bases,
 		Task: c.TaskID, Policy: c.Policy, Elevation: c.Elevation,
-	}, rb.Socket, rb.log)
-	if err != nil {
+	}); err != nil {
 		return err
 	}
-	if rb.fenced {
-		b.Fence()
+	if source, ok := rb.tokens.Source.(*serverTokenSource); ok && c.LaunchPath != "" {
+		source.setLaunchPathForRepo(id, c.LaunchPath)
 	}
-	rb.b = b
+	rb.pinned = true
 	return nil
 }
 
-// Fence restricts the run's broker at once. The fence is recorded on the run:
-// before the first checkout there is no broker to fence yet, and the broker that
-// checkout starts is fenced from its first request. Safe on repeat.
+// Fence restricts the run's broker at once. Safe on repeat.
 func (rb *runBroker) Fence() {
 	rb.mu.Lock()
 	rb.fenced = true
@@ -321,8 +541,7 @@ func (rb *runBroker) Fence() {
 	}
 }
 
-// Drain waits for the broker's started operations to report; with no broker
-// started there are none.
+// Drain waits for the broker's started operations to report.
 func (rb *runBroker) Drain(ctx context.Context) error {
 	rb.mu.Lock()
 	b := rb.b
@@ -333,7 +552,7 @@ func (rb *runBroker) Drain(ctx context.Context) error {
 	return b.Drain(ctx)
 }
 
-// OwnMessage is the broker's receipt check; false before the broker starts.
+// OwnMessage is the broker's receipt check; false before the broker is pinned.
 func (rb *runBroker) OwnMessage(sha string, msg []byte) bool {
 	rb.mu.Lock()
 	b := rb.b
@@ -348,22 +567,25 @@ func (rb *runBroker) Close() {
 		return
 	}
 	rb.mu.Lock()
-	defer rb.mu.Unlock()
 	if rb.closed {
+		rb.mu.Unlock()
 		return
 	}
 	rb.closed = true
-	if rb.b != nil {
-		if err := rb.b.Close(); err != nil {
+	b := rb.b
+	dir := rb.dir
+	rb.mu.Unlock()
+	if b != nil {
+		if err := b.Close(); err != nil {
 			rb.log.Warn("broker close", "error", err)
 		}
 	}
-	_ = os.RemoveAll(rb.dir)
+	_ = os.RemoveAll(dir)
 }
 
-// startRunBroker pins the run's broker to a finished checkout. A broker start
-// failure is logged, not returned: the checkout itself worked, and a run
-// without a broker has no GitHub push or read path, which is the safe state.
+// startRunBroker pins the run's broker to a finished owned checkout. A broker
+// pin failure is logged, not returned: the checkout itself worked, and an
+// unpinned broker has no GitHub push or PR path, which is the safe state.
 // When commit_author_app is enabled with server tokens, resolving or applying
 // the App identity fails closed so commits do not fall back to host identity.
 func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, req repoCheckoutRequest, res *repocache.WorktreeResult) error {
@@ -373,7 +595,24 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 	// A kept checkout with local work may sit on a branch the agent picked, not
 	// this task's own (or the server-pinned) branch. Keep the work, grant nothing.
 	if res.Kept == repocache.KeptLocalWork {
-		d.logger.Warn("run broker not started", "task_id", t.TaskID, "reason", "checkout kept on a branch not owned by this task")
+		d.logger.Warn("run broker not pinned", "task_id", t.TaskID, "reason", "checkout kept on a branch not owned by this task")
+		return nil
+	}
+	if t.Broker.tokens != nil {
+		if source, ok := t.Broker.tokens.Source.(*serverTokenSource); ok {
+			slug, _ := strings.CutPrefix(repocache.RepoIdentity(req.URL), "github.com/")
+			if id, known := t.Broker.cfg.RepoIDs[slug]; known {
+				source.setLaunchPathForRepo(id, res.Path)
+			} else {
+				source.setLaunchPath(res.Path)
+			}
+		}
+	}
+	if err := d.applyCommitAuthorAppIdentity(ctx, t.Broker, req.WorkspaceID, req.URL, res.Path); err != nil {
+		t.Broker.Close()
+		return err
+	}
+	if t.Broker.isPinned() {
 		return nil
 	}
 	bare := d.repoCache.BarePath(req.WorkspaceID, req.URL)
@@ -390,23 +629,14 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 		bases = append(bases, issueBase)
 	}
 	if def == "" || head == "" {
-		d.logger.Warn("run broker not started", "task_id", t.TaskID, "reason", "default branch or HEAD unresolved")
+		d.logger.Warn("run broker not pinned", "task_id", t.TaskID, "reason", "default branch or HEAD unresolved")
 		return nil
-	}
-	if t.Broker.tokens != nil {
-		if source, ok := t.Broker.tokens.Source.(*serverTokenSource); ok {
-			source.setLaunchPath(res.Path)
-		}
-	}
-	if err := d.applyCommitAuthorAppIdentity(ctx, t.Broker, req.WorkspaceID, req.URL, res.Path); err != nil {
-		t.Broker.Close()
-		return err
 	}
 	if err := t.Broker.start(brokerCheckout{
 		TaskID: t.TaskID, RepoURL: req.URL, Branch: res.BranchName, Base: base,
 		LaunchPath: res.Path, Objects: repocache.ObjectsDir(bare), Bases: bases, Policy: d.client.BrokerPolicy(req.WorkspaceID),
 	}); err != nil {
-		d.logger.Warn("run broker not started", "task_id", t.TaskID, "error", err)
+		d.logger.Warn("run broker not pinned", "task_id", t.TaskID, "error", err)
 		return nil
 	}
 	return nil

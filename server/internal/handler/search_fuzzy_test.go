@@ -215,8 +215,9 @@ func TestSearchIssues_FuzzyFallbackSkippedWhenNormalSearchHits(t *testing.T) {
 	if len(ids) == 0 {
 		t.Fatal("normal search found nothing")
 	}
-	if begun != 1 {
-		t.Fatalf("search transactions = %d, want 1 (no fallback on a hit)", begun)
+	// A single term of 3+ characters opens the strategy probe (CHE-11961).
+	if begun != 2 {
+		t.Fatalf("search transactions = %d, want 2 (strategy probe + normal query, no fallback)", begun)
 	}
 }
 

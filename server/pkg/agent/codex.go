@@ -59,6 +59,11 @@ const (
 	// healthy turns the watchdog killed. 60s clears that evidence with margin
 	// while keeping the fast-fail value (MUL-5542).
 	defaultCodexFirstTurnNoProgressTimeout = 60 * time.Second
+	// defaultCodexFirstTurnReconnectNoProgressTimeout gives resumed turns and
+	// turns observing a Codex reconnect notification 120s before failing fast,
+	// avoiding premature kills and cold 190-290k-token retries during transient
+	// provider reconnects while truly wedged cold turns stay at 60s (CHE-11937).
+	defaultCodexFirstTurnReconnectNoProgressTimeout = 120 * time.Second
 	defaultCodexHandshakeTimeout           = 30 * time.Second
 	// defaultCodexTurnInterruptTimeout gives app-server a short, bounded window to
 	// finish an interrupted turn and report its final token usage before the
@@ -111,6 +116,8 @@ const (
 // the opencodeTerminateGraceNanos hook.
 var codexGracefulShutdownTimeoutNanos atomic.Int64
 var codexProcessWaitDelayNanos atomic.Int64
+var codexFirstTurnNoProgressTimeoutNanos atomic.Int64
+var codexFirstTurnReconnectNoProgressTimeoutNanos atomic.Int64
 var activeCodexLaunches atomic.Int64
 var maxActiveCodexLaunchesObserved atomic.Int64
 var codexCleanupConfirmationOverride atomic.Int32
@@ -245,6 +252,10 @@ const CodexSemanticInactivityMarker = "codex semantic inactivity timeout"
 // Codex accepts a turn and then never emits model progress, completion, or a
 // terminal error — including a turn that only echoes its input and reconnects.
 const CodexFirstTurnNoProgressMarker = "codex app-server no progress timeout"
+
+// CodexReconnectDiagnosticMarker identifies the timeout diagnostic clause
+// written when Codex was reconnecting to the model service without progress.
+const CodexReconnectDiagnosticMarker = "Codex kept reconnecting to the model service"
 
 // CodexHandshakeTimeoutMarker identifies a Codex app-server startup RPC that
 // did not answer within the bounded handshake window.
@@ -1768,10 +1779,14 @@ func (b *codexBackend) executeOnce(ctx context.Context, prompt string, opts Exec
 			}
 		}
 
-		lastSemanticActivity := time.Now()
+		turnStartedAt := time.Now()
+		lastSemanticActivity := turnStartedAt
 		lastSemanticActivityDescription := "turn/start"
 		// lastReconnect is the latest reconnect reason since the last progress.
-		// Reconnects never postpone a watchdog; they only explain its timeout.
+		// Reconnects never postpone a watchdog indefinitely; when no explicit
+		// FirstTurnNoProgressTimeout override is set, the first reconnect extends
+		// a cold 60s first-turn budget once to the 120s reconnect grace from
+		// turn/start.
 		lastReconnect := ""
 		semanticTimer := time.NewTimer(semanticInactivityTimeout)
 		defer semanticTimer.Stop()
@@ -1779,7 +1794,8 @@ func (b *codexBackend) executeOnce(ctx context.Context, prompt string, opts Exec
 		// The first-turn watchdog runs from the accepted turn/start rather than
 		// from turn/started, so an app-server that never reports the turn as
 		// started still fails fast instead of waiting out the semantic timer.
-		firstTurnNoProgressTimeout := codexFirstTurnNoProgressTimeout(semanticInactivityTimeout, opts.FirstTurnNoProgressTimeout)
+		firstTurnExtended := resumed
+		firstTurnNoProgressTimeout := codexFirstTurnNoProgressTimeoutForTurn(semanticInactivityTimeout, opts.FirstTurnNoProgressTimeout, firstTurnExtended)
 		var firstTurnNoProgressTimer *time.Timer
 		var firstTurnNoProgressTimerC <-chan time.Time
 		firstTurnProgressObserved := false
@@ -1811,6 +1827,18 @@ func (b *codexBackend) executeOnce(ctx context.Context, prompt string, opts Exec
 			case event := <-semanticActivityCh:
 				if event.reconnect != "" {
 					lastReconnect = event.reconnect
+					if !firstTurnProgressObserved && firstTurnNoProgressTimer != nil && !firstTurnExtended && opts.FirstTurnNoProgressTimeout <= 0 {
+						firstTurnExtended = true
+						extendedTimeout := codexFirstTurnNoProgressTimeoutForTurn(semanticInactivityTimeout, opts.FirstTurnNoProgressTimeout, true)
+						if extendedTimeout > firstTurnNoProgressTimeout {
+							firstTurnNoProgressTimeout = extendedTimeout
+							remaining := extendedTimeout - time.Since(turnStartedAt)
+							if remaining < 0 {
+								remaining = 0
+							}
+							resetTimer(firstTurnNoProgressTimer, remaining)
+						}
+					}
 					break
 				}
 				activity := event.activity
@@ -2377,12 +2405,30 @@ func stopTimer(timer *time.Timer) {
 // ceiling, which the configured semantic-inactivity timeout can only ever
 // shrink, never raise. The `* 4 / 5` cannot overflow here because that branch
 // only runs when 0 < semanticInactivityTimeout <= defaultCodexFirstTurnNoProgressTimeout.
+func codexFirstTurnDefaultTimeout(extended bool) time.Duration {
+	if extended {
+		if n := codexFirstTurnReconnectNoProgressTimeoutNanos.Load(); n > 0 {
+			return time.Duration(n)
+		}
+		return defaultCodexFirstTurnReconnectNoProgressTimeout
+	}
+	if n := codexFirstTurnNoProgressTimeoutNanos.Load(); n > 0 {
+		return time.Duration(n)
+	}
+	return defaultCodexFirstTurnNoProgressTimeout
+}
+
 func codexFirstTurnNoProgressTimeout(semanticInactivityTimeout, configured time.Duration) time.Duration {
+	return codexFirstTurnNoProgressTimeoutForTurn(semanticInactivityTimeout, configured, false)
+}
+
+func codexFirstTurnNoProgressTimeoutForTurn(semanticInactivityTimeout, configured time.Duration, extended bool) time.Duration {
 	if configured > 0 {
 		return configured
 	}
-	if semanticInactivityTimeout <= 0 || semanticInactivityTimeout > defaultCodexFirstTurnNoProgressTimeout {
-		return defaultCodexFirstTurnNoProgressTimeout
+	ceiling := codexFirstTurnDefaultTimeout(extended)
+	if semanticInactivityTimeout <= 0 || semanticInactivityTimeout > ceiling {
+		return ceiling
 	}
 	scaled := semanticInactivityTimeout * 4 / 5
 	if scaled <= 0 {
@@ -2401,9 +2447,10 @@ func buildCodexTimeoutDiagnosticError(diag codexTimeoutDiagnostic, stderrTail st
 	switch diag.Kind {
 	case codexTimeoutFirstTurnNoProgress:
 		if diag.LastReconnect != "" {
-			msg = fmt.Sprintf("%s after %s: Codex kept reconnecting to the model service and made no progress (last reconnect: %s; %s)",
+			msg = fmt.Sprintf("%s after %s: %s and made no progress (last reconnect: %s; %s)",
 				CodexFirstTurnNoProgressMarker,
 				diag.Timeout,
+				CodexReconnectDiagnosticMarker,
 				diag.LastReconnect,
 				formatCodexDiagnosticFields(diag),
 			)
@@ -2416,9 +2463,10 @@ func buildCodexTimeoutDiagnosticError(diag codexTimeoutDiagnostic, stderrTail st
 		}
 	case codexTimeoutSemanticInactivity:
 		if diag.LastReconnect != "" {
-			msg = fmt.Sprintf("%s after %s: Codex kept reconnecting to the model service without agent progress (last reconnect: %s; last activity: %s; %s)",
+			msg = fmt.Sprintf("%s after %s: %s without agent progress (last reconnect: %s; last activity: %s; %s)",
 				CodexSemanticInactivityMarker,
 				diag.Timeout,
+				CodexReconnectDiagnosticMarker,
 				diag.LastReconnect,
 				nonEmptyCodexDiagnosticValue(diag.LastActivity),
 				formatCodexDiagnosticFields(diag),

@@ -220,6 +220,10 @@ cd ~/.multica/cursor-mcp-auth/<agent-id>/user-login/workdir && CURSOR_DATA_DIR=~
 
 缓存在三个条件同时满足时删除：已经没有工作区或项目引用这个仓库，没有剩余 worktree，并且 30 天内没有运行从它检出。之后需要时会重新克隆。清理删掉过期的智能体分支后，守护进程会在没有运行执行时对缓存运行 `git reflog expire --expire=30.days --all` 和 `git gc --prune=30.days`。
 
+当守护进程启用服务端签发的 GitHub 令牌（`MULTICA_BROKER_CONFIG` 中 `"token_source": "server"` 且服务端设置 `MULTICA_GITHUB_TOKEN_SOURCE=on`）时，缓存的远程克隆、拉取、远端清理以及隔离检出的源站回退操作都必须绑定正在执行的任务，并使用单次操作作用域的只读令牌（`contents:read`、`metadata:read`）进行认证，在 Git 命令完成后立即吊销。服务端模式对**公开与私有仓库均采取故障关闭（fail-closed）策略**：如果仓库缺少 `MULTICA_BROKER_CONFIG` 中 `repo_ids["owner/repo"]` 的正整数映射，或工作区未连接匹配的 GitHub App 安装，操作会在任何匿名 Git 调用、credential helper/PAT/本地私钥回退或缓存更新之前显式失败并报错（例如 `no GitHub repository ID configured for ...` 或 `mint_stage=repo_not_configured`）。已有的有效本地缓存会完整保留（仅本地缓存/陈旧恢复路径不访问网络），而无任务上下文的后台同步会跳过网络操作。要补全缺失的仓库映射，请在 `MULTICA_BROKER_CONFIG` 指向的 JSON 文件的 `repo_ids` 中添加 `"owner/repo": <数字仓库 ID>`，确认工作区在 **设置 → 代码** 中已连接对应的 GitHub App 安装，然后重启守护进程以加载配置。
+
+启用沙箱的运行还会从任务启动起以只读、未锁定（unpinned）状态监听 broker 套接字（`MULTICA_BROKER_SOCKET`），并采用基于任务启动属性的权限边界：普通受限运行在检出前即可对已配置仓库执行只读 `gh` 命令；intake 运行严格将 `gh` 读取限制在已验证的固定仓库与 `repo_ids` 的交集内；提权（elevated）运行在检出前后一律以 `HTTP 403` 拒绝所有原始读令牌路由，同时保留受中介的只读代理。变更路由（`/pin`、`/push`、`/pr`、`/base-refresh`）在首次归属本任务的 `multica repo checkout` 原子固定写范围之前均返回 `HTTP 403`。
+
 ### 会话、记忆与临时目录
 
 | 数据 | 位置 | 保留 |
@@ -352,6 +356,22 @@ multica runtime profile set-path <profile-id> --path /absolute/path/to/command
 ```bash
 multica runtime profile unset-path <profile-id>
 ```
+
+若仅在本机为单个运行时 profile 覆盖沙箱模式（`audit` 或 `on`，仅操作员可用；修改后需重启守护进程）：
+
+```bash
+multica runtime profile set-sandbox <profile-id> --mode on
+multica runtime profile show-sandbox [profile-id]
+multica runtime profile clear-sandbox <profile-id>
+```
+
+按运行配置启用沙箱时的运维限制与回滚：
+
+- **适用范围**：单配置的 `on` 隔离仅对兼容的 `claude` 和 `codex` 配置强制启用 Linux `bwrap` 命名空间、受限 `HOME`、环境变量白名单、出口代理与 broker 门控。自定义配置在 `on` 和 `audit` 下都会禁用会话热池、会话恢复及 `output-only` 后台任务。Linux 测试不能替代或证明 Darwin 执行。
+- **audit 模式限制**：`audit` 模式不会启动 `bwrap`、受限 `HOME`、环境变量隔离或 broker 就绪状态（`isolated: false`、`broker: "off"`）。在 `audit` 下未出现拒绝不能证明在 `on` 下兼容或安全。
+- **OAuth 与 API 密钥网关代持区分**：基于本地凭据文件的登录（`~/.claude/.credentials.json` 或 `$CODEX_HOME/auth.json`）会按次以 `0400` 权限复制到隔离主目录。可选的 API 密钥网关代持（针对 `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` 与 `OPENAI_API_KEY`）仅在网关处为白名单端点（`/v1/messages`、`/v1/responses`）替换密钥，与 OAuth 登录路径相互独立。
+- **暂停权限与有界排空**：重启守护进程前，只有机器/运行配置所有者或工作区所有者可以在 **Runtimes** 页面暂停机器（原因为 `maintenance`，有效期 2 小时；在非发起工作区中会隐藏 `paused_by`，普通管理员与智能体令牌均无权暂停）。按最长 30 分钟的有界排空等待所有已连接工作区的运行中、资源等待及终态待收尾任务数全部归零，随后在守护进程任务之外的操作员终端执行 `multica daemon maintenance acquire --ttl 30m` 后再重启。恢复机器前须回读确认 PID、版本与提交以及逐运行时 `daemon_sandbox`/`scoped_sandbox_ack` 注册状态。
+- **回滚命令**：移除单配置覆盖可执行 `multica runtime profile clear-sandbox <profile-id>`，或在相同的暂停、有界排空和本地维护锁定流程下恢复备份的二进制文件与 `config.json`，重启并回读确认后再恢复调度。
 
 修改配置只影响之后领取的运行。
 

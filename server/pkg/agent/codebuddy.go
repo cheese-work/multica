@@ -146,7 +146,7 @@ func (b *codebuddyBackend) Execute(ctx context.Context, prompt string, opts Exec
 	// cross-turn task_notification events. Force CodeBuddy's documented
 	// headless disable so Bash/PowerShell/Agent never take the background
 	// path (CODEBUDDY_CODE_DISABLE_BACKGROUND_TASKS; see CLI headless docs).
-	cmd.Env = buildCodebuddyEnv(b.cfg.Env)
+	cmd.Env = buildCodebuddyEnvForConfig(b.cfg, b.cfg.Env)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -601,7 +601,11 @@ const codebuddyInternalPortEnv = "SERVER__PORT"
 // (case-insensitive on Windows, last-wins) keeps them even when the
 // inherited or custom_env key differs only by case.
 func buildCodebuddyEnv(extra map[string]string) []string {
-	return append(buildEnv(extra),
+	return buildCodebuddyEnvForConfig(Config{}, extra)
+}
+
+func buildCodebuddyEnvForConfig(cfg Config, extra map[string]string) []string {
+	return append(buildEnvForConfig(cfg, extra),
 		codebuddyInternalPortEnv+"=0",
 		codebuddyDisableBashAutoBackgroundEnv+"=1",
 		codebuddyDisableBackgroundTasksEnv+"=1",

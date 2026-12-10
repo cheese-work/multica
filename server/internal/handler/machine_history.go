@@ -163,8 +163,9 @@ func parseMachinePage(w http.ResponseWriter, r *http.Request, def, max int) (lim
 // access rules as the workspace audit reader (human owner or admin); a caller
 // without access gets 404. Query: limit, cursor.
 func (h *Handler) GetMachineAudit(w http.ResponseWriter, r *http.Request) {
-	// Resolve workspace/runtime visibility first so cross-workspace callers get
-	// 404 without leaking runtime existence, then refuse machine credentials.
+	// An owner or admin reads the audit of any runtime in the workspace, like the
+	// workspace audit reader; everyone else (including cross-workspace task
+	// tokens) gets 404 from the access check before actor-kind refusal.
 	rt, member, ok := h.requireMachineReadAccess(w, r, true)
 	if !ok {
 		return

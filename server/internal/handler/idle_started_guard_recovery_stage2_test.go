@@ -221,7 +221,7 @@ func TestStage2_CanonicalClaimOccurrenceIdentityAndNonRearm(t *testing.T) {
 	f.addPR(t, "open", "sha-open-1", "SUCCESS", 81001)
 
 	// 1. Initial occurrence with no status_changed uses created:<issue-id>.
-	res, err := testHandler.executeStepWatchdogRecovery(ctx, f.reload(t), recoveryDispatchPlan{
+	res, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, f.reload(t), recoveryDispatchPlan{
 		ToStatus:  "in_progress",
 		Target:    recoveryTarget{Type: "agent", ID: f.authorID},
 		Reason:    "stale-no-continuation",
@@ -261,7 +261,7 @@ func TestStage2_CanonicalClaimOccurrenceIdentityAndNonRearm(t *testing.T) {
 	f.ageSignals(t, 15*time.Minute)
 
 	// Re-running on same occurrence settles to consumed hold with zero second task.
-	res2, err := testHandler.executeStepWatchdogRecovery(ctx, f.reload(t), recoveryDispatchPlan{
+	res2, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, f.reload(t), recoveryDispatchPlan{
 		ToStatus:  "in_progress",
 		Target:    recoveryTarget{Type: "agent", ID: f.authorID},
 		Reason:    "stale-no-continuation",
@@ -282,7 +282,7 @@ func TestStage2_CanonicalClaimOccurrenceIdentityAndNonRearm(t *testing.T) {
 	dbfx.Exec(t, `UPDATE github_pull_request SET head_sha = 'sha-open-2', snapshot_head_sha = 'sha-open-2' WHERE id IN (SELECT pull_request_id FROM issue_pull_request WHERE issue_id = $1)`, f.issueID)
 	f.ageSignals(t, 15*time.Minute)
 
-	res3, err := testHandler.executeStepWatchdogRecovery(ctx, f.reload(t), recoveryDispatchPlan{
+	res3, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, f.reload(t), recoveryDispatchPlan{
 		ToStatus:  "agent_review",
 		Target:    recoveryTarget{Type: "agent", ID: f.reviewer},
 		Reason:    "reviewer-replacement",
@@ -311,7 +311,7 @@ func TestStage2_HeadVectorFenceAndEmptyVectorSemantics(t *testing.T) {
 	f := setupStage2RecoveryFixture(t, true)
 	f.addPR(t, "draft", "sha-red-1", "FAILURE", 81002)
 
-	res1, err := testHandler.executeStepWatchdogRecovery(ctx, f.reload(t), recoveryDispatchPlan{
+	res1, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, f.reload(t), recoveryDispatchPlan{
 		ToStatus:  "in_progress",
 		Target:    recoveryTarget{Type: "agent", ID: f.authorID},
 		Reason:    "red-checks",
@@ -326,7 +326,7 @@ func TestStage2_HeadVectorFenceAndEmptyVectorSemantics(t *testing.T) {
 	ordID := f.addOrdinaryStatusChange(t, "in_progress", "agent_review", "ui_or_api")
 	f.ageSignals(t, 15*time.Minute)
 
-	res2, err := testHandler.executeStepWatchdogRecovery(ctx, f.reload(t), recoveryDispatchPlan{
+	res2, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, f.reload(t), recoveryDispatchPlan{
 		ToStatus:  "in_progress",
 		Target:    recoveryTarget{Type: "agent", ID: f.authorID},
 		Reason:    "red-checks",
@@ -357,7 +357,7 @@ func TestStage2_HeadVectorFenceAndEmptyVectorSemantics(t *testing.T) {
 	fNoPR := setupStage2RecoveryFixture(t, true)
 	fNoPR.addPR(t, "merged", "sha-merged-1", "SUCCESS", 81003)
 
-	rA, err := testHandler.executeStepWatchdogRecovery(ctx, fNoPR.reload(t), recoveryDispatchPlan{
+	rA, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, fNoPR.reload(t), recoveryDispatchPlan{
 		ToStatus:  "in_progress",
 		Target:    recoveryTarget{Type: "agent", ID: fNoPR.authorID},
 		Reason:    "stale",
@@ -375,7 +375,7 @@ func TestStage2_HeadVectorFenceAndEmptyVectorSemantics(t *testing.T) {
 	// A genuine independent ordinary status transition on a no-PR issue qualifies once again!
 	fNoPR.addOrdinaryStatusChange(t, "in_progress", "agent_review", "ui_or_api")
 	fNoPR.ageSignals(t, 15*time.Minute)
-	rB, err := testHandler.executeStepWatchdogRecovery(ctx, fNoPR.reload(t), recoveryDispatchPlan{
+	rB, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, fNoPR.reload(t), recoveryDispatchPlan{
 		ToStatus:  "agent_review",
 		Target:    recoveryTarget{Type: "agent", ID: fNoPR.reviewer},
 		Reason:    "stale",
@@ -399,7 +399,7 @@ func TestStage2_HistoricalSuppressionAndUniqueConflictAdoption(t *testing.T) {
 		"action":         "would_act",
 		"outcome":        "shadow",
 	})
-	resShadow, err := testHandler.executeStepWatchdogRecovery(ctx, fShadow.reload(t), recoveryDispatchPlan{
+	resShadow, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, fShadow.reload(t), recoveryDispatchPlan{
 		ToStatus:  "in_progress",
 		Target:    recoveryTarget{Type: "agent", ID: fShadow.authorID},
 		Reason:    "stale",
@@ -420,7 +420,7 @@ func TestStage2_HistoricalSuppressionAndUniqueConflictAdoption(t *testing.T) {
 		"action":         "redispatch",
 		"outcome":        "dispatched",
 	})
-	resHist, err := testHandler.executeStepWatchdogRecovery(ctx, fHist.reload(t), recoveryDispatchPlan{
+	resHist, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, fHist.reload(t), recoveryDispatchPlan{
 		ToStatus:  "in_progress",
 		Target:    recoveryTarget{Type: "agent", ID: fHist.authorID},
 		Reason:    "stale",
@@ -520,7 +520,7 @@ func TestStage2_ConcurrencyCrashRollbackAndProtectedRaces(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			results[idx], errs[idx] = testHandler.executeStepWatchdogRecovery(ctx, fConc.reload(t), recoveryDispatchPlan{
+			results[idx], errs[idx] = testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, fConc.reload(t), recoveryDispatchPlan{
 				ToStatus:  "in_progress",
 				Target:    recoveryTarget{Type: "agent", ID: fConc.authorID},
 				Reason:    "concurrent-tick",
@@ -546,7 +546,7 @@ func TestStage2_ConcurrencyCrashRollbackAndProtectedRaces(t *testing.T) {
 
 	// 2. Crash before commit rolls back everything (claim, status, comment, intent, compatibility projection).
 	fCrash := setupStage2RecoveryFixture(t, true)
-	_, errCrash := testHandler.executeStepWatchdogRecovery(ctx, fCrash.reload(t), recoveryDispatchPlan{
+	_, errCrash := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, fCrash.reload(t), recoveryDispatchPlan{
 		ToStatus:  "agent_review",
 		Target:    recoveryTarget{Type: "agent", ID: fCrash.reviewer},
 		Reason:    "crash-test",
@@ -585,7 +585,7 @@ func TestStage2_ConcurrencyCrashRollbackAndProtectedRaces(t *testing.T) {
 			t.Fatal(err)
 		}
 	}, func() {
-		racedRes, racedErr = testHandler.executeStepWatchdogRecovery(ctx, issueSnap, recoveryDispatchPlan{
+		racedRes, racedErr = testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, issueSnap, recoveryDispatchPlan{
 			ToStatus:  "in_progress",
 			Target:    recoveryTarget{Type: "agent", ID: fDup.authorID},
 			Reason:    "forced-interleaving",
@@ -606,7 +606,7 @@ func TestStage2_ConcurrencyCrashRollbackAndProtectedRaces(t *testing.T) {
 		}
 		return nil
 	}
-	_, errPaused := testHandler.executeStepWatchdogRecovery(ctx, fAdoptDup.reload(t), recoveryDispatchPlan{
+	_, errPaused := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, fAdoptDup.reload(t), recoveryDispatchPlan{
 		ToStatus:  "in_progress",
 		Target:    recoveryTarget{Type: "agent", ID: fAdoptDup.authorID},
 		Reason:    "dup-adopt",
@@ -630,7 +630,7 @@ func TestStage2_ConcurrencyCrashRollbackAndProtectedRaces(t *testing.T) {
 	dbfx.Exec(t, `UPDATE issue SET assignee_id = $1 WHERE id = $2`, fRefuse.reviewer, fRefuse.issueID)
 	fRefuse.ageSignals(t, 15*time.Minute)
 	dbfx.Exec(t, `UPDATE agent SET scheduling_paused_at = now() WHERE id = $1`, fRefuse.reviewer)
-	resRefuse, err := testHandler.executeStepWatchdogRecovery(ctx, fRefuse.reload(t), recoveryDispatchPlan{
+	resRefuse, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, fRefuse.reload(t), recoveryDispatchPlan{
 		ToStatus:  "agent_review",
 		Target:    recoveryTarget{Type: "agent", ID: fRefuse.reviewer},
 		Reason:    "reviewer-paused-at-delivery",
@@ -662,7 +662,7 @@ func TestStage2_ConcurrencyCrashRollbackAndProtectedRaces(t *testing.T) {
 				inject(fx)
 			}
 			t.Cleanup(func() { recoveryBeforeMoveHook = func() {} })
-			resRace, errRace := testHandler.executeStepWatchdogRecovery(ctx, snap, recoveryDispatchPlan{
+			resRace, errRace := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, snap, recoveryDispatchPlan{
 				ToStatus:  "in_progress",
 				Target:    recoveryTarget{Type: "agent", ID: fx.authorID},
 				Reason:    "race",
@@ -739,7 +739,7 @@ func TestStage2_HoldExitForbiddenVsPermittedAndRollbackParity(t *testing.T) {
 	// 2b. Claim path (monitoring_task with nonempty head) -> completed task + aged idle -> writes legacy rollback projection!
 	fClaimRoll := setupStage2RecoveryFixture(t, true)
 	fClaimRoll.addPR(t, "open", "sha-claim-rollback", "SUCCESS", 81099)
-	resClaimRoll, err := testHandler.executeStepWatchdogRecovery(ctx, fClaimRoll.reload(t), recoveryDispatchPlan{
+	resClaimRoll, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, fClaimRoll.reload(t), recoveryDispatchPlan{
 		ToStatus:  "in_progress",
 		Target:    recoveryTarget{Type: "agent", ID: fClaimRoll.authorID},
 		Reason:    "claim-rollback-parity",

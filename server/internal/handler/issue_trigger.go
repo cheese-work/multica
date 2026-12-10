@@ -272,6 +272,9 @@ func (h *Handler) dispatchIssueRunOutcome(ctx context.Context, issue db.Issue, t
 			defer func() { after(started, trigger.AgentID) }()
 		}
 	}
+	if reason := h.skipRedundantRoutingDispatch(ctx, issue, trigger.AgentID, intentID); reason != "" {
+		return DispatchDeferred, ReasonDeferred, false
+	}
 	if intentID.Valid {
 		intent, err := h.dispatchHandoffIntent(ctx, intentID)
 		if err != nil {

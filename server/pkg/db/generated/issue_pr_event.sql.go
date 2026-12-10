@@ -292,7 +292,9 @@ WHERE e.kind NOT IN ('draft', 'ready', 'merged')
         AND r.event_type = 'pr.event'
         AND r.task_id IS NOT NULL
         AND r.payload->>'event_id' = e.id::text
-        AND (t.status IN ('queued', 'dispatched') OR t.started_at IS NOT NULL))
+        AND (t.status IN ('queued', 'dispatched') OR t.started_at IS NOT NULL)
+        AND pr.id = e.pull_request_id -- keep this probe after the PR join
+      OFFSET 0)
   AND NOT EXISTS (
       SELECT 1
       FROM issue_wakeup lw
@@ -306,7 +308,8 @@ WHERE e.kind NOT IN ('draft', 'ready', 'merged')
         AND ((e.kind = 'checks_failed' AND lw.system_rule = 'pr_checks_failed' AND lr.event_type = 'pr.checks_failed')
              OR (e.kind = 'conflict' AND lw.system_rule = 'pr_needs_attention' AND lr.event_type = 'pr.mergeability'
                  AND lr.payload->>'merge_state' = 'DIRTY' AND COALESCE(lr.payload->>'base_sha', '') = e.base_sha))
-        AND (lr.processed_at IS NULL OR lt.status IN ('queued', 'dispatched') OR lt.started_at IS NOT NULL))
+        AND (lr.processed_at IS NULL OR lt.status IN ('queued', 'dispatched') OR lt.started_at IS NOT NULL)
+      OFFSET 0)
   AND ($1::uuid[] IS NULL OR e.workspace_id = ANY($1::uuid[]))
   AND ($2::timestamptz IS NULL
        OR (e.observed_at, e.id) > ($2::timestamptz, $3::uuid))
@@ -361,6 +364,9 @@ type ListNextTurnPREventsRow struct {
 // SubPlan per row), and the two status arms use IN / NOT IN rather than
 // EXISTS inside the OR, which the planner costs as a per-row SubPlan (cost
 // over jit_above_cost, so JIT compiled every run). Do not fold them back.
+// The carried-receipt probe stays correlated until after the PR join: this
+// bounds the partial index by event without costing a probe for every settled
+// event. The legacy probe also stays correlated to avoid a full receipt scan.
 func (q *Queries) ListNextTurnPREvents(ctx context.Context, arg ListNextTurnPREventsParams) ([]ListNextTurnPREventsRow, error) {
 	rows, err := q.db.Query(ctx, listNextTurnPREvents,
 		arg.WorkspaceIds,
@@ -480,47 +486,74 @@ FROM (
     SELECT ce.id
     FROM issue_pr_event ce
     JOIN github_pull_request cpr ON cpr.id = ce.pull_request_id
-    JOIN issue_wakeup w ON w.issue_id = ce.issue_id AND w.system_rule = 'pr_needs_attention'
-    JOIN issue_wakeup_receipt r ON r.wakeup_id = w.id AND r.event_type = 'pr.event' AND r.task_id IS NOT NULL
-        AND r.payload->>'event_id' = ce.id::text
-    JOIN agent_task_queue t ON t.id = r.task_id
+    JOIN LATERAL (
+        SELECT 1
+        FROM issue_wakeup w
+        JOIN LATERAL (
+            SELECT 1
+            FROM issue_wakeup_receipt r
+            JOIN agent_task_queue t ON t.id = r.task_id AND t.started_at IS NOT NULL
+            WHERE r.wakeup_id = w.id AND r.event_type = 'pr.event' AND r.task_id IS NOT NULL
+              AND r.payload->>'event_id' = ce.id::text
+            LIMIT 1
+        ) matched ON true
+        WHERE w.issue_id = ce.issue_id AND w.system_rule = 'pr_needs_attention'
+        LIMIT 1
+    ) receipt ON true
     WHERE ce.status IN ('accepted', 'next_turn', 'notified')
       AND ($1::uuid[] IS NULL OR ce.workspace_id = ANY($1::uuid[]))
-      AND t.started_at IS NOT NULL
     UNION
     -- The legacy checks-failed rule's receipt for the same head.
     SELECT ce.id
     FROM issue_pr_event ce
     JOIN github_pull_request cpr ON cpr.id = ce.pull_request_id
-    JOIN issue_wakeup lw ON lw.issue_id = ce.issue_id AND lw.system_rule = 'pr_checks_failed'
-    JOIN issue_wakeup_receipt lr ON lr.wakeup_id = lw.id AND lr.event_type = 'pr.checks_failed' AND lr.task_id IS NOT NULL
-        AND lr.payload->>'head_sha' = ce.head_sha
-        AND lr.payload->>'repo_owner' = cpr.repo_owner
-        AND lr.payload->>'repo_name' = cpr.repo_name
-        AND lr.payload->>'pr_number' = cpr.pr_number::text
-    JOIN agent_task_queue lt ON lt.id = lr.task_id
+    JOIN LATERAL (
+        SELECT 1
+        FROM issue_wakeup lw
+        JOIN LATERAL (
+            SELECT 1
+            FROM issue_wakeup_receipt lr
+            JOIN agent_task_queue lt ON lt.id = lr.task_id AND lt.started_at IS NOT NULL
+            WHERE lr.wakeup_id = lw.id AND lr.event_type = 'pr.checks_failed' AND lr.task_id IS NOT NULL
+              AND lr.payload->>'head_sha' = ce.head_sha
+              AND lr.payload->>'repo_owner' = cpr.repo_owner
+              AND lr.payload->>'repo_name' = cpr.repo_name
+              AND lr.payload->>'pr_number' = cpr.pr_number::text
+            LIMIT 1
+        ) matched ON true
+        WHERE lw.issue_id = ce.issue_id AND lw.system_rule = 'pr_checks_failed'
+        LIMIT 1
+    ) receipt ON true
     WHERE ce.kind = 'checks_failed'
       AND ce.status IN ('accepted', 'next_turn', 'notified')
       AND ($1::uuid[] IS NULL OR ce.workspace_id = ANY($1::uuid[]))
-      AND lt.started_at IS NOT NULL
     UNION
     -- The legacy mergeability rule's DIRTY receipt for the same head and base.
     SELECT ce.id
     FROM issue_pr_event ce
     JOIN github_pull_request cpr ON cpr.id = ce.pull_request_id
-    JOIN issue_wakeup lw ON lw.issue_id = ce.issue_id AND lw.system_rule = 'pr_needs_attention'
-    JOIN issue_wakeup_receipt lr ON lr.wakeup_id = lw.id AND lr.event_type = 'pr.mergeability' AND lr.task_id IS NOT NULL
-        AND lr.payload->>'head_sha' = ce.head_sha
-        AND lr.payload->>'repo_owner' = cpr.repo_owner
-        AND lr.payload->>'repo_name' = cpr.repo_name
-        AND lr.payload->>'pr_number' = cpr.pr_number::text
-        AND lr.payload->>'merge_state' = 'DIRTY'
-        AND COALESCE(lr.payload->>'base_sha', '') = ce.base_sha
-    JOIN agent_task_queue lt ON lt.id = lr.task_id
+    JOIN LATERAL (
+        SELECT 1
+        FROM issue_wakeup lw
+        JOIN LATERAL (
+            SELECT 1
+            FROM issue_wakeup_receipt lr
+            JOIN agent_task_queue lt ON lt.id = lr.task_id AND lt.started_at IS NOT NULL
+            WHERE lr.wakeup_id = lw.id AND lr.event_type = 'pr.mergeability' AND lr.task_id IS NOT NULL
+              AND lr.payload->>'head_sha' = ce.head_sha
+              AND lr.payload->>'repo_owner' = cpr.repo_owner
+              AND lr.payload->>'repo_name' = cpr.repo_name
+              AND lr.payload->>'pr_number' = cpr.pr_number::text
+              AND lr.payload->>'merge_state' = 'DIRTY'
+              AND COALESCE(lr.payload->>'base_sha', '') = ce.base_sha
+            LIMIT 1
+        ) matched ON true
+        WHERE lw.issue_id = ce.issue_id AND lw.system_rule = 'pr_needs_attention'
+        LIMIT 1
+    ) receipt ON true
     WHERE ce.kind = 'conflict'
       AND ce.status IN ('accepted', 'next_turn', 'notified')
       AND ($1::uuid[] IS NULL OR ce.workspace_id = ANY($1::uuid[]))
-      AND lt.started_at IS NOT NULL
 ) carried
 WHERE e.id = carried.id
   AND e.status IN ('accepted', 'next_turn', 'notified')
@@ -531,6 +564,9 @@ WHERE e.id = carried.id
 // UNION arm per receipt kind: an OR of EXISTS cannot be a semi-join, so it plans
 // as a SubPlan per event, or a hashed one that reads every pr.event receipt on
 // each tick (CHE-8956). The outer status check stays for rows changed meanwhile.
+// Bounded lateral matches make the receipt probe depend on the event and its
+// wakeup. Without both bounds the planner may scan a whole partial index per
+// sweep or repeatedly scan it per event, including dead index entries.
 func (q *Queries) MarkStartedPREventsDelivered(ctx context.Context, workspaceIds []pgtype.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, markStartedPREventsDelivered, workspaceIds)
 	if err != nil {

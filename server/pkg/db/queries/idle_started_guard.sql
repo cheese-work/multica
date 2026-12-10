@@ -5,6 +5,12 @@ WHERE COALESCE(
   settings -> 'idle_started_guard' ->> 'mode'
 ) IN ('warn', 'shadow', 'block', 'act');
 
+-- name: ListStepWatchdogOnWorkspaces :many
+-- Workspaces where step_watchdog.mode is explicitly on; independent of the
+-- legacy idle_started_guard mode.
+SELECT id, settings FROM workspace
+WHERE settings -> 'step_watchdog' ->> 'mode' = 'on';
+
 -- name: ListIdleStartedGuardIssues :many
 -- Main scan. idle_since is the newest human or agent signal on the issue; system
 -- comments, system activity and metadata writes never count, so the guard's own

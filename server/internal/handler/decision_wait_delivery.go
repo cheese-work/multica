@@ -77,7 +77,7 @@ func classifyEpisodeRequest(request db.DecisionRequest, live, actionExpired map[
 			if request.WithdrawnByTaskID.Valid {
 				return terminalRow{6, "agent_withdrawn"}
 			}
-		case "issue_closed", "agent_archived", "agent_unavailable":
+		case "issue_closed", "agent_archived", "agent_unavailable", "stale_archived":
 			return terminalRow{5, "system_cancelled"}
 		}
 	}

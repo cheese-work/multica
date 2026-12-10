@@ -352,11 +352,12 @@ type DaemonRegisterRequest struct {
 	LaunchedBy      string   `json:"launched_by"` // "desktop" when spawned by the Electron app
 	// CLICommit/CLIOS/CLIArch identify the daemon build so the server can
 	// compute the per-runtime update verdict (CHE-2641). Older daemons omit them.
-	CLICommit     string                       `json:"cli_commit"`
-	CLIOS         string                       `json:"cli_os"`
-	CLIArch       string                       `json:"cli_arch"`
-	DaemonSandbox *protocol.DaemonSandboxState `json:"daemon_sandbox,omitempty"`
-	Runtimes      []struct {
+	CLICommit        string                       `json:"cli_commit"`
+	CLIOS            string                       `json:"cli_os"`
+	CLIArch          string                       `json:"cli_arch"`
+	DaemonSandbox    *protocol.DaemonSandboxState `json:"daemon_sandbox,omitempty"`
+	IssueDaemonToken bool                         `json:"issue_daemon_token,omitempty"`
+	Runtimes         []struct {
 		Name        string `json:"name"`
 		RuntimeMode string `json:"runtime_mode,omitempty"`
 		Type        string `json:"type"`
@@ -1160,6 +1161,33 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 		}, prow.Inserted)
 	}
 
+	var (
+		rawDaemonToken       string
+		daemonTokenExpiresAt time.Time
+	)
+	if req.IssueDaemonToken && middleware.DaemonAuthPathFromContext(r.Context()) != middleware.DaemonAuthPathDaemonToken && ownerID.Valid && !isQoderManagedDaemonID(req.DaemonID) {
+		raw, err := auth.GenerateDaemonToken()
+		if err != nil {
+			slog.Warn("register: generate daemon token failed", append(logger.RequestAttrs(r), "error", err)...)
+			writeError(w, http.StatusInternalServerError, "failed to register runtime")
+			return
+		}
+		expiresAt := time.Now().Add(24 * time.Hour).UTC()
+		if _, err := qtx.CreateDaemonToken(r.Context(), db.CreateDaemonTokenParams{
+			TokenHash:   auth.HashToken(raw),
+			WorkspaceID: wsUUID,
+			DaemonID:    req.DaemonID,
+			ExpiresAt:   pgtype.Timestamptz{Time: expiresAt, Valid: true},
+			OwnerID:     ownerID,
+		}); err != nil {
+			slog.Warn("register: store daemon token failed", append(logger.RequestAttrs(r), "error", err)...)
+			writeError(w, http.StatusInternalServerError, "failed to register runtime")
+			return
+		}
+		rawDaemonToken = raw
+		daemonTokenExpiresAt = expiresAt
+	}
+
 	if err := tx.Commit(r.Context()); err != nil {
 		slog.Warn("register: commit failed", append(logger.RequestAttrs(r), "error", err)...)
 		writeError(w, http.StatusInternalServerError, "failed to register runtime")
@@ -1189,6 +1217,10 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	if repoResp.CACerts != "" {
 		body["ca_certs"] = repoResp.CACerts
+	}
+	if rawDaemonToken != "" {
+		body["daemon_token"] = rawDaemonToken
+		body["daemon_token_expires_at"] = daemonTokenExpiresAt
 	}
 	writeJSON(w, http.StatusOK, body)
 }
@@ -3908,6 +3940,21 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 				message: "failed to load project context",
 			}
 		}
+		isRoutingTask, routingErr := service.IsRoutingTask(r.Context(), h.Queries, issue, task.AgentID)
+		if routingErr != nil {
+			slog.Error("issue claim: identify routing task failed; preserving task for redelivery",
+				"task_id", uuidToString(task.ID), "issue_id", uuidToString(issue.ID), "error", routingErr)
+			return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount, &claimBuildFailure{
+				outcome: "error_routing_task", status: http.StatusInternalServerError,
+				message: "failed to identify routing task",
+			}
+		}
+		if isRoutingTask {
+			// Routing only needs the issue summary and workflow instructions. Do
+			// not expose repo resources that would cause automatic checkout.
+			projectCtx.Resources = nil
+			projectCtx.Repos = nil
+		}
 		projectCtx.applyTo(&resp)
 		// Project workflow (MUL-7420): resolved above, before the leader
 		// briefing. Best-effort, like the status catalog below — a failure
@@ -4143,10 +4190,10 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			if !task.WorkflowStep.Valid || currentStep == "" {
 				currentStep = issue.Status
 			}
-			if task.ForceFreshSession {
+			if task.ForceFreshSession || isRoutingTask {
 				_, reason := issueResumeDecision(issueResumeInput{ForceFresh: true})
 				h.Metrics.ObserveIssueClaimResume(reason, false)
-				if task.RetryOfTaskID.Valid {
+				if !isRoutingTask && task.RetryOfTaskID.Valid {
 					// Automatic retry that must start a fresh session: continue in the
 					// parent's workdir, never its session. A force_fresh task with no
 					// retry lineage still resumes nothing.
@@ -4172,18 +4219,21 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 					// A Claude session idle past the prompt-cache TTL is treated the
 					// same way: resuming it would re-write the whole transcript at
 					// the cache-write price (CHE-2567).
-					stale := staleClaudeSession(runtime.Provider, prior.CompletedAt, prior.StartedAt, time.Now())
-					if stale {
-						slog.Info("daemon claim: prior claude session idle past cache TTL; starting fresh",
+					claudeStale, modelStale := staleSessionForClaim(runtimeID, runtime.Provider, preset.Settings.Model, prior.CompletedAt, prior.StartedAt, time.Now())
+					if claudeStale || modelStale {
+						slog.Info("daemon claim: prior session idle past cache TTL; starting fresh",
 							"task_id", uuidToString(task.ID),
 							"agent_id", uuidToString(task.AgentID),
 							"issue_id", uuidToString(task.IssueID),
+							"provider", runtime.Provider,
+							"model", preset.Settings.Model,
 						)
 					}
 					resumeIn = issueResumeInput{
 						HasPriorSession:  true,
 						SameRuntime:      prior.RuntimeID == task.RuntimeID,
-						ClaudeCacheStale: stale,
+						ClaudeCacheStale: claudeStale,
+						ModelCacheStale:  modelStale,
 						LeaderTooLarge:   leaderSessionTooLarge(resp.IsLeaderTask, prior.ContextTokens),
 						TaintInherited:   true,
 					}
@@ -6021,6 +6071,10 @@ func (h *Handler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 	// input is not silently dropped. Agent replays are restricted to explicit
 	// mentions and recorded worker inputs; see reconcileCommentsOnCompletion.
 	h.reconcileCommentsOnCompletion(r.Context(), task)
+	// T1: recover at once when this run ended with nothing continuing the
+	// issue. Runs after reconcile so a follow-up it queued counts as a
+	// continuation. Best effort; step_watchdog.mode=off disables it.
+	h.maybeRecoverOnCompletion(r.Context(), task)
 	// The terminal transaction and completion reconciliation are committed.
 	// Wake the owning runtime now so queued work that was blocked by this
 	// task's agent capacity or serialization key is re-claimed immediately.

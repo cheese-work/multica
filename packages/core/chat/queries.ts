@@ -36,6 +36,8 @@ export const QUICK_ACTIONS_PENDING_TIMEOUT_MS = 12_000;
 // queries still use ApiClient's current workspace header, which callers must
 // keep aligned with the resource's workspace and any wsId in the query key.
 
+import type { OpenDecisionScope } from "../types/decision";
+
 export const chatKeys = {
   all: (wsId: string) => ["chat", wsId] as const,
   /** Full sessions list (active + archived); the dropdown splits locally. */
@@ -133,10 +135,19 @@ export function decisionActionOutcomeOptions(wsId: string, issueId: string, acti
   });
 }
 
-export function openDecisionRequestsOptions(wsId: string) {
+export function openDecisionRequestsOptions(wsId: string, scope: OpenDecisionScope = "active") {
   return queryOptions({
-    queryKey: chatKeys.openDecisions(wsId),
-    queryFn: () => api.listOpenDecisionRequests(),
+    queryKey: [...chatKeys.openDecisions(wsId), scope] as const,
+    queryFn: () => api.listOpenDecisionRequests(scope),
+    staleTime: Infinity,
+    enabled: !!wsId,
+  });
+}
+
+export function openDecisionCountsOptions(wsId: string) {
+  return queryOptions({
+    queryKey: [...chatKeys.openDecisions(wsId), "counts"] as const,
+    queryFn: () => api.getOpenDecisionCounts(),
     staleTime: Infinity,
     enabled: !!wsId,
   });

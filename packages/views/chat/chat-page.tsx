@@ -503,6 +503,7 @@ export function ChatPage() {
   // `@container`: the conversation column's gutter (CHAT_GUTTER) widens with
   // THIS pane, which the user resizes independently of the browser window.
   const queuedTasks = c.pendingTask?.queued_tasks ?? [];
+  const [trailingWakeupIds, setTrailingWakeupIds] = useState<string[]>([]);
   const autoCompact = resolveAutoCompact(workspace?.settings, c.activeAgent?.runtime_config);
   const autoCompactTokens = autoCompactThresholdTokens(autoCompact, c.currentSession?.context_window);
   const { quoteRequest, quote, handleQuoteApplied } = useQuoteRequest();
@@ -532,7 +533,7 @@ export function ChatPage() {
     <OfflineBanner agentName={c.activeAgent?.name} availability={c.availability} />
   ) : null;
   const hasActiveWakeup =
-    !!c.activeSessionId && wakeups.some((w) => w.status === "active");
+    !!c.activeSessionId && wakeups.some((w) => w.status === "active" && !trailingWakeupIds.includes(w.id));
   const emptyEnterClass =
     activeTransition && !reduceMotion
       ? activeTransition === "next"
@@ -634,6 +635,7 @@ export function ChatPage() {
           }
           quickActionsPendingMessageId={quickActionsPending?.message_id ?? null}
           wakeups={wakeups}
+          onTrailingWakeupsChange={setTrailingWakeupIds}
         />
       ) : (
         <div
@@ -657,7 +659,7 @@ export function ChatPage() {
       </div>
 
       <CollapsibleSlot slotKey="chat-wakeup-slot" visible={hasActiveWakeup}>
-        <ChatWakeupStrip sessionId={c.activeSessionId} wakeups={wakeups} />
+        <ChatWakeupStrip sessionId={c.activeSessionId} wakeups={wakeups} visibleWakeupIds={trailingWakeupIds} />
       </CollapsibleSlot>
 
       <ChatQueue

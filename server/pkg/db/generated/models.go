@@ -293,6 +293,7 @@ type AgentTaskQueue struct {
 	DocCommentID       pgtype.UUID        `json:"doc_comment_id"`
 	TranscriptPurgedAt pgtype.Timestamptz `json:"transcript_purged_at"`
 	TranscriptPurgedBy pgtype.UUID        `json:"transcript_purged_by"`
+	EligibleAt         pgtype.Timestamptz `json:"eligible_at"`
 }
 
 type AgentToLabel struct {

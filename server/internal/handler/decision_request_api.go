@@ -676,8 +676,12 @@ func (handler *Handler) ListOpenDecisions(writer http.ResponseWriter, request *h
 	if !ok {
 		return
 	}
+	scope, ok := openDecisionScope(writer, request.URL.Query().Get("scope"))
+	if !ok {
+		return
+	}
 	requests, err := handler.Queries.ListOpenDecisionRequestsForHuman(request.Context(), db.ListOpenDecisionRequestsForHumanParams{
-		WorkspaceID: member.WorkspaceID, HumanUserID: member.UserID,
+		WorkspaceID: member.WorkspaceID, HumanUserID: member.UserID, Scope: scope,
 	})
 	if err != nil {
 		writeError(writer, http.StatusInternalServerError, "failed to list open decision requests")

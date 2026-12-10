@@ -54,6 +54,7 @@ var scopedWriteRoutes = []string{
 	"POST /api/decisions/",
 	"POST /api/decisions/ask",
 	"POST /api/decisions/ci",
+	"POST /api/decisions/open/archive-stale",
 	"POST /api/decisions/{id}/supersede",
 	"POST /api/decisions/{id}/withdraw",
 	"POST /api/plugin-bridge/v1/hooks/{key}",
@@ -106,7 +107,7 @@ const (
 // route in the family is reviewed.
 var otherWriteFamilies = map[string]writeFamily{
 	"api/agent-builder":            {3, byWorkspace},
-	"api/agent-decisions":          {2, byHuman},
+	"api/agent-decisions":          {3, byHuman + "; POST /brief reads metrics with a large jev_ask list in the body instead of an oversized URL"},
 	"api/agents":                   {24, byWorkspace},
 	"api/auth":                     {2, byPublic},
 	"api/autopilots":               {12, byWorkspace},
