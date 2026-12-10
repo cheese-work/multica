@@ -3,9 +3,11 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import yaml
 
@@ -527,6 +529,9 @@ else:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name)
+        self.system_git = shutil.which("git", path=os.defpath)
+        if not self.system_git:
+            self.fail("system Git is required for the local ancestry fixture")
         self.repository = self.directory / "repository"
         self.repository.mkdir()
         self.git("init", "-q")
@@ -539,6 +544,7 @@ else:
             (self.repository / name).symlink_to(ROOT / name)
         self.bin = self.directory / "bin"
         self.bin.mkdir()
+        (self.bin / "git").symlink_to(self.system_git)
         for command in ["bash"]:
             executable = self.bin / command
             executable.write_text(self.STUB)
@@ -553,7 +559,7 @@ else:
         self.workflow = yaml.safe_load((ROOT / ".github/workflows/cd-deploy.yml").read_text())
 
     def git(self, *arguments):
-        return subprocess.check_output(["git", *arguments], cwd=self.repository, text=True)
+        return subprocess.check_output([self.system_git, *arguments], cwd=self.repository, text=True)
 
     def tuple_for(self, commit):
         snapshot = json.loads((ROOT / "deploy/cd/fixtures/c00-tuple-2026-09-12T235517Z.json").read_text())
@@ -616,6 +622,21 @@ else:
     def test_candidate_older_than_running_commit_is_skipped_without_transfer(self):
         baseline, older, newer = self.commits
         outcome, result = self.run_deploy(older, self.tuple_for(baseline), self.tuple_for(newer), older)
+        self.assertEqual(outcome, "skipped", result.stderr)
+        self.assertEqual(self.log.read_text(), "")
+
+    def test_ancestry_fixture_does_not_require_git_wrapper_credentials(self):
+        # A PATH wrapper may refuse local Git when this fixture replaces HOME.
+        # The real ancestry check must still run against this disposable repo.
+        wrapper = self.directory / "wrapper"
+        wrapper.mkdir()
+        git = wrapper / "git"
+        git.write_text('#!/bin/sh\nexit 1\n')
+        git.chmod(0o755)
+        _, candidate, newer = self.commits
+        with patch.dict(os.environ, {"PATH": str(wrapper) + os.pathsep + os.environ["PATH"]}):
+            outcome, result = self.run_deploy(candidate, self.tuple_for(self.commits[0]),
+                                              self.tuple_for(newer), candidate)
         self.assertEqual(outcome, "skipped", result.stderr)
         self.assertEqual(self.log.read_text(), "")
 

@@ -24,9 +24,11 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 
 import yaml
@@ -100,6 +102,104 @@ class DeployMarkerTests(unittest.TestCase):
         return path
 
     # -- grammar and atomic file store ----------------------------------------
+    def test_restore_and_recovery_serialize_in_both_orders(self):
+        # Each worker loads the real helper in its own interpreter. The first
+        # pauses inside the transaction, immediately before the real writer.
+        worker = '''
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("marker", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+original = m._write_marker
+def paused(*args):
+    print("inside", flush=True)
+    if sys.stdin.readline().strip() != "continue":
+        raise RuntimeError("missing release")
+    return original(*args)
+if sys.argv[2] == "pause":
+    m._write_marker = paused
+print("attempt", flush=True)
+if sys.argv[3] == "direct":
+    try:
+        m.write_marker(m.marker_path(dict(os.environ)), os.environ["MARKER_EXPECT"], os.environ["NEXT_MARKER"])
+    except m.MarkerError as exc:
+        print(str(exc), file=sys.stderr)
+        sys.exit(1)
+    sys.exit(0)
+sys.exit(m.main(sys.argv[3:], dict(os.environ)))
+'''
+        old = f"armed:{'a' * 32}:101:{SHA1}"
+        for scenario in ("restore-first", "recovery-first", "direct-after-recovery", "suspend-after-recovery"):
+            with self.subTest(scenario=scenario):
+                self.seed(old)
+                common = {**os.environ, "C00_MARKER_FILE": str(self.marker_path),
+                          "RUN_ID": "102", "SHA": SHA2,
+                          "EVENT_NAME": "workflow_dispatch"}
+                restore_env = {**common, "MARKER_EXPECT": old,
+                               "GITHUB_OUTPUT": str(self.dir / "restore-output")}
+                recovery_env = {**common, "GITHUB_OUTPUT": str(self.dir / "recovery-output")}
+                for name in ("restore-output", "recovery-output"):
+                    (self.dir / name).write_text("")
+                restore = (["restore", "--if-matches"], restore_env)
+                recovery = (["predeploy"], recovery_env)
+                direct_env = {**restore_env, "NEXT_MARKER": f"clear:{'c' * 32}:restore"}
+                direct = (["direct"], direct_env)
+                suspend = (["suspend", "--reason", "confirm_failed", "--if-matches"], restore_env)
+                first, second = {
+                    "restore-first": (restore, recovery),
+                    "recovery-first": (recovery, restore),
+                    "direct-after-recovery": (recovery, direct),
+                    "suspend-after-recovery": (recovery, suspend),
+                }[scenario]
+                def start(which, mode):
+                    args, env = which
+                    return subprocess.Popen(["python3", "-u", "-c", worker, str(SCRIPT), mode, *args],
+                                            env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                            stderr=subprocess.PIPE, bufsize=0)
+                def read_line(proc):
+                    deadline = time.monotonic() + 10
+                    line = bytearray()
+                    while not line.endswith(b"\n"):
+                        ready, _, _ = select.select([proc.stdout], [], [], max(0, deadline - time.monotonic()))
+                        if not ready:
+                            self.fail("worker did not reach its barrier")
+                        byte = os.read(proc.stdout.fileno(), 1)
+                        if not byte:
+                            self.fail("worker exited before its barrier")
+                        line.extend(byte)
+                    return line.decode().strip()
+                a = start(first, "pause")
+                b = None
+                try:
+                    self.assertEqual(read_line(a), "attempt")
+                    self.assertEqual(read_line(a), "inside")
+                    b = start(second, "normal")
+                    self.assertEqual(read_line(b), "attempt")
+                    self.assertEqual(select.select([b.stdout], [], [], 0.2)[0], [])
+                    a.stdin.write(b"continue\n")
+                    a.stdin.flush()
+                    aout, aerr = a.communicate(timeout=10)
+                    bout, berr = b.communicate(timeout=10)
+                    self.assertEqual(a.returncode, 0, aout + aerr)
+                    self.assertEqual(b.returncode, 1 if scenario == "direct-after-recovery" else 0, bout + berr)
+                    marker = self.read_disk()
+                    if scenario == "restore-first":
+                        self.assertTrue(marker.startswith("armed:"), marker)
+                        self.assertIn("restored=true", (self.dir / "restore-output").read_text())
+                    else:
+                        self.assertTrue(marker.startswith("suspended:"), marker)
+                        self.assertTrue(marker.endswith(":recovery"), marker)
+                        if scenario == "recovery-first":
+                            self.assertIn("restored=false", (self.dir / "restore-output").read_text())
+                        elif scenario == "direct-after-recovery":
+                            self.assertIn(b"nothing was written", berr)
+                        self.assertIn(marker, (self.dir / "recovery-output").read_text())
+                finally:
+                    for proc in (a, b):
+                        if proc is not None and proc.poll() is None:
+                            proc.kill()
+                            proc.communicate(timeout=10)
+
     def test_cli_restore_waits_for_stable_marker_lock(self):
         old = f"armed:{'a' * 32}:101:{SHA1}"
         newer = f"suspended:{'b' * 32}:102:{SHA2}:recovery"
@@ -122,6 +222,34 @@ class DeployMarkerTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, stdout + stderr)
         self.assertEqual(self.read_disk(), newer)
         self.assertIn("restored=false", self.output.read_text())
+
+    def test_process_death_releases_marker_transaction(self):
+        old = f"armed:{'a' * 32}:101:{SHA1}"
+        self.seed(old)
+        worker = '''
+import importlib.util, pathlib, sys
+spec = importlib.util.spec_from_file_location("marker", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+with m.marker_transaction(pathlib.Path(sys.argv[2])):
+    print("locked", flush=True)
+    sys.stdin.read()
+'''
+        proc = subprocess.Popen(["python3", "-u", "-c", worker, str(SCRIPT), str(self.marker_path)],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            self.assertTrue(select.select([proc.stdout], [], [], 10)[0], "worker did not acquire lock")
+            self.assertEqual(proc.stdout.readline().strip(), b"locked")
+            proc.kill()
+            proc.communicate(timeout=10)
+            code, outputs, text = self.run_cli("restore", "--if-matches", env_overrides={"MARKER_EXPECT": old})
+            self.assertEqual(code, 0, text)
+            self.assertEqual(outputs["restored"], "true")
+            self.assertTrue(self.read_disk().startswith("clear:"))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate(timeout=10)
 
     def test_lock_inode_and_mode_survive_marker_replacements(self):
         self.seed(f"clear:{'a' * 32}:restore")
@@ -147,6 +275,18 @@ class DeployMarkerTests(unittest.TestCase):
         with self.assertRaises(module.MarkerError):
             module.write_marker(self.marker_path, old, new)
         self.assertEqual(self.read_disk(), new)
+        final = f"suspended:{'c' * 32}:102:{SHA2}:recovery"
+        self.assertEqual(module.write_marker(self.marker_path, new, final), final)
+
+    def test_unavailable_lock_fails_closed_without_outputs_or_marker_change(self):
+        old = f"armed:{'a' * 32}:101:{SHA1}"
+        self.seed(old)
+        Path(str(self.marker_path) + ".lock").mkdir()
+        code, outputs, text = self.run_cli("restore", "--if-matches", env_overrides={"MARKER_EXPECT": old})
+        self.assertNotEqual(code, 0, text)
+        self.assertIn("marker lock", text)
+        self.assertEqual(outputs, {})
+        self.assertEqual(self.read_disk(), old)
 
     def test_kind_of_matches_exact_shapes_only(self):
         m = load_module()
