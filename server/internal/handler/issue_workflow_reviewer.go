@@ -202,6 +202,21 @@ func (g *reviewerGuard) check(ctx context.Context, q *db.Queries, agent db.Agent
 // the issue's review class. found is false with a refusal that names the
 // blocker when the workspace lists no reviewer for it or none qualifies.
 func (h *Handler) pickReviewer(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID, title string, parentID pgtype.UUID, g *reviewerGuard) (id pgtype.UUID, found bool, refusal error) {
+	id, found, refusal = h.pickReviewerBaseline(ctx, q, workspaceID, title, parentID, g)
+	if !found || refusal != nil {
+		return id, found, refusal
+	}
+	final, exhausted, err := h.failoverReviewerFinal(ctx, q, workspaceID, title, parentID, g, id)
+	switch {
+	case err != nil:
+		return pgtype.UUID{}, false, err
+	case exhausted != nil:
+		return pgtype.UUID{}, false, exhausted
+	}
+	return final, true, nil
+}
+
+func (h *Handler) pickReviewerBaseline(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID, title string, parentID pgtype.UUID, g *reviewerGuard) (id pgtype.UUID, found bool, refusal error) {
 	typ, _ := issueworkflow.TitleType(title)
 	ws, err := q.GetWorkspace(ctx, workspaceID)
 	if err != nil {

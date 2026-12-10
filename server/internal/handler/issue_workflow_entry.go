@@ -283,6 +283,16 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 			if err == nil && !agent.ArchivedAt.Valid && service.BackgroundAgentReachable(ctx, q, bgagents.Routing, prev.WorkspaceID, util.UUIDToString(assigneeID)) {
 				eligible = guard.check(ctx, q, agent) == nil
 			}
+			if eligible {
+				final, exhausted, err := h.failoverReviewerFinal(ctx, q, prev.WorkspaceID, prev.Title, prev.ParentIssueID, guard, assigneeID)
+				if err != nil {
+					return nil, err
+				}
+				if exhausted != nil {
+					return h.recoverProviderDiversityBlocked(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller, def, entering, exhausted)
+				}
+				assigneeID = final
+			}
 		}
 		if !eligible {
 			picked, found, refusal := h.pickReviewer(ctx, q, prev.WorkspaceID, prev.Title, prev.ParentIssueID, guard)
@@ -465,15 +475,23 @@ func (h *Handler) recoverProviderDiversityBlocked(ctx context.Context, q *db.Que
 		return nil, cause
 	}
 	blockedStep, ok := def.Step("blocked")
-	if !ok || !blockedStep.HandsOff() {
+	if !ok || (!blockedStep.HandsOff() && !cause.isBreakerExhausted()) {
 		return nil, cause
 	}
 	params.Status = pgtype.Text{String: "blocked", Valid: true}
 	caller.handoffAssignee = nil
 	caller.agent = false
 	hand, err := h.decideWorkflowHandoff(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller)
+	if hand == nil && err == nil && cause.isBreakerExhausted() {
+		// A blocked step without a handler is still a parked terminal: keep
+		// the cause and evidence in the same write, with nobody to run.
+		hand = &workflowHandoff{def: *def, step: blockedStep}
+	}
 	if hand != nil {
 		hand.diversityBlocked = cause
+		// A held lab is unavailable, not a reason to start the blocked
+		// handler's run: the move parks without any task.
+		hand.suppressRun = hand.suppressRun || cause.isBreakerExhausted()
 	}
 	return hand, err
 }
@@ -485,6 +503,7 @@ func (w *workflowWrite) recordProviderDiversityBlocked(ctx context.Context, q *d
 	cause := w.handoff.diversityBlocked
 	details, _ := json.Marshal(map[string]string{
 		"reason":        reviewGateDiversityNotSatisfiable,
+		"reason_code":   cause.ReasonCode,
 		"message":       cause.Error(),
 		"attribute":     cause.Attribute,
 		"author_values": strings.Join(cause.AuthorValues, ", "),

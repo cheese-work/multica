@@ -1,0 +1,149 @@
+package handler
+
+import (
+	"net/http"
+	"testing"
+
+)
+
+const failoverExhaustedReason = "review-gate: provider diversity not satisfiable: reviewer pool exhausted by breaker"
+
+// failoverReviewCase: author A (anthropic, run-based), configured reviewers
+// openai then google, both breaker-held, route openai -> google.
+type failoverReviewCase struct {
+	thirdLabCase
+	routeEnabled bool
+}
+
+func newFailoverReviewCase(t *testing.T, withBlocked bool, mutate func(c *thirdLabCase, settings map[string]any)) thirdLabCase {
+	t.Helper()
+	testHandler.workflowFailoverFinalDecision = true
+	t.Cleanup(func() { testHandler.workflowFailoverFinalDecision = false })
+	c := newThirdLabCase(t, false, withBlocked, func(c thirdLabCase) string { return c.openaiRev })
+	// A model the offline catalog resolves to a breaker provider.
+	dbfx.Exec(t, `UPDATE agent SET model = 'gemini-3.1-pro' WHERE id = ANY($1::uuid[])`, []string{c.googleRev, c.googleAuthor})
+	settings := map[string]any{
+		"capability_routing": map[string]any{
+			"default": map[string]any{"author": c.anthropicAuthor, "reviewers": []string{c.openaiRev, c.googleRev}},
+		},
+		"workflow_failover": map[string]any{
+			"enabled": true,
+			"routes": map[string]any{
+				c.openaiRev: []map[string]string{{"agent_id": c.googleRev, "runtime_id": agentRuntime(t, c.googleRev)}},
+			},
+		},
+	}
+	if mutate != nil {
+		mutate(&c, settings)
+	}
+	setWorkspaceSettings(t, mustJSON(t, settings))
+	return c
+}
+
+func agentRuntime(t *testing.T, agentID string) string {
+	t.Helper()
+	var rt string
+	dbfx.QueryRow(t, `SELECT runtime_id::text FROM agent WHERE id = $1`, agentID).Scan(&rt)
+	return rt
+}
+
+func failoverActiveTasks(t *testing.T, issueID string) int {
+	t.Helper()
+	return dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND status IN ('queued','dispatched','running')`, issueID)
+}
+
+func failoverTypedActivities(t *testing.T, issueID string) int {
+	t.Helper()
+	return dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'review_provider_diversity_blocked' AND details->>'reason_code' = $2 AND details->>'message' LIKE '%' || $3 || '%'`,
+		issueID, reasonCodeReviewerPoolExhaustedByBreaker, failoverExhaustedReason)
+}
+
+func TestWorkflowFailoverReviewerPoolExhaustedByBreaker(t *testing.T) {
+	c := newFailoverReviewCase(t, true, nil)
+	seedProviderBreaker(t, "openai", "open")
+	seedProviderBreaker(t, "google", "open")
+	issueID := c.issue(t, "fix(router): breaker exhausted", c.anthropicAuthor)
+	updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
+	if status, _, _ := issueStatusAndAssignee(t, issueID); status != "blocked" {
+		t.Fatalf("status = %q, want blocked", status)
+	}
+	if n := failoverTypedActivities(t, issueID); n != 1 {
+		t.Fatalf("typed activity = %d, want 1", n)
+	}
+	if n := failoverActiveTasks(t, issueID); n != 0 {
+		t.Fatalf("active tasks = %d, want 0 (blocked handler must not run)", n)
+	}
+	// A repeat from blocked is refused and writes no second activity or task.
+	updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusConflict)
+	if n := failoverTypedActivities(t, issueID); n != 1 || failoverActiveTasks(t, issueID) != 0 {
+		t.Fatalf("repeat duplicated evidence: activity=%d tasks=%d", n, failoverActiveTasks(t, issueID))
+	}
+	// Reset alone leaves it blocked; a deliberate retry after closure routes one reviewer.
+	dbfx.Exec(t, `DELETE FROM provider_breaker WHERE workspace_id = $1 AND provider IN ('openai','google')`, testWorkspaceID)
+	if status, _, _ := issueStatusAndAssignee(t, issueID); status != "blocked" {
+		t.Fatalf("status after reset = %q, want blocked", status)
+	}
+	updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
+	status, typ, id := issueStatusAndAssignee(t, issueID)
+	if status != statusAgentReview || typ != "agent" || id != c.openaiRev {
+		t.Fatalf("retry = (%s,%s,%s), want agent_review openai reviewer", status, typ, id)
+	}
+}
+
+func TestWorkflowFailoverReviewerReroutesToHealthyRouteMember(t *testing.T) {
+	c := newFailoverReviewCase(t, true, nil)
+	seedProviderBreaker(t, "openai", "open")
+	issueID := c.issue(t, "fix(router): reroute", c.anthropicAuthor)
+	updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
+	if status, _, id := issueStatusAndAssignee(t, issueID); status != statusAgentReview || id != c.googleRev {
+		t.Fatalf("got (%s,%s), want agent_review google reviewer", status, id)
+	}
+}
+
+func TestWorkflowFailoverReviewerUnlistedHealthyReviewerNotEligible(t *testing.T) {
+	c := newFailoverReviewCase(t, true, func(c *thirdLabCase, settings map[string]any) {
+		settings["workflow_failover"].(map[string]any)["routes"] = map[string]any{
+			c.openaiRev: []map[string]string{{"agent_id": c.openaiAuthor, "runtime_id": agentRuntime(t, c.openaiAuthor)}},
+		}
+		settings["capability_routing"].(map[string]any)["default"].(map[string]any)["reviewers"] = []string{c.openaiRev, c.openaiAuthor, c.googleRev}
+	})
+	seedProviderBreaker(t, "openai", "open")
+	issueID := c.issue(t, "fix(router): unlisted", c.anthropicAuthor)
+	updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
+	if status, _, _ := issueStatusAndAssignee(t, issueID); status != "blocked" {
+		t.Fatalf("status = %q, want blocked (healthy google reviewer is outside the route)", status)
+	}
+	if failoverTypedActivities(t, issueID) != 1 {
+		t.Fatal("typed activity missing")
+	}
+}
+
+func TestWorkflowFailoverReviewerDisabledKeepsBaseline(t *testing.T) {
+	c := newFailoverReviewCase(t, true, func(c *thirdLabCase, settings map[string]any) {
+		settings["workflow_failover"].(map[string]any)["enabled"] = false
+	})
+	seedProviderBreaker(t, "openai", "open")
+	seedProviderBreaker(t, "google", "open")
+	issueID := c.issue(t, "fix(router): disabled", c.anthropicAuthor)
+	updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
+	if status, _, id := issueStatusAndAssignee(t, issueID); status != statusAgentReview || id != c.openaiRev {
+		t.Fatalf("got (%s,%s), want baseline openai reviewer", status, id)
+	}
+}
+
+func TestWorkflowFailoverReviewerHandlerlessBlockedStepParks(t *testing.T) {
+	c := newFailoverReviewCase(t, false, nil)
+	seedProviderBreaker(t, "openai", "open")
+	seedProviderBreaker(t, "google", "open")
+	issueID := c.issue(t, "fix(router): handlerless blocked", c.anthropicAuthor)
+	updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
+	if status, _, _ := issueStatusAndAssignee(t, issueID); status != "blocked" {
+		t.Fatalf("status = %q, want blocked", status)
+	}
+	if failoverTypedActivities(t, issueID) != 1 {
+		t.Fatal("typed activity missing for handlerless blocked terminal")
+	}
+	if n := failoverActiveTasks(t, issueID); n != 0 {
+		t.Fatalf("tasks = %d, want 0", n)
+	}
+}
