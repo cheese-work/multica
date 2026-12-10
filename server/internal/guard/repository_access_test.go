@@ -105,14 +105,14 @@ func TestExplicitPushURLIgnoresScratchGlobalConfig(t *testing.T) {
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", global)
 	dir := t.TempDir()
-	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "https://github.com/tevo-studio/sa039-astrology.git"}} {
+	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "https://github.com/example-org/app-one.git"}} {
 		if b, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %s: %v", args, b, err)
 		}
 	}
 	f := newFake()
 	p := DefaultPolicy()
-	p.RepositoryAllowlist = map[string][]string{"tevo-studio": {"sa039-astrology"}, "example-org": {"app-one"}}
+	p.RepositoryAllowlist = map[string][]string{"example-org": {"app-one"}}
 	var out, errs bytes.Buffer
 	e := Engine{Policy: p, Runner: repositoryRunner{f}, Out: &out, Err: &errs}
 	code, err := e.Exec(context.Background(), "git", []string{"-C", dir, "push", "https://github.com/example-org/app-two.git", "HEAD"})
