@@ -232,8 +232,8 @@ func TestQualifiedVersionPatterns(t *testing.T) {
 		}
 	}
 	// A range still honours the runtime binding.
-	q := qualifiedRuntimes{"p": {{Version: "1.5.x", RuntimeID: "x99"}}}
-	if q.qualifies(Agent{Provider: "p", RuntimeVersion: "1.5.28", RuntimeID: "c00"}) {
+	q := qualifiedRuntimes{"p": {{Version: "1.5.x", RuntimeID: "rt-a"}}}
+	if q.qualifies(Agent{Provider: "p", RuntimeVersion: "1.5.28", RuntimeID: "rt-b"}) {
 		t.Fatal("a minor wildcard must not widen the runtime binding")
 	}
 }
