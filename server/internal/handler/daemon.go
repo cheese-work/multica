@@ -3651,6 +3651,18 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			maps.Copy(customEnv, extra)
 		}
 	}
+	// CHE-12082: Antigravity has no auto-compact flag; the daemon compacts the
+	// idle conversation at this limit. Same source rule, never stored in agent env.
+	if runtime.Provider == "antigravity" {
+		if ws, err := h.Queries.GetWorkspace(r.Context(), parseUUID(runtimeWorkspaceID)); err != nil {
+			slog.Warn("daemon claim: load workspace for antigravity auto-compact env failed", "task_id", uuidToString(task.ID), "error", err)
+		} else if extra := service.AntigravityCompactEnv(runtime.Provider, ws.Settings, agent.RuntimeConfig, customEnv); len(extra) > 0 {
+			if customEnv == nil {
+				customEnv = map[string]string{}
+			}
+			maps.Copy(customEnv, extra)
+		}
+	}
 	resp.Agent = &TaskAgentData{
 		ID:                    uuidToString(agent.ID),
 		Name:                  agent.Name,

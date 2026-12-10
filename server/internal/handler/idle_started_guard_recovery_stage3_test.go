@@ -164,7 +164,7 @@ func TestStage3_UnknownPRProofBoundedRefreshAndHold(t *testing.T) {
 	if intentState != "skipped" {
 		t.Fatalf("intent state = %q, want skipped", intentState)
 	}
-	if n := taskCount(t, fUnknown.issueID); n != 1 {
+	if n := taskCount(t, fUnknown.issueID); n != 2 { // seed + the blocked handler the hold starts (CHE-12102); no recovery task
 		t.Fatalf("unknown proof minted task: %d", n)
 	}
 
@@ -242,8 +242,8 @@ func TestStage3_AllTerminalTaskMonitoringAndSecondProseHandoff(t *testing.T) {
 			if got := f.reload(t).Status; got != "blocked" {
 				t.Fatalf("status after terminal hold = %q, want blocked", got)
 			}
-			if n := taskCount(t, f.issueID); n != 2 { // initial seed task + 1 recovery task, ZERO second recovery task or blocked handler task
-				t.Fatalf("taskCount = %d, want 2", n)
+			if n := taskCount(t, f.issueID); n != 3 { // initial seed task + 1 recovery task + 1 blocked handler task (CHE-12102), ZERO second of either
+				t.Fatalf("taskCount = %d, want 3", n)
 			}
 
 			// Second sweep must be a complete no-op (no duplicate terminal comments!).
@@ -347,8 +347,8 @@ func TestStage3_GenuineProgressWaitAnchorsAndOrdinarySupersession(t *testing.T) 
 	if rowsProgAfter[0].Outcome != recoveryOutcomeHeld {
 		t.Fatalf("after threshold outcome = %q, want held", rowsProgAfter[0].Outcome)
 	}
-	if n := taskCount(t, fProg.issueID); n != 2 {
-		t.Fatalf("taskCount = %d, want 2 (no second claim)", n)
+	if n := taskCount(t, fProg.issueID); n != 3 { // seed + claim + blocked handler the hold starts (CHE-12102)
+		t.Fatalf("taskCount = %d, want 3 (no second claim)", n)
 	}
 
 	// 2. Real ordinary status transition supersedes the monitor once, records activity ID,
@@ -474,8 +474,8 @@ func TestStage3_ConcurrencyFairnessExplainAndNoHistoricalReplay(t *testing.T) {
 	if n := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1 AND author_type = 'system'`, fConc.issueID); n != 2 { // 1 claim + 1 terminal hold
 		t.Fatalf("concurrent sweeps produced %d system comments, want 2", n)
 	}
-	if n := taskCount(t, fConc.issueID); n != 2 {
-		t.Fatalf("concurrent sweeps taskCount = %d, want 2", n)
+	if n := taskCount(t, fConc.issueID); n != 3 { // seed + claim + one blocked handler (CHE-12102), however many sweeps race
+		t.Fatalf("concurrent sweeps taskCount = %d, want 3", n)
 	}
 	// Historical rows on fSeed must have zero comments, intents, or mutations.
 	if n := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1`, fSeed.issueID); n != 0 {
@@ -512,8 +512,8 @@ func TestStage3_CrashAfterCommitMissingTaskForbiddenHoldAndRollbackParity(t *tes
 	if crashRowsHeld[0].Outcome != recoveryOutcomeHeld {
 		t.Fatalf("adopted crash task after completion = %q, want held", crashRowsHeld[0].Outcome)
 	}
-	if n := taskCount(t, fCrash.issueID); n != 2 {
-		t.Fatalf("crash recovery taskCount = %d, want 2", n)
+	if n := taskCount(t, fCrash.issueID); n != 3 {
+		t.Fatalf("crash recovery taskCount = %d, want 3 (seed + recovery + blocked handler, CHE-12102)", n)
 	}
 	_ = recCrash
 
@@ -716,7 +716,7 @@ func TestStage3_SaturationFairnessAndWaitReleaseQuiescence(t *testing.T) {
 	if rowsWaitDone[0].Outcome != recoveryOutcomeHeld {
 		t.Fatalf("after wait release outcome = %s, want held (descendant/unlinked comment should not delay!)", rowsWaitDone[0].Outcome)
 	}
-	if n := taskCount(t, fWait.issueID); n != 3 { // seed + recWaitTask + synthetic descTask (zero extra recovery tasks)
+	if n := taskCount(t, fWait.issueID); n != 4 { // seed + recWaitTask + synthetic descTask + blocked handler from the hold (CHE-12102); zero extra recovery tasks
 		t.Fatalf("wait release minted extra task: %d", n)
 	}
 }

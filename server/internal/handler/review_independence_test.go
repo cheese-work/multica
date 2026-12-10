@@ -153,3 +153,63 @@ func TestReviewIndependence_StepWithoutReviewerHandlerIsUnchanged(t *testing.T) 
 	i.review(t, i.sameLabID, i.claudeRuntime, "claude-test", "head-1")
 	i.verdict(t, "in_review").Want(http.StatusOK)
 }
+
+// CHE-12119: a reviewer-step PASS reads labs through the resolver reviewer
+// routing uses (the workspace review_independence setting, else service.LabOf),
+// not the MULTICA_VOTE_GATE_LABS registry. Routing picked an OpenAI reviewer for
+// an Anthropic author, then the verdict guard refused that reviewer's PASS with
+// design_author_lab_unknown because the registry did not list the author's
+// exact provider and model.
+func newUnregisteredIndependence(t *testing.T) independence {
+	t.Helper()
+	i := newIndependence(t)
+	t.Setenv("MULTICA_VOTE_GATE_LABS", "")
+	// The author's own run on the model it reports, and a Haiku router run at
+	// todo: both count as authorship and neither pair is registered.
+	i.task(t, i.authorID, i.claudeRuntime, "claude-opus-5-5[1m]", "completed", "in_progress", "agent")
+	router := i.agentOn(t, "che12119-router", i.claudeRuntime, "claude-haiku-5-5")
+	i.task(t, router, i.claudeRuntime, "claude-haiku-5-5", "completed", "todo", "agent")
+	return i
+}
+
+func TestReviewIndependence_CrossLabPassNeedsNoVoteGateRegistry(t *testing.T) {
+	i := newUnregisteredIndependence(t)
+	i.review(t, i.crossLabID, i.codexRuntime, "gpt-6.1-terra", "head-cross")
+	i.verdict(t, "in_review").Want(http.StatusOK)
+	if n := i.passRows(t); n != 1 {
+		t.Fatalf("%d review_passed rows after a cross-lab PASS, want 1", n)
+	}
+}
+
+// RGS-1 stays fail closed without the registry: a same-lab reviewer is refused.
+func TestReviewIndependence_SameLabPassWithoutVoteGateRegistryIsRefused(t *testing.T) {
+	i := newUnregisteredIndependence(t)
+	i.review(t, i.sameLabID, i.claudeRuntime, "claude-sonnet-5-5", "head-same")
+	i.wantRefused(t, i.verdict(t, "in_review"), designguard.CodeSameLab)
+}
+
+// An author that no resolver can place is still unknown and refused.
+func TestReviewIndependence_UnplaceableAuthorIsRefused(t *testing.T) {
+	i := newUnregisteredIndependence(t)
+	hermesRuntime := dbfx.Runtime(t, "che12119-hermes-"+safeTestName(t), testutil.Cols{"provider": "hermes"})
+	unplaceable := i.agentOn(t, "che12119-unplaceable", hermesRuntime, "model-not-in-the-price-table")
+	i.task(t, unplaceable, hermesRuntime, "model-not-in-the-price-table", "completed", "in_progress", "agent")
+	i.review(t, i.crossLabID, i.codexRuntime, "gpt-6.1-terra", "head-unknown")
+	i.wantRefused(t, i.verdict(t, "in_review"), designguard.CodeAuthorLabUnknown)
+}
+
+// The workspace review_independence setting, when present, decides the values
+// at verdict time as it does for routing: a reviewer the setting puts on an
+// author's value is refused as same-lab even though their providers differ.
+func TestReviewIndependence_VerdictUsesTheReviewIndependenceSetting(t *testing.T) {
+	i := newUnregisteredIndependence(t)
+	var original string
+	dbfx.QueryRow(t, `SELECT settings::text FROM workspace WHERE id = $1`, testWorkspaceID).Scan(&original)
+	t.Cleanup(func() {
+		dbfx.Exec(t, `UPDATE workspace SET settings = $2::jsonb WHERE id = $1`, testWorkspaceID, original)
+	})
+	setting := `{"attribute":"team","rule":"reviewer_value_not_in_author_values","agent_values":{"claude/*":"one","codex/*":"one"}}`
+	dbfx.Exec(t, `UPDATE workspace SET settings = settings || jsonb_build_object('review_independence', $2::jsonb) WHERE id = $1`, testWorkspaceID, setting)
+	i.review(t, i.crossLabID, i.codexRuntime, "gpt-6.1-terra", "head-setting")
+	i.wantRefused(t, i.verdict(t, "in_review"), designguard.CodeSameLab)
+}

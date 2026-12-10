@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,6 +16,10 @@ import (
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/dbid"
 )
+
+// recoveryHoldHandoffWrite names the handoff intent of a hold's move to
+// `blocked` (CHE-12102).
+const recoveryHoldHandoffWrite = "recovery:hold"
 
 type recoveryHoldRequest struct {
 	IssueID                pgtype.UUID
@@ -129,16 +134,24 @@ func (h *Handler) trySettleHoldWithBlockedMove(ctx context.Context, issue db.Iss
 	}
 
 	extra := map[string]any{"recovery_reason": req.Reason}
-	moved, _, _, moveErr := h.tryMoveIssueOnEdgeWithRecovery(
+	moved, _, move, moveErr := h.tryMoveIssueOnEdgeWithRecovery(
 		withIssueMoveGuard(ctx, guard),
 		issue,
 		issuestatus.Blocked,
 		edgeSourceIdleGuardRecoveryHold,
 		extra,
-		false, // Never enqueue blocked handler task
+		true, // CHE-12102: the hold's own edge move starts the blocked handler
 		workflowCaller{},
 		nil,
-		&edgeRecoveryHook{afterWrite: afterWrite},
+		// The durable intent delivers the blocked handler's run exactly once and
+		// records a refusal (paused agent, blockers) as a skipped intent, so the
+		// sweep never retries it. Not a "watchdog:" write: a transient failure
+		// stays retryable by the ordinary handoff sweep.
+		&edgeRecoveryHook{afterWrite: afterWrite, intentSeed: &handoffIntentSeed{
+			actorType:  "system",
+			commentIDs: []pgtype.UUID{},
+			write:      recoveryHoldHandoffWrite,
+		}},
 	)
 	var shortCircuit *errRecoverySettlementShortCircuit
 	if errors.As(moveErr, &shortCircuit) {
@@ -154,6 +167,12 @@ func (h *Handler) trySettleHoldWithBlockedMove(ctx context.Context, issue db.Iss
 		return recoveryResult{}, false, nil
 	}
 	h.publishIdleGuardComment(ctx, issue.WorkspaceID, issue.ID, commentToPub)
+	if move.IntentID.Valid {
+		if _, dispatchErr := h.dispatchHandoffIntent(ctx, move.IntentID); dispatchErr != nil {
+			slog.Warn("idle_guard_recovery hold: blocked handler dispatch failed; intent stays pending for the sweep",
+				"issue_id", uuidToString(issue.ID), "intent_id", uuidToString(move.IntentID), "error", dispatchErr)
+		}
+	}
 	return settledRes, false, nil
 }
 
