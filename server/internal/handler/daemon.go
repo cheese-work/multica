@@ -6071,6 +6071,10 @@ func (h *Handler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 	// input is not silently dropped. Agent replays are restricted to explicit
 	// mentions and recorded worker inputs; see reconcileCommentsOnCompletion.
 	h.reconcileCommentsOnCompletion(r.Context(), task)
+	// T1: recover at once when this run ended with nothing continuing the
+	// issue. Runs after reconcile so a follow-up it queued counts as a
+	// continuation. Best effort; step_watchdog.mode=off disables it.
+	h.maybeRecoverOnCompletion(r.Context(), task)
 	// The terminal transaction and completion reconciliation are committed.
 	// Wake the owning runtime now so queued work that was blocked by this
 	// task's agent capacity or serialization key is re-claimed immediately.

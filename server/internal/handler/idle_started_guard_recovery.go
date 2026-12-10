@@ -57,6 +57,24 @@ func (e *errRecoveryPreIntentRefusal) Error() string {
 	return "idle guard recovery fenced: " + e.reason
 }
 
+// recoveryTrigger names what asked for a recovery. Completion fires from a
+// terminal CompleteTask and needs no idle age; elapsed fires from the idle
+// sweep once the step_watchdog threshold has passed.
+type recoveryTrigger struct {
+	Kind string
+	// Task is the run that just completed; set only for completion triggers.
+	Task db.AgentTaskQueue
+}
+
+const (
+	recoveryTriggerKindCompletion = "completion"
+	recoveryTriggerKindElapsed    = "elapsed"
+)
+
+var recoveryTriggerElapsed = recoveryTrigger{Kind: recoveryTriggerKindElapsed}
+
+func (t recoveryTrigger) isCompletion() bool { return t.Kind == recoveryTriggerKindCompletion }
+
 type correctedStepWatchdogFinding struct {
 	WorkspaceID pgtype.UUID
 	IssueID     pgtype.UUID
@@ -376,7 +394,7 @@ func assessRecoveryLedger(actions []db.IssueStepWatchdogAction, occKey string, h
 	return out
 }
 
-func revalidateRecoveryEligibilityInTx(ctx context.Context, q *db.Queries, workspaceID, issueID pgtype.UUID, expectedRevision *int64, allowOffMode bool) (db.Issue, stepWatchdogPolicy, error) {
+func revalidateRecoveryEligibilityInTx(ctx context.Context, q *db.Queries, trigger recoveryTrigger, workspaceID, issueID pgtype.UUID, expectedRevision *int64, allowOffMode bool) (db.Issue, stepWatchdogPolicy, error) {
 	locked, err := q.LockIssueForDescriptionUpdate(ctx, db.LockIssueForDescriptionUpdateParams{
 		ID:          issueID,
 		WorkspaceID: workspaceID,
@@ -402,11 +420,22 @@ func revalidateRecoveryEligibilityInTx(ctx context.Context, q *db.Queries, works
 	if !inScope {
 		return db.Issue{}, policy, errRecoveryProtectedSkip
 	}
+	afterSeconds := policy.Threshold().Seconds()
+	if trigger.isCompletion() {
+		ok, err := completionRunIsStepHandler(ctx, q, locked, trigger.Task)
+		if err != nil {
+			return db.Issue{}, policy, err
+		}
+		if !ok {
+			return db.Issue{}, policy, errRecoveryProtectedSkip
+		}
+		afterSeconds = 0
+	}
 	still, err := q.ListCorrectedIdleStartedGuardIssues(ctx, db.ListCorrectedIdleStartedGuardIssuesParams{
 		WorkspaceID:  workspaceID,
 		IssueID:      issueID,
 		Statuses:     idleGuardDefaultStatuses,
-		AfterSeconds: policy.Threshold().Seconds(),
+		AfterSeconds: afterSeconds,
 		Episode:      pgtype.Bool{Bool: true, Valid: true},
 		StopPrefix:   cheeseStopPrefix + "%",
 	})
@@ -419,7 +448,7 @@ func revalidateRecoveryEligibilityInTx(ctx context.Context, q *db.Queries, works
 	return locked, policy, nil
 }
 
-func (h *Handler) executeStepWatchdogRecovery(ctx context.Context, issue db.Issue, plan recoveryDispatchPlan) (recoveryResult, error) {
+func (h *Handler) executeStepWatchdogRecovery(ctx context.Context, trigger recoveryTrigger, issue db.Issue, plan recoveryDispatchPlan) (recoveryResult, error) {
 	const maxAttempts = 2
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if attempt > 0 {
@@ -432,7 +461,7 @@ func (h *Handler) executeStepWatchdogRecovery(ctx context.Context, issue db.Issu
 			}
 			issue = reloaded
 		}
-		res, retry, err := h.tryExecuteStepWatchdogRecoveryOnce(ctx, issue, plan)
+		res, retry, err := h.tryExecuteStepWatchdogRecoveryOnce(ctx, trigger, issue, plan)
 		if retry {
 			continue
 		}
@@ -441,7 +470,7 @@ func (h *Handler) executeStepWatchdogRecovery(ctx context.Context, issue db.Issu
 	return recoveryResult{}, nil
 }
 
-func (h *Handler) tryExecuteStepWatchdogRecoveryOnce(ctx context.Context, issue db.Issue, plan recoveryDispatchPlan) (res recoveryResult, retry bool, err error) {
+func (h *Handler) tryExecuteStepWatchdogRecoveryOnce(ctx context.Context, trigger recoveryTrigger, issue db.Issue, plan recoveryDispatchPlan) (res recoveryResult, retry bool, err error) {
 	ws, err := h.Queries.GetWorkspace(ctx, issue.WorkspaceID)
 	if err != nil {
 		return recoveryResult{}, false, err
@@ -476,6 +505,11 @@ func (h *Handler) tryExecuteStepWatchdogRecoveryOnce(ctx context.Context, issue 
 	recoveryBeforeMoveHook()
 
 	assessed := assessRecoveryLedger(actions, occ.Key, headVector)
+	if trigger.isCompletion() && assessed.RefusalReason != "" {
+		// A completion on an occurrence that already has a recover row is the
+		// recovery run (or a later run) ending: the monitor owns settlement.
+		return recoveryResult{}, false, nil
+	}
 	if plan.RefusalReason != "" || assessed.RefusalReason != "" {
 		holdReason := plan.RefusalReason
 		if assessed.RefusalReason != "" {
@@ -548,7 +582,7 @@ func (h *Handler) tryExecuteStepWatchdogRecoveryOnce(ctx context.Context, issue 
 		committedIssue db.Issue
 	)
 	guard := func(ctx context.Context, q *db.Queries, params *db.UpdateIssueParams) error {
-		locked, _, err := revalidateRecoveryEligibilityInTx(ctx, q, issue.WorkspaceID, issue.ID, &params.ExpectedRevision.Int64, false)
+		locked, _, err := revalidateRecoveryEligibilityInTx(ctx, q, trigger, issue.WorkspaceID, issue.ID, &params.ExpectedRevision.Int64, false)
 		if err != nil {
 			return err
 		}
@@ -874,4 +908,125 @@ func formatRecoveryClaimComment(fromStatus, toStatus string, target recoveryTarg
 	}
 	return fmt.Sprintf("Continuation recovery: %s -> %s, target %s (%s; prs=%s).",
 		fromStatus, toStatus, ownerLabel, reason, formatRecoveryHeadVector(hv))
+}
+
+// completionRunIsStepHandler reports whether task is a run of the issue's
+// current step handler inside the current status occurrence: its agent is the
+// assignee (or the assigned squad's leader) and it started at or after the
+// occurrence's status change.
+func completionRunIsStepHandler(ctx context.Context, q *db.Queries, issue db.Issue, task db.AgentTaskQueue) (bool, error) {
+	if !task.IssueID.Valid || task.IssueID != issue.ID || !task.AgentID.Valid || !task.StartedAt.Valid {
+		return false, nil
+	}
+	switch issue.AssigneeType.String {
+	case "agent":
+		if issue.AssigneeID != task.AgentID {
+			return false, nil
+		}
+	case "squad":
+		squad, err := q.GetSquadInWorkspace(ctx, db.GetSquadInWorkspaceParams{ID: issue.AssigneeID, WorkspaceID: issue.WorkspaceID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if squad.LeaderID != task.AgentID {
+			return false, nil
+		}
+	default:
+		return false, nil
+	}
+	row, err := q.GetLatestOrdinaryIssueStatusChange(ctx, issue.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return !task.StartedAt.Time.Before(row.CreatedAt.Time), nil
+}
+
+// maybeRecoverOnCompletion is the T1 trigger: after a run completes, recover
+// the issue at once when nothing continues it. Best effort; it never changes
+// the completion response.
+func (h *Handler) maybeRecoverOnCompletion(ctx context.Context, task *db.AgentTaskQueue) {
+	if task == nil || !task.IssueID.Valid {
+		return
+	}
+	issue, err := h.Queries.GetIssue(ctx, task.IssueID)
+	if err != nil {
+		return
+	}
+	plan := recoveryDispatchPlan{
+		ToStatus:  issue.Status,
+		Reason:    "run-ended-without-continuation",
+		IdleSince: time.Now(),
+	}
+	if t := recoveryTargetFromIssue(issue); t != nil {
+		plan.Target = *t
+	}
+	trigger := recoveryTrigger{Kind: recoveryTriggerKindCompletion, Task: *task}
+	if _, err := h.executeStepWatchdogRecovery(ctx, trigger, issue, plan); err != nil {
+		slog.Warn("step_watchdog: completion recovery failed", "issue_id", uuidToString(issue.ID), "task_id", uuidToString(task.ID), "error", err)
+	}
+}
+
+// sweepStepWatchdogRecovery is the T2 trigger: for every workspace with
+// step_watchdog.mode=on, recover issues that stayed idle past the threshold.
+// An occurrence that already has a recover row belongs to the recovery
+// monitor, so the sweep leaves it alone.
+func (h *Handler) sweepStepWatchdogRecovery(ctx context.Context) error {
+	workspaces, err := h.Queries.ListStepWatchdogOnWorkspaces(ctx)
+	if err != nil {
+		return err
+	}
+	var failures error
+	for _, ws := range workspaces {
+		findings, _, err := h.checkCorrectedStepWatchdogIssues(ctx, ws.ID, ws.Settings)
+		if err != nil {
+			failures = errors.Join(failures, err)
+			continue
+		}
+		for _, finding := range findings {
+			if ctx.Err() != nil {
+				return errors.Join(failures, ctx.Err())
+			}
+			if !finding.CanMutate {
+				continue
+			}
+			failures = errors.Join(failures, h.recoverIdleFinding(ctx, finding))
+		}
+	}
+	return failures
+}
+
+func (h *Handler) recoverIdleFinding(ctx context.Context, finding correctedStepWatchdogFinding) error {
+	issue, err := h.Queries.GetIssue(ctx, finding.IssueID)
+	if err != nil {
+		return err
+	}
+	occ, err := resolveRecoveryOccurrence(ctx, h.Queries, issue)
+	if err != nil {
+		return err
+	}
+	actions, err := h.Queries.ListIssueStepWatchdogActionsForIssue(ctx, issue.ID)
+	if err != nil {
+		return err
+	}
+	for _, a := range actions {
+		if a.Action == "recover" && a.OccurrenceKey == occ.Key {
+			return nil
+		}
+	}
+	plan := recoveryDispatchPlan{
+		ToStatus:  issue.Status,
+		Reason:    "idle-without-continuation",
+		IdleSince: finding.IdleSince,
+	}
+	if t := recoveryTargetFromIssue(issue); t != nil {
+		plan.Target = *t
+	}
+	_, err = h.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, issue, plan)
+	return err
 }
