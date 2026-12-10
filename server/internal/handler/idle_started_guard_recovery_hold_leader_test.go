@@ -165,6 +165,17 @@ func TestS3_HoldThenFiveSweepsKeepOneLeaderTask(t *testing.T) {
 	issueID, leaderID := holdLeaderFixture(t)
 	settleS3Hold(t, issueID)
 	idleGuardSetting(t, `{"mode":"off"}`)
+	// Force the independent blocked-dispatch dedup guard off, with no
+	// run_guards.stall override, and prove the effective mode is off.
+	var prevSettings string
+	dbfx.QueryRow(t, `SELECT settings::text FROM workspace WHERE id = $1`, testWorkspaceID).Scan(&prevSettings)
+	t.Cleanup(func() {
+		dbfx.Exec(t, `UPDATE workspace SET settings = $1::jsonb WHERE id = $2`, prevSettings, testWorkspaceID)
+	})
+	dbfx.Exec(t, `UPDATE workspace SET settings = (settings - 'run_guards') || jsonb_build_object('blocked_dispatch_dedup', '{"mode":"off"}'::jsonb) WHERE id = $1`, testWorkspaceID)
+	if got := service.EffectiveBlockedDispatchMode(context.Background(), testHandler.Queries, parseUUID(testWorkspaceID)); got != "off" {
+		t.Fatalf("effective blocked dispatch mode = %q, want off", got)
+	}
 	commentsBefore := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1`, issueID)
 	for i := 0; i < 5; i++ {
 		_ = testHandler.SweepIdleStartedIssues(context.Background())
