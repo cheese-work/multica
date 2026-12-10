@@ -14,7 +14,7 @@
     { "id": "path-root-test-log", "pattern": "^(red|green)[0-9]*\\.txt$" }
   ],
   "names": [
-    { "id": "agent-name", "pattern": "\\bx99\\b", "ignoreCase": true },
+    { "id": "agent-name", "pattern": "\\bx99\\b", "prosePattern": "\\bx99-[a-z0-9]", "ignoreCase": true },
     { "id": "agent-name-lane", "pattern": "\\b(mbp|c00)-[a-z0-9]", "ignoreCase": true },
     { "id": "agent-name-tofu", "pattern": "\\bTofu\\b" },
     { "id": "product-org", "pattern": "tevo", "ignoreCase": true },
