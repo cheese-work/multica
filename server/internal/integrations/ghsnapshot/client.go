@@ -336,13 +336,11 @@ func (client *Client) restGetShared(ctx context.Context, installationID int64, p
 		if wait, shed := client.shouldShed(installationID); shed {
 			client.quota.counter(class).shed.Add(1)
 			// A revalidation that finds a changed resource returns a full
-			// 200 and spends quota, so below the floor a fresh cached path
-			// is served from the cache without a request. A cold path is
-			// refused.
-			// Only a body GitHub confirmed within maxStaleBelowFloor is
-			// served; an older one is shed like a cold read.
-			if entry, hit := client.quota.cached(key); hit && client.now().Sub(entry.validated) <= maxStaleBelowFloor {
-				return entry.body, entry.header, nil
+			// 200 and spends quota, so below the floor a cached path that
+			// GitHub confirmed within maxStaleBelowFloor is served from the
+			// cache without a request. An older or cold path is refused.
+			if body, header, ok := client.quota.cachedFresh(key, client.now(), maxStaleBelowFloor); ok {
+				return body, header, nil
 			}
 			return nil, nil, &RateLimitError{RetryAfter: wait, Shed: true}
 		}

@@ -161,6 +161,20 @@ func (q *quotaState) cached(key string) (*etagEntry, bool) {
 	return e, ok
 }
 
+// cachedFresh returns the cached body for key when GitHub confirmed it within
+// maxAge of now. The freshness check runs under the cache mutex, the same one
+// revalidated holds when a 304 moves the timestamp.
+func (q *quotaState) cachedFresh(key string, now time.Time, maxAge time.Duration) ([]byte, http.Header, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	e, ok := q.etags[key]
+	if !ok || now.Sub(e.validated) > maxAge {
+		return nil, nil, false
+	}
+	e.used = now
+	return e.body, e.header, true
+}
+
 // revalidated records that GitHub just confirmed the cached body for key.
 func (q *quotaState) revalidated(key string, at time.Time) {
 	q.mu.Lock()

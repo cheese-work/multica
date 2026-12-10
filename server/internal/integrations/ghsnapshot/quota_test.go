@@ -198,6 +198,43 @@ func TestBelowFloorShedsCachedReadsOlderThanFreshnessBound(t *testing.T) {
 	}
 }
 
+func TestBelowFloorReadsRaceWithPriorityRevalidation(t *testing.T) {
+	var hits int32
+	srv := quotaServer(t, &hits, "5000")
+	c := newTestClient(t, srv.URL)
+	ctx := context.Background()
+	if _, err := c.restGet(ctx, 1, "/repos/o/r/pulls/1"); err != nil {
+		t.Fatal(err)
+	}
+	c.recordRate(1, 100, 5600, time.Now().Add(30*time.Minute))
+
+	// Priority refreshes revalidate (304 moves the validation time) while
+	// background reads below the floor check the same entry. Run with -race.
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				if _, err := c.restGet(WithEssential(ctx), 1, "/repos/o/r/pulls/1"); err != nil {
+					t.Errorf("priority read: %v", err)
+					return
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				if _, err := c.restGet(ctx, 1, "/repos/o/r/pulls/1"); err != nil {
+					t.Errorf("below-floor read: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
 func TestRateLimitProbeIsNeverShedOrCached(t *testing.T) {
 	var hits int32
 	srv := quotaServer(t, &hits, "5000")
