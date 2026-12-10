@@ -232,7 +232,7 @@ func TestDecisionSingleCallNonAssignee(test *testing.T) {
 }
 
 func TestDecisionSingleCallRefusalsWriteNothing(test *testing.T) {
-	for _, reason := range []string{"pat", "cli_jwt", "unstamped", "invalid_task", "other_task", "other_agent", "other_issue", "done_issue", "non_member", "private_agent", "no_target", "bad_class", "empty_ask", "foreign_session"} {
+	for _, reason := range []string{"pat", "cli_jwt", "unstamped", "invalid_task", "other_task", "other_agent", "other_issue", "done_issue", "non_member", "private_agent", "bad_class", "empty_ask", "foreign_session"} {
 		test.Run(reason, func(test *testing.T) {
 			fixture := newSingleCallFixture(test)
 			body := fixture.body()
@@ -256,8 +256,6 @@ func TestDecisionSingleCallRefusalsWriteNothing(test *testing.T) {
 				dbfx.Exec(test, `DELETE FROM member WHERE workspace_id = $1 AND user_id = $2`, testWorkspaceID, fixture.humanID)
 			case "private_agent":
 				dbfx.Exec(test, `UPDATE agent SET permission_mode = 'private' WHERE id = $1`, fixture.agentID)
-			case "no_target":
-				delete(body, "for")
 			case "bad_class":
 				body["escalation_class"] = "unknown"
 			case "empty_ask":
@@ -412,6 +410,37 @@ func TestDecisionSingleCallComposedCommentLimit(test *testing.T) {
 			dbfx.QueryRow(test, `SELECT octet_length(content) FROM comment WHERE issue_id = $1 AND decision_comment_kind = 'ask'`, fixture.issueID).Scan(&size)
 			if size != limit {
 				test.Fatalf("stored comment = %d bytes, want exactly %d", size, limit)
+			}
+		})
+	}
+}
+
+// A request that names no person and no lane goes to the issue's requester, else
+// the workspace owner, and a retry of the same call returns the same request.
+func TestDecisionSingleCallWithoutPersonUsesRequesterThenOwner(test *testing.T) {
+	for _, source := range []string{"requester", "owner"} {
+		test.Run(source, func(test *testing.T) {
+			fixture := newSingleCallFixture(test)
+			want := fixture.humanID
+			if source == "requester" {
+				dbfx.Exec(test, `UPDATE issue SET requested_by_id = $1 WHERE id = $2`, fixture.humanID, fixture.issueID)
+			} else {
+				dbfx.Exec(test, `UPDATE issue SET requested_by_id = NULL, requester_user_id = NULL WHERE id = $1`, fixture.issueID)
+				dbfx.QueryRow(test, `SELECT user_id::text FROM member WHERE workspace_id = $1 AND role = 'owner' ORDER BY created_at ASC, id ASC LIMIT 1`, testWorkspaceID).Scan(&want)
+			}
+			body := fixture.body()
+			delete(body, "for")
+			var first, second map[string]any
+			testutil.Call(test, testHandler.RequestDecision, fixture.call(body)).Want(http.StatusCreated).JSON(&first)
+			if first["human_user_id"] != want {
+				test.Fatalf("recipient = %v, want %s", first["human_user_id"], want)
+			}
+			testutil.Call(test, testHandler.RequestDecision, fixture.call(body)).JSON(&second)
+			if second["id"] != first["id"] {
+				test.Fatalf("retry created request %v, want %v", second["id"], first["id"])
+			}
+			if n := dbfx.Count(test, `SELECT count(*) FROM decision_request WHERE issue_id = $1`, fixture.issueID); n != 1 {
+				test.Fatalf("decision requests = %d, want 1", n)
 			}
 		})
 	}

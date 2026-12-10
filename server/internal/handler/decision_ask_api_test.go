@@ -65,12 +65,16 @@ func TestDecisionAskCannotTargetAnotherIssue(test *testing.T) {
 	}
 }
 
-func TestDecisionAskWithoutAPersonRefusesInsteadOfGuessing(test *testing.T) {
-	fixture := newSingleCallFixture(test) // no requester; the creator is the test user, not an agent-reachable pick
-	dbfx.Exec(test, `UPDATE issue SET creator_type = 'agent', creator_id = $1 WHERE id = $2`, fixture.agentID, fixture.issueID)
-	testutil.Call(test, testHandler.AskDecision, fixture.askCall(fixture.askBody())).Want(http.StatusConflict)
-	if requests := dbfx.Count(test, `SELECT count(*) FROM decision_request WHERE issue_id = $1`, fixture.issueID); requests != 0 {
-		test.Fatalf("refused call wrote %d requests", requests)
+// An issue an agent created, with no requester, is asked of the workspace owner.
+func TestDecisionAskWithoutRequesterAsksWorkspaceOwner(test *testing.T) {
+	fixture := newSingleCallFixture(test)
+	dbfx.Exec(test, `UPDATE issue SET creator_type = 'agent', creator_id = $1, requested_by_id = NULL, requester_user_id = NULL WHERE id = $2`, fixture.agentID, fixture.issueID)
+	var owner string
+	dbfx.QueryRow(test, `SELECT user_id::text FROM member WHERE workspace_id = $1 AND role = 'owner' ORDER BY created_at ASC, id ASC LIMIT 1`, testWorkspaceID).Scan(&owner)
+	var created map[string]any
+	testutil.Call(test, testHandler.AskDecision, fixture.askCall(fixture.askBody())).Want(http.StatusCreated).JSON(&created)
+	if created["human_user_id"] != owner {
+		test.Fatalf("recipient = %v, want the workspace owner %s", created["human_user_id"], owner)
 	}
 }
 
