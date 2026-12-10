@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const wakeupRouteLine = `status-check wakeups run on a cheap agent: add --agent-id <cheap agent id> (see docs/cheese-work/RUN-KIND-MODEL-ROUTING.md), or start a line of the instruction with "Judgment: <why this needs the creating agent>"`
+const wakeupRouteLine = `status-check wakeups run on a cheap agent: add --agent-id <cheap agent id>, or start a line of the instruction with "Judgment: <why this needs the creating agent>"`
 
 // wakeupRoute checks where a wakeup will run. A wakeup runs on the agent named
 // by --agent-id, else on the agent that creates it. The policy lists the agents
