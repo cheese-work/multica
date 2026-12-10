@@ -521,6 +521,10 @@ deleted_ci_watch_events AS (
 deleted_ci_events AS (
     DELETE FROM ci_event WHERE workspace_id = $1
 ),
+-- CHE-11903 load-smoothing hourly rollups: workspace-owned leaf, no FK.
+deleted_load_smoothing_hourly_rollups AS (
+    DELETE FROM load_smoothing_hourly_rollup WHERE workspace_id = $1
+),
 deleted_comment_reactions AS (
     DELETE FROM comment_reaction WHERE workspace_id = $1
 ),

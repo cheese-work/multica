@@ -460,6 +460,38 @@ func (q *Queries) ListIdleStartedGuardWorkspaces(ctx context.Context) ([]ListIdl
 	return items, nil
 }
 
+const listStepWatchdogOnWorkspaces = `-- name: ListStepWatchdogOnWorkspaces :many
+SELECT id, settings FROM workspace
+WHERE settings -> 'step_watchdog' ->> 'mode' = 'on'
+`
+
+type ListStepWatchdogOnWorkspacesRow struct {
+	ID       pgtype.UUID `json:"id"`
+	Settings []byte      `json:"settings"`
+}
+
+// Workspaces where step_watchdog.mode is explicitly on; independent of the
+// legacy idle_started_guard mode.
+func (q *Queries) ListStepWatchdogOnWorkspaces(ctx context.Context) ([]ListStepWatchdogOnWorkspacesRow, error) {
+	rows, err := q.db.Query(ctx, listStepWatchdogOnWorkspaces)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListStepWatchdogOnWorkspacesRow{}
+	for rows.Next() {
+		var i ListStepWatchdogOnWorkspacesRow
+		if err := rows.Scan(&i.ID, &i.Settings); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const upsertIssueIdleGuard = `-- name: UpsertIssueIdleGuard :exec
 INSERT INTO issue_idle_guard (issue_id, workspace_id, state, kind, from_status, to_status, idle_since, moved_at,
                               attempts, alert_id, comment_id, error, alert_attempts, alert_at, alert_error)

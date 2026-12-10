@@ -36,13 +36,6 @@ class DeployApprovalTests(unittest.TestCase):
         self.workflow = yaml.safe_load((ROOT / ".github/workflows/cd-deploy.yml").read_text())
         self.jobs = self.workflow["jobs"]
 
-    def test_skip_marker_requires_a_successful_skip_and_readback_requires_deploy(self):
-        markers = [s for s in self.jobs["deploy"]["steps"]
-                   if s.get("name") == "C00 deploy skipped without cutover"]
-        self.assertEqual(len(markers), 1)
-        self.assertEqual(markers[0]["if"], "success() && steps.deploy.outcome == 'success' && steps.deploy.outputs.decision == 'skip'")
-        self.assertIn("needs.deploy.outputs.decision == 'deploy'", self.jobs["readback"]["if"])
-
     def test_baseline_reads_use_one_shared_capture_path(self):
         for name in ["prepare-release-candidate", "deploy"]:
             with self.subTest(job=name):
@@ -154,7 +147,7 @@ class DeployApprovalTests(unittest.TestCase):
 
     def test_readback_confirm_verifies_the_native_health_journal_on_the_c00_runner(self):
         confirm = self.jobs["readback-confirm"]
-        self.assertEqual(sorted(needs(confirm)), ["admission", "readback", "readback-delay"])
+        self.assertEqual(sorted(needs(confirm)), ["admission", "deploy", "readback", "readback-delay"])
         self.assertEqual(confirm["runs-on"], C00_RUNNER)
         self.assertEqual(confirm["environment"], RUNTIME)
         self.assertNotIn("concurrency", confirm)
@@ -170,7 +163,7 @@ class DeployApprovalTests(unittest.TestCase):
 
     def test_failed_readback_or_confirm_rolls_back_under_the_c00_lock(self):
         rollback = self.jobs["rollback"]
-        self.assertEqual(sorted(needs(rollback)), ["admission", "readback", "readback-confirm", "readback-delay"])
+        self.assertEqual(sorted(needs(rollback)), ["admission", "authorize-c00", "deploy", "readback", "readback-confirm", "readback-delay"])
         self.assertEqual(rollback["runs-on"], C00_RUNNER)
         self.assertEqual(rollback["environment"], RUNTIME)
         self.assertEqual(rollback["concurrency"]["group"], "cd-deploy-c00")

@@ -252,9 +252,10 @@ func lockOrderRace(t *testing.T, otherAgent bool) {
 			if claimErr != nil {
 				t.Fatalf("iteration %d: claim: %v", i, claimErr)
 			}
+			// 401: the caller completed before auth read its token.
 			// 403: the caller completed before the handler read it. 409: the claim won.
-			if compactCode != http.StatusOK && compactCode != http.StatusConflict && compactCode != http.StatusForbidden {
-				t.Fatalf("iteration %d: compact = %d %s, want 200, 403 or 409", i, compactCode, compactBody)
+			if compactCode != http.StatusOK && compactCode != http.StatusConflict && compactCode != http.StatusForbidden && compactCode != http.StatusUnauthorized {
+				t.Fatalf("iteration %d: compact = %d %s, want 200, 401, 403 or 409", i, compactCode, compactBody)
 			}
 			var callerStatus string
 			if err := testPool.QueryRow(ctx(), `SELECT status FROM agent_task_queue WHERE id = $1`, fx.taskID).Scan(&callerStatus); err != nil {

@@ -316,6 +316,7 @@ python3 deploy/cd/test-github-api-retry.py
 python3 deploy/cd/test-candidate-preflight.py
 python3 deploy/cd/test-deploy-approval.py
 python3 deploy/cd/test-authorize-c00.py
+python3 deploy/cd/test-deploy-marker.py
 python3 deploy/cd/test-post-deploy-readback.py
 python3 deploy/cd/test-post-deploy-confirm.py
 python3 deploy/cd/test-health-window.py
@@ -551,9 +552,9 @@ and mocked Docker. They are not production or shadow acceptance.
 
 ### Deferred preflight signal (CHE-9367, CHE-9223 S1)
 
-Producer contract. `authorize-c00` reads it only to name the run (CHE-9223 S2):
-`authorized` is the same value as before for every run history, so a marked
-deferral still suspends auto-deploy.
+Producer contract. A marked quiescence-preflight deferral exits 75 before drain
+and records suspension reason `deferred` in the C00 host marker (`CHE-9878`);
+automatic deploys stay suspended until lifted.
 
 | Step | Contract |
 | --- | --- |
@@ -561,32 +562,10 @@ deferral still suspends auto-deploy.
 | `cutover.sh` step 1 (before drain) | Exits **75** only for `admit=false` and `decision="deferred_contention"`. Every other case exits **1**: `observation_failed`, a crash, no or bad JSON, any other decision, and every later gate (final-gate denials after drain, CHE-6850). |
 | `cd-deploy.yml` deploy step | Keeps `deploy_status`. Writes `outcome=deferred` to `$GITHUB_OUTPUT` only when `deploy_status` is still 75 after `ab-health-check.sh --window 0` passed. It still exits non-zero, so the job conclusion stays `failure`. |
 | Marker step `C00 deploy deferred by quiescence preflight` | Runs when `failure() && steps.deploy.outcome == 'failure' && steps.deploy.outputs.outcome == 'deferred'`. Prints one `::notice`. No workspace file. |
+| `deploy-marker.py suspend` | Writes `suspended:<nonce>:<run id>:<sha>:deferred` to `$C00_STATE_DIR/deploy-marker` when `outcome=deferred`, and `deploy_failed` otherwise. |
 
 A candidate that does not contain this change still exits 1 on a deferral and
-records no marker, so a consumer must treat a missing marker as an ordinary
-failure.
-
-Consumer (`deploy/cd/authorize-c00.py`, CHE-9223 S2). `classify(run, jobs)` gives
-each finished run one class:
-
-| Class | When |
-| --- | --- |
-| deferral | `run_attempt` is 1, the `deploy` job lists the marker step with conclusion success, `deploy` failed, and `readback`, `readback-delay` and `readback-confirm` are skipped or absent. |
-| failure | Any other run with a `failure` in the 4 deploy jobs: a rerun, a legacy unmarked deferral, `observation_failed`, a marker with a failed readback. |
-| success | A `success` and no `failure` in the 4 deploy jobs. |
-| silent | Anything else (built and stopped, cancelled). |
-
-The walk is unchanged (same pages, order, 5-page cap and API calls; it stops at
-the first non-silent run). A deferral suspends, like a failure; only the warning
-differs: `run <id> was deferred by the quiescence preflight; nothing was cut over.
-Automatic retry is not active yet (CHE-9330)`. A failure keeps `run <id> failed
-after deploying`. `python3 deploy/cd/authorize-c00.py --explain` (needs
-`GITHUB_REPOSITORY` and `gh`; read only, writes no `GITHUB_OUTPUT`, not called by
-the workflow) prints one line per walked run (run ID, attempt, event, class),
-walks past deferrals until the first non-deferral or `MAX_DEFERRALS = 3`
-deferrals, then prints `deferral streak k/3` and the `authorized` value gate mode
-returns for the suspension walk (it does not check the merger). Nothing enforces
-the bound yet (CHE-9330).
+records `deploy_failed` in the host marker, so it still suspends automatic deploys.
 
 ### A/B outage runbook
 
@@ -983,15 +962,28 @@ secrets and no reviewers. Create it before the first deploy after this change;
 without it the first run creates the environment with no wait timer and the
 window is not watched.
 
-A failed `deploy`, `readback`, `readback-delay` or `readback-confirm`
-suspends automatic deploys: the next `authorize-c00` walks the finished `main`
-runs of this workflow, newest first, 100 per page and at most 5 pages, until one
-had a `deploy`/`readback`/`readback-delay`/`readback-confirm` job that succeeded or failed. A failure there means
-suspended, however many built-and-stopped runs came since. Finding no deploy in
-all 5 pages is unknown and stays suspended; a history that ends sooner (never
-deployed) is not suspended. A later successful deploy, such as the owner's
-dispatch, lifts it; a dispatch is never suspended. A failed cutover rolls back
-by digest inside `cutover.sh`. A failed `readback`, `readback-delay` or `readback-confirm` also starts the `rollback`
+Durable suspension state lives on the C00 host at `$C00_MARKER_FILE` (default
+`$C00_STATE_DIR/deploy-marker`, mode `0600`), read and written only by C00 runner
+jobs through `deploy/cd/deploy-marker.py` (CHE-9878, C-10; no GitHub App, PAT or
+repository-variable write is used for deploy state, while `candidate-preflight`
+keeps its read-only `deploy/cd/pick-api-token.sh` fallback to `GITHUB_TOKEN`).
+Under the `cd-deploy-c00` lock, an automatic deploy (`schedule` or
+`schedule_backup`) rechecks `MAIN_RED_PAUSED` and requires `clear:<nonce>:*`,
+arming `armed:<nonce>:<run id>:<sha>` before cutover; only that run's passing
+`readback-confirm` restores `clear:<nonce>:restore`. An absent marker reads as
+suspended; an unreadable or malformed marker fails closed. A failed `deploy`,
+`readback`, `readback-delay` or `readback-confirm` leaves `armed:*` or writes
+`suspended:<nonce>:<run id>:<sha>:<reason>`, stopping automatic deploys across
+run-history paging and reruns. A manual `workflow_dispatch` from `clear:*` arms
+and restores on confirm; a manual recovery `workflow_dispatch` while suspended
+or absent writes `suspended:*:recovery` and deploys without auto-lifting.
+Lifting a suspension runs the lift steps in the `rollback` job of `cd-deploy.yml`
+(`lift_decision` as `<ISSUE-KEY>:<comment-uuid>`, optional `lift_marker`) on `main`
+(attempt 1) by an allowlisted human login: under `cd-deploy-c00` it verifies live
+route/upstream health, running backend/web digests and 40-hex revision before
+clearing the marker, and records ICT timestamps in `lift-evidence.json` and the
+step summary.
+A failed cutover rolls back by digest inside `cutover.sh`. A failed `readback`, `readback-delay` or `readback-confirm` also starts the `rollback`
 job, under the C00 lock: `rollback-failed-readback.sh` runs `cutover.sh
 rollback` (retained predecessor, no down migration, no restore) and reads back
 the health and SHA. It identifies the live commit with `live-application-sha.sh`,

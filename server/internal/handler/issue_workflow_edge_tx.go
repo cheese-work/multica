@@ -141,10 +141,12 @@ func (h *Handler) moveIssueOnEdgeTxWithRecovery(ctx context.Context, q *db.Queri
 	// enters an auto-close step takes its done edge in this transaction, and one
 	// that waits for its merge starts no run.
 	var (
-		closed         *edgeMove
-		closedDetails  string
-		pendingMerge   bool
-		pendingDetails string
+		closed               *edgeMove
+		closedDetails        string
+		pendingMerge         bool
+		pendingDetails       string
+		routingSkipReason    string
+		linkedBlockedDetails map[string]string
 	)
 	if willRun && entersAutoCloseStep(updated.Status) {
 		switch d := th.closeOrDispatch(ctx, updated); d.Outcome {
@@ -159,9 +161,25 @@ func (h *Handler) moveIssueOnEdgeTxWithRecovery(ctx context.Context, q *db.Queri
 			pendingMerge, pendingDetails, willRun = true, d.Predicates, false
 		}
 	}
+	if willRun {
+		var skipErr error
+		routingSkipReason, linkedBlockedDetails, skipErr = h.skipRedundantRoutingEdgeInTx(ctx, q, updated)
+		if skipErr != nil {
+			return edgeMove{}, fmt.Errorf("check redundant routing run: %w", skipErr)
+		}
+		if routingSkipReason != "" {
+			willRun = false
+			if linkedBlockedDetails != nil {
+				if refreshed, err := q.GetIssue(ctx, updated.ID); err == nil {
+					updated = refreshed
+				}
+			}
+			slog.Info("background routing run skipped", "issue_id", uuidToString(updated.ID), "reason", routingSkipReason)
+		}
+	}
 	var handoffDetails map[string]string
 	if handoff != nil {
-		reason := ""
+		reason := routingSkipReason
 		if handoff.reviewHeadAnswered != nil {
 			reason = "review_head_answered"
 		}
@@ -257,6 +275,8 @@ func (h *Handler) moveIssueOnEdgeTxWithRecovery(ctx context.Context, q *db.Queri
 				h.recordReviewActivity(ctx, issue.ID, "system", "", activityAutoClosed, map[string]string{"predicates": closedDetails})
 			case pendingMerge:
 				h.recordReviewActivity(ctx, issue.ID, "system", "", activityAutoClosePending, map[string]string{"predicates": pendingDetails})
+			case linkedBlockedDetails != nil:
+				h.recordReviewActivity(ctx, issue.ID, "system", "", activityBlockedEntryLinked, linkedBlockedDetails)
 			}
 		}()
 		payload["issue"] = h.issueResponseWithCategory(ctx, updated)

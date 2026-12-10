@@ -54,6 +54,19 @@ func OverrideGitHubAPIBaseForTesting(baseURL string) func() {
 	return func() { githubAPIBase = prev }
 }
 
+var githubHTTPClient *http.Client
+
+// OverrideGitHubHTTPClientForTesting swaps githubHTTPClient during cross-package
+// tests and returns a restore function. Refuses non-test execution.
+func OverrideGitHubHTTPClientForTesting(client *http.Client) func() {
+	if !testing.Testing() {
+		panic("OverrideGitHubHTTPClientForTesting called outside tests")
+	}
+	prev := githubHTTPClient
+	githubHTTPClient = client
+	return func() { githubHTTPClient = prev }
+}
+
 // githubOAuthBase is separate because GitHub's OAuth exchange uses github.com,
 // while all identity and installation authority checks use api.github.com.
 // Tests point both at the same local server.

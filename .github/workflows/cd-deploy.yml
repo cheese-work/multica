@@ -1,5 +1,5 @@
 name: CD deploy to C00
-run-name: CD deploy to C00 · ${{ inputs.candidate_sha || inputs.ref || github.event_name }}
+run-name: CD deploy to C00 · ${{ inputs.lift_decision && format('lift ({0})', inputs.lift_decision) || inputs.candidate_sha || inputs.ref || github.event_name }}
 
 # D2 (CHE-530 / CHE-1923): deploys an already-admitted release-candidate tuple
 # to the live C00 self-host stack on the target-host local runner
@@ -34,14 +34,17 @@ run-name: CD deploy to C00 · ${{ inputs.candidate_sha || inputs.ref || github.e
 # wait timer; a waiting job holds no runner. `readback-confirm` then spends about
 # 10 seconds on the C00 runner and verifies the journal (one healthy sample for
 # every slot, none failed or missing), `docker events` since T0 and the restart
-# count. A failed
-# deploy, readback, readback-delay or readback-confirm suspends automatic deploys: the next
-# authorize-c00 finds the latest finished run failed and builds without
-# deploying, until a later deploy succeeds (the owner's dispatch lifts it).
+# count. Durable suspension lives on the C00 host (`$C00_STATE_DIR/deploy-marker`),
+# read and written only by C00 runner jobs via `deploy/cd/deploy-marker.py`
+# (CHE-9878, C-10; no GitHub App, PAT or repo-variable write for deploy state).
+# A scheduled deploy arms `clear:*` -> `armed:*` before cutover and restores
+# `clear:*` only after `readback-confirm` passes; a failed `deploy`, `readback`,
+# `readback-delay` or `readback-confirm` leaves the marker `armed:*` or writes
+# `suspended:*`, stopping automatic deploys until an audited `lift_decision`
+# dispatch verifies C00 health, running digests and revision and clears it.
 # A first-attempt run that the quiescence preflight deferred (the marker step in
-# the `deploy` job, CHE-9367) is named as such in the warning, but it still
-# suspends: nothing is skipped yet (CHE-9330). `authorize-c00.py --explain`
-# prints the walk and the deferral streak; the workflow does not call it.
+# the `deploy` job, CHE-9367) records reason `deferred` and still suspends
+# (CHE-9330).
 # The cutover controller rolls back by digest on a failed cutover, and the
 # `rollback` job does the same after a failed readback, readback-delay or readback-confirm.
 #
@@ -92,6 +95,12 @@ on:
         description: "Git ref to check out (must match the manifest's source_sha)"
         required: true
         default: main
+      lift_decision:
+        description: "Lift C00 deploy suspension only (no deploy): recorded decision as '<ISSUE-KEY>:<comment-uuid>'"
+        required: false
+      lift_marker:
+        description: "Lift only (optional): exact standing marker expected on C00 ('absent' or full marker string)"
+        required: false
 
 # This workflow deliberately has no build step and never touches the
 # registry beyond a pull performed on C00 itself by the local C00 runner —
@@ -165,11 +174,18 @@ jobs:
         id: gate
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           EVENT_NAME: ${{ github.event_name }}
           HEAD_SHA: ${{ needs.schedule-resolve.outputs.sha }}
           INPUT_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           INPUT_SCHEDULE_BACKUP: ${{ inputs.schedule_backup }}
+          INPUT_LIFT_DECISION: ${{ inputs.lift_decision }}
+          INPUT_MANIFEST_PATH: ${{ inputs.manifest_path }}
+          INPUT_BASELINE_TUPLE_PATH: ${{ inputs.baseline_tuple_path }}
+          INPUT_EVENT_PATH: ${{ inputs.event_path }}
+          INPUT_CHECKS_PATH: ${{ inputs.checks_path }}
+          INPUT_PROVENANCE_PATH: ${{ inputs.provenance_path }}
           EXTRA_AUTHORIZERS: ${{ vars.C00_DEPLOY_AUTHORIZERS }}
         run: python3 deploy/cd/authorize-c00.py
 
@@ -620,6 +636,7 @@ jobs:
     if: always() && needs.admission.result == 'success'
     outputs:
       decision: ${{ steps.deploy.outputs.decision }}
+      marker: ${{ steps.marker.outputs.marker }}
       receipt_old: ${{ steps.receipt.outputs.old }}
       receipt_new: ${{ steps.receipt.outputs.new }}
       receipt_digest: ${{ steps.receipt.outputs.digest }}
@@ -650,6 +667,14 @@ jobs:
           ref: ${{ needs.admission.outputs.ref }}
           fetch-depth: 0
 
+      - name: Checkout trusted marker tooling
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: .cd-control
+          fetch-depth: 1
+          persist-credentials: false
+
       - name: Setup Node
         uses: actions/setup-node@v7
         with:
@@ -661,6 +686,18 @@ jobs:
         with:
           name: cd-deploy-admitted-input
           path: cutover-input
+
+      - name: Check and arm C00 deploy marker
+        id: marker
+        shell: bash
+        env:
+          C00_STATE_DIR: ${{ secrets.C00_STATE_DIR }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_SCHEDULE_BACKUP: ${{ inputs.schedule_backup }}
+          MAIN_RED_PAUSED: ${{ vars.MAIN_RED_PAUSED }}
+          RUN_ID: ${{ github.run_id }}
+          SHA: ${{ needs.admission.outputs.source_sha }}
+        run: python3 .cd-control/deploy/cd/deploy-marker.py predeploy
 
       - name: Deploy to C00 on local runner
         id: deploy
@@ -702,8 +739,13 @@ jobs:
           # interpolated into the command line, so it never appears in a
           # process listing or shell history on C00.
           GHCR_PULL_TOKEN: ${{ github.token }}
+          MARKER_GO: ${{ steps.marker.outputs.go }}
         run: |
           set -euo pipefail
+          if [ "${MARKER_GO:-true}" != "true" ]; then
+            echo "decision=skip" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           manifest_path="cutover-input/manifest.json"
           baseline_path="cutover-input/baseline-tuple.json"
           test -f "$manifest_path"
@@ -808,10 +850,6 @@ jobs:
 
           exit "$deploy_status"
 
-      - name: C00 deploy skipped without cutover
-        if: success() && steps.deploy.outcome == 'success' && steps.deploy.outputs.decision == 'skip'
-        run: echo "::notice title=C00 deploy skipped::No cutover or observation was started."
-
       # CHE-9367 (CHE-9223 S1): marks a run whose deploy step was deferred by the
       # quiescence preflight. The output is written in this attempt by the
       # deploy step, so no workspace file is read. It only
@@ -820,6 +858,25 @@ jobs:
         if: failure() && steps.deploy.outcome == 'failure' && steps.deploy.outputs.outcome == 'deferred'
         shell: bash
         run: echo "::notice title=C00 deploy deferred::The quiescence preflight deferred this deploy (exit 75); nothing was cut over."
+
+      - name: Restore C00 deploy marker on baseline skip
+        if: success() && steps.deploy.outputs.decision == 'skip' && startsWith(steps.marker.outputs.marker, 'armed:')
+        shell: bash
+        env:
+          C00_STATE_DIR: ${{ secrets.C00_STATE_DIR }}
+          MARKER_EXPECT: ${{ steps.marker.outputs.marker }}
+        run: python3 .cd-control/deploy/cd/deploy-marker.py restore --if-matches
+
+      - name: Suspend C00 deploy marker on failed deploy
+        if: failure() && steps.marker.outputs.marker != ''
+        shell: bash
+        env:
+          C00_STATE_DIR: ${{ secrets.C00_STATE_DIR }}
+          MARKER_EXPECT: ${{ steps.marker.outputs.marker }}
+          RUN_ID: ${{ github.run_id }}
+          SHA: ${{ needs.admission.outputs.source_sha }}
+          REASON: ${{ steps.deploy.outputs.outcome == 'deferred' && 'deferred' || 'deploy_failed' }}
+        run: python3 .cd-control/deploy/cd/deploy-marker.py suspend --reason "$REASON" --if-matches
 
       # Release receipt inputs. The receipt itself is the release-receipt job
       # below: it runs only after the readback and the 15-minute confirm passed.
@@ -909,6 +966,16 @@ jobs:
           restarts="$(bash deploy/cd/restart-count.sh)"
           echo "restarts=${restarts}" >> "$GITHUB_OUTPUT"
 
+      - name: Suspend C00 deploy marker on failed readback
+        if: failure() && needs.deploy.outputs.marker != ''
+        shell: bash
+        env:
+          C00_STATE_DIR: ${{ secrets.C00_STATE_DIR }}
+          MARKER_EXPECT: ${{ needs.deploy.outputs.marker }}
+          RUN_ID: ${{ github.run_id }}
+          SHA: ${{ needs.admission.outputs.source_sha }}
+        run: python3 deploy/cd/deploy-marker.py suspend --reason readback_failed --if-matches
+
   # CHE-5175: the 15-minute watch window. The environment's wait timer is the
   # wait, so the job holds no runner while it counts; it only needs a hosted
   # runner for the instant it runs after the timer. The environment
@@ -936,7 +1003,7 @@ jobs:
   # digests must be unchanged or C00 must run a newer deploy that descends from
   # this one. A failure here suspends automatic deploys and starts the rollback.
   readback-confirm:
-    needs: [admission, readback, readback-delay]
+    needs: [admission, deploy, readback, readback-delay]
     if: always() && needs.readback-delay.result == 'success'
     runs-on: [self-hosted, linux, x64, cheese-c00-deploy]
     timeout-minutes: 10
@@ -973,6 +1040,24 @@ jobs:
           C00_ROUTER_STATE_DIR: ${{ secrets.C00_ROUTER_STATE_DIR }}
         run: bash deploy/cd/post-deploy-confirm.sh check "$SOURCE_SHA" "$T0" "$RESTARTS" "$OBSERVATION_ID" cutover-input/manifest.json
 
+      - name: Restore C00 deploy marker after confirmed window
+        if: success() && startsWith(needs.deploy.outputs.marker, 'armed:')
+        shell: bash
+        env:
+          C00_STATE_DIR: ${{ secrets.C00_STATE_DIR }}
+          MARKER_EXPECT: ${{ needs.deploy.outputs.marker }}
+        run: python3 deploy/cd/deploy-marker.py restore --if-matches
+
+      - name: Suspend C00 deploy marker on failed confirm
+        if: failure() && needs.deploy.outputs.marker != ''
+        shell: bash
+        env:
+          C00_STATE_DIR: ${{ secrets.C00_STATE_DIR }}
+          MARKER_EXPECT: ${{ needs.deploy.outputs.marker }}
+          RUN_ID: ${{ github.run_id }}
+          SHA: ${{ needs.admission.outputs.source_sha }}
+        run: python3 deploy/cd/deploy-marker.py suspend --reason confirm_failed --if-matches
+
   # CHE-4937: the release receipt. The signed workflow_job webhook opens the
   # release issue from the name of this job's step (parsed in
   # ghrun.ParseReleaseReceipt), so the job exists only when the deploy was real
@@ -1002,9 +1087,27 @@ jobs:
   # person's decision and is not rolled back.
   # CHE-5144: it runs the workflow revision's cutover.sh and scripts, not the
   # candidate's, for the same reason as readback.
+  # CHE-9878 (C-10.3, C-10.4): on a `lift_decision` workflow_dispatch (main,
+  # attempt 1, after authorize-c00 admits the allowlisted human lifter while
+  # keeping the deploy chain skipped), this job instead verifies live health,
+  # running digests and revision under the C00 lock, clears the host marker, and
+  # uploads lift-evidence.json.
   rollback:
-    needs: [admission, readback, readback-delay, readback-confirm]
-    if: always() && (needs.readback.result == 'failure' || needs.readback-delay.result == 'failure' || needs.readback-confirm.result == 'failure')
+    needs: [authorize-c00, admission, deploy, readback, readback-delay, readback-confirm]
+    if: >-
+      always() && (
+        needs.readback.result == 'failure'
+        || needs.readback-delay.result == 'failure'
+        || needs.readback-confirm.result == 'failure'
+        || (
+          github.event_name == 'workflow_dispatch'
+          && inputs.lift_decision != ''
+          && inputs.schedule_backup == ''
+          && github.ref == 'refs/heads/main'
+          && github.run_attempt == 1
+          && needs.authorize-c00.result == 'success'
+        )
+      )
     runs-on: [self-hosted, linux, x64, cheese-c00-deploy]
     timeout-minutes: 30
     environment: c00-runtime
@@ -1029,6 +1132,7 @@ jobs:
           package-manager-cache: false
 
       - name: Roll C00 back to the retained predecessor
+        if: github.event_name != 'workflow_dispatch' || inputs.lift_decision == ''
         shell: bash
         env:
           SOURCE_SHA: ${{ needs.admission.outputs.source_sha }}
@@ -1038,3 +1142,57 @@ jobs:
           C00_ROUTER_STATE_DIR: ${{ secrets.C00_ROUTER_STATE_DIR }}
           GHCR_PULL_TOKEN: ${{ github.token }}
         run: bash deploy/cd/rollback-failed-readback.sh "$SOURCE_SHA"
+
+      - name: Suspend C00 deploy marker
+        if: always() && !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.lift_decision == '') && needs.deploy.outputs.marker != ''
+        shell: bash
+        env:
+          C00_STATE_DIR: ${{ secrets.C00_STATE_DIR }}
+          MARKER_EXPECT: ${{ needs.deploy.outputs.marker }}
+          RUN_ID: ${{ github.run_id }}
+          SHA: ${{ needs.admission.outputs.source_sha }}
+          REASON: ${{ needs.readback-delay.result == 'failure' && 'readback_delay_failed' || 'rollback' }}
+        run: python3 deploy/cd/deploy-marker.py suspend --reason "$REASON" --if-matches
+
+      - name: Verify C00 health and lift deploy suspension marker
+        if: github.event_name == 'workflow_dispatch' && inputs.lift_decision != ''
+        shell: bash
+        env:
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          ACTOR: ${{ github.actor }}
+          LIFTER: ${{ github.triggering_actor }}
+          EXTRA_AUTHORIZERS: ${{ vars.C00_DEPLOY_AUTHORIZERS }}
+          DECISION: ${{ inputs.lift_decision }}
+          MARKER_EXPECT: ${{ inputs.lift_marker }}
+          C00_COMPOSE_DIR: ${{ secrets.C00_COMPOSE_DIR }}
+          C00_STATE_DIR: ${{ secrets.C00_STATE_DIR }}
+          C00_CUTOVER_STATE_DIR: ${{ secrets.C00_CUTOVER_STATE_DIR }}
+          C00_ROUTER_STATE_DIR: ${{ secrets.C00_ROUTER_STATE_DIR }}
+        run: |
+          set -euo pipefail
+          case "$C00_ROUTER_STATE_DIR" in
+            /*) : ;;
+            *)
+              echo "::error::C00_ROUTER_STATE_DIR must be an absolute path" >&2
+              exit 1
+              ;;
+          esac
+          health_ok=false
+          if bash deploy/cd/ab-health-check.sh --router-state-dir "${C00_ROUTER_STATE_DIR%/}" --cutover-state-dir "$C00_CUTOVER_STATE_DIR" --window 0; then
+            health_ok=true
+          fi
+          rm -f lift-baseline-tuple.json
+          bash deploy/cd/capture-remote-baseline.sh lift-baseline-tuple.json || true
+          HEALTH_OK="$health_ok" python3 deploy/cd/deploy-marker.py lift \
+            --baseline lift-baseline-tuple.json \
+            --evidence lift-evidence.json
+
+      - name: Upload lift evidence
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.lift_decision != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: cd-lift-evidence-${{ github.run_id }}
+          path: lift-evidence.json
+          retention-days: 30
+          if-no-files-found: warn

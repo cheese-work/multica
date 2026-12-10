@@ -94,6 +94,7 @@ type idleGuardFinding struct {
 // what would move; act workspaces settle earlier episodes, then move.
 func (handler *Handler) SweepIdleStartedIssues(ctx context.Context) error {
 	failures := handler.settleIdleGuardEpisodes(ctx)
+	failures = errors.Join(failures, handler.sweepStepWatchdogRecovery(ctx))
 	findings, err := handler.checkIdleStartedIssues(ctx)
 	failures = errors.Join(failures, err)
 	for _, finding := range findings {

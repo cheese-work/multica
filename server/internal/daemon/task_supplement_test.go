@@ -190,6 +190,20 @@ func TestFormatTaskSupplementInstructionNamesTheAuthorKind(t *testing.T) {
 	}
 }
 
+func TestFormatTaskSupplementInstructionFramesSystemNotice(t *testing.T) {
+	notice := formatTaskSupplementInstruction("system", "", "stop")
+	for _, want := range []string{"[SYSTEM NOTICE]", "not from a human or an agent", "do not start new work", "Notice:\nstop"} {
+		if !strings.Contains(notice, want) {
+			t.Fatalf("system notice missing %q: %q", want, notice)
+		}
+	}
+	for _, bad := range []string{"Human ", "a user", "ADDITIONAL GUIDANCE"} {
+		if strings.Contains(notice, bad) {
+			t.Fatalf("system notice framed as a human's (%q): %q", bad, notice)
+		}
+	}
+}
+
 func TestClaimTaskSupplementAdvertisesAuthorRendering(t *testing.T) {
 	var got []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

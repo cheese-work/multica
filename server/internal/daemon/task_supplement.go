@@ -104,6 +104,19 @@ Treat this as input from a peer agent for the same active task:
 Agent message:
 %s`, strconv.Quote(authorName), content)
 	}
+	if authorType == "system" {
+		// Platform notice (e.g. graceful-stop steering), not a person or an agent.
+		return fmt.Sprintf(`[SYSTEM NOTICE] The platform added a notice while you were working. It is not from a human or an agent.
+
+Treat this as a platform instruction for the same active task:
+- Preserve and complete the original objective.
+- Follow the notice's wind-down request; do not start new work.
+- Cover it in the turn's single final response.
+- Do not send a separate acknowledgement.
+
+Notice:
+%s`, content)
+	}
 	if authorName == "" {
 		authorName = "a user"
 	}
