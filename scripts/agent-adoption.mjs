@@ -20,7 +20,7 @@
 //     one result-line slot in the adoption-reconcile format (the adoption-reconcile format doc in the private store), plus evidence rules A1 to A4
 //     and the 7-day window. A PR states `Adoption signal:`, `Adoption base:` and `Adoption target:` in its description (`Adoption old-path:` is optional).
 //   The same run first reconciles superseded deploy issues (CHE-12238): an open issue in the project whose title scopes a C00 deploy and
-//     which names a full target SHA that C00's verified live revision already contains gets ONE `--notify-only` comment carrying
+//     which states a full target SHA (`commit <sha>`, `target <sha>`, `C <sha>` or a SHA in the title) that C00's verified live revision already contains gets ONE `--notify-only` comment carrying
 //     `<!-- c00-deploy-superseded: <sha> -->` (re-runs find the marker and post nothing; `--dry-run` only prints the plan). It never
 //     closes an issue or changes a status, caps at 20 comments per run, and a read error is logged as a warning and skipped.
 //   Applies no instruction; that stays in `multica-cheese-work-instruction-change`.
@@ -576,19 +576,25 @@ export function daily(deps) {
 // It never closes, re-statuses or reassigns an issue; it posts one marked comment per (issue, target) and stays silent on any read error.
 const OPEN_STATUSES = ["todo", "in_progress", "in_review", "blocked", "need_decision", "agent_review", "approved", "investigating", "merged"];
 const CLOSED_STATUSES = new Set(["done", "cancelled", "agent_accepted"]);
-const DEPLOY_TITLE = /\b(?:c00|cd-deploy|deploy(?:ment)?)\b/i;
+const DEPLOY_TITLE = /\bc00\s+deploy|\bdeploy(?:ment)?\s+(?:plan|precondition|target)\b|\bcd-deploy\b|\bdeploy\b.*\bto\s+c00\b/i;
 const FULL_SHA = /\b[0-9a-f]{40}\b/;
+// A target is stated, never guessed: `commit <sha>`, `target <sha>`, `C <sha>` / `C = <sha>`, or a full SHA in the title.
+// Descriptions quote many unrelated SHAs, so a bare SHA there does not count.
+const TARGET_MARKERS = [/\b(?:commit|target(?:\s+commit)?)\s*[:=]?\s*`?([0-9a-f]{40})\b/i, /\bC\s*[:=]?\s*`?([0-9a-f]{40})\b/];
 const SUPERSEDED_MARKER = (target) => `<!-- c00-deploy-superseded: ${target} -->`;
 const RECONCILE_MAX_POSTS = 20;
 const RECONCILE_MAX_PAGES = 20;
 
-// The target commit a deploy issue names: an explicit `commit <40-hex>` line wins, then the first full SHA in the title, then in the description.
+// The target commit a deploy issue states (see TARGET_MARKERS); a full SHA in the title is the fallback.
 export function deployTarget(issue) {
   const title = issue.title ?? "";
   if (TITLE.test(title) || !DEPLOY_TITLE.test(title)) return null;
-  const description = issue.description ?? "";
-  return /\bcommit\s+`?([0-9a-f]{40})\b/i.exec(`${title}\n${description}`)?.[1].toLowerCase()
-    ?? FULL_SHA.exec(title)?.[0] ?? FULL_SHA.exec(description)?.[0] ?? null;
+  const text = `${title}\n${issue.description ?? ""}`;
+  for (const re of TARGET_MARKERS) {
+    const found = re.exec(text)?.[1];
+    if (found) return found.toLowerCase();
+  }
+  return FULL_SHA.exec(title)?.[0] ?? null;
 }
 
 // deps: live (full SHA C00 runs), listOpen(status, offset) -> issue list page JSON, compare(target, live) -> {status, ahead_by, behind_by},

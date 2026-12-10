@@ -1029,7 +1029,7 @@ function reconcileDeps(issues, over = {}) {
 }
 
 test("reconcile: an open deploy issue whose target is an ancestor of the live SHA gets exactly one marked notice", () => {
-  const d = reconcileDeps([deployIssue("CHE-10580")]);
+  const d = reconcileDeps([deployIssue("CHE-10580", { description: `Keep C ${target} unless authorised.` })]);
   const out = reconcileSupersededDeployIssues(d);
   assert.equal(d.posted.length, 1);
   assert.equal(d.posted[0].identifier, "CHE-10580");
@@ -1077,9 +1077,18 @@ test("reconcile: non-deploy issues, adoption issues, and issues without a full S
     deployIssue("CHE-2", { title: `fix parser for ${target}` }),
     deployIssue("CHE-3", { title: "Agent adoption: C00 deploy 111111111111", description: `Deployed to C00: \`${target}\`` }),
     deployIssue("CHE-4", { title: "deploy plan for C00", description: "abc1234 is short" }),
+    deployIssue("CHE-14", { title: "deploy plan: C00 deploy", description: `Quotes an unrelated ${target} with no marker.` }),
+    deployIssue("CHE-15", { title: "fix(cd): fence deployment observation ownership", description: `commit ${target}` }),
+    deployIssue("CHE-16", { title: "ops(c00-perf): attribute post-deploy latency", description: `commit ${target}` }),
   ]);
   reconcileSupersededDeployIssues(d);
   assert.equal(d.posted.length, 0);
+});
+
+test("reconcile: a full SHA in the title is a target without any description marker", () => {
+  const d = reconcileDeps([deployIssue("CHE-17", { title: `cd-deploy of ${target} to C00`, description: "" })]);
+  reconcileSupersededDeployIssues(d);
+  assert.equal(d.posted.length, 1);
 });
 
 test("reconcile: an explicit `commit <sha>` marker in the description names the target", () => {
