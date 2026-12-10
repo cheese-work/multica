@@ -141,6 +141,36 @@ func TestStepWatchdogT2_NewOccurrenceRecoversOnce(t *testing.T) {
 	}
 }
 
+// (5a) Reconciliation itself queues the follow-up inside the real CompleteTask.
+// T1 must run after it and see that task, so the issue ends with exactly that
+// follow-up and no recovery row. Fails if T1 runs before reconciliation.
+func TestStepWatchdogT1_ReconcileQueuedFollowUpIsNotDuplicated(t *testing.T) {
+	f := setupStage2RecoveryFixture(t, true)
+	run := f.startRun(t, f.authorID, 300)
+	trigger := dbfx.Comment(t, f.issueID, "initial request", testutil.Cols{
+		"created_at": testutil.Raw("now() - interval '10 minutes'"),
+	})
+	dbfx.Exec(t, `UPDATE agent_task_queue SET created_at = now() - interval '10 minutes', trigger_comment_id = $2, delivered_comment_ids = ARRAY[$2::uuid] WHERE id = $1`, run, trigger)
+	dbfx.Exec(t, `
+		INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content, type, parent_id, created_at)
+		VALUES ($1, $2, 'member', $3, 'also handle this', 'comment', $4, now() - interval '1 minute')
+	`, f.issueID, testWorkspaceID, testUserID, trigger)
+
+	completeRun(t, run)
+
+	var fromTrigger int
+	dbfx.QueryRow(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND status = 'queued' AND trigger_comment_id IS NOT NULL`, f.issueID).Scan(&fromTrigger)
+	if fromTrigger != 1 {
+		t.Fatalf("queued comment-triggered follow-ups = %d, want exactly the reconcile follow-up", fromTrigger)
+	}
+	if n := f.activeTasks(t); n != 1 {
+		t.Fatalf("active tasks = %d, want 1", n)
+	}
+	if rows := f.recoverRows(t); len(rows) != 0 {
+		t.Fatalf("recover rows = %d, want 0 (follow-up already queued)", len(rows))
+	}
+}
+
 // (5) Protected cases enqueue nothing.
 func TestStepWatchdogT1_ProtectedCasesEnqueueNothing(t *testing.T) {
 	cases := []struct {
