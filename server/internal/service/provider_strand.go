@@ -218,3 +218,31 @@ func (s *TaskService) moveStrandedIssueToBlocked(ctx context.Context, snapshot d
 	}
 	return nil
 }
+
+// refusalOnSameProvider reports whether a provider policy refusal would be
+// retried on the refused provider: the fallback agent runs on the failed run's
+// provider and would be refused the same prompt (CHE-12184). Only refusals are
+// judged here; other provider failures keep their existing fallback rule. True
+// on any lookup error: the conservative answer does not retry.
+func (s *TaskService) refusalOnSameProvider(ctx context.Context, failed db.AgentTaskQueue, failureReason string, workspaceID pgtype.UUID, agentID string) bool {
+	if failureReason != string(taskfailure.ReasonAgentProviderPolicyRefusal) {
+		return false
+	}
+	id, err := util.ParseUUID(agentID)
+	if err != nil {
+		return true
+	}
+	agent, err := s.Queries.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: id, WorkspaceID: workspaceID})
+	if err != nil || !agent.RuntimeID.Valid {
+		return true
+	}
+	failedRuntime, err := s.Queries.GetAgentRuntime(ctx, failed.RuntimeID)
+	if err != nil {
+		return true
+	}
+	rt, err := s.Queries.GetAgentRuntime(ctx, agent.RuntimeID)
+	if err != nil {
+		return true
+	}
+	return rt.Provider == failedRuntime.Provider
+}

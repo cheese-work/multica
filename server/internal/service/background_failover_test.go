@@ -11,6 +11,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
+	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
 
 // Provider failover and reachability for background tasks (CHE-4102, CHE-4013
@@ -218,5 +219,18 @@ func TestBackgroundFailoverCopiesSourceSession(t *testing.T) {
 	}
 	if got == nil || *got != dm {
 		t.Fatalf("fallback source_chat_session_id = %v, want %s", got, dm)
+	}
+}
+
+// CHE-12184: a background provider policy refusal must not be retried on a
+// fallback that runs on the same provider; the chain ends on the no-agent path.
+func TestBackgroundFailoverDoesNotRetryAPolicyRefusalOnTheSameProvider(t *testing.T) {
+	b := newBGFailoverFixture(t)
+	b.fail(t, b.enqueue(t), string(taskfailure.ReasonAgentProviderPolicyRefusal))
+	if got := b.queued(t, b.fallback); got != 0 {
+		t.Fatalf("fallback runs queued on the refused provider = %d, want 0", got)
+	}
+	if len(b.noAgentCalls) != 1 {
+		t.Fatalf("no-agent path calls = %v, want one", b.noAgentCalls)
 	}
 }

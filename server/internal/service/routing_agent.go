@@ -188,6 +188,11 @@ func (s *TaskService) failOverRoutingTask(ctx context.Context, failed db.AgentTa
 	if err != nil {
 		return false
 	}
+	if s.refusalOnSameProvider(ctx, failed, failureReason, issue.WorkspaceID, fallbackID) {
+		slog.Warn("routing failover: the fallback runs on the refused provider; the issue keeps its assignee",
+			"issue_id", util.UUIDToString(issue.ID), "fallback_agent_id", fallbackID)
+		return false
+	}
 	// The generic rule (CHE-4117): a configured fallback means the failed run held
 	// the primary slot; the same decision as every background job.
 	if !s.shouldFailOver(ctx, bgagents.Routing, issue.WorkspaceID, bgagents.Primary, fallbackID, failureReason) {
