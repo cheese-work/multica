@@ -15,7 +15,7 @@ import (
 func provText(s string) pgtype.Text { return pgtype.Text{String: s, Valid: true} }
 
 func TestBuildTaskProvenance(t *testing.T) {
-	rt := &db.AgentRuntime{Name: "Claude (congvc-e5)", CustomName: provText("congvc-e5"), DeviceInfo: "congvc-e5.local"}
+	rt := &db.AgentRuntime{Name: "Claude (example-host)", CustomName: provText("example-host"), DeviceInfo: "example-host.local"}
 
 	t.Run("claimed preset run", func(t *testing.T) {
 		task := db.AgentTaskQueue{
@@ -23,7 +23,7 @@ func TestBuildTaskProvenance(t *testing.T) {
 			ClaimedThinkingLevel: provText("high"), ClaimedContextArgs: []byte(`["--ctx","200k"]`),
 		}
 		p := buildTaskProvenance(task, rt, nil)
-		if *p.RuntimeName != "congvc-e5" || *p.HostName != "congvc-e5.local" || *p.Model != "claude-sonnet-5-5" ||
+		if *p.RuntimeName != "example-host" || *p.HostName != "example-host.local" || *p.Model != "claude-sonnet-5-5" ||
 			p.PresetName != "Deep" || *p.ThinkingLevel != "high" || *p.ContextCap != "--ctx 200k" {
 			t.Fatalf("unexpected provenance: %s", mustJSON(t, p))
 		}
@@ -62,8 +62,8 @@ func TestBuildTaskProvenance(t *testing.T) {
 	})
 
 	t.Run("runtime falls back to registered name", func(t *testing.T) {
-		p := buildTaskProvenance(db.AgentTaskQueue{}, &db.AgentRuntime{Name: "Codex (X99)"}, nil)
-		if *p.RuntimeName != "Codex (X99)" || p.HostName != nil {
+		p := buildTaskProvenance(db.AgentTaskQueue{}, &db.AgentRuntime{Name: "Codex (host-b)"}, nil)
+		if *p.RuntimeName != "Codex (host-b)" || p.HostName != nil {
 			t.Fatalf("unexpected: %s", mustJSON(t, p))
 		}
 	})

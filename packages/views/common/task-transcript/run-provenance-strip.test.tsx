@@ -5,8 +5,8 @@ import { renderWithI18n } from "../../test/i18n";
 import { RunProvenanceStrip } from "./run-provenance-strip";
 
 const prov = (over: Partial<TaskProvenance> = {}): TaskProvenance => ({
-  runtime_name: "congvc-e5",
-  host_name: "congvc-e5.local",
+  runtime_name: "example-host",
+  host_name: "example-host.local",
   model: "claude-sonnet-5-5",
   preset_name: "Deep",
   thinking_level: "high",
@@ -20,8 +20,8 @@ describe("RunProvenanceStrip", () => {
   it("shows runtime · model · reasoning · preset with the full record on hover", () => {
     renderWithI18n(<RunProvenanceStrip provenance={prov()} />);
     const el = screen.getByTestId("run-provenance");
-    expect(el).toHaveTextContent("congvc-e5 · claude-sonnet-5-5 · high · preset: Deep");
-    expect(el.getAttribute("title")).toContain("Host: congvc-e5.local");
+    expect(el).toHaveTextContent("example-host · claude-sonnet-5-5 · high · preset: Deep");
+    expect(el.getAttribute("title")).toContain("Host: example-host.local");
     expect(el.getAttribute("title")).toContain("Context cap: --ctx 200k");
   });
 
