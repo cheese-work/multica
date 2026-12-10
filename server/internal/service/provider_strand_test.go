@@ -38,7 +38,8 @@ func TestProviderFailureWithoutFailoverMovesIssueToBlocked(t *testing.T) {
 	}
 	for _, reason := range reasons {
 		t.Run(reason, func(t *testing.T) {
-			f, svc, rows := routingFailoverFixture(t, "in_progress")
+			// agent_review is the CHE-11736 reproduction: a reviewer's refusal stranded there.
+			f, svc, rows := routingFailoverFixture(t, "agent_review")
 			setRoutingAgent(t, rows, f, f.coordinator, "")
 			strandWorkflow(t, f, f.worker)
 			failSource(t, svc, f, reason)
@@ -79,5 +80,48 @@ func TestProviderFailureStrandIgnoresOtherCases(t *testing.T) {
 				t.Fatal("issue status or assignee changed")
 			}
 		})
+	}
+}
+
+// seedOtherProviderAgent adds an agent on a runtime of another provider than the
+// failed coordinator (codex), so it is an eligible different-provider fallback.
+func seedOtherProviderAgent(t *testing.T, f *delegatedFailureFixture) string {
+	t.Helper()
+	ctx := context.Background()
+	var runtimeID, agentID string
+	if err := f.pool.QueryRow(ctx, `INSERT INTO agent_runtime (workspace_id, name, runtime_mode, provider, status, device_info, metadata, owner_id)
+		VALUES ($1, 'strand-claude-runtime', 'cloud', 'claude', 'online', '', '{}'::jsonb, $2)
+		RETURNING id::text`, f.workspaceID, f.userID).Scan(&runtimeID); err != nil {
+		t.Fatalf("seed other-provider runtime: %v", err)
+	}
+	if err := f.pool.QueryRow(ctx, `INSERT INTO agent (workspace_id, name, runtime_mode, runtime_config, runtime_id, visibility,
+			max_concurrent_tasks, owner_id, instructions, custom_env, custom_args)
+		VALUES ($1, 'strand-claude-agent', 'cloud', '{}'::jsonb, $2, 'workspace', 1, $3, '', '{}'::jsonb, '[]'::jsonb)
+		RETURNING id::text`, f.workspaceID, runtimeID, f.userID).Scan(&agentID); err != nil {
+		t.Fatalf("seed other-provider agent: %v", err)
+	}
+	return agentID
+}
+
+// CHE-12184 review (CHANGES on 15e7580529): when the blocked handler is the
+// failed agent itself, the strand must not stop. It routes to an eligible
+// different-provider fallback and moves the issue to blocked, so it never
+// strands with 0 runs and never retries the same provider.
+func TestProviderFailureSameHandlerRoutesToDifferentProviderFallback(t *testing.T) {
+	f, svc, rows := routingFailoverFixture(t, "in_progress")
+	setRoutingAgent(t, rows, f, f.coordinator, "")
+	strandWorkflow(t, f, f.coordinator)
+	alt := seedOtherProviderAgent(t, f)
+	setRoutingAgent(t, rows, f, f.coordinator, alt)
+	failSource(t, svc, f, string(taskfailure.ReasonAgentProviderPolicyRefusal))
+	if got := rows.Count(t, `SELECT count(*) FROM issue WHERE id = $1 AND status = 'blocked' AND assignee_id = $2`,
+		f.issueID, alt); got != 1 {
+		t.Fatalf("issue not moved to blocked with the different-provider fallback assigned, count = %d", got)
+	}
+	if got := fallbackRuns(t, rows, f, alt); got != 1 {
+		t.Fatalf("fallback runs = %d, want 1", got)
+	}
+	if got := fallbackRuns(t, rows, f, f.coordinator); got != 0 {
+		t.Fatalf("failed provider re-queued on the same agent, runs = %d, want 0", got)
 	}
 }

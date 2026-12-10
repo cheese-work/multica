@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -56,10 +57,22 @@ func (s *TaskService) strandProviderFailureToBlocked(ctx context.Context, failed
 		return
 	}
 	handlerType, handlerID, ok := issueworkflow.ResolveHandler(step, project, issue.CreatorType, issue.CreatorID, issueworkflow.Humans{})
-	if !ok || !handlerID.Valid || (handlerType == issueworkflow.HandlerAgent && handlerID == failed.AgentID) {
-		slog.Warn("provider failure strand: no blocked handler other than the failed agent; the issue keeps its assignee",
+	if !ok || !handlerID.Valid {
+		slog.Warn("provider failure strand: no blocked handler; the issue keeps its assignee",
 			"issue_id", util.UUIDToString(issue.ID), "failed_agent_id", util.UUIDToString(failed.AgentID), "reason", failureReason)
 		return
+	}
+	// The blocked handler is the failed agent itself: re-running it would retry
+	// the same provider. Hand the blocked step to an eligible different-provider
+	// fallback instead (CHE-12184 review), or leave the issue as it was.
+	if handlerType == issueworkflow.HandlerAgent && handlerID == failed.AgentID {
+		fallback, ok := s.differentProviderFallback(ctx, issue, failed)
+		if !ok {
+			slog.Warn("provider failure strand: blocked handler is the failed agent and no different-provider fallback is eligible; the issue keeps its assignee",
+				"issue_id", util.UUIDToString(issue.ID), "failed_agent_id", util.UUIDToString(failed.AgentID), "reason", failureReason)
+			return
+		}
+		handlerID = fallback
 	}
 	if err := s.moveStrandedIssueToBlocked(ctx, issue, failed, handlerType, handlerID); err != nil {
 		slog.Warn("provider failure strand: move to blocked failed; the issue keeps its assignee",
@@ -69,6 +82,39 @@ func (s *TaskService) strandProviderFailureToBlocked(ctx context.Context, failed
 	s.createAgentComment(ctx, issue.ID, failed.AgentID,
 		"Moved to blocked: the run failed on a provider error ("+failureReason+", task "+util.UUIDToString(failed.ID)+") and no fallback took over. The blocked handler now owns this step.",
 		"system", pgtype.UUID{}, failed.ID)
+}
+
+// differentProviderFallback returns the workspace's routing fallback agent when
+// it is a different agent, runs on a different provider than the failed agent,
+// is not archived, and the failed run's originator may invoke it. Judged by the
+// same invocation policy as routing failover; false on any doubt.
+func (s *TaskService) differentProviderFallback(ctx context.Context, issue db.Issue, failed db.AgentTaskQueue) (pgtype.UUID, bool) {
+	ws, err := s.Queries.GetWorkspace(ctx, issue.WorkspaceID)
+	if err != nil {
+		return pgtype.UUID{}, false
+	}
+	var settings map[string]any
+	_ = json.Unmarshal(ws.Settings, &settings)
+	fallbackID, err := util.ParseUUID(RoutingAgentFromSettings(settings).FallbackAgentID)
+	if err != nil || fallbackID == failed.AgentID {
+		return pgtype.UUID{}, false
+	}
+	agent, err := s.Queries.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: fallbackID, WorkspaceID: issue.WorkspaceID})
+	if err != nil || agent.ArchivedAt.Valid {
+		return pgtype.UUID{}, false
+	}
+	failedRuntime, err := s.Queries.GetAgentRuntime(ctx, failed.RuntimeID)
+	if err != nil {
+		return pgtype.UUID{}, false
+	}
+	fallbackRuntime, err := s.Queries.GetAgentRuntime(ctx, agent.RuntimeID)
+	if err != nil || fallbackRuntime.Provider == failedRuntime.Provider {
+		return pgtype.UUID{}, false
+	}
+	if !CanMemberInvokeAgent(ctx, s.Queries, agent, failed.OriginatorUserID, issue.WorkspaceID) {
+		return pgtype.UUID{}, false
+	}
+	return fallbackID, true
 }
 
 // moveStrandedIssueToBlocked writes the blocked status and the handler in one
