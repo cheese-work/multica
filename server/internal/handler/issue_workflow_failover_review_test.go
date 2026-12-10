@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -391,5 +392,40 @@ func TestWorkflowFailoverAgentCallerAutomaticMoveExhaustedParksBlocked(t *testin
 	}
 	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND status IN ('queued','dispatched')`, issueID); n != 0 {
 		t.Fatalf("queued tasks = %d, want 0", n)
+	}
+}
+
+func batchMoveInProgress(t *testing.T, issueID string) {
+	t.Helper()
+	w := httptest.NewRecorder()
+	testHandler.BatchUpdateIssues(w, newRequestAs(testUserID, "POST", "/api/issues/batch-update?workspace_id="+testWorkspaceID,
+		map[string]any{"issue_ids": []string{issueID}, "updates": map[string]any{"status": "in_progress"}}))
+	if w.Code != http.StatusOK {
+		t.Fatalf("batch-update: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// The batch path must pass the caller to the failover selector like the
+// single-issue path: a non-owner member must not reroute to a private agent.
+func TestWorkflowFailoverAuthorBatchActorCannotInvokeRoutedAgentKeepsOriginal(t *testing.T) {
+	c := newFailoverAuthorCase(t)
+	seedProviderBreaker(t, "anthropic", "open")
+	dbfx.Exec(t, `UPDATE agent SET owner_id = $2 WHERE id = $1`, c.googleAuthor, testUserID)
+	ctl := todoIssue(t, c, "fix(router): batch actor control")
+	batchMoveInProgress(t, ctl)
+	if _, _, id := issueStatusAndAssignee(t, ctl); id != c.googleAuthor {
+		t.Fatalf("control: owner actor got assignee %s, want routed google author %s", id, c.googleAuthor)
+	}
+	var ownerID string
+	dbfx.Cleanup(t, `DELETE FROM "user" WHERE email = 'failover-batch-owner@multica.test'`)
+	dbfx.Exec(t, `DELETE FROM "user" WHERE email = 'failover-batch-owner@multica.test'`)
+	dbfx.QueryRow(t, `INSERT INTO "user" (name, email) VALUES ('Failover Batch Owner', 'failover-batch-owner@multica.test') RETURNING id::text`).Scan(&ownerID)
+	dbfx.Exec(t, `INSERT INTO member (workspace_id, user_id, role) VALUES ($1, $2, 'member')`, testWorkspaceID, ownerID)
+	dbfx.Exec(t, `UPDATE agent SET permission_mode = 'private', owner_id = $2 WHERE id = $1`, c.googleAuthor, ownerID)
+	dbfx.Exec(t, `UPDATE agent_runtime SET visibility = 'public' WHERE id = $1`, agentRuntime(t, c.googleAuthor))
+	issueID := todoIssue(t, c, "fix(router): batch actor access")
+	batchMoveInProgress(t, issueID)
+	if st, _, id := issueStatusAndAssignee(t, issueID); st != "in_progress" || id != c.anthropicAuthor {
+		t.Fatalf("got (%s,%s), want in_progress with original author %s kept (batch actor may not invoke the routed agent)", st, id, c.anthropicAuthor)
 	}
 }

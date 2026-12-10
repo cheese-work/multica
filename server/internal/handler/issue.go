@@ -7871,7 +7871,7 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			// not list the batch status is skipped like the other per-item guards;
 			// entering a handoff step reassigns this issue to the step's handler.
 			callerRun = h.agentRunOnIssue(r, actorType, prevIssue)
-			handoff, workflowWrite, err = h.decideIssueWorkflow(r.Context(), prevIssue, &params, req.Updates.Status != nil, batchTouchedType || batchTouchedID, false, workflowCaller{run: callerRun, agent: actorType == "agent"})
+			handoff, workflowWrite, err = h.decideIssueWorkflow(r.Context(), prevIssue, &params, req.Updates.Status != nil, batchTouchedType || batchTouchedID, false, workflowCaller{run: callerRun, agent: actorType == "agent", actorType: actorType, actorID: actorID, originator: h.invokeOriginatorFromRequest(r, actorType, actorID)})
 			if err != nil {
 				skip(issueID, identifier, "workflow_rejected", err.Error())
 				continue
