@@ -130,8 +130,8 @@ func TestS3_PausedAuthorSafetyControlNeverLoopsLeader(t *testing.T) {
 		counts = append(counts, agentTasks(t, fx.issueID, leaderID))
 	}
 	rows := fx.recoverRows(t)
-	if len(rows) > 1 {
-		t.Fatalf("recover rows = %d, want <= 1", len(rows))
+	if len(rows) != 1 {
+		t.Fatalf("recover rows = %d, want exactly 1 (sweeps must not be no-ops)", len(rows))
 	}
 	if got := agentTasks(t, fx.issueID, fx.authorID); got != authorBefore {
 		t.Fatalf("sweeps minted paused-author tasks: %d -> %d", authorBefore, got)
@@ -144,17 +144,20 @@ func TestS3_PausedAuthorSafetyControlNeverLoopsLeader(t *testing.T) {
 	if counts[len(counts)-1] != counts[0] {
 		t.Fatalf("leader tasks grew across sweeps: %v", counts)
 	}
-	// A hold must have started the Leader exactly once and state why.
-	if len(rows) == 1 {
-		if rows[0].Outcome != recoveryOutcomeHeld {
-			t.Fatalf("recover row outcome = %q, want held", rows[0].Outcome)
-		}
-		if det := decodeRecoveryDetails(t, rows[0].Details); det.Reason == "" {
-			t.Fatalf("hold without reason: %+v", det)
-		}
-		if got := counts[len(counts)-1]; got != 1 {
-			t.Fatalf("held issue leader tasks = %d, want 1", got)
-		}
+	// The hold must have happened and started the Leader exactly once.
+	if rows[0].Outcome != recoveryOutcomeHeld {
+		t.Fatalf("recover row outcome = %q, want held", rows[0].Outcome)
+	}
+	if det := decodeRecoveryDetails(t, rows[0].Details); det.Reason == "" {
+		t.Fatalf("hold without reason: %+v", det)
+	}
+	if counts[0] != 1 || counts[len(counts)-1] != 1 {
+		t.Fatalf("leader tasks per sweep = %v, want 1 from the first sweep on", counts)
+	}
+	var st string
+	dbfx.QueryRow(t, `SELECT status FROM issue WHERE id = $1`, fx.issueID).Scan(&st)
+	if st != "blocked" {
+		t.Fatalf("issue status = %q, want blocked", st)
 	}
 	t.Logf("recover rows=%d leader tasks per sweep=%v", len(rows), counts)
 }
