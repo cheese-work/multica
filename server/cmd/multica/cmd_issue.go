@@ -807,7 +807,7 @@ func init() {
 	issueUpdateCmd.Flags().StringArray("remove-blocked-by", nil, "Remove a manual blocker (repeatable; stage waits follow stage/parent)")
 	issueUpdateCmd.Flags().Int("stage", 0, "Stage ordinal (>=1) for this sub-issue; see `issue create --stage`")
 	issueUpdateCmd.Flags().Float64("position", 0, "Ordering position within the board column (lower sorts first); prefer `issue reorder` for relative moves")
-	issueUpdateCmd.Flags().Bool("no-start", false, "Apply the update without starting an agent run, including a workflow step handler's run.")
+	issueUpdateCmd.Flags().Bool("no-start", false, "Apply the update without starting an agent run, including a workflow step handler's run. A run working this issue that hands it to another agent's workflow step still starts that agent's run.")
 	issueUpdateCmd.Flags().String("duplicate-of", "", "Mark the issue as a duplicate of this original issue (key like MUL-123, or full UUID) and cancel it; --status, if given, must be cancelled, and description/attachment changes must go in a separate update")
 	issueUpdateCmd.Flags().String("output", "json", "Output format: table or json")
 	issueUpdateCmd.Flags().Int64("expected-revision", 0, "Reject the update with a conflict error if the issue's revision on the server no longer matches this value (optimistic concurrency; re-read the issue and retry on conflict)")
@@ -821,7 +821,7 @@ func init() {
 	issueEditDescriptionCmd.Flags().String("output", "json", "Output format: table or json")
 
 	// issue status
-	issueStatusCmd.Flags().Bool("no-start", false, "Change status without starting an agent run, including a workflow step handler's run.")
+	issueStatusCmd.Flags().Bool("no-start", false, "Change status without starting an agent run, including a workflow step handler's run. A run working this issue that hands it to another agent's workflow step still starts that agent's run.")
 	issueStatusCmd.Flags().String("duplicate-of", "", "Mark the issue as a duplicate of this original issue (key like MUL-123, or full UUID); the status must be cancelled")
 	issueStatusCmd.Flags().StringArray("finding", nil, "Review finding as <P0-P3>@<category>[@revision]:<summary>; repeatable. A changes-requested verdict needs at least one P0 or P1; from round 2 a new P0/P1 needs @revision (the revision introduced it)")
 	issueStatusCmd.Flags().String("blocked-on", "", "With status blocked: what the issue waits for (see the forms in --help)")
@@ -843,7 +843,7 @@ func init() {
 	issueRouteCmd.Flags().String("owner-id", "", "New owner UUID — member, agent, or squad (mutually exclusive with --owner)")
 	issueRouteCmd.Flags().String("reason", "", "Why this route (1-500 characters, required)")
 	issueRouteCmd.Flags().Float64("confidence", 0, "Confidence in the route, 0 to 1 (required)")
-	issueRouteCmd.Flags().Bool("no-start", false, "Route without starting an agent run")
+	issueRouteCmd.Flags().Bool("no-start", false, "Route without starting an agent run, including a workflow step handler's run. A run working this issue that hands it to another agent's workflow step still starts that agent's run.")
 	issueRouteCmd.Flags().Int64("expected-revision", 0, "Refuse the route if the issue's revision differs")
 	issueRouteCmd.Flags().String("output", "json", "Output format: table or json")
 	issueAssignCmd.Flags().String("to", "", "Assignee name (member, agent, or squad; fuzzy match)")

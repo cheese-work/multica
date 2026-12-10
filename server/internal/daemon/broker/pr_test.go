@@ -153,3 +153,17 @@ func TestPRClient(t *testing.T) {
 		t.Fatalf("merge: %v, want a 400 refusal", err)
 	}
 }
+
+// An edit that sets only the body (the `gh pr edit --body-file` case) changes
+// the body and leaves the title alone.
+func TestPREditBodyOnly(t *testing.T) {
+	t.Parallel()
+	r, f, _ := tokenRig(t, nil)
+	own := f.addPR(r.branch, 42)
+	if code, out := r.pr(t, `{"op":"edit","number":1,"body":"new body"}`); code != 200 {
+		t.Fatalf("status %d: %s", code, out)
+	}
+	if own.Body != "new body" || own.Title != "t" {
+		t.Fatalf("pr after body edit: %+v", own)
+	}
+}
