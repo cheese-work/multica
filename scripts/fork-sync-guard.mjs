@@ -27,9 +27,8 @@ export function sourcePaths(ledger) {
   return sources;
 }
 
-function portedPaths(body, headFiles) {
-  const ports = new Set();
-  const files = new Set(headFiles);
+// Body lines outside HTML comments and code fences: quoted, fenced or commented examples never count.
+function* bodyLines(body) {
   let fence = null;
   for (const line of body.replace(/\r\n?/g, "\n").replace(/<!--[\s\S]*?(-->|$)/g, "").split("\n")) {
     if (fence) {
@@ -42,10 +41,69 @@ function portedPaths(body, headFiles) {
       fence = open[1];
       continue;
     }
+    yield line;
+  }
+}
+
+function portedPaths(body, headFiles) {
+  const ports = new Set();
+  const files = new Set(headFiles);
+  for (const line of bodyLines(body)) {
     const port = /^ {0,3}(?:[-*] )?Ported:\s+`?([^`\s]+)`?\s+->\s+`?([^`\s]+)`?\s*$/.exec(line);
     if (port && port[1] !== port[2] && files.has(port[2])) ports.add(port[1]);
   }
   return ports;
+}
+
+export const OVERLAP_LEDGER = "docs/fork/UPSTREAM-OVERLAP.md";
+
+const DISPOSITION_HEADING = /^ {0,3}(#{2,4})\s+upstream\s+overlap(?:\s+disposition)?\s*#*\s*$/i;
+const DISPOSITION_DECISION = /\b(?:keep\s+fork|adopt\s+upstream|coexist)\b/i;
+const NO_OVERLAPS = /none\s*\(no new overlaps\)/i;
+
+// The text of the PR body's `## Upstream Overlap Disposition` section (or `## Upstream Overlap`), or null.
+function dispositionSection(body) {
+  let level = 0;
+  const lines = [];
+  for (const line of bodyLines(body)) {
+    const heading = /^ {0,3}(#{1,6})\s/.exec(line);
+    if (level && heading && heading[1].length <= level) break;
+    if (level) lines.push(line);
+    else {
+      const match = DISPOSITION_HEADING.exec(line);
+      if (match) level = match[1].length;
+    }
+  }
+  return level ? lines.join("\n") : null;
+}
+
+function overlapViolations({ changes, body = "", upstreamVersion, overlap }) {
+  const violations = [];
+  const touched = changes.some((change) => change.path === OVERLAP_LEDGER && !change.status.startsWith("D"));
+  if (!touched) {
+    violations.push(`${OVERLAP_LEDGER} was not updated: an upstream sync PR must refresh the overlap ledger (docs/fork/PROCESS.md, Ledger refresh)`);
+  }
+  if (touched && !upstreamVersion) {
+    violations.push("UPSTREAM_VERSION is missing at the PR head: cannot check the overlap ledger pin");
+  } else if (touched) {
+    const pin = (overlap ?? "").split(/^## /m)[0];
+    const version = upstreamVersion.replaceAll(".", "\\.");
+    if (!new RegExp(`(?<![\\w.])v?${version}(?!\\.?\\d)`).test(pin)) {
+      violations.push(`${OVERLAP_LEDGER} top pin does not reference the target UPSTREAM_VERSION ${upstreamVersion}: name v${upstreamVersion} in the intro above the first "##" heading`);
+    }
+  }
+  const section = dispositionSection(body ?? "");
+  if (section === null) {
+    violations.push("PR body has no '## Upstream Overlap Disposition' section: list each overlap decision (Keep fork / Adopt upstream / Coexist with follow-up) or write 'None (no new overlaps)' with evidence");
+  } else if (!DISPOSITION_DECISION.test(section)) {
+    const evidence = section.replace(NO_OVERLAPS, "").replace(/[\s\-:.*_|]+/g, " ").trim();
+    if (!NO_OVERLAPS.test(section)) {
+      violations.push("'## Upstream Overlap Disposition' lists no decision: use Keep fork / Adopt upstream / Coexist with follow-up per overlap, or 'None (no new overlaps)' with evidence");
+    } else if (evidence.length < 10) {
+      violations.push("'None (no new overlaps)' needs verified evidence in the '## Upstream Overlap Disposition' section (for example the search you ran against upstream)");
+    }
+  }
+  return violations;
 }
 
 export function checkForkSync(input) {
@@ -61,6 +119,7 @@ export function checkForkSync(input) {
     const owners = [...features, ...(forkTests.has(lostPath) ? ["fork-authored test"] : [])];
     if (owners.length) violations.push(`${owners.join(", ")}: ${lostPath} was ${change.status === "D" ? "deleted" : `renamed to ${change.path}`}`);
   }
+  violations.push(...overlapViolations(input));
   return { sync: true, violations };
 }
 
@@ -82,6 +141,13 @@ export function collectForkSync(pullRequest, cwd = process.cwd(), upstreamUrl = 
   }
   const input = { title: pullRequest.title, body: pullRequest.body, headRef: pullRequest.head.ref, changes };
   if (!isUpstreamSync(input)) return input;
+  const show = (ref, path) => {
+    try {
+      return git("show", `${ref}:${path}`);
+    } catch {
+      return null;
+    }
+  };
   const version = git("show", `${base}:UPSTREAM_VERSION`).trim();
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("Invalid base UPSTREAM_VERSION; cannot identify fork-authored tests");
   const upstream = `refs/tags/v${version}`;
@@ -97,6 +163,8 @@ export function collectForkSync(pullRequest, cwd = process.cwd(), upstreamUrl = 
   }
   return {
     ...input,
+    upstreamVersion: show(head, "UPSTREAM_VERSION")?.trim() ?? "",
+    overlap: show(head, OVERLAP_LEDGER),
     ledger: git("show", `${base}:docs/fork/FORK-FEATURES.md`),
     forkTests: git("diff", "--no-renames", "--name-only", "--diff-filter=AM", "-z", upstream, base).split("\0")
       .filter((path) => /[._-](?:test|spec)\.[^/]+$|(?:^|\/)test_[^/]+\.py$/.test(path)),
@@ -109,10 +177,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
     const result = checkForkSync(collectForkSync(event.pull_request));
     if (result.violations.length) {
-      console.error(`Fork sync guard FAILED:\n${result.violations.join("\n")}\nAdd one Ported: <old path> -> <new path> line per file to the PR body; each destination must exist at the PR head.`);
+      console.error(`Fork sync guard FAILED:\n${result.violations.join("\n")}\nFor lost fork files, add one Ported: <old path> -> <new path> line per file to the PR body; each destination must exist at the PR head. For overlap findings, refresh ${OVERLAP_LEDGER} (pin the target version) and add an "## Upstream Overlap Disposition" section to the PR body.`);
       process.exitCode = 1;
     } else {
-      console.log(result.sync ? "Fork sync guard PASSED: no unacknowledged fork file losses." : "Not an upstream sync PR; guard not applicable.");
+      console.log(result.sync ? "Fork sync guard PASSED: no unacknowledged fork file losses and the overlap ledger is refreshed." : "Not an upstream sync PR; guard not applicable.");
     }
   } catch (error) {
     console.error(`Fork sync guard could not verify the PR: ${error.message}`);
