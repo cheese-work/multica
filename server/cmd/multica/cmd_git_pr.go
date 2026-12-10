@@ -10,9 +10,9 @@ import (
 )
 
 var gitPRCmd = &cobra.Command{
-	Use:   "pr create|edit|ready|comment",
+	Use:   "pr create|edit|ready|comment|close",
 	Short: "Operate on this run's own pull request through the daemon's broker",
-	Long: "Creates a PR from the task branch, edits its title or body, marks it ready, or comments on it.\n" +
+	Long: "Creates a PR from the task branch, edits its title or body, marks it ready, comments on it, or closes it unmerged.\n" +
 		"Only a PR whose head is this run's task branch is accepted. There is no merge and no review approval.",
 	Args: cobra.ExactArgs(1),
 	RunE: runGitPR,
@@ -21,7 +21,7 @@ var gitPRCmd = &cobra.Command{
 func init() {
 	gitCmd.AddCommand(gitPRCmd)
 	f := gitPRCmd.Flags()
-	f.Int("number", 0, "PR number (edit, ready, comment)")
+	f.Int("number", 0, "PR number (edit, ready, comment, close)")
 	f.String("title", "", "PR title (create, edit)")
 	f.String("body", "", "PR body (create, edit) or comment text (comment)")
 	f.String("base", "", "Base branch (create)")

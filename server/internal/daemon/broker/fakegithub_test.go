@@ -33,6 +33,7 @@ type fakePR struct {
 	Base    string
 	Draft   bool
 	Ready   bool
+	Closed  bool
 	Comment []string
 }
 
@@ -271,6 +272,8 @@ func (f *fakeGitHub) editPR(w http.ResponseWriter, r *http.Request, body []byte)
 			p.Title, _ = v.(string)
 		case "body":
 			p.Body, _ = v.(string)
+		case "state":
+			p.Closed = v == "closed"
 		default:
 			f.mu.Unlock()
 			http.Error(w, "unexpected field "+k, http.StatusUnprocessableEntity)
