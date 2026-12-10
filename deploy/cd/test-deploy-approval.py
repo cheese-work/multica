@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -162,6 +163,52 @@ class DeployApprovalTests(unittest.TestCase):
         self.assertNotIn("continue-on-error", text)
         self.assertEqual(confirm["steps"][0]["uses"].split("@")[0], "actions/checkout")
         self.assertEqual(confirm["steps"][0]["with"]["ref"], "${{ github.sha }}")
+
+    def test_confirmation_outputs_fail_closed_before_consumers(self):
+        confirm = self.jobs["readback-confirm"]
+        self.assertEqual(confirm["outputs"], {
+            "confirmed": "${{ steps.confirm.outputs.confirmed }}",
+            "superseded": "${{ steps.confirm.outputs.superseded }}",
+        })
+        validator = next(step for step in confirm["steps"] if step.get("name") == "Validate confirmation outputs")
+        self.assertEqual(validator["env"], {"CONFIRMED": "${{ steps.confirm.outputs.confirmed }}",
+                                             "SUPERSESEDED": "${{ steps.confirm.outputs.superseded }}"})
+        for confirmed, superseded, accepted in [
+            ("true", "false", True), ("false", "true", True),
+            ("", "", False), ("true", "true", False), ("false", "false", False),
+            ("TRUE", "false", False), ("true", "", False),
+        ]:
+            with self.subTest(confirmed=confirmed, superseded=superseded):
+                result = subprocess.run(["bash", "-c", validator["run"]],
+                                        env={**os.environ, "CONFIRMED": confirmed, "SUPERSESEDED": superseded},
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, accepted, result.stdout + result.stderr)
+
+    def test_confirmation_consumers_require_explicit_proof(self):
+        confirm = self.jobs["readback-confirm"]
+        self.assertTrue(any(step.get("id") == "confirm" for step in confirm["steps"]))
+        restore = next(step for step in confirm["steps"] if step.get("name") == "Restore C00 deploy marker after confirmed window")
+        self.assertEqual(restore["env"]["MARKER_EXPECT"], "${{ needs.deploy.outputs.marker }}")
+        self.assertIn("deploy-marker.py restore --if-matches", restore["run"])
+
+        def evaluate(expression, values):
+            expression = re.sub(r"(?:needs|steps)\.[A-Za-z0-9_.-]+",
+                                lambda match: repr(values.get(match.group(), "")), expression)
+            expression = expression.replace("always()", "True").replace("success()", "True")
+            expression = expression.replace("&&", " and ").replace("||", " or ")
+            return bool(eval(expression, {"__builtins__": {}, "startsWith": str.startswith}, {}))
+
+        receipt = self.jobs["release-receipt"]["if"]
+        values = {"needs.deploy.result": "success", "needs.deploy.outputs.decision": "deploy",
+                  "needs.readback.result": "success", "needs.readback-confirm.result": "success",
+                  "needs.deploy.outputs.receipt_old": "old", "needs.deploy.outputs.receipt_digest": "digest",
+                  "needs.deploy.outputs.marker": "armed:token"}
+        for confirmed in ("true", "false", ""):
+            with self.subTest(confirmed=confirmed):
+                values["steps.confirm.outputs.confirmed"] = confirmed
+                values["needs.readback-confirm.outputs.confirmed"] = confirmed
+                self.assertEqual(evaluate(restore["if"], values), confirmed == "true")
+                self.assertEqual(evaluate(receipt, values), confirmed == "true")
 
     def test_failed_readback_or_confirm_rolls_back_under_the_c00_lock(self):
         rollback = self.jobs["rollback"]
