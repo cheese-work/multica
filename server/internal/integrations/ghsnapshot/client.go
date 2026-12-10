@@ -336,10 +336,12 @@ func (client *Client) restGetShared(ctx context.Context, installationID int64, p
 		if wait, shed := client.shouldShed(installationID); shed {
 			client.quota.counter(class).shed.Add(1)
 			// A revalidation that finds a changed resource returns a full
-			// 200 and spends quota, so below the floor a cached path is
-			// served from the cache without a request. A cold path is
+			// 200 and spends quota, so below the floor a fresh cached path
+			// is served from the cache without a request. A cold path is
 			// refused.
-			if entry, hit := client.quota.cached(key); hit {
+			// Only a body GitHub confirmed within maxStaleBelowFloor is
+			// served; an older one is shed like a cold read.
+			if entry, hit := client.quota.cached(key); hit && client.now().Sub(entry.validated) <= maxStaleBelowFloor {
 				return entry.body, entry.header, nil
 			}
 			return nil, nil, &RateLimitError{RetryAfter: wait, Shed: true}
@@ -385,10 +387,11 @@ func (client *Client) fetchConditional(ctx context.Context, installationID int64
 		return getResult{}, err
 	}
 	if status == http.StatusNotModified {
+		client.quota.revalidated(key, client.now())
 		return getResult{body: entry.body, header: entry.header}, nil
 	}
 	if tag := header.Get("ETag"); tag != "" {
-		client.quota.store(key, &etagEntry{etag: tag, body: body, header: header, used: time.Now()})
+		client.quota.store(key, &etagEntry{etag: tag, body: body, header: header, used: time.Now(), validated: client.now()})
 	}
 	return getResult{body: body, header: header}, nil
 }

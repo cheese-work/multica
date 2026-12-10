@@ -161,6 +161,43 @@ func TestBelowFloorShedsColdReadsAndServesCachedWithoutRequest(t *testing.T) {
 	}
 }
 
+func TestBelowFloorShedsCachedReadsOlderThanFreshnessBound(t *testing.T) {
+	var hits int32
+	srv := quotaServer(t, &hits, "5000")
+	c := newTestClient(t, srv.URL)
+	ctx := context.Background()
+	if _, err := c.restGet(ctx, 1, "/repos/o/r/pulls/1"); err != nil {
+		t.Fatal(err)
+	}
+	c.recordRate(1, 100, 5600, time.Now().Add(30*time.Minute))
+	before := atomic.LoadInt32(&hits)
+
+	// Fresh: served from the cache.
+	if _, err := c.restGet(ctx, 1, "/repos/o/r/pulls/1"); err != nil {
+		t.Fatalf("fresh cached read below floor: %v", err)
+	}
+	// Age the entry past the bound: now it is shed.
+	c.quota.revalidated(strconv.FormatInt(1, 10)+"|/repos/o/r/pulls/1", time.Now().Add(-maxStaleBelowFloor-time.Second))
+	_, err := c.restGet(ctx, 1, "/repos/o/r/pulls/1")
+	var rl *RateLimitError
+	if !errors.As(err, &rl) || !rl.Shed {
+		t.Fatalf("expired cached read below floor: err = %v, want a shed RateLimitError", err)
+	}
+	if atomic.LoadInt32(&hits) != before {
+		t.Fatal("shed reads reached the server")
+	}
+	// A 304 refreshes the validation time: after quota recovers, the
+	// revalidation succeeds and a later low-quota read is fresh again.
+	c.recordRate(1, 5000, 5600, time.Now().Add(30*time.Minute))
+	if _, err := c.restGet(ctx, 1, "/repos/o/r/pulls/1"); err != nil {
+		t.Fatalf("revalidation with healthy quota: %v", err)
+	}
+	c.recordRate(1, 100, 5600, time.Now().Add(30*time.Minute))
+	if _, err := c.restGet(ctx, 1, "/repos/o/r/pulls/1"); err != nil {
+		t.Fatalf("read after revalidation: %v", err)
+	}
+}
+
 func TestRateLimitProbeIsNeverShedOrCached(t *testing.T) {
 	var hits int32
 	srv := quotaServer(t, &hits, "5000")
