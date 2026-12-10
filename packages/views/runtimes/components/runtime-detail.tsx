@@ -62,6 +62,7 @@ import { RuntimeAccessEditor, RuntimeAccessReadout } from "./runtime-access-edit
 import { RuntimeConcurrencyField } from "./runtime-concurrency-field";
 import { DeleteRuntimeProfileDialog } from "./delete-runtime-profile-dialog";
 import { runtimeRowLabel } from "./runtime-machines";
+import { getBrokerState } from "./runtime-broker";
 import { useT, useTimeAgo } from "../../i18n";
 import { TruncatedTooltip } from "@multica/ui/components/common/truncated-tooltip";
 
@@ -341,6 +342,7 @@ function RuntimeProperties({
   const { t: tLayout } = useT("layout");
   const healthLabel = useHealthLabel();
   const daemonShort = shortDaemonId(runtime.daemon_id);
+  const broker = runtime.runtime_mode === "local" ? getBrokerState(runtime.metadata) : null;
 
   return (
     <div className="space-y-5">
@@ -384,6 +386,15 @@ function RuntimeProperties({
         {cliVersion && (
           <ObjectProperty label={t(($) => $.detail.fact_daemon_cli)}>
             <span className="truncate font-mono">{cliVersion}</span>
+          </ObjectProperty>
+        )}
+        {broker && (
+          <ObjectProperty label={t(($) => $.detail.fact_broker)}>
+            <span className="truncate">
+              {broker.ready
+                ? t(($) => $.detail.broker_ready)
+                : t(($) => $.detail.broker_not_ready, { state: broker.state })}
+            </span>
           </ObjectProperty>
         )}
         {daemonShort && (

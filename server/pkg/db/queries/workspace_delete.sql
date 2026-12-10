@@ -592,6 +592,10 @@ deleted_issue_taint_clears AS (
 deleted_issue_run_taints AS (
     DELETE FROM issue_run_taint WHERE workspace_id = $1
 ),
+-- CHE-12141 runtime-recovery wake claims: workspace-owned leaf, no FK.
+deleted_runtime_recovery_wakes AS (
+    DELETE FROM runtime_recovery_wake WHERE workspace_id = $1
+),
 deleted_issue_checkpoints AS (
     DELETE FROM issue_checkpoint WHERE workspace_id = $1
 ),
