@@ -67,7 +67,9 @@
       "human": "Humain / CHE-584",
       "leader": "Délégué au responsable",
       "empty": "Aucune demande déléguée au responsable.",
-      "handled_by": "Traité par {{name}}"
+      "handled_by": "Traité par {{name}}",
+      "chip_delegated": "Délégué au responsable : {{count}}",
+      "load_more": "Charger plus"
     },
     "archive": {
       "button": "Archive stale cards",
