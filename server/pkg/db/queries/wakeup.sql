@@ -573,5 +573,16 @@ WHERE issue_id= @issue_id AND agent_id= @old_agent_id
   AND status IN ('queued','deferred') AND started_at IS NULL
   AND (trigger_evidence_kind='issue_assignment' OR context->>'wakeup_id'=ANY(@wakeup_ids::text[]))
 RETURNING *;
--- name: ReleaseReceiptsOfTasks :exec
-UPDATE issue_wakeup_receipt SET task_id=NULL WHERE task_id=ANY(@task_ids::uuid[]) AND processed_at IS NULL;
+-- name: ReopenFiringsOfTasks :exec
+-- CHE-12142: a cancelled queued run never delivered its firing. Its receipts go
+-- back to the rule (even if dispatch already consumed them) and a moved rule
+-- that ended after that firing is rearmed, so the new assignee still gets it
+-- once.
+WITH r AS (
+ UPDATE issue_wakeup_receipt SET task_id=NULL,processed_at=NULL
+ WHERE task_id=ANY(@task_ids::uuid[]) RETURNING id
+)
+UPDATE issue_wakeup w SET enabled=true,paused_reason=NULL,next_fire_at=clock_timestamp(),
+ fire_count=GREATEST(w.fire_count-1,0),last_task_id=NULL,updated_at=clock_timestamp()
+WHERE w.id=ANY(@wakeup_ids::uuid[]) AND w.disabled_at IS NULL AND w.system_rule IS NULL
+ AND w.last_task_id=ANY(@task_ids::uuid[]);

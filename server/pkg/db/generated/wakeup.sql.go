@@ -3007,21 +3007,37 @@ func (q *Queries) RecordWakeupReceipt(ctx context.Context, arg RecordWakeupRecei
 	return i, err
 }
 
-const releaseReceiptsOfTasks = `-- name: ReleaseReceiptsOfTasks :exec
-UPDATE issue_wakeup_receipt SET task_id=NULL WHERE task_id=ANY($1::uuid[]) AND processed_at IS NULL
-`
-
-func (q *Queries) ReleaseReceiptsOfTasks(ctx context.Context, taskIds []pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, releaseReceiptsOfTasks, taskIds)
-	return err
-}
-
 const releaseWakeupReceipts = `-- name: ReleaseWakeupReceipts :exec
 UPDATE issue_wakeup_receipt SET task_id=NULL WHERE id=ANY($1::uuid[]) AND processed_at IS NULL
 `
 
 func (q *Queries) ReleaseWakeupReceipts(ctx context.Context, ids []pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, releaseWakeupReceipts, ids)
+	return err
+}
+
+const reopenFiringsOfTasks = `-- name: ReopenFiringsOfTasks :exec
+WITH r AS (
+ UPDATE issue_wakeup_receipt SET task_id=NULL,processed_at=NULL
+ WHERE task_id=ANY($2::uuid[]) RETURNING id
+)
+UPDATE issue_wakeup w SET enabled=true,paused_reason=NULL,next_fire_at=clock_timestamp(),
+ fire_count=GREATEST(w.fire_count-1,0),last_task_id=NULL,updated_at=clock_timestamp()
+WHERE w.id=ANY($1::uuid[]) AND w.disabled_at IS NULL AND w.system_rule IS NULL
+ AND w.last_task_id=ANY($2::uuid[])
+`
+
+type ReopenFiringsOfTasksParams struct {
+	WakeupIds []pgtype.UUID `json:"wakeup_ids"`
+	TaskIds   []pgtype.UUID `json:"task_ids"`
+}
+
+// CHE-12142: a cancelled queued run never delivered its firing. Its receipts go
+// back to the rule (even if dispatch already consumed them) and a moved rule
+// that ended after that firing is rearmed, so the new assignee still gets it
+// once.
+func (q *Queries) ReopenFiringsOfTasks(ctx context.Context, arg ReopenFiringsOfTasksParams) error {
+	_, err := q.db.Exec(ctx, reopenFiringsOfTasks, arg.WakeupIds, arg.TaskIds)
 	return err
 }
 

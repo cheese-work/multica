@@ -445,6 +445,7 @@ func RedirectReassignedWakeups(ctx context.Context, q *db.Queries, prev, issue d
 		return nil, nil
 	}
 	var moved []string
+	var movedIDs []pgtype.UUID
 	if followAssignee && issue.AssigneeType.String == "agent" && issue.AssigneeID.Valid {
 		if _, err := q.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: issue.AssigneeID, WorkspaceID: issue.WorkspaceID}); err == nil {
 			ids, err := q.RepointReassignedWakeups(ctx, db.RepointReassignedWakeupsParams{
@@ -455,6 +456,7 @@ func RedirectReassignedWakeups(ctx context.Context, q *db.Queries, prev, issue d
 			}
 			for _, id := range ids {
 				moved = append(moved, util.UUIDToString(id))
+				movedIDs = append(movedIDs, id)
 			}
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
@@ -470,7 +472,7 @@ func RedirectReassignedWakeups(ctx context.Context, q *db.Queries, prev, issue d
 	for i, t := range cancelled {
 		taskIDs[i] = t.ID
 	}
-	if err := q.ReleaseReceiptsOfTasks(ctx, taskIDs); err != nil {
+	if err := q.ReopenFiringsOfTasks(ctx, db.ReopenFiringsOfTasksParams{TaskIds: taskIDs, WakeupIds: movedIDs}); err != nil {
 		return nil, err
 	}
 	return cancelled, nil
@@ -2029,6 +2031,15 @@ func (s *IssueWakeupService) dispatch(ctx context.Context, prev db.IssueWakeup) 
 			}
 			return commit()
 		}
+		// A self-wakeup (aimed at the agent whose run created it) left behind by a
+		// reassignment follows the issue to its current agent (CHE-12142). Wakeups
+		// aimed at another agent, observers and wakeups of an earlier workflow step
+		// keep their target. The receipt stays pending for the next pass.
+		if moved, err := s.followReassignedAssignee(ctx, q, tx, issue, w); err != nil {
+			return err
+		} else if moved {
+			return commit()
+		}
 		// A paused agent's wakeup is skipped and logged, not retried. A
 		// recurring wakeup fires again on its next schedule after a resume; a
 		// one-shot or condition wakeup is consumed here and does not fire after
@@ -2623,4 +2634,40 @@ func (s *IssueWakeupService) DispatchRule(ctx context.Context, workspaceID, id p
 		return s.dispatchSystem(ctx, w)
 	}
 	return s.dispatch(ctx, w)
+}
+
+// followReassignedAssignee repoints a stale self-wakeup to the issue's current
+// agent assignee. It reports whether the rule moved.
+func (s *IssueWakeupService) followReassignedAssignee(ctx context.Context, q *db.Queries, tx pgx.Tx, issue db.Issue, w db.IssueWakeup) (bool, error) {
+	if issue.AssigneeType.String != "agent" || !issue.AssigneeID.Valid || issue.AssigneeID == w.AgentID ||
+		!w.SourceTaskID.Valid || w.SystemRule.Valid || w.FollowupInstanceID.Valid || w.Purpose.String == "observe" ||
+		(w.WorkflowStep.Valid && w.WorkflowStep.String != issue.Status) {
+		return false, nil
+	}
+	src, err := q.GetAgentTask(ctx, w.SourceTaskID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if src.AgentID != w.AgentID {
+		return false, nil // explicit cross-agent target
+	}
+	if src.WorkflowStep.Valid && src.WorkflowStep.String != issue.Status {
+		return false, nil // the step moved since the creating run: an observer
+	}
+	target, err := q.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: issue.AssigneeID, WorkspaceID: w.WorkspaceID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if target.ArchivedAt.Valid || target.SchedulingPausedAt.Valid || s.authorizeRun(ctx, q, issue, w.CreatedBy, target) != nil {
+		return false, nil
+	}
+	reason := fmt.Sprintf("Issue reassigned; wakeup moved from %s to %s.", util.UUIDToString(w.AgentID), util.UUIDToString(target.ID))
+	tag, err := tx.Exec(ctx, `UPDATE issue_wakeup SET agent_id=$2,last_error=$3,updated_at=clock_timestamp() WHERE id=$1 AND revision=$4`, w.ID, target.ID, reason, w.Revision)
+	return err == nil && tag.RowsAffected() == 1, err
 }
