@@ -132,8 +132,8 @@ func TestBelowFloorShedsUnconditionalReadsButNotWritesOrRevalidations(t *testing
 	// A cold read is shed without touching GitHub.
 	_, err := c.restGet(ctx, 1, "/repos/o/r/pulls/2")
 	var rl *RateLimitError
-	if !errors.As(err, &rl) || !rl.Primary {
-		t.Fatalf("cold read below floor: err = %v, want a primary RateLimitError", err)
+	if !errors.As(err, &rl) || !rl.Shed || rl.Primary {
+		t.Fatalf("cold read below floor: err = %v, want a shed RateLimitError (not primary)", err)
 	}
 	if atomic.LoadInt32(&hits) != before {
 		t.Fatal("shed read still reached the server")

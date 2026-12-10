@@ -103,6 +103,7 @@ import type {
   IssueTableRowsResponse,
   ListIssuesResponse,
   ListGitHubInstallationsResponse,
+  GitHubRateLimitResponse,
   ListGitHubRepositoriesResponse,
   ListLabelsResponse,
   ListWebhookDeliveriesResponse,
@@ -406,6 +407,33 @@ export const EMPTY_LIST_GITHUB_INSTALLATIONS_RESPONSE: ListGitHubInstallationsRe
   configured: false,
   repository_browse_configured: false,
   can_manage: false,
+};
+
+export const GitHubRateLimitResponseSchema = z.lazy(() => z.object({
+  configured: z.boolean().optional().default(false),
+  installations: z.array(z.object({
+    installation_id: z.number().optional(),
+    account_login: z.string(),
+    observed: z.boolean().optional().default(false),
+    remaining: z.number().optional().default(0),
+    limit: z.number().optional().default(0),
+    reset_at: z.string().nullable().optional().default(null),
+    floor: z.number().optional().default(0),
+    throttled: z.boolean().optional().default(false),
+  }).loose()).default([]),
+  callers: z.array(z.object({
+    class: z.string(),
+    network: z.number().optional().default(0),
+    not_modified: z.number().optional().default(0),
+    deduped: z.number().optional().default(0),
+    shed: z.number().optional().default(0),
+  }).loose()).default([]),
+}).loose());
+
+export const EMPTY_GITHUB_RATE_LIMIT_RESPONSE: GitHubRateLimitResponse = {
+  configured: false,
+  installations: [],
+  callers: [],
 };
 
 export const GitHubConnectResponseSchema = z.lazy(() => z.object({

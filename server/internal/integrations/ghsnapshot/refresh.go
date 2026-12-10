@@ -599,7 +599,13 @@ func (manager *Manager) processWithPriority(ctx context.Context, addr address, b
 		return
 	}
 
-	snap, err := manager.fetch(ctx, manager.client, addr.InstallationID, addr.Owner, addr.Repo, addr.Number)
+	fetchCtx := ctx
+	if bypass {
+		// A targeted priority refresh is not background polling: it keeps
+		// reading below the write-headroom floor (CHE-12230).
+		fetchCtx = WithEssential(ctx)
+	}
+	snap, err := manager.fetch(fetchCtx, manager.client, addr.InstallationID, addr.Owner, addr.Repo, addr.Number)
 	if err != nil {
 		var rl *RateLimitError
 		if asRateLimit(err, &rl) {
