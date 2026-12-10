@@ -372,6 +372,13 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 		}
 		assignee.ID = final
 	}
+	if step.Handler.Type == issueworkflow.HandlerAuthor && caller.handoffAssignee == nil && assignee.Type == issueworkflow.HandlerAgent {
+		final, err := h.failoverAuthorFinal(ctx, q, prev, entering, assignee.ID)
+		if err != nil {
+			return nil, err
+		}
+		assignee.ID = final
+	}
 	if guard != nil {
 		if err := h.checkReviewerAssignee(ctx, q, prev.WorkspaceID, guard, assignee); err != nil {
 			return nil, err
