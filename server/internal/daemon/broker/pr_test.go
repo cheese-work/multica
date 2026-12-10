@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/multica-ai/multica/server/internal/guard"
 )
 
 func (r *rig) pr(t testing.TB, body string) (int, string) {
@@ -62,6 +64,10 @@ func TestPRRefusals(t *testing.T) {
 		"base not allowed":   {`{"op":"create","title":"T","base":"release"}`, 403},
 		"head supplied":      {`{"op":"create","title":"T","base":"main","head":"main"}`, 400},
 		"merge":              {`{"op":"merge","number":1}`, 400},
+		"close no number":    {`{"op":"close"}`, 400},
+		"close with title":   {`{"op":"close","number":1,"title":"x"}`, 400},
+		"close with body":    {`{"op":"close","number":1,"body":"x"}`, 400},
+		"close with base":    {`{"op":"close","number":1,"base":"main"}`, 400},
 		"approve":            {`{"op":"approve","number":1}`, 400},
 		"edit nothing":       {`{"op":"edit","number":1}`, 400},
 		"edit base":          {`{"op":"edit","number":1,"base":"release"}`, 400},
@@ -117,6 +123,7 @@ func TestPROperationsRefuseForeignPR(t *testing.T) {
 			`{"op":"edit","number":N,"title":"x"}`,
 			`{"op":"ready","number":N}`,
 			`{"op":"comment","number":N,"body":"x"}`,
+			`{"op":"close","number":N}`,
 		} {
 			body := strings.Replace(op, "N", string(rune('0'+p.Number)), 1)
 			if code, out := r.pr(t, body); code != 403 {
@@ -151,5 +158,62 @@ func TestPRClient(t *testing.T) {
 	}
 	if _, err := PR(context.Background(), r.socket, PRRequest{Op: "merge", Number: 1}); err == nil || !strings.Contains(err.Error(), "400") {
 		t.Fatalf("merge: %v, want a 400 refusal", err)
+	}
+}
+
+func TestPRCloseClosesOwnPRAndNeverMerges(t *testing.T) {
+	t.Parallel()
+	r, f, _ := tokenRig(t, nil)
+	own := f.addPR(r.branch, 42)
+	if code, out := r.pr(t, `{"op":"close","number":1}`); code != 200 {
+		t.Fatalf("status %d: %s", code, out)
+	}
+	if !own.Closed {
+		t.Fatalf("PR not closed: %+v", own)
+	}
+	for _, c := range f.writeCalls() {
+		if strings.Contains(c, "merge") {
+			t.Fatalf("close called %s", c)
+		}
+	}
+	if len(f.minted) != 1 || len(f.revoked) != 1 || f.liveCount() != 0 {
+		t.Fatalf("minted %d revoked %d live %d", len(f.minted), len(f.revoked), f.liveCount())
+	}
+}
+
+func TestPRCreateAddsMergeMethodTagAndGuardAcceptsIt(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ title, want string }{
+		"untagged":       {"feat: x", "feat: x [squash]"},
+		"already squash": {"feat: x [squash]", "feat: x [squash]"},
+		"already merge":  {"sync: x [merge]", "sync: x [merge]"},
+		"tag not at end": {"[squash] feat: x", "[squash] feat: x [squash]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, f, _ := tokenRig(t, nil)
+			body, _ := json.Marshal(map[string]any{"op": "create", "title": c.title, "base": "main"})
+			if code, out := r.pr(t, string(body)); code != 200 {
+				t.Fatalf("status %d: %s", code, out)
+			}
+			got := f.prs[1].Title
+			if got != c.want || !guard.HasTag(got) {
+				t.Fatalf("title %q, want %q accepted by the guard", got, c.want)
+			}
+		})
+	}
+}
+
+func TestPRTagFollowsBranchAndEditKeepsIt(t *testing.T) {
+	t.Parallel()
+	if got := tagged("t", "refs/heads/sync/upstream-1"); got != "t [merge]" {
+		t.Fatalf("sync branch title %q", got)
+	}
+	r, f, _ := tokenRig(t, nil)
+	own := f.addPR(r.branch, 42)
+	if code, out := r.pr(t, `{"op":"edit","number":1,"title":"new"}`); code != 200 {
+		t.Fatalf("status %d: %s", code, out)
+	}
+	if own.Title != "new [squash]" {
+		t.Fatalf("edited title %q", own.Title)
 	}
 }
