@@ -795,7 +795,12 @@ func (s *IssueWakeupService) processChildEvents(ctx context.Context, parentID pg
 	if err != nil {
 		return err
 	}
-	if ensured, err = q.LockIssueWakeup(ctx, ensured.ID); err != nil {
+	if ensured, err = q.TryLockIssueWakeup(ctx, ensured.ID); errors.Is(err, pgx.ErrNoRows) {
+		// Another writer owns this rule. Roll back the claimed child events so
+		// the scheduler can retry after the rule lock is released.
+		slog.Debug("sub-issue wakeups: child_done rule is busy; deferring to scheduler", "parent_id", util.UUIDToString(parent.ID))
+		return nil
+	} else if err != nil {
 		return err
 	}
 	rules, err := q.ListChildConditionWakeups(ctx, parent.ID)
@@ -1881,7 +1886,10 @@ func (s *IssueWakeupService) dispatchSystem(ctx context.Context, prev db.IssueWa
 	if err := guardIssueRunAllowed(ctx, q, issue.ID, OriginDerived, RunTarget{AgentID: agent.ID, Trigger: "system wakeup", SourceWakeupID: w.ID}); err != nil {
 		return err
 	}
-	overlay := s.Tasks.buildRuntimeMCPOverlay(ctx, attr.UserID, agent)
+	overlay, err := s.Tasks.buildRuntimeMCPOverlay(ctx, attr.UserID, agent)
+	if err != nil {
+		return err
+	}
 	source, delegatedFrom, _, _ := attributionCreateParams(attr)
 	usageSquadID := current.SquadID
 	if !usageSquadID.Valid {
@@ -1909,6 +1917,9 @@ func (s *IssueWakeupService) dispatchSystem(ctx context.Context, prev db.IssueWa
 		return err
 	}
 	if err := noteRunInserted(ctx, q, issue.ID, task.ID); err != nil {
+		return err
+	}
+	if err := signalAdmittedOverdueRun(ctx, q, issue.ID); err != nil {
 		return err
 	}
 	if err := settleQueued(task.ID); err != nil {

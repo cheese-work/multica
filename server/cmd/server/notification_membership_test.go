@@ -274,6 +274,7 @@ func TestNotification_ServiceMembership(t *testing.T) {
 				fx.Cleanup(t, `DELETE FROM inbox_item WHERE recipient_id = $1`, recipient)
 				var trigger func() error
 				if source == "children_done" {
+					setNotificationPref(t, recipient, "status_changes", "all")
 					parent := fx.Issue(t, "Parent", testutil.Cols{"assignee_type": "member", "assignee_id": recipient, "status": "in_progress"})
 					child := fx.Issue(t, "Child", testutil.Cols{"parent_issue_id": parent, "status": "in_progress"})
 					fx.Cleanup(t, `DELETE FROM activity_log WHERE issue_id = $1`, parent)

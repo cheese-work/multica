@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -61,6 +63,66 @@ func (m artifactMatcher) matchDirectory(absRoot, path string, entry os.DirEntry)
 	}
 	return "", false
 }
+
+// evaluateArtifact applies the same eligibility policy to GC deletion and
+// disk-usage accounting. A basename match alone is never sufficient for the
+// language caches whose names can also occur in source trees.
+func evaluateArtifact(ctx context.Context, taskRoot, path string, matcher artifactMatcher) (string, bool, error) {
+	if ctx.Err() != nil {
+		return "", false, context.Cause(ctx)
+	}
+	absRoot, err := filepath.Abs(taskRoot)
+	if err != nil {
+		return "", false, err
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return "", false, err
+	}
+	if !isPathWithin(absRoot, absPath) {
+		return "", false, errors.New("artifact path escapes task root")
+	}
+	info, err := os.Lstat(absPath)
+	if err != nil {
+		return "", false, err
+	}
+	if info.Mode()&linkedDirModes != 0 || !info.IsDir() {
+		return "", false, nil
+	}
+	entry := fileInfoDirEntry{FileInfo: info}
+	label, matched := matcher.matchDirectory(absRoot, absPath, entry)
+	if !matched {
+		return "", false, nil
+	}
+	rel, err := filepath.Rel(absRoot, absPath)
+	if err != nil {
+		return "", false, err
+	}
+	if _, managed := matcher.exactPaths[rel]; managed {
+		return label, true, nil
+	}
+	preserve, err := artifactDirectoryNeedsPreservation(ctx, absRoot, absPath)
+	if err != nil || preserve {
+		return label, false, err
+	}
+
+	switch info.Name() {
+	case ".gradle", "build", "target", ".venv", "__pycache__", ".pytest_cache":
+		eligible, err := conditionalLanguageArtifactEligible(ctx, absRoot, absPath, info.Name())
+		return label, eligible, err
+	default:
+		return label, true, nil
+	}
+}
+
+// fileInfoDirEntry adapts a single Lstat result so evaluateArtifact can reuse
+// the walker's basename/exact-path matcher without a second filesystem walk.
+type fileInfoDirEntry struct{ os.FileInfo }
+
+func (e fileInfoDirEntry) Name() string               { return e.FileInfo.Name() }
+func (e fileInfoDirEntry) IsDir() bool                { return e.FileInfo.IsDir() }
+func (e fileInfoDirEntry) Type() os.FileMode          { return e.FileInfo.Mode().Type() }
+func (e fileInfoDirEntry) Info() (os.FileInfo, error) { return e.FileInfo, nil }
 
 func (m artifactMatcher) managedSubpaths() []string {
 	out := make([]string, 0, len(m.exactPaths))

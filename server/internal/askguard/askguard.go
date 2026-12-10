@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -15,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/multica-ai/multica/server/internal/metrics"
+	"github.com/multica-ai/multica/server/internal/runguard"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/dbid"
@@ -80,22 +80,15 @@ func WaitingOnModeFromSettings(raw []byte) (Mode, error) {
 }
 
 func modeFromSettings(raw []byte, key string) (Mode, error) {
-	if len(raw) == 0 {
-		return ModeOff, nil
+	fallback := runguard.Off
+	if key == OwnerScriptSettingKey {
+		fallback = runguard.Warn
 	}
-	var settings map[string]any
-	if err := json.Unmarshal(raw, &settings); err != nil {
-		return "", fmt.Errorf("workspace settings: %w", err)
+	mode, err := runguard.Effective(raw, "ask", key, fallback)
+	if err != nil {
+		return "", err
 	}
-	v, ok := settings[key]
-	if !ok {
-		return ModeOff, nil
-	}
-	s, ok := v.(string)
-	if !ok {
-		return ParseMode("")
-	}
-	return ParseMode(s)
+	return Mode(mode), nil
 }
 
 // Op identifies one agent operation that hit the guard. Its key is the task,
@@ -117,6 +110,9 @@ type Op struct {
 	// Source is the text a recovery notice quotes verbatim. Empty when the
 	// operation has no ask text (a wakeup), which sends the event to repair.
 	Source string
+	// CommentID is the comment an edit operation targets; it ties the event to
+	// the ask that comment carried.
+	CommentID pgtype.UUID
 }
 
 // Guard writes events through Queries. Queries must not be bound to the
@@ -195,7 +191,7 @@ func (g Guard) record(ctx context.Context, workspaceID pgtype.UUID, mode Mode, o
 	ev, err := g.Queries.InsertAskGuardEvent(ctx, db.InsertAskGuardEventParams{
 		ID: dbid.NewV7(), WorkspaceID: workspaceID, IssueID: op.IssueID, TaskID: op.TaskID,
 		OperationKind: op.Kind, PayloadSha256: digest, Mode: string(mode), MemberID: op.MemberID,
-		SourceText: pgtype.Text{String: op.Source, Valid: op.Source != ""},
+		SourceText: pgtype.Text{String: op.Source, Valid: op.Source != ""}, CommentID: op.CommentID,
 	})
 	if err == nil {
 		return ev, "created", nil
@@ -236,17 +232,5 @@ const OwnerScriptSettingKey = "owner_script_guard"
 // guards a missing key is warn, not off: the guard records and never refuses
 // until a person sets block.
 func OwnerScriptModeFromSettings(raw []byte) (Mode, error) {
-	if len(raw) == 0 {
-		return ModeWarn, nil
-	}
-	var settings map[string]any
-	if err := json.Unmarshal(raw, &settings); err != nil {
-		return "", fmt.Errorf("workspace settings: %w", err)
-	}
-	v, ok := settings[OwnerScriptSettingKey]
-	if !ok {
-		return ModeWarn, nil
-	}
-	s, _ := v.(string)
-	return ParseMode(s)
+	return modeFromSettings(raw, OwnerScriptSettingKey)
 }

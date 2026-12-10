@@ -176,7 +176,7 @@ func (h *Handler) requireMachineOwnerAccess(w http.ResponseWriter, r *http.Reque
 		return db.AgentRuntime{}, db.Member{}, false
 	}
 	if !canPauseDaemon(member, rt) {
-		if !canUseRuntimeForAgent(member, rt) {
+		if !h.canUseRuntimeForAgent(r, member, rt) {
 			writeError(w, http.StatusNotFound, "runtime not found")
 			return rt, member, false
 		}
@@ -252,6 +252,7 @@ func (h *Handler) PauseDaemon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.publishMachineRefresh(r.Context(), rt, "member", uuidToString(member.UserID), "pause")
+	h.SteerMachineGracefulStop(r.Context(), machineOwnerID(rt), rt.DaemonID.String, "this machine is being paused ("+req.Reason+")")
 	writeJSON(w, http.StatusOK, pauseToResponse(pause))
 }
 
@@ -664,5 +665,11 @@ func (h *Handler) openCycle(ctx context.Context, m CycleMachine, fireAt time.Tim
 	if err != nil {
 		return db.DaemonUpdateCycle{}, err
 	}
-	return result, tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return db.DaemonUpdateCycle{}, err
+	}
+	if result.State == "draining" {
+		h.SteerMachineGracefulStop(ctx, m.OwnerID, m.DaemonID, "this machine is draining for an update")
+	}
+	return result, nil
 }

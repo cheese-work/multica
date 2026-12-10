@@ -60,6 +60,7 @@ a draft?" is `state == "draft"`; coarse CI status is `checks_conclusion`.
 ```bash
 multica issue pull-requests list <issue-id> --output json
 multica issue pull-requests unlink <issue-id> <pr>
+multica github pr-signers --repo OWNER/NAME --pr <number> --head <40-char-sha> --issue <issue> --output json
 ```
 
 `<pr>` is a pull request UUID, a number (`42` or `#42`), `owner/repo#number`, or
@@ -97,3 +98,6 @@ by pushing to the PR. Unlink only when the link is wrong.
 - `multica guard stats [--days 1..90]` counts decisions per plugin (fixed,
   refused, errors) for the last days (default 7). Read these before you decide
   a plugin is noisy or silent.
+- `multica github pr-signers --repo <owner/name> --pr <n> --head <40-char-sha> --issue <issue-id> [--output json]`
+  lists the distinct agents whose trusted PASS verdict stands on `--head` in a
+  comment on `--issue`, plus the PR author and comment-protection status.

@@ -81,6 +81,13 @@ func TestDeclaredInputsBlockSkipsUnchangedFire(t *testing.T) {
 	if got := wakeRuns(t, e.f, id); got != 1 {
 		t.Fatalf("runs after a third unchanged fire = %d, want 1", got)
 	}
+	w, err := e.f.q.LocklessWakeup(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !w.LastError.Valid || w.LastError.String != "Deferred: declared wakeup inputs are unchanged since the last run." {
+		t.Fatalf("last_error = %v, want the deferred reason", w.LastError)
+	}
 }
 
 func TestDeclaredInputsFirstFireRunsAndStoresFingerprint(t *testing.T) {

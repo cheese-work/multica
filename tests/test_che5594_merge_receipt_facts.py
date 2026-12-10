@@ -99,6 +99,10 @@ class ProducerWorkflow(unittest.TestCase):
         doc = yaml.safe_load(text)
         on = doc.get("on", doc.get(True))
         self.assertEqual(set(on), {"schedule", "workflow_dispatch"})
+        self.assertEqual(on["schedule"], [{"cron": "24 */6 * * *"}])
+        self.assertEqual(doc["jobs"]["produce"]["runs-on"][:3], ["self-hosted", "linux", "x64"])
+        self.assertEqual(len(doc["jobs"]["produce"]["runs-on"]), 4)
+        self.assertEqual(doc["jobs"]["produce"]["if"], "github.ref == 'refs/heads/main'")
         self.assertEqual(doc["permissions"]["id-token"], "write")
         self.assertIn("multica-merge-receipt", text)
         # Nothing from a PR head is checked out: the head is fetched as objects only.

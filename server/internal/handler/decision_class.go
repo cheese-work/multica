@@ -69,6 +69,18 @@ func (handler *Handler) RaiseDecisionClass(writer http.ResponseWriter, request *
 func (handler *Handler) raiseDecisionClassTx(request *http.Request, workspaceID, requestID, userID pgtype.UUID, class string) (db.DecisionRequest, error) {
 	ctx := request.Context()
 	empty := db.DecisionRequest{}
+	preview, err := handler.Queries.GetDecisionRequest(ctx, db.GetDecisionRequestParams{WorkspaceID: workspaceID, ID: requestID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return empty, decisionIntentRefusal{http.StatusNotFound, "decision request not found"}
+	}
+	if err != nil {
+		return empty, err
+	}
+	if hidden, err := handler.decisionRequestInHiddenProject(request, uuidToString(workspaceID), preview); err != nil {
+		return empty, err
+	} else if hidden {
+		return empty, decisionIntentRefusal{http.StatusNotFound, "decision request not found"}
+	}
 	transaction, err := handler.TxStarter.Begin(ctx)
 	if err != nil {
 		return empty, err

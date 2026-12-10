@@ -90,6 +90,29 @@ func TestPausedWorkspaceSkipsRecurringSlots(t *testing.T) {
 	}
 }
 
+func TestPausedWakeupTargetFallsBackToActiveIssueAssignee(t *testing.T) {
+	f, s, issue, target := wakeFixture(t)
+	fallback := f.privateAgentOwnedBy(t, f.UserID, "fallback")
+	f.Exec(t, `UPDATE issue SET assignee_type='agent', assignee_id=$2 WHERE id=$1`, issue, fallback)
+	w := wakeCreate(t, f, s, issue, WakeupInput{AgentID: target, Kind: "at", AfterSeconds: 3600, Instruction: "continue"})
+	f.Exec(t, `UPDATE issue_wakeup SET next_fire_at=now()-interval '1 second' WHERE id=$1`, w.ID)
+	f.Exec(t, `UPDATE agent SET scheduling_paused_at=now() WHERE id=$1`, target)
+	tickWorkspace(t, f, s)
+	if got := f.Count(t, `SELECT count(*) FROM issue_wakeup WHERE id=$1 AND agent_id=$2 AND last_error LIKE 'Wakeup target % is paused; retrying with active issue assignee %'`, w.ID, fallback); got != 1 {
+		t.Fatalf("fallback routing records = %d, want 1", got)
+	}
+	if got := f.Count(t, `SELECT count(*) FROM issue_wakeup_receipt WHERE wakeup_id=$1 AND processed_at IS NULL`, w.ID); got != 1 {
+		t.Fatalf("pending receipts after reroute = %d, want 1", got)
+	}
+	tickWorkspace(t, f, s)
+	if got := f.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id=$1 AND agent_id=$2 AND status='queued'`, issue, fallback); got != 1 {
+		t.Fatalf("fallback tasks = %d, want 1", got)
+	}
+	if got := f.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id=$1 AND action='wakeup_skipped' AND details->>'reason_code'='agent_paused'`, issue); got != 0 {
+		t.Fatalf("paused skip records = %d, want 0 after successful fallback", got)
+	}
+}
+
 func TestPausedWorkspaceHoldsConditionUntilResume(t *testing.T) {
 	f, s, issue, agent := conditionFixture(t)
 	w := wakeCreate(t, f, s, issue, WakeupInput{AgentID: agent, Kind: "event", Instruction: "Review when ready",

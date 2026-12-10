@@ -67,6 +67,19 @@ func (handler *Handler) batchActions(ctx context.Context, caller decisionActionC
 	if len(actions) == 0 {
 		return nil, nil, "", errActionNotFound
 	}
+	if !caller.hidden.Empty() {
+		for _, action := range actions {
+			req, err := handler.Queries.GetDecisionRequest(ctx, db.GetDecisionRequestParams{WorkspaceID: caller.workspaceID, ID: action.DecisionRequestID})
+			if err != nil {
+				return nil, nil, "", err
+			}
+			if hidden, err := handler.decisionRequestHidden(ctx, caller.hidden, req); err != nil {
+				return nil, nil, "", err
+			} else if hidden {
+				return nil, nil, "", errActionNotFound
+			}
+		}
+	}
 	approved, err := batchSplit(actions, choices)
 	if err != nil {
 		return nil, nil, "", err
@@ -124,7 +137,7 @@ func (handler *Handler) issueBatchChallenge(ctx context.Context, caller decision
 		if !approved[index] {
 			continue
 		}
-		if _, err := handler.checkApprovable(ctx, decisionActionCaller{workspaceID: caller.workspaceID, actionID: action.ID, userID: caller.userID}); err != nil {
+		if _, err := handler.checkApprovable(ctx, decisionActionCaller{workspaceID: caller.workspaceID, actionID: action.ID, userID: caller.userID, hidden: caller.hidden}); err != nil {
 			return issued, err
 		}
 	}
@@ -194,7 +207,7 @@ func (handler *Handler) approveDecisionActionBatch(ctx context.Context, caller d
 	callers := make([]decisionActionCaller, len(actions))
 	plans := make([]approvePlan, len(actions))
 	for index, action := range actions {
-		callers[index] = decisionActionCaller{workspaceID: caller.workspaceID, actionID: action.ID, userID: caller.userID}
+		callers[index] = decisionActionCaller{workspaceID: caller.workspaceID, actionID: action.ID, userID: caller.userID, hidden: caller.hidden}
 		if approved[index] {
 			plans[index], err = handler.planApprove(ctx, callers[index], nil)
 		} else {

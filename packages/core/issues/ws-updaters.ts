@@ -1,5 +1,5 @@
 import { issueStatusCategory } from "./status-category";
-import type { QueryClient } from "@tanstack/react-query";
+import { hashKey, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { issueKeys } from "./queries";
 import { labelKeys } from "../labels/queries";
 import { projectKeys } from "../projects/queries";
@@ -22,6 +22,7 @@ import {
   patchIssueInBuckets,
 } from "./cache-helpers";
 import { cleanupDeletedIssueCaches } from "./delete-cache";
+import { refreshIssueTableQueries, refreshSidebarIssueQueries } from "./projection-refresh";
 import { patchInboxIssueProjection, refreshArchivedInboxMatches } from "../inbox/ws-updaters";
 import type {
   Issue,
@@ -286,9 +287,11 @@ function invalidateIssueOwnerProjectionsWhere(
   wsId: string,
   issueId: string,
   shouldInvalidate: (issue: Issue | undefined) => boolean,
+  collect?: (key: readonly unknown[]) => void,
 ) {
   const invalidateExact = (queryKey: readonly unknown[]) => {
-    qc.invalidateQueries({ queryKey, exact: true });
+    if (collect) collect(queryKey);
+    else qc.invalidateQueries({ queryKey, exact: true });
   };
 
   const detailKey = issueKeys.detail(wsId, issueId);
@@ -304,10 +307,14 @@ function invalidateIssueOwnerProjectionsWhere(
       invalidateExact(key);
     }
   }
+  const staleTablePages = new Set<string>();
   for (const [key, data] of tableRowEntries(qc, wsId)) {
     if (data.rows.some((row) => row.issue.id === issueId && shouldInvalidate(row.issue))) {
-      invalidateExact(key);
+      staleTablePages.add(hashKey(key));
     }
+  }
+  if (staleTablePages.size > 0) {
+    refreshIssueTableQueries(qc, wsId, (query) => staleTablePages.has(query.queryHash));
   }
   for (const prefix of [issueKeys.childrenAll(wsId), issueKeys.projectGanttAll(wsId)]) {
     for (const [key, data] of issueArrayEntries(qc, prefix)) {
@@ -323,6 +330,7 @@ function invalidateStaleIssueOwnerProjections(
   wsId: string,
   issueId: string,
   revision: number,
+  collect?: (key: readonly unknown[]) => void,
 ) {
   invalidateIssueOwnerProjectionsWhere(
     qc,
@@ -331,6 +339,7 @@ function invalidateStaleIssueOwnerProjections(
     (issue) =>
       issue !== undefined &&
       (issue.revision === undefined || issue.revision < revision),
+    collect,
   );
 }
 
@@ -341,12 +350,14 @@ export function invalidateIssueOwnerProjections(
   qc: QueryClient,
   wsId: string,
   issueId: string,
+  collect?: (key: readonly unknown[]) => void,
 ) {
   invalidateIssueOwnerProjectionsWhere(
     qc,
     wsId,
     issueId,
     (issue) => issue !== undefined,
+    collect,
   );
 }
 
@@ -364,10 +375,11 @@ export function onIssueAuxiliaryRevision(
   issueId: string,
   revision: number | undefined,
   projection: AuxiliaryIssueProjection = "generic",
+  collect?: (key: readonly unknown[]) => void,
 ) {
   if (!revision || revision <= 0) return;
   recordAuxiliaryIssueRevision(qc, wsId, issueId, revision, projection);
-  invalidateStaleIssueOwnerProjections(qc, wsId, issueId, revision);
+  invalidateStaleIssueOwnerProjections(qc, wsId, issueId, revision, collect);
 }
 
 function findIssueInFlatCaches(
@@ -404,9 +416,7 @@ export function onIssueCreated(
   }
   qc.invalidateQueries({ queryKey: issueKeys.myAll(wsId) });
   qc.invalidateQueries({ queryKey: issueKeys.flatAll(wsId) });
-  qc.invalidateQueries({ queryKey: issueKeys.tableAll(wsId) });
-  qc.invalidateQueries({ queryKey: issueKeys.assigneeGroupsAll(wsId) });
-  qc.invalidateQueries({ queryKey: issueKeys.myAssigneeGroupsAll(wsId) });
+  refreshIssueTableQueries(qc, wsId);
   if (issue.project_id) {
     qc.invalidateQueries({ queryKey: projectKeys.all(wsId) });
   }
@@ -415,7 +425,7 @@ export function onIssueCreated(
   // because a fresh issue isn't necessarily scheduled yet; the active Gantt
   // page (if any) will refetch and pick it up if it qualifies.
   qc.invalidateQueries({ queryKey: issueKeys.projectGanttAll(wsId) });
-  qc.invalidateQueries({ queryKey: issueKeys.sidebarAll(wsId) });
+  refreshSidebarIssueQueries(qc, wsId);
   if (issue.parent_issue_id) {
     qc.invalidateQueries({ queryKey: issueKeys.children(wsId, issue.parent_issue_id) });
     qc.invalidateQueries({ queryKey: issueKeys.childProgress(wsId) });
@@ -435,6 +445,8 @@ export function onIssueUpdated(
     assigneeChanged?: boolean;
     statusChanged?: boolean;
     projectChanged?: boolean;
+    refreshTable?: () => void;
+    refreshStaleLists?: (keys: QueryKey[]) => void;
   } = {},
 ) {
   // Look up the OLD parent + cached entity before mutating cache state, so we
@@ -509,7 +521,8 @@ export function onIssueUpdated(
       current.revision === undefined ||
       issue.revision > current.revision,
   });
-  invalidateStaleListKeys(qc, change.staleKeys);
+  if (meta.refreshStaleLists) meta.refreshStaleLists(change.staleKeys);
+  else invalidateStaleListKeys(qc, change.staleKeys);
   invalidateIssueDerivatives(qc, wsId, {
     statusOrProjectChanged:
       issue.status !== undefined || issue.project_id !== undefined,
@@ -518,7 +531,8 @@ export function onIssueUpdated(
   invalidateSidebarListsForIssue(qc, wsId, issue.id, [oldProjectId, issue.project_id]);
   // Group counts, branch membership and hierarchy are server-owned. Never
   // guess deltas from a partial branch; refetch the active Table queries.
-  qc.invalidateQueries({ queryKey: issueKeys.tableAll(wsId) });
+  if (meta.refreshTable) meta.refreshTable();
+  else refreshIssueTableQueries(qc, wsId);
 
   // Invalidate old parent's children (issue was removed from it)
   if (oldParentId) {
@@ -637,9 +651,7 @@ export function invalidateIssueLabelDerivatives(qc: QueryClient, wsId: string) {
   // child lanes pick up the new label set.
   qc.invalidateQueries({ queryKey: issueKeys.childrenByParentsAll(wsId) });
   qc.invalidateQueries({ queryKey: issueKeys.myAll(wsId) });
-  qc.invalidateQueries({ queryKey: issueKeys.assigneeGroupsAll(wsId) });
-  qc.invalidateQueries({ queryKey: issueKeys.myAssigneeGroupsAll(wsId) });
-  qc.invalidateQueries({ queryKey: issueKeys.tableAll(wsId) });
+  refreshIssueTableQueries(qc, wsId);
   qc.invalidateQueries({
     queryKey: issueKeys.flatAll(wsId),
     predicate: (query) =>
@@ -690,7 +702,7 @@ export function onIssueMetadataChanged(
   invalidateUpdatedAtSortedIssueLists(qc, wsId);
   // Server-backed Table counts, membership and cursor boundaries may also
   // depend on metadata-driven timestamps, so refresh its query graph too.
-  qc.invalidateQueries({ queryKey: issueKeys.tableAll(wsId) });
+  refreshIssueTableQueries(qc, wsId);
 }
 
 /**
@@ -714,12 +726,7 @@ export function onIssuePropertiesChanged(
   qc.invalidateQueries({ queryKey: issueKeys.childrenAll(wsId) });
   qc.invalidateQueries({ queryKey: issueKeys.childrenByParentsAll(wsId) });
   qc.invalidateQueries({ queryKey: issueKeys.myAll(wsId) });
-  // Plain assignee-group caches are never patched in place (their bucket
-  // shape differs) and would otherwise hold stale chips forever under
-  // staleTime:Infinity (clean-room review F2).
-  qc.invalidateQueries({ queryKey: issueKeys.assigneeGroupsAll(wsId) });
-  qc.invalidateQueries({ queryKey: issueKeys.myAssigneeGroupsAll(wsId) });
-  qc.invalidateQueries({ queryKey: issueKeys.tableAll(wsId) });
+  refreshIssueTableQueries(qc, wsId);
   invalidatePropertyWindowQueries(qc, wsId);
   // A property write also bumps issue.updated_at server-side
   // (SetIssuePropertyValue / DeleteIssuePropertyValue). invalidatePropertyWindow
@@ -898,7 +905,5 @@ export function onIssueDeleted(
   cleanupDeletedIssueCaches(qc, wsId, issueId);
   // Deleting an original clears its duplicates' marks server-side.
   qc.invalidateQueries({ queryKey: issueKeys.duplicatesAll(wsId) });
-  qc.invalidateQueries({ queryKey: issueKeys.assigneeGroupsAll(wsId) });
-  qc.invalidateQueries({ queryKey: issueKeys.myAssigneeGroupsAll(wsId) });
   qc.invalidateQueries({ queryKey: projectKeys.all(wsId) });
 }

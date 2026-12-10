@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
+
+	"github.com/multica-ai/multica/server/internal/issueworkflow"
+	"github.com/multica-ai/multica/server/pkg/dbid"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -21,43 +23,17 @@ type decisionPark struct {
 	Status string `json:"status"`
 	// To is the waiting status the park wrote.
 	To string `json:"to"`
-	// ReadinessID is the Readiness property the park set; empty when the
-	// workspace has none with a gated-human option.
-	ReadinessID string `json:"readiness_id,omitempty"`
-	// Readiness is the prior raw value; absent when the issue had none.
-	Readiness json.RawMessage `json:"readiness,omitempty"`
-	// Set is the value the park wrote; a restore leaves any other value alone.
-	Set json.RawMessage `json:"set,omitempty"`
-}
-
-// gatedHumanReadiness finds the Readiness property and its gated-human option.
-func gatedHumanReadiness(ctx context.Context, queries *db.Queries, issue db.Issue) (propertyID, optionID string, err error) {
-	properties, err := queries.ListIssuePropertyDefinitions(ctx, db.ListIssuePropertyDefinitionsParams{WorkspaceID: issue.WorkspaceID})
-	if err != nil {
-		return "", "", err
-	}
-	for _, property := range properties {
-		if !strings.EqualFold(property.Name, "Readiness") {
-			continue
-		}
-		var config PropertyConfig
-		if err := json.Unmarshal(property.Config, &config); err != nil {
-			return "", "", err
-		}
-		for _, option := range config.Options {
-			if option.Name == "gated-human" {
-				return uuidToString(property.ID), option.ID, nil
-			}
-		}
-	}
-	return "", "", nil
+	// ReadinessID, Readiness and Set drain legacy park rows that mutated a custom property before unpark.
+	ReadinessID string          `json:"readiness_id,omitempty"`
+	Readiness   json.RawMessage `json:"readiness,omitempty"`
+	Set         json.RawMessage `json:"set,omitempty"`
 }
 
 // parkIssueForDecision moves an issue that opened a decision request to its
-// waiting status (need_decision, else blocked) with Readiness gated-human, and
-// records what it replaced. It runs in the request transaction, under the
-// issue lock. It leaves a terminal or already waiting issue, and one whose
-// workflow lists neither status, as it is.
+// waiting status (need_decision, else blocked) and records what it replaced.
+// It runs in the request transaction, under the issue lock. It leaves a
+// terminal or already waiting issue, and one whose workflow lists neither
+// status, as it is.
 func parkIssueForDecision(ctx context.Context, queries *db.Queries, issue db.Issue) (db.Issue, *db.ActivityLog, error) {
 	category, err := issuestatus.CategoryWithError(ctx, queries, issue.WorkspaceID, issue.Status)
 	if err != nil || category == issuestatus.CategoryDone || category == issuestatus.CategoryClosed {
@@ -110,30 +86,11 @@ func decisionParkTarget(ctx context.Context, queries *db.Queries, issue db.Issue
 	return "", nil
 }
 
-// writeDecisionPark sets Readiness gated-human and inserts the park record of
-// an issue that waits in target; priorStatus is what the answer restores.
+// writeDecisionPark inserts the park record of an issue that waits in target;
+// priorStatus is what the answer restores.
 func writeDecisionPark(ctx context.Context, queries *db.Queries, issue db.Issue, priorStatus, target string) error {
-	park := decisionPark{Status: priorStatus, To: target}
-	propertyID, optionID, err := gatedHumanReadiness(ctx, queries, issue)
-	if err != nil {
-		return err
-	}
-	if propertyID != "" {
-		var values map[string]json.RawMessage
-		if err := json.Unmarshal(issue.Properties, &values); err != nil {
-			return err
-		}
-		park.ReadinessID, park.Readiness = propertyID, values[propertyID]
-		value, _ := json.Marshal(optionID)
-		park.Set = value
-		if _, err := queries.SetIssuePropertyValue(ctx, db.SetIssuePropertyValueParams{WorkspaceID: issue.WorkspaceID, ID: issue.ID, Key: propertyID, Value: value}); err != nil {
-			return err
-		}
-	}
 	return queries.InsertIssueDecisionPark(ctx, db.InsertIssueDecisionParkParams{
-		IssueID: issue.ID, WorkspaceID: issue.WorkspaceID, PriorStatus: park.Status, ToStatus: park.To,
-		ReadinessID:    pgtype.Text{String: park.ReadinessID, Valid: park.ReadinessID != ""},
-		PriorReadiness: park.Readiness, SetValue: park.Set,
+		IssueID: issue.ID, WorkspaceID: issue.WorkspaceID, PriorStatus: priorStatus, ToStatus: target,
 	})
 }
 
@@ -189,7 +146,34 @@ func unparkIssueAfterDecision(ctx context.Context, queries *db.Queries, issue db
 				return previous, nil, err
 			}
 		}
-		if target != issue.Status {
+		var engineer pgtype.UUID // set when the Router must give way to a resolved author
+		if target != issue.Status && issue.AssigneeType.String == issueworkflow.HandlerAgent && routerHoldsAuthorStep(ctx, queries, issue, target) {
+			// The Router routes, it does not implement (CHE-12075): resolve the
+			// eligible author and hand the step to it; when none resolves the
+			// move is refused visibly and the issue keeps its routing status.
+			humans, herr := authorHumans(ctx, queries, issue.WorkspaceID, subjectOf(issue))
+			if herr == nil && humans.AuthorID.Valid && !routerAgentSet(ctx, queries, issue.WorkspaceID)(humans.AuthorID) {
+				engineer = humans.AuthorID
+			} else {
+				if _, cerr := queries.CreateComment(ctx, db.CreateCommentParams{
+					ID: dbid.NewV7(), IssueID: issue.ID, WorkspaceID: issue.WorkspaceID,
+					AuthorType: "system", AuthorID: pgtype.UUID{Valid: true}, Type: "system",
+					Content: "Decision answered, but the resume to `" + target + "` is refused: the routing agent cannot implement and no author resolves for this step. The issue stays in `" + issue.Status + "`. Configure an author in capability routing or name one, then move the issue.",
+				}); cerr != nil {
+					return previous, nil, cerr
+				}
+				target = issue.Status
+			}
+		}
+		if engineer.Valid {
+			if issue, err = queries.UpdateIssue(ctx, db.UpdateIssueParams{
+				ID: issue.ID, Status: pgtype.Text{String: target, Valid: true},
+				AssigneeType: pgtype.Text{String: issueworkflow.HandlerAgent, Valid: true}, AssigneeID: engineer,
+				PreserveProject: pgtype.Bool{Bool: true, Valid: true},
+			}); err != nil {
+				return previous, nil, err
+			}
+		} else if target != issue.Status {
 			if issue, err = queries.UpdateIssueStatus(ctx, db.UpdateIssueStatusParams{ID: issue.ID, Status: target, WorkspaceID: issue.WorkspaceID}); err != nil {
 				return previous, nil, err
 			}
@@ -246,4 +230,17 @@ func (handler *Handler) publishDecisionStatusChange(ctx context.Context, previou
 		"creator_id":       uuidToString(previous.CreatorID),
 		"source":           source,
 	})
+}
+
+// routerHoldsAuthorStep reports whether moving the issue to target would leave
+// the workspace's Router as assignee of a non-routing (author) step.
+func routerHoldsAuthorStep(ctx context.Context, queries *db.Queries, issue db.Issue, target string) bool {
+	if !routerAgentSet(ctx, queries, issue.WorkspaceID)(issue.AssigneeID) {
+		return false
+	}
+	cfg, err := loadRoutingAgent(ctx, queries, issue.WorkspaceID)
+	if err != nil {
+		return false
+	}
+	return !slices.Contains(cfg.Statuses, target)
 }

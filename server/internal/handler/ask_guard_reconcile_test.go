@@ -224,9 +224,8 @@ func eventCleared(t *testing.T, id string) bool {
 	return askGuardEventCount(t, "id = $1 AND cleared_at IS NOT NULL", id) == 1
 }
 
-// TestDecisionRequestRecoversClearsOnlyTheMatchingEvent: a request created with
-// --recovers clears that event for its member. An unrelated request, a request
-// for another member, and another issue's event do not.
+// TestDecisionRequestRecoversClearsOnlyTheMatchingEvent: refused requests do not
+// clear events; a successful request serves older asks for its person and issue.
 func TestDecisionRequestRecoversClearsOnlyTheMatchingEvent(t *testing.T) {
 	fixture := newSingleCallFixture(t)
 	other := dbfx.User(t, "Other human", "recovers-"+uuid.NewString()+"@test.invalid")
@@ -244,10 +243,10 @@ func TestDecisionRequestRecoversClearsOnlyTheMatchingEvent(t *testing.T) {
 		t.Fatal("a refused request cleared an event")
 	}
 
-	plain := fixture.body() // an unrelated new request for the same member
+	plain := fixture.body() // a new request for the same member
 	testutil.Call(t, testHandler.RequestDecision, fixture.call(plain)).Want(http.StatusCreated)
-	if eventCleared(t, forA) {
-		t.Fatal("an unrelated request cleared the event")
+	if !eventCleared(t, forA) {
+		t.Fatal("the request left an older event for the same person open")
 	}
 
 	second := newSingleCallFixture(t)
@@ -274,17 +273,17 @@ func TestAskGuardCommentEventRecordsTheMentionedMember(t *testing.T) {
 	}
 }
 
-// TestDecisionRequestRecoversLeavesOtherEventsForTheSameMember: one member with
-// two events, from two operations: clearing one keeps the other recoverable.
-func TestDecisionRequestRecoversLeavesOtherEventsForTheSameMember(t *testing.T) {
+// TestDecisionRequestRecoversServesOtherOlderEventsForTheSameMember: one member with
+// two older events from two operations: a request serves both.
+func TestDecisionRequestRecoversServesOtherOlderEventsForTheSameMember(t *testing.T) {
 	fixture := newSingleCallFixture(t)
 	first := recoveringEvent(t, fixture.issueID, fixture.humanID)
 	second := recoveringEvent(t, fixture.issueID, fixture.humanID)
 	body := fixture.body()
 	body["recovers"] = first
 	testutil.Call(t, testHandler.RequestDecision, fixture.call(body)).Want(http.StatusCreated)
-	if !eventCleared(t, first) || eventCleared(t, second) {
-		t.Fatalf("cleared first=%v second=%v, want true false", eventCleared(t, first), eventCleared(t, second))
+	if !eventCleared(t, first) || !eventCleared(t, second) {
+		t.Fatalf("cleared first=%v second=%v, want both true", eventCleared(t, first), eventCleared(t, second))
 	}
 }
 
@@ -339,6 +338,7 @@ func TestDecisionRequestRecoversOneEventPerRequest(t *testing.T) {
 	fixture := newSingleCallFixture(t)
 	first := recoveringEvent(t, fixture.issueID, fixture.humanID)
 	second := recoveringEvent(t, fixture.issueID, fixture.humanID)
+	dbfx.Exec(t, `UPDATE ask_guard_event SET created_at = clock_timestamp() + interval '1 hour' WHERE id = $1`, second)
 	body := fixture.body()
 	body["recovers"] = first
 	testutil.Call(t, testHandler.RequestDecision, fixture.call(body)).Want(http.StatusCreated)
@@ -354,9 +354,9 @@ func TestDecisionRequestRecoversOneEventPerRequest(t *testing.T) {
 	}
 
 	racer := newSingleCallFixture(t)
+	testutil.Call(t, testHandler.RequestDecision, racer.call(racer.body())).Want(http.StatusCreated)
 	a := recoveringEvent(t, racer.issueID, racer.humanID)
 	b := recoveringEvent(t, racer.issueID, racer.humanID)
-	testutil.Call(t, testHandler.RequestDecision, racer.call(racer.body())).Want(http.StatusCreated)
 	var wg sync.WaitGroup
 	for _, id := range []string{a, b} {
 		wg.Add(1)

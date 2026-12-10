@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // batchFixture is a batch card plus the per-issue cards it covers, all
@@ -73,6 +74,22 @@ func TestBatchAnswerClosesCoveredCards(test *testing.T) {
 		if count := dbfx.Count(test, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status IN ('queued', 'running')`, card.issueID, card.agentID); count != 1 {
 			test.Fatalf("covered asking agent wake runs = %d, want exactly 1", count)
 		}
+	}
+}
+
+func TestBatchProductDirectionUsesUndoGrace(test *testing.T) {
+	resetDecisionLease(test)
+	setWorkspaceDecisionSettings(test, `{"decision_undo_grace":5}`)
+	fixture := newBatchFixture(test, 1)
+	dbfx.Exec(test, `UPDATE decision_request SET escalation_class = 'product_direction' WHERE id IN ($1, $2)`, fixture.batch.decision.ID, fixture.covered[0].decision.ID)
+	result, err := fixture.answerAcknowledged(test, "Option B")
+	if err != nil {
+		test.Fatal(err)
+	}
+	var effective, wake time.Time
+	dbfx.QueryRow(test, `SELECT effective_at, wake_at FROM decision_answer WHERE decision_request_id = $1 AND disclaimed_at IS NULL`, fixture.covered[0].decision.ID).Scan(&effective, &wake)
+	if !result.Answer.UndoUntil.Valid || !effective.Equal(result.Answer.UndoUntil.Time) || !wake.Equal(effective) {
+		test.Fatalf("batch undo=%v covered effective=%v wake=%v", result.Answer.UndoUntil, effective, wake)
 	}
 }
 

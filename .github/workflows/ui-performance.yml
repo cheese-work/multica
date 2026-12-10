@@ -46,7 +46,7 @@ jobs:
     outputs:
       image: ${{ steps.image.outputs.image }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: pnpm-lock.yaml
           sparse-checkout-cone-mode: false

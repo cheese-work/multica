@@ -285,6 +285,8 @@ multica issue wakeup create ISSUE --until-gh-run OWNER/REPO:RUN_ID --until-gh-ru
 
 `--until-gh-run-state` は `completed`（デフォルト）または `waiting` です。`waiting` は、実行内のジョブが環境ゲートで待機を始めるたびに発火します。人にゲートの承認を依頼する前に、facts の `waiting_now` を確認してください。ゲートがすでに閉じている場合は `false` です。`SHA` 形式は実行自身のコミットに一致します。別のコミットをデプロイする実行（例: `cd-deploy.yml`）には実行 ID が必要です。
 
+`completed` ルールは登録時に保存済みの完了試行を記録し、新しい試行の完了を待ちます。再実行がなければ期限に達します。
+
 App は、このワークスペースのリポジトリ所有者にインストールされている必要があります。また、**Workflow run** と **Workflow job** のイベントを購読している必要があり、これらには **Actions: read** 権限が必要です。レコードは 30 日間保持されます。
 
 ### 制限: 観測したイベントのみ

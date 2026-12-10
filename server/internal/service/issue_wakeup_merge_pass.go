@@ -21,20 +21,74 @@ import (
 // Only that line is read,
 // so a quoted verdict further down never counts.
 var verdictLineRE = regexp.MustCompile("^\\*\\*Verdict:\\s*([A-Za-z][A-Za-z ]*?)\\*\\*.*?\\bhead\\s+`([^`\\s]+)`")
+var multilineVerdictRE = regexp.MustCompile(`^Verdict:\s*([A-Za-z][A-Za-z ]*?)(?:\s+\([^\n]*\))?\s*$`)
+var verdictFieldRE = regexp.MustCompile(`^(Reviewer|Signed|Head SHA|Reviewed head):\s*(.*?)\s*$`)
 
 // parseVerdict returns the verdict word and head of a first-hand verdict
 // comment. A line carrying ", signed by" is a relay of someone else's verdict;
 // the relaying agent did not sign it, so it is not one.
 func parseVerdict(content string) (word, head string, ok bool) {
+	word, head, _, ok = ParseVerdictAttestation(content)
+	return word, head, ok
+}
+
+// ParseVerdictAttestation also returns a Reviewer when the explicit multiline
+// format is used. Its Signed line is an attestation field; signer identity is
+// still established by the authenticated comment and source task below.
+func ParseVerdictAttestation(content string) (word, head, reviewer string, ok bool) {
 	first, _, _ := strings.Cut(strings.TrimSpace(content), "\n")
 	if strings.Contains(strings.ToLower(first), "signed by") {
-		return "", "", false
+		return "", "", "", false
 	}
 	m := verdictLineRE.FindStringSubmatch(first)
-	if m == nil {
-		return "", "", false
+	if m != nil {
+		return strings.ToUpper(strings.TrimSpace(m[1])), m[2], "", true
 	}
-	return strings.ToUpper(strings.TrimSpace(m[1])), m[2], true
+	line := multilineVerdictRE.FindStringSubmatch(first)
+	if line == nil {
+		return "", "", "", false
+	}
+	word = strings.ToUpper(strings.TrimSpace(line[1]))
+	fields := map[string]string{}
+	fenced := false
+	for _, row := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(row)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			fenced = !fenced
+			continue
+		}
+		if fenced || strings.HasPrefix(trimmed, ">") {
+			continue
+		}
+		field := verdictFieldRE.FindStringSubmatch(trimmed)
+		if field != nil {
+			if _, exists := fields[field[1]]; exists {
+				if word != "PASS" {
+					continue
+				}
+				return word, fields["Head SHA"], "", false
+			}
+			fields[field[1]] = strings.TrimSpace(field[2])
+		}
+	}
+	sha := fields["Head SHA"]
+	if sha != "" && fields["Reviewed head"] != "" {
+		return "", "", "", false
+	}
+	if sha == "" {
+		sha = fields["Reviewed head"]
+	}
+	reviewer = strings.TrimSuffix(strings.SplitN(fields["Reviewer"], " (", 2)[0], ".")
+	if word != "PASS" {
+		return word, sha, reviewer, false
+	}
+	if fields["Reviewer"] == "" || fields["Signed"] == "" || sha == "" {
+		return word, sha, reviewer, false
+	}
+	if strings.TrimSpace(reviewer) == "" {
+		return word, sha, reviewer, false
+	}
+	return word, sha, reviewer, true
 }
 
 // LabOf names the lab behind an agent from its model, else its runtime
@@ -43,7 +97,10 @@ func parseVerdict(content string) (word, head string, ok bool) {
 // while the review_independence setting is absent. ponytail: closed set, add a lab here when a new provider
 // joins.
 func LabOf(model, provider string) string {
-	if price, ok := obsmetrics.PriceForModelAlias(model); ok {
+	if resolved, ok := ResolveModelProvider(model); ok && resolved != "cursor" {
+		return resolved
+	}
+	if price, ok := obsmetrics.PriceForModelAlias(model); ok && price.Provider != "cursor" {
 		return price.Provider
 	}
 	switch strings.ToLower(provider) {
@@ -192,4 +249,94 @@ func linkedPRStoredCommits(ctx context.Context, tx pgx.Tx, c MergeCandidate) ([]
 		return nil, nil
 	}
 	return all, nil
+}
+
+// ParseVerdict extracts the signed verdict word and head SHA from a comment.
+func ParseVerdict(content string) (word, head string, ok bool) {
+	return parseVerdict(content)
+}
+
+// CrossLabPassVerdict returns the newest verified, unedited, independent cross-lab
+// PASS verdict comment ID and timestamp on c.HeadSHA for c.IssueID, reusing the
+// merge gate's author-set and VerifiedSigners rules.
+func CrossLabPassVerdict(ctx context.Context, tx pgx.Tx, q *db.Queries, c MergeCandidate) (commentID string, verdictAt time.Time, ok bool, err error) {
+	if c.HeadSHA == "" {
+		return "", time.Time{}, false, nil
+	}
+	pull, err := q.GetGitHubPullRequest(ctx, db.GetGitHubPullRequestParams{
+		WorkspaceID: c.WorkspaceID, RepoOwner: c.Owner, RepoName: c.Repo, PrNumber: c.Number,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", time.Time{}, false, nil
+		}
+		return "", time.Time{}, false, err
+	}
+	var authorID pgtype.UUID
+	author, aerr := GitHubPullRequestAuthor(ctx, q, pull)
+	switch {
+	case aerr == nil:
+		authorID = author.ID
+	case !errors.Is(aerr, pgx.ErrNoRows):
+		return "", time.Time{}, false, aerr
+	}
+	rv, err := ReviewValuesForWorkspace(ctx, tx, c.WorkspaceID)
+	if err != nil {
+		return "", time.Time{}, false, err
+	}
+	var authors AuthorSet
+	if authorID.Valid {
+		authorLab, err := agentLab(ctx, tx, rv, c.WorkspaceID, authorID)
+		if err != nil || authorLab == "" || authorLab == LabUnknown {
+			return "", time.Time{}, false, err
+		}
+		authors, err = gateAuthorSet(ctx, tx, rv, c, authorID, authorLab)
+		if err != nil {
+			return "", time.Time{}, false, err
+		}
+	} else {
+		var commits []reviewindependence.PRCommit
+		if rv.Configured() {
+			commits, err = linkedPRStoredCommits(ctx, tx, c)
+			if err != nil {
+				return "", time.Time{}, false, err
+			}
+		}
+		authors, err = rv.IssueAuthorSet(ctx, db.New(tx), c.IssueID, commits)
+		if err != nil || len(authors.Values) == 0 {
+			return "", time.Time{}, false, err
+		}
+	}
+	if slices.Contains(authors.Values, LabUnknown) {
+		return "", time.Time{}, false, nil
+	}
+	read, err := verifiedSigners(ctx, tx, c.WorkspaceID, c.IssueID, c.HeadSHA, authorID)
+	if err != nil {
+		return "", time.Time{}, false, err
+	}
+	var chosen *VerifiedSigner
+	for i := range read.Signers {
+		signer := &read.Signers[i]
+		if authors.AgentIDs[signer.AgentID] {
+			continue
+		}
+		id, err := util.ParseUUID(signer.AgentID)
+		if err != nil {
+			return "", time.Time{}, false, err
+		}
+		lab, err := agentLab(ctx, tx, rv, c.WorkspaceID, id)
+		if err != nil {
+			return "", time.Time{}, false, err
+		}
+		if lab == "" || lab == LabUnknown || slices.Contains(authors.Values, lab) {
+			continue
+		}
+		if chosen == nil || signer.VerdictAt.After(chosen.VerdictAt) {
+			chosen = signer
+		}
+	}
+	if chosen == nil {
+		return "", time.Time{}, false, nil
+	}
+	return chosen.CommentID, chosen.VerdictAt, true, nil
 }

@@ -6,9 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 // stubLookPath swaps the package-level lookPath indirection used by
@@ -99,6 +102,7 @@ type profileRegisterFixture struct {
 	server       *httptest.Server
 	sentRuntimes []map[string]any
 	sentFailures []map[string]any
+	sentSandbox  *protocol.DaemonSandboxState
 }
 
 func newProfileRegisterFixture(t *testing.T, profiles []RuntimeProfile, profilesStatus int) *profileRegisterFixture {
@@ -108,12 +112,14 @@ func newProfileRegisterFixture(t *testing.T, profiles []RuntimeProfile, profiles
 		switch {
 		case r.URL.Path == "/api/daemon/register":
 			var body struct {
-				Runtimes       []map[string]any `json:"runtimes"`
-				FailedProfiles []map[string]any `json:"failed_profiles"`
+				Runtimes       []map[string]any             `json:"runtimes"`
+				FailedProfiles []map[string]any             `json:"failed_profiles"`
+				DaemonSandbox  *protocol.DaemonSandboxState `json:"daemon_sandbox"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			fx.sentRuntimes = body.Runtimes
 			fx.sentFailures = body.FailedProfiles
+			fx.sentSandbox = body.DaemonSandbox
 			// Echo back a Runtime row per requested runtime, threading
 			// profile_id so the caller can populate runtimeIndex from it.
 			var resp RegisterResponse
@@ -173,12 +179,46 @@ func TestRegisterRuntimes_IncludesBuiltInQwen(t *testing.T) {
 	if len(fx.sentRuntimes) != 1 {
 		t.Fatalf("sent runtimes = %d, want 1: %+v", len(fx.sentRuntimes), fx.sentRuntimes)
 	}
+	assertRegisteredSandboxState(t, fx)
 	sent := fx.sentRuntimes[0]
 	if sent["type"] != "qwen" || sent["name"] != "Qwen Code" || sent["version"] != "9.9.9" || sent["status"] != "online" {
 		t.Fatalf("registered Qwen runtime = %+v", sent)
 	}
 	if len(resp.Runtimes) != 1 || resp.Runtimes[0].Provider != "qwen" {
 		t.Fatalf("register response = %+v", resp)
+	}
+}
+
+func TestRegisterBuiltinRuntimes_ForwardsDaemonSandboxState(t *testing.T) {
+	fx := newProfileRegisterFixture(t, nil, http.StatusOK)
+	d := fx.daemon
+	builtins := []map[string]string{{"type": "qwen", "name": "Qwen Code", "version": "9.9.9", "status": "online"}}
+
+	if _, err := d.registerBuiltinRuntimesForWorkspaceLocked(context.Background(), "ws-1", builtins); err != nil {
+		t.Fatalf("registerBuiltinRuntimesForWorkspace: %v", err)
+	}
+
+	assertRegisteredSandboxState(t, fx)
+}
+
+func TestRegisterRuntimesForWorkspaceBatch_ForwardsDaemonSandboxState(t *testing.T) {
+	fx := newProfileRegisterFixture(t, nil, http.StatusOK)
+	builtins := []map[string]string{{"type": "qwen", "name": "Qwen Code", "version": "9.9.9", "status": "online"}}
+
+	if _, _, err := fx.daemon.registerRuntimesForWorkspaceBatchLocked(context.Background(), "ws-1", builtins); err != nil {
+		t.Fatalf("registerRuntimesForWorkspaceBatch: %v", err)
+	}
+
+	assertRegisteredSandboxState(t, fx)
+}
+
+func assertRegisteredSandboxState(t *testing.T, fx *profileRegisterFixture) {
+	t.Helper()
+	if fx.sentSandbox == nil {
+		t.Fatal("register request omitted daemon_sandbox")
+	}
+	if !reflect.DeepEqual(*fx.sentSandbox, fx.daemon.sandboxState) {
+		t.Errorf("registered daemon_sandbox = %+v, want %+v", *fx.sentSandbox, fx.daemon.sandboxState)
 	}
 }
 

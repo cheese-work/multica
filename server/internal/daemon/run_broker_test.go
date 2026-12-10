@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"log/slog"
@@ -44,6 +45,75 @@ func brokerTestConfig(t *testing.T, gh *gatesuite.GitHub) *BrokerConfig {
 	}
 }
 
+func TestLoadBrokerConfigRequiresAnExplicitTokenSourceOrKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "broker.json")
+	if err := os.WriteFile(path, []byte(`{"repo_ids":{"o/r":42}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadBrokerConfig(path)
+	if err == nil || !strings.Contains(err.Error(), `token_source to "server"`) || !strings.Contains(err.Error(), `key_file`) {
+		t.Fatalf("LoadBrokerConfig error = %v, want both server token_source and local key_file fixes", err)
+	}
+}
+
+func TestLoadBrokerConfigServerSourceNeedsRepoIDsAndNoKey(t *testing.T) {
+	for name, raw := range map[string]string{
+		"valid server":         `{"token_source":"server","repo_ids":{"o/r":42}}`,
+		"legacy local default": `{"app_id":"1","installation_id":2,"key_file":"app.pem","repo_ids":{"o/r":42}}`,
+		"missing repos":        `{"token_source":"server"}`,
+		"has key":              `{"token_source":"server","key_file":"app.pem","repo_ids":{"o/r":42}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "broker.json")
+			if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadBrokerConfig(path)
+			if name == "valid server" || name == "legacy local default" {
+				wantSource := "server"
+				if name == "legacy local default" {
+					wantSource = "local"
+				}
+				if err != nil || cfg == nil || cfg.TokenSource != wantSource {
+					t.Fatalf("LoadBrokerConfig = (%+v, %v), want %s source config", cfg, err, wantSource)
+				}
+				if name == "valid server" {
+					tokens, err := cfg.tokens(&serverTokenSource{})
+					if err != nil || tokens == nil || tokens.Key != nil || tokens.Source == nil {
+						t.Fatalf("server config tokens = (%+v, %v), want source without local key", tokens, err)
+					}
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("LoadBrokerConfig(%s) succeeded, want refusal", raw)
+			}
+		})
+	}
+}
+
+func TestCommitAuthorAppSettingAndTokenSourceMatrix(t *testing.T) {
+	identity := broker.GitIdentity{Name: "multica-test-app[bot]", Email: "multica-test-app[bot]@users.noreply.github.com"}
+	for _, tc := range []struct {
+		name     string
+		settings string
+		source   string
+		want     broker.GitIdentity
+	}{
+		{name: "default off", settings: `{}`, source: "server"},
+		{name: "explicit off", settings: `{"commit_author_app":false}`, source: "server"},
+		{name: "enabled server", settings: `{"commit_author_app":true}`, source: "server", want: identity},
+		{name: "enabled local", settings: `{"commit_author_app":true}`, source: "local"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &BrokerConfig{TokenSource: tc.source}
+			if got := commitAuthorAppIdentity(json.RawMessage(tc.settings), cfg, identity); got != tc.want {
+				t.Fatalf("commitAuthorAppIdentity() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
 // brokerFakeTools puts stand-in git and gh first on PATH and returns the dir.
 func brokerFakeTools(t *testing.T) {
 	t.Helper()
@@ -75,7 +145,7 @@ func TestRunBrokerUnchangedWhenOffOrUnconfigured(t *testing.T) {
 		"off": {sandbox.ModeOff, cfg}, "audit": {sandbox.ModeAudit, cfg}, "on without config": {sandbox.ModeOn, nil},
 	} {
 		env := map[string]string{}
-		rb, err := applyRunBroker(c.mode, true, c.cfg, env, quietLog())
+		rb, err := applyRunBroker(c.mode, true, c.cfg, nil, Task{}, "", env, quietLog())
 		if err != nil || rb != nil || len(env) != 0 {
 			t.Errorf("%s: rb=%v err=%v env=%v, want no broker and an untouched env", name, rb, err, env)
 		}
@@ -89,15 +159,38 @@ func TestRunBrokerUnchangedWhenOffOrUnconfigured(t *testing.T) {
 func TestRunBrokerRefusedWithoutIsolation(t *testing.T) {
 	gh := gatesuite.NewGitHub(t, gatesuite.GitHubOptions{Repos: map[string]int64{"o/r": 42}})
 	env := map[string]string{}
-	rb, err := applyRunBroker(sandbox.ModeOn, false, brokerTestConfig(t, gh), env, quietLog())
+	rb, err := applyRunBroker(sandbox.ModeOn, false, brokerTestConfig(t, gh), nil, Task{}, "", env, quietLog())
 	if err != nil || rb != nil || len(env) != 0 {
 		t.Fatalf("rb=%v err=%v env=%v, want no broker and an untouched env", rb, err, env)
 	}
 }
 
-// A fake agent runs gh through the shims the daemon installed. The first read
-// token is revoked by the refresh; run end revokes the rest. The broker starts
-// at the first checkout, not before.
+func TestRunBrokerStartsWithoutGH(t *testing.T) {
+	gh := gatesuite.NewGitHub(t, gatesuite.GitHubOptions{Repos: map[string]int64{"o/r": 42}})
+	path := t.TempDir()
+	if err := os.WriteFile(filepath.Join(path, "git"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", path) // git exists, gh does not
+
+	env := map[string]string{}
+	rb, err := applyRunBroker(sandbox.ModeOn, true, brokerTestConfig(t, gh), nil, Task{}, "", env, quietLog())
+	if err != nil || rb == nil {
+		t.Fatalf("applyRunBroker: rb=%v err=%v, want broker without gh", rb, err)
+	}
+	defer rb.Close()
+	if _, err := os.Stat(filepath.Join(rb.ShimDir, "git")); err != nil {
+		t.Fatalf("git shim must exist: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(rb.ShimDir, "gh")); !os.IsNotExist(err) {
+		t.Fatalf("gh shim must not exist without a real gh binary, stat err=%v", err)
+	}
+}
+
+// A fake agent runs gh through the shims the daemon installed. The broker
+// starts in unpinned read-only mode at launch, then pins on the first owned
+// checkout. The first read token is revoked by the refresh; run end revokes the
+// rest.
 func TestRunBrokerFakeAgentGHRefreshAndRevoke(t *testing.T) {
 	gh := gatesuite.NewGitHub(t, gatesuite.GitHubOptions{Repos: map[string]int64{"o/r": 42}})
 	cfg := brokerTestConfig(t, gh)
@@ -107,7 +200,7 @@ func TestRunBrokerFakeAgentGHRefreshAndRevoke(t *testing.T) {
 	t.Cleanup(func() { multicaExe = os.Executable })
 
 	env := map[string]string{}
-	rb, err := applyRunBroker(sandbox.ModeOn, true, cfg, env, quietLog())
+	rb, err := applyRunBroker(sandbox.ModeOn, true, cfg, nil, Task{ID: "t1"}, "", env, quietLog())
 	if err != nil || rb == nil {
 		t.Fatalf("applyRunBroker: rb=%v err=%v", rb, err)
 	}
@@ -115,13 +208,30 @@ func TestRunBrokerFakeAgentGHRefreshAndRevoke(t *testing.T) {
 	if !strings.HasPrefix(env["PATH"], rb.ShimDir+":") || env["MULTICA_BROKER_SOCKET"] != rb.Socket {
 		t.Fatalf("env must lead PATH with the shims and name the socket: PATH=%q socket=%q", env["PATH"], env["MULTICA_BROKER_SOCKET"])
 	}
-	if _, err := os.Stat(rb.Socket); err == nil {
-		t.Fatal("broker must not listen before the first checkout")
+	if _, err := os.Stat(rb.Socket); err != nil {
+		t.Fatalf("broker must listen in unpinned read-only mode before the first checkout: %v", err)
+	}
+	if rb.isPinned() {
+		t.Fatal("broker must not be pinned before the first checkout")
+	}
+	hc := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", rb.Socket)
+	}}}
+	if resp, err := hc.Get("http://broker/pin"); err != nil {
+		t.Fatalf("GET /pin: %v", err)
+	} else {
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("GET /pin before checkout = %d, want 403", resp.StatusCode)
+		}
 	}
 	if err := rb.start(brokerCheckout{TaskID: "t1", RepoURL: "https://github.com/o/r.git", Branch: "agent/x/t1",
 		Base: strings.Repeat("a", 40), Objects: t.TempDir(), Bases: []string{"main"},
 		Policy: func(context.Context) ([]string, error) { return []string{"AGENTS.md"}, nil }}); err != nil {
 		t.Fatalf("start: %v", err)
+	}
+	if !rb.isPinned() {
+		t.Fatal("broker must be pinned after first owned checkout")
 	}
 
 	agent := filepath.Join(t.TempDir(), "agent")
@@ -155,7 +265,7 @@ func TestRunBrokerFakeAgentGHRefreshAndRevoke(t *testing.T) {
 func TestRunBrokerStartRefusals(t *testing.T) {
 	gh := gatesuite.NewGitHub(t, gatesuite.GitHubOptions{Repos: map[string]int64{"o/r": 42}})
 	brokerFakeTools(t)
-	rb, err := applyRunBroker(sandbox.ModeOn, true, brokerTestConfig(t, gh), map[string]string{}, quietLog())
+	rb, err := applyRunBroker(sandbox.ModeOn, true, brokerTestConfig(t, gh), nil, Task{ID: "t1"}, "", map[string]string{}, quietLog())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,8 +279,8 @@ func TestRunBrokerStartRefusals(t *testing.T) {
 			t.Errorf("%s: start must fail", name)
 		}
 	}
-	if _, err := os.Stat(rb.Socket); err == nil {
-		t.Error("a refused start must leave no listener")
+	if rb.isPinned() {
+		t.Error("a refused start must leave the broker unpinned")
 	}
 }
 
@@ -184,7 +294,7 @@ func (f fixedBare) BarePath(string, string) string { return f.bare }
 // The checkout hook builds the pin from the real checkout: default branch from
 // the cache, base from the worktree HEAD, objects from the cache.
 func TestStartRunBrokerFromCheckout(t *testing.T) {
-	gh := gatesuite.NewGitHub(t, gatesuite.GitHubOptions{Repos: map[string]int64{"o/r": 42}})
+	gh := gatesuite.NewGitHub(t, gatesuite.GitHubOptions{Repos: map[string]int64{"o/r": 42, "o/other": 43}})
 	realGit := "/usr/bin/git" // not PATH's git: a host wrapper may need credentials
 	if _, err := os.Stat(realGit); err != nil {
 		t.Skip("no /usr/bin/git")
@@ -207,7 +317,7 @@ func TestStartRunBrokerFromCheckout(t *testing.T) {
 	run(work, "push", "origin", "main")
 	run(work, "checkout", "-b", "agent/x/t1")
 
-	rb, err := applyRunBroker(sandbox.ModeOn, true, brokerTestConfig(t, gh), map[string]string{}, quietLog())
+	rb, err := applyRunBroker(sandbox.ModeOn, true, brokerTestConfig(t, gh), nil, Task{ID: "t1"}, "", map[string]string{}, quietLog())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,21 +327,36 @@ func TestStartRunBrokerFromCheckout(t *testing.T) {
 	task := activeRepoCheckoutTask{TaskID: "t1", Broker: rb}
 	req := repoCheckoutRequest{URL: "https://github.com/o/r.git", WorkspaceID: "w", TaskID: "t1"}
 
-	d.startRunBroker(task, req, &repocache.WorktreeResult{Path: work, BranchName: ""})
-	if _, err := os.Stat(rb.Socket); err == nil {
-		t.Fatal("a checkout with no branch must not start the broker")
+	_ = d.startRunBroker(context.Background(), task, req, &repocache.WorktreeResult{Path: work, BranchName: ""})
+	if rb.isPinned() {
+		t.Fatal("a checkout with no branch must not pin the broker")
 	}
 	// A checkout kept for local work on a branch this task does not own must
 	// grant no authority over that branch.
-	d.startRunBroker(task, req, &repocache.WorktreeResult{Path: work, BranchName: "someone/elses", Kept: repocache.KeptLocalWork})
-	if _, err := os.Stat(rb.Socket); err == nil {
-		t.Fatal("a kept foreign branch must not start the broker")
+	_ = d.startRunBroker(context.Background(), task, req, &repocache.WorktreeResult{Path: work, BranchName: "someone/elses", Kept: repocache.KeptLocalWork})
+	if rb.isPinned() {
+		t.Fatal("a kept foreign branch must not pin the broker")
 	}
-	d.startRunBroker(task, req, &repocache.WorktreeResult{Path: work, BranchName: "agent/x/t1", Kept: repocache.KeptTaskBranch})
-	if _, err := os.Stat(rb.Socket); err != nil {
-		t.Fatalf("broker must listen after the checkout: %v", err)
+	_ = d.startRunBroker(context.Background(), task, req, &repocache.WorktreeResult{Path: work, BranchName: "agent/x/t1", Kept: repocache.KeptTaskBranch})
+	if !rb.isPinned() {
+		t.Fatal("broker must be pinned after an owned checkout")
 	}
-	d.startRunBroker(activeRepoCheckoutTask{TaskID: "t1"}, req, &repocache.WorktreeResult{Path: work, BranchName: "agent/x/t1"}) // no broker: no-op
+	// A later owned checkout on a second valid repo must not replace the first pin.
+	req2 := repoCheckoutRequest{URL: "https://github.com/o/other.git", WorkspaceID: "w", TaskID: "t1"}
+	_ = d.startRunBroker(context.Background(), task, req2, &repocache.WorktreeResult{Path: work, BranchName: "agent/x/t1", Kept: repocache.KeptTaskBranch})
+	hc := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", rb.Socket)
+	}}}
+	resp, err := hc.Get("http://broker/pin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var got broker.Pin
+	if derr := json.NewDecoder(resp.Body).Decode(&got); derr != nil || got.Repo != "42" {
+		t.Fatalf("pin after later checkout = (%+v, status=%d, err=%v), want repo 42 preserved", got, resp.StatusCode, derr)
+	}
+	_ = d.startRunBroker(context.Background(), activeRepoCheckoutTask{TaskID: "t1"}, req, &repocache.WorktreeResult{Path: work, BranchName: "agent/x/t1"}) // no broker: no-op
 }
 
 type countingAuthority struct{ n atomic.Int32 }
@@ -243,12 +368,12 @@ func (a *countingAuthority) Authorize(context.Context, string, string) (string, 
 func (a *countingAuthority) Complete(context.Context, string, string) error { return nil }
 
 // A fence before the first checkout, for instance a downgrade whose server
-// fence failed, must still bind the broker the checkout creates later: the
-// restriction is a fact about the run, not about a broker that existed then.
+// fence failed, must still bind the broker the checkout pins later: the
+// restriction is a fact about the run, not about a checkout that existed then.
 func TestRunBrokerFenceBeforeFirstCheckoutBindsTheLaterBroker(t *testing.T) {
 	gh := gatesuite.NewGitHub(t, gatesuite.GitHubOptions{Repos: map[string]int64{"o/r": 42}})
 	brokerFakeTools(t)
-	rb, err := applyRunBroker(sandbox.ModeOn, true, brokerTestConfig(t, gh), map[string]string{}, quietLog())
+	rb, err := applyRunBroker(sandbox.ModeOn, true, brokerTestConfig(t, gh), nil, Task{ID: "t1"}, "", map[string]string{}, quietLog())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -96,7 +96,7 @@ func (b *qwenBackend) Execute(ctx context.Context, prompt string, opts ExecOptio
 	var mcpConfigPath string
 	var mcpFileCleanup func()
 	if hasManagedMcpConfig(opts.McpConfig) {
-		path, err := writeMcpConfigToTemp(opts.McpConfig)
+		path, err := writeMcpConfigToTemp(opts.McpConfig, b.cfg.Env["TMPDIR"])
 		if err != nil {
 			cancel()
 			return nil, fmt.Errorf("write qwen mcp_config: %w", err)
@@ -118,7 +118,7 @@ func (b *qwenBackend) Execute(ctx context.Context, prompt string, opts ExecOptio
 	if opts.Cwd != "" {
 		cmd.Dir = opts.Cwd
 	}
-	cmd.Env = buildEnv(b.cfg.Env)
+	cmd.Env = buildEnvForConfig(b.cfg, b.cfg.Env)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

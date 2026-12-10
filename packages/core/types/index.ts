@@ -37,6 +37,7 @@ export type {
   AgentStatus,
   AgentRuntimeMode,
   AgentVisibility,
+  AgentToolDetailsVisibility,
   AgentPermissionMode,
   AgentInvocationTarget,
   AgentInvocationTargetInput,
@@ -52,6 +53,7 @@ export type {
   ContextReceiptLoad,
   ContextReceiptSource,
   TaskContextReceiptResponse,
+  TaskTranscriptPurge,
   TaskAttribution,
   AttributionUser,
   TaskCancellationActor,
@@ -143,6 +145,13 @@ export type {
 export { RUNTIME_PROFILE_PROTOCOL_FAMILIES, RUNTIME_PROFILE_RUNTIME_TYPES } from "./agent";
 export type { Workspace, WorkspaceRepo, WorkspaceMcpServer, WorkspaceExportPrivacy, Member, MemberRole, User, MemberWithUser, Invitation, ShareLink, ShareLinkInfo } from "./workspace";
 export type {
+  AccountDeletionWorkspace,
+  AccountDeletionBlockerKind,
+  AccountDeletionBlocker,
+  AccountDeletionPreflight,
+  AccountDeletionErrorCode,
+} from "./account-deletion";
+export type {
   PluginInstallation,
   PluginConfigField,
   PluginConfigFieldType,
@@ -180,7 +189,7 @@ export type {
   OthersIssuesValue,
   UpdateNotificationChannelRequest,
 } from "./notification-preference";
-export type { DecisionArtifact, DecisionArtifactDiff, DecisionArtifactHunk, DecisionArtifactSignature, DecisionConfigChange, DecisionConfigDiffHunk, DecisionCard, DecisionBatchItem, DecisionCoveredCard, DecisionCommentFields, DecisionCommentKind, DecisionState, DecisionRequestCard, DecisionRequestOption, OpenDecisionRequest } from "./decision";
+export type { DecisionArtifact, DecisionArtifactDiff, DecisionArtifactHunk, DecisionArtifactSignature, DecisionConfigChange, DecisionConfigDiffHunk, DecisionCard, DecisionBatchItem, DecisionCoveredCard, DecisionCommentFields, DecisionCommentKind, DecisionState, DecisionRequestCard, DecisionRequestOption, OpenDecisionRequest, OpenDecisionScope, OpenDecisionCounts, ArchiveStaleScope, ArchiveStaleResult } from "./decision";
 export type { Comment, CommentThreadRelation, CommentType, CommentAuthorType, CommentSupersedeLink, CommentSupplementReceipt, CommentSupplementStatus, CommentTriggerPreview, CommentTriggerPreviewAgent, CommentTriggerSource, CommentTriggerOutcome, CommentTriggerStatus, Reaction } from "./comment";
 export type { Label, LabelResourceType, CreateLabelRequest, UpdateLabelRequest, ListLabelsResponse, IssueLabelsResponse, ResourceLabelsResponse } from "./label";
 export type { IssueProperty, IssuePropertyType, ScalarIssuePropertyType, ListIssuePropertyType, IssuePropertyOption, IssuePropertyConfig, IssuePropertyValue, IssuePropertyValues, CreatePropertyRequest, UpdatePropertyRequest, ListPropertiesResponse, IssuePropertiesResponse, IssuePropertyActorKind, IssuePropertyActorRef, PropertyFilterOp, PropertyOperatorFilter, PropertyFilterValue } from "./property";
@@ -483,6 +492,7 @@ export type {
   WorkspacePlanLimits,
   WorkspaceAutopilotAddonSummary,
   WorkspaceAutopilotAddonPrice,
+  WorkspaceLaunchDiscount,
   CreateWorkspaceAutopilotAddonCheckoutRequest,
   CreateWorkspaceAutopilotAddonCheckoutResponse,
   WorkspaceAutopilotAddonCheckoutStatus,
@@ -507,6 +517,7 @@ export type {
   WorkspaceFeatures,
   WorkspaceFeatureLimits,
   MemberLimit,
+  GuestLimit,
   StorageUsage,
   AppCallUsage,
   AppCallMemberUsage,

@@ -2,7 +2,7 @@ import type { RunBudgetState } from "./schema";
 
 export type RunBudgetTone = "ok" | "warn" | "danger";
 
-const TONE: Record<RunBudgetState, RunBudgetTone> = { ok: "ok", near: "warn", at_limit: "danger", over: "danger" };
+const TONE: Record<RunBudgetState, RunBudgetTone> = { ok: "ok", near: "warn", at_limit: "danger", over: "danger", warn: "warn" };
 
 /** One colour decision for the meter and the chip. A missing state reads as ok. */
 export function runBudgetTone(state: RunBudgetState | null): RunBudgetTone {

@@ -103,6 +103,29 @@ func ResolveModelProvider(model string) (provider string, ok bool) {
 	return provider, ok
 }
 
+// ResolveBreakerProvider returns the circuit-breaker key for a model. Standard
+// models resolve to their vendor ("openai", "anthropic", "google"), while
+// custom-routed Hermes endpoints (`custom:<endpoint>:<model>`) isolate to
+// `custom:<endpoint>` so an outage on one endpoint does not starve another.
+// Unknown models still return ok=false.
+func ResolveBreakerProvider(model string) (provider string, ok bool) {
+	vendor, ok := ResolveModelProvider(model)
+	if !ok {
+		return "", false
+	}
+	trimmed := strings.ToLower(strings.TrimSpace(model))
+	if strings.HasPrefix(trimmed, "custom:") {
+		afterCustom := trimmed[len("custom:"):]
+		if loc := routingPrefixRe.FindStringIndex(afterCustom); loc != nil {
+			endpoint := strings.TrimRight(afterCustom[:loc[1]], "/:")
+			if endpoint != "" {
+				return "custom:" + endpoint, true
+			}
+		}
+	}
+	return vendor, true
+}
+
 // ProviderHold is one workspace-level policy refusal on a model provider —
 // e.g. "stop routing to OpenAI-based agents" — read from
 // workspace.settings.provider_holds.

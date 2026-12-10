@@ -10,8 +10,10 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/issueworkflow"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/testutil"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 func setAgentCommentWakePolicyForTest(t *testing.T, enabled bool) {
@@ -378,4 +380,231 @@ func TestConcurrentCommentTriggersStartAtMostOneRun(t *testing.T) {
 	if taskCount != 1 {
 		t.Fatalf("target run count = %d, want exactly one", taskCount)
 	}
+}
+
+func TestComputeCommentAgentTriggersMemberAssignedReviewAndNeedDecisionFallback(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("database not available")
+	}
+	setAgentCommentWakePolicyForTest(t, true)
+	ctx := context.Background()
+
+	newMemberAssignedIssue := func(t *testing.T, status string) (string, string, string) {
+		t.Helper()
+		agentA := createHandlerTestAgent(t, "Review Fallback A", nil)
+		agentB := createHandlerTestAgent(t, "Review Fallback B", nil)
+		issueID := createCommentTriggerPreviewIssue(t, "member-assigned "+status, "member", testUserID)
+		dbfx.Exec(t, `UPDATE issue SET status = $2 WHERE id = $1`, issueID, status)
+		t.Cleanup(func() {
+			testPool.Exec(context.Background(), `DELETE FROM issue_wakeup WHERE issue_id = $1`, issueID)
+			testPool.Exec(context.Background(), `DELETE FROM issue_step_assignee WHERE issue_id = $1`, issueID)
+			testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE issue_id = $1`, issueID)
+			testPool.Exec(context.Background(), `DELETE FROM comment WHERE issue_id = $1`, issueID)
+		})
+		return issueID, agentA, agentB
+	}
+
+	loadIssue := func(t *testing.T, issueID string) db.Issue {
+		t.Helper()
+		issue, err := testHandler.Queries.GetIssue(ctx, parseUUID(issueID))
+		if err != nil {
+			t.Fatalf("load issue %s: %v", issueID, err)
+		}
+		return issue
+	}
+
+	for _, status := range []string{"in_review", "need_decision"} {
+		t.Run(status+" routes untagged top-level member comment to last non-system agent speaker", func(t *testing.T) {
+			issueID, agentA, agentB := newMemberAssignedIssue(t, status)
+			dbfx.Comment(t, issueID, "author update", testutil.Cols{"author_type": "agent", "author_id": agentA})
+			dbfx.Comment(t, issueID, "review PASS and next action", testutil.Cols{"author_type": "agent", "author_id": agentB})
+			dbfx.Comment(t, issueID, "status moved", testutil.Cols{"author_type": "system", "author_id": testUserID, "type": "status_change"})
+
+			issue := loadIssue(t, issueID)
+			triggers, _ := testHandler.computeCommentAgentTriggers(ctx, issue, "rollout done, exit 0", nil, "member", testUserID, commentTriggerComputeOptions{OriginatorUserID: testUserID})
+			if len(triggers) != 1 || uuidToString(triggers[0].Agent.ID) != agentB {
+				t.Fatalf("status=%s triggers = %+v, want only last non-system speaker %s", status, triggers, agentB)
+			}
+
+			postCommentForTriggerPolicyTest(t, issueID, "rollout done, exit 0")
+			var taskCount int
+			if err := testPool.QueryRow(ctx, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued'`, issueID, agentB).Scan(&taskCount); err != nil {
+				t.Fatalf("count queued tasks: %v", err)
+			}
+			if taskCount != 1 {
+				t.Fatalf("status=%s queued runs for last speaker %s = %d, want 1", status, agentB, taskCount)
+			}
+		})
+	}
+
+	t.Run("skips archived or deleted agent speaker and recompute ignores later speakers", func(t *testing.T) {
+		issueID, agentA, agentB := newMemberAssignedIssue(t, "in_review")
+		dbfx.Comment(t, issueID, "earlier live speaker", testutil.Cols{"author_type": "agent", "author_id": agentA})
+		memberCommentID := dbfx.Comment(t, issueID, "member reply", testutil.Cols{"author_type": "member", "author_id": testUserID})
+		laterCommentID := dbfx.Comment(t, issueID, "later speaker", testutil.Cols{"author_type": "agent", "author_id": agentB})
+
+		issue := loadIssue(t, issueID)
+		recomputed, _ := testHandler.computeCommentAgentTriggers(ctx, issue, "member reply", nil, "member", testUserID, commentTriggerComputeOptions{
+			ExcludeTriggerCommentID: parseUUID(memberCommentID),
+			OriginatorUserID:        testUserID,
+		})
+		if len(recomputed) != 1 || uuidToString(recomputed[0].Agent.ID) != agentA {
+			t.Fatalf("recomputed triggers = %+v, want earlier speaker %s", recomputed, agentA)
+		}
+
+		dbfx.Exec(t, `UPDATE comment SET deleted_at = now() WHERE id = $1`, laterCommentID)
+		dbfx.Comment(t, issueID, "archived speaker", testutil.Cols{"author_type": "agent", "author_id": agentB})
+		dbfx.Exec(t, `UPDATE agent SET archived_at = now() WHERE id = $1`, agentB)
+
+		triggers, _ := testHandler.computeCommentAgentTriggers(ctx, issue, "output pasted", nil, "member", testUserID, commentTriggerComputeOptions{OriginatorUserID: testUserID})
+		if len(triggers) != 1 || uuidToString(triggers[0].Agent.ID) != agentA {
+			t.Fatalf("triggers after delete/archive = %+v, want live speaker %s", triggers, agentA)
+		}
+	})
+
+	t.Run("falls back to outgoing author then recent non-system task when no prior agent comment exists", func(t *testing.T) {
+		issueID, agentA, agentB := newMemberAssignedIssue(t, "in_review")
+		dbfx.Exec(t, `
+			INSERT INTO issue_step_assignee (issue_id, status_key, workspace_id, assignee_type, assignee_id, set_by_type)
+			VALUES ($1, $2, $3, 'agent', $4, 'system')
+		`, issueID, issueworkflow.AuthorStepKey, testWorkspaceID, agentA)
+
+		issue := loadIssue(t, issueID)
+		triggers, _ := testHandler.computeCommentAgentTriggers(ctx, issue, "host command finished", nil, "member", testUserID, commentTriggerComputeOptions{OriginatorUserID: testUserID})
+		if len(triggers) != 1 || uuidToString(triggers[0].Agent.ID) != agentA {
+			t.Fatalf("sticky author fallback triggers = %+v, want %s", triggers, agentA)
+		}
+
+		// Without sticky author, fall back to the newest non-system task actor (skipping budget_recovery).
+		dbfx.Exec(t, `DELETE FROM issue_step_assignee WHERE issue_id = $1`, issueID)
+		createHandlerTestTaskForAgentOnIssue(t, agentA, issueID)
+		recoveryTaskID := createHandlerTestTaskForAgentOnIssue(t, agentB, issueID)
+		dbfx.Exec(t, `UPDATE agent_task_queue SET task_kind = 'budget_recovery' WHERE id = $1`, recoveryTaskID)
+
+		triggers, _ = testHandler.computeCommentAgentTriggers(ctx, issue, "host command finished", nil, "member", testUserID, commentTriggerComputeOptions{OriginatorUserID: testUserID})
+		if len(triggers) != 1 || uuidToString(triggers[0].Agent.ID) != agentA {
+			t.Fatalf("recent task actor fallback triggers = %+v, want %s", triggers, agentA)
+		}
+	})
+
+	t.Run("falls back to workflow approved or need_decision handler when no prior agent activity exists", func(t *testing.T) {
+		issueID, agentA, agentB := newMemberAssignedIssue(t, "in_review")
+		stepsJSON, err := json.Marshal([]map[string]any{
+			{"status_key": "todo", "handler": map[string]any{"type": "none"}},
+			{"status_key": "in_review", "handler": map[string]any{"type": "member", "id": testUserID}},
+			{"status_key": "approved", "handler": map[string]any{"type": "agent", "id": agentA}},
+			{"status_key": "need_decision", "handler": map[string]any{"type": "agent", "id": agentB}},
+			{"status_key": "done", "handler": map[string]any{"type": "none"}},
+			{"status_key": "cancelled", "handler": map[string]any{"type": "none"}},
+		})
+		if err != nil {
+			t.Fatalf("marshal steps: %v", err)
+		}
+		workflowID := dbfx.Insert(t, "issue_workflow", testutil.Cols{
+			"workspace_id":       testWorkspaceID,
+			"name":               "Review Fallback " + workflowTestSuffix(),
+			"description":        "",
+			"initial_status_key": "todo",
+			"steps":              string(stepsJSON),
+			"owner_id":           testUserID,
+		})
+		dbfx.Exec(t, `UPDATE issue SET workflow_id = $2 WHERE id = $1`, issueID, workflowID)
+
+		issue := loadIssue(t, issueID)
+		triggers, _ := testHandler.computeCommentAgentTriggers(ctx, issue, "please continue", nil, "member", testUserID, commentTriggerComputeOptions{OriginatorUserID: testUserID})
+		if len(triggers) != 1 || uuidToString(triggers[0].Agent.ID) != agentA {
+			t.Fatalf("in_review workflow approved handler triggers = %+v, want %s", triggers, agentA)
+		}
+
+		dbfx.Exec(t, `UPDATE issue SET status = 'need_decision' WHERE id = $1`, issueID)
+		issue = loadIssue(t, issueID)
+		triggers, _ = testHandler.computeCommentAgentTriggers(ctx, issue, "answer here", nil, "member", testUserID, commentTriggerComputeOptions{OriginatorUserID: testUserID})
+		if len(triggers) != 1 || uuidToString(triggers[0].Agent.ID) != agentB {
+			t.Fatalf("need_decision workflow handler triggers = %+v, want %s", triggers, agentB)
+		}
+	})
+
+	t.Run("suppressed when an enabled unbound member comment.created wakeup matches", func(t *testing.T) {
+		issueID, _, agentB := newMemberAssignedIssue(t, "in_review")
+		dbfx.Comment(t, issueID, "review PASS", testutil.Cols{"author_type": "agent", "author_id": agentB})
+		issue := loadIssue(t, issueID)
+
+		// Matching enabled unbound member comment.created wakeup suppresses fallback.
+		wakeupID := dbfx.Insert(t, "issue_wakeup", testutil.Cols{
+			"id":                testutil.Raw("gen_random_uuid()"),
+			"workspace_id":      testWorkspaceID,
+			"issue_id":          issueID,
+			"agent_id":          agentB,
+			"created_by":        testUserID,
+			"instruction":       "watch human reply",
+			"kind":              "event",
+			"mode":              "continuous",
+			"event_types":       testutil.Raw(`ARRAY['comment.created']`),
+			"filter_actor_type": "member",
+			"filter_actor_id":   testUserID,
+			"enabled":           true,
+		})
+		triggers, _ := testHandler.computeCommentAgentTriggers(ctx, issue, "output pasted", nil, "member", testUserID, commentTriggerComputeOptions{OriginatorUserID: testUserID})
+		if len(triggers) != 0 {
+			t.Fatalf("matching member wakeup triggers = %+v, want none", triggers)
+		}
+
+		// Decision-bound wakeups only fire on decision answers (migration 99975),
+		// so they do not match plain untagged top-level member comments.
+		dbfx.Exec(t, `UPDATE issue_wakeup SET decision_request_id = gen_random_uuid() WHERE id = $1`, wakeupID)
+		triggers, _ = testHandler.computeCommentAgentTriggers(ctx, issue, "output pasted", nil, "member", testUserID, commentTriggerComputeOptions{OriginatorUserID: testUserID})
+		if len(triggers) != 1 || uuidToString(triggers[0].Agent.ID) != agentB {
+			t.Fatalf("decision-bound wakeup triggers = %+v, want fallback to %s", triggers, agentB)
+		}
+
+		// Disabled or expired unbound wakeups also do not suppress fallback.
+		dbfx.Exec(t, `UPDATE issue_wakeup SET decision_request_id = NULL, enabled = false WHERE id = $1`, wakeupID)
+		triggers, _ = testHandler.computeCommentAgentTriggers(ctx, issue, "output pasted", nil, "member", testUserID, commentTriggerComputeOptions{OriginatorUserID: testUserID})
+		if len(triggers) != 1 || uuidToString(triggers[0].Agent.ID) != agentB {
+			t.Fatalf("disabled wakeup triggers = %+v, want fallback to %s", triggers, agentB)
+		}
+
+		dbfx.Exec(t, `UPDATE issue_wakeup SET enabled = true, expires_at = now() - interval '1 minute' WHERE id = $1`, wakeupID)
+		triggers, _ = testHandler.computeCommentAgentTriggers(ctx, issue, "output pasted", nil, "member", testUserID, commentTriggerComputeOptions{OriginatorUserID: testUserID})
+		if len(triggers) != 1 || uuidToString(triggers[0].Agent.ID) != agentB {
+			t.Fatalf("expired wakeup triggers = %+v, want fallback to %s", triggers, agentB)
+		}
+	})
+
+	t.Run("negative controls stay silent", func(t *testing.T) {
+		issueID, _, agentB := newMemberAssignedIssue(t, "in_review")
+		dbfx.Comment(t, issueID, "review PASS", testutil.Cols{"author_type": "agent", "author_id": agentB})
+		memberRootID := dbfx.Comment(t, issueID, "member note", testutil.Cols{"author_type": "member", "author_id": testUserID})
+		memberRoot, err := testHandler.Queries.GetComment(ctx, parseUUID(memberRootID))
+		if err != nil {
+			t.Fatalf("load member root comment: %v", err)
+		}
+		issue := loadIssue(t, issueID)
+
+		for _, content := range []string{
+			"/note keeping this private",
+			"[@Human](mention://member/" + testUserID + ") FYI",
+			"[@all](mention://all/all) FYI",
+		} {
+			triggers, _ := testHandler.computeCommentAgentTriggers(ctx, issue, content, nil, "member", testUserID, commentTriggerComputeOptions{OriginatorUserID: testUserID})
+			if len(triggers) != 0 {
+				t.Fatalf("content=%q triggers = %+v, want none", content, triggers)
+			}
+		}
+
+		// Plain reply under a member-authored root must remain silent.
+		replyTriggers, _ := testHandler.computeCommentAgentTriggers(ctx, issue, "member reply", &memberRoot, "member", testUserID, commentTriggerComputeOptions{OriginatorUserID: testUserID})
+		if len(replyTriggers) != 0 {
+			t.Fatalf("member-to-member reply triggers = %+v, want none", replyTriggers)
+		}
+
+		for _, status := range []string{"done", "cancelled", "backlog", "todo", "in_progress", "blocked"} {
+			dbfx.Exec(t, `UPDATE issue SET status = $2 WHERE id = $1`, issueID, status)
+			issue = loadIssue(t, issueID)
+			triggers, _ := testHandler.computeCommentAgentTriggers(ctx, issue, "plain comment", nil, "member", testUserID, commentTriggerComputeOptions{OriginatorUserID: testUserID})
+			if len(triggers) != 0 {
+				t.Fatalf("status=%s triggers = %+v, want none", status, triggers)
+			}
+		}
+	})
 }

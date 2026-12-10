@@ -133,8 +133,8 @@ func TestReportTaskMessagesKeepsGenuineAToBToATransitions(t *testing.T) {
 	back := incidentInput("evt-2", "return")
 	back["source_model"], back["target_model"] = "claude-opus-4-8", "claude-opus-5-5"
 	f.report(t, modelChangeEvent(1, "m1", base, incidentInput("evt-1", "attempt")))
-	f.report(t, modelChangeEvent(2, "m2", base.Add(time.Minute), back))
-	f.report(t, modelChangeEvent(3, "m3", base.Add(2*time.Minute), incidentInput("evt-3", "attempt")))
+	f.report(t, modelChangeEvent(2, "m2", base.Add(30*time.Second), back))
+	f.report(t, modelChangeEvent(3, "m3", base.Add(time.Minute), incidentInput("evt-3", "attempt")))
 
 	got := f.wantModelNotices(t, 3)
 	if got[1].content != "Runtime returned to Opus 5.5 from Opus 4.8. Scope: session." {

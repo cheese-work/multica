@@ -479,6 +479,44 @@ func TestCodexTaskShellEnvInheritsRealHome(t *testing.T) {
 	}
 }
 
+func TestCodexShellEnvForLaunchSandboxOnIncludesProxyVars(t *testing.T) {
+	t.Parallel()
+
+	codexHome := t.TempDir()
+	agentEnv := map[string]string{
+		"CODEX_HOME":         codexHome,
+		"MULTICA_TOKEN":      "mat_task",
+		"MULTICA_SERVER_URL": "https://server.tailnet.example:19443",
+	}
+	codexEnv := codexShellEnvForLaunch("codex", sandbox.ModeOn, agentEnv, false)
+	if err := configureCodexTaskShellEnvironment("codex", codexHome, nil, codexEnv, nil, slog.Default()); err != nil {
+		t.Fatalf("configureCodexTaskShellEnvironment: %v", err)
+	}
+	// agentEnv itself must stay clean so sandbox.Spec.environ owns actual proxy values.
+	for _, k := range []string{"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"} {
+		if _, ok := agentEnv[k]; ok {
+			t.Errorf("agentEnv unexpectedly mutated with %s", k)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(codexHome, "config.toml"))
+	if err != nil {
+		t.Fatalf("read config.toml: %v", err)
+	}
+	var parsed struct {
+		ShellEnvironmentPolicy struct {
+			IncludeOnly []string `toml:"include_only"`
+		} `toml:"shell_environment_policy"`
+	}
+	if err := toml.Unmarshal(data, &parsed); err != nil {
+		t.Fatalf("parse config.toml: %v\n%s", err, data)
+	}
+	for _, want := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"} {
+		if !slices.Contains(parsed.ShellEnvironmentPolicy.IncludeOnly, want) {
+			t.Errorf("include_only missing %q under sandbox=on, got %v", want, parsed.ShellEnvironmentPolicy.IncludeOnly)
+		}
+	}
+}
+
 func TestCodexShellAuthorizedCustomEnvNamesUsesDaemonBlocklist(t *testing.T) {
 	t.Parallel()
 
@@ -605,7 +643,7 @@ func TestTaskMulticaEnvironmentIncludesPrivateConfigRoot(t *testing.T) {
 func TestTaskMulticaEnvironmentDoopTaskAssertion(t *testing.T) {
 	t.Parallel()
 
-	const assertion = "mta1.cA.c2ln"
+	const assertion = "dta1.cA.c2ln"
 	var task Task
 	if err := json.Unmarshal([]byte(`{"id":"task-test","agent_id":"agent-test","workspace_id":"workspace-test","doop_task_assertion":"`+assertion+`"}`), &task); err != nil {
 		t.Fatalf("decode claim: %v", err)
@@ -637,7 +675,7 @@ func TestHermesTaskEnvPassthroughCoversTaskEnvironment(t *testing.T) {
 		}
 		seen[name] = true
 	}
-	env := taskMulticaEnvironment(Task{ID: "task-test", AgentID: "agent-test", WorkspaceID: "workspace-test", QuickCreatePrompt: "create work", DoopTaskAssertion: "mta1.cA.c2ln"},
+	env := taskMulticaEnvironment(Task{ID: "task-test", AgentID: "agent-test", WorkspaceID: "workspace-test", QuickCreatePrompt: "create work", DoopTaskAssertion: "dta1.cA.c2ln"},
 		"hermes", "agent-name", "mat_fixture", "/task/config", "/task/workspaces", "https://task.example", 19514, 3, "/task/tmp")
 	for name := range env {
 		if strings.HasPrefix(name, "MULTICA_") && !seen[name] {
@@ -1271,7 +1309,7 @@ func TestBuildPromptCommentTriggered(t *testing.T) {
 	for _, want := range []string{
 		issueID,
 		commentContent,
-		"Focus on THIS comment",
+		"Focus on the comment below",
 		commentID,
 		"multica issue comment add " + issueID + " --parent " + commentID,
 		"do NOT reuse --parent values from previous turns",
@@ -2230,7 +2268,7 @@ func TestGateClaudeResumeAcrossLocalWorktrees(t *testing.T) {
 				work = prior
 			}
 			if tt.transcript {
-				projectDir := filepath.Join(configDir, "projects", encodeClaudeCwd(prior))
+				projectDir := filepath.Join(configDir, "projects", encodeTranscriptCwd(prior))
 				if err := os.MkdirAll(projectDir, 0o755); err != nil {
 					t.Fatal(err)
 				}
@@ -2242,7 +2280,7 @@ func TestGateClaudeResumeAcrossLocalWorktrees(t *testing.T) {
 			taskCtx := execenv.TaskContextForEnv{AgentID: "agent-1", PriorSessionResumed: true}
 			env := &execenv.Environment{WorkDir: work, LocalWorktree: &execenv.LocalWorktree{Continued: tt.continued}}
 
-			ready := migrateClaudeWorktreeTranscript(env, task.PriorSessionID, env.WorkDir, task.PriorWorkDir, map[string]string{"CLAUDE_CONFIG_DIR": configDir}, slog.Default())
+			ready := migrateWorktreeTranscript(testTranscriptStore("claude", map[string]string{"CLAUDE_CONFIG_DIR": configDir}, nil), env, task.PriorSessionID, env.WorkDir, task.PriorWorkDir, slog.Default())
 			reachable := gateResumeToReachableSession(&task, &taskCtx, "claude", env.WorkDir, true, false, false, ready, slog.Default())
 
 			if reachable != tt.wantResume {
@@ -2258,15 +2296,15 @@ func TestGateClaudeResumeAcrossLocalWorktrees(t *testing.T) {
 	}
 }
 
-func TestEncodeClaudeCwd(t *testing.T) {
+func TestEncodeTranscriptCwd(t *testing.T) {
 	for _, tt := range []struct{ in, want string }{
 		{"/home/user/repo", "-home-user-repo"},
 		{"/tmp/dir with space", "-tmp-dir-with-space"},
 		{"/a/b.c/d", "-a-b-c-d"},
 		{`C:\Users\dev`, "C--Users-dev"},
 	} {
-		if got := encodeClaudeCwd(tt.in); got != tt.want {
-			t.Fatalf("encodeClaudeCwd(%q) = %q, want %q", tt.in, got, tt.want)
+		if got := encodeTranscriptCwd(tt.in); got != tt.want {
+			t.Fatalf("encodeTranscriptCwd(%q) = %q, want %q", tt.in, got, tt.want)
 		}
 	}
 }
@@ -4248,6 +4286,28 @@ func TestExecuteAndDrain_ContextCancelled_ReportsCancelled(t *testing.T) {
 // idle watchdog is the only thing that ends this otherwise-forever-silent run.
 type idleWatchdogBackend struct {
 	emitOne bool // when true, emit one message before going silent; when false, never emit anything
+}
+
+type idleWatchdogUsageBackend struct{}
+
+func (idleWatchdogUsageBackend) Execute(_ context.Context, _ string, opts agent.ExecOptions) (*agent.Session, error) {
+	opts.OnUsage(map[string]agent.TokenUsage{"m": {InputTokens: 42}})
+	return &agent.Session{Messages: make(chan agent.Message), Result: make(chan agent.Result)}, nil
+}
+
+func TestExecuteAndDrain_IdleWatchdogRetainsAccumulatedUsage(t *testing.T) {
+	d := newTestDaemon(t)
+	d.cfg.AgentIdleWatchdog = 50 * time.Millisecond
+	var live atomic.Value
+	opts := agent.ExecOptions{OnUsage: func(usage map[string]agent.TokenUsage) { live.Store(taskUsageEntries("antigravity", usage)) }}
+	result, _, err := d.executeAndDrain(context.Background(), idleWatchdogUsageBackend{}, "p", opts, slog.Default(), "t-usage-idle", "", new(atomic.Int32))
+	if err != nil || result.Status != "idle_watchdog" {
+		t.Fatalf("result = %+v, error = %v", result, err)
+	}
+	got := terminalTaskUsage("antigravity", result, &live)
+	if len(got) != 1 || got[0].InputTokens != 42 {
+		t.Fatalf("terminal usage = %+v", got)
+	}
 }
 
 func (b idleWatchdogBackend) Execute(_ context.Context, _ string, _ agent.ExecOptions) (*agent.Session, error) {

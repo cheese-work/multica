@@ -2,10 +2,12 @@ package handler
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -25,6 +27,7 @@ func TestDecisionRequestCardsFollowStateAndPreserveAsk(test *testing.T) {
 					test.Fatal(err)
 				}
 				recordCommentID = uuidToString(result.Comment.ID)
+				dbfx.Exec(test, `UPDATE decision_answer SET effective_at = '2030-01-02T03:04:05Z' WHERE issue_comment_id = $1`, result.Comment.ID)
 				wantedState = "answered"
 			case "withdrawn":
 				if _, err := testHandler.withdrawDecisionRequestTx(fixture.request(), fixture.decision, "Superseded by the new scope."); err != nil {
@@ -83,6 +86,11 @@ func TestDecisionRequestCardsFollowStateAndPreserveAsk(test *testing.T) {
 				if state == "answered" {
 					if card["record_comment_id"] != recordCommentID {
 						test.Fatalf("answered card does not link its record comment: %v", card)
+					}
+					answer, ok := card["answer"].(map[string]any)
+					effectiveAt, err := time.Parse(time.RFC3339, fmt.Sprint(answer["effective_at"]))
+					if !ok || err != nil || !effectiveAt.Equal(time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)) {
+						test.Fatalf("answered card has incorrect effective time: %v", card)
 					}
 				} else if card["record_comment_id"] != nil {
 					test.Fatalf("unanswered card exposes a record comment: %v", card)

@@ -1,8 +1,8 @@
 -- name: InsertAskGuardEvent :one
 -- A conflict on the operation key returns no row; the caller reads the
 -- existing event with GetAskGuardEventByOperation.
-INSERT INTO ask_guard_event (id, workspace_id, issue_id, task_id, operation_kind, payload_sha256, mode, member_id, source_text, root_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE((SELECT root.id FROM ask_repair_root root WHERE root.repair_task_id = $4), $1))
+INSERT INTO ask_guard_event (id, workspace_id, issue_id, task_id, operation_kind, payload_sha256, mode, member_id, source_text, comment_id, root_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, sqlc.narg('comment_id'), COALESCE((SELECT root.id FROM ask_repair_root root WHERE root.repair_task_id = $4), $1))
 ON CONFLICT (task_id, operation_kind, payload_sha256, mode) DO NOTHING
 RETURNING *;
 
@@ -17,9 +17,10 @@ WHERE task_id = $1 AND operation_kind = $2 AND payload_sha256 = $3 AND mode = $4
 -- can be down for days. The NOT EXISTS makes a handled intent drop out; the
 -- batch limit bounds one pass.
 SELECT intent.id AS intent_id, intent.workspace_id, intent.issue_id, intent.task_id, target.human_user_id,
-       (workspace.settings->>'ask_guard_mode')::text AS mode
+       COALESCE(NULLIF(workspace.settings->'run_guards'->>'ask', ''), workspace.settings->>'ask_guard_mode')::text AS mode
 FROM decision_intent intent
-JOIN workspace ON workspace.id = intent.workspace_id AND workspace.settings->>'ask_guard_mode' IN ('warn', 'block')
+JOIN workspace ON workspace.id = intent.workspace_id
+  AND COALESCE(NULLIF(workspace.settings->'run_guards'->>'ask', ''), workspace.settings->>'ask_guard_mode') IN ('warn', 'block')
 JOIN decision_intent_target target ON target.decision_intent_id = intent.id AND target.consumed_at IS NULL
 JOIN agent_task_queue task ON task.id = intent.task_id AND task.status IN ('completed', 'failed', 'cancelled')
 JOIN issue ON issue.id = intent.issue_id AND issue.workspace_id = intent.workspace_id
@@ -82,13 +83,18 @@ UPDATE ask_guard_event SET cleared_at = clock_timestamp(), cleared_by_comment_id
 WHERE id = $1 AND cleared_at IS NULL;
 
 -- name: ServeAskGuardEventsForRequest :exec
--- CHE-8752: a run that asks a person on an issue has complied with the guard for
--- that person: its open events for the same person and issue are served. Events of
--- another run, person or issue stay open. No request id is recorded: one request
--- can answer several events, and the unique index on the clearing request is for
--- --recovers only.
+-- One request serves older events for its person and issue across runs.
 UPDATE ask_guard_event SET cleared_at = clock_timestamp()
-WHERE workspace_id = $1 AND issue_id = $2 AND task_id = $3 AND member_id = $4 AND cleared_at IS NULL;
+WHERE workspace_id = $1 AND issue_id = $2 AND member_id = $3
+  AND created_at <= sqlc.arg('requested_at') AND cleared_at IS NULL;
+
+-- name: ListMemberlessAskEventsForRequest :many
+-- Legacy comment events may identify a single person only in their source.
+SELECT id, COALESCE(source_text, '')::text AS source FROM ask_guard_event
+WHERE workspace_id = $1 AND issue_id = $2 AND member_id IS NULL
+  AND operation_kind IN ('comment', 'comment_ask', 'comment_edit')
+  AND created_at <= sqlc.arg('requested_at') AND cleared_at IS NULL
+ORDER BY id;
 
 -- name: GetEarlierRequestOfTaskForMember :one
 -- The first request the task opened to the person on the issue, other than the

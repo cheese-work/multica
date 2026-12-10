@@ -17,13 +17,13 @@ import (
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
-// CHE-6886: the property-definition readers on the decision-wait, park,
-// workflow-adoption, upstream-check and required-source paths never read
-// usage_count. ListIssueProperties computes it with one COUNT(*) over the
-// workspace's issues per definition, so a caller that does not need it must
-// not send it. A tracer on the pool sees every statement, including the ones
-// inside a transaction, so these tests do not depend on how a caller builds
-// its Queries.
+// CHE-6886: the property-definition readers on the workflow-adoption,
+// upstream-check and required-source paths never read usage_count.
+// ListIssueProperties computes it with one COUNT(*) over the workspace's
+// issues per definition, so a caller that does not need it must not send it.
+// Decision-wait guard passes no longer read issue_property at all (CHE-11156).
+// A tracer on the pool sees every statement, including the ones inside a
+// transaction, so these tests do not depend on how a caller builds its Queries.
 
 type sqlRecorder struct {
 	mu   sync.Mutex
@@ -75,21 +75,37 @@ func tracedHandler(t *testing.T) (*Handler, *sqlRecorder) {
 
 func TestDecisionWaitGuardPassSkipsUsageCount(t *testing.T) {
 	h, rec := tracedHandler(t)
-	property := dbfx.Insert(t, "issue_property", testutil.Cols{"workspace_id": testWorkspaceID, "name": "Readiness", "type": "select", "config": `{"options":[{"id":"gate","name":"gated-human"}]}`})
-	issue := dbfx.Issue(t, "gated human wait", testutil.Cols{"status": "todo"})
-	dbfx.Exec(t, `UPDATE issue SET properties = jsonb_build_object($1::text, 'gate'),
-		metadata = jsonb_build_object('decision_wait_started_at', to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')) WHERE id = $2`, property, issue)
+	if dbfx.Count(t, `SELECT count(*) FROM issue_status WHERE workspace_id = $1 AND key = 'need_decision'`, testWorkspaceID) == 0 {
+		dbfx.Insert(t, "issue_status", testutil.Cols{"workspace_id": testWorkspaceID, "key": "need_decision", "name": "Need Decision", "category": "started", "color": "#112233"})
+	}
+	issue := dbfx.Issue(t, "decision wait", testutil.Cols{"status": "need_decision"})
+	dbfx.Exec(t, `UPDATE issue SET metadata = jsonb_build_object('decision_wait_started_at', to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')) WHERE id = $1`, issue)
 
 	if err := h.checkDecisionWaits(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	rec.assertDefinitionReadsSkipUsageCount(t)
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	ran := false
+	for _, sql := range rec.sqls {
+		if strings.Contains(sql, "FROM issue") {
+			ran = true
+		}
+		if strings.Contains(sql, "FROM issue_property") {
+			t.Errorf("decision-wait guard still reads issue_property:\n%s", sql)
+		}
+		if strings.Contains(sql, "usage_count") {
+			t.Errorf("statement computes usage_count:\n%s", sql)
+		}
+	}
+	if !ran {
+		t.Fatal("no statement read issue; the path under test did not run")
+	}
 }
 
 func TestPropertyDefinitionReadersSkipUsageCount(t *testing.T) {
 	ctx := context.Background()
 	wsID := parseUUID(testWorkspaceID)
-	dbfx.Insert(t, "issue_property", testutil.Cols{"workspace_id": testWorkspaceID, "name": "Readiness", "type": "select", "config": `{"options":[{"id":"gate","name":"gated-human"}]}`})
 	setup := dbfx.Insert(t, "issue_property", testutil.Cols{"workspace_id": testWorkspaceID, "name": setupChangePropertyName, "type": "select", "config": `{"options":[{"id":"yes","name":"yes"}]}`})
 	upstream := dbfx.Insert(t, "issue_property", testutil.Cols{"workspace_id": testWorkspaceID, "name": upstreamCheckPropertyName, "type": "text"})
 	source := dbfx.Insert(t, "issue_property", testutil.Cols{"workspace_id": testWorkspaceID, "name": "Required source", "type": "url"})
@@ -98,10 +114,6 @@ func TestPropertyDefinitionReadersSkipUsageCount(t *testing.T) {
 		name string
 		run  func(t *testing.T, h *Handler) error
 	}{
-		{"gatedHumanReadiness", func(t *testing.T, h *Handler) error {
-			_, _, err := gatedHumanReadiness(ctx, h.Queries, db.Issue{WorkspaceID: wsID})
-			return err
-		}},
 		{"setupChangeValue", func(t *testing.T, h *Handler) error {
 			_, err := setupChangeValue(ctx, h.Queries, db.Issue{WorkspaceID: wsID, Properties: []byte(`{"` + setup + `":"yes"}`)})
 			return err

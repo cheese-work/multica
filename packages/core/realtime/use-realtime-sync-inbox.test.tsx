@@ -32,6 +32,31 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("coalesces a burst of new inbox items", async () => {
+  const qc = createQueryClient();
+  const listInbox = vi.fn(async () => []);
+  setApiInstance({ listInbox, getInboxUnreadSummary: async () => [] } as unknown as ApiClient);
+  const handlers: Record<string, (payload: unknown) => void> = {};
+  const ws = {
+    on: (event: string, handler: (payload: unknown) => void) => { handlers[event] = handler; return () => {}; },
+    onAny: () => () => {}, onReconnect: () => () => {},
+  } as unknown as WSClient;
+  const stores = { authStore: { getState: () => ({ user: { id: "u1" } }) } } as unknown as RealtimeSyncStores;
+  function Wrapper({ children }: { children: ReactNode }) {
+    return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
+  }
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const hook = renderHook(() => { useRealtimeSync(ws, stores); return useQuery(inboxListOptions("ws-1")); }, { wrapper: Wrapper });
+  await waitFor(() => expect(hook.result.current.isSuccess).toBe(true));
+  listInbox.mockClear();
+  act(() => {
+    for (let i = 0; i < 20; i++) handlers["inbox:new"]?.({ item: { id: `n${i}`, workspace_id: "ws-1", type: "new_comment" } });
+  });
+  await waitFor(() => expect(listInbox).toHaveBeenCalledTimes(1));
+  hook.unmount();
+  qc.clear();
+});
+
 it("refreshes an inactive Inbox after inbox:new then issue:updated (MUL-7286)", async () => {
   const qc = createQueryClient();
   const oldItem: InboxItem = {

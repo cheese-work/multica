@@ -1,5 +1,26 @@
 export type DecisionState = "pending" | "effective" | "disclaimed";
 
+/** active hides cards of paused/cancelled/completed projects and Readiness=parked issues. */
+export type OpenDecisionScope = "active" | "paused_parked" | "all";
+
+export interface OpenDecisionCounts {
+  active: number;
+  paused_parked: number;
+  total: number;
+}
+
+export type ArchiveStaleScope = "paused_parked" | "older_than_days";
+
+export interface ArchiveStaleResult {
+  scope: string;
+  count: number;
+  archived: number;
+  dry_run: boolean;
+  reason: string;
+  ids: string[];
+  failed_ids: string[];
+}
+
 export interface OpenDecisionRequest {
   id: string;
   issue_id: string;
@@ -159,6 +180,7 @@ export interface DecisionRequestAnswer {
   chosen_option_index?: number;
   option_label?: string;
   answered_at: string;
+  effective_at?: string | null;
 }
 
 export type DecisionCommentKind = "ask" | "quote" | "disclaim" | "delivery" | "cancel" | "veto";

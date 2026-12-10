@@ -71,8 +71,8 @@ func TestDecisionRequestParksTheIssue(test *testing.T) {
 	if result.ParkedActivity == nil {
 		test.Fatal("result does not report the park")
 	}
-	if status, readiness, from := fixture.state(test); status != "need_decision" || readiness != "gate" || from != "in_progress" {
-		test.Fatalf("status=%q readiness=%q parked_from=%q, want need_decision/gate/in_progress", status, readiness, from)
+	if status, readiness, from := fixture.state(test); status != "need_decision" || readiness != "ready" || from != "in_progress" {
+		test.Fatalf("status=%q readiness=%q parked_from=%q, want need_decision/ready/in_progress", status, readiness, from)
 	}
 	wantDecisionStatusRows(test, fixture.issueID, 1)
 }
@@ -139,8 +139,8 @@ func TestDecisionAnswerRestoresTheParkedIssue(test *testing.T) {
 		dbfx.QueryRow(test, `SELECT status, COALESCE(properties ->> $1, '') FROM issue WHERE id = $2`, readinessID, fixture.issueID).Scan(&status, &readiness)
 	}
 	read()
-	if status != "need_decision" || readiness != "gate" {
-		test.Fatalf("after the ask: status=%q readiness=%q, want need_decision/gate", status, readiness)
+	if status != "need_decision" || readiness != "" {
+		test.Fatalf("after the ask: status=%q readiness=%q, want need_decision and untouched Readiness", status, readiness)
 	}
 	if _, err := fixture.answerOnCard(decisionCardAnswerInput{Option: "Option A"}); err != nil {
 		test.Fatal(err)
@@ -400,5 +400,22 @@ func TestAgentStatusWriteAfterTheSystemUnparkIsNotLost(test *testing.T) {
 	agentUpdateIssue(test, fixture.issueID, fixture.agentID, fixture.taskID, map[string]any{"status": "in_review"}).Want(http.StatusOK)
 	if status := fixture.status(test); status != "in_review" {
 		test.Fatalf("after the agent's write: status = %q, want in_review", status)
+	}
+}
+
+func TestDecisionCancellationDrainsLegacyReadinessParkRow(test *testing.T) {
+	fixture := newParkFixture(test)
+	if _, err := testHandler.createDecisionRequest(fixture.request(), fixture.issue, fixture.input()); err != nil {
+		test.Fatal(err)
+	}
+	dbfx.Exec(test, `UPDATE issue SET properties = jsonb_build_object($1::text, 'gate') WHERE id = $2`, fixture.readinessID, fixture.issueID)
+	dbfx.Exec(test, `UPDATE issue_decision_park SET readiness_id = $1, prior_readiness = '"ready"'::jsonb, set_value = '"gate"'::jsonb WHERE issue_id = $2`, fixture.readinessID, fixture.issueID)
+	dbfx.Exec(test, `UPDATE decision_request SET status = 'cancelled', cancel_reason = 'lane_archived' WHERE issue_id = $1`, fixture.issueID)
+	parked, _ := testHandler.Queries.GetIssue(context.Background(), parseUUID(fixture.issueID))
+	if err := testHandler.checkDecisionWait(context.Background(), parked); err != nil {
+		test.Fatal(err)
+	}
+	if status, readiness, from := fixture.state(test); status != "in_progress" || readiness != "ready" || from != "" {
+		test.Fatalf("status=%q readiness=%q parked_from=%q, want in_progress/ready and no record", status, readiness, from)
 	}
 }

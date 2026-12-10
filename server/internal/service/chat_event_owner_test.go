@@ -26,12 +26,12 @@ func TestPublishChatCompactingCarriesSessionOwner(t *testing.T) {
 	}
 }
 
-func TestChatWakeupMessageCarriesSessionOwner(t *testing.T) {
+func TestChatWakeupChangedEventCarriesSessionOwner(t *testing.T) {
 	f := newChatWakeupFixture(t)
 	var got []events.Event
-	f.svc.Tasks.Bus.Subscribe(protocol.EventChatMessage, func(e events.Event) { got = append(got, e) })
 	f.at(time.Now().Add(-time.Hour))
 	f.create(t, ChatWakeupInput{AfterSeconds: 60, Instruction: "refresh readiness"})
+	f.svc.Tasks.Bus.Subscribe(protocol.EventChatWakeupChanged, func(e events.Event) { got = append(got, e) })
 	f.at(time.Now())
 
 	if err := f.svc.Tick(context.Background()); err != nil {
@@ -39,6 +39,6 @@ func TestChatWakeupMessageCarriesSessionOwner(t *testing.T) {
 	}
 
 	if len(got) != 1 || got[0].ChatSessionOwnerID != f.fx.UserID {
-		t.Fatalf("wakeup message owner = %+v, want %s", got, f.fx.UserID)
+		t.Fatalf("wakeup changed event owner = %+v, want %s", got, f.fx.UserID)
 	}
 }

@@ -77,7 +77,7 @@ func classifyEpisodeRequest(request db.DecisionRequest, live, actionExpired map[
 			if request.WithdrawnByTaskID.Valid {
 				return terminalRow{6, "agent_withdrawn"}
 			}
-		case "issue_closed", "agent_archived", "agent_unavailable":
+		case "issue_closed", "agent_archived", "agent_unavailable", "stale_archived":
 			return terminalRow{5, "system_cancelled"}
 		}
 	}
@@ -585,6 +585,7 @@ func ackEpisodeItems(ctx context.Context, queries *db.Queries, snapshot decision
 // deliverDecisionEpisode is one attempt of design §4.4.2. restart is true when
 // the snapshot is stale.
 func (handler *Handler) deliverDecisionEpisode(ctx context.Context, snapshot decisionWakeSnapshot) (bool, error) {
+	ctx = withIntakeHoldWarningScope(ctx)
 	if reason := systemCloseReason(snapshot); reason != "" {
 		return handler.closeDecisionEpisode(ctx, snapshot, reason)
 	}

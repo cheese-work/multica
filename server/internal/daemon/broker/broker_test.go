@@ -77,12 +77,9 @@ func newRig(t testing.TB) *rig {
 		socket: filepath.Join(root, "b.sock"),
 	}
 	seed := filepath.Join(root, "seed")
-	for _, d := range []string{r.remote, seed} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(seed, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	git(t, r.remote, "init", "--bare", "-b", "main")
 	git(t, seed, "init", "-b", "main")
 	for f, body := range map[string]string{"AGENTS.md": "rules\n", ".github/ci.yml": "ci\n", "src/a.go": "package a\n"} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(seed, f)), 0o755); err != nil {
@@ -94,8 +91,8 @@ func newRig(t testing.TB) *rig {
 	}
 	git(t, seed, "add", ".")
 	git(t, seed, "commit", "-m", "base")
-	git(t, seed, "push", r.remote, "main")
 	r.base = git(t, seed, "rev-parse", "HEAD")
+	git(t, root, "clone", "--bare", seed, r.remote)
 	git(t, root, "clone", "--bare", r.remote, r.cache)
 	git(t, root, "clone", "--shared", "--no-checkout", r.cache, r.work)
 	git(t, r.work, "checkout", "-b", r.branch, r.base)
@@ -344,6 +341,40 @@ func TestShim(t *testing.T) {
 	}
 	b, _ := os.ReadFile(log)
 	want := "multica git push origin HEAD\ngit status -s\ngit -C x log\n"
+	if string(b) != want {
+		t.Fatalf("calls:\n%s\nwant:\n%s", b, want)
+	}
+}
+
+func TestGHShimVersionPassthroughAndTokenRequirement(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	log := filepath.Join(dir, "calls")
+	fakeMultica := filepath.Join(dir, "multica")
+	if err := os.WriteFile(fakeMultica, []byte("#!/bin/sh\necho \"multica $*\" >> "+log+"\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realGH := filepath.Join(dir, "realgh")
+	if err := os.WriteFile(realGH, []byte("#!/bin/sh\necho \"gh $* token=${GH_TOKEN:-unset}:${GITHUB_TOKEN:-unset}\" >> "+log+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shim, err := WriteGHShim(t.TempDir(), realGH, fakeMultica)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(shim, "--version")
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "GH_TOKEN=ambient-secret", "GITHUB_TOKEN=ambient-secret"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("gh --version failed: %v\n%s", err, out)
+	}
+	// Remote-accessing subcommands must still fail closed when read-token fails.
+	cmd2 := exec.Command(shim, "repo", "view", "o/r")
+	cmd2.Env = []string{"PATH=/usr/bin:/bin", "GH_TOKEN=ambient-secret", "GITHUB_TOKEN=ambient-secret"}
+	if err := cmd2.Run(); err == nil {
+		t.Fatal("gh repo view succeeded when read-token failed")
+	}
+	b, _ := os.ReadFile(log)
+	want := "gh --version token=unset:unset\nmultica git read-token --gh-args -- repo view o/r\n"
 	if string(b) != want {
 		t.Fatalf("calls:\n%s\nwant:\n%s", b, want)
 	}

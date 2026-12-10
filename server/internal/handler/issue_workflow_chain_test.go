@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -131,6 +132,19 @@ func TestChainSameOwnerFlagOnSuppressesRunAndReturnsBrief(t *testing.T) {
 	}
 }
 
+func TestSameOwnerMoveWithoutHandoffAdvancesRunStep(t *testing.T) {
+	f := newChainFixture(t, chainCase{flag: true})
+
+	f.moveAs(t, f.runHeaders(), map[string]any{"status": "blocked"}).Want(http.StatusOK)
+	f.moveAs(t, f.runHeaders(), map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+
+	var step string
+	dbfx.QueryRow(t, `SELECT workflow_step FROM agent_task_queue WHERE id = $1`, f.taskID).Scan(&step)
+	if step != "in_progress" {
+		t.Fatalf("run step = %q, want in_progress after two same-owner moves", step)
+	}
+}
+
 // A different final assignee is a different owner: its run starts.
 func TestChainSameOwnerOtherAgentStartsRun(t *testing.T) {
 	f := newChainFixture(t, chainCase{
@@ -145,6 +159,20 @@ func TestChainSameOwnerOtherAgentStartsRun(t *testing.T) {
 	}
 	if brief := stepBriefOf(t, resp); brief != "" {
 		t.Fatalf("step_brief = %q, want none when another agent's run delivers it", brief)
+	}
+	var step string
+	dbfx.QueryRow(t, `SELECT workflow_step FROM agent_task_queue WHERE id = $1`, f.taskID).Scan(&step)
+	if step != "todo" {
+		t.Fatalf("outgoing run step = %q, want todo after a handoff", step)
+	}
+	dbfx.Exec(t, `UPDATE agent_task_queue SET max_attempts = 2 WHERE id = $1`, f.taskID)
+	if _, err := testHandler.TaskService.FailTask(context.Background(), parseUUID(f.taskID), "timeout", "", "", "", "timeout", false, "", ""); err != nil {
+		t.Fatalf("fail outgoing task: %v", err)
+	}
+	var retries int
+	dbfx.QueryRow(t, `SELECT count(*) FROM agent_task_queue WHERE parent_task_id = $1`, f.taskID).Scan(&retries)
+	if retries != 0 {
+		t.Fatalf("outgoing run has %d retries after handoff, want none", retries)
 	}
 }
 

@@ -20,6 +20,13 @@ func TestOpenAsksHeadlineIsTheStructuredQuestion(test *testing.T) {
 	if len(asks) != 1 || asks[0].Ask != fixture.input().Ask || asks[0].DefaultIfNoReply != "Do not proceed." {
 		test.Fatalf("a real request must read as its question, got %+v", asks)
 	}
+	var pingID string
+	if err := testPool.QueryRow(test.Context(), `SELECT ping_message_id::text FROM decision_request WHERE id = $1`, asks[0].ID).Scan(&pingID); err != nil {
+		test.Fatal(err)
+	}
+	if !strings.Contains(asks[0].CardLink, "message="+pingID) {
+		test.Fatalf("card link must target the exact decision message: %+v", asks[0])
+	}
 }
 
 func TestOpenAsksCrossMemberReadIsTaskTokenOnly(test *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -1136,30 +1137,21 @@ func (d *Daemon) sweepTaskArtifacts(ctx context.Context, taskDir string, matcher
 		if info.Mode()&linkedDirModes != 0 {
 			return filepath.SkipDir
 		}
-		pattern, ok := matcher.matchDirectory(absRoot, path, entry)
-		if !ok {
+		pattern, eligible, eligibilityErr := evaluateArtifact(ctx, absRoot, path, matcher)
+		if eligibilityErr != nil {
+			d.logger.Warn("gc: artifact retained because eligibility could not be determined", "path", path, "error", eligibilityErr)
+			complete = false
+			return filepath.SkipDir
+		}
+		if pattern == "" {
 			return nil
 		}
-		rel, relErr := filepath.Rel(absRoot, path)
-		if relErr != nil {
-			return relErr
-		}
-		if _, managed := matcher.exactPaths[rel]; !managed {
-			preserve, preserveErr := artifactDirectoryNeedsPreservation(ctx, absRoot, path)
-			if preserveErr != nil {
-				// Fail closed. A malformed or temporarily unreadable checkout is not
-				// evidence that a matched directory is safe to remove.
-				d.logger.Warn("gc: artifact retained because git tracking could not be determined", "path", path, "error", preserveErr)
-				complete = false
-				return filepath.SkipDir
+		if !eligible {
+			if d.logger.Enabled(ctx, slog.LevelDebug) {
+				retainedBytes, _ := dirSizeContext(ctx, path)
+				d.logger.DebugContext(ctx, "gc: artifact directory retained to preserve git content", "path", path, "pattern", pattern, "retained_bytes", retainedBytes)
 			}
-			if preserve {
-				if d.logger.Enabled(ctx, slog.LevelDebug) {
-					retainedBytes, _ := dirSizeContext(ctx, path)
-					d.logger.DebugContext(ctx, "gc: artifact directory retained to preserve git content", "path", path, "pattern", pattern, "retained_bytes", retainedBytes)
-				}
-				return filepath.SkipDir
-			}
+			return filepath.SkipDir
 		}
 		size, sizeErr := dirSizeContext(ctx, path)
 		if sizeErr != nil {
@@ -1223,10 +1215,10 @@ func artifactDirectoryNeedsPreservation(ctx context.Context, taskRoot, artifactP
 		if !isPathWithin(repoRoot, absArtifact) {
 			return false, fmt.Errorf("artifact path is not below git checkout")
 		}
-		// -- ends option parsing, not pathspec magic. These are filesystem
-		// paths, so names such as :(top)fixture must be interpreted literally.
+		// Pathspec magic keeps filesystem names literal without a global Git
+		// option, which restricted Git launchers cannot reliably resolve.
 		// NUL output also makes whitespace-only tracked names unambiguous.
-		out, err := runGitGCCommandContext(ctx, repoRoot, "--literal-pathspecs", "ls-files", "-z", "--", filepath.ToSlash(rel))
+		out, err := runGitGCCommandContext(ctx, repoRoot, "ls-files", "-z", "--", ":(literal)"+filepath.ToSlash(rel))
 		if err != nil {
 			return false, fmt.Errorf("list tracked files below %s: %w", rel, err)
 		}
@@ -1262,6 +1254,141 @@ func artifactDirectoryNeedsPreservation(ctx context.Context, taskRoot, artifactP
 		return false, fmt.Errorf("inspect artifact subtree for git checkouts: %w", err)
 	}
 	return found, nil
+}
+
+const pytestCacheTagSignature = "Signature: 8a477f597d28d172789f06886806bc55\n"
+
+func conditionalLanguageArtifactEligible(ctx context.Context, taskRoot, artifactPath, name string) (bool, error) {
+	repoRoot, err := containingGitCheckout(taskRoot, artifactPath)
+	if err != nil {
+		return false, err
+	}
+	if repoRoot == "" {
+		return false, nil
+	}
+	rel, err := filepath.Rel(repoRoot, artifactPath)
+	if err != nil || !isPathWithin(repoRoot, artifactPath) {
+		return false, fmt.Errorf("resolve conditional artifact path: %w", err)
+	}
+	ignored, err := gitPathIgnored(ctx, repoRoot, filepath.ToSlash(rel))
+	if err != nil {
+		return false, fmt.Errorf("check ignored status for %s: %w", rel, err)
+	}
+	if !ignored {
+		return false, nil
+	}
+
+	switch name {
+	case ".gradle", "build":
+		return hasProjectMarker(taskRoot, artifactPath, "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"), nil
+	case "target":
+		return hasProjectMarker(taskRoot, artifactPath, "Cargo.toml"), nil
+	case ".venv":
+		return isRegularFile(filepath.Join(artifactPath, "pyvenv.cfg")), nil
+	case "__pycache__":
+		return validPythonBytecodeCache(artifactPath), nil
+	case ".pytest_cache":
+		return validPytestCache(artifactPath), nil
+	default:
+		return true, nil
+	}
+}
+
+func hasProjectMarker(taskRoot, artifactPath string, names ...string) bool {
+	current := filepath.Dir(artifactPath)
+	for isPathWithin(taskRoot, current) {
+		for _, name := range names {
+			if isRegularFile(filepath.Join(current, name)) {
+				return true
+			}
+		}
+		if current == taskRoot {
+			break
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			break
+		}
+		current = parent
+	}
+	return false
+}
+
+func isRegularFile(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func validPythonBytecodeCache(path string) bool {
+	entries, err := os.ReadDir(path)
+	if err != nil || len(entries) == 0 {
+		return false
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || entry.Type()&linkedDirModes != 0 || !strings.HasSuffix(entry.Name(), ".pyc") {
+			return false
+		}
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+		file, err := os.Open(filepath.Join(path, entry.Name()))
+		if err != nil {
+			return false
+		}
+		var header [16]byte
+		_, readErr := io.ReadFull(file, header[:])
+		closeErr := file.Close()
+		if readErr != nil || closeErr != nil || !recognizedPythonMagic(header[:4]) {
+			return false
+		}
+	}
+	return true
+}
+
+func recognizedPythonMagic(header []byte) bool {
+	if len(header) != 4 || header[2] != 0x0d || header[3] != 0x0a {
+		return false
+	}
+	switch string(header) {
+	case "\x55\x0d\x0d\x0a", "\x61\x0d\x0d\x0a", "\x6f\x0d\x0d\x0a", "\xa7\x0d\x0d\x0a", "\xcb\x0d\x0d\x0a", "\xf3\x0d\x0d\x0a", "\x2b\x0e\x0d\x0a":
+		return true
+	default:
+		return false
+	}
+}
+
+func validPytestCache(path string) bool {
+	if !fileHasPrefix(filepath.Join(path, "CACHEDIR.TAG"), pytestCacheTagSignature) || !isRegularFile(filepath.Join(path, "README.md")) {
+		return false
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if entry.Name() == "CACHEDIR.TAG" || entry.Name() == "README.md" {
+			continue
+		}
+		if (entry.Name() != "v" && entry.Name() != "d") || !entry.IsDir() {
+			return false
+		}
+	}
+	return true
+}
+
+func fileHasPrefix(path, prefix string) bool {
+	if !isRegularFile(path) {
+		return false
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	got := make([]byte, len(prefix))
+	_, err = io.ReadFull(file, got)
+	return err == nil && string(got) == prefix
 }
 
 // containingGitCheckout returns the nearest ancestor carrying Git worktree
@@ -1829,6 +1956,22 @@ func (d *Daemon) pruneWorktreeLocked(ctx context.Context, barePath string) {
 
 func runGitGCCommandContext(ctx context.Context, barePath string, args ...string) (string, error) {
 	return runGitCommandContext(ctx, barePath, gitCmdTimeout, args...)
+}
+
+func gitPathIgnored(ctx context.Context, repoPath, rel string) (bool, error) {
+	commandCtx, cancel := context.WithTimeout(ctx, gitCmdTimeout)
+	defer cancel()
+	cmd := exec.Command("git", "-C", repoPath, "check-ignore", "-q", "--no-index", "-z", "--stdin")
+	cmd.Stdin = strings.NewReader(rel + "\x00")
+	out, err := processtree.CombinedOutput(commandCtx, cmd, 5*time.Second)
+	if err == nil {
+		return true, nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, fmt.Errorf("git check-ignore failed: %s: %w", strings.TrimSpace(string(out)), err)
 }
 
 func runGitCommandContext(parent context.Context, barePath string, timeout time.Duration, args ...string) (string, error) {

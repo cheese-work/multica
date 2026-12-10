@@ -1082,7 +1082,7 @@ WHERE t.id = candidate.id
   -- the returned running row are one indivisible statement.
   AND (SELECT count(*) FROM capability) >= 0
   AND (SELECT count(*) FROM chat_capability) >= 0
-RETURNING t.id, t.agent_id, t.issue_id, t.status, t.priority, t.dispatched_at, t.started_at, t.completed_at, t.result, t.error, t.created_at, t.context, t.runtime_id, t.session_id, t.work_dir, t.trigger_comment_id, t.chat_session_id, t.autopilot_run_id, t.attempt, t.max_attempts, t.parent_task_id, t.failure_reason, t.trigger_summary, t.force_fresh_session, t.is_leader_task, t.wait_reason, t.initiator_user_id, t.handoff_note, t.prepare_lease_expires_at, t.squad_id, t.runtime_mcp_overlay, t.escalation_for_task_id, t.fire_at, t.originator_user_id, t.runtime_connected_apps, t.coalesced_comment_ids, t.delivered_comment_ids, t.chat_input_task_id, t.chat_finalize_deferred_at, t.originator_source, t.delegated_from_task_id, t.retry_of_task_id, t.rerun_of_task_id, t.rule_version_id, t.trigger_evidence_kind, t.trigger_evidence_ref_id, t.accountable_user_id, t.session_rollout_missing, t.retired_session_id, t.quick_actions_disabled, t.regenerate_quick_actions_for, t.branch_name, t.durable_work_dir, t.channel_context_revision, t.comment_thread_id, t.cancelled_by_type, t.cancelled_by_id, t.cancelled_by_name, t.issue_snapshot, t.context_tokens, t.context_window, t.task_kind, t.compact_reason, t.compact_trigger_tokens, t.workflow_step, t.claimed_model, t.chat_compaction_epoch, t.preset_name, t.preset_source, t.preset_skips, t.claimed_thinking_level, t.claimed_service_tier, t.claimed_context_args, t.cancel_acked_at, t.stop_unconfirmed_at, t.pull_request_id, t.replacement_released_at, t.stop_hold_issue_wide, t.taint_ids, t.applied_model, t.applied_thinking_level, t.applied_service_tier, t.applied_context_args, t.applied_reported_at, t.external_read, t.purpose, t.cancel_ack_reason, t.source_chat_session_id, t.trigger_kind, t.handoff_dispatch_id, t.first_dispatched_at, t.usage_squad_id, t.doc_id, t.doc_thread_id, t.doc_comment_id
+RETURNING t.id, t.agent_id, t.issue_id, t.status, t.priority, t.dispatched_at, t.started_at, t.completed_at, t.result, t.error, t.created_at, t.context, t.runtime_id, t.session_id, t.work_dir, t.trigger_comment_id, t.chat_session_id, t.autopilot_run_id, t.attempt, t.max_attempts, t.parent_task_id, t.failure_reason, t.trigger_summary, t.force_fresh_session, t.is_leader_task, t.wait_reason, t.initiator_user_id, t.handoff_note, t.prepare_lease_expires_at, t.squad_id, t.runtime_mcp_overlay, t.escalation_for_task_id, t.fire_at, t.originator_user_id, t.runtime_connected_apps, t.coalesced_comment_ids, t.delivered_comment_ids, t.chat_input_task_id, t.chat_finalize_deferred_at, t.originator_source, t.delegated_from_task_id, t.retry_of_task_id, t.rerun_of_task_id, t.rule_version_id, t.trigger_evidence_kind, t.trigger_evidence_ref_id, t.accountable_user_id, t.session_rollout_missing, t.retired_session_id, t.quick_actions_disabled, t.regenerate_quick_actions_for, t.branch_name, t.durable_work_dir, t.channel_context_revision, t.comment_thread_id, t.cancelled_by_type, t.cancelled_by_id, t.cancelled_by_name, t.issue_snapshot, t.context_tokens, t.context_window, t.task_kind, t.compact_reason, t.compact_trigger_tokens, t.workflow_step, t.claimed_model, t.chat_compaction_epoch, t.preset_name, t.preset_source, t.preset_skips, t.claimed_thinking_level, t.claimed_service_tier, t.claimed_context_args, t.cancel_acked_at, t.stop_unconfirmed_at, t.pull_request_id, t.replacement_released_at, t.stop_hold_issue_wide, t.taint_ids, t.applied_model, t.applied_thinking_level, t.applied_service_tier, t.applied_context_args, t.applied_reported_at, t.external_read, t.purpose, t.cancel_ack_reason, t.source_chat_session_id, t.trigger_kind, t.handoff_dispatch_id, t.first_dispatched_at, t.usage_squad_id, t.doc_id, t.doc_thread_id, t.doc_comment_id, t.transcript_purged_at, t.transcript_purged_by, t.eligible_at
 `
 
 type StartAgentTaskWithSupplementParams struct {
@@ -1199,6 +1199,97 @@ func (q *Queries) StartAgentTaskWithSupplement(ctx context.Context, arg StartAge
 		&i.DocID,
 		&i.DocThreadID,
 		&i.DocCommentID,
+		&i.TranscriptPurgedAt,
+		&i.TranscriptPurgedBy,
+		&i.EligibleAt,
 	)
 	return i, err
+}
+
+const steerRunningTasksOnMachine = `-- name: SteerRunningTasksOnMachine :many
+WITH targets AS MATERIALIZED (
+    SELECT t.id AS task_id, t.issue_id, t.runtime_id, t.trigger_comment_id, r.workspace_id,
+           md5(t.id::text || ':' || $1::text)::uuid AS request_id
+    FROM agent_task_queue t
+    JOIN agent_runtime r ON r.id = t.runtime_id
+    JOIN task_supplement_capability cap ON cap.task_id = t.id
+    JOIN issue i ON i.id = t.issue_id
+    WHERE t.status = 'running'
+      AND cap.capability = 'task-supplement-v1'
+      AND r.provider IN ('codex', 'claude', 'grok', 'cursor', 'kiro', 'pi', 'antigravity', 'hermes')
+      AND ($2::uuid IS NULL
+           OR (COALESCE(r.owner_id, r.workspace_id) = $2::uuid AND r.daemon_id = $3::text))
+      AND ($4::uuid IS NULL OR i.project_id = $4::uuid)
+      AND NOT EXISTS (
+          SELECT 1 FROM task_supplement s
+          WHERE s.task_id = t.id AND s.client_request_id = md5(t.id::text || ':' || $1::text)::uuid)
+    FOR UPDATE OF t
+), inserted_comment AS (
+    -- One comment per issue: several turns on one issue share it, so the
+    -- (task, comment) rows never cross-join into a unique-key violation.
+    INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content, type, parent_id)
+    SELECT DISTINCT ON (x.issue_id) x.issue_id, x.workspace_id, 'system', '00000000-0000-0000-0000-000000000000'::uuid,
+           $5::text, 'comment', x.trigger_comment_id
+    FROM targets x
+    ORDER BY x.issue_id, x.task_id
+    RETURNING id, issue_id
+), touched_issue AS (
+    -- A comment insert must bump the issue revision in the same statement.
+    UPDATE issue
+    SET revision = revision + 1,
+        updated_at = now(),
+        last_activity_at = now()
+    WHERE id IN (SELECT issue_id FROM inserted_comment)
+    RETURNING id
+), inserted AS (
+    INSERT INTO task_supplement (task_id, workspace_id, issue_id, comment_id, author_id, client_request_id, status)
+    SELECT x.task_id, x.workspace_id, x.issue_id, c.id, '00000000-0000-0000-0000-000000000000'::uuid, x.request_id, 'pending'
+    FROM targets x
+    JOIN inserted_comment c ON c.issue_id = x.issue_id
+    RETURNING task_id
+)
+SELECT x.task_id, x.runtime_id FROM targets x JOIN inserted ON inserted.task_id = x.task_id
+`
+
+type SteerRunningTasksOnMachineParams struct {
+	Kind           string      `json:"kind"`
+	MachineOwnerID pgtype.UUID `json:"machine_owner_id"`
+	DaemonID       string      `json:"daemon_id"`
+	ProjectID      pgtype.UUID `json:"project_id"`
+	Content        string      `json:"content"`
+}
+
+type SteerRunningTasksOnMachineRow struct {
+	TaskID    pgtype.UUID `json:"task_id"`
+	RuntimeID pgtype.UUID `json:"runtime_id"`
+}
+
+// CHE-12024: binds one system-authored steering comment to every running,
+// steer-capable issue turn on a machine (or, with project_id, of one project).
+// The client_request_id is derived from (task, kind), so a repeat call adds
+// nothing: each turn receives the message at most once per kind.
+func (q *Queries) SteerRunningTasksOnMachine(ctx context.Context, arg SteerRunningTasksOnMachineParams) ([]SteerRunningTasksOnMachineRow, error) {
+	rows, err := q.db.Query(ctx, steerRunningTasksOnMachine,
+		arg.Kind,
+		arg.MachineOwnerID,
+		arg.DaemonID,
+		arg.ProjectID,
+		arg.Content,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SteerRunningTasksOnMachineRow{}
+	for rows.Next() {
+		var i SteerRunningTasksOnMachineRow
+		if err := rows.Scan(&i.TaskID, &i.RuntimeID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

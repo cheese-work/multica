@@ -238,7 +238,8 @@ func checkNextTurnPlan(t *testing.T, name string, p nextTurnPlan, jitAboveCost f
 	if strings.Contains(string(p.raw), `"JIT"`) {
 		problems = append(problems, name+": the executed plan carries a JIT block")
 	}
-	for _, line := range strings.Split(p.text, "\n") {
+	lines := strings.Split(p.text, "\n")
+	for i, line := range lines {
 		if strings.Contains(line, "Seq Scan on issue_wakeup_receipt") {
 			problems = append(problems, name+": reads issue_wakeup_receipt in full: "+strings.TrimSpace(line))
 		}
@@ -246,6 +247,10 @@ func checkNextTurnPlan(t *testing.T, name string, p nextTurnPlan, jitAboveCost f
 		// receipt, 99% of them processed with no run: the node that cost 12 to 21 s on C00.
 		if strings.Contains(line, "using idx_issue_wakeup_receipt_pr_event_id on") {
 			problems = append(problems, name+": reads the full receipt event_id index: "+strings.TrimSpace(line))
+		}
+		if (strings.Contains(line, "using idx_issue_wakeup_receipt_pr_event_id_task on") || strings.Contains(line, "Bitmap Index Scan on idx_issue_wakeup_receipt_pr_event_id_task")) &&
+			(i+1 >= len(lines) || !strings.Contains(lines[i+1], "Index Cond:") || !strings.Contains(lines[i+1], "event_id")) {
+			problems = append(problems, name+": receipt task index scan is not constrained by event id: "+strings.TrimSpace(line))
 		}
 	}
 	return problems

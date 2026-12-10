@@ -8,14 +8,20 @@ import {
   buildDaily,
   checkAgentFacing,
   daily,
+  dueDateICT,
   cliDiff,
   diffFromFiles,
+  isUpstreamSyncPr,
   lastAdoption,
   main,
+  multicaExecutable,
   newCliFlags,
+  parseAdoptionMode,
   parseAdoptionSpec,
   parseAgentFacing,
+  parseUpstreamChecklist,
   touchesAgentSurface,
+  withAdoptionLock,
 } from "./agent-adoption.mjs";
 
 const template = readFileSync(new URL("../.github/PULL_REQUEST_TEMPLATE.md", import.meta.url), "utf8");
@@ -60,8 +66,108 @@ test("checkAgentFacing requires the field only when the PR touches an agent surf
   assert.match(checkAgentFacing("no field here", cli)[0], /Agent-facing/);
   assert.deepEqual(checkAgentFacing("Agent-facing: no", cli), []);
   assert.match(checkAgentFacing("Agent-facing: yes", cli)[0], /Adoption item/);
-  assert.deepEqual(checkAgentFacing("Agent-facing: yes\nAdoption item: add --x", cli), []);
+  assert.deepEqual(checkAgentFacing("Agent-facing: yes\nAdoption item: add --x\nAdoption mode: none: no agent reads it", cli), []);
   assert.deepEqual(checkAgentFacing("no field here", ["apps/web/page.tsx"]), []);
+});
+
+// CHE-10447 (CHE-7712 S1): a yes PR states how agents get the new path.
+const cliPaths = ["server/cmd/multica/cmd_issue.go", "scripts/agent-adoption.test.mjs"];
+const yes = (...lines) => ["Agent-facing: yes", "Adoption item: use --x", ...lines].join("\n");
+const RERUN = "Edit the PR body, then re-run this failed job (it reads the live body), or push.";
+const cobraFixtures = {
+  "server/cmd/multica/main.go": `rootCmd = &cobra.Command{Use: "multica"}; rootCmd.AddCommand(issueCmd)`,
+  "server/cmd/multica/cmd_issue.go": `issueCmd = &cobra.Command{Use: "issue"}; issueCmd.AddCommand(issueLabelCmd, issueListCmd, issueCreateCmd)`,
+  "server/cmd/multica/cmd_issue_label.go": `issueLabelCmd = &cobra.Command{Use: "label"}; issueListCmd = &cobra.Command{Use: "list"}; issueCreateCmd = &cobra.Command{Use: "create"}`,
+};
+
+test("a yes PR without an Adoption mode line fails and names the line", () => {
+  const [error, ...rest] = checkAgentFacing(yes(), cliPaths);
+  assert.equal(rest.length, 0);
+  assert.match(error, /Adoption mode:/);
+  assert.ok(error.endsWith(RERUN), error);
+});
+
+test("each of the four modes passes when its required parts are there", () => {
+  for (const body of [
+    yes("Adoption mode: default", "Adoption proof: scripts/agent-adoption.test.mjs"),
+    yes("Adoption mode: refuse", "Adoption proof: `scripts/agent-adoption.test.mjs`"),
+    yes("Adoption mode: none: only the daemon logs change"),
+    yes("Adoption mode: instruction: multica-cheese-work-issue — the product cannot know the issue type"),
+  ]) assert.deepEqual(checkAgentFacing(body, cliPaths), [], body);
+});
+
+test("a mode that lacks a required part fails", () => {
+  for (const [mode, expect] of [
+    ["default", /Adoption proof:/],
+    ["refuse", /Adoption proof:/],
+    ["none:", /`none: <reason>`/],
+    ["none:   ", /`none: <reason>`/],
+    ["instruction: multica-cheese-work-issue", /`instruction: <skill name> — <why/],
+    ["instruction: multica-cheese-work-issue — ", /`instruction: <skill name> — <why/],
+    ["instruction: ~/private/skill.md — no default possible", /skill by its name/],
+    ["sometimes", /Adoption mode:/],
+    ["<default | refuse | none: <reason> | instruction: <skill> — <why>>", /Adoption mode:/],
+  ]) {
+    const errors = checkAgentFacing(yes(`Adoption mode: ${mode}`), cliPaths);
+    assert.equal(errors.length, 1, mode);
+    assert.match(errors[0], expect, mode);
+    assert.ok(errors[0].endsWith(RERUN), errors[0]);
+  }
+});
+
+test("default or refuse with a proof path outside the changed files fails", () => {
+  for (const mode of ["default", "refuse"]) {
+    const [error] = checkAgentFacing(yes(`Adoption mode: ${mode}`, "Adoption proof: scripts/other.test.mjs"), cliPaths);
+    assert.match(error, /scripts\/other\.test\.mjs/);
+    assert.match(error, /changed files/);
+  }
+});
+
+test("a mode inside an HTML comment or a code fence does not count", () => {
+  const hidden = [
+    yes("<!-- Adoption mode: none: x -->"),
+    yes("```", "Adoption mode: none: x", "```"),
+    yes("<!--", "Adoption mode: default", "Adoption proof: scripts/agent-adoption.test.mjs", "-->"),
+  ];
+  for (const body of hidden) assert.match(checkAgentFacing(body, cliPaths)[0], /Adoption mode:/, body);
+  assert.match(checkAgentFacing(yes("Adoption mode: default", "<!-- Adoption proof: scripts/agent-adoption.test.mjs -->"), cliPaths)[0], /Adoption proof:/);
+});
+
+test("two Adoption mode lines fail: a PR carries one", () => {
+  assert.match(checkAgentFacing(yes("Adoption mode: none: a", "Adoption mode: none: b"), cliPaths)[0], /one `Adoption mode:`/);
+});
+
+test("Agent-facing: no and a PR with no field on a non-agent-surface path need no mode", () => {
+  assert.deepEqual(checkAgentFacing("Agent-facing: no", cliPaths), []);
+  assert.deepEqual(checkAgentFacing("Agent-facing: no", ["apps/web/page.tsx"]), []);
+  assert.deepEqual(checkAgentFacing("no field here", ["apps/web/page.tsx"]), []);
+});
+
+test("an explicit yes PR needs a valid mode on any path, not only on agent-surface paths", () => {
+  for (const paths of [["apps/web/page.tsx"], ["scripts/agent-adoption.mjs"], ["scripts/agent-adoption.test.mjs"]]) {
+    const [error, ...rest] = checkAgentFacing("Agent-facing: yes", paths);
+    assert.equal(rest.length, 0);
+    assert.match(error, /Adoption mode:/);
+    assert.ok(error.endsWith(RERUN), error);
+    assert.deepEqual(checkAgentFacing(yes("Adoption mode: none: web copy only"), paths), []);
+    assert.deepEqual(checkAgentFacing(yes("Adoption mode: refuse", "Adoption proof: scripts/agent-adoption.test.mjs"), [...paths, "scripts/agent-adoption.test.mjs"]), []);
+    assert.match(checkAgentFacing(yes("Adoption mode: refuse", "Adoption proof: scripts/agent-adoption.test.mjs"), paths.filter((p) => !p.endsWith("test.mjs")))[0] ?? "", /changed files/);
+  }
+});
+
+test("parseAdoptionMode reads the mode, its reason and its proof", () => {
+  assert.deepEqual(parseAdoptionMode(yes("Adoption mode: refuse", "Adoption proof: a.test.mjs")), { mode: "refuse", proof: "a.test.mjs", count: 1 });
+  assert.deepEqual(parseAdoptionMode(yes("Adoption mode: none: why")), { mode: "none: why", proof: null, count: 1 });
+  assert.deepEqual(parseAdoptionMode("Agent-facing: no"), { mode: null, proof: null, count: 0 });
+});
+
+test("the template carries unfilled Adoption mode and proof lines, a public-repo note, and AGENTS.md states the rule", () => {
+  assert.match(template, /^Adoption mode:\s*$/m);
+  assert.match(template, /^Adoption proof:\s*$/m);
+  assert.match(template, /repo is public[^]*skill by its name/i);
+  assert.deepEqual(parseAdoptionMode(template), { mode: null, proof: null, count: 0 });
+  const agents = readFileSync(new URL("../AGENTS.md", import.meta.url), "utf8");
+  assert.match(agents, /Adoption mode:/);
 });
 
 test("newCliFlags lists added flags with their derived command path", () => {
@@ -69,17 +175,180 @@ test("newCliFlags lists added flags with their derived command path", () => {
     "+++ b/server/cmd/multica/main.go",
     '+\trootCmd.PersistentFlags().String("profile", "", "x")',
     "+++ b/server/cmd/multica/cmd_issue_label.go",
-    '+\t\tcmd.Flags().Bool("full-id", false, "x")',
+    '+\t\tissueLabelCmd.Flags().Bool("full-id", false, "x")',
     '+\tissueListCmd.Flags().Bool("resolved", false, "x")',
     '-\tissueListCmd.Flags().String("old", "", "removed")',
-    '+\t\tc.Flags().StringVar(&out, "output", "table", "x")',
+    '+\t\tissueLabelCmd.Flags().StringVar(&out, "output", "table", "x")',
   ].join("\n");
-  assert.deepEqual(newCliFlags(diff), [
+  assert.deepEqual(newCliFlags(diff, cobraFixtures), [
     { command: "", flag: "profile" },
     { command: "issue label", flag: "full-id" },
     { command: "issue list", flag: "resolved" },
     { command: "issue label", flag: "output" },
   ]);
+});
+
+test("newCliFlags ignores real #2244 and #2363 accessor reads without resolving receivers", () => {
+  const pr2244 = [
+    "+++ b/server/cmd/multica/cmd_github_pr_signers.go",
+    '+\trepo, _ := cmd.Flags().GetString("repo")',
+    '+\tpr, _ := cmd.Flags().GetInt("pr")',
+    '+\thead, _ := cmd.Flags().GetString("head")',
+    '+\tissue, _ := cmd.Flags().GetString("issue")',
+    '+\tif output, _ := cmd.Flags().GetString("output"); output == "json" {',
+  ].join("\n");
+  const pr2363 = [
+    "+++ b/server/cmd/multica/cmd_decision.go",
+    '+\tbyDecision, _ := command.Flags().GetString("by-decision")',
+    '+\treason, _ := command.Flags().GetString("reason")',
+    '+\tif scopeKey, _ := command.Flags().GetString("scope-key"); scopeKey != "" {',
+  ].join("\n");
+  assert.deepEqual(newCliFlags(pr2244, {}), []);
+  assert.deepEqual(newCliFlags(pr2363, {}), []);
+});
+
+test("newCliFlags resolves generic receivers from Cobra Use and AddCommand source", () => {
+  const diff = [
+    "+++ b/server/cmd/multica/cmd_github_pr_signers.go",
+    '+\tgithubPRSignersCmd.Flags().String("repo", "", "x")',
+    "+++ b/server/cmd/multica/cmd_decision.go",
+    '+\tdecisionRequestCmd.Flags().String("scope-key", "", "x")',
+  ].join("\n");
+  const source = {
+    "server/cmd/multica/root.go": `rootCmd = &cobra.Command{Use: "multica"}; rootCmd.AddCommand(githubCmd, decisionCmd)`,
+    "server/cmd/multica/cmd_github.go": `githubCmd = &cobra.Command{Use: "github"}; githubCmd.AddCommand(githubPRSignersCmd)`,
+    "server/cmd/multica/cmd_github_pr_signers.go": `githubPRSignersCmd = &cobra.Command{Use: "pr-signers"}; func init() { githubPRSignersCmd.Flags().String("repo", "", "x") }`,
+    "server/cmd/multica/cmd_decision.go": `decisionCmd = &cobra.Command{Use: "decision"}; decisionCmd.AddCommand(decisionRequestCmd); decisionRequestCmd = &cobra.Command{Use: "request"}; func init() { decisionRequestCmd.Flags().String("scope-key", "", "x") }`,
+  };
+  assert.deepEqual(newCliFlags(diff, source), [
+    { command: "github pr-signers", flag: "repo" },
+    { command: "decision request", flag: "scope-key" },
+  ]);
+});
+
+test("newCliFlags expands a literal Cobra registration loop to each command path", () => {
+  const source = {
+    ...cobraFixtures,
+    "server/cmd/multica/cmd_issue.go": `${cobraFixtures["server/cmd/multica/cmd_issue.go"]}; for _, command := range []*cobra.Command{issueLabelCmd, issueListCmd, issueCreateCmd} { command.Flags().String("shared", "", "x") }`,
+  };
+  assert.deepEqual(newCliFlags('+\tcommand.Flags().String("shared", "", "x")', source), [
+    { command: "issue label", flag: "shared" },
+    { command: "issue list", flag: "shared" },
+    { command: "issue create", flag: "shared" },
+  ]);
+});
+
+test("newCliFlags resolves decision commands added through their shared command loop", () => {
+  const source = {
+    "server/cmd/multica/main.go": `var rootCmd = &cobra.Command{Use: "multica"}; rootCmd.AddCommand(decisionCmd)`,
+    "server/cmd/multica/cmd_decision.go": `
+      var decisionCmd = &cobra.Command{Use: "decision"}
+      var decisionRequestCmd = &cobra.Command{Use: "request"}
+      var decisionSupersedeCmd = &cobra.Command{Use: "supersede <open-id>"}
+      for _, command := range []*cobra.Command{decisionRequestCmd, decisionSupersedeCmd} {
+        command.Flags().String("output", "json", "x")
+        decisionCmd.AddCommand(command)
+      }`,
+  };
+  assert.deepEqual(newCliFlags('+\tdecisionSupersedeCmd.Flags().String("reason", "", "x")', source), [
+    { command: "decision supersede", flag: "reason" },
+  ]);
+});
+
+test("newCliFlags extracts the documented pflag signatures and ignores accessors and mutators", () => {
+  const diff = [
+    '+\tissueListCmd.Flags().StringP("name", "n", "", "x")',
+    '+\tissueListCmd.Flags().BoolVar(&enabled, "enabled", false, "x")',
+    '+\tissueListCmd.Flags().IntVarP(&count, "count", "c", 0, "x")',
+    '+\tissueListCmd.Flags().StringSliceVar(&values, "values", nil, "x")',
+    '+\tissueListCmd.Flags().StringSliceVarP(&values, "more-values", "m", nil, "x")',
+    '+\tissueListCmd.Flags().GetBool("read")',
+    '+\tissueListCmd.Flags().GetStringSlice("read-many")',
+    '+\tissueListCmd.Flags().Changed("changed")',
+    '+\tissueListCmd.Flags().Lookup("lookup")',
+    '+\tissueListCmd.Flags().Set("set", "value")',
+  ].join("\n");
+  assert.deepEqual(newCliFlags(diff, cobraFixtures), [
+    { command: "issue list", flag: "name" },
+    { command: "issue list", flag: "enabled" },
+    { command: "issue list", flag: "count" },
+    { command: "issue list", flag: "values" },
+    { command: "issue list", flag: "more-values" },
+  ]);
+});
+
+test("newCliFlags supports Int64/Int32/Duration/Float64/Uint pflags, rejects exotic pflag registrations, and includes StringArray Var forms", () => {
+  assert.throws(
+    () => newCliFlags('+\tissueListCmd.Flags().BytesHex("raw", nil, "x")', cobraFixtures),
+    /unsupported pflag construction BytesHex in /,
+  );
+  const numericDiff = [
+    '+\tissueListCmd.Flags().Int64("expected-revision", 0, "x")',
+    '+\tissueListCmd.Flags().Int32("page-size", 0, "x")',
+    '+\tissueListCmd.Flags().Duration("wait", 0, "x")',
+    '+\tissueListCmd.Flags().DurationVar(&waitDur, "timeout", 0, "x")',
+    '+\tissueListCmd.Flags().Float64("ratio", 0, "x")',
+    '+\tissueListCmd.Flags().Uint("retries", 0, "x")',
+    '+\tissueListCmd.Flags().StringArrayVar(&values, "tags", nil, "x")',
+  ].join("\n");
+  assert.deepEqual(newCliFlags(numericDiff, cobraFixtures), [
+    { command: "issue list", flag: "expected-revision" },
+    { command: "issue list", flag: "page-size" },
+    { command: "issue list", flag: "wait" },
+    { command: "issue list", flag: "timeout" },
+    { command: "issue list", flag: "ratio" },
+    { command: "issue list", flag: "retries" },
+    { command: "issue list", flag: "tags" },
+  ]);
+});
+
+test("newCliFlags resolves constructor-returned Cobra commands and keeps per-file command loops isolated", () => {
+  const source = {
+    "server/cmd/multica/main.go": `var rootCmd = &cobra.Command{Use: "multica"}\nfunc init() { rootCmd.AddCommand(issueCmd, newWakeupDefinitionCommand()) }`,
+    "server/cmd/multica/cmd_issue.go": `var issueCmd = &cobra.Command{Use: "issue"}\nvar issueTimelineCmd = &cobra.Command{Use: "actual-timeline"}\nfunc init() {\n  for _, cmd := range []*cobra.Command{issueTimelineCmd} { cmd.Flags().String("request-file", "", "x") }\n  issueCmd.AddCommand(issueTimelineCmd)\n}`,
+    "server/cmd/multica/cmd_wakeup_definition.go": `func newWakeupDefinitionCommand() *cobra.Command {\n  root := &cobra.Command{Use: "wakeup-definition"}\n  update := &cobra.Command{Use: "update <rule>"}\n  update.Flags().Int64("revision", 0, "x")\n  root.AddCommand(update)\n  return root\n}`,
+    "server/cmd/multica/cmd_other.go": `var otherCmd = &cobra.Command{Use: "other"}\nfunc init() {\n  rootCmd.AddCommand(otherCmd)\n  for _, cmd := range []*cobra.Command{otherCmd} { cmd.Flags().String("other-flag", "", "x") }\n}`,
+  };
+  const diff = [
+    "+++ b/server/cmd/multica/cmd_issue.go",
+    '+\t\tcmd.Flags().String("request-file", "", "x")',
+    "+++ b/server/cmd/multica/cmd_wakeup_definition.go",
+    '+\tupdate.Flags().Int64("revision", 0, "x")',
+  ].join("\n");
+  assert.deepEqual(newCliFlags(diff, source), [
+    { command: "issue actual-timeline", flag: "request-file" },
+    { command: "wakeup-definition update", flag: "revision" },
+  ]);
+});
+
+test("newCliFlags fails closed for missing or ambiguous command source and deduplicates registrations", () => {
+  const diff = '+\tissueListCmd.Flags().Bool("resolved", false, "x")';
+  assert.throws(() => newCliFlags(diff, {}), /Cobra source/);
+  const ambiguous = {
+    ...cobraFixtures,
+    "server/cmd/multica/other.go": `otherCmd = &cobra.Command{Use: "other"}; otherCmd.AddCommand(issueListCmd)`,
+  };
+  assert.throws(() => newCliFlags(diff, ambiguous), /cannot resolve Cobra command/);
+  assert.deepEqual(newCliFlags(`${diff}\n${diff}`, cobraFixtures), [{ command: "issue list", flag: "resolved" }]);
+});
+
+test("dueDateICT adds working days in ICT and skips weekends", () => {
+  assert.equal(dueDateICT(new Date("2026-12-04T16:30:00Z"), 1), "2026-12-07");
+  assert.equal(dueDateICT(new Date("2026-12-05T01:00:00Z"), 8), "2026-12-08");
+  assert.equal(dueDateICT(new Date("2026-12-06T16:59:00Z"), 0), "2026-12-07");
+});
+
+test("the daily creation payload carries one ICT due date based on the final estimate", () => {
+  let nowCalls = 0;
+  const d = deps({ now: () => (nowCalls++, new Date("2026-12-04T16:30:00Z")) });
+  daily(d);
+  assert.equal(nowCalls, 1);
+  assert.equal(d.created[0].dueDate, "2026-12-07");
+});
+
+test("daily CLI selection honors MULTICA_CLI_PATH", () => {
+  assert.equal(multicaExecutable({ MULTICA_CLI_PATH: "/opt/multica/bin/multica" }), "/opt/multica/bin/multica");
+  assert.equal(multicaExecutable({}), "multica");
 });
 
 // CHE-5717: the daily collection step.
@@ -91,7 +360,7 @@ const agentPr = {
   author: "alice",
   body: "Agent-facing: yes\nAdoption item: pass --property on issue create",
   paths: ["server/cmd/multica/cmd_issue.go"],
-  diff: '+\tissueCreateCmd.Flags().StringArray("property", nil, "")',  mergeCommit: "c".repeat(40),
+  diff: '+\tissueCreateCmd.Flags().StringArray("property", nil, "")', cobraSource: cobraFixtures, mergeCommit: "c".repeat(40),
 };
 const otherAgentPr = { ...agentPr, number: 15, title: "feat(daemon): guard shim", author: "bob", body: "Agent-facing: yes\nAdoption item: no raw sleep", diff: "" };
 const plainPr = { number: 13, title: "fix(web): copy", author: "carol", body: "Agent-facing: no", paths: ["apps/web/a.tsx"], diff: "" };
@@ -108,7 +377,8 @@ test("each agent-facing PR gets one line: feature, what agents change, owner", (
 
 test("a PR is listed once, and never again when an earlier adoption issue listed it", () => {
   const twice = buildDaily({ prev, next, prs: [agentPr, agentPr] });
-  assert.equal(twice.body.match(/- #12 /g).length, 1);
+  const rows = /## Agent-facing PRs\n([\s\S]*?)(?=\n## |$)/.exec(twice.body)[1];
+  assert.equal(rows.match(/^- #12 /gm).length, 1);
   const out = buildDaily({ prev, next, prs: [agentPr, otherAgentPr], seen: new Set([12]) });
   assert.deepEqual(out.prs, [15]);
   assert.equal(buildDaily({ prev, next, prs: [agentPr], seen: new Set([12]) }).issue, false);
@@ -136,6 +406,49 @@ test("the body is ready: marker, Estimate first line, 3 numbered acceptance crit
   const criteria = /## Acceptance criteria\n([\s\S]*?)(?=\n## |$)/.exec(body)[1];
   assert.ok((criteria.match(/^\d+\. /gm) ?? []).length >= 3);
   for (const host of ["X99", "MBP", "C00"]) assert.match(body, new RegExp(`\\| ${host} \\|.*multica issue create --help.*--property`));
+});
+
+test("daily rows show each adoption mode, and only instruction or missing rows need an owner line", () => {
+  const withMode = (number, mode) => ({
+    ...agentPr,
+    number,
+    body: `Agent-facing: yes\nAdoption item: change ${number}${mode ? `\nAdoption mode: ${mode}` : ""}`,
+  });
+  const { body } = buildDaily({
+    prev,
+    next,
+    prs: [withMode(20, "default"), withMode(21, "refuse"), withMode(22, "none: no prior path"), withMode(23, "instruction: skill — product cannot default"), withMode(24, null)],
+  });
+  for (const [number, mode] of [[20, "default"], [21, "refuse"], [22, "none: no prior path"], [23, "instruction: skill — product cannot default"], [24, "missing"]]) {
+    assert.ok(rowOf(body, number).includes(`\n  - mode: ${mode}`), `#${number} mode`);
+  }
+  const ownerLines = /## Owner lines needed\n([\s\S]*?)(?=\n## |$)/.exec(body)[1];
+  assert.match(ownerLines, /#23/);
+  assert.match(ownerLines, /#24/);
+  assert.doesNotMatch(ownerLines, /#20|#21|#22/);
+  assert.match(body, /<!-- agent-adoption-mode: instruction=1 missing=1 total=5 -->/);
+  assert.match(body, /2 of 5 rows need an owner line; previous issue: not recorded/);
+  const withPrevious = buildDaily({
+    prev,
+    next,
+    prs: [withMode(20, "default")],
+    previousTally: { instruction: 2, missing: 1, total: 6 },
+  });
+  assert.match(withPrevious.body, /0 of 1 rows need an owner line; previous issue: 3 of 6/);
+});
+
+test("daily says no owner line is needed when every row has a non-instruction mode", () => {
+  const { body } = buildDaily({
+    prev,
+    next,
+    prs: [
+      { ...agentPr, body: "Agent-facing: yes\nAdoption item: default\nAdoption mode: default" },
+      { ...otherAgentPr, body: "Agent-facing: yes\nAdoption item: none\nAdoption mode: none: no old path" },
+    ],
+  });
+  assert.match(body, /No owner line is needed\./);
+  assert.match(body, /<!-- agent-adoption-mode: instruction=0 missing=0 total=2 -->/);
+  assert.match(body, /0 of 2 rows need an owner line; previous issue: not recorded/);
 });
 
 const issue = (sha, prs, created_at, title = `Agent adoption: C00 deploy ${sha.slice(0, 12)}`) => ({
@@ -171,6 +484,21 @@ test("lastAdoption returns no SHA when every page is read and none is an adoptio
   assert.equal(lastAdoption(pages()).sha, null);
 });
 
+test("lastAdoption reads a previous tally and keeps old issues without one readable", () => {
+  const legacy = issue("4".repeat(40), [7, 8], "2026-11-02T00:00:00Z");
+  const current = issue("5".repeat(40), [9], "2026-11-03T00:00:00Z");
+  current.description += "\n<!-- agent-adoption-mode: instruction=2 missing=1 total=6 -->";
+  const previous = lastAdoption(pages(pageOf([current])));
+  assert.equal(previous.sha, "5".repeat(40));
+  assert.deepEqual([...previous.prs], [9]);
+  assert.deepEqual(previous.tally, { instruction: 2, missing: 1, total: 6 });
+
+  const old = lastAdoption(pages(pageOf([legacy])));
+  assert.equal(old.sha, "4".repeat(40));
+  assert.deepEqual([...old.prs], [7, 8]);
+  assert.equal(old.tally, null);
+});
+
 test("lastAdoption fails closed on unreadable, malformed or never-ending history", () => {
   assert.throws(() => lastAdoption(() => "not json"));
   assert.throws(() => lastAdoption(() => JSON.stringify({ error: "x" })), /issues array/);
@@ -200,6 +528,16 @@ test("daily: an agent-facing PR since the last adoption opens exactly one issue"
   assert.equal(out.created, "CHE-900");
   assert.equal(d.created.length, 1);
   assert.match(d.created[0].body, /#12/);
+});
+
+test("daily: carries the previous mode tally into the new issue body", () => {
+  const previous = issue(prev, [3], "2026-11-01T00:00:00Z");
+  previous.description += "\n<!-- agent-adoption-mode: instruction=2 missing=1 total=6 -->";
+  const d = deps({ list: pages(pageOf([previous])) });
+
+  daily(d);
+
+  assert.match(d.created[0].body, /previous issue: 3 of 6/);
 });
 
 test("daily: the next run, with that issue now present, opens nothing", () => {
@@ -303,11 +641,40 @@ test("check mode reads the PR event and the changed-file list, never the PR chec
   const run = (body, list = files) =>
     main(["check", "--event", file("event.json", JSON.stringify({ pull_request: { body } })), "--files", list], {});
   assert.equal(run("Agent-facing: no"), 0);
-  assert.equal(run("Agent-facing: yes\nAdoption item: use --x"), 0);
+  assert.equal(run("Agent-facing: yes\nAdoption item: use --x\nAdoption mode: none: internal"), 0);
+  assert.equal(run("Agent-facing: yes\nAdoption item: use --x"), 1);
   assert.equal(run("nothing"), 1);
   assert.equal(run("Agent-facing: yes"), 1);
   assert.equal(run("nothing", file("docs.txt", "README.md\n")), 0);
   assert.equal(run("Agent-facing: no", join(dir, "missing.txt")), 1, "an unreadable file list fails closed");
+});
+
+// Recovery (CHE-7712 plan r2, Sol F3): the job reads the live PR body, so a re-run after a body edit passes.
+test("check --body judges the live body file, not the body saved in the event", () => {
+  const dir = mkdtempSync(join(tmpdir(), "adoption-live-"));
+  const file = (name, text) => (writeFileSync(join(dir, name), text), join(dir, name));
+  const files = file("files.txt", "server/cmd/multica/cmd_issue.go\n");
+  const event = file("event.json", JSON.stringify({ pull_request: { body: "Agent-facing: yes\nAdoption item: use --x" } }));
+  const run = (body) => main(["check", "--event", event, "--files", files, "--body", body], {});
+  assert.equal(main(["check", "--event", event, "--files", files], {}), 1, "the saved body has no mode");
+  assert.equal(run(file("live.md", "Agent-facing: yes\nAdoption item: use --x\nAdoption mode: none: internal")), 0);
+  assert.equal(run(file("live-no.md", "Agent-facing: yes\nAdoption item: use --x")), 1, "the live body decides, a failing one fails");
+});
+
+test("check --body that cannot be read fails and says to re-run", () => {
+  const dir = mkdtempSync(join(tmpdir(), "adoption-live-"));
+  const file = (name, text) => (writeFileSync(join(dir, name), text), join(dir, name));
+  const files = file("files.txt", "server/cmd/multica/cmd_issue.go\n");
+  const event = file("event.json", JSON.stringify({ pull_request: { body: "Agent-facing: no" } }));
+  const logs = [];
+  const log = console.log;
+  console.log = (line) => logs.push(line);
+  try {
+    assert.equal(main(["check", "--event", event, "--files", files, "--body", join(dir, "missing.md")], {}), 1);
+  } finally {
+    console.log = log;
+  }
+  assert.match(logs.join("\n"), /Could not read the live PR body; re-run the check/);
 });
 
 // CHE-10123 (CHE-9922 W5): per-deploy adoption issue lists features, signals, owners and result lines.
@@ -377,6 +744,13 @@ test("a PR without a signal, base or target gets result unknown with each missin
   assert.match(none, /issue=<KEY-N>/, "no Closes or Refs line: the issue key stays a placeholder");
 });
 
+test("multiple linked feature issues stay UNKNOWN instead of choosing one", () => {
+  const pr = { ...agentPr, number: 2300, body: "Agent-facing: yes\nAdoption item: use new behavior\nAdoption signal: calls\nAdoption base: main\nAdoption target: cli\nCloses CHE-11093\nRefs CHE-11094", diff: "" };
+  const { body } = buildDaily({ prev, next, prs: [pr] });
+  assert.match(body, /result: unknown .*ambiguous linked feature issues/);
+  assert.match(body, /feature=pr-2300 issue=<KEY-N>/);
+});
+
 test("an old-path count alone never gives PASS: it is shown as optional and the result stays unknown", () => {
   const row = rowOf(buildDaily({ prev, next, prs: [{ ...agentPr, body: `${agentPr.body}\nAdoption old-path: 0 calls of the old flag` }] }).body, 12);
   assert.match(row, /\n  - old path \(optional, never enough alone\): 0 calls of the old flag/);
@@ -417,7 +791,7 @@ test("diffFromFiles rebuilds the CLI diff from the PR files API when the PR diff
     { filename: "server/cmd/multica/binary.png" },
   ];
   const diff = diffFromFiles(files);
-  assert.deepEqual(newCliFlags(diff), [{ command: "issue list", flag: "resolved" }]);
+  assert.deepEqual(newCliFlags(diff, cobraFixtures), [{ command: "issue list", flag: "resolved" }]);
   assert.doesNotMatch(diff, /apps\/web/);
 });
 
@@ -426,14 +800,14 @@ test("diffFromFiles and cliDiff drop _test.go files: test fixtures are not CLI f
     { filename: "server/cmd/multica/cmd_issue_test.go", patch: '@@ -1 +1,2 @@\n+\ttestCmd.Flags().Bool("help", false, "x")' },
     { filename: "server/cmd/multica/cmd_issue.go", patch: '@@ -1 +1,2 @@\n+\tissueListCmd.Flags().Bool("resolved", false, "x")' },
   ];
-  assert.deepEqual(newCliFlags(diffFromFiles(files)), [{ command: "issue list", flag: "resolved" }]);
+  assert.deepEqual(newCliFlags(diffFromFiles(files), cobraFixtures), [{ command: "issue list", flag: "resolved" }]);
   const full = files.map((f) => `diff --git a/${f.filename} b/${f.filename}\n+++ b/${f.filename}\n${f.patch}\n`).join("");
-  assert.deepEqual(newCliFlags(cliDiff(full)), [{ command: "issue list", flag: "resolved" }]);
+  assert.deepEqual(newCliFlags(cliDiff(full), cobraFixtures), [{ command: "issue list", flag: "resolved" }]);
 });
 
-// CHE-10289 (CHE-9942 W4): per-host CLI build check against the merge commits of agent-facing PRs that change CLI source.
-// Host labels come from the already-present host assertions in the body test above.
-const HOSTS_UNDER_TEST = [...new Set(buildDaily({ prev, next, prs: [agentPr] }).body.match(/^\| (\w{3}) \|/gm).map((row) => /\w{3}/.exec(row)[0]))];
+// CHE-10289 (CHE-9942 W4) + CHE-11713: per-host CLI build check and host CLI/daemon binary version readback across all 4 hosts (including E5).
+// Host labels come from the generated table rows so workspace literals stay untouched.
+const HOSTS_UNDER_TEST = [...new Set(buildDaily({ prev, next, prs: [agentPr] }).body.match(/^\| ([A-Z0-9]+) \|/gm).map((row) => /^\| ([A-Z0-9]+) \|/.exec(row)[1]))].filter((h) => h !== "Host");
 const mergeA = "079af87397" + "a".repeat(30);
 const mergeB = "1234567890" + "b".repeat(30);
 const usageDiff = 'diff --git a/server/cmd/multica/cmd_issue.go b/server/cmd/multica/cmd_issue.go\n+++ b/server/cmd/multica/cmd_issue.go\n+\tUse: "status <id> <status>",\n';
@@ -441,25 +815,29 @@ const usageDiff = 'diff --git a/server/cmd/multica/cmd_issue.go b/server/cmd/mul
 const usagePr = { ...agentPr, number: 2139, title: "feat(cli): finding revision", diff: usageDiff, paths: [], mergeCommit: mergeA };
 const noCliPr = { ...otherAgentPr, mergeCommit: mergeB };
 const buildSection = (body) => /## CLI build per host\n[\s\S]*?(?=\n## )/.exec(body)?.[0];
+const daemonSection = (body) => /## Host CLI and daemon version per host\n[\s\S]*?(?=\n## )/.exec(body)?.[0];
 const stripBuild = (body) =>
   body.replace(/## CLI build per host\n[\s\S]*?\n(?=## )/, "").replace(/^Estimate: [0-9.]+ h/, "Estimate: <h>").replace(/^\d+\. Every host row in `CLI build per host`.*\n/m, "");
 
-test("W4 (a): a CLI-source PR without a new flag lists 3 host rows with its merge commit and adds the acceptance line", () => {
+test("W4 (a): a CLI-source PR without a new flag lists all 4 host rows (including E5) with its merge commit and adds the acceptance line", () => {
   const { body } = buildDaily({ prev, next, prs: [usagePr] });
   const section = buildSection(body);
   assert.ok(section, "section present");
+  assert.equal(HOSTS_UNDER_TEST.length, 4);
+  assert.ok(HOSTS_UNDER_TEST.includes("E5"), "E5 must be in HOSTS");
   assert.match(section, /These PRs change CLI source: #2139 \(`079af87397`\)\. Run on each host; paste the commit and the compare result for every listed merge commit\./);
   for (const host of HOSTS_UNDER_TEST) {
-    assert.match(section, new RegExp(`^\\| ${host} \\| \`"\\$MULTICA_CLI_PATH" version\`, then \`gh api repos/cheese-work/multica/compare/<merge>\\.\\.\\.<host commit> --jq \\.status\` \\| \`079af87397\` \\| pending \\|$`, "m"));
+    assert.match(section, new RegExp(`^\\| ${host} \\| .*git merge-base --is-ancestor`, "m"));
   }
-  assert.equal((section.match(/^\| \w{3} \|/gm) ?? []).length, 3);
-  assert.match(section, /Pass: `ahead` or `identical` for each listed commit\. Do not apply any instruction before every host row passes\./);
+  assert.equal((section.match(/^\| (?!Host )[A-Z0-9]+ \|/gm) ?? []).length, 4);
+  assert.ok(section.includes("exit 0 PASS, 1 behind, other exits or missing objects UNKNOWN/error"));
   const criteria = /## Acceptance criteria\n([\s\S]*?)(?=\n## |$)/.exec(body)[1];
   assert.match(criteria, /^5\. Every host row in `CLI build per host` passes \(or the section is absent\) before any instruction is applied\.$/m);
-  // order: flag readback, then the build section, then the evidence section
+  // order: flag readback, then the build section, then host CLI/daemon version, then the evidence section
   assert.ok(body.indexOf("## CLI readback per host") < body.indexOf("## CLI build per host"));
-  assert.ok(body.indexOf("## CLI build per host") < body.indexOf("## Evidence and result lines"));
-  assert.match(body, /No new CLI flags in this range\. No host readback needed\./);
+  assert.ok(body.indexOf("## CLI build per host") < body.indexOf("## Host CLI and daemon version per host"));
+  assert.ok(body.indexOf("## Host CLI and daemon version per host") < body.indexOf("## Evidence and result lines"));
+  assert.match(body, /No new CLI flags in this range\./);
 });
 
 test("W4 (b): a PR with an empty CLI diff adds no section, no acceptance line and no estimate change", () => {
@@ -477,7 +855,8 @@ test("W4 (c): the PR rows, flag rows and evidence section stay byte-identical; o
   // with a flag row too: the flag table is unchanged and sits before the new section
   const flagged = buildDaily({ prev, next, prs: [{ ...agentPr, mergeCommit: mergeA }] }).body;
   const flagRows = /## CLI readback per host\n([\s\S]*?)\n## CLI build per host/.exec(flagged)[1];
-  assert.match(flagRows, /\| \w{3} \| `multica issue create --help \\\| grep -- --property` \| pending \|/);
+  assert.match(flagRows, /\| [A-Z0-9]+ \| `multica issue create --help \\\| grep -- --property` \| pending \|/);
+  assert.match(flagRows, /\| E5 \| `multica issue create --help \\\| grep -- --property` \| pending \|/);
   assert.match(flagRows, /Do not apply any instruction before every host row reads back with its flag listed\.\n$/);
 });
 
@@ -501,9 +880,122 @@ test("W4 (e): the trigger is the CLI diff, not paths (gh lists only 100 files of
 test("W4: several CLI PRs list every merge commit in the intro and in each row", () => {
   const section = buildSection(buildDaily({ prev, next, prs: [usagePr, { ...usagePr, number: 2163, mergeCommit: mergeB }] }).body);
   assert.match(section, /#2139 \(`079af87397`\), #2163 \(`1234567890`\)/);
-  assert.equal((section.match(/\| `079af87397`, `1234567890` \| pending \|/g) ?? []).length, 3);
+  assert.equal((section.match(/\| `079af87397`, `1234567890` \| pending \|/g) ?? []).length, 4);
 });
 
 test("W4: a CLI-source PR with no merge commit fails closed instead of printing an empty check", () => {
   assert.throws(() => buildDaily({ prev, next, prs: [{ ...usagePr, mergeCommit: undefined }] }), /merge commit/);
+});
+
+// CHE-11713: per-host CLI & daemon binary version readback against the deployed commit, including E5.
+test("CHE-11713: every generated adoption issue carries per-host CLI and daemon binary version readback against the deployed commit for all 4 hosts including E5", () => {
+  const { body } = buildDaily({ prev, next, prs: [noCliPr] });
+  const section = daemonSection(body);
+  assert.ok(section, "Host CLI and daemon version per host section present even without CLI flag diff");
+  assert.match(section, new RegExp(next.slice(0, 12)));
+  assert.match(section, /"\$MULTICA_CLI_PATH" version/);
+  assert.match(section, /"\$MULTICA_CLI_PATH" daemon status --output json/);
+  assert.equal((section.match(/^\| (?!Host )[A-Z0-9]+ \|/gm) ?? []).length, 4);
+  assert.match(section, /^\| E5 \|/m);
+  for (const host of HOSTS_UNDER_TEST) {
+    assert.match(section, new RegExp(`^\\| ${host} \\|`, "m"), host);
+  }
+});
+
+// CHE-11713: upstream sync PR adoption checklist gate.
+const syncPaths = [
+  "UPSTREAM_VERSION",
+  "server/cmd/multica/cmd_issue.go",
+  "server/internal/daemon/daemon.go",
+  "server/internal/service/builtin_skills/multica-platform/SKILL.md",
+];
+const validUpstreamChecklist = [
+  "## Upstream adoption checklist",
+  "- [x] CLI: checked new `--description-base-revision` and `--blocked` flags; server defaults preserve existing CLI callers",
+  "- [x] Daemon: checked sandbox provider home staging and daemon heartbeat payloads; auto-reload behavior unchanged",
+  "- [x] Skills: checked bundled `multica-platform` skill additions against workspace skills; no conflicting instructions",
+  "- [x] Limits: checked payload size caps, rate limits, and run-authority rejections; machine credentials unchanged for governed flows",
+].join("\n");
+
+test("CHE-11713: upstream sync PR touching agent surfaces is rejected on bare Adoption mode: none without itemized checklist", () => {
+  const pr2382LikeBody = [
+    "Agent-facing: yes",
+    "Adoption item: Sync upstream v0.14.1 CLI, daemon, and server run-authority changes.",
+    "Adoption mode: none: upstream v0.14.1 run-authority and daemon changes apply automatically via server/CLI defaults.",
+    "## Upstream merge waiver",
+    `P: ${"1".repeat(40)}`,
+    `U: ${"2".repeat(40)}`,
+    `M: ${"3".repeat(40)}`,
+  ].join("\n");
+  assert.equal(isUpstreamSyncPr(pr2382LikeBody, syncPaths), true);
+  const errors = checkAgentFacing(pr2382LikeBody, syncPaths, { title: "chore(upstream): sync upstream v0.14.1 (CHE-11436) [merge]", commits: 100 });
+  assert.ok(errors.length > 0, "bare Adoption mode: none on upstream sync PR must fail");
+  assert.match(errors.join("\n"), /checklist/i);
+  for (const item of ["CLI", "Daemon", "Skills", "Limits"]) {
+    assert.match(errors.join("\n"), new RegExp(item, "i"));
+  }
+});
+
+test("CHE-11713: upstream sync PR cannot bypass the itemized checklist with Agent-facing: no, unchecked items, placeholders, or comments", () => {
+  assert.ok(checkAgentFacing("Agent-facing: no", syncPaths).length > 0, "Agent-facing: no without checklist must fail");
+  const unchecked = validUpstreamChecklist.replace("- [x] Limits:", "- [ ] Limits:");
+  const errsUnchecked = checkAgentFacing(`${yes("Adoption mode: none: all automatic")}\n${unchecked}`, syncPaths);
+  assert.equal(errsUnchecked.length, 1);
+  assert.match(errsUnchecked[0], /Limits/i);
+
+  const placeholder = validUpstreamChecklist.replace(/checked bundled.*/, "<fill in>");
+  const errsPlaceholder = checkAgentFacing(`${yes("Adoption mode: none: all automatic")}\n${placeholder}`, syncPaths);
+  assert.equal(errsPlaceholder.length, 1);
+  assert.match(errsPlaceholder[0], /Skills/i);
+
+  const commentedOut = `<!--\n${validUpstreamChecklist}\n-->`;
+  assert.ok(checkAgentFacing(`${yes("Adoption mode: none: all automatic")}\n${commentedOut}`, syncPaths).length > 0);
+});
+
+test("CHE-11713: upstream sync PR passes when itemized CLI/Daemon/Skills/Limits checklist is complete, and multi-surface large syncs are also detected", () => {
+  const acceptedBody = `${yes("Adoption mode: none: all bundled surfaces verified compatible")}\n${validUpstreamChecklist}`;
+  assert.deepEqual(parseUpstreamChecklist(acceptedBody).missing, []);
+  assert.deepEqual(checkAgentFacing(acceptedBody, syncPaths, { title: "chore(upstream): sync upstream v0.14.1 [merge]", commits: 100 }), []);
+
+  // Multi-surface large sync without UPSTREAM_VERSION path still requires the checklist.
+  const largeSyncPaths = [
+    "server/cmd/multica/cmd_issue.go",
+    "server/internal/daemon/daemon.go",
+    ...Array.from({ length: 55 }, (_, i) => `apps/web/file_${i}.tsx`),
+  ];
+  assert.equal(isUpstreamSyncPr("", largeSyncPaths, { commits: 20 }), true);
+  assert.ok(checkAgentFacing(yes("Adoption mode: none: blanket"), largeSyncPaths, { commits: 20 }).length > 0);
+  assert.deepEqual(checkAgentFacing(acceptedBody, largeSyncPaths, { commits: 20 }), []);
+});
+
+// CHE-11713: idempotent checkpoint handling under concurrent runs and retries.
+test("CHE-11713: daily re-checks lastAdoption before create so a concurrent post-deploy + schedule race never creates duplicate issues", () => {
+  let reads = 0;
+  const d = deps({
+    // First read (at start of daily): checkpoint is still `prev`.
+    // Second read (immediately before create, after collectPrs): another runner already created the issue for `next`.
+    list: () => {
+      reads += 1;
+      return reads === 1
+        ? pageOf([issue(prev, [3], "2026-11-01T00:00:00Z")])
+        : pageOf([issue(next, [12], "2026-11-14T00:00:00Z"), issue(prev, [3], "2026-11-01T00:00:00Z")]);
+    },
+  });
+  const out = daily(d);
+  assert.equal(out.created, null);
+  assert.equal(d.created.length, 0);
+  assert.match(out.log, /already opened|still runs/);
+});
+
+test("CHE-11713: withAdoptionLock serializes or skips a concurrent run holding the lock file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "adoption-lock-"));
+  const lockPath = join(dir, "daily.lock");
+  let innerResult = "not-run";
+  const outer = withAdoptionLock(lockPath, () => {
+    innerResult = withAdoptionLock(lockPath, () => "ran-twice");
+    return "ran-once";
+  });
+  assert.equal(outer, "ran-once");
+  assert.equal(innerResult, null, "nested/concurrent non-blocking lock acquisition returns null instead of running twice");
+  assert.equal(withAdoptionLock(lockPath, () => "ran-after-release"), "ran-after-release");
 });

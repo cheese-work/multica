@@ -155,7 +155,7 @@ func (h *Handler) setAgentScheduling(w http.ResponseWriter, r *http.Request, pau
 		writeError(w, http.StatusInternalServerError, "failed to load agent skills")
 		return
 	}
-	redactAgentResponseForActor(&resp, actorType)
+	redactAgentResponseForActor(&resp, r, actorType)
 	writeJSON(w, http.StatusOK, resp)
 }
 

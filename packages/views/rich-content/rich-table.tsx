@@ -8,7 +8,7 @@
  * edges, and the column widths on the `<table>` itself.
  *
  * The table keeps the browser's automatic layout while its columns fit (see
- * `overflowWidths` for when they do not). A viewer's first drag pins every
+ * `fitTables` for when they do not). A viewer's first drag pins every
  * column at the width it renders at and switches to fixed layout, so only the
  * dragged column moves. Those widths are the viewer's own (see
  * `writeColumnWidths`) and never touch the content.

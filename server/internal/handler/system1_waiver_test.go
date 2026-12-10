@@ -47,39 +47,6 @@ func postRawAsk(t *testing.T, fixture requestCoreFixture, ask map[string]any) *t
 	return testutil.Call(t, testHandler.RequestDecision, request)
 }
 
-// A waiver ask whose recommended option is refuse is stored refuse-first; the observation keeps the topic, the typed fields and the option keys in that stored order, and no free text.
-func TestSystem1WaiverObservationStoresOptionKeysInStoredOrder(t *testing.T) {
-	fixture := newRequestCoreFixture(t, false)
-	ask := waiverAsk(t, fixture, nil)
-	var created map[string]any
-	postRawAsk(t, fixture, ask).Want(http.StatusCreated).JSON(&created)
-	requestID := created["id"].(string)
-
-	var inputs string
-	dbfx.QueryRow(t, `SELECT inputs::text FROM system1_observation WHERE kind = 'decision' AND subject_id = $1`, requestID).Scan(&inputs)
-	var stored struct {
-		Topic      string            `json:"topic"`
-		OptionKeys []string          `json:"option_keys"`
-		Waiver     map[string]any    `json:"waiver"`
-		Other      map[string]string `json:"-"`
-	}
-	if err := json.Unmarshal([]byte(inputs), &stored); err != nil {
-		t.Fatalf("inputs = %s: %v", inputs, err)
-	}
-	if stored.Topic != "test_first_waiver" || len(stored.OptionKeys) != 2 || stored.OptionKeys[0] != "refuse" || stored.OptionKeys[1] != "waive" {
-		t.Fatalf("topic=%q option_keys=%v, want test_first_waiver and [refuse waive]; inputs = %s", stored.Topic, stored.OptionKeys, inputs)
-	}
-	if stored.Waiver["repo"] != "cheese-work/multica" || stored.Waiver["change_kind"] != "docs" || stored.Waiver["tests_retrospective"] != true || stored.Waiver["cross_lab_pass_on_head"] != false {
-		t.Fatalf("waiver fields = %v", stored.Waiver)
-	}
-	// Never ask text, option labels or a free-text reason.
-	for _, text := range []string{"Refuse the waiver", "Waive the red", ask["decision"].(string), ask["context_eli10"].(string), "reason"} {
-		if strings.Contains(inputs, text) {
-			t.Fatalf("observation inputs hold %q: %s", text, inputs)
-		}
-	}
-}
-
 // The contract is closed: every deviation is refused with 400 and nothing is stored.
 func TestSystem1WaiverAskContractRefusals(t *testing.T) {
 	for name, mutate := range map[string]func(ask map[string]any){
@@ -154,7 +121,10 @@ func askWaiver(t *testing.T) string {
 	fixture := newRequestCoreFixture(t, false)
 	var created map[string]any
 	postRawAsk(t, fixture, waiverAsk(t, fixture, nil)).Want(http.StatusCreated).JSON(&created)
-	return created["id"].(string)
+	requestID := created["id"].(string)
+	// Historical observations remain readable by the existing answer trigger.
+	dbfx.Exec(t, `INSERT INTO system1_observation (workspace_id, kind, subject_id, class, inputs) VALUES ($1, 'decision', $2, 'reversible', '{"topic":"test_first_waiver","option_keys":["refuse","waive"]}')`, testWorkspaceID, requestID)
+	return requestID
 }
 
 // The waiver ask is stored [refuse, waive] (recommended first). Answering index 1 is `waive`, not the positional `other`.

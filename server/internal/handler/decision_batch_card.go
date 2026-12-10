@@ -140,7 +140,7 @@ func (handler *Handler) answerCoveredCard(ctx context.Context, queries *db.Queri
 	if category == issuestatus.CategoryDone || category == issuestatus.CategoryClosed {
 		return nil, nil
 	}
-	effectiveAt, err := queries.DecisionRecordEffectiveAt(ctx, db.DecisionRecordEffectiveAtParams{WorkspaceID: card.WorkspaceID, ID: card.ID})
+	effectiveAt, err := queries.DecisionCardEffectiveAt(ctx, db.DecisionCardEffectiveAtParams{WorkspaceID: card.WorkspaceID, ID: card.ID})
 	if err != nil {
 		return nil, err
 	}

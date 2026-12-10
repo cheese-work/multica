@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/testutil"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 // Slice 2 (CHE-2860 revise): a refusal of a native wakeup, system wakeup or
@@ -22,6 +23,24 @@ type nativeSource struct {
 	trigger string
 	// fire makes the native path run once and be refused.
 	fire func(t *testing.T, c budgetCase) sourceRef
+}
+
+// raiseNativeCap models the approved action, including its ledger entry and
+// rearming of wakeups paused by the run-budget guard.
+func raiseNativeCap(t *testing.T, c budgetCase, action pgtype.UUID) {
+	t.Helper()
+	ctx := context.Background()
+	issue, err := testHandler.Queries.GetIssue(ctx, parseUUID(c.issueID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = testHandler.Queries.RaiseIssueMaxRuns(ctx, db.RaiseIssueMaxRunsParams{ID: issue.ID, WorkspaceID: issue.WorkspaceID, Runs: 30, WorkflowMax: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.RecordRunBudgetActionRaise(ctx, testHandler.Queries, issue, action, 28); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // sourceRef names the durable state the delivered run must come from.
@@ -216,8 +235,8 @@ func TestRunBudgetResumeDeliversARefusedNativeTriggerOnce(t *testing.T) {
 		t.Run(src.trigger, func(t *testing.T) {
 			c, id, ref := refuseNative(t, int64(2860200+i), src)
 			wantResume(t, id, "open", "")
-			linkRefusal(t, id, resumeRowOf(t, id).Window)
-			raiseCap(t, c)
+			action := linkRefusal(t, id, resumeRowOf(t, id).Window)
+			raiseNativeCap(t, c, action)
 			resume(t, id)
 			resume(t, id)
 			runWakeupTick(t)
@@ -232,8 +251,8 @@ func TestRunBudgetResumeRacesTheNativeDispatchAndDeliversOnce(t *testing.T) {
 	for i, src := range nativeSources {
 		t.Run(src.trigger, func(t *testing.T) {
 			c, id, ref := refuseNative(t, int64(2860210+i), src)
-			linkRefusal(t, id, resumeRowOf(t, id).Window)
-			raiseCap(t, c)
+			action := linkRefusal(t, id, resumeRowOf(t, id).Window)
+			raiseNativeCap(t, c, action)
 			var wg sync.WaitGroup
 			wg.Add(2)
 			go func() { defer wg.Done(); resume(t, id) }()
@@ -253,8 +272,8 @@ func TestRunBudgetResumeRollsBackANativeDispatchThatCrashesBeforeCommit(t *testi
 	for i, src := range nativeSources {
 		t.Run(src.trigger, func(t *testing.T) {
 			c, id, ref := refuseNative(t, int64(2860220+i), src)
-			linkRefusal(t, id, resumeRowOf(t, id).Window)
-			raiseCap(t, c)
+			action := linkRefusal(t, id, resumeRowOf(t, id).Window)
+			raiseNativeCap(t, c, action)
 			pendingBefore := ref.pending(t)
 			service.RunBudgetBindAt = func(stage string) bool { return stage == "after_bind" }
 			t.Cleanup(func() { service.RunBudgetBindAt = func(string) bool { return false } })
