@@ -63,13 +63,16 @@ CROSS JOIN LATERAL (
   ) AS orphaned_since
 ) clock
 WHERE i.workspace_id = $1
-  AND i.status = ANY ($2::text[])
+  AND ($2::uuid IS NULL OR i.id = $2::uuid)
+  AND ($3::uuid IS NULL
+       OR (clock.orphaned_since, i.id) > ($4::timestamptz, $3::uuid))
+  AND i.status = ANY ($5::text[])
   AND i.assignee_type = 'agent'
   AND i.assignee_id IS NOT NULL
   AND EXISTS (SELECT 1 FROM agent a WHERE a.id = i.assignee_id AND a.workspace_id = i.workspace_id AND a.archived_at IS NULL)
   AND (i.project_id IS NULL OR NOT EXISTS (
         SELECT 1 FROM project p WHERE p.id = i.project_id AND p.status = 'paused'))
-  AND ltrim(split_part(COALESCE(i.description, ''), E'\n', 1)) NOT LIKE $3::text
+  AND ltrim(split_part(COALESCE(i.description, ''), E'\n', 1)) NOT LIKE $6::text
   AND NOT EXISTS (
         SELECT 1 FROM issue par WHERE par.id = i.parent_issue_id
           AND (COALESCE(par.metadata->>'delivery_stop', '') = 'stopped'
@@ -85,17 +88,20 @@ WHERE i.workspace_id = $1
   AND NOT EXISTS (
         SELECT 1 FROM issue_wakeup w WHERE w.issue_id = i.id
           AND w.enabled AND w.paused_reason IS NULL)
-  AND clock.orphaned_since <= now() - make_interval(secs => $4::float8)
+  AND clock.orphaned_since <= now() - make_interval(secs => $7::float8)
 ORDER BY clock.orphaned_since ASC, i.id ASC
-LIMIT $5
+LIMIT $8
 `
 
 type ListLivenessOrphansParams struct {
-	WorkspaceID   pgtype.UUID `json:"workspace_id"`
-	Statuses      []string    `json:"statuses"`
-	StopPrefix    string      `json:"stop_prefix"`
-	OrphanSeconds float64     `json:"orphan_seconds"`
-	PageLimit     int32       `json:"page_limit"`
+	WorkspaceID   pgtype.UUID        `json:"workspace_id"`
+	IssueID       pgtype.UUID        `json:"issue_id"`
+	AfterID       pgtype.UUID        `json:"after_id"`
+	AfterSince    pgtype.Timestamptz `json:"after_since"`
+	Statuses      []string           `json:"statuses"`
+	StopPrefix    string             `json:"stop_prefix"`
+	OrphanSeconds float64            `json:"orphan_seconds"`
+	PageLimit     int32              `json:"page_limit"`
 }
 
 type ListLivenessOrphansRow struct {
@@ -110,10 +116,16 @@ type ListLivenessOrphansRow struct {
 // flight, no live wakeup, no open decision request, no person to wait on
 // (checked by the caller), no unmet blocker, no stop marker, project not
 // paused. The clock is the newest of the last issue write, the last run and
-// the last reconcile, so a reconcile restarts the wait.
+// the last reconcile, so a reconcile restarts the wait. Pages are keyset
+// ordered (orphaned_since, id): the caller passes the last row of the previous
+// page as the cursor so no candidate is starved behind the first page. issue_id
+// narrows the scan to one issue, to recheck it under its row lock.
 func (q *Queries) ListLivenessOrphans(ctx context.Context, arg ListLivenessOrphansParams) ([]ListLivenessOrphansRow, error) {
 	rows, err := q.db.Query(ctx, listLivenessOrphans,
 		arg.WorkspaceID,
+		arg.IssueID,
+		arg.AfterID,
+		arg.AfterSince,
 		arg.Statuses,
 		arg.StopPrefix,
 		arg.OrphanSeconds,

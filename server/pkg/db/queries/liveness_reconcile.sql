@@ -9,7 +9,10 @@ WHERE COALESCE(settings -> 'liveness_reconciler' ->> 'mode', 'shadow') IN ('shad
 -- flight, no live wakeup, no open decision request, no person to wait on
 -- (checked by the caller), no unmet blocker, no stop marker, project not
 -- paused. The clock is the newest of the last issue write, the last run and
--- the last reconcile, so a reconcile restarts the wait.
+-- the last reconcile, so a reconcile restarts the wait. Pages are keyset
+-- ordered (orphaned_since, id): the caller passes the last row of the previous
+-- page as the cursor so no candidate is starved behind the first page. issue_id
+-- narrows the scan to one issue, to recheck it under its row lock.
 SELECT i.id, i.status, i.assignee_id, i.updated_at,
        clock.orphaned_since::timestamptz AS orphaned_since
 FROM issue i
@@ -21,6 +24,9 @@ CROSS JOIN LATERAL (
   ) AS orphaned_since
 ) clock
 WHERE i.workspace_id = @workspace_id
+  AND (sqlc.narg('issue_id')::uuid IS NULL OR i.id = sqlc.narg('issue_id')::uuid)
+  AND (sqlc.narg('after_id')::uuid IS NULL
+       OR (clock.orphaned_since, i.id) > (sqlc.narg('after_since')::timestamptz, sqlc.narg('after_id')::uuid))
   AND i.status = ANY (@statuses::text[])
   AND i.assignee_type = 'agent'
   AND i.assignee_id IS NOT NULL

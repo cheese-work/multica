@@ -175,7 +175,7 @@ func TestLivenessReconcilerHoldsAfterThreeReconcilesWithoutProgress(t *testing.T
 	if got := dbfx.Count(t, `SELECT count(*) FROM issue WHERE id = $1 AND metadata ->> 'blocked_reason' = $2`, f.issue, livenessBlockedReason); got != 1 {
 		t.Fatal("blocked_reason is not the typed liveness hold")
 	}
-	if got := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1 AND author_type = 'system' AND content LIKE 'Liveness reconciler:%'`, f.issue); got != 1 {
+	if got := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1 AND author_type = 'system' AND content LIKE 'Liveness reconciler%'`, f.issue); got != 1 {
 		t.Fatalf("hold comments = %d, want 1", got)
 	}
 }
@@ -257,4 +257,108 @@ func TestWorkspaceLivenessReconcilerPatchMergesOwnerOnly(t *testing.T) {
 
 	setRuntimeTestMemberRole(t, testUserID, "admin")
 	mqUpdate(t, map[string]any{"liveness_reconciler": map[string]any{"mode": "off"}}).Want(http.StatusForbidden)
+}
+
+// A stranded owner is replaced by the step's handler: the issue sits on a step
+// whose workflow hands to one agent, but its assignee is another (the router
+// the last decision or review return left it on).
+func TestLivenessReconcilerResumesTheStepHandlerNotTheStoredAssignee(t *testing.T) {
+	seedTestCatalog(t)
+	resetDefaultWorkflow(t)
+	handler := seededReadyAgentID(t)
+	f := newLivenessFixture(t, "active")
+	if f.agent == handler {
+		t.Fatal("fixture agent must differ from the step handler")
+	}
+	wf := createTestWorkflow(t, "Liveness "+workflowTestSuffix(), "in_progress")
+	setWorkflowHandoff(t, wf.ID, "in_progress", handToAgent(handler, "Implement it.")).Want(200)
+	setIssueOverride(t, f.issue, wf.ID)
+	f.age(t, 30)
+
+	f.sweep(t)
+
+	var assignee string
+	dbfx.QueryRow(t, `SELECT assignee_id::text FROM issue WHERE id = $1`, f.issue).Scan(&assignee)
+	if assignee != handler {
+		t.Fatalf("assignee = %s, want the step handler %s", assignee, handler)
+	}
+	if got := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued'`, f.issue, handler); got != 1 {
+		t.Fatalf("queued runs for the handler = %d, want 1", got)
+	}
+	if got := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2`, f.issue, f.agent); got != 0 {
+		t.Fatalf("runs for the stranded assignee = %d, want 0", got)
+	}
+}
+
+// What appears between the scan and the row lock wins: the recheck under the
+// lock sees it and the reconcile starts nothing and claims nothing.
+func TestLivenessReconcilerRechecksUnderTheIssueLock(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, f livenessFixture)
+	}{
+		{"run appeared", func(t *testing.T, f livenessFixture) {
+			dbfx.Task(t, f.agent, testutil.Cols{"issue_id": f.issue, "status": "running", "runtime_id": handlerTestRuntimeID(t)})
+		}},
+		{"wakeup appeared", func(t *testing.T, f livenessFixture) {
+			dbfx.Insert(t, "issue_wakeup", testutil.Cols{"id": testutil.Raw("gen_random_uuid()"), "workspace_id": testWorkspaceID, "issue_id": f.issue, "agent_id": f.agent,
+				"created_by": testUserID, "instruction": "resume", "kind": "event", "mode": "continuous", "event_types": testutil.Raw(`ARRAY['comment.created']`)})
+		}},
+		{"decision appeared", func(t *testing.T, f livenessFixture) {
+			dbfx.Cleanup(t, `DELETE FROM decision_request WHERE issue_id = $1`, f.issue)
+			dbfx.Exec(t, `INSERT INTO decision_request(workspace_id,issue_id,asking_agent_id,human_user_id,chat_session_id,escalation_class,origin,status) VALUES ($1,$2,$3,$4,gen_random_uuid(),'reversible','asked','open')`, testWorkspaceID, f.issue, f.agent, testUserID)
+		}},
+		{"project paused", func(t *testing.T, f livenessFixture) {
+			p := dbfx.Project(t, "paused", testutil.Cols{"status": "paused"})
+			dbfx.Exec(t, `UPDATE issue SET project_id = $2 WHERE id = $1`, f.issue, p)
+		}},
+		{"stop marker appeared", func(t *testing.T, f livenessFixture) {
+			dbfx.Exec(t, `UPDATE issue SET description = $2 WHERE id = $1`, f.issue, cheeseStopPrefix+" CHE-1")
+		}},
+		{"written to again", func(t *testing.T, f livenessFixture) {
+			dbfx.Exec(t, `UPDATE issue SET updated_at = now() WHERE id = $1`, f.issue)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLivenessFixture(t, "active")
+			// The scan saw this issue as an orphan; then the change landed.
+			tc.setup(t, f)
+			dbfx.Exec(t, `UPDATE agent_task_queue SET created_at = now() - interval '30 minutes' WHERE issue_id = $1`, f.issue)
+			before := f.tasks(t)
+			acted, err := testHandler.reconcileOrphan(context.Background(), util.MustParseUUID(testWorkspaceID), util.MustParseUUID(f.issue), livenessPolicyFromSettings([]byte(`{"liveness_reconciler":{"mode":"active"}}`)))
+			if err != nil || acted {
+				t.Fatalf("acted = %v, err = %v; want a quiet no-op", acted, err)
+			}
+			if f.tasks(t) != before || dbfx.Count(t, `SELECT count(*) FROM liveness_reconcile WHERE issue_id = $1`, f.issue) != 0 {
+				t.Fatalf("a no-op reconcile wrote: tasks %d -> %d", before, f.tasks(t))
+			}
+		})
+	}
+}
+
+// An enqueue the run limits refuse leaves nothing behind, not even the claim.
+func TestLivenessReconcilerRefusedRunLeavesNoClaim(t *testing.T) {
+	f := newLivenessFixture(t, "active")
+	dbfx.Exec(t, `UPDATE agent SET scheduling_paused_at = now() WHERE id = $1`, f.agent)
+	f.sweep(t)
+	if f.tasks(t) != 0 || dbfx.Count(t, `SELECT count(*) FROM liveness_reconcile WHERE issue_id = $1`, f.issue) != 0 {
+		t.Fatalf("a refused run left tasks=%d or a claim", f.tasks(t))
+	}
+}
+
+// Orphans beyond the first page are visited, and issues that wait on a person
+// do not use up the page: a pass reads on until the page is not full.
+func TestLivenessReconcilerPagesPastPersonWaits(t *testing.T) {
+	f := newLivenessFixture(t, "active")
+	f.age(t, 30)
+	waitingAgent := createHandlerTestAgent(t, "liveness waiting "+t.Name(), []byte("[]"))
+	for i := 0; i < livenessPageLimit+5; i++ {
+		issue := dbfx.Issue(t, "waits on a person", testutil.Cols{"status": "in_progress", "assignee_type": "agent", "assignee_id": waitingAgent})
+		dbfx.Exec(t, `UPDATE issue SET updated_at = now() - interval '90 minutes' WHERE id = $1`, issue)
+		dbfx.Comment(t, issue, "waiting for [@Reviewer](mention://member/"+testUserID+")", testutil.Cols{"author_type": "agent", "author_id": waitingAgent})
+	}
+	f.sweep(t)
+	if got := f.tasks(t); got != 1 {
+		t.Fatalf("tasks for the orphan behind %d person waits = %d, want 1", livenessPageLimit+5, got)
+	}
 }
