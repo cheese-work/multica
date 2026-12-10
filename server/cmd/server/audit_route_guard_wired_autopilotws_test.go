@@ -18,6 +18,7 @@ func init() {
 		"POST /api/workspaces/{id}/pause":                                     "workspace.scheduling.pause",
 		"POST /api/workspaces/{id}/resume":                                    "workspace.scheduling.resume",
 		"POST /api/workspaces/{id}/provider-breakers/{provider}/reset":        "workspace.provider_breaker.reset",
+		"POST /api/workspaces/{id}/recovery-claims/reconcile":                 "workspace.recovery_claim.reconcile",
 	} {
 		auditedRoutes[route] = kind
 		delete(auditPendingL5b, route)

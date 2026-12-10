@@ -1,0 +1,149 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strconv"
+
+	"github.com/spf13/cobra"
+
+	"github.com/multica-ai/multica/server/internal/cli"
+)
+
+// `multica recovery-claim list|reconcile` reads and settles the claims that
+// hold the workspace's paced recovery slots. Owner/admin only; the server
+// enforces it and refuses machine credentials.
+
+var recoveryClaimCmd = &cobra.Command{
+	Use:   "recovery-claim",
+	Short: "Inspect and reconcile recovery claims that hold paced retry slots",
+}
+
+var recoveryClaimListCmd = &cobra.Command{
+	Use:   "list",
+	Short: "List open recovery claims, oldest first (owner/admin only)",
+	Args:  cobra.NoArgs,
+	RunE:  runRecoveryClaimList,
+}
+
+var recoveryClaimReconcileCmd = &cobra.Command{
+	Use:   "reconcile",
+	Short: "Free stale recovery claims that have no live task behind them (owner/admin only)",
+	Long: "Runs the reaper, then settles every stale open claim whose task is not live as reconciled.\n" +
+		"A claim whose task is queued, dispatched or running, or whose autopilot run has not finished, is never touched.",
+	Args: cobra.NoArgs,
+	RunE: runRecoveryClaimReconcile,
+}
+
+func init() {
+	rootCmd.AddCommand(recoveryClaimCmd)
+	recoveryClaimCmd.AddCommand(recoveryClaimListCmd, recoveryClaimReconcileCmd)
+
+	recoveryClaimListCmd.Flags().Int("limit", 200, "Most claims to list (server max 500)")
+	recoveryClaimListCmd.Flags().String("output", "table", "Output format: table or json")
+	recoveryClaimReconcileCmd.Flags().String("claim-id", "", "Reconcile only this claim")
+	recoveryClaimReconcileCmd.Flags().String("output", "table", "Output format: table or json")
+}
+
+type recoveryClaimRow struct {
+	ID              string  `json:"id"`
+	State           string  `json:"state"`
+	Mode            string  `json:"mode"`
+	IssueID         *string `json:"issue_id"`
+	FailedTaskID    string  `json:"failed_task_id"`
+	SuccessorTaskID *string `json:"successor_task_id"`
+	ClaimedAt       string  `json:"claimed_at"`
+	AgeSeconds      int64   `json:"age_seconds"`
+	Stale           bool    `json:"stale"`
+	Live            bool    `json:"live"`
+}
+
+func runRecoveryClaimList(cmd *cobra.Command, _ []string) error {
+	wsID, err := requireWorkspaceID(cmd)
+	if err != nil {
+		return err
+	}
+	client, err := newAPIClient(cmd)
+	if err != nil {
+		return err
+	}
+	path := "/api/workspaces/" + wsID + "/recovery-claims"
+	if cmd.Flags().Changed("limit") {
+		n, _ := cmd.Flags().GetInt("limit")
+		if n < 1 {
+			return fmt.Errorf("invalid --limit %d: must be at least 1", n)
+		}
+		path += "?limit=" + strconv.Itoa(n)
+	}
+	ctx, cancel := cli.APIContext(context.Background())
+	defer cancel()
+	var page struct {
+		Claims []recoveryClaimRow `json:"claims"`
+	}
+	if err := client.GetJSON(ctx, path, &page); err != nil {
+		return err
+	}
+	if page.Claims == nil {
+		page.Claims = []recoveryClaimRow{}
+	}
+	if out, _ := cmd.Flags().GetString("output"); out == "json" {
+		return cli.PrintJSON(os.Stdout, page)
+	}
+	rows := make([][]string, 0, len(page.Claims))
+	for _, c := range page.Claims {
+		rows = append(rows, []string{
+			c.ID, c.State, optionalCell(c.IssueID), c.FailedTaskID, optionalCell(c.SuccessorTaskID),
+			formatAge(c.AgeSeconds), recoveryClaimFlag(c),
+		})
+	}
+	cli.PrintTable(os.Stdout, []string{"CLAIM", "STATE", "ISSUE", "FAILED TASK", "SUCCESSOR TASK", "AGE", "STATUS"}, rows)
+	return nil
+}
+
+func optionalCell(v *string) string {
+	if v == nil {
+		return "-"
+	}
+	return *v
+}
+
+// recoveryClaimFlag says whether reconcile would take the claim.
+func recoveryClaimFlag(c recoveryClaimRow) string {
+	switch {
+	case c.Live:
+		return "live"
+	case c.Stale:
+		return "stale"
+	default:
+		return "fresh"
+	}
+}
+
+func runRecoveryClaimReconcile(cmd *cobra.Command, _ []string) error {
+	wsID, err := requireWorkspaceID(cmd)
+	if err != nil {
+		return err
+	}
+	client, err := newAPIClient(cmd)
+	if err != nil {
+		return err
+	}
+	body := map[string]string{}
+	if id, _ := cmd.Flags().GetString("claim-id"); id != "" {
+		body["claim_id"] = id
+	}
+	ctx, cancel := cli.APIContext(context.Background())
+	defer cancel()
+	var result struct {
+		Reconciled int `json:"reconciled"`
+	}
+	if err := client.PostJSON(ctx, "/api/workspaces/"+wsID+"/recovery-claims/reconcile", body, &result); err != nil {
+		return err
+	}
+	if out, _ := cmd.Flags().GetString("output"); out == "json" {
+		return cli.PrintJSON(os.Stdout, result)
+	}
+	fmt.Fprintf(os.Stdout, "reconciled %d recovery claim(s)\n", result.Reconciled)
+	return nil
+}

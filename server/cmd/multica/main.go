@@ -93,6 +93,7 @@ func init() {
 	gitCmd.GroupID = groupAdditional
 	guardCmd.GroupID = groupAdditional
 	auditCmd.GroupID = groupAdditional
+	recoveryClaimCmd.GroupID = groupAdditional
 	ciWatchCmd.GroupID = groupAdditional
 	system1Cmd.GroupID = groupAdditional
 

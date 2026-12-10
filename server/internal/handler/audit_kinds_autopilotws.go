@@ -50,6 +50,10 @@ func init() {
 		TargetType: "workspace",
 		Allow:      []string{"provider", "state"},
 	}
+	auditKinds["workspace.recovery_claim.reconcile"] = auditKindSpec{
+		TargetType: "workspace",
+		Allow:      []string{"scope", "claims_reconciled"},
+	}
 }
 
 // workspaceSchedulingAuditFields snapshots the pause state of a workspace row.

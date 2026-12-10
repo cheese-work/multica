@@ -2190,6 +2190,10 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Delete("/browser-profiles/{profileId}/agents/{agentId}", h.RevokeBrowserProfileAgent)
 					r.Post("/resume", h.ResumeWorkspaceScheduling)
 					r.With(handler.RequireHumanActor).Post("/provider-breakers/{provider}/reset", h.ResetProviderBreaker)
+					// Open recovery claims and a reconcile that frees the stale ones;
+					// the handler refuses machine credentials and audits the write.
+					r.With(handler.RequireHumanActor).Get("/recovery-claims", h.ListRecoveryClaims)
+					r.With(handler.RequireHumanActor).Post("/recovery-claims/reconcile", h.ReconcileRecoveryClaims)
 					// Who belongs to the workspace, and with what role, is decided by a
 					// human: an agent run would otherwise manage members with its
 					// runtime owner's authority.
