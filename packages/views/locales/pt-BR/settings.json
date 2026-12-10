@@ -2687,6 +2687,25 @@
     "reset_success": "Breaker reset.",
     "reset_error": "Could not reset the breaker."
   },
+  "process_routing": {
+    "title": "Roteamento de pedidos de processo",
+    "description": "Só pedidos de gasto, implantação, publicação, irreversíveis e de direção de produto (CHE-584) podem interromper uma pessoa. Escolha para onde vai um pedido de processo reversível.",
+    "mode_label": "Pedidos reversíveis",
+    "mode_off": "Desligado",
+    "mode_warn": "Só avisar",
+    "mode_route": "Enviar ao líder",
+    "mode_off_hint": "Um pedido reversível segue a proteção de pedidos como antes.",
+    "mode_warn_hint": "O servidor registra o pedido que roteraria e não muda nada.",
+    "mode_route_hint": "Ninguém recebe um cartão. O agente líder decide e registra na issue. Os pedidos delegados continuam listados em Decisões.",
+    "leader_label": "Agente líder",
+    "leader_hint": "O agente que recebe os pedidos roteados. Não pode ser o agente que pediu.",
+    "leader_none": "Nenhum líder escolhido",
+    "needs_leader": "Escolha um agente líder para usar Só avisar ou Enviar ao líder.",
+    "save": "Salvar",
+    "saved": "Roteamento de pedidos de processo salvo.",
+    "save_failed": "Não foi possível salvar o roteamento de pedidos de processo.",
+    "member_note": "Só proprietários e administradores do workspace podem alterar isto."
+  },
   "delegated_writes": {
     "title": "Delegated governed writes",
     "description": "Which agents may write which governed fields, and whether a person must decide first.",

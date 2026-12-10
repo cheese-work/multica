@@ -78,11 +78,11 @@ describe("ApiClient decision cards", () => {
 
   it("reads tab counts and archives stale cards with a dry-run preview", async () => {
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce(json({ active: 7, paused_parked: 57, total: 64 }))
+      .mockResolvedValueOnce(json({ active: 7, paused_parked: 57, total: 64, delegated: 3 }))
       .mockResolvedValueOnce(json({ scope: "paused_parked", count: 57, archived: 0, dry_run: true, reason: "r" }));
     vi.stubGlobal("fetch", fetchMock);
     const client = new ApiClient("https://api.example.test");
-    expect(await client.getOpenDecisionCounts()).toMatchObject({ active: 7, paused_parked: 57, total: 64 });
+    expect(await client.getOpenDecisionCounts()).toMatchObject({ active: 7, paused_parked: 57, total: 64, delegated: 3 });
     expect(await client.archiveStaleDecisions({ scope: "paused_parked", dryRun: true })).toMatchObject({ count: 57, failed_ids: [] });
     const [url, init] = fetchMock.mock.calls[1]!;
     expect(url).toBe("https://api.example.test/api/decisions/open/archive-stale");
@@ -93,6 +93,24 @@ describe("ApiClient decision cards", () => {
     for (const body of [null, {}, [{ id: 7 }]]) {
       vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json(body)));
       expect(await new ApiClient("https://api.example.test").listOpenDecisionRequests()).toEqual([]);
+    }
+  });
+
+  it("reads leader-delegated asks and degrades malformed responses", async () => {
+    const row = {
+      id: "d1", issue_id: "issue", issue_identifier: "CHE-1", asking_agent_id: "a", asking_agent_name: "Alpha",
+      leader_agent_id: "l", leader_agent_name: "Lead", escalation_class: "reversible", ask: "Split?",
+      source_comment_id: "c1", created_at: "2026-12-10T04:00:00Z",
+    };
+    const fetchMock = vi.fn().mockImplementation(async () => json([row]));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await new ApiClient("https://api.example.test").listDelegatedDecisions()).toEqual([row]);
+    expect(fetchMock.mock.calls[0]![0]).toBe("https://api.example.test/api/decisions/delegated");
+    await new ApiClient("https://api.example.test").listDelegatedDecisions({ limit: 50, before: { created_at: "2026-12-10T04:00:00Z", id: "d0" } });
+    expect(fetchMock.mock.calls[1]![0]).toBe("https://api.example.test/api/decisions/delegated?limit=50&before=2026-12-10T04%3A00%3A00Z&before_id=d0");
+    for (const body of [null, {}, [{ id: 7 }]]) {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json(body)));
+      expect(await new ApiClient("https://api.example.test").listDelegatedDecisions()).toEqual([]);
     }
   });
 
