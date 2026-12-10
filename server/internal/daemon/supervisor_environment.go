@@ -158,7 +158,6 @@ func (s *supervisorEnvironmentService) handle(gen string, req supervisor.Service
 			}
 		case "list":
 			result.Response.Environments = s.service.manager.List(call.Task)
-			s.service.nudge()
 			if result.Response.Environments == nil {
 				result.Response.Environments = []localenv.Environment{}
 			}
@@ -180,6 +179,13 @@ func (s *supervisorEnvironmentService) respond(resp supervisor.ServiceResponsePa
 }
 
 func (d *Daemon) supervisorEnvironmentCall(ctx context.Context, call supervisorEnvironmentRequest) (supervisorEnvironmentResponse, error) {
+	// Stop may run a stop command and wait for the process group to exit.
+	// Give it longer than the normal five-second service call deadline.
+	if call.Action == "stop" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+	}
 	client := d.supervisorCaller()
 	if client == nil {
 		return supervisorEnvironmentResponse{}, errors.New("supervisor environment service unavailable")
