@@ -24,6 +24,7 @@ type supersedeCandidate struct {
 	ID        pgtype.UUID
 	State     string
 	LinkKind  string
+	Branch    string
 	CreatedAt time.Time
 	RepoOwner string
 	RepoName  string
@@ -34,10 +35,15 @@ func (c supersedeCandidate) sameRepo(o supersedeCandidate) bool {
 	return strings.EqualFold(c.RepoOwner, o.RepoOwner) && strings.EqualFold(c.RepoName, o.RepoName)
 }
 
-// supersededDrafts returns the draft PRs in others that winner supersedes.
+// agentBranchPrefix starts every branch the platform creates for an agent task
+// checkout. A draft on another branch is a person's work and is never closed.
+const agentBranchPrefix = "agent/"
+
+// supersededDrafts returns the agent draft PRs in others that winner supersedes.
 // Only closing links count on both sides: a PR that merely references the
-// issue is not its delivery. A merged winner supersedes every draft; an open or
-// draft winner supersedes the drafts created before it.
+// issue is not its delivery. Both PRs must be in one repository. A merged winner
+// supersedes every such draft; an open or draft winner supersedes the drafts
+// created before it.
 func supersededDrafts(winner supersedeCandidate, others []supersedeCandidate) []supersedeCandidate {
 	switch winner.State {
 	case "open", "draft", "merged":
@@ -49,7 +55,7 @@ func supersededDrafts(winner supersedeCandidate, others []supersedeCandidate) []
 	}
 	var out []supersedeCandidate
 	for _, c := range others {
-		if c.ID == winner.ID || c.State != "draft" || c.LinkKind != "closing" || !c.sameRepo(winner) {
+		if c.ID == winner.ID || c.State != "draft" || c.LinkKind != "closing" || !strings.HasPrefix(c.Branch, agentBranchPrefix) || !c.sameRepo(winner) {
 			continue
 		}
 		if winner.State != "merged" && !c.CreatedAt.Before(winner.CreatedAt) {
@@ -58,6 +64,13 @@ func supersededDrafts(winner supersedeCandidate, others []supersedeCandidate) []
 		out = append(out, c)
 	}
 	return out
+}
+
+func supersedeCandidateFromRow(r db.ListPullRequestsByIssueRow) supersedeCandidate {
+	return supersedeCandidate{
+		ID: r.ID, State: r.State, LinkKind: r.LinkKind, Branch: r.Branch.String, CreatedAt: r.PrCreatedAt.Time,
+		RepoOwner: r.RepoOwner, RepoName: r.RepoName, Number: r.PrNumber,
+	}
 }
 
 // isGitHubWritePermissionDenied reports a refusal that a missing App permission
@@ -113,8 +126,9 @@ func (h *Handler) closeSupersededDraftPR(ctx context.Context, installationID int
 	return true, nil
 }
 
-// closeSupersededDraftPRs runs after a PR event committed. For each issue the PR
-// closes, it closes the older drafts and unlinks them (with an exclusion, so a
+// closeSupersededDraftPRs runs after a PR event committed or a PR was linked by
+// hand. It is idempotent, so every later PR event on the issue retries a close
+// that failed. For each issue the PR closes, it closes the older drafts and unlinks them (with an exclusion, so a
 // later webhook does not link them back), which leaves only the delivery PRs
 // the merge rule counts. It is best effort: a failure is logged and the next PR
 // event tries again. A permission refusal stops the pass with one warning.
@@ -123,7 +137,7 @@ func (h *Handler) closeSupersededDraftPRs(ctx context.Context, pr db.GithubPullR
 		return
 	}
 	winner := supersedeCandidate{
-		ID: pr.ID, State: pr.State, LinkKind: "closing", CreatedAt: pr.PrCreatedAt.Time,
+		ID: pr.ID, State: pr.State, LinkKind: "closing", Branch: pr.Branch.String, CreatedAt: pr.PrCreatedAt.Time,
 		RepoOwner: pr.RepoOwner, RepoName: pr.RepoName, Number: pr.PrNumber,
 	}
 	if winner.State != "open" && winner.State != "draft" && winner.State != "merged" {
@@ -138,10 +152,7 @@ func (h *Handler) closeSupersededDraftPRs(ctx context.Context, pr db.GithubPullR
 		}
 		others := make([]supersedeCandidate, 0, len(rows))
 		for _, r := range rows {
-			others = append(others, supersedeCandidate{
-				ID: r.ID, State: r.State, LinkKind: r.LinkKind, CreatedAt: r.PrCreatedAt.Time,
-				RepoOwner: r.RepoOwner, RepoName: r.RepoName, Number: r.PrNumber,
-			})
+			others = append(others, supersedeCandidateFromRow(r))
 		}
 		for _, draft := range supersededDrafts(winner, others) {
 			full, err := h.Queries.GetGitHubPullRequestByID(ctx, draft.ID)

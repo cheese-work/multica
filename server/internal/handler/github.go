@@ -2674,7 +2674,7 @@ func (h *Handler) mirrorPullRequestForWorkspace(ctx context.Context, wsID pgtype
 			slog.Warn("pr auto-complete failed", "err", err)
 		}
 	}
-	if prevState != state && githubFeaturesEnabled(ws) && !linkPolicy.indeterminate {
+	if githubFeaturesEnabled(ws) && !linkPolicy.indeterminate {
 		h.closeSupersededDraftPRs(ctx, pr, closingIssueIDs)
 	}
 	// A PR sent back to draft (CHE-1417): the rule itself decides whether the
