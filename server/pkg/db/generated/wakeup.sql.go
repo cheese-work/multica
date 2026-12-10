@@ -14,6 +14,10 @@ import (
 
 const advanceIssueWakeup = `-- name: AdvanceIssueWakeup :exec
 UPDATE issue_wakeup SET enabled= $1::bool AND paused_reason IS NULL AND disabled_at IS NULL,next_fire_at=$2,last_task_id=COALESCE($3,last_task_id),last_error=$4,updated_at=clock_timestamp() WHERE id= $5
+AND (enabled IS DISTINCT FROM ($1::bool AND paused_reason IS NULL AND disabled_at IS NULL)
+  OR next_fire_at IS DISTINCT FROM $2
+  OR last_error IS DISTINCT FROM $4
+  OR ($3::uuid IS NOT NULL AND last_task_id IS DISTINCT FROM $3))
 `
 
 type AdvanceIssueWakeupParams struct {
@@ -26,6 +30,9 @@ type AdvanceIssueWakeupParams struct {
 
 // Progress bookkeeping never lifts a pause: a paused or disabled row stays
 // off, so enabled, paused_reason and disabled_at cannot drift apart.
+// CHE-12223: a pass that leaves every bookkeeping column as it was writes
+// nothing, so a deferred or held wakeup no longer rewrites its row (and WAL)
+// on each scheduler pass.
 func (q *Queries) AdvanceIssueWakeup(ctx context.Context, arg AdvanceIssueWakeupParams) error {
 	_, err := q.db.Exec(ctx, advanceIssueWakeup,
 		arg.Enabled,

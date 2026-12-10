@@ -255,7 +255,14 @@ UPDATE issue_wakeup_receipt SET processed_at=now() WHERE wakeup_id= @id AND proc
 -- name: AdvanceIssueWakeup :exec
 -- Progress bookkeeping never lifts a pause: a paused or disabled row stays
 -- off, so enabled, paused_reason and disabled_at cannot drift apart.
-UPDATE issue_wakeup SET enabled= @enabled::bool AND paused_reason IS NULL AND disabled_at IS NULL,next_fire_at=sqlc.narg(next_fire_at),last_task_id=COALESCE(sqlc.narg(last_task_id),last_task_id),last_error=sqlc.narg(last_error),updated_at=clock_timestamp() WHERE id= @id;
+UPDATE issue_wakeup SET enabled= @enabled::bool AND paused_reason IS NULL AND disabled_at IS NULL,next_fire_at=sqlc.narg(next_fire_at),last_task_id=COALESCE(sqlc.narg(last_task_id),last_task_id),last_error=sqlc.narg(last_error),updated_at=clock_timestamp() WHERE id= @id
+-- CHE-12223: a pass that leaves every bookkeeping column as it was writes
+-- nothing, so a deferred or held wakeup no longer rewrites its row (and WAL)
+-- on each scheduler pass.
+AND (enabled IS DISTINCT FROM (@enabled::bool AND paused_reason IS NULL AND disabled_at IS NULL)
+  OR next_fire_at IS DISTINCT FROM sqlc.narg(next_fire_at)
+  OR last_error IS DISTINCT FROM sqlc.narg(last_error)
+  OR (sqlc.narg(last_task_id)::uuid IS NOT NULL AND last_task_id IS DISTINCT FROM sqlc.narg(last_task_id)));
 -- name: FindPendingWakeupTask :one
 SELECT * FROM agent_task_queue WHERE context->>'wakeup_id'= @wakeup_id::text AND status IN ('queued','dispatched') ORDER BY created_at LIMIT 1 FOR UPDATE;
 
