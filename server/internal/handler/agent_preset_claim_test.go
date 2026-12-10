@@ -734,6 +734,17 @@ func TestClaimPreset_PrecedenceOverridesAndCommentExclusion(t *testing.T) {
 			t.Fatalf("routed comment without label = %+v, want dflt via agent_default", s)
 		}
 
+		// Direct (unrouted) HandlerAgent: the issue sits in the step's status and is assigned to
+		// the claiming agent, so the same fixture gets the step preset without a trigger comment
+		// (proves the comment run below is excluded by the comment, not by the identity rule).
+		dbfx.Exec(t, `UPDATE issue SET status = 'blocked', assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, issue.ID, stepOwner)
+		directPlain := seedQueuedIssueTask(t, ctx, stepOwner, ownerRT, issue.ID)
+		dbfx.Exec(t, `UPDATE agent_task_queue SET workflow_step = 'blocked' WHERE id = $1`, directPlain)
+		finishTask(t, claimForkTask(t, ownerRT, ownerDaemon).ID)
+		if s := readSnapshot(t, directPlain); str(s.PresetName) != "step-p" || str(s.PresetSource) != "workflow_step" {
+			t.Fatalf("direct run without comment = %+v, want step-p via workflow_step", s)
+		}
+
 		// Direct (unrouted) HandlerAgent comment run (without label) -> agent_default (CHE-11915)
 		directTask := seedQueuedIssueTask(t, ctx, stepOwner, ownerRT, issue.ID)
 		dbfx.Exec(t, `UPDATE agent_task_queue SET workflow_step = 'blocked', trigger_comment_id = $2 WHERE id = $1`, directTask, commentID)
