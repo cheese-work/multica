@@ -5385,8 +5385,15 @@ export class ApiClient {
   }
 
   /** Process asks the server routed to the leader agent; people see them here, never as a card. */
-  async listDelegatedDecisions(): Promise<DelegatedDecision[]> {
-    const raw: unknown = await this.fetch("/api/decisions/delegated");
+  async listDelegatedDecisions(page: { before?: { created_at: string; id: string }; limit?: number } = {}): Promise<DelegatedDecision[]> {
+    const params = new URLSearchParams();
+    if (page.limit) params.set("limit", String(page.limit));
+    if (page.before) {
+      params.set("before", page.before.created_at);
+      params.set("before_id", page.before.id);
+    }
+    const query = params.toString();
+    const raw: unknown = await this.fetch(`/api/decisions/delegated${query ? `?${query}` : ""}`);
     return parseWithFallback(raw, DelegatedDecisionListSchema, [], {
       endpoint: "GET /api/decisions/delegated",
     });
@@ -5394,7 +5401,7 @@ export class ApiClient {
 
   async getOpenDecisionCounts(): Promise<OpenDecisionCounts> {
     const raw: unknown = await this.fetch("/api/decisions/open/counts");
-    return parseWithFallback(raw, OpenDecisionCountsSchema, { active: 0, paused_parked: 0, total: 0 }, {
+    return parseWithFallback(raw, OpenDecisionCountsSchema, { active: 0, paused_parked: 0, total: 0, delegated: 0 }, {
       endpoint: "GET /api/decisions/open/counts",
     });
   }

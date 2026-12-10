@@ -1392,6 +1392,7 @@ export const OpenDecisionCountsSchema = z.lazy(() => z.object({
   active: z.number().catch(0),
   paused_parked: z.number().catch(0),
   total: z.number().catch(0),
+  delegated: z.number().catch(0),
 }).loose());
 
 export const ArchiveStaleResultSchema = z.lazy(() => z.object({

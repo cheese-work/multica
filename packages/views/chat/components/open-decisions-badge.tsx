@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -38,14 +38,19 @@ export function OpenDecisionsBadge() {
   const [scope, setScope] = useState<OpenDecisionScope>("active");
   const [confirming, setConfirming] = useState(false);
   // Human / CHE-584 cards need a person; delegated asks went to the leader agent and are read-only here.
-  const [source, setSource] = useState<"human" | "leader">("human");
+  // Until a tab is chosen, the view opens on the leader list when no human card is waiting.
+  const [chosenSource, setSource] = useState<"human" | "leader" | null>(null);
   const { role } = useCurrentMember(wsId);
   const canArchive = role === "owner" || role === "admin";
   // The badge always counts the active scope; the tabs only change what the popover lists.
   const { data: activeData } = useQuery(openDecisionRequestsOptions(wsId, "active"));
   const { data: listed } = useQuery(openDecisionRequestsOptions(wsId, scope));
   const { data: counts } = useQuery(openDecisionCountsOptions(wsId));
-  const { data: delegated } = useQuery({ ...delegatedDecisionsOptions(wsId), enabled: !!wsId && source === "leader" });
+  // Unloaded counts count as waiting, so the leader list is not fetched before the human tab is ruled out.
+  const humanWaiting = !activeData || !counts || activeData.length + counts.paused_parked > 0;
+  const source = chosenSource ?? (humanWaiting ? "human" : "leader");
+  const delegatedQuery = useInfiniteQuery({ ...delegatedDecisionsOptions(wsId), enabled: !!wsId && source === "leader" });
+  const delegated = delegatedQuery.data?.pages.flat();
   const preview = useQuery({
     queryKey: [...chatKeys.openDecisions(wsId), "archive-preview"],
     queryFn: () => api.archiveStaleDecisions({ scope: "paused_parked", dryRun: true }),
@@ -64,7 +69,8 @@ export function OpenDecisionsBadge() {
   });
   // Stay reachable when nothing is active but stale cards remain, so they can still be viewed and archived.
   const activeCount = activeData?.length ?? 0;
-  if (!slug || (!activeCount && !counts?.paused_parked)) return null;
+  const delegatedRecent = counts?.delegated ?? 0;
+  if (!slug || (!activeCount && !counts?.paused_parked && !delegatedRecent)) return null;
   const requests = [...(listed ?? [])].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
   return (
     <Popover>
@@ -78,7 +84,9 @@ export function OpenDecisionsBadge() {
           />
         }
       >
-        {t(($) => $.needs_you.chip, { count: activeCount })}
+        {activeCount > 0 || !delegatedRecent
+          ? t(($) => $.needs_you.chip, { count: activeCount })
+          : t(($) => $.needs_you.source.chip_delegated, { count: delegatedRecent })}
       </PopoverTrigger>
       <PopoverContent align="end" className="w-80">
         <div className="text-caption font-medium text-muted-foreground">{t(($) => $.needs_you.decisions)}</div>
@@ -120,6 +128,19 @@ export function OpenDecisionsBadge() {
                 </li>
               );
             })}
+            {delegatedQuery.hasNextPage && (
+              <li>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  className="w-full"
+                  disabled={delegatedQuery.isFetchingNextPage}
+                  onClick={() => void delegatedQuery.fetchNextPage()}
+                >
+                  {t(($) => $.needs_you.source.load_more)}
+                </Button>
+              </li>
+            )}
           </ul>
         ) : (
         <>

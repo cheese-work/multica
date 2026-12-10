@@ -22,6 +22,8 @@ export interface OpenDecisionCounts {
   active: number;
   paused_parked: number;
   total: number;
+  /** Process asks routed to the leader agent in the last 7 days. */
+  delegated: number;
 }
 
 export type ArchiveStaleScope = "paused_parked" | "older_than_days";

@@ -144,10 +144,18 @@ export function openDecisionRequestsOptions(wsId: string, scope: OpenDecisionSco
   });
 }
 
+export const DELEGATED_DECISIONS_PAGE = 50;
+
+/** Process asks routed to the leader agent, newest first, paged by the last row's (created_at, id). */
 export function delegatedDecisionsOptions(wsId: string) {
-  return queryOptions({
+  return infiniteQueryOptions({
     queryKey: [...chatKeys.openDecisions(wsId), "delegated"] as const,
-    queryFn: () => api.listDelegatedDecisions(),
+    queryFn: ({ pageParam }) => api.listDelegatedDecisions({ before: pageParam ?? undefined, limit: DELEGATED_DECISIONS_PAGE }),
+    initialPageParam: null as { created_at: string; id: string } | null,
+    getNextPageParam: (lastPage) => {
+      const last = lastPage[lastPage.length - 1];
+      return last && lastPage.length >= DELEGATED_DECISIONS_PAGE ? { created_at: last.created_at, id: last.id } : undefined;
+    },
     staleTime: Infinity,
     enabled: !!wsId,
   });

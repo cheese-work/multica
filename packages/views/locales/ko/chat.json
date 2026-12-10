@@ -61,7 +61,9 @@
       "human": "사람 / CHE-584",
       "leader": "리더에게 위임됨",
       "empty": "리더에게 위임된 요청이 없습니다.",
-      "handled_by": "{{name}} 처리 중"
+      "handled_by": "{{name}} 처리 중",
+      "chip_delegated": "리더에게 위임됨: {{count}}",
+      "load_more": "더 보기"
     },
     "archive": {
       "button": "Archive stale cards",
