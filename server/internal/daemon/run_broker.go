@@ -587,16 +587,21 @@ func (rb *runBroker) Close() {
 // pin failure is logged, not returned: the checkout itself worked, and an
 // unpinned broker has no GitHub push or PR path, which is the safe state.
 // When commit_author_app is enabled with server tokens, resolving or applying
-// the App identity fails closed so commits do not fall back to host identity.
+// the App identity fails the checkout and leaves the broker unpinned, so commits
+// do not fall back to host identity and nothing can be pushed. The broker stays
+// up: the run's environment still names its socket, and a removed socket reads
+// as "broker unreachable" while the runtime reports the broker ready.
 func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, req repoCheckoutRequest, res *repocache.WorktreeResult) error {
 	if t.Broker == nil || res == nil || res.BranchName == "" {
 		return nil
 	}
 	// A kept checkout with local work may sit on a branch the agent picked, not
 	// this task's own (or the server-pinned) branch. Keep the work, grant nothing.
+	// The commit identity is not authority, and a checkout kept from an earlier
+	// run may have none: write it so `git commit` works.
 	if res.Kept == repocache.KeptLocalWork {
 		d.logger.Warn("run broker not pinned", "task_id", t.TaskID, "reason", "checkout kept on a branch not owned by this task")
-		return nil
+		return d.applyCommitAuthorAppIdentity(ctx, t.Broker, req.WorkspaceID, req.URL, res.Path)
 	}
 	if t.Broker.tokens != nil {
 		if source, ok := t.Broker.tokens.Source.(*serverTokenSource); ok {
@@ -609,7 +614,6 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 		}
 	}
 	if err := d.applyCommitAuthorAppIdentity(ctx, t.Broker, req.WorkspaceID, req.URL, res.Path); err != nil {
-		t.Broker.Close()
 		return err
 	}
 	if t.Broker.isPinned() {

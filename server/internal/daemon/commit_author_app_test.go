@@ -280,12 +280,12 @@ func TestRepoCheckoutCommitAuthorAppIdentityMatrix(t *testing.T) {
 			}
 			if c.wantStatus != http.StatusOK {
 				if c.refuseMint {
-					pinned := rb.isPinned()
-					rb.mu.Lock()
-					closed := rb.closed
-					rb.mu.Unlock()
-					if pinned || !closed {
-						t.Fatalf("broker state after refused App identity mint: pinned=%t closed=%t; want pinned=false closed=true", pinned, closed)
+					// Unpinned, not closed: the run's environment still names the socket.
+					if rb.isPinned() {
+						t.Fatal("broker pinned after refused App identity mint")
+					}
+					if _, err := os.Stat(rb.Socket); err != nil {
+						t.Fatalf("broker socket after refused App identity mint: %v", err)
 					}
 					if err := broker.Push(context.Background(), rb.Socket, seedWork, io.Discard); err == nil {
 						t.Fatal("expected broker.Push to be refused when App identity mint fails")
