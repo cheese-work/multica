@@ -289,41 +289,48 @@ const reapBatch = 200
 // openClaimStates are the states that hold a paced slot.
 const openClaimStates = `('claimed', 'submitted', 'ambiguous')`
 
+// derivedTasksOf yields (id, rank, created_at) for every task a claim's writer
+// may have dispatched: the recorded successor (rank 0), a task derived from the
+// failed run, or a task of the autopilot run a provider-failure reservation
+// anchored (rank 1). c is the claim's table alias. Each branch is one equality
+// on an indexed column; one OR across the columns would force a scan of
+// agent_task_queue per claim.
+func derivedTasksOf(c string) string {
+	return `SELECT q.id, 0 AS rank, q.created_at, q.status FROM agent_task_queue q WHERE q.id = ` + c + `.successor_task_id
+		UNION ALL SELECT q.id, 1, q.created_at, q.status FROM agent_task_queue q WHERE q.parent_task_id = ` + c + `.failed_task_id
+		UNION ALL SELECT q.id, 1, q.created_at, q.status FROM agent_task_queue q WHERE q.retry_of_task_id = ` + c + `.failed_task_id
+		UNION ALL SELECT q.id, 1, q.created_at, q.status FROM agent_task_queue q WHERE q.rerun_of_task_id = ` + c + `.failed_task_id
+		UNION ALL SELECT q.id, 1, q.created_at, q.status FROM provider_failure_recovery pfr
+			JOIN agent_task_queue q ON q.autopilot_run_id = pfr.recovery_run_id WHERE pfr.failed_task_id = ` + c + `.failed_task_id`
+}
+
 // dispatchedTaskOf is the task a stale claim's writer dispatched, found from
-// evidence rather than from the claim's own state: the recorded successor, a
-// task derived from the failed run, or the autopilot run a provider-failure
-// reservation anchored. NULL means nothing was dispatched. c is the claim's
-// table alias. Each branch has an index (agent_task_queue primary key,
-// parent_task_id, retry_of_task_id, rerun_of_task_id, autopilot_run_id).
+// evidence rather than from the claim's own state. NULL means nothing was
+// dispatched.
 func dispatchedTaskOf(c string) string {
-	return `(SELECT q.id FROM agent_task_queue q
-		WHERE q.id = ` + c + `.successor_task_id OR q.parent_task_id = ` + c + `.failed_task_id
-		   OR q.retry_of_task_id = ` + c + `.failed_task_id OR q.rerun_of_task_id = ` + c + `.failed_task_id
-		   OR q.autopilot_run_id IN (SELECT pfr.recovery_run_id FROM provider_failure_recovery pfr WHERE pfr.failed_task_id = ` + c + `.failed_task_id)
-		ORDER BY (q.id = ` + c + `.successor_task_id) DESC, q.created_at LIMIT 1)`
+	return `(SELECT d.id FROM (` + derivedTasksOf(c) + `) d ORDER BY d.rank, d.created_at LIMIT 1)`
 }
 
 // liveWorkOf is true while a task the claim dispatched can still run, or an
 // autopilot run the claim's reservation anchored has not finished. Reconcile
 // never expires such a claim.
 func liveWorkOf(c string) string {
-	return `(EXISTS (SELECT 1 FROM agent_task_queue q
-		WHERE (q.id = ` + c + `.successor_task_id OR q.parent_task_id = ` + c + `.failed_task_id
-		   OR q.retry_of_task_id = ` + c + `.failed_task_id OR q.rerun_of_task_id = ` + c + `.failed_task_id
-		   OR q.autopilot_run_id IN (SELECT pfr.recovery_run_id FROM provider_failure_recovery pfr WHERE pfr.failed_task_id = ` + c + `.failed_task_id))
-		  AND q.status IN ('queued', 'dispatched', 'running'))
+	return `(EXISTS (SELECT 1 FROM (` + derivedTasksOf(c) + `) d WHERE d.status IN ('queued', 'dispatched', 'running'))
 	OR EXISTS (SELECT 1 FROM provider_failure_recovery pfr JOIN autopilot_run ar ON ar.id = pfr.recovery_run_id
 		WHERE pfr.failed_task_id = ` + c + `.failed_task_id AND ar.status IN ('pending', 'issue_created', 'running')))`
 }
 
-// reapable selects, oldest first and at most reapBatch at a time, the stale
-// open claims no live writer holds that also match where. SKIP LOCKED passes
-// over a claim a dispatching writer has fenced (RenewIn), and the stale test is
-// re-evaluated against a row a writer just renewed.
-func reapable(where string) string {
-	return `c.id IN (SELECT r.id FROM recovery_claim r WHERE r.workspace_id = $1 AND r.claimed_at < $2
-		AND r.state IN ` + openClaimStates + ` AND ` + where + `
-		ORDER BY r.claimed_at LIMIT ` + strconv.Itoa(reapBatch) + ` FOR UPDATE SKIP LOCKED)`
+// reapBatchOf is a CTE named batch holding, oldest first and at most reapBatch
+// at a time, the stale open claims no live writer holds that also match where,
+// with the extra columns cols selected from them. It is MATERIALIZED so the
+// limit is applied once; a semi-join over the same subquery may be rescanned
+// and would exceed it. SKIP LOCKED passes over a claim a dispatching writer has
+// fenced (RenewIn), and the stale test is re-evaluated against a row a writer
+// just renewed.
+func reapBatchOf(cols, where string) string {
+	return `WITH batch AS MATERIALIZED (SELECT r.id` + cols + ` FROM recovery_claim r
+		WHERE r.workspace_id = $1 AND r.claimed_at < $2 AND r.state IN ` + openClaimStates + ` AND ` + where + `
+		ORDER BY r.claimed_at LIMIT ` + strconv.Itoa(reapBatch) + ` FOR UPDATE OF r SKIP LOCKED)`
 }
 
 // ReapSettled settles claims nobody else will, from what the database shows.
@@ -341,21 +348,23 @@ func (s *RecoveryClaimStore) ReapSettled(ctx context.Context, workspaceID pgtype
 func (s *RecoveryClaimStore) ReapSettledIn(ctx context.Context, ex db.DBTX, workspaceID pgtype.UUID, now time.Time) error {
 	stale := now.Add(-recoveryStaleClaim)
 	for _, stmt := range []string{
-		`UPDATE recovery_claim c SET state = 'submitted', successor_task_id = ` + dispatchedTaskOf("c") + `
-		 WHERE c.successor_task_id IS NULL AND ` + reapable(`r.successor_task_id IS NULL AND `+dispatchedTaskOf("r")+` IS NOT NULL`) + `
-		   AND ` + dispatchedTaskOf("c") + ` IS NOT NULL`,
-		`UPDATE recovery_claim c SET state = CASE q.status WHEN 'completed' THEN 'completed' ELSE 'failed' END, settled_at = now()
-		 FROM agent_task_queue q
-		 WHERE c.workspace_id = $1 AND c.state = 'submitted' AND c.claimed_at < $2 AND q.id = c.successor_task_id AND q.status IN ('completed', 'failed', 'cancelled')
-		   AND c.id IN (SELECT r.id FROM recovery_claim r JOIN agent_task_queue t ON t.id = r.successor_task_id
-		     WHERE r.workspace_id = $1 AND r.state = 'submitted' AND r.claimed_at < $2 AND t.status IN ('completed', 'failed', 'cancelled')
-		     ORDER BY r.claimed_at LIMIT ` + strconv.Itoa(reapBatch) + `)`,
-		`DELETE FROM recovery_claim c
-		 WHERE ` + reapable(`r.state IN ('claimed', 'submitted') AND r.successor_task_id IS NULL AND `+dispatchedTaskOf("r")+` IS NULL
-		   AND NOT EXISTS (SELECT 1 FROM provider_failure_recovery p WHERE p.failed_task_id = r.failed_task_id)`),
-		`UPDATE recovery_claim c SET state = 'ambiguous'
-		 WHERE ` + reapable(`r.state IN ('claimed', 'submitted') AND `+dispatchedTaskOf("r")+` IS NULL
-		   AND EXISTS (SELECT 1 FROM provider_failure_recovery p WHERE p.failed_task_id = r.failed_task_id)`),
+		// Bind a claim to the task it dispatched.
+		reapBatchOf(`, `+dispatchedTaskOf("r")+` AS task`, `r.successor_task_id IS NULL AND `+dispatchedTaskOf("r")+` IS NOT NULL`) + `
+		 UPDATE recovery_claim c SET state = 'submitted', successor_task_id = batch.task FROM batch WHERE c.id = batch.id`,
+		// Settle a submitted claim by how its task ended.
+		`WITH batch AS MATERIALIZED (SELECT r.id, t.status FROM recovery_claim r JOIN agent_task_queue t ON t.id = r.successor_task_id
+		   WHERE r.workspace_id = $1 AND r.state = 'submitted' AND r.claimed_at < $2 AND t.status IN ('completed', 'failed', 'cancelled')
+		   ORDER BY r.claimed_at LIMIT ` + strconv.Itoa(reapBatch) + `)
+		 UPDATE recovery_claim c SET state = CASE batch.status WHEN 'completed' THEN 'completed' ELSE 'failed' END, settled_at = now()
+		 FROM batch WHERE c.id = batch.id AND c.state = 'submitted'`,
+		// Nothing was dispatched and nothing is reserved: the failed run is recoverable again.
+		reapBatchOf(``, `r.state IN ('claimed', 'submitted') AND r.successor_task_id IS NULL AND `+dispatchedTaskOf("r")+` IS NULL
+		   AND NOT EXISTS (SELECT 1 FROM provider_failure_recovery p WHERE p.failed_task_id = r.failed_task_id)`) + `
+		 DELETE FROM recovery_claim c USING batch WHERE c.id = batch.id`,
+		// A reservation with no task yet keeps its slot.
+		reapBatchOf(``, `r.state IN ('claimed', 'submitted') AND `+dispatchedTaskOf("r")+` IS NULL
+		   AND EXISTS (SELECT 1 FROM provider_failure_recovery p WHERE p.failed_task_id = r.failed_task_id)`) + `
+		 UPDATE recovery_claim c SET state = 'ambiguous' FROM batch WHERE c.id = batch.id`,
 	} {
 		if _, err := ex.Exec(ctx, stmt, workspaceID, stale); err != nil {
 			return fmt.Errorf("reap recovery claims: %w", err)
@@ -413,12 +422,8 @@ func (s *RecoveryClaimStore) ListOpen(ctx context.Context, workspaceID pgtype.UU
 // how many claims it settled, at most reapBatch. Run ReapSettled first so claims
 // with a finished task settle by their task's outcome.
 func (s *RecoveryClaimStore) ReconcileIn(ctx context.Context, ex db.DBTX, workspaceID, claimID pgtype.UUID, now time.Time) (int, error) {
-	tag, err := ex.Exec(ctx, `
-		UPDATE recovery_claim c SET state = 'reconciled', settled_at = now()
-		WHERE c.id IN (SELECT r.id FROM recovery_claim r
-			WHERE r.workspace_id = $1 AND r.claimed_at < $2 AND r.state IN `+openClaimStates+`
-			  AND ($3::uuid IS NULL OR r.id = $3) AND NOT `+liveWorkOf("r")+`
-			ORDER BY r.claimed_at LIMIT `+strconv.Itoa(reapBatch)+` FOR UPDATE SKIP LOCKED)`,
+	tag, err := ex.Exec(ctx, reapBatchOf(``, `($3::uuid IS NULL OR r.id = $3) AND NOT `+liveWorkOf("r"))+`
+		UPDATE recovery_claim c SET state = 'reconciled', settled_at = now() FROM batch WHERE c.id = batch.id`,
 		workspaceID, now.Add(-recoveryStaleClaim), claimID)
 	if err != nil {
 		return 0, fmt.Errorf("reconcile recovery claims: %w", err)
