@@ -561,14 +561,14 @@ SELECT head_sha FROM (
 -- or the PR body and asked again on the same head) no longer counts.
 SELECT EXISTS (
     SELECT 1 FROM comment
-    WHERE issue_id = sqlc.arg('issue_id') AND author_type = 'agent' AND author_id = sqlc.arg('agent_id')
-      AND deleted_at IS NULL
+    WHERE comment.issue_id = sqlc.arg('issue_id') AND comment.author_type = 'agent' AND comment.author_id = sqlc.arg('agent_id')
+      AND comment.deleted_at IS NULL
       AND NOT EXISTS (
           SELECT 1 FROM activity_log moved
           WHERE moved.issue_id = comment.issue_id AND moved.action = 'status_changed'
             AND moved.details->>'to' = (SELECT i.status FROM issue i WHERE i.id = comment.issue_id)
             AND moved.created_at > comment.created_at
       )
-      AND content ~ '(?n)^[*_ ]*(Verdict[*_]*:[*_ \t]*(PASS|FAIL|CHANGES REQUESTED|BLOCKED|NOT-RUN)|(BLOCKED|NOT-RUN))\M'
-      AND content ~* ('(?n)^[*_ ]*(Candidate|Head)\M[^\n]*' || left(sqlc.arg('head_sha')::text, 7))
+      AND comment.content ~ '(?n)^[*_ ]*(Verdict[*_]*:[*_ \t]*(PASS|FAIL|CHANGES REQUESTED|BLOCKED|NOT-RUN)|(BLOCKED|NOT-RUN))\M'
+      AND comment.content ~* ('(?n)^[*_ ]*(Candidate|Head)\M[^\n]*' || left(sqlc.arg('head_sha')::text, 7))
 );
