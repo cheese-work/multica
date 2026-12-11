@@ -105,7 +105,7 @@ func (s *TaskService) failOverBackgroundTask(ctx context.Context, failed db.Agen
 	}
 	job, slot := bgagents.Job(c.Job), bgagents.SlotName(c.Slot)
 	workspaceID, _ := util.ParseUUID(c.WorkspaceID)
-	if s.shouldFailOver(ctx, job, workspaceID, slot, c.FallbackAgentID, failureReason) {
+	if !s.refusalOnSameProvider(ctx, failed, failureReason, workspaceID, c.FallbackAgentID) && s.shouldFailOver(ctx, job, workspaceID, slot, c.FallbackAgentID, failureReason) {
 		next := BackgroundTaskInput{
 			Job: job, WorkspaceID: workspaceID, Source: bgagents.Source(c.ChainSource), Input: c.Input, Guard: c.Guard,
 			Milestone: c.Milestone, SourceMessageID: c.SourceMessageID,
