@@ -77,17 +77,6 @@ func TestChatRuntimeOverride_SetResetAndValidate(t *testing.T) {
 	}
 }
 
-func TestChatRuntimeOverride_DeletingRuntimeClearsOverride(t *testing.T) {
-	requireDB(t)
-	_, sessionID, _, _ := setupDirectChatSession(t, context.Background(), "runtime override delete")
-	rt := dbfx.Runtime(t, "doomed")
-	dbfx.Exec(t, `UPDATE chat_session SET runtime_override_id = $1 WHERE id = $2`, rt, sessionID)
-	dbfx.Exec(t, `DELETE FROM agent_runtime WHERE id = $1`, rt)
-	if got := chatOverride(t, sessionID); got != "<NULL>" {
-		t.Fatalf("override survived the runtime delete: %q", got)
-	}
-}
-
 func taskRuntimeOf(t *testing.T, taskID string) string {
 	t.Helper()
 	var id string

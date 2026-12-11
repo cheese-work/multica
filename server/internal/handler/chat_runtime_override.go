@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -223,7 +224,7 @@ func (h *Handler) switchChatRuntime(r *http.Request, member db.Member, session d
 		}
 		if busy {
 			return session, home, &chatRuntimeSwitchError{status: http.StatusConflict, body: map[string]any{
-				"error": "a turn is still in flight for this chat; switch the runtime once it finishes",
+				"error": "a turn is still in flight for this chat. Cancel the queued turn, then switch.",
 				"code":  "chat_runtime_switch_busy",
 			}}
 		}
@@ -239,4 +240,20 @@ func (h *Handler) switchChatRuntime(r *http.Request, member db.Member, session d
 		h.announceChatRuntimeSwitch(r, updated, workspaceID, userID, target, override.Valid)
 	}
 	return updated, target, nil
+}
+
+// clearChatRuntimeOverrides nulls chat_session.runtime_override_id for deleted
+// runtimes. It runs AFTER the runtime delete transaction commits and never
+// inside it: the column has no FK, and clearing under the agent_runtime FOR
+// UPDATE lock would add the reverse edge agent_runtime -> chat_session to a
+// chat send's chat_session -> agent_runtime order (MUL-9501). A failure is
+// logged, not surfaced: the runtime is already gone and a dangling override
+// falls back to the agent's runtime on read and on enqueue.
+func (h *Handler) clearChatRuntimeOverrides(ctx context.Context, runtimeIDs ...pgtype.UUID) {
+	if len(runtimeIDs) == 0 {
+		return
+	}
+	if err := h.Queries.ClearChatSessionRuntimeOverrides(ctx, runtimeIDs); err != nil {
+		slog.Warn("clear chat runtime overrides after runtime delete failed", "error", err)
+	}
 }

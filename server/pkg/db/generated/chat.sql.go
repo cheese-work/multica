@@ -476,6 +476,20 @@ func (q *Queries) ClearChatSessionProjectByProject(ctx context.Context, arg Clea
 	return err
 }
 
+const clearChatSessionRuntimeOverrides = `-- name: ClearChatSessionRuntimeOverrides :exec
+UPDATE chat_session SET runtime_override_id = NULL
+WHERE runtime_override_id = ANY($1::uuid[])
+`
+
+// CHE-12133: the override column has no FK (row lock order, MUL-9501), so the
+// runtime delete paths clear it here AFTER their transaction commits. A value
+// left behind (crash between) falls back to the agent's runtime on read and on
+// enqueue. Does not touch updated_at.
+func (q *Queries) ClearChatSessionRuntimeOverrides(ctx context.Context, runtimeIds []pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, clearChatSessionRuntimeOverrides, runtimeIds)
+	return err
+}
+
 const clearChatSessionSessionIfMatches = `-- name: ClearChatSessionSessionIfMatches :exec
 UPDATE chat_session
 SET session_id = NULL,
@@ -4506,10 +4520,11 @@ SELECT cs.id AS chat_session_id,
        r.device_info::text AS host,
        r.status::text AS status,
        r.provider::text AS provider,
-       (cs.runtime_override_id IS NOT NULL)::bool AS overridden
+       (ov.id IS NOT NULL)::bool AS overridden
 FROM chat_session cs
 JOIN agent a ON a.id = cs.agent_id
-JOIN agent_runtime r ON r.id = COALESCE(cs.runtime_override_id, a.runtime_id)
+LEFT JOIN agent_runtime ov ON ov.id = cs.runtime_override_id
+JOIN agent_runtime r ON r.id = COALESCE(ov.id, a.runtime_id)
 WHERE cs.id = ANY($1::uuid[])
 `
 

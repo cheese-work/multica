@@ -1,10 +1,12 @@
 -- CHE-12133: per-session runtime override. chat_session.runtime_id is the
 -- daemon's resume pointer (which runtime recorded p_chat_session); this column is
 -- the user's choice of where the next turns run. NULL = the agent's runtime.
--- The matching index lives in the next migration (CONCURRENTLY, so the
--- ON DELETE SET NULL action of a runtime delete does not scan the table).
+-- No FK and no ON DELETE: the runtime delete paths clear the override in
+-- application code after their transaction commits (row lock order, MUL-9501);
+-- a dangling value falls back to the agent's runtime on read and on enqueue.
+-- The matching index lives in the next migration (CONCURRENTLY).
 ALTER TABLE chat_session
-    ADD COLUMN IF NOT EXISTS runtime_override_id UUID REFERENCES agent_runtime(id) ON DELETE SET NULL;
+    ADD COLUMN IF NOT EXISTS runtime_override_id UUID;
 
 -- A chat task is bound to runtime `p_task_runtime`. It is authorised when that is
 -- the agent's runtime (the 1:1 binding) or the runtime its chat session was

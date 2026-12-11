@@ -3244,6 +3244,15 @@ const ChatChannelSourceSchema = z.lazy(() => z.object({
   route_revision: z.number().default(0),
 }).loose());
 
+export const ChatEffectiveRuntimeSchema = z.lazy(() => z.object({
+  id: z.string(),
+  name: z.string(),
+  host: z.string().default(""),
+  status: z.string().default(""),
+  provider: z.string().default(""),
+  overridden: z.boolean().default(false),
+}).loose());
+
 export const ChatSessionSchema: z.ZodType<ChatSession> = z.lazy(() => z.object({
   forked_from_session_id: z.string().uuid().nullable().optional().catch(undefined),
   fork_last_message_id: z.string().uuid().nullable().optional().catch(undefined),
@@ -3263,6 +3272,8 @@ export const ChatSessionSchema: z.ZodType<ChatSession> = z.lazy(() => z.object({
   last_message: ChatLastMessageSchema.nullable().optional().catch(undefined),
   pinned: z.boolean().optional(),
   preset_name: z.string().nullable().optional().catch(undefined),
+  runtime_override_id: z.string().nullable().optional().catch(null),
+  effective_runtime: ChatEffectiveRuntimeSchema.nullable().optional().catch(null),
   channel_source: ChatChannelSourceSchema.optional().catch(undefined),
   compacting: z.boolean().optional().catch(undefined),
   context_tokens: z.number().nullable().optional().catch(undefined),

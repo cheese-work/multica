@@ -7,10 +7,11 @@ import enChat from "../../locales/en/chat.json";
 import enCommon from "../../locales/en/common.json";
 
 const mutate = vi.hoisted(() => vi.fn());
+const mutationState = vi.hoisted(() => ({ error: null as Error | null }));
 const listRuntimes = vi.hoisted(() => vi.fn());
 
 vi.mock("@multica/core/chat/mutations", () => ({
-  useSetChatSessionRuntime: () => ({ mutate }),
+  useSetChatSessionRuntime: () => ({ mutate, error: mutationState.error }),
 }));
 vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws-1" }));
 vi.mock("@multica/core/api", () => ({ api: { listRuntimes } }));
@@ -47,11 +48,26 @@ function renderPicker(s: ChatSession) {
 
 afterEach(() => {
   cleanup();
+  mutationState.error = null;
   mutate.mockReset();
   listRuntimes.mockReset();
 });
 
 describe("ChatRuntimePicker", () => {
+  // RT-12133-08 part 3 / 3c: the busy refusal shows the way out in the pill.
+  it("shows the switch error next to the pill", () => {
+    listRuntimes.mockResolvedValue([]);
+    mutationState.error = new Error("a turn is still in flight for this chat. Cancel the queued turn, then switch.");
+    renderPicker(session(true));
+    expect(screen.getByRole("alert")).toHaveTextContent("Cancel the queued turn, then switch.");
+  });
+
+  // RT-12133-10: a null effective runtime (malformed server value) renders nothing.
+  it("renders nothing for a null effective runtime", () => {
+    const { container } = renderPicker({ ...session(false), effective_runtime: null });
+    expect(container).toBeEmptyDOMElement();
+  });
+
   it("renders nothing when the server reports no effective runtime", () => {
     const s = { ...session(false), effective_runtime: undefined };
     const { container } = renderPicker(s);

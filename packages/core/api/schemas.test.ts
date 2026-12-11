@@ -252,6 +252,21 @@ describe("ChatSessionSchema", () => {
     })).toEqual(EMPTY_CHAT_SESSION);
   });
 
+  // RT-12133-10: the runtime fields are optional metadata; a malformed value
+  // becomes null and never costs the session row.
+  it("reads the runtime override and degrades a malformed effective_runtime to null", () => {
+    const runtime = { id: "r-1", name: "alpha", host: "alpha.local", status: "online", provider: "claude", overridden: true };
+    const ok = ChatSessionSchema.parse({ ...baseSession, runtime_override_id: "r-1", effective_runtime: runtime });
+    expect(ok.runtime_override_id).toBe("r-1");
+    expect(ok.effective_runtime).toEqual(runtime);
+
+    const bad = ChatSessionSchema.parse({ ...baseSession, runtime_override_id: 7, effective_runtime: { id: 3, name: null } });
+    expect(bad.id).toBe("chat-1");
+    expect(bad.runtime_override_id).toBeNull();
+    expect(bad.effective_runtime).toBeNull();
+    expect(ChatSessionSchema.parse(baseSession).effective_runtime).toBeUndefined();
+  });
+
   it("drops one malformed list item without hiding the other Chats", () => {
     const latestMessageId = "00000000-0000-4000-8000-000000000002";
     const latestMessageTaskId = "00000000-0000-4000-8000-000000000003";

@@ -2742,6 +2742,14 @@ UPDATE chat_session SET runtime_override_id = sqlc.narg('runtime_override_id')
 WHERE id = @id
 RETURNING *;
 
+-- name: ClearChatSessionRuntimeOverrides :exec
+-- CHE-12133: the override column has no FK (row lock order, MUL-9501), so the
+-- runtime delete paths clear it here AFTER their transaction commits. A value
+-- left behind (crash between) falls back to the agent's runtime on read and on
+-- enqueue. Does not touch updated_at.
+UPDATE chat_session SET runtime_override_id = NULL
+WHERE runtime_override_id = ANY(@runtime_ids::uuid[]);
+
 -- name: AgentHasChatRuntimeOverrideOnRuntime :one
 -- CHE-12133: true when one of the agent's queued chat tasks is bound to this
 -- runtime by its session's override. The claim's runtime fence uses it to let
@@ -2764,8 +2772,9 @@ SELECT cs.id AS chat_session_id,
        r.device_info::text AS host,
        r.status::text AS status,
        r.provider::text AS provider,
-       (cs.runtime_override_id IS NOT NULL)::bool AS overridden
+       (ov.id IS NOT NULL)::bool AS overridden
 FROM chat_session cs
 JOIN agent a ON a.id = cs.agent_id
-JOIN agent_runtime r ON r.id = COALESCE(cs.runtime_override_id, a.runtime_id)
+LEFT JOIN agent_runtime ov ON ov.id = cs.runtime_override_id
+JOIN agent_runtime r ON r.id = COALESCE(ov.id, a.runtime_id)
 WHERE cs.id = ANY(@ids::uuid[]);

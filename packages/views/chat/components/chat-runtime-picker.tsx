@@ -38,6 +38,7 @@ function RuntimePill({ session }: { session: ChatSession }) {
   const label = effective.host ? `${effective.host} · ${effective.name}` : effective.name;
 
   return (
+    <>
     <DropdownMenu>
       <DropdownMenuTrigger
         aria-label={t(($) => $.header.runtime.label)}
@@ -75,5 +76,11 @@ function RuntimePill({ session }: { session: ChatSession }) {
         ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
+    {setRuntime.error ? (
+      <span role="alert" className="max-w-64 truncate text-caption text-destructive" title={setRuntime.error.message}>
+        {setRuntime.error.message}
+      </span>
+    ) : null}
+    </>
   );
 }
