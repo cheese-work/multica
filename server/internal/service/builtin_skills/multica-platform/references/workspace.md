@@ -138,7 +138,8 @@ removes the server from every agent that had it.
 ## Repository registry
 
 ```bash
-multica repo list
+multica repo list                                  # JSON rows carry github_repo_id (null while unbound)
+multica repo sync                                  # owner/admin: refresh GitHub repo IDs from the GitHub App
 multica repo add <url>... [--description "..."]   # description only with one URL
 multica repo remove <url>...
 ```

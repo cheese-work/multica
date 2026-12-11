@@ -275,6 +275,7 @@ import type {
   IssuePullRequestSummariesResponse,
   ListGitHubInstallationsResponse,
   GitHubRateLimitResponse,
+  GitHubRepoBindingsResponse,
   ListGitHubRepositoriesResponse,
   GitHubConnectResponse,
   ListVCSConnectionsResponse,
@@ -683,6 +684,8 @@ import {
   ListGitHubInstallationsResponseSchema,
   GitHubRateLimitResponseSchema,
   EMPTY_GITHUB_RATE_LIMIT_RESPONSE,
+  GitHubRepoBindingsResponseSchema,
+  EMPTY_GITHUB_REPO_BINDINGS_RESPONSE,
   ListGitHubRepositoriesResponseSchema,
   EMPTY_GITHUB_CONNECT_RESPONSE,
   EMPTY_LIST_GITHUB_INSTALLATIONS_RESPONSE,
@@ -7013,6 +7016,30 @@ export class ApiClient {
       GitHubRateLimitResponseSchema,
       EMPTY_GITHUB_RATE_LIMIT_RESPONSE,
       { endpoint: "GET /api/github/rate-limit" },
+    );
+  }
+
+  async listGitHubRepoBindings(workspaceId: string): Promise<GitHubRepoBindingsResponse> {
+    const raw = await this.fetch<unknown>(`/api/workspaces/${workspaceId}/github/repo-bindings`);
+    return parseWithFallback(
+      raw,
+      GitHubRepoBindingsResponseSchema,
+      EMPTY_GITHUB_REPO_BINDINGS_RESPONSE,
+      { endpoint: "GET /api/workspaces/:id/github/repo-bindings" },
+    );
+  }
+
+  /** Re-reads the repositories the GitHub App installation(s) cover and binds each workspace repository's GitHub repository ID (owner/admin). */
+  async syncGitHubRepoBindings(workspaceId: string): Promise<GitHubRepoBindingsResponse> {
+    const raw = await this.fetch<unknown>(
+      `/api/workspaces/${workspaceId}/github/repo-bindings/sync`,
+      { method: "POST" },
+    );
+    return parseWithFallback(
+      raw,
+      GitHubRepoBindingsResponseSchema,
+      EMPTY_GITHUB_REPO_BINDINGS_RESPONSE,
+      { endpoint: "POST /api/workspaces/:id/github/repo-bindings/sync" },
     );
   }
 
