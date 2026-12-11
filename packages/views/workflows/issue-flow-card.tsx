@@ -85,6 +85,7 @@ export function IssueFlowCard({
       <TruncatedTooltip content={cardLabel}>
         <PopoverTrigger
           render={
+            // ui-pattern-ref: allow inline popover trigger row (icon + name + source); Button has no inline-row variant
             <button
               type="button"
               className="-ml-1 inline-flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-md px-1 py-0.5 text-caption transition-colors hover:bg-accent data-popup-open:bg-accent"
