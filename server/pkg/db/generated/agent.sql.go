@@ -3648,7 +3648,7 @@ WHERE id = (
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
             -- A task's persisted runtime is not authority after an agent rebind.
-            AND a.runtime_id = atq.runtime_id
+            AND agent_may_run_on(atq.id, atq.runtime_id)
             -- Scheduling pause: neither the agent nor its workspace is paused.
             AND a.scheduling_paused_at IS NULL
             AND NOT EXISTS (
@@ -10736,7 +10736,7 @@ WHERE atq.runtime_id = $1
       FROM agent a
       JOIN agent_runtime r ON r.id = atq.runtime_id
       WHERE a.id = atq.agent_id
-        AND a.runtime_id = atq.runtime_id
+        AND agent_may_run_on(atq.id, atq.runtime_id)
         -- Scheduling pause: neither the agent nor its workspace is paused.
         AND a.scheduling_paused_at IS NULL
         AND NOT EXISTS (
@@ -10906,7 +10906,7 @@ WHERE atq.runtime_id = ANY($1::uuid[])
       FROM agent a
       JOIN agent_runtime r ON r.id = atq.runtime_id
       WHERE a.id = atq.agent_id
-        AND a.runtime_id = atq.runtime_id
+        AND agent_may_run_on(atq.id, atq.runtime_id)
         -- Scheduling pause: neither the agent nor its workspace is paused.
         AND a.scheduling_paused_at IS NULL
         AND NOT EXISTS (
@@ -13987,7 +13987,7 @@ FROM (
       AND t.eligible_at IS NOT NULL
       AND t.eligible_at > now()
       AND NOT (COALESCE(t.context, '{}'::jsonb) ? 'provider_hold')
-      AND a.runtime_id = t.runtime_id
+      AND agent_may_run_on(t.id, t.runtime_id)
       AND a.scheduling_paused_at IS NULL
       AND NOT EXISTS (
           SELECT 1 FROM workspace pw
@@ -14778,7 +14778,7 @@ WHERE id = (
           FROM agent a
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
-            AND a.runtime_id = atq.runtime_id
+            AND agent_may_run_on(atq.id, atq.runtime_id)
             AND (
                 r.visibility = 'public'
                 OR (
@@ -15065,7 +15065,7 @@ WITH candidates AS MATERIALIZED (
           FROM agent a
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
-            AND a.runtime_id = atq.runtime_id
+            AND agent_may_run_on(atq.id, atq.runtime_id)
             AND (
                 r.visibility = 'public'
                 OR (
@@ -15518,7 +15518,7 @@ WITH candidates AS MATERIALIZED (
           FROM agent a
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
-            AND a.runtime_id = atq.runtime_id
+            AND agent_may_run_on(atq.id, atq.runtime_id)
             AND (
                 r.visibility = 'public'
                 OR (
