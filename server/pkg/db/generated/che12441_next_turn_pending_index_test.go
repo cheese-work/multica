@@ -14,30 +14,49 @@ import (
 // partial index idx_issue_pr_event_next_turn_pending and probes issue by
 // primary key per notified event.
 
-// Text of the notified arm before CHE-12441, and the status line it added.
-const (
-	che12441NotifiedArmBefore = `       OR (e.status = 'notified'
-           AND e.issue_id IN (SELECT i.id FROM issue i WHERE i.assignee_type IN ('agent', 'squad')))`
-	che12441NotifiedArmAfter = `       OR (e.status = 'notified'
+// The parts of ListNextTurnPREvents that CHE-12441 changed, each as it reads
+// now and as origin/main had it.
+var che12441Changes = []struct{ after, before string }{
+	{after: "  AND e.status IN ('accepted', 'next_turn', 'notified')\n", before: ""},
+	{
+		after: `  AND NOT EXISTS (
+      SELECT 1 FROM issue ci
+      WHERE ci.id = e.issue_id
+        AND (ci.status = 'cancelled'
+             OR (ci.status NOT IN ('backlog', 'todo', 'in_progress', 'in_review', 'blocked', 'done')
+                 AND EXISTS (
+                     SELECT 1 FROM issue_status st
+                     WHERE st.workspace_id = ci.workspace_id AND st.key = ci.status AND st.category = 'closed')))
+      OFFSET 0)
+`,
+		before: "",
+	},
+	{
+		after: `       OR (e.status = 'notified'
            AND EXISTS (
                SELECT 1 FROM issue i
                WHERE i.id = e.issue_id AND i.assignee_type IN ('agent', 'squad')
-               OFFSET 0))`
-	che12441StatusLine = "  AND e.status IN ('accepted', 'next_turn', 'notified')\n"
-)
+               OFFSET 0))`,
+		before: `       OR (e.status = 'notified'
+           AND e.issue_id IN (SELECT i.id FROM issue i WHERE i.assignee_type IN ('agent', 'squad')))`,
+	},
+}
 
 // listNextTurnPREventsBeforeCHE12441 is the current statement with the
 // CHE-12441 changes taken back out.
 func listNextTurnPREventsBeforeCHE12441(t *testing.T) string {
 	t.Helper()
 	q := listNextTurnPREvents
-	for _, part := range []string{che12441NotifiedArmAfter, che12441StatusLine} {
-		if strings.Count(q, part) != 1 {
-			t.Fatalf("ListNextTurnPREvents changed shape: %q not found once", part)
+	for _, c := range che12441Changes {
+		if strings.Count(q, c.after) != 1 {
+			t.Fatalf("ListNextTurnPREvents changed shape: %q not found once", c.after)
 		}
+		q = strings.Replace(q, c.after, c.before, 1)
 	}
-	q = strings.Replace(q, che12441NotifiedArmAfter, che12441NotifiedArmBefore, 1)
-	return strings.Replace(q, che12441StatusLine, "", 1)
+	if strings.Contains(q, "issue ci") || strings.Contains(q, "OFFSET 0))") {
+		t.Fatalf("a CHE-12441 change is left in the statement before it:\n%s", q)
+	}
+	return q
 }
 
 func TestCHE12441ListNextTurnPREventsReadsOnlyPendingEvents(t *testing.T) {

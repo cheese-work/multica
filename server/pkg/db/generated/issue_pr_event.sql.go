@@ -262,6 +262,22 @@ WHERE e.kind NOT IN ('draft', 'ready', 'merged')
   -- The predicate of idx_issue_pr_event_next_turn_pending, stated outright so
   -- the planner matches the partial index (CHE-12441).
   AND e.status IN ('accepted', 'next_turn', 'notified')
+  -- An issue in the closed category takes no PR wake (systemWakeupIssueActive):
+  -- its events stay stored, untouched, for a reopen, but are not read again on
+  -- every tick (CHE-12441). cancelled is the closed built-in; a built-in key
+  -- keeps its built-in category whatever the catalog says
+  -- (issuestatus.CategoryForBehavior). The issue is probed by primary key per
+  -- event; OFFSET 0 keeps that probe from becoming a hashed read of the whole
+  -- issue heap.
+  AND NOT EXISTS (
+      SELECT 1 FROM issue ci
+      WHERE ci.id = e.issue_id
+        AND (ci.status = 'cancelled'
+             OR (ci.status NOT IN ('backlog', 'todo', 'in_progress', 'in_review', 'blocked', 'done')
+                 AND EXISTS (
+                     SELECT 1 FROM issue_status st
+                     WHERE st.workspace_id = ci.workspace_id AND st.key = ci.status AND st.category = 'closed')))
+      OFFSET 0)
   AND NOT (e.kind IN ('conflict', 'head_changed', 'checks_failed') AND pr.state IN ('merged', 'closed'))
   AND (e.status = 'next_turn'
        -- A member was told once (notified); an agent or squad holding the issue
