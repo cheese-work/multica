@@ -56,11 +56,11 @@ func TestLoadBrokerConfigRequiresAnExplicitTokenSourceOrKey(t *testing.T) {
 	}
 }
 
-func TestLoadBrokerConfigServerSourceNeedsRepoIDsAndNoKey(t *testing.T) {
+func TestLoadBrokerConfigServerSourceNeedsNoKeyAndRepoIDsAreOptional(t *testing.T) {
 	for name, raw := range map[string]string{
 		"valid server":         `{"token_source":"server","repo_ids":{"o/r":42}}`,
 		"legacy local default": `{"app_id":"1","installation_id":2,"key_file":"app.pem","repo_ids":{"o/r":42}}`,
-		"missing repos":        `{"token_source":"server"}`,
+		"missing repos":        `{"token_source":"server"}`, // repo ids resolve from the server
 		"has key":              `{"token_source":"server","key_file":"app.pem","repo_ids":{"o/r":42}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -69,7 +69,7 @@ func TestLoadBrokerConfigServerSourceNeedsRepoIDsAndNoKey(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg, err := LoadBrokerConfig(path)
-			if name == "valid server" || name == "legacy local default" {
+			if name == "valid server" || name == "legacy local default" || name == "missing repos" {
 				wantSource := "server"
 				if name == "legacy local default" {
 					wantSource = "local"
@@ -77,7 +77,7 @@ func TestLoadBrokerConfigServerSourceNeedsRepoIDsAndNoKey(t *testing.T) {
 				if err != nil || cfg == nil || cfg.TokenSource != wantSource {
 					t.Fatalf("LoadBrokerConfig = (%+v, %v), want %s source config", cfg, err, wantSource)
 				}
-				if name == "valid server" {
+				if name != "legacy local default" {
 					tokens, err := cfg.tokens(&serverTokenSource{})
 					if err != nil || tokens == nil || tokens.Key != nil || tokens.Source == nil {
 						t.Fatalf("server config tokens = (%+v, %v), want source without local key", tokens, err)
