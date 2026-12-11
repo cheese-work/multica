@@ -12,6 +12,10 @@ import (
 )
 
 func (d *Daemon) postTaskTerminalTrim(receipt execenv.TerminalReceipt, meta execenv.GCMeta) {
+	d.postTaskTerminalTrimWithRootHook(receipt, meta, nil)
+}
+
+func (d *Daemon) postTaskTerminalTrimWithRootHook(receipt execenv.TerminalReceipt, meta execenv.GCMeta, afterClaim func()) {
 	if receipt.TaskID == "" || receipt.WorkspaceID == "" || receipt.EnvRoot == "" || receipt.Disposition == "" {
 		return
 	}
@@ -52,6 +56,9 @@ func (d *Daemon) postTaskTerminalTrim(receipt execenv.TerminalReceipt, meta exec
 		return
 	}
 	defer claim.Release()
+	if afterClaim != nil {
+		afterClaim()
+	}
 	if d.isActiveEnvRoot(envRoot) || d.environments.servesFrom(envRoot) {
 		d.logger.Info("post-task trim skipped", "task", receipt.TaskID, "reason", "root_became_active")
 		return

@@ -103,9 +103,16 @@ func TestTerminalReportReplayAcknowledgementRunsPinnedTrim(t *testing.T) {
 	if err := d.terminalReports.enqueue(report); err != nil {
 		t.Fatalf("enqueue pending report: %v", err)
 	}
-	d.terminalReportSend = func(context.Context, terminalTaskReport, []time.Duration) error { return nil }
+	sendCalls := 0
+	d.terminalReportSend = func(context.Context, terminalTaskReport, []time.Duration) error {
+		sendCalls++
+		return nil
+	}
 	if pending, delivered := d.replayPendingTerminalReports(context.Background()); pending != 0 || delivered != 1 {
 		t.Fatalf("replay = pending:%d delivered:%d, want 0/1", pending, delivered)
+	}
+	if sendCalls != 1 {
+		t.Fatalf("terminal report sends = %d, want exactly the acknowledged report and no trim-triggered task call", sendCalls)
 	}
 	if _, err := os.Stat(filepath.Join(envRoot, "node_modules")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("acknowledged replay retained eligible artifact: %v", err)

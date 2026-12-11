@@ -1,16 +1,31 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 	"github.com/multica-ai/multica/server/internal/daemon/localenv"
 )
+
+type cancelAfterTrimLog struct {
+	cancel context.CancelFunc
+	once   sync.Once
+}
+
+func (w *cancelAfterTrimLog) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("post-task artifact removed")) {
+		w.once.Do(w.cancel)
+	}
+	return len(p), nil
+}
 
 func TestPostTaskTerminalTrimRetainsActiveAndServedRoots(t *testing.T) {
 	for _, tc := range []struct {
@@ -51,6 +66,31 @@ func TestPostTaskTerminalTrimRetainsActiveAndServedRoots(t *testing.T) {
 	}
 }
 
+func TestPostTaskTerminalTrimRetainsReplacementAtClaimedPath(t *testing.T) {
+	const workspaceID, taskID, issueID = "workspace-trim", "task-trim", "issue-trim"
+	_, originalRoot, d := newTerminalReplayTrimFixture(t, workspaceID, taskID, issueID)
+	_, replacementRoot, _ := newTerminalReplayTrimFixture(t, workspaceID, taskID, issueID)
+	movedRoot := originalRoot + ".moved"
+
+	d.postTaskTerminalTrimWithRootHook(execenv.TerminalReceipt{
+		TaskID: taskID, WorkspaceID: workspaceID, EnvRoot: originalRoot,
+		Disposition: "completed", AcknowledgedAt: time.Now().UTC(),
+	}, execenv.GCMeta{}, func() {
+		if err := os.Rename(originalRoot, movedRoot); err != nil {
+			t.Fatalf("move claimed root: %v", err)
+		}
+		if err := os.Rename(replacementRoot, originalRoot); err != nil {
+			t.Fatalf("replace claimed path: %v", err)
+		}
+	})
+
+	for _, root := range []string{movedRoot, originalRoot} {
+		if _, err := os.Stat(filepath.Join(root, "node_modules", "cache.bin")); err != nil {
+			t.Errorf("root artifact at %s was removed after replacement: %v", root, err)
+		}
+	}
+}
+
 func TestSweepTaskArtifactsPinnedStopsOnBudgetCancellation(t *testing.T) {
 	_, envRoot, d := newTerminalReplayTrimFixture(t, "workspace-trim", "task-trim", "issue-trim")
 	root, err := os.OpenRoot(envRoot)
@@ -69,6 +109,47 @@ func TestSweepTaskArtifactsPinnedStopsOnBudgetCancellation(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(envRoot, "node_modules", "cache.bin")); err != nil {
 		t.Fatalf("cancelled sweep removed data: %v", err)
+	}
+}
+
+func TestSweepTaskArtifactsPinnedStopsBetweenEntriesWhenBudgetExpires(t *testing.T) {
+	_, envRoot, d := newTerminalReplayTrimFixture(t, "workspace-trim", "task-trim", "issue-trim")
+	for _, name := range []string{".next", "node_modules"} {
+		path := filepath.Join(envRoot, name)
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, "cache.bin"), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := os.OpenRoot(envRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	d.cfg.GCArtifactPatterns = []string{".next", "node_modules"}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d.logger = slog.New(slog.NewTextHandler(&cancelAfterTrimLog{cancel: cancel}, nil))
+
+	removed, _, complete := d.sweepTaskArtifactsPinned(
+		ctx, root, envRoot,
+		newArtifactMatcher(d.cfg.GCArtifactPatterns, execenv.ManagedReclaimableArtifactSubpaths()),
+	)
+	if removed != 1 || complete {
+		t.Fatalf("expired sweep = removed:%d complete:%t, want exactly one entry and incomplete", removed, complete)
+	}
+	remaining := 0
+	for _, name := range []string{".next", "node_modules"} {
+		if _, err := os.Stat(filepath.Join(envRoot, name)); err == nil {
+			remaining++
+		} else if !os.IsNotExist(err) {
+			t.Fatalf("stat %s: %v", name, err)
+		}
+	}
+	if remaining != 1 {
+		t.Fatalf("remaining artifact entries = %d, want 1", remaining)
 	}
 }
 
