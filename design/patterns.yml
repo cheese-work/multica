@@ -274,14 +274,13 @@
   origin: upstream
   status: active
   components: ["packages/ui/components/ui/button.tsx"]
-  docs: ["packages/ui/docs/button.md", "packages/ui/docs/button.zh.md"]
   frame: {state: patterns, url: "https://congvc-c00.taila6fa8a.ts.net:34443/c/mRAnnjvGod?frame=1BY4_9on61"}
 - id: dialogs
   intent: "Dialog for a focused task. AlertDialog for a consequential confirmation. Keep the footer reachable at narrow widths."
   origin: upstream
   status: active
   components: ["packages/ui/components/ui/dialog.tsx", "packages/ui/components/ui/alert-dialog.tsx"]
-  docs: ["packages/ui/docs/dialog.md", "packages/ui/docs/dialog.zh.md"]
+  docs: ["packages/ui/docs/dialog.md"]
   frame: {state: patterns, url: "https://congvc-c00.taila6fa8a.ts.net:34443/c/mRAnnjvGod?frame=Ug6-1wtfrk"}
 - id: tabs
   intent: "Roving focus, Left/Right moves, Home/End jump, one tabpanel per tab. Prefer it to SettingsViewTabs (no panel semantics, 28 px high)."

@@ -12,9 +12,7 @@
     "no_matches": {
       "title": "일치하는 결과 없음",
       "with_query": "\"{{query}}\"와 일치하는 런타임이 없습니다{{filterSuffix}}.",
-      "with_query_filter_suffix": " (이 필터 기준)",
-      "no_query": "이 필터와 일치하는 런타임이 없습니다.",
-      "try_widening": " 범위를 넓히거나 필터를 지워보세요."
+      "with_query_filter_suffix": " (이 필터 기준)"
     },
     "bootstrapping": {
       "title": "로컬 런타임 시작 중...",
@@ -140,6 +138,9 @@
     "fact_device": "머신",
     "fact_runtime": "런타임",
     "fact_daemon_cli": "데몬 CLI",
+    "fact_broker": "자격 증명 브로커",
+    "broker_ready": "준비됨",
+    "broker_not_ready": "준비 안 됨 ({{state}})",
     "fact_daemon_id": "데몬 ID",
     "usage_title": "사용량",
     "no_agents": "아직 이 런타임에 연결된 에이전트가 없습니다.",

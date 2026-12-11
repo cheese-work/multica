@@ -245,20 +245,26 @@ func (h *Handler) LintIssueWorkflows(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"workflows": res, "total": len(res)})
 }
 
-// lintProposedSave lints the workflow as a save would leave it. The live
-// runtime check (WF012) is skipped: a save is not the moment to judge which
-// runtimes happen to be online. Statuses come from catalog, which already
-// holds the statuses this save created.
-func (h *Handler) lintProposedSave(ctx context.Context, wsUUID pgtype.UUID, userID, role string, current db.IssueWorkflow, proposed issueworkflow.Definition, catalog map[string]issueworkflow.CatalogEntry, projects []db.Project) ([]workflowlint.Finding, error) {
+// lintProposed lints a proposed workflow with the caller's live-runtime policy.
+// Save callers pass live=false because a save does not judge current runtime
+// availability; candidate previews pass live=true.
+func (h *Handler) lintProposed(ctx context.Context, wsUUID pgtype.UUID, userID, role string, current db.IssueWorkflow, proposed issueworkflow.Definition, catalog map[string]issueworkflow.CatalogEntry, projects []db.Project, live bool) ([]workflowlint.Finding, error) {
+	findings, _, err := h.lintProposedWithAgents(ctx, wsUUID, userID, role, current, proposed, catalog, projects, live)
+	return findings, err
+}
+
+// lintProposedWithAgents is lintProposed that also returns the agent view the
+// engine judged, so a caller can tell which handlers the reader may not see.
+func (h *Handler) lintProposedWithAgents(ctx context.Context, wsUUID pgtype.UUID, userID, role string, current db.IssueWorkflow, proposed issueworkflow.Definition, catalog map[string]issueworkflow.CatalogEntry, projects []db.Project, live bool) ([]workflowlint.Finding, map[string]workflowlint.Agent, error) {
 	all, err := h.Queries.ListIssueWorkflows(ctx, wsUUID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	env, byWorkflow, err := h.workflowLintEnv(ctx, wsUUID, all, userID, role, catalog)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	env.Live = false
+	env.Live = live
 	id := uuidToString(current.ID)
 	projectIDs := make([]string, len(projects))
 	for i, p := range projects {
@@ -269,7 +275,7 @@ func (h *Handler) lintProposedSave(ctx context.Context, wsUUID pgtype.UUID, user
 	defs[id] = proposed
 	row := current
 	row.Name = proposed.Name
-	return lintRows([]db.IssueWorkflow{row}, defs, env, byWorkflow)[0].Findings, nil
+	return lintRows([]db.IssueWorkflow{row}, defs, env, byWorkflow)[0].Findings, env.Agents, nil
 }
 
 // agentDerivedRules are the rules that judge an agent or its runtime: a

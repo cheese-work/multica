@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -10,22 +12,27 @@ import (
 )
 
 var gitPRCmd = &cobra.Command{
-	Use:   "pr create|edit|ready|comment",
+	Use:   "pr create|edit|ready|comment|close",
 	Short: "Operate on this run's own pull request through the daemon's broker",
-	Long: "Creates a PR from the task branch, edits its title or body, marks it ready, or comments on it.\n" +
-		"Only a PR whose head is this run's task branch is accepted. There is no merge and no review approval.",
-	Args: cobra.ExactArgs(1),
+	Long: "Creates a PR from the task branch, edits its title or body, marks it ready, comments on it, or closes it unmerged.\n" +
+		"Only a PR whose head is this run's task branch is accepted; close also takes an open draft PR of the same\n" +
+		"issue left on a sibling task branch by an earlier run. There is no merge and no review approval.\n" +
+		"The body comes from --body or --body-file (\"-\" reads stdin). The `gh` wrapper in a restricted run maps\n" +
+		"`gh pr create|edit|ready|comment|close` to this command (--gh-args), because its own token is read-only.",
+	Args: cobra.ArbitraryArgs,
 	RunE: runGitPR,
 }
 
 func init() {
 	gitCmd.AddCommand(gitPRCmd)
 	f := gitPRCmd.Flags()
-	f.Int("number", 0, "PR number (edit, ready, comment)")
+	f.Int("number", 0, "PR number (edit, ready, comment, close)")
 	f.String("title", "", "PR title (create, edit)")
 	f.String("body", "", "PR body (create, edit) or comment text (comment)")
 	f.String("base", "", "Base branch (create)")
+	f.String("body-file", "", "Read the PR body or comment text from a file (\"-\" for stdin)")
 	f.Bool("draft", false, "Create as a draft")
+	f.Bool("gh-args", false, "Parse the arguments literally as `gh pr ...` arguments")
 }
 
 func runGitPR(cmd *cobra.Command, args []string) error {
@@ -34,7 +41,18 @@ func runGitPR(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("%s is not set: this run has no push broker", broker.SocketEnv)
 	}
 	f := cmd.Flags()
-	req := broker.PRRequest{Op: args[0]}
+	var req broker.PRRequest
+	if ghArgs, _ := f.GetBool("gh-args"); ghArgs {
+		var err error
+		if req, err = broker.ParseGHPRArgs(args, func(p string) (string, error) { return readBodyFile(cmd, p) }); err != nil {
+			return err
+		}
+		return runPRRequest(cmd, sock, req)
+	}
+	if len(args) != 1 {
+		return errors.New("usage: multica git pr create|edit|ready|comment|close [flags]")
+	}
+	req.Op = args[0]
 	req.Number, _ = f.GetInt("number")
 	req.Base, _ = f.GetString("base")
 	req.Draft, _ = f.GetBool("draft")
@@ -44,6 +62,33 @@ func runGitPR(cmd *cobra.Command, args []string) error {
 			*dst = &v
 		}
 	}
+	if f.Changed("body-file") {
+		if f.Changed("body") {
+			return errors.New("--body and --body-file are mutually exclusive")
+		}
+		p, _ := f.GetString("body-file")
+		text, err := readBodyFile(cmd, p)
+		if err != nil {
+			return err
+		}
+		req.Body = &text
+	}
+	return runPRRequest(cmd, sock, req)
+}
+
+// readBodyFile reads a PR body from a file, or from stdin for "-".
+func readBodyFile(cmd *cobra.Command, path string) (string, error) {
+	var b []byte
+	var err error
+	if path == "-" {
+		b, err = io.ReadAll(cmd.InOrStdin())
+	} else {
+		b, err = os.ReadFile(path)
+	}
+	return string(b), err
+}
+
+func runPRRequest(cmd *cobra.Command, sock string, req broker.PRRequest) error {
 	res, err := broker.PR(cmd.Context(), sock, req)
 	if err != nil {
 		return err

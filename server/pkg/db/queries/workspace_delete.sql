@@ -592,6 +592,14 @@ deleted_issue_taint_clears AS (
 deleted_issue_run_taints AS (
     DELETE FROM issue_run_taint WHERE workspace_id = $1
 ),
+-- CHE-12141 runtime-recovery wake claims: workspace-owned leaf, no FK.
+deleted_runtime_recovery_wakes AS (
+    DELETE FROM runtime_recovery_wake WHERE workspace_id = $1
+),
+-- CHE-12263 GitHub rate-limit resume rows: workspace-owned leaf, no FK.
+deleted_github_rate_limit_resumes AS (
+    DELETE FROM github_rate_limit_resume WHERE workspace_id = $1
+),
 deleted_issue_checkpoints AS (
     DELETE FROM issue_checkpoint WHERE workspace_id = $1
 ),
@@ -1000,6 +1008,9 @@ deleted_child_events AS (
 ),
 deleted_unread AS (
  DELETE FROM issue_unread WHERE workspace_id=$1
+),
+deleted_notify_cursors AS (
+ DELETE FROM issue_notify_cursor WHERE workspace_id=$1
 ),
 deleted_description_collab_state AS (
  DELETE FROM issue_description_collab_state WHERE workspace_id=$1

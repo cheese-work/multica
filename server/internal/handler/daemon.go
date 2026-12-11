@@ -956,6 +956,7 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 				ProfileID:      prow.ProfileID,
 			}
 		} else {
+			baseline := h.runtimeRecoveryBaseline(r.Context(), qtx, wsUUID, req.DaemonID, provider)
 			row, err := qtx.UpsertAgentRuntime(r.Context(), db.UpsertAgentRuntimeParams{
 				WorkspaceID: wsUUID,
 				DaemonID:    strToText(req.DaemonID),
@@ -989,6 +990,10 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			inserted = row.Inserted
+			if kind, key, ok := service.RuntimeRecoveryTransition(baseline, row.Status, row.Metadata, time.Now()); ok {
+				workspaceID, runtimeID := row.WorkspaceID, row.ID
+				afterCommit = append(afterCommit, func() { h.wakeBlockedIssuesAsync(workspaceID, runtimeID, kind, key) })
+			}
 			registered = db.AgentRuntime{
 				ID:             row.ID,
 				WorkspaceID:    row.WorkspaceID,
@@ -1984,6 +1989,9 @@ func (h *Handler) recordHeartbeatState(
 			return err
 		}
 		if flipped > 0 {
+			if kind, key, ok := service.RuntimeRecoveryOfflineKey(state.LastSeenAt, state.LastSeenAtValid, now); ok && state.WorkspaceID.Valid {
+				h.wakeBlockedIssuesAsync(state.WorkspaceID, runtimeUUID, kind, key)
+			}
 			// Reuse daemon:register so web and mobile invalidate both runtime and
 			// agent projections. Ordinary online heartbeats stay silent.
 			if state.WorkspaceID.Valid {
@@ -3401,6 +3409,11 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	}
 	applyRunProfile()
 	resp.IntakeRun, resp.PinnedBranch, resp.PinnedRepo = h.intakePinForTask(r.Context(), parseUUID(runtimeWorkspaceID), task.ID)
+	if !resp.IntakeRun {
+		if branch, repo := h.continuationPinForTask(r.Context(), parseUUID(runtimeWorkspaceID), task.ID); branch != "" {
+			resp.PinnedBranch, resp.PinnedRepo, resp.ContinuePR = branch, repo, true
+		}
+	}
 	// Docs are always on now; installed daemons still leave the doc lines out
 	// of the brief unless the claim says so.
 	resp.DocsEnabled = true

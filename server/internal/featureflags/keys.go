@@ -23,13 +23,6 @@ const (
 	// gate pinned Task/Run execution: disabling discovery and management must not
 	// mutate an immutable execution manifest that is already in flight.
 	PluginsV1 = "plugins_v1"
-	// TriageV1 gates the Triage inbox (MUL-7189): creating issues into Triage,
-	// triage runs, and the Triage page. It is a GLOBAL switch — per-workspace
-	// targeting has no production wiring — which is enough because a
-	// workspace with no triager configured and no Triage issues sees nothing
-	// either way. Turning it off stops new intake and triage runs but leaves
-	// existing Triage issues workable.
-	TriageV1 = "triage_v1"
 	// WakeupDefinitionWrites (CHE-1082) is the server-side activation gate for
 	// scoped wakeup definition writes (create, update, delete). Its default is
 	// the completed legacy backfill (service.WakeupDefinitionsActivated), so it
@@ -138,10 +131,6 @@ func PluginsV1Enabled(ctx context.Context, flags *featureflag.Service) bool {
 	return flags.IsEnabled(ctx, PluginsV1, false)
 }
 
-func TriageV1Enabled(ctx context.Context, flags *featureflag.Service) bool {
-	return flags.IsEnabled(ctx, TriageV1, false)
-}
-
 // ExportPrivacyControlsEnabled reports whether CHE-755 provenance export and
 // the CHE-766 export-privacy config endpoints may run. See
 // [ExportPrivacyControls] for the fail-closed contract on error/unavailable.
@@ -168,7 +157,6 @@ func ExportPrivacyControlsEnabled(ctx context.Context, flags *featureflag.Servic
 func WakeupDefinitionWritesEnabled(ctx context.Context, flags *featureflag.Service, activated bool) bool {
 	return activated && flags.IsEnabled(ctx, WakeupDefinitionWrites, true)
 }
-
 func LocalSearchIndexEnabled(ctx context.Context, flags *featureflag.Service) bool {
 	return flags.IsEnabled(ctx, LocalSearchIndex, true)
 }
