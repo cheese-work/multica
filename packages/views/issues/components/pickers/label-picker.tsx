@@ -273,7 +273,7 @@ export function LabelPicker({
                 <LabelChip
                   key={l.id}
                   label={l}
-                  tooltipDisabled={open}
+                  tooltipDisabled={open || tooltip != null}
                   focusableTooltip
                   onRemove={triggerRender ? undefined : () => removeLabel(l.id)}
                 />

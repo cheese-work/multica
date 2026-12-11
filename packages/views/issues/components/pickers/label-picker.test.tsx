@@ -125,6 +125,19 @@ describe("LabelPicker chip truncation tooltip (CHE-12459)", () => {
     await screen.findByText("Bug", { selector: "[data-slot='tooltip-content'], [data-slot='tooltip-content'] *" });
   });
 
+  it("does not stack the chip tooltip on an explicit picker tooltip", async () => {
+    const view = renderWithI18n(
+      <TooltipProvider delay={0}>
+        <LabelPicker selectedIds={["bug"]} tooltip="Edit labels" />
+      </TooltipProvider>,
+    );
+    setTruncated(view.container, true);
+    await hover(document.querySelector<HTMLElement>("[data-slot='label-chip'] .truncate")!);
+    for (const p of document.querySelectorAll("[data-slot='tooltip-content']")) {
+      expect(p).not.toHaveTextContent("Bug");
+    }
+  });
+
   it("shows nothing while the picker popover is open", async () => {
     renderPicker(true);
     await hover(document.querySelector<HTMLElement>("[data-slot='label-chip'] .truncate")!);
