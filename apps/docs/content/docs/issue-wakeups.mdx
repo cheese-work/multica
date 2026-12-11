@@ -70,7 +70,7 @@ Every condition other than time waits for something to happen, and has three mor
 
 When the issue's assignee is an agent, members' comments already trigger it. A "Someone replies" wakeup for that same agent does not add a run; it joins the run the comment starts. Add one only when you want to give the agent extra instructions.
 
-When you reassign an issue from one agent to another, that agent's wakeups on the issue move to the new assignee, and the old agent's queued runs on it are cancelled. A wakeup that names a different agent on purpose keeps its target.
+When you reassign an issue from one agent to another, that agent's own wakeups on the issue move to the new assignee. Only the old agent's unstarted assignment runs and the runs of those moved wakeups are cancelled; queued runs started by a comment, and running tasks, are not touched. A wakeup that names a different agent on purpose keeps its target. A reassignment that also changes status (a workflow handoff) does not move wakeups.
 
 ## After the wakeup fires [#after-wake]
 

@@ -70,7 +70,7 @@ Toda condição que não seja de tempo aguarda algo acontecer e traz mais três 
 
 Quando o responsável da tarefa já é um agente, comentários de membros já o acionam automaticamente. Um despertar de "Alguém responder" para esse mesmo agente não adiciona outra execução; ele se junta à execução iniciada pelo comentário. Adicione um apenas quando quiser passar instruções extras ao agente.
 
-Ao reatribuir uma tarefa de um agente para outro, os despertares desse agente na tarefa passam para o novo responsável e as execuções em fila do agente anterior são canceladas. Um despertar que indica outro agente de propósito mantém o destino.
+Ao reatribuir uma tarefa de um agente para outro, os despertares desse agente na tarefa passam para o novo responsável e só são canceladas as execuções de atribuição não iniciadas do agente anterior e as execuções desses despertares; execuções em fila iniciadas por comentário e tarefas em andamento não são afetadas. Uma reatribuição que também muda o status (repasse de fluxo) não move despertares. Um despertar que indica outro agente de propósito mantém o destino.
 
 ## Depois que o despertar dispara [#after-wake]
 
