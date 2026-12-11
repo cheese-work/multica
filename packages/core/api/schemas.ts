@@ -6053,6 +6053,16 @@ export const IssueWakeupSummaryRowSchema = z.lazy(() => IssueWakeupSchema.unwrap
   cron_expression: true, timezone: true, next_fire_at: true, expires_at: true, condition: true,
 }).extend({ active_count: z.number().int().positive(), event_count: z.number().int().nonnegative() }));
 
+// One bad row drops only that row: the indicator is a cue, never a reason to blank a list.
+const GitHubRateLimitResumeRowSchema = z.object({
+  issue_id: z.string().min(1),
+  reset_at: z.string().refine((v) => !Number.isNaN(Date.parse(v))),
+  wake_at: z.string().refine((v) => !Number.isNaN(Date.parse(v))),
+});
+export const GitHubRateLimitResumeListSchema = z.lazy(() => z
+  .array(GitHubRateLimitResumeRowSchema.nullable().catch(null))
+  .transform((rows) => rows.filter((r): r is NonNullable<typeof r> => r !== null)));
+
 export const WorkspaceWakeupPageSchema = z.lazy(() => z.object({
   items: z.array(IssueWakeupSchema.unwrap().omit({ instruction: true }).extend({
     issue_title: z.string(), issue_identifier: z.string(), issue_closed: z.boolean(),

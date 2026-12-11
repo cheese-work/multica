@@ -120,7 +120,7 @@ var otherWriteFamilies = map[string]writeFamily{
 	"api/cloud-billing":            {2, byHuman},
 	"api/cloud-subscriptions":      {9, byHuman},
 	"api/contact-sales":            {1, byPublic},
-	"api/daemon":                   {48, byDaemon + "; POST /tasks/{taskId}/guard-decisions uploads the daemon's own guard decisions for a task it holds (requireDaemonTaskAccessWithWorkspace)"},
+	"api/daemon":                   {49, byDaemon + "; POST /tasks/{taskId}/guard-decisions uploads the daemon's own guard decisions and POST /tasks/{taskId}/github-rate-limit schedules a resume for a task it holds (requireDaemonTaskAccessWithWorkspace)"},
 	"api/decision-actions":         {7, byHuman + "; the two run-token routes, POST /proposals (a running task on its issue_id, ProposeDecisionAction) and POST /proposals/batch (a running chat task, ProposeDecisionActionBatch)"},
 	"api/decision-answers":         {1, byHuman},
 	"api/decision-requests":        {7, byHuman + "; POST /{id}/undo is RequireHumanActor and reverts a person's own answer inside the undo grace"},

@@ -251,14 +251,47 @@ func (h *Handler) intakePinForTask(ctx context.Context, workspaceID, taskID pgty
 		slog.Warn("intake pin read failed; pinning nothing", "task_id", uuidToString(taskID), "error", err)
 		return true, "", ""
 	}
-	host := ""
-	if u, err := url.Parse(pin.HtmlUrl); err == nil {
-		host = u.Host
-	}
-	if !pin.HeadRepoSame || pin.Branch == "" || host == "" || pin.RepoOwner == "" || pin.RepoName == "" {
+	if !pin.HeadRepoSame || pin.Branch == "" {
 		return true, "", ""
 	}
-	return true, pin.Branch, strings.ToLower(host + "/" + pin.RepoOwner + "/" + pin.RepoName)
+	repo = pinRepoIdentity(pin.HtmlUrl, pin.RepoOwner, pin.RepoName)
+	if repo == "" {
+		return true, "", ""
+	}
+	return true, pin.Branch, repo
+}
+
+// pinRepoIdentity is a PR's repository as host/owner/name, or empty when any
+// part is missing.
+func pinRepoIdentity(htmlURL, owner, name string) string {
+	host := ""
+	if u, err := url.Parse(htmlURL); err == nil {
+		host = u.Host
+	}
+	if host == "" || owner == "" || name == "" {
+		return ""
+	}
+	return strings.ToLower(host + "/" + owner + "/" + name)
+}
+
+// continuationPinForTask returns the head ref and repository of the open or
+// draft PR this task's issue already has, when the task belongs to the issue's
+// assignee (CHE-12232). A retry run then checks out that branch, so the broker
+// lets it push and edit that PR in place. Empty on no PR, a fork, a non-agent
+// branch, another agent's run, and every read failure: the closed path is no pin.
+func (h *Handler) continuationPinForTask(ctx context.Context, workspaceID, taskID pgtype.UUID) (branch, repo string) {
+	pin, err := h.Queries.GetPRContinuationPinForTask(ctx, db.GetPRContinuationPinForTaskParams{WorkspaceID: workspaceID, TaskID: taskID})
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			slog.Warn("continuation pin read failed; pinning nothing", "task_id", uuidToString(taskID), "error", err)
+		}
+		return "", ""
+	}
+	repo = pinRepoIdentity(pin.HtmlUrl, pin.RepoOwner, pin.RepoName)
+	if repo == "" {
+		return "", ""
+	}
+	return pin.Branch, repo
 }
 
 // grantPins is the pinned commit pair of the grants that elevated a task:

@@ -67,7 +67,7 @@ func (b *Broker) handlePR(w http.ResponseWriter, r *http.Request) {
 	res, status, err := b.prOp(r.Context(), pin, req)
 	b.log.Info("broker pr", "repo", pin.Repo, "op", req.Op, "number", res.Number, "status", status, "elapsed", time.Since(began), "error", err)
 	if err != nil {
-		http.Error(w, err.Error(), status)
+		writeRefusal(w, err, status, pin.OnRateLimited)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(res)
@@ -265,6 +265,9 @@ func (b *Broker) gh(ctx context.Context, g grant, method, path string, in, out a
 	if resp.StatusCode/100 != 2 {
 		var msg struct{ Message string }
 		_ = json.Unmarshal(body, &msg)
+		if rl, ok := ParseRateLimit(resp.StatusCode, resp.Header, body, time.Now()); ok {
+			return http.StatusTooManyRequests, notApplied{rl}
+		}
 		err := fmt.Errorf("github %s %s: status %d: %.200s", method, path, resp.StatusCode, msg.Message)
 		if resp.StatusCode/100 == 4 && resp.StatusCode != http.StatusRequestTimeout { // GitHub refused it
 			err = notApplied{err}

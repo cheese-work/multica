@@ -743,6 +743,9 @@ deleted_issue_run_taints AS (
 deleted_runtime_recovery_wakes AS (
     DELETE FROM runtime_recovery_wake WHERE workspace_id = $1
 ),
+deleted_github_rate_limit_resumes AS (
+    DELETE FROM github_rate_limit_resume WHERE workspace_id = $1
+),
 deleted_issue_checkpoints AS (
     DELETE FROM issue_checkpoint WHERE workspace_id = $1
 ),
@@ -1090,6 +1093,7 @@ WHERE channel_media_pending_object.workspace_id = $1
 // CHE-2510 elevation state and authorized operations: workspace-owned leaves, no FK.
 // CHE-2514 issue taint and its clear audit: workspace-owned leaves, no FK.
 // CHE-12141 runtime-recovery wake claims: workspace-owned leaf, no FK.
+// CHE-12263 GitHub rate-limit resume rows: workspace-owned leaf, no FK.
 // CHE-1862 vote-gate ledger: workspace-owned, a leaf with no dependents.
 // CHE-3490 single-use PASS receipts: workspace-owned leaf, no dependents.
 // CHE-1918 run-gate shadow ledger: workspace-owned, a leaf with no dependents

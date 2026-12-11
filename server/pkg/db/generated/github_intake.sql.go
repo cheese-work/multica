@@ -420,6 +420,47 @@ func (q *Queries) GetLatestGitHubWebhookRevision(ctx context.Context, arg GetLat
 	return i, err
 }
 
+const getPRContinuationPinForTask = `-- name: GetPRContinuationPinForTask :one
+SELECT pull.branch::text AS branch, pull.repo_owner::text AS repo_owner, pull.repo_name::text AS repo_name, pull.html_url::text AS html_url
+FROM agent_task_queue task
+JOIN issue ON issue.id = task.issue_id AND issue.workspace_id = $1
+ AND issue.assignee_type = 'agent' AND issue.assignee_id = task.agent_id
+JOIN issue_pull_request link ON link.issue_id = issue.id
+JOIN github_pull_request pull ON pull.id = link.pull_request_id AND pull.workspace_id = issue.workspace_id
+WHERE task.id = $2
+  AND pull.state IN ('open', 'draft') AND pull.head_repo_same
+  AND pull.branch LIKE 'agent/%'
+ORDER BY pull.pr_updated_at DESC
+LIMIT 1
+`
+
+type GetPRContinuationPinForTaskParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	TaskID      pgtype.UUID `json:"task_id"`
+}
+
+type GetPRContinuationPinForTaskRow struct {
+	Branch    string `json:"branch"`
+	RepoOwner string `json:"repo_owner"`
+	RepoName  string `json:"repo_name"`
+	HtmlUrl   string `json:"html_url"`
+}
+
+// The open or draft same-repository PR this task's issue already has, for a run
+// of the issue's own assignee (CHE-12232). Only an agent-owned head ref
+// qualifies, so a default or human branch is never pinned. No row: no pin.
+func (q *Queries) GetPRContinuationPinForTask(ctx context.Context, arg GetPRContinuationPinForTaskParams) (GetPRContinuationPinForTaskRow, error) {
+	row := q.db.QueryRow(ctx, getPRContinuationPinForTask, arg.WorkspaceID, arg.TaskID)
+	var i GetPRContinuationPinForTaskRow
+	err := row.Scan(
+		&i.Branch,
+		&i.RepoOwner,
+		&i.RepoName,
+		&i.HtmlUrl,
+	)
+	return i, err
+}
+
 const hasGitHubWebhookRevisionDispatch = `-- name: HasGitHubWebhookRevisionDispatch :one
 SELECT EXISTS (SELECT 1 FROM github_webhook_dispatch
 WHERE workspace_id = $1 AND revision_id = $2 AND state = 'dispatched')
