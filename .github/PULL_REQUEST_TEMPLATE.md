@@ -146,7 +146,9 @@ M: <merge result, full SHA>
        necessary check, not proof (fork code can sit inside a conflicted file).
      - Fork code beyond conflict resolution loses the waiver: the PR then needs observed red -> green.
      - Preservation: conflict-resolution code is still verified (migration renumber and migration tests;
-       the fork's existing tests for each resolved file). -->
+       the fork's existing tests for each resolved file; and the required Mobile Safari / WebKit
+       back-navigation gate `e2e/mobile-safari-back-navigation.iphone.spec.ts` via CI `e2e` -> `frontend`
+       before C00 deploy cutover). -->
 
 ## Checklist
 

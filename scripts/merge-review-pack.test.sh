@@ -90,6 +90,8 @@ has "$out" "COLLISION" "migration collision"
 has "$out" "002" "migration collision number"
 # Checks section tells the reviewer what is still owed.
 has "$out" "migration-prefix-check" "migration lint named"
+has "$out" "Mobile Safari / WebKit gate" "mobile safari gate named"
+has "$out" "Mobile Safari / WebKit navigation & scroll" "mobile safari class check present"
 has "$out" "NOT CHECKED" "required checks not queried without --github-repo"
 
 # Same bytes twice: the pack is deterministic.
