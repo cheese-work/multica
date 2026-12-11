@@ -250,6 +250,16 @@ func (handler *Handler) createDecisionRequestOnce(request *http.Request, issue d
 		if prior, err := findDecisionRequestRetry(request.Context(), handler.Queries, issue, agentID, taskID, input); err != nil || prior.Request.ID.Valid {
 			return prior, err
 		}
+		// No person and no lane: ask the issue's requester, else the workspace owner.
+		if !input.SessionID.Valid {
+			defaulted, err := defaultAskRecipient(request.Context(), handler.Queries, issue)
+			if err != nil {
+				return empty, err
+			}
+			input.HumanUserID = defaulted
+		}
+	}
+	if !input.HumanUserID.Valid {
 		return empty, decisionIntentRefusal{http.StatusForbidden, "decision request requires a named person (for) or an open intent naming the lane's person"}
 	}
 	return finish(func() (decisionRequestResult, error) {
