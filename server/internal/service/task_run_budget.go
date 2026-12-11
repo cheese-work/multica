@@ -299,6 +299,9 @@ func guardRunBudget(ctx context.Context, q *db.Queries, issueID pgtype.UUID, tar
 	if !spent {
 		return ReviewGate{Head: head}, nil
 	}
+	if ctx.Value(askRepairRunKey{}) != nil {
+		return ReviewGate{Head: head}, nil
+	}
 	if head != "" && !admitted {
 		return ReviewGate{Head: head, Required: true}, nil
 	}
@@ -367,11 +370,16 @@ func isFinishedStatus(ctx context.Context, q *db.Queries, issue db.Issue) bool {
 }
 
 type withoutReviewRunKey struct{}
+type askRepairRunKey struct{}
 
 // withoutReviewRun marks an enqueue whose run is not a review, whatever agent
 // it targets: it never takes the review-head exception to a spent budget.
 func withoutReviewRun(ctx context.Context) context.Context {
 	return context.WithValue(ctx, withoutReviewRunKey{}, true)
+}
+
+func askRepairRun(ctx context.Context) context.Context {
+	return context.WithValue(ctx, askRepairRunKey{}, true)
 }
 
 // reviewHeadOf names the PR head the run reviews and whether that head's first

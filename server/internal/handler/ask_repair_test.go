@@ -404,19 +404,47 @@ func TestAskRepairMessageOmitsPlaceholderPerson(t *testing.T) {
 	}
 }
 
-// TestAskRepairDoesNotUseReviewException: the producing agent is the reviewer of
-// an in_review issue whose budget is spent and whose head is unreviewed. A repair
-// is not a review, so the budget refuses it and no head admission is consumed.
-func TestAskRepairDoesNotUseReviewException(t *testing.T) {
+// TestAskRepairBypassesSpentBudgetWithoutUsingReviewException: the producing
+// agent is the reviewer of an in_review issue whose budget is spent. The bounded
+// repair is admitted, but it does not consume the reviewer's head admission.
+func TestAskRepairBypassesSpentBudgetWithoutUsingReviewException(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
 	}
 	c := newEdgeCase(t, 3363001, mergeEdgeSteps)
-	issue := spendBudget(t, c, 2, "in_review")
+	setWorkspaceSettings(t, `{"run_budget":{"mode":"off"}}`)
+	if _, err := testPool.Exec(context.Background(), `UPDATE issue_workflow SET max_runs_per_issue=2, run_budget_since=now()-interval '1 hour' WHERE id=$1`, c.workflowID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testPool.Exec(context.Background(), `UPDATE issue SET status='in_progress', assignee_type='agent', assignee_id=$2 WHERE id=$1`, c.issueID, seededReadyAgentID(t)); err != nil {
+		t.Fatal(err)
+	}
+	issue, err := testHandler.Queries.GetIssue(context.Background(), parseUUID(c.issueID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := testHandler.TaskService.EnqueueTaskForIssue(context.Background(), issue); err != nil {
+			t.Fatalf("setup run %d: %v", i+1, err)
+		}
+		finishRuns(t, c)
+	}
+	setWorkspaceSettings(t, `{"run_budget":{"mode":"block"}}`)
+	if _, err := testHandler.TaskService.EnqueueTaskForIssue(context.Background(), issue); !errors.Is(err, service.ErrRunBudgetExhausted) {
+		t.Fatalf("ordinary enqueue over the cap = %v, want ErrRunBudgetExhausted", err)
+	}
+	c.enter(t, "in_review")
+	issue, err = testHandler.Queries.GetIssue(context.Background(), parseUUID(c.issueID))
+	if err != nil {
+		t.Fatal(err)
+	}
 	linkPR(t, c.issueID, 3363, "head-repair")
-	_, err := testHandler.TaskService.EnqueueAskRepairTaskInTx(context.Background(), testHandler.Queries, issue, issue.AssigneeID, "repair")
-	if !errors.Is(err, service.ErrRunBudgetExhausted) {
-		t.Fatalf("repair over the cap = %v, want ErrRunBudgetExhausted", err)
+	task, err := testHandler.TaskService.EnqueueAskRepairTaskInTx(context.Background(), testHandler.Queries, issue, issue.AssigneeID, "repair")
+	if err != nil {
+		t.Fatalf("bounded repair over the cap refused: %v", err)
+	}
+	if !task.ID.Valid {
+		t.Fatal("bounded repair returned no task")
 	}
 	if n := dbfx.Count(t, `SELECT count(*) FROM issue_review_admission WHERE issue_id = $1`, c.issueID); n != 0 {
 		t.Fatalf("repair consumed %d head admissions", n)
