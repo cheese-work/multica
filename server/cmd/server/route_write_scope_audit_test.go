@@ -133,7 +133,7 @@ var otherWriteFamilies = map[string]writeFamily{
 	"api/issue-statuses":           {4, byWorkspace},
 	"api/issue-view-preferences":   {1, byOwnRow},
 	"api/issue-views":              {3, byOwnRow},
-	"api/issue-workflows":          {8, byWorkspace},
+	"api/issue-workflows":          {9, byWorkspace},
 	"api/labels":                   {2, byWorkspace},
 	"api/lark":                     {1, byPublic},
 	"api/me":                       {11, byOwnRow},
