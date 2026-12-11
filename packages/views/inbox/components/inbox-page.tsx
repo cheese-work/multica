@@ -269,7 +269,10 @@ export function InboxPage() {
     enabled: lookupEnabled && lookupMissed,
   });
   const lookupItems = useMemo(() => deduplicateArchivedInboxItems(lookup.data?.items ?? []), [lookup.data]);
-  const presenceItems = lookupMissed ? presence.data?.items ?? [] : [];
+  const presenceItems = useMemo(
+    () => (lookupMissed ? (presence.data?.items ?? []) : []),
+    [lookupMissed, presence.data],
+  );
   // On desktop the lists live in the Work panel's Inbox section, which applies
   // the filters itself. The page only opens the notification the URL names,
   // so changing a filter in the sidebar (even on another tab) never closes the
@@ -1177,8 +1180,15 @@ export function InboxPage() {
     </ErrorBoundary>
   ) : detailItem ? (
     <>
+    {!isCompact && (
+      <PageHeader>
+        <h1 className="min-w-0 truncate text-body font-semibold">
+          {typeLabels[detailItem.type]}
+        </h1>
+      </PageHeader>
+    )}
     {keptNotice}
-    <div key={detailItem.id} className="animate-inbox-enter-fade p-6">
+    <div key={detailItem.id} className="animate-inbox-enter-fade min-h-0 flex-1 overflow-y-auto p-6">
       <h2 className="text-title font-semibold">
         {isQuotaNotice(detailItem.type)
           ? typeLabels[detailItem.type]
@@ -1460,9 +1470,17 @@ export function InboxPage() {
 
   if (viewLoading) {
     return (
-      <div className="min-w-0 flex-1 p-6">
-        <Skeleton className="h-6 w-48" />
-        <Skeleton className="mt-4 h-4 w-32" />
+      <div
+        data-slot="inbox-detail-skeleton"
+        className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col"
+      >
+        <PageHeader>
+          <Skeleton className="h-4 w-24" />
+        </PageHeader>
+        <div className="min-w-0 flex-1 p-6">
+          <Skeleton className="h-6 w-48" />
+          <Skeleton className="mt-4 h-4 w-32" />
+        </div>
       </div>
     );
   }

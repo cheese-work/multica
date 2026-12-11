@@ -56,6 +56,15 @@
       "paused_parked": "Paused / Parked",
       "all": "All"
     },
+    "source": {
+      "label": "决策来源",
+      "human": "人工 / CHE-584",
+      "leader": "已委派给负责人",
+      "empty": "没有委派给负责人的请求。",
+      "handled_by": "由 {{name}} 处理",
+      "chip_delegated": "已委派给负责人：{{count}}",
+      "load_more": "加载更多"
+    },
     "archive": {
       "button": "Archive stale cards",
       "title": "Archive stale cards?",

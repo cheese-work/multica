@@ -183,6 +183,10 @@
       "full": "Tamaño completo",
       "hint": "Las miniaturas acortan los hilos largos; haz clic en una imagen para verla a tamaño completo."
     },
+    "auto_fold_comments": {
+      "title": "Plegar comentarios largos automáticamente",
+      "hint": "Contrae los comentarios largos anteriores para mantener la línea de tiempo legible. El último comentario, los fijados y el comentario enlazado permanecen expandidos."
+    },
     "comments_title": "Comentarios",
     "inbox_title": "Bandeja de entrada",
     "inbox_bar": {
@@ -505,6 +509,14 @@
         "label": "Responder",
         "description": "Enfoca el cuadro de comentarios de la tarea abierta."
       },
+      "copyIssueLink": {
+        "label": "Copiar enlace de la tarea",
+        "description": "Copia el enlace para compartir de la tarea."
+      },
+      "copyIssueId": {
+        "label": "Copiar ID de la tarea",
+        "description": "Copia el identificador de la tarea (p. ej. MUL-123)."
+      },
       "showShortcuts": {
         "label": "Mostrar atajos de teclado",
         "description": "Abre la lista de atajos, con los de la página actual primero."
@@ -611,6 +623,13 @@
         "list_clear": "Quitar la selección",
         "editor_leave": "Salir del campo"
       }
+    },
+    "fixed_conflicts": {
+      "listMoveDown": "Bajar (lista)",
+      "listMoveUp": "Subir (lista)",
+      "listSelect": "Seleccionar (lista)",
+      "listPeek": "Vista previa (lista)",
+      "collectionSearch": "Filtrar lista"
     }
   },
   "chat": {
@@ -970,7 +989,7 @@
         "to_delete_title": "Se eliminan con tu cuenta",
         "to_delete_hint": "Eres el único miembro de estos espacios de trabajo.",
         "to_leave_title": "Espacios de trabajo que abandonarás",
-        "to_leave_hint": "Lo que escribiste en ellos se conserva y aparece como \"Usuario eliminado\".",
+        "to_leave_hint": "Lo que escribiste en ellos se conserva, pero tu nombre ya no aparece como autor.",
         "private_data": "Se eliminan tus chats privados, autorizaciones personales y tokens.",
         "sign_out": "Se cerrará tu sesión en todos los dispositivos.",
         "continue": "Continuar",
@@ -1219,7 +1238,7 @@
     "runtime_profile_managed": "Managed",
     "runtime_profile_inherit": "Workspace default",
     "idle_guard_label": "Idle-issue guard",
-    "idle_guard_hint": "Moves started issues with no run and no wakeup after N hours. Shadow only logs.",
+    "idle_guard_hint": "Moves started issues with no run and no wakeup after N hours, including parents whose open sub-issues have no live run, wakeup, pending PR check or open decision. Shadow only logs.",
     "idle_guard_off": "Off",
     "idle_guard_shadow": "Shadow",
     "idle_guard_act": "Act",
@@ -1282,6 +1301,12 @@
     "pause": "Pausar funciones de GitHub",
     "resume": "Reanudar funciones de GitHub",
     "status_paused": "En pausa",
+    "rate_limit_label": "Cuota de la API de GitHub",
+    "rate_limit_remaining": "Quedan {{remaining}} de {{limit}} solicitudes · se restablece a las {{time}}",
+    "rate_limit_throttled": "Limitado",
+    "rate_limit_throttled_hint": "Las lecturas en segundo plano están en pausa para dejar margen a los push y a las escrituras de pull requests.",
+    "rate_limit_no_data": "Sin llamadas a GitHub desde que arrancó el servidor.",
+    "rate_limit_callers": "Solicitudes que gastaron cuota: {{callers}}",
     "add_account": "Añadir cuenta u organización",
     "disconnect_account": "Desconectar {{login}}",
     "errors": {
@@ -1491,7 +1516,6 @@
     "deleted_agent": "Agente eliminado",
     "loading": "Cargando…",
     "empty_title": "Aún no hay bots conectados",
-    "identity_label": "ID de empleado vinculado: {{identity}}",
     "disconnect": "Desconectar",
     "disconnecting": "Desconectando…",
     "disconnect_confirm_title": "¿Desconectar este bot de DingTalk?",
@@ -2686,6 +2710,25 @@
     "resetting": "Resetting…",
     "reset_success": "Breaker reset.",
     "reset_error": "Could not reset the breaker."
+  },
+  "process_routing": {
+    "title": "Enrutamiento de solicitudes de proceso",
+    "description": "Solo las solicitudes de gasto, despliegue, publicación, irreversibles y de dirección de producto (CHE-584) pueden interrumpir a una persona. Elige a dónde va una solicitud de proceso reversible.",
+    "mode_label": "Solicitudes reversibles",
+    "mode_off": "Desactivado",
+    "mode_warn": "Solo avisar",
+    "mode_route": "Enviar al líder",
+    "mode_off_hint": "Una solicitud reversible sigue la guarda de solicitudes como antes.",
+    "mode_warn_hint": "El servidor registra la solicitud que enrutaría y no cambia nada.",
+    "mode_route_hint": "Nadie recibe una tarjeta. El agente líder decide y lo registra en la incidencia. Las solicitudes delegadas siguen listadas en Decisiones.",
+    "leader_label": "Agente líder",
+    "leader_hint": "El agente que recibe las solicitudes enrutadas. No puede ser el agente que pregunta.",
+    "leader_none": "Sin líder elegido",
+    "needs_leader": "Elige un agente líder para usar Solo avisar o Enviar al líder.",
+    "save": "Guardar",
+    "saved": "Enrutamiento de solicitudes de proceso guardado.",
+    "save_failed": "No se pudo guardar el enrutamiento de solicitudes de proceso.",
+    "member_note": "Solo los propietarios y administradores del espacio de trabajo pueden cambiarlo."
   },
   "delegated_writes": {
     "title": "Delegated governed writes",

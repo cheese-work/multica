@@ -63,6 +63,7 @@ import { OnboardingStarterCards } from "./onboarding-starter-cards";
 import { TaskStatusPill } from "./task-status-pill";
 import { CHAT_COLUMN, CHAT_GUTTER } from "./chat-column";
 import { FOLLOW_EDGE_THRESHOLD } from "../../common/task-transcript/transcript-follow";
+import { createCorrectionGuard, type CorrectionGuard } from "../../common/scroll-guard";
 import { LIVE_END_ROW_ATTR, useStickToBottom } from "./stick-to-bottom";
 import { chatAnchorKey, parseChatAnchor, serializeChatAnchor, type ChatAnchor } from "./chat-anchor";
 import { useBindViewStateWriter, useRestoredViewState } from "../../platform";
@@ -179,6 +180,8 @@ const FLASH_MS = 1500;
 const JUMP_AIM_MS = 1000;
 /** How long a restored list keeps its saved position as the target while Virtuoso lands it. */
 const RESTORE_SETTLE_MS = 1000;
+/** After touchend, iOS momentum keeps scrolling: no anchor writes for this long. */
+const TOUCH_COAST_MS = 300;
 /** Min gap between persisted scroll-anchor writes; the in-memory anchor stays per-frame (CHE-3234). */
 const ANCHOR_PERSIST_MS = 500;
 
@@ -607,10 +610,20 @@ export function ChatMessageList({
     restoreTarget.current = null;
     captureAnchor();
   }, [captureAnchor]);
+  // Two writers on one scroller (CHE-11028): our correction and Virtuoso
+  // re-measuring against it can chase each other, one flip per frame, so
+  // alternating corrections are damped by the shared guard. And on iOS Safari a
+  // `scrollTop` write while the finger is down, or while its momentum runs,
+  // fights the compositor's own offset frame by frame: the reader's gesture
+  // owns the scroller until it has settled.
+  const correctionGuard = useRef<CorrectionGuard | null>(null);
+  correctionGuard.current ??= createCorrectionGuard();
+  const touchingUntil = useRef(0);
   const holdAnchor = useCallback(() => {
     const scroller = scrollRef.current;
     const anchor = readingAnchor.current;
     if (!scroller || !anchor) return;
+    if (touchingUntil.current > Date.now()) return captureAnchor();
     // The content point can be re-rendered away; the row is then the anchor.
     const pointBox = pointRect(anchor.point, anchor.char);
     const row = pointBox
@@ -621,8 +634,10 @@ export function ChatMessageList({
       (pointBox ?? row!.getBoundingClientRect()).top -
       scroller.getBoundingClientRect().top -
       (pointBox ? anchor.pointTop : anchor.top);
-    if (Math.abs(delta) >= 1) scroller.scrollTop += delta;
-  }, []);
+    if (Math.abs(delta) < 1) return;
+    if (!correctionGuard.current!.allow(delta)) return captureAnchor();
+    scroller.scrollTop += delta;
+  }, [captureAnchor]);
   useEffect(() => {
     if (!scrollContainerEl) return;
     const mark = () => {
@@ -635,11 +650,25 @@ export function ChatMessageList({
       const restored = restoreUntil.current > 0;
       if (readerMoved.current || (restored && Date.now() >= restoreUntil.current)) captureAnchor();
     };
-    const events = ["wheel", "touchstart", "keydown"] as const;
+    const onTouchStart = () => {
+      touchingUntil.current = Infinity;
+      mark();
+    };
+    const onTouchEnd = (e: Event) => {
+      if ((e as TouchEvent).touches?.length) return;
+      touchingUntil.current = Date.now() + TOUCH_COAST_MS;
+    };
+    const events = ["wheel", "keydown"] as const;
     for (const e of events) scrollContainerEl.addEventListener(e, mark, { passive: true });
+    scrollContainerEl.addEventListener("touchstart", onTouchStart, { passive: true });
+    scrollContainerEl.addEventListener("touchend", onTouchEnd, { passive: true });
+    scrollContainerEl.addEventListener("touchcancel", onTouchEnd, { passive: true });
     scrollContainerEl.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       for (const e of events) scrollContainerEl.removeEventListener(e, mark);
+      scrollContainerEl.removeEventListener("touchstart", onTouchStart);
+      scrollContainerEl.removeEventListener("touchend", onTouchEnd);
+      scrollContainerEl.removeEventListener("touchcancel", onTouchEnd);
       scrollContainerEl.removeEventListener("scroll", onScroll);
     };
   }, [scrollContainerEl, captureAnchor, landRestore]);
@@ -1852,7 +1881,7 @@ function QuickActions({
               <RotateCw
                 aria-hidden="true"
                 className={
-                  pending || regenerating ? "animate-spin" : undefined
+                  pending || regenerating ? "animate-spin motion-reduce:animate-none" : undefined
                 }
               />
             </TooltipTrigger>
@@ -2196,7 +2225,7 @@ function FailureBubble({
               <CollapsibleTrigger className="mt-0.5 flex items-center gap-1 text-caption text-muted-foreground hover:text-foreground transition-colors">
                 <ChevronRight
                   className={cn(
-                    "size-3 shrink-0 transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
+                    "size-3 shrink-0 transition-transform duration-150 ease-ui-out motion-reduce:transition-none",
                     open && "rotate-90",
                   )}
                 />
@@ -2350,7 +2379,7 @@ function OuterProcessFold({
       <CollapsibleTrigger className="flex items-center gap-1 text-caption text-muted-foreground hover:text-foreground transition-colors">
         <ChevronRight
           className={cn(
-            "size-3 shrink-0 transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
+            "size-3 shrink-0 transition-transform duration-150 ease-ui-out motion-reduce:transition-none",
             open && "rotate-90",
           )}
         />
@@ -2437,7 +2466,7 @@ function ToolCallRow({ item }: { item: ChatTimelineItem }) {
         <CollapsibleTrigger className="flex w-full items-center gap-1.5 rounded-xs px-1 -mx-1 py-0.5 text-caption hover:bg-accent/30 transition-colors">
           <ChevronRight
             className={cn(
-              "h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
+              "h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-150 ease-ui-out motion-reduce:transition-none",
               open && "rotate-90",
               !hasInput && "invisible",
             )}
@@ -2483,7 +2512,7 @@ function ToolResultRow({ item }: { item: ChatTimelineItem }) {
       <CollapsibleTrigger className="flex w-full items-start gap-1.5 rounded-xs px-1 -mx-1 py-0.5 text-caption hover:bg-accent/30 transition-colors">
         <ChevronRight
           className={cn(
-            "h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none mt-0.5",
+            "h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-150 ease-ui-out motion-reduce:transition-none mt-0.5",
             open && "rotate-90",
           )}
         />

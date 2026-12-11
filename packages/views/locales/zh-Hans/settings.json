@@ -248,6 +248,10 @@
       "full": "原尺寸",
       "hint": "缩略图让长讨论更紧凑，点击图片可查看原图。"
     },
+    "auto_fold_comments": {
+      "title": "自动折叠长评论",
+      "hint": "折叠较早的超长评论以保持时间线紧凑；最新、置顶和链接直达的评论保持展开。"
+    },
     "comments_title": "评论与聊天",
     "region_title": "语言与地区",
     "issue_fields_title": "创建任务时显示的字段",
@@ -628,6 +632,14 @@
       "showShortcuts": {
         "label": "显示快捷键",
         "description": "打开快捷键列表，当前页面相关的排在前面。"
+      },
+      "copyIssueLink": {
+        "label": "复制任务链接",
+        "description": "复制当前任务的可分享链接。"
+      },
+      "copyIssueId": {
+        "label": "复制任务编号",
+        "description": "复制当前任务编号（如 MUL-123）。"
       }
     },
     "fixed": {
@@ -671,6 +683,13 @@
         "list_clear": "取消选择",
         "editor_leave": "离开输入框"
       }
+    },
+    "fixed_conflicts": {
+      "listMoveDown": "列表下移",
+      "listMoveUp": "列表上移",
+      "listSelect": "列表选中",
+      "listPeek": "列表预览",
+      "collectionSearch": "筛选列表"
     }
   },
   "chat": {
@@ -1026,7 +1045,7 @@
         "to_delete_title": "随账号一起删除",
         "to_delete_hint": "这些工作区只有你一个成员。",
         "to_leave_title": "你将退出的工作区",
-        "to_leave_hint": "你在其中留下的内容会保留，显示为\"已注销用户\"。",
+        "to_leave_hint": "你在其中留下的内容会保留，但作者处不再显示你的名字。",
         "private_data": "你的私人对话、个人授权和 token 会被删除。",
         "sign_out": "所有设备都会退出登录。",
         "continue": "继续",
@@ -1297,7 +1316,7 @@
     "runtime_profile_managed": "托管",
     "runtime_profile_inherit": "工作区默认",
     "idle_guard_label": "闲置议题守卫",
-    "idle_guard_hint": "已开始但没有运行和唤醒的议题，在 N 小时后被移动。Shadow 只记录日志。",
+    "idle_guard_hint": "已开始但没有运行和唤醒的议题，在 N 小时后被移动。若父议题的未完成子议题也没有进行中的运行、唤醒、待处理的 PR 检查或未决的决策请求，同样会被移动。Shadow 只记录日志。",
     "idle_guard_off": "关闭",
     "idle_guard_shadow": "Shadow",
     "idle_guard_act": "Act",
@@ -1392,6 +1411,12 @@
     "toast_failed": "更新 GitHub 设置失败",
     "feature_auto_link_description": "当 PR 的分支名、标题中出现任务编号（如 {{example}}），或正文里写了\"Closes {{example}}\"时，自动关联对应任务。",
     "status_paused": "已暂停",
+    "rate_limit_label": "GitHub API 配额",
+    "rate_limit_remaining": "剩余 {{remaining}} / {{limit}} 次请求 · {{time}} 重置",
+    "rate_limit_throttled": "已限流",
+    "rate_limit_throttled_hint": "已暂停后台读取，为推送和拉取请求写入保留余量。",
+    "rate_limit_no_data": "服务器启动后尚无 GitHub 调用。",
+    "rate_limit_callers": "消耗配额的请求：{{callers}}",
     "pause": "暂停 GitHub 功能",
     "resume": "恢复 GitHub 功能",
     "add_account": "添加账号或组织",
@@ -1601,7 +1626,6 @@
     "deleted_agent": "已删除的智能体",
     "loading": "加载中...",
     "empty_title": "尚未连接机器人",
-    "identity_label": "已关联的 Staff ID：{{identity}}",
     "disconnect": "断开连接",
     "disconnecting": "正在断开...",
     "disconnect_confirm_title": "断开此钉钉机器人？",
@@ -2661,6 +2685,25 @@
     "resetting": "正在重置...",
     "reset_success": "熔断器已重置。",
     "reset_error": "无法重置熔断器。"
+  },
+  "process_routing": {
+    "title": "流程类请求路由",
+    "description": "只有支出、部署、发布、不可逆和产品方向请求（CHE-584）才可打扰真人。请选择可逆的流程类请求改由谁处理。",
+    "mode_label": "可逆请求",
+    "mode_off": "关闭",
+    "mode_warn": "仅警告",
+    "mode_route": "转交给负责人",
+    "mode_off_hint": "可逆请求照常经过请求守卫。",
+    "mode_warn_hint": "服务器记录将被转交的请求，但不做任何更改。",
+    "mode_route_hint": "不向任何人发送卡片。负责人智能体自行决定并记录在工单上。已转交的请求仍列在决策页中。",
+    "leader_label": "负责人智能体",
+    "leader_hint": "接收转交请求的智能体，不能是发起请求的智能体。",
+    "leader_none": "未选择负责人",
+    "needs_leader": "使用仅警告或转交前，请先选择负责人智能体。",
+    "save": "保存",
+    "saved": "流程类请求路由已保存。",
+    "save_failed": "无法保存流程类请求路由。",
+    "member_note": "只有工作区所有者和管理员可以更改。"
   },
   "delegated_writes": {
     "title": "委托的受管写入",
