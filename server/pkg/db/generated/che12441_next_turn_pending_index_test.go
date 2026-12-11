@@ -1,8 +1,11 @@
 package db
 
 import (
+	"context"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -146,5 +149,19 @@ func TestCHE12441ListNextTurnPREventsReadsOnlyPendingEvents(t *testing.T) {
 		if got.rowsExamined >= old.rowsExamined {
 			t.Errorf("%s: %.0f rows examined, the statement before CHE-12441 examined %.0f: want fewer", c.name, got.rowsExamined, old.rowsExamined)
 		}
+	}
+}
+
+// reindexPendingPREvents rebuilds idx_issue_pr_event_next_turn_pending inside
+// the caller's transaction. Tests in this package seed waiting PR events and
+// roll back, so until autovacuum runs the partial index also holds their dead
+// entries (CI: 830 TIDs for 200 live events). A bitmap scan returns them all,
+// and they count as rows examined: the CHE-12333 pattern. A plan fixture that
+// bounds rows or buffers calls this after its seed. The rollback restores the
+// old index.
+func reindexPendingPREvents(ctx context.Context, t *testing.T, tx pgx.Tx) {
+	t.Helper()
+	if _, err := tx.Exec(ctx, "REINDEX INDEX idx_issue_pr_event_next_turn_pending"); err != nil {
+		t.Fatalf("reindex idx_issue_pr_event_next_turn_pending: %v", err)
 	}
 }

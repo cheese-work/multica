@@ -348,6 +348,7 @@ func TestCHE12116ListNextTurnPREventsLegacyReceiptProbes(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedCHE12116(ctx, t, tx, che12116PREventSeed, map[string]string{"ws": ws, "ag": ag})
+	reindexPendingPREvents(ctx, t, tx) // CHE-12441: dead entries of earlier seeds count as rows examined
 	for _, tbl := range []string{"issue_pr_event", "github_pull_request", "issue_wakeup", "issue_wakeup_receipt", "agent_task_queue", "issue"} {
 		if _, err := tx.Exec(ctx, "ANALYZE "+tbl); err != nil {
 			t.Fatal(err)
