@@ -268,6 +268,89 @@ func TestAgentMoveToApprovedFromHumanInReviewRefusedWithoutValidHumanAnswer(t *t
 			},
 			wantStatus: http.StatusBadRequest,
 		},
+		"stale after return to in_progress and resubmit": {
+			startStatus: "in_review",
+			setup: func(t *testing.T, c humanApprovedCase) map[string]any {
+				reqID, _ := c.answered(t, acceptOptions, intp(0))
+				updateIssueForTest(t, c.issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+				updateIssueForTest(t, c.issueID, map[string]any{"status": "in_review"}).Want(http.StatusOK)
+				return map[string]any{"status": "approved", "decision_request_id": reqID}
+			},
+			wantStatus: http.StatusForbidden,
+		},
+		"stale after description edit in place": {
+			startStatus: "in_review",
+			setup: func(t *testing.T, c humanApprovedCase) map[string]any {
+				reqID, _ := c.answered(t, acceptOptions, intp(0))
+				updateIssueForTest(t, c.issueID, map[string]any{"description": "Revised plan text"}).Want(http.StatusOK)
+				return map[string]any{"status": "approved", "decision_request_id": reqID}
+			},
+			wantStatus: http.StatusForbidden,
+		},
+		"stale after PR head_changed event": {
+			startStatus: "in_review",
+			setup: func(t *testing.T, c humanApprovedCase) map[string]any {
+				reqID, _ := c.answered(t, acceptOptions, intp(0))
+				prID := dbfx.Insert(t, "github_pull_request", testutil.Cols{
+					"workspace_id": testWorkspaceID, "installation_id": time.Now().UnixNano(),
+					"repo_owner": "acme", "repo_name": "multica", "pr_number": int32(time.Now().UnixNano() % 100000),
+					"title": "PR candidate", "state": "open", "html_url": "https://github.com/acme/multica/pull/1",
+					"pr_created_at": testutil.Raw("now() - interval '1 hour'"), "pr_updated_at": testutil.Raw("now() - interval '1 hour'"),
+					"head_sha": "sha-revision-b",
+				})
+				dbfx.InsertNoID(t, "issue_pull_request", testutil.Cols{
+					"issue_id": c.issueID, "pull_request_id": prID, "linked_at": testutil.Raw("now() - interval '1 hour'"),
+				}, "issue_id = $1 AND pull_request_id = $2", c.issueID, prID)
+				dbfx.Insert(t, "issue_pr_event", testutil.Cols{
+					"workspace_id": testWorkspaceID, "issue_id": c.issueID, "pull_request_id": prID,
+					"kind": "head_changed", "head_sha": "sha-revision-b", "base_sha": "sha-base",
+					"observed_at": testutil.Raw("now()"), "dedupe_key": "head_changed|" + uuid.NewString(),
+				})
+				return map[string]any{"status": "approved", "decision_request_id": reqID}
+			},
+			wantStatus: http.StatusForbidden,
+		},
+		"stale after new attachment uploaded": {
+			startStatus: "in_review",
+			setup: func(t *testing.T, c humanApprovedCase) map[string]any {
+				reqID, _ := c.answered(t, acceptOptions, intp(0))
+				dbfx.Insert(t, "attachment", testutil.Cols{
+					"workspace_id": testWorkspaceID, "issue_id": c.issueID,
+					"uploader_type": "agent", "uploader_id": c.askingAgentID,
+					"filename": "plan-b.md", "url": "https://example.invalid/plan-b.md",
+					"content_type": "text/markdown", "size_bytes": 42,
+				})
+				return map[string]any{"status": "approved", "decision_request_id": reqID}
+			},
+			wantStatus: http.StatusForbidden,
+		},
+		"stale after source comment edited": {
+			startStatus: "in_review",
+			setup: func(t *testing.T, c humanApprovedCase) map[string]any {
+				reqID, _ := c.answered(t, acceptOptions, intp(0))
+				srcID := dbfx.Insert(t, "comment", testutil.Cols{
+					"workspace_id": testWorkspaceID, "issue_id": c.issueID,
+					"author_type": "agent", "author_id": c.askingAgentID,
+					"content": "Candidate A", "type": "comment",
+					"created_at": testutil.Raw("now() - interval '2 minutes'"),
+					"updated_at": testutil.Raw("now() - interval '2 minutes'"),
+				})
+				dbfx.Exec(t, `UPDATE decision_request SET source_comment_id = $1, source_content_snapshot = 'Candidate A' WHERE id = $2`, srcID, reqID)
+				dbfx.Exec(t, `UPDATE comment SET content = 'Candidate B', updated_at = now() WHERE id = $1`, srcID)
+				return map[string]any{"status": "approved", "decision_request_id": reqID}
+			},
+			wantStatus: http.StatusForbidden,
+		},
+		"stale after request superseded": {
+			startStatus: "in_review",
+			setup: func(t *testing.T, c humanApprovedCase) map[string]any {
+				reqID, _ := c.answered(t, acceptOptions, intp(0))
+				otherReq, otherAns := c.answered(t, acceptOptions, intp(1))
+				dbfx.Exec(t, `UPDATE decision_request SET status = 'superseded', superseded_by_decision_id = $1, superseded_by_answer_id = $2, superseded_at = now(), superseded_reason = 'superseded' WHERE id = $3`, otherReq, otherAns, reqID)
+				return map[string]any{"status": "approved", "decision_request_id": reqID}
+			},
+			wantStatus: http.StatusForbidden,
+		},
 	}
 
 	for name, tc := range cases {
@@ -277,5 +360,55 @@ func TestAgentMoveToApprovedFromHumanInReviewRefusedWithoutValidHumanAnswer(t *t
 			c.moveToApproved(t, body).Want(tc.wantStatus)
 			wantIssueStatus(t, c.issueID, tc.startStatus)
 		})
+	}
+}
+
+func TestAgentMoveToApprovedRejectsStaleApprovalAfterRevisionAndAcceptsFreshAnswer(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	c := newHumanApprovedCase(t, "in_review")
+	dbfx.Exec(t, `UPDATE agent_task_queue SET workflow_step = 'in_progress' WHERE id = $1`, c.askingTaskID)
+	acceptOptions := []decisiontx.AskOption{
+		{Label: "Accept plan", OptionKey: decisiontx.OptionKeyApproved},
+		{Label: "Return corrections"},
+	}
+
+	// Cycle 1: human answers Accept on revision A.
+	reqA, _ := c.answered(t, acceptOptions, intp(0))
+
+	// Return for edits, revise to B, and resubmit via an author run with no PR-head context.
+	updateIssueForTest(t, c.issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+	updateIssueForTest(t, c.issueID, map[string]any{"description": "Candidate revision B"}).Want(http.StatusOK)
+	c.moveToApproved(t, map[string]any{"status": "in_review"}).Want(http.StatusOK)
+
+	// A follow-up run with no workflow_step or PR-head context passes staleVerdictRun,
+	// so verifyHumanDecisionAcceptMove itself must reject revision A's request against B.
+	var runtimeID string
+	dbfx.QueryRow(t, `SELECT runtime_id::text FROM agent WHERE id = $1`, c.askingAgentID).Scan(&runtimeID)
+	followupTaskID := dbfx.Task(t, c.askingAgentID, testutil.Cols{
+		"issue_id":            c.issueID,
+		"runtime_id":          runtimeID,
+		"status":              "running",
+		"started_at":          time.Now(),
+		"originator_user_id":  testUserID,
+		"accountable_user_id": testUserID,
+	})
+	agentUpdateIssue(t, c.issueID, c.askingAgentID, followupTaskID, map[string]any{
+		"status":              "approved",
+		"decision_request_id": reqA,
+	}).Want(http.StatusForbidden)
+	wantIssueStatus(t, c.issueID, "in_review")
+
+	// Fresh accept answer for revision B succeeds and queues the approved handler.
+	reqB, _ := c.answered(t, acceptOptions, intp(0))
+	agentUpdateIssue(t, c.issueID, c.askingAgentID, followupTaskID, map[string]any{
+		"status":              "approved",
+		"decision_request_id": reqB,
+	}).Want(http.StatusOK)
+	wantIssueStatus(t, c.issueID, "approved")
+	queuedRuns := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued'`, c.issueID, c.approvedHandlerID)
+	if queuedRuns != 1 {
+		t.Fatalf("queued runs for approved handler = %d, want 1", queuedRuns)
 	}
 }

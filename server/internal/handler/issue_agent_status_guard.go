@@ -16,6 +16,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/issuestatus"
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
 	"github.com/multica-ai/multica/server/internal/service"
+	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -229,6 +230,136 @@ func verifyHumanDecisionAcceptMove(ctx context.Context, q *db.Queries, issue db.
 	}
 	if !options[idx].ChoosesApproved() {
 		return fmt.Errorf("%w: chosen option is not a typed accept for approved", service.ErrAgentIssueApproval)
+	}
+	return verifyHumanDecisionCandidateCurrent(ctx, q, issue, req)
+}
+
+// verifyHumanDecisionCandidateCurrent rejects a cited human approval once the
+// review cycle advances or the issue candidate changes after the request was asked.
+func verifyHumanDecisionCandidateCurrent(ctx context.Context, q *db.Queries, issue db.Issue, req db.DecisionRequest) error {
+	if req.SupersededAt.Valid || req.SupersededByDecisionID.Valid || req.WithdrawnAt.Valid {
+		return fmt.Errorf("%w: decision request has been superseded or withdrawn", service.ErrAgentIssueApproval)
+	}
+	if !req.CreatedAt.Valid {
+		return fmt.Errorf("%w: decision request timestamp is missing", service.ErrAgentIssueApproval)
+	}
+	var cycleBroken, descriptionChanged, attachmentAdded, prChanged bool
+	if err := q.Conn().QueryRow(ctx, `
+		SELECT
+			EXISTS (
+				SELECT 1 FROM activity_log al
+				WHERE al.issue_id = $1 AND al.created_at > $2
+					AND (
+						al.action IN ('review_changes_requested', 'review_verdict_stale', 'review_superseded')
+						OR (
+							al.action = 'status_changed'
+							AND al.details->>'to' IS DISTINCT FROM al.details->>'from'
+							AND al.details->'trigger'->'cause'->>'kind' IS DISTINCT FROM 'workflow_remap'
+						)
+					)
+			),
+			EXISTS (
+				SELECT 1 FROM issue_description_revision r
+				WHERE r.issue_id = $1 AND r.created_at > $2
+			),
+			EXISTS (
+				SELECT 1 FROM attachment a
+				WHERE a.issue_id = $1 AND a.created_at > $2
+			),
+			(
+				EXISTS (
+					SELECT 1 FROM issue_pull_request ipr
+					WHERE ipr.issue_id = $1 AND ipr.linked_at > $2
+				)
+				OR EXISTS (
+					SELECT 1 FROM issue_vcs_pull_request ivpr
+					WHERE ivpr.issue_id = $1 AND ivpr.linked_at > $2
+				)
+				OR EXISTS (
+					SELECT 1 FROM issue_pr_event e
+					WHERE e.issue_id = $1 AND e.kind IN ('head_changed', 'closed')
+						AND (e.created_at > $2 OR e.observed_at > $2)
+				)
+			)
+	`, issue.ID, req.CreatedAt).Scan(&cycleBroken, &descriptionChanged, &attachmentAdded, &prChanged); err != nil {
+		return err
+	}
+	switch {
+	case cycleBroken:
+		return fmt.Errorf("%w: decision request predates the current review cycle", service.ErrAgentIssueApproval)
+	case descriptionChanged:
+		return fmt.Errorf("%w: issue description changed after decision request", service.ErrAgentIssueApproval)
+	case attachmentAdded:
+		return fmt.Errorf("%w: issue attachments changed after decision request", service.ErrAgentIssueApproval)
+	case prChanged:
+		return fmt.Errorf("%w: pull request candidate changed after decision request", service.ErrAgentIssueApproval)
+	}
+	if req.SourceCommentID.Valid {
+		var content string
+		var updatedAt, deletedAt pgtype.Timestamptz
+		err := q.Conn().QueryRow(ctx, `
+			SELECT content, updated_at, deleted_at
+			FROM comment
+			WHERE workspace_id = $1 AND id = $2
+		`, issue.WorkspaceID, req.SourceCommentID).Scan(&content, &updatedAt, &deletedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("%w: decision source comment no longer exists", service.ErrAgentIssueApproval)
+		}
+		if err != nil {
+			return err
+		}
+		if deletedAt.Valid || (req.SourceContentSnapshot != "" && content != req.SourceContentSnapshot) || (updatedAt.Valid && updatedAt.Time.After(req.CreatedAt.Time)) {
+			return fmt.Errorf("%w: decision source comment changed after decision request", service.ErrAgentIssueApproval)
+		}
+	}
+	if len(req.AskJson) > 0 {
+		var ask struct {
+			Artifacts []decisiontx.Artifact `json:"artifacts"`
+		}
+		if err := json.Unmarshal(req.AskJson, &ask); err == nil {
+			for _, art := range ask.Artifacts {
+				artID, err := util.ParseUUID(art.AttachmentID)
+				if err != nil {
+					return fmt.Errorf("%w: invalid approved artifact attachment id", service.ErrAgentIssueApproval)
+				}
+				var attIssueID, revisionRoot pgtype.UUID
+				var revision int32
+				var sha256 string
+				err = q.Conn().QueryRow(ctx, `
+					SELECT issue_id, revision, revision_root, sha256
+					FROM attachment
+					WHERE workspace_id = $1 AND id = $2
+				`, issue.WorkspaceID, artID).Scan(&attIssueID, &revision, &revisionRoot, &sha256)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return fmt.Errorf("%w: approved artifact attachment no longer exists", service.ErrAgentIssueApproval)
+				}
+				if err != nil {
+					return err
+				}
+				if attIssueID != issue.ID || sha256 != art.SHA256 {
+					return fmt.Errorf("%w: approved artifact no longer matches the issue candidate", service.ErrAgentIssueApproval)
+				}
+				chainID := artID
+				if revisionRoot.Valid {
+					chainID = revisionRoot
+				}
+				var hasNewer bool
+				if err := q.Conn().QueryRow(ctx, `
+					SELECT EXISTS (
+						SELECT 1 FROM attachment later
+						WHERE later.workspace_id = $1
+							AND later.id <> $2
+							AND (later.revision_root = $3 OR later.revision_of = $2)
+							AND (later.revision > $4 OR later.created_at > $5)
+					)
+				`, issue.WorkspaceID, artID, chainID, revision, req.CreatedAt).Scan(&hasNewer); err != nil {
+					return err
+				}
+				if hasNewer {
+					return fmt.Errorf("%w: approved artifact has a newer revision", service.ErrAgentIssueApproval)
+				}
+			}
+		}
 	}
 	return nil
 }
