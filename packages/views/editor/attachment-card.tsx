@@ -12,6 +12,7 @@
  */
 
 import type { ReactNode } from "react";
+import { Button } from "@multica/ui/components/ui/button";
 import { cn } from "@multica/ui/lib/utils";
 import { Download, Eye, FileText, Loader2, Trash2 } from "@multica/ui/icons";
 import { useT } from "../i18n";
@@ -276,14 +277,16 @@ export function AttachmentFileCard({
             <DeferredTooltip
               content={t(($) => $.attachment.preview)}
               trigger={
-                <button
+                <Button
                   type="button"
-                  className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="text-muted-foreground"
                   aria-label={t(($) => $.attachment.preview)}
                   onClick={onPreview}
                 >
                   <Eye className="size-4" />
-                </button>
+                </Button>
               }
             />
           )}

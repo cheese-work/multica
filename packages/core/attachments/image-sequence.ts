@@ -24,13 +24,22 @@ import type { Attachment } from "../types/attachment";
 import {
   attachmentIdFromDownloadURL,
   attachmentIdFromLocalUploadURL,
+  attachmentIdFromStorageURL,
   contentReferencesAttachment,
 } from "../types/attachment-url";
 
-/** The workspace attachment id a Multica download / local-upload URL names. */
-export function attachmentIdFromURL(rawURL: string): string | undefined {
+/**
+ * The workspace attachment id a Multica download / local-upload URL names, or
+ * a storage URL on the configured CDN host when `cdnDomain` is given.
+ */
+export function attachmentIdFromURL(
+  rawURL: string,
+  cdnDomain = "",
+): string | undefined {
   return (
-    attachmentIdFromDownloadURL(rawURL) ?? attachmentIdFromLocalUploadURL(rawURL)
+    attachmentIdFromDownloadURL(rawURL) ??
+    attachmentIdFromLocalUploadURL(rawURL) ??
+    (cdnDomain ? attachmentIdFromStorageURL(rawURL, cdnDomain) : undefined)
   );
 }
 
@@ -393,6 +402,11 @@ export interface ImageSequenceItem {
    */
   imageByConstruction: boolean;
   /**
+   * Attachment id named by a file card's URL when the reference did not
+   * resolve to a record — the ID-keyed text preview needs it.
+   */
+  attachmentId?: string;
+  /**
    * `id` of the block the item first appeared in, when the caller named its
    * blocks — lets a viewer say where a file came from (MUL-7649).
    */
@@ -438,6 +452,7 @@ export interface SequenceCandidate {
 export function collectAttachmentSequence(
   blocks: ReadonlyArray<ImageSequenceBlock | null | undefined>,
   include: (candidate: SequenceCandidate) => boolean,
+  options: { cdnDomain?: string } = {},
 ): ImageSequenceItem[] {
   const items: ImageSequenceItem[] = [];
   const seen = new Set<string>();
@@ -455,12 +470,17 @@ export function collectAttachmentSequence(
 
     for (const ref of extractInlineRefs(content)) {
       const attachment = matchAttachmentByURL(ref.url, attachments);
+      // Only file cards: a body image stays metadata-free.
+      const urlAttachmentId =
+        !attachment && ref.isFileCard
+          ? attachmentIdFromURL(ref.url, options.cdnDomain)
+          : undefined;
       if (
         ref.isFileCard &&
         !include({
           contentType: attachment?.content_type ?? "",
           filename: attachment?.filename || ref.filename || ref.url,
-          hasRecord: !!attachment || !!attachmentIdFromURL(ref.url),
+          hasRecord: !!attachment || !!urlAttachmentId,
         })
       ) {
         continue;
@@ -474,6 +494,7 @@ export function collectAttachmentSequence(
           ref.url,
         filename: attachment?.filename || ref.filename,
         attachment,
+        attachmentId: urlAttachmentId,
         imageByConstruction: !ref.isFileCard,
         blockId: block.id,
       });

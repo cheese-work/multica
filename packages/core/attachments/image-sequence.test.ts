@@ -364,6 +364,20 @@ describe("collectAttachmentSequence", () => {
     expect(result).toEqual([]);
   });
 
+  it("admits a file card on the configured CDN host and carries its id; bare images stay metadata-free", () => {
+    const id = "01a26533-882a-769c-becb-8b2461c07153";
+    const storage = `https://cdn.example.com/workspaces/${UUID_A}/${id}.md`;
+    const image = `https://cdn.example.com/workspaces/${UUID_A}/${UUID_B}.png`;
+    const blocks = [{ content: `!file[notes.md](${storage})\n\n![shot](${image})`, standalone: false }];
+    const rule = ({ hasRecord }: { hasRecord: boolean }) => hasRecord;
+    expect(collectAttachmentSequence(blocks, rule).map((i) => i.key)).toEqual([image]);
+    const result = collectAttachmentSequence(blocks, rule, { cdnDomain: "cdn.example.com" });
+    expect(result.map((i) => [i.key, i.attachmentId])).toEqual([
+      [storage, id],
+      [image, undefined],
+    ]);
+  });
+
   // The web / desktop rule: anything the viewer can open.
   const previewable = ({ contentType, filename }: { contentType: string; filename: string }) =>
     isImageAttachment(contentType, filename) ||

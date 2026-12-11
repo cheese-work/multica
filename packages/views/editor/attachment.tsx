@@ -412,7 +412,8 @@ export function Attachment({
     state.attachmentId ??
     (attachment.kind === "url"
       ? attachmentIdFromDownloadURL(attachment.url) ??
-        attachmentIdFromLocalUploadURL(attachment.url)
+        attachmentIdFromLocalUploadURL(attachment.url) ??
+        attachmentIdFromStorageURL(attachment.url, cdnDomain)
       : undefined);
 
   const openPreview = () => {
@@ -442,6 +443,12 @@ export function Attachment({
         // letting the modal re-guess from `filename`, which for a body image
         // is the markdown caption (MUL-7518).
         forceKind: kind ?? undefined,
+        // `mediaUrl` can be a re-signed URL that no longer names the id (and a
+        // storage URL never does); hand the recovered id over for text kinds.
+        attachmentId:
+          !state.attachmentId && !canOpenPreview(kind, false)
+            ? previewAttachmentId
+            : undefined,
       });
     }
   };

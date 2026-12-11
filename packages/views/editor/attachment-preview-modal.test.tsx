@@ -1441,6 +1441,20 @@ describe("useAttachmentPreview — tryOpen gate", () => {
     expect(opened).toBe(true);
   });
 
+  it("accepts a text URL source that carries the recovered attachment id", () => {
+    const { result } = renderHook(() => useAttachmentPreview());
+    let opened = false;
+    hookAct(() => {
+      opened = result.current.tryOpen({
+        kind: "url",
+        url: "https://cdn.signed.test/notes.md?Signature=abc",
+        filename: "notes.md",
+        attachmentId: "01a26533-882a-769c-becb-8b2461c07153",
+      });
+    });
+    expect(opened).toBe(true);
+  });
+
   it("accepts a URL source whose kind the caller declares, extension or not (MUL-7518)", () => {
     const { result } = renderHook(() => useAttachmentPreview());
     let opened = false;

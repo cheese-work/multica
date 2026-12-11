@@ -158,6 +158,12 @@ export type PreviewSource =
       url: string;
       filename: string;
       /**
+       * The attachment id the call site recovered from the reference (a
+       * configured-CDN storage URL, or a URL the viewer re-signed) when it is
+       * not readable from `url`. Lets text kinds open through `/content`.
+       */
+      attachmentId?: string;
+      /**
        * What the call site already knows this source to be. A URL-only source
        * has no content-type, so without it the modal can only re-derive the
        * kind from `filename` — and for a body image that "filename" is the
@@ -229,6 +235,7 @@ function normalize(source: PreviewSource): PreviewState {
     contentType: "",
     mediaUrl: resolvePublicFileUrl(source.url) ?? source.url,
     attachmentId:
+      source.attachmentId ??
       attachmentIdFromDownloadURL(source.url) ??
       attachmentIdFromLocalUploadURL(source.url) ?? null,
     workspaceId: null,
