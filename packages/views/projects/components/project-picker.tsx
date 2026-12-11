@@ -91,6 +91,11 @@ export function ProjectPicker({
         onSearchChange={setFilter}
         triggerRender={resolvedTriggerRender}
         tooltip={tooltip}
+        truncationTooltip={
+          customTrigger == null
+            ? (current?.title ?? t(($) => $.picker.no_project))
+            : undefined
+        }
         trigger={
           customTrigger ?? (current ? (
             <>

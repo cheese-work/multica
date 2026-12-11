@@ -2,6 +2,7 @@
 
 import { cloneElement, useState, type ReactElement, type ReactNode } from "react";
 import { DeferredTooltip } from "@multica/ui/components/common/deferred-tooltip";
+import { TruncatedTooltip } from "@multica/ui/components/common/truncated-tooltip";
 
 /**
  * Defers mounting a popup component (Popover/Menu root + trigger machinery)
@@ -36,6 +37,7 @@ export function DeferredPopup({
   ariaHasPopup = "dialog",
   tooltip,
   tooltipSide,
+  truncationTooltip,
   children,
 }: {
   /** Trigger content, matching what the host passes to its popup trigger. */
@@ -55,6 +57,10 @@ export function DeferredPopup({
    *  component so the tooltip survives the upgrade. */
   tooltip?: ReactNode;
   tooltipSide?: "top" | "bottom" | "left" | "right";
+  /** Full value shown on hover/focus only when the cold trigger's text is cut
+   *  off. Ignored when `tooltip` is set. Pass the same content to the real
+   *  component so it survives the upgrade. */
+  truncationTooltip?: ReactNode;
   /** Renders the real component once upgraded. */
   children: (open: boolean, onOpenChange: (v: boolean) => void) => ReactNode;
 }) {
@@ -102,6 +108,6 @@ export function DeferredPopup({
     );
   }
 
-  if (tooltip == null) return cold;
+  if (tooltip == null) return <TruncatedTooltip content={truncationTooltip}>{cold}</TruncatedTooltip>;
   return <DeferredTooltip trigger={cold} content={tooltip} side={tooltipSide} />;
 }
