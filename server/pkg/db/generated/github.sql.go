@@ -418,16 +418,16 @@ func (q *Queries) GetPendingGitHubInstallation(ctx context.Context, installation
 const hasAgentVerdictForHead = `-- name: HasAgentVerdictForHead :one
 SELECT EXISTS (
     SELECT 1 FROM comment
-    WHERE issue_id = $1 AND author_type = 'agent' AND author_id = $2
-      AND deleted_at IS NULL
+    WHERE comment.issue_id = $1 AND comment.author_type = 'agent' AND comment.author_id = $2
+      AND comment.deleted_at IS NULL
       AND NOT EXISTS (
           SELECT 1 FROM activity_log moved
           WHERE moved.issue_id = comment.issue_id AND moved.action = 'status_changed'
             AND moved.details->>'to' = (SELECT i.status FROM issue i WHERE i.id = comment.issue_id)
             AND moved.created_at > comment.created_at
       )
-      AND content ~ '(?n)^[*_ ]*(Verdict[*_]*:[*_ \t]*(PASS|FAIL|CHANGES REQUESTED|BLOCKED|NOT-RUN)|(BLOCKED|NOT-RUN))\M'
-      AND content ~* ('(?n)^[*_ ]*(Candidate|Head)\M[^\n]*' || left($3::text, 7))
+      AND comment.content ~ '(?n)^[*_ ]*(Verdict[*_]*:[*_ \t]*(PASS|FAIL|CHANGES REQUESTED|BLOCKED|NOT-RUN)|(BLOCKED|NOT-RUN))\M'
+      AND comment.content ~* ('(?n)^[*_ ]*(Candidate|Head)\M[^\n]*' || left($3::text, 7))
 )
 `
 
