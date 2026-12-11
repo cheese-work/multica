@@ -70,6 +70,8 @@ Toutes les conditions autres que le temps attendent un événement et ont trois 
 
 Quand l'assigné de la tâche est un agent, les commentaires des membres le déclenchent déjà. Un réveil « Quelqu’un répond » pour ce même agent n'ajoute pas d'exécution : il rejoint celle que lance le commentaire. Ne l'ajoutez que pour lui donner des instructions supplémentaires.
 
+Quand vous réassignez une tâche d'un agent à un autre, les réveils de cet agent sur la tâche passent au nouvel assigné et seules les exécutions d'assignation non démarrées de l'ancien agent et celles de ces réveils sont annulées ; les exécutions déclenchées par un commentaire et les tâches en cours ne sont pas touchées. Une réassignation qui change aussi le statut (passation de workflow) ne déplace pas les réveils. Un réveil qui désigne volontairement un autre agent garde sa cible.
+
 ## Après le réveil [#after-wake]
 
 - L'agent démarre une exécution ordinaire sur la tâche, lit la tâche, les commentaires et l'instruction du réveil, puis publie un commentaire. Ce commentaire porte l'étiquette « Réveil » avec la condition, et le [journal d'exécution](/tasks) affiche le même déclencheur.
