@@ -107,6 +107,7 @@ import type {
   ListIssuesResponse,
   ListGitHubInstallationsResponse,
   GitHubRateLimitResponse,
+  GitHubRepoBindingsResponse,
   ListGitHubRepositoriesResponse,
   ListLabelsResponse,
   ListWebhookDeliveriesResponse,
@@ -432,6 +433,29 @@ export const GitHubRateLimitResponseSchema = z.lazy(() => z.object({
     shed: z.number().optional().default(0),
   }).loose()).default([]),
 }).loose());
+
+export const GitHubRepoBindingsResponseSchema = z.lazy(() => z.object({
+  repositories: z.array(z.object({
+    url: z.string(),
+    full_name: z.string().optional().default(""),
+    github_repo_id: z.number().nullable().optional().default(null),
+    bound: z.boolean().optional().default(false),
+    synced_at: z.string().nullable().optional().default(null),
+  }).loose()).default([]),
+  bound_count: z.number().optional().default(0),
+  unbound_count: z.number().optional().default(0),
+  can_manage: z.boolean().optional().default(false),
+  sync_configured: z.boolean().optional().default(false),
+  sync_errors: z.number().optional(),
+}).loose());
+
+export const EMPTY_GITHUB_REPO_BINDINGS_RESPONSE: GitHubRepoBindingsResponse = {
+  repositories: [],
+  bound_count: 0,
+  unbound_count: 0,
+  can_manage: false,
+  sync_configured: false,
+};
 
 export const EMPTY_GITHUB_RATE_LIMIT_RESPONSE: GitHubRateLimitResponse = {
   configured: false,
