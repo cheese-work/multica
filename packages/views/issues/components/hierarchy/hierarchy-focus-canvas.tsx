@@ -173,7 +173,7 @@ export function FocusCanvas({ root, catalog, viewportRef, onOpen }: { root: Hier
               {layout.items.map((item, index) => <FocusItemView key={itemKey(item, index)} item={item} root={root} catalog={catalog} style={place(item.box)} href={item.kind === "card" ? paths.issueDetail(issueRouteRef({ id: item.issue.id, identifier: null })) : ""} pending={pending} hidden={hidden} path={path} onOpen={onOpen} onActive={setActiveId} onStepIn={stepIn} onStepOut={stepOut} />)}
             </div>
           </div>
-          {!ready && failed.length === 0 && <div role="status" aria-label={t(($) => $.hierarchy.loading)} className="absolute bottom-2 left-2 h-2 w-32 rounded-full bg-muted motion-safe:animate-pulse" />}
+          {!ready && failed.length === 0 && <div role="status" aria-label={t(($) => $.hierarchy.loading)} className="absolute bottom-2 left-2 h-2 w-32 rounded-full bg-muted motion-safe:animate-pulse motion-reduce:animate-none" />}
         </div>
       </div>
       <p className="text-micro text-muted-foreground">{t(($) => $.hierarchy.focus_hint)}</p>

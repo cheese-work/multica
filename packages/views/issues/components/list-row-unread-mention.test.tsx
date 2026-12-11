@@ -1,7 +1,9 @@
 import { render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { I18nProvider } from "@multica/core/i18n/react";
 import type { Issue } from "@multica/core/types";
+import { RESOURCES } from "../../locales";
 import { NavigationProvider, type NavigationAdapter } from "../../navigation";
 import { ListRow } from "./list-row";
 
@@ -25,10 +27,6 @@ vi.mock("@multica/core/paths", async (importOriginal) => ({
 vi.mock("@multica/core/issues/stores/view-store-context", () => ({
   useViewStore: (selector: (state: unknown) => unknown) =>
     selector({ cardProperties: {}, cardPropertyIds: [] }),
-}));
-vi.mock("../../i18n", () => ({
-  useLocale: () => "en",
-  useT: () => ({ t: () => "Unread mention" }),
 }));
 vi.mock("../actions", () => ({
   IssueActionsContextMenu: ({ children }: { children: ReactNode }) => children,
@@ -59,9 +57,11 @@ const issue = {
 
 function renderRow() {
   return render(
-    <NavigationProvider value={navigation}>
-      <ListRow issue={issue} parity="even" />
-    </NavigationProvider>,
+    <I18nProvider locale="en" resources={RESOURCES}>
+      <NavigationProvider value={navigation}>
+        <ListRow issue={issue} parity="even" />
+      </NavigationProvider>
+    </I18nProvider>,
   );
 }
 
