@@ -380,7 +380,7 @@ export function SettingsViewTabs<T extends string>({
     <div
       role="tablist"
       aria-label={label}
-      className="inline-flex w-fit items-center gap-0.5 rounded-lg bg-muted p-0.5"
+      className="inline-flex w-fit max-w-full items-center gap-0.5 overflow-x-auto rounded-lg bg-muted p-0.5"
     >
       {items.map((item) => {
         const active = value === item.value;
@@ -392,7 +392,7 @@ export function SettingsViewTabs<T extends string>({
             aria-selected={active}
             onClick={() => onChange(item.value)}
             className={cn(
-              "relative inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-label font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+              "relative inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-label font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
               active
                 ? "text-foreground"
                 : "text-muted-foreground hover:text-foreground",
@@ -404,7 +404,7 @@ export function SettingsViewTabs<T extends string>({
                 transition={transition}
                 aria-hidden="true"
                 data-slot="settings-view-tabs-indicator"
-                className="pointer-events-none absolute inset-0 rounded-md bg-background shadow-sm"
+                className="pointer-events-none absolute inset-0 rounded-md bg-background shadow-surface"
               />
             )}
             <span className="relative z-10 inline-flex items-center gap-1.5">

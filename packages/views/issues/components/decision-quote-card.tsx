@@ -260,7 +260,7 @@ export function DecisionQuoteCard({
             aria-busy={pending || undefined}
             onClick={() => setConfirming(true)}
           >
-            {pending ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Undo2 className="size-3.5" aria-hidden />}
+            {pending ? <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden /> : <Undo2 className="size-3.5" aria-hidden />}
             {pending ? t(($) => $.decision.disclaiming) : t(($) => $.decision.disclaim_action)}
           </Button>
         )}

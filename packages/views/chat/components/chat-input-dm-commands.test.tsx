@@ -39,7 +39,7 @@ function renderInput(props: Partial<ComponentProps<typeof ChatInput>> = {}) {
   const element = (overrides = props) => (
     <QueryClientProvider client={queryClient}>
       <I18nProvider locale="en" resources={resources}>
-        <ChatInput agentName="Multica" onSend={onSend} {...overrides} />
+        <ChatInput agentName="Multica" slashSkills={[]} onSend={onSend} {...overrides} />
       </I18nProvider>
     </QueryClientProvider>
   );
