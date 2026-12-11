@@ -7123,38 +7123,14 @@ describe("groupSubIssuesByStage", () => {
 });
 
 describe("IssueDetail sidebar truncation tooltips (CHE-12376)", () => {
-  const FULL = "Create dialog";
+  const ROWS = [
+    { label: "Created via", text: "Create dialog", overrides: { created_via: "dialog" } },
+    { label: "Requested by", text: "Test User", overrides: { requested_by_id: "user-1" } },
+  ];
+  const popup = () => document.querySelector("[data-slot='tooltip-content']");
 
-  async function renderRow() {
-    mockApiObj.getIssue.mockResolvedValue({ ...mockIssue, created_via: "dialog" });
-    const view = renderIssueDetail();
-    const value = await screen.findByText(FULL);
-    // jsdom has no layout: make the value clip.
-    value.style.overflowX = "hidden";
-    Object.defineProperties(value, {
-      scrollWidth: { configurable: true, value: 240 },
-      clientWidth: { configurable: true, value: 100 },
-      scrollHeight: { configurable: true, value: 20 },
-      clientHeight: { configurable: true, value: 20 },
-    });
-    return { ...view, value };
-  }
-
-  it("shows the full 'Created via' value on hover when clipped", async () => {
-    const { value } = await renderRow();
-    vi.useFakeTimers();
-    try {
-      fireEvent.pointerEnter(value, { pointerType: "mouse" });
-      await act(async () => {
-        vi.advanceTimersByTime(800);
-      });
-    } finally {
-      vi.useRealTimers();
-    }
-    expect(document.querySelector("[data-slot='tooltip-content']")).toHaveTextContent(FULL);
-  });
-
-  it("makes the clipped 'Created via' value a keyboard tab stop that shows the full text", async () => {
+  // The ResizeObserver report a browser makes after layout, replayed on demand.
+  function stubResizeObserver() {
     const Original = globalThis.ResizeObserver;
     const callbacks: Array<() => void> = [];
     globalThis.ResizeObserver = class {
@@ -7165,20 +7141,76 @@ describe("IssueDetail sidebar truncation tooltips (CHE-12376)", () => {
       unobserve() {}
       disconnect() {}
     } as unknown as typeof ResizeObserver;
+    return {
+      report: () => act(async () => { for (const cb of callbacks) cb(); }),
+      restore: () => { globalThis.ResizeObserver = Original; },
+    };
+  }
+
+  async function renderRow(row: (typeof ROWS)[number], clipped: boolean) {
+    mockApiObj.getIssue.mockResolvedValue({ ...mockIssue, ...row.overrides });
+    renderIssueDetail();
+    const label = await screen.findByText(row.label);
+    // The same name can show elsewhere on the page: scope to this PropRow.
+    const value = await within(label.parentElement!).findByText(row.text, { selector: "span.truncate" });
+    // jsdom has no layout: make the value clip, or fit.
+    value.style.overflowX = "hidden";
+    Object.defineProperties(value, {
+      scrollWidth: { configurable: true, value: clipped ? 240 : 80 },
+      clientWidth: { configurable: true, value: 100 },
+      scrollHeight: { configurable: true, value: 20 },
+      clientHeight: { configurable: true, value: 20 },
+    });
+    return value;
+  }
+
+  async function hoverValue(value: HTMLElement) {
+    vi.useFakeTimers();
     try {
-      const { value } = await renderRow();
-      // A real browser reports the size after layout; replay that report now
-      // that the value clips.
+      fireEvent.pointerEnter(value, { pointerType: "mouse" });
       await act(async () => {
-        for (const cb of callbacks) cb();
+        vi.advanceTimersByTime(800);
       });
-      expect(value).toHaveAttribute("tabindex", "0");
-      fireEvent.focus(value);
-      await waitFor(() =>
-        expect(document.querySelector("[data-slot='tooltip-content']")).toHaveTextContent(FULL),
-      );
     } finally {
-      globalThis.ResizeObserver = Original;
+      vi.useRealTimers();
     }
+  }
+
+  describe.each(ROWS)("$label", (row) => {
+    it("shows the full value on hover when clipped", async () => {
+      const value = await renderRow(row, true);
+      await hoverValue(value);
+      expect(popup()).toHaveTextContent(row.text);
+    });
+
+    it("stays closed on hover when the value fits", async () => {
+      const value = await renderRow(row, false);
+      await hoverValue(value);
+      expect(popup()).toBeNull();
+    });
+
+    it("is a tab stop that shows the full text on focus when clipped", async () => {
+      const ro = stubResizeObserver();
+      try {
+        const value = await renderRow(row, true);
+        await ro.report();
+        expect(value).toHaveAttribute("tabindex", "0");
+        fireEvent.focus(value);
+        await waitFor(() => expect(popup()).toHaveTextContent(row.text));
+      } finally {
+        ro.restore();
+      }
+    });
+
+    it("stays out of the tab order when the value fits", async () => {
+      const ro = stubResizeObserver();
+      try {
+        const value = await renderRow(row, false);
+        await ro.report();
+        expect(value).not.toHaveAttribute("tabindex");
+      } finally {
+        ro.restore();
+      }
+    });
   });
 });

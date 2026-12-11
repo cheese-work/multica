@@ -6,7 +6,7 @@ import { I18nProvider } from "@multica/core/i18n/react";
 import { TooltipProvider } from "@multica/ui/components/ui/tooltip";
 import enIssues from "../../../locales/en/issues.json";
 import { AssigneePicker } from "./assignee-picker";
-import { hover, setTruncated, tooltipPopup } from "./truncation-test-utils";
+import { hover, setTruncated, tooltipPopup } from "../../../test/truncation-test-utils";
 
 vi.mock("@tanstack/react-query", () => ({
   useQuery: () => ({ data: [] }),

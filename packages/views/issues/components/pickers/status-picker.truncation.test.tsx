@@ -2,13 +2,13 @@
 // Real StatusPicker + PropertyPicker: a cut-off status label shows in full on
 // hover, and never stacks on the open popover (CHE-12376).
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, screen } from "@testing-library/react";
+import { cleanup, fireEvent, screen } from "@testing-library/react";
 import { buildIssueStatusCatalog } from "@multica/core/issue-statuses";
 import type { IssueStatusEntry } from "@multica/core/types";
 import { TooltipProvider } from "@multica/ui/components/ui/tooltip";
 import { renderWithI18n } from "../../../test/i18n";
 import { StatusPicker } from "./status-picker";
-import { hover, setTruncated, tooltipPopup } from "./truncation-test-utils";
+import { hover, setTruncated, tooltipPopup } from "../../../test/truncation-test-utils";
 
 const QA: IssueStatusEntry = {
   id: "qa",
@@ -67,6 +67,15 @@ describe("StatusPicker truncation tooltip", () => {
     setTruncated(container, true);
     await hover(screen.getByRole("button"));
     expect(tooltipPopup()).toHaveTextContent("Quality Assurance And Sign-off Pending");
+  });
+
+  it("shows the full status name on keyboard focus", async () => {
+    const { container } = renderPicker();
+    setTruncated(container, true);
+    fireEvent.focus(screen.getByRole("button"));
+    await screen.findByText("Quality Assurance And Sign-off Pending", {
+      selector: "[data-slot='tooltip-content'], [data-slot='tooltip-content'] *",
+    });
   });
 
   it("stays closed when the label fits", async () => {
