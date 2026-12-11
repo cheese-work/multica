@@ -163,7 +163,7 @@ func runAuthTokenCreate(cmd *cobra.Command, _ []string) error {
 		defer revokeCancel()
 		rerr := client.DeleteJSON(revokeCtx, "/api/tokens/"+url.PathEscape(created.ID))
 		if rerr != nil {
-			return fmt.Errorf("could not write the token to %s (%v) and could not revoke token %s (%v): revoke it with 'multica auth token revoke %s'", outPath, werr, created.ID, rerr, created.ID)
+			return fmt.Errorf("could not write the token to %s (%w) and could not revoke token %s (%w): revoke it with 'multica auth token revoke %s'", outPath, werr, created.ID, rerr, created.ID)
 		}
 		return fmt.Errorf("could not write the token to %s: %w (the new token was revoked)", outPath, werr)
 	}
