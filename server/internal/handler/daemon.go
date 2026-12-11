@@ -385,6 +385,10 @@ type daemonWorkspaceReposResponse struct {
 	// CACerts carries the backend's extra CA certificates (PEM) for the
 	// daemon's git. Older daemons ignore it.
 	CACerts string `json:"ca_certs,omitempty"`
+	// GitHubRepoIDs maps lower-case owner/repo to the GitHub repository ID
+	// resolved from the workspace's GitHub App installation (CHE-12428). The
+	// daemon broker uses it for repositories its local repo_ids omits.
+	GitHubRepoIDs map[string]int64 `json:"github_repo_ids,omitempty"`
 }
 
 func normalizeWorkspaceRepos(repos []RepoData) []RepoData {
@@ -1493,7 +1497,9 @@ func (h *Handler) GetDaemonWorkspaceRepos(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	writeJSON(w, http.StatusOK, workspaceReposResponse(workspaceID, ws.Repos, ws.Settings, h.cfg.GitExtraCACerts))
+	resp := workspaceReposResponse(workspaceID, ws.Repos, ws.Settings, h.cfg.GitExtraCACerts)
+	resp.GitHubRepoIDs = h.githubRepoIDsForDaemon(r.Context(), ws.ID, ws.Repos)
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // daemonCredentialSeesWorkspaceConfig reports whether a daemon request may

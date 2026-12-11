@@ -275,6 +275,9 @@ type Handler struct {
 	// githubAllowlist is the GITHUB_ALLOWED_ACCOUNT_IDS policy (CHE-3418).
 	githubAllowlist         githubAllowlist
 	githubDaemonTokenMinter daemonGitHubTokenMinter
+	// githubInstallationRepoLister overrides how the repo-ID sync lists an
+	// installation's repositories (CHE-12428); nil calls GitHub.
+	githubInstallationRepoLister githubInstallationRepoLister
 	githubDaemonTokenNow    func() time.Time
 	// workflowWriter overrides how workflow deliveries are stored; nil means the
 	// default transaction-per-workspace writer. Tests inject faults through it.
