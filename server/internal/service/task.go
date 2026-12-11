@@ -2138,9 +2138,10 @@ func (s *TaskService) EnqueueDecisionTaskInTxAs(ctx context.Context, queries *db
 }
 
 // EnqueueAskRepairTaskInTx is EnqueueDecisionTaskInTx for an ask repair run.
-// A repair is not a review, so it never uses the review-head exception to a
-// spent run budget, even when the producing agent is the issue's reviewer.
+// One bounded repair per recovery event may pass a spent budget. Other run
+// gates still apply, and the repair never consumes review-head admission.
 func (s *TaskService) EnqueueAskRepairTaskInTx(ctx context.Context, queries *db.Queries, issue db.Issue, agentID pgtype.UUID, handoff string) (db.AgentTaskQueue, error) {
+	ctx = askRepairRun(ctx)
 	return s.EnqueueDecisionTaskInTx(withoutReviewRun(ctx), queries, issue, agentID, pgtype.UUID{}, pgtype.UUID{}, nil, handoff)
 }
 
