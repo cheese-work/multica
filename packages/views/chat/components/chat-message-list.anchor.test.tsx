@@ -24,6 +24,7 @@ interface StubProps {
   atBottomStateChange?: (atBottom: boolean) => void;
 }
 let virtuosoProps: StubProps = {};
+const scrollToIndex = vi.fn();
 
 vi.mock("react-virtuoso", () => ({
   Virtuoso: (props: {
@@ -33,7 +34,7 @@ vi.mock("react-virtuoso", () => ({
     computeItemKey: (i: number, item: unknown) => string;
   } & StubProps) => {
     virtuosoProps = props;
-    const handle = { scrollToIndex: () => {} };
+    const handle = { scrollToIndex };
     if (typeof props.ref === "function") props.ref(handle);
     else if (props.ref) props.ref.current = handle;
     return (
@@ -105,6 +106,10 @@ function mount(sessionId: string, messages: ChatMessage[]) {
   );
 }
 
+// jsdom has no layout (every rect is 0), so a saved offset of 0 is already "landed";
+// a scroll event is what tells the list to notice.
+const land = (root: Element) => act(() => void root.dispatchEvent(new Event("scroll")));
+
 const saveAnchor = (sessionId: string, anchor: object) =>
   store.set(`chat::${sessionId}`, JSON.stringify(anchor));
 const savedAnchor = (sessionId: string) => {
@@ -113,6 +118,7 @@ const savedAnchor = (sessionId: string) => {
 };
 
 beforeEach(() => {
+  scrollToIndex.mockClear();
   store = new Map();
   writes = 0;
   route = "/chat";
@@ -187,6 +193,7 @@ describe("ChatMessageList reading-position restore", () => {
     const view = mount("s1", messagesFor("s1"));
     const root = view.container.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
     const row = view.container.querySelector<HTMLElement>('[data-message-id="m5"]')!;
+    land(root);
     root.getBoundingClientRect = () => ({ top: 100, bottom: 700 }) as DOMRect;
     row.getBoundingClientRect = () => ({ top: 80, bottom: 180 }) as DOMRect;
 
@@ -201,6 +208,7 @@ describe("ChatMessageList reading-position restore", () => {
     const view = mount("s1", messagesFor("s1"));
     const root = view.container.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
     const row = view.container.querySelector<HTMLElement>('[data-message-id="m5"]')!;
+    land(root);
     root.getBoundingClientRect = () => ({ top: 100, bottom: 700 }) as DOMRect;
     row.getBoundingClientRect = () => ({ top: 80, bottom: 1500 }) as DOMRect;
     act(() => virtuosoProps.rangeChanged?.({ startIndex: CHAT_FIRST_ITEM_INDEX_BASE + 4, endIndex: CHAT_FIRST_ITEM_INDEX_BASE + 5 }));
@@ -219,7 +227,8 @@ describe("ChatMessageList reading-position restore", () => {
 
   it("records atLiveEnd when the reader returns to the bottom", () => {
     saveAnchor("s1", { itemId: "m3", offsetInItemPx: 0, atLiveEnd: false });
-    mount("s1", messagesFor("s1"));
+    const view = mount("s1", messagesFor("s1"));
+    land(view.container.querySelector("[data-tab-scroll-root]")!);
 
     act(() => virtuosoProps.rangeChanged?.({ startIndex: CHAT_FIRST_ITEM_INDEX_BASE + 4, endIndex: CHAT_FIRST_ITEM_INDEX_BASE + 5 }));
     act(() => virtuosoProps.atBottomStateChange?.(true));
@@ -240,6 +249,58 @@ describe("ChatMessageList reading-position restore", () => {
   });
 });
 
+describe("ChatMessageList restore landing (CHE-12454)", () => {
+  it("does not overwrite the saved anchor with ranges reported before the restore landed", () => {
+    saveAnchor("s1", { itemId: "m3", offsetInItemPx: 20, atLiveEnd: false });
+    mount("s1", messagesFor("s1"));
+    writes = 0;
+
+    act(() => virtuosoProps.rangeChanged?.({ startIndex: CHAT_FIRST_ITEM_INDEX_BASE + 0, endIndex: CHAT_FIRST_ITEM_INDEX_BASE + 1 }));
+    act(() => virtuosoProps.atBottomStateChange?.(true));
+
+    expect(writes).toBe(0);
+    expect(savedAnchor("s1")).toEqual({ itemId: "m3", offsetInItemPx: 20, atLiveEnd: false });
+  });
+
+  it("scrolls the anchor row back to its saved offset when measuring moved it", () => {
+    saveAnchor("s1", { itemId: "m3", offsetInItemPx: 20, atLiveEnd: false });
+    const view = mount("s1", messagesFor("s1"));
+    const root = view.container.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
+    const row = view.container.querySelector<HTMLElement>('[data-message-id="m3"]')!;
+    let scrollTop = 500;
+    Object.defineProperty(root, "scrollTop", { configurable: true, get: () => scrollTop, set: (v) => (scrollTop = v) });
+    root.getBoundingClientRect = () => ({ top: 100, bottom: 700 }) as DOMRect;
+    // Row heights above it settled taller than the estimate: the row sits 130px
+    // below the viewport top instead of 20px above it.
+    row.getBoundingClientRect = () => ({ top: 230 - (scrollTop - 500), bottom: 900 }) as DOMRect;
+
+    land(root);
+
+    expect(scrollTop).toBe(650); // row top relative to viewport is now -20
+    // Landed: ranges are the reader's position from here on.
+    act(() => virtuosoProps.rangeChanged?.({ startIndex: CHAT_FIRST_ITEM_INDEX_BASE + 2, endIndex: CHAT_FIRST_ITEM_INDEX_BASE + 3 }));
+    expect(savedAnchor("s1")).toEqual({ itemId: "m3", offsetInItemPx: 20, atLiveEnd: false });
+  });
+
+  it("restores when the messages arrive after the first render", () => {
+    saveAnchor("s1", { itemId: "m3", offsetInItemPx: 20, atLiveEnd: false });
+    const view = mount("s1", []);
+    expect(virtuosoProps.initialTopMostItemIndex).toEqual({ index: "LAST", align: "end" });
+
+    view.rerender(
+      <I18nProvider locale="en" resources={TEST_RESOURCES}>
+        <QueryClientProvider client={new QueryClient()}>
+          <ScrollRestorationProvider adapter={adapter}>
+            <ChatMessageList key="s1" sessionId="s1" messages={messagesFor("s1")} pendingTask={null} availability={undefined} />
+          </ScrollRestorationProvider>
+        </QueryClientProvider>
+      </I18nProvider>,
+    );
+
+    expect(scrollToIndex).toHaveBeenCalledWith({ index: 2, align: "start", offset: 20 });
+  });
+});
+
 describe("ChatMessageList anchor persistence under scroll (CHE-3234)", () => {
   function mountScrolling() {
     vi.useFakeTimers();
@@ -247,6 +308,7 @@ describe("ChatMessageList anchor persistence under scroll (CHE-3234)", () => {
     const view = mount("s1", messagesFor("s1"));
     const root = view.container.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
     const row = view.container.querySelector<HTMLElement>('[data-message-id="m5"]')!;
+    land(root);
     root.getBoundingClientRect = () => ({ top: 100, bottom: 700 }) as DOMRect;
     let rowTop = 80;
     row.getBoundingClientRect = () => ({ top: rowTop, bottom: rowTop + 1400 }) as DOMRect;

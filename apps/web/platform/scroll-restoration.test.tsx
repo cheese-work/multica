@@ -178,4 +178,41 @@ describe("WebScrollRestorationProvider", () => {
     scrollContainer(screen.getByTestId("plain"), 480);
     expect(screen.getByTestId("restored").textContent).toBe("none");
   });
+
+  it("pins a bound view-state writer to the route active at bind time", () => {
+    window.history.replaceState({}, "", "/acme/issues");
+    let adapter: ReturnType<typeof useScrollRestorationAdapter> = null;
+    function Grab() {
+      adapter = useScrollRestorationAdapter();
+      return null;
+    }
+    render(
+      <WebScrollRestorationProvider>
+        <Grab />
+      </WebScrollRestorationProvider>,
+    );
+    const write = adapter!.bindViewStateWriter!()!;
+    window.history.replaceState({}, "", "/acme/projects");
+    write("pinned-entry", "v");
+    expect(adapter!.getViewState!("pinned-entry")).toBeUndefined();
+    window.history.replaceState({}, "", "/acme/issues");
+    expect(adapter!.getViewState!("pinned-entry")).toBe("v");
+  });
+
+  it("shares a DM chat anchor across routes", () => {
+    window.history.replaceState({}, "", "/acme/chat");
+    let adapter: ReturnType<typeof useScrollRestorationAdapter> = null;
+    function Grab() {
+      adapter = useScrollRestorationAdapter();
+      return null;
+    }
+    render(
+      <WebScrollRestorationProvider>
+        <Grab />
+      </WebScrollRestorationProvider>,
+    );
+    adapter!.setViewState!("chat::s1", "anchor");
+    window.history.replaceState({}, "", "/acme/issues");
+    expect(adapter!.getViewState!("chat::s1")).toBe("anchor");
+  });
 });
