@@ -148,7 +148,7 @@ func TestProductionOverlappingWorkersLeaveOneReportWriter(t *testing.T) {
 		}
 		served := make(chan error, 1)
 		go func() { served <- sup.ServeWorkerBudget(ctx, gen, 1, parent) }()
-		defer func() { cancel(); parent.Close(); <-served }()
+		t.Cleanup(func() { cancel(); parent.Close(); <-served })
 		cmd := exec.Command(os.Args[0], "-test.run=^TestProductionWorkerLoopsWorker$")
 		cmd.Env = append(os.Environ(), "PRODUCTION_LOOPS_WORKER=1", "PRODUCTION_LOOPS_GEN="+gen, "PRODUCTION_LOOPS_ROOT="+root,
 			"PRODUCTION_LOOPS_SERVER="+server.URL, "PRODUCTION_LOOPS_READY="+filepath.Join(root, "ready-"+gen))
@@ -158,7 +158,7 @@ func TestProductionOverlappingWorkersLeaveOneReportWriter(t *testing.T) {
 			t.Fatal(err)
 		}
 		child.Close()
-		defer func() { _ = cmd.Wait() }()
+		t.Cleanup(func() { _ = cmd.Wait() })
 	}
 	time.Sleep(2500 * time.Millisecond)
 	if got := arrivals.Load(); got != 1 {
@@ -409,7 +409,7 @@ func TestProductionOverlappingWorkersLeaveOneEnvironmentTickOwner(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer parent.Close()
+		t.Cleanup(func() { parent.Close() })
 		cmd := exec.Command(os.Args[0], "-test.run=^TestProductionWorkerLoopsWorker$")
 		cmd.Env = append(os.Environ(), "PRODUCTION_LOOPS_WORKER=1", "PRODUCTION_LOOPS_GEN="+gen, "PRODUCTION_LOOPS_ROOT="+root,
 			"PRODUCTION_LOOPS_SERVER="+server.URL, "PRODUCTION_LOOPS_READY="+filepath.Join(root, "ready-"+gen), "PRODUCTION_TICK_FILE="+filepath.Join(root, "tick-"+gen), "PRODUCTION_TICK_RELEASE="+filepath.Join(root, "release"))

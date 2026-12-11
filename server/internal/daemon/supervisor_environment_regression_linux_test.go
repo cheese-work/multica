@@ -88,8 +88,8 @@ func TestSupervisorEnvironmentSlowStopDoesNotDelayOtherGeneration(t *testing.T) 
 		done := make(chan error, 1)
 		served = append(served, done)
 		go func() { done <- sup.ServeWorkerBudget(ctx, gen, 1, parent) }()
-		defer parent.Close()
-		defer client.Close()
+		t.Cleanup(func() { parent.Close() })
+		t.Cleanup(func() { client.Close() })
 		callers[gen] = New(Config{WorkerMode: true, BudgetClient: client, WorkspacesRoot: t.TempDir()}, nil)
 	}
 	defer func() {
