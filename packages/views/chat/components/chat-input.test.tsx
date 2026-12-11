@@ -22,6 +22,7 @@ import { useChatAnnotations } from "./use-chat-annotations";
 const mockApiUploadFile = vi.hoisted(() => vi.fn());
 const mockToastInfo = vi.hoisted(() => vi.fn());
 const voiceOptions = vi.hoisted(() => ({ last: null as { scope?: string; hidden?: boolean } | null }));
+const voiceOverride = vi.hoisted(() => ({ showStrip: undefined as boolean | undefined }));
 
 vi.mock("../../voice/use-composer-voice", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../voice/use-composer-voice")>();
@@ -29,7 +30,8 @@ vi.mock("../../voice/use-composer-voice", async (importOriginal) => {
     ...actual,
     useComposerVoice: (options: Parameters<typeof actual.useComposerVoice>[0]) => {
       voiceOptions.last = options;
-      return actual.useComposerVoice(options);
+      const voice = actual.useComposerVoice(options);
+      return voiceOverride.showStrip === undefined ? voice : { ...voice, showStrip: voiceOverride.showStrip };
     },
   };
 });
@@ -1108,6 +1110,50 @@ describe("ChatInput project context", () => {
     rerender(element({ ...props, canSteerWhileRunning: undefined }));
     expect(screen.queryByText("Add to current run")).not.toBeInTheDocument();
     expect(screen.queryByText("Start after this run")).not.toBeInTheDocument();
+  });
+
+  it("places the run-mode hint in the bottom toolbar directly before Send", () => {
+    const props = { isRunning: true, allowSubmitWhileRunning: true, canSteerWhileRunning: false };
+    renderInput(props);
+    fireEvent.change(screen.getByTestId("editor"), { target: { value: "also check this" } });
+    const hint = screen.getByRole("status");
+    const send = screen.getByTestId("chat-send-button");
+    expect(hint).toHaveTextContent("Start after this run");
+    // Same action container as Send, ahead of it, and after the editor.
+    expect(hint.parentElement).toBe(send.parentElement);
+    expect(hint.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(hint.nextElementSibling).toBe(send);
+    const editor = screen.getByTestId("editor");
+    expect(editor.compareDocumentPosition(hint) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(hint.className).toContain("truncate");
+  });
+
+  it("hides the run-mode hint while the voice strip is active", () => {
+    const props = { isRunning: true, allowSubmitWhileRunning: true, canSteerWhileRunning: true };
+    voiceOverride.showStrip = true;
+    try {
+      renderInput(props);
+      fireEvent.change(screen.getByTestId("editor"), { target: { value: "also check this" } });
+      // The hint stays in the toolbar, which is aria-hidden + inert while the
+      // strip is up, so it is neither announced nor focusable.
+      const hint = document.querySelector('[data-slot="chat-run-hint"]');
+      expect(hint).not.toBeNull();
+      const toolbar = hint!.parentElement!;
+      expect(toolbar).toHaveAttribute("aria-hidden", "true");
+      expect(toolbar).toHaveAttribute("inert");
+      expect(toolbar.className).toContain("opacity-0");
+    } finally {
+      voiceOverride.showStrip = undefined;
+    }
+  });
+
+  it("clears the run-mode hint when the draft is cleared", () => {
+    renderInput({ isRunning: true, allowSubmitWhileRunning: true, canSteerWhileRunning: true });
+    const editor = screen.getByTestId("editor");
+    fireEvent.change(editor, { target: { value: "also check this" } });
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    fireEvent.change(editor, { target: { value: "" } });
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
   it("shows queuing for a selected skill and restores steering when it is removed", async () => {
