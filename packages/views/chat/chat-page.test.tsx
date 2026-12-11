@@ -749,6 +749,14 @@ describe("ChatPage responsive layout", () => {
     expect(screen.queryByText(SELECT_PROMPT)).not.toBeInTheDocument();
   });
 
+  it("lets the conversation root shrink so wide DM content cannot clip (CHE-12453)", () => {
+    layout.width = FOLD_INNER_PORTRAIT;
+    seedSession("session-1");
+    renderPage("session=session-1");
+    const root = document.querySelector<HTMLElement>('[class~="@container"]')!;
+    expect(root.className).toContain("min-w-0");
+  });
+
   it("gives the open conversation the whole upright inner screen", () => {
     // Opening a thread replaces the list, so the way back has to travel with
     // the conversation — same trip the phone layout already had.

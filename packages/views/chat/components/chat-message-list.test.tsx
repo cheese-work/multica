@@ -1919,4 +1919,38 @@ describe("ChatMessageList clipping containment (CHE-12453)", () => {
     expect(outer.className).toContain("min-w-0");
     expect((outer.firstElementChild as HTMLElement).className).toContain("min-w-0");
   });
+
+  it("keeps assistant rows shrinkable and tables/code inside their own scrollers", async () => {
+    const { container } = render(
+      <I18nProvider locale="en" resources={TEST_RESOURCES}>
+        <QueryClientProvider client={new QueryClient()}>
+          <ChatMessageList
+            messages={[
+              {
+                id: "wide-assistant",
+                chat_session_id: "s1",
+                role: "assistant",
+                content: "| a | b |\n|---|---|\n| 1 | 2 |\n\n```\nconst veryLongLine = 1;\n```",
+                task_id: TASK_ID,
+                created_at: new Date(0).toISOString(),
+              },
+            ]}
+            pendingTask={undefined}
+            availability="online"
+          />
+        </QueryClientProvider>
+      </I18nProvider>,
+    );
+    const table = await screen.findByRole("table");
+    // Every flex ancestor of the table up to the list root can shrink or scrolls it internally.
+    let el: HTMLElement | null = table.parentElement;
+    let sawShrinkable = false;
+    while (el && el !== container) {
+      if (el.className.includes("min-w-0")) sawShrinkable = true;
+      el = el.parentElement;
+    }
+    expect(sawShrinkable).toBe(true);
+    expect(table.closest(".tableWrapper, [class*='overflow-x']")).not.toBeNull();
+    expect(container.querySelector("pre")).not.toBeNull();
+  });
 });
