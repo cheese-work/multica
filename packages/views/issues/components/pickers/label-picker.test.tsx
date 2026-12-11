@@ -1,4 +1,4 @@
-import { fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@multica/ui/components/ui/tooltip";
@@ -132,10 +132,17 @@ describe("LabelPicker chip truncation tooltip (CHE-12459)", () => {
       </TooltipProvider>,
     );
     setTruncated(view.container, true);
-    await hover(document.querySelector<HTMLElement>("[data-slot='label-chip'] .truncate")!);
-    for (const p of document.querySelectorAll("[data-slot='tooltip-content']")) {
-      expect(p).not.toHaveTextContent("Bug");
-    }
+    const name = document.querySelector<HTMLElement>("[data-slot='label-chip'] .truncate")!;
+    // Keyboard focus opens the chip tooltip when nothing suppresses it (see the
+    // focus test above); with an explicit picker tooltip it must stay closed.
+    fireEvent.focus(name);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 100));
+    });
+    // The picker's own tooltip opens; the chip's "Bug" tooltip must not stack.
+    const text = Array.from(document.querySelectorAll("[data-slot='tooltip-content']"), (n) => n.textContent).join("|");
+    expect(text).toContain("Edit labels");
+    expect(text).not.toContain("Bug");
   });
 
   it("shows nothing while the picker popover is open", async () => {
