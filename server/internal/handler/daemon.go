@@ -3409,6 +3409,11 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	}
 	applyRunProfile()
 	resp.IntakeRun, resp.PinnedBranch, resp.PinnedRepo = h.intakePinForTask(r.Context(), parseUUID(runtimeWorkspaceID), task.ID)
+	if !resp.IntakeRun {
+		if branch, repo := h.continuationPinForTask(r.Context(), parseUUID(runtimeWorkspaceID), task.ID); branch != "" {
+			resp.PinnedBranch, resp.PinnedRepo, resp.ContinuePR = branch, repo, true
+		}
+	}
 	// Docs are always on now; installed daemons still leave the doc lines out
 	// of the brief unless the claim says so.
 	resp.DocsEnabled = true

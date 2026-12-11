@@ -496,6 +496,8 @@ type brokerCheckout struct {
 	LaunchPath                             string
 	Bases                                  []string
 	Policy                                 func(context.Context) ([]string, error)
+	// OnRateLimited reports a GitHub rate limit reset to the server (CHE-12263).
+	OnRateLimited func(time.Time)
 	// Elevation, when set, makes the run's pushes and PR operations elevated.
 	Elevation *broker.Elevation
 }
@@ -525,7 +527,7 @@ func (rb *runBroker) start(c brokerCheckout) error {
 	if err := rb.b.Pin(broker.Pin{
 		Repo: strconv.FormatInt(id, 10), Ref: "refs/heads/" + c.Branch, Base: c.Base,
 		RemoteURL: c.RepoURL, Objects: c.Objects, Tokens: rb.tokens, Slug: slug, Bases: c.Bases,
-		Task: c.TaskID, Policy: c.Policy, Elevation: c.Elevation,
+		Task: c.TaskID, Policy: c.Policy, Elevation: c.Elevation, OnRateLimited: c.OnRateLimited,
 	}); err != nil {
 		return err
 	}
@@ -643,6 +645,7 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 	if err := t.Broker.start(brokerCheckout{
 		TaskID: t.TaskID, RepoURL: req.URL, Branch: res.BranchName, Base: base,
 		LaunchPath: res.Path, Objects: repocache.ObjectsDir(bare), Bases: bases, Policy: d.client.BrokerPolicy(req.WorkspaceID),
+		OnRateLimited: d.client.GitHubRateLimitReporter(t.TaskID, d.logger),
 	}); err != nil {
 		d.logger.Warn("run broker not pinned", "task_id", t.TaskID, "error", err)
 		return nil
