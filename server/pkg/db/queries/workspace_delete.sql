@@ -616,6 +616,10 @@ deleted_github_rate_limit_resumes AS (
 deleted_workspace_github_repos AS (
     DELETE FROM workspace_github_repo WHERE workspace_id = $1
 ),
+-- CHE-12196 liveness reconcile counters: workspace-owned leaf, no FK.
+deleted_liveness_reconciles AS (
+    DELETE FROM liveness_reconcile WHERE workspace_id = $1
+),
 deleted_issue_checkpoints AS (
     DELETE FROM issue_checkpoint WHERE workspace_id = $1
 ),
