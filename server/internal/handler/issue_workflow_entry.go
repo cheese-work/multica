@@ -1538,3 +1538,14 @@ func (h *Handler) stepHandlerName(ctx context.Context, issue db.Issue, project d
 	}
 	return name
 }
+
+// chainAfterCommit runs two after-commit publishers in order; either may be nil.
+func chainAfterCommit(first, second func()) func() {
+	switch {
+	case first == nil:
+		return second
+	case second == nil:
+		return first
+	}
+	return func() { first(); second() }
+}

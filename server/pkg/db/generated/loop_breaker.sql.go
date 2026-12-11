@@ -68,6 +68,35 @@ func (q *Queries) CountAgentIssueRunsSince(ctx context.Context, arg CountAgentIs
 	return column_1, err
 }
 
+const countIssueBlockedCyclesSince = `-- name: CountIssueBlockedCyclesSince :one
+SELECT count(*)::bigint FROM activity_log a
+WHERE a.issue_id = $1::uuid
+  AND a.action = 'status_changed'
+  AND a.details->>'from' = 'in_progress'
+  AND a.details->>'to' = 'blocked'
+  AND a.created_at > GREATEST(
+      $2::timestamptz,
+      COALESCE((SELECT max(e.created_at) FROM issue_pr_event e WHERE e.issue_id = a.issue_id AND e.kind = 'head_changed'), '-infinity'::timestamptz)
+  )
+  AND EXISTS (SELECT 1 FROM issue_pull_request ip WHERE ip.issue_id = a.issue_id)
+`
+
+type CountIssueBlockedCyclesSinceParams struct {
+	IssueID pgtype.UUID        `json:"issue_id"`
+	Since   pgtype.Timestamptz `json:"since"`
+}
+
+// in_progress -> blocked moves of one issue since a cutoff, counted only after
+// the newest PR head change (CHE-12369): a new head resets the count, so a
+// legitimate correction cycle is never part of a ping-pong. An issue with no
+// linked PR has no head to hold unchanged and counts zero.
+func (q *Queries) CountIssueBlockedCyclesSince(ctx context.Context, arg CountIssueBlockedCyclesSinceParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countIssueBlockedCyclesSince, arg.IssueID, arg.Since)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const listAgentIssueRunTriggersSince = `-- name: ListAgentIssueRunTriggersSince :many
 SELECT COALESCE(
     NULLIF(trigger_evidence_kind, ''),

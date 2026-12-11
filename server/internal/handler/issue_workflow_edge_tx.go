@@ -202,6 +202,15 @@ func (h *Handler) moveIssueOnEdgeTxWithRecovery(ctx context.Context, q *db.Queri
 		cancelAfter  func()
 		duplicateRun bool
 	)
+	// The previous owner's still-queued runs go with the reassignment, whether
+	// or not the new owner gets a run (CHE-12369).
+	if assigneeChanged {
+		priorAfter, err := th.TaskService.CancelQueuedPriorAssigneeRunsInTx(ctx, q, updated, issue.AssigneeType.String, issue.AssigneeID)
+		if err != nil {
+			return edgeMove{}, err
+		}
+		cancelAfter = priorAfter
+	}
 	// A handler step whose agent is archived runs nothing: the caller that needs
 	// the run (a budget resume) sees why and rolls the move back.
 	if handoff != nil && startHandler && !willRun && updated.AssigneeType.String == "agent" {
@@ -215,9 +224,11 @@ func (h *Handler) moveIssueOnEdgeTxWithRecovery(ctx context.Context, q *db.Queri
 			return edgeMove{}, err
 		}
 		if !trigger.WorkflowHandoff {
-			if cancelAfter, err = th.TaskService.CancelStaleStepRunsInTx(ctx, q, updated, trigger.AgentID); err != nil {
+			staleAfter, err := th.TaskService.CancelStaleStepRunsInTx(ctx, q, updated, trigger.AgentID)
+			if err != nil {
 				return edgeMove{}, err
 			}
+			cancelAfter = chainAfterCommit(cancelAfter, staleAfter)
 		}
 		if trigger.AssigneeType == "agent" {
 			runTaskID, runAfter, err = th.TaskService.EnqueueIssueRunInTx(ctx, q, updated, pgtype.UUID{}, pgtype.UUID{}, overlay)

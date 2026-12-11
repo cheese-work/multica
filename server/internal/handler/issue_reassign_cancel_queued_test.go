@@ -1,0 +1,194 @@
+package handler
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
+)
+
+// CHE-12369: a reassignment cancels the previous owner's still-queued
+// assignment-level runs, and nothing else. The #4963 / MUL-4113 guarantee that
+// a reassignment never cancels in-flight work stays (see
+// issue_reassign_no_cancel_test.go); these tests pin its boundary.
+
+// insertQueuedIssueTask inserts a queued task for the agent on the issue. kind
+// is "assignment" (no comment, no wakeup), "comment" (a person's comment
+// triggered it) or "wakeup".
+func insertQueuedIssueTask(t *testing.T, agentID, issueID, kind string) string {
+	t.Helper()
+	cols, vals := "", ""
+	switch kind {
+	case "comment":
+		var commentID string
+		if err := testPool.QueryRow(context.Background(), `
+			INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content, type)
+			VALUES ($1, $2, 'member', $3, 'please look', 'comment') RETURNING id
+		`, issueID, testWorkspaceID, testUserID).Scan(&commentID); err != nil {
+			t.Fatalf("insert comment: %v", err)
+		}
+		t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM comment WHERE id = $1`, commentID) })
+		cols, vals = ", trigger_comment_id", ", '"+commentID+"'"
+	case "wakeup":
+		cols, vals = ", context", `, jsonb_build_object('wakeup_id', gen_random_uuid()::text)`
+	}
+	var taskID string
+	if err := testPool.QueryRow(context.Background(), `
+		INSERT INTO agent_task_queue (agent_id, runtime_id, status, priority, issue_id`+cols+`)
+		VALUES ($1, (SELECT runtime_id FROM agent WHERE id = $1), 'queued', 0, $2`+vals+`)
+		RETURNING id
+	`, agentID, issueID).Scan(&taskID); err != nil {
+		t.Fatalf("insert queued task: %v", err)
+	}
+	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, taskID) })
+	return taskID
+}
+
+func reassignIssue(t *testing.T, issueID, assigneeType, assigneeID string) {
+	t.Helper()
+	w := httptest.NewRecorder()
+	req := newRequest("PUT", "/api/issues/"+issueID, map[string]any{"assignee_type": assigneeType, "assignee_id": assigneeID})
+	req = withURLParam(req, "id", issueID)
+	testHandler.UpdateIssue(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("UpdateIssue reassign: expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestUpdateIssueReassignCancelsOnlyQueuedAssignmentRunsOfPreviousAgent(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	oldAgent := createHandlerTestAgent(t, "ReassignQueuedOld", []byte("[]"))
+	newAgent := createHandlerTestAgent(t, "ReassignQueuedNew", []byte("[]"))
+	otherAgent := createHandlerTestAgent(t, "ReassignQueuedOther", []byte("[]"))
+
+	issueID := insertAgentAssignedIssue(t, oldAgent, 92120, "reassign-cancel-queued")
+	staleQueued := insertQueuedIssueTask(t, oldAgent, issueID, "assignment")
+	oldRunning := insertRunningIssueTask(t, oldAgent, issueID)
+	oldComment := insertQueuedIssueTask(t, oldAgent, issueID, "comment")
+	oldWakeup := insertQueuedIssueTask(t, oldAgent, issueID, "wakeup")
+	otherQueued := insertQueuedIssueTask(t, otherAgent, issueID, "assignment")
+
+	reassignIssue(t, issueID, "agent", newAgent)
+
+	if got := taskStatus(t, staleQueued); got != "cancelled" {
+		t.Fatalf("previous owner's queued assignment run = %q, want cancelled", got)
+	}
+	if got := taskStatus(t, oldRunning); got != "running" {
+		t.Fatalf("previous owner's running writer = %q, want running", got)
+	}
+	if got := taskStatus(t, oldComment); got != "queued" {
+		t.Fatalf("previous owner's comment-triggered run = %q, want queued", got)
+	}
+	if got := taskStatus(t, oldWakeup); got != "queued" {
+		t.Fatalf("previous owner's wakeup run = %q, want queued", got)
+	}
+	if got := taskStatus(t, otherQueued); got != "queued" {
+		t.Fatalf("unrelated agent's queued run = %q, want queued", got)
+	}
+	if got := queuedTaskCountFor(t, issueID, newAgent); got != 1 {
+		t.Fatalf("new owner's queued runs = %d, want exactly 1", got)
+	}
+	var by string
+	if err := testPool.QueryRow(context.Background(), `SELECT COALESCE(cancelled_by_type,'') FROM agent_task_queue WHERE id = $1`, staleQueued).Scan(&by); err != nil {
+		t.Fatal(err)
+	}
+	if by != "system" {
+		t.Fatalf("cancelled_by_type = %q, want system", by)
+	}
+}
+
+func TestUpdateIssueReassignToMemberCancelsPreviousAgentsQueuedRun(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	oldAgent := createHandlerTestAgent(t, "ReassignQueuedToMember", []byte("[]"))
+	issueID := insertAgentAssignedIssue(t, oldAgent, 92121, "reassign-cancel-queued-member")
+	stale := insertQueuedIssueTask(t, oldAgent, issueID, "assignment")
+
+	reassignIssue(t, issueID, "member", testUserID)
+
+	if got := taskStatus(t, stale); got != "cancelled" {
+		t.Fatalf("queued run after reassignment to a member = %q, want cancelled", got)
+	}
+}
+
+func TestUpdateIssueKeepsQueuedRunWhenAssigneeIsUnchanged(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	owner := createHandlerTestAgent(t, "ReassignQueuedSame", []byte("[]"))
+	issueID := insertAgentAssignedIssue(t, owner, 92122, "reassign-cancel-queued-same")
+	queued := insertQueuedIssueTask(t, owner, issueID, "assignment")
+
+	reassignIssue(t, issueID, "agent", owner)
+
+	if got := taskStatus(t, queued); got != "queued" {
+		t.Fatalf("owner's queued run after a no-op assignment = %q, want queued", got)
+	}
+}
+
+func TestBatchUpdateIssueReassignCancelsPreviousAgentsQueuedRun(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	oldAgent := createHandlerTestAgent(t, "BatchReassignQueuedOld", []byte("[]"))
+	newAgent := createHandlerTestAgent(t, "BatchReassignQueuedNew", []byte("[]"))
+	issueID := insertAgentAssignedIssue(t, oldAgent, 92123, "batch-reassign-cancel-queued")
+	stale := insertQueuedIssueTask(t, oldAgent, issueID, "assignment")
+	running := insertRunningIssueTask(t, oldAgent, issueID)
+
+	w := httptest.NewRecorder()
+	req := newRequest("POST", "/api/issues/batch-update", map[string]any{
+		"issue_ids": []string{issueID},
+		"updates":   map[string]any{"assignee_type": "agent", "assignee_id": newAgent},
+	})
+	testHandler.BatchUpdateIssues(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("BatchUpdateIssues reassign: expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+
+	if got := taskStatus(t, stale); got != "cancelled" {
+		t.Fatalf("previous owner's queued run = %q, want cancelled", got)
+	}
+	if got := taskStatus(t, running); got != "running" {
+		t.Fatalf("previous owner's running writer = %q, want running", got)
+	}
+	if got := queuedTaskCountFor(t, issueID, newAgent); got != 1 {
+		t.Fatalf("new owner's queued runs = %d, want exactly 1", got)
+	}
+}
+
+// The issue is checked as it stands when the cancellation runs: a request that
+// captured the old owner and resumes after the issue was handed back keeps the
+// old owner's run.
+func TestCancelQueuedPriorAssigneeRunsSkipsIssueHandedBack(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	oldAgent := createHandlerTestAgent(t, "ReassignQueuedHandedBack", []byte("[]"))
+	issueID := insertAgentAssignedIssue(t, oldAgent, 92124, "reassign-cancel-queued-back")
+	queued := insertQueuedIssueTask(t, oldAgent, issueID, "assignment")
+
+	issue, err := testHandler.Queries.GetIssue(context.Background(), parseUUID(issueID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The issue is assigned to oldAgent now, as if it had been handed back.
+	testHandler.TaskService.CancelQueuedPriorAssigneeRuns(context.Background(), issue, "agent", parseUUID(oldAgent))
+	if got := taskStatus(t, queued); got != "queued" {
+		t.Fatalf("run of an agent the issue went back to = %q, want queued", got)
+	}
+
+	// Through the statement itself: its own guard holds the run.
+	cancelled, err := testHandler.Queries.CancelQueuedPriorAssigneeTasks(context.Background(), db.CancelQueuedPriorAssigneeTasksParams{IssueID: parseUUID(issueID), AgentID: parseUUID(oldAgent)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cancelled) != 0 {
+		t.Fatalf("statement cancelled %d runs of the current owner", len(cancelled))
+	}
+}
