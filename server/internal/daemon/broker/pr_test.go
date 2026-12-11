@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"reflect"
@@ -179,6 +180,7 @@ func TestPRCloseClosesOwnPRAndNeverMerges(t *testing.T) {
 	t.Parallel()
 	r, f, _ := tokenRig(t, nil)
 	own := f.addPR(r.branch, 42)
+	own.Draft = true
 	if code, out := r.pr(t, `{"op":"close","number":1}`); code != 200 {
 		t.Fatalf("status %d: %s", code, out)
 	}
@@ -229,5 +231,93 @@ func TestPRTagFollowsBranchAndEditKeepsIt(t *testing.T) {
 	}
 	if own.Title != "new [squash]" {
 		t.Fatalf("edited title %q", own.Title)
+	}
+}
+
+// A same-issue task branch is agent/<name>/<issue>-<task key>. Earlier runs of
+// the issue leave draft PRs on sibling branches that a later run may close.
+const closeRef = "agent/e5/che-1-bbb222"
+
+func closeRig(t *testing.T) (*rig, *fakeGitHub) {
+	t.Helper()
+	r, f, _ := tokenRig(t, func(p *Pin) { p.Ref = "refs/heads/" + closeRef })
+	return r, f
+}
+
+func TestPRCloseSameIssueDraftPR(t *testing.T) {
+	t.Parallel()
+	r, f := closeRig(t)
+	own := f.addPR(closeRef, 42)
+	own.Draft = true
+	sibling := f.addPR("agent/e5/che-1-aaa111", 42)
+	sibling.Draft = true
+	for _, p := range []*fakePR{own, sibling} {
+		if code, out := r.pr(t, fmt.Sprintf(`{"op":"close","number":%d}`, p.Number)); code != 200 {
+			t.Fatalf("close #%d: status %d: %s", p.Number, code, out)
+		}
+		if !p.Closed {
+			t.Fatalf("PR #%d not closed", p.Number)
+		}
+	}
+	for _, c := range f.writeCalls() {
+		if strings.Contains(c, "merge") {
+			t.Fatalf("close called %s", c)
+		}
+	}
+	if f.liveCount() != 0 {
+		t.Fatal("a token outlived the operation")
+	}
+}
+
+func TestPRCloseRefusals(t *testing.T) {
+	t.Parallel()
+	r, f := closeRig(t)
+	add := func(head string, repo int64, mut func(*fakePR)) int {
+		p := f.addPR(head, repo)
+		p.Draft = true
+		if mut != nil {
+			mut(p)
+		}
+		return p.Number
+	}
+	cases := map[string]int{
+		"other issue draft":           add("agent/e5/che-2-ccc333", 42, nil),
+		"other issue, number prefix":  add("agent/e5/che-10-ccc333", 42, nil),
+		"other agent same issue":      add("agent/e6/che-1-ccc333", 42, nil),
+		"same issue ready PR":         add("agent/e5/che-1-aaa111", 42, func(p *fakePR) { p.Draft = false }),
+		"foreign repo same branch":    add("agent/e5/che-1-aaa111", 99, nil),
+		"same issue merged":           add("agent/e5/che-1-aaa111", 42, func(p *fakePR) { p.Merged, p.Closed = true, true }),
+		"same issue already closed":   add("agent/e5/che-1-aaa111", 42, func(p *fakePR) { p.Closed = true }),
+		"own branch ready PR":         add(closeRef, 42, func(p *fakePR) { p.Draft = false }),
+		"own branch merged":           add(closeRef, 42, func(p *fakePR) { p.Merged, p.Closed = true, true }),
+		"own branch already closed":   add(closeRef, 42, func(p *fakePR) { p.Closed = true }),
+		"unrelated branch":            add("feature/x", 42, nil),
+		"nested under same prefix":    add("agent/e5/che-1-aaa/extra", 42, nil),
+		"same issue, empty task key":  add("agent/e5/che-1-", 42, nil),
+		"own branch family via slash": add("agent/e5/che-1/aaa111", 42, nil),
+	}
+	for name, n := range cases {
+		t.Run(name, func(t *testing.T) {
+			if code, out := r.pr(t, fmt.Sprintf(`{"op":"close","number":%d}`, n)); code != 403 {
+				t.Fatalf("status %d (%s), want 403", code, out)
+			}
+		})
+	}
+	if w := f.writeCalls(); len(w) != 0 {
+		t.Fatalf("GitHub was written: %v", w)
+	}
+	// Only close reaches sibling drafts; the other operations stay on the run's own PR.
+	sib := add("agent/e5/che-1-aaa111", 42, nil)
+	for _, op := range []string{
+		fmt.Sprintf(`{"op":"edit","number":%d,"title":"x"}`, sib),
+		fmt.Sprintf(`{"op":"ready","number":%d}`, sib),
+		fmt.Sprintf(`{"op":"comment","number":%d,"body":"x"}`, sib),
+	} {
+		if code, out := r.pr(t, op); code != 403 {
+			t.Fatalf("%s: status %d (%s), want 403", op, code, out)
+		}
+	}
+	if w := f.writeCalls(); len(w) != 0 {
+		t.Fatalf("GitHub was written: %v", w)
 	}
 }

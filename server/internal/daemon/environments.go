@@ -187,10 +187,18 @@ func (s *environmentService) run(ctx context.Context) {
 	if s == nil {
 		return
 	}
+	s.load()
+	s.runLoaded(ctx)
+}
+
+func (s *environmentService) load() {
 	if err := s.manager.Load(); err != nil {
 		s.logger.Warn("environments: load state failed", "error", err)
 	}
 	s.loadReported()
+}
+
+func (s *environmentService) runLoaded(ctx context.Context) {
 	ticker := time.NewTicker(environmentTickInterval)
 	defer ticker.Stop()
 	for tick := 0; ; tick++ {

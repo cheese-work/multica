@@ -167,7 +167,7 @@ func (handler *Handler) actOnIdleFinding(ctx context.Context, settings idleGuard
 		// cannot be admitted.
 		created, err := q.CreateComment(ctx, db.CreateCommentParams{
 			ID: dbid.NewV7(), IssueID: issue.ID, WorkspaceID: issue.WorkspaceID, AuthorType: "system", AuthorID: pgtype.UUID{Valid: true},
-			Content: fmt.Sprintf("Idle started-issue guard: no run, wakeup or sub-issue was left to continue this issue and it had been idle since %s. Moved from %s to %s (%s).",
+			Content: fmt.Sprintf("Idle started-issue guard: no run, wakeup or sub-issue was left to continue this issue and it had been idle since %s. Open sub-issues with no active run, wakeup, pending PR check or open decision under 72 hours old do not count as a continuation. Moved from %s to %s (%s).",
 				idleGuardWhen(receipt.IdleSince), receipt.From, receipt.To, receipt.reason()),
 			Type: "system",
 		})

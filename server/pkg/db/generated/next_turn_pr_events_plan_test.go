@@ -155,6 +155,22 @@ func seedNextTurnPlan(ctx context.Context, t *testing.T, tx pgx.Tx) {
 			t.Fatalf("seed: %v\n%s", err, statement)
 		}
 	}
+	// CHE-12333: earlier tests in this package seed and roll back the same tables
+	// in the shared test database. Rolled-back rows leave dead index entries until
+	// autovacuum runs, so a partial index of live receipts can hold about 1,000
+	// pages for a few hundred live entries (pg_class: relpages 991, reltuples 0 to
+	// 350). The planner prorates the pages it reads by that ratio, costs the
+	// partial index above the full event_id index, and the carried-receipt probe
+	// reads every pr.event receipt (390,000 rows, 313,000 buffers). Whether it did
+	// depended on when autovacuum last ran, so the test failed on slow PR runs and
+	// passed on main, where a failed test reruns once. Rebuild the partial indexes
+	// the query probes, so their size matches their live entries on every run. The
+	// rebuild is transactional: the rollback restores the old indexes.
+	for _, index := range []string{"idx_issue_wakeup_receipt_pr_event_id_task", "issue_wakeup_receipt_pending_idx", "idx_issue_wakeup_receipt_started_legacy_pr"} {
+		if _, err := tx.Exec(ctx, "REINDEX INDEX "+index); err != nil {
+			t.Fatalf("reindex %s: %v", index, err)
+		}
+	}
 	for _, table := range []string{"issue_pr_event", "issue_wakeup", "issue_wakeup_receipt", "github_pull_request", "agent_task_queue", "task_pr_event_capability", "issue"} {
 		if _, err := tx.Exec(ctx, "ANALYZE "+table); err != nil {
 			t.Fatal(err)
