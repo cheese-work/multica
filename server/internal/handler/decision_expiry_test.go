@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/dbid"
 )
@@ -28,8 +29,8 @@ func TestDecisionStaleAskExpiry(test *testing.T) {
 	if count := dbfx.Count(test, `SELECT count(*) FROM decision_answer WHERE decision_request_id = $1`, fixture.decision.ID); count != 0 {
 		test.Fatal("expiry created an answer")
 	}
-	if count := dbfx.Count(test, `SELECT count(*) FROM agent_task_queue WHERE agent_id = $1`, fixture.agentID); count != beforeTasks {
-		test.Fatal("expiry dispatched an execution task")
+	if count := dbfx.Count(test, `SELECT count(*) FROM agent_task_queue WHERE agent_id = $1`, fixture.agentID); count > beforeTasks+1 {
+		test.Fatal("expiry dispatched more than the one owner resume run")
 	}
 	if count := dbfx.Count(test, `SELECT count(*) FROM chat_message WHERE chat_session_id = $1`, fixture.sessionID); count != beforeMessages {
 		test.Fatal("expiry added an individual DM instead of one inbox digest")
@@ -342,5 +343,76 @@ func TestDecisionStaleAskExpiryEligibility(test *testing.T) {
 				test.Fatalf("expired=%v, want %v", count == 1, wantExpired)
 			}
 		})
+	}
+}
+
+// CHE-12195: an expired card is not an answer, but the owner is woken with the
+// timeout disposition instead of staying parked on it.
+func TestDecisionExpiryWakesOwnerWithDisposition(test *testing.T) {
+	for _, tc := range []struct {
+		name, class, askJSON, want string
+	}{
+		{"reversible default", "reversible", `{"default_if_no_reply":"Keep the current branch and continue."}`, "default applied. Keep the current branch and continue."},
+		{"reversible without default", "reversible", `{}`, "safe hold. The ask stated no default"},
+		{"CHE-584 class", "spend", `{"default_if_no_reply":"Buy it anyway."}`, "safe hold. This is a spend ask"},
+	} {
+		test.Run(tc.name, func(test *testing.T) {
+			resetDecisionLease(test)
+			fixture := newAskedRecordFixture(test)
+			dbfx.Exec(test, `UPDATE decision_request SET created_at = clock_timestamp() - interval '168 hours', escalation_class = $2, ask_json = $3::jsonb WHERE id = $1`, fixture.decision.ID, tc.class, tc.askJSON)
+			beforeTasks := dbfx.Count(test, `SELECT count(*) FROM agent_task_queue WHERE agent_id = $1 AND issue_id = $2`, fixture.agentID, fixture.issueID)
+			for attempt := 0; attempt < 2; attempt++ {
+				dbfx.Exec(test, `DELETE FROM decision_worker_lease`)
+				_, runner := newDecisionRunnerFixture(test)
+				decisionPass(test, runner)
+			}
+			if count := dbfx.Count(test, `SELECT count(*) FROM decision_answer WHERE decision_request_id = $1`, fixture.decision.ID); count != 0 {
+				test.Fatal("expiry created an answer")
+			}
+			if count := dbfx.Count(test, `SELECT count(*) FROM decision_wake_event WHERE request_id = $1 AND type = 'expired'`, fixture.decision.ID); count != 1 {
+				test.Fatalf("expired wake events = %d, want 1 across worker passes", count)
+			}
+			receipt := receiptIDFor(test, fixture.decision.ID, fixture.agentID)
+			if got := receiptStateOf(test, receipt); got.Status != "delivered" {
+				test.Fatalf("owner receipt = %+v, want delivered", got)
+			}
+			if count := dbfx.Count(test, `SELECT count(*) FROM agent_task_queue WHERE agent_id = $1 AND issue_id = $2`, fixture.agentID, fixture.issueID); count != beforeTasks+1 {
+				test.Fatalf("owner tasks = %d, want %d: expiry must resume the owner exactly once", count, beforeTasks+1)
+			}
+			if count := dbfx.Count(test, `SELECT count(*) FROM comment WHERE decision_request_id = $1 AND decision_comment_kind = 'cancel' AND content LIKE '%Timeout disposition: ' || $2 || '%'`, fixture.decision.ID, tc.want); count != 1 {
+				test.Fatalf("cancel comment lacks disposition %q", tc.want)
+			}
+		})
+	}
+}
+
+// An expired card on a paused project stays expired: no wake event and no owner run.
+func TestDecisionExpiryOnPausedProjectDoesNotWakeOwner(test *testing.T) {
+	resetDecisionLease(test)
+	fixture := newAskedRecordFixture(test)
+	projectID := dbfx.Insert(test, "project", testutil.Cols{"workspace_id": testWorkspaceID, "title": "Paused expiry", "status": "paused"})
+	test.Cleanup(func() {
+		dbfx.Exec(test, `UPDATE issue SET project_id = NULL WHERE id = $1`, fixture.issueID)
+		dbfx.Exec(test, `DELETE FROM project WHERE id = $1`, projectID)
+	})
+	dbfx.Exec(test, `UPDATE issue SET project_id = $1 WHERE id = $2`, projectID, fixture.issueID)
+	dbfx.Exec(test, `UPDATE decision_request SET created_at = clock_timestamp() - interval '168 hours' WHERE id = $1`, fixture.decision.ID)
+	beforeTasks := dbfx.Count(test, `SELECT count(*) FROM agent_task_queue WHERE agent_id = $1 AND issue_id = $2`, fixture.agentID, fixture.issueID)
+	for attempt := 0; attempt < 2; attempt++ {
+		dbfx.Exec(test, `DELETE FROM decision_worker_lease`)
+		_, runner := newDecisionRunnerFixture(test)
+		decisionPass(test, runner)
+	}
+	if dbfx.Count(test, `SELECT count(*) FROM decision_request WHERE id = $1 AND status = 'cancelled' AND cancel_reason = 'expired'`, fixture.decision.ID) != 1 {
+		test.Fatal("card did not expire")
+	}
+	if dbfx.Count(test, `SELECT count(*) FROM decision_wake_event WHERE request_id = $1`, fixture.decision.ID) != 0 {
+		test.Fatal("expiry on a paused project recorded a wake")
+	}
+	if got := dbfx.Count(test, `SELECT count(*) FROM agent_task_queue WHERE agent_id = $1 AND issue_id = $2`, fixture.agentID, fixture.issueID); got != beforeTasks {
+		test.Fatalf("owner tasks = %d, want %d: a paused project must not resume the owner", got, beforeTasks)
+	}
+	if dbfx.Count(test, `SELECT count(*) FROM decision_request WHERE issue_id = $1 AND status = 'open'`, fixture.issueID) != 0 {
+		test.Fatal("an expired card was reopened")
 	}
 }

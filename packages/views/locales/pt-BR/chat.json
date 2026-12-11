@@ -62,6 +62,15 @@
       "paused_parked": "Paused / Parked",
       "all": "All"
     },
+    "source": {
+      "label": "Origem da decisão",
+      "human": "Humano / CHE-584",
+      "leader": "Delegado ao líder",
+      "empty": "Nenhum pedido delegado ao líder.",
+      "handled_by": "Tratado por {{name}}",
+      "chip_delegated": "Delegado ao líder: {{count}}",
+      "load_more": "Carregar mais"
+    },
     "archive": {
       "button": "Archive stale cards",
       "title": "Archive stale cards?",
@@ -480,6 +489,12 @@
       "label": "Preset",
       "inherit": "Inherit",
       "base": "Base"
+    },
+    "runtime": {
+      "label": "Runtime",
+      "override": "substituído",
+      "offline": "offline",
+      "reset": "Redefinir para o padrão"
     }
   },
   "annotations": {

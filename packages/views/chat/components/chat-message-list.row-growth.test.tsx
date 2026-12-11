@@ -104,7 +104,17 @@ function setup() {
   const root = view.container.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
   const heights = IDS.map(() => ROW);
   root.getBoundingClientRect = () => ({ top: VIEWPORT_TOP }) as DOMRect;
-  Object.defineProperty(root, "scrollTop", { value: START, writable: true });
+  // Every write to scrollTop is a correction (or the reader); `writes` counts them.
+  let scrollTop = START;
+  const writes: number[] = [];
+  Object.defineProperty(root, "scrollTop", {
+    configurable: true,
+    get: () => scrollTop,
+    set: (v: number) => {
+      scrollTop = v;
+      writes.push(v);
+    },
+  });
   const rows = IDS.map((id) => observed.find((el) => el.getAttribute("data-message-id") === id)!);
   const rowTop = (i: number) =>
     VIEWPORT_TOP - root.scrollTop + heights.slice(0, i).reduce((a, b) => a + b, 0);
@@ -168,8 +178,12 @@ function setup() {
   });
   // Distance of m3, the row at the viewport top, from the viewport top.
   const readingOffset = () => rowTop(2) - VIEWPORT_TOP;
-  return { root, grow, growAbove, growText, markerOffset, readingOffset };
+  return { root, grow, growAbove, growText, markerOffset, readingOffset, writes };
 }
+
+// jsdom has no TouchEvent: a plain event carrying the lists the handlers read.
+const touch = (type: string, touches: { identifier: number; clientY: number }[]) =>
+  Object.assign(new Event(type), { touches, changedTouches: touches });
 
 describe("ChatMessageList holds the reading point as rows resize", () => {
   it("moves back for a row wholly above the viewport that grows", () => {
@@ -234,6 +248,39 @@ describe("ChatMessageList holds the reading point as rows resize", () => {
     grow([0, 80]);
     expect(root.scrollTop).toBe(480); // m5's offset held, m3 is not chased
     expect(readingOffset()).toBe(-200); // m3 only moved with the growth
+  });
+
+  // CHE-11028: Virtuoso re-measuring against our own write made the correction
+  // flip sign every frame on iPhone Safari — the list shook around one offset.
+  it("stops chasing a row that Virtuoso keeps resizing against the correction", () => {
+    const { grow, writes } = setup();
+    for (let i = 0; i < 8; i++) {
+      grow([0, i % 2 ? -80 : 80]);
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+    }
+    expect(writes.length).toBeLessThanOrEqual(2);
+  });
+
+  it("does not write scrollTop under the reader's finger or the momentum after it", () => {
+    const { root, grow, writes } = setup();
+    act(() => {
+      root.dispatchEvent(touch("touchstart", [{ identifier: 1, clientY: 300 }]));
+    });
+    grow([0, 80]);
+    expect(writes).toEqual([]);
+    act(() => {
+      root.dispatchEvent(touch("touchend", []));
+      vi.advanceTimersByTime(100);
+    });
+    grow([0, 40]); // momentum may still be running
+    expect(writes).toEqual([]);
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    grow([0, 30]); // settled: the hold works again from the position the reader reached
+    expect(writes).toEqual([START + 30]);
   });
 
   it("does not move a list that is following the live end", () => {

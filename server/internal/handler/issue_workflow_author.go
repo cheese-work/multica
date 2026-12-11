@@ -66,12 +66,15 @@ func (s workflowSubject) projectOr(project db.Project) pgtype.UUID {
 // error, so the write fails instead of leaving the issue unassigned; a missing
 // row or table entry is not.
 func authorHumans(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID, subject workflowSubject) (issueworkflow.Humans, error) {
+	// The Router never implements (CHE-12075): a sticky or live-executor Router
+	// falls through to capability routing.
+	isRouter := routerAgentSet(ctx, q, workspaceID)
 	if subject.ID.Valid {
 		sticky, err := issueworkflow.StickyStepAssignee(ctx, q, workspaceID, subject.ID, issueworkflow.AuthorStepKey)
 		if err != nil {
 			return issueworkflow.Humans{}, err
 		}
-		if sticky != nil {
+		if sticky != nil && !(sticky.Type == issueworkflow.HandlerAgent && isRouter(sticky.ID)) {
 			return issueworkflow.Humans{AuthorType: sticky.Type, AuthorID: sticky.ID}, nil
 		}
 	}
@@ -80,7 +83,7 @@ func authorHumans(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID, s
 		if err != nil {
 			return issueworkflow.Humans{}, err
 		}
-		if executor.Valid {
+		if executor.Valid && !isRouter(executor) {
 			return issueworkflow.Humans{AuthorType: issueworkflow.HandlerAgent, AuthorID: executor}, nil
 		}
 	}

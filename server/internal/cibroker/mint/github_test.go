@@ -325,7 +325,11 @@ func TestGitHubMintCapturesRepoFullNameAndClassifiesBoundedErrors(t *testing.T) 
 		}
 		var bodyToSend string
 		var statusToSend int
+		var headerToSend map[string]string
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			for k, v := range headerToSend {
+				w.Header().Set(k, v)
+			}
 			w.WriteHeader(statusToSend)
 			_, _ = io.WriteString(w, bodyToSend)
 		}))
@@ -345,12 +349,24 @@ func TestGitHubMintCapturesRepoFullNameAndClassifiesBoundedErrors(t *testing.T) 
 			status     int
 			body       string
 			wantReason string
+			header     map[string]string
+			wantMsg    string
+			wantReset  time.Time
 		}{
 			{
 				name:       "403 installation rate limit",
+				header:     map[string]string{"X-RateLimit-Reset": "1796931411"},
+				wantMsg:    "",
+				wantReset:  time.Unix(1796931411, 0).UTC(),
 				status:     http.StatusForbidden,
 				body:       `{"message":"API rate limit exceeded for installation ID 990002. ghs_SECRET","documentation_url":"https://docs.github.com"}`,
 				wantReason: "rate_limit",
+			},
+			{
+				name:    "403 permission message is kept and redacted",
+				status:  http.StatusForbidden,
+				body:    `{"message":"Resource not accessible by integration ghs_SECRET"}`,
+				wantMsg: "Resource not accessible by integration [redacted]",
 			},
 			{
 				name:       "422 permissions field",
@@ -369,6 +385,7 @@ func TestGitHubMintCapturesRepoFullNameAndClassifiesBoundedErrors(t *testing.T) 
 			t.Run(tc.name, func(t *testing.T) {
 				statusToSend = tc.status
 				bodyToSend = tc.body
+				headerToSend = tc.header
 				_, err := m.Mint(context.Background(), 555123, Permissions{"contents": "read"})
 				if err == nil {
 					t.Fatal("want error")
@@ -382,6 +399,9 @@ func TestGitHubMintCapturesRepoFullNameAndClassifiesBoundedErrors(t *testing.T) 
 				}
 				if up.Reason != tc.wantReason {
 					t.Fatalf("UpstreamError.Reason = %q, want %q", up.Reason, tc.wantReason)
+				}
+				if up.Message != tc.wantMsg || !up.Reset.Equal(tc.wantReset) {
+					t.Fatalf("UpstreamError message/reset = %q / %v, want %q / %v", up.Message, up.Reset, tc.wantMsg, tc.wantReset)
 				}
 			})
 		}

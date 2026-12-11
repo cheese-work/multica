@@ -492,6 +492,30 @@ export function useSetChatSessionPinned() {
 }
 
 /**
+ * Switches a chat's runtime override (`null` resets to the agent's runtime).
+ * The server answers with the hydrated session, so the cache takes it as is;
+ * the divider note arrives over the chat message event.
+ */
+export function useSetChatSessionRuntime() {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceId();
+
+  return useMutation({
+    mutationFn: (data: { sessionId: string; runtimeId: string | null }) =>
+      api.setChatSessionRuntime(data.sessionId, data.runtimeId),
+    onSuccess: (session) => {
+      qc.setQueryData(chatKeys.session(wsId, session.id), session);
+      qc.setQueryData<ChatSession[]>(chatKeys.sessions(wsId), (old) =>
+        old?.map((s) => (s.id === session.id ? { ...s, ...session } : s)),
+      );
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: chatKeys.sessions(wsId) });
+    },
+  });
+}
+
+/**
  * Archives or unarchives a chat session. Optimistically flips `status` in the
  * cached list so the row moves between the active list and the "Archived" view
  * instantly (both filter on status locally); rolls back on error. Bumps

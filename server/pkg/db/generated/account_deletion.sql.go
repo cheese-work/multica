@@ -440,7 +440,7 @@ func (q *Queries) GetAccountDeletionPendingObjects(ctx context.Context, id pgtyp
 }
 
 const listAccountDeletionChatSessions = `-- name: ListAccountDeletionChatSessions :many
-SELECT id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified FROM chat_session
+SELECT id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, continued_from_session_id, continued_into_session_id, channel_origin_at, forked_from_session_id, fork_idempotency_key, fork_last_message_id, fork_message_count, fork_source_message_id, title_manually_set, compaction_epoch, preset_name, decision_topic_id, segment_floor_at, segment_floor_id, chain_root_session_id, taint_ids, taint_verified, runtime_override_id FROM chat_session
 WHERE creator_id = $1
 ORDER BY created_at ASC, id ASC
 `
@@ -490,6 +490,7 @@ func (q *Queries) ListAccountDeletionChatSessions(ctx context.Context, creatorID
 			&i.ChainRootSessionID,
 			&i.TaintIds,
 			&i.TaintVerified,
+			&i.RuntimeOverrideID,
 		); err != nil {
 			return nil, err
 		}

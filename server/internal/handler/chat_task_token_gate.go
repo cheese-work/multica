@@ -84,6 +84,7 @@ var chatRouteClasses = map[string]chatRouteClass{
 	"DELETE /api/chat/sessions/{sessionId}/":                               chatRouteWrite,
 	"PATCH /api/chat/sessions/{sessionId}/pin":                             chatRouteWrite,
 	"PATCH /api/chat/sessions/{sessionId}/archive":                         chatRouteWrite,
+	"PATCH /api/chat/sessions/{sessionId}/runtime":                         chatRouteDeny,
 	"DELETE /api/chat/sessions/{sessionId}/wakeups/{wakeupId}":             chatRouteDeny,
 	"POST /api/chat/sessions/{sessionId}/messages":                         chatRouteWrite,
 	"POST /api/chat/sessions/{sessionId}/continue":                         chatRouteWrite,

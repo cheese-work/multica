@@ -57,6 +57,7 @@ func TestWorkspaceKeyedNoFKTablesHaveExplicitTeardown(t *testing.T) {
 		"issue_handoff_dispatch", "issue_step_assignee", "issue_step_watchdog_action",
 		"merge_receipt_fact", "merge_veto", "merge_veto_deadline", "decision_backing_lane", "guard_decision",
 		"weekly_run_guard_allowance", "weekly_run_guard_refusal",
+		"github_rate_limit_resume",
 	} {
 		if workspaceDeletionManifest[table] != workspaceDelete {
 			t.Errorf("%s must be classified workspaceDelete", table)
@@ -81,6 +82,7 @@ const (
 // teardown. Adding a table requires an explicit ownership decision here; the
 // handler deletion graph must then implement that decision before CI passes.
 var workspaceDeletionManifest = map[string]workspaceDeleteAction{
+	"github_rate_limit_resume":           workspaceDelete,
 	"cloud_agent_connection":             workspaceDelete,
 	"merge_queue_intake":                 workspaceDelete,
 	"merge_queue_epoch":                  workspaceDelete,
@@ -159,6 +161,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"decision_answer":                    workspaceDeleteWorker,
 	"decision_bound_write":               workspaceDeleteWorker,
 	"decision_class_change":              workspaceDeleteWorker,
+	"decision_delegation":                workspaceDelete,
 	"decision_expiry_digest":             workspaceDelete,
 	"decision_expiry_digest_request":     workspaceDeleteWorker,
 	"decision_intent":                    workspaceDeleteWorker,
@@ -242,6 +245,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"issue_description_collab_state":     workspaceDelete,
 	"issue_description_collab_revision":  workspaceDelete, // no FK; removed by workspace_id in DeleteWorkspaceIssueRoots.
 	"issue_label":                        workspaceDelete,
+	"issue_notify_cursor":                workspaceDelete,
 	"issue_property":                     workspaceDelete,
 	"issue_pr_automation":                workspaceDelete,
 	"issue_pull_request":                 workspaceDelete,

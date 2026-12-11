@@ -205,6 +205,14 @@ multica github kill-switch off --scope owner/repo      # resume it
 multica github intake list --since <RFC3339> [--limit 50]  # read-only webhook deliveries; no payload or signature
 ```
 
+## GitHub App quota
+
+```bash
+multica github rate-limit [--output json]   # remaining/limit, reset, THROTTLED state, per-caller request counts
+```
+
+Read this instead of `gh api rate_limit`. `THROTTLED` means `remaining` is below the write-headroom floor: the server has stopped its background reads so `pr create`, `pr edit` and `push` keep quota. Back off your own reads until `RESETS`.
+
 - `--scope` is `*` (org-wide, the default), an owner, or `owner/repo`.
 - `on` and `off` change dispatch for the whole scope. Run them only when a
   person asked for it.

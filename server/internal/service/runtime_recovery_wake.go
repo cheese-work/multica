@@ -149,13 +149,19 @@ func (s *TaskService) recordRuntimeRecoveryWake(ctx context.Context, issue db.Is
 	if refusal != "" {
 		d["outcome"], d["reason"] = "skipped", refusal
 	}
+	s.recordSystemWakeActivity(ctx, issue, ActivityRuntimeRecoveryWake, d)
+}
+
+// recordSystemWakeActivity writes a system timeline entry for a wake and
+// publishes it live.
+func (s *TaskService) recordSystemWakeActivity(ctx context.Context, issue db.Issue, action string, d map[string]any) {
 	details, _ := json.Marshal(d)
 	row, err := s.Queries.CreateActivity(ctx, db.CreateActivityParams{
 		ID: dbid.NewV7(), WorkspaceID: issue.WorkspaceID, IssueID: issue.ID,
-		ActorType: pgtype.Text{String: "system", Valid: true}, Action: ActivityRuntimeRecoveryWake, Details: details,
+		ActorType: pgtype.Text{String: "system", Valid: true}, Action: action, Details: details,
 	})
 	if err != nil {
-		slog.Warn("runtime recovery wake timeline entry failed", "issue_id", util.UUIDToString(issue.ID), "error", err)
+		slog.Warn("system wake timeline entry failed", "action", action, "issue_id", util.UUIDToString(issue.ID), "error", err)
 		return
 	}
 	if s.Bus != nil {
