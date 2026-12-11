@@ -120,6 +120,12 @@
     "entry_only": true
   },
   {
+    "expr": "pr.none_draft",
+    "valid": true,
+    "needs_timeout": true,
+    "entry_only": true
+  },
+  {
     "expr": "adoption_linked",
     "valid": true,
     "needs_timeout": false,

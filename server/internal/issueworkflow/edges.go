@@ -33,6 +33,7 @@ const (
 	GuardPRReviewChanges  = "pr.review_changes_requested"
 	GuardPRReviewApproved = "pr.review_approved"
 	GuardPRNoneOpen       = "pr.none_open"
+	GuardPRNoneDraft      = "pr.none_draft"
 	GuardChildrenDone     = "children_done"
 	GuardIssueStatus      = "issue_status"
 	GuardWebhook          = "webhook"
@@ -71,7 +72,7 @@ type Guard struct {
 
 var guardArity = map[string]int{
 	GuardAgentDone: 0, GuardAgentVerdict: 1, GuardPRChecksGreen: 0, GuardPRChecksRed: 0, GuardPRChecksInfraRed: 0, GuardPRChecksFlaky: 0, GuardPRReady: 0,
-	GuardPRMerged: 0, GuardPRClosedUnmerged: 0, GuardPRReviewChanges: 0, GuardPRReviewApproved: 0, GuardPRNoneOpen: 0, GuardChildrenDone: 0, GuardIssueStatus: 2,
+	GuardPRMerged: 0, GuardPRClosedUnmerged: 0, GuardPRReviewChanges: 0, GuardPRReviewApproved: 0, GuardPRNoneOpen: 0, GuardPRNoneDraft: 0, GuardChildrenDone: 0, GuardIssueStatus: 2,
 	GuardWebhook: 1, GuardAdoptionLinked: 0, GuardUpstreamChecked: 0,
 	GuardIntakeSimple: 0, GuardQAProof: 0, GuardRootIssue: 0, GuardHumanDone: 0, GuardPRAllMerged: 0, GuardPlugin: 2,
 }
@@ -185,7 +186,7 @@ func validateEdges(s Step, def Definition) error {
 		if err != nil {
 			return invalid("%v", err)
 		}
-		if g.Kind == GuardAdoptionLinked || g.Kind == GuardUpstreamChecked || g.Kind == GuardIntakeSimple || g.Kind == GuardQAProof || g.Kind == GuardPRNoneOpen || g.Kind == GuardRootIssue || g.Kind == GuardPlugin {
+		if g.Kind == GuardAdoptionLinked || g.Kind == GuardUpstreamChecked || g.Kind == GuardIntakeSimple || g.Kind == GuardQAProof || g.Kind == GuardPRNoneOpen || g.Kind == GuardPRNoneDraft || g.Kind == GuardRootIssue || g.Kind == GuardPlugin {
 			return invalid("%s is an entry gate, not an edge guard", g.Kind)
 		}
 		if g.Kind == GuardPRChecksGreen && !CanAdvanceOnCIGreen(s.StatusKey) {
@@ -305,6 +306,8 @@ func (f Facts) holds(g Guard) bool {
 		return f.anyPR(func(p PRFact) bool { return p.State == "open" })
 	case GuardPRNoneOpen:
 		return !f.anyPR(PRFact.open)
+	case GuardPRNoneDraft:
+		return !f.anyPR(func(p PRFact) bool { return p.State == "draft" })
 	case GuardPRMerged:
 		return f.anyPR(func(p PRFact) bool { return p.State == "merged" }) && !f.anyPR(PRFact.open)
 	case GuardPRClosedUnmerged:

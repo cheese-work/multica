@@ -272,3 +272,37 @@ func TestEvaluateEntryPluginGateFollowsTheVerdict(t *testing.T) {
 		t.Fatalf("missing verdict must fail the gate and not be overridable: %+v", got)
 	}
 }
+
+// pr.none_draft (CHE-12409): an issue enters a step only while no linked PR is
+// a draft. An issue with no PR, or only open, merged or closed PRs, passes.
+func TestEvaluateEntryNoneDraft(t *testing.T) {
+	draft := PRFact{State: "draft", Ref: "tevo-studio/tevo_iap#102"}
+	rows := []struct {
+		name    string
+		prs     []PRFact
+		refused bool
+	}{
+		{"no PR", nil, false},
+		{"open", []PRFact{{State: "open"}}, false},
+		{"merged and closed", []PRFact{{State: "merged"}, {State: "closed"}}, false},
+		{"draft", []PRFact{draft}, true},
+		{"draft beside ready", []PRFact{{State: "open"}, draft}, true},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			got := EvaluateEntry(gates(EntryModeBlock, "pr.none_draft"), Facts{PRs: row.prs})
+			if !row.refused {
+				if len(got) != 0 {
+					t.Fatalf("failed %v, want none", guardNames(got))
+				}
+				return
+			}
+			if len(got) != 1 || got[0].Guard != "pr.none_draft" {
+				t.Fatalf("failed %v, want [pr.none_draft]", guardNames(got))
+			}
+			if !strings.Contains(got[0].Fact, "tevo-studio/tevo_iap#102") || !strings.Contains(got[0].Fact, "draft") || got[0].Fix == "" {
+				t.Fatalf("refusal must name the draft PR and carry a fix: %+v", got[0])
+			}
+		})
+	}
+}
