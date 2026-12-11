@@ -1213,11 +1213,6 @@ WHERE id = sqlc.arg(id)
   AND role = 'user'
   AND channel_ingested;
 
--- name: LinkChatMessageToTask :exec
-UPDATE chat_message
-SET task_id = $2
-WHERE id = $1 AND role = 'user';
-
 -- name: LinkUnownedChannelChatMessagesToTask :exec
 -- Seals the trailing channel-message batch to its task. The task row and these
 -- links are committed together, so an older in-flight task cannot absorb a
@@ -1791,6 +1786,10 @@ WHERE chat_session_id = $1 AND client_message_id = $2;
 SELECT * FROM chat_message
 WHERE id = $1;
 
+-- name: DeleteInterimChatMessage :exec
+DELETE FROM chat_message
+WHERE id = $1 AND chat_session_id = $2 AND role = 'assistant' AND task_id IS NULL;
+
 -- name: CreateChatTask :one
 -- Fenced against workspace teardown: lock_task_owner_rows (migration 284)
 -- locks the owners' workspace rows in the writer's own transaction and returns
@@ -1988,11 +1987,18 @@ WHERE session_id NOT IN (SELECT session_id FROM retired_sessions)
     status IN ('completed', 'cancelled')
     OR (
       status = 'failed'
-      AND COALESCE(failure_reason, '') NOT IN ('iteration_limit', 'agent_fallback_message', 'api_invalid_request', 'codex_semantic_inactivity', 'agent_error.context_overflow', 'codex_resume_oversized', 'opencode_clock_skew')
-      AND NOT (COALESCE(error, '') ILIKE '%400%' AND COALESCE(error, '') ILIKE '%invalid_request_error%')
+      AND COALESCE(failure_reason, '') NOT IN ('iteration_limit', 'agent_fallback_message', 'codex_semantic_inactivity', 'agent_error.context_overflow', 'codex_resume_oversized', 'opencode_clock_skew', 'idle_watchdog')
+      -- Older daemons also labeled an explicit provider filter api_invalid_request.
+      -- Only override the generic 400 guard; independent history failures still apply.
+      AND CASE WHEN error ILIKE '%400%' AND error ILIKE '%invalid_request_error%'
+               THEN error ~* $filter$(?:^|[^a-z0-9_])(?:finish_reason|reason|code)["']?\s*[:=]\s*(?:"content_filter"|'content_filter'|content_filter(?:$|[\s"')},;\]]))$filter$
+                    AND NOT starts_with(lower(error), 'claude ended the turn with stop_reason=refusal')
+               ELSE COALESCE(failure_reason, '') <> 'api_invalid_request'
+          END
       AND NOT (COALESCE(error, '') ILIKE '%response protection is unavailable%')
       AND NOT (COALESCE(error, '') ILIKE '%agent executor error%' AND COALESCE(error, '') ILIKE '%requested entity was not found%')
       AND NOT (COALESCE(error, '') ILIKE '%improperly formatted function call%')
+      AND NOT (error ILIKE '%image dimensions exceed max allowed size%' AND error ILIKE '%image.source.base64.data%')
       -- Mirrors the GetLastTaskSession auth-resolution guard: a provider that
       -- cannot resolve its auth method fails deterministically on resume, and
       -- the classification is agent_error.unknown (resume-safe), so only this
@@ -2660,17 +2666,25 @@ WHERE chat_session_id = ANY($1::uuid[])
   AND status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred');
 
 -- name: ListLatestRunContextForChatSessions :many
--- CHE-1808: the context meter reads the LATEST completed run of each DM. A run
--- that reported nothing stays in the result with NULL columns, so the meter
+-- CHE-1808 / CHE-12146: the context meter reads the LATEST completed run of each DM.
+-- A run that reported nothing stays in the result with NULL columns, so the meter
 -- hides instead of showing an older run's stale numbers. Runs of an earlier
 -- compaction epoch do not count: the meter hides until the first post-compact run.
-SELECT DISTINCT ON (t.chat_session_id) t.chat_session_id, t.context_tokens, t.context_window
-FROM agent_task_queue t
-JOIN chat_session cs ON cs.id = t.chat_session_id
-WHERE t.chat_session_id = ANY($1::uuid[])
-  AND t.status = 'completed'
-  AND COALESCE(t.chat_compaction_epoch, 0) = cs.compaction_epoch
-ORDER BY t.chat_session_id, t.completed_at DESC, t.id DESC;
+-- LATERAL LIMIT 1 probes idx_agent_task_queue_chat_completed_epoch_latest once per
+-- requested session instead of scanning all historical rows across epochs.
+SELECT latest.chat_session_id, latest.context_tokens, latest.context_window
+FROM chat_session cs
+CROSS JOIN LATERAL (
+    SELECT t.chat_session_id, t.context_tokens, t.context_window
+    FROM agent_task_queue t
+    WHERE t.chat_session_id = cs.id
+      AND t.status = 'completed'
+      AND COALESCE(t.chat_compaction_epoch, 0) = cs.compaction_epoch
+    ORDER BY t.completed_at DESC, t.id DESC
+    LIMIT 1
+) latest
+WHERE cs.id = ANY($1::uuid[])
+ORDER BY cs.id;
 
 -- name: CancelCompactionTasksByWorkspace :many
 -- CHE-2908 (SEC-1 rule 4): a compact chain change cancels every live compaction

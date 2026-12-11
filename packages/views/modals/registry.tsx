@@ -2,6 +2,9 @@
 
 import { lazy, Suspense, useState, type ReactNode } from "react";
 import { useModalStore } from "@multica/core/modals";
+const KeyboardShortcutsModal = lazy(() =>
+  import("./keyboard-shortcuts").then((m) => ({ default: m.KeyboardShortcutsModal })),
+);
 import { getProjectFoldersExtension } from "../extensions";
 import { LimitRecoveryDialog } from "./limit-recovery-dialog";
 
@@ -169,6 +172,16 @@ export function ModalRegistry() {
             onClose={close}
             onOpenChangeComplete={handleOpenChangeComplete}
             data={currentData}
+          />
+        );
+        break;
+      case "keyboard-shortcuts":
+        activeModal = (
+          <KeyboardShortcutsModal
+            key={sessionKey}
+            open={isOpen}
+            onClose={close}
+            onOpenChangeComplete={handleOpenChangeComplete}
           />
         );
         break;

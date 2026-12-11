@@ -29,9 +29,9 @@ const (
 // Limits maps a stage to N, the PRs it admits per slot owner.
 type Limits map[Stage]int
 
-// DefaultLimits is N = 2 per reviewer agent, 1 per device lane, 1 per browser lane.
+// DefaultLimits is N = 4 per reviewer agent, 1 per device lane, 1 per browser lane.
 func DefaultLimits() Limits {
-	return Limits{StageReview: 2, StageDevice: 1, StageBrowser: 1}
+	return Limits{StageReview: 4, StageDevice: 1, StageBrowser: 1}
 }
 
 // For returns the stage's N, or the default when it is not set to at least 1.

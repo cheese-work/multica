@@ -88,6 +88,8 @@ func (h *Handler) writeScopeTargets(w http.ResponseWriter, r *http.Request) (ref
 	switch {
 	case len(rest) == 0 || (rest[0] == "quick-create" && r.Method == http.MethodPost):
 		return bodyParentRefs(r, false)
+	case len(rest) == 1 && rest[0] == "timeline" && r.Method == http.MethodPost:
+		return nil, false
 	case slices.Contains(writeScopeReadOnlyPOSTs, rest[0]) && r.Method == http.MethodPost:
 		return nil, false
 	case rest[0] == "batch-update" || rest[0] == "batch-delete":

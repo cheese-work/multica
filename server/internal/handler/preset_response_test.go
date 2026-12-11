@@ -33,7 +33,7 @@ func TestTaskResponsePresetRun(t *testing.T) {
 	row := db.AgentTaskQueue{
 		PresetName:           text("fast"),
 		PresetSource:         text("dm"),
-		PresetSkips:          []byte(`[{"level":"issue_label","name":"old","reason":"lab_lock"}]`),
+		PresetSkips:          []byte(`[{"level":"issue_label","name":"old","reason":"lab"}]`),
 		ClaimedModel:         text("gpt-6.1-sol"),
 		ClaimedThinkingLevel: text("high"),
 		ClaimedServiceTier:   text(""),
@@ -52,7 +52,7 @@ func TestTaskResponsePresetRun(t *testing.T) {
 	if run.Claimed.ServiceTier == nil || *run.Claimed.ServiceTier != "" {
 		t.Fatalf("claimed service_tier = %v, want empty string", run.Claimed.ServiceTier)
 	}
-	if len(run.Skips) != 1 || run.Skips[0].Reason != "lab_lock" {
+	if len(run.Skips) != 1 || run.Skips[0].Reason != "lab" {
 		t.Fatalf("skips = %+v", run.Skips)
 	}
 

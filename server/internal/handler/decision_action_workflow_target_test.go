@@ -216,7 +216,9 @@ func TestApproveRequiresPreviewDigest(test *testing.T) {
 	}
 	for name, digest := range map[string]string{"absent": "", "wrong": strings.Repeat("0", 64)} {
 		claim := action.claim(test, map[string]string{})
-		if digest != "" {
+		if digest == "" {
+			delete(claim, "preview_sha256")
+		} else {
 			claim["preview_sha256"] = digest
 		}
 		body := action.approve(test, withVerifier(acceptingVerifier), claim, http.StatusConflict)

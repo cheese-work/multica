@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -61,6 +62,25 @@ func TestCardAnswerDeadCasesAreTypedRefusals(test *testing.T) {
 				test.Fatalf("a refused answer left rows: %d -> %d", answersBefore, after)
 			}
 		})
+	}
+}
+
+func TestAnswerSupersededCardReturnsConflict(test *testing.T) {
+	fixture := newCardFixture(test)
+	byID, answerID := seedAnsweredParentDecision(test, testWorkspaceID, fixture.issueID, fixture.agentID, fixture.humanID, "product_direction", &fixture.humanID, false)
+	dbfx.Exec(test, `UPDATE decision_request SET status = 'superseded', superseded_by_decision_id = $2, superseded_by_answer_id = $3, superseded_at = clock_timestamp() WHERE id = $1`, fixture.decision.ID, byID, answerID)
+
+	request := newRequest(http.MethodPost, "/api/decision-requests/"+uuidToString(fixture.decision.ID)+"/answer", map[string]any{"option": "Option A"})
+	request = withURLParam(request, "id", uuidToString(fixture.decision.ID))
+	request.Header.Set("X-Actor-Source", "interactive_jwt")
+	request.Header.Set("X-User-ID", fixture.humanID)
+	response := httptest.NewRecorder()
+	testHandler.AnswerDecisionRequest(response, request)
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "superseded_answer:") {
+		test.Fatalf("answer response = %d %s, want 409 superseded_answer", response.Code, response.Body.String())
+	}
+	if count := dbfx.Count(test, `SELECT count(*) FROM decision_answer WHERE decision_request_id = $1`, fixture.decision.ID); count != 0 {
+		test.Fatalf("superseded card received %d answers", count)
 	}
 }
 

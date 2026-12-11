@@ -28,15 +28,22 @@ case "${1:-}" in
     fi
     printf '%s\n' \
       github.com/multica-ai/multica/server \
+      github.com/multica-ai/multica/server/cmd/migrate \
       github.com/multica-ai/multica/server/internal/daemon \
       github.com/multica-ai/multica/server/internal/handler \
       github.com/multica-ai/multica/server/pkg/agent \
       github.com/multica-ai/multica/server/pkg/agent/internal/testutil
     # CHE-4268: a partition run must also see internal/service, set apart from the rest.
     [ -z "${MULTICA_TEST_GO_WITH_SERVICE:-}" ] || echo github.com/multica-ai/multica/server/internal/service
+    [ -z "${MULTICA_TEST_GO_WITH_SERVICE:-}" ] || echo github.com/multica-ai/multica/server/internal/ciwatch
     ;;
   test)
     printf '%s\n' "$*" >>"$MULTICA_TEST_GO_CALLS"
+    for argument in "$@"; do
+      if [ "$argument" = "${MULTICA_TEST_GO_FAIL_PACKAGE:-}" ]; then
+        exit 23
+      fi
+    done
     ;;
   *)
     echo "unexpected go command: $*" >&2
@@ -47,6 +54,7 @@ FAKE
 chmod 755 "$BIN_DIR/go"
 
 regular_call='test -race -p 1 github.com/multica-ai/multica/server github.com/multica-ai/multica/server/internal/daemon github.com/multica-ai/multica/server/internal/handler'
+migration_call='test -race -parallel 2 ./cmd/migrate'
 agent_call='test -race -p 2 -parallel 2 ./pkg/agent/...'
 
 # $1: case label; $2: expected go calls, one per line. Clears the log after.
@@ -89,10 +97,16 @@ expect_usage_failure() {
 
 PATH="$BIN_DIR:$PATH" bash "$SCRIPT_DIR/test-go.sh" --race
 expect_calls "--race" "$regular_call
+$migration_call
 $agent_call"
 
 PATH="$BIN_DIR:$PATH" bash "$SCRIPT_DIR/test-go.sh" --race --only regular
-expect_calls "--only regular" "$regular_call"
+expect_calls "--only regular" "$regular_call
+$migration_call"
+
+PATH="$BIN_DIR:$PATH" bash "$SCRIPT_DIR/test-go.sh" --only regular
+expect_calls "--only regular without race" "${regular_call/ -race/}
+${migration_call/ -race/}"
 
 # Option order must not matter: CI spells it one way, humans another.
 PATH="$BIN_DIR:$PATH" bash "$SCRIPT_DIR/test-go.sh" --only agent --race
@@ -112,7 +126,7 @@ chmod 755 "$TEST_DIR/shards"
 export MULTICA_HANDLER_SHARDS_SCRIPT="$TEST_DIR/shards"
 MULTICA_TEST_DB_PER_PACKAGE=1 PATH="$BIN_DIR:$PATH" bash "$SCRIPT_DIR/test-go.sh" --race --only regular
 actual_calls=$(sort "$CALLS_FILE")
-want_calls=$(printf '%s\n' "$parallel_call" "handler-shards -race" | sort)
+want_calls=$(printf '%s\n' "$parallel_call" "$migration_call" "handler-shards -race" | sort)
 [ "$actual_calls" = "$want_calls" ] || { echo "MULTICA_TEST_DB_PER_PACKAGE: unexpected calls:" >&2; echo "$actual_calls" >&2; exit 1; }
 : >"$CALLS_FILE"
 
@@ -140,8 +154,11 @@ run_partition handler-1
 expect_calls "--partition handler-1" "handler-shards -race index=1"
 run_partition service
 expect_calls "--partition service" "$(partition_call $svc)"
+run_partition ciwatch
+expect_calls "--partition ciwatch" "$(partition_call $base/internal/ciwatch)"
 run_partition rest
-expect_calls "--partition rest" "$(partition_call $base $base/internal/daemon)"
+expect_calls "--partition rest" "$(partition_call $base $base/internal/daemon)
+$migration_call"
 # Without per-package databases a partition would race shared tables: refuse.
 if MULTICA_TEST_GO_WITH_SERVICE=1 PATH="$BIN_DIR:$PATH" bash "$SCRIPT_DIR/test-go.sh" --race --only regular --partition rest >/dev/null 2>&1; then
   echo "--partition without MULTICA_TEST_DB_PER_PACKAGE=1 must fail" >&2; exit 1
@@ -156,7 +173,7 @@ expect_usage_failure "unknown partition" --only regular --partition everything
 expect_usage_failure "handler partition without index" --only regular --partition handler-
 expect_usage_failure "partition with agent half" --only agent --partition rest
 expect_usage_failure "missing partition name" --partition
-# CHE-4270: merge_group sets MULTICA_TEST_RERUN_FAILS=1. Every run does a first
+# CHE-4270 / CHE-11407: main push sets MULTICA_TEST_RERUN_FAILS=1. Every run does a first
 # pass with no retry; test-go.sh then decides once for the whole job (regular
 # packages, handler shards, agent) and reruns the failed tests by name only
 # when 1 to 3 tests failed in total and none is a panic or race (plan line `!`).
@@ -168,13 +185,17 @@ expect_usage_failure "missing partition name" --partition
 cat >"$BIN_DIR/gotestsum" <<'FAKE'
 #!/usr/bin/env bash
 echo "gotestsum $*" >>"$MULTICA_TEST_GO_CALLS"
-json= rerun=
+json= packages= rerun=
 for arg in "$@"; do
   [ "$prev" = --jsonfile ] && json=$arg
+  [ "$prev" = --packages ] && packages=$arg
   [ "$arg" = -run ] && rerun=1
   prev=$arg
 done
 : >"$json"
+if [ "$packages" = ./cmd/migrate ]; then
+  exit 0
+fi
 if [ -n "$rerun" ]; then
   [ -z "${FAKE_RERUN_NOJSON:-}" ] || { rm -f "$json"; exit 0; }
   for t in ${FAKE_FAIL:-}; do
@@ -279,6 +300,16 @@ partition_rerun_case "partition: four shard failures never rerun" 1 skip \
 MULTICA_TEST_RERUN_FAILS=0 PATH="$BIN_DIR:$PATH" bash "$SCRIPT_DIR/test-go.sh" --only agent --race
 expect_calls "rerun off" "$agent_call"
 
+set +e
+MULTICA_TEST_GO_FAIL_PACKAGE=./cmd/migrate PATH="$BIN_DIR:$PATH" bash "$SCRIPT_DIR/test-go.sh" --race
+status=$?
+set -e
+if [ "$status" -ne 23 ]; then
+  echo "migration failure returned status $status, want 23" >&2
+  exit 1
+fi
+expect_calls "migration failure stops the suite" "$regular_call
+$migration_call"
 expect_usage_failure "unknown option" --unknown
 expect_usage_failure "unknown --only scope" --only everything
 expect_usage_failure "missing --only scope" --only

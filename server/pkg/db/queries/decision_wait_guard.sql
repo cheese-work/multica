@@ -1,25 +1,16 @@
 -- name: ListDecisionWaitGuardIssues :many
 -- Include existing episodes so a resolved wait is cleared even after assignment
--- or status changes. Property identifiers are resolved from each workspace.
+-- or status changes.
 SELECT i.* FROM issue i
 WHERE i.metadata ?| ARRAY['decision_wait_started_at', 'decision_wait_alert_id',
                           'decision_wait_missing_request', 'decision_wait_route_error']
    OR EXISTS (SELECT 1 FROM issue_decision_park dp WHERE dp.issue_id = i.id)
-   OR (i.status NOT IN ('in_review', 'done', 'cancelled')
+   OR (i.status = 'need_decision'
        AND NOT EXISTS (
          SELECT 1 FROM issue_status s
          WHERE s.workspace_id = i.workspace_id AND s.key = i.status
            AND s.category IN ('done', 'closed')
-       )
-       AND (i.status = 'need_decision' OR EXISTS (
-    SELECT 1 FROM issue_property p
-    WHERE p.workspace_id = i.workspace_id AND lower(p.name) = 'readiness'
-      AND p.archived_at IS NULL
-      AND (i.properties ->> p.id::text = 'gated-human' OR EXISTS (
-        SELECT 1 FROM jsonb_array_elements(p.config->'options') option
-        WHERE option->>'name' = 'gated-human' AND i.properties ->> p.id::text = option->>'id'
-      ))
-)));
+       ));
 
 -- name: GetDecisionWaitGuardSquad :one
 -- A current squad assignment wins. Member assignment preserves the latest

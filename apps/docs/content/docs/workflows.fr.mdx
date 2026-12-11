@@ -102,6 +102,8 @@ Changez le statut d’une tâche ou faites glisser sa carte vers une autre colon
 
 Si vous créez une tâche dans un projet et que son statut prévoit un passage de relais, elle est confiée directement au responsable de cette étape, même si vous avez choisi un responsable ; un agent commence aussitôt. La fenêtre de création indique à qui elle sera confiée. Pour la créer sans rien lancer, placez-la dans Backlog.
 
+Si l’agent, le squad ou son chef a été archivé, ou si le membre a quitté l’espace de travail, la tâche peut quand même entrer dans l’étape. Une tâche déplacée garde son responsable. Une tâche créée sans responsable reste non assignée.
+
 Si le responsable précédent est un agent dont l’exécution est encore en cours ou en attente, la confirmation propose en plus de l’arrêter ou de l’annuler, option cochée par défaut. Laissez-la cochée, sauf si vous voulez que les deux agents travaillent en même temps ; ses commentaires publiés et le travail déjà enregistré sont conservés.
 
 **Une fois terminé, passer à** et **En cas de rejet, renvoyer à** indiquent à l’agent où déplacer la tâche ensuite. La fin d’une exécution ne fait pas avancer la tâche à elle seule : c’est le membre ou l’agent responsable de l’étape qui met à jour son statut. Quand un agent fait entrer la tâche dans l’étape suivante, le passage de relais de cette étape se déclenche de la même façon.
@@ -162,6 +164,8 @@ Les deux garde-fous échouent par défaut : une valeur illisible compte comme un
 ## Verdicts refusés [#refused-verdicts]
 
 Le serveur refuse le verdict d'un relecteur avec `400` et l'un de trois codes : `review_verdict_findings_required` (un verdict de modifications demande un constat P0 ou P1), `review_finding_category_required` (chaque constat demande une catégorie) et `review_round_new_blocker` (dès le tour 2, un nouveau P0 ou P1 demande `@revision`). Le refus donne la forme CLI dans `error` et dans `cli_form` : `--finding "P1@<category>:<summary>"`, ou `--finding "P1@<category>@revision:<summary>"` pour `review_round_new_blocker`. Si votre CLI est plus ancienne que `0.10.0-20261125-1520`, `review_round_new_blocker` l'indique aussi et ajoute `client_version`, `min_client_version` et `client_outdated` ; mettez à jour la CLI multica. Une version de CLI que le serveur ne sait pas comparer (`dev`, absente) n'est jamais signalée comme obsolète.
+
+Sur une étape `reviewer`, un verdict PASS est aussi refusé avec `409` si l'exécution du relecteur n'est pas indépendante de chaque auteur de la tâche. Les labs viennent des mêmes valeurs que le routage des relecteurs : le réglage `review_independence`, sinon la règle de lab intégrée. Les codes sont `design_author_unknown`, `design_author_lab_unknown` (un auteur n'a pas de lab), `design_verdict_self_review`, `design_reviewer_lab_unknown` et `design_verdict_same_lab`. Un PASS refusé n'enregistre aucun verdict et laisse la tâche à son étape.
 
 ## Guides associés
 

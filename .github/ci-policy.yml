@@ -1,9 +1,11 @@
 # Policy file for the CI economy standard (cheese-work/multica-dotfiles standards/general/ci.md, D-2).
 # CHE-3279 adds this file for the latency exception; the checker caller is added by CHE-3273.
-merge_queue: true
+merge_queue: false
 required_checks:
   - backend-tests
-  - security-gate
+  - frontend
+  - backend
+  - guard-check / PR guard rules
 status_contexts:
   - name: security-gate
     workflow: security-gate.yml

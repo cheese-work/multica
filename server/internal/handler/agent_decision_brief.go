@@ -125,6 +125,13 @@ type agentAskFailure struct {
 const agentAskFailureExcerptRunes = 200
 
 func (h *Handler) GetAgentDecisionBrief(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	h.serveAgentDecisionBrief(w, r, q["jev_ask"], q.Get("since"))
+}
+
+// PostAgentDecisionBrief serves the same feed as GetAgentDecisionBrief, accepting
+// large jev_ask lists in the JSON body so callers stay clear of URL limits.
+func (h *Handler) PostAgentDecisionBrief(w http.ResponseWriter, r *http.Request) {
 	workspaceID, ok := parseUUIDOrBadRequest(w, h.resolveWorkspaceID(r), "workspace_id")
 	if !ok {
 		return
@@ -133,7 +140,30 @@ func (h *Handler) GetAgentDecisionBrief(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	askIDs := r.URL.Query()["jev_ask"]
+	var body struct {
+		JevAsk []string `json:"jev_ask"`
+		Since  string   `json:"since"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	h.writeAgentDecisionBrief(w, r, workspaceID, uuidToString(member.UserID), body.JevAsk, body.Since)
+}
+
+func (h *Handler) serveAgentDecisionBrief(w http.ResponseWriter, r *http.Request, askIDs []string, rawSince string) {
+	workspaceID, ok := parseUUIDOrBadRequest(w, h.resolveWorkspaceID(r), "workspace_id")
+	if !ok {
+		return
+	}
+	member, ok := h.requireWorkspaceMember(w, r, uuidToString(workspaceID), "workspace not found")
+	if !ok {
+		return
+	}
+	h.writeAgentDecisionBrief(w, r, workspaceID, uuidToString(member.UserID), askIDs, rawSince)
+}
+
+func (h *Handler) writeAgentDecisionBrief(w http.ResponseWriter, r *http.Request, workspaceID pgtype.UUID, memberUserID string, askIDs []string, rawSince string) {
 	if len(askIDs) > agentDecisionBriefMaxJevAsks {
 		writeError(w, http.StatusBadRequest, "too many jev_ask ids")
 		return
@@ -145,9 +175,9 @@ func (h *Handler) GetAgentDecisionBrief(w http.ResponseWriter, r *http.Request) 
 	}
 	// since = when the Jev shadow log began; the count below is for that window.
 	var since time.Time
-	if raw := r.URL.Query().Get("since"); raw != "" {
+	if rawSince != "" {
 		var err error
-		if since, err = time.Parse(time.RFC3339, raw); err != nil {
+		if since, err = time.Parse(time.RFC3339, rawSince); err != nil {
 			writeError(w, http.StatusBadRequest, "since must be an RFC 3339 time")
 			return
 		}
@@ -213,7 +243,7 @@ func (h *Handler) GetAgentDecisionBrief(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 		rec.Link = h.agentDecisionLink(slug, rec.Identifier, proposal)
-		rec.VetoLine = agentDecisionVetoLine(rec.InstanceID, sha, uuidToString(member.UserID))
+		rec.VetoLine = agentDecisionVetoLine(rec.InstanceID, sha, memberUserID)
 		records = append(records, rec)
 	}
 	rows.Close()

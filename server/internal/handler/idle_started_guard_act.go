@@ -167,7 +167,7 @@ func (handler *Handler) actOnIdleFinding(ctx context.Context, settings idleGuard
 		// cannot be admitted.
 		created, err := q.CreateComment(ctx, db.CreateCommentParams{
 			ID: dbid.NewV7(), IssueID: issue.ID, WorkspaceID: issue.WorkspaceID, AuthorType: "system", AuthorID: pgtype.UUID{Valid: true},
-			Content: fmt.Sprintf("Idle started-issue guard: no run, wakeup or sub-issue was left to continue this issue and it had been idle since %s. Moved from %s to %s (%s).",
+			Content: fmt.Sprintf("Idle started-issue guard: no run, wakeup or sub-issue was left to continue this issue and it had been idle since %s. Open sub-issues with no active run, wakeup, pending PR check or open decision under 72 hours old do not count as a continuation. Moved from %s to %s (%s).",
 				idleGuardWhen(receipt.IdleSince), receipt.From, receipt.To, receipt.reason()),
 			Type: "system",
 		})
@@ -218,8 +218,8 @@ var errIdleGuardOpenRequest = errors.New("idle guard: an open decision request i
 // idleGuardTarget picks where an idle issue goes. Only an open decision request
 // earns need_decision: a person asked, so the issue waits on that answer. Every
 // other idle issue is blocked; when a person is the wait (a member-filtered
-// wakeup, a mention of a member in the newest comment, Readiness gated-human or
-// a person-handled workflow step) the kind is human_wait and wait names it.
+// wakeup, a mention of a member in the newest comment or a person-handled
+// workflow step) the kind is human_wait and wait names it.
 // An open decision request on a workflow without need_decision stays where it is.
 func (handler *Handler) idleGuardTarget(ctx context.Context, issue db.Issue) (to, kind, wait string, err error) {
 	kind = idleGuardKindNoContinuation
@@ -263,9 +263,6 @@ func (handler *Handler) idleGuardHumanWait(ctx context.Context, issue db.Issue) 
 	wait, err := handler.Queries.IdleStartedGuardHumanWait(ctx, issue.ID)
 	if err != nil || wait != "" {
 		return wait, err
-	}
-	if eligible, err := decisionWaitEligible(ctx, handler.Queries, issue); err != nil || eligible {
-		return "Readiness gated-human", err
 	}
 	def, _, err := issueworkflow.ForIssue(ctx, handler.Queries, issue.WorkspaceID, issue.WorkflowID, issue.ProjectID)
 	if err != nil || def == nil {

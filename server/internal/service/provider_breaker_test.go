@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/dispatch"
+	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -390,5 +392,116 @@ func TestWillEnqueueRunSquadLeaderQueuesDuringBreakerHold(t *testing.T) {
 	trigger, ok := svc.WillEnqueueRun(ctx, IssueTriggerInput{Issue: issue, AssigneeChanged: true}, IssueTriggerProbe{})
 	if !ok || trigger.AgentID != agent {
 		t.Fatalf("squad leader under an open breaker = (%+v, %v), want a trigger for the leader", trigger, ok)
+	}
+}
+
+func TestResolveBreakerProviderIsolatesCustomEndpoints(t *testing.T) {
+	cases := []struct {
+		model        string
+		wantBreaker  string
+		wantOK       bool
+		wantPolicy   string
+		wantPolicyOK bool
+	}{
+		{"gpt-6.1-sol", "openai", true, "openai", true},
+		{"custom:edge-openai:gpt-6.1-sol", "custom:edge-openai", true, "openai", true},
+		{"Custom:Edge-OpenAI:gpt-6.1-sol", "custom:edge-openai", true, "openai", true},
+		{"custom:edge-anthropic:claude-sonnet-5", "custom:edge-anthropic", true, "anthropic", true},
+		{"antigravity/gemini-4-carbon-high", "google", true, "google", true},
+		{"custom:edge-openai:unknown-model-xyz", "", false, "", false},
+		{"unknown-model-xyz", "", false, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.model, func(t *testing.T) {
+			got, ok := ResolveBreakerProvider(tc.model)
+			if got != tc.wantBreaker || ok != tc.wantOK {
+				t.Errorf("ResolveBreakerProvider(%q) = (%q, %v), want (%q, %v)", tc.model, got, ok, tc.wantBreaker, tc.wantOK)
+			}
+			pol, pok := ResolveModelProvider(tc.model)
+			if pol != tc.wantPolicy || pok != tc.wantPolicyOK {
+				t.Errorf("ResolveModelProvider(%q) = (%q, %v), want (%q, %v)", tc.model, pol, pok, tc.wantPolicy, tc.wantPolicyOK)
+			}
+		})
+	}
+}
+
+func TestProviderBreakerCustomEndpointIsolation(t *testing.T) {
+	r := newBreakerRig(t)
+	ctx := context.Background()
+	q := db.New(r.pool)
+	svc := NewTaskService(q, r.pool, nil, events.New())
+
+	var customAgentID pgtype.UUID
+	if err := r.pool.QueryRow(ctx, `
+		INSERT INTO agent (workspace_id, name, runtime_mode, runtime_config, runtime_id, visibility,
+			max_concurrent_tasks, owner_id, instructions, custom_env, custom_args, model)
+		SELECT workspace_id, 'custom-edge-agent', runtime_mode, runtime_config, runtime_id, visibility,
+			max_concurrent_tasks, owner_id, instructions, custom_env, custom_args, 'custom:edge-openai:gpt-6.1-sol'
+		FROM agent WHERE id=$1 RETURNING id`, r.agentID).Scan(&customAgentID); err != nil {
+		t.Fatal(err)
+	}
+	var customIssueID pgtype.UUID
+	if err := r.pool.QueryRow(ctx, `
+		INSERT INTO issue (workspace_id, number, title, creator_type, creator_id, assignee_type, assignee_id, priority)
+		SELECT workspace_id, (SELECT COALESCE(max(number), 0) + 1 FROM issue WHERE workspace_id = i.workspace_id), 'custom endpoint issue', creator_type, creator_id, 'agent', $2, priority
+		FROM issue i WHERE id=$1 RETURNING id`, r.issue, customAgentID).Scan(&customIssueID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Open the workspace-wide openai breaker (tripped by the default endpoint).
+	r.breaker(t, "open", time.Hour, 300, pgtype.UUID{})
+
+	// Enqueue for custom:edge-openai:gpt-6.1-sol: must stay queued, not held by openai breaker.
+	customIssue, err := q.GetIssue(ctx, customIssueID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	customTask, err := svc.EnqueueTaskForIssue(ctx, customIssue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if customTask.Status != "queued" || strings.Contains(string(customTask.Context), "provider_hold") {
+		t.Fatalf("custom endpoint task = status:%s context:%s; want queued without provider_hold", customTask.Status, customTask.Context)
+	}
+	claimed, err := svc.ClaimTask(ctx, customAgentID)
+	if err != nil || claimed == nil || claimed.ID != customTask.ID {
+		t.Fatalf("custom endpoint claim under openai breaker = %v, %v; want %s claimed", claimed, err, util.UUIDToString(customTask.ID))
+	}
+
+	// Meanwhile, standard openai agent is still held by the open openai breaker.
+	defaultIssue, err := q.GetIssue(ctx, r.issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultTask, err := svc.EnqueueTaskForIssue(ctx, defaultIssue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var defaultCtx struct {
+		ProviderHold *struct {
+			Provider string `json:"provider"`
+		} `json:"provider_hold"`
+	}
+	if err := json.Unmarshal(defaultTask.Context, &defaultCtx); err != nil {
+		t.Fatal(err)
+	}
+	if defaultTask.Status != "deferred" || defaultCtx.ProviderHold == nil || defaultCtx.ProviderHold.Provider != "openai" {
+		t.Fatalf("default openai task under openai breaker = status:%s context:%s; want deferred provider_hold openai", defaultTask.Status, defaultTask.Context)
+	}
+
+	// Workspace policy hold on openai still blocks custom:edge-openai:gpt-6.1-sol.
+	if _, err := r.pool.Exec(ctx, `UPDATE workspace SET settings = '{"provider_holds":[{"provider":"openai","text":"policy hold"}]}'::jsonb WHERE id = $1`, r.workspaceID); err != nil {
+		t.Fatal(err)
+	}
+	customAgent, err := q.GetAgent(ctx, customAgentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verdict, err := AgentReadiness(ctx, RuntimeLookup{Queries: q}, customAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !verdict.Blocked() || verdict.Reason != dispatch.ReasonProviderHold {
+		t.Fatalf("policy hold verdict for custom:edge-openai = %+v; want blocked provider_hold", verdict)
 	}
 }

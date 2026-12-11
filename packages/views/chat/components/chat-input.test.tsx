@@ -88,6 +88,7 @@ const editorState = vi.hoisted(() => ({
   cleared: 0,
   blurred: 0,
   focused: 0,
+  focusedAt: [] as (string | undefined)[],
   adopted: [] as string[],
 }));
 
@@ -146,8 +147,9 @@ vi.mock("./deferred-content-editor", () => ({
       blur: () => {
         editorState.blurred += 1;
       },
-      focus: () => {
+      focus: (position?: string) => {
         editorState.focused += 1;
+        editorState.focusedAt.push(position);
       },
       uploadFile: async (file: File) => {
         uploadingRef.current += 1;
@@ -280,6 +282,7 @@ beforeEach(() => {
   editorState.cleared = 0;
   editorState.blurred = 0;
   editorState.focused = 0;
+  editorState.focusedAt = [];
   editorState.adopted = [];
   const state = useChatStore.getState() as unknown as {
     activeSessionId: string | null;
@@ -404,6 +407,17 @@ function element(props: Partial<React.ComponentProps<typeof ChatInput>>) {
   );
 }
 
+it("hands the caller's skills to the `/` picker", () => {
+  const skills = [{ id: "s1", name: "review-patch", description: "" }];
+  renderInput({ slashSkills: skills });
+  expect(editorProps.last?.enableSlashCommands).toBe(true);
+  expect(editorProps.last?.slashSkills).toBe(skills);
+});
+
+it("has no `/` picker when the caller passes no skills (Agent Builder)", () => {
+  renderInput({ draftKeyOverride: "agent-builder:builder-session" });
+  expect(editorProps.last?.enableSlashCommands).toBe(false);
+});
 // MUL-4864: an uncreated chat has ONE draft per workspace. `selectedAgentId`
 // picks where the first send goes; it does not own the draft. Switching agent
 // mid-compose must therefore change nothing the user can see.
@@ -1114,7 +1128,7 @@ describe("ChatInput project context", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Add to current run");
   });
 
-  it("keeps Stop available and explains queuing while content is uploading", async () => {
+  it("keeps Stop available while content is uploading", async () => {
     let resolveUpload!: (value: UploadResult) => void;
     mockApiUploadFile.mockImplementation(
       () => new Promise<UploadResult>((resolve) => (resolveUpload = resolve)),
@@ -1136,7 +1150,6 @@ describe("ChatInput project context", () => {
     });
 
     const stopButton = await screen.findByRole("button", { name: "Stop" });
-    expect(screen.getByRole("status")).toHaveTextContent("Start after this run");
     expect(screen.queryByRole("button", { name: "Queue message" })).not.toBeInTheDocument();
     fireEvent.click(stopButton);
     expect(onStop).toHaveBeenCalledTimes(1);
@@ -1153,6 +1166,30 @@ describe("ChatInput project context", () => {
     });
 
     expect(await screen.findByRole("button", { name: "Send" })).not.toBeDisabled();
+  });
+
+  // Attachments no longer force the queue — a running turn takes
+  // them (the server inlines the references), so the draft keeps the steer
+  // hint and the send carries the attachment ids.
+  it("keeps steering a running turn when the draft carries attachments", async () => {
+    const onSend = vi.fn<ChatInputOnSend>(async () => true);
+    renderInput({ isRunning: true, allowSubmitWhileRunning: true, canSteerWhileRunning: true, onSend });
+
+    await act(async () => {
+      dropHandlers.onDrop?.([new File(["x"], "run.png", { type: "image/png" })]);
+      await Promise.resolve();
+    });
+    await screen.findByRole("button", { name: "Send" });
+    fireEvent.change(screen.getByTestId("editor"), {
+      target: { value: "check ![shot](/api/attachments/att-1/download)" },
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("Add to current run");
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    const [content, ids] = onSend.mock.calls[0]!;
+    expect(ids).toEqual(["att-1"]);
+    expect(String(content)).toContain("/api/attachments/att-1/download");
   });
 
   it("shows only Stop while an older server is running", () => {
@@ -2287,7 +2324,6 @@ describe("ChatInput send disabled reason", () => {
     expect(sendButton()).not.toHaveAttribute("aria-disabled");
   });
 });
-
 // CHE-2823: a comment saved on a decision card must not outlive the card and
 // turn the next ordinary message into a reply to it (or block the send).
 describe("ChatInput after a decision card closes", () => {
@@ -2361,5 +2397,54 @@ describe("ChatInput keyboard height cap", () => {
     setViewport(800);
     renderInput();
     expect(screen.getByTestId("chat-composer").style.maxHeight).toBe("");
+  });
+});
+
+describe("ChatInput draft insert request", () => {
+  const request = { id: 1, content: "Help me implement this approach" };
+
+  beforeEach(() => {
+    insertMarkdownSpy.mockClear();
+  });
+
+  it("puts the text into an empty draft and focuses its end without sending", async () => {
+    const onDraftInsertApplied = vi.fn();
+    const { onSend } = renderInput({ draftInsertRequest: request, onDraftInsertApplied });
+
+    await act(async () => {});
+    expect(editorState.adopted).toEqual([request.content]);
+    expect(useChatStore.getState().inputDrafts["__draft_new__"]).toBe(request.content);
+    expect(editorState.focusedAt).toContain("end");
+    expect(onDraftInsertApplied).toHaveBeenCalledTimes(1);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("appends to an existing draft instead of replacing it", async () => {
+    const onSend = vi.fn();
+    const { rerender } = renderInput({ onSend });
+    fireEvent.change(screen.getByTestId("editor"), {
+      target: { value: "unfinished local text" },
+    });
+    rerender(element({ onSend, draftInsertRequest: request }));
+
+    await act(async () => {});
+    expect(editorState.adopted).toEqual([]);
+    expect(insertMarkdownSpy).toHaveBeenCalledWith(request.content);
+    expect(useChatStore.getState().inputDrafts["__draft_new__"]).toBe(
+      `unfinished local text\n\n${request.content}`,
+    );
+    expect(editorState.focusedAt).toContain("end");
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("applies each request only once across rerenders", async () => {
+    const onDraftInsertApplied = vi.fn();
+    const { rerender } = renderInput({ draftInsertRequest: request, onDraftInsertApplied });
+    rerender(element({ draftInsertRequest: request, onDraftInsertApplied }));
+
+    await act(async () => {});
+    expect(editorState.adopted).toEqual([request.content]);
+    expect(insertMarkdownSpy).not.toHaveBeenCalled();
+    expect(onDraftInsertApplied).toHaveBeenCalledTimes(1);
   });
 });

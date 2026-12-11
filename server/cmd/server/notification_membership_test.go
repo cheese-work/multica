@@ -152,7 +152,7 @@ func TestNotification_CurrentMembership(t *testing.T) {
 				// Register only notification listeners: source events are delivered
 				// synchronously, with no sleeps or asynchronous observation window.
 				bus := events.New()
-				registerNotificationListeners(bus, db.New(testPool))
+				registerNotificationListeners(bus, testPool)
 				eventCount := 0
 				bus.Subscribe(protocol.EventInboxNew, func(e events.Event) {
 					item := e.Payload.(map[string]any)["item"].(map[string]any)
@@ -194,7 +194,7 @@ func TestNotification_SquadAndMemberMention(t *testing.T) {
 	fx.SquadMember(t, squad, "member", recipient)
 
 	bus := events.New()
-	registerNotificationListeners(bus, db.New(testPool))
+	registerNotificationListeners(bus, testPool)
 	content := "[@Squad](mention://squad/" + squad + ") [@Recipient](mention://member/" + recipient + ")"
 	bus.Publish(events.Event{
 		Type:        protocol.EventCommentCreated,
@@ -274,6 +274,7 @@ func TestNotification_ServiceMembership(t *testing.T) {
 				fx.Cleanup(t, `DELETE FROM inbox_item WHERE recipient_id = $1`, recipient)
 				var trigger func() error
 				if source == "children_done" {
+					setNotificationPref(t, recipient, "status_changes", "all")
 					parent := fx.Issue(t, "Parent", testutil.Cols{"assignee_type": "member", "assignee_id": recipient, "status": "in_progress"})
 					child := fx.Issue(t, "Child", testutil.Cols{"parent_issue_id": parent, "status": "in_progress"})
 					fx.Cleanup(t, `DELETE FROM activity_log WHERE issue_id = $1`, parent)

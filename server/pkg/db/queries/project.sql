@@ -30,6 +30,10 @@ RETURNING *;
 SELECT * FROM project
 WHERE id = $1 AND workspace_id = $2;
 
+-- name: ListPausedProjectIDs :many
+SELECT id FROM project
+WHERE workspace_id = $1 AND status = 'paused';
+
 -- name: RequireActiveProject :one
 WITH workspace_lock AS MATERIALIZED (
     SELECT id FROM workspace WHERE id=sqlc.arg(workspace_id)::uuid FOR KEY SHARE
@@ -177,10 +181,6 @@ RETURNING *;
 -- name: DeleteProject :exec
 -- Defense-in-depth: workspace_id is a SQL-layer tenant guard. See DeleteIssue.
 DELETE FROM project WHERE id = $1 AND workspace_id = $2;
-
--- name: CountIssuesByProject :one
-SELECT count(*) FROM issue
-WHERE project_id = $1;
 
 -- name: GetProjectIssueStats :many
 -- done_count counts every terminal issue (done and closed categories) and

@@ -26,6 +26,9 @@ func (s *TaskService) createWorkflowSquadHandoffTask(ctx context.Context, issue 
 	params.WorkflowHandoffRevision = pgtype.Int8{Int64: issue.Revision, Valid: true}
 	var task db.AgentTaskQueue
 	err := s.runInTx(ctx, func(q *db.Queries) error {
+		if _, err := q.LockIssueRunBudget(ctx, issue.ID); err != nil {
+			return err
+		}
 		lockedAt, err := q.LockWorkflowSquadHandoff(ctx, issue.ID)
 		if err != nil {
 			return err
@@ -43,7 +46,7 @@ func (s *TaskService) createWorkflowSquadHandoffTask(ctx context.Context, issue 
 		}
 		// The locked run gate, budget debit, taint and provider hold run here,
 		// like every other enqueue; a bare CreateAgentTask skips all four.
-		task, err = s.enqueuePreparedInTx(ctx, q, issue, params, OriginDerived, "squad leader callback")
+		task, err = s.TxScoped(q).enqueuePreparedInTx(ctx, q, issue, params, OriginDerived, "squad leader callback")
 		return err
 	})
 	return task, err

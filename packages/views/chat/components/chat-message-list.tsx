@@ -19,12 +19,19 @@ import {
   TooltipContent,
 } from "@multica/ui/components/ui/tooltip";
 import {
+  HoverCard,
+  HoverCardContent,
+  HoverCardTrigger,
+} from "@multica/ui/components/ui/hover-card";
+import {
   ChevronRight,
   ChevronDown,
   Brain,
   AlertCircle,
   AlertTriangle,
+  ArrowUp,
   ArrowUpRight,
+  Pencil,
   RotateCw,
 } from "@multica/ui/icons";
 import { CopyCheckIcon } from "@multica/ui/components/common/copy-check-icon";
@@ -56,6 +63,7 @@ import { OnboardingStarterCards } from "./onboarding-starter-cards";
 import { TaskStatusPill } from "./task-status-pill";
 import { CHAT_COLUMN, CHAT_GUTTER } from "./chat-column";
 import { FOLLOW_EDGE_THRESHOLD } from "../../common/task-transcript/transcript-follow";
+import { createCorrectionGuard, type CorrectionGuard } from "../../common/scroll-guard";
 import { LIVE_END_ROW_ATTR, useStickToBottom } from "./stick-to-bottom";
 import { chatAnchorKey, parseChatAnchor, serializeChatAnchor, type ChatAnchor } from "./chat-anchor";
 import { useBindViewStateWriter, useRestoredViewState } from "../../platform";
@@ -108,6 +116,7 @@ interface ChatMessageListProps {
   enterTransition?: ChatMessageEnterTransition | null;
   /** The list became visible to the reader — on reveal, and on each reactivation after it. */
   onRevealed?: () => void;
+  onTrailingWakeupsChange?: (ids: string[]) => void;
   messages: ChatMessage[];
   continuedFromSessionId?: string | null;
   continuedIntoSessionId?: string | null;
@@ -138,6 +147,8 @@ interface ChatMessageListProps {
   transformContent?: (content: string) => string;
   /** Send the full hidden prompt behind an assistant follow-up chip. */
   onQuickAction?: (action: ChatQuickAction) => void | Promise<unknown>;
+  /** Put a follow-up chip's full prompt into the composer instead of sending it. */
+  onEditQuickAction?: (action: ChatQuickAction) => void;
   quickActionsDisabled?: boolean;
   /**
    * Regenerate the follow-up suggestions for the session's latest assistant
@@ -169,6 +180,8 @@ const FLASH_MS = 1500;
 const JUMP_AIM_MS = 1000;
 /** How long a restored list keeps its saved position as the target while Virtuoso lands it. */
 const RESTORE_SETTLE_MS = 1000;
+/** After touchend, iOS momentum keeps scrolling: no anchor writes for this long. */
+const TOUCH_COAST_MS = 300;
 /** Min gap between persisted scroll-anchor writes; the in-memory anchor stays per-frame (CHE-3234). */
 const ANCHOR_PERSIST_MS = 500;
 
@@ -482,6 +495,7 @@ export function ChatMessageList({
   revealKey = null,
   enterTransition = null,
   onRevealed,
+  onTrailingWakeupsChange,
   messages,
   continuedFromSessionId,
   continuedIntoSessionId,
@@ -498,6 +512,7 @@ export function ChatMessageList({
   onLoadOlderMessages,
   transformContent,
   onQuickAction,
+  onEditQuickAction,
   quickActionsDisabled = false,
   onRegenerateQuickActions,
   quickActionsPendingMessageId = null,
@@ -595,10 +610,20 @@ export function ChatMessageList({
     restoreTarget.current = null;
     captureAnchor();
   }, [captureAnchor]);
+  // Two writers on one scroller (CHE-11028): our correction and Virtuoso
+  // re-measuring against it can chase each other, one flip per frame, so
+  // alternating corrections are damped by the shared guard. And on iOS Safari a
+  // `scrollTop` write while the finger is down, or while its momentum runs,
+  // fights the compositor's own offset frame by frame: the reader's gesture
+  // owns the scroller until it has settled.
+  const correctionGuard = useRef<CorrectionGuard | null>(null);
+  correctionGuard.current ??= createCorrectionGuard();
+  const touchingUntil = useRef(0);
   const holdAnchor = useCallback(() => {
     const scroller = scrollRef.current;
     const anchor = readingAnchor.current;
     if (!scroller || !anchor) return;
+    if (touchingUntil.current > Date.now()) return captureAnchor();
     // The content point can be re-rendered away; the row is then the anchor.
     const pointBox = pointRect(anchor.point, anchor.char);
     const row = pointBox
@@ -609,8 +634,10 @@ export function ChatMessageList({
       (pointBox ?? row!.getBoundingClientRect()).top -
       scroller.getBoundingClientRect().top -
       (pointBox ? anchor.pointTop : anchor.top);
-    if (Math.abs(delta) >= 1) scroller.scrollTop += delta;
-  }, []);
+    if (Math.abs(delta) < 1) return;
+    if (!correctionGuard.current!.allow(delta)) return captureAnchor();
+    scroller.scrollTop += delta;
+  }, [captureAnchor]);
   useEffect(() => {
     if (!scrollContainerEl) return;
     const mark = () => {
@@ -623,11 +650,25 @@ export function ChatMessageList({
       const restored = restoreUntil.current > 0;
       if (readerMoved.current || (restored && Date.now() >= restoreUntil.current)) captureAnchor();
     };
-    const events = ["wheel", "touchstart", "keydown"] as const;
+    const onTouchStart = () => {
+      touchingUntil.current = Infinity;
+      mark();
+    };
+    const onTouchEnd = (e: Event) => {
+      if ((e as TouchEvent).touches?.length) return;
+      touchingUntil.current = Date.now() + TOUCH_COAST_MS;
+    };
+    const events = ["wheel", "keydown"] as const;
     for (const e of events) scrollContainerEl.addEventListener(e, mark, { passive: true });
+    scrollContainerEl.addEventListener("touchstart", onTouchStart, { passive: true });
+    scrollContainerEl.addEventListener("touchend", onTouchEnd, { passive: true });
+    scrollContainerEl.addEventListener("touchcancel", onTouchEnd, { passive: true });
     scrollContainerEl.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       for (const e of events) scrollContainerEl.removeEventListener(e, mark);
+      scrollContainerEl.removeEventListener("touchstart", onTouchStart);
+      scrollContainerEl.removeEventListener("touchend", onTouchEnd);
+      scrollContainerEl.removeEventListener("touchcancel", onTouchEnd);
       scrollContainerEl.removeEventListener("scroll", onScroll);
     };
   }, [scrollContainerEl, captureAnchor, landRestore]);
@@ -858,6 +899,15 @@ export function ChatMessageList({
   const firstItemIndex = useChatFirstItemIndex(renderItems.map((item) => item.key));
   const firstIndex = renderItems.length > 0 ? firstItemIndex : 0;
   const tailItem = renderItems[renderItems.length - 1];
+  const [atBottom, setAtBottom] = useState(false);
+  const tailRendersCards = tailItem?.kind === "live" || (tailItem?.kind === "message" && tailItem.message.role === "assistant" && !tailItem.message.decision_request && !tailItem.message.decision_requests?.length && !tailItem.message.scheduled_wakeup && !["wakeup", "continuation_summary", "compaction_summary", "compact_notice", "model_change_notice"].includes(tailItem.message.message_kind ?? ""));
+  const trailingWakeupIds = active && atBottom && tailRendersCards && tailItem?.taskId
+    ? (wakeupsBySourceTask.get(tailItem.taskId) ?? []).filter((w) => w.status === "active").map((w) => w.id).join(",")
+    : "";
+  useEffect(() => {
+    onTrailingWakeupsChange?.(trailingWakeupIds ? trailingWakeupIds.split(",") : []);
+  }, [onTrailingWakeupsChange, trailingWakeupIds]);
+  useEffect(() => () => onTrailingWakeupsChange?.([]), [onTrailingWakeupsChange]);
   const liveEndKey = tailItem?.key ?? null;
   // Changes when the last row is new or a live reply streamed more output.
   const tailKey = tailItem
@@ -1014,6 +1064,7 @@ export function ChatMessageList({
   const onAtBottomStateChange = useCallback(
     (atBottom: boolean) => {
       atBottomRef.current = atBottom;
+      setAtBottom(atBottom);
       if (!anchorReady || !lastAnchorRef.current) return;
       saveAnchor({ ...lastAnchorRef.current, atLiveEnd: atBottom });
       flushAnchor(); // a rare transition, not scroll spam: persist now
@@ -1207,6 +1258,7 @@ export function ChatMessageList({
               transformContent={transformContent}
               onJumpToMessage={jumpToLoadedMessage}
               onQuickAction={onQuickAction}
+              onEditQuickAction={onEditQuickAction}
               quickActionsDisabled={quickActionsDisabled}
               onRegenerateQuickActions={onRegenerateQuickActions}
               latestAssistantMessageId={latestAssistantMessageId}
@@ -1306,6 +1358,7 @@ const MessageBubble = memo(function MessageBubble({
   transformContent,
   onJumpToMessage,
   onQuickAction,
+  onEditQuickAction,
   quickActionsDisabled,
   onRegenerateQuickActions,
   latestAssistantMessageId,
@@ -1320,6 +1373,7 @@ const MessageBubble = memo(function MessageBubble({
   transformContent?: (content: string) => string;
   onJumpToMessage: (id: string) => void;
   onQuickAction?: (action: ChatQuickAction) => void | Promise<unknown>;
+  onEditQuickAction?: (action: ChatQuickAction) => void;
   quickActionsDisabled: boolean;
   onRegenerateQuickActions?: (message: ChatMessage) => void | Promise<unknown>;
   latestAssistantMessageId: string | null;
@@ -1387,14 +1441,14 @@ const MessageBubble = memo(function MessageBubble({
     );
   }
 
-  // A fired wakeup is a system event, not something the member typed.
-  if (message.scheduled_wakeup) {
-    return <WakeupEventRow wakeup={message.scheduled_wakeup} />;
-  }
-
   // A wakeup turn's input is the runtime's, not something the person wrote.
   if (message.message_kind === "wakeup") {
     return <ChatWakeupDivider message={message} wakeup={wakeup} />;
+  }
+
+  // Older messages may have only the legacy structured wakeup.
+  if (message.scheduled_wakeup) {
+    return <WakeupEventRow wakeup={message.scheduled_wakeup} />;
   }
 
   if (message.role === "user") {
@@ -1450,6 +1504,7 @@ const MessageBubble = memo(function MessageBubble({
           isPending={isPending}
           transformContent={transformContent}
           onQuickAction={onQuickAction}
+          onEditQuickAction={onEditQuickAction}
           quickActionsDisabled={quickActionsDisabled}
           onRegenerateQuickActions={onRegenerateQuickActions}
           canRegenerateQuickActions={message.id === latestAssistantMessageId}
@@ -1575,6 +1630,7 @@ function AssistantMessage({
   isPending,
   transformContent,
   onQuickAction,
+  onEditQuickAction,
   quickActionsDisabled,
   onRegenerateQuickActions,
   canRegenerateQuickActions = false,
@@ -1588,6 +1644,7 @@ function AssistantMessage({
   isPending: boolean;
   transformContent?: (content: string) => string;
   onQuickAction?: (action: ChatQuickAction) => void | Promise<unknown>;
+  onEditQuickAction?: (action: ChatQuickAction) => void;
   quickActionsDisabled: boolean;
   onRegenerateQuickActions?: (message: ChatMessage) => void | Promise<unknown>;
   canRegenerateQuickActions?: boolean;
@@ -1695,6 +1752,7 @@ function AssistantMessage({
               actions={message.quick_actions ?? []}
               disabled={quickActionsDisabled || isPending}
               onSelect={onQuickAction}
+              onEdit={onEditQuickAction}
               onRegenerate={
                 onRegenerateQuickActions && canRegenerateQuickActions
                   ? () => onRegenerateQuickActions(message)
@@ -1731,12 +1789,15 @@ function QuickActions({
   actions,
   disabled,
   onSelect,
+  onEdit,
   onRegenerate,
   pending = false,
 }: {
   actions: ChatQuickAction[];
   disabled: boolean;
   onSelect: (action: ChatQuickAction) => void | Promise<unknown>;
+  /** Absent where there is no composer to edit in. */
+  onEdit?: (action: ChatQuickAction) => void;
   /** Present only on the session's latest turn — re-runs the suggestion pass. */
   onRegenerate?: () => void | Promise<unknown>;
   /**
@@ -1794,29 +1855,13 @@ function QuickActions({
       >
         <QuickActionsHeading />
         {actions.slice(0, 3).map((action, index) => (
-          // The whole pill previews its hidden prompt on hover: clicking
-          // sends a message the user has never seen, in their name — the
-          // tooltip flips that from commit-then-learn to learn-then-commit.
-          <Tooltip key={`${action.label}-${index}`}>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  variant={action.primary ? "brandSubtle" : "outline"}
-                  size="sm"
-                  className="max-w-full px-3"
-                  disabled={blocked}
-                  onClick={() => void handleSelect(action)}
-                />
-              }
-            >
-              <span className="truncate">{action.label}</span>
-              {action.primary ? <ArrowUpRight aria-hidden="true" /> : null}
-            </TooltipTrigger>
-            <TooltipContent side="top" className="max-w-sm whitespace-pre-wrap break-words">
-              {action.prompt}
-            </TooltipContent>
-          </Tooltip>
+          <QuickActionChip
+            key={`${action.label}-${index}`}
+            action={action}
+            disabled={blocked}
+            onSend={() => void handleSelect(action)}
+            onEdit={onEdit ? () => onEdit(action) : undefined}
+          />
         ))}
         {onRegenerate ? (
           <Tooltip>
@@ -1836,7 +1881,7 @@ function QuickActions({
               <RotateCw
                 aria-hidden="true"
                 className={
-                  pending || regenerating ? "animate-spin" : undefined
+                  pending || regenerating ? "animate-spin motion-reduce:animate-none" : undefined
                 }
               />
             </TooltipTrigger>
@@ -1845,6 +1890,72 @@ function QuickActions({
         ) : null}
       </div>
     </div>
+  );
+}
+
+// The whole pill previews its hidden prompt on hover: clicking sends a message
+// the user has never seen, in their name — the card flips that from
+// commit-then-learn to learn-then-commit, and offers the same prompt as a
+// starting draft. Edit and Send both act on the hidden prompt, not the label,
+// so the user starts from exactly what a click would have sent. Shift-click
+// edits without waiting for the card. A disabled pill takes no pointer events,
+// so the card never opens while the row is inert.
+function QuickActionChip({
+  action,
+  disabled,
+  onSend,
+  onEdit,
+}: {
+  action: ChatQuickAction;
+  disabled: boolean;
+  onSend: () => void;
+  /** Absent where there is no composer to edit in. */
+  onEdit?: () => void;
+}) {
+  const { t } = useT("chat");
+  const [open, setOpen] = useState(false);
+
+  const run = (act: () => void) => {
+    setOpen(false);
+    act();
+  };
+
+  return (
+    <HoverCard open={open} onOpenChange={setOpen}>
+      <HoverCardTrigger
+        delay={500}
+        render={
+          <Button
+            type="button"
+            variant={action.primary ? "brandSubtle" : "outline"}
+            size="sm"
+            className="max-w-full px-3"
+            disabled={disabled}
+            onClick={(event) => run(event.shiftKey && onEdit ? onEdit : onSend)}
+          />
+        }
+      >
+        <span className="truncate">{action.label}</span>
+        {action.primary ? <ArrowUpRight aria-hidden="true" /> : null}
+      </HoverCardTrigger>
+      <HoverCardContent side="top" align="start" sideOffset={8} className="w-80 p-0">
+        <p className="max-h-60 overflow-y-auto px-3 pt-3 pb-2 text-label whitespace-pre-wrap break-words">
+          {action.prompt}
+        </p>
+        <div className="flex justify-end gap-1.5 border-t border-border p-2">
+          {onEdit ? (
+            <Button type="button" variant="outline" size="sm" onClick={() => run(onEdit)}>
+              <Pencil aria-hidden="true" />
+              {t(($) => $.message_list.quick_actions_edit)}
+            </Button>
+          ) : null}
+          <Button type="button" size="sm" disabled={disabled} onClick={() => run(onSend)}>
+            {t(($) => $.message_list.quick_actions_send)}
+            <ArrowUp aria-hidden="true" />
+          </Button>
+        </div>
+      </HoverCardContent>
+    </HoverCard>
   );
 }
 
@@ -2076,6 +2187,7 @@ function FailureBubble({
     environment_prepare_failed: t(($) => $.message_list.failure.environment_prepare_failed),
     local_directory_missing: t(($) => $.message_list.failure.local_directory_missing),
     "agent_error.provider_network": t(($) => $.message_list.failure.provider_network),
+    "agent_error.provider_content_filter": t(($) => $.message_list.failure.provider_content_filter),
     "agent_error.provider_auth_or_access": t(($) => $.message_list.failure.provider_auth_or_access),
     "agent_error.model_not_found_or_unavailable": t(
       ($) => $.message_list.failure.model_not_found_or_unavailable,
@@ -2113,7 +2225,7 @@ function FailureBubble({
               <CollapsibleTrigger className="mt-0.5 flex items-center gap-1 text-caption text-muted-foreground hover:text-foreground transition-colors">
                 <ChevronRight
                   className={cn(
-                    "size-3 shrink-0 transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
+                    "size-3 shrink-0 transition-transform duration-150 ease-ui-out motion-reduce:transition-none",
                     open && "rotate-90",
                   )}
                 />
@@ -2267,7 +2379,7 @@ function OuterProcessFold({
       <CollapsibleTrigger className="flex items-center gap-1 text-caption text-muted-foreground hover:text-foreground transition-colors">
         <ChevronRight
           className={cn(
-            "size-3 shrink-0 transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
+            "size-3 shrink-0 transition-transform duration-150 ease-ui-out motion-reduce:transition-none",
             open && "rotate-90",
           )}
         />
@@ -2354,7 +2466,7 @@ function ToolCallRow({ item }: { item: ChatTimelineItem }) {
         <CollapsibleTrigger className="flex w-full items-center gap-1.5 rounded-xs px-1 -mx-1 py-0.5 text-caption hover:bg-accent/30 transition-colors">
           <ChevronRight
             className={cn(
-              "h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
+              "h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-150 ease-ui-out motion-reduce:transition-none",
               open && "rotate-90",
               !hasInput && "invisible",
             )}
@@ -2400,7 +2512,7 @@ function ToolResultRow({ item }: { item: ChatTimelineItem }) {
       <CollapsibleTrigger className="flex w-full items-start gap-1.5 rounded-xs px-1 -mx-1 py-0.5 text-caption hover:bg-accent/30 transition-colors">
         <ChevronRight
           className={cn(
-            "h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none mt-0.5",
+            "h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-150 ease-ui-out motion-reduce:transition-none mt-0.5",
             open && "rotate-90",
           )}
         />

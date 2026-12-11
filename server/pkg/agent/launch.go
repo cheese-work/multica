@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -53,8 +54,8 @@ type LaunchHook interface {
 	Wrap(*exec.Cmd) error
 }
 
-// ErrLaunchHookCredentialBoundary: a launch hook and a credential boundary both
-// own the final command, so the combination is refused.
+// ErrLaunchHookCredentialBoundary reports credential isolation requested with
+// a launch hook but without its required credential boundary.
 var ErrLaunchHookCredentialBoundary = errors.New("agent: launch hook cannot be combined with a credential boundary")
 
 // Command is the identity of a runtime CLI: the executable Multica spawns plus
@@ -233,6 +234,31 @@ func (c Command) withProbeDirectory() (Command, func(), error) {
 	c.Path = path
 	c.probeDir = dir
 	return c, func() { _ = os.RemoveAll(dir) }, nil
+}
+
+// miseVersionProbeEnv checks Unix mise shim entrypoints before dispatching
+// them. A lazy shim can install its tool even with auto-install disabled, so
+// ask mise to look up an installed tool without invoking the shim. Once it is
+// found, keep the original entrypoint so mise still dispatches by name.
+func (c Command) miseVersionProbeEnv(ctx context.Context) ([]string, error) {
+	name := filepath.Base(c.Path)
+	if runtime.GOOS == "windows" || strings.EqualFold(name, "mise") {
+		return nil, nil
+	}
+	target, err := filepath.EvalSymlinks(c.Path)
+	if err != nil || !strings.EqualFold(filepath.Base(target), "mise") {
+		return nil, nil
+	}
+
+	// Offline mode also suppresses mise's on-launch tool updates.
+	env := []string{"MISE_OFFLINE=true", "MISE_AUTO_INSTALL=false", "MISE_NOT_FOUND_AUTO_INSTALL=false"}
+	manager := Command{Path: target, probeDir: c.probeDir, logger: c.logger}
+	cmd := manager.exec(ctx, "which", "--", name)
+	cmd.Env = append(cmd.Environ(), env...)
+	if err := runOwned(cmd, c.logger); err != nil {
+		return nil, fmt.Errorf("mise could not resolve an installed %s: %w", name, err)
+	}
+	return env, nil
 }
 
 // newRuntimeCmd applies the process-lifecycle defaults every runtime process in
@@ -445,6 +471,9 @@ func (config Config) validateCredentialOptions(opts ExecOptions) error {
 	if err := config.CredentialBoundary.Validate(config.TaskID, config.provider, config.ExecutablePath); err != nil {
 		return err
 	}
+	if config.Launch != nil {
+		return nil
+	}
 	if opts.Cwd != config.CredentialBoundary.WorkDir() || len(opts.ExtraArgs) != 0 || len(opts.CustomArgs) != 0 || len(opts.McpConfig) != 0 || opts.ClaudeSettingsPath != "" || opts.EnableTaskSupplement || opts.CodexSQLiteInitRetry {
 		return fmt.Errorf("%w: unsupported argument, profile, hook or MCP route", credentialexec.ErrUnavailable)
 	}
@@ -452,7 +481,7 @@ func (config Config) validateCredentialOptions(opts ExecOptions) error {
 }
 
 func (config Config) wrapCredentialCommand(cmd *exec.Cmd) (func(), error) {
-	if config.CredentialBoundary == nil {
+	if config.CredentialBoundary == nil || config.Launch != nil {
 		return func() {}, nil
 	}
 	return config.CredentialBoundary.Wrap(cmd)

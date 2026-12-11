@@ -53,6 +53,65 @@ func writeIdleGuardReceipt(ctx context.Context, q *db.Queries, issue db.Issue, r
 	return err
 }
 
+// writeRecoveryIdleGuardProjection projects a recovery claim or hold into
+// issue_idle_guard ('resumed', non-null moved_at, to_status = resulting status,
+// durable comment_id, and alert_id = NULL when taskless) and sets primitive
+// idle_guard_notified_to so legacy scans and external readers stay suppressed
+// across mode=off and predecessor-binary rollbacks. For recovery-owned settled
+// receipts, idle_guard_notified_to means a settled, explained episode, not proof
+// of a leader-alert task. Existing legacy settled holds are never overwritten.
+func writeRecoveryIdleGuardProjection(ctx context.Context, q *db.Queries, issue db.Issue, fromStatus string, idleSince time.Time, commentID, taskID pgtype.UUID) error {
+	prior, exists, err := readIdleGuardReceipt(ctx, q, issue.WorkspaceID, issue.ID)
+	if err != nil {
+		return err
+	}
+	if exists && isLegacySettledIdleGuardHold(prior, issue.Status) {
+		return nil
+	}
+	idleStr := prior.IdleSince
+	if !idleSince.IsZero() {
+		idleStr = idleSince.UTC().Format(time.RFC3339Nano)
+	}
+	if idleStr == "" {
+		idleStr = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	if err := q.UpsertIssueIdleGuard(ctx, db.UpsertIssueIdleGuardParams{
+		IssueID:     issue.ID,
+		WorkspaceID: issue.WorkspaceID,
+		State:       idleGuardResumed,
+		Kind:        idleGuardKindNoContinuation,
+		FromStatus:  fromStatus,
+		ToStatus:    issue.Status,
+		IdleSince:   idleGuardTime(idleStr),
+		MovedAt:     idleGuardTime(nowStr),
+		Attempts:    0,
+		AlertID:     taskID, // NULL unless a real recovery task exists
+		CommentID:   commentID,
+		Error:       "",
+	}); err != nil {
+		return err
+	}
+	if issue.Status == "" {
+		return nil
+	}
+	_, err = setIssueMetadataValue(ctx, q, issue.WorkspaceID, issue.ID, idleGuardNotifiedKey, issue.Status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	return err
+}
+
+func isLegacySettledIdleGuardHold(prior idleGuardReceipt, status string) bool {
+	if prior.State == idleGuardNotified && prior.To == status && prior.MovedAt != "" {
+		return true
+	}
+	if prior.State == idleGuardGaveUp && ((prior.To == status && prior.MovedAt != "") || (prior.From == status && prior.MovedAt == "")) {
+		return true
+	}
+	return false
+}
+
 // deleteIdleGuardReceipt ends the episode: the row and the watchdog signal go together.
 func deleteIdleGuardReceipt(ctx context.Context, q *db.Queries, workspaceID, issueID pgtype.UUID) error {
 	if err := q.DeleteIssueIdleGuard(ctx, db.DeleteIssueIdleGuardParams{WorkspaceID: workspaceID, IssueID: issueID}); err != nil {

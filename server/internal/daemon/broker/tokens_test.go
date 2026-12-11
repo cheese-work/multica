@@ -8,6 +8,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -19,15 +21,15 @@ import (
 
 type fakeServerTokenSource struct{ issuer *Tokens }
 
-func (s fakeServerTokenSource) Mint(ctx context.Context, repoID int64, perms map[string]string) (string, time.Time, error) {
+func (s fakeServerTokenSource) Mint(ctx context.Context, repoID int64, perms map[string]string) (string, time.Time, GitIdentity, error) {
 	grant, err := s.issuer.mint(ctx, repoID, perms)
-	return grant.token, grant.expires, err
+	return grant.token, grant.expires, grant.identity, err
 }
 
 type refusingTokenSource struct{ err error }
 
-func (s refusingTokenSource) Mint(context.Context, int64, map[string]string) (string, time.Time, error) {
-	return "", time.Time{}, s.err
+func (s refusingTokenSource) Mint(context.Context, int64, map[string]string) (string, time.Time, GitIdentity, error) {
+	return "", time.Time{}, GitIdentity{}, s.err
 }
 
 // tokenRig is the A3a rig with the remote served over HTTP by the fake GitHub.
@@ -303,4 +305,77 @@ func waitFor(t testing.TB, cond func() bool) {
 		}
 	}
 	t.Fatal("condition not met in 3s")
+}
+
+type staticIdentityTokenSource struct {
+	token    string
+	expires  time.Time
+	identity GitIdentity
+	err      error
+	gotRepo  int64
+	gotPerms map[string]string
+}
+
+func (s *staticIdentityTokenSource) Mint(_ context.Context, repoID int64, perms map[string]string) (string, time.Time, GitIdentity, error) {
+	s.gotRepo = repoID
+	s.gotPerms = perms
+	return s.token, s.expires, s.identity, s.err
+}
+
+func TestTokensGitIdentity(t *testing.T) {
+	t.Run("local returns zero without minting", func(t *testing.T) {
+		toks := &Tokens{}
+		got, err := toks.GitIdentity(context.Background(), 42)
+		if err != nil || got != (GitIdentity{}) {
+			t.Fatalf("GitIdentity = (%+v, %v), want zero", got, err)
+		}
+	})
+
+	t.Run("server mints metadata:read only and revokes token", func(t *testing.T) {
+		revoked := 0
+		gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodDelete && r.URL.Path == "/installation/token" {
+				revoked++
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer gh.Close()
+		src := &staticIdentityTokenSource{
+			token:    "ghs_ident",
+			expires:  time.Now().Add(time.Hour),
+			identity: GitIdentity{Name: "app[bot]", Email: "app[bot]@users.noreply.github.com"},
+		}
+		toks := &Tokens{APIBase: gh.URL, Source: src}
+		got, err := toks.GitIdentity(context.Background(), 42)
+		if err != nil {
+			t.Fatalf("GitIdentity: %v", err)
+		}
+		if got != src.identity {
+			t.Fatalf("identity = %+v, want %+v", got, src.identity)
+		}
+		if src.gotRepo != 42 || !reflect.DeepEqual(src.gotPerms, map[string]string{"metadata": "read"}) {
+			t.Fatalf("mint args = (%d, %v), want (42, {metadata:read})", src.gotRepo, src.gotPerms)
+		}
+		if revoked != 1 {
+			t.Fatalf("revoked = %d, want 1", revoked)
+		}
+	})
+
+	t.Run("revoke error fails closed", func(t *testing.T) {
+		gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "boom", http.StatusInternalServerError)
+		}))
+		defer gh.Close()
+		src := &staticIdentityTokenSource{
+			token:    "ghs_ident",
+			expires:  time.Now().Add(time.Hour),
+			identity: GitIdentity{Name: "app[bot]", Email: "app[bot]@users.noreply.github.com"},
+		}
+		toks := &Tokens{APIBase: gh.URL, Source: src}
+		if _, err := toks.GitIdentity(context.Background(), 42); err == nil {
+			t.Fatal("expected error when token revocation fails")
+		}
+	})
 }

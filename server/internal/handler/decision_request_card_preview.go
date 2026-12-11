@@ -116,6 +116,29 @@ func newActionPreview(fields []ActionPreviewField) (*ActionPreview, error) {
 	return &ActionPreview{Fields: fields, SHA256: previewDigest(raw)}, nil
 }
 
+func agentCreatePreviewFields(ctx context.Context, queries *db.Queries, workspaceID pgtype.UUID, params decisionaction.AgentCreateParams) ([]ActionPreviewField, error) {
+	runtimeID, err := parseUUIDString(params.RuntimeID)
+	if err != nil {
+		return nil, err
+	}
+	runtime, err := queries.GetAgentRuntimeForWorkspace(ctx, db.GetAgentRuntimeForWorkspaceParams{ID: runtimeID, WorkspaceID: workspaceID})
+	if err != nil {
+		return nil, err
+	}
+	instructionDigest := sha256.Sum256([]byte(params.Instructions))
+	skills := strings.Join(params.SkillIDs, ", ")
+	if skills == "" {
+		skills = "None"
+	}
+	return []ActionPreviewField{
+		{"Name", "—", params.Name},
+		{"Runtime", "—", runtime.Name},
+		{"Model", "—", params.Model},
+		{"Skills", "—", skills},
+		{"Instructions SHA256", "—", hex.EncodeToString(instructionDigest[:])},
+	}, nil
+}
+
 // decisionCardAction reads the request's action. A pending action gets a
 // preview rendered from live state; any other state carries none. It returns nil
 // when the request has no action.
@@ -166,7 +189,25 @@ func (handler *Handler) cardConfigChange(ctx context.Context, action db.Decision
 		slog.WarnContext(ctx, "decision card config change unreadable", "action_id", uuidToString(action.ID), "error", err)
 		return nil
 	}
-	if strings.HasPrefix(stored.Preview.Field, "agent.") {
+	if stored.Preview.Field == decisionaction.ConfigBatchDeleteField {
+		request, err := handler.Queries.GetDecisionRequest(ctx, db.GetDecisionRequestParams{WorkspaceID: action.WorkspaceID, ID: action.DecisionRequestID})
+		if err == nil {
+			err = handler.batchDeleteAgentsVisible(ctx, action.WorkspaceID, action.Params, request.HumanUserID)
+		}
+		if err != nil {
+			slog.WarnContext(ctx, "decision card config change withheld", "action_id", uuidToString(action.ID), "error", err)
+			return nil
+		}
+	} else if stored.Preview.Field == decisionaction.AgentSkillsTrimBatchField {
+		request, err := handler.Queries.GetDecisionRequest(ctx, db.GetDecisionRequestParams{WorkspaceID: action.WorkspaceID, ID: action.DecisionRequestID})
+		if err == nil {
+			err = handler.skillTrimBatchAgentsVisible(ctx, action.WorkspaceID, action.Params, request.HumanUserID)
+		}
+		if err != nil {
+			slog.WarnContext(ctx, "decision card config change withheld", "action_id", uuidToString(action.ID), "error", err)
+			return nil
+		}
+	} else if strings.HasPrefix(stored.Preview.Field, "agent.") {
 		request, err := handler.Queries.GetDecisionRequest(ctx, db.GetDecisionRequestParams{WorkspaceID: action.WorkspaceID, ID: action.DecisionRequestID})
 		if err == nil {
 			_, err = handler.agentForAction(ctx, action.WorkspaceID, stored.Preview.TargetID, request.HumanUserID)
@@ -208,6 +249,12 @@ func (handler *Handler) cardPreviewFields(ctx context.Context, action db.Decisio
 // no fields, so the client shows "details unavailable".
 func (handler *Handler) actionPreviewFields(ctx context.Context, action db.DecisionAction, viewer pgtype.UUID) ([]ActionPreviewField, error) {
 	switch action.ActionType {
+	case "agent.create":
+		var params decisionaction.AgentCreateParams
+		if err := json.Unmarshal(action.Params, &params); err != nil {
+			return nil, err
+		}
+		return agentCreatePreviewFields(ctx, handler.Queries, action.WorkspaceID, params)
 	case runBudgetRaiseType:
 		var params decisionaction.RunBudgetRaiseParams
 		if err := json.Unmarshal(action.Params, &params); err != nil {
@@ -319,7 +366,10 @@ func (handler *Handler) envPatchPreview(ctx context.Context, action db.DecisionA
 	if err != nil {
 		return nil, err
 	}
-	existing := unmarshalCustomEnv(agent)
+	existing, err := handler.agentCustomEnv(agent)
+	if err != nil {
+		return nil, err
+	}
 	fields := []ActionPreviewField{{"Agent", agent.Name, agent.Name}}
 	setKeys := make([]string, 0, len(params.Set))
 	for key := range params.Set {
@@ -377,6 +427,10 @@ func (handler *Handler) agentCopyPreview(ctx context.Context, action db.Decision
 	if maxConcurrent == 0 {
 		maxConcurrent = agentconfig.DefaultMaxConcurrentTasks
 	}
+	customArgs, err := handler.agentCustomArgs(source)
+	if err != nil {
+		return nil, err
+	}
 	return []ActionPreviewField{
 		{"Agent", source.Name, params.Name},
 		{"Runtime", current.String(), runtimeLabel{id: target.ID, name: target.Name, provider: target.Provider}.String()},
@@ -385,7 +439,7 @@ func (handler *Handler) agentCopyPreview(ctx context.Context, action db.Decision
 		{"Model", orDefault(source.Model.String), orDefault(params.Model)},
 		{"Thinking level", orDefault(source.ThinkingLevel.String), orDefault(params.ThinkingLevel)},
 		{"Service tier", orDefault(source.ServiceTier.String), orDefault(params.ServiceTier)},
-		{"Custom args", orNone(strings.Join(unmarshalArgs(source.CustomArgs), " ")), orNone(strings.Join(params.CustomArgs, " "))},
+		{"Custom args", orNone(strings.Join(customArgs, " ")), orNone(strings.Join(params.CustomArgs, " "))},
 		{"Max concurrent tasks", fmt.Sprint(source.MaxConcurrentTasks), fmt.Sprint(maxConcurrent)},
 		{"Conversation starters", startersLabel(source.ConversationStarters), startersParamsLabel(params.ConversationStarters)},
 		{"Avatar", source.AvatarUrl.String, avatarLabel(params.AvatarURL)},
@@ -440,12 +494,6 @@ func orNone(value string) string {
 	return value
 }
 
-func unmarshalArgs(raw []byte) []string {
-	var args []string
-	_ = json.Unmarshal(raw, &args)
-	return args
-}
-
 func startersParamsLabel(starters []decisionaction.ConversationStarter) string {
 	parts := make([]string, len(starters))
 	for i, starter := range starters {
@@ -480,7 +528,7 @@ func (handler *Handler) runtimeForAction(ctx context.Context, workspaceID, runti
 	if err != nil {
 		return db.AgentRuntime{}, err
 	}
-	if !canUseRuntimeForAgent(member, runtime) {
+	if !service.RuntimeAllowsUser(runtime, member.UserID) {
 		return db.AgentRuntime{}, errors.New("the card's recipient cannot use the action's runtime")
 	}
 	return runtime, nil

@@ -626,6 +626,20 @@ func (h *Handler) UploadFile(w http.ResponseWriter, r *http.Request) {
 			params.ChatSessionID = task.ChatSessionID
 		}
 
+		// All attachment targets are authorized before looking up an existing
+		// upload or linking a new revision.
+		replaces := r.FormValue("replaces")
+		if existing, found := h.identicalIssueUpload(r.Context(), params, replaces, data); found {
+			resp := h.attachmentToResponse(existing, attachmentURLModeFromRequest(r))
+			resp.WebURL = h.workspaceWebURL(r.Context(), existing.WorkspaceID, func(ws db.Workspace) string { return weblink.Attachment(ws.Slug, resp.ID) })
+			writeJSON(w, http.StatusOK, resp)
+			return
+		}
+		if status, message := h.chainAttachmentRevision(r.Context(), &params, replaces, data); status != 0 {
+			writeError(w, status, message)
+			return
+		}
+
 		// Every field is validated; check the storage limit before writing
 		// the object, so a refused upload stores nothing.
 		if err := h.storageQuota().Admit(r.Context(), params.WorkspaceID, params.SizeBytes, service.StorageSourceUpload); err != nil {
@@ -682,6 +696,17 @@ func (h *Handler) UploadFile(w http.ResponseWriter, r *http.Request) {
 			if writeRequestCancellation(w, r, err) {
 				// The record write may have committed. Deleting uploaded bytes
 				// could leave a committed attachment pointing at a missing object.
+				return
+			}
+			if params.ChatSessionID.Valid && isForeignKeyViolation(err) {
+				// The chat was deleted while the file uploaded (its owner, or
+				// their account, deleted it). Nothing can reference the object,
+				// so it goes too. A failed delete leaves an object nothing
+				// points at; it is logged at error level so it can be removed.
+				if delErr := h.deleteStoredObjects(r.Context(), h.storedObjectKeys([]string{link})); delErr != nil {
+					slog.Error("upload to a deleted chat: stored object left behind", "key", key, "error", delErr)
+				}
+				writeError(w, http.StatusNotFound, "chat session not found")
 				return
 			}
 			slog.Error("failed to create attachment record", "error", err)
@@ -983,7 +1008,7 @@ func (h *Handler) loadAttachmentForDownload(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusNotFound, "attachment not found")
 		return db.Attachment{}, false
 	}
-	if h.MembershipCache.Get(r.Context(), userID, workspaceID) {
+	if !isTaskTokenRequest(r) && h.MembershipCache.Get(r.Context(), userID, workspaceID) {
 		if !h.requireAttachmentVisible(w, r, workspaceID, att) {
 			return db.Attachment{}, false
 		}

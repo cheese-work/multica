@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/integrations/ghsnapshot"
+	"github.com/multica-ai/multica/server/internal/issueworkflow"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/testutil"
 )
@@ -608,4 +610,224 @@ func TestEdgesGreenEdgeWaitsForOpenChildren(t *testing.T) {
 			}
 		})
 	}
+}
+
+// CHE-11289: a same-head CI rerun leaves head_sha unchanged while github_pull_request
+// still holds the pre-rerun FAILURE snapshot. When snapshot_fetched_at is older
+// than prSnapshotStaleThreshold (30m), older than pr_updated_at, or the
+// installation's snapshot refresher is rate-paused, HeadFresh must be false so
+// workflow_edges holds in_review instead of reverting to in_progress.
+func TestEdgesChecksRedSuppressedWhenSnapshotStaleOrRatePaused(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	steps := []map[string]any{
+		{"status_key": "in_progress"},
+		{"status_key": "in_review", "edges": []map[string]any{
+			{"to": "in_progress", "guard": "pr.checks_red", "timeout": "72h", "on_timeout": "blocked"},
+			{"to": "blocked", "guard": "pr.checks_infra_red", "timeout": "72h", "on_timeout": "blocked"},
+		}},
+		{"status_key": "blocked"},
+	}
+
+	cases := []struct {
+		name      string
+		prNum     int32
+		checkSQL  bool
+		ratePause bool
+		setupSQL  string
+	}{
+		{
+			name:     "snapshot_fetched_at older than prSnapshotStaleThreshold",
+			prNum:    1128901,
+			checkSQL: true,
+			setupSQL: `UPDATE github_pull_request
+				SET checks_rollup_state='FAILURE',
+				    snapshot_head_sha=head_sha,
+				    pr_updated_at=clock_timestamp() - interval '35 minutes',
+				    snapshot_fetched_at=clock_timestamp() - interval '31 minutes'
+				WHERE workspace_id=$1 AND pr_number=$2`,
+		},
+		{
+			name:     "snapshot_fetched_at older than pr_updated_at",
+			prNum:    1128902,
+			checkSQL: true,
+			setupSQL: `UPDATE github_pull_request
+				SET checks_rollup_state='FAILURE',
+				    snapshot_head_sha=head_sha,
+				    pr_updated_at=clock_timestamp() - interval '1 minute',
+				    snapshot_fetched_at=clock_timestamp() - interval '2 minutes'
+				WHERE workspace_id=$1 AND pr_number=$2`,
+		},
+		{
+			name:      "installation refresh rate-paused",
+			prNum:     1128903,
+			checkSQL:  false,
+			ratePause: true,
+			setupSQL: `UPDATE github_pull_request
+				SET checks_rollup_state='FAILURE',
+				    snapshot_head_sha=head_sha,
+				    pr_updated_at=clock_timestamp() - interval '5 minutes',
+				    snapshot_fetched_at=clock_timestamp()
+				WHERE workspace_id=$1 AND pr_number=$2`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			installationID := int64(11289000 + tc.prNum)
+			c := newEdgeCase(t, installationID, steps)
+			linkedPRForWakeup(t, c.fx, installationID, tc.prNum, "che11289-head")
+			ctx := context.Background()
+			if _, err := testPool.Exec(ctx, tc.setupSQL, testWorkspaceID, tc.prNum); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := testPool.Exec(ctx, `INSERT INTO github_pull_request_check_run (pr_id, head_sha, ordinal, name, status, conclusion, red_cause)
+				SELECT id, head_sha, 0, 'frontend-views-test (2/2)', 'completed', 'failure', 'pr'
+				FROM github_pull_request WHERE workspace_id=$1 AND pr_number=$2`, testWorkspaceID, tc.prNum); err != nil {
+				t.Fatal(err)
+			}
+
+			if tc.ratePause {
+				manager := ghsnapshot.NewManager(nil, nil, nil, nil)
+				manager.ExtendRateLimit(installationID, 30*time.Minute)
+				prev := testHandler.PRRefresh
+				testHandler.PRRefresh = manager
+				t.Cleanup(func() { testHandler.PRRefresh = prev })
+			}
+
+			if tc.checkSQL {
+				rows, err := testHandler.Queries.ListEdgePullRequests(ctx, []pgtype.UUID{parseUUID(c.fx.child.ID)})
+				if err != nil {
+					t.Fatalf("ListEdgePullRequests: %v", err)
+				}
+				if len(rows) != 1 || rows[0].HeadFresh {
+					t.Fatalf("ListEdgePullRequests HeadFresh = %v (len=%d), want false", len(rows) == 1 && rows[0].HeadFresh, len(rows))
+				}
+			}
+
+			issue, err := testHandler.Queries.GetIssue(ctx, parseUUID(c.issueID))
+			if err != nil {
+				t.Fatal(err)
+			}
+			def, _, err := issueworkflow.ForIssue(ctx, testHandler.Queries, issue.WorkspaceID, issue.WorkflowID, issue.ProjectID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			step, _ := def.Step("in_review")
+			facts, err := testHandler.loadEdgeFacts(ctx, testHandler.Queries, issue, issueworkflow.FactEdges(step.Edges), def, time.Now(), nil)
+			if err != nil {
+				t.Fatalf("loadEdgeFacts: %v", err)
+			}
+			if len(facts.PRs) != 1 || facts.PRs[0].HeadFresh {
+				t.Fatalf("loadEdgeFacts PR HeadFresh = %v (len=%d), want false", len(facts.PRs) == 1 && facts.PRs[0].HeadFresh, len(facts.PRs))
+			}
+
+			c.enter(t, "in_review")
+			tickEdges(t)
+			if got := c.status(t); got != "in_review" {
+				t.Fatalf("stale/rate-paused FAILURE snapshot moved issue from in_review to %s, want in_review held", got)
+			}
+			if got := c.watches(t); got != 1 {
+				t.Fatalf("watches = %d, want 1 kept while waiting for fresh snapshot", got)
+			}
+		})
+	}
+}
+
+// CHE-11289: a current, unpaused snapshot on the current head keeps HeadFresh=true
+// for both pr.checks_red and pr.checks_green, and a rate-limit pause on another
+// installation does not suppress a fresh FAILURE on this installation.
+func TestEdgesCurrentUnpausedSnapshotStaysHeadFresh(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	ctx := context.Background()
+
+	t.Run("fresh unpaused FAILURE moves in_review to in_progress", func(t *testing.T) {
+		const prNum int32 = 1128904
+		installationID := int64(11289000 + prNum)
+		c := newEdgeCase(t, installationID, []map[string]any{
+			{"status_key": "in_progress"},
+			{"status_key": "in_review", "edges": []map[string]any{
+				{"to": "in_progress", "guard": "pr.checks_red", "timeout": "72h", "on_timeout": "blocked"},
+			}},
+			{"status_key": "blocked"},
+		})
+		linkedPRForWakeup(t, c.fx, installationID, prNum, "che11289-fresh-red")
+		if _, err := testPool.Exec(ctx, `UPDATE github_pull_request
+			SET checks_rollup_state='FAILURE',
+			    snapshot_head_sha=head_sha,
+			    pr_updated_at=clock_timestamp() - interval '5 minutes',
+			    snapshot_fetched_at=clock_timestamp()
+			WHERE workspace_id=$1 AND pr_number=$2`, testWorkspaceID, prNum); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := testPool.Exec(ctx, `INSERT INTO github_pull_request_check_run (pr_id, head_sha, ordinal, name, status, conclusion, red_cause)
+			SELECT id, head_sha, 0, 'backend-tests', 'completed', 'failure', 'pr'
+			FROM github_pull_request WHERE workspace_id=$1 AND pr_number=$2`, testWorkspaceID, prNum); err != nil {
+			t.Fatal(err)
+		}
+
+		manager := ghsnapshot.NewManager(nil, nil, nil, nil)
+		manager.ExtendRateLimit(installationID+999, 30*time.Minute)
+		prev := testHandler.PRRefresh
+		testHandler.PRRefresh = manager
+		t.Cleanup(func() { testHandler.PRRefresh = prev })
+
+		rows, err := testHandler.Queries.ListEdgePullRequests(ctx, []pgtype.UUID{parseUUID(c.fx.child.ID)})
+		if err != nil {
+			t.Fatalf("ListEdgePullRequests: %v", err)
+		}
+		if len(rows) != 1 || !rows[0].HeadFresh {
+			t.Fatalf("ListEdgePullRequests HeadFresh = %v (len=%d), want true", len(rows) == 1 && rows[0].HeadFresh, len(rows))
+		}
+
+		c.enter(t, "in_review")
+		tickEdges(t)
+		if got := c.status(t); got != "in_progress" {
+			t.Fatalf("fresh unpaused FAILURE left issue at %s, want in_progress", got)
+		}
+	})
+
+	t.Run("fresh unpaused SUCCESS and decided older SUCCESS keep HeadFresh true for pr.checks_green", func(t *testing.T) {
+		for i, age := range []string{"0 minutes", "45 minutes"} {
+			prNum := int32(1128905 + i)
+			installationID := int64(11289000 + int(prNum))
+			c := newEdgeCase(t, installationID, []map[string]any{
+				{"status_key": "backlog"},
+				{"status_key": "in_progress", "edges": []map[string]any{
+					{"to": "in_review", "guard": "pr.checks_green", "timeout": "72h", "on_timeout": "blocked"},
+				}},
+				{"status_key": "in_review"},
+				{"status_key": "blocked"},
+			})
+			linkedPRForWakeup(t, c.fx, installationID, prNum, "che11289-fresh-green")
+			if _, err := testPool.Exec(ctx, `UPDATE github_pull_request
+				SET checks_rollup_state='SUCCESS',
+				    snapshot_head_sha=head_sha,
+				    pr_updated_at=clock_timestamp() - interval '1 minute',
+				    snapshot_fetched_at=clock_timestamp() - $3::interval
+				WHERE workspace_id=$1 AND pr_number=$2`, testWorkspaceID, prNum, age); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := testPool.Exec(ctx, `UPDATE issue SET status='done' WHERE id=$1`, c.fx.child.ID); err != nil {
+				t.Fatal(err)
+			}
+
+			rows, err := testHandler.Queries.ListEdgePullRequests(ctx, []pgtype.UUID{parseUUID(c.fx.child.ID)})
+			if err != nil {
+				t.Fatalf("ListEdgePullRequests (%s): %v", age, err)
+			}
+			if len(rows) != 1 || !rows[0].HeadFresh {
+				t.Fatalf("ListEdgePullRequests (%s) HeadFresh = %v, want true", age, len(rows) == 1 && rows[0].HeadFresh)
+			}
+
+			c.enter(t, "in_progress")
+			tickEdges(t)
+			if got := c.status(t); got != "in_review" {
+				t.Fatalf("SUCCESS snapshot (%s) left issue at %s, want in_review", age, got)
+			}
+		}
+	})
 }

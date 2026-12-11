@@ -4,10 +4,12 @@ package daemon
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox/gateprobe"
 	"github.com/multica-ai/multica/server/internal/testutil"
@@ -54,6 +56,11 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 
+	// Cursor treats the nearest enclosing .git as the project; a stray one
+	// above the temp dir on the machine running the suite must not become the
+	// project of every fixture.
+	execenv.SetCursorProjectRootCeilingForTest(os.TempDir())
+
 	code := m.Run()
 	_ = os.RemoveAll(scratchHome)
 	removeGuardMulticaBin()
@@ -61,3 +68,16 @@ func TestMain(m *testing.M) {
 }
 
 var redirectTestHome = testutil.RedirectUserHome
+
+// unusedLocalPort returns a free ephemeral loopback port so an unsandboxed run
+// can never accidentally talk to a live host daemon on 19514.
+func unusedLocalPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}

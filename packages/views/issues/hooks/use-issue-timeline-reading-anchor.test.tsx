@@ -22,6 +22,7 @@ let innerA: number;
 // Content above the timeline inside the same scroller (header, description).
 let headerH: number;
 let header: HTMLElement;
+let decisionBanner: HTMLElement;
 let beginLanding: ReturnType<typeof useTimelineReadingAnchor>["beginLanding"];
 
 function Harness() {
@@ -31,6 +32,7 @@ function Harness() {
   return (
     <div ref={setScrollEl} data-testid="scroller">
       <div data-testid="header" />
+      <div id="issue-decision-banner" data-testid="decision-banner" />
       <div ref={setContentEl}>
         {heights.map((_h, i) => (
           <div key={i} data-item-index={i}>
@@ -76,7 +78,10 @@ function mount(scrollTop = 250) {
   scroller = view.getByTestId("scroller");
   scroller.getBoundingClientRect = () => ({ top: VIEWPORT_TOP, bottom: VIEWPORT_TOP + 800 }) as DOMRect;
   header = view.getByTestId("header");
+  decisionBanner = view.getByTestId("decision-banner");
   headerH = 0;
+  decisionBanner.getBoundingClientRect = () =>
+    ({ top: VIEWPORT_TOP - scroller.scrollTop + headerH, bottom: VIEWPORT_TOP - scroller.scrollTop + headerH + 40, height: 40 }) as DOMRect;
   Object.defineProperty(scroller, "scrollTop", { value: scrollTop, writable: true });
   rows = Array.from(scroller.querySelectorAll<HTMLElement>("[data-item-index]"));
   rows.forEach((row, i) => {
@@ -204,6 +209,14 @@ describe("useTimelineReadingAnchor", () => {
     fireEvent.wheel(scroller);
     resize(0, 80);
     expect(scroller.scrollTop).toBe(0);
+  });
+
+  it("keeps the decision banner in place when content above it grows", () => {
+    mount(0);
+    fireEvent.wheel(scroller);
+    resizeHeader(80);
+    expect(decisionBanner.getBoundingClientRect().top).toBe(VIEWPORT_TOP);
+    expect(scroller.scrollTop).toBe(80);
   });
 
   it("stops writing when Virtuoso answers every correction with the opposite resize", () => {

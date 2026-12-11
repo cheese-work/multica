@@ -84,10 +84,6 @@ SELECT a.url FROM attachment a
 WHERE a.issue_id = $1
    OR a.comment_id IN (SELECT c.id FROM comment c WHERE c.issue_id = $1);
 
--- name: ListAttachmentURLsByCommentID :many
-SELECT url FROM attachment
-WHERE comment_id = $1;
-
 -- name: DeleteCommentAttachments :many
 -- Part of the comment delete transaction: removes the deleted comment's
 -- attachments and returns their storage URLs for cleanup after commit.

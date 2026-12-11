@@ -60,6 +60,8 @@ import { ChatAppRequests } from "../common/app-requests";
 import { useRegisterCommandBarContext } from "../search/register-context";
 import { useSearchStore } from "@multica/core/command-bar";
 import { CollapsibleSlot } from "./components/collapsible-slot";
+import { IssuePeekHost } from "../issues/components/issue-peek";
+import { ChatPeekScope } from "./components/chat-peek-scope";
 
 /**
  * Chat tab — the first-class two-pane surface (thread list on the left,
@@ -89,6 +91,7 @@ export function ChatPage() {
   useEffect(() => () => useChatStore.getState().resetListView(), []);
   const { t } = useT("chat");
   const { t: tSearch } = useT("search");
+  const { t: tIssues } = useT("issues");
   const { pathname, searchParams, push, replace } = useNavigation();
   const backOrReplace = useBackOrReplace();
   const workspaceSlug = useRequiredWorkspaceSlug();
@@ -500,6 +503,7 @@ export function ChatPage() {
   // `@container`: the conversation column's gutter (CHAT_GUTTER) widens with
   // THIS pane, which the user resizes independently of the browser window.
   const queuedTasks = c.pendingTask?.queued_tasks ?? [];
+  const [trailingWakeupIds, setTrailingWakeupIds] = useState<string[]>([]);
   const autoCompact = resolveAutoCompact(workspace?.settings, c.activeAgent?.runtime_config);
   const autoCompactTokens = autoCompactThresholdTokens(autoCompact, c.currentSession?.context_window);
   const { quoteRequest, quote, handleQuoteApplied } = useQuoteRequest();
@@ -529,7 +533,7 @@ export function ChatPage() {
     <OfflineBanner agentName={c.activeAgent?.name} availability={c.availability} />
   ) : null;
   const hasActiveWakeup =
-    !!c.activeSessionId && wakeups.some((w) => w.status === "active");
+    !!c.activeSessionId && wakeups.some((w) => w.status === "active" && !trailingWakeupIds.includes(w.id));
   const emptyEnterClass =
     activeTransition && !reduceMotion
       ? activeTransition === "next"
@@ -612,6 +616,7 @@ export function ChatPage() {
           jumpToMessageId={urlSession === c.activeSessionId && !refetchingJump ? urlMessage : null}
           onJumpSettled={settleJump}
           onQuickAction={(action) => c.handleSend(action.prompt)}
+          onEditQuickAction={(action) => c.insertIntoDraft(action.prompt)}
           quickActionsDisabled={
             !!c.pendingTaskId ||
             c.isSessionArchived ||
@@ -630,6 +635,7 @@ export function ChatPage() {
           }
           quickActionsPendingMessageId={quickActionsPending?.message_id ?? null}
           wakeups={wakeups}
+          onTrailingWakeupsChange={setTrailingWakeupIds}
         />
       ) : (
         <div
@@ -653,7 +659,7 @@ export function ChatPage() {
       </div>
 
       <CollapsibleSlot slotKey="chat-wakeup-slot" visible={hasActiveWakeup}>
-        <ChatWakeupStrip sessionId={c.activeSessionId} wakeups={wakeups} />
+        <ChatWakeupStrip sessionId={c.activeSessionId} wakeups={wakeups} visibleWakeupIds={trailingWakeupIds} />
       </CollapsibleSlot>
 
       <ChatQueue
@@ -676,6 +682,8 @@ export function ChatPage() {
         onQuoteApplied={handleQuoteApplied}
         conversationStarterRequest={c.conversationStarterRequest}
         onConversationStarterApplied={c.handleConversationStarterApplied}
+        draftInsertRequest={c.draftInsertRequest}
+        onDraftInsertApplied={c.handleDraftInsertApplied}
         onRestoreDraftApplied={c.handleRestoreDraftApplied}
         uploadEnabled={c.uploadEnabled && !c.isAgentAccessRevoked}
         onStop={c.handleStop}
@@ -694,6 +702,7 @@ export function ChatPage() {
         agentAccessRevoked={c.isAgentAccessRevoked}
         agentRuntimeRequired={!c.isAgentRuntimeBound}
         agentName={c.activeAgent?.name}
+        slashSkills={c.slashSkills}
         projects={c.projects}
         projectId={c.activeProjectId}
         projectContextUnsupported={c.projectContextUnsupported}
@@ -709,6 +718,18 @@ export function ChatPage() {
 
   if (c.interactiveLoginRequired) return <InteractiveLoginBanner />;
 
+  // Shift+Click on an issue mention, or Preview on its hover card, opens the
+  // issue beside the conversation; the conversation narrows so both stay
+  // whole. On a phone there is no room for two columns, so it floats instead.
+  const conversationWithPeek = (
+    <IssuePeekHost
+      layout={isCompact ? "float" : "dock"}
+      scopeLabel={tIssues(($) => $.peek.conversation_scope)}
+    >
+      <ChatPeekScope sessionId={c.activeSessionId} messages={c.messages} />
+      {conversation}
+    </IssuePeekHost>
+  );
   // -- Compact: list / conversation toggle -----------------------------------
   if (isCompact) {
     if (compactConversation) {
@@ -729,7 +750,7 @@ export function ChatPage() {
               </Button>
             </div>
           )}
-          {conversation}
+          {conversationWithPeek}
         </div>
       );
     }
@@ -759,7 +780,7 @@ export function ChatPage() {
       <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
         {listCollapsed && !c.currentSession && <PageHeader>{newChatButton}</PageHeader>}
         {hasTarget ? (
-          conversation
+          conversationWithPeek
         ) : noAgentPage ? (
           noAgentState
         ) : (

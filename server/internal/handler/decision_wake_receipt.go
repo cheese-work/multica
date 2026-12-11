@@ -150,6 +150,7 @@ func (handler *Handler) deliverDecisionWakeReceipt(ctx context.Context, receiptI
 }
 
 func (handler *Handler) tryDeliverDecisionWakeReceipt(ctx context.Context, receiptID pgtype.UUID) (restart bool, err error) {
+	ctx = withIntakeHoldWarningScope(ctx)
 	state, err := handler.loadDecisionReceiptState(ctx, handler.Queries, receiptID)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && state.receipt.Status != "pending" {
 		return false, nil
@@ -267,6 +268,11 @@ func (handler *Handler) tryDeliverDecisionWakeReceipt(ctx context.Context, recei
 	}
 	var enqueued db.AgentTaskQueue
 	if verdict == "" && !state.recipient.ArchivedAt.Valid && state.recipient.RuntimeID.Valid && state.recipient.Kind != "system" {
+		if state.event.Type == "answered" && state.event.AnswerID.Valid {
+			if err := captureDecisionAnswerWakeup(ctx, transaction, state.issue.ID, state.event.AnswerID, workspaceID); err != nil {
+				return false, err
+			}
+		}
 		trigger, err := queries.GetCommentInWorkspace(ctx, db.GetCommentInWorkspaceParams{WorkspaceID: workspaceID, ID: state.event.SourceCommentID})
 		if err != nil {
 			return false, err

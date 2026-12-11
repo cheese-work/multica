@@ -432,22 +432,21 @@ class WorkflowTest(unittest.TestCase):
 
     def test_pr_guards_calls_the_gate_on_a_push_and_a_retarget_needs_a_dispatch(self):
         # findings 3 and 4, moved twice by CHE-4385: `edited` (retarget) is no longer a pr-guards trigger (Cheese chose the
-        # run cut), so a retarget re-runs the gate only through a push or `workflow_dispatch`. A stale status fails closed:
-        # a PR retargeted onto the default branch stays "not gated yet" (pending), and `merge_group` re-reads the verdicts.
+        # run cut), so a retarget re-runs the gate only through a push or `workflow_dispatch`.
         guards = yaml.safe_load((ROOT / ".github/workflows/pr-guards.yml").read_text())
         self.assertNotIn("edited", guards[True]["pull_request_target"]["types"])
         self.assertIn("synchronize", guards[True]["pull_request_target"]["types"])
         self.assertEqual(guards["jobs"]["security-gate"]["uses"], "./.github/workflows/security-gate.yml")
         self.assertIn("workflow_dispatch", self.doc[True])
-        self.assertIn("merge_group", self.doc[True])
+        self.assertNotIn("merge_group", self.doc[True])
 
     def test_dispatch_takes_one_digits_only_pull_request_number(self):
         self.assertEqual(list(self.doc[True]["workflow_dispatch"]["inputs"]), ["pr"])
         self.assertIn("github.event.inputs.pr", self.doc["jobs"]["security-gate"]["env"]["PR_NUMBER"])
         self.assertIn("pr must be digits only", self.text)
 
-    def test_merge_queue_commit_gets_the_status(self):
-        self.assertIn("checks_requested", self.doc[True]["merge_group"]["types"])
+    def test_no_merge_group_env_in_security_gate(self):
+        self.assertNotIn("merge_group", self.text)
 
     def test_only_status_write_is_added(self):
         self.assertEqual(self.doc["permissions"], {"contents": "read", "pull-requests": "read", "statuses": "write"})

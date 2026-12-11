@@ -133,8 +133,8 @@ func TestNotificationChannelsSurviveLegacyReplaceAllPut(t *testing.T) {
 		Preferences map[string]string `json:"preferences"`
 	}
 	readJSON(t, resp, &legacy)
-	if len(legacy.Preferences) != 1 || legacy.Preferences["comments"] != "muted" {
-		t.Fatalf("legacy preferences = %+v, want only comments=muted", legacy.Preferences)
+	if len(legacy.Preferences) != 3 || legacy.Preferences["comments"] != "muted" || legacy.Preferences["status_changes"] != "all" || legacy.Preferences["squad_handoffs"] != "all" {
+		t.Fatalf("legacy preferences = %+v, want comments=muted and default status_changes=all, squad_handoffs=all", legacy.Preferences)
 	}
 }
 

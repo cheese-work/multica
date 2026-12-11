@@ -128,7 +128,7 @@ func TestPasskeyRequired_CreateRoutesRefuseInstructions(t *testing.T) {
 	testHandler.CreateAgent(w, asAgentActor(newRequestAs(testUserID, http.MethodPost, "/api/agents", map[string]any{
 		"name": "che3482-create-agent", "runtime_id": handlerTestRuntimeID(t), "instructions": "smuggled",
 	}), f.writerID, f.taskID))
-	wantPasskeyRequired(t, w, "agent.instructions.set")
+	wantPasskeyRequired(t, w, "agent.create")
 
 	w = httptest.NewRecorder()
 	testHandler.CreateSquad(w, asAgentActor(squadScopeReq(testUserID, http.MethodPost, "/api/squads", map[string]any{

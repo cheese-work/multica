@@ -70,6 +70,14 @@ var (
 	// mergeability asynchronously and may still answer with the old verdict
 	// at first, so watched PRs are fetched after each of these delays.
 	defaultMergeWatchDelays = []time.Duration{30 * time.Second, 3 * time.Minute}
+
+	// headMismatchRetry retries transiently lagged head SHAs after synchronize
+	// in 2s instead of waiting the full 30s undecided chase window.
+	headMismatchRetry = 2 * time.Second
+	// ciPendingCooldown coalesces non-completed check_run/check_suite webhook
+	// bursts (queued/in_progress) while still allowing any completion event to
+	// refresh immediately.
+	ciPendingCooldown = 15 * time.Second
 )
 
 // Manager owns the outbound GitHub API refresh pipeline. A Manager whose client
@@ -104,6 +112,7 @@ type Manager struct {
 	chaseBackoff   []time.Duration
 	now            func() time.Time
 	jitter         func() time.Duration
+	afterFunc      func(time.Duration, func()) *time.Timer
 	// fetch is the snapshot fetcher, a seam so tests can drive the queue /
 	// backoff without a live GitHub. Defaults to FetchPRSnapshot.
 	fetch func(ctx context.Context, c *Client, installationID int64, owner, repo string, number int32) (*PRSnapshot, error)
@@ -123,13 +132,16 @@ type Manager struct {
 	// inside its transaction.
 	workspaceFilter WorkspaceFilter
 
-	queue chan address
+	queue         chan address
+	priorityQueue chan address
 
 	mu       sync.Mutex
 	active   map[address]bool // queued OR in-flight → coalesce (single in-flight per PR)
 	inFlight map[address]bool
 	trailing map[address]bool // one event that arrived while active; replay once after the current fetch
-	attempts map[address]int  // chase attempts for the current undecided window
+	priority map[address]bool // bypasses installation rate-limit pause for one targeted refresh
+	deferred map[address]*time.Timer
+	attempts map[address]int // chase attempts for the current undecided window
 	// Last address returned by the bounded TTL sweep. The query starts after
 	// this cursor and wraps, preventing a fixed first page from starving later
 	// installations when early addresses repeatedly fail.
@@ -140,6 +152,13 @@ type Manager struct {
 	// Secondary rate limits are scoped to the installation whose token incurred
 	// them. One customer must never pause every other installation.
 	rateUntil map[int64]time.Time
+	// Primary quota exhaustion (X-RateLimit-Remaining: 0) blocks even priority
+	// probes until reset so doomed 403s do not spin against the dead token.
+	primaryUntil map[int64]time.Time
+	// Per-PR priority probe cooldown when a priority attempt itself hits rate limit.
+	priorityBlockedUntil map[address]time.Time
+	// Last successful snapshot fetch per PR, used to coalesce in-progress CI webhook bursts.
+	lastSuccess map[address]time.Time
 
 	// allow, when set, vets an installation before any refresh is queued;
 	// deniedLogged rate-limits the denial warning per installation.
@@ -190,33 +209,40 @@ func NewManagerWithFetcher(client *Client, queries *db.Queries, pool TxBeginner,
 
 func newManager(client *Client, queries *db.Queries, pool TxBeginner, fetch func(context.Context, *Client, int64, string, string, int32) (*PRSnapshot, error), onApplied func(ctx context.Context, prID pgtype.UUID)) *Manager {
 	manager := &Manager{
-		client:              client,
-		queries:             queries,
-		readSelector:        dbreader.NewPrimaryOnly(queries),
-		pool:                pool,
-		onApplied:           onApplied,
-		concurrency:         defaultConcurrency,
-		viewTTL:             defaultViewTTL,
-		sweepTTL:            defaultSweepTTL,
-		sweepInterval:       defaultSweepInterval,
-		sweepMaxRows:        defaultSweepMaxRows,
-		recheckTTL:          defaultRecheckTTL,
-		catchUp:             defaultCatchUp,
-		watchTTL:            defaultWatchTTL,
-		checksWatchTTL:      defaultChecksWatchTTL,
-		checksWatchInterval: defaultChecksWatchInterval,
-		processTimeout:      defaultProcessTimeout,
-		mergeDelays:         defaultMergeWatchDelays,
-		chaseBackoff:        defaultChaseBackoff,
-		now:                 time.Now,
-		jitter:              func() time.Duration { return time.Duration(rand.Int63n(int64(250 * time.Millisecond))) },
-		fetch:               fetch,
-		queue:               make(chan address, queueBuffer),
-		active:              map[address]bool{},
-		inFlight:            map[address]bool{},
-		trailing:            map[address]bool{},
-		attempts:            map[address]int{},
-		rateUntil:           map[int64]time.Time{},
+		client:               client,
+		queries:              queries,
+		readSelector:         dbreader.NewPrimaryOnly(queries),
+		pool:                 pool,
+		onApplied:            onApplied,
+		concurrency:          defaultConcurrency,
+		viewTTL:              defaultViewTTL,
+		sweepTTL:             defaultSweepTTL,
+		sweepInterval:        defaultSweepInterval,
+		sweepMaxRows:         defaultSweepMaxRows,
+		recheckTTL:           defaultRecheckTTL,
+		catchUp:              defaultCatchUp,
+		watchTTL:             defaultWatchTTL,
+		checksWatchTTL:       defaultChecksWatchTTL,
+		checksWatchInterval:  defaultChecksWatchInterval,
+		processTimeout:       defaultProcessTimeout,
+		mergeDelays:          defaultMergeWatchDelays,
+		chaseBackoff:         defaultChaseBackoff,
+		now:                  time.Now,
+		jitter:               func() time.Duration { return time.Duration(rand.Int63n(int64(250 * time.Millisecond))) },
+		afterFunc:            time.AfterFunc,
+		fetch:                fetch,
+		queue:                make(chan address, queueBuffer),
+		priorityQueue:        make(chan address, queueBuffer),
+		active:               map[address]bool{},
+		inFlight:             map[address]bool{},
+		trailing:             map[address]bool{},
+		priority:             map[address]bool{},
+		deferred:             map[address]*time.Timer{},
+		attempts:             map[address]int{},
+		rateUntil:            map[int64]time.Time{},
+		primaryUntil:         map[int64]time.Time{},
+		priorityBlockedUntil: map[address]time.Time{},
+		lastSuccess:          map[address]time.Time{},
 	}
 	manager.listRows = manager.listGitHubPRRowsByAddress
 	manager.commits = manager.readPRCommits
@@ -311,7 +337,9 @@ func (manager *Manager) Start(ctx context.Context) {
 		go manager.worker(ctx)
 	}
 	go manager.sweepLoop(ctx)
-	go manager.checksWatchLoop(ctx)
+	if manager.checksWatchInterval > 0 {
+		go manager.checksWatchLoop(ctx)
+	}
 }
 
 // Enqueue schedules a refresh for a PR address. Repeated events coalesce, but
@@ -369,6 +397,32 @@ func (manager *Manager) warnDenied(installationID int64) {
 	slog.Warn("ghsnapshot: installation denied by allowlist; refresh skipped", "installation_id", installationID)
 }
 
+// EnqueueCI schedules a refresh triggered by a check_run / check_suite / status
+// webhook. Completed events always trigger an immediate refresh (coalesced via
+// Enqueue); non-completed bursts (queued/in_progress) are skipped while the PR
+// is already active or was freshly fetched within ciPendingCooldown.
+func (manager *Manager) EnqueueCI(installationID int64, owner, repo string, number int32, completed bool) {
+	if !manager.Enabled() {
+		return
+	}
+	if manager.allow != nil && !manager.allow(installationID) {
+		manager.warnDenied(installationID)
+		return
+	}
+	if !completed {
+		addr := address{InstallationID: installationID, Owner: owner, Repo: repo, Number: number}
+		manager.mu.Lock()
+		active := manager.active[addr]
+		last, hasLast := manager.lastSuccess[addr]
+		recent := hasLast && manager.now().Sub(last) < ciPendingCooldown
+		manager.mu.Unlock()
+		if active || recent {
+			return
+		}
+	}
+	manager.Enqueue(installationID, owner, repo, number)
+}
+
 // MaybeEnqueueOnView is the page-visit trigger: refresh only when the snapshot
 // is missing or older than the view TTL, so opening a card that already has
 // fresh data costs nothing.
@@ -382,40 +436,138 @@ func (manager *Manager) MaybeEnqueueOnView(installationID int64, owner, repo str
 	manager.Enqueue(installationID, owner, repo, number)
 }
 
+// EnqueuePriority schedules a targeted refresh for an address watched by an
+// active checks_finished wakeup. It drains ahead of background sweeps, cancels
+// any pending rate-limit deferral timer for this PR, and bypasses the
+// installation pause once per per-PR cooldown so a paused background sweep
+// cannot strand checks_finished wakeups.
+func (manager *Manager) EnqueuePriority(installationID int64, owner, repo string, number int32) {
+	if !manager.Enabled() {
+		return
+	}
+	if manager.allow != nil && !manager.allow(installationID) {
+		manager.warnDenied(installationID)
+		return
+	}
+	addr := address{InstallationID: installationID, Owner: owner, Repo: repo, Number: number}
+	if manager.primaryRateLimitPause(installationID) > 0 {
+		manager.Enqueue(installationID, owner, repo, number)
+		return
+	}
+	now := manager.now()
+	manager.mu.Lock()
+	if blockedUntil, ok := manager.priorityBlockedUntil[addr]; ok && now.Before(blockedUntil) {
+		manager.mu.Unlock()
+		manager.Enqueue(installationID, owner, repo, number)
+		return
+	}
+	manager.priority[addr] = true
+	if manager.active[addr] {
+		if timer := manager.deferred[addr]; timer != nil && timer.Stop() {
+			delete(manager.deferred, addr)
+			manager.mu.Unlock()
+			manager.sendPriority(addr)
+			return
+		}
+		if manager.inFlight[addr] {
+			manager.trailing[addr] = true
+		}
+		manager.mu.Unlock()
+		return
+	}
+	manager.active[addr] = true
+	manager.mu.Unlock()
+	manager.sendPriority(addr)
+}
+
+func (manager *Manager) sendPriority(addr address) {
+	select {
+	case manager.priorityQueue <- addr:
+	default:
+		select {
+		case manager.queue <- addr:
+		default:
+			manager.release(addr)
+			slog.Warn("ghsnapshot: refresh queue full, dropping priority enqueue")
+		}
+	}
+}
+
+func (manager *Manager) takePriority(addr address) bool {
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	ok := manager.priority[addr]
+	delete(manager.priority, addr)
+	return ok
+}
+
 func (manager *Manager) worker(ctx context.Context) {
 	for {
+		var addr address
 		select {
 		case <-ctx.Done():
 			return
-		case addr := <-manager.queue:
-			// A rate-limited installation waits outside the worker pool. Keep
-			// the address active while a timer owns it, so events continue to
-			// coalesce without letting one tenant occupy every global worker.
+		case addr = <-manager.priorityQueue:
+		default:
+			select {
+			case <-ctx.Done():
+				return
+			case addr = <-manager.priorityQueue:
+			case addr = <-manager.queue:
+			}
+		}
+		bypass := manager.takePriority(addr)
+		// A rate-limited installation waits outside the worker pool unless this
+		// targeted refresh is bypassing a secondary pause. Primary quota
+		// exhaustion defers all requests until reset.
+		if primaryPause := manager.primaryRateLimitPause(addr.InstallationID); primaryPause > 0 {
+			manager.deferActive(ctx, addr, primaryPause)
+			continue
+		}
+		if !bypass {
 			if pause := manager.rateLimitPause(addr.InstallationID); pause > 0 {
 				manager.deferActive(ctx, addr, pause)
 				continue
 			}
-			manager.mu.Lock()
-			manager.inFlight[addr] = true
-			manager.mu.Unlock()
-			manager.processBounded(ctx, addr)
-			manager.finish(addr)
 		}
+		manager.mu.Lock()
+		manager.inFlight[addr] = true
+		manager.mu.Unlock()
+		manager.processBounded(ctx, addr, bypass)
+		manager.finish(addr)
 	}
 }
 
 // processBounded runs one refresh under processTimeout, so a hung GitHub call
 // or database lock cannot hold a worker forever (CHE-5313).
-func (manager *Manager) processBounded(ctx context.Context, addr address) {
+func (manager *Manager) processBounded(ctx context.Context, addr address, bypass bool) {
 	if manager.processTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, manager.processTimeout)
 		defer cancel()
 	}
-	manager.process(ctx, addr)
+	manager.processWithPriority(ctx, addr, bypass)
 }
 
 func (manager *Manager) process(ctx context.Context, addr address) {
+	manager.processWithPriority(ctx, addr, false)
+}
+
+// RefreshPullRequestSync performs one bounded synchronous priority refresh
+// outside row locks (CHE-11668).
+func (manager *Manager) RefreshPullRequestSync(ctx context.Context, installationID int64, owner, repo string, number int32) {
+	if !manager.Enabled() {
+		return
+	}
+	manager.processWithPriority(ctx, address{
+		InstallationID: installationID,
+		Owner:          owner,
+		Repo:           repo,
+		Number:         number,
+	}, true)
+}
+
+func (manager *Manager) processWithPriority(ctx context.Context, addr address, bypass bool) {
 	// Per-request jitter smooths bursts. Installation-scoped rate-limit waits
 	// are handled before this point so they never consume a worker slot.
 	if j := manager.jitter(); j > 0 {
@@ -447,11 +599,26 @@ func (manager *Manager) process(ctx context.Context, addr address) {
 		return
 	}
 
-	snap, err := manager.fetch(ctx, manager.client, addr.InstallationID, addr.Owner, addr.Repo, addr.Number)
+	fetchCtx := ctx
+	if bypass {
+		// A targeted priority refresh is not background polling: it keeps
+		// reading below the write-headroom floor (CHE-12230).
+		fetchCtx = WithEssential(ctx)
+	}
+	snap, err := manager.fetch(fetchCtx, manager.client, addr.InstallationID, addr.Owner, addr.Repo, addr.Number)
 	if err != nil {
 		var rl *RateLimitError
 		if asRateLimit(err, &rl) {
-			manager.extendRateLimit(addr.InstallationID, rl.RetryAfter)
+			manager.setPriorityCooldown(addr, rl.RetryAfter)
+			if rl.Primary {
+				manager.setPrimaryPause(addr.InstallationID, rl.RetryAfter)
+			}
+			// A targeted priority probe running inside an active installation
+			// pause must only cool down that PR; letting it extend rateUntil
+			// creates a self-extending deadlock that starves all other PRs.
+			if rl.Primary || !bypass || manager.rateLimitPause(addr.InstallationID) <= 0 {
+				manager.extendRateLimit(addr.InstallationID, rl.RetryAfter)
+			}
 			// Do not create an unbounded retry loop for a persistently limited
 			// installation. The bounded TTL sweep (open/draft PRs only) or the
 			// next webhook/view event hands the address back after Retry-After.
@@ -463,6 +630,8 @@ func (manager *Manager) process(ctx context.Context, addr address) {
 		slog.Warn("ghsnapshot: fetch failed", "owner", addr.Owner, "repo", addr.Repo, "number", addr.Number, "err", err.Error())
 		return
 	}
+	manager.clearPriorityCooldown(addr)
+	manager.recordSuccess(addr)
 
 	// CHE-374 review round 4, item 2: re-select rows for the write, rather than
 	// reusing preRows. This closes the flip-race window between the eligibility
@@ -479,6 +648,7 @@ func (manager *Manager) process(ctx context.Context, addr address) {
 	anyApplied := false
 	anyOpenApplied := false
 	staleOpen := false
+	anyOpenUnapplied := false
 	var commitRead commitRead
 	for _, row := range rows {
 		staleOpen = staleOpen || (snap.Closed && (row.State == "open" || row.State == "draft"))
@@ -488,6 +658,9 @@ func (manager *Manager) process(ctx context.Context, addr address) {
 			continue
 		}
 		if !applied {
+			if row.State == "open" || row.State == "draft" {
+				anyOpenUnapplied = true
+			}
 			continue
 		}
 		anyApplied = true
@@ -509,15 +682,17 @@ func (manager *Manager) process(ctx context.Context, addr address) {
 		}
 	}
 
-	// Chase only while the snapshot is undecided AND a write proved that an
-	// open PR row still exists on this head. If the head advanced, its webhook
-	// owns the next refresh; if the row was removed, nothing remains to refresh.
-	// Replica lag can instead make rows empty; that omission is recovered by the
-	// bounded TTL sweep for an open/draft PR or by a later page-view refresh, so
-	// it must not start a chase without having observed current row state. A
-	// logged write failure is likewise left to those later triggers.
+	// Chase while the snapshot is undecided AND a write proved an open PR row
+	// still exists on this head. Also chase (bounded) when an open/draft PR row
+	// rejected the write due to a head-SHA mismatch and no trailing webhook
+	// refresh is already queued: right after pull_request.synchronize, GitHub's
+	// REST API can transiently return the previous head SHA, so without a chase
+	// the PR would wait for the next sweep. If the row was deleted or closed,
+	// the next fetch observes empty/closed rows and stops immediately.
 	if anyApplied && anyOpenApplied && !snap.Decided() {
 		manager.scheduleChase(addr)
+	} else if !anyApplied && anyOpenUnapplied && !manager.hasTrailing(addr) {
+		manager.scheduleChaseWithFirstDelay(addr, headMismatchRetry)
 	} else {
 		manager.mu.Lock()
 		delete(manager.attempts, addr)
@@ -592,13 +767,87 @@ func (manager *Manager) extendRateLimit(installationID int64, retryAfter time.Du
 	}
 }
 
+func (manager *Manager) setPriorityCooldown(addr address, retryAfter time.Duration) {
+	if retryAfter <= 0 {
+		return
+	}
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	until := manager.now().Add(retryAfter)
+	if until.After(manager.priorityBlockedUntil[addr]) {
+		manager.priorityBlockedUntil[addr] = until
+	}
+}
+
+func (manager *Manager) clearPriorityCooldown(addr address) {
+	manager.mu.Lock()
+	delete(manager.priorityBlockedUntil, addr)
+	manager.mu.Unlock()
+}
+
+func (manager *Manager) setPrimaryPause(installationID int64, retryAfter time.Duration) {
+	if retryAfter <= 0 {
+		return
+	}
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	until := manager.now().Add(retryAfter)
+	if until.After(manager.primaryUntil[installationID]) {
+		manager.primaryUntil[installationID] = until
+	}
+}
+
+func (manager *Manager) primaryRateLimitPause(installationID int64) time.Duration {
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	until, ok := manager.primaryUntil[installationID]
+	if !ok {
+		return 0
+	}
+	pause := until.Sub(manager.now())
+	if pause <= 0 {
+		delete(manager.primaryUntil, installationID)
+		return 0
+	}
+	return pause
+}
+
+func (manager *Manager) recordSuccess(addr address) {
+	manager.mu.Lock()
+	manager.lastSuccess[addr] = manager.now()
+	manager.mu.Unlock()
+}
+
 // deferActive returns a rate-limited address to the queue after delay without
 // holding a worker. The active marker remains set while the timer owns the
 // address, so duplicate triggers still coalesce into the scheduled fetch.
 func (manager *Manager) deferActive(ctx context.Context, addr address, delay time.Duration) {
-	time.AfterFunc(delay, func() {
+	if j := manager.jitter(); j > 0 {
+		delay += j
+	}
+	manager.mu.Lock()
+	if manager.priority[addr] {
+		manager.mu.Unlock()
+		manager.sendPriority(addr)
+		return
+	}
+	if existing := manager.deferred[addr]; existing != nil {
+		existing.Stop()
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(delay, func() {
+		manager.mu.Lock()
+		if manager.deferred[addr] == timer {
+			delete(manager.deferred, addr)
+		}
+		prioritized := manager.priority[addr]
+		manager.mu.Unlock()
 		if ctx.Err() != nil {
 			manager.release(addr)
+			return
+		}
+		if prioritized {
+			manager.sendPriority(addr)
 			return
 		}
 		select {
@@ -608,6 +857,8 @@ func (manager *Manager) deferActive(ctx context.Context, addr address, delay tim
 			slog.Warn("ghsnapshot: refresh queue full, dropping rate-limited enqueue")
 		}
 	})
+	manager.deferred[addr] = timer
+	manager.mu.Unlock()
 }
 
 func (manager *Manager) release(addr address) {
@@ -615,6 +866,11 @@ func (manager *Manager) release(addr address) {
 	delete(manager.active, addr)
 	delete(manager.inFlight, addr)
 	delete(manager.trailing, addr)
+	delete(manager.priority, addr)
+	if timer := manager.deferred[addr]; timer != nil {
+		timer.Stop()
+		delete(manager.deferred, addr)
+	}
 	manager.mu.Unlock()
 }
 
@@ -626,23 +882,31 @@ func (manager *Manager) finish(addr address) {
 	if !manager.trailing[addr] {
 		delete(manager.active, addr)
 		delete(manager.inFlight, addr)
+		delete(manager.priority, addr)
 		manager.mu.Unlock()
 		return
 	}
 	delete(manager.trailing, addr)
 	delete(manager.inFlight, addr)
+	prioritized := manager.priority[addr]
+	if prioritized {
+		if blockedUntil, ok := manager.priorityBlockedUntil[addr]; ok && manager.now().Before(blockedUntil) {
+			delete(manager.priority, addr)
+			prioritized = false
+		}
+	}
 	manager.mu.Unlock()
 
+	if prioritized {
+		manager.sendPriority(addr)
+		return
+	}
 	select {
 	case manager.queue <- addr:
 	default:
 		// The worker just consumed one slot, so saturation is unlikely, but keep
 		// the webhook path non-blocking and let the TTL sweep recover.
-		manager.mu.Lock()
-		delete(manager.active, addr)
-		delete(manager.inFlight, addr)
-		delete(manager.trailing, addr)
-		manager.mu.Unlock()
+		manager.release(addr)
 		slog.Warn("ghsnapshot: refresh queue full, dropping trailing enqueue")
 	}
 }
@@ -755,6 +1019,10 @@ func (manager *Manager) applySnapshotGuarded(ctx context.Context, prID pgtype.UU
 // by maxChaseAttempts so an endlessly-pending CI or a wedged mergeability
 // verdict can never spin forever (acceptance criterion 7).
 func (manager *Manager) scheduleChase(addr address) {
+	manager.scheduleChaseWithFirstDelay(addr, 0)
+}
+
+func (manager *Manager) scheduleChaseWithFirstDelay(addr address, firstDelay time.Duration) {
 	manager.mu.Lock()
 	attempt := manager.attempts[addr]
 	if attempt >= maxChaseAttempts {
@@ -768,6 +1036,9 @@ func (manager *Manager) scheduleChase(addr address) {
 		idx = len(manager.chaseBackoff) - 1
 	}
 	delay := manager.chaseBackoff[idx]
+	if attempt == 0 && firstDelay > 0 && firstDelay < delay {
+		delay = firstDelay
+	}
 	manager.mu.Unlock()
 	manager.scheduleRetry(addr, delay)
 }
@@ -776,12 +1047,22 @@ func (manager *Manager) scheduleChase(addr address) {
 // shutting down.
 func (manager *Manager) scheduleRetry(addr address, delay time.Duration) {
 	ctx := manager.ctx
-	time.AfterFunc(delay, func() {
+	after := manager.afterFunc
+	if after == nil {
+		after = time.AfterFunc
+	}
+	after(delay, func() {
 		if ctx != nil && ctx.Err() != nil {
 			return
 		}
 		manager.Enqueue(addr.InstallationID, addr.Owner, addr.Repo, addr.Number)
 	})
+}
+
+func (manager *Manager) hasTrailing(addr address) bool {
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	return manager.trailing[addr]
 }
 
 func (manager *Manager) sweepLoop(ctx context.Context) {
@@ -810,6 +1091,7 @@ func (manager *Manager) sweepOnce(ctx context.Context) {
 	manager.sweepUndecided(ctx)
 	manager.sweepRecheck(ctx)
 	manager.sweepConflictWatched(ctx)
+	manager.sweepChecksWatched(ctx)
 	manager.sweepClosedReplays(ctx)
 	for _, fn := range manager.extraSweeps {
 		fn(ctx)
@@ -895,6 +1177,9 @@ func (manager *Manager) sweepUndecided(ctx context.Context) {
 		manager.mu.Unlock()
 	}
 	for _, r := range rows {
+		if manager.client != nil && manager.client.LowRateHeadroom(r.InstallationID, manager.client.SweepFloor(r.InstallationID)) {
+			continue
+		}
 		manager.Enqueue(r.InstallationID, r.RepoOwner, r.RepoName, r.PrNumber)
 	}
 }
@@ -907,6 +1192,9 @@ func (manager *Manager) sweepUndecided(ctx context.Context) {
 // interval (300 an hour at the defaults); with more open PRs than that it
 // falls behind the TTL. Raise sweepMaxRows when the logged age keeps climbing.
 func (manager *Manager) sweepRecheck(ctx context.Context) {
+	if manager.queries == nil {
+		return
+	}
 	now := manager.now()
 	rows, err := manager.queries.ClaimGitHubPRsDueForRecheck(ctx, db.ClaimGitHubPRsDueForRecheckParams{
 		OlderThan:       tsFromTime(now.Add(-manager.recheckTTL)),
@@ -926,6 +1214,9 @@ func (manager *Manager) sweepRecheck(ctx context.Context) {
 		if r.OldestFetchedAt.Time.Before(oldest) {
 			oldest = r.OldestFetchedAt.Time
 		}
+		if manager.client != nil && manager.client.LowRateHeadroom(r.InstallationID, manager.client.SweepFloor(r.InstallationID)) {
+			continue
+		}
 		manager.Enqueue(r.InstallationID, r.RepoOwner, r.RepoName, r.PrNumber)
 	}
 	slog.Info("ghsnapshot: re-checking decided snapshots", "count", len(rows), "oldest_snapshot_age", now.Sub(oldest).Round(time.Second).String())
@@ -935,6 +1226,9 @@ func (manager *Manager) sweepRecheck(ctx context.Context) {
 // before, only PRs of an issue with a "wake on merge conflict" rule). A decided snapshot leaves the undecided sweep, yet a direct push to
 // the base branch can make it conflicting with no event for the PR itself.
 func (manager *Manager) sweepConflictWatched(ctx context.Context) {
+	if manager.queries == nil {
+		return
+	}
 	manager.mu.Lock()
 	after := manager.watchAfter
 	manager.mu.Unlock()
@@ -958,6 +1252,9 @@ func (manager *Manager) sweepConflictWatched(ctx context.Context) {
 		manager.mu.Unlock()
 	}
 	for _, r := range rows {
+		if manager.client != nil && manager.client.LowRateHeadroom(r.InstallationID, manager.client.SweepFloor(r.InstallationID)) {
+			continue
+		}
 		manager.Enqueue(r.InstallationID, r.RepoOwner, r.RepoName, r.PrNumber)
 	}
 }
@@ -979,24 +1276,34 @@ func (manager *Manager) checksWatchLoop(ctx context.Context) {
 	}
 }
 
-// sweepChecksWatched re-fetches open PRs with running checks that an enabled
-// "wake when checks finish" rule waits on, once their snapshot is checksWatchTTL
-// old. It is the safety net for a check_suite webhook that never arrived or a
-// refresh that stalled (CHE-5313): the snapshot catches up on its own and the
-// rule fires on its next poll.
+// sweepChecksWatched keeps the PRs watched by an active "checks finished"
+// wakeup (issue or chat) fresh on a tighter TTL, covering missed CI webhooks,
+// rate-limit pauses, zero-check initial snapshots, and same-head re-runs.
 func (manager *Manager) sweepChecksWatched(ctx context.Context) {
+	if manager.queries == nil {
+		return
+	}
 	manager.mu.Lock()
 	after := manager.checksWatchAfter
 	manager.mu.Unlock()
 
-	rows, err := manager.queries.ListStaleChecksWatchedGitHubPRs(ctx, db.ListStaleChecksWatchedGitHubPRsParams{
+	// The sweep only nominates PRs to refresh, so it may lag primary. A lagging
+	// replica can nominate a PR refreshed moments ago, costing one extra fetch,
+	// or omit a newly watched PR until a sweep after the replica replays the
+	// watch. Each refresh writes its snapshot on primary against the current
+	// head SHA.
+	params := db.ListStaleChecksWatchedGitHubPRsParams{
 		OlderThan:           tsFromTime(manager.now().Add(-manager.checksWatchTTL)),
 		AfterInstallationID: after.InstallationID,
 		AfterRepoOwner:      after.Owner,
 		AfterRepoName:       after.Repo,
 		AfterPrNumber:       after.Number,
 		MaxRows:             manager.sweepMaxRows,
-	})
+	}
+	rows, err := dbreader.Read(ctx, manager.readSelector, dbreader.BusinessGitHubPRChecksSweep, dbreader.EventualConsistency,
+		func(ctx context.Context, q *db.Queries) ([]db.ListStaleChecksWatchedGitHubPRsRow, error) {
+			return q.ListStaleChecksWatchedGitHubPRs(ctx, params)
+		})
 	if err != nil {
 		slog.Warn("ghsnapshot: checks-watch sweep query failed", "err", err.Error())
 		return
@@ -1008,7 +1315,11 @@ func (manager *Manager) sweepChecksWatched(ctx context.Context) {
 		manager.mu.Unlock()
 	}
 	for _, r := range rows {
-		manager.Enqueue(r.InstallationID, r.RepoOwner, r.RepoName, r.PrNumber)
+		if manager.rateLimitPause(r.InstallationID) > 0 && manager.primaryRateLimitPause(r.InstallationID) == 0 {
+			manager.EnqueuePriority(r.InstallationID, r.RepoOwner, r.RepoName, r.PrNumber)
+		} else {
+			manager.Enqueue(r.InstallationID, r.RepoOwner, r.RepoName, r.PrNumber)
+		}
 	}
 }
 

@@ -13,10 +13,12 @@ const PREVIEWED_ACTION_TYPES = [
   "project.status.set",
   "agent.env.patch",
   "agent.copy",
+  "agent.create",
   "issue.run_guard.allow",
   "agent.pause",
   "agent.resume",
   "doop.deploy_lift",
+  "github.repo.create",
 ] as const;
 
 /** The Run budget group: actions that change how many runs an issue may use. */
@@ -44,12 +46,14 @@ export const CONFIG_CHANGE_FIELDS = [
   "agent.instructions", "squad.instructions", "workspace.context",
   "workflow.steps", "workflow.instructions", "workspace.settings", "workflow.budget",
   "workspace.routing_agent", "workspace.delegated_writes", "agent.skills",
+  "agent.skills_trim_batch", "config.batch_delete",
 ] as const;
 
 const CONFIG_CHANGE_ACTION_TYPES = [
   "agent.instructions.set", "squad.instructions.set", "workspace.context.set",
   "workflow.steps.set", "workflow.step.instructions.set", "workspace.settings.patch", "workflow.budget.set",
   "workspace.routing_agent.set", "workspace.delegated_writes.set", "agent.skills.set",
+  "agent.skills.trim_batch", "config.batch.delete",
 ] as const;
 
 export function isConfigChangeActionType(type: string): boolean {

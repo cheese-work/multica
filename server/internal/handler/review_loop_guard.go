@@ -256,7 +256,7 @@ func (h *Handler) guardChangesVerdict(ctx context.Context, q *db.Queries, prev d
 	if !validCategories(caller.findings, required) {
 		return errCategoryRequired
 	}
-	prID, _ := runReviewHead(caller.run)
+	prID, head := runReviewHead(caller.run)
 	prior, err := q.ListPriorChangesFindingsForPR(ctx, db.ListPriorChangesFindingsForPRParams{IssueID: prev.ID, PullRequestID: prID})
 	if err != nil {
 		return err
@@ -264,11 +264,18 @@ func (h *Handler) guardChangesVerdict(ctx context.Context, q *db.Queries, prev d
 	if newLateBlocker(caller.findings, prior) {
 		return errNewBlockerLate
 	}
-	earlier, err := q.CountChangesRoundsForPR(ctx, db.CountChangesRoundsForPRParams{IssueID: prev.ID, PullRequestID: prID})
+	earlier, err := q.CountChangesRoundsForReviewContext(ctx, db.CountChangesRoundsForReviewContextParams{IssueID: prev.ID, HasPr: prID != ""})
 	if err != nil {
 		return err
 	}
-	if earlier+1 >= maxChangesRounds && def.Has(statusNeedDecision) {
+	alreadyCounted := false
+	if prID != "" && head != "" {
+		alreadyCounted, err = q.HasChangesRoundForHead(ctx, db.HasChangesRoundForHeadParams{IssueID: prev.ID, HeadSha: head})
+		if err != nil {
+			return err
+		}
+	}
+	if !alreadyCounted && earlier+1 >= maxChangesRounds && def.Has(statusNeedDecision) {
 		params.Status = pgtype.Text{String: statusNeedDecision, Valid: true}
 	}
 	return nil
@@ -278,19 +285,50 @@ func (h *Handler) guardChangesVerdict(ctx context.Context, q *db.Queries, prev d
 // unless the reviewer's run passes designguard A1 to A5 against every author
 // of the issue (CHE-7658 step 14). Authors come from the workflow_role
 // evidence of the issue's tasks, never from the current assignee, so a CHANGES
-// round or a reassignment cannot drop the first author. It runs before the
-// verdict row, so a refusal writes none.
+// round or a reassignment cannot drop the first author. Labs come from the
+// resolver reviewer routing uses (service.ReviewValues: the workspace
+// review_independence setting, else service.LabOf), so a reviewer that routing
+// picked as independent is judged by the same values (CHE-12119). It runs
+// before the verdict row, so a refusal writes none.
 func (h *Handler) guardReviewerIndependence(ctx context.Context, q *db.Queries, prev db.Issue, def *issueworkflow.Definition, caller workflowCaller) error {
 	if step, ok := def.Step(prev.Status); !ok || step.Handler.Type != issueworkflow.HandlerReviewer {
 		return nil
 	}
-	authors, err := service.IssueAuthors(ctx, q, prev.ID, voteLab)
+	ws, err := q.GetWorkspace(ctx, prev.WorkspaceID)
 	if err != nil {
 		return err
 	}
-	tasks := make([]designguard.Task, 0, len(authors)+1)
-	view := designguard.View{ProvenanceComplete: true}
+	values := service.ReviewValuesFromSettings(ws.Settings)
+	authors, err := service.IssueAuthors(ctx, q, prev.ID, values.AgentValue)
+	if err != nil {
+		return err
+	}
+	run := caller.run
+	reviewer := designguard.Reviewer{AgentID: uuidToString(run.AgentID), TaskID: uuidToString(run.ID)}
 	for _, a := range authors {
+		if a.AgentID == reviewer.AgentID {
+			return &reviewIndependenceError{code: designguard.CodeSelfReview}
+		}
+	}
+	prs, err := q.ListIssuePullRequestHeads(ctx, prev.ID)
+	if err != nil {
+		return err
+	}
+	valueAuthors := authors
+	if len(prs) == 0 {
+		active := make([]service.IssueAuthor, 0, len(authors))
+		for _, a := range authors {
+			if a.ActiveRound {
+				active = append(active, a)
+			}
+		}
+		if len(active) > 0 {
+			valueAuthors = active
+		}
+	}
+	tasks := make([]designguard.Task, 0, len(valueAuthors)+1)
+	view := designguard.View{ProvenanceComplete: true}
+	for _, a := range valueAuthors {
 		view.Authors = append(view.Authors, designguard.Author{Kind: "agent", AgentID: a.AgentID, TaskID: a.TaskID})
 		tasks = append(tasks, designguard.Task{ID: a.TaskID, AgentID: a.AgentID, Provider: a.Provider, Model: a.Model})
 	}
@@ -298,8 +336,6 @@ func (h *Handler) guardReviewerIndependence(ctx context.Context, q *db.Queries, 
 		// No agent task authored the issue: a person did.
 		view.Authors = []designguard.Author{{Kind: "user"}}
 	}
-	run := caller.run
-	reviewer := designguard.Reviewer{AgentID: uuidToString(run.AgentID), TaskID: uuidToString(run.ID)}
 	provider := ""
 	if run.RuntimeID.Valid {
 		rt, err := q.GetAgentRuntime(ctx, run.RuntimeID)
@@ -311,7 +347,7 @@ func (h *Handler) guardReviewerIndependence(ctx context.Context, q *db.Queries, 
 	tasks = append(tasks, designguard.Task{ID: reviewer.TaskID, AgentID: reviewer.AgentID, Provider: provider, Model: run.AppliedModel.String})
 	code, err := designguard.CheckIndependence(ctx, view, reviewer, "", designguard.Deps{
 		Tasks: func(context.Context, []string) ([]designguard.Task, error) { return tasks, nil },
-		Lab:   voteLab,
+		Lab:   values.AgentValue,
 	})
 	if err != nil {
 		return err
@@ -322,16 +358,36 @@ func (h *Handler) guardReviewerIndependence(ctx context.Context, q *db.Queries, 
 	return nil
 }
 
+// reviewContextHasPR reports whether the issue's review round count uses its PR
+// context: true when the acting run is pinned to a PR or the issue has a linked
+// PR with a reviewable head, false for issues without a PR.
+func reviewContextHasPR(ctx context.Context, q *db.Queries, issueID pgtype.UUID, run *db.AgentTaskQueue) (bool, error) {
+	if prID, _ := runReviewHead(run); prID != "" {
+		return true, nil
+	}
+	head, err := q.GetIssueReviewHeadSha(ctx, issueID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return head != "", nil
+}
+
 // reviewRoundsCapped sends an agent's entry into agent_review to need_decision
-// once the issue has had maxChangesRounds reviews without a PASS (CHE-6192). It
-// counts entries, not CHANGES verdicts, so a reviewer who leaves through Blocked
-// or a wakeup cannot keep the loop going unseen.
+// once the issue's review context has had maxChangesRounds recorded CHANGES
+// verdicts (CHE-6192, CHE-11211, CHE-11061).
 func (h *Handler) reviewRoundsCapped(ctx context.Context, q *db.Queries, prev db.Issue, params *db.UpdateIssueParams, def *issueworkflow.Definition, caller workflowCaller) (bool, error) {
 	if !caller.agent || !params.Status.Valid || params.Status.String != statusAgentReview || prev.Status == statusAgentReview ||
 		!def.Has(statusAgentReview) || !def.Has(statusNeedDecision) {
 		return false, nil
 	}
-	rounds, err := q.CountReviewEntriesSinceLastVerdict(ctx, prev.ID)
+	hasPR, err := reviewContextHasPR(ctx, q, prev.ID, caller.run)
+	if err != nil {
+		return false, err
+	}
+	rounds, err := q.CountChangesRoundsForReviewContext(ctx, db.CountChangesRoundsForReviewContextParams{IssueID: prev.ID, HasPr: hasPR})
 	if err != nil || rounds < maxChangesRounds {
 		return false, err
 	}
@@ -343,7 +399,11 @@ func (h *Handler) reviewRoundsCapped(ctx context.Context, q *db.Queries, prev db
 // card opens after the commit (openCappedCard): its locks come before the issue
 // row lock this write already holds.
 func (w *workflowWrite) recordRoundsCapped(ctx context.Context, q *db.Queries, moved db.Issue) error {
-	rounds, err := q.CountReviewEntriesSinceLastVerdict(ctx, moved.ID)
+	hasPR, err := reviewContextHasPR(ctx, q, moved.ID, w.caller.run)
+	if err != nil {
+		return err
+	}
+	rounds, err := q.CountChangesRoundsForReviewContext(ctx, db.CountChangesRoundsForReviewContextParams{IssueID: moved.ID, HasPr: hasPR})
 	if err != nil {
 		return err
 	}
@@ -393,9 +453,9 @@ func (w *workflowWrite) recordVerdict(ctx context.Context, q *db.Queries, moved 
 		return err
 	}
 	// The guard rewrote this CHANGES verdict to need_decision: it was the
-	// maxChangesRounds-th round of the PR. Record the cap so the count restarts
+	// maxChangesRounds-th distinct reviewed head. Record the cap so the count restarts
 	// and the card opens after the commit.
-	rounds, err := q.CountChangesRoundsForPR(ctx, db.CountChangesRoundsForPRParams{IssueID: prev.ID, PullRequestID: prID})
+	rounds, err := q.CountChangesRoundsForReviewContext(ctx, db.CountChangesRoundsForReviewContextParams{IssueID: prev.ID, HasPr: prID != ""})
 	if err != nil {
 		return err
 	}

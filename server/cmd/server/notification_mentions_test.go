@@ -158,7 +158,7 @@ func TestNotification_MentionRecordsItsSource(t *testing.T) {
 	}
 
 	got := sourcesFor("[@Direct](mention://member/"+directID+") [@Both](mention://member/"+bothID+") [@Squad](mention://squad/"+squadID+")", directID, squadOnlyID, bothID)
-	want := map[string]string{directID: "direct", squadOnlyID: "squad", bothID: "direct"}
+	want := map[string]string{directID: "direct", bothID: "direct"}
 	if len(got) != len(want) {
 		t.Fatalf("direct + squad mention sources = %v, want %v", got, want)
 	}

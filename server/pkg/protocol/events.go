@@ -26,6 +26,12 @@ const (
 	// (pending | effective | disclaimed); clients refetch the affected cards.
 	EventDecisionAnswerUpdated = "decision_answer:updated"
 
+	// A process ask was routed to the leader agent (CHE-12195). The payload
+	// carries delegation_id and issue_id; clients refetch the delegated list
+	// and the open-decision counts. It is published once per new delegation,
+	// never on an idempotent replay.
+	EventDecisionDelegationCreated = "decision_delegation:created"
+
 	// Agent events
 	EventAgentStatus   = "agent:status"
 	EventAgentCreated  = "agent:created"
@@ -82,6 +88,11 @@ const (
 	// EventWorkspaceBackgroundAgentChanged carries one effective change of one
 	// background job's chain (CHE-4098); it fires after the commit.
 	EventWorkspaceBackgroundAgentChanged = "workspace.background_agent_changed"
+
+	// Account events. account:deleted is delivered only to the deleted
+	// account's own connections, which every node then closes. Payload:
+	// `user_id`.
+	EventAccountDeleted = "account:deleted"
 
 	// Member events
 	EventMemberAdded   = "member:added"

@@ -1,8 +1,8 @@
 # Missing decision-request guard
 
 CHE-2593 adds a pass to the existing leased decision worker. The pass observes
-open issues in `need_decision` or with the active Readiness option `gated-human`,
-except `in_review` (the linked PR carries the merge ask).
+open issues in `need_decision`, except `in_review` (the linked PR carries the
+merge ask).
 An open decision request suppresses the guard. A wait ending, a request appearing,
 or an issue reaching a terminal category clears the episode.
 

@@ -120,6 +120,11 @@ func (handler *Handler) issueAnswerChallenge(request *http.Request, workspaceID,
 	if err != nil {
 		return passkey.Issued{}, passkey.AnswerBinding{}, err
 	}
+	if hidden, err := handler.decisionRequestInHiddenProject(request, uuidToString(workspaceID), decision); err != nil {
+		return passkey.Issued{}, passkey.AnswerBinding{}, err
+	} else if hidden {
+		return passkey.Issued{}, passkey.AnswerBinding{}, decisionIntentRefusal{http.StatusNotFound, "decision request not found"}
+	}
 	if decision.HumanUserID != userID {
 		return passkey.Issued{}, passkey.AnswerBinding{}, decisionIntentRefusal{http.StatusForbidden, "only the request's human can answer"}
 	}

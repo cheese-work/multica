@@ -67,7 +67,7 @@ func TestSubIssueCreationSectionPresentForIssueRuns(t *testing.T) {
 				// three flags stay discoverable, MUL-3508 follow-up) plus the
 				// skill pointer; the skill side of the contract is asserted in
 				// internal/service (TestPlatformSkillCoversPlatformContracts).
-				"`--status todo` starts an agent-assigned child immediately",
+				"`--status todo` starts an agent-assigned child once everything it waits on",
 				"`--status backlog` parks it",
 				"`--stage <N>` groups children into ordered stages",
 				"read `references/issues.md` in the `multica-platform` skill",
@@ -1148,7 +1148,8 @@ func TestInjectRuntimeConfigPreservesUserContent(t *testing.T) {
 		{"devin", "AGENTS.md"},
 		{"zeroclaw", "AGENTS.md"},
 		{"kiro", "AGENTS.md"},
-		{"antigravity", "AGENTS.md"},
+		// antigravity writes split rule files; runtime_config_rules_test.go
+		// covers its repository AGENTS.md.
 		{"museapp", "AGENTS.md"},
 		{"muse", "AGENTS.md"},
 		{"qwen", "QWEN.md"},
@@ -1542,7 +1543,8 @@ func TestCleanupRuntimeConfigByProvider(t *testing.T) {
 		{"devin", "AGENTS.md"},
 		{"zeroclaw", "AGENTS.md"},
 		{"kiro", "AGENTS.md"},
-		{"antigravity", "AGENTS.md"},
+		// antigravity writes split rule files; runtime_config_rules_test.go
+		// covers its repository AGENTS.md.
 		{"museapp", "AGENTS.md"},
 		{"muse", "AGENTS.md"},
 		{"qwen", "QWEN.md"},
@@ -2520,7 +2522,7 @@ func TestBriefIssuePointerFollowsTheInstalledSkill(t *testing.T) {
 			// The flags themselves are unconditional: they stay discoverable
 			// with or without a skill to point at.
 			for _, always := range []string{
-				"`--status todo` starts an agent-assigned child immediately",
+				"`--status todo` starts an agent-assigned child once everything it waits on",
 				"`--stage <N>` groups children into ordered stages",
 			} {
 				if !strings.Contains(out, always) {
@@ -2699,7 +2701,9 @@ func TestDocCommentBriefDeliversIntoDiscussion(t *testing.T) {
 			t.Fatalf("doc brief missing %q:\n%s", want, brief)
 		}
 	}
-	for _, unwanted := range []string{"Final results MUST be delivered via `multica issue comment add`", "## Sub-issue Creation", "## Comment Formatting"} {
+	// "Read the doc and the whole discussion" lives only in the per-turn
+	// message, whose read steps carry the doc and discussion IDs.
+	for _, unwanted := range []string{"Final results MUST be delivered via `multica issue comment add`", "## Sub-issue Creation", "## Comment Formatting", "Read the doc and the whole discussion"} {
 		if strings.Contains(brief, unwanted) {
 			t.Fatalf("doc brief must not contain %q", unwanted)
 		}

@@ -90,7 +90,7 @@ multica daemon autostart disable
 登記的命令是這個 profile 的 `multica daemon start --foreground`，由系統在登入時拉起：Windows 寫入當前使用者的 Run 登入檔項，macOS 寫入 `~/Library/LaunchAgents` 下的 LaunchAgent，Linux 寫入 systemd 使用者單元，沒有 systemd 使用者會話時改用 XDG autostart 條目。使用命名 profile 時加 `--profile <name>`，每個 profile 單獨登記。
 
 - 只有 `enable` 會建立登記。`multica daemon start` 不會自己登記，只在沒有登記時提示一行；已有 Multica 建立的登記時，它會順手更新其中的可執行檔案路徑，升級或挪動 CLI 後不必重新 `enable`。
-- 在 macOS 和 Linux 上，登入會話只帶上 `enable` 時 shell 裡的 `PATH`，shell 匯出的其他變數（API key、`HTTPS_PROXY` 等）都不會帶過去。守護程序配置用 `multica config set` 持久化，其他變數放進使用者級環境。
+- 在 Windows 上，守護程序繼承登入使用者的環境，請將 AI 代理 CLI 所在目錄加到 Windows 使用者 `PATH`，以便登入時自動發現。在 macOS 和 Linux 上，登入會話只帶上 `enable` 時 shell 裡的 `PATH`（Multica 重寫登記項時會同步重新整理），shell 匯出的其他變數（API key、`HTTPS_PROXY` 等）都不會帶過去。守護程序配置用 `multica config set` 持久化，其他變數放進使用者級環境。
 - Linux 的 systemd 使用者單元在登入時啟動。要在開機後不登入也啟動，按 `enable` 輸出的提示執行 `loginctl enable-linger <使用者名稱>`。
 - `multica daemon stop` 只停止當前程序，不刪除登記。
 - 同一位置已有不是 Multica 建立的檔案（例如你自己寫的 systemd 單元）時，`enable` 和 `disable` 都會拒絕修改它。
@@ -216,6 +216,10 @@ cd ~/.multica/cursor-mcp-auth/<agent-id>/user-login/workdir && CURSOR_DATA_DIR=~
 
 快取在三個條件同時滿足時刪除：已經沒有工作區或專案引用這個倉庫，沒有剩餘 worktree，並且 30 天內沒有執行從它檢出。之後需要時會重新克隆。清理刪掉過期的 AI 代理分支後，守護程序會在沒有執行執行時對快取執行 `git reflog expire --expire=30.days --all` 和 `git gc --prune=30.days`。
 
+當守護程序啟用服務端簽發的 GitHub 權杖（`MULTICA_BROKER_CONFIG` 中 `"token_source": "server"` 且服務端設定 `MULTICA_GITHUB_TOKEN_SOURCE=on`）時，快取的遠端克隆、拉取、遠端清理以及隔離檢出的源站回退操作都必須繫結執行中的任務，並使用單次操作作用域的唯讀權杖（`contents:read`、`metadata:read`）進行認證，在 Git 指令完成後立即吊銷。服務端模式對**公開與私有倉庫皆採故障關閉（fail-closed）策略**：若倉庫缺少 `MULTICA_BROKER_CONFIG` 中 `repo_ids["owner/repo"]` 的正整數對應，或工作區未連線相符的 GitHub App 安裝，操作會在任何匿名 Git 呼叫、credential helper/PAT/本機私鑰回退或快取更新前明確失敗並報錯（例如 `no GitHub repository ID configured for ...` 或 `mint_stage=repo_not_configured`）。現有的有效本機快取會完整保留（僅本機快取／陳舊恢復路徑不存取網路），而無任務上下文的背景同步會略過網路操作。若要補齊缺少的倉庫對應，請在 `MULTICA_BROKER_CONFIG` 指向的 JSON 檔案之 `repo_ids` 中加入 `"owner/repo": <數字倉庫 ID>`，確認工作區在 **設定 → 程式碼** 已連線對應的 GitHub App 安裝，然後重啟守護程序以載入配置。
+
+啟用沙箱的執行亦會在任務啟動時以唯讀、未鎖定（unpinned）狀態監聽 broker socket（`MULTICA_BROKER_SOCKET`），並採用基於任務啟動屬性的權限邊界：一般受限執行在檢出前即可對已配置倉庫執行唯讀 `gh` 指令；intake 執行嚴格將 `gh` 讀取限制在已驗證的固定倉庫與 `repo_ids` 的交集內；提權（elevated）執行在檢出前後一律以 `HTTP 403` 拒絕所有原始讀權杖路由，同時保留受中介的唯讀代理。變更路由（`/pin`、`/push`、`/pr`、`/base-refresh`）在首次歸屬本任務的 `multica repo checkout` 原子固定寫入範圍前皆回傳 `HTTP 403`。
+
 ### 會話、記憶與臨時目錄
 
 | 資料 | 位置 | 保留 |
@@ -242,7 +246,9 @@ Codex 原生子 AI 代理同樣預設關閉：父執行緒結束時，Multica �
 
 也只有所有者可以把它改為**公開**。管理員可以重新命名或刪除執行時，但要不要共享由所有者決定。公開後，工作區中的其他成員也可以選擇這條執行時，把 AI 代理的執行路由到這臺電腦；底層 AI 程式設計工具的登入憑據不會因此共享。
 
-只想開放給部分成員時，在執行時詳情中選擇**指定成員**，勾選一位或多位工作區成員，然後**儲存**。這些成員可以選擇該執行時並在上面建立 AI 代理。只有所有者能修改名單；在名單上不代表可以重新命名、刪除或管理這條執行時。
+在機器頁面的**執行時**列表中，每一列都會顯示目前的可見範圍，所有者可以直接點選該列的可見範圍圖示，在**私有**、**公開**和**指定成員**之間切換，也可以在執行時詳情頁修改。只想開放給部分成員時，在列表或執行時詳情中選擇**指定成員**，勾選一位或多位工作區成員，然後**儲存**。這些成員可以選擇該執行時並在上面建立 AI 代理。只有所有者能修改名單；在名單上不代表可以重新命名、刪除或管理這條執行時。
+
+在頂層的**執行時**頁面中，也可以開啟機器列的 **⋯** 選單（或對該列按右鍵），選擇**在新標籤頁開啟**，或在**執行時設定**分組下直接進入該機器任一執行時的設定頁，無需先開啟機器頁（尚未產生設定頁的待註冊自定義執行時不會顯示；已連線的 Qoder Cloud Agents 列僅提供**在新標籤頁開啟**）。
 
 所有者移除共享成員、把公開執行時改為指定成員，或重新設為**私有**時，Multica 會先展示受影響的 AI 代理和活動執行，包括 AI 代理構建會話。確認後會解綁其他成員的這些 AI 代理，以 `runtime_access_revoked` 取消其排隊中、已排程、執行中、等待本地目錄和延遲中的執行，並暫停分配給這些 AI 代理的已啟用自動化。所有者和仍有權限的成員，其 AI 代理與執行不受影響。影響範圍變化時需要重新確認；遇到併發聊天寫入時可能需要重試。恢復工作時，請先將 AI 代理繫結到可用的執行時，再手動恢復已暫停的自動化。
 
@@ -250,7 +256,7 @@ Codex 原生子 AI 代理同樣預設關閉：父執行緒結束時，Multica �
 
 ### 刪除內建本機執行時 [#remove-a-runtime]
 
-在執行時詳情頁開啟操作選單，選擇刪除執行時。如果仍有 AI 代理綁定在此執行時，請查看清單並確認解除綁定。AI 代理的指令、對話與執行歷史會保留，排隊中與進行中的執行會取消。指派給這些 AI 代理或其帶領的小隊的已啟用自動化也會暫停。指派新任務前，請先將 AI 代理綁定至其他執行時。重新綁定後，請手動恢復已暫停的自動化。如果守護程序仍能偵測到該工具，就可能再次註冊它。
+在執行時詳情頁開啟操作選單，選擇刪除執行時。如果這臺機器只有這一個執行時，機器頁的操作選單裡也有同樣的選項。如果仍有 AI 代理綁定在此執行時，請查看清單並確認解除綁定。AI 代理的指令、對話與執行歷史會保留，排隊中與進行中的執行會取消。指派給這些 AI 代理或其帶領的小隊的已啟用自動化也會暫停。指派新任務前，請先將 AI 代理綁定至其他執行時。重新綁定後，請手動恢復已暫停的自動化。如果守護程序仍能偵測到該工具，就可能再次註冊它。
 
 ## 自定義執行時配置
 
@@ -282,7 +288,7 @@ Codex 原生子 AI 代理同樣預設關閉：父執行緒結束時，Multica �
 使用 `MULTICA_TOKEN` 發起請求時，作者身份由服務端決定；任務評論等寫入操作會歸屬到被指派的 AI 代理和當前 task。令牌的完整繫結關係、權限、歸屬方式、最長 24 小時的有效期和清理規則見[AI 代理執行的臨時令牌](/auth-tokens#ai-代理執行的臨時令牌)。
 
 <Callout type="info">
-內建的 **Codex** 與 **Claude Code** 執行時預設啟用工作階段程序池以複用後續輪次程序。在程序池模式下，每輪都會變動的任務變數（`MULTICA_TOKEN`、`MULTICA_TASK_ID`、`MULTICA_TASK_CONFIG_ROOT`、`MULTICA_TASK_SLOT`）改由守護程序透過私有的單輪覆蓋檔案提供給 `multica` CLI，不再寫入常駐程序的靜態環境變數，因此不保證出現在 provider 程序環境或任意子指令碼中。自定義執行時配置命令不啟用程序池，仍直接在程序環境中接收全部變數。如果內建 Codex 或 Claude Code 的工作流需要舊的直接環境變數行為，可在守護程序環境中設定 `MULTICA_WARM_POOL=0`。
+內建的 **Codex** 與 **Claude Code** 執行時預設啟用工作階段程序池以複用後續輪次程序。在程序池模式下，每輪都會變動的任務變數（`MULTICA_TOKEN`、`MULTICA_TASK_ID`、`MULTICA_TASK_CONFIG_ROOT`、`MULTICA_TASK_SLOT`）改由守護程序透過私有的單輪覆蓋檔案提供給 `multica` CLI，不再寫入常駐程序的靜態環境變數，因此不保證出現在 provider 程序環境或任意子指令碼中。以 worktree 模式執行的本地目錄任務和自定義執行時配置命令會啟動新程序，並直接在程序環境中接收全部任務變數。如果內建 Codex 或 Claude Code 的工作流需要舊的直接環境變數行為，可在守護程序環境中設定 `MULTICA_WARM_POOL=0`。
 </Callout>
 
 <Callout type="warning">
@@ -343,6 +349,22 @@ multica runtime profile set-path <profile-id> --path /absolute/path/to/command
 ```bash
 multica runtime profile unset-path <profile-id>
 ```
+
+若僅在本機為單一執行時 profile 覆蓋沙箱模式（`audit` 或 `on`，僅操作員可用；修改後需重啟守護程序）：
+
+```bash
+multica runtime profile set-sandbox <profile-id> --mode on
+multica runtime profile show-sandbox [profile-id]
+multica runtime profile clear-sandbox <profile-id>
+```
+
+按執行時設定檔啟用沙箱時的維運限制與回退：
+
+- **適用範圍**：單一設定檔的 `on` 隔離僅對相容的 `claude` 與 `codex` 設定檔強制啟用 Linux `bwrap` 命名空間、受限 `HOME`、環境變數白名單、出口代理與 broker 門控。自訂設定檔在 `on` 與 `audit` 下皆停用工作階段熱池、工作階段恢復及 `output-only` 背景任務。Linux 測試不代表 Darwin 執行驗證。
+- **audit 模式限制**：`audit` 模式不會啟用 `bwrap`、受限 `HOME`、環境變數隔離或 broker 就緒狀態（`isolated: false`、`broker: "off"`）。在 `audit` 下未見拒絕不能證明 `on` 下的相容性或安全性。
+- **OAuth 與 API 金鑰閘道代持區分**：基於檔案的 CLI 登入（`~/.claude/.credentials.json` 或 `$CODEX_HOME/auth.json`）會按次以 `0400` 權限複製進隔離家目錄。選用的 API 金鑰閘道代持（用於 `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` 與 `OPENAI_API_KEY`）僅在允許的端點（`/v1/messages`、`/v1/responses`）於外部閘道替換金鑰，與 OAuth 登入互不混淆。
+- **暫停權限與有界排空**：重啟守護程序更換二進位檔或沙箱模式前，僅機器/執行時擁有者或工作區擁有者可在 **Runtimes** 頁面暫停機器（原因 `maintenance`，TTL 2 小時；跨工作區隱藏 `paused_by`；一般管理員與代理權杖不可暫停）。在最多 30 分鐘的有界排空內等待所有連線工作區的執行中、資源等待及終態待結案任務數歸零，再於守護程序任務外的終端機執行 `multica daemon maintenance acquire --ttl 30m` 後重啟。確認 PID、版本與提交以及各執行時 `daemon_sandbox`/`scoped_sandbox_ack` 回讀後，再釋放維護鎖並恢復排程。
+- **回退命令**：清除單一設定檔覆蓋可執行 `multica runtime profile clear-sandbox <profile-id>`，或在相同的暫停、有界排空與維護鎖定流程下還原備份的二進位檔與 `config.json`，重啟並完成回讀確認後再恢復。
 
 修改配置只影響之後領取的執行。
 

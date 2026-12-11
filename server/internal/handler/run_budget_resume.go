@@ -258,7 +258,7 @@ func (h *Handler) resumeBlocked(ctx context.Context, row db.RunBudgetRefusal, is
 	err := h.withPgxTx(ctx, func(tx pgx.Tx) error {
 		q := h.Queries.WithTx(tx)
 		var err error
-		edge, err = h.moveIssueOnEdgeTx(moveCtx, q, issue, to, "run_budget", extra, true, overlay)
+		edge, err = h.moveIssueOnEdgeTxAs(moveCtx, q, issue, to, "run_budget", extra, true, overlay, workflowCaller{keepRetiredHandler: true})
 		if errors.Is(err, service.ErrAgentArchived) {
 			return &resumeSuperseded{reason: "agent_archived"}
 		}
@@ -435,7 +435,10 @@ func (h *Handler) prepareBind(ctx context.Context, row db.RunBudgetRefusal, issu
 	if err != nil {
 		return nil
 	}
-	mcp, apps := h.TaskService.BuildRuntimeMCPOverlayForMerge(ctx, attr.UserID, agent)
+	mcp, apps, err := h.TaskService.BuildRuntimeMCPOverlayForMerge(ctx, attr.UserID, agent)
+	if err != nil {
+		return nil
+	}
 	return &bindPrep{agent: agent, attr: attr, params: db.MergeCommentIntoQueuedIssueTaskParams{
 		NewTriggerCommentID:     row.TriggerCommentID,
 		NewTriggerSummary:       h.TaskService.BuildCommentTriggerSummary(ctx, issue.WorkspaceID, row.TriggerCommentID),

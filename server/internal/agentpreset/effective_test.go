@@ -7,10 +7,13 @@ import (
 )
 
 var labs = Labs{
-	"claude/claude-opus-5-5":   "anthropic",
-	"claude/claude-sonnet-5-5": "anthropic",
-	"claude/claude-gamma-1":    "other",
-	"codex/gpt-6.1-sol":        "openai",
+	"claude/claude-opus-5-5":               "anthropic",
+	"claude/claude-sonnet-5-5":             "anthropic",
+	"claude/claude-gamma-1":                "other",
+	"codex/gpt-6.1-sol":                    "openai",
+	"antigravity/gemini-4-hydrogen-high":   "google",
+	"antigravity/gemini-4-hydrogen-medium": "google",
+	"antigravity/claude-4.5-sonnet":        "anthropic",
 }
 
 func TestEffective(t *testing.T) {
@@ -41,16 +44,16 @@ func TestEffective(t *testing.T) {
 			want:   Settings{Model: "claude-sonnet-5-5"},
 		},
 		{
-			name:       "E2 pinned old-lab model after the base moves to another lab: lab lock",
+			name:       "E2 pinned old-lab model after the base moves to another lab: lab",
 			agent:      Agent{Provider: "claude", Model: "claude-gamma-1"},
 			preset:     Preset{Name: "p", Model: sp("claude-sonnet-5-5")},
-			wantReason: ReasonLabLock,
+			wantReason: "lab",
 		},
 		{
-			name:       "pinned model not listed while the base is listed: lab lock",
+			name:       "pinned model not listed while the base is listed: lab",
 			agent:      Agent{Provider: "claude", Model: "claude-opus-5-5"},
 			preset:     Preset{Name: "p", Model: sp("claude-other-lab")},
-			wantReason: ReasonLabLock,
+			wantReason: "lab",
 		},
 		{
 			name:   "E3a inherited model, base moves within the lab: claimed model follows the base",
@@ -93,6 +96,36 @@ func TestEffective(t *testing.T) {
 			agent:  Agent{Provider: "claude", Model: "claude-unlisted-1"},
 			preset: Preset{Name: "p", Model: sp("claude-other-lab")},
 			want:   Settings{Model: "claude-other-lab"},
+		},
+		{
+			name:   "antigravity medium tier passes with explicit same-lab mapping and null thinking",
+			agent:  Agent{Provider: "antigravity", Model: "gemini-4-hydrogen-high"},
+			preset: Preset{Name: "fast", Model: sp("gemini-4-hydrogen-medium")},
+			want:   Settings{Model: "gemini-4-hydrogen-medium"},
+		},
+		{
+			name:       "antigravity unmapped model rejected with lab when base is mapped",
+			agent:      Agent{Provider: "antigravity", Model: "gemini-4-hydrogen-high"},
+			preset:     Preset{Name: "fast", Model: sp("gemini-4-hydrogen-unmapped")},
+			wantReason: ReasonLab,
+		},
+		{
+			name:       "antigravity cross-lab model rejected with lab",
+			agent:      Agent{Provider: "antigravity", Model: "gemini-4-hydrogen-high"},
+			preset:     Preset{Name: "fast", Model: sp("claude-4.5-sonnet")},
+			wantReason: ReasonLab,
+		},
+		{
+			name:       "antigravity non-empty thinking level rejected",
+			agent:      Agent{Provider: "antigravity", Model: "gemini-4-hydrogen-high"},
+			preset:     Preset{Name: "fast", ThinkingLevel: sp("medium")},
+			wantReason: ReasonThinkingLevel,
+		},
+		{
+			name:       "antigravity context args rejected",
+			agent:      Agent{Provider: "antigravity", Model: "gemini-4-hydrogen-high"},
+			preset:     Preset{Name: "fast", ContextArgs: autocompact},
+			wantReason: ReasonContextArgs,
 		},
 	}
 	for _, tc := range tests {
@@ -173,7 +206,7 @@ func TestValidate(t *testing.T) {
 		Agent{Provider: "claude", Model: "claude-opus-5-5"}, labs,
 		Preset{Name: "p", Model: sp("claude-other-lab")},
 	)
-	if err == nil || !strings.Contains(err.Error(), ReasonLabLock) {
+	if err == nil || !strings.Contains(err.Error(), ReasonLab) {
 		t.Fatalf("lab lock at create: err = %v", err)
 	}
 	if err := Validate(claudeAgent, labs, Preset{Name: "ok", ThinkingLevel: sp("low")}); err != nil {

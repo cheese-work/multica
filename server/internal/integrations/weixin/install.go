@@ -56,11 +56,17 @@ type LoginView struct {
 }
 
 type InstallService struct {
-	q       *db.Queries
-	tx      engine.TxStarter
-	box     *secretbox.Box
-	client  *http.Client
-	apiBase string // test-only transport override
+	q            *db.Queries
+	tx           engine.TxStarter
+	box          *secretbox.Box
+	client       *http.Client
+	apiBase      string // test-only transport override
+	auditInstall func(context.Context, pgx.Tx, db.ChannelInstallation) error
+	auditRevoke  func(context.Context, pgx.Tx, db.ChannelInstallation, db.ChannelInstallation) error
+}
+
+func (s *InstallService) SetAuditHooks(install func(context.Context, pgx.Tx, db.ChannelInstallation) error, revoke func(context.Context, pgx.Tx, db.ChannelInstallation, db.ChannelInstallation) error) {
+	s.auditInstall, s.auditRevoke = install, revoke
 }
 
 func NewInstallService(q *db.Queries, tx engine.TxStarter, box *secretbox.Box) (*InstallService, error) {
@@ -315,6 +321,11 @@ func (s *InstallService) complete(ctx context.Context, session db.WeixinLoginSes
 	if err != nil {
 		return err
 	}
+	if s.auditInstall != nil {
+		if err := s.auditInstall(ctx, tx, inst); err != nil {
+			return err
+		}
+	}
 	if _, err := q.CreateChannelUserBinding(ctx, db.CreateChannelUserBindingParams{WorkspaceID: session.WorkspaceID, MulticaUserID: session.InitiatorUserID, InstallationID: inst.ID, ChannelType: string(TypeWeixin), ChannelUserID: result.UserID, Config: []byte(`{}`)}); err != nil {
 		return err
 	}
@@ -408,6 +419,13 @@ func (s *InstallService) Revoke(ctx context.Context, installation, workspace, ac
 	}
 	if err := q.DeleteWeixinAccountState(ctx, row.ID); err != nil {
 		return err
+	}
+	if s.auditRevoke != nil {
+		after := row
+		after.Status = "revoked"
+		if err := s.auditRevoke(ctx, tx, row, after); err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
 }

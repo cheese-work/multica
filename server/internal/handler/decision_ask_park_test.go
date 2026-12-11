@@ -72,8 +72,8 @@ func TestDecisionAskParkSwitch(test *testing.T) {
 				fixture.waitAsk(test, singleCall, tc.wait)
 				status, readiness, parkedFrom := fixture.state(test)
 				if tc.wantParked {
-					if status != "need_decision" || readiness != "gate" || parkedFrom != "in_progress" {
-						test.Fatalf("status=%q readiness=%q parked_from=%q, want need_decision/gate/in_progress", status, readiness, parkedFrom)
+					if status != "need_decision" || readiness != "ready" || parkedFrom != "in_progress" {
+						test.Fatalf("status=%q readiness=%q parked_from=%q, want need_decision/ready/in_progress", status, readiness, parkedFrom)
 					}
 				} else {
 					if status != "in_progress" || readiness != "ready" || parkedFrom != "" {
