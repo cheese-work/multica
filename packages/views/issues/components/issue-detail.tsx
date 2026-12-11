@@ -196,7 +196,7 @@ import { useRecentContextStore } from "@multica/core/chat";
 import { useRegisterCommandBarContext } from "../../search/register-context";
 import { useModalStore } from "@multica/core/modals";
 import { issueListOptions, issueDetailOptions, issueDetailViewOptions, childIssuesOptions, childIssueProgressOptions, issueAttachmentsOptions } from "@multica/core/issues/queries";
-import { projectDetailOptions } from "@multica/core/projects/queries";
+import { projectDetailOptions, projectListOptions } from "@multica/core/projects/queries";
 import { ProjectIcon } from "../../projects/components/project-icon";
 import { issueLabelsOptions } from "@multica/core/labels";
 import { propertyListOptions } from "@multica/core/properties";
@@ -3810,6 +3810,9 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
   // shown for an issue that already has labels attached.
   const { data: attachedLabels = [] } = useQuery(issueLabelsOptions(wsId, id));
   const attachedLabelsCount = attachedLabels.length;
+  // Read-only guest rows cannot use the project picker's own tooltip (inert),
+  // so resolve the title here for the row-level truncation tooltip.
+  const { data: guestProjects = [] } = useQuery({ ...projectListOptions(wsId), enabled: guest });
 
   // Custom property catalog. Includes archived definitions: an issue can
   // still carry a value written before the archive, and that row must stay
@@ -4217,9 +4220,16 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
     t(($) => $.detail.prop_due_date),
     t(($) => $.detail.prop_labels),
   ];
-  const locked = (value: ReactNode) => (
+  // `inert` blocks pointer and focus inside the value, so the truncation
+  // tooltip sits on a non-inert wrapper around it. `fullText` is the plain
+  // value, shown only when the value is cut off.
+  const locked = (value: ReactNode, fullText?: string | null) => (
     <>
-      <div inert className="flex min-w-0 flex-1 items-center">{value}</div>
+      <TruncatedTooltip content={fullText} focusable>
+        <div className="flex min-w-0 flex-1 items-center">
+          <div inert className="flex min-w-0 flex-1 items-center">{value}</div>
+        </div>
+      </TruncatedTooltip>
       <Lock className="size-3 shrink-0 text-faint-foreground" aria-hidden="true" />
     </>
   );
@@ -4237,22 +4247,28 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
       <IssueSidebarCollapsible open={propertiesOpen}>
         <IssueSidebarPropertyGrid sizerLabels={builtInPropLabels}>
           <PropRow interactive={false} label={t(($) => $.detail.prop_status)}>
-            {locked(<StatusPicker status={issue.status} onUpdate={handleUpdateField} align="start" projectId={issue.project_id} issue={issue} />)}
+            {locked(<StatusPicker status={issue.status} onUpdate={handleUpdateField} align="start" projectId={issue.project_id} issue={issue} />, resolveStatusLabel(issue.status))}
           </PropRow>
           <PropRow interactive={false} label={t(($) => $.detail.prop_assignee)}>
-            {locked(<AssigneePicker assigneeType={issue.assignee_type} assigneeId={issue.assignee_id} onUpdate={handleUpdateField} align="start" />)}
+            {locked(
+              <AssigneePicker assigneeType={issue.assignee_type} assigneeId={issue.assignee_id} onUpdate={handleUpdateField} align="start" />,
+              issue.assignee_type && issue.assignee_id ? getActorName(issue.assignee_type, issue.assignee_id) : null,
+            )}
           </PropRow>
           <PropRow interactive={false} label={t(($) => $.detail.prop_priority)}>
-            {locked(<PriorityPicker priority={issue.priority} onUpdate={handleUpdateField} align="start" />)}
+            {locked(<PriorityPicker priority={issue.priority} onUpdate={handleUpdateField} align="start" />, t(($) => $.priority[issue.priority]))}
           </PropRow>
           {issue.project_id && (
             <PropRow interactive={false} label={t(($) => $.detail.prop_project)}>
-              {locked(<IssueProjectPicker projectId={issue.project_id} onUpdate={handleUpdateField} issue={issue} />)}
+              {locked(
+                <IssueProjectPicker projectId={issue.project_id} onUpdate={handleUpdateField} issue={issue} />,
+                guestProjects.find((p) => p.id === issue.project_id)?.title,
+              )}
             </PropRow>
           )}
           {attachedLabels.length > 0 && (
             <PropRow interactive={false} label={t(($) => $.detail.prop_labels)}>
-              {locked(<LabelPicker issueId={issue.id} align="start" />)}
+              {locked(<LabelPicker issueId={issue.id} align="start" />, attachedLabels.map((l) => l.name).join(", "))}
             </PropRow>
           )}
         </IssueSidebarPropertyGrid>
@@ -4425,20 +4441,22 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
             actions={<IconButton size="icon-xs" label={t(($) => $.actions.remove_parent_issue)} onClick={() => actions.removeParent()}><Unlink /></IconButton>} />
           <IssueSidebarCollapsible open={parentIssueOpen}><div className="px-2">
             <div className="flex items-center gap-0.5 rounded-md px-2 hover:bg-accent/50 transition-colors group">
-              <AppLink
-                href={paths.issueDetail(issueRouteRef(parentIssue))}
-                className="flex flex-1 min-w-0 items-center gap-1.5 py-2 text-label"
-              >
-                <StatusIcon
-                  status={parentIssue.status}
-                  color={resolveStatusColor(parentIssue.status)}
-                  icon={resolveStatusIcon(parentIssue.status)}
-                  category={issueStatusCategory(parentIssue) ?? undefined}
-                  className="h-3.5 w-3.5 shrink-0"
-                />
-                <span className="text-muted-foreground shrink-0">{parentIssue.identifier}</span>
-                <span className="truncate group-hover:text-foreground">{parentIssue.title}</span>
-              </AppLink>
+              <TruncatedTooltip content={parentIssue.title}>
+                <AppLink
+                  href={paths.issueDetail(issueRouteRef(parentIssue))}
+                  className="flex flex-1 min-w-0 items-center gap-1.5 py-2 text-label"
+                >
+                  <StatusIcon
+                    status={parentIssue.status}
+                    color={resolveStatusColor(parentIssue.status)}
+                    icon={resolveStatusIcon(parentIssue.status)}
+                    category={issueStatusCategory(parentIssue) ?? undefined}
+                    className="h-3.5 w-3.5 shrink-0"
+                  />
+                  <span className="text-muted-foreground shrink-0">{parentIssue.identifier}</span>
+                  <span className="truncate group-hover:text-foreground">{parentIssue.title}</span>
+                </AppLink>
+              </TruncatedTooltip>
 
             </div>
           </div></IssueSidebarCollapsible>
