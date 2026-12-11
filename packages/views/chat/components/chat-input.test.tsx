@@ -407,6 +407,17 @@ function element(props: Partial<React.ComponentProps<typeof ChatInput>>) {
   );
 }
 
+it("hands the caller's skills to the `/` picker", () => {
+  const skills = [{ id: "s1", name: "review-patch", description: "" }];
+  renderInput({ slashSkills: skills });
+  expect(editorProps.last?.enableSlashCommands).toBe(true);
+  expect(editorProps.last?.slashSkills).toBe(skills);
+});
+
+it("has no `/` picker when the caller passes no skills (Agent Builder)", () => {
+  renderInput({ draftKeyOverride: "agent-builder:builder-session" });
+  expect(editorProps.last?.enableSlashCommands).toBe(false);
+});
 // MUL-4864: an uncreated chat has ONE draft per workspace. `selectedAgentId`
 // picks where the first send goes; it does not own the draft. Switching agent
 // mid-compose must therefore change nothing the user can see.
@@ -1117,7 +1128,7 @@ describe("ChatInput project context", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Add to current run");
   });
 
-  it("keeps Stop available and explains queuing while content is uploading", async () => {
+  it("keeps Stop available while content is uploading", async () => {
     let resolveUpload!: (value: UploadResult) => void;
     mockApiUploadFile.mockImplementation(
       () => new Promise<UploadResult>((resolve) => (resolveUpload = resolve)),
@@ -1139,7 +1150,6 @@ describe("ChatInput project context", () => {
     });
 
     const stopButton = await screen.findByRole("button", { name: "Stop" });
-    expect(screen.getByRole("status")).toHaveTextContent("Start after this run");
     expect(screen.queryByRole("button", { name: "Queue message" })).not.toBeInTheDocument();
     fireEvent.click(stopButton);
     expect(onStop).toHaveBeenCalledTimes(1);
@@ -1156,6 +1166,30 @@ describe("ChatInput project context", () => {
     });
 
     expect(await screen.findByRole("button", { name: "Send" })).not.toBeDisabled();
+  });
+
+  // Attachments no longer force the queue — a running turn takes
+  // them (the server inlines the references), so the draft keeps the steer
+  // hint and the send carries the attachment ids.
+  it("keeps steering a running turn when the draft carries attachments", async () => {
+    const onSend = vi.fn<ChatInputOnSend>(async () => true);
+    renderInput({ isRunning: true, allowSubmitWhileRunning: true, canSteerWhileRunning: true, onSend });
+
+    await act(async () => {
+      dropHandlers.onDrop?.([new File(["x"], "run.png", { type: "image/png" })]);
+      await Promise.resolve();
+    });
+    await screen.findByRole("button", { name: "Send" });
+    fireEvent.change(screen.getByTestId("editor"), {
+      target: { value: "check ![shot](/api/attachments/att-1/download)" },
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("Add to current run");
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    const [content, ids] = onSend.mock.calls[0]!;
+    expect(ids).toEqual(["att-1"]);
+    expect(String(content)).toContain("/api/attachments/att-1/download");
   });
 
   it("shows only Stop while an older server is running", () => {

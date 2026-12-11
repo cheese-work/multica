@@ -74,6 +74,11 @@ var errHandoffAssigneeIsNotPassSigner = errors.New("handoff_assignee cannot repl
 // assignee itself.
 var errHandoffAssigneeNotApplicable = errors.New("handoff_assignee needs a status change into a step that hands off, and no assignee_id")
 
+// errRouterHasNoAuthor refuses a move into an author step when the only
+// resolvable assignee is the workspace Router (CHE-12075): the Router routes,
+// it does not implement, so the issue stays where it was until an author exists.
+var errRouterHasNoAuthor = errors.New("the routing agent cannot implement; no author resolves for this step, so the move is refused and the issue keeps its status (configure an author in capability routing or name one in handoff_assignee)")
+
 // errKeepForStepNeedsAssignee refuses keep_for_step without the handoff_assignee
 // it would keep.
 var errKeepForStepNeedsAssignee = errors.New("keep_for_step needs handoff_assignee")
@@ -341,6 +346,15 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 		if err != nil {
 			return nil, err
 		}
+		if keep && step.Handler.Type == issueworkflow.HandlerAuthor && assigneeType == issueworkflow.HandlerAgent &&
+			prev.AssigneeType.String == issueworkflow.HandlerAgent {
+			// A Router never stays on an author step (CHE-12075): the resolved
+			// author wins over the kept Router.
+			isRouter := routerAgentSet(ctx, q, prev.WorkspaceID)
+			if isRouter(prev.AssigneeID) && assigneeID.Valid && !isRouter(assigneeID) {
+				keep = false
+			}
+		}
 		if keep {
 			// The step still hands off, to the assignee it found: entering a
 			// step starts that assignee's run, which a plain status move
@@ -350,6 +364,17 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 	}
 	stepHandler := issueworkflow.StepAssignee{Type: assigneeType, ID: assigneeID}
 	assignee, overridden, kept := issueworkflow.ResolveStepAssignee(stepHandler, caller.handoffAssignee, sticky)
+	if step.Handler.Type == issueworkflow.HandlerAuthor && caller.handoffAssignee == nil {
+		// The Router never holds an author step such as in_progress (CHE-12075).
+		if routed := issueworkflow.RouterNotImplementer(assignee, stepHandler, routerAgentSet(ctx, q, prev.WorkspaceID)); routed != assignee {
+			assignee, overridden, kept = routed, false, false
+		}
+		// No non-Router author resolved: refuse the move (decision f8f71bc6)
+		// instead of leaving the Router as the implementer.
+		if assignee.Type == issueworkflow.HandlerAgent && assignee.ID.Valid && routerAgentSet(ctx, q, prev.WorkspaceID)(assignee.ID) {
+			return nil, errRouterHasNoAuthor
+		}
+	}
 	if guard != nil {
 		if err := h.checkReviewerAssignee(ctx, q, prev.WorkspaceID, guard, assignee); err != nil {
 			return nil, err
@@ -912,6 +937,10 @@ func writeIssueWorkflowError(ctx context.Context, w http.ResponseWriter, err err
 			"error": err.Error() + "; review the move again",
 			"code":  "stale_preview",
 		})
+		return true
+	}
+	if errors.Is(err, errRouterHasNoAuthor) {
+		writeErrorCode(w, http.StatusConflict, "router_has_no_author", err.Error())
 		return true
 	}
 	if errors.Is(err, errKeepForStepNeedsAssignee) {

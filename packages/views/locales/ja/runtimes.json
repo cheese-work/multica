@@ -12,9 +12,7 @@
     "no_matches": {
       "title": "一致する結果なし",
       "with_query": "「{{query}}」に一致するランタイムがありません{{filterSuffix}}。",
-      "with_query_filter_suffix": "(このフィルター内)",
-      "no_query": "このフィルターに一致するランタイムがありません。",
-      "try_widening": " 範囲を広げるか、フィルターをクリアしてみてください。"
+      "with_query_filter_suffix": "(このフィルター内)"
     },
     "bootstrapping": {
       "title": "ローカルランタイムを起動中…",
@@ -140,6 +138,9 @@
     "fact_device": "マシン",
     "fact_runtime": "ランタイム",
     "fact_daemon_cli": "デーモン CLI",
+    "fact_broker": "認証情報ブローカー",
+    "broker_ready": "準備完了",
+    "broker_not_ready": "未準備 ({{state}})",
     "fact_daemon_id": "デーモン ID",
     "usage_title": "使用量",
     "no_agents": "まだこのランタイムに紐づいたエージェントがありません。",

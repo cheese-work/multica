@@ -8,7 +8,7 @@ import (
 // warnBlockedTriggerOutcomes prints one warning per @agent / @squad mention the
 // server refused to run (CHE-1418), so a suppressed trigger is never silent.
 // A mention deferred behind a full stage is already queued (CHE-7011): it gets a note, not a warning.
-func warnBlockedTriggerOutcomes(w io.Writer, result map[string]any) {
+func warnStageQueueFullOutcomes(w io.Writer, result map[string]any) {
 	outcomes, _ := result["trigger_outcomes"].([]any)
 	for _, raw := range outcomes {
 		outcome, _ := raw.(map[string]any)
@@ -18,8 +18,15 @@ func warnBlockedTriggerOutcomes(w io.Writer, result map[string]any) {
 				"That goes through the same stage limit and joins the queued entry, so it starts no second run. "+
 				"Do not use a status wakeup: the issue is already in that status.\n",
 				outcome["target_type"], outcome["target_id"], retriggerIssueRef(result), outcome["target_id"])
-			continue
 		}
+	}
+}
+
+func warnBlockedTriggerOutcomes(w io.Writer, result map[string]any) {
+	warnStageQueueFullOutcomes(w, result)
+	outcomes, _ := result["trigger_outcomes"].([]any)
+	for _, raw := range outcomes {
+		outcome, _ := raw.(map[string]any)
 		if outcome["status"] != "blocked" {
 			continue
 		}

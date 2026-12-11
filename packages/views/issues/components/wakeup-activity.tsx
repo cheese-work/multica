@@ -26,6 +26,8 @@ export const WAKEUP_ACTIVITY_ACTIONS = new Set([
   "wakeup_rearmed",
   "wakeup_join_fallback",
   "would_join_live",
+  "runtime_recovery_wake",
+  "github_rate_limit_resume",
 ]);
 
 interface StoredPreview {
@@ -72,6 +74,8 @@ interface WakeupDetails {
   reason_code?: string;
   limit?: number;
   note?: string;
+  /** Runtime recovery: what changed on the runtime ("broker_ready", "cli_commit", "online"). */
+  transition?: string;
 }
 
 const PR_RULES = new Set(["pr_merged", "pr_checks_failed", "pr_checks_passed", "pr_needs_attention", "pr_dequeued"]);
@@ -229,6 +233,21 @@ export function formatWakeupActivity(
     }
     case "wakeup_rearmed":
       return t(($) => $.activity.wakeup_rearmed);
+    case "runtime_recovery_wake": {
+      const what =
+        details.transition === "broker_ready"
+          ? t(($) => $.activity.runtime_recovery_broker_ready)
+          : details.transition === "cli_commit"
+            ? t(($) => $.activity.runtime_recovery_cli_commit)
+            : t(($) => $.activity.runtime_recovery_online);
+      return details.outcome === "woke" || !details.reason
+        ? t(($) => $.activity.runtime_recovery_woke, { what })
+        : t(($) => $.activity.runtime_recovery_skipped, { what, reason: details.reason });
+    }
+    case "github_rate_limit_resume":
+      return details.outcome === "woke" || !details.reason
+        ? t(($) => $.activity.github_rate_limit_woke)
+        : t(($) => $.activity.github_rate_limit_skipped, { reason: details.reason });
     default:
       return entry.action ?? "";
   }
@@ -266,6 +285,8 @@ export function WakeupActivityIcon({ entry }: { entry: TimelineEntry }) {
     case "wakeup_paused":
       return <TriangleAlert className="h-4 w-4 shrink-0 text-warning" aria-hidden="true" />;
     case "wakeup_checkin":
+    case "runtime_recovery_wake":
+    case "github_rate_limit_resume":
       return <RefreshCw className={className} aria-hidden="true" />;
     case "wakeup_skipped":
       return <BellOff className={className} aria-hidden="true" />;

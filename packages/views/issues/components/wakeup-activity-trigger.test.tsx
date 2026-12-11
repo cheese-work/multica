@@ -177,3 +177,34 @@ describe("chip", () => {
     expect(activity.wakeupActivityChip(entry("wakeup_triggered", { wakeup: prRule, rule: "pr_merged", ...pr }), t, text, getActorName)).toBe("System rule");
   });
 });
+
+describe("runtime_recovery_wake rows name the runtime change and the outcome", () => {
+  it("is a wakeup timeline action", () => {
+    expect(activity.WAKEUP_ACTIVITY_ACTIONS.has("runtime_recovery_wake")).toBe(true);
+  });
+
+  it("names each transition and whether the assignee was woken", () => {
+    const format = read();
+    expect(format(entry("runtime_recovery_wake", { transition: "broker_ready", outcome: "woke", task_id: "t1" }))).toBe("Runtime sandbox broker became ready · woke the assignee");
+    expect(format(entry("runtime_recovery_wake", { transition: "cli_commit", outcome: "woke" }))).toBe("Runtime was upgraded · woke the assignee");
+    expect(format(entry("runtime_recovery_wake", { transition: "online", outcome: "skipped", reason: "run budget reached" }))).toBe(
+      "Runtime came back online · assignee not woken: run budget reached",
+    );
+  });
+});
+
+describe("github_rate_limit_resume rows say whether the assignee was woken", () => {
+  it("is a wakeup timeline action", () => {
+    expect(activity.WAKEUP_ACTIVITY_ACTIONS.has("github_rate_limit_resume")).toBe(true);
+  });
+
+  it("names the wake and a skip with its reason", () => {
+    const format = read();
+    expect(format(entry("github_rate_limit_resume", { outcome: "woke", reset_at: "2026-12-11T09:05:00Z", resume_task_id: "t2" }))).toBe(
+      "GitHub rate limit reset · woke the assignee",
+    );
+    expect(format(entry("github_rate_limit_resume", { outcome: "skipped", reason: "issue is closed, held or waiting on a decision" }))).toBe(
+      "GitHub rate limit reset · assignee not woken: issue is closed, held or waiting on a decision",
+    );
+  });
+});

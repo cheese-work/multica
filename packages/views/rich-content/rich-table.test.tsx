@@ -116,6 +116,8 @@ describe("RichTable", () => {
     expect(table).not.toHaveAttribute("data-column-widths");
     expect(table.querySelectorAll("colgroup col")).toHaveLength(0);
     expect(screen.queryByRole("button", { name: "Reset widths" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Row actions/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Column actions/ })).toBeNull();
   });
 
   // Upstream's measure-skip (no max-content pass while the minimums fit) lives
