@@ -187,7 +187,7 @@ export function ChatQueue({
                               onClick={() => void run(sendNowKey, () => onSteer(task.task_id))}
                             >
                               {busyAction === sendNowKey ? (
-                                <Loader2 className="animate-spin" aria-hidden="true" />
+                                <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
                               ) : (
                                 <CornerDownRight aria-hidden="true" />
                               )}
@@ -203,7 +203,7 @@ export function ChatQueue({
                             onClick={() => void run(removeKey, () => onRemove(task.task_id))}
                           >
                             {busyAction === removeKey ? (
-                              <Loader2 className="animate-spin" aria-hidden="true" />
+                              <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
                             ) : (
                               <Trash2 aria-hidden="true" />
                             )}
@@ -222,7 +222,7 @@ export function ChatQueue({
                               }
                             >
                               {busyAction === editKey || busyAction === stopKey || busyAction === clearKey ? (
-                                <Loader2 className="animate-spin" aria-hidden="true" />
+                                <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
                               ) : (
                                 <Ellipsis aria-hidden="true" />
                               )}

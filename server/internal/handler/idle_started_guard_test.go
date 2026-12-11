@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/multica-ai/multica/server/internal/testutil"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 type idleGuardFixture struct {
@@ -46,6 +47,36 @@ func (fixture idleGuardFixture) wakeup(test *testing.T, cols testutil.Cols) {
 		base[key] = value
 	}
 	dbfx.Insert(test, "issue_wakeup", base)
+}
+
+// childIssue adds an open child of the fixture issue in the given status.
+func (fixture idleGuardFixture) childIssue(test *testing.T, status string) string {
+	test.Helper()
+	return dbfx.Issue(test, "child "+status, testutil.Cols{"status": status, "parent_issue_id": fixture.issue})
+}
+
+// foundBy reports whether the fixture issue is idle under both candidate
+// queries: the legacy guard scan and the step-watchdog (corrected) scan.
+func (fixture idleGuardFixture) foundBy(test *testing.T) (legacy, corrected bool) {
+	test.Helper()
+	ctx := context.Background()
+	legacyRows, err := testHandler.Queries.ListIdleStartedGuardIssues(ctx, db.ListIdleStartedGuardIssuesParams{
+		WorkspaceID: parseUUID(testWorkspaceID), Statuses: idleGuardDefaultStatuses, AfterSeconds: 4 * 3600})
+	if err != nil {
+		test.Fatal(err)
+	}
+	correctedRows, err := testHandler.Queries.ListCorrectedIdleStartedGuardIssues(ctx, db.ListCorrectedIdleStartedGuardIssuesParams{
+		WorkspaceID: parseUUID(testWorkspaceID), Statuses: idleGuardDefaultStatuses, AfterSeconds: 4 * 3600, StopPrefix: cheeseStopPrefix + "%"})
+	if err != nil {
+		test.Fatal(err)
+	}
+	for _, row := range legacyRows {
+		legacy = legacy || uuidToString(row.ID) == fixture.issue
+	}
+	for _, row := range correctedRows {
+		corrected = corrected || uuidToString(row.ID) == fixture.issue
+	}
+	return legacy, corrected
 }
 
 func (fixture idleGuardFixture) found(test *testing.T) bool {
@@ -134,8 +165,8 @@ func TestIdleStartedGuardSkipsAgentOwnedContinuation(test *testing.T) {
 		"children_done condition": func(test *testing.T, f idleGuardFixture) {
 			f.wakeup(test, testutil.Cols{"condition": `{"type":"children_done"}`})
 		},
-		"open child": func(test *testing.T, f idleGuardFixture) {
-			dbfx.Issue(test, "child", testutil.Cols{"status": "in_progress", "parent_issue_id": f.issue})
+		"open child with a running task": func(test *testing.T, f idleGuardFixture) {
+			dbfx.Task(test, f.agent, testutil.Cols{"issue_id": f.childIssue(test, "in_progress"), "status": "running", "runtime_id": handlerTestRuntimeID(test)})
 		},
 		"pending pr checks": func(test *testing.T, f idleGuardFixture) {
 			pr := dbfx.Insert(test, "github_pull_request", testutil.Cols{"workspace_id": testWorkspaceID, "installation_id": 1, "repo_owner": "o", "repo_name": "r",
@@ -156,6 +187,58 @@ func TestIdleStartedGuardSkipsAgentOwnedContinuation(test *testing.T) {
 			arrange(test, fixture)
 			if fixture.found(test) {
 				test.Fatal("issue with an agent-owned continuation was reported")
+			}
+		})
+	}
+}
+
+// CHE-12237: an open child only keeps its parent quiet while the child itself
+// has a live continuation. Blocked or parked children with no run, wakeup,
+// pending PR check or fresh decision request left CHE-10580 idle for 3 days.
+func TestIdleStartedGuardOpenChildNeedsLiveContinuation(test *testing.T) {
+	for name, tc := range map[string]struct {
+		status  string
+		arrange func(*testing.T, idleGuardFixture)
+		want    bool
+	}{
+		"blocked child, nothing live": {status: "blocked", want: true},
+		"backlog child, nothing live": {status: "backlog", want: true},
+		"child with running task": {status: "in_progress", want: false, arrange: func(test *testing.T, c idleGuardFixture) {
+			dbfx.Task(test, c.agent, testutil.Cols{"issue_id": c.issue, "status": "running", "runtime_id": handlerTestRuntimeID(test)})
+		}},
+		"child with at wakeup": {status: "blocked", want: false, arrange: func(test *testing.T, c idleGuardFixture) {
+			c.wakeup(test, testutil.Cols{"kind": "at", "mode": "once", "next_fire_at": testutil.Raw(`now() + interval '2 days'`)})
+		}},
+		"child with other_issue wakeup": {status: "blocked", want: false, arrange: func(test *testing.T, c idleGuardFixture) {
+			c.wakeup(test, testutil.Cols{"condition": `{"type":"other_issue"}`})
+		}},
+		"child with disabled wakeup": {status: "blocked", want: true, arrange: func(test *testing.T, c idleGuardFixture) {
+			c.wakeup(test, testutil.Cols{"kind": "at", "mode": "once", "next_fire_at": testutil.Raw(`now() + interval '2 days'`), "enabled": false})
+		}},
+		"child with pending pr checks": {status: "in_review", want: false, arrange: func(test *testing.T, c idleGuardFixture) {
+			pr := dbfx.Insert(test, "github_pull_request", testutil.Cols{"workspace_id": testWorkspaceID, "installation_id": 1, "repo_owner": "o", "repo_name": "r",
+				"pr_number": 90012, "title": "t", "state": "draft", "html_url": "https://example.test/pr", "pr_created_at": testutil.Raw("now()"),
+				"pr_updated_at": testutil.Raw("now()"), "checks_rollup_state": "PENDING"})
+			dbfx.InsertNoID(test, "issue_pull_request", testutil.Cols{"issue_id": c.issue, "pull_request_id": pr}, "issue_id = $1", c.issue)
+		}},
+		"child with fresh decision request": {status: "need_decision", want: false, arrange: func(test *testing.T, c idleGuardFixture) {
+			c.openUnparkedRequest(test, 1)
+		}},
+		"child with stale decision request": {status: "need_decision", want: true, arrange: func(test *testing.T, c idleGuardFixture) {
+			c.openUnparkedRequest(test, 73)
+		}},
+	} {
+		test.Run(name, func(test *testing.T) {
+			parent := newIdleGuardFixture(test, 5)
+			// The fixture's agent comment mentions a member, a human wait the corrected scan honours.
+			dbfx.Exec(test, `UPDATE comment SET content = 'idle' WHERE issue_id = $1`, parent.issue)
+			child := idleGuardFixture{issue: parent.childIssue(test, tc.status), agent: parent.agent}
+			if tc.arrange != nil {
+				tc.arrange(test, child)
+			}
+			legacy, corrected := parent.foundBy(test)
+			if legacy != tc.want || corrected != tc.want {
+				test.Fatalf("parent reported legacy=%v corrected=%v, want %v", legacy, corrected, tc.want)
 			}
 		})
 	}
