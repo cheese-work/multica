@@ -9,13 +9,15 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/multica-ai/multica/server/internal/guard"
 )
 
 // PRRequest is one own-PR operation (plan 3.2, broker item 6). There is no
 // head field: the head is always the run's task branch. There is no merge,
-// review or settings operation to ask for.
+// review or settings operation to ask for. Close ends the PR unmerged.
 type PRRequest struct {
-	Op     string  `json:"op"` // create, edit, ready, comment
+	Op     string  `json:"op"` // create, edit, ready, comment, close
 	Number int     `json:"number,omitempty"`
 	Title  *string `json:"title,omitempty"`
 	Body   *string `json:"body,omitempty"`
@@ -88,7 +90,7 @@ func (b *Broker) check(pin Pin, req PRRequest) (int, error) {
 			}
 		}
 		return http.StatusForbidden, fmt.Errorf("base %q is not one of %v", req.Base, pin.Bases)
-	case "edit", "ready", "comment":
+	case "edit", "ready", "comment", "close":
 		if req.Number <= 0 {
 			return bad("%s needs a PR number", req.Op)
 		}
@@ -97,12 +99,12 @@ func (b *Broker) check(pin Pin, req PRRequest) (int, error) {
 			return bad("edit needs a title or a body")
 		case req.Op == "comment" && (req.Body == nil || *req.Body == ""):
 			return bad("comment needs a body")
-		case req.Op != "edit" && req.Title != nil, req.Op == "ready" && req.Body != nil:
+		case req.Op != "edit" && req.Title != nil, (req.Op == "ready" || req.Op == "close") && req.Body != nil:
 			return bad("%s takes no title or body of that kind", req.Op)
 		}
 		return 0, nil
 	}
-	return bad("unknown op %q: only create, edit, ready and comment exist", req.Op)
+	return bad("unknown op %q: only create, edit, ready, comment and close exist", req.Op)
 }
 
 func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRResult, status int, err error) {
@@ -131,7 +133,7 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 		if err := b.write(op); err != nil {
 			return res, http.StatusForbidden, err
 		}
-		in := map[string]any{"title": *req.Title, "head": strings.TrimPrefix(pin.Ref, "refs/heads/"), "base": req.Base, "draft": req.Draft}
+		in := map[string]any{"title": tagged(*req.Title, pin.Ref), "head": strings.TrimPrefix(pin.Ref, "refs/heads/"), "base": req.Base, "draft": req.Draft}
 		if req.Body != nil {
 			in["body"] = *req.Body
 		}
@@ -158,12 +160,14 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 	case "edit":
 		in := map[string]any{}
 		if req.Title != nil {
-			in["title"] = *req.Title
+			in["title"] = tagged(*req.Title, pin.Ref)
 		}
 		if req.Body != nil {
 			in["body"] = *req.Body
 		}
 		status, err = b.gh(ctx, g, http.MethodPatch, pulls, in, nil)
+	case "close": // state only: closing never merges
+		status, err = b.gh(ctx, g, http.MethodPatch, pulls, map[string]any{"state": "closed"}, nil)
 	case "comment":
 		status, err = b.gh(ctx, g, http.MethodPost, fmt.Sprintf("%s/issues/%d/comments", repo, req.Number), map[string]any{"body": *req.Body}, nil)
 	case "ready": // REST has no endpoint for this; GraphQL does
@@ -183,6 +187,16 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 		return res, status, err
 	}
 	return res, http.StatusOK, nil
+}
+
+// tagged adds the merge-method tag the gh guard shim adds, which a PR made
+// through the broker would otherwise lack and fail the PR guard rules. The tag
+// follows the task branch name; a title that already carries one is kept.
+func tagged(title, ref string) string {
+	if guard.HasTag(title) {
+		return title
+	}
+	return title + " " + guard.TagForBranch(strings.TrimPrefix(ref, "refs/heads/"))
 }
 
 // readyOutcome reads a GraphQL answer to the ready mutation. GraphQL answers 200

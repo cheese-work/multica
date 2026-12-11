@@ -137,6 +137,64 @@ describe("createLiveEndFollow", () => {
     expect(follow.isFollowing()).toBe(false);
   });
 
+  // CHE-11028: iOS Safari delivers the flick's first scroll AFTER the finger
+  // lifted and the frame that spent the input claim. Nothing is held and no
+  // budget is left, so the scroll used to read as a system shift and pin the
+  // reader back to the live end.
+  it("keeps a flick whose first scroll lands after touchend and the input frame", () => {
+    const { follow, tick } = makeFollow();
+    tick(1000);
+    follow.touchStart();
+    follow.input(60);
+    follow.endInputFrame(); // rAF fired before WebKit's compositor scrolled
+    follow.touchEnd();
+    tick(30);
+
+    expect(follow.onScroll(60)).toBe(false);
+    expect(follow.isFollowing()).toBe(true);
+    tick(16);
+    expect(follow.onScroll(190)).toBe(false); // momentum keeps coasting
+    expect(follow.isFollowing()).toBe(false);
+  });
+
+  it("does not pin a toolbar resize that lands while a flick coasts", () => {
+    const { follow, tick } = makeFollow();
+    tick(1000);
+    follow.touchStart();
+    follow.input(60);
+    follow.endInputFrame();
+    follow.touchEnd();
+    tick(30);
+
+    expect(follow.onResize(60)).toBe(false);
+    expect(follow.onScroll(70)).toBe(false);
+  });
+
+  it("pins a system shift once the flick's coast window has passed", () => {
+    const { follow, tick } = makeFollow();
+    tick(1000);
+    follow.touchStart();
+    follow.input(60);
+    follow.endInputFrame();
+    follow.touchEnd();
+    tick(1000);
+
+    expect(follow.onScroll(500)).toBe(true);
+    expect(follow.onResize(500)).toBe(true);
+  });
+
+  it("does not grant a coast to a touch that never moved away from the live end", () => {
+    const { follow, tick } = makeFollow();
+    tick(1000);
+    follow.touchStart();
+    follow.input(-60); // finger up: toward the live end
+    follow.endInputFrame();
+    follow.touchEnd();
+    tick(30);
+
+    expect(follow.onScroll(500)).toBe(true);
+  });
+
   it("counts the surface's fractional touch displacement", () => {
     const { follow } = makeFollow();
     follow.touchStart();

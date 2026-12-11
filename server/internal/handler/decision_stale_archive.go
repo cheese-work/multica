@@ -28,6 +28,8 @@ type openDecisionCountsResponse struct {
 	Active       int32 `json:"active"`
 	PausedParked int32 `json:"paused_parked"`
 	Total        int32 `json:"total"`
+	// Delegated counts process asks routed to the leader agent in the last 7 days (CHE-12195).
+	Delegated int32 `json:"delegated"`
 }
 
 // CountOpenDecisions returns the tab counts of the open-decisions list.
@@ -41,7 +43,12 @@ func (handler *Handler) CountOpenDecisions(writer http.ResponseWriter, request *
 		writeError(writer, http.StatusInternalServerError, "failed to count open decision requests")
 		return
 	}
-	writeJSON(writer, http.StatusOK, openDecisionCountsResponse{Active: counts.Active, PausedParked: counts.PausedParked, Total: counts.Total})
+	delegated, err := handler.Queries.CountRecentDecisionDelegations(request.Context(), member.WorkspaceID)
+	if err != nil {
+		writeError(writer, http.StatusInternalServerError, "failed to count delegated decisions")
+		return
+	}
+	writeJSON(writer, http.StatusOK, openDecisionCountsResponse{Active: counts.Active, PausedParked: counts.PausedParked, Total: counts.Total, Delegated: delegated})
 }
 
 type archiveStaleRequest struct {

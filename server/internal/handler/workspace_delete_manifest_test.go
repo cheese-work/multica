@@ -159,6 +159,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"decision_answer":                    workspaceDeleteWorker,
 	"decision_bound_write":               workspaceDeleteWorker,
 	"decision_class_change":              workspaceDeleteWorker,
+	"decision_delegation":                workspaceDelete,
 	"decision_expiry_digest":             workspaceDelete,
 	"decision_expiry_digest_request":     workspaceDeleteWorker,
 	"decision_intent":                    workspaceDeleteWorker,
