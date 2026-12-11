@@ -1006,3 +1006,54 @@ func TestPausedProjectDefersDecisionWakeUntilResumeOnce(test *testing.T) {
 		test.Fatalf("second delivery created %d active tasks, want one total", got)
 	}
 }
+
+// CHE-12223: a paused project's deferred answer is recorded once, then leaves
+// the candidate scan (no re-pickup, no workspace lock, no rewrite) until resume.
+func TestPausedProjectDeferredDecisionLeavesCandidateScanUntilResume(test *testing.T) {
+	fixture, recorded := readyDecisionDelivery(test)
+	projectID := dbfx.Project(test, "paused decision spin", testutil.Cols{"status": "paused"})
+	dbfx.Exec(test, `UPDATE issue SET project_id = $1 WHERE id = $2`, projectID, fixture.issueID)
+	candidates := func() bool {
+		rows, err := testHandler.Queries.ListDecisionWakeCandidates(context.Background(), 100)
+		if err != nil {
+			test.Fatal(err)
+		}
+		for _, row := range rows {
+			if row.ID == fixture.decision.ID {
+				return true
+			}
+		}
+		return false
+	}
+	if !candidates() {
+		test.Fatal("answered decision must be a candidate before its first deferral")
+	}
+	if err := deliverDecisionForTest(testHandler, fixture); err != nil {
+		test.Fatal(err)
+	}
+	xmin := func() string {
+		var value string
+		dbfx.QueryRow(test, `SELECT xmin::text FROM decision_answer WHERE id = $1`, recorded.Answer.ID).Scan(&value)
+		return value
+	}
+	first := xmin()
+	if candidates() {
+		test.Fatal("deferred answer on a paused project is still a wake candidate")
+	}
+	if err := deliverDecisionForTest(testHandler, fixture); err != nil {
+		test.Fatal(err)
+	}
+	if got := xmin(); got != first {
+		test.Fatalf("repeat delivery rewrote the deferred answer: xmin %s -> %s", first, got)
+	}
+	dbfx.Exec(test, `UPDATE project SET status = 'planned' WHERE id = $1`, projectID)
+	if !candidates() {
+		test.Fatal("resumed project must make the deferred answer a candidate at once")
+	}
+	if err := deliverDecisionForTest(testHandler, fixture); err != nil {
+		test.Fatal(err)
+	}
+	if got := activeTaskCount(test, fixture.issueID); got != 1 {
+		test.Fatalf("resumed project has %d active tasks, want one", got)
+	}
+}

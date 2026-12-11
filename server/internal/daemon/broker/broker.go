@@ -338,7 +338,7 @@ func validRef(ref string) bool {
 func (b *Broker) handlePin(w http.ResponseWriter, _ *http.Request) {
 	pin, pinned := b.snapshotPin()
 	if !pinned {
-		http.Error(w, "broker is read-only until an owned checkout pins it", http.StatusForbidden)
+		http.Error(w, errUnpinned().Error(), http.StatusForbidden)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(pin)
@@ -363,14 +363,14 @@ func (b *Broker) handlePush(w http.ResponseWriter, r *http.Request) {
 func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 	pin, pinned := b.snapshotPin()
 	if !pinned {
-		return "", http.StatusForbidden, errors.New("broker is read-only until an owned checkout pins it")
+		return "", http.StatusForbidden, errUnpinned()
 	}
 	q := r.URL.Query()
 	if q.Get("ref") != pin.Ref {
-		return "", http.StatusForbidden, errors.New("ref is not this run's task branch")
+		return "", http.StatusForbidden, refuse(codeWrongRef, "ref %q is not this run's task branch %q", q.Get("ref"), pin.Ref)
 	}
 	if repo := q.Get("repo"); repo != "" && repo != pin.Repo {
-		return "", http.StatusForbidden, errors.New("repository is not this run's repository")
+		return "", http.StatusForbidden, refuse(codeWrongRepo, "repository %q is not this run's repository", repo)
 	}
 	lease := q.Get("lease")
 	if lease != "" && !validOID(lease) {
@@ -516,7 +516,7 @@ func (b *Broker) mint(ctx context.Context, pr bool) (grant, int, error) {
 func (b *Broker) mintWith(ctx context.Context, perms map[string]string) (grant, int, error) {
 	pin, pinned := b.snapshotPin()
 	if !pinned {
-		return grant{}, http.StatusForbidden, errors.New("broker is read-only until an owned checkout pins it")
+		return grant{}, http.StatusForbidden, errUnpinned()
 	}
 	id, _ := pin.repoID() // checked in New/Pin
 	return b.mintFor(ctx, id, perms)
@@ -557,6 +557,11 @@ func (b *Broker) mintFor(ctx context.Context, repoID int64, perms map[string]str
 		var throttled *ThrottledError
 		if errors.As(err, &throttled) {
 			return grant{}, http.StatusTooManyRequests, err
+		}
+		var up *UpstreamError
+		if errors.As(err, &up) {
+			status, err := up.classify()
+			return grant{}, status, err
 		}
 		return grant{}, http.StatusBadGateway, err
 	}

@@ -161,6 +161,25 @@ type daemonMintError struct {
 	upstreamOp     string
 	upstreamStatus int
 	upstreamReason string
+	upstreamMsg    string    // GitHub's message of a 403 or 429
+	upstreamReset  time.Time // when a rate limit lifts
+}
+
+// upstreamDetail is the structured form of a refused mint that the daemon
+// reads, so it can tell a rate limit from a permission refusal and say when
+// the limit lifts without parsing the sentence.
+func (e *daemonMintError) upstreamDetail() map[string]any {
+	d := map[string]any{"status": e.upstreamStatus}
+	if e.upstreamReason != "" {
+		d["reason"] = e.upstreamReason
+	}
+	if e.upstreamMsg != "" {
+		d["message"] = e.upstreamMsg
+	}
+	if !e.upstreamReset.IsZero() {
+		d["reset"] = e.upstreamReset.UTC().Format(time.RFC3339)
+	}
+	return d
 }
 
 func (e *daemonMintError) Error() string {
@@ -209,6 +228,7 @@ func wrapDaemonMintErr(stage string, err error) *daemonMintError {
 		out.upstreamOp = sanitizeUpstreamOp(up.Op)
 		out.upstreamStatus = up.Status
 		out.upstreamReason = sanitizeUpstreamReason(up.Reason)
+		out.upstreamMsg, out.upstreamReset = up.Message, up.Reset
 		if stage == mintStageMint && strings.HasPrefix(up.Op, "mint scope") {
 			out.stage = mintStageMintScope
 		}
@@ -237,6 +257,8 @@ func classifyDaemonMintError(err error) *daemonMintError {
 			upstreamOp:     sanitizeUpstreamOp(up.Op),
 			upstreamStatus: up.Status,
 			upstreamReason: sanitizeUpstreamReason(up.Reason),
+			upstreamMsg:    up.Message,
+			upstreamReset:  up.Reset,
 		}
 	}
 	return &daemonMintError{stage: mintStageMint}
@@ -474,7 +496,10 @@ func (h *Handler) RequestDaemonGitHubToken(w http.ResponseWriter, r *http.Reques
 			if len(attempts) > 1 {
 				installationAttempts = formatInstallationMintAttempts(attempts)
 			}
-			refuse(bestErr.refusalMessage(installationAttempts))
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error":    bestErr.refusalMessage(installationAttempts),
+				"upstream": bestErr.upstreamDetail(),
+			})
 			return
 		}
 		refuse(fmt.Sprintf("no allowed GitHub App installation covers the configured repository (skipped_installations=%d); connect or select the matching workspace installation", skippedInstallations))

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -166,5 +168,81 @@ func TestServerTokenSourceCarriesQuotaThrottleRetryAfter(t *testing.T) {
 	var throttled *broker.ThrottledError
 	if !errors.As(err, &throttled) || throttled.RetryAfter != 75*time.Second {
 		t.Fatalf("Mint error = %v, want a *broker.ThrottledError with RetryAfter 75s", err)
+	}
+}
+
+// A server that refuses a mint over GitHub's rate limit or a permission must
+// reach the run as that cause, with the reset time or GitHub's message, not as
+// a bare 403 or 502.
+func TestServerTokenSourceRefusalKeepsUpstreamCause(t *testing.T) {
+	reset := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	for name, c := range map[string]struct {
+		body         string
+		wantStatus   int
+		wantContains []string
+		wantAbsent   string
+	}{
+		"rate limit": {
+			body:         `{"error":"GitHub App token mint failed (mint_stage=mint, upstream_status=403, upstream_reason=rate_limit)","upstream":{"status":403,"reason":"rate_limit","message":"API rate limit exceeded for installation ID 1.","reset":"` + reset.Format(time.RFC3339) + `"}}`,
+			wantStatus:   http.StatusTooManyRequests,
+			wantContains: []string{"github_rate_limited", reset.Format(time.RFC3339), "API rate limit exceeded"},
+			wantAbsent:   "github_forbidden",
+		},
+		"rate limit from an older server": {
+			body:         `{"error":"GitHub App token mint failed (mint_stage=mint, upstream_op=mint, upstream_status=403, upstream_reason=rate_limit)"}`,
+			wantStatus:   http.StatusTooManyRequests,
+			wantContains: []string{"github_rate_limited"},
+			wantAbsent:   "github_forbidden",
+		},
+		"permission": {
+			body:         `{"error":"GitHub App token mint failed (mint_stage=mint, upstream_status=403)","upstream":{"status":403,"message":"Resource not accessible by integration"}}`,
+			wantStatus:   http.StatusForbidden,
+			wantContains: []string{"github_forbidden", "Resource not accessible by integration"},
+			wantAbsent:   "github_rate_limited",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(c.body))
+			}))
+			defer srv.Close()
+			source := &serverTokenSource{client: &Client{baseURL: srv.URL, client: srv.Client()}, daemonToken: "daemon-token", taskID: "task",
+				launchPath: "/runs/task/worktree", daemonSandbox: protocol.DaemonSandboxState{Mode: "on", Isolated: true, Broker: "ready"}}
+			dir, err := os.MkdirTemp("", "mbr-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(dir)
+			objects := filepath.Join(dir, "objects")
+			sock := filepath.Join(dir, "b.sock")
+			b, err := broker.New(broker.Pin{
+				Repo: "42", Ref: "refs/heads/agent/x/t1", Base: "0000000000000000000000000000000000000000",
+				RemoteURL: "https://github.com/o/r.git", Objects: objects, Task: "t1",
+				Tokens: &broker.Tokens{Source: source}, Slug: "o/r", Bases: []string{"main"},
+			}, sock, quietLog())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer b.Close()
+			title := "t"
+			_, err = broker.PR(context.Background(), sock, broker.PRRequest{Op: "create", Title: &title, Base: "main"})
+			if err == nil {
+				t.Fatal("create succeeded against a refusing server")
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, fmt.Sprintf("(%d)", c.wantStatus)) {
+				t.Fatalf("error %q, want status %d", msg, c.wantStatus)
+			}
+			for _, want := range c.wantContains {
+				if !strings.Contains(msg, want) {
+					t.Fatalf("error %q, want it to contain %q", msg, want)
+				}
+			}
+			if strings.Contains(msg, c.wantAbsent) {
+				t.Fatalf("error %q must not contain %q", msg, c.wantAbsent)
+			}
+		})
 	}
 }

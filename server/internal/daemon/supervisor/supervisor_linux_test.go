@@ -386,6 +386,26 @@ func TestWorkerRejectsWrongProtocolAndReplayedEpochOverSocketpair(t *testing.T) 
 	})
 }
 
+func TestSupervisorServiceStartupFailureReleasesLock(t *testing.T) {
+	stateDir := t.TempDir()
+	want := errors.New("service startup failed")
+	sup, err := New(Config{
+		StateDir: stateDir, WorkerBinary: "/bin/true",
+		StartServices: func(context.Context) (func(), error) { return nil, want },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sup.Run(context.Background()); !errors.Is(err, want) {
+		t.Fatalf("Run error = %v, want %v", err, want)
+	}
+	lock, err := acquireExclusiveLock(filepath.Join(stateDir, "daemon.lock"))
+	if err != nil {
+		t.Fatalf("profile lock retained after failure: %v", err)
+	}
+	lock.Close()
+}
+
 func TestSupervisorRealParentWorkerSmokeAndSingleOwner(t *testing.T) {
 	harness := newOSProcessHarness(t)
 	exe, err := os.Executable()
@@ -396,6 +416,7 @@ func TestSupervisorRealParentWorkerSmokeAndSingleOwner(t *testing.T) {
 	profile := "supervisor-smoke"
 	stateDir := filepath.Join(home, ".multica", "profiles", profile)
 	markerPath := filepath.Join(home, "clean-marker")
+	var starts, stops atomic.Int32
 
 	binID, err := VerifyBinaryFile(exe, "")
 	if err != nil {
@@ -416,6 +437,25 @@ func TestSupervisorRealParentWorkerSmokeAndSingleOwner(t *testing.T) {
 		HealthPort: 0,
 		CLIVersion: "test-sup-v1",
 		CLICommit:  strings.Repeat("c", 40),
+		StartServices: func(ctx context.Context) (func(), error) {
+			starts.Add(1)
+			lock, err := acquireExclusiveLock(filepath.Join(stateDir, "daemon.lock"))
+			if err == nil {
+				lock.Close()
+				return nil, errors.New("services started before profile lock")
+			}
+			return func() {
+				if _, err := os.Stat(markerPath); err != nil {
+					t.Errorf("services stopped before worker shutdown: %v", err)
+				}
+				lock, err := acquireExclusiveLock(filepath.Join(stateDir, "daemon.lock"))
+				if err == nil {
+					lock.Close()
+					t.Error("profile lock released before services stopped")
+				}
+				stops.Add(1)
+			}, nil
+		},
 	})
 	if err != nil {
 		t.Fatalf("supervisor.New: %v", err)
@@ -445,6 +485,9 @@ func TestSupervisorRealParentWorkerSmokeAndSingleOwner(t *testing.T) {
 	}
 	if status.State != StateActive || status.ActiveWorker == nil || status.HealthPort <= 0 {
 		t.Fatalf("supervisor did not reach active state: %+v", status)
+	}
+	if starts.Load() != 1 || stops.Load() != 0 {
+		t.Fatalf("services while active: starts=%d stops=%d", starts.Load(), stops.Load())
 	}
 	harness.record("worker", status.ActiveWorker.Process)
 
@@ -533,6 +576,9 @@ func TestSupervisorRealParentWorkerSmokeAndSingleOwner(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("supervisor did not shut down cleanly")
+	}
+	if starts.Load() != 1 || stops.Load() != 1 {
+		t.Fatalf("services after shutdown: starts=%d stops=%d", starts.Load(), stops.Load())
 	}
 
 	marker, err := os.ReadFile(markerPath)
