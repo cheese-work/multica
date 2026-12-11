@@ -334,32 +334,72 @@ func TestPRCloseRefusals(t *testing.T) {
 }
 
 // A follow-up run starts on a new task-branch suffix, and possibly under another
-// agent. Every operation but merge reaches the open PRs of the same issue.
+// agent. Every operation but merge reaches the open PRs of the same issue. Each
+// operation gets its own draft: the fake keeps Draft set after ready.
 func TestPRSameIssueAcrossRuns(t *testing.T) {
 	t.Parallel()
 	for _, head := range []string{"agent/e5/che-1-aaa111", "agent/e6/che-1-ccc333"} {
 		t.Run(head, func(t *testing.T) {
 			r, f := closeRig(t)
-			p := f.addPR(head, 42)
-			p.Draft = true
-			n := p.Number
-			for _, op := range []string{
-				fmt.Sprintf(`{"op":"edit","number":%d,"body":"new body"}`, n),
-				fmt.Sprintf(`{"op":"comment","number":%d,"body":"hi"}`, n),
-				fmt.Sprintf(`{"op":"ready","number":%d}`, n),
-				fmt.Sprintf(`{"op":"close","number":%d}`, n),
-			} {
-				if code, out := r.pr(t, op); code != 200 {
+			draft := func() *fakePR {
+				p := f.addPR(head, 42)
+				p.Draft = true
+				return p
+			}
+			do := func(p *fakePR, op string) {
+				t.Helper()
+				if code, out := r.pr(t, fmt.Sprintf(op, p.Number)); code != 200 {
 					t.Fatalf("%s: status %d: %s", op, code, out)
 				}
 			}
-			if !p.Closed {
-				t.Fatal("PR not closed")
+			edited, commented, readied, closed := draft(), draft(), draft(), draft()
+			do(edited, `{"op":"edit","number":%d,"body":"new body"}`)
+			do(commented, `{"op":"comment","number":%d,"body":"hi"}`)
+			do(readied, `{"op":"ready","number":%d}`)
+			do(closed, `{"op":"close","number":%d}`)
+			if edited.Body != "new body" || len(commented.Comment) != 1 || !readied.Ready || !closed.Closed {
+				t.Fatalf("effects: body %q, comments %v, ready %v, closed %v", edited.Body, commented.Comment, readied.Ready, closed.Closed)
 			}
 			for _, c := range f.writeCalls() {
 				if strings.Contains(c, "merge") {
 					t.Fatalf("called %s", c)
 				}
+			}
+		})
+	}
+}
+
+// A same-issue PR that is already ready for review still takes edit and
+// comment, but ready has nothing to do and close takes drafts only.
+func TestPRSameIssueNonDraftSibling(t *testing.T) {
+	t.Parallel()
+	for _, head := range []string{"agent/e5/che-1-aaa111", "agent/e6/che-1-ccc333"} {
+		t.Run(head, func(t *testing.T) {
+			r, f := closeRig(t)
+			open := func() *fakePR { return f.addPR(head, 42) }
+			edited, commented, readied, closed := open(), open(), open(), open()
+			for p, op := range map[*fakePR]string{
+				edited:    `{"op":"edit","number":%d,"body":"new body"}`,
+				commented: `{"op":"comment","number":%d,"body":"hi"}`,
+			} {
+				if code, out := r.pr(t, fmt.Sprintf(op, p.Number)); code != 200 {
+					t.Fatalf("%s: status %d: %s", op, code, out)
+				}
+			}
+			if edited.Body != "new body" || len(commented.Comment) != 1 {
+				t.Fatalf("effects: body %q, comments %v", edited.Body, commented.Comment)
+			}
+			before := len(f.writeCalls())
+			for p, op := range map[*fakePR]string{
+				readied: `{"op":"ready","number":%d}`,
+				closed:  `{"op":"close","number":%d}`,
+			} {
+				if code, out := r.pr(t, fmt.Sprintf(op, p.Number)); code != 403 {
+					t.Fatalf("%s: status %d (%s), want 403", op, code, out)
+				}
+			}
+			if readied.Ready || closed.Closed || len(f.writeCalls()) != before {
+				t.Fatal("a refused operation changed the PR")
 			}
 		})
 	}
