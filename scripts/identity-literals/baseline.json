@@ -6,7 +6,7 @@
     "person-name": 1
   },
   "apps/web/features/landing/site/home-page.tsx": {
-    "person-name": 2
+    "person-name": 1
   },
   "packages/views/agents/components/agents-intro.tsx": {
     "host-token": 1
@@ -111,12 +111,6 @@
     "person-name": 4
   },
   "server/pkg/agent/hermes_gateway_windows.go": {
-    "person-name": 1
-  },
-  "server/pkg/db/generated/step_watchdog.sql.go": {
-    "person-name": 1
-  },
-  "server/pkg/db/queries/step_watchdog.sql": {
     "person-name": 1
   }
 }

@@ -194,6 +194,7 @@ func TestRunTaskBackgroundRefusesIneligibleProvider(t *testing.T) {
 		t.Run(provider, func(t *testing.T) {
 			f := newBackgroundFixture(t)
 			f.d.cfg.Agents[provider] = f.d.cfg.Agents["claude"]
+			f.d.runtimeIndex["rt"] = Runtime{ID: "rt", Provider: provider}
 			_, err := f.d.runTask(context.Background(), backgroundTask(), provider, 0, logger)
 			if err == nil || !strings.Contains(err.Error(), "output_only") {
 				t.Fatalf("err = %v; want an output_only ineligibility error", err)

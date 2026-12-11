@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/runguard"
 	"github.com/multica-ai/multica/server/internal/service"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -29,16 +30,50 @@ const (
 	blockedEntryRefusalKey     = "blocked_entry_rearm_refusal"
 )
 
-// blockedRunSkipMode reads workspace settings.blocked_run_skip.mode. An unset
-// key is the default, warn. A setting that cannot be read or is not
-// off|warn|block is off, so a bad value never skips a run.
-func (h *Handler) blockedRunSkipMode(ctx context.Context, workspaceID pgtype.UUID) string {
-	workspace, err := h.Queries.GetWorkspace(ctx, workspaceID)
+// blockedRunSkipModeFor reads run_guards.stall or legacy
+// settings.blocked_run_skip.mode for a specific issue and agent. Configured
+// background routing tasks default to block unless the workspace explicitly
+// disabled the guard with off.
+func (h *Handler) blockedRunSkipModeFor(ctx context.Context, q *db.Queries, issue db.Issue, agentID pgtype.UUID) string {
+	workspace, err := q.GetWorkspace(ctx, issue.WorkspaceID)
 	if err != nil {
 		return "off"
 	}
+	mode := blockedRunSkipModeFromSettings(workspace.Settings)
+	if mode == "off" {
+		return "off"
+	}
+	if (!issue.AssigneeType.Valid || issue.AssigneeType.String == "agent") && agentID.Valid {
+		if isRouting, err := service.IsRoutingTask(ctx, q, issue, agentID); err == nil && isRouting {
+			return "block"
+		}
+	}
+	return mode
+}
+
+// linkBlockedEntryInTx records blocked_entry_link when the owner's live
+// condition wakeup matches metadata.blocked_on, so SweepBlockedEntryLinks
+// rearms the blocked-step run if the wakeup stops holding the continuation.
+func (h *Handler) linkBlockedEntryInTx(ctx context.Context, q *db.Queries, issue db.Issue, agentID pgtype.UUID) (db.IssueWakeup, map[string]string, bool, error) {
+	w, linked, err := h.onQueries(q).blockedEntryLink(ctx, issue, agentID)
+	if err != nil || !linked {
+		return db.IssueWakeup{}, nil, false, err
+	}
+	if _, err := setIssueMetadataValue(ctx, q, issue.WorkspaceID, issue.ID, blockedEntryLinkKey, uuidToString(w.ID)); err != nil {
+		return db.IssueWakeup{}, nil, false, err
+	}
+	details := map[string]string{"blocked_on": metadataString(issue.Metadata, blockedOnMetadataKey), "wakeup_id": uuidToString(w.ID)}
+	return w, details, true, nil
+}
+
+func blockedRunSkipModeFromSettings(rawSettings []byte) string {
+	if mode, ok, err := runguard.EffectiveStall(rawSettings, runguard.Block); err != nil {
+		return "off"
+	} else if ok {
+		return string(mode)
+	}
 	var settings map[string]json.RawMessage
-	if json.Unmarshal(workspace.Settings, &settings) != nil {
+	if json.Unmarshal(rawSettings, &settings) != nil {
 		return "off"
 	}
 	raw, set := settings["blocked_run_skip"]
@@ -122,20 +157,20 @@ func (h *Handler) blockedEntryLink(ctx context.Context, issue db.Issue, agentID 
 // its own dispatch (warn mode: one activity row naming the run that followed),
 // or nil. A read error means the run happens as today.
 func (h *Handler) blockedEntryOnDispatch(ctx context.Context, issue db.Issue, agentID pgtype.UUID, intentID pgtype.UUID) (skip bool, after func(started bool)) {
-	mode := h.blockedRunSkipMode(ctx, issue.WorkspaceID)
+	mode := h.blockedRunSkipModeFor(ctx, h.Queries, issue, agentID)
 	if mode == "off" {
 		return false, nil
 	}
-	w, linked, err := h.blockedEntryLink(ctx, issue, agentID)
-	if err != nil {
-		slog.Warn("blocked run skip: link read failed; the run starts", "err", err, "issue_id", uuidToString(issue.ID))
-		return false, nil
-	}
-	if !linked {
-		return false, nil
-	}
-	details := map[string]string{"blocked_on": metadataString(issue.Metadata, blockedOnMetadataKey), "wakeup_id": uuidToString(w.ID)}
 	if mode == "warn" {
+		w, linked, err := h.blockedEntryLink(ctx, issue, agentID)
+		if err != nil {
+			slog.Warn("blocked run skip: link read failed; the run starts", "err", err, "issue_id", uuidToString(issue.ID))
+			return false, nil
+		}
+		if !linked {
+			return false, nil
+		}
+		details := map[string]string{"blocked_on": metadataString(issue.Metadata, blockedOnMetadataKey), "wakeup_id": uuidToString(w.ID)}
 		return false, func(started bool) {
 			details["run_id"] = ""
 			if started {
@@ -146,8 +181,12 @@ func (h *Handler) blockedEntryOnDispatch(ctx context.Context, issue db.Issue, ag
 			h.recordReviewActivity(ctx, issue.ID, "system", "", activityBlockedEntryWould, details)
 		}
 	}
-	if _, err := setIssueMetadataValue(ctx, h.Queries, issue.WorkspaceID, issue.ID, blockedEntryLinkKey, uuidToString(w.ID)); err != nil {
+	_, details, linked, err := h.linkBlockedEntryInTx(ctx, h.Queries, issue, agentID)
+	if err != nil {
 		slog.Warn("blocked run skip: link not recorded; the run starts", "err", err, "issue_id", uuidToString(issue.ID))
+		return false, nil
+	}
+	if !linked {
 		return false, nil
 	}
 	h.recordReviewActivity(ctx, issue.ID, "system", "", activityBlockedEntryLinked, details)

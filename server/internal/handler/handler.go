@@ -142,7 +142,10 @@ type Config struct {
 	// CloudURL enables the SaaS-only multica-cloud connection when set. Empty
 	// keeps self-hosted deployments explicit: Cloud endpoints return 403 instead
 	// of attempting to dial a hard-coded private service.
-	CloudURL                 string
+	CloudURL string
+	// CloudServiceToken is the shared secret Cloud requires on every request
+	// from Multica. Every Cloud client sends it as a Bearer token.
+	CloudServiceToken        string
 	CloudTimeout             time.Duration
 	AttachmentDownloadMode   string
 	AttachmentDownloadURLTTL time.Duration
@@ -246,6 +249,10 @@ type RuntimeRecoveryNotifier interface {
 }
 
 type Handler struct {
+	// livePRProbe and livePRPass replace the GitHub read and the independent
+	// PASS check of the merge-ask guard (CHE-12075); nil uses the real ones.
+	livePRProbe func(context.Context, db.GithubPullRequest) (livePRState, error)
+	livePRPass  func(context.Context, db.Issue, db.GithubPullRequest, string) bool
 	// threadRelationsForTest replaces the thread relation read (CHE-6428).
 	threadRelationsForTest func(context.Context, threadRelationQuery) (threadRelationSet, error)
 	// invokeGuardForTest replaces the plugin guard call (CHE-10256).
@@ -255,6 +262,8 @@ type Handler struct {
 	// handoffDispatchHook is a test seam (CHE-5488): it is called at named points of
 	// dispatchHandoffIntent, and an error it returns fails the dispatch there.
 	handoffDispatchHook func(point string) error
+	// recoveryPRRefreshHook overrides bounded PR refresh in Stage 3 tests (CHE-11668).
+	recoveryPRRefreshHook func(ctx context.Context, pr db.ListEdgePullRequestsRow) error
 	// MergeReceiptBroker verifies the GitHub Actions OIDC token of the workflow
 	// that writes merge receipts (CHE-5594). Nil leaves the route off.
 	MergeReceiptBroker *cibroker.Broker
@@ -690,8 +699,9 @@ func New(queries *db.Queries, txStarter txStarter, hub *realtime.Hub, bus *event
 		WebhookAbsoluteIPRateLimiter: NewMemoryWebhookAbsoluteIPRateLimiter(DefaultWebhookAbsoluteIPRateLimit()),
 		InvitationRateLimiters:       NewMemoryInvitationRateLimiters(DefaultInvitationRateLimits()),
 		CloudClient: cloudclient.NewClient(cloudclient.Config{
-			BaseURL: cfg.CloudURL,
-			Timeout: cfg.CloudTimeout,
+			BaseURL:      cfg.CloudURL,
+			ServiceToken: cfg.CloudServiceToken,
+			Timeout:      cfg.CloudTimeout,
 		}),
 		LLM: llmClient,
 		cfg: cfg,
@@ -723,6 +733,7 @@ func New(queries *db.Queries, txStarter txStarter, hub *realtime.Hub, bus *event
 		return err
 	})
 	taskSvc.PRSnapshotsEnabled = h.PRRefresh.Enabled()
+	taskSvc.PRSnapshotRateLimitUntil = h.PRRefresh.RateLimitUntil
 	service.SetAdmissionSnapshotRefresh(func(pr db.GithubPullRequest) {
 		h.PRRefresh.Enqueue(pr.InstallationID, pr.RepoOwner, pr.RepoName, pr.PrNumber)
 	})

@@ -383,9 +383,10 @@ type DaemonSandboxState struct {
 
 // RuntimeInfo describes an available agent runtime on the daemon's machine.
 type RuntimeInfo struct {
-	Type    string `json:"type"`
-	Version string `json:"version"`
-	Status  string `json:"status"`
+	Type          string              `json:"type"`
+	Version       string              `json:"version"`
+	Status        string              `json:"status"`
+	DaemonSandbox *DaemonSandboxState `json:"daemon_sandbox,omitempty"`
 }
 
 // ChatMessagePayload is broadcast when a new chat message is created.
@@ -633,7 +634,7 @@ type ChatSessionUpdatedPayload struct {
 	// agent was skipped and the DM agent runs it instead; empty otherwise.
 	CompactAgentName      string `json:"compact_agent_name,omitempty"`
 	CompactFallbackReason string `json:"compact_fallback_reason,omitempty"`
-	UpdatedAt             string `json:"updated_at"`
+	UpdatedAt             string `json:"updated_at,omitempty"`
 }
 
 // DaemonHeartbeatRequestPayload is sent from daemon to server over WebSocket

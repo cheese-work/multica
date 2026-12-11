@@ -129,11 +129,21 @@ type Client struct {
 func NewClient(baseURL string) *Client {
 	return &Client{
 		baseURL:      baseURL,
-		client:       &http.Client{Timeout: 30 * time.Second, Transport: httptransport.CloneDefault()},
-		bundleClient: &http.Client{Transport: httptransport.CloneDefault()},
+		client:       &http.Client{Timeout: 30 * time.Second, Transport: newAPITransport()},
+		bundleClient: &http.Client{Transport: newAPITransport()},
 		platform:     "daemon",
 		os:           normalizeGOOS(runtime.GOOS),
 	}
+}
+
+// newAPITransport clones the default transport and adds any extra trust roots
+// from MULTICA_CA_BUNDLE / SSL_CERT_FILE (see httptransport.RootCAs).
+func newAPITransport() http.RoundTripper {
+	rt := httptransport.CloneDefault()
+	if t, ok := rt.(*http.Transport); ok {
+		httptransport.ApplyRootCAs(t)
+	}
+	return rt
 }
 
 // CloseIdleConnections drops pooled daemon HTTP connections. The
@@ -508,6 +518,10 @@ type TaskSupplement struct {
 	AuthorType string `json:"author_type"`
 	AuthorName string `json:"author_name"`
 	Content    string `json:"content"`
+	// Attachments bound to the steered comment or message. Older servers
+	// omit the field; the references inlined into the content stay the only
+	// attachment signal then.
+	Attachments []TaskSupplementAttachment `json:"attachments,omitempty"`
 }
 
 // TaskPREvent is a typed PR-event notice for a live run: structured fields
@@ -1401,11 +1415,14 @@ func (c *Client) Deregister(ctx context.Context, runtimeIDs []string, reasons ma
 
 // RegisterResponse holds the server's response to a daemon registration.
 type RegisterResponse struct {
-	Runtimes     []Runtime       `json:"runtimes"`
-	Repos        []RepoData      `json:"repos"`
-	ReposVersion string          `json:"repos_version"`
-	Settings     json.RawMessage `json:"settings,omitempty"`
-	CACerts      string          `json:"ca_certs,omitempty"`
+	Runtimes             []Runtime       `json:"runtimes"`
+	Repos                []RepoData      `json:"repos"`
+	ReposVersion         string          `json:"repos_version"`
+	Settings             json.RawMessage `json:"settings,omitempty"`
+	CACerts              string          `json:"ca_certs,omitempty"`
+	ScopedSandboxAck     bool            `json:"scoped_sandbox_ack,omitempty"`
+	DaemonToken          string          `json:"daemon_token,omitempty"`
+	DaemonTokenExpiresAt *time.Time      `json:"daemon_token_expires_at,omitempty"`
 }
 
 func (c *Client) Register(ctx context.Context, req map[string]any) (*RegisterResponse, error) {

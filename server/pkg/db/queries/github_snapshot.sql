@@ -240,15 +240,14 @@ LIMIT sqlc.arg('max_rows');
 -- Sweeping watched PRs on a shorter TTL keeps --until-pr checks responsive
 -- without relying on a manual page visit. Rotates an address cursor like the
 -- other sweeps.
-WITH watched_issue_prs AS (
+WITH watched_prs AS (
     SELECT ipr.pull_request_id AS pr_id
     FROM issue_wakeup AS w
     JOIN issue_pull_request AS ipr ON ipr.issue_id = w.issue_id
     WHERE w.enabled
       AND w.condition->>'type' = 'pull_request'
       AND w.condition->>'event' = 'checks_finished'
-),
-watched_chat_prs AS (
+    UNION
     SELECT pr.id AS pr_id
     FROM chat_wakeup AS cw
     JOIN github_pull_request AS pr
@@ -265,16 +264,13 @@ watched_chat_prs AS (
 ),
 candidates AS (
     SELECT pr.installation_id, pr.repo_owner, pr.repo_name, pr.pr_number
-    FROM github_pull_request AS pr
+    FROM watched_prs AS wp
+    JOIN github_pull_request AS pr ON pr.id = wp.pr_id
     WHERE pr.state IN ('open', 'draft')
       AND (
           pr.snapshot_fetched_at IS NULL
           OR (pr.head_sha <> '' AND pr.snapshot_head_sha <> pr.head_sha)
           OR pr.snapshot_fetched_at < sqlc.arg('older_than')
-      )
-      AND (
-          pr.id IN (SELECT pr_id FROM watched_issue_prs)
-          OR pr.id IN (SELECT pr_id FROM watched_chat_prs)
       )
       AND EXISTS (
           SELECT 1
@@ -297,6 +293,48 @@ ORDER BY (
 ) DESC,
 installation_id, repo_owner, repo_name, pr_number
 LIMIT sqlc.arg('max_rows');
+
+-- name: ListChecksWatchedGitHubPRNumbers :many
+-- Returns the subset of pr_numbers in one repository that are currently watched
+-- by an enabled "checks finished" wakeup (issue or chat), so CI completion
+-- webhooks can prioritize and refresh them even while installation background
+-- sweeps are rate-limit paused.
+WITH watched_prs AS (
+    SELECT ipr.pull_request_id AS pr_id
+    FROM issue_wakeup AS w
+    JOIN issue_pull_request AS ipr ON ipr.issue_id = w.issue_id
+    WHERE w.enabled
+      AND w.condition->>'type' = 'pull_request'
+      AND w.condition->>'event' = 'checks_finished'
+    UNION
+    SELECT pr.id AS pr_id
+    FROM chat_wakeup AS cw
+    JOIN github_pull_request AS pr
+      ON pr.workspace_id = cw.workspace_id
+     AND lower(pr.repo_owner) = lower(split_part(cw.condition->>'repo', '/', 1))
+     AND lower(pr.repo_name) = lower(split_part(cw.condition->>'repo', '/', 2))
+     AND pr.pr_number = CASE
+         WHEN COALESCE(cw.condition->>'number', '') ~ '^[0-9]{1,9}$' THEN (cw.condition->>'number')::INTEGER
+     END
+    WHERE cw.status = 'active'
+      AND cw.kind = 'condition'
+      AND cw.condition->>'type' = 'pull_request'
+      AND cw.condition->>'event' = 'checks_finished'
+)
+SELECT DISTINCT pr.pr_number
+FROM github_pull_request AS pr
+JOIN watched_prs AS wp ON wp.pr_id = pr.id
+WHERE pr.installation_id = $1
+  AND pr.repo_owner = $2
+  AND pr.repo_name = $3
+  AND pr.pr_number = ANY(sqlc.arg('pr_numbers')::INTEGER[])
+  AND pr.state <> 'closed'
+  AND EXISTS (
+      SELECT 1
+      FROM workspace w
+      WHERE w.id = pr.workspace_id
+        AND (w.settings ->> 'github_enabled') IS DISTINCT FROM 'false'
+  );
 
 -- name: GetGitHubPRForRefresh :one
 -- Looks up one mirrored PR by case-insensitive owner/repo and number so a

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -62,7 +63,13 @@ type TaskService struct {
 	PollStats *ClaimPollStats
 	Analytics analytics.Client
 	Metrics   *obsmetrics.BusinessMetrics
-	Wakeup    TaskWakeupNotifier
+	// LoadSmoothing tracks the per-lab trailing 60m token window and calibrated
+	// band decisions independently of Metrics so deployments with METRICS_ADDR=""
+	// still evaluate and persist durable rollups. Zero-value safe via loadSmoothingTracker().
+	LoadSmoothing          *obsmetrics.LoadSmoothingTracker
+	defaultLoadSmoothing   obsmetrics.LoadSmoothingTracker
+	loadSmoothingAfterFunc func(time.Duration, func()) *time.Timer
+	Wakeup                 TaskWakeupNotifier
 	// RecoveryClaims is the one claim store every automatic retry writer
 	// claims through before it dispatches (CHE-1126 Layer 2, CHE-4568). Nil
 	// leaves the writers unclaimed, as in isolated test services.
@@ -81,6 +88,9 @@ type TaskService struct {
 	ReadSelector *dbreader.Selector
 	// PRSnapshotsEnabled reports whether the server can refresh GitHub check snapshots.
 	PRSnapshotsEnabled bool
+	// PRSnapshotRateLimitUntil reports whether GitHub snapshot refreshes for
+	// installationID are currently paused until a deadline.
+	PRSnapshotRateLimitUntil func(installationID int64) (time.Time, bool)
 	// MergeFacts is the facts source every wakeup service built on this task
 	// service reads when it judges a merge_eligibility candidate, so the claim
 	// and start checks in the daemon handler see what the scheduler saw.
@@ -425,7 +435,7 @@ func NewTaskService(q *db.Queries, tx TxStarter, hub *realtime.Hub, bus *events.
 	if len(wakeups) > 0 {
 		wakeup = wakeups[0]
 	}
-	svc := &TaskService{Queries: q, TxStarter: tx, Hub: hub, Bus: bus, Wakeup: wakeup, PollStats: NewClaimPollStats()}
+	svc := &TaskService{Queries: q, TxStarter: tx, Hub: hub, Bus: bus, Wakeup: wakeup, PollStats: NewClaimPollStats(), LoadSmoothing: obsmetrics.NewLoadSmoothingTracker()}
 	// CHE-5594: without a facts source every merge_eligibility rule stays pending.
 	if tx != nil {
 		svc.MergeFacts = &StoredMergeFacts{Tx: tx, Queries: q}
@@ -1010,6 +1020,16 @@ func effectiveTaskSquadID(task db.AgentTaskQueue) pgtype.UUID {
 // run on the issue, and every issue those runs create, would count as the
 // squad's (MUL-10072).
 //
+// Once a squad-created sub-issue is individually assigned to an agent
+// (assignee_type='agent'), direct non-squad triggers (human comments, direct
+// @mentions, manual assigns) run as that standalone agent rather than
+// inheriting the creation squad from origin_id (MUL-10743). Likewise, a
+// delegation whose source task is itself standalone never falls back to the
+// issue's creation squad. Initial agent-created auto-starts still carry
+// delegatedFromTaskID=origin_id (from ClassifyDirect) and inherit from the
+// origin task directly; explicit @squad mentions and squad delegation chains
+// continue to inherit via explicitSquadID / delegatedFromTaskID.
+//
 // Callers write the result to usage_squad_id — NEVER to squad_id — so existing
 // leader/worker routing semantics keyed off squad_id (workflow step ownership,
 // self-trigger suppression, conversation root ownership) remain untouched.
@@ -1026,6 +1046,10 @@ func (s *TaskService) resolveInheritedSquadID(ctx context.Context, issue db.Issu
 				return sid
 			}
 		}
+		return pgtype.UUID{}
+	}
+	if issue.AssigneeType.Valid && issue.AssigneeType.String == "agent" {
+		return pgtype.UUID{}
 	}
 	return resolveIssueOriginSquadID(ctx, s.Queries, issue, agentID)
 }
@@ -1036,6 +1060,9 @@ func resolveIssueOriginSquadID(ctx context.Context, q *db.Queries, issue db.Issu
 		issue.OriginID.Valid {
 		if originTask, err := q.GetAgentTask(ctx, issue.OriginID); err == nil {
 			if sid := effectiveTaskSquadID(originTask); sid.Valid && agentInSquad(ctx, q, sid, agentID) {
+				if issue.AssigneeType.Valid && issue.AssigneeType.String == "squad" && issue.AssigneeID != sid {
+					return pgtype.UUID{}
+				}
 				return sid
 			}
 		}
@@ -1150,12 +1177,20 @@ func (s *TaskService) CaptureTaskUsage(ctx context.Context, task db.AgentTaskQue
 }
 
 func (s *TaskService) CaptureTaskUsageWithCacheWrite1h(ctx context.Context, task db.AgentTaskQueue, provider, model string, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens int64, cacheWrite1hTokens *int64, costUSDTicks int64) {
-	if s.Metrics == nil {
-		return
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	source, runtimeMode, _ := s.taskMetricsContext(ctx, task)
-	s.Metrics.RecordLLMUsageWithCacheWrite1h(source, runtimeMode, provider, model, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cacheWrite1hTokens, costUSDTicks)
-	s.Metrics.RecordLoadSmoothingUsage(provider, time.Now(), inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
+	now := time.Now()
+	total, nonCache := s.loadSmoothingTracker().Add(provider, now, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
+	lab := obsmetrics.LoadSmoothingLab(provider)
+	if s.Metrics != nil {
+		source, runtimeMode, _ := s.taskMetricsContext(ctx, task)
+		s.Metrics.RecordLLMUsageWithCacheWrite1h(source, runtimeMode, provider, model, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cacheWrite1hTokens, costUSDTicks)
+		s.Metrics.ObserveLoadSmoothingTokens(lab, total, nonCache)
+	}
+	if s.Queries != nil {
+		s.recordLoadSmoothingUsageRollup(ctx, task, lab, now, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, total, nonCache)
+	}
 }
 
 func (s *TaskService) CaptureQueuedExpiredTasks(ctx context.Context, tasks []db.AgentTaskQueue) {
@@ -1346,11 +1381,14 @@ func taskQueueWaitSeconds(task db.AgentTaskQueue) float64 {
 }
 
 // taskClaimableWaitSeconds excludes an intentional deferred delay when fire_at
-// is still available on the claimed row. Immediate tasks start at creation.
+// or eligible_at is still available on the claimed row. Immediate tasks start at creation.
 func taskClaimableWaitSeconds(task db.AgentTaskQueue) float64 {
 	claimableAt := task.CreatedAt
 	if task.FireAt.Valid && (!claimableAt.Valid || task.FireAt.Time.After(claimableAt.Time)) {
 		claimableAt = task.FireAt
+	}
+	if task.EligibleAt.Valid && (!claimableAt.Valid || task.EligibleAt.Time.After(claimableAt.Time)) {
+		claimableAt = task.EligibleAt
 	}
 	return durationSeconds(claimableAt, task.DispatchedAt)
 }
@@ -1869,6 +1907,13 @@ func (s *TaskService) prepareIssueTaskWithQueriesAndOverlay(ctx context.Context,
 	if !issue.AssigneeID.Valid {
 		slog.Error("task enqueue failed", "issue_id", util.UUIDToString(issue.ID), "error", "issue has no assignee")
 		return db.CreateAgentTaskParams{}, attribution.Result{}, fmt.Errorf("issue has no assignee")
+	}
+	if !forceFreshSession && (!issue.AssigneeType.Valid || issue.AssigneeType.String == "agent") {
+		isRouting, err := IsRoutingTask(ctx, queries, issue, issue.AssigneeID)
+		if err != nil {
+			return db.CreateAgentTaskParams{}, attribution.Result{}, fmt.Errorf("check routing task: %w", err)
+		}
+		forceFreshSession = isRouting
 	}
 	var triggerKind pgtype.Text
 	handoffComment := statusHandoffFor(ctx, triggerCommentID)
@@ -3481,11 +3526,16 @@ func (s *TaskService) SendDirectChatMessageTx(
 		}
 		out.Queued = queued
 
-		// Only plain human messages use the text-only supplement transport.
-		// Locking the turn serializes the binding with every terminal transition.
+		// Plain human messages use the text-only supplement transport, minus
+		// a member's explicit skill selection: the injection cannot invoke a
+		// skill, so that message needs its own turn. Attachments ride fine —
+		// the composer inlines each one's `/api/attachments/<id>/download`
+		// markdown into the content, so a steered turn reads the references
+		// like any channel-ingested message. Locking the turn serializes the
+		// binding with every terminal transition.
 		var task db.AgentTaskQueue
 		isCompact := IsCompactCommand(content)
-		if plan.Options.Steer && !isCompact && uploaderType == "member" && len(attachmentIDs) == 0 && !strings.Contains(content, "](slash://skill/") {
+		if plan.Options.Steer && !isCompact && uploaderType == "member" && !strings.Contains(content, "](slash://skill/") {
 			task, err = qtx.LockRunningChatTaskForSupplement(ctx, session.ID)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("find running chat turn: %w", err)
@@ -4989,6 +5039,11 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 	var claimed *db.AgentTaskQueue
 	var reclaimCheckAfter time.Time
 	var decisionDetail claimDecisionDetail
+	var deferredTasks []db.AgentTaskQueue
+	var deferredWorkspaceID pgtype.UUID
+	var deferredLab string
+	var deferredDelay time.Duration
+	var deferredTotal, deferredNonCache int64
 	defer func() {
 		s.maybeLogClaimSlow(agentID, outcome, start, getAgentMs, countRunningMs, claimAgentMs, reanchorMs, updateStatusMs, dispatchMs)
 		s.recordClaimDecision(agentID, runtimeID, outcome, scope, decisionDetail)
@@ -5063,17 +5118,12 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 			return nil
 		}
 
-		coolingDown, err := qtx.HasRecentProviderServerFailure(ctx, db.HasRecentProviderServerFailureParams{
-			AgentID: agentID,
-			FailedSince: pgtype.Timestamptz{
-				Time: time.Now().Add(-gatewayFailureCooldown), Valid: true,
-			},
-		})
+		recentOutcomes, err := qtx.ListRecentAgentTaskOutcomes(ctx, agentID)
 		if err != nil {
 			outcome = "error_gateway_cooldown_check"
 			return fmt.Errorf("check gateway failure cooldown: %w", err)
 		}
-		if coolingDown {
+		if isAgentGatewayCooldownActive(recentOutcomes, time.Now()) {
 			outcome = "gateway_failure_cooldown"
 			slog.Debug("task claim skipped: gateway failure cooldown", "agent_id", util.UUIDToString(agentID))
 			return nil
@@ -5152,7 +5202,48 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 			claimParams.UptoCreatedAt = b.createdAt
 			claimParams.UptoID = b.id
 		}
-		task, err := qtx.ClaimAgentTask(ctx, claimParams)
+
+		var task db.AgentTaskQueue
+		ceilingEnforced := false
+		if minPriority < priorityToInt("urgent") && !scope.chatOnly {
+			provider := agentProviderForLoadSmoothing(agent)
+			if above, delay, total, nonCache := s.loadSmoothingTracker().CeilingDeferral(provider, t0); above {
+				ws, werr := qtx.GetWorkspace(ctx, agent.WorkspaceID)
+				if werr != nil {
+					outcome = "error_claim"
+					return fmt.Errorf("load workspace for ceiling check: %w", werr)
+				}
+				if loadSmoothingCeilingEnabled(ws.Settings) {
+					ceilingEnforced = true
+					protectedParams := claimParams
+					protectedParams.ProtectedOnly = true
+					task, err = qtx.ClaimAgentTask(ctx, protectedParams)
+					if errors.Is(err, pgx.ErrNoRows) {
+						deferred, derr := qtx.DeferAgentCeilingTasks(ctx, db.DeferAgentCeilingTasksParams{
+							AgentID:    agentID,
+							RuntimeID:  claimRuntimeID,
+							EligibleAt: pgtype.Timestamptz{Time: t0.Add(delay), Valid: true},
+						})
+						if derr != nil {
+							outcome = "error_claim"
+							return fmt.Errorf("defer ceiling tasks: %w", derr)
+						}
+						if len(deferred) > 0 {
+							deferredTasks = deferred
+							deferredWorkspaceID = agent.WorkspaceID
+							deferredLab = obsmetrics.LoadSmoothingLab(provider)
+							deferredDelay = delay
+							deferredTotal = total
+							deferredNonCache = nonCache
+						}
+						task, err = qtx.ClaimAgentTask(ctx, claimParams)
+					}
+				}
+			}
+		}
+		if !ceilingEnforced {
+			task, err = qtx.ClaimAgentTask(ctx, claimParams)
+		}
 		claimAgentMs = time.Since(t0).Milliseconds()
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -5230,6 +5321,7 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 		}
 
 		claimedTask := task
+		decisionDetail.workspaceID = agent.WorkspaceID
 		decisionDetail.shadowProvider = agent.Name
 		if provider, ok := ResolveModelProvider(agent.Model.String); ok {
 			decisionDetail.shadowProvider = provider
@@ -5250,7 +5342,22 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 		}
 		return nil, outcome, err
 	}
+	if len(deferredTasks) > 0 {
+		now := time.Now()
+		for _, dt := range deferredTasks {
+			s.scheduleCeilingWakeup(dt, deferredDelay)
+			if s.Metrics != nil {
+				s.Metrics.ObserveLoadSmoothingDecision(deferredLab, "deferred", "deferrable", deferredTotal, deferredNonCache)
+			}
+			if s.Queries != nil && deferredWorkspaceID.Valid {
+				s.recordLoadSmoothingDecisionRollup(deferredWorkspaceID, deferredLab, "deferred", now, deferredTotal, deferredNonCache)
+			}
+		}
+	}
 	if claimed == nil {
+		if len(deferredTasks) > 0 {
+			outcome = claimOutcomeCeilingDeferred
+		}
 		return nil, outcome, nil
 	}
 	s.trackTaskForReclaim(*claimed, reclaimCheckAfter)
@@ -5444,7 +5551,7 @@ func (s *TaskService) ClaimTaskForRuntime(ctx context.Context, runtimeID pgtype.
 			// The runtime is full: every later attempt would fail the same way.
 			break
 		}
-		if claimOutcome != claimOutcomeNoTasks {
+		if claimOutcome != claimOutcomeNoTasks && claimOutcome != claimOutcomeCeilingDeferred {
 			skippedAgents[agentKey] = struct{}{}
 		}
 	}
@@ -6120,7 +6227,7 @@ func (s *TaskService) ClaimTasksForRuntimesWithNonDMLimitAndRecovery(ctx context
 		if claimOutcome == claimOutcomeRuntimeNoCapacity {
 			fullRuntimes[runtimeKey] = struct{}{}
 		}
-		if claimOutcome != claimOutcomeNoTasks {
+		if claimOutcome != claimOutcomeNoTasks && claimOutcome != claimOutcomeCeilingDeferred {
 			skippedAgents[agentKey] = struct{}{}
 		}
 		if task == nil {
@@ -6568,6 +6675,12 @@ func (s *TaskService) CompleteTaskWithTransition(ctx context.Context, taskID pgt
 // context window, as the daemon measured them. nil means unknown.
 type RunContext struct{ Tokens, Window int64 }
 
+// FailureReasonSupersededByCompletedStep marks a queued or deferred duplicate
+// task cancelled atomically when an in-flight run for the same (issue, agent)
+// completes after the issue's status has transitioned past that task's step
+// (CHE-11873).
+const FailureReasonSupersededByCompletedStep = "superseded_by_completed_step"
+
 // CompleteTaskWithRunContext is CompleteTaskWithTransition that also records
 // the run's context size in the same terminal transaction. A context that
 // cannot be trusted (nil, negative tokens, non-positive window) is stored as
@@ -6588,6 +6701,7 @@ func (s *TaskService) CompleteTaskWithRunContext(ctx context.Context, taskID pgt
 	// transaction as the reply and announced only after the commit.
 	var dmNotified *dmnotify.Notified
 	var queuedChat []db.AgentTaskQueue
+	var superseded []db.AgentTaskQueue
 	if err := s.runInTx(ctx, func(qtx *db.Queries) error {
 		if err := lockChatSessionForTaskWrite(ctx, qtx, taskID); err != nil {
 			return err
@@ -6616,9 +6730,28 @@ func (s *TaskService) CompleteTaskWithRunContext(ctx context.Context, taskID pgt
 			return err
 		}
 
+		// CHE-11873: atomically cancel queued/deferred duplicate runs for the
+		// same (issue, agent) that were enqueued for a superseded step/status
+		// before settling terminal obligations.
+		if t.IssueID.Valid && t.AgentID.Valid {
+			superseded, err = qtx.CancelSupersededStepTasksOnCompletion(ctx, db.CancelSupersededStepTasksOnCompletionParams{
+				ErrorMessage:    pgtype.Text{String: "superseded by completed step", Valid: true},
+				FailureReason:   pgtype.Text{String: FailureReasonSupersededByCompletedStep, Valid: true},
+				IssueID:         t.IssueID,
+				AgentID:         t.AgentID,
+				CompletedTaskID: t.ID,
+			})
+			if err != nil {
+				return fmt.Errorf("cancel superseded step tasks: %w", err)
+			}
+		}
+
 		// Atomic with the status flip: a crash between the two would leave a
 		// finished obligation looking pending forever.
-		queuedChat, err = settleTerminalTaskState(ctx, qtx, t)
+		settledTasks := make([]db.AgentTaskQueue, 0, 1+len(superseded))
+		settledTasks = append(settledTasks, t)
+		settledTasks = append(settledTasks, superseded...)
+		queuedChat, err = settleTerminalTaskState(ctx, qtx, settledTasks...)
 		if err != nil {
 			return err
 		}
@@ -6718,6 +6851,20 @@ func (s *TaskService) CompleteTaskWithRunContext(ctx context.Context, taskID pgt
 	s.publishRequeuedChatTasks(ctx, queuedChat)
 	slog.Info("task completed", "task_id", util.UUIDToString(task.ID), "issue_id", util.UUIDToString(task.IssueID))
 	s.captureTaskCompleted(ctx, task)
+	for _, cancelled := range superseded {
+		slog.Info("task cancelled: superseded by completed step",
+			"task_id", util.UUIDToString(cancelled.ID),
+			"completed_task_id", util.UUIDToString(task.ID),
+			"issue_id", util.UUIDToString(cancelled.IssueID),
+			"agent_id", util.UUIDToString(cancelled.AgentID),
+			"workflow_step", cancelled.WorkflowStep.String,
+			"failure_reason", FailureReasonSupersededByCompletedStep,
+		)
+		s.captureTaskCancelled(ctx, cancelled)
+		s.broadcastTaskEvent(ctx, protocol.EventTaskCancelled, cancelled, map[string]any{
+			"failure_reason": FailureReasonSupersededByCompletedStep,
+		})
+	}
 
 	// Invariant: every completed issue task must have at least one agent
 	// comment on the issue, so the user always sees something when a run
@@ -6944,8 +7091,15 @@ func (s *TaskService) writeChatCompletionOutcome(ctx context.Context, qtx *db.Qu
 	if err != nil {
 		return nil, err
 	}
-	if _, err := writeChatInterimMessages(ctx, qtx, task, replySessionID, body, true); err != nil {
-		return nil, err
+	if isEmpty {
+		if _, err := writeChatInterimMessages(ctx, qtx, task, replySessionID, body, true); err != nil {
+			return nil, err
+		}
+	} else {
+		body, err = reconcileChatInterimOnCompletion(ctx, qtx, task, replySessionID, body)
+		if err != nil {
+			return nil, err
+		}
 	}
 	params := db.CreateChatMessageParams{
 		ID:            dbid.NewV7(),
@@ -7069,6 +7223,65 @@ type chatInterimMessage struct {
 // dropped. With no match (an empty finalBody, or an Output that differs from the
 // streamed text) every block is written; the cost is a repeat only when the
 // Output restates a block in different words.
+func matchSingleChatBlock(blocks []chatInterimBlock, finalBody string) int {
+	finalBody = strings.TrimSpace(finalBody)
+	if finalBody == "" {
+		return -1
+	}
+	for i := len(blocks) - 1; i >= 0; i-- {
+		if strings.HasSuffix(chatInterimBody(blocks[i].text), finalBody) {
+			return i
+		}
+	}
+	return -1
+}
+
+// matchConcatenatedChatBlocks finds the latest contiguous slice blocks[start..end]
+// (start < end, with at least two non-empty blocks) whose chatInterimBody texts
+// concatenate, separated by optional whitespace, to finalBody. Providers such
+// as AGY emit the whole turn's assistant blocks joined by "\n\n" in
+// result.response rather than only the final block.
+func matchConcatenatedChatBlocks(blocks []chatInterimBlock, finalBody string) (start, end int, ok bool) {
+	target := strings.TrimSpace(finalBody)
+	if target == "" || len(blocks) < 2 {
+		return 0, 0, false
+	}
+	for e := len(blocks) - 1; e >= 1; e-- {
+		if chatInterimBody(blocks[e].text) == "" {
+			continue
+		}
+		for s := e - 1; s >= 0; s-- {
+			if chatInterimBody(blocks[s].text) == "" {
+				continue
+			}
+			if blocksConcatEqual(blocks[s:e+1], target) {
+				return s, e, true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+func blocksConcatEqual(blocks []chatInterimBlock, target string) bool {
+	rest := target
+	nonEmpty := 0
+	for _, b := range blocks {
+		part := chatInterimBody(b.text)
+		if part == "" {
+			continue
+		}
+		nonEmpty++
+		if nonEmpty > 1 {
+			rest = strings.TrimLeftFunc(rest, unicode.IsSpace)
+		}
+		if !strings.HasPrefix(rest, part) {
+			return false
+		}
+		rest = rest[len(part):]
+	}
+	return nonEmpty >= 2 && strings.TrimSpace(rest) == ""
+}
+
 func selectChatInterimMessages(blocks []chatInterimBlock, finalBody string, completing bool) []chatInterimMessage {
 	finalBody = strings.TrimSpace(finalBody)
 	var out []chatInterimMessage
@@ -7078,13 +7291,8 @@ func selectChatInterimMessages(blocks []chatInterimBlock, finalBody string, comp
 		}
 	}
 	final := -1
-	if completing && finalBody != "" {
-		for i := len(blocks) - 1; i >= 0; i-- {
-			if strings.HasSuffix(chatInterimBody(blocks[i].text), finalBody) {
-				final = i
-				break
-			}
-		}
+	if completing {
+		final = matchSingleChatBlock(blocks, finalBody)
 	}
 	for i, b := range blocks {
 		switch {
@@ -7114,6 +7322,113 @@ func chatInterimMessageID(taskID pgtype.UUID, seq int32) pgtype.UUID {
 	return pgtype.UUID{Bytes: id, Valid: true}
 }
 
+func writeSelectedChatInterimMessages(ctx context.Context, qtx *db.Queries, sessionID, taskID pgtype.UUID, msgs []chatInterimMessage) ([]db.ChatMessage, error) {
+	var created []db.ChatMessage
+	for _, m := range msgs {
+		id := chatInterimMessageID(taskID, m.seq)
+		if _, err := qtx.GetChatMessage(ctx, id); err == nil {
+			continue
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("check interim chat message: %w", err)
+		}
+		row, err := createAssistantChatMessage(ctx, qtx, db.CreateChatMessageParams{
+			ID:            id,
+			ChatSessionID: sessionID,
+			Role:          "assistant",
+			Content:       redact.Prose(m.body),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("create interim chat message: %w", err)
+		}
+		created = append(created, row)
+	}
+	return created, nil
+}
+
+// reconcileChatInterimOnCompletion reconciles streamed interim blocks against
+// a non-empty completion output so neither live interim rows nor the final
+// completion row duplicate assistant text (CHE-4704, CHE-11952).
+func reconcileChatInterimOnCompletion(ctx context.Context, qtx *db.Queries, task db.AgentTaskQueue, sessionID pgtype.UUID, rawBody string) (string, error) {
+	if !task.ChatInputTaskID.Valid {
+		return rawBody, nil
+	}
+	if channelIngested, err := qtx.TaskHasChannelIngestedMessages(ctx, task.ChatInputTaskID); err != nil {
+		return "", fmt.Errorf("check interim chat channel provenance: %w", err)
+	} else if channelIngested {
+		return rawBody, nil
+	}
+	steps, err := qtx.ListTaskTextSteps(ctx, task.ID)
+	if err != nil {
+		return "", fmt.Errorf("list chat task steps: %w", err)
+	}
+	blocks := chatInterimBlocks(steps)
+	finalBody := strings.TrimSpace(redact.Prose(rawBody))
+
+	if finalIdx := matchSingleChatBlock(blocks, finalBody); finalIdx >= 0 {
+		if _, err := writeSelectedChatInterimMessages(ctx, qtx, sessionID, task.ID, selectChatInterimMessages(blocks, finalBody, true)); err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(strings.TrimSuffix(chatInterimBody(blocks[finalIdx].text), finalBody)) == "" {
+			if err := qtx.DeleteInterimChatMessage(ctx, db.DeleteInterimChatMessageParams{
+				ID:            chatInterimMessageID(task.ID, blocks[finalIdx].seq),
+				ChatSessionID: sessionID,
+			}); err != nil {
+				return "", fmt.Errorf("delete superseded interim chat message: %w", err)
+			}
+		}
+		return rawBody, nil
+	}
+
+	if start, end, ok := matchConcatenatedChatBlocks(blocks, finalBody); ok {
+		if _, err := writeSelectedChatInterimMessages(ctx, qtx, sessionID, task.ID, selectChatInterimMessages(blocks[:start], "", true)); err != nil {
+			return "", err
+		}
+		adjusted := finalBody
+		firstUnpersisted := start
+		for k := start; k < end; k++ {
+			part := chatInterimBody(blocks[k].text)
+			if part == "" {
+				if firstUnpersisted == k {
+					firstUnpersisted = k + 1
+				}
+				continue
+			}
+			id := chatInterimMessageID(task.ID, blocks[k].seq)
+			if _, err := qtx.GetChatMessage(ctx, id); err == nil {
+				trimmed := strings.TrimLeftFunc(adjusted, unicode.IsSpace)
+				if strings.HasPrefix(trimmed, part) {
+					adjusted = strings.TrimLeftFunc(trimmed[len(part):], unicode.IsSpace)
+					firstUnpersisted = k + 1
+					continue
+				}
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return "", fmt.Errorf("check interim chat message: %w", err)
+			}
+			break
+		}
+		for k := firstUnpersisted; k <= end; k++ {
+			if chatInterimBody(blocks[k].text) == "" {
+				continue
+			}
+			if err := qtx.DeleteInterimChatMessage(ctx, db.DeleteInterimChatMessageParams{
+				ID:            chatInterimMessageID(task.ID, blocks[k].seq),
+				ChatSessionID: sessionID,
+			}); err != nil {
+				return "", fmt.Errorf("delete superseded interim chat message: %w", err)
+			}
+		}
+		if _, err := writeSelectedChatInterimMessages(ctx, qtx, sessionID, task.ID, selectChatInterimMessages(blocks[end+1:], "", true)); err != nil {
+			return "", err
+		}
+		return adjusted, nil
+	}
+
+	if _, err := writeSelectedChatInterimMessages(ctx, qtx, sessionID, task.ID, selectChatInterimMessages(blocks, finalBody, true)); err != nil {
+		return "", err
+	}
+	return rawBody, nil
+}
+
 // writeChatInterimMessages writes the agent's earlier messages of a direct-chat
 // turn as ordinary assistant rows (CHE-4704). Only the final Output became a
 // chat_message, so status lines and multi-part replies stayed in task_message,
@@ -7135,26 +7450,7 @@ func writeChatInterimMessages(ctx context.Context, qtx *db.Queries, task db.Agen
 	if err != nil {
 		return nil, fmt.Errorf("list chat task steps: %w", err)
 	}
-	var created []db.ChatMessage
-	for _, m := range selectChatInterimMessages(chatInterimBlocks(steps), finalBody, completing) {
-		id := chatInterimMessageID(task.ID, m.seq)
-		if _, err := qtx.GetChatMessage(ctx, id); err == nil {
-			continue
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("check interim chat message: %w", err)
-		}
-		row, err := createAssistantChatMessage(ctx, qtx, db.CreateChatMessageParams{
-			ID:            id,
-			ChatSessionID: sessionID,
-			Role:          "assistant",
-			Content:       redact.Prose(m.body),
-		})
-		if err != nil {
-			return nil, fmt.Errorf("create interim chat message: %w", err)
-		}
-		created = append(created, row)
-	}
-	return created, nil
+	return writeSelectedChatInterimMessages(ctx, qtx, sessionID, task.ID, selectChatInterimMessages(chatInterimBlocks(steps), finalBody, completing))
 }
 
 // PublishChatInterimMessages shows the agent's finished messages in the DM
@@ -7985,16 +8281,70 @@ var retryableReasons = map[string]bool{
 // final attempt instead of firing back-to-back. Every other retryable reason
 // keeps the task's generic max_attempts ceiling and retries immediately.
 const (
-	// gatewayFailureCooldown holds every new claim of an agent after a provider 5xx
-	// or 429 failure, so queued work does not burn a run into the same saturated route.
-	gatewayFailureCooldown        = 10 * time.Minute
 	runtimeOfflineRetryDeferral   = time.Second
 	providerNetworkMaxAttempts    = 3
 	providerNetworkFinalRetryWait = 5 * time.Second
 	// providerCapacityRetryWait defers the one retry of a 429 / concurrency-limit
-	// failure so it does not fire back into the saturated provider.
+	// failure and holds new claims so they do not fire back into the saturated provider.
 	providerCapacityRetryWait = 10 * time.Minute
 )
+
+// gatewayFailureCooldowns backs off consecutive gateway 5xx failures
+// (agent_error.provider_server_error): 1st -> 15s, 2nd -> 60s, 3rd+ -> 5m cap.
+// A completed run resets the streak to 0. 429 capacity/rate-limit holds keep
+// providerCapacityRetryWait (10m) separately so saturated providers are not hammered.
+var gatewayFailureCooldowns = [...]time.Duration{
+	15 * time.Second,
+	60 * time.Second,
+	5 * time.Minute,
+}
+
+func gatewayCooldownForStreak(consecutive5xx int) time.Duration {
+	if consecutive5xx <= 0 {
+		return 0
+	}
+	i := consecutive5xx - 1
+	if i >= len(gatewayFailureCooldowns) {
+		i = len(gatewayFailureCooldowns) - 1
+	}
+	return gatewayFailureCooldowns[i]
+}
+
+// isAgentGatewayCooldownActive reports whether recent terminal outcomes keep an
+// agent in claim cooldown: consecutive 5xx failures since the latest completed
+// run use gatewayFailureCooldowns (15s -> 60s -> 5m), while 429 capacity/rate-limit
+// failures keep their flat 10m providerCapacityRetryWait hold.
+func isAgentGatewayCooldownActive(outcomes []db.ListRecentAgentTaskOutcomesRow, now time.Time) bool {
+	var consecutive5xx int
+	var latest5xxAt time.Time
+	sawCompleted := false
+	for _, row := range outcomes {
+		if !row.CompletedAt.Valid {
+			continue
+		}
+		if row.Status == "failed" && row.FailureReason.Valid && row.FailureReason.String == string(taskfailure.ReasonAgentProviderCapacityOrRateLimit) {
+			if now.Sub(row.CompletedAt.Time) < providerCapacityRetryWait {
+				return true
+			}
+		}
+		if sawCompleted {
+			continue
+		}
+		switch {
+		case row.Status == "completed":
+			sawCompleted = true
+		case row.Status == "failed" && row.FailureReason.Valid && row.FailureReason.String == string(taskfailure.ReasonAgentProviderServerError):
+			if consecutive5xx == 0 {
+				latest5xxAt = row.CompletedAt.Time
+			}
+			consecutive5xx++
+		}
+	}
+	if consecutive5xx == 0 {
+		return false
+	}
+	return now.Sub(latest5xxAt) < gatewayCooldownForStreak(consecutive5xx)
+}
 
 // retryAttemptCeiling reports how many attempts the auto-retry path allows for
 // a failure reason. It only ever WIDENS the task's generic max_attempts, and
@@ -8040,8 +8390,8 @@ func retryDelayForAttempt(reason string, failedAttempt int32) time.Duration {
 
 // concurrencyLimitRetryWaits is the backoff after the first and second failure
 // of a provider account concurrency rejection (CHE-9849). The cap reuses
-// gatewayFailureCooldown, the longest wait any provider failure already has.
-var concurrencyLimitRetryWaits = [...]time.Duration{2 * time.Minute, gatewayFailureCooldown}
+// providerCapacityRetryWait (10m), keeping the 429/concurrency hold separate from 5xx backoff.
+var concurrencyLimitRetryWaits = [...]time.Duration{2 * time.Minute, providerCapacityRetryWait}
 
 // retryDelayForFailure is retryDelayForAttempt with the failure text in view:
 // an account concurrency rejection (provider_network by reason) waits through
@@ -9563,6 +9913,17 @@ func settleTerminalTaskState(ctx context.Context, q *db.Queries, tasks ...db.Age
 	if err := SettleDeliveredDelegatedFailureRecoveries(ctx, q, tasks...); err != nil {
 		return nil, err
 	}
+	var releaseCanaryIDs []pgtype.UUID
+	for _, task := range tasks {
+		if task.Status == "cancelled" || (task.Status == "failed" && task.FailureReason.String != taskfailure.ReasonAgentProviderServerError.String()) {
+			releaseCanaryIDs = append(releaseCanaryIDs, task.ID)
+		}
+	}
+	if len(releaseCanaryIDs) > 0 {
+		if _, err := q.ReleaseProviderBreakerCanaryByTasks(ctx, releaseCanaryIDs); err != nil {
+			return nil, fmt.Errorf("release provider breaker canary: %w", err)
+		}
+	}
 	var failedTaskIDs, issueIDs []pgtype.UUID
 	for _, task := range tasks {
 		if task.Status == "failed" && task.IssueID.Valid {
@@ -10826,6 +11187,39 @@ func (s *TaskService) notifyRuntimeMayHaveWork(runtimeID pgtype.UUID, taskID str
 	s.Wakeup.NotifyTaskAvailable(runtimeKey, taskID)
 }
 
+func agentProviderForLoadSmoothing(agent db.Agent) string {
+	if provider, ok := ResolveModelProvider(agent.Model.String); ok {
+		return provider
+	}
+	return agent.Name
+}
+
+func loadSmoothingCeilingEnabled(settings []byte) bool {
+	if len(settings) == 0 {
+		return true
+	}
+	var parsed struct {
+		Enabled *bool `json:"load_smoothing_ceiling_enabled"`
+	}
+	if err := json.Unmarshal(settings, &parsed); err != nil || parsed.Enabled == nil {
+		return true
+	}
+	return *parsed.Enabled
+}
+
+func (s *TaskService) scheduleCeilingWakeup(task db.AgentTaskQueue, delay time.Duration) {
+	if !task.RuntimeID.Valid || delay <= 0 {
+		return
+	}
+	afterFn := s.loadSmoothingAfterFunc
+	if afterFn == nil {
+		afterFn = time.AfterFunc
+	}
+	afterFn(delay, func() {
+		s.notifyTaskAvailable(task)
+	})
+}
+
 // backgroundDispatchKeys are the task-context keys safe to fan out workspace-wide.
 var backgroundDispatchKeys = []string{
 	"type", "job", "workspace_id", "chain_source", "member_id", "slot",
@@ -11381,6 +11775,9 @@ func (s *TaskService) PublishThreadUnresolvedOnReply(cleared []db.Comment, works
 					"resolved_at":      util.TimestampToPtr(c.ResolvedAt),
 					"resolved_by_type": util.TextToPtr(c.ResolvedByType),
 					"resolved_by_id":   util.UUIDToPtr(c.ResolvedByID),
+					"pinned_at":        util.TimestampToPtr(c.PinnedAt),
+					"pinned_by_type":   util.TextToPtr(c.PinnedByType),
+					"pinned_by_id":     util.UUIDToPtr(c.PinnedByID),
 					"revision":         c.Revision,
 				},
 			},

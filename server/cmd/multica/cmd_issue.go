@@ -232,6 +232,9 @@ var issueListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List issues in the workspace",
 	Long: "List issues in the workspace.\n\n" +
+		"Cancelled issues (and custom statuses in the closed category) are hidden\n" +
+		"unless you pass --include-closed or name them with --status. Done issues\n" +
+		"are listed. To find issues about a topic, use `multica issue search`.\n\n" +
 		"--property filters by a custom property, one member per flag. \"Name=Value\" is\n" +
 		"equality; the value is an option name or id (select, multi_select), true or\n" +
 		"false (checkbox), a member name, email or id (actor types), one list entry\n" +
@@ -425,7 +428,7 @@ var issueCommentAddCmd = &cobra.Command{
 		"`multica issue runs <issue-id> --active --output json`). A run that cannot take the message gets the " +
 		"normal trigger; the command reports per run whether it was steered or queued, coalesced, deferred or " +
 		"blocked. If a steered run ends before reading an agent's message, the message is handled in a follow-up " +
-		"run. Steering cannot carry attachments.\n\n" + audienceFixLine,
+		"run.\n\n" + audienceFixLine,
 	Args: exactArgs(1),
 	RunE: runIssueCommentAdd,
 }
@@ -469,6 +472,23 @@ var issueCommentUnresolveCmd = &cobra.Command{
 	Short: "Unresolve a comment thread",
 	Args:  exactArgs(1),
 	RunE:  runIssueCommentUnresolve,
+}
+
+var issueCommentPinCmd = &cobra.Command{
+	Use:   "pin <comment-id>",
+	Short: "Pin a comment to the top of its issue",
+	Long: "Pin a comment so it is listed above the issue's activity and returned as pinned_comments " +
+		"by `issue get`. Use it for the comment that holds the current conclusion. An issue can have " +
+		"at most 3 pinned comments.",
+	Args: exactArgs(1),
+	RunE: runIssueCommentPin,
+}
+
+var issueCommentUnpinCmd = &cobra.Command{
+	Use:   "unpin <comment-id>",
+	Short: "Unpin a comment",
+	Args:  exactArgs(1),
+	RunE:  runIssueCommentUnpin,
 }
 
 // Subscriber subcommands.
@@ -576,6 +596,9 @@ var issueSearchCmd = &cobra.Command{
 	Long: "Search issues in the current workspace. The query matches issue titles,\n" +
 		"descriptions, and comment bodies, so a conclusion that only lives in a\n" +
 		"comment thread is still findable.\n\n" +
+		"Done and cancelled issues are left out unless you pass --include-closed;\n" +
+		"with it, cancelled issues rank below live ones unless the query is their\n" +
+		"exact title or identifier.\n\n" +
 		"A bare number or an identifier-shaped query (\"412\", \"AGE-412\") matches\n" +
 		"the issue with that number. The prefix is not validated, and number\n" +
 		"matches rank first, so pasting an identifier from another tracker can\n" +
@@ -603,6 +626,11 @@ var validIssuePriorities = []string{
 // issueListMaxPageSize mirrors the page clamp in the server's ListIssues
 // handler; the two must move together.
 const issueListMaxPageSize = 100
+
+// issueListDefaultStatusCategories is every lifecycle category except closed:
+// cancelled work is abandoned, so an unfiltered list should not present it
+// next to live and finished work.
+const issueListDefaultStatusCategories = "unstarted,started,done"
 
 // validIssueSortColumns are the sort keys `issue list --sort` accepts. They
 // mirror the server's ListIssues handler. "position" is the default and is
@@ -711,6 +739,8 @@ func init() {
 	issueCommentCmd.AddCommand(issueCommentDeleteCmd)
 	issueCommentCmd.AddCommand(issueCommentResolveCmd)
 	issueCommentCmd.AddCommand(issueCommentUnresolveCmd)
+	issueCommentCmd.AddCommand(issueCommentPinCmd)
+	issueCommentCmd.AddCommand(issueCommentUnpinCmd)
 
 	issueSubscriberCmd.AddCommand(issueSubscriberListCmd)
 	issueSubscriberCmd.AddCommand(issueSubscriberAddCmd)
@@ -723,7 +753,8 @@ func init() {
 	issueListCmd.Flags().String("output", "table", "Output format: table or json")
 	issueListCmd.Flags().Bool("blocked", false, "Only issues still waiting on unfinished blockers (issues added with --blocked-by, or earlier stages)")
 	issueListCmd.Flags().Bool("full-id", false, "Show full UUIDs in table output")
-	issueListCmd.Flags().String("status", "", "Filter by status")
+	issueListCmd.Flags().String("status", "", "Filter by status (comma-separated keys; overrides the default that hides cancelled issues)")
+	issueListCmd.Flags().Bool("include-closed", false, "Include cancelled issues (and custom closed statuses), which are hidden by default")
 	issueListCmd.Flags().String("priority", "", "Filter by priority")
 	issueListCmd.Flags().String("assignee", "", "Filter by assignee name (member, agent, or squad; fuzzy match)")
 	issueListCmd.Flags().String("assignee-id", "", "Filter by assignee UUID — member, agent, or squad (mutually exclusive with --assignee)")
@@ -751,6 +782,7 @@ func init() {
 	issuePullRequestsLinkCmd.Flags().String("output", "table", "Output format: table or json")
 
 	issueChildrenCmd.Flags().String("output", "table", "Output format: table or json")
+	issueChildrenCmd.Flags().Bool("summary", false, "JSON output only: return compact child fields (id, identifier, stage, status, assignee_id, title) instead of full issue objects")
 	issueUrgentOrphansCmd.Flags().String("output", "table", "Output format: table or json")
 	issueChildrenCmd.Flags().Bool("full-id", false, "Show full UUIDs in table output")
 
@@ -807,7 +839,7 @@ func init() {
 	issueUpdateCmd.Flags().StringArray("remove-blocked-by", nil, "Remove a manual blocker (repeatable; stage waits follow stage/parent)")
 	issueUpdateCmd.Flags().Int("stage", 0, "Stage ordinal (>=1) for this sub-issue; see `issue create --stage`")
 	issueUpdateCmd.Flags().Float64("position", 0, "Ordering position within the board column (lower sorts first); prefer `issue reorder` for relative moves")
-	issueUpdateCmd.Flags().Bool("no-start", false, "Apply the update without starting an agent run, including a workflow step handler's run.")
+	issueUpdateCmd.Flags().Bool("no-start", false, "Apply the update without starting an agent run, including a workflow step handler's run. A run working this issue that hands it to another agent's workflow step still starts that agent's run.")
 	issueUpdateCmd.Flags().String("duplicate-of", "", "Mark the issue as a duplicate of this original issue (key like MUL-123, or full UUID) and cancel it; --status, if given, must be cancelled, and description/attachment changes must go in a separate update")
 	issueUpdateCmd.Flags().String("output", "json", "Output format: table or json")
 	issueUpdateCmd.Flags().Int64("expected-revision", 0, "Reject the update with a conflict error if the issue's revision on the server no longer matches this value (optimistic concurrency; re-read the issue and retry on conflict)")
@@ -821,7 +853,7 @@ func init() {
 	issueEditDescriptionCmd.Flags().String("output", "json", "Output format: table or json")
 
 	// issue status
-	issueStatusCmd.Flags().Bool("no-start", false, "Change status without starting an agent run, including a workflow step handler's run.")
+	issueStatusCmd.Flags().Bool("no-start", false, "Change status without starting an agent run, including a workflow step handler's run. A run working this issue that hands it to another agent's workflow step still starts that agent's run.")
 	issueStatusCmd.Flags().String("duplicate-of", "", "Mark the issue as a duplicate of this original issue (key like MUL-123, or full UUID); the status must be cancelled")
 	issueStatusCmd.Flags().StringArray("finding", nil, "Review finding as <P0-P3>@<category>[@revision]:<summary>; repeatable. A changes-requested verdict needs at least one P0 or P1; from round 2 a new P0/P1 needs @revision (the revision introduced it)")
 	issueStatusCmd.Flags().String("blocked-on", "", "With status blocked: what the issue waits for (see the forms in --help)")
@@ -843,7 +875,7 @@ func init() {
 	issueRouteCmd.Flags().String("owner-id", "", "New owner UUID — member, agent, or squad (mutually exclusive with --owner)")
 	issueRouteCmd.Flags().String("reason", "", "Why this route (1-500 characters, required)")
 	issueRouteCmd.Flags().Float64("confidence", 0, "Confidence in the route, 0 to 1 (required)")
-	issueRouteCmd.Flags().Bool("no-start", false, "Route without starting an agent run")
+	issueRouteCmd.Flags().Bool("no-start", false, "Route without starting an agent run, including a workflow step handler's run. A run working this issue that hands it to another agent's workflow step still starts that agent's run.")
 	issueRouteCmd.Flags().Int64("expected-revision", 0, "Refuse the route if the issue's revision differs")
 	issueRouteCmd.Flags().String("output", "json", "Output format: table or json")
 	issueAssignCmd.Flags().String("to", "", "Assignee name (member, agent, or squad; fuzzy match)")
@@ -933,6 +965,8 @@ func init() {
 	issueCommentResolveCmd.Flags().String("output", "json", "Output format: table or json")
 	issueCommentResolveCmd.Flags().String("known-as-of", "", "Timestamp (RFC3339Nano) of the thread state this resolve was decided against — e.g. the newest comment's created_at you had loaded. When set, the server rejects the resolve with a thread_changed conflict if a reply has landed in this thread since then, instead of silently folding it away.")
 	issueCommentUnresolveCmd.Flags().String("output", "json", "Output format: table or json")
+	issueCommentPinCmd.Flags().String("output", "json", "Output format: table or json")
+	issueCommentUnpinCmd.Flags().String("output", "json", "Output format: table or json")
 
 	// issue search
 	issueSearchCmd.Flags().Int("limit", 20, "Maximum number of results to return")
@@ -1012,6 +1046,11 @@ func runIssueList(cmd *cobra.Command, _ []string) error {
 	}
 	if v, _ := cmd.Flags().GetString("status"); v != "" {
 		params.Set("status", v)
+	} else if includeClosed, _ := cmd.Flags().GetBool("include-closed"); !includeClosed {
+		// Categories rather than a status list, so the server also hides custom
+		// closed-category statuses. A server that predates status_category
+		// ignores it and returns every issue, as before.
+		params.Set("status_category", issueListDefaultStatusCategories)
 	}
 	if v, _ := cmd.Flags().GetString("priority"); v != "" {
 		params.Set("priority", v)
@@ -1286,6 +1325,9 @@ func printIssuePullRequestsResult(cmd *cobra.Command, result map[string]any) err
 	printIssuePullRequestsTable(normalizePullRequestList(prs))
 	if autoComplete, ok := result["auto_complete"].(map[string]any); ok {
 		printIssuePRAutoComplete(autoComplete)
+	}
+	if autoLink, ok := result["auto_link"].(map[string]any); ok {
+		printIssuePRAutoLink(autoLink)
 	}
 	return nil
 }
@@ -1690,7 +1732,6 @@ func runIssueGet(cmd *cobra.Command, args []string) error {
 			return err
 		}
 	}
-
 	// status_read is a client-derived read projection, not a server-sent
 	// field: there is no structured ETA anywhere in the issue model (only
 	// start_date/due_date), so this never claims the server reported an eta.
@@ -1700,6 +1741,9 @@ func runIssueGet(cmd *cobra.Command, args []string) error {
 		"eta":         issueETAUnknown,
 		"eta_source":  issueETASourceNone,
 		"observed_at": observedAt,
+	}
+	if pinned, ok := loadPinnedComments(ctx, client, issueRef.ID); ok {
+		issue["pinned_comments"] = pinned
 	}
 	return cli.PrintJSON(os.Stdout, issue)
 }
@@ -1714,6 +1758,27 @@ const issueETAUnknown = "unknown"
 // does not have to guess whether the field was simply empty vs. genuinely
 // unsupported by the platform.
 const issueETASourceNone = "none recorded"
+
+// loadPinnedComments fetches the issue's pinned comments for `issue get`.
+// A failure leaves the field out rather than failing the read: the issue is
+// what was asked for, and servers older than the endpoint answer 404.
+func loadPinnedComments(ctx context.Context, client *cli.APIClient, issueID string) ([]map[string]any, bool) {
+	var pinned []map[string]any
+	if err := client.GetJSON(ctx, "/api/issues/"+url.PathEscape(issueID)+"/pinned-comments", &pinned); err != nil {
+		var httpErr *cli.HTTPError
+		if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusNotFound {
+			fmt.Fprintf(os.Stderr, "warning: could not load pinned comments: %v\n", err)
+		}
+		return nil, false
+	}
+	if pinned == nil {
+		pinned = []map[string]any{}
+	}
+	for _, c := range pinned {
+		delete(c, "reactions")
+	}
+	return pinned, true
+}
 
 // childStage extracts the integer stage from a child issue response map.
 // Returns ok=false when the child is unstaged (stage null/absent).
@@ -1795,6 +1860,7 @@ func runIssueChildren(cmd *cobra.Command, args []string) error {
 
 	// JSON: group by stage so an agent can see, at a glance, how many
 	// sub-issues there are and which stage each belongs to.
+	summary, _ := cmd.Flags().GetBool("summary")
 	type stageGroup struct {
 		Stage  int              `json:"stage"`
 		Total  int              `json:"total"`
@@ -1807,6 +1873,9 @@ func runIssueChildren(cmd *cobra.Command, args []string) error {
 	for _, c := range children {
 		s, ok := childStage(c)
 		if !ok {
+			if summary {
+				c = summarizeChildIssue(c)
+			}
 			unstaged = append(unstaged, c)
 			continue
 		}
@@ -1816,17 +1885,31 @@ func runIssueChildren(cmd *cobra.Command, args []string) error {
 			gi = len(stages) - 1
 			idxByStage[s] = gi
 		}
-		stages[gi].Issues = append(stages[gi].Issues, c)
-		stages[gi].Total++
 		if isTerminalChildIssue(c) {
 			stages[gi].Done++
 		}
+		if summary {
+			c = summarizeChildIssue(c)
+		}
+		stages[gi].Issues = append(stages[gi].Issues, c)
+		stages[gi].Total++
 	}
 	return cli.PrintJSON(os.Stdout, map[string]any{
 		"total":    len(children),
 		"stages":   stages,
 		"unstaged": unstaged,
 	})
+}
+
+func summarizeChildIssue(c map[string]any) map[string]any {
+	return map[string]any{
+		"id":          c["id"],
+		"identifier":  c["identifier"],
+		"stage":       c["stage"],
+		"status":      c["status"],
+		"assignee_id": c["assignee_id"],
+		"title":       c["title"],
+	}
 }
 
 // isTerminalChildIssue reports whether a child issue counts as finished for
@@ -2082,13 +2165,15 @@ func runIssueCreate(cmd *cobra.Command, _ []string) error {
 	var createProperties map[string]json.RawMessage
 	if len(propertyFlags) > 0 {
 		var config struct {
-			IssueCreatePropertiesSupported bool `json:"issue_create_properties_supported"`
+			IssueCreatePropertiesSupported bool   `json:"issue_create_properties_supported"`
+			ServerVersion                  string `json:"server_version"`
 		}
 		if err := client.GetJSON(ctx, "/api/config", &config); err != nil {
 			return fmt.Errorf("check issue-create property support: %w", err)
 		}
 		if !config.IssueCreatePropertiesSupported {
-			return errors.New("this server version does not support atomic custom properties on issue creation; update the server before using --property")
+			return fmt.Errorf("this server version does not support atomic custom properties on issue creation%s; update the server before using --property",
+				cli.ServerVersionDetail(config.ServerVersion, cli.ClientVersion))
 		}
 		createProperties, err = buildIssueCreateProperties(ctx, client, propertyFlags)
 		if err != nil {
@@ -3669,6 +3754,7 @@ func runIssueCommentAddBody(cmd *cobra.Command, args []string) error {
 		"Deliver the file itself with `multica issue comment add <issue-id> --attachment <path>` (repeatable); a link or image whose target is that same path is rewritten to the uploaded file and renders in place. Otherwise drop the link."); err != nil {
 		return err
 	}
+	warnBareCommentMentions(os.Stderr, content)
 
 	client, err := newAPIClient(cmd)
 	if err != nil {
@@ -3684,9 +3770,6 @@ func runIssueCommentAddBody(cmd *cobra.Command, args []string) error {
 	steerActive, _ := cmd.Flags().GetBool("steer-active")
 	if (len(steerInputs) > 0 || steerActive) && (decisionRecord || decisionVeto) {
 		return fmt.Errorf("--steer / --steer-active cannot combine with --decision-record or --decision-veto: decision comments never bind to a running turn")
-	}
-	if (len(steerInputs) > 0 || steerActive) && len(attachments) > 0 {
-		return fmt.Errorf("--steer / --steer-active cannot be combined with --attachment: a running turn takes text only; post the files in a separate comment")
 	}
 	if len(attachments) > 0 {
 		timeout = cli.AtLeastAPITimeout(60 * time.Second)
@@ -3838,9 +3921,10 @@ func finishIssueCommentAdd(ctx context.Context, client *cli.APIClient, cmd *cobr
 		fmt.Fprintf(os.Stderr, "Comment was already posted to issue %s by an earlier attempt; not posted again.\n", issueDisplay)
 	} else {
 		fmt.Fprintf(os.Stderr, "Comment added to issue %s.\n", issueDisplay)
-		warnBlockedTriggerOutcomes(os.Stderr, result)
+		warnStageQueueFullOutcomes(os.Stderr, result)
 		reportSteerOutcomes(os.Stderr, steerTargets, result)
 		printSupersedeOutcomes(os.Stderr, result)
+		reportBlockedMentions(os.Stderr, steerTargets, result)
 		if hints, ok := result["hints"].([]any); ok {
 			for _, value := range hints {
 				if hint, ok := value.(string); ok && hint != "" {
@@ -4117,6 +4201,44 @@ func runIssueCommentResolution(cmd *cobra.Command, commentID string, resolve boo
 	return cli.PrintJSON(os.Stdout, result)
 }
 
+func runIssueCommentPin(cmd *cobra.Command, args []string) error {
+	return runIssueCommentPinning(cmd, args[0], true)
+}
+
+func runIssueCommentUnpin(cmd *cobra.Command, args []string) error {
+	return runIssueCommentPinning(cmd, args[0], false)
+}
+
+func runIssueCommentPinning(cmd *cobra.Command, commentID string, pin bool) error {
+	client, err := newAPIClient(cmd)
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := cli.APIContext(context.Background())
+	defer cancel()
+
+	path := "/api/comments/" + url.PathEscape(commentID) + "/pin"
+	var result map[string]any
+	if pin {
+		if err := client.PostJSON(ctx, path, nil, &result); err != nil {
+			return fmt.Errorf("pin comment: %w", err)
+		}
+		fmt.Fprintf(os.Stderr, "Comment %s pinned.\n", commentID)
+	} else {
+		if err := client.DeleteJSONResponse(ctx, path, &result); err != nil {
+			return fmt.Errorf("unpin comment: %w", err)
+		}
+		fmt.Fprintf(os.Stderr, "Comment %s unpinned.\n", commentID)
+	}
+
+	output, _ := cmd.Flags().GetString("output")
+	if output == "table" {
+		return nil
+	}
+	return cli.PrintJSON(os.Stdout, result)
+}
+
 // Execution history commands
 
 func runIssueRuns(cmd *cobra.Command, args []string) error {
@@ -4227,6 +4349,9 @@ func runIssueRuns(cmd *cobra.Command, args []string) error {
 			completed = completed[:16]
 		}
 		errMsg := strVal(r, "error")
+		if errMsg == "" {
+			errMsg = strVal(r, "wait_reason")
+		}
 		if utf8.RuneCountInString(errMsg) > 50 {
 			runes := []rune(errMsg)
 			errMsg = string(runes[:47]) + "..."
@@ -5306,13 +5431,15 @@ func applyIssueBlockerFlags(ctx context.Context, client *cli.APIClient, cmd *cob
 		return nil
 	}
 	var capabilities struct {
-		IssueBlockersSupported bool `json:"issue_blockers_supported"`
+		IssueBlockersSupported bool   `json:"issue_blockers_supported"`
+		ServerVersion          string `json:"server_version"`
 	}
 	if err := client.GetJSON(ctx, "/api/config", &capabilities); err != nil {
 		return fmt.Errorf("check blocker support: %w", err)
 	}
 	if !capabilities.IssueBlockersSupported {
-		return errors.New("this server does not support issue blockers; update the server before using --blocked-by or --remove-blocked-by")
+		return fmt.Errorf("this server does not support issue blockers%s; update the server before using --blocked-by or --remove-blocked-by",
+			cli.ServerVersionDetail(capabilities.ServerVersion, cli.ClientVersion))
 	}
 
 	for _, flag := range []string{"blocked-by", "remove-blocked-by"} {

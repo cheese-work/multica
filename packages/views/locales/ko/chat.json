@@ -50,6 +50,29 @@
       "failed": "업데이트하지 못했습니다. 다시 시도하세요.",
       "done_aria": "완료로 표시: {{title}}",
       "later_aria": "나중에 알림: {{title}}"
+    },
+    "scope": {
+      "active": "Active",
+      "paused_parked": "Paused / Parked",
+      "all": "All"
+    },
+    "source": {
+      "label": "결정 출처",
+      "human": "사람 / CHE-584",
+      "leader": "리더에게 위임됨",
+      "empty": "리더에게 위임된 요청이 없습니다.",
+      "handled_by": "{{name}} 처리 중",
+      "chip_delegated": "리더에게 위임됨: {{count}}",
+      "load_more": "더 보기"
+    },
+    "archive": {
+      "button": "Archive stale cards",
+      "title": "Archive stale cards?",
+      "body": "Open cards from paused or parked work to cancel: {{count}}. Each gets an audit note. This cannot be undone.",
+      "none": "No stale cards to archive.",
+      "cancel": "Cancel",
+      "confirm": "Archive {{count}}",
+      "failed": "Could not archive stale cards."
     }
   },
   "page": {
@@ -452,16 +475,6 @@
       "base": "기본"
     }
   },
-  "scheduled": {
-    "chip": "예약됨 {{count}}",
-    "title": "{{name}}이(가) 예약함",
-    "title_unknown_agent": "예약된 후속 작업",
-    "cancel": "취소",
-    "cancel_label": "{{time}}에 예약된 후속 작업 취소",
-    "cancel_failed": "후속 작업을 취소하지 못했습니다",
-    "load_failed": "예약된 후속 작업을 불러오지 못했습니다. 다시 시도",
-    "watching_until": "이슈 감시 중 · {{time}}까지"
-  },
   "annotations": {
     "one_request": "한 번에 하나의 결정 요청에 대한 댓글만 보내세요.",
     "source_label": "{{name}}의 메시지",
@@ -636,6 +649,7 @@
       "field_workspace_routing_agent": "라우팅 에이전트",
       "field_workspace_delegated_writes": "위임된 거버넌스 쓰기",
       "field_agent_skills": "에이전트 스킬",
+      "field_config_batch_delete": "일괄 삭제",
       "counts": "글자 수: {{before}} → {{after}}",
       "counts_cap": "글자 수: {{before}} → {{after}} (상한 {{cap}})"
     },

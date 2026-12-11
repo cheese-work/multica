@@ -825,12 +825,53 @@ describe("useRealtimeSync — ws instance change", () => {
       queryKey: chatKeys.sessions("ws-1"),
     }));
 
-		invalidateSpy.mockClear();
-		(sessionCreated as (payload: unknown) => void)({
-			workspace_id: "ws-2",
-			chat_session_id: "other-workspace-session",
-		});
-		expect(invalidateSpy).not.toHaveBeenCalled();
+    invalidateSpy.mockClear();
+    (sessionCreated as (payload: unknown) => void)({
+      workspace_id: "ws-2",
+      chat_session_id: "other-workspace-session",
+    });
+    expect(invalidateSpy).not.toHaveBeenCalled();
+  });
+
+  it("restarts an initial linked PR load when pull_request:updated arrives mid-flight", async () => {
+    type PRResp = { pull_requests: { number: number; checks_passed: number; checks_running: number; checks_rollup: string }[] };
+    let finishFirst!: (value: PRResp) => void;
+    const staleResp: PRResp = {
+      pull_requests: [{ number: 2421, checks_passed: 25, checks_running: 13, checks_rollup: "pending" }],
+    };
+    const freshResp: PRResp = {
+      pull_requests: [{ number: 2421, checks_passed: 52, checks_running: 0, checks_rollup: "success" }],
+    };
+    const fetchPRs = vi.fn()
+      .mockImplementationOnce(() => new Promise<PRResp>((resolve) => { finishFirst = resolve; }))
+      .mockResolvedValue(freshResp);
+    const prQc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    const observer = new QueryObserver(prQc, {
+      queryKey: githubKeys.pullRequests("issue-1"),
+      queryFn: fetchPRs,
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    const ws = createMockWs();
+    const hook = renderHook(() => useRealtimeSync(ws, stores), { wrapper: createWrapper(prQc) });
+    const onAny = vi.mocked(ws.onAny).mock.calls[0]?.[0];
+    expect(onAny).toBeDefined();
+    try {
+      await waitFor(() => expect(fetchPRs).toHaveBeenCalledTimes(1));
+      // Simulate check completion arriving over WS while initial fetch is still in flight.
+      act(() => {
+        onAny!({
+          type: "pull_request:updated",
+          payload: { linked_issue_ids: ["issue-1"], pull_request: { number: 2421 } },
+        } as never);
+      });
+      await waitFor(() => expect(fetchPRs).toHaveBeenCalledTimes(2));
+      finishFirst(staleResp);
+      await waitFor(() => expect(observer.getCurrentResult().data).toEqual(freshResp));
+    } finally {
+      hook.unmount();
+      unsubscribe();
+      prQc.clear();
+    }
   });
 });
 
@@ -1525,6 +1566,37 @@ describe("deliverable inventory freshness", () => {
     const listener = vi.mocked(ws.on).mock.calls.find(([name]) => name === event)?.[1];
     act(() => listener?.({ comment: { issue_id: "affected" }, issue_id: "affected" } as never));
     expect(qc.getQueryState(issueKeys.attachments("affected"))?.isInvalidated).toBe(false);
+    qc.clear();
+  });
+});
+
+describe("useRealtimeSync — issue-wakeup-summaries freshness", () => {
+  it("invalidates issue-wakeup-summaries on wakeup activity, issue_unread:changed, and terminal issue task events", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    const ws = createMockWs();
+    renderHook(() => useRealtimeSync(ws, createStores()), { wrapper: createWrapper(qc) });
+    const handler = (event: string) =>
+      vi.mocked(ws.on).mock.calls.find(([name]) => name === event)?.[1] as (payload: unknown) => void;
+    const onAny = vi.mocked(ws.onAny).mock.calls[0]![0];
+    const key = ["issue-wakeup-summaries", "ws-1"] as const;
+    const isStale = () => qc.getQueryState(key)?.isInvalidated;
+
+    qc.setQueryData(key, []);
+    act(() => handler("activity:created")({ issue_id: "i-1", entry: { action: "description_updated" } }));
+    await new Promise((r) => setTimeout(r, 350));
+    expect(isStale()).toBe(false);
+
+    act(() => handler("activity:created")({ issue_id: "i-1", entry: { action: "wakeup_created" } }));
+    await waitFor(() => expect(isStale()).toBe(true));
+
+    qc.setQueryData(key, []);
+    act(() => handler("issue_unread:changed")({ workspace_id: "ws-1" }));
+    await waitFor(() => expect(isStale()).toBe(true));
+
+    qc.setQueryData(key, []);
+    act(() => onAny({ type: "task:completed", payload: { task_id: "t-1", issue_id: "i-1", agent_id: "a-1" } } as never));
+    await waitFor(() => expect(isStale()).toBe(true));
+
     qc.clear();
   });
 });

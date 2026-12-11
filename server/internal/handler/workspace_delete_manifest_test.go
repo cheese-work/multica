@@ -159,6 +159,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"decision_answer":                    workspaceDeleteWorker,
 	"decision_bound_write":               workspaceDeleteWorker,
 	"decision_class_change":              workspaceDeleteWorker,
+	"decision_delegation":                workspaceDelete,
 	"decision_expiry_digest":             workspaceDelete,
 	"decision_expiry_digest_request":     workspaceDeleteWorker,
 	"decision_intent":                    workspaceDeleteWorker,
@@ -242,6 +243,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"issue_description_collab_state":     workspaceDelete,
 	"issue_description_collab_revision":  workspaceDelete, // no FK; removed by workspace_id in DeleteWorkspaceIssueRoots.
 	"issue_label":                        workspaceDelete,
+	"issue_notify_cursor":                workspaceDelete,
 	"issue_property":                     workspaceDelete,
 	"issue_pr_automation":                workspaceDelete,
 	"issue_pull_request":                 workspaceDelete,
@@ -332,6 +334,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"issue_taint_clear":                  workspaceDelete,
 	"issue_run_taint":                    workspaceDelete,
 	"runtime_profile":                    workspaceDelete,
+	"runtime_recovery_wake":              workspaceDelete,
 	"schema_contracts":                   workspaceDeleteKeep, // CHE-7486 N5r runner-created fence row per contract migration, no workspace_id.
 	"schema_migrations":                  workspaceDeleteKeep,
 	"search_index_change":                workspaceDelete,
@@ -404,6 +407,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"ci_signature_owner":                 workspaceDelete,     // CHE-4273
 	"ci_flake_increment":                 workspaceDelete,     // CHE-4280 flake counter; no FK.
 	"ci_watch_event":                     workspaceDelete,     // CHE-4279 storm-breaker event log; no FK.
+	"ci_event":                           workspaceDelete,     // CHE-11685 ciwatch decoupled observation store; no FK.
 	"gh_installation_budget":             workspaceDeleteKeep, // CHE-4273 per GitHub App installation, shared across workspaces; no workspace_id.
 	"gh_budget_reservation":              workspaceDeleteKeep, // CHE-4273 same; no workspace_id.
 	"ask_recovery_notice":                workspaceDelete,     // CHE-7545 no FK; DeleteWorkspaceLeafData.
@@ -423,6 +427,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"machine_banner_dismissal":           workspaceDelete,     // CHE-9190 no FK; DeleteWorkspaceIssueRoots.
 	"issue_step_assignee":                workspaceDelete,     // CHE-7545 no FK; DeleteWorkspaceLeafData.
 	"issue_step_watchdog_action":         workspaceDelete,     // CHE-7545 no FK; DeleteWorkspaceLeafData.
+	"load_smoothing_hourly_rollup":       workspaceDelete,     // CHE-11903 no FK; DeleteWorkspaceLeafData.
 	"merge_pause_state":                  workspaceDeleteKeep, // CHE-7545 per repository variable cache; no workspace_id.
 	"merge_receipt_fact":                 workspaceDelete,     // CHE-7545 no FK; DeleteWorkspaceLeafData.
 	"merge_veto":                         workspaceDelete,     // CHE-7545 no FK; DeleteWorkspaceLeafData.
@@ -430,6 +435,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"run_budget_window_cutover":          workspaceDeleteKeep, // CHE-7545 global singleton; no workspace_id.
 	"server_deploy":                      workspaceDeleteKeep, // CHE-7545 global deploy log; no workspace_id.
 	"system1_epoch":                      workspaceDelete,     // CHE-7545 no FK; DeleteWorkspaceLeafData.
+	"unresolved_provider_release":        workspaceDelete,     // FK workspace ON DELETE CASCADE.
 	"weekly_run_guard_allowance":         workspaceDelete,     // CHE-7545 no FK; DeleteWorkspaceLeafData.
 	"weekly_run_guard_refusal":           workspaceDelete,     // CHE-7545 no FK; DeleteWorkspaceLeafData.
 	"claim_poll_stats":                   workspaceDeleteKeep, // CHE-7545 global per-minute claim poll histogram; no workspace_id.
@@ -546,5 +552,30 @@ func TestDecisionWorkspaceDeletionRemainsWorkerOwned(test *testing.T) {
 	baseline := strings.NewReplacer("decision_wait", "", "decision_backing_lane", "").Replace(string(queries))
 	if strings.Contains(baseline, "decision_") {
 		test.Error("baseline workspace deletion must not run a decision statement")
+	}
+}
+
+func TestWorkspaceTeardownRemovesLoadSmoothingRollups(t *testing.T) {
+	if testPool == nil {
+		t.Skip("database not available")
+	}
+	ctx := context.Background()
+	doomed := dbfx.Workspace(t, "Load smoothing teardown", "load-smoothing-teardown")
+	neighbor := dbfx.Workspace(t, "Load smoothing neighbor", "load-smoothing-neighbor")
+	for _, workspace := range []string{doomed, neighbor} {
+		workspace := workspace
+		dbfx.Exec(t, `INSERT INTO load_smoothing_hourly_rollup (workspace_id, hour_utc, lab) VALUES ($1, date_trunc('hour', now()), 'google')`, workspace)
+		t.Cleanup(func() {
+			dbfx.Exec(t, `DELETE FROM load_smoothing_hourly_rollup WHERE workspace_id = $1`, workspace)
+		})
+	}
+	if err := testHandler.Queries.DeleteWorkspaceLeafData(ctx, parseUUID(doomed)); err != nil {
+		t.Fatal(err)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM load_smoothing_hourly_rollup WHERE workspace_id = $1`, doomed); n != 0 {
+		t.Fatalf("doomed workspace rollups after DeleteWorkspaceLeafData = %d, want 0", n)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM load_smoothing_hourly_rollup WHERE workspace_id = $1`, neighbor); n != 1 {
+		t.Fatalf("neighbor workspace rollups after DeleteWorkspaceLeafData = %d, want 1", n)
 	}
 }

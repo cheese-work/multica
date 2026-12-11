@@ -133,12 +133,22 @@ func TestWF005QualifiesAntigravityRuntime(t *testing.T) {
 	at := func(rt, version string) Env {
 		return Env{Agents: map[string]Agent{"a": {Provider: "antigravity", RuntimeID: rt, RuntimeVersion: version, RuntimeOnline: true}}}
 	}
-	if fs := LintWith(clean(), at(x99Antigravity, "1.5.25")); countRule(fs, "WF005") != 0 {
-		t.Fatalf("antigravity 1.5.25: want no WF005, got %v", rules(fs))
+	if fs := LintWith(clean(), at(x99Antigravity, "1.5.27")); countRule(fs, "WF005") != 0 {
+		t.Fatalf("antigravity 1.5.27: want no WF005, got %v", rules(fs))
+	}
+	// CHE-12194: a client auto-update inside the qualified minor (1.5.x) stays qualified.
+	for _, v := range []string{"1.5.28", "1.5.99", "Antigravity 1.5.30"} {
+		if fs := LintWith(clean(), at(x99Antigravity, v)); countRule(fs, "WF005") != 0 {
+			t.Fatalf("antigravity %q: want no WF005, got %v", v, rules(fs))
+		}
 	}
 	for name, env := range map[string]Env{
-		"antigravity other version": at(x99Antigravity, "1.5.26"),
-		"other antigravity runtime": at("another-runtime", "1.5.25"),
+		"antigravity retired 1.5.25": at(x99Antigravity, "1.5.25"),
+		"antigravity retired 1.5.26": at(x99Antigravity, "1.5.26"),
+		"antigravity next minor":     at(x99Antigravity, "1.6.0"),
+		"antigravity next major":     at(x99Antigravity, "2.0.0"),
+		"antigravity unreported":     at(x99Antigravity, ""),
+		"other antigravity runtime":  at("another-runtime", "1.5.27"),
 	} {
 		if fs := LintWith(clean(), env); !has(fs, "WF005", "todo") {
 			t.Fatalf("%s: want WF005, got %v", name, rules(fs))
@@ -177,6 +187,54 @@ func TestWF005FailsClosed(t *testing.T) {
 	q = qualifiedRuntimes{"any": {{Version: "*"}}}
 	if q.qualifies(Agent{Provider: "any", RuntimeVersion: "9.9"}) || q.qualifies(Agent{Provider: "any"}) {
 		t.Fatal(`version "*" must not qualify an unlisted version`)
+	}
+}
+
+// CHE-12194: a qualified version is exact unless the entry is written as a
+// minor wildcard ("1.5.x") or a bounded range (">=1.5.27 <1.6.0").
+func TestQualifiedVersionPatterns(t *testing.T) {
+	cases := []struct {
+		pattern, reported string
+		want              bool
+	}{
+		{"1.5.27", "1.5.27", true},
+		{"1.5.27", "1.5.28", false}, // a bare version is an exact pin
+		{"1.5.27", "1.5.26", false},
+		{"1.5.x", "1.5.27", true},
+		{"1.5.x", "1.5.28", true},
+		{"1.5.x", "1.5.0", true},
+		{"1.5.x", "1.6.0", false},
+		{"1.5.x", "2.5.1", false},
+		{"1.5.x", "1.50.1", false}, // components, not string prefixes
+		{"1.5.x", "1.5", false},
+		{"1.x", "1.9.3", true},
+		{"1.x", "2.0.0", false},
+		{">=1.5.27 <1.6.0", "1.5.27", true},
+		{">=1.5.27 <1.6.0", "1.5.28", true},
+		{">=1.5.27 <1.6.0", "1.5.100", true},
+		{">=1.5.27 <1.6.0", "1.5.26", false},
+		{">=1.5.27 <1.6.0", "1.6.0", false},
+		{">=1.5.27 <1.6.0", "2.0.0", false},
+		{">=1.5.27 <1.6.0", "1.5", false},
+		{">=1.5.27 <1.6.0", "", false},
+		{">=1.5.27", "9.0.0", false}, // a range needs an upper bound
+		{"<1.6.0", "1.5.1", false},   // and a lower bound
+		{">=1.5.27 <1.6.0 x", "1.5.28", false},
+		{">=a.b <1.6.0", "1.5.28", false}, // malformed fails closed
+		{"1.5.x.x", "1.5.1", false},
+		{"x", "1.5.1", false},
+		{"*", "1.5.1", false},
+	}
+	for _, c := range cases {
+		q := qualifiedRuntimes{"p": {{Version: c.pattern}}}
+		if got := q.qualifies(Agent{Provider: "p", RuntimeVersion: c.reported}); got != c.want {
+			t.Errorf("pattern %q, reported %q: want %v, got %v", c.pattern, c.reported, c.want, got)
+		}
+	}
+	// A range still honours the runtime binding.
+	q := qualifiedRuntimes{"p": {{Version: "1.5.x", RuntimeID: "rt-a"}}}
+	if q.qualifies(Agent{Provider: "p", RuntimeVersion: "1.5.28", RuntimeID: "rt-b"}) {
+		t.Fatal("a minor wildcard must not widen the runtime binding")
 	}
 }
 
@@ -311,8 +369,8 @@ func TestWF013Unused(t *testing.T) {
 }
 
 func TestEmbeddedConfigsParse(t *testing.T) {
-	if len(qualified) != 3 || len(qualified["claude"]) != 2 || len(qualified["codex"]) != 2 || qualified["codex"][0].Version != "0.166.0" || len(qualified["antigravity"]) != 1 || qualified["antigravity"][0].Version != "1.5.25" || qualified["antigravity"][0].RuntimeID != x99Antigravity {
-		t.Fatalf("seed: want codex 0.166.0 and antigravity 1.5.25, got %v", qualified)
+	if len(qualified) != 3 || len(qualified["claude"]) != 2 || len(qualified["codex"]) != 2 || qualified["codex"][0].Version != "0.166.0" || len(qualified["antigravity"]) != 1 || qualified["antigravity"][0].Version != ">=1.5.27 <1.6.0" || qualified["antigravity"][0].RuntimeID != x99Antigravity {
+		t.Fatalf("seed: want codex 0.166.0 and antigravity >=1.5.27 <1.6.0, got %v", qualified)
 	}
 	if lab, ok := labs.of(Agent{Provider: "codex"}); !ok || lab != "OpenAI" {
 		t.Fatalf("codex lab: got %q %v", lab, ok)

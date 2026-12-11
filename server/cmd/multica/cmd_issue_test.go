@@ -3912,12 +3912,6 @@ func TestRunIssueCommentResolution(t *testing.T) {
 	}
 }
 
-// TestRunIssueCommentResolveForwardsKnownAsOf locks the exact request-body
-// contract: --known-as-of must be forwarded verbatim as RFC3339Nano
-// known_as_of so ResolveComment's guard (internal/handler/comment.go) can
-// compare it against reply created_at timestamps. Omitting the flag must
-// send no body at all, not an empty/null known_as_of — that is what keeps
-// existing unguarded callers on the pre-guard code path server-side.
 func TestRunIssueCommentResolveForwardsKnownAsOf(t *testing.T) {
 	commentID := "comment-456"
 	tests := []struct {
@@ -4045,6 +4039,119 @@ func TestRunIssueCommentResolveThreadChangedConflict(t *testing.T) {
 	if !strings.Contains(err.Error(), "resolve rejected") || !strings.Contains(err.Error(), "--known-as-of") {
 		t.Fatalf("error = %q, want an actionable thread_changed message naming --known-as-of", err.Error())
 	}
+}
+
+func TestRunIssueCommentPinning(t *testing.T) {
+	commentID := "comment-123"
+	tests := []struct {
+		name       string
+		run        func(*cobra.Command, []string) error
+		wantMethod string
+	}{
+		{name: "pin posts to pin endpoint", run: runIssueCommentPin, wantMethod: http.MethodPost},
+		{name: "unpin deletes pin endpoint", run: runIssueCommentUnpin, wantMethod: http.MethodDelete},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotMethod, gotPath string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotMethod = r.Method
+				gotPath = r.URL.Path
+				json.NewEncoder(w).Encode(map[string]any{"id": commentID, "pinned_at": "2026-12-04T08:00:00Z"})
+			}))
+			defer srv.Close()
+
+			t.Setenv("MULTICA_SERVER_URL", srv.URL)
+			t.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
+			t.Setenv("MULTICA_TOKEN", "test-token")
+
+			out, err := captureStdout(t, func() error {
+				return tt.run(newIssueCommentResolutionTestCmd("pin"), []string{commentID})
+			})
+			if err != nil {
+				t.Fatalf("run command: %v", err)
+			}
+			if gotMethod != tt.wantMethod || gotPath != "/api/comments/"+commentID+"/pin" {
+				t.Fatalf("request = %s %s, want %s /api/comments/%s/pin", gotMethod, gotPath, tt.wantMethod, commentID)
+			}
+			var got map[string]any
+			if err := json.Unmarshal([]byte(out), &got); err != nil {
+				t.Fatalf("decode stdout JSON: %v\nstdout: %s", err, out)
+			}
+			if got["id"] != commentID {
+				t.Fatalf("stdout id = %v, want %s", got["id"], commentID)
+			}
+		})
+	}
+}
+
+func TestRunIssueGetIncludesPinnedComments(t *testing.T) {
+	run := func(t *testing.T, pinnedHandler http.HandlerFunc) map[string]any {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/issues/MUL-1":
+				json.NewEncoder(w).Encode(map[string]any{"id": "issue-1", "identifier": "MUL-1"})
+			case "/api/issues/issue-1":
+				json.NewEncoder(w).Encode(map[string]any{"id": "issue-1", "identifier": "MUL-1", "title": "t"})
+			case "/api/issues/issue-1/pinned-comments":
+				pinnedHandler(w, r)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		t.Setenv("MULTICA_SERVER_URL", srv.URL)
+		t.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
+		t.Setenv("MULTICA_TOKEN", "test-token")
+
+		out, err := captureStdout(t, func() error { return runIssueGet(newIssueGetTestCmd("json", false), []string{"MUL-1"}) })
+		if err != nil {
+			t.Fatalf("runIssueGet: %v", err)
+		}
+		var issue map[string]any
+		if err := json.Unmarshal([]byte(out), &issue); err != nil {
+			t.Fatalf("unmarshal output: %v\n%s", err, out)
+		}
+		return issue
+	}
+
+	t.Run("lists pinned comments without reactions", func(t *testing.T) {
+		issue := run(t, func(w http.ResponseWriter, r *http.Request) {
+			json.NewEncoder(w).Encode([]map[string]any{
+				{"id": "c-1", "content": "conclusion", "pinned_at": "2026-12-04T08:00:00Z", "reactions": []any{}},
+			})
+		})
+		pinned, ok := issue["pinned_comments"].([]any)
+		if !ok || len(pinned) != 1 {
+			t.Fatalf("pinned_comments = %#v, want one comment", issue["pinned_comments"])
+		}
+		c := pinned[0].(map[string]any)
+		if c["id"] != "c-1" || c["content"] != "conclusion" {
+			t.Fatalf("pinned comment = %#v", c)
+		}
+		if _, present := c["reactions"]; present {
+			t.Fatalf("pinned comment kept reactions: %#v", c)
+		}
+	})
+
+	t.Run("empty list is an empty array", func(t *testing.T) {
+		issue := run(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("[]")) })
+		if pinned, ok := issue["pinned_comments"].([]any); !ok || len(pinned) != 0 {
+			t.Fatalf("pinned_comments = %#v, want []", issue["pinned_comments"])
+		}
+	})
+
+	t.Run("older server omits the field", func(t *testing.T) {
+		issue := run(t, http.NotFound)
+		if _, present := issue["pinned_comments"]; present {
+			t.Fatalf("pinned_comments present on 404: %#v", issue["pinned_comments"])
+		}
+		if issue["title"] != "t" {
+			t.Fatalf("issue = %#v, want the issue itself", issue)
+		}
+	})
 }
 
 // TestRunIssueCommentListFlagGuards locks the CLI-side flag combination
@@ -4846,6 +4953,7 @@ func newIssueListTestCmd() *cobra.Command {
 	cmd.Flags().String("output", "table", "")
 	cmd.Flags().Bool("full-id", false, "")
 	cmd.Flags().String("status", "", "")
+	cmd.Flags().Bool("include-closed", false, "")
 	cmd.Flags().String("priority", "", "")
 	cmd.Flags().String("assignee", "", "")
 	cmd.Flags().String("assignee-id", "", "")
@@ -5662,8 +5770,8 @@ func TestIssueReadCommandsUseInjectedTaskToken(t *testing.T) {
 		t.Fatalf("issue runs: %v", err)
 	}
 
-	if len(gotPaths) != 5 {
-		t.Fatalf("request paths = %v, want issue list + get resolution/get + runs resolution/list", gotPaths)
+	if len(gotPaths) != 6 {
+		t.Fatalf("request paths = %v, want issue list + get resolution/get/pinned comments + runs resolution/list", gotPaths)
 	}
 }
 
@@ -5746,6 +5854,54 @@ func TestRunIssueListSendsEffectiveDueSort(t *testing.T) {
 	}
 }
 
+func TestRunIssueListHidesClosedByDefault(t *testing.T) {
+	cases := []struct {
+		name         string
+		flags        map[string]string
+		wantStatus   string
+		wantCategory string
+	}{
+		{name: "default", wantCategory: "unstarted,started,done"},
+		{name: "include closed", flags: map[string]string{"include-closed": "true"}},
+		{name: "explicit status", flags: map[string]string{"status": "cancelled"}, wantStatus: "cancelled"},
+		{name: "explicit status wins over include closed", flags: map[string]string{"status": "todo", "include-closed": "true"}, wantStatus: "todo"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotQuery url.Values
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/issues" {
+					http.NotFound(w, r)
+					return
+				}
+				gotQuery = r.URL.Query()
+				json.NewEncoder(w).Encode(map[string]any{"issues": []any{}, "total": 0})
+			}))
+			defer srv.Close()
+
+			t.Setenv("MULTICA_SERVER_URL", srv.URL)
+			t.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
+			t.Setenv("MULTICA_TOKEN", "test-token")
+
+			cmd := newIssueListTestCmd()
+			_ = cmd.Flags().Set("output", "json")
+			for name, value := range tc.flags {
+				if err := cmd.Flags().Set(name, value); err != nil {
+					t.Fatalf("set --%s: %v", name, err)
+				}
+			}
+			if _, err := captureStdout(t, func() error { return runIssueList(cmd, nil) }); err != nil {
+				t.Fatalf("runIssueList: %v", err)
+			}
+			if got := gotQuery.Get("status"); got != tc.wantStatus {
+				t.Fatalf("status query = %q, want %q", got, tc.wantStatus)
+			}
+			if got := gotQuery.Get("status_category"); got != tc.wantCategory {
+				t.Fatalf("status_category query = %q, want %q", got, tc.wantCategory)
+			}
+		})
+	}
+}
 func TestRunIssueListRejectsInvalidSortAndDirection(t *testing.T) {
 	t.Setenv("MULTICA_SERVER_URL", "http://127.0.0.1:0")
 	t.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
@@ -6982,6 +7138,50 @@ func TestRunIssueRunsRendersStageQueuedEntry(t *testing.T) {
 	}
 }
 
+func TestRunIssueRunsRendersDeferredWaitReasonInTableAndJSON(t *testing.T) {
+	issueID := "1881a167-4bb6-4602-944b-f40ce4192fe6"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/issues/"+issueID+"/task-runs" {
+			_ = json.NewEncoder(w).Encode([]map[string]any{{
+				"id":             "01a255b4-505c-7e8f-91ee-a6777fc484f0",
+				"agent_id":       "agent-1",
+				"status":         "deferred",
+				"wait_reason":    "provider_breaker:openai",
+				"hold_provider":  "openai",
+				"max_hold_until": "2026-12-08T18:50:10Z",
+				"created_at":     "2026-12-08T12:50:10Z",
+			}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	t.Setenv("MULTICA_SERVER_URL", srv.URL)
+	t.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
+	t.Setenv("MULTICA_TOKEN", "test-token")
+
+	tableOut, err := captureStdout(t, func() error { return runIssueRuns(newIssueRunsTestCmd(t, "table"), []string{issueID}) })
+	if err != nil {
+		t.Fatalf("table issue runs: %v", err)
+	}
+	for _, want := range []string{"deferred", "provider_breaker:openai"} {
+		if !strings.Contains(tableOut, want) {
+			t.Fatalf("table missing %q:\n%s", want, tableOut)
+		}
+	}
+
+	jsonOut, err := captureStdout(t, func() error { return runIssueRuns(newIssueRunsTestCmd(t, "json"), []string{issueID}) })
+	if err != nil {
+		t.Fatalf("json issue runs: %v", err)
+	}
+	for _, want := range []string{`"wait_reason": "provider_breaker:openai"`, `"hold_provider": "openai"`, `"max_hold_until": "2026-12-08T18:50:10Z"`} {
+		if !strings.Contains(jsonOut, want) {
+			t.Fatalf("json missing %q:\n%s", want, jsonOut)
+		}
+	}
+}
+
 // A capped family read and a complete one are identical in the body. If the CLI
 // swallows the server's truncation header, an agent reads "no run on that
 // sibling" off a list that was simply cut off — the one wrong conclusion this
@@ -7154,6 +7354,7 @@ func TestRunIssueListUpdatedRange(t *testing.T) {
 			want := url.Values{
 				"workspace_id": {"ws-1"}, "project_id": {project},
 				"limit": {"100"}, "offset": {"200"}, "sort": {"created_at"}, "direction": {"asc"},
+				"status_category": {issueListDefaultStatusCategories},
 			}
 			if filtered {
 				want.Set("date_field", "updated_at")
@@ -7956,13 +8157,17 @@ func TestRunIssueCommentAddSendsSupersedes(t *testing.T) {
 	}
 }
 
-// --no-start starts no run, including a workflow step handler's run (CHE-4964).
-// The help must not promise an exception.
-func TestNoStartHelpHasNoHandoffException(t *testing.T) {
-	for name, cmd := range map[string]*cobra.Command{"status": issueStatusCmd, "update": issueUpdateCmd} {
+// --no-start starts no run, including a workflow step handler's run
+// (CHE-4964), except when a run working the issue hands it to another agent's
+// step (CHE-12090). The help states both, so an author does not expect the
+// flag to hold back its reviewer.
+func TestNoStartHelpStatesTheHandoffRule(t *testing.T) {
+	for name, cmd := range map[string]*cobra.Command{"status": issueStatusCmd, "update": issueUpdateCmd, "route": issueRouteCmd} {
 		usage := cmd.Flags().Lookup("no-start").Usage
-		if strings.Contains(usage, "Exception") {
-			t.Errorf("issue %s --no-start help = %q, want no handoff exception", name, usage)
+		for _, want := range []string{"including a workflow step handler's run", "still starts that agent's run"} {
+			if !strings.Contains(usage, want) {
+				t.Errorf("issue %s --no-start help = %q, want it to say %q", name, usage, want)
+			}
 		}
 	}
 }
@@ -8386,5 +8591,142 @@ func TestRunIssueCommentAddRefusesOverLimitContentLocally(t *testing.T) {
 	err := runIssueCommentAdd(cmd, []string{"MUL-1"})
 	if err == nil || !strings.Contains(err.Error(), "65537 characters") || !strings.Contains(err.Error(), "--attachment") {
 		t.Fatalf("err = %v, want a local refusal pointing to --attachment", err)
+	}
+}
+
+func TestRunIssueChildrenSummary(t *testing.T) {
+	if f := issueChildrenCmd.Flag("summary"); f == nil || f.DefValue != "false" {
+		t.Fatalf("issue children --summary flag = %v, want bool default false", f)
+	}
+
+	t.Chdir(t.TempDir())
+	t.Setenv("MULTICA_AGENT_ID", "")
+	t.Setenv("MULTICA_TASK_ID", "")
+
+	parentID := "11111111-1111-1111-1111-111111111111"
+	longDesc := strings.Repeat("Long issue specification body with acceptance criteria and context.\n", 70)
+	longMeta := strings.Repeat("summary_payload_", 40)
+
+	children := make([]map[string]any, 0, 18)
+	for i := 1; i <= 18; i++ {
+		status := "in_progress"
+		category := "in_progress"
+		if i <= 6 {
+			status = "gate_approved"
+			category = "done"
+		} else if i == 7 {
+			status = "cancelled"
+			category = "cancelled"
+		}
+		var stage any = 1
+		if i > 12 {
+			stage = nil
+		} else if i > 8 {
+			stage = 2
+		}
+		var assignee any = fmt.Sprintf("agent-%02d", i)
+		if i == 18 {
+			assignee = nil
+		}
+		children = append(children, map[string]any{
+			"id":              fmt.Sprintf("00000000-0000-0000-0000-%012d", i),
+			"identifier":      fmt.Sprintf("MUL-%d", 100+i),
+			"stage":           stage,
+			"status":          status,
+			"status_category": category,
+			"assignee_id":     assignee,
+			"title":           fmt.Sprintf("Child task %d", i),
+			"priority":        "medium",
+			"description":     longDesc,
+			"metadata":        map[string]any{"status_summary": longMeta, "extra": longMeta},
+			"properties":      map[string]any{"prop-1": "opt-1", "prop-2": "opt-2"},
+			"labels":          []string{"backend", "cli"},
+		})
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/issues/"+parentID+"/children" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"issues": children})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	setCLITestServerEnv(t, srv.URL)
+
+	runChildren := func(output string, summary bool) string {
+		cmd := &cobra.Command{Use: "children"}
+		cmd.Flags().String("output", output, "")
+		cmd.Flags().Bool("summary", summary, "")
+		cmd.Flags().Bool("full-id", false, "")
+		cmd.Flags().String("profile", "", "")
+		out, err := captureStdout(t, func() error { return runIssueChildren(cmd, []string{parentID}) })
+		if err != nil {
+			t.Fatalf("runIssueChildren(output=%s, summary=%v): %v", output, summary, err)
+		}
+		return out
+	}
+
+	fullOut := runChildren("json", false)
+	if !strings.Contains(fullOut, `"description"`) || !strings.Contains(fullOut, `"metadata"`) {
+		t.Fatalf("default JSON output missing expected full fields")
+	}
+
+	summaryOut := runChildren("json", true)
+	if len(summaryOut)*100 > len(fullOut)*20 {
+		t.Fatalf("summary payload too large: %d bytes vs full %d bytes (want >=80%% reduction)", len(summaryOut), len(fullOut))
+	}
+
+	var parsed struct {
+		Total  int `json:"total"`
+		Stages []struct {
+			Stage  int              `json:"stage"`
+			Total  int              `json:"total"`
+			Done   int              `json:"done"`
+			Issues []map[string]any `json:"issues"`
+		} `json:"stages"`
+		Unstaged []map[string]any `json:"unstaged"`
+	}
+	if err := json.Unmarshal([]byte(summaryOut), &parsed); err != nil {
+		t.Fatalf("unmarshal summary JSON: %v\n%s", err, summaryOut)
+	}
+	if parsed.Total != 18 || len(parsed.Stages) != 2 || len(parsed.Unstaged) != 6 {
+		t.Fatalf("unexpected counts: total=%d stages=%d unstaged=%d", parsed.Total, len(parsed.Stages), len(parsed.Unstaged))
+	}
+	if parsed.Stages[0].Stage != 1 || parsed.Stages[0].Total != 8 || parsed.Stages[0].Done != 7 {
+		t.Fatalf("stage 1 = %+v, want stage=1 total=8 done=7 (isTerminalChildIssue computed before projecting)", parsed.Stages[0])
+	}
+
+	wantKeys := []string{"assignee_id", "id", "identifier", "stage", "status", "title"}
+	checkChildKeys := func(item map[string]any) {
+		t.Helper()
+		if len(item) != len(wantKeys) {
+			t.Fatalf("child keys = %v, want %v", item, wantKeys)
+		}
+		for _, k := range wantKeys {
+			if _, ok := item[k]; !ok {
+				t.Fatalf("child missing key %q: %v", k, item)
+			}
+		}
+	}
+	for _, st := range parsed.Stages {
+		for _, item := range st.Issues {
+			checkChildKeys(item)
+		}
+	}
+	for _, item := range parsed.Unstaged {
+		checkChildKeys(item)
+	}
+	if parsed.Stages[0].Issues[0]["identifier"] != "MUL-101" || parsed.Stages[0].Issues[0]["status"] != "gate_approved" {
+		t.Fatalf("first child = %v", parsed.Stages[0].Issues[0])
+	}
+	if parsed.Unstaged[5]["assignee_id"] != nil || parsed.Unstaged[5]["stage"] != nil {
+		t.Fatalf("last unstaged child should preserve nil assignee_id/stage: %v", parsed.Unstaged[5])
+	}
+
+	tableOut := runChildren("table", true)
+	if !strings.Contains(tableOut, "MUL-101") || !strings.Contains(tableOut, "Child task 1") {
+		t.Fatalf("table output broken with --summary: %s", tableOut)
 	}
 }

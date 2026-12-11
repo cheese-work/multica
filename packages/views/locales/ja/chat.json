@@ -50,6 +50,29 @@
       "failed": "更新できませんでした。もう一度お試しください。",
       "done_aria": "完了にする: {{title}}",
       "later_aria": "後で通知: {{title}}"
+    },
+    "scope": {
+      "active": "Active",
+      "paused_parked": "Paused / Parked",
+      "all": "All"
+    },
+    "source": {
+      "label": "判断の宛先",
+      "human": "人間 / CHE-584",
+      "leader": "リーダーに委任",
+      "empty": "リーダーに委任された依頼はありません。",
+      "handled_by": "{{name}} が対応",
+      "chip_delegated": "リーダーに委任: {{count}}",
+      "load_more": "さらに読み込む"
+    },
+    "archive": {
+      "button": "Archive stale cards",
+      "title": "Archive stale cards?",
+      "body": "Open cards from paused or parked work to cancel: {{count}}. Each gets an audit note. This cannot be undone.",
+      "none": "No stale cards to archive.",
+      "cancel": "Cancel",
+      "confirm": "Archive {{count}}",
+      "failed": "Could not archive stale cards."
     }
   },
   "page": {
@@ -452,16 +475,6 @@
       "base": "ベース"
     }
   },
-  "scheduled": {
-    "chip": "予約済み {{count}}",
-    "title": "{{name}} が予約",
-    "title_unknown_agent": "予約済みのフォローアップ",
-    "cancel": "キャンセル",
-    "cancel_label": "{{time}} に予約されたフォローアップをキャンセル",
-    "cancel_failed": "フォローアップをキャンセルできませんでした",
-    "load_failed": "予約済みのフォローアップを読み込めませんでした。再試行",
-    "watching_until": "課題を監視中 · {{time}} まで"
-  },
   "annotations": {
     "one_request": "決定リクエストへのコメントは、1件ずつ送信してください。",
     "source_label": "{{name}} のメッセージ",
@@ -636,6 +649,7 @@
       "field_workspace_routing_agent": "ルーティングエージェント",
       "field_workspace_delegated_writes": "委任されたガバナンス書き込み",
       "field_agent_skills": "エージェントのスキル",
+      "field_config_batch_delete": "一括削除",
       "counts": "文字数: {{before}} → {{after}}",
       "counts_cap": "文字数: {{before}} → {{after}}（上限 {{cap}}）"
     },

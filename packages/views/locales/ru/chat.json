@@ -483,7 +483,30 @@
     },
     "chip_few": "{{count}} decisions need you",
     "chip_many": "{{count}} decisions need you",
-    "chip_other": "{{count}} decisions need you"
+    "chip_other": "{{count}} decisions need you",
+    "scope": {
+      "active": "Active",
+      "paused_parked": "Paused / Parked",
+      "all": "All"
+    },
+    "source": {
+      "label": "Источник решения",
+      "human": "Человек / CHE-584",
+      "leader": "Передано лидеру",
+      "empty": "Лидеру ничего не передано.",
+      "handled_by": "Обрабатывает {{name}}",
+      "chip_delegated": "Передано лидеру: {{count}}",
+      "load_more": "Показать ещё"
+    },
+    "archive": {
+      "button": "Archive stale cards",
+      "title": "Archive stale cards?",
+      "body": "Open cards from paused or parked work to cancel: {{count}}. Each gets an audit note. This cannot be undone.",
+      "none": "No stale cards to archive.",
+      "cancel": "Cancel",
+      "confirm": "Archive {{count}}",
+      "failed": "Could not archive stale cards."
+    }
   },
   "supplement": {
     "added": "Added to run",
@@ -499,16 +522,6 @@
     "confirm_send": "Send again",
     "cancel": "Cancel",
     "resend_failed_toast": "Couldn't send the message again"
-  },
-  "scheduled": {
-    "chip": "Scheduled {{count}}",
-    "title": "Scheduled by {{name}}",
-    "title_unknown_agent": "Scheduled follow-ups",
-    "cancel": "Cancel",
-    "cancel_label": "Cancel scheduled follow-up at {{time}}",
-    "cancel_failed": "Couldn't cancel the follow-up",
-    "load_failed": "Couldn't load scheduled follow-ups. Retry",
-    "watching_until": "Watching issue · until {{time}}"
   },
   "annotations": {
     "one_request": "Send comments on one decision request at a time.",
@@ -693,6 +706,7 @@
       "field_workspace_routing_agent": "Routing agent",
       "field_workspace_delegated_writes": "Delegated governed writes",
       "field_agent_skills": "Agent skills",
+      "field_config_batch_delete": "Batch deletion",
       "counts": "Characters: {{before}} → {{after}}",
       "counts_cap": "Characters: {{before}} → {{after}} of {{cap}} allowed"
     },

@@ -61,7 +61,43 @@ WHERE request.authority = 'human' AND request.workspace_id = sqlc.arg('workspace
     AND request.status = 'open'
     -- The pill and the DM badge count visible DMs only; the decisions screen reads by member (plan r4 3.7).
     AND NOT EXISTS (SELECT 1 FROM decision_backing_lane backing WHERE backing.session_id = request.chat_session_id)
+    -- scope: NULL or 'all' = every open card; 'active' = cards whose issue is not in a paused/cancelled/completed
+    -- project and not Readiness=parked; 'paused_parked' = the rest (CHE-12043).
+    AND (sqlc.narg('scope')::text IS NULL OR sqlc.narg('scope')::text = 'all'
+        OR (sqlc.narg('scope')::text = 'active' AND NOT decision_issue_inactive(request.workspace_id, request.issue_id))
+        OR (sqlc.narg('scope')::text = 'paused_parked' AND decision_issue_inactive(request.workspace_id, request.issue_id)))
 ORDER BY request.created_at, request.id;
+
+-- name: CountOpenDecisionRequestsByScope :one
+-- The three tab counts of the open-decisions list, same visibility rules as ListOpenDecisionRequestsForHuman.
+SELECT
+    count(*) FILTER (WHERE NOT decision_issue_inactive(request.workspace_id, request.issue_id))::int AS active,
+    count(*) FILTER (WHERE decision_issue_inactive(request.workspace_id, request.issue_id))::int AS paused_parked,
+    count(*)::int AS total
+FROM decision_request request
+WHERE request.authority = 'human' AND request.workspace_id = sqlc.arg('workspace_id')
+    AND request.human_user_id = sqlc.arg('human_user_id')
+    AND request.status = 'open'
+    AND NOT EXISTS (SELECT 1 FROM decision_backing_lane backing WHERE backing.session_id = request.chat_session_id);
+
+-- name: ListStaleOpenDecisionRequestIDs :many
+-- Open cards the archive button would cancel. scope 'paused_parked' = inactive issue; 'older_than_days' = open for
+-- at least that many days. Same visibility rules as the open list, so the confirm count matches the tab.
+SELECT request.id
+FROM decision_request request
+WHERE request.authority = 'human' AND request.workspace_id = sqlc.arg('workspace_id')
+    AND request.human_user_id = sqlc.arg('human_user_id')
+    AND request.status = 'open'
+    AND NOT EXISTS (SELECT 1 FROM decision_backing_lane backing WHERE backing.session_id = request.chat_session_id)
+    AND ((sqlc.arg('scope')::text = 'paused_parked' AND decision_issue_inactive(request.workspace_id, request.issue_id))
+        OR (sqlc.arg('scope')::text = 'older_than_days' AND request.created_at <= clock_timestamp() - make_interval(days => sqlc.arg('older_than_days')::int)))
+ORDER BY request.created_at, request.id;
+
+-- name: StampDecisionStaleArchiveAudit :exec
+-- The audit trail of an archived card: who archived it and why.
+UPDATE decision_request SET withdraw_reason = sqlc.arg('reason'), withdrawn_at = clock_timestamp(), withdrawn_by_user_id = sqlc.arg('user_id')
+WHERE authority = 'human' AND workspace_id = sqlc.arg('workspace_id') AND id = sqlc.arg('id')
+    AND status = 'cancelled' AND cancel_reason = 'stale_archived';
 
 -- name: ListOpenDecisionAsksForHuman :many
 -- Read-only projection for the open-asks read: first line of the ask and the

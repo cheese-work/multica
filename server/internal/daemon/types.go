@@ -26,10 +26,12 @@ type AgentEntry struct {
 
 // Runtime represents a registered daemon runtime.
 type Runtime struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Provider string `json:"provider"`
-	Status   string `json:"status"`
+	ID          string          `json:"id"`
+	WorkspaceID string          `json:"workspace_id,omitempty"`
+	Name        string          `json:"name"`
+	Provider    string          `json:"provider"`
+	Status      string          `json:"status"`
+	Metadata    json.RawMessage `json:"metadata,omitempty"`
 	// ProfileID is non-empty when this runtime was registered from a
 	// workspace custom runtime profile (MUL-3284). It links the runtime row
 	// back to the profile so the daemon can resolve the profile's
@@ -273,6 +275,16 @@ type ChatAttachmentMeta struct {
 	ID          string `json:"id"`
 	Filename    string `json:"filename"`
 	ContentType string `json:"content_type,omitempty"`
+}
+
+// TaskSupplementAttachment is one attachment on a steered comment or chat
+// message. The mirror struct on the server side lives in
+// internal/handler/task_supplement.go with the same JSON field names.
+type TaskSupplementAttachment struct {
+	ID          string `json:"id"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type,omitempty"`
+	SizeBytes   int64  `json:"size_bytes,omitempty"`
 }
 
 // CoalescedCommentData mirrors the server-side struct (handler.CoalescedCommentData):

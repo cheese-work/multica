@@ -456,11 +456,15 @@ type Config struct {
 	ExecutablePath             string            // path to CLI binary (claude, codebuddy, codex, copilot, opencode, codearts, openclaw, hermes, pi, cursor, kimi, reasonix, dsh, kiro-cli, agy, qodercli, qoderclicn, traecli, grok, qwen, qwenpaw, mcode, muse, dim, zeroclaw)
 	CLIVersion                 string            // detected version paired with ExecutablePath; vendor-specific usage semantics also require BuiltinRuntime
 	Env                        map[string]string // extra environment variables
-	Logger                     *slog.Logger
-	TaskID                     string
-	RuntimeID                  string
-	DaemonVersion              string
-	CodexVersion               string
+	// RestrictedEnv explicitly selects per-run allowlist filtering instead of
+	// reading the process-global SetRestrictedEnv flag. nil falls back to
+	// BaseEnviron() for standalone callers.
+	RestrictedEnv *bool
+	Logger        *slog.Logger
+	TaskID        string
+	RuntimeID     string
+	DaemonVersion string
+	CodexVersion  string
 	// Launch, when set, sees every process this Config starts, just before
 	// Start. A credential boundary may be combined with Launch; the hook owns
 	// wrapping in that case.
@@ -576,6 +580,8 @@ func IsSupportedType(agentType string) bool {
 // no fallback — rather than silently inheriting a guess-based retry. Remove an
 // entry as soon as its backend learns to report rejections.
 var resumeRejectionUndetectable = map[string]bool{
+	// antigravity sets ResumeRejected when the resumed conversation is gone.
+	// Every other startup failure still has no rejection signal.
 	"antigravity": true,
 	"copilot":     true,
 	"cursor":      true,

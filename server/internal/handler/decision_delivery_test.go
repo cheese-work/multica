@@ -46,7 +46,8 @@ func TestDecisionDeliveryBranches(test *testing.T) {
 					dbfx.Exec(test, `UPDATE agent_task_queue SET context = '{"head_sha":"other-head"}' WHERE id = $1`, active)
 					pullID := dbfx.Insert(test, "github_pull_request", testutil.Cols{"workspace_id": testWorkspaceID, "installation_id": 1, "repo_owner": "test", "repo_name": "decision", "pr_number": 1750, "title": "Decision", "state": "open", "html_url": "https://example.test/pr/1750", "pr_created_at": time.Now(), "pr_updated_at": time.Now(), "head_sha": "current-head"})
 					dbfx.Exec(test, `INSERT INTO issue_pull_request (issue_id, pull_request_id) VALUES ($1, $2)`, fixture.issueID, pullID)
-					outcome = ""
+					// A running task at another PR head rejects planned input, so delivery falls back to an admitted fresh run.
+					outcome = "run_enqueued"
 				} else if branch == "queued" {
 					outcome = "merged_into_queued"
 				} else {
@@ -1003,5 +1004,56 @@ func TestPausedProjectDefersDecisionWakeUntilResumeOnce(test *testing.T) {
 	}
 	if got := activeTaskCount(test, fixture.issueID); got != 1 {
 		test.Fatalf("second delivery created %d active tasks, want one total", got)
+	}
+}
+
+// CHE-12223: a paused project's deferred answer is recorded once, then leaves
+// the candidate scan (no re-pickup, no workspace lock, no rewrite) until resume.
+func TestPausedProjectDeferredDecisionLeavesCandidateScanUntilResume(test *testing.T) {
+	fixture, recorded := readyDecisionDelivery(test)
+	projectID := dbfx.Project(test, "paused decision spin", testutil.Cols{"status": "paused"})
+	dbfx.Exec(test, `UPDATE issue SET project_id = $1 WHERE id = $2`, projectID, fixture.issueID)
+	candidates := func() bool {
+		rows, err := testHandler.Queries.ListDecisionWakeCandidates(context.Background(), 100)
+		if err != nil {
+			test.Fatal(err)
+		}
+		for _, row := range rows {
+			if row.ID == fixture.decision.ID {
+				return true
+			}
+		}
+		return false
+	}
+	if !candidates() {
+		test.Fatal("answered decision must be a candidate before its first deferral")
+	}
+	if err := deliverDecisionForTest(testHandler, fixture); err != nil {
+		test.Fatal(err)
+	}
+	xmin := func() string {
+		var value string
+		dbfx.QueryRow(test, `SELECT xmin::text FROM decision_answer WHERE id = $1`, recorded.Answer.ID).Scan(&value)
+		return value
+	}
+	first := xmin()
+	if candidates() {
+		test.Fatal("deferred answer on a paused project is still a wake candidate")
+	}
+	if err := deliverDecisionForTest(testHandler, fixture); err != nil {
+		test.Fatal(err)
+	}
+	if got := xmin(); got != first {
+		test.Fatalf("repeat delivery rewrote the deferred answer: xmin %s -> %s", first, got)
+	}
+	dbfx.Exec(test, `UPDATE project SET status = 'planned' WHERE id = $1`, projectID)
+	if !candidates() {
+		test.Fatal("resumed project must make the deferred answer a candidate at once")
+	}
+	if err := deliverDecisionForTest(testHandler, fixture); err != nil {
+		test.Fatal(err)
+	}
+	if got := activeTaskCount(test, fixture.issueID); got != 1 {
+		test.Fatalf("resumed project has %d active tasks, want one", got)
 	}
 }

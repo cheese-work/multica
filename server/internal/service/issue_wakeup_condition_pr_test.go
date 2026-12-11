@@ -20,6 +20,7 @@ import (
 type prConditionTx struct {
 	pgx.Tx
 	issue     pgtype.UUID
+	instIDs   []int64
 	prs       [][]any
 	vcsPRs    [][]any
 	workspace pgtype.UUID
@@ -42,6 +43,13 @@ func (tx *prConditionTx) Query(_ context.Context, sql string, args ...any) (pgx.
 	// itself is covered against PostgreSQL by the condition test suite.
 	if strings.Contains(sql, "FROM vcs_pull_request") {
 		return &sliceRows{rows: tx.vcsPRs}, nil
+	}
+	if strings.Contains(sql, "SELECT DISTINCT pr.installation_id") {
+		rows := make([][]any, 0, len(tx.instIDs))
+		for _, id := range tx.instIDs {
+			rows = append(rows, []any{id})
+		}
+		return &sliceRows{rows: rows}, nil
 	}
 	if !strings.Contains(sql, "WHERE ipr.issue_id=$1") || len(args) != 1 || args[0] != tx.issue {
 		return nil, fmt.Errorf("unexpected PR scope: %s %v", sql, args)
@@ -98,12 +106,12 @@ func (tx *prConditionTx) Exec(_ context.Context, sql string, args ...any) (pgcon
 
 func TestWakeupConditionPREvaluation(t *testing.T) {
 	row := func(state, head, checks string) []any {
-		return []any{int32(1), state, head, checks, head, "", "p1", "acme", "widget", false}
+		return []any{int32(1), state, head, checks, head, "", "p1", "acme", "widget", false, int64(1)}
 	}
 	// conflictRow describes a PR whose snapshot was fetched for snapshotHead
 	// while the PR's current head is "head".
 	conflictRow := func(state, snapshotHead, mergeable string) []any {
-		return []any{int32(1), state, snapshotHead, "", "head", mergeable, "p1", "acme", "widget", false}
+		return []any{int32(1), state, snapshotHead, "", "head", mergeable, "p1", "acme", "widget", false, int64(1)}
 	}
 	for _, tc := range []struct {
 		name, event string
@@ -116,8 +124,8 @@ func TestWakeupConditionPREvaluation(t *testing.T) {
 		{"unlinked", "checks_finished", true, nil, errPRNotLinked, false},
 		{"unlinked merged", "merged", false, nil, errPRNotLinked, false},
 		{"no snapshot", "checks_finished", true, [][]any{row("open", "", "SUCCESS")}, errPRSnapshotPending, false},
-		{"checks verdict for an older head", "checks_finished", true, [][]any{{int32(1), "open", "old", "FAILURE", "head", "MERGEABLE", "p1", "acme", "widget", false}}, errPRSnapshotPending, false},
-		{"checks legacy row with empty head_sha", "checks_finished", true, [][]any{{int32(1), "open", "old", "SUCCESS", "", "MERGEABLE", "p1", "acme", "widget", false}}, nil, true},
+		{"checks verdict for an older head", "checks_finished", true, [][]any{{int32(1), "open", "old", "FAILURE", "head", "MERGEABLE", "p1", "acme", "widget", false, int64(1)}}, errPRSnapshotPending, false},
+		{"checks legacy row with empty head_sha", "checks_finished", true, [][]any{{int32(1), "open", "old", "SUCCESS", "", "MERGEABLE", "p1", "acme", "widget", false, int64(1)}}, nil, true},
 		{"pending", "checks_finished", true, [][]any{row("open", "head", "PENDING")}, nil, false},
 		{"no checks", "checks_finished", true, [][]any{row("open", "head", "")}, nil, false},
 		{"success", "checks_finished", true, [][]any{row("open", "head", "SUCCESS")}, nil, true},
@@ -234,7 +242,7 @@ func TestWakeupConditionPRConflictsAcrossRecompute(t *testing.T) {
 	tx := &prConditionTx{issue: w.IssueID}
 	q := db.New(tx)
 	snapshot := func(head, mergeable string) [][]any {
-		return [][]any{{int32(1), "open", head, "", head, mergeable, "p1", "acme", "widget", false}}
+		return [][]any{{int32(1), "open", head, "", head, mergeable, "p1", "acme", "widget", false, int64(1)}}
 	}
 	for _, step := range []struct {
 		name, previous string
@@ -264,9 +272,9 @@ func TestWakeupConditionPRConflictsAcrossRecompute(t *testing.T) {
 // checks_finished rule. Only a result for a replaced head is baselined, even
 // when another linked PR has a current result.
 func TestBaselineChecksFinishedOnCurrentHead(t *testing.T) {
-	current := []any{int32(1), "open", "head", "SUCCESS", "head", "", "p1", "acme", "widget", false}
-	replaced := []any{int32(2), "open", "old", "SUCCESS", "head", "", "p2", "acme", "widget", false}
-	running := []any{int32(1), "open", "head", "PENDING", "head", "", "p1", "acme", "widget", false}
+	current := []any{int32(1), "open", "head", "SUCCESS", "head", "", "p1", "acme", "widget", false, int64(1)}
+	replaced := []any{int32(2), "open", "old", "SUCCESS", "head", "", "p2", "acme", "widget", false, int64(1)}
+	running := []any{int32(1), "open", "head", "PENDING", "head", "", "p1", "acme", "widget", false, int64(1)}
 	for _, tc := range []struct {
 		name      string
 		rows      [][]any
@@ -312,8 +320,8 @@ func TestWakeupConditionPRDiagnosticPolling(t *testing.T) {
 		want error
 	}{
 		{nil, errPRNotLinked},
-		{[][]any{{int32(1), "open", "", "", "head", "", "p1", "acme", "widget", false}}, errPRSnapshotPending},
-		{[][]any{{int32(1), "open", "head", "PENDING", "head", "MERGEABLE", "p1", "acme", "widget", false}}, nil},
+		{[][]any{{int32(1), "open", "", "", "head", "", "p1", "acme", "widget", false, int64(1)}}, errPRSnapshotPending},
+		{[][]any{{int32(1), "open", "head", "PENDING", "head", "MERGEABLE", "p1", "acme", "widget", false, int64(1)}}, nil},
 	} {
 		tx.prs = step.prs
 		w.LastError = tx.lastError
@@ -376,7 +384,7 @@ func TestSaveConditionDiagnosticReplacesEarlierFailures(t *testing.T) {
 func TestWakeupConditionPRSupersededClosedPR(t *testing.T) {
 	ctx := context.Background()
 	prRow := func(number int32, state, head, checks string, id string) []any {
-		return []any{number, state, head, checks, head, "", id, "acme", "widget", false}
+		return []any{number, state, head, checks, head, "", id, "acme", "widget", false, int64(0)}
 	}
 	for _, replacementState := range []string{"open", "draft"} {
 		t.Run(replacementState, func(t *testing.T) {
@@ -406,7 +414,7 @@ func TestWakeupConditionPRSupersededClosedPR(t *testing.T) {
 			for _, terminal := range []string{"SUCCESS", "FAILURE", "ERROR"} {
 				tx.prs = [][]any{superseded, prRow(2321, replacementState, "55e5f13f", terminal, "p2321")}
 				met, fingerprint, observed, err := s.evaluateCondition(ctx, tx, q, w)
-				wantFP := fmt.Sprintf("pr:2321@55e5f13f:%s", terminal)
+				wantFP := fmt.Sprintf("pr:2321@55e5f13f:%s", finishedChecksKey(terminal, 0))
 				if err != nil || !met || fingerprint != wantFP {
 					t.Fatalf("terminal %s: met=%t fingerprint=%q err=%v; want met=true fingerprint=%q", terminal, met, fingerprint, err, wantFP)
 				}
@@ -504,6 +512,52 @@ func TestWakeupConditionPRVCSClosedPRParity(t *testing.T) {
 			prs, _ := observed["pull_requests"].([]map[string]any)
 			if len(prs) != 1 || prs[0]["number"] != int32(11) || prs[0]["head_sha"] != "h2" {
 				t.Fatalf("observed pull_requests=%v; want only VCS PR 11", prs)
+			}
+		})
+	}
+}
+
+func TestWakeupConditionPRRateLimitDiagnostic(t *testing.T) {
+	ctx := context.Background()
+	pausedUntil := time.Date(2026, 12, 8, 0, 36, 1, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		prs  [][]any
+	}{
+		{
+			name: "pending rollup on current head while paused (CHE-11689)",
+			prs:  [][]any{{int32(1), "open", "h1", "PENDING", "h1", "", "p1", "acme", "widget", false, int64(0)}},
+		},
+		{
+			name: "missing snapshot while paused (CHE-11682)",
+			prs:  [][]any{{int32(1), "open", "", "", "h1", "", "p1", "acme", "widget", false, int64(0)}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &IssueWakeupService{Tasks: &TaskService{
+				PRSnapshotsEnabled: true,
+				PRSnapshotRateLimitUntil: func(installationID int64) (time.Time, bool) {
+					if installationID == 42 {
+						return pausedUntil, true
+					}
+					return time.Time{}, false
+				},
+			}}
+			w := db.IssueWakeup{ID: dbid.NewV7(), IssueID: dbid.NewV7(), Condition: condition(t, map[string]any{"type": "pull_request", "event": "checks_finished"})}
+			tx := &prConditionTx{issue: w.IssueID, instIDs: []int64{42}, prs: tc.prs}
+			q := db.New(tx)
+			if err := s.baselineCondition(ctx, tx, q, w, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if !tx.lastError.Valid || !strings.Contains(tx.lastError.String, errPRSnapshotRateLimited.Error()) || !strings.Contains(tx.lastError.String, "2026-12-08T00:36:01Z") {
+				t.Fatalf("expected rate-limit diagnostic in last_error, got %+v", tx.lastError)
+			}
+			// Once the snapshot updates to SUCCESS (even while rate limit remains),
+			// evaluation succeeds and clears the diagnostic.
+			tx.prs = [][]any{{int32(1), "open", "h1", "SUCCESS", "h1", "", "p1", "acme", "widget", false, int64(0)}}
+			met, _, _, err := s.evaluateCondition(ctx, tx, q, w)
+			if err != nil || !met {
+				t.Fatalf("after snapshot refreshes: met=%t err=%v; want met=true err=nil", met, err)
 			}
 		})
 	}

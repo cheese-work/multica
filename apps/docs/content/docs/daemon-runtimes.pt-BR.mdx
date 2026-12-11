@@ -90,7 +90,7 @@ multica daemon autostart disable
 O comando registrado é `multica daemon start --foreground` para aquele perfil, iniciado pelo sistema operacional no login: um valor de registro Run para o usuário atual no Windows, um LaunchAgent em `~/Library/LaunchAgents` no macOS e uma unit de usuário do systemd no Linux, ou uma entrada XDG autostart quando nenhuma sessão de usuário do systemd estiver disponível. Para um perfil nomeado, adicione `--profile <name>`; cada perfil é registrado separadamente.
 
 - Somente `enable` cria o registro. `multica daemon start` nunca registra por conta própria; ele imprime uma dica de uma linha quando nada está registrado e, quando existe uma entrada criada pelo Multica, atualiza o caminho do executável nela, de modo que atualizar ou mover a CLI não exige outro `enable`.
-- No macOS e no Linux, a sessão de login recebe apenas o `PATH` capturado do seu shell no momento do `enable`. Outras variáveis exportadas (chaves de API, `HTTPS_PROXY` etc.) não são herdadas. Salve configurações do daemon com `multica config set` e coloque outras variáveis no ambiente do seu usuário.
+- No Windows, o daemon herda o ambiente do usuário que faz login; adicione os diretórios das CLIs de agentes ao seu `PATH` de usuário do Windows para que o daemon possa encontrá-los ao iniciar a sessão. No macOS e no Linux, a sessão de login recebe apenas o `PATH` capturado do seu shell no momento do `enable` (e atualizado quando o Multica reescreve a entrada); outras variáveis exportadas (chaves de API, `HTTPS_PROXY` etc.) não são herdadas. Salve configurações do daemon com `multica config set` e coloque outras variáveis no ambiente do seu usuário.
 - Uma unit de usuário do systemd inicia no login. Para iniciar no boot sem fazer login, execute `loginctl enable-linger <username>` conforme sugerido pela saída de `enable`.
 - `multica daemon stop` para o daemon em execução, mas mantém o registro.
 - Se um arquivo que o Multica não criou já estiver naquele local (sua própria unit do systemd, por exemplo), `enable` e `disable` se recusam a modificá-lo.
@@ -214,6 +214,10 @@ O daemon mantém um cache de repositório bare por repositório do espaço de tr
 Novos nomes de diretório de cache usam até 16 caracteres ASCII do nome do repositório mais um hash de 12 caracteres, evitando que URLs remotas longas alonguem os caminhos de metadados do Git no Windows. Durante sincronização ou checkout, um cache existente é movido para o nome curto caso não restem worktrees registrados após a remoção de entradas obsoletas e o destino não exista. Seu conteúdo é preservado sem clonar novamente. Caches com worktrees registrados mantêm seus caminhos originais para que checkouts vinculados continuem funcionando. Se a migração falhar, o daemon registra um aviso e continua usando o cache existente; uma tentativa posterior pode repetir o processo.
 
 Um cache só é removido quando as três condições se cumprem: nenhum espaço de trabalho ou projeto referencia mais o repositório, nenhum worktree permanece e nenhuma execução fez checkout dele nos últimos 30 dias. Ele é clonado novamente quando necessário. Após remover branches obsoletos de agentes, o daemon executa `git reflog expire --expire=30.days --all` e `git gc --prune=30.days` no cache enquanto nenhuma execução estiver rodando.
+
+Quando o daemon usa tokens GitHub emitidos pelo servidor (`"token_source": "server"` em `MULTICA_BROKER_CONFIG` com `MULTICA_GITHUB_TOKEN_SOURCE=on` no servidor), clones, fetches, prunes remotos e fallbacks de origin em checkouts isolados exigem uma tarefa ativa e autenticam-se com um token de leitura com escopo de operação (`contents:read`, `metadata:read`), revogado imediatamente ao término da operação Git. O modo servidor falha de forma fechada (**fail-closed**) para **repositórios públicos e privados**: se faltar uma entrada positiva `repo_ids["owner/repo"]` em `MULTICA_BROKER_CONFIG` ou uma instalação do GitHub App conectada ao workspace, a operação falha explicitamente com erro de mapeamento ou instalação ausente (`no GitHub repository ID configured for ...` / `mint_stage=repo_not_configured`) antes de qualquer chamada Git não autenticada, fallback de credential helper/PAT/chave local ou atualização do cache. Caches locais válidos permanecem intactos (recuperação offline em cache não usa rede), e a sincronização em segundo plano sem tarefa ativa pula operações de rede. Para adicionar um mapeamento ausente, inclua `"owner/repo": <id-numérico-do-repositório>` em `repo_ids` no arquivo JSON `MULTICA_BROKER_CONFIG`, confirme a instalação do GitHub App em **Configurações → Código** e reinicie o daemon.
+
+Em execuções com sandbox, o socket do broker (`MULTICA_BROKER_SOCKET`) também inicia em modo somente leitura e não fixado antes do checkout, com autoridade derivada do lançamento da tarefa: execuções restritas comuns podem executar `gh` somente leitura em repositórios configurados antes do checkout; execuções de intake restringem leituras `gh` estritamente ao repositório fixado validado em interseção com `repo_ids`; execuções elevadas recusam todas as rotas brutas de token de leitura (`HTTP 403`) antes e depois do checkout e mantêm o proxy de leitura mediado. As rotas de mutação (`/pin`, `/push`, `/pr`, `/base-refresh`) respondem `HTTP 403` até o primeiro `multica repo checkout` próprio fixar atomicamente o escopo de escrita.
 
 ### Sessões, memória e diretórios temporários
 
@@ -346,6 +350,22 @@ Remova a substituição de caminho:
 ```bash
 multica runtime profile unset-path <profile-id>
 ```
+
+Para substituir o modo de sandbox (`audit` ou `on`) de um perfil apenas nesta máquina (apenas operador; requer reinício do daemon):
+
+```bash
+multica runtime profile set-sandbox <profile-id> --mode on
+multica runtime profile show-sandbox [profile-id]
+multica runtime profile clear-sandbox <profile-id>
+```
+
+Limites operacionais e recuperação para perfis com sandbox por perfil:
+
+- **Escopo compatível**: O isolamento `on` por perfil aplica namespaces Linux `bwrap`, `HOME` restrito, lista de variáveis permitidas, proxy de saída e controle de broker apenas para perfis `claude` e `codex` compatíveis. Perfis personalizados desabilitam pool aquecido, retomada de sessão e tarefas de fundo `output-only` (`on` e `audit`). Testes em Linux não comprovam execução no Darwin.
+- **Limitações do modo audit**: O modo `audit` executa sem `bwrap`, sem `HOME` restrito, sem isolamento de ambiente e sem broker pronto (`isolated: false`, `broker: "off"`). Zero recusas em `audit` não comprovam compatibilidade nem segurança em `on`.
+- **OAuth vs mediação de chave de API**: Logins em arquivo (`~/.claude/.credentials.json` ou `$CODEX_HOME/auth.json`) são copiados por execução (`0400`) para dentro do diretório isolado. A mediação opcional por gateway de chave de API (para `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` e `OPENAI_API_KEY`) substitui chaves apenas nas rotas aprovadas (`/v1/messages`, `/v1/responses`) e é separada dos logins OAuth.
+- **Permissões de pausa e drenagem limitada**: Antes de reiniciar o daemon para trocar o binário ou o modo de sandbox, somente o dono da máquina/runtime ou o proprietário do espaço de trabalho pode pausar a máquina pela interface **Runtimes** (motivo `maintenance`, TTL de 2 horas; `paused_by` é ocultado fora do espaço de trabalho de origem; administradores sem propriedade e tokens de agente não podem pausar). Aguarde em drenagem limitada (até 30 minutos) até zerar tarefas em execução, aguardando recurso e em conclusão em todos os espaços conectados, adquira a trava local fora de qualquer tarefa do daemon (`multica daemon maintenance acquire --ttl 30m`) e reinicie. Confirme PID, versão/commit e leitura de `daemon_sandbox`/`scoped_sandbox_ack` antes de liberar a manutenção e retomar a máquina.
+- **Rollback**: Limpe a substituição por perfil (`multica runtime profile clear-sandbox <profile-id>`), ou restaure o binário e `config.json` salvos seguindo a mesma sequência de pausa, drenagem limitada e manutenção, reinicie, valide as leituras e retome.
 
 Editar um perfil afeta apenas execuções assumidas depois da alteração.
 

@@ -341,7 +341,7 @@ func (h *Handler) updateIssueWithStatusGuard(ctx context.Context, workspaceID pg
 	var issue, current db.Issue
 	var cancelledWakeups []db.AgentTaskQueue
 	moveGuard := issueMoveGuardFrom(ctx)
-	err := h.runWithIssueStatusGuard(ctx, workspaceID, statusKey, wf != nil || moveGuard != nil || statusRecordFrom(ctx) != nil || routeCaptureFrom(ctx) != nil || memberRouteOverrideArmed(ctx) || len(issueWriteTaint(ctx)) > 0 || ctx.Value(issueWriteExternalReadKey{}) != nil, func(q *db.Queries) error {
+	err := h.runWithIssueStatusGuard(ctx, workspaceID, statusKey, wf != nil || moveGuard != nil || statusRecordFrom(ctx) != nil || len(issueWriteTaint(ctx)) > 0 || ctx.Value(issueWriteExternalReadKey{}) != nil, func(q *db.Queries) error {
 		if err := claimHandoffOperation(ctx, q); err != nil {
 			return err
 		}
@@ -401,12 +401,6 @@ func (h *Handler) writeIssueLocked(ctx context.Context, q *db.Queries, workspace
 			return db.Issue{}, current, nil, err
 		}
 	}
-	if err := markMemberRouteOverride(ctx, q, workspaceID, params); err != nil {
-		return db.Issue{}, current, nil, err
-	}
-	if err := captureRouteLabel(ctx, q, params); err != nil {
-		return db.Issue{}, current, nil, err
-	}
 	if err := h.applyDecisionEpisode(ctx, q, workspaceID, wf, &params); err != nil {
 		return db.Issue{}, current, nil, err
 	}
@@ -454,18 +448,23 @@ func updateIssueStoppingWakeups(ctx context.Context, q *db.Queries, params db.Up
 		return db.Issue{}, nil, err
 	}
 	rec := statusRecordFrom(ctx)
-	recordStatus := rec != nil && params.Status.Valid
+	recordStatus := false
 	var fromStatus string
-	if recordStatus {
-		// Lock first so "from" is the status this write replaces, not the
-		// caller's earlier read.
+	if rec != nil && params.Status.Valid {
+		// Lock first so "from" and the live duplicate mark are evaluated on the
+		// row this write replaces, not the caller's pre-lock read.
 		prior, err := q.LockIssueForDescriptionUpdate(ctx, db.LockIssueForDescriptionUpdateParams{ID: params.ID, WorkspaceID: rec.workspaceID})
 		if err != nil {
 			return db.Issue{}, nil, fmt.Errorf("lock issue for status history: %w", err)
 		}
 		fromStatus = prior.Status
+		rec.duplicateNamed = duplicateRowNamesMoveQueries(ctx, q, params, prior)
+		if rec.duplicateNamed && rec.comment != nil {
+			return db.Issue{}, nil, errHandoffCommentUnsupportedMove
+		}
+		recordStatus = !rec.duplicateNamed
 		rec.intakeRelease = ""
-		if params.Status.String != fromStatus {
+		if recordStatus && params.Status.String != fromStatus {
 			if rec.intakeRelease, err = intakeReleaseKey(ctx, q, rec, params.ID, params.Status.String); err != nil {
 				return db.Issue{}, nil, err
 			}
@@ -528,7 +527,7 @@ func updateIssueStoppingWakeups(ctx context.Context, q *db.Queries, params db.Up
 	}
 	// The intent to run the handler is written with the write that hands the
 	// issue to it, so a crash after the commit leaves it behind to find.
-	if rec != nil && rec.intent != nil {
+	if rec != nil && !rec.duplicateNamed && rec.intent != nil {
 		if err := writeHandoffIntent(ctx, q, rec, issue); err != nil {
 			return db.Issue{}, nil, err
 		}
@@ -584,7 +583,8 @@ func updateIssueStoppingWakeups(ctx context.Context, q *db.Queries, params db.Up
 			return db.Issue{}, nil, err
 		}
 		if service.ProjectInactive(status) {
-			stopped, err := q.CancelAgentTasksByIssue(ctx, issue.ID)
+			// A pause drains: its running run lives on. Cancel and complete stop every run.
+			stopped, err := q.CancelIssueAgentTasks(ctx, db.CancelIssueAgentTasksParams{IssueID: issue.ID, KeepRunning: status == "paused"})
 			if err != nil {
 				return db.Issue{}, nil, err
 			}
@@ -755,14 +755,20 @@ func duplicateOfPointer(status string, id pgtype.UUID) pgtype.UUID {
 // concurrent move (the locked status already matched), so it moved nothing.
 // Without this the event would claim a move no row names (CHE-2854).
 func statusMoveRecorded(statusChanged bool, rec *statusRecord) bool {
-	return statusChanged && (rec == nil || rec.activity != nil)
+	return statusChanged && (rec == nil || rec.duplicateNamed || rec.activity != nil)
 }
+
+var errHandoffCommentUnsupportedMove = errors.New("handoff_comment cannot ride a duplicate-mark move")
 
 // duplicateRowNamesMove reports whether the duplicate_marked or
 // duplicate_unmarked row the listener writes stands in for this write's status
 // row (MUL-7349). It does not when the pointer is a leftover or its original
 // is gone: no duplicate row is written, so the status row records the move.
 func (h *Handler) duplicateRowNamesMove(ctx context.Context, params db.UpdateIssueParams, prev db.Issue) bool {
+	return duplicateRowNamesMoveQueries(ctx, h.Queries, params, prev)
+}
+
+func duplicateRowNamesMoveQueries(ctx context.Context, q *db.Queries, params db.UpdateIssueParams, prev db.Issue) bool {
 	if params.DuplicateOfIssueID.Valid {
 		return true
 	}
@@ -770,7 +776,7 @@ func (h *Handler) duplicateRowNamesMove(ctx context.Context, params db.UpdateIss
 	if !mark.Valid {
 		return false
 	}
-	_, err := h.Queries.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: mark, WorkspaceID: prev.WorkspaceID})
+	_, err := q.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: mark, WorkspaceID: prev.WorkspaceID})
 	return err == nil
 }
 
@@ -1688,11 +1694,13 @@ func buildSearchQueryDriving(phrase string, terms []string, queryNum int, hasNum
 	if hasNum {
 		directHitParts = append(directHitParts, "im.number_exact")
 	}
-	// Cancelled issues sort behind every live match unless an exact title or
-	// identifier shows that the user is targeting that specific issue.
+	// Cancelled issues, and custom statuses in the closed category, sort behind
+	// every live match unless an exact title or identifier shows that the user
+	// is targeting that specific issue. The built-in key is matched on its own
+	// so the demotion holds even where the catalog has no row for it.
 	cancelledRank := fmt.Sprintf(
-		"CASE WHEN im.status = 'cancelled' AND NOT (%s) THEN 1 ELSE 0 END",
-		strings.Join(directHitParts, " OR "),
+		"CASE WHEN (im.status = 'cancelled' OR im.status IN (SELECT s.key FROM issue_status s WHERE s.workspace_id = %s AND s.category = '%s')) AND NOT (%s) THEN 1 ELSE 0 END",
+		wsParam, issuestatus.CategoryClosed, strings.Join(directHitParts, " OR "),
 	)
 	statusRank := `CASE im.status
 		WHEN 'in_progress' THEN 0
@@ -1771,6 +1779,599 @@ func buildSearchQueryDriving(phrase string, terms []string, queryNum int, hasNum
 		pageCandidatesCTE,
 		wsParam,
 		wsParam,
+	)
+
+	return query, args
+}
+
+// buildBoundedSearchQuery builds the bounded search pipeline used when every
+// search term is common (>= drivingProbeCap).
+//
+// When boundedIssues is true (open-issue or single-project slices up to
+// boundedIssueScanCap rows), it evaluates title/description flags across those
+// issues first, stops without scanning comments if limit+offset live rank 0..6
+// matches already exist, and otherwise probes comment_search_text per remaining
+// candidate issue via idx_comment_search_text_workspace_issue.
+//
+// When boundedIssues is false (e.g. include_closed=true on a large workspace),
+// it scans only issue_search_text matches for the driving term first, stops if
+// limit+offset live rank 0..6 matches exist, and otherwise scans comments once
+// without ARRAY_AGG. Matching comment snippets are hydrated via LATERAL only
+// for the final page_candidates rows.
+func buildBoundedSearchQuery(phrase string, terms []string, queryNum int, hasNum bool, includeClosed bool, terminalStatusKeys []string, projectID pgtype.UUID, drivingTerm int, boundedIssues bool, limit, offset int, hiddenProjectIDs ...pgtype.UUID) (string, []any) {
+	lowerPhrase := strings.ToLower(phrase)
+	lowerTerms := make([]string, len(terms))
+	foldedTerms := make([]string, len(terms))
+	for i, term := range terms {
+		lowerTerms[i] = strings.ToLower(term)
+		foldedTerms[i] = foldDiacritics(term)
+	}
+	phrase = foldDiacritics(phrase)
+	terms = foldedTerms
+	exactDiacritics := lowerPhrase != phrase
+
+	args := []any{}
+	nextArg := func(value any) string {
+		args = append(args, value)
+		return fmt.Sprintf("$%d", len(args))
+	}
+
+	escapedPhrase := escapeLike(phrase)
+	phraseParam := nextArg(escapedPhrase)                     // $1
+	phraseContainsParam := nextArg("%" + escapedPhrase + "%") // $2
+	phraseStartsWithParam := nextArg(escapedPhrase + "%")     // $3
+	wsParam := nextArg(nil)                                   // $4: workspace_id, filled by caller
+
+	var termContainsParams []string
+	if len(terms) > 1 {
+		for _, term := range terms {
+			termContainsParams = append(termContainsParams, nextArg("%"+escapeLike(term)+"%"))
+		}
+	}
+	textLikeParams := append([]string{phraseContainsParam}, termContainsParams...)
+
+	numParam := ""
+	if hasNum {
+		numParam = nextArg(queryNum)
+	}
+
+	const shortTermLen = 2
+	drivingParam, longest := "", shortTermLen
+	if len(terms) == 1 {
+		if hasNum || utf8.RuneCountInString(terms[0]) > longest {
+			drivingParam = phraseContainsParam
+		}
+	} else if drivingTerm >= 0 && drivingTerm < len(terms) && utf8.RuneCountInString(terms[drivingTerm]) > shortTermLen {
+		drivingParam = termContainsParams[drivingTerm]
+	} else {
+		for index, term := range terms {
+			if n := utf8.RuneCountInString(term); n > longest {
+				drivingParam, longest = termContainsParams[index], n
+			}
+		}
+	}
+
+	commentReadParams := []string{phraseContainsParam}
+	shortTerm := make([]bool, len(termContainsParams))
+	for index, term := range terms {
+		if len(termContainsParams) == 0 {
+			break
+		}
+		if utf8.RuneCountInString(term) <= shortTermLen {
+			shortTerm[index] = true
+			continue
+		}
+		commentReadParams = append(commentReadParams, termContainsParams[index])
+	}
+
+	terminalStatusesParam := ""
+	if !includeClosed {
+		terminalStatusesParam = nextArg(terminalStatusKeys)
+	}
+
+	casedMatch := func(string) string { return "FALSE" }
+	if exactDiacritics {
+		casedParts := []string{"%s LIKE " + nextArg("%"+escapeLike(lowerPhrase)+"%")}
+		if len(termContainsParams) > 1 {
+			var casedTerms []string
+			for _, term := range lowerTerms {
+				casedTerms = append(casedTerms, "%s LIKE "+nextArg("%"+escapeLike(term)+"%"))
+			}
+			casedParts = append(casedParts, "("+strings.Join(casedTerms, " AND ")+")")
+		}
+		casedPattern := "(" + strings.Join(casedParts, " OR ") + ")"
+		casedMatch = func(rawLower string) string {
+			return strings.ReplaceAll(casedPattern, "%s", rawLower)
+		}
+	}
+
+	hiddenProjectsParam := ""
+	if len(hiddenProjectIDs) > 0 {
+		hiddenProjectsParam = nextArg(hiddenProjectIDs)
+	}
+	projectParam := ""
+	if projectID.Valid {
+		projectParam = nextArg(projectID)
+	}
+
+	skipComments := isDigitsOnly(phrase) || drivingParam == ""
+	useEarlyExit := !skipComments && !exactDiacritics
+	limitPlusOffsetParam := ""
+	if useEarlyExit {
+		if limit < 1 {
+			limit = 20
+		}
+		if offset < 0 {
+			offset = 0
+		}
+		limitPlusOffsetParam = nextArg(limit + offset)
+	}
+	limitParam := nextArg(nil)
+	offsetParam := nextArg(nil)
+
+	issueWhere := "i.workspace_id = " + wsParam
+	if projectParam != "" {
+		issueWhere += " AND i.project_id = " + projectParam
+	}
+	if terminalStatusesParam != "" {
+		issueWhere += fmt.Sprintf(" AND NOT (i.status = ANY(%s::text[]))", terminalStatusesParam)
+	}
+	if hiddenProjectsParam != "" {
+		issueWhere += " AND " + hiddenProjectPredicate("i.project_id", hiddenProjectsParam)
+	}
+
+	const (
+		loweredIssueTitle       = "lowered_issue_title.lowered"
+		loweredIssueDescription = "lowered_issue_description.lowered"
+	)
+	titlePhrasePredicate := fmt.Sprintf("%s LIKE %s", loweredIssueTitle, phraseContainsParam)
+	titleTermPredicates := make([]string, 0, len(termContainsParams))
+	for _, termParam := range termContainsParams {
+		titleTermPredicates = append(titleTermPredicates, fmt.Sprintf("%s LIKE %s", loweredIssueTitle, termParam))
+	}
+	titleMatchParts := []string{titlePhrasePredicate}
+	if len(termContainsParams) > 1 {
+		titleMatchParts = append(titleMatchParts, "("+strings.Join(titleTermPredicates, " AND ")+")")
+	}
+	titleMatchExpr := "(" + strings.Join(titleMatchParts, " OR ") + ")"
+
+	issueFlagColumns := []string{
+		"i.id AS issue_id",
+		"i.status",
+		"i.updated_at",
+		fmt.Sprintf("%s = %s AS title_exact", loweredIssueTitle, phraseParam),
+		fmt.Sprintf("%s LIKE %s AS title_starts_with", loweredIssueTitle, phraseStartsWithParam),
+		fmt.Sprintf("%s AS title_phrase", titlePhrasePredicate),
+		fmt.Sprintf("COALESCE(%s LIKE %s, FALSE) AS description_phrase", loweredIssueDescription, phraseContainsParam),
+	}
+	if hasNum {
+		issueFlagColumns = append(issueFlagColumns, fmt.Sprintf("i.number = %s AS number_exact", numParam))
+	}
+	for index, termParam := range termContainsParams {
+		issueFlagColumns = append(issueFlagColumns,
+			fmt.Sprintf("%s AS title_term_%d", titleTermPredicates[index], index),
+			fmt.Sprintf("COALESCE(%s LIKE %s, FALSE) AS description_term_%d", loweredIssueDescription, termParam, index),
+		)
+	}
+	if exactDiacritics {
+		issueFlagColumns = append(issueFlagColumns,
+			"COALESCE("+casedMatch("ist.title_accents")+", FALSE) AS title_cased",
+			"COALESCE("+casedMatch("ist.description_accents")+", FALSE) AS description_cased",
+		)
+	}
+
+	issueSelectFrom := func(fromClause, extraWhere string) string {
+		where := issueWhere
+		if extraWhere != "" {
+			where += " AND " + extraWhere
+		}
+		return fmt.Sprintf(`SELECT %s
+		FROM %s
+		CROSS JOIN LATERAL (
+			SELECT ist.title_folded AS lowered
+			OFFSET 0
+		) lowered_issue_title
+		LEFT JOIN LATERAL (
+			SELECT ist.description_folded AS lowered
+			WHERE NOT %s
+			OFFSET 0
+		) lowered_issue_description ON TRUE
+		WHERE %s`,
+			strings.Join(issueFlagColumns, ",\n\t\t\t"),
+			fromClause,
+			titleMatchExpr,
+			where,
+		)
+	}
+
+	directMatchParts := []string{"im.title_phrase", "im.description_phrase"}
+	if len(termContainsParams) > 1 {
+		var titleTerms, descTerms []string
+		for index := range termContainsParams {
+			titleTerms = append(titleTerms, fmt.Sprintf("im.title_term_%d", index))
+			descTerms = append(descTerms, fmt.Sprintf("im.description_term_%d", index))
+		}
+		directMatchParts = append(directMatchParts,
+			"("+strings.Join(titleTerms, " AND ")+")",
+			"("+strings.Join(descTerms, " AND ")+")",
+		)
+	}
+	if hasNum {
+		directMatchParts = append(directMatchParts, "im.number_exact")
+	}
+	directMatchExpr := "(" + strings.Join(directMatchParts, " OR ") + ")"
+
+	directHitParts := []string{"im.title_exact"}
+	if hasNum {
+		directHitParts = append(directHitParts, "im.number_exact")
+	}
+	cancelledZeroExpr := fmt.Sprintf("(im.status <> 'cancelled' OR %s)", strings.Join(directHitParts, " OR "))
+
+	var ctes []string
+	issueCTE := "issue_matches"
+	if boundedIssues || skipComments {
+		var fromClause string
+		if boundedIssues {
+			fromClause = "issue i\n\t\tJOIN issue_search_text ist ON ist.issue_id = i.id AND ist.workspace_id = i.workspace_id"
+		} else {
+			var arms []string
+			if drivingParam != "" {
+				arms = []string{
+					fmt.Sprintf("SELECT issue_id FROM issue_search_text WHERE workspace_id = %s AND title_folded LIKE %s", wsParam, drivingParam),
+					fmt.Sprintf("SELECT issue_id FROM issue_search_text WHERE workspace_id = %s AND description_folded LIKE %s", wsParam, drivingParam),
+				}
+			} else {
+				arms = []string{
+					fmt.Sprintf("SELECT issue_id FROM issue_search_text WHERE workspace_id = %s AND (%s)", wsParam, foldedLikeAny("title_folded", textLikeParams)),
+				}
+			}
+			if numParam != "" {
+				arms = append(arms, fmt.Sprintf("SELECT id AS issue_id FROM issue WHERE workspace_id = %s AND number = %s", wsParam, numParam))
+			}
+			fromClause = "(\n\t\t\t" + strings.Join(arms, "\n\t\t\tUNION\n\t\t\t") + "\n\t\t) candidate\n\t\tJOIN issue i ON i.id = candidate.issue_id AND i.workspace_id = " + wsParam + "\n\t\tJOIN issue_search_text ist ON ist.issue_id = i.id AND ist.workspace_id = i.workspace_id"
+		}
+		ctes = append(ctes, fmt.Sprintf(`issue_matches AS MATERIALIZED (
+		%s
+	)`, issueSelectFrom(fromClause, "")))
+	} else {
+		issueCTE = "issue_hits"
+		var arms []string
+		if drivingParam != "" {
+			arms = []string{
+				fmt.Sprintf("SELECT issue_id FROM issue_search_text WHERE workspace_id = %s AND title_folded LIKE %s", wsParam, drivingParam),
+				fmt.Sprintf("SELECT issue_id FROM issue_search_text WHERE workspace_id = %s AND description_folded LIKE %s", wsParam, drivingParam),
+			}
+		} else {
+			arms = []string{
+				fmt.Sprintf("SELECT issue_id FROM issue_search_text WHERE workspace_id = %s AND (%s)", wsParam, foldedLikeAny("title_folded", textLikeParams)),
+			}
+		}
+		if numParam != "" {
+			arms = append(arms, fmt.Sprintf("SELECT id AS issue_id FROM issue WHERE workspace_id = %s AND number = %s", wsParam, numParam))
+		}
+		ctes = append(ctes, fmt.Sprintf(`issue_hits AS MATERIALIZED (
+		%s
+	)`, issueSelectFrom("(\n\t\t\t"+strings.Join(arms, "\n\t\t\tUNION\n\t\t\t")+"\n\t\t) candidate\n\t\tJOIN issue i ON i.id = candidate.issue_id AND i.workspace_id = "+wsParam+"\n\t\tJOIN issue_search_text ist ON ist.issue_id = i.id AND ist.workspace_id = i.workspace_id", "")))
+	}
+
+	needCommentsExpr := "TRUE"
+	if skipComments {
+		needCommentsExpr = "FALSE"
+	} else if useEarlyExit {
+		ctes = append(ctes, fmt.Sprintf(`sufficient_direct AS MATERIALIZED (
+		SELECT 1
+		FROM %s im
+		WHERE (%s) AND %s
+		LIMIT %s
+	)`, issueCTE, directMatchExpr, cancelledZeroExpr, limitPlusOffsetParam))
+		needCommentsExpr = fmt.Sprintf("(SELECT count(*) FROM sufficient_direct) < %s", limitPlusOffsetParam)
+	}
+
+	if skipComments {
+		emptyCols := []string{"NULL::uuid AS issue_id", "FALSE AS comment_phrase"}
+		for index := range termContainsParams {
+			if !shortTerm[index] {
+				emptyCols = append(emptyCols, fmt.Sprintf("FALSE AS comment_term_%d", index))
+			}
+		}
+		if len(termContainsParams) > 1 {
+			emptyCols = append(emptyCols, "FALSE AS comment_all_terms")
+		}
+		if exactDiacritics {
+			emptyCols = append(emptyCols, "FALSE AS comment_diacritic_match")
+		}
+		ctes = append(ctes, fmt.Sprintf(`comment_matches AS (
+		SELECT %s
+		WHERE FALSE
+	)`, strings.Join(emptyCols, ", ")))
+	} else {
+		innerCols := []string{
+			"cst.issue_id",
+			fmt.Sprintf("cst.content_folded LIKE %s AS c_phrase", phraseContainsParam),
+		}
+		outerCols := []string{
+			"b.issue_id",
+			"BOOL_OR(b.c_phrase) AS comment_phrase",
+		}
+		havingFlags := []string{"BOOL_OR(b.c_phrase)"}
+		var allTermCols []string
+		for index, termParam := range termContainsParams {
+			innerCols = append(innerCols, fmt.Sprintf("cst.content_folded LIKE %s AS c_term_%d", termParam, index))
+			allTermCols = append(allTermCols, fmt.Sprintf("b.c_term_%d", index))
+			if shortTerm[index] {
+				continue
+			}
+			outerCols = append(outerCols, fmt.Sprintf("BOOL_OR(b.c_term_%d) AS comment_term_%d", index, index))
+			havingFlags = append(havingFlags, fmt.Sprintf("BOOL_OR(b.c_term_%d)", index))
+		}
+		if len(termContainsParams) > 1 {
+			outerCols = append(outerCols, fmt.Sprintf("BOOL_OR(%s) AS comment_all_terms", strings.Join(allTermCols, " AND ")))
+		}
+		if exactDiacritics {
+			innerCols = append(innerCols, "COALESCE("+casedMatch("cst.content_accents")+", FALSE) AS c_diacritic")
+			outerCols = append(outerCols, "BOOL_OR(b.c_diacritic) AS comment_diacritic_match")
+		}
+
+		resolvedCond := directMatchExpr
+		if exactDiacritics {
+			resolvedCond = fmt.Sprintf("((%s) AND (im.title_cased OR im.description_cased))", directMatchExpr)
+		}
+		if boundedIssues {
+			ctes = append(ctes, fmt.Sprintf(`comment_matches AS MATERIALIZED (
+		SELECT %s
+		FROM issue_matches im
+		JOIN LATERAL (
+			SELECT %s
+			FROM comment_search_text cst
+			WHERE cst.workspace_id = %s
+				AND cst.issue_id = im.issue_id
+				AND (%s)
+			OFFSET 0
+		) b ON TRUE
+		WHERE (%s)
+			AND NOT %s
+		GROUP BY b.issue_id
+		HAVING %s
+	)`,
+				strings.Join(outerCols, ",\n\t\t\t"),
+				strings.Join(innerCols, ",\n\t\t\t\t"),
+				wsParam,
+				foldedLikeAny("cst.content_folded", commentReadParams),
+				needCommentsExpr,
+				resolvedCond,
+				strings.Join(havingFlags, " OR "),
+			))
+		} else {
+			// Single-term queries never split across fields/comments, so scanning
+			// comments matching drivingParam suffices. Multi-term queries also check
+			// comments on driving issues (partial issue hits or comment_driving_issues)
+			// so spread terms like title:alpha + comment:beta still meet.
+			if len(terms) <= 1 {
+				ctes = append(ctes, fmt.Sprintf(`comment_matches AS MATERIALIZED (
+		SELECT %s
+		FROM (
+			SELECT %s
+			FROM comment_search_text cst
+			WHERE (%s)
+				AND cst.workspace_id = %s
+				AND cst.content_folded LIKE %s
+				AND EXISTS (SELECT 1 FROM issue i WHERE i.id = cst.issue_id AND %s)
+			OFFSET 0
+		) b
+		GROUP BY b.issue_id
+		HAVING %s
+	)`,
+					strings.Join(outerCols, ",\n\t\t\t"),
+					strings.Join(innerCols, ",\n\t\t\t\t"),
+					needCommentsExpr,
+					wsParam,
+					drivingParam,
+					issueWhere,
+					strings.Join(havingFlags, " OR "),
+				))
+			} else {
+				ctes = append(ctes, fmt.Sprintf(`driving_comment_targets AS (
+		SELECT im.issue_id
+		FROM issue_hits im
+		WHERE (%s) AND NOT %s
+		UNION
+		SELECT cst.issue_id
+		FROM comment_search_text cst
+		WHERE (%s)
+			AND cst.workspace_id = %s
+			AND cst.content_folded LIKE %s
+			AND EXISTS (SELECT 1 FROM issue i WHERE i.id = cst.issue_id AND %s)
+	)`,
+					needCommentsExpr,
+					resolvedCond,
+					needCommentsExpr,
+					wsParam,
+					drivingParam,
+					issueWhere,
+				))
+				ctes = append(ctes, fmt.Sprintf(`comment_matches AS MATERIALIZED (
+		SELECT %s
+		FROM driving_comment_targets dt
+		JOIN LATERAL (
+			SELECT %s
+			FROM comment_search_text cst
+			WHERE cst.workspace_id = %s
+				AND cst.issue_id = dt.issue_id
+				AND (%s)
+			OFFSET 0
+		) b ON TRUE
+		GROUP BY b.issue_id
+		HAVING %s
+	)`,
+					strings.Join(outerCols, ",\n\t\t\t"),
+					strings.Join(innerCols, ",\n\t\t\t\t"),
+					wsParam,
+					foldedLikeAny("cst.content_folded", commentReadParams),
+					strings.Join(havingFlags, " OR "),
+				))
+			}
+			ctes = append(ctes, fmt.Sprintf(`extra_issue_matches AS (
+		%s
+	)`, issueSelectFrom(
+				"comment_matches cm\n\t\tJOIN issue i ON i.id = cm.issue_id AND i.workspace_id = "+wsParam+"\n\t\tJOIN issue_search_text ist ON ist.issue_id = i.id AND ist.workspace_id = i.workspace_id",
+				fmt.Sprintf("(%s) AND NOT EXISTS (SELECT 1 FROM issue_hits ih WHERE ih.issue_id = cm.issue_id)", needCommentsExpr),
+			)))
+			ctes = append(ctes, `issue_matches AS (
+		SELECT * FROM issue_hits
+		UNION ALL
+		SELECT * FROM extra_issue_matches
+	)`)
+		}
+	}
+
+	diacriticRank := "0"
+	if exactDiacritics {
+		diacriticRank = "CASE WHEN im.title_cased OR im.description_cased OR COALESCE(cm.comment_diacritic_match, FALSE) THEN 0 ELSE 1 END"
+	}
+
+	eligibleParts := []string{
+		"im.title_phrase",
+		"im.description_phrase",
+		"COALESCE(cm.comment_phrase, FALSE)",
+	}
+	if len(termContainsParams) > 1 {
+		var allTerms []string
+		for index := range termContainsParams {
+			commentHasTerm := fmt.Sprintf("COALESCE(cm.comment_term_%d, FALSE)", index)
+			if shortTerm[index] {
+				commentHasTerm = fmt.Sprintf(
+					"(%s AND EXISTS (SELECT 1 FROM comment_search_text cst WHERE cst.workspace_id = %s AND cst.issue_id = im.issue_id AND cst.content_folded LIKE %s))",
+					needCommentsExpr, wsParam, termContainsParams[index])
+			}
+			allTerms = append(allTerms, fmt.Sprintf(
+				"(im.title_term_%[1]d OR im.description_term_%[1]d OR %[2]s)", index, commentHasTerm))
+		}
+		eligibleParts = append(eligibleParts, "("+strings.Join(allTerms, " AND ")+")")
+	}
+	if hasNum {
+		eligibleParts = append(eligibleParts, "im.number_exact")
+	}
+	eligibleExpr := "(" + strings.Join(eligibleParts, " OR ") + ")"
+
+	rankCases := []string{}
+	if hasNum {
+		rankCases = append(rankCases, "WHEN im.number_exact THEN 0")
+	}
+	rankCases = append(rankCases,
+		"WHEN im.title_exact THEN 1",
+		"WHEN im.title_starts_with THEN 2",
+		"WHEN im.title_phrase THEN 3",
+	)
+	if len(termContainsParams) > 1 {
+		var titleTerms []string
+		for index := range termContainsParams {
+			titleTerms = append(titleTerms, fmt.Sprintf("im.title_term_%d", index))
+		}
+		rankCases = append(rankCases, "WHEN ("+strings.Join(titleTerms, " AND ")+") THEN 4")
+	}
+	rankCases = append(rankCases, "WHEN im.description_phrase THEN 5")
+	if len(termContainsParams) > 1 {
+		var descriptionTerms []string
+		for index := range termContainsParams {
+			descriptionTerms = append(descriptionTerms, fmt.Sprintf("im.description_term_%d", index))
+		}
+		rankCases = append(rankCases, "WHEN ("+strings.Join(descriptionTerms, " AND ")+") THEN 6")
+	}
+	rankCases = append(rankCases, "WHEN COALESCE(cm.comment_phrase, FALSE) THEN 7")
+	if len(termContainsParams) > 1 {
+		rankCases = append(rankCases, "WHEN COALESCE(cm.comment_all_terms, FALSE) THEN 8")
+	}
+	rankExpr := "CASE " + strings.Join(rankCases, " ") + " ELSE 9 END"
+
+	cancelledRank := fmt.Sprintf("CASE WHEN NOT %s THEN 1 ELSE 0 END", cancelledZeroExpr)
+	statusRank := `CASE im.status
+		WHEN 'in_progress' THEN 0
+		WHEN 'in_review' THEN 1
+		WHEN 'todo' THEN 2
+		WHEN 'blocked' THEN 3
+		WHEN 'backlog' THEN 4
+		WHEN 'done' THEN 5
+		WHEN 'cancelled' THEN 6
+		ELSE 7
+	END`
+
+	matchSourceParts := []string{"WHEN im.title_phrase THEN 'title'"}
+	if len(termContainsParams) > 1 {
+		var titleTerms []string
+		for index := range termContainsParams {
+			titleTerms = append(titleTerms, fmt.Sprintf("im.title_term_%d", index))
+		}
+		matchSourceParts = append(matchSourceParts, "WHEN ("+strings.Join(titleTerms, " AND ")+") THEN 'title'")
+	}
+	matchSourceParts = append(matchSourceParts, "WHEN im.description_phrase THEN 'description'")
+	if len(termContainsParams) > 1 {
+		var descriptionTerms []string
+		for index := range termContainsParams {
+			descriptionTerms = append(descriptionTerms, fmt.Sprintf("im.description_term_%d", index))
+		}
+		matchSourceParts = append(matchSourceParts, "WHEN ("+strings.Join(descriptionTerms, " AND ")+") THEN 'description'")
+	}
+	matchSourceExpr := "CASE " + strings.Join(matchSourceParts, " ") + " ELSE 'comment' END"
+
+	ctes = append(ctes, fmt.Sprintf(`ranked_candidates AS (
+		SELECT im.issue_id, im.updated_at,
+			%s AS cancelled_rank,
+			%s AS relevance_rank,
+			%s AS status_rank,
+			%s AS diacritic_rank,
+			%s AS match_source
+		FROM issue_matches im
+		LEFT JOIN comment_matches cm ON cm.issue_id = im.issue_id
+		WHERE %s
+	)`, cancelledRank, rankExpr, statusRank, diacriticRank, matchSourceExpr, eligibleExpr))
+
+	ctes = append(ctes, fmt.Sprintf(`page_candidates AS MATERIALIZED (
+		SELECT issue_id, updated_at, cancelled_rank, relevance_rank, status_rank, diacritic_rank, match_source
+		FROM ranked_candidates
+		ORDER BY cancelled_rank, relevance_rank, status_rank, diacritic_rank, updated_at DESC, issue_id ASC
+		LIMIT %s OFFSET %s
+	)`, limitParam, offsetParam))
+
+	snippetSelect := "'' AS matched_comment_content"
+	snippetJoin := ""
+	if !skipComments {
+		snippetPred := fmt.Sprintf("cst.content_folded LIKE %s", phraseContainsParam)
+		if len(termContainsParams) > 1 {
+			parts := make([]string, len(termContainsParams))
+			for index, tp := range termContainsParams {
+				parts[index] = fmt.Sprintf("cst.content_folded LIKE %s", tp)
+			}
+			snippetPred += " OR (" + strings.Join(parts, " AND ") + ")"
+		}
+		snippetSelect = "COALESCE(matched_comment.content, '') AS matched_comment_content"
+		snippetJoin = fmt.Sprintf(`
+	LEFT JOIN LATERAL (
+		SELECT c.content
+		FROM comment_search_text cst
+		JOIN comment c ON c.id = cst.comment_id AND c.workspace_id = cst.workspace_id
+		WHERE cst.workspace_id = %s
+			AND cst.issue_id = pc.issue_id
+			AND (%s)
+		ORDER BY cst.created_at DESC, cst.comment_id DESC
+		LIMIT 1
+	) matched_comment ON TRUE`, wsParam, snippetPred)
+	}
+
+	query := fmt.Sprintf(`WITH %s
+	SELECT i.id, i.workspace_id, i.title, i.description, i.status, i.priority,
+		i.assignee_type, i.assignee_id, i.creator_type, i.creator_id, i.requester_user_id,
+		i.parent_issue_id, i.acceptance_criteria, i.context_refs, i.position,
+		i.start_date, i.due_date, i.created_at, i.updated_at, i.last_activity_at, i.number, i.project_id,
+		i.revision, i.duplicate_of_issue_id, i.description_external_read,
+		pc.match_source,
+		%s
+	FROM page_candidates pc
+	JOIN issue i ON i.id = pc.issue_id AND i.workspace_id = %s%s
+	ORDER BY pc.cancelled_rank, pc.relevance_rank, pc.status_rank, pc.diacritic_rank, pc.updated_at DESC, pc.issue_id ASC`,
+		strings.Join(ctes, ",\n\t"),
+		snippetSelect,
+		wsParam,
+		snippetJoin,
 	)
 
 	return query, args
@@ -2030,8 +2631,19 @@ func (h *Handler) SearchIssues(w http.ResponseWriter, r *http.Request) {
 			sqlQuery, args = buildTitleSearchQuery(terms, includeClosed, terminalStatusKeys, projectFilter, hidden.Param()...)
 			wsArg = 0
 		} else {
-			drivingTerm := h.pickDrivingTerm(ctx, wsUUID, terms)
-			sqlQuery, args = buildSearchQueryDriving(q, terms, queryNum, hasNum, includeClosed, terminalStatusKeys, projectFilter, drivingTerm, hidden.Param()...)
+			strategy := searchStrategy{drivingTerm: -1}
+			if !isDigitsOnly(q) && !identifierNumberRe.MatchString(strings.TrimSpace(q)) {
+				var probeErr error
+				strategy, probeErr = h.probeSearchStrategy(ctx, wsUUID, terms, includeClosed, terminalStatusKeys, projectFilter, hidden.Param()...)
+				if probeErr != nil && writeQueryCancellation(w, r, probeErr) {
+					return
+				}
+			}
+			if strategy.common {
+				sqlQuery, args = buildBoundedSearchQuery(q, terms, queryNum, hasNum, includeClosed, terminalStatusKeys, projectFilter, strategy.drivingTerm, strategy.boundedIssues, limit, offset, hidden.Param()...)
+			} else {
+				sqlQuery, args = buildSearchQueryDriving(q, terms, queryNum, hasNum, includeClosed, terminalStatusKeys, projectFilter, strategy.drivingTerm, hidden.Param()...)
+			}
 		}
 		// Fill placeholder args: workspace_id, last two = limit, offset
 		args[wsArg] = wsUUID
@@ -4121,18 +4733,6 @@ func writeAgentUnavailable(w http.ResponseWriter, reason string, reasonCode disp
 	})
 }
 
-// isRuntimeOnline returns true when the given runtime is currently
-// reachable (status == "online"). Quick-create rejects submissions whose
-// agent's runtime is offline so the user gets immediate feedback in the
-// modal instead of an inbox failure twenty seconds later.
-func (h *Handler) isRuntimeOnline(ctx context.Context, runtimeID pgtype.UUID) bool {
-	rt, err := h.getAgentRuntime(ctx, obsmetrics.RuntimeLookupSourceIssue, runtimeID)
-	if err != nil {
-		return false
-	}
-	return rt.Status == "online"
-}
-
 // checkQuickCreateDaemonVersion enforces MinQuickCreateCLIVersion against the
 // CLI version the daemon reported at registration time (stored on the runtime
 // row's metadata.cli_version). Returns (0, nil) when the version is
@@ -4423,11 +5023,14 @@ func (h *Handler) resolveCreateWorkflow(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 	def, project, err := issueworkflow.ForIssue(r.Context(), h.Queries, wsUUID, overrideID, workflowProjectID)
+	var isManager bool
 	if overrideID.Valid {
 		if !h.requireProjectWorkflowsV1(w, r) {
 			return overrideID, nil, project, false
 		}
-		if _, ok := h.requireIssueWorkflowManager(w, r, workspaceID, project); !ok {
+		var callerOK bool
+		_, isManager, callerOK = h.requireIssueWorkflowCaller(w, r, workspaceID, wsUUID, project)
+		if !callerOK {
 			return overrideID, nil, project, false
 		}
 	}
@@ -4439,16 +5042,34 @@ func (h *Handler) resolveCreateWorkflow(w http.ResponseWriter, r *http.Request, 
 		writeError(w, http.StatusInternalServerError, "failed to resolve project workflow")
 		return overrideID, nil, project, false
 	}
-	// One widening rule for create, update and set (CHE-5228): a non-interactive
-	// credential cannot name a workflow whose budget is wider than the one the
-	// issue would follow without the override.
+	// One widening rule for create, update and set (CHE-5228, CHE-11864): a
+	// non-interactive credential cannot widen the run budget or weaken safety
+	// boundaries; authenticated agent runs may bind approved non-widening
+	// workflows in project scope without an owner card.
 	if overrideID.Valid && !isInteractiveRequest(r) {
-		before, berr := issueBinding(r.Context(), h.Queries, wsUUID, pgtype.UUID{}, workflowProjectID, pgtype.Int4{})
-		if berr != nil {
+		ctx := r.Context()
+		var beforeDef *issueworkflow.Definition
+		if workflowProjectID.Valid {
+			bdef, _, berr := issueworkflow.ForIssue(ctx, h.Queries, wsUUID, pgtype.UUID{}, workflowProjectID)
+			if berr != nil && !errors.Is(berr, issueworkflow.ErrOverrideMissing) {
+				writeError(w, http.StatusInternalServerError, "failed to resolve project workflow")
+				return overrideID, nil, project, false
+			}
+			if berr == nil {
+				beforeDef = bdef
+			}
+		}
+		policy, perr := evaluateWorkflowSwitchPolicy(ctx, h.Queries, r, wsUUID, project, beforeDef, def, overrideID, pgtype.Int4{}, isManager, binding.DecisionID)
+		if perr != nil {
 			writeError(w, http.StatusInternalServerError, "failed to resolve project workflow")
 			return overrideID, nil, project, false
 		}
-		if budgetWidens(before, workflowBinding(def, pgtype.Int4{})) && !h.approveCreateWidening(w, r, wsUUID, binding, workflowProjectID, overrideID) {
+		if !isManager {
+			if !policy.nonManagerAllowed() {
+				policy.writeNonManagerRefusal(w)
+				return overrideID, nil, project, false
+			}
+		} else if !policy.nonWideningAgentApproved && budgetWidens(policy.before, policy.after) && !h.approveCreateWidening(w, r, wsUUID, binding, workflowProjectID, overrideID) {
 			return overrideID, nil, project, false
 		}
 	}
@@ -5458,12 +6079,6 @@ func (h *Handler) updateIssueAtomically(ctx context.Context, workspaceID pgtype.
 		}
 	}
 	refreshUntouchedNullableIssueParams(&params, current, rawFields, false)
-	if err := markMemberRouteOverride(ctx, qtx, workspaceID, params); err != nil {
-		return db.Issue{}, current, false, err
-	}
-	if err := captureRouteLabel(ctx, qtx, params); err != nil {
-		return db.Issue{}, current, false, err
-	}
 	if err := h.applyDecisionEpisode(ctx, qtx, workspaceID, wf, &params); err != nil {
 		return db.Issue{}, current, false, err
 	}
@@ -5960,7 +6575,8 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	// suppress_run, an unready agent), the wakeup is the only delivery left.
 	assigneeSupplied := req.AssigneeType != nil || req.AssigneeID != nil
 	chained := chainsSameOwner(actorType, callerRun, handoff, params)
-	suppressRun := req.SuppressRun || chained || (handoff != nil && handoff.suppressRun)
+	noStart, noStartReason := h.noStartForHandoff(r.Context(), callerRun, prevIssue, params, handoff, req.SuppressRun)
+	suppressRun := noStart || chained || (handoff != nil && handoff.suppressRun)
 	writeCtx, handed := withWakeupHandedTo(r.Context(), h.handedToAgentIfRun(r, actorType, actorID, prevIssue, params, assigneeSupplied, handoff != nil, suppressRun))
 	writeCtx = withQuickMoveCard(withBudgetActor(writeCtx, r), r)
 	// The handoff comment rides to the run as context. A run that will start
@@ -6022,9 +6638,13 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	// same trigger instead.
 	statusTrigger := statusTriggerFromRequest(r, actorType, actorID)
 	statusTrigger.Version = service.StatusTriggerVersion
-	var statusRec *statusRecord
-	if !h.duplicateRowNamesMove(r.Context(), params, prevIssue) {
-		statusRec = &statusRecord{workspaceID: prevIssue.WorkspaceID, trigger: statusTrigger, blockedOn: blockedOn}
+	preLockDuplicate := h.duplicateRowNamesMove(r.Context(), params, prevIssue)
+	if commentSeed != nil && preLockDuplicate {
+		writeErrorCode(w, http.StatusConflict, "handoff_comment_unsupported_move", "handoff_comment cannot ride a duplicate-mark move")
+		return
+	}
+	statusRec := &statusRecord{workspaceID: prevIssue.WorkspaceID, trigger: statusTrigger, blockedOn: blockedOn, duplicateNamed: preLockDuplicate}
+	if !preLockDuplicate {
 		if handoff != nil {
 			statusRec.enterHandoff(handoff)
 		}
@@ -6039,24 +6659,8 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		if handoff != nil && handed.agent != "" {
 			armHandoffIntent(statusRec, r, actorType, actorID, existingContext, req.HandoffNote, handed.write)
 		}
-		writeCtx = withStatusRecord(writeCtx, statusRec)
-		// Status-only fallback label (CHE-4439 decision 14): an agent run
-		// leaving the step it works on. The capture decides under the issue
-		// lock whether that step is a routing step.
-		if params.Status.Valid && actorType == "agent" && callerRun != nil && callerRun.WorkflowStep.String != "" {
-			writeCtx = withRouteCapture(writeCtx, &routeCapture{
-				Via: "status", DecisionSource: "agent", Fallback: true,
-				Caller: workflowCaller{run: callerRun, agent: true}, RunStep: callerRun.WorkflowStep.String,
-			})
-		}
 	}
-	if commentSeed != nil && statusRec == nil {
-		writeErrorCode(w, http.StatusConflict, "handoff_comment_unsupported_move", "handoff_comment cannot ride a duplicate-mark move")
-		return
-	}
-	if actorType == "member" {
-		writeCtx = withMemberRouteOverride(writeCtx)
-	}
+	writeCtx = withStatusRecord(writeCtx, statusRec)
 	// The response of this write. The receipt stores the same response in the
 	// move's transaction (CHE-5491), so a retry returns the whole first response.
 	buildResponse := func(moved db.Issue) IssueResponse {
@@ -6075,12 +6679,18 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		// replayable response so a lost post-commit response write cannot make
 		// an idempotent retry differ from the first response.
 		suppressedSelfRun := h.shouldSuppressActiveSelfAssignment(r.Context(), actorType, actorID, moved.ID, moved.AssigneeID)
-		if statusRec != nil && (statusRec.intent != nil || suppressedSelfRun || req.SuppressRun || chained) &&
+		if statusRec != nil && !statusRec.duplicateNamed && (statusRec.intent != nil || suppressedSelfRun || suppressRun) &&
 			(moved.AssigneeType.String == "agent" || moved.AssigneeType.String == "squad") &&
 			h.callerCanInvokeIssueAssignee(r, moved, actorType, actorID, uuidToString(moved.WorkspaceID)) {
+			reason := ReasonDeferred
+			if suppressRun {
+				reason = ReasonRunSuppressed
+			} else if suppressedSelfRun {
+				reason = ReasonAlreadyActive
+			}
 			resp.RunOutcome = &IssueRunOutcome{
 				TargetType: moved.AssigneeType.String, TargetID: uuidToString(moved.AssigneeID),
-				Status: DispatchDeferred, ReasonCode: ReasonDeferred,
+				Status: DispatchDeferred, ReasonCode: reason,
 			}
 		}
 		return resp
@@ -6111,6 +6721,10 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		h.flushRefusedIntakeCall(r.Context(), workflowWrite)
+		if errors.Is(err, errHandoffCommentUnsupportedMove) {
+			writeErrorCode(w, http.StatusConflict, "handoff_comment_unsupported_move", "handoff_comment cannot ride a duplicate-mark move")
+			return
+		}
 		if writeIssueBlockerError(w, err) || writeAgentIssueStatusError(w, err) || writeIssueStatusRaceError(w, err) || writeHandoffCommentError(w, err) || h.writeHandoffOperationError(r.Context(), w, err) || writeIssueWorkflowError(r.Context(), w, err) || writeBudgetRebindingError(w, err) {
 			return
 		}
@@ -6161,7 +6775,6 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	assigneeChanged := (req.AssigneeType != nil || req.AssigneeID != nil || handoff != nil) &&
 		(prevIssue.AssigneeType.String != issue.AssigneeType.String || uuidToString(prevIssue.AssigneeID) != uuidToString(issue.AssigneeID))
 	if assigneeChanged {
-		h.recordSystem1Routing(r.Context(), prevIssue, issue, handoff, actorType)
 		h.followDecisionSteward(r.Context(), issue)
 	}
 	statusChanged := (req.Status != nil || params.Status.Valid) && prevIssue.Status != issue.Status
@@ -6257,7 +6870,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	// refresh more than this issue when its blockers change.
 	updatedPayload["blockers_changed"] = blockers.changes()
 	if handoff != nil {
-		ran, reason := h.deferHandoffRun(r.Context(), issue, willRun, "")
+		ran, reason := h.deferHandoffRun(r.Context(), issue, willRun, noStartReason)
 		if handoff.reviewHeadAnswered != nil {
 			reason = "review_head_answered"
 		} else if handoff.allLabsContributed != nil {
@@ -7296,7 +7909,8 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 
 		writeCtx := r.Context()
 		var handed wakeupHandoff
-		suppressRun := req.Updates.SuppressRun || (handoff != nil && handoff.suppressRun)
+		noStart, noStartReason := h.noStartForHandoff(r.Context(), callerRun, prevIssue, params, handoff, req.Updates.SuppressRun)
+		suppressRun := noStart || (handoff != nil && handoff.suppressRun)
 		releaseMove := func() {}
 		var statusRec *statusRecord
 		if hasFieldUpdate {
@@ -7332,16 +7946,15 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 				heldMoves = append(heldMoves, release)
 			}
 			// Same recording as UpdateIssue: the row commits with the status.
-			if !h.duplicateRowNamesMove(r.Context(), params, prevIssue) {
-				statusRec = &statusRecord{workspaceID: prevIssue.WorkspaceID, trigger: statusTriggerFromRequest(r, actorType, actorID)}
-				if handoff != nil {
-					statusRec.enterHandoff(handoff)
-					if handed.agent != "" {
-						armHandoffIntent(statusRec, r, actorType, actorID, nil, req.Updates.HandoffNote, handed.write)
-					}
+			preLockDuplicate := h.duplicateRowNamesMove(r.Context(), params, prevIssue)
+			statusRec = &statusRecord{workspaceID: prevIssue.WorkspaceID, trigger: statusTriggerFromRequest(r, actorType, actorID), duplicateNamed: preLockDuplicate}
+			if !preLockDuplicate && handoff != nil {
+				statusRec.enterHandoff(handoff)
+				if handed.agent != "" {
+					armHandoffIntent(statusRec, r, actorType, actorID, nil, req.Updates.HandoffNote, handed.write)
 				}
-				writeCtx = withStatusRecord(writeCtx, statusRec)
 			}
+			writeCtx = withStatusRecord(writeCtx, statusRec)
 		}
 		var issue db.Issue
 		labelsChanged, propertiesChanged := false, false
@@ -7488,7 +8101,7 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 				"prev_duplicate_of_issue_id": liveDuplicateMark(prevIssue.Status, prevIssue.DuplicateOfIssueID),
 			}
 			if handoff != nil {
-				ran, reason := h.deferHandoffRun(r.Context(), issue, willRun, "")
+				ran, reason := h.deferHandoffRun(r.Context(), issue, willRun, noStartReason)
 				handoffPayload := workflowHandoffPayload(issue, handoff, h.workflowHandoffBrief(r.Context(), issue, handoff), ran, reason)
 				batchPayload["workflow_handoff"] = handoffPayload
 				h.finishRecordedHandoff(r.Context(), statusRec, handoffPayload)

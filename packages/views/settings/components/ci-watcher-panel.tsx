@@ -21,6 +21,7 @@ import { useCurrentMember } from "@multica/core/permissions";
 import { useCIWatchDraftStore, type SettingsFieldsDraft } from "@multica/core/settings/draft-stores";
 import { agentListOptions, memberListOptions, squadListOptions } from "@multica/core/workspace/queries";
 import { Button } from "@multica/ui/components/ui/button";
+import { Checkbox } from "@multica/ui/components/ui/checkbox";
 import { Input } from "@multica/ui/components/ui/input";
 import { Textarea } from "@multica/ui/components/ui/textarea";
 import { useT } from "../../i18n";
@@ -116,7 +117,7 @@ function CIWatcherForm({ wsId, repo, saved }: { wsId: string; repo: string; save
           <fieldset className="space-y-1.5">
             {CI_WATCH_EVENTS.map((name) => (
               <label key={name} className="flex items-center gap-2 text-body">
-                <input type="checkbox" checked={form.events.includes(name)} onChange={(e) => toggleEvent(name, e.target.checked)} />
+                <Checkbox checked={form.events.includes(name)} onCheckedChange={(checked) => toggleEvent(name, checked === true)} />
                 {name}
               </label>
             ))}

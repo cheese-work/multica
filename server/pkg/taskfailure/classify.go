@@ -379,6 +379,7 @@ func classifyAgentErrorText(lower string) Reason {
 	//    process_failure with the exit wrapper). See isBunFetchTransportFailure.
 	case isPiProviderNetworkError(lower), isCursorProviderNetworkError(lower),
 		isBunFetchTransportFailure(lower),
+		isCodexReconnectTimeout(lower),
 		containsAny(lower,
 			"stream disconnected",
 			opencodeStreamEndedPrefix,
@@ -594,6 +595,15 @@ var legacyOpenclawCLITimeoutReasons = map[string]bool{
 var legacyEnvironmentPrepareWitnesses = []string{
 	"prepare execution environment:",
 	"reuse execution environment:",
+}
+
+func isCodexReconnectTimeout(lower string) bool {
+	if idx := strings.Index(lower, "codex stderr:"); idx >= 0 {
+		lower = lower[:idx]
+	}
+	return (strings.Contains(lower, "codex app-server no progress timeout") ||
+		strings.Contains(lower, "codex semantic inactivity timeout")) &&
+		strings.Contains(lower, "codex kept reconnecting to the model service")
 }
 
 // isCursorProviderNetworkError recognizes captured Cursor provider errors,

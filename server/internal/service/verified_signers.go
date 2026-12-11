@@ -32,17 +32,21 @@ type VerifiedSigner struct {
 
 // VerifiedSignersResult holds facts only. Any merge rule lives in the consumer.
 type VerifiedSignersResult struct {
-	CommentProtection bool             `json:"comment_protection"`
-	PRAuthor          *VerifiedAgent   `json:"pr_author"`
-	Signers           []VerifiedSigner `json:"signers"`
+	CommentProtection bool                `json:"comment_protection"`
+	PRAuthor          *VerifiedAgent      `json:"pr_author"`
+	AuthorLabs        []string            `json:"author_labs"`
+	AuthorAgentIDs    []string            `json:"author_agent_ids"`
+	AuthorEvidence    map[string][]string `json:"author_evidence"`
+	AuthorSource      string              `json:"author_source"`
+	Signers           []VerifiedSigner    `json:"signers"`
 }
 
 // VerifiedSigners reads the distinct agents whose trusted PASS stands on c's
-// exact head, the PR author, and whether comment protection is on (CHE-10267).
-// The author comes from the workspace binding or the task that opened the PR,
-// as the merge facts read it. An author that does not exist (no rows) is nil;
-// any other lookup error is returned, with no signer facts. It reads one
-// transaction and calls no network.
+// exact head, the PR author, the contributor author set, and whether comment
+// protection is on (CHE-10267, CHE-11863). The PR author comes from the
+// workspace binding or the task that opened the PR, as the merge facts read it.
+// An author that does not exist (no rows) is nil; any other lookup error is
+// returned, with no signer facts. It reads one transaction and calls no network.
 func VerifiedSigners(ctx context.Context, tx pgx.Tx, q *db.Queries, c MergeCandidate, protection CommentProtection) (VerifiedSignersResult, error) {
 	var authorID pgtype.UUID
 	if q != nil {
@@ -62,12 +66,31 @@ func VerifiedSigners(ctx context.Context, tx pgx.Tx, q *db.Queries, c MergeCandi
 			return VerifiedSignersResult{}, err
 		}
 	}
-	out, err := verifiedSigners(ctx, tx, c.WorkspaceID, c.IssueID, c.HeadSHA, authorID)
+	authors, authorSource, err := contributorAuthorSet(ctx, tx, c, authorID)
 	if err != nil {
 		return VerifiedSignersResult{}, err
 	}
+	out, err := verifiedSigners(ctx, tx, c.WorkspaceID, c.IssueID, c.HeadSHA, authorID, authors.AgentIDs)
+	if err != nil {
+		return VerifiedSignersResult{}, err
+	}
+	out.AuthorLabs = authors.Values
+	out.AuthorAgentIDs = sortedMapKeys(authors.AgentIDs)
+	out.AuthorEvidence = authors.Evidence
+	out.AuthorSource = authorSource
 	out.CommentProtection = protection != nil && protection()
 	return out, nil
+}
+
+func sortedMapKeys(m map[string]bool) []string {
+	keys := make([]string, 0, len(m))
+	for k, ok := range m {
+		if ok {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // A verdict takes effect when it was written or last edited, whichever is
@@ -81,8 +104,13 @@ func VerifiedSigners(ctx context.Context, tx pgx.Tx, q *db.Queries, c MergeCandi
 // task token, and source_task_id must name a task of that same agent. A member's
 // comment, an agent comment with no task, or one whose task belongs to another
 // agent is not an agent run's verdict.
-func verifiedSigners(ctx context.Context, tx pgx.Tx, workspaceID, issueID pgtype.UUID, head string, authorID pgtype.UUID) (VerifiedSignersResult, error) {
-	out := VerifiedSignersResult{Signers: []VerifiedSigner{}}
+func verifiedSigners(ctx context.Context, tx pgx.Tx, workspaceID, issueID pgtype.UUID, head string, authorID pgtype.UUID, excludedAgentIDs ...map[string]bool) (VerifiedSignersResult, error) {
+	out := VerifiedSignersResult{
+		AuthorLabs:     []string{},
+		AuthorAgentIDs: []string{},
+		AuthorEvidence: map[string][]string{},
+		Signers:        []VerifiedSigner{},
+	}
 	if authorID.Valid {
 		if a, found, err := agentIdentity(ctx, tx, workspaceID, authorID); err != nil {
 			return out, err
@@ -117,7 +145,7 @@ func verifiedSigners(ctx context.Context, tx pgx.Tx, workspaceID, issueID pgtype
 			rows.Close()
 			return out, err
 		}
-		if word, h, reviewer, ok := parseVerdictAttestation(content); h == head && (word != "" && word != "PASS" || ok) {
+		if word, h, reviewer, ok := ParseVerdictAttestation(content); h == head && (word != "" && word != "PASS" || ok) {
 			bySigner[signer] = latest{pass: word == "PASS" && (reviewer == "" || reviewer == signerName) && ownTask && !edited, commentID: id, at: created}
 		} else if prev, seen := bySigner[signer]; edited && seen && prev.pass && created.After(prev.at) {
 			// The edit store keeps no prior text, so an edited comment that no
@@ -132,6 +160,17 @@ func verifiedSigners(ctx context.Context, tx pgx.Tx, workspaceID, issueID pgtype
 	}
 	for signer, v := range bySigner {
 		if !v.pass || signer == authorID {
+			continue
+		}
+		signerID := util.UUIDToString(signer)
+		excluded := false
+		for _, set := range excludedAgentIDs {
+			if set[signerID] {
+				excluded = true
+				break
+			}
+		}
+		if excluded {
 			continue
 		}
 		a, found, err := agentIdentity(ctx, tx, workspaceID, signer)

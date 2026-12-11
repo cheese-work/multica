@@ -1213,11 +1213,6 @@ WHERE id = sqlc.arg(id)
   AND role = 'user'
   AND channel_ingested;
 
--- name: LinkChatMessageToTask :exec
-UPDATE chat_message
-SET task_id = $2
-WHERE id = $1 AND role = 'user';
-
 -- name: LinkUnownedChannelChatMessagesToTask :exec
 -- Seals the trailing channel-message batch to its task. The task row and these
 -- links are committed together, so an older in-flight task cannot absorb a
@@ -1790,6 +1785,10 @@ WHERE chat_session_id = $1 AND client_message_id = $2;
 -- name: GetChatMessage :one
 SELECT * FROM chat_message
 WHERE id = $1;
+
+-- name: DeleteInterimChatMessage :exec
+DELETE FROM chat_message
+WHERE id = $1 AND chat_session_id = $2 AND role = 'assistant' AND task_id IS NULL;
 
 -- name: CreateChatTask :one
 -- Fenced against workspace teardown: lock_task_owner_rows (migration 284)
@@ -2667,17 +2666,25 @@ WHERE chat_session_id = ANY($1::uuid[])
   AND status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred');
 
 -- name: ListLatestRunContextForChatSessions :many
--- CHE-1808: the context meter reads the LATEST completed run of each DM. A run
--- that reported nothing stays in the result with NULL columns, so the meter
+-- CHE-1808 / CHE-12146: the context meter reads the LATEST completed run of each DM.
+-- A run that reported nothing stays in the result with NULL columns, so the meter
 -- hides instead of showing an older run's stale numbers. Runs of an earlier
 -- compaction epoch do not count: the meter hides until the first post-compact run.
-SELECT DISTINCT ON (t.chat_session_id) t.chat_session_id, t.context_tokens, t.context_window
-FROM agent_task_queue t
-JOIN chat_session cs ON cs.id = t.chat_session_id
-WHERE t.chat_session_id = ANY($1::uuid[])
-  AND t.status = 'completed'
-  AND COALESCE(t.chat_compaction_epoch, 0) = cs.compaction_epoch
-ORDER BY t.chat_session_id, t.completed_at DESC, t.id DESC;
+-- LATERAL LIMIT 1 probes idx_agent_task_queue_chat_completed_epoch_latest once per
+-- requested session instead of scanning all historical rows across epochs.
+SELECT latest.chat_session_id, latest.context_tokens, latest.context_window
+FROM chat_session cs
+CROSS JOIN LATERAL (
+    SELECT t.chat_session_id, t.context_tokens, t.context_window
+    FROM agent_task_queue t
+    WHERE t.chat_session_id = cs.id
+      AND t.status = 'completed'
+      AND COALESCE(t.chat_compaction_epoch, 0) = cs.compaction_epoch
+    ORDER BY t.completed_at DESC, t.id DESC
+    LIMIT 1
+) latest
+WHERE cs.id = ANY($1::uuid[])
+ORDER BY cs.id;
 
 -- name: CancelCompactionTasksByWorkspace :many
 -- CHE-2908 (SEC-1 rule 4): a compact chain change cancels every live compaction

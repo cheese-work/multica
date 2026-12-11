@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -1618,5 +1619,483 @@ cat <<'JSONL'
 				t.Fatalf("missing warning with original error: %s", logs.String())
 			}
 		})
+	}
+}
+
+func TestAntigravitySettledReplyRecovery(t *testing.T) {
+	const start = `printf '%s\n' '{"event":"init","conversation_id":"test-session"}' '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}'`
+	const answer = `printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"First.","usage":{"input_tokens":12,"output_tokens":3}}}'`
+	const provider = `while [ "$#" -gt 0 ]; do if [ "$1" = --log-file ]; then shift; printf '%s\n' 'agent executor error: expected tool step' > "$1"; break; fi; shift; done`
+	cases := []struct {
+		name, script, status, output string
+		timeout                      time.Duration
+	}{
+		{"hang", start + "\n" + answer + "\nsleep 5", "completed", "First.", 3 * time.Second},
+		{"tool", start + "\n" + answer + `
+sleep 0.05
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"test"}}'
+sleep 0.5
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"test"}}' '{"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"agent_response","text_delta":"Final."}}' '{"event":"result","result":{"status":"COMPLETED","response":"First.Final."}}'`, "completed", "First.Final.", 10 * time.Second},
+		{"unsettled", start + "\nsleep 5", "timeout", "", 600 * time.Millisecond},
+		{"active unnamed tool", start + `
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"tool"}}' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"First."}}'
+sleep 5`, "timeout", "First.", 800 * time.Millisecond},
+		{"active subagent", start + `
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"subagent"}}' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"First."}}'
+sleep 5`, "timeout", "First.", 800 * time.Millisecond},
+		{"recovered error", provider + "\n" + start + "\n" + answer + `
+printf '%s\n' '{"event":"result","result":{"status":"COMPLETED","response":"First."}}'`, "completed", "First.", 10 * time.Second},
+		{"unrecovered error", provider, "failed", "", 10 * time.Second},
+		{"error after answer", provider + "\n" + start + "\n" + answer + `
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"error_message"}}' '{"event":"result","result":{"status":"COMPLETED","response":"First."}}'`, "failed", "First.", 10 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "agy")
+			script := tc.script
+			pidPath := filepath.Join(t.TempDir(), "child.pid")
+			if tc.name == "hang" {
+				script = fmt.Sprintf("sleep 5 & child=$!; printf '%%s\\n' \"$child\" > %q\n%s\n%s\nwait \"$child\"", pidPath, start, answer)
+			}
+			writeTestExecutable(t, path, []byte("#!/bin/sh\n"+script+"\n"))
+			backend := &antigravityBackend{cfg: Config{ExecutablePath: path, Logger: quietAntigravityLogger()}, settleDelay: 350 * time.Millisecond}
+			ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
+			defer cancel()
+			session, err := backend.Execute(ctx, "test", ExecOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range session.Messages {
+			}
+			result := <-session.Result
+			if result.Status != tc.status || result.Output != tc.output {
+				t.Fatalf("got %+v, want status %s output %q", result, tc.status, tc.output)
+			}
+			if tc.name == "hang" && (result.SessionID != "test-session" || result.Usage["unknown"].InputTokens != 12) {
+				t.Fatalf("lost session or usage: %+v", result)
+			}
+			if tc.name == "hang" && runtime.GOOS == "linux" {
+				pid, err := os.ReadFile(pidPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				statPath := filepath.Join(string(filepath.Separator), "proc", strings.TrimSpace(string(pid)), "stat")
+				deadline := time.Now().Add(2 * time.Second)
+				for {
+					stat, err := os.ReadFile(statPath)
+					if os.IsNotExist(err) || (err == nil && len(strings.Fields(string(stat))) >= 3 && strings.Fields(string(stat))[2] == "Z") {
+						break
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("child still running: %s", stat)
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			if tc.name == "unrecovered error" && !strings.Contains(result.Error, "agy provider error:") {
+				t.Fatalf("missing provider error: %+v", result)
+			}
+		})
+	}
+}
+
+func TestAntigravitySettleDelayWaitsForPostWakeupInference(t *testing.T) {
+	t.Parallel()
+
+	const cid = "87a6d8f2-8523-46fc-8fc9-87e630cbe295"
+	logHeader := func(appDataDir string) string {
+		return fmt.Sprintf(`log=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --log-file) log="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ -n "$log" ]; then
+  printf 'I0630 14:19:40.582492 1 common.go:156] CLI app data directory: %%s\n' %q >> "$log"
+  printf 'I0630 14:19:46.755801 1 printmode.go:179] Print mode: conversation=%s, sending message\n' >> "$log"
+fi
+`, appDataDir, cid)
+	}
+
+	cases := []struct {
+		name       string
+		build      func(t *testing.T, appDataDir, transcriptPath string) string
+		wantOutput string
+	}{
+		{
+			name: "background tool completion",
+			build: func(_ *testing.T, _, _ string) string {
+				return `printf '%s\n' '{"event":"init","conversation_id":"` + cid + `"}' '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}' '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"tool","tool_name":"run_command"}}' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"Standing by.\n"}}'
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"output":"ok"}}}'
+sleep 0.5
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":4,"state":"DONE","step_type":"agent_response","text_delta":"Final answer."}}' '{"event":"result","result":{"status":"COMPLETED","response":"Final answer."}}'`
+			},
+			wantOutput: "Final answer.",
+		},
+		{
+			name: "background subagent completion",
+			build: func(_ *testing.T, _, _ string) string {
+				return `printf '%s\n' '{"event":"init","conversation_id":"` + cid + `"}' '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}' '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"subagent"}}' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"Standing by.\n"}}'
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"subagent"}}'
+sleep 0.5
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":4,"state":"DONE","step_type":"agent_response","text_delta":"Final answer."}}' '{"event":"result","result":{"status":"COMPLETED","response":"Final answer."}}'`
+			},
+			wantOutput: "Final answer.",
+		},
+		{
+			name: "stream system_message wakeup",
+			build: func(_ *testing.T, _, _ string) string {
+				return `printf '%s\n' '{"event":"init","conversation_id":"` + cid + `"}' '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}' '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"Standing by.\n"}}' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"system_message"}}'
+sleep 0.5
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"agent_response","text_delta":"Final answer."}}' '{"event":"result","result":{"status":"COMPLETED","response":"Final answer."}}'`
+			},
+			wantOutput: "Final answer.",
+		},
+		{
+			name: "transcript-only SYSTEM_MESSAGE wakeup",
+			build: func(t *testing.T, appDataDir, transcriptPath string) string {
+				seedAntigravityTranscript(t, appDataDir, cid, []string{
+					`{"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","step_index":0,"content":"run build"}`,
+					`{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","step_index":1,"content":"Standing by."}`,
+					`{"type":"SYSTEM_MESSAGE","source":"SYSTEM","status":"DONE","step_index":2,"content":"background task finished"}`,
+				})
+				return logHeader(appDataDir) + fmt.Sprintf(`printf '%%s\n' '{"event":"init","conversation_id":%q}' '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}' '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"Standing by."}}'
+sleep 0.5
+printf '%%s\n' '{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","step_index":3,"content":"Final answer."}' >> %q
+printf '%%s\n' '{"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"agent_response","text_delta":"Final answer."}}' '{"event":"result","result":{"status":"COMPLETED","response":"Final answer."}}'`, cid, transcriptPath)
+			},
+			wantOutput: "Final answer.",
+		},
+		{
+			name: "settled transcript hang still reaps after settleDelay",
+			build: func(t *testing.T, appDataDir, _ string) string {
+				seedAntigravityTranscript(t, appDataDir, cid, []string{
+					`{"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","step_index":0,"content":"say hi"}`,
+					`{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","step_index":1,"content":"Final answer."}`,
+					`{"type":"CHECKPOINT","source":"SYSTEM","status":"DONE","step_index":2}`,
+				})
+				return logHeader(appDataDir) + fmt.Sprintf(`printf '%%s\n' '{"event":"init","conversation_id":%q}' '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}' '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"Final answer."}}'
+sleep 5`, cid)
+			},
+			wantOutput: "Final answer.",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			appDataDir := t.TempDir()
+			transcriptPath := filepath.Join(appDataDir, "brain", cid, ".system_generated", "logs", "transcript.jsonl")
+			fakePath := filepath.Join(t.TempDir(), "agy")
+			writeTestExecutable(t, fakePath, []byte("#!/bin/sh\n"+tc.build(t, appDataDir, transcriptPath)+"\n"))
+
+			var logs strings.Builder
+			backend := &antigravityBackend{
+				cfg:         Config{ExecutablePath: fakePath, Logger: slog.New(slog.NewTextHandler(&logs, nil))},
+				settleDelay: 150 * time.Millisecond,
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+
+			session, err := backend.Execute(ctx, "test", ExecOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range session.Messages {
+			}
+			result := <-session.Result
+			if result.Status != "completed" || result.Output != tc.wantOutput {
+				t.Fatalf("got %+v, want completed output %q (logs=%s)", result, tc.wantOutput, logs.String())
+			}
+			wantSettledWarn := tc.name == "settled transcript hang still reaps after settleDelay"
+			gotSettledWarn := strings.Contains(logs.String(), "agy did not exit after settled response")
+			if gotSettledWarn != wantSettledWarn {
+				t.Fatalf("settled warning=%v, want %v (logs=%s)", gotSettledWarn, wantSettledWarn, logs.String())
+			}
+		})
+	}
+}
+
+func TestAntigravityFailsClosedOnUnansweredWakeupError(t *testing.T) {
+	t.Parallel()
+
+	const cid = "97a6d8f2-8523-46fc-8fc9-87e630cbe295"
+	const upstream503 = "UNAVAILABLE (code 503): upstream model capacity unavailable"
+	logSetup := func(appDataDir, extraLog string) string {
+		script := fmt.Sprintf(`log=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --log-file) log="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ -n "$log" ]; then
+  printf 'I0630 14:19:40.582492 1 common.go:156] CLI app data directory: %%s\n' %q >> "$log"
+  printf 'I0630 14:19:46.755801 1 printmode.go:179] Print mode: conversation=%s, sending message\n' >> "$log"
+`, appDataDir, cid)
+		if extraLog != "" {
+			script += fmt.Sprintf("  printf '%%s\\n' %q >> \"$log\"\n", extraLog)
+		}
+		script += "fi\n"
+		return script
+	}
+
+	cases := []struct {
+		name      string
+		build     func(t *testing.T, appDataDir string) string
+		wantError string
+	}{
+		{
+			name: "late background tool DONE then result 503 error exit 0",
+			build: func(_ *testing.T, _ string) string {
+				return fmt.Sprintf(`printf '%%s\n' '{"event":"init","conversation_id":%q}' '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}'
+printf '%%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"tool","tool_name":"run_command"}}'
+printf '%%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"Standing by."}}'
+printf '%%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"output":"ok"}}}'
+printf '%%s\n' '{"event":"result","result":{"status":"ERROR","response":"Standing by.","error":%q}}'
+exit 0`, cid, upstream503)
+			},
+			wantError: upstream503,
+		},
+		{
+			name: "stream system_message then provider log 503 error exit 0",
+			build: func(_ *testing.T, appDataDir string) string {
+				return logSetup(appDataDir, "agent executor error: "+upstream503) + fmt.Sprintf(`printf '%%s\n' '{"event":"init","conversation_id":%q}' '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}'
+printf '%%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"Standing by."}}'
+printf '%%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"system_message"}}'
+printf '%%s\n' '{"event":"result","result":{"status":"COMPLETED","response":"Standing by."}}'
+exit 0`, cid)
+			},
+			wantError: upstream503,
+		},
+		{
+			name: "transcript SYSTEM_MESSAGE then result 503 error exit 0",
+			build: func(t *testing.T, appDataDir string) string {
+				seedAntigravityTranscript(t, appDataDir, cid, []string{
+					`{"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","step_index":0,"content":"build"}`,
+					`{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","step_index":1,"content":"Standing by."}`,
+					`{"type":"SYSTEM_MESSAGE","source":"SYSTEM","status":"DONE","step_index":2,"content":"background task finished"}`,
+				})
+				return logSetup(appDataDir, "") + fmt.Sprintf(`printf '%%s\n' '{"event":"init","conversation_id":%q}' '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}'
+printf '%%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"Standing by."}}'
+printf '%%s\n' '{"event":"result","result":{"status":"ERROR","response":"Standing by.","error":%q}}'
+exit 0`, cid, upstream503)
+			},
+			wantError: upstream503,
+		},
+		{
+			name: "transcript SYSTEM_MESSAGE then legacy transport EOF error",
+			build: func(t *testing.T, appDataDir string) string {
+				seedAntigravityTranscript(t, appDataDir, cid, []string{
+					`{"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","step_index":0,"content":"build"}`,
+					`{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","step_index":1,"content":"Standing by."}`,
+					`{"type":"SYSTEM_MESSAGE","source":"SYSTEM","status":"DONE","step_index":2,"content":"background task finished"}`,
+				})
+				return logSetup(appDataDir, "") + fmt.Sprintf(`printf '%%s\n' '{"event":"init","conversation_id":%q}'
+printf '%%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"Standing by."}}'
+printf '%%s\n' '{"event":"result","result":{"status":"ERROR","response":"Standing by.","error":"API error (attempt 3): request failed: Post \"https://host/v1\": EOF"}}'
+exit 1`, cid)
+			},
+			wantError: "EOF",
+		},
+		{
+			name: "transcript SYSTEM_MESSAGE then provider log 503 error exit 1",
+			build: func(t *testing.T, appDataDir string) string {
+				seedAntigravityTranscript(t, appDataDir, cid, []string{
+					`{"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","step_index":0,"content":"build"}`,
+					`{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","step_index":1,"content":"Standing by."}`,
+					`{"type":"SYSTEM_MESSAGE","source":"SYSTEM","status":"DONE","step_index":2,"content":"background task finished"}`,
+				})
+				return logSetup(appDataDir, "agent executor error: "+upstream503) + fmt.Sprintf(`printf '%%s\n' '{"event":"init","conversation_id":%q}' '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}'
+printf '%%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"Standing by."}}'
+exit 1`, cid)
+			},
+			wantError: upstream503,
+		},
+		{
+			name: "transcript unanswered SYSTEM_MESSAGE silent exit 0",
+			build: func(t *testing.T, appDataDir string) string {
+				seedAntigravityTranscript(t, appDataDir, cid, []string{
+					`{"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","step_index":0,"content":"build"}`,
+					`{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","step_index":1,"content":"Standing by."}`,
+					`{"type":"SYSTEM_MESSAGE","source":"SYSTEM","status":"DONE","step_index":2,"content":"background task finished"}`,
+				})
+				return logSetup(appDataDir, "") + fmt.Sprintf(`printf '%%s\n' '{"event":"init","conversation_id":%q}' '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}'
+printf '%%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"Standing by."}}'
+printf '%%s\n' '{"event":"result","result":{"status":"COMPLETED","response":"Standing by."}}'
+exit 0`, cid)
+			},
+			wantError: "unanswered",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			appDataDir := t.TempDir()
+			fakePath := filepath.Join(t.TempDir(), "agy")
+			writeTestExecutable(t, fakePath, []byte("#!/bin/sh\n"+tc.build(t, appDataDir)+"\n"))
+
+			backend := &antigravityBackend{
+				cfg:         Config{ExecutablePath: fakePath, Logger: quietAntigravityLogger()},
+				settleDelay: 150 * time.Millisecond,
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			session, err := backend.Execute(ctx, "test", ExecOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range session.Messages {
+			}
+			result := <-session.Result
+			if result.Status != "failed" {
+				t.Fatalf("status = %q (output=%q error=%q), want failed", result.Status, result.Output, result.Error)
+			}
+			if !strings.Contains(result.Error, tc.wantError) {
+				t.Fatalf("error = %q, want substring %q", result.Error, tc.wantError)
+			}
+		})
+	}
+}
+
+func TestAntigravityConversationMissing(t *testing.T) {
+	t.Parallel()
+	const id = "0f1e2d3c-4b5a-4968-8778-a6b5c4d3e2f1"
+	stored := `conversation "` + id + `" not found; agy stderr: error: conversation "` + id + `" not found`
+	if !antigravityConversationMissing(stored, id) {
+		t.Fatal("stored task error should match the resumed id")
+	}
+	if antigravityConversationMissing(stored, "") || antigravityConversationMissing("", id) {
+		t.Fatal("a cold start or an empty error is not a resume refusal")
+	}
+	if antigravityConversationMissing(stored, "07a6d8f2-8523-46fc-8fc9-87e630cbe295") {
+		t.Fatal("a different conversation id must not match")
+	}
+	if antigravityConversationMissing("provider failed", id) {
+		t.Fatal("an unrelated failure must not match")
+	}
+}
+
+// The missing conversation id is echoed on the result event. Reporting it
+// would suppress the daemon's fresh-session retry, which is what left
+// an Antigravity agent failing within seconds on every new task.
+func TestAntigravityMissingConversationSignalsResumeRejected(t *testing.T) {
+	t.Parallel()
+	const gone = "0f1e2d3c-4b5a-4968-8778-a6b5c4d3e2f1"
+	fakePath := filepath.Join(t.TempDir(), "agy")
+	writeTestExecutable(t, fakePath, []byte(`#!/bin/sh
+echo 'error: conversation "`+gone+`" not found' >&2
+printf '%s\n' '{"event":"result","result":{"conversation_id":"`+gone+`","status":"ERROR","error":"conversation \"`+gone+`\" not found"}}'
+exit 1
+`))
+	backend, err := New("antigravity", Config{ExecutablePath: fakePath, Logger: quietAntigravityLogger()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := backend.Execute(context.Background(), "prompt-ignored", ExecOptions{ResumeSessionID: gone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range session.Messages {
+	}
+	result := <-session.Result
+	if result.Status != "failed" || !result.ResumeRejected || result.SessionID != "" {
+		t.Fatalf("result = %+v, want failed ResumeRejected with the missing id dropped", result)
+	}
+	if !strings.Contains(result.Error, `conversation "`+gone+`" not found`) {
+		t.Fatalf("error = %q", result.Error)
+	}
+}
+
+func TestAntigravityFreshRunDoesNotSignalResumeRejected(t *testing.T) {
+	t.Parallel()
+	const gone = "0f1e2d3c-4b5a-4968-8778-a6b5c4d3e2f1"
+	fakePath := filepath.Join(t.TempDir(), "agy")
+	writeTestExecutable(t, fakePath, []byte(`#!/bin/sh
+printf '%s\n' '{"event":"result","result":{"conversation_id":"`+gone+`","status":"ERROR","error":"conversation \"`+gone+`\" not found"}}'
+exit 1
+`))
+	backend, err := New("antigravity", Config{ExecutablePath: fakePath, Logger: quietAntigravityLogger()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := backend.Execute(context.Background(), "prompt-ignored", ExecOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range session.Messages {
+	}
+	result := <-session.Result
+	if result.ResumeRejected {
+		t.Fatal("a run that did not ask to resume must not set ResumeRejected")
+	}
+	if result.SessionID != gone {
+		t.Fatalf("SessionID = %q, want the id agy reported", result.SessionID)
+	}
+}
+
+// agy may echo the id in a different case than the daemon stored it. The
+// match is case-insensitive, so dropping the echoed id must be too; otherwise
+// the refused id survives on the result and is written back as the session.
+func TestAntigravityMissingConversationDropsIDRegardlessOfCase(t *testing.T) {
+	t.Parallel()
+	const gone = "0f1e2d3c-4b5a-4968-8778-a6b5c4d3e2f1"
+	fakePath := filepath.Join(t.TempDir(), "agy")
+	writeTestExecutable(t, fakePath, []byte(`#!/bin/sh
+printf '%s\n' '{"event":"result","result":{"conversation_id":"`+gone+`","status":"ERROR","error":"conversation \"`+gone+`\" not found"}}'
+exit 1
+`))
+	backend, err := New("antigravity", Config{ExecutablePath: fakePath, Logger: quietAntigravityLogger()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := backend.Execute(context.Background(), "prompt-ignored", ExecOptions{ResumeSessionID: strings.ToUpper(gone)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range session.Messages {
+	}
+	result := <-session.Result
+	if !result.ResumeRejected || result.SessionID != "" {
+		t.Fatalf("result = %+v, want ResumeRejected with the echoed id dropped", result)
+	}
+}
+
+// A run that times out still carries agy's stderr in its error. Matching the
+// phrase there must not mark the resume as refused: that would discard a
+// session the next task could still continue.
+func TestAntigravityMissingConversationIgnoredWhenNotFailed(t *testing.T) {
+	t.Parallel()
+	const gone = "0f1e2d3c-4b5a-4968-8778-a6b5c4d3e2f1"
+	fakePath := filepath.Join(t.TempDir(), "agy")
+	writeTestExecutable(t, fakePath, []byte(`#!/bin/sh
+echo 'error: conversation "`+gone+`" not found' >&2
+exec sleep 30
+`))
+	backend, err := New("antigravity", Config{ExecutablePath: fakePath, Logger: quietAntigravityLogger()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := backend.Execute(context.Background(), "prompt-ignored", ExecOptions{ResumeSessionID: gone, Timeout: 500 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range session.Messages {
+	}
+	result := <-session.Result
+	if result.Status != "timeout" {
+		t.Fatalf("status = %q, want timeout; result = %+v", result.Status, result)
+	}
+	if !strings.Contains(result.Error, "not found") {
+		t.Fatalf("error = %q, want agy's stderr attached so the guard is exercised", result.Error)
+	}
+	if result.ResumeRejected {
+		t.Fatalf("a timed-out run must not set ResumeRejected: %+v", result)
 	}
 }

@@ -19,8 +19,15 @@ var daemonLaunchPaths = []daemonLaunchPath{
 }
 
 func daemonSandboxState(cfg Config, isolated bool) protocol.DaemonSandboxState {
+	return daemonSandboxStateForMode(effectiveDaemonSandboxMode(cfg.SandboxMode), cfg, isolated)
+}
+
+func daemonSandboxStateForMode(mode sandbox.Mode, cfg Config, launcherIsolated bool) protocol.DaemonSandboxState {
+	mode = effectiveDaemonSandboxMode(mode)
+	isolated := false
 	brokerState := "off"
-	if cfg.SandboxMode == sandbox.ModeOn {
+	if mode == sandbox.ModeOn {
+		isolated = launcherIsolated
 		brokerState = "unconfigured"
 		if isolated && cfg.Broker != nil {
 			brokerState = "ready"
@@ -33,7 +40,7 @@ func daemonSandboxState(cfg Config, isolated bool) protocol.DaemonSandboxState {
 		}
 	}
 	return protocol.DaemonSandboxState{
-		Mode:             string(cfg.SandboxMode),
+		Mode:             string(mode),
 		Isolated:         isolated,
 		Broker:           brokerState,
 		UnsandboxedPaths: unsandboxed,

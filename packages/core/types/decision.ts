@@ -1,5 +1,43 @@
 export type DecisionState = "pending" | "effective" | "disclaimed";
 
+/** active hides cards of paused/cancelled/completed projects and Readiness=parked issues. */
+export type OpenDecisionScope = "active" | "paused_parked" | "all";
+
+/** A process ask the server routed to the leader agent instead of a person (CHE-12195). */
+export interface DelegatedDecision {
+  id: string;
+  issue_id: string;
+  issue_identifier: string;
+  asking_agent_id: string;
+  asking_agent_name: string;
+  leader_agent_id: string;
+  leader_agent_name: string;
+  escalation_class: string;
+  ask: string;
+  source_comment_id: string;
+  created_at: string;
+}
+
+export interface OpenDecisionCounts {
+  active: number;
+  paused_parked: number;
+  total: number;
+  /** Process asks routed to the leader agent in the last 7 days. */
+  delegated: number;
+}
+
+export type ArchiveStaleScope = "paused_parked" | "older_than_days";
+
+export interface ArchiveStaleResult {
+  scope: string;
+  count: number;
+  archived: number;
+  dry_run: boolean;
+  reason: string;
+  ids: string[];
+  failed_ids: string[];
+}
+
 export interface OpenDecisionRequest {
   id: string;
   issue_id: string;

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/multica-ai/multica/server/internal/daemon/repocache"
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
 	"github.com/multica-ai/multica/server/pkg/credentialexec"
 )
@@ -98,13 +99,20 @@ func (d *Daemon) requireSandboxLaunch(ctx context.Context, provider string) erro
 }
 
 func (d *Daemon) requireSandboxLauncher(ctx context.Context) error {
-	if d.cfg.SandboxMode != sandbox.ModeOn {
+	return d.requireSandboxLauncherForPolicy(ctx, resolvedRunSandboxPolicy{
+		Mode:     d.cfg.SandboxMode,
+		Launcher: d.launcher,
+	})
+}
+
+func (d *Daemon) requireSandboxLauncherForPolicy(ctx context.Context, policy resolvedRunSandboxPolicy) error {
+	if policy.Mode != sandbox.ModeOn {
 		return nil
 	}
-	if d.launcher == nil {
+	if policy.Launcher == nil {
 		return fmt.Errorf("%w: no launcher", sandbox.ErrSelfCheck)
 	}
-	return d.launcher.SelfCheck(ctx)
+	return policy.Launcher.SelfCheck(ctx)
 }
 
 // runLaunch is one run's sandbox launch: the egress proxy, the daemon API
@@ -122,15 +130,45 @@ type runLaunch struct {
 // start several processes per run (turns, probes); each gets its own cgroup,
 // released by Close.
 type runLaunchHook struct {
-	l    runLauncher
-	spec sandbox.Spec
+	l          runLauncher
+	spec       sandbox.Spec
+	optionalRO map[string]bool
 
 	mu   sync.Mutex
 	runs []*sandbox.Run
 }
 
+func newRunLaunchHook(l runLauncher, spec sandbox.Spec, optionalReadOnly []string) *runLaunchHook {
+	var opt map[string]bool
+	if len(optionalReadOnly) > 0 {
+		opt = make(map[string]bool, len(optionalReadOnly))
+		for _, p := range optionalReadOnly {
+			if p != "" {
+				opt[filepath.Clean(p)] = true
+			}
+		}
+	}
+	return &runLaunchHook{l: l, spec: spec, optionalRO: opt}
+}
+
+func (h *runLaunchHook) specForWrap() sandbox.Spec {
+	spec := h.spec
+	if len(h.optionalRO) == 0 || len(spec.ReadOnly) == 0 {
+		return spec
+	}
+	filtered := make([]string, 0, len(spec.ReadOnly))
+	for _, p := range spec.ReadOnly {
+		if h.optionalRO[p] && !exists(p) {
+			continue
+		}
+		filtered = append(filtered, p)
+	}
+	spec.ReadOnly = filtered
+	return spec
+}
+
 func (h *runLaunchHook) Wrap(cmd *exec.Cmd) error {
-	run, err := h.l.Wrap(cmd, h.spec)
+	run, err := h.l.Wrap(cmd, h.specForWrap())
 	if err != nil {
 		return err
 	}
@@ -202,13 +240,20 @@ func (in runLaunchInput) sandboxInput(egressSocket string, repos []runSandboxRep
 // Off and audit return nil, nil: the hook stays nil and the launch is unchanged.
 // A failure stops the run before the agent starts.
 func (d *Daemon) startRunLaunch(in runLaunchInput, log *slog.Logger) (*runLaunch, error) {
-	if d.cfg.SandboxMode != sandbox.ModeOn {
+	return d.startRunLaunchForPolicy(resolvedRunSandboxPolicy{
+		Mode:     d.cfg.SandboxMode,
+		Launcher: d.launcher,
+	}, in, log)
+}
+
+func (d *Daemon) startRunLaunchForPolicy(policy resolvedRunSandboxPolicy, in runLaunchInput, log *slog.Logger) (*runLaunch, error) {
+	if policy.Mode != sandbox.ModeOn {
 		return nil, nil
 	}
-	if d.launcher == nil {
+	if policy.Launcher == nil {
 		return nil, fmt.Errorf("%w: no launcher", sandbox.ErrSelfCheck)
 	}
-	eg, err := startRunEgress(d.cfg.SandboxMode, egressTrustedHosts(d.cfg.ServerBaseURL, in.Provider), log)
+	eg, err := startRunEgress(policy.Mode, egressTrustedHosts(d.cfg.ServerBaseURL, in.Provider), log)
 	if err != nil {
 		return nil, fmt.Errorf("start egress proxy: %w", err)
 	}
@@ -228,10 +273,14 @@ func (d *Daemon) startRunLaunch(in runLaunchInput, log *slog.Logger) (*runLaunch
 	rl.stopAPI = stop
 
 	repos := make([]runSandboxRepo, 0, len(in.Task.Repos))
+	var optionalRO []string
 	for _, r := range in.Task.Repos {
 		repo := runSandboxRepo{URL: r.URL}
 		if d.repoCache != nil {
 			repo.Bare = d.repoCache.Lookup(in.Task.WorkspaceID, r.URL)
+			if repo.Bare != "" {
+				optionalRO = append(optionalRO, repocache.ObjectsDir(repo.Bare))
+			}
 		}
 		repos = append(repos, repo)
 	}
@@ -242,20 +291,27 @@ func (d *Daemon) startRunLaunch(in runLaunchInput, log *slog.Logger) (*runLaunch
 	}
 	spec.DaemonSocket, spec.DaemonPort = sock, in.Env["MULTICA_DAEMON_PORT"]
 	spec.CredentialSocket = in.CredentialSocket
-	rl.hook = &runLaunchHook{l: d.launcher, spec: spec}
+	rl.hook = newRunLaunchHook(policy.Launcher, spec, optionalRO)
 	return rl, nil
 }
 
 // startIsolatedTaskLaunch wraps background and script tasks without exposing
 // the normal run's broker or daemon API socket.
 func (d *Daemon) startIsolatedTaskLaunch(provider, workDir, tempDir, home, agentExe string, env map[string]string, extraReadOnly []string, log *slog.Logger) (*runLaunch, error) {
-	if d.cfg.SandboxMode != sandbox.ModeOn {
+	return d.startIsolatedTaskLaunchForPolicy(resolvedRunSandboxPolicy{
+		Mode:     d.cfg.SandboxMode,
+		Launcher: d.launcher,
+	}, provider, workDir, tempDir, home, agentExe, env, extraReadOnly, log)
+}
+
+func (d *Daemon) startIsolatedTaskLaunchForPolicy(policy resolvedRunSandboxPolicy, provider, workDir, tempDir, home, agentExe string, env map[string]string, extraReadOnly []string, log *slog.Logger) (*runLaunch, error) {
+	if policy.Mode != sandbox.ModeOn {
 		return nil, nil
 	}
-	if d.launcher == nil {
+	if policy.Launcher == nil {
 		return nil, fmt.Errorf("%w: no launcher", sandbox.ErrSelfCheck)
 	}
-	eg, err := startRunEgress(d.cfg.SandboxMode, egressTrustedHosts(d.cfg.ServerBaseURL, provider), log)
+	eg, err := startRunEgress(policy.Mode, egressTrustedHosts(d.cfg.ServerBaseURL, provider), log)
 	if err != nil {
 		return nil, fmt.Errorf("start egress proxy: %w", err)
 	}
@@ -266,5 +322,5 @@ func (d *Daemon) startIsolatedTaskLaunch(provider, workDir, tempDir, home, agent
 	for _, note := range notes {
 		log.Info(note)
 	}
-	return &runLaunch{egress: eg, hook: &runLaunchHook{l: d.launcher, spec: spec}}, nil
+	return &runLaunch{egress: eg, hook: &runLaunchHook{l: policy.Launcher, spec: spec}}, nil
 }

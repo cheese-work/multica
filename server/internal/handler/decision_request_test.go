@@ -22,6 +22,7 @@ type requestCoreFixture struct {
 	intentFixture
 	issue                      db.Issue
 	intentID, tagID, sessionID string
+	observedAt                 string
 }
 
 func newRequestCoreFixture(test *testing.T, group bool) requestCoreFixture {
@@ -43,7 +44,7 @@ func newRequestCoreFixture(test *testing.T, group bool) requestCoreFixture {
 			test.Error(err)
 		}
 	})
-	return requestCoreFixture{intentFixture: fixture, issue: issue, intentID: intentID, tagID: tagID, sessionID: sessionID}
+	return requestCoreFixture{intentFixture: fixture, issue: issue, intentID: intentID, tagID: tagID, sessionID: sessionID, observedAt: time.Now().Format(time.RFC3339)}
 }
 
 func (fixture requestCoreFixture) input() decisionRequestInput {

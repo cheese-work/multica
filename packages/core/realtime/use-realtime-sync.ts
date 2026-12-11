@@ -507,7 +507,7 @@ export function applyChatSessionUpdatedToCache(
             pinned: payload.pinned ?? s.pinned,
             status: payload.status ?? s.status,
             ...(payload.compacting === undefined ? {} : { compacting: payload.compacting }),
-            updated_at: payload.updated_at ?? s.updated_at,
+            updated_at: payload.updated_at || s.updated_at,
             ...(payload.status === "archived"
               ? { unread_count: 0, has_unread: false }
               : {}),
@@ -1191,11 +1191,6 @@ export function useRealtimeSync(
         const wsId = getCurrentWsId();
         if (wsId) qc.invalidateQueries({ queryKey: telegramKeys.installations(wsId) });
       },
-      pull_request: () => {
-        // PR list is keyed by issue id, not workspace, so we invalidate all
-        // PR queries — the open issue detail page will refetch its own list.
-        qc.invalidateQueries({ queryKey: githubKeys.pullRequestsAll() });
-      },
       environment: () => {
         const wsId = getCurrentWsId();
         if (wsId) qc.invalidateQueries({ queryKey: issueKeys.environmentsAll(wsId) });
@@ -1410,9 +1405,42 @@ export function useRealtimeSync(
       armIssueRefresh(wsId);
     };
 
+    // Cancel in-flight initial PR loads before invalidating so a pre-event
+    // response resolving late cannot overwrite the update with stale checks.
+    let prPending = false;
+    let prTimer: ReturnType<typeof setTimeout> | undefined;
+    let prInFlight = false;
+    let prCauses: SyncCauses = [];
+    const armPullRequestRefresh = () => {
+      if (prTimer || prInFlight) return;
+      prTimer = setTimeout(async () => {
+        prTimer = undefined;
+        prPending = false;
+        prInFlight = true;
+        const causes = prCauses;
+        prCauses = [];
+        try {
+          await qc.cancelQueries({ queryKey: githubKeys.pullRequestsAll() });
+          await runWithSyncCauses(causes, () => qc.invalidateQueries({ queryKey: githubKeys.pullRequestsAll() }));
+        } finally {
+          prInFlight = false;
+          if (!disposed && prPending) armPullRequestRefresh();
+        }
+      }, 100);
+    };
+    const schedulePullRequestRefresh = () => {
+      prPending = true;
+      prCauses = holdSyncCauses(prCauses);
+      armPullRequestRefresh();
+    };
+
     const unsubAny = ws.onAny((msg) => {
       if (specificEvents.has(msg.type)) return;
       const prefix = msg.type.split(":")[0] ?? "";
+      if (prefix === "pull_request") {
+        schedulePullRequestRefresh();
+        return;
+      }
       if (prefix === "task" && msg.type !== "task:progress") {
         const payload = msg.payload as { issue_id?: unknown; doc_id?: unknown };
         const issueId = typeof payload?.issue_id === "string" && payload.issue_id ? payload.issue_id : null;
@@ -1423,12 +1451,33 @@ export function useRealtimeSync(
           if (wsId) debouncedRefresh(`doc-task:${docId}`, () => {
             qc.invalidateQueries({ queryKey: docKeys.tasks(wsId, docId) });
           });
-        } else debouncedRefresh(`issue-task:${issueId ?? "all"}`, () => {
-          qc.invalidateQueries({ queryKey: issueId ? issueKeys.tasks(issueId) : issueKeys.tasksAll() });
-          // Events don't carry the ancestor chain needed to scope subtree projections.
-          if (issueId) qc.invalidateQueries({ queryKey: issueKeys.tasksAll(), predicate: (q) => q.queryKey[3] === "subtree" });
-          qc.invalidateQueries({ queryKey: issueId ? issueKeys.usage(issueId) : issueKeys.usageAll() });
-        });
+        } else {
+          const isTerminalTaskEvent =
+            msg.type === "task:completed" ||
+            msg.type === "task:failed" ||
+            msg.type === "task:cancelled";
+          debouncedRefresh(`issue-task:${issueId ?? "all"}`, () => {
+            qc.invalidateQueries({ queryKey: issueId ? issueKeys.tasks(issueId) : issueKeys.tasksAll() });
+            // Events don't carry the ancestor chain needed to scope subtree projections.
+            if (issueId) qc.invalidateQueries({ queryKey: issueKeys.tasksAll(), predicate: (q) => q.queryKey[3] === "subtree" });
+            qc.invalidateQueries({ queryKey: issueId ? issueKeys.usage(issueId) : issueKeys.usageAll() });
+          });
+          if (isTerminalTaskEvent && issueId) {
+            // Reconcile the issue timeline and detail when a run terminates.
+            // Task lifecycle events use workspace fanout, while comment:created
+            // and activity:created can be dropped or delayed independently
+            // (e.g. private project audience lookups, cross-shard relay lag,
+            // or a transient disconnect). Use a dedicated debounce key so a
+            // follow-up task:queued/task:usage cannot cancel this reconcile.
+            debouncedRefresh(`issue-task-terminal:${issueId}`, () => {
+              qc.invalidateQueries({ queryKey: issueKeys.timeline(issueId) });
+              if (wsId) {
+                qc.invalidateQueries({ queryKey: issueKeys.detail(wsId, issueId) });
+                qc.invalidateQueries({ queryKey: ["issue-wakeup-summaries", wsId] });
+              }
+            });
+          }
+        }
       }
       // task:usage reports a live run's token totals again on a timer for as
       // long as the run lasts. It changes usage numbers, not which tasks exist
@@ -1581,7 +1630,12 @@ export function useRealtimeSync(
     // Personal; may belong to a workspace other than the open one.
     const unsubIssueUnreadChanged = ws.on("issue_unread:changed", (p) => {
       const { workspace_id } = p as IssueUnreadChangedPayload;
-      if (workspace_id) void refreshIssueUnread(qc, workspace_id);
+      if (workspace_id) {
+        void refreshIssueUnread(qc, workspace_id);
+        debouncedRefresh(`issue-wakeup-summaries:${workspace_id}`, () => {
+          qc.invalidateQueries({ queryKey: ["issue-wakeup-summaries", workspace_id] });
+        });
+      }
     });
 
     const unsubIssueAttachmentsChanged = ws.on("issue_attachments:changed", (p) => {
@@ -1730,6 +1784,13 @@ export function useRealtimeSync(
       }
     });
 
+    // A routed process ask makes no decision card and no decision id on its
+    // comment, so it needs its own event to refresh an open Decisions view.
+    const unsubDecisionDelegationCreated = ws.on("decision_delegation:created", () => {
+      const wsId = getCurrentWsId();
+      if (wsId) qc.invalidateQueries({ queryKey: chatKeys.openDecisions(wsId) });
+    });
+
     const unsubCommentUpdated = ws.on("comment:updated", (p) => {
       const { comment, issue_revision } = p as CommentUpdatedPayload;
       if (!comment?.issue_id) return;
@@ -1767,10 +1828,18 @@ export function useRealtimeSync(
     });
 
     const unsubActivityCreated = ws.on("activity:created", (p) => {
-      const { issue_id } = p as ActivityCreatedPayload;
+      const { issue_id, entry } = p as ActivityCreatedPayload & { entry?: { action?: string } };
       if (issue_id) {
         invalidateTimeline(issue_id);
         refreshIssueGraph();
+      }
+      if (entry?.action?.startsWith("wakeup_")) {
+        const wsId = getCurrentWsId();
+        if (wsId) {
+          debouncedRefresh(`issue-wakeup-summaries:${wsId}`, () => {
+            qc.invalidateQueries({ queryKey: ["issue-wakeup-summaries", wsId] });
+          });
+        }
       }
     });
 
@@ -2490,6 +2559,7 @@ export function useRealtimeSync(
       unsubCommentResolved();
       unsubCommentUnresolved();
       unsubDecisionAnswerUpdated();
+      unsubDecisionDelegationCreated();
       unsubActivityCreated();
       unsubReactionAdded();
       unsubReactionRemoved();
@@ -2535,6 +2605,13 @@ export function useRealtimeSync(
       inboxTimers.forEach(clearTimeout);
       for (const key of inboxPending) {
         void runWithSyncCauses(inboxCauses.get(key) ?? [], () => qc.invalidateQueries({ queryKey: key === "summary" ? inboxKeys.unreadSummary() : inboxKeys.all(key), refetchType: "none" }));
+      }
+      if (prTimer) {
+        clearTimeout(prTimer);
+        prTimer = undefined;
+      }
+      if (prPending) {
+        void runWithSyncCauses(prCauses, () => qc.invalidateQueries({ queryKey: githubKeys.pullRequestsAll(), refetchType: "none" }));
       }
       commentTimers.forEach(clearTimeout);
       issueRefreshTimers.forEach(clearTimeout);

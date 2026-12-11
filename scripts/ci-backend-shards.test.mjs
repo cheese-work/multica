@@ -23,6 +23,15 @@ test("the shard matrix covers handler shards, service, ciwatch and the rest, one
   assert.match(shards, /bash scripts\/test-go\.sh --race --only regular --partition \$\{\{ matrix\.partition \}\}/);
 });
 
+test("the shard test pipeline propagates a failing test through tee", () => {
+  const step = shards.match(/      - name: Test\n[\s\S]*?(?=^      - name: |$(?![\s\S]))/m)?.[0] ?? "";
+  assert.match(step, /^        shell: bash$/m, "GitHub's explicit bash shell enables pipefail");
+  const run = step.match(/^        run: (.+)$/m)?.[1];
+  assert.ok(run?.includes('| tee '));
+  const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", "false | tee /dev/null"]);
+  assert.notEqual(result.status, 0);
+});
+
 test("each shard uploads its timing JSON", () => {
   assert.match(shards, /node scripts\/go-test-timing\.mjs "\$\{\{ matrix\.partition \}\}"/);
   assert.match(shards, /actions\/upload-artifact@v7/);
@@ -133,4 +142,5 @@ test("platform race tests run in parallel and remain part of the backend gate", 
   assert.match(platform, /run: \$\{\{ matrix\.command \}\}/);
   assert.match(backend, /^    needs: \[[^\]]*\bbackend-platform-tests\b[^\]]*\]$/m);
   assert.equal(JSON.parse(backend.match(/JOB_SCOPES: '(\{.*\})'/)[1])["backend-platform-tests"], "push_backend");
+  assert.doesNotMatch(backend, /go test|setup-go/);
 });

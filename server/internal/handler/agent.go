@@ -461,6 +461,8 @@ type AgentTaskResponse struct {
 	StartClaimSupported        bool                    `json:"start_claim_supported,omitempty"`
 	AppliedSettingsSupported   bool                    `json:"applied_settings_supported,omitempty"`
 	CancelledByCommentChange   bool                    `json:"cancelled_by_comment_change,omitempty"`
+	ReassignedToTaskID         string                  `json:"reassigned_to_task_id,omitempty"`
+	ReassignedToAgentID        string                  `json:"reassigned_to_agent_id,omitempty"`
 	CancelledBy                *TaskCancellationActor  `json:"cancelled_by,omitempty"`
 	// ClaimedModel is the model the daemon was told to run when it claimed this
 	// task (CHE-1862), read from the stored column, never from the agent's
@@ -534,6 +536,11 @@ type AgentTaskResponse struct {
 	DispatchedAt       *string                  `json:"dispatched_at"`
 	StartedAt          *string                  `json:"started_at"`
 	CompletedAt        *string                  `json:"completed_at"`
+	FireAt             *string                  `json:"fire_at,omitempty"`
+	WaitReason         string                   `json:"wait_reason,omitempty"`
+	HoldProvider       string                   `json:"hold_provider,omitempty"`
+	HoldSince          *string                  `json:"hold_since,omitempty"`
+	MaxHoldUntil       *string                  `json:"max_hold_until,omitempty"`
 	TranscriptPurgedAt *string                  `json:"transcript_purged_at,omitempty"`
 	TranscriptPurgedBy string                   `json:"transcript_purged_by,omitempty"`
 	Result             any                      `json:"result"`
@@ -1031,9 +1038,16 @@ func effectiveTaskSquadID(t db.AgentTaskQueue) pgtype.UUID {
 
 func taskToResponse(t db.AgentTaskQueue, workspaceID string) AgentTaskResponse {
 	var cancellation struct {
-		TaskID string `json:"comment_change_cancelled_task_id"`
+		TaskID                  string `json:"comment_change_cancelled_task_id"`
+		ReassignedCancelledTask string `json:"reassigned_cancelled_task_id"`
+		ReassignedToTaskID      string `json:"reassigned_to_task_id"`
+		ReassignedToAgentID     string `json:"reassigned_to_agent_id"`
 	}
 	_ = json.Unmarshal(t.Context, &cancellation)
+	taskIDStr := uuidToString(t.ID)
+	reassignedMatch := t.Status == "cancelled" &&
+		cancellation.ReassignedCancelledTask != "" &&
+		cancellation.ReassignedCancelledTask == taskIDStr
 	var result any
 	if t.Result != nil {
 		json.Unmarshal(t.Result, &result)
@@ -1059,14 +1073,69 @@ func taskToResponse(t db.AgentTaskQueue, workspaceID string) AgentTaskResponse {
 		SystemRule string `json:"wakeup_system"`
 	}
 	_ = json.Unmarshal(t.Context, &wakeupContext)
+	var holdContext struct {
+		ProviderHold *struct {
+			Provider     string `json:"provider"`
+			Since        string `json:"since"`
+			MaxHoldUntil string `json:"max_hold_until"`
+		} `json:"provider_hold"`
+		ChannelMediaPending bool `json:"channel_issue_media_pending"`
+	}
+	_ = json.Unmarshal(t.Context, &holdContext)
+	var fireAtPtr, holdSincePtr, maxHoldUntilPtr *string
+	var waitReason, holdProvider string
+	if t.Status == "waiting_local_directory" && t.WaitReason.Valid {
+		waitReason = strings.TrimSpace(t.WaitReason.String)
+	} else if t.Status == "deferred" {
+		fireAtPtr = timestampToPtr(t.FireAt)
+		if t.WaitReason.Valid {
+			waitReason = strings.TrimSpace(t.WaitReason.String)
+		}
+		if holdContext.ProviderHold != nil {
+			holdProvider = holdContext.ProviderHold.Provider
+			if holdContext.ProviderHold.Since != "" {
+				s := holdContext.ProviderHold.Since
+				holdSincePtr = &s
+			}
+			if holdContext.ProviderHold.MaxHoldUntil != "" {
+				s := holdContext.ProviderHold.MaxHoldUntil
+				maxHoldUntilPtr = &s
+			}
+			if waitReason == "" {
+				if holdProvider != "" {
+					waitReason = "provider_breaker:" + holdProvider
+				} else {
+					waitReason = "provider_hold"
+				}
+			}
+		} else if waitReason == "" {
+			if holdContext.ChannelMediaPending {
+				waitReason = "channel_issue_media_pending"
+			} else if t.FireAt.Valid {
+				waitReason = "scheduled_deferral"
+			}
+		}
+	}
 	handoffNote := ""
 	if t.HandoffNote.Valid {
 		handoffNote = t.HandoffNote.String
 	}
 	return AgentTaskResponse{
 		// Task-scoped provenance must not transfer through copied retry context.
-		CancelledByCommentChange: t.Status == "cancelled" && cancellation.TaskID != "" && cancellation.TaskID == uuidToString(t.ID),
-		CancelledBy:              taskCancellationActorToResponse(t),
+		CancelledByCommentChange: t.Status == "cancelled" && cancellation.TaskID != "" && cancellation.TaskID == taskIDStr,
+		ReassignedToTaskID: func() string {
+			if reassignedMatch {
+				return cancellation.ReassignedToTaskID
+			}
+			return ""
+		}(),
+		ReassignedToAgentID: func() string {
+			if reassignedMatch {
+				return cancellation.ReassignedToAgentID
+			}
+			return ""
+		}(),
+		CancelledBy: taskCancellationActorToResponse(t),
 
 		ID:                     uuidToString(t.ID),
 		AgentID:                uuidToString(t.AgentID),
@@ -1080,6 +1149,11 @@ func taskToResponse(t db.AgentTaskQueue, workspaceID string) AgentTaskResponse {
 		DispatchedAt:           timestampToPtr(t.DispatchedAt),
 		StartedAt:              timestampToPtr(t.StartedAt),
 		CompletedAt:            timestampToPtr(t.CompletedAt),
+		FireAt:                 fireAtPtr,
+		WaitReason:             waitReason,
+		HoldProvider:           holdProvider,
+		HoldSince:              holdSincePtr,
+		MaxHoldUntil:           maxHoldUntilPtr,
 		TranscriptPurgedAt:     timestampToPtr(t.TranscriptPurgedAt),
 		TranscriptPurgedBy:     uuidToString(t.TranscriptPurgedBy),
 		Result:                 result,
@@ -3762,24 +3836,29 @@ func (h *Handler) ListWorkspaceWorkingAgents(w http.ResponseWriter, r *http.Requ
 			writeProjectAccessError(w, r, workspaceID, err)
 			return
 		}
-		// A missing parent is not hidden; the query below finds nothing.
-		if err == nil && !hidden.CanSeeProject(parentProjectID) {
+		// A parent primary no longer has answers empty too: a lagging replica
+		// can still list its children.
+		if err != nil || !hidden.CanSeeProject(parentProjectID) {
 			writeJSON(w, http.StatusOK, []WorkspaceWorkingAgent{})
 			return
 		}
 	}
 
-	rows, err := h.Queries.ListWorkspaceWorkingAgents(
-		r.Context(),
-		db.ListWorkspaceWorkingAgentsParams{
-			WorkspaceID:   parseUUID(workspaceID),
-			WorkType:      workType,
-			MineRelation:  mineRelation,
-			MemberID:      memberID,
-			ParentIssueID: parentIssueID,
-			ProjectID:     projectID,
-		},
-	)
+	// Working-agent presence is a display read that clients refetch after task
+	// lifecycle events, so it reads the replica when one is configured. Agent
+	// access and hidden projects are still resolved on primary below. A lagging
+	// replica can show the previous membership until the next task event.
+	rows, err := dbreader.Read(r.Context(), h.ReadSelector, dbreader.BusinessWorkingAgents, dbreader.EventualConsistency,
+		func(ctx context.Context, q *db.Queries) ([]db.ListWorkspaceWorkingAgentsRow, error) {
+			return q.ListWorkspaceWorkingAgents(ctx, db.ListWorkspaceWorkingAgentsParams{
+				WorkspaceID:   parseUUID(workspaceID),
+				WorkType:      workType,
+				MineRelation:  mineRelation,
+				MemberID:      memberID,
+				ParentIssueID: parentIssueID,
+				ProjectID:     projectID,
+			})
+		})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list workspace working agents")
 		return
@@ -3936,6 +4015,9 @@ func (h *Handler) ListWorkspaceAgentTaskSnapshot(w http.ResponseWriter, r *http.
 		return
 	}
 
+	// Stays on primary: the rows carry each agent's latest run output, which a
+	// lagging replica could still return after an admin purged that run's log,
+	// and the issue menu's Stop action picks its tasks from this snapshot.
 	tasks, err := h.Queries.ListWorkspaceAgentTaskSnapshot(r.Context(), parseUUID(workspaceID))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list agent task snapshot")

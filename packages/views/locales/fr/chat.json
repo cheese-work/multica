@@ -56,6 +56,29 @@
       "failed": "Échec de la mise à jour. Réessayez.",
       "done_aria": "Marquer fait : {{title}}",
       "later_aria": "Me rappeler plus tard : {{title}}"
+    },
+    "scope": {
+      "active": "Active",
+      "paused_parked": "Paused / Parked",
+      "all": "All"
+    },
+    "source": {
+      "label": "Source de la décision",
+      "human": "Humain / CHE-584",
+      "leader": "Délégué au responsable",
+      "empty": "Aucune demande déléguée au responsable.",
+      "handled_by": "Traité par {{name}}",
+      "chip_delegated": "Délégué au responsable : {{count}}",
+      "load_more": "Charger plus"
+    },
+    "archive": {
+      "button": "Archive stale cards",
+      "title": "Archive stale cards?",
+      "body": "Open cards from paused or parked work to cancel: {{count}}. Each gets an audit note. This cannot be undone.",
+      "none": "No stale cards to archive.",
+      "cancel": "Cancel",
+      "confirm": "Archive {{count}}",
+      "failed": "Could not archive stale cards."
     }
   },
   "page": {
@@ -468,16 +491,6 @@
       "base": "Base"
     }
   },
-  "scheduled": {
-    "chip": "Planifié {{count}}",
-    "title": "Planifié par {{name}}",
-    "title_unknown_agent": "Relances planifiées",
-    "cancel": "Annuler",
-    "cancel_label": "Annuler la relance prévue à {{time}}",
-    "cancel_failed": "Impossible d'annuler la relance",
-    "load_failed": "Impossible de charger les suivis planifiés. Réessayer",
-    "watching_until": "Surveille la demande · jusqu'à {{time}}"
-  },
   "annotations": {
     "one_request": "Envoyez les commentaires sur une seule demande de décision à la fois.",
     "source_label": "Message de {{name}}",
@@ -656,6 +669,7 @@
       "field_workspace_routing_agent": "Agent de routage",
       "field_workspace_delegated_writes": "Écritures gouvernées déléguées",
       "field_agent_skills": "Compétences de l’agent",
+      "field_config_batch_delete": "Suppression par lot",
       "counts": "Caractères : {{before}} → {{after}}",
       "counts_cap": "Caractères : {{before}} → {{after}} sur {{cap}} autorisés"
     },

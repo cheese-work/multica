@@ -17,9 +17,9 @@ import (
 func TestParseMultilineVerdictRequiresOneCompleteAttestation(t *testing.T) {
 	const head = "67fb26dd01a33bbc0031f949b45c0f2c580666e5"
 	valid := "Verdict: PASS (code review)\nReviewer: reviewer-one (OpenAI)\nReviewed head: " + head + "\nSigned: 2026-12-04 12:04 ICT"
-	word, gotHead, reviewer, ok := parseVerdictAttestation(valid)
+	word, gotHead, reviewer, ok := ParseVerdictAttestation(valid)
 	if !ok || word != "PASS" || gotHead != head || reviewer != "reviewer-one" {
-		t.Fatalf("parseVerdictAttestation() = %q, %q, %q, %v", word, gotHead, reviewer, ok)
+		t.Fatalf("ParseVerdictAttestation() = %q, %q, %q, %v", word, gotHead, reviewer, ok)
 	}
 	for name, input := range map[string]string{
 		"missing Signed":          strings.Replace(valid, "Signed: 2026-12-04 12:04 ICT", "", 1),
@@ -28,20 +28,20 @@ func TestParseMultilineVerdictRequiresOneCompleteAttestation(t *testing.T) {
 		"quoted fields":           "Verdict: PASS\n> Reviewer: reviewer-one\n> Reviewed head: " + head + "\n> Signed: 2026-12-04 12:04 ICT",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, _, _, ok := parseVerdictAttestation(input); ok {
+			if _, _, _, ok := ParseVerdictAttestation(input); ok {
 				t.Fatalf("accepted invalid attestation %q", input)
 			}
 		})
 	}
-	word, gotHead, _, ok = parseVerdictAttestation("Verdict: CHANGES\nHead SHA: " + head)
+	word, gotHead, _, ok = ParseVerdictAttestation("Verdict: CHANGES\nHead SHA: " + head)
 	if ok || word != "CHANGES" || gotHead != head {
 		t.Fatalf("incomplete CHANGES parsed as %q, %q, %v; want CHANGES on head with invalid attestation", word, gotHead, ok)
 	}
-	word, gotHead, _, ok = parseVerdictAttestation("Verdict: CHANGES\nHead SHA: " + head + "\nSigned: first\nSigned: second")
+	word, gotHead, _, ok = ParseVerdictAttestation("Verdict: CHANGES\nHead SHA: " + head + "\nSigned: first\nSigned: second")
 	if ok || word != "CHANGES" || gotHead != head {
 		t.Fatalf("repeated-field CHANGES parsed as %q, %q, %v; want CHANGES on head", word, gotHead, ok)
 	}
-	_, _, _, ok = parseVerdictAttestation("Verdict: PASS\nReviewer: .\nReviewed head: " + head + "\nSigned: 2026-12-04 12:04 ICT")
+	_, _, _, ok = ParseVerdictAttestation("Verdict: PASS\nReviewer: .\nReviewed head: " + head + "\nSigned: 2026-12-04 12:04 ICT")
 	if ok {
 		t.Fatal("accepted empty normalized Reviewer")
 	}

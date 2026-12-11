@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/runguard"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -69,6 +70,15 @@ func (settings idleGuardSettings) statuses() []string {
 	return settings.Guard.Statuses
 }
 
+func (settings idleGuardSettings) effectiveMode(raw []byte) string {
+	if mode, ok, err := runguard.EffectiveStall(raw, runguard.Act); err != nil {
+		return "off"
+	} else if ok {
+		return string(mode)
+	}
+	return settings.Guard.Mode
+}
+
 // idleGuardFinding is one issue the guard found idle. Shadow mode only reports
 // it; act mode moves it.
 type idleGuardFinding struct {
@@ -76,6 +86,7 @@ type idleGuardFinding struct {
 	IssueID     pgtype.UUID
 	Status      string
 	IdleSince   time.Time
+	mode        string
 	settings    idleGuardSettings
 }
 
@@ -83,10 +94,11 @@ type idleGuardFinding struct {
 // what would move; act workspaces settle earlier episodes, then move.
 func (handler *Handler) SweepIdleStartedIssues(ctx context.Context) error {
 	failures := handler.settleIdleGuardEpisodes(ctx)
+	failures = errors.Join(failures, handler.sweepStepWatchdogRecovery(ctx))
 	findings, err := handler.checkIdleStartedIssues(ctx)
 	failures = errors.Join(failures, err)
 	for _, finding := range findings {
-		if finding.settings.Guard.Mode != "act" {
+		if finding.mode != "act" {
 			continue
 		}
 		if ctx.Err() != nil {
@@ -110,6 +122,10 @@ func (handler *Handler) checkIdleStartedIssues(ctx context.Context) ([]idleGuard
 			failures = errors.Join(failures, fmt.Errorf("idle started guard settings %s: %w", uuidToString(workspace.ID), err))
 			continue
 		}
+		mode := settings.effectiveMode(workspace.Settings)
+		if mode != "shadow" && mode != "act" {
+			continue
+		}
 		threshold := settings.threshold()
 		issues, err := handler.Queries.ListIdleStartedGuardIssues(ctx, db.ListIdleStartedGuardIssuesParams{
 			WorkspaceID: workspace.ID, Statuses: settings.statuses(), AfterSeconds: threshold.Seconds(),
@@ -119,9 +135,9 @@ func (handler *Handler) checkIdleStartedIssues(ctx context.Context) ([]idleGuard
 			continue
 		}
 		for _, issue := range issues {
-			finding := idleGuardFinding{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, Status: issue.Status, IdleSince: issue.IdleSince.Time, settings: settings}
+			finding := idleGuardFinding{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, Status: issue.Status, IdleSince: issue.IdleSince.Time, mode: mode, settings: settings}
 			findings = append(findings, finding)
-			slog.Info("idle_started_guard would_move", "mode", settings.Guard.Mode, "workspace_id", uuidToString(finding.WorkspaceID),
+			slog.Info("idle_started_guard would_move", "mode", mode, "workspace_id", uuidToString(finding.WorkspaceID),
 				"issue_id", uuidToString(finding.IssueID), "status", finding.Status, "idle_since", finding.IdleSince.UTC().Format(time.RFC3339), "threshold", threshold)
 		}
 	}

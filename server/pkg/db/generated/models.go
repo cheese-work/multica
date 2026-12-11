@@ -293,6 +293,7 @@ type AgentTaskQueue struct {
 	DocCommentID       pgtype.UUID        `json:"doc_comment_id"`
 	TranscriptPurgedAt pgtype.Timestamptz `json:"transcript_purged_at"`
 	TranscriptPurgedBy pgtype.UUID        `json:"transcript_purged_by"`
+	EligibleAt         pgtype.Timestamptz `json:"eligible_at"`
 }
 
 type AgentToLabel struct {
@@ -1097,6 +1098,25 @@ type CiBrokerAudit struct {
 	Reason            string             `json:"reason"`
 }
 
+type CiEvent struct {
+	ID                  pgtype.UUID        `json:"id"`
+	WorkspaceID         pgtype.UUID        `json:"workspace_id"`
+	SubjectID           pgtype.UUID        `json:"subject_id"`
+	Class               string             `json:"class"`
+	DecisionSource      pgtype.Text        `json:"decision_source"`
+	Inputs              []byte             `json:"inputs"`
+	PredictedKey        pgtype.Text        `json:"predicted_key"`
+	PredictedConfidence pgtype.Float4      `json:"predicted_confidence"`
+	PredictedPrecedents pgtype.Int4        `json:"predicted_precedents"`
+	PredictedAt         pgtype.Timestamptz `json:"predicted_at"`
+	ChoiceKey           pgtype.Text        `json:"choice_key"`
+	OutcomeLabel        pgtype.Text        `json:"outcome_label"`
+	TimeToGreenMs       pgtype.Int8        `json:"time_to_green_ms"`
+	LabeledAt           pgtype.Timestamptz `json:"labeled_at"`
+	ReversedAt          pgtype.Timestamptz `json:"reversed_at"`
+	CreatedAt           pgtype.Timestamptz `json:"created_at"`
+}
+
 type CiFailureEvent struct {
 	ID             pgtype.UUID        `json:"id"`
 	WorkspaceID    pgtype.UUID        `json:"workspace_id"`
@@ -1299,6 +1319,9 @@ type Comment struct {
 	ExternalRead        bool               `json:"external_read"`
 	NotifyOnly          pgtype.Bool        `json:"notify_only"`
 	AskSourceRootID     pgtype.UUID        `json:"ask_source_root_id"`
+	PinnedAt            pgtype.Timestamptz `json:"pinned_at"`
+	PinnedByType        pgtype.Text        `json:"pinned_by_type"`
+	PinnedByID          pgtype.UUID        `json:"pinned_by_id"`
 }
 
 type CommentContentEdit struct {
@@ -1625,6 +1648,20 @@ type DecisionClassChange struct {
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 }
 
+type DecisionDelegation struct {
+	ID              pgtype.UUID        `json:"id"`
+	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
+	IssueID         pgtype.UUID        `json:"issue_id"`
+	AskingAgentID   pgtype.UUID        `json:"asking_agent_id"`
+	LeaderAgentID   pgtype.UUID        `json:"leader_agent_id"`
+	EscalationClass string             `json:"escalation_class"`
+	Ask             string             `json:"ask"`
+	Fingerprint     string             `json:"fingerprint"`
+	CommentID       pgtype.UUID        `json:"comment_id"`
+	TaskID          pgtype.UUID        `json:"task_id"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+}
+
 type DecisionExpiryDigest struct {
 	ID          pgtype.UUID        `json:"id"`
 	WorkspaceID pgtype.UUID        `json:"workspace_id"`
@@ -1927,6 +1964,7 @@ type Doc struct {
 	UpdatedByID   pgtype.UUID        `json:"updated_by_id"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	Position      pgtype.Float8      `json:"position"`
 }
 
 type DocCollabState struct {
@@ -1965,6 +2003,7 @@ type DocFolder struct {
 	CreatedByID   pgtype.UUID        `json:"created_by_id"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	Position      pgtype.Float8      `json:"position"`
 }
 
 type DocRevision struct {
@@ -2960,6 +2999,16 @@ type IssueLabel struct {
 	Description  string             `json:"description"`
 }
 
+type IssueNotifyCursor struct {
+	IssueID              pgtype.UUID        `json:"issue_id"`
+	WorkspaceID          pgtype.UUID        `json:"workspace_id"`
+	LastSettledCommentID pgtype.UUID        `json:"last_settled_comment_id"`
+	SettledAt            pgtype.Timestamptz `json:"settled_at"`
+	PendingSince         pgtype.Timestamptz `json:"pending_since"`
+	PendingCommentID     pgtype.UUID        `json:"pending_comment_id"`
+	UpdatedAt            pgtype.Timestamptz `json:"updated_at"`
+}
+
 type IssuePrAutomation struct {
 	IssueID              pgtype.UUID        `json:"issue_id"`
 	WorkspaceID          pgtype.UUID        `json:"workspace_id"`
@@ -3424,6 +3473,22 @@ type LarkUserBinding struct {
 	LarkOpenID     string             `json:"lark_open_id"`
 	UnionID        pgtype.Text        `json:"union_id"`
 	BoundAt        pgtype.Timestamptz `json:"bound_at"`
+}
+
+type LoadSmoothingHourlyRollup struct {
+	WorkspaceID            pgtype.UUID        `json:"workspace_id"`
+	HourUtc                pgtype.Timestamptz `json:"hour_utc"`
+	Lab                    string             `json:"lab"`
+	TotalTokens            int64              `json:"total_tokens"`
+	NonCacheTokens         int64              `json:"non_cache_tokens"`
+	MaxTrailing60mTotal    int64              `json:"max_trailing_60m_total"`
+	MaxTrailing60mNonCache int64              `json:"max_trailing_60m_non_cache"`
+	WouldDefer             int64              `json:"would_defer"`
+	Deferred               int64              `json:"deferred"`
+	WouldFill              int64              `json:"would_fill"`
+	InBand                 int64              `json:"in_band"`
+	ProtectedBypass        int64              `json:"protected_bypass"`
+	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
 }
 
 type MachineBannerDismissal struct {
@@ -3942,6 +4007,7 @@ type ProjectFolder struct {
 	CreatorID   pgtype.UUID        `json:"creator_id"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	ParentID    pgtype.UUID        `json:"parent_id"`
 }
 
 type ProjectMember struct {
@@ -4276,6 +4342,16 @@ type RuntimeRateLimit struct {
 	Snapshot    []byte             `json:"snapshot"`
 	ObservedAt  pgtype.Timestamptz `json:"observed_at"`
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
+type RuntimeRecoveryWake struct {
+	ID            pgtype.UUID        `json:"id"`
+	WorkspaceID   pgtype.UUID        `json:"workspace_id"`
+	RuntimeID     pgtype.UUID        `json:"runtime_id"`
+	IssueID       pgtype.UUID        `json:"issue_id"`
+	TransitionKey string             `json:"transition_key"`
+	TaskID        pgtype.UUID        `json:"task_id"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 }
 
 type SearchIndexChange struct {

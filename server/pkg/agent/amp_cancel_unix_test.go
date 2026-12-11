@@ -95,7 +95,8 @@ func TestAmpTerminatesOwnedProcessTree(t *testing.T) {
 			dir := t.TempDir()
 			pidFile := filepath.Join(dir, "pids")
 			path := filepath.Join(dir, "amp")
-			script := "#!/bin/sh\nsleep 300 >/dev/null 2>&1 &\nprintf '%s %s\\n' \"$$\" \"$!\" > \"$AMP_PIDS\"\n"
+			stall, _, _ := stalledChild(t)
+			script := "#!/bin/sh\n" + stall + " >/dev/null 2>&1 &\nprintf '%s %s\\n' \"$$\" \"$!\" > \"$AMP_PIDS\"\n"
 			if stage == "completed" {
 				script += "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Done\"}'\n"
 			} else if stage != "failed" {
