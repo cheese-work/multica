@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -34,6 +35,7 @@ type fakePR struct {
 	Draft   bool
 	Ready   bool
 	Closed  bool
+	Merged  bool
 	Comment []string
 }
 
@@ -62,8 +64,20 @@ type fakeGitHub struct {
 	// dropReply makes a comment land and then cut the connection before any
 	// reply; refuse makes it answer 422 without landing.
 	dropReply, refuse bool
+	// mintStatus, when non-zero, makes the next mint answer that status with
+	// mintHeader and mintBody instead of a token.
+	mintStatus int
+	mintHeader map[string]string
+	mintBody   string
 	// gqlReply replaces the GraphQL answer; the mutation still applies.
 	gqlReply string
+	// limit, when set, answers every authorized API call with a GitHub 403.
+	limit *fakeLimit
+}
+
+type fakeLimit struct {
+	reset     time.Time
+	notALimit bool // a permission 403 with no rate-limit signal
 }
 
 func newFakeGitHub(t testing.TB, remote string) *fakeGitHub {
@@ -153,6 +167,17 @@ func (f *fakeGitHub) handleMint(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad app jwt: "+err.Error(), http.StatusUnauthorized)
 		return
 	}
+	f.mu.Lock()
+	status, hdr, body := f.mintStatus, f.mintHeader, f.mintBody
+	f.mu.Unlock()
+	if status != 0 {
+		for k, v := range hdr {
+			w.Header().Set(k, v)
+		}
+		w.WriteHeader(status)
+		io.WriteString(w, body)
+		return
+	}
 	if f.fail(&f.failMint) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 		return
@@ -206,6 +231,17 @@ func (f *fakeGitHub) api(h func(http.ResponseWriter, *http.Request, []byte)) htt
 			http.Error(w, "bad credentials", http.StatusUnauthorized)
 			return
 		}
+		if l := f.limit; l != nil {
+			if l.notALimit {
+				w.Header().Set("X-RateLimit-Remaining", "4000")
+				http.Error(w, `{"message":"Resource not accessible by integration"}`, http.StatusForbidden)
+				return
+			}
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(l.reset.Unix(), 10))
+			http.Error(w, `{"message":"API rate limit exceeded"}`, http.StatusForbidden)
+			return
+		}
 		body, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
 		f.calls = append(f.calls, r.Method+" "+r.URL.Path)
@@ -219,6 +255,9 @@ func (f *fakeGitHub) prJSON(p *fakePR) map[string]any {
 		"number": p.Number, "node_id": fmt.Sprintf("PR_node%d", p.Number),
 		"html_url": fmt.Sprintf("https://github.com/o/r/pull/%d", p.Number),
 		"head":     map[string]any{"ref": p.HeadRef, "repo": map[string]any{"id": p.RepoID}},
+		"draft":    p.Draft,
+		"state":    map[bool]string{true: "closed", false: "open"}[p.Closed || p.Merged],
+		"merged":   p.Merged,
 	}
 }
 

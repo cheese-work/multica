@@ -57,6 +57,14 @@ type githubPRSigners struct {
 		CommentID string `json:"comment_id"`
 		VerdictAt string `json:"verdict_at"`
 	} `json:"signers"`
+	Reviewers []struct {
+		AgentName     string `json:"agent_name"`
+		Lab           string `json:"lab"`
+		LatestVerdict string `json:"latest_verdict"`
+		WithdrewPass  bool   `json:"withdrew_pass"`
+		CommentID     string `json:"comment_id"`
+		VerdictAt     string `json:"verdict_at"`
+	} `json:"reviewers"`
 }
 
 func runGitHubPRSigners(cmd *cobra.Command, _ []string) error {
@@ -124,11 +132,17 @@ func runGitHubPRSigners(cmd *cobra.Command, _ []string) error {
 	} else {
 		fmt.Println("comment protection: off")
 	}
-	rows := make([][]string, 0, len(resp.Signers))
-	for _, s := range resp.Signers {
-		rows = append(rows, []string{s.AgentName, labOrUnknown(s.Lab), s.CommentID, s.VerdictAt})
+	rows := make([][]string, 0, len(resp.Reviewers))
+	if len(resp.Reviewers) > 0 {
+		for _, s := range resp.Reviewers {
+			rows = append(rows, []string{s.AgentName, labOrUnknown(s.Lab), s.LatestVerdict, strconv.FormatBool(s.WithdrewPass), s.CommentID, s.VerdictAt})
+		}
+	} else {
+		for _, s := range resp.Signers {
+			rows = append(rows, []string{s.AgentName, labOrUnknown(s.Lab), "PASS", "false", s.CommentID, s.VerdictAt})
+		}
 	}
-	cli.PrintTable(os.Stdout, []string{"SIGNER", "LAB", "COMMENT", "VERDICT_AT"}, rows)
+	cli.PrintTable(os.Stdout, []string{"REVIEWER", "LAB", "VERDICT", "WITHDREW_PASS", "COMMENT", "VERDICT_AT"}, rows)
 	return nil
 }
 

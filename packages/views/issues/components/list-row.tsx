@@ -46,6 +46,7 @@ import { RunBudgetChip } from "./run-budget-chip";
 import { IssueBlockedMarker } from "./issue-blockers";
 import { IssueDuplicateOfMarker } from "./issue-duplicates";
 import { IssueAgentActivityIndicator } from "./issue-agent-activity-indicator";
+import { GitHubRateLimitIndicator } from "./github-rate-limit-indicator";
 import { IssuePullRequestChips, useIssuePullRequestSummaries } from "./pull-request-chips";
 import { useIssueSurfaceActionsOptional } from "../surface/actions-context";
 import { useIssueSurfaceSelection } from "../surface/selection-context";
@@ -327,6 +328,7 @@ function ListRowContent({
         </div>
 
         <IssueAgentActivityIndicator issueId={issue.id} className="relative z-10" />
+        <GitHubRateLimitIndicator issueId={issue.id} variant="row" />
 
         {/* Stretched row link: covers row whitespace & identifier while sibling z-10 controls stay independently interactive. */}
         <AppLink

@@ -117,6 +117,7 @@ func init() {
 				"PATCH /api/issue-workflows/{id}/",
 				"DELETE /api/issue-workflows/{id}/",
 				"POST /api/issue-workflows/{id}/brief",
+				"POST /api/issue-workflows/{id}/lint",
 				"PUT /api/issue-workflows/{id}/handoffs/{status}",
 				"POST /api/labels/",
 				"PUT /api/labels/{id}/",

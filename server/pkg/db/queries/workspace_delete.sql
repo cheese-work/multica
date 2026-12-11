@@ -596,6 +596,10 @@ deleted_issue_run_taints AS (
 deleted_runtime_recovery_wakes AS (
     DELETE FROM runtime_recovery_wake WHERE workspace_id = $1
 ),
+-- CHE-12263 GitHub rate-limit resume rows: workspace-owned leaf, no FK.
+deleted_github_rate_limit_resumes AS (
+    DELETE FROM github_rate_limit_resume WHERE workspace_id = $1
+),
 deleted_issue_checkpoints AS (
     DELETE FROM issue_checkpoint WHERE workspace_id = $1
 ),
