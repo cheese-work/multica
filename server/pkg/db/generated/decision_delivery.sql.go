@@ -100,6 +100,7 @@ const deferDecisionWakeForPausedProject = `-- name: DeferDecisionWakeForPausedPr
 UPDATE decision_answer
 SET wake_outcome = 'deferred_project_paused'
 WHERE id = $1 AND woken_at IS NULL AND disclaimed_at IS NULL
+  AND wake_outcome IS DISTINCT FROM 'deferred_project_paused'
 `
 
 // Keep the answer pending so its existing receipts can be delivered after resume.
@@ -306,10 +307,14 @@ func (q *Queries) ListDecisionDeliveryTargets(ctx context.Context, arg ListDecis
 const listDecisionWakeCandidates = `-- name: ListDecisionWakeCandidates :many
 SELECT request.id, request.workspace_id, request.issue_id, request.asking_agent_id, request.human_user_id, request.chat_session_id, request.ping_message_id, request.issue_comment_id, request.ask, request.escalation_class, request.status, request.origin, request.decision_intent_id, request.cancel_reason, request.cancel_notice_posted_at, request.ping_notified_at, request.reask_delivered_at, request.reask_outcome, request.created_at, request.source_comment_id, request.source_content_snapshot, request.request_fingerprint, request.withdraw_reason, request.withdrawn_at, request.withdrawn_by_task_id, request.withdrawn_by_user_id, request.options, request.ask_identity, request.ask_json, request.authority, request.project_id, request.kind, request.expires_at, request.proposal_fingerprint, request.answer_revision, request.wake_seq, request.batch_id, request.ping_outcome, request.covers_request_ids, request.answered_by_batch_request_id, request.read_at, request.route, request.would_auto_apply, request.auto_apply_rule_id, request.reask_of_request_id, request.superseded_by_decision_id, request.superseded_by_answer_id, request.superseded_reason, request.superseded_at, request.superseded_by_task_id, request.superseded_by_user_id, request.scope_key FROM decision_request request
 JOIN issue ON issue.id = request.issue_id AND issue.workspace_id = request.workspace_id
+LEFT JOIN project ON project.id = issue.project_id
 WHERE request.authority = 'human' AND request.kind <> 'action' AND request.status = 'answered' AND EXISTS (
     SELECT 1 FROM decision_answer answer
     WHERE answer.decision_request_id = request.id AND answer.disclaimed_at IS NULL
       AND answer.woken_at IS NULL AND answer.wake_at <= clock_timestamp()
+      -- CHE-12223: an answer already deferred for a paused project is not
+      -- picked up again until the project resumes.
+      AND NOT (project.status IS NOT DISTINCT FROM 'paused' AND answer.wake_outcome IS NOT DISTINCT FROM 'deferred_project_paused')
 )
 AND NOT EXISTS (SELECT 1 FROM decision_wait episode WHERE episode.closed_at IS NULL AND request.id = ANY(episode.request_ids))
 AND (request.decision_intent_id IS NULL OR EXISTS (

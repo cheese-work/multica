@@ -14,7 +14,6 @@ import {
   EyeOff,
   Link2,
   ListChecks,
-  Loader2,
   MinusIcon,
   MoreHorizontal,
   Pencil,
@@ -27,6 +26,7 @@ import {
 import { Button } from "@multica/ui/components/ui/button";
 import { useIsMobile } from "@multica/ui/hooks/use-mobile";
 import { cn } from "@multica/ui/lib/utils";
+import { Spinner } from "@multica/ui/components/ui/spinner";
 import { copyText } from "@multica/ui/lib/clipboard";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { paths, useWorkspaceSlug } from "@multica/core/paths";
@@ -374,8 +374,8 @@ export function ChatThreadList({
       );
     } else if (isRunning) {
       previewNode = (
-        <span className="flex min-w-0 items-center gap-1.5 text-emerald-500">
-          <Loader2 className="size-3 shrink-0 animate-spin" />
+        <span className="flex min-w-0 items-center gap-1.5 text-success">
+          <Spinner aria-hidden className="size-3" />
           <span className="truncate">{t(($) => $.list.typing)}</span>
         </span>
       );

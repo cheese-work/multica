@@ -337,6 +337,15 @@ func TestStartRunBrokerFromCheckout(t *testing.T) {
 	if rb.isPinned() {
 		t.Fatal("a kept foreign branch must not pin the broker")
 	}
+	// Nor may a kept branch of another issue, or of another agent on this issue.
+	owned := activeRepoCheckoutTask{TaskID: "t1", Broker: rb, IssueIdentifier: "CHE-1"}
+	ownedReq := repoCheckoutRequest{URL: req.URL, WorkspaceID: "w", TaskID: "t1", AgentName: "X"}
+	for _, branch := range []string{"agent/x/che-2-old", "agent/x/che-10-old", "agent/y/che-1-old", "agent/x/che-1-", "agent/x/che-1-a/b"} {
+		_ = d.startRunBroker(context.Background(), owned, ownedReq, &repocache.WorktreeResult{Path: work, BranchName: branch, Kept: repocache.KeptLocalWork})
+		if rb.isPinned() {
+			t.Fatalf("kept branch %q must not pin the broker for agent x on CHE-1", branch)
+		}
+	}
 	_ = d.startRunBroker(context.Background(), task, req, &repocache.WorktreeResult{Path: work, BranchName: "agent/x/t1", Kept: repocache.KeptTaskBranch})
 	if !rb.isPinned() {
 		t.Fatal("broker must be pinned after an owned checkout")
@@ -401,5 +410,61 @@ func TestRunBrokerFenceBeforeFirstCheckoutBindsTheLaterBroker(t *testing.T) {
 	}
 	if n := auth.n.Load(); n != 0 {
 		t.Fatalf("%d operations authorized on a fenced run", n)
+	}
+}
+
+// A follow-up run reuses the checkout an earlier run of the same issue left on
+// its own task branch, with commits not pushed yet. The checkout is kept, and
+// the broker pins that branch so the run can push and edit its PR.
+func TestStartRunBrokerRepinsKeptCheckoutOfSameIssue(t *testing.T) {
+	gh := gatesuite.NewGitHub(t, gatesuite.GitHubOptions{Repos: map[string]int64{"o/r": 42}})
+	realGit := "/usr/bin/git"
+	if _, err := os.Stat(realGit); err != nil {
+		t.Skip("no /usr/bin/git")
+	}
+	brokerFakeTools(t)
+	root := t.TempDir()
+	run := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command(realGit, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@x", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@x")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	bare, work := filepath.Join(root, "cache.git"), filepath.Join(root, "work")
+	run(root, "init", "--bare", "-b", "main", bare)
+	run(root, "clone", bare, work)
+	run(work, "commit", "--allow-empty", "-m", "base")
+	run(work, "push", "origin", "main")
+	const earlier = "agent/e5-engineer/che-12192-8a05271d0ea3"
+	run(work, "checkout", "-b", earlier)
+	run(work, "commit", "--allow-empty", "-m", "unpushed work")
+
+	rb, err := applyRunBroker(sandbox.ModeOn, true, brokerTestConfig(t, gh), nil, Task{ID: "t2"}, "", map[string]string{}, quietLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rb.Close()
+	t.Setenv("PATH", filepath.Dir(realGit))
+	d := &Daemon{logger: quietLog(), client: &Client{}, repoCache: fixedBare{bare: bare}}
+	task := activeRepoCheckoutTask{TaskID: "t2", Broker: rb, IssueIdentifier: "CHE-12192"}
+	req := repoCheckoutRequest{URL: "https://github.com/o/r.git", WorkspaceID: "w", TaskID: "t2", AgentName: "E5 Engineer"}
+	_ = d.startRunBroker(context.Background(), task, req, &repocache.WorktreeResult{Path: work, BranchName: earlier, Kept: repocache.KeptLocalWork})
+	if !rb.isPinned() {
+		t.Fatal("a kept checkout on an earlier task branch of the same issue must pin the broker")
+	}
+	hc := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", rb.Socket)
+	}}}
+	resp, err := hc.Get("http://broker/pin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var got broker.Pin
+	if derr := json.NewDecoder(resp.Body).Decode(&got); derr != nil || got.Ref != "refs/heads/"+earlier {
+		t.Fatalf("pin = (%+v, err=%v), want ref refs/heads/%s", got, derr, earlier)
 	}
 }

@@ -9,13 +9,13 @@ usage() {
   echo "usage: $0 [--race] [--only regular|agent] [--partition NAME]" >&2
 }
 
-# The suite is two `go test` invocations: every package outside pkg/agent at
-# the default parallelism, then pkg/agent throttled (see below). `--only`
+# The regular half runs ordinary packages, then migration tests with bounded
+# parallelism. The agent half runs pkg/agent throttled (see below). `--only`
 # selects one half so CI can give each its own runner; the default still runs
 # both for `make test`, check.sh, and the release workflow.
 # CHE-4268: `--partition` cuts the regular half so CI runs it as parallel jobs:
 # handler-N = shard N of internal/handler, service = internal/service,
-# ciwatch = internal/ciwatch, rest = every other regular package.
+# ciwatch = internal/ciwatch, rest = every other regular package (and ./cmd/migrate).
 # The partitions together equal the whole half.
 go_test_args=(test)
 only=all
@@ -142,7 +142,7 @@ if [ "$only" != agent ]; then
   regular_packages=()
   for package in $packages; do
     case "$package" in
-      */pkg/agent|*/pkg/agent/*) ;;
+      */cmd/migrate|*/pkg/agent|*/pkg/agent/*) ;;
       *) regular_packages+=("$package") ;;
     esac
   done
@@ -208,9 +208,24 @@ if [ "$only" != agent ]; then
       rerun_failed regular "$flake_dir/plan-regular.txt" "${go_test_args[@]:1}" "${package_parallelism[@]}" || regular_status=$?
     fi
   fi
+  migrate_status=0
+  if [ "$regular_status" -eq 0 ] && { [ -z "$partition" ] || [ "$partition" = rest ]; }; then
+    # Parallel migration fixtures each hold admin and schema pools, and index
+    # cleanup hooks open additional connections. Keep them within the shared
+    # Postgres budget without reducing the explicit concurrent-runner tests.
+    run_go_test migrate ./cmd/migrate "${go_test_args[@]:1}" -parallel 2 || migrate_status=$?
+    if rerun_on && [ "$migrate_status" -ne 0 ]; then
+      write_plan migrate "$migrate_status"
+      if rerun_allowed "$flake_dir/plan-migrate.txt"; then
+        migrate_status=0
+        rerun_failed migrate "$flake_dir/plan-migrate.txt" "${go_test_args[@]:1}" -parallel 2 || migrate_status=$?
+      fi
+    fi
+  fi
   shards_status=0
   [ -z "$handler_shards_pid" ] || wait "$handler_shards_pid" || shards_status=$?
   [ "$regular_status" -eq 0 ] || exit "$regular_status"
+  [ "$migrate_status" -eq 0 ] || exit "$migrate_status"
   [ "$shards_status" -eq 0 ] || exit "$shards_status"
 fi
 
