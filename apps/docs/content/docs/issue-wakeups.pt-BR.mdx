@@ -70,6 +70,8 @@ Toda condição que não seja de tempo aguarda algo acontecer e traz mais três 
 
 Quando o responsável da tarefa já é um agente, comentários de membros já o acionam automaticamente. Um despertar de "Alguém responder" para esse mesmo agente não adiciona outra execução; ele se junta à execução iniciada pelo comentário. Adicione um apenas quando quiser passar instruções extras ao agente.
 
+Ao reatribuir uma tarefa de um agente para outro, os despertares desse agente na tarefa passam para o novo responsável e as execuções em fila do agente anterior são canceladas. Um despertar que indica outro agente de propósito mantém o destino.
+
 ## Depois que o despertar dispara [#after-wake]
 
 - O agente inicia uma execução normal na tarefa, lê a tarefa, os comentários e a instrução do despertar e termina com um comentário. O comentário traz uma marcação "Despertar" com a condição, e o [log de execução](/tasks) exibe o mesmo gatilho.
