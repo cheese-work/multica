@@ -870,6 +870,7 @@ func main() {
 	}
 	go h.RunHandoffIntentSweeper(sweepCtx)
 	go h.RunGitHubRateResumeSweeper(sweepCtx)
+	go h.RunLivenessReconciler(sweepCtx)
 	go heartbeatScheduler.Run(sweepCtx)
 	go runAutopilotFailureMonitor(autopilotCtx, queries, bus, envFailureMonitorConfig())
 	if autopilotSvc.QuotaEnabled() {
