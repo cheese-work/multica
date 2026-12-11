@@ -62,6 +62,9 @@ type Pin struct {
 	// base (plan 3.5): Base is then Synthetic.Root, and a push is translated
 	// onto the real history before any check or write.
 	Synthetic *Synthetic `json:"-"`
+	// OnRateLimited is told when a refused operation hit a GitHub rate limit and
+	// when it resets. It must return at once; the daemon reports it to the server.
+	OnRateLimited func(resetAt time.Time) `json:"-"`
 }
 
 // Synthetic ties a synthetic root commit to the real commit whose tree it holds.
@@ -338,7 +341,7 @@ func validRef(ref string) bool {
 func (b *Broker) handlePin(w http.ResponseWriter, _ *http.Request) {
 	pin, pinned := b.snapshotPin()
 	if !pinned {
-		http.Error(w, "broker is read-only until an owned checkout pins it", http.StatusForbidden)
+		http.Error(w, errUnpinned().Error(), http.StatusForbidden)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(pin)
@@ -350,7 +353,7 @@ func (b *Broker) handlePush(w http.ResponseWriter, r *http.Request) {
 	pin, _ := b.snapshotPin()
 	b.log.Info("broker push", "task", b.task, "repo", pin.Repo, "ref", pin.Ref, "sha", sha, "status", status, "elapsed", time.Since(began), "error", err)
 	if err != nil {
-		http.Error(w, err.Error(), status)
+		writeRefusal(w, err, status, pin.OnRateLimited)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]string{"ref": pin.Ref, "sha": sha})
@@ -363,14 +366,14 @@ func (b *Broker) handlePush(w http.ResponseWriter, r *http.Request) {
 func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 	pin, pinned := b.snapshotPin()
 	if !pinned {
-		return "", http.StatusForbidden, errors.New("broker is read-only until an owned checkout pins it")
+		return "", http.StatusForbidden, errUnpinned()
 	}
 	q := r.URL.Query()
 	if q.Get("ref") != pin.Ref {
-		return "", http.StatusForbidden, errors.New("ref is not this run's task branch")
+		return "", http.StatusForbidden, refuse(codeWrongRef, "ref %q is not this run's task branch %q", q.Get("ref"), pin.Ref)
 	}
 	if repo := q.Get("repo"); repo != "" && repo != pin.Repo {
-		return "", http.StatusForbidden, errors.New("repository is not this run's repository")
+		return "", http.StatusForbidden, refuse(codeWrongRepo, "repository %q is not this run's repository", repo)
 	}
 	lease := q.Get("lease")
 	if lease != "" && !validOID(lease) {
@@ -485,6 +488,9 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 		if ctx.Err() == context.DeadlineExceeded {
 			return expired(sha)
 		}
+		if rl, ok := rateLimitedFromGit(out, time.Now()); ok {
+			return sha, http.StatusTooManyRequests, notApplied{rl}
+		}
 		err = fmt.Errorf("push: %s", b.scrub(pushReason(out)))
 		if strings.Contains(out, "rejected]") { // git names a ref the remote refused
 			err = notApplied{err}
@@ -516,7 +522,7 @@ func (b *Broker) mint(ctx context.Context, pr bool) (grant, int, error) {
 func (b *Broker) mintWith(ctx context.Context, perms map[string]string) (grant, int, error) {
 	pin, pinned := b.snapshotPin()
 	if !pinned {
-		return grant{}, http.StatusForbidden, errors.New("broker is read-only until an owned checkout pins it")
+		return grant{}, http.StatusForbidden, errUnpinned()
 	}
 	id, _ := pin.repoID() // checked in New/Pin
 	return b.mintFor(ctx, id, perms)
@@ -530,6 +536,11 @@ func (b *Broker) mintFor(ctx context.Context, repoID int64, perms map[string]str
 	defer cancel()
 	g, err := b.tokens.mint(ctx, repoID, perms)
 	if err != nil {
+		var up *UpstreamError
+		if errors.As(err, &up) {
+			status, err := up.classify()
+			return grant{}, status, err
+		}
 		return grant{}, http.StatusBadGateway, err
 	}
 	g.repoID = repoID

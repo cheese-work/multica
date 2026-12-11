@@ -22,7 +22,6 @@ describe("requested comment thread", () => {
     expect(mergeCommentThread([live], [comment])[0]).toEqual(live);
     expect(mergeCommentThread([commentToTimelineEntry(comment)], [{ ...comment, revision: 4, content: "Updated chart" }])[0]?.content).toBe("Updated chart");
   });
-
   it("keeps the fork's decision and supersede fields on every thread entry", () => {
     const decided: Comment = {
       ...comment,
@@ -36,5 +35,11 @@ describe("requested comment thread", () => {
     expect(entry?.supersedes).toEqual([{ id: "older" }]);
     expect(entry?.decision_request_id).toBe("req-1");
     expect(entry?.decision_state).toBe("effective");
+  });
+
+  it("carries the pin into the timeline entry", () => {
+    expect(commentToTimelineEntry({ ...comment, pinned_at: "2026-02-01T00:00:00Z", pinned_by_type: "agent", pinned_by_id: "a" }))
+      .toMatchObject({ pinned_at: "2026-02-01T00:00:00Z", pinned_by_type: "agent", pinned_by_id: "a" });
+    expect(commentToTimelineEntry(comment).pinned_at).toBeNull();
   });
 });

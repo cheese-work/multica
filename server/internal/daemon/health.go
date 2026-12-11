@@ -155,6 +155,7 @@ type activeRepoCheckoutTask struct {
 	IntakeRun       bool
 	PinnedBranch    string
 	PinnedRepo      string
+	ContinuePR      bool
 	// DaemonToken is the task's mdt_ credential. It never leaves the daemon: the agent holds only its mat_ token.
 	DaemonToken string
 	// Elevated tasks check out the synthetic base of their grant's pinned
@@ -727,6 +728,10 @@ func (d *Daemon) repoCheckoutHandler() http.HandlerFunc {
 				http.Error(w, "this run is pinned to its pull request's repository", http.StatusForbidden)
 				return
 			}
+			pinnedBranch = activeTask.PinnedBranch
+		} else if activeTask.continuesPR(req.URL) {
+			// Same-issue PR continuation (CHE-12232): the issue's own assignee
+			// resumes the open PR branch, so the broker pins to it.
 			pinnedBranch = activeTask.PinnedBranch
 		}
 
