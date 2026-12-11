@@ -658,10 +658,6 @@ export function ChatPage() {
         <ChatAppRequests sessionId={c.activeSessionId} />
       </div>
 
-      <CollapsibleSlot slotKey="chat-wakeup-slot" visible={hasActiveWakeup}>
-        <ChatWakeupStrip sessionId={c.activeSessionId} wakeups={wakeups} visibleWakeupIds={trailingWakeupIds} />
-      </CollapsibleSlot>
-
       <ChatQueue
         tasks={queuedTasks}
         wakeups={wakeups}
@@ -710,6 +706,9 @@ export function ChatPage() {
         isProjectUpdating={c.isProjectUpdating}
         focusRequest={c.focusInputRequest}
         annotationScope={annotation.input}
+        composerStrip={hasActiveWakeup ? (
+          <ChatWakeupStrip sessionId={c.activeSessionId} wakeups={wakeups} visibleWakeupIds={trailingWakeupIds} />
+        ) : null}
       />
     </div>
     {dm.dialogs}

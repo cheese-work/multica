@@ -2130,6 +2130,30 @@ describe("ChatInput DM comments", () => {
     expect(screen.queryByRole("button", { name: /comments?$/ })).not.toBeInTheDocument();
   });
 
+  it("puts a composer strip and the comment chip on one compact row", () => {
+    renderInput({
+      annotationScope: scope(),
+      composerStrip: <div data-testid="chat-wakeup-strip">Waiting: Report</div>,
+    });
+    const chip = screen.getByTestId("chat-annotation-chip");
+    const strip = screen.getByTestId("chat-wakeup-strip");
+    const row = chip.closest("[data-slot='chat-composer-strip']");
+    expect(row).not.toBeNull();
+    expect(row).toContainElement(strip);
+    expect(row).toHaveClass("flex", "items-center");
+    expect(chip).toHaveClass("h-[var(--button-height-xs)]");
+    expect(document.querySelectorAll("[data-slot='chat-composer-strip']")).toHaveLength(1);
+  });
+
+  it("renders the strip alone, and the chip alone, without an empty row", () => {
+    const { unmount } = renderInput({ composerStrip: <div data-testid="chat-wakeup-strip" /> });
+    expect(screen.getByTestId("chat-wakeup-strip").closest("[data-slot='chat-composer-strip']")).not.toBeNull();
+    unmount();
+    useCommentDraftStore.setState({ drafts: {} });
+    renderInput({ annotationScope: scope() });
+    expect(document.querySelector("[data-slot='chat-composer-strip']")).toBeNull();
+  });
+
   it("sends the comments as readable Markdown quotes above the typed text", async () => {
     const onSend = vi.fn();
     renderInput({ annotationScope: scope(), onSend });
