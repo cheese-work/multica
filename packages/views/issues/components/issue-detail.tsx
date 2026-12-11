@@ -148,6 +148,7 @@ import { collectThreadParticipants, collectThreadReplies, deriveThreadResolution
 import { IssueAgentHeaderChip } from "./issue-agent-header-chip";
 import { IssuePresenceHeaderChip } from "./issue-presence-header-chip";
 import { IssueWakeupHeaderChip } from "./issue-wakeup-header-chip";
+import { GitHubRateLimitIndicator } from "./github-rate-limit-indicator";
 import { useWakeupsFocus } from "./use-wakeups-focus";
 import { ExecutionLogSection } from "./execution-log-section";
 import { StatusHistoryButton } from "./status-history-button";
@@ -4740,6 +4741,7 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
                 the actions shows only while one of them does. */}
             {!guest && (
               <div className="flex items-center gap-1 empty:hidden after:ml-1 after:h-4 after:w-px after:bg-border">
+                <GitHubRateLimitIndicator issueId={id} variant="header" />
                 <IssueWakeupHeaderChip issueId={id} onOpen={openWakeups} />
                 {descLive && (
                   <IssuePresenceHeaderChip

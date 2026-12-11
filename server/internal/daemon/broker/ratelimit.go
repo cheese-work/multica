@@ -113,9 +113,13 @@ func rateLimitedFromGit(out string, now time.Time) (*RateLimitedError, bool) {
 }
 
 // writeRefusal answers a failed request. A rate limit carries its typed headers
-// so the client can tell it from any other refusal.
-func writeRefusal(w http.ResponseWriter, err error, status int) {
+// so the client can tell it from any other refusal. onRateLimited, when set,
+// is told the reset time so the server can wake the issue then (CHE-12263).
+func writeRefusal(w http.ResponseWriter, err error, status int, onRateLimited func(time.Time)) {
 	if rl, ok := asRateLimited(err); ok {
+		if onRateLimited != nil {
+			onRateLimited(rl.ResetAt)
+		}
 		w.Header().Set(HeaderErrorKind, ReasonGitHubRateLimited)
 		w.Header().Set(HeaderResetAt, rl.ResetAt.UTC().Format(time.RFC3339))
 		status = http.StatusTooManyRequests

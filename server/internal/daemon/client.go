@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"runtime"
@@ -1049,6 +1050,23 @@ func (c *Client) BrokerPolicy(workspaceID string) func(context.Context) ([]strin
 			return nil, err
 		}
 		return resp.Patterns, nil
+	}
+}
+
+// GitHubRateLimitReporter returns the broker hook that tells the server a task's
+// run hit a GitHub rate limit that resets at the given time, so the server can
+// wake the issue then (CHE-12263). It returns at once; the report is best-effort
+// and a failure is logged, never fatal to the run.
+func (c *Client) GitHubRateLimitReporter(taskID string, log *slog.Logger) func(time.Time) {
+	return func(resetAt time.Time) {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			body := map[string]string{"reset_at": resetAt.UTC().Format(time.RFC3339)}
+			if err := c.postJSON(ctx, fmt.Sprintf("/api/daemon/tasks/%s/github-rate-limit", taskID), body, nil); err != nil {
+				log.Warn("report github rate limit failed", "task_id", taskID, "error", err)
+			}
+		}()
 	}
 }
 

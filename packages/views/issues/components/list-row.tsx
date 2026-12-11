@@ -28,6 +28,7 @@ import { RunBudgetChip } from "./run-budget-chip";
 import { IssueBlockedMarker } from "./issue-blockers";
 import { IssueDuplicateOfMarker } from "./issue-duplicates";
 import { IssueAgentActivityIndicator } from "./issue-agent-activity-indicator";
+import { GitHubRateLimitIndicator } from "./github-rate-limit-indicator";
 import { IssuePullRequestChips, useIssuePullRequestSummaries } from "./pull-request-chips";
 import { useIssueSurfaceSelection } from "../surface/selection-context";
 import { CURSOR_ROW_CLASS, useIsIssueCursor } from "../surface/issue-cursor";
@@ -163,6 +164,7 @@ function ListRowContent({
             {issue.identifier}
           </span>
           <IssueAgentActivityIndicator issueId={issue.id} />
+          <GitHubRateLimitIndicator issueId={issue.id} variant="row" />
 
           <span className="flex min-w-0 flex-1 items-center gap-1.5">
             <span className="truncate">{issue.title}</span>

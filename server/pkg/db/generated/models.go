@@ -2221,6 +2221,19 @@ type GithubPullRequestCheckSuite struct {
 	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
 }
 
+type GithubRateLimitResume struct {
+	ID           pgtype.UUID        `json:"id"`
+	WorkspaceID  pgtype.UUID        `json:"workspace_id"`
+	IssueID      pgtype.UUID        `json:"issue_id"`
+	TaskID       pgtype.UUID        `json:"task_id"`
+	ResetAt      pgtype.Timestamptz `json:"reset_at"`
+	WakeAt       pgtype.Timestamptz `json:"wake_at"`
+	Outcome      pgtype.Text        `json:"outcome"`
+	ResumeTaskID pgtype.UUID        `json:"resume_task_id"`
+	SettledAt    pgtype.Timestamptz `json:"settled_at"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+}
+
 type GithubReleaseDeploy struct {
 	WorkspaceID pgtype.UUID        `json:"workspace_id"`
 	RepoOwner   string             `json:"repo_owner"`

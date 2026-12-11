@@ -221,3 +221,47 @@ func TestFinalPushRateLimitIsTyped(t *testing.T) {
 		t.Fatal("the task branch reached the remote")
 	}
 }
+
+// A rate-limited refusal tells the daemon's hook the reset time (CHE-12263); an
+// ordinary refusal does not.
+func TestRateLimitedRefusalTellsTheHook(t *testing.T) {
+	t.Parallel()
+	got := make(chan time.Time, 4)
+	r, _, _ := tokenRig(t, func(p *Pin) { p.OnRateLimited = func(at time.Time) { got <- at } })
+	hook := filepath.Join(r.remote, "hooks", "pre-receive")
+	script := "#!/bin/sh\necho 'remote: API rate limit exceeded for installation.' >&2\nexit 1\n"
+	if err := os.WriteFile(hook, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.commits(t, 1)
+	before := time.Now()
+	err := Push(context.Background(), r.socket, r.work, io.Discard)
+	var rl *RateLimitedError
+	if !errors.As(err, &rl) {
+		t.Fatalf("err %v, want a typed rate limit", err)
+	}
+	select {
+	case at := <-got:
+		if !at.Truncate(time.Second).Equal(rl.ResetAt) || !at.After(before) { // the wire carries whole seconds
+			t.Fatalf("hook got %v, client got %v (before %v)", at, rl.ResetAt, before)
+		}
+	default:
+		t.Fatal("the rate-limit hook was not called")
+	}
+}
+
+func TestPlainRefusalDoesNotCallTheHook(t *testing.T) {
+	t.Parallel()
+	called := make(chan time.Time, 1)
+	r, f, _ := tokenRig(t, func(p *Pin) { p.OnRateLimited = func(at time.Time) { called <- at } })
+	f.limit = &fakeLimit{notALimit: true}
+	title := "T"
+	if _, err := PR(context.Background(), r.socket, PRRequest{Op: "create", Title: &title, Base: "main"}); err == nil {
+		t.Fatal("PR succeeded against a refusing GitHub")
+	}
+	select {
+	case at := <-called:
+		t.Fatalf("hook called with %v for a permission refusal", at)
+	default:
+	}
+}

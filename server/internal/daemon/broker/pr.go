@@ -62,7 +62,7 @@ func (b *Broker) handlePR(w http.ResponseWriter, r *http.Request) {
 	res, status, err := b.prOp(r.Context(), pin, req)
 	b.log.Info("broker pr", "repo", pin.Repo, "op", req.Op, "number", res.Number, "status", status, "elapsed", time.Since(began), "error", err)
 	if err != nil {
-		writeRefusal(w, err, status)
+		writeRefusal(w, err, status, pin.OnRateLimited)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(res)

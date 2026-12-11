@@ -800,6 +800,9 @@
     "runtime_recovery_online": "Рантайм снова в сети",
     "runtime_recovery_woke": "{{what}} · исполнитель разбужен",
     "runtime_recovery_skipped": "{{what}} · исполнитель не разбужен: {{reason}}",
+    "github_rate_limit_waiting": "Ожидание сброса лимита GitHub ({{time}})",
+    "github_rate_limit_woke": "Лимит GitHub сброшен · исполнитель разбужен",
+    "github_rate_limit_skipped": "Лимит GitHub сброшен · исполнитель не разбужен: {{reason}}",
     "wakeup_rearmed": "Пробуждение перезаведено после сбоя запуска"
   },
   "comment": {
