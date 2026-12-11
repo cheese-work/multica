@@ -72,6 +72,12 @@ func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[st
 		"daemon_sandbox": daemonSandbox,
 	}
 	if err := s.client.postJSONWithToken(ctx, path, s.daemonToken, request, &response); err != nil {
+		var reqErr *requestError
+		if errors.As(err, &reqErr) {
+			if up := upstreamFromTokenRefusal(reqErr.Body); up != nil {
+				err = up
+			}
+		}
 		return "", time.Time{}, broker.GitIdentity{}, fmt.Errorf("server token request: %w", err)
 	}
 	if response.Token == "" || response.ExpiresAt.IsZero() {
@@ -594,7 +600,9 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 	}
 	// A kept checkout with local work may sit on a branch the agent picked, not
 	// this task's own (or the server-pinned) branch. Keep the work, grant nothing.
-	if res.Kept == repocache.KeptLocalWork {
+	// The exception is an earlier run's task branch for the same agent and
+	// issue: a follow-up run continues that work, so it pins that branch.
+	if res.Kept == repocache.KeptLocalWork && !repocache.IsSameIssueTaskBranch(res.BranchName, req.AgentName, t.IssueIdentifier) {
 		d.logger.Warn("run broker not pinned", "task_id", t.TaskID, "reason", "checkout kept on a branch not owned by this task")
 		return nil
 	}
@@ -673,4 +681,51 @@ func gitOut(dir string, args ...string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+var upstreamStatusText = regexp.MustCompile(`upstream_status=(\d+)`)
+var upstreamReasonText = regexp.MustCompile(`upstream_reason=([a-z_]+)`)
+
+// upstreamFromTokenRefusal reads what GitHub said behind a refused server
+// token request: the structured "upstream" object, or for a server that
+// predates it the upstream_status and upstream_reason in the error sentence.
+// It returns nil when the refusal is not from GitHub (disabled source, bad
+// task), so the caller keeps the server's own text.
+func upstreamFromTokenRefusal(body string) *broker.UpstreamError {
+	var parsed struct {
+		Error    string `json:"error"`
+		Upstream *struct {
+			Status  int    `json:"status"`
+			Reason  string `json:"reason"`
+			Message string `json:"message"`
+			Reset   string `json:"reset"`
+		} `json:"upstream"`
+	}
+	_ = json.Unmarshal([]byte(body), &parsed)
+	var status int
+	var reason, message string
+	var reset time.Time
+	switch {
+	case parsed.Upstream != nil && parsed.Upstream.Status > 0:
+		status, reason, message = parsed.Upstream.Status, parsed.Upstream.Reason, parsed.Upstream.Message
+		reset, _ = time.Parse(time.RFC3339, parsed.Upstream.Reset)
+	default:
+		text := parsed.Error
+		if text == "" {
+			text = body
+		}
+		m := upstreamStatusText.FindStringSubmatch(text)
+		if m == nil {
+			return nil
+		}
+		status, _ = strconv.Atoi(m[1])
+		if r := upstreamReasonText.FindStringSubmatch(text); r != nil {
+			reason = r[1]
+		}
+	}
+	up := &broker.UpstreamError{Status: status, Message: message, Reset: reset, Limited: reason == "rate_limit"}
+	if up.Message == "" && reason != "" {
+		up.Message = "reason: " + reason
+	}
+	return up
 }
