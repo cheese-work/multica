@@ -6059,9 +6059,9 @@ const GitHubRateLimitResumeRowSchema = z.object({
   reset_at: z.string().refine((v) => !Number.isNaN(Date.parse(v))),
   wake_at: z.string().refine((v) => !Number.isNaN(Date.parse(v))),
 });
-export const GitHubRateLimitResumeListSchema = z
+export const GitHubRateLimitResumeListSchema = z.lazy(() => z
   .array(GitHubRateLimitResumeRowSchema.nullable().catch(null))
-  .transform((rows) => rows.filter((r): r is NonNullable<typeof r> => r !== null));
+  .transform((rows) => rows.filter((r): r is NonNullable<typeof r> => r !== null)));
 
 export const WorkspaceWakeupPageSchema = z.lazy(() => z.object({
   items: z.array(IssueWakeupSchema.unwrap().omit({ instruction: true }).extend({
