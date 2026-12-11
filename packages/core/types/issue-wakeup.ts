@@ -173,6 +173,13 @@ export interface IssueWakeupSummaryRow extends WakeupPreview {
   event_count: number;
 }
 
+/** An issue waiting for a GitHub rate limit to reset; the server wakes it after `wake_at`. */
+export interface GitHubRateLimitResume {
+  issue_id: string;
+  reset_at: string;
+  wake_at: string;
+}
+
 export type WakeupScope = "active" | "all" | "paused" | "disabled" | "ended";
 export type WakeupSource = "member" | "agent" | "system";
 export interface WorkspaceWakeup extends Omit<IssueWakeup, "instruction"> {
