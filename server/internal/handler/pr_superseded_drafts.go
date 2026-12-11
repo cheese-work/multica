@@ -136,6 +136,11 @@ func (h *Handler) closeSupersededDraftPRs(ctx context.Context, pr db.GithubPullR
 	if !pr.HeadRepoSame {
 		return
 	}
+	// The master switch silences every automatic GitHub action, including the
+	// manual-link path, which reaches here without the webhook's own check.
+	if !h.githubEnabledForWorkspace(ctx, pr.WorkspaceID) {
+		return
+	}
 	winner := supersedeCandidate{
 		ID: pr.ID, State: pr.State, LinkKind: "closing", Branch: pr.Branch.String, CreatedAt: pr.PrCreatedAt.Time,
 		RepoOwner: pr.RepoOwner, RepoName: pr.RepoName, Number: pr.PrNumber,
