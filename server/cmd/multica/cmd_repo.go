@@ -29,6 +29,16 @@ var repoListCmd = &cobra.Command{
 	RunE:  runRepoList,
 }
 
+var repoSyncCmd = &cobra.Command{
+	Use:   "sync",
+	Short: "Refresh GitHub repository IDs from the connected GitHub App",
+	Long: "Asks the server to re-read the repositories the workspace's GitHub App installation(s) cover and bind each " +
+		"workspace repository to its numeric GitHub repository ID. Daemons running with the server token source use " +
+		"these IDs for repositories their local broker config does not name. Requires an owner or admin.",
+	Args: cobra.NoArgs,
+	RunE: runRepoSync,
+}
+
 var repoAddCmd = &cobra.Command{
 	Use:   "add [url]...",
 	Short: "Add repositories to the workspace registry",
@@ -70,6 +80,8 @@ var (
 func init() {
 	repoListCmd.Flags().String("output", "table", "Output format: table or json")
 
+	repoSyncCmd.Flags().String("output", "table", "Output format: table or json")
+
 	repoAddCmd.Flags().StringArray("url", nil, "Repository URL to add (may be repeated)")
 	repoAddCmd.Flags().String("description", "", "Optional description; only valid when adding one URL")
 	repoAddCmd.Flags().String("output", "json", "Output format: table or json")
@@ -81,6 +93,7 @@ func init() {
 	repoCheckoutCmd.Flags().BoolVar(&repoCheckoutFresh, "fresh", false, "discard an existing checkout's uncommitted changes and untracked files and start over on a new branch from the latest default branch (or --ref); commits stay on the old branch")
 
 	repoCmd.AddCommand(repoListCmd)
+	repoCmd.AddCommand(repoSyncCmd)
 	repoCmd.AddCommand(repoAddCmd)
 	repoCmd.AddCommand(repoRemoveCmd)
 	repoCmd.AddCommand(repoCheckoutCmd)
@@ -178,19 +191,118 @@ func runRepoList(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
+	entries := repoListEntries(ws.Repos, fetchRepoBindings(ctx, client, workspaceID))
+
 	output, _ := cmd.Flags().GetString("output")
 	if output == "json" {
-		return cli.PrintJSON(os.Stdout, ws.Repos)
+		return cli.PrintJSON(os.Stdout, entries)
 	}
-	if len(ws.Repos) == 0 {
+	if len(entries) == 0 {
 		fmt.Fprintln(os.Stderr, "No repositories found.")
 		return nil
 	}
-	rows := make([][]string, 0, len(ws.Repos))
-	for _, repo := range ws.Repos {
-		rows = append(rows, []string{repo.URL, repo.Description})
+	rows := make([][]string, 0, len(entries))
+	for _, entry := range entries {
+		rows = append(rows, []string{entry.URL, entry.Description, repoBindingLabel(entry)})
 	}
-	cli.PrintTable(os.Stdout, []string{"URL", "DESCRIPTION"}, rows)
+	cli.PrintTable(os.Stdout, []string{"URL", "DESCRIPTION", "GITHUB REPO ID"}, rows)
+	return nil
+}
+
+// repoBinding is one workspace repository's GitHub repository ID binding as the
+// server reports it.
+type repoBinding struct {
+	URL          string `json:"url"`
+	FullName     string `json:"full_name"`
+	GitHubRepoID *int64 `json:"github_repo_id"`
+	Bound        bool   `json:"bound"`
+}
+
+type repoBindingsResponse struct {
+	Repositories []repoBinding `json:"repositories"`
+	BoundCount   int           `json:"bound_count"`
+	UnboundCount int           `json:"unbound_count"`
+	SyncErrors   int           `json:"sync_errors,omitempty"`
+}
+
+// repoListEntry is a `repo list` row. GitHub repositories carry github_repo_id
+// (null while unbound) and bound; other hosts carry neither.
+type repoListEntry struct {
+	URL          string `json:"url"`
+	Description  string `json:"description,omitempty"`
+	GitHubRepoID *int64 `json:"github_repo_id,omitempty"`
+	Bound        *bool  `json:"bound,omitempty"`
+	github       bool
+}
+
+func repoBindingLabel(e repoListEntry) string {
+	switch {
+	case !e.github:
+		return "-"
+	case e.GitHubRepoID != nil:
+		return strconv.FormatInt(*e.GitHubRepoID, 10)
+	default:
+		return "unbound"
+	}
+}
+
+// fetchRepoBindings is best-effort: a server without the binding route, or a
+// request that fails, leaves the list without binding fields instead of
+// failing the command.
+func fetchRepoBindings(ctx context.Context, client *cli.APIClient, workspaceID string) map[string]repoBinding {
+	var resp repoBindingsResponse
+	if err := client.GetJSON(ctx, "/api/workspaces/"+workspaceID+"/github/repo-bindings", &resp); err != nil {
+		return nil
+	}
+	byURL := make(map[string]repoBinding, len(resp.Repositories))
+	for _, b := range resp.Repositories {
+		byURL[b.URL] = b
+	}
+	return byURL
+}
+
+func repoListEntries(repos []workspaceRepo, bindings map[string]repoBinding) []repoListEntry {
+	entries := make([]repoListEntry, 0, len(repos))
+	for _, repo := range repos {
+		entry := repoListEntry{URL: repo.URL, Description: repo.Description}
+		if b, ok := bindings[repo.URL]; ok {
+			bound := b.Bound && b.GitHubRepoID != nil
+			entry.github, entry.Bound, entry.GitHubRepoID = true, &bound, b.GitHubRepoID
+		}
+		entries = append(entries, entry)
+	}
+	return entries
+}
+
+func runRepoSync(cmd *cobra.Command, _ []string) error {
+	client, workspaceID, err := repoCommandClient(cmd)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := cli.APIContext(context.Background())
+	defer cancel()
+
+	var resp repoBindingsResponse
+	if err := client.PostJSON(ctx, "/api/workspaces/"+workspaceID+"/github/repo-bindings/sync", map[string]any{}, &resp); err != nil {
+		return fmt.Errorf("sync repositories: %w", err)
+	}
+	output, _ := cmd.Flags().GetString("output")
+	if output == "json" {
+		return cli.PrintJSON(os.Stdout, resp)
+	}
+	rows := make([][]string, 0, len(resp.Repositories))
+	for _, b := range resp.Repositories {
+		id := "unbound"
+		if b.GitHubRepoID != nil {
+			id = strconv.FormatInt(*b.GitHubRepoID, 10)
+		}
+		rows = append(rows, []string{b.FullName, id})
+	}
+	cli.PrintTable(os.Stdout, []string{"REPOSITORY", "GITHUB REPO ID"}, rows)
+	fmt.Fprintf(os.Stderr, "%d bound, %d unbound.\n", resp.BoundCount, resp.UnboundCount)
+	if resp.SyncErrors > 0 {
+		fmt.Fprintf(os.Stderr, "%d installation(s) could not be listed; their bindings were kept.\n", resp.SyncErrors)
+	}
 	return nil
 }
 
