@@ -4222,6 +4222,14 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
       <Lock className="size-3 shrink-0 text-faint-foreground" aria-hidden="true" />
     </>
   );
+  const createdViaLabel =
+    issue.created_via === "dialog"
+      ? t(($) => $.detail.created_via_dialog)
+      : issue.created_via === "agent"
+        ? t(($) => $.detail.created_via_agent)
+        : issue.created_via === "cli"
+          ? t(($) => $.detail.created_via_cli)
+          : null;
   const guestProperties = (
     <div>
       <IssueSidebarSectionHeader title={t(($) => $.detail.section_properties)} open={propertiesOpen} onOpenChange={setPropertiesOpen} />
@@ -4372,18 +4380,16 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
           {issue.requested_by_id && (
             <PropRow label={t(($) => $.detail.prop_requested_by)}>
               <ActorAvatar actorType="member" actorId={issue.requested_by_id} size="sm" enableHoverCard />
-              <span className="cursor-pointer truncate">{getActorName("member", issue.requested_by_id)}</span>
+              <TruncatedTooltip content={getActorName("member", issue.requested_by_id)}>
+                <span className="cursor-pointer truncate">{getActorName("member", issue.requested_by_id)}</span>
+              </TruncatedTooltip>
             </PropRow>
           )}
-          {(issue.created_via === "dialog" || issue.created_via === "agent" || issue.created_via === "cli") && (
+          {createdViaLabel && (
             <PropRow label={t(($) => $.detail.prop_created_via)}>
-              <span className="truncate">
-                {issue.created_via === "dialog"
-                  ? t(($) => $.detail.created_via_dialog)
-                  : issue.created_via === "agent"
-                    ? t(($) => $.detail.created_via_agent)
-                    : t(($) => $.detail.created_via_cli)}
-              </span>
+              <TruncatedTooltip content={createdViaLabel}>
+                <span className="truncate">{createdViaLabel}</span>
+              </TruncatedTooltip>
             </PropRow>
           )}
 
