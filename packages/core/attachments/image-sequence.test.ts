@@ -339,6 +339,31 @@ describe("collectAttachmentSequence", () => {
     expect(collectImageSequence(withRecord)).toEqual([]);
   });
 
+  it("admits a URL-referenced file card whose URL names a workspace attachment (CHE-12460)", () => {
+    const id = "01a26533-882a-769c-becb-8b2461c07153";
+    const url = `https://app.example.test/api/attachments/${id}/download`;
+    const blocks = [{ id: "dm", content: `!file[notes.md](${url})`, attachments: [], standalone: false }];
+    // The rule only admits cards the viewer can open without a record.
+    const seen: boolean[] = [];
+    const result = collectAttachmentSequence(blocks, ({ hasRecord }) => {
+      seen.push(hasRecord);
+      return hasRecord;
+    });
+    expect(seen).toEqual([true]);
+    expect(result).toEqual([expect.objectContaining({ key: url, filename: "notes.md" })]);
+  });
+
+  it("keeps an external URL card unrecognised and keyed by its URL", () => {
+    const blocks = [{ content: "!file[notes.md](https://example.com/notes.md)", standalone: false }];
+    const seen: boolean[] = [];
+    const result = collectAttachmentSequence(blocks, ({ hasRecord }) => {
+      seen.push(hasRecord);
+      return hasRecord;
+    });
+    expect(seen).toEqual([false]);
+    expect(result).toEqual([]);
+  });
+
   // The web / desktop rule: anything the viewer can open.
   const previewable = ({ contentType, filename }: { contentType: string; filename: string }) =>
     isImageAttachment(contentType, filename) ||

@@ -267,11 +267,26 @@ export function AttachmentFileCard({
         )}
       </span>
       {!uploading && actions && <span className="relative shrink-0">{actions}</span>}
-      {!uploading && (canDownload || onDelete) && (
+      {!uploading && (canPreview || canDownload || onDelete) && (
         <span className={cn(
           "relative flex shrink-0 items-center gap-0.5 transition-opacity group-hover/file-card:opacity-100 group-focus-within/file-card:opacity-100 [@media(hover:none)]:opacity-100",
           downloading ? "opacity-100" : "opacity-0",
         )}>
+          {canPreview && (
+            <DeferredTooltip
+              content={t(($) => $.attachment.preview)}
+              trigger={
+                <button
+                  type="button"
+                  className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                  aria-label={t(($) => $.attachment.preview)}
+                  onClick={onPreview}
+                >
+                  <Eye className="size-4" />
+                </button>
+              }
+            />
+          )}
           {canDownload && (
             <DeferredTooltip
               content={t(($) => $.image.download)}

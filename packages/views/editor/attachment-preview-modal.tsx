@@ -335,9 +335,10 @@ export function useAttachmentPreview(): AttachmentPreviewHandle {
     setPreviewOpen(true);
   }, []);
   const tryOpen = useCallback((source: PreviewSource) => {
-    const { kind } = normalize(source);
-    // URL-only sources cannot drive text kinds — the /content proxy is ID-keyed.
-    if (!canOpenPreview(kind, source.kind === "full")) return false;
+    const { kind, attachmentId } = normalize(source);
+    // Text kinds need an attachment id — the /content proxy is ID-keyed. A URL
+    // source qualifies when its URL names a workspace attachment.
+    if (!canOpenPreview(kind, attachmentId !== null)) return false;
     setCurrent(source);
     setPreviewOpen(true);
     return true;

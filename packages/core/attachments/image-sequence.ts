@@ -27,6 +27,13 @@ import {
   contentReferencesAttachment,
 } from "../types/attachment-url";
 
+/** The workspace attachment id a Multica download / local-upload URL names. */
+export function attachmentIdFromURL(rawURL: string): string | undefined {
+  return (
+    attachmentIdFromDownloadURL(rawURL) ?? attachmentIdFromLocalUploadURL(rawURL)
+  );
+}
+
 // Extension fallback for the image test. Mirrors IMAGE_EXTS in
 // packages/views/editor/utils/preview.ts, which now delegates here so the
 // "is this an image?" answer cannot drift between the preview dispatch table
@@ -453,7 +460,7 @@ export function collectAttachmentSequence(
         !include({
           contentType: attachment?.content_type ?? "",
           filename: attachment?.filename || ref.filename || ref.url,
-          hasRecord: !!attachment,
+          hasRecord: !!attachment || !!attachmentIdFromURL(ref.url),
         })
       ) {
         continue;
