@@ -211,6 +211,82 @@ func gateAuthorSet(ctx context.Context, tx pgx.Tx, rv ReviewValues, c MergeCandi
 	return set, nil
 }
 
+// contributorAuthorSet resolves the full contributor author set for a PR
+// candidate (CHE-11863): the bound/branch PR author plus either stored
+// commit_identities (when review_independence is configured and head-matched
+// commits exist) or work-step runs (IssueAuthors, using ReviewValues.AgentValue
+// which falls back to LabOf when review_independence is absent).
+func contributorAuthorSet(ctx context.Context, tx pgx.Tx, c MergeCandidate, authorID pgtype.UUID) (AuthorSet, string, error) {
+	set := AuthorSet{Values: []string{}, Evidence: map[string][]string{}, AgentIDs: map[string]bool{}}
+	add := func(value, ev string) {
+		if value == "" {
+			value = LabUnknown
+		}
+		if !slices.Contains(set.Values, value) {
+			set.Values = append(set.Values, value)
+		}
+		if ev != "" && !slices.Contains(set.Evidence[value], ev) {
+			set.Evidence[value] = append(set.Evidence[value], ev)
+		}
+	}
+	rv, err := ReviewValuesForWorkspace(ctx, tx, c.WorkspaceID)
+	if err != nil {
+		return AuthorSet{}, "", err
+	}
+	if authorID.Valid {
+		authorLab, err := agentLab(ctx, tx, rv, c.WorkspaceID, authorID)
+		if err != nil {
+			return AuthorSet{}, "", err
+		}
+		authorIDStr := util.UUIDToString(authorID)
+		set.AgentIDs[authorIDStr] = true
+		add(authorLab, "pr_author "+shortID(authorIDStr))
+	}
+	if rv.Configured() {
+		commits, err := linkedPRStoredCommits(ctx, tx, c)
+		if err != nil {
+			return AuthorSet{}, "", err
+		}
+		if values, ok := rv.CommitAuthorValues(commits); ok {
+			for value, evList := range values {
+				for _, ev := range evList {
+					add(value, ev)
+				}
+			}
+			sortAuthorSet(&set)
+			return set, "commit_identities", nil
+		}
+	}
+	got, err := rv.IssueAuthorSet(ctx, db.New(tx), c.IssueID, nil)
+	if err != nil {
+		return AuthorSet{}, "", err
+	}
+	for _, v := range got.Values {
+		for _, ev := range got.Evidence[v] {
+			add(v, ev)
+		}
+	}
+	for id := range got.AgentIDs {
+		set.AgentIDs[id] = true
+	}
+	sortAuthorSet(&set)
+	source := "none"
+	switch {
+	case len(got.AgentIDs) > 0 || len(got.Evidence) > 0:
+		source = "work_step_runs"
+	case authorID.Valid:
+		source = "pr_author"
+	}
+	return set, source, nil
+}
+
+func sortAuthorSet(set *AuthorSet) {
+	slices.Sort(set.Values)
+	for value := range set.Evidence {
+		slices.Sort(set.Evidence[value])
+	}
+}
+
 // linkedPRStoredCommits is the stored commits of every PR linked to the issue,
 // each read at its current head (the candidate's at the candidate head). It is nil
 // when any linked PR has none stored for its head (missing, stale or unreadable),
