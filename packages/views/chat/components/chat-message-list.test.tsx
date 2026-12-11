@@ -1889,3 +1889,34 @@ describe("ChatMessageList message timestamps (CHE-1871)", () => {
     expect(container.querySelectorAll("[data-day-separator]")).toHaveLength(2);
   });
 });
+
+describe("ChatMessageList clipping containment (CHE-12453)", () => {
+  it("lets the user bubble and its flex ancestors shrink so wide blocks cannot clip", async () => {
+    const { container } = render(
+      <I18nProvider locale="en" resources={TEST_RESOURCES}>
+        <QueryClientProvider client={new QueryClient()}>
+          <ChatMessageList
+            messages={[
+              {
+                id: "wide-user",
+                chat_session_id: "s1",
+                role: "user",
+                content: "| a | b |\n|---|---|\n| 1 | 2 |",
+                task_id: TASK_ID,
+                created_at: new Date(0).toISOString(),
+              },
+            ]}
+            pendingTask={undefined}
+            availability="online"
+          />
+        </QueryClientProvider>
+      </I18nProvider>,
+    );
+    const bubble = await screen.findByTestId("chat-user-message");
+    expect(bubble.className).toContain("min-w-0");
+    // The list's two outer flex wrappers must be able to shrink too.
+    const outer = container.firstElementChild as HTMLElement;
+    expect(outer.className).toContain("min-w-0");
+    expect((outer.firstElementChild as HTMLElement).className).toContain("min-w-0");
+  });
+});

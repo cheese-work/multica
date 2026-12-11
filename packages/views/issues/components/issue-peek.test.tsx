@@ -491,6 +491,11 @@ describe("IssuePeekHost docked", () => {
     expect(content()).toHaveStyle({ marginRight: "0px" });
   });
 
+  it("host root can shrink below its content (CHE-12453)", () => {
+    renderDocked();
+    expect(content().parentElement!.className).toContain("min-w-0");
+  });
+
   it("never takes more than leaves the content its room", () => {
     renderDocked();
     openCard("i-2");
@@ -510,6 +515,8 @@ describe("IssuePeekHost docked", () => {
       openCard("i-2");
       expect(content().getAttribute("data-peek-layout") ?? content().parentElement?.getAttribute("data-peek-layout")).toBe("float");
       expect(panel()!.className).not.toContain("dock-render-width");
+      // Floating renders children bare: the host root must still be shrinkable.
+      expect(screen.getByText("card i-1").closest("[data-peek-layout]")!.className).toContain("min-w-0");
     } finally {
       measured.mockRestore();
     }
