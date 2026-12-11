@@ -142,13 +142,19 @@ func (b *Broker) notify() {
 	b.fmu.Unlock()
 }
 
+func (b *Broker) elevation() *Elevation {
+	b.pinMu.RLock()
+	defer b.pinMu.RUnlock()
+	return b.pin.Elevation
+}
+
 // authorize runs the authority check for input and registers the operation. A
 // run with no Elevation gets a nil op, whose methods do nothing. It returns the
 // HTTP status to answer with when the operation must not run. The operation is
 // open from before the server call, so Drain waits for an authorization in
 // flight.
 func (b *Broker) authorize(ctx context.Context, input string) (*elevOp, int, error) {
-	el := b.pin.Elevation
+	el := b.elevation()
 	if el == nil {
 		return nil, 0, nil
 	}
@@ -236,7 +242,8 @@ func (b *Broker) finish(o *elevOp, err error) {
 // report retries the result report for ReportFor. On failure the operation
 // stays open and unacknowledged, so Drain fails closed.
 func (b *Broker) report(o *elevOp) {
-	ctx, cancel := context.WithTimeout(context.Background(), or(b.pin.Elevation.ReportFor, 30*time.Second))
+	el := b.elevation()
+	ctx, cancel := context.WithTimeout(context.Background(), or(el.ReportFor, 30*time.Second))
 	defer cancel()
 	for wait := 10 * time.Millisecond; ; wait = min(wait*2, 2*time.Second) {
 		if b.deliver(ctx, o) == nil {
@@ -245,7 +252,7 @@ func (b *Broker) report(o *elevOp) {
 		select {
 		case <-time.After(wait):
 		case <-ctx.Done():
-			b.log.Error("broker could not report an operation result", "task", b.pin.Task, "op", o.id, "result", o.result)
+			b.log.Error("broker could not report an operation result", "task", b.task, "op", o.id, "result", o.result)
 			b.notify()
 			return
 		}
@@ -253,7 +260,8 @@ func (b *Broker) report(o *elevOp) {
 }
 
 func (b *Broker) deliver(ctx context.Context, o *elevOp) error {
-	if err := b.pin.Elevation.Authority.Complete(ctx, o.id, o.result); err != nil {
+	el := b.elevation()
+	if err := el.Authority.Complete(ctx, o.id, o.result); err != nil {
 		return err
 	}
 	b.fmu.Lock()

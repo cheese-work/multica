@@ -27,7 +27,7 @@ func seedPendingRecoveryClaim(t *testing.T, f stage2RecoveryFixture, intentAge t
 		}
 		return nil
 	}
-	res, err := testHandler.executeStepWatchdogRecovery(ctx, f.reload(t), recoveryDispatchPlan{
+	res, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, f.reload(t), recoveryDispatchPlan{
 		ToStatus:  "in_progress",
 		Target:    recoveryTarget{Type: "agent", ID: f.authorID},
 		Reason:    "stale-no-continuation",
@@ -164,7 +164,7 @@ func TestStage3_UnknownPRProofBoundedRefreshAndHold(t *testing.T) {
 	if intentState != "skipped" {
 		t.Fatalf("intent state = %q, want skipped", intentState)
 	}
-	if n := taskCount(t, fUnknown.issueID); n != 1 {
+	if n := taskCount(t, fUnknown.issueID); n != 2 { // seed + the blocked handler the hold starts (CHE-12102); no recovery task
 		t.Fatalf("unknown proof minted task: %d", n)
 	}
 
@@ -197,7 +197,7 @@ func TestStage3_AllTerminalTaskMonitoringAndSecondProseHandoff(t *testing.T) {
 		t.Run("terminal/"+termStatus, func(t *testing.T) {
 			f := setupStage2RecoveryFixture(t, true)
 			f.addPR(t, "open", "sha-term-"+termStatus, "SUCCESS", int(time.Now().UnixNano()%900000)+200000)
-			res, err := testHandler.executeStepWatchdogRecovery(ctx, f.reload(t), recoveryDispatchPlan{
+			res, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, f.reload(t), recoveryDispatchPlan{
 				ToStatus:  "in_progress",
 				Target:    recoveryTarget{Type: "agent", ID: f.authorID},
 				Reason:    "stale-no-continuation",
@@ -242,8 +242,8 @@ func TestStage3_AllTerminalTaskMonitoringAndSecondProseHandoff(t *testing.T) {
 			if got := f.reload(t).Status; got != "blocked" {
 				t.Fatalf("status after terminal hold = %q, want blocked", got)
 			}
-			if n := taskCount(t, f.issueID); n != 2 { // initial seed task + 1 recovery task, ZERO second recovery task or blocked handler task
-				t.Fatalf("taskCount = %d, want 2", n)
+			if n := taskCount(t, f.issueID); n != 3 { // initial seed task + 1 recovery task + 1 blocked handler task (CHE-12102), ZERO second of either
+				t.Fatalf("taskCount = %d, want 3", n)
 			}
 
 			// Second sweep must be a complete no-op (no duplicate terminal comments!).
@@ -257,7 +257,7 @@ func TestStage3_AllTerminalTaskMonitoringAndSecondProseHandoff(t *testing.T) {
 
 	// Missing terminal timestamp on a completed task -> explicit continuation-proof-unavailable hold within 2m.
 	fNoTime := setupStage2RecoveryFixture(t, true)
-	resNoTime, err := testHandler.executeStepWatchdogRecovery(ctx, fNoTime.reload(t), recoveryDispatchPlan{
+	resNoTime, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, fNoTime.reload(t), recoveryDispatchPlan{
 		ToStatus:  "in_progress",
 		Target:    recoveryTarget{Type: "agent", ID: fNoTime.authorID},
 		Reason:    "stale",
@@ -278,7 +278,7 @@ func TestStage3_AllTerminalTaskMonitoringAndSecondProseHandoff(t *testing.T) {
 
 	// Nonterminal / deferred task remains protected!
 	fDef := setupStage2RecoveryFixture(t, true)
-	resDef, err := testHandler.executeStepWatchdogRecovery(ctx, fDef.reload(t), recoveryDispatchPlan{
+	resDef, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, fDef.reload(t), recoveryDispatchPlan{
 		ToStatus:  "in_progress",
 		Target:    recoveryTarget{Type: "agent", ID: fDef.authorID},
 		Reason:    "stale",
@@ -303,7 +303,7 @@ func TestStage3_GenuineProgressWaitAnchorsAndOrdinarySupersession(t *testing.T) 
 	//    until ordinary_progress + after_minutes, without minting a second claim/task;
 	//    after threshold passes, settles the SAME monitoring row once!
 	fProg := setupStage2RecoveryFixture(t, true)
-	resProg, err := testHandler.executeStepWatchdogRecovery(ctx, fProg.reload(t), recoveryDispatchPlan{
+	resProg, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, fProg.reload(t), recoveryDispatchPlan{
 		ToStatus:  "in_progress",
 		Target:    recoveryTarget{Type: "agent", ID: fProg.authorID},
 		Reason:    "stale",
@@ -347,15 +347,15 @@ func TestStage3_GenuineProgressWaitAnchorsAndOrdinarySupersession(t *testing.T) 
 	if rowsProgAfter[0].Outcome != recoveryOutcomeHeld {
 		t.Fatalf("after threshold outcome = %q, want held", rowsProgAfter[0].Outcome)
 	}
-	if n := taskCount(t, fProg.issueID); n != 2 {
-		t.Fatalf("taskCount = %d, want 2 (no second claim)", n)
+	if n := taskCount(t, fProg.issueID); n != 3 { // seed + claim + blocked handler the hold starts (CHE-12102)
+		t.Fatalf("taskCount = %d, want 3 (no second claim)", n)
 	}
 
 	// 2. Real ordinary status transition supersedes the monitor once, records activity ID,
 	//    emits zero new notice, and leaves an unchanged PR head fenced for the new occurrence!
 	fSup := setupStage2RecoveryFixture(t, true)
 	fSup.addPR(t, "open", "sha-sup-1", "SUCCESS", 83010)
-	resSup, err := testHandler.executeStepWatchdogRecovery(ctx, fSup.reload(t), recoveryDispatchPlan{
+	resSup, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, fSup.reload(t), recoveryDispatchPlan{
 		ToStatus:  "in_progress",
 		Target:    recoveryTarget{Type: "agent", ID: fSup.authorID},
 		Reason:    "stale",
@@ -383,7 +383,7 @@ func TestStage3_GenuineProgressWaitAnchorsAndOrdinarySupersession(t *testing.T) 
 	// Mark the old recovery task completed & age signals; new ordinary occurrence with unchanged PR head sha-sup-1 is still fenced -> taskless hold!
 	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', completed_at = now() - interval '20 minutes' WHERE id = $1`, util.UUIDToString(resSup.TaskID))
 	fSup.ageSignals(t, 15*time.Minute)
-	resFenced, err := testHandler.executeStepWatchdogRecovery(ctx, fSup.reload(t), recoveryDispatchPlan{
+	resFenced, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, fSup.reload(t), recoveryDispatchPlan{
 		ToStatus:  "agent_review",
 		Target:    recoveryTarget{Type: "agent", ID: fSup.reviewer},
 		Reason:    "stale",
@@ -450,7 +450,7 @@ func TestStage3_ConcurrencyFairnessExplainAndNoHistoricalReplay(t *testing.T) {
 
 	// 2. Concurrent multi-server sweeps on a newly completed monitoring_task -> 1 terminal comment, 0 second tasks!
 	fConc := setupStage2RecoveryFixture(t, true)
-	resConc, err := testHandler.executeStepWatchdogRecovery(ctx, fConc.reload(t), recoveryDispatchPlan{
+	resConc, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, fConc.reload(t), recoveryDispatchPlan{
 		ToStatus:  "in_progress",
 		Target:    recoveryTarget{Type: "agent", ID: fConc.authorID},
 		Reason:    "stale",
@@ -474,8 +474,8 @@ func TestStage3_ConcurrencyFairnessExplainAndNoHistoricalReplay(t *testing.T) {
 	if n := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1 AND author_type = 'system'`, fConc.issueID); n != 2 { // 1 claim + 1 terminal hold
 		t.Fatalf("concurrent sweeps produced %d system comments, want 2", n)
 	}
-	if n := taskCount(t, fConc.issueID); n != 2 {
-		t.Fatalf("concurrent sweeps taskCount = %d, want 2", n)
+	if n := taskCount(t, fConc.issueID); n != 3 { // seed + claim + one blocked handler (CHE-12102), however many sweeps race
+		t.Fatalf("concurrent sweeps taskCount = %d, want 3", n)
 	}
 	// Historical rows on fSeed must have zero comments, intents, or mutations.
 	if n := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1`, fSeed.issueID); n != 0 {
@@ -512,14 +512,14 @@ func TestStage3_CrashAfterCommitMissingTaskForbiddenHoldAndRollbackParity(t *tes
 	if crashRowsHeld[0].Outcome != recoveryOutcomeHeld {
 		t.Fatalf("adopted crash task after completion = %q, want held", crashRowsHeld[0].Outcome)
 	}
-	if n := taskCount(t, fCrash.issueID); n != 2 {
-		t.Fatalf("crash recovery taskCount = %d, want 2", n)
+	if n := taskCount(t, fCrash.issueID); n != 3 {
+		t.Fatalf("crash recovery taskCount = %d, want 3 (seed + recovery + blocked handler, CHE-12102)", n)
 	}
 	_ = recCrash
 
 	// 2. Missing task proof (task deleted while monitoring) -> continuation-proof-unavailable hold.
 	fMiss := setupStage2RecoveryFixture(t, true)
-	resMiss, err := testHandler.executeStepWatchdogRecovery(ctx, fMiss.reload(t), recoveryDispatchPlan{
+	resMiss, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, fMiss.reload(t), recoveryDispatchPlan{
 		ToStatus:  "in_progress",
 		Target:    recoveryTarget{Type: "agent", ID: fMiss.authorID},
 		Reason:    "stale",
@@ -558,7 +558,7 @@ func TestStage3_CrashAfterCommitMissingTaskForbiddenHoldAndRollbackParity(t *tes
 
 	// 4. Forbidden blocked exit on Stage 3 monitoring_task completion + rollback parity under mode=off & act.
 	fForbid := setupStage2RecoveryFixture(t, false)
-	resForbid, err := testHandler.executeStepWatchdogRecovery(ctx, fForbid.reload(t), recoveryDispatchPlan{
+	resForbid, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, fForbid.reload(t), recoveryDispatchPlan{
 		ToStatus:  "in_progress",
 		Target:    recoveryTarget{Type: "agent", ID: fForbid.authorID},
 		Reason:    "stale",
@@ -598,7 +598,7 @@ func TestStage3_SaturationFairnessAndWaitReleaseQuiescence(t *testing.T) {
 	var satFixtures []stage2RecoveryFixture
 	for i := 0; i < 55; i++ {
 		fx := setupStage2RecoveryFixture(t, true)
-		res, err := testHandler.executeStepWatchdogRecovery(ctx, fx.reload(t), recoveryDispatchPlan{
+		res, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, fx.reload(t), recoveryDispatchPlan{
 			ToStatus:  "in_progress",
 			Target:    recoveryTarget{Type: "agent", ID: fx.authorID},
 			Reason:    "sat-running",
@@ -622,7 +622,7 @@ func TestStage3_SaturationFairnessAndWaitReleaseQuiescence(t *testing.T) {
 
 	// Overdue completed monitoring_task (created after the 55 running rows, so in page 2!).
 	fDueTask := setupStage2RecoveryFixture(t, true)
-	resDueTask, err := testHandler.executeStepWatchdogRecovery(ctx, fDueTask.reload(t), recoveryDispatchPlan{
+	resDueTask, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, fDueTask.reload(t), recoveryDispatchPlan{
 		ToStatus:  "in_progress",
 		Target:    recoveryTarget{Type: "agent", ID: fDueTask.authorID},
 		Reason:    "sat-due-task",
@@ -667,7 +667,7 @@ func TestStage3_SaturationFairnessAndWaitReleaseQuiescence(t *testing.T) {
 
 	// 2. Human mention wait + unlinked recovery output exclusion + descendant task exclusion + PENDING PR release quiescence!
 	fWait := setupStage2RecoveryFixture(t, true)
-	resWait, err := testHandler.executeStepWatchdogRecovery(ctx, fWait.reload(t), recoveryDispatchPlan{
+	resWait, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, fWait.reload(t), recoveryDispatchPlan{
 		ToStatus:  "in_progress",
 		Target:    recoveryTarget{Type: "agent", ID: fWait.authorID},
 		Reason:    "stale",
@@ -716,7 +716,7 @@ func TestStage3_SaturationFairnessAndWaitReleaseQuiescence(t *testing.T) {
 	if rowsWaitDone[0].Outcome != recoveryOutcomeHeld {
 		t.Fatalf("after wait release outcome = %s, want held (descendant/unlinked comment should not delay!)", rowsWaitDone[0].Outcome)
 	}
-	if n := taskCount(t, fWait.issueID); n != 3 { // seed + recWaitTask + synthetic descTask (zero extra recovery tasks)
+	if n := taskCount(t, fWait.issueID); n != 4 { // seed + recWaitTask + synthetic descTask + blocked handler from the hold (CHE-12102); zero extra recovery tasks
 		t.Fatalf("wait release minted extra task: %d", n)
 	}
 }
@@ -750,7 +750,7 @@ func TestStage3_F1PreDeliveryExemptionAndModeOffFence(t *testing.T) {
 	fStop.addOrdinaryStatusChange(t, "in_progress", "agent_review", "ui_or_api")
 	fStop.ageSignals(t, 15*time.Minute)
 
-	resAdmit, err := testHandler.executeStepWatchdogRecovery(ctx, fStop.reload(t), recoveryDispatchPlan{
+	resAdmit, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, fStop.reload(t), recoveryDispatchPlan{
 		ToStatus:  "agent_review",
 		Target:    recoveryTarget{Type: "agent", ID: fStop.reviewer},
 		Reason:    "re-eligible-after-stop",
@@ -778,7 +778,7 @@ func TestStage3_F1PreDeliveryExemptionAndModeOffFence(t *testing.T) {
 	fOff.addOrdinaryStatusChange(t, "in_progress", "agent_review", "ui_or_api")
 	fOff.ageSignals(t, 15*time.Minute)
 
-	resFenced, err := testHandler.executeStepWatchdogRecovery(ctx, fOff.reload(t), recoveryDispatchPlan{
+	resFenced, err := testHandler.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, fOff.reload(t), recoveryDispatchPlan{
 		ToStatus:  "agent_review",
 		Target:    recoveryTarget{Type: "agent", ID: fOff.reviewer},
 		Reason:    "must-fence-modeoff",

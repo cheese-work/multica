@@ -115,7 +115,7 @@ WITH locked_task AS MATERIALIZED (
           OR (t.is_leader_task AND t.squad_id = $5::uuid)
       )
       AND cap.capability = 'task-supplement-v1'
-      AND r.provider IN ('codex', 'claude', 'grok', 'cursor', 'kiro', 'pi', 'antigravity', 'hermes')
+      AND r.provider IN ('codex', 'claude', 'grok', 'cursor', 'kiro', 'pi', 'antigravity', 'hermes', 'mcode')
       AND ($6::text <> 'agent' OR (
           (SELECT count(*) FROM task_supplement s
            JOIN comment c ON c.id = s.comment_id
@@ -410,7 +410,7 @@ WITH locked_task AS MATERIALIZED (
       AND r.workspace_id = $3
       AND t.status = 'running'
       AND cap.capability = 'task-supplement-v1'
-      AND r.provider IN ('codex', 'claude', 'grok', 'cursor', 'kiro', 'pi', 'antigravity', 'hermes')
+      AND r.provider IN ('codex', 'claude', 'grok', 'cursor', 'kiro', 'pi', 'antigravity', 'hermes', 'mcode')
     FOR UPDATE OF t
 ), touched_issue AS (
     UPDATE issue i SET
@@ -427,7 +427,7 @@ WITH locked_task AS MATERIALIZED (
     SELECT i.id, i.workspace_id, 'member', $4, $5, 'comment', t.trigger_comment_id
     FROM touched_issue i
     JOIN locked_task t ON t.issue_id = i.id
-    RETURNING id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id
+    RETURNING id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id
 ), inserted_supplement AS (
     INSERT INTO task_supplement (
         task_id, workspace_id, issue_id, comment_id, author_id,
@@ -441,7 +441,7 @@ WITH locked_task AS MATERIALIZED (
     JOIN inserted_comment c ON c.issue_id = i.id
     RETURNING task_id, workspace_id, issue_id, comment_id, author_id, client_request_id, status, failure_reason, attempt_count, created_at, updated_at, delivered_at, implicit, replay_attempts, replay_next_at
 )
-SELECT c.id, c.issue_id, c.author_type, c.author_id, c.content, c.type, c.created_at, c.updated_at, c.parent_id, c.workspace_id, c.resolved_at, c.resolved_by_type, c.resolved_by_id, c.source_task_id, c.quick_action_id, c.via_plugin_id, c.revision, c.recovery_settled_at, c.deleted_at, c.suppressed_agent_ids, c.decision_request_id, c.decision_answer_id, c.decision_intent_id, c.decision_comment_kind, c.github_notify_only, c.taint_ids, c.external_read, c.notify_only, c.ask_source_root_id, i.revision AS issue_revision,
+SELECT c.id, c.issue_id, c.author_type, c.author_id, c.content, c.type, c.created_at, c.updated_at, c.parent_id, c.workspace_id, c.resolved_at, c.resolved_by_type, c.resolved_by_id, c.source_task_id, c.quick_action_id, c.via_plugin_id, c.revision, c.recovery_settled_at, c.deleted_at, c.suppressed_agent_ids, c.decision_request_id, c.decision_answer_id, c.decision_intent_id, c.decision_comment_kind, c.github_notify_only, c.taint_ids, c.external_read, c.notify_only, c.ask_source_root_id, c.pinned_at, c.pinned_by_type, c.pinned_by_id, i.revision AS issue_revision,
        s.task_id AS supplement_task_id, s.status AS supplement_status,
        s.failure_reason AS supplement_failure_reason,
        s.delivered_at AS supplement_delivered_at
@@ -489,6 +489,9 @@ type CreateTaskSupplementRow struct {
 	ExternalRead            bool               `json:"external_read"`
 	NotifyOnly              pgtype.Bool        `json:"notify_only"`
 	AskSourceRootID         pgtype.UUID        `json:"ask_source_root_id"`
+	PinnedAt                pgtype.Timestamptz `json:"pinned_at"`
+	PinnedByType            pgtype.Text        `json:"pinned_by_type"`
+	PinnedByID              pgtype.UUID        `json:"pinned_by_id"`
 	IssueRevision           int64              `json:"issue_revision"`
 	SupplementTaskID        pgtype.UUID        `json:"supplement_task_id"`
 	SupplementStatus        string             `json:"supplement_status"`
@@ -539,6 +542,9 @@ func (q *Queries) CreateTaskSupplement(ctx context.Context, arg CreateTaskSupple
 		&i.ExternalRead,
 		&i.NotifyOnly,
 		&i.AskSourceRootID,
+		&i.PinnedAt,
+		&i.PinnedByType,
+		&i.PinnedByID,
 		&i.IssueRevision,
 		&i.SupplementTaskID,
 		&i.SupplementStatus,
@@ -585,9 +591,13 @@ func (q *Queries) DeleteUndeliveredTaskSupplementForRun(ctx context.Context, arg
 }
 
 const getRunningTaskForAgentOnIssue = `-- name: GetRunningTaskForAgentOnIssue :one
-SELECT id FROM agent_task_queue
-WHERE issue_id = $1 AND agent_id = $2 AND status = 'running'
-ORDER BY started_at DESC NULLS LAST, id DESC
+SELECT t.id FROM agent_task_queue t
+WHERE t.issue_id = $1 AND t.agent_id = $2 AND t.status = 'running'
+  AND EXISTS (
+      SELECT 1 FROM task_supplement_capability cap
+      WHERE cap.task_id = t.id AND cap.capability = 'task-supplement-v1'
+  )
+ORDER BY t.started_at DESC NULLS LAST, t.id DESC
 LIMIT 1
 `
 
@@ -596,8 +606,11 @@ type GetRunningTaskForAgentOnIssueParams struct {
 	AgentID pgtype.UUID `json:"agent_id"`
 }
 
-// The turn a comment sent with steer=true is added to for one recipient. The
-// bind re-checks that it is still running and can take additional input.
+// The turn a comment sent with steer=true is added to for one recipient. It
+// must still be running AND have negotiated the supplement capability: a turn
+// that cannot take additional input (capabilities: [] at start) is not a steer
+// target. Filtering here — not only in the bind statement — keeps turn
+// discovery consistent with what the bind would decide.
 func (q *Queries) GetRunningTaskForAgentOnIssue(ctx context.Context, arg GetRunningTaskForAgentOnIssueParams) (pgtype.UUID, error) {
 	row := q.db.QueryRow(ctx, getRunningTaskForAgentOnIssue, arg.IssueID, arg.AgentID)
 	var id pgtype.UUID
@@ -1049,7 +1062,7 @@ WITH candidate AS MATERIALIZED (
     SELECT id, workspace_id, issue_id, 'task-supplement-v1'
     FROM candidate
     WHERE $3::boolean
-      AND provider IN ('codex', 'claude', 'grok', 'cursor', 'kiro', 'pi', 'antigravity', 'hermes')
+      AND provider IN ('codex', 'claude', 'grok', 'cursor', 'kiro', 'pi', 'antigravity', 'hermes', 'mcode')
       AND (issue_id IS NOT NULL OR chat_session_id IS NOT NULL)
     ON CONFLICT DO NOTHING
     RETURNING task_id
@@ -1204,4 +1217,92 @@ func (q *Queries) StartAgentTaskWithSupplement(ctx context.Context, arg StartAge
 		&i.EligibleAt,
 	)
 	return i, err
+}
+
+const steerRunningTasksOnMachine = `-- name: SteerRunningTasksOnMachine :many
+WITH targets AS MATERIALIZED (
+    SELECT t.id AS task_id, t.issue_id, t.runtime_id, t.trigger_comment_id, r.workspace_id,
+           md5(t.id::text || ':' || $1::text)::uuid AS request_id
+    FROM agent_task_queue t
+    JOIN agent_runtime r ON r.id = t.runtime_id
+    JOIN task_supplement_capability cap ON cap.task_id = t.id
+    JOIN issue i ON i.id = t.issue_id
+    WHERE t.status = 'running'
+      AND cap.capability = 'task-supplement-v1'
+      AND r.provider IN ('codex', 'claude', 'grok', 'cursor', 'kiro', 'pi', 'antigravity', 'hermes')
+      AND ($2::uuid IS NULL
+           OR (COALESCE(r.owner_id, r.workspace_id) = $2::uuid AND r.daemon_id = $3::text))
+      AND ($4::uuid IS NULL OR i.project_id = $4::uuid)
+      AND NOT EXISTS (
+          SELECT 1 FROM task_supplement s
+          WHERE s.task_id = t.id AND s.client_request_id = md5(t.id::text || ':' || $1::text)::uuid)
+    FOR UPDATE OF t
+), inserted_comment AS (
+    -- One comment per issue: several turns on one issue share it, so the
+    -- (task, comment) rows never cross-join into a unique-key violation.
+    INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content, type, parent_id)
+    SELECT DISTINCT ON (x.issue_id) x.issue_id, x.workspace_id, 'system', '00000000-0000-0000-0000-000000000000'::uuid,
+           $5::text, 'comment', x.trigger_comment_id
+    FROM targets x
+    ORDER BY x.issue_id, x.task_id
+    RETURNING id, issue_id
+), touched_issue AS (
+    -- A comment insert must bump the issue revision in the same statement.
+    UPDATE issue
+    SET revision = revision + 1,
+        updated_at = now(),
+        last_activity_at = now()
+    WHERE id IN (SELECT issue_id FROM inserted_comment)
+    RETURNING id
+), inserted AS (
+    INSERT INTO task_supplement (task_id, workspace_id, issue_id, comment_id, author_id, client_request_id, status)
+    SELECT x.task_id, x.workspace_id, x.issue_id, c.id, '00000000-0000-0000-0000-000000000000'::uuid, x.request_id, 'pending'
+    FROM targets x
+    JOIN inserted_comment c ON c.issue_id = x.issue_id
+    RETURNING task_id
+)
+SELECT x.task_id, x.runtime_id FROM targets x JOIN inserted ON inserted.task_id = x.task_id
+`
+
+type SteerRunningTasksOnMachineParams struct {
+	Kind           string      `json:"kind"`
+	MachineOwnerID pgtype.UUID `json:"machine_owner_id"`
+	DaemonID       string      `json:"daemon_id"`
+	ProjectID      pgtype.UUID `json:"project_id"`
+	Content        string      `json:"content"`
+}
+
+type SteerRunningTasksOnMachineRow struct {
+	TaskID    pgtype.UUID `json:"task_id"`
+	RuntimeID pgtype.UUID `json:"runtime_id"`
+}
+
+// CHE-12024: binds one system-authored steering comment to every running,
+// steer-capable issue turn on a machine (or, with project_id, of one project).
+// The client_request_id is derived from (task, kind), so a repeat call adds
+// nothing: each turn receives the message at most once per kind.
+func (q *Queries) SteerRunningTasksOnMachine(ctx context.Context, arg SteerRunningTasksOnMachineParams) ([]SteerRunningTasksOnMachineRow, error) {
+	rows, err := q.db.Query(ctx, steerRunningTasksOnMachine,
+		arg.Kind,
+		arg.MachineOwnerID,
+		arg.DaemonID,
+		arg.ProjectID,
+		arg.Content,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SteerRunningTasksOnMachineRow{}
+	for rows.Next() {
+		var i SteerRunningTasksOnMachineRow
+		if err := rows.Scan(&i.TaskID, &i.RuntimeID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

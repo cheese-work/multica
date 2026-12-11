@@ -54,6 +54,19 @@ func OverrideGitHubAPIBaseForTesting(baseURL string) func() {
 	return func() { githubAPIBase = prev }
 }
 
+var githubHTTPClient *http.Client
+
+// OverrideGitHubHTTPClientForTesting swaps githubHTTPClient during cross-package
+// tests and returns a restore function. Refuses non-test execution.
+func OverrideGitHubHTTPClientForTesting(client *http.Client) func() {
+	if !testing.Testing() {
+		panic("OverrideGitHubHTTPClientForTesting called outside tests")
+	}
+	prev := githubHTTPClient
+	githubHTTPClient = client
+	return func() { githubHTTPClient = prev }
+}
+
 // githubOAuthBase is separate because GitHub's OAuth exchange uses github.com,
 // while all identity and installation authority checks use api.github.com.
 // Tests point both at the same local server.
@@ -1610,9 +1623,18 @@ func (h *Handler) ListPullRequestsForIssue(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusInternalServerError, "failed to list pull requests")
 		return
 	}
+	// Informational only: a failed lookup sends null rather than failing the
+	// PR list.
+	var autoLink *prAutoLinkResponse
+	if status, err := h.prAutoLinkStatus(r.Context(), ws); err != nil {
+		slog.Warn("pull requests: auto-link status lookup failed", "err", err, "workspace_id", uuidToString(ws.ID))
+	} else {
+		autoLink = &status
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"pull_requests": out,
 		"auto_complete": prAutoCompleteToResponse(decision),
+		"auto_link":     autoLink,
 	})
 }
 

@@ -12,9 +12,7 @@
     "no_matches": {
       "title": "Совпадений нет",
       "with_query": "Нет сред выполнения по запросу «{{query}}»{{filterSuffix}}.",
-      "with_query_filter_suffix": " в этом фильтре",
-      "no_query": "Нет сред выполнения, соответствующих этому фильтру.",
-      "try_widening": " Попробуйте расширить область или сбросить фильтры."
+      "with_query_filter_suffix": " в этом фильтре"
     },
     "bootstrapping": {
       "title": "Запуск локальной среды выполнения…",
@@ -140,6 +138,9 @@
     "fact_device": "Машина",
     "fact_runtime": "Среда выполнения",
     "fact_daemon_cli": "CLI демона",
+    "fact_broker": "Брокер учётных данных",
+    "broker_ready": "Готов",
+    "broker_not_ready": "Не готов ({{state}})",
     "fact_daemon_id": "ID демона",
     "usage_title": "Использование",
     "no_agents": "К этой среде выполнения пока не привязано ни одного агента.",

@@ -210,7 +210,7 @@ func prepareManagedCodex(envRoot, codexHome string, skills []SkillContextForEnv,
 	preparedSkillNames := resolveSkillSlugs(skills)
 	if len(skills) > 0 {
 		var err error
-		preparedSkillNames, err = writeSkillFilesWithNames(skillsDir, skills, nil)
+		preparedSkillNames, err = writeSkillFilesWithNamesTracked(skillsDir, skills, nil, nil)
 		if err != nil {
 			return nil, err
 		}

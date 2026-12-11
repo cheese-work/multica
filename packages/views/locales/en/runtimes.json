@@ -12,9 +12,7 @@
     "no_matches": {
       "title": "No matches",
       "with_query": "No runtimes match \"{{query}}\"{{filterSuffix}}.",
-      "with_query_filter_suffix": " in this filter",
-      "no_query": "No runtimes match this filter.",
-      "try_widening": " Try widening the scope or clearing filters."
+      "with_query_filter_suffix": " in this filter"
     },
     "bootstrapping": {
       "title": "Starting local runtime...",
@@ -140,6 +138,9 @@
     "fact_device": "Machine",
     "fact_runtime": "Runtime",
     "fact_daemon_cli": "Daemon CLI",
+    "fact_broker": "Credential broker",
+    "broker_ready": "Ready",
+    "broker_not_ready": "Not ready ({{state}})",
     "fact_daemon_id": "Daemon ID",
     "usage_title": "Usage",
     "no_agents": "No agents are bound to this runtime yet.",

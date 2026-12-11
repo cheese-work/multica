@@ -498,84 +498,6 @@ func (q *Queries) ArchiveAgent(ctx context.Context, arg ArchiveAgentParams) (Age
 	return i, err
 }
 
-const archiveAgentsByIDs = `-- name: ArchiveAgentsByIDs :many
-UPDATE agent
-SET archived_at = now(), archived_by = $1, updated_at = now()
-WHERE id = ANY($2::uuid[]) AND archived_at IS NULL
-RETURNING id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visibility, status, max_concurrent_tasks, owner_id, created_at, updated_at, description, runtime_id, instructions, archived_at, archived_by, custom_env, custom_args, mcp_config, model, thinking_level, composio_toolkit_allowlist, permission_mode, kind, system_key, disabled_runtime_skills, service_tier, conversation_starters, custom_env_version, scheduling_paused_at, scheduling_paused_by, scheduling_paused_reason, custom_env_sealed, custom_args_sealed, mcp_config_sealed, tool_details_visibility
-`
-
-type ArchiveAgentsByIDsParams struct {
-	ArchivedBy pgtype.UUID   `json:"archived_by"`
-	AgentIds   []pgtype.UUID `json:"agent_ids"`
-}
-
-// Narrow archive that only touches the explicit ID list. Used by the
-// cascade-delete endpoint so the user's expected_active_agent_ids list
-// is the authoritative bound on what gets archived: any agent that
-// appeared on the runtime after the user opened the dialog is filtered
-// out here so it can't be silently archived even in the (vanishingly
-// rare) case where a row-level race slips past the runtime FOR UPDATE
-// lock. Returns the affected rows so the caller can broadcast
-// agent:archived per agent.
-func (q *Queries) ArchiveAgentsByIDs(ctx context.Context, arg ArchiveAgentsByIDsParams) ([]Agent, error) {
-	rows, err := q.db.Query(ctx, archiveAgentsByIDs, arg.ArchivedBy, arg.AgentIds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []Agent{}
-	for rows.Next() {
-		var i Agent
-		if err := rows.Scan(
-			&i.ID,
-			&i.WorkspaceID,
-			&i.Name,
-			&i.AvatarUrl,
-			&i.RuntimeMode,
-			&i.RuntimeConfig,
-			&i.Visibility,
-			&i.Status,
-			&i.MaxConcurrentTasks,
-			&i.OwnerID,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.Description,
-			&i.RuntimeID,
-			&i.Instructions,
-			&i.ArchivedAt,
-			&i.ArchivedBy,
-			&i.CustomEnv,
-			&i.CustomArgs,
-			&i.McpConfig,
-			&i.Model,
-			&i.ThinkingLevel,
-			&i.ComposioToolkitAllowlist,
-			&i.PermissionMode,
-			&i.Kind,
-			&i.SystemKey,
-			&i.DisabledRuntimeSkills,
-			&i.ServiceTier,
-			&i.ConversationStarters,
-			&i.CustomEnvVersion,
-			&i.SchedulingPausedAt,
-			&i.SchedulingPausedBy,
-			&i.SchedulingPausedReason,
-			&i.CustomEnvSealed,
-			&i.CustomArgsSealed,
-			&i.McpConfigSealed,
-			&i.ToolDetailsVisibility,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const archiveAgentsByOwner = `-- name: ArchiveAgentsByOwner :many
 UPDATE agent
 SET archived_at = now(), archived_by = $1, updated_at = now()
@@ -2054,38 +1976,26 @@ func (q *Queries) CancelBackgroundTasksByPurposeAndSource(ctx context.Context, a
 	return items, nil
 }
 
-const cancelPendingTasksByIssueAndAgent = `-- name: CancelPendingTasksByIssueAndAgent :many
+const cancelIssueAgentTasks = `-- name: CancelIssueAgentTasks :many
 UPDATE agent_task_queue
 SET status = 'cancelled', completed_at = now(), prepare_lease_expires_at = NULL,
     cancelled_by_type = 'system', cancelled_by_id = NULL, cancelled_by_name = NULL
-WHERE issue_id = $1 AND agent_id = $2
-  AND status IN ('queued', 'dispatched', 'deferred')
+WHERE issue_id = $1
+  AND status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
+  AND NOT ($2::bool AND status = 'running')
 RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, completed_at, result, error, created_at, context, runtime_id, session_id, work_dir, trigger_comment_id, chat_session_id, autopilot_run_id, attempt, max_attempts, parent_task_id, failure_reason, trigger_summary, force_fresh_session, is_leader_task, wait_reason, initiator_user_id, handoff_note, prepare_lease_expires_at, squad_id, runtime_mcp_overlay, escalation_for_task_id, fire_at, originator_user_id, runtime_connected_apps, coalesced_comment_ids, delivered_comment_ids, chat_input_task_id, chat_finalize_deferred_at, originator_source, delegated_from_task_id, retry_of_task_id, rerun_of_task_id, rule_version_id, trigger_evidence_kind, trigger_evidence_ref_id, accountable_user_id, session_rollout_missing, retired_session_id, quick_actions_disabled, regenerate_quick_actions_for, branch_name, durable_work_dir, channel_context_revision, comment_thread_id, cancelled_by_type, cancelled_by_id, cancelled_by_name, issue_snapshot, context_tokens, context_window, task_kind, compact_reason, compact_trigger_tokens, workflow_step, claimed_model, chat_compaction_epoch, preset_name, preset_source, preset_skips, claimed_thinking_level, claimed_service_tier, claimed_context_args, cancel_acked_at, stop_unconfirmed_at, pull_request_id, replacement_released_at, stop_hold_issue_wide, taint_ids, applied_model, applied_thinking_level, applied_service_tier, applied_context_args, applied_reported_at, external_read, purpose, cancel_ack_reason, source_chat_session_id, trigger_kind, handoff_dispatch_id, first_dispatched_at, usage_squad_id, doc_id, doc_thread_id, doc_comment_id, transcript_purged_at, transcript_purged_by, eligible_at
 `
 
-type CancelPendingTasksByIssueAndAgentParams struct {
-	IssueID pgtype.UUID `json:"issue_id"`
-	AgentID pgtype.UUID `json:"agent_id"`
+type CancelIssueAgentTasksParams struct {
+	IssueID     pgtype.UUID `json:"issue_id"`
+	KeepRunning bool        `json:"keep_running"`
 }
 
-// Cancels the not-yet-started tasks for a single (issue, agent) pair, so the
-// manual rerun flow can enqueue a replacement without colliding with
-// idx_one_pending_task_per_issue_agent_v2 and without dropping the rerun's own
-// attribution onto a row somebody else created.
-//
-// 'running' and 'waiting_local_directory' are deliberately NOT cancelled: an
-// agent is executing in them. Neither status appears in that unique index, so a
-// fresh queued row can be inserted alongside one, and ClaimAgentTask's
-// per-(issue, agent) serialization holds the new row until the active run
-// reaches a terminal state. Cancelling them made a manual rerun kill the pass
-// the agent was still working on; interrupting an in-flight run is CancelTask's
-// job, not rerun's.
-//
-// Everything that has NOT begun executing is still cleared, including deferred
-// escalations, so rerun keeps its prior "replace the pending plan" behaviour for
-// those rows.
-func (q *Queries) CancelPendingTasksByIssueAndAgent(ctx context.Context, arg CancelPendingTasksByIssueAndAgentParams) ([]AgentTaskQueue, error) {
-	rows, err := q.db.Query(ctx, cancelPendingTasksByIssueAndAgent, arg.IssueID, arg.AgentID)
+// Cancels the active tasks of one issue after an issue update on an inactive
+// project. Same status set and keep_running rule as CancelProjectAgentTasks:
+// a pause drains, so its running run lives on; cancelled and completed stop it.
+func (q *Queries) CancelIssueAgentTasks(ctx context.Context, arg CancelIssueAgentTasksParams) ([]AgentTaskQueue, error) {
+	rows, err := q.db.Query(ctx, cancelIssueAgentTasks, arg.IssueID, arg.KeepRunning)
 	if err != nil {
 		return nil, err
 	}
@@ -2818,6 +2728,149 @@ RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, c
 // comments. Only a still-queued task: a claimed one keeps running.
 func (q *Queries) CancelQueuedDuplicateTask(ctx context.Context, taskID pgtype.UUID) (AgentTaskQueue, error) {
 	row := q.db.QueryRow(ctx, cancelQueuedDuplicateTask, taskID)
+	var i AgentTaskQueue
+	err := row.Scan(
+		&i.ID,
+		&i.AgentID,
+		&i.IssueID,
+		&i.Status,
+		&i.Priority,
+		&i.DispatchedAt,
+		&i.StartedAt,
+		&i.CompletedAt,
+		&i.Result,
+		&i.Error,
+		&i.CreatedAt,
+		&i.Context,
+		&i.RuntimeID,
+		&i.SessionID,
+		&i.WorkDir,
+		&i.TriggerCommentID,
+		&i.ChatSessionID,
+		&i.AutopilotRunID,
+		&i.Attempt,
+		&i.MaxAttempts,
+		&i.ParentTaskID,
+		&i.FailureReason,
+		&i.TriggerSummary,
+		&i.ForceFreshSession,
+		&i.IsLeaderTask,
+		&i.WaitReason,
+		&i.InitiatorUserID,
+		&i.HandoffNote,
+		&i.PrepareLeaseExpiresAt,
+		&i.SquadID,
+		&i.RuntimeMcpOverlay,
+		&i.EscalationForTaskID,
+		&i.FireAt,
+		&i.OriginatorUserID,
+		&i.RuntimeConnectedApps,
+		&i.CoalescedCommentIds,
+		&i.DeliveredCommentIds,
+		&i.ChatInputTaskID,
+		&i.ChatFinalizeDeferredAt,
+		&i.OriginatorSource,
+		&i.DelegatedFromTaskID,
+		&i.RetryOfTaskID,
+		&i.RerunOfTaskID,
+		&i.RuleVersionID,
+		&i.TriggerEvidenceKind,
+		&i.TriggerEvidenceRefID,
+		&i.AccountableUserID,
+		&i.SessionRolloutMissing,
+		&i.RetiredSessionID,
+		&i.QuickActionsDisabled,
+		&i.RegenerateQuickActionsFor,
+		&i.BranchName,
+		&i.DurableWorkDir,
+		&i.ChannelContextRevision,
+		&i.CommentThreadID,
+		&i.CancelledByType,
+		&i.CancelledByID,
+		&i.CancelledByName,
+		&i.IssueSnapshot,
+		&i.ContextTokens,
+		&i.ContextWindow,
+		&i.TaskKind,
+		&i.CompactReason,
+		&i.CompactTriggerTokens,
+		&i.WorkflowStep,
+		&i.ClaimedModel,
+		&i.ChatCompactionEpoch,
+		&i.PresetName,
+		&i.PresetSource,
+		&i.PresetSkips,
+		&i.ClaimedThinkingLevel,
+		&i.ClaimedServiceTier,
+		&i.ClaimedContextArgs,
+		&i.CancelAckedAt,
+		&i.StopUnconfirmedAt,
+		&i.PullRequestID,
+		&i.ReplacementReleasedAt,
+		&i.StopHoldIssueWide,
+		&i.TaintIds,
+		&i.AppliedModel,
+		&i.AppliedThinkingLevel,
+		&i.AppliedServiceTier,
+		&i.AppliedContextArgs,
+		&i.AppliedReportedAt,
+		&i.ExternalRead,
+		&i.Purpose,
+		&i.CancelAckReason,
+		&i.SourceChatSessionID,
+		&i.TriggerKind,
+		&i.HandoffDispatchID,
+		&i.FirstDispatchedAt,
+		&i.UsageSquadID,
+		&i.DocID,
+		&i.DocThreadID,
+		&i.DocCommentID,
+		&i.TranscriptPurgedAt,
+		&i.TranscriptPurgedBy,
+		&i.EligibleAt,
+	)
+	return i, err
+}
+
+const cancelQueuedIssueTaskForReassign = `-- name: CancelQueuedIssueTaskForReassign :one
+UPDATE agent_task_queue
+SET status = 'cancelled',
+    completed_at = now(),
+    prepare_lease_expires_at = NULL,
+    cancelled_by_type = $1,
+    cancelled_by_id = $2,
+    cancelled_by_name = $3,
+    context = COALESCE(context, '{}'::jsonb) || jsonb_build_object(
+        'reassigned_cancelled_task_id', id::text,
+        'reassigned_to_task_id', $4::text,
+        'reassigned_to_agent_id', $5::text
+    )
+WHERE id = $6::uuid
+  AND status = 'queued'
+RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, completed_at, result, error, created_at, context, runtime_id, session_id, work_dir, trigger_comment_id, chat_session_id, autopilot_run_id, attempt, max_attempts, parent_task_id, failure_reason, trigger_summary, force_fresh_session, is_leader_task, wait_reason, initiator_user_id, handoff_note, prepare_lease_expires_at, squad_id, runtime_mcp_overlay, escalation_for_task_id, fire_at, originator_user_id, runtime_connected_apps, coalesced_comment_ids, delivered_comment_ids, chat_input_task_id, chat_finalize_deferred_at, originator_source, delegated_from_task_id, retry_of_task_id, rerun_of_task_id, rule_version_id, trigger_evidence_kind, trigger_evidence_ref_id, accountable_user_id, session_rollout_missing, retired_session_id, quick_actions_disabled, regenerate_quick_actions_for, branch_name, durable_work_dir, channel_context_revision, comment_thread_id, cancelled_by_type, cancelled_by_id, cancelled_by_name, issue_snapshot, context_tokens, context_window, task_kind, compact_reason, compact_trigger_tokens, workflow_step, claimed_model, chat_compaction_epoch, preset_name, preset_source, preset_skips, claimed_thinking_level, claimed_service_tier, claimed_context_args, cancel_acked_at, stop_unconfirmed_at, pull_request_id, replacement_released_at, stop_hold_issue_wide, taint_ids, applied_model, applied_thinking_level, applied_service_tier, applied_context_args, applied_reported_at, external_read, purpose, cancel_ack_reason, source_chat_session_id, trigger_kind, handoff_dispatch_id, first_dispatched_at, usage_squad_id, doc_id, doc_thread_id, doc_comment_id, transcript_purged_at, transcript_purged_by, eligible_at
+`
+
+type CancelQueuedIssueTaskForReassignParams struct {
+	CancelledByType     pgtype.Text `json:"cancelled_by_type"`
+	CancelledByID       pgtype.UUID `json:"cancelled_by_id"`
+	CancelledByName     pgtype.Text `json:"cancelled_by_name"`
+	ReassignedToTaskID  string      `json:"reassigned_to_task_id"`
+	ReassignedToAgentID string      `json:"reassigned_to_agent_id"`
+	ID                  pgtype.UUID `json:"id"`
+}
+
+// Cancels a still-queued task and records task-scoped reassignment provenance
+// in context JSONB so the inline comment timeline hides the superseded slot
+// while Execution Log retains an audit link to the replacement agent/task.
+func (q *Queries) CancelQueuedIssueTaskForReassign(ctx context.Context, arg CancelQueuedIssueTaskForReassignParams) (AgentTaskQueue, error) {
+	row := q.db.QueryRow(ctx, cancelQueuedIssueTaskForReassign,
+		arg.CancelledByType,
+		arg.CancelledByID,
+		arg.CancelledByName,
+		arg.ReassignedToTaskID,
+		arg.ReassignedToAgentID,
+		arg.ID,
+	)
 	var i AgentTaskQueue
 	err := row.Scan(
 		&i.ID,
@@ -8834,22 +8887,6 @@ func (q *Queries) HasPendingIssueTaskForAgent(ctx context.Context, arg HasPendin
 	return exists, err
 }
 
-const hasPendingTaskForIssue = `-- name: HasPendingTaskForIssue :one
-SELECT count(*) > 0 AS has_pending FROM agent_task_queue
-WHERE context->>'wakeup_id' IS NULL AND issue_id = $1 AND status IN ('queued', 'dispatched')
-`
-
-// Returns true if there is a queued or dispatched (but not yet running) task for the issue.
-// Used by the coalescing queue: allow enqueue when a task is running (so
-// the agent picks up new comments on the next cycle) but skip if a pending
-// task already exists (natural dedup).
-func (q *Queries) HasPendingTaskForIssue(ctx context.Context, issueID pgtype.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, hasPendingTaskForIssue, issueID)
-	var has_pending bool
-	err := row.Scan(&has_pending)
-	return has_pending, err
-}
-
 const hasPendingTaskForIssueAndAgent = `-- name: HasPendingTaskForIssueAndAgent :one
 SELECT count(*) > 0 AS has_pending FROM agent_task_queue
 WHERE context->>'wakeup_id' IS NULL AND issue_id = $1 AND agent_id = $2
@@ -8920,44 +8957,6 @@ func (q *Queries) HasPendingTaskForIssueAndAgentAtStep(ctx context.Context, arg 
 		arg.AgentID,
 		arg.HeadSha,
 		arg.Step,
-	)
-	var has_pending bool
-	err := row.Scan(&has_pending)
-	return has_pending, err
-}
-
-const hasPendingTaskForIssueAndAgentExcludingTriggerComment = `-- name: HasPendingTaskForIssueAndAgentExcludingTriggerComment :one
-SELECT count(*) > 0 AS has_pending FROM agent_task_queue
-WHERE context->>'wakeup_id' IS NULL AND issue_id = $1
-  AND agent_id = $2
-  AND (
-    status IN ('queued', 'dispatched')
-    OR (status = 'deferred' AND context->>'channel_issue_media_pending' = 'true')
-  )
-  AND trigger_comment_id IS DISTINCT FROM $3::uuid
-  AND (
-    COALESCE($4::text, '') = ''
-    OR context->>'head_sha' = $4::text
-  )
-`
-
-type HasPendingTaskForIssueAndAgentExcludingTriggerCommentParams struct {
-	IssueID                 pgtype.UUID `json:"issue_id"`
-	AgentID                 pgtype.UUID `json:"agent_id"`
-	ExcludeTriggerCommentID pgtype.UUID `json:"exclude_trigger_comment_id"`
-	HeadSha                 pgtype.Text `json:"head_sha"`
-}
-
-// Same as HasPendingTaskForIssueAndAgent, but ignores tasks triggered by the
-// current comment being edited. Edit preview needs this because save cancels
-// that comment's old queued/dispatched tasks before re-computing triggers.
-// Carries the same head_sha dedup key as HasPendingTaskForIssueAndAgent (TEN-356).
-func (q *Queries) HasPendingTaskForIssueAndAgentExcludingTriggerComment(ctx context.Context, arg HasPendingTaskForIssueAndAgentExcludingTriggerCommentParams) (bool, error) {
-	row := q.db.QueryRow(ctx, hasPendingTaskForIssueAndAgentExcludingTriggerComment,
-		arg.IssueID,
-		arg.AgentID,
-		arg.ExcludeTriggerCommentID,
-		arg.HeadSha,
 	)
 	var has_pending bool
 	err := row.Scan(&has_pending)
@@ -10437,7 +10436,7 @@ func (q *Queries) ListNonOwnerAgentsByRuntimeForUpdate(ctx context.Context, arg 
 }
 
 const listPendingDelegatedFailureRecoveries = `-- name: ListPendingDelegatedFailureRecoveries :many
-SELECT recovery.id, recovery.issue_id, recovery.author_type, recovery.author_id, recovery.content, recovery.type, recovery.created_at, recovery.updated_at, recovery.parent_id, recovery.workspace_id, recovery.resolved_at, recovery.resolved_by_type, recovery.resolved_by_id, recovery.source_task_id, recovery.quick_action_id, recovery.via_plugin_id, recovery.revision, recovery.recovery_settled_at, recovery.deleted_at, recovery.suppressed_agent_ids, recovery.decision_request_id, recovery.decision_answer_id, recovery.decision_intent_id, recovery.decision_comment_kind, recovery.github_notify_only, recovery.taint_ids, recovery.external_read, recovery.notify_only, recovery.ask_source_root_id
+SELECT recovery.id, recovery.issue_id, recovery.author_type, recovery.author_id, recovery.content, recovery.type, recovery.created_at, recovery.updated_at, recovery.parent_id, recovery.workspace_id, recovery.resolved_at, recovery.resolved_by_type, recovery.resolved_by_id, recovery.source_task_id, recovery.quick_action_id, recovery.via_plugin_id, recovery.revision, recovery.recovery_settled_at, recovery.deleted_at, recovery.suppressed_agent_ids, recovery.decision_request_id, recovery.decision_answer_id, recovery.decision_intent_id, recovery.decision_comment_kind, recovery.github_notify_only, recovery.taint_ids, recovery.external_read, recovery.notify_only, recovery.ask_source_root_id, recovery.pinned_at, recovery.pinned_by_type, recovery.pinned_by_id
 FROM comment recovery
 JOIN agent_task_queue failed ON failed.id = recovery.source_task_id
 JOIN agent_task_queue source ON source.id = failed.delegated_from_task_id
@@ -10586,6 +10585,9 @@ func (q *Queries) ListPendingDelegatedFailureRecoveries(ctx context.Context, max
 			&i.ExternalRead,
 			&i.NotifyOnly,
 			&i.AskSourceRootID,
+			&i.PinnedAt,
+			&i.PinnedByType,
+			&i.PinnedByID,
 		); err != nil {
 			return nil, err
 		}
@@ -12748,6 +12750,126 @@ func (q *Queries) LockAgentTaskStartClaim(ctx context.Context, arg LockAgentTask
 	return i, err
 }
 
+const lockQueuedIssueTaskForReassign = `-- name: LockQueuedIssueTaskForReassign :one
+SELECT id, agent_id, issue_id, status, priority, dispatched_at, started_at, completed_at, result, error, created_at, context, runtime_id, session_id, work_dir, trigger_comment_id, chat_session_id, autopilot_run_id, attempt, max_attempts, parent_task_id, failure_reason, trigger_summary, force_fresh_session, is_leader_task, wait_reason, initiator_user_id, handoff_note, prepare_lease_expires_at, squad_id, runtime_mcp_overlay, escalation_for_task_id, fire_at, originator_user_id, runtime_connected_apps, coalesced_comment_ids, delivered_comment_ids, chat_input_task_id, chat_finalize_deferred_at, originator_source, delegated_from_task_id, retry_of_task_id, rerun_of_task_id, rule_version_id, trigger_evidence_kind, trigger_evidence_ref_id, accountable_user_id, session_rollout_missing, retired_session_id, quick_actions_disabled, regenerate_quick_actions_for, branch_name, durable_work_dir, channel_context_revision, comment_thread_id, cancelled_by_type, cancelled_by_id, cancelled_by_name, issue_snapshot, context_tokens, context_window, task_kind, compact_reason, compact_trigger_tokens, workflow_step, claimed_model, chat_compaction_epoch, preset_name, preset_source, preset_skips, claimed_thinking_level, claimed_service_tier, claimed_context_args, cancel_acked_at, stop_unconfirmed_at, pull_request_id, replacement_released_at, stop_hold_issue_wide, taint_ids, applied_model, applied_thinking_level, applied_service_tier, applied_context_args, applied_reported_at, external_read, purpose, cancel_ack_reason, source_chat_session_id, trigger_kind, handoff_dispatch_id, first_dispatched_at, usage_squad_id, doc_id, doc_thread_id, doc_comment_id, transcript_purged_at, transcript_purged_by, eligible_at FROM agent_task_queue
+WHERE id = $1::uuid
+  AND issue_id = $2::uuid
+FOR UPDATE
+`
+
+type LockQueuedIssueTaskForReassignParams struct {
+	ID      pgtype.UUID `json:"id"`
+	IssueID pgtype.UUID `json:"issue_id"`
+}
+
+// Locks an issue-linked task before reassigning it so a concurrent daemon
+// claim cannot launch the source task while we cancel and hand off its work.
+func (q *Queries) LockQueuedIssueTaskForReassign(ctx context.Context, arg LockQueuedIssueTaskForReassignParams) (AgentTaskQueue, error) {
+	row := q.db.QueryRow(ctx, lockQueuedIssueTaskForReassign, arg.ID, arg.IssueID)
+	var i AgentTaskQueue
+	err := row.Scan(
+		&i.ID,
+		&i.AgentID,
+		&i.IssueID,
+		&i.Status,
+		&i.Priority,
+		&i.DispatchedAt,
+		&i.StartedAt,
+		&i.CompletedAt,
+		&i.Result,
+		&i.Error,
+		&i.CreatedAt,
+		&i.Context,
+		&i.RuntimeID,
+		&i.SessionID,
+		&i.WorkDir,
+		&i.TriggerCommentID,
+		&i.ChatSessionID,
+		&i.AutopilotRunID,
+		&i.Attempt,
+		&i.MaxAttempts,
+		&i.ParentTaskID,
+		&i.FailureReason,
+		&i.TriggerSummary,
+		&i.ForceFreshSession,
+		&i.IsLeaderTask,
+		&i.WaitReason,
+		&i.InitiatorUserID,
+		&i.HandoffNote,
+		&i.PrepareLeaseExpiresAt,
+		&i.SquadID,
+		&i.RuntimeMcpOverlay,
+		&i.EscalationForTaskID,
+		&i.FireAt,
+		&i.OriginatorUserID,
+		&i.RuntimeConnectedApps,
+		&i.CoalescedCommentIds,
+		&i.DeliveredCommentIds,
+		&i.ChatInputTaskID,
+		&i.ChatFinalizeDeferredAt,
+		&i.OriginatorSource,
+		&i.DelegatedFromTaskID,
+		&i.RetryOfTaskID,
+		&i.RerunOfTaskID,
+		&i.RuleVersionID,
+		&i.TriggerEvidenceKind,
+		&i.TriggerEvidenceRefID,
+		&i.AccountableUserID,
+		&i.SessionRolloutMissing,
+		&i.RetiredSessionID,
+		&i.QuickActionsDisabled,
+		&i.RegenerateQuickActionsFor,
+		&i.BranchName,
+		&i.DurableWorkDir,
+		&i.ChannelContextRevision,
+		&i.CommentThreadID,
+		&i.CancelledByType,
+		&i.CancelledByID,
+		&i.CancelledByName,
+		&i.IssueSnapshot,
+		&i.ContextTokens,
+		&i.ContextWindow,
+		&i.TaskKind,
+		&i.CompactReason,
+		&i.CompactTriggerTokens,
+		&i.WorkflowStep,
+		&i.ClaimedModel,
+		&i.ChatCompactionEpoch,
+		&i.PresetName,
+		&i.PresetSource,
+		&i.PresetSkips,
+		&i.ClaimedThinkingLevel,
+		&i.ClaimedServiceTier,
+		&i.ClaimedContextArgs,
+		&i.CancelAckedAt,
+		&i.StopUnconfirmedAt,
+		&i.PullRequestID,
+		&i.ReplacementReleasedAt,
+		&i.StopHoldIssueWide,
+		&i.TaintIds,
+		&i.AppliedModel,
+		&i.AppliedThinkingLevel,
+		&i.AppliedServiceTier,
+		&i.AppliedContextArgs,
+		&i.AppliedReportedAt,
+		&i.ExternalRead,
+		&i.Purpose,
+		&i.CancelAckReason,
+		&i.SourceChatSessionID,
+		&i.TriggerKind,
+		&i.HandoffDispatchID,
+		&i.FirstDispatchedAt,
+		&i.UsageSquadID,
+		&i.DocID,
+		&i.DocThreadID,
+		&i.DocCommentID,
+		&i.TranscriptPurgedAt,
+		&i.TranscriptPurgedBy,
+		&i.EligibleAt,
+	)
+	return i, err
+}
+
 const lockQueuedSiblingTask = `-- name: LockQueuedSiblingTask :one
 SELECT t.id FROM agent_task_queue t
 JOIN agent_task_queue m ON m.id = $1
@@ -13502,6 +13624,225 @@ func (q *Queries) MergeDelegatedFailureCommentIntoPendingTask(ctx context.Contex
 		arg.TriggerSummary,
 		arg.IssueID,
 		arg.AgentID,
+	)
+	var i AgentTaskQueue
+	err := row.Scan(
+		&i.ID,
+		&i.AgentID,
+		&i.IssueID,
+		&i.Status,
+		&i.Priority,
+		&i.DispatchedAt,
+		&i.StartedAt,
+		&i.CompletedAt,
+		&i.Result,
+		&i.Error,
+		&i.CreatedAt,
+		&i.Context,
+		&i.RuntimeID,
+		&i.SessionID,
+		&i.WorkDir,
+		&i.TriggerCommentID,
+		&i.ChatSessionID,
+		&i.AutopilotRunID,
+		&i.Attempt,
+		&i.MaxAttempts,
+		&i.ParentTaskID,
+		&i.FailureReason,
+		&i.TriggerSummary,
+		&i.ForceFreshSession,
+		&i.IsLeaderTask,
+		&i.WaitReason,
+		&i.InitiatorUserID,
+		&i.HandoffNote,
+		&i.PrepareLeaseExpiresAt,
+		&i.SquadID,
+		&i.RuntimeMcpOverlay,
+		&i.EscalationForTaskID,
+		&i.FireAt,
+		&i.OriginatorUserID,
+		&i.RuntimeConnectedApps,
+		&i.CoalescedCommentIds,
+		&i.DeliveredCommentIds,
+		&i.ChatInputTaskID,
+		&i.ChatFinalizeDeferredAt,
+		&i.OriginatorSource,
+		&i.DelegatedFromTaskID,
+		&i.RetryOfTaskID,
+		&i.RerunOfTaskID,
+		&i.RuleVersionID,
+		&i.TriggerEvidenceKind,
+		&i.TriggerEvidenceRefID,
+		&i.AccountableUserID,
+		&i.SessionRolloutMissing,
+		&i.RetiredSessionID,
+		&i.QuickActionsDisabled,
+		&i.RegenerateQuickActionsFor,
+		&i.BranchName,
+		&i.DurableWorkDir,
+		&i.ChannelContextRevision,
+		&i.CommentThreadID,
+		&i.CancelledByType,
+		&i.CancelledByID,
+		&i.CancelledByName,
+		&i.IssueSnapshot,
+		&i.ContextTokens,
+		&i.ContextWindow,
+		&i.TaskKind,
+		&i.CompactReason,
+		&i.CompactTriggerTokens,
+		&i.WorkflowStep,
+		&i.ClaimedModel,
+		&i.ChatCompactionEpoch,
+		&i.PresetName,
+		&i.PresetSource,
+		&i.PresetSkips,
+		&i.ClaimedThinkingLevel,
+		&i.ClaimedServiceTier,
+		&i.ClaimedContextArgs,
+		&i.CancelAckedAt,
+		&i.StopUnconfirmedAt,
+		&i.PullRequestID,
+		&i.ReplacementReleasedAt,
+		&i.StopHoldIssueWide,
+		&i.TaintIds,
+		&i.AppliedModel,
+		&i.AppliedThinkingLevel,
+		&i.AppliedServiceTier,
+		&i.AppliedContextArgs,
+		&i.AppliedReportedAt,
+		&i.ExternalRead,
+		&i.Purpose,
+		&i.CancelAckReason,
+		&i.SourceChatSessionID,
+		&i.TriggerKind,
+		&i.HandoffDispatchID,
+		&i.FirstDispatchedAt,
+		&i.UsageSquadID,
+		&i.DocID,
+		&i.DocThreadID,
+		&i.DocCommentID,
+		&i.TranscriptPurgedAt,
+		&i.TranscriptPurgedBy,
+		&i.EligibleAt,
+	)
+	return i, err
+}
+
+const mergeReassignedCommentsIntoQueuedTask = `-- name: MergeReassignedCommentsIntoQueuedTask :one
+UPDATE agent_task_queue
+SET coalesced_comment_ids = CASE
+        WHEN $1::uuid IS NULL THEN coalesced_comment_ids
+        ELSE (
+            SELECT COALESCE(array_agg(DISTINCT e), '{}')
+            FROM unnest(
+                array_cat(
+                    array_append(coalesced_comment_ids, trigger_comment_id),
+                    COALESCE($2::uuid[], '{}')
+                )
+            ) AS e
+            WHERE e IS NOT NULL AND e <> $1::uuid
+        )
+    END,
+    trigger_comment_id = COALESCE($1::uuid, trigger_comment_id),
+    trigger_summary = CASE
+        WHEN $1::uuid IS NULL THEN trigger_summary
+        ELSE COALESCE($3, trigger_summary)
+    END,
+    originator_user_id = CASE
+        WHEN $1::uuid IS NULL THEN originator_user_id
+        ELSE $4::uuid
+    END,
+    accountable_user_id = CASE
+        WHEN $1::uuid IS NULL THEN accountable_user_id
+        ELSE $5::uuid
+    END,
+    originator_source = CASE
+        WHEN $1::uuid IS NULL THEN originator_source
+        ELSE $6
+    END,
+    delegated_from_task_id = CASE
+        WHEN $1::uuid IS NULL THEN delegated_from_task_id
+        ELSE $7::uuid
+    END,
+    rule_version_id = CASE
+        WHEN $1::uuid IS NULL THEN rule_version_id
+        ELSE $8::uuid
+    END,
+    trigger_evidence_kind = CASE
+        WHEN $1::uuid IS NULL THEN trigger_evidence_kind
+        ELSE $9
+    END,
+    trigger_evidence_ref_id = CASE
+        WHEN $1::uuid IS NULL THEN trigger_evidence_ref_id
+        ELSE $10::uuid
+    END,
+    runtime_mcp_overlay = CASE
+        WHEN $1::uuid IS NULL THEN runtime_mcp_overlay
+        ELSE $11
+    END,
+    runtime_connected_apps = CASE
+        WHEN $1::uuid IS NULL THEN runtime_connected_apps
+        ELSE $12
+    END
+WHERE id = (
+    SELECT t.id FROM agent_task_queue t
+    WHERE t.context->>'wakeup_id' IS NULL
+      AND t.issue_id = $13::uuid
+      AND t.agent_id = $14::uuid
+      AND t.status = 'queued'
+      AND t.comment_thread_id IS NOT DISTINCT FROM comment_thread_root_id($1::uuid)
+      AND (
+          COALESCE($15::text, '') = ''
+          OR t.context->>'head_sha' = $15::text
+      )
+    ORDER BY t.created_at DESC
+    LIMIT 1
+    FOR UPDATE OF t
+)
+RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, completed_at, result, error, created_at, context, runtime_id, session_id, work_dir, trigger_comment_id, chat_session_id, autopilot_run_id, attempt, max_attempts, parent_task_id, failure_reason, trigger_summary, force_fresh_session, is_leader_task, wait_reason, initiator_user_id, handoff_note, prepare_lease_expires_at, squad_id, runtime_mcp_overlay, escalation_for_task_id, fire_at, originator_user_id, runtime_connected_apps, coalesced_comment_ids, delivered_comment_ids, chat_input_task_id, chat_finalize_deferred_at, originator_source, delegated_from_task_id, retry_of_task_id, rerun_of_task_id, rule_version_id, trigger_evidence_kind, trigger_evidence_ref_id, accountable_user_id, session_rollout_missing, retired_session_id, quick_actions_disabled, regenerate_quick_actions_for, branch_name, durable_work_dir, channel_context_revision, comment_thread_id, cancelled_by_type, cancelled_by_id, cancelled_by_name, issue_snapshot, context_tokens, context_window, task_kind, compact_reason, compact_trigger_tokens, workflow_step, claimed_model, chat_compaction_epoch, preset_name, preset_source, preset_skips, claimed_thinking_level, claimed_service_tier, claimed_context_args, cancel_acked_at, stop_unconfirmed_at, pull_request_id, replacement_released_at, stop_hold_issue_wide, taint_ids, applied_model, applied_thinking_level, applied_service_tier, applied_context_args, applied_reported_at, external_read, purpose, cancel_ack_reason, source_chat_session_id, trigger_kind, handoff_dispatch_id, first_dispatched_at, usage_squad_id, doc_id, doc_thread_id, doc_comment_id, transcript_purged_at, transcript_purged_by, eligible_at
+`
+
+type MergeReassignedCommentsIntoQueuedTaskParams struct {
+	NewTriggerCommentID     pgtype.UUID   `json:"new_trigger_comment_id"`
+	ExtraCommentIds         []pgtype.UUID `json:"extra_comment_ids"`
+	NewTriggerSummary       pgtype.Text   `json:"new_trigger_summary"`
+	NewOriginatorUserID     pgtype.UUID   `json:"new_originator_user_id"`
+	NewAccountableUserID    pgtype.UUID   `json:"new_accountable_user_id"`
+	NewOriginatorSource     pgtype.Text   `json:"new_originator_source"`
+	NewDelegatedFromTaskID  pgtype.UUID   `json:"new_delegated_from_task_id"`
+	NewRuleVersionID        pgtype.UUID   `json:"new_rule_version_id"`
+	NewTriggerEvidenceKind  pgtype.Text   `json:"new_trigger_evidence_kind"`
+	NewTriggerEvidenceRefID pgtype.UUID   `json:"new_trigger_evidence_ref_id"`
+	NewRuntimeMcpOverlay    []byte        `json:"new_runtime_mcp_overlay"`
+	NewRuntimeConnectedApps []byte        `json:"new_runtime_connected_apps"`
+	IssueID                 pgtype.UUID   `json:"issue_id"`
+	AgentID                 pgtype.UUID   `json:"agent_id"`
+	HeadSha                 pgtype.Text   `json:"head_sha"`
+}
+
+// Folds a reassigned task's comment plan into an existing queued task for the
+// target agent on the same (issue, comment_thread) so the unique pending-slot
+// index is respected without dropping comments. For direct-assign tasks (when
+// new_trigger_comment_id is NULL) it preserves the existing queued task's
+// trigger while still returning it as the coalesced target.
+func (q *Queries) MergeReassignedCommentsIntoQueuedTask(ctx context.Context, arg MergeReassignedCommentsIntoQueuedTaskParams) (AgentTaskQueue, error) {
+	row := q.db.QueryRow(ctx, mergeReassignedCommentsIntoQueuedTask,
+		arg.NewTriggerCommentID,
+		arg.ExtraCommentIds,
+		arg.NewTriggerSummary,
+		arg.NewOriginatorUserID,
+		arg.NewAccountableUserID,
+		arg.NewOriginatorSource,
+		arg.NewDelegatedFromTaskID,
+		arg.NewRuleVersionID,
+		arg.NewTriggerEvidenceKind,
+		arg.NewTriggerEvidenceRefID,
+		arg.NewRuntimeMcpOverlay,
+		arg.NewRuntimeConnectedApps,
+		arg.IssueID,
+		arg.AgentID,
+		arg.HeadSha,
 	)
 	var i AgentTaskQueue
 	err := row.Scan(
@@ -16747,62 +17088,6 @@ type UpdateAgentDisabledRuntimeSkillsParams struct {
 
 func (q *Queries) UpdateAgentDisabledRuntimeSkills(ctx context.Context, arg UpdateAgentDisabledRuntimeSkillsParams) (Agent, error) {
 	row := q.db.QueryRow(ctx, updateAgentDisabledRuntimeSkills, arg.ID, arg.DisabledRuntimeSkills)
-	var i Agent
-	err := row.Scan(
-		&i.ID,
-		&i.WorkspaceID,
-		&i.Name,
-		&i.AvatarUrl,
-		&i.RuntimeMode,
-		&i.RuntimeConfig,
-		&i.Visibility,
-		&i.Status,
-		&i.MaxConcurrentTasks,
-		&i.OwnerID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.Description,
-		&i.RuntimeID,
-		&i.Instructions,
-		&i.ArchivedAt,
-		&i.ArchivedBy,
-		&i.CustomEnv,
-		&i.CustomArgs,
-		&i.McpConfig,
-		&i.Model,
-		&i.ThinkingLevel,
-		&i.ComposioToolkitAllowlist,
-		&i.PermissionMode,
-		&i.Kind,
-		&i.SystemKey,
-		&i.DisabledRuntimeSkills,
-		&i.ServiceTier,
-		&i.ConversationStarters,
-		&i.CustomEnvVersion,
-		&i.SchedulingPausedAt,
-		&i.SchedulingPausedBy,
-		&i.SchedulingPausedReason,
-		&i.CustomEnvSealed,
-		&i.CustomArgsSealed,
-		&i.McpConfigSealed,
-		&i.ToolDetailsVisibility,
-	)
-	return i, err
-}
-
-const updateAgentStatus = `-- name: UpdateAgentStatus :one
-UPDATE agent SET status = $2, updated_at = now()
-WHERE id = $1
-RETURNING id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visibility, status, max_concurrent_tasks, owner_id, created_at, updated_at, description, runtime_id, instructions, archived_at, archived_by, custom_env, custom_args, mcp_config, model, thinking_level, composio_toolkit_allowlist, permission_mode, kind, system_key, disabled_runtime_skills, service_tier, conversation_starters, custom_env_version, scheduling_paused_at, scheduling_paused_by, scheduling_paused_reason, custom_env_sealed, custom_args_sealed, mcp_config_sealed, tool_details_visibility
-`
-
-type UpdateAgentStatusParams struct {
-	ID     pgtype.UUID `json:"id"`
-	Status string      `json:"status"`
-}
-
-func (q *Queries) UpdateAgentStatus(ctx context.Context, arg UpdateAgentStatusParams) (Agent, error) {
-	row := q.db.QueryRow(ctx, updateAgentStatus, arg.ID, arg.Status)
 	var i Agent
 	err := row.Scan(
 		&i.ID,

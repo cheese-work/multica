@@ -73,44 +73,6 @@ echo "$code"
 [ "$code" = "200" ]
 `
 
-// initLocalBareRepo creates a local bare git repository with one commit on
-// main and returns its path and HEAD commit SHA.
-func initLocalBareRepo(t *testing.T, realGit string) (bareDir, baseCommit string) {
-	t.Helper()
-	root := t.TempDir()
-	bareDir = filepath.Join(root, "origin.git")
-	work := filepath.Join(root, "seed")
-	run := func(dir string, args ...string) string {
-		t.Helper()
-		cmd := exec.Command(realGit, args...)
-		cmd.Dir = dir
-		cmd.Env = []string{
-			"PATH=" + filepath.Dir(realGit) + ":/usr/bin:/bin",
-			"HOME=" + root,
-			"GIT_AUTHOR_NAME=test",
-			"GIT_AUTHOR_EMAIL=test@example.test",
-			"GIT_COMMITTER_NAME=test",
-			"GIT_COMMITTER_EMAIL=test@example.test",
-			"GIT_TERMINAL_PROMPT=0",
-		}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	run(root, "init", "--bare", "-b", "main", bareDir)
-	run(root, "init", "-b", "main", work)
-	if err := os.WriteFile(filepath.Join(work, "README.md"), []byte("seed\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	run(work, "add", "README.md")
-	run(work, "commit", "-m", "initial")
-	baseCommit = run(work, "rev-parse", "HEAD")
-	run(work, "push", bareDir, "main")
-	return bareDir, baseCommit
-}
-
 // TestRunTaskOnCheckoutGHShimRefreshAndRevoke proves CHE-11402 AC 1 to 4
 // through real runTask + bwrap + S5 daemon API + broker shims + gatesuite.
 func TestRunTaskOnCheckoutGHShimRefreshAndRevoke(t *testing.T) {
@@ -205,12 +167,12 @@ func TestRunTaskOnCheckoutGHShimRefreshAndRevoke(t *testing.T) {
 	t.Logf("fake claude saw: %s", res.Comment)
 	t.Logf("fake GitHub calls: %v", gh.Calls())
 
-	// AC 1: multica repo checkout inside bwrap creates a shared-objects checkout and starts the broker.
+	// AC 1: broker socket already exists in unpinned read-only mode before checkout; multica repo checkout creates a shared-objects checkout and pins the broker.
 	if !strings.Contains(res.Comment, "pid1=bwrap") {
 		t.Errorf("AC1: fake claude did not run inside bwrap: %q", res.Comment)
 	}
-	if !strings.Contains(res.Comment, "before_sock=absent") {
-		t.Errorf("AC1: broker socket already existed before checkout: %q", res.Comment)
+	if !strings.Contains(res.Comment, "before_sock=present") {
+		t.Errorf("AC1: broker socket missing before checkout: %q", res.Comment)
 	}
 	if !strings.Contains(res.Comment, "checkout_rc=0") || !strings.Contains(res.Comment, "layout=shared") {
 		t.Errorf("AC1: multica repo checkout did not create a shared-objects checkout: %q", res.Comment)

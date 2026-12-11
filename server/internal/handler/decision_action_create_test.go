@@ -9,6 +9,22 @@ import (
 	"github.com/multica-ai/multica/server/internal/entitlement"
 )
 
+func TestPendingCreateRestoresRuntimeOwnership(t *testing.T) {
+	runtimeID := handlerTestRuntimeID(t)
+	var ownerBefore, visibilityBefore string
+	if err := testPool.QueryRow(t.Context(), `SELECT owner_id::text, visibility FROM agent_runtime WHERE id = $1`, runtimeID).Scan(&ownerBefore, &visibilityBefore); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("create", func(t *testing.T) { newPendingCreate(t, "runtime ownership cleanup test") })
+	var ownerAfter, visibilityAfter string
+	if err := testPool.QueryRow(t.Context(), `SELECT owner_id::text, visibility FROM agent_runtime WHERE id = $1`, runtimeID).Scan(&ownerAfter, &visibilityAfter); err != nil {
+		t.Fatal(err)
+	}
+	if ownerAfter != ownerBefore || visibilityAfter != visibilityBefore {
+		t.Fatalf("runtime owner/visibility = %q/%q, want %q/%q", ownerAfter, visibilityAfter, ownerBefore, visibilityBefore)
+	}
+}
+
 func newPendingCreate(t *testing.T, name string) pendingAction {
 	return newPendingCreateConfigured(t, name, nil, nil)
 }
@@ -22,6 +38,16 @@ func newPendingCreateConfigured(t *testing.T, name string, extra map[string]any,
 	fixture := newActionFixture(t)
 	var runtimeID string
 	dbfx.QueryRow(t, `SELECT runtime_id::text FROM agent WHERE id = $1`, fixture.agentID).Scan(&runtimeID)
+	var ownerID *string
+	var visibility string
+	if err := testPool.QueryRow(t.Context(), `SELECT owner_id::text, visibility FROM agent_runtime WHERE id = $1`, runtimeID).Scan(&ownerID, &visibility); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := testPool.Exec(context.Background(), `UPDATE agent_runtime SET owner_id = $1, visibility = $2 WHERE id = $3`, ownerID, visibility, runtimeID); err != nil {
+			t.Errorf("restore runtime ownership: %v", err)
+		}
+	})
 	// Agent creation requires current consent from the machine owner. Make the
 	// fixture runtime explicitly owned by the human who approves this proposal.
 	dbfx.Exec(t, `UPDATE agent_runtime SET owner_id = $1, visibility = 'private' WHERE id = $2`, fixture.humanID, runtimeID)

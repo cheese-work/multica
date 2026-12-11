@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -84,13 +85,28 @@ var gitReadTokenCmd = &cobra.Command{
 	Short: "Print the run's read-only GitHub token from the push broker",
 	Long: "Used by the `gh` wrapper in a restricted run. The broker holds the token in memory and replaces it when it nears expiry,\n" +
 		"revoking the previous one. Nothing is written to disk.",
-	Args: cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
+	Args: cobra.ArbitraryArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		ghArgs, _ := cmd.Flags().GetBool("gh-args")
+		if !ghArgs && len(args) > 0 {
+			return errors.New("unexpected arguments; pass --gh-args -- <gh args>")
+		}
 		sock := os.Getenv(broker.SocketEnv)
 		if sock == "" {
 			return fmt.Errorf("%s is not set: this run has no push broker", broker.SocketEnv)
 		}
-		tok, err := broker.CurrentReadToken(cmd.Context(), sock)
+		ctx := cmd.Context()
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		cwdRepo, cwdErr := cwdGitRemoteRepo(ctx)
+		tok, err := broker.CurrentReadTokenRequest(ctx, sock, broker.ReadTokenRequest{
+			GHArgs:    args,
+			HasGHArgs: ghArgs,
+			GHRepo:    os.Getenv("GH_REPO"),
+			CWDRepo:   cwdRepo,
+			CWDError:  cwdErr,
+		})
 		if err != nil {
 			return err
 		}
@@ -99,4 +115,50 @@ var gitReadTokenCmd = &cobra.Command{
 	},
 }
 
-func init() { gitCmd.AddCommand(gitReadTokenCmd) }
+func cwdGitRemoteRepo(ctx context.Context) (string, string) {
+	gitBin := os.Getenv("MULTICA_GUARD_REAL_GIT")
+	if gitBin == "" {
+		gitBin = "git"
+	}
+	out, err := exec.CommandContext(ctx, gitBin, "remote").Output()
+	if err != nil {
+		return "", ""
+	}
+	remotes := strings.Fields(string(out))
+	if len(remotes) == 0 {
+		return "", ""
+	}
+	resolved := make([]string, 0, len(remotes))
+	rawURLs := make([]string, 0, len(remotes))
+	for _, name := range remotes {
+		uOut, uerr := exec.CommandContext(ctx, gitBin, "remote", "get-url", name).Output()
+		if uerr != nil {
+			continue
+		}
+		raw := strings.TrimSpace(string(uOut))
+		if raw == "" {
+			continue
+		}
+		rawURLs = append(rawURLs, raw)
+		if slug, serr := broker.ParseRepoTarget(raw); serr == nil {
+			resolved = append(resolved, slug)
+		} else {
+			resolved = append(resolved, raw)
+		}
+	}
+	if len(rawURLs) == 0 {
+		return "", ""
+	}
+	first := resolved[0]
+	for _, other := range resolved[1:] {
+		if other != first {
+			return "", "ambiguous git remotes in current directory"
+		}
+	}
+	return rawURLs[0], ""
+}
+
+func init() {
+	gitReadTokenCmd.Flags().Bool("gh-args", false, "Parse trailing arguments literally as gh CLI arguments")
+	gitCmd.AddCommand(gitReadTokenCmd)
+}

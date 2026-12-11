@@ -195,7 +195,7 @@ type Config struct {
 	// at <WorkspacesRoot>/.stable-cwd/<agent id> so the cwd in the system prompt, and the prompt cache behind it, is stable.
 	StableCwdAgents []string
 	// CostTrialLever (MULTICA_COST_TRIAL_LEVER; default off) turns on the byte-stable boot prefix
-	// for Claude runs in trial arm 1 (CHE-6540): stable cwd and the brief through --append-system-prompt-file.
+	// for Claude runs when bwrap is available (CHE-6540, CHE-11940): stable cwd and the brief through --append-system-prompt-file.
 	CostTrialLever bool
 
 	// ProfileCommandOverrides maps a custom runtime profile_id -> the absolute

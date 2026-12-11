@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/multica-ai/multica/server/internal/guard"
 )
 
 func (r *rig) pr(t testing.TB, body string) (int, string) {
@@ -40,7 +43,7 @@ func TestPRCreateUsesPinnedHeadAndWritePermission(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &out); err != nil || out.Number != 1 || out.URL == "" {
 		t.Fatalf("result %q (%v)", body, err)
 	}
-	if p := f.prs[1]; p == nil || p.HeadRef != r.branch || p.Base != "main" || p.Title != "T" || !p.Draft {
+	if p := f.prs[1]; p == nil || p.HeadRef != r.branch || p.Base != "main" || p.Title != "T [squash]" || !p.Draft {
 		t.Fatalf("created %+v, want head %s", p, r.branch)
 	}
 	want := mintReq{RepositoryIDs: []int64{42}, Permissions: map[string]string{"contents": "write", "pull_requests": "write"}}
@@ -62,6 +65,10 @@ func TestPRRefusals(t *testing.T) {
 		"base not allowed":   {`{"op":"create","title":"T","base":"release"}`, 403},
 		"head supplied":      {`{"op":"create","title":"T","base":"main","head":"main"}`, 400},
 		"merge":              {`{"op":"merge","number":1}`, 400},
+		"close no number":    {`{"op":"close"}`, 400},
+		"close with title":   {`{"op":"close","number":1,"title":"x"}`, 400},
+		"close with body":    {`{"op":"close","number":1,"body":"x"}`, 400},
+		"close with base":    {`{"op":"close","number":1,"base":"main"}`, 400},
 		"approve":            {`{"op":"approve","number":1}`, 400},
 		"edit nothing":       {`{"op":"edit","number":1}`, 400},
 		"edit base":          {`{"op":"edit","number":1,"base":"release"}`, 400},
@@ -99,7 +106,7 @@ func TestPROperationsOnOwnPR(t *testing.T) {
 			t.Fatalf("%s: status %d: %s", body, code, out)
 		}
 	}
-	if own.Title != "new" || own.Body != "b" || !own.Ready || !reflect.DeepEqual(own.Comment, []string{"hello"}) {
+	if own.Title != "new [squash]" || own.Body != "b" || !own.Ready || !reflect.DeepEqual(own.Comment, []string{"hello"}) {
 		t.Fatalf("pr after operations: %+v", own)
 	}
 	if len(f.minted) != 3 || len(f.revoked) != 3 || f.liveCount() != 0 {
@@ -117,6 +124,7 @@ func TestPROperationsRefuseForeignPR(t *testing.T) {
 			`{"op":"edit","number":N,"title":"x"}`,
 			`{"op":"ready","number":N}`,
 			`{"op":"comment","number":N,"body":"x"}`,
+			`{"op":"close","number":N}`,
 		} {
 			body := strings.Replace(op, "N", string(rune('0'+p.Number)), 1)
 			if code, out := r.pr(t, body); code != 403 {
@@ -146,10 +154,170 @@ func TestPRClient(t *testing.T) {
 	r, f, _ := tokenRig(t, nil)
 	title := "from client"
 	res, err := PR(context.Background(), r.socket, PRRequest{Op: "create", Title: &title, Base: "main"})
-	if err != nil || res.Number != 1 || f.prs[1].Title != title {
+	if err != nil || res.Number != 1 || f.prs[1].Title != title+" [squash]" {
 		t.Fatalf("create: %+v, %v", res, err)
 	}
 	if _, err := PR(context.Background(), r.socket, PRRequest{Op: "merge", Number: 1}); err == nil || !strings.Contains(err.Error(), "400") {
 		t.Fatalf("merge: %v, want a 400 refusal", err)
+	}
+}
+
+// An edit that sets only the body (the `gh pr edit --body-file` case) changes
+// the body and leaves the title alone.
+func TestPREditBodyOnly(t *testing.T) {
+	t.Parallel()
+	r, f, _ := tokenRig(t, nil)
+	own := f.addPR(r.branch, 42)
+	if code, out := r.pr(t, `{"op":"edit","number":1,"body":"new body"}`); code != 200 {
+		t.Fatalf("status %d: %s", code, out)
+	}
+	if own.Body != "new body" || own.Title != "t" {
+		t.Fatalf("pr after body edit: %+v", own)
+	}
+}
+
+func TestPRCloseClosesOwnPRAndNeverMerges(t *testing.T) {
+	t.Parallel()
+	r, f, _ := tokenRig(t, nil)
+	own := f.addPR(r.branch, 42)
+	own.Draft = true
+	if code, out := r.pr(t, `{"op":"close","number":1}`); code != 200 {
+		t.Fatalf("status %d: %s", code, out)
+	}
+	if !own.Closed {
+		t.Fatalf("PR not closed: %+v", own)
+	}
+	for _, c := range f.writeCalls() {
+		if strings.Contains(c, "merge") {
+			t.Fatalf("close called %s", c)
+		}
+	}
+	if len(f.minted) != 1 || len(f.revoked) != 1 || f.liveCount() != 0 {
+		t.Fatalf("minted %d revoked %d live %d", len(f.minted), len(f.revoked), f.liveCount())
+	}
+}
+
+func TestPRCreateAddsMergeMethodTagAndGuardAcceptsIt(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ title, want string }{
+		"untagged":       {"feat: x", "feat: x [squash]"},
+		"already squash": {"feat: x [squash]", "feat: x [squash]"},
+		"already merge":  {"sync: x [merge]", "sync: x [merge]"},
+		"tag not at end": {"[squash] feat: x", "[squash] feat: x [squash]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, f, _ := tokenRig(t, nil)
+			body, _ := json.Marshal(map[string]any{"op": "create", "title": c.title, "base": "main"})
+			if code, out := r.pr(t, string(body)); code != 200 {
+				t.Fatalf("status %d: %s", code, out)
+			}
+			got := f.prs[1].Title
+			if got != c.want || !guard.HasTag(got) {
+				t.Fatalf("title %q, want %q accepted by the guard", got, c.want)
+			}
+		})
+	}
+}
+
+func TestPRTagFollowsBranchAndEditKeepsIt(t *testing.T) {
+	t.Parallel()
+	if got := tagged("t", "refs/heads/sync/upstream-1"); got != "t [merge]" {
+		t.Fatalf("sync branch title %q", got)
+	}
+	r, f, _ := tokenRig(t, nil)
+	own := f.addPR(r.branch, 42)
+	if code, out := r.pr(t, `{"op":"edit","number":1,"title":"new"}`); code != 200 {
+		t.Fatalf("status %d: %s", code, out)
+	}
+	if own.Title != "new [squash]" {
+		t.Fatalf("edited title %q", own.Title)
+	}
+}
+
+// A same-issue task branch is agent/<name>/<issue>-<task key>. Earlier runs of
+// the issue leave draft PRs on sibling branches that a later run may close.
+const closeRef = "agent/e5/che-1-bbb222"
+
+func closeRig(t *testing.T) (*rig, *fakeGitHub) {
+	t.Helper()
+	r, f, _ := tokenRig(t, func(p *Pin) { p.Ref = "refs/heads/" + closeRef })
+	return r, f
+}
+
+func TestPRCloseSameIssueDraftPR(t *testing.T) {
+	t.Parallel()
+	r, f := closeRig(t)
+	own := f.addPR(closeRef, 42)
+	own.Draft = true
+	sibling := f.addPR("agent/e5/che-1-aaa111", 42)
+	sibling.Draft = true
+	for _, p := range []*fakePR{own, sibling} {
+		if code, out := r.pr(t, fmt.Sprintf(`{"op":"close","number":%d}`, p.Number)); code != 200 {
+			t.Fatalf("close #%d: status %d: %s", p.Number, code, out)
+		}
+		if !p.Closed {
+			t.Fatalf("PR #%d not closed", p.Number)
+		}
+	}
+	for _, c := range f.writeCalls() {
+		if strings.Contains(c, "merge") {
+			t.Fatalf("close called %s", c)
+		}
+	}
+	if f.liveCount() != 0 {
+		t.Fatal("a token outlived the operation")
+	}
+}
+
+func TestPRCloseRefusals(t *testing.T) {
+	t.Parallel()
+	r, f := closeRig(t)
+	add := func(head string, repo int64, mut func(*fakePR)) int {
+		p := f.addPR(head, repo)
+		p.Draft = true
+		if mut != nil {
+			mut(p)
+		}
+		return p.Number
+	}
+	cases := map[string]int{
+		"other issue draft":           add("agent/e5/che-2-ccc333", 42, nil),
+		"other issue, number prefix":  add("agent/e5/che-10-ccc333", 42, nil),
+		"other agent same issue":      add("agent/e6/che-1-ccc333", 42, nil),
+		"same issue ready PR":         add("agent/e5/che-1-aaa111", 42, func(p *fakePR) { p.Draft = false }),
+		"foreign repo same branch":    add("agent/e5/che-1-aaa111", 99, nil),
+		"same issue merged":           add("agent/e5/che-1-aaa111", 42, func(p *fakePR) { p.Merged, p.Closed = true, true }),
+		"same issue already closed":   add("agent/e5/che-1-aaa111", 42, func(p *fakePR) { p.Closed = true }),
+		"own branch ready PR":         add(closeRef, 42, func(p *fakePR) { p.Draft = false }),
+		"own branch merged":           add(closeRef, 42, func(p *fakePR) { p.Merged, p.Closed = true, true }),
+		"own branch already closed":   add(closeRef, 42, func(p *fakePR) { p.Closed = true }),
+		"unrelated branch":            add("feature/x", 42, nil),
+		"nested under same prefix":    add("agent/e5/che-1-aaa/extra", 42, nil),
+		"same issue, empty task key":  add("agent/e5/che-1-", 42, nil),
+		"own branch family via slash": add("agent/e5/che-1/aaa111", 42, nil),
+	}
+	for name, n := range cases {
+		t.Run(name, func(t *testing.T) {
+			if code, out := r.pr(t, fmt.Sprintf(`{"op":"close","number":%d}`, n)); code != 403 {
+				t.Fatalf("status %d (%s), want 403", code, out)
+			}
+		})
+	}
+	if w := f.writeCalls(); len(w) != 0 {
+		t.Fatalf("GitHub was written: %v", w)
+	}
+	// Only close reaches sibling drafts; the other operations stay on the run's own PR.
+	sib := add("agent/e5/che-1-aaa111", 42, nil)
+	for _, op := range []string{
+		fmt.Sprintf(`{"op":"edit","number":%d,"title":"x"}`, sib),
+		fmt.Sprintf(`{"op":"ready","number":%d}`, sib),
+		fmt.Sprintf(`{"op":"comment","number":%d,"body":"x"}`, sib),
+	} {
+		if code, out := r.pr(t, op); code != 403 {
+			t.Fatalf("%s: status %d (%s), want 403", op, code, out)
+		}
+	}
+	if w := f.writeCalls(); len(w) != 0 {
+		t.Fatalf("GitHub was written: %v", w)
 	}
 }

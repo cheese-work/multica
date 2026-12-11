@@ -956,6 +956,7 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 				ProfileID:      prow.ProfileID,
 			}
 		} else {
+			baseline := h.runtimeRecoveryBaseline(r.Context(), qtx, wsUUID, req.DaemonID, provider)
 			row, err := qtx.UpsertAgentRuntime(r.Context(), db.UpsertAgentRuntimeParams{
 				WorkspaceID: wsUUID,
 				DaemonID:    strToText(req.DaemonID),
@@ -989,6 +990,10 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			inserted = row.Inserted
+			if kind, key, ok := service.RuntimeRecoveryTransition(baseline, row.Status, row.Metadata, time.Now()); ok {
+				workspaceID, runtimeID := row.WorkspaceID, row.ID
+				afterCommit = append(afterCommit, func() { h.wakeBlockedIssuesAsync(workspaceID, runtimeID, kind, key) })
+			}
 			registered = db.AgentRuntime{
 				ID:             row.ID,
 				WorkspaceID:    row.WorkspaceID,
@@ -1984,6 +1989,9 @@ func (h *Handler) recordHeartbeatState(
 			return err
 		}
 		if flipped > 0 {
+			if kind, key, ok := service.RuntimeRecoveryOfflineKey(state.LastSeenAt, state.LastSeenAtValid, now); ok && state.WorkspaceID.Valid {
+				h.wakeBlockedIssuesAsync(state.WorkspaceID, runtimeUUID, kind, key)
+			}
 			// Reuse daemon:register so web and mobile invalidate both runtime and
 			// agent projections. Ordinary online heartbeats stay silent.
 			if state.WorkspaceID.Valid {
@@ -3401,6 +3409,11 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	}
 	applyRunProfile()
 	resp.IntakeRun, resp.PinnedBranch, resp.PinnedRepo = h.intakePinForTask(r.Context(), parseUUID(runtimeWorkspaceID), task.ID)
+	if !resp.IntakeRun {
+		if branch, repo := h.continuationPinForTask(r.Context(), parseUUID(runtimeWorkspaceID), task.ID); branch != "" {
+			resp.PinnedBranch, resp.PinnedRepo, resp.ContinuePR = branch, repo, true
+		}
+	}
 	// Docs are always on now; installed daemons still leave the doc lines out
 	// of the brief unless the claim says so.
 	resp.DocsEnabled = true
@@ -3645,6 +3658,18 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		if ws, err := h.Queries.GetWorkspace(r.Context(), parseUUID(runtimeWorkspaceID)); err != nil {
 			slog.Warn("daemon claim: load workspace for auto-compact env failed", "task_id", uuidToString(task.ID), "error", err)
 		} else if extra := service.ClaudeCompactEnv(runtime.Provider, preset.Settings.Model, task.ChatSessionID.Valid, ws.Settings, agent.RuntimeConfig, customEnv); len(extra) > 0 {
+			if customEnv == nil {
+				customEnv = map[string]string{}
+			}
+			maps.Copy(customEnv, extra)
+		}
+	}
+	// CHE-12082: Antigravity has no auto-compact flag; the daemon compacts the
+	// idle conversation at this limit. Same source rule, never stored in agent env.
+	if runtime.Provider == "antigravity" {
+		if ws, err := h.Queries.GetWorkspace(r.Context(), parseUUID(runtimeWorkspaceID)); err != nil {
+			slog.Warn("daemon claim: load workspace for antigravity auto-compact env failed", "task_id", uuidToString(task.ID), "error", err)
+		} else if extra := service.AntigravityCompactEnv(runtime.Provider, ws.Settings, agent.RuntimeConfig, customEnv); len(extra) > 0 {
 			if customEnv == nil {
 				customEnv = map[string]string{}
 			}
@@ -3940,6 +3965,21 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 				message: "failed to load project context",
 			}
 		}
+		isRoutingTask, routingErr := service.IsRoutingTask(r.Context(), h.Queries, issue, task.AgentID)
+		if routingErr != nil {
+			slog.Error("issue claim: identify routing task failed; preserving task for redelivery",
+				"task_id", uuidToString(task.ID), "issue_id", uuidToString(issue.ID), "error", routingErr)
+			return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount, &claimBuildFailure{
+				outcome: "error_routing_task", status: http.StatusInternalServerError,
+				message: "failed to identify routing task",
+			}
+		}
+		if isRoutingTask {
+			// Routing only needs the issue summary and workflow instructions. Do
+			// not expose repo resources that would cause automatic checkout.
+			projectCtx.Resources = nil
+			projectCtx.Repos = nil
+		}
 		projectCtx.applyTo(&resp)
 		// Project workflow (MUL-7420): resolved above, before the leader
 		// briefing. Best-effort, like the status catalog below — a failure
@@ -4175,10 +4215,10 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			if !task.WorkflowStep.Valid || currentStep == "" {
 				currentStep = issue.Status
 			}
-			if task.ForceFreshSession {
+			if task.ForceFreshSession || isRoutingTask {
 				_, reason := issueResumeDecision(issueResumeInput{ForceFresh: true})
 				h.Metrics.ObserveIssueClaimResume(reason, false)
-				if task.RetryOfTaskID.Valid {
+				if !isRoutingTask && task.RetryOfTaskID.Valid {
 					// Automatic retry that must start a fresh session: continue in the
 					// parent's workdir, never its session. A force_fresh task with no
 					// retry lineage still resumes nothing.
@@ -6056,6 +6096,10 @@ func (h *Handler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 	// input is not silently dropped. Agent replays are restricted to explicit
 	// mentions and recorded worker inputs; see reconcileCommentsOnCompletion.
 	h.reconcileCommentsOnCompletion(r.Context(), task)
+	// T1: recover at once when this run ended with nothing continuing the
+	// issue. Runs after reconcile so a follow-up it queued counts as a
+	// continuation. Best effort; step_watchdog.mode=off disables it.
+	h.maybeRecoverOnCompletion(r.Context(), task)
 	// The terminal transaction and completion reconciliation are committed.
 	// Wake the owning runtime now so queued work that was blocked by this
 	// task's agent capacity or serialization key is re-claimed immediately.

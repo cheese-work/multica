@@ -73,13 +73,44 @@ describe("ApiClient decision cards", () => {
     expect(await new ApiClient("https://api.example.test").listOpenDecisionRequests()).toEqual([
       { ...row, options: [], source_comment_id: null },
     ]);
-    expect(fetchMock.mock.calls[0]![0]).toBe("https://api.example.test/api/decisions/open");
+    expect(fetchMock.mock.calls[0]![0]).toBe("https://api.example.test/api/decisions/open?scope=active");
+  });
+
+  it("reads tab counts and archives stale cards with a dry-run preview", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json({ active: 7, paused_parked: 57, total: 64, delegated: 3 }))
+      .mockResolvedValueOnce(json({ scope: "paused_parked", count: 57, archived: 0, dry_run: true, reason: "r" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new ApiClient("https://api.example.test");
+    expect(await client.getOpenDecisionCounts()).toMatchObject({ active: 7, paused_parked: 57, total: 64, delegated: 3 });
+    expect(await client.archiveStaleDecisions({ scope: "paused_parked", dryRun: true })).toMatchObject({ count: 57, failed_ids: [] });
+    const [url, init] = fetchMock.mock.calls[1]!;
+    expect(url).toBe("https://api.example.test/api/decisions/open/archive-stale");
+    expect(JSON.parse((init as RequestInit).body as string)).toMatchObject({ scope: "paused_parked", dry_run: true });
   });
 
   it("safely degrades malformed open-decision responses", async () => {
     for (const body of [null, {}, [{ id: 7 }]]) {
       vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json(body)));
       expect(await new ApiClient("https://api.example.test").listOpenDecisionRequests()).toEqual([]);
+    }
+  });
+
+  it("reads leader-delegated asks and degrades malformed responses", async () => {
+    const row = {
+      id: "d1", issue_id: "issue", issue_identifier: "CHE-1", asking_agent_id: "a", asking_agent_name: "Alpha",
+      leader_agent_id: "l", leader_agent_name: "Lead", escalation_class: "reversible", ask: "Split?",
+      source_comment_id: "c1", created_at: "2026-12-10T04:00:00Z",
+    };
+    const fetchMock = vi.fn().mockImplementation(async () => json([row]));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await new ApiClient("https://api.example.test").listDelegatedDecisions()).toEqual([row]);
+    expect(fetchMock.mock.calls[0]![0]).toBe("https://api.example.test/api/decisions/delegated");
+    await new ApiClient("https://api.example.test").listDelegatedDecisions({ limit: 50, before: { created_at: "2026-12-10T04:00:00Z", id: "d0" } });
+    expect(fetchMock.mock.calls[1]![0]).toBe("https://api.example.test/api/decisions/delegated?limit=50&before=2026-12-10T04%3A00%3A00Z&before_id=d0");
+    for (const body of [null, {}, [{ id: 7 }]]) {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json(body)));
+      expect(await new ApiClient("https://api.example.test").listDelegatedDecisions()).toEqual([]);
     }
   });
 
@@ -418,7 +449,7 @@ describe("ApiClient pull-request response schema", () => {
 
     await expect(
       new ApiClient("https://api.example.test").listIssuePullRequests("issue-1"),
-    ).resolves.toEqual({ pull_requests: [], auto_complete: null });
+    ).resolves.toEqual({ pull_requests: [], auto_complete: null, auto_link: null });
   });
 
   function stubPullRequests(body: unknown) {
@@ -453,6 +484,34 @@ describe("ApiClient pull-request response schema", () => {
     stubPullRequests({ pull_requests: [validPR] });
     const result = await new ApiClient("https://api.example.test").listIssuePullRequests("issue-1");
     expect(result.auto_complete).toBeNull();
+    expect(result.pull_requests).toHaveLength(1);
+  });
+
+  it("parses the auto-link status", async () => {
+    stubPullRequests({
+      pull_requests: [],
+      auto_complete: { state: "none", pull_request_ids: [], issue_disabled: false, workspace_enabled: true },
+      auto_link: { active: false, reason: "no_integration" },
+    });
+    const result = await new ApiClient("https://api.example.test").listIssuePullRequests("issue-1");
+    expect(result.auto_link).toEqual({ active: false, reason: "no_integration" });
+  });
+
+  it("treats a missing auto-link block (older backend) as null", async () => {
+    stubPullRequests({ pull_requests: [validPR] });
+    const result = await new ApiClient("https://api.example.test").listIssuePullRequests("issue-1");
+    expect(result.auto_link).toBeNull();
+  });
+
+  it("keeps the PR list and auto-complete when only the auto-link block is malformed", async () => {
+    stubPullRequests({
+      pull_requests: [validPR],
+      auto_complete: { state: "none", pull_request_ids: [], issue_disabled: false, workspace_enabled: true },
+      auto_link: { active: "maybe" },
+    });
+    const result = await new ApiClient("https://api.example.test").listIssuePullRequests("issue-1");
+    expect(result.auto_link).toBeNull();
+    expect(result.auto_complete?.state).toBe("none");
     expect(result.pull_requests).toHaveLength(1);
   });
 
@@ -2212,6 +2271,40 @@ describe("ApiClient", () => {
         content: "restore me",
         restore_to_input: true,
       });
+    });
+
+    it("reassignTask posts agent_id and rejects malformed payloads", async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(
+        new Response(JSON.stringify({
+          cancelled_task: {
+            ...taskResponse,
+            status: "cancelled",
+            reassigned_to_task_id: "task-2",
+            reassigned_to_agent_id: "agent-2",
+          },
+          task: { ...taskResponse, id: "task-2", agent_id: "agent-2", status: "queued" },
+          coalesced: false,
+          assignee_updated: true,
+        }), { status: 200, headers: { "Content-Type": "application/json" } }),
+      ).mockResolvedValueOnce(
+        new Response(JSON.stringify({ unexpected: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const client = new ApiClient("https://api.example.test");
+      const ok = await client.reassignTask("task-1", "agent-2");
+      expect(fetchMock.mock.calls[0]).toMatchObject([
+        "https://api.example.test/api/tasks/task-1/reassign",
+        { method: "POST", body: JSON.stringify({ agent_id: "agent-2" }) },
+      ]);
+      expect(ok.assignee_updated).toBe(true);
+      expect(ok.task.id).toBe("task-2");
+      expect(ok.cancelled_task.reassigned_to_agent_id).toBe("agent-2");
+
+      await expect(client.reassignTask("task-1", "agent-2")).rejects.toThrow("Invalid task reassignment response");
     });
 
     it("parses task attribution when the backend enriches it", async () => {

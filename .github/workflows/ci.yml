@@ -969,6 +969,12 @@ jobs:
       - name: Run migrations
         run: cd server && go run ./cmd/migrate up
 
+      - name: Verify CI tee pipeline protection
+        if: ${{ matrix.partition == 'rest' }}
+        run: |
+          python3 -m unittest discover -s scripts -p test_ci_tee_guard.py
+          python3 scripts/ci_tee_guard.py
+
       - name: Verify Go test wrapper
         if: ${{ matrix.partition == 'rest' }}
         run: bash scripts/test-go.test.sh
@@ -992,6 +998,7 @@ jobs:
         run: bash scripts/test-go-rerun.test.sh
 
       - name: Test
+        shell: bash
         env:
           GOFLAGS: -count=1 -v
           # CHE-2418: each package gets its own database cloned from the
@@ -1693,6 +1700,7 @@ jobs:
           python3 deploy/cd/test-candidate-preflight.py
           python3 deploy/cd/test-deploy-approval.py
           python3 deploy/cd/test-authorize-c00.py
+          python3 deploy/cd/test-deploy-marker.py
           python3 deploy/cd/test-deploy-job-guard.py
           python3 deploy/cd/test-deploy-schedule.py
           python3 deploy/cd/test-post-deploy-readback.py

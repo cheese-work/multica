@@ -74,6 +74,11 @@ var errHandoffAssigneeIsNotPassSigner = errors.New("handoff_assignee cannot repl
 // assignee itself.
 var errHandoffAssigneeNotApplicable = errors.New("handoff_assignee needs a status change into a step that hands off, and no assignee_id")
 
+// errRouterHasNoAuthor refuses a move into an author step when the only
+// resolvable assignee is the workspace Router (CHE-12075): the Router routes,
+// it does not implement, so the issue stays where it was until an author exists.
+var errRouterHasNoAuthor = errors.New("the routing agent cannot implement; no author resolves for this step, so the move is refused and the issue keeps its status (configure an author in capability routing or name one in handoff_assignee)")
+
 // errKeepForStepNeedsAssignee refuses keep_for_step without the handoff_assignee
 // it would keep.
 var errKeepForStepNeedsAssignee = errors.New("keep_for_step needs handoff_assignee")
@@ -341,6 +346,15 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 		if err != nil {
 			return nil, err
 		}
+		if keep && step.Handler.Type == issueworkflow.HandlerAuthor && assigneeType == issueworkflow.HandlerAgent &&
+			prev.AssigneeType.String == issueworkflow.HandlerAgent {
+			// A Router never stays on an author step (CHE-12075): the resolved
+			// author wins over the kept Router.
+			isRouter := routerAgentSet(ctx, q, prev.WorkspaceID)
+			if isRouter(prev.AssigneeID) && assigneeID.Valid && !isRouter(assigneeID) {
+				keep = false
+			}
+		}
 		if keep {
 			// The step still hands off, to the assignee it found: entering a
 			// step starts that assignee's run, which a plain status move
@@ -350,6 +364,17 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 	}
 	stepHandler := issueworkflow.StepAssignee{Type: assigneeType, ID: assigneeID}
 	assignee, overridden, kept := issueworkflow.ResolveStepAssignee(stepHandler, caller.handoffAssignee, sticky)
+	if step.Handler.Type == issueworkflow.HandlerAuthor && caller.handoffAssignee == nil {
+		// The Router never holds an author step such as in_progress (CHE-12075).
+		if routed := issueworkflow.RouterNotImplementer(assignee, stepHandler, routerAgentSet(ctx, q, prev.WorkspaceID)); routed != assignee {
+			assignee, overridden, kept = routed, false, false
+		}
+		// No non-Router author resolved: refuse the move (decision f8f71bc6)
+		// instead of leaving the Router as the implementer.
+		if assignee.Type == issueworkflow.HandlerAgent && assignee.ID.Valid && routerAgentSet(ctx, q, prev.WorkspaceID)(assignee.ID) {
+			return nil, errRouterHasNoAuthor
+		}
+	}
 	if guard != nil {
 		if err := h.checkReviewerAssignee(ctx, q, prev.WorkspaceID, guard, assignee); err != nil {
 			return nil, err
@@ -636,13 +661,14 @@ func (e *createHandoffError) Error() string { return e.message }
 // the same permission gate a hand-picked assignee passes. IssueService.Create
 // calls it under the catalog and project locks.
 func (h *Handler) createHandoffResolver(r *http.Request, workspaceID, creatorType string, creatorID, requestedByID, workflowID pgtype.UUID, title string) service.CreateHandoffResolver {
+	wsUUID := parseUUID(workspaceID)
 	return func(ctx context.Context, step issueworkflow.Step, project db.Project) (pgtype.Text, pgtype.UUID, error) {
-		humans, err := h.workflowHumans(ctx, h.Queries, step, project, project.WorkspaceID, requestedByID, workflowSubject{Title: title, WorkflowID: workflowID, ProjectID: project.ID})
+		humans, err := h.workflowHumans(ctx, h.Queries, step, project, wsUUID, requestedByID, workflowSubject{Title: title, WorkflowID: workflowID, ProjectID: project.ID})
 		if err != nil {
 			return pgtype.Text{}, pgtype.UUID{}, err
 		}
 		assigneeType, assigneeID, ok := issueworkflow.ResolveHandler(step, project, creatorType, creatorID, humans)
-		if !ok || h.handoffTargetRetired(ctx, h.Queries, project.WorkspaceID, assigneeType, assigneeID) {
+		if !ok || h.handoffTargetRetired(ctx, h.Queries, wsUUID, assigneeType, assigneeID) {
 			return pgtype.Text{}, pgtype.UUID{}, nil
 		}
 		assignee := pgtype.Text{String: assigneeType, Valid: true}
@@ -657,6 +683,35 @@ func (h *Handler) createHandoffResolver(r *http.Request, workspaceID, creatorTyp
 // handler's WIP limit for the step's stage is reached, so the stage queue holds
 // the run until the scheduler releases it (CHE-3611).
 const handoffRunReasonStageQueueFull = "stage_queue_full"
+
+// handoffRunReasonSuppressed records that a handoff started no run because the
+// caller asked for none (--no-start).
+const handoffRunReasonSuppressed = "run_suppressed"
+
+// handoffRunReasonTargetDiffers records that a handoff run started although the
+// caller asked for none: the caller is an agent run working this issue and the
+// step's handler is another agent.
+const handoffRunReasonTargetDiffers = "handoff_target_differs"
+
+// noStartForHandoff is the write's --no-start after the handoff rule, with the
+// reason the handoff records. --no-start says the caller's own work is
+// underway. A run working this issue that hands it to another agent's step is
+// that agent's request, so the flag does not drop the handler's run: nobody
+// else would start it. A move from outside the issue (a person, or a run on
+// another issue moving many issues at once) keeps the flag (CHE-4964).
+func (h *Handler) noStartForHandoff(ctx context.Context, callerRun *db.AgentTaskQueue, prev db.Issue, params db.UpdateIssueParams, handoff *workflowHandoff, requested bool) (suppress bool, reason string) {
+	if !requested || handoff == nil {
+		return requested, ""
+	}
+	if callerRun == nil || (callerRun.Status != "running" && callerRun.Status != "dispatched") {
+		return true, handoffRunReasonSuppressed
+	}
+	target := h.handedToAgent(ctx, prev, params, true)
+	if target == "" || target == uuidToString(callerRun.AgentID) {
+		return true, handoffRunReasonSuppressed
+	}
+	return false, handoffRunReasonTargetDiffers
+}
 
 // deferHandoffRun is the run flag and reason a handoff records once the stage
 // queue is consulted: a run the queue will refuse is not started. It reads the
@@ -781,7 +836,7 @@ func workflowHandoffPayload(issue db.Issue, hand *workflowHandoff, note string, 
 	if hand.allLabsContributed != nil {
 		runReason = reasonCodeAllLabsContributed
 	}
-	if runReason != "" && (runStarted || runReason == handoffRunReasonStageQueueFull || runReason == "review_head_answered" || runReason == "review_provider_diversity_blocked" || runReason == reasonCodeAllLabsContributed) {
+	if runReason != "" && (runStarted || runReason == handoffRunReasonStageQueueFull || runReason == handoffRunReasonSuppressed || runReason == "review_head_answered" || runReason == "review_provider_diversity_blocked" || runReason == reasonCodeAllLabsContributed) {
 		out["run_reason"] = runReason
 	}
 	return out
@@ -882,6 +937,10 @@ func writeIssueWorkflowError(ctx context.Context, w http.ResponseWriter, err err
 			"error": err.Error() + "; review the move again",
 			"code":  "stale_preview",
 		})
+		return true
+	}
+	if errors.Is(err, errRouterHasNoAuthor) {
+		writeErrorCode(w, http.StatusConflict, "router_has_no_author", err.Error())
 		return true
 	}
 	if errors.Is(err, errKeepForStepNeedsAssignee) {

@@ -165,6 +165,8 @@ Both gates fail closed: a value they cannot read counts as a failure. Neither is
 
 The server refuses a reviewer's verdict with `400` and one of three codes: `review_verdict_findings_required` (a changes verdict needs a P0 or P1 finding), `review_finding_category_required` (every finding needs a category) and `review_round_new_blocker` (from round 2 on, a new P0 or P1 needs `@revision`). The refusal names the CLI form in `error` and in `cli_form`: `--finding "P1@<category>:<summary>"`, or `--finding "P1@<category>@revision:<summary>"` for `review_round_new_blocker`. When your CLI is older than `0.10.0-20261125-1520`, `review_round_new_blocker` also says so, and adds `client_version`, `min_client_version` and `client_outdated`; update the multica CLI. A CLI version the server cannot compare (`dev`, no version) is never reported as outdated.
 
+On a `reviewer` step, a PASS verdict is also refused with `409` unless the reviewer's run is independent of every author of the issue. The labs come from the same values reviewer routing uses: the `review_independence` setting, else the built-in lab rule. The codes are `design_author_unknown`, `design_author_lab_unknown` (an author has no lab), `design_verdict_self_review`, `design_reviewer_lab_unknown` and `design_verdict_same_lab`. A refused PASS records no verdict and leaves the issue in its step.
+
 ## Related guides
 
 - [Projects](/projects) — organize the issues that follow a workflow.

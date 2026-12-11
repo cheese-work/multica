@@ -36,6 +36,8 @@ export const QUICK_ACTIONS_PENDING_TIMEOUT_MS = 12_000;
 // queries still use ApiClient's current workspace header, which callers must
 // keep aligned with the resource's workspace and any wsId in the query key.
 
+import type { OpenDecisionScope } from "../types/decision";
+
 export const chatKeys = {
   all: (wsId: string) => ["chat", wsId] as const,
   /** Full sessions list (active + archived); the dropdown splits locally. */
@@ -133,10 +135,36 @@ export function decisionActionOutcomeOptions(wsId: string, issueId: string, acti
   });
 }
 
-export function openDecisionRequestsOptions(wsId: string) {
+export function openDecisionRequestsOptions(wsId: string, scope: OpenDecisionScope = "active") {
   return queryOptions({
-    queryKey: chatKeys.openDecisions(wsId),
-    queryFn: () => api.listOpenDecisionRequests(),
+    queryKey: [...chatKeys.openDecisions(wsId), scope] as const,
+    queryFn: () => api.listOpenDecisionRequests(scope),
+    staleTime: Infinity,
+    enabled: !!wsId,
+  });
+}
+
+export const DELEGATED_DECISIONS_PAGE = 50;
+
+/** Process asks routed to the leader agent, newest first, paged by the last row's (created_at, id). */
+export function delegatedDecisionsOptions(wsId: string) {
+  return infiniteQueryOptions({
+    queryKey: [...chatKeys.openDecisions(wsId), "delegated"] as const,
+    queryFn: ({ pageParam }) => api.listDelegatedDecisions({ before: pageParam ?? undefined, limit: DELEGATED_DECISIONS_PAGE }),
+    initialPageParam: null as { created_at: string; id: string } | null,
+    getNextPageParam: (lastPage) => {
+      const last = lastPage[lastPage.length - 1];
+      return last && lastPage.length >= DELEGATED_DECISIONS_PAGE ? { created_at: last.created_at, id: last.id } : undefined;
+    },
+    staleTime: Infinity,
+    enabled: !!wsId,
+  });
+}
+
+export function openDecisionCountsOptions(wsId: string) {
+  return queryOptions({
+    queryKey: [...chatKeys.openDecisions(wsId), "counts"] as const,
+    queryFn: () => api.getOpenDecisionCounts(),
     staleTime: Infinity,
     enabled: !!wsId,
   });

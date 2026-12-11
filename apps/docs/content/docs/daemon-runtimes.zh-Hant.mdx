@@ -90,7 +90,7 @@ multica daemon autostart disable
 登記的命令是這個 profile 的 `multica daemon start --foreground`，由系統在登入時拉起：Windows 寫入當前使用者的 Run 登入檔項，macOS 寫入 `~/Library/LaunchAgents` 下的 LaunchAgent，Linux 寫入 systemd 使用者單元，沒有 systemd 使用者會話時改用 XDG autostart 條目。使用命名 profile 時加 `--profile <name>`，每個 profile 單獨登記。
 
 - 只有 `enable` 會建立登記。`multica daemon start` 不會自己登記，只在沒有登記時提示一行；已有 Multica 建立的登記時，它會順手更新其中的可執行檔案路徑，升級或挪動 CLI 後不必重新 `enable`。
-- 在 macOS 和 Linux 上，登入會話只帶上 `enable` 時 shell 裡的 `PATH`，shell 匯出的其他變數（API key、`HTTPS_PROXY` 等）都不會帶過去。守護程序配置用 `multica config set` 持久化，其他變數放進使用者級環境。
+- 在 Windows 上，守護程序繼承登入使用者的環境，請將 AI 代理 CLI 所在目錄加到 Windows 使用者 `PATH`，以便登入時自動發現。在 macOS 和 Linux 上，登入會話只帶上 `enable` 時 shell 裡的 `PATH`（Multica 重寫登記項時會同步重新整理），shell 匯出的其他變數（API key、`HTTPS_PROXY` 等）都不會帶過去。守護程序配置用 `multica config set` 持久化，其他變數放進使用者級環境。
 - Linux 的 systemd 使用者單元在登入時啟動。要在開機後不登入也啟動，按 `enable` 輸出的提示執行 `loginctl enable-linger <使用者名稱>`。
 - `multica daemon stop` 只停止當前程序，不刪除登記。
 - 同一位置已有不是 Multica 建立的檔案（例如你自己寫的 systemd 單元）時，`enable` 和 `disable` 都會拒絕修改它。
@@ -215,6 +215,10 @@ cd ~/.multica/cursor-mcp-auth/<agent-id>/user-login/workdir && CURSOR_DATA_DIR=~
 新快取目錄名稱採用倉庫名稱中最多 16 個 ASCII 字元加 12 位雜湊，避免過長的遠端位址拉長 Windows 上的 Git 後設資料路徑。同步或檢出時，既有快取若在清理失效記錄後沒有已註冊的 worktree，且目標目錄不存在，就會遷移至短名稱，保留全部內容，無須重新克隆。仍有 worktree 註冊的快取保留原路徑，確保關聯檢出繼續可用。遷移失敗時，守護程序會記錄警告並繼續使用既有快取，後續操作可重試遷移。
 
 快取在三個條件同時滿足時刪除：已經沒有工作區或專案引用這個倉庫，沒有剩餘 worktree，並且 30 天內沒有執行從它檢出。之後需要時會重新克隆。清理刪掉過期的 AI 代理分支後，守護程序會在沒有執行執行時對快取執行 `git reflog expire --expire=30.days --all` 和 `git gc --prune=30.days`。
+
+當守護程序啟用服務端簽發的 GitHub 權杖（`MULTICA_BROKER_CONFIG` 中 `"token_source": "server"` 且服務端設定 `MULTICA_GITHUB_TOKEN_SOURCE=on`）時，快取的遠端克隆、拉取、遠端清理以及隔離檢出的源站回退操作都必須繫結執行中的任務，並使用單次操作作用域的唯讀權杖（`contents:read`、`metadata:read`）進行認證，在 Git 指令完成後立即吊銷。服務端模式對**公開與私有倉庫皆採故障關閉（fail-closed）策略**：若倉庫缺少 `MULTICA_BROKER_CONFIG` 中 `repo_ids["owner/repo"]` 的正整數對應，或工作區未連線相符的 GitHub App 安裝，操作會在任何匿名 Git 呼叫、credential helper/PAT/本機私鑰回退或快取更新前明確失敗並報錯（例如 `no GitHub repository ID configured for ...` 或 `mint_stage=repo_not_configured`）。現有的有效本機快取會完整保留（僅本機快取／陳舊恢復路徑不存取網路），而無任務上下文的背景同步會略過網路操作。若要補齊缺少的倉庫對應，請在 `MULTICA_BROKER_CONFIG` 指向的 JSON 檔案之 `repo_ids` 中加入 `"owner/repo": <數字倉庫 ID>`，確認工作區在 **設定 → 程式碼** 已連線對應的 GitHub App 安裝，然後重啟守護程序以載入配置。
+
+啟用沙箱的執行亦會在任務啟動時以唯讀、未鎖定（unpinned）狀態監聽 broker socket（`MULTICA_BROKER_SOCKET`），並採用基於任務啟動屬性的權限邊界：一般受限執行在檢出前即可對已配置倉庫執行唯讀 `gh` 指令；intake 執行嚴格將 `gh` 讀取限制在已驗證的固定倉庫與 `repo_ids` 的交集內；提權（elevated）執行在檢出前後一律以 `HTTP 403` 拒絕所有原始讀權杖路由，同時保留受中介的唯讀代理。變更路由（`/pin`、`/push`、`/pr`、`/base-refresh`）在首次歸屬本任務的 `multica repo checkout` 原子固定寫入範圍前皆回傳 `HTTP 403`。
 
 ### 會話、記憶與臨時目錄
 

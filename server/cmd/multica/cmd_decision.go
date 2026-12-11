@@ -249,6 +249,11 @@ func runDecisionRequest(command *cobra.Command, _ []string) error {
 		return fmt.Errorf("request decision: %w", err)
 	}
 	printAskHints(command, decisiontx.LintAsk(ask), result)
+	if routed, _ := result["routed"].(string); routed != "" {
+		// A routed ask has no stored request: print the delegation, and say so on stderr.
+		fmt.Fprintln(command.ErrOrStderr(), "routed: no person was asked; the "+routed+" agent decides and records it on the issue")
+		return cli.PrintJSON(os.Stdout, result)
+	}
 	return printDecisions(command, []map[string]any{result}, false)
 }
 

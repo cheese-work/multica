@@ -151,6 +151,7 @@ func TestRunTaskOnRefusesUnsupportedProvider(t *testing.T) {
 	for name, background := range map[string]string{"normal": "", "background": "dm_title"} {
 		rec := &recordingLauncher{}
 		d, task, capture := launchDaemon(t, sandbox.ModeOn, rec)
+		d.runtimeIndex["rt"] = Runtime{ID: "rt", Provider: "gemini"}
 		task.BackgroundJob = background
 		_, err := d.runTask(context.Background(), task, "gemini", 0, quietLog())
 		if !errors.Is(err, errSandboxProviderUnsupported) {

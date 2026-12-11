@@ -248,6 +248,9 @@ describe("LimitRecoveryDialog", () => {
     renderPrompt({ layered: true });
     const user = await openPrompt();
 
+    await waitFor(() =>
+      expect(queryRecoveryDialog()).toContainElement(document.activeElement as HTMLElement | null),
+    );
     await user.keyboard("{Escape}");
 
     // Exit-animation teardown can clear waitFor's 1000ms default under CI
