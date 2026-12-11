@@ -3,6 +3,8 @@
 package sandbox
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -14,10 +16,11 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"golang.org/x/sys/unix"
 )
 
-// The candidate creates the listener itself. A caller-supplied descriptor is
-// refused before any listener or process is created.
+// The launcher creates the broker itself. A caller-supplied descriptor is
+// refused before any process is created.
 func TestPreviewCandidateWrapRejectsCallerFD(t *testing.T) {
 	ly := newLayout(t)
 	cmd := exec.Command("/bin/true")
@@ -26,7 +29,7 @@ func TestPreviewCandidateWrapRejectsCallerFD(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = bridgeLauncher().WrapPreview(cmd, Spec{WorkDir: ly.work, Home: ly.home, TempDir: ly.tmp, NoDaemonAPI: true}, ly.root, profile)
+	_, err = bridgeLauncher().WrapPreview(cmd, Spec{WorkDir: ly.work, Home: ly.home, TempDir: ly.tmp, NoDaemonAPI: true}, profile)
 	if err == nil || !strings.Contains(err.Error(), "ExtraFiles") {
 		t.Fatalf("expected ExtraFiles refusal, got %v", err)
 	}
@@ -39,28 +42,23 @@ func TestPreviewCandidateRejectsPortOutsideAllocation(t *testing.T) {
 	}
 }
 
-func TestPreviewCandidateRejectsSymlinkParent(t *testing.T) {
+func TestPreviewCandidateControlSocketHasNoPathname(t *testing.T) {
 	ly := newLayout(t)
-	parent, err := os.MkdirTemp("/tmp", "preview-parent-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Remove(parent) })
-	link := filepath.Join(ly.root, "parent-link")
-	if err := os.Symlink(parent, link); err != nil {
-		t.Fatal(err)
-	}
 	profile, err := newPreviewProfile(previewInputs{declared: true, isolated: true, kind: "http", blockStart: 41560, port: 41567})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = bridgeLauncher().WrapPreview(exec.Command("/bin/true"), Spec{WorkDir: ly.work, Home: ly.home, TempDir: ly.tmp, NoDaemonAPI: true}, link, profile)
-	if err == nil || !strings.Contains(err.Error(), "symlinks") {
-		t.Fatalf("expected symlink refusal, got %v", err)
+	run, err := bridgeLauncher().WrapPreview(exec.Command("/bin/true"), Spec{WorkDir: ly.work, Home: ly.home, TempDir: ly.tmp, NoDaemonAPI: true}, profile)
+	if err != nil {
+		t.Fatal(err)
 	}
-	entries, err := os.ReadDir(parent)
-	if err != nil || len(entries) != 0 {
-		t.Fatalf("unexpected allocation: %v, %v", entries, err)
+	defer run.Close()
+	addr, err := unix.Getsockname(int(run.previewControl.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := addr.(*unix.SockaddrUnix); !ok || (got.Name != "" && got.Name != "@") {
+		t.Fatalf("preview control socket has a pathname: %#v", addr)
 	}
 }
 
@@ -98,11 +96,6 @@ func TestPreviewCandidateUsesPrivateNetwork(t *testing.T) {
 	requireSandbox(t, l)
 	ly := newLayout(t)
 	const port = 41567
-	control, err := os.MkdirTemp("/tmp", "preview-test-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Remove(control) })
 	decoy, err := net.Listen("tcp4", "127.0.0.1:41567")
 	if err != nil {
 		t.Fatal(err)
@@ -126,7 +119,7 @@ func TestPreviewCandidateUsesPrivateNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, socket, err := l.WrapPreview(cmd, Spec{WorkDir: ly.work, Home: ly.home, TempDir: ly.tmp, NoDaemonAPI: true}, control, profile)
+	run, err := l.WrapPreview(cmd, Spec{WorkDir: ly.work, Home: ly.home, TempDir: ly.tmp, NoDaemonAPI: true}, profile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +130,7 @@ func TestPreviewCandidateUsesPrivateNetwork(t *testing.T) {
 	}
 	run.Started()
 	defer func() { _ = run.Kill(); _ = cmd.Wait() }()
-	client := http.Client{Transport: &http.Transport{Dial: func(_, _ string) (net.Conn, error) { return net.Dial("unix", socket) }}, Timeout: time.Second}
+	client := http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return run.DialPreview(ctx) }}, Timeout: time.Second}
 	var body []byte
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
 		resp, e := client.Get("http://fixture/ready")
@@ -151,7 +144,7 @@ func TestPreviewCandidateUsesPrivateNetwork(t *testing.T) {
 	if string(body) != "fixture-ready" {
 		t.Fatalf("private app not reached: %q", body)
 	}
-	dialer := websocket.Dialer{NetDial: func(_, _ string) (net.Conn, error) { return net.Dial("unix", socket) }}
+	dialer := websocket.Dialer{NetDialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return run.DialPreview(ctx) }}
 	ws, _, err := dialer.Dial("ws://fixture/ws", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -198,9 +191,6 @@ func TestPreviewCandidateUsesPrivateNetwork(t *testing.T) {
 		t.Fatal("host decoy received a request")
 	}
 	t.Log("readiness and WebSocket echo used the relay; host decoy connections after control: 0")
-	if filepath.Dir(socket) == ly.work {
-		t.Fatal("relay socket in repository-writable directory")
-	}
 	if err := run.Kill(); err != nil {
 		t.Fatal(err)
 	}
@@ -208,9 +198,8 @@ func TestPreviewCandidateUsesPrivateNetwork(t *testing.T) {
 	if err := run.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := net.DialTimeout("unix", socket, time.Second); err == nil {
-		c.Close()
-		t.Fatal("retired relay still reachable")
+	if _, err := run.DialPreview(context.Background()); !errors.Is(err, ErrClosed) {
+		t.Fatalf("DialPreview after close = %v, want ErrClosed", err)
 	}
 	if _, err := client.Get("http://fixture/ready"); err == nil {
 		t.Fatal("readiness succeeded after relay retirement")
@@ -221,19 +210,14 @@ func TestPreviewCandidateRetiresGenerationOnPortReuse(t *testing.T) {
 	l := bridgeLauncher()
 	requireSandbox(t, l)
 	ly := newLayout(t)
-	control, err := os.MkdirTemp("/tmp", "preview-reuse-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Remove(control) })
 	profile, err := newPreviewProfile(previewInputs{declared: true, isolated: true, kind: "http", blockStart: 41560, port: 41567})
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := func() (*Run, *exec.Cmd, string) {
+	start := func() (*Run, *exec.Cmd) {
 		cmd := exec.Command(bridgeMount, "__preview-fixture")
 		cmd.Env = []string{"PATH=/usr/bin:/bin"}
-		run, socket, err := l.WrapPreview(cmd, Spec{WorkDir: ly.work, Home: ly.home, TempDir: ly.tmp, NoDaemonAPI: true}, control, profile)
+		run, err := l.WrapPreview(cmd, Spec{WorkDir: ly.work, Home: ly.home, TempDir: ly.tmp, NoDaemonAPI: true}, profile)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -243,10 +227,10 @@ func TestPreviewCandidateRetiresGenerationOnPortReuse(t *testing.T) {
 			t.Fatal(err)
 		}
 		run.Started()
-		return run, cmd, socket
+		return run, cmd
 	}
-	ready := func(socket string) bool {
-		client := http.Client{Transport: &http.Transport{DisableKeepAlives: true, Dial: func(_, _ string) (net.Conn, error) { return net.Dial("unix", socket) }}, Timeout: time.Second}
+	ready := func(run *Run) bool {
+		client := http.Client{Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return run.DialPreview(ctx) }}, Timeout: time.Second}
 		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
 			resp, err := client.Get("http://fixture/ready")
 			if err == nil {
@@ -260,8 +244,8 @@ func TestPreviewCandidateRetiresGenerationOnPortReuse(t *testing.T) {
 		}
 		return false
 	}
-	first, firstCmd, old := start()
-	if !ready(old) {
+	first, firstCmd := start()
+	if !ready(first) {
 		first.Kill()
 		firstCmd.Wait()
 		first.Close()
@@ -274,17 +258,13 @@ func TestPreviewCandidateRetiresGenerationOnPortReuse(t *testing.T) {
 	if err := first.Close(); err != nil {
 		t.Fatal(err)
 	}
-	second, secondCmd, current := start()
+	second, secondCmd := start()
 	defer func() { _ = second.Kill(); _ = secondCmd.Wait(); _ = second.Close() }()
-	if current == old {
-		t.Fatal("generation reused socket pathname")
-	}
-	if !ready(current) {
+	if !ready(second) {
 		t.Fatal("replacement not ready")
 	}
-	if c, err := net.DialTimeout("unix", old, time.Second); err == nil {
-		c.Close()
-		t.Fatal("stale socket reached replacement")
+	if _, err := first.DialPreview(context.Background()); !errors.Is(err, ErrClosed) {
+		t.Fatalf("stale broker handle = %v, want ErrClosed", err)
 	}
-	t.Log("replacement reached on same numeric port; stale generation socket refused")
+	t.Log("replacement reached on same numeric port; stale broker handle refused")
 }

@@ -3,6 +3,7 @@
 package sandbox
 
 import (
+	"context"
 	"io"
 	"net"
 	"net/http"
@@ -28,11 +29,6 @@ func TestPreviewCandidateViteHMR(t *testing.T) {
 	l := bridgeLauncher()
 	requireSandbox(t, l)
 	ly := newLayout(t)
-	control, err := os.MkdirTemp("/tmp", "preview-vite-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Remove(control) })
 	profile, err := newPreviewProfile(previewInputs{declared: true, isolated: true, kind: "http", blockStart: 41560, port: 41567})
 	if err != nil {
 		t.Fatal(err)
@@ -51,7 +47,7 @@ func TestPreviewCandidateViteHMR(t *testing.T) {
 			t.Logf("Vite process output: %s", b)
 		}
 	})
-	run, socket, err := l.WrapPreview(cmd, Spec{WorkDir: work, Home: ly.home, TempDir: ly.tmp, NoDaemonAPI: true}, control, profile)
+	run, err := l.WrapPreview(cmd, Spec{WorkDir: work, Home: ly.home, TempDir: ly.tmp, NoDaemonAPI: true}, profile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +66,7 @@ func TestPreviewCandidateViteHMR(t *testing.T) {
 			<-done
 		}
 	}()
-	client := http.Client{Transport: &http.Transport{Dial: func(_, _ string) (net.Conn, error) { return net.Dial("unix", socket) }}, Timeout: time.Second}
+	client := http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return run.DialPreview(ctx) }}, Timeout: time.Second}
 	var body []byte
 	var lastErr error
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
@@ -105,7 +101,7 @@ func TestPreviewCandidateViteHMR(t *testing.T) {
 	if len(match) != 2 {
 		t.Fatal("Vite client did not provide an HMR token")
 	}
-	dialer := websocket.Dialer{Subprotocols: []string{"vite-hmr"}, NetDial: func(_, _ string) (net.Conn, error) { return net.Dial("unix", socket) }}
+	dialer := websocket.Dialer{Subprotocols: []string{"vite-hmr"}, NetDialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return run.DialPreview(ctx) }}
 	header := http.Header{"Origin": []string{"http://localhost:41567"}}
 	ws, _, err := dialer.Dial("ws://localhost:41567/?token="+string(match[1]), header)
 	if err != nil {

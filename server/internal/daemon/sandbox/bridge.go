@@ -17,6 +17,7 @@ import (
 	"syscall"
 
 	"github.com/multica-ai/multica/server/pkg/credentialexec"
+	"golang.org/x/sys/unix"
 )
 
 // The run's only network path (CHE-2216 slice A7a). The sandbox netns has
@@ -154,18 +155,21 @@ func BridgeMain(args []string) int {
 		if *previewFD < 3 || *previewPort < 41000 || *previewPort > 48999 {
 			return fail(errors.New("invalid preview listener or port"))
 		}
+		if !validPreviewControl(*previewFD) {
+			return fail(errors.New("invalid preview control socket"))
+		}
 		if err := protectPreviewHelper(); err != nil {
 			return fail(fmt.Errorf("protect preview helper: %w", err))
 		}
-		f := os.NewFile(uintptr(*previewFD), "preview-listener")
-		ln, err := net.FileListener(f)
-		f.Close()
+		flags, err := unix.FcntlInt(uintptr(*previewFD), unix.F_GETFD, 0)
 		if err != nil {
-			return fail(err)
+			return fail(errors.New("cannot protect preview control descriptor"))
 		}
-		lns = append(lns, ln)
+		if _, err := unix.FcntlInt(uintptr(*previewFD), unix.F_SETFD, flags|unix.FD_CLOEXEC); err != nil {
+			return fail(errors.New("cannot protect preview control descriptor"))
+		}
+		go servePreviewBroker(*previewFD, *previewPort)
 		forwards++
-		go servePreview(ln, *previewPort)
 	}
 	for _, f := range []struct{ name, listen, sock string }{
 		{"egress proxy", *listen, *sock}, {"daemon API", *dListen, *dSock}, {"credential gateway", *cListen, *cSock},
@@ -200,37 +204,6 @@ func BridgeMain(args []string) int {
 		return fail(errors.New("no forward requested"))
 	}
 	return runAgent(fs.Args())
-}
-
-func servePreview(ln net.Listener, port int) {
-	for {
-		c, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		go relayPreview(c, port)
-	}
-}
-
-func relayPreview(client net.Conn, port int) {
-	defer client.Close()
-	up, err := net.Dial("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
-	if err != nil {
-		return
-	}
-	defer up.Close()
-	var wg sync.WaitGroup
-	wg.Add(2)
-	copyHalf := func(dst, src net.Conn) {
-		defer wg.Done()
-		_, _ = io.Copy(dst, src)
-		if c, ok := dst.(interface{ CloseWrite() error }); ok {
-			_ = c.CloseWrite()
-		}
-	}
-	go copyHalf(up, client)
-	go copyHalf(client, up)
-	wg.Wait()
 }
 
 func serve(ln net.Listener, sock string) {

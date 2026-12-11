@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,12 +33,17 @@ type Launcher struct {
 // Run is a command prepared by Command. Set up pipes on Cmd, then Start,
 // Cmd.Wait and Close, in that order.
 type Run struct {
-	Cmd        *exec.Cmd
-	scope      *scope
-	pins       []*os.File // validated mount sources, held open until Start returns
-	log        *slog.Logger
-	began      time.Time
-	previewDir string
+	Cmd            *exec.Cmd
+	scope          *scope
+	pins           []*os.File // validated mount sources, held open until Start returns
+	log            *slog.Logger
+	began          time.Time
+	previewControl *os.File
+	previewChild   *os.File
+	previewMu      sync.Mutex
+	previewDialMu  sync.Mutex
+	previewClosed  bool
+	previewActive  map[net.Conn]struct{}
 }
 
 func (l *Launcher) logger() *slog.Logger {
@@ -223,6 +229,13 @@ func (r *Run) Start() error {
 func (r *Run) Started() {
 	closeFiles(r.pins)
 	r.pins = nil
+	r.previewMu.Lock()
+	previewChild := r.previewChild
+	r.previewChild = nil
+	r.previewMu.Unlock()
+	if previewChild != nil {
+		_ = previewChild.Close()
+	}
 	if r.scope != nil {
 		r.scope.releaseFD()
 	}
@@ -243,13 +256,10 @@ func (r *Run) Kill() error {
 func (r *Run) Close() error {
 	closeFiles(r.pins)
 	r.pins = nil
+	r.closePreview()
 	var err error
 	if r.scope != nil {
 		err = r.scope.close()
-	}
-	if r.previewDir != "" {
-		err = errors.Join(err, os.RemoveAll(r.previewDir))
-		r.previewDir = ""
 	}
 	return err
 }
