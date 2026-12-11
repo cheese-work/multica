@@ -4381,14 +4381,14 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
           {issue.requested_by_id && (
             <PropRow label={t(($) => $.detail.prop_requested_by)}>
               <ActorAvatar actorType="member" actorId={issue.requested_by_id} size="sm" enableHoverCard />
-              <TruncatedTooltip content={getActorName("member", issue.requested_by_id)}>
+              <TruncatedTooltip focusable content={getActorName("member", issue.requested_by_id)}>
                 <span className="cursor-pointer truncate">{getActorName("member", issue.requested_by_id)}</span>
               </TruncatedTooltip>
             </PropRow>
           )}
           {createdViaLabel && (
             <PropRow label={t(($) => $.detail.prop_created_via)}>
-              <TruncatedTooltip content={createdViaLabel}>
+              <TruncatedTooltip focusable content={createdViaLabel}>
                 <span className="truncate">{createdViaLabel}</span>
               </TruncatedTooltip>
             </PropRow>

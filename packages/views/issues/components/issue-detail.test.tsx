@@ -7121,3 +7121,64 @@ describe("groupSubIssuesByStage", () => {
     expect(groups.map((g) => g.stage)).toEqual([1, 2]);
   });
 });
+
+describe("IssueDetail sidebar truncation tooltips (CHE-12376)", () => {
+  const FULL = "Create dialog";
+
+  async function renderRow() {
+    mockApiObj.getIssue.mockResolvedValue({ ...mockIssue, created_via: "dialog" });
+    const view = renderIssueDetail();
+    const value = await screen.findByText(FULL);
+    // jsdom has no layout: make the value clip.
+    value.style.overflowX = "hidden";
+    Object.defineProperties(value, {
+      scrollWidth: { configurable: true, value: 240 },
+      clientWidth: { configurable: true, value: 100 },
+      scrollHeight: { configurable: true, value: 20 },
+      clientHeight: { configurable: true, value: 20 },
+    });
+    return { ...view, value };
+  }
+
+  it("shows the full 'Created via' value on hover when clipped", async () => {
+    const { value } = await renderRow();
+    vi.useFakeTimers();
+    try {
+      fireEvent.pointerEnter(value, { pointerType: "mouse" });
+      await act(async () => {
+        vi.advanceTimersByTime(800);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(document.querySelector("[data-slot='tooltip-content']")).toHaveTextContent(FULL);
+  });
+
+  it("makes the clipped 'Created via' value a keyboard tab stop that shows the full text", async () => {
+    const Original = globalThis.ResizeObserver;
+    const callbacks: Array<() => void> = [];
+    globalThis.ResizeObserver = class {
+      constructor(cb: () => void) {
+        callbacks.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    try {
+      const { value } = await renderRow();
+      // A real browser reports the size after layout; replay that report now
+      // that the value clips.
+      await act(async () => {
+        for (const cb of callbacks) cb();
+      });
+      expect(value).toHaveAttribute("tabindex", "0");
+      fireEvent.focus(value);
+      await waitFor(() =>
+        expect(document.querySelector("[data-slot='tooltip-content']")).toHaveTextContent(FULL),
+      );
+    } finally {
+      globalThis.ResizeObserver = Original;
+    }
+  });
+});
