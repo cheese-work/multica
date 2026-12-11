@@ -43,7 +43,9 @@ type Spec struct {
 	// self-check. Without it, an enforcement-on launch needs DaemonSocket.
 	NoDaemonAPI bool
 
-	chdir string // working directory inside WorkDir; Wrap sets it from cmd.Dir
+	chdir       string // working directory inside WorkDir; Wrap sets it from cmd.Dir
+	previewPort int    // set only by the trusted launcher entry point
+	previewFD   int
 }
 
 var (
@@ -113,6 +115,9 @@ func (s Spec) binds(bridgeExe string) []bind {
 	if s.CredentialSocket != "" {
 		bs = append(bs, bind{path: filepath.Dir(s.CredentialSocket), dest: credentialDir, ro: true})
 	}
+	if s.previewPort != 0 && s.EgressSocket == "" && s.DaemonSocket == "" {
+		bs = append(bs, bind{path: bridgeExe, dest: bridgeMount, ro: true})
+	}
 	return bs
 }
 
@@ -131,6 +136,9 @@ func (l *Launcher) Args(spec Spec) ([]string, error) {
 // args builds the argument vector. With pins, mount i names descriptor 3+i
 // (exec.Cmd.ExtraFiles order) instead of a host path.
 func (s Spec) args(pins []*os.File, bridgeExe string) []string {
+	if s.previewPort != 0 && pins != nil {
+		s.previewFD = 3 + len(pins)
+	}
 	args := []string{
 		"--unshare-user", "--unshare-pid", "--unshare-net", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup",
 		"--die-with-parent", "--new-session",

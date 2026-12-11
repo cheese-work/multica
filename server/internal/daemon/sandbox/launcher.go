@@ -32,11 +32,12 @@ type Launcher struct {
 // Run is a command prepared by Command. Set up pipes on Cmd, then Start,
 // Cmd.Wait and Close, in that order.
 type Run struct {
-	Cmd   *exec.Cmd
-	scope *scope
-	pins  []*os.File // validated mount sources, held open until Start returns
-	log   *slog.Logger
-	began time.Time
+	Cmd        *exec.Cmd
+	scope      *scope
+	pins       []*os.File // validated mount sources, held open until Start returns
+	log        *slog.Logger
+	began      time.Time
+	previewDir string
 }
 
 func (l *Launcher) logger() *slog.Logger {
@@ -242,8 +243,13 @@ func (r *Run) Kill() error {
 func (r *Run) Close() error {
 	closeFiles(r.pins)
 	r.pins = nil
-	if r.scope == nil {
-		return nil
+	var err error
+	if r.scope != nil {
+		err = r.scope.close()
 	}
-	return r.scope.close()
+	if r.previewDir != "" {
+		err = errors.Join(err, os.RemoveAll(r.previewDir))
+		r.previewDir = ""
+	}
+	return err
 }

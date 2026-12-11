@@ -1,0 +1,7 @@
+=== RUN   TestPreviewCandidateSocketSubstitution
+    preview_substitution_test.go:78: consumer accepted substituted relay response
+    preview_substitution_test.go:83: substituted socket received consumer request
+--- FAIL: TestPreviewCandidateSocketSubstitution (0.19s)
+FAIL
+FAIL	github.com/multica-ai/multica/server/internal/daemon/sandbox	0.193s
+FAIL
