@@ -3,6 +3,7 @@ package ledgerguard
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"regexp"
 	"sort"
 	"strings"
@@ -34,6 +35,9 @@ func ValidateAck(raw, boundDocID string, registry []RegisteredRow) ([]Supersessi
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&in); err != nil {
 		return nil, refuse(CodeAckInvalid, active, "the ledger ack is not valid JSON of the expected shape: %v", err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, refuse(CodeAckInvalid, active, "the ledger ack has content after the JSON object")
 	}
 	for id, pos := range in.Rows {
 		if pos != "keeps" && !supersedesPos.MatchString(pos) {
@@ -83,8 +87,8 @@ func CheckSupersession(s Supersession, row RegisteredRow, workspaceID, projectID
 	switch {
 	case d == nil || !strings.EqualFold(d.ID, s.DecisionID) || d.WorkspaceID != workspaceID || d.ProjectID != projectID || !named:
 		return refuse(CodeSupersedeUnrelated, rows, "decision %s is not a decision of this project that names %s", s.DecisionID, s.RowID)
-	case d.Status == "pending":
-		return refuse(CodeSupersedePending, rows, "decision %s is still pending, so %s is not superseded", s.DecisionID, s.RowID)
+	case d.Status == "open":
+		return refuse(CodeSupersedePending, rows, "decision %s is still open, so %s is not superseded", s.DecisionID, s.RowID)
 	case d.Status != "answered":
 		return refuse(CodeSupersedeRejected, rows, "decision %s is %s, so %s is not superseded", s.DecisionID, d.Status, s.RowID)
 	case d.Class == "reversible":
