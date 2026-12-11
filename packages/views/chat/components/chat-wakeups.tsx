@@ -13,7 +13,6 @@ import { chatWakeupsOptions } from "@multica/core/chat/queries";
 import { useCancelChatWakeup, useRetryChatWakeup } from "@multica/core/chat/mutations";
 import type { ChatMessage, ChatWakeup } from "@multica/core/types";
 import { useLocale, useT } from "../../i18n";
-import { CHAT_COLUMN, CHAT_GUTTER } from "./chat-column";
 import { WakeupTimingEditor } from "./chat-wakeup-timing-editor";
 
 const EMPTY: ChatWakeup[] = [];
@@ -337,44 +336,42 @@ export function ChatWakeupStrip({ sessionId, wakeups, visibleWakeupIds = [] }: {
   const urgent = isWakeupRunningOut(head, now);
   const label = text.t(($) => $.wakeup.panel_title);
   return (
-    <div data-slot="chat-wakeup-strip" className={cn(CHAT_GUTTER, "mb-1.5")}>
-      <div
-        className={cn(
-          CHAT_COLUMN,
-          "flex min-w-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-caption ring-1",
-          urgent
-            ? "bg-warning/10 text-foreground ring-warning/30"
-            : "bg-surface text-muted-foreground ring-surface-border",
-        )}
-      >
-        <Popover open={open} onOpenChange={setOpen}>
-          <PopoverTrigger
-            aria-label={label}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-sm py-0.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-brand"
-          >
-            <AlarmClock aria-hidden className={cn("size-3.5 shrink-0", !urgent && "text-brand")} />
-            <span className="min-w-0 truncate">
-              {text.t(($) => $.wakeup.strip_waiting, { title: head.title })}
-            </span>
-            <span className="shrink-0">· {text.timing(head, now)}</span>
-            {active.length > 1 && (
-              <span className="shrink-0 rounded-sm bg-muted px-1 text-foreground">+{active.length - 1}</span>
-            )}
-          </PopoverTrigger>
-          <PopoverContent align="start" side="top" sideOffset={8} aria-label={label} className={PANEL_CLASS}>
-            <WakeupPanel wakeups={wakeups} sessionId={sessionId} />
-          </PopoverContent>
-        </Popover>
-        <IconButton
-          variant="ghost"
-          size="icon-xs"
-          className="shrink-0 text-current"
-          label={text.t(($) => $.wakeup.cancel)}
-          onClick={() => cancel(head.id)}
+    <div
+      data-slot="chat-wakeup-strip"
+      className={cn(
+        "inline-flex h-6 max-w-full min-w-0 items-center gap-1 rounded-md pr-0.5 pl-2 text-caption ring-1",
+        urgent
+          ? "bg-warning/10 text-foreground ring-warning/30"
+          : "bg-surface text-muted-foreground ring-surface-border",
+      )}
+    >
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger
+          aria-label={label}
+          className="flex min-w-0 cursor-pointer items-center gap-1 rounded-sm text-left outline-none focus-visible:ring-1 focus-visible:ring-brand"
         >
-          <X aria-hidden />
-        </IconButton>
-      </div>
+          <AlarmClock aria-hidden className={cn("size-3 shrink-0", !urgent && "text-brand")} />
+          <span className="min-w-0 truncate">
+            {text.t(($) => $.wakeup.strip_waiting, { title: head.title })}
+          </span>
+          <span className="shrink-0">· {text.timing(head, now)}</span>
+          {active.length > 1 && (
+            <span className="shrink-0 rounded-sm bg-muted px-1 text-foreground">+{active.length - 1}</span>
+          )}
+        </PopoverTrigger>
+        <PopoverContent align="start" side="top" sideOffset={8} aria-label={label} className={PANEL_CLASS}>
+          <WakeupPanel wakeups={wakeups} sessionId={sessionId} />
+        </PopoverContent>
+      </Popover>
+      <IconButton
+        variant="ghost"
+        size="icon-xs"
+        className="size-5 shrink-0 text-current"
+        label={text.t(($) => $.wakeup.cancel)}
+        onClick={() => cancel(head.id)}
+      >
+        <X aria-hidden />
+      </IconButton>
     </div>
   );
 }
