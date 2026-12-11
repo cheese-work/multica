@@ -808,85 +808,90 @@ UPDATE workspace SET
     -- handler validated; it replaces those keys and leaves every other key.
     -- CHE-10671: commit_author_app sets settings.commit_author_app alone.
     -- CHE-11904: load_smoothing_ceiling_enabled sets settings.load_smoothing_ceiling_enabled alone.
+    -- CHE-12196: liveness_reconciler merges named fields (mode, orphan_minutes) into the saved object.
     settings = (
         SELECT CASE
-            WHEN $5::jsonb IS NOT NULL THEN jsonb_set(ls.v, '{load_smoothing_ceiling_enabled}', $5::jsonb)
+            WHEN $5::jsonb IS NOT NULL THEN jsonb_set(lr.v, '{liveness_reconciler}', (CASE WHEN jsonb_typeof(lr.v -> 'liveness_reconciler') = 'object' THEN lr.v -> 'liveness_reconciler' ELSE '{}'::jsonb END) || $5::jsonb)
+            ELSE lr.v
+        END
+        FROM (SELECT CASE
+            WHEN $6::jsonb IS NOT NULL THEN jsonb_set(ls.v, '{load_smoothing_ceiling_enabled}', $6::jsonb)
             ELSE ls.v
         END
         FROM (SELECT CASE
-            WHEN $6::jsonb IS NOT NULL THEN jsonb_set(q.v, '{commit_author_app}', $6::jsonb)
+            WHEN $7::jsonb IS NOT NULL THEN jsonb_set(q.v, '{commit_author_app}', $7::jsonb)
             ELSE q.v
         END AS v
         FROM (SELECT CASE
-            WHEN $7::jsonb IS NOT NULL THEN w.v || $7::jsonb
+            WHEN $8::jsonb IS NOT NULL THEN w.v || $8::jsonb
             ELSE w.v
         END AS v
         FROM (SELECT CASE
-            WHEN $8::bool THEN h.v - 'harness_profile'
-            WHEN $9::text IS NOT NULL THEN jsonb_set(h.v, '{harness_profile}', to_jsonb($9::text))
+            WHEN $9::bool THEN h.v - 'harness_profile'
+            WHEN $10::text IS NOT NULL THEN jsonb_set(h.v, '{harness_profile}', to_jsonb($10::text))
             ELSE h.v
         END AS v
         FROM (SELECT CASE
-            WHEN $10::jsonb IS NOT NULL THEN jsonb_set(d.v, '{ask_guard_mode}', $10::jsonb)
+            WHEN $11::jsonb IS NOT NULL THEN jsonb_set(d.v, '{ask_guard_mode}', $11::jsonb)
             ELSE d.v
         END AS v
         FROM (SELECT CASE
-            WHEN $11::jsonb IS NOT NULL THEN jsonb_set(x.v, '{run_guard}', $11::jsonb)
+            WHEN $12::jsonb IS NOT NULL THEN jsonb_set(x.v, '{run_guard}', $12::jsonb)
             ELSE x.v
         END AS v
         FROM (SELECT CASE
-            WHEN $12::jsonb IS NOT NULL THEN jsonb_set(y.v, '{run_budget}', $12::jsonb)
+            WHEN $13::jsonb IS NOT NULL THEN jsonb_set(y.v, '{run_budget}', $13::jsonb)
             ELSE y.v
         END AS v
         FROM (SELECT CASE
-            WHEN $13::jsonb IS NOT NULL THEN jsonb_set(l.v, '{wakeup_live_join}', $13::jsonb)
+            WHEN $14::jsonb IS NOT NULL THEN jsonb_set(l.v, '{wakeup_live_join}', $14::jsonb)
             ELSE l.v
         END AS v
         FROM (SELECT CASE
-            WHEN $14::jsonb IS NOT NULL THEN jsonb_set(k.v, '{decision_ask_park}', $14::jsonb)
+            WHEN $15::jsonb IS NOT NULL THEN jsonb_set(k.v, '{decision_ask_park}', $15::jsonb)
             ELSE k.v
         END AS v
         FROM (SELECT CASE
-            WHEN $15::jsonb IS NOT NULL THEN jsonb_set(b.v, '{blocked_run_skip}', $15::jsonb)
+            WHEN $16::jsonb IS NOT NULL THEN jsonb_set(b.v, '{blocked_run_skip}', $16::jsonb)
             ELSE b.v
         END AS v
         FROM (SELECT CASE
-            WHEN $16::jsonb IS NOT NULL THEN jsonb_set(c.v, '{auto_close}', $16::jsonb)
+            WHEN $17::jsonb IS NOT NULL THEN jsonb_set(c.v, '{auto_close}', $17::jsonb)
             ELSE c.v
         END AS v
         FROM (SELECT CASE
-            WHEN $17::jsonb IS NOT NULL THEN jsonb_set(t.v, '{time_wakeup_skip}', $17::jsonb)
+            WHEN $18::jsonb IS NOT NULL THEN jsonb_set(t.v, '{time_wakeup_skip}', $18::jsonb)
             ELSE t.v
         END AS v
         FROM (SELECT CASE
-            WHEN $18::jsonb IS NOT NULL THEN jsonb_set(sw.v, '{step_watchdog}', (CASE WHEN jsonb_typeof(sw.v -> 'step_watchdog') = 'object' THEN sw.v -> 'step_watchdog' ELSE '{}'::jsonb END) || $18::jsonb)
+            WHEN $19::jsonb IS NOT NULL THEN jsonb_set(sw.v, '{step_watchdog}', (CASE WHEN jsonb_typeof(sw.v -> 'step_watchdog') = 'object' THEN sw.v -> 'step_watchdog' ELSE '{}'::jsonb END) || $19::jsonb)
             ELSE sw.v
         END AS v
         FROM (SELECT CASE
-            WHEN $19::jsonb IS NOT NULL THEN jsonb_set(g.v, '{idle_started_guard}', COALESCE(g.v -> 'idle_started_guard', '{}'::jsonb) || $19::jsonb)
+            WHEN $20::jsonb IS NOT NULL THEN jsonb_set(g.v, '{idle_started_guard}', COALESCE(g.v -> 'idle_started_guard', '{}'::jsonb) || $20::jsonb)
             ELSE g.v
         END AS v
         FROM (SELECT CASE
-            WHEN $20::jsonb IS NOT NULL THEN jsonb_set(m.v, '{github_review_authors}', $20::jsonb)
+            WHEN $21::jsonb IS NOT NULL THEN jsonb_set(m.v, '{github_review_authors}', $21::jsonb)
             ELSE m.v
         END AS v
         FROM (SELECT CASE
-            WHEN $21::jsonb IS NOT NULL THEN jsonb_set(a.v, '{github_review_members}', $21::jsonb)
+            WHEN $22::jsonb IS NOT NULL THEN jsonb_set(a.v, '{github_review_members}', $22::jsonb)
             ELSE a.v
         END AS v FROM (SELECT CASE
-            WHEN $22::bool THEN base.v - 'auto_compact'
-            WHEN $23::jsonb IS NOT NULL THEN jsonb_set(base.v, '{auto_compact}', COALESCE(base.v -> 'auto_compact', '{}'::jsonb) || $23::jsonb)
+            WHEN $23::bool THEN base.v - 'auto_compact'
+            WHEN $24::jsonb IS NOT NULL THEN jsonb_set(base.v, '{auto_compact}', COALESCE(base.v -> 'auto_compact', '{}'::jsonb) || $24::jsonb)
             ELSE base.v
         END AS v
         FROM (SELECT CASE
-            WHEN $24::bool THEN COALESCE($25::jsonb, settings) - 'compact_prompt'
-            WHEN $26::text IS NOT NULL THEN jsonb_set(COALESCE($25::jsonb, settings), '{compact_prompt}', to_jsonb($26::text))
-            ELSE COALESCE($25::jsonb, settings)
-        END AS v) AS base OFFSET 0) AS a) AS m) AS g OFFSET 0) AS sw OFFSET 0) AS t) AS c) AS b OFFSET 0) AS k) AS l) AS y) AS x OFFSET 0) AS d) AS h) AS w) AS q) AS ls
+            WHEN $25::bool THEN COALESCE($26::jsonb, settings) - 'compact_prompt'
+            WHEN $27::text IS NOT NULL THEN jsonb_set(COALESCE($26::jsonb, settings), '{compact_prompt}', to_jsonb($27::text))
+            ELSE COALESCE($26::jsonb, settings)
+        END AS v) AS base OFFSET 0) AS a) AS m) AS g OFFSET 0) AS sw OFFSET 0) AS t) AS c) AS b OFFSET 0) AS k) AS l) AS y) AS x OFFSET 0) AS d) AS h) AS w) AS q) AS ls) AS lr
     ),
-    repos = COALESCE($27, repos),
-    issue_prefix = COALESCE($28, issue_prefix),
-    avatar_url = COALESCE($29, avatar_url),
+    repos = COALESCE($28, repos),
+    issue_prefix = COALESCE($29, issue_prefix),
+    avatar_url = COALESCE($30, avatar_url),
     updated_at = now()
 WHERE id = $1
 RETURNING id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, attribution_fail_closed, export_redaction_mode, export_manifest_retention_days, decision_passkey_gate, policy_revision, scheduling_paused_at, scheduling_paused_by, deletion_pending_at
@@ -897,6 +902,7 @@ type UpdateWorkspaceParams struct {
 	Name                        pgtype.Text `json:"name"`
 	Description                 pgtype.Text `json:"description"`
 	Context                     pgtype.Text `json:"context"`
+	LivenessReconciler          []byte      `json:"liveness_reconciler"`
 	LoadSmoothingCeilingEnabled []byte      `json:"load_smoothing_ceiling_enabled"`
 	CommitAuthorApp             []byte      `json:"commit_author_app"`
 	MergeQueue                  []byte      `json:"merge_queue"`
@@ -930,6 +936,7 @@ func (q *Queries) UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams
 		arg.Name,
 		arg.Description,
 		arg.Context,
+		arg.LivenessReconciler,
 		arg.LoadSmoothingCeilingEnabled,
 		arg.CommitAuthorApp,
 		arg.MergeQueue,
