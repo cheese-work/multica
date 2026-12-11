@@ -16,10 +16,10 @@ var producers = map[string]func() *Refusal{
 		return r
 	},
 	CodeSupersedePending: func() *Refusal {
-		return CheckSupersession(Supersession{"D-X-1", dec1}, reg("D-X-1", "s"), "w", "p", &Decision{ID: dec1, WorkspaceID: "w", ProjectID: "p", Status: "pending", Supersedes: []string{"D-X-1"}})
+		return CheckSupersession(Supersession{"D-X-1", dec1}, reg("D-X-1", "s"), "w", "p", &Decision{ID: dec1, WorkspaceID: "w", ProjectID: "p", Status: "open", Supersedes: []string{"D-X-1"}})
 	},
 	CodeSupersedeRejected: func() *Refusal {
-		return CheckSupersession(Supersession{"D-X-1", dec1}, reg("D-X-1", "s"), "w", "p", &Decision{ID: dec1, WorkspaceID: "w", ProjectID: "p", Status: "declined", Supersedes: []string{"D-X-1"}})
+		return CheckSupersession(Supersession{"D-X-1", dec1}, reg("D-X-1", "s"), "w", "p", &Decision{ID: dec1, WorkspaceID: "w", ProjectID: "p", Status: "disclaimed", Supersedes: []string{"D-X-1"}})
 	},
 	CodeSupersedeUnrelated: func() *Refusal {
 		return CheckSupersession(Supersession{"D-X-1", dec1}, reg("D-X-1", "s"), "w", "p", nil)
