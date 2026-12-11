@@ -34,6 +34,7 @@ vi.mock("../actions", () => ({
   IssueActionsContextMenu: ({ children }: { children: ReactNode }) => children,
 }));
 vi.mock("./issue-agent-activity-indicator", () => ({ IssueAgentActivityIndicator: () => null }));
+vi.mock("./github-rate-limit-indicator", () => ({ GitHubRateLimitIndicator: () => null }));
 vi.mock("./custom-status-chip", () => ({ CustomStatusChip: () => null }));
 
 const navigation: NavigationAdapter = {
