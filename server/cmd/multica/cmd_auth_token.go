@@ -100,6 +100,11 @@ func formatTimePtr(s *string, empty string) string {
 	return *s
 }
 
+var writeAuthTokenFile = func(f *os.File, content string) error {
+	_, err := f.WriteString(content)
+	return err
+}
+
 func runAuthTokenCreate(cmd *cobra.Command, _ []string) error {
 	if err := requireHumanLocalCommand("auth token create"); err != nil {
 		return err
@@ -156,14 +161,15 @@ func runAuthTokenCreate(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
-	if _, werr := f.WriteString(created.Token + "\n"); werr != nil {
+	if werr := writeAuthTokenFile(f, created.Token+"\n"); werr != nil {
 		// The token exists on the server but could not be saved, so nobody can
 		// ever use it. Revoke it rather than leave an orphan.
 		revokeCtx, revokeCancel := cli.APIContext(cmd.Context())
 		defer revokeCancel()
 		rerr := client.DeleteJSON(revokeCtx, "/api/tokens/"+url.PathEscape(created.ID))
 		if rerr != nil {
-			return fmt.Errorf("could not write the token to %s (%w) and could not revoke token %s (%w): revoke it with 'multica auth token revoke %s'", outPath, werr, created.ID, rerr, created.ID)
+			msg := fmt.Sprintf("could not write the token to %s (%s) and could not revoke token %s (%s): revoke it with 'multica auth token revoke %s'", outPath, werr.Error(), created.ID, cli.FormatError(rerr, false), created.ID)
+			return cli.WithUserMessage(msg, errors.Join(werr, rerr))
 		}
 		return fmt.Errorf("could not write the token to %s: %w (the new token was revoked)", outPath, werr)
 	}

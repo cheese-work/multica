@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -44,10 +45,11 @@ func resetAuthTokenFlags() {
 // create with the given status.
 type tokenServer struct {
 	*httptest.Server
-	mu         sync.Mutex
-	requests   []string
-	lastCreate map[string]any
-	lastAuth   string
+	mu           sync.Mutex
+	requests     []string
+	lastCreate   map[string]any
+	lastAuth     string
+	deleteStatus int
 }
 
 func newTokenServer(t *testing.T, createStatus int, createBody string) *tokenServer {
@@ -71,7 +73,16 @@ func newTokenServer(t *testing.T, createStatus int, createBody string) *tokenSer
 		case r.Method == http.MethodGet && r.URL.Path == "/api/tokens":
 			fmt.Fprint(w, `[{"id":"11111111-1111-1111-1111-111111111111","name":"ci-read","token_prefix":"mul_fixture0","expires_at":"2027-03-01T00:00:00Z","last_used_at":null,"created_at":"2026-12-01T00:00:00Z","scopes":["issues:read"]},{"id":"22222222-2222-2222-2222-222222222222","name":"cli-login","token_prefix":"mul_login000","expires_at":null,"last_used_at":"2026-12-02T03:04:05Z","created_at":"2026-11-01T00:00:00Z","scopes":[]}]`)
 		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/tokens/"):
-			w.WriteHeader(http.StatusNoContent)
+			ts.mu.Lock()
+			delStatus := ts.deleteStatus
+			ts.mu.Unlock()
+			if delStatus == 0 {
+				delStatus = http.StatusNoContent
+			}
+			w.WriteHeader(delStatus)
+			if delStatus >= 400 {
+				fmt.Fprint(w, `{"error":"revoke failed"}`)
+			}
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -358,5 +369,62 @@ func TestAuthTokenProfileFlagSelectsStoredCredential(t *testing.T) {
 	defer srv.mu.Unlock()
 	if srv.lastAuth != "Bearer mul_profilefixture_for_tests" {
 		t.Fatalf("--profile credential not used; Authorization = %q", srv.lastAuth)
+	}
+}
+
+func TestAuthTokenCreateWriteFailureRollsBack(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		deleteStatus int
+		wantErrText  string
+	}{
+		{
+			name:         "revoke succeeds",
+			deleteStatus: http.StatusNoContent,
+			wantErrText:  "the new token was revoked",
+		},
+		{
+			name:         "revoke fails",
+			deleteStatus: http.StatusInternalServerError,
+			wantErrText:  "could not revoke token 11111111-1111-1111-1111-111111111111",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newTokenServer(t, http.StatusCreated, createdBody(testRawToken))
+			srv.deleteStatus = tc.deleteStatus
+
+			origWrite := writeAuthTokenFile
+			t.Cleanup(func() { writeAuthTokenFile = origWrite })
+			writeAuthTokenFile = func(f *os.File, _ string) error {
+				_, _ = f.WriteString("mul_partial")
+				return errors.New("simulated disk full")
+			}
+
+			outPath := filepath.Join(t.TempDir(), "rollback.token")
+			stdout, stderr, err := runAuthToken(t, srv.URL, "create",
+				"--name", "ci-read", "--scope", "issues:read", "--expires-in-days", "90", "--out", outPath)
+			if err == nil {
+				t.Fatalf("expected write failure error\nstdout: %s", stdout)
+			}
+			if strings.Contains(stdout, testRawToken) || strings.Contains(stderr, testRawToken) {
+				t.Fatalf("raw token leaked on rollback\nstdout: %q\nstderr: %q", stdout, stderr)
+			}
+			for _, want := range []string{"simulated disk full", tc.wantErrText} {
+				if !strings.Contains(stderr, want) {
+					t.Errorf("stderr missing %q, got: %q", want, stderr)
+				}
+			}
+			if _, statErr := os.Stat(outPath); !os.IsNotExist(statErr) {
+				t.Errorf("partial token file must be removed after write failure (stat err = %v)", statErr)
+			}
+
+			srv.mu.Lock()
+			reqs := append([]string(nil), srv.requests...)
+			srv.mu.Unlock()
+			const wantDelete = "DELETE /api/tokens/11111111-1111-1111-1111-111111111111"
+			if len(reqs) != 2 || reqs[0] != "POST /api/tokens" || reqs[1] != wantDelete {
+				t.Fatalf("requests = %v, want [POST /api/tokens %s]", reqs, wantDelete)
+			}
+		})
 	}
 }
