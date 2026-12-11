@@ -614,6 +614,11 @@ export function ChatMessageList({
     if (Math.abs(top - target.top) > 2) {
       if (Date.now() >= restoreUntil.current) return;
       scroller.scrollTop += top - target.top;
+      // The browser clamps a write past the scroll extent, which is still
+      // growing while rows measure: stay unlanded until a later measurement
+      // or scroll event finds the row on its saved offset.
+      const after = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      if (Math.abs(after - target.top) > 2) return;
     }
     restoreTarget.current = null;
     setRestoreSettled(true);

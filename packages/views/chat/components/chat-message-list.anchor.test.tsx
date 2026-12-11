@@ -282,6 +282,36 @@ describe("ChatMessageList restore landing (CHE-12454)", () => {
     expect(savedAnchor("s1")).toEqual({ itemId: "m3", offsetInItemPx: 20, atLiveEnd: false });
   });
 
+  it("keeps the restore target while the browser clamps the correction, then lands once the extent grows", () => {
+    saveAnchor("s1", { itemId: "m3", offsetInItemPx: 20, atLiveEnd: false });
+    const view = mount("s1", messagesFor("s1"));
+    const root = view.container.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
+    const row = view.container.querySelector<HTMLElement>('[data-message-id="m3"]')!;
+    let scrollTop = 500;
+    let maxScroll = 600; // rows below are still unmeasured: the extent is short
+    Object.defineProperty(root, "scrollTop", {
+      configurable: true,
+      get: () => scrollTop,
+      set: (v) => (scrollTop = Math.min(v, maxScroll)),
+    });
+    root.getBoundingClientRect = () => ({ top: 100, bottom: 700 }) as DOMRect;
+    row.getBoundingClientRect = () => ({ top: 230 - (scrollTop - 500), bottom: 900 }) as DOMRect;
+
+    land(root);
+    expect(scrollTop).toBe(600); // clamped: the row is 30px below the viewport top, not at -20
+
+    // Not landed: ranges are still not the reader's position.
+    writes = 0;
+    act(() => virtuosoProps.rangeChanged?.({ startIndex: CHAT_FIRST_ITEM_INDEX_BASE + 0, endIndex: CHAT_FIRST_ITEM_INDEX_BASE + 1 }));
+    expect(writes).toBe(0);
+
+    maxScroll = 1000; // later measurement grew the extent
+    land(root);
+    expect(scrollTop).toBe(650);
+    act(() => virtuosoProps.rangeChanged?.({ startIndex: CHAT_FIRST_ITEM_INDEX_BASE + 2, endIndex: CHAT_FIRST_ITEM_INDEX_BASE + 3 }));
+    expect(savedAnchor("s1")).toEqual({ itemId: "m3", offsetInItemPx: 20, atLiveEnd: false });
+  });
+
   it("restores when the messages arrive after the first render", () => {
     saveAnchor("s1", { itemId: "m3", offsetInItemPx: 20, atLiveEnd: false });
     const view = mount("s1", []);
