@@ -283,7 +283,9 @@ func TestPRCloseRefusals(t *testing.T) {
 	cases := map[string]int{
 		"other issue draft":           add("agent/e5/che-2-ccc333", 42, nil),
 		"other issue, number prefix":  add("agent/e5/che-10-ccc333", 42, nil),
-		"other agent same issue":      add("agent/e6/che-1-ccc333", 42, nil),
+		"other agent, other issue":    add("agent/e6/che-2-ccc333", 42, nil),
+		"other agent, empty agent":    add("agent//che-1-ccc333", 42, nil),
+		"non-agent branch same key":   add("feature/che-1-ccc333", 42, nil),
 		"same issue ready PR":         add("agent/e5/che-1-aaa111", 42, func(p *fakePR) { p.Draft = false }),
 		"foreign repo same branch":    add("agent/e5/che-1-aaa111", 99, nil),
 		"same issue merged":           add("agent/e5/che-1-aaa111", 42, func(p *fakePR) { p.Merged, p.Closed = true, true }),
@@ -306,15 +308,84 @@ func TestPRCloseRefusals(t *testing.T) {
 	if w := f.writeCalls(); len(w) != 0 {
 		t.Fatalf("GitHub was written: %v", w)
 	}
-	// Only close reaches sibling drafts; the other operations stay on the run's own PR.
-	sib := add("agent/e5/che-1-aaa111", 42, nil)
-	for _, op := range []string{
-		fmt.Sprintf(`{"op":"edit","number":%d,"title":"x"}`, sib),
-		fmt.Sprintf(`{"op":"ready","number":%d}`, sib),
-		fmt.Sprintf(`{"op":"comment","number":%d,"body":"x"}`, sib),
-	} {
-		if code, out := r.pr(t, op); code != 403 {
-			t.Fatalf("%s: status %d (%s), want 403", op, code, out)
+	// Edit, ready and comment follow the same same-issue scope as close.
+	other := add("agent/e5/che-2-aaa111", 42, nil)
+	foreign := add("feature/x", 42, nil)
+	for _, n := range []int{other, foreign} {
+		for _, op := range []string{
+			fmt.Sprintf(`{"op":"edit","number":%d,"title":"x"}`, n),
+			fmt.Sprintf(`{"op":"ready","number":%d}`, n),
+			fmt.Sprintf(`{"op":"comment","number":%d,"body":"x"}`, n),
+		} {
+			if code, out := r.pr(t, op); code != 403 {
+				t.Fatalf("%s: status %d (%s), want 403", op, code, out)
+			}
+		}
+	}
+	// merge and approval are not broker operations at all.
+	for _, op := range []string{`{"op":"merge","number":1}`, `{"op":"approve","number":1}`} {
+		if code, out := r.pr(t, op); code != 400 {
+			t.Fatalf("%s: status %d (%s), want 400", op, code, out)
+		}
+	}
+	if w := f.writeCalls(); len(w) != 0 {
+		t.Fatalf("GitHub was written: %v", w)
+	}
+}
+
+// A follow-up run starts on a new task-branch suffix, and possibly under another
+// agent. Every operation but merge reaches the open PRs of the same issue.
+func TestPRSameIssueAcrossRuns(t *testing.T) {
+	t.Parallel()
+	for _, head := range []string{"agent/e5/che-1-aaa111", "agent/e6/che-1-ccc333"} {
+		t.Run(head, func(t *testing.T) {
+			r, f := closeRig(t)
+			p := f.addPR(head, 42)
+			p.Draft = true
+			n := p.Number
+			for _, op := range []string{
+				fmt.Sprintf(`{"op":"edit","number":%d,"body":"new body"}`, n),
+				fmt.Sprintf(`{"op":"comment","number":%d,"body":"hi"}`, n),
+				fmt.Sprintf(`{"op":"ready","number":%d}`, n),
+				fmt.Sprintf(`{"op":"close","number":%d}`, n),
+			} {
+				if code, out := r.pr(t, op); code != 200 {
+					t.Fatalf("%s: status %d: %s", op, code, out)
+				}
+			}
+			if !p.Closed {
+				t.Fatal("PR not closed")
+			}
+			for _, c := range f.writeCalls() {
+				if strings.Contains(c, "merge") {
+					t.Fatalf("called %s", c)
+				}
+			}
+		})
+	}
+}
+
+// Edit and comment on a same-issue PR need it open and unmerged; ready needs an
+// open, unmerged draft like close.
+func TestPRSameIssueStateGuards(t *testing.T) {
+	t.Parallel()
+	r, f := closeRig(t)
+	add := func(mut func(*fakePR)) int {
+		p := f.addPR("agent/e5/che-1-aaa111", 42)
+		mut(p)
+		return p.Number
+	}
+	merged := add(func(p *fakePR) { p.Draft, p.Merged, p.Closed = true, true, true })
+	closed := add(func(p *fakePR) { p.Draft, p.Closed = true, true })
+	for _, n := range []int{merged, closed} {
+		for _, op := range []string{
+			fmt.Sprintf(`{"op":"edit","number":%d,"title":"x"}`, n),
+			fmt.Sprintf(`{"op":"ready","number":%d}`, n),
+			fmt.Sprintf(`{"op":"comment","number":%d,"body":"x"}`, n),
+		} {
+			if code, out := r.pr(t, op); code != 403 {
+				t.Fatalf("%s: status %d (%s), want 403", op, code, out)
+			}
 		}
 	}
 	if w := f.writeCalls(); len(w) != 0 {
