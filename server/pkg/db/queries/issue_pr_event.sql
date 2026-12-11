@@ -115,12 +115,21 @@ SELECT e.id, e.workspace_id, e.issue_id, e.kind, e.head_sha, e.base_sha, e.obser
 FROM issue_pr_event e
 JOIN github_pull_request pr ON pr.id = e.pull_request_id
 WHERE e.kind NOT IN ('draft', 'ready', 'merged')
+  -- The predicate of idx_issue_pr_event_next_turn_pending, stated outright so
+  -- the planner matches the partial index (CHE-12441).
+  AND e.status IN ('accepted', 'next_turn', 'notified')
   AND NOT (e.kind IN ('conflict', 'head_changed', 'checks_failed') AND pr.state IN ('merged', 'closed'))
   AND (e.status = 'next_turn'
        -- A member was told once (notified); an agent or squad holding the issue
-       -- takes the event now (CHE-5901).
+       -- takes the event now (CHE-5901). The issue is probed by primary key per
+       -- notified event: an IN list here hashed every agent-held issue on each
+       -- tick, a full read of the wide issue heap (CHE-12441). OFFSET 0 keeps the
+       -- planner from turning the probe back into that hashed read.
        OR (e.status = 'notified'
-           AND e.issue_id IN (SELECT i.id FROM issue i WHERE i.assignee_type IN ('agent', 'squad')))
+           AND EXISTS (
+               SELECT 1 FROM issue i
+               WHERE i.id = e.issue_id AND i.assignee_type IN ('agent', 'squad')
+               OFFSET 0))
        -- t.issue_id IS NOT NULL keeps NOT IN equal to NOT EXISTS (chat tasks have no issue).
        OR (e.status = 'accepted'
            AND e.issue_id NOT IN (
@@ -247,6 +256,10 @@ FROM (
         LIMIT 1
     ) receipt ON true
     WHERE ce.status IN ('accepted', 'next_turn', 'notified')
+      -- Only the fallback bridge writes pr.event receipts, and it never selects
+      -- these kinds (CHE-4972); the filter lets idx_issue_pr_event_next_turn_pending
+      -- serve this arm (CHE-12441).
+      AND ce.kind NOT IN ('draft', 'ready', 'merged')
       AND (sqlc.narg('workspace_ids')::uuid[] IS NULL OR ce.workspace_id = ANY(sqlc.narg('workspace_ids')::uuid[]))
     UNION
     -- The legacy checks-failed rule's receipt for the same head.
@@ -302,7 +315,30 @@ FROM (
       AND (sqlc.narg('workspace_ids')::uuid[] IS NULL OR ce.workspace_id = ANY(sqlc.narg('workspace_ids')::uuid[]))
 ) carried
 WHERE e.id = carried.id
-  AND e.status IN ('accepted', 'next_turn', 'notified');
+  AND e.status IN ('accepted', 'next_turn', 'notified')
+  -- Every arm above yields only these kinds; stated here so the target rows are
+  -- read through idx_issue_pr_event_next_turn_pending, not the whole history.
+  AND e.kind NOT IN ('draft', 'ready', 'merged');
+
+-- name: RetireClosedPRActionEvents :execrows
+-- An action-required event of a merged or closed PR that missed the lifecycle
+-- stop (SupersedeOpenPREventsForPR: stored after it, or before it existed) is
+-- never selected by ListNextTurnPREvents, so it would wait forever and be read
+-- on every tick (CHE-12441). It is retired as the stop would have done; a
+-- reopen raises its own events. An event being delivered has status
+-- delivering and is left to finish. Events of a closed issue are not touched:
+-- a reopened issue still takes them.
+UPDATE issue_pr_event e
+SET status = 'superseded'
+FROM github_pull_request pr
+WHERE pr.id = e.pull_request_id
+  AND pr.state IN ('merged', 'closed')
+  AND e.status IN ('accepted', 'next_turn', 'notified')
+  AND e.kind IN ('conflict', 'head_changed', 'checks_failed')
+  -- Implied by the kind list; stated so the rows are read through
+  -- idx_issue_pr_event_next_turn_pending.
+  AND e.kind NOT IN ('draft', 'ready', 'merged')
+  AND (sqlc.narg('workspace_ids')::uuid[] IS NULL OR e.workspace_id = ANY(sqlc.narg('workspace_ids')::uuid[]));
 
 -- name: LatestPRConflictBase :one
 -- The base commit of the newest conflict the snapshot pipeline captured for a
