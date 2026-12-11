@@ -195,11 +195,14 @@ func TestChatRuntimeOverride_SweeperUnblocksSwitch(t *testing.T) {
 	patchChatRuntime(t, sessionID, map[string]any{"runtime_id": nil}).Want(http.StatusOK)
 }
 
-// RT-12133-11: a send on a switched session holds the session enqueue lock and
-// then takes FOR KEY SHARE on the override runtime, while a delete of that
-// runtime takes it FOR UPDATE. The delete must not take a session lock inside
-// its transaction: both finish with no 40P01, the override ends NULL and the
-// next send goes to the agent's runtime. Modeled on
+// RT-12133-11: reverse lock order. The send holds the session enqueue lock and
+// has NOT yet asked for the runtime; the runtime delete starts now, takes
+// agent_runtime FOR UPDATE and commits. Only then does the send request FOR KEY
+// SHARE on that runtime. If the delete cleared the override inside its
+// transaction it would block on the session row the send holds, keep the
+// runtime lock, and the send's KEY SHARE would close the cycle (40P01). With the
+// cleanup after commit, the runtime row is gone before the send asks, the send
+// proceeds, and the cleanup runs once the send commits. Modeled on
 // TestDirectChatSendDoesNotDeadlockWithClaimDeliveryGate.
 func TestChatRuntimeOverride_SendAndRuntimeDeleteDoNotDeadlock(t *testing.T) {
 	requireDB(t)
@@ -213,15 +216,8 @@ func TestChatRuntimeOverride_SendAndRuntimeDeleteDoNotDeadlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sendTx.Rollback(context.Background())
-	var sendPID int
-	if err := sendTx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&sendPID); err != nil {
-		t.Fatal(err)
-	}
-	// The send's order: session enqueue lock, then KEY SHARE on the runtime.
+	// Step 1: the send takes only the session enqueue lock.
 	if _, err := db.New(sendTx).LockChatSessionForEnqueue(ctx, parseUUID(sessionID)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := sendTx.Exec(ctx, `SELECT 1 FROM agent_runtime WHERE id = $1 FOR KEY SHARE`, rt); err != nil {
 		t.Fatal(err)
 	}
 
@@ -234,10 +230,35 @@ func TestChatRuntimeOverride_SendAndRuntimeDeleteDoNotDeadlock(t *testing.T) {
 		h.DeleteAgentRuntime(w, req)
 		deleteDone <- w.Code
 	}()
-	if waitForWaiterBlockedBy(t, sendPID, 5*time.Second) == false {
-		t.Fatal("runtime delete never queued behind the send's runtime lock")
+	// Step 2: the delete takes the runtime lock and must commit while the send
+	// still holds the session lock. A delete that cleans up inside its
+	// transaction stays blocked here with the runtime locked.
+	gone := false
+	for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		var n int
+		if err := testPool.QueryRow(ctx, `SELECT count(*) FROM agent_runtime WHERE id = $1`, rt).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 {
+			gone = true
+			break
+		}
 	}
-	// The send now finishes its own work and commits; the delete must follow.
+	if !gone {
+		t.Fatal("runtime delete did not commit while the send held the session lock: it is waiting on the session inside its transaction (reverse lock order)")
+	}
+	select {
+	case code := <-deleteDone:
+		t.Fatalf("delete returned %d before the send released the session: cleanup must wait for the session lock after commit", code)
+	default:
+	}
+	// Step 3: the send now requests KEY SHARE on the runtime. No deadlock.
+	if _, err := sendTx.Exec(ctx, `SELECT 1 FROM agent_runtime WHERE id = $1 FOR KEY SHARE`, rt); err != nil {
+		if isDeadlock(err) {
+			t.Fatalf("send hit a deadlock: %v", err)
+		}
+		t.Fatal(err)
+	}
 	if err := sendTx.Commit(ctx); err != nil {
 		if isDeadlock(err) {
 			t.Fatalf("send hit a deadlock: %v", err)
