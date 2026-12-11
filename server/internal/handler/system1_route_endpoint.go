@@ -272,15 +272,24 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 				outcome.Refused = "invocation_not_allowed"
 			}
 		}
+		// The previous owner's still-queued runs go with the reassignment, whether
+		// or not the new owner gets a run (CHE-12369).
+		if assigneeChanged {
+			if cancelAfter, err = th.TaskService.CancelQueuedPriorAssigneeRunsInTx(writeCtx, q, updated, prev.AssigneeType.String, prev.AssigneeID); err != nil {
+				return err
+			}
+		}
 		if willRun && !suppress && (handoff == nil || !handoff.suppressRun) {
 			var notConfirmed *service.StopNotConfirmedError
 			if err := service.StopGate(writeCtx, q, updated.ID); errors.As(err, &notConfirmed) {
 				return err
 			}
 			if !runTrigger.WorkflowHandoff {
-				if cancelAfter, err = th.TaskService.CancelStaleStepRunsInTx(writeCtx, q, updated, runTrigger.AgentID); err != nil {
+				staleAfter, err := th.TaskService.CancelStaleStepRunsInTx(writeCtx, q, updated, runTrigger.AgentID)
+				if err != nil {
 					return err
 				}
+				cancelAfter = chainAfterCommit(cancelAfter, staleAfter)
 			}
 			if runTrigger.AssigneeType == "agent" && !th.canInvokeAssignedAgent(writeCtx, r, updated, actorType, actorID) {
 				err = errAgentNotInvocable
