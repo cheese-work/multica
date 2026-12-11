@@ -419,3 +419,41 @@ func TestAskGuardCommentAskFixMatchesActionRequestsGate(t *testing.T) {
 		}
 	})
 }
+
+// CHE-9902: agent verdicts, agent handoffs and status comments cite files and
+// commands for an agent. They post without --notify-only.
+func TestAskGuardCommentAllowsAgentVerdictHandoffAndStatus(t *testing.T) {
+	setAskGuardMode(t, "block")
+	f := newAskGuardCommentFixture(t)
+	agent := "[@A](mention://agent/" + f.agentID + ")"
+	cases := map[string]map[string]any{
+		"verdict":             {"content": "Verdict FAIL\nReviewer: x99-terra\n\nserver/internal/handler/ask_guard_comment_test.go lacks the edit case. Please run `go test ./internal/handler/...`."},
+		"handoff":             {"content": agent + " Run `go test ./internal/handler/...` on X99. Human action: none."},
+		"handoff no-ask":      {"content": "Next: run `bash scripts/sweep.sh` and download the report.", "no_ask": true},
+		"status third person": {"content": "Status: Cheese approved the scope. Human action: none."},
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) { f.post(t, body).Want(http.StatusCreated) })
+	}
+	if n := f.events(t, "block"); n != 0 {
+		t.Errorf("allowed comments wrote %d block events", n)
+	}
+}
+
+// CHE-9902: a comment that asks Cheese to run a command is still refused even
+// with an agent mention or --no-ask, and the refused text stays on the block
+// event so it can be re-posted with --notify-only.
+func TestAskGuardCommentPersonAskStillRefusedAndKept(t *testing.T) {
+	setAskGuardMode(t, "block")
+	f := newAskGuardCommentFixture(t)
+	agent := "[@A](mention://agent/" + f.agentID + ")"
+	text := "Cheese, run `bash scripts/setup.sh <token>` on the host. " + agent
+	f.post(t, map[string]any{"content": text, "no_ask": true}).Want(http.StatusUnprocessableEntity)
+	if n := f.comments(t); n != 0 {
+		t.Errorf("refused comment saved %d rows", n)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM ask_guard_event WHERE issue_id = $1 AND mode = 'block' AND source_text = $2`, f.issueID, text); n != 1 {
+		t.Errorf("block events holding the refused text = %d, want 1", n)
+	}
+	f.post(t, map[string]any{"content": text, "notify_only": true}).Want(http.StatusCreated)
+}
