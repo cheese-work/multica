@@ -159,3 +159,50 @@ func TestWakeupBackfillTerminalRunsAfterStart(t *testing.T) {
 		t.Fatalf("pending receipts = %d, want only the post-start run (the pre-start run is stale)", n)
 	}
 }
+
+// More rejected candidates than the replay bound must not hide the eligible one.
+func TestWakeupBackfillEligibleCommentBehindManyRejectedOnes(t *testing.T) {
+	f, s, issue, agent := wakeFixture(t)
+	source := backfillRun(t, f, issue, agent)
+	for range wakeupBackfillLimit + 5 {
+		f.Comment(t, util.UUIDToString(issue), "mine", testutil.Cols{"author_type": "agent", "author_id": agent, "source_task_id": source})
+	}
+	eligible := f.Comment(t, util.UUIDToString(issue), "from a person")
+	in := commentRule
+	in.AgentID = agent
+	w := backfillCreate(t, f, s, issue, source, in)
+	if n := f.Count(t, "SELECT count(*) FROM issue_wakeup_receipt WHERE wakeup_id=$1 AND payload->>'comment_id'=$2", w.ID, eligible); n != 1 {
+		t.Fatalf("the eligible comment behind %d own-run comments was not replayed (%d)", wakeupBackfillLimit+5, n)
+	}
+}
+
+func TestWakeupBackfillFilteredCommentActorBehindManyOthers(t *testing.T) {
+	f, s, issue, agent := wakeFixture(t)
+	source := backfillRun(t, f, issue, agent)
+	other := f.member(t, "backfill other")
+	for range wakeupBackfillLimit + 5 {
+		f.Comment(t, util.UUIDToString(issue), "noise", testutil.Cols{"author_id": other})
+	}
+	wanted := f.Comment(t, util.UUIDToString(issue), "from the filtered actor")
+	in := commentRule
+	in.AgentID, in.FilterActorType, in.FilterActorID = agent, "member", f.UserID
+	w := backfillCreate(t, f, s, issue, source, in)
+	if n := f.Count(t, "SELECT count(*) FROM issue_wakeup_receipt WHERE wakeup_id=$1 AND payload->>'comment_id'=$2", w.ID, wanted); n != 1 {
+		t.Fatalf("the filtered actor's comment behind other comments was not replayed (%d)", n)
+	}
+}
+
+func TestWakeupBackfillAgentFilteredRunBehindManyOthers(t *testing.T) {
+	f, s, issue, agent := wakeFixture(t)
+	source := backfillRun(t, f, issue, agent)
+	runtime := testutil.Raw("(SELECT runtime_id FROM agent WHERE id='" + agent + "')")
+	noise := f.privateAgentOwnedBy(t, f.UserID, "backfill noise")
+	for range wakeupBackfillLimit + 5 {
+		f.Task(t, noise, testutil.Cols{"issue_id": issue, "status": "completed", "runtime_id": runtime, "completed_at": testutil.Raw("now()")})
+	}
+	wanted := f.Task(t, agent, testutil.Cols{"issue_id": issue, "status": "completed", "runtime_id": runtime, "completed_at": testutil.Raw("now()")})
+	w := backfillCreate(t, f, s, issue, source, WakeupInput{AgentID: agent, Kind: "event", EventTypes: []string{"task.completed"}, FilterAgentID: agent, Instruction: "inspect"})
+	if n := f.Count(t, "SELECT count(*) FROM issue_wakeup_receipt WHERE wakeup_id=$1 AND payload->>'task_id'=$2", w.ID, wanted); n != 1 {
+		t.Fatalf("the filtered agent's run behind %d other runs was not replayed (%d)", wakeupBackfillLimit+5, n)
+	}
+}

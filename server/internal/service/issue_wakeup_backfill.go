@@ -15,7 +15,9 @@ import (
 
 // wakeupBackfillLimit bounds how many already-recorded events one
 // registration replays per event type. Receipts of one type coalesce, so more
-// would only repeat the same input.
+// would only repeat the same input. The bound applies after the rule's own
+// cheap filters (see the candidate queries): events capture_issue_wakeup would
+// refuse never use up the budget and hide an eligible one.
 const wakeupBackfillLimit = 20
 
 // backfillMissedEvents replays the events a new event rule would have received
@@ -49,6 +51,10 @@ func (s *IssueWakeupService) backfillMissedEvents(ctx context.Context, tx pgx.Tx
 		return 0, err
 	}
 	if sourceIssue != w.IssueID || !startedAt.Valid {
+		return 0, nil
+	}
+	// A rule bound to a decision request fires only on that request's answer.
+	if w.DecisionRequestID.Valid {
 		return 0, nil
 	}
 	before, err := pendingReceiptCount(ctx, tx, w.ID)
@@ -100,7 +106,12 @@ func backfillComments(ctx context.Context, tx pgx.Tx, w db.IssueWakeup, since ti
 			) SELECT id FROM a ORDER BY d DESC LIMIT 1),c.id)
 		FROM comment c
 		WHERE c.issue_id=$1 AND c.workspace_id=$2 AND c.created_at>=$3 AND c.deleted_at IS NULL AND NOT c.github_notify_only
-		ORDER BY c.created_at,c.id LIMIT $4`, w.IssueID, w.WorkspaceID, since, wakeupBackfillLimit)
+		  AND c.source_task_id IS DISTINCT FROM $5::uuid
+		  AND ($6::uuid IS NULL OR (c.author_type='agent' AND c.author_id=$6::uuid))
+		  AND ($7::text IS NULL OR (c.author_type=$7::text AND ($8::uuid IS NULL OR c.author_id=$8::uuid)))
+		  AND ($9::uuid IS NULL OR c.source_task_id=$9::uuid)
+		ORDER BY c.created_at,c.id LIMIT $4`, w.IssueID, w.WorkspaceID, since, wakeupBackfillLimit,
+		w.SourceTaskID, w.FilterAgentID, w.FilterActorType, w.FilterActorID, w.FilterTaskID)
 	if err != nil {
 		return err
 	}
@@ -150,7 +161,10 @@ func backfillTerminalRuns(ctx context.Context, tx pgx.Tx, w db.IssueWakeup, sour
 	}
 	rows, err := tx.Query(ctx, `SELECT id,agent_id,status,completed_at,retry_of_task_id,rerun_of_task_id FROM agent_task_queue
 		WHERE issue_id=$1 AND id<>$2 AND status=ANY($3) AND completed_at>=$4
-		ORDER BY completed_at,id LIMIT $5`, w.IssueID, source, statuses, since, wakeupBackfillLimit)
+		  AND ($6::uuid IS NULL OR agent_id=$6::uuid)
+		  AND ($7::text IS NULL OR ($7::text='agent' AND ($8::uuid IS NULL OR agent_id=$8::uuid)))
+		ORDER BY completed_at,id LIMIT $5`, w.IssueID, source, statuses, since, wakeupBackfillLimit,
+		w.FilterAgentID, w.FilterActorType, w.FilterActorID)
 	if err != nil {
 		return err
 	}
