@@ -5304,6 +5304,17 @@ export class ApiClient {
     });
   }
 
+  /** Sets (or with null clears) the session's runtime override. */
+  async setChatSessionRuntime(id: string, runtimeId: string | null): Promise<ChatSession> {
+    const raw: unknown = await this.fetch(`/api/chat/sessions/${id}/runtime`, {
+      method: "PATCH",
+      body: JSON.stringify({ runtime_id: runtimeId }),
+    });
+    return parseWithFallback(raw, ChatSessionSchema, EMPTY_CHAT_SESSION, {
+      endpoint: "PATCH /api/chat/sessions/:id/runtime",
+    });
+  }
+
   async setChatSessionArchived(id: string, archived: boolean): Promise<ChatSession> {
     return this.fetch(`/api/chat/sessions/${id}/archive`, {
       method: "PATCH",

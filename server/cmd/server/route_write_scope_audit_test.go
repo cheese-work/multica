@@ -111,7 +111,7 @@ var otherWriteFamilies = map[string]writeFamily{
 	"api/agents":                   {24, byWorkspace},
 	"api/auth":                     {2, byPublic},
 	"api/autopilots":               {12, byWorkspace},
-	"api/chat":                     {30, byOwnRow},
+	"api/chat":                     {31, byOwnRow},
 	"api/docs":                     {11, byOwnRow + "; document edits and comments are scoped to their document ACL, not an issue"},
 	"api/doc-folders":              {4, byOwnRow + "; folder operations are scoped to document-folder access, not an issue"},
 	"api/app-requests":             {2, byHuman},

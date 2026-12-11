@@ -489,6 +489,12 @@
       "label": "Preset",
       "inherit": "Inherit",
       "base": "Base"
+    },
+    "runtime": {
+      "label": "Runtime",
+      "override": "override",
+      "offline": "offline",
+      "reset": "Reset to default"
     }
   },
   "annotations": {

@@ -473,6 +473,12 @@
       "label": "預設",
       "inherit": "繼承",
       "base": "基礎"
+    },
+    "runtime": {
+      "label": "執行環境",
+      "override": "已覆寫",
+      "offline": "離線",
+      "reset": "重設為預設"
     }
   },
   "annotations": {

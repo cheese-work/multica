@@ -2789,6 +2789,36 @@ var ErrChatTaskAgentArchived = errors.New("chat task: agent archived")
 // path returns a task row, not this error.
 var ErrChatTaskAgentNoRuntime = errors.New("chat task: agent has no runtime")
 
+// ChatRuntimeUnavailableError signals that the runtime a chat session was
+// switched to (/runtime, CHE-12133) is not online at send time. The message is
+// meant for the user: it names the runtime and the way out.
+type ChatRuntimeUnavailableError struct{ RuntimeName string }
+
+func (e *ChatRuntimeUnavailableError) Error() string {
+	return fmt.Sprintf("Runtime %s is offline — use /runtime reset or pick an online runtime", e.RuntimeName)
+}
+
+// effectiveChatRuntime is the runtime a new chat task is stamped with:
+// COALESCE(session.runtime_override_id, agent.runtime_id). An override whose
+// runtime is gone falls back to the agent's (the FK nulls it on delete); one
+// that is offline is refused rather than queued to hang.
+func effectiveChatRuntime(ctx context.Context, q *db.Queries, session db.ChatSession, agent db.Agent) (pgtype.UUID, error) {
+	if !session.RuntimeOverrideID.Valid {
+		return agent.RuntimeID, nil
+	}
+	rt, err := q.GetAgentRuntime(ctx, session.RuntimeOverrideID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return agent.RuntimeID, nil
+	}
+	if err != nil {
+		return pgtype.UUID{}, fmt.Errorf("load chat runtime override: %w", err)
+	}
+	if rt.Status != "online" {
+		return pgtype.UUID{}, &ChatRuntimeUnavailableError{RuntimeName: rt.Name}
+	}
+	return rt.ID, nil
+}
+
 // ErrChatQuickActionsNoTurn signals that a quick-actions regeneration was asked
 // for a session with no eligible assistant turn to resume from (empty session,
 // or the latest turn is a no_response / failure with nothing to suggest from).
@@ -3013,6 +3043,10 @@ func (s *TaskService) enqueueChatTaskTx(
 	if !agent.RuntimeID.Valid {
 		return db.AgentTaskQueue{}, ErrChatTaskAgentNoRuntime
 	}
+	taskRuntimeID, err := effectiveChatRuntime(ctx, qtx, currentSession, agent)
+	if err != nil {
+		return db.AgentTaskQueue{}, err
+	}
 
 	binding, bindingErr := qtx.LockChannelChatSessionBindingForContext(ctx, chatSession.ID)
 	if bindingErr != nil && !errors.Is(bindingErr, pgx.ErrNoRows) {
@@ -3070,7 +3104,7 @@ func (s *TaskService) enqueueChatTaskTx(
 	task, err := qtx.CreateChatTask(ctx, db.CreateChatTaskParams{
 		ID:                   dbid.NewV7(),
 		AgentID:              chatSession.AgentID,
-		RuntimeID:            agent.RuntimeID,
+		RuntimeID:            taskRuntimeID,
 		Priority:             2,
 		ChatSessionID:        chatSession.ID,
 		InitiatorUserID:      initiatorUserID,
@@ -3503,6 +3537,11 @@ func (s *TaskService) SendDirectChatMessageTx(
 		if !carrier.RuntimeID.Valid {
 			return ErrChatTaskAgentNoRuntime
 		}
+		taskRuntimeID, err := effectiveChatRuntime(ctx, qtx, currentSession, carrier)
+		if err != nil {
+			return err
+		}
+
 		// A DM that is being compacted takes no new turn: the answer would land
 		// in a conversation about to be archived. Checked under the session lock
 		// so it cannot race the compaction enqueue.
@@ -3554,7 +3593,7 @@ func (s *TaskService) SendDirectChatMessageTx(
 				Context:              chatContext,
 				ID:                   dbid.NewV7(),
 				AgentID:              session.AgentID,
-				RuntimeID:            carrier.RuntimeID,
+				RuntimeID:            taskRuntimeID,
 				Priority:             2, // medium priority for chat; matches EnqueueChatTask
 				ChatSessionID:        session.ID,
 				InitiatorUserID:      initiatorUserID,
@@ -5077,8 +5116,14 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 		// the remaining queued rows: teardown and revocation cancel them, and
 		// UpdateAgent re-stamps them to the new runtime.
 		if runtimeID.Valid && agent.RuntimeID != runtimeID {
-			outcome = "runtime_mismatch"
-			return nil
+			// A chat session switched to this runtime (CHE-12133) is the one
+			// task the agent's binding does not own. ClaimAgentTask repeats the
+			// fence in SQL via chat_task_runtime_authorized.
+			override, oerr := qtx.AgentHasChatRuntimeOverrideOnRuntime(ctx, db.AgentHasChatRuntimeOverrideOnRuntimeParams{AgentID: agentID, RuntimeID: runtimeID})
+			if oerr != nil || !override {
+				outcome = "runtime_mismatch"
+				return nil
+			}
 		}
 
 		// CHE-607: AgentReadiness never runs on this path (claim has no
