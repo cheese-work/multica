@@ -2008,3 +2008,55 @@ func TestIsDurablePublicURL(t *testing.T) {
 		})
 	}
 }
+
+// Inline media on the authenticated /download route is cacheable (the bytes
+// behind an id never change); everything else keeps no-store.
+func TestDownloadAttachment_InlineMediaIsCacheable(t *testing.T) {
+	store := installProxyModeStorage(t)
+	img := seedPreviewAttachment(t, store, "downloads/shot.png", "shot.png", "image/png", []byte("png-bytes"))
+	txt := seedPreviewAttachment(t, store, "downloads/n.txt", "n.txt", "text/plain", []byte("text"))
+	svg := seedPreviewAttachment(t, store, "downloads/a.svg", "a.svg", "image/svg+xml", []byte("<svg/>"))
+
+	for id, want := range map[string]string{img: thumbnailCacheControl, txt: "no-store", svg: "no-store"} {
+		req, w := newDownloadRequest(t, id, testWorkspaceID)
+		testHandler.DownloadAttachment(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		}
+		if got := w.Header().Get("Cache-Control"); got != want {
+			t.Fatalf("Cache-Control = %q, want %q", got, want)
+		}
+	}
+}
+
+// A warm MembershipCache must authorize the download by itself: the ghost
+// user has no member row, so reaching getWorkspaceMember (the old
+// fall-through) yields 404. Invalidate must fail closed again.
+func TestDownloadAttachment_WarmMembershipCacheSkipsMemberLookup(t *testing.T) {
+	if testPool == nil {
+		t.Skip("test database not available")
+	}
+	installFreshMembershipCache(t)
+	store := installProxyModeStorage(t)
+	id := seedPreviewAttachment(t, store, "downloads/warm.png", "warm.png", "image/png", []byte("png-bytes"))
+	ghost := createEphemeralUser(t, "warm-download")
+	ctx := context.Background()
+	get := func() int {
+		req, w := newDownloadRequest(t, id, testWorkspaceID)
+		req.Header.Set("X-User-ID", ghost)
+		testHandler.DownloadAttachment(w, req)
+		return w.Code
+	}
+
+	if got := get(); got != http.StatusNotFound {
+		t.Fatalf("cold cache: status = %d, want 404", got)
+	}
+	testHandler.MembershipCache.Set(ctx, ghost, testWorkspaceID)
+	if got := get(); got != http.StatusOK {
+		t.Fatalf("warm cache: status = %d, want 200", got)
+	}
+	testHandler.MembershipCache.Invalidate(ctx, ghost, testWorkspaceID)
+	if got := get(); got != http.StatusNotFound {
+		t.Fatalf("revoked: status = %d, want 404", got)
+	}
+}
