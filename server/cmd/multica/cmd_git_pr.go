@@ -15,8 +15,9 @@ var gitPRCmd = &cobra.Command{
 	Use:   "pr create|edit|ready|comment|close",
 	Short: "Operate on this run's own pull request through the daemon's broker",
 	Long: "Creates a PR from the task branch, edits its title or body, marks it ready, comments on it, or closes it unmerged.\n" +
-		"Only a PR whose head is this run's task branch is accepted; close also takes an open draft PR of the same\n" +
-		"issue left on a sibling task branch by an earlier run. There is no merge and no review approval.\n" +
+		"Only a PR whose head is this run's task branch, or a task branch of the same issue left by an earlier run\n" +
+		"(any agent), is accepted: edit and comment take an open PR, ready and close an open draft. A PR of another\n" +
+		"issue or on a non-agent branch is refused. There is no merge and no review approval.\n" +
 		"The body comes from --body or --body-file (\"-\" reads stdin). The `gh` wrapper in a restricted run maps\n" +
 		"`gh pr create|edit|ready|comment|close` to this command (--gh-args), because its own token is read-only.",
 	Args: cobra.ArbitraryArgs,
