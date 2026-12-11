@@ -166,6 +166,9 @@ type githubCloseStub struct {
 	state         string
 	patchStatus   int
 	tokenStatus   int
+	installation  int64 // defaults to 77
+	lenient       bool  // answer calls it does not model with 404 instead of failing the test
+	number        int32 // defaults to 9
 	closed        bool
 	commentBodies []string
 }
@@ -174,9 +177,16 @@ func (s *githubCloseStub) handler(t *testing.T, owner, repo string, number int32
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if s.number != 0 {
+			number = s.number
+		}
+		installation := s.installation
+		if installation == 0 {
+			installation = 77
+		}
 		prPath := fmt.Sprintf("/repos/%s/%s/pulls/%d", owner, repo, number)
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/77/access_tokens":
+		case r.Method == http.MethodPost && r.URL.Path == fmt.Sprintf("/app/installations/%d/access_tokens", installation):
 			if s.tokenStatus != 0 {
 				w.WriteHeader(s.tokenStatus)
 				_, _ = io.WriteString(w, `{"message":"Resource not accessible by integration"}`)
@@ -205,7 +215,9 @@ func (s *githubCloseStub) handler(t *testing.T, owner, repo string, number int32
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{}`)
 		default:
-			t.Errorf("unexpected GitHub call %s %s", r.Method, r.URL.Path)
+			if !s.lenient {
+				t.Errorf("unexpected GitHub call %s %s", r.Method, r.URL.Path)
+			}
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
