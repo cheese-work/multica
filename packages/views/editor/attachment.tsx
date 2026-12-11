@@ -382,11 +382,16 @@ export function Attachment({
   // on deployments that have no signed URL to give — to an object URL built
   // from the authenticated byte fetch. Only the image branch renders a native
   // resource load, so only it opts into that byte fetch.
+  // A native <img> load that fails (transient 5xx, an unauthenticated flash)
+  // would stay a broken icon; escalate once to the authenticated re-sign/blob
+  // path, which retries.
+  const [nativeFailedUrl, setNativeFailedUrl] = useState<string | null>(null);
+  const recoverImage = !!state.attachmentId && nativeFailedUrl === state.url;
   const { url: mediaUrl } = useResignedInlineMedia(
     state.attachmentId,
     state.url,
     kind === "image",
-    { enabled: !showThumbnail },
+    { enabled: !showThumbnail, refreshOnMount: recoverImage },
   );
   const [imageMenu, setImageMenu] = useState<RowMenuState>(CLOSED_ROW_MENU);
   const [outerScope, setOuterScope] = useState<ResolvedContextMenuScope["submenu"]>(null);
@@ -507,7 +512,13 @@ export function Attachment({
           onResize={onResize}
           onCaptionChange={onCaptionChange}
           onCaptionEnter={onCaptionEnter}
-          onError={showThumbnail ? () => setFailedThumbnail(thumbnailPath) : undefined}
+          onError={
+            showThumbnail
+              ? () => setFailedThumbnail(thumbnailPath)
+              : state.attachmentId
+                ? () => setNativeFailedUrl(state.url)
+                : undefined
+          }
           onContextMenu={showThumbnail ? openImageMenu : undefined}
           scopeRef={scopeRef}
           className={cn(layout === "card" && "image-standalone", className)}

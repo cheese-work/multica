@@ -8232,6 +8232,7 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, guard *db.Lock
 	}
 	if retried == nil {
 		s.failOverTask(ctx, task, failureReason)
+		s.strandProviderFailureToBlocked(ctx, task, failureReason)
 	} else if heldRetry.engaged && s.failOverRoutingTask(ctx, task, failureReason) {
 		// CHE-1736 M1.2: the fallback agent owns the step now; the held retry of
 		// the failed agent must not run beside it.

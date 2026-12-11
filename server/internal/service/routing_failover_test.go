@@ -9,6 +9,7 @@ import (
 	dbfx "github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
 
 // Routing agent failover (CHE-3627): when the routing agent's run dies on a
@@ -67,6 +68,25 @@ func TestRoutingFailoverRunsTheFallbackAgentOnProviderFailure(t *testing.T) {
 	}
 	if got := rows.Count(t, `SELECT count(*) FROM issue WHERE id = $1 AND status = 'todo'`, f.issueID); got != 1 {
 		t.Fatalf("issue left its routing status, count = %d", got)
+	}
+}
+
+// CHE-12184: a provider safety refusal of the routing agent (a false-positive
+// policy block on one prompt) must fail over to the fallback like any other
+// provider failure, not end the chain.
+func TestRoutingFailoverRunsTheFallbackAgentOnProviderPolicyRefusal(t *testing.T) {
+	f, svc, rows := routingFailoverFixture(t, "todo")
+	// The refusal fails over only to a fallback on another provider (see the
+	// same-provider case below): give the worker its own claude runtime (the source run is on codex).
+	var runtimeID string
+	if err := f.pool.QueryRow(context.Background(), `INSERT INTO agent_runtime (workspace_id, name, runtime_mode, provider, status, last_seen_at, metadata)
+		VALUES ($1, 'routing-fallback', 'local', 'claude', 'online', now(), '{}') RETURNING id`, f.workspaceID).Scan(&runtimeID); err != nil {
+		t.Fatal(err)
+	}
+	rows.Exec(t, `UPDATE agent SET runtime_id = $2 WHERE id = $1`, f.worker, runtimeID)
+	failSource(t, svc, f, string(taskfailure.ReasonAgentProviderPolicyRefusal))
+	if got := fallbackRuns(t, rows, f, f.worker); got != 1 {
+		t.Fatalf("fallback runs on provider_policy_refusal = %d, want 1", got)
 	}
 }
 
@@ -247,5 +267,17 @@ func TestRoutingFailoverNeedsTheOriginatorToBeAbleToInvokeTheFallback(t *testing
 				t.Fatalf("issue assignee is not %s", wantAssignee)
 			}
 		})
+	}
+}
+
+// CHE-12184: a provider policy refusal is a refusal of the prompt by the
+// provider; a fallback on the same provider would be refused the same way.
+// Routing must not hand the step to it (the step then goes to blocked instead).
+func TestRoutingFailoverDoesNotRetryAPolicyRefusalOnTheSameProvider(t *testing.T) {
+	f, svc, rows := routingFailoverFixture(t, "todo")
+	// The fallback worker shares the coordinator's runtime, so the same provider.
+	failSource(t, svc, f, string(taskfailure.ReasonAgentProviderPolicyRefusal))
+	if got := fallbackRuns(t, rows, f, f.worker); got != 0 {
+		t.Fatalf("fallback runs on the refused provider = %d, want 0", got)
 	}
 }
