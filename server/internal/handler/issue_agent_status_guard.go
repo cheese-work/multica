@@ -246,17 +246,31 @@ func verifyHumanDecisionCandidateCurrent(ctx context.Context, q *db.Queries, iss
 	var cycleBroken, descriptionChanged, attachmentAdded, prChanged bool
 	if err := q.Conn().QueryRow(ctx, `
 		SELECT
-			EXISTS (
-				SELECT 1 FROM activity_log al
-				WHERE al.issue_id = $1 AND al.created_at > $2
-					AND (
-						al.action IN ('review_changes_requested', 'review_verdict_stale', 'review_superseded')
-						OR (
-							al.action = 'status_changed'
-							AND al.details->>'to' IS DISTINCT FROM al.details->>'from'
-							AND al.details->'trigger'->'cause'->>'kind' IS DISTINCT FROM 'workflow_remap'
+			(
+				EXISTS (
+					SELECT 1 FROM activity_log al
+					WHERE al.issue_id = $1 AND al.created_at > $2
+						AND (
+							al.action IN ('review_changes_requested', 'review_verdict_stale', 'review_superseded')
+							OR (
+								al.action = 'status_changed'
+								AND al.details->>'to' IS DISTINCT FROM al.details->>'from'
+								AND al.details->'trigger'->'cause'->>'kind' IS DISTINCT FROM 'workflow_remap'
+								AND (
+									al.details->>'from' = $3
+									OR al.details->>'to' = 'in_progress'
+								)
+							)
 						)
-					)
+				)
+				OR (
+					SELECT count(*) FROM activity_log al
+					WHERE al.issue_id = $1 AND al.created_at > $2
+						AND al.action = 'status_changed'
+						AND al.details->>'to' = $3
+						AND al.details->>'from' IS DISTINCT FROM $3
+						AND al.details->'trigger'->'cause'->>'kind' IS DISTINCT FROM 'workflow_remap'
+				) > 1
 			),
 			EXISTS (
 				SELECT 1 FROM issue_description_revision r
@@ -281,7 +295,7 @@ func verifyHumanDecisionCandidateCurrent(ctx context.Context, q *db.Queries, iss
 						AND (e.created_at > $2 OR e.observed_at > $2)
 				)
 			)
-	`, issue.ID, req.CreatedAt).Scan(&cycleBroken, &descriptionChanged, &attachmentAdded, &prChanged); err != nil {
+	`, issue.ID, req.CreatedAt, issue.Status).Scan(&cycleBroken, &descriptionChanged, &attachmentAdded, &prChanged); err != nil {
 		return err
 	}
 	switch {

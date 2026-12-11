@@ -143,6 +143,83 @@ func TestAgentMovesHumanInReviewToApprovedAfterAnsweredAcceptCard(t *testing.T) 
 	})
 }
 
+func TestAgentMovesHumanInReviewToApprovedWithCardCreatedBeforeHandoff(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	for name, answerBeforeHandoff := range map[string]bool{
+		"card created before handoff and answered after entry": false,
+		"card created and answered before handoff into review": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newHumanApprovedCase(t, "in_progress")
+			options := []decisiontx.AskOption{
+				{Label: "Accept plan", OptionKey: decisiontx.OptionKeyApproved},
+				{Label: "Return corrections"},
+			}
+			raw, err := json.Marshal(options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sessionID := dbfx.Insert(t, "chat_session", testutil.Cols{
+				"workspace_id": testWorkspaceID,
+				"agent_id":     c.askingAgentID,
+				"creator_id":   testUserID,
+				"title":        "pre-handoff card",
+			})
+			requestID := dbfx.Insert(t, "decision_request", testutil.Cols{
+				"workspace_id":     testWorkspaceID,
+				"issue_id":         c.issueID,
+				"asking_agent_id":  c.askingAgentID,
+				"human_user_id":    testUserID,
+				"chat_session_id":  sessionID,
+				"ask":              "Approve plan?",
+				"escalation_class": "reversible",
+				"origin":           "asked",
+				"status":           "open",
+				"options":          string(raw),
+			})
+			recordAnswer := func() {
+				answerID := uuid.NewString()
+				dbfx.Exec(t, `INSERT INTO decision_answer (id, decision_request_id, content_snapshot, chat_message_ids, effective_at, woken_at, answered_by_user_id, chosen_option_index, answer_source)
+					VALUES ($1, $2, 'answer', '{}', now() - interval '1 minute', now(), $3, 0, 'card')`, answerID, requestID, testUserID)
+				dbfx.Exec(t, `UPDATE decision_request SET status = 'answered' WHERE id = $1`, requestID)
+			}
+			if answerBeforeHandoff {
+				recordAnswer()
+			}
+
+			// Hand off the unchanged candidate from in_progress to in_review.
+			c.moveToApproved(t, map[string]any{"status": "in_review"}).Want(http.StatusOK)
+			if !answerBeforeHandoff {
+				recordAnswer()
+			}
+
+			var runtimeID string
+			dbfx.QueryRow(t, `SELECT runtime_id::text FROM agent WHERE id = $1`, c.askingAgentID).Scan(&runtimeID)
+			followupTaskID := dbfx.Task(t, c.askingAgentID, testutil.Cols{
+				"issue_id":            c.issueID,
+				"runtime_id":          runtimeID,
+				"status":              "running",
+				"workflow_step":       "in_review",
+				"started_at":          time.Now(),
+				"originator_user_id":  testUserID,
+				"accountable_user_id": testUserID,
+			})
+			agentUpdateIssue(t, c.issueID, c.askingAgentID, followupTaskID, map[string]any{
+				"status":              "approved",
+				"decision_request_id": requestID,
+			}).Want(http.StatusOK)
+
+			wantIssueStatus(t, c.issueID, "approved")
+			queuedRuns := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued'`, c.issueID, c.approvedHandlerID)
+			if queuedRuns != 1 {
+				t.Fatalf("queued runs for approved handler = %d, want 1", queuedRuns)
+			}
+		})
+	}
+}
+
 func TestAgentMoveToApprovedFromHumanInReviewRefusedWithoutValidHumanAnswer(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
