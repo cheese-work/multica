@@ -135,8 +135,19 @@ func TestStepWatchdogDefaultThreshold_FallbackCarriesNamedReason(t *testing.T) {
 	if rows[0].Outcome != recoveryOutcomeHeld {
 		t.Fatalf("outcome = %q, want %q", rows[0].Outcome, recoveryOutcomeHeld)
 	}
-	if reason := decodeRecoveryDetails(t, rows[0].Details).Reason; reason == "" {
-		t.Fatalf("hold has no reason: %s", string(rows[0].Details))
+	const wantReason = "recovery-admission-refused:agent is archived"
+	if reason := decodeRecoveryDetails(t, rows[0].Details).Reason; reason != wantReason {
+		t.Fatalf("hold reason = %q, want %q", reason, wantReason)
+	}
+	// The reason is visible on the issue: the terminal comment names it and the
+	// step is routed to its blocked status.
+	var holdComments int
+	dbfx.QueryRow(t, `SELECT count(*) FROM comment WHERE issue_id = $1 AND author_type = 'system' AND content LIKE '%reason=' || $2 || '%'`, f.issueID, wantReason).Scan(&holdComments)
+	if holdComments != 1 {
+		t.Fatalf("system comments naming %q = %d, want 1", wantReason, holdComments)
+	}
+	if status := f.reload(t).Status; status != "blocked" {
+		t.Fatalf("status after hold = %q, want blocked", status)
 	}
 	if n := f.activeTasksFor(t, f.authorID); n != 0 {
 		t.Fatalf("archived author tasks = %d, want 0", n)
