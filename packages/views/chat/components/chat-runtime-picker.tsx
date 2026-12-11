@@ -41,7 +41,7 @@ function RuntimePill({ session }: { session: ChatSession }) {
     <DropdownMenu>
       <DropdownMenuTrigger
         aria-label={t(($) => $.header.runtime.label)}
-        className="inline-flex max-w-48 items-center gap-1.5 rounded-md border px-2 py-1 text-xs text-muted-foreground hover:bg-accent"
+        className="inline-flex max-w-48 items-center gap-1.5 rounded-md border px-2 py-1 text-caption text-muted-foreground hover:bg-accent"
       >
         <Server className="h-3.5 w-3.5 shrink-0" />
         <span className="truncate">{label}</span>
@@ -60,7 +60,7 @@ function RuntimePill({ session }: { session: ChatSession }) {
           >
             <span className="truncate">{r.custom_name || r.name}</span>
             {r.status !== "online" ? (
-              <span className="ml-2 text-xs text-muted-foreground">{t(($) => $.header.runtime.offline)}</span>
+              <span className="ml-2 text-caption text-muted-foreground">{t(($) => $.header.runtime.offline)}</span>
             ) : null}
             {r.id === effective.id ? <Check className="ml-2 h-3.5 w-3.5" /> : null}
           </DropdownMenuItem>
