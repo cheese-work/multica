@@ -2705,6 +2705,16 @@
     "save_failed": "无法保存流程类请求路由。",
     "member_note": "只有工作区所有者和管理员可以更改。"
   },
+  "plan_review": {
+    "title": "计划评审轮数",
+    "description": "达到该轮数后，与安全、数据丢失或不可逆契约无关的问题将转为后续事项，而不是再次重写。",
+    "max_rounds_label": "计划评审最大轮数",
+    "invalid": "请输入 1 到 5 的整数。",
+    "save": "保存",
+    "saved": "计划评审轮数已保存。",
+    "save_failed": "无法保存计划评审轮数。",
+    "member_note": "只有工作区所有者和管理员可以更改此项。"
+  },
   "delegated_writes": {
     "title": "委托的受管写入",
     "description": "哪些智能体可以写入哪些受管字段，以及是否需要先由人决定。",

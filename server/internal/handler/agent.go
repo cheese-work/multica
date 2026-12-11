@@ -473,6 +473,10 @@ type AgentTaskResponse struct {
 	ClaimedModel *string `json:"claimed_model"`
 	// PresetRun is present only when the claim recorded a preset selection.
 	PresetRun *TaskPresetRun `json:"preset_run,omitempty"`
+	// Provenance is the flat runtime/host/model/preset/thinking record
+	// (CHE-12126). Hydrated on run-history reads; absent on claim and
+	// lifecycle responses, and withheld on restricted runs.
+	Provenance *TaskProvenance `json:"provenance,omitempty"`
 
 	ID                   string                 `json:"id"`
 	AgentID              string                 `json:"agent_id"`
@@ -3658,6 +3662,7 @@ func (h *Handler) ListAgentTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.hydrateTaskSupplementMetadata(r.Context(), r, agent.WorkspaceID, tasks, resp)
+	h.hydrateTaskProvenance(r.Context(), r, tasks, resp)
 	if err := h.redactHiddenProjectTasks(r, workspaceID, tasks, resp); err != nil {
 		if writeQueryCancellation(w, r, err) {
 			return
@@ -4053,6 +4058,7 @@ func (h *Handler) ListWorkspaceAgentTaskSnapshot(w http.ResponseWriter, r *http.
 		writeError(w, http.StatusInternalServerError, "failed to list agent task snapshot")
 		return
 	}
+	h.hydrateTaskProvenance(r.Context(), r, kept, resp)
 	h.hydrateTaskAttributions(r.Context(), attributionsOf(resp))
 
 	writeJSON(w, http.StatusOK, resp)
