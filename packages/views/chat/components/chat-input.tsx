@@ -1013,7 +1013,7 @@ export function ChatInput({
     >
       {(composerStrip || (annotationScope && annotations.length > 0)) && (
         <div className={CHAT_COLUMN}>
-          <div data-slot="chat-composer-strip" className="mb-1.5 flex min-w-0 flex-wrap items-center gap-1.5">
+          <div data-slot="chat-composer-strip" className="mb-1.5 flex min-w-0 flex-nowrap items-center gap-1.5">
             {composerStrip}
             {annotationScope && annotations.length > 0 && (
               <ChatAnnotationChip

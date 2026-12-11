@@ -339,7 +339,7 @@ export function ChatWakeupStrip({ sessionId, wakeups, visibleWakeupIds = [] }: {
     <div
       data-slot="chat-wakeup-strip"
       className={cn(
-        "inline-flex h-6 max-w-full min-w-0 items-center gap-1 rounded-md pr-0.5 pl-2 text-caption ring-1",
+        "inline-flex h-6 max-w-full min-w-0 shrink items-center gap-1 rounded-md pr-0.5 pl-2 text-caption ring-1",
         urgent
           ? "bg-warning/10 text-foreground ring-warning/30"
           : "bg-surface text-muted-foreground ring-surface-border",

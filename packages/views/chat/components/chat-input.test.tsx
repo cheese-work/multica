@@ -10,7 +10,8 @@ import enEditor from "../../locales/en/editor.json";
 import enIssues from "../../locales/en/issues.json";
 import { useCommentDraftStore } from "@multica/core/issues/stores";
 import type { ReplyAnnotation } from "@multica/core/drafts/reply-annotation";
-import type { ChatMessage } from "@multica/core/types";
+import type { ChatMessage, ChatWakeup } from "@multica/core/types";
+import { ChatWakeupStrip } from "./chat-wakeups";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { WorkspaceSlugProvider } from "@multica/core/paths";
 import { useChatAnnotations } from "./use-chat-annotations";
@@ -21,6 +22,11 @@ import { useChatAnnotations } from "./use-chat-annotations";
 // link/markdownLink fields are ignored by the engine, which re-derives them).
 const mockApiUploadFile = vi.hoisted(() => vi.fn());
 const mockToastInfo = vi.hoisted(() => vi.fn());
+const cancelWakeup = vi.hoisted(() => vi.fn());
+vi.mock("@multica/core/chat/mutations", () => ({
+  useCancelChatWakeup: () => ({ mutate: cancelWakeup }),
+  useRetryChatWakeup: () => ({ mutate: vi.fn(), isPending: false }),
+}));
 const voiceOptions = vi.hoisted(() => ({ last: null as { scope?: string; hidden?: boolean } | null }));
 
 vi.mock("../../voice/use-composer-voice", async (importOriginal) => {
@@ -2130,19 +2136,44 @@ describe("ChatInput DM comments", () => {
     expect(screen.queryByRole("button", { name: /comments?$/ })).not.toBeInTheDocument();
   });
 
-  it("puts a composer strip and the comment chip on one compact row", () => {
+  it("keeps the real wakeup pill and comment chip on one non-wrapping row, with a long title truncating", async () => {
+    const now = Date.now();
+    const longTitle = "Wait for the very long pull request title that would otherwise fill the whole 390px composer width";
+    const wakeups = [{
+      id: "w1", chat_session_id: "session-1", agent_id: "agent-1", title: longTitle, instruction: "Report",
+      kind: "condition", condition: { type: "pull_request" }, interval_seconds: null, fire_at: null,
+      next_eval_at: new Date(now + 30_000).toISOString(), expires_at: new Date(now + 20 * 3_600_000).toISOString(),
+      status: "active", end_reason: null, ended_at: null, check_count: 0, last_check_note: null, last_checked_at: null,
+      last_task_id: null, last_fired_at: null, last_error: null, source_message_id: null, source_task_id: "t1",
+      created_at: new Date(now - 3_600_000).toISOString(), updated_at: new Date(now).toISOString(),
+    }] as unknown as ChatWakeup[];
     renderInput({
       annotationScope: scope(),
-      composerStrip: <div data-testid="chat-wakeup-strip">Waiting: Report</div>,
+      composerStrip: <ChatWakeupStrip sessionId="session-1" wakeups={wakeups} />,
     });
     const chip = screen.getByTestId("chat-annotation-chip");
-    const strip = screen.getByTestId("chat-wakeup-strip");
-    const row = chip.closest("[data-slot='chat-composer-strip']");
-    expect(row).not.toBeNull();
+    const strip = document.querySelector<HTMLElement>("[data-slot='chat-wakeup-strip']")!;
+    const row = chip.closest<HTMLElement>("[data-slot='chat-composer-strip']")!;
     expect(row).toContainElement(strip);
-    expect(row).toHaveClass("flex", "items-center");
-    expect(chip).toHaveClass("h-[var(--button-height-xs)]");
     expect(document.querySelectorAll("[data-slot='chat-composer-strip']")).toHaveLength(1);
+    // One 24px row: it never wraps, the chip keeps its size, and only the wakeup pill gives way.
+    expect(row).toHaveClass("flex", "flex-nowrap", "items-center");
+    expect(row).not.toHaveClass("flex-wrap");
+    expect(chip).toHaveClass("h-[var(--button-height-xs)]", "shrink-0");
+    expect(strip).toHaveClass("h-6", "min-w-0", "max-w-full", "shrink");
+    const title = screen.getByText(`Waiting: ${longTitle}`);
+    expect(title).toHaveClass("min-w-0", "truncate");
+    expect(screen.getByText(/^· /)).toHaveClass("shrink-0");
+    // Timing and the cancel button stay reachable beside the truncated title.
+    fireEvent.click(screen.getByRole("button", { name: "Cancel wakeup" }));
+    expect(cancelWakeup).toHaveBeenCalledWith({ sessionId: "session-1", wakeupId: "w1" }, expect.anything());
+    // Both popovers open and the chip's Remove still works.
+    fireEvent.click(screen.getByRole("button", { name: "Wakeups" }));
+    expect(await screen.findByRole("dialog", { name: "Wakeups" })).toBeInTheDocument();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    fireEvent.click(chip);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove comment 1" }));
+    await waitFor(() => expect(useCommentDraftStore.getState().getAnnotations(draftKey)).toHaveLength(1));
   });
 
   it("renders the strip alone, and the chip alone, without an empty row", () => {
