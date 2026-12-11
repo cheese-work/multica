@@ -176,7 +176,7 @@ func verifiedSigners(ctx context.Context, tx pgx.Tx, workspaceID, issueID pgtype
 		return out, err
 	}
 	for signer, v := range bySigner {
-		if !v.pass || signer == authorID {
+		if signer == authorID {
 			continue
 		}
 		signerID := util.UUIDToString(signer)
