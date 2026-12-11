@@ -515,6 +515,14 @@ func (e *reviewHeadAnsweredError) Error() string {
 // handler, or moves already starting from blocked, refuse with the underlying
 // ReviewIndependenceError instead.
 func (h *Handler) recoverProviderDiversityBlocked(ctx context.Context, q *db.Queries, prev db.Issue, params *db.UpdateIssueParams, statusExplicit, assigneeTouched, enterOnMove bool, caller workflowCaller, def *issueworkflow.Definition, entering string, cause *ReviewIndependenceError) (*workflowHandoff, error) {
+	if entering != "blocked" && prev.Status == "blocked" && cause != nil && cause.isBreakerExhausted() &&
+		strings.Contains(cause.Reason, reviewGateDiversityNotSatisfiable) {
+		// An unchanged retry of a parked breaker exhaustion stays blocked with
+		// the recorded cause: no handoff, run or second evidence row (r2 F1).
+		// A changed snapshot no longer yields this cause and re-evaluates.
+		params.Status = pgtype.Text{String: prev.Status, Valid: true}
+		return nil, nil
+	}
 	if entering == "blocked" || prev.Status == "blocked" || cause == nil || !strings.Contains(cause.Reason, reviewGateDiversityNotSatisfiable) {
 		return nil, cause
 	}

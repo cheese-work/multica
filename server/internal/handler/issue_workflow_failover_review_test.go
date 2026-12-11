@@ -73,8 +73,12 @@ func TestWorkflowFailoverReviewerPoolExhaustedByBreaker(t *testing.T) {
 	if n := failoverActiveTasks(t, issueID); n != 0 {
 		t.Fatalf("active tasks = %d, want 0 (blocked handler must not run)", n)
 	}
-	// A repeat from blocked is refused and writes no second activity or task.
-	updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusConflict)
+	// An unchanged repeat from blocked acknowledges the parked result (r2 F1):
+	// 200, still blocked with the same cause, no second activity or task.
+	updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
+	if status, _, _ := issueStatusAndAssignee(t, issueID); status != "blocked" {
+		t.Fatalf("status after repeat = %q, want blocked", status)
+	}
 	if n := failoverTypedActivities(t, issueID); n != 1 || failoverActiveTasks(t, issueID) != 0 {
 		t.Fatalf("repeat duplicated evidence: activity=%d tasks=%d", n, failoverActiveTasks(t, issueID))
 	}
@@ -466,5 +470,68 @@ func TestWorkflowFailoverPassBoundaryMoveIsNotRerouted(t *testing.T) {
 	}
 	if failoverTypedActivities(t, issueID) != 0 {
 		t.Fatal("want no breaker-typed activity on a PASS move")
+	}
+}
+
+// A person confirmed a handoff preview bound to the baseline author before the
+// breaker opened. The failover reroute would start a run the person never saw,
+// so the write is refused as stale and nothing changes (V9 stale preview).
+func TestWorkflowFailoverAuthorStalePreviewBoundToBaselineRefused(t *testing.T) {
+	c := newFailoverAuthorCase(t)
+	issueID := todoIssue(t, c, "fix(router): stale preview")
+	seedProviderBreaker(t, "anthropic", "open")
+	prevType, prevID := "", ""
+	binding := map[string]any{
+		"previous_assignee_type": prevType, "previous_assignee_id": prevID,
+		"handler_type": "agent", "handler_id": c.anthropicAuthor,
+	}
+	updateIssueForTest(t, issueID, map[string]any{"status": "in_progress", "handoff_preview": binding}).Want(http.StatusConflict)
+	if status, _, id := issueStatusAndAssignee(t, issueID); status != "todo" || id == c.googleAuthor {
+		t.Fatalf("got (%s,%s), want todo untouched with no reroute", status, id)
+	}
+	if failoverActiveTasks(t, issueID) != 0 {
+		t.Fatal("want no task after a refused stale write")
+	}
+}
+
+// The reviewer decision is also re-verified under the lock: a breaker that
+// closes between decide and write turns "exhausted, park" into "route".
+func TestWorkflowFailoverReviewerDriftBetweenDecideAndWriteRefused(t *testing.T) {
+	c := newFailoverReviewCase(t, true, nil)
+	seedProviderBreaker(t, "openai", "open")
+	seedProviderBreaker(t, "google", "open")
+	issueID := c.issue(t, "fix(router): reviewer drift", c.anthropicAuthor)
+	prev, err := testHandler.Queries.GetIssue(context.Background(), parseUUID(issueID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := db.UpdateIssueParams{
+		ID: prev.ID, ProjectID: prev.ProjectID,
+		Title:         pgtype.Text{String: prev.Title, Valid: true},
+		Description:   prev.Description,
+		Status:        pgtype.Text{String: statusAgentReview, Valid: true},
+		Priority:      pgtype.Text{String: prev.Priority, Valid: true},
+		AssigneeType:  prev.AssigneeType,
+		AssigneeID:    prev.AssigneeID,
+		DueDate:       prev.DueDate,
+		StartDate:     prev.StartDate,
+		ParentIssueID: prev.ParentIssueID,
+		Position:      pgtype.Float8{Float64: prev.Position, Valid: true},
+	}
+	_, wfWrite, err := testHandler.decideIssueWorkflow(context.Background(), prev, &params, true, false, false, workflowCaller{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if params.Status.String != "blocked" {
+		t.Fatalf("pre-lock decision status = %q, want blocked", params.Status.String)
+	}
+	dbfx.Exec(t, `DELETE FROM provider_breaker WHERE workspace_id = $1 AND provider = 'openai'`, testWorkspaceID)
+	tx, err := testPool.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if err := wfWrite.lockIssueAndVerify(context.Background(), testHandler, testHandler.Queries.WithTx(tx)); !errors.Is(err, errWorkflowChanged) {
+		t.Fatalf("verify after reviewer breaker drift = %v, want errWorkflowChanged", err)
 	}
 }
