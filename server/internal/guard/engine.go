@@ -138,6 +138,12 @@ func (e *Engine) Exec(ctx context.Context, tool string, args []string) (int, err
 		e.log(&Plugin{Name: "repository-allowlist"}, tool, args, d)
 		return 2, nil
 	}
+	if line, hit := e.releasePR(ctx, tool, args); hit {
+		d := refuse(2, "%s", line)
+		fmt.Fprintln(e.Err, "guard: "+d.line)
+		e.log(&Plugin{Name: "release-pr"}, tool, args, d)
+		return 2, nil
+	}
 	if tool == "git" {
 		if line, hit := e.shallowFetch(ctx, args); hit {
 			d := refuse(2, "%s", line)
