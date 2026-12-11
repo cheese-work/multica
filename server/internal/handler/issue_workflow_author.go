@@ -132,8 +132,9 @@ func liveExecutor(ctx context.Context, q *db.Queries, workspaceID, issueID pgtyp
 }
 
 // recordAuthor keeps the issue's author in the transaction that moves it: the
-// assignee an author step handed the issue to, or the one a person gave the
-// issue while it sits in an author step.
+// assignee an author step handed the issue to, or the one a person or an agent
+// (a leader, a reviewer) gave the issue while it sits in an author step
+// (CHE-12408). The Router is never recorded: it never implements (CHE-12075).
 func (w *workflowWrite) recordAuthor(ctx context.Context, q *db.Queries, moved db.Issue) error {
 	if w == nil || !moved.AssigneeID.Valid || !moved.AssigneeType.Valid {
 		return nil
@@ -143,7 +144,7 @@ func (w *workflowWrite) recordAuthor(ctx context.Context, q *db.Queries, moved d
 		if w.handoff.step.Handler.Type != issueworkflow.HandlerAuthor {
 			return nil
 		}
-	case w.assigneeTouched && !w.caller.agent &&
+	case w.assigneeTouched &&
 		(moved.AssigneeType != w.prev.AssigneeType || moved.AssigneeID != w.prev.AssigneeID):
 		def, _, err := issueworkflow.ForIssue(ctx, q, moved.WorkspaceID, moved.WorkflowID, moved.ProjectID)
 		if err != nil || def == nil {
@@ -159,6 +160,9 @@ func (w *workflowWrite) recordAuthor(ctx context.Context, q *db.Queries, moved d
 }
 
 func (w *workflowWrite) setAuthor(ctx context.Context, q *db.Queries, moved db.Issue) error {
+	if moved.AssigneeType.String == issueworkflow.HandlerAgent && routerAgentSet(ctx, q, moved.WorkspaceID)(moved.AssigneeID) {
+		return nil
+	}
 	var setBy pgtype.UUID
 	if id, err := util.ParseUUID(w.entry.actorID); err == nil {
 		setBy = id
