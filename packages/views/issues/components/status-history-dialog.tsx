@@ -116,12 +116,12 @@ export function StatusHistoryDialog({
           <DialogDescription>{t(($) => $.status_history.description)}</DialogDescription>
         </DialogHeader>
         {truncated && (
-          <p role="status" className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
+          <p role="status" className="rounded-md bg-muted px-3 py-2 text-caption text-muted-foreground">
             {t(($) => $.status_history.truncated)}
           </p>
         )}
         {items.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{t(($) => $.status_history.empty)}</p>
+          <p className="text-body text-muted-foreground">{t(($) => $.status_history.empty)}</p>
         ) : (
           <>
             {items.length > 1 && (
@@ -134,7 +134,7 @@ export function StatusHistoryDialog({
                   value={[selected]}
                   onValueChange={(v) => setPicked(Array.isArray(v) ? (v[0] ?? 0) : v)}
                 />
-                <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                <span className="shrink-0 text-caption tabular-nums text-muted-foreground">
                   {t(($) => $.status_history.position, { current: selected + 1, total: items.length })}
                 </span>
               </div>
@@ -152,7 +152,7 @@ export function StatusHistoryDialog({
                 <li
                   key={item.id}
                   aria-current={i === selected ? "step" : undefined}
-                  className={cn("rounded-md px-3 py-2 text-sm", i === selected && "bg-accent")}
+                  className={cn("rounded-md px-3 py-2 text-body", i === selected && "bg-accent")}
                   ref={(el) => {
                     if (el && i === selected) el.scrollIntoView?.({ block: "nearest" });
                   }}
@@ -162,7 +162,7 @@ export function StatusHistoryDialog({
                     <ArrowRight className="size-3 text-muted-foreground" aria-hidden />
                     <span>{statusText(item.to)}</span>
                   </div>
-                  <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+                  <div className="flex flex-wrap items-center gap-x-2 text-caption text-muted-foreground">
                     <span>{causeText(item)}</span>
                     <span>{dateFormat.format(new Date(item.createdAt))}</span>
                     {item.handoffCommentId && (

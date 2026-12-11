@@ -37,7 +37,7 @@ WITH ranked AS (
  COALESCE(actor_agent.name,actor_user.name,'')::text AS filter_actor_name,
   (CASE WHEN EXISTS(SELECT 1 FROM agent_task_queue ft JOIN agent fa ON fa.id=ft.agent_id AND fa.workspace_id=w.workspace_id
    WHERE ft.id=w.filter_task_id AND ft.issue_id=w.issue_id AND fa.id=ANY(@agent_ids::uuid[])) THEN w.filter_task_id END)::uuid AS filter_task_id,
-  source.name AS filter_agent_name,w.interval_seconds,w.cron_expression,w.timezone,w.next_fire_at,w.condition,
+  source.name AS filter_agent_name,w.interval_seconds,w.cron_expression,w.timezone,w.next_fire_at,w.expires_at,w.condition,
   count(*) OVER(PARTITION BY w.issue_id) AS active_count,
   count(*) FILTER(WHERE w.kind='event') OVER(PARTITION BY w.issue_id) AS event_count,
   row_number() OVER(PARTITION BY w.issue_id ORDER BY w.next_fire_at NULLS LAST,w.created_at,w.id) AS rank
@@ -55,7 +55,7 @@ LEFT JOIN agent source ON source.id=w.filter_agent_id AND source.workspace_id=w.
   AND NOT EXISTS(SELECT 1 FROM issue_status s WHERE s.workspace_id=i.workspace_id AND s.key=i.status AND s.category IN ('done','closed'))
   AND NOT EXISTS(SELECT 1 FROM project pp WHERE pp.id=i.project_id AND pp.workspace_id=i.workspace_id AND pp.status IN ('paused','cancelled','completed'))
 )
-SELECT issue_id,id,agent_id,agent_name,kind,mode,event_types,filter_actor_type,filter_actor_id,filter_actor_name,filter_task_id,filter_agent_name,interval_seconds,cron_expression,timezone,next_fire_at,condition,active_count,event_count
+SELECT issue_id,id,agent_id,agent_name,kind,mode,event_types,filter_actor_type,filter_actor_id,filter_actor_name,filter_task_id,filter_agent_name,interval_seconds,cron_expression,timezone,next_fire_at,expires_at,condition,active_count,event_count
 FROM ranked WHERE rank<=3 ORDER BY issue_id,rank;
 -- name: GetIssueWakeup :one
 SELECT * FROM issue_wakeup WHERE id= @id AND workspace_id= @workspace_id;
@@ -121,26 +121,35 @@ WHERE w.id IN (SELECT r.wakeup_id FROM issue_wakeup_receipt r WHERE r.processed_
   AND (w.aggregate_retry_at IS NULL OR w.aggregate_retry_at<=now())
   -- Inactive and paused projects freeze their issues' wakeups until resumed (CHE-11089).
   AND NOT EXISTS(SELECT 1 FROM issue ip JOIN project pp ON pp.id=ip.project_id AND pp.workspace_id=ip.workspace_id WHERE ip.id=w.issue_id AND pp.status IN ('paused','cancelled','completed'))
-ORDER BY w.updated_at,w.id LIMIT @row_limit;
+-- CHE-12223: rules an earlier capped pass already visited go last, so scan
+-- progress rotates without a row write (the scheduler keeps the ids in memory).
+ORDER BY (w.id = ANY(@visited_ids::uuid[])),w.updated_at,w.id LIMIT @row_limit;
 -- name: ListDueWakeups :many
 -- Scheduler lane 2: schedules, deadlines and condition checks that are due.
 -- Rules already visited in this pass are skipped.
-WITH candidates AS (
- SELECT id FROM issue_wakeup WHERE enabled AND kind<>'event' AND next_fire_at<=now()
- UNION
- SELECT id FROM issue_wakeup WHERE enabled AND expires_at<=now()
- UNION
- SELECT id FROM issue_wakeup WHERE enabled AND condition IS NOT NULL AND next_fire_at<=now()
- UNION
- -- Rate-paused PR rules recover by the clock, on any issue PR dispatch accepts
- -- (everything but the closed category; see systemWakeupIssueActive).
- SELECT w.id FROM issue_wakeup w JOIN issue i ON i.id=w.issue_id AND i.workspace_id=w.workspace_id
- WHERE NOT w.enabled AND w.paused_reason='rate' AND w.system_rule IN ('pr_merged','pr_checks_failed','pr_needs_attention','pr_checks_passed','pr_dequeued')
+-- Shape (CHE-12116): one issue_wakeup scan whose OR arms each match a partial
+-- index (issue_wakeup_due_idx, issue_wakeup_expiry_idx,
+-- idx_issue_wakeup_paused_reason), so the planner reads the due rows once in a
+-- BitmapOr and filters them in place. A UNION of ids joined back to
+-- issue_wakeup re-read every candidate through issue_wakeup_id_idx and
+-- scanned the due index twice. The arms need no UNION: the rate arm is NOT
+-- enabled, the others are enabled.
+-- Rate-paused PR rules recover by the clock, on any issue PR dispatch accepts
+-- (everything but the closed category; see systemWakeupIssueActive). They are
+-- few, so rate_paused resolves their issue check once from
+-- idx_issue_wakeup_paused_reason and the scan probes its hash. A correlated
+-- issue probe in the OR arm is costed for every scanned row.
+WITH rate_paused AS MATERIALIZED (
+ SELECT r.id FROM issue_wakeup r JOIN issue i ON i.id=r.issue_id AND i.workspace_id=r.workspace_id
+ WHERE NOT r.enabled AND r.paused_reason='rate' AND r.system_rule IN ('pr_merged','pr_checks_failed','pr_needs_attention','pr_checks_passed','pr_dequeued')
   AND i.status<>'cancelled'
   AND NOT EXISTS(SELECT 1 FROM issue_status s WHERE s.workspace_id=i.workspace_id AND s.key=i.status AND s.category='closed')
 )
-SELECT w.* FROM candidates c JOIN issue_wakeup w ON w.id=c.id
-WHERE (sqlc.narg('workspace_ids')::uuid[] IS NULL OR w.workspace_id = ANY(sqlc.narg('workspace_ids')::uuid[]))
+SELECT w.* FROM issue_wakeup w
+WHERE ((w.enabled AND w.next_fire_at<=now() AND (w.kind<>'event' OR w.condition IS NOT NULL))
+    OR (w.enabled AND w.expires_at<=now())
+    OR (NOT w.enabled AND w.paused_reason='rate' AND w.id IN (SELECT id FROM rate_paused)))
+  AND (sqlc.narg('workspace_ids')::uuid[] IS NULL OR w.workspace_id = ANY(sqlc.narg('workspace_ids')::uuid[]))
   AND NOT (w.id = ANY(@skip_ids::uuid[]))
   -- An instance a full aggregate counter delayed waits for its retry time.
   AND (w.aggregate_retry_at IS NULL OR w.aggregate_retry_at<=now())
@@ -157,7 +166,9 @@ WHERE (sqlc.narg('workspace_ids')::uuid[] IS NULL OR w.workspace_id = ANY(sqlc.n
 -- CHE-5252: a due one-shot (kind 'at') goes first. Every dispatch re-stamps
 -- updated_at, so a fresh one-shot sorted behind all older recurring rules and
 -- waited out whole passes of them.
-ORDER BY (w.kind<>'at'),w.updated_at,w.id LIMIT @row_limit;
+-- CHE-12223: rules an earlier capped pass already visited go last (see
+-- ListInputWakeups); a due one-shot not yet visited still goes first.
+ORDER BY (w.id = ANY(@visited_ids::uuid[])),(w.kind<>'at'),w.updated_at,w.id LIMIT @row_limit;
 -- name: ListPendingWakeupInputGroups :many
 -- Scheduler observability over unprocessed inputs, grouped per rule and by
 -- whether a run still reserves them. Dispatch deliberately keeps some inputs
@@ -248,7 +259,14 @@ UPDATE issue_wakeup_receipt SET processed_at=now() WHERE wakeup_id= @id AND proc
 -- name: AdvanceIssueWakeup :exec
 -- Progress bookkeeping never lifts a pause: a paused or disabled row stays
 -- off, so enabled, paused_reason and disabled_at cannot drift apart.
-UPDATE issue_wakeup SET enabled= @enabled::bool AND paused_reason IS NULL AND disabled_at IS NULL,next_fire_at=sqlc.narg(next_fire_at),last_task_id=COALESCE(sqlc.narg(last_task_id),last_task_id),last_error=sqlc.narg(last_error),updated_at=clock_timestamp() WHERE id= @id;
+UPDATE issue_wakeup SET enabled= @enabled::bool AND paused_reason IS NULL AND disabled_at IS NULL,next_fire_at=sqlc.narg(next_fire_at),last_task_id=COALESCE(sqlc.narg(last_task_id),last_task_id),last_error=sqlc.narg(last_error),updated_at=clock_timestamp() WHERE id= @id
+-- CHE-12223: a pass that leaves every bookkeeping column as it was writes
+-- nothing, so a deferred or held wakeup no longer rewrites its row (and WAL)
+-- on each scheduler pass.
+AND (enabled IS DISTINCT FROM (@enabled::bool AND paused_reason IS NULL AND disabled_at IS NULL)
+  OR next_fire_at IS DISTINCT FROM sqlc.narg(next_fire_at)
+  OR last_error IS DISTINCT FROM sqlc.narg(last_error)
+  OR (sqlc.narg(last_task_id)::uuid IS NOT NULL AND last_task_id IS DISTINCT FROM sqlc.narg(last_task_id)));
 -- name: FindPendingWakeupTask :one
 SELECT * FROM agent_task_queue WHERE context->>'wakeup_id'= @wakeup_id::text AND status IN ('queued','dispatched') ORDER BY created_at LIMIT 1 FOR UPDATE;
 
@@ -334,10 +352,6 @@ SELECT * FROM issue_wakeup WHERE id= @id;
 UPDATE agent_task_queue SET handoff_note=sqlc.narg(handoff_note), context=COALESCE(context,'{}'::jsonb) || jsonb_build_object('wakeup_evidence', @wakeup_evidence::jsonb) WHERE id= @id AND status='queued' RETURNING *;
 -- name: NoteWakeupFailure :exec
 UPDATE issue_wakeup SET last_error=sqlc.narg(last_error),updated_at=clock_timestamp() WHERE id= @id;
--- name: TouchWakeupDispatch :exec
--- Move blocked configurations to the back of the scan so one noisy issue
--- cannot monopolize the bounded batch.
-UPDATE issue_wakeup SET updated_at=clock_timestamp() WHERE id= @id;
 
 -- name: SetWakeupMutationSource :exec
 SELECT set_config('multica.actor_type', @actor_type::text, true),

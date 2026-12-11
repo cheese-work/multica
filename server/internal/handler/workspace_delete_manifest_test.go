@@ -159,6 +159,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"decision_answer":                    workspaceDeleteWorker,
 	"decision_bound_write":               workspaceDeleteWorker,
 	"decision_class_change":              workspaceDeleteWorker,
+	"decision_delegation":                workspaceDelete,
 	"decision_expiry_digest":             workspaceDelete,
 	"decision_expiry_digest_request":     workspaceDeleteWorker,
 	"decision_intent":                    workspaceDeleteWorker,
@@ -242,6 +243,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"issue_description_collab_state":     workspaceDelete,
 	"issue_description_collab_revision":  workspaceDelete, // no FK; removed by workspace_id in DeleteWorkspaceIssueRoots.
 	"issue_label":                        workspaceDelete,
+	"issue_notify_cursor":                workspaceDelete,
 	"issue_property":                     workspaceDelete,
 	"issue_pr_automation":                workspaceDelete,
 	"issue_pull_request":                 workspaceDelete,
@@ -332,6 +334,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"issue_taint_clear":                  workspaceDelete,
 	"issue_run_taint":                    workspaceDelete,
 	"runtime_profile":                    workspaceDelete,
+	"runtime_recovery_wake":              workspaceDelete,
 	"schema_contracts":                   workspaceDeleteKeep, // CHE-7486 N5r runner-created fence row per contract migration, no workspace_id.
 	"schema_migrations":                  workspaceDeleteKeep,
 	"search_index_change":                workspaceDelete,

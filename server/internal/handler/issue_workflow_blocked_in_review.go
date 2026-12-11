@@ -55,7 +55,11 @@ func (h *Handler) checkVerifiedBlockedToInReview(ctx context.Context, q *db.Quer
 		return err
 	}
 	var openHeads []string
+	var closedUnmergedAt time.Time
 	for _, p := range prs {
+		if p.State == "closed" && p.PrUpdatedAt.Valid && p.PrUpdatedAt.Time.After(closedUnmergedAt) {
+			closedUnmergedAt = p.PrUpdatedAt.Time
+		}
 		if p.State != "open" && p.State != "draft" {
 			continue
 		}
@@ -71,7 +75,12 @@ func (h *Handler) checkVerifiedBlockedToInReview(ctx context.Context, q *db.Quer
 		}
 	}
 	if len(openHeads) == 0 {
-		return blockedToInReviewRefusal(def, "an open, non-draft pull request is required")
+		// Only the no-open-PR path adds this gate; the PR path stays as in CHE-11882.
+		if hasOpen, err := q.HasOpenDecisionRequestCoveringIssue(ctx, db.HasOpenDecisionRequestCoveringIssueParams{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID}); err != nil {
+			return err
+		} else if hasOpen {
+			return blockedToInReviewRefusal(def, "an open decision request is pending")
+		}
 	}
 
 	guard, err := h.loadReviewerGuard(ctx, q, issue.ID)
@@ -91,6 +100,10 @@ func (h *Handler) checkVerifiedBlockedToInReview(ctx context.Context, q *db.Quer
 	if verr == nil && verdict.Action == activityChangesRequested {
 		t := verdict.CreatedAt.Time
 		latestChangesAt = &t
+	}
+	noOpenPR := len(openHeads) == 0
+	if noOpenPR {
+		return h.checkStandingPassWithoutOpenPR(ctx, q, issue, def, verdict, verr, closedUnmergedAt, latestChangesAt, guard, ghPRs)
 	}
 	if verr == nil && verdict.Action == activityPassed && verdict.ActorID.Valid {
 		ok, err := h.standingPassActivityMatchesHeads(ctx, q, issue, verdict, openHeads, guard, ghPRs)
@@ -114,6 +127,66 @@ func (h *Handler) checkVerifiedBlockedToInReview(ctx context.Context, q *db.Quer
 		if !passed {
 			return blockedToInReviewRefusal(def, "a verified cross-lab PASS verdict on the current PR head is required")
 		}
+	}
+	return nil
+}
+
+// checkStandingPassWithoutOpenPR covers an issue with no open or draft PR (no PR
+// at all, or every linked PR merged/closed): the latest verified cross-lab PASS
+// stands without a head binding. A PR closed unmerged keeps the issue blocked
+// unless the PASS post-dates the close (CHE-12129).
+func (h *Handler) checkStandingPassWithoutOpenPR(ctx context.Context, q *db.Queries, issue db.Issue, def issueworkflow.Definition, verdict db.GetLatestIssueVerdictRow, verr error, closedUnmergedAt time.Time, latestChangesAt *time.Time, guard *reviewerGuard, ghPRs []db.ListPullRequestsByIssueRow) error {
+	refuse := func() error {
+		return blockedToInReviewRefusal(def, "a verified cross-lab PASS verdict is required")
+	}
+	comments, err := loadAgentVerdictComments(ctx, q, issue)
+	if err != nil {
+		return err
+	}
+	// A CHANGES from any reviewer, in a comment or the activity log, voids every
+	// earlier PASS; so does a close of an unmerged PR.
+	floor := latestChangesAt
+	raise := func(t time.Time) {
+		if floor == nil || t.After(*floor) {
+			floor = &t
+		}
+	}
+	if !closedUnmergedAt.IsZero() {
+		raise(closedUnmergedAt)
+	}
+	for _, c := range comments {
+		if w := headlessVerdictWord(c); w != "" && w != "PASS" {
+			raise(c.effectiveAt)
+		}
+	}
+	if verr == nil && verdict.Action == activityPassed && verdict.ActorID.Valid && (floor == nil || verdict.CreatedAt.Time.After(*floor)) {
+		var details struct {
+			Findings string `json:"findings"`
+		}
+		var findings []ReviewFinding
+		if json.Unmarshal(verdict.Details, &details) == nil && json.Unmarshal([]byte(details.Findings), &findings) == nil &&
+			!slices.ContainsFunc(findings, func(f ReviewFinding) bool { return f.Severity == "P0" || f.Severity == "P1" }) {
+			voided, err := q.CountIssueVerdictBreaksSince(ctx, db.CountIssueVerdictBreaksSinceParams{IssueID: issue.ID, Since: verdict.CreatedAt})
+			if err != nil {
+				return err
+			}
+			if voided == 0 {
+				ok, err := h.isIndependentActiveReviewer(ctx, q, issue.WorkspaceID, verdict.ActorID, guard, ghPRs)
+				if err != nil {
+					return err
+				}
+				if ok {
+					return nil
+				}
+			}
+		}
+	}
+	passed, err := h.hasVerifiedPassCommentOnHead(ctx, q, issue, "", comments, floor, guard, ghPRs)
+	if err != nil {
+		return err
+	}
+	if !passed {
+		return refuse()
 	}
 	return nil
 }
@@ -203,8 +276,15 @@ func (h *Handler) hasVerifiedPassCommentOnHead(ctx context.Context, q *db.Querie
 		if !ok && word == "" && c.isReviewTask {
 			word, commentHead, ok = parseReviewStepPassComment(c.content)
 			reviewer = ""
+			if head == "" && word == "" {
+				word, ok = parseHeadlessReviewTaskVerdict(c.content)
+			}
 		}
-		if commentHead == head && (word != "" && word != "PASS" || ok) {
+		if head == "" && !ok && word == "PASS" {
+			// no open PR: a PASS needs no head binding, but must still be a trusted signed form
+			ok = c.isReviewTask
+		}
+		if (head == "" || commentHead == head) && (word != "" && word != "PASS" || ok) {
 			bySigner[c.authorID] = latest{
 				pass: word == "PASS" && (reviewer == "" || reviewer == c.signerName) && c.ownTask && !c.edited,
 				at:   c.createdAt,
@@ -240,6 +320,34 @@ func (h *Handler) hasVerifiedPassCommentOnHead(ctx context.Context, q *db.Querie
 		}
 	}
 	return false, nil
+}
+
+// headlessVerdictWord returns the verdict word an agent comment carries, in a
+// signed attestation or a reviewer-task first line, or "" when it has none.
+func headlessVerdictWord(c agentVerdictComment) string {
+	if word, _, _, _ := service.ParseVerdictAttestation(c.content); word != "" {
+		return word
+	}
+	if c.isReviewTask {
+		word, _ := parseHeadlessReviewTaskVerdict(c.content)
+		return word
+	}
+	return ""
+}
+
+// parseHeadlessReviewTaskVerdict reads the verdict word of a reviewer-task
+// comment's first line when no PR head exists to bind it to (CHE-12129).
+func parseHeadlessReviewTaskVerdict(content string) (word string, ok bool) {
+	first, _, _ := strings.Cut(strings.TrimSpace(content), "\n")
+	if strings.Contains(strings.ToLower(first), "signed by") {
+		return "", false
+	}
+	m := reviewTaskFirstLineRE.FindStringSubmatch(first)
+	if m == nil {
+		return "", false
+	}
+	word = strings.ToUpper(strings.TrimSpace(m[1]))
+	return word, word == "PASS"
 }
 
 // parseReviewStepPassComment parses reviewer-task comments whose first line uses

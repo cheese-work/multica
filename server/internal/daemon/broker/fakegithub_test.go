@@ -33,6 +33,8 @@ type fakePR struct {
 	Base    string
 	Draft   bool
 	Ready   bool
+	Closed  bool
+	Merged  bool
 	Comment []string
 }
 
@@ -61,6 +63,11 @@ type fakeGitHub struct {
 	// dropReply makes a comment land and then cut the connection before any
 	// reply; refuse makes it answer 422 without landing.
 	dropReply, refuse bool
+	// mintStatus, when non-zero, makes the next mint answer that status with
+	// mintHeader and mintBody instead of a token.
+	mintStatus int
+	mintHeader map[string]string
+	mintBody   string
 	// gqlReply replaces the GraphQL answer; the mutation still applies.
 	gqlReply string
 }
@@ -152,6 +159,17 @@ func (f *fakeGitHub) handleMint(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad app jwt: "+err.Error(), http.StatusUnauthorized)
 		return
 	}
+	f.mu.Lock()
+	status, hdr, body := f.mintStatus, f.mintHeader, f.mintBody
+	f.mu.Unlock()
+	if status != 0 {
+		for k, v := range hdr {
+			w.Header().Set(k, v)
+		}
+		w.WriteHeader(status)
+		io.WriteString(w, body)
+		return
+	}
 	if f.fail(&f.failMint) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 		return
@@ -218,6 +236,9 @@ func (f *fakeGitHub) prJSON(p *fakePR) map[string]any {
 		"number": p.Number, "node_id": fmt.Sprintf("PR_node%d", p.Number),
 		"html_url": fmt.Sprintf("https://github.com/o/r/pull/%d", p.Number),
 		"head":     map[string]any{"ref": p.HeadRef, "repo": map[string]any{"id": p.RepoID}},
+		"draft":    p.Draft,
+		"state":    map[bool]string{true: "closed", false: "open"}[p.Closed || p.Merged],
+		"merged":   p.Merged,
 	}
 }
 
@@ -271,6 +292,8 @@ func (f *fakeGitHub) editPR(w http.ResponseWriter, r *http.Request, body []byte)
 			p.Title, _ = v.(string)
 		case "body":
 			p.Body, _ = v.(string)
+		case "state":
+			p.Closed = v == "closed"
 		default:
 			f.mu.Unlock()
 			http.Error(w, "unexpected field "+k, http.StatusUnprocessableEntity)

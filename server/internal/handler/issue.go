@@ -583,7 +583,8 @@ func updateIssueStoppingWakeups(ctx context.Context, q *db.Queries, params db.Up
 			return db.Issue{}, nil, err
 		}
 		if service.ProjectInactive(status) {
-			stopped, err := q.CancelAgentTasksByIssue(ctx, issue.ID)
+			// A pause drains: its running run lives on. Cancel and complete stop every run.
+			stopped, err := q.CancelIssueAgentTasks(ctx, db.CancelIssueAgentTasksParams{IssueID: issue.ID, KeepRunning: status == "paused"})
 			if err != nil {
 				return db.Issue{}, nil, err
 			}
@@ -1693,11 +1694,13 @@ func buildSearchQueryDriving(phrase string, terms []string, queryNum int, hasNum
 	if hasNum {
 		directHitParts = append(directHitParts, "im.number_exact")
 	}
-	// Cancelled issues sort behind every live match unless an exact title or
-	// identifier shows that the user is targeting that specific issue.
+	// Cancelled issues, and custom statuses in the closed category, sort behind
+	// every live match unless an exact title or identifier shows that the user
+	// is targeting that specific issue. The built-in key is matched on its own
+	// so the demotion holds even where the catalog has no row for it.
 	cancelledRank := fmt.Sprintf(
-		"CASE WHEN im.status = 'cancelled' AND NOT (%s) THEN 1 ELSE 0 END",
-		strings.Join(directHitParts, " OR "),
+		"CASE WHEN (im.status = 'cancelled' OR im.status IN (SELECT s.key FROM issue_status s WHERE s.workspace_id = %s AND s.category = '%s')) AND NOT (%s) THEN 1 ELSE 0 END",
+		wsParam, issuestatus.CategoryClosed, strings.Join(directHitParts, " OR "),
 	)
 	statusRank := `CASE im.status
 		WHEN 'in_progress' THEN 0
@@ -4730,18 +4733,6 @@ func writeAgentUnavailable(w http.ResponseWriter, reason string, reasonCode disp
 	})
 }
 
-// isRuntimeOnline returns true when the given runtime is currently
-// reachable (status == "online"). Quick-create rejects submissions whose
-// agent's runtime is offline so the user gets immediate feedback in the
-// modal instead of an inbox failure twenty seconds later.
-func (h *Handler) isRuntimeOnline(ctx context.Context, runtimeID pgtype.UUID) bool {
-	rt, err := h.getAgentRuntime(ctx, obsmetrics.RuntimeLookupSourceIssue, runtimeID)
-	if err != nil {
-		return false
-	}
-	return rt.Status == "online"
-}
-
 // checkQuickCreateDaemonVersion enforces MinQuickCreateCLIVersion against the
 // CLI version the daemon reported at registration time (stored on the runtime
 // row's metadata.cli_version). Returns (0, nil) when the version is
@@ -6584,7 +6575,8 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	// suppress_run, an unready agent), the wakeup is the only delivery left.
 	assigneeSupplied := req.AssigneeType != nil || req.AssigneeID != nil
 	chained := chainsSameOwner(actorType, callerRun, handoff, params)
-	suppressRun := req.SuppressRun || chained || (handoff != nil && handoff.suppressRun)
+	noStart, noStartReason := h.noStartForHandoff(r.Context(), callerRun, prevIssue, params, handoff, req.SuppressRun)
+	suppressRun := noStart || chained || (handoff != nil && handoff.suppressRun)
 	writeCtx, handed := withWakeupHandedTo(r.Context(), h.handedToAgentIfRun(r, actorType, actorID, prevIssue, params, assigneeSupplied, handoff != nil, suppressRun))
 	writeCtx = withQuickMoveCard(withBudgetActor(writeCtx, r), r)
 	// The handoff comment rides to the run as context. A run that will start
@@ -6878,7 +6870,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	// refresh more than this issue when its blockers change.
 	updatedPayload["blockers_changed"] = blockers.changes()
 	if handoff != nil {
-		ran, reason := h.deferHandoffRun(r.Context(), issue, willRun, "")
+		ran, reason := h.deferHandoffRun(r.Context(), issue, willRun, noStartReason)
 		if handoff.reviewHeadAnswered != nil {
 			reason = "review_head_answered"
 		} else if handoff.allLabsContributed != nil {
@@ -7917,7 +7909,8 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 
 		writeCtx := r.Context()
 		var handed wakeupHandoff
-		suppressRun := req.Updates.SuppressRun || (handoff != nil && handoff.suppressRun)
+		noStart, noStartReason := h.noStartForHandoff(r.Context(), callerRun, prevIssue, params, handoff, req.Updates.SuppressRun)
+		suppressRun := noStart || (handoff != nil && handoff.suppressRun)
 		releaseMove := func() {}
 		var statusRec *statusRecord
 		if hasFieldUpdate {
@@ -8108,7 +8101,7 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 				"prev_duplicate_of_issue_id": liveDuplicateMark(prevIssue.Status, prevIssue.DuplicateOfIssueID),
 			}
 			if handoff != nil {
-				ran, reason := h.deferHandoffRun(r.Context(), issue, willRun, "")
+				ran, reason := h.deferHandoffRun(r.Context(), issue, willRun, noStartReason)
 				handoffPayload := workflowHandoffPayload(issue, handoff, h.workflowHandoffBrief(r.Context(), issue, handoff), ran, reason)
 				batchPayload["workflow_handoff"] = handoffPayload
 				h.finishRecordedHandoff(r.Context(), statusRec, handoffPayload)
