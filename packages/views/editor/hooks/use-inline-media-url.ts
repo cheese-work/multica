@@ -79,10 +79,8 @@ export function __resetInlineMediaBlobCacheForTests(): void {
 // `<img>`: a file card only needs a link, and downloading a 100 MB archive
 // into renderer memory to draw a chip would be a bad trade.
 //
-// `pending` is true while that upgrade is still in flight — `url` is then the
-// picked URL, which this client may be unable to load. A caller that treats a
-// load failure as meaningful (the viewer skips broken images) waits it out
-// instead of rendering it.
+// `pending` is true while that upgrade is still in flight — `url` is then
+// empty, because the picked URL is one this client may be unable to load.
 // Viewers and neighbour prefetch reauthenticate stale metadata on mount;
 // inline thumbnails stay lazy. A disabled call fetches nothing and returns
 // the picked URL, for a caller that is not rendering the original.
@@ -139,14 +137,11 @@ export function useResignedInlineMedia(
     enabled: needsResign && !currentMetadata,
     staleTime: refreshOnMount ? PREVIEW_RESIGN_STALE_MS : RESIGN_STALE_MS,
     gcTime: RESIGN_STALE_MS,
-    ...(refreshOnMount
-      ? {
-          retry: retryAttachmentPreview,
-          refetchOnMount: true,
-          refetchOnWindowFocus: recoverFailedPreview,
-          refetchOnReconnect: recoverFailedPreview,
-        }
-      : {}),
+    // A transient 5xx must not pin the failure for the stale window.
+    retry: retryAttachmentPreview,
+    refetchOnWindowFocus: recoverFailedPreview,
+    refetchOnReconnect: recoverFailedPreview,
+    ...(refreshOnMount ? { refetchOnMount: true } : {}),
   });
 
   const fresh = currentMetadata ?? metadataQuery.data;
@@ -174,13 +169,9 @@ export function useResignedInlineMedia(
     enabled: needsResign && blobFallback && isAuthenticated && signedUrl === "",
     staleTime: Infinity,
     gcTime: INLINE_BLOB_GC_MS,
-    ...(refreshOnMount
-      ? {
-          retry: retryAttachmentPreview,
-          refetchOnWindowFocus: recoverFailedPreview,
-          refetchOnReconnect: recoverFailedPreview,
-        }
-      : {}),
+    retry: retryAttachmentPreview,
+    refetchOnWindowFocus: recoverFailedPreview,
+    refetchOnReconnect: recoverFailedPreview,
   });
   const blobUrl = useObjectURL(resignAttachmentId, blob, isAuthenticated);
 
@@ -210,8 +201,11 @@ export function useResignedInlineMedia(
   // renders the bytes — while they are. A failure at either step ends the
   // wait on the picked URL.
   const pending = !freshFailed && (!fresh || (blobFallback && !blobFailed));
+  // While pending, the picked URL is one this client cannot load natively
+  // (no cookie / Bearer on a resource fetch): handing it to <img> would paint a
+  // 401 broken-image icon, so withhold it until the upgrade settles.
   return {
-    url: refreshOnMount ? "" : pickedUrl,
+    url: refreshOnMount || pending ? "" : pickedUrl,
     pending,
     failed: freshFailed || blobFailed,
   };
