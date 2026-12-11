@@ -245,11 +245,10 @@ func (h *Handler) LintIssueWorkflows(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"workflows": res, "total": len(res)})
 }
 
-// lintProposedSave lints the workflow as a save would leave it. The live
-// runtime check (WF012) is skipped: a save is not the moment to judge which
-// runtimes happen to be online. Statuses come from catalog, which already
-// holds the statuses this save created.
-func (h *Handler) lintProposedSave(ctx context.Context, wsUUID pgtype.UUID, userID, role string, current db.IssueWorkflow, proposed issueworkflow.Definition, catalog map[string]issueworkflow.CatalogEntry, projects []db.Project) ([]workflowlint.Finding, error) {
+// lintProposed lints a proposed workflow with the caller's live-runtime policy.
+// Save callers pass live=false because a save does not judge current runtime
+// availability; candidate previews pass live=true.
+func (h *Handler) lintProposed(ctx context.Context, wsUUID pgtype.UUID, userID, role string, current db.IssueWorkflow, proposed issueworkflow.Definition, catalog map[string]issueworkflow.CatalogEntry, projects []db.Project, live bool) ([]workflowlint.Finding, error) {
 	all, err := h.Queries.ListIssueWorkflows(ctx, wsUUID)
 	if err != nil {
 		return nil, err
@@ -258,7 +257,7 @@ func (h *Handler) lintProposedSave(ctx context.Context, wsUUID pgtype.UUID, user
 	if err != nil {
 		return nil, err
 	}
-	env.Live = false
+	env.Live = live
 	id := uuidToString(current.ID)
 	projectIDs := make([]string, len(projects))
 	for i, p := range projects {
