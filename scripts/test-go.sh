@@ -209,7 +209,9 @@ if [ "$only" != agent ]; then
     fi
   fi
   migrate_status=0
-  if [ "$regular_status" -eq 0 ] && { [ -z "$partition" ] || [ "$partition" = rest ]; }; then
+  # The rerun fixture (scripts/test-go-rerun.test.sh) is a minimal module with
+  # no cmd/migrate, so only run the migrate package where it exists.
+  if [ "$regular_status" -eq 0 ] && [ -d ./cmd/migrate ] && { [ -z "$partition" ] || [ "$partition" = rest ]; }; then
     # Parallel migration fixtures each hold admin and schema pools, and index
     # cleanup hooks open additional connections. Keep them within the shared
     # Postgres budget without reducing the explicit concurrent-runner tests.
