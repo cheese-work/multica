@@ -18,7 +18,7 @@ import (
 // server wakes the issue's agent shortly after, so no issue sleeps past the
 // reset. The issue never changes status and no human is asked.
 const (
-	ActivityGitHubRateLimitResume = "github_rate_limit_resume"
+	ActivityGitHubRateLimitResume = wakeupActivityGitHubRateLimitResume
 
 	// GitHubRateResumeMaxWait bounds a reported reset, so a bad header never
 	// parks an issue for more than a little over the primary limit's window.
