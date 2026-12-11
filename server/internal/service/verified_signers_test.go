@@ -159,6 +159,21 @@ func TestVerifiedSignersANewerFailWithdrawsThePass(t *testing.T) {
 	m.wantSigners(t, sol)
 }
 
+func TestVerifiedSignersChangesRequestedWithdrawsThePass(t *testing.T) {
+	m := passFixture(t)
+	terra := m.signer(t, "terra", "gpt-6.1-terra")
+	m.say(t, "agent", terra, verdictBy("PASS", "a", "x"), m.clock.Add(-2*time.Hour))
+	m.say(t, "agent", terra, verdictBy("CHANGES REQUESTED", "a", "x"), m.clock.Add(-time.Hour))
+
+	got := m.read(t, protectionOn)
+	if len(got.Signers) != 0 {
+		t.Fatalf("signers = %+v, want the withdrawn PASS removed", got.Signers)
+	}
+	if len(got.Reviewers) != 1 || got.Reviewers[0].LatestVerdict != "CHANGES REQUESTED" || !got.Reviewers[0].WithdrewPass {
+		t.Fatalf("reviewers = %+v, want raw CHANGES REQUESTED with withdrew_pass=true", got.Reviewers)
+	}
+}
+
 func TestVerifiedSignersExposesTheLatestReviewerVerdict(t *testing.T) {
 	m := passFixture(t)
 	terra := m.signer(t, "terra", "gpt-6.1-terra")

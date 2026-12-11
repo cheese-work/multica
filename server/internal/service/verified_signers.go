@@ -133,7 +133,7 @@ func verifiedSigners(ctx context.Context, tx pgx.Tx, workspaceID, issueID pgtype
 			return out, err
 		}
 		word, h, reviewer, ok := ParseVerdictAttestation(content)
-		if h == head && trackedVerdict(word) && (word != "PASS" || ok) {
+		if h == head && (word != "" && word != "PASS" || ok) {
 			prev := bySigner[signer]
 			pass := word == "PASS" && (reviewer == "" || reviewer == signerName) && ownTask && !edited
 			bySigner[signer] = latest{
@@ -176,15 +176,6 @@ func verifiedSigners(ctx context.Context, tx pgx.Tx, workspaceID, issueID pgtype
 	sort.Slice(out.Signers, func(i, j int) bool { return out.Signers[i].AgentID < out.Signers[j].AgentID })
 	sort.Slice(out.Reviewers, func(i, j int) bool { return out.Reviewers[i].AgentID < out.Reviewers[j].AgentID })
 	return out, nil
-}
-
-func trackedVerdict(word string) bool {
-	switch word {
-	case "PASS", "CHANGES", "FAIL", "BLOCKED":
-		return true
-	default:
-		return false
-	}
 }
 
 // agentIdentity names an agent and its lab. An archived agent keeps its name
