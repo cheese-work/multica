@@ -149,6 +149,41 @@ func (s *serverTokenSource) setLaunchPathForRepo(repoID int64, path string) {
 
 var appBotLogin = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\[bot\]$`)
 
+// resolveBrokerConfig returns the broker config a run in the workspace uses.
+// With the server token source, RepoIDs is the server-resolved workspace map
+// (owner/repo to GitHub repository ID, from the connected GitHub App
+// installation) overlaid by the host's local repo_ids, so a local entry
+// still wins. The result is a copy; the daemon's shared config never changes.
+// A server map that cannot be fetched leaves only the local entries, so an
+// unmapped repository still fails closed. Other token sources pass through.
+func (d *Daemon) resolveBrokerConfig(ctx context.Context, workspaceID string) *BrokerConfig {
+	if !d.usesServerTokenSource() {
+		return d.cfg.Broker
+	}
+	merged := make(map[string]int64, len(d.cfg.Broker.RepoIDs))
+	if d.client != nil && workspaceID != "" {
+		resp, err := d.client.GetWorkspaceRepos(ctx, workspaceID)
+		switch {
+		case err != nil:
+			if d.logger != nil {
+				d.logger.Warn("broker: server repo ids unavailable, using local repo_ids only", "workspace_id", workspaceID, "error", err)
+			}
+		default:
+			for slug, id := range resp.GitHubRepoIDs {
+				if id > 0 {
+					merged[strings.ToLower(slug)] = id
+				}
+			}
+		}
+	}
+	for slug, id := range d.cfg.Broker.RepoIDs {
+		merged[slug] = id
+	}
+	cfg := *d.cfg.Broker
+	cfg.RepoIDs = merged
+	return &cfg
+}
+
 func (d *Daemon) usesServerTokenSource() bool {
 	return d != nil && d.cfg.Broker != nil && d.cfg.Broker.TokenSource == "server"
 }
@@ -202,7 +237,10 @@ func (p *taskRemoteAuthProvider) AuthorizeRemoteRead(ctx context.Context, repoUR
 		return repocache.RemoteAuthGrant{}, fmt.Errorf("%w: server token source is not configured", repocache.ErrRemoteAuthUnavailable)
 	}
 	slug, ok := strings.CutPrefix(repocache.RepoIdentity(repoURL), "github.com/")
-	repoID, known := d.cfg.Broker.RepoIDs[slug]
+	// Local override first, then the server-resolved workspace map. Neither
+	// source naming a positive repo ID fails closed: no anonymous, PAT or local
+	// credential fallback.
+	repoID, known := d.resolveBrokerConfig(ctx, p.activeTask.WorkspaceID).RepoIDs[slug]
 	if !ok || !known || repoID <= 0 {
 		return repocache.RemoteAuthGrant{}, fmt.Errorf("%w: no GitHub repository ID configured for %s", repocache.ErrRemoteAuthUnavailable, redact.Text(repoURL))
 	}
@@ -306,9 +344,8 @@ func LoadBrokerConfig(path string) (*BrokerConfig, error) {
 		if c.KeyFile != "" {
 			return nil, fmt.Errorf("%s: server token source must not set key_file", path)
 		}
-		if len(c.RepoIDs) == 0 {
-			return nil, fmt.Errorf("%s: server token source requires repo_ids", path)
-		}
+		// repo_ids is optional: it is a local override. Repositories it does
+		// not name resolve through the server's GitHub App installation.
 	default:
 		return nil, fmt.Errorf("%s: token_source must be \"local\" or \"server\"", path)
 	}
