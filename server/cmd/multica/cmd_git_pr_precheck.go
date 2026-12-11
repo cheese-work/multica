@@ -3,12 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -34,6 +35,7 @@ const (
 var precheckExec = func(ctx context.Context, dir string, env []string, name string, args ...string) (string, string, int, error) {
 	c := exec.CommandContext(ctx, name, args...)
 	c.Dir = dir
+	c.WaitDelay = 200 * time.Millisecond // a killed script's child must not hold the pipes open
 	c.Env = append(os.Environ(), env...)
 	var out, errb bytes.Buffer
 	c.Stdout, c.Stderr = &out, &errb
@@ -56,7 +58,7 @@ func precheckPR(cmd *cobra.Command, req broker.PRRequest) error {
 	}
 	ctx, cancel := context.WithTimeout(cmd.Context(), precheckTimeout)
 	defer cancel()
-	problems := localPRProblems(ctx, req)
+	problems, identityPending := localPRProblems(ctx, req)
 	if len(problems) == 0 {
 		return nil
 	}
@@ -65,70 +67,77 @@ func precheckPR(cmd *cobra.Command, req broker.PRRequest) error {
 	for i, p := range problems {
 		fmt.Fprintf(&b, "  %d. %s\n", i+1, p)
 	}
+	if identityPending {
+		b.WriteString(identityLaterNote + "\n")
+	}
 	b.WriteString("(Skip this local check with --no-precheck or MULTICA_PR_PRECHECK=off; CI still judges the PR.)")
 	return errors.New(b.String())
 }
 
-func localPRProblems(ctx context.Context, req broker.PRRequest) []string {
-	title, body := deref(req.Title), deref(req.Body)
-	if req.Op == "create" && req.Body == nil {
-		body = ""
+// changelogScript marks a repository that keeps a Changelog policy: its own CI checker. A repository without it, and an
+// upstream candidate (base upstream-main, which CI exempts), is not asked for a Changelog line.
+const (
+	changelogScript   = "scripts/fork-changelog.mjs"
+	upstreamBase      = "upstream-main"
+	identityOnlyLimit = 400 // more changed files than this: scan the whole tree instead of naming each file
+	identityLaterNote = "(Identity literals is checked once these are fixed.)"
+)
+
+type prState struct{ base, title, body string }
+
+// editedPR returns the PR as it will read after an edit: the live base, title and body, with the edit applied. ok is false
+// when the live PR cannot be read here, and the caller judges only what the edit sets.
+func editedPR(ctx context.Context, req broker.PRRequest) (prState, bool) {
+	out, _, code, err := precheckExec(ctx, "", nil, "gh", "pr", "view", strconv.Itoa(req.Number), "--json", "baseRefName,title,body")
+	if err != nil || code != 0 {
+		return prState{}, false
 	}
+	var live struct {
+		BaseRefName string `json:"baseRefName"`
+		Title       string `json:"title"`
+		Body        string `json:"body"`
+	}
+	if json.Unmarshal([]byte(out), &live) != nil || live.BaseRefName == "" {
+		return prState{}, false
+	}
+	st := prState{base: live.BaseRefName, title: live.Title, body: live.Body}
+	if req.Title != nil {
+		st.title = *req.Title
+	}
+	if req.Body != nil {
+		st.body = *req.Body
+	}
+	return st, true
+}
+
+// The second result is true when the identity scan was left unfinished because cheaper problems were already known.
+func localPRProblems(ctx context.Context, req broker.PRRequest) ([]string, bool) {
+	st := prState{base: req.Base, title: deref(req.Title), body: deref(req.Body)}
+	known := true // the whole PR text is known (a create, or an edit whose live PR was read)
+	if req.Op == "edit" {
+		if st, known = editedPR(ctx, req); !known {
+			// Live PR unreadable: judge only what the edit sets, as far as it can be judged alone.
+			st = prState{title: deref(req.Title), body: deref(req.Body)}
+		}
+	}
+	run := precheckExec // read once: a scan left running after we return must not see a later replacement
 	git := func(args ...string) (string, bool) {
-		out, _, code, err := precheckExec(ctx, "", nil, "git", args...)
+		out, _, code, err := run(ctx, "", nil, "git", args...)
 		return strings.TrimSpace(out), err == nil && code == 0
 	}
 	root, ok := git("rev-parse", "--show-toplevel")
 	if !ok {
-		return nil
+		return nil, false
 	}
-	var mu sync.Mutex
-	var problems []string
-	add := func(p ...string) {
-		mu.Lock()
-		problems = append(problems, p...)
-		mu.Unlock()
+	exists := func(script string) bool {
+		_, err := os.Stat(root + "/" + script)
+		return err == nil
 	}
-	var wg sync.WaitGroup
-	runNode := func(script string, env []string, args []string, onFail func(stdout, stderr string)) {
-		if _, err := os.Stat(root + "/" + script); err != nil {
-			return
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			out, errOut, code, err := precheckExec(ctx, root, env, "node", append([]string{script}, args...)...)
-			if err == nil && code == 1 { // 1 is a violation; 2 and a start error mean "could not judge"
-				onFail(out, errOut)
-			}
-		}()
-	}
-
-	// Public-fork text rule (title and body only): same script and rules as CI.
-	if title != "" || body != "" {
-		runNode(publicForkScript, []string{"PR_TITLE=" + title, "PR_BODY=" + body}, []string{"--text-only"}, func(out, _ string) {
-			for _, l := range strings.Split(out, "\n") {
-				if l = strings.TrimSpace(l); strings.HasPrefix(l, "::error") {
-					if i := strings.Index(l, "::public-fork-guard "); i >= 0 {
-						add("PR text: " + l[i+2:])
-					}
-				}
-			}
-		})
-	}
-	// Identity literals: the committed tree, as CI scans it. A create only; an edit changes no code.
-	if req.Op == "create" {
-		runNode(identityScript, nil, []string{"--tree", "HEAD"}, func(_, stderr string) {
-			lines := strings.Split(strings.TrimSpace(stderr), "\n")
-			add("Identity literals: " + strings.Join(lines, "\n     "))
-		})
-	}
-
 	head, _ := git("branch", "--show-current")
-	var files []string
 	ref := ""
-	if req.Op == "create" && req.Base != "" {
-		ref = "origin/" + req.Base
+	var files []string
+	if st.base != "" {
+		ref = "origin/" + st.base
 		if out, ok := git("diff", "--name-only", ref+"...HEAD"); ok {
 			files = strings.Fields(out)
 			if files == nil {
@@ -136,20 +145,75 @@ func localPRProblems(ctx context.Context, req broker.PRRequest) []string {
 			}
 		}
 	}
-	// Changelog line. An edit that sets no body leaves the live body alone, so it is not judged.
-	if req.Op == "create" || req.Body != nil {
-		add(guard.ChangelogProblems(title, body, head, files)...)
+
+	// Cheap judgments first, in this goroutine: no process waits on them.
+	var problems []string
+	if exists(changelogScript) && st.base != upstreamBase && (known || req.Body != nil) {
+		problems = append(problems, guard.ChangelogProblems(st.title, st.body, head, files)...)
 	}
-	// Repo rules from the base tip, as `guard check-pr` reads them. Needs the whole PR text, so a create or a full edit.
-	if ref != "" && req.Title != nil {
+	if known && ref != "" {
 		if raw, ok := git("show", ref+":"+guard.RepoRulesFile); ok {
-			if ps, err := guard.RepoRulesProblems([]byte(raw), title, body); err == nil {
-				add(ps...)
+			if ps, err := guard.RepoRulesProblems([]byte(raw), st.title, st.body); err == nil {
+				problems = append(problems, ps...)
 			}
 		}
 	}
-	wg.Wait()
-	return problems
+
+	// Node scripts: the public-fork text rule (about a second) and, on a create, the identity scan. The scan runs under its
+	// own context so cheap failures can end it early.
+	runNode := func(ctx context.Context, script string, env, args []string, onFail func(stdout, stderr string) []string) <-chan []string {
+		ch := make(chan []string, 1)
+		if !exists(script) {
+			ch <- nil
+			return ch
+		}
+		go func() {
+			out, errOut, code, err := run(ctx, root, env, "node", append([]string{script}, args...)...)
+			if err == nil && code == 1 { // 1 is a violation; 2, a kill and a start error mean "could not judge"
+				ch <- onFail(out, errOut)
+				return
+			}
+			ch <- nil
+		}()
+		return ch
+	}
+	scanCtx, stopScan := context.WithCancel(ctx)
+	defer stopScan()
+	var identity <-chan []string
+	if req.Op == "create" && (files == nil || len(files) > 0) {
+		args := []string{"--tree", "HEAD"}
+		if files != nil && len(files) <= identityOnlyLimit {
+			for _, f := range files {
+				args = append(args, "--only", f)
+			}
+		}
+		identity = runNode(scanCtx, identityScript, nil, args, func(_, stderr string) []string {
+			return []string{"Identity literals: " + strings.Join(strings.Split(strings.TrimSpace(stderr), "\n"), "\n     ")}
+		})
+	}
+	if st.title != "" || st.body != "" {
+		forkOut := runNode(ctx, publicForkScript, []string{"PR_TITLE=" + st.title, "PR_BODY=" + st.body}, []string{"--text-only"}, func(out, _ string) []string {
+			var ps []string
+			for _, l := range strings.Split(out, "\n") {
+				if l = strings.TrimSpace(l); strings.HasPrefix(l, "::error") {
+					if i := strings.Index(l, "::public-fork-guard "); i >= 0 {
+						ps = append(ps, "PR text: "+l[i+2:])
+					}
+				}
+			}
+			return ps
+		})
+		problems = append(problems, <-forkOut...)
+	}
+	if identity == nil {
+		return problems, false
+	}
+	if len(problems) > 0 {
+		// Report what is already known; do not wait for the scan.
+		stopScan()
+		return problems, true
+	}
+	return <-identity, false
 }
 
 func deref(s *string) string {

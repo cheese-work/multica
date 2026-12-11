@@ -126,12 +126,18 @@ function readBlobs(cwd, sha, paths) {
 }
 
 // Every denylisted literal in the scoped files of a tree: [{file, line, id}], minus the exempt literals.
-export function scanTree({ tree, denylist, exempt = {}, cwd = process.cwd() }) {
+// `only` (CHE-12319, local pre-flight only) limits the scan to those files; CI never sets it. A file's hits depend on that file
+// alone, so scanning the files a PR changed judges the PR's own change at a fraction of the cost of a whole-tree scan.
+export function scanTree({ tree, denylist, exempt = {}, cwd = process.cwd(), only = null }) {
   const sha = resolveTree(tree, cwd);
+  // A named file still has to sit under SCOPE; the exclude rules apply as in a whole-tree scan.
+  const named = only?.filter((file) => SCOPE.some((dir) => file.startsWith(`${dir}/`)));
+  if (named && named.length === 0) return [];
+  const scope = named ? named.map((file) => `:(literal)${file}`) : SCOPE;
   const files = new Set();
   for (const pattern of denylist.patterns) {
     const flags = [pattern.wholeWord && "-w", pattern.ignoreCase && "-i"].filter(Boolean);
-    const result = git(cwd, ["grep", "-I", "-l", "-z", "-E", ...flags, "-e", pattern.pattern, sha, "--", ...SCOPE, ...EXCLUDE]);
+    const result = git(cwd, ["grep", "-I", "-l", "-z", "-E", ...flags, "-e", pattern.pattern, sha, "--", ...scope, ...EXCLUDE]);
     if (result.status > 1) throw new Error(`git grep failed: ${result.stderr.trim()}`);
     for (const name of result.stdout.split("\0")) if (name) files.add(name.slice(sha.length + 1));
   }
@@ -186,10 +192,11 @@ export function compare(hits, baseline, fix) {
 }
 
 function parseArgs(argv) {
-  const options = { tree: "FETCH_HEAD", denylist: `${DEFAULT_DIR}denylist.json`, baseline: `${DEFAULT_DIR}baseline.json`, exempt: `${DEFAULT_DIR}exempt-literals.json`, printBaseline: false };
+  const options = { tree: "FETCH_HEAD", denylist: `${DEFAULT_DIR}denylist.json`, baseline: `${DEFAULT_DIR}baseline.json`, exempt: `${DEFAULT_DIR}exempt-literals.json`, printBaseline: false, only: null };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
     if (flag === "--print-baseline") options.printBaseline = true;
+    else if (flag === "--only" && argv[i + 1] !== undefined) (options.only ??= []).push(argv[++i]);
     else if (["--tree", "--denylist", "--baseline", "--exempt"].includes(flag) && argv[i + 1] !== undefined) options[flag.slice(2)] = argv[++i];
     else throw new Error(`Unknown argument ${flag}`);
   }
@@ -200,12 +207,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const options = parseArgs(process.argv.slice(2));
     const denylist = loadDenylist(options.denylist);
-    const hits = scanTree({ tree: options.tree, denylist, exempt: loadExempt(options.exempt) });
+    const hits = scanTree({ tree: options.tree, denylist, exempt: loadExempt(options.exempt), only: options.only });
     if (options.printBaseline) {
       console.log(JSON.stringify(countHits(hits), null, 2));
     } else {
       const { failures, stale } = compare(hits, loadBaseline(options.baseline), denylist.fix);
-      if (stale.length) console.log(`Counts below the baseline; lower or remove these baseline lines:\n${stale.map((line) => `  ${line}`).join("\n")}`);
+      if (stale.length && !options.only) console.log(`Counts below the baseline; lower or remove these baseline lines:\n${stale.map((line) => `  ${line}`).join("\n")}`);
       if (failures.length) {
         console.error(`Identity literals FAILED:\n${failures.join("\n")}`);
         process.exitCode = 1;
