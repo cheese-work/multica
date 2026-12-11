@@ -864,6 +864,16 @@ func (s *IssueWakeupService) saveTx(ctx context.Context, issueID, member, source
 			}
 		}
 	}
+	// An event the creating run's window already holds fires the rule now
+	// instead of waiting for a second one (CHE-12368).
+	if backfilled, err := s.backfillMissedEvents(ctx, tx, out, source); err != nil {
+		return out, err
+	} else if backfilled > 0 && out.Mode == "once" && out.Enabled {
+		out.Enabled = false
+		if err := q.AdvanceIssueWakeup(ctx, db.AdvanceIssueWakeupParams{ID: out.ID, Enabled: false}); err != nil {
+			return out, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return out, err
 	}

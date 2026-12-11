@@ -21,6 +21,7 @@ type prConditionTx struct {
 	pgx.Tx
 	issue     pgtype.UUID
 	instIDs   []int64
+	addresses [][]any
 	prs       [][]any
 	vcsPRs    [][]any
 	workspace pgtype.UUID
@@ -43,6 +44,9 @@ func (tx *prConditionTx) Query(_ context.Context, sql string, args ...any) (pgx.
 	// itself is covered against PostgreSQL by the condition test suite.
 	if strings.Contains(sql, "FROM vcs_pull_request") {
 		return &sliceRows{rows: tx.vcsPRs}, nil
+	}
+	if strings.Contains(sql, "SELECT pr.installation_id,pr.repo_owner") {
+		return &sliceRows{rows: tx.addresses}, nil
 	}
 	if strings.Contains(sql, "SELECT DISTINCT pr.installation_id") {
 		rows := make([][]any, 0, len(tx.instIDs))
@@ -560,5 +564,92 @@ func TestWakeupConditionPRRateLimitDiagnostic(t *testing.T) {
 				t.Fatalf("after snapshot refreshes: met=%t err=%v; want met=true err=nil", met, err)
 			}
 		})
+	}
+}
+
+// CHE-12368: a PR snapshot that stays unavailable is reconciled by asking the
+// refresh pipeline for a priority refresh on each poll for at most five
+// minutes, with a diagnostic that says so. After the bound the rule keeps
+// polling (the checks-watch sweep still refreshes it) but stops asking.
+func TestWakeupConditionPRSnapshotReconcileIsBounded(t *testing.T) {
+	ctx := context.Background()
+	type call struct {
+		installation int64
+		owner, repo  string
+		number       int32
+	}
+	var calls []call
+	s := &IssueWakeupService{Tasks: &TaskService{PRSnapshotsEnabled: true, PRSnapshotReconcile: func(installation int64, owner, repo string, number int32) {
+		calls = append(calls, call{installation, owner, repo, number})
+	}}}
+	w := db.IssueWakeup{ID: dbid.NewV7(), IssueID: dbid.NewV7(), Condition: condition(t, map[string]any{"type": "pull_request", "event": "checks_finished"})}
+	missing := [][]any{{int32(7), "open", "", "", "head", "", "p7", "acme", "widget", false, int64(0)}}
+	tx := &prConditionTx{issue: w.IssueID, prs: missing, addresses: [][]any{{int64(42), "acme", "widget", int32(7)}}}
+	q := db.New(tx)
+	t0 := time.Date(2026, 12, 11, 1, 0, 0, 0, time.UTC)
+	poll := func(at time.Time) {
+		t.Helper()
+		w.LastError = tx.lastError
+		w.NextFireAt = pgtype.Timestamptz{}
+		if _, _, err := s.pollCondition(ctx, tx, q, w, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	poll(t0)
+	first := tx.lastError.String
+	for _, want := range []string{errPRSnapshotPending.Error(), "refresh requested", "unresolved since 2026-12-11T01:00:00Z", "5m"} {
+		if !strings.Contains(first, want) {
+			t.Fatalf("diagnostic %q lacks %q", first, want)
+		}
+	}
+	if len(calls) != 1 || calls[0] != (call{42, "acme", "widget", 7}) {
+		t.Fatalf("first poll reconcile calls = %+v", calls)
+	}
+
+	// Inside the window each poll asks again and the unchanged diagnostic is not rewritten.
+	writes := tx.writes
+	poll(t0.Add(2 * time.Minute))
+	poll(t0.Add(5 * time.Minute))
+	if len(calls) != 3 || tx.lastError.String != first || tx.writes != writes {
+		t.Fatalf("inside the window: calls=%d rewritten=%t", len(calls), tx.writes != writes || tx.lastError.String != first)
+	}
+
+	// Past the bound the requests stop and the diagnostic says why.
+	poll(t0.Add(5*time.Minute + time.Second))
+	stopped := tx.lastError.String
+	if len(calls) != 3 || !strings.Contains(stopped, "reconcile stopped after 5m") || !strings.Contains(stopped, "unresolved since 2026-12-11T01:00:00Z") || !strings.Contains(stopped, errPRSnapshotPending.Error()) {
+		t.Fatalf("after the bound: calls=%d diagnostic=%q", len(calls), stopped)
+	}
+	poll(t0.Add(20 * time.Minute))
+	if len(calls) != 3 || tx.lastError.String != stopped {
+		t.Fatalf("a stopped reconcile must stay stopped: calls=%d diagnostic=%q", len(calls), tx.lastError.String)
+	}
+
+	// A healed snapshot clears the diagnostic; a later gap gets a fresh window.
+	tx.prs = [][]any{{int32(7), "open", "head", "PENDING", "head", "MERGEABLE", "p7", "acme", "widget", false, int64(1)}}
+	poll(t0.Add(21 * time.Minute))
+	if tx.lastError.Valid {
+		t.Fatalf("recovery kept the diagnostic: %+v", tx.lastError)
+	}
+	tx.prs = missing
+	poll(t0.Add(30 * time.Minute))
+	if len(calls) != 4 || !strings.Contains(tx.lastError.String, "unresolved since 2026-12-11T01:30:00Z") {
+		t.Fatalf("new gap: calls=%d diagnostic=%q", len(calls), tx.lastError.String)
+	}
+}
+
+// Without a refresh pipeline there is nothing to reconcile: the diagnostic is
+// the plain one and no query for PR addresses runs.
+func TestWakeupConditionPRSnapshotReconcileNeedsPipeline(t *testing.T) {
+	ctx := context.Background()
+	s := &IssueWakeupService{Tasks: &TaskService{PRSnapshotsEnabled: true}}
+	w := db.IssueWakeup{ID: dbid.NewV7(), IssueID: dbid.NewV7(), Condition: condition(t, map[string]any{"type": "pull_request", "event": "checks_finished"})}
+	tx := &prConditionTx{issue: w.IssueID, prs: [][]any{{int32(7), "open", "", "", "head", "", "p7", "acme", "widget", false, int64(0)}}}
+	if _, _, err := s.pollCondition(ctx, tx, db.New(tx), w, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if tx.lastError.String != conditionDiagnosticPrefix+errPRSnapshotPending.Error() {
+		t.Fatalf("diagnostic = %q", tx.lastError.String)
 	}
 }
