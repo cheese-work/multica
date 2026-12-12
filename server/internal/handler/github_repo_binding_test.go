@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
@@ -155,5 +156,106 @@ func TestGetDaemonWorkspaceReposCarriesGitHubRepoIDsAndSyncsUnboundRepos(t *test
 
 	if len(resp.GitHubRepoIDs) != 1 || resp.GitHubRepoIDs["acme/widgets"] != 501 {
 		t.Fatalf("github_repo_ids = %v, want only the covered repository (uncovered stays absent, so the broker fails closed)", resp.GitHubRepoIDs)
+	}
+}
+
+func seedWidgetsBinding(t *testing.T, installationID int64) {
+	t.Helper()
+	setHandlerTestWorkspaceRepos(t, []map[string]string{{"url": "https://github.com/acme/widgets.git"}})
+	if err := testHandler.Queries.UpsertWorkspaceGitHubRepo(context.Background(), db.UpsertWorkspaceGitHubRepoParams{
+		WorkspaceID: parseUUID(testWorkspaceID), Slug: "acme/widgets", GithubRepoID: 501, InstallationID: installationID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func storedBindingCount(t *testing.T) int {
+	t.Helper()
+	rows, err := testHandler.Queries.ListWorkspaceGitHubRepos(context.Background(), parseUUID(testWorkspaceID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(rows)
+}
+
+// CHE-12428 lifecycle: removing the installation unbinds its repositories with
+// no manual sync, even when GitHub cannot be listed for the rest.
+func TestInstallationDeletedWebhookUnbindsRepositories(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("handler test fixture not initialized (no DB?)")
+	}
+	cleanWorkspaceGitHubRepos(t)
+	const installationID = int64(122428011)
+	seedAllowlistRow(t, installationID, "acme", nil)
+	seedWidgetsBinding(t, installationID)
+	h := bindingTestHandler(func(context.Context, int64) ([]GitHubRepositoryResponse, error) {
+		return nil, errors.New("github unavailable")
+	})
+
+	body, _ := json.Marshal(map[string]any{
+		"action":       "deleted",
+		"installation": map[string]any{"id": installationID, "account": map[string]any{"id": 1, "login": "acme", "type": "Organization"}},
+	})
+	h.handleInstallationEvent(context.Background(), body)
+
+	if n := storedBindingCount(t); n != 0 {
+		t.Fatalf("bindings after the installation was deleted = %d, want 0", n)
+	}
+}
+
+func TestDeleteGitHubInstallationUnbindsRepositories(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("handler test fixture not initialized (no DB?)")
+	}
+	cleanWorkspaceGitHubRepos(t)
+	const installationID = int64(122428012)
+	row := seedAllowlistRow(t, installationID, "acme", nil)
+	seedWidgetsBinding(t, installationID)
+	h := bindingTestHandler(func(context.Context, int64) ([]GitHubRepositoryResponse, error) { return nil, nil })
+
+	req := withURLParams(newRequest("DELETE", "/api/workspaces/"+testWorkspaceID+"/github/installations/"+uuidToString(row.ID), nil),
+		"id", testWorkspaceID, "installationId", uuidToString(row.ID))
+	testutil.Call(t, h.DeleteGitHubInstallation, req).Want(http.StatusNoContent)
+
+	if n := storedBindingCount(t); n != 0 {
+		t.Fatalf("bindings after the installation was removed = %d, want 0", n)
+	}
+}
+
+// Repositories added to an installation bind from the signed event, and a
+// reconnected installation (setup update, permissions accepted) rebinds too.
+func TestInstallationLifecycleEventsRebindRepositories(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("handler test fixture not initialized (no DB?)")
+	}
+	cases := map[string]struct {
+		event string
+		body  map[string]any
+	}{
+		"installation_repositories": {"installation_repositories", map[string]any{"action": "added"}},
+		"new_permissions_accepted":  {"installation", map[string]any{"action": "new_permissions_accepted"}},
+	}
+	installationIDs := map[string]int64{"installation_repositories": 122428013, "new_permissions_accepted": 122428014}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			cleanWorkspaceGitHubRepos(t)
+			installationID := installationIDs[name]
+			seedAllowlistRow(t, installationID, "acme", nil)
+			setHandlerTestWorkspaceRepos(t, []map[string]string{{"url": "https://github.com/acme/widgets.git"}})
+			h := bindingTestHandler(func(context.Context, int64) ([]GitHubRepositoryResponse, error) {
+				return []GitHubRepositoryResponse{{ID: 501, FullName: "acme/widgets"}}, nil
+			})
+			tc.body["installation"] = map[string]any{"id": installationID, "account": map[string]any{"id": 1, "login": "acme", "type": "Organization"}}
+			body, _ := json.Marshal(tc.body)
+			if tc.event == "installation" {
+				h.handleInstallationEvent(context.Background(), body)
+			} else {
+				h.handleInstallationRepositoriesEvent(context.Background(), body)
+			}
+			rows, err := h.Queries.ListWorkspaceGitHubRepos(context.Background(), parseUUID(testWorkspaceID))
+			if err != nil || len(rows) != 1 || rows[0].GithubRepoID != 501 || rows[0].InstallationID != installationID {
+				t.Fatalf("bindings after %s = %+v, %v; want acme/widgets bound to 501", name, rows, err)
+			}
+		})
 	}
 }

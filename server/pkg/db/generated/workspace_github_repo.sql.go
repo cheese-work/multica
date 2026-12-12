@@ -11,6 +11,22 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const deleteWorkspaceGitHubReposByInstallation = `-- name: DeleteWorkspaceGitHubReposByInstallation :exec
+DELETE FROM workspace_github_repo
+WHERE workspace_id = $1 AND installation_id = $2
+`
+
+type DeleteWorkspaceGitHubReposByInstallationParams struct {
+	WorkspaceID    pgtype.UUID `json:"workspace_id"`
+	InstallationID int64       `json:"installation_id"`
+}
+
+// Drops the bindings an installation supplied once it leaves the workspace.
+func (q *Queries) DeleteWorkspaceGitHubReposByInstallation(ctx context.Context, arg DeleteWorkspaceGitHubReposByInstallationParams) error {
+	_, err := q.db.Exec(ctx, deleteWorkspaceGitHubReposByInstallation, arg.WorkspaceID, arg.InstallationID)
+	return err
+}
+
 const deleteWorkspaceGitHubReposNotIn = `-- name: DeleteWorkspaceGitHubReposNotIn :exec
 DELETE FROM workspace_github_repo
 WHERE workspace_id = $1 AND NOT (slug = ANY($2::text[]))
