@@ -6,7 +6,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
+	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -56,7 +59,7 @@ func TestGoSlotReleaseFreesSlotWhileForkedChildStillHoldsFD(t *testing.T) {
 	_ = mgr.Release(run, id)
 }
 
-func TestGoSlotExpireAndCloseRunFreeSlotWhileForkedChildStillHoldsFD(t *testing.T) {
+func TestGoSlotCloseRunFreesSlotWhileForkedChildStillHoldsFD(t *testing.T) {
 	t.Parallel()
 	mgr := newGoSlotManager(makeValidGoSlotDir(t))
 	defer mgr.Close()
@@ -99,4 +102,185 @@ func TestExecSlotLeaseReleaseFreesSlotWhileForkedChildStillHoldsFD(t *testing.T)
 		t.Fatalf("acquire after release with inherited fd: lease=%v err=%v", l2, err)
 	}
 	l2.release()
+}
+
+// acquireHeldWithDup acquires one go slot and dups its lock fd (the forked
+// child's inherited copy).
+func acquireHeldWithDup(t *testing.T, mgr *goSlotManager, run *goSlotRun) string {
+	t.Helper()
+	id, _, _, err := mgr.Acquire(run)
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	mgr.mu.Lock()
+	dupHold(t, mgr.leases[id].file)
+	mgr.mu.Unlock()
+	return id
+}
+
+func saturateWithDups(t *testing.T, mgr *goSlotManager, run *goSlotRun) []string {
+	t.Helper()
+	var ids []string
+	for i := 0; i < goSlotCount; i++ {
+		ids = append(ids, acquireHeldWithDup(t, mgr, run))
+	}
+	return ids
+}
+
+func requireGoSlotsFree(t *testing.T, mgr *goSlotManager, why string) {
+	t.Helper()
+	probe := mgr.openRun("probe-" + why)
+	for i := 0; i < goSlotCount; i++ {
+		if _, _, _, err := mgr.Acquire(probe); err != nil {
+			t.Fatalf("%s: Acquire %d = %v, want success", why, i, err)
+		}
+	}
+}
+
+func TestGoSlotTimerExpiryFreesSlotWhileForkedChildStillHoldsFD(t *testing.T) {
+	t.Parallel()
+	mgr := newGoSlotManager(makeValidGoSlotDir(t))
+	mgr.ttl = 30 * time.Millisecond
+	defer mgr.Close()
+	run := mgr.openRun("task-expire")
+	saturateWithDups(t, mgr, run)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		probe := mgr.openRun("probe-expire")
+		_, _, _, err := mgr.Acquire(probe)
+		if err == nil {
+			return
+		}
+		mgr.closeRun(probe)
+		if !errors.Is(err, errGoSlotBusy) || time.Now().After(deadline) {
+			t.Fatalf("slot not freed after timer expiry with inherited fd: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestGoSlotHeartbeatExpiryFreesSlotWhileForkedChildStillHoldsFD(t *testing.T) {
+	t.Parallel()
+	mgr := newGoSlotManager(makeValidGoSlotDir(t))
+	defer mgr.Close()
+	base := time.Now()
+	var mu sync.Mutex
+	offset := time.Duration(0)
+	mgr.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return base.Add(offset) }
+	run := mgr.openRun("task-hb-expire")
+	ids := saturateWithDups(t, mgr, run)
+
+	mu.Lock()
+	offset = mgr.ttl + time.Minute
+	mu.Unlock()
+	for _, id := range ids {
+		if _, err := mgr.Heartbeat(run, id); !errors.Is(err, errGoSlotExpired) {
+			t.Fatalf("Heartbeat = %v, want errGoSlotExpired", err)
+		}
+	}
+	requireGoSlotsFree(t, mgr, "heartbeat-expiry")
+}
+
+func TestGoSlotManagerCloseFreesSlotsWhileForkedChildStillHoldsFD(t *testing.T) {
+	t.Parallel()
+	dir := makeValidGoSlotDir(t)
+	mgr := newGoSlotManager(dir)
+	saturateWithDups(t, mgr, mgr.openRun("task-mgr-close"))
+	mgr.Close()
+	mgr2 := newGoSlotManager(dir)
+	defer mgr2.Close()
+	requireGoSlotsFree(t, mgr2, "manager-close")
+}
+
+func TestCloseFlockHelpersUnlockWhileDescriptionIsShared(t *testing.T) {
+	t.Parallel()
+	path := t.TempDir() + "/lock"
+	open := func() *os.File {
+		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	other := open()
+	defer other.Close()
+	tryLock := func() bool {
+		err := unix.Flock(int(other.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			_ = unix.Flock(int(other.Fd()), unix.LOCK_UN)
+		}
+		return err == nil
+	}
+
+	f := open()
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	dupHold(t, f)
+	closeFlockFile(f)
+	if !tryLock() {
+		t.Fatal("closeFlockFile left the lock held by a shared description")
+	}
+
+	// closeFlockFD also covers the shared (LOCK_SH) probe lock.
+	fd, err := unix.Open(path, unix.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Flock(fd, unix.LOCK_SH|unix.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	dup, err := unix.Dup(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(dup)
+	closeFlockFD(fd)
+	if !tryLock() {
+		t.Fatal("closeFlockFD left the lock held by a shared description")
+	}
+}
+
+// Real fork/exec traffic while the exec-slot acquire path takes and drops its
+// transient coordination, probe and non-chosen locks must never make a fully
+// released pool look busy.
+func TestExecSlotAcquireReleaseUnderConcurrentSpawns(t *testing.T) {
+	t.Parallel()
+	const capN = 3
+	pool, err := newFlockTaskSlotPool(makeValidExecSlotDir(t), capN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_ = exec.Command("true").Run()
+				}
+			}
+		}()
+	}
+	defer func() { close(stop); wg.Wait() }()
+
+	for round := 0; round < 100; round++ {
+		var held []*taskSlotLease
+		for i := 0; i < capN; i++ {
+			l, err := pool.TryAcquire(context.Background())
+			if err != nil || l == nil {
+				t.Fatalf("round %d acquire %d: lease=%v err=%v", round, i, l, err)
+			}
+			held = append(held, l)
+		}
+		for _, l := range held {
+			l.release()
+		}
+	}
 }
