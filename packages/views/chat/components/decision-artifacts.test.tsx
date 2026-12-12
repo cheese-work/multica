@@ -90,6 +90,36 @@ describe("DecisionArtifacts", () => {
     expect(within(dialog).getByTestId("decision-artifact-viewer")).toBeInTheDocument();
   });
 
+  it("opens wide on desktop: a viewport-relative width cap and a slim file-facts rail", async () => {
+    renderArtifacts([artifact()]);
+    const dialog = await openViewer();
+    // CHE-11025: the old `sm:max-w-4xl` cap and 17rem rail left wide empty margins around the document.
+    expect(dialog).toHaveClass("sm:max-w-[min(94%,88rem)]", "sm:grid-cols-[13rem_minmax(0,1fr)]");
+    expect(dialog).not.toHaveClass("sm:max-w-4xl");
+    expect(dialog.className).not.toContain("17rem");
+    // Mobile stays full-bleed.
+    expect(dialog).toHaveClass("w-full", "max-w-none", "h-full");
+  });
+
+  it("keeps the rendered Markdown at a readable measure inside the wide dialog", async () => {
+    getAttachmentTextContent.mockResolvedValue({ text: "# Decision card\n\nBody line.\n", originalContentType: "text/markdown" });
+    renderArtifacts([artifact({ diff: undefined })]);
+    const dialog = await openViewer();
+    const region = await within(dialog).findByRole("region", { name: "Rendered preview of design-rev5.md" });
+    const measure = region.querySelector('[data-slot="decision-artifact-measure"]');
+    expect(measure).not.toBeNull();
+    expect(measure).toHaveClass("mx-auto", "w-full", "max-w-[96ch]");
+  });
+
+  it("allows a long artifact label to wrap inside the narrow rail", async () => {
+    const label = "a-very-long-unbroken-artifact-label-that-must-fit-in-the-rail.md";
+    renderArtifacts([artifact({ label })]);
+    await userEvent.click(await screen.findByRole("button", { name: "Open design-rev5.md" }));
+    const dialog = await screen.findByRole("dialog", { name: label });
+    const summary = within(dialog).getByText(label, { selector: "b" }).parentElement;
+    expect(summary).toHaveClass("min-w-0", "[overflow-wrap:anywhere]");
+  });
+
   it("downloads through the shared attachment downloader, not a bare link", async () => {
     renderArtifacts([artifact()]);
     const user = userEvent.setup();
