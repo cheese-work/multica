@@ -301,7 +301,7 @@ describe("useRealtimeSync — comment activity cache coherence", () => {
     expect(qc.getQueryState(lastActivityBoardKey)?.isInvalidated).toBe(true);
   });
 
-  it("advances a detail one revision behind from the comment event instead of refetching it", () => {
+  it("advances a detail one revision behind from the comment event instead of refetching it", async () => {
     const detailKey = issueKeys.detail("ws-1", "issue-1");
     qc.setQueryData<Issue>(detailKey, {
       id: "issue-1",
@@ -332,9 +332,9 @@ describe("useRealtimeSync — comment activity cache coherence", () => {
       last_activity_at: "2026-12-11T08:00:00.5Z",
     });
     expect(qc.getQueryState(detailKey)?.isInvalidated).toBe(false);
-    // Boards ordered by the moved timestamps still refetch to re-sort.
-    expect(qc.getQueryState(updatedBoardKey)?.isInvalidated).toBe(true);
-    expect(qc.getQueryState(lastActivityBoardKey)?.isInvalidated).toBe(true);
+    // Boards ordered by the moved timestamps still refetch to re-sort (after the batched flush).
+    await waitFor(() => expect(qc.getQueryState(updatedBoardKey)?.isInvalidated).toBe(true));
+    await waitFor(() => expect(qc.getQueryState(lastActivityBoardKey)?.isInvalidated).toBe(true));
     expect(qc.getQueryState(positionBoardKey)?.isInvalidated).toBe(false);
 
     handlers["comment:deleted"]?.({
@@ -352,7 +352,7 @@ describe("useRealtimeSync — comment activity cache coherence", () => {
     expect(qc.getQueryState(detailKey)?.isInvalidated).toBe(false);
   });
 
-  it("keeps a board sorted by the moved timestamps stale so it still re-sorts", () => {
+  it("keeps a board sorted by the moved timestamps stale so it still re-sorts", async () => {
     const issueOnBoard = {
       id: "issue-1",
       workspace_id: "ws-1",
@@ -379,8 +379,8 @@ describe("useRealtimeSync — comment activity cache coherence", () => {
       issue_last_activity_at: "2026-12-11T08:00:00Z",
     });
 
-    expect(qc.getQueryState(updatedBoardKey)?.isInvalidated).toBe(true);
-    expect(qc.getQueryState(lastActivityBoardKey)?.isInvalidated).toBe(true);
+    await waitFor(() => expect(qc.getQueryState(updatedBoardKey)?.isInvalidated).toBe(true));
+    await waitFor(() => expect(qc.getQueryState(lastActivityBoardKey)?.isInvalidated).toBe(true));
     // A board in any other order is advanced in place.
     expect(qc.getQueryState(positionBoardKey)?.isInvalidated).toBe(false);
     expect(

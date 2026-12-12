@@ -46,19 +46,31 @@ func TestCleanTaskArtifacts_ExpandedPatternsAndGitignoreProtection(t *testing.T)
 		t.Fatal(err)
 	}
 	runGitForGC(t, repoDir, "init")
-	// Only ignore dist/ and target/; deliberately do NOT ignore build/ or out/.
-	if err := os.WriteFile(filepath.Join(repoDir, ".gitignore"), []byte("dist/\ntarget/\n"), 0o644); err != nil {
+	// Ignore dist/, target/ and the language caches; deliberately do NOT ignore
+	// build/ or out/. The fork keeps strict evaluators for target, .venv,
+	// __pycache__ and .gradle (CHE-12509 D2): they also need project/cache
+	// evidence, so the fixture carries Cargo.toml, settings.gradle, pyvenv.cfg
+	// and a real bytecode header.
+	if err := os.WriteFile(filepath.Join(repoDir, ".gitignore"), []byte("dist/\ntarget/\n.venv/\n__pycache__/\n.gradle/\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	writeFile(t, filepath.Join(repoDir, "Cargo.toml"), 1)
+	writeFile(t, filepath.Join(repoDir, "settings.gradle"), 1)
 	runGitForGC(t, repoDir, "add", ".gitignore")
 	runGitForGC(t, repoDir, "-c", "commit.gpgsign=false", "commit", "-m", "add gitignore")
 
 	// Ignored ambiguous outputs -> must be removed.
 	writeFile(t, filepath.Join(repoDir, "dist", "bundle.js"), 100)
 	writeFile(t, filepath.Join(repoDir, "target", "debug", "app"), 200)
-	// Unambiguous tool caches -> must be removed even without explicit .gitignore entry.
+	// Language caches with their evidence -> must be removed.
 	writeFile(t, filepath.Join(repoDir, ".venv", "lib", "site.py"), 50)
-	writeFile(t, filepath.Join(repoDir, "__pycache__", "mod.pyc"), 25)
+	writeFile(t, filepath.Join(repoDir, ".venv", "pyvenv.cfg"), 1)
+	if err := os.MkdirAll(filepath.Join(repoDir, "__pycache__"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "__pycache__", "mod.pyc"), []byte{0xa7, 0x0d, 0x0d, 0x0a, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0}, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	writeFile(t, filepath.Join(repoDir, ".gradle", "cache.bin"), 40)
 	// Non-ignored ambiguous directory -> must be preserved to avoid deleting untracked source.
 	writeFile(t, filepath.Join(repoDir, "build", "release.sh"), 30)

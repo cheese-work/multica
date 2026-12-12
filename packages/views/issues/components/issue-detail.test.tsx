@@ -7151,7 +7151,7 @@ describe("IssueDetail (shared)", () => {
     scrollToIndexSpy.mockClear();
     fireEvent.click(container.querySelector('[data-activity-comment-id="c-reply"]')!);
     await waitFor(() => expect(screen.getByRole("tab", { name: /^All$/i })).toHaveAttribute("aria-selected", "true"));
-    await waitFor(() => expect(scrollToIndexSpy).toHaveBeenLastCalledWith({ index: 1, align: "start", offset: -16 }));
+    await waitFor(() => expect(scrollToIndexSpy).toHaveBeenLastCalledWith({ index: 2, align: "start", offset: -16 }));
     await waitFor(() => expect(container.querySelector("#comment-c-reply")).not.toBeNull());
   });
 
