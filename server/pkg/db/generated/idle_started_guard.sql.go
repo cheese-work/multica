@@ -211,6 +211,12 @@ WHERE i.workspace_id = $1
     WHERE p.id = i.parent_issue_id
       AND (p.metadata ->> 'delivery_stop' = 'stopped'
            OR p.metadata -> 'delivery_stop' ->> 'state' = 'stopped'))
+  AND NOT (
+    i.origin_type = 'autopilot'
+    AND i.created_at < now() - interval '7 days'
+    AND EXISTS (
+      SELECT 1 FROM autopilot_trigger t
+      WHERE t.autopilot_id = i.origin_id AND t.kind = 'schedule'))
 ORDER BY clock.idle_since, i.id
 `
 
@@ -428,6 +434,12 @@ WHERE i.workspace_id = $1
     SELECT 1 FROM project p
     WHERE p.id = i.project_id AND p.workspace_id = i.workspace_id
       AND p.status IN ('paused', 'cancelled', 'completed'))
+  AND NOT (
+    i.origin_type = 'autopilot'
+    AND i.created_at < now() - interval '7 days'
+    AND EXISTS (
+      SELECT 1 FROM autopilot_trigger t
+      WHERE t.autopilot_id = i.origin_id AND t.kind = 'schedule'))
 ORDER BY clock.idle_since, i.id
 `
 
@@ -457,6 +469,9 @@ type ListIdleStartedGuardIssuesRow struct {
 // An open child excludes its parent only while the child has a continuation of
 // its own (active task, firing wakeup, PENDING PR check or fresh decision
 // request); a blocked or parked child with none leaves the parent idle (CHE-12237).
+// An issue that a scheduled autopilot created more than 7 days ago is never
+// idle-guarded: a dead recurring report must not wake an agent. Issues made by
+// other automation (CI repair) have no autopilot origin and stay guarded.
 func (q *Queries) ListIdleStartedGuardIssues(ctx context.Context, arg ListIdleStartedGuardIssuesParams) ([]ListIdleStartedGuardIssuesRow, error) {
 	rows, err := q.db.Query(ctx, listIdleStartedGuardIssues,
 		arg.WorkspaceID,

@@ -119,6 +119,10 @@ La vérification a lieu lorsqu'un événement de PR touche la tâche : une PR as
 
 Le changement de statut est inscrit dans la chronologie comme une action système qui nomme les PR, et les membres abonnés à la tâche sont notifiés s'ils ont activé les notifications de changement de statut.
 
+### PR brouillon remplacées
+
+Quand une issue reçoit une PR liée plus récente, ou qu'une PR liée est fusionnée, le serveur ferme les PR `Draft` liées plus anciennes de la même issue avec un commentaire qui nomme la PR qui les remplace, et les retire de l'issue pour qu'elles ne la retiennent plus. Une PR `Open` (prête pour la revue), une PR qui ne fait que référencer l'issue, une PR d'un fork, une PR d'un autre dépôt et un brouillon sur une branche qui ne commence pas par `agent/` ne sont pas touchés. La vérification s'exécute à chaque événement de PR de l'issue et quand vous liez une PR à la main ; une fermeture échouée est donc retentée. La fermeture demande l'autorisation **Pull requests: write** de l'application GitHub ; sans elle, le brouillon reste ouvert et le serveur journalise un avertissement.
+
 ### Dans un workflow
 
 Lorsque le workflow de la tâche contient le statut cible et que cette étape prévoit un passage de relais, le déplacement dû à la fusion est un passage de relais : la tâche est confiée au responsable de l'étape et, si c'est un agent, une exécution démarre, comme pour tout autre déplacement vers cette étape. Une étape sans responsable ne change que le statut et ne démarre aucune exécution. Si le workflow ne contient pas le statut cible, la tâche ne bouge pas. Le réveil « PR fusionnée » de la même fusion se joint à cette exécution : une fusion ne démarre qu'une seule exécution. Si cette exécution se termine avant d'avoir démarré, le réveil en démarre une à sa place. Voir [Réveils de tâche](/issue-wakeups#pr-merged).

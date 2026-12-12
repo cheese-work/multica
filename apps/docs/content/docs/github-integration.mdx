@@ -121,6 +121,10 @@ The check runs when a PR event touches the issue: a linked PR merges, a PR is li
 
 The status change is written to the timeline as a system action naming the PRs, and members subscribed to the issue are notified if they turned on status change notifications.
 
+### Superseded draft PRs
+
+When an issue gets a newer linked PR, or any linked PR merges, the server closes the older linked `Draft` PRs for the same issue with a comment that names the PR that replaced it, and removes them from the issue so they stop holding it open. A PR that is `Open` (ready for review), a PR that only references the issue, a PR from a fork, a PR in another repository, and a draft on a branch that does not start with `agent/` are left alone. The check runs on every PR event for the issue and when you link a PR by hand, so a close that failed is retried. Closing needs the **Pull requests: write** permission on the GitHub App; without it the draft stays open and the server logs one warning.
+
 ### In a workflow
 
 When the issue's workflow lists the target status and that step hands off to someone, the merge move is a handoff: the issue goes to the step's handler, and an agent handler starts a run, like any other move into that step. A step with no handler only changes the status and starts no run. If the workflow doesn't list the target status, the issue doesn't move. The *PR merged* wakeup for the same merge joins that run, so one merge starts one run. If that run ends before it starts, the wakeup starts one in its place. See [Issue wakeups](/issue-wakeups#pr-merged).

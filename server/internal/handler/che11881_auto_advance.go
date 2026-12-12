@@ -117,18 +117,11 @@ func (h *Handler) autoAdvanceIssueToInReviewOnPassComment(ctx context.Context, i
 	if err != nil {
 		return false
 	}
-	var openPR *db.ListPullRequestsByIssueRow
-	for i := range prs {
-		if prs[i].State == "open" || prs[i].State == "draft" {
-			if openPR != nil {
-				return false
-			}
-			openPR = &prs[i]
-		}
-	}
-	if openPR == nil {
+	opened := openPRsAfterSuperseded(prs, headSHA)
+	if len(opened) != 1 {
 		return false
 	}
+	openPR := &opened[0]
 	tx, err := h.TxStarter.Begin(ctx)
 	if err != nil {
 		return false
@@ -367,6 +360,43 @@ func (h *Handler) isCIBlockedOnly(ctx context.Context, issue db.Issue) bool {
 	return strings.HasPrefix(guard, "pr.checks_")
 }
 
+// openPRsAfterSuperseded returns the open or draft PRs that still count when an
+// issue advances on headSHA. When exactly one open PR carries the head the
+// verdict signed, the drafts it supersedes (same rule as the cleanup: agent
+// drafts in the same repository with closing links, created earlier) are left
+// out, so a leftover duplicate cannot stop a passed issue. Any other open PR,
+// including a draft in another repository, still counts.
+func openPRsAfterSuperseded(rows []db.ListPullRequestsByIssueRow, headSHA string) []db.ListPullRequestsByIssueRow {
+	var opened, signed []db.ListPullRequestsByIssueRow
+	for _, row := range rows {
+		if row.State != "open" && row.State != "draft" {
+			continue
+		}
+		opened = append(opened, row)
+		if headSHA != "" && row.HeadSha == headSHA {
+			signed = append(signed, row)
+		}
+	}
+	if len(signed) != 1 {
+		return opened
+	}
+	candidates := make([]supersedeCandidate, 0, len(opened))
+	for _, row := range opened {
+		candidates = append(candidates, supersedeCandidateFromRow(row))
+	}
+	dropped := map[pgtype.UUID]bool{}
+	for _, c := range supersededDrafts(supersedeCandidateFromRow(signed[0]), candidates) {
+		dropped[c.ID] = true
+	}
+	kept := make([]db.ListPullRequestsByIssueRow, 0, len(opened))
+	for _, row := range opened {
+		if !dropped[row.ID] {
+			kept = append(kept, row)
+		}
+	}
+	return kept
+}
+
 func (h *Handler) singleGreenOpenPR(ctx context.Context, issueID pgtype.UUID, headSHA string) (db.ListPullRequestsByIssueRow, bool) {
 	vcsRows, err := h.Queries.ListVCSPullRequestsByIssue(ctx, issueID)
 	if err != nil {
@@ -381,12 +411,7 @@ func (h *Handler) singleGreenOpenPR(ctx context.Context, issueID pgtype.UUID, he
 	if err != nil {
 		return db.ListPullRequestsByIssueRow{}, false
 	}
-	var opened []db.ListPullRequestsByIssueRow
-	for _, row := range rows {
-		if row.State == "open" || row.State == "draft" {
-			opened = append(opened, row)
-		}
-	}
+	opened := openPRsAfterSuperseded(rows, headSHA)
 	if len(opened) != 1 {
 		return db.ListPullRequestsByIssueRow{}, false
 	}

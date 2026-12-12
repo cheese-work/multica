@@ -138,6 +138,10 @@ O Multica Cloud não precisa desta seção. A auto-hospedagem exige criar primei
 <Steps>
 <Step>
 
+### PRs em rascunho substituídos
+
+Quando uma issue recebe uma PR vinculada mais nova, ou uma PR vinculada é mesclada, o servidor fecha as PRs `Draft` vinculadas mais antigas da mesma issue com um comentário que cita a PR que as substituiu, e as remove da issue para que deixem de segurá-la. Uma PR `Open` (pronta para revisão), uma PR que apenas referencia a issue, uma PR de fork, uma PR de outro repositório e um rascunho em uma branch que não começa com `agent/` não são tocados. A verificação roda a cada evento de PR da issue e quando você vincula uma PR manualmente, então um fechamento que falhou é tentado de novo. Fechar exige a permissão **Pull requests: write** do app GitHub; sem ela, o rascunho continua aberto e o servidor registra um aviso.
+
 ### Crie um GitHub App [#1-create-a-github-app]
 
 Crie o App em **Developer settings → GitHub Apps** no GitHub e preencha:
