@@ -2,7 +2,7 @@
 
 Written for CHE-12620 (parent CHE-12512). Base: upstream tag `v0.15.0` (`UPSTREAM_VERSION` = `0.15.0`).
 
-Measure it with `git fetch upstream --tags && git diff v0.15.0 --stat -- apps/desktop`. Result after this change: **29 files**. Before it: 45 files (+1222 / -292).
+Measure it with `git fetch upstream --tags && git diff v0.15.0 --stat -- apps/desktop`. Result after this change: **30 files**. Before it: 45 files (+1222 / -292).
 
 ## Sunset (removed from `apps/desktop`)
 
