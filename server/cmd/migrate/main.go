@@ -145,6 +145,8 @@ var pgBigmOperatorClass = extensionOperatorClass{
 // interrupted build would otherwise leave a permanently unusable index.
 var concurrentIndexCleanups = map[string]string{
 	"99zzzz57_issue_pr_event_pending_index":                     "idx_issue_pr_event_next_turn_pending",
+	"99zzzz59_workspace_preset_name_uq":                         "workspace_preset_name_uq",
+	"99zzzz60_workspace_preset_one_default_uq":                  "workspace_preset_one_default_uq",
 	"99zzzz56_chat_session_runtime_override_index":              "idx_chat_session_runtime_override_id",
 	"942_issue_workflow_lint_override_log_idx":                  "idx_issue_workflow_lint_override_workflow",
 	"9999918_skill_version_index":                               "idx_skill_version_skill_version",

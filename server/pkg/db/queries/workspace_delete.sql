@@ -743,6 +743,9 @@ deleted_agent_invocation_targets AS (
 deleted_agent_presets AS (
     DELETE FROM agent_preset WHERE workspace_id = $1
 ),
+deleted_workspace_presets AS (
+    DELETE FROM workspace_preset WHERE workspace_id = $1
+),
 deleted_agent_skills AS (
     DELETE FROM agent_skill
     WHERE agent_id IN (SELECT id FROM ws_agents)
