@@ -125,13 +125,20 @@ func TestProjectStatusChangeCostIsIndependentOfWakeupCount(test *testing.T) {
 			test.Errorf("flip to %s sent %d statements for %d rules; want a constant handful", status, statements, rules)
 		}
 	}
-	// The rules settle as before: overdue slots skipped, due one-shots off, and
-	// every condition rule baselined by the pass after the commit.
+	// The rules settle: overdue every/cron slots skipped, due one-shots kept for
+	// the scheduler (CHE-12648), and every condition rule baselined by the pass
+	// after the commit.
 	var stale int
 	fixture.QueryRow(test, `SELECT count(*) FROM issue_wakeup w JOIN issue i ON i.id=w.issue_id
-		WHERE i.project_id=$1 AND w.enabled AND w.condition IS NULL AND w.next_fire_at<=now()`, projectID).Scan(&stale)
+		WHERE i.project_id=$1 AND w.enabled AND w.condition IS NULL AND w.kind IN ('every','cron') AND w.next_fire_at<=now()`, projectID).Scan(&stale)
 	if stale != 0 {
-		test.Errorf("%d enabled non-condition rules are still overdue after the flips", stale)
+		test.Errorf("%d enabled every/cron rules are still overdue after the flips", stale)
+	}
+	var killed int
+	fixture.QueryRow(test, `SELECT count(*) FROM issue_wakeup w JOIN issue i ON i.id=w.issue_id
+		WHERE i.project_id=$1 AND w.kind='at' AND w.condition IS NULL AND NOT w.enabled`, projectID).Scan(&killed)
+	if killed != 0 {
+		test.Errorf("%d one-shots were disabled by the flips; they must be deferred", killed)
 	}
 	deadline := time.Now().Add(30 * time.Second)
 	for {

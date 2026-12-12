@@ -94,7 +94,17 @@ func TestInactiveProjectWakeupKinds(test *testing.T) {
 				if count := wakeRuns(test, fixture, w.ID); count != 0 {
 					test.Errorf("%s wakeup started %d runs in a %s project", kind, count, status)
 				}
-				if got.LastError.String != "project_inactive" {
+				// A due one-shot is deferred, not failed (CHE-12648): it keeps
+				// its due time, records no error and fires once on resume.
+				deferred := kind == "at"
+				if deferred {
+					if !got.Enabled || !got.NextFireAt.Valid {
+						test.Errorf("due one-shot not deferred: enabled=%v next_fire_at=%v", got.Enabled, got.NextFireAt)
+					}
+					if got.LastError.Valid {
+						test.Errorf("deferred one-shot last_error = %q, want none", got.LastError.String)
+					}
+				} else if got.LastError.String != "project_inactive" {
 					test.Errorf("last_error = %q, want project_inactive", got.LastError.String)
 				}
 				if count := fixture.Count(test, "SELECT count(*) FROM issue_wakeup_receipt WHERE wakeup_id=$1 AND processed_at IS NULL", w.ID); count != 0 {
@@ -106,8 +116,12 @@ func TestInactiveProjectWakeupKinds(test *testing.T) {
 					test.Fatal(err)
 				}
 				wakeDispatch(test, wakeups, fresh)
-				if count := wakeRuns(test, fixture, w.ID); count != 0 {
-					test.Errorf("resume replayed %d inactive-project wakeup runs", count)
+				want := 0
+				if deferred {
+					want = 1 // the deferred one-shot fires once on resume
+				}
+				if count := wakeRuns(test, fixture, w.ID); count != want {
+					test.Errorf("resume started %d wakeup runs, want %d", count, want)
 				}
 			})
 		}

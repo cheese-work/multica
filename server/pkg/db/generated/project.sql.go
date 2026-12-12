@@ -357,27 +357,6 @@ func (q *Queries) DeleteProject(ctx context.Context, arg DeleteProjectParams) er
 	return err
 }
 
-const disableProjectDueOneShots = `-- name: DisableProjectDueOneShots :exec
-UPDATE issue_wakeup w SET enabled=false, next_fire_at=NULL, updated_at=clock_timestamp()
-FROM issue i
-WHERE i.id=w.issue_id AND i.workspace_id=w.workspace_id
-AND i.project_id=$1 AND i.workspace_id=$2 AND w.enabled
-AND w.system_rule IS DISTINCT FROM 'workflow_edges'
-AND w.system_rule IS DISTINCT FROM 'pr_merge_owed'
-AND w.condition IS NULL AND w.kind='at' AND w.next_fire_at<=now()
-`
-
-type DisableProjectDueOneShotsParams struct {
-	ProjectID   pgtype.UUID `json:"project_id"`
-	WorkspaceID pgtype.UUID `json:"workspace_id"`
-}
-
-// A one-shot that came due while the project was inactive does not fire later.
-func (q *Queries) DisableProjectDueOneShots(ctx context.Context, arg DisableProjectDueOneShotsParams) error {
-	_, err := q.db.Exec(ctx, disableProjectDueOneShots, arg.ProjectID, arg.WorkspaceID)
-	return err
-}
-
 const discardProjectWakeupReceipts = `-- name: DiscardProjectWakeupReceipts :exec
 
 UPDATE issue_wakeup_receipt r SET processed_at=now()
@@ -948,7 +927,8 @@ func (q *Queries) LockProjectForDelete(ctx context.Context, arg LockProjectForDe
 }
 
 const markProjectWakeupsSettled = `-- name: MarkProjectWakeupsSettled :exec
-UPDATE issue_wakeup w SET last_error=$1, updated_at=clock_timestamp(),
+UPDATE issue_wakeup w SET updated_at=clock_timestamp(),
+ last_error=CASE WHEN w.kind='at' AND w.condition IS NULL AND w.next_fire_at<=now() AND $1::text IS NOT NULL THEN w.last_error ELSE $1 END,
  next_fire_at=CASE WHEN w.condition IS NOT NULL THEN now()+make_interval(secs => $2::int) ELSE w.next_fire_at END
 FROM issue i
 WHERE i.id=w.issue_id AND i.workspace_id=w.workspace_id
@@ -968,6 +948,8 @@ type MarkProjectWakeupsSettledParams struct {
 // condition rule is held until hold_seconds from now: the baseline pass after
 // the commit re-polls it sooner, and if that pass never runs the rule falls
 // back to its ordinary poll once the hold ends.
+// A one-shot already due is deferred, not failed (CHE-12648): a pause leaves its
+// last_error alone; a resume still clears it.
 func (q *Queries) MarkProjectWakeupsSettled(ctx context.Context, arg MarkProjectWakeupsSettledParams) error {
 	_, err := q.db.Exec(ctx, markProjectWakeupsSettled,
 		arg.LastError,
@@ -1086,6 +1068,42 @@ func (q *Queries) SetProjectWorkflowSplit(ctx context.Context, arg SetProjectWor
 		&i.FolderID,
 	)
 	return i, err
+}
+
+const staggerProjectOverdueOneShots = `-- name: StaggerProjectOverdueOneShots :exec
+UPDATE issue_wakeup w SET next_fire_at=now()+make_interval(secs => ((o.rank-1)/$1::int)*$2::int),
+ updated_at=clock_timestamp()
+FROM (
+ SELECT x.id, row_number() OVER (ORDER BY x.next_fire_at, x.id) AS rank
+ FROM issue_wakeup x JOIN issue i ON i.id=x.issue_id AND i.workspace_id=x.workspace_id
+ WHERE i.project_id=$3 AND i.workspace_id=$4 AND x.enabled
+ AND x.system_rule IS DISTINCT FROM 'workflow_edges'
+ AND x.system_rule IS DISTINCT FROM 'pr_merge_owed'
+ AND x.condition IS NULL AND x.kind='at' AND x.next_fire_at<=now()
+) o
+WHERE w.id=o.id
+`
+
+type StaggerProjectOverdueOneShotsParams struct {
+	BatchSize   int32       `json:"batch_size"`
+	StepSeconds int32       `json:"step_seconds"`
+	ProjectID   pgtype.UUID `json:"project_id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+// CHE-12648: a one-shot that came due while the project was inactive is kept,
+// not killed, and fires once after the resume. This spreads the overdue ones
+// over batch_size rules per step_seconds, oldest first, so a large project
+// (CHE-9000: 5,365 issues) does not release them all in one scheduler pass.
+// Only the resume calls it: a pause keeps next_fire_at as it was.
+func (q *Queries) StaggerProjectOverdueOneShots(ctx context.Context, arg StaggerProjectOverdueOneShotsParams) error {
+	_, err := q.db.Exec(ctx, staggerProjectOverdueOneShots,
+		arg.BatchSize,
+		arg.StepSeconds,
+		arg.ProjectID,
+		arg.WorkspaceID,
+	)
+	return err
 }
 
 const updateProject = `-- name: UpdateProject :one
