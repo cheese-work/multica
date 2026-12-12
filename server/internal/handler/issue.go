@@ -5649,6 +5649,7 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 		WorkspaceID:            wsUUID,
 		HandoffResolver:        handoffResolver,
 		AssigneeNamed:          req.AssigneeType != nil || req.AssigneeID != nil,
+		KeepNamedAuthor:        h.namedAuthorEligible(wsUUID),
 		MarkedWriter:           markedWriter,
 		EntryGate:              h.createEntryGate(wsUUID, creatorType, actualCreatorID),
 		FromMachine:            isMachineCredentialActor(r),
