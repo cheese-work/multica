@@ -3,7 +3,7 @@
 import { StrictMode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { Agent } from "@multica/core/types";
 import { useChatStore } from "@multica/core/chat";
 import { chatKeys } from "@multica/core/chat/queries";
@@ -47,8 +47,9 @@ vi.mock("react-virtuoso", () => ({ Virtuoso: ({data, itemContent, computeItemKey
   return <div>{data.map((item: any, i: number) => <div key={computeItemKey(i,item)}>{itemContent(i,item)}</div>)}</div>;
 }}));
 vi.mock("./components/chat-input", () => ({
-  ChatInput: ({ disabled, compacting }: { disabled?: boolean; compacting?: boolean }) => (
+  ChatInput: ({ disabled, compacting, composerStrip }: { disabled?: boolean; compacting?: boolean; composerStrip?: React.ReactNode }) => (
     <div data-disabled={String(!!disabled)} data-compacting={String(!!compacting)}>
+      <div data-testid="mock-composer-strip">{composerStrip}</div>
       chat-input
     </div>
   ),
@@ -356,6 +357,16 @@ beforeEach(() => {
 });
 
 describe("ChatPage trailing wakeup", () => {
+  it("hands the wakeup pill to the composer so it shares one row with the comment chip", async () => {
+    mockHasMessages.current = true;
+    mockCurrentSession.current = { id: "session-1", agent_id: "agent-1" };
+    seedSession("session-1");
+    renderPage("session=session-1");
+    const slot = await screen.findByTestId("mock-composer-strip");
+    await waitFor(() => expect(within(slot).getByText(/Waiting: Report/)).toBeInTheDocument());
+    expect(document.querySelector("[data-slot='chat-wakeup-slot']")).toBeNull();
+  });
+
   it("hides the sticky strip at the live end and restores it when scrolling away", async () => {
     mockHasMessages.current = true;
     mockCurrentSession.current = { id: "session-1", agent_id: "agent-1" };
