@@ -3,6 +3,16 @@
 This is the feature-level record for the 2026-10-23 upstream reconciliation.
 It describes the fork; it does not authorize implementation, merging or deployment.
 
+## Refresh 2026-12-12 (CHE-12509)
+
+This refresh updates the upstream sync pin from `v0.14.3` to upstream tag `v0.15.0` (`2e230d5e40549caa4ccafa71fb444274dfaccfbd`) against fork `main` `5f80f2873d5508fb1c5a390c38abdbff0e754421` (CHE-12509).
+It describes the fork; it does not authorize a PR, merge or deployment.
+
+- Fork `main` pin: `5f80f2873d5508fb1c5a390c38abdbff0e754421`.
+- Upstream tag pin: `v0.15.0` (`2e230d5e40549caa4ccafa71fb444274dfaccfbd`; merge base `v0.14.3` `5258ad93a0`).
+- Owner-locked dispositions: `D1` merge the upstream MCP gateway and OAuth 2.1 code, keep fork PAT handling, `G28`, `G29`, `C56` and `cloud_pat`, and deny the MCP/OAuth paths at the deploy router; `D2` adopt upstream GC defaults (50 GiB quota, 24h checkout GC, 7d idle chat GC, partial clone) and keep every fork GC safety guard; `D3` adopt upstream `identity.go` (`host` default) and refuse raw-token `bot` mode when a push broker is configured (`S05`–`S07` intact); `D4` union of the 5 conflicted desktop files.
+- Upstream migrations `789..813` shifted to `99zzzz58..82`. Scoped PATs: upstream `mcp:*` scopes union with fork `decisions:*` scopes (new row `G35`). `FX120` retired (see [UPSTREAM-FIXES.md](UPSTREAM-FIXES.md)). See [UPSTREAM-OVERLAP.md](UPSTREAM-OVERLAP.md) and [FORK-MAP.md](FORK-MAP.md).
+
 ## Refresh 2026-12-11 (CHE-11951)
 
 This refresh updates the upstream sync pin from `v0.14.1` to upstream tag `v0.14.3` (`5258ad93a0001852ce81596c5bafcce2adaec56f`) against fork `main` `3db26d54b64c035259d1effb9137131babe70b87` (CHE-11951 / PR #2516).
@@ -379,6 +389,7 @@ corrected pre-sync UI inventory; the historical ledger did not list that UI.
 | G32 Daemon near-limit warning and timeout git/action checkpoint | Observation receipts | #2178 | CHE-9762, CHE-9752 (S1 CHE-9761 is the server side) | fork-only | none | Keep ours. The daemon steers the agent to commit, push and post a checkpoint `MULTICA_AGENT_NEAR_LIMIT_WARNING` before the run cap, and a timed-out run sends `timeout_checkpoint` (repos, last 8 tool calls, warning state) on the fail callback. S2 carries this row. Source: `server/internal/daemon/timeout_checkpoint.go`, `server/internal/daemon/daemon.go`. |
 | G33 Design-card guard, design verdict CLI, external attestation read, and signed task assertions | Design governance | #1700+ | CHE-7064 | fork-only | none | Keep ours. Fork design-gate boundary. Source: `server/internal/designguard/designguard.go`, `server/internal/doopread/doopread.go`, `server/internal/taskassert/taskassert.go`, `server/cmd/multica/cmd_issue_design_verdict.go`. |
 | G34 Workspace audit CLI and governed config propose CLI | Governance CLI | #1700+ | CHE-3476+ | fork-only | hard: G28 `server/cmd/multica/cmd_audit.go:1`, G24 `server/cmd/multica/cmd_config_propose.go:1` | Keep ours. Source: `server/cmd/multica/cmd_audit.go`, `server/cmd/multica/cmd_config_propose.go`. |
+| G35 Scoped personal access tokens (`decisions:*` + upstream `mcp:*`/`full`) | Governance auth | #679+ | CHE-2687, CHE-5058, CHE-12509 | overlaps | hard: `server/internal/auth/pat_scopes.go:1`, `server/internal/middleware/auth.go:1` | Keep union: upstream MUL-10911 adds `mcp:*` scopes and `workspace_id`; fork keeps `scopes NOT NULL` (`server/migrations/813_decision_answer_feed.up.sql`), `decisions:*` route allow-list, no cache for decision tokens, daemon refusal of scoped PATs. Source: `server/internal/auth/pat_scopes.go`, `server/internal/middleware/auth.go`, `server/internal/middleware/pat_scope_union_test.go`. |
 
 ## Daemon and runtime extensions
 

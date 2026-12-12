@@ -2,12 +2,28 @@
 
 Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md) (CHE-11644). Re-check of every ledger row against current upstream `main`.
 
+- Refresh 2026-12-12: Fork `main` `5f80f2873d5508fb1c5a390c38abdbff0e754421` vs upstream tag **`v0.15.0`** (`2e230d5e40549caa4ccafa71fb444274dfaccfbd`; fork `UPSTREAM_VERSION` updated from `0.14.3` to `0.15.0` in CHE-12509). Delta dispositions: see the v0.14.3 -> v0.15.0 table below.
 - Refresh 2026-12-11: Fork `main` `3db26d54b64c035259d1effb9137131babe70b87` (2026-12-11 ICT) vs upstream tag **`v0.14.3`** (`5258ad93a0001852ce81596c5bafcce2adaec56f`; fork `UPSTREAM_VERSION` updated from `0.14.1` to `0.14.3` in CHE-11951).
 - Delta `v0.14.1` (`49e38a0be8`) -> `v0.14.3` (`5258ad93a0`) & owner-approved Keep/Drop dispositions (CHE-11951): `C01`, `C73`, `C35`, `C22`/`O11`, `W01`–`W39`, and 10 zero-collision upstream migrations (`99zzzz44..53`, mapped in `server/cmd/migrate/renumber-map.json` after `origin/main` `99zzzz38..43`). Prior pin (`2026-12-07`, `fb2bfe36f1` vs `4f53a9e1e5`) verified rows `C01`–`X16` against `upstream/main`.
 - Method: search upstream `main` for the row's code (`git grep`, `git ls-tree upstream/main`, `git log`). A title match alone is never `overlaps` or `upstreamed`; the evidence column names the upstream file, symbol or commit.
 - **fork-only**: no upstream code covers the behavior. **overlaps**: upstream covers part; the recommendation says what the fork still adds. **upstreamed**: upstream covers all of it. **removed**: retired from fork `main`.
 - **Changed since v0.7.0**: upstream touched the overlapping code after the tag (matters for the reconcile step).
 - Confidence `high` = direct file or symbol hit or a directory absent upstream; `medium` = absence search; `low` = one weak signal.
+
+## v0.14.3 -> v0.15.0 Overlap Dispositions (CHE-12509, 2026-12-12)
+
+Owner-locked dispositions (CHE-12509):
+
+| # | Area | Disposition |
+| --- | --- | --- |
+| D1 | MCP gateway + OAuth 2.1 (upstream MUL-10911 PAT scopes, `multica-mcp-tab.tsx`) | Merge upstream code; keep fork PAT handling, `G28` fail-closed audit, `G29` task-write scope, `C56` `decision_ask`, `cloud_pat`. Deploy router denies `/mcp`, `/api/mcp`, workspace MCP paths, `/oauth` and OAuth well-known paths (`deploy/cd/router/nginx.conf.template`). |
+| D2 | Daemon GC, CoW, sparse and partial clone | Adopt upstream defaults (50 GiB quota, 24h checkout GC, 7d idle chat GC, partial clone); keep fork artifact evaluators, `GCKindBackground`, borrower keep-ref guard, `:(literal)` pathspec, active-task protection (in-process and cross-process `.task_lock` probe). New `POST /gc` and `/storage/clean` require the maintenance token (dry run excepted). |
+| D3 | Git identity (`identity.go`, `user_git_identity`) | Adopt upstream with `host` default; keep `ApplyCheckoutIdentityContext`, `commit_author_app`, `S05`–`S07`; raw-token `bot` mode falls back to `host` and `/repo/git-credential` refuses when a push broker is configured. |
+| D4 | Desktop | Union of the 5 conflicted `apps/desktop` files only. |
+| 5 | PAT scopes (`G35`) | Union: `PATAllowsREST` (empty or `full`), fork `decisions:*` allow-list, upstream `PATAllowsMCPRead`/`PATAllowsMCPWrite`; `scopes` stays `NOT NULL DEFAULT '{}'` and the upstream scopes down migration no longer drops it. |
+| 6 | Migrations & ledger pin | Upstream `789..813` renumbered to `99zzzz58..82` in `server/cmd/migrate/renumber-map.json` (free past `99zzzz57`); pin updated to `v0.15.0`. |
+| 7 | `FX120` Codex unlisted effort | Upstream `94685c7a71` (`thinking.go`) adopted; `FX120` retired to "Fixed upstream". |
+| 8 | `C24` activity, timeline coalescing | `project_changed` recorded once (`project_change_recorded` marker); 15 new upstream actions added to `NEVER_COALESCE` with a contract test. |
 
 ## v0.14.1 -> v0.14.3 Overlap Dispositions (CHE-11951, 2026-12-10)
 
@@ -27,7 +43,7 @@ Approved dispositions (CHE-11951):
 | Status | Rows |
 | --- | --- |
 | fork-only | 213 |
-| overlaps | 38 |
+| overlaps | 39 |
 | upstreamed | 2 |
 | removed | 16 |
 
@@ -207,6 +223,7 @@ Approved dispositions (CHE-11951):
 | G32 | fork-only | - | no | high | `server/internal/daemon/timeout_checkpoint.go` absent from upstream/main. |
 | G33 | fork-only | - | no | high | `server/internal/designguard`, `server/internal/doopread`, `server/internal/taskassert`, and `cmd_issue_design_verdict.go` absent from upstream/main. |
 | G34 | fork-only | - | no | high | `cmd_audit.go` and `cmd_config_propose.go` absent from upstream/main. |
+| G35 | overlaps | MUL-10911 (`server/internal/auth` PAT scopes, `personal_access_token.workspace_id`) | yes | high | Upstream v0.15.0 adds `mcp:*`/`full` PAT scopes and `workspace_id`; fork adds `decisions:*` scopes, `scopes NOT NULL`, decision-route allow-list and daemon refusal (`server/internal/middleware/pat_scope_union_test.go`). |
 | D01 | overlaps | 191c782d60; MUL-7988 | no | medium | upstream/main server/cmd/multica/cmd_daemon_profile_lock.go acquireDaemonProfileLock (flock, daemon.lock) from 191c782d60 MUL-7988; fork also has daemon/instance_lock.go (acquireDaemonInstanceLock, WaitForInstanceRelease) not upstream. |
 | D02 | overlaps | fcd13aece9; MUL-2100 | no | medium | upstream/main daemon/auto_update.go (fcd13aece9 MUL-2100, in v0.7.0) auto-updates the CLI when idle; no handler/daemon_update.go or scripts/build-daemon-binaries.sh upstream. |
 | D03 | fork-only | - | no | medium | Upstream hermes_home.go already strips the Hermes memory provider (disableHermesMemoryProvider :805, call :694) and hermes_memory.go has mountHermesMemories, but there is no per-agent opt-in to keep external memory (fork HermesExternalMemoryEnv=inherit not found upstream). Hermes commit 50aea8fae5 "MUL-8548: fix(hermes): preserve dependency environments across turns (#9866)" does not touch memory. |
