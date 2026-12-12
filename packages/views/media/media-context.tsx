@@ -94,6 +94,6 @@ export function ViewerActions({ children }: { children: ReactNode }) {
     }
   }}>
     <summary aria-label={t(($) => $.media.more)} className="flex size-10 cursor-pointer list-none items-center justify-center rounded-md hover:bg-secondary"><MoreHorizontal className="size-5" /></summary>
-    <div className="absolute right-0 top-full z-50 hidden w-max max-w-[calc(100vw-2rem)] flex-wrap gap-1 rounded-md border border-border bg-background p-2 shadow-lg group-open:flex [&_button]:min-h-10 [&_button]:min-w-10">{children}</div>
+    <div className="absolute right-0 top-full z-50 hidden w-max max-w-[calc(100vw-2rem)] flex-wrap gap-1 rounded-md border border-border bg-background p-2 shadow-menu group-open:flex [&_button]:min-h-10 [&_button]:min-w-10">{children}</div>
   </details>;
 }

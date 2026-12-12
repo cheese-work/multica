@@ -226,6 +226,9 @@ var privateProjectRouteRequests = map[string]privateRouteRequest{
 	"POST /api/github/intake/revisions/{id}/approve": {body: func(*privateRouteFixture, string) string {
 		return `{"snapshot_hash":"probe"}`
 	}},
+	"POST /api/tasks/{taskId}/reassign": {body: func(f *privateRouteFixture, _ string) string {
+		return fmt.Sprintf(`{"agent_id":%q}`, f.shared.agentID)
+	}},
 }
 
 type privateRouteShared struct {

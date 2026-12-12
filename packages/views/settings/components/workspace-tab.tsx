@@ -63,6 +63,7 @@ import { DelegatedWritesSection } from "./delegated-writes-section";
 import { DeleteWorkspaceDialog } from "./delete-workspace-dialog";
 import { PrivateProjectsSection } from "./private-projects-section";
 import { ProcessRoutingSection } from "./process-routing-section";
+import { PlanReviewSection } from "./plan-review-section";
 import { useT } from "../../i18n";
 import {
   SettingsCard,
@@ -399,8 +400,7 @@ export function WorkspaceTab() {
     if (!workspace) return;
     setActionId("delete-workspace");
     // Await the DELETE with the dialog in its loading state, and only
-    // navigate on success (CLAUDE.md: flows that navigate must await the
-    // server; no optimistic removal). The realtime `workspace:deleted`
+    // navigate on success (no optimistic removal). The realtime `workspace:deleted`
     // handler skips self-initiated deletes via the pending-delete registry,
     // so it can't race this navigation with its own full-page relocate.
     // On failure the dialog stays open, the cache was never touched, and
@@ -745,7 +745,10 @@ export function WorkspaceTab() {
       )}
 
       {membersFetched && (
-        <ProcessRoutingSection workspace={workspace} canEdit={canManageWorkspace} />
+        <>
+          <ProcessRoutingSection workspace={workspace} canEdit={canManageWorkspace} />
+          <PlanReviewSection workspace={workspace} canEdit={canManageWorkspace} />
+        </>
       )}
 
       {membersFetched && isOwner ? <PrivateProjectsSection /> : null}

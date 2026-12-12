@@ -461,6 +461,8 @@ type AgentTaskResponse struct {
 	StartClaimSupported        bool                    `json:"start_claim_supported,omitempty"`
 	AppliedSettingsSupported   bool                    `json:"applied_settings_supported,omitempty"`
 	CancelledByCommentChange   bool                    `json:"cancelled_by_comment_change,omitempty"`
+	ReassignedToTaskID         string                  `json:"reassigned_to_task_id,omitempty"`
+	ReassignedToAgentID        string                  `json:"reassigned_to_agent_id,omitempty"`
 	CancelledBy                *TaskCancellationActor  `json:"cancelled_by,omitempty"`
 	// ClaimedModel is the model the daemon was told to run when it claimed this
 	// task (CHE-1862), read from the stored column, never from the agent's
@@ -471,6 +473,10 @@ type AgentTaskResponse struct {
 	ClaimedModel *string `json:"claimed_model"`
 	// PresetRun is present only when the claim recorded a preset selection.
 	PresetRun *TaskPresetRun `json:"preset_run,omitempty"`
+	// Provenance is the flat runtime/host/model/preset/thinking record
+	// (CHE-12126). Hydrated on run-history reads; absent on claim and
+	// lifecycle responses, and withheld on restricted runs.
+	Provenance *TaskProvenance `json:"provenance,omitempty"`
 
 	ID                   string                 `json:"id"`
 	AgentID              string                 `json:"agent_id"`
@@ -769,6 +775,9 @@ type AgentTaskResponse struct {
 	IntakeRun    bool   `json:"intake_run,omitempty"`
 	PinnedBranch string `json:"pinned_branch,omitempty"`
 	PinnedRepo   string `json:"pinned_repo,omitempty"`
+	// ContinuePR is claim-only (CHE-12232): PinnedBranch and PinnedRepo are the
+	// open PR the issue's assignee continues, not an intake pin.
+	ContinuePR bool `json:"continue_pr,omitempty"`
 
 	// ChatFeishuSource is the Feishu ids of the message this task answers,
 	// from its frozen delivery. Absent for other surfaces.
@@ -1036,9 +1045,16 @@ func effectiveTaskSquadID(t db.AgentTaskQueue) pgtype.UUID {
 
 func taskToResponse(t db.AgentTaskQueue, workspaceID string) AgentTaskResponse {
 	var cancellation struct {
-		TaskID string `json:"comment_change_cancelled_task_id"`
+		TaskID                  string `json:"comment_change_cancelled_task_id"`
+		ReassignedCancelledTask string `json:"reassigned_cancelled_task_id"`
+		ReassignedToTaskID      string `json:"reassigned_to_task_id"`
+		ReassignedToAgentID     string `json:"reassigned_to_agent_id"`
 	}
 	_ = json.Unmarshal(t.Context, &cancellation)
+	taskIDStr := uuidToString(t.ID)
+	reassignedMatch := t.Status == "cancelled" &&
+		cancellation.ReassignedCancelledTask != "" &&
+		cancellation.ReassignedCancelledTask == taskIDStr
 	var result any
 	if t.Result != nil {
 		json.Unmarshal(t.Result, &result)
@@ -1113,8 +1129,20 @@ func taskToResponse(t db.AgentTaskQueue, workspaceID string) AgentTaskResponse {
 	}
 	return AgentTaskResponse{
 		// Task-scoped provenance must not transfer through copied retry context.
-		CancelledByCommentChange: t.Status == "cancelled" && cancellation.TaskID != "" && cancellation.TaskID == uuidToString(t.ID),
-		CancelledBy:              taskCancellationActorToResponse(t),
+		CancelledByCommentChange: t.Status == "cancelled" && cancellation.TaskID != "" && cancellation.TaskID == taskIDStr,
+		ReassignedToTaskID: func() string {
+			if reassignedMatch {
+				return cancellation.ReassignedToTaskID
+			}
+			return ""
+		}(),
+		ReassignedToAgentID: func() string {
+			if reassignedMatch {
+				return cancellation.ReassignedToAgentID
+			}
+			return ""
+		}(),
+		CancelledBy: taskCancellationActorToResponse(t),
 
 		ID:                     uuidToString(t.ID),
 		AgentID:                uuidToString(t.AgentID),
@@ -3634,6 +3662,7 @@ func (h *Handler) ListAgentTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.hydrateTaskSupplementMetadata(r.Context(), r, agent.WorkspaceID, tasks, resp)
+	h.hydrateTaskProvenance(r.Context(), r, tasks, resp)
 	if err := h.redactHiddenProjectTasks(r, workspaceID, tasks, resp); err != nil {
 		if writeQueryCancellation(w, r, err) {
 			return
@@ -3815,24 +3844,29 @@ func (h *Handler) ListWorkspaceWorkingAgents(w http.ResponseWriter, r *http.Requ
 			writeProjectAccessError(w, r, workspaceID, err)
 			return
 		}
-		// A missing parent is not hidden; the query below finds nothing.
-		if err == nil && !hidden.CanSeeProject(parentProjectID) {
+		// A parent primary no longer has answers empty too: a lagging replica
+		// can still list its children.
+		if err != nil || !hidden.CanSeeProject(parentProjectID) {
 			writeJSON(w, http.StatusOK, []WorkspaceWorkingAgent{})
 			return
 		}
 	}
 
-	rows, err := h.Queries.ListWorkspaceWorkingAgents(
-		r.Context(),
-		db.ListWorkspaceWorkingAgentsParams{
-			WorkspaceID:   parseUUID(workspaceID),
-			WorkType:      workType,
-			MineRelation:  mineRelation,
-			MemberID:      memberID,
-			ParentIssueID: parentIssueID,
-			ProjectID:     projectID,
-		},
-	)
+	// Working-agent presence is a display read that clients refetch after task
+	// lifecycle events, so it reads the replica when one is configured. Agent
+	// access and hidden projects are still resolved on primary below. A lagging
+	// replica can show the previous membership until the next task event.
+	rows, err := dbreader.Read(r.Context(), h.ReadSelector, dbreader.BusinessWorkingAgents, dbreader.EventualConsistency,
+		func(ctx context.Context, q *db.Queries) ([]db.ListWorkspaceWorkingAgentsRow, error) {
+			return q.ListWorkspaceWorkingAgents(ctx, db.ListWorkspaceWorkingAgentsParams{
+				WorkspaceID:   parseUUID(workspaceID),
+				WorkType:      workType,
+				MineRelation:  mineRelation,
+				MemberID:      memberID,
+				ParentIssueID: parentIssueID,
+				ProjectID:     projectID,
+			})
+		})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list workspace working agents")
 		return
@@ -3989,6 +4023,9 @@ func (h *Handler) ListWorkspaceAgentTaskSnapshot(w http.ResponseWriter, r *http.
 		return
 	}
 
+	// Stays on primary: the rows carry each agent's latest run output, which a
+	// lagging replica could still return after an admin purged that run's log,
+	// and the issue menu's Stop action picks its tasks from this snapshot.
 	tasks, err := h.Queries.ListWorkspaceAgentTaskSnapshot(r.Context(), parseUUID(workspaceID))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list agent task snapshot")
@@ -4021,6 +4058,7 @@ func (h *Handler) ListWorkspaceAgentTaskSnapshot(w http.ResponseWriter, r *http.
 		writeError(w, http.StatusInternalServerError, "failed to list agent task snapshot")
 		return
 	}
+	h.hydrateTaskProvenance(r.Context(), r, kept, resp)
 	h.hydrateTaskAttributions(r.Context(), attributionsOf(resp))
 
 	writeJSON(w, http.StatusOK, resp)

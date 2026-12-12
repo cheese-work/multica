@@ -14,6 +14,10 @@ import (
 
 const advanceIssueWakeup = `-- name: AdvanceIssueWakeup :exec
 UPDATE issue_wakeup SET enabled= $1::bool AND paused_reason IS NULL AND disabled_at IS NULL,next_fire_at=$2,last_task_id=COALESCE($3,last_task_id),last_error=$4,updated_at=clock_timestamp() WHERE id= $5
+AND (enabled IS DISTINCT FROM ($1::bool AND paused_reason IS NULL AND disabled_at IS NULL)
+  OR next_fire_at IS DISTINCT FROM $2
+  OR last_error IS DISTINCT FROM $4
+  OR ($3::uuid IS NOT NULL AND last_task_id IS DISTINCT FROM $3))
 `
 
 type AdvanceIssueWakeupParams struct {
@@ -26,6 +30,9 @@ type AdvanceIssueWakeupParams struct {
 
 // Progress bookkeeping never lifts a pause: a paused or disabled row stays
 // off, so enabled, paused_reason and disabled_at cannot drift apart.
+// CHE-12223: a pass that leaves every bookkeeping column as it was writes
+// nothing, so a deferred or held wakeup no longer rewrites its row (and WAL)
+// on each scheduler pass.
 func (q *Queries) AdvanceIssueWakeup(ctx context.Context, arg AdvanceIssueWakeupParams) error {
 	_, err := q.db.Exec(ctx, advanceIssueWakeup,
 		arg.Enabled,
@@ -45,6 +52,143 @@ WHERE agent_task_queue.issue_id= $1 AND context->>'wakeup_id' IS NOT NULL AND st
 
 func (q *Queries) CancelUnstartedIssueWakeupTasks(ctx context.Context, issueID pgtype.UUID) ([]AgentTaskQueue, error) {
 	rows, err := q.db.Query(ctx, cancelUnstartedIssueWakeupTasks, issueID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AgentTaskQueue{}
+	for rows.Next() {
+		var i AgentTaskQueue
+		if err := rows.Scan(
+			&i.ID,
+			&i.AgentID,
+			&i.IssueID,
+			&i.Status,
+			&i.Priority,
+			&i.DispatchedAt,
+			&i.StartedAt,
+			&i.CompletedAt,
+			&i.Result,
+			&i.Error,
+			&i.CreatedAt,
+			&i.Context,
+			&i.RuntimeID,
+			&i.SessionID,
+			&i.WorkDir,
+			&i.TriggerCommentID,
+			&i.ChatSessionID,
+			&i.AutopilotRunID,
+			&i.Attempt,
+			&i.MaxAttempts,
+			&i.ParentTaskID,
+			&i.FailureReason,
+			&i.TriggerSummary,
+			&i.ForceFreshSession,
+			&i.IsLeaderTask,
+			&i.WaitReason,
+			&i.InitiatorUserID,
+			&i.HandoffNote,
+			&i.PrepareLeaseExpiresAt,
+			&i.SquadID,
+			&i.RuntimeMcpOverlay,
+			&i.EscalationForTaskID,
+			&i.FireAt,
+			&i.OriginatorUserID,
+			&i.RuntimeConnectedApps,
+			&i.CoalescedCommentIds,
+			&i.DeliveredCommentIds,
+			&i.ChatInputTaskID,
+			&i.ChatFinalizeDeferredAt,
+			&i.OriginatorSource,
+			&i.DelegatedFromTaskID,
+			&i.RetryOfTaskID,
+			&i.RerunOfTaskID,
+			&i.RuleVersionID,
+			&i.TriggerEvidenceKind,
+			&i.TriggerEvidenceRefID,
+			&i.AccountableUserID,
+			&i.SessionRolloutMissing,
+			&i.RetiredSessionID,
+			&i.QuickActionsDisabled,
+			&i.RegenerateQuickActionsFor,
+			&i.BranchName,
+			&i.DurableWorkDir,
+			&i.ChannelContextRevision,
+			&i.CommentThreadID,
+			&i.CancelledByType,
+			&i.CancelledByID,
+			&i.CancelledByName,
+			&i.IssueSnapshot,
+			&i.ContextTokens,
+			&i.ContextWindow,
+			&i.TaskKind,
+			&i.CompactReason,
+			&i.CompactTriggerTokens,
+			&i.WorkflowStep,
+			&i.ClaimedModel,
+			&i.ChatCompactionEpoch,
+			&i.PresetName,
+			&i.PresetSource,
+			&i.PresetSkips,
+			&i.ClaimedThinkingLevel,
+			&i.ClaimedServiceTier,
+			&i.ClaimedContextArgs,
+			&i.CancelAckedAt,
+			&i.StopUnconfirmedAt,
+			&i.PullRequestID,
+			&i.ReplacementReleasedAt,
+			&i.StopHoldIssueWide,
+			&i.TaintIds,
+			&i.AppliedModel,
+			&i.AppliedThinkingLevel,
+			&i.AppliedServiceTier,
+			&i.AppliedContextArgs,
+			&i.AppliedReportedAt,
+			&i.ExternalRead,
+			&i.Purpose,
+			&i.CancelAckReason,
+			&i.SourceChatSessionID,
+			&i.TriggerKind,
+			&i.HandoffDispatchID,
+			&i.FirstDispatchedAt,
+			&i.UsageSquadID,
+			&i.DocID,
+			&i.DocThreadID,
+			&i.DocCommentID,
+			&i.TranscriptPurgedAt,
+			&i.TranscriptPurgedBy,
+			&i.EligibleAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const cancelUnstartedReassignedTasks = `-- name: CancelUnstartedReassignedTasks :many
+UPDATE agent_task_queue SET status='cancelled',completed_at=now(),prepare_lease_expires_at=NULL,
+  cancelled_by_type='system',cancelled_by_id=NULL,cancelled_by_name=NULL,error='Issue reassigned'
+WHERE issue_id= $1 AND agent_id= $2
+  AND status IN ('queued','deferred') AND started_at IS NULL
+  AND (trigger_evidence_kind='issue_assignment' OR context->>'wakeup_id'=ANY($3::text[]))
+RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, completed_at, result, error, created_at, context, runtime_id, session_id, work_dir, trigger_comment_id, chat_session_id, autopilot_run_id, attempt, max_attempts, parent_task_id, failure_reason, trigger_summary, force_fresh_session, is_leader_task, wait_reason, initiator_user_id, handoff_note, prepare_lease_expires_at, squad_id, runtime_mcp_overlay, escalation_for_task_id, fire_at, originator_user_id, runtime_connected_apps, coalesced_comment_ids, delivered_comment_ids, chat_input_task_id, chat_finalize_deferred_at, originator_source, delegated_from_task_id, retry_of_task_id, rerun_of_task_id, rule_version_id, trigger_evidence_kind, trigger_evidence_ref_id, accountable_user_id, session_rollout_missing, retired_session_id, quick_actions_disabled, regenerate_quick_actions_for, branch_name, durable_work_dir, channel_context_revision, comment_thread_id, cancelled_by_type, cancelled_by_id, cancelled_by_name, issue_snapshot, context_tokens, context_window, task_kind, compact_reason, compact_trigger_tokens, workflow_step, claimed_model, chat_compaction_epoch, preset_name, preset_source, preset_skips, claimed_thinking_level, claimed_service_tier, claimed_context_args, cancel_acked_at, stop_unconfirmed_at, pull_request_id, replacement_released_at, stop_hold_issue_wide, taint_ids, applied_model, applied_thinking_level, applied_service_tier, applied_context_args, applied_reported_at, external_read, purpose, cancel_ack_reason, source_chat_session_id, trigger_kind, handoff_dispatch_id, first_dispatched_at, usage_squad_id, doc_id, doc_thread_id, doc_comment_id, transcript_purged_at, transcript_purged_by, eligible_at
+`
+
+type CancelUnstartedReassignedTasksParams struct {
+	IssueID    pgtype.UUID `json:"issue_id"`
+	OldAgentID pgtype.UUID `json:"old_agent_id"`
+	WakeupIds  []string    `json:"wakeup_ids"`
+}
+
+// CHE-12142: the previous assignee's not-yet-started assignment runs and runs
+// of the wakeups that moved to the new assignee. Running work, comment and
+// mention runs are not touched.
+func (q *Queries) CancelUnstartedReassignedTasks(ctx context.Context, arg CancelUnstartedReassignedTasksParams) ([]AgentTaskQueue, error) {
+	rows, err := q.db.Query(ctx, cancelUnstartedReassignedTasks, arg.IssueID, arg.OldAgentID, arg.WakeupIds)
 	if err != nil {
 		return nil, err
 	}
@@ -1396,12 +1540,13 @@ WHERE ((w.enabled AND w.next_fire_at<=now() AND (w.kind<>'event' OR w.condition 
   -- prompt an evaluation of what still holds on resume.
   OR EXISTS(SELECT 1 FROM issue_wakeup_receipt r WHERE r.wakeup_id=w.id AND r.processed_at IS NULL AND NOT (w.kind='at' AND r.event_type='time.due') AND NOT (w.condition IS NOT NULL AND r.event_type NOT IN ('condition.met','wakeup.timeout','wakeup.manual')))
   OR (w.enabled AND w.kind IN ('every','cron') AND w.next_fire_at<=now()))
-ORDER BY (w.kind<>'at'),w.updated_at,w.id LIMIT $3
+ORDER BY (w.id = ANY($3::uuid[])),(w.kind<>'at'),w.updated_at,w.id LIMIT $4
 `
 
 type ListDueWakeupsParams struct {
 	WorkspaceIds []pgtype.UUID `json:"workspace_ids"`
 	SkipIds      []pgtype.UUID `json:"skip_ids"`
+	VisitedIds   []pgtype.UUID `json:"visited_ids"`
 	RowLimit     int32         `json:"row_limit"`
 }
 
@@ -1422,8 +1567,15 @@ type ListDueWakeupsParams struct {
 // CHE-5252: a due one-shot (kind 'at') goes first. Every dispatch re-stamps
 // updated_at, so a fresh one-shot sorted behind all older recurring rules and
 // waited out whole passes of them.
+// CHE-12223: rules an earlier capped pass already visited go last (see
+// ListInputWakeups); a due one-shot not yet visited still goes first.
 func (q *Queries) ListDueWakeups(ctx context.Context, arg ListDueWakeupsParams) ([]IssueWakeup, error) {
-	rows, err := q.db.Query(ctx, listDueWakeups, arg.WorkspaceIds, arg.SkipIds, arg.RowLimit)
+	rows, err := q.db.Query(ctx, listDueWakeups,
+		arg.WorkspaceIds,
+		arg.SkipIds,
+		arg.VisitedIds,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1503,12 +1655,13 @@ WHERE w.id IN (SELECT r.wakeup_id FROM issue_wakeup_receipt r WHERE r.processed_
   AND (w.aggregate_retry_at IS NULL OR w.aggregate_retry_at<=now())
   -- Inactive and paused projects freeze their issues' wakeups until resumed (CHE-11089).
   AND NOT EXISTS(SELECT 1 FROM issue ip JOIN project pp ON pp.id=ip.project_id AND pp.workspace_id=ip.workspace_id WHERE ip.id=w.issue_id AND pp.status IN ('paused','cancelled','completed'))
-ORDER BY w.updated_at,w.id LIMIT $3
+ORDER BY (w.id = ANY($3::uuid[])),w.updated_at,w.id LIMIT $4
 `
 
 type ListInputWakeupsParams struct {
 	WorkspaceIds []pgtype.UUID `json:"workspace_ids"`
 	SkipIds      []pgtype.UUID `json:"skip_ids"`
+	VisitedIds   []pgtype.UUID `json:"visited_ids"`
 	RowLimit     int32         `json:"row_limit"`
 }
 
@@ -1517,8 +1670,15 @@ type ListInputWakeupsParams struct {
 // rule that stopped still delivers the inputs it captured before stopping.
 // The subquery reads only pending rows (issue_wakeup_receipt_pending_idx).
 // Rules already visited in this pass are skipped.
+// CHE-12223: rules an earlier capped pass already visited go last, so scan
+// progress rotates without a row write (the scheduler keeps the ids in memory).
 func (q *Queries) ListInputWakeups(ctx context.Context, arg ListInputWakeupsParams) ([]IssueWakeup, error) {
-	rows, err := q.db.Query(ctx, listInputWakeups, arg.WorkspaceIds, arg.SkipIds, arg.RowLimit)
+	rows, err := q.db.Query(ctx, listInputWakeups,
+		arg.WorkspaceIds,
+		arg.SkipIds,
+		arg.VisitedIds,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -2362,7 +2522,7 @@ WITH ranked AS (
  COALESCE(actor_agent.name,actor_user.name,'')::text AS filter_actor_name,
   (CASE WHEN EXISTS(SELECT 1 FROM agent_task_queue ft JOIN agent fa ON fa.id=ft.agent_id AND fa.workspace_id=w.workspace_id
    WHERE ft.id=w.filter_task_id AND ft.issue_id=w.issue_id AND fa.id=ANY($1::uuid[])) THEN w.filter_task_id END)::uuid AS filter_task_id,
-  source.name AS filter_agent_name,w.interval_seconds,w.cron_expression,w.timezone,w.next_fire_at,w.condition,
+  source.name AS filter_agent_name,w.interval_seconds,w.cron_expression,w.timezone,w.next_fire_at,w.expires_at,w.condition,
   count(*) OVER(PARTITION BY w.issue_id) AS active_count,
   count(*) FILTER(WHERE w.kind='event') OVER(PARTITION BY w.issue_id) AS event_count,
   row_number() OVER(PARTITION BY w.issue_id ORDER BY w.next_fire_at NULLS LAST,w.created_at,w.id) AS rank
@@ -2380,7 +2540,7 @@ LEFT JOIN agent source ON source.id=w.filter_agent_id AND source.workspace_id=w.
   AND NOT EXISTS(SELECT 1 FROM issue_status s WHERE s.workspace_id=i.workspace_id AND s.key=i.status AND s.category IN ('done','closed'))
   AND NOT EXISTS(SELECT 1 FROM project pp WHERE pp.id=i.project_id AND pp.workspace_id=i.workspace_id AND pp.status IN ('paused','cancelled','completed'))
 )
-SELECT issue_id,id,agent_id,agent_name,kind,mode,event_types,filter_actor_type,filter_actor_id,filter_actor_name,filter_task_id,filter_agent_name,interval_seconds,cron_expression,timezone,next_fire_at,condition,active_count,event_count
+SELECT issue_id,id,agent_id,agent_name,kind,mode,event_types,filter_actor_type,filter_actor_id,filter_actor_name,filter_task_id,filter_agent_name,interval_seconds,cron_expression,timezone,next_fire_at,expires_at,condition,active_count,event_count
 FROM ranked WHERE rank<=3 ORDER BY issue_id,rank
 `
 
@@ -2407,6 +2567,7 @@ type ListWorkspaceWakeupSummaryRowsRow struct {
 	CronExpression  pgtype.Text        `json:"cron_expression"`
 	Timezone        string             `json:"timezone"`
 	NextFireAt      pgtype.Timestamptz `json:"next_fire_at"`
+	ExpiresAt       pgtype.Timestamptz `json:"expires_at"`
 	Condition       []byte             `json:"condition"`
 	ActiveCount     int64              `json:"active_count"`
 	EventCount      int64              `json:"event_count"`
@@ -2439,6 +2600,7 @@ func (q *Queries) ListWorkspaceWakeupSummaryRows(ctx context.Context, arg ListWo
 			&i.CronExpression,
 			&i.Timezone,
 			&i.NextFireAt,
+			&i.ExpiresAt,
 			&i.Condition,
 			&i.ActiveCount,
 			&i.EventCount,
@@ -2879,6 +3041,31 @@ func (q *Queries) ReleaseWakeupReceipts(ctx context.Context, ids []pgtype.UUID) 
 	return err
 }
 
+const reopenFiringsOfTasks = `-- name: ReopenFiringsOfTasks :exec
+WITH r AS (
+ UPDATE issue_wakeup_receipt SET task_id=NULL,processed_at=NULL
+ WHERE task_id=ANY($2::uuid[]) RETURNING id
+)
+UPDATE issue_wakeup w SET enabled=true,paused_reason=NULL,next_fire_at=clock_timestamp(),
+ fire_count=GREATEST(w.fire_count-1,0),last_task_id=NULL,updated_at=clock_timestamp()
+WHERE w.id=ANY($1::uuid[]) AND w.disabled_at IS NULL AND w.system_rule IS NULL
+ AND w.last_task_id=ANY($2::uuid[])
+`
+
+type ReopenFiringsOfTasksParams struct {
+	WakeupIds []pgtype.UUID `json:"wakeup_ids"`
+	TaskIds   []pgtype.UUID `json:"task_ids"`
+}
+
+// CHE-12142: a cancelled queued run never delivered its firing. Its receipts go
+// back to the rule (even if dispatch already consumed them) and a moved rule
+// that ended after that firing is rearmed, so the new assignee still gets it
+// once.
+func (q *Queries) ReopenFiringsOfTasks(ctx context.Context, arg ReopenFiringsOfTasksParams) error {
+	_, err := q.db.Exec(ctx, reopenFiringsOfTasks, arg.WakeupIds, arg.TaskIds)
+	return err
+}
+
 const replaceWakeupEvidence = `-- name: ReplaceWakeupEvidence :one
 UPDATE agent_task_queue SET handoff_note=$1, context=COALESCE(context,'{}'::jsonb) || jsonb_build_object('wakeup_evidence', $2::jsonb) WHERE id= $3 AND status='queued' RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, completed_at, result, error, created_at, context, runtime_id, session_id, work_dir, trigger_comment_id, chat_session_id, autopilot_run_id, attempt, max_attempts, parent_task_id, failure_reason, trigger_summary, force_fresh_session, is_leader_task, wait_reason, initiator_user_id, handoff_note, prepare_lease_expires_at, squad_id, runtime_mcp_overlay, escalation_for_task_id, fire_at, originator_user_id, runtime_connected_apps, coalesced_comment_ids, delivered_comment_ids, chat_input_task_id, chat_finalize_deferred_at, originator_source, delegated_from_task_id, retry_of_task_id, rerun_of_task_id, rule_version_id, trigger_evidence_kind, trigger_evidence_ref_id, accountable_user_id, session_rollout_missing, retired_session_id, quick_actions_disabled, regenerate_quick_actions_for, branch_name, durable_work_dir, channel_context_revision, comment_thread_id, cancelled_by_type, cancelled_by_id, cancelled_by_name, issue_snapshot, context_tokens, context_window, task_kind, compact_reason, compact_trigger_tokens, workflow_step, claimed_model, chat_compaction_epoch, preset_name, preset_source, preset_skips, claimed_thinking_level, claimed_service_tier, claimed_context_args, cancel_acked_at, stop_unconfirmed_at, pull_request_id, replacement_released_at, stop_hold_issue_wide, taint_ids, applied_model, applied_thinking_level, applied_service_tier, applied_context_args, applied_reported_at, external_read, purpose, cancel_ack_reason, source_chat_session_id, trigger_kind, handoff_dispatch_id, first_dispatched_at, usage_squad_id, doc_id, doc_thread_id, doc_comment_id, transcript_purged_at, transcript_purged_by, eligible_at
 `
@@ -2993,6 +3180,43 @@ func (q *Queries) ReplaceWakeupEvidence(ctx context.Context, arg ReplaceWakeupEv
 		&i.EligibleAt,
 	)
 	return i, err
+}
+
+const repointReassignedWakeups = `-- name: RepointReassignedWakeups :many
+UPDATE issue_wakeup SET agent_id= $1,updated_at=clock_timestamp()
+WHERE issue_id= $2 AND agent_id= $3
+  AND disabled_at IS NULL AND system_rule IS NULL AND followup_instance_id IS NULL
+RETURNING id
+`
+
+type RepointReassignedWakeupsParams struct {
+	NewAgentID pgtype.UUID `json:"new_agent_id"`
+	IssueID    pgtype.UUID `json:"issue_id"`
+	OldAgentID pgtype.UUID `json:"old_agent_id"`
+}
+
+// CHE-12142: an issue moved from agent A to agent B. A's live issue-scoped
+// wakeups follow it to B. Wakeups aimed at any other agent, system rules and
+// waiver follow-ups are left alone. revision is not bumped: pending receipts
+// are keyed to it.
+func (q *Queries) RepointReassignedWakeups(ctx context.Context, arg RepointReassignedWakeupsParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, repointReassignedWakeups, arg.NewAgentID, arg.IssueID, arg.OldAgentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []pgtype.UUID{}
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const reserveWakeupReceipts = `-- name: ReserveWakeupReceipts :exec
@@ -3278,17 +3502,6 @@ WHERE id= $1 AND jsonb_typeof(settings)='object'
 // against. The settings blob may not be an object in a legacy workspace.
 func (q *Queries) StampWakeupsResumed(ctx context.Context, id pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, stampWakeupsResumed, id)
-	return err
-}
-
-const touchWakeupDispatch = `-- name: TouchWakeupDispatch :exec
-UPDATE issue_wakeup SET updated_at=clock_timestamp() WHERE id= $1
-`
-
-// Move blocked configurations to the back of the scan so one noisy issue
-// cannot monopolize the bounded batch.
-func (q *Queries) TouchWakeupDispatch(ctx context.Context, id pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, touchWakeupDispatch, id)
 	return err
 }
 

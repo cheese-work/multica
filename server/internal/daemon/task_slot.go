@@ -367,6 +367,23 @@ func (s *taskSlotLease) tryAcquire(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
+type taskSlotLeaseContextKey struct{}
+
+func withTaskSlotLease(ctx context.Context, slot *taskSlotLease) context.Context {
+	if slot == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, taskSlotLeaseContextKey{}, slot)
+}
+
+func taskSlotLeaseFromContext(ctx context.Context) *taskSlotLease {
+	if ctx == nil {
+		return nil
+	}
+	slot, _ := ctx.Value(taskSlotLeaseContextKey{}).(*taskSlotLease)
+	return slot
+}
+
 func (s *taskSlotLease) adopt(ctx context.Context, index int, file *os.File) error {
 	s.mu.Lock()
 	s.index = index

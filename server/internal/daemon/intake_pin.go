@@ -37,3 +37,11 @@ func pinAllowsRef(pinnedBranch, ref string) bool {
 func pinAllowsRepo(pinnedRepo, repoURL string) bool {
 	return pinnedRepo != "" && repocache.RepoIdentity(repoURL) == pinnedRepo
 }
+
+// continuesPR reports whether this run continues its issue's open PR in the
+// repository repoURL names: a valid agent head ref, never an intake run. A
+// checkout of any other repository keeps the ordinary task branch.
+func (t activeRepoCheckoutTask) continuesPR(repoURL string) bool {
+	return !t.IntakeRun && t.ContinuePR && validPinnedBranch(t.PinnedBranch) &&
+		strings.HasPrefix(t.PinnedBranch, "agent/") && pinAllowsRepo(t.PinnedRepo, repoURL)
+}

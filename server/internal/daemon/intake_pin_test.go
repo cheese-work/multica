@@ -162,3 +162,93 @@ func TestTaskDecodesIntakePin(t *testing.T) {
 		t.Fatalf("task = %+v", task)
 	}
 }
+
+// Same-issue PR continuation (CHE-12232): the claim pin applies only to the
+// pinned repository, only to an agent head ref, and never to an intake run.
+func TestContinuesPR(t *testing.T) {
+	t.Parallel()
+	const repoURL = "https://github.com/acme/widget.git"
+	base := Task{Agent: &AgentData{}, ContinuePR: true, PinnedBranch: "agent/author/che-1-abc", PinnedRepo: "github.com/acme/widget"}
+	cases := []struct {
+		name   string
+		mutate func(*Task)
+		url    string
+		want   bool
+	}{
+		{"pinned repo and agent branch", func(*Task) {}, repoURL, true},
+		{"other repo keeps the task branch", func(*Task) {}, "https://github.com/acme/other.git", false},
+		{"no continuation flag", func(t *Task) { t.ContinuePR = false }, repoURL, false},
+		{"intake run uses the intake pin", func(t *Task) { t.IntakeRun = true }, repoURL, false},
+		{"default branch", func(t *Task) { t.PinnedBranch = "main" }, repoURL, false},
+		{"human branch", func(t *Task) { t.PinnedBranch = "feature/x" }, repoURL, false},
+		{"malformed branch", func(t *Task) { t.PinnedBranch = "agent/a..b" }, repoURL, false},
+		{"no repo", func(t *Task) { t.PinnedRepo = "" }, repoURL, false},
+	}
+	for _, c := range cases {
+		task := base
+		c.mutate(&task)
+		if got := newActiveRepoCheckoutTask(task, "/w").continuesPR(c.url); got != c.want {
+			t.Errorf("%s: continuesPR = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestTaskDecodesContinuationPin(t *testing.T) {
+	t.Parallel()
+	var task Task
+	if err := json.Unmarshal([]byte(`{"id":"t","continue_pr":true,"pinned_branch":"agent/a/che-1-abc","pinned_repo":"github.com/org/repo"}`), &task); err != nil {
+		t.Fatal(err)
+	}
+	if task.IntakeRun || !task.ContinuePR || task.PinnedBranch != "agent/a/che-1-abc" || task.PinnedRepo != "github.com/org/repo" {
+		t.Fatalf("task = %+v", task)
+	}
+}
+
+// A claimed continuation run reaches the real checkout handler: the existing PR
+// branch is what the cache checks out (and so what the broker pins), whatever
+// ref the request names. Another repository, and a run with no continuation
+// flag, keep the ordinary task branch.
+func TestRepoCheckoutOfContinuationRunUsesPRBranch(t *testing.T) {
+	t.Parallel()
+	const workspaceID = "ws-checkout"
+	const prRepo = "https://github.com/org/repo.git"
+	const otherRepo = "https://github.com/org/other.git"
+	const prBranch = "agent/author/che-1-abc123"
+	for _, c := range []struct {
+		name       string
+		url        string
+		continuePR bool
+		wantBranch string
+	}{
+		{"pinned repo continues the PR", prRepo, true, prBranch},
+		{"other repo keeps the task branch", otherRepo, true, ""},
+		{"no continuation flag", prRepo, false, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			cache := &recordingRepoCache{lookupPath: "/cache/org/repo.git"}
+			workDir := t.TempDir()
+			d := newRepoCheckoutTestDaemonWithRepos(t, workspaceID, []string{prRepo, otherRepo}, workDir, cache)
+			// The claim's Task is what registers the checkout, so the claim
+			// fields must survive that copy.
+			d.registerActiveRepoCheckoutTask("mat_repo_checkout_test", newActiveRepoCheckoutTask(Task{
+				ID: "task-1", WorkspaceID: workspaceID, Agent: &AgentData{ID: "agent-1", Name: "Test Agent"},
+				ContinuePR: c.continuePR, PinnedBranch: prBranch, PinnedRepo: "github.com/org/repo",
+			}, workDir))
+
+			rec := httptest.NewRecorder()
+			body := strings.NewReader(`{"url":"` + c.url + `","workspace_id":"` + workspaceID + `","workdir":"` + workDir + `","task_id":"task-1","ref":"someone-else:main"}`)
+			d.repoCheckoutHandler().ServeHTTP(rec, authorizedRepoCheckoutRequest(body))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+			}
+			got := cache.lastCreateParams()
+			if got.Branch != c.wantBranch {
+				t.Fatalf("CreateWorktree Branch=%q, want %q", got.Branch, c.wantBranch)
+			}
+			if c.wantBranch != "" && got.Ref != c.wantBranch {
+				t.Fatalf("CreateWorktree Ref=%q, want %q", got.Ref, c.wantBranch)
+			}
+		})
+	}
+}

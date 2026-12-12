@@ -829,6 +829,30 @@ describe("Attachment — image dispatch", () => {
     expect(img?.getAttribute("src")).not.toContain("prod.s3.amazonaws.com");
   });
 
+  it("recovers a same-origin image whose native load fails through the authenticated byte fetch", async () => {
+    // A transient 5xx on /download leaves a native <img> broken forever;
+    // the first onError escalates to the re-sign + authenticated blob path.
+    const att = makeRecord({
+      url: "https://minio:9000/multica/uploads/ws/shot.png",
+      markdown_url: "/api/attachments/att-1/download",
+      download_url: "/api/attachments/att-1/download",
+    });
+    getAttachmentMock.mockResolvedValue(att);
+    getAttachmentBlobMock.mockResolvedValue(new Blob(["png"], { type: "image/png" }));
+    renderWithQuery(<Attachment attachment={{ kind: "record", attachment: att }} />);
+
+    const img = document.querySelector("img")!;
+    expect(img.getAttribute("src")).toBe("/api/attachments/att-1/download");
+    expect(getAttachmentMock).not.toHaveBeenCalled();
+
+    fireEvent.error(img);
+
+    await waitFor(() => {
+      expect(document.querySelector("img")?.getAttribute("src")).toBe(OBJECT_URL);
+    });
+    expect(getAttachmentBlobMock).toHaveBeenCalledWith("att-1");
+  });
+
   it("legacy backend (no markdown_url on record) still falls back to record.url", () => {
     // A backend old enough to predate MUL-3192 omits markdown_url; the
     // fallback chain bottoms out on record.url, preserving render
@@ -1260,7 +1284,8 @@ describe("Attachment — blob URL GC (MUL-7741)", () => {
         <Attachment attachment={{ kind: "url", url: urlB, filename: "b.png", forceKind: "image" }} />
       </QueryClientProvider>,
     );
-    await waitFor(() => expect(document.querySelector("img")?.getAttribute("src")).toBe(urlB));
+    // The failed byte fetch is retried (~3s) before giving up on the picked URL.
+    await waitFor(() => expect(document.querySelector("img")?.getAttribute("src")).toBe(urlB), { timeout: 6000 });
     expect(document.querySelector("img")?.getAttribute("src")).not.toBe(OBJECT_URL);
     unmount();
   });
@@ -1291,8 +1316,8 @@ describe("Attachment — blob URL GC (MUL-7741)", () => {
       </QueryClientProvider>,
     );
     await new Promise((r) => setTimeout(r, 20));
-    expect(document.querySelector("img")?.getAttribute("src")).toBe(markdownUrl);
-    expect(document.querySelector("img")?.getAttribute("src")).not.toBe(OBJECT_URL);
+    // Pending: neither the old account's blob nor the unauthenticated URL.
+    expect(document.querySelector("img")?.getAttribute("src")).toBeNull();
     expect(getAttachmentBlobMock).not.toHaveBeenCalled();
     unmountB();
     getAttachmentMock.mockRejectedValue(new Error("forbidden"));

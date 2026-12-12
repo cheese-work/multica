@@ -54,9 +54,23 @@ func exitCode(err error) (int, error) {
 	return 0, err
 }
 
+// EnvRunner runs a tool like Runner.Run, with extra environment entries set on
+// top of the process environment. Callers that need a config-isolated child
+// (for example GIT_CONFIG_GLOBAL) require it and must fail closed without it.
+type EnvRunner interface {
+	RunEnv(ctx context.Context, env []string, tool string, args ...string) (Result, error)
+}
+
 func (r ExecRunner) Run(ctx context.Context, tool string, args ...string) (Result, error) {
+	return r.RunEnv(ctx, nil, tool, args...)
+}
+
+func (r ExecRunner) RunEnv(ctx context.Context, env []string, tool string, args ...string) (Result, error) {
 	var out, errb bytes.Buffer
 	cmd := exec.CommandContext(ctx, r.path(tool), args...)
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = r.Stdin, &out, &errb
 	if cmd.Stdin == nil {
 		cmd.Stdin = os.Stdin

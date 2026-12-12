@@ -50,7 +50,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { issueIdentifierOptions } from "@multica/core/issues/queries";
 import { workspaceListOptions } from "@multica/core/workspace/queries";
 import { isIssueIdentifier } from "@multica/ui/markdown/issue-identifiers";
-import type { Attachment } from "@multica/core/types";
+import type { AgentSkillSummary, Attachment } from "@multica/core/types";
 import {
   parseMarkdownChunked,
   MARKDOWN_CHUNK_THRESHOLD,
@@ -255,6 +255,8 @@ interface ContentEditorBaseProps {
    * "blocks" inserts document blocks (Docs).
    */
   slashCommandMode?: "skill" | "command" | "blocks";
+  /** Skills the "skill" `/` picker lists; the caller resolves the agent. */
+  slashSkills?: AgentSkillSummary[];
   /**
    * Show a hover handle beside each block: "+" opens the block menu on a new
    * line below, and the grip drags the block or opens turn-into, duplicate and
@@ -476,6 +478,7 @@ const ContentEditor = forwardRef<ContentEditorRef, ContentEditorProps>(
       enableUnarchiveCommand = false,
       enableCompactCommand = true,
       slashCommandMode = "skill",
+      slashSkills,
       showBlockHandles = false,
       quickActionMenu,
       attachments,
@@ -544,6 +547,7 @@ const ContentEditor = forwardRef<ContentEditorRef, ContentEditorProps>(
     // set is built once at mount, so a directly-captured options object would
     // freeze whatever closures existed then and stop seeing new quick actions.
     const quickActionMenuRef = useRef<BuiltinCommandSuggestionOptions | undefined>(quickActionMenu);
+    const slashSkillsRef = useRef<AgentSkillSummary[]>(slashSkills ?? []);
     const quickActionMenuListeners = useRef(new Set<() => void>());
     const lastEmittedRef = useRef<string | null>(null);
     // `content` already consumes the initial synchronized value when Tiptap
@@ -670,6 +674,7 @@ const ContentEditor = forwardRef<ContentEditorRef, ContentEditorProps>(
     pasteAsFileThresholdRef.current = pasteAsFileThreshold;
     mentionContextItemsRef.current = mentionContextItems ?? [];
     quickActionMenuRef.current = quickActionMenu;
+    slashSkillsRef.current = slashSkills ?? [];
     flushPendingOnUnmountRef.current = flushPendingOnUnmount;
 
     const queryClient = useQueryClient();
@@ -759,6 +764,7 @@ const ContentEditor = forwardRef<ContentEditorRef, ContentEditorProps>(
         canUseCommand: (command) => dmCommandsRef.current[command],
         canCompact: () => enableCompactCommandRef.current,
         slashCommandMode,
+        getSlashSkills: () => slashSkillsRef.current,
         quickActionMenu: {
           getQuickActions: () => quickActionMenuRef.current?.getQuickActions?.() ?? [],
           getSkills: (editor) => quickActionMenuRef.current?.getSkills?.(editor) ?? [],

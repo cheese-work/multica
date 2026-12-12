@@ -27,6 +27,7 @@ export const WAKEUP_ACTIVITY_ACTIONS = new Set([
   "wakeup_join_fallback",
   "would_join_live",
   "runtime_recovery_wake",
+  "github_rate_limit_resume",
 ]);
 
 interface StoredPreview {
@@ -243,6 +244,10 @@ export function formatWakeupActivity(
         ? t(($) => $.activity.runtime_recovery_woke, { what })
         : t(($) => $.activity.runtime_recovery_skipped, { what, reason: details.reason });
     }
+    case "github_rate_limit_resume":
+      return details.outcome === "woke" || !details.reason
+        ? t(($) => $.activity.github_rate_limit_woke)
+        : t(($) => $.activity.github_rate_limit_skipped, { reason: details.reason });
     default:
       return entry.action ?? "";
   }
@@ -281,6 +286,7 @@ export function WakeupActivityIcon({ entry }: { entry: TimelineEntry }) {
       return <TriangleAlert className="h-4 w-4 shrink-0 text-warning" aria-hidden="true" />;
     case "wakeup_checkin":
     case "runtime_recovery_wake":
+    case "github_rate_limit_resume":
       return <RefreshCw className={className} aria-hidden="true" />;
     case "wakeup_skipped":
       return <BellOff className={className} aria-hidden="true" />;

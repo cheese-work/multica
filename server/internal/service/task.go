@@ -1020,6 +1020,16 @@ func effectiveTaskSquadID(task db.AgentTaskQueue) pgtype.UUID {
 // run on the issue, and every issue those runs create, would count as the
 // squad's (MUL-10072).
 //
+// Once a squad-created sub-issue is individually assigned to an agent
+// (assignee_type='agent'), direct non-squad triggers (human comments, direct
+// @mentions, manual assigns) run as that standalone agent rather than
+// inheriting the creation squad from origin_id (MUL-10743). Likewise, a
+// delegation whose source task is itself standalone never falls back to the
+// issue's creation squad. Initial agent-created auto-starts still carry
+// delegatedFromTaskID=origin_id (from ClassifyDirect) and inherit from the
+// origin task directly; explicit @squad mentions and squad delegation chains
+// continue to inherit via explicitSquadID / delegatedFromTaskID.
+//
 // Callers write the result to usage_squad_id — NEVER to squad_id — so existing
 // leader/worker routing semantics keyed off squad_id (workflow step ownership,
 // self-trigger suppression, conversation root ownership) remain untouched.
@@ -1036,6 +1046,10 @@ func (s *TaskService) resolveInheritedSquadID(ctx context.Context, issue db.Issu
 				return sid
 			}
 		}
+		return pgtype.UUID{}
+	}
+	if issue.AssigneeType.Valid && issue.AssigneeType.String == "agent" {
+		return pgtype.UUID{}
 	}
 	return resolveIssueOriginSquadID(ctx, s.Queries, issue, agentID)
 }
@@ -1046,6 +1060,9 @@ func resolveIssueOriginSquadID(ctx context.Context, q *db.Queries, issue db.Issu
 		issue.OriginID.Valid {
 		if originTask, err := q.GetAgentTask(ctx, issue.OriginID); err == nil {
 			if sid := effectiveTaskSquadID(originTask); sid.Valid && agentInSquad(ctx, q, sid, agentID) {
+				if issue.AssigneeType.Valid && issue.AssigneeType.String == "squad" && issue.AssigneeID != sid {
+					return pgtype.UUID{}
+				}
 				return sid
 			}
 		}
@@ -2121,9 +2138,10 @@ func (s *TaskService) EnqueueDecisionTaskInTxAs(ctx context.Context, queries *db
 }
 
 // EnqueueAskRepairTaskInTx is EnqueueDecisionTaskInTx for an ask repair run.
-// A repair is not a review, so it never uses the review-head exception to a
-// spent run budget, even when the producing agent is the issue's reviewer.
+// One bounded repair per recovery event may pass a spent budget. Other run
+// gates still apply, and the repair never consumes review-head admission.
 func (s *TaskService) EnqueueAskRepairTaskInTx(ctx context.Context, queries *db.Queries, issue db.Issue, agentID pgtype.UUID, handoff string) (db.AgentTaskQueue, error) {
+	ctx = askRepairRun(ctx)
 	return s.EnqueueDecisionTaskInTx(withoutReviewRun(ctx), queries, issue, agentID, pgtype.UUID{}, pgtype.UUID{}, nil, handoff)
 }
 
@@ -2772,6 +2790,36 @@ var ErrChatTaskAgentArchived = errors.New("chat task: agent archived")
 // path returns a task row, not this error.
 var ErrChatTaskAgentNoRuntime = errors.New("chat task: agent has no runtime")
 
+// ChatRuntimeUnavailableError signals that the runtime a chat session was
+// switched to (/runtime, CHE-12133) is not online at send time. The message is
+// meant for the user: it names the runtime and the way out.
+type ChatRuntimeUnavailableError struct{ RuntimeName string }
+
+func (e *ChatRuntimeUnavailableError) Error() string {
+	return fmt.Sprintf("Runtime %s is offline — use /runtime reset or pick an online runtime", e.RuntimeName)
+}
+
+// effectiveChatRuntime is the runtime a new chat task is stamped with:
+// COALESCE(session.runtime_override_id, agent.runtime_id). An override whose
+// runtime is gone falls back to the agent's (the FK nulls it on delete); one
+// that is offline is refused rather than queued to hang.
+func effectiveChatRuntime(ctx context.Context, q *db.Queries, session db.ChatSession, agent db.Agent) (pgtype.UUID, error) {
+	if !session.RuntimeOverrideID.Valid {
+		return agent.RuntimeID, nil
+	}
+	rt, err := q.GetAgentRuntime(ctx, session.RuntimeOverrideID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return agent.RuntimeID, nil
+	}
+	if err != nil {
+		return pgtype.UUID{}, fmt.Errorf("load chat runtime override: %w", err)
+	}
+	if rt.Status != "online" {
+		return pgtype.UUID{}, &ChatRuntimeUnavailableError{RuntimeName: rt.Name}
+	}
+	return rt.ID, nil
+}
+
 // ErrChatQuickActionsNoTurn signals that a quick-actions regeneration was asked
 // for a session with no eligible assistant turn to resume from (empty session,
 // or the latest turn is a no_response / failure with nothing to suggest from).
@@ -2996,6 +3044,10 @@ func (s *TaskService) enqueueChatTaskTx(
 	if !agent.RuntimeID.Valid {
 		return db.AgentTaskQueue{}, ErrChatTaskAgentNoRuntime
 	}
+	taskRuntimeID, err := effectiveChatRuntime(ctx, qtx, currentSession, agent)
+	if err != nil {
+		return db.AgentTaskQueue{}, err
+	}
 
 	binding, bindingErr := qtx.LockChannelChatSessionBindingForContext(ctx, chatSession.ID)
 	if bindingErr != nil && !errors.Is(bindingErr, pgx.ErrNoRows) {
@@ -3053,7 +3105,7 @@ func (s *TaskService) enqueueChatTaskTx(
 	task, err := qtx.CreateChatTask(ctx, db.CreateChatTaskParams{
 		ID:                   dbid.NewV7(),
 		AgentID:              chatSession.AgentID,
-		RuntimeID:            agent.RuntimeID,
+		RuntimeID:            taskRuntimeID,
 		Priority:             2,
 		ChatSessionID:        chatSession.ID,
 		InitiatorUserID:      initiatorUserID,
@@ -3486,6 +3538,11 @@ func (s *TaskService) SendDirectChatMessageTx(
 		if !carrier.RuntimeID.Valid {
 			return ErrChatTaskAgentNoRuntime
 		}
+		taskRuntimeID, err := effectiveChatRuntime(ctx, qtx, currentSession, carrier)
+		if err != nil {
+			return err
+		}
+
 		// A DM that is being compacted takes no new turn: the answer would land
 		// in a conversation about to be archived. Checked under the session lock
 		// so it cannot race the compaction enqueue.
@@ -3509,11 +3566,16 @@ func (s *TaskService) SendDirectChatMessageTx(
 		}
 		out.Queued = queued
 
-		// Only plain human messages use the text-only supplement transport.
-		// Locking the turn serializes the binding with every terminal transition.
+		// Plain human messages use the text-only supplement transport, minus
+		// a member's explicit skill selection: the injection cannot invoke a
+		// skill, so that message needs its own turn. Attachments ride fine —
+		// the composer inlines each one's `/api/attachments/<id>/download`
+		// markdown into the content, so a steered turn reads the references
+		// like any channel-ingested message. Locking the turn serializes the
+		// binding with every terminal transition.
 		var task db.AgentTaskQueue
 		isCompact := IsCompactCommand(content)
-		if plan.Options.Steer && !isCompact && uploaderType == "member" && len(attachmentIDs) == 0 && !strings.Contains(content, "](slash://skill/") {
+		if plan.Options.Steer && !isCompact && uploaderType == "member" && !strings.Contains(content, "](slash://skill/") {
 			task, err = qtx.LockRunningChatTaskForSupplement(ctx, session.ID)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("find running chat turn: %w", err)
@@ -3532,7 +3594,7 @@ func (s *TaskService) SendDirectChatMessageTx(
 				Context:              chatContext,
 				ID:                   dbid.NewV7(),
 				AgentID:              session.AgentID,
-				RuntimeID:            carrier.RuntimeID,
+				RuntimeID:            taskRuntimeID,
 				Priority:             2, // medium priority for chat; matches EnqueueChatTask
 				ChatSessionID:        session.ID,
 				InitiatorUserID:      initiatorUserID,
@@ -5055,8 +5117,14 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 		// the remaining queued rows: teardown and revocation cancel them, and
 		// UpdateAgent re-stamps them to the new runtime.
 		if runtimeID.Valid && agent.RuntimeID != runtimeID {
-			outcome = "runtime_mismatch"
-			return nil
+			// A chat session switched to this runtime (CHE-12133) is the one
+			// task the agent's binding does not own. ClaimAgentTask repeats the
+			// fence in SQL via chat_task_runtime_authorized.
+			override, oerr := qtx.AgentHasChatRuntimeOverrideOnRuntime(ctx, db.AgentHasChatRuntimeOverrideOnRuntimeParams{AgentID: agentID, RuntimeID: runtimeID})
+			if oerr != nil || !override {
+				outcome = "runtime_mismatch"
+				return nil
+			}
 		}
 
 		// CHE-607: AgentReadiness never runs on this path (claim has no
@@ -8165,6 +8233,7 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, guard *db.Lock
 	}
 	if retried == nil {
 		s.failOverTask(ctx, task, failureReason)
+		s.strandProviderFailureToBlocked(ctx, task, failureReason)
 	} else if heldRetry.engaged && s.failOverRoutingTask(ctx, task, failureReason) {
 		// CHE-1736 M1.2: the fallback agent owns the step now; the held retry of
 		// the failed agent must not run beside it.
@@ -11753,6 +11822,9 @@ func (s *TaskService) PublishThreadUnresolvedOnReply(cleared []db.Comment, works
 					"resolved_at":      util.TimestampToPtr(c.ResolvedAt),
 					"resolved_by_type": util.TextToPtr(c.ResolvedByType),
 					"resolved_by_id":   util.UUIDToPtr(c.ResolvedByID),
+					"pinned_at":        util.TimestampToPtr(c.PinnedAt),
+					"pinned_by_type":   util.TextToPtr(c.PinnedByType),
+					"pinned_by_id":     util.UUIDToPtr(c.PinnedByID),
 					"revision":         c.Revision,
 				},
 			},

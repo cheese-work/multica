@@ -634,7 +634,7 @@ type ChatSessionUpdatedPayload struct {
 	// agent was skipped and the DM agent runs it instead; empty otherwise.
 	CompactAgentName      string `json:"compact_agent_name,omitempty"`
 	CompactFallbackReason string `json:"compact_fallback_reason,omitempty"`
-	UpdatedAt             string `json:"updated_at"`
+	UpdatedAt             string `json:"updated_at,omitempty"`
 }
 
 // DaemonHeartbeatRequestPayload is sent from daemon to server over WebSocket

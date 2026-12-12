@@ -35,7 +35,7 @@ import { useShortcut, type ShortcutChord } from "@multica/core/shortcuts";
 import { ShortcutKeycaps } from "../../common/shortcut-keycaps";
 import type { MentionItem } from "../../editor/extensions/mention-suggestion";
 import { escapeMarkdownLabel } from "../../editor/utils/escape-markdown-label";
-import type { Attachment, Project } from "@multica/core/types";
+import type { AgentSkillSummary, Attachment, Project } from "@multica/core/types";
 import { ProjectPicker } from "../../projects/components/project-picker";
 import { ClearablePillButton } from "../../common/pill-button";
 import { StorageLimitNotice } from "../../billing/storage-limit-notice";
@@ -200,6 +200,9 @@ interface ChatInputProps {
   compacting?: boolean;
   /** Name of the currently selected agent, used in the placeholder. */
   agentName?: string;
+  /** Skills the `/` picker lists. Omitted for composers that are not talking
+   *  to a workspace agent (Agent Builder), which then have no `/` picker. */
+  slashSkills?: AgentSkillSummary[];
   /** Rendered at the bottom-left of the input bar — typically the agent picker. */
   leftAdornment?: ReactNode;
   /** Chat @ suggestions: current/recent issue/project entries. */
@@ -292,6 +295,7 @@ export function ChatInput({
   agentRuntimeRequired,
   compacting,
   agentName,
+  slashSkills,
   leftAdornment,
   contextItems,
   pageContext,
@@ -958,8 +962,9 @@ export function ChatInput({
   const canSubmitNow = !disabled && !noAgent && (!isRunning || !!allowSubmitWhileRunning);
   const showRunHint = isRunning && allowSubmitWhileRunning && canSteerWhileRunning !== undefined
     && !hasNothingToSend && !disabled && !noAgent;
-  const willSteer = canSteerWhileRunning && draftUploads.length === 0
-    && !inputDraft.includes("](slash://skill/");
+  // Attachments ride the running turn (the server inlines their references);
+  // a member's skill capsule still needs its own turn.
+  const willSteer = canSteerWhileRunning && !inputDraft.includes("](slash://skill/");
   const voice = useComposerVoice({
     insert: (text) => editorRef.current?.insertText(text) ?? false,
     submit: canSubmitNow ? () => void submit() : undefined,
@@ -1139,7 +1144,8 @@ export function ChatInput({
             debounceMs={100}
             mentionMode={contextItems ? "context" : "default"}
             mentionContextItems={contextItems}
-            enableSlashCommands
+            enableSlashCommands={slashSkills !== undefined}
+            slashSkills={slashSkills}
             enableRenameCommand={!!onRename}
             enableForkCommand={!!onFork}
             enableStatisticCommand={!!onStatistic}
@@ -1149,7 +1155,7 @@ export function ChatInput({
             enableLaterCommand={!!onLater}
             enableUnarchiveCommand={!!onUnarchive}
             presetAgentId={presetAgentId}
-            enableCompactCommand={!sessionArchived}
+            enableCompactCommand={slashSkills !== undefined && !sessionArchived}
             // The bubble menu carries the only affordance that can strip
             // formatting — "Normal text" (setParagraph) plus the mark/list
             // toggles. Once a `# ` input rule or a Markdown/HTML paste turns a

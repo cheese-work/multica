@@ -45,8 +45,13 @@ func refuseRepeatChecksFinished(ctx context.Context, tx pgx.Tx, issueID, source 
 		return "", err
 	}
 	fired := conditionKeys(state)
-	rows, err := tx.Query(ctx, `SELECT pr.head_sha, COALESCE(pr.checks_rollup_state, ''), pr.pr_number::text FROM github_pull_request pr JOIN issue_pull_request ipr ON ipr.pull_request_id=pr.id WHERE ipr.issue_id=$1 AND pr.state<>'closed'
-		UNION ALL SELECT pr.head_sha, '', 'vcs:' || pr.id::text FROM vcs_pull_request pr JOIN issue_vcs_pull_request ipr ON ipr.pull_request_id=pr.id WHERE ipr.issue_id=$1 AND pr.state<>'closed'
+	rows, err := tx.Query(ctx, `SELECT pr.head_sha, COALESCE(pr.checks_rollup_state, ''), pr.pr_number::text,
+			(SELECT COUNT(*) FROM github_pull_request_check_run cr WHERE cr.pr_id=pr.id AND cr.head_sha=pr.snapshot_head_sha)
+		FROM github_pull_request pr JOIN issue_pull_request ipr ON ipr.pull_request_id=pr.id WHERE ipr.issue_id=$1 AND pr.state<>'closed'
+		UNION ALL
+		SELECT pr.head_sha, '', 'vcs:' || pr.id::text,
+			(SELECT COUNT(cs.state) FROM vcs_commit_status cs WHERE cs.connection_id=pr.connection_id AND cs.sha=pr.head_sha AND pr.head_sha<>'')
+		FROM vcs_pull_request pr JOIN issue_vcs_pull_request ipr ON ipr.pull_request_id=pr.id WHERE ipr.issue_id=$1 AND pr.state<>'closed'
 		ORDER BY 1`, issueID)
 	if err != nil {
 		return "", err
@@ -55,17 +60,26 @@ func refuseRepeatChecksFinished(ctx context.Context, tx pgx.Tx, issueID, source 
 	first := ""
 	for rows.Next() {
 		var head, checks, identity string
-		if err := rows.Scan(&head, &checks, &identity); err != nil {
+		var checkCount int64
+		if err := rows.Scan(&head, &checks, &identity, &checkCount); err != nil {
 			return "", err
 		}
 		if head == "" {
 			continue
 		}
-		key := identity + "@" + head + ":SUCCESS"
-		if fired[key] == 0 || checks == "PENDING" {
+		key := fmt.Sprintf("%s@%s:SUCCESS:%d", identity, head, checkCount)
+		legacyKey := identity + "@" + head + ":SUCCESS"
+		matched := ""
+		switch {
+		case fired[key] > 0:
+			matched = key
+		case fired[legacyKey] > 0:
+			matched = legacyKey
+		}
+		if matched == "" || checks == "PENDING" {
 			return state, nil
 		}
-		fired[key]--
+		fired[matched]--
 		if first == "" {
 			first = head
 		}

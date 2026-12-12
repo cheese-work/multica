@@ -19,38 +19,95 @@ import (
 const (
 	providerBreakerThreshold = 3
 	providerBreakerWindow    = 5 * time.Minute
-	// One provider outage fails every in-flight task at about the same time;
-	// those failures are one signal, not several.
-	providerBreakerBurstWindow = 5 * time.Second
-	providerBreakerCoolOff     = 300
-	providerBreakerMaxCoolOff  = 3600
+	// One provider blip fails every in-flight task, and CLI retries (10-30s)
+	// spread those failures out. Failures within this long of the first failure
+	// of a signal belong to that signal: a brief blip is one signal, not one per
+	// concurrent task.
+	providerBreakerBurstWindow = 30 * time.Second
+	// Ratio rule: when healthy traffic flows, a trip needs at least
+	// providerBreakerRatioMinOutcomes outcomes (completed or provider-failed
+	// tasks) inside providerBreakerRatioWindow, of which at least
+	// providerBreakerRatioPercent percent are provider failures.
+	providerBreakerRatioWindow      = 60 * time.Second
+	providerBreakerRatioMinOutcomes = 10
+	providerBreakerRatioPercent     = 50
+	providerBreakerCoolOff          = 300
+	providerBreakerMaxCoolOff       = 3600
 	// A half_open breaker waits this long for its canary before another
 	// canary may replace it, so a lost canary cannot hold the breaker forever.
 	providerBreakerCanaryDeadline = 30 * time.Minute
 )
 
-// providerBreakerShouldTrip reports whether failures hold at least threshold
-// distinct signals inside window. Failures within burst of the first failure
-// of a signal belong to that signal.
-func providerBreakerShouldTrip(failures []time.Time, now time.Time, threshold int, window, burst time.Duration) bool {
-	if threshold <= 0 || window <= 0 {
+// providerBreakerTripRule holds the tunables of providerBreakerShouldTrip.
+type providerBreakerTripRule struct {
+	Threshold       int           // distinct failure signals that trip a total outage
+	Window          time.Duration // how far back failures and successes count
+	Burst           time.Duration // failures this close to a signal's first failure join it
+	RatioWindow     time.Duration // window of the failure-ratio rule
+	RatioMinOutcome int           // outcomes the ratio rule needs before it judges
+	RatioPercent    int           // failure percentage that trips the ratio rule
+}
+
+var defaultProviderBreakerTripRule = providerBreakerTripRule{
+	Threshold:       providerBreakerThreshold,
+	Window:          providerBreakerWindow,
+	Burst:           providerBreakerBurstWindow,
+	RatioWindow:     providerBreakerRatioWindow,
+	RatioMinOutcome: providerBreakerRatioMinOutcomes,
+	RatioPercent:    providerBreakerRatioPercent,
+}
+
+// providerBreakerShouldTrip decides from provider failures and successes
+// (completed tasks) whether the provider is down. Either rule trips it:
+//
+//  1. Total outage: Threshold distinct signals with no success after them
+//     (a later success ends the run, so scattered failures amid healthy
+//     traffic do not add up).
+//  2. Sustained failure rate: at least RatioMinOutcome outcomes inside
+//     RatioWindow and at least RatioPercent percent of them failures.
+func providerBreakerShouldTrip(failures, successes []time.Time, now time.Time, rule providerBreakerTripRule) bool {
+	if rule.Threshold <= 0 || rule.Window <= 0 {
 		return false
 	}
-	cutoff := now.Add(-window)
-	var inWindow []time.Time
-	for _, failedAt := range failures {
-		if !failedAt.Before(cutoff) {
-			inWindow = append(inWindow, failedAt)
+	cutoff := now.Add(-rule.Window)
+	inWindow := func(times []time.Time) []time.Time {
+		var kept []time.Time
+		for _, at := range times {
+			if !at.Before(cutoff) {
+				kept = append(kept, at)
+			}
+		}
+		sort.Slice(kept, func(i, j int) bool { return kept[i].Before(kept[j]) })
+		return kept
+	}
+	failed, succeeded := inWindow(failures), inWindow(successes)
+
+	if rule.RatioWindow > 0 && rule.RatioMinOutcome > 0 && rule.RatioPercent > 0 {
+		ratioCutoff := now.Add(-rule.RatioWindow)
+		recent := func(times []time.Time) (n int) {
+			for _, at := range times {
+				if !at.Before(ratioCutoff) {
+					n++
+				}
+			}
+			return n
+		}
+		f, s := recent(failed), recent(succeeded)
+		if f+s >= rule.RatioMinOutcome && f*100 >= (f+s)*rule.RatioPercent {
+			return true
 		}
 	}
-	sort.Slice(inWindow, func(i, j int) bool { return inWindow[i].Before(inWindow[j]) })
+
 	signals := 0
 	var signalStart time.Time
-	for _, failedAt := range inWindow {
-		if signals == 0 || failedAt.Sub(signalStart) >= burst {
+	for _, failedAt := range failed {
+		if len(succeeded) > 0 && failedAt.Before(succeeded[len(succeeded)-1]) {
+			continue // a success came after this failure: it is not part of the current run
+		}
+		if signals == 0 || failedAt.Sub(signalStart) >= rule.Burst {
 			signals++
 			signalStart = failedAt
-			if signals >= threshold {
+			if signals >= rule.Threshold {
 				return true
 			}
 		}
@@ -200,7 +257,19 @@ func recordProviderServerFailure(ctx context.Context, queries *db.Queries, task 
 			}
 		}
 	}
-	if !providerBreakerShouldTrip(failedAt, time.Now(), providerBreakerThreshold, providerBreakerWindow, providerBreakerBurstWindow) {
+	completions, err := queries.ListRecentProviderCompletions(ctx, db.ListRecentProviderCompletionsParams{WorkspaceID: agent.WorkspaceID, WindowSeconds: int32(providerBreakerWindow.Seconds())})
+	if err != nil {
+		return fmt.Errorf("load recent provider completions: %w", err)
+	}
+	var succeededAt []time.Time
+	for _, completion := range completions {
+		if completion.Model.Valid {
+			if completedProvider, found := ResolveBreakerProvider(completion.Model.String); found && completedProvider == provider {
+				succeededAt = append(succeededAt, completion.CompletedAt.Time)
+			}
+		}
+	}
+	if !providerBreakerShouldTrip(failedAt, succeededAt, time.Now(), defaultProviderBreakerTripRule) {
 		return nil
 	}
 	changed, err := queries.OpenProviderBreaker(ctx, db.OpenProviderBreakerParams{WorkspaceID: agent.WorkspaceID, Provider: provider, TripEvidence: evidence, ExpectedVersion: row.Version, CoolOffSeconds: providerBreakerCoolOff})

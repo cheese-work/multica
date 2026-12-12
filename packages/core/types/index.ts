@@ -46,8 +46,10 @@ export type {
   TaskInitContext,
   TaskInitContextPart,
   TaskPresetRun,
+  TaskProvenance,
   TaskPresetSettings,
   TaskPresetSkip,
+  ReassignTaskResponse,
   TaskUsage,
   ContextReceipt,
   ContextReceiptLoad,
@@ -87,6 +89,10 @@ export type {
   UpdateAgentRequest,
   AgentEnvResponse,
   UpdateAgentEnvRequest,
+  BatchUpdateAgentEnvRequest,
+  BatchAgentEnvStatus,
+  BatchAgentEnvResult,
+  BatchUpdateAgentEnvResponse,
   Skill,
   SkillSummary,
   AgentSkillSummary,
@@ -224,6 +230,7 @@ export {
 } from "./attachment-url";
 export type {
   ChatSession,
+  ChatEffectiveRuntime,
   ChatAttentionView,
   ChatAttentionBatch,
   ChatStaleLevel,
@@ -312,6 +319,8 @@ export type {
   IssuePullRequestSummariesResponse,
   PRAutoComplete,
   PRAutoCompleteState,
+  PRAutoLink,
+  PRAutoLinkReason,
   PullRequestLinkSource,
   ListGitHubInstallationsResponse,
   GitHubRateLimitCaller,
@@ -525,7 +534,7 @@ export type {
   AppCallUsage,
   AppCallMemberUsage,
 } from "./billing";
-export type { IssueWakeup, IssueWakeupInput, SystemWakeup, WorkspaceSystemWakeup, WakeupPreview, IssueWakeupSummaryRow, WakeupCondition, WakeupPausedReason, WakeupRun, PausedWakeup, WakeupSource, WakeupDefinition, WakeupDefinitionConfig, WakeupDefinitionList, WakeupDefinitionScope, WakeupDefinitionScopeKind, WakeupCapabilities, WakeupEffectiveRule } from "./issue-wakeup";
+export type { IssueWakeup, IssueWakeupInput, SystemWakeup, WorkspaceSystemWakeup, WakeupPreview, IssueWakeupSummaryRow, GitHubRateLimitResume, WakeupCondition, WakeupPausedReason, WakeupRun, PausedWakeup, WakeupSource, WakeupDefinition, WakeupDefinitionConfig, WakeupDefinitionList, WakeupDefinitionScope, WakeupDefinitionScopeKind, WakeupCapabilities, WakeupEffectiveRule } from "./issue-wakeup";
 
 export type { WorkspaceWakeup, WorkspaceWakeupPage, WorkspaceWakeupFilters, WakeupScope } from "./issue-wakeup";
 

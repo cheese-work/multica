@@ -147,6 +147,7 @@ function AssigneePickerImpl({
       onSearchChange={setFilter}
       triggerRender={triggerRender}
       tooltip={tooltip}
+      truncationTooltip={assigneeType && assigneeId && !customTrigger ? triggerLabel : undefined}
       trigger={
         customTrigger ? customTrigger : assigneeType && assigneeId ? (
           <>

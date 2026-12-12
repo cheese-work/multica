@@ -47,6 +47,7 @@ import {
 import { ReactNodeViewRenderer } from "@tiptap/react";
 import type { AnyExtension } from "@tiptap/core";
 import type { UploadResult } from "@multica/core/hooks/use-file-upload";
+import type { AgentSkillSummary } from "@multica/core/types";
 import { shouldAutoLink } from "@multica/ui/markdown/linkify";
 import { BaseMentionExtension } from "./mention-extension";
 import { createMentionSuggestion, type MentionItem } from "./mention-suggestion";
@@ -66,6 +67,7 @@ import { SuggestionTriggerArmingExtension } from "./suggestion-trigger-arming";
 import { CodeBlockView } from "./code-block-view";
 import { TableView } from "./table-view";
 import { RICH_TABLE_CHROME_ATTRIBUTE } from "../../rich-content/rich-table";
+import { focusTableActions } from "./table-edit-controls";
 import { PatchedListItem, PatchedOrderedList, PatchedTaskItem } from "./list-item";
 import { createMarkdownPasteExtension } from "./markdown-paste";
 import { createMarkdownCopyExtension } from "./markdown-copy";
@@ -76,6 +78,14 @@ import { FileCardExtension } from "./file-card";
 import { ImageView } from "./image-view";
 import { BlockMathExtension, InlineMathExtension } from "./math";
 import { HighlightExtension } from "./highlight";
+import { CalloutExtension } from "./callout";
+import {
+  ToggleContentExtension,
+  ToggleExtension,
+  ToggleSummaryExtension,
+} from "./toggle";
+import { MoveBlockExtension } from "./move-block";
+import { createIssueHashMentionExtension } from "./issue-mention-suggestion";
 import { codeLowlight } from "../syntax-highlight";
 import { createPresetArgExtension, presetNames } from "./preset-arg-suggestion";
 
@@ -89,7 +99,14 @@ const LinkExtension = Link.extend({ inclusive: false }).configure({
 
 export const ImageExtension = ImageSchema.extend({
   addNodeView() {
-    return ReactNodeViewRenderer(ImageView);
+    return ReactNodeViewRenderer(ImageView, {
+      // Keep native input events (paste, copy, cut, drop, text selection)
+      // inside the inline caption field so ProseMirror / markdownPaste never
+      // intercepts a paste and replaces the selected image node.
+      stopEvent: ({ event }) =>
+        event.target instanceof Element &&
+        event.target.closest(".image-caption-wrap, input, textarea") !== null,
+    });
   },
 });
 
@@ -145,11 +162,13 @@ export interface EditorExtensionsOptions {
   canCompact?: () => boolean;
   /**
    * Which `/` menu to attach when enableSlashCommands is true:
-   * - "skill" (default) — the chat picker listing the active agent's skills.
+   * - "skill" (default) — the chat picker listing `getSlashSkills()`.
    * - "command" — Issue quick actions, skills matching a nonempty query, and /note.
    * - "blocks" — the document block menu: headings, lists, code, tables, uploads.
    */
   slashCommandMode?: "skill" | "command" | "blocks";
+  /** Skills the "skill" `/` menu lists, read on every keystroke. */
+  getSlashSkills?: () => AgentSkillSummary[];
   /**
    * Quick actions and Issue target-agent skills offered in the "command" `/`
    * menu, plus the resolver that turns a quick-action pick into draft text.
@@ -210,6 +229,14 @@ export function createEditorExtensions(
     // page-level scroll container instead of the table itself. That covers
     // renderHTML; the editor itself draws TableView, the readonly tables' frame.
     Table.extend({
+      addKeyboardShortcuts() {
+        return {
+          ...this.parent?.(),
+          // The editor convention for "focus the toolbar"; Shift+F10 stays
+          // the browser's context menu.
+          "Alt-F10": () => focusTableActions(this.editor),
+        };
+      },
       addNodeView() {
         return ReactNodeViewRenderer(TableView, {
           contentDOMElementTag: "tbody",
@@ -226,6 +253,11 @@ export function createEditorExtensions(
     BlockMathExtension,
     InlineMathExtension,
     HighlightExtension,
+    CalloutExtension,
+    ToggleExtension,
+    ToggleSummaryExtension,
+    ToggleContentExtension,
+    MoveBlockExtension,
     Markdown.configure({ ...MARKDOWN_OPTIONS, marked: createMarkedInstance() }),
     // Make Cmd+C / Cmd+X / drag write Markdown source to clipboard text/plain
     // so users can copy rich content out as the original Markdown.
@@ -242,6 +274,11 @@ export function createEditorExtensions(
           ? { suggestion: createMentionSuggestion(options.queryClient, { mode: options.mentionMode, getContextItems: options.getMentionContextItems, hideGuests: options.mentionHideGuests, hideSquads: options.mentionHideSquads }) }
           : {}),
     }),
+    // `#` Issue quick mention — uses the same trigger-arming & local index
+    // pipeline as `@`, while yielding cleanly to `# ` / `##` Markdown headings.
+    ...(!options.disableMentions && options.queryClient
+      ? [createIssueHashMentionExtension(options.queryClient)]
+      : []),
     // Linear-style bare identifier → issue mention. Attached only when a
     // resolver is provided AND mention creation is enabled (an editor that
     // suppresses new mentions should not synthesise them from identifiers).
@@ -260,16 +297,14 @@ export function createEditorExtensions(
           ? createBlockInsertSuggestion(options.onUploadFileRef)
           : options.slashCommandMode === "command"
             ? createBuiltinCommandSuggestion(options.quickActionMenu)
-            : options.queryClient
-              ? createSlashCommandSuggestion(
-                options.queryClient,
+            : createSlashCommandSuggestion(
+                options.getSlashSkills ?? (() => []),
                 options.canRename,
                 options.canFork,
                 options.canUseCommand,
                 options.canCompact,
                 () => !!options.getPresetAgentId?.(),
-              )
-              : { char: "/", allow: () => false },
+              ),
     }),
     ...(options.enableSlashCommands &&
     options.slashCommandMode !== "command" &&

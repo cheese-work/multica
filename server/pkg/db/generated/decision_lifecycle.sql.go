@@ -195,7 +195,7 @@ func (q *Queries) DecisionLifecycleReason(ctx context.Context, arg DecisionLifec
 }
 
 const getDecisionCancelComment = `-- name: GetDecisionCancelComment :one
-SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id FROM comment
+SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id FROM comment
 WHERE workspace_id = $1 AND decision_request_id = $2 AND decision_comment_kind = 'cancel'
 `
 
@@ -237,6 +237,9 @@ func (q *Queries) GetDecisionCancelComment(ctx context.Context, arg GetDecisionC
 		&i.ExternalRead,
 		&i.NotifyOnly,
 		&i.AskSourceRootID,
+		&i.PinnedAt,
+		&i.PinnedByType,
+		&i.PinnedByID,
 	)
 	return i, err
 }

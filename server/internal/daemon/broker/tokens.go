@@ -166,7 +166,8 @@ func (t *Tokens) mint(ctx context.Context, repoID int64, perms map[string]string
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusCreated {
-		return grant{}, fmt.Errorf("mint token: status %d", resp.StatusCode)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return grant{}, fmt.Errorf("mint token: %w", newUpstreamError(resp.StatusCode, resp.Header, body))
 	}
 	var out struct {
 		Token     string    `json:"token"`

@@ -115,6 +115,7 @@ entries:
       - apps/web/app/(landing)/security/page.tsx
       - apps/web/app/(landing)/solutions/[slug]/page.tsx
       - apps/web/app/(landing)/solutions/page.tsx
+      - apps/web/app/(landing)/terms/page.tsx
       - apps/web/features/landing/site/auto-advance.tsx
       - apps/web/features/landing/site/chat-page.tsx
       - apps/web/features/landing/site/cli-page.tsx
@@ -173,10 +174,12 @@ entries:
       - packages/views/docs/components/doc-comments-panel.tsx
       - packages/views/docs/components/doc-history-page.tsx
       - packages/views/docs/components/doc-mention-card.tsx
+      - packages/views/docs/components/doc-outline.tsx
       - packages/views/docs/components/doc-page.tsx
       - packages/views/docs/components/doc-tree.tsx
       - packages/views/docs/components/docs-home-page.tsx
       - packages/views/docs/components/docs-intro.tsx
+      - packages/views/docs/components/move-dialog.tsx
     state: upstream
   - screen: upstream-star-prompt
     paths:
@@ -188,4 +191,10 @@ entries:
       - packages/views/voice/voice-models.tsx
       - packages/views/voice/voice-ui.tsx
       - packages/views/voice/workspace-words.tsx
+    state: upstream
+  - screen: upstream-apps
+    paths:
+      - apps/web/app/apps/return/page.tsx
+      - packages/views/apps/components/directory-card.tsx
+      - packages/views/apps/components/disconnect-account-dialog.tsx
     state: upstream

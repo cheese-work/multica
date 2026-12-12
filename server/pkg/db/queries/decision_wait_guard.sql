@@ -66,3 +66,8 @@ WITH candidate AS (
       SELECT 1 FROM squad_member sm WHERE sm.squad_id = s.id AND sm.member_type = 'agent' AND sm.member_id = i.assignee_id))
 )
 SELECT s.* FROM squad s WHERE s.id IN (SELECT id FROM candidate) AND (SELECT count(*) FROM candidate) = 1;
+
+-- name: IsDecisionIssueInactive :one
+-- True while the issue's project is paused, cancelled or completed, or the
+-- issue's Readiness is parked: the same test the open-decisions scope uses.
+SELECT decision_issue_inactive(sqlc.arg('workspace_id')::uuid, sqlc.arg('issue_id')::uuid)::boolean;

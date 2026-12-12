@@ -60,6 +60,8 @@ import { ChatAppRequests } from "../common/app-requests";
 import { useRegisterCommandBarContext } from "../search/register-context";
 import { useSearchStore } from "@multica/core/command-bar";
 import { CollapsibleSlot } from "./components/collapsible-slot";
+import { IssuePeekHost } from "../issues/components/issue-peek";
+import { ChatPeekScope } from "./components/chat-peek-scope";
 
 /**
  * Chat tab — the first-class two-pane surface (thread list on the left,
@@ -89,6 +91,7 @@ export function ChatPage() {
   useEffect(() => () => useChatStore.getState().resetListView(), []);
   const { t } = useT("chat");
   const { t: tSearch } = useT("search");
+  const { t: tIssues } = useT("issues");
   const { pathname, searchParams, push, replace } = useNavigation();
   const backOrReplace = useBackOrReplace();
   const workspaceSlug = useRequiredWorkspaceSlug();
@@ -207,9 +210,15 @@ export function ChatPage() {
   // pass and is idempotent under StrictMode's double-invoke.
 
   // URL → store: deep link, refresh, notification click, back/forward.
+  // A bare `/chat` entered from another route (rail, shortcut) keeps the
+  // active session: the store → URL effect writes it back into the URL.
+  const enteredBare = useRef(!urlSession && !urlNew && !urlAgent);
   useEffect(() => {
     if (!isCurrentChatRoute || getCurrentSlug() !== workspaceSlug) return;
     pendingWrite.current = null;
+    // Cleared by the first URL change, not by this run: StrictMode runs it twice.
+    if (urlSession || urlNew) enteredBare.current = false;
+    else if (enteredBare.current) return;
     if (urlSession !== useChatStore.getState().activeSessionId) {
       c.setActiveSession(urlSession);
     }
@@ -699,6 +708,7 @@ export function ChatPage() {
         agentAccessRevoked={c.isAgentAccessRevoked}
         agentRuntimeRequired={!c.isAgentRuntimeBound}
         agentName={c.activeAgent?.name}
+        slashSkills={c.slashSkills}
         projects={c.projects}
         projectId={c.activeProjectId}
         projectContextUnsupported={c.projectContextUnsupported}
@@ -714,6 +724,18 @@ export function ChatPage() {
 
   if (c.interactiveLoginRequired) return <InteractiveLoginBanner />;
 
+  // Shift+Click on an issue mention, or Preview on its hover card, opens the
+  // issue beside the conversation; the conversation narrows so both stay
+  // whole. On a phone there is no room for two columns, so it floats instead.
+  const conversationWithPeek = (
+    <IssuePeekHost
+      layout={isCompact ? "float" : "dock"}
+      scopeLabel={tIssues(($) => $.peek.conversation_scope)}
+    >
+      <ChatPeekScope sessionId={c.activeSessionId} messages={c.messages} />
+      {conversation}
+    </IssuePeekHost>
+  );
   // -- Compact: list / conversation toggle -----------------------------------
   if (isCompact) {
     if (compactConversation) {
@@ -734,7 +756,7 @@ export function ChatPage() {
               </Button>
             </div>
           )}
-          {conversation}
+          {conversationWithPeek}
         </div>
       );
     }
@@ -764,7 +786,7 @@ export function ChatPage() {
       <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
         {listCollapsed && !c.currentSession && <PageHeader>{newChatButton}</PageHeader>}
         {hasTarget ? (
-          conversation
+          conversationWithPeek
         ) : noAgentPage ? (
           noAgentState
         ) : (

@@ -1,6 +1,6 @@
 # Multica Fork Map
 
-- Pin date: 2026-12-07 (`fb2bfe36f1cb` fork `main` vs `4f53a9e1e531` upstream `main`, `v0.14.1+`; fork synced through `v0.14.1`).
+- Pin date: 2026-12-11 (`3db26d54b64c` fork `main` vs `5258ad93a000` upstream tag `v0.14.3`; fork synced through `v0.14.3` in CHE-11951).
 - Compact index of active fork surfaces for planning and DM agents. Full row ledger: `FORK-FEATURES.md` and `UPSTREAM-OVERLAP.md`.
 
 ## 1. UI Settings Tabs (`packages/views/settings/components/*-tab.tsx`)
@@ -55,6 +55,6 @@
 
 ## 4. Upstream Coverage Summary (`UPSTREAM-OVERLAP.md`)
 
-- **Fork synced:** `v0.14.1` (`49e38a0be816`, PR #2382 / `fb2bfe36f1cb`). Upstream `main` is 41 first-parent commits ahead (`4f53a9e1e531`).
-- **Newly overlapping upstream (since 2026-11-09):** `chat_wakeup` (`C31`, `MUL-9439`/`MUL-10021`), `poisoned` safeguards retirement (`D05`, `MUL-10116`/`MUL-10569`), `redact` secret masking (`D21`, `MUL-10284`), queued `runtime_update` (`D22`, `MUL-9685`), comment/activity folding (`C01`, `MUL-10517`/`MUL-10549`/`MUL-10694`/`MUL-10723`), blocked-mention leader routing (`C73`).
+- **Fork synced:** `v0.14.3` (`5258ad93a000`, CHE-11951 / PR #2516; fork `main` pin `3db26d54b64c`).
+- **Newly overlapping upstream (since 2026-11-09):** `chat_wakeup` (`C31`, `MUL-9439`/`MUL-10021`), `poisoned` safeguards retirement (`D05`, `MUL-10116`/`MUL-10569`), `redact` secret masking (`D21`, `MUL-10284`), queued `runtime_update` (`D22`, `MUL-9685`), comment/activity folding (`C01`, `#12181`, `#12195`, `#12186`), blocked-mention leader routing & inbox cursor (`C73`, `#12097`, `#12285`), steered attachments (`C35`, `#11948`), Cmd+K (`C22`/`O11`, `#12271`, `#12312`), queued-run agent switch & `--until-pr checks` (`W01`–`W39`, `#12198`, `#12214`).
 - **Removed upstream:** `wakeups-tab.tsx` (`MUL-9009`, now fork-only). **Already upstreamed:** `D11` (pricing), `O12` (Go toolchain). **Removed from fork:** `C23`, `G10`–`G14`, `G17`–`G18`, `H07`, `O18`, `O20`, `O25`, `O31`, `X08`, `X10`, `X15` (`G15`, `G19`, `G20` partly removed).

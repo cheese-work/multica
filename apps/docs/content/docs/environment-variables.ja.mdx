@@ -35,7 +35,7 @@ MULTICA_PUBLIC_URL=https://api.multica.example.com
 | `DATABASE_MAX_CONNS` | `25` | API プロセスあたりの最大データベース接続数 |
 | `DATABASE_MIN_CONNS` | `5` | API プロセスが保持する最小接続数 |
 | `DATABASE_SEARCH_WORK_MEM_MB` | `64` | 検索プランの各ノードに対する PostgreSQL `work_mem` 上限（MB）。`1`～`64` で引き下げ、`0` でデータベース／セッションの既定値を使用 |
-| `DATABASE_REPLICA_URL` | 空 | オプションの PostgreSQL 読み取り専用レプリカ接続文字列。新しい接続では読み取り専用状態が検証され、各機能はコードで結果整合性読み取りを明示的に選択する必要があります |
+| `DATABASE_REPLICA_URL` | 空 | オプションの PostgreSQL 読み取り専用レプリカ接続文字列。新しい接続では読み取り専用状態が検証され、結果整合性読み取りに対応した読み取り経路（タスク一覧・検索・コメント・ブロッカー、インボックス読み取り、エージェント／実行履歴と稼働状況、チャットセッション一覧、一部のバックグラウンドスキャン）がレプリカにルーティングされ、その他の読み取りは primary に残ります |
 | `DATABASE_REPLICA_MAX_CONNS` | `10` | API プロセスあたりの最大レプリカ接続数 |
 | `DATABASE_REPLICA_MIN_CONNS` | `0` | API プロセスが保持する最小レプリカ接続数 |
 | `MULTICA_DATABASE_STARTUP_TIMEOUT` | `3m` | コンテナ起動時に migration と API が共有する、一時的なデータベース障害への再試行時間。`0` にすると各フェーズで 1 回だけ試行します |
@@ -48,7 +48,7 @@ MULTICA_PUBLIC_URL=https://api.multica.example.com
 | `LOG_LEVEL` | アプリのデフォルト | ログレベル |
 | `MULTICA_SHUTDOWN_HOLD_DURATION` | `0` | 終了シグナル受信後、グレースフルシャットダウンを開始するまでの待機時間 |
 | `MULTICA_RUNTIME_RECONNECT_GRACE` | `3h` | オフラインのランタイムが処理中の作業を失敗させずに再接続できる猶予時間。`150s` 未満は `150s` に補正されます |
-| `MULTICA_REVIEW_GUARD_AGENT_IDS` | 空（ガード無効） | レビュアーのエージェント ID をカンマ区切りで指定します。そのエージェントが PR の head に対して PASS・FAIL・BLOCKED・NOT-RUN をすでに投稿しており、Issue に開いたリンク済み PR がちょうど 1 件ある場合、レビュー実行は理由 `review_head_answered` でスキップされます。head が変わると再び実行されます。評価は `Verdict: PASS/FAIL/CHANGES REQUESTED/BLOCKED/NOT-RUN` の行（または `BLOCKED`・`NOT-RUN` で始まる行）と、head SHA を示す `Candidate:` または `Head:` の行で構成されます。スキップはキャンセル済みの実行として実行一覧に表示されます。スケジュールされたチェックインは対象外です |
+| `MULTICA_REVIEW_GUARD_AGENT_IDS` | 空（ガード無効） | レビュアーのエージェント ID をカンマ区切りで指定します。そのエージェントが PR の head に対して PASS・FAIL・BLOCKED・NOT-RUN をすでに投稿しており、Issue に開いたリンク済み PR がちょうど 1 件ある場合、レビュー実行は理由 `review_head_answered` でスキップされます。head が変わると再び実行されます。再依頼でも再び実行されます。Issue の現在のステータスへの移動がその後にあった評価は対象になりません。評価は `Verdict: PASS/FAIL/CHANGES REQUESTED/BLOCKED/NOT-RUN` の行（または `BLOCKED`・`NOT-RUN` で始まる行）と、head SHA を示す `Candidate:` または `Head:` の行で構成されます。スキップはキャンセル済みの実行として実行一覧に表示されます。スケジュールされたチェックインは対象外です |
 | `MULTICA_TASK_ASSERTION_SIGNING_KEY` | 空（無効） | `<kid>:<base64 の Ed25519 シード>`。設定すると、タスクの claim 応答に `doop_task_assertion` も含まれます。これは署名付きで 24 時間有効なタスク ID（タスク、エージェント、Issue、プロジェクト、ランタイムのプロバイダー、claim 時のモデル）で、doop が対応する公開鍵で検証します。未設定: フィールドなし、claim は従来どおり。不正な値は 1 回だけログに出力され、何も発行されません（claim は成功します）。何も保存されません |
 | `FF_LOCAL_SEARCH_INDEX` | `on` | Web と Desktop がワークスペースごとにローカル検索インデックスを保持します。`off` にするとクライアントはサーバー経由の検索に切り替わります |
 | `FF_DASHBOARD_HISTORY_365D` | `on` | 分析ページで 365 日の期間を有効にします。1 年分の集計クエリがデータベースに重い場合は `off` にしてください |
@@ -321,8 +321,9 @@ API key と base URL の両方が空の場合、このレイヤーは無効に�
 | `MULTICA_WORKSPACES_ROOT` | `~/multica_workspaces` | 実行用作業ディレクトリのルート |
 | `MULTICA_GO_SLOT_DIR` | — | ホスト上の共有 Go スロットディレクトリ（絶対パス）。未設定または空の場合、Go スロットの許可は無効。 |
 | `MULTICA_AGENT_TEMP_BASE` | `/tmp`（Linux/macOS） | Linux/macOS 専用。作業ごとのプライベート一時ディレクトリの親ディレクトリ。既存かつ書き込み可能な絶対パスである必要があり、無効な値の場合は `/tmp` にフォールバックせず作業の開始に失敗します。短いパスを選んでください。子ツールがその配下に AF_UNIX ソケットを作成する場合があり、`sun_path` の上限は Linux で 108 バイト、macOS で 104 バイトです |
+| `MULTICA_CA_BUNDLE` | 空 | CLI とデーモンが API 接続でシステムの証明書ストアに加えて信頼する認証局（CA）の PEM ファイル。TLS を傍受するプロキシの背後で使います。Windows と macOS では `SSL_CERT_FILE` が指す CA ファイルも信頼します。デーモンはこの変数を実行に引き継ぎます。[トラブルシューティング](/troubleshooting#x509-certificate-signed-by-unknown-authority)を参照 |
 
-デーモンがエージェント作業に注入する内部コンテキストについては、[作業ランタイム環境](/daemon-runtimes#作業ランタイム環境)を参照してください。`MULTICA_REPO_CHECKOUT_MODE` もその一つです。デーモンは Linux と Windows の Codex 実行でだけ `isolated` を設定し、手動では設定できません。デーモン自身の環境にある `MULTICA_*` 変数は実行に引き継がれません。
+デーモンがエージェント作業に注入する内部コンテキストについては、[作業ランタイム環境](/daemon-runtimes#作業ランタイム環境)を参照してください。`MULTICA_REPO_CHECKOUT_MODE` もその一つです。デーモンは Linux と Windows の Codex 実行でだけ `isolated` を設定し、手動では設定できません。デーモン自身の環境にある `MULTICA_*` 変数は、`MULTICA_CA_BUNDLE` を除き実行に引き継がれません。
 
 優先順位はコマンドラインフラグ → 環境変数 → `~/.multica/config.json` → 組み込みデフォルトです。watchdog の動作は[デーモンとランタイム](/daemon-runtimes)を参照してください。
 
@@ -404,7 +405,7 @@ API key と base URL の両方が空の場合、このレイヤーは無効に�
 </Accordion>
 </Accordions>
 
-QwenPaw と MiniMax Code には、Multica がモデルを渡さないためモデル変数がありません。詳しくは [AI コーディングツール比較](/providers#モデルの取得元)を参照してください。DeepSeek Harness には `MULTICA_DSH_PROFILE_BUNDLE` と `MULTICA_DSH_PLUGIN_PATH` もあり、次のセクションで説明します。
+QwenPaw には、Multica がモデルを渡さないためモデル変数がありません。詳しくは [AI コーディングツール比較](/providers#モデルの取得元)を参照してください。DeepSeek Harness には `MULTICA_DSH_PROFILE_BUNDLE` と `MULTICA_DSH_PLUGIN_PATH` もあり、次のセクションで説明します。
 
 マシン全体のデフォルト引数 `MULTICA_<PREFIX>_ARGS` は、現在 Claude Code、Codex、CodeBuddy、Qwen Code、Amp、Factory Droid、QwenPaw の 7 ツールに対応しています。対応する変数は `MULTICA_CLAUDE_ARGS`、`MULTICA_CODEX_ARGS`、`MULTICA_CODEBUDDY_ARGS`、`MULTICA_QWEN_ARGS`、`MULTICA_AMP_ARGS`、`MULTICA_DROID_ARGS`、`MULTICA_QWENPAW_ARGS` です。例:
 

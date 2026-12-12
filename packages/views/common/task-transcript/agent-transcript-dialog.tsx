@@ -133,6 +133,7 @@ import {
 import { formatBytes } from "../format-bytes";
 import { RunInitContextDetails, initContextOf } from "./run-init-context-details";
 import { RunPresetDetails } from "./run-preset-details";
+import { RunProvenanceDetails } from "./run-provenance-strip";
 import "../../editor/styles/code.css";
 import "./task-transcript.css";
 import { TooltipHint } from "@multica/ui/components/common/tooltip-hint";
@@ -859,7 +860,7 @@ export function AgentTranscriptDialog({
       case "running":
         return (
           <span className={cn(base, "bg-info/15 text-info")}>
-            <Loader2 className="h-3 w-3 animate-spin" />
+            <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" />
             {t(($) => $.transcript.status_running)}
           </span>
         );
@@ -1170,6 +1171,7 @@ export function AgentTranscriptDialog({
                           />
                         </>
                       )}
+                      <RunProvenanceDetails provenance={task.provenance} />
                       {task.preset_run && <RunPresetDetails run={task.preset_run} />}
                       <RunInitContextDetails report={initContextOf(task.result)} />
                       {usage && (
@@ -1382,7 +1384,7 @@ export function AgentTranscriptDialog({
               <div className="flex h-full items-center justify-center text-body text-muted-foreground">
                 {isLive && steps.length === 0 ? (
                   <div className="flex items-center gap-2">
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" />
                     {t(($) => $.transcript.waiting_events)}
                   </div>
                 ) : purge ? (
@@ -1467,7 +1469,7 @@ export function AgentTranscriptDialog({
             <AlertDialogFooter>
               <AlertDialogCancel disabled={purging}>{t(($) => $.transcript.purge_cancel)}</AlertDialogCancel>
               <AlertDialogAction variant="destructive" disabled={purging} aria-busy={purging} onClick={handlePurge}>
-                {purging && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {purging && <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />}
                 {t(($) => $.transcript.purge_confirm_action)}
               </AlertDialogAction>
             </AlertDialogFooter>
@@ -1702,7 +1704,7 @@ function DurationCell({ ms, pending }: { ms?: number; pending?: boolean }) {
   if (pending) {
     return (
       <span className="shrink-0 pt-0.5 text-micro text-info" title={t(($) => $.transcript.step_running)}>
-        <Loader2 aria-hidden className="h-3 w-3 animate-spin" />
+        <Loader2 aria-hidden className="h-3 w-3 animate-spin motion-reduce:animate-none" />
         <span className="sr-only">{t(($) => $.transcript.step_running)}</span>
       </span>
     );
@@ -1928,7 +1930,7 @@ function GroupRow({
         <ChevronRight
           aria-hidden
           className={cn(
-            "mt-1 h-3 w-3 shrink-0 text-faint-foreground transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
+            "mt-1 h-3 w-3 shrink-0 text-faint-foreground transition-transform duration-150 ease-ui-out motion-reduce:transition-none",
             expanded && "rotate-90",
           )}
         />
