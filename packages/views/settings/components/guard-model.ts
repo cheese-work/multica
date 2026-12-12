@@ -19,6 +19,8 @@ export interface GuardPolicyPlugin {
   message: string;
   failClosed: boolean;
   builtin: string;
+  /** Agent IDs that may run a status check (builtin wakeup-route); empty means the route check is off. */
+  targets: string[];
 }
 
 export interface GuardReviewRule {
@@ -83,6 +85,7 @@ function readPlugins(raw: unknown, scope: GuardScope, target: string, layerLocke
       message: text(plugin.message),
       failClosed: plugin.fail_closed === true,
       builtin: text(plugin.builtin),
+      targets: textList(plugin.targets),
     }];
   });
 }
@@ -132,7 +135,7 @@ export function buildGuardRows(policy: GuardPolicyView | null, stats: GuardStats
     .filter((s) => !known.has(s.plugin))
     .map((s): GuardRow => ({
       key: `hit:${s.plugin}`, scope: "workspace", target: "", layerLocked: false,
-      name: s.plugin, tool: "", subcommand: [], action: "unknown", message: "", failClosed: false, builtin: "",
+      name: s.plugin, tool: "", subcommand: [], action: "unknown", message: "", failClosed: false, builtin: "", targets: [],
       inPolicy: false, sharedCounts: false, ...counts(s.plugin),
     }));
   return [...stored, ...extra];
@@ -141,18 +144,32 @@ export function buildGuardRows(policy: GuardPolicyView | null, stats: GuardStats
 export interface GuardEdit {
   action: Exclude<GuardAction, "unknown">;
   message: string;
+  /** Set only for a wakeup-route rule. Omitted leaves the stored `targets` as they are. */
+  targets?: string[];
+}
+
+/** Agent IDs typed one per line or separated by commas or spaces; blanks and repeats dropped. */
+export function parseGuardTargets(input: string): string[] {
+  return [...new Set(input.split(/[\s,]+/).filter(Boolean))];
 }
 
 /**
  * The stored policy with one workspace-scope plugin's action and message changed.
  * Everything else is kept as stored, so fields this page does not know survive an edit.
+ * `targets` is rewritten only when the edit carries it.
  * Null when the policy has no workspace plugin of that name (a layer entry is edited with the CLI).
  */
 export function applyGuardEdit(policy: Record<string, unknown> | null, name: string, edit: GuardEdit): Record<string, unknown> | null {
   const plugins = Array.isArray(policy?.plugins) ? (policy.plugins as unknown[]) : [];
   const at = plugins.findIndex((p) => record(p)?.name === name);
   if (!policy || at < 0) return null;
-  const { message: _old, ...rest } = record(plugins[at])!;
-  const changed = { ...rest, action: edit.action, ...(edit.message.trim() && { message: edit.message.trim() }) };
+  const { message: _old, targets: oldTargets, ...rest } = record(plugins[at])!;
+  const targets = edit.targets === undefined ? oldTargets : edit.targets;
+  const changed = {
+    ...rest,
+    action: edit.action,
+    ...(edit.message.trim() && { message: edit.message.trim() }),
+    ...(Array.isArray(targets) && targets.length > 0 && { targets }),
+  };
   return { ...policy, plugins: plugins.map((p, i) => (i === at ? changed : p)) };
 }

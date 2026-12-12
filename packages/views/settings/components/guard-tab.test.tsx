@@ -36,6 +36,7 @@ const POLICY = {
     { name: "pr-title-tag", match: { tool: "gh", subcommand: ["pr"] }, action: "fix", builtin: "gh-pr", message: "guard: title tag added" },
     { name: "ci-wait", match: { tool: "gh" }, action: "deny", builtin: "ci-wait", fail_closed: true },
     { name: "wakeup-create", match: { tool: "multica", subcommand: ["issue", "wakeup", "create"] }, action: "shadow", builtin: "multica-wakeup" },
+    { name: "wakeup-route", match: { tool: "multica", subcommand: ["issue", "wakeup", "create"] }, action: "shadow", builtin: "wakeup-route", targets: ["sonnet-1", "sonnet-2"] },
   ],
   review: [
     { repo: "cheese-work/multica", reviewers: ["a", "b"] },
@@ -348,4 +349,33 @@ it("keeps the unsent edit of one workspace apart from another workspace's edit o
   wsId = "ws";
   const back = await openEditor("ci-wait", mount());
   expect(back.action).toHaveValue("pass");
+});
+
+it("shows the agents a wakeup-route rule routes status checks to", async () => {
+  mount();
+  fireEvent.click(within(await screen.findByRole("list", { name: "Guard plugins" })).getByText("wakeup-route"));
+  expect(await screen.findByText("Cheap agents")).toBeVisible();
+  expect(screen.getByText("sonnet-1")).toBeVisible();
+  expect(screen.getByText("sonnet-2")).toBeVisible();
+});
+
+it("lets an owner edit the routing targets of a wakeup-route rule and signs the new list", async () => {
+  await openEditor("wakeup-route");
+  const targets = screen.getByRole("textbox", { name: "Cheap agents" });
+  expect(targets).toHaveValue("sonnet-1\nsonnet-2");
+  fireEvent.change(targets, { target: { value: "sonnet-1, haiku-9\nsonnet-1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save with passkey" }));
+  expect(await screen.findByText("Saved. Policy 2222bbbb is live.")).toBeVisible();
+  const saved = put.mock.calls[0]![1].policy as typeof POLICY;
+  expect(saved.plugins.find((p) => p.name === "wakeup-route")).toMatchObject({ targets: ["sonnet-1", "haiku-9"] });
+});
+
+it("keeps the stored targets when a rule without targets is edited", async () => {
+  const { action } = await openEditor();
+  expect(screen.queryByRole("textbox", { name: "Cheap agents" })).toBeNull();
+  fireEvent.change(action, { target: { value: "pass" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save with passkey" }));
+  expect(await screen.findByText("Saved. Policy 2222bbbb is live.")).toBeVisible();
+  const saved = put.mock.calls[0]![1].policy as typeof POLICY;
+  expect(saved.plugins.find((p) => p.name === "wakeup-route")).toMatchObject({ targets: ["sonnet-1", "sonnet-2"] });
 });

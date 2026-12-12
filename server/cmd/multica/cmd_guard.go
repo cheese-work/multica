@@ -104,20 +104,13 @@ func runGuardExec(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(cmd.ErrOrStderr(), warn)
 	}
 
-	var logw io.Writer
-	if p := os.Getenv(guard.LogEnv); p != "" {
-		f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "guard: decision log disabled: %v\n", err)
-		} else {
-			defer f.Close()
-			logw = f
-		}
-	}
+	logw, closeLog := openGuardLog(cmd)
+	defer closeLog()
 
 	e := &guard.Engine{
 		Policy: pol,
 		Env:    os.Getenv,
+		Agent:  os.Getenv("MULTICA_AGENT_ID"),
 		Log:    logw,
 		Out:    cmd.OutOrStdout(),
 		Err:    cmd.ErrOrStderr(),
@@ -145,4 +138,19 @@ func runGuardExec(cmd *cobra.Command, args []string) error {
 
 func guardRealTool(tool string) string {
 	return os.Getenv("MULTICA_GUARD_REAL_" + strings.ToUpper(strings.NewReplacer("-", "_", ".", "_").Replace(tool)))
+}
+
+// openGuardLog opens the decision log named by MULTICA_GUARD_LOG. nil writer
+// when it is unset or cannot be opened; close is always safe to call.
+func openGuardLog(cmd *cobra.Command) (w io.Writer, closeLog func()) {
+	p := os.Getenv(guard.LogEnv)
+	if p == "" {
+		return nil, func() {}
+	}
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "guard: decision log disabled: %v\n", err)
+		return nil, func() {}
+	}
+	return f, func() { f.Close() }
 }
