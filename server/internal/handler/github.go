@@ -628,6 +628,10 @@ func (h *Handler) GitHubSetupCallback(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, settingsURL+"&github_error=missing_params", http.StatusFound)
 		return
 	}
+	if userID, _, desktop, ok := verifyGitHubUserIdentityState(state); ok {
+		h.handleGitHubUserIdentityCallback(w, r, frontend, userID, q.Get("code"), desktop)
+		return
+	}
 	workspaceID, returnTo, origin, ok := verifyStateWithReturn(state)
 	if !ok {
 		http.Redirect(w, r, settingsURL+"&github_error=invalid_state", http.StatusFound)
@@ -1696,6 +1700,34 @@ func (h *Handler) ListIssuePullRequestSummaries(w http.ResponseWriter, r *http.R
 	})
 }
 
+// signalPREventRuns hints the live run that may have just been handed a typed
+// PR event (TaskService.NoticePRSnapshotEvents, or a draft/ready lifecycle
+// notice). That delivery hands each issue's notice to its oldest running
+// PR-event run, so that run is the one hinted. signalTaskSupplement replaces
+// the idle-claim gate version and then wakes the daemon, so a WS-connected
+// daemon on the long hinted poll cadence claims the event now instead of on
+// its next poll. A spurious hint costs one claim round trip.
+func (h *Handler) signalPREventRuns(ctx context.Context, prID pgtype.UUID) {
+	if h.TaskSupplementClaimGate == nil && h.DaemonTaskSupplement == nil {
+		return
+	}
+	issueIDs, err := h.Queries.ListIssueIDsForPR(ctx, prID)
+	if err != nil {
+		return
+	}
+	for _, issueID := range issueIDs {
+		taskIDs, err := h.Queries.ListRunningPREventTaskIDs(ctx, issueID)
+		if err != nil || len(taskIDs) == 0 {
+			continue
+		}
+		task, err := h.Queries.GetAgentTask(ctx, taskIDs[0])
+		if err != nil {
+			continue
+		}
+		h.signalTaskSupplement(ctx, task.RuntimeID, task.ID)
+	}
+}
+
 // broadcastPRSnapshotApplied is the ghsnapshot pipeline's onApplied callback:
 // once an API snapshot is written to a PR row, re-broadcast the PR so every
 // open issue detail page re-queries its PR list and picks up the fresh CI /
@@ -1710,6 +1742,8 @@ func (h *Handler) broadcastPRSnapshotApplied(ctx context.Context, prID pgtype.UU
 	if pr.HeadRepoSame {
 		if err := h.TaskService.NoticePRSnapshotEvents(ctx, prID); err != nil {
 			slog.Warn("github: failed to deliver pull request snapshot events", "err", err, "pr_id", uuidToString(prID))
+		} else {
+			h.signalPREventRuns(ctx, prID)
 		}
 	}
 	issueIDs, err := h.Queries.ListIssueIDsForPullRequest(ctx, prID)
@@ -2181,9 +2215,11 @@ func (h *Handler) handlePullRequestEvent(ctx context.Context, body []byte) error
 		}
 	}
 	// The PR row(s) now carry the new head; ask the API pipeline for the
-	// authoritative CI + mergeability snapshot for that head. The webhook is
-	// only the doorbell — its own mergeable/checks payload is not used for
-	// display anymore (MUL-5265).
+	// authoritative CI + mergeability snapshot for that head, gated on the PR
+	// having a consumer (an issue link or an active chat checks wakeup) — no
+	// one reads an unconsumed PR's snapshot, so refreshing it is pure
+	// installation quota spend. The webhook is only the doorbell — its own
+	// mergeable/checks payload is not used for display anymore (MUL-5265).
 	if p.Action == "edited" && baseRefChanged(p.Changes) {
 		// The stored API verdict describes the old base. A failed clear must
 		// fail the delivery so GitHub redelivers it.
@@ -2194,7 +2230,7 @@ func (h *Handler) handlePullRequestEvent(ctx context.Context, body []byte) error
 			errs = append(errs, fmt.Errorf("github: invalidate merge state of retargeted pull request: %w", err))
 		}
 	}
-	h.PRRefresh.Enqueue(p.Installation.ID, p.Repository.Owner.Login, p.Repository.Name, p.PullRequest.Number)
+	h.PRRefresh.EnqueueIfConsumed(ctx, p.Installation.ID, p.Repository.Owner.Login, p.Repository.Name, p.PullRequest.Number)
 	h.enqueueStackLink(&p)
 	if p.Action == "closed" && p.PullRequest.Merged {
 		h.PRRefresh.RefreshConflictWatchers(ctx, p.Installation.ID, p.Repository.Owner.Login, p.Repository.Name, p.PullRequest.Number)
@@ -2489,9 +2525,11 @@ func (h *Handler) triggerPRRefreshFromCIEvent(ctx context.Context, body []byte) 
 	}
 	for _, number := range numbers {
 		if watched[number] {
+			// Watched by an active checks_finished wakeup: a consumer by
+			// construction, so it skips the gate query.
 			h.PRRefresh.EnqueuePriority(installationID, owner, repo, number)
 		} else {
-			h.PRRefresh.EnqueueCI(installationID, owner, repo, number, completed)
+			h.PRRefresh.EnqueueCIIfConsumed(ctx, installationID, owner, repo, number, completed)
 		}
 	}
 }
@@ -2648,11 +2686,15 @@ func (h *Handler) mirrorPullRequestForWorkspace(ctx context.Context, wsID pgtype
 		// Applied from the stored state, not only on a transition: a failure
 		// returns 5xx so GitHub redelivers, and the redelivery no longer sees a
 		// transition. Stopping and delivering are idempotent.
+		kind := prLifecycleApplyKind(state)
 		if err := h.TaskService.ApplyPRLifecycleEvent(ctx, service.PRLifecycleEvent{
 			PRID: pr.ID, RepoOwner: p.Repository.Owner.Login, RepoName: p.Repository.Name,
-			Number: p.PullRequest.Number, Kind: prLifecycleApplyKind(state),
+			Number: p.PullRequest.Number, Kind: kind,
 		}); err != nil {
 			return fmt.Errorf("github: apply pr %s lifecycle: %w", state, err)
+		}
+		if kind == "draft" || kind == "ready" {
+			h.signalPREventRuns(ctx, pr.ID)
 		}
 	}
 	var autoCompleteErrs []error
@@ -2733,7 +2775,9 @@ func (h *Handler) refreshOpenPRsOnBase(ctx context.Context, p *ghPullRequestPayl
 		return fmt.Errorf("github: invalidate merge state of open pull requests on merged base: %w", err)
 	}
 	for _, r := range rows {
-		h.PRRefresh.Enqueue(r.InstallationID, r.RepoOwner, r.RepoName, r.PrNumber)
+		// Fan-out to every open PR on the merged base: gate on a consumer like
+		// the other event-driven triggers.
+		h.PRRefresh.EnqueueIfConsumed(ctx, r.InstallationID, r.RepoOwner, r.RepoName, r.PrNumber)
 		// CHE-4143: the layers above the merge are re-evaluated for stack linking.
 		h.enqueueStackLinkNumber(r.InstallationID, r.RepoOwner, r.RepoName, r.PrNumber)
 	}

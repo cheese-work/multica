@@ -45,6 +45,9 @@ func TestGC_LocalCodexHomeRetentionAndResume(t *testing.T) {
 	meta := execenv.GCMeta{Kind: execenv.GCKindIssue, IssueID: "issue", WorkspaceID: "ws", TaskID: params.TaskID,
 		LocalDirectory: true, CompletedAt: time.Now().Add(-15 * 24 * time.Hour)}
 	mustWriteMeta(t, env.RootDir, meta)
+	// The task finished: runTask releases the env root's execution lock when
+	// it returns, and the GC skips a root whose .task_lock is still held.
+	env.ReleaseLock()
 	wantBytes := dirSize(env.CodexHome)
 	stats := &gcStats{}
 	d.gcWorkspace(context.Background(), filepath.Dir(env.RootDir), stats)

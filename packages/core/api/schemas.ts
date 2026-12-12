@@ -1691,6 +1691,8 @@ const TimelineEntrySchema = z.lazy(() => z.object({
   attachments: z.array(AttachmentSchema).optional(),
   source_task_id: z.string().nullable().optional(),
   ...supersessionShape,
+  actor_source: z.string().nullable().optional(),
+  actor_source_label: z.string().nullable().optional(),
   supplements: CommentSupplementReceiptsSchema,
   supplement_task_id: z.string().optional().catch(undefined),
   supplement_status: z.enum(["pending", "delivering", "delivered", "failed"]).optional().catch(undefined),
@@ -1956,6 +1958,8 @@ export const CommentSchema = z.lazy(() => z.object({
   hints: z.array(z.string()).optional().catch(undefined),
   ...supersessionShape,
   ...decisionCommentShape,
+  actor_source: z.string().nullable().optional(),
+  actor_source_label: z.string().nullable().optional(),
   supplements: CommentSupplementReceiptsSchema,
   supplement_task_id: z.string().optional().catch(undefined),
   supplement_status: z.enum(["pending", "delivering", "delivered", "failed"]).optional().catch(undefined),
@@ -2175,6 +2179,14 @@ const IssueBlockerSchema = z.object({
   via: z.string(), closed: z.boolean(),
 });
 
+const IssueAutopilotOriginSchema = z.lazy(() => z.object({
+  autopilot_id: z.string().optional(),
+  autopilot_title: z.string().optional(),
+  trigger_source: z.string().optional(),
+  triggered_at: z.string().optional(),
+  webhook_event: z.string().optional(),
+}).loose());
+
 export const IssueSchema = z.lazy(() => z.object({
   blocked_count: z.number().int().nonnegative().optional().catch(undefined),
   blocked_by: z.array(IssueBlockerSchema).optional().catch(undefined),
@@ -2256,6 +2268,8 @@ export const IssueSchema = z.lazy(() => z.object({
   // Detail-only and potentially large. A malformed additive field must not
   // erase an otherwise usable issue returned by a mixed-version server.
   source_context: IssueSourceContextSchema.optional().catch(undefined),
+  // Detail-only lightweight origin metadata for autopilot-created issues.
+  autopilot_origin: IssueAutopilotOriginSchema.optional().catch(undefined),
 }).loose());
 
 export const ListIssuesResponseSchema = z.lazy(() => z.object({
@@ -3038,6 +3052,12 @@ export const AgentPresetListSchema = z.lazy(() => z.array(
 
 export const PresetCompletionsSchema = z.lazy(() => z.object({
   names: z.array(z.string()).catch([]),
+}).loose());
+
+// `GET /api/tasks/:id/usage`: one run's usage for the transcript dialog. A
+// body that does not parse reads as "no usage recorded", never as an error.
+export const TaskUsageResponseSchema = z.lazy(() => z.object({
+  usage: z.array(TaskUsageSchema).catch([]),
 }).loose());
 
 export const AgentTaskSchema = z.lazy(() => z.object({
@@ -4041,6 +4061,10 @@ export const UserSchema = z.lazy(() => z.object({
   language: z.string().nullable().default(null),
   profile_description: z.string().default(""),
   timezone: z.string().nullable().default(null),
+  github_login: z.string().nullable().optional().catch(undefined),
+  github_noreply_email: z.string().nullable().optional().catch(undefined),
+  git_name: z.string().nullable().optional().catch(undefined),
+  git_email: z.string().nullable().optional().catch(undefined),
   // No default: absence is the "server cannot track" signal. A malformed
   // value degrades to that state instead of discarding the whole user.
   whats_new_seen_version: z.string().nullable().optional().catch(undefined),
@@ -6447,3 +6471,52 @@ export const WorkspaceListItemSchema = z.lazy(() => z.object({
 export const WorkspacePinnedSchema = z.lazy(() => z.object({
   pinned_at: z.iso.datetime({ offset: true }).nullable().catch(null),
 }));
+
+// Public MCP OAuth 2.1 grant list (consumed by Settings -> Multica MCP on Web & Desktop).
+// Uses loose() and tolerant defaults so future fields never break older desktop clients.
+export const McpOAuthGrantSchema = z.lazy(() => z.object({
+  id: z.string(),
+  client_id: z.string().default(""),
+  client_name: z.string().default(""),
+  workspace_id: z.string().default(""),
+  workspace_name: z.string().default(""),
+  workspace_slug: z.string().default(""),
+  scopes: z.array(z.string()).catch([]).default([]),
+  last_used_at: z.string().nullable().catch(null).default(null),
+  created_at: z.string().default(""),
+}).loose());
+
+export const McpOAuthGrantListSchema = z.lazy(() => z.array(McpOAuthGrantSchema));
+
+export const McpCallLogSchema = z.lazy(() => z.object({
+  id: z.string(),
+  workspace_id: z.string().nullable().optional(),
+  user_id: z.string().default(""),
+  user_name: z.string().optional().catch("").default(""),
+  auth_type: z.string().default("pat"),
+  token_id: z.string().nullable().optional(),
+  grant_id: z.string().nullable().optional(),
+  token_name: z.string().default(""),
+  token_prefix: z.string().default(""),
+  client_name: z.string().default(""),
+  tool_name: z.string().default(""),
+  action_kind: z.enum(["read", "write"]).catch("read"),
+  status: z.enum(["ok", "error", "denied"]).catch("ok"),
+  error_message: z.string().optional(),
+  duration_ms: z.number().int().catch(0).default(0),
+  target_type: z.string().optional(),
+  target_id: z.string().optional(),
+  issue_id: z.string().nullable().optional(),
+  issue_identifier: z.string().optional(),
+  summary: z.string().optional(),
+  idempotency_key: z.string().optional(),
+  created_at: z.string().default(""),
+}).loose());
+
+export const ListMcpCallLogsResponseSchema = z.lazy(() => z.object({
+  logs: z.array(McpCallLogSchema).catch([]).default([]),
+  clients: z.array(z.string()).catch([]).default([]),
+  has_more: z.boolean().catch(false).default(false),
+  next_cursor: z.string().optional(),
+  can_view_workspace: z.boolean().optional().catch(false).default(false),
+}).loose());

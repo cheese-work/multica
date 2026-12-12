@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { lazy, Suspense, useMemo } from "react";
 import {
   createMemoryRouter,
   RouterProvider,
@@ -20,10 +20,13 @@ import { useT } from "@multica/views/i18n";
 import type { IssueWindowContext, MediaWindowContext } from "../../../shared/issue-window";
 import { MediaPageRoute } from "../pages/media-page";
 import { DesktopAuthRecoveryPage } from "../pages/auth-recovery";
-import { IssueDetailPage } from "../pages/issue-detail-page";
 import { IssueWindowNavigationProvider } from "../platform/issue-window-navigation";
 import { DocumentTitleSync } from "./document-title-sync";
 import { useWindowChrome } from "@/hooks/use-window-chrome";
+
+const IssueDetailPage = lazy(() =>
+  import("../pages/issue-detail-page").then((m) => ({ default: m.IssueDetailPage })),
+);
 
 export function IssueWindow({ context }: { context: IssueWindowContext | MediaWindowContext }) {
   const router = useMemo(
@@ -89,7 +92,13 @@ function IssueWindowRoute({ media = false }: { media?: boolean }) {
         <WorkspacePresencePrefetch />
         <VoiceWorkspaceWords />
         <IssueWindowFrame pageOwnsTitleBar={!media}>
-          {media ? <MediaPageRoute /> : <IssueDetailPage onDelete={() => window.desktopAPI.closeWindow()} />}
+          {media ? (
+            <MediaPageRoute />
+          ) : (
+            <Suspense fallback={null}>
+              <IssueDetailPage onDelete={() => window.desktopAPI.closeWindow()} />
+            </Suspense>
+          )}
         </IssueWindowFrame>
         <ModalRegistry />
       </IssueWindowNavigationProvider>

@@ -10,7 +10,7 @@ import {
 import { IssueFlowCard, useIssueFlowVisible } from "../../workflows/issue-flow-card";
 import { IssueAppRequests } from "../../common/app-requests";
 import { useStatusLabel } from "../utils/status-label";
-import { latestSquadHandoffRound, type ActivityT } from "./activity-text";
+import { activityLabels, latestSquadHandoffRound, type ActivityT } from "./activity-text";
 import { useIssueStatuses } from "@multica/core/issue-statuses/hooks";
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, Fragment, type ComponentProps, type ReactNode } from "react";
 import { AnimatePresence } from "motion/react";
@@ -90,7 +90,8 @@ import { PropertyIcon } from "../../common/property-icon";
 import type { Attachment, InboxItem, Issue, IssueProperty, IssueSubscriber, TimelineEntry, UpdateIssueRequest } from "@multica/core/types";
 import { contentReferencesAttachment } from "@multica/core/types";
 import { commentLandingTarget, isDeletedComment } from "@multica/core/issues/comment-deletion";
-import { MAX_PINNED_COMMENTS, selectPinnedComments } from "@multica/core/issues/pinned-comments";
+import { selectPinnedComments } from "@multica/core/issues/pinned-comments";
+import { normalizeDelegatedFailureTimeline } from "@multica/core/issues/delegated-failure";
 import { formatDateOnly, isPastDateOnly } from "@multica/core/issues/date";
 import { useUpdateIssue } from "@multica/core/issues/mutations";
 import { toast } from "sonner";
@@ -140,6 +141,7 @@ import {
 } from "../utils/process-timeline";
 import { issueTasksOptions } from "@multica/core/issues/queries";
 import { SourceContextBadge } from "./source-context-viewer";
+import { AutopilotDescriptionBlock } from "./autopilot-description-block";
 import { RevisionConflictCompare } from "./revision-conflict-compare";
 import { CommentInput } from "./comment-input";
 import { useCommentAnnotations } from "./use-comment-annotations";
@@ -695,10 +697,9 @@ function SubIssueRow({
           selected && "bg-accent/30",
         )}
       >
-        {/* Priority ⇄ checkbox slot, mirroring the main list rows: the
-            priority icon yields to the selection checkbox on hover/focus.
-            Opacity (not display) swap keeps the checkbox keyboard-tabbable. */}
-        <div className="relative flex h-4 w-4 shrink-0 items-center justify-center">
+        {/* Priority yields on row hover or checkbox keyboard focus.
+            Opacity (not display) keeps the checkbox keyboard-tabbable. */}
+        <div className="group/selection relative flex h-4 w-4 shrink-0 items-center justify-center">
           {rowProps.priority && (
             <PriorityIcon
               priority={child.priority}
@@ -706,7 +707,7 @@ function SubIssueRow({
                 "transition-opacity",
                 selected
                   ? "opacity-0"
-                  : "group-hover/row:opacity-0 group-focus-within/row:opacity-0",
+                  : "group-hover/row:opacity-0 group-has-[:focus-visible]/selection:opacity-0",
               )}
             />
           )}
@@ -1639,12 +1640,52 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
   useMarkIssueReadWhileViewing(wsId, issue?.id ?? "");
   useMarkIssueInboxReadWhileViewing(wsId, issue?.id ?? "", readsInbox);
   const descriptionSourceId = `description:${id}`;
+  // Autopilot-generated issues default to a collapsed instruction block so the
+  // agent's timeline reply stays above the fold. Purely local UI state (never
+  // mutates Yjs/DB); resets when navigating between issues and auto-expands
+  // when a description annotation draft exists or Cmd+F / annotation click
+  // targets the description.
+  const [autopilotDescExpanded, setAutopilotDescExpanded] = useState(false);
+  const [autopilotDescInstantReveal, setAutopilotDescInstantReveal] = useState(false);
+  useEffect(() => {
+    setAutopilotDescExpanded(false);
+    setAutopilotDescInstantReveal(false);
+  }, [id]);
+  const revealAutopilotDescription = useCallback(() => {
+    setAutopilotDescInstantReveal(true);
+    setAutopilotDescExpanded(true);
+  }, []);
+  const handleAutopilotDescExpandedChange = useCallback((next: boolean) => {
+    setAutopilotDescInstantReveal(false);
+    setAutopilotDescExpanded(next);
+  }, []);
+  const hasDescriptionAnnotationDraft = useCommentDraftStore((s) => {
+    const draft = s.drafts[`new:${id}`];
+    if (!draft) return false;
+    if (draft.pendingAnnotation?.annotation.sourceCommentId === descriptionSourceId) {
+      return true;
+    }
+    return (draft.annotations ?? []).some(
+      (annotation) => annotation.sourceCommentId === descriptionSourceId,
+    );
+  });
+  useEffect(() => {
+    if (hasDescriptionAnnotationDraft && issue?.autopilot_origin) {
+      setAutopilotDescExpanded(true);
+    }
+  }, [hasDescriptionAnnotationDraft, issue?.autopilot_origin]);
+
   const descriptionAnnotations = useCommentAnnotations({
     issueId: id,
     draftKey: `new:${id}`,
     sources: [{ id: descriptionSourceId, name: "Description", revision: issue?.revision }],
     enabled: !!user && !!issue,
     editable: true,
+    onRevealCollapsed: (sourceId) => {
+      if (sourceId === descriptionSourceId) {
+        revealAutopilotDescription();
+      }
+    },
   });
   const canAnnotateDescription = !!user;
   const descriptionSelectionAction = useMemo(() => canAnnotateDescription ? {
@@ -1750,12 +1791,21 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
   }, [timelineLoading, commentTasksLoading, releaseLandingChrome]);
   const handoffRound = useMemo(() => latestSquadHandoffRound(timeline), [timeline]);
   const enteringRunIds = useNewRunIds(id, commentTasks);
+  const { entries: normalizedTimeline, anchorRedirects } = useMemo(
+    () => normalizeDelegatedFailureTimeline(timeline),
+    [timeline],
+  );
   const previousCommentRuns = useRef(new Map<string, CommentRun[]>());
   const { runs: commentRuns, timeline: displayTimeline, standaloneRuns } = useMemo(() => {
-    const next = buildCommentRunView(commentTasks ?? [], timeline, previousCommentRuns.current);
+    const next = buildCommentRunView(
+      commentTasks ?? [],
+      normalizedTimeline,
+      previousCommentRuns.current,
+      anchorRedirects,
+    );
     previousCommentRuns.current = next.runs;
     return next;
-  }, [commentTasks, timeline]);
+  }, [commentTasks, normalizedTimeline, anchorRedirects]);
   // Scope entering run IDs per thread and reuse unchanged Sets so a new run in
   // one thread never busts React.memo on sibling CommentCards.
   const prevThreadEnteringRef = useRef(new Map<string, ReadonlySet<string>>());
@@ -1800,8 +1850,7 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
     },
     [clearResolvedExpand, toggleResolveComment],
   );
-  const pinnedComments = useMemo(() => selectPinnedComments(timeline), [timeline]);
-  const pinLimitReached = pinnedComments.length >= MAX_PINNED_COMMENTS;
+  const pinnedComments = useMemo(() => selectPinnedComments(normalizedTimeline), [normalizedTimeline]);
   const handlePinToggle = guest ? undefined : togglePinComment;
 
   // Memoized timeline grouping. Each render rebuilds the per-parent map from
@@ -1874,6 +1923,19 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
           (NO_TIME_LIMIT_ACTIONS.has(entry.action!) ||
             Math.abs(new Date(entry.created_at).getTime() - new Date(prev.created_at).getTime()) <= COALESCE_MS)
         ) {
+          if (entry.action === "label_added" || entry.action === "label_removed") {
+            const merged = [...activityLabels(prev)];
+            for (const item of activityLabels(entry)) {
+              const dup = merged.some((m) => (item.id && m.id ? m.id === item.id : m.name === item.name));
+              if (!dup) merged.push(item);
+            }
+            coalesced[coalesced.length - 1] = {
+              ...entry,
+              details: { ...(entry.details ?? {}), labels: merged },
+              coalesced_count: merged.length,
+            };
+            continue;
+          }
           coalesced[coalesced.length - 1] = { ...entry, coalesced_count: (prev.coalesced_count ?? 1) + 1 };
           continue;
         }
@@ -1940,14 +2002,17 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
     }),
   ], [id, issue?.title, issue?.description, timelineView]);
 
-  const readerOpen = useCommentBodyFoldStore((s) => s.activeReaderCommentId !== null);
   const revealCollapsedCommentBody = useCallback((commentId: string) => {
+    if (commentId === descriptionSourceId) {
+      revealAutopilotDescription();
+      return;
+    }
     useCommentBodyFoldStore.getState().expand(commentId, { instant: true });
-  }, []);
+  }, [descriptionSourceId, revealAutopilotDescription]);
   const find = useInPageFind({
     container: scrollContainerEl,
     contentKey: `${timelineView.groups.length}:${expandedResolved.size}`,
-    enabled: !!issue && !readerOpen,
+    enabled: !!issue,
     isReady: findIsReady,
     onRevealCollapsed: revealCollapsedCommentBody,
     documents: findDocuments,
@@ -1961,11 +2026,6 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
   useEffect(() => {
     closeFind();
   }, [id, closeFind]);
-  // Close the page FindBar when opening the comment reader so the reader's
-  // scoped Cmd/Ctrl+F does not overwrite or clear the page's shared highlights.
-  useEffect(() => {
-    if (readerOpen) closeFind();
-  }, [readerOpen, closeFind]);
 
   // Bumped on every false→true find.open transition (a new find "session",
   // 01-DESIGN "find session" token) and reset on issue switch. This — not
@@ -1995,6 +2055,13 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
     () => flattenGroups(timelineView.groups, effectiveExpandedResolved),
     [timelineView.groups, effectiveExpandedResolved],
   );
+  const activityCommentEntries = useMemo(
+    () =>
+      displayTimeline.filter(
+        (entry) => entry.type === "comment" && !isDeletedComment(entry) && entry.comment_type !== "system",
+      ),
+    [displayTimeline],
+  );
   const { discussionCount, processEventCount } = useMemo(() => {
     let discussion = 0;
     let processEvents = 0;
@@ -2012,8 +2079,9 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
     for (const item of allItems) {
       if (item.kind === "activity-group") events.push(...item.events);
     }
-    return buildActivityOnlyStream(events);
-  }, [allItems]);
+    return buildActivityOnlyStream(events, activityCommentEntries);
+  }, [allItems, activityCommentEntries]);
+  const activityTabCount = processEventCount + activityCommentEntries.length;
   const rootItems = useMemo<TimelineItem[]>(() => {
     if (effectiveTimelineFilter === "all") return allItems;
     if (effectiveTimelineFilter === "comments") {
@@ -2588,6 +2656,11 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
     [],
   );
   revealFindDocumentRef.current = (documentId) => {
+    // A find hit in an autopilot-generated description must open the
+    // collapsed autopilot block first (upstream MUL-10850).
+    if (documentId === `find-description-${id}` && issue?.autopilot_origin) {
+      revealAutopilotDescription();
+    }
     if (!documentId.startsWith("comment-")) {
       const element = document.getElementById(documentId);
       if (element && scrollContainerEl) {
@@ -2769,7 +2842,7 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
   });
   // Keyed to `away`, not `visible`: mobile hides the button past the top of
   // the page, but the reader has not reached the new comments there.
-  const newComments = useNewCommentsWhileAway(timeline, {
+  const newComments = useNewCommentsWhileAway(normalizedTimeline, {
     ready: !timelineLoading,
     away: jumpToLatest.away,
     userId: user?.id,
@@ -3186,7 +3259,7 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
   // calling `/api/attachments/{id}`.
   // The same list is the issue's complete file inventory: it labels each
   // comment file with its comment, independent of the bounded timeline.
-  const { data: issueAttachments } = useQuery(issueAttachmentsOptions(id));
+  const { data: issueAttachments, isLoading: issueAttachmentsLoading } = useQuery(issueAttachmentsOptions(id));
   const deliverableInventory = useMemo(
     () => deliverableInventoryFromAttachments(issueAttachments ?? []),
     [issueAttachments],
@@ -3224,10 +3297,15 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
   const childCountKnown = childIssuesLoaded && !childIssuesFetching;
   // Parent's children — used to render the "x/y" progress next to the
   // "Sub-issue of …" breadcrumb under the title.
-  const { data: parentChildIssues = [] } = useQuery({
+  const {
+    data: parentChildIssues = [],
+    isSuccess: parentChildIssuesLoaded,
+    isFetching: parentChildIssuesFetching,
+  } = useQuery({
     ...childIssuesOptions(wsId, parentIssueId ?? ""),
     enabled: !!parentIssueId,
   });
+  const parentChildCountKnown = parentChildIssuesLoaded && !parentChildIssuesFetching;
   // Workspace-wide parent→(done/total) map; lets each sub-issue row show its
   // OWN nested progress ring without opening it. Same query the list
   // surfaces use, so it's usually already cached.
@@ -4546,7 +4624,7 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
             onReplyAccepted: scrollToTimelineBottom, onEdit: editComment, onDelete: deleteComment,
             onToggleReaction: handleToggleReaction, onCreateSubIssue: guest ? undefined : openCommentSubIssue,
             onResolveToggle: handleResolveToggle,
-            onPinToggle: handlePinToggle, pinLimitReached,
+            onPinToggle: handlePinToggle,
             onCopyLink: actions.copyCommentLink, onJumpToComment: jumpToComment,
             onCollapseResolved: reply.resolved_at ? () => toggleResolvedExpand(reply.id, false) : undefined,
             expandedResolvedIds: effectiveExpandedResolved, onResolvedExpandChange: toggleResolvedExpand,
@@ -4612,7 +4690,6 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
             onCreateSubIssue={guest ? undefined : openCommentSubIssue}
             onResolveToggle={handleResolveToggle}
             onPinToggle={handlePinToggle}
-            pinLimitReached={pinLimitReached}
             onCopyLink={actions.copyCommentLink}
             onJumpToComment={jumpToComment}
             onCollapseResolved={isResolved ? () => toggleResolvedExpand(rootId, false) : undefined}
@@ -4641,6 +4718,7 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
           onShowOlder={() => setShowOlderActivityStream(true)}
           expandedQuietStretches={expandedActivityIds}
           onToggleQuietStretch={toggleActivityBlock}
+          onJumpToComment={jumpToPinnedComment}
           highlightedId={highlightedId}
           getActorName={getActorName}
           resolveStatusLabel={resolveStatusLabel}
@@ -4727,6 +4805,7 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
       onClick={onJumpToLatest}
       label={jumpToLatestLabel}
       count={newComments.ids.length}
+      animateEnter={jumpToLatest.animateEnter}
     />
   ) : null;
 
@@ -5063,7 +5142,7 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
                 const done = parentChildIssues.filter((c) => issueBehavesAs(c, "done")).length;
                 return (
                   <span className="ml-1 inline-flex items-center gap-1 rounded-full bg-muted/60 px-1.5 py-0.5 shrink-0">
-                    <ProgressRing done={done} total={parentChildIssues.length} size={11} />
+                    <ProgressRing done={done} total={parentChildIssues.length} size={11} animated={parentChildCountKnown} />
                     <span className="tabular-nums text-micro font-medium">
                       {done}/{parentChildIssues.length}
                     </span>
@@ -5103,171 +5182,201 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
 
           <StatusSummary summary={statusSummaryOf(issue.metadata)} />
 
-          <div
-            id={`find-description-${id}`}
-            {...(guest ? {} : descDropZoneProps)}
-            {...descriptionAnnotations.captureProps}
-            ref={descriptionAnnotations.cardRef}
-            className="relative mt-5 rounded-lg"
-            onFocusCapture={(event) => {
-              // Only focus landing IN the editor counts as "editing" for the
-              // collapse-disable guard — not the Show more/less button
-              // itself. Without this, pressing Enter on "Show more" expands
-              // the description, its own button becomes "Show less" on the
-              // next render, `descriptionFocused` flips true from this same
-              // focus event, and `collapseDisabled` immediately disables the
-              // button the user's focus is still on — dropping focus.
-              if (!event.target.closest("[data-description-editor]")) return;
-              if (!descriptionEditingRef.current) {
-                descriptionEditingRef.current = true;
-                setDescriptionFocused(true);
-              }
-              if (!showLiveDesc) setDescSoloHeld(true);
-            }}
-            onBlurCapture={(event) => {
-              if (!event.currentTarget.contains(event.relatedTarget)) {
-                descriptionEditingRef.current = false;
-                setDescriptionFocused(false);
-                setDescSoloHeld(false);
-              }
-            }}
-          >
-            {descriptionAnnotations.popup}
-            <DescriptionDisclosure
-              // Find forces the description open for the duration of the
-              // search (`effectiveDescriptionExpanded`); disabling collapse
-              // while find.open keeps the reader from hiding a match out from
-              // under the search — 01-DESIGN "disclosure toggles that would
-              // hide a match are disabled with a localized explanation".
-              collapseDisabled={find.open || descriptionFocused || descUploading || descPendingAttachments.length > 0}
-              collapseDisabledReason={find.open ? findCollapseDisabledReason : undefined}
-              contentVersion={issue.revision}
-              expanded={effectiveDescriptionExpanded}
-              id={id}
-              labels={{
-                loading: t(($) => $.detail.description_preview_loading),
-                moreLines: (count) => t(($) => $.detail.description_more_lines, { count }),
-                preview: t(($) => $.detail.description_preview),
-                showLess: t(($) => $.detail.description_show_less),
-                showMore: t(($) => $.detail.description_show_more),
-              }}
-              // While find is open the toggle must not write the base
-              // preference (row 58: "no write to any fold preference") — the
-              // button itself is disabled above, but this guards direct
-              // invocation defensively (e.g. a future caller of onExpandedChange).
-              onExpandedChange={(expanded) => {
-                if (find.open) return;
-                setDescriptionExpanded(id, expanded);
-              }}
-            >
-              <div ref={descContentRef} data-comment-content={descriptionSourceId}>
-                {guest ? (
-                  <ReadonlyContent content={issue.description ?? ""} attachments={descEditorAttachments} />
-                ) : (
-                <>
-                {descLive?.ready && (
-                  <div hidden={!showLiveDesc}>
+          {(() => {
+            const descriptionBody = (
+              <div
+                id={`find-description-${id}`}
+                {...(guest ? {} : descDropZoneProps)}
+                {...descriptionAnnotations.captureProps}
+                ref={descriptionAnnotations.cardRef}
+                className={cn("relative rounded-lg", !issue.autopilot_origin && "mt-5")}
+                onFocusCapture={(event) => {
+                  // Only focus landing IN the editor counts as "editing" for the
+                  // collapse-disable guard — not the Show more/less button
+                  // itself. Without this, pressing Enter on "Show more" expands
+                  // the description, its own button becomes "Show less" on the
+                  // next render, `descriptionFocused` flips true from this same
+                  // focus event, and `collapseDisabled` immediately disables the
+                  // button the user's focus is still on — dropping focus.
+                  if (!event.target.closest("[data-description-editor]")) return;
+                  if (!descriptionEditingRef.current) {
+                    descriptionEditingRef.current = true;
+                    setDescriptionFocused(true);
+                  }
+                  if (!showLiveDesc) setDescSoloHeld(true);
+                }}
+                onBlurCapture={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget)) {
+                    descriptionEditingRef.current = false;
+                    setDescriptionFocused(false);
+                    setDescSoloHeld(false);
+                  }
+                }}
+              >
+                {descriptionAnnotations.popup}
+                <DescriptionDisclosure
+                  // Find forces the description open for the duration of the
+                  // search (`effectiveDescriptionExpanded`); disabling collapse
+                  // while find.open keeps the reader from hiding a match out from
+                  // under the search — 01-DESIGN "disclosure toggles that would
+                  // hide a match are disabled with a localized explanation".
+                  collapseDisabled={find.open || descriptionFocused || descUploading || descPendingAttachments.length > 0}
+                  collapseDisabledReason={find.open ? findCollapseDisabledReason : undefined}
+                  contentVersion={issue.revision}
+                  expanded={effectiveDescriptionExpanded}
+                  id={id}
+                  labels={{
+                    loading: t(($) => $.detail.description_preview_loading),
+                    moreLines: (count) => t(($) => $.detail.description_more_lines, { count }),
+                    preview: t(($) => $.detail.description_preview),
+                    showLess: t(($) => $.detail.description_show_less),
+                    showMore: t(($) => $.detail.description_show_more),
+                  }}
+                  // While find is open the toggle must not write the base
+                  // preference (row 58: "no write to any fold preference") — the
+                  // button itself is disabled above, but this guards direct
+                  // invocation defensively (e.g. a future caller of onExpandedChange).
+                  onExpandedChange={(expanded) => {
+                    if (find.open) return;
+                    setDescriptionExpanded(id, expanded);
+                  }}
+                >
+                  <div ref={descContentRef} data-comment-content={descriptionSourceId}>
+                    {guest ? (
+                      <ReadonlyContent
+                        content={issue.description ?? ""}
+                        attachments={descEditorAttachments}
+                        attachmentsLoading={issueAttachmentsLoading}
+                      />
+                    ) : (
+                    <>
+                    {descLive?.ready && (
+                      <div hidden={!showLiveDesc}>
+                        <ContentEditor
+                          ref={showLiveDesc ? descEditorRef : undefined}
+                          key={`${id}:${descLive.generation}`}
+                          collaboration={descLive.collaboration}
+                          onReady={() => setDescLiveReadyFor(descLive.generation)}
+                          placeholder={t(($) => $.detail.desc_placeholder)}
+                          enableSlashCommands
+                          slashCommandMode="blocks"
+                          showBlockHandles={!isPeek}
+                          onUploadFile={handleDescriptionUpload}
+                          onUploadingChange={onDescUploadingChange}
+                          currentIssueId={id}
+                          selectionAction={descriptionSelectionAction}
+                          attachments={descEditorAttachments}
+                          attachmentsLoading={issueAttachmentsLoading}
+                        />
+                      </div>
+                    )}
+                    {!showLiveDesc && (
                     <ContentEditor
-                      ref={showLiveDesc ? descEditorRef : undefined}
-                      key={`${id}:${descLive.generation}`}
-                      collaboration={descLive.collaboration}
-                      onReady={() => setDescLiveReadyFor(descLive.generation)}
+                      ref={descEditorRef}
+                      key={id}
+                      value={issue.description ?? ""}
+                      persistedMediaMarkdown={issue.description ?? ""}
                       placeholder={t(($) => $.detail.desc_placeholder)}
                       enableSlashCommands
                       slashCommandMode="blocks"
                       showBlockHandles={!isPeek}
+                      onUpdate={(md, baseMarkdown) => {
+                        // Bind any pending uploads still referenced in the markdown
+                        // so they appear in `issueAttachments` after refresh and the
+                        // editor's text/code preview keeps working past reload.
+                        //
+                        // Match with `contentReferencesAttachment`, NOT `md.includes(a.url)`:
+                        // the editor persists the durable `markdownLink`
+                        // (`/api/attachments/<id>/download` / `markdown_url`) into the
+                        // body, never the raw storage `a.url`. A bare `md.includes(a.url)`
+                        // therefore never matches, so the upload is never linked via
+                        // `attachment_ids`. After reload it's absent from
+                        // `issueAttachments`, the renderer can't resolve it to a
+                        // freshly-signed `download_url`, and the persisted auth-gated
+                        // download endpoint fails to load as a native <img> on clients
+                        // whose origin isn't the API host (Desktop/Electron, mobile
+                        // webview) — while still working on web via the cookie/proxy.
+                        // This mirrors the comment/reply/chat composers, which already
+                        // bind via `contentReferencesAttachment` (MUL-3130 / MUL-3192).
+                        const ids = descPendingAttachmentsRef.current
+                          .filter((a) => contentReferencesAttachment(md, a))
+                          .map((a) => a.id);
+                        queueDescriptionSave({
+                          markdown: md,
+                          baseMarkdown,
+                          attachmentIds: ids,
+                        });
+                      }}
                       onUploadFile={handleDescriptionUpload}
                       onUploadingChange={onDescUploadingChange}
+                      debounceMs={1500}
+                      // Closing the issue modal must save what the user last saw —
+                      // without the flush, a paste followed by a quick close loses
+                      // the image markdown and its attachment_ids bind (MUL-3254).
+                      flushPendingOnUnmount
                       currentIssueId={id}
                       selectionAction={descriptionSelectionAction}
                       attachments={descEditorAttachments}
+                      attachmentsLoading={issueAttachmentsLoading}
                     />
+                    )}
+                    </>
+                    )}
                   </div>
-                )}
-                {!showLiveDesc && (
-                <ContentEditor
-                  ref={descEditorRef}
-                  key={id}
-                  value={issue.description ?? ""}
-                  persistedMediaMarkdown={issue.description ?? ""}
-                  placeholder={t(($) => $.detail.desc_placeholder)}
-                  enableSlashCommands
-                  slashCommandMode="blocks"
-                  showBlockHandles={!isPeek}
-                  onUpdate={(md, baseMarkdown) => {
-                    // Bind any pending uploads still referenced in the markdown
-                    // so they appear in `issueAttachments` after refresh and the
-                    // editor's text/code preview keeps working past reload.
-                    //
-                    // Match with `contentReferencesAttachment`, NOT `md.includes(a.url)`:
-                    // the editor persists the durable `markdownLink`
-                    // (`/api/attachments/<id>/download` / `markdown_url`) into the
-                    // body, never the raw storage `a.url`. A bare `md.includes(a.url)`
-                    // therefore never matches, so the upload is never linked via
-                    // `attachment_ids`. After reload it's absent from
-                    // `issueAttachments`, the renderer can't resolve it to a
-                    // freshly-signed `download_url`, and the persisted auth-gated
-                    // download endpoint fails to load as a native <img> on clients
-                    // whose origin isn't the API host (Desktop/Electron, mobile
-                    // webview) — while still working on web via the cookie/proxy.
-                    // This mirrors the comment/reply/chat composers, which already
-                    // bind via `contentReferencesAttachment` (MUL-3130 / MUL-3192).
-                    const ids = descPendingAttachmentsRef.current
-                      .filter((a) => contentReferencesAttachment(md, a))
-                      .map((a) => a.id);
-                    queueDescriptionSave({
-                      markdown: md,
-                      baseMarkdown,
-                      attachmentIds: ids,
-                    });
-                  }}
-                  onUploadFile={handleDescriptionUpload}
-                  onUploadingChange={onDescUploadingChange}
-                  debounceMs={1500}
-                  // Closing the issue modal must save what the user last saw —
-                  // without the flush, a paste followed by a quick close loses
-                  // the image markdown and its attachment_ids bind (MUL-3254).
-                  flushPendingOnUnmount
-                  currentIssueId={id}
-                  selectionAction={descriptionSelectionAction}
-                  attachments={descEditorAttachments}
+                </DescriptionDisclosure>
+
+                <AttachmentList
+                  attachments={chainedAttachments}
+                  content={issue?.description ?? ""}
+                  className="mt-3"
                 />
+                {descStorageRefusal && (
+                  <StorageLimitNotice
+                    refusal={descStorageRefusal}
+                    onDismiss={dismissDescStorageRefusal}
+                    className="mt-2"
+                  />
                 )}
-                </>
-                )}
+
+                <div className="flex items-center gap-1 mt-3">
+                  <ReactionBar
+                    reactions={issueReactions}
+                    currentUserId={user?.id}
+                    onToggle={handleToggleIssueReaction}
+                    getActorName={getActorName}
+                  />
+                  {!guest && (
+                    <FileUploadButton
+                      size="sm"
+                      multiple
+                      onSelect={uploadIntoExpandedDescription}
+                    />
+                  )}
+                </div>
+                {descDragOver && <FileDropOverlay />}
               </div>
-            </DescriptionDisclosure>
+            );
 
-            <AttachmentList
-              attachments={chainedAttachments}
-              content={issue?.description ?? ""}
-              className="mt-3"
-            />
-            {descStorageRefusal && (
-              <StorageLimitNotice
-                refusal={descStorageRefusal}
-                onDismiss={dismissDescStorageRefusal}
-                className="mt-2"
-              />
-            )}
-
-            <div className="flex items-center gap-1 mt-3">
-              <ReactionBar
-                reactions={issueReactions}
-                currentUserId={user?.id}
-                onToggle={handleToggleIssueReaction}
-                getActorName={getActorName}
-              />
-              {!guest && (
-                <FileUploadButton
-                  size="sm"
-                  multiple
-                  onSelect={uploadIntoExpandedDescription}
-                />
-              )}
-            </div>
-            {descDragOver && <FileDropOverlay />}
-          </div>
+            // Fork C01 DescriptionDisclosure (bounded preview) nests inside
+            // upstream's autopilot collapse (MUL-10850): the outer block hides
+            // the whole instruction body; the inner disclosure still bounds a
+            // long description once the block is expanded.
+            return issue.autopilot_origin ? (
+              <AutopilotDescriptionBlock
+                origin={issue.autopilot_origin}
+                description={issue.description}
+                expanded={autopilotDescExpanded}
+                instantReveal={autopilotDescInstantReveal}
+                onExpandedChange={handleAutopilotDescExpandedChange}
+                collapseRevealId={descriptionSourceId}
+                showAutopilotLink={!guest}
+              >
+                {descriptionBody}
+              </AutopilotDescriptionBlock>
+            ) : (
+              descriptionBody
+            );
+          })()}
 
           {/* Sub-issues — Linear-style */}
           {childIssues.length === 0 && !guest && (
@@ -5306,7 +5415,7 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
                     <span>{t(($) => $.detail.sub_issues_label)}</span>
                   </button>
                   <div className="inline-flex items-center gap-1.5 rounded-full bg-muted/60 px-2 py-0.5">
-                    <ProgressRing done={doneCount} total={childIssues.length} size={11} />
+                    <ProgressRing done={doneCount} total={childIssues.length} size={11} animated={childCountKnown} />
                     <span className="text-micro text-muted-foreground tabular-nums font-medium">
                       {doneCount}/{childIssues.length}
                     </span>
@@ -5417,7 +5526,7 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
                       [
                         { value: "all" as const, label: t(($) => $.timeline.filter_all), count: null },
                         { value: "comments" as const, label: t(($) => $.timeline.filter_comments), count: discussionCount },
-                        { value: "activity" as const, label: t(($) => $.timeline.filter_activity), count: processEventCount },
+                        { value: "activity" as const, label: t(($) => $.timeline.filter_activity), count: activityTabCount },
                       ] as const
                     ).map((tab) => {
                       const active = effectiveTimelineFilter === tab.value;
@@ -5437,7 +5546,9 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
                         >
                           <span>{tab.label}</span>
                           {tab.count !== null && (
-                            <span className="text-micro tabular-nums text-muted-foreground">{tab.count}</span>
+                            <span className="text-micro tabular-nums text-muted-foreground">
+                              {tab.count}
+                            </span>
                           )}
                         </button>
                       );
