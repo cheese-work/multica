@@ -119,10 +119,18 @@ func wipAfterClaim(ctx context.Context, q *db.Queries, adm wipAdmission, agent d
 		return nil
 	}
 	issue, err := q.GetIssue(ctx, claimed.IssueID)
-	if err != nil || issue.Status != "todo" {
+	if err != nil {
 		return err
 	}
-	// A todo run claimed at the limit is audited when it is urgent or unblocks
+	// Only entry runs are gated; a continuation of started work is not a bypass.
+	gated, err := q.WIPGatedIssue(ctx, db.WIPGatedIssueParams{IssueID: claimed.IssueID, ExceptTaskID: claimed.ID})
+	if err != nil {
+		return fmt.Errorf("check wip gate: %w", err)
+	}
+	if !gated {
+		return nil
+	}
+	// An entry run claimed at the limit is audited when it is urgent or unblocks
 	// open work; the claim SQL admits only those two.
 	reason := "urgent"
 	if claimed.Priority < urgentTaskPriority {

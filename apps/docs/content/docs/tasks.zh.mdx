@@ -217,7 +217,11 @@ Trae CLI 确认发生 `llm response empty stream` 断流时，只有 daemon 能�
 
 ## 工作区 WIP 上限
 
-在工作区的 `settings.wip_cap` 中限制占用执行名额的 Issue 数量:`{"limit": 8, "exclude_coordinators": true, "urgent_bypass": true}`。`limit` 为 0(默认)表示关闭。达到上限时,`todo` Issue 的运行不会被领取,而是带着 `wip_hold` 原因(`limit`、`in_flight`、`since`)留在队列中。当某个 Issue 离开 `in_progress` 时,被挂起的运行按优先级、再按先后顺序释放。开启 `exclude_coordinators` 时,被动的协调者(有未完成子 Issue 且没有活动运行的 Issue)不计入。开启 `urgent_bypass` 时,`urgent` 运行可超出上限被接纳,并记录为 `wip_cap_bypass` 活动。其他入口(`blocked`、`need_decision`、`agent_review`)暂未限制。设置表单和看板指示器不在本次发布中。 阻塞未完成工作的 Issue 的 `todo` 运行也会始终越过上限被允许，并以原因 `unblocks_open_work` 记录为 `wip_cap_bypass`。
+在工作区的 `settings.wip_cap` 中限制占用执行名额的 Issue 数量:`{"limit": 8, "exclude_coordinators": true, "urgent_bypass": true}`。`limit` 为 0(默认)表示关闭。达到上限时,`todo` Issue 的运行不会被领取,而是带着 `wip_hold` 原因(`limit`、`in_flight`、`since`)留在队列中。当某个 Issue 离开 `in_progress` 时,被挂起的运行按优先级、再按先后顺序释放。开启 `exclude_coordinators` 时,被动的协调者(有未完成子 Issue 且没有活动运行的 Issue)不计入。开启 `urgent_bypass` 时,`urgent` 运行可超出上限被接纳,并记录为 `wip_cap_bypass` 活动。上限覆盖所有入口:`todo`、`blocked`、`need_decision`、`agent_review` Issue 的运行,以及直接写入 `in_progress` 的 Issue 的首次运行。`in_progress` Issue 之后的运行是在延续已占用名额的工作,不会被挂起。设置表单和看板指示器不在本次发布中。 阻塞未完成工作的 Issue 的 `todo` 运行也会始终越过上限被允许，并以原因 `unblocks_open_work` 记录为 `wip_cap_bypass`。
+
+### 先完成优先的领取顺序
+
+在工作区的 `settings.finish_first` 中设置后,运行时会先完成已开始的工作再开始新工作:`{"enabled": true, "cache_ttl_minutes": 55, "max_wait_minutes": 120}`。默认关闭。开启后,运行时按以下顺序领取:urgent 运行、人工聊天以及等待超过 `max_wait_minutes` 的运行;然后是热续接(同一智能体在 `cache_ttl_minutes` 内结束了该 Issue 上带会话的运行,提供方提示缓存仍然有效);然后是已开始 Issue 的运行;最后是新工作。同一层级内沿用原有的优先级、老化和先进先出顺序。
 
 ## 接下来
 

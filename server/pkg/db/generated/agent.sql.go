@@ -3633,9 +3633,10 @@ WHERE id = (
           OR atq.created_at >= now() - make_interval(secs => (atq.context->>'claim_deadline_seconds')::double precision)
       )
       AND NOT (COALESCE(atq.context, '{}'::jsonb) ? 'provider_hold')
-      -- CHE-12093: at the workspace WIP cap a run of a todo issue is not
-      -- claimable. Urgent runs and runs that unblock open work pass (the
-      -- latter audited). Every other entry path is untouched.
+      -- CHE-12093 / CHE-12167: at the workspace WIP cap an entry run (todo,
+      -- blocked, need_decision, agent_review, or the first run of an
+      -- in_progress issue) is not claimable. Urgent runs and runs that unblock
+      -- open work pass (both audited). Continuations are never held.
       AND (NOT $4::boolean
           OR atq.issue_id IS NULL
           OR ($5::boolean AND atq.priority >= 4)
@@ -3646,7 +3647,7 @@ WHERE id = (
                 AND NOT EXISTS (SELECT 1 FROM issue_status s
                     WHERE s.workspace_id = ui.workspace_id AND s.key = ui.status
                       AND s.category IN ('done', 'closed')))
-          OR NOT EXISTS (SELECT 1 FROM issue wti WHERE wti.id = atq.issue_id AND wti.status = 'todo'))
+          OR NOT wip_gated_issue(atq.issue_id, atq.id))
       -- 0 for a normal claim; 4 (urgent) when the agent is at its cap and only
       -- the reserved urgent slot is left (CHE-5118).
       AND atq.priority >= $6::int
@@ -3757,18 +3758,22 @@ WHERE id = (
       -- as the row's own so the bound row compares equal to itself.
       AND (
           $9::int IS NULL
-          OR GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($10::double precision, 0))::int, 0), 3)) > GREATEST($9::int, LEAST($9::int + COALESCE(floor(extract(epoch FROM now() - $11::timestamptz) / NULLIF($10::double precision, 0))::int, 0), 3))
-          OR (GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($10::double precision, 0))::int, 0), 3)) = GREATEST($9::int, LEAST($9::int + COALESCE(floor(extract(epoch FROM now() - $11::timestamptz) / NULLIF($10::double precision, 0))::int, 0), 3)) AND (
-              LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($10::double precision, 0))::int, 0), 2) >
-              LEAST((CASE $12::text WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - $11::timestamptz) / NULLIF($10::double precision, 0))::int, 0), 2)
-              OR (LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($10::double precision, 0))::int, 0), 2) =
-                  LEAST((CASE $12::text WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - $11::timestamptz) / NULLIF($10::double precision, 0))::int, 0), 2)
-                  AND (atq.created_at < $11::timestamptz
-                       OR (atq.created_at = $11::timestamptz AND atq.id <= $13::uuid)))
+          OR claim_finish_first_tier(atq.id) > claim_finish_first_tier($10::uuid)
+          OR (claim_finish_first_tier(atq.id) = claim_finish_first_tier($10::uuid) AND (
+          GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($11::double precision, 0))::int, 0), 3)) > GREATEST($9::int, LEAST($9::int + COALESCE(floor(extract(epoch FROM now() - $12::timestamptz) / NULLIF($11::double precision, 0))::int, 0), 3))
+          OR (GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($11::double precision, 0))::int, 0), 3)) = GREATEST($9::int, LEAST($9::int + COALESCE(floor(extract(epoch FROM now() - $12::timestamptz) / NULLIF($11::double precision, 0))::int, 0), 3)) AND (
+              LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($11::double precision, 0))::int, 0), 2) >
+              LEAST((CASE $13::text WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - $12::timestamptz) / NULLIF($11::double precision, 0))::int, 0), 2)
+              OR (LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($11::double precision, 0))::int, 0), 2) =
+                  LEAST((CASE $13::text WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - $12::timestamptz) / NULLIF($11::double precision, 0))::int, 0), 2)
+                  AND (atq.created_at < $12::timestamptz
+                       OR (atq.created_at = $12::timestamptz AND atq.id <= $10::uuid)))
+          ))
           ))
       )
-    ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($10::double precision, 0))::int, 0), 3)) DESC,
-        LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($10::double precision, 0))::int, 0), 2) DESC,
+    ORDER BY claim_finish_first_tier(atq.id) DESC,
+        GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($11::double precision, 0))::int, 0), 3)) DESC,
+        LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($11::double precision, 0))::int, 0), 2) DESC,
         atq.created_at ASC, atq.id ASC
     LIMIT 1
     FOR UPDATE SKIP LOCKED
@@ -3786,10 +3791,10 @@ type ClaimAgentTaskParams struct {
 	ChatOnly         bool               `json:"chat_only"`
 	ProtectedOnly    bool               `json:"protected_only"`
 	UptoPriority     pgtype.Int4        `json:"upto_priority"`
+	UptoID           pgtype.UUID        `json:"upto_id"`
 	AgingStepSecs    float64            `json:"aging_step_secs"`
 	UptoCreatedAt    pgtype.Timestamptz `json:"upto_created_at"`
 	UptoWorkflowStep pgtype.Text        `json:"upto_workflow_step"`
-	UptoID           pgtype.UUID        `json:"upto_id"`
 }
 
 // Claims the next queued task for an agent on one healthy runtime, enforcing
@@ -3804,6 +3809,9 @@ type ClaimAgentTaskParams struct {
 // "any other quick-create-shaped task" (all four FKs NULL) for the same agent —
 // otherwise a user mashing the create button could fire concurrent quick-creates
 // whose completion lookup would race over "most recent issue by this agent".
+// CHE-12167: finish-first tier leads the order (0 for every run unless the
+// workspace enables settings.finish_first), so warm and started work is claimed
+// before fresh work. The bound comparison above uses the same tier first.
 // CHE-9926 priority aging stays capped at 3, below explicit urgent priority 4.
 // Workflow rank ages at the same rate and caps at close rank 2, so lower-ranked
 // work eventually joins the same FIFO group. Keep all three orderings and the
@@ -3819,10 +3827,10 @@ func (q *Queries) ClaimAgentTask(ctx context.Context, arg ClaimAgentTaskParams) 
 		arg.ChatOnly,
 		arg.ProtectedOnly,
 		arg.UptoPriority,
+		arg.UptoID,
 		arg.AgingStepSecs,
 		arg.UptoCreatedAt,
 		arg.UptoWorkflowStep,
-		arg.UptoID,
 	)
 	var i AgentTaskQueue
 	err := row.Scan(
@@ -10759,7 +10767,8 @@ WHERE atq.runtime_id = $1
             OR r.visibility = 'private'
         )
   )
-ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($2::double precision, 0))::int, 0), 3)) DESC,
+ORDER BY claim_finish_first_tier(atq.id) DESC,
+    GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($2::double precision, 0))::int, 0), 3)) DESC,
     LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($2::double precision, 0))::int, 0), 2) DESC,
     atq.created_at ASC, atq.id ASC
 `
@@ -10930,7 +10939,8 @@ WHERE atq.runtime_id = ANY($1::uuid[])
             OR r.visibility = 'private'
         )
   )
-ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($2::double precision, 0))::int, 0), 3)) DESC,
+ORDER BY claim_finish_first_tier(atq.id) DESC,
+    GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($2::double precision, 0))::int, 0), 3)) DESC,
     LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($2::double precision, 0))::int, 0), 2) DESC,
     atq.created_at ASC, atq.id ASC
 `

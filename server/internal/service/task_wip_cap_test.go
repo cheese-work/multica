@@ -111,19 +111,6 @@ func TestWIPCapHoldsTodoPathAtCap(t *testing.T) {
 	}
 }
 
-func TestWIPCapLeavesOtherEntryPathsAlone(t *testing.T) {
-	// Slice 1 gates only the todo path; continuation of started work and the
-	// other entry statuses are CHE-12167.
-	for _, status := range []string{"in_progress", "agent_review", "blocked", "need_decision"} {
-		f := newWIPFixture(t, wipCap1)
-		f.issue(t, "busy", "in_progress")
-		queued := f.task(t, f.issue(t, "work", status), "queued", 2)
-		if got := f.claim(t); got != queued {
-			t.Fatalf("status %s: claimed %q at the cap, want %s", status, got, queued)
-		}
-	}
-}
-
 func TestWIPCapCountsAdmittedTodoRuns(t *testing.T) {
 	// A claimed todo run has not moved its issue to in_progress yet, but it
 	// already holds a slot; otherwise two claims in a row would both pass.
