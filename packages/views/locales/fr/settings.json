@@ -1433,7 +1433,7 @@
     "repo_ids_summary": "{{bound}} liés · {{unbound}} non liés",
     "repo_ids_hint": "Les dépôts non liés ne sont couverts par aucune installation connectée de la GitHub App ; les agents ne peuvent pas les extraire.",
     "repo_ids_sync": "Synchroniser les dépôts",
-    "repo_ids_syncing": "Synchronisation…",
+    "repo_ids_syncing": "Synchronisation...",
     "repo_ids_done": "ID de dépôt synchronisés",
     "repo_ids_failed": "Échec de la synchronisation des dépôts",
     "repo_ids_partial": "Certaines installations n’ont pas pu être listées ; les liaisons existantes ont été conservées.",

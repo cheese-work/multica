@@ -1390,7 +1390,7 @@
     "repo_ids_summary": "已綁定 {{bound}} · 未綁定 {{unbound}}",
     "repo_ids_hint": "未綁定的倉庫不在已連接的 GitHub App 安裝範圍內，智慧體無法檢出它們。",
     "repo_ids_sync": "同步倉庫",
-    "repo_ids_syncing": "正在同步…",
+    "repo_ids_syncing": "正在同步...",
     "repo_ids_done": "倉庫 ID 已同步",
     "repo_ids_failed": "同步倉庫失敗",
     "repo_ids_partial": "部分安裝無法列出；已保留現有綁定。",

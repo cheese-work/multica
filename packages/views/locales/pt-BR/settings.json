@@ -1433,7 +1433,7 @@
     "repo_ids_summary": "{{bound}} vinculados · {{unbound}} não vinculados",
     "repo_ids_hint": "Repositórios não vinculados não são cobertos por uma instalação conectada do GitHub App, então os agentes não conseguem fazer checkout deles.",
     "repo_ids_sync": "Sincronizar repositórios",
-    "repo_ids_syncing": "Sincronizando…",
+    "repo_ids_syncing": "Sincronizando...",
     "repo_ids_done": "IDs de repositório sincronizados",
     "repo_ids_failed": "Falha ao sincronizar os repositórios",
     "repo_ids_partial": "Algumas instalações não puderam ser listadas; os vínculos existentes foram mantidos.",

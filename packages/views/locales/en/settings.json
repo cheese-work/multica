@@ -1433,7 +1433,7 @@
     "repo_ids_summary": "{{bound}} bound · {{unbound}} unbound",
     "repo_ids_hint": "Unbound repositories are not covered by a connected GitHub App installation, so agents cannot check them out.",
     "repo_ids_sync": "Sync repositories",
-    "repo_ids_syncing": "Syncing…",
+    "repo_ids_syncing": "Syncing...",
     "repo_ids_done": "Repository IDs synced",
     "repo_ids_failed": "Failed to sync repositories",
     "repo_ids_partial": "Some installations could not be listed; existing bindings were kept.",

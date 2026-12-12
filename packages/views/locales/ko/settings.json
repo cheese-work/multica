@@ -1421,7 +1421,7 @@
     "repo_ids_summary": "연결됨 {{bound}} · 연결 안 됨 {{unbound}}",
     "repo_ids_hint": "연결되지 않은 저장소는 연결된 GitHub App 설치에 포함되지 않아 에이전트가 체크아웃할 수 없습니다.",
     "repo_ids_sync": "저장소 동기화",
-    "repo_ids_syncing": "동기화 중…",
+    "repo_ids_syncing": "동기화 중...",
     "repo_ids_done": "저장소 ID를 동기화했습니다",
     "repo_ids_failed": "저장소 동기화에 실패했습니다",
     "repo_ids_partial": "일부 설치를 불러오지 못했습니다. 기존 연결은 유지되었습니다.",

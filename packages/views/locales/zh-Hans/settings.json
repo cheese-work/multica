@@ -1421,7 +1421,7 @@
     "repo_ids_summary": "已绑定 {{bound}} · 未绑定 {{unbound}}",
     "repo_ids_hint": "未绑定的仓库不在已连接的 GitHub App 安装范围内，智能体无法检出它们。",
     "repo_ids_sync": "同步仓库",
-    "repo_ids_syncing": "正在同步…",
+    "repo_ids_syncing": "正在同步...",
     "repo_ids_done": "仓库 ID 已同步",
     "repo_ids_failed": "同步仓库失败",
     "repo_ids_partial": "部分安装无法列出；已保留现有绑定。",

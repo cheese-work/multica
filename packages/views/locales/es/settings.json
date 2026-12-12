@@ -1311,7 +1311,7 @@
     "repo_ids_summary": "{{bound}} vinculados · {{unbound}} sin vincular",
     "repo_ids_hint": "Los repositorios sin vincular no están cubiertos por una instalación conectada de la GitHub App, por lo que los agentes no pueden clonarlos.",
     "repo_ids_sync": "Sincronizar repositorios",
-    "repo_ids_syncing": "Sincronizando…",
+    "repo_ids_syncing": "Sincronizando...",
     "repo_ids_done": "IDs de repositorio sincronizados",
     "repo_ids_failed": "No se pudieron sincronizar los repositorios",
     "repo_ids_partial": "No se pudieron listar algunas instalaciones; se conservaron los vínculos existentes.",

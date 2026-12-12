@@ -1421,7 +1421,7 @@
     "repo_ids_summary": "紐付け済み {{bound}} · 未紐付け {{unbound}}",
     "repo_ids_hint": "未紐付けのリポジトリは接続済みの GitHub App インストールの対象外のため、エージェントはチェックアウトできません。",
     "repo_ids_sync": "リポジトリを同期",
-    "repo_ids_syncing": "同期中…",
+    "repo_ids_syncing": "同期中...",
     "repo_ids_done": "リポジトリ ID を同期しました",
     "repo_ids_failed": "リポジトリの同期に失敗しました",
     "repo_ids_partial": "一部のインストールを取得できませんでした。既存の紐付けは保持されています。",
