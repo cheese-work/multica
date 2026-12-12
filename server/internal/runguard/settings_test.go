@@ -46,6 +46,11 @@ func TestEffectivePathUsesLegacyOnlyWhenSiblingIsAbsent(t *testing.T) {
 	if err != nil || got != Off {
 		t.Fatalf("stop-loss legacy mode = %q, %v", got, err)
 	}
+	off := []byte(`{"run_guard":{"mode":"off"},"run_guards":{"runaway":"block"}}`)
+	got, err = EffectivePath(off, "runaway", []string{"run_guard", "mode"}, Block)
+	if err != nil || got != Off {
+		t.Fatalf("explicit off must beat grouped block, got %q, %v", got, err)
+	}
 	grouped := []byte(`{"run_guard":{"mode":"warn"},"run_guards":{"runaway":"block"}}`)
 	got, err = EffectivePath(grouped, "runaway", []string{"run_guard", "mode"}, Off)
 	if err != nil || got != Block {

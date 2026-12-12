@@ -126,6 +126,31 @@ type WorkspaceResponse struct {
 	SchedulingPausedAt *string `json:"scheduling_paused_at"`
 	SchedulingPausedBy *string `json:"scheduling_paused_by"`
 	PinnedAt           *string `json:"pinned_at,omitempty"`
+	// EffectiveRunGuards is what the server enforces after every precedence
+	// rule, so a reader never has to infer it from settings (CHE-12636).
+	EffectiveRunGuards EffectiveRunGuards `json:"effective_run_guards"`
+}
+
+// EffectiveRunGuards is the resolved mode and numeric thresholds of the run
+// guards that can refuse a run.
+type EffectiveRunGuards struct {
+	RunBudgetMode      string `json:"run_budget_mode"`
+	WeeklyRunGuardMode string `json:"weekly_run_guard_mode"`
+	WeeklyMaxRuns      int    `json:"weekly_max_runs"`
+	StopLossMode       string `json:"stop_loss_mode"`
+	StopLossRuns       int    `json:"stop_loss_runs"`
+	StopLossTokens     int    `json:"stop_loss_tokens"`
+}
+
+func effectiveRunGuards(settings []byte) EffectiveRunGuards {
+	return EffectiveRunGuards{
+		RunBudgetMode:      service.RunBudgetModeFromSettings(settings),
+		WeeklyRunGuardMode: service.WeeklyRunGuardModeFromSettings(settings),
+		WeeklyMaxRuns:      service.WeeklyRunGuardMaxRuns(),
+		StopLossMode:       service.StopLossModeFromSettings(settings),
+		StopLossRuns:       service.StopLossRuns,
+		StopLossTokens:     service.StopLossTokens,
+	}
 }
 
 func (h *Handler) workspaceToResponse(w db.Workspace) WorkspaceResponse {
@@ -158,6 +183,7 @@ func (h *Handler) workspaceToResponse(w db.Workspace) WorkspaceResponse {
 
 		SchedulingPausedAt: timestampToPtr(w.SchedulingPausedAt),
 		SchedulingPausedBy: uuidToPtr(w.SchedulingPausedBy),
+		EffectiveRunGuards: effectiveRunGuards(w.Settings),
 	}
 }
 

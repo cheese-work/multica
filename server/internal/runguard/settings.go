@@ -154,9 +154,23 @@ func EffectivePath(settings []byte, groupKey string, legacyPath []string, fallba
 		return "", fmt.Errorf("unknown run_guards key %q", groupKey)
 	}
 	if present {
+		// CHE-12636: the umbrella must never switch on a sub-guard the operator
+		// explicitly turned off. A legacy "off" is sticky; any other legacy
+		// value (or none) still yields to the umbrella.
+		if grouped != Off && explicitLegacyOff(settings, legacyPath) {
+			return Off, nil
+		}
 		return grouped, nil
 	}
 	return LegacyPath(settings, legacyPath, fallback)
+}
+
+// explicitLegacyOff reports whether the historical nested key is present and
+// exactly "off". Absent, malformed or any other value is not an explicit off.
+func explicitLegacyOff(settings []byte, path []string) bool {
+	const unset = Mode("")
+	m, err := LegacyPath(settings, path, unset)
+	return err == nil && m == Off
 }
 
 // Effective chooses a sibling mode when present and otherwise the exact

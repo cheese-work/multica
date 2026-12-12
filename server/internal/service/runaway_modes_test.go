@@ -18,15 +18,31 @@ func TestRunawayGroupedModeOverridesLegacyReaders(t *testing.T) {
 			budget:   RunBudgetModeOff,
 		},
 		{
-			name:     "warn overrides every legacy mode",
-			settings: `{"run_guard":{"mode":"off","stop_loss":{"mode":"block"}},"run_budget":{"mode":"off"},"run_guards":{"runaway":"warn"}}`,
-			weekly:   WeeklyRunGuardWarn,
+			name:     "warn overrides legacy warn and block but not explicit off",
+			settings: `{"run_guard":{"mode":"off","stop_loss":{"mode":"block"}},"run_budget":{"mode":"warn"},"run_guards":{"runaway":"warn"}}`,
+			weekly:   WeeklyRunGuardOff,
 			stopLoss: WeeklyRunGuardWarn,
 			budget:   RunBudgetModeWarn,
 		},
 		{
-			name:     "block overrides every legacy mode",
-			settings: `{"run_guard":{"mode":"off","stop_loss":{"mode":"warn"}},"run_budget":{"mode":"warn"},"run_guards":{"runaway":"block"}}`,
+			name:     "block overrides legacy warn but not explicit off",
+			settings: `{"run_guard":{"mode":"warn","stop_loss":{"mode":"off"}},"run_budget":{"mode":"off"},"run_guards":{"runaway":"block"}}`,
+			weekly:   WeeklyRunGuardBlock,
+			stopLoss: WeeklyRunGuardOff,
+			budget:   RunBudgetModeOff,
+		},
+		{
+			// CHE-12636: the live incident. Enabling only the umbrella must not
+			// switch on the weekly budget or the stop-loss the operator turned off.
+			name:     "runaway block keeps explicit off sub-settings off",
+			settings: `{"run_budget":{"mode":"off"},"run_guard":{"mode":"off","stop_loss":{"mode":"off"}},"run_guards":{"runaway":"block"}}`,
+			weekly:   WeeklyRunGuardOff,
+			stopLoss: WeeklyRunGuardOff,
+			budget:   RunBudgetModeOff,
+		},
+		{
+			name:     "runaway block still applies to unset sub-settings",
+			settings: `{"run_guards":{"runaway":"block"}}`,
 			weekly:   WeeklyRunGuardBlock,
 			stopLoss: WeeklyRunGuardBlock,
 			budget:   RunBudgetModeBlock,
