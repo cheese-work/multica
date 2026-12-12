@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -69,9 +68,9 @@ func storedDecisionScopeKey(row db.DecisionRequest) string {
 // later ask replays it instead of opening a duplicate card and a second
 // "Decision needed" banner. The asker does not matter: another agent's ask and
 // a later run of the same agent both replay it, whatever the prose (CHE-12570).
-// The same agent repeating its own unanswered ask word for word is refused
-// inside decisionReaskWindow (requireNoRecentReask, which runs after this
-// lookup, so it is skipped here) and replays the open card after it. Root and
+// The same agent repeating its own unanswered ask word for word replays the
+// open card for as long as it stays open; if it rewords the ask, the card is
+// replayed only under an explicit scope_key, else a new card opens. Root and
 // child issues alike.
 //
 // recovering is true when the ask answers an ask-guard event (--recovers). The
@@ -95,7 +94,9 @@ func findOpenSameIssueScopeCard(ctx context.Context, queries *db.Queries, issue 
 		}
 		switch card.Status {
 		case "open":
-			if card.AskingAgentID == agentID && rowIdentity(card.AskIdentity, card.Ask) == identity && card.CreatedAt.Time.After(time.Now().Add(-decisionReaskWindow)) {
+			// The same agent rewording its ask on a derived (not explicit) scope
+			// is a different ask, not a repeat of this card.
+			if card.AskingAgentID == agentID && !strings.HasPrefix(scopeKey, "scope:") && rowIdentity(card.AskIdentity, card.Ask) != identity {
 				continue
 			}
 			return card, true, nil

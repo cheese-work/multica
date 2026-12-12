@@ -302,7 +302,7 @@ func TestDecisionReusedIntentCommentIsEnriched(test *testing.T) {
 	}
 }
 
-// A later task repeating the same unanswered ask is refused even when the ask
+// A later task repeating the same unanswered ask replays the open card even when the ask
 // links a comment and carries the caller's own quote after the link.
 func TestDecisionReaskWithLinkedCommentAndCallerQuote(test *testing.T) {
 	fixture := newRequestCoreFixture(test, false)
@@ -312,7 +312,7 @@ func TestDecisionReaskWithLinkedCommentAndCallerQuote(test *testing.T) {
 	testutil.Call(test, testHandler.RequestDecision, fixture.askFor(test, ask, true)).Want(http.StatusCreated)
 	dbfx.Exec(test, `UPDATE agent_task_queue SET status = 'completed' WHERE id = $1`, fixture.taskID)
 	fixture.taskID = dbfx.Task(test, fixture.agentID, testutil.Cols{"issue_id": fixture.issueID, "status": "running", "runtime_id": handlerTestRuntimeID(test)})
-	testutil.Call(test, testHandler.RequestDecision, fixture.askFor(test, ask, true)).Want(http.StatusConflict)
+	testutil.Call(test, testHandler.RequestDecision, fixture.askFor(test, ask, true)).Want(http.StatusOK)
 }
 
 // A later task repeats the same ask. The earlier request keeps one link with an
@@ -327,7 +327,7 @@ func TestDecisionReaskMixedExcerptLinks(test *testing.T) {
 	testutil.Call(test, testHandler.RequestDecision, fixture.askFor(test, ask, true)).Want(http.StatusCreated)
 	dbfx.Exec(test, `UPDATE agent_task_queue SET status = 'completed' WHERE id = $1`, fixture.taskID)
 	fixture.taskID = dbfx.Task(test, fixture.agentID, testutil.Cols{"issue_id": fixture.issueID, "status": "running", "runtime_id": handlerTestRuntimeID(test)})
-	testutil.Call(test, testHandler.RequestDecision, fixture.askFor(test, ask, true)).Want(http.StatusConflict)
+	testutil.Call(test, testHandler.RequestDecision, fixture.askFor(test, ask, true)).Want(http.StatusOK)
 }
 
 // Dropping a caller quote after an empty-comment link makes a different ask.
@@ -354,7 +354,7 @@ func TestDecisionLaneReaskWithCallerSuffix(test *testing.T) {
 	testutil.Call(test, testHandler.RequestDecision, fixture.call(body)).Want(http.StatusCreated)
 	dbfx.Exec(test, `UPDATE agent_task_queue SET status = 'completed' WHERE id = $1`, fixture.taskID)
 	fixture.taskID = dbfx.Task(test, fixture.agentID, testutil.Cols{"issue_id": fixture.issueID, "status": "running", "runtime_id": handlerTestRuntimeID(test)})
-	testutil.Call(test, testHandler.RequestDecision, fixture.call(body)).Want(http.StatusConflict)
+	testutil.Call(test, testHandler.RequestDecision, fixture.call(body)).Want(http.StatusOK)
 }
 
 // The enriched ask can pass the length limit the caller's ask met: refuse and keep nothing.
