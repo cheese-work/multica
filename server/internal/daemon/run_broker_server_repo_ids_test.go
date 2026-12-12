@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/multica-ai/multica/server/internal/daemon/repocache"
+	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
 )
 
 // serverRepoIDsFixture serves the two daemon routes the broker uses: the
@@ -184,5 +185,90 @@ func TestLoadBrokerConfigServerSourceAllowsEmptyRepoIDs(t *testing.T) {
 	cfg, err := LoadBrokerConfig(path)
 	if err != nil || cfg == nil || cfg.TokenSource != "server" {
 		t.Fatalf("LoadBrokerConfig = (%+v, %v), want a server config that relies on server-resolved repo ids", cfg, err)
+	}
+}
+
+// launchWiring runs the per-run broker and read-proxy launch the way runTask
+// does, with a server token source whose repo IDs come from the fixture.
+func launchWiring(t *testing.T, d *Daemon, pinnedRepo, profile string) (*runBroker, *runReadProxy, error) {
+	t.Helper()
+	brokerFakeTools(t)
+	multicaExe = func() (string, error) { return "/bin/true", nil }
+	t.Cleanup(func() { multicaExe = os.Executable })
+	task := Task{ID: "task-1", WorkspaceID: "ws-1", IssueID: "issue-1", Epoch: 1, Profile: profile, PinnedRepo: pinnedRepo}
+	policy := resolvedRunSandboxPolicy{Mode: sandbox.ModeOn, Isolated: true}
+	rb, rp, err := d.launchRunBroker(context.Background(), policy, task, t.TempDir(), map[string]string{}, nil, quietLog())
+	if rb != nil {
+		t.Cleanup(rb.Close)
+	}
+	if rp != nil {
+		t.Cleanup(rp.Close)
+	}
+	return rb, rp, err
+}
+
+func pinWidgets(rb *runBroker, repoURL string) error {
+	return rb.start(brokerCheckout{TaskID: "task-1", RepoURL: repoURL, Branch: "agent/x/task-1",
+		Base: strings.Repeat("a", 40), Objects: os.TempDir(), Bases: []string{"main"}})
+}
+
+// The launch wiring (not only the resolver) must hand the broker the server
+// map: a repo absent from the local config pins, and an elevated run gets its
+// read proxy. Reverting launchRunBroker to the raw local config fails both.
+func TestLaunchRunBrokerPinsAndProxiesRepoFromServerMap(t *testing.T) {
+	f := newServerRepoIDsFixture(t, map[string]int64{"acme/widgets": 777})
+	d, _ := serverRepoIDsDaemon(t, f, map[string]int64{"acme/other": 1})
+
+	rb, rp, err := launchWiring(t, d, "https://github.com/acme/widgets.git", "elevated")
+	if err != nil || rb == nil {
+		t.Fatalf("launchRunBroker = (%v, %v), want a broker for a repo only the server maps", rb, err)
+	}
+	if rp == nil {
+		t.Fatal("an elevated run whose repo only the server maps got no read proxy")
+	}
+	if err := pinWidgets(rb, "https://github.com/acme/widgets.git"); err != nil || !rb.isPinned() {
+		t.Fatalf("pin acme/widgets = %v (pinned=%v), want pinned through the server map", err, rb.isPinned())
+	}
+}
+
+func TestLaunchRunBrokerRefusesRepoInNeitherSource(t *testing.T) {
+	f := newServerRepoIDsFixture(t, map[string]int64{"acme/widgets": 777})
+	d, _ := serverRepoIDsDaemon(t, f, map[string]int64{"acme/other": 1})
+
+	// Elevated: the read proxy refuses an unmapped pinned repo and the launch fails.
+	rb, rp, err := launchWiring(t, d, "https://github.com/acme/unknown.git", "elevated")
+	if err == nil || !strings.Contains(err.Error(), "no GitHub repository ID configured") || rp != nil || rb != nil {
+		t.Fatalf("elevated launch = (%v, %v, %v), want a fail-closed no GitHub repository ID configured error", rb, rp, err)
+	}
+
+	// Not elevated: the broker starts, but pinning the unmapped repo is refused.
+	rb, rp, err = launchWiring(t, d, "https://github.com/acme/unknown.git", "")
+	if err != nil || rb == nil || rp != nil {
+		t.Fatalf("restricted launch = (%v, %v, %v), want a broker and no proxy", rb, rp, err)
+	}
+	if err := pinWidgets(rb, "https://github.com/acme/unknown.git"); err == nil || !strings.Contains(err.Error(), "no GitHub repository ID configured") || rb.isPinned() {
+		t.Fatalf("pin of an unmapped repo = %v (pinned=%v), want fail-closed", err, rb.isPinned())
+	}
+	if got := f.minted(); len(got) != 0 {
+		t.Fatalf("a token was minted for an unmapped repo: %v", got)
+	}
+}
+
+func TestLaunchRunBrokerKeepsLocalOverride(t *testing.T) {
+	f := newServerRepoIDsFixture(t, map[string]int64{"acme/widgets": 777})
+	d, _ := serverRepoIDsDaemon(t, f, map[string]int64{"acme/widgets": 42})
+
+	rb, rp, err := launchWiring(t, d, "https://github.com/acme/widgets.git", "elevated")
+	if err != nil || rb == nil || rp == nil {
+		t.Fatalf("launchRunBroker = (%v, %v, %v), want broker and proxy", rb, rp, err)
+	}
+	if got := rb.cfg.RepoIDs["acme/widgets"]; got != 42 {
+		t.Fatalf("broker repo id for acme/widgets = %d, want the local override 42", got)
+	}
+	if err := pinWidgets(rb, "https://github.com/acme/widgets.git"); err != nil {
+		t.Fatalf("pin with a local override: %v", err)
+	}
+	if d.cfg.Broker.RepoIDs["acme/widgets"] != 42 || len(d.cfg.Broker.RepoIDs) != 1 {
+		t.Fatalf("daemon config changed: %v", d.cfg.Broker.RepoIDs)
 	}
 }
