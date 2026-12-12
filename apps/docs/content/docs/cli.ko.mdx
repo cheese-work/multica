@@ -145,6 +145,14 @@ multica issue comment add MUL-123 --content-file note.md --steer <task-id>
 multica issue comment add MUL-123 --content-file note.md --steer-active
 ```
 
+실행 중인 에이전트에게 취소하지 않고 정상적으로 멈추도록 요청합니다(체크포인트를 남기고 중간 결과를 저장한 뒤 중지). 같은 실행에 두 번 알리지 않습니다. 에이전트 자신의 실행 토큰으로는 사용할 수 없고, `--all`은 워크스페이스 소유자 또는 관리자만 쓸 수 있습니다. Web GUI에서도 에이전트 행 메뉴와 이슈 목록의 일괄 작업 바에서 같은 동작을 제공합니다:
+
+```bash
+multica issue drain MUL-123 MUL-124
+multica agent drain <agent>
+multica agent drain --all
+```
+
 에이전트 작업에서 멤버를 멘션(`[@이름](mention://member/<id>)`)하는 댓글은 결정 요청, `--decision-intent`·`--decision-record`·`--decision-veto` 댓글, 또는 `--notify-only` 댓글일 때만 허용됩니다. 답이 필요 없는 알림에는 `--notify-only`를 사용합니다. 대기를 시작하지 않으며 결정 요청으로도 계산되지 않습니다. 결정 관련 플래그와 함께 쓸 수 없습니다. 검사는 문구가 아니라 멘션 링크를 읽으며, 코드 안의 링크도 포함됩니다. 워크스페이스 설정 `ask_guard_mode`(`off`, `warn`, `block`)가 거부될 댓글을 기록만 할지 422를 반환할지 정합니다. 채팅 작업과 작업이 없는 호출은 기록만 합니다. 멤버 멘션을 추가하는 수정에도 같은 규칙이 적용됩니다.
 
 ```bash

@@ -6447,3 +6447,17 @@ export const WorkspaceListItemSchema = z.lazy(() => z.object({
 export const WorkspacePinnedSchema = z.lazy(() => z.object({
   pinned_at: z.iso.datetime({ offset: true }).nullable().catch(null),
 }));
+
+/** Result of a scoped graceful stop (POST /api/tasks/graceful-stop). */
+export const DrainTasksResultSchema = z.object({
+  steered: z.number().catch(0),
+  task_ids: z.array(z.string()).catch([]),
+});
+
+export type DrainTasksResult = z.infer<typeof DrainTasksResultSchema>;
+
+/** Exactly one scope per request: an agent, some issues, or the workspace. */
+export type DrainTasksScope =
+  | { agent_id: string }
+  | { issue_ids: string[] }
+  | { all: true };

@@ -1233,6 +1233,9 @@ WITH targets AS MATERIALIZED (
       AND ($2::uuid IS NULL
            OR (COALESCE(r.owner_id, r.workspace_id) = $2::uuid AND r.daemon_id = $3::text))
       AND ($4::uuid IS NULL OR i.project_id = $4::uuid)
+      AND ($5::uuid IS NULL OR r.workspace_id = $5::uuid)
+      AND ($6::uuid IS NULL OR t.agent_id = $6::uuid)
+      AND ($7::uuid[] IS NULL OR t.issue_id = ANY($7::uuid[]))
       AND NOT EXISTS (
           SELECT 1 FROM task_supplement s
           WHERE s.task_id = t.id AND s.client_request_id = md5(t.id::text || ':' || $1::text)::uuid)
@@ -1242,7 +1245,7 @@ WITH targets AS MATERIALIZED (
     -- (task, comment) rows never cross-join into a unique-key violation.
     INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content, type, parent_id)
     SELECT DISTINCT ON (x.issue_id) x.issue_id, x.workspace_id, 'system', '00000000-0000-0000-0000-000000000000'::uuid,
-           $5::text, 'comment', x.trigger_comment_id
+           $8::text, 'comment', x.trigger_comment_id
     FROM targets x
     ORDER BY x.issue_id, x.task_id
     RETURNING id, issue_id
@@ -1265,11 +1268,14 @@ SELECT x.task_id, x.runtime_id FROM targets x JOIN inserted ON inserted.task_id 
 `
 
 type SteerRunningTasksOnMachineParams struct {
-	Kind           string      `json:"kind"`
-	MachineOwnerID pgtype.UUID `json:"machine_owner_id"`
-	DaemonID       string      `json:"daemon_id"`
-	ProjectID      pgtype.UUID `json:"project_id"`
-	Content        string      `json:"content"`
+	Kind           string        `json:"kind"`
+	MachineOwnerID pgtype.UUID   `json:"machine_owner_id"`
+	DaemonID       string        `json:"daemon_id"`
+	ProjectID      pgtype.UUID   `json:"project_id"`
+	WorkspaceID    pgtype.UUID   `json:"workspace_id"`
+	AgentID        pgtype.UUID   `json:"agent_id"`
+	IssueIds       []pgtype.UUID `json:"issue_ids"`
+	Content        string        `json:"content"`
 }
 
 type SteerRunningTasksOnMachineRow struct {
@@ -1279,6 +1285,8 @@ type SteerRunningTasksOnMachineRow struct {
 
 // CHE-12024: binds one system-authored steering comment to every running,
 // steer-capable issue turn on a machine (or, with project_id, of one project).
+// User-initiated drains (CHE-12569) add workspace_id plus an optional agent_id
+// or issue_ids scope on top of the same one-per-(task, kind) guard.
 // The client_request_id is derived from (task, kind), so a repeat call adds
 // nothing: each turn receives the message at most once per kind.
 func (q *Queries) SteerRunningTasksOnMachine(ctx context.Context, arg SteerRunningTasksOnMachineParams) ([]SteerRunningTasksOnMachineRow, error) {
@@ -1287,6 +1295,9 @@ func (q *Queries) SteerRunningTasksOnMachine(ctx context.Context, arg SteerRunni
 		arg.MachineOwnerID,
 		arg.DaemonID,
 		arg.ProjectID,
+		arg.WorkspaceID,
+		arg.AgentID,
+		arg.IssueIds,
 		arg.Content,
 	)
 	if err != nil {

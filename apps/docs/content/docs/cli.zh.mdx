@@ -145,6 +145,14 @@ multica issue comment add MUL-123 --content-file note.md --steer <task-id>
 multica issue comment add MUL-123 --content-file note.md --steer-active
 ```
 
+请求运行中的智能体优雅停止（保存检查点、保留阶段性成果后停下），而不取消运行。重复调用不会重复通知同一次运行。智能体自己的运行令牌不能使用；`--all` 需要工作区所有者或管理员。Web 界面在智能体行菜单和 issue 列表的批量操作栏提供同样的操作：
+
+```bash
+multica issue drain MUL-123 MUL-124
+multica agent drain <agent>
+multica agent drain --all
+```
+
 智能体任务发出的评论若提及成员（`[@名称](mention://member/<id>)`），只有以下几种会被接受：决策请求、`--decision-intent`、`--decision-record` 或 `--decision-veto` 评论，以及带 `--notify-only` 的评论。无需回复的知会请使用 `--notify-only`。它不会开启等待，也不算决策请求，且不能与决策类参数同时使用。检查依据的是提及链接而非措辞，代码中的链接同样计入。工作区设置 `ask_guard_mode`（`off`、`warn`、`block`）决定被拒绝的评论只记录还是返回 422。聊天任务和没有任务的调用只记录。编辑时新增成员提及同样适用此规则。
 
 ```bash

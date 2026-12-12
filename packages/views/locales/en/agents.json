@@ -84,6 +84,10 @@
   },
   "row_actions": {
     "cancel_all_tasks": "Cancel all runs",
+    "stop_gracefully": "Stop gracefully",
+    "drain_done_toast": "Stop requested: {{count}} run(s) notified",
+    "drain_none_toast": "No runs to notify",
+    "drain_failed_toast": "Failed to request a graceful stop",
     "duplicate": "Duplicate",
     "restore": "Restore",
     "archive": "Archive",

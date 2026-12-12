@@ -81,6 +81,10 @@
   },
   "row_actions": {
     "cancel_all_tasks": "取消全部运行",
+    "stop_gracefully": "优雅停止",
+    "drain_done_toast": "已请求停止：已通知 {{count}} 个运行",
+    "drain_none_toast": "没有需要通知的运行",
+    "drain_failed_toast": "请求优雅停止失败",
     "duplicate": "复制",
     "restore": "恢复",
     "archive": "归档",

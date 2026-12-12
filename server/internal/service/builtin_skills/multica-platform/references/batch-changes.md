@@ -27,3 +27,16 @@ multica issue list --status todo --output json --fields identifier | jq -r '.iss
 - A batch status or assignee change has the same side effects as a single
   one, issue by issue; add `--no-start` to change ownership without starting
   agent runs.
+
+## Graceful stop for running turns
+
+A member asks the running agent turns in a scope to checkpoint and stop,
+without cancelling them. A repeat call never notifies a turn twice.
+
+```bash
+multica issue drain <issue>...   # the turns running on those issues
+multica agent drain <agent>      # every running turn of one agent
+multica agent drain --all        # every agent in the workspace (owner or admin)
+```
+
+Agent run tokens are refused: this is a human control.

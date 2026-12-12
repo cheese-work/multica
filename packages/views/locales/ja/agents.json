@@ -81,6 +81,10 @@
   },
   "row_actions": {
     "cancel_all_tasks": "すべての実行をキャンセル",
+    "stop_gracefully": "安全に停止",
+    "drain_done_toast": "停止を要求しました：{{count}} 件の実行に通知",
+    "drain_none_toast": "通知する実行はありません",
+    "drain_failed_toast": "安全な停止の要求に失敗しました",
     "duplicate": "複製",
     "restore": "復元",
     "archive": "アーカイブ",

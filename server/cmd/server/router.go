@@ -3190,6 +3190,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 
 			// Tasks (user-facing, with ownership check)
 			r.Post("/api/tasks/{taskId}/cancel", h.CancelTaskByUser)
+			// Scoped graceful stop (CHE-12569): steers running turns to wind
+			// down; cancels nothing. Agent run tokens may not drain.
+			r.With(denyRunToken).Post("/api/tasks/graceful-stop", h.DrainTasks)
 			r.Post("/api/tasks/{taskId}/rerun", h.RerunTaskByUser)
 			r.Post("/api/tasks/{taskId}/reassign", h.ReassignTaskByUser)
 

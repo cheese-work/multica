@@ -145,6 +145,14 @@ multica issue comment add MUL-123 --content-file note.md --steer <task-id>
 multica issue comment add MUL-123 --content-file note.md --steer-active
 ```
 
+Peça às execuções de agentes em andamento que parem com cuidado (ponto de verificação, salvar o trabalho parcial, parar) sem cancelá-las. Uma nova chamada nunca notifica a mesma execução duas vezes. Os tokens de execução dos agentes não podem usá-lo; `--all` exige proprietário ou administrador do workspace. A interface Web oferece a mesma ação no menu da linha do agente e na barra de ações em lote da lista de issues:
+
+```bash
+multica issue drain MUL-123 MUL-124
+multica agent drain <agent>
+multica agent drain --all
+```
+
 Um `@Nome` isolado no texto do comentário é texto simples. A CLI avisa em stderr sem resolver nomes, alterar o comentário ou fazer o comando falhar. Para mencionar um agente, membro ou squad, use o link canônico com o tipo e o ID do destino, como `[@Nome](mention://agent/<id>)`. Código, links, endereços de e-mail e nomes de pacotes ou caminhos ficam fora desse diagnóstico.
 
 Se `issue comment add` der timeout ou perder a conexão, o comentário já pode ter sido salvo. Dentro de uma execução de agente, repetir o mesmo comando é seguro: a CLI envia uma chave de idempotência derivada da execução, da tarefa, do comentário pai, do conteúdo e dos anexos, e o servidor devolve o comentário salvo em vez de publicar de novo. Fora disso, passe o mesmo `--idempotency-key <key>` em cada tentativa para ter a mesma proteção. Servidores mais antigos ignoram a chave.

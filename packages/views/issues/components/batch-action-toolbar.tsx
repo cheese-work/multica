@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Ellipsis, Link2 } from "@multica/ui/icons";
+import { Ellipsis, Link2, Power } from "@multica/ui/icons";
 import { toast } from "sonner";
 import { Button } from "@multica/ui/components/ui/button";
 import {
@@ -21,6 +21,7 @@ import {
   DropdownMenuTrigger,
 } from "@multica/ui/components/ui/dropdown-menu";
 import { useQuery } from "@tanstack/react-query";
+import { api } from "@multica/core/api";
 import { useIssueDeletion } from "@multica/core/issues/use-issue-deletion";
 import { useIsGuest } from "@multica/core/permissions";
 import {
@@ -207,6 +208,7 @@ export function BatchActionToolbar({
   const batchUpdate = useBatchUpdateIssues();
   const updateIssue = useUpdateIssue();
   const batchDelete = useBatchDeleteIssues();
+  const [draining, setDraining] = useState(false);
   const openModal = useModalStore((s) => s.open);
   const { report, reportError } = useBatchResultToast();
   const loading =
@@ -511,6 +513,28 @@ export function BatchActionToolbar({
     },
   };
 
+  // Graceful stop only steers running turns (nothing is cancelled and a repeat
+  // is a no-op), so it needs no confirmation. The promise chain, not per-call
+  // mutate callbacks, owns the toast: the bar can unmount once the selection
+  // clears before the request settles.
+  const handleDrain = () => {
+    setDraining(true);
+    api.drainTasks({ issue_ids: ids }).then(
+      ({ steered }) => {
+        setDraining(false);
+        toast.success(
+          steered === 0
+            ? t(($) => $.batch.drain_none_toast)
+            : t(($) => $.batch.drain_done_toast, { count: steered }),
+        );
+      },
+      (err) => {
+        setDraining(false);
+        toast.error(err instanceof Error ? err.message : t(($) => $.batch.drain_failed_toast));
+      },
+    );
+  };
+
   const barButton = <Button variant="ghost" size="sm" disabled={loading} />;
   // Editors opened from a menu anchor on the "More" button.
   const editorAnchor = (
@@ -638,6 +662,16 @@ export function BatchActionToolbar({
           trigger={t(($) => $.batch.due_date)}
           align="center"
         />
+
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={loading || draining}
+          onClick={handleDrain}
+        >
+          <Power className="size-4" />
+          {t(($) => $.batch.stop_agents)}
+        </Button>
 
         {/* More: the remaining fields, copy links and delete */}
         <span className="relative inline-flex">

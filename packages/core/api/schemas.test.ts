@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  DrainTasksResultSchema,
   AgentTaskSchema,
   IssueSchema,
   AppConfigSchema,
@@ -3062,5 +3063,21 @@ describe("Issue requester compatibility", () => {
     expect(IssueSchema.parse({ ...baseIssue, requester_id: null }).requester_id).toBeNull();
     expect(IssueSchema.parse({ ...baseIssue, requester_id: "member" }).requester_id).toBe("member");
     expect(IssueSchema.parse({ ...baseIssue, requester_id: 42 }).requester_id).toBeUndefined();
+  });
+});
+
+describe("DrainTasksResultSchema (CHE-12569)", () => {
+  it("parses the server response", () => {
+    expect(DrainTasksResultSchema.parse({ steered: 2, task_ids: ["a", "b"] })).toEqual({
+      steered: 2,
+      task_ids: ["a", "b"],
+    });
+  });
+
+  it("falls back to zero on a malformed response", () => {
+    expect(DrainTasksResultSchema.parse({ steered: "many", task_ids: null })).toEqual({
+      steered: 0,
+      task_ids: [],
+    });
   });
 });
