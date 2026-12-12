@@ -3033,6 +3033,11 @@ export const TaskProvenanceSchema = z.lazy(() => z.object({
   preset_name: z.string().catch("default"),
   thinking_level: NullableStringSchema,
   context_cap: NullableStringSchema,
+  session_resume: z.object({
+    reused: z.boolean().catch(false),
+    reason: z.string().catch(""),
+    step_changed: z.boolean().catch(false),
+  }).nullable().optional().catch(null),
 }));
 
 // Stale reasons are an open set, so `stale` stays a plain string.

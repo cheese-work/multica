@@ -457,6 +457,15 @@ export interface TaskProvenance {
   preset_name: string;
   thinking_level: string | null;
   context_cap: string | null;
+  /** Issue-claim session-reuse decision (CHE-12665); null = unrecorded (older runs, reruns, chat). */
+  session_resume?: TaskSessionResume | null;
+}
+
+/** `reused` is the hit/miss bit; `reason` is `resumed` on a hit, else why the session started fresh. */
+export interface TaskSessionResume {
+  reused: boolean;
+  reason: string;
+  step_changed: boolean;
 }
 
 /** One part of a run's first prompt, as the daemon accounted it (est. tokens = (bytes+3)/4). */

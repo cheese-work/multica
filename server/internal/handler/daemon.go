@@ -4265,9 +4265,15 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			if !task.WorkflowStep.Valid || currentStep == "" {
 				currentStep = issue.Status
 			}
+			// CHE-12665: the decision is counted and stored on the run so the
+			// provenance strip shows the reuse hit or miss per run.
+			recordResume := func(reason string, stepChanged bool) {
+				h.Metrics.ObserveIssueClaimResume(reason, stepChanged)
+				h.recordSessionResumeDecision(r.Context(), task, reason, stepChanged)
+			}
 			if task.ForceFreshSession || isRoutingTask {
 				_, reason := issueResumeDecision(issueResumeInput{ForceFresh: true})
-				h.Metrics.ObserveIssueClaimResume(reason, false)
+				recordResume(reason, false)
 				if !isRoutingTask && task.RetryOfTaskID.Valid {
 					// Automatic retry that must start a fresh session: continue in the
 					// parent's workdir, never its session. A force_fresh task with no
@@ -4316,7 +4322,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 						resumeIn.TaintInherited = h.inheritSessionTaint(r.Context(), task, prior.SessionID.String)
 					}
 					resume, reason := issueResumeDecision(resumeIn)
-					h.Metrics.ObserveIssueClaimResume(reason, stepChanged)
+					recordResume(reason, stepChanged)
 					if resume {
 						applyRunProfile()
 						resp.PriorSessionID = prior.SessionID.String
@@ -4334,7 +4340,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 					}
 				} else {
 					_, reason := issueResumeDecision(resumeIn)
-					h.Metrics.ObserveIssueClaimResume(reason, false)
+					recordResume(reason, false)
 				}
 				// MUL-5305: if the most recent terminal task withheld its Codex
 				// session because the rollout was missing, GetLastTaskSession fell

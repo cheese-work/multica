@@ -47,6 +47,7 @@ export type {
   TaskInitContextPart,
   TaskPresetRun,
   TaskProvenance,
+  TaskSessionResume,
   TaskPresetSettings,
   TaskPresetSkip,
   ReassignTaskResponse,
