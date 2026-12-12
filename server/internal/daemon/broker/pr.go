@@ -35,6 +35,9 @@ type ghPR struct {
 	Number  int    `json:"number"`
 	NodeID  string `json:"node_id"`
 	HTMLURL string `json:"html_url"`
+	Draft   bool   `json:"draft"`
+	State   string `json:"state"`
+	Merged  bool   `json:"merged"`
 	Head    struct {
 		Ref  string `json:"ref"`
 		Repo struct {
@@ -50,7 +53,7 @@ func (b *Broker) handlePR(w http.ResponseWriter, r *http.Request) {
 	}
 	pin, pinned := b.snapshotPin()
 	if !pinned {
-		http.Error(w, "broker is read-only until an owned checkout pins it", http.StatusForbidden)
+		http.Error(w, errUnpinned().Error(), http.StatusForbidden)
 		return
 	}
 	var req PRRequest
@@ -64,7 +67,7 @@ func (b *Broker) handlePR(w http.ResponseWriter, r *http.Request) {
 	res, status, err := b.prOp(r.Context(), pin, req)
 	b.log.Info("broker pr", "repo", pin.Repo, "op", req.Op, "number", res.Number, "status", status, "elapsed", time.Since(began), "error", err)
 	if err != nil {
-		http.Error(w, err.Error(), status)
+		writeRefusal(w, err, status, pin.OnRateLimited)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(res)
@@ -144,12 +147,13 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 	}
 
 	// Anything but create must prove the PR is this run's own: its head is the
-	// task branch of the task repository.
+	// task branch of the task repository. Close alone also reaches an open
+	// draft of the same issue, left by an earlier run on a sibling branch.
 	pulls := fmt.Sprintf("%s/pulls/%d", repo, req.Number)
 	if status, err = b.gh(ctx, g, http.MethodGet, pulls, nil, &pr); err != nil {
 		return res, status, err
 	}
-	if id, _ := pin.repoID(); pr.Head.Ref != strings.TrimPrefix(pin.Ref, "refs/heads/") || pr.Head.Repo.ID != id {
+	if !closableBy(pin, req.Op, pr) {
 		return res, http.StatusForbidden, errors.New("that PR is not this run's own")
 	}
 	res = PRResult{pr.Number, pr.HTMLURL}
@@ -187,6 +191,35 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 		return res, status, err
 	}
 	return res, http.StatusOK, nil
+}
+
+// closableBy reports whether the run may act on pr with op. The PR must be in
+// the pinned repository. Other operations need the task branch. A close takes
+// only an open, unmerged draft, on the task branch or on a sibling task branch
+// of the same agent and issue.
+func closableBy(pin Pin, op string, pr ghPR) bool {
+	if id, _ := pin.repoID(); pr.Head.Repo.ID != id {
+		return false
+	}
+	branch := strings.TrimPrefix(pin.Ref, "refs/heads/")
+	if op != "close" {
+		return pr.Head.Ref == branch
+	}
+	return pr.Draft && pr.State == "open" && !pr.Merged && (pr.Head.Ref == branch || sameIssueBranch(branch, pr.Head.Ref))
+}
+
+// sameIssueBranch reports whether other is a task branch of the same agent and
+// issue as branch. Task branches are agent/<agent>/<issue>-<task key>; the
+// task key holds no "-", so everything up to the last "-" names the issue.
+func sameIssueBranch(branch, other string) bool {
+	slash := strings.LastIndex(branch, "/")
+	dash := strings.LastIndex(branch, "-")
+	if dash < slash || !strings.HasPrefix(branch, "agent/") {
+		return false
+	}
+	prefix := branch[:dash+1]
+	key, ok := strings.CutPrefix(other, prefix)
+	return ok && key != "" && !strings.ContainsAny(key, "/-")
 }
 
 // tagged adds the merge-method tag the gh guard shim adds, which a PR made
@@ -232,6 +265,9 @@ func (b *Broker) gh(ctx context.Context, g grant, method, path string, in, out a
 	if resp.StatusCode/100 != 2 {
 		var msg struct{ Message string }
 		_ = json.Unmarshal(body, &msg)
+		if rl, ok := ParseRateLimit(resp.StatusCode, resp.Header, body, time.Now()); ok {
+			return http.StatusTooManyRequests, notApplied{rl}
+		}
 		err := fmt.Errorf("github %s %s: status %d: %.200s", method, path, resp.StatusCode, msg.Message)
 		if resp.StatusCode/100 == 4 && resp.StatusCode != http.StatusRequestTimeout { // GitHub refused it
 			err = notApplied{err}

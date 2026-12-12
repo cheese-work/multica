@@ -101,6 +101,9 @@ func PushWithLease(ctx context.Context, socket, repoDir, lease string, out io.Wr
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if rl, ok := rateLimitedResponse(resp); ok {
+		return rl
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("push refused (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
@@ -131,6 +134,9 @@ func PR(ctx context.Context, socket string, req PRRequest) (PRResult, error) {
 		return res, fmt.Errorf("broker unreachable: %w", err)
 	}
 	defer resp.Body.Close()
+	if rl, ok := rateLimitedResponse(resp); ok {
+		return res, rl
+	}
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return res, fmt.Errorf("pr %s refused (%d): %s", req.Op, resp.StatusCode, strings.TrimSpace(string(msg)))
@@ -220,7 +226,8 @@ func getJSON(ctx context.Context, hc *http.Client, u string, v any) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("broker: %s", resp.Status)
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("broker: %s: %s", resp.Status, strings.TrimSpace(string(msg)))
 	}
 	return json.NewDecoder(resp.Body).Decode(v)
 }

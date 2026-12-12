@@ -167,6 +167,10 @@ Le serveur refuse le verdict d'un relecteur avec `400` et l'un de trois codes : 
 
 Sur une étape `reviewer`, un verdict PASS est aussi refusé avec `409` si l'exécution du relecteur n'est pas indépendante de chaque auteur de la tâche. Les labs viennent des mêmes valeurs que le routage des relecteurs : le réglage `review_independence`, sinon la règle de lab intégrée. Les codes sont `design_author_unknown`, `design_author_lab_unknown` (un auteur n'a pas de lab), `design_verdict_self_review`, `design_reviewer_lab_unknown` et `design_verdict_same_lab`. Un PASS refusé n'enregistre aucun verdict et laisse la tâche à son étape.
 
+## Tours de revue des plans [#plan-review-rounds]
+
+Une issue de plan, de conception ou de spécification (titre commençant par `plan:`, `design:` ou `spec:`) reçoit `plan_review.max_rounds` verdicts de modifications (par défaut `2`, de 1 à 5), et non trois. Quand un verdict de modifications atteint ce tour sans constat critique, il emprunte la sortie PASS de l'étape au lieu de renvoyer le plan. Le relecteur doit passer le même contrôle d'indépendance qu'un PASS, le verdict est enregistré comme un PASS dont les constats sont listés comme différés, et un commentaire système sur l'issue liste chaque constat comme élément non coché pour l'implémentation. Un constat est critique seulement s'il est P0 avec l'étiquette `security`, `data_loss` ou `irreversible` (ou une étiquette qui commence par l'une d'elles, par exemple `security_authz`), ou P0 sans catégorie. Un constat critique à ce tour va toujours vers `need_decision`. Les propriétaires et administrateurs règlent le plafond dans **Paramètres → Espace de travail → Tours de revue des plans** ; une valeur hors de 1 à 5 est refusée avec `400`. Les autres issues gardent le plafond de trois tours.
+
 ## Guides associés
 
 - [Projets](/projects) — regrouper les tâches qui suivent un workflow.

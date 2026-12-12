@@ -128,8 +128,16 @@ func (s *IssueWakeupService) queueNextTurnPREvents(ctx context.Context, workspac
 				return err
 			}
 		}
-		if _, err := s.Tasks.Queries.WithTx(tx).MarkStartedPREventsDelivered(settleCtx, workspaceIDs); err != nil {
+		q := s.Tasks.Queries.WithTx(tx)
+		if _, err := q.MarkStartedPREventsDelivered(settleCtx, workspaceIDs); err != nil {
 			return err
+		}
+		// Once per walk, at its start: retire the events of merged or closed PRs
+		// that no pass would ever select (CHE-12441).
+		if at, _ := s.prEvents.position(); !at.Valid {
+			if _, err := q.RetireClosedPRActionEvents(settleCtx, workspaceIDs); err != nil {
+				return err
+			}
 		}
 		return tx.Commit(settleCtx)
 	}()

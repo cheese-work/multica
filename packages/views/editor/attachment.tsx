@@ -46,6 +46,7 @@ import {
 } from "react";
 import { autoUpdate, computePosition, flip, hide, offset, shift } from "@floating-ui/dom";
 import { toast } from "sonner";
+import { Spinner } from "@multica/ui/components/ui/spinner";
 import { cn } from "@multica/ui/lib/utils";
 import { copyText } from "@multica/ui/lib/clipboard";
 import { api } from "@multica/core/api";
@@ -109,6 +110,10 @@ export type AttachmentInput =
        */
       width?: number;
       height?: number;
+      /** User-chosen display width (px) from editor edge drag-resize. */
+      displayWidth?: number;
+      /** Optional inline caption (Markdown image `title`). */
+      caption?: string;
       /**
        * Structural hint from the call site: "this slot is definitionally an
        * image / file / ...". Bypasses `getPreviewKind` autodetect, which
@@ -129,6 +134,12 @@ export interface AttachmentProps {
   selected?: boolean;
   /** Editor hint — wired to Tiptap deleteNode(). */
   onDelete?: () => void;
+  /** Editor hint — wired to Tiptap updateAttributes({ displayWidth }). */
+  onResize?: (width: number | null) => void;
+  /** Editor hint — wired to Tiptap updateAttributes({ title }). */
+  onCaptionChange?: (caption: string) => void;
+  /** Editor hint — return focus to the document after pressing Enter in caption. */
+  onCaptionEnter?: () => void;
   /**
    * "block" (default) renders each kind at full width, as a body renders it.
    * "card" is the form a list of standalone attachments lays out: an image
@@ -151,6 +162,8 @@ interface Normalized {
   uploading: boolean;
   width?: number;
   height?: number;
+  displayWidth?: number;
+  caption?: string;
 }
 
 function recordImageFields(
@@ -218,6 +231,8 @@ function normalize(
     uploading: !!input.uploading,
     width: ownSize ? input.width : fromRecord.width,
     height: ownSize ? input.height : fromRecord.height,
+    displayWidth: input.displayWidth,
+    caption: input.caption,
   };
 }
 
@@ -317,6 +332,9 @@ export function Attachment({
   editable,
   selected,
   onDelete,
+  onResize,
+  onCaptionChange,
+  onCaptionEnter,
   layout = "block",
   badge,
   actions,
@@ -324,7 +342,7 @@ export function Attachment({
 }: AttachmentProps) {
   const { t } = useT("editor");
   const copyLink = useCopyAttachmentLink();
-  const { resolveAttachment, openByUrl } = useAttachmentDownloadResolver();
+  const { resolveAttachment, openByUrl, isLoading: attachmentsLoading } = useAttachmentDownloadResolver();
   const cdnDomain = useConfigStore((s) => s.cdnDomain);
   const cdnSigned = useConfigStore((s) => s.cdnSigned);
   const download = useDownloadAttachment();
@@ -359,30 +377,69 @@ export function Attachment({
     wantsThumbnail,
   );
   const showThumbnail = wantsThumbnail && !thumbnail.failed;
+  // When the surrounding issue's attachment list is still loading, hold managed
+  // inline image URLs briefly until the batch metadata arrives with signed
+  // download_urls and intrinsic dimensions — prevents premature N+1 re-sign
+  // requests and double downloads (MUL-10893).
+  const awaitingRecord =
+    kind === "image" &&
+    attachment.kind === "url" &&
+    !state.uploading &&
+    !state.record &&
+    attachmentsLoading &&
+    (attachmentIdFromDownloadURL(attachment.url) !== undefined ||
+      attachmentIdFromLocalUploadURL(attachment.url) !== undefined ||
+      attachmentIdFromStorageURL(attachment.url, cdnDomain) !== undefined);
   // The picked URL may still be the auth-gated API endpoint (reopened drafts
   // whose persisted record has no signed download_url). Upgrade it to a
   // freshly signed URL on clients that can't load the endpoint natively, or —
   // on deployments that have no signed URL to give — to an object URL built
   // from the authenticated byte fetch. Only the image branch renders a native
   // resource load, so only it opts into that byte fetch.
-  const { url: mediaUrl } = useResignedInlineMedia(
+  // A native <img> load that fails (transient 5xx, an unauthenticated flash)
+  // would stay a broken icon; escalate once to the authenticated re-sign/blob
+  // path, which retries.
+  const [nativeFailedUrl, setNativeFailedUrl] = useState<string | null>(null);
+  const recoverImage = !!state.attachmentId && nativeFailedUrl === state.url;
+  const { url: mediaUrl, pending: mediaPending } = useResignedInlineMedia(
     state.attachmentId,
     state.url,
     kind === "image",
-    { enabled: !showThumbnail },
+    { enabled: !showThumbnail && !awaitingRecord, refreshOnMount: recoverImage },
   );
+  // Never hand an unauthenticated /api/attachments/<id>/download URL to <img>
+  // while the upgrade is still in flight: on token-mode / cross-origin clients
+  // it immediately 401s, marks `data-loaded`, and flashes a broken-image icon
+  // before the signed/blob URL arrives (MUL-10893).
+  const imageSrc = awaitingRecord
+    ? ""
+    : showThumbnail
+      ? thumbnail.url
+      : mediaPending
+        ? ""
+        : mediaUrl;
   const [imageMenu, setImageMenu] = useState<RowMenuState>(CLOSED_ROW_MENU);
   const [outerScope, setOuterScope] = useState<ResolvedContextMenuScope["submenu"]>(null);
   const outerScopeFocus = useScopeSubmenuFocus(outerScope);
   // Object URLs are session-local, so anything that hands a URL to the user or
   // to another surface keeps the durable pick instead.
-  const shareUrl = isObjectURL(mediaUrl) ? state.url : mediaUrl;
+  const shareUrl = !mediaUrl || isObjectURL(mediaUrl) ? state.url : mediaUrl;
 
   // Identity this attachment has in the surrounding surface's sequence: the
   // attachment id once the URL resolves to a record, otherwise the URL as the
   // renderer received it — the same pair `collectAttachmentSequence` keys on.
   const sequenceKey =
     state.attachmentId ?? (attachment.kind === "url" ? attachment.url : "");
+  // A URL that names a workspace attachment keeps the ID-keyed preview even
+  // when no record resolved (live chat events, quoted cards, empty
+  // `attachments`): the /content proxy needs only the id.
+  const previewAttachmentId =
+    state.attachmentId ??
+    (attachment.kind === "url"
+      ? attachmentIdFromDownloadURL(attachment.url) ??
+        attachmentIdFromLocalUploadURL(attachment.url) ??
+        attachmentIdFromStorageURL(attachment.url, cdnDomain)
+      : undefined);
 
   const openPreview = () => {
     // Inside an issue / chat, a file opens the surface's shared viewer at its
@@ -400,10 +457,20 @@ export function Attachment({
       });
       return;
     }
-    if (mediaUrl) {
+    // `mediaUrl` can be a re-signed URL that no longer names the id (and a
+    // storage URL never does); hand the recovered id over for text kinds.
+    const recoveredTextId =
+      !state.attachmentId && !canOpenPreview(kind, false)
+        ? previewAttachmentId
+        : undefined;
+    // Upstream v0.15.0 shows the Preview button on `state.url` while the
+    // re-sign is still pending (`mediaUrl` is ""). A text kind with a
+    // recovered id loads through /content, so it opens without the URL
+    // (CHE-12509 merge of CHE-12460).
+    if (mediaUrl || recoveredTextId) {
       preview.tryOpen({
         kind: "url",
-        url: isObjectURL(mediaUrl) ? state.url : mediaUrl,
+        url: mediaUrl && !isObjectURL(mediaUrl) ? mediaUrl : state.url,
         filename: state.filename,
         // This dispatcher has already decided what the slot is — from the
         // call site's `forceKind`, or from a content-type the modal's
@@ -411,6 +478,7 @@ export function Attachment({
         // letting the modal re-guess from `filename`, which for a body image
         // is the markdown caption (MUL-7518).
         forceKind: kind ?? undefined,
+        attachmentId: recoveredTextId,
       });
     }
   };
@@ -433,8 +501,8 @@ export function Attachment({
 
   const canPreview =
     kind === "image"
-      ? !!mediaUrl
-      : !!shareUrl && canOpenPreview(kind, !!state.attachmentId);
+      ? !!(mediaUrl || state.url)
+      : !!shareUrl && canOpenPreview(kind, !!previewAttachmentId);
   const canDownload = !!shareUrl || !!state.attachmentId;
   // Read-only content offers these on right-click too; an editor keeps its
   // edit menu.
@@ -474,18 +542,29 @@ export function Attachment({
     return (
       <>
         <ImageAttachmentView
-          src={showThumbnail ? thumbnail.url : mediaUrl}
+          src={imageSrc}
           linkUrl={shareUrl}
           alt={state.filename}
           uploading={state.uploading}
           width={state.width}
           height={state.height}
+          displayWidth={state.displayWidth}
+          caption={state.caption}
           editable={editable}
           selected={selected}
           onView={openPreview}
           onDownload={handleDownload}
           onDelete={onDelete}
-          onError={showThumbnail ? () => setFailedThumbnail(thumbnailPath) : undefined}
+          onResize={onResize}
+          onCaptionChange={onCaptionChange}
+          onCaptionEnter={onCaptionEnter}
+          onError={
+            showThumbnail
+              ? () => setFailedThumbnail(thumbnailPath)
+              : state.attachmentId
+                ? () => setNativeFailedUrl(state.url)
+                : undefined
+          }
           onContextMenu={showThumbnail ? openImageMenu : undefined}
           scopeRef={scopeRef}
           className={cn(layout === "card" && "image-standalone", className)}
@@ -519,7 +598,7 @@ export function Attachment({
           filename={state.filename}
           contentType={state.contentType}
           sizeBytes={state.record?.size_bytes}
-          // Same gate as the row's Eye button: text kinds need the record.
+          // Same gate as the row's Eye button: text kinds need an attachment id.
           canPreview={canPreview}
           canDownload={canDownload}
           scopeRef={scopeRef}
@@ -540,7 +619,7 @@ export function Attachment({
       <AttachmentCard
         filename={state.filename}
         contentType={state.contentType}
-        attachmentId={state.attachmentId}
+        attachmentId={previewAttachmentId}
         href={shareUrl || undefined}
         uploading={state.uploading}
         onPreview={openPreview}
@@ -584,11 +663,16 @@ interface ImageAttachmentViewProps {
   uploading: boolean;
   width?: number;
   height?: number;
+  displayWidth?: number;
+  caption?: string;
   editable?: boolean;
   selected?: boolean;
   onView: () => void;
   onDownload: () => void | Promise<unknown>;
   onDelete?: () => void;
+  onResize?: (width: number | null) => void;
+  onCaptionChange?: (caption: string) => void;
+  onCaptionEnter?: () => void;
   /** Called when `src` fails to load. */
   onError?: () => void;
   /** Replaces the host's right-click menu on the image. */
@@ -598,6 +682,8 @@ interface ImageAttachmentViewProps {
   className?: string;
 }
 
+const IMAGE_MIN_WIDTH = 160;
+
 function ImageAttachmentView({
   src,
   linkUrl,
@@ -605,11 +691,16 @@ function ImageAttachmentView({
   uploading,
   width,
   height,
+  displayWidth,
+  caption,
   editable,
   selected,
   onView,
   onDownload,
   onDelete,
+  onResize,
+  onCaptionChange,
+  onCaptionEnter,
   onError,
   onContextMenu,
   scopeRef,
@@ -706,14 +797,101 @@ function ImageAttachmentView({
   const imgRef = useCallback((img: HTMLImageElement | null) => {
     if (img?.complete && img.naturalWidth > 0) setLoadedSrc(src);
   }, [src]);
+
+  // Edge drag-resize state (editable surfaces only).
+  const [dragState, setDragState] = useState<{ width: number; pct: number } | null>(null);
+  const [captionDraft, setCaptionDraft] = useState(caption ?? "");
+  const [captionFocused, setCaptionFocused] = useState(false);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.();
+      resizeCleanupRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!captionFocused) setCaptionDraft(caption ?? "");
+  }, [caption, captionFocused]);
+
+  const canResize = !!editable && !uploading && !!onResize;
+  const startResize = (side: "left" | "right", event: React.PointerEvent<HTMLSpanElement>) => {
+    if (!canResize || !figureRef.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+    resizeCleanupRef.current?.();
+    const handle = event.currentTarget;
+    handle.setPointerCapture?.(event.pointerId);
+    const startX = event.clientX;
+    const figureRect = figureRef.current.getBoundingClientRect();
+    const startWidth = figureRect.width;
+    const initialWidth = Math.round(startWidth);
+    const parentWidth =
+      figureRef.current.parentElement?.getBoundingClientRect().width || startWidth;
+    const maxWidth = Math.max(IMAGE_MIN_WIDTH, Math.round(parentWidth));
+    let latestWidth = initialWidth;
+    let moved = false;
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerCancel);
+      if (resizeCleanupRef.current === cleanup) {
+        resizeCleanupRef.current = null;
+      }
+    };
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX;
+      if (!moved && Math.abs(dx) < 2) return;
+      moved = true;
+      // Figures are centered inside `.image-node`, so pulling one edge grows
+      // both sides equally (2× delta keeps the edge pinned under the cursor).
+      const signed = side === "right" ? dx * 2 : -dx * 2;
+      latestWidth = Math.round(
+        Math.min(maxWidth, Math.max(IMAGE_MIN_WIDTH, startWidth + signed)),
+      );
+      const pct = Math.min(100, Math.max(1, Math.round((latestWidth / maxWidth) * 100)));
+      setDragState({ width: latestWidth, pct });
+    };
+
+    const onPointerUp = () => {
+      cleanup();
+      setDragState(null);
+      if (moved && latestWidth !== initialWidth) {
+        onResize?.(latestWidth);
+      }
+    };
+
+    const onPointerCancel = () => {
+      cleanup();
+      setDragState(null);
+    };
+
+    resizeCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerCancel);
+  };
+
+  const activeWidth = dragState?.width ?? displayWidth;
   const sized = !!width && !!height;
-  const pending = !loaded && !sized && !uploading;
-  const sizeStyle = sized
-    ? ({
-        "--image-width": `${width}px`,
-        "--image-aspect": `${width! / height!}`,
-      } as CSSProperties)
-    : undefined;
+  const pending = !loaded && !sized && !uploading && !activeWidth;
+  const sizeStyle: CSSProperties | undefined = (() => {
+    const vars: Record<string, string> = {};
+    if (sized) {
+      vars["--image-width"] = `${width}px`;
+      vars["--image-aspect"] = `${width! / height!}`;
+    }
+    if (activeWidth) {
+      vars["--image-display-width"] = `${activeWidth}px`;
+    }
+    return Object.keys(vars).length > 0 ? (vars as CSSProperties) : undefined;
+  })();
+
+  const showCaptionEditor = !!editable && !uploading && !!onCaptionChange && (selected || captionFocused || !!captionDraft);
+  const showReadonlyCaption = !editable && !!caption;
 
   // DOM mirrors the original ReadonlyImage (span-only chain so it stays
   // valid HTML5 when rendered inside a markdown <p>). In editor surfaces
@@ -726,11 +904,14 @@ function ImageAttachmentView({
         className={cn(
           "image-figure",
           selected && editable && "image-selected",
+          dragState && "image-resizing",
           className,
         )}
         data-clickable={clickable || undefined}
         data-sized={sized || undefined}
+        data-display-sized={activeWidth ? "" : undefined}
         data-pending={pending || undefined}
+        data-loading={!loaded || undefined}
         style={sizeStyle}
         contentEditable={false}
         onClick={clickable ? onView : undefined}
@@ -749,7 +930,8 @@ function ImageAttachmentView({
         <img
           ref={imgRef}
           src={src || undefined}
-          alt={alt}
+          alt={src ? alt : ""}
+          aria-label={!src && alt ? alt : undefined}
           width={width}
           height={height}
           loading="lazy"
@@ -763,6 +945,43 @@ function ImageAttachmentView({
             onError?.();
           }}
         />
+        {uploading && (
+          <>
+            <span className="image-upload-pill" aria-live="polite">
+              <Spinner className="size-3 text-muted-foreground" />
+              <span>{t(($) => $.upload.in_progress)}</span>
+            </span>
+            <span className="upload-progress-bar" aria-hidden="true">
+              <span className="upload-progress-bar-fill" />
+            </span>
+          </>
+        )}
+        {canResize && (
+          <>
+            <span
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={t(($) => $.image.resize_left)}
+              className="image-resize-handle image-resize-handle-left"
+              onPointerDown={(event) => startResize("left", event)}
+            />
+            <span
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={t(($) => $.image.resize_right)}
+              className="image-resize-handle image-resize-handle-right"
+              onPointerDown={(event) => startResize("right", event)}
+            />
+          </>
+        )}
+        {dragState && (
+          <span className="image-width-badge" aria-live="polite">
+            {t(($) => $.image.resize_badge, {
+              width: dragState.width,
+              percent: dragState.pct,
+            })}
+          </span>
+        )}
         {hasToolbar && (
           <span
             ref={toolbarRef}
@@ -789,7 +1008,7 @@ function ImageAttachmentView({
                   aria-label={t(($) => $.image.download)}
                 >
                   {downloading ? (
-                    <Loader2 className="size-3.5 animate-spin" />
+                    <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />
                   ) : (
                     <Download className="size-3.5" />
                   )}
@@ -817,6 +1036,51 @@ function ImageAttachmentView({
           </span>
         )}
       </span>
+      {showCaptionEditor && (
+        <span className="image-caption-wrap" contentEditable={false}>
+          <input
+            type="text"
+            value={captionDraft}
+            placeholder={t(($) => $.image.caption_placeholder)}
+            aria-label={t(($) => $.image.caption_label)}
+            className="image-caption-input"
+            onMouseDown={(event) => event.stopPropagation()}
+            onClick={(event) => event.stopPropagation()}
+            onPaste={(event) => event.stopPropagation()}
+            onCopy={(event) => event.stopPropagation()}
+            onCut={(event) => event.stopPropagation()}
+            onDrop={(event) => event.stopPropagation()}
+            onFocus={() => setCaptionFocused(true)}
+            onChange={(event) => setCaptionDraft(event.target.value)}
+            onBlur={() => {
+              setCaptionFocused(false);
+              const trimmed = captionDraft.trim();
+              if (trimmed !== (caption ?? "")) {
+                onCaptionChange?.(trimmed);
+              }
+            }}
+            onKeyDown={(event) => {
+              event.stopPropagation();
+              if (event.key === "Enter") {
+                event.preventDefault();
+                const trimmed = captionDraft.trim();
+                if (trimmed !== (caption ?? "")) {
+                  onCaptionChange?.(trimmed);
+                }
+                event.currentTarget.blur();
+                onCaptionEnter?.();
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                setCaptionDraft(caption ?? "");
+                event.currentTarget.blur();
+              }
+            }}
+          />
+        </span>
+      )}
+      {showReadonlyCaption && (
+        <span className="image-caption-text">{caption}</span>
+      )}
     </span>
   );
 }

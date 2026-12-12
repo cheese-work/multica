@@ -37,7 +37,7 @@ WITH ranked AS (
  COALESCE(actor_agent.name,actor_user.name,'')::text AS filter_actor_name,
   (CASE WHEN EXISTS(SELECT 1 FROM agent_task_queue ft JOIN agent fa ON fa.id=ft.agent_id AND fa.workspace_id=w.workspace_id
    WHERE ft.id=w.filter_task_id AND ft.issue_id=w.issue_id AND fa.id=ANY(@agent_ids::uuid[])) THEN w.filter_task_id END)::uuid AS filter_task_id,
-  source.name AS filter_agent_name,w.interval_seconds,w.cron_expression,w.timezone,w.next_fire_at,w.condition,
+  source.name AS filter_agent_name,w.interval_seconds,w.cron_expression,w.timezone,w.next_fire_at,w.expires_at,w.condition,
   count(*) OVER(PARTITION BY w.issue_id) AS active_count,
   count(*) FILTER(WHERE w.kind='event') OVER(PARTITION BY w.issue_id) AS event_count,
   row_number() OVER(PARTITION BY w.issue_id ORDER BY w.next_fire_at NULLS LAST,w.created_at,w.id) AS rank
@@ -55,7 +55,7 @@ LEFT JOIN agent source ON source.id=w.filter_agent_id AND source.workspace_id=w.
   AND NOT EXISTS(SELECT 1 FROM issue_status s WHERE s.workspace_id=i.workspace_id AND s.key=i.status AND s.category IN ('done','closed'))
   AND NOT EXISTS(SELECT 1 FROM project pp WHERE pp.id=i.project_id AND pp.workspace_id=i.workspace_id AND pp.status IN ('paused','cancelled','completed'))
 )
-SELECT issue_id,id,agent_id,agent_name,kind,mode,event_types,filter_actor_type,filter_actor_id,filter_actor_name,filter_task_id,filter_agent_name,interval_seconds,cron_expression,timezone,next_fire_at,condition,active_count,event_count
+SELECT issue_id,id,agent_id,agent_name,kind,mode,event_types,filter_actor_type,filter_actor_id,filter_actor_name,filter_task_id,filter_agent_name,interval_seconds,cron_expression,timezone,next_fire_at,expires_at,condition,active_count,event_count
 FROM ranked WHERE rank<=3 ORDER BY issue_id,rank;
 -- name: GetIssueWakeup :one
 SELECT * FROM issue_wakeup WHERE id= @id AND workspace_id= @workspace_id;
@@ -560,3 +560,36 @@ WHERE id = @id AND issue_id = @issue_id AND workspace_id = @workspace_id
 -- from the rule instead.
 UPDATE issue_wakeup SET parent_comment_id=NULL
 WHERE workspace_id= @workspace_id AND parent_comment_id=ANY(@comment_ids::uuid[]);
+
+-- name: RepointReassignedWakeups :many
+-- CHE-12142: an issue moved from agent A to agent B. A's live issue-scoped
+-- wakeups follow it to B. Wakeups aimed at any other agent, system rules and
+-- waiver follow-ups are left alone. revision is not bumped: pending receipts
+-- are keyed to it.
+UPDATE issue_wakeup SET agent_id= @new_agent_id,updated_at=clock_timestamp()
+WHERE issue_id= @issue_id AND agent_id= @old_agent_id
+  AND disabled_at IS NULL AND system_rule IS NULL AND followup_instance_id IS NULL
+RETURNING id;
+-- name: CancelUnstartedReassignedTasks :many
+-- CHE-12142: the previous assignee's not-yet-started assignment runs and runs
+-- of the wakeups that moved to the new assignee. Running work, comment and
+-- mention runs are not touched.
+UPDATE agent_task_queue SET status='cancelled',completed_at=now(),prepare_lease_expires_at=NULL,
+  cancelled_by_type='system',cancelled_by_id=NULL,cancelled_by_name=NULL,error='Issue reassigned'
+WHERE issue_id= @issue_id AND agent_id= @old_agent_id
+  AND status IN ('queued','deferred') AND started_at IS NULL
+  AND (trigger_evidence_kind='issue_assignment' OR context->>'wakeup_id'=ANY(@wakeup_ids::text[]))
+RETURNING *;
+-- name: ReopenFiringsOfTasks :exec
+-- CHE-12142: a cancelled queued run never delivered its firing. Its receipts go
+-- back to the rule (even if dispatch already consumed them) and a moved rule
+-- that ended after that firing is rearmed, so the new assignee still gets it
+-- once.
+WITH r AS (
+ UPDATE issue_wakeup_receipt SET task_id=NULL,processed_at=NULL
+ WHERE task_id=ANY(@task_ids::uuid[]) RETURNING id
+)
+UPDATE issue_wakeup w SET enabled=true,paused_reason=NULL,next_fire_at=clock_timestamp(),
+ fire_count=GREATEST(w.fire_count-1,0),last_task_id=NULL,updated_at=clock_timestamp()
+WHERE w.id=ANY(@wakeup_ids::uuid[]) AND w.disabled_at IS NULL AND w.system_rule IS NULL
+ AND w.last_task_id=ANY(@task_ids::uuid[]);

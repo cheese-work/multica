@@ -114,20 +114,27 @@ func (handler *Handler) deliverAskRecovery(ctx context.Context, listed db.AskGua
 	if source == "" {
 		return repair(askRecoveryNoSource)
 	}
-	if !event.MemberID.Valid {
-		return repair(askRecoveryNotSingle)
-	}
-	// ponytail: access is active workspace membership; the repo has no per-issue ACL.
-	if _, err := queries.LockDecisionMember(ctx, db.LockDecisionMemberParams{WorkspaceID: event.WorkspaceID, UserID: event.MemberID}); errors.Is(err, pgx.ErrNoRows) {
-		return repair(askRecoveryNoAccess)
-	} else if err != nil {
-		return err
-	}
 	issue, err := queries.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{WorkspaceID: event.WorkspaceID, ID: event.IssueID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return repair(askRecoveryNoAccess)
 	}
 	if err != nil {
+		return err
+	}
+	// An ask that names no single member goes to the issue's requester, else the
+	// workspace owner, so it is delivered instead of sent to repair.
+	if !event.MemberID.Valid {
+		if event.MemberID, err = defaultAskRecipient(ctx, queries, issue); err != nil {
+			return err
+		}
+		if !event.MemberID.Valid {
+			return repair(askRecoveryNotSingle)
+		}
+	}
+	// ponytail: access is active workspace membership; the repo has no per-issue ACL.
+	if _, err := queries.LockDecisionMember(ctx, db.LockDecisionMemberParams{WorkspaceID: event.WorkspaceID, UserID: event.MemberID}); errors.Is(err, pgx.ErrNoRows) {
+		return repair(askRecoveryNoAccess)
+	} else if err != nil {
 		return err
 	}
 	task, err := queries.GetAgentTask(ctx, event.TaskID)

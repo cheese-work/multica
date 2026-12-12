@@ -96,6 +96,10 @@ import { WorkflowDemo } from "@/components/demos/workflow-demo";
 
 伺服器會用 `400` 和三個代碼之一拒絕評審者的結論：`review_verdict_findings_required`（要求修改的結論需要 P0 或 P1 問題）、`review_finding_category_required`（每個問題都需要類別）和 `review_round_new_blocker`（第 2 輪起，新的 P0 或 P1 需要 `@revision`）。拒絕訊息在 `error` 和 `cli_form` 中給出 CLI 寫法：`--finding "P1@<category>:<summary>"`，`review_round_new_blocker` 則是 `--finding "P1@<category>@revision:<summary>"`。如果你的 CLI 早於 `0.10.0-20261125-1520`，`review_round_new_blocker` 還會說明這一點，並加上 `client_version`、`min_client_version` 和 `client_outdated`；請更新 multica CLI。伺服器無法比較的 CLI 版本（`dev`、未提供）不會被判為過舊。
 
+## 計畫審查輪數 [#plan-review-rounds]
+
+計畫、設計或規格 issue（標題以 `plan:`、`design:` 或 `spec:` 開頭）最多收到 `plan_review.max_rounds` 次要求修改的判定（預設 `2`，範圍 1 到 5），而不是三次。要求修改的判定達到該輪且沒有嚴重發現時，會改走該步驟的 PASS 出口而不退回計畫。審查者必須通過與 PASS 相同的獨立性檢查，該判定記為 PASS 並把發現列為延後項目，issue 上的系統留言會把每項發現列為未勾選的項目，交由實作處理。只有標記為 `security`、`data_loss` 或 `irreversible`（或以其開頭的標籤，例如 `security_authz`）的 P0，或沒有類別的 P0，才算嚴重發現。該輪的嚴重發現仍會進入 `need_decision`。擁有者與管理員在 **設定 → 工作區 → 計畫審查輪數** 設定上限；超出 1 到 5 的值會以 `400` 拒絕。其他 issue 維持三輪上限。
+
 ## 相關指引
 
 - [專案](/projects) — 組織使用同一套流程的任務。

@@ -148,7 +148,7 @@ func TestStaleDispatchReclaimKeepsTheEpochAndDeliversInputOnce(t *testing.T) {
 	blocked("before reclaim")
 
 	reclaimed, err := q.ReclaimStaleDispatchedTaskForRuntime(ctx, db.ReclaimStaleDispatchedTaskForRuntimeParams{
-		RuntimeID: util.MustParseUUID(runtimeID), ClaimRecoverySecs: 1, PrepareLeaseSecs: 60, RuntimeStaleSecs: 1e9,
+		RuntimeID: util.MustParseUUID(runtimeID), ClaimRecoverySecs: 1, PrepareLeaseSecs: 60,
 	})
 	if err != nil {
 		t.Fatalf("reclaim: %v", err)

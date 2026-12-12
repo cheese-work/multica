@@ -80,6 +80,9 @@ func (b *Broker) scrub(s string) string { return strings.ReplaceAll(s, b.pin.Rem
 func (b *Broker) defaultBranch(ctx context.Context, auth []string) (string, error) {
 	out, err := b.git(ctx, "", auth, "ls-remote", "--symref", b.pin.RemoteURL, "HEAD")
 	if err != nil {
+		if rl, ok := rateLimitedFromGit(out, time.Now()); ok {
+			return "", notApplied{rl}
+		}
 		return "", fmt.Errorf("default branch lookup: %s", b.scrub(firstLine(out)))
 	}
 	for _, l := range strings.Split(out, "\n") {
@@ -100,6 +103,9 @@ func (b *Broker) defaultBranch(ctx context.Context, auth []string) (string, erro
 func (b *Broker) checkProtected(ctx context.Context, work, defRef, sha string, patterns []string, auth []string) (int, error) {
 	const def = "refs/multica/default"
 	if out, err := b.git(ctx, work, auth, "-c", "transfer.fsckObjects=true", "fetch", "--no-tags", "--quiet", b.pin.RemoteURL, "+"+defRef+":"+def); err != nil {
+		if rl, ok := rateLimitedFromGit(out, time.Now()); ok {
+			return http.StatusTooManyRequests, notApplied{rl}
+		}
 		return http.StatusServiceUnavailable, fmt.Errorf("default branch fetch: %s", b.scrub(firstLine(out)))
 	}
 	bases, err := b.git(ctx, work, nil, "merge-base", "--all", def, sha)

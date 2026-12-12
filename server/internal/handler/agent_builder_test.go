@@ -1119,7 +1119,6 @@ func TestDeleteBuilderSessionLocksAgentBeforeTasks(t *testing.T) {
 		AgentID:          agent.ID,
 		RuntimeID:        agent.RuntimeID,
 		PrepareLeaseSecs: 30,
-		RuntimeStaleSecs: service.RuntimeClaimFreshnessSeconds,
 	})
 	if !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("claim while delete holds the session and waits for the agent lock = %v (task %v), want no rows", err, uuidToString(claimed.ID))

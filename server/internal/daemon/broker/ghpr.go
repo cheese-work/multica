@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// ParseGHPRArgs turns the arguments of one `gh pr create|edit|ready|comment`
+// ParseGHPRArgs turns the arguments of one `gh pr create|edit|ready|comment|close`
 // call into the broker request that does the same thing to this run's own PR.
 // args are the gh arguments: ["pr", "edit", "123", "--body-file", "b.md"]. Flags
 // may come before the subcommand (`gh -R o/r pr edit 1`); a flag with no broker
@@ -35,7 +35,7 @@ func ParseGHPRArgs(args []string, readFile func(path string) (string, error)) (P
 		valued = map[string]string{"--title": "title", "-t": "title", "--body": "body", "-b": "body", "--body-file": "body-file", "-F": "body-file"}
 	case "comment":
 		valued = map[string]string{"--body": "body", "-b": "body", "--body-file": "body-file", "-F": "body-file"}
-	case "ready":
+	case "ready", "close":
 	default:
 		return PRRequest{}, fmt.Errorf("gh pr %s is not a broker PR operation", op)
 	}

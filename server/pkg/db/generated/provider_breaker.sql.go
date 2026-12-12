@@ -426,6 +426,47 @@ func (q *Queries) ListProviderHeldRows(ctx context.Context, arg ListProviderHeld
 	return items, nil
 }
 
+const listRecentProviderCompletions = `-- name: ListRecentProviderCompletions :many
+SELECT a.model, t.completed_at::timestamptz AS completed_at
+FROM agent_task_queue t
+JOIN agent a ON a.id = t.agent_id
+WHERE a.workspace_id = $1
+  AND t.status = 'completed'
+  AND t.completed_at >= now() - make_interval(secs => $2::int)
+ORDER BY t.completed_at DESC
+`
+
+type ListRecentProviderCompletionsParams struct {
+	WorkspaceID   pgtype.UUID `json:"workspace_id"`
+	WindowSeconds int32       `json:"window_seconds"`
+}
+
+type ListRecentProviderCompletionsRow struct {
+	Model       pgtype.Text        `json:"model"`
+	CompletedAt pgtype.Timestamptz `json:"completed_at"`
+}
+
+// Healthy outcomes for the breaker's failure-ratio rule (CHE-12420).
+func (q *Queries) ListRecentProviderCompletions(ctx context.Context, arg ListRecentProviderCompletionsParams) ([]ListRecentProviderCompletionsRow, error) {
+	rows, err := q.db.Query(ctx, listRecentProviderCompletions, arg.WorkspaceID, arg.WindowSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRecentProviderCompletionsRow{}
+	for rows.Next() {
+		var i ListRecentProviderCompletionsRow
+		if err := rows.Scan(&i.Model, &i.CompletedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRecentProviderServerFailures = `-- name: ListRecentProviderServerFailures :many
 SELECT t.id, a.model, COALESCE(t.completed_at, t.created_at) AS failed_at
 FROM agent_task_queue t

@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { normalizeIssueStatusCategory } from "../issues/config/status";
 import type {
+  BatchAgentEnvResult,
+  BatchAgentEnvStatus,
+  BatchUpdateAgentEnvResponse,
   BatchIssueOutcome,
   BatchIssueResult,
   BatchUpdateIssuesResponse,
@@ -518,14 +521,23 @@ export const PRAutoCompleteSchema = z.lazy(() => z.object({
   target_status: z.string().optional().catch(undefined),
 }).loose());
 
+// Whether PRs can reach the workspace at all. Older backends omit it, and a
+// malformed block degrades to null like auto_complete.
+export const PRAutoLinkSchema = z.lazy(() => z.object({
+  active: z.boolean(),
+  reason: z.string().optional().catch(undefined),
+}).loose());
+
 export const IssuePullRequestsResponseSchema = z.lazy(() => z.object({
   pull_requests: z.array(GitHubPullRequestSchema).default([]),
   auto_complete: PRAutoCompleteSchema.nullable().optional().default(null).catch(null),
+  auto_link: PRAutoLinkSchema.nullable().optional().default(null).catch(null),
 }).loose());
 
 export const EMPTY_ISSUE_PULL_REQUESTS_RESPONSE: IssuePullRequestsResponse = {
   pull_requests: [],
   auto_complete: null,
+  auto_link: null,
 };
 
 // An action record from a newer server with an unknown action is dropped;
@@ -1679,6 +1691,8 @@ const TimelineEntrySchema = z.lazy(() => z.object({
   attachments: z.array(AttachmentSchema).optional(),
   source_task_id: z.string().nullable().optional(),
   ...supersessionShape,
+  actor_source: z.string().nullable().optional(),
+  actor_source_label: z.string().nullable().optional(),
   supplements: CommentSupplementReceiptsSchema,
   supplement_task_id: z.string().optional().catch(undefined),
   supplement_status: z.enum(["pending", "delivering", "delivered", "failed"]).optional().catch(undefined),
@@ -1944,6 +1958,8 @@ export const CommentSchema = z.lazy(() => z.object({
   hints: z.array(z.string()).optional().catch(undefined),
   ...supersessionShape,
   ...decisionCommentShape,
+  actor_source: z.string().nullable().optional(),
+  actor_source_label: z.string().nullable().optional(),
   supplements: CommentSupplementReceiptsSchema,
   supplement_task_id: z.string().optional().catch(undefined),
   supplement_status: z.enum(["pending", "delivering", "delivered", "failed"]).optional().catch(undefined),
@@ -2163,6 +2179,14 @@ const IssueBlockerSchema = z.object({
   via: z.string(), closed: z.boolean(),
 });
 
+const IssueAutopilotOriginSchema = z.lazy(() => z.object({
+  autopilot_id: z.string().optional(),
+  autopilot_title: z.string().optional(),
+  trigger_source: z.string().optional(),
+  triggered_at: z.string().optional(),
+  webhook_event: z.string().optional(),
+}).loose());
+
 export const IssueSchema = z.lazy(() => z.object({
   blocked_count: z.number().int().nonnegative().optional().catch(undefined),
   blocked_by: z.array(IssueBlockerSchema).optional().catch(undefined),
@@ -2244,6 +2268,8 @@ export const IssueSchema = z.lazy(() => z.object({
   // Detail-only and potentially large. A malformed additive field must not
   // erase an otherwise usable issue returned by a mixed-version server.
   source_context: IssueSourceContextSchema.optional().catch(undefined),
+  // Detail-only lightweight origin metadata for autopilot-created issues.
+  autopilot_origin: IssueAutopilotOriginSchema.optional().catch(undefined),
 }).loose());
 
 export const ListIssuesResponseSchema = z.lazy(() => z.object({
@@ -3000,6 +3026,15 @@ export const TaskPresetRunSchema = z.lazy(() => z.object({
     .catch(null),
 }));
 
+export const TaskProvenanceSchema = z.lazy(() => z.object({
+  runtime_name: NullableStringSchema,
+  host_name: NullableStringSchema,
+  model: NullableStringSchema,
+  preset_name: z.string().catch("default"),
+  thinking_level: NullableStringSchema,
+  context_cap: NullableStringSchema,
+}));
+
 // Stale reasons are an open set, so `stale` stays a plain string.
 export const AgentPresetListSchema = z.lazy(() => z.array(
   z.object({
@@ -3019,9 +3054,17 @@ export const PresetCompletionsSchema = z.lazy(() => z.object({
   names: z.array(z.string()).catch([]),
 }).loose());
 
+// `GET /api/tasks/:id/usage`: one run's usage for the transcript dialog. A
+// body that does not parse reads as "no usage recorded", never as an error.
+export const TaskUsageResponseSchema = z.lazy(() => z.object({
+  usage: z.array(TaskUsageSchema).catch([]),
+}).loose());
+
 export const AgentTaskSchema = z.lazy(() => z.object({
   wakeup_id: z.string().optional().catch(undefined),
   cancelled_by_comment_change: z.boolean().optional().catch(undefined),
+  reassigned_to_task_id: z.string().optional().catch(undefined),
+  reassigned_to_agent_id: z.string().optional().catch(undefined),
   cancelled_by: TaskCancellationActorSchema.optional().catch(undefined),
   id: z.string(),
   agent_id: z.string().default(""),
@@ -3072,6 +3115,7 @@ export const AgentTaskSchema = z.lazy(() => z.object({
   // the UI already renders as an em dash.
   usage: z.array(TaskUsageSchema).optional().catch(undefined),
   preset_run: TaskPresetRunSchema.optional().catch(undefined),
+  provenance: TaskProvenanceSchema.optional().catch(undefined),
 }).loose());
 
 // Outcome counts are required: every backend that serves this endpoint
@@ -3090,6 +3134,13 @@ export const AgentActivityBucketListSchema = z.lazy(() => z.array(z.object({
 }).loose()));
 
 export const AgentTaskListSchema = z.lazy(() => z.array(AgentTaskSchema));
+
+export const ReassignTaskResponseSchema = z.lazy(() => z.object({
+  cancelled_task: AgentTaskSchema,
+  task: AgentTaskSchema,
+  coalesced: z.boolean().default(false),
+  assignee_updated: z.boolean().default(false),
+}));
 
 export const AgentTaskPageSchema = z.lazy(() => z.object({
   tasks: AgentTaskListSchema,
@@ -3223,6 +3274,15 @@ const ChatChannelSourceSchema = z.lazy(() => z.object({
   route_revision: z.number().default(0),
 }).loose());
 
+export const ChatEffectiveRuntimeSchema = z.lazy(() => z.object({
+  id: z.string(),
+  name: z.string(),
+  host: z.string().default(""),
+  status: z.string().default(""),
+  provider: z.string().default(""),
+  overridden: z.boolean().default(false),
+}).loose());
+
 export const ChatSessionSchema: z.ZodType<ChatSession> = z.lazy(() => z.object({
   forked_from_session_id: z.string().uuid().nullable().optional().catch(undefined),
   fork_last_message_id: z.string().uuid().nullable().optional().catch(undefined),
@@ -3242,6 +3302,8 @@ export const ChatSessionSchema: z.ZodType<ChatSession> = z.lazy(() => z.object({
   last_message: ChatLastMessageSchema.nullable().optional().catch(undefined),
   pinned: z.boolean().optional(),
   preset_name: z.string().nullable().optional().catch(undefined),
+  runtime_override_id: z.string().nullable().optional().catch(null),
+  effective_runtime: ChatEffectiveRuntimeSchema.nullable().optional().catch(null),
   channel_source: ChatChannelSourceSchema.optional().catch(undefined),
   compacting: z.boolean().optional().catch(undefined),
   context_tokens: z.number().nullable().optional().catch(undefined),
@@ -3999,6 +4061,10 @@ export const UserSchema = z.lazy(() => z.object({
   language: z.string().nullable().default(null),
   profile_description: z.string().default(""),
   timezone: z.string().nullable().default(null),
+  github_login: z.string().nullable().optional().catch(undefined),
+  github_noreply_email: z.string().nullable().optional().catch(undefined),
+  git_name: z.string().nullable().optional().catch(undefined),
+  git_email: z.string().nullable().optional().catch(undefined),
   // No default: absence is the "server cannot track" signal. A malformed
   // value degrades to that state instead of discarding the whole user.
   whats_new_seen_version: z.string().nullable().optional().catch(undefined),
@@ -4783,6 +4849,62 @@ export const BatchUpdateIssuesResponseSchema = z.lazy(() => z
 /** A batch response that failed validation: whatever was written is unknown. */
 export const UNCONFIRMED_BATCH_UPDATE: BatchUpdateIssuesResponse = { updated: 0, unconfirmed: true };
 
+const BATCH_AGENT_ENV_STATUSES: readonly string[] = [
+  "updated",
+  "unchanged",
+  "skipped",
+  "failed",
+] satisfies BatchAgentEnvStatus[];
+
+const envKeyList = z.array(z.string()).catch([]);
+
+// A status this client does not know is not a confirmed write: it reads as
+// skipped, never as updated.
+const BatchAgentEnvResultSchema = z
+  .object({
+    agent_id: z.string().min(1),
+    status: z.string(),
+    reason: z.string().optional().catch(undefined),
+    added: envKeyList.optional(),
+    overwritten: envKeyList.optional(),
+    removed: envKeyList.optional(),
+  })
+  .loose()
+  .transform(
+    (value): BatchAgentEnvResult => ({
+      agent_id: value.agent_id,
+      status: BATCH_AGENT_ENV_STATUSES.includes(value.status)
+        ? (value.status as BatchAgentEnvStatus)
+        : "skipped",
+      ...(value.reason !== undefined ? { reason: value.reason } : {}),
+      added: value.added ?? [],
+      overwritten: value.overwritten ?? [],
+      removed: value.removed ?? [],
+    }),
+  );
+
+export const BatchUpdateAgentEnvResponseSchema = z.lazy(() =>
+  z
+    .object({
+      dry_run: z.boolean().catch(false),
+      results: z.array(BatchAgentEnvResultSchema),
+    })
+    .loose()
+    .transform(
+      (value): BatchUpdateAgentEnvResponse => ({
+        dry_run: value.dry_run,
+        results: value.results,
+      }),
+    ),
+);
+
+/** A batch env response that failed validation: whatever was written is unknown. */
+export const UNCONFIRMED_BATCH_AGENT_ENV: BatchUpdateAgentEnvResponse = {
+  dry_run: false,
+  results: [],
+  unconfirmed: true,
+};
+
 const WorkspaceSubscriptionPriceSchema = (
   expected: "month" | "year",
 ) =>
@@ -5445,8 +5567,8 @@ export const EMPTY_REDEEM_DINGTALK_BINDING_TOKEN_RESPONSE: RedeemDingTalkBinding
 };
 
 // WeCom smart-bot ("智能机器人" / aibot) installation responses. `.loose()` so a
-// newer backend field never fails the parse on an older desktop build (see
-// CLAUDE.md → API Compatibility). Defaults are chosen so a malformed response
+// newer backend field never fails the parse on an older desktop build.
+// Defaults are chosen so a malformed response
 // degrades safely: `configured` defaults false (renders the "ask your operator"
 // state rather than a Connect dialog whose submit is guaranteed to fail), and a
 // missing `status` defaults to "revoked" rather than "active" so a broken read
@@ -5973,8 +6095,18 @@ export const IssueWakeupSummaryRowSchema = z.lazy(() => IssueWakeupSchema.unwrap
   id: true, issue_id: true, agent_id: true, agent_name: true, kind: true, mode: true,
   event_types: true, filter_task_id: true, filter_agent_name: true, interval_seconds: true,
   filter_actor_type: true, filter_actor_id: true, filter_actor_name: true,
-  cron_expression: true, timezone: true, next_fire_at: true, condition: true,
+  cron_expression: true, timezone: true, next_fire_at: true, expires_at: true, condition: true,
 }).extend({ active_count: z.number().int().positive(), event_count: z.number().int().nonnegative() }));
+
+// One bad row drops only that row: the indicator is a cue, never a reason to blank a list.
+const GitHubRateLimitResumeRowSchema = z.object({
+  issue_id: z.string().min(1),
+  reset_at: z.string().refine((v) => !Number.isNaN(Date.parse(v))),
+  wake_at: z.string().refine((v) => !Number.isNaN(Date.parse(v))),
+});
+export const GitHubRateLimitResumeListSchema = z.lazy(() => z
+  .array(GitHubRateLimitResumeRowSchema.nullable().catch(null))
+  .transform((rows) => rows.filter((r): r is NonNullable<typeof r> => r !== null)));
 
 export const WorkspaceWakeupPageSchema = z.lazy(() => z.object({
   items: z.array(IssueWakeupSchema.unwrap().omit({ instruction: true }).extend({
@@ -6339,3 +6471,52 @@ export const WorkspaceListItemSchema = z.lazy(() => z.object({
 export const WorkspacePinnedSchema = z.lazy(() => z.object({
   pinned_at: z.iso.datetime({ offset: true }).nullable().catch(null),
 }));
+
+// Public MCP OAuth 2.1 grant list (consumed by Settings -> Multica MCP on Web & Desktop).
+// Uses loose() and tolerant defaults so future fields never break older desktop clients.
+export const McpOAuthGrantSchema = z.lazy(() => z.object({
+  id: z.string(),
+  client_id: z.string().default(""),
+  client_name: z.string().default(""),
+  workspace_id: z.string().default(""),
+  workspace_name: z.string().default(""),
+  workspace_slug: z.string().default(""),
+  scopes: z.array(z.string()).catch([]).default([]),
+  last_used_at: z.string().nullable().catch(null).default(null),
+  created_at: z.string().default(""),
+}).loose());
+
+export const McpOAuthGrantListSchema = z.lazy(() => z.array(McpOAuthGrantSchema));
+
+export const McpCallLogSchema = z.lazy(() => z.object({
+  id: z.string(),
+  workspace_id: z.string().nullable().optional(),
+  user_id: z.string().default(""),
+  user_name: z.string().optional().catch("").default(""),
+  auth_type: z.string().default("pat"),
+  token_id: z.string().nullable().optional(),
+  grant_id: z.string().nullable().optional(),
+  token_name: z.string().default(""),
+  token_prefix: z.string().default(""),
+  client_name: z.string().default(""),
+  tool_name: z.string().default(""),
+  action_kind: z.enum(["read", "write"]).catch("read"),
+  status: z.enum(["ok", "error", "denied"]).catch("ok"),
+  error_message: z.string().optional(),
+  duration_ms: z.number().int().catch(0).default(0),
+  target_type: z.string().optional(),
+  target_id: z.string().optional(),
+  issue_id: z.string().nullable().optional(),
+  issue_identifier: z.string().optional(),
+  summary: z.string().optional(),
+  idempotency_key: z.string().optional(),
+  created_at: z.string().default(""),
+}).loose());
+
+export const ListMcpCallLogsResponseSchema = z.lazy(() => z.object({
+  logs: z.array(McpCallLogSchema).catch([]).default([]),
+  clients: z.array(z.string()).catch([]).default([]),
+  has_more: z.boolean().catch(false).default(false),
+  next_cursor: z.string().optional(),
+  can_view_workspace: z.boolean().optional().catch(false).default(false),
+}).loose());
