@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/dbid"
@@ -290,4 +291,44 @@ func TestDeclaredInputsAlwaysRunForOtherFireKinds(t *testing.T) {
 
 func recordReceipt(id pgtype.UUID, revision int64, eventType string) db.RecordWakeupReceiptParams {
 	return db.RecordWakeupReceiptParams{ID: dbid.NewV7(), WakeupID: id, Revision: revision, EventKey: eventType + ":" + util.UUIDToString(dbid.NewV7()), EventType: eventType, Payload: []byte(`{}`)}
+}
+
+// CHE-12524: the children input hashes membership and status, not a child's
+// revision, so an unrelated edit on a child does not defeat the skip.
+func TestDeclaredChildrenWatchIgnoresRevisionButSeesProgress(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change   func(e skipEnv, t *testing.T, child string)
+		wantRuns int
+	}{
+		"child revision bump only": {func(e skipEnv, t *testing.T, child string) {
+			e.f.Exec(t, `UPDATE issue SET revision=revision+1, updated_at=now() WHERE id=$1`, child)
+		}, 1},
+		"parent revision bump only": {func(e skipEnv, t *testing.T, _ string) {
+			e.f.Exec(t, `UPDATE issue SET revision=revision+1 WHERE id=$1`, e.issue)
+		}, 1},
+		"child status change": {func(e skipEnv, t *testing.T, child string) {
+			e.f.Exec(t, `UPDATE issue SET status='in_review', revision=revision+1 WHERE id=$1`, child)
+		}, 2},
+		"child added": {func(e skipEnv, t *testing.T, _ string) {
+			e.f.Issue(t, "second child", testutil.Cols{"parent_issue_id": e.issue, "status": "todo"})
+		}, 2},
+		"child removed": {func(e skipEnv, t *testing.T, child string) {
+			e.f.Exec(t, `UPDATE issue SET parent_issue_id=NULL WHERE id=$1`, child)
+		}, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newSkipEnv(t, false)
+			e.blockMode(t)
+			child := e.f.Issue(t, "child", testutil.Cols{"parent_issue_id": e.issue, "status": "in_progress"})
+			id := e.declared(t, "children")
+			e.twoFires(t, id, func() { tc.change(e, t, child) })
+			if got := wakeRuns(t, e.f, id); got != tc.wantRuns {
+				t.Fatalf("runs = %d, want %d", got, tc.wantRuns)
+			}
+			wantSkips := 2 - tc.wantRuns
+			if got := e.declaredSkips(t); got != wantSkips {
+				t.Fatalf("skip entries = %d, want %d", got, wantSkips)
+			}
+		})
+	}
 }
