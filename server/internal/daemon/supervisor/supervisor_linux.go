@@ -53,6 +53,9 @@ type Config struct {
 	// StartServices starts profile-owned services while the profile lock is held.
 	// Its stop function must wait for the services to finish.
 	StartServices func(context.Context) (func(), error)
+	// ServiceGenerationDone runs after a worker generation's service socket
+	// closes, so profile-owned services can release state it held.
+	ServiceGenerationDone func(genID string)
 }
 
 type WorkerInfo struct {
@@ -409,7 +412,7 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	sess.outSeq = outSeq
 	sess.inSeq = inSeq
 	s.startSessionReader(sess)
-	defer s.budget.ReleaseGeneration(genID)
+	defer s.releaseGeneration(genID)
 
 	s.mu.Lock()
 	s.state = StateActive
@@ -542,7 +545,7 @@ func (s *Supervisor) startSessionReader(sess *workerSession) {
 // ServeWorkerBudget serves MsgServiceRequest calls for one worker generation
 // over sock and releases that generation's budget entries when the socket closes.
 func (s *Supervisor) ServeWorkerBudget(ctx context.Context, genID string, epoch uint64, sock *os.File) error {
-	defer s.budget.ReleaseGeneration(genID)
+	defer s.releaseGeneration(genID)
 	sess := &workerSession{sock: sock, genID: genID}
 	done := make(chan struct{})
 	defer close(done)
@@ -581,6 +584,13 @@ func (s *Supervisor) ServeWorkerBudget(ctx context.Context, genID string, epoch 
 		if werr := sess.sendEnvelope(MsgServiceResponse, epoch, resp); werr != nil {
 			return werr
 		}
+	}
+}
+
+func (s *Supervisor) releaseGeneration(genID string) {
+	s.budget.ReleaseGeneration(genID)
+	if s.cfg.ServiceGenerationDone != nil {
+		s.cfg.ServiceGenerationDone(genID)
 	}
 }
 

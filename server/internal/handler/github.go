@@ -2671,6 +2671,14 @@ func (h *Handler) mirrorPullRequestForWorkspace(ctx context.Context, wsID pgtype
 				touched[issueID] = struct{}{}
 			}
 		}
+		// A close without merge can leave the last open PR closed, which is what
+		// completes an issue whose other PR merged earlier (CHE-12571). The
+		// decision is a no-op when nothing merged.
+		if state == "closed" && prevState != "closed" {
+			for _, issueID := range closingIssueIDs {
+				touched[issueID] = struct{}{}
+			}
+		}
 		ids := make([]pgtype.UUID, 0, len(touched))
 		for issueID := range touched {
 			ids = append(ids, issueID)
