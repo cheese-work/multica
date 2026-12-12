@@ -13349,6 +13349,17 @@ func (d *Daemon) reserveEnvRootForGC(envRoot string) (release func(), ok bool) {
 	if d.activeEnvRoots[key] > 0 || d.deletingEnvRoots[key] {
 		return nil, false
 	}
+	// The in-memory guard only covers tasks of this process. A task run by
+	// another daemon process on the same workspaces root (a supervised worker
+	// generation still draining, CHE-12509 D2) holds the env root's kernel
+	// .task_lock; never evict a root whose lock is held, and fail closed when
+	// the probe itself errors.
+	if held, err := execenv.EnvRootHeldByLiveExecution(envRoot); held || err != nil {
+		if err != nil && d.logger != nil {
+			d.logger.Warn("gc: env root lock probe failed; skipping", "env_root", envRoot, "error", err)
+		}
+		return nil, false
+	}
 	d.deletingEnvRoots[key] = true
 	return func() {
 		d.activeEnvRootsMu.Lock()
