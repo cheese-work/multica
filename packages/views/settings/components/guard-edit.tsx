@@ -12,8 +12,9 @@ import { workspaceKeys } from "@multica/core/workspace/queries";
 import type { Workspace } from "@multica/core/types";
 import { Button } from "@multica/ui/components/ui/button";
 import { Input } from "@multica/ui/components/ui/input";
+import { Textarea } from "@multica/ui/components/ui/textarea";
 import { useT } from "../../i18n";
-import { type GuardEdit, type GuardRow, applyGuardEdit, parseGuardPolicy } from "./guard-model";
+import { type GuardEdit, type GuardRow, applyGuardEdit, parseGuardPolicy, parseGuardTargets } from "./guard-model";
 
 const EMPTY_DRAFT: SettingsFieldsDraft = {};
 const EDIT_ACTIONS = ["fix", "deny", "shadow", "pass"] as const;
@@ -30,7 +31,7 @@ type Phase =
 /** Values of the named workspace plugin in a stored policy; null when it is gone. */
 function currentValues(version: GuardPolicyVersion, name: string): GuardEdit | null {
   const plugin = parseGuardPolicy({ guard_policy: version.policy })?.plugins.find((p) => p.scope === "workspace" && p.name === name);
-  return plugin && plugin.action !== "unknown" ? { action: plugin.action, message: plugin.message } : null;
+  return plugin && plugin.action !== "unknown" ? { action: plugin.action, message: plugin.message, targets: plugin.targets } : null;
 }
 
 /** The policy version a draft started from, or null when the stored JSON is unusable. */
@@ -66,11 +67,20 @@ export function GuardEditor({ row, onClose }: { row: GuardRow; onClose: () => vo
   const edit: GuardEdit = {
     action: (draft.action as GuardEdit["action"] | undefined) ?? fromBase?.action ?? (row.action === "unknown" ? "pass" : row.action),
     message: draft.message ?? fromBase?.message ?? row.message,
+    // Only a wakeup-route rule has targets; any other rule keeps what is stored.
+    ...(row.builtin === "wakeup-route" && {
+      targets: draft.targets === undefined ? (fromBase?.targets ?? row.targets) : parseGuardTargets(draft.targets),
+    }),
   };
   // Every change freezes the version the form started from; the live query never replaces it.
   const change = (next: Partial<GuardEdit>) => {
     const values = { ...edit, ...next };
-    patchDraft({ action: values.action, message: values.message, base: draft.base ?? (base ? JSON.stringify(base) : undefined) });
+    patchDraft({
+      action: values.action,
+      message: values.message,
+      ...(values.targets && { targets: values.targets.join("\n") }),
+      base: draft.base ?? (base ? JSON.stringify(base) : undefined),
+    });
   };
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const busy = phase.kind === "saving";
@@ -127,7 +137,7 @@ export function GuardEditor({ row, onClose }: { row: GuardRow; onClose: () => vo
             className="min-h-11 md:min-h-0"
             onClick={() => {
               const values = currentValues(current, row.name);
-              if (values) patchDraft({ ...values, base: JSON.stringify(current) });
+              if (values) patchDraft({ action: values.action, message: values.message, targets: values.targets?.join("\n"), base: JSON.stringify(current) });
               else clearDraft();
               qc.setQueryData(guardPolicyOptions(wsId).queryKey, current);
               setPhase({ kind: "idle" });
@@ -172,6 +182,21 @@ export function GuardEditor({ row, onClose }: { row: GuardRow; onClose: () => vo
           <Input id="guard-edit-message" value={edit.message} disabled={busy || !base} onChange={(event) => change({ message: event.target.value })} />
           <p className="text-caption text-muted-foreground">{t(($) => $.guard.edit_message_hint)}</p>
         </div>
+        {edit.targets && (
+          <>
+            <label htmlFor="guard-edit-targets" className="text-muted-foreground">{t(($) => $.guard.targets)}</label>
+            <div className="space-y-1">
+              <Textarea
+                id="guard-edit-targets"
+                rows={3}
+                value={draft.targets ?? edit.targets.join("\n")}
+                disabled={busy || !base}
+                onChange={(event) => patchDraft({ action: edit.action, message: edit.message, targets: event.target.value, base: draft.base ?? (base ? JSON.stringify(base) : undefined) })}
+              />
+              <p className="text-caption text-muted-foreground">{t(($) => $.guard.edit_targets_hint)}</p>
+            </div>
+          </>
+        )}
       </div>
       {isError && <p role="alert" className="text-caption text-destructive">{t(($) => $.guard.edit_load_error)}</p>}
       {phase.kind === "cancelled" && <p role="status" className="text-caption text-destructive">{t(($) => $.guard.edit_cancelled)}</p>}
