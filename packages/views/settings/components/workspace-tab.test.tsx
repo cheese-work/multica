@@ -726,6 +726,45 @@ describe("WorkspaceTab — automatic updates", () => {
     releases[1]?.();
   });
 
+  it("saves after_minutes alone, rejects values outside 30 to 4320 and clears it with an empty field", async () => {
+    const user = setupUser();
+    mockUpdateWorkspace.mockImplementation(async () => workspaceRef.current);
+    render(<WorkspaceTab />, { wrapper: I18nWrapper });
+    const minutes = screen.getByRole("spinbutton", { name: "After (minutes, optional)" });
+    expect(minutes).toHaveValue(null);
+
+    await user.type(minutes, "29");
+    await user.tab();
+    expect(screen.getByText("Enter a whole number from 30 to 4320, or leave empty to use hours.")).toBeInTheDocument();
+    expect(mockUpdateWorkspace).not.toHaveBeenCalled();
+
+    await user.clear(minutes);
+    await user.type(minutes, "30");
+    await user.tab();
+    await waitFor(() => expect(mockUpdateWorkspace).toHaveBeenCalledTimes(1));
+    expect(mockUpdateWorkspace).toHaveBeenLastCalledWith("workspace-1", {
+      idle_started_guard: { after_minutes: 30 },
+    });
+  });
+
+  it("clears a saved after_minutes with null", async () => {
+    const user = setupUser();
+    workspaceRef.current = {
+      ...workspaceRef.current,
+      settings: { idle_started_guard: { mode: "act", after_hours: 4, after_minutes: 45 } },
+    };
+    mockUpdateWorkspace.mockImplementation(async () => workspaceRef.current);
+    render(<WorkspaceTab />, { wrapper: I18nWrapper });
+    const minutes = screen.getByRole("spinbutton", { name: "After (minutes, optional)" });
+    expect(minutes).toHaveValue(45);
+    await user.clear(minutes);
+    await user.tab();
+    await waitFor(() => expect(mockUpdateWorkspace).toHaveBeenCalledTimes(1));
+    expect(mockUpdateWorkspace).toHaveBeenLastCalledWith("workspace-1", {
+      idle_started_guard: { after_minutes: null },
+    });
+  });
+
   it("shows the saved idle guard", () => {
     workspaceRef.current = {
       ...workspaceRef.current,

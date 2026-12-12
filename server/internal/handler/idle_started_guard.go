@@ -44,7 +44,8 @@ func validateIdleGuardPatch(raw json.RawMessage) error {
 			return fmt.Errorf("idle_started_guard.after_hours must be an integer from 1 to %d", idleGuardMaxHours)
 		}
 	}
-	if v, present := patch["after_minutes"]; present {
+	// null clears after_minutes, so the threshold falls back to after_hours.
+	if v, present := patch["after_minutes"]; present && v != nil {
 		if err := runguard.ValidateIdleAfterMinutes(v); err != nil {
 			return err
 		}

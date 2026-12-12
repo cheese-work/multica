@@ -21,9 +21,14 @@ const MODES = ["off", "shadow", "act"] as const;
 type IdleGuardMode = (typeof MODES)[number];
 const DEFAULT_AFTER_HOURS = 4;
 const MAX_AFTER_HOURS = 72;
+const MIN_AFTER_MINUTES = 30;
+const MAX_AFTER_MINUTES = 4320;
 
 const isValidHours = (value: number) =>
   Number.isInteger(value) && value >= 1 && value <= MAX_AFTER_HOURS;
+
+const isValidMinutes = (value: number) =>
+  Number.isInteger(value) && value >= MIN_AFTER_MINUTES && value <= MAX_AFTER_MINUTES;
 
 /** settings.idle_started_guard is untyped JSON: a malformed field reads as its default. */
 function readIdleGuard(settings: Record<string, unknown> | undefined) {
@@ -33,7 +38,11 @@ function readIdleGuard(settings: Record<string, unknown> | undefined) {
   const hours = typeof guard.after_hours === "number" && isValidHours(guard.after_hours)
     ? guard.after_hours
     : DEFAULT_AFTER_HOURS;
-  return { mode, hours };
+  // after_minutes, when set, takes precedence over after_hours on the server.
+  const minutes = typeof guard.after_minutes === "number" && isValidMinutes(guard.after_minutes)
+    ? guard.after_minutes
+    : null;
+  return { mode, hours, minutes };
 }
 
 /**
@@ -49,10 +58,13 @@ export function IdleGuardRows({ workspace, canEdit }: { workspace: Workspace; ca
   const [hoursDraft, setHoursDraft] = useState<string | null>(null);
   const hoursText = hoursDraft ?? String(saved.hours);
   const hoursInvalid = hoursDraft !== null && (hoursText.trim() === "" || !isValidHours(Number(hoursText)));
+  const [minutesDraft, setMinutesDraft] = useState<string | null>(null);
+  const minutesText = minutesDraft ?? (saved.minutes === null ? "" : String(saved.minutes));
+  const minutesInvalid = minutesDraft !== null && minutesText.trim() !== "" && !isValidMinutes(Number(minutesText));
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const modeLabel = (mode: IdleGuardMode) => t(($) => $.workspace[`idle_guard_${mode}`]);
 
-  function save(next: { mode?: IdleGuardMode; after_hours?: number }, onSaved?: () => void) {
+  function save(next: { mode?: IdleGuardMode; after_hours?: number; after_minutes?: number | null }, onSaved?: () => void) {
     const run = async () => {
       try {
         const updated = await api.updateWorkspace(workspace.id, { idle_started_guard: next });
@@ -72,6 +84,14 @@ export function IdleGuardRows({ workspace, canEdit }: { workspace: Workspace; ca
     const hours = Number(hoursText);
     if (hours === saved.hours) return setHoursDraft(null);
     save({ after_hours: hours }, () => setHoursDraft(null));
+  }
+
+  // An empty field clears after_minutes (sent as null), so after_hours applies again.
+  function saveMinutes() {
+    if (minutesDraft === null || minutesInvalid) return;
+    const minutes = minutesText.trim() === "" ? null : Number(minutesText);
+    if (minutes === saved.minutes) return setMinutesDraft(null);
+    save({ after_minutes: minutes }, () => setMinutesDraft(null));
   }
 
   return (
@@ -99,7 +119,9 @@ export function IdleGuardRows({ workspace, canEdit }: { workspace: Workspace; ca
           </Select>
         ) : (
           <p className="text-body text-foreground">
-            {t(($) => $.workspace.idle_guard_readonly, { mode: modeLabel(saved.mode), hours: saved.hours })}
+            {saved.minutes === null
+              ? t(($) => $.workspace.idle_guard_readonly, { mode: modeLabel(saved.mode), hours: saved.hours })
+              : t(($) => $.workspace.idle_guard_readonly_minutes, { mode: modeLabel(saved.mode), minutes: saved.minutes })}
           </p>
         )}
       </SettingsRow>
@@ -122,6 +144,29 @@ export function IdleGuardRows({ workspace, canEdit }: { workspace: Workspace; ca
           {hoursInvalid ? (
             <p className="mt-1 text-caption text-destructive">
               {t(($) => $.workspace.idle_guard_hours_invalid)}
+            </p>
+          ) : null}
+        </SettingsRow>
+      ) : null}
+
+      {canEdit ? (
+        <SettingsRow label={t(($) => $.workspace.idle_guard_minutes_label)} size="code">
+          <Input
+            type="number"
+            inputMode="numeric"
+            min={MIN_AFTER_MINUTES}
+            max={MAX_AFTER_MINUTES}
+            step={1}
+            name="workspace-idle-guard-minutes"
+            aria-label={t(($) => $.workspace.idle_guard_minutes_label)}
+            aria-invalid={minutesInvalid || undefined}
+            value={minutesText}
+            onChange={(event) => setMinutesDraft(event.target.value)}
+            onBlur={saveMinutes}
+          />
+          {minutesInvalid ? (
+            <p className="mt-1 text-caption text-destructive">
+              {t(($) => $.workspace.idle_guard_minutes_invalid)}
             </p>
           ) : null}
         </SettingsRow>
