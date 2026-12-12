@@ -415,11 +415,12 @@ func (h *Handler) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create workspace")
 		return
 	}
-	// New workspaces default to Managed Bot Git identity; existing workspaces
-	// without this key retain host compatibility mode until opted in (MUL-10855).
+	// Fork (CHE-12509 D3): new workspaces default to the host Git identity.
+	// Upstream v0.15.0 writes "bot" here (MUL-10855); in the fork Managed Bot
+	// mode stays opt-in, and it is refused while a push broker is configured.
 	updatedWS, err := qtx.UpdateWorkspace(r.Context(), db.UpdateWorkspaceParams{
 		ID:       ws.ID,
-		Settings: []byte(`{"agent_git_identity_mode":"bot"}`),
+		Settings: []byte(`{"agent_git_identity_mode":"host"}`),
 	})
 	if err != nil {
 		slog.Warn("initialize workspace default settings failed", append(logger.RequestAttrs(r), "error", err)...)
