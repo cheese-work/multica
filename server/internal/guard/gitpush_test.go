@@ -538,3 +538,99 @@ func TestGitPushDispositionsHumanBypassAndProvenance(t *testing.T) {
 		t.Fatalf("allowlist must still run before prose preflight: code=%d errs=%s", code, errs)
 	}
 }
+
+func TestGitPushConfiguredRemotePushAndMatchingDefault(t *testing.T) {
+	g := newGitTestEnv(t)
+	pol := g.denyPolicy()
+
+	// 1. remote.<name>.push configured with a bad second branch while HEAD is clean.
+	runGit(g.t, g.workDir, "checkout", "-q", "-b", "feat/clean-head", "main")
+	writeRepoFile(g.t, g.workDir, "docs/clean-head.md", "# Clean\nClean head line.\n")
+	runGit(g.t, g.workDir, "add", "docs/clean-head.md")
+	runGit(g.t, g.workDir, "commit", "-q", "-m", "docs: clean head")
+
+	runGit(g.t, g.workDir, "checkout", "-q", "-b", "feat/bad-second", "main")
+	writeRepoFile(g.t, g.workDir, "docs/bad-second.md", "# Bad Second\nSecond branch; fails.\n")
+	runGit(g.t, g.workDir, "add", "docs/bad-second.md")
+	runGit(g.t, g.workDir, "commit", "-q", "-m", "docs: bad second branch")
+
+	runGit(g.t, g.workDir, "checkout", "-q", "feat/clean-head")
+	runGit(g.t, g.workDir, "config", "--add", "remote.origin.push", "refs/heads/feat/clean-head")
+	runGit(g.t, g.workDir, "config", "--add", "remote.origin.push", "refs/heads/feat/bad-second")
+
+	beforeOriginRefs := runGit(g.t, g.originDir, "show-ref")
+	code, _, errs, logStr := g.execPush(pol, nil, "-C", g.workDir, "push", "origin")
+	if code != 2 {
+		t.Fatalf("plain push with remote.origin.push bad second branch must exit 2, got %d errs=%s log=%s", code, errs, logStr)
+	}
+	if afterOriginRefs := runGit(g.t, g.originDir, "show-ref"); afterOriginRefs != beforeOriginRefs {
+		t.Fatalf("remote refs mutated on refused remote.origin.push:\nbefore:\n%s\nafter:\n%s", beforeOriginRefs, afterOriginRefs)
+	}
+
+	// Clean remote.origin.push pair succeeds and updates both branches.
+	runGit(g.t, g.workDir, "checkout", "-q", "-b", "feat/clean-second", "main")
+	writeRepoFile(g.t, g.workDir, "docs/clean-second.md", "# Clean Second\nClean second line.\n")
+	runGit(g.t, g.workDir, "add", "docs/clean-second.md")
+	runGit(g.t, g.workDir, "commit", "-q", "-m", "docs: clean second branch")
+	wantSecond := runGit(g.t, g.workDir, "rev-parse", "HEAD")
+
+	runGit(g.t, g.workDir, "checkout", "-q", "feat/clean-head")
+	wantHead := runGit(g.t, g.workDir, "rev-parse", "HEAD")
+	runGit(g.t, g.workDir, "config", "--unset-all", "remote.origin.push")
+	runGit(g.t, g.workDir, "config", "--add", "remote.origin.push", "refs/heads/feat/clean-head")
+	runGit(g.t, g.workDir, "config", "--add", "remote.origin.push", "refs/heads/feat/clean-second")
+
+	if code, _, errs, _ := g.execPush(pol, nil, "-C", g.workDir, "push", "origin"); code != 0 {
+		t.Fatalf("clean remote.origin.push failed: code=%d errs=%s", code, errs)
+	}
+	if got := runGit(g.t, g.originDir, "rev-parse", "refs/heads/feat/clean-head"); got != wantHead {
+		t.Fatalf("clean-head not updated: got=%s want=%s", got, wantHead)
+	}
+	if got := runGit(g.t, g.originDir, "rev-parse", "refs/heads/feat/clean-second"); got != wantSecond {
+		t.Fatalf("clean-second not updated: got=%s want=%s", got, wantSecond)
+	}
+
+	// 2. push.default=matching with a bad matching branch while HEAD is clean on main.
+	runGit(g.t, g.workDir, "config", "--unset-all", "remote.origin.push")
+	runGit(g.t, g.workDir, "checkout", "-q", "-b", "feat/matching", "main")
+	writeRepoFile(g.t, g.workDir, "docs/matching.md", "# Matching\nInitial clean matching line.\n")
+	runGit(g.t, g.workDir, "add", "docs/matching.md")
+	runGit(g.t, g.workDir, "commit", "-q", "-m", "docs: seed matching branch")
+	runGit(g.t, g.workDir, "push", "-q", "origin", "feat/matching")
+
+	// Add a violating commit to feat/matching, then check out clean main as HEAD.
+	writeRepoFile(g.t, g.workDir, "docs/matching.md", "# Matching\nInitial clean matching line.\nAdded violation; refused.\n")
+	runGit(g.t, g.workDir, "add", "docs/matching.md")
+	runGit(g.t, g.workDir, "commit", "-q", "-m", "docs: violating matching branch")
+	runGit(g.t, g.workDir, "checkout", "-q", "main")
+
+	beforeOriginRefs = runGit(g.t, g.originDir, "show-ref")
+	code, _, errs, logStr = g.execPush(pol, nil, "-C", g.workDir, "-c", "push.default=matching", "push", "origin")
+	if code != 2 {
+		t.Fatalf("push.default=matching with bad matching branch must exit 2, got %d errs=%s log=%s", code, errs, logStr)
+	}
+	if afterOriginRefs := runGit(g.t, g.originDir, "show-ref"); afterOriginRefs != beforeOriginRefs {
+		t.Fatalf("remote refs mutated on refused push.default=matching:\nbefore:\n%s\nafter:\n%s", beforeOriginRefs, afterOriginRefs)
+	}
+
+	// Replace feat/matching with a clean commit and verify push.default=matching passes and updates remote.
+	runGit(g.t, g.workDir, "checkout", "-q", "feat/matching")
+	runGit(g.t, g.workDir, "reset", "--hard", "-q", "HEAD~1")
+	writeRepoFile(g.t, g.workDir, "docs/matching.md", "# Matching\nInitial clean matching line.\nClean update.\n")
+	runGit(g.t, g.workDir, "add", "docs/matching.md")
+	runGit(g.t, g.workDir, "commit", "-q", "-m", "docs: clean matching branch")
+	wantMatching := runGit(g.t, g.workDir, "rev-parse", "HEAD")
+	runGit(g.t, g.workDir, "checkout", "-q", "main")
+
+	if code, _, errs, _ := g.execPush(pol, nil, "-C", g.workDir, "-c", "push.default=matching", "push", "origin"); code != 0 {
+		t.Fatalf("clean push.default=matching failed: code=%d errs=%s", code, errs)
+	}
+	if got := runGit(g.t, g.originDir, "rev-parse", "refs/heads/feat/matching"); got != wantMatching {
+		t.Fatalf("feat/matching not updated on clean matching push: got=%s want=%s", got, wantMatching)
+	}
+
+	// 3. Unknown push.default fails explicitly rather than silently checking only HEAD.
+	if code, _, errs, _ := g.execPush(pol, nil, "-C", g.workDir, "-c", "push.default=unknown-mode", "push", "origin"); code != 2 || !strings.Contains(errs, "push.default") {
+		t.Fatalf("unknown push.default must fail explicitly: code=%d errs=%s", code, errs)
+	}
+}

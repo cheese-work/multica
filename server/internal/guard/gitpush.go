@@ -19,16 +19,16 @@ import (
 const emptyTreeSHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 type parsedGitPush struct {
-	prefix    []string
-	subcmd    string
-	isHelp    bool
-	all       bool
-	branches  bool
-	tags      bool
-	mirror    bool
-	delete    bool
-	remote    string
-	refspecs  []string
+	prefix   []string
+	subcmd   string
+	isHelp   bool
+	all      bool
+	branches bool
+	tags     bool
+	mirror   bool
+	delete   bool
+	remote   string
+	refspecs []string
 }
 
 type pushTip struct {
@@ -96,7 +96,7 @@ func (e *Engine) gitPushProsePreflight(ctx context.Context, args []string) (deci
 		return e.proseFailure(mode, "missing-ancestry", err.Error(), args), true
 	}
 
-	tips, err := e.resolvePushTips(ctx, parsed, remoteRefs)
+	tips, err := e.resolvePushTips(ctx, parsed, remote, remoteRefs)
 	if err != nil {
 		return e.proseFailure(mode, "missing-ancestry", err.Error(), args), true
 	}
@@ -588,7 +588,7 @@ func (e *Engine) checkLocalCommitOIDs(ctx context.Context, prefix, oids []string
 	return out, nil
 }
 
-func (e *Engine) resolvePushTips(ctx context.Context, p parsedGitPush, remoteRefs *remoteRefState) ([]pushTip, error) {
+func (e *Engine) resolvePushTips(ctx context.Context, p parsedGitPush, remote string, remoteRefs *remoteRefState) ([]pushTip, error) {
 	var tips []pushTip
 	addRef := func(localRef, remoteRef string) error {
 		r, err := e.runGit(ctx, p.prefix, "rev-parse", "--verify", localRef+"^{commit}")
@@ -608,37 +608,42 @@ func (e *Engine) resolvePushTips(ctx context.Context, p parsedGitPush, remoteRef
 		tips = append(tips, pushTip{localRef: localRef, remoteRef: remoteRef, commitOID: oid})
 		return nil
 	}
-
-	if p.all || p.branches || p.mirror {
+	addAllBranches := func() error {
 		r, err := e.runGit(ctx, p.prefix, "for-each-ref", "--format=%(refname)", "refs/heads")
 		if err != nil || r.Exit != 0 {
-			return nil, fmt.Errorf("cannot list local branches")
+			return fmt.Errorf("cannot list local branches")
 		}
 		for _, ref := range strings.Split(strings.TrimSpace(r.Stdout), "\n") {
 			if ref == "" {
 				continue
 			}
 			if err := addRef(ref, ref); err != nil {
-				return nil, err
+				return err
 			}
 		}
+		return nil
 	}
-	if p.tags || p.mirror {
+	addAllTags := func() error {
 		r, err := e.runGit(ctx, p.prefix, "for-each-ref", "--format=%(refname)", "refs/tags")
-		if err == nil && r.Exit == 0 {
-			for _, ref := range strings.Split(strings.TrimSpace(r.Stdout), "\n") {
-				if ref == "" {
-					continue
-				}
-				if err := addRef(ref, ref); err != nil {
-					return nil, err
-				}
+		if err != nil || r.Exit != 0 {
+			return fmt.Errorf("cannot list local tags")
+		}
+		for _, ref := range strings.Split(strings.TrimSpace(r.Stdout), "\n") {
+			if ref == "" {
+				continue
+			}
+			if err := addRef(ref, ref); err != nil {
+				return err
 			}
 		}
+		return nil
 	}
-	if len(p.refspecs) > 0 {
-		for _, rawSpec := range p.refspecs {
+	resolveRefspecs := func(specs []string) error {
+		for _, rawSpec := range specs {
 			spec := strings.TrimPrefix(rawSpec, "+")
+			if strings.ContainsAny(spec, "*?[") {
+				return fmt.Errorf("cannot resolve wildcard push refspec %s", rawSpec)
+			}
 			src, dst, hasColon := strings.Cut(spec, ":")
 			if hasColon && src == "" {
 				continue // deletion refspec
@@ -649,10 +654,12 @@ func (e *Engine) resolvePushTips(ctx context.Context, p parsedGitPush, remoteRef
 			localRef := src
 			if dst == "" {
 				if src == "HEAD" {
-					if sym, err := e.runGit(ctx, p.prefix, "symbolic-ref", "--quiet", "HEAD"); err == nil && sym.Exit == 0 {
-						dst = strings.TrimSpace(sym.Stdout)
-						localRef = dst
+					sym, err := e.runGit(ctx, p.prefix, "symbolic-ref", "--quiet", "HEAD")
+					if err != nil || sym.Exit != 0 || strings.TrimSpace(sym.Stdout) == "" {
+						return fmt.Errorf("detached HEAD without explicit refspec target")
 					}
+					dst = strings.TrimSpace(sym.Stdout)
+					localRef = dst
 				} else {
 					dst = normalizeBranchRef(src)
 				}
@@ -660,12 +667,98 @@ func (e *Engine) resolvePushTips(ctx context.Context, p parsedGitPush, remoteRef
 				dst = normalizeBranchRef(dst)
 			}
 			if err := addRef(localRef, dst); err != nil {
-				return nil, err
+				return err
 			}
+		}
+		return nil
+	}
+
+	if p.all || p.branches || p.mirror {
+		if err := addAllBranches(); err != nil {
+			return nil, err
+		}
+	}
+	if p.tags || p.mirror {
+		if err := addAllTags(); err != nil {
+			return nil, err
+		}
+	}
+	if len(p.refspecs) > 0 {
+		if err := resolveRefspecs(p.refspecs); err != nil {
+			return nil, err
 		}
 		return tips, nil
 	}
-	if !p.all && !p.branches && !p.tags && !p.mirror {
+	if p.all || p.branches || p.tags || p.mirror {
+		return tips, nil
+	}
+
+	// Plain push without CLI refspecs or --all/--branches/--tags/--mirror:
+	// honor remote.<name>.mirror, remote.<name>.push, then push.default.
+	if remote != "" {
+		mr, err := e.runGit(ctx, p.prefix, "config", "--bool", "--get", "remote."+remote+".mirror")
+		if err != nil || (mr.Exit != 0 && mr.Exit != 1) {
+			return nil, fmt.Errorf("cannot read remote.%s.mirror", remote)
+		}
+		if mr.Exit == 0 && strings.TrimSpace(mr.Stdout) == "true" {
+			if err := addAllBranches(); err != nil {
+				return nil, err
+			}
+			if err := addAllTags(); err != nil {
+				return nil, err
+			}
+			return tips, nil
+		}
+
+		pr, err := e.runGit(ctx, p.prefix, "config", "--get-all", "remote."+remote+".push")
+		if err != nil || (pr.Exit != 0 && pr.Exit != 1) {
+			return nil, fmt.Errorf("cannot read remote.%s.push", remote)
+		}
+		if pr.Exit == 0 {
+			var cfgSpecs []string
+			for _, line := range strings.Split(strings.TrimSpace(pr.Stdout), "\n") {
+				if s := strings.TrimSpace(line); s != "" {
+					cfgSpecs = append(cfgSpecs, s)
+				}
+			}
+			if len(cfgSpecs) > 0 {
+				if err := resolveRefspecs(cfgSpecs); err != nil {
+					return nil, err
+				}
+				return tips, nil
+			}
+		}
+	}
+
+	pdRes, err := e.runGit(ctx, p.prefix, "config", "--get", "push.default")
+	if err != nil || (pdRes.Exit != 0 && pdRes.Exit != 1) {
+		return nil, fmt.Errorf("cannot read push.default")
+	}
+	pushDefault := ""
+	if pdRes.Exit == 0 {
+		pushDefault = strings.TrimSpace(pdRes.Stdout)
+	}
+
+	switch pushDefault {
+	case "nothing":
+		return nil, nil
+	case "matching":
+		r, err := e.runGit(ctx, p.prefix, "for-each-ref", "--format=%(refname)", "refs/heads")
+		if err != nil || r.Exit != 0 {
+			return nil, fmt.Errorf("cannot list local branches for matching push")
+		}
+		for _, ref := range strings.Split(strings.TrimSpace(r.Stdout), "\n") {
+			if ref == "" {
+				continue
+			}
+			if _, onRemote := remoteRefs.remoteRefOID[ref]; onRemote {
+				if err := addRef(ref, ref); err != nil {
+					return nil, err
+				}
+			}
+		}
+		return tips, nil
+	case "current", "upstream", "tracking", "simple", "":
 		sym, err := e.runGit(ctx, p.prefix, "symbolic-ref", "--quiet", "HEAD")
 		if err != nil || sym.Exit != 0 || strings.TrimSpace(sym.Stdout) == "" {
 			return nil, fmt.Errorf("detached HEAD without explicit refspec")
@@ -673,14 +766,21 @@ func (e *Engine) resolvePushTips(ctx context.Context, p parsedGitPush, remoteRef
 		fullBranch := strings.TrimSpace(sym.Stdout)
 		remoteRef := fullBranch
 		short := strings.TrimPrefix(fullBranch, "refs/heads/")
-		if m, err := e.runGit(ctx, p.prefix, "config", "--get", "branch."+short+".merge"); err == nil && m.Exit == 0 && strings.TrimSpace(m.Stdout) != "" {
-			remoteRef = normalizeBranchRef(strings.TrimSpace(m.Stdout))
+		if pushDefault != "current" {
+			m, err := e.runGit(ctx, p.prefix, "config", "--get", "branch."+short+".merge")
+			if err == nil && m.Exit == 0 && strings.TrimSpace(m.Stdout) != "" {
+				remoteRef = normalizeBranchRef(strings.TrimSpace(m.Stdout))
+			} else if pushDefault == "upstream" || pushDefault == "tracking" {
+				return nil, fmt.Errorf("branch %s has no upstream merge configuration", short)
+			}
 		}
 		if err := addRef(fullBranch, remoteRef); err != nil {
 			return nil, err
 		}
+		return tips, nil
+	default:
+		return nil, fmt.Errorf("unsupported push.default %q", pushDefault)
 	}
-	return tips, nil
 }
 
 func normalizeBranchRef(ref string) string {
