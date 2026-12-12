@@ -49,6 +49,8 @@ var builtinFlags = map[string][]string{
 	"ci-wait": {},
 	// multica-wakeup only logs.
 	"multica-wakeup": {},
+	// wakeup-route only logs or refuses.
+	"wakeup-route": {},
 }
 
 // Match selects calls: the tool and the leading non-flag words after it.
@@ -66,6 +68,9 @@ type Plugin struct {
 	Message    string   `json:"message,omitempty"`
 	FailClosed bool     `json:"fail_closed,omitempty"`
 	AllowFlags []string `json:"allow_flags,omitempty"`
+	// Targets lists the agent IDs that may run a status check (builtin
+	// wakeup-route). Empty disables the route check.
+	Targets []string `json:"targets,omitempty"`
 }
 
 // ReviewRule names the GitHub reviewers for a repository. Repo is owner/name,
@@ -154,6 +159,16 @@ func (p *Policy) validate() error {
 		}
 		if pl.Action == ActionDeny && pl.Builtin == "" && pl.Message == "" {
 			return fmt.Errorf("plugin %q: action deny needs a message", pl.Name)
+		}
+		if pl.Builtin != "wakeup-route" && pl.Targets != nil {
+			return fmt.Errorf("plugin %q: targets needs builtin wakeup-route", pl.Name)
+		}
+		seenTargets := map[string]bool{}
+		for _, id := range pl.Targets {
+			if strings.TrimSpace(id) == "" || seenTargets[id] {
+				return fmt.Errorf("plugin %q: targets has an empty or duplicate entry %q", pl.Name, id)
+			}
+			seenTargets[id] = true
 		}
 		if pl.Builtin == "" {
 			if len(pl.AllowFlags) > 0 {
