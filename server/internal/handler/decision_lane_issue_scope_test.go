@@ -98,8 +98,17 @@ func TestDecisionRequestReaskLimit(test *testing.T) {
 	if dbfx.Count(test, `SELECT count(*) FROM decision_request WHERE issue_id = $1`, fixture.issueID) != 1 {
 		test.Fatal("refused re-ask left a second request")
 	}
+	// After the window the repeat is no longer refused, but the card is still
+	// open: it replays that card, with no second card or banner (CHE-12570).
+	comments, messages, pings := fixture.counts(test)
 	dbfx.Exec(test, `UPDATE decision_request SET created_at = now() - interval '25 hours' WHERE issue_id = $1`, fixture.issueID)
-	testutil.Call(test, testHandler.RequestDecision, fixture.call(body)).Want(http.StatusCreated)
+	testutil.Call(test, testHandler.RequestDecision, fixture.call(body)).Want(http.StatusOK)
+	if dbfx.Count(test, `SELECT count(*) FROM decision_request WHERE issue_id = $1`, fixture.issueID) != 1 {
+		test.Fatal("a repeat after the window opened a second card")
+	}
+	if c, m, p := fixture.counts(test); c != comments || m != messages || p != pings {
+		test.Fatalf("counts after replay = (%d, %d, %d), want unchanged (%d, %d, %d)", c, m, p, comments, messages, pings)
+	}
 }
 
 // A re-ask reads the state again, so its observed_at differs. The guard must
