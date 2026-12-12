@@ -84,7 +84,8 @@ var errHandoffAssigneeNotApplicable = errors.New("handoff_assignee needs a statu
 // errRouterHasNoAuthor refuses a move into an author step when the only
 // resolvable assignee is the workspace Router (CHE-12075): the Router routes,
 // it does not implement, so the issue stays where it was until an author exists.
-var errRouterHasNoAuthor = errors.New("the routing agent cannot implement; no author resolves for this step, so the move is refused and the issue keeps its status (configure an author in capability routing or name one in handoff_assignee)")
+// It is the sentinel; routerHasNoAuthorError carries the agent and the setting.
+var errRouterHasNoAuthor = errors.New("the routing agent cannot implement; no author resolves for this step, so the move is refused and the issue keeps its status (change the routing setting that makes it a Router, or name an author in handoff_assignee)")
 
 // errKeepForStepNeedsAssignee refuses keep_for_step without the handoff_assignee
 // it would keep.
@@ -379,7 +380,7 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 		// No non-Router author resolved: refuse the move (decision f8f71bc6)
 		// instead of leaving the Router as the implementer.
 		if assignee.Type == issueworkflow.HandlerAgent && assignee.ID.Valid && routerAgentSet(ctx, q, prev.WorkspaceID)(assignee.ID) {
-			return nil, errRouterHasNoAuthor
+			return nil, newRouterHasNoAuthorError(ctx, q, prev.WorkspaceID, prev.Title, assignee.ID)
 		}
 	}
 	if guard != nil {

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"strings"
 
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"net/http"
@@ -157,5 +158,39 @@ func TestRouterDecisionResume_RefusesVisiblyWithoutAuthor(t *testing.T) {
 	}
 	if n := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1 AND type = 'system' AND content LIKE '%resume to%refused%'`, issueID); n != 1 {
 		t.Fatalf("refusal comments = %d, want 1", n)
+	}
+}
+
+// CHE-12670: a stale override on an unused workflow names the author. The
+// author must not become a Router, so todo -> in_progress assigns it.
+func TestRouterOverrideOfAuthor_DoesNotRefuseAuthorStep(t *testing.T) {
+	c := newAuthorCase(t)
+	c.route(t, c.authorID)
+	dbfx.Exec(t, `UPDATE workspace SET settings = coalesce(settings, '{}'::jsonb) || jsonb_build_object('background_agents', jsonb_build_object('routing', jsonb_build_object('agent_id', $2::text, 'statuses', '["todo"]'::jsonb, 'overrides', jsonb_build_object('bf3f7c66-956c-406b-9f21-9ffb64d61215:need_decision', $3::text)))) WHERE id = $1`, testWorkspaceID, c.person, c.authorID)
+	t.Cleanup(func() {
+		dbfx.Exec(t, `UPDATE workspace SET settings = settings - 'background_agents' WHERE id = $1`, testWorkspaceID)
+	})
+	issueID := c.issue(t)
+
+	updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+
+	if _, typ, id := issueStatusAndAssignee(t, issueID); typ != "agent" || id != c.authorID {
+		t.Fatalf("assignee = (%s, %s), want the author %s", typ, id, c.authorID)
+	}
+}
+
+// The refusal names the disqualified agent and the setting behind it.
+func TestRouterNeverKeepsAuthorStep_RefusalNamesAgentAndSetting(t *testing.T) {
+	c := newAuthorCase(t)
+	c.route(t, c.person)
+	c.setRouter(t, c.person)
+	issueID := c.issue(t)
+
+	body := updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusConflict).Text()
+
+	for _, want := range []string{c.person, "background_agents.routing.agent_id"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("refusal %q does not name %q", body, want)
+		}
 	}
 }

@@ -158,7 +158,7 @@ func unparkIssueAfterDecision(ctx context.Context, queries *db.Queries, issue db
 				if _, cerr := queries.CreateComment(ctx, db.CreateCommentParams{
 					ID: dbid.NewV7(), IssueID: issue.ID, WorkspaceID: issue.WorkspaceID,
 					AuthorType: "system", AuthorID: pgtype.UUID{Valid: true}, Type: "system",
-					Content: "Decision answered, but the resume to `" + target + "` is refused: the routing agent cannot implement and no author resolves for this step. The issue stays in `" + issue.Status + "`. Configure an author in capability routing or name one, then move the issue.",
+					Content: "Decision answered, but the resume to `" + target + "` is refused: " + newRouterHasNoAuthorError(ctx, queries, issue.WorkspaceID, issue.Title, issue.AssigneeID).Error() + ". The issue stays in `" + issue.Status + "`.",
 				}); cerr != nil {
 					return previous, nil, cerr
 				}
