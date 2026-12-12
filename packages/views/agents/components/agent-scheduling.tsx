@@ -42,7 +42,7 @@ export function AgentPauseNote({
   if (!agent.scheduling_paused_at) return null;
   const by = members.find((m) => m.user_id === agent.scheduling_paused_by)?.name;
   return (
-    <p className="text-xs text-muted-foreground">
+    <p className="text-caption text-muted-foreground">
       {by
         ? t(($) => $.scheduling.paused_by_note, { name: by, time: timeAgo(agent.scheduling_paused_at!) })
         : t(($) => $.scheduling.paused_at_note, { time: timeAgo(agent.scheduling_paused_at!) })}
@@ -133,7 +133,7 @@ export function AgentSchedulingDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
         {isPause && (
-          <div className="space-y-3 text-sm">
+          <div className="space-y-3 text-body">
             {impact.isPending && (
               <p className="text-muted-foreground">{t(($) => $.scheduling.impact_loading)}</p>
             )}
@@ -164,7 +164,7 @@ export function AgentSchedulingDialog({
               />
               <span>
                 {t(($) => $.scheduling.cancel_active)}
-                <span className="block text-xs text-muted-foreground">
+                <span className="block text-caption text-muted-foreground">
                   {t(($) => $.scheduling.cancel_active_hint)}
                 </span>
               </span>

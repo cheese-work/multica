@@ -13,6 +13,7 @@ import { useWorkspacePaths } from "@multica/core/paths";
 import { Button } from "@multica/ui/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@multica/ui/components/ui/dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@multica/ui/components/ui/popover";
+import { TruncatedTooltip } from "@multica/ui/components/common/truncated-tooltip";
 import { cn } from "@multica/ui/lib/utils";
 import { ActorAvatar } from "../common/actor-avatar";
 import { StatusIcon } from "../issues/components/status-icon";
@@ -64,6 +65,9 @@ export function IssueFlowCard({
   const [open, setOpen] = useState(false);
   const [graphOpen, setGraphOpen] = useState(false);
   const canSwitch = enabled && canManageProject;
+  const cardLabel = workflow
+    ? `${workflow.name} ${workflowId ? t(($) => $.workflows.detail.follows_override) : t(($) => $.workflows.detail.follows_project)}`
+    : t(($) => $.workflows.detail.no_workflow);
   if (!workflow && !canSwitch) return null;
 
   const choose = (next: string | null) =>
@@ -78,22 +82,25 @@ export function IssueFlowCard({
   return (
     <>
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        render={
-          <button
-            type="button"
-            className="-ml-1 inline-flex min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-caption transition-colors hover:bg-accent data-popup-open:bg-accent"
-          >
-            <Workflow aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="truncate text-foreground">{workflow?.name ?? t(($) => $.workflows.detail.no_workflow)}</span>
-            {workflow && (
-              <span className="shrink-0 text-muted-foreground">
-                {workflowId ? t(($) => $.workflows.detail.follows_override) : t(($) => $.workflows.detail.follows_project)}
-              </span>
-            )}
-          </button>
-        }
-      />
+      <TruncatedTooltip content={cardLabel}>
+        <PopoverTrigger
+          render={
+            // ui-pattern-ref: allow inline popover trigger row (icon + name + source); Button has no inline-row variant
+            <button
+              type="button"
+              className="-ml-1 inline-flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-md px-1 py-0.5 text-caption transition-colors hover:bg-accent data-popup-open:bg-accent"
+            >
+              <Workflow aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+              <span className="min-w-[3ch] truncate text-foreground">{workflow?.name ?? t(($) => $.workflows.detail.no_workflow)}</span>
+              {workflow && (
+                <span className="min-w-0 shrink truncate text-muted-foreground">
+                  {workflowId ? t(($) => $.workflows.detail.follows_override) : t(($) => $.workflows.detail.follows_project)}
+                </span>
+              )}
+            </button>
+          }
+        />
+      </TruncatedTooltip>
       <PopoverContent align="start" className="w-72 p-3">
         {workflow && project && !workflowId && (
           <p className="mb-2 text-caption text-muted-foreground">

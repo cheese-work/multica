@@ -70,6 +70,8 @@ Every condition other than time waits for something to happen, and has three mor
 
 When the issue's assignee is an agent, members' comments already trigger it. A "Someone replies" wakeup for that same agent does not add a run; it joins the run the comment starts. Add one only when you want to give the agent extra instructions.
 
+When you reassign an issue from one agent to another, that agent's own wakeups on the issue move to the new assignee. Only the old agent's unstarted assignment runs and the runs of those moved wakeups are cancelled; queued runs started by a comment, and running tasks, are not touched. A wakeup that names a different agent on purpose keeps its target. A reassignment that also changes status (a workflow handoff) does not move wakeups.
+
 ## After the wakeup fires [#after-wake]
 
 - The agent starts an ordinary run on the issue, reads the issue, comments, and wakeup instruction, and ends with one comment. The comment carries a "Wakeup" tag with the condition, and the [execution log](/tasks) shows the same trigger.
@@ -261,6 +263,10 @@ When a PR event may owe an issue a status move, Multica also keeps one internal 
 ## Runtime recovery wakeups [#runtime-recovery]
 
 A `blocked` issue wakes once when the runtime it was waiting on recovers: the credential broker goes from not ready to ready, the daemon upgrades while online, or the runtime comes back online after at least 2 minutes offline. It qualifies when its latest run ran on that runtime, or when its assignee uses that runtime and a linked open PR has failing checks and no run is active. Issues are skipped while their project is paused, under a stop-marker line or a stopped parent, with an open decision request, unmet blockers or a run already active. Each issue wakes once per transition, at most 25 per transition, and the run limits still apply. The timeline records the wake, and the runtime page shows broker readiness.
+
+## GitHub rate limit wakeups [#github-rate-limit]
+
+When a run's push or PR call is refused because GitHub's rate limit is used up, the server records when the limit resets. It wakes the issue's assignee once, 15 to 45 seconds after that time (never more than 70 minutes out), and the issue keeps its status and owner. Nobody is asked and the issue is not set to `blocked`. One pending wake exists per issue: a repeat report keeps the later time. The issue is skipped while its project is paused, under a stop-marker line or a stopped parent, with an open decision request or unmet blockers; a run that is still active holds the wake until it ends. The issue list and the issue header show `Waiting for GitHub rate limit reset (HH:MM)` while the wake is pending, and the timeline records the wake.
 
 ## Wakeups and autopilots [#vs-autopilots]
 

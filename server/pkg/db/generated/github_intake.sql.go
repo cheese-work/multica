@@ -20,9 +20,9 @@ WITH touched_issue AS (
 ), inserted_comment AS (
     INSERT INTO comment (id,issue_id,workspace_id,author_type,author_id,content,type,github_notify_only)
     SELECT $3,touched_issue.id,touched_issue.workspace_id,'system','00000000-0000-0000-0000-000000000000',$4,'comment',true
-    FROM touched_issue RETURNING id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id
+    FROM touched_issue RETURNING id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id
 )
-SELECT inserted_comment.id, inserted_comment.issue_id, inserted_comment.author_type, inserted_comment.author_id, inserted_comment.content, inserted_comment.type, inserted_comment.created_at, inserted_comment.updated_at, inserted_comment.parent_id, inserted_comment.workspace_id, inserted_comment.resolved_at, inserted_comment.resolved_by_type, inserted_comment.resolved_by_id, inserted_comment.source_task_id, inserted_comment.quick_action_id, inserted_comment.via_plugin_id, inserted_comment.revision, inserted_comment.recovery_settled_at, inserted_comment.deleted_at, inserted_comment.suppressed_agent_ids, inserted_comment.decision_request_id, inserted_comment.decision_answer_id, inserted_comment.decision_intent_id, inserted_comment.decision_comment_kind, inserted_comment.github_notify_only, inserted_comment.taint_ids, inserted_comment.external_read, inserted_comment.notify_only, inserted_comment.ask_source_root_id,touched_issue.revision AS issue_revision
+SELECT inserted_comment.id, inserted_comment.issue_id, inserted_comment.author_type, inserted_comment.author_id, inserted_comment.content, inserted_comment.type, inserted_comment.created_at, inserted_comment.updated_at, inserted_comment.parent_id, inserted_comment.workspace_id, inserted_comment.resolved_at, inserted_comment.resolved_by_type, inserted_comment.resolved_by_id, inserted_comment.source_task_id, inserted_comment.quick_action_id, inserted_comment.via_plugin_id, inserted_comment.revision, inserted_comment.recovery_settled_at, inserted_comment.deleted_at, inserted_comment.suppressed_agent_ids, inserted_comment.decision_request_id, inserted_comment.decision_answer_id, inserted_comment.decision_intent_id, inserted_comment.decision_comment_kind, inserted_comment.github_notify_only, inserted_comment.taint_ids, inserted_comment.external_read, inserted_comment.notify_only, inserted_comment.ask_source_root_id, inserted_comment.pinned_at, inserted_comment.pinned_by_type, inserted_comment.pinned_by_id,touched_issue.revision AS issue_revision
 FROM inserted_comment JOIN touched_issue ON touched_issue.id=inserted_comment.issue_id
 `
 
@@ -63,6 +63,9 @@ type CreateGitHubNotifyCommentRow struct {
 	ExternalRead        bool               `json:"external_read"`
 	NotifyOnly          pgtype.Bool        `json:"notify_only"`
 	AskSourceRootID     pgtype.UUID        `json:"ask_source_root_id"`
+	PinnedAt            pgtype.Timestamptz `json:"pinned_at"`
+	PinnedByType        pgtype.Text        `json:"pinned_by_type"`
+	PinnedByID          pgtype.UUID        `json:"pinned_by_id"`
 	IssueRevision       int64              `json:"issue_revision"`
 }
 
@@ -104,6 +107,9 @@ func (q *Queries) CreateGitHubNotifyComment(ctx context.Context, arg CreateGitHu
 		&i.ExternalRead,
 		&i.NotifyOnly,
 		&i.AskSourceRootID,
+		&i.PinnedAt,
+		&i.PinnedByType,
+		&i.PinnedByID,
 		&i.IssueRevision,
 	)
 	return i, err
@@ -410,6 +416,47 @@ func (q *Queries) GetLatestGitHubWebhookRevision(ctx context.Context, arg GetLat
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.ID,
+	)
+	return i, err
+}
+
+const getPRContinuationPinForTask = `-- name: GetPRContinuationPinForTask :one
+SELECT pull.branch::text AS branch, pull.repo_owner::text AS repo_owner, pull.repo_name::text AS repo_name, pull.html_url::text AS html_url
+FROM agent_task_queue task
+JOIN issue ON issue.id = task.issue_id AND issue.workspace_id = $1
+ AND issue.assignee_type = 'agent' AND issue.assignee_id = task.agent_id
+JOIN issue_pull_request link ON link.issue_id = issue.id
+JOIN github_pull_request pull ON pull.id = link.pull_request_id AND pull.workspace_id = issue.workspace_id
+WHERE task.id = $2
+  AND pull.state IN ('open', 'draft') AND pull.head_repo_same
+  AND pull.branch LIKE 'agent/%'
+ORDER BY pull.pr_updated_at DESC
+LIMIT 1
+`
+
+type GetPRContinuationPinForTaskParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	TaskID      pgtype.UUID `json:"task_id"`
+}
+
+type GetPRContinuationPinForTaskRow struct {
+	Branch    string `json:"branch"`
+	RepoOwner string `json:"repo_owner"`
+	RepoName  string `json:"repo_name"`
+	HtmlUrl   string `json:"html_url"`
+}
+
+// The open or draft same-repository PR this task's issue already has, for a run
+// of the issue's own assignee (CHE-12232). Only an agent-owned head ref
+// qualifies, so a default or human branch is never pinned. No row: no pin.
+func (q *Queries) GetPRContinuationPinForTask(ctx context.Context, arg GetPRContinuationPinForTaskParams) (GetPRContinuationPinForTaskRow, error) {
+	row := q.db.QueryRow(ctx, getPRContinuationPinForTask, arg.WorkspaceID, arg.TaskID)
+	var i GetPRContinuationPinForTaskRow
+	err := row.Scan(
+		&i.Branch,
+		&i.RepoOwner,
+		&i.RepoName,
+		&i.HtmlUrl,
 	)
 	return i, err
 }

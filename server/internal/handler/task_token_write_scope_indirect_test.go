@@ -80,6 +80,8 @@ func TestTaskTokenWriteScopeIndirectRoutes(t *testing.T) {
 		{"DELETE", "/api/comments/" + f.ownComment + "/keep-replies"},
 		{"POST", "/api/comments/" + f.ownComment + "/resolve"},
 		{"DELETE", "/api/comments/" + f.ownComment + "/resolve"},
+		{"POST", "/api/comments/" + f.ownComment + "/pin"},
+		{"DELETE", "/api/comments/" + f.ownComment + "/pin"},
 		{"POST", "/api/comments/" + f.ownComment + "/reactions"},
 		{"DELETE", "/api/comments/" + f.ownComment + "/reactions"},
 		{"DELETE", "/api/attachments/" + f.ownAttachment},
@@ -93,6 +95,8 @@ func TestTaskTokenWriteScopeIndirectRoutes(t *testing.T) {
 		{"DELETE", "/api/comments/" + f.foreignComment + "/keep-replies"},
 		{"POST", "/api/comments/" + f.foreignComment + "/resolve"},
 		{"DELETE", "/api/comments/" + f.foreignComment + "/resolve"},
+		{"POST", "/api/comments/" + f.foreignComment + "/pin"},
+		{"DELETE", "/api/comments/" + f.foreignComment + "/pin"},
 		{"POST", "/api/comments/" + f.foreignComment + "/reactions"},
 		{"DELETE", "/api/comments/" + f.foreignComment + "/reactions"},
 		{"POST", "/api/comments/00000000-0000-4000-8000-0000000000aa/resolve"},
@@ -104,6 +108,7 @@ func TestTaskTokenWriteScopeIndirectRoutes(t *testing.T) {
 		{"DELETE", "/api/attachments/00000000-0000-4000-8000-0000000000aa"},
 		{"POST", "/api/tasks/" + f.foreignTask + "/cancel"},
 		{"POST", "/api/tasks/" + f.foreignTask + "/rerun"},
+		{"POST", "/api/tasks/" + f.foreignTask + "/reassign"},
 		{"POST", "/api/tasks/" + f.chatTaskID + "/cancel"},
 		{"POST", "/api/tasks/00000000-0000-4000-8000-0000000000aa/cancel"},
 		{"POST", "/api/decisions/" + f.foreignDecision + "/withdraw"},
@@ -125,7 +130,7 @@ func TestTaskTokenWriteScopeIndirectRoutes(t *testing.T) {
 				t.Errorf("%s %s: status %d reached %v, want pass", c.method, c.path, st, reached)
 			}
 		}
-		for _, p := range []string{"cancel", "rerun"} {
+		for _, p := range []string{"cancel", "rerun", "reassign"} {
 			if st, reached := scoped(t, on, f.taskID, f.agentID, "POST", "/api/tasks/"+f.taskID+"/"+p, anyBody, nil); st != 200 || !reached {
 				t.Errorf("own task %s: status %d reached %v, want pass", p, st, reached)
 			}

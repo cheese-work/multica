@@ -63,6 +63,7 @@ import { OnboardingStarterCards } from "./onboarding-starter-cards";
 import { TaskStatusPill } from "./task-status-pill";
 import { CHAT_COLUMN, CHAT_GUTTER } from "./chat-column";
 import { FOLLOW_EDGE_THRESHOLD } from "../../common/task-transcript/transcript-follow";
+import { createCorrectionGuard, type CorrectionGuard } from "../../common/scroll-guard";
 import { LIVE_END_ROW_ATTR, useStickToBottom } from "./stick-to-bottom";
 import { chatAnchorKey, parseChatAnchor, serializeChatAnchor, type ChatAnchor } from "./chat-anchor";
 import { useBindViewStateWriter, useRestoredViewState } from "../../platform";
@@ -179,6 +180,8 @@ const FLASH_MS = 1500;
 const JUMP_AIM_MS = 1000;
 /** How long a restored list keeps its saved position as the target while Virtuoso lands it. */
 const RESTORE_SETTLE_MS = 1000;
+/** After touchend, iOS momentum keeps scrolling: no anchor writes for this long. */
+const TOUCH_COAST_MS = 300;
 /** Min gap between persisted scroll-anchor writes; the in-memory anchor stays per-frame (CHE-3234). */
 const ANCHOR_PERSIST_MS = 500;
 
@@ -571,6 +574,9 @@ export function ChatMessageList({
   const restoreUntil = useRef(0);
   const readerMoved = useRef(false);
   const restoreTarget = useRef<{ id: string; top: number } | null>(null);
+  // False until the restore has landed, the reader moved, or RESTORE_SETTLE_MS
+  // passed: the ranges Virtuoso reports before then are not the reader's position.
+  const [restoreSettled, setRestoreSettled] = useState(false);
   const captureAnchor = useCallback(() => {
     const scroller = scrollRef.current;
     if (!scroller) return;
@@ -603,14 +609,35 @@ export function ChatMessageList({
     const row = scroller.querySelector(`[data-message-id="${CSS.escape(target.id)}"]`);
     if (!row) return;
     const top = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-    if (Math.abs(top - target.top) > 2) return;
+    // Virtuoso placed the row against estimated heights above it; measuring
+    // moved it. Settle it onto the saved offset instead of giving up.
+    if (Math.abs(top - target.top) > 2) {
+      if (Date.now() >= restoreUntil.current) return;
+      scroller.scrollTop += top - target.top;
+      // The browser clamps a write past the scroll extent, which is still
+      // growing while rows measure: stay unlanded until a later measurement
+      // or scroll event finds the row on its saved offset.
+      const after = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      if (Math.abs(after - target.top) > 2) return;
+    }
     restoreTarget.current = null;
+    setRestoreSettled(true);
     captureAnchor();
   }, [captureAnchor]);
+  // Two writers on one scroller (CHE-11028): our correction and Virtuoso
+  // re-measuring against it can chase each other, one flip per frame, so
+  // alternating corrections are damped by the shared guard. And on iOS Safari a
+  // `scrollTop` write while the finger is down, or while its momentum runs,
+  // fights the compositor's own offset frame by frame: the reader's gesture
+  // owns the scroller until it has settled.
+  const correctionGuard = useRef<CorrectionGuard | null>(null);
+  correctionGuard.current ??= createCorrectionGuard();
+  const touchingUntil = useRef(0);
   const holdAnchor = useCallback(() => {
     const scroller = scrollRef.current;
     const anchor = readingAnchor.current;
     if (!scroller || !anchor) return;
+    if (touchingUntil.current > Date.now()) return captureAnchor();
     // The content point can be re-rendered away; the row is then the anchor.
     const pointBox = pointRect(anchor.point, anchor.char);
     const row = pointBox
@@ -621,13 +648,16 @@ export function ChatMessageList({
       (pointBox ?? row!.getBoundingClientRect()).top -
       scroller.getBoundingClientRect().top -
       (pointBox ? anchor.pointTop : anchor.top);
-    if (Math.abs(delta) >= 1) scroller.scrollTop += delta;
-  }, []);
+    if (Math.abs(delta) < 1) return;
+    if (!correctionGuard.current!.allow(delta)) return captureAnchor();
+    scroller.scrollTop += delta;
+  }, [captureAnchor]);
   useEffect(() => {
     if (!scrollContainerEl) return;
     const mark = () => {
       readerMoved.current = true;
       restoreTarget.current = null;
+      setRestoreSettled(true);
       captureAnchor();
     };
     const onScroll = () => {
@@ -635,11 +665,25 @@ export function ChatMessageList({
       const restored = restoreUntil.current > 0;
       if (readerMoved.current || (restored && Date.now() >= restoreUntil.current)) captureAnchor();
     };
-    const events = ["wheel", "touchstart", "keydown"] as const;
+    const onTouchStart = () => {
+      touchingUntil.current = Infinity;
+      mark();
+    };
+    const onTouchEnd = (e: Event) => {
+      if ((e as TouchEvent).touches?.length) return;
+      touchingUntil.current = Date.now() + TOUCH_COAST_MS;
+    };
+    const events = ["wheel", "keydown"] as const;
     for (const e of events) scrollContainerEl.addEventListener(e, mark, { passive: true });
+    scrollContainerEl.addEventListener("touchstart", onTouchStart, { passive: true });
+    scrollContainerEl.addEventListener("touchend", onTouchEnd, { passive: true });
+    scrollContainerEl.addEventListener("touchcancel", onTouchEnd, { passive: true });
     scrollContainerEl.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       for (const e of events) scrollContainerEl.removeEventListener(e, mark);
+      scrollContainerEl.removeEventListener("touchstart", onTouchStart);
+      scrollContainerEl.removeEventListener("touchend", onTouchEnd);
+      scrollContainerEl.removeEventListener("touchcancel", onTouchEnd);
       scrollContainerEl.removeEventListener("scroll", onScroll);
     };
   }, [scrollContainerEl, captureAnchor, landRestore]);
@@ -899,15 +943,39 @@ export function ChatMessageList({
   const anchorKey = sessionId ? chatAnchorKey(sessionId) : null;
   const savedAnchorRaw = useRestoredViewState(anchorKey ?? "");
   const bindViewStateWriter = useBindViewStateWriter();
-  const [restore] = useState(() => {
-    const saved = anchorKey ? parseChatAnchor(savedAnchorRaw) : null;
+  const savedAtMount = useRef(savedAnchorRaw);
+  const resolveRestore = () => {
+    const saved = anchorKey ? parseChatAnchor(savedAtMount.current) : null;
     if (!saved || saved.atLiveEnd) return null;
     const index = renderItems.findIndex(
       (item) => item.kind === "message" && item.message.id === saved.itemId,
     );
     return index >= 0 ? { index, itemId: saved.itemId, offsetInItemPx: saved.offsetInItemPx } : null;
-  });
+  };
+  const [restore, setRestore] = useState(resolveRestore);
+  // Messages that load after the first render find Virtuoso already mounted on
+  // an empty list: its initial index is spent, so scroll to the anchor once.
+  const restoreResolved = useRef(renderItems.length > 0);
+  useEffect(() => {
+    if (restoreResolved.current || renderItems.length === 0) return;
+    restoreResolved.current = true;
+    const late = resolveRestore();
+    if (!late) return;
+    setRestore(late);
+    virtuosoRef.current?.scrollToIndex({ index: late.index, align: "start", offset: late.offsetInItemPx });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the list first has rows
+  }, [renderItems.length]);
   const restoring = restore !== null;
+  // A restore that never lands (row not rendered, no measurement) must not
+  // stop the position from being saved for good.
+  useEffect(() => {
+    if (!restoring) return;
+    const timer = setTimeout(() => {
+      restoreTarget.current = null;
+      setRestoreSettled(true);
+    }, RESTORE_SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [restoring]);
   // The restored list is shown where it opened, and must not be pulled to the
   // newest message until the reader scrolls back down to it.
   const disengageRef = useRef(disengage);
@@ -924,7 +992,7 @@ export function ChatMessageList({
 
   // Until the list has landed, the range Virtuoso reports is not the reader's
   // position (it is on its way to the newest message), so nothing is recorded.
-  const anchorReady = restoring || jumped || hasReachedLiveEnd;
+  const anchorReady = (restoring && restoreSettled) || jumped || hasReachedLiveEnd;
   const atBottomRef = useRef(!restoring);
   const lastAnchorRef = useRef<ChatAnchor | null>(null);
   // The in-memory anchor is current on every call; the persisted copy goes to the
@@ -1852,7 +1920,7 @@ function QuickActions({
               <RotateCw
                 aria-hidden="true"
                 className={
-                  pending || regenerating ? "animate-spin" : undefined
+                  pending || regenerating ? "animate-spin motion-reduce:animate-none" : undefined
                 }
               />
             </TooltipTrigger>
@@ -2196,7 +2264,7 @@ function FailureBubble({
               <CollapsibleTrigger className="mt-0.5 flex items-center gap-1 text-caption text-muted-foreground hover:text-foreground transition-colors">
                 <ChevronRight
                   className={cn(
-                    "size-3 shrink-0 transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
+                    "size-3 shrink-0 transition-transform duration-150 ease-ui-out motion-reduce:transition-none",
                     open && "rotate-90",
                   )}
                 />
@@ -2350,7 +2418,7 @@ function OuterProcessFold({
       <CollapsibleTrigger className="flex items-center gap-1 text-caption text-muted-foreground hover:text-foreground transition-colors">
         <ChevronRight
           className={cn(
-            "size-3 shrink-0 transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
+            "size-3 shrink-0 transition-transform duration-150 ease-ui-out motion-reduce:transition-none",
             open && "rotate-90",
           )}
         />
@@ -2437,7 +2505,7 @@ function ToolCallRow({ item }: { item: ChatTimelineItem }) {
         <CollapsibleTrigger className="flex w-full items-center gap-1.5 rounded-xs px-1 -mx-1 py-0.5 text-caption hover:bg-accent/30 transition-colors">
           <ChevronRight
             className={cn(
-              "h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
+              "h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-150 ease-ui-out motion-reduce:transition-none",
               open && "rotate-90",
               !hasInput && "invisible",
             )}
@@ -2483,7 +2551,7 @@ function ToolResultRow({ item }: { item: ChatTimelineItem }) {
       <CollapsibleTrigger className="flex w-full items-start gap-1.5 rounded-xs px-1 -mx-1 py-0.5 text-caption hover:bg-accent/30 transition-colors">
         <ChevronRight
           className={cn(
-            "h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none mt-0.5",
+            "h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-150 ease-ui-out motion-reduce:transition-none mt-0.5",
             open && "rotate-90",
           )}
         />

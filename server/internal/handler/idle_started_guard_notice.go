@@ -159,7 +159,7 @@ func (handler *Handler) admitIdleGuardNotice(ctx context.Context, settings idleG
 }
 
 func idleGuardLeaderNote(issue db.Issue, receipt idleGuardReceipt) string {
-	return fmt.Sprintf("Idle started-issue guard: issue %s was idle in %s since %s with no run, wakeup or sub-issue left to continue it, so it moved to %s (%s). Decide whether to continue it, re-route it, or open a decision request if a person must choose. This alert grants no new decision, merge or deploy authority.",
+	return fmt.Sprintf("Idle started-issue guard: issue %s was idle in %s since %s with no run or wakeup left to continue it (any open sub-issue has no active run, wakeup, pending PR check or open decision under 72 hours old), so it moved to %s (%s). Decide whether to continue it, re-route it, or open a decision request if a person must choose. This alert grants no new decision, merge or deploy authority.",
 		uuidToString(issue.ID), receipt.From, idleGuardWhen(receipt.IdleSince), receipt.To, receipt.Kind)
 }
 

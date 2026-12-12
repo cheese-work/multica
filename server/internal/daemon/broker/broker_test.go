@@ -489,3 +489,76 @@ func TestGitBackgroundMaintenanceIsOff(t *testing.T) {
 		}
 	}
 }
+
+// Every refusal names its cause, so a caller can tell an unpinned broker from
+// a wrong ref and from a GitHub failure behind a token mint.
+func TestRefusalsNameTheirCause(t *testing.T) {
+	t.Parallel()
+	t.Run("unpinned", func(t *testing.T) {
+		r, _, _ := unpinnedRig(t, LaunchAuthority{TaskID: "task-1", AllowedRepos: map[string]int64{"o/r": 42}})
+		if code, body := r.post(t, "ref="+r.pin.Ref+"&repo=42", strings.NewReader("x")); code != 403 || !strings.Contains(body, "broker_unpinned") {
+			t.Fatalf("push: status %d body %q, want 403 broker_unpinned", code, body)
+		}
+		if code, body := r.pr(t, `{"op":"comment","number":1,"body":"x"}`); code != 403 || !strings.Contains(body, "broker_unpinned") {
+			t.Fatalf("pr: status %d body %q, want 403 broker_unpinned", code, body)
+		}
+		var pin Pin
+		err := getJSON(context.Background(), unixClient(r.socket), "http://broker/pin", &pin)
+		if err == nil || !strings.Contains(err.Error(), "broker_unpinned") {
+			t.Fatalf("client /pin error = %v, want it to name broker_unpinned", err)
+		}
+		if err := PushWithLease(context.Background(), r.socket, r.work, "", io.Discard); err == nil || !strings.Contains(err.Error(), "broker_unpinned") {
+			t.Fatalf("client push error = %v, want it to name broker_unpinned", err)
+		}
+	})
+	t.Run("ref_repo", func(t *testing.T) {
+		r, _, _ := tokenRig(t, nil)
+		if code, body := r.post(t, "ref=refs/heads/other&repo=42", strings.NewReader("x")); code != 403 || !strings.Contains(body, "wrong_ref") {
+			t.Fatalf("status %d body %q, want 403 wrong_ref", code, body)
+		}
+		if code, body := r.post(t, "ref="+r.pin.Ref+"&repo=7", strings.NewReader("x")); code != 403 || !strings.Contains(body, "wrong_repo") {
+			t.Fatalf("status %d body %q, want 403 wrong_repo", code, body)
+		}
+	})
+	t.Run("limit_reset", func(t *testing.T) {
+		r, f, _ := tokenRig(t, nil)
+		reset := time.Now().Add(20 * time.Minute).UTC().Truncate(time.Second)
+		f.mintStatus = 403
+		f.mintHeader = map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": fmt.Sprint(reset.Unix())}
+		f.mintBody = `{"message":"API rate limit exceeded for installation ID 77."}`
+		code, body := r.pr(t, `{"op":"comment","number":1,"body":"x"}`)
+		if code != 429 || !strings.Contains(body, "github_rate_limited") || !strings.Contains(body, reset.Format(time.RFC3339)) {
+			t.Fatalf("status %d body %q, want 429 github_rate_limited naming reset %s", code, body, reset.Format(time.RFC3339))
+		}
+	})
+	t.Run("retry_after", func(t *testing.T) {
+		r, f, _ := tokenRig(t, nil)
+		f.mintStatus = 429
+		f.mintHeader = map[string]string{"Retry-After": "90"}
+		f.mintBody = `{"message":"secondary rate limit"}`
+		code, body := r.pr(t, `{"op":"comment","number":1,"body":"x"}`)
+		if code != 429 || !strings.Contains(body, "github_rate_limited") || !strings.Contains(body, "90s") {
+			t.Fatalf("status %d body %q, want 429 github_rate_limited with the 90s wait", code, body)
+		}
+	})
+	t.Run("perm", func(t *testing.T) {
+		r, f, _ := tokenRig(t, nil)
+		f.mintStatus = 403
+		f.mintBody = `{"message":"Resource not accessible by integration"}`
+		code, body := r.pr(t, `{"op":"comment","number":1,"body":"x"}`)
+		if code != 403 || !strings.Contains(body, "github_forbidden") || !strings.Contains(body, "Resource not accessible by integration") {
+			t.Fatalf("status %d body %q, want 403 github_forbidden with GitHub's message", code, body)
+		}
+		if strings.Contains(body, "broker_unpinned") || strings.Contains(body, "wrong_ref") {
+			t.Fatalf("body %q blames the pin", body)
+		}
+	})
+	t.Run("other", func(t *testing.T) {
+		r, f, _ := tokenRig(t, nil)
+		f.mintStatus = 500
+		f.mintBody = "boom"
+		if code, body := r.pr(t, `{"op":"comment","number":1,"body":"x"}`); code != 502 {
+			t.Fatalf("status %d body %q, want 502", code, body)
+		}
+	})
+}

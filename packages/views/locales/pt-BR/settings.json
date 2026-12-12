@@ -251,6 +251,10 @@
       "full": "Tamanho original",
       "hint": "Miniaturas mantêm tópicos longos compactos; clique em uma imagem para vê-la em tamanho original."
     },
+    "auto_fold_comments": {
+      "title": "Recolher comentários longos automaticamente",
+      "hint": "Recolhe comentários longos mais antigos para manter a linha do tempo fácil de percorrer. O comentário mais recente, os fixados e o comentário acessado por link permanecem expandidos."
+    },
     "comments_title": "Comentários e chat",
     "region_title": "Idioma e região",
     "issue_fields_title": "Campos exibidos ao criar tarefas",
@@ -636,6 +640,14 @@
       "showShortcuts": {
         "label": "Mostrar atalhos de teclado",
         "description": "Abre a lista de atalhos, com os da página atual primeiro."
+      },
+      "copyIssueLink": {
+        "label": "Copiar link da tarefa",
+        "description": "Copia o link compartilhável da tarefa."
+      },
+      "copyIssueId": {
+        "label": "Copiar ID da tarefa",
+        "description": "Copia o identificador da tarefa (ex.: MUL-123)."
       }
     },
     "fixed": {
@@ -679,6 +691,13 @@
         "list_clear": "Limpar seleção",
         "editor_leave": "Sair do campo"
       }
+    },
+    "fixed_conflicts": {
+      "listMoveDown": "Mover para baixo (lista)",
+      "listMoveUp": "Mover para cima (lista)",
+      "listSelect": "Selecionar (lista)",
+      "listPeek": "Pré-visualizar (lista)",
+      "collectionSearch": "Filtrar lista"
     }
   },
   "chat": {
@@ -1038,7 +1057,7 @@
         "to_delete_title": "Excluídos com sua conta",
         "to_delete_hint": "Você é o único membro destes espaços de trabalho.",
         "to_leave_title": "Espaços de trabalho que você vai deixar",
-        "to_leave_hint": "O que você escreveu neles permanece, exibido como \"Usuário excluído\".",
+        "to_leave_hint": "O que você escreveu neles permanece, mas seu nome deixa de aparecer como autor.",
         "private_data": "Seus chats privados, autorizações pessoais e tokens são excluídos.",
         "sign_out": "Sua sessão é encerrada em todos os dispositivos.",
         "continue": "Continuar",
@@ -1309,7 +1328,7 @@
     "runtime_profile_managed": "Managed",
     "runtime_profile_inherit": "Workspace default",
     "idle_guard_label": "Idle-issue guard",
-    "idle_guard_hint": "Moves started issues with no run and no wakeup after N hours. Shadow only logs.",
+    "idle_guard_hint": "Moves started issues with no run and no wakeup after N hours, including parents whose open sub-issues have no live run, wakeup, pending PR check or open decision. Shadow only logs.",
     "idle_guard_off": "Off",
     "idle_guard_shadow": "Shadow",
     "idle_guard_act": "Act",
@@ -1404,6 +1423,12 @@
     "toast_failed": "Falha ao atualizar as configurações do GitHub",
     "feature_auto_link_description": "Vincular automaticamente um pull request quando um ID de tarefa aparecer no nome da branch ou no título, ou seguir “Closes {{example}}” na descrição.",
     "status_paused": "Pausado",
+    "rate_limit_label": "Cota da API do GitHub",
+    "rate_limit_remaining": "Restam {{remaining}} de {{limit}} requisições · reinicia às {{time}}",
+    "rate_limit_throttled": "Limitado",
+    "rate_limit_throttled_hint": "As leituras em segundo plano estão pausadas para deixar espaço para pushes e gravações de pull requests.",
+    "rate_limit_no_data": "Nenhuma chamada ao GitHub desde que o servidor iniciou.",
+    "rate_limit_callers": "Requisições que gastaram cota: {{callers}}",
     "pause": "Pausar recursos do GitHub",
     "resume": "Retomar recursos do GitHub",
     "add_account": "Adicionar conta ou organização",
@@ -1614,7 +1639,6 @@
     "deleted_agent": "Agente excluído",
     "loading": "Carregando...",
     "empty_title": "Nenhum bot conectado ainda",
-    "identity_label": "ID de equipe vinculado: {{identity}}",
     "disconnect": "Desconectar",
     "disconnecting": "Desconectando...",
     "disconnect_confirm_title": "Desconectar este bot do DingTalk?",
@@ -2686,6 +2710,35 @@
     "resetting": "Resetting...",
     "reset_success": "Breaker reset.",
     "reset_error": "Could not reset the breaker."
+  },
+  "process_routing": {
+    "title": "Roteamento de pedidos de processo",
+    "description": "Só pedidos de gasto, implantação, publicação, irreversíveis e de direção de produto (CHE-584) podem interromper uma pessoa. Escolha para onde vai um pedido de processo reversível.",
+    "mode_label": "Pedidos reversíveis",
+    "mode_off": "Desligado",
+    "mode_warn": "Só avisar",
+    "mode_route": "Enviar ao líder",
+    "mode_off_hint": "Um pedido reversível segue a proteção de pedidos como antes.",
+    "mode_warn_hint": "O servidor registra o pedido que roteraria e não muda nada.",
+    "mode_route_hint": "Ninguém recebe um cartão. O agente líder decide e registra na issue. Os pedidos delegados continuam listados em Decisões.",
+    "leader_label": "Agente líder",
+    "leader_hint": "O agente que recebe os pedidos roteados. Não pode ser o agente que pediu.",
+    "leader_none": "Nenhum líder escolhido",
+    "needs_leader": "Escolha um agente líder para usar Só avisar ou Enviar ao líder.",
+    "save": "Salvar",
+    "saved": "Roteamento de pedidos de processo salvo.",
+    "save_failed": "Não foi possível salvar o roteamento de pedidos de processo.",
+    "member_note": "Só proprietários e administradores do workspace podem alterar isto."
+  },
+  "plan_review": {
+    "title": "Rodadas de revisão de planos",
+    "description": "Após esta rodada, achados que não sejam de segurança, perda de dados ou contrato irreversível viram acompanhamentos em vez de outra reescrita.",
+    "max_rounds_label": "Máx. de rodadas de revisão de planos",
+    "invalid": "Informe um número inteiro de 1 a 5.",
+    "save": "Salvar",
+    "saved": "Rodadas de revisão de planos salvas.",
+    "save_failed": "Não foi possível salvar as rodadas de revisão de planos.",
+    "member_note": "Somente proprietários e administradores do workspace podem alterar isto."
   },
   "delegated_writes": {
     "title": "Delegated governed writes",

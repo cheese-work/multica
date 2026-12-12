@@ -2885,7 +2885,7 @@ func (h *Handler) finalizeClaimDelivery(
 		if aerr != nil {
 			return fmt.Errorf("re-read agent for delivery authorization: %w", aerr)
 		}
-		if agent.RuntimeID != task.RuntimeID {
+		if !AgentMayRunOn(agent, task.RuntimeID) && !h.chatTaskRuntimeOverridden(ctx, qtx, *task) {
 			return &service.ClaimDeliveryAuthzError{
 				Reason: "error_agent_runtime_changed",
 				Detail: "agent runtime changed before delivery",
@@ -3409,6 +3409,11 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	}
 	applyRunProfile()
 	resp.IntakeRun, resp.PinnedBranch, resp.PinnedRepo = h.intakePinForTask(r.Context(), parseUUID(runtimeWorkspaceID), task.ID)
+	if !resp.IntakeRun {
+		if branch, repo := h.continuationPinForTask(r.Context(), parseUUID(runtimeWorkspaceID), task.ID); branch != "" {
+			resp.PinnedBranch, resp.PinnedRepo, resp.ContinuePR = branch, repo, true
+		}
+	}
 	// Docs are always on now; installed daemons still leave the doc lines out
 	// of the brief unless the claim says so.
 	resp.DocsEnabled = true
@@ -3474,7 +3479,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	// changing task state, but Agent mutations do not stay locked through HTTP
 	// response assembly. Recheck the freshly loaded Agent here so a rebind or
 	// owner change that committed after the claim cannot reach the daemon.
-	if agent.RuntimeID != task.RuntimeID {
+	if !AgentMayRunOn(agent, task.RuntimeID) && !h.chatTaskRuntimeOverridden(r.Context(), h.Queries, *task) {
 		slog.Warn("daemon claim: agent runtime changed before delivery; refusing dispatch",
 			"task_id", uuidToString(task.ID),
 			"agent_id", uuidToString(task.AgentID),
@@ -7676,6 +7681,7 @@ func (h *Handler) GetActiveTaskForIssue(w http.ResponseWriter, r *http.Request) 
 	}
 	// Same issue-facing attribution surface as ListTasksByIssue — hydrate names.
 	h.hydrateTaskAttributions(r.Context(), attributionsOf(resp))
+	h.hydrateTaskProvenance(r.Context(), r, tasks, resp)
 
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": resp})
 }
@@ -7911,6 +7917,7 @@ func (h *Handler) ListTasksByIssue(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	h.hydrateTaskSupplementMetadata(r.Context(), r, issue.WorkspaceID, tasks, resp)
+	h.hydrateTaskProvenance(r.Context(), r, tasks, resp)
 	// Execution-log rows render the "on behalf of <member>" badge, so this
 	// issue-facing surface must resolve initiator/originator names (departed-safe,
 	// one batch) — otherwise the badge falls back to "someone" on issue detail.
@@ -8924,4 +8931,16 @@ func (h *Handler) resolveClaimHarnessProfile(ctx context.Context, agent db.Agent
 		return "", fmt.Errorf("load workspace for harness profile: %w", err)
 	}
 	return service.ResolveHarnessProfile(ws.Settings, agent.RuntimeConfig), nil
+}
+
+// chatTaskRuntimeOverridden reports whether a chat task runs on a runtime other
+// than its agent's because the session was switched there (CHE-12133). The
+// claim's delivery gates compare agent.runtime_id with task.runtime_id; this is
+// the one sanctioned difference.
+func (h *Handler) chatTaskRuntimeOverridden(ctx context.Context, q *db.Queries, task db.AgentTaskQueue) bool {
+	if !task.ChatSessionID.Valid {
+		return false
+	}
+	cs, err := q.GetChatSession(ctx, task.ChatSessionID)
+	return err == nil && cs.RuntimeOverrideID.Valid && cs.RuntimeOverrideID == task.RuntimeID
 }

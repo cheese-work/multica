@@ -57,8 +57,10 @@ func seedNextTurnPlan(ctx context.Context, t *testing.T, tx pgx.Tx) {
 		`INSERT INTO agent (id, workspace_id, name, runtime_mode) VALUES (gen_random_uuid(), '$ws', 'plan', 'local')`,
 		`INSERT INTO agent_runtime (id, workspace_id, name, runtime_mode, provider) VALUES (gen_random_uuid(), '$ws', 'plan', 'local', 'x')`,
 		`CREATE TEMP TABLE np_issue ON COMMIT DROP AS SELECT g, gen_random_uuid() id FROM generate_series(1, $wake + $filler) g`,
-		`INSERT INTO issue (id, workspace_id, title, creator_type, creator_id, assignee_type, number)
-		 SELECT id, '$ws', 't', 'member', gen_random_uuid(), CASE WHEN g % 5 = 0 THEN 'member' ELSE 'agent' END, g FROM np_issue`,
+		// Issue rows carry a description about 1 kB wide, as C00's markdown bodies
+		// do (CHE-12441): a full read of the issue heap costs what it costs there.
+		`INSERT INTO issue (id, workspace_id, title, description, creator_type, creator_id, assignee_type, number)
+		 SELECT id, '$ws', 't', repeat(md5(g::text), 30), 'member', gen_random_uuid(), CASE WHEN g % 5 = 0 THEN 'member' ELSE 'agent' END, g FROM np_issue`,
 		`INSERT INTO issue_wakeup (id, workspace_id, issue_id, instruction, kind, mode, system_rule)
 		 SELECT gen_random_uuid(), '$ws', id, 'x', 'event', 'continuous', 'pr_needs_attention' FROM np_issue WHERE g <= $wake`,
 		`INSERT INTO github_pull_request (id, workspace_id, installation_id, repo_owner, repo_name, pr_number, title, state, html_url, pr_created_at, pr_updated_at, head_sha, head_repo_same)
@@ -155,6 +157,25 @@ func seedNextTurnPlan(ctx context.Context, t *testing.T, tx pgx.Tx) {
 			t.Fatalf("seed: %v\n%s", err, statement)
 		}
 	}
+	// CHE-12333: earlier tests in this package seed and roll back the same tables
+	// in the shared test database. Rolled-back rows leave dead index entries until
+	// autovacuum runs, so a partial index of live receipts can hold about 1,000
+	// pages for a few hundred live entries (pg_class: relpages 991, reltuples 0 to
+	// 350). The planner prorates the pages it reads by that ratio, costs the
+	// partial index above the full event_id index, and the carried-receipt probe
+	// reads every pr.event receipt (390,000 rows, 313,000 buffers). Whether it did
+	// depended on when autovacuum last ran, so the test failed on slow PR runs and
+	// passed on main, where a failed test reruns once. Rebuild the partial indexes
+	// the query probes, so their size matches their live entries on every run. The
+	// rebuild is transactional: the rollback restores the old indexes.
+	// idx_issue_pr_event_next_turn_pending (CHE-12441) has the same exposure: with
+	// a few hundred live entries and the dead ones of earlier seeds, the planner
+	// reads issue_pr_event in full instead.
+	for _, index := range []string{"idx_issue_wakeup_receipt_pr_event_id_task", "issue_wakeup_receipt_pending_idx", "idx_issue_wakeup_receipt_started_legacy_pr", "idx_issue_pr_event_next_turn_pending"} {
+		if _, err := tx.Exec(ctx, "REINDEX INDEX "+index); err != nil {
+			t.Fatalf("reindex %s: %v", index, err)
+		}
+	}
 	for _, table := range []string{"issue_pr_event", "issue_wakeup", "issue_wakeup_receipt", "github_pull_request", "agent_task_queue", "task_pr_event_capability", "issue"} {
 		if _, err := tx.Exec(ctx, "ANALYZE "+table); err != nil {
 			t.Fatal(err)
@@ -242,6 +263,16 @@ func checkNextTurnPlan(t *testing.T, name string, p nextTurnPlan, jitAboveCost f
 	for i, line := range lines {
 		if strings.Contains(line, "Seq Scan on issue_wakeup_receipt") {
 			problems = append(problems, name+": reads issue_wakeup_receipt in full: "+strings.TrimSpace(line))
+		}
+		// CHE-12441: C00 read the whole issue_pr_event history (about 7.8 scans
+		// a minute) and the whole issue heap for the notified arm (about 91 a
+		// minute). Candidates come from the pending-event partial index, and the
+		// notified arm probes issue by primary key per candidate.
+		if strings.Contains(line, "Seq Scan on issue_pr_event") {
+			problems = append(problems, name+": reads issue_pr_event in full: "+strings.TrimSpace(line))
+		}
+		if strings.Contains(line, "Seq Scan on issue ") {
+			problems = append(problems, name+": reads issue in full: "+strings.TrimSpace(line))
 		}
 		// idx_issue_wakeup_receipt_pr_event_id (no _task suffix) holds every pr.event
 		// receipt, 99% of them processed with no run: the node that cost 12 to 21 s on C00.

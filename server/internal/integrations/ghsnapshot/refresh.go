@@ -78,9 +78,6 @@ var (
 	// bursts (queued/in_progress) while still allowing any completion event to
 	// refresh immediately.
 	ciPendingCooldown = 15 * time.Second
-	// sweepHeadroomFloor reserves installation REST quota for real-time webhook
-	// refreshes when background sweeps observe remaining quota below this floor.
-	sweepHeadroomFloor = 1000
 )
 
 // Manager owns the outbound GitHub API refresh pipeline. A Manager whose client
@@ -602,7 +599,13 @@ func (manager *Manager) processWithPriority(ctx context.Context, addr address, b
 		return
 	}
 
-	snap, err := manager.fetch(ctx, manager.client, addr.InstallationID, addr.Owner, addr.Repo, addr.Number)
+	fetchCtx := ctx
+	if bypass {
+		// A targeted priority refresh is not background polling: it keeps
+		// reading below the write-headroom floor (CHE-12230).
+		fetchCtx = WithEssential(ctx)
+	}
+	snap, err := manager.fetch(fetchCtx, manager.client, addr.InstallationID, addr.Owner, addr.Repo, addr.Number)
 	if err != nil {
 		var rl *RateLimitError
 		if asRateLimit(err, &rl) {
@@ -1174,7 +1177,7 @@ func (manager *Manager) sweepUndecided(ctx context.Context) {
 		manager.mu.Unlock()
 	}
 	for _, r := range rows {
-		if manager.client != nil && manager.client.LowRateHeadroom(r.InstallationID, sweepHeadroomFloor) {
+		if manager.client != nil && manager.client.LowRateHeadroom(r.InstallationID, manager.client.SweepFloor(r.InstallationID)) {
 			continue
 		}
 		manager.Enqueue(r.InstallationID, r.RepoOwner, r.RepoName, r.PrNumber)
@@ -1211,7 +1214,7 @@ func (manager *Manager) sweepRecheck(ctx context.Context) {
 		if r.OldestFetchedAt.Time.Before(oldest) {
 			oldest = r.OldestFetchedAt.Time
 		}
-		if manager.client != nil && manager.client.LowRateHeadroom(r.InstallationID, sweepHeadroomFloor) {
+		if manager.client != nil && manager.client.LowRateHeadroom(r.InstallationID, manager.client.SweepFloor(r.InstallationID)) {
 			continue
 		}
 		manager.Enqueue(r.InstallationID, r.RepoOwner, r.RepoName, r.PrNumber)
@@ -1249,7 +1252,7 @@ func (manager *Manager) sweepConflictWatched(ctx context.Context) {
 		manager.mu.Unlock()
 	}
 	for _, r := range rows {
-		if manager.client != nil && manager.client.LowRateHeadroom(r.InstallationID, sweepHeadroomFloor) {
+		if manager.client != nil && manager.client.LowRateHeadroom(r.InstallationID, manager.client.SweepFloor(r.InstallationID)) {
 			continue
 		}
 		manager.Enqueue(r.InstallationID, r.RepoOwner, r.RepoName, r.PrNumber)
@@ -1284,14 +1287,23 @@ func (manager *Manager) sweepChecksWatched(ctx context.Context) {
 	after := manager.checksWatchAfter
 	manager.mu.Unlock()
 
-	rows, err := manager.queries.ListStaleChecksWatchedGitHubPRs(ctx, db.ListStaleChecksWatchedGitHubPRsParams{
+	// The sweep only nominates PRs to refresh, so it may lag primary. A lagging
+	// replica can nominate a PR refreshed moments ago, costing one extra fetch,
+	// or omit a newly watched PR until a sweep after the replica replays the
+	// watch. Each refresh writes its snapshot on primary against the current
+	// head SHA.
+	params := db.ListStaleChecksWatchedGitHubPRsParams{
 		OlderThan:           tsFromTime(manager.now().Add(-manager.checksWatchTTL)),
 		AfterInstallationID: after.InstallationID,
 		AfterRepoOwner:      after.Owner,
 		AfterRepoName:       after.Repo,
 		AfterPrNumber:       after.Number,
 		MaxRows:             manager.sweepMaxRows,
-	})
+	}
+	rows, err := dbreader.Read(ctx, manager.readSelector, dbreader.BusinessGitHubPRChecksSweep, dbreader.EventualConsistency,
+		func(ctx context.Context, q *db.Queries) ([]db.ListStaleChecksWatchedGitHubPRsRow, error) {
+			return q.ListStaleChecksWatchedGitHubPRs(ctx, params)
+		})
 	if err != nil {
 		slog.Warn("ghsnapshot: checks-watch sweep query failed", "err", err.Error())
 		return
