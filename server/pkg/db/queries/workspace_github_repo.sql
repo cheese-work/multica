@@ -16,3 +16,8 @@ SET github_repo_id = EXCLUDED.github_repo_id,
 -- Drops bindings for repositories no longer covered by any installation.
 DELETE FROM workspace_github_repo
 WHERE workspace_id = @workspace_id AND NOT (slug = ANY(@keep_slugs::text[]));
+
+-- name: DeleteWorkspaceGitHubReposByInstallation :exec
+-- Drops the bindings an installation supplied once it leaves the workspace.
+DELETE FROM workspace_github_repo
+WHERE workspace_id = @workspace_id AND installation_id = @installation_id;

@@ -723,6 +723,9 @@ func (h *Handler) GitHubSetupCallback(w http.ResponseWriter, r *http.Request) {
 	if err := h.Queries.DeletePendingGitHubInstallation(r.Context(), installationID); err != nil {
 		slog.Warn("github: failed to clear pending installation metadata", "err", err, "installation_id", installationID)
 	}
+	// Bind the workspace's repository IDs now, so a newly connected or updated
+	// installation works for checkout without a manual sync (CHE-12428).
+	h.refreshGitHubRepoBindings(r.Context(), wsUUID)
 	connectionID := githubStateConnectionID(state)
 	h.publish(protocol.EventGitHubInstallationCreated, workspaceID, "system", "", map[string]any{
 		"installation":  githubInstallationToBroadcast(inst),
@@ -1532,7 +1535,9 @@ func (h *Handler) DeleteGitHubInstallation(w http.ResponseWriter, r *http.Reques
 	defer tx.Rollback(r.Context())
 	qtx := h.Queries.WithTx(tx)
 	// A missing row is an idempotent no-op: nothing changed, so nothing to audit.
+	removedInstallationID := int64(0)
 	if existing, err := qtx.GetGitHubInstallationByID(r.Context(), idUUID); err == nil && existing.WorkspaceID == wsUUID {
+		removedInstallationID = existing.InstallationID
 		if err := h.writeAudit(r.Context(), qtx, r, auditInput{
 			Kind:        "github.installation.delete",
 			WorkspaceID: wsUUID,
@@ -1550,9 +1555,22 @@ func (h *Handler) DeleteGitHubInstallation(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusInternalServerError, "failed to remove installation")
 		return
 	}
+	if removedInstallationID != 0 {
+		// The repository IDs this installation supplied stop being trusted with it.
+		if err := qtx.DeleteWorkspaceGitHubReposByInstallation(r.Context(), db.DeleteWorkspaceGitHubReposByInstallationParams{
+			WorkspaceID: wsUUID, InstallationID: removedInstallationID,
+		}); err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to remove installation")
+			return
+		}
+	}
 	if err := tx.Commit(r.Context()); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to remove installation")
 		return
+	}
+	if removedInstallationID != 0 {
+		// Another installation may still cover the repositories; rebind them.
+		h.refreshGitHubRepoBindings(r.Context(), wsUUID)
 	}
 	h.publish(protocol.EventGitHubInstallationDeleted, workspaceID, "system", "", map[string]any{
 		"id": id,
@@ -1860,6 +1878,8 @@ func (h *Handler) HandleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	case "installation":
 		h.handleInstallationEvent(ctx, body)
+	case "installation_repositories":
+		h.handleInstallationRepositoriesEvent(ctx, body)
 	case "pull_request_review", "pull_request_review_comment", "issue_comment":
 		if strings.TrimSpace(deliveryGUID) == "" {
 			slog.Warn("github: intake denied", "event", event, "reason", "missing_delivery_guid")
@@ -1973,6 +1993,14 @@ func (h *Handler) handleInstallationEvent(ctx context.Context, body []byte) {
 		// does not read the broadcast payload directly. One broadcast per
 		// deleted binding so every affected workspace's Settings tab refreshes.
 		for _, row := range deleted {
+			// The repository IDs the installation supplied go with it, then any
+			// other installation's coverage is rebound (CHE-12428).
+			if err := h.Queries.DeleteWorkspaceGitHubReposByInstallation(ctx, db.DeleteWorkspaceGitHubReposByInstallationParams{
+				WorkspaceID: row.WorkspaceID, InstallationID: p.Installation.ID,
+			}); err != nil {
+				slog.Warn("github: drop repository bindings failed", "err", err, "installation_id", p.Installation.ID)
+			}
+			h.refreshGitHubRepoBindings(ctx, row.WorkspaceID)
 			h.publish(protocol.EventGitHubInstallationDeleted, uuidToString(row.WorkspaceID), "system", "", map[string]any{
 				"id": uuidToString(row.ID),
 			})
@@ -2029,11 +2057,26 @@ func (h *Handler) handleInstallationEvent(ctx context.Context, body []byte) {
 			if !h.githubInstallationAllowed(inst) {
 				continue
 			}
+			h.refreshGitHubRepoBindings(ctx, inst.WorkspaceID)
 			h.publish(protocol.EventGitHubInstallationCreated, uuidToString(inst.WorkspaceID), "system", "", map[string]any{
 				"installation": githubInstallationToBroadcast(inst),
 			})
 		}
 	}
+}
+
+// handleInstallationRepositoriesEvent re-syncs repository ID bindings when
+// repositories are added to or removed from an installation (CHE-12428).
+func (h *Handler) handleInstallationRepositoriesEvent(ctx context.Context, body []byte) {
+	var p ghInstallationPayload
+	if err := json.Unmarshal(body, &p); err != nil {
+		slog.Warn("github: bad installation_repositories payload", "err", err)
+		return
+	}
+	if p.Installation.ID <= 0 {
+		return
+	}
+	h.refreshGitHubRepoBindingsForInstallation(ctx, p.Installation.ID)
 }
 
 type ghPRHeadRepository struct {

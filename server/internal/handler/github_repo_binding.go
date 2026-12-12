@@ -257,6 +257,37 @@ func (h *Handler) SyncWorkspaceGitHubRepoBindings(w http.ResponseWriter, r *http
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// refreshGitHubRepoBindings re-syncs one workspace's bindings after its GitHub
+// App installation changed (connect, update, removal or a repository change).
+// It runs on a context detached from the request, never fails the caller, and
+// does nothing when GitHub repository access is not configured. A failed sync
+// leaves the stored bindings; the lazy daemon-read sync retries later.
+func (h *Handler) refreshGitHubRepoBindings(ctx context.Context, workspaceID pgtype.UUID) {
+	if h.githubInstallationRepoLister == nil && !isGitHubRepositoryBrowseConfigured() {
+		return
+	}
+	syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), githubRepoLazySyncTimeout)
+	defer cancel()
+	if _, err := h.syncWorkspaceGitHubRepoIDs(syncCtx, workspaceID); err != nil {
+		slog.WarnContext(ctx, "github: repository binding refresh failed", "workspace_id", uuidToString(workspaceID), "error", err)
+		return
+	}
+	githubRepoSyncThrottle.Store(uuidToString(workspaceID), time.Now())
+}
+
+// refreshGitHubRepoBindingsForInstallation refreshes every workspace bound to
+// the installation.
+func (h *Handler) refreshGitHubRepoBindingsForInstallation(ctx context.Context, installationID int64) {
+	rows, err := h.Queries.ListGitHubInstallationsByInstallationID(ctx, installationID)
+	if err != nil {
+		slog.WarnContext(ctx, "github: list installation bindings for repo-id refresh failed", "installation_id", installationID, "error", err)
+		return
+	}
+	for _, row := range rows {
+		h.refreshGitHubRepoBindings(ctx, row.WorkspaceID)
+	}
+}
+
 var githubRepoSyncThrottle sync.Map // workspace UUID string -> time.Time of the last attempt
 
 // githubRepoIDsForDaemon returns the workspace's lower-case owner/repo to
@@ -294,8 +325,10 @@ func (h *Handler) githubRepoIDsForDaemon(ctx context.Context, workspaceID pgtype
 		return ids
 	}
 	key := uuidToString(workspaceID)
-	if last, seen := githubRepoSyncThrottle.Load(key); seen && time.Since(last.(time.Time)) < githubRepoLazySyncInterval {
-		return ids
+	if last, seen := githubRepoSyncThrottle.Load(key); seen {
+		if at, isTime := last.(time.Time); !isTime || time.Since(at) < githubRepoLazySyncInterval {
+			return ids
+		}
 	}
 	githubRepoSyncThrottle.Store(key, time.Now())
 	syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), githubRepoLazySyncTimeout)

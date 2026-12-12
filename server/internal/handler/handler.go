@@ -278,7 +278,7 @@ type Handler struct {
 	// githubInstallationRepoLister overrides how the repo-ID sync lists an
 	// installation's repositories (CHE-12428); nil calls GitHub.
 	githubInstallationRepoLister githubInstallationRepoLister
-	githubDaemonTokenNow    func() time.Time
+	githubDaemonTokenNow         func() time.Time
 	// workflowWriter overrides how workflow deliveries are stored; nil means the
 	// default transaction-per-workspace writer. Tests inject faults through it.
 	workflowWriter workflowWriter
