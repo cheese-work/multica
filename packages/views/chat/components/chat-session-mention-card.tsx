@@ -6,7 +6,12 @@ import { chatSessionOptions } from "@multica/core/chat/queries";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useWorkspacePaths } from "@multica/core/paths";
 import { AppLink } from "../../navigation";
+import { MessageSquare } from "@multica/ui/icons";
 import { ISSUE_CHIP_CLASS } from "../../issues/components/issue-chip";
+import { ISSUE_CHIP_BOX_CLASS } from "../../issues/components/issue-chip-shell";
+
+/** Leading DM glyph; same size and gap as the issue chip's status icon. */
+const DM_ICON = <MessageSquare data-testid="dm-chip-icon" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />;
 
 /**
  * Navigable chip for a DM link: the DM title, opening that DM (and message)
@@ -25,7 +30,15 @@ export function ChatSessionMentionCard({
   const wsId = useWorkspaceId();
   const p = useWorkspacePaths();
   const { data } = useQuery(chatSessionOptions(wsId, sessionId));
-  if (!data?.title) return <>{fallback}</>;
+  if (!data?.title) {
+    // Loading or unresolvable: keep the icon. Not `.issue-mention`, so it is not counted as a resolved chip.
+    return (
+      <span className={ISSUE_CHIP_BOX_CLASS} data-testid="dm-chip-fallback">
+        {DM_ICON}
+        <span className="min-w-0 truncate">{fallback}</span>
+      </span>
+    );
+  }
 
   const message = messageId ? `&message=${encodeURIComponent(messageId)}` : "";
   return (
@@ -35,6 +48,7 @@ export function ChatSessionMentionCard({
       className="issue-mention align-middle"
     >
       <span className={`${ISSUE_CHIP_CLASS} cursor-pointer hover:bg-accent transition-colors`}>
+        {DM_ICON}
         <span className="min-w-0 truncate text-foreground">{data.title}</span>
       </span>
     </AppLink>
