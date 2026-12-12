@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -74,5 +76,25 @@ func TestGuardExecWritesDecisionLog(t *testing.T) {
 	b, err := os.ReadFile(logf)
 	if err != nil || !strings.Contains(string(b), `"action":"refused"`) {
 		t.Errorf("log %q err %v", b, err)
+	}
+}
+
+func TestGuardExecReadsTheCreatingAgentForWakeupRoute(t *testing.T) {
+	policy := []byte(`{"version":1,"plugins":[{"name":"route","match":{"tool":"gh","subcommand":["issue","wakeup","create"]},` +
+		`"action":"deny","builtin":"wakeup-route","targets":["cheap-agent"]}]}`)
+	file := filepath.Join(t.TempDir(), "policy.json")
+	if err := os.WriteFile(file, policy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(policy)
+	env := func(agent string) map[string]string {
+		return map[string]string{"MULTICA_GUARD_POLICY": file, "MULTICA_GUARD_POLICY_SHA256": hex.EncodeToString(sum[:]), "MULTICA_AGENT_ID": agent}
+	}
+	call := []string{"gh", "issue", "wakeup", "create", "CHE-1", "--after", "10m"}
+	if code, _, errs := runGuardCLI(t, env("cheap-agent"), call...); code != 0 {
+		t.Errorf("creator in targets: exit %d errs %q", code, errs)
+	}
+	if code, _, errs := runGuardCLI(t, env("strong-agent"), call...); code != 2 || !strings.Contains(errs, "status-check wakeups run on a cheap agent") {
+		t.Errorf("creator outside targets: exit %d errs %q", code, errs)
 	}
 }
