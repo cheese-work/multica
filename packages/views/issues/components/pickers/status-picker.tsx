@@ -155,6 +155,7 @@ export function StatusPicker({
       side={side}
       triggerRender={triggerRender}
       tooltip={tooltip}
+      truncationTooltip={!customTrigger && status != null ? labelOf(status) : undefined}
       searchable={searchable}
       searchPlaceholder={t(($) => $.filters.search_status)}
       onSearchChange={setQuery}
