@@ -10,8 +10,8 @@ import (
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
-// CHE-12093: moving an issue out of in_progress releases the runs the
-// workspace WIP cap is holding, without a poller.
+// CHE-12093: moving an issue out of in_progress wakes the runs the WIP cap is
+// holding. Admission stays with the claim.
 func TestIssueLeavingInProgressReleasesWIPHeldRuns(t *testing.T) {
 	// The handler tests share one workspace, so size the cap from what is in
 	// flight now: after "busy" leaves, exactly one slot is free.
@@ -35,9 +35,12 @@ func TestIssueLeavingInProgressReleasesWIPHeldRuns(t *testing.T) {
 	req := withURLParam(newRequest(http.MethodPut, "/api/issues/"+busy, map[string]any{"status": "in_review"}), "id", busy)
 	testutil.Call(t, testHandler.UpdateIssue, req).Want(http.StatusOK)
 
+	// The release wakes held runs; it does not admit or clear them. The hold
+	// is cleared by the claim that admits the run.
 	var marked bool
-	dbfx.QueryRow(t, `SELECT context ? 'wip_hold' FROM agent_task_queue WHERE id = $1`, held).Scan(&marked)
-	if marked {
-		t.Fatal("held run kept its wip_hold marker after the in_progress issue left")
+	var status string
+	dbfx.QueryRow(t, `SELECT context ? 'wip_hold', status FROM agent_task_queue WHERE id = $1`, held).Scan(&marked, &status)
+	if !marked || status != "queued" {
+		t.Fatalf("held run after release: marked=%v status=%s, want marked and queued until a claim", marked, status)
 	}
 }

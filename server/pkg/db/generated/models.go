@@ -4094,6 +4094,7 @@ type Project struct {
 	ArchivedByType    pgtype.Text        `json:"archived_by_type"`
 	ArchivedByID      pgtype.UUID        `json:"archived_by_id"`
 	FolderID          pgtype.UUID        `json:"folder_id"`
+	WipLimit          int32              `json:"wip_limit"`
 }
 
 type ProjectFolder struct {

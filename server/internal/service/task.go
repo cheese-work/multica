@@ -5262,7 +5262,10 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 				outcome = "error_claim"
 				return err
 			}
+			claimParams.WipGated = wip.gated
 			claimParams.WipTodoBlocked = wip.blocked()
+			claimParams.WipBlockedProjectIds = wip.blockedProjects
+			claimParams.WipWorkspaceID = agent.WorkspaceID
 			claimParams.WipUrgentBypass = wip.cap.UrgentBypass
 		}
 		if b := scope.upto; b != nil {

@@ -13,22 +13,28 @@ import (
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
-// WIP cap (CHE-12093). workspace.settings.wip_cap bounds the issues that hold
-// an execution slot, so agents finish started work before they start more:
+// WIP cap (CHE-12093). Two caps bound the issues that hold an execution slot,
+// so agents finish started work before they start more:
 //
-//	{"wip_cap": {"limit": 8, "exclude_coordinators": true, "urgent_bypass": true}}
+//	workspace.settings.wip_cap  {"wip_cap": {"limit": 8, "exclude_coordinators": true, "urgent_bypass": true}}
+//	project.wip_limit           integer, per project
 //
 // limit 0 or an absent key is off, the default. exclude_coordinators and
-// urgent_bypass default to true.
+// urgent_bypass default to true. A todo run is held when its workspace cap OR
+// its project cap is full: both must admit it.
 //
-// Admission happens at claim time and only on the todo path: a queued run of a
-// todo issue is not claimable while the workspace is at its limit. The hold is
-// stamped on the run as context.wip_hold; it is released when an issue leaves
-// in_progress (ReleaseWIPHeld).
+// Admission happens at claim time (ClaimAgentTask) and only on the todo path.
+// Held runs are ordered: a todo run is not admitted ahead of an earlier held run
+// of the workspace whose project still has room, so the freed slot goes to the
+// highest priority, then oldest, held run whichever runtime polls first. A
+// hold older than wipFIFOWindow stops ordering other runs.
+//
+// The hold is stamped on the run as context.wip_hold and cleared when the run
+// is claimed. ReleaseWIPHeld wakes the runtimes of held runs when an issue
+// leaves in_progress; it is a latency hook, not the admission point.
 
 const (
 	wipHoldKey          = "wip_hold"
-	wipHoldReasonCap    = "wip_cap"
 	activityWIPBypass   = "wip_cap_bypass"
 	urgentTaskPriority  = 4
 	wipCapSettingsField = "wip_cap"
@@ -68,17 +74,31 @@ func WIPCapFromSettings(settings []byte) WIPCap {
 
 func (c WIPCap) enabled() bool { return c.Limit > 0 }
 
-// wipAdmission is the state of one claim attempt under the cap.
+// wipAdmission is the state of one claim attempt under the caps.
 type wipAdmission struct {
 	cap      WIPCap
 	inFlight int64
+	// blockedProjects are the projects at their cap; their todo runs are held.
+	blockedProjects []pgtype.UUID
+	// gated is true when any cap is on; the claim SQL then applies admission.
+	gated bool
 }
 
-// blocked reports whether todo-path runs are not claimable now.
+// blocked reports whether the workspace cap holds todo-path runs now.
 func (a wipAdmission) blocked() bool { return a.cap.enabled() && a.inFlight >= int64(a.cap.Limit) }
 
-// wipAdmissionFor locks the workspace's cap and counts its slots. It returns a
-// zero value (cap off) when the workspace has no cap. The lock is held to the
+// anyBlocked reports whether a workspace or project cap is full now.
+func (a wipAdmission) anyBlocked() bool { return a.blocked() || len(a.blockedProjects) > 0 }
+
+// projectBlocked reports whether a project's cap is full now.
+func (a wipAdmission) projectBlocked(projectID pgtype.UUID) bool {
+	return projectID.Valid && slices.ContainsFunc(a.blockedProjects, func(p pgtype.UUID) bool {
+		return p.Bytes == projectID.Bytes
+	})
+}
+
+// wipAdmissionFor locks the workspace and counts the slots of every cap. With
+// no cap on, it returns a zero value and takes no lock. The lock is held to the
 // end of the transaction, so concurrent claims admit one run per free slot.
 func wipAdmissionFor(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID) (wipAdmission, error) {
 	ws, err := q.GetWorkspace(ctx, workspaceID)
@@ -86,32 +106,61 @@ func wipAdmissionFor(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID
 		return wipAdmission{}, fmt.Errorf("load workspace for wip cap: %w", err)
 	}
 	cap := WIPCapFromSettings(ws.Settings)
-	if !cap.enabled() {
-		return wipAdmission{}, nil
+	projects, err := q.ListWIPCappedProjects(ctx, workspaceID)
+	if err != nil {
+		return wipAdmission{}, fmt.Errorf("list wip capped projects: %w", err)
+	}
+	if !cap.enabled() && len(projects) == 0 {
+		return wipAdmission{cap: cap}, nil
 	}
 	if err := q.LockWorkspaceWIPCap(ctx, workspaceID); err != nil {
 		return wipAdmission{}, fmt.Errorf("lock wip cap: %w", err)
 	}
-	n, err := q.CountWIPInFlight(ctx, db.CountWIPInFlightParams{WorkspaceID: workspaceID, ExcludeCoordinators: cap.ExcludeCoordinators})
-	if err != nil {
-		return wipAdmission{}, fmt.Errorf("count wip in flight: %w", err)
+	adm := wipAdmission{cap: cap, gated: true}
+	if cap.enabled() {
+		adm.inFlight, err = countWIPInFlight(ctx, q, workspaceID, pgtype.UUID{}, cap)
+		if err != nil {
+			return wipAdmission{}, err
+		}
 	}
-	return wipAdmission{cap: cap, inFlight: n}, nil
+	for _, p := range projects {
+		n, err := countWIPInFlight(ctx, q, workspaceID, p.ID, cap)
+		if err != nil {
+			return wipAdmission{}, err
+		}
+		if n >= int64(p.WipLimit) {
+			adm.blockedProjects = append(adm.blockedProjects, p.ID)
+		}
+	}
+	return adm, nil
+}
+
+func countWIPInFlight(ctx context.Context, q *db.Queries, workspaceID, projectID pgtype.UUID, cap WIPCap) (int64, error) {
+	n, err := q.CountWIPInFlight(ctx, db.CountWIPInFlightParams{
+		WorkspaceID: workspaceID, ProjectID: projectID, ExcludeCoordinators: cap.ExcludeCoordinators,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("count wip in flight: %w", err)
+	}
+	return n, nil
 }
 
 // wipAfterClaim runs in the claim transaction after ClaimAgentTask. It stamps
-// the hold on the agent's runs the cap is holding, and on a claimed run it
-// clears a stale hold and audits an urgent bypass.
+// the hold on the agent's runs that a full cap is holding, clears the hold of
+// the claimed run, and audits a claimed todo run that passed a full cap.
 func wipAfterClaim(ctx context.Context, q *db.Queries, adm wipAdmission, agent db.Agent, runtimeID pgtype.UUID, claimed *db.AgentTaskQueue) error {
-	if !adm.blocked() {
-		if claimed != nil && strings.Contains(string(claimed.Context), `"`+wipHoldKey+`"`) {
-			return q.ClearWIPHold(ctx, claimed.ID)
+	if claimed != nil && strings.Contains(string(claimed.Context), `"`+wipHoldKey+`"`) {
+		if err := q.ClearWIPHold(ctx, claimed.ID); err != nil {
+			return err
 		}
+	}
+	if !adm.anyBlocked() {
 		return nil
 	}
 	if err := q.MarkWIPHeldTasks(ctx, db.MarkWIPHeldTasksParams{
-		WipLimit: int32(adm.cap.Limit), InFlight: adm.inFlight,
+		WorkspaceBlocked: adm.blocked(), WipLimit: int32(adm.cap.Limit), InFlight: adm.inFlight,
 		AgentID: agent.ID, RuntimeID: runtimeID, UrgentBypass: adm.cap.UrgentBypass,
+		BlockedProjectIds: adm.blockedProjects,
 	}); err != nil {
 		return fmt.Errorf("mark wip held tasks: %w", err)
 	}
@@ -122,8 +171,11 @@ func wipAfterClaim(ctx context.Context, q *db.Queries, adm wipAdmission, agent d
 	if err != nil || issue.Status != "todo" {
 		return err
 	}
-	// A todo run claimed at the limit is audited when it is urgent or unblocks
-	// open work; the claim SQL admits only those two.
+	if !adm.blocked() && !adm.projectBlocked(issue.ProjectID) {
+		return nil
+	}
+	// A todo run claimed past a full cap is audited when it is urgent or unblocks
+	// open work; the claim SQL admits only those.
 	reason := "urgent"
 	if claimed.Priority < urgentTaskPriority {
 		unblocks, err := q.IssueUnblocksOpenWork(ctx, claimed.IssueID)
@@ -149,49 +201,17 @@ func wipAfterClaim(ctx context.Context, q *db.Queries, adm wipAdmission, agent d
 	return nil
 }
 
-// ReleaseWIPHeld frees held todo runs after an issue left in_progress: up to
-// the number of free slots, highest priority first, then oldest. It clears
-// their hold and wakes their runtimes; the claim itself stays the admission
-// point. It returns the runs it released.
+// ReleaseWIPHeld wakes the runtimes of the workspace's held todo runs after an
+// issue left in_progress, so they poll and the claim admits them in order. It
+// does not clear holds or pick runs: admission is decided by the claim SQL.
+// It returns the held runs it woke, in admission order.
 func (s *TaskService) ReleaseWIPHeld(ctx context.Context, workspaceID pgtype.UUID) ([]db.AgentTaskQueue, error) {
-	var released []db.AgentTaskQueue
-	err := s.runInTx(ctx, func(q *db.Queries) error {
-		released = nil
-		ws, err := q.GetWorkspace(ctx, workspaceID)
-		if err != nil {
-			return err
-		}
-		cap := WIPCapFromSettings(ws.Settings)
-		if err := q.LockWorkspaceWIPCap(ctx, workspaceID); err != nil {
-			return err
-		}
-		free := int32(1 << 30) // cap off: nothing is held back any more
-		if cap.enabled() {
-			n, err := q.CountWIPInFlight(ctx, db.CountWIPInFlightParams{WorkspaceID: workspaceID, ExcludeCoordinators: cap.ExcludeCoordinators})
-			if err != nil {
-				return err
-			}
-			if free = int32(int64(cap.Limit) - n); free <= 0 {
-				return nil
-			}
-		}
-		released, err = q.ReleaseWIPHeldTasks(ctx, db.ReleaseWIPHeldTasksParams{WorkspaceID: workspaceID, MaxRelease: free})
-		return err
-	})
+	held, err := s.Queries.ListWIPHeldTasks(ctx, workspaceID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list wip held tasks: %w", err)
 	}
-	slices.SortFunc(released, func(a, b db.AgentTaskQueue) int {
-		if a.Priority != b.Priority {
-			return int(b.Priority - a.Priority)
-		}
-		if c := a.CreatedAt.Time.Compare(b.CreatedAt.Time); c != 0 {
-			return c
-		}
-		return strings.Compare(util.UUIDToString(a.ID), util.UUIDToString(b.ID))
-	})
-	for _, t := range released {
+	for _, t := range held {
 		s.notifyTaskAvailable(t)
 	}
-	return released, nil
+	return held, nil
 }

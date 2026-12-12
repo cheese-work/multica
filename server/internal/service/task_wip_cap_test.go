@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
 )
@@ -146,7 +147,8 @@ func TestWIPCapExcludesPassiveCoordinators(t *testing.T) {
 		// the child holds the only slot's worth of work; the parent is passive.
 		f.fx.Exec(t, `UPDATE issue SET status = 'backlog' WHERE parent_issue_id = $1`, parent)
 		fresh := f.issue(t, "fresh", "todo")
-		return f, f.task(t, fresh, "queued", 2)
+		queued := f.task(t, fresh, "queued", 2)
+		return f, queued
 	}
 	t.Run("excluded by default", func(t *testing.T) {
 		f, queued := setup(wipCap1)
@@ -231,21 +233,28 @@ func TestWIPCapAutoReleaseOnLeavingInProgress(t *testing.T) {
 		}
 	}
 
-	// busy leaves in_progress: the release wakes held runs in priority, then
-	// FIFO order, for the one free slot, and clears their marker.
+	// busy leaves in_progress: the release wakes the held runs in admission
+	// order. It does not admit or clear anything; the next claim does.
 	f.fx.Exec(t, `UPDATE issue SET status = 'done' WHERE id = $1`, busy)
-	released, err := f.svc.ReleaseWIPHeld(context.Background(), util.MustParseUUID(f.fx.WorkspaceID))
+	woken, err := f.svc.ReleaseWIPHeld(context.Background(), util.MustParseUUID(f.fx.WorkspaceID))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(released) != 1 || util.UUIDToString(released[0].ID) != older {
-		t.Fatalf("released %v, want exactly the older high-priority task %s", released, older)
+	if len(woken) != 3 || util.UUIDToString(woken[0].ID) != older || util.UUIDToString(woken[1].ID) != newer || util.UUIDToString(woken[2].ID) != low {
+		t.Fatalf("woke %v, want older, newer, low in admission order", woken)
 	}
-	if f.holdMarker(t, older) != nil {
-		t.Fatal("released task still carries wip_hold")
+	for _, id := range []string{low, older, newer} {
+		if f.holdMarker(t, id) == nil {
+			t.Fatalf("release cleared the hold of %s; only the claim may", id)
+		}
 	}
+
+	// The claim admits exactly one run: the highest priority, oldest first.
 	if got := f.claim(t); got != older {
 		t.Fatalf("claimed %q after release, want %s", got, older)
+	}
+	if f.holdMarker(t, older) != nil {
+		t.Fatal("claimed task still carries wip_hold")
 	}
 	if got := f.claim(t); got != "" {
 		t.Fatalf("claimed %q, the freed slot is already used", got)
@@ -255,20 +264,128 @@ func TestWIPCapAutoReleaseOnLeavingInProgress(t *testing.T) {
 	}
 }
 
-func TestWIPCapReleaseNoopWhenStillFull(t *testing.T) {
+func TestWIPCapReleaseDoesNotAdmitWhenStillFull(t *testing.T) {
 	f := newWIPFixture(t, wipCap1)
 	f.issue(t, "busy", "in_progress")
 	held := f.task(t, f.issue(t, "fresh", "todo"), "queued", 2)
 	f.claim(t)
-	released, err := f.svc.ReleaseWIPHeld(context.Background(), util.MustParseUUID(f.fx.WorkspaceID))
-	if err != nil {
+	if _, err := f.svc.ReleaseWIPHeld(context.Background(), util.MustParseUUID(f.fx.WorkspaceID)); err != nil {
 		t.Fatal(err)
 	}
-	if len(released) != 0 {
-		t.Fatalf("released %v with no free slot", released)
+	if got := f.claim(t); got != "" {
+		t.Fatalf("claimed %q with no free slot", got)
 	}
 	if f.holdMarker(t, held) == nil {
 		t.Fatal("marker cleared with no free slot")
+	}
+}
+
+// taskOn queues a todo-path run for another agent on another runtime.
+func (f *wipFixture) taskOn(t *testing.T, agentID, runtimeID, issueID string, prio int) string {
+	t.Helper()
+	return f.fx.Task(t, agentID, testutil.Cols{
+		"runtime_id": runtimeID, "issue_id": issueID, "status": "queued", "priority": prio,
+	})
+}
+
+func (f *wipFixture) claimOn(t *testing.T, runtimeID pgtype.UUID) string {
+	t.Helper()
+	got, err := f.svc.ClaimTaskForRuntime(context.Background(), runtimeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil {
+		return ""
+	}
+	return util.UUIDToString(got.ID)
+}
+
+// A held run on one runtime is admitted before a lower-priority run that
+// another runtime polls first, once the slot frees (FIFO across runtimes).
+func TestWIPCapFIFOAcrossRuntimes(t *testing.T) {
+	f := newWIPFixture(t, wipCap1)
+	busy := f.issue(t, "busy", "in_progress")
+	runtimeB := f.fx.Runtime(t, "wip-runtime-b", testutil.Cols{"visibility": "public"})
+	agentB := f.fx.Agent(t, "wip-agent-b", runtimeB)
+	high := f.task(t, f.issue(t, "high", "todo"), "queued", 3)
+	low := f.taskOn(t, agentB, runtimeB, f.issue(t, "low", "todo"), 1)
+
+	if got := f.claim(t); got != "" {
+		t.Fatalf("runtime A claimed %q at the cap", got)
+	}
+	if f.holdMarker(t, high) == nil {
+		t.Fatal("high-priority run was not held on runtime A")
+	}
+
+	f.fx.Exec(t, `UPDATE issue SET status = 'done' WHERE id = $1`, busy)
+	if got := f.claimOn(t, util.MustParseUUID(runtimeB)); got != "" {
+		t.Fatalf("runtime B claimed %q ahead of the held run %s", got, high)
+	}
+	if got := f.claim(t); got != high {
+		t.Fatalf("runtime A claimed %q, want the held run %s", got, high)
+	}
+	if got := f.claimOn(t, util.MustParseUUID(runtimeB)); got != "" {
+		t.Fatalf("runtime B claimed %q past the cap (low %s)", got, low)
+	}
+}
+
+// A hold older than the FIFO window no longer orders other runs, so one stale
+// hold cannot starve the workspace.
+func TestWIPCapStaleHoldDoesNotOrder(t *testing.T) {
+	f := newWIPFixture(t, wipCap1)
+	busy := f.issue(t, "busy", "in_progress")
+	runtimeB := f.fx.Runtime(t, "wip-runtime-b", testutil.Cols{"visibility": "public"})
+	agentB := f.fx.Agent(t, "wip-agent-b", runtimeB)
+	stale := f.task(t, f.issue(t, "stale", "todo"), "queued", 3)
+	fresh := f.taskOn(t, agentB, runtimeB, f.issue(t, "fresh", "todo"), 1)
+	f.claim(t)
+	// Held for longer than the FIFO window: it must stop ordering fresh work.
+	f.fx.Exec(t, `UPDATE agent_task_queue SET context = jsonb_set(context, '{wip_hold,since}', '"2020-01-01T00:00:00Z"') WHERE id = $1`, stale)
+	f.fx.Exec(t, `UPDATE issue SET status = 'done' WHERE id = $1`, busy)
+	if got := f.claimOn(t, util.MustParseUUID(runtimeB)); got != fresh {
+		t.Fatalf("runtime B claimed %q, want %s: a stale hold must not hold back fresh work", got, fresh)
+	}
+}
+
+// Project cap: a full project holds its own todo runs even when the workspace
+// has room; another project is not held by it.
+func TestWIPCapProjectLimitHoldsOwnProject(t *testing.T) {
+	f := newWIPFixture(t, `{}`)
+	capped := f.fx.Project(t, "capped", testutil.Cols{"wip_limit": 1})
+	other := f.fx.Project(t, "other")
+	f.fx.Issue(t, "busy in capped", testutil.Cols{"status": "in_progress", "project_id": capped})
+	held := f.task(t, f.fx.Issue(t, "fresh in capped", testutil.Cols{"status": "todo", "project_id": capped}), "queued", 2)
+	free := f.task(t, f.fx.Issue(t, "fresh elsewhere", testutil.Cols{"status": "todo", "project_id": other}), "queued", 1)
+
+	if got := f.claim(t); got != free {
+		t.Fatalf("claimed %q, want the run in the other project %s", got, free)
+	}
+	if f.holdMarker(t, held) == nil {
+		t.Fatal("run in the full project was not held")
+	}
+}
+
+// Both caps must admit: a project with room is still held by a full workspace cap.
+func TestWIPCapWorkspaceAndProjectBothApply(t *testing.T) {
+	f := newWIPFixture(t, wipCap1)
+	roomy := f.fx.Project(t, "roomy", testutil.Cols{"wip_limit": 5})
+	f.issue(t, "busy", "in_progress")
+	held := f.task(t, f.fx.Issue(t, "fresh", testutil.Cols{"status": "todo", "project_id": roomy}), "queued", 2)
+	if got := f.claim(t); got != "" {
+		t.Fatalf("claimed %q past the workspace cap (task %s)", got, held)
+	}
+}
+
+// A held run of a full project does not hold back a run of another project.
+func TestWIPCapHeldFullProjectDoesNotBlockOthers(t *testing.T) {
+	f := newWIPFixture(t, `{}`)
+	capped := f.fx.Project(t, "capped", testutil.Cols{"wip_limit": 1})
+	other := f.fx.Project(t, "other")
+	f.fx.Issue(t, "busy in capped", testutil.Cols{"status": "in_progress", "project_id": capped})
+	f.task(t, f.fx.Issue(t, "held in capped", testutil.Cols{"status": "todo", "project_id": capped}), "queued", 3)
+	free := f.task(t, f.fx.Issue(t, "other", testutil.Cols{"status": "todo", "project_id": other}), "queued", 1)
+	if got := f.claim(t); got != free {
+		t.Fatalf("claimed %q, want %s: a held run in a full project must not order others", got, free)
 	}
 }
 

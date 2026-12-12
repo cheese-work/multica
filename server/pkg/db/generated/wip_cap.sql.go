@@ -26,6 +26,7 @@ const countWIPInFlight = `-- name: CountWIPInFlight :one
 SELECT count(*)::bigint
 FROM issue wi
 WHERE wi.workspace_id = $1
+  AND ($2::uuid IS NULL OR wi.project_id = $2::uuid)
   AND (
       wi.status = 'in_progress'
       OR (wi.status = 'todo' AND EXISTS (
@@ -33,7 +34,7 @@ WHERE wi.workspace_id = $1
           WHERE r.issue_id = wi.id
             AND r.status IN ('dispatched', 'running', 'waiting_local_directory')))
   )
-  AND (NOT $2::boolean OR NOT (
+  AND (NOT $3::boolean OR NOT (
       EXISTS (
           SELECT 1 FROM issue c
           WHERE c.parent_issue_id = wi.id
@@ -51,14 +52,16 @@ WHERE wi.workspace_id = $1
 
 type CountWIPInFlightParams struct {
 	WorkspaceID         pgtype.UUID `json:"workspace_id"`
+	ProjectID           pgtype.UUID `json:"project_id"`
 	ExcludeCoordinators bool        `json:"exclude_coordinators"`
 }
 
 // Issues holding a slot: in_progress, or todo with a run already dispatched
 // (admitted, not yet moved to in_progress). With exclude_coordinators, a
 // passive coordinator does not count: it has an open child and no live run.
+// project_id (optional) narrows the count to one project's cap.
 func (q *Queries) CountWIPInFlight(ctx context.Context, arg CountWIPInFlightParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countWIPInFlight, arg.WorkspaceID, arg.ExcludeCoordinators)
+	row := q.db.QueryRow(ctx, countWIPInFlight, arg.WorkspaceID, arg.ProjectID, arg.ExcludeCoordinators)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -83,90 +86,55 @@ func (q *Queries) IssueUnblocksOpenWork(ctx context.Context, issueID pgtype.UUID
 	return column_1, err
 }
 
-const lockWorkspaceWIPCap = `-- name: LockWorkspaceWIPCap :exec
-
-SELECT pg_advisory_xact_lock(hashtextextended('wip-cap:' || $1::uuid::text, 0))
+const listWIPCappedProjects = `-- name: ListWIPCappedProjects :many
+SELECT id, wip_limit FROM project
+WHERE workspace_id = $1
+  AND wip_limit > 0
+  AND archived_at IS NULL
 `
 
-// WIP cap (CHE-12093): workspace.settings.wip_cap bounds the issues that hold
-// an execution slot. Claim-time admission and release share this count.
-// Serializes admission and release for one workspace. Held to commit.
-func (q *Queries) LockWorkspaceWIPCap(ctx context.Context, workspaceID pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, lockWorkspaceWIPCap, workspaceID)
-	return err
+type ListWIPCappedProjectsRow struct {
+	ID       pgtype.UUID `json:"id"`
+	WipLimit int32       `json:"wip_limit"`
 }
 
-const markWIPHeldTasks = `-- name: MarkWIPHeldTasks :exec
-UPDATE agent_task_queue atq
-SET context = COALESCE(atq.context, '{}'::jsonb) || jsonb_build_object('wip_hold', jsonb_build_object(
-    'reason', 'wip_cap',
-    'limit', $1::int,
-    'in_flight', $2::bigint,
-    'since', now()))
-WHERE atq.agent_id = $3
-  AND atq.runtime_id = $4
+func (q *Queries) ListWIPCappedProjects(ctx context.Context, workspaceID pgtype.UUID) ([]ListWIPCappedProjectsRow, error) {
+	rows, err := q.db.Query(ctx, listWIPCappedProjects, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListWIPCappedProjectsRow{}
+	for rows.Next() {
+		var i ListWIPCappedProjectsRow
+		if err := rows.Scan(&i.ID, &i.WipLimit); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWIPHeldTasks = `-- name: ListWIPHeldTasks :many
+SELECT atq.id, atq.agent_id, atq.issue_id, atq.status, atq.priority, atq.dispatched_at, atq.started_at, atq.completed_at, atq.result, atq.error, atq.created_at, atq.context, atq.runtime_id, atq.session_id, atq.work_dir, atq.trigger_comment_id, atq.chat_session_id, atq.autopilot_run_id, atq.attempt, atq.max_attempts, atq.parent_task_id, atq.failure_reason, atq.trigger_summary, atq.force_fresh_session, atq.is_leader_task, atq.wait_reason, atq.initiator_user_id, atq.handoff_note, atq.prepare_lease_expires_at, atq.squad_id, atq.runtime_mcp_overlay, atq.escalation_for_task_id, atq.fire_at, atq.originator_user_id, atq.runtime_connected_apps, atq.coalesced_comment_ids, atq.delivered_comment_ids, atq.chat_input_task_id, atq.chat_finalize_deferred_at, atq.originator_source, atq.delegated_from_task_id, atq.retry_of_task_id, atq.rerun_of_task_id, atq.rule_version_id, atq.trigger_evidence_kind, atq.trigger_evidence_ref_id, atq.accountable_user_id, atq.session_rollout_missing, atq.retired_session_id, atq.quick_actions_disabled, atq.regenerate_quick_actions_for, atq.branch_name, atq.durable_work_dir, atq.channel_context_revision, atq.comment_thread_id, atq.cancelled_by_type, atq.cancelled_by_id, atq.cancelled_by_name, atq.issue_snapshot, atq.context_tokens, atq.context_window, atq.task_kind, atq.compact_reason, atq.compact_trigger_tokens, atq.workflow_step, atq.claimed_model, atq.chat_compaction_epoch, atq.preset_name, atq.preset_source, atq.preset_skips, atq.claimed_thinking_level, atq.claimed_service_tier, atq.claimed_context_args, atq.cancel_acked_at, atq.stop_unconfirmed_at, atq.pull_request_id, atq.replacement_released_at, atq.stop_hold_issue_wide, atq.taint_ids, atq.applied_model, atq.applied_thinking_level, atq.applied_service_tier, atq.applied_context_args, atq.applied_reported_at, atq.external_read, atq.purpose, atq.cancel_ack_reason, atq.source_chat_session_id, atq.trigger_kind, atq.handoff_dispatch_id, atq.first_dispatched_at, atq.usage_squad_id, atq.doc_id, atq.doc_thread_id, atq.doc_comment_id, atq.transcript_purged_at, atq.transcript_purged_by, atq.eligible_at
+FROM agent_task_queue atq
+JOIN issue i ON i.id = atq.issue_id
+WHERE i.workspace_id = $1
+  AND i.status = 'todo'
   AND atq.status = 'queued'
-  AND NOT (COALESCE(atq.context, '{}'::jsonb) ? 'wip_hold')
-  AND NOT ($5::boolean AND atq.priority >= 4)
-  AND NOT EXISTS (SELECT 1 FROM effective_issue_blocker ub
-      JOIN issue ui ON ui.id = ub.issue_id AND ui.workspace_id = ub.workspace_id
-      WHERE ub.blocker_issue_id = atq.issue_id
-        AND ui.status NOT IN ('done', 'cancelled')
-        AND NOT EXISTS (SELECT 1 FROM issue_status s
-            WHERE s.workspace_id = ui.workspace_id AND s.key = ui.status
-              AND s.category IN ('done', 'closed')))
-  AND EXISTS (SELECT 1 FROM issue ti WHERE ti.id = atq.issue_id AND ti.status = 'todo')
+  AND atq.context ? 'wip_hold'
+ORDER BY atq.priority DESC, atq.created_at ASC, atq.id ASC
 `
 
-type MarkWIPHeldTasksParams struct {
-	WipLimit     int32       `json:"wip_limit"`
-	InFlight     int64       `json:"in_flight"`
-	AgentID      pgtype.UUID `json:"agent_id"`
-	RuntimeID    pgtype.UUID `json:"runtime_id"`
-	UrgentBypass bool        `json:"urgent_bypass"`
-}
-
-// Stamps the structured hold reason on an agent's queued todo-path runs that
-// the cap is holding. A run already stamped keeps its original `since`.
-func (q *Queries) MarkWIPHeldTasks(ctx context.Context, arg MarkWIPHeldTasksParams) error {
-	_, err := q.db.Exec(ctx, markWIPHeldTasks,
-		arg.WipLimit,
-		arg.InFlight,
-		arg.AgentID,
-		arg.RuntimeID,
-		arg.UrgentBypass,
-	)
-	return err
-}
-
-const releaseWIPHeldTasks = `-- name: ReleaseWIPHeldTasks :many
-WITH picked AS (
-    SELECT atq.id
-    FROM agent_task_queue atq
-    JOIN agent a ON a.id = atq.agent_id
-    WHERE a.workspace_id = $1
-      AND atq.status = 'queued'
-      AND atq.context ? 'wip_hold'
-    ORDER BY atq.priority DESC, atq.created_at ASC, atq.id ASC
-    LIMIT $2::int
-    FOR UPDATE OF atq SKIP LOCKED
-)
-UPDATE agent_task_queue t
-SET context = t.context - 'wip_hold'
-FROM picked
-WHERE t.id = picked.id
-RETURNING t.id, t.agent_id, t.issue_id, t.status, t.priority, t.dispatched_at, t.started_at, t.completed_at, t.result, t.error, t.created_at, t.context, t.runtime_id, t.session_id, t.work_dir, t.trigger_comment_id, t.chat_session_id, t.autopilot_run_id, t.attempt, t.max_attempts, t.parent_task_id, t.failure_reason, t.trigger_summary, t.force_fresh_session, t.is_leader_task, t.wait_reason, t.initiator_user_id, t.handoff_note, t.prepare_lease_expires_at, t.squad_id, t.runtime_mcp_overlay, t.escalation_for_task_id, t.fire_at, t.originator_user_id, t.runtime_connected_apps, t.coalesced_comment_ids, t.delivered_comment_ids, t.chat_input_task_id, t.chat_finalize_deferred_at, t.originator_source, t.delegated_from_task_id, t.retry_of_task_id, t.rerun_of_task_id, t.rule_version_id, t.trigger_evidence_kind, t.trigger_evidence_ref_id, t.accountable_user_id, t.session_rollout_missing, t.retired_session_id, t.quick_actions_disabled, t.regenerate_quick_actions_for, t.branch_name, t.durable_work_dir, t.channel_context_revision, t.comment_thread_id, t.cancelled_by_type, t.cancelled_by_id, t.cancelled_by_name, t.issue_snapshot, t.context_tokens, t.context_window, t.task_kind, t.compact_reason, t.compact_trigger_tokens, t.workflow_step, t.claimed_model, t.chat_compaction_epoch, t.preset_name, t.preset_source, t.preset_skips, t.claimed_thinking_level, t.claimed_service_tier, t.claimed_context_args, t.cancel_acked_at, t.stop_unconfirmed_at, t.pull_request_id, t.replacement_released_at, t.stop_hold_issue_wide, t.taint_ids, t.applied_model, t.applied_thinking_level, t.applied_service_tier, t.applied_context_args, t.applied_reported_at, t.external_read, t.purpose, t.cancel_ack_reason, t.source_chat_session_id, t.trigger_kind, t.handoff_dispatch_id, t.first_dispatched_at, t.usage_squad_id, t.doc_id, t.doc_thread_id, t.doc_comment_id, t.transcript_purged_at, t.transcript_purged_by, t.eligible_at
-`
-
-type ReleaseWIPHeldTasksParams struct {
-	WorkspaceID pgtype.UUID `json:"workspace_id"`
-	MaxRelease  int32       `json:"max_release"`
-}
-
-// Clears the hold of up to max_release runs of the workspace, highest priority
-// first, then oldest, so the next claim sees them as admissible.
-func (q *Queries) ReleaseWIPHeldTasks(ctx context.Context, arg ReleaseWIPHeldTasksParams) ([]AgentTaskQueue, error) {
-	rows, err := q.db.Query(ctx, releaseWIPHeldTasks, arg.WorkspaceID, arg.MaxRelease)
+// Queued todo-path runs of the workspace that a cap is holding, in admission
+// order. Holds are not cleared here: the claim clears the hold of the run it
+// admits (ClearWIPHold), so an earlier held run keeps its place until it is
+// claimed.
+func (q *Queries) ListWIPHeldTasks(ctx context.Context, workspaceID pgtype.UUID) ([]AgentTaskQueue, error) {
+	rows, err := q.db.Query(ctx, listWIPHeldTasks, workspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -282,4 +250,76 @@ func (q *Queries) ReleaseWIPHeldTasks(ctx context.Context, arg ReleaseWIPHeldTas
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockWorkspaceWIPCap = `-- name: LockWorkspaceWIPCap :exec
+
+SELECT pg_advisory_xact_lock(hashtextextended('wip-cap:' || $1::uuid::text, 0))
+`
+
+// WIP cap (CHE-12093): workspace.settings.wip_cap bounds the issues that hold
+// an execution slot, and project.wip_limit bounds one project's. A todo run is
+// held when either cap is full. Claim-time admission and marking share these
+// counts; the claim SQL (ClaimAgentTask) is the only admission point.
+// Serializes admission for one workspace. Held to commit.
+func (q *Queries) LockWorkspaceWIPCap(ctx context.Context, workspaceID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, lockWorkspaceWIPCap, workspaceID)
+	return err
+}
+
+const markWIPHeldTasks = `-- name: MarkWIPHeldTasks :exec
+UPDATE agent_task_queue atq
+SET context = COALESCE(atq.context, '{}'::jsonb) || jsonb_build_object(
+    'wip_hold', jsonb_build_object(
+        'reason', 'wip_cap',
+        'scope', CASE WHEN $1::boolean THEN 'workspace' ELSE 'project' END,
+        'since', now())
+    || CASE WHEN $1::boolean THEN jsonb_build_object(
+        'limit', $2::int,
+        'in_flight', $3::bigint)
+       ELSE '{}'::jsonb END)
+WHERE atq.agent_id = $4
+  AND atq.runtime_id = $5
+  AND atq.status = 'queued'
+  AND NOT (COALESCE(atq.context, '{}'::jsonb) ? 'wip_hold')
+  AND NOT ($6::boolean AND atq.priority >= 4)
+  AND ($1::boolean OR EXISTS (
+      SELECT 1 FROM issue pi
+      WHERE pi.id = atq.issue_id
+        AND pi.project_id = ANY($7::uuid[])))
+  AND NOT EXISTS (SELECT 1 FROM effective_issue_blocker ub
+      JOIN issue ui ON ui.id = ub.issue_id AND ui.workspace_id = ub.workspace_id
+      WHERE ub.blocker_issue_id = atq.issue_id
+        AND ui.status NOT IN ('done', 'cancelled')
+        AND NOT EXISTS (SELECT 1 FROM issue_status s
+            WHERE s.workspace_id = ui.workspace_id AND s.key = ui.status
+              AND s.category IN ('done', 'closed')))
+  AND EXISTS (SELECT 1 FROM issue ti WHERE ti.id = atq.issue_id AND ti.status = 'todo')
+`
+
+type MarkWIPHeldTasksParams struct {
+	WorkspaceBlocked  bool          `json:"workspace_blocked"`
+	WipLimit          int32         `json:"wip_limit"`
+	InFlight          int64         `json:"in_flight"`
+	AgentID           pgtype.UUID   `json:"agent_id"`
+	RuntimeID         pgtype.UUID   `json:"runtime_id"`
+	UrgentBypass      bool          `json:"urgent_bypass"`
+	BlockedProjectIds []pgtype.UUID `json:"blocked_project_ids"`
+}
+
+// Stamps the hold on an agent's queued todo-path runs that a full cap is
+// holding: the workspace cap (workspace_blocked) or a project cap (the run's
+// project is in blocked_project_ids). A run already stamped keeps its original
+// `since`. The limit and in_flight fields describe the workspace cap only.
+func (q *Queries) MarkWIPHeldTasks(ctx context.Context, arg MarkWIPHeldTasksParams) error {
+	_, err := q.db.Exec(ctx, markWIPHeldTasks,
+		arg.WorkspaceBlocked,
+		arg.WipLimit,
+		arg.InFlight,
+		arg.AgentID,
+		arg.RuntimeID,
+		arg.UrgentBypass,
+		arg.BlockedProjectIds,
+	)
+	return err
 }
