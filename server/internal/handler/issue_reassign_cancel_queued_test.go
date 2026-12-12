@@ -14,10 +14,10 @@ import (
 // a reassignment never cancels in-flight work stays (see
 // issue_reassign_no_cancel_test.go); these tests pin its boundary.
 
-// insertQueuedIssueTask inserts a queued task for the agent on the issue. kind
+// insertQueuedPriorOwnerTask inserts a queued task for the agent on the issue. kind
 // is "assignment" (no comment, no wakeup), "comment" (a person's comment
 // triggered it) or "wakeup".
-func insertQueuedIssueTask(t *testing.T, agentID, issueID, kind string) string {
+func insertQueuedPriorOwnerTask(t *testing.T, agentID, issueID, kind string) string {
 	t.Helper()
 	cols, vals := "", ""
 	switch kind {
@@ -66,11 +66,11 @@ func TestUpdateIssueReassignCancelsOnlyQueuedAssignmentRunsOfPreviousAgent(t *te
 	otherAgent := createHandlerTestAgent(t, "ReassignQueuedOther", []byte("[]"))
 
 	issueID := insertAgentAssignedIssue(t, oldAgent, 92120, "reassign-cancel-queued")
-	staleQueued := insertQueuedIssueTask(t, oldAgent, issueID, "assignment")
+	staleQueued := insertQueuedPriorOwnerTask(t, oldAgent, issueID, "assignment")
 	oldRunning := insertRunningIssueTask(t, oldAgent, issueID)
-	oldComment := insertQueuedIssueTask(t, oldAgent, issueID, "comment")
-	oldWakeup := insertQueuedIssueTask(t, oldAgent, issueID, "wakeup")
-	otherQueued := insertQueuedIssueTask(t, otherAgent, issueID, "assignment")
+	oldComment := insertQueuedPriorOwnerTask(t, oldAgent, issueID, "comment")
+	oldWakeup := insertQueuedPriorOwnerTask(t, oldAgent, issueID, "wakeup")
+	otherQueued := insertQueuedPriorOwnerTask(t, otherAgent, issueID, "assignment")
 
 	reassignIssue(t, issueID, "agent", newAgent)
 
@@ -107,7 +107,7 @@ func TestUpdateIssueReassignToMemberCancelsPreviousAgentsQueuedRun(t *testing.T)
 	}
 	oldAgent := createHandlerTestAgent(t, "ReassignQueuedToMember", []byte("[]"))
 	issueID := insertAgentAssignedIssue(t, oldAgent, 92121, "reassign-cancel-queued-member")
-	stale := insertQueuedIssueTask(t, oldAgent, issueID, "assignment")
+	stale := insertQueuedPriorOwnerTask(t, oldAgent, issueID, "assignment")
 
 	reassignIssue(t, issueID, "member", testUserID)
 
@@ -122,7 +122,7 @@ func TestUpdateIssueKeepsQueuedRunWhenAssigneeIsUnchanged(t *testing.T) {
 	}
 	owner := createHandlerTestAgent(t, "ReassignQueuedSame", []byte("[]"))
 	issueID := insertAgentAssignedIssue(t, owner, 92122, "reassign-cancel-queued-same")
-	queued := insertQueuedIssueTask(t, owner, issueID, "assignment")
+	queued := insertQueuedPriorOwnerTask(t, owner, issueID, "assignment")
 
 	reassignIssue(t, issueID, "agent", owner)
 
@@ -138,7 +138,7 @@ func TestBatchUpdateIssueReassignCancelsPreviousAgentsQueuedRun(t *testing.T) {
 	oldAgent := createHandlerTestAgent(t, "BatchReassignQueuedOld", []byte("[]"))
 	newAgent := createHandlerTestAgent(t, "BatchReassignQueuedNew", []byte("[]"))
 	issueID := insertAgentAssignedIssue(t, oldAgent, 92123, "batch-reassign-cancel-queued")
-	stale := insertQueuedIssueTask(t, oldAgent, issueID, "assignment")
+	stale := insertQueuedPriorOwnerTask(t, oldAgent, issueID, "assignment")
 	running := insertRunningIssueTask(t, oldAgent, issueID)
 
 	w := httptest.NewRecorder()
@@ -171,7 +171,7 @@ func TestCancelQueuedPriorAssigneeRunsSkipsIssueHandedBack(t *testing.T) {
 	}
 	oldAgent := createHandlerTestAgent(t, "ReassignQueuedHandedBack", []byte("[]"))
 	issueID := insertAgentAssignedIssue(t, oldAgent, 92124, "reassign-cancel-queued-back")
-	queued := insertQueuedIssueTask(t, oldAgent, issueID, "assignment")
+	queued := insertQueuedPriorOwnerTask(t, oldAgent, issueID, "assignment")
 
 	issue, err := testHandler.Queries.GetIssue(context.Background(), parseUUID(issueID))
 	if err != nil {
