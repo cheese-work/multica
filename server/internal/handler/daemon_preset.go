@@ -108,7 +108,7 @@ func (h *Handler) workflowStepHandler(ctx context.Context, task *db.AgentTaskQue
 		slog.Warn("daemon claim: could not load issue for step preset", "task_id", uuidToString(task.ID), "error", err)
 		return nil
 	}
-	def, project, err := issueworkflow.ForIssue(ctx, h.Queries, issue.WorkspaceID, issue.WorkflowID, issue.ProjectID)
+	def, _, err := issueworkflow.ForIssue(ctx, h.Queries, issue.WorkspaceID, issue.WorkflowID, issue.ProjectID)
 	if err != nil || def == nil {
 		if err != nil {
 			slog.Warn("daemon claim: could not load workflow for step preset", "task_id", uuidToString(task.ID), "error", err)
@@ -121,22 +121,30 @@ func (h *Handler) workflowStepHandler(ctx context.Context, task *db.AgentTaskQue
 	}
 	id := step.Handler.ID
 	switch step.Handler.Type {
-	case issueworkflow.HandlerAgent:
-		if routed := routingAgentFor(ctx, h.Queries, issue.WorkspaceID, issue.WorkflowID, project, step.StatusKey); routed.Valid {
-			id = uuidToString(routed)
+	case issueworkflow.HandlerAgent, issueworkflow.HandlerReviewer:
+		// Identity rule (CHE-11915): the run is the step's run when the issue
+		// still sits in the step's status and its assignee is the claiming
+		// agent. Workflow entry persists the routed agent as the assignee, so
+		// this does not depend on routing config or reachability at claim time:
+		// a task routed to the fallback keeps its step preset when the primary
+		// becomes reachable again before the claim. A reassigned or moved
+		// issue gets no step preset.
+		if !issueAssignedToAgent(issue, task.AgentID) || issue.Status != step.StatusKey {
+			return nil
 		}
+		id = uuidToString(issue.AssigneeID)
 	case issueworkflow.HandlerAuthor:
 		assignee, err := issueworkflow.StickyStepAssignee(ctx, h.Queries, issue.WorkspaceID, issue.ID, issueworkflow.AuthorStepKey)
 		if err != nil || assignee == nil || assignee.Type != issueworkflow.HandlerAgent || uuidToString(assignee.ID) != uuidToString(task.AgentID) {
 			return nil
 		}
 		id = uuidToString(assignee.ID)
-	case issueworkflow.HandlerReviewer:
-		if issue.Status != step.StatusKey || !issue.AssigneeType.Valid || issue.AssigneeType.String != issueworkflow.HandlerAgent ||
-			!issue.AssigneeID.Valid || uuidToString(issue.AssigneeID) != uuidToString(task.AgentID) {
-			return nil
-		}
-		id = uuidToString(issue.AssigneeID)
 	}
 	return &agentpreset.StepHandler{Type: step.Handler.Type, ID: id, Preset: step.Handler.Preset}
+}
+
+// issueAssignedToAgent reports whether the issue's assignee is this agent.
+func issueAssignedToAgent(issue db.Issue, agentID pgtype.UUID) bool {
+	return issue.AssigneeType.Valid && issue.AssigneeType.String == issueworkflow.HandlerAgent &&
+		issue.AssigneeID.Valid && uuidToString(issue.AssigneeID) == uuidToString(agentID)
 }
