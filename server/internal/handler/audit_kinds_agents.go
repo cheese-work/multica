@@ -23,6 +23,12 @@ func init() {
 	for _, kind := range []string{"agent.preset.create", "agent.preset.update", "agent.preset.delete"} {
 		auditKinds[kind] = preset
 	}
+	// Workspace presets (CHE-12244). targets is the provider/model order and
+	// required_tags the tag list, both plain config names.
+	wsPreset := auditKindSpec{TargetType: "workspace", Allow: []string{"name", "label", "is_default", "targets", "required_tags"}}
+	for _, kind := range []string{"workspace.preset.create", "workspace.preset.update", "workspace.preset.delete"} {
+		auditKinds[kind] = wsPreset
+	}
 	auditKinds["agent.preset.default"] = agent([]string{"default_preset"})
 	for _, kind := range []string{"agent.label.attach", "agent.label.detach"} {
 		auditKinds[kind] = agent([]string{"label_ids"})

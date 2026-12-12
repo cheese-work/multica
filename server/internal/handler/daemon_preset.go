@@ -15,9 +15,11 @@ import (
 
 const presetLabelPrefix = "preset:"
 
-// resolveClaimPreset picks the preset for one claim. A load error is logged
-// and resolves to base: the run never fails because of a preset.
-func (h *Handler) resolveClaimPreset(ctx context.Context, task *db.AgentTaskQueue, agent db.Agent, provider string) agentpreset.Result {
+// resolveClaimPreset picks the preset for one claim. provider is the claiming
+// runtime's provider and targetIndex the target of a workspace preset the
+// claim chose (0 = first). A load error is logged and resolves to base: the
+// run never fails because of a preset.
+func (h *Handler) resolveClaimPreset(ctx context.Context, task *db.AgentTaskQueue, agent db.Agent, provider string, targetIndex int) agentpreset.Result {
 	in := agentpreset.Input{
 		Agent: agentpreset.Agent{
 			Provider:      provider,
@@ -36,6 +38,14 @@ func (h *Handler) resolveClaimPreset(ctx context.Context, task *db.AgentTaskQueu
 	}
 	for _, row := range rows {
 		in.Presets = append(in.Presets, presetFromRow(row))
+	}
+	in.TargetIndex = targetIndex
+	wsRows, err := h.Queries.ListWorkspacePresets(ctx, agent.WorkspaceID)
+	if err != nil {
+		slog.Warn("daemon claim: could not load workspace presets", "task_id", uuidToString(task.ID), "error", err)
+	}
+	for _, row := range wsRows {
+		in.WorkspacePresets = append(in.WorkspacePresets, workspacePresetFromRow(row))
 	}
 
 	if task.ChatSessionID.Valid {

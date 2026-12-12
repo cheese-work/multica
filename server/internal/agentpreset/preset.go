@@ -95,9 +95,14 @@ type Task struct {
 
 // Input is everything Resolve needs for one claim.
 type Input struct {
-	Agent       Agent
-	Labs        Labs
-	Presets     []Preset
+	Agent   Agent
+	Labs    Labs
+	Presets []Preset
+	// WorkspacePresets are the workspace-wide presets. An agent preset of the
+	// same name wins for this agent.
+	WorkspacePresets []WorkspacePreset
+	// TargetIndex picks the target of a workspace preset (0 = first).
+	TargetIndex int
 	DM          *string // chat_session.preset_name; nil = inherit
 	IssueLabels []string
 	Step        *StepHandler
@@ -106,11 +111,15 @@ type Input struct {
 
 // Result is the outcome of Resolve. Preset is nil when the agent row is used.
 type Result struct {
-	Preset   *Preset
-	Name     string
-	Source   Source
-	Settings Settings
-	Skips    []Skip
+	Preset *Preset
+	// Workspace is set when a workspace preset was chosen; TargetIndex is the
+	// target its settings came from.
+	Workspace   *WorkspacePreset
+	TargetIndex int
+	Name        string
+	Source      Source
+	Settings    Settings
+	Skips       []Skip
 }
 
 var (
@@ -232,6 +241,10 @@ func Resolve(in Input) Result {
 	for _, p := range in.Presets {
 		byName[p.Name] = p
 	}
+	wsByName := make(map[string]WorkspacePreset, len(in.WorkspacePresets))
+	for _, w := range in.WorkspacePresets {
+		wsByName[w.Name] = w
+	}
 	var skips []Skip
 
 	// try returns a Result when name is usable at level, else records a skip.
@@ -241,6 +254,13 @@ func Resolve(in Input) Result {
 		}
 		p, ok := byName[name]
 		if !ok {
+			// An agent preset of the same name wins, even when stale; only an
+			// absent one falls through to the workspace preset.
+			if w, found := wsByName[name]; found {
+				r, next, usable := resolveWorkspace(in, level, w, skips)
+				skips = next
+				return r, usable
+			}
 			skips = append(skips, Skip{Level: level, Name: name, Reason: ReasonUnknownPreset})
 			return Result{}, false
 		}
