@@ -136,7 +136,7 @@ export function RunConfirmModal({
     const base: UpdateIssueRequest = isPromote
       ? {
           status: d.status,
-          ...(d.stopPreviousAssigneeRuns ? { stop_previous_assignee_runs: true } : {}),
+          ...(d.stopPreviousAssigneeRuns !== undefined ? { stop_previous_assignee_runs: d.stopPreviousAssigneeRuns } : {}),
           ...(d.handoffPreview ? { handoff_preview: d.handoffPreview } : {}),
         }
       : {

@@ -65,7 +65,8 @@ type workflowWrite struct {
 	caller                                   workflowCaller
 	// preview is what the person confirmed, when the client sent it.
 	preview *HandoffPreviewBinding
-	// stopPrevious is the caller's request to stop the previous assignee's runs.
+	// stopPrevious is whether the write stops the previous assignee's runs (the
+	// default; a caller opts out with stop_previous_assignee_runs false).
 	// verify then records, under the issue lock, the runs that existed and who
 	// held the issue, so the cancellation after the commit reaches those runs
 	// and no later ones.
@@ -216,7 +217,7 @@ func (w *workflowWrite) verify(ctx context.Context, h *Handler, q *db.Queries, l
 		return err
 	}
 	w.stopRuns, w.stopFrom = nil, service.TaskAssignee{}
-	if w.stopPrevious && handoff != nil &&
+	if w.stopPrevious &&
 		(locked.AssigneeType != params.AssigneeType || locked.AssigneeID != params.AssigneeID) {
 		w.stopRuns = h.assigneeActiveRuns(ctx, q, locked)
 		w.stopFrom = service.TaskAssignee{Type: locked.AssigneeType.String, ID: locked.AssigneeID}

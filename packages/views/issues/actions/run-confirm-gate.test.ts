@@ -147,6 +147,16 @@ describe("runConfirmIntent — confirmed handoff", () => {
     handler_id: "agent-1",
   };
 
+  it("carries an explicit keep-the-runs choice through a promotion", () => {
+    expect(
+      runConfirmIntent(
+        issue({ status: "backlog" }),
+        { status: "qa", stop_previous_assignee_runs: false, handoff_preview: binding },
+        CATALOG,
+      ),
+    ).toMatchObject({ mode: "promote", stopPreviousAssigneeRuns: false });
+  });
+
   it("carries the stop choice and the binding through a promotion", () => {
     expect(
       runConfirmIntent(

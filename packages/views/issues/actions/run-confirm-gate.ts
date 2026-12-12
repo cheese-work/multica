@@ -24,7 +24,7 @@ export type RunConfirmIntent =
       assigneeId: string;
       /** A handoff confirmed before this gate: its stop choice and the preview
        *  it was confirmed against ride along to the write the dialog makes. */
-      stopPreviousAssigneeRuns?: true;
+      stopPreviousAssigneeRuns?: boolean;
       handoffPreview?: HandoffPreviewBinding;
     };
 
@@ -112,7 +112,7 @@ export function runConfirmIntent(
         status: updates.status,
         assigneeType: owner,
         assigneeId: issue.assignee_id,
-        ...(updates.stop_previous_assignee_runs ? { stopPreviousAssigneeRuns: true as const } : {}),
+        ...(updates.stop_previous_assignee_runs !== undefined ? { stopPreviousAssigneeRuns: updates.stop_previous_assignee_runs } : {}),
         ...(updates.handoff_preview ? { handoffPreview: updates.handoff_preview } : {}),
       };
     }

@@ -41,6 +41,8 @@ vi.mock("@multica/core/issue-workflows", async (importOriginal) => ({
   }),
 }));
 
+// The confirmation dialog's stop box: cleared means keep the previous runs.
+let keepRuns = false;
 const HANDOFF_PREVIEW = {
   previous_assignee_type: "agent",
   previous_assignee_id: "forge",
@@ -49,7 +51,7 @@ const HANDOFF_PREVIEW = {
 };
 vi.mock("../../../workflows/handoff-confirm-dialog", () => ({
   WorkflowHandoffConfirmDialog: ({ issue, onConfirm }: { issue: unknown; onConfirm: (o: unknown) => void }) =>
-    issue ? <button onClick={() => onConfirm({ stopPreviousRuns: true, preview: HANDOFF_PREVIEW })}>confirm handoff</button> : null,
+    issue ? <button onClick={() => onConfirm({ stopPreviousRuns: !keepRuns, preview: HANDOFF_PREVIEW })}>confirm handoff</button> : null,
 }));
 
 vi.mock("../../../common/actor-avatar", () => ({
@@ -337,6 +339,41 @@ describe("StatusPicker confirmed handoff", () => {
     expect(onUpdate).toHaveBeenCalledWith({
       status: "in_review",
       stop_previous_assignee_runs: true,
+      handoff_preview: HANDOFF_PREVIEW,
+    });
+  });
+});
+
+describe("StatusPicker confirmed handoff, stop box cleared (CHE-12534)", () => {
+  afterEach(() => {
+    keepRuns = false;
+  });
+
+  it("sends an explicit false so the server keeps the previous runs", () => {
+    keepRuns = true;
+    catalogEntries = [IN_REVIEW];
+    projectWorkflow = {
+      id: "wf", workspace_id: "workspace-1", name: "Delivery", description: "", is_default: false, owner_id: null, project_ids: [],
+      created_at: "", updated_at: "",
+      steps: [
+        { status_key: "todo", handler: { type: "none" }, instructions: "" },
+        { status_key: "in_review", handler: { type: "agent", id: "agent-1" }, instructions: "" },
+      ],
+    } as IssueWorkflow;
+    const onUpdate = vi.fn();
+    renderWithI18n(
+      <StatusPicker status="todo" projectId="project-1" issue={{ id: "issue-1", identifier: "TES-1" }} onUpdate={onUpdate} open onOpenChange={() => {}} />,
+    );
+
+    const row = Array.from(document.querySelectorAll<HTMLElement>("button[data-picker-item]")).find((el) =>
+      el.textContent?.includes("In Review"),
+    );
+    fireEvent.click(row!);
+    fireEvent.click(screen.getByText("confirm handoff"));
+
+    expect(onUpdate).toHaveBeenCalledWith({
+      status: "in_review",
+      stop_previous_assignee_runs: false,
       handoff_preview: HANDOFF_PREVIEW,
     });
   });

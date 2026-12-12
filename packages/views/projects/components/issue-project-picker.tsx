@@ -56,7 +56,7 @@ export function IssueProjectPicker({
             onUpdate({
               project_id: next.id,
               enter_workflow_step: true,
-              ...(stopPreviousRuns ? { stop_previous_assignee_runs: true } : {}),
+              stop_previous_assignee_runs: stopPreviousRuns,
               ...(preview ? { handoff_preview: preview } : {}),
             });
           }

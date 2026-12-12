@@ -67,6 +67,7 @@ func addIssueBatchUpdateFlags(cmd *cobra.Command) {
 	f.StringArray("property", nil, `Set a custom property as "Name=Value" (repeatable; same value forms as issue create --property)`)
 	f.StringArray("unset-property", nil, "Custom property name or UUID to clear (repeatable)")
 	f.Bool("no-start", false, "Apply the change without starting agent runs")
+	f.Bool("keep-previous-runs", false, keepPreviousRunsUsage)
 	f.Bool("dry-run", false, "Report what would change without writing")
 	f.String("output", "table", "Output format: table or json")
 }
@@ -200,6 +201,9 @@ func buildIssueBatchUpdateBody(ctx context.Context, client *cli.APIClient, cmd *
 	if len(updates) > 0 {
 		if noStart, _ := flags.GetBool("no-start"); noStart {
 			updates["suppress_run"] = true
+		}
+		if keep, _ := flags.GetBool("keep-previous-runs"); keep {
+			updates["stop_previous_assignee_runs"] = false
 		}
 		body["updates"] = updates
 	}
