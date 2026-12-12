@@ -2692,13 +2692,19 @@
       "failures": "Échecs",
       "opened": "Ouvert",
       "next_probe": "Prochaine sonde",
+      "last_probe": "Dernière sonde",
       "last_success": "Dernier succès",
       "actions": "Actions"
     },
     "states": {
       "closed": "Fermé",
       "open": "Ouvert",
-      "half_open": "Semi-ouvert"
+      "half_open": "Semi-ouvert",
+      "draining": "Vidange"
+    },
+    "probe_modes": {
+      "probe": "Sonde de santé",
+      "canary": "Tâche canari"
     },
     "none": "—",
     "reset": "Réinitialiser",

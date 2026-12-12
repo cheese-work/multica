@@ -2667,13 +2667,19 @@
       "failures": "失败次数",
       "opened": "打开时间",
       "next_probe": "下次探测",
+      "last_probe": "上次探测",
       "last_success": "上次成功",
       "actions": "操作"
     },
     "states": {
       "closed": "关闭",
       "open": "打开",
-      "half_open": "半开"
+      "half_open": "半开",
+      "draining": "排空中"
+    },
+    "probe_modes": {
+      "probe": "健康探测",
+      "canary": "任务试探"
     },
     "none": "—",
     "reset": "重置",

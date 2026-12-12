@@ -2667,13 +2667,19 @@
       "failures": "실패 횟수",
       "opened": "열린 시각",
       "next_probe": "다음 확인",
+      "last_probe": "마지막 프로브",
       "last_success": "마지막 성공",
       "actions": "작업"
     },
     "states": {
       "closed": "닫힘",
       "open": "열림",
-      "half_open": "반열림"
+      "half_open": "반열림",
+      "draining": "배출 중"
+    },
+    "probe_modes": {
+      "probe": "상태 프로브",
+      "canary": "작업 카나리"
     },
     "none": "—",
     "reset": "초기화",

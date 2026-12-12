@@ -5153,7 +5153,7 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 		// Provider breaker: an open or half_open breaker that is not yet due
 		// skips the claim (the task stays queued). A due breaker lets exactly
 		// one task through as the canary, bound after the claim below.
-		breakerProvider, breakerHeld, breakerCanary, berr := providerBreakerClaimGate(ctx, qtx, agent)
+		breakerProvider, breakerHeld, breakerCanary, berr := providerBreakerClaimGate(ctx, qtx, agent, s.ProviderFailureProbe != nil)
 		if berr != nil {
 			outcome = "error_provider_breaker_check"
 			return fmt.Errorf("check provider breaker for claim: %w", berr)

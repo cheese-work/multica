@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sort"
 	"testing"
 	"time"
 
@@ -577,5 +579,175 @@ func TestReleaseControllerSoleRecoveryRetryFailureEndsRecovery(t *testing.T) {
 	}
 	if n, notices := o.retryChildren(t, recovery), o.countNotices(t, recovery); n != 0 || notices != 1 {
 		t.Fatalf("after the next tick children=%d notices=%d, want 0, 1", n, notices)
+	}
+}
+
+// lightProbe is a ProviderFailureProbe that answers from a script and counts calls.
+type lightProbe struct {
+	status int
+	err    error
+	calls  int
+}
+
+func (p *lightProbe) Probe(context.Context) (ProviderFailureProbeEvidence, error) {
+	p.calls++
+	return ProviderFailureProbeEvidence{CheckedAt: time.Now().UTC(), StatusCode: p.status}, p.err
+}
+
+func (r *releaseRig) probeRow(t *testing.T) (lastProbe pgtype.Timestamptz, mode pgtype.Text) {
+	t.Helper()
+	if err := r.pool.QueryRow(context.Background(),
+		`SELECT last_probe_at, probe_mode FROM provider_breaker WHERE workspace_id=$1 AND provider='openai'`, r.workspaceID).Scan(&lastProbe, &mode); err != nil {
+		t.Fatal(err)
+	}
+	return lastProbe, mode
+}
+
+func (r *releaseRig) transitions(t *testing.T) []string {
+	t.Helper()
+	rows, err := r.pool.Query(context.Background(),
+		`SELECT event || ':' || previous_state || '>' || new_state FROM provider_breaker_audit WHERE workspace_id=$1 AND provider='openai' ORDER BY created_at, id`, r.workspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, s)
+	}
+	sort.Strings(out) // one controller transaction stamps every row with the same created_at
+	return out
+}
+
+// CHE-12421: a configured probe takes the due breaker open -> half_open ->
+// draining -> closed with no canary task, so a long coding task cannot freeze
+// the queue. Held rows are released staggered by the drain, never by the probe.
+func TestReleaseControllerLightProbeDrainsWithoutCanary(t *testing.T) {
+	r := newReleaseRig(t)
+	probe := &lightProbe{status: 200}
+	r.svc.ProviderFailureProbe = probe
+	r.breaker(t, "open", time.Hour, 300, pgtype.UUID{})
+	ids := r.heldRows(t, 3)
+
+	r.tick(t, 0)
+	if probe.calls != 0 || r.breakerState(t) != "open" {
+		t.Fatalf("probe ran before next_probe_at: calls %d state %q", probe.calls, r.breakerState(t))
+	}
+
+	r.x(t, `UPDATE provider_breaker SET next_probe_at=now() - interval '1 second' WHERE workspace_id=$1 AND provider='openai'`, r.workspaceID)
+	r.tick(t, 0)
+	if probe.calls != 1 {
+		t.Fatalf("probe calls = %d, want 1", probe.calls)
+	}
+	if s := r.breakerState(t); s != "draining" {
+		t.Fatalf("state %q after a healthy probe with a backlog, want draining", s)
+	}
+	if _, _, canary, _ := r.row(t); canary.Valid {
+		t.Fatalf("a probe-backed recovery bound canary task %v", canary)
+	}
+	last, mode := r.probeRow(t)
+	if !last.Valid || mode.String != "probe" {
+		t.Fatalf("last_probe_at %v probe_mode %q, want a timestamp and probe", last, mode.String)
+	}
+	r.wantReleased(t, "the probe itself releases nothing", ids, 0)
+
+	for i := 1; i <= 8 && r.breakerState(t) != "closed"; i++ {
+		r.tick(t, time.Duration(i)*20*time.Second)
+	}
+	if s := r.breakerState(t); s != "closed" {
+		t.Fatalf("state %q, want closed after the drain", s)
+	}
+	r.wantReleased(t, "after the drain", ids, len(ids))
+	want := []string{"close:draining>closed", "close:half_open>draining", "half_open:open>half_open"}
+	if got := r.transitions(t); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("audit trail %v, want %v", got, want)
+	}
+}
+
+// A healthy probe with nothing held closes the breaker at once, and the
+// queued (not deferred) tasks it was holding need no controller work.
+func TestReleaseControllerLightProbeClosesWithoutBacklog(t *testing.T) {
+	r := newReleaseRig(t)
+	r.svc.ProviderFailureProbe = &lightProbe{status: 401} // 401: gateway up, token required
+	r.breaker(t, "open", -time.Second, 300, pgtype.UUID{})
+	r.tick(t, 0)
+	if s := r.breakerState(t); s != "closed" {
+		t.Fatalf("state %q after a healthy probe with no backlog, want closed", s)
+	}
+}
+
+// A failed probe reopens the breaker and doubles the cool-off, up to the cap.
+func TestReleaseControllerLightProbeFailureReopensDoubled(t *testing.T) {
+	for name, probe := range map[string]*lightProbe{
+		"5xx":     {status: 502},
+		"network": {err: errors.New("dial tcp: connection refused")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newReleaseRig(t)
+			r.svc.ProviderFailureProbe = probe
+			r.breaker(t, "open", -time.Second, 600, pgtype.UUID{})
+			ids := r.heldRows(t, 2)
+			r.tick(t, 0)
+			state, coolOff, canary, _ := r.row(t)
+			if state != "open" || coolOff != 1200 || canary.Valid {
+				t.Fatalf("after a failed probe: state %q cool_off %d canary %v, want open, 1200, none", state, coolOff, canary)
+			}
+			var inFuture bool
+			if err := r.pool.QueryRow(context.Background(),
+				`SELECT next_probe_at > now() + interval '19 minutes' FROM provider_breaker WHERE workspace_id=$1 AND provider='openai'`, r.workspaceID).Scan(&inFuture); err != nil || !inFuture {
+				t.Fatalf("next_probe_at is not about 20 min ahead (err %v)", err)
+			}
+			if _, mode := r.probeRow(t); mode.String != "probe" {
+				t.Fatalf("probe_mode %q, want probe", mode.String)
+			}
+			r.wantReleased(t, "failed probe", ids, 0)
+			want := []string{"half_open:open>half_open", "reopen:half_open>open"} // sorted
+			if got := r.transitions(t); fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Fatalf("audit trail %v, want %v", got, want)
+			}
+			r.x(t, `UPDATE provider_breaker SET cool_off_s=3000, next_probe_at=now() - interval '1 second' WHERE workspace_id=$1 AND provider='openai'`, r.workspaceID)
+			r.tick(t, 0)
+			if _, coolOff, _, _ := r.row(t); coolOff != providerBreakerMaxCoolOff {
+				t.Fatalf("cool_off %d, want the cap %d", coolOff, providerBreakerMaxCoolOff)
+			}
+		})
+	}
+}
+
+// With a probe configured the claim gate keeps a due breaker held, so no task
+// is bound as a canary; without one the due breaker admits its single canary.
+func TestProviderBreakerClaimGateProbeBacked(t *testing.T) {
+	r := newReleaseRig(t)
+	r.breaker(t, "open", -time.Second, 300, pgtype.UUID{})
+	agent, err := db.New(r.pool).GetAgent(context.Background(), r.agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, held, canary, err := providerBreakerClaimGate(context.Background(), db.New(r.pool), agent, true)
+	if err != nil || !held || canary {
+		t.Fatalf("probe-backed gate: held %v canary %v err %v, want held and no canary", held, canary, err)
+	}
+	_, held, canary, err = providerBreakerClaimGate(context.Background(), db.New(r.pool), agent, false)
+	if err != nil || held || !canary {
+		t.Fatalf("unprobed gate: held %v canary %v err %v, want the single-task canary", held, canary, err)
+	}
+}
+
+// Unconfigured probe keeps the single-task canary path of M3b R3.
+func TestReleaseControllerNoProbeKeepsCanaryPath(t *testing.T) {
+	r := newReleaseRig(t)
+	r.breaker(t, "open", -time.Second, 300, pgtype.UUID{})
+	ids := r.heldRows(t, 2)
+	r.tick(t, 0)
+	r.wantReleased(t, "no probe configured", ids, 1)
+	if s := r.breakerState(t); s != "half_open" {
+		t.Fatalf("state %q, want half_open on a task canary", s)
+	}
+	if _, mode := r.probeRow(t); mode.String != "canary" {
+		t.Fatalf("probe_mode %q, want canary", mode.String)
 	}
 }
