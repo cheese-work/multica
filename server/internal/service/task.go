@@ -91,6 +91,11 @@ type TaskService struct {
 	// PRSnapshotRateLimitUntil reports whether GitHub snapshot refreshes for
 	// installationID are currently paused until a deadline.
 	PRSnapshotRateLimitUntil func(installationID int64) (time.Time, bool)
+	// PRSnapshotReconcile asks the snapshot pipeline for a priority refresh of
+	// one pull request. A checks rule whose snapshot stays unavailable calls it
+	// on each poll for a bounded window (CHE-12368). Nil when there is no
+	// pipeline to ask.
+	PRSnapshotReconcile func(installationID int64, owner, repo string, number int32)
 	// MergeFacts is the facts source every wakeup service built on this task
 	// service reads when it judges a merge_eligibility candidate, so the claim
 	// and start checks in the daemon handler see what the scheduler saw.

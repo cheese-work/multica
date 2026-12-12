@@ -734,6 +734,7 @@ func New(queries *db.Queries, txStarter txStarter, hub *realtime.Hub, bus *event
 	})
 	taskSvc.PRSnapshotsEnabled = h.PRRefresh.Enabled()
 	taskSvc.PRSnapshotRateLimitUntil = h.PRRefresh.RateLimitUntil
+	taskSvc.PRSnapshotReconcile = h.PRRefresh.EnqueuePriority
 	service.SetAdmissionSnapshotRefresh(func(pr db.GithubPullRequest) {
 		h.PRRefresh.Enqueue(pr.InstallationID, pr.RepoOwner, pr.RepoName, pr.PrNumber)
 	})
