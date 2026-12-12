@@ -765,6 +765,18 @@ describe("WorkspaceTab — automatic updates", () => {
     });
   });
 
+  it("saves the idle guard action alone and shows the saved one", async () => {
+    const user = setupUser();
+    mockUpdateWorkspace.mockImplementation(async () => workspaceRef.current);
+    render(<WorkspaceTab />, { wrapper: I18nWrapper });
+    await user.click(screen.getByRole("combobox", { name: "When idle" }));
+    await user.click(await screen.findByRole("option", { name: "Redispatch once" }));
+    await waitFor(() => expect(mockUpdateWorkspace).toHaveBeenCalledTimes(1));
+    expect(mockUpdateWorkspace).toHaveBeenLastCalledWith("workspace-1", {
+      idle_started_guard: { action: "redispatch" },
+    });
+  });
+
   it("shows the saved idle guard", () => {
     workspaceRef.current = {
       ...workspaceRef.current,

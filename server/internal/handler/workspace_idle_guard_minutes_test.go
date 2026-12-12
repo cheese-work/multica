@@ -66,3 +66,17 @@ func TestWorkspaceIdleGuardAfterMinutes(t *testing.T) {
 		t.Fatalf("threshold with cleared minutes = %vh, want 6h", got)
 	}
 }
+
+func TestValidateIdleGuardPatchAction(t *testing.T) {
+	for _, ok := range []string{`{"action":"move"}`, `{"action":"redispatch"}`, `{"action":"redispatch","after_minutes":30}`} {
+		if err := validateIdleGuardPatch(json.RawMessage(ok)); err != nil {
+			t.Errorf("%s rejected: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{`{"action":"kill"}`, `{"action":""}`, `{"action":null}`, `{"action":1}`} {
+		err := validateIdleGuardPatch(json.RawMessage(bad))
+		if err == nil || !strings.Contains(err.Error(), "action") {
+			t.Errorf("%s: err = %v, want one naming action", bad, err)
+		}
+	}
+}

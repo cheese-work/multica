@@ -17,6 +17,8 @@ import {
 import { useT } from "../../i18n";
 import { SettingsRow } from "./settings-layout";
 
+const ACTIONS = ["move", "redispatch"] as const;
+type IdleGuardAction = (typeof ACTIONS)[number];
 const MODES = ["off", "shadow", "act"] as const;
 type IdleGuardMode = (typeof MODES)[number];
 const DEFAULT_AFTER_HOURS = 4;
@@ -42,7 +44,8 @@ function readIdleGuard(settings: Record<string, unknown> | undefined) {
   const minutes = typeof guard.after_minutes === "number" && isValidMinutes(guard.after_minutes)
     ? guard.after_minutes
     : null;
-  return { mode, hours, minutes };
+  const action = ACTIONS.find((a) => a === guard.action) ?? "move";
+  return { mode, hours, minutes, action };
 }
 
 /**
@@ -62,9 +65,10 @@ export function IdleGuardRows({ workspace, canEdit }: { workspace: Workspace; ca
   const minutesText = minutesDraft ?? (saved.minutes === null ? "" : String(saved.minutes));
   const minutesInvalid = minutesDraft !== null && minutesText.trim() !== "" && !isValidMinutes(Number(minutesText));
   const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const actionLabel = (action: IdleGuardAction) => t(($) => $.workspace[`idle_guard_action_${action}`]);
   const modeLabel = (mode: IdleGuardMode) => t(($) => $.workspace[`idle_guard_${mode}`]);
 
-  function save(next: { mode?: IdleGuardMode; after_hours?: number; after_minutes?: number | null }, onSaved?: () => void) {
+  function save(next: { mode?: IdleGuardMode; after_hours?: number; after_minutes?: number | null; action?: IdleGuardAction }, onSaved?: () => void) {
     const run = async () => {
       try {
         const updated = await api.updateWorkspace(workspace.id, { idle_started_guard: next });
@@ -146,6 +150,25 @@ export function IdleGuardRows({ workspace, canEdit }: { workspace: Workspace; ca
               {t(($) => $.workspace.idle_guard_hours_invalid)}
             </p>
           ) : null}
+        </SettingsRow>
+      ) : null}
+
+      {canEdit ? (
+        <SettingsRow label={t(($) => $.workspace.idle_guard_action_label)} size="select">
+          <Select
+            items={ACTIONS.map((action) => ({ value: action, label: actionLabel(action) }))}
+            value={saved.action}
+            onValueChange={(next) => next && next !== saved.action && save({ action: next as IdleGuardAction })}
+          >
+            <SelectTrigger size="sm" className="w-full" aria-label={t(($) => $.workspace.idle_guard_action_label)}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="end">
+              {ACTIONS.map((action) => (
+                <SelectItem key={action} value={action}>{actionLabel(action)}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </SettingsRow>
       ) : null}
 

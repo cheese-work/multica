@@ -30,8 +30,8 @@ func validateIdleGuardPatch(raw json.RawMessage) error {
 		return errIdleGuardShape
 	}
 	for key := range patch {
-		if key != "mode" && key != "after_hours" && key != "after_minutes" {
-			return fmt.Errorf("idle_started_guard.%s is not settable; use mode, after_hours or after_minutes", key)
+		if key != "mode" && key != "after_hours" && key != "after_minutes" && key != "action" {
+			return fmt.Errorf("idle_started_guard.%s is not settable; use mode, after_hours, after_minutes or action", key)
 		}
 	}
 	if v, present := patch["mode"]; present {
@@ -42,6 +42,11 @@ func validateIdleGuardPatch(raw json.RawMessage) error {
 	if v, present := patch["after_hours"]; present {
 		if hours, _ := v.(float64); hours != float64(int(hours)) || hours < 1 || hours > idleGuardMaxHours {
 			return fmt.Errorf("idle_started_guard.after_hours must be an integer from 1 to %d", idleGuardMaxHours)
+		}
+	}
+	if v, present := patch["action"]; present {
+		if action, _ := v.(string); action != idleGuardActionMove && action != idleGuardActionRedispatch {
+			return fmt.Errorf("idle_started_guard.action must be %s or %s", idleGuardActionMove, idleGuardActionRedispatch)
 		}
 	}
 	// null clears after_minutes, so the threshold falls back to after_hours.
@@ -58,8 +63,10 @@ type idleGuardSettings struct {
 		Mode       string  `json:"mode"`
 		AfterHours float64 `json:"after_hours"`
 		// AfterMinutes (30..4320) takes precedence over AfterHours.
-		AfterMinutes float64  `json:"after_minutes"`
-		Statuses     []string `json:"statuses"`
+		AfterMinutes float64 `json:"after_minutes"`
+		// Action is "move" (default) or "redispatch".
+		Action   string   `json:"action"`
+		Statuses []string `json:"statuses"`
 	} `json:"idle_started_guard"`
 }
 
@@ -107,6 +114,10 @@ func (handler *Handler) SweepIdleStartedIssues(ctx context.Context) error {
 		}
 		if ctx.Err() != nil {
 			return errors.Join(failures, ctx.Err())
+		}
+		if finding.settings.Guard.Action == idleGuardActionRedispatch {
+			failures = errors.Join(failures, handler.redispatchIdleFinding(ctx, finding.settings, finding))
+			continue
 		}
 		failures = errors.Join(failures, handler.actOnIdleFinding(ctx, finding.settings, finding))
 	}
