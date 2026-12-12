@@ -156,9 +156,7 @@ const openCIRerunReceipt = `-- name: OpenCIRerunReceipt :one
 
 INSERT INTO ci_rerun_receipt (workspace_id, issue_id, task_id, repo, pr, head_sha, run_id, attempt, state)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'started')
-ON CONFLICT (workspace_id, repo, run_id, attempt)
-DO UPDATE SET task_id = ci_rerun_receipt.task_id
-WHERE ci_rerun_receipt.task_id = EXCLUDED.task_id
+ON CONFLICT (workspace_id, repo, run_id, attempt) DO NOTHING
 RETURNING id, workspace_id, issue_id, task_id, repo, pr, head_sha, run_id, attempt, state, outcome, reason, started_at, closed_at
 `
 
@@ -175,9 +173,9 @@ type OpenCIRerunReceiptParams struct {
 
 // CHE-12697: durable CI rerun receipts. The daemon broker opens a receipt
 // before it reruns a failed workflow run and closes it after.
-// Idempotent for the task that opened the row: a retry returns the stored row
-// and never reopens a closed one. A different task that races for the same run
-// attempt gets no row back, so it must not rerun.
+// A run attempt is claimed once, by one task, ever. Any later open of the same
+// run attempt (another task, or the same task retrying, open or closed) gets no
+// row back, so the caller must not rerun.
 func (q *Queries) OpenCIRerunReceipt(ctx context.Context, arg OpenCIRerunReceiptParams) (CiRerunReceipt, error) {
 	row := q.db.QueryRow(ctx, openCIRerunReceipt,
 		arg.WorkspaceID,

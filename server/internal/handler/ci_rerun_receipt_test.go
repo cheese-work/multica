@@ -127,17 +127,18 @@ func TestCIRerunReceiptStartedIsListedOpen(t *testing.T) {
 	}
 }
 
-func TestCIRerunReceiptIsIdempotent(t *testing.T) {
+// A run attempt is claimed once: the same task asking again, open or closed,
+// is refused so the broker never sends a second rerun.
+func TestCIRerunReceiptSameTaskClaimsOnce(t *testing.T) {
 	f := newCIRerunFixture(t)
 	task := f.task(t, "running")
 	wantCIReceiptStatus(t, f.write(t, task, ciReceipt("started", 9020, nil)), http.StatusOK, "")
-	wantCIReceiptStatus(t, f.write(t, task, ciReceipt("started", 9020, nil)), http.StatusOK, "")
+	wantCIReceiptStatus(t, f.write(t, task, ciReceipt("started", 9020, nil)), http.StatusConflict, "receipt_already_claimed")
 	closeBody := ciReceipt("refused", 9020, map[string]any{"outcome": "refused", "reason": "nope"})
 	wantCIReceiptStatus(t, f.write(t, task, closeBody), http.StatusOK, "")
-	wantCIReceiptStatus(t, f.write(t, task, closeBody), http.StatusOK, "")
-	// A retried open after the close does not reopen the row.
-	wantCIReceiptStatus(t, f.write(t, task, ciReceipt("started", 9020, nil)), http.StatusOK, `"state":"refused"`)
-	if got := f.list(t); len(got) != 1 || got[0].State != "refused" {
+	wantCIReceiptStatus(t, f.write(t, task, closeBody), http.StatusOK, "") // a repeated close is a no-op
+	wantCIReceiptStatus(t, f.write(t, task, ciReceipt("started", 9020, nil)), http.StatusConflict, "receipt_already_claimed")
+	if got := f.list(t); len(got) != 1 || got[0].State != "refused" || got[0].Reason != "nope" {
 		t.Fatalf("receipts = %+v", got)
 	}
 }
@@ -164,7 +165,7 @@ func TestCIRerunReceiptOneTaskPerRunAttempt(t *testing.T) {
 	f := newCIRerunFixture(t)
 	first, second := f.task(t, "running"), f.task(t, "running")
 	wantCIReceiptStatus(t, f.write(t, first, ciReceipt("started", 9050, nil)), http.StatusOK, "")
-	wantCIReceiptStatus(t, f.write(t, second, ciReceipt("started", 9050, nil)), http.StatusConflict, "receipt_owned_by_another_task")
+	wantCIReceiptStatus(t, f.write(t, second, ciReceipt("started", 9050, nil)), http.StatusConflict, "receipt_already_claimed")
 	wantCIReceiptStatus(t, f.write(t, second, ciReceipt("completed", 9050, map[string]any{"outcome": "rerun"})), http.StatusConflict, "receipt_not_started")
 	if got := f.list(t); len(got) != 1 || got[0].State != "started" || *got[0].TaskID != first {
 		t.Fatalf("receipts = %+v", got)

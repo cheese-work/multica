@@ -117,8 +117,8 @@ func (q *ciRerunReceiptRequest) validate() string {
 //
 //	POST /api/daemon/tasks/{id}/ci-rerun-receipts
 //
-// `started` opens the receipt; 409 means another task owns that run attempt, so
-// the caller must not rerun. A closing phase closes the open receipt of the same
+// `started` claims the run attempt once; 409 means it was already claimed (by
+// this task or another), so the caller must not rerun. A closing phase closes the open receipt of the same
 // task once; repeating the same close is a no-op.
 func (h *Handler) WriteCIRerunReceipt(w http.ResponseWriter, r *http.Request) {
 	// A runtime daemon credential only: a user or a PAT never writes a receipt.
@@ -157,7 +157,7 @@ func (h *Handler) WriteCIRerunReceipt(w http.ResponseWriter, r *http.Request) {
 			Pr: req.PR, HeadSha: req.HeadSHA, RunID: req.RunID, Attempt: req.Attempt,
 		})
 		if isNotFound(err) {
-			writeErrorCode(w, http.StatusConflict, "receipt_owned_by_another_task", "another task already holds the rerun of this run attempt")
+			writeErrorCode(w, http.StatusConflict, "receipt_already_claimed", "this run attempt already has a receipt; it is rerun once, so do not rerun it again")
 			return
 		}
 		if err != nil {
