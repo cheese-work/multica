@@ -4632,3 +4632,21 @@ SET status = 'cancelled',
 WHERE id = sqlc.arg('id')::uuid
   AND status = 'queued'
 RETURNING *;
+
+-- name: GetSessionReuseStats :many
+-- Issue-claim session-reuse decisions (CHE-12665) recorded on runs created in
+-- the last @hours hours, grouped per agent so the handler can drop agents the
+-- caller cannot see. NULL reason = not recorded (older runs, rerun and chat
+-- claims) and is excluded. An optional agent filter narrows to one agent.
+SELECT
+    atq.agent_id,
+    atq.session_resume_reason AS reason,
+    COALESCE(atq.session_resume_step_changed, false) AS step_changed,
+    COUNT(*)::int AS run_count
+FROM agent_task_queue atq
+JOIN agent a ON a.id = atq.agent_id
+WHERE a.workspace_id = @workspace_id
+  AND atq.session_resume_reason IS NOT NULL
+  AND atq.created_at > now() - make_interval(hours => @hours::int)
+  AND (sqlc.narg('agent_id')::uuid IS NULL OR atq.agent_id = sqlc.narg('agent_id')::uuid)
+GROUP BY atq.agent_id, atq.session_resume_reason, COALESCE(atq.session_resume_step_changed, false);

@@ -331,6 +331,21 @@ export interface AgentActivityBucket {
   duration_count?: number;
 }
 
+/** Issue-claim session-reuse counts over a trailing window (CHE-12665). A hit is reason `resumed`. */
+export interface SessionReuseSplit {
+  total: number;
+  reused: number;
+  fresh: number;
+}
+
+export interface SessionReuseStats extends SessionReuseSplit {
+  window_hours: number;
+  /** The same split restricted to claims whose workflow step changed since the prior run. */
+  step_changed: SessionReuseSplit;
+  /** Runs per bounded decision reason. */
+  reasons: Record<string, number>;
+}
+
 // 30-day total run count per agent, drives the Agents-list RUNS column.
 export interface AgentRunCount {
   agent_id: string;

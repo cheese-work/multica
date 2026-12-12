@@ -142,8 +142,8 @@ func TestTaskReadsExposeProvenance(t *testing.T) {
 			for _, r := range rows {
 				got[r.ID] = string(r.Provenance)
 			}
-			wantRich := `{"runtime_name":"prov-box","host_name":"prov-host.local","model":"claude-sonnet-5-5","preset_name":"Deep","thinking_level":"high","context_cap":null}`
-			wantLegacy := `{"runtime_name":"prov-box","host_name":"prov-host.local","model":"current-agent-model","preset_name":"default","thinking_level":null,"context_cap":null}`
+			wantRich := `{"runtime_name":"prov-box","host_name":"prov-host.local","model":"claude-sonnet-5-5","preset_name":"Deep","thinking_level":"high","context_cap":null,"session_resume":null}`
+			wantLegacy := `{"runtime_name":"prov-box","host_name":"prov-host.local","model":"current-agent-model","preset_name":"default","thinking_level":null,"context_cap":null,"session_resume":null}`
 			if got[rich] != wantRich {
 				t.Errorf("rich provenance = %s, want %s", got[rich], wantRich)
 			}

@@ -62,6 +62,8 @@ export type {
   TaskCancellationActor,
   TaskEvidence,
   AgentActivityBucket,
+  SessionReuseSplit,
+  SessionReuseStats,
   AgentRunCount,
   WorkspaceWorkingAgent,
   WorkspaceWorkingAgentType,

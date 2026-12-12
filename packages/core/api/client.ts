@@ -100,6 +100,7 @@ import type {
   AgentTask,
   ReassignTaskResponse,
   AgentActivityBucket,
+  SessionReuseStats,
   AgentRunCount,
   WorkspaceWorkingAgent,
   WorkspaceWorkingAgentMineRelation,
@@ -414,6 +415,7 @@ import {
   AgentTaskListSchema,
   AgentTaskPageSchema,
   AgentActivityBucketListSchema,
+  SessionReuseStatsSchema,
   AttachmentListSchema,
   AttachmentResponseSchema,
   AttachmentRevisionDiffSchema,
@@ -4016,6 +4018,21 @@ export class ApiClient {
     return parseWithFallback<AgentActivityBucket[]>(raw, AgentActivityBucketListSchema, [], {
       endpoint: "GET /api/agent-activity-30d",
     });
+  }
+
+  // Issue-claim session-reuse hit/miss counts over a trailing window (CHE-12665).
+  async getSessionReuseStats(opts: { agentId?: string; hours?: number } = {}): Promise<SessionReuseStats> {
+    const qs = new URLSearchParams();
+    if (opts.agentId) qs.set("agent_id", opts.agentId);
+    if (opts.hours) qs.set("hours", String(opts.hours));
+    const q = qs.toString();
+    const raw = await this.fetch<unknown>(`/api/session-reuse-stats${q ? `?${q}` : ""}`);
+    return parseWithFallback<SessionReuseStats>(
+      raw,
+      SessionReuseStatsSchema,
+      { window_hours: opts.hours ?? 48, total: 0, reused: 0, fresh: 0, step_changed: { total: 0, reused: 0, fresh: 0 }, reasons: {} },
+      { endpoint: "GET /api/session-reuse-stats" },
+    );
   }
 
   // Per-agent 30-day total run count for the Agents-list RUNS column.

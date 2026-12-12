@@ -3040,6 +3040,21 @@ export const TaskProvenanceSchema = z.lazy(() => z.object({
   }).nullable().optional().catch(null),
 }));
 
+const SessionReuseSplitSchema = z.object({
+  total: z.number().catch(0),
+  reused: z.number().catch(0),
+  fresh: z.number().catch(0),
+});
+
+export const SessionReuseStatsSchema = z.lazy(() => z.object({
+  window_hours: z.number().catch(48),
+  total: z.number().catch(0),
+  reused: z.number().catch(0),
+  fresh: z.number().catch(0),
+  step_changed: SessionReuseSplitSchema.catch({ total: 0, reused: 0, fresh: 0 }),
+  reasons: z.record(z.string(), z.number()).catch({}),
+}));
+
 // Stale reasons are an open set, so `stale` stays a plain string.
 export const AgentPresetListSchema = z.lazy(() => z.array(
   z.object({
