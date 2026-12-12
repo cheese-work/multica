@@ -64,7 +64,7 @@ func TestStepWatchdogSettingsPatchContract(t *testing.T) {
 		t.Fatalf("merged digest mismatch; stored=%s", storedSettings(t)["step_watchdog"])
 	}
 
-	// Explicit null removes the key and restores defaults (shadow, 1440 min).
+	// Explicit null removes the key and restores defaults (shadow, 30 min).
 	rmPatch := map[string]any{"step_watchdog": nil}
 	rmReq, _ := fileSettings(t, http.StatusCreated, map[string]any{
 		"workspace_id": testWorkspaceID, "settings": rmPatch,
@@ -75,7 +75,7 @@ func TestStepWatchdogSettingsPatchContract(t *testing.T) {
 	if _, present := stored["step_watchdog"]; present {
 		t.Fatalf("step_watchdog survived null removal: %s", stored["step_watchdog"])
 	}
-	if p := stepWatchdogPolicyFromSettings(mustMarshalSettings(t, stored)); p.Mode != "shadow" || p.AfterMinutes != 1440 || p.Threshold() != 24*time.Hour {
+	if p := stepWatchdogPolicyFromSettings(mustMarshalSettings(t, stored)); p.Mode != "shadow" || p.AfterMinutes != 30 || p.Threshold() != 30*time.Minute {
 		t.Fatalf("default policy after removal = %+v", p)
 	}
 
@@ -207,14 +207,14 @@ func TestStepWatchdogPolicyPrecedenceAndRange(t *testing.T) {
 		wantMinutes int
 		wantMutate  bool
 	}{
-		{"absent", `{}`, "shadow", 1440, false},
-		{"null step_watchdog", `{"step_watchdog":null}`, "shadow", 1440, false},
+		{"absent", `{}`, "shadow", 30, false},
+		{"null step_watchdog", `{"step_watchdog":null}`, "shadow", 30, false},
 		{"invalid mode falls back to shadow", `{"step_watchdog":{"mode":"act","after_minutes":5}}`, "shadow", 5, false},
-		{"on without after_minutes keeps 1440", `{"idle_started_guard":{"mode":"act","after_hours":4},"step_watchdog":{"mode":"on"}}`, "on", 1440, true},
+		{"on without after_minutes keeps 30", `{"idle_started_guard":{"mode":"act","after_hours":4},"step_watchdog":{"mode":"on"}}`, "on", 30, true},
 		{"on with min 5", `{"step_watchdog":{"mode":"on","after_minutes":5}}`, "on", 5, true},
 		{"on with max 4320", `{"step_watchdog":{"mode":"on","after_minutes":4320}}`, "on", 4320, true},
-		{"out of range falls back to 1440", `{"step_watchdog":{"mode":"on","after_minutes":4}}`, "on", 1440, true},
-		{"fractional falls back to 1440", `{"step_watchdog":{"mode":"on","after_minutes":5.5}}`, "on", 1440, true},
+		{"out of range falls back to 30", `{"step_watchdog":{"mode":"on","after_minutes":4}}`, "on", 30, true},
+		{"fractional falls back to 30", `{"step_watchdog":{"mode":"on","after_minutes":5.5}}`, "on", 30, true},
 		{"off with 5 minutes never mutates", `{"step_watchdog":{"mode":"off","after_minutes":5}}`, "off", 5, false},
 		{"shadow with 5 minutes never mutates", `{"step_watchdog":{"mode":"shadow","after_minutes":5}}`, "shadow", 5, false},
 	} {
@@ -328,7 +328,7 @@ func TestStepWatchdogCorrectedCandidatesAndUpgradeParity(t *testing.T) {
 	supRun := supersededRun(t, author, handlerTestRuntimeID(t), stopGateClosed, "in_progress")
 	dbfx.Exec(t, `UPDATE agent_task_queue SET created_at = now() - interval '5 hours', dispatched_at = now() - interval '5 hours', started_at = now() - interval '5 hours', completed_at = now() - interval '5 hours' WHERE id = $1`, supRun)
 
-	// Short-window (10 min) orphan: excluded by legacy 4h scan and default 1440m, caught by after_minutes=5.
+	// Short-window (10 min) orphan: excluded by legacy 4h scan and default 30m, caught by after_minutes=5.
 	shortGap1 := seedIssue("in_progress", 10*time.Minute)
 	addWakeup(shortGap1, testutil.Cols{"event_types": testutil.Raw(`ARRAY['task.failed']`)})
 
@@ -434,7 +434,7 @@ func TestStepWatchdogCorrectedCandidatesAndUpgradeParity(t *testing.T) {
 		t.Fatalf("object delivery_stop scope = (%v, %v), want (false, nil)", objStopScope, err)
 	}
 
-	// Default after_minutes (1440m) must not include the 10-minute shortGap1.
+	// Default after_minutes (30m) must not include the 10-minute shortGap1.
 	dbfx.Exec(t, `UPDATE workspace SET settings = jsonb_set(settings, '{step_watchdog}', '{"mode":"on"}'::jsonb) WHERE id = $1`, testWorkspaceID)
 	wsDefaultMin, _ := testHandler.Queries.GetWorkspace(ctx, parseUUID(testWorkspaceID))
 	defaultMinFindings, defaultMinPolicy, err := testHandler.checkCorrectedStepWatchdogIssues(ctx, wsDefaultMin.ID, wsDefaultMin.Settings)
@@ -446,7 +446,7 @@ func TestStepWatchdogCorrectedCandidatesAndUpgradeParity(t *testing.T) {
 	}
 	for _, f := range defaultMinFindings {
 		if uuidToString(f.IssueID) == shortGap1 {
-			t.Fatalf("10-minute issue triggered under 1440-minute default threshold")
+			t.Fatalf("10-minute issue triggered under 30-minute default threshold")
 		}
 	}
 
