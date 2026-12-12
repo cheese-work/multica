@@ -562,3 +562,106 @@ func TestRefusalsNameTheirCause(t *testing.T) {
 		}
 	})
 }
+
+// seedRemoteBranch creates ref on the rig's remote at the base commit.
+func (r *rig) seedRemoteBranch(t testing.TB, branch string) {
+	t.Helper()
+	git(t, r.remote, "branch", branch, r.base)
+}
+
+// checkoutSibling puts the run's checkout on branch with one new commit.
+func (r *rig) checkoutSibling(t testing.TB, branch string) {
+	t.Helper()
+	git(t, r.work, "checkout", "-q", "-B", branch, r.base)
+	if err := os.WriteFile(filepath.Join(r.work, "fix.txt"), []byte(branch+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, r.work, "add", "fix.txt")
+	git(t, r.work, "commit", "-q", "-m", "review fix")
+}
+
+// A follow-up run on the same issue continues the PR branch an earlier run
+// opened, whichever agent made it (CHE-12591).
+func TestPushSameIssueSiblingBranch(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	sibling := "agent/y/task-2"
+	r.seedRemoteBranch(t, sibling)
+	r.checkoutSibling(t, sibling)
+	r.start(t)
+	if err := Push(context.Background(), r.socket, r.work, io.Discard); err != nil {
+		t.Fatalf("Push to a same-issue sibling branch: %v", err)
+	}
+	if got, want := r.remoteRef(t, "refs/heads/"+sibling), git(t, r.work, "rev-parse", "HEAD"); got != want {
+		t.Fatalf("remote sibling = %q, want %q", got, want)
+	}
+	if got := r.remoteRef(t, r.pin.Ref); got != "" {
+		t.Fatalf("the run's own branch appeared on the remote: %q", got)
+	}
+	if got := r.remoteRef(t, "refs/heads/main"); got != r.base {
+		t.Fatalf("main moved to %q", got)
+	}
+}
+
+func TestPushSiblingBranchRefusals(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, branch string
+		seed         bool
+		wantCode     string
+	}{
+		{"other issue", "agent/x/other-1", true, codeWrongRef},
+		{"other issue, same prefix text", "agent/x/task2-1", true, codeWrongRef},
+		{"human branch", "feature/task-2", true, codeWrongRef},
+		{"sibling not on the remote", "agent/y/task-3", false, codeWrongRef},
+		{"nested task key", "agent/y/task-2/deep", true, codeWrongRef},
+		{"default branch", "main", false, codeWrongRef},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			if c.seed && c.branch != "main" {
+				r.seedRemoteBranch(t, c.branch)
+			}
+			before := r.remoteRef(t, "refs/heads/"+c.branch)
+			r.checkoutSibling(t, c.branch)
+			r.start(t)
+			err := Push(context.Background(), r.socket, r.work, io.Discard)
+			if err == nil {
+				t.Fatalf("push to %s was accepted", c.branch)
+			}
+			if !strings.Contains(err.Error(), "403") || !strings.Contains(err.Error(), c.wantCode) {
+				t.Fatalf("push to %s: %v, want 403 %s", c.branch, err, c.wantCode)
+			}
+			if got := r.remoteRef(t, "refs/heads/"+c.branch); got != before {
+				t.Fatalf("remote %s moved from %q to %q", c.branch, before, got)
+			}
+		})
+	}
+}
+
+// A sibling branch that moved on is not overwritten: only a fast-forward goes through.
+func TestPushSiblingBranchRejectsNonFastForward(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	sibling := "agent/y/task-2"
+	r.seedRemoteBranch(t, sibling)
+	git(t, r.work, "checkout", "-q", "-b", "tmp", r.base)
+	if err := os.WriteFile(filepath.Join(r.work, "other.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, r.work, "add", "other.txt")
+	git(t, r.work, "commit", "-q", "-m", "elsewhere")
+	git(t, r.remote, "fetch", "-q", r.work, "tmp:"+sibling, "--force")
+	tip := r.remoteRef(t, "refs/heads/"+sibling)
+	r.checkoutSibling(t, sibling+"-local")
+	git(t, r.work, "branch", "-m", sibling)
+	r.start(t)
+	if err := Push(context.Background(), r.socket, r.work, io.Discard); err == nil {
+		t.Fatal("a rewrite of the sibling branch was pushed without force")
+	}
+	if got := r.remoteRef(t, "refs/heads/"+sibling); got != tip {
+		t.Fatalf("sibling moved to %q, want %q", got, tip)
+	}
+}
