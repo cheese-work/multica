@@ -214,6 +214,18 @@ func (h *Handler) pickReviewer(ctx context.Context, q *db.Queries, workspaceID p
 	if !listed {
 		return pgtype.UUID{}, false, g.refusal(fmt.Sprintf("blocker: the workspace routes no reviewer for type %q and has no %q routing entry", typ, capabilityrouting.DefaultKey))
 	}
+	// A type with its own workflow (workflow_by_type) and no routing entry of its
+	// own never falls into the reviewers of unrelated types or of the "default"
+	// entry (CHE-12408): they are code reviewers and lack the specialized step's
+	// tools. It fails closed and names the missing entry instead.
+	_, hasOwnEntry := table[typ]
+	specialized := typ != "" && typ != capabilityrouting.DefaultKey && !hasOwnEntry &&
+		slices.Contains(issueworkflow.WorkflowTypeKeys(ws.Settings), typ)
+	missingEntry := ""
+	if specialized {
+		entry = capabilityrouting.Entry{}
+		missingEntry = fmt.Sprintf("; list a capability_routing entry for type %q: it has its own workflow and does not fall back to other types' reviewers", typ)
+	}
 	var first *ReviewIndependenceError
 	seen := make(map[string]bool, len(entry.Reviewers))
 	roleScope := agentrolescope.FromSettings(settings)
@@ -267,7 +279,7 @@ func (h *Handler) pickReviewer(ctx context.Context, q *db.Queries, workspaceID p
 	// Cross-entry fallback (CHE-11315): when a stacked/merged PR combines two
 	// author labs and exhausts this type's configured reviewers, route to an
 	// eligible configured reviewer from another lab in capability_routing.
-	if typ != "" && typ != capabilityrouting.DefaultKey {
+	if typ != "" && typ != capabilityrouting.DefaultKey && !specialized {
 		if defEntry, ok := table[capabilityrouting.DefaultKey]; ok {
 			for _, candidate := range defEntry.Reviewers {
 				if agentID, ok := tryCandidate(candidate, true); ok {
@@ -275,16 +287,6 @@ func (h *Handler) pickReviewer(ctx context.Context, q *db.Queries, workspaceID p
 				}
 			}
 		}
-	}
-	// A type with its own workflow (workflow_by_type) and no routing entry of its
-	// own never falls into the reviewers of unrelated types (CHE-12408): they
-	// are code reviewers and lack the specialized step's tools. It fails closed
-	// and names the missing entry instead.
-	_, hasOwnEntry := table[typ]
-	specialized := typ != "" && !hasOwnEntry && slices.Contains(issueworkflow.WorkflowTypeKeys(ws.Settings), typ)
-	missingEntry := ""
-	if specialized {
-		missingEntry = fmt.Sprintf("; list a capability_routing entry for type %q: it has its own workflow and does not fall back to other types' reviewers", typ)
 	}
 	for _, key := range slices.Sorted(maps.Keys(table)) {
 		if specialized {

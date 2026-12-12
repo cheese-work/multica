@@ -62,6 +62,72 @@ func TestAuthorHandler_AgentReassignmentToRouterKeepsTheAuthor(t *testing.T) {
 	}
 }
 
+// completeAuthorRun finishes a running run through the completion path.
+func completeAuthorRun(t *testing.T, taskID string) {
+	t.Helper()
+	if _, err := testHandler.TaskService.CompleteTask(context.Background(), parseUUID(taskID), []byte(`{}`), "", "", "", false, "", ""); err != nil {
+		t.Fatalf("complete task: %v", err)
+	}
+}
+
+// An author who holds the issue without a recorded move (the assignee changed
+// outside a workflow write) is recorded as the sticky author when its run
+// finishes on the author step, so the next review round returns to it.
+func TestAuthorHandler_RunCompletionRefreshesTheStickyAuthor(t *testing.T) {
+	c := newAuthorCase(t)
+	c.route(t, c.authorID)
+	issueID := c.issue(t)
+	updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+	dbfx.Exec(t, `UPDATE issue SET assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, issueID, c.person)
+	if _, id, _ := authorOf(t, issueID); id != c.authorID {
+		t.Fatalf("precondition: sticky author = %s, want the table author %s", id, c.authorID)
+	}
+
+	completeAuthorRun(t, agentActor(t, c.person, issueID, "in_progress"))
+
+	if typ, id, found := authorOf(t, issueID); !found || typ != "agent" || id != c.person {
+		t.Fatalf("sticky author after the run = (%s, %s, found=%v), want agent %s", typ, id, found, c.person)
+	}
+	updateIssueForTest(t, issueID, map[string]any{"status": "todo"}).Want(http.StatusOK)
+	updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+	if _, _, id := issueStatusAndAssignee(t, issueID); id != c.person {
+		t.Fatalf("assignee on return = %s, want the author who finished the run %s", id, c.person)
+	}
+}
+
+func TestAuthorHandler_RunCompletionKeepsTheAuthorWhenItShouldNotMove(t *testing.T) {
+	for name, tc := range map[string]struct {
+		router   bool   // the finishing agent is the Router
+		runAgent string // "person" is the assignee; "reviewer" is not
+		status   string // the step the issue sits on when the run finishes
+	}{
+		"router":        {router: true, runAgent: "person", status: "in_progress"},
+		"not assignee":  {runAgent: "reviewer", status: "in_progress"},
+		"left the step": {runAgent: "person", status: "blocked"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newAuthorCase(t)
+			c.route(t, c.authorID)
+			if tc.router {
+				c.setRouter(t, c.person)
+			}
+			issueID := c.issue(t)
+			updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+			dbfx.Exec(t, `UPDATE issue SET assignee_type = 'agent', assignee_id = $2, status = $3 WHERE id = $1`, issueID, c.person, tc.status)
+			actor := c.person
+			if tc.runAgent == "reviewer" {
+				actor = c.reviewer
+			}
+
+			completeAuthorRun(t, agentActor(t, actor, issueID, "in_progress"))
+
+			if _, id, found := authorOf(t, issueID); !found || id != c.authorID {
+				t.Fatalf("sticky author = (%s, found=%v), want it unchanged: %s", id, found, c.authorID)
+			}
+		})
+	}
+}
+
 // CHE-12408 fix 3: a workflow type with its own workflow (workflow_by_type) and
 // no capability_routing entry never falls into the reviewers of unrelated
 // types; the pick fails closed and names the missing entry.
@@ -108,6 +174,46 @@ func TestPickReviewer_SpecializedTypeDoesNotCrossFallIntoCodeReviewers(t *testin
 			if refusal == nil || !strings.Contains(refusal.Error(), `"design"`) || !strings.Contains(refusal.Error(), "capability_routing") {
 				t.Fatalf("%q: refusal = %v, want a blocker naming the missing capability_routing entry for design", title, refusal)
 			}
+		}
+	}
+}
+
+// The "default" entry is no fallback for a specialized type either: an eligible
+// default code reviewer is not picked for a type with its own workflow.
+func TestPickReviewer_SpecializedTypeDoesNotFallToTheDefaultReviewers(t *testing.T) {
+	author := reviewerAgent(t, "claude", "claude-sonnet-5-5")
+	codeReviewer := reviewerAgent(t, "codex", "gpt-5.5")
+	c := newReviewerCase(t, author, codeReviewer)
+	setWorkspaceSettings(t, mustJSON(t, map[string]any{
+		"workflow_by_type": map[string]any{"design": "00000000-0000-4000-8000-000000000d51"},
+		"capability_routing": map[string]any{
+			"default": map[string]any{"author": author, "reviewers": []string{codeReviewer}},
+		},
+	}))
+
+	for title, wantPick := range map[string]bool{
+		"design(x): a design issue": false,
+		"docs(x): an unlisted type": true,
+	} {
+		issueID := dbfx.Issue(t, title, testutil.Cols{"project_id": c.projectID, "status": "in_progress"})
+		var runtimeID string
+		dbfx.QueryRow(t, `SELECT runtime_id::text FROM agent WHERE id = $1`, author).Scan(&runtimeID)
+		dbfx.Task(t, author, testutil.Cols{"issue_id": issueID, "runtime_id": runtimeID, "status": "completed", "applied_model": "claude-sonnet-5-5"})
+		ctx := context.Background()
+		issue, err := testHandler.Queries.GetIssue(ctx, parseUUID(issueID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		guard, err := testHandler.loadReviewerGuard(ctx, testHandler.Queries, issue.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		picked, found, refusal := testHandler.pickReviewer(ctx, testHandler.Queries, issue.WorkspaceID, issue.Title, issue.ParentIssueID, guard)
+		if found != wantPick {
+			t.Fatalf("%q: found = %v (picked %s, refusal %v), want %v", title, found, uuidToString(picked), refusal, wantPick)
+		}
+		if !wantPick && (refusal == nil || !strings.Contains(refusal.Error(), "capability_routing")) {
+			t.Fatalf("%q: refusal = %v, want a blocker naming the missing capability_routing entry", title, refusal)
 		}
 	}
 }
