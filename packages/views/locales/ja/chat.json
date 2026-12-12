@@ -656,6 +656,11 @@
       "field_workspace_delegated_writes": "委任されたガバナンス書き込み",
       "field_agent_skills": "エージェントのスキル",
       "field_config_batch_delete": "一括削除",
+      "field_config_batch_write": "一括書き込み",
+      "batch_count": "変更: {{count}} 件",
+      "batch_items": "この一括リクエストの変更",
+      "batch_item_show": "表示",
+      "batch_item_hide": "非表示",
       "counts": "文字数: {{before}} → {{after}}",
       "counts_cap": "文字数: {{before}} → {{after}}（上限 {{cap}}）"
     },

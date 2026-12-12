@@ -198,6 +198,15 @@ func (handler *Handler) cardConfigChange(ctx context.Context, action db.Decision
 			slog.WarnContext(ctx, "decision card config change withheld", "action_id", uuidToString(action.ID), "error", err)
 			return nil
 		}
+	} else if stored.Preview.Field == decisionaction.ConfigBatchWriteField {
+		request, err := handler.Queries.GetDecisionRequest(ctx, db.GetDecisionRequestParams{WorkspaceID: action.WorkspaceID, ID: action.DecisionRequestID})
+		if err == nil {
+			err = handler.batchWriteAgentsVisible(ctx, action.WorkspaceID, action.Params, request.HumanUserID)
+		}
+		if err != nil {
+			slog.WarnContext(ctx, "decision card config change withheld", "action_id", uuidToString(action.ID), "error", err)
+			return nil
+		}
 	} else if stored.Preview.Field == decisionaction.AgentSkillsTrimBatchField {
 		request, err := handler.Queries.GetDecisionRequest(ctx, db.GetDecisionRequestParams{WorkspaceID: action.WorkspaceID, ID: action.DecisionRequestID})
 		if err == nil {

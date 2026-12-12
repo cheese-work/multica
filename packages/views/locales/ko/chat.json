@@ -656,6 +656,11 @@
       "field_workspace_delegated_writes": "위임된 거버넌스 쓰기",
       "field_agent_skills": "에이전트 스킬",
       "field_config_batch_delete": "일괄 삭제",
+      "field_config_batch_write": "일괄 쓰기",
+      "batch_count": "변경: {{count}}건",
+      "batch_items": "이 일괄 요청의 변경 사항",
+      "batch_item_show": "보기",
+      "batch_item_hide": "숨기기",
       "counts": "글자 수: {{before}} → {{after}}",
       "counts_cap": "글자 수: {{before}} → {{after}} (상한 {{cap}})"
     },

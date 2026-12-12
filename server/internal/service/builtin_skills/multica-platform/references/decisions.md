@@ -161,7 +161,11 @@ multica config propose squad.instructions <squad-id> --file ./i.md --out ./actio
 multica config propose workspace.context --file ./c.md --out ./action.json
 multica config propose agent.skills_trim_batch --file ./trim-manifest.json --out ./action.json
 multica config propose config.batch_delete --file ./manifest.json --out ./action.json
+multica config propose batch-write --file ./manifest.json --out ./action.json
 ```
+
+`batch-write` (`config.batch_write`): a JSON array of up to 25 items `{field, target_id, after|file|steps}` (step
+instructions add `status_key`; settings take `settings`, no `target_id`) is one action: one card, one passkey, all or none.
 
 Use `workflow.step.instructions` when only one step's instructions change;
 `workflow.steps` for any other step edit. Step 2 of each command is the same.

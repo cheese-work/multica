@@ -107,6 +107,13 @@ type configChangeRead struct {
 	// Meta is stored in the preview, inside its digest (for example the unit
 	// and counts of a text). Nil is omitted.
 	Meta map[string]any
+	// ReceiptItems, when set, is the per-target digests list a batch change
+	// writes into its audit row and result.
+	ReceiptItems []map[string]any
+
+	// batchItems carries a batch's per-item reads from Read to its Authorize and
+	// Apply hooks.
+	batchItems []batchWriteItemRead
 }
 
 // textConfigRead is the read of a plain text field: raw text diff, digests of
@@ -415,13 +422,18 @@ func executeConfigChange(ctx context.Context, change configChange, execution dec
 	if readback.LiveSHA256 != read.AfterSHA256 {
 		return nil, actionFailure{Code: "readback_mismatch", Message: "the stored value is not the approved value; the change was undone"}
 	}
-	details, err := json.Marshal(map[string]any{
+	auditDetails := map[string]any{
 		"field": read.Field, "keys": nonNilKeys(read.Keys), "target_id": read.TargetID,
 		"before_sha256": read.LiveSHA256, "after_sha256": read.AfterSHA256,
 		"decision_request_id": uuidToString(action.DecisionRequestID), "decision_action_id": uuidToString(action.ID),
 		"agent_id": uuidToString(action.RequestedByAgentID), "task_id": uuidToString(action.RequestedByTaskID),
 		"credential_id": uuidToString(execution.CredentialID),
-	})
+	}
+	result := map[string]any{"field": read.Field, "target_id": read.TargetID, "before_sha256": read.LiveSHA256, "after_sha256": read.AfterSHA256, "readback_sha256": readback.LiveSHA256}
+	if read.ReceiptItems != nil {
+		auditDetails["items"], result["items"] = read.ReceiptItems, read.ReceiptItems
+	}
+	details, err := json.Marshal(auditDetails)
 	if err != nil {
 		return nil, err
 	}
@@ -432,7 +444,7 @@ func executeConfigChange(ctx context.Context, change configChange, execution dec
 	}); err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]any{"field": read.Field, "target_id": read.TargetID, "before_sha256": read.LiveSHA256, "after_sha256": read.AfterSHA256, "readback_sha256": readback.LiveSHA256})
+	return json.Marshal(result)
 }
 
 // staleBase turns drift at approval into the action's own failure code, when it has one.

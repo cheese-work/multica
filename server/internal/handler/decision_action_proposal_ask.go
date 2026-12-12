@@ -62,6 +62,10 @@ func (handler *Handler) proposalChange(ctx context.Context, issue db.Issue, agen
 			if err := handler.batchDeleteAgentsVisible(ctx, issue.WorkspaceID, draft.Params, recipient); err != nil {
 				return ""
 			}
+		} else if read.Field == decisionaction.ConfigBatchWriteField {
+			if err := handler.batchWriteAgentsVisible(ctx, issue.WorkspaceID, draft.Params, recipient); err != nil {
+				return ""
+			}
 		} else if read.Field == decisionaction.AgentSkillsTrimBatchField {
 			if err := handler.skillTrimBatchAgentsVisible(ctx, issue.WorkspaceID, draft.Params, recipient); err != nil {
 				return ""
