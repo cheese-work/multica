@@ -122,8 +122,11 @@ func intakePOFix() string {
 type OutcomeFacts struct {
 	// Err is a failed read; the gate fails closed.
 	Err string
-	// Bodies are the comments written since the issue entered merged, oldest
-	// first (every comment when it never entered merged).
+	// Merged is true when the issue entered merged or one of its pull requests
+	// merged. Without a merge there is nothing for evidence to follow, so the
+	// gate refuses.
+	Merged bool
+	// Bodies are the comments written since the merge, oldest first.
 	Bodies []string
 }
 
@@ -134,6 +137,9 @@ func (f *OutcomeFacts) Refusal() string {
 	}
 	if f.Err != "" {
 		return f.Err
+	}
+	if !f.Merged {
+		return "Merged: the issue has not entered merged and none of its pull requests is merged, so there is no merge for the evidence to follow"
 	}
 	var deployed, applied, measured string
 	var measuredSource bool

@@ -69,10 +69,13 @@ func TestOutcomeMeasuredRefusal(t *testing.T) {
 			"Measured: 5 source: x", "Deployed: abcdef1\nApplied: a\nMeasured: 6",
 		}, "no source:"},
 	} {
-		got := (&OutcomeFacts{Bodies: tc.bodies}).Refusal()
+		got := (&OutcomeFacts{Merged: true, Bodies: tc.bodies}).Refusal()
 		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
 			t.Errorf("%s: Refusal() = %q, want containing %q", name, got, tc.want)
 		}
+	}
+	if got := (&OutcomeFacts{Bodies: []string{good}}).Refusal(); !strings.Contains(got, "Merged:") {
+		t.Errorf("complete evidence with no merge recorded must refuse, got %q", got)
 	}
 	var nilFacts *OutcomeFacts
 	if nilFacts.Refusal() == "" || (&OutcomeFacts{Err: "boom"}).Refusal() != "boom" {
