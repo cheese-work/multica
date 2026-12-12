@@ -3293,6 +3293,10 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			// slice) AND the agent detail "Last 30 days" panel.
 			r.Get("/api/agent-activity-30d", h.GetWorkspaceAgentActivity30d)
 
+			// Session-reuse hit/miss counts over a trailing window (default
+			// 48h) for the issue-claim resume decision (CHE-12665).
+			r.Get("/api/session-reuse-stats", h.GetSessionReuseStats)
+
 			// Workspace-wide 30-day run counts per agent for the Agents-list RUNS column.
 			r.Get("/api/agent-run-counts", h.GetWorkspaceAgentRunCounts)
 

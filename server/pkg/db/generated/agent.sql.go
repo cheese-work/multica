@@ -8653,6 +8653,63 @@ func (q *Queries) GetRunningTaskStartForIssueAndAgent(ctx context.Context, arg G
 	return started_at, err
 }
 
+const getSessionReuseStats = `-- name: GetSessionReuseStats :many
+SELECT
+    atq.agent_id,
+    atq.session_resume_reason AS reason,
+    COALESCE(atq.session_resume_step_changed, false) AS step_changed,
+    COUNT(*)::int AS run_count
+FROM agent_task_queue atq
+JOIN agent a ON a.id = atq.agent_id
+WHERE a.workspace_id = $1
+  AND atq.session_resume_reason IS NOT NULL
+  AND atq.created_at > now() - make_interval(hours => $2::int)
+  AND ($3::uuid IS NULL OR atq.agent_id = $3::uuid)
+GROUP BY atq.agent_id, atq.session_resume_reason, COALESCE(atq.session_resume_step_changed, false)
+`
+
+type GetSessionReuseStatsParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	Hours       int32       `json:"hours"`
+	AgentID     pgtype.UUID `json:"agent_id"`
+}
+
+type GetSessionReuseStatsRow struct {
+	AgentID     pgtype.UUID `json:"agent_id"`
+	Reason      pgtype.Text `json:"reason"`
+	StepChanged bool        `json:"step_changed"`
+	RunCount    int32       `json:"run_count"`
+}
+
+// Issue-claim session-reuse decisions (CHE-12665) recorded on runs created in
+// the last @hours hours, grouped per agent so the handler can drop agents the
+// caller cannot see. NULL reason = not recorded (older runs, rerun and chat
+// claims) and is excluded. An optional agent filter narrows to one agent.
+func (q *Queries) GetSessionReuseStats(ctx context.Context, arg GetSessionReuseStatsParams) ([]GetSessionReuseStatsRow, error) {
+	rows, err := q.db.Query(ctx, getSessionReuseStats, arg.WorkspaceID, arg.Hours, arg.AgentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GetSessionReuseStatsRow{}
+	for rows.Next() {
+		var i GetSessionReuseStatsRow
+		if err := rows.Scan(
+			&i.AgentID,
+			&i.Reason,
+			&i.StepChanged,
+			&i.RunCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getTaskTaintIDs = `-- name: GetTaskTaintIDs :one
 SELECT taint_ids FROM agent_task_queue WHERE id = $1
 `

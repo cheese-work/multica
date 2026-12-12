@@ -33,6 +33,8 @@ export const workspaceWorkingAgentsKeys = {
 export const agentActivityKeys = {
   all: (wsId: string) => ["workspaces", wsId, "agent-activity"] as const,
   last30d: (wsId: string) => [...agentActivityKeys.all(wsId), "30d"] as const,
+  sessionReuse: (wsId: string, agentId: string, hours: number) =>
+    [...agentActivityKeys.all(wsId), "session-reuse", agentId, hours] as const,
 };
 
 export const agentEnvBatchPreviewKeys = {
@@ -144,6 +146,16 @@ export function agentActivity30dOptions(wsId: string) {
     staleTime: 60 * 1000,
     gcTime: 5 * 60 * 1000,
     refetchOnWindowFocus: true,
+  });
+}
+
+// Session-reuse hit/miss counts for one agent over a trailing window (CHE-12665).
+export function agentSessionReuseOptions(wsId: string, agentId: string, hours = 48) {
+  return queryOptions({
+    queryKey: agentActivityKeys.sessionReuse(wsId, agentId, hours),
+    queryFn: () => api.getSessionReuseStats({ agentId, hours }),
+    staleTime: 60 * 1000,
+    gcTime: 5 * 60 * 1000,
   });
 }
 
