@@ -41,6 +41,7 @@ multica repo checkout <url> --fresh
 multica git push [origin] [HEAD|branch]
 multica git pr create --title T --base main [--body B] [--draft]
 multica git pr edit|ready|comment --number N [--title T] [--body B]
+multica git ci rerun [--pr N]
 ```
 
 `multica git push` pushes the checked-out task branch through the run's push
@@ -54,6 +55,15 @@ broker: create (head is always the task branch, base must be one the broker
 allows), edit title or body, mark ready, comment. A PR whose head is not the
 task branch of the task repository is refused. There is no merge and no
 review approval.
+
+`multica git ci rerun` reruns the failed jobs of the failed CI run on a PR of
+this task, through the same broker, because the run's own token cannot rerun a
+workflow. Without `--pr` it takes the open PR of the task branch. It acts once
+per failed run: the run must belong to the PR's current head and be on attempt 1.
+A refusal names its reason (`ci_pr_not_owned`, `ci_no_failed_run`,
+`ci_already_reran`, `ci_head_moved`, `ci_budget_deferred`). Until the daemon
+enables it, it answers `ci_rerun_unavailable`; that is not a reason to ask a
+person to rerun CI.
 
 `daemon update-schedule` stores one update schedule per machine (cron, time zone,
 window 10 to 30 minutes). Only the machine owner and the workspace owner can
