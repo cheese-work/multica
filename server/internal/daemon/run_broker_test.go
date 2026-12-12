@@ -337,10 +337,10 @@ func TestStartRunBrokerFromCheckout(t *testing.T) {
 	if rb.isPinned() {
 		t.Fatal("a kept foreign branch must not pin the broker")
 	}
-	// Nor may a kept branch of another issue, or of another agent on this issue.
+	// Nor may a kept branch of another issue, a default branch or a non-task name.
 	owned := activeRepoCheckoutTask{TaskID: "t1", Broker: rb, IssueIdentifier: "CHE-1"}
 	ownedReq := repoCheckoutRequest{URL: req.URL, WorkspaceID: "w", TaskID: "t1", AgentName: "X"}
-	for _, branch := range []string{"agent/x/che-2-old", "agent/x/che-10-old", "agent/y/che-1-old", "agent/x/che-1-", "agent/x/che-1-a/b"} {
+	for _, branch := range []string{"agent/x/che-2-old", "agent/x/che-10-old", "main", "feature/che-1-old", "agent/x/che-1-", "agent/x/che-1-a/b"} {
 		_ = d.startRunBroker(context.Background(), owned, ownedReq, &repocache.WorktreeResult{Path: work, BranchName: branch, Kept: repocache.KeptLocalWork})
 		if rb.isPinned() {
 			t.Fatalf("kept branch %q must not pin the broker for agent x on CHE-1", branch)
@@ -438,7 +438,7 @@ func TestStartRunBrokerRepinsKeptCheckoutOfSameIssue(t *testing.T) {
 	run(root, "clone", bare, work)
 	run(work, "commit", "--allow-empty", "-m", "base")
 	run(work, "push", "origin", "main")
-	const earlier = "agent/e5-engineer/che-12192-8a05271d0ea3"
+	const earlier = "agent/another-agent/che-12192-8a05271d0ea3" // a different agent's branch for the same issue
 	run(work, "checkout", "-b", earlier)
 	run(work, "commit", "--allow-empty", "-m", "unpushed work")
 
