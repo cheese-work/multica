@@ -20,8 +20,8 @@ const (
 	defaultUpdateTimezone   = "Asia/Ho_Chi_Minh"
 	defaultUpdateWindowMins = 30
 	minUpdateWindowMins     = 10
-	// maxUpdateWindowMins is the hard cap (D3); the table has the same CHECK.
-	maxUpdateWindowMins  = 30
+	// maxUpdateWindowMins is the hard cap (D3, raised from 30 in CHE-11311); the table has the same CHECK.
+	maxUpdateWindowMins  = 120
 	updateScheduleNext   = 3
 	updateScheduleDenied = "only the machine owner and the workspace owner can change a machine's update schedule"
 )
@@ -95,7 +95,7 @@ func validateUpdateSchedule(enabled bool, cronExpr string, timezone *string, win
 	}
 	if window != nil {
 		if *window < minUpdateWindowMins || *window > maxUpdateWindowMins {
-			return p, "window_minutes must be between 10 and 30"
+			return p, "window_minutes must be between 10 and 120"
 		}
 		p.WindowMinutes = int32(*window)
 	}

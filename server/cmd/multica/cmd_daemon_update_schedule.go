@@ -21,7 +21,7 @@ var daemonUpdateScheduleCmd = &cobra.Command{
 	Use:   "update-schedule",
 	Short: "Show, set or clear a machine's scheduled self-update",
 	Long: "A machine can update its daemon on a cron schedule inside a maintenance window " +
-		"of 10 to 30 minutes. The schedule belongs to the machine, so --runtime-id names " +
+		"of 10 to 120 minutes. The schedule belongs to the machine, so --runtime-id names " +
 		"any runtime on it. Only the machine owner and the workspace owner can change it.",
 }
 
@@ -54,7 +54,7 @@ func addDaemonUpdateScheduleFlags(cmd *cobra.Command) {
 	if cmd.Name() != "get" && cmd.Name() != "clear" {
 		cmd.Flags().String("cron", "", "Five-field cron, e.g. '0 2 * * *' (required)")
 		cmd.Flags().String("timezone", "", "IANA time zone (default Asia/Ho_Chi_Minh)")
-		cmd.Flags().Int("window-minutes", 0, "Maintenance window in minutes, 10 to 30 (default 30)")
+		cmd.Flags().Int("window-minutes", 0, "Maintenance window in minutes, 10 to 120 (default 30)")
 		cmd.Flags().Bool("enabled", true, "Run the schedule; --enabled=false saves it paused")
 	}
 }

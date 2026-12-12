@@ -56,7 +56,7 @@ task branch of the task repository is refused. There is no merge and no
 review approval.
 
 `daemon update-schedule` stores one update schedule per machine (cron, time zone,
-window 10 to 30 minutes). Only the machine owner and the workspace owner can
+window 10 to 120 minutes). Only the machine owner and the workspace owner can
 change it; a Desktop-launched daemon is refused. It stores the schedule only and
 never updates a daemon by itself.
 

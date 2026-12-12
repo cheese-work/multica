@@ -251,18 +251,18 @@ func (f cycleFixture) claimedTaskIDFor(t *testing.T) string {
 }
 
 // 6. The deadline CHECK.
-func TestCycle_DeadlineCheckRejectsOver30Minutes(t *testing.T) {
+func TestCycle_DeadlineCheckRejectsOver120Minutes(t *testing.T) {
 	f := newCycleFixture(t, "cycle-check")
 	ins := func(window string) error {
 		_, err := testPool.Exec(context.Background(), `INSERT INTO daemon_update_cycle (id, machine_owner_id, daemon_id, fire_at, started_at, deadline_at, state)
 			VALUES ($1, $2, $3, now(), now(), now() + $4::interval, 'draining')`, dbid.NewV7(), f.machine.OwnerID, f.machine.DaemonID, window)
 		return err
 	}
-	if err := ins("31 minutes"); err == nil {
-		t.Fatal("31-min cycle accepted, want the deadline CHECK to reject it")
+	if err := ins("121 minutes"); err == nil {
+		t.Fatal("121-min cycle accepted, want the deadline CHECK to reject it")
 	}
-	if err := ins("30 minutes"); err != nil {
-		t.Fatalf("30-min cycle rejected: %v", err)
+	if err := ins("120 minutes"); err != nil {
+		t.Fatalf("120-min cycle rejected: %v", err)
 	}
 }
 

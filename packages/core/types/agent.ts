@@ -83,7 +83,7 @@ export interface RuntimeUpdateSchedule {
   cron: string;
   /** IANA name; the server default is Asia/Ho_Chi_Minh. */
   timezone: string;
-  /** Maintenance window length in minutes, 10 to 30. */
+  /** Maintenance window length in minutes, 10 to 120. */
   window_minutes: number;
   /** Next fire times; only the schedule endpoints fill it. */
   next_runs?: string[];

@@ -13,7 +13,7 @@ export const RuntimePauseSchema = z.object({
 export const DEFAULT_UPDATE_TIMEZONE = "Asia/Ho_Chi_Minh";
 
 // Per-machine update schedule (CHE-5465). Field-level fallbacks keep a malformed
-// schedule from dropping the runtime; the server owns the 10 to 30 window range.
+// schedule from dropping the runtime; the server owns the 10 to 120 window range.
 export const RuntimeUpdateScheduleSchema = z.object({
   enabled: z.boolean().catch(false),
   cron: z.string().catch(""),
