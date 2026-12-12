@@ -190,6 +190,10 @@ A nova tentativa automática cobre apenas as falhas transitórias abaixo e se ap
 
 Todos os demais motivos de falha (autenticação, cota, configuração, modelo e assim por diante) nunca são repetidos automaticamente; corrija a causa primeiro e tente novamente manualmente.
 
+## Limite de WIP do workspace
+
+Defina `settings.wip_cap` no workspace para limitar quantas issues ocupam um espaço de execução: `{"limit": 8, "exclude_coordinators": true, "urgent_bypass": true}`. `limit` 0 (o padrão) desliga o limite. Uma execução de uma issue `todo` não é assumida enquanto o limite estiver atingido; ela fica na fila com um motivo `wip_hold` (`limit`, `in_flight`, `since`). Quando uma issue sai de `in_progress`, as execuções retidas são liberadas por prioridade e, depois, da mais antiga para a mais nova. Coordenadores passivos (issue com sub-issue aberta e sem execução ativa) não contam enquanto `exclude_coordinators` estiver ligado. Uma execução `urgent` passa do limite enquanto `urgent_bypass` estiver ligado, e o desvio é registrado como atividade `wip_cap_bypass`. Os outros caminhos de entrada (`blocked`, `need_decision`, `agent_review`) ainda não têm limite. O formulário de configurações e os indicadores do quadro não estão nesta versão. Uma execução de uma issue `todo` que bloqueia trabalho em aberto também é admitida acima do limite, sempre, e registrada como `wip_cap_bypass` com o motivo `unblocks_open_work`.
+
 ## Próximos passos
 
 - [Daemon e runtimes](/daemon-runtimes) — em qual computador uma execução acontece.

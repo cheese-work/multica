@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
@@ -100,4 +101,9 @@ func (s *TaskService) publishQoderIssueChange(ctx context.Context, change *qoder
 	}
 	s.broadcastIssueUpdatedWith(ctx, change.issue, change.previous, map[string]any{"activity_id": util.UUIDToString(change.activity.row.ID)})
 	(&IssueWakeupService{Tasks: s}).publishWakeupActivities(change.activity)
+	if change.previous == "in_progress" {
+		if _, err := s.ReleaseWIPHeld(ctx, change.issue.WorkspaceID); err != nil {
+			slog.Warn("release wip held after qoder change failed", "error", err)
+		}
+	}
 }
