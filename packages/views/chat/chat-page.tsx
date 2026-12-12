@@ -553,7 +553,7 @@ export function ChatPage() {
     <div
       ref={annotation.cardRef}
       {...annotation.captureProps}
-      className="flex flex-1 flex-col min-h-0 @container"
+      className="flex flex-1 flex-col min-h-0 min-w-0 @container"
     >
       {annotation.popup}
       {c.currentSession ? (

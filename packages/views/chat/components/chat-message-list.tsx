@@ -1194,8 +1194,8 @@ export function ChatMessageList({
     <PreviewSequenceProvider items={previewSequence}>
     {/* Positioning box for the floating "Jump to latest" button, so it stays
      *  pinned above the composer instead of scrolling with the rows. */}
-    <div className="relative flex min-h-0 flex-1 flex-col">
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
     <div
       ref={setScrollContainerRef}
       data-tab-scroll-root
@@ -1497,11 +1497,11 @@ const MessageBubble = memo(function MessageBubble({
     const chosenOption = message.decision_quotes?.find((quote) => quote.option_label)?.option_label;
     const asChoice = chosenOption !== undefined && noteAfterOption(userContent, chosenOption) !== undefined;
     return (
-      <div className="flex flex-col items-end">
+      <div className="flex min-w-0 flex-col items-end">
         <div
           data-testid="chat-user-message"
           data-mc="chat-bubble"
-          className="rounded-2xl bg-muted px-3.5 py-2 text-body max-w-[80%] break-words"
+          className="min-w-0 rounded-2xl bg-muted px-3.5 py-2 text-body max-w-[80%] break-words"
         >
           {/* User messages are authored as markdown in ContentEditor, so they
            * render through the SAME RichContent as assistant replies and as

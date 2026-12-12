@@ -107,7 +107,7 @@ export function ChatWindowMessages({
 
   return (
     <motion.div
-      className="flex flex-1 min-h-0 flex-col"
+      className="flex flex-1 min-h-0 min-w-0 flex-col"
       initial={false}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}

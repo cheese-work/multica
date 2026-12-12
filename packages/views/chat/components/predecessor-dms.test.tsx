@@ -144,6 +144,14 @@ describe("Speakers in the earlier DM block", () => {
     expect(within(agent).getByText("Terra")).toBeInTheDocument();
   });
 
+  it("lets the earlier-DM user bubble shrink so wide blocks cannot clip (CHE-12453)", () => {
+    renderChain();
+    fireEvent.click(screen.getByRole("button", { name: "Earlier DM · DM 2" }));
+    const bubble = document.querySelector<HTMLElement>("[data-predecessor-message='b1'] [data-testid='chat-user-message']")!;
+    expect(bubble.className).toContain("min-w-0");
+    expect(bubble.className).toContain("max-w-[80%]");
+  });
+
   it("shows who spoke last in the collapsed preview", () => {
     renderChain();
     const previews = screen.getAllByTestId("predecessor-preview");

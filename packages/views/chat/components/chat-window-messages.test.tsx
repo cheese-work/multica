@@ -147,6 +147,13 @@ describe("floating chat message readiness", () => {
   });
 });
 
+describe("floating chat message containment (CHE-12453)", () => {
+  it("lets the message area shrink below wide content", () => {
+    renderWindow(true);
+    expect(screen.getByTestId("messages").parentElement!.className).toContain("min-w-0");
+  });
+});
+
 describe("floating chat message lifetime", () => {
   it("keeps message observers absent when the window starts closed", () => {
     const { observers } = renderWindow(false);
