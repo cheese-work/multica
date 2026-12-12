@@ -70,7 +70,7 @@ func requireNoRecentReask(ctx context.Context, queries *db.Queries, issue db.Iss
 			continue
 		}
 		const layout = "2006-01-02 15:04 ICT"
-		return decisionIntentRefusal{http.StatusConflict, fmt.Sprintf("this decision was already asked at %s and is unanswered; re-ask allowed after %s", row.CreatedAt.Time.In(ictZone).Format(layout), row.CreatedAt.Time.Add(decisionReaskWindow).In(ictZone).Format(layout))}
+		return duplicateAskRefusal{decisionIntentRefusal{http.StatusConflict, fmt.Sprintf("this decision was already asked at %s and is unanswered; re-ask allowed after %s", row.CreatedAt.Time.In(ictZone).Format(layout), row.CreatedAt.Time.Add(decisionReaskWindow).In(ictZone).Format(layout))}}
 	}
 	return nil
 }

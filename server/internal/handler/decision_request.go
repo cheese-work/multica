@@ -157,10 +157,28 @@ type decisionRequestResult struct {
 // reaches that code, so it validates and clears here. Clearing is idempotent.
 func (handler *Handler) createDecisionRequest(request *http.Request, issue db.Issue, input decisionRequestInput) (decisionRequestResult, error) {
 	result, err := handler.createDecisionRequestOnce(request, issue, input)
+	taskID, _ := util.ParseUUID(request.Header.Get("X-Task-ID")) // createDecisionRequestOnce already required it
+	// CHE-12522: a recovery request refused as a repeat of an ask the person
+	// already has settles the event it recovers. The refusal still goes back to
+	// the caller; only the event closes, so no further repair run is admitted.
+	var duplicate duplicateAskRefusal
+	if errors.As(err, &duplicate) && input.Recovers.Valid {
+		person := input.HumanUserID
+		if !person.Valid && !input.SessionID.Valid {
+			person, _ = defaultAskRecipient(request.Context(), handler.Queries, issue) // the person the request asked
+		}
+		serveErr := errors.New("no person to settle the event for")
+		if person.Valid {
+			serveErr = serveAskGuardEventByOpenCard(request.Context(), handler.Queries, issue, input.Recovers, person, taskID)
+		}
+		if serveErr != nil {
+			slog.Warn("ask recovery event not settled after a duplicate refusal", "event_id", uuidToString(input.Recovers), "error", serveErr)
+		}
+		return result, err
+	}
 	if err != nil || !result.Replayed {
 		return result, err
 	}
-	taskID, _ := util.ParseUUID(request.Header.Get("X-Task-ID")) // createDecisionRequestOnce already required it
 	if result.ServedByOpenCard {
 		return result, serveAskGuardEventByOpenCard(request.Context(), handler.Queries, issue, input.Recovers, result.Request.HumanUserID, taskID)
 	}
