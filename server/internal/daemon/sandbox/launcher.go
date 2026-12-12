@@ -120,13 +120,19 @@ func (l *Launcher) wrap(cmd *exec.Cmd, spec Spec) (*Run, error) {
 	if err != nil {
 		return nil, err
 	}
+	args, files, err := attachSeccomp(args, pins)
+	if err != nil {
+		closeFiles(pins)
+		_ = sc.close()
+		return nil, err
+	}
 	cmd.Path, cmd.Args = path, append([]string{path}, args...)
-	cmd.Env, cmd.Dir, cmd.ExtraFiles = spec.environ(), "", pins
+	cmd.Env, cmd.Dir, cmd.ExtraFiles = spec.environ(), "", files
 	sc.attach(cmd)
 	if orig := cmd.Cancel; orig != nil {
 		cmd.Cancel = func() error { _ = sc.kill(); return orig() }
 	}
-	return &Run{Cmd: cmd, scope: sc, pins: pins, log: l.logger(), began: time.Now()}, nil
+	return &Run{Cmd: cmd, scope: sc, pins: files, log: l.logger(), began: time.Now()}, nil
 }
 
 func (l *Launcher) audit(ctx context.Context, spec Spec) {
@@ -144,11 +150,17 @@ func (l *Launcher) build(ctx context.Context, spec Spec) (*Run, error) {
 	if err != nil {
 		return nil, err
 	}
+	args, files, err := attachSeccomp(args, pins)
+	if err != nil {
+		closeFiles(pins)
+		_ = sc.close()
+		return nil, err
+	}
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env = spec.environ()
-	cmd.ExtraFiles = pins
+	cmd.ExtraFiles = files
 	sc.attach(cmd)
-	return &Run{Cmd: cmd, scope: sc, pins: pins, log: l.logger(), began: began}, nil
+	return &Run{Cmd: cmd, scope: sc, pins: files, log: l.logger(), began: began}, nil
 }
 
 // prepare resolves bwrap, pins the mount sources and creates the run cgroup.
