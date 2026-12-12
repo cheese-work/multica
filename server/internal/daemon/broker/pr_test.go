@@ -62,20 +62,27 @@ func TestPRRefusals(t *testing.T) {
 		body string
 		code int
 	}{
-		"base not allowed":   {`{"op":"create","title":"T","base":"release"}`, 403},
-		"head supplied":      {`{"op":"create","title":"T","base":"main","head":"main"}`, 400},
-		"merge":              {`{"op":"merge","number":1}`, 400},
-		"close no number":    {`{"op":"close"}`, 400},
-		"close with title":   {`{"op":"close","number":1,"title":"x"}`, 400},
-		"close with body":    {`{"op":"close","number":1,"body":"x"}`, 400},
-		"close with base":    {`{"op":"close","number":1,"base":"main"}`, 400},
-		"approve":            {`{"op":"approve","number":1}`, 400},
-		"edit nothing":       {`{"op":"edit","number":1}`, 400},
-		"edit base":          {`{"op":"edit","number":1,"base":"release"}`, 400},
-		"create no title":    {`{"op":"create","base":"main"}`, 400},
-		"not json":           {`junk`, 400},
-		"comment no number":  {`{"op":"comment","body":"x"}`, 400},
-		"comment empty body": {`{"op":"comment","number":1}`, 400},
+		"base not allowed":     {`{"op":"create","title":"T","base":"release"}`, 403},
+		"head foreign":         {`{"op":"create","title":"T","base":"main","head":"main"}`, 403},
+		"head other branch":    {`{"op":"create","title":"T","base":"main","head":"refs/heads/agent/y/other-task"}`, 403},
+		"head on edit":         {`{"op":"edit","number":1,"title":"x","head":"main"}`, 400},
+		"repo foreign create":  {`{"op":"create","title":"T","base":"main","repo":"other/repo"}`, 403},
+		"repo foreign edit":    {`{"op":"edit","number":1,"title":"x","repo":"other/repo"}`, 403},
+		"repo foreign ready":   {`{"op":"ready","number":1,"repo":"other/repo"}`, 403},
+		"repo foreign comment": {`{"op":"comment","number":1,"body":"x","repo":"other/repo"}`, 403},
+		"repo foreign close":   {`{"op":"close","number":1,"repo":"other/repo"}`, 403},
+		"merge":                {`{"op":"merge","number":1}`, 400},
+		"close no number":      {`{"op":"close"}`, 400},
+		"close with title":     {`{"op":"close","number":1,"title":"x"}`, 400},
+		"close with body":      {`{"op":"close","number":1,"body":"x"}`, 400},
+		"close with base":      {`{"op":"close","number":1,"base":"main"}`, 400},
+		"approve":              {`{"op":"approve","number":1}`, 400},
+		"edit nothing":         {`{"op":"edit","number":1}`, 400},
+		"edit base":            {`{"op":"edit","number":1,"base":"release"}`, 400},
+		"create no title":      {`{"op":"create","base":"main"}`, 400},
+		"not json":             {`junk`, 400},
+		"comment no number":    {`{"op":"comment","body":"x"}`, 400},
+		"comment empty body":   {`{"op":"comment","number":1}`, 400},
 	}
 	f.addPR(r.branch, 42)
 	for name, c := range cases {
@@ -319,5 +326,51 @@ func TestPRCloseRefusals(t *testing.T) {
 	}
 	if w := f.writeCalls(); len(w) != 0 {
 		t.Fatalf("GitHub was written: %v", w)
+	}
+}
+
+// gh --repo/-R and --head/-H that name the pinned repository and task branch
+// (any case for the repository, with or without refs/heads/) go through; the
+// refused cases above never mint a token.
+func TestPRAcceptsPinnedRepoAndHead(t *testing.T) {
+	t.Parallel()
+	r, f, _ := tokenRig(t, nil)
+	slug := strings.ToUpper(r.pin.Slug)
+	code, body := r.pr(t, fmt.Sprintf(`{"op":"create","title":"T","base":"main","draft":true,"repo":%q,"head":%q}`, slug, "refs/heads/"+r.branch))
+	if code != 200 {
+		t.Fatalf("create: status %d: %s", code, body)
+	}
+	if p := f.prs[1]; p == nil || p.HeadRef != r.branch {
+		t.Fatalf("created %+v, want head %s", p, r.branch)
+	}
+	for _, op := range []string{
+		fmt.Sprintf(`{"op":"edit","number":1,"title":"n","repo":%q}`, slug),
+		fmt.Sprintf(`{"op":"ready","number":1,"repo":%q}`, slug),
+		fmt.Sprintf(`{"op":"comment","number":1,"body":"hi","repo":%q}`, slug),
+		fmt.Sprintf(`{"op":"close","number":1,"repo":%q}`, slug),
+	} {
+		if code, out := r.pr(t, op); code != 200 {
+			t.Fatalf("%s: status %d: %s", op, code, out)
+		}
+	}
+	if code, body := r.pr(t, fmt.Sprintf(`{"op":"create","title":"T2","base":"main","head":%q}`, r.branch)); code != 200 {
+		t.Fatalf("bare head: status %d: %s", code, body)
+	}
+}
+
+func TestPRRepoHeadRefusalNamesPinned(t *testing.T) {
+	t.Parallel()
+	r, f, _ := tokenRig(t, nil)
+	slug := r.pin.Slug
+	code, body := r.pr(t, `{"op":"edit","number":1,"title":"x","repo":"other/repo"}`)
+	if code != 403 || !strings.Contains(body, slug) {
+		t.Fatalf("repo mismatch: %d %q, want 403 naming %s", code, body, slug)
+	}
+	code, body = r.pr(t, `{"op":"create","title":"T","base":"main","head":"somewhere-else"}`)
+	if code != 403 || !strings.Contains(body, r.branch) {
+		t.Fatalf("head mismatch: %d %q, want 403 naming %s", code, body, r.branch)
+	}
+	if len(f.minted) != 0 || len(f.writeCalls()) != 0 {
+		t.Fatalf("upstream touched: minted %v writes %v", f.minted, f.writeCalls())
 	}
 }
