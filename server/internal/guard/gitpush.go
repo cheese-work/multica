@@ -217,7 +217,9 @@ func (e *Engine) gitPushProsePreflight(ctx context.Context, args []string) (deci
 		}
 	}
 
-	allCandidates := append(candidates, exclusions...)
+	allCandidates := make([]proseguard.Candidate, 0, len(candidates)+len(exclusions))
+	allCandidates = append(allCandidates, candidates...)
+	allCandidates = append(allCandidates, exclusions...)
 	if len(allCandidates) == 0 {
 		return pass(args), false
 	}
