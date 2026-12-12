@@ -2,7 +2,11 @@
 
 import { cleanup, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentTask, WorkingAgentSummary } from "@multica/core/types";
+import type {
+  AgentTask,
+  WorkingAgentBreakdownEntry,
+  WorkingAgentSummary,
+} from "@multica/core/types";
 import { renderWithI18n } from "../../test/i18n";
 
 const mockState = vi.hoisted(() => ({
@@ -258,5 +262,104 @@ describe("chipAppearance", () => {
     const appearance = chipAppearance(true, "none");
     expect(appearance.variant).toBe("brand");
     expect(appearance.className).not.toContain("text-muted-foreground");
+  });
+});
+
+describe("WorkingAgentsHoverContent breakdown", () => {
+  const entry = (over: Partial<WorkingAgentBreakdownEntry> = {}): WorkingAgentBreakdownEntry => ({
+    host_name: "host-a",
+    runtime_name: "rt-a",
+    model: "model-x",
+    preset_name: "default",
+    count: 1,
+    ...over,
+  });
+
+  it("renders one sub-line without a ×N when the agent has a single tuple", () => {
+    renderWithI18n(
+      <WorkingAgentsHoverContent
+        agents={[{ id: "agent-1", running_task_count: 2, breakdown: [entry({ count: 2 })] }]}
+      />,
+    );
+
+    const line = screen.getByText("host-a · model-x · default");
+    expect(line.getAttribute("title")).toBe(
+      "Host: host-a · Runtime: rt-a · Model: model-x · Preset: default",
+    );
+    expect(screen.getAllByText("2 runs").length).toBeGreaterThan(0);
+    expect(screen.queryByText(/×/)).toBeNull();
+  });
+
+  it("renders a line with ×count per tuple when runs are split", () => {
+    renderWithI18n(
+      <WorkingAgentsHoverContent
+        agents={[
+          {
+            id: "agent-1",
+            running_task_count: 3,
+            breakdown: [
+              entry({ count: 2 }),
+              entry({ host_name: "host-b", model: "model-y", preset_name: "quick", count: 1 }),
+            ],
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("host-a · model-x · default")).toBeTruthy();
+    expect(screen.getByText("host-b · model-y · quick")).toBeTruthy();
+    expect(screen.getByText("×2")).toBeTruthy();
+    expect(screen.getByText("×1")).toBeTruthy();
+  });
+
+  it("falls back to the runtime name when the host is unknown", () => {
+    renderWithI18n(
+      <WorkingAgentsHoverContent
+        agents={[
+          {
+            id: "agent-1",
+            running_task_count: 1,
+            breakdown: [entry({ host_name: "  ", runtime_name: " rt-a ", model: "  " })],
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("rt-a · — · default")).toBeTruthy();
+  });
+
+  it("shows a dash for fields the server could not resolve", () => {
+    renderWithI18n(
+      <WorkingAgentsHoverContent
+        agents={[
+          {
+            id: "agent-1",
+            running_task_count: 1,
+            breakdown: [entry({ host_name: "", runtime_name: " ", model: "  " })],
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("— · — · default")).toBeTruthy();
+  });
+
+  it("renders only the primary row when the server sent no breakdown", () => {
+    renderWithI18n(
+      <WorkingAgentsHoverContent agents={[makeAgent("agent-1", 2)]} />,
+    );
+
+    expect(screen.getByText("Agent agent-1")).toBeTruthy();
+    expect(screen.queryByTestId("working-agent-breakdown")).toBeNull();
+  });
+
+  it("renders only the primary row for an empty breakdown", () => {
+    renderWithI18n(
+      <WorkingAgentsHoverContent
+        agents={[{ id: "agent-1", running_task_count: 1, breakdown: [] }]}
+      />,
+    );
+
+    expect(screen.queryByTestId("working-agent-breakdown")).toBeNull();
   });
 });

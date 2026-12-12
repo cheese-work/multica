@@ -2613,9 +2613,21 @@ export const EMPTY_ISSUE_TABLE_ROWS_RESPONSE: IssueTableRowsResponse = {
   next_cursor: null,
 };
 
+const WorkingAgentBreakdownEntrySchema = z.object({
+  host_name: z.string().catch(""),
+  runtime_name: z.string().catch(""),
+  model: z.string().catch(""),
+  preset_name: z.string().catch(""),
+  count: z.number(),
+}).loose();
+
 const IssueTableFacetValueSchema = z.lazy(() => z.object({
   key: z.string(),
   count: z.number(),
+  // Only the working_agents facet carries it. A malformed breakdown must not
+  // drop the agent row (that would read as "nobody working"); it just hides
+  // the sub-lines.
+  breakdown: z.array(WorkingAgentBreakdownEntrySchema).optional().catch(undefined),
 }).loose());
 
 const IssueTableFacetSchema = z.lazy(() => z.object({

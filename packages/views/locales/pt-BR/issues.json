@@ -1082,6 +1082,7 @@
     "chip_agents_working_other": "{{count}} agentes trabalhando",
     "issues_count_one": "{{count}} tarefa",
     "issues_count_other": "{{count}} tarefas",
+    "breakdown_title": "Host: {{host}} · Runtime: {{runtime}} · Modelo: {{model}} · Predefinição: {{preset}}",
     "chip_agents_working_unknown": "Agentes trabalhando: —"
   },
   "filtered_empty": {

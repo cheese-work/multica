@@ -817,6 +817,7 @@ export function useIssueSurfaceController({
     return facet.values.map((value) => ({
       id: value.key,
       running_task_count: value.count,
+      ...(value.breakdown ? { breakdown: value.breakdown } : {}),
     }));
   }, [workingAgentsFacetQuery.data]);
   useEffect(() => {
