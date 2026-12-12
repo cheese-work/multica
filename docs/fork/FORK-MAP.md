@@ -24,6 +24,7 @@
 | `workflows` / `issue-statuses` | `workflows-tab.tsx` / `issue-statuses-tab.tsx` | upstream+fork | Workflow graph, guarded edges, entry gates, lint (`W15`–`W19`, `W25`–`W27`, `W31`–`W32`) |
 | `wakeups` | `wakeups-tab.tsx` | fork-only | Scoped wakeup rules & workspace wakeup pause (`W11`, `W23`–`W24`; removed upstream in `MUL-9009`) |
 | `provider-breakers` | `provider-breakers-tab.tsx` | fork-only | Provider circuit breakers & admin reset (`D23`) |
+| `recovery-claims` | `recovery-claims-tab.tsx` | fork-only | Open recovery claims holding `wait_cap` slots; owner/admin reconcile of stale claims |
 | `guard` | `guard-tab.tsx` | fork-only | Tool-guard plugin rules, 7d stats, policy editor, review rules (`W35`) |
 | `labels` | `labels-tab.tsx` | upstream | Workspace labels |
 | `properties` | `properties-tab.tsx` | upstream | Custom issue properties |
