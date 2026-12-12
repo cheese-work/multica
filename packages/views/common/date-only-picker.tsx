@@ -15,6 +15,7 @@ import {
   PopoverContent,
 } from "@multica/ui/components/ui/popover";
 import { DeferredTooltip } from "@multica/ui/components/common/deferred-tooltip";
+import { TruncatedTooltip } from "@multica/ui/components/common/truncated-tooltip";
 import { DeferredPopup } from "./deferred-popup";
 import { useLocale } from "../i18n";
 
@@ -67,6 +68,7 @@ interface DateOnlyPickerProps {
  * `DeferredPopup` for why.
  */
 export function DateOnlyPicker(props: DateOnlyPickerProps) {
+  const truncationTooltip = useDateTruncationText(props);
   // A one-shot defaultOpen must not replace the mounted calendar with a cold trigger.
   const [initialDefaultOpen] = useState(props.defaultOpen ?? false);
   const canDefer =
@@ -82,12 +84,26 @@ export function DateOnlyPicker(props: DateOnlyPickerProps) {
       triggerRender={props.triggerRender}
       triggerClassName={DATE_TRIGGER_CLASS}
       tooltip={props.tooltip}
+      truncationTooltip={truncationTooltip}
     >
       {(open, onOpenChange) => (
         <DateOnlyPickerImpl {...props} open={open} onOpenChange={onOpenChange} />
       )}
     </DeferredPopup>
   );
+}
+
+/** Full text of the default trigger (date or placeholder), for the truncation tooltip. */
+function useDateTruncationText({
+  value,
+  placeholder,
+  trigger,
+}: Pick<DateOnlyPickerProps, "value" | "placeholder" | "trigger">): string | undefined {
+  const locale = useLocale();
+  if (trigger != null) return undefined;
+  return dateOnlyToLocalDate(value)
+    ? formatDateOnly(value, { month: "short", day: "numeric" }, locale)
+    : placeholder;
 }
 
 /** Default trigger content, kept identical to what the Impl renders. */
@@ -133,6 +149,7 @@ function DateOnlyPickerImpl({
   const open = controlledOpen ?? internalOpen;
   const setOpen = controlledOnOpenChange ?? setInternalOpen;
   const date = dateOnlyToLocalDate(value);
+  const truncationTooltip = useDateTruncationText({ value, placeholder, trigger: customTrigger });
 
   const popoverTrigger = (
     <PopoverTrigger
@@ -153,7 +170,7 @@ function DateOnlyPickerImpl({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       {tooltip == null ? (
-        popoverTrigger
+        <TruncatedTooltip content={truncationTooltip}>{popoverTrigger}</TruncatedTooltip>
       ) : (
         <DeferredTooltip trigger={popoverTrigger} content={tooltip} />
       )}
