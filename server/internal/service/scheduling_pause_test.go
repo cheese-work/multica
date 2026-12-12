@@ -86,7 +86,7 @@ func (f pauseFixture) claim(t *testing.T, a pauseAgent) (claimed bool, candidate
 	candidates = f.candidates(t, a)
 	_, err := db.New(f.pool).ClaimAgentTask(context.Background(), db.ClaimAgentTaskParams{
 		AgentID: a.id, RuntimeID: a.runtimeID,
-		PrepareLeaseSecs: 60, RuntimeStaleSecs: RuntimeClaimFreshnessSeconds,
+		PrepareLeaseSecs: 60,
 	})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("claim: %v", err)

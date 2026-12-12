@@ -1,6 +1,9 @@
 -- name: CreatePersonalAccessToken :one
-INSERT INTO personal_access_token (user_id, name, token_hash, token_prefix, expires_at, scopes)
-VALUES ($1, $2, $3, $4, $5, COALESCE(sqlc.narg('scopes')::text[], '{}'))
+-- scopes is NOT NULL DEFAULT '{}' (fork 813): a nil narg (legacy/full PAT)
+-- stores '{}' instead of NULL. workspace_id optionally binds the PAT to one
+-- workspace (upstream MUL-10911).
+INSERT INTO personal_access_token (user_id, name, token_hash, token_prefix, expires_at, scopes, workspace_id)
+VALUES ($1, $2, $3, $4, $5, COALESCE(sqlc.narg('scopes')::text[], '{}'), sqlc.narg('workspace_id')::uuid)
 RETURNING *;
 
 -- name: GetPersonalAccessTokenByHash :one

@@ -151,9 +151,7 @@ func TestHeldRetryClaimWaitsForGatewayCooldownAfterRelease(t *testing.T) {
 	}
 	promote := func() {
 		t.Helper()
-		if _, err := o.q.PromoteDueDeferredTasksForRuntime(ctx, db.PromoteDueDeferredTasksForRuntimeParams{
-			RuntimeID: parseTestUUID(t, runtimeID), RuntimeStaleSecs: 3600,
-		}); err != nil {
+		if _, err := o.q.PromoteDueDeferredTasksForRuntime(ctx, parseTestUUID(t, runtimeID)); err != nil {
 			t.Fatal(err)
 		}
 	}

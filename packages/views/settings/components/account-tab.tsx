@@ -11,6 +11,7 @@ import { useAccountProfileDraftStore } from "@multica/core/settings/draft-stores
 import { AvatarUploadControl } from "../../common/avatar-upload-control";
 import { useT } from "../../i18n";
 import { DeleteAccountDialog } from "./delete-account-dialog";
+import { GitIdentitySection } from "./git-identity-section";
 import {
   SettingsCard,
   SettingsRow,
@@ -191,6 +192,8 @@ export function AccountTab() {
           </SettingsRow>
         </SettingsCard>
       </SettingsSection>
+
+      <GitIdentitySection />
 
       <SettingsSection title={t(($) => $.workspace.danger_zone)}>
         <SettingsCard>

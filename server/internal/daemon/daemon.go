@@ -499,14 +499,16 @@ var (
 // surfaced each project repo so two projects using the same URL don't leak refs
 // into each other.
 type workspaceState struct {
-	workspaceID     string
-	runtimeIDs      []string
-	reposVersion    string // stored for future use: skip refresh when version unchanged
-	allowedRepoURLs map[string]struct{}
-	taskRepoURLs    map[string]struct{}
-	taskRepoRefs    map[string]map[string]string // taskID -> repo URL -> checkout ref
-	settings        json.RawMessage              // workspace settings (JSONB)
-	repoRefreshMu   contextLock
+	workspaceID              string
+	runtimeIDs               []string
+	reposVersion             string // stored for future use: skip refresh when version unchanged
+	allowedRepoURLs          map[string]struct{}
+	workspaceRepoSparsePaths map[string][]string // repo URL -> workspace default sparse paths
+	taskRepoURLs             map[string]struct{}
+	taskRepoRefs             map[string]map[string]string   // taskID -> repo URL -> checkout ref
+	taskRepoSparsePaths      map[string]map[string][]string // taskID -> repo URL -> sparse paths
+	settings                 json.RawMessage                // workspace settings (JSONB)
+	repoRefreshMu            contextLock
 	// coAuthorPublishMu serializes publication of the Co-authored-by verdict
 	// for this workspace. Unlike the fields above it is NOT guarded by
 	// Daemon.mu: it exists precisely so the verdict can be read and written as
@@ -665,6 +667,14 @@ type Daemon struct {
 
 	// Unowned directories remain untouched; warn once per path per daemon.
 	gcUnownedWarnings sync.Map
+
+	// trash stages deleted task/artifact directories via O(1) same-volume
+	// rename into .gc-trash/ and removes them serially in the background.
+	trash *trashManager
+
+	// storageCache caches local /disk-usage snapshots briefly so repeated UI
+	// queries do not rescan WorkspacesRoot back-to-back.
+	storageCache storageReportCache
 
 	// agentsAvailable holds the current built-in agent CLI availability set —
 	// the same shape as cfg.Agents, which it supersedes as the read path.
@@ -865,7 +875,12 @@ type Daemon struct {
 	runningTasks      atomic.Int64
 	inflight          inflightClaims
 	resourceWaitTasks atomic.Int64
-	ready             atomic.Bool // false until preflight completes; gates /health status (starting -> running)
+	// taskSummariesMu guards activeTaskSummaries and recentTaskSummaries so
+	// /health can snapshot sanitized task metadata without contending with d.mu.
+	taskSummariesMu     sync.RWMutex
+	activeTaskSummaries map[string]HealthTaskSummary
+	recentTaskSummaries []HealthTaskSummary
+	ready               atomic.Bool // false until preflight completes; gates /health status (starting -> running)
 	// reloadPendingReason explains why a confirmed multica version change hasn't
 	// restarted the daemon yet (a task was running at the barrier check). Set
 	// and cleared by trySelfReload, read by /health. Diagnostic only.
@@ -915,10 +930,12 @@ type Daemon struct {
 	maintAcquiring   bool
 	shutdownAccepted bool
 
-	activeEnvRootsMu   sync.Mutex
-	activeEnvRootsCond *sync.Cond      // signalled when an in-flight env-root GC mutation finishes
-	activeEnvRoots     map[string]int  // env root guard key -> reference count (handles reuse paths marked twice)
-	deletingEnvRoots   map[string]bool // env roots reserved by GC; new tasks wait until the mutation finishes
+	activeEnvRootsMu    sync.Mutex
+	activeEnvRootsCond  *sync.Cond      // signalled when an in-flight env-root GC mutation finishes
+	activeEnvRoots      map[string]int  // env root guard key -> reference count (handles reuse paths marked twice)
+	deletingEnvRoots    map[string]bool // env roots reserved by GC; new tasks wait until the mutation finishes
+	pendingEnvRootMarks atomic.Int64    // tasks dispatched via poller that have not yet registered their env root in activeEnvRoots
+	gcMu                sync.Mutex      // serializes background GC cycles and manual `daemon gc` runs
 
 	activeStoresMu   sync.Mutex
 	activeStoresCond *sync.Cond      // signalled when an in-flight store deletion finishes, so a blocked markActive can proceed
@@ -953,6 +970,11 @@ type Daemon struct {
 
 	runner             taskRunner    // executes agent tasks; set to d.runTask by New(), overridable in tests
 	cancelPollInterval time.Duration // how often handleTask polls for server-side cancellation; overridable in tests
+	// hintedCancelPollInterval replaces cancelPollInterval while the server
+	// pushes daemon:task_terminal over a live WebSocket; taskTerminalSignals
+	// routes those hints to the task's watchers. Zero uses the default.
+	hintedCancelPollInterval time.Duration
+	taskTerminalSignals      taskTerminalSignals
 	// taskSlotWait is the brief semaphore wait before the capacity backoff.
 	// New sets the production default; tests shorten it to reach that branch.
 	taskSlotWait time.Duration
@@ -969,6 +991,9 @@ type Daemon struct {
 	nearLimitRetryInterval time.Duration
 	timeoutProbeBudget     time.Duration
 	gitProbe               gitProbeFunc
+	// hintedTaskSupplementPollInterval replaces taskSupplementPollInterval
+	// while a WebSocket is attached. Zero uses the default.
+	hintedTaskSupplementPollInterval time.Duration
 	// envRootBusyWait is how long a task that is entitled to a prior env root
 	// waits for the previous run to let go of it before giving up and preparing
 	// a fresh one. New() sets it; the zero value means "do not wait", which is
@@ -1060,6 +1085,9 @@ func New(cfg Config, logger *slog.Logger) *Daemon {
 	if cfg.Broker != nil && cfg.Broker.TokenSource == "server" {
 		repoCache = repocache.NewWithAuth(cacheRoot, logger, repocache.RemoteAuthRequired, nil)
 	}
+	// D2 (CHE-12509): adopt upstream partial-clone default. Lazy blob fetches
+	// go through the same remote-auth path as the cache's other remote reads.
+	repoCache.SetPartialClone(cfg.RepoCachePartialClone)
 	d := &Daemon{
 		cfg:                         cfg,
 		launcher:                    launcher,
@@ -1091,6 +1119,7 @@ func New(cfg Config, logger *slog.Logger) *Daemon {
 		activeStores:                make(map[string]int),
 		deletingStores:              make(map[string]bool),
 		localPathLocks:              NewLocalPathLocker(),
+		trash:                       newTrashManager(cfg.WorkspacesRoot, logger),
 		runtimeGoneInflight:         make(map[string]struct{}),
 		pendingWorkInflight:         make(map[string]struct{}),
 		pendingWorkLastRun:          make(map[string]time.Time),
@@ -1123,6 +1152,21 @@ func New(cfg Config, logger *slog.Logger) *Daemon {
 	d.runner = taskRunnerFunc(d.runTask)
 	d.runUpdateFn = d.runUpdate
 	return d
+}
+
+// SetClientToken configures the HTTP client token for standalone CLI helpers
+// (such as offline/stopped-daemon `multica daemon gc`). Passing an empty token
+// disables server gc-check requests so local-only cleanup never stalls on
+// unauthenticated network calls.
+func (d *Daemon) SetClientToken(token string) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		d.client = nil
+		return
+	}
+	if d.client != nil {
+		d.client.SetToken(token)
+	}
 }
 
 // setAgentVersion records the detected CLI version for an agent provider so
@@ -1855,6 +1899,7 @@ func (d *Daemon) applyRegisterResponseInPlace(workspaceID string, resp *Register
 	if resp.ReposVersion != "" {
 		ws.reposVersion = resp.ReposVersion
 		ws.allowedRepoURLs = repoAllowlist(resp.Repos)
+		ws.workspaceRepoSparsePaths = repoSparsePathsMap(resp.Repos)
 	}
 	if len(resp.Settings) > 0 {
 		ws.settings = resp.Settings
@@ -1957,6 +2002,7 @@ func (d *Daemon) mergeBuiltinRegisterResponse(workspaceID string, resp *Register
 	if resp.ReposVersion != "" {
 		ws.reposVersion = resp.ReposVersion
 		ws.allowedRepoURLs = repoAllowlist(resp.Repos)
+		ws.workspaceRepoSparsePaths = repoSparsePathsMap(resp.Repos)
 	}
 	if len(resp.Settings) > 0 {
 		ws.settings = resp.Settings
@@ -2563,6 +2609,10 @@ func (d *Daemon) run(ctx context.Context, healthLn net.Listener) error {
 	go d.taskWakeupLoop(controlCtx, taskWakeups)
 	go d.hostSampler.Run(controlCtx, hostSampleWarmup, protocol.HostSampleInterval, d.logger)
 	go d.heartbeatLoop(controlCtx)
+	// The trash sweeper and the GC loop share the control lifetime: a draining
+	// worker stops reclaiming once its control context retires and the next
+	// generation drains any leftovers on start.
+	go d.trash.Start(controlCtx)
 	go d.gcLoop(controlCtx)
 	go d.autoUpdateLoop(controlCtx)
 	go d.tokenRenewalLoop(taskCtx)
@@ -3748,11 +3798,12 @@ func profileSetSignature(profiles []RuntimeProfile) string {
 
 func newWorkspaceState(workspaceID string, runtimeIDs []string, reposVersion string, repos []RepoData, settings json.RawMessage) *workspaceState {
 	return &workspaceState{
-		workspaceID:     workspaceID,
-		runtimeIDs:      runtimeIDs,
-		reposVersion:    reposVersion,
-		allowedRepoURLs: repoAllowlist(repos),
-		settings:        settings,
+		workspaceID:              workspaceID,
+		runtimeIDs:               runtimeIDs,
+		reposVersion:             reposVersion,
+		allowedRepoURLs:          repoAllowlist(repos),
+		workspaceRepoSparsePaths: repoSparsePathsMap(repos),
+		settings:                 settings,
 	}
 }
 
@@ -3765,6 +3816,25 @@ func repoAllowlist(repos []RepoData) map[string]struct{} {
 		allowed[repo.URL] = struct{}{}
 	}
 	return allowed
+}
+
+func repoSparsePathsMap(repos []RepoData) map[string][]string {
+	var sparse map[string][]string
+	for _, repo := range repos {
+		url := strings.TrimSpace(repo.URL)
+		if url == "" || len(repo.SparsePaths) == 0 {
+			continue
+		}
+		norm, err := repocache.NormalizeSparsePaths(repo.SparsePaths)
+		if err != nil || len(norm) == 0 {
+			continue
+		}
+		if sparse == nil {
+			sparse = make(map[string][]string)
+		}
+		sparse[url] = norm
+	}
+	return sparse
 }
 
 // defaultGitPorts are the ports implied when a URL form omits one. A port
@@ -3944,6 +4014,128 @@ func (d *Daemon) workspaceCoAuthoredByEnabled(workspaceID string) bool {
 	return *s.CoAuthoredByEnabled
 }
 
+// botGitIdentityRefusedByBroker reports whether this daemon must refuse
+// upstream Managed Bot Git identity ("bot" mode, MUL-10855). Bot mode hands
+// the agent a raw GitHub App contents:write token (GH_TOKEN and the
+// /repo/git-credential helper), which would bypass the per-run push broker's
+// confinement (S05-S07). Whenever a push broker is configured the daemon keeps
+// host identity plus the broker and refuses bot mode (CHE-12509 D3).
+func (d *Daemon) botGitIdentityRefusedByBroker() bool {
+	return d != nil && d.cfg.Broker != nil
+}
+
+// refuseBotGitIdentityMode maps a requested agent Git identity mode to the
+// mode this daemon will honor: "bot" becomes "host" while a push broker is
+// configured; every other value passes through unchanged.
+func (d *Daemon) refuseBotGitIdentityMode(mode string) string {
+	if mode == "bot" && d.botGitIdentityRefusedByBroker() {
+		return "host"
+	}
+	return mode
+}
+
+// workspaceAgentGitIdentityMode returns "bot" when the workspace opted into
+// Managed Bot Git identity (with GitHub enabled) and "host" otherwise. A
+// configured push broker refuses bot mode (botGitIdentityRefusedByBroker).
+func (d *Daemon) workspaceAgentGitIdentityMode(workspaceID string) string {
+	if d.botGitIdentityRefusedByBroker() {
+		return "host"
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	ws, ok := d.workspaces[workspaceID]
+	if !ok || len(ws.settings) == 0 {
+		return "host"
+	}
+	var s struct {
+		GitHubEnabled        *bool  `json:"github_enabled"`
+		AgentGitIdentityMode string `json:"agent_git_identity_mode"`
+	}
+	if err := json.Unmarshal(ws.settings, &s); err != nil {
+		return "host"
+	}
+	if s.GitHubEnabled != nil && !*s.GitHubEnabled {
+		return "host"
+	}
+	if s.AgentGitIdentityMode == "bot" {
+		return "bot"
+	}
+	return "host"
+}
+
+// resolveTaskManagedGitHubToken mints a short-lived Bot GH_TOKEN for the agent
+// process when the workspace uses Managed Bot Git identity. Supports both
+// single-repository tasks and multi-repository workspaces sharing one GitHub
+// App installation. Returns (token, botMode).
+func (d *Daemon) resolveTaskManagedGitHubToken(ctx context.Context, task Task) (string, bool) {
+	if d.botGitIdentityRefusedByBroker() {
+		// The push broker owns GitHub credentials for this run; never mint a
+		// raw Bot token into the agent environment.
+		return "", false
+	}
+	mode := d.workspaceAgentGitIdentityMode(task.WorkspaceID)
+	if mode != "bot" && task.AgentGitIdentityMode == "bot" {
+		d.mu.Lock()
+		ws := d.workspaces[task.WorkspaceID]
+		hasSettings := ws != nil && len(ws.settings) > 0
+		d.mu.Unlock()
+		if !hasSettings {
+			mode = "bot"
+		}
+	}
+	if mode != "bot" {
+		return "", false
+	}
+	if d.client == nil {
+		return "", true
+	}
+	seen := make(map[string]struct{})
+	var candidates []string
+	collect := func(urls []string) {
+		for _, raw := range urls {
+			u := strings.TrimSpace(raw)
+			if u == "" {
+				continue
+			}
+			lower := strings.ToLower(u)
+			if !strings.Contains(lower, "github.com") {
+				continue
+			}
+			if _, ok := seen[lower]; ok {
+				continue
+			}
+			seen[lower] = struct{}{}
+			candidates = append(candidates, u)
+		}
+	}
+	var taskURLs []string
+	for _, r := range task.Repos {
+		taskURLs = append(taskURLs, r.URL)
+	}
+	collect(taskURLs)
+	if len(candidates) == 0 {
+		d.mu.Lock()
+		if ws := d.workspaces[task.WorkspaceID]; ws != nil {
+			var wsURLs []string
+			for u := range ws.allowedRepoURLs {
+				wsURLs = append(wsURLs, u)
+			}
+			collect(wsURLs)
+		}
+		d.mu.Unlock()
+	}
+	if len(candidates) == 0 {
+		return "", true
+	}
+	tokCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	resp, err := d.client.IssueGitHubReposToken(tokCtx, task.WorkspaceID, candidates)
+	if err != nil || resp == nil || !resp.Managed {
+		return "", true
+	}
+	return resp.Token, true
+}
+
 // registerTaskRepos merges task-scoped repos (e.g. project github_repo
 // resources lifted into resp.Repos by the claim handler) into the workspace's
 // allowlist and kicks off a cache sync for any URLs that aren't yet cached.
@@ -3974,6 +4166,9 @@ func (d *Daemon) registerTaskRepos(workspaceID, taskID string, repos []RepoData)
 	if taskID != "" && ws.taskRepoRefs == nil {
 		ws.taskRepoRefs = make(map[string]map[string]string)
 	}
+	if taskID != "" && ws.taskRepoSparsePaths == nil {
+		ws.taskRepoSparsePaths = make(map[string]map[string][]string)
+	}
 	candidates := make([]repoCandidate, 0, len(repos))
 	for _, repo := range repos {
 		url := strings.TrimSpace(repo.URL)
@@ -3991,6 +4186,16 @@ func (d *Daemon) registerTaskRepos(workspaceID, taskID string, repos []RepoData)
 			}
 			if _, exists := ws.taskRepoRefs[taskID][url]; !exists {
 				ws.taskRepoRefs[taskID][url] = strings.TrimSpace(repo.Ref)
+			}
+			if len(repo.SparsePaths) > 0 {
+				if norm, err := repocache.NormalizeSparsePaths(repo.SparsePaths); err == nil && len(norm) > 0 {
+					if ws.taskRepoSparsePaths[taskID] == nil {
+						ws.taskRepoSparsePaths[taskID] = make(map[string][]string, len(repos))
+					}
+					if _, exists := ws.taskRepoSparsePaths[taskID][url]; !exists {
+						ws.taskRepoSparsePaths[taskID][url] = norm
+					}
+				}
 			}
 		}
 		candidates = append(candidates, repoCandidate{
@@ -4042,6 +4247,42 @@ func (d *Daemon) taskRepoDefaultRef(workspaceID, taskID, repoURL string) string 
 	return strings.TrimSpace(refs[repoURLForIdentity(refs, repoIdentity(repoURL))])
 }
 
+func (d *Daemon) taskRepoDefaultSparsePaths(workspaceID, taskID, repoURL string) []string {
+	repoURL = strings.TrimSpace(repoURL)
+	if repoURL == "" {
+		return nil
+	}
+	taskID = strings.TrimSpace(taskID)
+	identity := repoIdentity(repoURL)
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	ws, ok := d.workspaces[workspaceID]
+	if !ok {
+		return nil
+	}
+	lookup := func(m map[string][]string) []string {
+		if len(m) == 0 {
+			return nil
+		}
+		if paths, ok := m[repoURL]; ok && len(paths) > 0 {
+			return append([]string(nil), paths...)
+		}
+		if key := repoURLForIdentity(m, identity); key != "" && len(m[key]) > 0 {
+			return append([]string(nil), m[key]...)
+		}
+		return nil
+	}
+	// Task-scoped defaults (e.g. project github_repo resource) take precedence
+	// over workspace-level repo defaults.
+	if taskID != "" && ws.taskRepoSparsePaths != nil {
+		if paths := lookup(ws.taskRepoSparsePaths[taskID]); len(paths) > 0 {
+			return paths
+		}
+	}
+	return lookup(ws.workspaceRepoSparsePaths)
+}
+
 func (d *Daemon) clearTaskRepoRefs(workspaceID, taskID string) {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
@@ -4049,8 +4290,13 @@ func (d *Daemon) clearTaskRepoRefs(workspaceID, taskID string) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if ws, ok := d.workspaces[workspaceID]; ok && ws.taskRepoRefs != nil {
-		delete(ws.taskRepoRefs, taskID)
+	if ws, ok := d.workspaces[workspaceID]; ok {
+		if ws.taskRepoRefs != nil {
+			delete(ws.taskRepoRefs, taskID)
+		}
+		if ws.taskRepoSparsePaths != nil {
+			delete(ws.taskRepoSparsePaths, taskID)
+		}
 	}
 }
 
@@ -4107,6 +4353,7 @@ func (d *Daemon) refreshWorkspaceRepos(ctx context.Context, workspaceID string) 
 	if ws, ok := d.workspaces[workspaceID]; ok {
 		ws.reposVersion = resp.ReposVersion
 		ws.allowedRepoURLs = repoAllowlist(resp.Repos)
+		ws.workspaceRepoSparsePaths = repoSparsePathsMap(resp.Repos)
 		// Keep the cached settings in sync with the server. The daemon's
 		// feature gates (e.g. workspaceCoAuthoredByEnabled) read directly from
 		// this field, so toggling a Setting in the web UI must update it here
@@ -6734,6 +6981,14 @@ func (d *Daemon) runBatchPoller(pollerCtx, parentCtx context.Context, sem chan i
 			if isNonDMTask {
 				d.nonDMTasks.Add(1)
 			}
+			// Mark this task as pending its env-root registration BEFORE
+			// cancelling in-flight repo maintenance so GC cannot start a new
+			// `git gc` in the window between CancelMaintenance and handleTask's
+			// markActiveEnvRoot.
+			d.pendingEnvRootMarks.Add(1)
+			releasePendingEnvMark := sync.OnceFunc(func() {
+				d.pendingEnvRootMarks.Add(-1)
+			})
 			if cache, ok := d.repoCache.(interface{ CancelMaintenance() }); ok {
 				// A task can reuse an existing worktree and never enter the
 				// checkout path that normally preempts repository maintenance.
@@ -6742,6 +6997,7 @@ func (d *Daemon) runBatchPoller(pollerCtx, parentCtx context.Context, sem chan i
 				cache.CancelMaintenance()
 			}
 			go func(t Task, ref AttemptRef, executionSlot *taskSlotLease, claim *inflightClaim, isNonDMTask bool) {
+				defer releasePendingEnvMark()
 				defer d.releaseHeldTask(t.ID)
 				defer taskWG.Done()
 				defer d.finishTask()
@@ -6764,7 +7020,7 @@ func (d *Daemon) runBatchPoller(pollerCtx, parentCtx context.Context, sem chan i
 				// capacity or per-(issue, agent) serialization can be claimed
 				// immediately instead of waiting for PollInterval.
 				defer executionSlot.release()
-				d.handleTask(parentCtx, t, executionSlot)
+				d.handleTaskWithPendingEnvMark(parentCtx, t, executionSlot, releasePendingEnvMark)
 			}(t, ref, executionSlot, claim, isNonDMTask)
 			dispatched++
 		}
@@ -7132,22 +7388,39 @@ func shouldInterruptAgent(status string, err error) bool {
 // interval and returns a channel that is closed when the running agent
 // should be interrupted. The polling goroutine stops when ctx is cancelled,
 // so callers should pass the runCtx that was set up around the agent run.
+//
+// While the WebSocket is attached and its server pushes daemon:task_terminal,
+// the hint triggers the check and a tick only polls once the hinted interval
+// has passed since the last answered check. Ticks keep the base cadence, so
+// when the connection drops, or a check fails, the watcher polls again within
+// one tick.
 func (d *Daemon) watchTaskCancellation(ctx context.Context, taskID string, pollInterval time.Duration, taskLog *slog.Logger) <-chan struct{} {
 	cancelled := make(chan struct{})
-	// Subscribe to the reconcile broadcaster before launching the inner
-	// goroutine. A WS reconnect that fires between the goroutine starting
-	// and its first notify() call would otherwise be dropped; the ticker
-	// still bounds the worst case, but the whole point of the broadcast is
-	// to avoid waiting on that ticker.
+	// Subscribe to the reconcile broadcaster and the task's terminal hints
+	// before launching the inner goroutine. A WS reconnect or hint that fires
+	// between the goroutine starting and its first select would otherwise be
+	// dropped; the ticker still bounds the worst case, but the whole point of
+	// both signals is to avoid waiting on that ticker.
 	var reconcileCh <-chan struct{}
 	if d.reconcile != nil {
 		reconcileCh = d.reconcile.notify()
 	}
+	terminalCh, unsubscribeTerminal := d.taskTerminalSignals.subscribe(taskID)
 	go func() {
+		defer unsubscribeTerminal()
+		lastCheck := time.Now()
 		ticker := time.NewTicker(pollInterval)
 		defer ticker.Stop()
 		check := func() bool {
+			startedAt := time.Now()
 			status, err := d.client.GetTaskStatus(ctx, taskID)
+			if err == nil {
+				lastCheck = startedAt
+			} else {
+				// A failed check may have consumed the hint: retry on the
+				// next base tick instead of waiting out the hinted interval.
+				lastCheck = time.Time{}
+			}
 			if !shouldInterruptAgent(status, err) {
 				return false
 			}
@@ -7163,6 +7436,10 @@ func (d *Daemon) watchTaskCancellation(ctx context.Context, taskID string, pollI
 			select {
 			case <-ctx.Done():
 				return
+			case <-terminalCh:
+				if check() {
+					return
+				}
 			case <-reconcileCh:
 				// Refresh the subscription before issuing the request so a
 				// second broadcast that overlaps GetTaskStatus is not lost.
@@ -7173,6 +7450,9 @@ func (d *Daemon) watchTaskCancellation(ctx context.Context, taskID string, pollI
 					return
 				}
 			case <-ticker.C:
+				if d.wsRPC.supportsTaskTerminalHints() && !hintedPollDue(time.Since(lastCheck), pollInterval, d.effectiveHintedCancelPollInterval()) {
+					continue
+				}
 				if check() {
 					return
 				}
@@ -7183,6 +7463,10 @@ func (d *Daemon) watchTaskCancellation(ctx context.Context, taskID string, pollI
 }
 
 func (d *Daemon) handleTask(ctx context.Context, task Task, slot *taskSlotLease) {
+	d.handleTaskWithPendingEnvMark(ctx, task, slot, nil)
+}
+
+func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, slot *taskSlotLease, releasePendingEnvMark func()) {
 	d.mu.Lock()
 	rt, tracked := d.runtimeIndex[task.RuntimeID]
 	d.mu.Unlock()
@@ -7219,6 +7503,11 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot *taskSlotLease)
 	ctx = withTaskPhaseRecorder(ctx, phaseRecorder)
 	phaseRecorder.Mark(taskPhaseClaimed)
 	defer phaseRecorder.Mark(taskPhaseFinished)
+	d.beginActiveTaskSummary(task, provider)
+	terminalSummaryPhase := "completed"
+	defer func() {
+		d.finishActiveTaskSummary(task.ID, terminalSummaryPhase)
+	}()
 	agentName := "agent"
 	if task.Agent != nil {
 		agentName = task.Agent.Name
@@ -7254,6 +7543,7 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot *taskSlotLease)
 	// without racing the daemon's os.MkdirAll.
 	localRelease, abort := d.acquireLocalDirectoryLockIfNeeded(ctx, task, taskLog, slot)
 	if abort {
+		terminalSummaryPhase = "cancelled"
 		return
 	}
 	if localRelease != nil {
@@ -7281,6 +7571,9 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot *taskSlotLease)
 			defer d.markActiveEnvRoot(priorRoot)()
 		}
 	}
+	if releasePendingEnvMark != nil {
+		releasePendingEnvMark()
+	}
 
 	// Create a cancellable context so we can interrupt the running agent
 	// when the server signals the task should stop — either the task reached
@@ -7290,13 +7583,16 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot *taskSlotLease)
 	defer runCancel()
 
 	// Poll interval is d.cancelPollInterval (5s in production, reduced in tests
-	// via direct field override). Guard against zero so a misconfigured daemon
-	// doesn't panic time.NewTicker.
+	// via direct field override; watchTaskCancellation stretches it while the
+	// server pushes terminal hints). Guard against zero so a misconfigured
+	// daemon doesn't panic time.NewTicker.
 	pollInterval := d.cancelPollInterval
 	if pollInterval == 0 {
 		pollInterval = 5 * time.Second
 	}
-	cancelledByPoll := d.watchTaskCancellation(runCtx, task.ID, pollInterval, taskLog)
+	watchCtx, stopWatch := context.WithCancel(runCtx)
+	defer stopWatch()
+	cancelledByPoll := d.watchTaskCancellation(watchCtx, task.ID, pollInterval, taskLog)
 	go func() {
 		select {
 		case <-cancelledByPoll:
@@ -7306,10 +7602,16 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot *taskSlotLease)
 	}()
 
 	result, err := d.runner.run(withTaskSlotLease(runCtx, slot), task, provider, slot.index, taskLog)
+	// The run is over. The pre-completion status check below covers the rest
+	// of this function, and a live watcher would only answer the server's
+	// terminal hint for this daemon's own completion report with a redundant
+	// status request.
+	stopWatch()
 	if errors.Is(err, errStartClaimRejected) {
 		// The row belongs to another claim (or is terminal). A task-id-only
 		// failure callback from this stale delivery could kill its new owner.
 		taskLog.Info("discarding rejected start claim", "error", err)
+		terminalSummaryPhase = ""
 		return
 	}
 	if result.FailureReason == taskfailure.ReasonProcessCleanupUnconfirmed.String() && err != nil {
@@ -7366,11 +7668,13 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot *taskSlotLease)
 		if ackErr := d.client.AckTaskCancelled(finalCtx, task.ID, ack); ackErr != nil {
 			taskLog.Warn("cancel ack failed; server sweeper will finalize", "error", ackErr)
 		}
+		terminalSummaryPhase = "cancelled"
 		return
 	default:
 	}
 
 	if err != nil {
+		terminalSummaryPhase = "failed"
 		taskLog.Error("task failed", "error", err)
 		// runTask may have reached worktree finalization before returning the
 		// error. Preserve any delivery metadata that defer attached to the named
@@ -7428,6 +7732,7 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot *taskSlotLease)
 		if ackErr := d.client.AckTaskCancelled(finalCtx, task.ID, ack); ackErr != nil {
 			taskLog.Warn("cancel ack failed; server sweeper will finalize", "error", ackErr)
 		}
+		terminalSummaryPhase = "cancelled"
 		return
 	}
 
@@ -7439,6 +7744,11 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot *taskSlotLease)
 	if result.Status == "cancelled" && result.FailureReason == "" && errors.Is(ctx.Err(), context.Canceled) {
 		result.FailureReason = taskfailure.ReasonRuntimeRecovery.String()
 		result.Comment = "daemon shut down while task was in flight"
+	}
+	if result.Status == "failed" {
+		terminalSummaryPhase = "failed"
+	} else if result.Status == "cancelled" {
+		terminalSummaryPhase = "cancelled"
 	}
 
 	d.reportTaskResult(ctx, task.ID, result, taskLog)
@@ -7735,6 +8045,7 @@ func (d *Daemon) acquireLocalDirectoryLockIfNeeded(ctx context.Context, task Tas
 	defer func() {
 		if waitCounted {
 			d.resourceWaitTasks.Add(-1)
+			d.setActiveTaskPhase(task.ID, healthTaskPhaseRunning)
 		}
 	}()
 	defer func() {
@@ -7751,6 +8062,7 @@ func (d *Daemon) acquireLocalDirectoryLockIfNeeded(ctx context.Context, task Tas
 			return
 		}
 		d.resourceWaitTasks.Add(1)
+		d.setActiveTaskPhase(task.ID, healthTaskPhaseWaitingDir)
 		waitCounted = true
 		slot.release()
 		// Rendered to the user, so it names the directory rather than its path
@@ -9572,6 +9884,15 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 			return TaskResult{}, fmt.Errorf("credential execution boundary unavailable: missing authenticated task/owner binding")
 		}
 	}
+	// D3 (CHE-12509): a configured push broker refuses upstream bot Git
+	// identity. Normalize the claim-time mode once so the prompt, the checkout
+	// record and the GH_TOKEN path all see host mode.
+	if refused := d.refuseBotGitIdentityMode(task.AgentGitIdentityMode); refused != task.AgentGitIdentityMode {
+		if taskLog != nil {
+			taskLog.Warn("agent git identity: bot mode refused because a push broker is configured; using host identity")
+		}
+		task.AgentGitIdentityMode = refused
+	}
 	phaseRecorder := taskPhaseRecorderFromContext(ctx)
 	phaseRecorder.Mark(taskPhasePrepareStarted)
 	// Per-run facts for the near-limit warning and timeout checkpoint.
@@ -9934,7 +10255,11 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if task.Agent != nil {
 		agentMcpConfig = task.Agent.McpConfig
 		effectiveMcpConfig = agentMcpConfig
-		if merged, mergeErr := agentMcpConfigForProfileAt(provider, resolvedVersion, harnessProfile, agentMcpConfig); mergeErr != nil {
+		// H2 (CHE-12509): pass the task's sanitized custom_env so a
+		// CLAUDE_CONFIG_DIR override decides which runtime MCP servers merge,
+		// matching the environment the CLI process itself launches with.
+		mcpCustomEnv := sanitizeAgentEnv(sanitizeCustomEnvForMode(policy.Mode, task.Agent.CustomEnv))
+		if merged, mergeErr := agentMcpConfigForProfileAt(provider, resolvedVersion, harnessProfile, agentMcpConfig, mcpCustomEnv); mergeErr != nil {
 			taskLog.Warn("mcp_config: runtime merge failed; using agent configuration only",
 				"provider", provider,
 				"error", mergeErr,
@@ -10239,6 +10564,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 				cancelPrepare()
 				stopPrepareLease()
 				d.resourceWaitTasks.Add(1)
+				d.setActiveTaskPhase(task.ID, healthTaskPhaseWaitingDir)
 				waitCounted = true
 				if slotLease != nil {
 					slotLease.release()
@@ -10284,6 +10610,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 			}
 			if waitCounted {
 				d.resourceWaitTasks.Add(-1)
+				d.setActiveTaskPhase(task.ID, healthTaskPhaseRunning)
 			}
 			if lockErr != nil {
 				if stopWaitLease != nil {
@@ -10546,8 +10873,9 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if negotiation.Supplement || negotiation.PREvent {
 		// Register before provider launch so a hint cannot arrive in the gap
 		// between the committed server transition and turn/started. The row is
-		// durable, so a coalesced hint is sufficient; the five-second fallback
-		// covers a notification sent before this start response arrived.
+		// durable, so a coalesced hint is sufficient; the loop's first claim
+		// once the turn is live covers a notification sent before this start
+		// response arrived.
 		_, unsubscribeSupplements := d.taskSupplementSignals.subscribe(task.ID)
 		defer unsubscribeSupplements()
 	}
@@ -10711,6 +11039,19 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	}
 	if task.AutopilotID != "" {
 		agentEnv["MULTICA_AUTOPILOT_ID"] = task.AutopilotID
+	}
+	var daemonManagedEnvKeys []string
+	if ghToken, botMode := d.resolveTaskManagedGitHubToken(ctx, task); ghToken != "" {
+		agentEnv["GH_TOKEN"] = ghToken
+		daemonManagedEnvKeys = append(daemonManagedEnvKeys, "GH_TOKEN")
+	} else if botMode && isCrossUserTask(task.InitiatorID, task.AccountableUserID, task.RuntimeOwnerID) {
+		// Prevent gh CLI from silently borrowing the runtime owner's host
+		// ~/.config/gh credentials when Managed Bot mode could not mint a token
+		// for a cross-user or unattended task.
+		emptyGHConfig := filepath.Join(taskTempDir, "gh-config")
+		if mkErr := os.MkdirAll(emptyGHConfig, 0o700); mkErr == nil {
+			agentEnv["GH_CONFIG_DIR"] = emptyGHConfig
+		}
 	}
 	// Quick-create marker — when set, the multica CLI's `issue create`
 	// command stamps the new issue with origin_type=quick_create +
@@ -10887,7 +11228,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	}
 	taskWarmPool := selectTaskWarmPool(d.warmPool, usesCustomProfileCommand || !policy.AllowWarmPool, env.LocalWorktree != nil)
 	codexShellEnv := codexShellEnvForLaunch(provider, policy.Mode, agentEnv, taskWarmPool != nil)
-	if err := configureCodexTaskShellEnvironment(provider, env.CodexHome, agent.BaseEnvironFor(policy.RestrictedEnv), codexShellEnv, agentCustomEnv, d.logger); err != nil {
+	if err := configureCodexTaskShellEnvironment(provider, env.CodexHome, agent.BaseEnvironFor(policy.RestrictedEnv), codexShellEnv, agentCustomEnv, d.logger, daemonManagedEnvKeys...); err != nil {
 		return TaskResult{}, err
 	}
 	// The overlay is authoritative once built, so nothing on the command line
@@ -11170,6 +11511,19 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	checkoutTask.IssueID = task.IssueID
 	checkoutTask.HasSandboxSnapshot = true
 	checkoutTask.DaemonSandbox = policy.BrokerSnapshot
+	// Upstream Managed Bot identity inputs (MUL-10855). task.AgentGitIdentityMode
+	// was already normalized to "host" at runTask entry when a push broker
+	// refuses bot mode.
+	checkoutTask.RuntimeOwnerID = task.RuntimeOwnerID
+	checkoutTask.AccountableUserID = task.AccountableUserID
+	checkoutTask.InitiatorID = task.InitiatorID
+	checkoutTask.InitiatorName = task.InitiatorName
+	checkoutTask.InitiatorGitHubLogin = task.InitiatorGitHubLogin
+	checkoutTask.InitiatorGitName = task.InitiatorGitName
+	checkoutTask.InitiatorGitEmail = task.InitiatorGitEmail
+	checkoutTask.AgentGitIdentityMode = task.AgentGitIdentityMode
+	checkoutTask.GitHubBotName = task.GitHubBotName
+	checkoutTask.GitHubBotEmail = task.GitHubBotEmail
 	d.registerActiveRepoCheckoutTask(agentToken, checkoutTask)
 	defer d.clearActiveRepoCheckoutTask(agentToken)
 	defer d.environments.trackTask(env.RootDir, localenv.Task{
@@ -12872,7 +13226,12 @@ func convertReposForEnv(repos []RepoData) []execenv.RepoContextForEnv {
 	}
 	result := make([]execenv.RepoContextForEnv, len(repos))
 	for i, r := range repos {
-		result[i] = execenv.RepoContextForEnv{URL: r.URL, Description: r.Description, Ref: r.Ref}
+		result[i] = execenv.RepoContextForEnv{
+			URL:         r.URL,
+			Description: r.Description,
+			Ref:         r.Ref,
+			SparsePaths: append([]string(nil), r.SparsePaths...),
+		}
 	}
 	return result
 }
@@ -12945,6 +13304,21 @@ func (d *Daemon) isActiveEnvRoot(envRoot string) bool {
 	defer d.activeEnvRootsMu.Unlock()
 	d.ensureActiveEnvRootStateLocked()
 	return d.activeEnvRoots[key] > 0
+}
+
+func (d *Daemon) snapshotActiveEnvRoots() []string {
+	d.activeEnvRootsMu.Lock()
+	defer d.activeEnvRootsMu.Unlock()
+	if len(d.activeEnvRoots) == 0 {
+		return nil
+	}
+	roots := make([]string, 0, len(d.activeEnvRoots))
+	for key, count := range d.activeEnvRoots {
+		if count > 0 {
+			roots = append(roots, key)
+		}
+	}
+	return roots
 }
 
 func (d *Daemon) ensureActiveEnvRootStateLocked() {
@@ -13527,14 +13901,14 @@ func codexShellEnvForLaunch(provider string, sandboxMode sandbox.Mode, agentEnv 
 	return codexShellEnv
 }
 
-func configureCodexTaskShellEnvironment(provider, codexHome string, inherited []string, agentEnv, agentCustomEnv map[string]string, logger *slog.Logger) error {
+func configureCodexTaskShellEnvironment(provider, codexHome string, inherited []string, agentEnv, agentCustomEnv map[string]string, logger *slog.Logger, extraAuthorizedExplicit ...string) error {
 	if provider != "codex" {
 		return nil
 	}
 	if strings.TrimSpace(codexHome) == "" {
 		return errors.New("configure Codex shell environment: task CODEX_HOME is missing")
 	}
-	authorizedExplicit := codexShellAuthorizedCustomEnvNames(agentCustomEnv)
+	authorizedExplicit := append(codexShellAuthorizedCustomEnvNames(agentCustomEnv), extraAuthorizedExplicit...)
 	includeOnly := execenv.CodexShellEnvAllowlist(inherited, agentEnv, authorizedExplicit)
 	configPath := filepath.Join(codexHome, "config.toml")
 	if err := execenv.EnsureCodexShellEnvPolicyConfig(configPath, includeOnly, logger); err != nil {
@@ -13572,13 +13946,19 @@ func defaultArgsForProvider(cfg Config, provider string) []string {
 // Managed Claude with no saved config gets an explicit empty set: buildClaudeArgs
 // omits --strict-mcp-config for a null/absent config, which would let Claude
 // discover MCP servers from the user's own files.
+//
+// It carries no task custom_env, so the runtime merge reads the daemon
+// environment only; task launches use agentMcpConfigForProfileAt with the
+// task's sanitized custom_env.
 func agentMcpConfigForProfile(provider, profile string, agentConfig json.RawMessage) (json.RawMessage, error) {
-	return agentMcpConfigForProfileAt(provider, "", profile, agentConfig)
+	return agentMcpConfigForProfileAt(provider, "", profile, agentConfig, map[string]string{})
 }
 
 // agentMcpConfigForProfileAt is agentMcpConfigForProfile for a known CLI
 // version, which selects the runtime MCP source the personal merge reads.
-func agentMcpConfigForProfileAt(provider, cliVersion, profile string, agentConfig json.RawMessage) (json.RawMessage, error) {
+// customEnv is the task's sanitized custom_env (MUL-10986): a CLAUDE_CONFIG_DIR
+// set there selects which Claude user config the personal merge reads.
+func agentMcpConfigForProfileAt(provider, cliVersion, profile string, agentConfig json.RawMessage, customEnv map[string]string) (json.RawMessage, error) {
 	if profile == execenv.HarnessProfileManaged {
 		if provider == "claude" {
 			if t := bytes.TrimSpace(agentConfig); len(t) == 0 || bytes.Equal(t, []byte("null")) {
@@ -13587,7 +13967,7 @@ func agentMcpConfigForProfileAt(provider, cliVersion, profile string, agentConfi
 		}
 		return agentConfig, nil
 	}
-	return mergeRuntimeAndAgentMcpConfig(provider, cliVersion, agentConfig)
+	return mergeRuntimeAndAgentMcpConfig(provider, cliVersion, agentConfig, customEnv)
 }
 
 // managedHarnessProfile returns the harness profile this task launches with:

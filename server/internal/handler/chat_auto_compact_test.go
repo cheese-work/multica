@@ -665,7 +665,6 @@ func TestSweptStaleCompactionRunsTheFailureGuard(t *testing.T) {
 				failed, err = testHandler.TaskService.FailStaleTasks(context.Background(), db.FailStaleTasksParams{
 					DispatchTimeoutSecs:       60,
 					RunningTimeoutSecs:        60,
-					RuntimeStaleSecs:          86400,
 					RuntimeReconnectGraceSecs: 60,
 				})
 			}

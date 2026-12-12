@@ -139,7 +139,6 @@ func TestBackgroundFailoverSkipsAnUnreachablePrimaryAtEnqueue(t *testing.T) {
 		name   string
 		break_ string
 	}{
-		{"stale heartbeat", `UPDATE agent_runtime SET last_seen_at = now() - interval '10 minutes' WHERE id = $1`},
 		{"runtime offline", `UPDATE agent_runtime SET status = 'offline' WHERE id = $1`},
 		{"daemon without the capability", `UPDATE agent_runtime SET metadata = '{}'::jsonb WHERE id = $1`},
 	}

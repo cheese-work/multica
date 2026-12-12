@@ -70,7 +70,6 @@ var rfqCases = []rfqCase{
 			row, err := q.ClaimAgentTask(ctx, db.ClaimAgentTaskParams{
 				AgentID:          f.agent,
 				RuntimeID:        f.rt,
-				RuntimeStaleSecs: 3600,
 				PrepareLeaseSecs: 60,
 			})
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -120,7 +119,6 @@ var rfqCases = []rfqCase{
 				PrepareLeaseSecs:   60,
 				ClaimRecoverySecs:  1,
 				DeliveryWindowSecs: 3600,
-				RuntimeStaleSecs:   3600,
 			})
 			if errors.Is(err, pgx.ErrNoRows) {
 				return false, nil
@@ -141,7 +139,6 @@ var rfqCases = []rfqCase{
 				ExcludeTaskIds:     []pgtype.UUID{},
 				ClaimRecoverySecs:  1,
 				DeliveryWindowSecs: 3600,
-				RuntimeStaleSecs:   3600,
 				MaxTasks:           10,
 				PrepareLeaseSecs:   60,
 			})
@@ -166,7 +163,6 @@ var rfqCases = []rfqCase{
 				RuntimeIds:         []pgtype.UUID{f.rt},
 				HeldTaskIds:        []pgtype.UUID{},
 				DeliveryWindowSecs: 3600,
-				RuntimeStaleSecs:   3600,
 				MaxTasks:           10,
 			})
 			if err != nil {
@@ -181,10 +177,7 @@ var rfqCases = []rfqCase{
 		name:  "NextDeferredTaskFireAtForRuntimes",
 		state: rfqQueuedFuture,
 		call: func(ctx context.Context, q *db.Queries, f rfqFix) (bool, error) {
-			at, err := q.NextDeferredTaskFireAtForRuntimes(ctx, db.NextDeferredTaskFireAtForRuntimesParams{
-				RuntimeIds:       []pgtype.UUID{f.rt},
-				RuntimeStaleSecs: 3600,
-			})
+			at, err := q.NextDeferredTaskFireAtForRuntimes(ctx, []pgtype.UUID{f.rt})
 			if err != nil {
 				return false, err
 			}

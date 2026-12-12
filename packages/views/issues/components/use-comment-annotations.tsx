@@ -632,7 +632,6 @@ export function useCommentAnnotations({ issueId, draftKey, sources, enabled, onA
     setActiveId,
     addSelection,
     activeSourceCommentId: editing?.sourceCommentId ?? pendingSourceCommentId,
-    hasActiveOverlay: !!selection || !!editing,
     // Reading the slot claims the open editor for the reader (reply input, description
     // composer); the popup then draws only the add action. The chat never claims it.
     get composer() {

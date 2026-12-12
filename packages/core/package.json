@@ -81,6 +81,7 @@
     "./issues/decision-disclaim": "./issues/decision-disclaim.ts",
     "./issues/decision-answer": "./issues/decision-answer.ts",
     "./issues/decision-artifacts": "./issues/decision-artifacts.ts",
+    "./issues/delegated-failure": "./issues/delegated-failure.ts",
     "./issues/pinned-comments": "./issues/pinned-comments.ts",
     "./issues/comment-trigger-outcomes": "./issues/comment-trigger-outcomes.ts",
     "./issues/invalid-agent-mentions": "./issues/invalid-agent-mentions.ts",

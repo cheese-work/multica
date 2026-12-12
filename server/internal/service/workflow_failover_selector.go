@@ -458,13 +458,6 @@ func evaluateFailoverAlternate(
 		}
 		return reject(RejectionRuntimeUnreach)
 	}
-	seen := rt.LastSeenAt
-	if !seen.Valid {
-		seen = rt.UpdatedAt
-	}
-	if !seen.Valid || dbNow.Sub(seen.Time) > time.Duration(RuntimeClaimFreshnessSeconds)*time.Second {
-		return reject(RejectionRuntimeUnreach)
-	}
 	if ws.SchedulingPausedAt.Valid || agent.SchedulingPausedAt.Valid {
 		return reject(RejectionPaused)
 	}

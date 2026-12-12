@@ -95,12 +95,13 @@ func TestRoutingAgentFallsBackWhenPrimaryArchived(t *testing.T) {
 	}
 }
 
-// An unreachable routing agent at enqueue (no live heartbeat on its runtime)
-// moves the step to the next slot, as every background job does (CHE-4117).
+// An unreachable routing agent at enqueue (its runtime is offline; status is
+// the only liveness input, MUL-10946) moves the step to the next slot, as every
+// background job does (CHE-4117).
 func TestRoutingAgentFallsBackWhenPrimaryRuntimeIsUnreachable(t *testing.T) {
 	wsID, primary, fallback, _ := routingFixture(t, "ra-unreachable")
 	putRoutingAgent(t, wsID, map[string]any{"agent_id": primary, "fallback_agent_id": fallback}, nil).Want(http.StatusOK)
-	dbfx.Exec(t, `UPDATE agent_runtime SET last_seen_at = now() - interval '1 hour' WHERE id = (SELECT runtime_id FROM agent WHERE id=$1)`, primary)
+	dbfx.Exec(t, `UPDATE agent_runtime SET status = 'offline', last_seen_at = now() - interval '1 hour' WHERE id = (SELECT runtime_id FROM agent WHERE id=$1)`, primary)
 	// The fixture's agents share one runtime: give the fallback its own, live one.
 	live := dbfx.Runtime(t, "ra-unreachable-live", testutil.Cols{"workspace_id": wsID})
 	dbfx.Exec(t, `UPDATE agent_runtime SET status = 'online', last_seen_at = now() WHERE id=$1`, live)

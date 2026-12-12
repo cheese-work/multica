@@ -698,5 +698,105 @@
   {
     "from": "788_issue_notify_cursor_workspace_idx",
     "to": "99zzzz53_issue_notify_cursor_workspace_idx"
+  },
+  {
+    "from": "789_agent_task_queue_agent_active_index",
+    "to": "99zzzz58_agent_task_queue_agent_active_index"
+  },
+  {
+    "from": "790_agent_task_queue_status_statistics",
+    "to": "99zzzz59_agent_task_queue_status_statistics"
+  },
+  {
+    "from": "791_doc_visibility",
+    "to": "99zzzz60_doc_visibility"
+  },
+  {
+    "from": "792_doc_owner_idx",
+    "to": "99zzzz61_doc_owner_idx"
+  },
+  {
+    "from": "793_doc_folder_owner_idx",
+    "to": "99zzzz62_doc_folder_owner_idx"
+  },
+  {
+    "from": "794_user_git_identity",
+    "to": "99zzzz63_user_git_identity"
+  },
+  {
+    "from": "795_personal_access_token_scopes",
+    "to": "99zzzz64_personal_access_token_scopes"
+  },
+  {
+    "from": "796_mcp_oauth_tables",
+    "to": "99zzzz65_mcp_oauth_tables"
+  },
+  {
+    "from": "797_mcp_oauth_token_hash_idx",
+    "to": "99zzzz66_mcp_oauth_token_hash_idx"
+  },
+  {
+    "from": "798_mcp_oauth_token_grant_idx",
+    "to": "99zzzz67_mcp_oauth_token_grant_idx"
+  },
+  {
+    "from": "799_mcp_oauth_grant_user_idx",
+    "to": "99zzzz68_mcp_oauth_grant_user_idx"
+  },
+  {
+    "from": "800_mcp_oauth_grant_workspace_idx",
+    "to": "99zzzz69_mcp_oauth_grant_workspace_idx"
+  },
+  {
+    "from": "801_mcp_oauth_token_workspace_idx",
+    "to": "99zzzz70_mcp_oauth_token_workspace_idx"
+  },
+  {
+    "from": "802_mcp_oauth_auth_code_expires_idx",
+    "to": "99zzzz71_mcp_oauth_auth_code_expires_idx"
+  },
+  {
+    "from": "803_comment_actor_source",
+    "to": "99zzzz72_comment_actor_source"
+  },
+  {
+    "from": "804_mcp_call_log",
+    "to": "99zzzz73_mcp_call_log"
+  },
+  {
+    "from": "805_mcp_call_log_ws_user_created_idx",
+    "to": "99zzzz74_mcp_call_log_ws_user_created_idx"
+  },
+  {
+    "from": "806_mcp_call_log_created_at_idx",
+    "to": "99zzzz75_mcp_call_log_created_at_idx"
+  },
+  {
+    "from": "807_mcp_call_log_ws_created_idx",
+    "to": "99zzzz76_mcp_call_log_ws_created_idx"
+  },
+  {
+    "from": "808_personal_access_token_workspace_idx",
+    "to": "99zzzz77_personal_access_token_workspace_idx"
+  },
+  {
+    "from": "809_mcp_oauth_auth_code_workspace_idx",
+    "to": "99zzzz78_mcp_oauth_auth_code_workspace_idx"
+  },
+  {
+    "from": "810_mcp_oauth_auth_code_user_idx",
+    "to": "99zzzz79_mcp_oauth_auth_code_user_idx"
+  },
+  {
+    "from": "811_mcp_oauth_token_user_idx",
+    "to": "99zzzz80_mcp_oauth_token_user_idx"
+  },
+  {
+    "from": "812_mcp_oauth_grant_user_id_idx",
+    "to": "99zzzz81_mcp_oauth_grant_user_id_idx"
+  },
+  {
+    "from": "813_mcp_call_log_user_idx",
+    "to": "99zzzz82_mcp_call_log_user_idx"
   }
 ]

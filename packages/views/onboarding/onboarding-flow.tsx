@@ -29,8 +29,7 @@ import { StepPlatformFork } from "./steps/step-platform-fork";
 import { OnboardingLogoutButton } from "./components/onboarding-logout-button";
 import {
   getMikaOnboarding,
-  INSTALL_RUNTIME_ISSUE_BODY,
-  INSTALL_RUNTIME_ISSUE_TITLE,
+  getInstallRuntimeIssue,
   pickContentLang,
 } from "./templates";
 import { useT } from "../i18n";
@@ -307,15 +306,14 @@ export function OnboardingFlow({
           ? guideIssueRef.current.issueRef
           : null;
       if (!issueRef) {
-        const contentLang = pickContentLang(i18n.language);
         try {
           const issue = await api.createIssue(
             {
-              title: INSTALL_RUNTIME_ISSUE_TITLE[contentLang],
-              description: INSTALL_RUNTIME_ISSUE_BODY[contentLang].replaceAll(
-                "https://multica.ai/docs",
-                docsUrl(),
-              ),
+              ...(({ title, description }) => ({
+                title,
+                // Fork: point the guide at this deployment's docs host.
+                description: description.replaceAll("https://multica.ai/docs", docsUrl()),
+              }))(getInstallRuntimeIssue(i18n.language)),
               status: "in_progress",
               priority: "high",
               assignee_type: "member",
