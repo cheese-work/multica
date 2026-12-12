@@ -3,7 +3,9 @@ package handler
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -170,7 +172,8 @@ func (f *budgetFixture) foreignReservation(cost int) string {
 func TestBudgetCompleteWithHeadersMergesThenRefusesASecondComplete(t *testing.T) {
 	f := newBudgetFixture(t)
 	id := f.mustReserve(5)
-	reset := strconv.FormatInt(time.Now().Add(40*time.Minute).Unix(), 10)
+	// Later than the fixture's snapshot reset (+50m): an older window is ignored.
+	reset := strconv.FormatInt(time.Now().Add(55*time.Minute).Unix(), 10)
 	body := map[string]any{"headers": map[string]string{"x-ratelimit-remaining": "4800", "X-RateLimit-Reset": reset, "Authorization": "ignored"}}
 	f.act(testHandler.CompleteTaskGitHubBudget, "complete", id, body).Want(http.StatusOK)
 	if f.rows(f.inst) != 0 {
@@ -221,5 +224,56 @@ func TestBudgetReleaseDeletesOnceAndRefusesTheRest(t *testing.T) {
 	f.act(testHandler.ReleaseTaskGitHubBudget, "release", other, nil).Want(http.StatusNotFound)
 	if f.rows(f.foreign) != 1 {
 		t.Fatal("a refused release must not delete the other installation's reservation")
+	}
+}
+
+// Complete and release race on one id: exactly one answers 200, the other 404,
+// and the ledger ends consistent (never a released reservation back as a cost).
+func TestBudgetConcurrentCompleteAndReleaseHaveOneWinner(t *testing.T) {
+	f := newBudgetFixture(t)
+	for round := 0; round < 5; round++ {
+		id := f.mustReserve(5)
+		verbs := []struct {
+			verb string
+			h    http.HandlerFunc
+		}{
+			{"complete", testHandler.CompleteTaskGitHubBudget},
+			{"release", testHandler.ReleaseTaskGitHubBudget},
+			{"complete", testHandler.CompleteTaskGitHubBudget},
+			{"release", testHandler.ReleaseTaskGitHubBudget},
+		}
+		codes := make([]int, len(verbs))
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for i, v := range verbs {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				req := withURLParams(newOwnerDaemonRequest("POST", f.path("/"+id+"/"+v.verb), nil), "taskId", f.taskID, "reservationId", id)
+				rec := httptest.NewRecorder()
+				v.h(rec, req)
+				codes[i] = rec.Code
+			}()
+		}
+		close(start)
+		wg.Wait()
+		ok, notFound := 0, 0
+		for _, c := range codes {
+			switch c {
+			case http.StatusOK:
+				ok++
+			case http.StatusNotFound:
+				notFound++
+			}
+		}
+		if ok != 1 || notFound != len(verbs)-1 {
+			t.Fatalf("round %d: codes = %v, want one 200 and the rest 404", round, codes)
+		}
+		if rows := f.rows(f.inst); rows > 1 {
+			t.Fatalf("round %d: %d ledger rows after one settlement, want at most 1", round, rows)
+		}
+		// Reset: remove what this round left, so each round starts clean.
+		dbfx.Exec(t, `DELETE FROM gh_budget_reservation WHERE installation_id=$1`, f.inst)
 	}
 }

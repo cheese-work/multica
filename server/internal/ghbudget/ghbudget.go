@@ -140,6 +140,11 @@ type Reservation struct {
 	inst int64
 	id   string
 	cost int
+	// resumed marks a reservation rebuilt by Resume. Its caller holds only an id
+	// and may be one of several racing on it, so Complete and Release must find
+	// the live row again under the installation lock and report
+	// ErrReservationNotFound when another settlement or release won.
+	resumed bool
 }
 
 // Reserve claims cost requests, refreshing the ledger first when it is empty,
@@ -221,7 +226,7 @@ func (l *Ledger) Resume(ctx context.Context, id string) (*Reservation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Reservation{l: l, inst: inst, id: parsed.String(), cost: cost}, nil
+	return &Reservation{l: l, inst: inst, id: parsed.String(), cost: cost, resumed: true}, nil
 }
 
 // Recheck is the check at execution time: still reserved, not in backoff, and
@@ -258,6 +263,9 @@ func (r *Reservation) Recheck(ctx context.Context) error {
 // floor.
 func (r *Reservation) Complete(ctx context.Context, h http.Header) error {
 	return r.l.inLockedTx(ctx, r.inst, func(tx pgx.Tx) error {
+		if err := r.requireLive(ctx, tx); err != nil {
+			return err
+		}
 		remaining, reset, ok := parseRateHeaders(h)
 		if !ok {
 			return r.settle(ctx, tx)
@@ -268,6 +276,27 @@ func (r *Reservation) Complete(ctx context.Context, h http.Header) error {
 		_, err := tx.Exec(ctx, `DELETE FROM gh_budget_reservation WHERE id=$1::uuid`, r.id)
 		return err
 	})
+}
+
+// requireLive, for a resumed reservation, locks the live row under the
+// installation lock and returns ErrReservationNotFound when it is gone: already
+// completed, settled or released by another caller, or swept. That makes one
+// settlement win and the others fail, and a header-less Complete never
+// re-inserts a row that a Release deleted. A reservation from Reserve skips the
+// check: its holder is the only owner, and settle re-inserts a swept row so its
+// uncertain cost is never lost.
+func (r *Reservation) requireLive(ctx context.Context, tx pgx.Tx) error {
+	if !r.resumed {
+		return nil
+	}
+	var one int
+	err := tx.QueryRow(ctx,
+		`SELECT 1 FROM gh_budget_reservation
+		  WHERE id=$1::uuid AND substr(id::text,15,1) <> '0' FOR UPDATE`, r.id).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrReservationNotFound
+	}
+	return err
 }
 
 // settle turns the reservation into an uncertain cost that lasts until the
@@ -297,10 +326,21 @@ func (r *Reservation) settle(ctx context.Context, tx pgx.Tx) error {
 }
 
 // Release deletes the reservation of a call that was never sent. A sent call
-// must use Complete so its cost is accounted. Safe to repeat.
+// must use Complete so its cost is accounted. Safe to repeat, except for a
+// resumed reservation: it deletes the live row under the installation lock and
+// returns ErrReservationNotFound when another Complete or Release won.
 func (r *Reservation) Release(ctx context.Context) error {
-	_, err := r.l.pool.Exec(ctx, `DELETE FROM gh_budget_reservation WHERE id=$1::uuid`, r.id)
-	return err
+	if !r.resumed {
+		_, err := r.l.pool.Exec(ctx, `DELETE FROM gh_budget_reservation WHERE id=$1::uuid`, r.id)
+		return err
+	}
+	return r.l.inLockedTx(ctx, r.inst, func(tx pgx.Tx) error {
+		if err := r.requireLive(ctx, tx); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `DELETE FROM gh_budget_reservation WHERE id=$1::uuid`, r.id)
+		return err
+	})
 }
 
 // evaluate decides under the installation lock. exclude is the caller's own

@@ -690,3 +690,119 @@ func TestResumeUnknownOrSettledReservationIsNotFound(t *testing.T) {
 		t.Fatalf("released id: err = %v, want ErrReservationNotFound", err)
 	}
 }
+
+// Two callers resume one id and race: the loser must see ErrReservationNotFound
+// and change nothing, in either order.
+func TestResumedCompleteAfterReleaseDoesNotReinsertTheCost(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.seed(t, 3000, t0.Add(30*time.Minute), t0)
+	orig, err := e.led.Reserve(ctx, e.inst, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := e.led.Resume(ctx, orig.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := e.led.Resume(ctx, orig.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Release(ctx); err != nil {
+		t.Fatalf("first release: %v", err)
+	}
+	if err := b.Complete(ctx, nil); !errors.Is(err, ErrReservationNotFound) {
+		t.Fatalf("complete after release = %v, want ErrReservationNotFound", err)
+	}
+	if err := b.Release(ctx); !errors.Is(err, ErrReservationNotFound) {
+		t.Fatalf("second release = %v, want ErrReservationNotFound", err)
+	}
+	if n := e.activeReservations(t); n != 0 {
+		t.Fatalf("rows = %d, want 0: a released reservation must not come back as a cost", n)
+	}
+}
+
+func TestResumedReleaseAfterCompleteKeepsTheSettledCost(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.seed(t, 3000, t0.Add(30*time.Minute), t0)
+	orig, err := e.led.Reserve(ctx, e.inst, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := e.led.Resume(ctx, orig.ID())
+	b, err := e.led.Resume(ctx, orig.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Complete(ctx, nil); err != nil {
+		t.Fatalf("first complete: %v", err)
+	}
+	if err := b.Release(ctx); !errors.Is(err, ErrReservationNotFound) {
+		t.Fatalf("release after complete = %v, want ErrReservationNotFound", err)
+	}
+	if err := b.Complete(ctx, nil); !errors.Is(err, ErrReservationNotFound) {
+		t.Fatalf("second complete = %v, want ErrReservationNotFound", err)
+	}
+	var held int
+	if err := e.pool.QueryRow(ctx, `SELECT COALESCE(sum(cost),0) FROM gh_budget_reservation WHERE installation_id=$1`, e.inst).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	if held != 10 {
+		t.Fatalf("held cost = %d, want the one settled cost of 10", held)
+	}
+}
+
+func TestResumedConcurrentSettlementsHaveOneWinner(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.seed(t, 3000, t0.Add(30*time.Minute), t0)
+	orig, err := e.led.Reserve(ctx, e.inst, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 8
+	rs := make([]*Reservation, n)
+	for i := range rs {
+		if rs[i], err = e.led.Resume(ctx, orig.ID()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wins, notFound atomic.Int32
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i, r := range rs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			var err error
+			if i%2 == 0 {
+				err = r.Complete(ctx, nil)
+			} else {
+				err = r.Release(ctx)
+			}
+			switch {
+			case err == nil:
+				wins.Add(1)
+			case errors.Is(err, ErrReservationNotFound):
+				notFound.Add(1)
+			default:
+				t.Errorf("unexpected error: %v", err)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if wins.Load() != 1 || notFound.Load() != n-1 {
+		t.Fatalf("winners = %d, not found = %d, want 1 and %d", wins.Load(), notFound.Load(), n-1)
+	}
+	var held int
+	if err := e.pool.QueryRow(ctx, `SELECT COALESCE(sum(cost),0) FROM gh_budget_reservation WHERE installation_id=$1`, e.inst).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	if held != 0 && held != 10 { // released: 0; completed without headers: one uncertain 10
+		t.Fatalf("held cost = %d, want 0 (released) or 10 (settled once)", held)
+	}
+}
