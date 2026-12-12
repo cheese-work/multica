@@ -51,10 +51,12 @@ type AgentRuntimeResponse struct {
 	ProfileID *string `json:"profile_id"`
 	// MaxConcurrentTasks caps tasks running at once across every agent bound
 	// to this runtime (GitHub #9626); null means no runtime-wide cap.
-	MaxConcurrentTasks *int32  `json:"max_concurrent_tasks"`
-	LastSeenAt         *string `json:"last_seen_at"`
-	CreatedAt          string  `json:"created_at"`
-	UpdatedAt          string  `json:"updated_at"`
+	MaxConcurrentTasks *int32 `json:"max_concurrent_tasks"`
+	// Tags are admin labels used by preset required_tags (CHE-12242).
+	Tags       []string `json:"tags"`
+	LastSeenAt *string  `json:"last_seen_at"`
+	CreatedAt  string   `json:"created_at"`
+	UpdatedAt  string   `json:"updated_at"`
 	// Commit-based update verdict (CHE-2641), computed by runtimeResponse from
 	// the loaded daemon build manifest. UpdateReason is empty when the verdict
 	// is firm; see runtimeUpdateStatus.
@@ -100,6 +102,7 @@ func runtimeToResponse(rt db.AgentRuntime) AgentRuntimeResponse {
 		SharedWith:         runtimeSharedWithStrings(rt.SharedWith),
 		ProfileID:          uuidToPtr(rt.ProfileID),
 		MaxConcurrentTasks: int4ToPtr(rt.MaxConcurrentTasks),
+		Tags:               nonNilStrings(rt.Tags),
 		LastSeenAt:         timestampToPtr(rt.LastSeenAt),
 		CreatedAt:          timestampToString(rt.CreatedAt),
 		UpdatedAt:          timestampToString(rt.UpdatedAt),

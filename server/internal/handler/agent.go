@@ -75,6 +75,10 @@ type AgentResponse struct {
 	// it with a bound-but-offline runtime (a different user story: reconnect the
 	// machine vs. pick a new one).
 	RuntimeBound bool `json:"runtime_bound"`
+	// PoolMode is true when the agent routes across its runtime pool
+	// (CHE-12242). SeedKey names a seeded role agent; omitted for user-made agents.
+	PoolMode bool    `json:"pool_mode"`
+	SeedKey  *string `json:"seed_key,omitempty"`
 	// RuntimeAvailability is the coarse liveness projection for a runtime that
 	// may be hidden from the caller's runtime list. It deliberately carries no
 	// timestamp, device, owner, configuration, or credential fields; clients
@@ -230,6 +234,8 @@ func (h *Handler) agentToResponse(a db.Agent) AgentResponse {
 		WorkspaceID:              uuidToString(a.WorkspaceID),
 		RuntimeID:                uuidToString(a.RuntimeID),
 		RuntimeBound:             a.RuntimeID.Valid,
+		PoolMode:                 a.PoolMode,
+		SeedKey:                  textToPtr(a.SeedKey),
 		Name:                     a.Name,
 		Description:              a.Description,
 		Instructions:             a.Instructions,

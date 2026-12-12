@@ -108,7 +108,7 @@ const (
 var otherWriteFamilies = map[string]writeFamily{
 	"api/agent-builder":            {3, byWorkspace},
 	"api/agent-decisions":          {3, byHuman + "; POST /brief reads metrics with a large jev_ask list in the body instead of an oversized URL"},
-	"api/agents":                   {24, byWorkspace},
+	"api/agents":                   {25, byWorkspace},
 	"api/auth":                     {2, byPublic},
 	"api/autopilots":               {12, byWorkspace},
 	"api/chat":                     {31, byOwnRow},
@@ -147,7 +147,7 @@ var otherWriteFamilies = map[string]writeFamily{
 	"api/push":                     {2, byHuman},
 	"api/quick-actions":            {3, byWorkspace},
 	"api/project-folders":          {5, byOwnRow + "; folder operations are scoped to project-folder access, not an issue"},
-	"api/runtimes":                 {12, byWorkspace},
+	"api/runtimes":                 {13, byWorkspace},
 	"api/search-index":             {1, byHuman},
 	"api/share-links":              {1, byOwnRow},
 	"api/skills":                   {10, byWorkspace},
