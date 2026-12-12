@@ -103,3 +103,9 @@ by pushing to the PR. Unlink only when the link is wrong.
   `reviewers` facts for `--head` in a comment on `--issue`. Each reviewer fact
   includes the latest verdict (`PASS`, `CHANGES`, `FAIL`, or `BLOCKED`) and
   `withdrew_pass`, which is true when a later verdict withdrew an earlier PASS.
+- `multica github pr-reviewers --repo <owner/name> --pr <n> --issue <issue-id> [--output json]`
+  lists the reviewer agents the workspace `capability_routing` table picks for
+  the PR, in routing order, each reachable and of a lab other than the PR
+  author's, with the author as `pr_author`. It reads facts only; the caller
+  posts the request. With no such reviewer it exits non-zero with
+  `review-gate: provider diversity not satisfiable` (HTTP 409).
