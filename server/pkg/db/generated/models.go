@@ -287,13 +287,15 @@ type AgentTaskQueue struct {
 	HandoffDispatchID         pgtype.UUID        `json:"handoff_dispatch_id"`
 	FirstDispatchedAt         pgtype.Timestamptz `json:"first_dispatched_at"`
 	// Squad UUID for usage attribution and unified execution avatar grouping. Separate from squad_id (which carries leader/worker routing authority). NULL for standalone non-squad runs.
-	UsageSquadID       pgtype.UUID        `json:"usage_squad_id"`
-	DocID              pgtype.UUID        `json:"doc_id"`
-	DocThreadID        pgtype.UUID        `json:"doc_thread_id"`
-	DocCommentID       pgtype.UUID        `json:"doc_comment_id"`
-	TranscriptPurgedAt pgtype.Timestamptz `json:"transcript_purged_at"`
-	TranscriptPurgedBy pgtype.UUID        `json:"transcript_purged_by"`
-	EligibleAt         pgtype.Timestamptz `json:"eligible_at"`
+	UsageSquadID             pgtype.UUID        `json:"usage_squad_id"`
+	DocID                    pgtype.UUID        `json:"doc_id"`
+	DocThreadID              pgtype.UUID        `json:"doc_thread_id"`
+	DocCommentID             pgtype.UUID        `json:"doc_comment_id"`
+	SessionResumeReason      pgtype.Text        `json:"session_resume_reason"`
+	SessionResumeStepChanged pgtype.Bool        `json:"session_resume_step_changed"`
+	TranscriptPurgedAt       pgtype.Timestamptz `json:"transcript_purged_at"`
+	TranscriptPurgedBy       pgtype.UUID        `json:"transcript_purged_by"`
+	EligibleAt               pgtype.Timestamptz `json:"eligible_at"`
 }
 
 type AgentToLabel struct {

@@ -1,6 +1,13 @@
 package handler
 
-import "github.com/jackc/pgx/v5/pgtype"
+import (
+	"context"
+	"log/slog"
+
+	"github.com/jackc/pgx/v5/pgtype"
+
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
+)
 
 const (
 	issueResumeReasonResumed         = "resumed"
@@ -48,4 +55,21 @@ func issueResumeDecision(in issueResumeInput) (bool, string) {
 
 func issueStepChanged(priorWorkflowStep pgtype.Text, currentStep string) bool {
 	return priorWorkflowStep.Valid && priorWorkflowStep.String != "" && currentStep != "" && priorWorkflowStep.String != currentStep
+}
+
+// recordSessionResumeDecision stores the issue-claim resume decision on the
+// claimed run so run provenance can show a session-reuse hit or miss. Best
+// effort: a failed write leaves the columns NULL and the claim succeeds.
+func (h *Handler) recordSessionResumeDecision(ctx context.Context, task *db.AgentTaskQueue, reason string, stepChanged bool) {
+	rows, err := h.Queries.SetTaskSessionResumeDecision(ctx, db.SetTaskSessionResumeDecisionParams{
+		ID:                       task.ID,
+		RuntimeID:                task.RuntimeID,
+		DispatchedAt:             task.DispatchedAt,
+		SessionResumeReason:      pgtype.Text{String: reason, Valid: true},
+		SessionResumeStepChanged: pgtype.Bool{Bool: stepChanged, Valid: true},
+	})
+	if err != nil || rows != 1 {
+		slog.Warn("daemon claim: could not record the session resume decision",
+			"task_id", uuidToString(task.ID), "rows", rows, "error", err)
+	}
 }
