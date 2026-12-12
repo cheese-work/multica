@@ -114,3 +114,21 @@ func TestRefuseAgentOwnedCommentGivesTheCommand(t *testing.T) {
 		}
 	}
 }
+
+// L4 (CHE-12607): moving an issue to todo in a paused project is allowed, with
+// one entry_gate_warning that names the paused project.
+func TestPausedProjectIntakeWarnsOnTodo(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	c := newEdgeCase(t, 12607040, intakePOSteps("off"))
+	var projectID string
+	dbfx.QueryRow(t, `SELECT project_id::text FROM issue WHERE id = $1`, c.issueID).Scan(&projectID)
+	dbfx.Exec(t, `UPDATE project SET status = 'paused' WHERE id = $1`, projectID)
+
+	moveIssue(t, c.issueID, "todo").Want(http.StatusOK)
+	wantIssueStatus(t, c.issueID, "todo")
+	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'entry_gate_warning' AND details::text LIKE '%project_active%'`, c.issueID); n != 1 {
+		t.Fatalf("paused-project warnings = %d, want 1", n)
+	}
+}

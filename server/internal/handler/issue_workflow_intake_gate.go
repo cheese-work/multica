@@ -236,8 +236,9 @@ func loadPOIntakeFacts(ctx context.Context, q *db.Queries, issue db.Issue) *issu
 	return facts
 }
 
-// loadOutcomeFacts reads the comments written since the issue newest entered
-// merged. An issue that never entered merged offers every comment.
+// loadOutcomeFacts reads the comments written since the issue's merge: the
+// newest move onto merged, or else the newest merge of a linked pull request.
+// An issue with neither has no merge, and the gate refuses it (CHE-12607).
 func loadOutcomeFacts(ctx context.Context, q *db.Queries, issue db.Issue) *issueworkflow.OutcomeFacts {
 	facts := &issueworkflow.OutcomeFacts{}
 	merged, err := statusEntered(ctx, q, issue, "merged")
@@ -245,6 +246,23 @@ func loadOutcomeFacts(ctx context.Context, q *db.Queries, issue db.Issue) *issue
 		facts.Err = "the merge time could not be read: " + err.Error()
 		return facts
 	}
+	if merged.IsZero() {
+		var prMerged pgtype.Timestamptz
+		err := q.Conn().QueryRow(ctx, `
+			SELECT max(pr.merged_at)
+			FROM issue_pull_request ipr
+			JOIN github_pull_request pr ON pr.id = ipr.pull_request_id
+			WHERE ipr.issue_id = $1 AND ipr.link_kind = 'closing' AND pr.state = 'merged'`, issue.ID).Scan(&prMerged)
+		if err != nil {
+			facts.Err = "the pull request merge time could not be read: " + err.Error()
+			return facts
+		}
+		if !prMerged.Valid {
+			return facts
+		}
+		merged = prMerged.Time
+	}
+	facts.Merged = true
 	comments, err := commentsSince(ctx, q, issue, merged)
 	if err != nil {
 		facts.Err = "the comments could not be read: " + err.Error()
