@@ -146,15 +146,15 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 		return PRResult{pr.Number, pr.HTMLURL}, http.StatusOK, nil
 	}
 
-	// Anything but create must prove the PR is this run's own: its head is the
-	// task branch of the task repository. Close alone also reaches an open
-	// draft of the same issue, left by an earlier run on a sibling branch.
+	// Anything but create must prove the PR belongs to this run's issue: its head
+	// is the task branch of the task repository, or a task branch of the same
+	// issue left by an earlier run.
 	pulls := fmt.Sprintf("%s/pulls/%d", repo, req.Number)
 	if status, err = b.gh(ctx, g, http.MethodGet, pulls, nil, &pr); err != nil {
 		return res, status, err
 	}
 	if !closableBy(pin, req.Op, pr) {
-		return res, http.StatusForbidden, errors.New("that PR is not this run's own")
+		return res, http.StatusForbidden, errors.New("that PR is not this run's own or another run's PR of the same issue")
 	}
 	res = PRResult{pr.Number, pr.HTMLURL}
 	if err := b.write(op); err != nil {
@@ -194,32 +194,52 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 }
 
 // closableBy reports whether the run may act on pr with op. The PR must be in
-// the pinned repository. Other operations need the task branch. A close takes
-// only an open, unmerged draft, on the task branch or on a sibling task branch
-// of the same agent and issue.
+// the pinned repository. A PR on the run's own task branch is always the run's
+// own. Otherwise the PR must be on a task branch of the same issue, whichever
+// agent or run made it: edit and comment take an open, unmerged PR; ready and
+// close take an open, unmerged draft. Merge and review are no broker operation.
 func closableBy(pin Pin, op string, pr ghPR) bool {
 	if id, _ := pin.repoID(); pr.Head.Repo.ID != id {
 		return false
 	}
 	branch := strings.TrimPrefix(pin.Ref, "refs/heads/")
-	if op != "close" {
-		return pr.Head.Ref == branch
+	if pr.Head.Ref == branch {
+		return op != "close" || (pr.Draft && pr.State == "open" && !pr.Merged)
 	}
-	return pr.Draft && pr.State == "open" && !pr.Merged && (pr.Head.Ref == branch || sameIssueBranch(branch, pr.Head.Ref))
-}
-
-// sameIssueBranch reports whether other is a task branch of the same agent and
-// issue as branch. Task branches are agent/<agent>/<issue>-<task key>; the
-// task key holds no "-", so everything up to the last "-" names the issue.
-func sameIssueBranch(branch, other string) bool {
-	slash := strings.LastIndex(branch, "/")
-	dash := strings.LastIndex(branch, "-")
-	if dash < slash || !strings.HasPrefix(branch, "agent/") {
+	if !sameIssueBranch(branch, pr.Head.Ref) || pr.State != "open" || pr.Merged {
 		return false
 	}
-	prefix := branch[:dash+1]
-	key, ok := strings.CutPrefix(other, prefix)
-	return ok && key != "" && !strings.ContainsAny(key, "/-")
+	return pr.Draft || (op != "close" && op != "ready")
+}
+
+// issueOfBranch returns the issue part of a task branch. Task branches are
+// agent/<agent>/<issue>-<task key>; the task key holds no "-", so everything
+// between the agent and the last "-" names the issue.
+func issueOfBranch(branch string) (issue string, ok bool) {
+	rest, ok := strings.CutPrefix(branch, "agent/")
+	if !ok {
+		return "", false
+	}
+	agent, task, ok := strings.Cut(rest, "/")
+	if !ok || agent == "" || strings.Contains(task, "/") {
+		return "", false
+	}
+	dash := strings.LastIndex(task, "-")
+	if dash <= 0 || dash == len(task)-1 {
+		return "", false
+	}
+	return task[:dash], true
+}
+
+// sameIssueBranch reports whether other is a task branch of the same issue as
+// branch, made by any agent.
+func sameIssueBranch(branch, other string) bool {
+	issue, ok := issueOfBranch(branch)
+	if !ok {
+		return false
+	}
+	o, ok := issueOfBranch(other)
+	return ok && o == issue
 }
 
 // tagged adds the merge-method tag the gh guard shim adds, which a PR made
