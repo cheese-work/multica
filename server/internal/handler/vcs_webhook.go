@@ -381,7 +381,9 @@ func (h *Handler) mirrorVCSPullRequest(ctx context.Context, conn db.VcsConnectio
 	if err != nil {
 		return fmt.Errorf("vcs: reconcile links: %w", err)
 	}
-	if ev.State == "merged" && prevState != "merged" {
+	// A close without merge can leave the last open PR closed (CHE-12571); the
+	// decision is a no-op when nothing merged.
+	if (ev.State == "merged" && prevState != "merged") || (ev.State == "closed" && prevState != "closed") {
 		issueIDs, err := qtx.ListIssueIDsForVCSPullRequest(ctx, pr.ID)
 		if err != nil {
 			return fmt.Errorf("vcs: list linked issues: %w", err)
