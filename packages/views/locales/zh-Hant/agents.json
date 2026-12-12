@@ -81,6 +81,10 @@
   },
   "row_actions": {
     "cancel_all_tasks": "取消全部執行",
+    "stop_gracefully": "優雅停止",
+    "drain_done_toast": "已請求停止：已通知 {{count}} 個執行",
+    "drain_none_toast": "沒有需要通知的執行",
+    "drain_failed_toast": "請求優雅停止失敗",
     "duplicate": "複製",
     "restore": "恢復",
     "archive": "歸檔",

@@ -50,7 +50,7 @@ import type { ProviderBreaker } from "../types/provider-breaker";
 import type { GuardDecision, GuardDecisionFilters, GuardStats } from "../types/guard";
 import type { GitHubRateLimitResume, IssueWakeup, IssueWakeupInput, IssueWakeupSummaryRow, PausedWakeup, SystemWakeup, WakeupRun, WorkspaceSystemWakeup } from "../types/issue-wakeup";
 import type { WorkspaceWakeupPage, WorkspaceWakeupFilters, WakeupDefinition, WakeupDefinitionConfig, WakeupDefinitionList, WakeupDefinitionScope, WakeupEffectiveRule } from "../types/issue-wakeup";
-import { GuardDecisionListSchema, GuardStatsSchema, ProviderBreakerListSchema, WorkspaceWakeupPageSchema, IssueWakeupSchema, IssueWakeupSummaryRowSchema, GitHubRateLimitResumeListSchema, PausedWakeupSchema, SystemWakeupSchema, WakeupRunSchema, WorkspaceSystemWakeupSchema, WakeupDefinitionSchema, WakeupDefinitionListSchema, WakeupEffectiveRuleSchema } from "./schemas";
+import { DrainTasksResultSchema, type DrainTasksResult, type DrainTasksScope, GuardDecisionListSchema, GuardStatsSchema, ProviderBreakerListSchema, WorkspaceWakeupPageSchema, IssueWakeupSchema, IssueWakeupSummaryRowSchema, GitHubRateLimitResumeListSchema, PausedWakeupSchema, SystemWakeupSchema, WakeupRunSchema, WorkspaceSystemWakeupSchema, WakeupDefinitionSchema, WakeupDefinitionListSchema, WakeupEffectiveRuleSchema } from "./schemas";
 import { archivedInboxQuery, type ArchivedInboxFilters } from "../inbox/filters";
 import type { ArchivedInboxPage, ArchivedInboxFacets } from "../types/inbox";
 import { parseRunBudget, parseRunBudgetActionResponse, type RunBudgetActionResponse } from "../run-budget/schema";
@@ -2950,6 +2950,23 @@ export class ApiClient {
 
   async cancelAgentTasks(id: string): Promise<{ cancelled: number }> {
     return this.fetch(`/api/agents/${id}/cancel-tasks`, { method: "POST" });
+  }
+
+  /**
+   * Asks running agent turns in scope to checkpoint and stop. Cancels nothing;
+   * `cancelAgentTasks` stays the hard stop.
+   */
+  async drainTasks(scope: DrainTasksScope): Promise<DrainTasksResult> {
+    const raw = await this.fetch("/api/tasks/graceful-stop", {
+      method: "POST",
+      body: JSON.stringify(scope),
+    });
+    return parseWithFallback<DrainTasksResult>(
+      raw,
+      DrainTasksResultSchema,
+      { steered: 0, task_ids: [] },
+      { endpoint: "POST /api/tasks/graceful-stop" },
+    );
   }
 
   async listQoderEnvironments(wsId: string, token: string, baseUrl: string, signal?: AbortSignal) {

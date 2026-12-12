@@ -88,6 +88,8 @@ func TestTaskTokenDeniedOnCrossIssueRoutes(t *testing.T) {
 	}{
 		{"cancel agent tasks", "POST", "/api/agents/" + foreignAgent + "/cancel-tasks", ``,
 			`SELECT count(*) FROM agent_task_queue WHERE id = $1 AND status = 'queued'`, []any{foreignTask}, "", ""},
+		{"drain tasks", "POST", "/api/tasks/graceful-stop", `{"all":true}`,
+			`SELECT count(*) FROM agent_task_queue WHERE id = $1 AND status = 'queued'`, []any{foreignTask}, "", ""},
 		{"archive agent", "POST", "/api/agents/" + foreignAgent + "/archive", ``,
 			`SELECT count(*) FROM agent WHERE id = $1 AND archived_at IS NULL`, []any{foreignAgent}, "", ""},
 		{"set project workflow", "POST", "/api/projects/" + project + "/workflow", `{"workflow_id":null}`,

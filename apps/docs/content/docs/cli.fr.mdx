@@ -145,6 +145,14 @@ multica issue comment add MUL-123 --content-file note.md --steer <task-id>
 multica issue comment add MUL-123 --content-file note.md --steer-active
 ```
 
+Demandez aux exécutions d'agents en cours de s'arrêter proprement (point de contrôle, sauvegarde du travail partiel, arrêt) sans les annuler. Un nouvel appel ne notifie jamais deux fois la même exécution. Les jetons d'exécution des agents ne peuvent pas l'utiliser ; `--all` exige un propriétaire ou un administrateur de l'espace de travail. L'interface Web offre la même action dans le menu de la ligne d'un agent et dans la barre d'actions groupées de la liste des tickets :
+
+```bash
+multica issue drain MUL-123 MUL-124
+multica agent drain <agent>
+multica agent drain --all
+```
+
 Un commentaire d'une tâche d'agent qui mentionne un membre (`[@Nom](mention://member/<id>)`) n'est accepté que comme demande de décision, comme commentaire `--decision-intent`, `--decision-record` ou `--decision-veto`, ou avec `--notify-only`. Utilisez `--notify-only` pour une simple information qui n'attend pas de réponse. Il n'ouvre jamais d'attente et ne compte jamais comme demande de décision. Il ne se combine pas avec les options de décision. Le contrôle lit le lien de mention, pas le texte, et un lien dans du code compte. Le réglage d'espace de travail `ask_guard_mode` (`off`, `warn`, `block`) décide si un commentaire refusé est seulement journalisé ou renvoie 422. Les tâches de chat et les appels sans tâche sont seulement journalisés. Une modification qui ajoute une mention de membre suit la même règle.
 
 ```bash

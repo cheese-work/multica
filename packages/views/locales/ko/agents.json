@@ -81,6 +81,10 @@
   },
   "row_actions": {
     "cancel_all_tasks": "모든 실행 취소",
+    "stop_gracefully": "정상 중지",
+    "drain_done_toast": "중지를 요청했습니다: 실행 {{count}}개에 알림",
+    "drain_none_toast": "알릴 실행이 없습니다",
+    "drain_failed_toast": "정상 중지 요청에 실패했습니다",
     "duplicate": "복제",
     "restore": "복원",
     "archive": "보관",

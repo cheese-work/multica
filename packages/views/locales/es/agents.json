@@ -84,6 +84,10 @@
   },
   "row_actions": {
     "cancel_all_tasks": "Cancelar todas las ejecuciones",
+    "stop_gracefully": "Detener con calma",
+    "drain_done_toast": "Parada solicitada: {{count}} ejecución(es) notificada(s)",
+    "drain_none_toast": "No hay ejecuciones que notificar",
+    "drain_failed_toast": "No se pudo solicitar la parada ordenada",
     "duplicate": "Duplicar",
     "restore": "Restaurar",
     "archive": "Archivar",

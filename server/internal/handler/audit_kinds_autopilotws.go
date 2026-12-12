@@ -46,6 +46,10 @@ func init() {
 	for _, kind := range []string{"workspace.scheduling.pause", "workspace.scheduling.resume"} {
 		auditKinds[kind] = auditKindSpec{TargetType: "workspace", Allow: []string{"scheduling_paused", "scheduling_paused_by"}}
 	}
+	auditKinds["workspace.tasks.graceful_stop"] = auditKindSpec{
+		TargetType: "workspace",
+		Allow:      []string{"scope", "steered"},
+	}
 	auditKinds["workspace.provider_breaker.reset"] = auditKindSpec{
 		TargetType: "workspace",
 		Allow:      []string{"provider", "state"},

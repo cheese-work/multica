@@ -7,6 +7,7 @@ import {
   Copy,
   ExternalLink,
   Pause,
+  Power,
   Play,
   RotateCcw,
   Settings2,
@@ -123,6 +124,21 @@ export function AgentRowActions({
     }
   };
 
+  // Graceful stop asks running turns to checkpoint; unlike cancel it needs no
+  // confirmation because nothing is cancelled and a repeat is a no-op.
+  const handleDrainTasks = async () => {
+    try {
+      const { steered } = await api.drainTasks({ agent_id: agent.id });
+      toast.success(
+        steered === 0
+          ? t(($) => $.row_actions.drain_none_toast)
+          : t(($) => $.row_actions.drain_done_toast, { count: steered }),
+      );
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : t(($) => $.row_actions.drain_failed_toast));
+    }
+  };
+
   const handleCancelTasks = async () => {
     try {
       const { cancelled } = await api.cancelAgentTasks(agent.id);
@@ -175,6 +191,12 @@ export function AgentRowActions({
           <Settings2 className="h-3.5 w-3.5" />
           {t(($) => $.detail.settings)}
         </DropdownMenuItem>
+        {showStop && runningCount > 0 && (
+          <DropdownMenuItem onClick={() => void handleDrainTasks()}>
+            <Power className="h-3.5 w-3.5" />
+            {t(($) => $.row_actions.stop_gracefully)}
+          </DropdownMenuItem>
+        )}
         {showStop && (
           <DropdownMenuItem
             onClick={() => setConfirmCancel(true)}

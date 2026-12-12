@@ -400,6 +400,8 @@ SELECT EXISTS (
 -- name: SteerRunningTasksOnMachine :many
 -- CHE-12024: binds one system-authored steering comment to every running,
 -- steer-capable issue turn on a machine (or, with project_id, of one project).
+-- User-initiated drains (CHE-12569) add workspace_id plus an optional agent_id
+-- or issue_ids scope on top of the same one-per-(task, kind) guard.
 -- The client_request_id is derived from (task, kind), so a repeat call adds
 -- nothing: each turn receives the message at most once per kind.
 WITH targets AS MATERIALIZED (
@@ -415,6 +417,9 @@ WITH targets AS MATERIALIZED (
       AND (sqlc.narg('machine_owner_id')::uuid IS NULL
            OR (COALESCE(r.owner_id, r.workspace_id) = sqlc.narg('machine_owner_id')::uuid AND r.daemon_id = @daemon_id::text))
       AND (sqlc.narg('project_id')::uuid IS NULL OR i.project_id = sqlc.narg('project_id')::uuid)
+      AND (sqlc.narg('workspace_id')::uuid IS NULL OR r.workspace_id = sqlc.narg('workspace_id')::uuid)
+      AND (sqlc.narg('agent_id')::uuid IS NULL OR t.agent_id = sqlc.narg('agent_id')::uuid)
+      AND (sqlc.narg('issue_ids')::uuid[] IS NULL OR t.issue_id = ANY(sqlc.narg('issue_ids')::uuid[]))
       AND NOT EXISTS (
           SELECT 1 FROM task_supplement s
           WHERE s.task_id = t.id AND s.client_request_id = md5(t.id::text || ':' || @kind::text)::uuid)

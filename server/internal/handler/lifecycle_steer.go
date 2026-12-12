@@ -18,8 +18,11 @@ import (
 
 const (
 	gracefulStopKindDrain = "graceful-stop-drain"
-	defaultGracefulGrace  = 120 * time.Second
-	gracefulGraceEnv      = "MULTICA_GRACEFUL_STOP_GRACE"
+	// gracefulStopKindUser marks a drain a member asked for (CHE-12569). It is
+	// a separate kind from the machine drain, so one does not mask the other.
+	gracefulStopKindUser = "graceful-stop-user"
+	defaultGracefulGrace = 120 * time.Second
+	gracefulGraceEnv     = "MULTICA_GRACEFUL_STOP_GRACE"
 )
 
 // gracefulStopGrace is the window an agent gets to wind down. Zero disables
