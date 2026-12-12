@@ -12,6 +12,7 @@
  */
 
 import type { ReactNode } from "react";
+import { Button } from "@multica/ui/components/ui/button";
 import { cn } from "@multica/ui/lib/utils";
 import { Download, Eye, FileText, Loader2, Trash2 } from "@multica/ui/icons";
 import { useT } from "../i18n";
@@ -267,11 +268,28 @@ export function AttachmentFileCard({
         )}
       </span>
       {!uploading && actions && <span className="relative shrink-0">{actions}</span>}
-      {!uploading && (canDownload || onDelete) && (
+      {!uploading && (canPreview || canDownload || onDelete) && (
         <span className={cn(
           "relative flex shrink-0 items-center gap-0.5 transition-opacity group-hover/file-card:opacity-100 group-focus-within/file-card:opacity-100 [@media(hover:none)]:opacity-100",
           downloading ? "opacity-100" : "opacity-0",
         )}>
+          {canPreview && (
+            <DeferredTooltip
+              content={t(($) => $.attachment.preview)}
+              trigger={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="text-muted-foreground"
+                  aria-label={t(($) => $.attachment.preview)}
+                  onClick={onPreview}
+                >
+                  <Eye className="size-4" />
+                </Button>
+              }
+            />
+          )}
           {canDownload && (
             <DeferredTooltip
               content={t(($) => $.image.download)}
