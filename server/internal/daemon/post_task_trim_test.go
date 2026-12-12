@@ -52,7 +52,7 @@ func TestPostTaskTerminalTrimRetainsActiveAndServedRoots(t *testing.T) {
 				TaskID: taskID, WorkspaceID: workspaceID, EnvRoot: envRoot,
 				Disposition: "completed", AcknowledgedAt: time.Now().UTC(),
 			}, execenv.GCMeta{})
-			if _, err := os.Stat(filepath.Join(envRoot, "node_modules", "cache.bin")); err != nil {
+			if _, err := os.Stat(filepath.Join(envRoot, "workdir", "node_modules", "cache.bin")); err != nil {
 				t.Fatalf("protected root artifact unavailable: %v", err)
 			}
 			meta, err := execenv.ReadGCMeta(envRoot)
@@ -85,7 +85,7 @@ func TestPostTaskTerminalTrimRetainsReplacementAtClaimedPath(t *testing.T) {
 	})
 
 	for _, root := range []string{movedRoot, originalRoot} {
-		if _, err := os.Stat(filepath.Join(root, "node_modules", "cache.bin")); err != nil {
+		if _, err := os.Stat(filepath.Join(root, "workdir", "node_modules", "cache.bin")); err != nil {
 			t.Errorf("root artifact at %s was removed after replacement: %v", root, err)
 		}
 	}
@@ -107,15 +107,16 @@ func TestSweepTaskArtifactsPinnedStopsOnBudgetCancellation(t *testing.T) {
 	if removed != 0 || reclaimed != 0 || complete {
 		t.Fatalf("cancelled sweep = removed:%d reclaimed:%d complete:%t, want 0/0/incomplete", removed, reclaimed, complete)
 	}
-	if _, err := os.Stat(filepath.Join(envRoot, "node_modules", "cache.bin")); err != nil {
+	if _, err := os.Stat(filepath.Join(envRoot, "workdir", "node_modules", "cache.bin")); err != nil {
 		t.Fatalf("cancelled sweep removed data: %v", err)
 	}
 }
 
 func TestSweepTaskArtifactsPinnedStopsBetweenEntriesWhenBudgetExpires(t *testing.T) {
 	_, envRoot, d := newTerminalReplayTrimFixture(t, "workspace-trim", "task-trim", "issue-trim")
+	workdir := filepath.Join(envRoot, "workdir")
 	for _, name := range []string{".next", "node_modules"} {
-		path := filepath.Join(envRoot, name)
+		path := filepath.Join(workdir, name)
 		if err := os.MkdirAll(path, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -142,7 +143,7 @@ func TestSweepTaskArtifactsPinnedStopsBetweenEntriesWhenBudgetExpires(t *testing
 	}
 	remaining := 0
 	for _, name := range []string{".next", "node_modules"} {
-		if _, err := os.Stat(filepath.Join(envRoot, name)); err == nil {
+		if _, err := os.Stat(filepath.Join(workdir, name)); err == nil {
 			remaining++
 		} else if !os.IsNotExist(err) {
 			t.Fatalf("stat %s: %v", name, err)
@@ -158,7 +159,7 @@ func TestPostTaskTerminalTrimRetainsLinkedArtifactTarget(t *testing.T) {
 		t.Skip("symlink creation is not reliably available on Windows")
 	}
 	_, envRoot, d := newTerminalReplayTrimFixture(t, "workspace-trim", "task-trim", "issue-trim")
-	linkedArtifact := filepath.Join(envRoot, "node_modules")
+	linkedArtifact := filepath.Join(envRoot, "workdir", "node_modules")
 	if err := os.RemoveAll(linkedArtifact); err != nil {
 		t.Fatal(err)
 	}

@@ -114,7 +114,7 @@ func TestTerminalReportReplayAcknowledgementRunsPinnedTrim(t *testing.T) {
 	if sendCalls != 1 {
 		t.Fatalf("terminal report sends = %d, want exactly the acknowledged report and no trim-triggered task call", sendCalls)
 	}
-	if _, err := os.Stat(filepath.Join(envRoot, "node_modules")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(envRoot, "workdir", "node_modules")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("acknowledged replay retained eligible artifact: %v", err)
 	}
 	meta, err := execenv.ReadGCMeta(envRoot)
@@ -158,7 +158,7 @@ func TestTerminalReportReplayRetainsStaleOrUnacknowledgedRoot(t *testing.T) {
 			if pending, delivered := d.replayPendingTerminalReports(context.Background()); pending != tc.wantPending || delivered != tc.wantDelivered {
 				t.Fatalf("replay = pending:%d delivered:%d, want %d/%d", pending, delivered, tc.wantPending, tc.wantDelivered)
 			}
-			if _, err := os.Stat(filepath.Join(envRoot, "node_modules", "cache.bin")); err != nil {
+			if _, err := os.Stat(filepath.Join(envRoot, "workdir", "node_modules", "cache.bin")); err != nil {
 				t.Fatalf("retained root artifact unavailable: %v", err)
 			}
 			meta, err := execenv.ReadGCMeta(envRoot)
@@ -181,10 +181,11 @@ func newTerminalReplayTrimFixture(t *testing.T, workspaceID, ownerTaskID, issueI
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(envRoot, "node_modules"), 0o755); err != nil {
+	workdir := filepath.Join(envRoot, "workdir")
+	if err := os.MkdirAll(filepath.Join(workdir, "node_modules"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(envRoot, "node_modules", "cache.bin"), []byte("cache"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(workdir, "node_modules", "cache.bin"), []byte("cache"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	owner, err := json.Marshal(execenv.EnvRootOwner{WorkspaceID: workspaceID, TaskID: ownerTaskID})
