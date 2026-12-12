@@ -80,7 +80,7 @@ export interface PRAutoComplete {
   /** Unknown future states are kept as strings; the UI renders nothing for them. */
   state: PRAutoCompleteState | (string & {});
   /** PRs the state is about: still open for `waiting`, closed without merging
-   * for `not_merged`, every linked PR for `all_merged`. */
+   * for `not_merged` (no PR merged), the merged PRs for `all_merged`. */
   pull_request_ids: string[];
   issue_disabled: boolean;
   workspace_enabled: boolean;

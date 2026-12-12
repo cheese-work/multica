@@ -2633,6 +2633,15 @@ func (h *Handler) mirrorPullRequestForWorkspace(ctx context.Context, wsID pgtype
 				touched[issueID] = struct{}{}
 			}
 		}
+		// A PR that closes unmerged can be the last open sibling of a merged
+		// replacement (CHE-12386): the merge already happened, so only this
+		// event can owe the decision. A close with no merged sibling decides
+		// not_merged and moves nothing.
+		if state == "closed" && prevState != "closed" {
+			for _, issueID := range issueIDs {
+				touched[issueID] = struct{}{}
+			}
+		}
 		ids := make([]pgtype.UUID, 0, len(touched))
 		for issueID := range touched {
 			ids = append(ids, issueID)

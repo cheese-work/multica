@@ -1076,10 +1076,10 @@ func firePullRequestWebhook(t *testing.T, secret, identifier string, installatio
 	}
 }
 
-// TestWebhook_ClosedSiblingAfterMerge pins the MUL-7429 rule for a sibling
-// that closes without merging: "all linked PRs merged" is the only completion
-// condition, so the issue waits and shows the unmerged PR. Removing that PR
-// from the issue is a PR event and completes it.
+// TestWebhook_ClosedSiblingAfterMerge pins the CHE-12386 rule for a sibling
+// that closes without merging: a closed-unmerged PR (a superseded draft) never
+// blocks completion. The issue waits while a sibling is open or draft, and
+// completes once a PR merged and none is open.
 func TestWebhook_ClosedSiblingAfterMerge(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("handler test fixture not initialized (no DB?)")
@@ -1115,11 +1115,12 @@ func TestWebhook_ClosedSiblingAfterMerge(t *testing.T) {
 		t.Fatalf("CreateGitHubInstallation: %v", err)
 	}
 
-	// Open both PRs.
+	// Open three PRs; PR C is a second superseded draft.
 	firePullRequestWebhook(t, secret, created.Identifier, installationID, "repo-a", 1, "open")
 	firePullRequestWebhook(t, secret, created.Identifier, installationID, "repo-b", 2, "open")
+	firePullRequestWebhook(t, secret, created.Identifier, installationID, "repo-c", 3, "open")
 
-	// Merge PR A — issue must stay in_progress because PR B is still open.
+	// Merge PR A: the issue stays in_progress because PR B and C are open.
 	firePullRequestWebhook(t, secret, created.Identifier, installationID, "repo-a", 1, "merged")
 	intermediate, err := testHandler.Queries.GetIssue(ctx, parseUUID(created.ID))
 	if err != nil {
@@ -1129,28 +1130,92 @@ func TestWebhook_ClosedSiblingAfterMerge(t *testing.T) {
 		t.Fatalf("issue should stay in_progress while sibling PR open, got %q", intermediate.Status)
 	}
 
-	// Close PR B WITHOUT merging — a closed PR is not a merged one, so the
-	// issue keeps waiting and names the unmerged PR.
+	// Close PR B without merging: PR C is still open, so the issue keeps waiting.
 	firePullRequestWebhook(t, secret, created.Identifier, installationID, "repo-b", 2, "closed")
-	afterClose, err := testHandler.Queries.GetIssue(ctx, parseUUID(created.ID))
+	afterFirstClose, err := testHandler.Queries.GetIssue(ctx, parseUUID(created.ID))
 	if err != nil {
 		t.Fatalf("GetIssue: %v", err)
 	}
-	if afterClose.Status != "in_progress" {
-		t.Fatalf("a closed-unmerged sibling must block auto-complete, got %q", afterClose.Status)
+	if afterFirstClose.Status != "in_progress" {
+		t.Fatalf("an open sibling must still block auto-complete, got %q", afterFirstClose.Status)
 	}
-	if got := prAutoCompleteStateForTest(t, created.ID); got.State != prAutoCompleteNotMerged || len(got.PullRequestIDs) != 1 {
-		t.Fatalf("auto_complete = %+v, want not_merged naming the closed PR", got)
+	if got := prAutoCompleteStateForTest(t, created.ID); got.State != prAutoCompleteWaiting {
+		t.Fatalf("auto_complete = %+v, want waiting on the open PR", got)
 	}
 
-	// Removing the abandoned PR leaves only merged work behind.
-	unlinkPRForTest(t, created.ID, githubPRIDForTest(t, "repo-b", 2))
+	// Close PR C without merging: PR A merged and nothing is open, so the
+	// closed-unmerged PRs no longer block. The close event owes the completion
+	// decision (CHE-12386), so the issue moves to done.
+	firePullRequestWebhook(t, secret, created.Identifier, installationID, "repo-c", 3, "closed")
 	final, err := testHandler.Queries.GetIssue(ctx, parseUUID(created.ID))
 	if err != nil {
 		t.Fatalf("GetIssue: %v", err)
 	}
 	if final.Status != "done" {
-		t.Errorf("expected issue 'done' after the unmerged PR was removed, got %q", final.Status)
+		t.Errorf("expected issue 'done' once no PR is open and one merged, got %q", final.Status)
+	}
+	// Once the issue is done the GUI state is terminal, so the move itself is
+	// the assertion; all_merged before it is covered by the unit tests.
+}
+
+// TestWebhook_MergeAfterSupersededDrafts is the CHE-12386 incident order: two
+// drafts close unmerged, then the replacement PR merges. The merge completes
+// the issue.
+func TestWebhook_MergeAfterSupersededDrafts(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("handler test fixture not initialized (no DB?)")
+	}
+	ctx := context.Background()
+	secret := "superseded-drafts-secret"
+	t.Setenv("GITHUB_WEBHOOK_SECRET", secret)
+
+	req := newRequest("POST", "/api/issues?workspace_id="+testWorkspaceID, map[string]any{
+		"title":  "Merge after superseded drafts",
+		"status": "in_progress",
+	})
+	w := testutil.Call(t, testHandler.CreateIssue, req).Want(http.StatusCreated)
+	var created IssueResponse
+	json.NewDecoder(w.Body).Decode(&created)
+
+	t.Cleanup(func() {
+		testPool.Exec(ctx, `DELETE FROM issue_pull_request_exclusion WHERE issue_id = $1`, created.ID)
+		testPool.Exec(ctx, `DELETE FROM issue_pull_request WHERE issue_id = $1`, created.ID)
+		testPool.Exec(ctx, `DELETE FROM github_pull_request WHERE workspace_id = $1`, testWorkspaceID)
+		testPool.Exec(ctx, `DELETE FROM github_installation WHERE workspace_id = $1`, testWorkspaceID)
+		testPool.Exec(ctx, `DELETE FROM activity_log WHERE issue_id = $1`, created.ID)
+		testPool.Exec(ctx, `DELETE FROM issue WHERE id = $1`, created.ID)
+	})
+
+	const installationID int64 = 66778900
+	if _, err := testHandler.Queries.CreateGitHubInstallation(ctx, db.CreateGitHubInstallationParams{
+		WorkspaceID:    parseUUID(testWorkspaceID),
+		InstallationID: installationID,
+		AccountLogin:   "superseded-drafts-acct",
+		AccountType:    "User",
+	}); err != nil {
+		t.Fatalf("CreateGitHubInstallation: %v", err)
+	}
+
+	firePullRequestWebhook(t, secret, created.Identifier, installationID, "repo-a", 1, "open")
+	firePullRequestWebhook(t, secret, created.Identifier, installationID, "repo-b", 2, "open")
+	firePullRequestWebhook(t, secret, created.Identifier, installationID, "repo-a", 1, "closed")
+	firePullRequestWebhook(t, secret, created.Identifier, installationID, "repo-b", 2, "closed")
+	firePullRequestWebhook(t, secret, created.Identifier, installationID, "repo-c", 3, "open")
+	firePullRequestWebhook(t, secret, created.Identifier, installationID, "repo-c", 3, "merged")
+
+	final, err := testHandler.Queries.GetIssue(ctx, parseUUID(created.ID))
+	if err != nil {
+		t.Fatalf("GetIssue: %v", err)
+	}
+	if final.Status != "done" {
+		t.Errorf("expected issue 'done' after the replacement PR merged, got %q", final.Status)
+	}
+	ready, err := testHandler.Queries.IssuePullRequestsAllMerged(ctx, parseUUID(created.ID))
+	if err != nil {
+		t.Fatalf("IssuePullRequestsAllMerged: %v", err)
+	}
+	if !ready {
+		t.Error("IssuePullRequestsAllMerged must ignore the closed-unmerged PRs when one merged")
 	}
 }
 
