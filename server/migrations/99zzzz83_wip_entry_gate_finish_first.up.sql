@@ -4,10 +4,19 @@
 -- wip_gated_issue: true when a queued run of the issue is an entry into
 -- in-progress work and so counts against the workspace WIP cap. That is every
 -- run of a todo, blocked, need_decision or agent_review issue, and the first
--- run of an in_progress issue (a direct start: the status was written straight
--- to in_progress). A later run of an in_progress issue continues work that
--- already holds its slot. p_except_task_id is left out of the "has run before"
--- test, so the run just claimed does not make its own issue a continuation.
+-- run of the current in_progress entry (a direct start: the status was written
+-- straight to in_progress). A later run of an in_progress issue continues work
+-- that already holds its slot.
+--
+-- The entry is the issue's newest status_changed row, when it names the current status. A run
+-- holds the slot of that entry when it was dispatched at or after the move, or
+-- was still active (not completed) when the move happened, as when a todo run
+-- admitted into a slot moves its own issue to in_progress. A run that finished
+-- before the move holds nothing: blocked -> in_progress after an earlier run
+-- is a new entry and is gated. Without a status row (issues from before the
+-- activity log, direct SQL writes) any earlier dispatch counts, as before.
+-- p_except_task_id is left out of the "has run" test, so the run just claimed
+-- does not make its own issue a continuation.
 CREATE OR REPLACE FUNCTION wip_gated_issue(p_issue_id uuid, p_except_task_id uuid)
 RETURNS boolean
 LANGUAGE sql
@@ -19,8 +28,18 @@ AS $$
                 SELECT 1 FROM agent_task_queue p
                 WHERE p.issue_id = i.id
                   AND p.first_dispatched_at IS NOT NULL
-                  AND p.id IS DISTINCT FROM p_except_task_id))
-        FROM issue i WHERE i.id = p_issue_id
+                  AND p.id IS DISTINCT FROM p_except_task_id
+                  AND (entered.entered_at IS NULL
+                       OR p.first_dispatched_at >= entered.entered_at
+                       OR p.completed_at IS NULL
+                       OR p.completed_at >= entered.entered_at)))
+        FROM issue i
+        LEFT JOIN LATERAL (
+            SELECT CASE WHEN a.details->>'to' = i.status THEN a.created_at END AS entered_at FROM activity_log a
+            WHERE a.issue_id = i.id AND a.action = 'status_changed'
+            ORDER BY a.created_at DESC, a.id DESC LIMIT 1
+        ) entered ON true
+        WHERE i.id = p_issue_id
     ), false);
 $$;
 
