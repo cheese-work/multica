@@ -82,8 +82,7 @@ func guardPingPong(ctx context.Context, q *db.Queries, issueID pgtype.UUID, targ
 }
 
 // loadPingPongHistory reads the issue's status moves and progress markers
-// since the window start: forward status moves, PRs linked, and the first sight
-// of each PR head (its earliest check suite).
+// since the window start: forward status moves, PRs linked and PR head changes.
 func loadPingPongHistory(ctx context.Context, q *db.Queries, issueID pgtype.UUID, since time.Time) ([]runguard.Transition, []time.Time, error) {
 	rows, err := q.Conn().Query(ctx, `
 		SELECT created_at, COALESCE(details->>'from', ''), COALESCE(details->>'to', '')
@@ -112,15 +111,15 @@ func loadPingPongHistory(ctx context.Context, q *db.Queries, issueID pgtype.UUID
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
+	// Progress from a PR: a newly linked PR, and each head change. Head changes
+	// are the PR event store's immutable head_changed rows, not check-suite
+	// timestamps: a head without a suite still counts, and a later update to an
+	// old head's suite does not.
 	prRows, err := q.Conn().Query(ctx, `
 		SELECT ip.linked_at FROM issue_pull_request ip WHERE ip.issue_id = $1 AND ip.linked_at > $2
 		UNION ALL
-		SELECT first_seen FROM (
-			SELECT min(cs.updated_at) AS first_seen
-			FROM issue_pull_request ip JOIN github_pull_request_check_suite cs ON cs.pr_id = ip.pull_request_id
-			WHERE ip.issue_id = $1
-			GROUP BY cs.pr_id, cs.head_sha) heads
-		WHERE first_seen > $2`, issueID, since)
+		SELECT e.observed_at FROM issue_pr_event e
+		WHERE e.issue_id = $1 AND e.kind = 'head_changed' AND e.observed_at > $2`, issueID, since)
 	if err != nil {
 		return nil, nil, err
 	}

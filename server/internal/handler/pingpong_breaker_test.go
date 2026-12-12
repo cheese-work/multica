@@ -113,6 +113,54 @@ func TestPingPongProgressBetweenCyclesResets(t *testing.T) {
 	}
 }
 
+// headChanged links a PR to the case's issue and stores a head_changed event.
+// The PR has no check suite at all.
+func (c budgetCase) headChanged(t *testing.T, age time.Duration) {
+	t.Helper()
+	pr := c.linkedPR(t, 7)
+	dbfx.Exec(t, `INSERT INTO issue_pr_event (workspace_id, issue_id, pull_request_id, kind, head_sha, observed_at, dedupe_key)
+		VALUES ($1,$2,$3,'head_changed','new-head', now() - $4::interval, 'head_changed|new-head')`, testWorkspaceID, c.issueID, pr, age.String())
+}
+
+// linkedPR links a PR to the case's issue 30 hours ago, before any cycle.
+func (c budgetCase) linkedPR(t *testing.T, number int) string {
+	t.Helper()
+	pr := dbfx.Insert(t, "github_pull_request", testutil.Cols{
+		"workspace_id": testWorkspaceID, "installation_id": 1, "repo_owner": "o", "repo_name": "r", "pr_number": number,
+		"title": "t", "state": "open", "html_url": "u", "pr_created_at": time.Now().Add(-48 * time.Hour), "pr_updated_at": time.Now(),
+	})
+	dbfx.Exec(t, `INSERT INTO issue_pull_request (issue_id, pull_request_id, linked_at) VALUES ($1,$2, now() - interval '30 hours')`, c.issueID, pr)
+	return pr
+}
+
+func TestPingPongHeadChangeWithoutACheckSuiteResetsTheCount(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	c := pingPongCase(t, 12608040, "block")
+	c.move(t, "in_progress", "blocked", 5*time.Hour)
+	c.headChanged(t, 3*time.Hour)
+	c.move(t, "in_progress", "blocked", time.Hour)
+	if err := c.enqueue(t); err != nil {
+		t.Fatalf("run refused after a new PR head: %v", err)
+	}
+}
+
+func TestPingPongOldHeadSuiteUpdateDoesNotReset(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	c := pingPongCase(t, 12608041, "block")
+	c.move(t, "in_progress", "blocked", 5*time.Hour)
+	c.move(t, "in_progress", "blocked", time.Hour)
+	pr := c.linkedPR(t, 8)
+	dbfx.Exec(t, `INSERT INTO github_pull_request_check_suite (pr_id, suite_id, head_sha, app_id, status, updated_at)
+		VALUES ($1, 1, 'old-head', 1, 'completed', now() - interval '30 minutes')`, pr)
+	if err := c.enqueue(t); !errors.Is(err, service.ErrPingPong) {
+		t.Fatalf("run = %v, want ErrPingPong: a suite update on an old head is not progress", err)
+	}
+}
+
 func TestPingPongWarnAndOffNeverRefuse(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
