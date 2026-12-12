@@ -1,6 +1,9 @@
 package decisiontx
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // CHE-10344 (CHE-7035 R3): the question and the options may not hand a human a
 // merge-queue, re-queue, rebase or re-run-checks step. These are the four asks
@@ -28,7 +31,7 @@ func TestDecisionAsksRefuseAgentOwnedQueueAndRebaseSteps(test *testing.T) {
 			ask["options"].([]any)[0].(map[string]any)["what_happens"] = tc.what
 			_, err := decodeMap(ask)
 			got := errString(err)
-			if got != "ask.decision "+agentOwnedMessage && got != "ask.options[0].what_happens "+agentOwnedMessage {
+			if !strings.HasPrefix(got, "ask.decision "+agentOwnedMessage) && !strings.HasPrefix(got, "ask.options[0].what_happens "+agentOwnedMessage) {
 				test.Fatalf("error = %q", got)
 			}
 		})
@@ -76,6 +79,47 @@ func TestDecisionAsksAllowAgentDoneQueueAndRebaseSteps(test *testing.T) {
 			ask["options"].([]any)[0].(map[string]any)["what_happens"] = tc.what
 			if _, err := decodeMap(ask); err != nil {
 				test.Fatal(err)
+			}
+		})
+	}
+}
+
+// Q1 (13 Dec 2026): CHE-11035 asked Cheese "Authorize draft PR update" as a
+// publish card for a routine review-fix push. That card is refused now.
+func TestDecisionAsksRefuseDraftPRUpdate(test *testing.T) {
+	for _, tc := range []struct{ name, decision, what string }{
+		{"che11035 card", "Authorize draft PR update on #2661?", "The agent pushes the review fix to the draft PR."},
+		{"publish framing", "Publish the review fixes to the draft PR?", "The draft PR is updated."},
+		{"option addressed to the human", "Ship PR 7?", "You push the fixes to the draft PR."},
+		{"open a new PR", "May the agent open a new draft PR?", "A draft PR is opened."},
+	} {
+		test.Run(tc.name, func(test *testing.T) {
+			ask := validAskMap()
+			ask["decision"] = tc.decision
+			ask["options"].([]any)[0].(map[string]any)["what_happens"] = tc.what
+			_, err := decodeMap(ask)
+			got := errString(err)
+			if !strings.Contains(got, agentOwnedMessage) || !strings.Contains(got, "run: multica git") {
+				test.Fatalf("error = %q", got)
+			}
+		})
+	}
+}
+
+// A hard escalation in the same ask keeps it human: a merge, a release, a new
+// repository, production, secrets, spend.
+func TestDecisionAsksKeepDraftPRWithHardEscalation(test *testing.T) {
+	for _, decision := range []string{
+		"Update the draft PR and then merge it into the default branch?",
+		"Push the draft PR to a new public repository?",
+		"Update the draft PR as part of the production deploy?",
+		"Update the draft PR, which spends $200 of budget?",
+	} {
+		test.Run(decision, func(test *testing.T) {
+			ask := validAskMap()
+			ask["decision"] = decision
+			if _, err := decodeMap(ask); err != nil && strings.Contains(err.Error(), agentOwnedMessage) {
+				test.Fatalf("a hard escalation stays askable: %v", err)
 			}
 		})
 	}

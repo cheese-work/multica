@@ -226,7 +226,7 @@ func (h *Handler) postEntryWarning(ctx context.Context, w *workflowWrite, issue 
 // warn gate is recorded once the issue row exists, in the create transaction:
 // the same activity row and first-warning comment as a move into the step.
 func (h *Handler) createEntryGate(workspaceID pgtype.UUID, actorType, actorID string) service.CreateEntryGate {
-	return func(ctx context.Context, q *db.Queries, step issueworkflow.Step, hasParent bool) (service.RecordCreateEntry, error) {
+	return func(ctx context.Context, q *db.Queries, step issueworkflow.Step, hasParent bool, title, description string) (service.RecordCreateEntry, error) {
 		if len(step.Entry) == 0 {
 			return nil, nil
 		}
@@ -239,7 +239,12 @@ func (h *Handler) createEntryGate(workspaceID pgtype.UUID, actorType, actorID st
 			return nil, err
 		}
 		var blocking, warning []issueworkflow.EntryFailure
-		for _, f := range issueworkflow.EvaluateEntry(step.Entry, issueworkflow.Facts{IssueStatuses: statuses, HasParent: hasParent}) {
+		facts := issueworkflow.Facts{IssueStatuses: statuses, HasParent: hasParent}
+		if entryGateOn(step, issueworkflow.GuardIntakePO) {
+			// A new issue has no comments yet: the title and the description are its intake.
+			facts.IntakePO = &issueworkflow.POIntakeFacts{Title: title, Lines: issueworkflow.ParsePOLines(description)}
+		}
+		for _, f := range issueworkflow.EvaluateEntry(step.Entry, facts) {
 			if f.Mode == issueworkflow.EntryModeBlock {
 				blocking = append(blocking, f)
 			} else {

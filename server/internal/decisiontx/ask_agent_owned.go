@@ -19,11 +19,51 @@ import (
 // such as release/1.2 or v1.2.3-rc.1 stays inside the step.
 const stepGap = `(?:[^.\n]|\.\S)`
 
-var agentOwnedStep = regexp.MustCompile(`(?i)` +
-	`\bready for review\b|\bmark(?:ed|ing)?\b` + stepGap + `{0,30}\bready\b|\bundraft\b|\bgh pr ready\b` +
-	`|\bretarget\b|\bgh pr edit\b[^\n]*(?:--base\b|\s(?-i:-B))|\brebase\b` +
-	`|\bre-?run\b` + stepGap + `{0,40}\b(?:CI|checks?|workflow|jobs?|runs?)\b|\bgh run rerun\b` +
-	`|\b(?:close|link)\b` + stepGap + `{0,30}(?:\b(?:issue|PR|pull request)\b|\b[A-Za-z][A-Za-z0-9]*-\d+\b|#\d+)`)
+// Per-step patterns. Each one has an exact command an agent runs itself, so a
+// refusal can name it. agentOwnedStep is the union of all of them.
+const (
+	readyPattern    = `\bready for review\b|\bmark(?:ed|ing)?\b` + stepGap + `{0,30}\bready\b|\bundraft\b|\bgh pr ready\b`
+	retargetPattern = `\bretarget\b|\bgh pr edit\b[^\n]*(?:--base\b|\s(?-i:-B))`
+	rebasePattern   = `\brebase\b`
+	ciRerunPattern  = `\bre-?run\b` + stepGap + `{0,40}\b(?:CI|checks?|workflow|jobs?|runs?)\b|\bgh run rerun\b|\bgit ci rerun\b`
+	closePattern    = `\b(?:close|link)\b` + stepGap + `{0,30}(?:\b(?:issue|PR|pull request)\b|\b[A-Za-z][A-Za-z0-9]*-\d+\b|#\d+)`
+	// Q1 (Cheese, 13 Dec 2026): pushing or updating a draft PR in a registered
+	// workspace project repo is routine agent work, not a publish escalation.
+	// Only the imperative and infinitive forms match: "pushed" reports a fact.
+	draftPRPattern = `\b(?:push(?:ing)?|updat(?:e|ing)|amend(?:ing)?|force-?push(?:ing)?|authori[sz]e|publish(?:ing)?)\b` + stepGap + `{0,40}\bdraft\s+(?:PR|pull request)s?\b` +
+		`|\bdraft\s+(?:PR|pull request)s?\b` + stepGap + `{0,30}\b(?:updates?|push|review[- ]?fix\w*)\b`
+	prOpenPattern = `\bre-?open\b` + stepGap + `{0,30}\b(?:PR|pull request)\b` +
+		`|\b(?:open|create|raise)\s+(?:a|an|a\s+new|the\s+new|new)\s+(?:draft\s+)?(?:PR|pull request)\b` +
+		`|\bgh pr (?:create|reopen)\b`
+)
+
+var agentOwnedStep = regexp.MustCompile(`(?i)` + strings.Join([]string{readyPattern, retargetPattern, rebasePattern, ciRerunPattern, closePattern, draftPRPattern, prOpenPattern}, `|`))
+
+// agentOwnedCommands names, in match order, the exact command that does each
+// step. A step with no entry (rebase, link, merge) has no broker command, so
+// its refusal carries the general rule only.
+var agentOwnedCommands = []struct {
+	step    *regexp.Regexp
+	command string
+}{
+	{regexp.MustCompile(`(?i)` + ciRerunPattern), "multica git ci rerun [--pr <number>]"},
+	{regexp.MustCompile(`(?i)` + draftPRPattern), "multica git push, then multica git pr edit --number <number> if the title or body changes"},
+	{regexp.MustCompile(`(?i)` + prOpenPattern), "multica git pr create --draft"},
+	{regexp.MustCompile(`(?i)` + readyPattern), "multica git pr ready --number <number>"},
+	{regexp.MustCompile(`(?i)` + retargetPattern), "multica git pr edit --number <number> --base <branch>"},
+	{regexp.MustCompile(`(?i)\b(?:close)\b` + stepGap + `{0,30}\b(?:PR|pull request)\b`), "multica git pr close --number <number>"},
+}
+
+// AgentOwnedCommand returns the exact `multica git ...` command that replaces
+// an agent-owned step in text, "" when the step has none or text has no such step.
+func AgentOwnedCommand(text string) string {
+	for _, entry := range agentOwnedCommands {
+		if entry.step.MatchString(text) {
+			return entry.command
+		}
+	}
+	return ""
+}
 
 var (
 	mergeVerb  = regexp.MustCompile(`(?i)\b(?:merge|gộp)\b`)
@@ -35,6 +75,15 @@ var (
 const branchEdge = "`'\"()[].,;:!?"
 
 const agentOwnedMessage = "is an agent-owned step; do it yourself and ask a human only for spend, production deploy or release, public publication, an irreversible action or an open product choice"
+
+// agentOwnedProblem is the refusal text for a step in text: the general rule,
+// then the exact command when the step has one.
+func agentOwnedProblem(text string) string {
+	if command := AgentOwnedCommand(text); command != "" {
+		return agentOwnedMessage + "; run: " + command
+	}
+	return agentOwnedMessage
+}
 
 // mergeClauses splits text at each merge verb. A clause ends at the next merge
 // verb, a ";" or a period followed by whitespace or the end. "gh pr merge" is a
