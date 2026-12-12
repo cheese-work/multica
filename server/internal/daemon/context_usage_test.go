@@ -62,7 +62,7 @@ func TestReportTaskResult_SendsContextOnComplete(t *testing.T) {
 			result := TaskResult{Status: "completed", Comment: "done", SessionID: "ses-1", WorkDir: "/tmp/foo"}
 			setContext(t, &result, tc.tokens, tc.window)
 			d := &Daemon{client: NewClient(srv.URL), logger: slog.Default()}
-			d.reportTaskResult(context.Background(), "task-1", result, slog.Default())
+			d.reportTaskResult(context.Background(), "task-1", "workspace-1", result, slog.Default())
 
 			rec.mu.Lock()
 			defer rec.mu.Unlock()
