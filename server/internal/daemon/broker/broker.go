@@ -416,6 +416,9 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 	if defRef == ref {
 		return "", http.StatusForbidden, errors.New("the task branch is the repository default branch")
 	}
+	if sibling && lease != "" {
+		return "", http.StatusForbidden, refuse(codeWrongRef, "ref %q belongs to another run of the issue: it takes fast-forward pushes only, never a forced replace", ref)
+	}
 	if sibling {
 		// Another run's branch is continued, never created: a push there must
 		// find the branch already on the remote.

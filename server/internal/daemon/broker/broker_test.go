@@ -665,3 +665,19 @@ func TestPushSiblingBranchRejectsNonFastForward(t *testing.T) {
 		t.Fatalf("sibling moved to %q, want %q", got, tip)
 	}
 }
+
+func TestPushSiblingBranchRefusesLease(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	sibling := "agent/y/task-2"
+	r.seedRemoteBranch(t, sibling)
+	r.checkoutSibling(t, sibling)
+	r.start(t)
+	err := PushWithLease(context.Background(), r.socket, r.work, r.base, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("a forced replace of a sibling branch: %v, want 403", err)
+	}
+	if got := r.remoteRef(t, "refs/heads/"+sibling); got != r.base {
+		t.Fatalf("sibling moved to %q", got)
+	}
+}
