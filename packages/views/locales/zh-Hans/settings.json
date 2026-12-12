@@ -2925,7 +2925,26 @@
         "hint": "处理仅路由的工作流步骤：`todo`、`blocked`、`merged` 和 `need decision`。",
         "no_agent": "无智能体：每个步骤保持自己的智能体。"
       }
-    }
+    },
+    "routing_steps": {
+      "todo": {
+        "label": "待办",
+        "hint": "事项进入待办时唤醒路由代理。"
+      },
+      "blocked": {
+        "label": "已阻塞",
+        "hint": "事项被阻塞时唤醒路由代理。关闭后可避免每次阻塞都触发无效运行。"
+      },
+      "merged": {
+        "label": "已合并",
+        "hint": "关联的拉取请求合并时唤醒路由代理。"
+      },
+      "need_decision": {
+        "label": "待决策",
+        "hint": "事项需要决策时唤醒路由代理。已有未处理决策卡的事项不会唤醒它。"
+      }
+    },
+    "toast_conflict": "编辑期间后台代理已被更改。你的更改未保存，请重试。"
   },
   "personal_background_agents": {
     "title": "后台智能体",

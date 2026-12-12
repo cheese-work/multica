@@ -84,6 +84,8 @@ var settingsKeys = []string{
 	"workflow_by_type", "capability_routing", "agent_role_scope", "review_independence", "workflow_failover",
 	"intake_hold", "quick_first", "quick_create_discovery", "decision_server_actions", "standing_answers", "decision_process_routing",
 	"merge_queue_dequeue_routing", "merge_queue_actor_bindings", "merge_queue_watch_issue",
+	// Only background_agents.routing.statuses (CHE-12590); the settings patch validator refuses any other field of it.
+	"background_agents",
 }
 
 // SettingsKeys lists the allow table keys.

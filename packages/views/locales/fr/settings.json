@@ -2952,7 +2952,26 @@
         "hint": "Gère les étapes de workflow de routage seul : todo, blocked, merged et need decision.",
         "no_agent": "Aucun agent : chaque étape garde son propre agent."
       }
-    }
+    },
+    "routing_steps": {
+      "todo": {
+        "label": "À faire",
+        "hint": "Réveille l'agent de routage quand un ticket passe à À faire."
+      },
+      "blocked": {
+        "label": "Bloqué",
+        "hint": "Réveille l'agent de routage quand un ticket est bloqué. Désactivez pour éviter les exécutions inutiles à chaque blocage."
+      },
+      "merged": {
+        "label": "Fusionné",
+        "hint": "Réveille l'agent de routage quand une pull request liée est fusionnée."
+      },
+      "need_decision": {
+        "label": "Décision requise",
+        "hint": "Réveille l'agent de routage quand un ticket demande une décision. Un ticket avec une carte de décision ouverte ne le réveille jamais."
+      }
+    },
+    "toast_conflict": "Les agents d'arrière-plan ont changé pendant votre modification. Votre changement n'a pas été enregistré ; réessayez."
   },
   "personal_background_agents": {
     "title": "Agents d'arrière-plan",

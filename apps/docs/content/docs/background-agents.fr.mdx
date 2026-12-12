@@ -39,6 +39,10 @@ Quand aucun agent n’est défini, ou qu’aucun agent n’a produit de résulta
 | `compact` | L’agent du DM compacte le DM, comme aujourd’hui. |
 | `routing` | L’agent responsable de l’étape du workflow exécute l’étape, comme aujourd’hui. |
 
+## Étapes de routage
+
+Le job `routing` réveille son agent pour un ensemble d’étapes de workflow : À faire, Bloqué, Fusionné et Décision requise par défaut. Dans **Paramètres > Agents d’arrière-plan**, un propriétaire ou un administrateur active ou désactive chaque étape. Désactivez Bloqué ou Décision requise pour éviter les exécutions de routage sans effet à chaque blocage ou décision. Un ticket avec une carte de décision ouverte ne réveille jamais l’agent de routage. La liste est stockée dans `background_agents.routing.statuses` ; au moins une étape reste active, et un agent de routage doit d’abord être défini.
+
 ## Migration des espaces de travail existants
 
 Si votre espace de travail repose sur l’ancien appel direct au modèle pour les titres ou les boutons, un propriétaire doit définir les agents `dm_title` et `quick_actions` **avant** le déploiement des versions qui suppriment l’appel direct. Sans cette étape, les titres reviennent à la coupe de 60 caractères et les boutons disparaissent. C’est le comportement voulu sans agent, et il est visible dans ces espaces de travail.
