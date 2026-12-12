@@ -4431,6 +4431,20 @@ WHERE id = @id
   AND dispatched_at = @dispatched_at
   AND status = 'dispatched';
 
+-- name: SetTaskSessionResumeDecision :execrows
+-- The issue-claim session-resume decision for one claim generation: the bounded
+-- reason (see handler issueResumeReason*) and whether the workflow step changed
+-- since the prior run. Matches (id, runtime_id, dispatched_at) like
+-- SetTaskClaimSnapshot so a slow handler of an old claim cannot write into a
+-- newer one.
+UPDATE agent_task_queue
+SET session_resume_reason = @session_resume_reason,
+    session_resume_step_changed = @session_resume_step_changed
+WHERE id = @id
+  AND runtime_id = @runtime_id
+  AND dispatched_at = @dispatched_at
+  AND status = 'dispatched';
+
 -- name: SetTaskAppliedSettings :execrows
 -- The daemon-reported launch selection for one claim generation (CHE-2248):
 -- what the daemon passed to the CLI after its own fallbacks and drops, not what

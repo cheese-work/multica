@@ -164,6 +164,20 @@ func claimIssueTaskWithMetrics(t *testing.T, m *obsmetrics.BusinessMetrics, runt
 	return resp
 }
 
+func assertStoredResumeDecision(t *testing.T, taskID, wantReason string, wantStepChanged bool) {
+	t.Helper()
+	var reason *string
+	var stepChanged *bool
+	if err := testPool.QueryRow(context.Background(),
+		`SELECT session_resume_reason, session_resume_step_changed FROM agent_task_queue WHERE id = $1`, taskID,
+	).Scan(&reason, &stepChanged); err != nil {
+		t.Fatalf("read stored resume decision: %v", err)
+	}
+	if reason == nil || *reason != wantReason || stepChanged == nil || *stepChanged != wantStepChanged {
+		t.Errorf("stored resume decision = %v/%v, want %q/%v", reason, stepChanged, wantReason, wantStepChanged)
+	}
+}
+
 func TestClaimTaskByRuntime_IssueResumeAcrossWorkflowSteps(t *testing.T) {
 	if testHandler == nil || testPool == nil {
 		t.Skip("database not available")
@@ -202,6 +216,7 @@ func TestClaimTaskByRuntime_IssueResumeAcrossWorkflowSteps(t *testing.T) {
 		if got := issueClaimResumeCounterValue(t, m, "resumed", "true"); got != 1 {
 			t.Errorf("resumed step_changed=true = %v, want 1", got)
 		}
+		assertStoredResumeDecision(t, resp.Task.ID, "resumed", true)
 	})
 
 	t.Run("different agent on next step stays isolated and records no_prior_session", func(t *testing.T) {
@@ -273,6 +288,7 @@ func TestClaimTaskByRuntime_IssueResumeAcrossWorkflowSteps(t *testing.T) {
 		if got := issueClaimResumeCounterValue(t, m, "claude_cache_ttl", "true"); got != 1 {
 			t.Errorf("claude_cache_ttl step_changed=true = %v, want 1", got)
 		}
+		assertStoredResumeDecision(t, resp.Task.ID, "claude_cache_ttl", true)
 	})
 
 	t.Run("force_fresh_session starts fresh and records force_fresh", func(t *testing.T) {
