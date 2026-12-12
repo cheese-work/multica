@@ -636,6 +636,11 @@ func (h *Handler) checkAgentMove(ctx context.Context, q *db.Queries, prev db.Iss
 		if err != nil && prev.Status == issuestatus.Blocked && params.Status.String == issuestatus.InReview && def.Has(issuestatus.InReview) {
 			return h.checkVerifiedBlockedToInReview(ctx, q, prev, *def)
 		}
+		if err != nil && params.Status.String == "approved" && def.Has("approved") {
+			if step, ok := def.Step(prev.Status); ok && step.Handler.Type == issueworkflow.HandlerHumanByRole && caller.decisionRequestID.Valid {
+				return verifyHumanDecisionAcceptMove(ctx, q, prev, params.Status.String, caller.decisionRequestID)
+			}
+		}
 		return err
 	}
 	// An exit gated by a stored fact (human_done, pr.all_merged) opens only when
@@ -1001,6 +1006,9 @@ type workflowCaller struct {
 	// resumeBlocked surface ErrAgentArchived instead of silently restoring the
 	// step without a run.
 	keepRetiredHandler bool
+	// decisionRequestID cites an answered human decision request that accepts
+	// moving from a human_by_role step into approved (CHE-12434).
+	decisionRequestID pgtype.UUID
 	// External PR evidence snapshot captured outside locks and validated under lock.
 	prSnapshot     *service.ExternalPREvidenceSnapshot
 	prSnapshotOnly bool

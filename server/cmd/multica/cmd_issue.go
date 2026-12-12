@@ -857,6 +857,7 @@ func init() {
 	issueStatusCmd.Flags().StringArray("finding", nil, "Review finding as <P0-P3>@<category>[@revision]:<summary>; repeatable. A changes-requested verdict needs at least one P0 or P1; from round 2 a new P0/P1 needs @revision (the revision introduced it)")
 	issueStatusCmd.Flags().String("blocked-on", "", "With status blocked: what the issue waits for (see the forms in --help)")
 	issueStatusCmd.Flags().String("waiting-on", "", "With status in_review, blocked or need_decision: who acts next, member:<member-id> or none")
+	issueStatusCmd.Flags().String("decision-request-id", "", "ID of an answered human decision request on this issue whose chosen option accepts moving into approved")
 	issueStatusCmd.Flags().String("override-reason", "", "Reason (1-500 characters) to pass a block entry gate of the target step; honored for a person's own login only")
 	issueStatusCmd.Flags().String("output", "table", "Output format: table or json")
 
@@ -3007,6 +3008,9 @@ func runIssueStatus(cmd *cobra.Command, args []string) error {
 	}
 	if reason, _ := cmd.Flags().GetString("override-reason"); strings.TrimSpace(reason) != "" {
 		body["entry_gate_override_reason"] = strings.TrimSpace(reason)
+	}
+	if decisionRequestID, _ := cmd.Flags().GetString("decision-request-id"); strings.TrimSpace(decisionRequestID) != "" {
+		body["decision_request_id"] = strings.TrimSpace(decisionRequestID)
 	}
 	if len(findings) > 0 {
 		body["review_findings"] = findings

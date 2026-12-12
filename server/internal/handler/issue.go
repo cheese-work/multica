@@ -5897,6 +5897,10 @@ type UpdateIssueRequest struct {
 	// issue_blocked_on.go. Refused on any other status. Not accepted by batch
 	// updates.
 	BlockedOn *string `json:"blocked_on,omitempty"`
+	// DecisionRequestID cites an answered human decision request whose chosen
+	// option accepts moving from a human_by_role step to approved (CHE-12434).
+	// Not accepted by batch updates.
+	DecisionRequestID *string `json:"decision_request_id,omitempty"`
 }
 
 func mergeIssueChannelMediaDescription(current, incoming string, base *string, attachments []db.Attachment) string {
@@ -6490,12 +6494,20 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		}
 		req.EntryGateOverrideReason = &reason
 	}
+	var decisionRequestID pgtype.UUID
+	if req.DecisionRequestID != nil && strings.TrimSpace(*req.DecisionRequestID) != "" {
+		parsed, ok := parseUUIDOrBadRequest(w, strings.TrimSpace(*req.DecisionRequestID), "decision_request_id")
+		if !ok {
+			return
+		}
+		decisionRequestID = parsed
+	}
 	callerRun := h.agentRunOnIssue(r, actorType, prevIssue)
 	handoffAssignee, ok := parseHandoffAssignee(w, req.HandoffAssignee)
 	if !ok {
 		return
 	}
-	handoff, workflowWrite, err := h.decideIssueWorkflow(r.Context(), prevIssue, &params, req.Status != nil, touchedType || touchedID, req.EnterWorkflowStep, workflowCaller{run: callerRun, agent: actorType == "agent", findings: req.ReviewFindings, handoffAssignee: handoffAssignee, keepForStep: req.KeepForStep})
+	handoff, workflowWrite, err := h.decideIssueWorkflow(r.Context(), prevIssue, &params, req.Status != nil, touchedType || touchedID, req.EnterWorkflowStep, workflowCaller{run: callerRun, agent: actorType == "agent", findings: req.ReviewFindings, handoffAssignee: handoffAssignee, keepForStep: req.KeepForStep, decisionRequestID: decisionRequestID})
 	// A write that does not touch status, assignment, or workflow entry has no
 	// workflow decision to revalidate. In particular, a concurrent project move
 	// must not reject an unrelated field update after it has waited on the row.
@@ -6511,7 +6523,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		if writeIssueWorkflowError(r.Context(), w, err) {
+		if writeAgentIssueStatusError(w, err) || writeIssueWorkflowError(r.Context(), w, err) {
 			return
 		}
 		slog.Error("update issue: resolve project workflow", append(logger.RequestAttrs(r), "error", err)...)
@@ -6593,7 +6605,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	noStart, noStartReason := h.noStartForHandoff(r.Context(), callerRun, prevIssue, params, handoff, req.SuppressRun)
 	suppressRun := noStart || chained || (handoff != nil && handoff.suppressRun)
 	writeCtx, handed := withWakeupHandedTo(r.Context(), h.handedToAgentIfRun(r, actorType, actorID, prevIssue, params, assigneeSupplied, handoff != nil, suppressRun))
-	writeCtx = withQuickMoveCard(withBudgetActor(writeCtx, r), r)
+	writeCtx = withDecisionRequestID(withQuickMoveCard(withBudgetActor(writeCtx, r), r), decisionRequestID)
 	// The handoff comment rides to the run as context. A run that will start
 	// refuses a comment that is not a live comment of this issue; a move that
 	// starts no run keeps the lenient drop-and-mark of the status history.
@@ -7538,6 +7550,10 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, ok := rawUpdates["duplicate_of_issue_id"]; ok {
 		writeError(w, http.StatusBadRequest, "duplicate_of_issue_id is not supported in batch updates")
+		return
+	}
+	if req.Updates.DecisionRequestID != nil && strings.TrimSpace(*req.Updates.DecisionRequestID) != "" {
+		writeError(w, http.StatusBadRequest, "decision_request_id is not supported in batch updates")
 		return
 	}
 
