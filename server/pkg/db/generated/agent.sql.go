@@ -8681,7 +8681,7 @@ type GetSessionReuseStatsRow struct {
 	RunCount    int32       `json:"run_count"`
 }
 
-// Issue-claim session-reuse decisions (CHE-12665) recorded on runs created in
+// Issue-claim session-reuse decisions (CHE-12665) recorded on runs dispatched in
 // the last @hours hours, grouped per agent so the handler can drop agents the
 // caller cannot see. NULL reason = not recorded (older runs, rerun and chat
 // claims) and is excluded. An optional agent filter narrows to one agent.
