@@ -9,6 +9,7 @@ import (
 // entry in the health map is unknown, and unknown is unhealthy (fail closed).
 type Health struct {
 	Conflicting bool
+	Unknown     bool // mergeability not computed yet; fails closed
 	ChecksOK    bool
 	ChecksWhy   string // why ChecksOK is false
 }
@@ -98,6 +99,8 @@ func Readiness(f Facts, health map[int]Health) Blocker {
 			return Blocker{Ancestor: a.Number, Reason: "health is unknown"}
 		case h.Conflicting:
 			return Blocker{Ancestor: a.Number, Reason: "is CONFLICTING"}
+		case h.Unknown:
+			return Blocker{Ancestor: a.Number, Reason: "mergeability is unknown"}
 		case !h.ChecksOK:
 			why := h.ChecksWhy
 			if why == "" {

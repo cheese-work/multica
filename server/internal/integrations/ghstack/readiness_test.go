@@ -22,6 +22,8 @@ func TestReadiness(t *testing.T) {
 			map[int]Health{1: {Conflicting: true, ChecksOK: true}, 2: {Conflicting: true, ChecksOK: true}}, "ancestor #1 is CONFLICTING"},
 		{"middle ancestor red checks", Facts{N: 3, Default: "main", PRs: []PR{o(1, "b1", "main"), o(2, "b2", "b1"), o(3, "b3", "b2")}},
 			map[int]Health{1: green, 2: {ChecksWhy: "build is failure"}}, "ancestor #2 checks are not green (build is failure)"},
+		{"unknown mergeability fails closed", Facts{N: 2, Default: "main", PRs: []PR{o(1, "b1", "main"), o(2, "b2", "b1")}},
+			map[int]Health{1: {ChecksOK: true, Unknown: true}}, "ancestor #1 mergeability is unknown"},
 		{"unknown health is unhealthy (fail closed)", Facts{N: 2, Default: "main", PRs: []PR{o(1, "b1", "main"), o(2, "b2", "b1")}},
 			nil, "ancestor #1 health is unknown"},
 		{"branching tree: sibling of N does not matter", Facts{N: 3, Default: "main", PRs: []PR{o(1, "b1", "main"), o(2, "b2", "b1"), o(3, "b3", "b1"), with(o(4, "b4", "b1"), Open, false)}},

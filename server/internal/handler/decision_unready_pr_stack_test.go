@@ -80,7 +80,7 @@ func TestProbeLivePRPhantomGreen(t *testing.T) {
 	}}
 	// ancestor #3 is healthy so only the missing required checks block
 	f.routes["/pulls/3"] = `{"state":"open","mergeable_state":"clean","head":{"sha":"h3","ref":"b1"},"base":{"ref":"main"}}`
-	f.routes["/commits/h3/check-runs"] = runs(map[string]string{"build": "success"})
+	f.routes["/commits/h3/check-runs"] = runs(map[string]string{"build": "success", "lint": "success", "test": "success"})
 	f.routes["/commits/h3/status"] = noStatus
 	live := probe(t, f, db.GithubPullRequest{PrNumber: 5})
 	if live.ChecksOK {
@@ -161,6 +161,52 @@ func TestProbeLivePRStackBlocker(t *testing.T) {
 			t.Fatalf("StackBlocker = %q", live.StackBlocker)
 		}
 	})
+}
+
+// An ancestor owes the default branch's required checks on its own head too:
+// six unrelated successes and no core CI on the ancestor block the child.
+func TestProbeLivePRAncestorPhantomGreen(t *testing.T) {
+	green := runs(map[string]string{"build": "success", "lint": "success", "test": "success"})
+	six := map[string]string{"pr-target-1": "success", "pr-target-2": "success", "pr-target-3": "success", "pr-target-4": "success", "pr-target-5": "success", "pr-target-6": "success"}
+	f := fakeGH{routes: map[string]string{
+		"/pulls/5":                `{"state":"open","head":{"sha":"abc","ref":"b2"},"base":{"ref":"b1"}}`,
+		"/commits/abc/check-runs": green,
+		"/commits/abc/status":     noStatus,
+		"/rules/branches/main":    rulesetRequires,
+		"/rules/branches/b1":      `[]`,
+		"/branches/main/protection/required_status_checks": `{"contexts":["test"],"checks":[]}`,
+		"/repos/o/r":             `{"default_branch":"main"}`,
+		"/pulls/3":               `{"state":"open","mergeable_state":"clean","head":{"sha":"h3","ref":"b1"},"base":{"ref":"main"}}`,
+		"/commits/h3/check-runs": runs(six),
+		"/commits/h3/status":     noStatus,
+	}, heads: map[string]string{
+		"b1": `[{"number":3,"state":"open","merged_at":null,"head":{"sha":"h3","ref":"b1"},"base":{"ref":"main"}}]`,
+	}}
+	live := probe(t, f, db.GithubPullRequest{PrNumber: 5})
+	if !strings.HasPrefix(live.StackBlocker, "ancestor #3 checks are not green (") || !strings.Contains(live.StackBlocker, "required check build") {
+		t.Fatalf("StackBlocker = %q", live.StackBlocker)
+	}
+}
+
+// GitHub computes mergeability lazily; "unknown" must not read as healthy.
+func TestProbeLivePRAncestorUnknownMergeabilityFailsClosed(t *testing.T) {
+	for _, state := range []string{"unknown", ""} {
+		f := fakeGH{routes: map[string]string{
+			"/pulls/5":                `{"state":"open","head":{"sha":"abc","ref":"b2"},"base":{"ref":"b1"}}`,
+			"/commits/abc/check-runs": runs(map[string]string{"build": "success"}),
+			"/commits/abc/status":     noStatus,
+			"/repos/o/r":              `{"default_branch":"main"}`,
+			"/pulls/3":                `{"state":"open","mergeable_state":"` + state + `","head":{"sha":"h3","ref":"b1"},"base":{"ref":"main"}}`,
+			"/commits/h3/check-runs":  runs(map[string]string{"build": "success"}),
+			"/commits/h3/status":      noStatus,
+		}, heads: map[string]string{
+			"b1": `[{"number":3,"state":"open","merged_at":null,"head":{"sha":"h3","ref":"b1"},"base":{"ref":"main"}}]`,
+		}}
+		live := probe(t, f, db.GithubPullRequest{PrNumber: 5})
+		if live.StackBlocker != "ancestor #3 mergeability is unknown" {
+			t.Fatalf("state %q: StackBlocker = %q", state, live.StackBlocker)
+		}
+	}
 }
 
 func TestLiveMergeAskProblemsNamesStackBlocker(t *testing.T) {

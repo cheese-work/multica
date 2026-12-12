@@ -154,8 +154,14 @@ func readRequiredContexts(ctx context.Context, client *http.Client, token, repoP
 // readStackBlocker walks the base chain of a PR that targets a non-default
 // branch over the GitHub API and names the first unhealthy ancestor. It reads
 // the chain by head branch, so PRs outside native stacks are covered.
-func readStackBlocker(ctx context.Context, client *http.Client, token, repoPath, owner, def string, n ghstack.PR) (string, error) {
+//
+// Each ancestor owes the same checks the PR owes: the default branch's required
+// contexts plus those of the branch the ancestor targets, each with `success`
+// on the ancestor's exact head. Mergeability that GitHub has not computed yet
+// ("unknown", or empty) is unhealthy: unknown ancestor health fails closed.
+func readStackBlocker(ctx context.Context, client *http.Client, token, repoPath, owner, def string, defRequired []string, n ghstack.PR) (string, error) {
 	prs := []ghstack.PR{n}
+	requiredByBranch := map[string][]string{}
 	type listed struct {
 		Number   int     `json:"number"`
 		State    string  `json:"state"`
@@ -207,7 +213,22 @@ func readStackBlocker(ctx context.Context, client *http.Client, token, repoPath,
 		if err != nil {
 			return "", fmt.Errorf("ancestor pr #%d: %w", open.Number, err)
 		}
-		health[open.Number] = ghstack.Health{Conflicting: d.MergeableState == "dirty", ChecksOK: hc.OK, ChecksWhy: hc.Why}
+		ancestorBase := open.Base.Ref
+		own, cached := requiredByBranch[ancestorBase]
+		if !cached {
+			if own, err = readRequiredContexts(ctx, client, token, repoPath, ancestorBase); err != nil {
+				return "", fmt.Errorf("ancestor pr #%d: %w", open.Number, err)
+			}
+			requiredByBranch[ancestorBase] = own
+		}
+		h := ghstack.Health{Conflicting: d.MergeableState == "dirty", ChecksOK: hc.OK, ChecksWhy: hc.Why}
+		if d.MergeableState == "" || d.MergeableState == "unknown" {
+			h.Unknown = true
+		}
+		if problems := ghstack.RequiredCheckProblems(ghstack.SortedUnion(defRequired, own), hc.Results); len(problems) > 0 && h.ChecksOK {
+			h.ChecksOK, h.ChecksWhy = false, strings.Join(problems, "; ")
+		}
+		health[open.Number] = h
 		base = open.Base.Ref
 	}
 	return ghstack.Readiness(ghstack.Facts{N: n.Number, Default: def, PRs: prs}, health).Line(), nil
@@ -264,10 +285,14 @@ func probeLivePR(ctx context.Context, client *http.Client, token, apiBase string
 		branches = append(branches, def)
 	}
 	var lists [][]string
+	var defRequired []string
 	for _, branch := range branches {
 		names, err := readRequiredContexts(ctx, client, token, repoPath, branch)
 		if err != nil {
 			return live, err
+		}
+		if branch == def {
+			defRequired = names
 		}
 		lists = append(lists, names)
 	}
@@ -276,7 +301,7 @@ func probeLivePR(ctx context.Context, client *http.Client, token, apiBase string
 	}
 	if base != def {
 		n := ghstack.PR{Number: int(pr.PrNumber), Head: details.Head.Ref, Base: base, State: ghstack.Open}
-		blocker, err := readStackBlocker(ctx, client, token, repoPath, pr.RepoOwner, def, n)
+		blocker, err := readStackBlocker(ctx, client, token, repoPath, pr.RepoOwner, def, defRequired, n)
 		if err != nil {
 			return live, err
 		}
