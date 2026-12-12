@@ -288,6 +288,16 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 			if err == nil && !agent.ArchivedAt.Valid && service.BackgroundAgentReachable(ctx, q, bgagents.Routing, prev.WorkspaceID, util.UUIDToString(assigneeID)) {
 				eligible = guard.check(ctx, q, agent) == nil
 			}
+			if eligible {
+				final, exhausted, err := h.failoverReviewerFinal(ctx, q, prev.WorkspaceID, prev.Title, prev.ParentIssueID, guard, assigneeID)
+				if err != nil {
+					return nil, err
+				}
+				if exhausted != nil {
+					return h.recoverProviderDiversityBlocked(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller, def, entering, exhausted)
+				}
+				assigneeID = final
+			}
 		}
 		if !eligible {
 			picked, found, refusal := h.pickReviewer(ctx, q, prev.WorkspaceID, prev.Title, prev.ParentIssueID, guard)
@@ -364,6 +374,25 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 	}
 	stepHandler := issueworkflow.StepAssignee{Type: assigneeType, ID: assigneeID}
 	assignee, overridden, kept := issueworkflow.ResolveStepAssignee(stepHandler, caller.handoffAssignee, sticky)
+	stickyFinal := sticky != nil && caller.handoffAssignee == nil
+	if guard != nil && stickyFinal && entering == statusAgentReview && assignee.Type == issueworkflow.HandlerAgent {
+		// A sticky reviewer is the final automatic pick, so the breaker route applies to it too.
+		final, exhausted, err := h.failoverReviewerFinal(ctx, q, prev.WorkspaceID, prev.Title, prev.ParentIssueID, guard, assignee.ID)
+		if err != nil {
+			return nil, err
+		}
+		if exhausted != nil {
+			return h.recoverProviderDiversityBlocked(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller, def, entering, exhausted)
+		}
+		assignee.ID = final
+	}
+	if step.Handler.Type == issueworkflow.HandlerAuthor && caller.handoffAssignee == nil && assignee.Type == issueworkflow.HandlerAgent {
+		final, err := h.failoverAuthorFinal(ctx, q, prev, entering, assignee.ID, caller)
+		if err != nil {
+			return nil, err
+		}
+		assignee.ID = final
+	}
 	if step.Handler.Type == issueworkflow.HandlerAuthor && caller.handoffAssignee == nil {
 		// The Router never holds an author step such as in_progress (CHE-12075).
 		if routed := issueworkflow.RouterNotImplementer(assignee, stepHandler, routerAgentSet(ctx, q, prev.WorkspaceID)); routed != assignee {
@@ -486,19 +515,35 @@ func (e *reviewHeadAnsweredError) Error() string {
 // handler, or moves already starting from blocked, refuse with the underlying
 // ReviewIndependenceError instead.
 func (h *Handler) recoverProviderDiversityBlocked(ctx context.Context, q *db.Queries, prev db.Issue, params *db.UpdateIssueParams, statusExplicit, assigneeTouched, enterOnMove bool, caller workflowCaller, def *issueworkflow.Definition, entering string, cause *ReviewIndependenceError) (*workflowHandoff, error) {
+	if entering != "blocked" && prev.Status == "blocked" && cause != nil && cause.isBreakerExhausted() &&
+		strings.Contains(cause.Reason, reviewGateDiversityNotSatisfiable) {
+		// An unchanged retry of a parked breaker exhaustion stays blocked with
+		// the recorded cause: no handoff, run or second evidence row (r2 F1).
+		// A changed snapshot no longer yields this cause and re-evaluates.
+		params.Status = pgtype.Text{String: prev.Status, Valid: true}
+		return nil, nil
+	}
 	if entering == "blocked" || prev.Status == "blocked" || cause == nil || !strings.Contains(cause.Reason, reviewGateDiversityNotSatisfiable) {
 		return nil, cause
 	}
 	blockedStep, ok := def.Step("blocked")
-	if !ok || !blockedStep.HandsOff() {
+	if !ok || (!blockedStep.HandsOff() && !cause.isBreakerExhausted()) {
 		return nil, cause
 	}
 	params.Status = pgtype.Text{String: "blocked", Valid: true}
 	caller.handoffAssignee = nil
 	caller.agent = false
 	hand, err := h.decideWorkflowHandoff(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller)
+	if hand == nil && err == nil && cause.isBreakerExhausted() {
+		// A blocked step without a handler is still a parked terminal: keep
+		// the cause and evidence in the same write, with nobody to run.
+		hand = &workflowHandoff{def: *def, step: blockedStep}
+	}
 	if hand != nil {
 		hand.diversityBlocked = cause
+		// A held lab is unavailable, not a reason to start the blocked
+		// handler's run: the move parks without any task.
+		hand.suppressRun = hand.suppressRun || cause.isBreakerExhausted()
 	}
 	return hand, err
 }
@@ -510,6 +555,7 @@ func (w *workflowWrite) recordProviderDiversityBlocked(ctx context.Context, q *d
 	cause := w.handoff.diversityBlocked
 	details, _ := json.Marshal(map[string]string{
 		"reason":        reviewGateDiversityNotSatisfiable,
+		"reason_code":   cause.ReasonCode,
 		"message":       cause.Error(),
 		"attribute":     cause.Attribute,
 		"author_values": strings.Join(cause.AuthorValues, ", "),
@@ -986,6 +1032,9 @@ func writeIssueWorkflowError(ctx context.Context, w http.ResponseWriter, err err
 type workflowCaller struct {
 	run   *db.AgentTaskQueue
 	agent bool
+	// actorType, actorID and originator name who makes the call, so a failover
+	// route never picks an agent that caller may not invoke (CHE-11538).
+	actorType, actorID, originator string
 	// findings come with a reviewer's verdict (CHE-3243).
 	findings []ReviewFinding
 	// handoffAssignee is the assignee this move names for its handoff, in

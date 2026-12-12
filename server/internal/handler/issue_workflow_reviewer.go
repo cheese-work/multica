@@ -86,6 +86,9 @@ type reviewerGuard struct {
 	authorIDs    map[string]bool
 	authorValues []string
 	evidence     map[string][]string
+	// issueID and snapshot feed the failover selector's evidence check.
+	issueID  pgtype.UUID
+	snapshot *service.ExternalPREvidenceSnapshot
 }
 
 func (g *reviewerGuard) refusal(reason string) *ReviewIndependenceError {
@@ -129,6 +132,7 @@ func (h *Handler) loadReviewerGuardWithCaller(ctx context.Context, q *db.Queries
 	}
 	rv := service.ReviewValuesFromSettings(ws.Settings)
 	var commits []reviewindependence.PRCommit
+	var snapshot *service.ExternalPREvidenceSnapshot
 	if caller.prSnapshotOnly {
 		if err := service.ValidatePRHeadBindingsLocked(ctx, q, issue.WorkspaceID, issueID, caller.prSnapshot); err != nil {
 			if errors.Is(err, service.ErrExternalEvidenceMissing) || errors.Is(err, service.ErrExternalEvidenceChanged) {
@@ -137,6 +141,7 @@ func (h *Handler) loadReviewerGuardWithCaller(ctx context.Context, q *db.Queries
 			return nil, err
 		}
 		commits = caller.prSnapshot.Commits
+		snapshot = caller.prSnapshot
 	} else {
 		snap := caller.prSnapshot
 		if snap == nil {
@@ -149,12 +154,13 @@ func (h *Handler) loadReviewerGuardWithCaller(ctx context.Context, q *db.Queries
 			}
 		}
 		commits = snap.Commits
+		snapshot = snap
 	}
 	set, err := rv.IssueAuthorSet(ctx, q, issueID, commits)
 	if err != nil {
 		return nil, err
 	}
-	g := &reviewerGuard{values: rv, authorIDs: set.AgentIDs, authorValues: set.Values, evidence: map[string][]string{}}
+	g := &reviewerGuard{values: rv, authorIDs: set.AgentIDs, authorValues: set.Values, evidence: map[string][]string{}, issueID: issueID, snapshot: snapshot}
 	for value, evidence := range set.Evidence {
 		for _, e := range evidence {
 			addEvidence(g.evidence, value, e)
@@ -202,6 +208,21 @@ func (g *reviewerGuard) check(ctx context.Context, q *db.Queries, agent db.Agent
 // the issue's review class. found is false with a refusal that names the
 // blocker when the workspace lists no reviewer for it or none qualifies.
 func (h *Handler) pickReviewer(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID, title string, parentID pgtype.UUID, g *reviewerGuard) (id pgtype.UUID, found bool, refusal error) {
+	id, found, refusal = h.pickReviewerBaseline(ctx, q, workspaceID, title, parentID, g)
+	if !found || refusal != nil {
+		return id, found, refusal
+	}
+	final, exhausted, err := h.failoverReviewerFinal(ctx, q, workspaceID, title, parentID, g, id)
+	switch {
+	case err != nil:
+		return pgtype.UUID{}, false, err
+	case exhausted != nil:
+		return pgtype.UUID{}, false, exhausted
+	}
+	return final, true, nil
+}
+
+func (h *Handler) pickReviewerBaseline(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID, title string, parentID pgtype.UUID, g *reviewerGuard) (id pgtype.UUID, found bool, refusal error) {
 	typ, _ := issueworkflow.TitleType(title)
 	ws, err := q.GetWorkspace(ctx, workspaceID)
 	if err != nil {
