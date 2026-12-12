@@ -1,4 +1,3 @@
-import { parseMediaPath } from "@multica/core/paths/media";
 import {
   parseWorkspaceSlug,
   readWorkspaceWindowSlug,
@@ -21,8 +20,6 @@ export type IssueWindowContext = IssueWindowRequest & {
   issueId: string;
 };
 
-export type MediaWindowContext = IssueWindowRequest & { kind: "media"; workspaceSlug: string };
-
 /**
  * A tabbed main window. `workspaceSlug` is the workspace it was opened or
  * restored for; without it the window resumes the persisted active workspace.
@@ -31,23 +28,7 @@ export type MainWindowContext = { kind: "main"; workspaceSlug?: string };
 
 export type DesktopWindowContext =
   | MainWindowContext
-  | IssueWindowContext
-  | MediaWindowContext;
-
-export function parseMediaWindowRequest(value: unknown): MediaWindowContext | null {
-  if (!value || typeof value !== "object") return null;
-  const input = value as Record<string, unknown>;
-  const route = parseMediaPath(input.path);
-  if (!route || typeof input.path !== "string") return null;
-  const title = typeof input.title === "string" ? input.title.trim().slice(0, MAX_ISSUE_WINDOW_TITLE_LENGTH) : "";
-  return { kind: "media", path: input.path, title: title || "Media", workspaceSlug: route.workspaceSlug };
-}
-
-export function encodeMediaWindowArgument(request: IssueWindowRequest): string {
-  const context = parseMediaWindowRequest(request);
-  if (!context) throw new Error("Invalid media window request");
-  return `${ISSUE_WINDOW_ARGUMENT_PREFIX}${encodeURIComponent(JSON.stringify({ path: context.path, title: context.title }))}`;
-}
+  | IssueWindowContext;
 
 /**
  * Validate renderer-controlled input before it can become a BrowserWindow
@@ -142,7 +123,7 @@ export function readDesktopWindowContext(
   try {
     const encoded = argument.slice(ISSUE_WINDOW_ARGUMENT_PREFIX.length);
     const decoded = JSON.parse(decodeURIComponent(encoded)) as unknown;
-    return parseIssueWindowRequest(decoded) ?? parseMediaWindowRequest(decoded) ?? main;
+    return parseIssueWindowRequest(decoded) ?? main;
   } catch {
     return main;
   }
