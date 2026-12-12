@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/multica-ai/multica/server/internal/testutil"
@@ -104,31 +105,46 @@ func TestSyncWorkspaceGitHubRepoBindingsPopulatesIDsFromInstallation(t *testing.
 	}
 }
 
-func TestSyncWorkspaceGitHubRepoBindingsKeepsBindingsWhenInstallationFails(t *testing.T) {
+// A failed listing cannot rule out that a repository left the installation, so
+// its binding is dropped (the broker fails closed) and the next daemon read
+// rebinds it once GitHub answers, with no manual sync.
+func TestFailedInstallationListingUnbindsThenDaemonReadRebinds(t *testing.T) {
 	if testHandler == nil || testPool == nil {
 		t.Skip("handler test fixture not initialized (no DB?)")
 	}
 	cleanWorkspaceGitHubRepos(t)
 	const installationID = int64(122428002)
 	seedAllowlistRow(t, installationID, "acme", nil)
-	setHandlerTestWorkspaceRepos(t, []map[string]string{{"url": "https://github.com/acme/widgets.git"}})
+	seedWidgetsBinding(t, installationID)
 	ctx := context.Background()
-	if err := testHandler.Queries.UpsertWorkspaceGitHubRepo(ctx, db.UpsertWorkspaceGitHubRepoParams{
-		WorkspaceID: parseUUID(testWorkspaceID), Slug: "acme/widgets", GithubRepoID: 501, InstallationID: installationID,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	githubUp := false
 	h := bindingTestHandler(func(context.Context, int64) ([]GitHubRepositoryResponse, error) {
-		return nil, errors.New("github unavailable")
+		if !githubUp {
+			return nil, errors.New("github unavailable")
+		}
+		return []GitHubRepositoryResponse{{ID: 501, FullName: "acme/widgets"}}, nil
 	})
 
 	failures, err := h.syncWorkspaceGitHubRepoIDs(ctx, parseUUID(testWorkspaceID))
 	if err != nil || failures != 1 {
 		t.Fatalf("sync = (%d, %v), want one failed installation and no error", failures, err)
 	}
-	rows, _ := h.Queries.ListWorkspaceGitHubRepos(ctx, parseUUID(testWorkspaceID))
-	if len(rows) != 1 || rows[0].GithubRepoID != 501 {
-		t.Fatalf("bindings after a failed sync = %+v, want the earlier binding kept", rows)
+	if n := storedBindingCount(t); n != 0 {
+		t.Fatalf("bindings after a failed listing = %d, want 0 (cannot confirm the repository is still covered)", n)
+	}
+
+	githubUp = true
+	req := newDaemonTokenRequest("GET", "/api/daemon/workspaces/"+testWorkspaceID+"/repos", nil, testWorkspaceID, "test-daemon-mdt")
+	req = withURLParam(req, "workspaceId", testWorkspaceID)
+	var resp struct {
+		GitHubRepoIDs map[string]int64 `json:"github_repo_ids"`
+	}
+	testutil.Call(t, h.GetDaemonWorkspaceRepos, req).Want(http.StatusOK).JSON(&resp)
+	if resp.GitHubRepoIDs["acme/widgets"] != 501 {
+		t.Fatalf("github_repo_ids after recovery = %v, want acme/widgets bound to 501 without a manual sync", resp.GitHubRepoIDs)
+	}
+	if n := storedBindingCount(t); n != 1 {
+		t.Fatalf("stored bindings after recovery = %d, want 1", n)
 	}
 }
 
@@ -257,5 +273,36 @@ func TestInstallationLifecycleEventsRebindRepositories(t *testing.T) {
 				t.Fatalf("bindings after %s = %+v, %v; want acme/widgets bound to 501", name, rows, err)
 			}
 		})
+	}
+}
+
+// Connecting an installation through the setup callback binds the workspace's
+// repositories with no manual sync.
+func TestSetupCallbackBindsRepositoryIDs(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("handler test fixture not initialized (no DB?)")
+	}
+	cleanWorkspaceGitHubRepos(t)
+	const installationID = int64(122428021)
+	ctx := context.Background()
+	t.Cleanup(func() {
+		_, _ = testPool.Exec(ctx, `DELETE FROM github_installation WHERE installation_id = $1`, installationID)
+	})
+	setHandlerTestWorkspaceRepos(t, []map[string]string{{"url": "https://github.com/owner/widgets.git"}})
+	withTestAllowlist(t, "")
+	h := bindingTestHandler(func(_ context.Context, id int64) ([]GitHubRepositoryResponse, error) {
+		if id != installationID {
+			return nil, nil
+		}
+		return []GitHubRepositoryResponse{{ID: 501, FullName: "owner/widgets"}}, nil
+	})
+
+	loc := callSetup(t, h, bindFixture(t, installationID, 9001, true))
+	if !strings.Contains(loc, "github_connected=1") {
+		t.Fatalf("redirect = %q, want success", loc)
+	}
+	rows, err := h.Queries.ListWorkspaceGitHubRepos(ctx, parseUUID(testWorkspaceID))
+	if err != nil || len(rows) != 1 || rows[0].Slug != "owner/widgets" || rows[0].GithubRepoID != 501 || rows[0].InstallationID != installationID {
+		t.Fatalf("bindings after the setup callback = %+v, %v; want owner/widgets bound to 501", rows, err)
 	}
 }

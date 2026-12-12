@@ -326,7 +326,7 @@ func runRepoSync(cmd *cobra.Command, _ []string) error {
 	cli.PrintTable(os.Stdout, []string{"REPOSITORY", "GITHUB REPO ID"}, rows)
 	fmt.Fprintf(os.Stderr, "%d bound, %d unbound.\n", resp.BoundCount, resp.UnboundCount)
 	if resp.SyncErrors > 0 {
-		fmt.Fprintf(os.Stderr, "%d installation(s) could not be listed; their bindings were kept.\n", resp.SyncErrors)
+		fmt.Fprintf(os.Stderr, "%d installation(s) could not be listed; their repositories stay unbound until the next sync.\n", resp.SyncErrors)
 	}
 	return nil
 }

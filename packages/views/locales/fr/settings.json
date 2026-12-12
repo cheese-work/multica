@@ -1469,7 +1469,7 @@
     "repo_ids_syncing": "Synchronisation...",
     "repo_ids_done": "ID de dépôt synchronisés",
     "repo_ids_failed": "Échec de la synchronisation des dépôts",
-    "repo_ids_partial": "Certaines installations n’ont pas pu être listées ; les liaisons existantes ont été conservées.",
+    "repo_ids_partial": "Certaines installations n’ont pas pu être listées ; leurs dépôts restent non liés jusqu’à la prochaine synchronisation.",
     "repo_ids_bound": "ID {{id}}",
     "repo_ids_unbound": "Non lié",
     "repo_ids_unconfigured": "Les identifiants de la GitHub App ne sont pas configurés sur ce serveur ; les dépôts ne peuvent pas être synchronisés.",

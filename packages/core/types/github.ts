@@ -278,7 +278,7 @@ export interface GitHubRepoBindingsResponse {
   can_manage: boolean;
   /** False when the server has no GitHub App credentials, so sync is unavailable. */
   sync_configured: boolean;
-  /** Installations the last sync could not list; their bindings were kept. */
+  /** Installations the last sync could not list; their repositories stay unbound until the next sync. */
   sync_errors?: number;
 }
 

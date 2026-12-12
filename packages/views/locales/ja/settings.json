@@ -1457,7 +1457,7 @@
     "repo_ids_syncing": "同期中...",
     "repo_ids_done": "リポジトリ ID を同期しました",
     "repo_ids_failed": "リポジトリの同期に失敗しました",
-    "repo_ids_partial": "一部のインストールを取得できませんでした。既存の紐付けは保持されています。",
+    "repo_ids_partial": "一部のインストールを取得できませんでした。該当リポジトリは次回の同期まで未紐付けのままです。",
     "repo_ids_bound": "ID {{id}}",
     "repo_ids_unbound": "未紐付け",
     "repo_ids_unconfigured": "このサーバーには GitHub App の認証情報が設定されていないため、リポジトリを同期できません。",

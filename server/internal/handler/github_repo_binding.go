@@ -87,10 +87,13 @@ func planGitHubRepoBindings(configured []string, sources []githubRepoBindingSour
 }
 
 // syncWorkspaceGitHubRepoIDs refreshes the workspace's repository ID bindings
-// from its allowed GitHub App installations. When every installation answers,
-// bindings for repositories no longer covered are removed; when one fails the
-// existing bindings stay, so a GitHub outage never unbinds a working repo. It
-// returns how many installations could not be listed.
+// from its allowed GitHub App installations. A binding survives only when an
+// installation that answered still covers the repository: a repository GitHub
+// no longer lists, and one whose installation could not be listed (so removal
+// cannot be ruled out), is unbound and the broker fails closed for it. An
+// unbound configured repository makes the next daemon read sync again, so a
+// binding dropped by a failed listing returns by itself once GitHub answers.
+// It returns how many installations could not be listed.
 func (h *Handler) syncWorkspaceGitHubRepoIDs(ctx context.Context, workspaceID pgtype.UUID) (int, error) {
 	ws, err := h.Queries.GetWorkspace(ctx, workspaceID)
 	if err != nil {
@@ -136,12 +139,10 @@ func (h *Handler) syncWorkspaceGitHubRepoIDs(ctx context.Context, workspaceID pg
 			return failures, fmt.Errorf("save repository binding: %w", err)
 		}
 	}
-	if failures == 0 {
-		if err := h.Queries.DeleteWorkspaceGitHubReposNotIn(ctx, db.DeleteWorkspaceGitHubReposNotInParams{
-			WorkspaceID: workspaceID, KeepSlugs: append([]string{}, slugs...),
-		}); err != nil {
-			return failures, fmt.Errorf("remove stale repository bindings: %w", err)
-		}
+	if err := h.Queries.DeleteWorkspaceGitHubReposNotIn(ctx, db.DeleteWorkspaceGitHubReposNotInParams{
+		WorkspaceID: workspaceID, KeepSlugs: append([]string{}, slugs...),
+	}); err != nil {
+		return failures, fmt.Errorf("remove stale repository bindings: %w", err)
 	}
 	return failures, nil
 }
@@ -261,7 +262,7 @@ func (h *Handler) SyncWorkspaceGitHubRepoBindings(w http.ResponseWriter, r *http
 // App installation changed (connect, update, removal or a repository change).
 // It runs on a context detached from the request, never fails the caller, and
 // does nothing when GitHub repository access is not configured. A failed sync
-// leaves the stored bindings; the lazy daemon-read sync retries later.
+// drops the bindings it could not confirm; the lazy daemon-read sync rebinds them later.
 func (h *Handler) refreshGitHubRepoBindings(ctx context.Context, workspaceID pgtype.UUID) {
 	if h.githubInstallationRepoLister == nil && !isGitHubRepositoryBrowseConfigured() {
 		return
@@ -294,7 +295,7 @@ var githubRepoSyncThrottle sync.Map // workspace UUID string -> time.Time of the
 // GitHub repository ID map for the daemon broker. When a configured GitHub
 // repository is still unbound it first tries one sync, at most once per
 // interval per workspace, so a newly added repository works without a manual
-// sync. Any failure leaves the stored bindings; the broker then fails closed.
+// sync. A failed sync leaves the stored bindings; the broker fails closed for anything unbound.
 func (h *Handler) githubRepoIDsForDaemon(ctx context.Context, workspaceID pgtype.UUID, workspaceRepos []byte) map[string]int64 {
 	load := func() (map[string]int64, bool) {
 		rows, err := h.Queries.ListWorkspaceGitHubRepos(ctx, workspaceID)

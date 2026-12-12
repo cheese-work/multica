@@ -1426,7 +1426,7 @@
     "repo_ids_syncing": "正在同步...",
     "repo_ids_done": "倉庫 ID 已同步",
     "repo_ids_failed": "同步倉庫失敗",
-    "repo_ids_partial": "部分安裝無法列出；已保留現有綁定。",
+    "repo_ids_partial": "部分安裝無法列出；其儲存庫在下次同步前保持未綁定。",
     "repo_ids_bound": "ID {{id}}",
     "repo_ids_unbound": "未綁定",
     "repo_ids_unconfigured": "此伺服器未設定 GitHub App 憑證，無法同步倉庫。",

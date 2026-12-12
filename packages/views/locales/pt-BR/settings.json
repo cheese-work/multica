@@ -1469,7 +1469,7 @@
     "repo_ids_syncing": "Sincronizando...",
     "repo_ids_done": "IDs de repositório sincronizados",
     "repo_ids_failed": "Falha ao sincronizar os repositórios",
-    "repo_ids_partial": "Algumas instalações não puderam ser listadas; os vínculos existentes foram mantidos.",
+    "repo_ids_partial": "Algumas instalações não puderam ser listadas; os repositórios delas ficam sem vínculo até a próxima sincronização.",
     "repo_ids_bound": "ID {{id}}",
     "repo_ids_unbound": "Não vinculado",
     "repo_ids_unconfigured": "As credenciais do GitHub App não estão configuradas neste servidor, então não é possível sincronizar os repositórios.",
