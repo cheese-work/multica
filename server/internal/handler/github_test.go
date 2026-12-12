@@ -1189,6 +1189,21 @@ func TestWebhook_SupersededClosedPRThenReplacementMerges(t *testing.T) {
 	if got := issueStatusForTest(t, created.ID); got != "done" {
 		t.Fatalf("issue = %q after the replacement PR merged, want done", got)
 	}
+	// AC 3: the status-change activity cites only the merged replacement PR.
+	rows := statusRows(t, created.ID)
+	if len(rows) != 1 {
+		t.Fatalf("status_changed rows = %d, want 1", len(rows))
+	}
+	if rows[0]["pull_requests"] != "#2" {
+		t.Fatalf("pull_requests = %v, want only the merged replacement #2", rows[0]["pull_requests"])
+	}
+	trigger, _ := rows[0]["trigger"].(map[string]any)
+	cause, _ := trigger["cause"].(map[string]any)
+	if prs, _ := cause["prs"].([]any); len(prs) != 1 {
+		t.Fatalf("cause.prs = %v, want exactly the merged PR", cause["prs"])
+	} else if pr, _ := prs[0].(map[string]any); pr["pr_number"] != float64(2) {
+		t.Fatalf("cause.prs[0] = %v, want PR 2", prs[0])
+	}
 }
 
 // TestWebhook_AllClosedWithoutMerge guards the "nothing was delivered" path:
