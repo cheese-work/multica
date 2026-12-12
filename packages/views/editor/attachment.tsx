@@ -405,6 +405,16 @@ export function Attachment({
   // renderer received it — the same pair `collectAttachmentSequence` keys on.
   const sequenceKey =
     state.attachmentId ?? (attachment.kind === "url" ? attachment.url : "");
+  // A URL that names a workspace attachment keeps the ID-keyed preview even
+  // when no record resolved (live chat events, quoted cards, empty
+  // `attachments`): the /content proxy needs only the id.
+  const previewAttachmentId =
+    state.attachmentId ??
+    (attachment.kind === "url"
+      ? attachmentIdFromDownloadURL(attachment.url) ??
+        attachmentIdFromLocalUploadURL(attachment.url) ??
+        attachmentIdFromStorageURL(attachment.url, cdnDomain)
+      : undefined);
 
   const openPreview = () => {
     // Inside an issue / chat, a file opens the surface's shared viewer at its
@@ -433,6 +443,12 @@ export function Attachment({
         // letting the modal re-guess from `filename`, which for a body image
         // is the markdown caption (MUL-7518).
         forceKind: kind ?? undefined,
+        // `mediaUrl` can be a re-signed URL that no longer names the id (and a
+        // storage URL never does); hand the recovered id over for text kinds.
+        attachmentId:
+          !state.attachmentId && !canOpenPreview(kind, false)
+            ? previewAttachmentId
+            : undefined,
       });
     }
   };
@@ -456,7 +472,7 @@ export function Attachment({
   const canPreview =
     kind === "image"
       ? !!mediaUrl
-      : !!shareUrl && canOpenPreview(kind, !!state.attachmentId);
+      : !!shareUrl && canOpenPreview(kind, !!previewAttachmentId);
   const canDownload = !!shareUrl || !!state.attachmentId;
   // Read-only content offers these on right-click too; an editor keeps its
   // edit menu.
@@ -552,7 +568,7 @@ export function Attachment({
           filename={state.filename}
           contentType={state.contentType}
           sizeBytes={state.record?.size_bytes}
-          // Same gate as the row's Eye button: text kinds need the record.
+          // Same gate as the row's Eye button: text kinds need an attachment id.
           canPreview={canPreview}
           canDownload={canDownload}
           scopeRef={scopeRef}
@@ -573,7 +589,7 @@ export function Attachment({
       <AttachmentCard
         filename={state.filename}
         contentType={state.contentType}
-        attachmentId={state.attachmentId}
+        attachmentId={previewAttachmentId}
         href={shareUrl || undefined}
         uploading={state.uploading}
         onPreview={openPreview}

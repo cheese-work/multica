@@ -72,6 +72,7 @@ vi.mock("../i18n", () => ({
 }));
 
 vi.mock("../navigation", () => ({
+  useAppOrigin: () => "https://app.example",
   useNavigation: () => ({
     push: vi.fn(),
     replace: vi.fn(),
@@ -963,6 +964,94 @@ describe("Attachment — html dispatch", () => {
     // show the chrome instead of the iframe.
     expect(screen.getByText("report.html")).toBeTruthy();
     expect(document.querySelector("iframe")).toBeNull();
+  });
+});
+
+describe("Attachment — URL-referenced text file cards (CHE-12460)", () => {
+  const ID = "01a26533-882a-769c-becb-8b2461c07153";
+  const URL_MD = `/api/attachments/${ID}/download`;
+
+  it("shows Eye for a quoted .md card with no attachment context and opens the modal on /content", async () => {
+    resolverState.attachments = [];
+    getAttachmentTextContentMock.mockResolvedValue({ text: "# hi", truncated: false });
+    renderWithQuery(
+      <Attachment
+        attachment={{ kind: "url", url: URL_MD, filename: "CHE-12442-synthesis-r1.md" }}
+      />,
+    );
+    fireEvent.mouseDown(screen.getByRole("button", { name: "Preview" }));
+    await waitFor(() => expect(getAttachmentTextContentMock).toHaveBeenCalled());
+    expect(getAttachmentTextContentMock.mock.calls[0]?.[0]).toBe(ID);
+  });
+
+  it("keeps the recovered id when a cross-origin URL is re-signed before opening", async () => {
+    resolverState.attachments = [];
+    getAttachmentMock.mockResolvedValue(
+      makeRecord({
+        id: ID,
+        filename: "notes.md",
+        content_type: "text/markdown",
+        download_url: "https://cdn.signed.test/notes.md?Signature=abc",
+      }),
+    );
+    getAttachmentTextContentMock.mockResolvedValue({ text: "# hi", originalContentType: "text/markdown" });
+    renderWithQuery(
+      <Attachment
+        attachment={{
+          kind: "url",
+          url: `https://api.other-origin.test/api/attachments/${ID}/download`,
+          filename: "notes.md",
+        }}
+      />,
+    );
+    fireEvent.mouseDown(await screen.findByRole("button", { name: "Preview" }));
+    await waitFor(() => expect(getAttachmentTextContentMock).toHaveBeenCalled());
+    expect(getAttachmentTextContentMock.mock.calls[0]?.[0]).toBe(ID);
+  });
+
+  it("opens a configured-CDN storage .md card through /content with empty attachments", async () => {
+    const cdnDomain = configStore.getState().cdnDomain;
+    configStore.setState({ cdnDomain: "cdn.example.test" });
+    try {
+      resolverState.attachments = [];
+      getAttachmentTextContentMock.mockResolvedValue({ text: "# hi", originalContentType: "text/markdown" });
+      renderWithQuery(
+        <Attachment
+          attachment={{
+            kind: "url",
+            url: `https://cdn.example.test/workspaces/aaaaaaaa-2222-3333-4444-555555555555/${ID}.md`,
+            filename: "notes.md",
+          }}
+        />,
+      );
+      fireEvent.mouseDown(screen.getByRole("button", { name: "Preview" }));
+      await waitFor(() => expect(getAttachmentTextContentMock).toHaveBeenCalled());
+      expect(getAttachmentTextContentMock.mock.calls[0]?.[0]).toBe(ID);
+    } finally {
+      configStore.setState({ cdnDomain });
+    }
+  });
+
+  it("shows Eye on the standalone card layout", () => {
+    resolverState.attachments = [];
+    renderWithQuery(
+      <Attachment
+        layout="card"
+        attachment={{ kind: "url", url: URL_MD, filename: "notes.md" }}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Preview" })).toBeTruthy();
+  });
+
+  it("keeps Eye hidden for an external non-Multica .md URL", () => {
+    resolverState.attachments = [];
+    renderWithQuery(
+      <Attachment
+        attachment={{ kind: "url", url: "https://example.com/notes.md", filename: "notes.md" }}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Preview" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Download" })).toBeTruthy();
   });
 });
 
