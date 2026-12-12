@@ -7247,11 +7247,17 @@ func chatInterimBlocks(steps []db.ListTaskTextStepsRow) []chatInterimBlock {
 	return blocks
 }
 
-// chatInterimBody is the text a block shows in the DM: the same unescape and
-// quick-actions strip the final reply gets, trimmed of chunk-boundary spaces.
+// chatInterimBody is the text a block shows in the DM: the same decode,
+// quick-actions strip and redaction the final reply gets
+// (writeChatCompletionOutcome + reconcileChatInterimOnCompletion), trimmed of
+// chunk-boundary spaces. It must stay byte-identical to that derivation:
+// matchSingleChatBlock / matchConcatenatedChatBlocks compare it against the
+// completion body, and any drift (a blanket unescape turning `\n` in Mermaid
+// labels or `\times` in LaTeX into control characters, or an unredacted token)
+// makes the match miss and writes the whole reply twice (CHE-12461).
 func chatInterimBody(text string) string {
-	body, _ := splitChatQuickActions(util.UnescapeBackslashEscapes(text))
-	return strings.TrimSpace(body)
+	body, _ := splitChatQuickActions(util.DecodeEscapedAgentOutput(text))
+	return strings.TrimSpace(redact.Prose(body))
 }
 
 type chatInterimMessage struct {
