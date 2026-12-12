@@ -133,7 +133,8 @@ func TestWIPCapExcludesPassiveCoordinators(t *testing.T) {
 		// the child holds the only slot's worth of work; the parent is passive.
 		f.fx.Exec(t, `UPDATE issue SET status = 'backlog' WHERE parent_issue_id = $1`, parent)
 		fresh := f.issue(t, "fresh", "todo")
-		return f, f.task(t, fresh, "queued", 2)
+		queued := f.task(t, fresh, "queued", 2)
+		return f, queued
 	}
 	t.Run("excluded by default", func(t *testing.T) {
 		f, queued := setup(wipCap1)
