@@ -97,16 +97,36 @@ func (r *redisRoundTripRecorder) snapshot() (singles []string, pipelines [][]str
 	return append([]string(nil), r.singles...), append([][]string(nil), r.pipelines...)
 }
 
-// newRedisHeartbeatHandler builds a DB-free handler whose heartbeat stores all
-// share rdb, the way the router wires them when Redis is configured.
+// newRedisHeartbeatHandler builds a handler whose heartbeat stores all share
+// rdb, the way the router wires them when Redis is configured. A heartbeat also
+// reads the machine's live pause from the database (heartbeatPause), so the
+// handler carries the test queries; that read is not a Redis round trip.
 func newRedisHeartbeatHandler(rdb redis.UniversalClient, scheduler HeartbeatScheduler) *Handler {
-	return &Handler{
+	h := &Handler{
 		LivenessStore:         NewRedisLivenessStore(rdb),
 		UpdateStore:           NewRedisUpdateStore(rdb),
 		ModelListStore:        NewRedisModelListStore(rdb),
 		LocalSkillListStore:   NewRedisLocalSkillListStore(rdb),
 		LocalSkillImportStore: NewRedisLocalSkillImportStore(rdb),
 		HeartbeatScheduler:    scheduler,
+	}
+	if testHandler != nil {
+		h.Queries = testHandler.Queries
+	}
+	return h
+}
+
+// warmRedisPipeline sends one pipeline before a round-trip count starts. The
+// first pipeline on a client also carries the connection's one-time setup
+// commands (HELLO, SELECT, CLIENT SETINFO) through the hooks; a steady-state
+// heartbeat never pays them.
+func warmRedisPipeline(t *testing.T, rdb redis.UniversalClient) {
+	t.Helper()
+	if _, err := rdb.Pipelined(context.Background(), func(p redis.Pipeliner) error {
+		p.Ping(context.Background())
+		return nil
+	}); err != nil {
+		t.Fatalf("warm Redis pipeline: %v", err)
 	}
 }
 
@@ -174,6 +194,7 @@ func TestDaemonWSHeartbeat_OneRedisRoundTrip(t *testing.T) {
 	h := newRedisHeartbeatHandler(rdb, scheduler)
 	runtimeID := uuid.NewString()
 
+	warmRedisPipeline(t, rdb)
 	recorder.reset()
 	ack, err := h.HandleDaemonWSHeartbeat(context.Background(), freshOnlineLeaseIdentity(runtimeID), runtimeID, protocol.DaemonHeartbeatRequestPayload{RuntimeID: runtimeID})
 	if err != nil {
@@ -232,6 +253,7 @@ func TestDaemonHTTPHeartbeat_OneRedisRoundTrip(t *testing.T) {
 	h.LocalSkillImportStore = stores.LocalSkillImportStore
 	h.HeartbeatScheduler = stores.HeartbeatScheduler
 
+	warmRedisPipeline(t, rdb)
 	recorder.reset()
 	req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/heartbeat", map[string]any{
 		"runtime_id": sentID,
