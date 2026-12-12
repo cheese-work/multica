@@ -1708,7 +1708,13 @@ func deleteWorkspaceTasks(ctx context.Context, qtx *db.Queries, workspaceID pgty
 		taskPage := func(ctx context.Context, owner, cursor pgtype.UUID, limit int32) ([]pgtype.UUID, error) {
 			return kind.taskPage(ctx, qtx, owner, cursor, limit)
 		}
-		if err := discoverTaskIssues(ctx, qtx, ownerFirstPage, ownerPage, taskFirstPage, taskPage, held); err != nil {
+		var screenOwners func(context.Context, []pgtype.UUID) ([]pgtype.UUID, error)
+		if kind.label == "issue" {
+			// Same screen as the sweep below: an issue with no task has no
+			// task page to discover, so one round trip per owner page.
+			screenOwners = qtx.ListIssueOwnersWithTasks
+		}
+		if err := discoverTaskIssues(ctx, qtx, ownerFirstPage, ownerPage, screenOwners, taskFirstPage, taskPage, held); err != nil {
 			return err
 		}
 	}
@@ -1845,11 +1851,15 @@ func (e *issuesWidenedError) Error() string {
 
 // discoverTaskIssues reads every task page of every owner of one kind, locks
 // nothing, and adds the issues the deletion of each page touches to held.
+// screenOwners, when set, drops owners of a page that have no task; a task
+// created after the screen is caught by lockTaskPageIssuesFirst like any other
+// task created after the discovery.
 func discoverTaskIssues(
 	ctx context.Context,
 	qtx *db.Queries,
 	ownerFirstPage func(context.Context, int32) ([]pgtype.UUID, error),
 	ownerPage func(context.Context, pgtype.UUID, int32) ([]pgtype.UUID, error),
+	screenOwners func(context.Context, []pgtype.UUID) ([]pgtype.UUID, error),
 	taskFirstPage func(context.Context, pgtype.UUID, int32) ([]pgtype.UUID, error),
 	taskPage func(context.Context, pgtype.UUID, pgtype.UUID, int32) ([]pgtype.UUID, error),
 	held map[pgtype.UUID]struct{},
@@ -1859,7 +1869,13 @@ func discoverTaskIssues(
 		return fmt.Errorf("discover task issues: list owners: %w", err)
 	}
 	for len(owners) > 0 {
-		for _, ownerID := range owners {
+		candidates := owners
+		if screenOwners != nil {
+			if candidates, err = screenOwners(ctx, owners); err != nil {
+				return fmt.Errorf("discover task issues: screen owners: %w", err)
+			}
+		}
+		for _, ownerID := range candidates {
 			ids, err := taskFirstPage(ctx, ownerID, workspaceDeleteTaskPageSize)
 			for err == nil && len(ids) > 0 {
 				var issueIDs []pgtype.UUID

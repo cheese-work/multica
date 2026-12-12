@@ -69,9 +69,12 @@ FROM generate_series(1, $3::integer) AS n
 	if rowExists(t, "agent_task_queue", f.taskViaIssue) || !rowExists(t, "agent_task_queue", f.neighbourTask) {
 		t.Fatal("expected the issue-owned task to be removed and the neighbour task to survive")
 	}
-	// Three batched owner-page probes plus the existing paged sweep and
-	// verification for the one issue that actually had a task.
-	if recorder.issueTaskQueries > 6 {
-		t.Errorf("used %d issue-task queries, want at most 6", recorder.issueTaskQueries)
+	// Two passes, each bounded by owner pages, never by issue count. The
+	// lock-order discovery pass: three batched owner-page screens plus the
+	// first and empty next task page of the one issue with a task (5). The
+	// sweep: three screens plus the paged sweep and verification of that
+	// issue (6).
+	if recorder.issueTaskQueries > 11 {
+		t.Errorf("used %d issue-task queries, want at most 11", recorder.issueTaskQueries)
 	}
 }
