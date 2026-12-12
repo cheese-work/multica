@@ -10826,17 +10826,11 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		return TaskResult{}, fmt.Errorf("prepare restricted home: %w", err)
 	}
 	defer homeDone()
-	runBrk, err := applyRunBroker(policy.Mode, policy.Isolated, d.cfg.Broker, d.brokerTokenSourceForPolicy(task, policy), task, env.WorkDir, agentEnv, taskLog)
+	runBrk, runProxy, err := d.launchRunBroker(ctx, policy, task, env.WorkDir, agentEnv, restrictedSuccessorLaunch, taskLog)
 	if err != nil {
-		return TaskResult{}, fmt.Errorf("prepare run broker: %w", err)
+		return TaskResult{}, err
 	}
 	defer runBrk.Close()
-	// The elevated run's read proxy sits beside the broker (CHE-2512 B4c). Its
-	// agent turns run under runProxy.Ctx(ctx), which a launch-scope fence stops.
-	runProxy, err := startRunReadProxy(d.client, task, runBrk, agentEnv, restrictedSuccessorLaunch, taskLog)
-	if err != nil {
-		return TaskResult{}, fmt.Errorf("prepare read proxy: %w", err)
-	}
 	defer runProxy.Close()
 	// Front gh and git with the guard shims for every runtime (CHE-5194 T2).
 	// After applyRunBroker, so the guard hands over to the broker shims and

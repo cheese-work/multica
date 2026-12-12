@@ -381,3 +381,101 @@ func TestRepoCheckoutRetryDelay(t *testing.T) {
 		t.Fatalf("default delay = %s, want 1s", got)
 	}
 }
+
+func TestRunRepoListIncludesGitHubRepoIDBindings(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/workspaces/ws-1":
+			json.NewEncoder(w).Encode(repoWorkspaceResponse{ID: "ws-1", Repos: []workspaceRepo{
+				{URL: "https://github.com/acme/widgets.git", Description: "w"},
+				{URL: "https://github.com/acme/new.git"},
+				{URL: "https://git.example.com/other.git"},
+			}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/workspaces/ws-1/github/repo-bindings":
+			json.NewEncoder(w).Encode(map[string]any{"repositories": []map[string]any{
+				{"url": "https://github.com/acme/widgets.git", "full_name": "acme/widgets", "github_repo_id": 501, "bound": true},
+				{"url": "https://github.com/acme/new.git", "full_name": "acme/new", "github_repo_id": nil, "bound": false},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cmd := newRepoRegistryTestCmd(srv.URL)
+	_ = cmd.Flags().Set("output", "json")
+	out, err := captureStdout(t, func() error { return runRepoList(cmd, nil) })
+	if err != nil {
+		t.Fatalf("runRepoList: %v", err)
+	}
+	var got []struct {
+		URL          string `json:"url"`
+		GitHubRepoID *int64 `json:"github_repo_id"`
+		Bound        *bool  `json:"bound"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("decode %q: %v", out, err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("repos = %+v, want 3", got)
+	}
+	if got[0].GitHubRepoID == nil || *got[0].GitHubRepoID != 501 || got[0].Bound == nil || !*got[0].Bound {
+		t.Fatalf("bound repo = %+v, want github_repo_id 501", got[0])
+	}
+	if got[1].GitHubRepoID != nil || got[1].Bound == nil || *got[1].Bound {
+		t.Fatalf("unbound repo = %+v, want null github_repo_id", got[1])
+	}
+	if got[2].GitHubRepoID != nil {
+		t.Fatalf("non-GitHub repo = %+v, want no github_repo_id", got[2])
+	}
+}
+
+func TestRunRepoListStillWorksWhenBindingsAreUnavailable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/workspaces/ws-1" {
+			json.NewEncoder(w).Encode(repoWorkspaceResponse{ID: "ws-1", Repos: []workspaceRepo{{URL: "https://github.com/acme/widgets.git"}}})
+			return
+		}
+		http.NotFound(w, r) // an older server without the binding route
+	}))
+	defer srv.Close()
+
+	cmd := newRepoRegistryTestCmd(srv.URL)
+	_ = cmd.Flags().Set("output", "json")
+	out, err := captureStdout(t, func() error { return runRepoList(cmd, nil) })
+	if err != nil {
+		t.Fatalf("runRepoList: %v", err)
+	}
+	if !strings.Contains(out, "acme/widgets") {
+		t.Fatalf("output = %q, want the repository listed", out)
+	}
+}
+
+func TestRunRepoSyncPostsAndReportsBindings(t *testing.T) {
+	synced := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/workspaces/ws-1/github/repo-bindings/sync" {
+			synced = true
+			json.NewEncoder(w).Encode(map[string]any{"bound_count": 1, "unbound_count": 1, "repositories": []map[string]any{
+				{"url": "https://github.com/acme/widgets.git", "full_name": "acme/widgets", "github_repo_id": 501, "bound": true},
+				{"url": "https://github.com/acme/new.git", "full_name": "acme/new", "github_repo_id": nil, "bound": false},
+			}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	cmd := newRepoRegistryTestCmd(srv.URL)
+	_ = cmd.Flags().Set("output", "json")
+	out, err := captureStdout(t, func() error { return runRepoSync(cmd, nil) })
+	if err != nil {
+		t.Fatalf("runRepoSync: %v", err)
+	}
+	if !synced {
+		t.Fatal("runRepoSync did not call the sync route")
+	}
+	if !strings.Contains(out, `"bound_count": 1`) || !strings.Contains(out, "501") {
+		t.Fatalf("output = %q, want the sync result", out)
+	}
+}

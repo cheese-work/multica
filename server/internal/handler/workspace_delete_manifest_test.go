@@ -57,7 +57,7 @@ func TestWorkspaceKeyedNoFKTablesHaveExplicitTeardown(t *testing.T) {
 		"issue_handoff_dispatch", "issue_step_assignee", "issue_step_watchdog_action",
 		"merge_receipt_fact", "merge_veto", "merge_veto_deadline", "decision_backing_lane", "guard_decision",
 		"weekly_run_guard_allowance", "weekly_run_guard_refusal",
-		"github_rate_limit_resume",
+		"github_rate_limit_resume", "workspace_github_repo",
 	} {
 		if workspaceDeletionManifest[table] != workspaceDelete {
 			t.Errorf("%s must be classified workspaceDelete", table)
@@ -83,6 +83,7 @@ const (
 // handler deletion graph must then implement that decision before CI passes.
 var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"github_rate_limit_resume":           workspaceDelete,
+	"workspace_github_repo":              workspaceDelete,
 	"cloud_agent_connection":             workspaceDelete,
 	"merge_queue_intake":                 workspaceDelete,
 	"merge_queue_epoch":                  workspaceDelete,
