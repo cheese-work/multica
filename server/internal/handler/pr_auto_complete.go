@@ -55,8 +55,8 @@ const (
 	prAutoCompleteNotInWorkflow     = "not_in_workflow"    // project workflow does not list the target
 	prAutoCompleteAtTarget          = "at_target"          // already in the target status
 	prAutoCompleteWaiting           = "waiting"            // some PRs still open / draft
-	prAutoCompleteNotMerged         = "not_merged"         // some PRs closed without merging
-	prAutoCompleteAllMerged         = "all_merged"         // every linked PR merged
+	prAutoCompleteNotMerged         = "not_merged"         // none merged, some closed without merging
+	prAutoCompleteAllMerged         = "all_merged"         // a PR merged, none open or draft
 )
 
 // Workspace settings keys. pr_auto_complete_enabled is the switch desktop
@@ -76,8 +76,7 @@ type prAutoCompleteDecision struct {
 	// workspace leaves status alone (or its choice no longer resolves).
 	Target string
 	// PRs the state is about: still open for waiting, closed-unmerged for
-	// not_merged, every linked PR for all_merged (the merged ones under
-	// include_child_prs).
+	// not_merged, the merged ones for all_merged.
 	PRs []db.ListIssueLinkedPullRequestStatesRow
 	// IssueDisabled is reported independently of State so the issue menu can
 	// show the right toggle label even when another state wins.
