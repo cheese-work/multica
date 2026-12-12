@@ -23,6 +23,9 @@ type Agent struct {
 	Archived       bool
 	Paused         bool // scheduling paused
 	Hidden         bool // the caller may not see this agent or its runtime
+	// SandboxIsolated is the runtime's reported daemon_sandbox.isolated; nil
+	// when the runtime reports none (legacy or offline runtimes). WF016 reads it.
+	SandboxIsolated *bool
 }
 
 // Usage says where a workflow is used (WF013).
@@ -48,6 +51,9 @@ type Env struct {
 	// author for. It turns on WF015. Nil skips it; an empty map means the
 	// workspace routes no author.
 	AuthorRoutes map[string]bool
+	// Workflows holds the id of every workflow of the workspace. It turns on
+	// the sub-workflow half of WF016. Nil skips it.
+	Workflows map[string]bool
 }
 
 // The two JSON files below are the only place that names a qualified runtime
@@ -78,6 +84,31 @@ type labMap struct {
 }
 
 var labs = mustLoad[labMap](labJSON)
+
+// sandbox_compat.json is the reviewed list of providers whose runtime cannot
+// run in the daemon's isolated sandbox (WF016, CHE-12607). A provider that is
+// not listed is not checked. A change to the file is a reviewed PR.
+//
+//go:embed sandbox_compat.json
+var sandboxJSON []byte
+
+type sandboxEntry struct {
+	Isolated string `json:"isolated"` // "incompatible": the provider cannot run isolated
+	Note     string `json:"note,omitempty"`
+}
+
+type sandboxCompat struct {
+	Providers map[string]sandboxEntry `json:"providers"`
+}
+
+var sandboxCompatByProvider = mustLoad[sandboxCompat](sandboxJSON)
+
+// isolatedIncompatible reports whether provider is listed as unable to run in
+// an isolated sandbox.
+func (c sandboxCompat) isolatedIncompatible(provider string) (sandboxEntry, bool) {
+	e, ok := c.Providers[strings.ToLower(provider)]
+	return e, ok && e.Isolated == "incompatible"
+}
 
 func mustLoad[T any](b []byte) T {
 	var v T
@@ -198,7 +229,7 @@ func (m labMap) of(a Agent) (string, bool) {
 	return lab, ok
 }
 
-// LintWith is Lint plus the agent, runtime and usage rules (WF004-006, 009, 010, 012, 013, 015).
+// LintWith is Lint plus the agent, runtime and usage rules (WF004-006, 009, 010, 012, 013, 015, 016).
 func LintWith(def issueworkflow.Definition, env Env) []Finding {
 	l := linter{def: def, reached: reachedStatuses(def)}
 	for _, s := range def.Steps {
@@ -206,6 +237,7 @@ func LintWith(def issueworkflow.Definition, env Env) []Finding {
 		l.lintHandler(s, env)
 		l.lintInstructions(s, env)
 		l.lintAuthor(s, env)
+		l.lintSandboxAndRefs(s, env)
 	}
 	l.lintRunBudget()
 	l.lintLabs(env)
@@ -306,4 +338,29 @@ func (l *linter) lintAuthor(s issueworkflow.Step, env Env) {
 	}
 	l.add("WF015", LevelWarning, &s, fmt.Sprintf("%q hands off to the author, but capability_routing names no author, so a new issue entering it has no assignee.", s.StatusKey),
 		"Set capability_routing for the issue types this workflow serves, or pick a concrete handler.")
+}
+
+// lintSandboxAndRefs is WF016 (CHE-12607), two checks on what a step depends on
+// outside its own definition:
+//
+//   - the handler agent's runtime reports daemon_sandbox.isolated=true while
+//     sandbox_compat.json lists its provider as unable to run isolated, so every
+//     run of the step fails at launch;
+//   - a sub-workflow step names a workflow that no longer exists.
+//
+// Both skip when the caller supplies no facts (nil SandboxIsolated, nil
+// Workflows) or may not see the agent.
+func (l *linter) lintSandboxAndRefs(s issueworkflow.Step, env Env) {
+	if env.Agents != nil && s.Handler.Type == issueworkflow.HandlerAgent && s.Handler.ID != "" {
+		if a, ok := env.Agents[s.Handler.ID]; ok && !a.Hidden && a.SandboxIsolated != nil && *a.SandboxIsolated {
+			if entry, bad := sandboxCompatByProvider.isolatedIncompatible(a.Provider); bad {
+				l.add("WF016", LevelError, &s, fmt.Sprintf("The %s runtime of %q runs in an isolated sandbox, which sandbox_compat.json lists as incompatible with this provider.", a.Provider, s.StatusKey),
+					"Pick an agent on a runtime that runs unisolated, or turn the daemon sandbox isolation off for this runtime. "+entry.Note)
+			}
+		}
+	}
+	if env.Workflows != nil && s.SubWorkflow != nil && !env.Workflows[s.SubWorkflow.WorkflowID] {
+		l.add("WF016", LevelError, &s, fmt.Sprintf("The sub-workflow of %q names workflow %q, which does not exist.", s.StatusKey, s.SubWorkflow.WorkflowID),
+			"Point the step at a workflow that exists, or remove the sub-workflow.")
+	}
 }
