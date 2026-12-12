@@ -6200,12 +6200,14 @@ export type DelegatedWrites = z.infer<typeof DelegatedWritesSchema>;
 // panel must not tell an admin a breaker is closed when it cannot tell.
 export const ProviderBreakerSchema = z.lazy(() => z.object({
   provider: z.string(),
-  state: z.enum(["closed", "open", "half_open"]).catch("open"),
+  state: z.enum(["closed", "open", "half_open", "draining"]).catch("open"),
   open_reason: z.string().nullish().transform((v) => v ?? ""),
   failure_count: z.number().int().nonnegative().catch(0),
   opened_at: z.string().nullish().transform((v) => v ?? null),
   next_probe_at: z.string().nullish().transform((v) => v ?? null),
   last_success_at: z.string().nullish().transform((v) => v ?? null),
+  last_probe_at: z.string().nullish().transform((v) => v ?? null),
+  probe_mode: z.enum(["probe", "canary", ""]).catch("").nullish().transform((v) => v ?? ""),
   trip_evidence: z.array(z.string()).nullish().transform((v) => v ?? []),
 }));
 // Tool-guard decision counts and rows (CHE-5207). Counts default to zero and

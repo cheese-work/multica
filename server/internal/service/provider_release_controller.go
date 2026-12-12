@@ -47,7 +47,7 @@ func (s *TaskService) ReleaseProviderHeldTasks(ctx context.Context, now time.Tim
 			if err := q.LockProviderBreakerTrip(ctx, lockKey); err != nil {
 				return fmt.Errorf("lock provider breaker release: %w", err)
 			}
-			return releaseProviderGroup(ctx, q, g.WorkspaceID, g.Provider, now)
+			return releaseProviderGroup(ctx, q, s.ProviderFailureProbe, g.WorkspaceID, g.Provider, now)
 		})
 		if err != nil {
 			if errors.Is(err, errProviderReleaseRaced) {
@@ -60,7 +60,7 @@ func (s *TaskService) ReleaseProviderHeldTasks(ctx context.Context, now time.Tim
 	return errors.Join(errs...)
 }
 
-func releaseProviderGroup(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID, provider string, now time.Time) error {
+func releaseProviderGroup(ctx context.Context, q *db.Queries, probe ProviderFailureProbe, workspaceID pgtype.UUID, provider string, now time.Time) error {
 	row, exists, err := providerBreakerRow(ctx, q, workspaceID, provider)
 	if err != nil {
 		return err
@@ -102,6 +102,9 @@ func releaseProviderGroup(ctx context.Context, q *db.Queries, workspaceID pgtype
 	case "closed":
 		return releaseClosed(ctx, q, row, rows, now, unresolved)
 	case "open", "half_open":
+		if probe != nil {
+			return releaseByLightProbe(ctx, q, probe, row)
+		}
 		return releaseProbe(ctx, q, row, rows, now)
 	case "draining":
 		return releaseDraining(ctx, q, row, rows, now)
@@ -300,6 +303,79 @@ func releaseProbe(ctx context.Context, q *db.Queries, row db.GetProviderBreakerR
 		return recordProviderBreakerTransition(ctx, q, row.WorkspaceID, row.Provider, "half_open", row.State, "half_open", pgtype.UUID{}, r.ID)
 	}
 	return nil
+}
+
+// providerProbeHealthy: the gateway answered with a status the heartbeat
+// monitor also calls healthy (2xx, or 401 for a gateway that wants a token).
+func providerProbeHealthy(e ProviderFailureProbeEvidence, err error) bool {
+	class, _ := classifyProbeResult(e, err)
+	return class == ""
+}
+
+// releaseByLightProbe is the CHE-12421 R3: at next_probe_at the breaker goes
+// half_open without a canary task, one bounded probe judges the provider, and
+// the breaker then leaves half_open at once. A healthy probe starts the drain
+// (or closes when nothing is held); a failed one reopens with the doubled
+// cool-off. The probe is bounded by its own 1 s timeout, so the controller
+// lock is held briefly. Both steps commit with the controller transaction.
+func releaseByLightProbe(ctx context.Context, q *db.Queries, probe ProviderFailureProbe, row db.GetProviderBreakerRow) error {
+	if !row.ProbeDue {
+		return nil
+	}
+	if _, ended, err := canaryEnded(ctx, q, row.CanaryTaskID); err != nil || !ended {
+		return err
+	}
+	n, err := q.BeginProviderBreakerLightProbe(ctx, db.BeginProviderBreakerLightProbeParams{
+		WorkspaceID: row.WorkspaceID, Provider: row.Provider, ExpectedVersion: row.Version,
+		ProbeDeadlineSeconds: int32(providerBreakerProbeDeadline.Seconds()),
+	})
+	if err != nil {
+		return fmt.Errorf("begin provider breaker light probe: %w", err)
+	}
+	if n != 1 {
+		return errProviderReleaseRaced
+	}
+	if err := recordProviderBreakerTransition(ctx, q, row.WorkspaceID, row.Provider, "half_open", row.State, "half_open", pgtype.UUID{}, pgtype.UUID{}); err != nil {
+		return err
+	}
+	halfOpen, exists, err := providerBreakerRow(ctx, q, row.WorkspaceID, row.Provider)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return errProviderReleaseRaced
+	}
+	evidence, probeErr := probe.Probe(ctx)
+	if providerProbeHealthy(evidence, probeErr) {
+		n, err := q.CloseProviderBreakerOnLightProbe(ctx, db.CloseProviderBreakerOnLightProbeParams{
+			WorkspaceID: row.WorkspaceID, Provider: row.Provider, ExpectedVersion: halfOpen.Version,
+			DefaultCoolOffSeconds: providerBreakerCoolOff,
+		})
+		if err != nil {
+			return fmt.Errorf("close provider breaker on light probe: %w", err)
+		}
+		if n != 1 {
+			return errProviderReleaseRaced
+		}
+		after, _, err := providerBreakerRow(ctx, q, row.WorkspaceID, row.Provider)
+		if err != nil {
+			return err
+		}
+		slog.Info("provider breaker left half_open after recovery probe", "provider", row.Provider, "to", after.State)
+		return recordProviderBreakerTransition(ctx, q, row.WorkspaceID, row.Provider, "close", "half_open", after.State, pgtype.UUID{}, pgtype.UUID{})
+	}
+	n, err = q.ReopenProviderBreakerOnLightProbe(ctx, db.ReopenProviderBreakerOnLightProbeParams{
+		WorkspaceID: row.WorkspaceID, Provider: row.Provider, ExpectedVersion: halfOpen.Version,
+		MaxCoolOffSeconds: providerBreakerMaxCoolOff,
+	})
+	if err != nil {
+		return fmt.Errorf("reopen provider breaker on light probe: %w", err)
+	}
+	if n != 1 {
+		return errProviderReleaseRaced
+	}
+	slog.Warn("provider breaker reopened after recovery probe failure", "provider", row.Provider, "prev_cool_off_s", row.CoolOffS)
+	return recordProviderBreakerTransition(ctx, q, row.WorkspaceID, row.Provider, "reopen", "half_open", "open", pgtype.UUID{}, pgtype.UUID{})
 }
 
 // releaseDraining releases the backlog staggered, then closes. Rows held after

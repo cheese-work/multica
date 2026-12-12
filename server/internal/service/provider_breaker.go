@@ -36,6 +36,10 @@ const (
 	// A half_open breaker waits this long for its canary before another
 	// canary may replace it, so a lost canary cannot hold the breaker forever.
 	providerBreakerCanaryDeadline = 30 * time.Minute
+	// While the lightweight recovery probe runs, a half_open breaker is not due
+	// for this long. The probe itself is bounded far below it (1 s), so the
+	// window only matters when the controller dies mid-probe.
+	providerBreakerProbeDeadline = 30 * time.Second
 )
 
 // providerBreakerTripRule holds the tunables of providerBreakerShouldTrip.
@@ -360,8 +364,10 @@ var errProviderBreakerCanaryTaken = errors.New("provider breaker canary taken")
 // providerBreakerClaimGate decides a claim for agent. held: the breaker is open
 // or half_open and not yet due, so the claim must be skipped. canary: the
 // breaker is due, so the claimed task must be bound as its canary
-// (acquireProviderBreakerCanary) in the same transaction.
-func providerBreakerClaimGate(ctx context.Context, queries *db.Queries, agent db.Agent) (provider string, held, canary bool, err error) {
+// (acquireProviderBreakerCanary) in the same transaction. With a recovery
+// probe configured (probeBacked), a due breaker stays held: the release
+// controller verifies it with the bounded probe instead of a canary task.
+func providerBreakerClaimGate(ctx context.Context, queries *db.Queries, agent db.Agent, probeBacked bool) (provider string, held, canary bool, err error) {
 	provider, ok := ResolveBreakerProvider(agent.Model.String)
 	if !ok {
 		return "", false, false, nil
@@ -369,6 +375,9 @@ func providerBreakerClaimGate(ctx context.Context, queries *db.Queries, agent db
 	row, exists, err := providerBreakerRow(ctx, queries, agent.WorkspaceID, provider)
 	if err != nil || !exists || (row.State != "open" && row.State != "half_open") {
 		return provider, false, false, err
+	}
+	if probeBacked {
+		return provider, true, false, nil
 	}
 	return provider, !row.ProbeDue, row.ProbeDue, nil
 }

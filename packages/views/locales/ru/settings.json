@@ -2742,13 +2742,19 @@
       "failures": "Failures",
       "opened": "Opened",
       "next_probe": "Next probe",
+      "last_probe": "Последняя проверка",
       "last_success": "Last success",
       "actions": "Actions"
     },
     "states": {
       "closed": "Closed",
       "open": "Open",
-      "half_open": "Half open"
+      "half_open": "Half open",
+      "draining": "Разгрузка"
+    },
+    "probe_modes": {
+      "probe": "Проверка состояния",
+      "canary": "Пробная задача"
     },
     "none": "—",
     "reset": "Reset",

@@ -23,6 +23,27 @@ it("parses breakers and treats an unknown state as open", async () => {
   expect(second!.state).toBe("open");
 });
 
+it("parses draining state and probe fields, and defaults them for an older server", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          breakers: [
+            { provider: "a", state: "draining", last_probe_at: "2026-11-07T02:10:00Z", probe_mode: "probe" },
+            { provider: "b", state: "closed" },
+            { provider: "c", state: "half_open", probe_mode: "future-mode" },
+          ],
+        }),
+      ),
+    ),
+  );
+  const [a, b, c] = await client.listProviderBreakers("ws");
+  expect(a).toMatchObject({ state: "draining", last_probe_at: "2026-11-07T02:10:00Z", probe_mode: "probe" });
+  expect(b).toMatchObject({ last_probe_at: null, probe_mode: "" });
+  expect(c).toMatchObject({ state: "half_open", probe_mode: "" });
+});
+
 it("does not present a malformed body as no breakers", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response('{"breakers":"nope"}')));
   await expect(client.listProviderBreakers("ws")).rejects.toThrow("Could not load provider breakers");

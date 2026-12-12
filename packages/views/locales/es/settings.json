@@ -2692,13 +2692,19 @@
       "failures": "Failures",
       "opened": "Opened",
       "next_probe": "Next probe",
+      "last_probe": "Último sondeo",
       "last_success": "Last success",
       "actions": "Actions"
     },
     "states": {
       "closed": "Closed",
       "open": "Open",
-      "half_open": "Half open"
+      "half_open": "Half open",
+      "draining": "Vaciando"
+    },
+    "probe_modes": {
+      "probe": "Sondeo de salud",
+      "canary": "Tarea canario"
     },
     "none": "—",
     "reset": "Reset",

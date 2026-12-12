@@ -2692,13 +2692,19 @@
       "failures": "Failures",
       "opened": "Opened",
       "next_probe": "Next probe",
+      "last_probe": "Last probe",
       "last_success": "Last success",
       "actions": "Actions"
     },
     "states": {
       "closed": "Closed",
       "open": "Open",
-      "half_open": "Half open"
+      "half_open": "Half open",
+      "draining": "Draining"
+    },
+    "probe_modes": {
+      "probe": "Health probe",
+      "canary": "Task canary"
     },
     "none": "—",
     "reset": "Reset",

@@ -2667,13 +2667,19 @@
       "failures": "失敗数",
       "opened": "開放時刻",
       "next_probe": "次の確認",
+      "last_probe": "前回のプローブ",
       "last_success": "最後の成功",
       "actions": "操作"
     },
     "states": {
       "closed": "閉",
       "open": "開",
-      "half_open": "半開"
+      "half_open": "半開",
+      "draining": "ドレイン中"
+    },
+    "probe_modes": {
+      "probe": "ヘルスプローブ",
+      "canary": "タスクカナリア"
     },
     "none": "—",
     "reset": "リセット",
