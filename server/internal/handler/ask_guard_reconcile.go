@@ -70,7 +70,7 @@ func clearAskGuardEvent(ctx context.Context, queries *db.Queries, issue db.Issue
 	// second card would repeat it (CHE-8752). The server names the first one.
 	earlier, err := queries.GetEarlierRequestOfTaskForMember(ctx, db.GetEarlierRequestOfTaskForMemberParams{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, HumanUserID: member, TaskID: event.TaskID, ID: requestID})
 	if err == nil {
-		return decisionIntentRefusal{http.StatusConflict, "recovers names an event whose run already asked this person on this issue: decision request " + uuidToString(earlier) + " serves it; do not open another"}
+		return duplicateAskRefusal{decisionIntentRefusal{http.StatusConflict, "recovers names an event whose run already asked this person on this issue: decision request " + uuidToString(earlier) + " serves it; do not open another"}}
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return err
