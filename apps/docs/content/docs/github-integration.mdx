@@ -110,7 +110,7 @@ A merged PR doesn't necessarily mean the issue is finished, so the workspace dec
 
 An issue moves to the chosen status when all of the following hold:
 
-1. at least one delivery PR is linked and every delivery PR is `Merged`: an `Open` or `Draft` delivery PR keeps the issue waiting, and so does a delivery PR closed without merging until you remove it from the issue. Reference-only GitHub links are excluded;
+1. at least one delivery PR is `Merged` and none is `Open` or `Draft`: an `Open` or `Draft` delivery PR keeps the issue waiting. A delivery PR closed without merging does not block once another delivery PR has merged, but the issue never moves on closed-without-merge PRs alone. Reference-only GitHub links are excluded;
 2. the issue isn't `done` or `cancelled`, doesn't already have the target status, and hasn't been switched off for this issue (**Pull requests → ⋯ → Keep status when PRs merge**).
 
 <PrLinkDemo />

@@ -106,7 +106,7 @@ Um PR mesclado não significa necessariamente que a tarefa foi finalizada, por i
 
 Uma tarefa muda para o status escolhido quando todas as condições abaixo são verdadeiras:
 
-1. todos os PRs vinculados estão como `Merged`: um PR `Open` ou `Draft` mantém a tarefa aguardando, assim como um PR fechado sem merge até que você o remova da tarefa;
+1. pelo menos um PR vinculado está como `Merged` e nenhum está `Open` ou `Draft`: um PR `Open` ou `Draft` mantém a tarefa aguardando. Um PR fechado sem merge não bloqueia quando outro PR vinculado já foi mesclado, mas a tarefa nunca se move apenas com PRs fechados sem merge;
 2. a tarefa não está em `done` (Concluído) nem `cancelled` (Cancelado), ainda não possui o status de destino e não teve esse comportamento desativado para ela (**Pull requests → ⋯ → Manter status quando PRs forem mesclados**).
 
 <PrLinkDemo />
