@@ -26,3 +26,15 @@ func init() {
 		delete(auditPendingL5b, route)
 	}
 }
+
+// CHE-12244: workspace preset writes audit in the mutation's transaction.
+func init() {
+	for route, kind := range map[string]string{
+		"POST /api/workspaces/{id}/presets":          "workspace.preset.create",
+		"PATCH /api/workspaces/{id}/presets/{name}":  "workspace.preset.update",
+		"DELETE /api/workspaces/{id}/presets/{name}": "workspace.preset.delete",
+	} {
+		auditedRoutes[route] = kind
+		delete(auditPendingL5b, route)
+	}
+}

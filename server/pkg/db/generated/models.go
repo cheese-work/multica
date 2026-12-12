@@ -5236,6 +5236,20 @@ type WorkspaceObjectPurge struct {
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 }
 
+type WorkspacePreset struct {
+	ID           pgtype.UUID        `json:"id"`
+	WorkspaceID  pgtype.UUID        `json:"workspace_id"`
+	Name         string             `json:"name"`
+	Label        string             `json:"label"`
+	Targets      []byte             `json:"targets"`
+	RequiredTags []string           `json:"required_tags"`
+	IsDefault    bool               `json:"is_default"`
+	UserEdited   bool               `json:"user_edited"`
+	CreatedBy    pgtype.UUID        `json:"created_by"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+}
+
 type WorkspaceShareLink struct {
 	ID          pgtype.UUID        `json:"id"`
 	WorkspaceID pgtype.UUID        `json:"workspace_id"`

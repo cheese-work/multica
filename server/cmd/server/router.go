@@ -2112,6 +2112,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.With(h.RequireTrigger).Put("/pin", h.SetWorkspacePinned)
 					r.Get("/members", h.ListMembersWithUser)
 					r.Get("/provider-breakers", h.ListProviderBreakers)
+					// Workspace presets with ordered targets (CHE-12244); writes sit in the admin group.
+					r.Get("/presets", h.ListWorkspacePresets)
 					r.Get("/load-smoothing/rollups", h.ListLoadSmoothingRollups)
 					// Class H login lease for the calling member (CHE-5989); the handlers refuse
 					// daemon credentials, agents and another member's lease.
@@ -2198,6 +2200,10 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Put("/browser-profiles/{profileId}/agents/{agentId}", h.GrantBrowserProfileAgent)
 					r.Delete("/browser-profiles/{profileId}/agents/{agentId}", h.RevokeBrowserProfileAgent)
 					r.Post("/resume", h.ResumeWorkspaceScheduling)
+					// Workspace presets (CHE-12244): they route runs, so a human admin writes them.
+					r.With(handler.RequireHumanActor).Post("/presets", h.CreateWorkspacePreset)
+					r.With(handler.RequireHumanActor).Patch("/presets/{name}", h.UpdateWorkspacePreset)
+					r.With(handler.RequireHumanActor).Delete("/presets/{name}", h.DeleteWorkspacePreset)
 					r.With(handler.RequireHumanActor).Post("/provider-breakers/{provider}/reset", h.ResetProviderBreaker)
 					// Who belongs to the workspace, and with what role, is decided by a
 					// human: an agent run would otherwise manage members with its

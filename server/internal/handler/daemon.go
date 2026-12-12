@@ -3627,7 +3627,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	// daemon, and is recorded on the task. The vote gate reads claimed_model, so
 	// a later edit of the agent row cannot relabel a run under way. A failed
 	// write leaves the record NULL and the claim succeeds.
-	preset := h.resolveClaimPreset(r.Context(), task, agent, runtime.Provider)
+	preset := h.resolveClaimPreset(r.Context(), task, agent, runtime.Provider, 0)
 	customArgs = agentpreset.MergeContextArgs(runtime.Provider, customArgs, preset.Settings.ContextArgs)
 	if h.recordClaimSnapshot(r.Context(), task, preset, agentpreset.ContextArgsOf(runtime.Provider, customArgs)) {
 		// resp was snapshotted before this write; report what is now stored.
