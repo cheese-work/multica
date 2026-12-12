@@ -486,3 +486,47 @@ func TestRateLimitedFirstStartIsRetriedAndStarts(t *testing.T) {
 		t.Fatalf("claim after the 429 retry = %v, want the retry %s to start", got, childID)
 	}
 }
+
+// CHE-12491: a held provider retry inherits its parent's workflow_role row so
+// a rate-limited reviewer retry is not misclassified as an issue author.
+func TestHeldRetryCopiesWorkflowRoleToChild(t *testing.T) {
+	forEachHeldRetryReason(t, func(t *testing.T, o ownerFixture, reason string) {
+		ctx := context.Background()
+		o.Exec(t, `UPDATE issue SET status='agent_review' WHERE id=$1`, o.issueID)
+		id := o.runningTask(t, testutil.Cols{"workflow_step": "agent_review"})
+		o.Exec(t, `
+			INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details)
+			VALUES ($1, $2, 'agent', $3::text::uuid, 'workflow_role',
+				jsonb_build_object('task_id', $4::text, 'agent_id', $3::text, 'role', 'reviewer', 'status', 'agent_review'))`,
+			o.WorkspaceID, o.issueID, o.agentID, id)
+
+		s := o.failWith(t, id, reason)
+		s.wantFailed(t, reason)
+		if s.children != 1 {
+			t.Fatalf("children=%d, want 1", s.children)
+		}
+
+		var childID string
+		if err := o.Pool.QueryRow(ctx,
+			`SELECT id::text FROM agent_task_queue WHERE parent_task_id=$1 OR retry_of_task_id=$1`, id).Scan(&childID); err != nil {
+			t.Fatalf("load held retry child: %v", err)
+		}
+		var role, status string
+		if err := o.Pool.QueryRow(ctx,
+			`SELECT details->>'role', details->>'status' FROM activity_log
+			 WHERE issue_id=$1 AND action='workflow_role' AND details->>'task_id'=$2`,
+			o.issueID, childID).Scan(&role, &status); err != nil {
+			t.Fatalf("load child workflow_role: %v", err)
+		}
+		if role != "reviewer" || status != "agent_review" {
+			t.Fatalf("child workflow_role = (%q, %q), want (reviewer, agent_review)", role, status)
+		}
+		authors, err := IssueAuthors(ctx, o.q, parseTestUUID(t, o.issueID), nil)
+		if err != nil {
+			t.Fatalf("IssueAuthors: %v", err)
+		}
+		if len(authors) != 0 {
+			t.Fatalf("IssueAuthors = %+v, want 0 authors (reviewer and held retry excluded)", authors)
+		}
+	})
+}

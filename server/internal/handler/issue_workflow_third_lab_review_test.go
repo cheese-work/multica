@@ -409,3 +409,63 @@ func TestThirdLabReviewer_ThreeLabExhaustionFailsClosed(t *testing.T) {
 			issueID, "in_progress", reviewGateDiversityNotSatisfiable, "anthropic", "google", "openai")
 	})
 }
+
+// CHE-12491: when a 3rd-lab reviewer task at agent_review hits a provider 429
+// and spawns a held retry child, the retry must inherit the reviewer
+// workflow_role row. Otherwise ListIssueAuthorTasks treats that retry as an
+// active-round author of the 3rd lab, causing the next agent_review handoff
+// under waiting_on_guard=block to think all 3 labs contributed (redirecting to
+// blocked or failing with 422) instead of handing back to the 3rd-lab reviewer.
+func TestThirdLabReviewer_HeldReviewerRetryPreservesCrossLabHandoff(t *testing.T) {
+	c := newThirdLabCase(t, false, true, nil)
+	setColumnHandoff(t, c.projectID, statusAgentReview, map[string]any{
+		"handler": map[string]any{"type": "reviewer"}, "instructions": "Review the changes.",
+	}).Want(http.StatusOK)
+	setColumnHandoff(t, c.projectID, "in_progress", handToAgent(c.openaiAuthor, "Continue work.")).Want(http.StatusOK)
+	setWaitingOnMode(t, "block") // after newThirdLabCase, which replaces the workspace settings
+
+	issueID := c.issue(t, "fix(router): held reviewer retry preserves handoff", c.openaiAuthor, c.googleAuthor)
+	var openaiRuntimeID, openaiModel string
+	dbfx.QueryRow(t, `SELECT runtime_id::text, COALESCE(model, '') FROM agent WHERE id = $1`, c.openaiAuthor).Scan(&openaiRuntimeID, &openaiModel)
+	authorTask1 := dbfx.Task(t, c.openaiAuthor, testutil.Cols{
+		"issue_id": issueID, "runtime_id": openaiRuntimeID, "status": "running", "workflow_step": "in_progress", "applied_model": openaiModel,
+		"originator_user_id": testUserID, "accountable_user_id": testUserID, "originator_source": "trigger_owner",
+	})
+
+	// 1. Initial handoff to agent_review routes cleanly to the 3rd-lab reviewer (Anthropic).
+	agentUpdateIssue(t, issueID, c.openaiAuthor, authorTask1, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
+	if status, typ, id := issueStatusAndAssignee(t, issueID); status != statusAgentReview || typ != "agent" || id != c.anthropicRev {
+		t.Fatalf("after 1st handoff = (%s, %s, %s), want (%s, agent, %s)", status, typ, id, statusAgentReview, c.anthropicRev)
+	}
+
+	// 2. The reviewer run fails with 429, creating a held provider retry child.
+	var revTaskID string
+	dbfx.QueryRow(t, `SELECT id::text FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued'`, issueID, c.anthropicRev).Scan(&revTaskID)
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'running', started_at = now(), max_attempts = 2 WHERE id = $1`, revTaskID)
+	if _, err := testHandler.TaskService.FailTask(t.Context(), parseUUID(revTaskID), "rate limited 429", "", "", "", "agent_error.provider_capacity_or_rate_limit", false, "", ""); err != nil {
+		t.Fatalf("FailTask 429: %v", err)
+	}
+	var retryTaskID string
+	dbfx.QueryRow(t, `SELECT id::text FROM agent_task_queue WHERE parent_task_id = $1 OR retry_of_task_id = $1`, revTaskID).Scan(&retryTaskID)
+	t.Cleanup(func() {
+		dbfx.Exec(t, `DELETE FROM provider_failure_recovery WHERE failed_task_id = $1 OR recovery_task_id = $2`, revTaskID, retryTaskID)
+		dbfx.Exec(t, `DELETE FROM provider_breaker WHERE workspace_id = $1`, testWorkspaceID)
+	})
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'failed', completed_at = now(), failure_reason = 'timeout' WHERE id = $1`, retryTaskID)
+
+	// 3. The issue returns via blocked -> in_progress (keeping the active candidate round)
+	// and the OpenAI author resubmits to agent_review without --waiting-on.
+	updateIssueForTest(t, issueID, map[string]any{"status": "blocked", "waiting_on": "none"}).Want(http.StatusOK)
+	updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+	var authorTask2 string
+	dbfx.QueryRow(t, `SELECT id::text FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued'`, issueID, c.openaiAuthor).Scan(&authorTask2)
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'running', started_at = now() WHERE id = $1`, authorTask2)
+
+	agentUpdateIssue(t, issueID, c.openaiAuthor, authorTask2, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
+	if status, typ, id := issueStatusAndAssignee(t, issueID); status != statusAgentReview || typ != "agent" || id != c.anthropicRev {
+		t.Fatalf("after held-retry resubmission = (%s, %s, %s), want (%s, agent, %s)", status, typ, id, statusAgentReview, c.anthropicRev)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'review_all_labs_contributed'`, issueID); n != 0 {
+		t.Fatalf("review_all_labs_contributed rows = %d, want 0", n)
+	}
+}
