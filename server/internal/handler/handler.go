@@ -1319,6 +1319,16 @@ func (h *Handler) isWorkspaceEntity(ctx context.Context, userType, userID, works
 }
 
 func (h *Handler) loadIssueForUser(w http.ResponseWriter, r *http.Request, issueID string) (db.Issue, bool) {
+	issue, ok := h.loadIssueForUserUngated(w, r, issueID)
+	if !ok {
+		return db.Issue{}, false
+	}
+	return issue, h.allowIssueProjectWrite(w, r, issue)
+}
+
+// loadIssueForUserUngated loads the issue without the project write gate. Only a move-only
+// UpdateIssue uses it: its source project is checked with intake once the body is known.
+func (h *Handler) loadIssueForUserUngated(w http.ResponseWriter, r *http.Request, issueID string) (db.Issue, bool) {
 	if _, ok := requireUserID(w, r); !ok {
 		return db.Issue{}, false
 	}
@@ -1340,7 +1350,7 @@ func (h *Handler) loadIssueForUser(w http.ResponseWriter, r *http.Request, issue
 		if !h.requireProjectVisible(w, r, workspaceID, issue.ProjectID, http.StatusNotFound, "issue not found") {
 			return db.Issue{}, false
 		}
-		return issue, h.allowIssueProjectWrite(w, r, issue)
+		return issue, true
 	}
 
 	issueUUID, err := util.ParseUUID(issueID)
@@ -1371,7 +1381,7 @@ func (h *Handler) loadIssueForUser(w http.ResponseWriter, r *http.Request, issue
 	if !h.requireProjectVisible(w, r, workspaceID, issue.ProjectID, http.StatusNotFound, "issue not found") {
 		return db.Issue{}, false
 	}
-	return issue, h.allowIssueProjectWrite(w, r, issue)
+	return issue, true
 }
 
 // resolveIssueByIdentifier tries to look up an issue by "PREFIX-NUMBER" format.

@@ -191,10 +191,13 @@ func executeIssueProjectSetAction(ctx context.Context, execution decisionActionE
 	if err != nil {
 		return nil, err
 	}
-	if err := service.RequireActiveProject(ctx, queries, issue.WorkspaceID, move.target.ID); errors.Is(err, service.ErrProjectInactive) {
-		return nil, actionFailure{Code: "project_inactive", Message: "the target project is not active"}
-	} else if err != nil {
-		return nil, err
+	// A move leaves the source and enters the target; a paused project takes both (CHE-9934 S3).
+	for _, projectID := range []pgtype.UUID{issue.ProjectID, move.target.ID} {
+		if err := service.RequireProjectMove(ctx, queries, issue.WorkspaceID, projectID); errors.Is(err, service.ErrProjectInactive) {
+			return nil, actionFailure{Code: "project_inactive", Message: "the project is not open for moves"}
+		} else if err != nil {
+			return nil, err
+		}
 	}
 	// The card was asked as reversible; a target budget that grew since needs a new ask.
 	if move.widens() && !stored.Widens {

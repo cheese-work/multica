@@ -6189,11 +6189,26 @@ func (h *Handler) updateIssueAtomically(ctx context.Context, workspaceID pgtype.
 	return issue, current, attachmentsChanged, nil
 }
 
+// isMoveOnlyIssueBody reports whether an issue write only moves the issue to another project
+// (project_id, plus suppress_run). A paused project takes such a move; any other field keeps the
+// project write gate (CHE-9934 S3).
+func isMoveOnlyIssueBody(rawFields map[string]json.RawMessage) bool {
+	if _, ok := rawFields["project_id"]; !ok {
+		return false
+	}
+	for field := range rawFields {
+		if field != "project_id" && field != "suppress_run" {
+			return false
+		}
+	}
+	return true
+}
+
 func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	r = h.withBlockerViewer(r)
 	r = h.withWakeupActor(r)
 	id := chi.URLParam(r, "id")
-	prevIssue, ok := h.loadIssueForUser(w, r, id)
+	prevIssue, ok := h.loadIssueForUserUngated(w, r, id)
 	if !ok {
 		return
 	}
@@ -6226,6 +6241,14 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	// Track which fields were explicitly present in JSON (even if null)
 	var rawFields map[string]json.RawMessage
 	json.Unmarshal(bodyBytes, &rawFields)
+	moveOnly := isMoveOnlyIssueBody(rawFields)
+	if moveOnly {
+		if !h.allowIssueProjectMove(w, r, prevIssue) {
+			return
+		}
+	} else if !h.allowIssueProjectWrite(w, r, prevIssue) {
+		return
+	}
 
 	blockers, ok := h.parseIssueBlockerEdit(w, r, prevIssue.WorkspaceID, rawFields)
 	if !ok {
@@ -6446,7 +6469,11 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			params.ProjectID = projectUUID
-			if !h.allowProjectWrite(w, r, prevIssue.WorkspaceID, projectUUID) {
+			if moveOnly {
+				if !h.allowProjectMove(w, r, prevIssue.WorkspaceID, projectUUID) {
+					return
+				}
+			} else if !h.allowProjectWrite(w, r, prevIssue.WorkspaceID, projectUUID) {
 				return
 			}
 		} else {
@@ -7626,6 +7653,8 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 	// The batch shares one project_id, so it is checked once here rather than
 	// per issue, and rejected instead of skipped like the per-item guards in
 	// the loop: a foreign project invalidates the whole request.
+	// A move-only batch (project_id, plus suppress_run) is admitted with intake, as UpdateIssue does.
+	batchMoveOnly := isMoveOnlyIssueBody(rawUpdates)
 	batchProjectID := pgtype.UUID{Valid: false}
 	if _, ok := rawUpdates["project_id"]; ok && req.Updates.ProjectID != nil {
 		projectUUID, ok := parseUUIDOrBadRequest(w, *req.Updates.ProjectID, "project_id")
@@ -7718,7 +7747,11 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			skip(issueID, "", "not_found", "issue not found in this workspace")
 			continue
 		}
-		if !h.allowIssueProjectWrite(w, r, prevIssue) || !h.allowProjectWrite(w, r, wsUUID, batchProjectID) {
+		if batchMoveOnly {
+			if !h.allowIssueProjectMove(w, r, prevIssue) || !h.allowProjectMove(w, r, wsUUID, batchProjectID) {
+				return
+			}
+		} else if !h.allowIssueProjectWrite(w, r, prevIssue) || !h.allowProjectWrite(w, r, wsUUID, batchProjectID) {
 			return
 		}
 		identifier := identifierOf(prevIssue)
