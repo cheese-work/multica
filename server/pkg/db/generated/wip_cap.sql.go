@@ -27,8 +27,11 @@ SELECT count(*)::bigint
 FROM issue wi
 WHERE wi.workspace_id = $1
   AND (
-      wi.status = 'in_progress'
-      OR (wi.status = 'todo' AND EXISTS (
+      (wi.status = 'in_progress' AND NOT (
+          wip_gated_issue(wi.id, NULL)
+          AND EXISTS (SELECT 1 FROM agent_task_queue q
+              WHERE q.issue_id = wi.id AND q.status = 'queued')))
+      OR (wi.status IN ('todo', 'blocked', 'need_decision', 'agent_review') AND EXISTS (
           SELECT 1 FROM agent_task_queue r
           WHERE r.issue_id = wi.id
             AND r.status IN ('dispatched', 'running', 'waiting_local_directory')))
@@ -54,9 +57,12 @@ type CountWIPInFlightParams struct {
 	ExcludeCoordinators bool        `json:"exclude_coordinators"`
 }
 
-// Issues holding a slot: in_progress, or todo with a run already dispatched
-// (admitted, not yet moved to in_progress). With exclude_coordinators, a
-// passive coordinator does not count: it has an open child and no live run.
+// Issues holding a slot: in_progress, or an entry-status issue (todo, blocked,
+// need_decision, agent_review) with a run already dispatched (admitted, not yet
+// moved to in_progress). An in_progress issue whose first run is still queued
+// is a direct start waiting for admission and holds no slot yet. With
+// exclude_coordinators, a passive coordinator does not count: it has an open
+// child and no live run.
 func (q *Queries) CountWIPInFlight(ctx context.Context, arg CountWIPInFlightParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countWIPInFlight, arg.WorkspaceID, arg.ExcludeCoordinators)
 	var column_1 int64
@@ -115,7 +121,7 @@ WHERE atq.agent_id = $3
         AND NOT EXISTS (SELECT 1 FROM issue_status s
             WHERE s.workspace_id = ui.workspace_id AND s.key = ui.status
               AND s.category IN ('done', 'closed')))
-  AND EXISTS (SELECT 1 FROM issue ti WHERE ti.id = atq.issue_id AND ti.status = 'todo')
+  AND wip_gated_issue(atq.issue_id, atq.id)
 `
 
 type MarkWIPHeldTasksParams struct {
@@ -126,7 +132,7 @@ type MarkWIPHeldTasksParams struct {
 	UrgentBypass bool        `json:"urgent_bypass"`
 }
 
-// Stamps the structured hold reason on an agent's queued todo-path runs that
+// Stamps the structured hold reason on an agent's queued entry-path runs that
 // the cap is holding. A run already stamped keeps its original `since`.
 func (q *Queries) MarkWIPHeldTasks(ctx context.Context, arg MarkWIPHeldTasksParams) error {
 	_, err := q.db.Exec(ctx, markWIPHeldTasks,
@@ -282,4 +288,22 @@ func (q *Queries) ReleaseWIPHeldTasks(ctx context.Context, arg ReleaseWIPHeldTas
 		return nil, err
 	}
 	return items, nil
+}
+
+const wIPGatedIssue = `-- name: WIPGatedIssue :one
+SELECT wip_gated_issue($1::uuid, $2::uuid)::boolean
+`
+
+type WIPGatedIssueParams struct {
+	IssueID      pgtype.UUID `json:"issue_id"`
+	ExceptTaskID pgtype.UUID `json:"except_task_id"`
+}
+
+// True when a run of the issue is an entry the cap gates (see wip_gated_issue).
+// except_task_id is the run just claimed: it does not count as earlier work.
+func (q *Queries) WIPGatedIssue(ctx context.Context, arg WIPGatedIssueParams) (bool, error) {
+	row := q.db.QueryRow(ctx, wIPGatedIssue, arg.IssueID, arg.ExceptTaskID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }

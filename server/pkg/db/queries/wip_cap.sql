@@ -6,15 +6,21 @@
 SELECT pg_advisory_xact_lock(hashtextextended('wip-cap:' || sqlc.arg('workspace_id')::uuid::text, 0));
 
 -- name: CountWIPInFlight :one
--- Issues holding a slot: in_progress, or todo with a run already dispatched
--- (admitted, not yet moved to in_progress). With exclude_coordinators, a
--- passive coordinator does not count: it has an open child and no live run.
+-- Issues holding a slot: in_progress, or an entry-status issue (todo, blocked,
+-- need_decision, agent_review) with a run already dispatched (admitted, not yet
+-- moved to in_progress). An in_progress issue whose first run is still queued
+-- is a direct start waiting for admission and holds no slot yet. With
+-- exclude_coordinators, a passive coordinator does not count: it has an open
+-- child and no live run.
 SELECT count(*)::bigint
 FROM issue wi
 WHERE wi.workspace_id = sqlc.arg('workspace_id')
   AND (
-      wi.status = 'in_progress'
-      OR (wi.status = 'todo' AND EXISTS (
+      (wi.status = 'in_progress' AND NOT (
+          wip_gated_issue(wi.id, NULL)
+          AND EXISTS (SELECT 1 FROM agent_task_queue q
+              WHERE q.issue_id = wi.id AND q.status = 'queued')))
+      OR (wi.status IN ('todo', 'blocked', 'need_decision', 'agent_review') AND EXISTS (
           SELECT 1 FROM agent_task_queue r
           WHERE r.issue_id = wi.id
             AND r.status IN ('dispatched', 'running', 'waiting_local_directory')))
@@ -35,7 +41,7 @@ WHERE wi.workspace_id = sqlc.arg('workspace_id')
   ));
 
 -- name: MarkWIPHeldTasks :exec
--- Stamps the structured hold reason on an agent's queued todo-path runs that
+-- Stamps the structured hold reason on an agent's queued entry-path runs that
 -- the cap is holding. A run already stamped keeps its original `since`.
 UPDATE agent_task_queue atq
 SET context = COALESCE(atq.context, '{}'::jsonb) || jsonb_build_object('wip_hold', jsonb_build_object(
@@ -55,7 +61,7 @@ WHERE atq.agent_id = sqlc.arg('agent_id')
         AND NOT EXISTS (SELECT 1 FROM issue_status s
             WHERE s.workspace_id = ui.workspace_id AND s.key = ui.status
               AND s.category IN ('done', 'closed')))
-  AND EXISTS (SELECT 1 FROM issue ti WHERE ti.id = atq.issue_id AND ti.status = 'todo');
+  AND wip_gated_issue(atq.issue_id, atq.id);
 
 -- name: IssueUnblocksOpenWork :one
 -- True when the issue is a blocker of at least one open issue. Such a todo run
@@ -92,3 +98,8 @@ SET context = t.context - 'wip_hold'
 FROM picked
 WHERE t.id = picked.id
 RETURNING t.*;
+
+-- name: WIPGatedIssue :one
+-- True when a run of the issue is an entry the cap gates (see wip_gated_issue).
+-- except_task_id is the run just claimed: it does not count as earlier work.
+SELECT wip_gated_issue(sqlc.arg('issue_id')::uuid, sqlc.arg('except_task_id')::uuid)::boolean;
