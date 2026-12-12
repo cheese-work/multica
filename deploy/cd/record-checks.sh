@@ -11,6 +11,14 @@
 # immediately and still fail admission; a check still pending at the deadline
 # is recorded as-is and admission refuses it. Nothing here excuses a check.
 #
+# Several workflow runs can report the same check name on one commit: the push
+# CI that gates the deploy, and later the nightly `schedule` CI of the same
+# SHA. A scheduled run is a re-test, not the gate, so its result never
+# replaces a push-gate result for the same name: a flaky nightly failure on an
+# already-green SHA must not retract the deploy's admission (CHE-12645). A
+# failing push-gate run is still recorded as the failure it is, and a name
+# with only scheduled runs still takes the newest of them.
+#
 # usage: record-checks.sh <source-sha> <output>
 # env:   GITHUB_REPOSITORY, GH_TOKEN,
 #        CHECKS_WAIT_SECONDS (default 3600), CHECKS_POLL_SECONDS (default 30)
@@ -49,7 +57,11 @@ while :; do
   # runs — the same source a human reading the PR would use — rather than
   # asserting them here. A running check has a null conclusion.
   python3 deploy/cd/github-api-retry.py "$deadline" "repos/${GITHUB_REPOSITORY}/commits/${source_sha}/check-runs?per_page=100" \
-    --paginate --jq '.check_runs[] | {name, conclusion, id}' > "$work_dir/check-runs.jsonl"
+    --paginate --jq '.check_runs[] | {name, conclusion, id, suite: .check_suite.id}' > "$work_dir/check-runs.jsonl"
+  # The workflow event behind each check suite, so a scheduled run can be told
+  # apart from the push run that gates the deploy.
+  python3 deploy/cd/github-api-retry.py "$deadline" "repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${source_sha}&per_page=100" \
+    --paginate --jq '.workflow_runs[] | {suite: .check_suite_id, event}' > "$work_dir/workflow-runs.jsonl"
 
   SOURCE_SHA="$source_sha" node -e '
     const fs = require("node:fs");
@@ -57,19 +69,28 @@ while :; do
 
     // A re-run adds a check run under the same name. The newest one (highest
     // id) is the result; the API lists newest first, so order cannot be used.
+    // A run from a `schedule` workflow only counts for a name that has no
+    // non-scheduled run: it never overrides the push gate (CHE-12645).
+    const parse = (file) => fs.readFileSync(`${dir}/${file}`, "utf8").split("\n")
+      .filter((line) => line.trim()).map((line) => JSON.parse(line));
+    const scheduledSuites = new Set(parse("workflow-runs.jsonl")
+      .filter((run) => run.event === "schedule").map((run) => run.suite));
     const latest = {};
-    for (const line of fs.readFileSync(`${dir}/check-runs.jsonl`, "utf8").split("\n")) {
-      if (!line.trim()) continue;
-      const run = JSON.parse(line);
-      if (!latest[run.name] || run.id > latest[run.name].id) latest[run.name] = run;
+    const newest = (a, b) => (!a || b.id > a.id ? b : a);
+    for (const run of parse("check-runs.jsonl")) {
+      const tier = scheduledSuites.has(run.suite) ? "scheduled" : "gate";
+      latest[run.name] = latest[run.name] ?? {};
+      latest[run.name][tier] = newest(latest[run.name][tier], run);
     }
-    const contexts = Object.fromEntries(Object.entries(latest).map(([name, run]) => [name, run.conclusion]));
+    const contexts = Object.fromEntries(Object.entries(latest)
+      .map(([name, tiers]) => [name, (tiers.gate ?? tiers.scheduled).conclusion]));
 
     const commit = JSON.parse(fs.readFileSync(`${dir}/commit-files.json`, "utf8"));
     const pathFilters = JSON.parse(fs.readFileSync(`${dir}/path-filters.json`, "utf8"));
 
     fs.writeFileSync(output, `${JSON.stringify({
       sha: process.env.SOURCE_SHA,
+      recorded_at: new Date().toISOString(),
       contexts,
       changed_files: commit.files ?? [],
       changed_files_truncated: Boolean(commit.truncated),
