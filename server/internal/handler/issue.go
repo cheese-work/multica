@@ -5171,7 +5171,7 @@ func (h *Handler) postGuardedComment(r *http.Request, issue db.Issue, authorType
 		task = &t
 	}
 	sink := &discardResponse{header: http.Header{}}
-	if !h.askGuardAllowsComment(sink, r, issue, authorType, task, nil, content) ||
+	if !h.askGuardAllowsComment(sink, r, issue, authorType, task, nil, content, false) ||
 		!h.askGuardAllowsWaitingComment(sink, r, issue, authorType, task, nil, CreateCommentRequest{Content: content}) {
 		slog.Warn("quick-create discovery: comment guard refused the note", append(logger.RequestAttrs(r), "issue_id", uuidToString(issue.ID))...)
 		return
