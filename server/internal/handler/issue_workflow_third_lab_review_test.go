@@ -352,6 +352,29 @@ func TestThirdLabReviewer_ThreeLabExhaustionFailsClosed(t *testing.T) {
 		}
 	})
 
+	// CHE-12491: with waiting_on_guard=block, the recovery into blocked is the
+	// workflow's choice. The agent asked for agent_review, which takes no
+	// --waiting-on, so the guard must not refuse the move for naming no one.
+	t.Run("agent handoff to agent_review recovered into blocked passes the waiting-on guard", func(t *testing.T) {
+		c := newThirdLabCase(t, true, true, func(c thirdLabCase) string { return c.openaiRev })
+		setWaitingOnMode(t, "block") // after newThirdLabCase, which replaces the workspace settings
+		issueID := c.issue(t, "fix(router): agent three-lab head waiting guard")
+		linkCommitPR(t, issueID, 113163, allThree, nil)
+		var runtimeID, model string
+		dbfx.QueryRow(t, `SELECT runtime_id::text, COALESCE(model, '') FROM agent WHERE id = $1`, c.openaiAuthor).Scan(&runtimeID, &model)
+		taskID := dbfx.Task(t, c.openaiAuthor, testutil.Cols{
+			"issue_id": issueID, "runtime_id": runtimeID, "status": "running", "workflow_step": "in_progress", "applied_model": model,
+			"originator_user_id": testUserID, "accountable_user_id": testUserID, "originator_source": "trigger_owner",
+		})
+		agentUpdateIssue(t, issueID, c.openaiAuthor, taskID, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
+		if status, _, _ := issueStatusAndAssignee(t, issueID); status != "blocked" {
+			t.Fatalf("status = %q, want blocked", status)
+		}
+		if n := dbfx.Count(t, `SELECT count(*) FROM ask_guard_event WHERE issue_id = $1 AND operation_kind = 'waiting_move'`, issueID); n != 0 {
+			t.Fatalf("waiting_move guard hits = %d, want 0 for a workflow-chosen status", n)
+		}
+	})
+
 	t.Run("workflow edge advance on 3-lab head moves to blocked instead of retry-looping", func(t *testing.T) {
 		c := newThirdLabCase(t, true, true, func(c thirdLabCase) string { return c.openaiRev })
 		issueID := c.issue(t, "fix(router): three-lab edge advance")
