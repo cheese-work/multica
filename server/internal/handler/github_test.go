@@ -1144,12 +1144,16 @@ func TestWebhook_ClosedSiblingAfterMerge(t *testing.T) {
 	}
 
 	// Close PR C without merging: PR A merged and nothing is open, so the
-	// closed-unmerged PRs no longer block. The state the GUI reads is
-	// all_merged, not a stale not_merged. A closed (not merged) event does not
-	// itself owe a completion decision, so this test does not assert the issue
-	// status here; the merge-after-drafts order is covered by
-	// TestWebhook_MergeAfterSupersededDrafts.
+	// closed-unmerged PRs no longer block. The close event owes the completion
+	// decision (CHE-12386), so the issue moves and the GUI state is all_merged.
 	firePullRequestWebhook(t, secret, created.Identifier, installationID, "repo-c", 3, "closed")
+	final, err := testHandler.Queries.GetIssue(ctx, parseUUID(created.ID))
+	if err != nil {
+		t.Fatalf("GetIssue: %v", err)
+	}
+	if final.Status != "done" {
+		t.Errorf("expected issue 'done' once no PR is open and one merged, got %q", final.Status)
+	}
 	if got := prAutoCompleteStateForTest(t, created.ID); got.State != prAutoCompleteAllMerged {
 		t.Errorf("auto_complete = %+v, want all_merged once no PR is open and one merged", got)
 	}
