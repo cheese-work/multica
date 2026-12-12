@@ -6518,11 +6518,21 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to resolve project workflow")
 		return
 	}
+	requestedStatusKey := statusKeyForGuard
 	if params.Status.Valid && params.Status.String != statusKeyForGuard {
 		// A project move remapped the status; guard the key actually written.
 		statusKeyForGuard = params.Status.String
 	}
-	if !h.askGuardAllowsWaitingMove(w, r, prevIssue, actorType, statusKeyForGuard, req.WaitingOn) {
+	// A workflow recovery that parks the move in blocked (no cross-lab reviewer,
+	// no PASS signer, an invalidated pass) chose that status, not the agent. The
+	// waiting-on guard judges the status the agent asked for: otherwise a move
+	// to agent_review, which takes no --waiting-on, is refused for naming no one
+	// to act next (CHE-12491).
+	waitingGuardStatus := statusKeyForGuard
+	if handoff.redirectedToBlocked() {
+		waitingGuardStatus = requestedStatusKey
+	}
+	if !h.askGuardAllowsWaitingMove(w, r, prevIssue, actorType, waitingGuardStatus, req.WaitingOn) {
 		return
 	}
 	if touchedType || touchedID || handoff != nil {
