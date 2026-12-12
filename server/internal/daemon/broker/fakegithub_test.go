@@ -37,6 +37,16 @@ type fakePR struct {
 	Closed  bool
 	Merged  bool
 	Comment []string
+	// Conflicting makes the ready gate's merge-state read answer CONFLICTING.
+	Conflicting bool
+	// Checks are the check results the ready gate reads for the PR's head.
+	Checks []fakeCheck
+}
+
+// fakeCheck is one check result: a CheckRun (Conclusion) or a StatusContext (State).
+type fakeCheck struct {
+	Name, Conclusion, State string
+	StatusContext, Required bool
 }
 
 // fakeGitHub stands in for api.github.com and for the git smart-HTTP remote.
@@ -348,13 +358,47 @@ func (f *fakeGitHub) comment(w http.ResponseWriter, r *http.Request, body []byte
 	json.NewEncoder(w).Encode(map[string]any{"id": 1})
 }
 
-// graphql knows one mutation, the only way GitHub marks a draft ready.
+// readState answers the ready gate's query for one PR.
+func (f *fakeGitHub) readState(w http.ResponseWriter, id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.prs {
+		if fmt.Sprintf("PR_node%d", p.Number) != id {
+			continue
+		}
+		var nodes []map[string]any
+		for _, c := range p.Checks {
+			n := map[string]any{"isRequired": c.Required}
+			if c.StatusContext {
+				n["__typename"], n["context"], n["state"] = "StatusContext", c.Name, c.State
+			} else {
+				n["__typename"], n["name"], n["conclusion"] = "CheckRun", c.Name, c.Conclusion
+			}
+			nodes = append(nodes, n)
+		}
+		mergeable := "MERGEABLE"
+		if p.Conflicting {
+			mergeable = "CONFLICTING"
+		}
+		json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"node": map[string]any{"mergeable": mergeable,
+			"commits": map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{
+				"statusCheckRollup": map[string]any{"contexts": map[string]any{"nodes": nodes}}}}}}}}})
+		return
+	}
+	http.Error(w, "no such node", http.StatusNotFound)
+}
+
+// graphql knows the ready gate's read and one mutation, the only way GitHub marks a draft ready.
 func (f *fakeGitHub) graphql(w http.ResponseWriter, _ *http.Request, body []byte) {
 	var in struct {
 		Query     string
 		Variables map[string]string
 	}
 	json.Unmarshal(body, &in)
+	if strings.Contains(in.Query, "statusCheckRollup") {
+		f.readState(w, in.Variables["id"])
+		return
+	}
 	if !strings.Contains(in.Query, "markPullRequestReadyForReview") {
 		http.Error(w, "unexpected query", http.StatusBadRequest)
 		return
