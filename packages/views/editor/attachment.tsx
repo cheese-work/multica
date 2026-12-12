@@ -430,6 +430,16 @@ export function Attachment({
   // renderer received it — the same pair `collectAttachmentSequence` keys on.
   const sequenceKey =
     state.attachmentId ?? (attachment.kind === "url" ? attachment.url : "");
+  // A URL that names a workspace attachment keeps the ID-keyed preview even
+  // when no record resolved (live chat events, quoted cards, empty
+  // `attachments`): the /content proxy needs only the id.
+  const previewAttachmentId =
+    state.attachmentId ??
+    (attachment.kind === "url"
+      ? attachmentIdFromDownloadURL(attachment.url) ??
+        attachmentIdFromLocalUploadURL(attachment.url) ??
+        attachmentIdFromStorageURL(attachment.url, cdnDomain)
+      : undefined);
 
   const openPreview = () => {
     // Inside an issue / chat, a file opens the surface's shared viewer at its
@@ -447,10 +457,20 @@ export function Attachment({
       });
       return;
     }
-    if (mediaUrl) {
+    // `mediaUrl` can be a re-signed URL that no longer names the id (and a
+    // storage URL never does); hand the recovered id over for text kinds.
+    const recoveredTextId =
+      !state.attachmentId && !canOpenPreview(kind, false)
+        ? previewAttachmentId
+        : undefined;
+    // Upstream v0.15.0 shows the Preview button on `state.url` while the
+    // re-sign is still pending (`mediaUrl` is ""). A text kind with a
+    // recovered id loads through /content, so it opens without the URL
+    // (CHE-12509 merge of CHE-12460).
+    if (mediaUrl || recoveredTextId) {
       preview.tryOpen({
         kind: "url",
-        url: isObjectURL(mediaUrl) ? state.url : mediaUrl,
+        url: mediaUrl && !isObjectURL(mediaUrl) ? mediaUrl : state.url,
         filename: state.filename,
         // This dispatcher has already decided what the slot is — from the
         // call site's `forceKind`, or from a content-type the modal's
@@ -458,6 +478,7 @@ export function Attachment({
         // letting the modal re-guess from `filename`, which for a body image
         // is the markdown caption (MUL-7518).
         forceKind: kind ?? undefined,
+        attachmentId: recoveredTextId,
       });
     }
   };
@@ -481,7 +502,7 @@ export function Attachment({
   const canPreview =
     kind === "image"
       ? !!(mediaUrl || state.url)
-      : !!shareUrl && canOpenPreview(kind, !!state.attachmentId);
+      : !!shareUrl && canOpenPreview(kind, !!previewAttachmentId);
   const canDownload = !!shareUrl || !!state.attachmentId;
   // Read-only content offers these on right-click too; an editor keeps its
   // edit menu.
@@ -577,7 +598,7 @@ export function Attachment({
           filename={state.filename}
           contentType={state.contentType}
           sizeBytes={state.record?.size_bytes}
-          // Same gate as the row's Eye button: text kinds need the record.
+          // Same gate as the row's Eye button: text kinds need an attachment id.
           canPreview={canPreview}
           canDownload={canDownload}
           scopeRef={scopeRef}
@@ -598,7 +619,7 @@ export function Attachment({
       <AttachmentCard
         filename={state.filename}
         contentType={state.contentType}
-        attachmentId={state.attachmentId}
+        attachmentId={previewAttachmentId}
         href={shareUrl || undefined}
         uploading={state.uploading}
         onPreview={openPreview}
