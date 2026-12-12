@@ -115,6 +115,10 @@ const (
 	// closeOutcomePendingMerge: only the merge of the PASS's head is missing, and
 	// the issue's own workflow_edges watcher waits for it; no run starts.
 	closeOutcomePendingMerge closeOutcome = "pending_merge"
+	// closeOutcomePendingOutcome: the issue is merged and clean, and only the done
+	// step's outcome_measured evidence (Deployed, Applied, Measured) is missing;
+	// no run starts, and a comment that brings the evidence closes the issue.
+	closeOutcomePendingOutcome closeOutcome = "pending_outcome"
 	// closeOutcomeDispatch: the step's handler run starts.
 	closeOutcomeDispatch closeOutcome = "dispatch"
 )
@@ -145,17 +149,10 @@ func (h *Handler) closeOrDispatch(ctx context.Context, issue db.Issue) closeDeci
 	}
 	// The done step's outcome_measured gate (CHE-12607): auto-close is a system
 	// write that skips entry gates, so a merged issue without Deployed, Applied
-	// and Measured evidence starts the step's handler run instead of closing.
+	// and Measured evidence waits, with no run, until a comment brings them.
 	if state == closeStateHolds && mode == "block" {
 		if refusal := h.outcomeCloseRefusal(ctx, issue); refusal != "" {
-			h.recordActivityJSON(ctx, issue.ID, "system", "", activityAutoCloseSkipped, map[string]any{
-				"first_failure": failureOutcomeMeasured,
-				"predicates":    predicates,
-				"mode":          closeModeView{Value: mode, Source: source},
-				"checked_at":    time.Now().UTC().Format(time.RFC3339Nano),
-				"refusal":       refusal,
-			})
-			return closeDecision{Outcome: closeOutcomeDispatch}
+			return closeDecision{Outcome: closeOutcomePendingOutcome, Predicates: predicates}
 		}
 	}
 	switch {
@@ -179,6 +176,10 @@ func (h *Handler) autoCloseOnEntry(ctx context.Context, issue db.Issue, intentID
 	case d.Outcome == closeOutcomePendingMerge:
 		h.recordReviewActivity(ctx, issue.ID, "system", "", activityAutoClosePending, map[string]string{"predicates": d.Predicates})
 		h.skipHandoffIntent(ctx, intentID, "pending_merge")
+		return true, nil
+	case d.Outcome == closeOutcomePendingOutcome:
+		h.recordPendingOutcome(ctx, issue, d.Predicates)
+		h.skipHandoffIntent(ctx, intentID, "pending_outcome")
 		return true, nil
 	case d.Outcome == closeOutcomeClosed:
 		if !h.closeIssue(ctx, issue, d.Predicates) {
@@ -232,6 +233,13 @@ func (h *Handler) settlePendingMerge(ctx context.Context, issue db.Issue, watche
 	d := h.closeOrDispatch(ctx, issue)
 	switch {
 	case d.Outcome == closeOutcomePendingMerge:
+		return true, nil
+	case d.Outcome == closeOutcomePendingOutcome:
+		// The merge came; the evidence has not. Wait without a run, and let a
+		// comment close the issue (retryPendingOutcome).
+		if !h.pendingOutcomeLive(ctx, issue.ID) {
+			h.recordPendingOutcome(ctx, issue, d.Predicates)
+		}
 		return true, nil
 	case d.Outcome == closeOutcomeClosed && h.closeIssue(ctx, issue, d.Predicates):
 		return true, nil

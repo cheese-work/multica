@@ -26,6 +26,9 @@ type Agent struct {
 	// SandboxIsolated is the runtime's reported daemon_sandbox.isolated; nil
 	// when the runtime reports none (legacy or offline runtimes). WF016 reads it.
 	SandboxIsolated *bool
+	// Presets are the names of the agent's presets; nil when the caller did
+	// not load them (WF017 skips), non-nil and empty when it has none.
+	Presets []string
 }
 
 // Usage says where a workflow is used (WF013).
@@ -54,6 +57,12 @@ type Env struct {
 	// Workflows holds the id of every workflow of the workspace. It turns on
 	// the sub-workflow half of WF016. Nil skips it.
 	Workflows map[string]bool
+	// AuthorAgents maps each agent capability_routing names as an author to the
+	// issue types it authors, and RouterAgents maps each Router agent to its
+	// role ("primary", "fallback" or "overrides.<key>"). Both turn on WF018;
+	// nil skips it.
+	AuthorAgents map[string][]string
+	RouterAgents map[string]string
 }
 
 // The two JSON files below are the only place that names a qualified runtime
@@ -229,7 +238,7 @@ func (m labMap) of(a Agent) (string, bool) {
 	return lab, ok
 }
 
-// LintWith is Lint plus the agent, runtime and usage rules (WF004-006, 009, 010, 012, 013, 015, 016).
+// LintWith is Lint plus the agent, runtime and usage rules (WF004-006, 009, 010, 012, 013, 015-018).
 func LintWith(def issueworkflow.Definition, env Env) []Finding {
 	l := linter{def: def, reached: reachedStatuses(def)}
 	for _, s := range def.Steps {
@@ -238,7 +247,9 @@ func LintWith(def issueworkflow.Definition, env Env) []Finding {
 		l.lintInstructions(s, env)
 		l.lintAuthor(s, env)
 		l.lintSandboxAndRefs(s, env)
+		l.lintPreset(s, env)
 	}
+	l.lintRouterOverlap(env)
 	l.lintRunBudget()
 	l.lintLabs(env)
 	l.lintUsage(env)

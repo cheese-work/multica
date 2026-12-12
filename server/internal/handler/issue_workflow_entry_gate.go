@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/intakehold"
+	"github.com/multica-ai/multica/server/internal/issuestatus"
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/util"
@@ -86,8 +87,19 @@ func (w *workflowWrite) checkEntry(ctx context.Context, h *Handler, q *db.Querie
 		return err
 	}
 	step, ok := def.Step(params.Status.String)
+	// L4 doctor check (CHE-12607): an issue moved to todo in a paused project
+	// starts no run. A pause stops runs, not intake, so this warns.
+	var paused []issueworkflow.EntryFailure
+	if ok && params.Status.String == issuestatus.Todo {
+		if f := h.pausedProjectIntake(ctx, q, locked, params); f != nil {
+			paused = append(paused, *f)
+		}
+	}
 	if !ok || len(step.Entry) == 0 {
-		return nil
+		if len(paused) == 0 {
+			return nil
+		}
+		return w.applyEntry(ctx, q, locked, params.Status.String, paused, issueworkflow.Facts{})
 	}
 	edges := make([]issueworkflow.Edge, len(step.Entry))
 	for i, g := range step.Entry {
@@ -109,6 +121,7 @@ func (w *workflowWrite) checkEntry(ctx context.Context, h *Handler, q *db.Querie
 	}
 	failed := issueworkflow.EvaluateEntry(step.Entry, facts)
 	w.recordGateEvidence(locked, def, step, params.Status.String, failed, false)
+	failed = append(failed, paused...)
 	err = w.applyEntry(ctx, q, locked, params.Status.String, failed, facts)
 	if !entryGateOn(step, issueworkflow.GuardIntakeSimple) {
 		return err
@@ -119,6 +132,27 @@ func (w *workflowWrite) checkEntry(ctx context.Context, h *Handler, q *db.Querie
 		return err
 	}
 	return w.writeIntakeCall(ctx, q, call)
+}
+
+// guardProjectActive names the paused-project intake warning (CHE-12607, L4).
+const guardProjectActive = "project_active"
+
+// pausedProjectIntake is the warn-mode failure for a write that leaves the
+// issue on todo in a paused project, nil otherwise. A read error is not a
+// finding.
+func (h *Handler) pausedProjectIntake(ctx context.Context, q *db.Queries, locked db.Issue, params db.UpdateIssueParams) *issueworkflow.EntryFailure {
+	if !params.ProjectID.Valid {
+		return nil
+	}
+	status, err := q.RequireActiveProject(ctx, db.RequireActiveProjectParams{ProjectID: params.ProjectID, WorkspaceID: locked.WorkspaceID})
+	if err != nil || status != "paused" {
+		return nil
+	}
+	return &issueworkflow.EntryFailure{
+		Guard: guardProjectActive, Mode: issueworkflow.EntryModeWarn, MemberOverride: true,
+		Fact: "the project is paused, so this issue starts no run until the project resumes",
+		Fix:  "resume the project, or move the issue to a project that is active",
+	}
 }
 
 // applyEntry turns failed gates into a refusal, an override or a warning.
