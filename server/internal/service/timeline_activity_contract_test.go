@@ -121,16 +121,31 @@ func timelineActionWriters(t *testing.T) map[string]bool {
 		ast.Inspect(file, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.KeyValueExpr:
-				if id, ok := n.Key.(*ast.Ident); ok && id.Name == "Action" {
+				// Action: "x" in params structs; action: "x" in the listener's
+				// {key, action} table for blocker edits.
+				if id, ok := n.Key.(*ast.Ident); ok && (id.Name == "Action" || id.Name == "action") {
 					add(n.Value)
 				}
+			case *ast.ValueSpec:
+				// A const whose name ends in Action, such as SquadHandoffAction.
+				for i, name := range n.Names {
+					if strings.HasSuffix(name.Name, "Action") && i < len(n.Values) {
+						add(n.Values[i])
+					}
+				}
 			case *ast.CallExpr:
-				if id, ok := n.Fun.(*ast.Ident); ok {
-					for _, c := range calls {
-						if id.Name == c {
-							for _, a := range n.Args {
-								add(a)
-							}
+				name := ""
+				switch fn := n.Fun.(type) {
+				case *ast.Ident:
+					name = fn.Name
+				case *ast.SelectorExpr:
+					// h.recordIssueActivity(...) in handler writers.
+					name = fn.Sel.Name
+				}
+				for _, c := range calls {
+					if name == c {
+						for _, a := range n.Args {
+							add(a)
 						}
 					}
 				}
@@ -140,6 +155,19 @@ func timelineActionWriters(t *testing.T) map[string]bool {
 	}
 	read("../../cmd/server/activity_listeners.go", "record", "handleTaskActivity")
 	read("../handler/squad.go")
+	// Human-activity writers that record straight from the handler (upstream
+	// v0.15.0, MUL-10886) and the squad handoff record (CHE-12509).
+	for _, path := range []string{
+		"../handler/pr_auto_complete.go",
+		"../handler/property.go",
+		"../handler/issue.go",
+		"../handler/chat.go",
+		"../handler/daemon.go",
+		"../handler/task_lifecycle.go",
+	} {
+		read(path, "recordIssueActivity")
+	}
+	read("squad_handoff.go")
 	return out
 }
 

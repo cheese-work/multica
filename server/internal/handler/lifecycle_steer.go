@@ -58,10 +58,11 @@ func (h *Handler) SteerMachineGracefulStop(ctx context.Context, ownerID pgtype.U
 		slog.Warn("graceful-stop steering failed", "daemon_id", daemonID, "error", err)
 		return 0
 	}
-	if h.DaemonTaskSupplement != nil {
-		for _, row := range rows {
-			h.DaemonTaskSupplement.NotifyTaskSupplementAvailable(uuidToString(row.RuntimeID), uuidToString(row.TaskID))
-		}
+	// signalTaskSupplement replaces the idle-claim gate version before the
+	// daemon hint, so the claim the hint triggers cannot answer "nothing to
+	// claim" from a stale idle marker (MUL-10995).
+	for _, row := range rows {
+		h.signalTaskSupplement(ctx, row.RuntimeID, row.TaskID)
 	}
 	return len(rows)
 }

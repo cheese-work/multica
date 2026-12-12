@@ -291,11 +291,16 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"wakeup_aggregate_budget":            workspaceDelete,
 	"wakeup_aggregate_reservation":       workspaceDelete,
 	"wakeup_scoped_event":                workspaceDelete,
+	"mcp_oauth_auth_code":                workspaceDelete,
+	"mcp_oauth_client":                   workspaceDeleteKeep, // Global OAuth DCR client registrations, not workspace-owned.
+	"mcp_oauth_grant":                    workspaceDelete,
+	"mcp_oauth_token":                    workspaceDelete,
+	"mcp_call_log":                       workspaceDelete,
 	"workspace_mcp_server":               workspaceDelete,
 	"notification_channel_preference":    workspaceDelete,
 	"workspace_object_purge":             workspaceDeleteSettle, // Durable purge intent for the deleted workspace's stored objects.
 	"notification_preference":            workspaceDelete,
-	"personal_access_token":              workspaceDeleteKeep,
+	"personal_access_token":              workspaceDelete, // workspace-bound PATs are deleted; global PATs (workspace_id IS NULL) stay
 	"passkey_assertion_challenge":        workspaceDeleteKeep,
 	"passkey_enroll_ceremony":            workspaceDeleteKeep,
 	"passkey_enroll_limit":               workspaceDeleteKeep,

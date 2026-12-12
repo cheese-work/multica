@@ -74,6 +74,14 @@ http {
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection $connection_upgrade;
 
+    # Public MCP gateway and OAuth 2.1 routes stay closed at the router until
+    # their hardening ships (CHE-12509 decision D1). Keep this ahead of every
+    # other location so no path variant reaches the backend or web app.
+    location ~ ^/(?:mcp|api/mcp|w/[^/]+/mcp|api/w/[^/]+/mcp|oauth(?:/|$)|\.well-known/(?:oauth|openid-configuration)) {
+      add_header X-Multica-Containment "mcp-oauth-denied" always;
+      return 403;
+    }
+
     location = /api/search/suggestions {
       error_log /dev/null emerg;
       proxy_pass http://ACTIVE_BACKEND_UPSTREAM;
@@ -108,6 +116,14 @@ http {
     proxy_pass_header Set-Cookie;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection $connection_upgrade;
+
+    # Public MCP gateway and OAuth 2.1 routes stay closed at the router until
+    # their hardening ships (CHE-12509 decision D1). Keep this ahead of every
+    # other location so no path variant reaches the backend or web app.
+    location ~ ^/(?:mcp|api/mcp|w/[^/]+/mcp|api/w/[^/]+/mcp|oauth(?:/|$)|\.well-known/(?:oauth|openid-configuration)) {
+      add_header X-Multica-Containment "mcp-oauth-denied" always;
+      return 403;
+    }
 
     location ~ ^/[^/]+/search(?:/|$) {
       error_log /dev/null emerg;

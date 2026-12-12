@@ -46,6 +46,7 @@ import {
 } from "react";
 import { autoUpdate, computePosition, flip, hide, offset, shift } from "@floating-ui/dom";
 import { toast } from "sonner";
+import { Spinner } from "@multica/ui/components/ui/spinner";
 import { cn } from "@multica/ui/lib/utils";
 import { copyText } from "@multica/ui/lib/clipboard";
 import { api } from "@multica/core/api";
@@ -341,7 +342,7 @@ export function Attachment({
 }: AttachmentProps) {
   const { t } = useT("editor");
   const copyLink = useCopyAttachmentLink();
-  const { resolveAttachment, openByUrl } = useAttachmentDownloadResolver();
+  const { resolveAttachment, openByUrl, isLoading: attachmentsLoading } = useAttachmentDownloadResolver();
   const cdnDomain = useConfigStore((s) => s.cdnDomain);
   const cdnSigned = useConfigStore((s) => s.cdnSigned);
   const download = useDownloadAttachment();
@@ -376,6 +377,19 @@ export function Attachment({
     wantsThumbnail,
   );
   const showThumbnail = wantsThumbnail && !thumbnail.failed;
+  // When the surrounding issue's attachment list is still loading, hold managed
+  // inline image URLs briefly until the batch metadata arrives with signed
+  // download_urls and intrinsic dimensions — prevents premature N+1 re-sign
+  // requests and double downloads (MUL-10893).
+  const awaitingRecord =
+    kind === "image" &&
+    attachment.kind === "url" &&
+    !state.uploading &&
+    !state.record &&
+    attachmentsLoading &&
+    (attachmentIdFromDownloadURL(attachment.url) !== undefined ||
+      attachmentIdFromLocalUploadURL(attachment.url) !== undefined ||
+      attachmentIdFromStorageURL(attachment.url, cdnDomain) !== undefined);
   // The picked URL may still be the auth-gated API endpoint (reopened drafts
   // whose persisted record has no signed download_url). Upgrade it to a
   // freshly signed URL on clients that can't load the endpoint natively, or —
@@ -387,18 +401,29 @@ export function Attachment({
   // path, which retries.
   const [nativeFailedUrl, setNativeFailedUrl] = useState<string | null>(null);
   const recoverImage = !!state.attachmentId && nativeFailedUrl === state.url;
-  const { url: mediaUrl } = useResignedInlineMedia(
+  const { url: mediaUrl, pending: mediaPending } = useResignedInlineMedia(
     state.attachmentId,
     state.url,
     kind === "image",
-    { enabled: !showThumbnail, refreshOnMount: recoverImage },
+    { enabled: !showThumbnail && !awaitingRecord, refreshOnMount: recoverImage },
   );
+  // Never hand an unauthenticated /api/attachments/<id>/download URL to <img>
+  // while the upgrade is still in flight: on token-mode / cross-origin clients
+  // it immediately 401s, marks `data-loaded`, and flashes a broken-image icon
+  // before the signed/blob URL arrives (MUL-10893).
+  const imageSrc = awaitingRecord
+    ? ""
+    : showThumbnail
+      ? thumbnail.url
+      : mediaPending
+        ? ""
+        : mediaUrl;
   const [imageMenu, setImageMenu] = useState<RowMenuState>(CLOSED_ROW_MENU);
   const [outerScope, setOuterScope] = useState<ResolvedContextMenuScope["submenu"]>(null);
   const outerScopeFocus = useScopeSubmenuFocus(outerScope);
   // Object URLs are session-local, so anything that hands a URL to the user or
   // to another surface keeps the durable pick instead.
-  const shareUrl = isObjectURL(mediaUrl) ? state.url : mediaUrl;
+  const shareUrl = !mediaUrl || isObjectURL(mediaUrl) ? state.url : mediaUrl;
 
   // Identity this attachment has in the surrounding surface's sequence: the
   // attachment id once the URL resolves to a record, otherwise the URL as the
@@ -455,7 +480,7 @@ export function Attachment({
 
   const canPreview =
     kind === "image"
-      ? !!mediaUrl
+      ? !!(mediaUrl || state.url)
       : !!shareUrl && canOpenPreview(kind, !!state.attachmentId);
   const canDownload = !!shareUrl || !!state.attachmentId;
   // Read-only content offers these on right-click too; an editor keeps its
@@ -496,7 +521,7 @@ export function Attachment({
     return (
       <>
         <ImageAttachmentView
-          src={showThumbnail ? thumbnail.url : mediaUrl}
+          src={imageSrc}
           linkUrl={shareUrl}
           alt={state.filename}
           uploading={state.uploading}
@@ -865,6 +890,7 @@ function ImageAttachmentView({
         data-sized={sized || undefined}
         data-display-sized={activeWidth ? "" : undefined}
         data-pending={pending || undefined}
+        data-loading={!loaded || undefined}
         style={sizeStyle}
         contentEditable={false}
         onClick={clickable ? onView : undefined}
@@ -883,7 +909,8 @@ function ImageAttachmentView({
         <img
           ref={imgRef}
           src={src || undefined}
-          alt={alt}
+          alt={src ? alt : ""}
+          aria-label={!src && alt ? alt : undefined}
           width={width}
           height={height}
           loading="lazy"
@@ -897,6 +924,17 @@ function ImageAttachmentView({
             onError?.();
           }}
         />
+        {uploading && (
+          <>
+            <span className="image-upload-pill" aria-live="polite">
+              <Spinner className="size-3 text-muted-foreground" />
+              <span>{t(($) => $.upload.in_progress)}</span>
+            </span>
+            <span className="upload-progress-bar" aria-hidden="true">
+              <span className="upload-progress-bar-fill" />
+            </span>
+          </>
+        )}
         {canResize && (
           <>
             <span

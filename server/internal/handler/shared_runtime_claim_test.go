@@ -9,7 +9,7 @@ import (
 // sharedClaimAgent returns the agent and runtime seeded once in TestMain and
 // marks that runtime freshly seen. The seed heartbeat is written once per
 // package run, and a shard that runs longer than
-// service.RuntimeClaimFreshnessSeconds would otherwise make every claim on the
+// service.RuntimeHeartbeatStaleSeconds would otherwise make every claim on the
 // shared runtime return no task, depending on which earlier tests happened to
 // refresh it (CHE-4008).
 func sharedClaimAgent(t *testing.T) (agentID, runtimeID string) {
@@ -29,7 +29,7 @@ func refreshRuntimeHeartbeat(t *testing.T, runtimeID string) {
 	dbfx.Exec(t, `UPDATE agent_runtime SET last_seen_at = now() WHERE id = $1`, runtimeID)
 }
 
-// A package run longer than service.RuntimeClaimFreshnessSeconds ages the
+// A package run longer than service.RuntimeHeartbeatStaleSeconds ages the
 // runtime seeded in TestMain past the claim freshness fence (CHE-4008).
 func TestSharedClaimAgentClaimableAfterLongPackageRun(t *testing.T) {
 	if testHandler == nil {

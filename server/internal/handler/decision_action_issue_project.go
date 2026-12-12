@@ -341,9 +341,13 @@ func (handler *Handler) publishIssueProjectSet(ctx context.Context, action db.De
 	payload := map[string]any{
 		"issue":           resp,
 		"project_changed": projectIDString(issue.ProjectID) != moved.FromProjectID,
-		"status_changed":  moved.StatusRowID != "",
-		"prev_status":     moved.FromStatus,
-		"action_id":       uuidToString(action.ID),
+		// applyIssueProjectMove already wrote the project_changed activity row
+		// in the approval transaction; the activity listener must not add a
+		// second one for this event.
+		"project_change_recorded": true,
+		"status_changed":          moved.StatusRowID != "",
+		"prev_status":             moved.FromStatus,
+		"action_id":               uuidToString(action.ID),
 	}
 	var rec *statusRecord
 	if moved.StatusRowID != "" {

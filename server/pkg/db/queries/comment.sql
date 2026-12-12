@@ -153,7 +153,7 @@ thread_resolutions AS (
 SELECT c.id, c.issue_id, c.author_type, c.author_id, c.content, c.type,
        c.created_at, c.updated_at, c.parent_id, c.workspace_id,
        c.resolved_at, c.resolved_by_type, c.resolved_by_id, c.pinned_at, c.pinned_by_type, c.pinned_by_id,
-       c.source_task_id, c.quick_action_id, c.revision, c.deleted_at,
+       c.source_task_id, c.quick_action_id, c.actor_source, c.actor_source_label, c.revision, c.deleted_at,
        ts.reply_count AS reply_count,
        ts.last_activity_at AS last_activity_at,
        tr.resolution_id AS resolution_id,
@@ -213,7 +213,7 @@ thread_resolutions AS (
 SELECT c.id, c.issue_id, c.author_type, c.author_id, c.content, c.type,
        c.created_at, c.updated_at, c.parent_id, c.workspace_id,
        c.resolved_at, c.resolved_by_type, c.resolved_by_id, c.pinned_at, c.pinned_by_type, c.pinned_by_id,
-       c.source_task_id, c.quick_action_id, c.revision, c.deleted_at,
+       c.source_task_id, c.quick_action_id, c.actor_source, c.actor_source_label, c.revision, c.deleted_at,
        ts.reply_count AS reply_count,
        ts.last_activity_at AS last_activity_at,
        tr.resolution_id AS resolution_id,
@@ -257,14 +257,14 @@ descendants AS (
     SELECT c.id, c.issue_id, c.author_type, c.author_id, c.content, c.type,
            c.created_at, c.updated_at, c.parent_id, c.workspace_id,
            c.resolved_at, c.resolved_by_type, c.resolved_by_id, c.pinned_at, c.pinned_by_type, c.pinned_by_id,
-           c.source_task_id, c.quick_action_id, c.revision, c.deleted_at
+           c.source_task_id, c.quick_action_id, c.actor_source, c.actor_source_label, c.revision, c.deleted_at
     FROM comment c
     JOIN thread_root tr ON c.id = tr.id
     UNION
     SELECT c.id, c.issue_id, c.author_type, c.author_id, c.content, c.type,
            c.created_at, c.updated_at, c.parent_id, c.workspace_id,
            c.resolved_at, c.resolved_by_type, c.resolved_by_id, c.pinned_at, c.pinned_by_type, c.pinned_by_id,
-           c.source_task_id, c.quick_action_id, c.revision, c.deleted_at
+           c.source_task_id, c.quick_action_id, c.actor_source, c.actor_source_label, c.revision, c.deleted_at
     FROM comment c
     JOIN descendants d ON c.parent_id = d.id
     WHERE c.issue_id = @issue_id AND c.workspace_id = @workspace_id
@@ -273,7 +273,7 @@ reply_page AS (
     SELECT d.id, d.issue_id, d.author_type, d.author_id, d.content, d.type,
            d.created_at, d.updated_at, d.parent_id, d.workspace_id,
            d.resolved_at, d.resolved_by_type, d.resolved_by_id, d.pinned_at, d.pinned_by_type, d.pinned_by_id,
-           d.source_task_id, d.quick_action_id, d.revision, d.deleted_at
+           d.source_task_id, d.quick_action_id, d.actor_source, d.actor_source_label, d.revision, d.deleted_at
     FROM descendants d
     WHERE d.id NOT IN (SELECT id FROM thread_root)
       AND (
@@ -286,19 +286,19 @@ reply_page AS (
 SELECT id, issue_id, author_type, author_id, content, type,
        created_at, updated_at, parent_id, workspace_id,
        resolved_at, resolved_by_type, resolved_by_id, pinned_at, pinned_by_type, pinned_by_id,
-       source_task_id, quick_action_id, revision, deleted_at
+       source_task_id, quick_action_id, actor_source, actor_source_label, revision, deleted_at
 FROM (
     SELECT d.id, d.issue_id, d.author_type, d.author_id, d.content, d.type,
            d.created_at, d.updated_at, d.parent_id, d.workspace_id,
            d.resolved_at, d.resolved_by_type, d.resolved_by_id, d.pinned_at, d.pinned_by_type, d.pinned_by_id,
-           d.source_task_id, d.quick_action_id, d.revision, d.deleted_at
+           d.source_task_id, d.quick_action_id, d.actor_source, d.actor_source_label, d.revision, d.deleted_at
     FROM descendants d
     JOIN thread_root tr ON d.id = tr.id
     UNION ALL
     SELECT id, issue_id, author_type, author_id, content, type,
            created_at, updated_at, parent_id, workspace_id,
            resolved_at, resolved_by_type, resolved_by_id, pinned_at, pinned_by_type, pinned_by_id,
-           source_task_id, quick_action_id, revision, deleted_at
+           source_task_id, quick_action_id, actor_source, actor_source_label, revision, deleted_at
     FROM reply_page
 ) combined
 ORDER BY created_at ASC, id ASC;
@@ -363,7 +363,7 @@ picked AS (
 SELECT c.id, c.issue_id, c.author_type, c.author_id, c.content, c.type,
        c.created_at, c.updated_at, c.parent_id, c.workspace_id,
        c.resolved_at, c.resolved_by_type, c.resolved_by_id, c.pinned_at, c.pinned_by_type, c.pinned_by_id,
-       c.source_task_id, c.quick_action_id, c.revision, c.deleted_at,
+       c.source_task_id, c.quick_action_id, c.actor_source, c.actor_source_label, c.revision, c.deleted_at,
        p.root_id AS thread_root_id,
        p.last_activity_at AS thread_last_activity_at
 FROM picked p
@@ -543,14 +543,16 @@ WITH touched_issue AS (
         revision = revision + 1,
         last_activity_at = GREATEST(COALESCE(last_activity_at, updated_at), now())
     WHERE issue.id = sqlc.arg(issue_id) AND issue.workspace_id = sqlc.arg(workspace_id)
-    RETURNING issue.id, issue.workspace_id, issue.revision
+    RETURNING issue.id, issue.workspace_id, issue.revision, issue.updated_at, issue.last_activity_at
 ), inserted_comment AS (
-    INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content, type, parent_id, source_task_id, quick_action_id, via_plugin_id, suppressed_agent_ids, id, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, notify_only, ask_source_root_id)
-    SELECT ti.id, ti.workspace_id, sqlc.arg(author_type), sqlc.arg(author_id), sqlc.arg(content), sqlc.arg(type), sqlc.narg(parent_id), sqlc.narg(source_task_id), sqlc.narg(quick_action_id), sqlc.narg(via_plugin_id), sqlc.narg(suppressed_agent_ids)::uuid[], COALESCE(sqlc.narg('id')::uuid, gen_random_uuid()), sqlc.narg('decision_request_id')::uuid, sqlc.narg('decision_answer_id')::uuid, sqlc.narg('decision_intent_id')::uuid, sqlc.narg('decision_comment_kind')::text, COALESCE(sqlc.narg('notify_only')::boolean, false), sqlc.narg('ask_source_root_id')::uuid
+    INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content, type, parent_id, source_task_id, quick_action_id, via_plugin_id, actor_source, actor_source_label, suppressed_agent_ids, id, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, notify_only, ask_source_root_id)
+    SELECT ti.id, ti.workspace_id, sqlc.arg(author_type), sqlc.arg(author_id), sqlc.arg(content), sqlc.arg(type), sqlc.narg(parent_id), sqlc.narg(source_task_id), sqlc.narg(quick_action_id), sqlc.narg(via_plugin_id), sqlc.narg(actor_source), sqlc.narg(actor_source_label), sqlc.narg(suppressed_agent_ids)::uuid[], COALESCE(sqlc.narg('id')::uuid, gen_random_uuid()), sqlc.narg('decision_request_id')::uuid, sqlc.narg('decision_answer_id')::uuid, sqlc.narg('decision_intent_id')::uuid, sqlc.narg('decision_comment_kind')::text, COALESCE(sqlc.narg('notify_only')::boolean, false), sqlc.narg('ask_source_root_id')::uuid
     FROM touched_issue ti
     RETURNING *
 )
-SELECT inserted_comment.*, touched_issue.revision AS issue_revision
+SELECT inserted_comment.*, touched_issue.revision AS issue_revision,
+       touched_issue.updated_at AS issue_updated_at,
+       touched_issue.last_activity_at AS issue_last_activity_at
 FROM inserted_comment
 JOIN touched_issue ON touched_issue.id = inserted_comment.issue_id;
 
@@ -637,7 +639,7 @@ WITH locked_issue AS MATERIALIZED (
               comment.parent_id, comment.workspace_id, comment.resolved_at,
               comment.resolved_by_type, comment.resolved_by_id, comment.pinned_at,
               comment.pinned_by_type, comment.pinned_by_id, comment.source_task_id,
-              comment.quick_action_id, comment.via_plugin_id, comment.revision,
+              comment.quick_action_id, comment.via_plugin_id, comment.actor_source, comment.actor_source_label, comment.revision,
               comment.deleted_at, comment.decision_request_id, comment.decision_answer_id,
               comment.decision_intent_id, comment.decision_comment_kind, target.did_change
 ), touched_issue AS (
@@ -648,7 +650,7 @@ WITH locked_issue AS MATERIALIZED (
     WHERE updated_comment.did_change
       AND issue.id = updated_comment.issue_id
       AND issue.workspace_id = updated_comment.workspace_id
-    RETURNING issue.id, issue.revision
+    RETURNING issue.id, issue.revision, issue.updated_at, issue.last_activity_at
 )
 SELECT updated_comment.id, updated_comment.issue_id, updated_comment.author_type,
        updated_comment.author_id, updated_comment.content, updated_comment.type,
@@ -657,11 +659,13 @@ SELECT updated_comment.id, updated_comment.issue_id, updated_comment.author_type
        updated_comment.resolved_by_type, updated_comment.resolved_by_id,
        updated_comment.pinned_at, updated_comment.pinned_by_type, updated_comment.pinned_by_id,
        updated_comment.source_task_id, updated_comment.quick_action_id,
-       updated_comment.via_plugin_id, updated_comment.revision,
+       updated_comment.via_plugin_id, updated_comment.actor_source, updated_comment.actor_source_label, updated_comment.revision,
        updated_comment.deleted_at,
        updated_comment.decision_request_id, updated_comment.decision_answer_id,
        updated_comment.decision_intent_id, updated_comment.decision_comment_kind,
-       COALESCE((SELECT revision FROM touched_issue), 0)::bigint AS issue_revision
+       COALESCE((SELECT revision FROM touched_issue), 0)::bigint AS issue_revision,
+       (SELECT updated_at FROM touched_issue)::timestamptz AS issue_updated_at,
+       (SELECT last_activity_at FROM touched_issue)::timestamptz AS issue_last_activity_at
 FROM updated_comment;
 
 -- name: BumpCommentRevision :one
@@ -795,7 +799,7 @@ UPDATE issue
 SET revision = revision + 1,
     last_activity_at = GREATEST(COALESCE(last_activity_at, updated_at), now())
 WHERE id = @issue_id AND workspace_id = @workspace_id
-RETURNING revision;
+RETURNING revision, updated_at, last_activity_at;
 
 -- name: ResolveComment :one
 -- Idempotent: re-resolving keeps the original resolved_at + resolver. Always
@@ -964,17 +968,8 @@ WHERE comment.id IN (SELECT id FROM descendants)
   AND comment.resolved_at IS NOT NULL
 RETURNING *;
 
--- name: CountOtherPinnedCommentsForIssue :one
--- Pins on the issue besides @comment_id, so re-pinning a pinned comment is
--- never refused by the limit.
-SELECT count(*)::int FROM comment
-WHERE issue_id = @issue_id AND workspace_id = @workspace_id
-  AND id <> @comment_id
-  AND pinned_at IS NOT NULL AND deleted_at IS NULL;
-
 -- name: PinComment :one
--- Idempotent: re-pinning keeps the original pinned_at + pinner. The handler
--- holds the issue lock and checks the per-issue limit in the same transaction.
+-- Idempotent: re-pinning keeps the original pinned_at + pinner.
 UPDATE comment SET
     pinned_at = COALESCE(pinned_at, now()),
     pinned_by_type = COALESCE(pinned_by_type, @pinned_by_type),
@@ -1025,7 +1020,7 @@ WITH RECURSIVE ancestor_path AS (
 )
 SELECT id, issue_id, author_type, author_id, content, type, created_at,
        updated_at, workspace_id, parent_id, resolved_at, resolved_by_type,
-       resolved_by_id, pinned_at, pinned_by_type, pinned_by_id, source_task_id, revision, quick_action_id, via_plugin_id,
+       resolved_by_id, pinned_at, pinned_by_type, pinned_by_id, source_task_id, revision, quick_action_id, via_plugin_id, actor_source, actor_source_label,
        deleted_at, depth, cycle
 FROM ancestor_path
 ORDER BY depth DESC;

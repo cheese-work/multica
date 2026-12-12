@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -54,8 +53,8 @@ func fixedBackgroundTarget(t BackgroundTarget) BackgroundResolver {
 }
 
 // backgroundAgentReachable mirrors what the claim needs: an eligible agent on a
-// runtime that is online with a fresh heartbeat and, for an output_only job, a
-// daemon that advertises the capability. A lookup error counts as unreachable.
+// runtime whose status is online (the only liveness input, MUL-10946) and, for
+// an output_only job, a daemon that advertises the capability. A lookup error counts as unreachable.
 func (s *TaskService) backgroundAgentReachable(ctx context.Context, job bgagents.Job, workspaceID pgtype.UUID, agentID string) bool {
 	return BackgroundAgentReachable(ctx, s.Queries, job, workspaceID, agentID)
 }
@@ -74,13 +73,6 @@ func BackgroundAgentReachable(ctx context.Context, q *db.Queries, job bgagents.J
 	}
 	rt, err := q.GetAgentRuntime(ctx, agent.RuntimeID)
 	if err != nil || rt.Status != "online" || !bgagents.Eligible(job, agent, rt.Provider) {
-		return false
-	}
-	seen := rt.LastSeenAt
-	if !seen.Valid {
-		seen = rt.UpdatedAt
-	}
-	if !seen.Valid || time.Since(seen.Time) > time.Duration(RuntimeClaimFreshnessSeconds)*time.Second {
 		return false
 	}
 	if spec, ok := bgagents.SpecFor(job); ok && spec.Runner == bgagents.OutputOnly {

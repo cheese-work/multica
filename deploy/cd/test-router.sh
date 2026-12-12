@@ -23,6 +23,18 @@ if [ "$(grep -c 'access_log .* search_privacy;' deploy/cd/router/nginx.conf.temp
   exit 1
 fi
 
+# CHE-12509 D1: MCP/OAuth routes stay denied in both server blocks until
+# their hardening ships, and the deny must cover workspace-qualified MCP paths
+# and OpenID metadata.
+if [ "$(grep -c 'X-Multica-Containment "mcp-oauth-denied" always;' deploy/cd/router/nginx.conf.template)" != 2 ]; then
+  echo "both router server blocks must deny MCP/OAuth routes (CHE-12509 D1)" >&2
+  exit 1
+fi
+if [ "$(grep -cF 'w/[^/]+/mcp|api/w/[^/]+/mcp|oauth(?:/|$)|\.well-known/(?:oauth|openid-configuration)' deploy/cd/router/nginx.conf.template)" != 2 ]; then
+  echo "router MCP/OAuth deny must cover workspace MCP paths and OpenID metadata" >&2
+  exit 1
+fi
+
 if ! command -v docker >/dev/null 2>&1; then
   echo "docker not available; skipping test-router.sh (nginx -t validation requires it)" >&2
   exit 0

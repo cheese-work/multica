@@ -14,7 +14,7 @@ import (
 
 // keepRuntimeFresh refreshes the fixture runtime's last_seen_at every `every`,
 // like a daemon heartbeat. ClaimAgentTask only claims for a runtime seen within
-// service.RuntimeClaimFreshnessSeconds, and the fixture stamps it once in
+// service.RuntimeHeartbeatStaleSeconds, and the fixture stamps it once in
 // TestMain, so a handler shard that runs longer than that window (-race, a
 // loaded runner) stops claiming. It returns a stop func.
 func keepRuntimeFresh(ctx context.Context, pool *pgxpool.Pool, runtimeID string, every time.Duration) func() {

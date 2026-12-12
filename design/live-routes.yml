@@ -540,6 +540,15 @@ entries:
       marker: { role: heading, name: "MCP servers" }
     scenes: []
   - screen: ws.settings
+    state: tab-multica-mcp
+    path: "/[workspaceSlug]/settings?tab=multica-mcp"
+    auth: owner
+    seed: {}
+    expect:
+      url: "^/[^/]+/settings$"
+      marker: { role: heading, name: "Multica MCP" }
+    scenes: []
+  - screen: ws.settings
     state: tab-plugins
     path: "/[workspaceSlug]/settings?tab=plugins"
     auth: owner

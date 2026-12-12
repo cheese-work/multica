@@ -528,7 +528,7 @@ func TestReleaseControllerOneAccountClosesBreaker(t *testing.T) {
 	r.x(t, `UPDATE agent_runtime SET status='online', last_seen_at=now() WHERE id=$1`, r.runtimeID)
 	r.tick(t, 0)
 	r.wantReleased(t, "canary", ids, 1)
-	if _, err := r.svc.Queries.PromoteDueDeferredTasksForRuntime(ctx, db.PromoteDueDeferredTasksForRuntimeParams{RuntimeID: r.runtimeID, RuntimeStaleSecs: 3600}); err != nil {
+	if _, err := r.svc.Queries.PromoteDueDeferredTasksForRuntime(ctx, r.runtimeID); err != nil {
 		t.Fatal(err)
 	}
 	claimed, err := r.svc.ClaimTask(ctx, r.agentID)

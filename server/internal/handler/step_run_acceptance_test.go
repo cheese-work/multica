@@ -411,7 +411,9 @@ func TestAcceptanceDelegatedFailureKeepsQueuedStepRun(t *testing.T) {
 	s.finishStep(t)
 	var recovery string
 	dbfx.QueryRow(t, `SELECT content FROM comment WHERE id = $1`, planned[0]).Scan(&recovery)
-	if !strings.Contains(recovery, "worker exited") {
+	// The stored comment is the broadcast-safe fallback; the error summary is
+	// added to the coordinator's prompt only when the follow-up run is claimed.
+	if !strings.Contains(recovery, "was notified to resume") || strings.Contains(recovery, "worker exited") {
 		t.Fatalf("planned comment is not the delegated failure signal: %q", recovery)
 	}
 	wantFollowUp(t, s.runtime, s.stepID, planned[0], "worker exited")

@@ -208,7 +208,7 @@ func TestBackgroundLateCompletionOfAnExpiredAttemptWritesNothing(t *testing.T) {
 func (b *bgFailoverFixture) claim(t *testing.T) (db.AgentTaskQueue, error) {
 	t.Helper()
 	return db.New(b.pool).ClaimAgentTask(context.Background(), db.ClaimAgentTaskParams{
-		PrepareLeaseSecs: 60, AgentID: util.MustParseUUID(b.primary), RuntimeID: util.MustParseUUID(b.primaryRuntime), RuntimeStaleSecs: 3600,
+		PrepareLeaseSecs: 60, AgentID: util.MustParseUUID(b.primary), RuntimeID: util.MustParseUUID(b.primaryRuntime),
 	})
 }
 

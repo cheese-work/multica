@@ -1,6 +1,6 @@
 "use client";
 
-import { Bell, BellOff, Clock3, Hourglass, ListChecks, RefreshCw, TriangleAlert } from "@multica/ui/icons";
+import { Bell, BellOff, Clock3, Hourglass, ListChecks, RefreshCw, Trash2, TriangleAlert } from "@multica/ui/icons";
 import { useQuery } from "@tanstack/react-query";
 import { issueTasksOptions } from "@multica/core/issues/queries";
 import { issueRouteRef, useWorkspacePaths } from "@multica/core/paths";
@@ -18,6 +18,9 @@ type ActorName = (type: string, id: string) => string;
 /** Timeline entries the wakeup service and the child-done rule write. */
 export const WAKEUP_ACTIVITY_ACTIONS = new Set([
   "wakeup_created",
+  "wakeup_enabled",
+  "wakeup_disabled",
+  "wakeup_deleted",
   "wakeup_triggered",
   "wakeup_skipped",
   "wakeup_timed_out",
@@ -167,6 +170,18 @@ export function formatWakeupActivity(
       return preview && !preview.condition && preview.kind !== "event"
         ? t(($) => $.activity.wakeup_created_scheduled, { condition, agent })
         : t(($) => $.activity.wakeup_created, { condition, agent });
+    case "wakeup_enabled":
+      return preview && !preview.condition && preview.kind !== "event"
+        ? t(($) => $.activity.wakeup_enabled_scheduled, { condition, agent })
+        : t(($) => $.activity.wakeup_enabled, { condition, agent });
+    case "wakeup_disabled":
+      return preview && !preview.condition && preview.kind !== "event"
+        ? t(($) => $.activity.wakeup_disabled_scheduled, { condition, agent })
+        : t(($) => $.activity.wakeup_disabled, { condition, agent });
+    case "wakeup_deleted":
+      return preview && !preview.condition && preview.kind !== "event"
+        ? t(($) => $.activity.wakeup_deleted_scheduled, { condition, agent })
+        : t(($) => $.activity.wakeup_deleted, { condition, agent });
     case "wakeup_triggered": {
       if (details.rule === "child_done" || details.rule === "blockers_done") {
         const count = details.total ?? 1;
@@ -265,7 +280,15 @@ export function wakeupActivityChip(
 ): string | null {
   const details = detailsOf(entry);
   if (details.rule) return t(($) => $.activity.wakeup_chip_system);
-  if (entry.action === "wakeup_created" || !details.wakeup) return null;
+  if (
+    entry.action === "wakeup_created" ||
+    entry.action === "wakeup_enabled" ||
+    entry.action === "wakeup_disabled" ||
+    entry.action === "wakeup_deleted" ||
+    !details.wakeup
+  ) {
+    return null;
+  }
   if (entry.action === "wakeup_checkin") return text.trigger(previewOf(details.wakeup, getActorName));
   const creator = details.wakeup.created_by_agent_id
     ? getActorName("agent", details.wakeup.created_by_agent_id)
@@ -280,6 +303,10 @@ export function WakeupActivityIcon({ entry }: { entry: TimelineEntry }) {
   const className = "h-4 w-4 shrink-0 text-muted-foreground";
   if (details.rule === "child_done" || details.rule === "blockers_done") return <ListChecks className={className} aria-hidden="true" />;
   switch (entry.action) {
+    case "wakeup_disabled":
+      return <BellOff className={className} aria-hidden="true" />;
+    case "wakeup_deleted":
+      return <Trash2 className={className} aria-hidden="true" />;
     case "wakeup_timed_out":
       return <Hourglass className={className} aria-hidden="true" />;
     case "wakeup_paused":

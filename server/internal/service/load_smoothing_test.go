@@ -246,10 +246,7 @@ func TestTaskServiceLoadSmoothingCeilingDeferralAndOneShotWake(t *testing.T) {
 	if err != nil || len(candidates) != 0 {
 		t.Fatalf("ListQueuedClaimCandidatesByRuntime() = (%d, %v), want (0, nil)", len(candidates), err)
 	}
-	nextAt, err := queries.NextDeferredTaskFireAtForRuntimes(ctx, db.NextDeferredTaskFireAtForRuntimesParams{
-		RuntimeIds:       []pgtype.UUID{util.MustParseUUID(runtimeID)},
-		RuntimeStaleSecs: RuntimeClaimFreshnessSeconds,
-	})
+	nextAt, err := queries.NextDeferredTaskFireAtForRuntimes(ctx, []pgtype.UUID{util.MustParseUUID(runtimeID)})
 	if err != nil || !nextAt.Valid {
 		t.Fatalf("NextDeferredTaskFireAtForRuntimes() = (%v, %v), want valid timestamp", nextAt, err)
 	}

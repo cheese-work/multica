@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { motion, useIsPresent } from "motion/react";
 import { useReducedMotion } from "@multica/core/appearance";
@@ -61,6 +61,13 @@ export function ChatWindowMessages({
 }) {
   const isPresent = useIsPresent();
   const prefersReducedMotion = useReducedMotion();
+  const [sessionReveal, setSessionReveal] = useState({ sessionId, isSwitch: false });
+  if (sessionReveal.sessionId !== sessionId) {
+    setSessionReveal({
+      sessionId,
+      isSwitch: sessionReveal.sessionId !== null && sessionId !== null,
+    });
+  }
   const wakeups = useChatWakeups(sessionId);
   const regenerateQuickActions = useRegenerateChatQuickActions();
   const {
@@ -122,6 +129,7 @@ export function ChatWindowMessages({
           key={sessionId}
           active={isPresent}
           revealKey={sessionId}
+          enterTransition={sessionReveal.isSwitch ? "fade" : null}
           onRevealed={onReady}
           messages={messages}
           continuedFromSessionId={session?.continued_from_session_id}
