@@ -78,6 +78,13 @@ type ReviewRule struct {
 	Reviewers []string `json:"reviewers,omitempty"`
 }
 
+// ReleaseGuard names the organizations whose release PRs no agent may merge or
+// close, and the head-ref prefix that marks one (default "release/").
+type ReleaseGuard struct {
+	Orgs       []string `json:"orgs"`
+	HeadPrefix string   `json:"head_prefix,omitempty"`
+}
+
 // Policy is the data the daemon syncs from the server.
 type Policy struct {
 	Version int `json:"version"`
@@ -91,6 +98,9 @@ type Policy struct {
 	Layers []Layer `json:"layers,omitempty"`
 	// Rules are PR rules (title, trailer) that every repository inherits.
 	Rules *Rules `json:"rules,omitempty"`
+	// ReleaseGuard makes the guard refuse an agent merge or close of a release
+	// tracking PR in the listed organizations (CHE-12378). Absent: no rule.
+	ReleaseGuard *ReleaseGuard `json:"release_pr_guard,omitempty"`
 	// RepositoryAllowlist restricts writes and checkouts for each listed owner.
 	// An absent owner is unrestricted; an empty list denies all its repositories.
 	// This workspace boundary cannot be overridden by a deeper layer.
@@ -137,6 +147,19 @@ func (p *Policy) validate() error {
 			if !repositoryPart.MatchString(repo) {
 				return fmt.Errorf("repository_allowlist: invalid repository %q", repo)
 			}
+		}
+	}
+	if rg := p.ReleaseGuard; rg != nil {
+		if len(rg.Orgs) == 0 {
+			return fmt.Errorf("release_pr_guard: orgs is empty")
+		}
+		for _, o := range rg.Orgs {
+			if !repositoryPart.MatchString(o) {
+				return fmt.Errorf("release_pr_guard: invalid org %q", o)
+			}
+		}
+		if rg.HeadPrefix != "" && (!strings.HasSuffix(rg.HeadPrefix, "/") || strings.ContainsAny(rg.HeadPrefix, " \t\r\n")) {
+			return fmt.Errorf("release_pr_guard: head_prefix %q must end with /", rg.HeadPrefix)
 		}
 	}
 	for _, pl := range p.Plugins {
