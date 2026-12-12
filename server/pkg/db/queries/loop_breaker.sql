@@ -5,6 +5,22 @@ SELECT count(*)::bigint FROM agent_task_queue
 WHERE issue_id = $1 AND agent_id = $2 AND created_at > $3
   AND (status <> 'cancelled' OR started_at IS NOT NULL);
 
+-- name: CountIssueBlockedCyclesSince :one
+-- in_progress -> blocked moves of one issue since a cutoff, counted only after
+-- the newest PR head change (CHE-12369): a new head resets the count, so a
+-- legitimate correction cycle is never part of a ping-pong. An issue with no
+-- linked PR has no head to hold unchanged and counts zero.
+SELECT count(*)::bigint FROM activity_log a
+WHERE a.issue_id = sqlc.arg('issue_id')::uuid
+  AND a.action = 'status_changed'
+  AND a.details->>'from' = 'in_progress'
+  AND a.details->>'to' = 'blocked'
+  AND a.created_at > GREATEST(
+      sqlc.arg('since')::timestamptz,
+      COALESCE((SELECT max(e.created_at) FROM issue_pr_event e WHERE e.issue_id = a.issue_id AND e.kind = 'head_changed'), '-infinity'::timestamptz)
+  )
+  AND EXISTS (SELECT 1 FROM issue_pull_request ip WHERE ip.issue_id = a.issue_id);
+
 -- name: ListAgentIssueRunTriggersSince :many
 -- The trigger type of an agent's most recent runs on one issue since a cutoff,
 -- newest first, for the loop breaker's alert.
