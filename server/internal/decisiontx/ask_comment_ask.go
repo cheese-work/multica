@@ -7,24 +7,21 @@ import (
 )
 
 // askCue marks a comment as a request to a person: "please", "you need to",
-// "Cheese,", "steps for you", and the Vietnamese and Chinese forms. Cheese
-// counts only when addressed ("Cheese, ..."), never when named in a report
-// ("Cheese approved the plan", CHE-9902).
-var askCue = regexp.MustCompile(`(?i)\b(?:please|you\s+(?:need|must|should|have)\s+to|can\s+you|could\s+you|human\s+action|owner\s+action|steps\s+for\s+you)\b|vui lòng|请|` + addressesCheese)
+// "Cheese,", "steps for you", and the Vietnamese and Chinese forms.
+var askCue = regexp.MustCompile(`(?i)\b(?:please|you\s+(?:need|must|should|have)\s+to|can\s+you|could\s+you|cheese|human\s+action|owner\s+action|steps\s+for\s+you)\b|vui lòng|请`)
 
-// addressesCheese matches "Cheese," or "Cheese:" opening a sentence, line or
-// list item: the comment speaks to the person.
-const addressesCheese = `(?:^|[.!?:;\n])[ \t]*(?:[-*•][ \t]+)?cheese[ \t]*[,:]`
-
-// personCue is the strong form of askCue: the text names a person as the
-// reader. An agent audience or a verdict never excuses a comment that has it.
-var personCue = regexp.MustCompile(`(?i)\b(?:human\s+action|owner\s+action|steps\s+for\s+you)\b|` + addressesCheese)
+// personCue names a person as the reader. An agent audience or a verdict never
+// excuses a comment that has it.
+var personCue = regexp.MustCompile(`(?i)\b(?:human\s+action|owner\s+action|steps\s+for\s+you)\b`)
 
 // noActionNeeded is a report that no person acts: "Human action: none".
 var noActionNeeded = regexp.MustCompile(`(?i)\b(?:human|owner)\s+action\s*(?:[:=\-–]|is)?\s*(?:none|n/?a|no|nil|not\s+(?:required|needed))\b`)
 
 // verdictLine opens a review verdict: "Verdict PASS", "## Verdict: FAIL".
 var verdictLine = regexp.MustCompile(`(?im)^[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*)?(?:review[ \t]+)?verdict\b[ \t:*\-]*(?:pass|fail|approve|changes|blocked|reject)`)
+
+// statusLine opens a status comment: "Status: ...", "## Status sweep".
+var statusLine = regexp.MustCompile(`(?im)^[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*)?status\b[ \t]*(?:sweep|update|report|summary)?[ \t]*(?::|\*\*|[ \t]-|,|$)`)
 
 // directInstruction marks a sentence, line or list item that opens with an
 // imperative UI or shell verb: "Open Settings → X.", "1. Click ...", "Run `x`".
@@ -53,17 +50,21 @@ type CommentAudience struct {
 	MentionsAgent bool
 	// ReplyToAgent: the comment replies under an agent's comment.
 	ReplyToAgent bool
+	// AsksPerson: the author named a member who acts next (--ask). An explicit
+	// human audience overrides every other signal above.
+	AsksPerson bool
 }
 
 // CheckCommentAskFor is CheckCommentAsk for a comment with a known audience.
 // A review verdict, an agent-to-agent handoff and a status comment cite
 // commands and files as findings and instructions for an agent, not as asks.
-// They are allowed unless the text names a person as its reader ("Cheese,
-// ...", "human action", "steps for you"); then the ask rules apply in full.
+// They are allowed unless the author named a member to act next or the text
+// names a person as its reader ("human action", "steps for you"); then the ask
+// rules apply in full.
 func CheckCommentAskFor(content string, audience CommentAudience) error {
 	content = noActionNeeded.ReplaceAllString(content, "")
-	if !personCue.MatchString(content) {
-		if audience.NoAsk || audience.MentionsAgent || audience.ReplyToAgent || verdictLine.MatchString(content) {
+	if !audience.AsksPerson && !personCue.MatchString(content) {
+		if audience.NoAsk || audience.MentionsAgent || audience.ReplyToAgent || verdictLine.MatchString(content) || statusLine.MatchString(content) {
 			return nil
 		}
 	}

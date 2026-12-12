@@ -427,10 +427,11 @@ func TestAskGuardCommentAllowsAgentVerdictHandoffAndStatus(t *testing.T) {
 	f := newAskGuardCommentFixture(t)
 	agent := "[@A](mention://agent/" + f.agentID + ")"
 	cases := map[string]map[string]any{
-		"verdict":             {"content": "Verdict FAIL\nReviewer: x99-terra\n\nserver/internal/handler/ask_guard_comment_test.go lacks the edit case. Please run `go test ./internal/handler/...`."},
-		"handoff":             {"content": agent + " Run `go test ./internal/handler/...` on X99. Human action: none."},
-		"handoff no-ask":      {"content": "Next: run `bash scripts/sweep.sh` and download the report.", "no_ask": true},
-		"status third person": {"content": "Status: Cheese approved the scope. Human action: none."},
+		"verdict":               {"content": "Verdict FAIL\nReviewer: reviewer-a\n\nserver/internal/handler/ask_guard_comment_test.go lacks the edit case. Please run `go test ./internal/handler/...`."},
+		"handoff":               {"content": agent + " Run `go test ./internal/handler/...` on the build host. Human action: none."},
+		"handoff no-ask":        {"content": "Next: run `bash scripts/sweep.sh` and download the report.", "no_ask": true},
+		"status with a file":    {"content": "Status: edited server/internal/handler/comment.go and ran `go test ./internal/handler/...`."},
+		"status with a command": {"content": "## Status sweep\n- ISSUE-1: ran `bash scripts/sweep.sh`\n- Human action: none"},
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) { f.post(t, body).Want(http.StatusCreated) })
@@ -440,14 +441,14 @@ func TestAskGuardCommentAllowsAgentVerdictHandoffAndStatus(t *testing.T) {
 	}
 }
 
-// CHE-9902: a comment that asks Cheese to run a command is still refused even
-// with an agent mention or --no-ask, and the refused text stays on the block
-// event so it can be re-posted with --notify-only.
+// CHE-9902: a comment that asks a person to act is still refused even with an
+// agent mention, --no-ask, a verdict or a status heading, and the refused text
+// stays on the block event so it can be re-posted with --notify-only.
 func TestAskGuardCommentPersonAskStillRefusedAndKept(t *testing.T) {
 	setAskGuardMode(t, "block")
 	f := newAskGuardCommentFixture(t)
 	agent := "[@A](mention://agent/" + f.agentID + ")"
-	text := "Cheese, run `bash scripts/setup.sh <token>` on the host. " + agent
+	text := "Human action: run `bash scripts/setup.sh <token>` on the host. " + agent
 	f.post(t, map[string]any{"content": text, "no_ask": true}).Want(http.StatusUnprocessableEntity)
 	if n := f.comments(t); n != 0 {
 		t.Errorf("refused comment saved %d rows", n)
@@ -456,4 +457,88 @@ func TestAskGuardCommentPersonAskStillRefusedAndKept(t *testing.T) {
 		t.Errorf("block events holding the refused text = %d, want 1", n)
 	}
 	f.post(t, map[string]any{"content": text, "notify_only": true}).Want(http.StatusCreated)
+	f.post(t, map[string]any{"content": "Verdict PASS\n\nHuman action: run `bash scripts/setup.sh <token>`."}).Want(http.StatusUnprocessableEntity)
+	f.post(t, map[string]any{"content": "Status: blocked.\nOwner action: run `bash scripts/setup.sh <token>`."}).Want(http.StatusUnprocessableEntity)
+}
+
+// CHE-9902 round 1: an explicit --ask member is a human audience. It overrides
+// the agent-mention, verdict, status and reply exemptions.
+func TestAskGuardCommentExplicitMemberAudienceOverridesExemptions(t *testing.T) {
+	setAskGuardMode(t, "block")
+	f := newAskGuardCommentFixture(t)
+	agent := "[@A](mention://agent/" + f.agentID + ")"
+	const command = "Run `bash scripts/setup.sh <token>` on the host."
+	cases := map[string]string{
+		"agent mention": agent + " " + command,
+		"verdict":       "Verdict PASS\n\n" + command,
+		"status":        "Status: done.\n\n" + command,
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			// Without --ask the same text is an agent comment and posts.
+			f.post(t, map[string]any{"content": content}).Want(http.StatusCreated)
+			before := f.comments(t)
+			f.post(t, map[string]any{"content": content, "ask": f.humanID}).Want(http.StatusUnprocessableEntity)
+			if n := f.comments(t); n != before {
+				t.Errorf("refused --ask comment saved %d rows", n-before)
+			}
+		})
+	}
+	if n := f.events(t, "block"); n != len(cases) {
+		t.Errorf("block events = %d, want %d", n, len(cases))
+	}
+}
+
+// CHE-9902 round 1: the exemptions apply to an edit too, and an edit that
+// names a person as the reader is still refused and leaves the content as is.
+func TestAskGuardCommentEditExemptions(t *testing.T) {
+	setAskGuardMode(t, "block")
+	stored := func(t *testing.T, id string) string {
+		t.Helper()
+		var content string
+		dbfx.QueryRow(t, `SELECT content FROM comment WHERE id = $1`, id).Scan(&content)
+		return content
+	}
+	postBase := func(t *testing.T, f askGuardCommentFixture) string {
+		t.Helper()
+		id, _ := f.post(t, map[string]any{"content": "Receipt posted"}).Want(http.StatusCreated).Map()["id"].(string)
+		return id
+	}
+	t.Run("edit into an agent handoff with a command is allowed", func(t *testing.T) {
+		f := newAskGuardCommentFixture(t)
+		id := postBase(t, f)
+		agent := "[@A](mention://agent/" + f.agentID + ")"
+		f.edit(t, id, agent+" Run `bash scripts/sweep.sh` and report.").Want(http.StatusOK)
+		if n := f.events(t, "block"); n != 0 {
+			t.Errorf("block events = %d, want 0", n)
+		}
+	})
+	t.Run("edit into a verdict with a file is allowed", func(t *testing.T) {
+		f := newAskGuardCommentFixture(t)
+		id := postBase(t, f)
+		f.edit(t, id, "Verdict FAIL\nserver/internal/handler/comment.go misses the case. Please run `go test ./internal/handler/...`.").Want(http.StatusOK)
+	})
+	t.Run("edit into a status with a command is allowed", func(t *testing.T) {
+		f := newAskGuardCommentFixture(t)
+		id := postBase(t, f)
+		f.edit(t, id, "Status: ran `bash scripts/sweep.sh`, edited docs/setup/runner.md.").Want(http.StatusOK)
+	})
+	t.Run("edit adding a human action to an agent handoff is refused", func(t *testing.T) {
+		f := newAskGuardCommentFixture(t)
+		id := postBase(t, f)
+		agent := "[@A](mention://agent/" + f.agentID + ")"
+		edited := agent + " Human action: run `bash scripts/setup.sh <token>` on the host."
+		f.edit(t, id, edited).Want(http.StatusUnprocessableEntity)
+		if got := stored(t, id); got != "Receipt posted" {
+			t.Errorf("refused edit changed content to %q", got)
+		}
+		if n := f.events(t, "block"); n != 1 {
+			t.Errorf("block events = %d, want 1", n)
+		}
+	})
+	t.Run("edit adding a bare command without an agent audience is refused", func(t *testing.T) {
+		f := newAskGuardCommentFixture(t)
+		id := postBase(t, f)
+		f.edit(t, id, "Run `bash scripts/setup.sh <token>` on the host.").Want(http.StatusUnprocessableEntity)
+	})
 }
