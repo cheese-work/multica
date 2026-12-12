@@ -453,6 +453,15 @@ async function runStorageClean(req: StorageCleanRequest): Promise<StorageCleanRe
       body: JSON.stringify(req),
       signal: controller.signal,
     });
+    if (res.status === 401) {
+      // The daemon only reclaims inside an owner maintenance window; previews
+      // (dry_run) stay open. See `multica daemon maintenance acquire`.
+      return {
+        ok: false,
+        error:
+          "Cleaning requires a daemon maintenance window. Run `multica daemon maintenance acquire`, then `multica daemon gc --maintenance-token <token>`.",
+      };
+    }
     if (!res.ok) {
       return { ok: false, error: (await res.text()) || `HTTP ${res.status}` };
     }

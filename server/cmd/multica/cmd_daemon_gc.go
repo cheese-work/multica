@@ -28,7 +28,9 @@ var daemonGCCmd = &cobra.Command{
 		"and repository locks are respected atomically. When the daemon is stopped, GC runs directly\n" +
 		"against the workspaces root using the profile's stored credentials when available.\n\n" +
 		"Use --dry-run to preview what would be reclaimed without modifying disk, or --artifacts-only\n" +
-		"to remove only regenerable build/dependency caches.",
+		"to remove only regenerable build/dependency caches.\n\n" +
+		"A live daemon only reclaims (non-dry-run) inside an owner maintenance window: run\n" +
+		"`multica daemon maintenance acquire` first and pass its token with --maintenance-token.",
 	RunE: runDaemonGC,
 }
 
@@ -39,6 +41,7 @@ func init() {
 	f.String("max-bytes", "", "Override the disk quota ceiling for this run (e.g. 20GB, 50GiB, 0 to disable)")
 	f.String("workspaces-root", "", "Override the workspaces root path (default: same as the daemon)")
 	f.String("output", "table", "Output format: table or json")
+	f.String("maintenance-token", "", "Maintenance window token from `daemon maintenance acquire`, required for a non-dry-run GC on a live daemon (env: "+maintenanceTokenEnv+")")
 }
 
 func runDaemonGC(cmd *cobra.Command, _ []string) error {
@@ -88,7 +91,7 @@ func runDaemonGC(cmd *cobra.Command, _ []string) error {
 			}
 		}
 		if forwardToDaemon {
-			report, statusCode, err := requestDaemonGC(cmd.Context(), healthPort, opts)
+			report, statusCode, err := requestDaemonGC(cmd.Context(), healthPort, opts, maintenanceTokenFromCmd(cmd))
 			if err == nil {
 				return renderDaemonGCReport(os.Stdout, report, output)
 			}
@@ -97,6 +100,8 @@ func runDaemonGC(cmd *cobra.Command, _ []string) error {
 					return fmt.Errorf("running daemon %s does not support on-demand /gc; restart the daemon or re-run with --dry-run", describeProfile(profile))
 				}
 				fmt.Fprintf(os.Stderr, "warning: running daemon does not support /gc; running read-only local dry-run preview\n")
+			} else if statusCode == http.StatusUnauthorized {
+				return fmt.Errorf("daemon gc refused: a live daemon reclaims only inside a maintenance window; run `multica daemon maintenance acquire` and pass --maintenance-token (or re-run with --dry-run): %w", err)
 			} else {
 				return fmt.Errorf("daemon gc request failed: %w", err)
 			}
@@ -110,7 +115,7 @@ func runDaemonGC(cmd *cobra.Command, _ []string) error {
 	return renderDaemonGCReport(os.Stdout, report, output)
 }
 
-func requestDaemonGC(ctx context.Context, port int, opts daemon.ManualGCOptions) (daemon.ManualGCReport, int, error) {
+func requestDaemonGC(ctx context.Context, port int, opts daemon.ManualGCOptions, maintenanceToken string) (daemon.ManualGCReport, int, error) {
 	body, err := json.Marshal(opts)
 	if err != nil {
 		return daemon.ManualGCReport{}, 0, err
@@ -123,6 +128,9 @@ func requestDaemonGC(ctx context.Context, port int, opts daemon.ManualGCOptions)
 		return daemon.ManualGCReport{}, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if maintenanceToken != "" {
+		req.Header.Set("X-Maintenance-Token", maintenanceToken)
+	}
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

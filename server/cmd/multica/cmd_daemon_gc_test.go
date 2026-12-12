@@ -231,3 +231,33 @@ func TestDaemonGC_ForwardsToRunningDaemon(t *testing.T) {
 		t.Fatalf("expected explicit --workspaces-root matching daemon root to forward via /gc, got %+v", report2)
 	}
 }
+
+// The live daemon's /gc route is gated by the owner maintenance window
+// (CHE-12509 gate 4): the CLI must forward the window token, and a 401 from
+// the daemon must surface as a refusal rather than a silent fallback.
+func TestRequestDaemonGC_ForwardsMaintenanceToken(t *testing.T) {
+	var gotToken string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotToken = r.Header.Get("X-Maintenance-Token")
+		if gotToken == "" {
+			http.Error(w, `{"error":"maintenance_token_required"}`, http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(daemon.ManualGCReport{})
+	}))
+	defer srv.Close()
+	port, err := strconv.Atoi(srv.URL[strings.LastIndex(srv.URL, ":")+1:])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, status, err := requestDaemonGC(t.Context(), port, daemon.ManualGCOptions{}, ""); err == nil || status != http.StatusUnauthorized {
+		t.Fatalf("no token: status=%d err=%v, want 401 error", status, err)
+	}
+	if _, status, err := requestDaemonGC(t.Context(), port, daemon.ManualGCOptions{}, "tok-1"); err != nil || status != http.StatusOK {
+		t.Fatalf("with token: status=%d err=%v, want 200", status, err)
+	}
+	if gotToken != "tok-1" {
+		t.Fatalf("X-Maintenance-Token = %q, want tok-1", gotToken)
+	}
+}
