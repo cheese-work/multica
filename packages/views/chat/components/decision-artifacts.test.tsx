@@ -94,7 +94,7 @@ describe("DecisionArtifacts", () => {
     renderArtifacts([artifact()]);
     const dialog = await openViewer();
     // CHE-11025: the old `sm:max-w-4xl` cap and 17rem rail left wide empty margins around the document.
-    expect(dialog).toHaveClass("sm:max-w-[min(94vw,88rem)]", "sm:grid-cols-[13rem_minmax(0,1fr)]");
+    expect(dialog).toHaveClass("sm:max-w-[min(94%,88rem)]", "sm:grid-cols-[13rem_minmax(0,1fr)]");
     expect(dialog).not.toHaveClass("sm:max-w-4xl");
     expect(dialog.className).not.toContain("17rem");
     // Mobile stays full-bleed.
@@ -109,6 +109,15 @@ describe("DecisionArtifacts", () => {
     const measure = region.querySelector('[data-slot="decision-artifact-measure"]');
     expect(measure).not.toBeNull();
     expect(measure).toHaveClass("mx-auto", "w-full", "max-w-[96ch]");
+  });
+
+  it("allows a long artifact label to wrap inside the narrow rail", async () => {
+    const label = "a-very-long-unbroken-artifact-label-that-must-fit-in-the-rail.md";
+    renderArtifacts([artifact({ label })]);
+    await userEvent.click(await screen.findByRole("button", { name: "Open design-rev5.md" }));
+    const dialog = await screen.findByRole("dialog", { name: label });
+    const summary = within(dialog).getByText(label, { selector: "b" }).parentElement;
+    expect(summary).toHaveClass("min-w-0", "[overflow-wrap:anywhere]");
   });
 
   it("downloads through the shared attachment downloader, not a bare link", async () => {
