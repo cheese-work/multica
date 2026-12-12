@@ -59,6 +59,7 @@ export function ActorPropertyPicker({
   onOpenChange,
   trigger,
   triggerRender,
+  truncationTooltip,
   emptyRow,
 }: {
   property: IssueProperty;
@@ -68,6 +69,8 @@ export function ActorPropertyPicker({
   onOpenChange: (open: boolean) => void;
   trigger: React.ReactNode;
   triggerRender?: React.ReactElement<Record<string, unknown>>;
+  /** Full value shown on hover/focus only when the trigger is cut off. */
+  truncationTooltip?: React.ReactNode;
   emptyRow: React.ReactNode;
 }) {
   const { t } = useT("issues");
@@ -112,6 +115,7 @@ export function ActorPropertyPicker({
       searchPlaceholder={t(($) => $.pickers.custom_property.actor_search_placeholder)}
       onSearchChange={setFilter}
       trigger={trigger}
+      truncationTooltip={truncationTooltip}
       triggerRender={triggerRender}
     >
       {emptyRow}
