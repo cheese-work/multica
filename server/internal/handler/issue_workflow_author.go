@@ -68,7 +68,7 @@ func (s workflowSubject) projectOr(project db.Project) pgtype.UUID {
 func authorHumans(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID, subject workflowSubject) (issueworkflow.Humans, error) {
 	// The Router never implements (CHE-12075): a sticky or live-executor Router
 	// falls through to capability routing.
-	isRouter := routerAgentSet(ctx, q, workspaceID)
+	isRouter := routerAgentSet(ctx, q, workspaceID, routerScope(ctx, q, workspaceID, subject.WorkflowID, subject.ProjectID))
 	if subject.ID.Valid {
 		sticky, err := issueworkflow.StickyStepAssignee(ctx, q, workspaceID, subject.ID, issueworkflow.AuthorStepKey)
 		if err != nil {
