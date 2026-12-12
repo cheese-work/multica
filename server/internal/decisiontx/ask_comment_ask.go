@@ -10,6 +10,19 @@ import (
 // "Cheese,", "steps for you", and the Vietnamese and Chinese forms.
 var askCue = regexp.MustCompile(`(?i)\b(?:please|you\s+(?:need|must|should|have)\s+to|can\s+you|could\s+you|cheese|human\s+action|owner\s+action|steps\s+for\s+you)\b|vui lòng|请`)
 
+// personCue names a person as the reader. An agent audience or a verdict never
+// excuses a comment that has it.
+var personCue = regexp.MustCompile(`(?i)\b(?:human\s+action|owner\s+action|steps\s+for\s+you)\b`)
+
+// noActionNeeded is a report that no person acts: "Human action: none".
+var noActionNeeded = regexp.MustCompile(`(?i)\b(?:human|owner)\s+action\s*(?:[:=\-–]|is)?\s*(?:none|n/?a|no|nil|not\s+(?:required|needed))\b`)
+
+// verdictLine opens a review verdict: "Verdict PASS", "## Verdict: FAIL".
+var verdictLine = regexp.MustCompile(`(?im)^[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*)?(?:review[ \t]+)?verdict\b[ \t:*\-]*(?:pass|fail|approve|changes|blocked|reject)`)
+
+// statusLine opens a status comment: "Status: ...", "## Status sweep".
+var statusLine = regexp.MustCompile(`(?im)^[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*)?status\b[ \t]*(?:sweep|update|report|summary)?[ \t]*(?::|\*\*|[ \t]-|,|$)`)
+
 // directInstruction marks a sentence, line or list item that opens with an
 // imperative UI or shell verb: "Open Settings → X.", "1. Click ...", "Run `x`".
 // It needs no cue word: the instruction is the ask. The past tense ("Opened",
@@ -25,6 +38,36 @@ var uiStep = regexp.MustCompile(`([\p{L}\p{N}]+)\s*(?:→|›|»|->|>)\s*([\p{L}
 // no observed, files or dry_run fields, so the evidence is always missing:
 // the caller sends the ask as a decision request instead.
 func CheckCommentAsk(content string) error {
+	return CheckCommentAskFor(content, CommentAudience{})
+}
+
+// CommentAudience is what the structure of a comment says about its reader,
+// read from typed fields and links, never from the text (CHE-9902).
+type CommentAudience struct {
+	// NoAsk is the author's declaration that no person acts next.
+	NoAsk bool
+	// MentionsAgent: the comment mentions an agent or squad (a handoff).
+	MentionsAgent bool
+	// ReplyToAgent: the comment replies under an agent's comment.
+	ReplyToAgent bool
+	// AsksPerson: the author named a member who acts next (--ask). An explicit
+	// human audience overrides every other signal above.
+	AsksPerson bool
+}
+
+// CheckCommentAskFor is CheckCommentAsk for a comment with a known audience.
+// A review verdict, an agent-to-agent handoff and a status comment cite
+// commands and files as findings and instructions for an agent, not as asks.
+// They are allowed unless the author named a member to act next or the text
+// names a person as its reader ("human action", "steps for you"); then the ask
+// rules apply in full.
+func CheckCommentAskFor(content string, audience CommentAudience) error {
+	content = noActionNeeded.ReplaceAllString(content, "")
+	if !audience.AsksPerson && !personCue.MatchString(content) {
+		if audience.NoAsk || audience.MentionsAgent || audience.ReplyToAgent || verdictLine.MatchString(content) || statusLine.MatchString(content) {
+			return nil
+		}
+	}
 	if !askCue.MatchString(content) && !directInstruction.MatchString(content) {
 		return nil
 	}
