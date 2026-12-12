@@ -326,6 +326,8 @@ export type {
   GitHubRateLimitCaller,
   GitHubRateLimitInstallation,
   GitHubRateLimitResponse,
+  GitHubRepoBinding,
+  GitHubRepoBindingsResponse,
   GitHubRepository,
   ListGitHubRepositoriesResponse,
   GitHubConnectResponse,
