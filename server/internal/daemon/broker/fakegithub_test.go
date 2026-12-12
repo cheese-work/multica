@@ -57,6 +57,19 @@ type fakePR struct {
 	// is set by a merge-queue enqueue.
 	MergeMethod string
 	Enqueued    bool
+	Sha         string // head commit; empty means "sha-<number>"
+	// MoveAfter, when > 0, makes the head change after that many GETs of this PR.
+	MoveAfter int
+	gets      int
+}
+
+type fakeRun struct {
+	ID         int64
+	HeadSHA    string
+	Status     string // completed, in_progress
+	Conclusion string
+	Attempt    int
+	Reran      int // times rerun-failed-jobs landed
 }
 
 // fakeCheck is one check result: a CheckRun (Conclusion) or a StatusContext (State).
@@ -81,6 +94,10 @@ type fakeGitHub struct {
 	calls   []string // "METHOD path" of every authorized API call
 	prs     map[int]*fakePR
 	repoIDs map[string]int64 // owner/repo -> ID of the repository a created PR belongs to; default o/r = 42
+	runs    map[int64]*fakeRun
+	perms   map[string]map[string]string // token -> minted permissions
+	// rerunStatus, when non-zero, makes rerun-failed-jobs answer that status.
+	rerunStatus int
 	failMint,
 	failRevoke int // next N mint / DELETE calls answer 500; -1 means always
 	// revokeSeen, when set, is signalled as a DELETE arrives; the DELETE then
@@ -113,7 +130,7 @@ func newFakeGitHub(t testing.TB, remote string) *fakeGitHub {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeGitHub{t: t, key: key, live: map[string]time.Time{}, prs: map[int]*fakePR{}}
+	f := &fakeGitHub{t: t, key: key, live: map[string]time.Time{}, prs: map[int]*fakePR{}, runs: map[int64]*fakeRun{}, perms: map[string]map[string]string{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /app/installations/77/access_tokens", f.handleMint)
 	mux.HandleFunc("DELETE /installation/token", f.handleRevoke)
@@ -122,7 +139,10 @@ func newFakeGitHub(t testing.TB, remote string) *fakeGitHub {
 	mux.HandleFunc("PATCH /repos/{owner}/{repo}/pulls/{n}", f.api(f.editPR))
 	mux.HandleFunc("PUT /repos/{owner}/{repo}/pulls/{n}/merge", f.api(f.mergePR))
 	mux.HandleFunc("POST /repos/{owner}/{repo}/issues/{n}/comments", f.api(f.comment))
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls", f.api(f.listPRs))
 	mux.HandleFunc("POST /graphql", f.api(f.graphql))
+	mux.HandleFunc("GET /repos/o/r/actions/runs", f.api(f.listRuns))
+	mux.HandleFunc("POST /repos/o/r/actions/runs/{id}/rerun-failed-jobs", f.api(f.rerunFailed))
 	if remote != "" {
 		exec.Command("git", "-C", remote, "config", "http.receivepack", "true").Run()
 		git := &cgi.Handler{Path: mustLook(t, "git"), Root: "/git", Args: []string{"http-backend"},
@@ -222,6 +242,7 @@ func (f *fakeGitHub) handleMint(w http.ResponseWriter, r *http.Request) {
 	f.live[tok] = exp
 	f.mints = append(f.mints, req)
 	f.minted = append(f.minted, tok)
+	f.perms[tok] = req.Permissions
 	f.mu.Unlock()
 	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(map[string]string{"token": tok, "expires_at": exp.Format(time.RFC3339)})
@@ -282,7 +303,7 @@ func (f *fakeGitHub) prJSON(p *fakePR) map[string]any {
 	return map[string]any{
 		"number": p.Number, "node_id": fmt.Sprintf("PR_node%d", p.Number),
 		"html_url": fmt.Sprintf("https://github.com/o/r/pull/%d", p.Number),
-		"head":     map[string]any{"ref": p.HeadRef, "sha": p.HeadSHA, "repo": map[string]any{"id": p.RepoID}},
+		"head":     map[string]any{"ref": p.HeadRef, "sha": f.prHeadSHA(p), "repo": map[string]any{"id": p.RepoID}},
 		"base":     map[string]any{"ref": p.Base},
 		"title":    p.Title,
 		"draft":    p.Draft,
@@ -313,7 +334,15 @@ func (f *fakeGitHub) getPR(w http.ResponseWriter, r *http.Request, _ []byte) {
 		http.NotFound(w, r)
 		return
 	}
-	json.NewEncoder(w).Encode(f.prJSON(p))
+	f.mu.Lock()
+	p.gets++
+	moved := p.MoveAfter > 0 && p.gets > p.MoveAfter
+	f.mu.Unlock()
+	out := f.prJSON(p)
+	if moved {
+		out["head"].(map[string]any)["sha"] = "moved-head"
+	}
+	json.NewEncoder(w).Encode(out)
 }
 
 // mergePR is the REST merge: sha must be the head, a merge queue refuses it.
@@ -539,4 +568,88 @@ func (f *fakeGitHub) writeCalls() []string {
 		}
 	}
 	return out
+}
+
+// prHeadSHA is the head the PR JSON reports: HeadSHA when set, else headSHA.
+func (f *fakeGitHub) prHeadSHA(p *fakePR) string {
+	if p.HeadSHA != "" {
+		return p.HeadSHA
+	}
+	return f.headSHA(p)
+}
+
+func (f *fakeGitHub) headSHA(p *fakePR) string {
+	if p.Sha != "" {
+		return p.Sha
+	}
+	return fmt.Sprintf("sha-%d", p.Number)
+}
+
+func (f *fakeGitHub) addRun(headSHA, conclusion string, attempt int) *fakeRun {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	run := &fakeRun{ID: int64(1000 + len(f.runs)), HeadSHA: headSHA, Status: "completed", Conclusion: conclusion, Attempt: attempt}
+	if conclusion == "" {
+		run.Status = "in_progress"
+	}
+	f.runs[run.ID] = run
+	return run
+}
+
+func (f *fakeGitHub) listRuns(w http.ResponseWriter, r *http.Request, _ []byte) {
+	sha := r.URL.Query().Get("head_sha")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []map[string]any
+	for _, run := range f.runs {
+		if sha != "" && run.HeadSHA != sha {
+			continue
+		}
+		out = append(out, map[string]any{"id": run.ID, "head_sha": run.HeadSHA, "status": run.Status,
+			"conclusion": run.Conclusion, "run_attempt": run.Attempt, "name": "ci"})
+	}
+	json.NewEncoder(w).Encode(map[string]any{"total_count": len(out), "workflow_runs": out})
+}
+
+func (f *fakeGitHub) rerunFailed(w http.ResponseWriter, r *http.Request, _ []byte) {
+	var id int64
+	fmt.Sscan(r.PathValue("id"), &id)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.perms[bearer(r)]["actions"] != "write" {
+		http.Error(w, `{"message":"Resource not accessible by integration"}`, http.StatusForbidden)
+		return
+	}
+	run := f.runs[id]
+	if run == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if f.rerunStatus != 0 {
+		http.Error(w, `{"message":"nope"}`, f.rerunStatus)
+		return
+	}
+	run.Reran++
+	run.Attempt++
+	run.Status, run.Conclusion = "in_progress", ""
+	w.WriteHeader(http.StatusCreated)
+	w.Write([]byte("{}"))
+}
+
+// listPRs answers GET /pulls?head=owner:branch&state=open.
+func (f *fakeGitHub) listPRs(w http.ResponseWriter, r *http.Request, _ []byte) {
+	_, branch, _ := strings.Cut(r.URL.Query().Get("head"), ":")
+	f.mu.Lock()
+	var prs []*fakePR
+	for _, p := range f.prs {
+		if p.HeadRef == branch && !p.Closed && !p.Merged {
+			prs = append(prs, p)
+		}
+	}
+	f.mu.Unlock()
+	out := []map[string]any{}
+	for _, p := range prs {
+		out = append(out, f.prJSON(p))
+	}
+	json.NewEncoder(w).Encode(out)
 }
