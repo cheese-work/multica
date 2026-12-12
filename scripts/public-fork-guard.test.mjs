@@ -489,3 +489,36 @@ test("synthetic fixture: merge-subject handling and exemptions remain enforced",
   assert.match(nonExemptSibling.stdout, /synth-agent-name/);
   assert.match(nonExemptSibling.stdout, /synth-product-org/);
 });
+
+// --- CHE-12319: a bare build-host word in PR prose is not a leak; a lane name, code and commits still are ---------------
+
+const HOST = "x99";
+const textOnly = (env) => spawnSync("node", [SCRIPT, "--text-only", "--rules", RULES], { encoding: "utf8", env: { ...process.env, PR_TITLE: "", PR_BODY: "", ...env } });
+
+test("prose rule: a bare build host in a PR title or body passes, a lane name (host plus role) still fails", () => {
+  assert.deepEqual(checkText("PR body", `built on ${HOST}`, rules, { prose: true }), []);
+  assert.deepEqual(ids(checkText("PR body", `by ${AGENT}`, rules, { prose: true })), ["agent-name"]);
+  assert.deepEqual(ids(checkText("PR body", `by ${LANES[2]}`, rules, { prose: true })), ["agent-name"]);
+  assert.deepEqual(ids(checkText("PR body", `${PERSON} asked, built on ${HOST}`, rules, { prose: true })), ["workspace-person"]);
+});
+
+test("prose rule: the host word is still refused in added code lines and commit messages", () => {
+  assert.deepEqual(ids(checkText("commit", `built on ${HOST}`, rules)), ["agent-name"]);
+  const diff = ["diff --git a/src/a.go b/src/a.go", "--- a/src/a.go", "+++ b/src/a.go", "@@ -0,0 +1 @@", `+// ${HOST}`].join("\n");
+  assert.deepEqual(checkAddedLines(diff, rules).map((h) => h.id), ["agent-name"]);
+});
+
+test("cli: PR title or body with only the host word is green; with a lane name or a person it is red", () => {
+  const clean = repo({ "src/ok.go": "package ok\n" });
+  assert.equal(cli(clean, { PR_BODY: `Verified on ${HOST}.` }).status, 0);
+  assert.equal(cli(clean, { PR_BODY: `Verified on ${AGENT}.` }).status, 1);
+});
+
+test("cli --text-only: judges title and body with no git, exit 1 on a violation, report holds no matched text", () => {
+  assert.equal(textOnly({ PR_BODY: `Verified on ${HOST}` }).status, 0);
+  const bad = textOnly({ PR_TITLE: `fix ${AGENT}` });
+  assert.equal(bad.status, 1);
+  assert.match(bad.stdout, /public-fork-guard agent-name/);
+  assert.ok(!bad.stdout.includes(AGENT));
+  assert.equal(textOnly({ PR_BODY: `${PERSON} asked` }).status, 1);
+});
