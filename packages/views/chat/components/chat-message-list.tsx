@@ -574,6 +574,9 @@ export function ChatMessageList({
   const restoreUntil = useRef(0);
   const readerMoved = useRef(false);
   const restoreTarget = useRef<{ id: string; top: number } | null>(null);
+  // False until the restore has landed, the reader moved, or RESTORE_SETTLE_MS
+  // passed: the ranges Virtuoso reports before then are not the reader's position.
+  const [restoreSettled, setRestoreSettled] = useState(false);
   const captureAnchor = useCallback(() => {
     const scroller = scrollRef.current;
     if (!scroller) return;
@@ -606,8 +609,19 @@ export function ChatMessageList({
     const row = scroller.querySelector(`[data-message-id="${CSS.escape(target.id)}"]`);
     if (!row) return;
     const top = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-    if (Math.abs(top - target.top) > 2) return;
+    // Virtuoso placed the row against estimated heights above it; measuring
+    // moved it. Settle it onto the saved offset instead of giving up.
+    if (Math.abs(top - target.top) > 2) {
+      if (Date.now() >= restoreUntil.current) return;
+      scroller.scrollTop += top - target.top;
+      // The browser clamps a write past the scroll extent, which is still
+      // growing while rows measure: stay unlanded until a later measurement
+      // or scroll event finds the row on its saved offset.
+      const after = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      if (Math.abs(after - target.top) > 2) return;
+    }
     restoreTarget.current = null;
+    setRestoreSettled(true);
     captureAnchor();
   }, [captureAnchor]);
   // Two writers on one scroller (CHE-11028): our correction and Virtuoso
@@ -643,6 +657,7 @@ export function ChatMessageList({
     const mark = () => {
       readerMoved.current = true;
       restoreTarget.current = null;
+      setRestoreSettled(true);
       captureAnchor();
     };
     const onScroll = () => {
@@ -928,15 +943,39 @@ export function ChatMessageList({
   const anchorKey = sessionId ? chatAnchorKey(sessionId) : null;
   const savedAnchorRaw = useRestoredViewState(anchorKey ?? "");
   const bindViewStateWriter = useBindViewStateWriter();
-  const [restore] = useState(() => {
-    const saved = anchorKey ? parseChatAnchor(savedAnchorRaw) : null;
+  const savedAtMount = useRef(savedAnchorRaw);
+  const resolveRestore = () => {
+    const saved = anchorKey ? parseChatAnchor(savedAtMount.current) : null;
     if (!saved || saved.atLiveEnd) return null;
     const index = renderItems.findIndex(
       (item) => item.kind === "message" && item.message.id === saved.itemId,
     );
     return index >= 0 ? { index, itemId: saved.itemId, offsetInItemPx: saved.offsetInItemPx } : null;
-  });
+  };
+  const [restore, setRestore] = useState(resolveRestore);
+  // Messages that load after the first render find Virtuoso already mounted on
+  // an empty list: its initial index is spent, so scroll to the anchor once.
+  const restoreResolved = useRef(renderItems.length > 0);
+  useEffect(() => {
+    if (restoreResolved.current || renderItems.length === 0) return;
+    restoreResolved.current = true;
+    const late = resolveRestore();
+    if (!late) return;
+    setRestore(late);
+    virtuosoRef.current?.scrollToIndex({ index: late.index, align: "start", offset: late.offsetInItemPx });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the list first has rows
+  }, [renderItems.length]);
   const restoring = restore !== null;
+  // A restore that never lands (row not rendered, no measurement) must not
+  // stop the position from being saved for good.
+  useEffect(() => {
+    if (!restoring) return;
+    const timer = setTimeout(() => {
+      restoreTarget.current = null;
+      setRestoreSettled(true);
+    }, RESTORE_SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [restoring]);
   // The restored list is shown where it opened, and must not be pulled to the
   // newest message until the reader scrolls back down to it.
   const disengageRef = useRef(disengage);
@@ -953,7 +992,7 @@ export function ChatMessageList({
 
   // Until the list has landed, the range Virtuoso reports is not the reader's
   // position (it is on its way to the newest message), so nothing is recorded.
-  const anchorReady = restoring || jumped || hasReachedLiveEnd;
+  const anchorReady = (restoring && restoreSettled) || jumped || hasReachedLiveEnd;
   const atBottomRef = useRef(!restoring);
   const lastAnchorRef = useRef<ChatAnchor | null>(null);
   // The in-memory anchor is current on every call; the persisted copy goes to the
