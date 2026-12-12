@@ -321,3 +321,51 @@ func TestPRCloseRefusals(t *testing.T) {
 		t.Fatalf("GitHub was written: %v", w)
 	}
 }
+
+func TestPRReadyGate(t *testing.T) {
+	t.Parallel()
+	req := func(c fakeCheck) fakeCheck { c.Required = true; return c }
+	run := func(conflicting bool, checks ...fakeCheck) (code int, out string, ready bool) {
+		t.Helper()
+		r, f, _ := tokenRig(t, nil)
+		p := f.addPR(r.branch, 42)
+		p.Conflicting, p.Checks = conflicting, checks
+		code, out = r.pr(t, `{"op":"ready","number":1}`)
+		return code, out, p.Ready
+	}
+	refused := map[string]struct {
+		conflicting bool
+		checks      []fakeCheck
+		want        string
+	}{
+		"conflicting":                {true, nil, "CONFLICTING"},
+		"required check failed":      {false, []fakeCheck{req(fakeCheck{Name: "go-test", Conclusion: "FAILURE"})}, "go-test"},
+		"required check timed out":   {false, []fakeCheck{req(fakeCheck{Name: "e2e", Conclusion: "TIMED_OUT"})}, "e2e"},
+		"required status errored":    {false, []fakeCheck{req(fakeCheck{Name: "ci/legacy", State: "ERROR", StatusContext: true})}, "ci/legacy"},
+		"failed among passing":       {false, []fakeCheck{req(fakeCheck{Name: "lint", Conclusion: "SUCCESS"}), req(fakeCheck{Name: "build", Conclusion: "FAILURE"})}, "build"},
+		"conflicting and check fail": {true, []fakeCheck{req(fakeCheck{Name: "x", Conclusion: "FAILURE"})}, "CONFLICTING"},
+	}
+	for name, c := range refused {
+		t.Run("refuse "+name, func(t *testing.T) {
+			code, out, ready := run(c.conflicting, c.checks...)
+			if code != http.StatusConflict || !strings.Contains(out, "pr_not_ready") || !strings.Contains(out, c.want) || ready {
+				t.Fatalf("status %d ready %v (%s), want 409 pr_not_ready naming %q and no ready", code, ready, out, c.want)
+			}
+		})
+	}
+	allowed := map[string][]fakeCheck{
+		"no checks":                  nil,
+		"pending required check":     {req(fakeCheck{Name: "go-test", Conclusion: ""})},
+		"passing":                    {req(fakeCheck{Name: "go-test", Conclusion: "SUCCESS"})},
+		"failed but not required":    {{Name: "flaky", Conclusion: "FAILURE"}},
+		"pending status context":     {req(fakeCheck{Name: "ci/legacy", State: "PENDING", StatusContext: true})},
+		"cancelled required (rerun)": {req(fakeCheck{Name: "go-test", Conclusion: "CANCELLED"})},
+	}
+	for name, checks := range allowed {
+		t.Run("allow "+name, func(t *testing.T) {
+			if code, out, ready := run(false, checks...); code != 200 || !ready {
+				t.Fatalf("status %d ready %v (%s), want 200 and ready", code, ready, out)
+			}
+		})
+	}
+}

@@ -122,7 +122,11 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 		return res, status, err
 	}
 	defer func() { b.finish(op, err) }()
-	g, status, err := b.mint(parent, true)
+	perms := map[string]string{"contents": "write", "pull_requests": "write"}
+	if req.Op == "ready" {
+		perms["checks"] = "read" // the ready gate reads the PR's check results
+	}
+	g, status, err := b.mintWith(parent, perms)
 	if err != nil {
 		return res, status, err
 	}
@@ -175,6 +179,9 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 	case "comment":
 		status, err = b.gh(ctx, g, http.MethodPost, fmt.Sprintf("%s/issues/%d/comments", repo, req.Number), map[string]any{"body": *req.Body}, nil)
 	case "ready": // REST has no endpoint for this; GraphQL does
+		if status, err = b.readyGate(ctx, g, pr.NodeID); err != nil {
+			return res, status, err
+		}
 		var out struct {
 			Data   json.RawMessage            `json:"data"`
 			Errors []struct{ Message string } `json:"errors"`
@@ -192,6 +199,81 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 	}
 	return res, http.StatusOK, nil
 }
+
+// readyQuery reads what the ready gate needs in one call: the merge state and
+// the latest commit's check results, each marked required or not for this PR.
+const readyQuery = `query($id: ID!) { node(id: $id) { ... on PullRequest { mergeable commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+  __typename
+  ... on CheckRun { name conclusion isRequired(pullRequestId: $id) }
+  ... on StatusContext { context state isRequired(pullRequestId: $id) }
+} } } } } } } } }`
+
+// readyGate refuses to mark a PR ready for review when it is CONFLICTING or a
+// required check has already failed. A pending, missing or non-required check
+// never blocks: checks that run after ready must not hold it back. The gate
+// fails closed when GitHub's answer cannot be read, so the caller retries.
+func (b *Broker) readyGate(ctx context.Context, g grant, nodeID string) (int, error) {
+	var out struct {
+		Data struct {
+			Node struct {
+				Mergeable string `json:"mergeable"`
+				Commits   struct {
+					Nodes []struct {
+						Commit struct {
+							Rollup *struct {
+								Contexts struct {
+									Nodes []struct {
+										Type       string `json:"__typename"`
+										Name       string `json:"name"`
+										Context    string `json:"context"`
+										Conclusion string `json:"conclusion"`
+										State      string `json:"state"`
+										IsRequired bool   `json:"isRequired"`
+									} `json:"nodes"`
+								} `json:"contexts"`
+							} `json:"statusCheckRollup"`
+						} `json:"commit"`
+					} `json:"nodes"`
+				} `json:"commits"`
+			} `json:"node"`
+		} `json:"data"`
+		Errors []struct{ Message string } `json:"errors"`
+	}
+	status, err := b.gh(ctx, g, http.MethodPost, "/graphql", map[string]any{"query": readyQuery, "variables": map[string]string{"id": nodeID}}, &out)
+	if err != nil {
+		return status, err
+	}
+	if len(out.Errors) > 0 || out.Data.Node.Mergeable == "" {
+		return http.StatusBadGateway, notApplied{errors.New("github: the PR's merge and check state could not be read; retry")}
+	}
+	if out.Data.Node.Mergeable == "CONFLICTING" {
+		return http.StatusConflict, notApplied{refuse(codeNotReady, "the PR has merge conflicts (CONFLICTING); rebase or merge the base branch, push, then mark it ready")}
+	}
+	var failed []string
+	for _, c := range out.Data.Node.Commits.Nodes {
+		if c.Commit.Rollup == nil {
+			continue
+		}
+		for _, n := range c.Commit.Rollup.Contexts.Nodes {
+			if !n.IsRequired {
+				continue
+			}
+			switch {
+			case n.Type == "CheckRun" && failedConclusion[n.Conclusion]:
+				failed = append(failed, n.Name)
+			case n.Type == "StatusContext" && (n.State == "FAILURE" || n.State == "ERROR"):
+				failed = append(failed, n.Context)
+			}
+		}
+	}
+	if len(failed) > 0 {
+		return http.StatusConflict, notApplied{refuse(codeNotReady, "required checks already failed: %s; fix them, push, then mark the PR ready", strings.Join(failed, ", "))}
+	}
+	return 0, nil
+}
+
+// failedConclusion lists check-run conclusions that are a finished failure.
+var failedConclusion = map[string]bool{"FAILURE": true, "TIMED_OUT": true, "STARTUP_FAILURE": true}
 
 // closableBy reports whether the run may act on pr with op. The PR must be in
 // the pinned repository. Other operations need the task branch. A close takes
