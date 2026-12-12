@@ -68,12 +68,32 @@ func TestReassignStopsPreviousAssigneeRunsByDefault(t *testing.T) {
 				"issue_id": f.issueID, "runtime_id": f.runtimeID, "status": "running", "workflow_step": "todo",
 			})
 			headers := map[string]string{"X-Actor-Source": "task_token", "X-Agent-ID": f.handler, "X-Task-ID": callerRun}
+			// Entering in_progress hands the issue to the project workflow's handler.
 			writer.write(t, f.issueID, map[string]any{"status": "in_progress"}, headers).Want(http.StatusOK)
 			if got := taskStatus(t, f.previousRun); got != "cancelled" {
 				t.Fatalf("previous assignee's run = %q, want cancelled", got)
 			}
 			if got := taskStatus(t, callerRun); got != "running" {
 				t.Fatalf("the caller's own run = %q, want running", got)
+			}
+		})
+		t.Run("the calling previous assignee keeps its own run and loses the others/"+writer.name, func(t *testing.T) {
+			f := newReassignFixture(t, "todo")
+			// The previous assignee is a squad. Its leader makes the write from
+			// inside its own run; another agent has a run on the squad's behalf.
+			squad := dbfx.Squad(t, "Reassign squad "+workflowTestSuffix(), f.previous)
+			dbfx.Exec(t, `UPDATE issue SET assignee_type = 'squad', assignee_id = $2 WHERE id = $1`, f.issueID, squad)
+			callerRun := dbfx.Task(t, f.previous, testutil.Cols{"issue_id": f.issueID, "runtime_id": f.runtimeID, "status": "running", "squad_id": squad})
+			memberAgent := dbfx.Agent(t, "Reassign squad member "+workflowTestSuffix(), f.runtimeID)
+			otherRun := dbfx.Task(t, memberAgent, testutil.Cols{"issue_id": f.issueID, "runtime_id": f.runtimeID, "status": "running", "squad_id": squad})
+			headers := map[string]string{"X-Actor-Source": "task_token", "X-Agent-ID": f.previous, "X-Task-ID": callerRun}
+			// Entering in_progress hands the issue to the project workflow's handler.
+			writer.write(t, f.issueID, map[string]any{"status": "in_progress"}, headers).Want(http.StatusOK)
+			if got := taskStatus(t, callerRun); got != "running" {
+				t.Fatalf("the caller's own run = %q, want running", got)
+			}
+			if got := taskStatus(t, otherRun); got != "cancelled" {
+				t.Fatalf("the squad's other run = %q, want cancelled", got)
 			}
 		})
 		t.Run("a write that keeps the assignee leaves the run/"+writer.name, func(t *testing.T) {

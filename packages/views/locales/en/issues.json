@@ -1384,7 +1384,8 @@
       "recent_group": "Recent",
       "members_group": "Members",
       "agents_group": "Agents",
-      "squads_group": "Squads"
+      "squads_group": "Squads",
+      "stop_runs_label": "Stop the current assignee's active runs"
     },
     "start_date": {
       "trigger_label": "Start date",

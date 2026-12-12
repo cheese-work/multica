@@ -1264,7 +1264,8 @@
       "recent_group": "最近",
       "members_group": "成員",
       "agents_group": "AI 代理",
-      "squads_group": "小隊"
+      "squads_group": "小隊",
+      "stop_runs_label": "停止目前負責人的進行中執行"
     },
     "start_date": {
       "trigger_label": "開始日期",

@@ -1316,7 +1316,8 @@
       "recent_group": "最近",
       "members_group": "メンバー",
       "agents_group": "エージェント",
-      "squads_group": "スクワッド"
+      "squads_group": "スクワッド",
+      "stop_runs_label": "現在の担当者のアクティブな実行を停止"
     },
     "start_date": {
       "trigger_label": "開始日",

@@ -1316,7 +1316,8 @@
       "recent_group": "最近",
       "members_group": "成员",
       "agents_group": "智能体",
-      "squads_group": "小队"
+      "squads_group": "小队",
+      "stop_runs_label": "停止当前负责人的进行中运行"
     },
     "start_date": {
       "trigger_label": "开始日期",
