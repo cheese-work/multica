@@ -6897,6 +6897,7 @@ func (s *TaskService) CompleteTaskWithRunContext(ctx context.Context, taskID pgt
 	s.publishRequeuedChatTasks(ctx, queuedChat)
 	slog.Info("task completed", "task_id", util.UUIDToString(task.ID), "issue_id", util.UUIDToString(task.IssueID))
 	s.captureTaskCompleted(ctx, task)
+	s.refreshStickyAuthor(ctx, task)
 	for _, cancelled := range superseded {
 		slog.Info("task cancelled: superseded by completed step",
 			"task_id", util.UUIDToString(cancelled.ID),

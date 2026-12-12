@@ -1378,6 +1378,7 @@ func (h *Handler) claimProjectWorkflow(ctx context.Context, issue db.Issue, task
 	in := h.workflowBriefInput(ctx, issue, *def, project)
 	in.LegacyRuntimeRules = legacyRuntimeRules
 	in.StepCommands = stepCommands
+	h.rebindStaleCommentRun(ctx, issue, def, task)
 	stepMoved := workflowStepMoved(def, issue.Status, task)
 	if stepMoved {
 		in.BoundStep = task.WorkflowStep.String
@@ -1393,6 +1394,39 @@ func (h *Handler) claimProjectWorkflow(ctx context.Context, issue db.Issue, task
 		StatusMap: !legacyRuntimeRules && !stepCommands,
 		stepMoved: stepMoved,
 	}
+}
+
+// rebindStaleCommentRun binds a claimed comment run to the step the issue sits
+// on now (CHE-12408). An author mentions a reviewer and then moves the issue to
+// the reviewer's step; the handoff finds the reviewer's queued comment run and
+// queues no second one, so that run, still bound to the step the issue left,
+// would lock the reviewer out of the verdict move and strand the issue. The run
+// is the assignee's own, so it is rebound, in memory for this claim and in the
+// row for the status writes it makes. A run of another agent, a run that is not
+// a comment run, and a step a direct run already owns stay bound and keep the
+// moved-step lockout.
+func (h *Handler) rebindStaleCommentRun(ctx context.Context, issue db.Issue, def *issueworkflow.Definition, task *db.AgentTaskQueue) {
+	if task == nil || !workflowStepMoved(def, issue.Status, task) || !taskRunsForAssignee(issue, task) ||
+		computeTaskKind(*task) != "comment" {
+		return
+	}
+	active, err := h.Queries.ListActiveTasksByIssue(ctx, issue.ID)
+	if err != nil {
+		slog.Warn("task claim: list active runs failed; stale comment run stays bound",
+			"issue_id", uuidToString(issue.ID), "task_id", uuidToString(task.ID), "error", err)
+		return
+	}
+	for _, other := range active {
+		if other.ID != task.ID && other.WorkflowStep.String == issue.Status && computeTaskKind(other) == "direct" {
+			return
+		}
+	}
+	if err := h.Queries.SetTaskWorkflowStep(ctx, db.SetTaskWorkflowStepParams{WorkflowStep: pgtype.Text{String: issue.Status, Valid: true}, ID: task.ID}); err != nil {
+		slog.Warn("task claim: rebind stale comment run failed; it stays bound",
+			"issue_id", uuidToString(issue.ID), "task_id", uuidToString(task.ID), "error", err)
+		return
+	}
+	task.WorkflowStep = pgtype.Text{String: issue.Status, Valid: true}
 }
 
 // runBudgetLine tells the run how much of the issue's run budget is left
