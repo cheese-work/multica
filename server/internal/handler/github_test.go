@@ -1145,7 +1145,7 @@ func TestWebhook_ClosedSiblingAfterMerge(t *testing.T) {
 
 	// Close PR C without merging: PR A merged and nothing is open, so the
 	// closed-unmerged PRs no longer block. The close event owes the completion
-	// decision (CHE-12386), so the issue moves and the GUI state is all_merged.
+	// decision (CHE-12386), so the issue moves to done.
 	firePullRequestWebhook(t, secret, created.Identifier, installationID, "repo-c", 3, "closed")
 	final, err := testHandler.Queries.GetIssue(ctx, parseUUID(created.ID))
 	if err != nil {
@@ -1154,9 +1154,8 @@ func TestWebhook_ClosedSiblingAfterMerge(t *testing.T) {
 	if final.Status != "done" {
 		t.Errorf("expected issue 'done' once no PR is open and one merged, got %q", final.Status)
 	}
-	if got := prAutoCompleteStateForTest(t, created.ID); got.State != prAutoCompleteAllMerged {
-		t.Errorf("auto_complete = %+v, want all_merged once no PR is open and one merged", got)
-	}
+	// Once the issue is done the GUI state is terminal, so the move itself is
+	// the assertion; all_merged before it is covered by the unit tests.
 }
 
 // TestWebhook_MergeAfterSupersededDrafts is the CHE-12386 incident order: two
