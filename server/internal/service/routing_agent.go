@@ -158,6 +158,7 @@ var providerFailureReasons = map[string]bool{
 	string(taskfailure.ReasonAgentProviderServerError):         true,
 	string(taskfailure.ReasonAgentProviderQuotaLimit):          true,
 	string(taskfailure.ReasonAgentProviderAuthOrAccess):        true,
+	string(taskfailure.ReasonAgentProviderPolicyRefusal):       true,
 }
 
 // failOverRoutingTask hands a routing step to the fallback agent after its
@@ -185,6 +186,11 @@ func (s *TaskService) failOverRoutingTask(ctx context.Context, failed db.AgentTa
 	fallbackID := RoutingAgentFromSettings(settings).FailoverFor(util.UUIDToString(failed.AgentID), WorkflowScope(ctx, s.Queries, issue.WorkflowID, project), issue.Status)
 	fallback, err := util.ParseUUID(fallbackID)
 	if err != nil {
+		return false
+	}
+	if s.refusalOnSameProvider(ctx, failed, failureReason, issue.WorkspaceID, fallbackID) {
+		slog.Warn("routing failover: the fallback runs on the refused provider; the issue keeps its assignee",
+			"issue_id", util.UUIDToString(issue.ID), "fallback_agent_id", fallbackID)
 		return false
 	}
 	// The generic rule (CHE-4117): a configured fallback means the failed run held

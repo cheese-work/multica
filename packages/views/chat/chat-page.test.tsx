@@ -927,6 +927,15 @@ describe("ChatPage back stack", () => {
     expect(history.url).toBe("/acme/inbox");
   });
 
+  it("reopens the active session when Chat is entered bare from another route", () => {
+    seedSession("session-9");
+    history = createHistory("/acme/chat?session=session-9", "/acme/issues", "/acme/chat");
+    renderWithHistory(history, { strict: true });
+
+    expect(activeSession()).toBe("session-9");
+    expect(history.url).toBe("/acme/chat?session=session-9");
+  });
+
   it("pushes a thread selection instead of replacing the list entry", () => {
     history = createHistory("/acme/inbox", "/acme/chat");
     renderWithHistory(history);

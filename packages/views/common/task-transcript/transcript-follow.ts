@@ -121,14 +121,23 @@ export function createLiveEndFollow(now: () => number = () => Date.now()): LiveE
   // the window has nothing to draw on.
   let motionSource: "touch" | "input" | null = null;
   let motionCarry = 0;
+  // A flick away from the live end outlives its finger: iOS Safari lands the
+  // first scroll (and toolbar resizes) after touchend and after the frame that
+  // spent the input claim, with nothing held and no budget left (CHE-11028).
+  // `touchAway` is what this gesture staged away from the live end; the coast
+  // opens at touchend and lasts one settle window.
+  let touchAway = 0;
+  let coastUntil = -Infinity;
 
   const inputFresh = () => now() - lastInputAt < MOTION_SETTLE_WINDOW_MS;
   const motionFresh = () => now() - lastMotionAt < MOTION_SETTLE_WINDOW_MS;
 
   const withinCarry = (amount: number) => amount <= motionCarry + roundingSlack(motionCarry);
 
+  const coasting = () => now() < coastUntil;
+
   const pinVerdict = (distance: number): boolean =>
-    following && !mouseHeld && !scrollbarDrag && !touchHeld && distance > 0;
+    following && !mouseHeld && !scrollbarDrag && !touchHeld && !coasting() && distance > 0;
 
   return {
     setActive(a: boolean) {
@@ -143,6 +152,8 @@ export function createLiveEndFollow(now: () => number = () => Date.now()): LiveE
       mouseHeld = false;
       scrollbarDrag = false;
       touchHeld = false;
+      touchAway = 0;
+      coastUntil = -Infinity;
       motionDirection = 0;
       motionSource = null;
       motionCarry = 0;
@@ -161,18 +172,25 @@ export function createLiveEndFollow(now: () => number = () => Date.now()): LiveE
         towardBudget = 0;
       }
       lastInputAt = now();
-      if (delta > 0) awayBudget += delta;
-      else towardBudget -= delta;
+      if (delta > 0) {
+        awayBudget += delta;
+        if (touchHeld) touchAway += delta;
+      } else towardBudget -= delta;
     },
     endInputFrame() {
       awayBudget = 0;
       towardBudget = 0;
     },
     touchStart() {
-      if (active) touchHeld = true;
+      if (!active) return;
+      touchHeld = true;
+      touchAway = 0;
+      coastUntil = -Infinity;
     },
     touchEnd() {
+      if (touchHeld && touchAway > 0) coastUntil = now() + MOTION_SETTLE_WINDOW_MS;
       touchHeld = false;
+      touchAway = 0;
     },
     pointerDown(onScroller: boolean) {
       if (!active) return;
@@ -245,6 +263,18 @@ export function createLiveEndFollow(now: () => number = () => Date.now()): LiveE
           }
           return false;
         }
+      }
+      // The flick's first scroll after the finger lifted: no budget is left to
+      // confirm it, but the gesture itself asked for it. From here the touch
+      // motion branch above carries the momentum.
+      if (moved > 0 && coasting() && motionDirection !== 1) {
+        awayTaken += moved;
+        motionDirection = 1;
+        motionSource = "touch";
+        motionCarry = 0;
+        lastMotionAt = now();
+        if (following && awayTaken > FOLLOW_EDGE_THRESHOLD) following = false;
+        return false;
       }
       if (moved > 0 && inputFresh() && awayBudget > 0) {
         const attributed = Math.min(awayBudget, moved);

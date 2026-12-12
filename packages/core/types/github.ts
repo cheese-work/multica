@@ -89,10 +89,23 @@ export interface PRAutoComplete {
   target_status?: string;
 }
 
+/** Why PRs cannot link to the workspace's issues: no GitHub App or Git host
+ * is connected, or GitHub auto-linking is off in workspace settings. Unknown
+ * future reasons are kept as strings. */
+export type PRAutoLinkReason = "no_integration" | "disabled" | (string & {});
+
+export interface PRAutoLink {
+  active: boolean;
+  /** Set only when `active` is false. */
+  reason?: PRAutoLinkReason;
+}
+
 export interface IssuePullRequestsResponse {
   pull_requests: GitHubPullRequest[];
   /** Absent on older backends. */
   auto_complete: PRAutoComplete | null;
+  /** Absent on older backends. */
+  auto_link?: PRAutoLink | null;
 }
 
 export interface GitHubPullRequest {
@@ -218,4 +231,37 @@ export interface ListGitHubRepositoriesResponse {
   repositories: GitHubRepository[];
   total_count: number;
   next_page: number | null;
+}
+
+/** One workspace GitHub App installation's live API quota (GET /api/github/rate-limit). */
+export interface GitHubRateLimitInstallation {
+  /** Only managers receive the numeric installation id. */
+  installation_id?: number;
+  account_login: string;
+  /** False until the server made a GitHub call for it since its last restart. */
+  observed: boolean;
+  remaining: number;
+  limit: number;
+  /** RFC 3339; null while not observed. */
+  reset_at: string | null;
+  /** Write-headroom floor: below it the server stops background reads. */
+  floor: number;
+  throttled: boolean;
+}
+
+/** Server GitHub requests of one API family since the server started. */
+export interface GitHubRateLimitCaller {
+  class: string;
+  /** Requests that reached GitHub and spent quota. */
+  network: number;
+  /** Conditional requests answered 304 (no quota). */
+  not_modified: number;
+  deduped: number;
+  shed: number;
+}
+
+export interface GitHubRateLimitResponse {
+  configured: boolean;
+  installations: GitHubRateLimitInstallation[];
+  callers: GitHubRateLimitCaller[];
 }

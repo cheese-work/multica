@@ -861,7 +861,7 @@ export function SquadInstructionsSection({
             </Button>
             <Button size="sm" onClick={() => void handleSave()} disabled={!isDirty || saving}>
               {saving ? (
-                <Loader2 className="size-3.5 animate-spin" />
+                <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />
               ) : (
                 <Save className="size-3.5" />
               )}
@@ -1155,7 +1155,7 @@ function InlineEditPopover({
               {t(($) => $.name_editor.cancel)}
             </Button>
             <Button size="sm" onClick={() => void commit()} disabled={saving || draft === value}>
-              {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : t(($) => $.name_editor.save)}
+              {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" /> : t(($) => $.name_editor.save)}
             </Button>
           </div>
         </div>
@@ -1324,7 +1324,7 @@ export function AddMemberDialog({
         <DialogFooter>
           <Button variant="ghost" onClick={() => { discardDraft(); onClose(); }}>{t(($) => $.add_member_dialog.cancel)}</Button>
           <Button onClick={() => void handleSubmit()} disabled={!canSubmit}>
-            {submitting ? <Loader2 className="size-3.5 animate-spin" /> : t(($) => $.add_member_dialog.add)}
+            {submitting ? <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" /> : t(($) => $.add_member_dialog.add)}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -1497,7 +1497,7 @@ function SquadDescriptionEditorBody({
       <DialogFooter>
         <Button variant="ghost" size="sm" onClick={() => { discard(); onClose(); }} disabled={saving}>{t(($) => $.description_dialog.cancel)}</Button>
         <Button size="sm" onClick={() => void commit()} disabled={saving || !dirty}>
-          {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : t(($) => $.description_dialog.save)}
+          {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" /> : t(($) => $.description_dialog.save)}
         </Button>
       </DialogFooter>
     </>

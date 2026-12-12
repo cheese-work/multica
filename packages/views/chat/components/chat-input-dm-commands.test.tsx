@@ -39,7 +39,7 @@ function renderInput(props: Partial<ComponentProps<typeof ChatInput>> = {}) {
   const element = (overrides = props) => (
     <QueryClientProvider client={queryClient}>
       <I18nProvider locale="en" resources={resources}>
-        <ChatInput agentName="Multica" onSend={onSend} {...overrides} />
+        <ChatInput agentName="Multica" slashSkills={[]} onSend={onSend} {...overrides} />
       </I18nProvider>
     </QueryClientProvider>
   );
@@ -194,4 +194,19 @@ describe("ChatInput DM commands", () => {
       enChat.input.placeholder_archived_send,
     );
   });
+
+  // /runtime is answered by the server (like /preset): the composer must pass
+  // every form through as an ordinary message, not intercept or drop it.
+  it.each(["/runtime alpha", "/runtime reset", "/runtime default", "/runtime", "/runtime beta"])(
+    "sends %s to the server untouched",
+    async (text) => {
+      const { editor, onSend } = renderInput();
+      await type(editor, text);
+
+      fireEvent.click(screen.getByRole("button", { name: /Send/ }));
+
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(onSend.mock.calls[0]![0]).toBe(text);
+    },
+  );
 });

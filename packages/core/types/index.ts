@@ -46,8 +46,10 @@ export type {
   TaskInitContext,
   TaskInitContextPart,
   TaskPresetRun,
+  TaskProvenance,
   TaskPresetSettings,
   TaskPresetSkip,
+  ReassignTaskResponse,
   TaskUsage,
   ContextReceipt,
   ContextReceiptLoad,
@@ -87,6 +89,10 @@ export type {
   UpdateAgentRequest,
   AgentEnvResponse,
   UpdateAgentEnvRequest,
+  BatchUpdateAgentEnvRequest,
+  BatchAgentEnvStatus,
+  BatchAgentEnvResult,
+  BatchUpdateAgentEnvResponse,
   Skill,
   SkillSummary,
   AgentSkillSummary,
@@ -189,7 +195,7 @@ export type {
   OthersIssuesValue,
   UpdateNotificationChannelRequest,
 } from "./notification-preference";
-export type { DecisionArtifact, DecisionArtifactDiff, DecisionArtifactHunk, DecisionArtifactSignature, DecisionConfigChange, DecisionConfigDiffHunk, DecisionCard, DecisionBatchItem, DecisionCoveredCard, DecisionCommentFields, DecisionCommentKind, DecisionState, DecisionRequestCard, DecisionRequestOption, OpenDecisionRequest, OpenDecisionScope, OpenDecisionCounts, ArchiveStaleScope, ArchiveStaleResult } from "./decision";
+export type { DecisionArtifact, DecisionArtifactDiff, DecisionArtifactHunk, DecisionArtifactSignature, DecisionConfigChange, DecisionConfigDiffHunk, DecisionCard, DecisionBatchItem, DecisionCoveredCard, DecisionCommentFields, DecisionCommentKind, DecisionState, DecisionRequestCard, DecisionRequestOption, DelegatedDecision, OpenDecisionRequest, OpenDecisionScope, OpenDecisionCounts, ArchiveStaleScope, ArchiveStaleResult } from "./decision";
 export type { Comment, CommentThreadRelation, CommentType, CommentAuthorType, CommentSupersedeLink, CommentSupplementReceipt, CommentSupplementStatus, CommentTriggerPreview, CommentTriggerPreviewAgent, CommentTriggerSource, CommentTriggerOutcome, CommentTriggerStatus, Reaction } from "./comment";
 export type { Label, LabelResourceType, CreateLabelRequest, UpdateLabelRequest, ListLabelsResponse, IssueLabelsResponse, ResourceLabelsResponse } from "./label";
 export type { IssueProperty, IssuePropertyType, ScalarIssuePropertyType, ListIssuePropertyType, IssuePropertyOption, IssuePropertyConfig, IssuePropertyValue, IssuePropertyValues, CreatePropertyRequest, UpdatePropertyRequest, ListPropertiesResponse, IssuePropertiesResponse, IssuePropertyActorKind, IssuePropertyActorRef, PropertyFilterOp, PropertyOperatorFilter, PropertyFilterValue } from "./property";
@@ -224,6 +230,7 @@ export {
 } from "./attachment-url";
 export type {
   ChatSession,
+  ChatEffectiveRuntime,
   ChatAttentionView,
   ChatAttentionBatch,
   ChatStaleLevel,
@@ -312,8 +319,13 @@ export type {
   IssuePullRequestSummariesResponse,
   PRAutoComplete,
   PRAutoCompleteState,
+  PRAutoLink,
+  PRAutoLinkReason,
   PullRequestLinkSource,
   ListGitHubInstallationsResponse,
+  GitHubRateLimitCaller,
+  GitHubRateLimitInstallation,
+  GitHubRateLimitResponse,
   GitHubRepository,
   ListGitHubRepositoriesResponse,
   GitHubConnectResponse,
@@ -522,7 +534,7 @@ export type {
   AppCallUsage,
   AppCallMemberUsage,
 } from "./billing";
-export type { IssueWakeup, IssueWakeupInput, SystemWakeup, WorkspaceSystemWakeup, WakeupPreview, IssueWakeupSummaryRow, WakeupCondition, WakeupPausedReason, WakeupRun, PausedWakeup, WakeupSource, WakeupDefinition, WakeupDefinitionConfig, WakeupDefinitionList, WakeupDefinitionScope, WakeupDefinitionScopeKind, WakeupCapabilities, WakeupEffectiveRule } from "./issue-wakeup";
+export type { IssueWakeup, IssueWakeupInput, SystemWakeup, WorkspaceSystemWakeup, WakeupPreview, IssueWakeupSummaryRow, GitHubRateLimitResume, WakeupCondition, WakeupPausedReason, WakeupRun, PausedWakeup, WakeupSource, WakeupDefinition, WakeupDefinitionConfig, WakeupDefinitionList, WakeupDefinitionScope, WakeupDefinitionScopeKind, WakeupCapabilities, WakeupEffectiveRule } from "./issue-wakeup";
 
 export type { WorkspaceWakeup, WorkspaceWakeupPage, WorkspaceWakeupFilters, WakeupScope } from "./issue-wakeup";
 

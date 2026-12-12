@@ -362,7 +362,7 @@ WHERE i.workspace_id = $1
   AND i.recipient_id = $3
   AND i.read = false
   AND i.archived = false
-  AND inbox_item_visible(i.type, i.chat_session_id, i.workspace_id, i.recipient_id)
+  AND (i.chat_session_id IS NULL OR inbox_item_visible(i.type, i.chat_session_id, i.workspace_id, i.recipient_id))
   AND (i.snoozed_until IS NULL OR i.snoozed_until <= now())
   -- MUL-8472: private projects the caller cannot see.
   -- A row without an issue counts as outside any project (see ListInboxItems).
@@ -391,42 +391,61 @@ func (q *Queries) CountUnreadInbox(ctx context.Context, arg CountUnreadInboxPara
 }
 
 const countUnreadInboxByWorkspace = `-- name: CountUnreadInboxByWorkspace :many
-SELECT newest.workspace_id, count(*) AS count
-FROM (
-    SELECT DISTINCT ON (i.workspace_id, COALESCE(i.issue_id, i.id))
-        i.workspace_id, i.read
+WITH candidate_issue_groups AS (
+    SELECT DISTINCT u.workspace_id, u.issue_id
+    FROM inbox_item u
+    WHERE u.recipient_type = 'member'
+      AND u.recipient_id = $1
+      AND u.archived = false
+      AND u.read = false
+      AND u.issue_id IS NOT NULL
+      AND (u.snoozed_until IS NULL OR u.snoozed_until <= now())
+),
+unread_issue_groups AS (
+    SELECT g.workspace_id
+    FROM candidate_issue_groups g
+    JOIN member m ON m.workspace_id = g.workspace_id AND m.user_id = $1
+        AND m.role IN ('owner', 'admin', 'member', 'guest')
+    JOIN issue iss ON iss.id = g.issue_id
+    LEFT JOIN project proj ON proj.id = iss.project_id
+    LEFT JOIN project_member pm ON pm.project_id = iss.project_id AND pm.user_id = $1
+    CROSS JOIN LATERAL (
+        SELECT r.read
+        FROM inbox_item r
+        WHERE r.workspace_id = g.workspace_id
+          AND r.recipient_type = 'member'
+          AND r.recipient_id = $1
+          AND r.issue_id = g.issue_id
+          AND r.archived = false
+          AND (r.snoozed_until IS NULL OR r.snoozed_until <= now())
+          AND (r.chat_session_id IS NULL OR inbox_item_visible(r.type, r.chat_session_id, r.workspace_id, r.recipient_id))
+        ORDER BY r.created_at DESC
+        LIMIT 1
+    ) newest
+    WHERE (proj.visibility IS DISTINCT FROM 'private' OR pm.user_id IS NOT NULL)
+      AND (m.role <> 'guest' OR pm.user_id IS NOT NULL)
+      AND newest.read = false
+),
+unread_standalone_items AS (
+    SELECT i.workspace_id
     FROM inbox_item i
     JOIN member m ON m.workspace_id = i.workspace_id AND m.user_id = i.recipient_id
-        AND m.role IN ('owner', 'admin', 'member', 'guest')
+        AND m.role IN ('owner', 'admin', 'member')
     WHERE i.recipient_type = 'member'
       AND i.recipient_id = $1
       AND i.archived = false
-      AND inbox_item_visible(i.type, i.chat_session_id, i.workspace_id, i.recipient_id)
-      -- MUL-9333: a snoozed issue does not count until it comes back.
+      AND i.read = false
+      AND i.issue_id IS NULL
       AND (i.snoozed_until IS NULL OR i.snoozed_until <= now())
-      -- MUL-8472: issues in private projects the recipient is not a member
-      -- of do not count.
-      AND NOT EXISTS (
-          SELECT 1 FROM issue private_issue
-          JOIN project private_project ON private_project.id = private_issue.project_id
-          WHERE private_issue.id = i.issue_id
-            AND private_project.visibility = 'private'
-            AND NOT EXISTS (
-                SELECT 1 FROM project_member pm
-                WHERE pm.project_id = private_project.id AND pm.user_id = i.recipient_id
-            )
-      )
-      -- MUL-9420: a guest counts only issues in its own projects, so nothing
-      -- outside a project and nothing in a project it is not a member of.
-      AND (m.role <> 'guest' OR EXISTS (
-          SELECT 1 FROM issue guest_issue
-          JOIN project_member gpm ON gpm.project_id = guest_issue.project_id AND gpm.user_id = i.recipient_id
-          WHERE guest_issue.id = i.issue_id
-      ))
-    ORDER BY i.workspace_id, COALESCE(i.issue_id, i.id), i.created_at DESC
-) newest
-WHERE newest.read = false
-GROUP BY newest.workspace_id
+      AND (i.chat_session_id IS NULL OR inbox_item_visible(i.type, i.chat_session_id, i.workspace_id, i.recipient_id))
+)
+SELECT counted.workspace_id, count(*)::bigint AS count
+FROM (
+    SELECT workspace_id FROM unread_issue_groups
+    UNION ALL
+    SELECT workspace_id FROM unread_standalone_items
+) counted
+GROUP BY counted.workspace_id
 `
 
 type CountUnreadInboxByWorkspaceRow struct {
@@ -445,6 +464,11 @@ type CountUnreadInboxByWorkspaceRow struct {
 // member join keeps counts scoped to workspaces the user still belongs to,
 // so a stale item left behind in a workspace the user has since left, or holds
 // a role this build does not know in, cannot light the dot.
+//
+// CHE-12224: prune to groups with at least one active non-snoozed unread row
+// first (via idx_inbox_item_active_unread), evaluate member/private-project/
+// guest visibility once per unread issue, and only invoke inbox_item_visible
+// when the newest candidate row carries a chat_session_id.
 func (q *Queries) CountUnreadInboxByWorkspace(ctx context.Context, recipientID pgtype.UUID) ([]CountUnreadInboxByWorkspaceRow, error) {
 	rows, err := q.db.Query(ctx, countUnreadInboxByWorkspace, recipientID)
 	if err != nil {
@@ -1007,7 +1031,8 @@ FROM inbox_item i
 LEFT JOIN issue iss ON iss.id = i.issue_id
 WHERE i.workspace_id = $1 AND i.recipient_type = $2 AND i.recipient_id = $3 AND i.archived = false
   -- DM records vanish once the recipient can no longer read the DM (CHE-1793).
-  AND inbox_item_visible(i.type, i.chat_session_id, i.workspace_id, i.recipient_id)
+  -- Skip the PL/pgSQL/SQL function call when chat_session_id is NULL (true for most rows).
+  AND (i.chat_session_id IS NULL OR inbox_item_visible(i.type, i.chat_session_id, i.workspace_id, i.recipient_id))
   -- MUL-9333: a snoozed issue stays out of the inbox until its time. A row
   -- whose time has passed is listed again and keeps snoozed_until, which is
   -- how the client tells an issue that came back on its own.
@@ -1147,14 +1172,9 @@ FROM (
       AND i.archived = false
       AND i.issue_id IS NOT NULL
       AND i.snoozed_until > now()
-      -- MUL-8472: private projects the caller cannot see.
-      AND ($3::uuid[] IS NULL OR NOT EXISTS (
-          SELECT 1 FROM issue hidden_issue
-          WHERE hidden_issue.id = i.issue_id
-            AND COALESCE(hidden_issue.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY($3::uuid[])
-      ))
     GROUP BY i.issue_id
 ) g
+LEFT JOIN issue iss ON iss.id = g.issue_id
 JOIN LATERAL (
     SELECT n.id
     FROM inbox_item n
@@ -1166,7 +1186,8 @@ JOIN LATERAL (
     ORDER BY n.created_at DESC, n.id DESC
     LIMIT 1
 ) newest ON true
-LEFT JOIN issue iss ON iss.id = g.issue_id
+WHERE ($3::uuid[] IS NULL
+       OR NOT (COALESCE(iss.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY($3::uuid[])))
 ORDER BY g.snoozed_until ASC, g.issue_id
 `
 
@@ -1192,6 +1213,7 @@ type ListSnoozedInboxRow struct {
 // the one the snooze endpoints take. `issue_number` builds the identifier the
 // row links to; `issue_title` and `issue_status` let the row render without
 // fetching each issue (MUL-10056).
+// MUL-8472: private projects the caller cannot see (evaluated once per snoozed issue).
 func (q *Queries) ListSnoozedInbox(ctx context.Context, arg ListSnoozedInboxParams) ([]ListSnoozedInboxRow, error) {
 	rows, err := q.db.Query(ctx, listSnoozedInbox, arg.WorkspaceID, arg.RecipientID, arg.HiddenProjectIds)
 	if err != nil {

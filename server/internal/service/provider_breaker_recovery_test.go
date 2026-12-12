@@ -91,7 +91,7 @@ func TestProviderBreakerBurstCountsAsOneSignal(t *testing.T) {
 	last := r.task(t, "failed", pse, time.Second)
 	r.fail(t, last)
 	if state, _, _, ok := r.row(t); ok {
-		t.Fatalf("3 failures inside one 5s burst opened the breaker (state %q); a burst is one signal", state)
+		t.Fatalf("3 failures inside one burst window opened the breaker (state %q); a burst is one signal", state)
 	}
 
 	// Distinct signals spread over the window still trip.
@@ -100,6 +100,21 @@ func TestProviderBreakerBurstCountsAsOneSignal(t *testing.T) {
 	r.fail(t, last)
 	if state, _, _, ok := r.row(t); !ok || state != "open" {
 		t.Fatalf("3 distinct signals did not open the breaker (state %q, exists %v)", state, ok)
+	}
+}
+
+// CHE-12420: a completed task after the failures ends the failure run, so the
+// breaker stays closed. Read from the database, not just the pure rule.
+func TestProviderBreakerRecentSuccessKeepsBreakerClosed(t *testing.T) {
+	r := newBreakerRig(t)
+	const pse = "agent_error.provider_server_error"
+	r.task(t, "failed", pse, 2*time.Minute)
+	r.task(t, "failed", pse, time.Minute)
+	last := r.task(t, "failed", pse, 10*time.Second)
+	r.task(t, "completed", "", 5*time.Second)
+	r.fail(t, last)
+	if state, _, _, ok := r.row(t); ok {
+		t.Fatalf("a success after the failures did not keep the breaker closed (state %q)", state)
 	}
 }
 

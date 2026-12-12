@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -75,10 +77,48 @@ func TestCanonicalRepositoryPolicy(t *testing.T) {
 type repositoryRunner struct{ *fakeEnv }
 
 func (r repositoryRunner) Run(ctx context.Context, tool string, args ...string) (Result, error) {
+	return r.RunEnv(ctx, nil, tool, args...)
+}
+
+func (r repositoryRunner) RunEnv(ctx context.Context, env []string, tool string, args ...string) (Result, error) {
 	if tool == "git" {
-		return (ExecRunner{Real: func(string) string { return os.Getenv("MULTICA_GUARD_REAL_GIT") }}).Run(ctx, tool, args...)
+		return (ExecRunner{Real: func(string) string { return os.Getenv("MULTICA_GUARD_REAL_GIT") }}).RunEnv(ctx, env, tool, args...)
 	}
 	return r.fakeEnv.Run(ctx, tool, args...)
+}
+
+// A global includeIf that matches only the guard's throwaway repository must
+// not change the verdict. The source repository does not match it, so the
+// denied URL stays denied. Before the fix, the throwaway repository read the
+// rewrite and the guard allowed a push the real push would send to the denied repo.
+func TestExplicitPushURLIgnoresScratchGlobalConfig(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("TMPDIR", base)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	rules := filepath.Join(base, "rules.gitconfig")
+	if err := os.WriteFile(rules, []byte("[url \"https://github.com/example-org/app-one.git\"]\n\tpushInsteadOf = https://github.com/example-org/app-two.git\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	global := filepath.Join(base, "global.gitconfig")
+	if err := os.WriteFile(global, []byte(fmt.Sprintf("[includeIf \"gitdir:%s/guard-push-url-*/\"]\n\tpath = %s\n", base, rules)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	dir := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "https://github.com/example-org/app-one.git"}} {
+		if b, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %s: %v", args, b, err)
+		}
+	}
+	f := newFake()
+	p := DefaultPolicy()
+	p.RepositoryAllowlist = map[string][]string{"example-org": {"app-one"}}
+	var out, errs bytes.Buffer
+	e := Engine{Policy: p, Runner: repositoryRunner{f}, Out: &out, Err: &errs}
+	code, err := e.Exec(context.Background(), "git", []string{"-C", dir, "push", "https://github.com/example-org/app-two.git", "HEAD"})
+	if err != nil || code != 2 || len(f.streamed) != 0 {
+		t.Fatalf("denied URL reached the push: code=%d err=%v streamed=%v stderr=%s", code, err, f.streamed, &errs)
+	}
 }
 
 func TestPushUsesEffectiveDestination(t *testing.T) {
@@ -98,6 +138,14 @@ func TestPushUsesEffectiveDestination(t *testing.T) {
 		{"explicit rewrite", [][2]string{{"url.https://github.com/tevo-studio/sa041-downloader-5.git.pushInsteadOf", "approved:"}}, []string{"push", "approved:"}, true},
 		{"command config", nil, []string{"-c", "remote.origin.pushurl=https://github.com/tevo-studio/sa041-downloader-5.git", "push", "origin"}, true},
 		{"repo option plus positional", nil, []string{"push", "--repo=origin", "https://github.com/tevo-studio/sa041-downloader-5.git"}, true},
+		// Explicit URLs (no remote name). Git 2.43 cannot read a remote defined
+		// only with -c, so these must still resolve through a real config.
+		{"explicit allowed URL", nil, []string{"push", "https://github.com/example-org/app-one.git", "HEAD"}, false},
+		{"explicit denied URL", nil, []string{"push", "https://github.com/example-org/app-two.git", "HEAD"}, true},
+		{"explicit URL with allowed pushInsteadOf", [][2]string{{"url.https://github.com/example-org/app-one.git.pushInsteadOf", "https://github.com/example-org/app-two.git"}}, []string{"push", "https://github.com/example-org/app-two.git", "HEAD"}, false},
+		{"explicit URL with denied pushInsteadOf", [][2]string{{"url.https://github.com/example-org/app-two.git.pushInsteadOf", "https://github.com/example-org/app-one.git"}}, []string{"push", "https://github.com/example-org/app-one.git", "HEAD"}, true},
+		{"explicit URL with denied insteadOf", [][2]string{{"url.https://github.com/example-org/app-two.git.insteadOf", "https://github.com/example-org/app-one.git"}}, []string{"push", "https://github.com/example-org/app-one.git", "HEAD"}, true},
+		{"explicit unresolvable destination", nil, []string{"push", "bogus:thing", "HEAD"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -115,6 +163,7 @@ func TestPushUsesEffectiveDestination(t *testing.T) {
 			f := newFake()
 			p := DefaultPolicy()
 			p.RepositoryAllowlist = map[string][]string{"tevo-studio": {"sa039-astrology"}}
+			p.RepositoryAllowlist["example-org"] = []string{"app-one"}
 			var out, errs bytes.Buffer
 			e := Engine{Policy: p, Runner: repositoryRunner{f}, Out: &out, Err: &errs}
 			code, err := e.Exec(context.Background(), "git", append([]string{"-C", dir}, tc.args...))

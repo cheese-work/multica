@@ -26,6 +26,12 @@ const (
 	// (pending | effective | disclaimed); clients refetch the affected cards.
 	EventDecisionAnswerUpdated = "decision_answer:updated"
 
+	// A process ask was routed to the leader agent (CHE-12195). The payload
+	// carries delegation_id and issue_id; clients refetch the delegated list
+	// and the open-decision counts. It is published once per new delegation,
+	// never on an idempotent replay.
+	EventDecisionDelegationCreated = "decision_delegation:created"
+
 	// Agent events
 	EventAgentStatus   = "agent:status"
 	EventAgentCreated  = "agent:created"

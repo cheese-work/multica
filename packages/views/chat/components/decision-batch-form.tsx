@@ -175,7 +175,7 @@ export function DecisionBatchForm({ batchId, items }: { batchId: string; items: 
       {choosable && (
         <div className="flex flex-wrap items-center gap-2">
           <Button type="submit" size="sm" disabled={left > 0 || busy} className="disabled:opacity-70 max-sm:h-11">
-            {busy && <Loader2 className="size-4 animate-spin" aria-hidden />}
+            {busy && <Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden />}
             {left === 0 && approved.length > 0 && <KeyRound className="size-4" aria-hidden />}
             {label}
           </Button>
