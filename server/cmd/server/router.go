@@ -2565,6 +2565,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			r.Get("/api/github/intake", h.ListGitHubIntake)
 			// Verified PR signers (CHE-10268): facts only, any member or agent token reads.
 			r.Get("/api/github/pull-requests/signers", h.GetPullRequestSigners)
+			// Capability reviewer routing for a PR (CHE-12340): the reviewer agents of another lab than the author.
+			r.Get("/api/github/pull-requests/reviewers", h.GetPullRequestReviewers)
 
 			// Local search index sync for Web/Desktop (MUL-7754). Human clients
 			// only: agents search through /api/issues/search.
