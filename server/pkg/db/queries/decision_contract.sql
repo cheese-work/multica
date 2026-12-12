@@ -84,3 +84,21 @@ JOIN chat_session session ON session.id = message.chat_session_id
 WHERE session.workspace_id = sqlc.arg('workspace_id') AND message.decision_answer_id = sqlc.arg('answer_id')
   AND message.message_kind = 'decision_reference'
 ORDER BY message.created_at, message.id LIMIT 1;
+
+-- name: HasDMDecisionBannerForOpenCard :one
+-- True when the DM already carries a "Decision needed on <identifier>" banner
+-- posted while another card of the issue was open, so a second card on the same
+-- issue adds no second banner line (CHE-12589).
+SELECT EXISTS (
+    SELECT 1 FROM chat_message m
+    WHERE m.chat_session_id = sqlc.arg('chat_session_id')
+      AND m.role = 'assistant'
+      AND m.message_kind = 'decision_reference'
+      AND m.content LIKE sqlc.arg('banner_prefix')::text || '%'
+      AND EXISTS (
+          SELECT 1 FROM decision_request r
+          WHERE r.authority = 'human' AND r.workspace_id = sqlc.arg('workspace_id') AND r.issue_id = sqlc.arg('issue_id')
+            AND r.status = 'open' AND r.id <> sqlc.arg('exclude_request_id')
+            AND r.created_at <= m.created_at
+      )
+)::boolean;

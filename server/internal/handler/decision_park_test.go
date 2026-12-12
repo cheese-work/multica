@@ -419,3 +419,25 @@ func TestDecisionCancellationDrainsLegacyReadinessParkRow(test *testing.T) {
 		test.Fatalf("status=%q readiness=%q parked_from=%q, want in_progress/ready and no record", status, readiness, from)
 	}
 }
+
+// CHE-12589: an issue that sits in need_decision with no park row (an agent or
+// guard moved it there) leaves the wait when its only card is answered and the
+// answer is delivered, instead of waiting for nobody.
+func TestDecisionAnswerLeavesNeedDecisionWithoutAParkRow(test *testing.T) {
+	resetDecisionLease(test)
+	ensureParkCatalog(test)
+	fixture := newCardFixture(test)
+	dbfx.Exec(test, `DELETE FROM issue_decision_park WHERE issue_id = $1`, fixture.issueID)
+	dbfx.Exec(test, `UPDATE issue SET status = 'need_decision' WHERE id = $1`, fixture.issueID)
+	if _, err := fixture.answerOnCard(decisionCardAnswerInput{Option: "Option A"}); err != nil {
+		test.Fatal(err)
+	}
+	dbfx.Exec(test, `UPDATE agent_task_queue SET status = 'completed' WHERE id IN ($1, $2)`, fixture.taskID, fixture.chatTaskID)
+	_, runner := newDecisionRunnerFixture(test)
+	decisionPass(test, runner)
+	var status string
+	dbfx.QueryRow(test, `SELECT status FROM issue WHERE id = $1`, fixture.issueID).Scan(&status)
+	if status != "in_progress" {
+		test.Fatalf("after the answer: status = %q, want in_progress", status)
+	}
+}

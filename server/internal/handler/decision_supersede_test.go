@@ -493,6 +493,36 @@ func TestRequestDecisionSurfacesCardLinkInActiveDM(t *testing.T) {
 		}
 	})
 
+	t.Run("second_card_on_the_same_issue_adds_no_second_banner", func(t *testing.T) {
+		f := newSingleCallFixture(t)
+		dbfx.Exec(t, `UPDATE member SET role = 'owner' WHERE workspace_id = $1 AND user_id = $2`, testWorkspaceID, f.humanID)
+		activeDM := dbfx.ChatSession(t, f.agentID, testutil.Cols{"creator_id": f.humanID, "title": "Active working DM"})
+		dbfx.InsertNoID(t, "dm_progress_lane", testutil.Cols{"lineage_id": activeDM, "workspace_id": testWorkspaceID, "owner_user_id": f.humanID}, "lineage_id = $1", activeDM)
+		dbfx.Insert(t, "dm_progress_follow", testutil.Cols{
+			"workspace_id": testWorkspaceID, "issue_id": f.issueID, "lineage_id": activeDM,
+			"owner_user_id": f.humanID, "reasons": "{manual}", "state": "active",
+			"last_rendered_status": "todo", "reporting_root_id": f.issueID,
+		})
+		t.Cleanup(func() {
+			dbfx.Exec(t, `DELETE FROM dm_progress_follow WHERE issue_id = $1`, f.issueID)
+			dbfx.Exec(t, `DELETE FROM dm_progress_lane WHERE lineage_id = $1`, activeDM)
+		})
+
+		first := f.body()
+		first["escalation_class"] = "product_direction"
+		first["scope_key"] = "first-scope"
+		testutil.Call(t, testHandler.RequestDecision, f.call(first)).Want(http.StatusCreated)
+		second := f.body()
+		second["escalation_class"] = "product_direction"
+		second["scope_key"] = "second-scope"
+		second["ask"] = structuredDecisionAsk(f.issueID, f.sourceID, "A different question?")
+		testutil.Call(t, testHandler.RequestDecision, f.call(second)).Want(http.StatusCreated)
+
+		if n := dbfx.Count(t, `SELECT count(*) FROM chat_message WHERE chat_session_id = $1 AND message_kind = 'decision_reference'`, activeDM); n != 1 {
+			t.Fatalf("DM banners after two open cards = %d, want 1", n)
+		}
+	})
+
 	t.Run("muted_dm_follow_receives_no_banner", func(t *testing.T) {
 		f := newSingleCallFixture(t)
 		dbfx.Exec(t, `UPDATE member SET role = 'owner' WHERE workspace_id = $1 AND user_id = $2`, testWorkspaceID, f.humanID)

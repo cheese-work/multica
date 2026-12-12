@@ -140,6 +140,46 @@ func (q *Queries) GetDecisionAnswerReference(ctx context.Context, arg GetDecisio
 	return i, err
 }
 
+const hasDMDecisionBannerForOpenCard = `-- name: HasDMDecisionBannerForOpenCard :one
+SELECT EXISTS (
+    SELECT 1 FROM chat_message m
+    WHERE m.chat_session_id = $1
+      AND m.role = 'assistant'
+      AND m.message_kind = 'decision_reference'
+      AND m.content LIKE $2::text || '%'
+      AND EXISTS (
+          SELECT 1 FROM decision_request r
+          WHERE r.authority = 'human' AND r.workspace_id = $3 AND r.issue_id = $4
+            AND r.status = 'open' AND r.id <> $5
+            AND r.created_at <= m.created_at
+      )
+)::boolean
+`
+
+type HasDMDecisionBannerForOpenCardParams struct {
+	ChatSessionID    pgtype.UUID `json:"chat_session_id"`
+	BannerPrefix     string      `json:"banner_prefix"`
+	WorkspaceID      pgtype.UUID `json:"workspace_id"`
+	IssueID          pgtype.UUID `json:"issue_id"`
+	ExcludeRequestID pgtype.UUID `json:"exclude_request_id"`
+}
+
+// True when the DM already carries a "Decision needed on <identifier>" banner
+// posted while another card of the issue was open, so a second card on the same
+// issue adds no second banner line (CHE-12589).
+func (q *Queries) HasDMDecisionBannerForOpenCard(ctx context.Context, arg HasDMDecisionBannerForOpenCardParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasDMDecisionBannerForOpenCard,
+		arg.ChatSessionID,
+		arg.BannerPrefix,
+		arg.WorkspaceID,
+		arg.IssueID,
+		arg.ExcludeRequestID,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const listActiveDMFollowSessionsForIssue = `-- name: ListActiveDMFollowSessionsForIssue :many
 WITH RECURSIVE seed_sessions AS (
     SELECT f.lineage_id AS session_id
