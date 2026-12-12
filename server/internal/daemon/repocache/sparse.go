@@ -74,12 +74,3 @@ func applySparseCheckoutContext(ctx context.Context, checkoutPath string, sparse
 	}
 	return nil
 }
-
-// disableSparseCheckoutContext restores a full working tree on a checkout that
-// previously had sparse checkout enabled.
-func disableSparseCheckoutContext(ctx context.Context, checkoutPath string) error {
-	if out, err := runGitCombinedOutputContext(ctx, "-C", checkoutPath, "sparse-checkout", "disable"); err != nil {
-		return fmt.Errorf("git sparse-checkout disable: %s: %w", strings.TrimSpace(string(out)), err)
-	}
-	return nil
-}

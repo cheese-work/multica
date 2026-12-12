@@ -809,7 +809,7 @@ func discoverCodeArtsModelsWithin(ctx context.Context, runtimeCmd Command, attem
 
 // The OSC body excludes ESC so a sequence ended by ST (ESC \) stops at its own
 // terminator instead of running on to the last one in the string.
-var ansiControlSequenceRe = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))`)
+var ansiControlSequenceRe = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))`) //nolint:gocritic // [ -/] is the ECMA-48 intermediate byte range 0x20-0x2F
 
 func sanitizeCLIOutput(raw string) string {
 	raw = ansiControlSequenceRe.ReplaceAllString(raw, "")

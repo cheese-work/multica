@@ -2452,7 +2452,7 @@ func (s *IssueWakeupService) Disable(ctx context.Context, issueID, id, member pg
 			return out, err
 		}
 	}
-	if err = tx.Commit(ctx); err != nil {
+	if err := tx.Commit(ctx); err != nil {
 		return out, err
 	}
 	s.publishWakeupActivities(disabledAct)

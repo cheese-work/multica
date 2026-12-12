@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -177,10 +178,10 @@ func TestTaskMux_DoesNotServeMaintenanceRoutes(t *testing.T) {
 
 func TestAuthorizeMaintenanceRoute(t *testing.T) {
 	d, _ := newMaintenanceTestDaemon()
-	if err := d.authorizeMaintenanceRoute(""); err != errMaintenanceTokenRequired {
+	if err := d.authorizeMaintenanceRoute(""); !errors.Is(err, errMaintenanceTokenRequired) {
 		t.Fatalf("empty token: %v", err)
 	}
-	if err := d.authorizeMaintenanceRoute("x"); err != errMaintenanceNotHeld {
+	if err := d.authorizeMaintenanceRoute("x"); !errors.Is(err, errMaintenanceNotHeld) {
 		t.Fatalf("no window: %v", err)
 	}
 	tok, _, err := d.acquireMaintenance(context.Background(), time.Minute)
@@ -190,11 +191,11 @@ func TestAuthorizeMaintenanceRoute(t *testing.T) {
 	if err := d.authorizeMaintenanceRoute(tok); err != nil {
 		t.Fatalf("held window token: %v", err)
 	}
-	if err := d.authorizeMaintenanceRoute("y"); err != errMaintenanceTokenMismatch {
+	if err := d.authorizeMaintenanceRoute("y"); !errors.Is(err, errMaintenanceTokenMismatch) {
 		t.Fatalf("wrong token: %v", err)
 	}
 	_ = d.releaseMaintenance(tok)
-	if err := d.authorizeMaintenanceRoute(tok); err != errMaintenanceNotHeld {
+	if err := d.authorizeMaintenanceRoute(tok); !errors.Is(err, errMaintenanceNotHeld) {
 		t.Fatalf("released window: %v", err)
 	}
 }

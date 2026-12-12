@@ -2577,10 +2577,6 @@ func isTaskBranch(branch, branchName string) bool {
 	return true
 }
 
-func updateExistingWorktreeContext(ctx context.Context, barePath, worktreePath, branchName, baseRef string, sparsePaths []string) (string, error) {
-	return updateExistingWorktreeWithRunnerContext(ctx, barePath, worktreePath, branchName, baseRef, sparsePaths, runGitCombinedOutputContext)
-}
-
 func updateExistingWorktreeWithRunnerContext(ctx context.Context, barePath, worktreePath, branchName, baseRef string, sparsePaths []string, execGit func(context.Context, ...string) ([]byte, error)) (string, error) {
 	// Discard any leftover uncommitted changes from the previous task.
 	if out, err := execGit(ctx, "-C", worktreePath, "reset", "--hard"); err != nil {

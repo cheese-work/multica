@@ -301,7 +301,7 @@ func codexCLIThinkingLevels(version string) []string {
 		return nil
 	}
 	m := codexPrereleaseRe.FindStringSubmatch(version)
-	if m == nil || comparePrerelease(m[1], minCodexDynamicEffortPrerelease) >= 0 {
+	if len(m) < 2 || comparePrerelease(m[1], minCodexDynamicEffortPrerelease) >= 0 {
 		return nil
 	}
 	return fixed

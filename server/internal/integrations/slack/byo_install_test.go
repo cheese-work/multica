@@ -3,6 +3,7 @@ package slack
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -398,7 +399,7 @@ func TestRegisterBYO_ReChecksPermissionInsideTransaction(t *testing.T) {
 			svc.apiURL = srv.URL + "/"
 
 			_, err = svc.RegisterBYO(context.Background(), byoParams(wsID, agentID))
-			if err != tc.wantError {
+			if !errors.Is(err, tc.wantError) {
 				t.Fatalf("RegisterBYO err = %v, want %v", err, tc.wantError)
 			}
 			if q.upsertCalled {

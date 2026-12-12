@@ -26,12 +26,12 @@ func createMonorepoFixture(t *testing.T) string {
 	mustGit("config", "user.email", "test@example.com")
 
 	files := map[string]string{
-		"README.md":                  "# Monorepo\n",
-		"services/api/main.go":       "package main\n",
-		"services/billing/bill.go":   "package billing\n",
-		"packages/shared/util.go":    "package shared\n",
-		"apps/web/index.ts":          "export const web = true;\n",
-		"apps/mobile/app.swift":      "let app = 1\n",
+		"README.md":                "# Monorepo\n",
+		"services/api/main.go":     "package main\n",
+		"services/billing/bill.go": "package billing\n",
+		"packages/shared/util.go":  "package shared\n",
+		"apps/web/index.ts":        "export const web = true;\n",
+		"apps/mobile/app.swift":    "let app = 1\n",
 	}
 	for rel, body := range files {
 		full := filepath.Join(src, filepath.FromSlash(rel))

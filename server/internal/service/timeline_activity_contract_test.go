@@ -127,7 +127,7 @@ func timelineActionWriters(t *testing.T) map[string]bool {
 					add(n.Value)
 				}
 			case *ast.ValueSpec:
-				// const SquadHandoffAction = "squad_handoff"
+				// A const whose name ends in Action, such as SquadHandoffAction.
 				for i, name := range n.Names {
 					if strings.HasSuffix(name.Name, "Action") && i < len(n.Values) {
 						add(n.Values[i])

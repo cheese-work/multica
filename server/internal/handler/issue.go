@@ -6156,13 +6156,13 @@ func (h *Handler) updateIssueAtomically(ctx context.Context, workspaceID pgtype.
 			existing[bid] = true
 		}
 		rows.Close()
-		if err = rows.Err(); err != nil {
+		if err := rows.Err(); err != nil {
 			return db.Issue{}, current, false, err
 		}
 		blockers.appliedAdded = nil
 		blockers.appliedRemoved = nil
 		for _, blocker := range blockers.remove {
-			if err = qtx.RemoveIssueBlocker(ctx, db.RemoveIssueBlockerParams{WorkspaceID: workspaceID, IssueID: issue.ID, BlockerIssueID: blocker}); err != nil {
+			if err := qtx.RemoveIssueBlocker(ctx, db.RemoveIssueBlockerParams{WorkspaceID: workspaceID, IssueID: issue.ID, BlockerIssueID: blocker}); err != nil {
 				return db.Issue{}, current, false, err
 			}
 			if existing[blocker] {
@@ -6175,7 +6175,7 @@ func (h *Handler) updateIssueAtomically(ctx context.Context, workspaceID pgtype.
 			blockerActor = wakeupActor{kind: issue.CreatorType, id: uuidToString(issue.CreatorID)}
 		}
 		for _, blocker := range blockers.add {
-			if err = service.AddIssueBlocker(ctx, qtx, workspaceID, issue.ID, blocker, blockerActor.kind, parseUUID(blockerActor.id)); err != nil {
+			if err := service.AddIssueBlocker(ctx, qtx, workspaceID, issue.ID, blocker, blockerActor.kind, parseUUID(blockerActor.id)); err != nil {
 				return db.Issue{}, current, false, err
 			}
 			if !existing[blocker] {

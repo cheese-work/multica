@@ -255,7 +255,7 @@ func (r *OutboundReplier) sendBindingPrompt(ctx context.Context, inst engine.Res
 	}
 	// Never fall back to posting the link publicly; point the sender at a DM.
 	if err := r.postResult(ctx, inst, msg, res, bindingPromptUnavailableText); err != nil {
-		return fmt.Errorf("private binding prompt failed (%v) and DM notice failed: %w", ephemeralErr, err)
+		return fmt.Errorf("private binding prompt failed (%w) and DM notice failed: %w", ephemeralErr, err)
 	}
 	return fmt.Errorf("private binding prompt failed, posted DM notice instead: %w", ephemeralErr)
 }

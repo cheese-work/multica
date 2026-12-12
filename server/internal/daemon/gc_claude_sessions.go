@@ -85,7 +85,7 @@ type claudeOrphanPrunePosition struct {
 func claudePrunePosition(configDir, workspacesRoot string) *claudeOrphanPrunePosition {
 	key := [2]string{filepath.Clean(configDir), filepath.Clean(workspacesRoot)}
 	position, _ := claudeOrphanPrunePositions.LoadOrStore(key, &claudeOrphanPrunePosition{})
-	return position.(*claudeOrphanPrunePosition)
+	return position.(*claudeOrphanPrunePosition) //nolint:errcheck // the map only ever stores *claudeOrphanPrunePosition
 }
 
 // resolveDefaultClaudeConfigDir locates the user's Claude config directory,

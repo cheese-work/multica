@@ -830,7 +830,7 @@ func (d *Daemon) gcHandler() http.HandlerFunc {
 		report := d.RunManualGC(r.Context(), opts)
 		report.ViaDaemon = true
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(report)
+		_ = json.NewEncoder(w).Encode(report)
 	}
 }
 
@@ -1179,7 +1179,7 @@ func (d *Daemon) repoCheckoutHandler() http.HandlerFunc {
 				if authorName == "" {
 					authorName = "Multica Agent"
 				} else {
-					authorName = authorName + " (Multica)"
+					authorName += " (Multica)"
 				}
 				botLogin := strings.TrimSpace(tokenResp.BotLogin)
 				if botLogin == "" {

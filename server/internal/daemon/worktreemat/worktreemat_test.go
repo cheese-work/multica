@@ -41,11 +41,11 @@ func initTestGitRepo(t *testing.T, dir string) {
 
 func TestNormalizeRelativePath(t *testing.T) {
 	valid := map[string]string{
-		"node_modules":        "node_modules",
-		"node_modules/":       "node_modules",
-		".cache/turbo":        ".cache/turbo",
-		"apps\\web\\.next":    "apps/web/.next",
-		"  .env.local  ":      ".env.local",
+		"node_modules":     "node_modules",
+		"node_modules/":    "node_modules",
+		".cache/turbo":     ".cache/turbo",
+		"apps\\web\\.next": "apps/web/.next",
+		"  .env.local  ":   ".env.local",
 	}
 	for in, want := range valid {
 		got, ok := NormalizeRelativePath(in)

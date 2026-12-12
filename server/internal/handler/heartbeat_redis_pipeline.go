@@ -99,11 +99,12 @@ func (h *Handler) runHeartbeatRedisRound(ctx context.Context, livenessID, pendin
 		return nil
 	}
 	pipe := rdb.Pipeline()
-	touch := h.LivenessStore.(heartbeatPipelinedTouch).queueTouch(ctx, pipe, livenessID, runtimeLivenessTTL)
-	update := h.UpdateStore.(heartbeatPipelinedProbe).queueHasPending(ctx, pipe, pendingID)
-	modelList := h.ModelListStore.(heartbeatPipelinedProbe).queueHasPending(ctx, pipe, pendingID)
-	localSkillList := h.LocalSkillListStore.(heartbeatPipelinedProbe).queueHasPending(ctx, pipe, pendingID)
-	localSkillImport := h.LocalSkillImportStore.(heartbeatPipelinedProbe).queueHasPending(ctx, pipe, pendingID)
+	touch := h.LivenessStore.(heartbeatPipelinedTouch).queueTouch( //nolint:errcheck // heartbeatRedisPipeline returned non-nil, so every store implements the pipelined interface
+		ctx, pipe, livenessID, runtimeLivenessTTL)
+	update := h.UpdateStore.(heartbeatPipelinedProbe).queueHasPending(ctx, pipe, pendingID)                     //nolint:errcheck // checked by heartbeatRedisPipeline
+	modelList := h.ModelListStore.(heartbeatPipelinedProbe).queueHasPending(ctx, pipe, pendingID)               //nolint:errcheck // checked by heartbeatRedisPipeline
+	localSkillList := h.LocalSkillListStore.(heartbeatPipelinedProbe).queueHasPending(ctx, pipe, pendingID)     //nolint:errcheck // checked by heartbeatRedisPipeline
+	localSkillImport := h.LocalSkillImportStore.(heartbeatPipelinedProbe).queueHasPending(ctx, pipe, pendingID) //nolint:errcheck // checked by heartbeatRedisPipeline
 	// Exec reports only the first failure; every command carries its own
 	// error, which is what each consumer acts on below.
 	_, _ = pipe.Exec(ctx)
