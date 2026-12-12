@@ -108,7 +108,7 @@ Une PR fusionnée ne signifie pas forcément que la tâche est terminée : c'est
 
 Une tâche passe au statut choisi lorsque toutes les conditions suivantes sont réunies :
 
-1. toutes les PR associées sont `Merged` : une PR `Open` ou `Draft` fait attendre la tâche, tout comme une PR fermée sans fusion tant que vous ne l'avez pas retirée de la tâche ;
+1. au moins une PR associée est `Merged` et aucune n'est `Open` ou `Draft` : une PR `Open` ou `Draft` fait attendre la tâche. Une PR fermée sans fusion ne bloque pas dès qu'une autre PR associée a été fusionnée, mais la tâche ne bouge jamais sur la seule base de PR fermées sans fusion ;
 2. la tâche n'est pas `done` ou `cancelled`, n'a pas déjà le statut cible et n'a pas été exclue pour elle seule (**Pull requests → ⋯ → Garder le statut à la fusion des PR**).
 
 <PrLinkDemo />

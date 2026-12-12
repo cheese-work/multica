@@ -16,7 +16,8 @@ import (
 // workflow edge reads them (ListEdgePullRequests), and the edge's rule decides:
 // at least one merged PR and none open or draft. A closed-unmerged PR does not
 // block, and the children's own status is not checked. Without the flag the
-// issue's own closing links decide and every child must be done or cancelled.
+// issue's own closing links decide with the same PR rule and every child must
+// be done or cancelled.
 
 // prMergeDeliveryPRs is the PR set the merge rule reads for issueID.
 func prMergeDeliveryPRs(ctx context.Context, q *db.Queries, issueID pgtype.UUID, includeChildren bool) ([]db.ListIssueLinkedPullRequestStatesRow, error) {
@@ -68,12 +69,12 @@ func classifyDeliveryPRs(prs []db.ListIssueLinkedPullRequestStatesRow, includeCh
 	switch {
 	case len(open) > 0:
 		return prAutoCompleteWaiting, open
-	case includeChildren && len(merged) == 0, !includeChildren && len(closed) > 0:
+	case len(merged) == 0:
 		return prAutoCompleteNotMerged, closed
-	case includeChildren:
-		return prAutoCompleteAllMerged, merged
 	default:
-		return prAutoCompleteAllMerged, prs
+		// A closed-unmerged PR beside a merged one is a superseded attempt: it
+		// does not block, and only the merged PRs are cited as the cause.
+		return prAutoCompleteAllMerged, merged
 	}
 }
 
