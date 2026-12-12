@@ -3205,7 +3205,26 @@
         "hint": "Handles routing-only workflow steps: todo, blocked, merged and need decision.",
         "no_agent": "No agent: each step keeps its own agent."
       }
-    }
+    },
+    "routing_steps": {
+      "todo": {
+        "label": "Todo",
+        "hint": "Wake the routing agent when an issue enters Todo."
+      },
+      "blocked": {
+        "label": "Blocked",
+        "hint": "Wake the routing agent when an issue is blocked. Turn off to stop no-op runs on every block."
+      },
+      "merged": {
+        "label": "Merged",
+        "hint": "Wake the routing agent when a linked pull request merges."
+      },
+      "need_decision": {
+        "label": "Need decision",
+        "hint": "Wake the routing agent when an issue needs a decision. An issue with an open decision card never wakes it."
+      }
+    },
+    "toast_conflict": "The background agents changed while you edited. Your change was not saved; try again."
   },
   "personal_background_agents": {
     "title": "Background agents",

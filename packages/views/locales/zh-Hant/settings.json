@@ -3178,7 +3178,26 @@
         "hint": "處理僅路由的工作流程步驟：`todo`、`blocked`、`merged` 和 `need decision`。",
         "no_agent": "無智慧體：每個步驟保持自己的智慧體。"
       }
-    }
+    },
+    "routing_steps": {
+      "todo": {
+        "label": "待辦",
+        "hint": "事項進入待辦時喚醒路由代理。"
+      },
+      "blocked": {
+        "label": "已阻塞",
+        "hint": "事項被阻塞時喚醒路由代理。關閉後可避免每次阻塞都觸發無效執行。"
+      },
+      "merged": {
+        "label": "已合併",
+        "hint": "關聯的拉取請求合併時喚醒路由代理。"
+      },
+      "need_decision": {
+        "label": "待決策",
+        "hint": "事項需要決策時喚醒路由代理。已有未處理決策卡的事項不會喚醒它。"
+      }
+    },
+    "toast_conflict": "編輯期間背景代理已被變更。你的變更未儲存，請重試。"
   },
   "personal_background_agents": {
     "title": "背景智慧體",
