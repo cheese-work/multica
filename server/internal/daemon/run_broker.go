@@ -184,6 +184,24 @@ func (d *Daemon) resolveBrokerConfig(ctx context.Context, workspaceID string) *B
 	return &cfg
 }
 
+// launchRunBroker starts the run's broker and, for an elevated run, the read
+// proxy beside it (CHE-2512 B4c). Both are built from resolveBrokerConfig, so
+// the broker pin, the launch authority and the proxy all see the same
+// owner/repo to repository ID map: the local overrides over the server's map.
+// The caller closes both; each is nil when the run has none.
+func (d *Daemon) launchRunBroker(ctx context.Context, policy resolvedRunSandboxPolicy, task Task, workDir string, agentEnv map[string]string, restricted restrictedLaunch, log *slog.Logger) (*runBroker, *runReadProxy, error) {
+	rb, err := applyRunBroker(policy.Mode, policy.Isolated, d.resolveBrokerConfig(ctx, task.WorkspaceID), d.brokerTokenSourceForPolicy(task, policy), task, workDir, agentEnv, log)
+	if err != nil {
+		return nil, nil, fmt.Errorf("prepare run broker: %w", err)
+	}
+	proxy, err := startRunReadProxy(d.client, task, rb, agentEnv, restricted, log)
+	if err != nil {
+		rb.Close()
+		return nil, nil, fmt.Errorf("prepare read proxy: %w", err)
+	}
+	return rb, proxy, nil
+}
+
 func (d *Daemon) usesServerTokenSource() bool {
 	return d != nil && d.cfg.Broker != nil && d.cfg.Broker.TokenSource == "server"
 }
