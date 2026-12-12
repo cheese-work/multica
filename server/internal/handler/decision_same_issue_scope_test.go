@@ -88,3 +88,47 @@ func TestDecisionRequestSameAgentScopeKeyReplays(t *testing.T) {
 		t.Fatalf("counts after replay = (%d, %d, %d), want unchanged (%d, %d, %d): a replay posts no second card or banner", c, m, p, comments, messages, pings)
 	}
 }
+
+// CHE-12570: an ask-recovery ask (--recovers) for a scope the person already
+// answered replays the answered card: no new card, no new banner, and the
+// guard event is cleared. A plain ask for the same scope is a new question and
+// still opens a card.
+func TestDecisionRequestRecoveryOfAnsweredScopeReplays(t *testing.T) {
+	f := newSingleCallFixture(t)
+	dbfx.Exec(t, `UPDATE member SET role = 'owner' WHERE workspace_id = $1 AND user_id = $2`, testWorkspaceID, f.humanID)
+	first := f.body()
+	first["escalation_class"] = "product_direction"
+	first["scope_key"] = "resume-project-artemis"
+	var created map[string]any
+	testutil.Call(t, testHandler.RequestDecision, f.call(first)).Want(http.StatusCreated).JSON(&created)
+	dbfx.Exec(t, `UPDATE decision_request SET status = 'answered' WHERE id = $1`, created["id"])
+	comments, messages, pings := f.counts(t)
+
+	event := recoveringEvent(t, f.issueID, f.humanID)
+	recovery := f.body()
+	recovery["escalation_class"] = "product_direction"
+	recovery["scope_key"] = "resume-project-artemis"
+	recovery["ask"] = structuredDecisionAsk(f.issueID, f.sourceID, "Resume artemis? (recovery re-ask)")
+	recovery["recovers"] = event
+	var replay map[string]any
+	testutil.Call(t, testHandler.RequestDecision, f.call(recovery)).Want(http.StatusOK).JSON(&replay)
+
+	if replay["id"] != created["id"] {
+		t.Fatalf("replay id = %v, want the answered card %v", replay["id"], created["id"])
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM decision_request WHERE issue_id = $1`, f.issueID); n != 1 {
+		t.Fatalf("cards = %d, want 1", n)
+	}
+	if c, m, p := f.counts(t); c != comments || m != messages || p != pings {
+		t.Fatalf("counts after recovery replay = (%d, %d, %d), want unchanged (%d, %d, %d)", c, m, p, comments, messages, pings)
+	}
+	if !eventCleared(t, event) {
+		t.Fatal("--recovers event not cleared against the answered card")
+	}
+
+	fresh := f.body()
+	fresh["escalation_class"] = "product_direction"
+	fresh["scope_key"] = "resume-project-artemis"
+	fresh["ask"] = structuredDecisionAsk(f.issueID, f.sourceID, "Resume artemis again? (a new question)")
+	testutil.Call(t, testHandler.RequestDecision, f.call(fresh)).Want(http.StatusCreated)
+}
