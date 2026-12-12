@@ -5795,7 +5795,7 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 	if req.PRAutoCompleteDisabled {
 		h.recordPRAutoCompleteActivity(r.Context(), issue, creatorType, actualCreatorID, true)
 	}
-	writeJSON(w, http.StatusCreated, CreateIssueResponse{IssueResponse: resp, PRAutoCompleteDisabled: req.PRAutoCompleteDisabled, Warnings: pausedProjectTodoWarning(resp)})
+	writeJSON(w, http.StatusCreated, CreateIssueResponse{IssueResponse: resp, PRAutoCompleteDisabled: req.PRAutoCompleteDisabled, Warnings: h.pausedProjectTodoWarning(r.Context(), issue)})
 }
 
 // UpdateIssueRequest leaves out blocked_by and remove_blocked_by: they are
@@ -7062,7 +7062,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	out := IssueUpdateResponse{IssueResponse: resp}
 	if statusChanged || projectChanged {
-		out.Warnings = pausedProjectTodoWarning(resp)
+		out.Warnings = h.pausedProjectTodoWarning(r.Context(), issue)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

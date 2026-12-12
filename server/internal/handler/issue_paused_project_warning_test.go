@@ -1,23 +1,22 @@
 package handler
 
 import (
+	"context"
 	"net/http"
-	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/multica-ai/multica/server/internal/testutil"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
-func TestPausedProjectTodoWarning(t *testing.T) {
-	if got := pausedProjectTodoWarning(IssueResponse{Status: "todo", ProjectPaused: true}); len(got) != 1 || !strings.Contains(got[0], "paused project") {
-		t.Fatalf("todo in a paused project: got %v, want one paused-project warning", got)
-	}
-	for _, resp := range []IssueResponse{
-		{Status: "todo"},
-		{Status: "in_progress", ProjectPaused: true},
-	} {
-		if got := pausedProjectTodoWarning(resp); got != nil {
-			t.Errorf("%+v: got %v, want no warning", resp, got)
+func TestPausedProjectTodoWarning_NoProjectOrNotTodo(t *testing.T) {
+	// No project, or a status other than todo, returns before any database read.
+	h := &Handler{}
+	for _, issue := range []db.Issue{{Status: "todo"}, {Status: "in_progress", ProjectID: pgtype.UUID{Valid: true}}} {
+		if got := h.pausedProjectTodoWarning(context.Background(), issue); got != nil {
+			t.Errorf("%+v: got %v, want no warning", issue, got)
 		}
 	}
 }
