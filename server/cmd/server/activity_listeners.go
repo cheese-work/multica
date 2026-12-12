@@ -248,7 +248,11 @@ func registerActivityListeners(bus *events.Bus, queries *db.Queries) {
 			}
 		}
 
-		if projectChanged, _ := payload["project_changed"].(bool); projectChanged {
+		// A decision-approved project move (C24) writes its project_changed row
+		// inside the approval transaction and flags the event so the listener
+		// does not record the move a second time.
+		projectChangeRecorded, _ := payload["project_change_recorded"].(bool)
+		if projectChanged, _ := payload["project_changed"].(bool); projectChanged && !projectChangeRecorded {
 			prevProjectID := derefPayloadString(payload["prev_project_id"])
 			newProjectID := ""
 			if issue.ProjectID != nil {
