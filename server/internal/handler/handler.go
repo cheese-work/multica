@@ -35,6 +35,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/doopread"
 	"github.com/multica-ai/multica/server/internal/entitlement"
 	"github.com/multica-ai/multica/server/internal/events"
+	"github.com/multica-ai/multica/server/internal/ghbudget"
 	"github.com/multica-ai/multica/server/internal/inbox"
 	"github.com/multica-ai/multica/server/internal/inboxread"
 	"github.com/multica-ai/multica/server/internal/integrations/channel/engine"
@@ -281,7 +282,10 @@ type Handler struct {
 	workflowWriter workflowWriter
 	// ciWatch records completed runs for the CI failure watcher; nil = off.
 	ciWatch ciWatcher
-	Queries *db.Queries
+	// ghBudget is the shared GitHub API budget ledger, served to runs over the
+	// daemon API (CHE-12696); nil when GitHub App access is not configured.
+	ghBudget *ghbudget.Ledger
+	Queries  *db.Queries
 	// ActionRequestsEnabled lets `kind=action` decision requests be created. It
 	// stays off until the whole CHE-2394 stack is deployed (P7 removes it).
 	ActionRequestsEnabled bool

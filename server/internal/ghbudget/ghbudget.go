@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -86,6 +87,10 @@ func (e *DeferredError) Error() string {
 
 // ErrReservationExpired means the reservation lapsed before execution; reserve again.
 var ErrReservationExpired = errors.New("github budget reservation expired")
+
+// ErrReservationNotFound means no live reservation has that id: it never
+// existed, or it was already completed, settled or released.
+var ErrReservationNotFound = errors.New("github budget reservation not found")
 
 var errNeedsRefresh = errors.New("ledger needs refresh")
 
@@ -180,6 +185,43 @@ func (l *Ledger) tryReserve(ctx context.Context, inst int64, cost int) (*Reserva
 		return nil, err
 	}
 	return res, nil
+}
+
+// ID is the reservation id a caller in another process hands to Resume.
+func (r *Reservation) ID() string { return r.id }
+
+// Installation is the App installation the reservation draws on.
+func (r *Reservation) Installation() int64 { return r.inst }
+
+// Cost is the number of requests the reservation holds.
+func (r *Reservation) Cost() int { return r.cost }
+
+// Resume rebuilds a live reservation from its id, for a caller in another
+// process (the broker reaches the ledger over HTTP and only holds the id). It
+// returns ErrReservationNotFound for a malformed or unknown id, and for a
+// reservation already completed, settled or released: a settled reservation
+// lives on as an uncertain cost under a different id, so a repeated Complete
+// cannot count the call twice. An expired but uncleaned row still resumes;
+// Recheck reports it as ErrReservationExpired.
+func (l *Ledger) Resume(ctx context.Context, id string) (*Reservation, error) {
+	parsed, err := uuid.Parse(id)
+	if err != nil {
+		return nil, ErrReservationNotFound
+	}
+	var (
+		inst int64
+		cost int
+	)
+	err = l.pool.QueryRow(ctx,
+		`SELECT installation_id, cost FROM gh_budget_reservation
+		  WHERE id=$1::uuid AND substr(id::text,15,1) <> '0'`, parsed.String()).Scan(&inst, &cost)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrReservationNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &Reservation{l: l, inst: inst, id: parsed.String(), cost: cost}, nil
 }
 
 // Recheck is the check at execution time: still reserved, not in backoff, and

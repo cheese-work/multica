@@ -618,3 +618,75 @@ func TestCompleteWithHeadersMergesInsteadOfDebiting(t *testing.T) {
 		t.Fatal("reservation not deleted on complete")
 	}
 }
+
+func TestResumeRejectsMalformedIDWithoutTouchingTheDatabase(t *testing.T) {
+	l := New(nil, &fakeFetcher{})
+	for _, id := range []string{"", "not-a-uuid", "1; DROP TABLE gh_budget_reservation"} {
+		if _, err := l.Resume(context.Background(), id); !errors.Is(err, ErrReservationNotFound) {
+			t.Fatalf("Resume(%q) = %v, want ErrReservationNotFound", id, err)
+		}
+	}
+}
+
+func TestResumeRebuildsALiveReservationFromItsID(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.seed(t, 3000, t0.Add(30*time.Minute), t0)
+	orig, err := e.led.Reserve(ctx, e.inst, 25)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A second ledger stands for another process that only has the id.
+	other := New(e.pool, e.fetch, WithClock(e.clock.Now))
+	got, err := other.Resume(ctx, orig.ID())
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if got.ID() != orig.ID() || got.Installation() != e.inst || got.Cost() != 25 {
+		t.Fatalf("resumed = id %s inst %d cost %d, want id %s inst %d cost 25", got.ID(), got.Installation(), got.Cost(), orig.ID(), e.inst)
+	}
+	if err := got.Recheck(ctx); err != nil {
+		t.Fatalf("Recheck on the resumed reservation: %v", err)
+	}
+	if err := got.Complete(ctx, http.Header{"X-Ratelimit-Remaining": {"2900"}, "X-Ratelimit-Reset": {strconv.FormatInt(t0.Add(30*time.Minute).Unix(), 10)}}); err != nil {
+		t.Fatal(err)
+	}
+	if e.activeReservations(t) != 0 {
+		t.Fatal("complete with headers must delete the reservation")
+	}
+}
+
+func TestResumeUnknownOrSettledReservationIsNotFound(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.seed(t, 3000, t0.Add(30*time.Minute), t0)
+	if _, err := e.led.Resume(ctx, "00000000-0000-4000-8000-000000000001"); !errors.Is(err, ErrReservationNotFound) {
+		t.Fatalf("unknown id: err = %v, want ErrReservationNotFound", err)
+	}
+	// A header-less Complete turns the row into an uncertain cost under a new
+	// id; the original id must not resume (a second Complete would double count).
+	r, err := e.led.Reserve(ctx, e.inst, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Complete(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.led.Resume(ctx, r.ID()); !errors.Is(err, ErrReservationNotFound) {
+		t.Fatalf("settled id: err = %v, want ErrReservationNotFound", err)
+	}
+	if e.activeReservations(t) != 1 {
+		t.Fatal("the uncertain cost must stay on the ledger")
+	}
+	// Release then Resume: gone.
+	r2, err := e.led.Reserve(ctx, e.inst, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r2.Release(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.led.Resume(ctx, r2.ID()); !errors.Is(err, ErrReservationNotFound) {
+		t.Fatalf("released id: err = %v, want ErrReservationNotFound", err)
+	}
+}
