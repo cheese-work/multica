@@ -184,10 +184,12 @@ func TestSquadLeaderFailureMarkerBulkRetries(t *testing.T) {
 			switch condition {
 			case "timeout":
 				rows.Exec(t, `UPDATE agent_task_queue SET started_at = now() - interval '1 hour' WHERE id = $1`, fixture.sourceTask)
-				rows.Exec(t, `UPDATE agent_runtime SET last_seen_at = now() - interval '1 hour' WHERE id = $1`, fixture.runtimeID)
+				// An online runtime protects its running task (MUL-10946); the
+				// timeout fires once the runtime is offline past the grace.
+				rows.Exec(t, `UPDATE agent_runtime SET status = 'offline', last_seen_at = now() - interval '1 hour' WHERE id = $1`, fixture.runtimeID)
 				failed, err = svc.FailStaleTasks(ctx, db.FailStaleTasksParams{
 					DispatchTimeoutSecs: 60, RunningTimeoutSecs: 60,
-					RuntimeStaleSecs: 60, RuntimeReconnectGraceSecs: 60,
+					RuntimeReconnectGraceSecs: 60,
 				})
 			case "runtime_offline":
 				rows.Exec(t, `UPDATE agent_runtime SET status = 'offline', last_seen_at = now() - interval '1 hour' WHERE id = $1`, fixture.runtimeID)

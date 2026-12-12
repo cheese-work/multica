@@ -13,8 +13,6 @@ import (
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
-	"github.com/multica-ai/multica/server/pkg/dbid"
-	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 // maxPreviewTriggerIssues caps a single preview request so a pathological
@@ -660,30 +658,4 @@ func (h *Handler) PreviewIssueTrigger(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) recordStopNotConfirmed(ctx context.Context, issue db.Issue, actorType, actorID string, e *service.StopNotConfirmedError) {
 	h.recordIssueActivity(ctx, issue.WorkspaceID, issue.ID, actorType, actorID, "stop_not_confirmed",
 		map[string]string{"message": e.Error(), "task_id": uuidToString(e.TaskID)})
-}
-
-// recordIssueActivity writes one timeline entry on the issue and publishes it.
-func (h *Handler) recordIssueActivity(ctx context.Context, workspaceID, issueID pgtype.UUID, actorType, actorID, action string, detail map[string]string) {
-	details, _ := json.Marshal(detail)
-	activity, err := h.Queries.CreateActivity(ctx, db.CreateActivityParams{
-		ID:          dbid.NewV7(),
-		WorkspaceID: workspaceID,
-		IssueID:     issueID,
-		ActorType:   strToText(actorType),
-		ActorID:     optionalActorUUID(actorID),
-		Action:      action,
-		Details:     details,
-	})
-	if err != nil {
-		slog.Warn("record issue activity failed", "err", err, "action", action, "issue_id", uuidToString(issueID))
-		return
-	}
-	h.publish(protocol.EventActivityCreated, uuidToString(workspaceID), actorType, actorID, map[string]any{
-		"issue_id": uuidToString(issueID),
-		"entry": map[string]any{
-			"type": "activity", "id": uuidToString(activity.ID), "action": activity.Action,
-			"actor_type": actorType, "actor_id": actorID, "details": json.RawMessage(details),
-			"created_at": timestampToString(activity.CreatedAt),
-		},
-	})
 }

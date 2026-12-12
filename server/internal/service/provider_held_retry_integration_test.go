@@ -297,9 +297,7 @@ func TestHeldRetryIsHeldAndCannotDispatchBeforeRelease(t *testing.T) {
 		if _, err := o.Pool.Exec(ctx, `UPDATE agent_runtime SET status='online', last_seen_at=now() WHERE id=$1`, runtimeID); err != nil {
 			t.Fatal(err)
 		}
-		promoted, err := db.New(o.Pool).PromoteDueDeferredTasksForRuntime(ctx, db.PromoteDueDeferredTasksForRuntimeParams{
-			RuntimeID: parseTestUUID(t, runtimeID), RuntimeStaleSecs: 3600,
-		})
+		promoted, err := db.New(o.Pool).PromoteDueDeferredTasksForRuntime(ctx, parseTestUUID(t, runtimeID))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -473,9 +471,7 @@ func TestRateLimitedFirstStartIsRetriedAndStarts(t *testing.T) {
 	if err := o.svc.TaskSvc.ReleaseProviderHeldTasks(ctx, time.Now()); err != nil {
 		t.Fatalf("release tick: %v", err)
 	}
-	if _, err := o.q.PromoteDueDeferredTasksForRuntime(ctx, db.PromoteDueDeferredTasksForRuntimeParams{
-		RuntimeID: parseTestUUID(t, runtimeID), RuntimeStaleSecs: 3600,
-	}); err != nil {
+	if _, err := o.q.PromoteDueDeferredTasksForRuntime(ctx, parseTestUUID(t, runtimeID)); err != nil {
 		t.Fatal(err)
 	}
 	got, err := o.svc.TaskSvc.ClaimTask(ctx, parseTestUUID(t, o.agentID))

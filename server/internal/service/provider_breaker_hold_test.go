@@ -142,13 +142,13 @@ func TestProviderHoldBlocksPromotionAndClaims(t *testing.T) {
 				var promoted bool
 				switch path {
 				case "runtime":
-					rows, err := q.PromoteDueDeferredTasksForRuntime(ctx, db.PromoteDueDeferredTasksForRuntimeParams{RuntimeID: r.runtimeID, RuntimeStaleSecs: 60})
+					rows, err := q.PromoteDueDeferredTasksForRuntime(ctx, r.runtimeID)
 					if err != nil {
 						t.Fatal(err)
 					}
 					promoted = len(rows) != 0
 				case "runtimes":
-					rows, err := q.PromoteDueDeferredTasksForRuntimes(ctx, db.PromoteDueDeferredTasksForRuntimesParams{RuntimeIds: []pgtype.UUID{r.runtimeID}, RuntimeStaleSecs: 60})
+					rows, err := q.PromoteDueDeferredTasksForRuntimes(ctx, []pgtype.UUID{r.runtimeID})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -160,7 +160,7 @@ func TestProviderHoldBlocksPromotionAndClaims(t *testing.T) {
 					}
 					promoted = row.ID.Valid
 				case "claim":
-					row, err := q.ClaimAgentTask(ctx, db.ClaimAgentTaskParams{AgentID: r.agentID, RuntimeID: r.runtimeID, RuntimeStaleSecs: 60, PrepareLeaseSecs: 60})
+					row, err := q.ClaimAgentTask(ctx, db.ClaimAgentTaskParams{AgentID: r.agentID, RuntimeID: r.runtimeID, PrepareLeaseSecs: 60})
 					if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 						t.Fatal(err)
 					}
@@ -188,7 +188,7 @@ func TestProviderHoldBlocksPromotionAndClaims(t *testing.T) {
 				t.Fatal("provider-held task became promotable or claimable")
 			}
 			if status == "deferred" {
-				next, err := q.NextDeferredTaskFireAtForRuntimes(ctx, db.NextDeferredTaskFireAtForRuntimesParams{RuntimeIds: []pgtype.UUID{r.runtimeID}, RuntimeStaleSecs: 60})
+				next, err := q.NextDeferredTaskFireAtForRuntimes(ctx, []pgtype.UUID{r.runtimeID})
 				if err != nil || next.Valid {
 					t.Fatalf("held task advertised: %v, %v", next, err)
 				}
@@ -210,7 +210,7 @@ func TestProviderHoldBlocksPromotionAndClaims(t *testing.T) {
 				t.Fatalf("release changed unrelated state: %s %s", released.Status, released.Context)
 			}
 			if status == "deferred" {
-				next, err := q.NextDeferredTaskFireAtForRuntimes(ctx, db.NextDeferredTaskFireAtForRuntimesParams{RuntimeIds: []pgtype.UUID{r.runtimeID}, RuntimeStaleSecs: 60})
+				next, err := q.NextDeferredTaskFireAtForRuntimes(ctx, []pgtype.UUID{r.runtimeID})
 				if err != nil || !next.Valid {
 					t.Fatalf("released task not advertised: %v %v", next, err)
 				}

@@ -47,7 +47,7 @@ func TestProviderHoldMediaAdmissionAndRelease(t *testing.T) {
 	if released.Status != "deferred" || !released.FireAt.Time.Equal(fireAt) || !strings.Contains(string(released.Context), "channel_issue_media_pending") {
 		t.Fatalf("release removed the media gate: %+v", released)
 	}
-	rows, err := q.PromoteDueDeferredTasksForRuntime(ctx, db.PromoteDueDeferredTasksForRuntimeParams{RuntimeID: r.runtimeID, RuntimeStaleSecs: 60})
+	rows, err := q.PromoteDueDeferredTasksForRuntime(ctx, r.runtimeID)
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("media fallback fired early: %d %v", len(rows), err)
 	}
