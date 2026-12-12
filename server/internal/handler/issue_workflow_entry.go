@@ -65,6 +65,13 @@ type workflowHandoff struct {
 	suppressRun        bool
 }
 
+// redirectedToBlocked is true when a workflow recovery moved the issue into
+// blocked instead of the status the caller asked for. The status is then the
+// workflow's choice, so no waiting-on declaration can be asked of the caller.
+func (h *workflowHandoff) redirectedToBlocked() bool {
+	return h != nil && (h.signerMissing != "" || h.reviewHeadAnswered != nil || h.diversityBlocked != nil || h.allLabsContributed != nil)
+}
+
 // errHandoffAssigneeIsNotPassSigner refuses a handoff_assignee other than the
 // PASS signer on a step that hands to the signer.
 var errHandoffAssigneeIsNotPassSigner = errors.New("handoff_assignee cannot replace the agent that signed the PASS")

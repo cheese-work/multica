@@ -13,6 +13,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
+	"github.com/multica-ai/multica/server/pkg/redact"
 )
 
 type interimStep struct{ typ, content string }
@@ -354,5 +355,45 @@ func TestWriteChatCompletionOutcomeDeduplicatesMultiSubturnConcatenatedOutput(t 
 			WHERE chat_session_id = $1 AND role = 'assistant'`, f.chatSessionID, f.taskID).Scan(&taskIDSet); err != nil || !taskIDSet {
 			t.Fatalf("expected remaining assistant row to be the task-bound completion row (taskIDSet=%v, err=%v)", taskIDSet, err)
 		}
+	})
+}
+
+// TestWriteChatCompletionOutcomeKeepsBackslashesWithoutDuplicate pins CHE-12461:
+// a reply whose streamed text differs from the completion body only by
+// backslash decoding or redaction used to miss the match and be written twice.
+func TestWriteChatCompletionOutcomeKeepsBackslashesWithoutDuplicate(t *testing.T) {
+	t.Run("single turn mermaid labels", func(t *testing.T) {
+		f := newInterimFixture(t)
+		reply := "flowchart LR\n  IF[\"Line 1\\\\nLine 2\"] --> S0[\"Line 3\\\\nLine 4\"]"
+		f.addSteps(t,
+			interimStep{"text", "Checking."},
+			interimStep{"tool_use", ""},
+			interimStep{"tool_result", ""},
+			interimStep{"text", reply},
+		)
+		f.complete(t, reply)
+		f.wantRows(t, "Checking.", reply)
+	})
+
+	t.Run("multi subturn latex paths and secret", func(t *testing.T) {
+		secret := "ghp_" + strings.Repeat("a1B2c3D4e5", 4)
+		first := `Done: $a \times b \neq 0$ in C:\tools\node_modules key ` + secret
+		second := "flowchart LR\n  IF[\"Line 1\\\\nLine 2\"]"
+		wantFirst := redact.Prose(first)
+		f := newInterimFixture(t)
+		f.addSteps(t,
+			interimStep{"text", first},
+			interimStep{"tool_use", ""},
+		)
+		if err := f.svc.PublishChatInterimMessages(f.ctx, f.task); err != nil {
+			t.Fatalf("PublishChatInterimMessages: %v", err)
+		}
+		f.wantRows(t, wantFirst)
+		f.addSteps(t,
+			interimStep{"tool_result", ""},
+			interimStep{"text", second},
+		)
+		f.complete(t, first+"\n\n"+second)
+		f.wantRows(t, wantFirst, second)
 	})
 }
