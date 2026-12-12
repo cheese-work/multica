@@ -102,6 +102,7 @@ func (h *Handler) workflowLintEnv(ctx context.Context, wsUUID pgtype.UUID, rows 
 		if hasRuntime {
 			la.Provider, la.RuntimeID, la.RuntimeOnline = rt.Provider, uuidToString(rt.ID), rt.Status == "online"
 			la.RuntimeVersion = runtimeVersion(rt.Metadata)
+			la.SandboxIsolated = runtimeSandboxIsolated(rt.Metadata)
 		}
 		env.Agents[uuidToString(a.ID)] = la
 	}
@@ -117,6 +118,11 @@ func (h *Handler) workflowLintEnv(ctx context.Context, wsUUID pgtype.UUID, rows 
 		env.AuthorRoutes[typ] = true
 	}
 
+	env.Workflows = make(map[string]bool, len(rows))
+	for _, row := range rows {
+		env.Workflows[uuidToString(row.ID)] = true
+	}
+
 	// Lint reads only how many projects use each workflow (Usage.Projects), never
 	// their ids, so private projects count: a workflow used by a private project
 	// must not look unused.
@@ -125,6 +131,20 @@ func (h *Handler) workflowLintEnv(ctx context.Context, wsUUID pgtype.UUID, rows 
 		return env, nil, err
 	}
 	return env, byWorkflow, nil
+}
+
+// runtimeSandboxIsolated reads daemon_sandbox.isolated from the metadata a
+// daemon reported; nil when the runtime reports none.
+func runtimeSandboxIsolated(metadata []byte) *bool {
+	var m struct {
+		DaemonSandbox *struct {
+			Isolated *bool `json:"isolated"`
+		} `json:"daemon_sandbox"`
+	}
+	if json.Unmarshal(metadata, &m) != nil || m.DaemonSandbox == nil {
+		return nil
+	}
+	return m.DaemonSandbox.Isolated
 }
 
 // runtimeVersion reads the agent CLI version a daemon reported in the

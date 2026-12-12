@@ -143,6 +143,21 @@ func (h *Handler) closeOrDispatch(ctx context.Context, issue db.Issue) closeDeci
 	if state == closeStateRejected {
 		h.recordCloseSkipped(ctx, issue, mode, source, predicates, inputs, ev)
 	}
+	// The done step's outcome_measured gate (CHE-12607): auto-close is a system
+	// write that skips entry gates, so a merged issue without Deployed, Applied
+	// and Measured evidence starts the step's handler run instead of closing.
+	if state == closeStateHolds && mode == "block" {
+		if refusal := h.outcomeCloseRefusal(ctx, issue); refusal != "" {
+			h.recordActivityJSON(ctx, issue.ID, "system", "", activityAutoCloseSkipped, map[string]any{
+				"first_failure": failureOutcomeMeasured,
+				"predicates":    predicates,
+				"mode":          closeModeView{Value: mode, Source: source},
+				"checked_at":    time.Now().UTC().Format(time.RFC3339Nano),
+				"refusal":       refusal,
+			})
+			return closeDecision{Outcome: closeOutcomeDispatch}
+		}
+	}
 	switch {
 	case state == closeStateHolds && mode == "block":
 		return closeDecision{Outcome: closeOutcomeClosed, Predicates: predicates}
