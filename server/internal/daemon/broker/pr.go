@@ -13,8 +13,9 @@ import (
 	"github.com/multica-ai/multica/server/internal/guard"
 )
 
-// PRRequest is one own-PR operation (plan 3.2, broker item 6). There is no
-// head field: the head is always the run's task branch. There is no merge,
+// PRRequest is one own-PR operation (plan 3.2, broker item 6). The head is
+// always the run's task branch: Repo and Head are only what a `gh` call named,
+// and a value that is not the pinned repository or task branch is refused. There is no merge,
 // review or settings operation to ask for. Close ends the PR unmerged.
 type PRRequest struct {
 	Op     string  `json:"op"` // create, edit, ready, comment, close
@@ -23,6 +24,8 @@ type PRRequest struct {
 	Body   *string `json:"body,omitempty"`
 	Base   string  `json:"base,omitempty"` // create only
 	Draft  bool    `json:"draft,omitempty"`
+	Repo   string  `json:"repo,omitempty"` // owner/repo named by gh -R; must be the pinned slug
+	Head   string  `json:"head,omitempty"` // create only; must be the pinned task branch
 }
 
 // PRResult names the PR an operation touched.
@@ -76,8 +79,14 @@ func (b *Broker) handlePR(w http.ResponseWriter, r *http.Request) {
 // check refuses what the broker will never do, before any token exists.
 func (b *Broker) check(pin Pin, req PRRequest) (int, error) {
 	bad := func(format string, a ...any) (int, error) { return http.StatusBadRequest, fmt.Errorf(format, a...) }
-	if req.Op != "create" && (req.Base != "" || req.Draft) {
-		return bad("base and draft apply to create only")
+	if req.Op != "create" && (req.Base != "" || req.Draft || req.Head != "") {
+		return bad("base, head and draft apply to create only")
+	}
+	if req.Repo != "" && !strings.EqualFold(req.Repo, pin.Slug) {
+		return http.StatusForbidden, fmt.Errorf("repository %q is not this run's repository %q: the broker acts only on %s; drop --repo/-R or pass it as %s", req.Repo, pin.Slug, pin.Slug, pin.Slug)
+	}
+	if branch := strings.TrimPrefix(pin.Ref, "refs/heads/"); req.Head != "" && strings.TrimPrefix(req.Head, "refs/heads/") != branch {
+		return http.StatusForbidden, fmt.Errorf("head %q is not this run's task branch %q: the broker always opens the PR from %s; drop --head/-H or pass it as %s", req.Head, branch, branch, branch)
 	}
 	switch req.Op {
 	case "create":
