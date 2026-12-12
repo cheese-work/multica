@@ -626,7 +626,7 @@ func (handler *Handler) createDecisionRequestTx(request *http.Request, issue db.
 	// An open card already asks this person this scope: the window
 	// is spent on that card, as a new request would have spent it.
 	if input.Proposal == nil && input.Batch == nil {
-		open, found, err := findOpenSameIssueScopeCard(ctx, queries, issue, session.CreatorID, input.EscalationClass, effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed), input.Recovers.Valid)
+		open, found, err := findOpenSameIssueScopeCard(ctx, queries, issue, intent.AgentID, session.CreatorID, input.EscalationClass, effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed), input.askIdentity(), input.Recovers.Valid)
 		if err != nil {
 			return empty, err
 		}
@@ -1003,7 +1003,7 @@ func (handler *Handler) singleCallDecisionIn(request *http.Request, queries *db.
 	}
 	if input.Proposal == nil && input.Batch == nil {
 		scopeKey := effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed)
-		if open, found, err := findOpenSameIssueScopeCard(ctx, queries, issue, input.HumanUserID, input.EscalationClass, scopeKey, input.Recovers.Valid); err != nil || found {
+		if open, found, err := findOpenSameIssueScopeCard(ctx, queries, issue, agentID, input.HumanUserID, input.EscalationClass, scopeKey, input.askIdentity(), input.Recovers.Valid); err != nil || found {
 			return decisionRequestResult{Request: open, Replayed: found, ServedByOpenCard: found}, err
 		}
 	}

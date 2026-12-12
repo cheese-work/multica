@@ -68,14 +68,16 @@ func storedDecisionScopeKey(row db.DecisionRequest) string {
 // later ask replays it instead of opening a duplicate card and a second
 // "Decision needed" banner. The asker does not matter: another agent's ask and
 // a later run of the same agent both replay it, whatever the prose (CHE-12570).
-// Root and child issues alike.
+// One case stays with the re-ask window (requireNoRecentReask): the same agent
+// repeating its own unanswered ask word for word, which is refused inside the
+// window and may open a new card after it. Root and child issues alike.
 //
 // recovering is true when the ask answers an ask-guard event (--recovers). The
 // person already answered that scope when the issue has an answered card for
 // it, so the recovery ask replays the latest such card and opens nothing: the
 // ask reached them. A plain ask with no event is a new question and may open a
 // card again. The caller holds LockDecisionIssue.
-func findOpenSameIssueScopeCard(ctx context.Context, queries *db.Queries, issue db.Issue, humanID pgtype.UUID, escalationClass, scopeKey string, recovering bool) (db.DecisionRequest, bool, error) {
+func findOpenSameIssueScopeCard(ctx context.Context, queries *db.Queries, issue db.Issue, agentID, humanID pgtype.UUID, escalationClass, scopeKey, identity string, recovering bool) (db.DecisionRequest, bool, error) {
 	if scopeKey == "" {
 		return db.DecisionRequest{}, false, nil
 	}
@@ -91,6 +93,9 @@ func findOpenSameIssueScopeCard(ctx context.Context, queries *db.Queries, issue 
 		}
 		switch card.Status {
 		case "open":
+			if card.AskingAgentID == agentID && rowIdentity(card.AskIdentity, card.Ask) == identity {
+				continue
+			}
 			return card, true, nil
 		case "answered":
 			answered, foundAnswered = card, true
