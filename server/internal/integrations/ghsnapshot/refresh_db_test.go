@@ -1173,6 +1173,10 @@ func TestSweepExcludesAddressWhenAllFanOutWorkspacesDisabled(t *testing.T) {
 	offPR := seedPRForWorkspace(t, q, disabledWS, 555333, "off-sweep", 5, "S")
 	onPR := seedPRForWorkspace(t, q, enabledWS, 555333, "on-sweep", 6, "S")
 	prs := []db.GithubPullRequest{offPR, onPR}
+	// Upstream v0.15.0 sweeps only issue-linked PRs; link both so github_enabled
+	// alone decides which address is excluded.
+	linkPRToIssue(t, pool, offPR)
+	linkPRToIssue(t, pool, onPR)
 	t.Cleanup(func() {
 		for _, pr := range prs {
 			_, _ = pool.Exec(context.Background(), `DELETE FROM github_pull_request_check_run WHERE pr_id=$1`, pr.ID)
@@ -1529,6 +1533,9 @@ func TestSweepUndecidedSkipsLowHeadroomInstallationFromRESTHeaders(t *testing.T)
 	repo := "headroom-sweep-" + randHex(t)
 	lowPR := seedPRAt(t, pool, q, lowInstID, repo, 1, "head-1")
 	okPR := seedPRAt(t, pool, q, okInstID, repo, 2, "head-2")
+	// The undecided sweep source covers issue-linked PRs only (upstream v0.15.0).
+	linkPRToIssue(t, pool, lowPR)
+	linkPRToIssue(t, pool, okPR)
 	t.Cleanup(func() {
 		_, _ = pool.Exec(context.Background(), `DELETE FROM github_pull_request WHERE id IN ($1, $2)`, lowPR.ID, okPR.ID)
 	})
