@@ -27,3 +27,23 @@ func TestLintConfigDrift_AuthorAlsoOverrideTarget(t *testing.T) {
 	}
 	t.Fatalf("no WFD01 for %s in %+v", c.authorID, out.Findings)
 }
+
+// CHE-12670 (b): a step preset the agent does not have is reported as WFD02.
+func TestLintConfigDrift_UnsetStepPreset(t *testing.T) {
+	agentID := createHandlerTestAgent(t, "drift-preset-agent", []byte("[]"))
+	wf := createTestWorkflowSteps(t, "DriftPreset "+workflowTestSuffix(), []map[string]any{
+		{"status_key": "todo", "handler": map[string]any{"type": "agent", "id": agentID, "preset": "no-such-preset"}},
+	})
+	projectID := createWorkflowTestProject(t, "Drift preset project")
+	setProjectWorkflow(t, projectID, map[string]any{"workflow_id": wf.ID})
+
+	var out ConfigDriftResponse
+	testutil.Call(t, testHandler.LintConfigDrift, workflowRequest("GET", "/api/issue-workflows/drift", nil)).Want(http.StatusOK).JSON(&out)
+
+	for _, f := range out.Findings {
+		if f.Rule == "WFD02" && strings.Contains(f.Message, `"no-such-preset"`) {
+			return
+		}
+	}
+	t.Fatalf("no WFD02 for the unset preset in %+v", out.Findings)
+}

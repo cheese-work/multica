@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -19,7 +20,8 @@ import (
 // the workspace names as Router is refused an author step. Only the primary
 // and the fallback are Routers for certain. A per-status override names an
 // agent for one routing step; it makes that agent a Router only while it can
-// still route: the override's workflow is live, and the agent is not also a
+// still route: the override names a routing step (one of the configured
+// statuses), its workflow is live, and the agent is not also a
 // capability_routing author. Otherwise a stale override on an unused workflow
 // would silently disqualify an author workspace-wide.
 
@@ -30,6 +32,15 @@ const (
 
 func routerSourceOverride(key string) string {
 	return fmt.Sprintf("background_agents.routing.overrides[%q]", key)
+}
+
+// overrideStatus is the status an override key names: "<workflow id>:<status>"
+// or a bare status.
+func overrideStatus(key string) string {
+	if _, status, scoped := strings.Cut(key, ":"); scoped {
+		return status
+	}
+	return key
 }
 
 // routerSources maps each Router agent to the setting that makes it one.
@@ -48,6 +59,10 @@ func routerSources(cfg RoutingAgentConfig, authors map[pgtype.UUID]string, overr
 			}
 		}
 	}
+	statuses := cfg.Statuses
+	if len(statuses) == 0 {
+		statuses = defaultRoutingStatuses
+	}
 	add(cfg.AgentID, routerSourcePrimary)
 	add(cfg.FallbackAgentID, routerSourceFallback)
 	keys := make([]string, 0, len(cfg.Overrides))
@@ -62,6 +77,9 @@ func routerSources(cfg RoutingAgentConfig, authors map[pgtype.UUID]string, overr
 		}
 		if _, isAuthor := authors[id]; isAuthor {
 			continue // an explicit author is not disqualified by an override
+		}
+		if !slices.Contains(statuses, overrideStatus(key)) {
+			continue // a step that is not a routing step does not route
 		}
 		if overrideLive != nil && !overrideLive(key) {
 			continue

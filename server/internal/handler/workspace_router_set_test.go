@@ -66,6 +66,28 @@ func TestRouterSources_OverrideOfUnusedWorkflowIsIgnored(t *testing.T) {
 	}
 }
 
+// An override of a step that is not a routing step does not route, so its agent
+// is no Router even on a live workflow.
+func TestRouterSources_NonRoutingStepOverrideIsIgnored(t *testing.T) {
+	cfg := RoutingAgentConfig{AgentID: rsRouter, Statuses: []string{"todo", "need_decision"}, Overrides: map[string]string{
+		rsLiveWF + ":in_progress": rsOther,
+		"in_review":               rsFallback,
+		rsLiveWF + ":todo":        rsEng,
+	}}
+
+	got := routerSources(cfg, nil, func(string) bool { return true })
+
+	if _, ok := got[rsID(t, rsOther)]; ok {
+		t.Errorf("an in_progress override made %s a Router: %v", rsOther, got)
+	}
+	if _, ok := got[rsID(t, rsFallback)]; ok {
+		t.Errorf("a bare in_review override made %s a Router: %v", rsFallback, got)
+	}
+	if got[rsID(t, rsEng)] != routerSourceOverride(rsLiveWF+":todo") {
+		t.Errorf("an override of a routing step still routes: %v", got)
+	}
+}
+
 func TestRouterSources_PrimaryAndFallbackAlwaysRouters(t *testing.T) {
 	cfg := RoutingAgentConfig{AgentID: rsRouter, FallbackAgentID: rsEng}
 	// Even when named as an author: a Router never implements (CHE-12075).

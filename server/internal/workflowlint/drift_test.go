@@ -71,6 +71,33 @@ func TestLintDrift_ActiveWorkflowRetiredOrUnsetAgent(t *testing.T) {
 	}
 }
 
+// (b): a step preset the handler agent does not have is an unset preset.
+func TestLintDrift_UnsetStepPreset(t *testing.T) {
+	withPreset := func(status, agent, preset string) issueworkflow.Step {
+		s := stepWith(status, agent)
+		s.Handler.Preset = preset
+		return s
+	}
+	in := DriftInput{
+		Agents:  map[string]Agent{"live": {}},
+		Presets: map[string]map[string]bool{"live": {"fast": true}},
+		Workflows: []DriftWorkflow{
+			{ID: "w1", Name: "Active", Active: true, Def: issueworkflow.Definition{Steps: []issueworkflow.Step{
+				withPreset("todo", "live", "fast"), withPreset("in_progress", "live", "deep"), withPreset("blocked", "live", "base"), withPreset("done", "live", ""),
+			}}},
+			{ID: "w2", Name: "Unused", Active: false, Def: issueworkflow.Definition{Steps: []issueworkflow.Step{withPreset("todo", "live", "deep")}}},
+		},
+	}
+	fs := LintDrift(in)
+	if len(fs) != 1 || fs[0].Rule != "WFD02" || fs[0].Step != "in_progress" || !strings.Contains(fs[0].Message, `"deep"`) {
+		t.Fatalf("findings = %+v, want one WFD02 for preset deep on in_progress", fs)
+	}
+	in.Presets = nil
+	if fs := LintDrift(in); len(fs) != 0 {
+		t.Fatalf("nil Presets must skip the check, got %+v", fs)
+	}
+}
+
 func TestLintDrift_HiddenAgentIsNotJudged(t *testing.T) {
 	fs := LintDrift(DriftInput{
 		Agents:    map[string]Agent{"h": {Hidden: true, Archived: true}},

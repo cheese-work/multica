@@ -7,6 +7,7 @@ import (
 	"sort"
 
 	"github.com/multica-ai/multica/server/internal/capabilityrouting"
+	"github.com/multica-ai/multica/server/internal/issueworkflow"
 	"github.com/multica-ai/multica/server/internal/logger"
 	"github.com/multica-ai/multica/server/internal/util"
 	"github.com/multica-ai/multica/server/internal/workflowlint"
@@ -75,6 +76,34 @@ func (h *Handler) LintConfigDrift(w http.ResponseWriter, r *http.Request) {
 		in.Workflows = append(in.Workflows, workflowlint.DriftWorkflow{
 			ID: id, Name: row.Name, Active: row.IsDefault || len(byWorkflow[id]) > 0, Def: def,
 		})
+	}
+
+	// Preset names, read only for agents an active step gives a preset to.
+	in.Presets = map[string]map[string]bool{}
+	for _, wf := range in.Workflows {
+		if !wf.Active {
+			continue
+		}
+		for _, step := range wf.Def.Steps {
+			agentID, preset := step.Handler.ID, step.Handler.Preset
+			if step.Handler.Type != issueworkflow.HandlerAgent || preset == "" || in.Presets[agentID] != nil {
+				continue
+			}
+			aid, err := util.ParseUUID(agentID)
+			if err != nil || !aid.Valid {
+				continue
+			}
+			presets, err := h.Queries.ListAgentPresets(ctx, db.ListAgentPresetsParams{WorkspaceID: wsUUID, AgentID: aid})
+			if err != nil {
+				fail("list presets", err)
+				return
+			}
+			names := map[string]bool{}
+			for _, p := range presets {
+				names[p.Name] = true
+			}
+			in.Presets[agentID] = names
+		}
 	}
 
 	hidden, ok := h.requestHiddenProjects(w, r, workspaceID)

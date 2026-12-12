@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/multica-ai/multica/server/internal/agentpreset"
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
 )
 
@@ -35,7 +36,10 @@ type DriftInput struct {
 	Overrides map[string]string
 	// Agents is the agent view WFD02 judges; an id missing from a non-nil map
 	// is a deleted agent.
-	Agents         map[string]Agent
+	Agents map[string]Agent
+	// Presets maps an agent id to the names of its presets. A step preset that
+	// is not in the handler agent's set is unset. Nil skips the preset check.
+	Presets        map[string]map[string]bool
 	Workflows      []DriftWorkflow
 	PausedProjects []DriftProject
 }
@@ -83,6 +87,11 @@ func LintDrift(in DriftInput) []Finding {
 					continue
 				}
 				a, ok := in.Agents[s.Handler.ID]
+				if p := s.Handler.Preset; p != "" && p != agentpreset.BaseName && in.Presets != nil && ok && !a.Hidden && !a.Archived && !in.Presets[s.Handler.ID][p] {
+					add("WFD02", LevelWarning, wf.Name, s.StatusKey,
+						fmt.Sprintf("%q of the active workflow %q names preset %q, which agent %s does not have.", s.StatusKey, wf.Name, p, s.Handler.ID),
+						"Create the preset on the agent or pick another preset; the run falls back to the agent's own settings.")
+				}
 				switch {
 				case ok && a.Hidden:
 				case !ok:
