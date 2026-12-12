@@ -740,16 +740,6 @@ func TestDocCreateDefaultVisibilityByTaskContext(t *testing.T) {
 		"accountable_user_id": alice,
 		"originator_source":   "human",
 	})
-	foreignChatTaskID := dbfx.Insert(t, "agent_task_queue", testutil.Cols{
-		"agent_id":            bobAgent,
-		"runtime_id":          rt,
-		"chat_session_id":     chatSessionID,
-		"status":              "running",
-		"priority":            1,
-		"originator_user_id":  alice,
-		"accountable_user_id": alice,
-		"originator_source":   "human",
-	})
 
 	// 1. 1-on-1 Chat: omitted folder & visibility defaults to private for Alice (both doc and folder).
 	var chatDoc DocResponse
@@ -817,6 +807,21 @@ func TestDocCreateDefaultVisibilityByTaskContext(t *testing.T) {
 	}
 
 	// 4. Foreign-owned agent in Alice's chat cannot create private docs for Alice (explicit private -> 403, default -> workspace).
+	// A chat runs one active task at a time (idx_agent_task_queue_one_active_per_chat), so
+	// Alice's chat task finishes before Bob's agent runs in the same chat.
+	if _, err := testPool.Exec(context.Background(), `UPDATE agent_task_queue SET status = 'completed', completed_at = now() WHERE id = $1`, chatTaskID); err != nil {
+		t.Fatalf("complete chat task: %v", err)
+	}
+	foreignChatTaskID := dbfx.Insert(t, "agent_task_queue", testutil.Cols{
+		"agent_id":            bobAgent,
+		"runtime_id":          rt,
+		"chat_session_id":     chatSessionID,
+		"status":              "running",
+		"priority":            1,
+		"originator_user_id":  alice,
+		"accountable_user_id": alice,
+		"originator_source":   "human",
+	})
 	testutil.Call(t, withPreferTrigger(testHandler.CreateDoc), agentReq(foreignChatTaskID, bobAgent, "POST", "/api/docs", map[string]any{
 		"title":      "Forbidden Private",
 		"visibility": "private",

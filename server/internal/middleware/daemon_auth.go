@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/jackc/pgx/v5"
 	"github.com/multica-ai/multica/server/internal/auth"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -265,14 +264,6 @@ func DaemonAuth(queries *db.Queries, patCache *auth.PATCache, daemonCache *auth.
 				if err != nil {
 					if r.Context().Err() == context.Canceled && errors.Is(err, context.Canceled) {
 						w.WriteHeader(StatusClientClosedRequest)
-						return
-					}
-					if !errors.Is(err, pgx.ErrNoRows) {
-						// A lookup failure (DB outage, schema drift) is not a
-						// bad token: answer 503 like Auth so a valid full PAT is
-						// never told to re-login.
-						slog.Warn("daemon_auth: PAT lookup unavailable", "path", r.URL.Path, "error", err)
-						writeError(w, http.StatusServiceUnavailable, "pat lookup unavailable")
 						return
 					}
 					slog.Warn("daemon_auth: invalid PAT", "path", r.URL.Path, "error", err)
