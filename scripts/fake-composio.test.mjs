@@ -179,3 +179,88 @@ test("fields mode skips required fields and the zero values of unset Go fields",
   ]);
   assert.deepEqual(check(spec, schema, { slug: 1 }, { fields: true }), ["$.slug: is integer, the spec says string"]);
 });
+
+// Composio's 2026-12 spec made all_scopes required (and nullable) on every
+// auth_config_details entry, so the fake has to send it in every auth mode.
+test("the fake sends all_scopes for every auth mode, and the check holds it to the spec", async () => {
+  const detailSchema = responseSchema(spec, "GET /toolkits/{slug}", 200);
+  const seen = new Set();
+  for (const slug of ["gmail", "posthog", "exa", "hackernews"]) {
+    const details = await (await fetch(`${origin}${API_PREFIX}/toolkits/${slug}`)).json();
+    for (const entry of details.auth_config_details) {
+      assert.deepEqual(entry.all_scopes, [], `${slug} ${entry.mode} does not send all_scopes`);
+      seen.add(entry.mode);
+    }
+  }
+  assert.ok(seen.size > 1, `only ${[...seen]} auth modes were checked`);
+
+  const details = await (await fetch(`${origin}${API_PREFIX}/toolkits/gmail`)).json();
+  const withScopes = (value) => {
+    const copy = structuredClone(details);
+    if (value === undefined) delete copy.auth_config_details[0].all_scopes;
+    else copy.auth_config_details[0].all_scopes = value;
+    return check(spec, detailSchema, copy);
+  };
+  assert.match(withScopes(undefined).join("\n"), /\$\.auth_config_details\[0\]: misses required field all_scopes/);
+  assert.deepEqual(withScopes(null), [], "all_scopes is nullable");
+  assert.deepEqual(withScopes([]), []);
+  assert.deepEqual(withScopes(["Mail.Read", "Mail.Read.Shared"]), []);
+  assert.match(withScopes([1]).join("\n"), /\$\.auth_config_details\[0\]\.all_scopes\[0\]: is integer, the spec says string/);
+  assert.match(withScopes("Mail.Read").join("\n"), /\$\.auth_config_details\[0\]\.all_scopes: is string, the spec says array/);
+});
+
+// The allowed and not-allowed user lists of a shared account's ACL are
+// deprecated and no longer required; allow_all_users is still required.
+test("the check accepts a shared-account ACL without its deprecated user lists", async () => {
+  const accountID = await connect("ac_gmail", "u_acl");
+  const link = await call("POST /connected_accounts/link", "/connected_accounts/link", {
+    body: { auth_config_id: "ac_gmail", user_id: "u_acl", callback_url: "http://127.0.0.1:1/callback" },
+  });
+  const listed = await call("GET /connected_accounts", `/connected_accounts?connected_account_ids=${accountID}`);
+
+  const linkSchema = responseSchema(spec, "POST /connected_accounts/link", 201);
+  const listSchema = responseSchema(spec, "GET /connected_accounts", 200);
+  const cases = [
+    ["link response", linkSchema, link],
+    ["list response", listSchema, listed],
+  ];
+  for (const [name, schema, body] of cases) {
+    const withACL = (acl) => {
+      const copy = structuredClone(body);
+      const target = name === "link response" ? copy : copy.items[0];
+      target.experimental = { account_type: "SHARED", acl_config_for_shared: acl };
+      return check(spec, schema, copy).join("\n");
+    };
+    assert.equal(withACL({ allow_all_users: true }), "", `${name}: the user lists are optional`);
+    assert.equal(withACL({ allow_all_users: false, allowed_user_ids: ["u_1"], not_allowed_user_ids: [] }), "", `${name}: lists are accepted`);
+    assert.match(withACL({ allowed_user_ids: ["u_1"] }), /misses required field allow_all_users/, `${name}: allow_all_users stays required`);
+    assert.match(
+      withACL({ allow_all_users: true, allowed_user_ids: [7] }),
+      /allowed_user_ids\[0\]: is integer, the spec says string/,
+      `${name}: supplied lists keep their string type`,
+    );
+    assert.match(
+      withACL({ allow_all_users: true, not_allowed_user_ids: "u_1" }),
+      /not_allowed_user_ids: is string, the spec says array/,
+      `${name}: not_allowed_user_ids keeps its array type`,
+    );
+  }
+});
+
+// A connected account's user_id left the required list; id did not.
+test("the check treats a list item's user_id as optional and its id as required", async () => {
+  const accountID = await connect("ac_gmail", "u_owner");
+  const listed = await call("GET /connected_accounts", `/connected_accounts?connected_account_ids=${accountID}`);
+  const schema = responseSchema(spec, "GET /connected_accounts", 200);
+
+  const withoutOwner = structuredClone(listed);
+  delete withoutOwner.items[0].user_id;
+  assert.deepEqual(check(spec, schema, withoutOwner), [], "user_id is optional in the spec");
+
+  const withoutID = structuredClone(listed);
+  delete withoutID.items[0].id;
+  assert.match(check(spec, schema, withoutID).join("\n"), /\$\.items\[0\]: misses required field id/);
+  const wrongOwner = structuredClone(listed);
+  wrongOwner.items[0].user_id = 7;
+  assert.match(check(spec, schema, wrongOwner).join("\n"), /\$\.items\[0\]\.user_id: is integer, the spec says string/);
+});
