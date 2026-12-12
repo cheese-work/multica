@@ -489,6 +489,12 @@
       "label": "Préréglage",
       "inherit": "Hériter",
       "base": "Base"
+    },
+    "runtime": {
+      "label": "Runtime",
+      "override": "remplacé",
+      "offline": "hors ligne",
+      "reset": "Revenir au défaut"
     }
   },
   "annotations": {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/dbid"
 )
@@ -382,5 +383,36 @@ func TestDecisionExpiryWakesOwnerWithDisposition(test *testing.T) {
 				test.Fatalf("cancel comment lacks disposition %q", tc.want)
 			}
 		})
+	}
+}
+
+// An expired card on a paused project stays expired: no wake event and no owner run.
+func TestDecisionExpiryOnPausedProjectDoesNotWakeOwner(test *testing.T) {
+	resetDecisionLease(test)
+	fixture := newAskedRecordFixture(test)
+	projectID := dbfx.Insert(test, "project", testutil.Cols{"workspace_id": testWorkspaceID, "title": "Paused expiry", "status": "paused"})
+	test.Cleanup(func() {
+		dbfx.Exec(test, `UPDATE issue SET project_id = NULL WHERE id = $1`, fixture.issueID)
+		dbfx.Exec(test, `DELETE FROM project WHERE id = $1`, projectID)
+	})
+	dbfx.Exec(test, `UPDATE issue SET project_id = $1 WHERE id = $2`, projectID, fixture.issueID)
+	dbfx.Exec(test, `UPDATE decision_request SET created_at = clock_timestamp() - interval '168 hours' WHERE id = $1`, fixture.decision.ID)
+	beforeTasks := dbfx.Count(test, `SELECT count(*) FROM agent_task_queue WHERE agent_id = $1 AND issue_id = $2`, fixture.agentID, fixture.issueID)
+	for attempt := 0; attempt < 2; attempt++ {
+		dbfx.Exec(test, `DELETE FROM decision_worker_lease`)
+		_, runner := newDecisionRunnerFixture(test)
+		decisionPass(test, runner)
+	}
+	if dbfx.Count(test, `SELECT count(*) FROM decision_request WHERE id = $1 AND status = 'cancelled' AND cancel_reason = 'expired'`, fixture.decision.ID) != 1 {
+		test.Fatal("card did not expire")
+	}
+	if dbfx.Count(test, `SELECT count(*) FROM decision_wake_event WHERE request_id = $1`, fixture.decision.ID) != 0 {
+		test.Fatal("expiry on a paused project recorded a wake")
+	}
+	if got := dbfx.Count(test, `SELECT count(*) FROM agent_task_queue WHERE agent_id = $1 AND issue_id = $2`, fixture.agentID, fixture.issueID); got != beforeTasks {
+		test.Fatalf("owner tasks = %d, want %d: a paused project must not resume the owner", got, beforeTasks)
+	}
+	if dbfx.Count(test, `SELECT count(*) FROM decision_request WHERE issue_id = $1 AND status = 'open'`, fixture.issueID) != 0 {
+		test.Fatal("an expired card was reopened")
 	}
 }

@@ -52,6 +52,7 @@ export function PropertyPicker({
   onSearchChange,
   header,
   tooltip,
+  truncationTooltip,
   children,
   footer,
 }: {
@@ -76,6 +77,10 @@ export function PropertyPicker({
    *  the popover is closed. Suppressed automatically when the popover is
    *  open (otherwise tooltip + popover would stack on the same anchor). */
   tooltip?: React.ReactNode;
+  /** Full value shown on hover/focus only when the trigger text is cut off
+   *  (narrow sidebar). Ignored when an explicit `tooltip` is set; the popover
+   *  being open keeps it hidden, so the two never stack. */
+  truncationTooltip?: React.ReactNode;
   children: React.ReactNode;
   /**
    * Optional footer rendered below the listbox. Unlike items rendered as
@@ -109,7 +114,7 @@ export function PropertyPicker({
           <TooltipContent side="top">{tooltip}</TooltipContent>
         </Tooltip>
       ) : (
-        popoverTrigger
+        <TruncatedTooltip content={truncationTooltip}>{popoverTrigger}</TruncatedTooltip>
       )}
       <PopoverContent align={align} side={side} className={`${width} gap-0 p-0`}>
         <PickerPanel

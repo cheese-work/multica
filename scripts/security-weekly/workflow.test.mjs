@@ -179,6 +179,19 @@ test("owned gitleaks ignore list carries the two accepted PR 1834 fingerprints",
   }
 });
 
+// CHE-12509: the owner accepted 4 synthetic upstream v0.15.0 MCP token fixtures (decision 078e46e3, 12 Dec 2026 ICT). Exactly these 4.
+test("owned gitleaks ignore list carries the four accepted v0.15.0 MCP fixture fingerprints", () => {
+  const list = readFileSync(new URL("./.gitleaksignore", import.meta.url), "utf8");
+  for (const fp of [
+    "876eed03ecd963943076f60d951aed11399adbdb:server/internal/publicmcp/logging_test.go:generic-api-key:113",
+    "876eed03ecd963943076f60d951aed11399adbdb:server/internal/publicmcp/logging_test.go:generic-api-key:150",
+    "0f3faeaa32d6ae407e530c6083b60528810e6851:server/internal/middleware/mcp_auth_test.go:generic-api-key:195",
+    "a66ffeafa9695275befb7815497d95ede12b63d6:server/internal/publicmcp/server_test.go:generic-api-key:478",
+  ]) {
+    assert.ok(list.split("\n").includes(fp), `missing fingerprint ${fp}`);
+  }
+});
+
 // CHE-9001: the PR gate must read the same owned ignore list, or the accepted fingerprints still fail every PR that carries that history.
 test("PR secret-scan gate reads the owned ignore list", () => {
   assert.match(read("scripts/secret-scan.sh"), /^exec "\$bin" git [^\n]*--gitleaks-ignore-path scripts\/security-weekly /m);

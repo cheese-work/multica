@@ -95,13 +95,10 @@ func TestDecisionWaitGuardScanSkipsInactiveWaits(test *testing.T) {
 }
 
 func TestDecisionWaitGuardHonorsAdmissionGates(test *testing.T) {
-	for _, gate := range []string{"project_paused", "run_budget", "triage", "pending_task"} {
+	for _, gate := range []string{"run_budget", "triage", "pending_task"} {
 		test.Run(gate, func(test *testing.T) {
 			fixture, squad, leader := decisionWaitFixture(test)
 			switch gate {
-			case "project_paused":
-				project := dbfx.Project(test, "guard paused project", testutil.Cols{"status": "paused"})
-				dbfx.Exec(test, `UPDATE issue SET project_id = $1 WHERE id = $2`, project, fixture.issueID)
 			case "run_budget":
 				workflow := dbfx.Insert(test, "issue_workflow", testutil.Cols{"workspace_id": testWorkspaceID, "name": "guard budget", "initial_status_key": "need_decision", "steps": `[{"status_key":"need_decision"}]`, "max_runs_per_issue": 1, "run_budget_since": testutil.Raw("clock_timestamp() - interval '1 hour'")})
 				dbfx.Exec(test, `UPDATE issue SET workflow_id = $1 WHERE id = $2`, workflow, fixture.issueID)
@@ -511,6 +508,33 @@ func TestDecisionWaitGuardProjectSquadFallback(test *testing.T) {
 			}
 			if dbfx.Count(test, `SELECT count(*) FROM issue WHERE id = $1 AND metadata ? 'decision_wait_route_error'`, fixture.issueID) != 0 {
 				test.Fatal("route error recorded despite a project squad")
+			}
+		})
+	}
+}
+
+// A paused project or a Readiness=parked issue waits for its project: the guard
+// clears the episode and admits no leader task, so no new card is opened.
+func TestDecisionWaitGuardLeavesPausedAndParkedIssuesAlone(test *testing.T) {
+	for _, kind := range []string{"paused_project", "parked_readiness"} {
+		test.Run(kind, func(test *testing.T) {
+			fixture, _, _ := decisionWaitFixture(test)
+			if kind == "paused_project" {
+				project := dbfx.Project(test, "guard paused project", testutil.Cols{"status": "paused"})
+				dbfx.Exec(test, `UPDATE issue SET project_id = $1 WHERE id = $2`, project, fixture.issueID)
+			} else {
+				propertyID := dbfx.Insert(test, "issue_property", testutil.Cols{"workspace_id": testWorkspaceID, "name": "Readiness", "type": "select", "config": `{"options":[{"id":"opt-parked","name":"parked"}]}`})
+				test.Cleanup(func() { dbfx.Exec(test, `DELETE FROM issue_property WHERE id = $1`, propertyID) })
+				dbfx.Exec(test, `UPDATE issue SET properties = jsonb_build_object($1::text, 'opt-parked') WHERE id = $2`, propertyID, fixture.issueID)
+			}
+			if err := testHandler.checkDecisionWaits(context.Background()); err != nil {
+				test.Fatal(err)
+			}
+			if dbfx.Count(test, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND handoff_note LIKE 'Decision wait guard:%'`, fixture.issueID) != 0 {
+				test.Fatal("guard admitted a leader task on a paused or parked issue")
+			}
+			if dbfx.Count(test, `SELECT count(*) FROM issue WHERE id = $1 AND metadata ?| ARRAY['decision_wait_started_at','decision_wait_alert_id','decision_wait_missing_request','decision_wait_route_error']`, fixture.issueID) != 0 {
+				test.Fatal("guard kept a wait episode on a paused or parked issue")
 			}
 		})
 	}

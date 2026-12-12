@@ -1,4 +1,4 @@
-export type { Issue, IssueStatus, BuiltInIssueStatus, IssuePriority, IssueAssigneeType, IssueMetadata, IssueMetadataValue, IssueReaction, SourceContextAttachment, SourceContextAuthor, SourceContextIssueSnapshot, SourceContextCommentSnapshot, SourceContextSnapshot, SourceContextLimitUsage, SourceContextPreview, CommentPreview, SourceContextAuthorState, IssueSourceContext,
+export type { Issue, IssueStatus, BuiltInIssueStatus, IssuePriority, IssueAssigneeType, IssueMetadata, IssueMetadataValue, IssueReaction, SourceContextAttachment, SourceContextAuthor, SourceContextIssueSnapshot, SourceContextCommentSnapshot, SourceContextSnapshot, SourceContextLimitUsage, SourceContextPreview, CommentPreview, SourceContextAuthorState, IssueSourceContext, AutopilotTriggerSource, IssueAutopilotOrigin,
   IssueDuplicateOf,
   IssueBlocker,
   IssueUnread,
@@ -46,6 +46,7 @@ export type {
   TaskInitContext,
   TaskInitContextPart,
   TaskPresetRun,
+  TaskProvenance,
   TaskPresetSettings,
   TaskPresetSkip,
   ReassignTaskResponse,
@@ -229,6 +230,7 @@ export {
 } from "./attachment-url";
 export type {
   ChatSession,
+  ChatEffectiveRuntime,
   ChatAttentionView,
   ChatAttentionBatch,
   ChatStaleLevel,

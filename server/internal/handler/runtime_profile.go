@@ -775,9 +775,12 @@ func (h *Handler) DeleteRuntimeProfile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to commit transaction")
 		return
 	}
+	deletedIDs := make([]pgtype.UUID, 0, len(deletedRuntimes))
 	for _, runtime := range deletedRuntimes {
 		h.NotifyRuntimeGone(uuidToString(runtime.ID))
+		deletedIDs = append(deletedIDs, runtime.ID)
 	}
+	h.clearChatRuntimeOverrides(r.Context(), deletedIDs...)
 
 	// Tell connected clients to refetch the runtime list (instances vanished),
 	// and fan out the per-runtime teardown so unbound agents and cancelled

@@ -87,7 +87,12 @@ func TestClearedNoMemberEventStartsNoRepair(t *testing.T) {
 func TestNotifyOnlyFromRepairRunSettlesRoot(t *testing.T) {
 	setAskGuardMode(t, "block")
 	f := newAskGuardCommentFixture(t)
-	event := repairEvent(t, f.intentFixture, "comment_ask", nil, notifyClearReport)
+	// A memberless ask is now delivered to the default recipient, so the event
+	// is put into repair directly: the root under test is a no-member event.
+	setAskGuardMode(t, "block")
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed' WHERE id = $1`, f.taskID)
+	event := insertRepairEvent(t, f.intentFixture, f.taskID, "comment_ask", nil, notifyClearReport)
+	dbfx.Exec(t, `UPDATE ask_guard_event SET repair_reason = $2 WHERE id = $1`, event, askRecoveryNotSingle)
 	admitRepairs(t)
 	repairTask := onlyRepairTask(t, f.intentFixture)
 

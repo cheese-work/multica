@@ -210,9 +210,15 @@ export function ChatPage() {
   // pass and is idempotent under StrictMode's double-invoke.
 
   // URL → store: deep link, refresh, notification click, back/forward.
+  // A bare `/chat` entered from another route (rail, shortcut) keeps the
+  // active session: the store → URL effect writes it back into the URL.
+  const enteredBare = useRef(!urlSession && !urlNew && !urlAgent);
   useEffect(() => {
     if (!isCurrentChatRoute || getCurrentSlug() !== workspaceSlug) return;
     pendingWrite.current = null;
+    // Cleared by the first URL change, not by this run: StrictMode runs it twice.
+    if (urlSession || urlNew) enteredBare.current = false;
+    else if (enteredBare.current) return;
     if (urlSession !== useChatStore.getState().activeSessionId) {
       c.setActiveSession(urlSession);
     }

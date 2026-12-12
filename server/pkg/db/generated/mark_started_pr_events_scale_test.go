@@ -73,6 +73,7 @@ func TestMarkStartedPREventsDeliveredReadsBoundedBuffers(t *testing.T) {
 			t.Fatalf("seed: %v\n%s", err, statement)
 		}
 	}
+	reindexPendingPREvents(ctx, t, tx) // CHE-12441: dead entries of earlier seeds count as rows examined
 	for _, table := range []string{"issue_pr_event", "issue_wakeup", "issue_wakeup_receipt", "github_pull_request"} {
 		if _, err := tx.Exec(ctx, "ANALYZE "+table); err != nil {
 			t.Fatal(err)
