@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/runguard"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -76,19 +76,11 @@ const (
 // WeeklyRunGuardModeFromSettings reads settings.run_guard.mode. Absent or
 // unreadable, the guard blocks: the default is today's behavior.
 func WeeklyRunGuardModeFromSettings(settings []byte) string {
-	var doc struct {
-		Guard struct {
-			Mode string `json:"mode"`
-		} `json:"run_guard"`
-	}
-	if json.Unmarshal(settings, &doc) != nil {
+	mode, err := runguard.EffectivePath(settings, "runaway", []string{"run_guard", "mode"}, runguard.Block)
+	if err != nil {
 		return WeeklyRunGuardBlock
 	}
-	switch doc.Guard.Mode {
-	case WeeklyRunGuardOff, WeeklyRunGuardWarn:
-		return doc.Guard.Mode
-	}
-	return WeeklyRunGuardBlock
+	return string(mode)
 }
 
 // weeklyRunGuardMode is the workspace's mode for the issue. A read that fails

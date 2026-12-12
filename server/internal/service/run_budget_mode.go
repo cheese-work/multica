@@ -2,9 +2,9 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/runguard"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -21,19 +21,11 @@ const (
 // RunBudgetModeFromSettings reads settings.run_budget.mode. Absent or
 // unreadable, the budget blocks.
 func RunBudgetModeFromSettings(settings []byte) string {
-	var doc struct {
-		Budget struct {
-			Mode string `json:"mode"`
-		} `json:"run_budget"`
-	}
-	if json.Unmarshal(settings, &doc) != nil {
+	mode, err := runguard.EffectivePath(settings, "runaway", []string{"run_budget", "mode"}, runguard.Block)
+	if err != nil {
 		return RunBudgetModeBlock
 	}
-	switch doc.Budget.Mode {
-	case RunBudgetModeOff, RunBudgetModeWarn:
-		return doc.Budget.Mode
-	}
-	return RunBudgetModeBlock
+	return string(mode)
 }
 
 // runBudgetMode is the mode of the workspace. A failed read blocks, so an

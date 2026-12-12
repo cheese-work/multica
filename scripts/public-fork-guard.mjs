@@ -39,6 +39,19 @@ export function checkPaths(paths, rules) {
   return hits;
 }
 
+// Strip only the canonical git-generated `into agent/<branch>` target suffix on merge-commit subjects.
+// Source branch names, non-merge commits, trailing prose, and merge body lines stay scanned.
+const MERGE_AGENT_BRANCH_SUBJECT = /^(Merge (?:remote-tracking )?branch '[^']+'(?: of \S+)?) into agent\/[A-Za-z0-9._/-]+$/;
+
+export function sanitizeCommitMessage(message, isMerge) {
+  if (!isMerge) return message;
+  const nl = message.indexOf("\n");
+  const subject = nl === -1 ? message : message.slice(0, nl);
+  const rest = nl === -1 ? "" : message.slice(nl);
+  const cleaned = subject.replace(/\r$/, "").replace(MERGE_AGENT_BRANCH_SUBJECT, "$1");
+  return cleaned + rest;
+}
+
 // One hit per (line, rule).
 export function checkText(label, text, rules) {
   const hits = [];
@@ -96,9 +109,11 @@ export function run({ base, head, rulesPath = DEFAULT_RULES, title = "", body = 
   if (diff.status !== 0) diff = git(["diff", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=AM", "--no-renames", base, head]);
   if (diff.status !== 0) throw new Error(`git diff failed: ${diff.stderr.trim()}`);
   hits.push(...checkAddedLines(diff.stdout, rules));
-  must(["log", "--format=%H%x01%B%x00", `${base}..${head}`]).split("\0").filter((c) => c.trim()).forEach((entry) => {
-    const [sha, message] = entry.trim().split("\u0001");
-    hits.push(...checkText(`commit ${String(sha).slice(0, 12)}`, message ?? "", rules));
+  must(["log", "--format=%H%x01%P%x01%B%x00", `${base}..${head}`]).split("\0").filter((c) => c.trim()).forEach((entry) => {
+    const [sha, parents = "", ...rest] = entry.replace(/^\r?\n/, "").split("\u0001");
+    const isMerge = parents.trim().split(/\s+/).filter(Boolean).length > 1;
+    const message = sanitizeCommitMessage(rest.join("\u0001"), isMerge);
+    hits.push(...checkText(`commit ${String(sha).trim().slice(0, 12)}`, message, rules));
   });
   if (title) hits.push(...checkText("PR title", title, rules));
   if (body) hits.push(...checkText("PR body", body, rules));

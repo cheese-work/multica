@@ -169,7 +169,8 @@ func launch(t *testing.T, srv *httptest.Server, tr *wireTrace, live func() int, 
 	t.Cleanup(func() { multicaExe = os.Executable })
 
 	env := map[string]string{}
-	rb, err := applyRunBroker(sandbox.ModeOn, true, cfg, nil, env, quietLog())
+	task := Task{ID: "task-1", IssueID: "issue-1", Epoch: 3, Profile: profile, Scopes: scopes, PinnedRepo: "https://github.com/o/r.git"}
+	rb, err := applyRunBroker(sandbox.ModeOn, true, cfg, nil, task, "", env, quietLog())
 	if err != nil || rb == nil {
 		t.Fatalf("applyRunBroker: rb=%v err=%v", rb, err)
 	}
@@ -177,7 +178,6 @@ func launch(t *testing.T, srv *httptest.Server, tr *wireTrace, live func() int, 
 
 	c := NewClient(srv.URL)
 	c.SetToken("tok")
-	task := Task{ID: "task-1", IssueID: "issue-1", Epoch: 3, Profile: profile, Scopes: scopes, PinnedRepo: "https://github.com/o/r.git"}
 	rp, err := startRunReadProxy(c, task, rb, env, launchRestricted, quietLog())
 	if err != nil {
 		t.Fatalf("startRunReadProxy: %v", err)

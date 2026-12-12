@@ -444,3 +444,25 @@ func setRoutingJobRaw(stored map[string]json.RawMessage, cfg RoutingAgentConfig)
 	stored[backgroundAgentsKey], err = json.Marshal(jobs)
 	return err
 }
+
+// routerAgentSet returns a predicate for the workspace's configured Router
+// agents: the primary, the fallback and every per-status override
+// (CHE-12075). Nothing is a Router when routing is off or unreadable.
+func routerAgentSet(ctx context.Context, q *db.Queries, ws pgtype.UUID) func(pgtype.UUID) bool {
+	cfg, err := loadRoutingAgent(ctx, q, ws)
+	if err != nil || cfg.AgentID == "" {
+		return func(pgtype.UUID) bool { return false }
+	}
+	ids := map[pgtype.UUID]bool{}
+	add := func(raw string) {
+		if id, err := util.ParseUUID(raw); err == nil && id.Valid {
+			ids[id] = true
+		}
+	}
+	add(cfg.AgentID)
+	add(cfg.FallbackAgentID)
+	for _, raw := range cfg.Overrides {
+		add(raw)
+	}
+	return func(id pgtype.UUID) bool { return ids[id] }
+}

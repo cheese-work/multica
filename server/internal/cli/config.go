@@ -184,6 +184,12 @@ type CLIConfig struct {
 	// intentionally local-only (it is never sent to the server) because the
 	// path is a property of this machine, not of the shared profile.
 	ProfileCommandOverrides map[string]string `json:"profile_command_overrides,omitempty"`
+
+	// RuntimeProfileSandboxModes is a per-machine map of custom runtime
+	// profile_id -> sandbox mode ("audit" or "on"). Absent means "use the
+	// daemon's global sandbox default (MULTICA_SANDBOX_MODE)". Never sent
+	// to the server or editable from a task run.
+	RuntimeProfileSandboxModes map[string]string `json:"runtime_profile_sandbox_modes,omitempty"`
 }
 
 // BackendOverrides holds per-backend configuration overrides. Each field is

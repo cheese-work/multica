@@ -138,8 +138,8 @@ func TestChatCompactRefusesAfterOtherAgentClaimsJustBefore(t *testing.T) {
 	if got := taskStatus(t, queued); got != "dispatched" {
 		t.Fatalf("agent B task = %q, want dispatched", got)
 	}
-	if status, body := postCompact(t, fx.token, "x"); status != http.StatusConflict && status != http.StatusForbidden {
-		t.Fatalf("compact after the other agent's claim = %d %s, want 403 or 409", status, body)
+	if status, body := postCompact(t, fx.token, "x"); status != http.StatusUnauthorized {
+		t.Fatalf("compact with a settled caller token after the other agent's claim = %d %s, want 401", status, body)
 	}
 	assertCompactUntouched(t, fx.sessionID)
 }
@@ -252,9 +252,10 @@ func lockOrderRace(t *testing.T, otherAgent bool) {
 			if claimErr != nil {
 				t.Fatalf("iteration %d: claim: %v", i, claimErr)
 			}
+			// 401: the caller completed before auth read its token.
 			// 403: the caller completed before the handler read it. 409: the claim won.
-			if compactCode != http.StatusOK && compactCode != http.StatusConflict && compactCode != http.StatusForbidden {
-				t.Fatalf("iteration %d: compact = %d %s, want 200, 403 or 409", i, compactCode, compactBody)
+			if compactCode != http.StatusOK && compactCode != http.StatusConflict && compactCode != http.StatusForbidden && compactCode != http.StatusUnauthorized {
+				t.Fatalf("iteration %d: compact = %d %s, want 200, 401, 403 or 409", i, compactCode, compactBody)
 			}
 			var callerStatus string
 			if err := testPool.QueryRow(ctx(), `SELECT status FROM agent_task_queue WHERE id = $1`, fx.taskID).Scan(&callerStatus); err != nil {

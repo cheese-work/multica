@@ -292,9 +292,8 @@ func TestShouldEnqueueSquadLeaderOnComment_AgentAuthoredCommentsNeedExplicitMent
 		}
 	})
 
-	// Case 5: a worker result that @mentions a human or @all only notifies
-	// people — it must still close the loop back to the leader, while the
-	// leader's own self-trigger guard keeps holding for the same content.
+	// Human and broadcast mentions do not grant an implicit agent wake when
+	// the strict policy is enabled; self-trigger suppression also holds.
 	memberMention := "[@Bob](mention://member/" + testUserID + ")"
 	for _, tc := range []struct{ name, content string }{
 		{"member mention", memberMention + " please review the PR"},
@@ -302,10 +301,10 @@ func TestShouldEnqueueSquadLeaderOnComment_AgentAuthoredCommentsNeedExplicitMent
 		{"member mention and all", memberMention + " [@all](mention://all/all) PR is up"},
 	} {
 		content := tc.content
-		t.Run("worker comment with "+tc.name+" wakes leader", func(t *testing.T) {
+		t.Run("worker comment with "+tc.name+" does not implicitly wake leader", func(t *testing.T) {
 			clearTasks()
-			if got := shouldEnqueueSquadLeaderOnCommentForTest(ctx, fx.Issue, content, "agent", fx.OtherID); !got {
-				t.Fatalf("worker comment %q: expected leader to wake, got skip", content)
+			if got := shouldEnqueueSquadLeaderOnCommentForTest(ctx, fx.Issue, content, "agent", fx.OtherID); got {
+				t.Fatalf("worker comment %q: expected implicit wake suppressed", content)
 			}
 		})
 		t.Run("leader comment with "+tc.name+" does not self-trigger", func(t *testing.T) {

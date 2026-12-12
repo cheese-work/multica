@@ -37,11 +37,18 @@ func (h *Handler) askGuardAllowsComment(w http.ResponseWriter, r *http.Request, 
 			return false
 		}
 	} else if err := decisiontx.CheckCommentAsk(content); err != nil {
-		if !h.askGuardMemberMention(w, r, issue, task, pgtype.UUID{}, "comment_ask", content, "multica decision request --kind action ... with observed, files and dry_run, or add --notify-only to multica issue comment add if the comment needs no answer (comment refused: "+err.Error()+")") {
+		if !h.askGuardMemberMention(w, r, issue, task, pgtype.UUID{}, "comment_ask", content, h.commentAskFix()+" (comment refused: "+err.Error()+")") {
 			return false
 		}
 	}
 	return h.askGuardReversibleComment(w, r, issue, task, parent, content)
+}
+
+func (h *Handler) commentAskFix() string {
+	if h.ActionRequestsEnabled {
+		return "multica decision request --kind action ... with observed, files and dry_run, or add --notify-only to multica issue comment add if the comment needs no answer"
+	}
+	return "multica decision request --for <member-id> --class <spend|deploy|publish|irreversible|product_direction> ... with human_steps (observed, files and dry_run), or add --notify-only to multica issue comment add if the comment needs no answer"
 }
 
 // askGuardAllowsCommentEdit is S2 for an edit. A plain edit has no typed kind,

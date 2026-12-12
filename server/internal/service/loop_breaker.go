@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/runguard"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -70,6 +71,33 @@ type LoopBreakerTripped struct {
 	// stage queue: it waits there and the release job starts it once the window
 	// clears, so the handler does not block the issue (CHE-9722).
 	Deferred bool
+	// Warn marks a would-be refusal when run_guards.runaway is "warn".
+	Warn bool
+}
+
+// LoopBreakerModeFromSettings reads run_guards.runaway for the loop breaker.
+// When unset or unreadable it defaults to block (existing behavior).
+func LoopBreakerModeFromSettings(settings []byte) string {
+	m, err := runguard.Parse(settings)
+	if err != nil {
+		return string(runguard.Block)
+	}
+	if m.HasRunaway {
+		return string(m.Runaway)
+	}
+	return string(runguard.Block)
+}
+
+func loopBreakerMode(ctx context.Context, q *db.Queries, issueID pgtype.UUID) string {
+	issue, err := q.GetIssue(ctx, issueID)
+	if err != nil {
+		return string(runguard.Block)
+	}
+	ws, err := q.GetWorkspace(ctx, issue.WorkspaceID)
+	if err != nil {
+		return string(runguard.Block)
+	}
+	return LoopBreakerModeFromSettings(ws.Settings)
 }
 
 var onLoopBreakerTripped atomic.Pointer[func(context.Context, LoopBreakerTripped)]
@@ -101,19 +129,31 @@ func guardLoopBreaker(ctx context.Context, q *db.Queries, issueID pgtype.UUID, t
 	if runs < int64(cfg.MaxRuns-1) {
 		return nil
 	}
+	mode := loopBreakerMode(ctx, q, issueID)
+	if mode == string(runguard.Off) {
+		return nil
+	}
+	warn := mode == string(runguard.Warn)
 	// A review run of a queued PR is deferred, not dropped: the refusal is
 	// recorded as a stage wait and the release job retries it until the window
 	// clears, so the run rate stays at the breaker's limit.
-	deferred, err := deferLoopBreakerRefusal(ctx, q, issueID, target)
-	if err != nil {
-		return err
+	var deferred *stageFullError
+	if !warn {
+		var err error
+		deferred, err = deferLoopBreakerRefusal(ctx, q, issueID, target)
+		if err != nil {
+			return err
+		}
 	}
 	if stageReleaseFrom(ctx) {
+		if warn {
+			return nil
+		}
 		// The release job re-tries every tick: refuse again, quietly.
 		return refusalOrDeferred(deferred)
 	}
 	if hook := onLoopBreakerTripped.Load(); hook != nil {
-		event := LoopBreakerTripped{IssueID: issueID, AgentID: target.AgentID, Runs: runs, Window: cfg.Window, Triggers: []string{target.Trigger}, Deferred: deferred != nil}
+		event := LoopBreakerTripped{IssueID: issueID, AgentID: target.AgentID, Runs: runs, Window: cfg.Window, Triggers: []string{target.Trigger}, Deferred: deferred != nil, Warn: warn}
 		// Best effort: the alert loses its trigger list, never the refusal.
 		if kinds, err := q.ListAgentIssueRunTriggersSince(ctx, db.ListAgentIssueRunTriggersSinceParams{
 			IssueID: issueID, AgentID: target.AgentID, CreatedAt: since, Limit: int32(cfg.MaxRuns - 1),
@@ -126,6 +166,9 @@ func guardLoopBreaker(ctx context.Context, q *db.Queries, issueID pgtype.UUID, t
 		// The guard runs inside the enqueue transaction; the hook writes the
 		// issue on its own connection after the caller is done with it.
 		goRunBudgetHook(func() { (*hook)(context.WithoutCancel(ctx), event) })
+	}
+	if warn {
+		return nil
 	}
 	return refusalOrDeferred(deferred)
 }

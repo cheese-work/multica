@@ -628,6 +628,8 @@ RETURNING id
 	t.Cleanup(func() {
 		for _, workspaceID := range []string{targetWorkspaceID, neighborWorkspaceID} {
 			_, _ = testPool.Exec(context.Background(), `DELETE FROM workspace WHERE id = $1`, workspaceID)
+			_, _ = testPool.Exec(context.Background(), `DELETE FROM chat_turn_outcome WHERE workspace_id = $1`, workspaceID)
+			_, _ = testPool.Exec(context.Background(), `DELETE FROM chat_wakeup_fork_saved WHERE workspace_id = $1`, workspaceID)
 			_, _ = testPool.Exec(context.Background(), `DELETE FROM task_usage_hourly_dirty WHERE workspace_id = $1`, workspaceID)
 			_, _ = testPool.Exec(context.Background(), `DELETE FROM runtime_profile WHERE workspace_id = $1`, workspaceID)
 			_, _ = testPool.Exec(context.Background(), `DELETE FROM channel_media_pending_object WHERE workspace_id = $1`, workspaceID)
@@ -654,6 +656,24 @@ INSERT INTO issue (workspace_id, title, creator_type, creator_id)
 VALUES ($1, 'Workspace delete tenant isolation', 'member', $2)
 RETURNING id
 `, fixture.workspaceID, testUserID).Scan(&fixture.issueID)
+		dbfx.Exec(t, `
+INSERT INTO chat_turn_outcome (task_id, workspace_id, chat_session_id, chain_root_session_id, user_id, kind)
+VALUES (gen_random_uuid(), $1, gen_random_uuid(), gen_random_uuid(), $2, 'question')
+`, fixture.workspaceID, testUserID)
+		dbfx.Exec(t, `
+INSERT INTO issue_idle_guard (issue_id, workspace_id, state)
+VALUES ($1, $2, 'watching')
+`, fixture.issueID, fixture.workspaceID)
+		dbfx.Exec(t, `
+INSERT INTO chat_wakeup_fork_saved (
+	conversion_id, id, workspace_id, chat_session_id, agent_id, instruction, fire_at,
+	status, created_at, title, event_type, filter_actor_type, until_status, on_timeout
+)
+VALUES (
+	floor(random() * 1000000000)::bigint, gen_random_uuid(), $1, gen_random_uuid(), gen_random_uuid(),
+	'workspace-private recovery data', now(), 'pending', now(), 'workspace teardown fixture', '', '', '', 'drop'
+)
+`, fixture.workspaceID)
 		dbfx.Exec(t, `
 INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content)
 VALUES ($1, $2, 'member', $3, 'Workspace delete tenant isolation')
@@ -739,6 +759,8 @@ VALUES (
 		"issue":                         "workspace_id",
 		"comment":                       "workspace_id",
 		"inbox_item":                    "workspace_id",
+		"chat_turn_outcome":             "workspace_id",
+		"chat_wakeup_fork_saved":        "workspace_id",
 		"runtime_profile":               "workspace_id",
 		"task_usage_hourly_dirty":       "workspace_id",
 		"channel_media_pending_object":  "workspace_id",
@@ -764,6 +786,9 @@ SELECT COUNT(*) FROM `+table+` WHERE `+predicate+` = $1
 		if count != 0 {
 			t.Fatalf("deleted target %s rows = %d, want 0", table, count)
 		}
+	}
+	if count := dbfx.Count(t, `SELECT COUNT(*) FROM issue_idle_guard WHERE workspace_id = $1`, neighborWorkspaceID); count != 1 {
+		t.Fatalf("neighbor issue_idle_guard rows = %d, want 1", count)
 	}
 
 	var neighborMediaState string
@@ -1332,6 +1357,67 @@ VALUES ($1, 'member', $3, $4), ($1, 'member', $4, $4), ($2, 'member', $3, $4)
 	}
 }
 
+// TestDeleteMember_PrunesSquadMemberships: a removed member must leave the
+// squads they belonged to, so squad rosters stop listing them and a re-invited
+// user does not silently rejoin. Scoped to that user and to this workspace.
+func TestDeleteMember_PrunesSquadMemberships(t *testing.T) {
+	fx := setupRevocationFixture(t, "handler-tests-revoke-squad-member", "daemon-revoke-squad-member")
+
+	insertSquad := func(workspaceID string) string {
+		id := dbfx.Insert(t, "squad", testutil.Cols{
+			"workspace_id": workspaceID,
+			"name":         fmt.Sprintf("Revocation squad %d", time.Now().UnixNano()),
+			"leader_id":    fx.AgentID,
+			"creator_id":   testUserID,
+		})
+		dbfx.Cleanup(t, `DELETE FROM squad_member WHERE squad_id = $1`, id)
+		dbfx.Cleanup(t, `DELETE FROM squad WHERE id = $1`, id)
+		return id
+	}
+	squadID := insertSquad(fx.WorkspaceID)
+	otherWorkspaceID := dbfx.Insert(t, "workspace", testutil.Cols{
+		"name":         "Revocation squad other workspace",
+		"slug":         fmt.Sprintf("handler-tests-revoke-squad-member-other-%d", time.Now().UnixNano()),
+		"description":  "tenant-scope regression fixture",
+		"issue_prefix": "RSO",
+	})
+	otherSquadID := insertSquad(otherWorkspaceID)
+	dbfx.Exec(t, `
+INSERT INTO squad_member (squad_id, member_type, member_id)
+VALUES ($1, 'member', $3), ($1, 'member', $4), ($1, 'agent', $5), ($2, 'member', $3)
+`, squadID, otherSquadID, fx.TargetUserID, testUserID, fx.AgentID)
+
+	req := newRequest("DELETE", "/api/workspaces/"+fx.WorkspaceID+"/members/"+fx.MemberID, nil)
+	req.Header.Set("X-Workspace-ID", fx.WorkspaceID)
+	req = withURLParams(req, "id", fx.WorkspaceID, "memberId", fx.MemberID)
+	testutil.Call(t, testHandler.DeleteMember, req).Want(http.StatusNoContent)
+
+	inSquad := func(squadID, memberType, memberID string) bool {
+		t.Helper()
+		ok, err := testHandler.Queries.IsSquadMember(context.Background(), db.IsSquadMemberParams{
+			SquadID:    parseUUID(squadID),
+			MemberType: memberType,
+			MemberID:   parseUUID(memberID),
+		})
+		if err != nil {
+			t.Fatalf("read squad member: %v", err)
+		}
+		return ok
+	}
+	if inSquad(squadID, "member", fx.TargetUserID) {
+		t.Error("removed member is still in the squad")
+	}
+	if !inSquad(squadID, "member", testUserID) {
+		t.Error("remaining member was removed from the squad")
+	}
+	if !inSquad(squadID, "agent", fx.AgentID) {
+		t.Error("agent member was removed from the squad")
+	}
+	if !inSquad(otherSquadID, "member", fx.TargetUserID) {
+		t.Error("squad membership in another workspace was pruned")
+	}
+}
+
 // TestLeaveWorkspace_RevokesOwnRuntimes is the self-removal counterpart: when
 // a member leaves a workspace voluntarily, their own runtimes are revoked
 // with the same atomic write set as DeleteMember.
@@ -1745,7 +1831,7 @@ func TestListWorkspacesTaskCredentialSeesOnlyBoundWorkspace(t *testing.T) {
 	}
 
 	// The CLI lists workspaces without a workspace selector.
-	asAgent := middleware.Auth(testHandler.Queries, nil, nil, nil)(http.HandlerFunc(testHandler.ListWorkspaces))
+	asAgent := middleware.Auth(testHandler.Queries, nil, nil)(http.HandlerFunc(testHandler.ListWorkspaces))
 	req := testutil.WithHeaders(testutil.JSONRequest(http.MethodGet, "/api/workspaces", nil), "Authorization", "Bearer "+token)
 	var agent []WorkspaceResponse
 	testutil.Call(t, asAgent.ServeHTTP, req).Want(http.StatusOK).JSON(&agent)

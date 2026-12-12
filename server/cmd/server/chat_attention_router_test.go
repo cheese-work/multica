@@ -113,8 +113,8 @@ func TestChatAttentionDeniedToCloudNodeCredential(t *testing.T) {
 				t.Fatal(err)
 			}
 			response.Body.Close()
-			if response.StatusCode != http.StatusForbidden {
-				t.Errorf("forged %q: POST %s = %d, want 403", forged, path, response.StatusCode)
+			if response.StatusCode != http.StatusUnauthorized {
+				t.Errorf("forged %q: POST %s = %d, want 401 (mcn_ cloud PAT verification removed)", forged, path, response.StatusCode)
 			}
 		}
 	}

@@ -14,13 +14,20 @@ type daemonLaunchPath struct {
 // inventory that the daemon's launch paths implement.
 var daemonLaunchPaths = []daemonLaunchPath{
 	{name: "agent", routed: true},
-	{name: "background", routed: false},
-	{name: "script", routed: false},
+	{name: "background", routed: true},
+	{name: "script", routed: true},
 }
 
 func daemonSandboxState(cfg Config, isolated bool) protocol.DaemonSandboxState {
+	return daemonSandboxStateForMode(effectiveDaemonSandboxMode(cfg.SandboxMode), cfg, isolated)
+}
+
+func daemonSandboxStateForMode(mode sandbox.Mode, cfg Config, launcherIsolated bool) protocol.DaemonSandboxState {
+	mode = effectiveDaemonSandboxMode(mode)
+	isolated := false
 	brokerState := "off"
-	if cfg.SandboxMode == sandbox.ModeOn {
+	if mode == sandbox.ModeOn {
+		isolated = launcherIsolated
 		brokerState = "unconfigured"
 		if isolated && cfg.Broker != nil {
 			brokerState = "ready"
@@ -33,7 +40,7 @@ func daemonSandboxState(cfg Config, isolated bool) protocol.DaemonSandboxState {
 		}
 	}
 	return protocol.DaemonSandboxState{
-		Mode:             string(cfg.SandboxMode),
+		Mode:             string(mode),
 		Isolated:         isolated,
 		Broker:           brokerState,
 		UnsandboxedPaths: unsandboxed,

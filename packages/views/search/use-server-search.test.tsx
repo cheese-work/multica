@@ -16,8 +16,9 @@ vi.mock("@multica/core/search-index", () => ({
   searchIssues: mockFull,
   searchProjects: mockProjects,
 }));
+vi.mock("@multica/core/paths", () => ({ useCurrentWorkspace: () => ({ issue_prefix: "MUL" }) }));
 
-import { useServerSearch } from "./use-server-search";
+import { isWorkspaceIdentifier, useServerSearch } from "./use-server-search";
 
 const issue = (id: string) => ({ id, title: id }) as never;
 const settle = () => act(async () => {});
@@ -94,5 +95,58 @@ describe("useServerSearch title tier", () => {
     expect(mockApi.searchIssues).not.toHaveBeenCalled();
     expect(mockFull).toHaveBeenCalledTimes(1);
     expect(result.current.results.issues.map((i) => i.id)).toEqual(["t2"]);
+  });
+});
+
+describe("isWorkspaceIdentifier", () => {
+  it.each([
+    ["MUL-123", true],
+    ["mul-7", true],
+    ["MUL-", false],
+    ["MUL-0", false],
+    ["MUL-12a", false],
+    ["MUL-1234567890", false],
+    ["ABC-123", false],
+    ["MULX-1", false],
+    ["123", false],
+  ])("%s → %s", (q, want) => {
+    expect(isWorkspaceIdentifier(q, "MUL")).toBe(want);
+  });
+
+  it("never matches without a workspace prefix", () => {
+    expect(isWorkspaceIdentifier("MUL-1", undefined)).toBe(false);
+    expect(isWorkspaceIdentifier("MUL-1", "")).toBe(false);
+  });
+});
+
+describe("server search debounce", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.clearAllMocks();
+    mockLocalReady.mockReturnValue(false);
+    mockApi.searchIssues.mockResolvedValue({ issues: [] });
+    mockFull.mockResolvedValue({ issues: [] });
+    mockProjects.mockResolvedValue({ projects: [] });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("sends a full identifier without waiting", async () => {
+    renderHook(() => useServerSearch("MUL-123", { projects: false }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(mockFull).toHaveBeenCalledWith(expect.objectContaining({ q: "MUL-123" }));
+  });
+
+  it.each(["MUL-", "ABC-123", "123"])("debounces %s", async (q) => {
+    renderHook(() => useServerSearch(q, { projects: false }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(299);
+    });
+    expect(mockFull).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(mockFull).toHaveBeenCalledWith(expect.objectContaining({ q }));
   });
 });

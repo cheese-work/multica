@@ -1,0 +1,23 @@
+{
+  "fix": "Synthetic fixture policy violation: remove the seeded workspace path or identifier.",
+  "exempt": [
+    "scripts/public-fork-guard.mjs",
+    "scripts/public-fork-guard.test.mjs",
+    "scripts/public-fork-guard/",
+    ".github/CODEOWNERS",
+    "docs/exempt-exact.md",
+    "fixtures/exempt-dir/"
+  ],
+  "paths": [
+    { "id": "synth-path-plans", "pattern": "^\\.synth-plans/" },
+    { "id": "synth-path-evidence", "pattern": "^docs/synth-evidence/EX-[0-9]+" },
+    { "id": "synth-path-policy", "pattern": "^synth-config/internal-" }
+  ],
+  "names": [
+    { "id": "synth-agent-name", "pattern": "\\bsynth-runner\\b", "ignoreCase": true },
+    { "id": "synth-agent-lane", "pattern": "\\b(box1|box2)-[a-z0-9]", "ignoreCase": true },
+    { "id": "synth-product-org", "pattern": "acme-internal", "ignoreCase": true },
+    { "id": "synth-person", "pattern": "\\bAlexExample\\b|jdoe_ops", "ignoreCase": false },
+    { "id": "synth-workspace-repo", "pattern": "example-private-ops" }
+  ]
+}

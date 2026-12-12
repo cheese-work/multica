@@ -62,7 +62,7 @@ func generationToken(t *testing.T, userID, email, sid string, gen int, remaining
 
 func serveThroughAuth(queries *db.Queries, req *http.Request) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
-	middleware.Auth(queries, nil, nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	middleware.Auth(queries, nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})).ServeHTTP(rec, req)
 	return rec
@@ -218,7 +218,7 @@ func TestSessionGeneration_RenewalReadErrorFailsClosedEvenWithWarmCache(t *testi
 
 	called := false
 	rec := httptest.NewRecorder()
-	middleware.Auth(db.New(pool), nil, nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	middleware.Auth(db.New(pool), nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true
 	})).ServeHTTP(rec, cookieGET(tok))
 	if rec.Code != http.StatusServiceUnavailable || called {

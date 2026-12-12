@@ -12,10 +12,10 @@ export function StatusSummary({ summary }: { summary: string | null }) {
   if (!summary) return null;
   return (
     <div className="mt-5 rounded-lg border bg-muted/40 px-3 py-2">
-      <div className="text-xs font-medium text-muted-foreground">
+      <div className="text-caption font-medium text-muted-foreground">
         {t(($) => $.detail.status_summary_label)}
       </div>
-      <p className="mt-0.5 whitespace-pre-wrap break-words text-sm">{summary}</p>
+      <p className="mt-0.5 whitespace-pre-wrap break-words text-body">{summary}</p>
     </div>
   );
 }

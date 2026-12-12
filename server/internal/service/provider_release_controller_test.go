@@ -31,6 +31,21 @@ func newReleaseRig(t *testing.T) *releaseRig {
 	return &releaseRig{breakerRig: r, svc: newBreakerSvc(r), base: time.Now().UTC().Truncate(time.Second)}
 }
 
+// The new release-state migration must run only on a disposable test database.
+func useIsolatedReleaseDB(t *testing.T) {
+	t.Helper()
+	original := sharedTestPool(t)
+	isolated := testutil.IsolatedDB(t, original.Config().ConnString())
+	sharedPoolMu.Lock()
+	sharedPool = isolated
+	sharedPoolMu.Unlock()
+	t.Cleanup(func() {
+		sharedPoolMu.Lock()
+		sharedPool = original
+		sharedPoolMu.Unlock()
+	})
+}
+
 // newBreakerSvc builds a fresh service: a controller restart keeps no memory.
 func newBreakerSvc(r *breakerRig) *TaskService {
 	return NewTaskService(db.New(r.pool), r.pool, nil, events.New())
@@ -184,6 +199,81 @@ func TestReleaseControllerOneCanaryAcrossRestart(t *testing.T) {
 	r.pool.QueryRow(context.Background(), `SELECT canary_task_id FROM provider_breaker WHERE workspace_id=$1 AND provider='openai'`, r.workspaceID).Scan(&canary)
 	if canary != first[0] {
 		t.Fatalf("canary_task_id=%v, want the released row", canary)
+	}
+}
+
+func TestUnknownProviderReleaseCanarySurvivesRestartAndCooldown(t *testing.T) {
+	useIsolatedReleaseDB(t)
+	r := newReleaseRig(t)
+	ids := r.heldRows(t, 3)
+	for _, id := range ids {
+		r.x(t, `UPDATE agent_task_queue SET context=jsonb_set(context, '{provider_hold,provider}', '"unknown"') WHERE id=$1`, id)
+	}
+	r.tick(t, 0)
+	first := r.wantReleased(t, "first tick", ids, 1)[0]
+	r.svc = newBreakerSvc(r.breakerRig)
+	r.tick(t, time.Hour)
+	r.wantReleased(t, "after restart with canary active", ids, 1)
+	r.settle(t, first, "failed", pse, time.Hour)
+	r.tick(t, time.Hour+time.Second)
+	r.tick(t, time.Hour+9*time.Minute)
+	r.wantReleased(t, "failed canary cooldown", ids, 1)
+	r.tick(t, time.Hour+11*time.Minute)
+	r.wantReleased(t, "after cooldown", ids, 2)
+	var count int
+	if err := r.pool.QueryRow(context.Background(), `SELECT count(*) FROM provider_breaker WHERE workspace_id=$1 AND provider='unknown'`, r.workspaceID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("unknown breakers=%d err=%v", count, err)
+	}
+}
+
+func TestUnknownProviderReleaseHourlyCapAndExpiry(t *testing.T) {
+	useIsolatedReleaseDB(t)
+	r := newReleaseRig(t)
+	ids := r.heldRows(t, 9)
+	for _, id := range ids {
+		r.x(t, `UPDATE agent_task_queue SET context=jsonb_set(context, '{provider_hold,provider}', '"unknown"') WHERE id=$1`, id)
+	}
+	canary := pgtype.UUID{}
+	for k := 0; k <= 12; k++ {
+		at := time.Duration(k) * 301 * time.Second
+		if canary.Valid {
+			r.settle(t, canary, "cancelled", "", at-time.Second)
+		}
+		r.tick(t, at)
+		want := min(k+1, 6)
+		if k == 12 {
+			want = 7
+		}
+		got := r.wantReleased(t, fmt.Sprintf("tick %d", k), ids, want)
+		canary = got[len(got)-1]
+	}
+	// Expired rows are left to the expiry sweeper, even when the gate opens.
+	r.x(t, `UPDATE agent_task_queue SET context=jsonb_set(context, '{provider_hold,max_hold_until}', to_jsonb($2::text)) WHERE id=$1`, ids[7], r.base.Add(time.Hour).Format(time.RFC3339))
+	r.settle(t, canary, "cancelled", "", 70*time.Minute)
+	r.tick(t, 75*time.Minute)
+	if len(r.released(t, ids[7:8])) != 0 {
+		t.Fatal("expired hold was released")
+	}
+	if _, err := r.svc.FailExpiredProviderHolds(context.Background(), r.base.Add(75*time.Minute), 100); err != nil {
+		t.Fatal(err)
+	}
+	var status, reason string
+	if err := r.pool.QueryRow(context.Background(), `SELECT status, failure_reason FROM agent_task_queue WHERE id=$1`, ids[7]).Scan(&status, &reason); err != nil || status != "failed" || reason != "provider_breaker_hold_expired" {
+		t.Fatalf("expired hold: status=%s reason=%s err=%v", status, reason, err)
+	}
+}
+
+func TestUnknownProviderLegacyBreakerRemainsGate(t *testing.T) {
+	useIsolatedReleaseDB(t)
+	r := newReleaseRig(t)
+	ids := r.heldRows(t, 1)
+	r.x(t, `UPDATE agent_task_queue SET context=jsonb_set(context, '{provider_hold,provider}', '"unknown"') WHERE id=$1`, ids[0])
+	r.x(t, `INSERT INTO provider_breaker (workspace_id, provider, state, next_probe_at) VALUES ($1, 'unknown', 'open', now() + interval '1 day')`, r.workspaceID)
+	r.tick(t, 0)
+	r.wantReleased(t, "legacy breaker open", ids, 0)
+	var count int
+	if err := r.pool.QueryRow(context.Background(), `SELECT count(*) FROM unresolved_provider_release WHERE workspace_id=$1`, r.workspaceID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("unresolved release states=%d err=%v, want none while legacy breaker exists", count, err)
 	}
 }
 

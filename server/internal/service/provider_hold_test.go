@@ -26,6 +26,12 @@ func TestResolveModelProviderRealModels(t *testing.T) {
 		// [1m] is the context-window tag Claude Code appends; stripping
 		// exactly once must still land on the same SKU.
 		{"claude-sonnet-5[1m]", "anthropic"},
+		{"claude-sonnet-5-5", "anthropic"},
+		{"claude-haiku-5-5", "anthropic"},
+		{"claude-fable-5-2[1m]", "anthropic"},
+		{"GeMiNi-4-CaRbOn-HiGh", "google"},
+		{"gemini-4-neon-high", "google"},
+		{"gemini-4-hydrogen-high", "google"},
 		{"gpt-5.6-sol", "openai"},
 		{"gpt-5.6-terra", "openai"},
 		{"gpt-5.6-luna", "openai"},
@@ -121,6 +127,27 @@ func TestResolveModelProviderContextTagStrippedOnce(t *testing.T) {
 	// strip already, correctly, failed to match.
 	if _, ok := ResolveModelProvider("claude-opus-5[1m][2m]"); ok {
 		t.Error("doubly-tagged id resolved; context tag stripping must be exactly one pass")
+	}
+	if _, ok := ResolveModelProvider("claude-fable-5-2[1m][2m]"); ok {
+		t.Error("doubly-tagged fable id resolved; context tag stripping must be exactly one pass")
+	}
+}
+
+func TestResolveModelProviderAntigravityIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		model string
+		want  string
+		ok    bool
+	}{
+		{"antigravity/gemini-4-carbon-high", "google", true},
+		{"agy:claude-sonnet-5-5", "anthropic", true},
+		{"antigravity/not-a-known-model", "", false},
+		{"conflict:gemini-4-neon-high[bad][nested]", "", false},
+	} {
+		got, ok := ResolveModelProvider(tc.model)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("ResolveModelProvider(%q) = (%q, %v), want (%q, %v)", tc.model, got, ok, tc.want, tc.ok)
+		}
 	}
 }
 

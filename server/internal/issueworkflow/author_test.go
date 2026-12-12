@@ -38,3 +38,14 @@ func TestResolveHandlerAuthor(t *testing.T) {
 		t.Fatal("an author step with no author must resolve to nobody")
 	}
 }
+
+func TestNormalizeHandoffPreservesRoleHandlerPreset(t *testing.T) {
+	for _, typ := range []string{HandlerAuthor, HandlerReviewer} {
+		t.Run(typ, func(t *testing.T) {
+			got := NormalizeHandoff(Step{StatusKey: "in_progress", Handler: Handler{Type: typ, Preset: "build"}})
+			if got.Handler.Preset != "build" {
+				t.Fatalf("preset = %q, want build", got.Handler.Preset)
+			}
+		})
+	}
+}

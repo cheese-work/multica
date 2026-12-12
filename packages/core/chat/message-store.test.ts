@@ -69,7 +69,7 @@ describe("by-id chat message store", () => {
     upsertChatMessageToCaches(qc, sid, msg("m-2"));
 
     expect(Object.keys(entities(qc)!.byId)).toEqual(["m-1", "m-2"]);
-    expect(idLists(qc)).toEqual({ flat: ["m-1", "m-2"], byPage: { first: ["m-1", "m-2"] } });
+    expect(idLists(qc)).toEqual({ flat: ["m-1", "m-2"], byPage: { first: ["m-1", "m-2"] }, unreconciledUpsert: true });
     expect(pageIds(qc)).toEqual([["m-1", "m-2"]]);
     expect(flatIds(qc)).toEqual(["m-1", "m-2"]);
   });

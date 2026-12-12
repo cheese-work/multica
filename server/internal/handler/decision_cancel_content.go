@@ -82,6 +82,9 @@ func decisionCancelNote(reason string, cancelled decisionCancelIssue, requests [
 
 func decisionCancelOtherContent(reason string, cancelled decisionCancelIssue) string {
 	content := fmt.Sprintf("Decision request cancelled: %s. Issue: %s, status %s.", reason, cancelled.subject(), cancelled.status)
+	if reason == "stale_archived" {
+		content += " An owner or admin archived this stale card; the work it belonged to is paused, parked or old. Ask again with a new decision request if you still need a decision."
+	}
 	if reason == "human_removed" {
 		content += " The person asked is no longer a workspace member. Ask again with a new decision request."
 	}

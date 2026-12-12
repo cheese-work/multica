@@ -1,8 +1,8 @@
 // Package taskassert mints and verifies the signed doop task assertion
 // (plan CHE-7064 r3, D1.6).
 //
-// Token: "mta1." + base64url(JSON claims) + "." + base64url(Ed25519 signature
-// over the ASCII bytes "mta1." + payload). base64url is unpadded.
+// Token: "dta1." + base64url(JSON claims) + "." + base64url(Ed25519 signature
+// over the ASCII bytes "dta1." + payload). base64url is unpadded.
 // testdata/vector.json pins the format; doop copies it.
 package taskassert
 
@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	prefix   = "mta1."
+	prefix   = "dta1."
 	audience = "doop"
 	ttl      = 24 * time.Hour
 	maxSkew  = 60 * time.Second

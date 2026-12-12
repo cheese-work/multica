@@ -12,6 +12,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 	"github.com/multica-ai/multica/server/internal/daemon/readproxy"
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
+	"github.com/multica-ai/multica/server/internal/daemon/supervisor"
 	"github.com/multica-ai/multica/server/pkg/agent"
 	"github.com/multica-ai/multica/server/pkg/credentialexec"
 )
@@ -54,6 +55,7 @@ func init() {
 	// Core commands
 	issueCmd.GroupID = groupCore
 	inboxCmd.GroupID = groupCore
+	docCmd.GroupID = groupCore
 	issueStatusCatalogCmd.GroupID = groupCore
 	projectCmd.GroupID = groupCore
 	labelCmd.GroupID = groupCore
@@ -69,10 +71,13 @@ func init() {
 	skillCmd.GroupID = groupCore
 	squadCmd.GroupID = groupCore
 	chatCmd.GroupID = groupCore
+	decisionCmd.GroupID = groupCore
 
 	// Runtime commands
 	daemonCmd.GroupID = groupRuntime
 	runtimeCmd.GroupID = groupRuntime
+	environmentCmd.GroupID = groupRuntime
+	browserCmd.GroupID = groupRuntime
 
 	// Additional commands
 	authCmd.GroupID = groupAdditional
@@ -87,6 +92,9 @@ func init() {
 	githubCmd.GroupID = groupAdditional
 	gitCmd.GroupID = groupAdditional
 	guardCmd.GroupID = groupAdditional
+	auditCmd.GroupID = groupAdditional
+	ciWatchCmd.GroupID = groupAdditional
+	system1Cmd.GroupID = groupAdditional
 
 	rootCmd.AddCommand(issueCmd)
 	rootCmd.AddCommand(inboxCmd)
@@ -139,6 +147,9 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == readproxy.ShimHelperArg {
 		os.Exit(readproxy.ShimMain(os.Args[2:], os.Getenv, os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == supervisor.WorkerHelperArg {
+		os.Exit(runDaemonWorker(os.Args[2:]))
 	}
 	if err := agent.ApplyTaskEnvFileOverlay(); err != nil {
 		fmt.Fprintln(os.Stderr, err)

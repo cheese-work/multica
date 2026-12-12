@@ -53,6 +53,10 @@ func newAutoCaseSteps(t *testing.T, installationID int64, steps []map[string]any
 	// The shared test workspace keeps the auto-approver off, so the per-issue
 	// card tests exercise the path the kill switch leaves.
 	setAutoSettings(t, `{"run_budget_auto":{"enabled":true,"expected_checks":["go-test@15368@`+autoCIPath+`","web-e2e@15368@`+autoE2EPath+`"]}}`)
+	dbfx.Exec(t, `DELETE FROM decision_request WHERE workspace_id=$1 AND request_fingerprint LIKE 'server:run_budget_anomaly_batch:%'`, testWorkspaceID)
+	t.Cleanup(func() {
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM decision_request WHERE workspace_id=$1 AND request_fingerprint LIKE 'server:run_budget_anomaly_batch:%'`, testWorkspaceID)
+	})
 	c := newEdgeCase(t, installationID, steps)
 	agentID := seededReadyAgentID(t)
 	dbfx.Exec(t, `UPDATE issue_workflow SET max_runs_per_issue=5, run_budget_since=now()-interval '1 hour' WHERE id=$1`, c.workflowID)

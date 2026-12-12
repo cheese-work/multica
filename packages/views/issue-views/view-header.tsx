@@ -248,7 +248,6 @@ export function IssueViewHeader({
     } else {
       storeApi.getState().clearFilters();
     }
-    setDateFilter(null);
   };
   const saveAsNew = () =>
     actions.create({

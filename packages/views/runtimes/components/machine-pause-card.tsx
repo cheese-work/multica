@@ -203,7 +203,7 @@ export function MachinePauseCard({
               onClick={resume}
             >
               {resuming ? (
-                <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+                <Loader2 aria-hidden="true" className="size-3.5 animate-spin motion-reduce:animate-none" />
               ) : (
                 <Play aria-hidden="true" className="size-3.5" />
               )}
@@ -221,7 +221,7 @@ export function MachinePauseCard({
                     aria-busy={pausing}
                   >
                     {pausing ? (
-                      <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+                      <Loader2 aria-hidden="true" className="size-3.5 animate-spin motion-reduce:animate-none" />
                     ) : (
                       <Pause aria-hidden="true" className="size-3.5" />
                     )}

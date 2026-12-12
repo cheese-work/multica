@@ -1,6 +1,15 @@
 -- name: ListIdleStartedGuardWorkspaces :many
 SELECT id, settings FROM workspace
-WHERE settings -> 'idle_started_guard' ->> 'mode' IN ('shadow', 'act');
+WHERE COALESCE(
+  NULLIF(settings -> 'run_guards' ->> 'stall', ''),
+  settings -> 'idle_started_guard' ->> 'mode'
+) IN ('warn', 'shadow', 'block', 'act');
+
+-- name: ListStepWatchdogOnWorkspaces :many
+-- Workspaces where step_watchdog.mode is explicitly on; independent of the
+-- legacy idle_started_guard mode.
+SELECT id, settings FROM workspace
+WHERE settings -> 'step_watchdog' ->> 'mode' = 'on';
 
 -- name: ListIdleStartedGuardIssues :many
 -- Main scan. idle_since is the newest human or agent signal on the issue; system
@@ -11,6 +20,9 @@ WHERE settings -> 'idle_started_guard' ->> 'mode' IN ('shadow', 'act');
 -- an issue that carries an issue_idle_guard receipt, for re-checking its own episode.
 -- An open decision request under 72 h old on an issue with no park record is a
 -- continuation too: the answer wakes the asker (CHE-6460 D1d).
+-- An open child excludes its parent only while the child has a continuation of
+-- its own (active task, firing wakeup, PENDING PR check or fresh decision
+-- request); a blocked or parked child with none leaves the parent idle (CHE-12237).
 SELECT i.id, i.workspace_id, i.status, clock.idle_since::timestamptz AS idle_since
 FROM issue i
 CROSS JOIN LATERAL (
@@ -50,7 +62,32 @@ WHERE i.workspace_id = sqlc.arg('workspace_id')
     WHERE child.parent_issue_id = i.id AND child.status NOT IN ('done', 'cancelled')
       AND NOT EXISTS (
         SELECT 1 FROM issue_status s
-        WHERE s.workspace_id = child.workspace_id AND s.key = child.status AND s.category IN ('done', 'closed')))
+        WHERE s.workspace_id = child.workspace_id AND s.key = child.status AND s.category IN ('done', 'closed'))
+      AND (
+        EXISTS (
+          SELECT 1 FROM agent_task_queue t
+          WHERE t.issue_id = child.id AND t.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory'))
+        OR EXISTS (
+          SELECT 1 FROM issue_wakeup w
+          WHERE w.issue_id = child.id AND w.enabled AND w.paused_reason IS NULL
+            AND (
+              (w.system_rule IS NULL AND w.kind IN ('at', 'every', 'cron') AND w.next_fire_at IS NOT NULL)
+              OR (w.system_rule IS NULL AND w.kind = 'event' AND w.condition IS NULL
+                  AND (w.filter_actor_type = 'agent'
+                       OR (w.filter_actor_type IS NULL
+                           AND EXISTS (SELECT 1 FROM unnest(w.event_types) e WHERE e NOT LIKE 'comment.%'))))
+              OR (w.system_rule IS NULL AND w.condition ->> 'type' IN ('children_done', 'pull_request', 'github_run', 'other_issue'))
+              OR (w.system_rule LIKE 'pr\_%' AND EXISTS (
+                    SELECT 1 FROM issue_pull_request ip JOIN github_pull_request p ON p.id = ip.pull_request_id
+                    WHERE ip.issue_id = child.id AND p.state IN ('open', 'draft')))
+            ))
+        OR EXISTS (
+          SELECT 1 FROM issue_pull_request ip JOIN github_pull_request p ON p.id = ip.pull_request_id
+          WHERE ip.issue_id = child.id AND p.state IN ('open', 'draft') AND p.checks_rollup_state = 'PENDING')
+        OR EXISTS (
+          SELECT 1 FROM decision_request r
+          WHERE r.issue_id = child.id AND r.status = 'open' AND r.created_at > now() - interval '72 hours'
+            AND NOT EXISTS (SELECT 1 FROM issue_decision_park d WHERE d.issue_id = child.id))))
   AND NOT EXISTS (
     SELECT 1 FROM issue_pull_request ip JOIN github_pull_request p ON p.id = ip.pull_request_id
     WHERE ip.issue_id = i.id AND p.state IN ('open', 'draft') AND p.checks_rollup_state = 'PENDING')
@@ -58,6 +95,10 @@ WHERE i.workspace_id = sqlc.arg('workspace_id')
     SELECT 1 FROM decision_request r
     WHERE r.issue_id = i.id AND r.status = 'open' AND r.created_at > now() - interval '72 hours'
       AND NOT EXISTS (SELECT 1 FROM issue_decision_park d WHERE d.issue_id = i.id))
+  AND NOT EXISTS (
+    SELECT 1 FROM project p
+    WHERE p.id = i.project_id AND p.workspace_id = i.workspace_id
+      AND p.status IN ('paused', 'cancelled', 'completed'))
 ORDER BY clock.idle_since, i.id;
 
 -- name: IdleStartedGuardHumanWait :one
@@ -109,6 +150,10 @@ WHERE i.workspace_id = sqlc.arg('workspace_id')
     AND g.state = 'gave_up'
     AND g.moved_at IS NULL
     AND clock.idle_since <= g.idle_since)
+  AND NOT EXISTS (
+    SELECT 1 FROM project p
+    WHERE p.id = i.project_id AND p.workspace_id = i.workspace_id
+      AND p.status IN ('paused', 'cancelled', 'completed'))
 ORDER BY i.id;
 
 -- name: GetIssueIdleGuard :one
@@ -128,3 +173,138 @@ ON CONFLICT (issue_id) DO UPDATE SET
 
 -- name: DeleteIssueIdleGuard :exec
 DELETE FROM issue_idle_guard WHERE workspace_id = $1 AND issue_id = $2;
+
+-- name: ListCorrectedIdleStartedGuardIssues :many
+-- CHE-11666: distinct corrected candidate branch gated behind explicit
+-- step_watchdog.mode=on (or read-only shadow comparison). Fixes impossible
+-- task-only event wakeups and blanket pr_% exemptions while preserving
+-- genuine continuations, deferred tasks, explicit human waits, PENDING PR checks,
+-- and self/parent delivery stops. Open children count only when live (CHE-12237).
+SELECT i.id, i.workspace_id, i.status, clock.idle_since::timestamptz AS idle_since
+FROM issue i
+CROSS JOIN LATERAL (
+  SELECT GREATEST(
+    i.created_at,
+    (SELECT max(c.created_at) FROM comment c
+      WHERE c.issue_id = i.id AND c.deleted_at IS NULL AND c.author_type <> 'system'),
+    (SELECT max(GREATEST(t.created_at, t.completed_at)) FROM agent_task_queue t WHERE t.issue_id = i.id),
+    (SELECT max(a.created_at) FROM activity_log a
+      WHERE a.issue_id = i.id AND a.actor_type IN ('member', 'agent') AND a.action <> 'workflow_role')
+  ) AS idle_since
+) clock
+WHERE i.workspace_id = sqlc.arg('workspace_id')
+  AND (sqlc.narg('issue_id')::uuid IS NULL OR i.id = sqlc.narg('issue_id')::uuid)
+  AND i.status = ANY (sqlc.arg('statuses')::text[])
+  AND (sqlc.narg('episode')::bool IS TRUE OR NOT EXISTS (
+    SELECT 1 FROM issue_idle_guard g
+    WHERE g.issue_id = i.id
+      AND (
+        g.state <> 'resumed'
+        OR g.moved_at IS NULL
+        OR (
+          i.status = g.to_status
+          AND NOT EXISTS (
+            SELECT 1 FROM activity_log a
+            WHERE a.issue_id = i.id
+              AND a.action = 'status_changed'
+              AND a.created_at > g.moved_at
+              AND COALESCE(a.details->>'from', '') IS DISTINCT FROM COALESCE(a.details->>'to', '')
+              AND COALESCE(a.details->'trigger'->'cause'->>'kind', '') NOT IN (
+                'idle_guard_recovery', 'idle_guard_recovery_hold', 'watchdog', 'step_watchdog_budget', 'workflow_remap'
+              )
+          )
+        )
+      )
+  ))
+  AND clock.idle_since <= now() - make_interval(secs => sqlc.arg('after_seconds')::float8)
+  AND NOT EXISTS (
+    SELECT 1 FROM agent_task_queue t
+    WHERE t.issue_id = i.id AND t.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred'))
+  AND NOT EXISTS (
+    SELECT 1 FROM issue_wakeup w
+    WHERE w.issue_id = i.id AND w.enabled AND w.paused_reason IS NULL
+      AND (
+        (w.system_rule IS NULL AND w.kind IN ('at', 'every', 'cron') AND w.next_fire_at IS NOT NULL)
+        OR (w.system_rule IS NULL AND w.kind = 'event' AND w.condition IS NULL
+            AND (
+              (w.filter_actor_type IN ('agent', 'member')
+                AND EXISTS (SELECT 1 FROM unnest(w.event_types) e WHERE e NOT LIKE 'task.%'))
+              OR (w.filter_actor_type IS NULL
+                AND EXISTS (SELECT 1 FROM unnest(w.event_types) e WHERE e NOT LIKE 'comment.%' AND e NOT LIKE 'task.%'))
+              OR ((w.filter_actor_type IS NULL OR w.filter_actor_type = 'agent')
+                AND EXISTS (SELECT 1 FROM unnest(w.event_types) e WHERE e LIKE 'task.%')
+                AND EXISTS (
+                  SELECT 1 FROM agent_task_queue t
+                  WHERE t.issue_id = i.id
+                    AND t.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
+                    AND (w.filter_task_id IS NULL OR t.id = w.filter_task_id)
+                ))
+            ))
+        OR (w.system_rule IS NULL AND w.condition ->> 'type' IN ('children_done', 'pull_request', 'github_run', 'other_issue'))
+      ))
+  AND COALESCE(
+    (SELECT c.author_type = 'agent' AND c.content LIKE '%mention://member/%'
+     FROM comment c
+     WHERE c.issue_id = i.id AND c.deleted_at IS NULL AND c.author_type <> 'system'
+     ORDER BY c.created_at DESC, c.id DESC LIMIT 1),
+    false) IS FALSE
+  AND NOT EXISTS (
+    SELECT 1 FROM issue child
+    WHERE child.parent_issue_id = i.id AND child.status NOT IN ('done', 'cancelled')
+      AND NOT EXISTS (
+        SELECT 1 FROM issue_status s
+        WHERE s.workspace_id = child.workspace_id AND s.key = child.status AND s.category IN ('done', 'closed'))
+      AND (
+        EXISTS (
+          SELECT 1 FROM agent_task_queue t
+          WHERE t.issue_id = child.id
+            AND t.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred'))
+        OR EXISTS (
+          SELECT 1 FROM issue_wakeup w
+          WHERE w.issue_id = child.id AND w.enabled AND w.paused_reason IS NULL
+            AND (
+              (w.system_rule IS NULL AND w.kind IN ('at', 'every', 'cron') AND w.next_fire_at IS NOT NULL)
+              OR (w.system_rule IS NULL AND w.kind = 'event' AND w.condition IS NULL
+                  AND (
+                    (w.filter_actor_type IN ('agent', 'member')
+                      AND EXISTS (SELECT 1 FROM unnest(w.event_types) e WHERE e NOT LIKE 'task.%'))
+                    OR (w.filter_actor_type IS NULL
+                      AND EXISTS (SELECT 1 FROM unnest(w.event_types) e WHERE e NOT LIKE 'comment.%' AND e NOT LIKE 'task.%'))
+                    OR ((w.filter_actor_type IS NULL OR w.filter_actor_type = 'agent')
+                      AND EXISTS (SELECT 1 FROM unnest(w.event_types) e WHERE e LIKE 'task.%')
+                      AND EXISTS (
+                        SELECT 1 FROM agent_task_queue t
+                        WHERE t.issue_id = child.id
+                          AND t.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
+                          AND (w.filter_task_id IS NULL OR t.id = w.filter_task_id)
+                      ))
+                  ))
+              OR (w.system_rule IS NULL AND w.condition ->> 'type' IN ('children_done', 'pull_request', 'github_run', 'other_issue'))
+            ))
+        OR EXISTS (
+          SELECT 1 FROM issue_pull_request ip JOIN github_pull_request p ON p.id = ip.pull_request_id
+          WHERE ip.issue_id = child.id AND p.state IN ('open', 'draft') AND p.checks_rollup_state = 'PENDING')
+        OR EXISTS (
+          SELECT 1 FROM decision_request r
+          WHERE r.issue_id = child.id AND r.status = 'open' AND r.created_at > now() - interval '72 hours'
+            AND NOT EXISTS (SELECT 1 FROM issue_decision_park d WHERE d.issue_id = child.id))))
+  AND NOT EXISTS (
+    SELECT 1 FROM issue_pull_request ip JOIN github_pull_request p ON p.id = ip.pull_request_id
+    WHERE ip.issue_id = i.id AND p.state IN ('open', 'draft') AND p.checks_rollup_state = 'PENDING')
+  AND NOT EXISTS (
+    SELECT 1 FROM decision_request r
+    WHERE r.issue_id = i.id AND r.status = 'open' AND r.created_at > now() - interval '72 hours'
+      AND NOT EXISTS (SELECT 1 FROM issue_decision_park d WHERE d.issue_id = i.id))
+  AND NOT EXISTS (
+    SELECT 1 FROM project p
+    WHERE p.id = i.project_id AND p.workspace_id = i.workspace_id
+      AND p.status IN ('paused', 'cancelled', 'completed'))
+  AND COALESCE(i.description, '') NOT LIKE sqlc.arg('stop_prefix')::text
+  AND (i.metadata ->> 'delivery_stop' IS DISTINCT FROM 'stopped')
+  AND (i.metadata -> 'delivery_stop' ->> 'state' IS DISTINCT FROM 'stopped')
+  AND NOT EXISTS (
+    SELECT 1 FROM issue p
+    WHERE p.id = i.parent_issue_id
+      AND (p.metadata ->> 'delivery_stop' = 'stopped'
+           OR p.metadata -> 'delivery_stop' ->> 'state' = 'stopped'))
+ORDER BY clock.idle_since, i.id;

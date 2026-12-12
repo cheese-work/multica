@@ -39,7 +39,11 @@ is watched, and none of these continue it:
 - an enabled wakeup that will fire: `at`, `every`, `cron`, an agent-filtered or
   non-comment event, a `children_done`, `pull_request`, `github_run` or
   `other_issue` condition, or a `pr_*` system rule with an open or draft PR;
-- an open child issue that is not in a done or closed category;
+- an open child issue that is not in a done or closed category **and** has a
+  continuation of its own: an active task, a firing wakeup (same predicate as
+  above), an open or draft PR with `PENDING` checks, or an open decision request
+  under 72 h old with no park record. A `blocked` or `backlog` child with none of
+  these does not keep its parent quiet (CHE-12237);
 - an open or draft linked PR whose checks are `PENDING`.
 
 An issue that already carries an `idle_guard` receipt is skipped by the main

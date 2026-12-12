@@ -6,6 +6,9 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/multica-ai/multica/server/internal/issueworkflow"
+	"github.com/multica-ai/multica/server/pkg/dbid"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/issuestatus"
@@ -143,7 +146,34 @@ func unparkIssueAfterDecision(ctx context.Context, queries *db.Queries, issue db
 				return previous, nil, err
 			}
 		}
-		if target != issue.Status {
+		var engineer pgtype.UUID // set when the Router must give way to a resolved author
+		if target != issue.Status && issue.AssigneeType.String == issueworkflow.HandlerAgent && routerHoldsAuthorStep(ctx, queries, issue, target) {
+			// The Router routes, it does not implement (CHE-12075): resolve the
+			// eligible author and hand the step to it; when none resolves the
+			// move is refused visibly and the issue keeps its routing status.
+			humans, herr := authorHumans(ctx, queries, issue.WorkspaceID, subjectOf(issue))
+			if herr == nil && humans.AuthorID.Valid && !routerAgentSet(ctx, queries, issue.WorkspaceID)(humans.AuthorID) {
+				engineer = humans.AuthorID
+			} else {
+				if _, cerr := queries.CreateComment(ctx, db.CreateCommentParams{
+					ID: dbid.NewV7(), IssueID: issue.ID, WorkspaceID: issue.WorkspaceID,
+					AuthorType: "system", AuthorID: pgtype.UUID{Valid: true}, Type: "system",
+					Content: "Decision answered, but the resume to `" + target + "` is refused: the routing agent cannot implement and no author resolves for this step. The issue stays in `" + issue.Status + "`. Configure an author in capability routing or name one, then move the issue.",
+				}); cerr != nil {
+					return previous, nil, cerr
+				}
+				target = issue.Status
+			}
+		}
+		if engineer.Valid {
+			if issue, err = queries.UpdateIssue(ctx, db.UpdateIssueParams{
+				ID: issue.ID, Status: pgtype.Text{String: target, Valid: true},
+				AssigneeType: pgtype.Text{String: issueworkflow.HandlerAgent, Valid: true}, AssigneeID: engineer,
+				PreserveProject: pgtype.Bool{Bool: true, Valid: true},
+			}); err != nil {
+				return previous, nil, err
+			}
+		} else if target != issue.Status {
 			if issue, err = queries.UpdateIssueStatus(ctx, db.UpdateIssueStatusParams{ID: issue.ID, Status: target, WorkspaceID: issue.WorkspaceID}); err != nil {
 				return previous, nil, err
 			}
@@ -200,4 +230,17 @@ func (handler *Handler) publishDecisionStatusChange(ctx context.Context, previou
 		"creator_id":       uuidToString(previous.CreatorID),
 		"source":           source,
 	})
+}
+
+// routerHoldsAuthorStep reports whether moving the issue to target would leave
+// the workspace's Router as assignee of a non-routing (author) step.
+func routerHoldsAuthorStep(ctx context.Context, queries *db.Queries, issue db.Issue, target string) bool {
+	if !routerAgentSet(ctx, queries, issue.WorkspaceID)(issue.AssigneeID) {
+		return false
+	}
+	cfg, err := loadRoutingAgent(ctx, queries, issue.WorkspaceID)
+	if err != nil {
+		return false
+	}
+	return !slices.Contains(cfg.Statuses, target)
 }

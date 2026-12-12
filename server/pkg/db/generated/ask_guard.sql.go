@@ -288,9 +288,10 @@ func (q *Queries) InsertAskGuardIntentTargetEvent(ctx context.Context, arg Inser
 
 const listAskGuardIntentTargets = `-- name: ListAskGuardIntentTargets :many
 SELECT intent.id AS intent_id, intent.workspace_id, intent.issue_id, intent.task_id, target.human_user_id,
-       (workspace.settings->>'ask_guard_mode')::text AS mode
+       COALESCE(NULLIF(workspace.settings->'run_guards'->>'ask', ''), workspace.settings->>'ask_guard_mode')::text AS mode
 FROM decision_intent intent
-JOIN workspace ON workspace.id = intent.workspace_id AND workspace.settings->>'ask_guard_mode' IN ('warn', 'block')
+JOIN workspace ON workspace.id = intent.workspace_id
+  AND COALESCE(NULLIF(workspace.settings->'run_guards'->>'ask', ''), workspace.settings->>'ask_guard_mode') IN ('warn', 'block')
 JOIN decision_intent_target target ON target.decision_intent_id = intent.id AND target.consumed_at IS NULL
 JOIN agent_task_queue task ON task.id = intent.task_id AND task.status IN ('completed', 'failed', 'cancelled')
 JOIN issue ON issue.id = intent.issue_id AND issue.workspace_id = intent.workspace_id
@@ -478,6 +479,18 @@ func (q *Queries) ListNotifyOnlyClearableAskGuardEvents(ctx context.Context, arg
 		return nil, err
 	}
 	return items, nil
+}
+
+const serveAskGuardEventByOpenCard = `-- name: ServeAskGuardEventByOpenCard :exec
+UPDATE ask_guard_event SET cleared_at = clock_timestamp()
+WHERE id = $1 AND cleared_at IS NULL
+`
+
+// An open card of the same person, class and scope already serves the event:
+// clear it without naming a clearing request, which stays free for its own event.
+func (q *Queries) ServeAskGuardEventByOpenCard(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, serveAskGuardEventByOpenCard, id)
+	return err
 }
 
 const serveAskGuardEventsForRequest = `-- name: ServeAskGuardEventsForRequest :exec

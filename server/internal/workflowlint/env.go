@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/multica-ai/multica/server/internal/issuestatus"
@@ -59,7 +60,7 @@ var qualifiedJSON []byte
 var labJSON []byte
 
 type qualifiedEntry struct {
-	Version   string `json:"version"`
+	Version   string `json:"version"`              // exact "1.5.27", minor wildcard "1.5.x", or range ">=1.5.27 <1.6.0"
 	RuntimeID string `json:"runtime_id,omitempty"` // empty: any runtime of the provider
 	Note      string `json:"note,omitempty"`
 }
@@ -91,13 +92,93 @@ var versionRe = regexp.MustCompile(`\d+(?:\.\d+)+`)
 // version pulls the version number out of what a runtime reports.
 func version(reported string) string { return versionRe.FindString(reported) }
 
+// versionParts splits "1.5.27" into [1 5 27]. It reports false for anything
+// that is not dot-separated unsigned integers.
+func versionParts(v string) ([]int, bool) {
+	if v == "" {
+		return nil, false
+	}
+	var out []int
+	for _, p := range strings.Split(v, ".") {
+		n, err := strconv.ParseUint(p, 10, 31)
+		if err != nil {
+			return nil, false
+		}
+		out = append(out, int(n))
+	}
+	return out, true
+}
+
+// compareVersions orders two part lists; a missing part counts as 0.
+func compareVersions(a, b []int) int {
+	for i := 0; i < len(a) || i < len(b); i++ {
+		var x, y int
+		if i < len(a) {
+			x = a[i]
+		}
+		if i < len(b) {
+			y = b[i]
+		}
+		if x != y {
+			if x < y {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
+}
+
+// versionMatches reports whether the reported version v satisfies a qualified
+// version pattern (CHE-12194). A pattern is one of:
+//
+//	"1.5.27"          an exact pin
+//	"1.5.x"           any version whose leading parts are 1.5 and that has a further part
+//	">=1.5.27 <1.6.0" a lower bound (inclusive) and an upper bound (exclusive)
+//
+// Anything else, including "*", never matches (fail closed).
+func versionMatches(pattern, v string) bool {
+	if v == "" {
+		return false
+	}
+	if pattern == v {
+		return true
+	}
+	got, ok := versionParts(v)
+	if !ok {
+		return false
+	}
+	if prefix, found := strings.CutSuffix(pattern, ".x"); found {
+		want, ok := versionParts(prefix)
+		if !ok || len(got) <= len(want) {
+			return false
+		}
+		return compareVersions(got[:len(want)], want) == 0
+	}
+	f := strings.Fields(pattern)
+	if len(f) != 2 {
+		return false
+	}
+	lo, okLo := strings.CutPrefix(f[0], ">=")
+	hi, okHi := strings.CutPrefix(f[1], "<")
+	if !okLo || !okHi {
+		return false
+	}
+	loP, ok1 := versionParts(lo)
+	hiP, ok2 := versionParts(hi)
+	if !ok1 || !ok2 {
+		return false
+	}
+	return len(got) >= len(loP) && compareVersions(got, loP) >= 0 && compareVersions(got, hiP) < 0
+}
+
 // qualifies reports whether the agent's runtime may write. It fails closed:
-// a provider with no entry, or no entry matching its exact version, is not
-// qualified.
+// a provider with no entry, or no entry whose version pattern matches the
+// reported version, is not qualified. A bare version is an exact pin.
 func (q qualifiedRuntimes) qualifies(a Agent) bool {
 	v := version(a.RuntimeVersion)
 	for _, e := range q[a.Provider] {
-		if (v != "" && v == e.Version) && (e.RuntimeID == "" || e.RuntimeID == a.RuntimeID) {
+		if versionMatches(e.Version, v) && (e.RuntimeID == "" || e.RuntimeID == a.RuntimeID) {
 			return true
 		}
 	}

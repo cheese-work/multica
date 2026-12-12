@@ -590,6 +590,77 @@ func TestScheduledCreateIssueAutopilotIgnoresLaterCommentAndRerunTasks(t *testin
 	}
 }
 
+// A scheduled run's initial task belongs to the run even after the autopilot
+// was reassigned: an old provider failure must not stay "latest" just because
+// the later completed runs were executed by the previous assignee.
+func TestScheduledAutopilotLatestTaskSurvivesAssigneeChange(t *testing.T) {
+	f, ownerID := newPrincipalFixture(t)
+	previousAgentID := f.privateAgentOwnedBy(t, ownerID, "brief-previous")
+	currentAgentID := f.privateAgentOwnedBy(t, ownerID, "brief-current")
+	autopilotID := f.Insert(t, "autopilot", testutil.Cols{
+		"workspace_id":    f.WorkspaceID,
+		"title":           "morning-brief",
+		"assignee_type":   "agent",
+		"assignee_id":     currentAgentID,
+		"status":          "active",
+		"execution_mode":  "create_issue",
+		"created_by_type": "member",
+		"created_by_id":   ownerID,
+	})
+	triggerID := f.trigger(t, autopilotID, "member", ownerID)
+
+	scheduledRun := func(agentID, runStatus, taskStatus, completedAgo string) string {
+		t.Helper()
+		run, err := f.q.CreateAutopilotRun(context.Background(), db.CreateAutopilotRunParams{
+			ID: dbid.NewV7(), AutopilotID: parseTestUUID(t, autopilotID), TriggerID: parseTestUUID(t, triggerID),
+			Source: "schedule", Status: "issue_created", TriggerPayload: []byte(`{}`),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Cleanup(t, "DELETE FROM autopilot_run WHERE id=$1", util.UUIDToString(run.ID))
+		issueID := f.Issue(t, "Scheduled brief")
+		if _, err := f.q.UpdateAutopilotRunIssueCreated(context.Background(), db.UpdateAutopilotRunIssueCreatedParams{
+			ID: run.ID, IssueID: parseTestUUID(t, issueID),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		cols := testutil.Cols{
+			"issue_id":     issueID,
+			"runtime_id":   testutil.Raw("(SELECT runtime_id FROM agent WHERE id='" + agentID + "')"),
+			"status":       taskStatus,
+			"completed_at": testutil.Raw("now()-interval '" + completedAgo + "'"),
+		}
+		if taskStatus == "failed" {
+			cols["failure_reason"] = "agent_error.provider_server_error"
+		}
+		taskID := f.Task(t, agentID, cols)
+		f.Exec(t, `UPDATE autopilot_run SET status=$2, task_id=$3 WHERE id=$1`, util.UUIDToString(run.ID), runStatus, taskID)
+		return taskID
+	}
+
+	scheduledRun(currentAgentID, "failed", "failed", "9 days")
+	completedTaskID := scheduledRun(previousAgentID, "completed", "completed", "1 day")
+
+	row, err := f.q.FindLatestScheduledAutopilotTaskForTrigger(context.Background(), db.FindLatestScheduledAutopilotTaskForTriggerParams{
+		TriggerID: parseTestUUID(t, triggerID), ConditionKey: "",
+	})
+	if err != nil {
+		t.Fatalf("FindLatestScheduledAutopilotTaskForTrigger: %v", err)
+	}
+	if util.UUIDToString(row.ID) != completedTaskID || row.Status != "completed" {
+		t.Fatalf("latest scheduled task = %+v, want the completed task %s run by the previous assignee", row, completedTaskID)
+	}
+
+	service := &TaskService{Queries: f.q}
+	attempt, err := service.prepareProviderFailureRecovery(context.Background(), f.q, providerFailureRecoveryScope{
+		Kind: "autopilot_schedule", TriggerID: parseTestUUID(t, triggerID), ConditionKey: "",
+	})
+	if err != nil || attempt != nil {
+		t.Fatalf("recovery decision = %+v, err=%v, want none: a later completed run clears the old provider failure", attempt, err)
+	}
+}
+
 func TestUnconfiguredHTTPProviderFailureProbeReportsNotConfigured(t *testing.T) {
 	f, _ := newPrincipalFixture(t)
 	wakeupID := dbid.NewV7()

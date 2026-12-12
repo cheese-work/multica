@@ -31,6 +31,16 @@ var githubKillSwitchStatusCmd = &cobra.Command{Use: "status", Short: "Show the a
 var githubKillSwitchOnCmd = &cobra.Command{Use: "on", Short: "Halt GitHub-triggered dispatch for a scope", Args: exactArgs(0), RunE: runGitHubKillSwitch(true)}
 var githubKillSwitchOffCmd = &cobra.Command{Use: "off", Short: "Resume GitHub-triggered dispatch for a scope", Args: exactArgs(0), RunE: runGitHubKillSwitch(false)}
 
+var githubRateLimitCmd = &cobra.Command{
+	Use:   "rate-limit",
+	Short: "Show the shared GitHub App quota and which server callers spend it (read-only)",
+	Long: "Shows remaining/limit, the reset time and whether background reads are throttled (remaining below the\n" +
+		"write-headroom floor), plus per-API-family request counts: network requests that cost quota,\n" +
+		"304 revalidations that did not, deduped reads and shed reads. Counts are since the server started.",
+	Args: exactArgs(0),
+	RunE: runGitHubRateLimit,
+}
+
 var githubIntakeCmd = &cobra.Command{Use: "intake", Short: "Inspect GitHub webhook intake (read-only)"}
 
 var githubIntakeListCmd = &cobra.Command{
@@ -43,6 +53,8 @@ var githubIntakeListCmd = &cobra.Command{
 }
 
 func init() {
+	githubCmd.AddCommand(githubRateLimitCmd)
+	githubRateLimitCmd.Flags().String("output", "table", "Output format: table or json")
 	githubCmd.AddCommand(githubIntakeCmd)
 	githubIntakeCmd.AddCommand(githubIntakeListCmd)
 	githubIntakeListCmd.Flags().String("since", "", "RFC3339 time; only deliveries received at or after it (required)")
@@ -203,5 +215,69 @@ func runGitHubIntakeList(cmd *cobra.Command, _ []string) error {
 		rows = append(rows, []string{d.Event, d.DeliveryGUID, d.State, d.Reason, d.RevisionState, d.RevisionReason, strconv.Itoa(d.Tasks), d.ReceivedAt})
 	}
 	cli.PrintTable(os.Stdout, []string{"EVENT", "DELIVERY", "STATE", "REASON", "REV_STATE", "REV_REASON", "RUNS", "RECEIVED_AT"}, rows)
+	return nil
+}
+
+type githubRateLimit struct {
+	Configured    bool `json:"configured"`
+	Installations []struct {
+		InstallationID *int64 `json:"installation_id,omitempty"`
+		AccountLogin   string `json:"account_login"`
+		Observed       bool   `json:"observed"`
+		Remaining      int    `json:"remaining"`
+		Limit          int    `json:"limit"`
+		ResetAt        string `json:"reset_at"`
+		Floor          int    `json:"floor"`
+		Throttled      bool   `json:"throttled"`
+	} `json:"installations"`
+	Callers []struct {
+		Class       string `json:"class"`
+		Network     int64  `json:"network"`
+		NotModified int64  `json:"not_modified"`
+		Deduped     int64  `json:"deduped"`
+		Shed        int64  `json:"shed"`
+	} `json:"callers"`
+}
+
+func runGitHubRateLimit(cmd *cobra.Command, _ []string) error {
+	client, err := newAPIClient(cmd)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := cli.APIContext(context.Background())
+	defer cancel()
+	var resp githubRateLimit
+	if err := client.GetJSON(ctx, "/api/github/rate-limit", &resp); err != nil {
+		return fmt.Errorf("read GitHub rate limit: %w", err)
+	}
+	if output, _ := cmd.Flags().GetString("output"); output == "json" {
+		return cli.PrintJSON(os.Stdout, resp)
+	}
+	if !resp.Configured {
+		fmt.Println("GitHub App is not configured on this server")
+		return nil
+	}
+	rows := make([][]string, 0, len(resp.Installations))
+	for _, in := range resp.Installations {
+		if !in.Observed {
+			rows = append(rows, []string{in.AccountLogin, "no data yet", "—", "—", "—"})
+			continue
+		}
+		state := "ok"
+		if in.Throttled {
+			state = "THROTTLED"
+		}
+		rows = append(rows, []string{in.AccountLogin, fmt.Sprintf("%d/%d", in.Remaining, in.Limit), relativeTimestamp(in.ResetAt), strconv.Itoa(in.Floor), state})
+	}
+	cli.PrintTable(os.Stdout, []string{"ACCOUNT", "REMAINING", "RESETS", "FLOOR", "STATE"}, rows)
+	if len(resp.Callers) == 0 {
+		return nil
+	}
+	fmt.Println()
+	callers := make([][]string, 0, len(resp.Callers))
+	for _, c := range resp.Callers {
+		callers = append(callers, []string{c.Class, strconv.FormatInt(c.Network, 10), strconv.FormatInt(c.NotModified, 10), strconv.FormatInt(c.Deduped, 10), strconv.FormatInt(c.Shed, 10)})
+	}
+	cli.PrintTable(os.Stdout, []string{"CALLER", "NETWORK", "304", "DEDUPED", "SHED"}, callers)
 	return nil
 }

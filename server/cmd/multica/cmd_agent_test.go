@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -2378,4 +2379,128 @@ func TestParseConversationStarters(t *testing.T) {
 			t.Fatalf("expected array error, got %v", err)
 		}
 	})
+}
+
+func TestRunAgentGetSummary(t *testing.T) {
+	if f := agentGetCmd.Flag("summary"); f == nil || f.DefValue != "false" {
+		t.Fatalf("agent get --summary flag = %v, want bool default false", f)
+	}
+
+	t.Chdir(t.TempDir())
+	t.Setenv("MULTICA_AGENT_ID", "")
+	t.Setenv("MULTICA_TASK_ID", "")
+
+	skills := make([]map[string]any, 0, 30)
+	wantSkillNames := make([]string, 0, 30)
+	for i := 1; i <= 30; i++ {
+		name := fmt.Sprintf("skill-%02d", i)
+		wantSkillNames = append(wantSkillNames, name)
+		skills = append(skills, map[string]any{
+			"id":          fmt.Sprintf("skill-id-%02d", i),
+			"name":        name,
+			"description": strings.Repeat("Detailed skill instructions and usage triggers. ", 8),
+			"enabled":     true,
+		})
+	}
+
+	agentPayload := map[string]any{
+		"id":                       "agent-123",
+		"workspace_id":             "ws-1",
+		"name":                     "WorkerAgent",
+		"status":                   "idle",
+		"runtime_id":               "rt-1",
+		"runtime_mode":             "cloud",
+		"model":                    "model-v1",
+		"thinking_level":           "high",
+		"max_concurrent_tasks":     6,
+		"description":              "Concise worker agent",
+		"instructions":             strings.Repeat("System prompt section with detailed behavioral rules.\n", 60),
+		"system_instructions":      "Built-in product instructions",
+		"role_scope":               []string{"author", "reviewer"},
+		"scheduling_paused_at":     "2026-12-01T00:00:00Z",
+		"scheduling_paused_by":     "member-1",
+		"scheduling_paused_reason": "maintenance",
+		"visibility":               "workspace",
+		"avatar_url":               "https://cdn.example.com/avatar.png",
+		"skills":                   skills,
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/agents/agent-123" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(agentPayload)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	setCLITestServerEnv(t, srv.URL)
+
+	runGet := func(output string, summary bool) string {
+		cmd := &cobra.Command{Use: "get"}
+		cmd.Flags().String("output", output, "")
+		cmd.Flags().Bool("summary", summary, "")
+		cmd.Flags().String("profile", "", "")
+		out, err := captureStdout(t, func() error { return runAgentGet(cmd, []string{"agent-123"}) })
+		if err != nil {
+			t.Fatalf("runAgentGet(output=%s, summary=%v): %v", output, summary, err)
+		}
+		return out
+	}
+
+	fullOut := runGet("json", false)
+	if !strings.Contains(fullOut, `"instructions"`) || !strings.Contains(fullOut, `"Detailed skill instructions`) {
+		t.Fatalf("default JSON output missing expected full fields")
+	}
+
+	summaryOut := runGet("json", true)
+	if len(summaryOut)*100 > len(fullOut)*20 {
+		t.Fatalf("summary payload too large: %d bytes vs full %d bytes (want >=80%% reduction)", len(summaryOut), len(fullOut))
+	}
+
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(summaryOut), &parsed); err != nil {
+		t.Fatalf("unmarshal summary JSON: %v\n%s", err, summaryOut)
+	}
+	if _, ok := parsed["instructions"]; ok {
+		t.Fatalf("summary JSON should omit instructions")
+	}
+	if _, ok := parsed["system_instructions"]; ok {
+		t.Fatalf("summary JSON should omit system_instructions")
+	}
+	for k, want := range map[string]any{
+		"id":                       "agent-123",
+		"name":                     "WorkerAgent",
+		"status":                   "idle",
+		"runtime_id":               "rt-1",
+		"runtime_mode":             "cloud",
+		"model":                    "model-v1",
+		"thinking_level":           "high",
+		"max_concurrent_tasks":     float64(6),
+		"description":              "Concise worker agent",
+		"scheduling_paused_at":     "2026-12-01T00:00:00Z",
+		"scheduling_paused_by":     "member-1",
+		"scheduling_paused_reason": "maintenance",
+	} {
+		if !reflect.DeepEqual(parsed[k], want) {
+			t.Errorf("summary[%q] = %#v, want %#v", k, parsed[k], want)
+		}
+	}
+	if !reflect.DeepEqual(parsed["role_scope"], []any{"author", "reviewer"}) {
+		t.Errorf("role_scope = %#v, want [author reviewer]", parsed["role_scope"])
+	}
+	gotSkills, ok := parsed["skills"].([]any)
+	if !ok || len(gotSkills) != 30 {
+		t.Fatalf("skills = %#v, want 30 compact skill names", parsed["skills"])
+	}
+	for i, wantName := range wantSkillNames {
+		if gotSkills[i] != wantName {
+			t.Fatalf("skills[%d] = %#v, want %q", i, gotSkills[i], wantName)
+		}
+	}
+
+	tableOut := runGet("table", true)
+	if !strings.Contains(tableOut, "WorkerAgent") || !strings.Contains(tableOut, "author,reviewer") {
+		t.Fatalf("table output broken with --summary: %s", tableOut)
+	}
 }

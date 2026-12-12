@@ -67,8 +67,8 @@ func TestBlockedMemberCommentWakesAssignee_CHE2393(t *testing.T) {
 					for i := 0; i < 2; i++ {
 						replyID := postCommentForTriggerPreviewTest(t, issueID, body)
 						wantRuns := wantAssignee
-						if pending {
-							wantRuns++ // the seeded step run stays; the reply gets its own run (CHE-9605)
+						if pending && wantRuns == 0 {
+							wantRuns = 1 // the seeded step run stays untouched when only another agent is woken
 						}
 						if got := countQueuedCommentTriggerTasks(t, issueID, assigneeID); got != wantRuns {
 							t.Fatalf("assignee runs = %d after reply %d, want %d", got, i+1, wantRuns)

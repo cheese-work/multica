@@ -22,14 +22,25 @@ type decisionIntentRefusal struct {
 
 func (refusal decisionIntentRefusal) Error() string { return refusal.message }
 
+type decisionCodedRefusal struct {
+	status  int
+	code    string
+	message string
+}
+
+func (refusal decisionCodedRefusal) Error() string { return refusal.message }
+
 func writeDecisionIntentError(writer http.ResponseWriter, err error) {
 	writeDecisionError(writer, err, "decision intent")
 }
 
 func writeDecisionError(writer http.ResponseWriter, err error, operation string) {
+	var coded decisionCodedRefusal
 	var refusal decisionIntentRefusal
 	var proofRefusal passkey.Refusal
-	if errors.As(err, &refusal) {
+	if errors.As(err, &coded) {
+		writeErrorCode(writer, coded.status, coded.code, coded.message)
+	} else if errors.As(err, &refusal) {
 		writeError(writer, refusal.status, refusal.message)
 	} else if errors.As(err, &proofRefusal) {
 		writeError(writer, proofRefusal.Status, proofRefusal.Message)

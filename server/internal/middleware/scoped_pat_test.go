@@ -49,7 +49,7 @@ func TestScopedPATReachesOnlyItsRoutes(t *testing.T) {
 		handler.ServeHTTP(w, req)
 		return w.Code
 	}
-	authMW := Auth(queries, auth.NewPATCache(nil), nil, nil)
+	authMW := Auth(queries, auth.NewPATCache(nil), nil)
 	answer := uuid.NewString()
 	for _, tc := range []struct {
 		method, path string
@@ -69,7 +69,7 @@ func TestScopedPATReachesOnlyItsRoutes(t *testing.T) {
 			t.Errorf("%s %s = %d, want %d", tc.method, tc.path, got, tc.want)
 		}
 	}
-	if got := reached(http.MethodGet, "/api/daemon/heartbeat", DaemonAuth(queries, auth.NewPATCache(nil), nil, nil)); got != http.StatusForbidden {
+	if got := reached(http.MethodGet, "/api/daemon/heartbeat", DaemonAuth(queries, auth.NewPATCache(nil), nil)); got != http.StatusForbidden {
 		t.Errorf("daemon route = %d, want 403", got)
 	}
 }
@@ -79,7 +79,7 @@ func TestScopedPATReachesOnlyItsRoutes(t *testing.T) {
 func TestCIRequestScopedPATReachesOnlyItsRoute(t *testing.T) {
 	reached := func(scopes []string, method, path string) int {
 		queries, raw := scopedPATFixture(t, scopes)
-		handler := Auth(queries, auth.NewPATCache(nil), nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
+		handler := Auth(queries, auth.NewPATCache(nil), nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
 		req := httptest.NewRequest(method, path, nil)
 		req.Header.Set("Authorization", "Bearer "+raw)
 		w := httptest.NewRecorder()
@@ -112,7 +112,7 @@ func TestCIRequestScopedPATReachesOnlyItsRoute(t *testing.T) {
 func TestReadScopedPATReachesOnlyTheStateRoute(t *testing.T) {
 	reached := func(scopes []string, method, path string) int {
 		queries, raw := scopedPATFixture(t, scopes)
-		handler := Auth(queries, auth.NewPATCache(nil), nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
+		handler := Auth(queries, auth.NewPATCache(nil), nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
 		req := httptest.NewRequest(method, path, nil)
 		req.Header.Set("Authorization", "Bearer "+raw)
 		w := httptest.NewRecorder()
@@ -146,7 +146,7 @@ func TestReadScopedPATReachesOnlyTheStateRoute(t *testing.T) {
 
 func TestUnscopedPATStillReachesEveryRoute(t *testing.T) {
 	queries, raw := scopedPATFixture(t, nil)
-	handler := Auth(queries, auth.NewPATCache(nil), nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
+	handler := Auth(queries, auth.NewPATCache(nil), nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
 	req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
 	req.Header.Set("Authorization", "Bearer "+raw)
 	w := httptest.NewRecorder()

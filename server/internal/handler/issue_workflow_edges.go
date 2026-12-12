@@ -316,7 +316,8 @@ func (h *Handler) loadEdgeFacts(ctx context.Context, q *db.Queries, issue db.Iss
 		return facts, err
 	}
 	for _, p := range prs {
-		facts.PRs = append(facts.PRs, issueworkflow.PRFact{State: p.State, ChecksRollup: p.ChecksRollupState, HeadFresh: p.HeadFresh, HeadSHA: p.HeadSha, PRHead: p.PrHeadSha, Review: p.Review, RedCause: p.RedCause, Ref: fmt.Sprintf("%s/%s#%d", p.RepoOwner, p.RepoName, p.PrNumber)})
+		headFresh := p.HeadFresh && !h.staleRedPRSnapshot(p)
+		facts.PRs = append(facts.PRs, issueworkflow.PRFact{State: p.State, ChecksRollup: p.ChecksRollupState, HeadFresh: headFresh, HeadSHA: p.HeadSha, PRHead: p.PrHeadSha, Review: p.Review, RedCause: p.RedCause, Ref: fmt.Sprintf("%s/%s#%d", p.RepoOwner, p.RepoName, p.PrNumber)})
 	}
 	if facts.IssueStatuses, err = h.guardedIssueStatuses(ctx, q, issue.WorkspaceID, edges); err != nil {
 		return facts, err
@@ -331,6 +332,30 @@ func (h *Handler) loadEdgeFacts(ctx context.Context, q *db.Queries, issue db.Iss
 	}
 	facts.Webhooks, err = h.guardedWebhooks(ctx, issue, def.ID, edges, entered)
 	return facts, err
+}
+
+// staleRedPRSnapshot reports whether a GitHub PR's stored failing checks
+// snapshot cannot be trusted to revert an issue (CHE-11289): a same-head CI
+// rerun leaves head_sha unchanged while snapshot_fetched_at falls past
+// prSnapshotStaleThreshold, falls behind pr_updated_at, or waits behind an
+// active installation rate-limit pause. UpdateGitHubPRSnapshot always stamps
+// snapshot_head_sha and snapshot_fetched_at together; rows with a non-empty
+// snapshot_head_sha and NULL snapshot_fetched_at occur only in synthetic SQL
+// test fixtures and keep their seeded HeadFresh value.
+func (h *Handler) staleRedPRSnapshot(p db.ListEdgePullRequestsRow) bool {
+	if p.Provider != "github" || (p.ChecksRollupState != "FAILURE" && p.ChecksRollupState != "ERROR") {
+		return false
+	}
+	if _, paused := h.PRRefresh.RateLimitUntil(p.InstallationID); paused {
+		return true
+	}
+	if !p.SnapshotFetchedAt.Valid {
+		return false
+	}
+	if time.Since(p.SnapshotFetchedAt.Time) > prSnapshotStaleThreshold {
+		return true
+	}
+	return p.PrUpdatedAt.Valid && p.SnapshotFetchedAt.Time.Before(p.PrUpdatedAt.Time)
 }
 
 func hasGuard(edges []issueworkflow.Edge, kind string) bool {

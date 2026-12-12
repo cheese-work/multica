@@ -118,7 +118,7 @@ func (h *Handler) authorizeAgentEnv(w http.ResponseWriter, r *http.Request) (db.
 	// the task belongs to that agent — so this guard is precise and
 	// cannot be tricked by a member-supplied header.
 	actorType, _ := h.resolveActor(r, userID, workspaceID)
-	if actorType == "agent" {
+	if actsAsAgent(r, actorType) {
 		writeError(w, http.StatusForbidden, "agents may not access env management endpoints")
 		return db.Agent{}, db.Member{}, false
 	}
@@ -163,8 +163,13 @@ func (h *Handler) GetAgentEnv(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	customEnv, err := h.agentCustomEnv(agent)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to read env")
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, newAgentEnvResponse(agent, unmarshalCustomEnv(agent)))
+	writeJSON(w, http.StatusOK, newAgentEnvResponse(agent, customEnv))
 }
 
 // UpdateAgentEnv replaces an agent's custom_env wholesale. The **** marker is
@@ -217,7 +222,11 @@ func (h *Handler) UpdateAgentEnv(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to update env")
 		return
 	}
-	existing := unmarshalCustomEnv(locked)
+	existing, err := h.agentCustomEnv(locked)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to read env")
+		return
+	}
 	// A masked marker for a key that is not stored is a renamed or mistyped
 	// row. The value was never shown, so it cannot move; merging would drop
 	// the new key and delete the old one. Reject and keep the stored env.
@@ -234,10 +243,16 @@ func (h *Handler) UpdateAgentEnv(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to encode env")
 		return
 	}
+	envBytes, envSealed, err := h.sealAgentCustomEnv(agent.WorkspaceID, envBytes)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to encrypt env")
+		return
+	}
 
 	updated, err := qtx.UpdateAgentCustomEnv(r.Context(), db.UpdateAgentCustomEnvParams{
-		ID:        agent.ID,
-		CustomEnv: envBytes,
+		ID:              agent.ID,
+		CustomEnv:       envBytes,
+		CustomEnvSealed: envSealed,
 	})
 	if err != nil {
 		slog.Warn("update agent custom_env failed",
@@ -272,7 +287,7 @@ func (h *Handler) UpdateAgentEnv(w http.ResponseWriter, r *http.Request) {
 	// The kind allows no field, so the row holds key names and the marker only.
 	if err := h.writeAudit(r.Context(), qtx, r, auditInput{
 		Kind: "agent.env.update", WorkspaceID: agent.WorkspaceID, TargetID: agent.ID,
-		Before: envAuditFields(unmarshalCustomEnv(locked)), After: envAuditFields(merged),
+		Before: envAuditFields(existing), After: envAuditFields(merged),
 	}); err != nil {
 		writeAuditFailure(w, r, err, "agent.env.update")
 		return
@@ -398,25 +413,6 @@ func unknownMaskedKey(existing, request map[string]string) (string, bool) {
 	sort.Strings(unknown)
 	return unknown[0], true
 }
-
-// unmarshalCustomEnv decodes an agent's stored custom_env bytea into a
-// map, returning an empty (never nil) map so callers can iterate
-// safely.
-func unmarshalCustomEnv(a db.Agent) map[string]string {
-	out := map[string]string{}
-	if len(a.CustomEnv) == 0 {
-		return out
-	}
-	if err := json.Unmarshal(a.CustomEnv, &out); err != nil {
-		slog.Warn("failed to unmarshal agent custom_env", "agent_id", uuidToString(a.ID), "error", err)
-		return map[string]string{}
-	}
-	if out == nil {
-		return map[string]string{}
-	}
-	return out
-}
-
 func sortedKeys(m map[string]string) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -235,7 +236,10 @@ func (h *Handler) settleHandoffIntentInTx(ctx context.Context, q *db.Queries, in
 		taskID pgtype.UUID
 		after  func()
 	)
-	if intent.TargetType == "squad" {
+	watchdogRedispatch := strings.HasPrefix(intent.HandoffWrite, "watchdog:")
+	if intent.TargetType == "squad" && !watchdogRedispatch {
+		taskID, after, err = th.enqueueWorkflowSquadLeaderRunWithOverlayInTx(ctx, q, issue, pgtype.UUID{}, intent.ActorType, util.UUIDToString(intent.ActorID), overlay)
+	} else if intent.TargetType == "squad" {
 		taskID, after, err = th.enqueueSquadLeaderRunWithOverlayInTx(ctx, q, issue, pgtype.UUID{}, intent.ActorType, util.UUIDToString(intent.ActorID), overlay)
 	} else {
 		taskID, after, err = th.TaskService.EnqueueIssueRunInTx(ctx, q, issue, pgtype.UUID{}, actorUser, overlay)
@@ -248,9 +252,12 @@ func (h *Handler) settleHandoffIntentInTx(ctx context.Context, q *db.Queries, in
 		row, err := dispatched(taskID)
 		return row, after, err
 	case errors.Is(err, service.ErrDuplicatePendingTask):
-		// A sibling run holds the slot. It is the delivery only when it is the
-		// queued run for the step the issue is in now.
-		if !h.queuedRunCarriesWrite(ctx, issue, h.intentRunAgent(ctx, q, intent)) {
+		// A sibling run holds the slot. For an agent target or a step watchdog
+		// re-dispatch, it is the delivery only when it is the queued run for the
+		// step the issue is in now; for a workflow squad handoff,
+		// GetWorkflowSquadHandoffTask matched this exact issue revision's leader
+		// run (including deferred or already-claimed rows).
+		if (intent.TargetType != "squad" || watchdogRedispatch) && !h.queuedRunCarriesWrite(ctx, issue, h.intentRunAgent(ctx, q, intent)) {
 			return skipped("duplicate_pending_run")
 		}
 		if err := q.LinkTaskToHandoffDispatch(ctx, db.LinkTaskToHandoffDispatchParams{DispatchID: intent.ID, TaskID: taskID}); err != nil {

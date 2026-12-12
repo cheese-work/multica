@@ -174,7 +174,8 @@ func TestCodebuddyFailureDiagnosticsContextEnd(t *testing.T) {
 		t.Run(outcome, func(t *testing.T) {
 			t.Parallel()
 			fakePath := filepath.Join(t.TempDir(), "codebuddy")
-			writeTestExecutable(t, fakePath, []byte("#!/bin/sh\nIFS= read -r _\n"+`printf '%s\n' '{"type":"system","session_id":"context-end"}'`+"\nsleep 60\n"))
+			stall, _, _ := stalledChild(t)
+			writeTestExecutable(t, fakePath, []byte("#!/bin/sh\nIFS= read -r _\n"+`printf '%s\n' '{"type":"system","session_id":"context-end"}'`+"\nexec "+stall+"\n"))
 			b := &codebuddyBackend{cfg: Config{ExecutablePath: fakePath, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()

@@ -59,6 +59,13 @@ func (e *InstallationGoneError) Error() string {
 // the X-RateLimit-Reset header, or a conservative default.
 type RateLimitError struct {
 	RetryAfter time.Duration
+	// Primary is true when X-RateLimit-Remaining reached 0 (core bucket
+	// exhausted until X-RateLimit-Reset), rather than a secondary burst limit.
+	Primary bool
+	// Shed is true when this client refused the read locally because the
+	// installation is below its write-headroom floor (quota.go). GitHub was
+	// not called; priority reads still run (WithEssential).
+	Shed bool
 	// Header is the throttling response's headers, unclamped. Nil when the
 	// error was not built from a response.
 	Header http.Header
@@ -66,6 +73,28 @@ type RateLimitError struct {
 
 func (e *RateLimitError) Error() string {
 	return fmt.Sprintf("github rate limited, retry after %s", e.RetryAfter)
+}
+
+const (
+	enrichCacheTTL     = 60 * time.Second
+	enrichCacheMaxSize = 512
+)
+
+type rateHeadroom struct {
+	remaining int
+	limit     int
+	reset     time.Time
+	observed  time.Time
+}
+
+type cachedRules struct {
+	expiresAt time.Time
+	required  map[string]bool
+}
+
+type cachedRed struct {
+	expiresAt time.Time
+	red       map[string]bool
 }
 
 // Client is an installation-token-authenticated GitHub API client. A nil
@@ -79,12 +108,20 @@ type Client struct {
 	httpClient *http.Client
 	now        func() time.Time
 
-	mu     sync.Mutex
-	tokens map[int64]cachedToken
+	mu           sync.Mutex
+	tokens       map[int64]cachedToken
+	rateHeadroom map[int64]rateHeadroom
+	rulesCache   map[string]cachedRules
+	redCache     map[string]cachedRed
 	// sf collapses concurrent token mints for the same installation into a
 	// single HTTP call, so the N workers of one installation don't each mint a
 	// token on a cold cache or a simultaneous renew.
 	sf singleflight.Group
+
+	// quota meters requests, caches ETags and sheds reads (quota.go).
+	quota quotaState
+	// floorOverride replaces the derived write-headroom floor when > 0.
+	floorOverride int
 }
 
 type cachedToken struct {
@@ -117,6 +154,8 @@ func NewClientFromEnv() (*Client, error) {
 		httpClient: &http.Client{Timeout: 20 * time.Second},
 		now:        time.Now,
 		tokens:     map[int64]cachedToken{},
+
+		floorOverride: floorFromEnv(),
 	}, nil
 }
 
@@ -275,9 +314,92 @@ func (client *Client) restDoHeader(ctx context.Context, installationID int64, pa
 }
 
 func (client *Client) restDoFull(ctx context.Context, installationID int64, method, path string, payload []byte, okStatus ...int) (json.RawMessage, http.Header, error) {
+	if method == http.MethodGet && payload == nil && slices.Equal(okStatus, []int{http.StatusOK}) {
+		return client.restGetShared(ctx, installationID, path)
+	}
+	body, header, _, err := client.restRequest(ctx, installationID, method, path, payload, "", okStatus...)
+	return body, header, err
+}
+
+// restGetShared is a GET with the quota guards: shed below the write-headroom
+// floor, collapse concurrent identical reads, and revalidate with ETag.
+func (client *Client) restGetShared(ctx context.Context, installationID int64, path string) (json.RawMessage, http.Header, error) {
+	class := metricClass(http.MethodGet, path)
+	// The rate-limit probe is free and must always see GitHub, so it skips
+	// the cache and the shedding.
+	if path == "/rate_limit" {
+		body, header, _, err := client.restRequest(ctx, installationID, http.MethodGet, path, nil, "", http.StatusOK)
+		return body, header, err
+	}
+	key := strconv.FormatInt(installationID, 10) + "|" + path
+	if !isEssential(ctx) {
+		if wait, shed := client.shouldShed(installationID); shed {
+			client.quota.counter(class).shed.Add(1)
+			// A revalidation that finds a changed resource returns a full
+			// 200 and spends quota, so below the floor a cached path that
+			// GitHub confirmed within maxStaleBelowFloor is served from the
+			// cache without a request. An older or cold path is refused.
+			if body, header, ok := client.quota.cachedFresh(key, client.now(), maxStaleBelowFloor); ok {
+				return body, header, nil
+			}
+			return nil, nil, &RateLimitError{RetryAfter: wait, Shed: true}
+		}
+	}
+	for attempt := 0; ; attempt++ {
+		led := false
+		v, err, _ := client.quota.sf.Do(key, func() (any, error) {
+			led = true
+			return client.fetchConditional(ctx, installationID, path, key)
+		})
+		shared := !led
+		if shared {
+			client.quota.counter(class).deduped.Add(1)
+		}
+		// A leader whose own context ended must not fail a follower that is
+		// still live: run the read again under this caller's context.
+		if err != nil && shared && ctx.Err() == nil && attempt == 0 &&
+			(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		res, ok := v.(getResult)
+		if !ok {
+			return nil, nil, fmt.Errorf("github: unexpected single-flight result %T", v)
+		}
+		return res.body, res.header, nil
+	}
+}
+
+// fetchConditional sends If-None-Match when a body is cached for key and
+// serves the cached body on 304.
+func (client *Client) fetchConditional(ctx context.Context, installationID int64, path, key string) (getResult, error) {
+	entry, _ := client.quota.cached(key)
+	etag := ""
+	if entry != nil {
+		etag = entry.etag
+	}
+	body, header, status, err := client.restRequest(ctx, installationID, http.MethodGet, path, nil, etag, http.StatusOK)
+	if err != nil {
+		return getResult{}, err
+	}
+	if status == http.StatusNotModified {
+		client.quota.revalidated(key, client.now())
+		return getResult{body: entry.body, header: entry.header}, nil
+	}
+	if tag := header.Get("ETag"); tag != "" {
+		client.quota.store(key, &etagEntry{etag: tag, body: body, header: header, used: time.Now(), validated: client.now()})
+	}
+	return getResult{body: body, header: header}, nil
+}
+
+// restRequest performs one HTTP request and meters it. A non-empty etag makes
+// it conditional; a 304 is then returned as success with status 304.
+func (client *Client) restRequest(ctx context.Context, installationID int64, method, path string, payload []byte, etag string, okStatus ...int) (json.RawMessage, http.Header, int, error) {
 	token, err := client.installationToken(ctx, installationID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	endpoint := strings.TrimRight(client.apiBase, "/") + path
 	var reqBody io.Reader
@@ -286,7 +408,7 @@ func (client *Client) restDoFull(ctx context.Context, installationID int64, meth
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, reqBody)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -294,26 +416,166 @@ func (client *Client) restDoFull(ctx context.Context, installationID int64, meth
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
 	resp, err := client.httpClient.Do(req)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	defer resp.Body.Close()
+	stats := client.quota.counter(metricClass(method, path))
 	const maxBody = 8 << 20
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
-		return nil, nil, errors.New("github REST: failed to read response")
+		stats.network.Add(1)
+		return nil, nil, 0, errors.New("github REST: failed to read response")
 	}
+	if etag != "" && resp.StatusCode == http.StatusNotModified {
+		stats.notModified.Add(1)
+		client.recordResponseRateHeaders(installationID, resp.Header)
+		return nil, resp.Header, resp.StatusCode, nil
+	}
+	stats.network.Add(1)
 	if isRateLimited(resp, body) {
-		return nil, nil, rateLimitFromResponse(resp, client.now())
+		rl := rateLimitFromResponse(resp, client.now())
+		if rl.Primary {
+			client.recordRate(installationID, 0, headerInt(resp.Header, "X-RateLimit-Limit"), client.now().Add(rl.RetryAfter))
+		}
+		return nil, nil, 0, rl
 	}
 	if !slices.Contains(okStatus, resp.StatusCode) {
-		return nil, nil, &StatusError{Status: resp.StatusCode}
+		return nil, nil, 0, &StatusError{Status: resp.StatusCode}
 	}
+	client.recordResponseRateHeaders(installationID, resp.Header)
 	if len(body) > maxBody {
-		return nil, nil, errors.New("github REST: response exceeds size limit")
+		return nil, nil, 0, errors.New("github REST: response exceeds size limit")
 	}
-	return body, resp.Header, nil
+	return body, resp.Header, resp.StatusCode, nil
+}
+
+func headerInt(h http.Header, name string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(h.Get(name)))
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+func (client *Client) recordResponseRateHeaders(installationID int64, header http.Header) {
+	if client == nil || header == nil {
+		return
+	}
+	remRaw := strings.TrimSpace(header.Get("X-RateLimit-Remaining"))
+	resetRaw := strings.TrimSpace(header.Get("X-RateLimit-Reset"))
+	if remRaw == "" || resetRaw == "" {
+		return
+	}
+	rem, err := strconv.Atoi(remRaw)
+	if err != nil {
+		return
+	}
+	resetUnix, err := strconv.ParseInt(resetRaw, 10, 64)
+	if err != nil {
+		return
+	}
+	client.recordRate(installationID, rem, headerInt(header, "X-RateLimit-Limit"), time.Unix(resetUnix, 0))
+}
+
+func (client *Client) recordRateHeadroom(installationID int64, remaining int, reset time.Time) {
+	client.recordRate(installationID, remaining, 0, reset)
+}
+
+// recordRate stores the last reported quota. A zero limit keeps the limit
+// already known for the installation.
+func (client *Client) recordRate(installationID int64, remaining, limit int, reset time.Time) {
+	if client == nil {
+		return
+	}
+	client.mu.Lock()
+	if client.rateHeadroom == nil {
+		client.rateHeadroom = map[int64]rateHeadroom{}
+	}
+	if limit <= 0 {
+		limit = client.rateHeadroom[installationID].limit
+	}
+	client.rateHeadroom[installationID] = rateHeadroom{remaining: remaining, limit: limit, reset: reset, observed: client.now()}
+	client.mu.Unlock()
+}
+
+// LowRateHeadroom reports whether the installation's observed GitHub REST core
+// remaining count is below floor before its window reset. Background sweeps
+// yield when true so real-time CI webhooks retain quota.
+func (client *Client) LowRateHeadroom(installationID int64, floor int) bool {
+	if client == nil || floor <= 0 {
+		return false
+	}
+	now := client.now()
+	client.mu.Lock()
+	h, ok := client.rateHeadroom[installationID]
+	client.mu.Unlock()
+	if !ok || !now.Before(h.reset) {
+		return false
+	}
+	return h.remaining < floor
+}
+
+func (client *Client) cachedRequiredRules(key string) (map[string]bool, bool) {
+	if client == nil {
+		return nil, false
+	}
+	now := client.now()
+	client.mu.Lock()
+	entry, ok := client.rulesCache[key]
+	client.mu.Unlock()
+	if !ok || !now.Before(entry.expiresAt) {
+		return nil, false
+	}
+	return entry.required, true
+}
+
+func (client *Client) storeRequiredRules(key string, required map[string]bool) {
+	if client == nil || required == nil {
+		return
+	}
+	now := client.now()
+	client.mu.Lock()
+	if client.rulesCache == nil {
+		client.rulesCache = map[string]cachedRules{}
+	} else if len(client.rulesCache) >= enrichCacheMaxSize {
+		clear(client.rulesCache)
+	}
+	client.rulesCache[key] = cachedRules{expiresAt: now.Add(enrichCacheTTL), required: required}
+	client.mu.Unlock()
+}
+
+func (client *Client) cachedRedContexts(key string) (map[string]bool, bool) {
+	if client == nil {
+		return nil, false
+	}
+	now := client.now()
+	client.mu.Lock()
+	entry, ok := client.redCache[key]
+	client.mu.Unlock()
+	if !ok || !now.Before(entry.expiresAt) {
+		return nil, false
+	}
+	return entry.red, true
+}
+
+func (client *Client) storeRedContexts(key string, red map[string]bool) {
+	if client == nil || red == nil {
+		return
+	}
+	now := client.now()
+	client.mu.Lock()
+	if client.redCache == nil {
+		client.redCache = map[string]cachedRed{}
+	} else if len(client.redCache) >= enrichCacheMaxSize {
+		clear(client.redCache)
+	}
+	client.redCache[key] = cachedRed{expiresAt: now.Add(enrichCacheTTL), red: red}
+	client.mu.Unlock()
 }
 
 func isRateLimited(resp *http.Response, body []byte) bool {
@@ -358,5 +620,6 @@ func rateLimitFromResponse(resp *http.Response, now time.Time) *RateLimitError {
 	if wait > 5*time.Minute {
 		wait = 5 * time.Minute
 	}
-	return &RateLimitError{RetryAfter: wait, Header: resp.Header.Clone()}
+	primary := strings.TrimSpace(resp.Header.Get("X-RateLimit-Remaining")) == "0"
+	return &RateLimitError{RetryAfter: wait, Primary: primary, Header: resp.Header.Clone()}
 }

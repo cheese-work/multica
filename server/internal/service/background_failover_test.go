@@ -11,6 +11,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
+	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
 
 // Provider failover and reachability for background tasks (CHE-4102, CHE-4013
@@ -218,5 +219,39 @@ func TestBackgroundFailoverCopiesSourceSession(t *testing.T) {
 	}
 	if got == nil || *got != dm {
 		t.Fatalf("fallback source_chat_session_id = %v, want %s", got, dm)
+	}
+}
+
+// CHE-12184: a background provider policy refusal must not be retried on a
+// fallback that runs on the same provider; the chain ends on the no-agent path.
+func TestBackgroundFailoverDoesNotRetryAPolicyRefusalOnTheSameProvider(t *testing.T) {
+	b := newBGFailoverFixture(t)
+	b.fail(t, b.enqueue(t), string(taskfailure.ReasonAgentProviderPolicyRefusal))
+	if got := b.queued(t, b.fallback); got != 0 {
+		t.Fatalf("fallback runs queued on the refused provider = %d, want 0", got)
+	}
+	if len(b.noAgentCalls) != 1 {
+		t.Fatalf("no-agent path calls = %v, want one", b.noAgentCalls)
+	}
+}
+
+// CHE-12184: a policy refusal of the primary's run fails over to a fallback on a
+// different provider: exactly one fallback run, no primary retry, and the
+// no-agent path does not run. The output-only DM job only allows claude, so the
+// fallback stays on claude and the primary's runtime is moved to codex after the
+// chain is enqueued; the failed run reads its provider from that runtime.
+func TestBackgroundFailoverRunsThePolicyRefusalFallbackOnAnotherProvider(t *testing.T) {
+	b := newBGFailoverFixture(t)
+	primary := b.enqueue(t)
+	b.rows.Exec(t, `UPDATE agent_runtime SET provider = 'codex' WHERE id = $1`, b.primaryRuntime)
+	b.fail(t, primary, string(taskfailure.ReasonAgentProviderPolicyRefusal))
+	if got := b.queued(t, b.fallback); got != 1 {
+		t.Fatalf("fallback runs queued on another provider = %d, want 1", got)
+	}
+	if got := b.queued(t, b.primary); got != 0 {
+		t.Fatalf("primary runs queued after a refusal = %d, want 0", got)
+	}
+	if len(b.noAgentCalls) != 0 {
+		t.Fatalf("no-agent path ran with a fallback available: %v", b.noAgentCalls)
 	}
 }

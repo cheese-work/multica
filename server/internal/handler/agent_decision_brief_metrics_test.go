@@ -5,8 +5,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 type briefMetrics struct {
@@ -280,5 +283,71 @@ func TestAgentDecisionBriefRejectsBadSince(t *testing.T) {
 	testHandler.GetAgentDecisionBrief(w, newRequest(http.MethodGet, "/api/agent-decisions/brief?since=yesterday", nil))
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status=%d, want 400", w.Code)
+	}
+}
+
+func TestAgentDecisionBriefPostSupports1000JevAsks(t *testing.T) {
+	enableAgentDecisions(t, true)
+	hold := 1
+	since := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	answered := insertJevAsk(t, since.Add(time.Minute), &hold)
+	open := insertJevAsk(t, since.Add(2*time.Minute), nil)
+
+	ids := make([]string, 0, agentDecisionBriefMaxJevAsks)
+	ids = append(ids, answered, open)
+	for len(ids) < agentDecisionBriefMaxJevAsks {
+		ids = append(ids, uuid.NewString())
+	}
+
+	w := httptest.NewRecorder()
+	testHandler.PostAgentDecisionBrief(w, newRequest(http.MethodPost, "/api/agent-decisions/brief", map[string]any{
+		"jev_ask": ids,
+		"since":   since.Format(time.RFC3339),
+	}))
+	if w.Code != http.StatusOK {
+		t.Fatalf("post brief status=%d: %s", w.Code, w.Body)
+	}
+	var out briefMetrics
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.JevAsks) != 2 {
+		t.Fatalf("jev_asks = %+v, want 2 matching asks out of 1000", out.JevAsks)
+	}
+	if out.JevInScope == nil || out.JevSince != since.Format(time.RFC3339) {
+		t.Fatalf("window = (%v, %q), want non-nil count and %q", out.JevInScope, out.JevSince, since.Format(time.RFC3339))
+	}
+}
+
+func TestAgentDecisionBriefPostValidation(t *testing.T) {
+	tooMany := make([]string, agentDecisionBriefMaxJevAsks+1)
+	for i := range tooMany {
+		tooMany[i] = uuid.NewString()
+	}
+	for _, tc := range []struct {
+		name string
+		body any
+	}{
+		{"too many ids", map[string]any{"jev_ask": tooMany}},
+		{"bad uuid", map[string]any{"jev_ask": []string{"not-a-uuid"}}},
+		{"bad since", map[string]any{"since": "yesterday"}},
+		{"invalid json", "{bad"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			var req *http.Request
+			if raw, ok := tc.body.(string); ok {
+				req = httptest.NewRequest(http.MethodPost, "/api/agent-decisions/brief", strings.NewReader(raw))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("X-User-ID", testUserID)
+				req.Header.Set("X-Workspace-ID", testWorkspaceID)
+			} else {
+				req = newRequest(http.MethodPost, "/api/agent-decisions/brief", tc.body)
+			}
+			testHandler.PostAgentDecisionBrief(w, req)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("status=%d, want 400: %s", w.Code, w.Body)
+			}
+		})
 	}
 }

@@ -22,6 +22,7 @@ func init() {
 		auditKinds[kind] = auditKindSpec{TargetType: "runtime", Allow: []string{"scheduled", "enabled", "cron", "timezone", "window_minutes"}}
 	}
 	auditKinds["runtime.update"] = auditKindSpec{TargetType: "runtime", Allow: []string{"target_version"}}
+	auditKinds["runtime.update.cancel"] = auditKindSpec{TargetType: "runtime", Allow: []string{"update_id", "cancelled"}}
 	// name and description are request text: digest only.
 	auditKinds["runtime.local_skill.import"] = auditKindSpec{
 		TargetType: "runtime",

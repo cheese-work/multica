@@ -48,6 +48,12 @@ describe("AgentPresetsSection", () => {
   });
 
   it("marks a stale preset with its reason", async () => {
+    show([preset({ name: "old", stale: "lab" })]);
+    expect(await screen.findByText(enAgents.inspector.preset_stale)).toBeInTheDocument();
+    expect(screen.getByText(enAgents.inspector.preset_stale_reason.lab_lock)).toBeInTheDocument();
+  });
+
+  it("keeps the legacy lab_lock reason readable", async () => {
     show([preset({ name: "old", stale: "lab_lock" })]);
     expect(await screen.findByText(enAgents.inspector.preset_stale)).toBeInTheDocument();
     expect(screen.getByText(enAgents.inspector.preset_stale_reason.lab_lock)).toBeInTheDocument();

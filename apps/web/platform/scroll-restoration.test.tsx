@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { useEffect } from "react";
+import { afterEach, describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
 import {
   useRestoredScrollEntry,
   useRestoredScrollOffset,
+  useScrollRestorationAdapter,
 } from "@multica/views/platform";
 import { WebScrollRestorationProvider } from "./scroll-restoration";
+
+afterEach(() => window.history.replaceState({}, "", "/"));
 
 function ScrollProbe({ containerKey }: { containerKey: string }) {
   const restored = useRestoredScrollOffset(containerKey);
@@ -19,6 +23,25 @@ function EntryProbe({ containerKey }: { containerKey: string }) {
   );
 }
 
+function TransferProbe({
+  fromPath,
+  toPath,
+  containerKey,
+  entry,
+}: {
+  fromPath: string;
+  toPath: string;
+  containerKey: string;
+  entry: { top: number; height: number };
+}) {
+  const adapter = useScrollRestorationAdapter();
+  useEffect(() => {
+    adapter?.transferScrollRoot?.({ fromPath, toPath, containerKey, entry });
+    window.history.replaceState({}, "", toPath);
+  }, [adapter, containerKey, entry, fromPath, toPath]);
+  return null;
+}
+
 /** Dispatch a real scroll event from a marked container element. */
 function scrollContainer(el: HTMLElement, top: number) {
   Object.defineProperty(el, "scrollTop", { configurable: true, value: top });
@@ -30,11 +53,37 @@ function scrollContainer(el: HTMLElement, top: number) {
 }
 
 describe("WebScrollRestorationProvider", () => {
+  it("transfers a live UUID route offset to the canonical issue route", () => {
+    const fromPath = "/acme/issues/11111111-1111-4111-8111-111111111111";
+    const toPath = "/acme/issues/ACME-42";
+    window.history.replaceState({}, "", fromPath);
+
+    const view = render(
+      <WebScrollRestorationProvider>
+        <TransferProbe
+          fromPath={fromPath}
+          toPath={toPath}
+          containerKey="main"
+          entry={{ top: 480, height: 2000 }}
+        />
+      </WebScrollRestorationProvider>,
+    );
+
+    view.rerender(
+      <WebScrollRestorationProvider>
+        <EntryProbe containerKey="main" />
+      </WebScrollRestorationProvider>,
+    );
+    expect(screen.getByTestId("entry").textContent).toBe(
+      JSON.stringify({ top: 480, height: 2000 }),
+    );
+  });
+
   it("serves a captured container offset back for the same pathname", () => {
     const view = render(
       <WebScrollRestorationProvider>
         <div data-tab-scroll-root="main" data-testid="container" />
-        <ScrollProbe containerKey="main" />
+        <ScrollProbe key="return" containerKey="main" />
       </WebScrollRestorationProvider>,
     );
 
@@ -72,7 +121,7 @@ describe("WebScrollRestorationProvider", () => {
     const view = render(
       <WebScrollRestorationProvider>
         <div data-tab-scroll-root="shielded" data-testid="container" />
-        <ScrollProbe containerKey="shielded" />
+        <ScrollProbe key="return" containerKey="shielded" />
       </WebScrollRestorationProvider>,
     );
 
@@ -82,7 +131,7 @@ describe("WebScrollRestorationProvider", () => {
     view.rerender(
       <WebScrollRestorationProvider>
         <div data-tab-scroll-root="shielded" data-testid="container" />
-        <ScrollProbe containerKey="shielded" />
+        <ScrollProbe key="again" containerKey="shielded" />
       </WebScrollRestorationProvider>,
     );
     expect(screen.getByTestId("restored").textContent).toBe("480");
@@ -128,5 +177,42 @@ describe("WebScrollRestorationProvider", () => {
 
     scrollContainer(screen.getByTestId("plain"), 480);
     expect(screen.getByTestId("restored").textContent).toBe("none");
+  });
+
+  it("pins a bound view-state writer to the route active at bind time", () => {
+    window.history.replaceState({}, "", "/acme/issues");
+    let adapter: ReturnType<typeof useScrollRestorationAdapter> = null;
+    function Grab() {
+      adapter = useScrollRestorationAdapter();
+      return null;
+    }
+    render(
+      <WebScrollRestorationProvider>
+        <Grab />
+      </WebScrollRestorationProvider>,
+    );
+    const write = adapter!.bindViewStateWriter!()!;
+    window.history.replaceState({}, "", "/acme/projects");
+    write("pinned-entry", "v");
+    expect(adapter!.getViewState!("pinned-entry")).toBeUndefined();
+    window.history.replaceState({}, "", "/acme/issues");
+    expect(adapter!.getViewState!("pinned-entry")).toBe("v");
+  });
+
+  it("shares a DM chat anchor across routes", () => {
+    window.history.replaceState({}, "", "/acme/chat");
+    let adapter: ReturnType<typeof useScrollRestorationAdapter> = null;
+    function Grab() {
+      adapter = useScrollRestorationAdapter();
+      return null;
+    }
+    render(
+      <WebScrollRestorationProvider>
+        <Grab />
+      </WebScrollRestorationProvider>,
+    );
+    adapter!.setViewState!("chat::s1", "anchor");
+    window.history.replaceState({}, "", "/acme/issues");
+    expect(adapter!.getViewState!("chat::s1")).toBe("anchor");
   });
 });

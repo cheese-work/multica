@@ -405,6 +405,43 @@ func TestHeldRetryReleasesWithoutPreexistingBreaker(t *testing.T) {
 	})
 }
 
+func TestHeldRetryUnknownProviderReleasesWithoutBreaker(t *testing.T) {
+	useIsolatedReleaseDB(t)
+	forEachHeldRetryReason(t, func(t *testing.T, o ownerFixture, reason string) {
+		ctx := context.Background()
+		if _, err := o.Pool.Exec(ctx, `UPDATE agent SET model='unresolved-che-11594' WHERE id=$1`, o.agentID); err != nil {
+			t.Fatal(err)
+		}
+		id := o.runningTask(t, nil)
+		if s := o.failWith(t, id, reason); s.children != 1 {
+			t.Fatalf("children=%d, want one", s.children)
+		}
+		var child, provider string
+		var fireAt time.Time
+		if err := o.Pool.QueryRow(ctx, `SELECT id::text, context->'provider_hold'->>'provider', fire_at FROM agent_task_queue WHERE retry_of_task_id=$1 OR parent_task_id=$1`, id).Scan(&child, &provider, &fireAt); err != nil {
+			t.Fatal(err)
+		}
+		if provider != heldUnknownProvider {
+			t.Fatalf("provider=%q", provider)
+		}
+		var count int
+		if err := o.Pool.QueryRow(ctx, `SELECT count(*) FROM provider_breaker WHERE workspace_id=$1 AND provider='unknown'`, o.WorkspaceID).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("unknown breakers=%d err=%v", count, err)
+		}
+		if err := o.svc.TaskSvc.ReleaseProviderHeldTasks(ctx, fireAt.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		var held bool
+		var releasedFireAt time.Time
+		if err := o.Pool.QueryRow(ctx, `SELECT context ? 'provider_hold', fire_at FROM agent_task_queue WHERE id=$1`, child).Scan(&held, &releasedFireAt); err != nil || held || !releasedFireAt.Equal(fireAt) {
+			t.Fatalf("released: held=%t fire_at=%v want=%v err=%v", held, releasedFireAt, fireAt, err)
+		}
+		if err := o.Pool.QueryRow(ctx, `SELECT count(*) FROM provider_breaker WHERE workspace_id=$1 AND provider='unknown'`, o.WorkspaceID).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("unknown breakers after release=%d err=%v", count, err)
+		}
+	})
+}
+
 // CHE-9722: a run whose first start fails with a 429 starts again with no
 // manual wakeup. The failure leaves a held retry; the release tick frees it,
 // the promotion tick makes it dispatchable, and the next claim after the
@@ -448,4 +485,48 @@ func TestRateLimitedFirstStartIsRetriedAndStarts(t *testing.T) {
 	if got == nil || util.UUIDToString(got.ID) != childID {
 		t.Fatalf("claim after the 429 retry = %v, want the retry %s to start", got, childID)
 	}
+}
+
+// CHE-12491: a held provider retry inherits its parent's workflow_role row so
+// a rate-limited reviewer retry is not misclassified as an issue author.
+func TestHeldRetryCopiesWorkflowRoleToChild(t *testing.T) {
+	forEachHeldRetryReason(t, func(t *testing.T, o ownerFixture, reason string) {
+		ctx := context.Background()
+		o.Exec(t, `UPDATE issue SET status='agent_review' WHERE id=$1`, o.issueID)
+		id := o.runningTask(t, testutil.Cols{"workflow_step": "agent_review"})
+		o.Exec(t, `
+			INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details)
+			VALUES ($1, $2, 'agent', $3::text::uuid, 'workflow_role',
+				jsonb_build_object('task_id', $4::text, 'agent_id', $3::text, 'role', 'reviewer', 'status', 'agent_review'))`,
+			o.WorkspaceID, o.issueID, o.agentID, id)
+
+		s := o.failWith(t, id, reason)
+		s.wantFailed(t, reason)
+		if s.children != 1 {
+			t.Fatalf("children=%d, want 1", s.children)
+		}
+
+		var childID string
+		if err := o.Pool.QueryRow(ctx,
+			`SELECT id::text FROM agent_task_queue WHERE parent_task_id=$1 OR retry_of_task_id=$1`, id).Scan(&childID); err != nil {
+			t.Fatalf("load held retry child: %v", err)
+		}
+		var role, status string
+		if err := o.Pool.QueryRow(ctx,
+			`SELECT details->>'role', details->>'status' FROM activity_log
+			 WHERE issue_id=$1 AND action='workflow_role' AND details->>'task_id'=$2`,
+			o.issueID, childID).Scan(&role, &status); err != nil {
+			t.Fatalf("load child workflow_role: %v", err)
+		}
+		if role != "reviewer" || status != "agent_review" {
+			t.Fatalf("child workflow_role = (%q, %q), want (reviewer, agent_review)", role, status)
+		}
+		authors, err := IssueAuthors(ctx, o.q, parseTestUUID(t, o.issueID), nil)
+		if err != nil {
+			t.Fatalf("IssueAuthors: %v", err)
+		}
+		if len(authors) != 0 {
+			t.Fatalf("IssueAuthors = %+v, want 0 authors (reviewer and held retry excluded)", authors)
+		}
+	})
 }

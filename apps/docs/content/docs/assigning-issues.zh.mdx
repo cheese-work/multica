@@ -97,9 +97,9 @@ multica issue assign MUL-42 --unassign
 
 脚本中用 `--to-id <uuid>` 可避免同名对象匹配错误。UUID 通过 `multica agent list --output json` 或 `multica workspace member list --output json` 查看。
 
-如果指派只用于记录负责人、不应创建新运行（例如同一智能体已在另一次运行中处理该任务），请使用 `--no-start`。`issue update` 和 `issue status` 同样支持这个 flag。如果只记录归属的流程同时修改负责人和状态，两条命令都要传入该 flag；抑制指派不会自动抑制后续状态变更触发的运行。
+如果指派只用于记录负责人、不应创建新运行（例如同一智能体已在另一次运行中处理该任务），请使用 `--no-start`。`issue update` 和 `issue status` 同样支持这个 flag。如果只记录归属的流程同时修改负责人和状态，两条命令都要传入该 flag；抑制指派不会自动抑制后续状态变更触发的运行。例外：当正在处理该任务的智能体运行把它移入由另一个智能体处理的工作流步骤时，`--no-start` 不会阻止那个智能体的运行，因为这次移动本身就是交接。
 
-如果指派或状态变更没有启动运行（例如任务还在 `backlog` 中，或智能体没有绑定运行时），命令会在 stderr 中说明原因。`issue batch update` 会在原因一列显示同样的说明。
+如果指派或状态变更没有启动运行（例如任务仍在 `backlog` 中，或智能体没有绑定运行时），命令会在 stderr 中说明原因。传入 `--no-start` 时，仅当该选项确实抑制了本次变更原本会触发的运行（例如流转到由智能体处理的工作流步骤）时才在 stderr 输出提示，其余未启动运行的情况保持静默。`issue batch update` 会在原因一列显示同样的说明。
 
 ## 已暂停的智能体
 

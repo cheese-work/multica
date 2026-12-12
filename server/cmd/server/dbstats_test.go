@@ -1,6 +1,10 @@
 package main
 
 import (
+	"context"
+	"net/url"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -227,5 +231,170 @@ func TestReplicaPoolKeepsPgxStatementCacheCapacity(t *testing.T) {
 	cfg := resolvedPoolConfig(t, "postgres://u:p@replica/db?sslmode=disable", "", "", replicaPoolSizing)
 	if got := cfg.ConnConfig.StatementCacheCapacity; got != pgxDefaultStatementCacheCapacity {
 		t.Fatalf("replica StatementCacheCapacity = %d, want pgx default %d", got, pgxDefaultStatementCacheCapacity)
+	}
+}
+
+func TestPrimaryPoolSetsLifecycleBoundsAndJITOffByDefault(t *testing.T) {
+	t.Setenv(databaseJITEnv, "")
+	t.Setenv(primaryPoolSizing.maxConnIdleTimeEnv, "")
+	t.Setenv(primaryPoolSizing.maxConnLifetimeEnv, "")
+	t.Setenv(primaryPoolSizing.maxConnLifetimeJitterEnv, "")
+
+	cfg := resolvedPoolConfig(t, "postgres://u:p@primary/db?sslmode=disable", "", "", primaryPoolSizing)
+	if cfg.MaxConnIdleTime != 5*time.Minute {
+		t.Fatalf("MaxConnIdleTime = %s, want 5m", cfg.MaxConnIdleTime)
+	}
+	if cfg.MaxConnLifetime != 20*time.Minute {
+		t.Fatalf("MaxConnLifetime = %s, want 20m", cfg.MaxConnLifetime)
+	}
+	if cfg.MaxConnLifetimeJitter != 2*time.Minute {
+		t.Fatalf("MaxConnLifetimeJitter = %s, want 2m", cfg.MaxConnLifetimeJitter)
+	}
+	if cfg.MinConns != 5 || cfg.MaxConns != 25 {
+		t.Fatalf("MinConns/MaxConns = %d/%d, want 5/25", cfg.MinConns, cfg.MaxConns)
+	}
+	if cfg.ConnConfig.StatementCacheCapacity != 128 {
+		t.Fatalf("StatementCacheCapacity = %d, want 128", cfg.ConnConfig.StatementCacheCapacity)
+	}
+	if got := cfg.ConnConfig.Config.RuntimeParams["jit"]; got != "off" {
+		t.Fatalf("RuntimeParams[jit] = %q, want off", got)
+	}
+}
+
+func TestReplicaPoolSetsJITOffByDefault(t *testing.T) {
+	t.Setenv(databaseJITEnv, "")
+	cfg := resolvedPoolConfig(t, "postgres://u:p@replica/db?sslmode=disable", "", "", replicaPoolSizing)
+	if got := cfg.ConnConfig.Config.RuntimeParams["jit"]; got != "off" {
+		t.Fatalf("replica RuntimeParams[jit] = %q, want off", got)
+	}
+}
+
+func TestPrimaryPoolLifecycleAndJITOverrides(t *testing.T) {
+	t.Run("url params honored when env unset", func(t *testing.T) {
+		t.Setenv(databaseJITEnv, "")
+		cfg := resolvedPoolConfig(
+			t,
+			"postgres://u:p@primary/db?sslmode=disable&pool_max_conn_idle_time=9m&pool_max_conn_lifetime=45m&pool_max_conn_lifetime_jitter=4m&jit=on",
+			"", "", primaryPoolSizing,
+		)
+		if cfg.MaxConnIdleTime != 9*time.Minute {
+			t.Fatalf("MaxConnIdleTime = %s, want 9m", cfg.MaxConnIdleTime)
+		}
+		if cfg.MaxConnLifetime != 45*time.Minute {
+			t.Fatalf("MaxConnLifetime = %s, want 45m", cfg.MaxConnLifetime)
+		}
+		if cfg.MaxConnLifetimeJitter != 4*time.Minute {
+			t.Fatalf("MaxConnLifetimeJitter = %s, want 4m", cfg.MaxConnLifetimeJitter)
+		}
+		if got := cfg.ConnConfig.Config.RuntimeParams["jit"]; got != "on" {
+			t.Fatalf("RuntimeParams[jit] = %q, want on", got)
+		}
+	})
+
+	t.Run("url options jit preserved while unrelated options keep jit off", func(t *testing.T) {
+		t.Setenv(databaseJITEnv, "")
+		withJIT := resolvedPoolConfig(t, "postgres://u:p@primary/db?sslmode=disable&options=-c%20jit%3Don", "", "", primaryPoolSizing)
+		if _, exists := withJIT.ConnConfig.Config.RuntimeParams["jit"]; exists {
+			t.Fatalf("expected RuntimeParams[jit] unset when options sets jit, got %q", withJIT.ConnConfig.Config.RuntimeParams["jit"])
+		}
+		if got := withJIT.ConnConfig.Config.RuntimeParams["options"]; got != "-c jit=on" {
+			t.Fatalf("RuntimeParams[options] = %q, want -c jit=on", got)
+		}
+
+		withoutJIT := resolvedPoolConfig(t, "postgres://u:p@primary/db?sslmode=disable&options=-c%20statement_timeout%3D5000", "", "", primaryPoolSizing)
+		if got := withoutJIT.ConnConfig.Config.RuntimeParams["jit"]; got != "off" {
+			t.Fatalf("RuntimeParams[jit] = %q, want off when options does not set jit", got)
+		}
+	})
+
+	t.Run("env overrides url and defaults, invalid env falls back", func(t *testing.T) {
+		t.Setenv(databaseJITEnv, "on")
+		t.Setenv(primaryPoolSizing.maxConnIdleTimeEnv, "3m")
+		t.Setenv(primaryPoolSizing.maxConnLifetimeEnv, "15m")
+		t.Setenv(primaryPoolSizing.maxConnLifetimeJitterEnv, "90s")
+		cfg := resolvedPoolConfig(
+			t,
+			"postgres://u:p@primary/db?sslmode=disable&pool_max_conn_idle_time=9m&pool_max_conn_lifetime=45m&jit=off",
+			"", "", primaryPoolSizing,
+		)
+		if cfg.MaxConnIdleTime != 3*time.Minute || cfg.MaxConnLifetime != 15*time.Minute || cfg.MaxConnLifetimeJitter != 90*time.Second {
+			t.Fatalf("env lifecycle overrides = %s/%s/%s, want 3m/15m/1m30s", cfg.MaxConnIdleTime, cfg.MaxConnLifetime, cfg.MaxConnLifetimeJitter)
+		}
+		if got := cfg.ConnConfig.Config.RuntimeParams["jit"]; got != "on" {
+			t.Fatalf("RuntimeParams[jit] = %q, want on from DATABASE_JIT", got)
+		}
+
+		t.Setenv(databaseJITEnv, "bogus")
+		t.Setenv(primaryPoolSizing.maxConnIdleTimeEnv, "0s")
+		t.Setenv(primaryPoolSizing.maxConnLifetimeEnv, "bad")
+		t.Setenv(primaryPoolSizing.maxConnLifetimeJitterEnv, "-5s")
+		fallback := resolvedPoolConfig(t, "postgres://u:p@primary/db?sslmode=disable", "", "", primaryPoolSizing)
+		if fallback.MaxConnIdleTime != 5*time.Minute || fallback.MaxConnLifetime != 20*time.Minute || fallback.MaxConnLifetimeJitter != 2*time.Minute {
+			t.Fatalf("invalid env fallback = %s/%s/%s, want 5m/20m/2m", fallback.MaxConnIdleTime, fallback.MaxConnLifetime, fallback.MaxConnLifetimeJitter)
+		}
+		if got := fallback.ConnConfig.Config.RuntimeParams["jit"]; got != "off" {
+			t.Fatalf("invalid DATABASE_JIT fallback = %q, want off", got)
+		}
+	})
+}
+
+func TestNewDBPoolAppliesJITDefaultAndOverridesLive(t *testing.T) {
+	baseURL := os.Getenv("DATABASE_URL")
+	if baseURL == "" {
+		t.Skip("DATABASE_URL not set; skipping live Postgres SHOW jit check")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	probe, err := pgxpool.New(ctx, baseURL)
+	if err != nil {
+		t.Skipf("postgres unreachable for %s: %v", baseURL, err)
+	}
+	if err := probe.Ping(ctx); err != nil {
+		probe.Close()
+		t.Skipf("postgres unreachable for %s: %v", baseURL, err)
+	}
+	probe.Close()
+
+	showJIT := func(t *testing.T, dbURL string) string {
+		t.Helper()
+		pool, err := newDBPool(ctx, dbURL, 5*time.Second)
+		if err != nil {
+			t.Fatalf("newDBPool(%s): %v", dbURL, err)
+		}
+		defer pool.Close()
+		var got string
+		if err := pool.QueryRow(ctx, "SHOW jit").Scan(&got); err != nil {
+			t.Fatalf("SHOW jit: %v", err)
+		}
+		return got
+	}
+
+	withParam := func(rawURL, key, val string) string {
+		u, err := url.Parse(rawURL)
+		if err != nil {
+			t.Fatalf("parse DATABASE_URL: %v", err)
+		}
+		q := u.Query()
+		q.Set(key, val)
+		// pgx preserves '+' literally in query values, so encode spaces as %20.
+		u.RawQuery = strings.ReplaceAll(q.Encode(), "+", "%20")
+		return u.String()
+	}
+
+	t.Setenv(databaseJITEnv, "")
+	if got := showJIT(t, baseURL); got != "off" {
+		t.Fatalf("default SHOW jit = %q, want off", got)
+	}
+	if got := showJIT(t, withParam(baseURL, "jit", "on")); got != "on" {
+		t.Fatalf("URL jit=on SHOW jit = %q, want on", got)
+	}
+	if got := showJIT(t, withParam(baseURL, "options", "-c jit=on")); got != "on" {
+		t.Fatalf("URL options=-c jit=on SHOW jit = %q, want on", got)
+	}
+
+	t.Setenv(databaseJITEnv, "on")
+	if got := showJIT(t, baseURL); got != "on" {
+		t.Fatalf("DATABASE_JIT=on SHOW jit = %q, want on", got)
 	}
 }

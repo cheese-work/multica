@@ -9,13 +9,15 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/multica-ai/multica/server/internal/guard"
 )
 
 // PRRequest is one own-PR operation (plan 3.2, broker item 6). There is no
 // head field: the head is always the run's task branch. There is no merge,
-// review or settings operation to ask for.
+// review or settings operation to ask for. Close ends the PR unmerged.
 type PRRequest struct {
-	Op     string  `json:"op"` // create, edit, ready, comment
+	Op     string  `json:"op"` // create, edit, ready, comment, close
 	Number int     `json:"number,omitempty"`
 	Title  *string `json:"title,omitempty"`
 	Body   *string `json:"body,omitempty"`
@@ -33,6 +35,9 @@ type ghPR struct {
 	Number  int    `json:"number"`
 	NodeID  string `json:"node_id"`
 	HTMLURL string `json:"html_url"`
+	Draft   bool   `json:"draft"`
+	State   string `json:"state"`
+	Merged  bool   `json:"merged"`
 	Head    struct {
 		Ref  string `json:"ref"`
 		Repo struct {
@@ -42,8 +47,13 @@ type ghPR struct {
 }
 
 func (b *Broker) handlePR(w http.ResponseWriter, r *http.Request) {
-	if b.pin.Tokens == nil {
+	if b.tokens == nil {
 		http.Error(w, "this run has no GitHub access", http.StatusNotImplemented)
+		return
+	}
+	pin, pinned := b.snapshotPin()
+	if !pinned {
+		http.Error(w, errUnpinned().Error(), http.StatusForbidden)
 		return
 	}
 	var req PRRequest
@@ -54,17 +64,17 @@ func (b *Broker) handlePR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	began := time.Now()
-	res, status, err := b.prOp(r.Context(), req)
-	b.log.Info("broker pr", "repo", b.pin.Repo, "op", req.Op, "number", res.Number, "status", status, "elapsed", time.Since(began), "error", err)
+	res, status, err := b.prOp(r.Context(), pin, req)
+	b.log.Info("broker pr", "repo", pin.Repo, "op", req.Op, "number", res.Number, "status", status, "elapsed", time.Since(began), "error", err)
 	if err != nil {
-		http.Error(w, err.Error(), status)
+		writeRefusal(w, err, status, pin.OnRateLimited)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(res)
 }
 
 // check refuses what the broker will never do, before any token exists.
-func (b *Broker) check(req PRRequest) (int, error) {
+func (b *Broker) check(pin Pin, req PRRequest) (int, error) {
 	bad := func(format string, a ...any) (int, error) { return http.StatusBadRequest, fmt.Errorf(format, a...) }
 	if req.Op != "create" && (req.Base != "" || req.Draft) {
 		return bad("base and draft apply to create only")
@@ -77,13 +87,13 @@ func (b *Broker) check(req PRRequest) (int, error) {
 		if req.Number != 0 {
 			return bad("create takes no number")
 		}
-		for _, base := range b.pin.Bases {
+		for _, base := range pin.Bases {
 			if req.Base == base {
 				return 0, nil
 			}
 		}
-		return http.StatusForbidden, fmt.Errorf("base %q is not one of %v", req.Base, b.pin.Bases)
-	case "edit", "ready", "comment":
+		return http.StatusForbidden, fmt.Errorf("base %q is not one of %v", req.Base, pin.Bases)
+	case "edit", "ready", "comment", "close":
 		if req.Number <= 0 {
 			return bad("%s needs a PR number", req.Op)
 		}
@@ -92,22 +102,22 @@ func (b *Broker) check(req PRRequest) (int, error) {
 			return bad("edit needs a title or a body")
 		case req.Op == "comment" && (req.Body == nil || *req.Body == ""):
 			return bad("comment needs a body")
-		case req.Op != "edit" && req.Title != nil, req.Op == "ready" && req.Body != nil:
+		case req.Op != "edit" && req.Title != nil, (req.Op == "ready" || req.Op == "close") && req.Body != nil:
 			return bad("%s takes no title or body of that kind", req.Op)
 		}
 		return 0, nil
 	}
-	return bad("unknown op %q: only create, edit, ready and comment exist", req.Op)
+	return bad("unknown op %q: only create, edit, ready, comment and close exist", req.Op)
 }
 
-func (b *Broker) prOp(parent context.Context, req PRRequest) (res PRResult, status int, err error) {
-	if status, err = b.check(req); err != nil {
+func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRResult, status int, err error) {
+	if status, err = b.check(pin, req); err != nil {
 		return res, status, err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	in, _ := json.Marshal(req)
-	op, status, err := b.authorize(parent, inputHash("pr", b.pin.Repo, b.pin.Ref, string(in)))
+	op, status, err := b.authorize(parent, inputHash("pr", pin.Repo, pin.Ref, string(in)))
 	if err != nil {
 		return res, status, err
 	}
@@ -117,16 +127,16 @@ func (b *Broker) prOp(parent context.Context, req PRRequest) (res PRResult, stat
 		return res, status, err
 	}
 	defer b.revoke(g)
-	ctx, cancel := context.WithTimeout(parent, b.pin.deadline())
+	ctx, cancel := context.WithTimeout(parent, pin.deadline())
 	defer cancel()
 
-	repo := "/repos/" + b.pin.Slug
+	repo := "/repos/" + pin.Slug
 	var pr ghPR
 	if req.Op == "create" {
 		if err := b.write(op); err != nil {
 			return res, http.StatusForbidden, err
 		}
-		in := map[string]any{"title": *req.Title, "head": strings.TrimPrefix(b.pin.Ref, "refs/heads/"), "base": req.Base, "draft": req.Draft}
+		in := map[string]any{"title": tagged(*req.Title, pin.Ref), "head": strings.TrimPrefix(pin.Ref, "refs/heads/"), "base": req.Base, "draft": req.Draft}
 		if req.Body != nil {
 			in["body"] = *req.Body
 		}
@@ -137,12 +147,13 @@ func (b *Broker) prOp(parent context.Context, req PRRequest) (res PRResult, stat
 	}
 
 	// Anything but create must prove the PR is this run's own: its head is the
-	// task branch of the task repository.
+	// task branch of the task repository. Close alone also reaches an open
+	// draft of the same issue, left by an earlier run on a sibling branch.
 	pulls := fmt.Sprintf("%s/pulls/%d", repo, req.Number)
 	if status, err = b.gh(ctx, g, http.MethodGet, pulls, nil, &pr); err != nil {
 		return res, status, err
 	}
-	if id, _ := b.pin.repoID(); pr.Head.Ref != strings.TrimPrefix(b.pin.Ref, "refs/heads/") || pr.Head.Repo.ID != id {
+	if !closableBy(pin, req.Op, pr) {
 		return res, http.StatusForbidden, errors.New("that PR is not this run's own")
 	}
 	res = PRResult{pr.Number, pr.HTMLURL}
@@ -153,12 +164,14 @@ func (b *Broker) prOp(parent context.Context, req PRRequest) (res PRResult, stat
 	case "edit":
 		in := map[string]any{}
 		if req.Title != nil {
-			in["title"] = *req.Title
+			in["title"] = tagged(*req.Title, pin.Ref)
 		}
 		if req.Body != nil {
 			in["body"] = *req.Body
 		}
 		status, err = b.gh(ctx, g, http.MethodPatch, pulls, in, nil)
+	case "close": // state only: closing never merges
+		status, err = b.gh(ctx, g, http.MethodPatch, pulls, map[string]any{"state": "closed"}, nil)
 	case "comment":
 		status, err = b.gh(ctx, g, http.MethodPost, fmt.Sprintf("%s/issues/%d/comments", repo, req.Number), map[string]any{"body": *req.Body}, nil)
 	case "ready": // REST has no endpoint for this; GraphQL does
@@ -178,6 +191,45 @@ func (b *Broker) prOp(parent context.Context, req PRRequest) (res PRResult, stat
 		return res, status, err
 	}
 	return res, http.StatusOK, nil
+}
+
+// closableBy reports whether the run may act on pr with op. The PR must be in
+// the pinned repository. Other operations need the task branch. A close takes
+// only an open, unmerged draft, on the task branch or on a sibling task branch
+// of the same agent and issue.
+func closableBy(pin Pin, op string, pr ghPR) bool {
+	if id, _ := pin.repoID(); pr.Head.Repo.ID != id {
+		return false
+	}
+	branch := strings.TrimPrefix(pin.Ref, "refs/heads/")
+	if op != "close" {
+		return pr.Head.Ref == branch
+	}
+	return pr.Draft && pr.State == "open" && !pr.Merged && (pr.Head.Ref == branch || sameIssueBranch(branch, pr.Head.Ref))
+}
+
+// sameIssueBranch reports whether other is a task branch of the same agent and
+// issue as branch. Task branches are agent/<agent>/<issue>-<task key>; the
+// task key holds no "-", so everything up to the last "-" names the issue.
+func sameIssueBranch(branch, other string) bool {
+	slash := strings.LastIndex(branch, "/")
+	dash := strings.LastIndex(branch, "-")
+	if dash < slash || !strings.HasPrefix(branch, "agent/") {
+		return false
+	}
+	prefix := branch[:dash+1]
+	key, ok := strings.CutPrefix(other, prefix)
+	return ok && key != "" && !strings.ContainsAny(key, "/-")
+}
+
+// tagged adds the merge-method tag the gh guard shim adds, which a PR made
+// through the broker would otherwise lack and fail the PR guard rules. The tag
+// follows the task branch name; a title that already carries one is kept.
+func tagged(title, ref string) string {
+	if guard.HasTag(title) {
+		return title
+	}
+	return title + " " + guard.TagForBranch(strings.TrimPrefix(ref, "refs/heads/"))
 }
 
 // readyOutcome reads a GraphQL answer to the ready mutation. GraphQL answers 200
@@ -204,7 +256,7 @@ func readyOutcome(data json.RawMessage, hasErrors bool) error {
 // gh makes one authorized call and returns the HTTP status to answer with if
 // it failed. GitHub's own error message is passed on; it never holds a token.
 func (b *Broker) gh(ctx context.Context, g grant, method, path string, in, out any) (int, error) {
-	resp, err := b.pin.Tokens.call(ctx, method, path, g.token, in)
+	resp, err := b.tokens.call(ctx, method, path, g.token, in)
 	if err != nil {
 		return http.StatusBadGateway, fmt.Errorf("github %s %s: %w", method, path, err)
 	}
@@ -213,6 +265,9 @@ func (b *Broker) gh(ctx context.Context, g grant, method, path string, in, out a
 	if resp.StatusCode/100 != 2 {
 		var msg struct{ Message string }
 		_ = json.Unmarshal(body, &msg)
+		if rl, ok := ParseRateLimit(resp.StatusCode, resp.Header, body, time.Now()); ok {
+			return http.StatusTooManyRequests, notApplied{rl}
+		}
 		err := fmt.Errorf("github %s %s: status %d: %.200s", method, path, resp.StatusCode, msg.Message)
 		if resp.StatusCode/100 == 4 && resp.StatusCode != http.StatusRequestTimeout { // GitHub refused it
 			err = notApplied{err}

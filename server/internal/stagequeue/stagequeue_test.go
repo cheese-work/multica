@@ -18,7 +18,7 @@ func prs(es []Entry) []string {
 
 func TestDefaultLimits(t *testing.T) {
 	l := DefaultLimits()
-	if l.For(StageReview) != 2 || l.For(StageDevice) != 1 || l.For(StageBrowser) != 1 {
+	if l.For(StageReview) != 4 || l.For(StageDevice) != 1 || l.For(StageBrowser) != 1 {
 		t.Fatalf("defaults = %v", l)
 	}
 }

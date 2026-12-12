@@ -228,4 +228,7 @@ func concurrentWriteAfterPointerCleared(t *testing.T, deleteOriginal bool) {
 	if status, pointer, _ := duplicateState(t, duplicate); pointer != nil {
 		t.Fatalf("a concurrent write restored the cleared mark: status=%s pointer=%s", status, *pointer)
 	}
+	if lost := statusEventsWithoutActivityID(); len(lost) > 0 {
+		t.Fatalf("status-change events without activity_id: %v", lost)
+	}
 }

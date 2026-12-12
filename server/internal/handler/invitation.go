@@ -162,12 +162,12 @@ func (h *Handler) CreateInvitation(w http.ResponseWriter, r *http.Request) {
 
 	memberLimit, err := h.memberLimitFor(r.Context(), requester.WorkspaceID, role, false)
 	if err != nil {
-		if errors.Is(err, errMemberLimitReached) {
+		if isLimitReached(err) {
 			// Like a full seat ledger, a full workspace admits nobody until its
 			// members or plan change, so repeated attempts spend the actor
 			// budget only.
 			h.consumeInvitationActorAdmission(r, admission)
-			writeMemberLimitReached(w)
+			writeLimitReached(w, err)
 			return
 		}
 		slog.Warn("member limit check failed", append(logger.RequestAttrs(r), "error", err, "workspace_id", workspaceID)...)
@@ -248,7 +248,7 @@ func (h *Handler) CreateInvitation(w http.ResponseWriter, r *http.Request) {
 		// compensation below reads and transitions the durable intent.
 		_ = tx.Rollback(r.Context())
 	}
-	if err == nil || errors.Is(err, errMemberLimitReached) {
+	if err == nil || isLimitReached(err) {
 		limitAdmission.record(r.Context())
 	}
 	if err != nil {
@@ -256,8 +256,7 @@ func (h *Handler) CreateInvitation(w http.ResponseWriter, r *http.Request) {
 		if failedAudit(w, r, err, "invitation.create") {
 			return
 		}
-		if errors.Is(err, errMemberLimitReached) {
-			writeMemberLimitReached(w)
+		if writeLimitReached(w, err) {
 			return
 		}
 		if isUniqueViolation(err) {
@@ -591,13 +590,12 @@ func (h *Handler) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusGone, "invitation has expired")
 		return
 	}
-	// The invitation already holds its slot. A refusal leaves it pending, so
-	// the invitee can still accept once the workspace upgrades. A guest takes
-	// neither a member slot nor a seat.
+	// The invitation already holds its slot, a guest slot for a guest. A
+	// refusal leaves it pending, so the invitee can still accept once the
+	// workspace upgrades. A guest takes no seat.
 	memberLimit, err := h.memberLimitFor(r.Context(), inv.WorkspaceID, inv.Role, true)
 	if err != nil {
-		if errors.Is(err, errMemberLimitReached) {
-			writeMemberLimitReached(w)
+		if writeLimitReached(w, err) {
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "failed to accept invitation")
@@ -645,9 +643,9 @@ func (h *Handler) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
 	limitAdmission, err := memberLimit.admit(r.Context(), qtx)
 	if err != nil {
 		_ = tx.Rollback(r.Context())
-		if errors.Is(err, errMemberLimitReached) {
+		if isLimitReached(err) {
 			limitAdmission.record(r.Context())
-			writeMemberLimitReached(w)
+			writeLimitReached(w, err)
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "failed to accept invitation")
@@ -669,6 +667,11 @@ func (h *Handler) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if isUniqueViolation(err) {
 			writeError(w, http.StatusConflict, "you are already a member of this workspace")
+			return
+		}
+		if isNotFound(err) {
+			// The workspace is being deleted with its owner's account.
+			writeErrorCode(w, http.StatusConflict, workspaceDeletionPendingCode, workspaceDeletionPendingMessage)
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "failed to create membership")

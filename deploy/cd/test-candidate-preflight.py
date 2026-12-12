@@ -232,7 +232,7 @@ print(json.dumps({"server_commit": versions[min(index, len(versions) - 1)]}))
         lock = qualification["concurrency"]
         self.assertEqual(lock["group"], "cd-qualification-build-${{ github.ref }}")
         # false: one running + one pending run per group; a newer push replaces
-        # only the pending run, never the build already in progress.
+        # only the older queued run, never a build already in progress.
         self.assertIs(lock["cancel-in-progress"], False)
 
     def test_candidate_checks_that_fail_while_settling_skip(self):

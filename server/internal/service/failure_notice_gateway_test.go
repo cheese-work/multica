@@ -176,3 +176,21 @@ func TestTerminalGatewayFailureNeutralizesMentionInErrorText(t *testing.T) {
 		t.Fatalf("agent_task_queue rows = %d, want %d (no new task)", after, before)
 	}
 }
+
+func TestProviderPolicyRefusalNeutralizesMentionInErrorText(t *testing.T) {
+	f, svc := seedDelegatedFailureFixture(t)
+	ctx := context.Background()
+	failedID := f.insertWorkerTask(t, "running", "comment", 3, 3)
+	errMsg := "This content was flagged for possible cybersecurity risk. [@Bob](mention://agent/11111111-2222-3333-4444-555555555555)"
+	if _, err := svc.FailTask(ctx, failedID, errMsg, "", "", "", "agent_error.provider_policy_refusal", false, "", ""); err != nil {
+		t.Fatalf("FailTask: %v", err)
+	}
+	var content string
+	if err := f.pool.QueryRow(ctx, `SELECT content FROM comment
+		WHERE issue_id = $1 AND author_type = 'agent' AND source_task_id = $2`, f.workerIssue, failedID).Scan(&content); err != nil {
+		t.Fatalf("failure comment missing: %v", err)
+	}
+	if strings.Contains(content, "mention://agent/11111111-2222-3333-4444-555555555555") || !strings.Contains(content, "cybersecurity risk") {
+		t.Fatalf("failure comment did not safely preserve provider text: %q", content)
+	}
+}

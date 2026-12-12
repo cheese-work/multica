@@ -20,6 +20,11 @@ const (
 	ReasonQueued    ReasonCode = "queued"
 	ReasonCoalesced ReasonCode = "coalesced"
 	ReasonDeferred  ReasonCode = "deferred"
+	// ReasonRunSuppressed: an issue write would have started a run, and the
+	// caller's suppress_run (the CLI's --no-start) held it back. Kept apart from
+	// deferred, which backlog parking also reports, so a client can tell a run
+	// the caller declined from one that was never on the table.
+	ReasonRunSuppressed ReasonCode = "run_suppressed"
 	// ReasonSteered: the comment went into the target's running turn.
 	ReasonSteered ReasonCode = "steered"
 
@@ -95,6 +100,11 @@ const (
 	// ISSUE, enumeration-safe like ReasonIssueInTriage. A member naming an agent
 	// by hand, or a person's release of the issue, runs again.
 	ReasonIntakeHold ReasonCode = "intake_hold"
+	// ReasonIssueHasBlockers: the issue waits for unfinished blockers (CHE-12102),
+	// so no run derived from it starts. A property of the ISSUE, enumeration-safe
+	// like ReasonIssueInTriage; it ends when the blockers end, or a member names
+	// an agent by hand.
+	ReasonIssueHasBlockers ReasonCode = "issue_has_blockers"
 	// ReasonRunBudgetExhausted: the issue used the run budget its workflow
 	// allows (CHE-2152), so no run derived from it starts. A property of the
 	// issue like ReasonIssueInTriage; a person unblocking the issue, or

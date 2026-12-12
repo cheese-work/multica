@@ -123,8 +123,8 @@ func TestHeldRetryOwnerNoneGetsNoRetryAndNoNotice(t *testing.T) {
 	}
 }
 
-// CHE-1699 claim cooldown: once the breaker releases the held retry it is
-// promoted, yet no claim succeeds until gatewayFailureCooldown (10 min) after
+// CHE-1699 / CHE-11936 claim cooldown: once the breaker releases the held retry it is
+// promoted, yet no claim succeeds until the 1st-5xx cooldown (15s) after
 // the failed task's completed_at. The clock is faked by moving completed_at.
 func TestHeldRetryClaimWaitsForGatewayCooldownAfterRelease(t *testing.T) {
 	o := newOwnerFixture(t)
@@ -186,15 +186,15 @@ func TestHeldRetryClaimWaitsForGatewayCooldownAfterRelease(t *testing.T) {
 		t.Fatalf("release: %v", err)
 	}
 	promote()
-	for _, ago := range []string{"1 minute", "9 minutes 59 seconds"} {
+	for _, ago := range []string{"5 seconds", "14 seconds"} {
 		setCompletedAgo(ago)
 		if got := claim(); got != nil {
-			t.Fatalf("claimed %s %s after the failure, want the 10 minute cooldown", util.UUIDToString(got.ID), ago)
+			t.Fatalf("claimed %s %s after the failure, want the 15s 1st-5xx cooldown", util.UUIDToString(got.ID), ago)
 		}
 	}
 
-	// 10 minutes and a second after the failure: claimable.
-	setCompletedAgo("10 minutes 1 second")
+	// 16 seconds after the failure: claimable.
+	setCompletedAgo("16 seconds")
 	got := claim()
 	if got == nil || util.UUIDToString(got.ID) != childID {
 		t.Fatalf("claim after cooldown = %v, want the released retry %s", got, childID)

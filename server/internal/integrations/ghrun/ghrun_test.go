@@ -20,6 +20,30 @@ const (
 
 var testBase = time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
 
+func TestRerunQueuedStatusOrdering(t *testing.T) {
+	stored := db.GithubWorkflowRun{StatusRank: RankCompleted, GhUpdatedAt: pgtype.Timestamptz{Time: testBase, Valid: true}}
+	for _, tc := range []struct {
+		name  string
+		event RunEvent
+		want  bool
+	}{
+		{"new queued", runEvent(1, 1, RankRequested, "queued", time.Second), true},
+		{"same time queued", runEvent(1, 1, RankRequested, "queued", 0), false},
+		{"older queued", runEvent(1, 1, RankRequested, "queued", -time.Second), false},
+		{"new in progress", runEvent(1, 1, RankInProgress, "in_progress", time.Second), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := advancesStatus(stored, tc.event); got != tc.want {
+				t.Fatalf("advancesStatus = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	queued := db.GithubWorkflowRun{StatusRank: RankRequested, GhUpdatedAt: pgtype.Timestamptz{Time: testBase.Add(time.Second), Valid: true}}
+	if advancesStatus(queued, runEvent(1, 1, RankCompleted, "completed", 0)) {
+		t.Fatal("an old completion must not overwrite a newer queued rerun")
+	}
+}
+
 type fixture struct {
 	pool        *pgxpool.Pool
 	workspaceID pgtype.UUID

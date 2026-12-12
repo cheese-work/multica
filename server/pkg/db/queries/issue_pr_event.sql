@@ -80,6 +80,16 @@ FOR UPDATE;
 -- SubPlan per row), and the two status arms use IN / NOT IN rather than
 -- EXISTS inside the OR, which the planner costs as a per-row SubPlan (cost
 -- over jit_above_cost, so JIT compiled every run). Do not fold them back.
+-- The carried-receipt probe stays correlated until after the PR join: this
+-- bounds the partial index by event without costing a probe for every settled
+-- event. The legacy probe also stays correlated to avoid a full receipt scan.
+-- The legacy probes open with the event kinds their arms can match, a one-time
+-- filter on the outer row, so head_changed and closed events skip them
+-- (CHE-12116). Like the pr.event test, the legacy test is split by receipt
+-- state: pending receipts (issue_wakeup_receipt_pending_idx) and receipts that
+-- name a run (idx_issue_wakeup_receipt_started_legacy_pr). Probing by head SHA
+-- alone (issue_wakeup_receipt_head_sha_idx) read every processed-with-no-run
+-- receipt of the head, which can never hold the event.
 SELECT e.id, e.workspace_id, e.issue_id, e.kind, e.head_sha, e.base_sha, e.observed_at,
        pr.pr_number, pr.repo_owner, pr.repo_name,
        COALESCE(NULLIF(e.previous_head_sha, ''), (
@@ -105,12 +115,37 @@ SELECT e.id, e.workspace_id, e.issue_id, e.kind, e.head_sha, e.base_sha, e.obser
 FROM issue_pr_event e
 JOIN github_pull_request pr ON pr.id = e.pull_request_id
 WHERE e.kind NOT IN ('draft', 'ready', 'merged')
+  -- The predicate of idx_issue_pr_event_next_turn_pending, stated outright so
+  -- the planner matches the partial index (CHE-12441).
+  AND e.status IN ('accepted', 'next_turn', 'notified')
+  -- An issue in the closed category takes no PR wake (systemWakeupIssueActive):
+  -- its events stay stored, untouched, for a reopen, but are not read again on
+  -- every tick (CHE-12441). cancelled is the closed built-in; a built-in key
+  -- keeps its built-in category whatever the catalog says
+  -- (issuestatus.CategoryForBehavior). The issue is probed by primary key per
+  -- event; OFFSET 0 keeps that probe from becoming a hashed read of the whole
+  -- issue heap.
+  AND NOT EXISTS (
+      SELECT 1 FROM issue ci
+      WHERE ci.id = e.issue_id
+        AND (ci.status = 'cancelled'
+             OR (ci.status NOT IN ('backlog', 'todo', 'in_progress', 'in_review', 'blocked', 'done')
+                 AND EXISTS (
+                     SELECT 1 FROM issue_status st
+                     WHERE st.workspace_id = ci.workspace_id AND st.key = ci.status AND st.category = 'closed')))
+      OFFSET 0)
   AND NOT (e.kind IN ('conflict', 'head_changed', 'checks_failed') AND pr.state IN ('merged', 'closed'))
   AND (e.status = 'next_turn'
        -- A member was told once (notified); an agent or squad holding the issue
-       -- takes the event now (CHE-5901).
+       -- takes the event now (CHE-5901). The issue is probed by primary key per
+       -- notified event: an IN list here hashed every agent-held issue on each
+       -- tick, a full read of the wide issue heap (CHE-12441). OFFSET 0 keeps the
+       -- planner from turning the probe back into that hashed read.
        OR (e.status = 'notified'
-           AND e.issue_id IN (SELECT i.id FROM issue i WHERE i.assignee_type IN ('agent', 'squad')))
+           AND EXISTS (
+               SELECT 1 FROM issue i
+               WHERE i.id = e.issue_id AND i.assignee_type IN ('agent', 'squad')
+               OFFSET 0))
        -- t.issue_id IS NOT NULL keeps NOT IN equal to NOT EXISTS (chat tasks have no issue).
        OR (e.status = 'accepted'
            AND e.issue_id NOT IN (
@@ -138,21 +173,58 @@ WHERE e.kind NOT IN ('draft', 'ready', 'merged')
         AND r.event_type = 'pr.event'
         AND r.task_id IS NOT NULL
         AND r.payload->>'event_id' = e.id::text
-        AND (t.status IN ('queued', 'dispatched') OR t.started_at IS NOT NULL))
+        AND (t.status IN ('queued', 'dispatched') OR t.started_at IS NOT NULL)
+        AND pr.id = e.pull_request_id -- keep this probe after the PR join
+      OFFSET 0)
+  -- Legacy rule receipts for this head hold the event too: pending ones, and
+  -- ones carried by a run that is queued, dispatched or has started. Each probe
+  -- is a LATERAL LIMIT 1 per legacy rule so the receipt index is entered by
+  -- wakeup_id; a plain join let the planner scan the partial index by head SHA
+  -- alone.
   AND NOT EXISTS (
       SELECT 1
       FROM issue_wakeup lw
-      JOIN issue_wakeup_receipt lr ON lr.wakeup_id = lw.id
-      LEFT JOIN agent_task_queue lt ON lt.id = lr.task_id
-      WHERE lw.issue_id = e.issue_id
-        AND lr.payload->>'head_sha' = e.head_sha
-        AND lr.payload->>'repo_owner' = pr.repo_owner
-        AND lr.payload->>'repo_name' = pr.repo_name
-        AND lr.payload->>'pr_number' = pr.pr_number::text
-        AND ((e.kind = 'checks_failed' AND lw.system_rule = 'pr_checks_failed' AND lr.event_type = 'pr.checks_failed')
-             OR (e.kind = 'conflict' AND lw.system_rule = 'pr_needs_attention' AND lr.event_type = 'pr.mergeability'
-                 AND lr.payload->>'merge_state' = 'DIRTY' AND COALESCE(lr.payload->>'base_sha', '') = e.base_sha))
-        AND (lr.processed_at IS NULL OR lt.status IN ('queued', 'dispatched') OR lt.started_at IS NOT NULL))
+      JOIN LATERAL (
+          SELECT 1
+          FROM issue_wakeup_receipt lr
+          WHERE lr.wakeup_id = lw.id
+            AND lr.processed_at IS NULL
+            AND lr.event_type IN ('pr.checks_failed', 'pr.mergeability')
+            AND lr.payload->>'head_sha' = e.head_sha
+            AND lr.payload->>'repo_owner' = pr.repo_owner
+            AND lr.payload->>'repo_name' = pr.repo_name
+            AND lr.payload->>'pr_number' = pr.pr_number::text
+            AND ((e.kind = 'checks_failed' AND lw.system_rule = 'pr_checks_failed' AND lr.event_type = 'pr.checks_failed')
+                 OR (e.kind = 'conflict' AND lw.system_rule = 'pr_needs_attention' AND lr.event_type = 'pr.mergeability'
+                     AND lr.payload->>'merge_state' = 'DIRTY' AND COALESCE(lr.payload->>'base_sha', '') = e.base_sha))
+          LIMIT 1
+      ) pending ON true
+      WHERE e.kind IN ('checks_failed', 'conflict')
+        AND lw.issue_id = e.issue_id
+      OFFSET 0)
+  AND NOT EXISTS (
+      SELECT 1
+      FROM issue_wakeup lw
+      JOIN LATERAL (
+          SELECT 1
+          FROM issue_wakeup_receipt lr
+          JOIN agent_task_queue lt ON lt.id = lr.task_id
+          WHERE lr.wakeup_id = lw.id
+            AND lr.task_id IS NOT NULL
+            AND lr.event_type IN ('pr.checks_failed', 'pr.mergeability')
+            AND lr.payload->>'head_sha' = e.head_sha
+            AND lr.payload->>'repo_owner' = pr.repo_owner
+            AND lr.payload->>'repo_name' = pr.repo_name
+            AND lr.payload->>'pr_number' = pr.pr_number::text
+            AND ((e.kind = 'checks_failed' AND lw.system_rule = 'pr_checks_failed' AND lr.event_type = 'pr.checks_failed')
+                 OR (e.kind = 'conflict' AND lw.system_rule = 'pr_needs_attention' AND lr.event_type = 'pr.mergeability'
+                     AND lr.payload->>'merge_state' = 'DIRTY' AND COALESCE(lr.payload->>'base_sha', '') = e.base_sha))
+            AND (lt.status IN ('queued', 'dispatched') OR lt.started_at IS NOT NULL)
+          LIMIT 1
+      ) carried ON true
+      WHERE e.kind IN ('checks_failed', 'conflict')
+        AND lw.issue_id = e.issue_id
+      OFFSET 0)
   AND (sqlc.narg('workspace_ids')::uuid[] IS NULL OR e.workspace_id = ANY(sqlc.narg('workspace_ids')::uuid[]))
   AND (sqlc.narg('after_observed_at')::timestamptz IS NULL
        OR (e.observed_at, e.id) > (sqlc.narg('after_observed_at')::timestamptz, sqlc.narg('after_id')::uuid))
@@ -175,6 +247,9 @@ UPDATE issue_pr_event SET status = 'notified' WHERE id = ANY(@ids::uuid[]) AND s
 -- UNION arm per receipt kind: an OR of EXISTS cannot be a semi-join, so it plans
 -- as a SubPlan per event, or a hashed one that reads every pr.event receipt on
 -- each tick (CHE-8956). The outer status check stays for rows changed meanwhile.
+-- Bounded lateral matches make the receipt probe depend on the event and its
+-- wakeup. Without both bounds the planner may scan a whole partial index per
+-- sweep or repeatedly scan it per event, including dead index entries.
 UPDATE issue_pr_event e
 SET status = 'delivered'
 FROM (
@@ -182,50 +257,104 @@ FROM (
     SELECT ce.id
     FROM issue_pr_event ce
     JOIN github_pull_request cpr ON cpr.id = ce.pull_request_id
-    JOIN issue_wakeup w ON w.issue_id = ce.issue_id AND w.system_rule = 'pr_needs_attention'
-    JOIN issue_wakeup_receipt r ON r.wakeup_id = w.id AND r.event_type = 'pr.event' AND r.task_id IS NOT NULL
-        AND r.payload->>'event_id' = ce.id::text
-    JOIN agent_task_queue t ON t.id = r.task_id
+    JOIN LATERAL (
+        SELECT 1
+        FROM issue_wakeup w
+        JOIN LATERAL (
+            SELECT 1
+            FROM issue_wakeup_receipt r
+            JOIN agent_task_queue t ON t.id = r.task_id AND t.started_at IS NOT NULL
+            WHERE r.wakeup_id = w.id AND r.event_type = 'pr.event' AND r.task_id IS NOT NULL
+              AND r.payload->>'event_id' = ce.id::text
+            LIMIT 1
+        ) matched ON true
+        WHERE w.issue_id = ce.issue_id AND w.system_rule = 'pr_needs_attention'
+        LIMIT 1
+    ) receipt ON true
     WHERE ce.status IN ('accepted', 'next_turn', 'notified')
+      -- Only the fallback bridge writes pr.event receipts, and it never selects
+      -- these kinds (CHE-4972); the filter lets idx_issue_pr_event_next_turn_pending
+      -- serve this arm (CHE-12441).
+      AND ce.kind NOT IN ('draft', 'ready', 'merged')
       AND (sqlc.narg('workspace_ids')::uuid[] IS NULL OR ce.workspace_id = ANY(sqlc.narg('workspace_ids')::uuid[]))
-      AND t.started_at IS NOT NULL
     UNION
     -- The legacy checks-failed rule's receipt for the same head.
     SELECT ce.id
     FROM issue_pr_event ce
     JOIN github_pull_request cpr ON cpr.id = ce.pull_request_id
-    JOIN issue_wakeup lw ON lw.issue_id = ce.issue_id AND lw.system_rule = 'pr_checks_failed'
-    JOIN issue_wakeup_receipt lr ON lr.wakeup_id = lw.id AND lr.event_type = 'pr.checks_failed'
-        AND lr.payload->>'head_sha' = ce.head_sha
-        AND lr.payload->>'repo_owner' = cpr.repo_owner
-        AND lr.payload->>'repo_name' = cpr.repo_name
-        AND lr.payload->>'pr_number' = cpr.pr_number::text
-    JOIN agent_task_queue lt ON lt.id = lr.task_id
+    JOIN LATERAL (
+        SELECT 1
+        FROM issue_wakeup lw
+        JOIN LATERAL (
+            SELECT 1
+            FROM issue_wakeup_receipt lr
+            JOIN agent_task_queue lt ON lt.id = lr.task_id AND lt.started_at IS NOT NULL
+            WHERE lr.wakeup_id = lw.id AND lr.event_type = 'pr.checks_failed' AND lr.task_id IS NOT NULL
+              AND lr.payload->>'head_sha' = ce.head_sha
+              AND lr.payload->>'repo_owner' = cpr.repo_owner
+              AND lr.payload->>'repo_name' = cpr.repo_name
+              AND lr.payload->>'pr_number' = cpr.pr_number::text
+            LIMIT 1
+        ) matched ON true
+        WHERE lw.issue_id = ce.issue_id AND lw.system_rule = 'pr_checks_failed'
+        LIMIT 1
+    ) receipt ON true
     WHERE ce.kind = 'checks_failed'
       AND ce.status IN ('accepted', 'next_turn', 'notified')
       AND (sqlc.narg('workspace_ids')::uuid[] IS NULL OR ce.workspace_id = ANY(sqlc.narg('workspace_ids')::uuid[]))
-      AND lt.started_at IS NOT NULL
     UNION
     -- The legacy mergeability rule's DIRTY receipt for the same head and base.
     SELECT ce.id
     FROM issue_pr_event ce
     JOIN github_pull_request cpr ON cpr.id = ce.pull_request_id
-    JOIN issue_wakeup lw ON lw.issue_id = ce.issue_id AND lw.system_rule = 'pr_needs_attention'
-    JOIN issue_wakeup_receipt lr ON lr.wakeup_id = lw.id AND lr.event_type = 'pr.mergeability'
-        AND lr.payload->>'head_sha' = ce.head_sha
-        AND lr.payload->>'repo_owner' = cpr.repo_owner
-        AND lr.payload->>'repo_name' = cpr.repo_name
-        AND lr.payload->>'pr_number' = cpr.pr_number::text
-        AND lr.payload->>'merge_state' = 'DIRTY'
-        AND COALESCE(lr.payload->>'base_sha', '') = ce.base_sha
-    JOIN agent_task_queue lt ON lt.id = lr.task_id
+    JOIN LATERAL (
+        SELECT 1
+        FROM issue_wakeup lw
+        JOIN LATERAL (
+            SELECT 1
+            FROM issue_wakeup_receipt lr
+            JOIN agent_task_queue lt ON lt.id = lr.task_id AND lt.started_at IS NOT NULL
+            WHERE lr.wakeup_id = lw.id AND lr.event_type = 'pr.mergeability' AND lr.task_id IS NOT NULL
+              AND lr.payload->>'head_sha' = ce.head_sha
+              AND lr.payload->>'repo_owner' = cpr.repo_owner
+              AND lr.payload->>'repo_name' = cpr.repo_name
+              AND lr.payload->>'pr_number' = cpr.pr_number::text
+              AND lr.payload->>'merge_state' = 'DIRTY'
+              AND COALESCE(lr.payload->>'base_sha', '') = ce.base_sha
+            LIMIT 1
+        ) matched ON true
+        WHERE lw.issue_id = ce.issue_id AND lw.system_rule = 'pr_needs_attention'
+        LIMIT 1
+    ) receipt ON true
     WHERE ce.kind = 'conflict'
       AND ce.status IN ('accepted', 'next_turn', 'notified')
       AND (sqlc.narg('workspace_ids')::uuid[] IS NULL OR ce.workspace_id = ANY(sqlc.narg('workspace_ids')::uuid[]))
-      AND lt.started_at IS NOT NULL
 ) carried
 WHERE e.id = carried.id
-  AND e.status IN ('accepted', 'next_turn', 'notified');
+  AND e.status IN ('accepted', 'next_turn', 'notified')
+  -- Every arm above yields only these kinds; stated here so the target rows are
+  -- read through idx_issue_pr_event_next_turn_pending, not the whole history.
+  AND e.kind NOT IN ('draft', 'ready', 'merged');
+
+-- name: RetireClosedPRActionEvents :execrows
+-- An action-required event of a merged or closed PR that missed the lifecycle
+-- stop (SupersedeOpenPREventsForPR: stored after it, or before it existed) is
+-- never selected by ListNextTurnPREvents, so it would wait forever and be read
+-- on every tick (CHE-12441). It is retired as the stop would have done; a
+-- reopen raises its own events. An event being delivered has status
+-- delivering and is left to finish. Events of a closed issue are not touched:
+-- a reopened issue still takes them.
+UPDATE issue_pr_event e
+SET status = 'superseded'
+FROM github_pull_request pr
+WHERE pr.id = e.pull_request_id
+  AND pr.state IN ('merged', 'closed')
+  AND e.status IN ('accepted', 'next_turn', 'notified')
+  AND e.kind IN ('conflict', 'head_changed', 'checks_failed')
+  -- Implied by the kind list; stated so the rows are read through
+  -- idx_issue_pr_event_next_turn_pending.
+  AND e.kind NOT IN ('draft', 'ready', 'merged')
+  AND (sqlc.narg('workspace_ids')::uuid[] IS NULL OR e.workspace_id = ANY(sqlc.narg('workspace_ids')::uuid[]));
 
 -- name: LatestPRConflictBase :one
 -- The base commit of the newest conflict the snapshot pipeline captured for a

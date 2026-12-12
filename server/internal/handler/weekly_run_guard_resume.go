@@ -418,6 +418,12 @@ func (e weeklyResumeEnded) Error() string { return "weekly run guard: resume end
 // addWeeklyRunGuard adds the weekly run guard's count and limit to a budget
 // read and, while it refuses, names it in Blocking with its open card.
 func (h *Handler) addWeeklyRunGuard(ctx context.Context, issue db.Issue, view *runBudgetView) error {
+	workspace, err := h.Queries.GetWorkspace(ctx, issue.WorkspaceID)
+	if err != nil {
+		return err
+	}
+	view.RunGuardMode = service.WeeklyRunGuardModeFromSettings(workspace.Settings)
+	view.StopLossMode = service.StopLossModeFromSettings(workspace.Settings)
 	limit, err := service.WeeklyRunGuardLimit(ctx, h.Queries, issue.ID)
 	if err != nil || limit <= 0 {
 		return err
@@ -432,12 +438,8 @@ func (h *Handler) addWeeklyRunGuard(ctx context.Context, issue db.Issue, view *r
 	if runs < limit {
 		return nil
 	}
-	workspace, err := h.Queries.GetWorkspace(ctx, issue.WorkspaceID)
-	if err != nil {
-		return err
-	}
 	// Only block mode refuses a run; warn and off leave the issue unblocked.
-	if service.WeeklyRunGuardModeFromSettings(workspace.Settings) != service.WeeklyRunGuardBlock {
+	if view.RunGuardMode != service.WeeklyRunGuardBlock {
 		return nil
 	}
 	view.Blocking = append(view.Blocking, "weekly_run_guard")

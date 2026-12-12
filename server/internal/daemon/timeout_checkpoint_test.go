@@ -18,6 +18,7 @@ import (
 
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/pkg/agent"
+	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
 
 // capBackend is a fake provider that behaves like a capped run: it streams the
@@ -443,6 +444,29 @@ func TestTimeoutTaskResultClassifiesTheOriginalMessage(t *testing.T) {
 	}
 	if plain.TimeoutCheckpoint == nil || plain.TimeoutCheckpoint.Warning.State != warningStateDisabled {
 		t.Fatalf("a nil run checkpoint must still yield a disabled-warning checkpoint: %+v", plain.TimeoutCheckpoint)
+	}
+}
+
+func TestTimeoutTaskResultClassifiesReconnectOnlyAsProviderNetwork(t *testing.T) {
+	d := checkpointTestDaemon(t, 0)
+	d.gitProbe = func(context.Context, string) ([]timeoutCheckpointRepo, error) { return nil, nil }
+
+	reconnectErr := agent.CodexFirstTurnNoProgressMarker + ` after 2m0s: Codex kept reconnecting to the model service and made no progress (last reconnect: Reconnecting... waiting for network; Connection failed: error sending request)`
+	res := d.timeoutTaskResult(t.Context(), "codex", agent.Result{Status: "timeout", Error: reconnectErr, SessionID: "thr-warm"}, "/w", "/r", nil, newRunCheckpoint(), d.logger)
+	if res.FailureReason != string(taskfailure.ReasonAgentProviderNetwork) {
+		t.Fatalf("reconnect-only failure reason = %q, want %q", res.FailureReason, taskfailure.ReasonAgentProviderNetwork)
+	}
+	if service.ResumeUnsafeFailure(res.FailureReason, res.Comment) {
+		t.Fatalf("reconnect-only timeout must not poison warm session (%q / %q)", res.FailureReason, res.Comment)
+	}
+
+	wedgedErr := agent.CodexFirstTurnNoProgressMarker + ` after 1m0s: received turn start but no item, message, tool, turn/completed, or error event`
+	wedged := d.timeoutTaskResult(t.Context(), "codex", agent.Result{Status: "timeout", Error: wedgedErr, SessionID: "thr-wedged"}, "/w", "/r", nil, newRunCheckpoint(), d.logger)
+	if wedged.FailureReason != FailureReasonCodexSemanticInactivity {
+		t.Fatalf("wedged non-reconnect failure reason = %q, want %q", wedged.FailureReason, FailureReasonCodexSemanticInactivity)
+	}
+	if !service.ResumeUnsafeFailure(wedged.FailureReason, wedged.Comment) {
+		t.Fatalf("wedged non-reconnect timeout must still poison session (%q)", wedged.FailureReason)
 	}
 }
 

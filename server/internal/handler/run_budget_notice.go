@@ -339,18 +339,6 @@ func runBudgetRefusalStillHolds(ctx context.Context, q *db.Queries, e service.Ru
 	return nil
 }
 
-// runBudgetRecipients is the requester, else the member creator, else the
-// workspace owners.
-func runBudgetRecipients(ctx context.Context, q *db.Queries, issue db.Issue) ([]pgtype.UUID, error) {
-	if issue.RequestedByID.Valid {
-		return []pgtype.UUID{issue.RequestedByID}, nil
-	}
-	if issue.CreatorType == "member" && issue.CreatorID.Valid {
-		return []pgtype.UUID{issue.CreatorID}, nil
-	}
-	return q.ListWorkspaceOwnerUserIDs(ctx, issue.WorkspaceID)
-}
-
 // runBudgetUsageNote is the token figure a notice carries, best-effort: a
 // failed read leaves it as "unknown" rather than losing the notice. It reads on
 // the pool, so it runs before the notice's transaction opens.

@@ -2,12 +2,12 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
+	"github.com/multica-ai/multica/server/internal/runguard"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -44,21 +44,11 @@ type StopLossState struct {
 // StopLossModeFromSettings reads settings.run_guard.stop_loss.mode. Absent or
 // unreadable it is warn, so a bad value never refuses a run.
 func StopLossModeFromSettings(settings []byte) string {
-	var doc struct {
-		Guard struct {
-			StopLoss struct {
-				Mode string `json:"mode"`
-			} `json:"stop_loss"`
-		} `json:"run_guard"`
-	}
-	if json.Unmarshal(settings, &doc) != nil {
+	mode, err := runguard.EffectivePath(settings, "runaway", []string{"run_guard", "stop_loss", "mode"}, runguard.Warn)
+	if err != nil {
 		return WeeklyRunGuardWarn
 	}
-	switch doc.Guard.StopLoss.Mode {
-	case WeeklyRunGuardOff, WeeklyRunGuardBlock:
-		return doc.Guard.StopLoss.Mode
-	}
-	return WeeklyRunGuardWarn
+	return string(mode)
 }
 
 // EvaluateStopLoss reads the issue against the stop-loss. It only reads.

@@ -470,3 +470,23 @@ func TestDesignCardGuard_ProvenanceCasesAreRefused(t *testing.T) {
 		}
 	}
 }
+
+// CHE-12119: the card guard judges labs with the workspace resolver, so a
+// registry that lists no pair neither blocks a cross-lab pass nor admits a
+// same-lab one.
+func TestDesignCardGuard_LabsComeFromTheWorkspaceResolverNotTheRegistry(t *testing.T) {
+	for _, entry := range cardEntries {
+		t.Run(entry+" cross-lab pass accepted", func(t *testing.T) {
+			f := newCardGuardFixture(t, "block")
+			t.Setenv("MULTICA_VOTE_GATE_LABS", "")
+			f.passByCrossLab(t)
+			f.send(t, entry, f.designAsk(), "reversible").Want(http.StatusCreated)
+		})
+		t.Run(entry+" same-lab pass refused", func(t *testing.T) {
+			f := newCardGuardFixture(t, "block")
+			t.Setenv("MULTICA_VOTE_GATE_LABS", "")
+			f.verdict(t, f.sameLabID, f.task(t, f.sameLabID, f.claudeRuntime, "claude-test"), "PASS", 1)
+			f.wantRefusal(t, f.send(t, entry, f.designAsk(), "reversible"), http.StatusConflict, "design_verdict_same_lab")
+		})
+	}
+}

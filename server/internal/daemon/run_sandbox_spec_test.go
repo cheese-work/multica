@@ -101,6 +101,45 @@ func TestBuildRunSandboxSpec_Table(t *testing.T) {
 	}
 }
 
+func TestBuildRunSandboxSpec_BindsManagedProviderHomes(t *testing.T) {
+	f := newSpecFixture(t)
+	in := f.in
+	in.Env["CODEX_HOME"] = filepath.Join(f.root, "run", "codex-home")
+	in.Env["CLAUDE_CONFIG_DIR"] = filepath.Join(f.root, "run", "claude-config")
+	in.CodexHome, in.ClaudeConfigDir = in.Env["CODEX_HOME"], in.Env["CLAUDE_CONFIG_DIR"]
+	mkdirs(t, in.Env["CODEX_HOME"], in.Env["CLAUDE_CONFIG_DIR"])
+	spec, _ := buildRunSandboxSpec(in)
+	if spec.CodexHome != in.Env["CODEX_HOME"] || spec.ClaudeConfigDir != in.Env["CLAUDE_CONFIG_DIR"] {
+		t.Fatalf("provider homes not carried into sandbox spec: %#v", spec)
+	}
+}
+
+func TestRunLaunchSandboxInputBindsOnlyManagedClaudeConfig(t *testing.T) {
+	customConfigDir := filepath.Join(t.TempDir(), "custom-config")
+	in := runLaunchInput{Env: map[string]string{"CLAUDE_CONFIG_DIR": customConfigDir}}
+	if got := in.sandboxInput("", nil).ClaudeConfigDir; got != "" {
+		t.Fatalf("custom CLAUDE_CONFIG_DIR bound without daemon ownership: %q", got)
+	}
+
+	managedConfigDir := filepath.Join(t.TempDir(), "managed-config")
+	in.ManagedClaudeConfigDir = managedConfigDir
+	if got := in.sandboxInput("", nil).ClaudeConfigDir; got != managedConfigDir {
+		t.Fatalf("managed CLAUDE_CONFIG_DIR = %q, want %q", got, managedConfigDir)
+	}
+}
+
+func TestMainBuildWorkflowStampsCommitAndBuildCommit(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", ".github", "workflows", "main-build.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"-X main.commit=${GITHUB_SHA}", "-X main.buildCommit=${GITHUB_SHA}"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("main-build.yml missing %q", want)
+		}
+	}
+}
+
 func TestBuildRunSandboxSpec_NeverMountedPathsDropped(t *testing.T) {
 	f := newSpecFixture(t)
 	in := f.in
@@ -217,5 +256,49 @@ func TestBuildRunSandboxSpec_PathEntriesAreCleaned(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("cleaned PATH dir bound %d times in %v, want once", n, got.ReadOnly)
+	}
+}
+
+func TestBuildRunSandboxSpec_CodexPackagesAndSymlinkedBinary(t *testing.T) {
+	f := newSpecFixture(t)
+	pkgBin := filepath.Join(f.home, ".codex", "packages", "standalone", "releases", "0.172.0-x86_64-unknown-linux-musl", "bin")
+	mkdirs(t, pkgBin, filepath.Join(f.home, ".codex", "sessions"), filepath.Join(f.root, "shims"))
+	pkgCodex := filepath.Join(pkgBin, "codex")
+	if err := os.WriteFile(pkgCodex, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.home, ".codex", "auth.json"), []byte(`{"token":"secret"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shimCodex := filepath.Join(f.root, "shims", "codex")
+	if err := os.Symlink(pkgCodex, shimCodex); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, exe := range map[string]string{
+		"direct package binary": pkgCodex,
+		"symlink outside PATH":  shimCodex,
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := f.in
+			in.AgentExe = exe
+			in.ExtraReadOnly = []string{filepath.Join(f.home, ".codex"), filepath.Join(f.home, ".codex", "auth.json")}
+			got, _ := buildRunSandboxSpec(in)
+			if !containsPath(got.ReadOnly, pkgBin) {
+				t.Fatalf("package bin %s missing from ReadOnly %v", pkgBin, got.ReadOnly)
+			}
+			if exe == shimCodex && !containsPath(got.ReadOnly, filepath.Dir(shimCodex)) {
+				t.Fatalf("symlink dir %s missing from ReadOnly %v", filepath.Dir(shimCodex), got.ReadOnly)
+			}
+			for _, forbidden := range []string{f.home, filepath.Join(f.home, ".codex"), filepath.Join(f.home, ".codex", "auth.json")} {
+				if containsPath(got.ReadOnly, forbidden) {
+					t.Errorf("forbidden path %s leaked into ReadOnly %v", forbidden, got.ReadOnly)
+				}
+			}
+			got.Argv, got.NoDaemonAPI = []string{"/bin/true"}, true
+			if _, err := (&sandbox.Launcher{Mode: sandbox.ModeOn}).Args(got); err != nil {
+				t.Fatalf("Launcher.Args rejected spec: %v", err)
+			}
+		})
 	}
 }

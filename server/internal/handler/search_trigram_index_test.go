@@ -90,8 +90,20 @@ func TestIssueSearch_PlanReachesTrigramIndexes(t *testing.T) {
 // order the unfiltered legacy statement gives. A number-only issue (found by
 // neither text nor comment) is covered too. The legacy statement predates
 // diacritic folding, so accent spellings are checked against fixed expectations.
+func alphaSearchToken(prefix string) string {
+	var buf [16]byte
+	n := uint64(time.Now().UnixNano())
+	for i := range buf {
+		buf[i] = byte('a' + (n % 26))
+		n /= 26
+	}
+	return prefix + string(buf[:])
+}
+
 func TestIssueSearch_TrigramPrefilterKeepsEveryEligibleIssue(t *testing.T) {
-	token := fmt.Sprintf("trg%d", time.Now().UnixNano())
+	// Letters only: digits-only queries skip comments in buildSearchQuery while
+	// the legacy query scans comments, so decimal digits in token can collide with number.
+	token := alphaSearchToken("trg")
 	baseTime := time.Now().Add(-time.Hour).UTC()
 
 	spread := dbfx.Issue(t, token+" alpha", testutil.Cols{"description": "plain", "updated_at": baseTime.Add(time.Minute)})

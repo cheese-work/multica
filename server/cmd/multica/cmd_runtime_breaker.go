@@ -66,9 +66,10 @@ func runRuntimeBreakerList(cmd *cobra.Command, _ []string) error {
 		rows = append(rows, []string{
 			strVal(b, "provider"), strVal(b, "state"), strVal(b, "failure_count"),
 			strVal(b, "opened_at"), strVal(b, "next_probe_at"), strVal(b, "last_success_at"),
+			strVal(b, "canary_task_id"),
 		})
 	}
-	cli.PrintTable(os.Stdout, []string{"PROVIDER", "STATE", "FAILURES", "OPENED_AT", "NEXT_PROBE_AT", "LAST_SUCCESS_AT"}, rows)
+	cli.PrintTable(os.Stdout, []string{"PROVIDER", "STATE", "FAILURES", "OPENED_AT", "NEXT_PROBE_AT", "LAST_SUCCESS_AT", "CANARY_TASK_ID"}, rows)
 	return nil
 }
 

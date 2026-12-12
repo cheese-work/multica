@@ -11,6 +11,16 @@ WHERE a.workspace_id = @workspace_id
   AND COALESCE(t.completed_at, t.created_at) >= now() - make_interval(secs => @window_seconds::int)
 ORDER BY COALESCE(t.completed_at, t.created_at) DESC;
 
+-- name: ListRecentProviderCompletions :many
+-- Healthy outcomes for the breaker's failure-ratio rule (CHE-12420).
+SELECT a.model, t.completed_at::timestamptz AS completed_at
+FROM agent_task_queue t
+JOIN agent a ON a.id = t.agent_id
+WHERE a.workspace_id = @workspace_id
+  AND t.status = 'completed'
+  AND t.completed_at >= now() - make_interval(secs => @window_seconds::int)
+ORDER BY t.completed_at DESC;
+
 -- name: OpenProviderBreaker :execrows
 INSERT INTO provider_breaker (workspace_id, provider, state, opened_at, next_probe_at, cool_off_s, trip_evidence, last_5xx_at)
 VALUES (@workspace_id, @provider, 'open', now(), now() + make_interval(secs => @cool_off_seconds::int), @cool_off_seconds, @trip_evidence, now())
@@ -180,6 +190,20 @@ SET canary_task_id = sqlc.narg('canary_task_id'), canary_cool_off_s = @canary_co
 WHERE workspace_id = @workspace_id AND provider = @provider
   AND state = 'closed' AND version = @expected_version;
 
+-- name: EnsureUnresolvedProviderRelease :exec
+INSERT INTO unresolved_provider_release (workspace_id) VALUES (@workspace_id)
+ON CONFLICT (workspace_id) DO NOTHING;
+
+-- name: GetUnresolvedProviderRelease :one
+SELECT * FROM unresolved_provider_release WHERE workspace_id = @workspace_id;
+
+-- name: SaveUnresolvedProviderRelease :execrows
+UPDATE unresolved_provider_release
+SET canary_task_id = sqlc.narg('canary_task_id'), canary_cool_off_s = @canary_cool_off_s,
+    next_canary_at = sqlc.narg('next_canary_at'), canary_starts = @canary_starts::timestamptz[],
+    last_release_at = sqlc.narg('last_release_at'), version = version + 1
+WHERE workspace_id = @workspace_id AND version = @expected_version;
+
 -- name: MarkProviderReleaseTick :execrows
 -- Draining: records the stagger clock only.
 UPDATE provider_breaker SET last_release_at = @now::timestamptz, version = version + 1
@@ -192,3 +216,13 @@ SET state = 'closed', drain_cutoff_at = NULL, canary_task_id = NULL, next_canary
     canary_cool_off_s = @default_cool_off_seconds, version = version + 1
 WHERE workspace_id = @workspace_id AND provider = @provider
   AND state = 'draining' AND version = @expected_version;
+
+-- name: ReleaseProviderBreakerCanaryByTasks :execrows
+-- Clears a half_open canary when its task settles via cancellation or non-5xx
+-- failure so next_probe_at does not remain locked for the 30m canary deadline.
+UPDATE provider_breaker
+SET canary_task_id = NULL,
+    next_probe_at = now(),
+    version = version + 1
+WHERE state = 'half_open'
+  AND canary_task_id = ANY(@task_ids::uuid[]);

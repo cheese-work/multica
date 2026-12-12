@@ -121,7 +121,7 @@ func (b *ampBackend) Execute(ctx context.Context, prompt string, opts ExecOption
 	// a completed run before cleanup records why the process was stopped.
 	cmd.Cancel = func() error { return nil }
 	cmd.Dir = opts.Cwd
-	cmd.Env = append(buildEnv(b.cfg.Env), "AMP_SKIP_UPDATE_CHECK=1")
+	cmd.Env = append(buildEnvForConfig(b.cfg, b.cfg.Env), "AMP_SKIP_UPDATE_CHECK=1")
 	// Stdin avoids OS command-line size/quoting limits and keeps prompts out of
 	// process listings. Amp reads to EOF before executing the task.
 	logArgs := newAgentCommandLogArgs(args)

@@ -345,3 +345,23 @@ func TestBlockedRunSkip_TimeDeferralLeavesTheLinkedContinuationLive(t *testing.T
 		t.Fatalf("linked wakeup enabled=%d runs=%d, want 1 and 0", got, b.runs(t))
 	}
 }
+
+func TestBlockedRunSkipGroupedStallModes(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		settings string
+		want     string
+	}{
+		{name: "unset preserves warn default", settings: `{}`, want: "warn"},
+		{name: "legacy block preserved", settings: `{"blocked_run_skip":{"mode":"block"}}`, want: "block"},
+		{name: "run_guards.stall=off overrides legacy block", settings: `{"blocked_run_skip":{"mode":"block"},"run_guards":{"stall":"off"}}`, want: "off"},
+		{name: "run_guards.stall=warn overrides legacy off", settings: `{"blocked_run_skip":{"mode":"off"},"run_guards":{"stall":"warn"}}`, want: "warn"},
+		{name: "run_guards.stall=act maps to block", settings: `{"blocked_run_skip":{"mode":"off"},"run_guards":{"stall":"act"}}`, want: "block"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := blockedRunSkipModeFromSettings([]byte(tc.settings)); got != tc.want {
+				t.Fatalf("blockedRunSkipModeFromSettings(%s) = %q, want %q", tc.settings, got, tc.want)
+			}
+		})
+	}
+}

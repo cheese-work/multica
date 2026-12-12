@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/issueworkflow"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/dbid"
@@ -168,6 +169,69 @@ func OpenRunBudgetWindowID(ctx context.Context, q *db.Queries, issueID pgtype.UU
 		return 0, "", err
 	}
 	return usage.Max, runBudgetWindowID(usage.Since), nil
+}
+
+// PreserveRunBudgetOnWorkflowSwitch keeps an issue's remaining run balance
+// unchanged when switching onto a workflow whose run_budget_since is later than
+// the workflow it left without raising the cap (CHE-11864). Without pre-sealing
+// the new window, openRunBudget would treat the later window as brand new and
+// double-credit the cap on the next run.
+func PreserveRunBudgetOnWorkflowSwitch(ctx context.Context, q *db.Queries, issue db.Issue, beforeDef, nextDef *issueworkflow.Definition) error {
+	if beforeDef == nil || beforeDef.RunBudgetSince.IsZero() || nextDef == nil || nextDef.RunBudgetSince.IsZero() {
+		return nil
+	}
+	effectiveCap := func(def *issueworkflow.Definition) int {
+		c := def.EffectiveMaxRuns()
+		if issue.MaxRunsOverride.Valid && int(issue.MaxRunsOverride.Int32) > c {
+			c = int(issue.MaxRunsOverride.Int32)
+		}
+		return c
+	}
+	beforeCap := effectiveCap(beforeDef)
+	nextCap := effectiveCap(nextDef)
+	if nextCap > beforeCap {
+		return nil
+	}
+	beforeSince, err := RunBudgetStart(ctx, q, issue.ID, beforeDef)
+	if err != nil {
+		return fmt.Errorf("run budget: before window start: %w", err)
+	}
+	nextSince, err := RunBudgetStart(ctx, q, issue.ID, nextDef)
+	if err != nil {
+		return fmt.Errorf("run budget: next window start: %w", err)
+	}
+	if !nextSince.After(beforeSince) {
+		return nil
+	}
+	beforeWindowID := runBudgetWindowID(beforeSince)
+	openedBefore, err := q.HasIssueRunBudgetWindow(ctx, db.HasIssueRunBudgetWindowParams{IssueID: issue.ID, WindowID: beforeWindowID})
+	if err != nil {
+		return fmt.Errorf("run budget: check before window: %w", err)
+	}
+	runsInBefore, err := q.CountIssueRunsSinceExcept(ctx, db.CountIssueRunsSinceExceptParams{
+		IssueID: issue.ID, Since: pgtype.Timestamptz{Time: beforeSince, Valid: true},
+	})
+	if err != nil {
+		return fmt.Errorf("run budget: count before runs: %w", err)
+	}
+	if !openedBefore && runsInBefore == 0 {
+		return nil
+	}
+	// Materialize the leaving workflow's window before issue.workflow_id moves.
+	if _, _, _, err := openRunBudget(ctx, q, issue.ID, pgtype.UUID{}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	nextWindowID := runBudgetWindowID(nextSince)
+	openedNext, err := q.HasIssueRunBudgetWindow(ctx, db.HasIssueRunBudgetWindowParams{IssueID: issue.ID, WindowID: nextWindowID})
+	if err != nil {
+		return fmt.Errorf("run budget: check next window: %w", err)
+	}
+	if openedNext {
+		return nil
+	}
+	// Cap reduction removes (beforeCap - nextCap) from available balance; equal
+	// caps carry the remaining balance forward verbatim (runs_delta = 0).
+	return recordRunBudgetEntry(ctx, q, issue, nextWindowID, runBudgetKindWindow, runBudgetKindWindow+":"+nextWindowID, nextCap-beforeCap, nextCap)
 }
 
 // OpenRunBudgetBalance is OpenRunBudgetWindowID that also returns the issue's

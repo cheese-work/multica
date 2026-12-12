@@ -203,7 +203,7 @@ func (b *dimBackend) Execute(ctx context.Context, prompt string, opts ExecOption
 	if opts.Cwd != "" {
 		cmd.Dir = opts.Cwd
 	}
-	cmd.Env = buildEnv(b.cfg.Env)
+	cmd.Env = buildEnvForConfig(b.cfg, b.cfg.Env)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

@@ -3,6 +3,7 @@ package ghsnapshot
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"strings"
 )
@@ -70,6 +71,10 @@ func requiredContexts(ctx context.Context, c *Client, installationID int64, base
 	if ref == "" {
 		return nil, false
 	}
+	cacheKey := fmt.Sprintf("%d:%s:%s", installationID, base, ref)
+	if cached, ok := c.cachedRequiredRules(cacheKey); ok {
+		return cached, true
+	}
 	data, err := c.restGet(ctx, installationID, base+"/rules/branches/"+url.PathEscape(ref))
 	if err != nil {
 		return nil, false
@@ -94,11 +99,16 @@ func requiredContexts(ctx context.Context, c *Client, installationID int64, base
 			out[chk.Context] = true
 		}
 	}
+	c.storeRequiredRules(cacheKey, out)
 	return out, true
 }
 
 // redContexts names the checks failing on commit sha; nil when unreadable.
 func redContexts(ctx context.Context, c *Client, installationID int64, base, sha string) map[string]bool {
+	cacheKey := fmt.Sprintf("%d:%s:%s", installationID, base, sha)
+	if cached, ok := c.cachedRedContexts(cacheKey); ok {
+		return cached
+	}
 	commit := base + "/commits/" + url.PathEscape(sha)
 	runs, err := fetchSnapshotPages[restCheckRun](ctx, c, installationID, commit+"/check-runs?filter=latest", "check_runs")
 	if err != nil {
@@ -119,6 +129,7 @@ func redContexts(ctx context.Context, c *Client, installationID int64, base, sha
 			red[s.Context] = true
 		}
 	}
+	c.storeRedContexts(cacheKey, red)
 	return red
 }
 

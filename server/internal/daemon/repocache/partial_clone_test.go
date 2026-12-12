@@ -209,3 +209,150 @@ func TestIsPartialClone(t *testing.T) {
 		t.Fatal("a missing repository must not be reported as a partial clone")
 	}
 }
+
+// A blobless bare cache retains remote-tracking refs for branches that may
+// later be force-pushed or deleted on the origin server so their unreferenced
+// blobs can no longer be lazily fetched from the promisor remote. Syncing an
+// isolated checkout (new or reused) must transfer refs with blob:none filtering
+// and fall back cleanly to origin when a cached ref hits a missing promisor
+// object, so checkout and local `git merge-base --is-ancestor` checks succeed.
+func TestPartialCloneIsolatedCheckoutAndMergeAncestrySurviveMissingPromisorObjects(t *testing.T) {
+	t.Parallel()
+	sourceURL := createFilterableTestRepo(t)
+	sourceDir := strings.TrimPrefix(sourceURL, "file://")
+
+	gitInSource := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", sourceDir}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@test.com",
+			"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@test.com",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %s: %v", args, out, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	defaultRef := gitInSource("symbolic-ref", "--short", "HEAD")
+
+	// Create a feature branch and merge it into the default branch (the exact
+	// post-merge closeout shape verified by `git merge-base --is-ancestor`).
+	gitInSource("checkout", "-b", "feature-merged")
+	if err := os.WriteFile(filepath.Join(sourceDir, "merged.txt"), []byte("merged feature\n"), 0o644); err != nil {
+		t.Fatalf("write merged.txt: %v", err)
+	}
+	gitInSource("add", "merged.txt")
+	gitInSource("commit", "-m", "add merged feature")
+	mergedHead := gitInSource("rev-parse", "HEAD")
+
+	gitInSource("checkout", defaultRef)
+	gitInSource("merge", "--no-ff", "-m", "merge feature-merged", "feature-merged")
+	gitInSource("branch", "-D", "feature-merged")
+
+	// Also create a short-lived branch whose blob will be deleted and pruned on
+	// origin after the blobless cache records its commit header.
+	gitInSource("checkout", "-b", "ephemeral-stale")
+	if err := os.WriteFile(filepath.Join(sourceDir, "ephemeral.txt"), []byte("ephemeral promisor blob that origin will prune\n"), 0o644); err != nil {
+		t.Fatalf("write ephemeral.txt: %v", err)
+	}
+	gitInSource("add", "ephemeral.txt")
+	gitInSource("commit", "-m", "ephemeral branch")
+	gitInSource("checkout", defaultRef)
+
+	cache := New(t.TempDir(), testLogger())
+	barePath := seedBloblessCache(t, cache, "ws-promisor", sourceURL)
+
+	// Delete the ephemeral branch on origin and prune its unreferenced blob so
+	// any unfiltered fetch from barePath fails with "could not fetch ... from
+	// promisor remote" / "bad pack header".
+	gitInSource("branch", "-D", "ephemeral-stale")
+	gitInSource("reflog", "expire", "--expire=now", "--all")
+	gitInSource("gc", "--prune=now")
+
+	workDir := t.TempDir()
+	params := WorktreeParams{
+		WorkspaceID:         "ws-promisor",
+		RepoURL:             sourceURL,
+		WorkDir:             workDir,
+		AgentName:           "closeout-agent",
+		TaskID:              "11111111-2222-3333-4444-555555555555",
+		IsolatedGitMetadata: true,
+	}
+	first, err := cache.CreateWorktree(params)
+	if err != nil {
+		t.Fatalf("fresh isolated CreateWorktree failed on missing promisor blob: %v", err)
+	}
+	assertCheckoutIsComplete(t, first.Path)
+	if err := runGit("-C", first.Path, "merge-base", "--is-ancestor", mergedHead, "origin/"+defaultRef); err != nil {
+		t.Fatalf("merge-base --is-ancestor failed on fresh checkout: %v", err)
+	}
+
+	// Land a second merged PR on origin AND leave a broken stale remote ref in
+	// barePath whose tree/commit object is missing locally and pruned on origin,
+	// exercising the reused-checkout fallback path.
+	gitInSource("checkout", "-b", "feature-second")
+	if err := os.WriteFile(filepath.Join(sourceDir, "second.txt"), []byte("second merged feature\n"), 0o644); err != nil {
+		t.Fatalf("write second.txt: %v", err)
+	}
+	gitInSource("add", "second.txt")
+	gitInSource("commit", "-m", "add second feature")
+	secondMergedHead := gitInSource("rev-parse", "HEAD")
+	gitInSource("checkout", defaultRef)
+	gitInSource("merge", "--no-ff", "-m", "merge feature-second", "feature-second")
+	gitInSource("branch", "-D", "feature-second")
+
+	// Inject a stale remote-tracking ref in barePath whose tree was pruned on
+	// origin (simulating a broken promisor tree/commit in the shared cache).
+	gitInSource("checkout", "--orphan", "broken-tree-branch")
+	if err := os.WriteFile(filepath.Join(sourceDir, "ghost.txt"), []byte("ghost tree content\n"), 0o644); err != nil {
+		t.Fatalf("write ghost.txt: %v", err)
+	}
+	gitInSource("add", "ghost.txt")
+	gitInSource("commit", "-m", "orphan commit")
+	ghostCommit := gitInSource("rev-parse", "HEAD")
+	ghostTree := gitInSource("rev-parse", "HEAD^{tree}")
+	gitInSource("checkout", defaultRef)
+	if err := runGit("-C", barePath, "fetch", "--filter=tree:0", "--no-tags", sourceURL, ghostCommit+":refs/remotes/origin/broken-tree-branch"); err != nil {
+		t.Fatalf("seed broken-tree ref in bare cache: %v", err)
+	}
+	gitInSource("branch", "-D", "broken-tree-branch")
+	gitInSource("reflog", "expire", "--expire=now", "--all")
+	gitInSource("gc", "--prune=now")
+	if err := runGit("-C", barePath, "cat-file", "-e", ghostTree); err == nil {
+		t.Fatal("precondition: ghost tree should be absent from bare cache")
+	}
+
+	params.TaskID = "66666666-7777-8888-9999-aaaaaaaaaaaa"
+	params.Fresh = true
+	second, err := cache.CreateWorktree(params)
+	if err != nil {
+		t.Fatalf("reused isolated CreateWorktree failed on broken promisor cache ref: %v", err)
+	}
+	if err := runGit("-C", second.Path, "merge-base", "--is-ancestor", secondMergedHead, "origin/"+defaultRef); err != nil {
+		t.Fatalf("merge-base --is-ancestor failed for second merge on reused checkout: %v", err)
+	}
+
+	// Re-inject a broken promisor ref in barePath and verify a fresh
+	// SharedObjects (alternates-backed) isolated checkout also falls back to
+	// origin and verifies merge ancestry cleanly.
+	if err := runGit("-C", barePath, "update-ref", "refs/remotes/origin/broken-tree-again", ghostCommit); err != nil {
+		t.Fatalf("re-seed broken-tree ref in bare cache: %v", err)
+	}
+	sharedOut, err := cache.CreateWorktree(WorktreeParams{
+		WorkspaceID:         "ws-promisor",
+		RepoURL:             sourceURL,
+		WorkDir:             t.TempDir(),
+		AgentName:           "closeout-shared",
+		TaskID:              "bbbbbbbb-cccc-dddd-eeee-ffffffffffff",
+		IsolatedGitMetadata: true,
+		SharedObjects:       true,
+	})
+	if err != nil {
+		t.Fatalf("shared-objects isolated CreateWorktree failed on broken promisor cache ref: %v", err)
+	}
+	if err := runGit("-C", sharedOut.Path, "merge-base", "--is-ancestor", secondMergedHead, "origin/"+defaultRef); err != nil {
+		t.Fatalf("merge-base --is-ancestor failed on shared-objects checkout: %v", err)
+	}
+}

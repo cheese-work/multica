@@ -51,6 +51,9 @@ func testAskOption(label string) decisiontx.AskOption {
 func (fixture requestCoreFixture) unorderedAsk() decisiontx.Ask {
 	ask := structuredDecisionAsk(fixture.issueID, fixture.tagID, fixture.input().Ask)
 	ask.AskedBy = fixture.agentName // the stored ask names the asking agent
+	if fixture.observedAt != "" && len(ask.StateClaims) > 0 {
+		ask.StateClaims[0].ObservedAt = fixture.observedAt
+	}
 	return ask
 }
 

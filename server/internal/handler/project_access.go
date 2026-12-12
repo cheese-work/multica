@@ -77,14 +77,20 @@ func (h *Handler) requestHiddenProjects(w http.ResponseWriter, r *http.Request, 
 // ran the lookup itself (to bound it with its own deadline).
 func (h *Handler) requestHiddenProjectsResult(w http.ResponseWriter, r *http.Request, workspaceID string, hidden projectaccess.Hidden, err error) (projectaccess.Hidden, bool) {
 	if err != nil {
-		if writeQueryCancellation(w, r, err) {
-			return projectaccess.Hidden{}, false
-		}
-		slog.Warn("resolve project access failed", append(logger.RequestAttrs(r), "workspace_id", workspaceID, "error", err)...)
-		writeError(w, http.StatusInternalServerError, "failed to resolve project access")
+		writeProjectAccessError(w, r, workspaceID, err)
 		return projectaccess.Hidden{}, false
 	}
 	return hidden, true
+}
+
+// writeProjectAccessError answers a failed project access lookup: nothing for
+// a request the client already cancelled, otherwise a logged 500.
+func writeProjectAccessError(w http.ResponseWriter, r *http.Request, workspaceID string, err error) {
+	if writeQueryCancellation(w, r, err) {
+		return
+	}
+	slog.Warn("resolve project access failed", append(logger.RequestAttrs(r), "workspace_id", workspaceID, "error", err)...)
+	writeError(w, http.StatusInternalServerError, "failed to resolve project access")
 }
 
 // requireProjectVisible writes status with notFoundMsg when projectID is a
@@ -183,6 +189,33 @@ func (h *Handler) issueInHiddenProject(r *http.Request, workspaceID string, issu
 		return false, err
 	}
 	projectID, err := h.Queries.GetIssueProjectID(r.Context(), issueID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return !hidden.CanSeeProject(projectID), nil
+}
+
+// decisionRequestInHiddenProject reports whether a decision request's target
+// project or issue sits in a private project the request cannot see.
+func (h *Handler) decisionRequestInHiddenProject(r *http.Request, workspaceID string, req db.DecisionRequest) (bool, error) {
+	hidden, err := h.hiddenProjects(r, workspaceID)
+	if err != nil || hidden.Empty() {
+		return false, err
+	}
+	return h.decisionRequestHidden(r.Context(), hidden, req)
+}
+
+func (h *Handler) decisionRequestHidden(ctx context.Context, hidden projectaccess.Hidden, req db.DecisionRequest) (bool, error) {
+	if hidden.Empty() {
+		return false, nil
+	}
+	if req.ProjectID.Valid && !hidden.CanSeeProject(req.ProjectID) {
+		return true, nil
+	}
+	projectID, err := h.Queries.GetIssueProjectID(ctx, req.IssueID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

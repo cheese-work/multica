@@ -61,6 +61,10 @@ func reuseExactBranchContext(ctx context.Context, repoPath, branch, base string)
 }
 
 func checkoutExactBranchContext(ctx context.Context, repoPath, branch, base string) (string, error) {
+	return checkoutExactBranchWithRunnerContext(ctx, repoPath, branch, base, runGitCombinedOutputContext)
+}
+
+func checkoutExactBranchWithRunnerContext(ctx context.Context, repoPath, branch, base string, execGit func(context.Context, ...string) ([]byte, error)) (string, error) {
 	exists, err := reuseExactBranchContext(ctx, repoPath, branch, base)
 	if err != nil {
 		return "", err
@@ -69,7 +73,7 @@ func checkoutExactBranchContext(ctx context.Context, repoPath, branch, base stri
 	if !exists {
 		args = []string{"-C", repoPath, "switch", "-c", branch, base}
 	}
-	if out, err := runGitCombinedOutputContext(ctx, args...); err != nil {
+	if out, err := execGit(ctx, args...); err != nil {
 		return "", fmt.Errorf("git switch %s: %s: %w", branch, strings.TrimSpace(string(out)), err)
 	}
 	return branch, nil
@@ -108,6 +112,10 @@ func pinnedCheckoutState(state *WorktreeResult, branch string) (reuse bool, err 
 }
 
 func updatePinnedCheckoutContext(ctx context.Context, path, branch, base string) (*WorktreeResult, error) {
+	return updatePinnedCheckoutWithRunnerContext(ctx, path, branch, base, runGitCombinedOutputContext)
+}
+
+func updatePinnedCheckoutWithRunnerContext(ctx context.Context, path, branch, base string, execGit func(context.Context, ...string) ([]byte, error)) (*WorktreeResult, error) {
 	state, err := inspectCheckoutContext(ctx, path)
 	if err != nil {
 		return nil, err
@@ -119,7 +127,7 @@ func updatePinnedCheckoutContext(ctx context.Context, path, branch, base string)
 	if reuse {
 		return state, nil
 	}
-	if _, err := checkoutExactBranchContext(ctx, path, branch, base); err != nil {
+	if _, err := checkoutExactBranchWithRunnerContext(ctx, path, branch, base, execGit); err != nil {
 		return nil, err
 	}
 	return &WorktreeResult{Path: path, BranchName: branch}, nil

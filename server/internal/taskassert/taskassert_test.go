@@ -80,7 +80,8 @@ func TestVerifyRejects(t *testing.T) {
 	cases := map[string]string{
 		"changed signature byte": flip,
 		"changed payload":        parts[0] + "." + parts[1][:len(parts[1])-2] + "AA." + parts[2],
-		"wrong prefix":           "mta2." + parts[1] + "." + parts[2],
+		"wrong prefix":           "dta2." + parts[1] + "." + parts[2],
+		"legacy mta1 prefix":     "mta1." + parts[1] + "." + parts[2],
 		"two parts":              parts[0] + "." + parts[1],
 		"empty":                  "",
 		"expired":                mint(func(c *Claims) { c.Exp = v.Claims.Iat + 30 }),
@@ -99,8 +100,8 @@ func TestVerifyRejects(t *testing.T) {
 		c.Kid, c.Iat, c.Exp = key.Kid, v.Claims.Iat, v.Claims.Iat+3600
 		p, _ := json.Marshal(c)
 		pb := base64.RawURLEncoding.EncodeToString(p)
-		sig := ed25519.Sign(key.Priv, []byte("mta1."+pb))
-		if _, err := Verify("mta1."+pb+"."+base64.RawURLEncoding.EncodeToString(sig), keys); err == nil {
+		sig := ed25519.Sign(key.Priv, []byte("dta1."+pb))
+		if _, err := Verify("dta1."+pb+"."+base64.RawURLEncoding.EncodeToString(sig), keys); err == nil {
 			t.Errorf("%s accepted", name)
 		}
 	}

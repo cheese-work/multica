@@ -460,7 +460,7 @@ func TestCrossWriterGenericWritersMintNothingForRecoveryReason(t *testing.T) {
 // function fails until it is listed; a listed writer fails until a table above
 // runs it.
 var writerInventory = map[string][]string{
-	"task.go:failTask":                                          {"failTask"},
+	"task.go:failTaskWithTransition":                            {"failTask"},
 	"task.go:maybeRetryFailedTask":                              {"maybeRetry", "watchdog"},
 	"autopilot.go:dispatchCreateIssue":                          {"autopilotCreateIssue"},
 	"autopilot.go:dispatchRunOnly":                              {"autopilotRunOnly"},

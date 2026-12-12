@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/passkey"
+	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -172,6 +173,7 @@ func (handler *Handler) decisionActionOutcome(ctx context.Context, action db.Dec
 // decisionActionCaller is the authenticated human behind a card click.
 type decisionActionCaller struct {
 	workspaceID, actionID, userID pgtype.UUID
+	hidden                        projectaccess.Hidden
 	// note is the person's optional approve note or reject reason; the wake text
 	// to the proposing agent carries it (B v9 S5, CHE-5415).
 	note string
@@ -217,6 +219,11 @@ func (handler *Handler) authorizeDecisionActionCaller(writer http.ResponseWriter
 		return caller, false
 	}
 	caller.userID = userID
+	hidden, ok := handler.requestHiddenProjects(writer, request, workspaceID)
+	if !ok {
+		return caller, false
+	}
+	caller.hidden = hidden
 	return caller, true
 }
 
@@ -266,8 +273,19 @@ func (handler *Handler) GetDecisionActionOutcome(writer http.ResponseWriter, req
 	ctx, cancel := context.WithTimeout(request.Context(), decisionActionDeadline)
 	defer cancel()
 	action, err := handler.readDecisionActionUnderLock(ctx, caller.workspaceID, caller.actionID, outcomeReadbackTimeout)
-	if err == nil && !handler.isActionsHuman(ctx, caller, action) {
-		err = errNotTheHuman
+	if err == nil {
+		decisionRequest, reqErr := handler.Queries.GetDecisionRequest(ctx, db.GetDecisionRequestParams{WorkspaceID: caller.workspaceID, ID: action.DecisionRequestID})
+		if errors.Is(reqErr, pgx.ErrNoRows) {
+			err = errActionNotFound
+		} else if reqErr != nil {
+			err = reqErr
+		} else if hidden, hErr := handler.decisionRequestHidden(ctx, caller.hidden, decisionRequest); hErr != nil {
+			err = hErr
+		} else if hidden {
+			err = errActionNotFound
+		} else if decisionRequest.HumanUserID != caller.userID {
+			err = errNotTheHuman
+		}
 	}
 	if err != nil {
 		writeDecisionActionError(writer, err)
@@ -288,6 +306,12 @@ func (handler *Handler) GetDecisionAction(writer http.ResponseWriter, request *h
 	if err == nil {
 		decisionRequest, err = handler.Queries.GetDecisionRequest(request.Context(), db.GetDecisionRequestParams{WorkspaceID: caller.workspaceID, ID: action.DecisionRequestID})
 	}
+	if err == nil {
+		var hidden bool
+		if hidden, err = handler.decisionRequestHidden(request.Context(), caller.hidden, decisionRequest); err == nil && hidden {
+			err = errNotTheHuman
+		}
+	}
 	if err == nil && decisionRequest.HumanUserID != caller.userID {
 		err = errNotTheHuman
 	}
@@ -303,11 +327,6 @@ func (handler *Handler) GetDecisionAction(writer http.ResponseWriter, request *h
 		view.ChatSessionID = uuidToString(decisionRequest.ChatSessionID)
 	}
 	writeJSON(writer, http.StatusOK, view)
-}
-
-func (handler *Handler) isActionsHuman(ctx context.Context, caller decisionActionCaller, action db.DecisionAction) bool {
-	decisionRequest, err := handler.Queries.GetDecisionRequest(ctx, db.GetDecisionRequestParams{WorkspaceID: caller.workspaceID, ID: action.DecisionRequestID})
-	return err == nil && decisionRequest.HumanUserID == caller.userID
 }
 
 func writeDecisionActionError(writer http.ResponseWriter, err error) {
@@ -469,6 +488,11 @@ func (handler *Handler) locateDecisionAction(ctx context.Context, caller decisio
 	located, err := handler.Queries.GetDecisionRequest(ctx, db.GetDecisionRequestParams{WorkspaceID: caller.workspaceID, ID: preview.DecisionRequestID})
 	if err != nil {
 		return preview, located, err
+	}
+	if hidden, err := handler.decisionRequestHidden(ctx, caller.hidden, located); err != nil {
+		return preview, located, err
+	} else if hidden {
+		return preview, located, errActionNotFound
 	}
 	if located.HumanUserID != caller.userID {
 		return preview, located, errNotTheHuman

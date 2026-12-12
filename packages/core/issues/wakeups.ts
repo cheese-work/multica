@@ -17,6 +17,17 @@ export function workspaceWakeupSummariesOptions(workspaceId: string) {
   });
 }
 
+/** Issues waiting for a GitHub rate limit to reset, for the list and header indicator. */
+export function githubRateLimitResumesOptions(workspaceId: string) {
+  return queryOptions({
+    queryKey: ["github-rate-limit-resumes", workspaceId],
+    queryFn: () => api.listGitHubRateLimitResumes(),
+    enabled: !!workspaceId,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+  });
+}
+
 export function issueWakeupsOptions(workspaceId: string, issueId: string) {
   return queryOptions({
     queryKey: ["issue-wakeups", workspaceId, issueId],

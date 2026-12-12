@@ -36,6 +36,8 @@ export const QUICK_ACTIONS_PENDING_TIMEOUT_MS = 12_000;
 // queries still use ApiClient's current workspace header, which callers must
 // keep aligned with the resource's workspace and any wsId in the query key.
 
+import type { OpenDecisionScope } from "../types/decision";
+
 export const chatKeys = {
   all: (wsId: string) => ["chat", wsId] as const,
   /** Full sessions list (active + archived); the dropdown splits locally. */
@@ -133,10 +135,36 @@ export function decisionActionOutcomeOptions(wsId: string, issueId: string, acti
   });
 }
 
-export function openDecisionRequestsOptions(wsId: string) {
+export function openDecisionRequestsOptions(wsId: string, scope: OpenDecisionScope = "active") {
   return queryOptions({
-    queryKey: chatKeys.openDecisions(wsId),
-    queryFn: () => api.listOpenDecisionRequests(),
+    queryKey: [...chatKeys.openDecisions(wsId), scope] as const,
+    queryFn: () => api.listOpenDecisionRequests(scope),
+    staleTime: Infinity,
+    enabled: !!wsId,
+  });
+}
+
+export const DELEGATED_DECISIONS_PAGE = 50;
+
+/** Process asks routed to the leader agent, newest first, paged by the last row's (created_at, id). */
+export function delegatedDecisionsOptions(wsId: string) {
+  return infiniteQueryOptions({
+    queryKey: [...chatKeys.openDecisions(wsId), "delegated"] as const,
+    queryFn: ({ pageParam }) => api.listDelegatedDecisions({ before: pageParam ?? undefined, limit: DELEGATED_DECISIONS_PAGE }),
+    initialPageParam: null as { created_at: string; id: string } | null,
+    getNextPageParam: (lastPage) => {
+      const last = lastPage[lastPage.length - 1];
+      return last && lastPage.length >= DELEGATED_DECISIONS_PAGE ? { created_at: last.created_at, id: last.id } : undefined;
+    },
+    staleTime: Infinity,
+    enabled: !!wsId,
+  });
+}
+
+export function openDecisionCountsOptions(wsId: string) {
+  return queryOptions({
+    queryKey: [...chatKeys.openDecisions(wsId), "counts"] as const,
+    queryFn: () => api.getOpenDecisionCounts(),
     staleTime: Infinity,
     enabled: !!wsId,
   });
@@ -444,6 +472,11 @@ export function useTaskMessages(taskId: string, isLive: boolean, enabled = true)
  * conflict, and the original array reference is preserved when nothing new
  * arrives so React Query observers don't re-render on duplicate events.
  *
+ * The one exception is a tool call the server sent twice: an agent that
+ * restricts its tool details streams the call to the whole workspace without
+ * them, and to the people allowed them a second time whole. Whichever copy
+ * lands first, the whole one is what a reader keeps.
+ *
  * Both the realtime `task:message` handler (a single payload) and the
  * transcript backfill (a full refetch) write this cache. Routing both through
  * one helper keeps a forced backfill from blind-replacing a seq the WebSocket
@@ -455,10 +488,17 @@ export function mergeTaskMessagesBySeq(
   incoming: readonly TaskMessagePayload[],
 ): TaskMessagePayload[] {
   if (incoming.length === 0) return existing as TaskMessagePayload[];
-  const knownSeqs = new Set(existing.map((m) => m.seq));
-  const fresh = incoming.filter((m) => !knownSeqs.has(m.seq));
-  if (fresh.length === 0) return existing as TaskMessagePayload[];
-  return [...existing, ...fresh].sort((a, b) => a.seq - b.seq);
+  const bySeq = new Map(existing.map((m) => [m.seq, m]));
+  let changed = false;
+  for (const msg of incoming) {
+    const known = bySeq.get(msg.seq);
+    if (!known || (known.details_hidden && !msg.details_hidden)) {
+      bySeq.set(msg.seq, msg);
+      changed = true;
+    }
+  }
+  if (!changed) return existing as TaskMessagePayload[];
+  return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
 }
 
 /**

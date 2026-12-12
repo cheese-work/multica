@@ -21,7 +21,7 @@ WITH candidate AS MATERIALIZED (
     SELECT id, workspace_id, issue_id, 'task-supplement-v1'
     FROM candidate
     WHERE @enable_task_supplement::boolean
-      AND provider IN ('codex', 'claude', 'grok', 'cursor', 'kiro', 'pi', 'antigravity', 'hermes')
+      AND provider IN ('codex', 'claude', 'grok', 'cursor', 'kiro', 'pi', 'antigravity', 'hermes', 'mcode')
       AND (issue_id IS NOT NULL OR chat_session_id IS NOT NULL)
     ON CONFLICT DO NOTHING
     RETURNING task_id
@@ -70,7 +70,7 @@ WITH locked_task AS MATERIALIZED (
       AND r.workspace_id = @workspace_id
       AND t.status = 'running'
       AND cap.capability = 'task-supplement-v1'
-      AND r.provider IN ('codex', 'claude', 'grok', 'cursor', 'kiro', 'pi', 'antigravity', 'hermes')
+      AND r.provider IN ('codex', 'claude', 'grok', 'cursor', 'kiro', 'pi', 'antigravity', 'hermes', 'mcode')
     FOR UPDATE OF t
 ), touched_issue AS (
     UPDATE issue i SET
@@ -149,7 +149,7 @@ WITH locked_task AS MATERIALIZED (
           OR (t.is_leader_task AND t.squad_id = sqlc.narg('required_leader_squad_id')::uuid)
       )
       AND cap.capability = 'task-supplement-v1'
-      AND r.provider IN ('codex', 'claude', 'grok', 'cursor', 'kiro', 'pi', 'antigravity', 'hermes')
+      AND r.provider IN ('codex', 'claude', 'grok', 'cursor', 'kiro', 'pi', 'antigravity', 'hermes', 'mcode')
       AND (@author_type::text <> 'agent' OR (
           (SELECT count(*) FROM task_supplement s
            JOIN comment c ON c.id = s.comment_id
@@ -175,11 +175,18 @@ FROM inserted
 JOIN locked_task ON locked_task.id = inserted.task_id;
 
 -- name: GetRunningTaskForAgentOnIssue :one
--- The turn a comment sent with steer=true is added to for one recipient. The
--- bind re-checks that it is still running and can take additional input.
-SELECT id FROM agent_task_queue
-WHERE issue_id = @issue_id AND agent_id = @agent_id AND status = 'running'
-ORDER BY started_at DESC NULLS LAST, id DESC
+-- The turn a comment sent with steer=true is added to for one recipient. It
+-- must still be running AND have negotiated the supplement capability: a turn
+-- that cannot take additional input (capabilities: [] at start) is not a steer
+-- target. Filtering here — not only in the bind statement — keeps turn
+-- discovery consistent with what the bind would decide.
+SELECT t.id FROM agent_task_queue t
+WHERE t.issue_id = @issue_id AND t.agent_id = @agent_id AND t.status = 'running'
+  AND EXISTS (
+      SELECT 1 FROM task_supplement_capability cap
+      WHERE cap.task_id = t.id AND cap.capability = 'task-supplement-v1'
+  )
+ORDER BY t.started_at DESC NULLS LAST, t.id DESC
 LIMIT 1;
 
 -- name: ListUndeliveredTaskSupplementCommentIDs :many
@@ -389,3 +396,51 @@ SELECT EXISTS (
       AND t.status <> 'cancelled'
       AND (t.trigger_comment_id = @comment_id OR @comment_id = ANY(t.coalesced_comment_ids))
 ) AS covered;
+
+-- name: SteerRunningTasksOnMachine :many
+-- CHE-12024: binds one system-authored steering comment to every running,
+-- steer-capable issue turn on a machine (or, with project_id, of one project).
+-- The client_request_id is derived from (task, kind), so a repeat call adds
+-- nothing: each turn receives the message at most once per kind.
+WITH targets AS MATERIALIZED (
+    SELECT t.id AS task_id, t.issue_id, t.runtime_id, t.trigger_comment_id, r.workspace_id,
+           md5(t.id::text || ':' || @kind::text)::uuid AS request_id
+    FROM agent_task_queue t
+    JOIN agent_runtime r ON r.id = t.runtime_id
+    JOIN task_supplement_capability cap ON cap.task_id = t.id
+    JOIN issue i ON i.id = t.issue_id
+    WHERE t.status = 'running'
+      AND cap.capability = 'task-supplement-v1'
+      AND r.provider IN ('codex', 'claude', 'grok', 'cursor', 'kiro', 'pi', 'antigravity', 'hermes')
+      AND (sqlc.narg('machine_owner_id')::uuid IS NULL
+           OR (COALESCE(r.owner_id, r.workspace_id) = sqlc.narg('machine_owner_id')::uuid AND r.daemon_id = @daemon_id::text))
+      AND (sqlc.narg('project_id')::uuid IS NULL OR i.project_id = sqlc.narg('project_id')::uuid)
+      AND NOT EXISTS (
+          SELECT 1 FROM task_supplement s
+          WHERE s.task_id = t.id AND s.client_request_id = md5(t.id::text || ':' || @kind::text)::uuid)
+    FOR UPDATE OF t
+), inserted_comment AS (
+    -- One comment per issue: several turns on one issue share it, so the
+    -- (task, comment) rows never cross-join into a unique-key violation.
+    INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content, type, parent_id)
+    SELECT DISTINCT ON (x.issue_id) x.issue_id, x.workspace_id, 'system', '00000000-0000-0000-0000-000000000000'::uuid,
+           @content::text, 'comment', x.trigger_comment_id
+    FROM targets x
+    ORDER BY x.issue_id, x.task_id
+    RETURNING id, issue_id
+), touched_issue AS (
+    -- A comment insert must bump the issue revision in the same statement.
+    UPDATE issue
+    SET revision = revision + 1,
+        updated_at = now(),
+        last_activity_at = now()
+    WHERE id IN (SELECT issue_id FROM inserted_comment)
+    RETURNING id
+), inserted AS (
+    INSERT INTO task_supplement (task_id, workspace_id, issue_id, comment_id, author_id, client_request_id, status)
+    SELECT x.task_id, x.workspace_id, x.issue_id, c.id, '00000000-0000-0000-0000-000000000000'::uuid, x.request_id, 'pending'
+    FROM targets x
+    JOIN inserted_comment c ON c.issue_id = x.issue_id
+    RETURNING task_id
+)
+SELECT x.task_id, x.runtime_id FROM targets x JOIN inserted ON inserted.task_id = x.task_id;

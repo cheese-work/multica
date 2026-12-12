@@ -178,9 +178,11 @@ func wantCommentRun(t *testing.T, claimed map[string]daemon.Task, stepID, commen
 	return daemon.Task{}
 }
 
-// A comment in another thread while the step run is queued gets a run of its
-// own; the step run is claimed with its own prompt and evidence.
+// A comment in another thread while the step run is queued coalesces into the
+// step run's coalesced_comment_ids (CHE-11109) while keeping the step run's
+// prompt, workflow block, PR binding, originator and overlay intact (CHE-9605).
 func TestAcceptanceCrossThreadCommentKeepsStepRun(t *testing.T) {
+	const stepCaps = "coalesced-comments-v1,step-coalesced-comments-v1"
 	for _, withHandoff := range []bool{false, true} {
 		name := "assignment"
 		if withHandoff {
@@ -194,20 +196,29 @@ func TestAcceptanceCrossThreadCommentKeepsStepRun(t *testing.T) {
 			commentID := postIssueComment(t, s.issueID, s.mention("a side question"), "")
 
 			s.wantUnchanged(t, before)
-			claimed := s.claimAll(t)
-			step, ok := claimed[s.stepID]
-			if !ok {
-				t.Fatalf("the step run was not claimed (claimed %d runs)", len(claimed))
+			if queued := s.tasks(t, "queued"); len(queued) != 1 {
+				t.Fatalf("queued runs = %d, want 1 coalesced step run", len(queued))
 			}
-			s.wantKeptStepRun(t, before, step)
-			wantCommentRun(t, claimed, s.stepID, commentID, "a side question")
+			step := claimNextWithCaps(t, s.runtime, stepCaps)
+			if step == nil || step.ID != s.stepID {
+				t.Fatalf("claimed = %+v, want step run %s", step, s.stepID)
+			}
+			s.wantKeptStepRun(t, before, *step)
+			if prompt := daemon.BuildPrompt(*step, "codex"); !strings.Contains(prompt, "a side question") || !strings.Contains(prompt, "--parent "+commentID) {
+				t.Fatalf("coalesced step prompt missing side comment:\n%s", prompt)
+			}
+			if delivered := uuidsToStrings(s.task(t, s.stepID).DeliveredCommentIds); !slices.Contains(delivered, commentID) {
+				t.Fatalf("delivered_comment_ids = %v, want %s", delivered, commentID)
+			}
 		})
 	}
 }
 
-// A comment run queued first does not stop the move into the step from queuing
-// its step run, and the step run is not folded into the comment run.
+// A comment run queued first is absorbed into the new step run when the issue
+// moves into the step (CHE-11109): the step run keeps its step prompt and
+// evidence (CHE-9605) while carrying the earlier comment in coalesced_comment_ids.
 func TestAcceptanceCommentRunQueuedFirstKeepsStepRun(t *testing.T) {
+	const stepCaps = "coalesced-comments-v1,step-coalesced-comments-v1"
 	for _, withHandoff := range []bool{false, true} {
 		name := "assignment"
 		if withHandoff {
@@ -220,13 +231,20 @@ func TestAcceptanceCommentRunQueuedFirstKeepsStepRun(t *testing.T) {
 			before := s.evidence(t)
 
 			s.wantUnchanged(t, before)
-			claimed := s.claimAll(t)
-			step, ok := claimed[s.stepID]
-			if !ok {
-				t.Fatalf("the step run was not claimed (claimed %d runs)", len(claimed))
+			if queued := s.tasks(t, "queued"); len(queued) != 1 {
+				t.Fatalf("queued runs = %d, want 1 coalesced step run", len(queued))
 			}
-			s.wantKeptStepRun(t, before, step)
-			wantCommentRun(t, claimed, s.stepID, commentID, "a question before the move")
+			step := claimNextWithCaps(t, s.runtime, stepCaps)
+			if step == nil || step.ID != s.stepID {
+				t.Fatalf("claimed = %+v, want step run %s", step, s.stepID)
+			}
+			s.wantKeptStepRun(t, before, *step)
+			if prompt := daemon.BuildPrompt(*step, "codex"); !strings.Contains(prompt, "a question before the move") || !strings.Contains(prompt, "--parent "+commentID) {
+				t.Fatalf("coalesced step prompt missing earlier comment:\n%s", prompt)
+			}
+			if delivered := uuidsToStrings(s.task(t, s.stepID).DeliveredCommentIds); !slices.Contains(delivered, commentID) {
+				t.Fatalf("delivered_comment_ids = %v, want %s", delivered, commentID)
+			}
 		})
 	}
 }
@@ -411,8 +429,10 @@ func TestAcceptanceBudgetResumeKeepsQueuedStepRun(t *testing.T) {
 	s.moveIn(t, true)
 	before := s.evidence(t)
 
-	// The move opened the budget window; one side comment spends its last run,
-	// and that run is finished so only the step run is left to hold the slot.
+	// Mark the step run dispatched briefly while seeding the spent budget and
+	// budget refusal (a queued step run now absorbs side comments without
+	// spending a run, CHE-11109), then return it to queued to test bindSurvivor.
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'dispatched', dispatched_at = now() WHERE id = $1`, s.stepID)
 	spent := postIssueComment(t, s.issueID, "a question that fits the budget", "")
 	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', completed_at = now() WHERE issue_id = $1 AND trigger_comment_id = $2`, s.issueID, spent)
 
@@ -436,6 +456,7 @@ func TestAcceptanceBudgetResumeKeepsQueuedStepRun(t *testing.T) {
 		t.Fatal("the budget did not refuse the side comment")
 	}
 	giveBackRunBudgetHooks()
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'queued', dispatched_at = NULL WHERE id = $1`, s.stepID)
 	crashAt(t, "after_intent")
 	testHandler.onRunBudgetExhausted(context.Background(), event)
 	ids := refusalIDs(t, budgetCase{edgeCase: edgeCase{issueID: s.issueID}})
@@ -468,10 +489,11 @@ func TestAcceptanceBudgetResumeKeepsQueuedStepRun(t *testing.T) {
 	wantFollowUp(t, s.runtime, s.stepID, refused, "a refused question")
 }
 
-// The post-insert sibling fold leaves a real step run alone: a comment run that
-// lands next to the queued step run is not collapsed into it, and both runs are
-// claimed with their own prompts.
+// The post-insert sibling fold cancels a duplicate comment run into an existing
+// queued step run (CHE-11109) while preserving the step run's prompt, workflow
+// block, PR binding, originator and overlay (CHE-9605).
 func TestAcceptanceSiblingFoldKeepsStepRun(t *testing.T) {
+	const stepCaps = "coalesced-comments-v1,step-coalesced-comments-v1"
 	for _, withHandoff := range []bool{false, true} {
 		name := "assignment"
 		if withHandoff {
@@ -484,18 +506,22 @@ func TestAcceptanceSiblingFoldKeepsStepRun(t *testing.T) {
 
 			siblingComment := dbfx.Comment(t, s.issueID, "sibling question")
 			siblingID := dbfx.Task(t, s.agentID, testutil.Cols{"runtime_id": s.runtime, "issue_id": s.issueID, "status": "queued", "trigger_comment_id": siblingComment})
-			if testHandler.collapseIntoQueuedSibling(context.Background(), s.issue, s.task(t, siblingID)) {
-				t.Fatal("the comment run was collapsed into the queued step run")
+			if !testHandler.collapseIntoQueuedSibling(context.Background(), s.issue, s.task(t, siblingID)) {
+				t.Fatal("expected the duplicate comment run to collapse into the queued step run")
 			}
 
 			s.wantUnchanged(t, before)
-			claimed := s.claimAll(t)
-			step, ok := claimed[s.stepID]
-			if !ok {
-				t.Fatalf("the step run was not claimed (claimed %d runs)", len(claimed))
+			if got := s.task(t, siblingID); got.Status != "cancelled" {
+				t.Fatalf("duplicate comment run status = %s, want cancelled", got.Status)
 			}
-			s.wantKeptStepRun(t, before, step)
-			wantCommentRun(t, claimed, s.stepID, siblingComment, "sibling question")
+			step := claimNextWithCaps(t, s.runtime, stepCaps)
+			if step == nil || step.ID != s.stepID {
+				t.Fatalf("claimed = %+v, want step run %s", step, s.stepID)
+			}
+			s.wantKeptStepRun(t, before, *step)
+			if prompt := daemon.BuildPrompt(*step, "codex"); !strings.Contains(prompt, "sibling question") || !strings.Contains(prompt, "--parent "+siblingComment) {
+				t.Fatalf("coalesced step prompt missing sibling comment:\n%s", prompt)
+			}
 		})
 	}
 }

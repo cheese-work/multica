@@ -284,6 +284,9 @@ multica runtime profile update <profile-id> --display-name ... --command-name ..
 multica runtime profile delete <profile-id>
 multica runtime profile set-path <profile-id> --path /abs/path/to/pi   # this machine only
 multica runtime profile unset-path <profile-id>
+multica runtime profile set-sandbox <profile-id> --mode audit|on        # this machine only; operator local
+multica runtime profile show-sandbox [profile-id] [--output table|json]
+multica runtime profile clear-sandbox <profile-id>
 ```
 
 `--command-name` is the executable the daemon resolves on `PATH`.
@@ -304,10 +307,12 @@ that is running you. If the work seems to need one, report it and stop.
 | `multica login`, `multica auth status`, `multica auth logout` | Human sign-in and credential state |
 | `multica setup cloud`, `multica setup self-host` | First-time bootstrap of the CLI profile |
 | `multica config show`, `multica config set` | Local CLI profile values, not workspace state |
+| `multica runtime profile set-sandbox`, `show-sandbox`, `clear-sandbox` | Local per-profile sandbox mode (`audit` or `on`), requires daemon restart |
 | `multica daemon start`, `multica daemon stop`, `multica daemon restart` | Control the host daemon |
 | `multica daemon logs`, `multica daemon disk-usage` | Read daemon logs and disk use |
 | `multica daemon autostart status`, `multica daemon autostart enable`, `multica daemon autostart disable` | Whether the daemon starts at login |
 | `multica daemon maintenance status`, `multica daemon maintenance acquire`, `multica daemon maintenance release` | Host maintenance lock |
+| `multica daemon github-token-probe` | Probe daemon-authenticated GitHub token mint and refusal controls (revokes minted probe token immediately) |
 | `multica update`, `multica version` | Update the binary; print the build |
 
 Never terminate a `multica` process by name: a matching process may be the

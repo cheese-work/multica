@@ -95,7 +95,8 @@ func TestDroidTerminatesOwnedProcessTree(t *testing.T) {
 			dir := t.TempDir()
 			pidFile := filepath.Join(dir, "pids")
 			path := filepath.Join(dir, "droid")
-			script := "#!/bin/sh\nsleep 300 >/dev/null 2>&1 &\nprintf '%s %s\\n' \"$$\" \"$!\" > \"$DROID_PIDS\"\n"
+			stall, _, _ := stalledChild(t)
+			script := "#!/bin/sh\n" + stall + " >/dev/null 2>&1 &\nprintf '%s %s\\n' \"$$\" \"$!\" > \"$DROID_PIDS\"\n"
 			if stage == "completed" {
 				script += "printf '%s\\n' '{\"type\":\"completion\",\"finalText\":\"Done\"}'\n"
 			} else if stage != "failed" {

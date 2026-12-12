@@ -70,8 +70,8 @@ func TestDecisionContextBlockListsDeliveredSteeredMessages(test *testing.T) {
 	fixture := newAskedRecordFixture(test)
 	deliveredID := fixture.messageID
 	fixture.steerMessage(test, deliveredID, fixture.chatTaskID, "delivered")
-	uncertainID := dbfx.Insert(test, "chat_message", testutil.Cols{"chat_session_id": fixture.sessionID, "role": "user", "content": "maybe unseen", "sent_via": "interactive_jwt"})
-	fixture.steerMessage(test, uncertainID, fixture.chatTaskID, "uncertain")
+	requeuedID := dbfx.Insert(test, "chat_message", testutil.Cols{"chat_session_id": fixture.sessionID, "role": "user", "content": "maybe unseen", "sent_via": "interactive_jwt"})
+	fixture.steerMessage(test, requeuedID, fixture.chatTaskID, "requeued")
 	inputID := dbfx.Insert(test, "chat_message", testutil.Cols{"chat_session_id": fixture.sessionID, "role": "user", "content": "next turn", "sent_via": "interactive_jwt", "created_at": testutil.Raw("clock_timestamp() + interval '1 minute'")})
 
 	ctx := context.Background()
@@ -90,7 +90,7 @@ func TestDecisionContextBlockListsDeliveredSteeredMessages(test *testing.T) {
 	if !strings.Contains(block, deliveredID+" (steered)") {
 		test.Fatalf("block does not list the delivered steered message:\n%s", block)
 	}
-	if strings.Contains(block, uncertainID) {
+	if strings.Contains(block, requeuedID) {
 		test.Fatalf("block lists a steered message the agent may not have seen:\n%s", block)
 	}
 }

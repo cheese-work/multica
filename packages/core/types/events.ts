@@ -23,6 +23,7 @@ export type WSEventType =
   | "issue:deleted"
   | "comment:created"
   | "decision_answer:updated"
+  | "decision_delegation:created"
   | "comment:updated"
   | "comment:deleted"
   | "comment:resolved"
@@ -323,6 +324,12 @@ export interface CommentUnresolvedPayload {
   comment: Comment;
 }
 
+/** A process ask was routed to the leader agent; clients refetch the delegated list and counts. */
+export interface DecisionDelegationCreatedPayload {
+  delegation_id: string;
+  issue_id: string;
+}
+
 /** A decision card changed state; clients refetch the affected cards. */
 export interface DecisionAnswerUpdatedPayload {
   answer_id: string;
@@ -406,6 +413,12 @@ export interface TaskMessagePayload {
    */
   output_truncated?: boolean;
   created_at?: string;
+  /**
+   * The agent restricts its tool inputs and outputs and this reader is not
+   * allowed them: `input`, `output` and `content` were removed from this
+   * tool_use/tool_result by the server, not empty to begin with.
+   */
+  details_hidden?: boolean;
 }
 
 export interface TaskQueuedPayload {
@@ -721,6 +734,7 @@ export interface WSEventPayloadMap {
   "issue_reaction:removed": IssueReactionRemovedPayload;
   "comment:created": CommentCreatedPayload;
   "decision_answer:updated": DecisionAnswerUpdatedPayload;
+  "decision_delegation:created": DecisionDelegationCreatedPayload;
   "comment:updated": CommentUpdatedPayload;
   "comment:deleted": CommentDeletedPayload;
   "comment:resolved": CommentResolvedPayload;

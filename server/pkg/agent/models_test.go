@@ -848,21 +848,22 @@ func TestDiscoverOpenCodeModelsFallsBackAfterMetadataTimeout(t *testing.T) {
 		probe   string
 	}{
 		{version: "1.18.31", probe: "models --verbose"},
-		{version: "2.0.26", probe: "api GET"},
+		{version: "2.0.26", probe: "serve --stdio"},
 	} {
 		t.Run(tc.version, func(t *testing.T) {
 			dir := t.TempDir()
 			marker := filepath.Join(dir, "metadata-called")
 			t.Setenv("MULTICA_TEST_OPENCODE_METADATA_MARKER", marker)
 			fake := filepath.Join(dir, "opencode")
+			stall, _, _ := stalledChild(t)
 			writeTestExecutable(t, fake, []byte(fmt.Sprintf(`#!/bin/sh
 case "$1 ${2:-}" in
   '--version ') echo '%s' ;;
-  '%s') : > "$MULTICA_TEST_OPENCODE_METADATA_MARKER"; exec sleep 60 ;;
+  '%s') : > "$MULTICA_TEST_OPENCODE_METADATA_MARKER"; exec %s ;;
   'models ') echo 'openai/gpt-4o' ;;
   *) exit 2 ;;
 esac
-`, tc.version, tc.probe)))
+`, tc.version, tc.probe, stall)))
 			catalog, err := discoverOpenCodeModelsWithin(t.Context(), Command{Path: fake}, 2*time.Second)
 			if err != nil {
 				t.Fatal(err)

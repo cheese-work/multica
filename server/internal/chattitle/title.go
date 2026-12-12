@@ -14,7 +14,8 @@ const (
 )
 
 var (
-	markdownFence = regexp.MustCompile("```.*?```")
+	fencePrefix   = regexp.MustCompile("^(?:`{3,}|~{3,})")
+	inlineFence   = regexp.MustCompile("```.*?```")
 	markdownMarks = regexp.MustCompile("[#*`>~_]")
 	markdownLink  = regexp.MustCompile(`!?\[([^\]]*)\]\([^)]*\)`)
 	titleSpace    = regexp.MustCompile(`[[:space:]]+`)
@@ -25,17 +26,42 @@ var (
 
 // Derive is the single deterministic title policy for a Chat's first message,
 // shared by first-party clients (which create sessions untitled) and channels:
-// first non-empty line that is not only mentions (or the first non-empty line
-// when every line is), Markdown and whitespace cleaned, at most 80 Unicode code
-// points, cut at a word boundary when that keeps at least 2/3 of the limit
-// (else a hard cut). It never adds an ellipsis; the UI truncates at the
-// container edge. Twin: deriveChatTitle in packages/core/chat/title.ts.
+// first non-empty line outside fenced code that is not only mentions (or the
+// first non-empty line when every line is), Markdown and whitespace cleaned, at
+// most 80 Unicode code points, cut at a word boundary when that keeps at least
+// 2/3 of the limit (else a hard cut). It never adds an ellipsis; the UI
+// truncates at the container edge. Twin: deriveChatTitle in
+// packages/core/chat/title.ts.
 func Derive(body string) string {
+	return derive(body, true)
+}
+
+// DeriveFromFilename applies the title cleanup to an attachment filename.
+func DeriveFromFilename(filename string) string {
+	return derive(filename, false)
+}
+
+func derive(body string, skipBlockFences bool) string {
 	line := ""
+	openFence := ""
 	for _, candidate := range strings.Split(body, "\n") {
 		trimmed := strings.TrimSpace(candidate)
 		if trimmed == "" {
 			continue
+		}
+		if skipBlockFences {
+			fence := fencePrefix.FindString(trimmed)
+			if openFence != "" {
+				if fence == trimmed && strings.HasPrefix(fence, openFence) {
+					openFence = ""
+				}
+				continue
+			}
+			// An opening backtick fence requires a backtick-free info string.
+			if fence != "" && (fence[0] == '~' || !strings.ContainsRune(trimmed[len(fence):], '`')) {
+				openFence = fence
+				continue
+			}
 		}
 		if line == "" {
 			line = candidate
@@ -45,7 +71,7 @@ func Derive(body string) string {
 			break
 		}
 	}
-	line = markdownFence.ReplaceAllString(line, " ")
+	line = inlineFence.ReplaceAllString(line, " ")
 	line = markdownMarks.ReplaceAllString(line, "")
 	line = markdownLink.ReplaceAllString(line, "$1")
 	line = strings.TrimSpace(titleSpace.ReplaceAllString(line, " "))

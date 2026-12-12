@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-func TestHandlerTestMainRejectsConfiguredDatabaseFailure(t *testing.T) {
+func TestHandlerTestMainDatabaseFailureFollowsCIContract(t *testing.T) {
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -36,50 +36,71 @@ func TestHandlerTestMainRejectsConfiguredDatabaseFailure(t *testing.T) {
 	const password = "handler-bootstrap-password-canary"
 	dbURL := "postgres://handler_bootstrap:" + password + "@" + listener.Addr().String() + "/handler_bootstrap?sslmode=disable&connect_timeout=2"
 	tests := []struct {
-		name    string
-		url     string
-		message string
+		name string
+		url  string
 	}{
 		{
-			name:    "malformed URL",
-			url:     dbURL + "&application_name=%zz",
-			message: "Failed to configure handler test database from DATABASE_URL",
+			name: "malformed URL",
+			url:  dbURL + "&application_name=%zz",
 		},
 		{
-			name:    "invalid configuration",
-			url:     dbURL + "&pool_max_conns=invalid",
-			message: "Failed to configure handler test database from DATABASE_URL",
+			name: "invalid configuration",
+			url:  dbURL + "&pool_max_conns=invalid",
 		},
 		{
-			name:    "connection failure",
-			url:     dbURL,
-			message: "Failed to connect to handler test database configured by DATABASE_URL",
+			name: "connection failure",
+			url:  dbURL,
 		},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, executable, "-test.run=^TestCreateSkillSkipsSkillMdFile$", "-test.v")
-			cmd.Env = append(os.Environ(), "DATABASE_URL="+tt.url)
-			output, err := cmd.CombinedOutput()
-			if ctx.Err() != nil {
-				t.Fatalf("test bootstrap timed out: %v", ctx.Err())
-			}
-			var exitErr *exec.ExitError
-			if !errors.As(err, &exitErr) {
-				t.Fatalf("expected a nonzero bootstrap exit, got %v; output: %s", err, output)
-			}
-			text := string(output)
-			if !strings.Contains(text, tt.message) {
-				t.Errorf("missing database failure diagnostic; output: %s", text)
-			}
-			if strings.Contains(text, "=== RUN") {
-				t.Errorf("bootstrap reached a test case; output: %s", text)
-			}
-			if strings.Contains(text, password) {
-				t.Error("database failure diagnostic exposed the password")
-			}
-		})
+		for _, ci := range []struct {
+			name, value, message string
+			status               int
+		}{
+			{name: "CI=true", value: "true", message: "ERROR: integration suite did not run: database is required in CI:", status: 1},
+			{name: "CI=1", value: "1", message: "ERROR: integration suite did not run: database is required in CI:", status: 1},
+			{name: "CI=false", value: "false", message: "WARNING: integration suite did not run: database unavailable:", status: 0},
+			{name: "CI unset", message: "WARNING: integration suite did not run: database unavailable:", status: 0},
+		} {
+			t.Run(tt.name+"/"+ci.name, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				cmd := exec.CommandContext(ctx, executable, "-test.run=^TestCreateSkillSkipsSkillMdFile$", "-test.v")
+				cmd.Env = make([]string, 0, len(os.Environ())+1)
+				for _, entry := range os.Environ() {
+					if !strings.HasPrefix(entry, "CI=") {
+						cmd.Env = append(cmd.Env, entry)
+					}
+				}
+				cmd.Env = append(cmd.Env, "DATABASE_URL="+tt.url)
+				if ci.value != "" {
+					cmd.Env = append(cmd.Env, "CI="+ci.value)
+				}
+				output, err := cmd.CombinedOutput()
+				if ctx.Err() != nil {
+					t.Fatalf("test bootstrap timed out: %v", ctx.Err())
+				}
+				if ci.status == 0 {
+					if err != nil {
+						t.Fatalf("expected a skip exit, got %v; output: %s", err, output)
+					}
+				} else {
+					var exitErr *exec.ExitError
+					if !errors.As(err, &exitErr) || exitErr.ExitCode() != ci.status {
+						t.Fatalf("expected exit %d, got %v; output: %s", ci.status, err, output)
+					}
+				}
+				text := string(output)
+				if !strings.Contains(text, ci.message) {
+					t.Errorf("missing database failure diagnostic; output: %s", text)
+				}
+				if strings.Contains(text, "=== RUN") {
+					t.Errorf("bootstrap reached a test case; output: %s", text)
+				}
+				if strings.Contains(text, password) {
+					t.Error("database failure diagnostic exposed the password")
+				}
+			})
+		}
 	}
 }

@@ -103,3 +103,33 @@ func TestGitHubIntakeListEmptyTruncatedScanIsNotZeroDeliveries(t *testing.T) {
 		t.Fatalf("out = %q, %v; want a scan-incomplete notice, never 'no deliveries'", out, err)
 	}
 }
+
+func TestGitHubRateLimitPrintsQuotaAndTopCallers(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/github/rate-limit" {
+			t.Fatalf("sent %s %s, want GET /api/github/rate-limit", r.Method, r.URL.Path)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"configured": true,
+			"installations": []map[string]any{{
+				"account_login": "cheese-work", "observed": true, "remaining": 216, "limit": 5600,
+				"reset_at": "2026-12-10T12:30:00Z", "floor": 560, "throttled": true,
+			}, {"account_login": "idle-org", "observed": false}},
+			"callers": []map[string]any{{"class": "pulls", "network": 40, "not_modified": 160, "deduped": 3, "shed": 7}},
+		})
+	}))
+	defer srv.Close()
+	setCLITestServerEnv(t, srv.URL)
+
+	cmd := &cobra.Command{Use: "rate-limit"}
+	cmd.Flags().String("output", "table", "")
+	out, err := captureStdout(t, func() error { return runGitHubRateLimit(cmd, nil) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"cheese-work", "216/5600", "THROTTLED", "idle-org", "no data yet", "pulls", "160"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+}

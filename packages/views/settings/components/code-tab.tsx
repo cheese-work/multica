@@ -40,6 +40,7 @@ import {
   SettingsTab,
 } from "./settings-layout";
 import { GitHubMark } from "./github-mark";
+import { GitHubRateLimitRows } from "./github-rate-limit-rows";
 import { VCSConnectionRows } from "./code-vcs";
 import { HostMark, HostStatus } from "./code-host";
 import { RepositoriesSection } from "./repositories-section";
@@ -256,6 +257,7 @@ export function CodeTab() {
               ) : null}
             </SettingsRow>
           ))}
+          {connected ? <GitHubRateLimitRows /> : null}
           {vcsAvailable ? <VCSConnectionRows /> : null}
         </SettingsCard>
       </SettingsSection>

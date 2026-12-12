@@ -150,6 +150,11 @@ func (h *Handler) saveWorkspaceIn(r *http.Request, params db.UpdateWorkspacePara
 			settings = clone
 		}
 		if incoming, isObject := settings.(map[string]any); isObject {
+			if _, present := incoming["member_owned_sweep"]; !present {
+				if value, exists := stored["member_owned_sweep"]; exists {
+					incoming["member_owned_sweep"] = value
+				}
+			}
 			if pause != nil {
 				incoming[wakeupsPausedKey] = *pause
 			}
@@ -160,6 +165,7 @@ func (h *Handler) saveWorkspaceIn(r *http.Request, params db.UpdateWorkspacePara
 			reconcileAgentDecisionJev(stored, incoming)
 			reconcileRoutingAgent(stored, incoming)
 			reconcileCapabilityRouting(stored, incoming)
+			reconcileWorkflowFailover(stored, incoming)
 			reconcileAgentRoleScope(stored, incoming)
 			reconcileReviewIndependence(stored, incoming)
 			reconcileSystem1Labellers(stored, incoming)
@@ -178,6 +184,8 @@ func (h *Handler) saveWorkspaceIn(r *http.Request, params db.UpdateWorkspacePara
 			if err := refuseNewCannotDoGap(stored, incoming); err != nil {
 				return db.Workspace{}, "", activity, settingsRejectedError{err.Error()}
 			}
+		} else if _, exists := stored["member_owned_sweep"]; exists {
+			return db.Workspace{}, "", activity, settingsRejectedError{"settings must be an object while member_owned_sweep is configured"}
 		} else if machine && settingsAllowKeyMoved(stored, nil) {
 			// A non-object body drops every key, allow-table keys included.
 			return db.Workspace{}, "", activity, errSettingsPasskeyRequired

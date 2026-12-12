@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/multica-ai/multica/server/internal/runguard"
 )
 
 // SettingHeldMode is the workspace.settings key that holds the mode (CHE-5951).
@@ -34,6 +36,13 @@ func parseHeldMode(s string) (HeldMode, error) {
 // HeldModeFromSettings reads the mode from a workspace.settings value. A missing
 // key is off. A malformed value is an error: callers must not guess a mode.
 func HeldModeFromSettings(raw []byte) (HeldMode, error) {
+	grouped, err := runguard.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	if grouped.HasAsk {
+		return HeldMode(grouped.Ask), nil
+	}
 	if len(raw) == 0 {
 		return HeldModeOff, nil
 	}

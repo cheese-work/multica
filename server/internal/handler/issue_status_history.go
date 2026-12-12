@@ -27,10 +27,11 @@ type statusRecord struct {
 	handoffWorkflow string
 	// override and stepHandler record a handoff move that named its own
 	// assignee, and who the step alone would have handed the issue to.
-	override    bool
-	kept        bool
-	stepHandler issueworkflow.StepAssignee
-	activity    *db.ActivityLog
+	override       bool
+	kept           bool
+	stepHandler    issueworkflow.StepAssignee
+	activity       *db.ActivityLog
+	duplicateNamed bool
 	// eventID is the pre-assigned id of the status_changed row (CHE-4439); the
 	// route label shares it. routingExit marks the row as a routing agent leaving its step.
 	eventID     pgtype.UUID

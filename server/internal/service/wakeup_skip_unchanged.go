@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/runguard"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -145,19 +146,28 @@ func skippedUnchangedDetails(rule string, lastTask pgtype.UUID) map[string]any {
 	return map[string]any{"rule": rule, "reason": wakeupOutcomeUnchanged, "last_task_id": util.UUIDToString(lastTask)}
 }
 
-// timeWakeupSkipMode reads workspace settings.time_wakeup_skip.mode (CHE-5457).
+// timeWakeupSkipMode reads run_guards.stall or legacy settings.time_wakeup_skip.mode (CHE-5457).
 // Missing or invalid is "off", so a bad value never skips a run.
 func timeWakeupSkipMode(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID) string {
 	workspace, err := q.GetWorkspace(ctx, workspaceID)
 	if err != nil {
 		return "off"
 	}
+	return timeWakeupSkipModeFromSettings(workspace.Settings)
+}
+
+func timeWakeupSkipModeFromSettings(raw []byte) string {
+	if mode, ok, err := runguard.EffectiveStall(raw, runguard.Block); err != nil {
+		return "off"
+	} else if ok {
+		return string(mode)
+	}
 	var settings struct {
 		Skip struct {
 			Mode string `json:"mode"`
 		} `json:"time_wakeup_skip"`
 	}
-	if json.Unmarshal(workspace.Settings, &settings) != nil || (settings.Skip.Mode != "warn" && settings.Skip.Mode != "block") {
+	if json.Unmarshal(raw, &settings) != nil || (settings.Skip.Mode != "warn" && settings.Skip.Mode != "block") {
 		return "off"
 	}
 	return settings.Skip.Mode

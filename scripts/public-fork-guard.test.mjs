@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { checkAddedLines, checkPaths, checkText, loadRules } from "./public-fork-guard.mjs";
+import { checkAddedLines, checkPaths, checkText, loadRules, run, sanitizeCommitMessage } from "./public-fork-guard.mjs";
 
 // The fixtures build every workspace name at run time, so this file carries none of them.
 const AGENT = ["x99", "claude", "opus"].join("-");
@@ -54,6 +54,43 @@ test("text rule: refuses agent, org and person names; accepts the fork's own rep
 test("text rule: refuses agent names from every host lane", () => {
   for (const lane of LANES) assert.equal(checkText("t", `by ${lane} today`, rules).length, 1, lane);
   assert.deepEqual(checkText("t", "mbp is short for a laptop; c00 is a label", rules), []);
+});
+
+test("commit rule: strips canonical merge-target agent branch suffix on merge commits only", () => {
+  const remoteSubject = `Merge remote-tracking branch 'origin/main' into agent/${AGENT}/che-123`;
+  assert.equal(sanitizeCommitMessage(remoteSubject, true), "Merge remote-tracking branch 'origin/main'");
+  assert.deepEqual(checkText("commit", sanitizeCommitMessage(remoteSubject, true), rules), []);
+  for (const lane of LANES) {
+    const localSubject = `Merge branch 'main' into agent/${lane}/che-123`;
+    assert.deepEqual(checkText("commit", sanitizeCommitMessage(localSubject, true), rules), [], lane);
+  }
+  const pullSubject = `Merge branch 'main' of https://github.com/cheese-work/multica into agent/${AGENT}/che-123`;
+  assert.deepEqual(checkText("commit", sanitizeCommitMessage(pullSubject, true), rules), []);
+
+  // Merge body lines stay scanned with their original line numbers.
+  const withBody = `${remoteSubject}\n\nreviewed by ${AGENT}\n`;
+  assert.deepEqual(
+    checkText("commit", sanitizeCommitMessage(withBody, true), rules).map((h) => [h.line, h.id]),
+    [[3, "agent-name"]],
+  );
+
+  // Source branch names, trailing prose, non-agent targets, and non-merge commits stay refused.
+  assert.deepEqual(
+    ids(checkText("commit", sanitizeCommitMessage(`Merge remote-tracking branch 'origin/${AGENT}-feat' into agent/${AGENT}/che-123`, true), rules)),
+    ["agent-name"],
+  );
+  assert.deepEqual(
+    ids(checkText("commit", sanitizeCommitMessage(`${remoteSubject} extra`, true), rules)),
+    ["agent-name"],
+  );
+  assert.deepEqual(
+    ids(checkText("commit", sanitizeCommitMessage(`Merge branch 'main' into feature/${AGENT}`, true), rules)),
+    ["agent-name"],
+  );
+  assert.deepEqual(
+    ids(checkText("commit", sanitizeCommitMessage(remoteSubject, false), rules)),
+    ["agent-name"],
+  );
 });
 
 test("diff rule: an added line that starts with two plus signs is scanned", () => {
@@ -151,6 +188,65 @@ test("cli: red on a PR title or body with a name, and on a commit message", () =
   assert.equal(cli(msg).status, 1);
 });
 
+test("cli: allows default 2-parent merge subject into agent/* branch while still catching merge body, non-merge spoof, and PR text", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pfg-"));
+  git(dir, "init", "-q", "-b", "main");
+  git(dir, "config", "user.email", "t@example.invalid");
+  git(dir, "config", "user.name", "t");
+  writeFileSync(join(dir, "README.md"), "base\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "base");
+
+  const branch = `agent/${AGENT}/che-123`;
+  git(dir, "checkout", "-qb", branch);
+  writeFileSync(join(dir, "feature.txt"), "change\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "feat: add change");
+
+  git(dir, "checkout", "-q", "main");
+  writeFileSync(join(dir, "main.txt"), "upstream\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "chore: main update");
+  const base = git(dir, "rev-parse", "HEAD");
+  git(dir, "update-ref", "refs/remotes/origin/main", base);
+
+  git(dir, "checkout", "-q", branch);
+  git(dir, "merge", "-q", "--no-edit", "origin/main");
+  const mergeHead = git(dir, "rev-parse", "HEAD");
+  assert.equal(git(dir, "rev-list", "--parents", "-n", "1", mergeHead).split(" ").length, 3);
+  assert.equal(git(dir, "log", "-1", "--format=%s", mergeHead), `Merge remote-tracking branch 'origin/main' into ${branch}`);
+
+  const clean = cli({ dir, base, head: mergeHead });
+  assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+
+  // PR title/body carrying the agent name still fail on the same branch.
+  const badTitle = cli({ dir, base, head: mergeHead }, { PR_TITLE: `fix by ${AGENT}` });
+  assert.equal(badTitle.status, 1);
+  assert.match(badTitle.stdout, /agent-name/);
+  const badBody = cli({ dir, base, head: mergeHead }, { PR_BODY: `verified by ${AGENT}` });
+  assert.equal(badBody.status, 1);
+  assert.match(badBody.stdout, /agent-name/);
+
+  // Non-default body lines on a 2-parent merge commit still fail.
+  git(dir, "commit", "-q", "--amend", "-m", `Merge remote-tracking branch 'origin/main' into ${branch}\n\nreviewed by ${AGENT}`);
+  const mergeWithBody = git(dir, "rev-parse", "HEAD");
+  assert.equal(git(dir, "rev-list", "--parents", "-n", "1", mergeWithBody).split(" ").length, 3);
+  const badMergeBody = cli({ dir, base, head: mergeWithBody });
+  assert.equal(badMergeBody.status, 1);
+  assert.match(badMergeBody.stdout, /line=3::public-fork-guard agent-name/);
+
+  // A 1-parent non-merge commit with the exact same default merge subject still fails.
+  git(dir, "reset", "-q", "--hard", `${mergeHead}^1`);
+  writeFileSync(join(dir, "spoof.txt"), "spoof\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", `Merge remote-tracking branch 'origin/main' into ${branch}`);
+  const spoofHead = git(dir, "rev-parse", "HEAD");
+  assert.equal(git(dir, "rev-list", "--parents", "-n", "1", spoofHead).split(" ").length, 2);
+  const badSpoof = cli({ dir, base, head: spoofHead });
+  assert.equal(badSpoof.status, 1);
+  assert.match(badSpoof.stdout, /agent-name/);
+});
+
 test("cli: an existing violation outside the change does not fail a clean change", () => {
   // The base already holds a named line; the change adds none. Names are an added-lines rule.
   const dir = mkdtempSync(join(tmpdir(), "pfg-"));
@@ -182,7 +278,7 @@ test("workflow: the scanner runs as a step of the required PR guard rules job, o
   const rulesWf = workflow("pr-guard-rules.yml");
   assert.match(rulesWf, /run: bash scripts\/public-fork-guard-pr\.sh/);
   assert.match(rulesWf, /fetch-depth: 0/);
-  assert.match(rulesWf, /if: \$\{\{ !cancelled\(\) && github\.event_name != 'merge_group' \}\}/);
+  assert.match(rulesWf, /if: \$\{\{ !cancelled\(\) \}\}/);
   assert.match(workflow("pr-guard-rules-edit.yml"), /types: \[edited, review_request_removed\]/);
   // No second, advisory job that no merge gate reads.
   assert.doesNotMatch(workflow("pr-guards.yml"), /public-fork-guard:/);
@@ -222,4 +318,174 @@ test("step: green on a clean PR; reads title and body live, so an edit that adds
 test("step: red when the fetched PR head differs from the head the API reports", () => {
   const r = stepFixture({ tamper: true });
   assert.equal(r.status, 2, r.stdout + r.stderr);
+});
+
+// --- Synthetic fixture coverage (CHE-11813) ---------------------------------
+
+const SYNTHETIC_RULES_PATH = fileURLToPath(new URL("./public-fork-guard/fixtures/synthetic-rules.json", import.meta.url));
+const SYNTHETIC_REMOVED_PATHS = JSON.parse(
+  readFileSync(new URL("./public-fork-guard/fixtures/synthetic-removed-paths.sample.json", import.meta.url), "utf8"),
+);
+const syntheticRules = loadRules(SYNTHETIC_RULES_PATH);
+const cliWithRules = ({ dir, base, head }, rulesPath, env = {}) =>
+  spawnSync("node", [SCRIPT, "--base", base, "--head", head, "--rules", rulesPath], { cwd: dir, encoding: "utf8", env: { ...process.env, ...env } });
+
+test("synthetic fixture: benign paths, text, diff, run(), and CLI return result=0", () => {
+  assert.deepEqual(checkPaths(["server/main.go", "docs/fork/PROCESS.md", "scripts/public-fork-guard/fixtures/synthetic-rules.json"], syntheticRules), []);
+  assert.deepEqual(checkText("t", "see cheese-work/multica#12 and CHE-123", syntheticRules), []);
+  assert.deepEqual(
+    checkAddedLines(
+      ["diff --git a/src/ok.go b/src/ok.go", "--- a/src/ok.go", "+++ b/src/ok.go", "@@ -0,0 +1 @@", "+package ok"].join("\n"),
+      syntheticRules,
+    ),
+    [],
+  );
+
+  const clean = repo({ "src/ok.go": "package ok\n" });
+  const origCwd = process.cwd();
+  try {
+    process.chdir(clean.dir);
+    const res = run({ base: clean.base, head: clean.head, rulesPath: SYNTHETIC_RULES_PATH, title: "test(guard): benign", body: "clean body" });
+    assert.deepEqual(res.hits, []);
+    assert.equal(res.fix, syntheticRules.fix);
+  } finally {
+    process.chdir(origCwd);
+  }
+
+  const cliRes = cliWithRules(clean, SYNTHETIC_RULES_PATH, { PR_TITLE: "test(guard): benign", PR_BODY: "clean body" });
+  assert.equal(cliRes.status, 0, cliRes.stdout + cliRes.stderr);
+  assert.match(cliRes.stdout, /public-fork-guard: clean/);
+});
+
+test("synthetic fixture: seeded forbidden paths, names, added lines, commit, title, and body fail with expected IDs and counts", () => {
+  const pathHits = checkPaths(SYNTHETIC_REMOVED_PATHS, syntheticRules);
+  assert.equal(pathHits.length, 6);
+  assert.deepEqual(
+    pathHits.map((h) => h.id),
+    ["synth-path-plans", "synth-path-plans", "synth-path-evidence", "synth-path-evidence", "synth-path-policy", "synth-path-policy"],
+  );
+
+  const textHits = checkText("t", "runner synth-runner via box1-fast for acme-internal by AlexExample and example-private-ops", syntheticRules);
+  assert.equal(textHits.length, 5);
+  assert.deepEqual(
+    ids(textHits),
+    ["synth-agent-lane", "synth-agent-name", "synth-person", "synth-product-org", "synth-workspace-repo"],
+  );
+
+  const diffHits = checkAddedLines(
+    [
+      "diff --git a/src/a.go b/src/a.go",
+      "--- a/src/a.go",
+      "+++ b/src/a.go",
+      "@@ -1 +1,3 @@",
+      "-// removed synth-runner",
+      "+// added synth-runner",
+      "+// added acme-internal",
+    ].join("\n"),
+    syntheticRules,
+  );
+  assert.deepEqual(diffHits, [
+    { file: "src/a.go", line: 1, id: "synth-agent-name" },
+    { file: "src/a.go", line: 2, id: "synth-product-org" },
+  ]);
+
+  const badPathsAndLines = cliWithRules(
+    repo({
+      ".synth-plans/EX-9-plan.md": "clean\n",
+      "synth-config/internal-x.json": "{}\n",
+      "src/a.go": "// synth-runner\n// acme-internal\n",
+    }),
+    SYNTHETIC_RULES_PATH,
+  );
+  assert.equal(badPathsAndLines.status, 1);
+  assert.match(badPathsAndLines.stdout, /public-fork-guard: 4 violation\(s\)/);
+  assert.match(badPathsAndLines.stdout, /synth-path-plans/);
+  assert.match(badPathsAndLines.stdout, /synth-path-policy/);
+  assert.match(badPathsAndLines.stdout, /line=1::public-fork-guard synth-agent-name/);
+  assert.match(badPathsAndLines.stdout, /line=2::public-fork-guard synth-product-org/);
+  assert.ok(!badPathsAndLines.stdout.includes("synth-runner") && !badPathsAndLines.stdout.includes("acme-internal"));
+
+  const badCommit = repo({ "src/ok.go": "package ok\n" });
+  git(badCommit.dir, "commit", "-q", "--amend", "-m", "reviewed by synth-runner");
+  badCommit.head = git(badCommit.dir, "rev-parse", "HEAD");
+  const badCommitRes = cliWithRules(badCommit, SYNTHETIC_RULES_PATH);
+  assert.equal(badCommitRes.status, 1);
+  assert.match(badCommitRes.stdout, /public-fork-guard: 1 violation\(s\)/);
+  assert.match(badCommitRes.stdout, /commit [0-9a-f]{12},line=1::public-fork-guard synth-agent-name/);
+
+  const clean = repo({ "src/ok.go": "package ok\n" });
+  const badMeta = cliWithRules(clean, SYNTHETIC_RULES_PATH, { PR_TITLE: "fix synth-runner", PR_BODY: "requested by AlexExample" });
+  assert.equal(badMeta.status, 1);
+  assert.match(badMeta.stdout, /public-fork-guard: 2 violation\(s\)/);
+  assert.match(badMeta.stdout, /file=PR title,line=1::public-fork-guard synth-agent-name/);
+  assert.match(badMeta.stdout, /file=PR body,line=1::public-fork-guard synth-person/);
+});
+
+test("synthetic fixture: merge-subject handling and exemptions remain enforced", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pfg-synth-"));
+  git(dir, "init", "-q", "-b", "main");
+  git(dir, "config", "user.email", "t@example.invalid");
+  git(dir, "config", "user.name", "t");
+  writeFileSync(join(dir, "README.md"), "base\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "base");
+
+  const branch = "agent/synth-runner/che-123";
+  git(dir, "checkout", "-qb", branch);
+  writeFileSync(join(dir, "feature.txt"), "change\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "feat: add change");
+
+  git(dir, "checkout", "-q", "main");
+  writeFileSync(join(dir, "main.txt"), "upstream\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "chore: main update");
+  const base = git(dir, "rev-parse", "HEAD");
+  git(dir, "update-ref", "refs/remotes/origin/main", base);
+
+  git(dir, "checkout", "-q", branch);
+  git(dir, "merge", "-q", "--no-edit", "origin/main");
+  const mergeHead = git(dir, "rev-parse", "HEAD");
+
+  assert.equal(cliWithRules({ dir, base, head: mergeHead }, SYNTHETIC_RULES_PATH).status, 0);
+
+  git(dir, "commit", "-q", "--amend", "-m", `Merge remote-tracking branch 'origin/main' into ${branch}\n\nreviewed by synth-runner`);
+  const mergeWithBody = cliWithRules({ dir, base, head: git(dir, "rev-parse", "HEAD") }, SYNTHETIC_RULES_PATH);
+  assert.equal(mergeWithBody.status, 1);
+  assert.match(mergeWithBody.stdout, /public-fork-guard: 1 violation\(s\)/);
+  assert.match(mergeWithBody.stdout, /line=3::public-fork-guard synth-agent-name/);
+
+  // A 1-parent non-merge commit with the exact same merge subject still fails.
+  const remoteSubject = `Merge remote-tracking branch 'origin/main' into ${branch}`;
+  assert.equal(sanitizeCommitMessage(remoteSubject, true), "Merge remote-tracking branch 'origin/main'");
+  git(dir, "reset", "-q", "--hard", `${mergeHead}^1`);
+  writeFileSync(join(dir, "spoof.txt"), "spoof\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", remoteSubject);
+  const badSpoof = cliWithRules({ dir, base, head: git(dir, "rev-parse", "HEAD") }, SYNTHETIC_RULES_PATH);
+  assert.equal(badSpoof.status, 1);
+  assert.match(badSpoof.stdout, /public-fork-guard: 1 violation\(s\)/);
+  assert.match(badSpoof.stdout, /synth-agent-name/);
+
+  // Exemptions: exact path and trailing-slash prefix pass; non-exempt sibling fails.
+  const exemptClean = cliWithRules(
+    repo({
+      "docs/exempt-exact.md": "synth-runner acme-internal\n",
+      "fixtures/exempt-dir/nested.txt": "AlexExample\n",
+    }),
+    SYNTHETIC_RULES_PATH,
+  );
+  assert.equal(exemptClean.status, 0, exemptClean.stdout + exemptClean.stderr);
+
+  const nonExemptSibling = cliWithRules(
+    repo({
+      "docs/exempt-exact.md.bak": "synth-runner\n",
+      "fixtures/exempt-dir-other/a.txt": "acme-internal\n",
+    }),
+    SYNTHETIC_RULES_PATH,
+  );
+  assert.equal(nonExemptSibling.status, 1);
+  assert.match(nonExemptSibling.stdout, /public-fork-guard: 2 violation\(s\)/);
+  assert.match(nonExemptSibling.stdout, /synth-agent-name/);
+  assert.match(nonExemptSibling.stdout, /synth-product-org/);
 });

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@multica/core/api";
+import { useCurrentWorkspace } from "@multica/core/paths";
 import type { SearchIssueResult, SearchProjectResult } from "@multica/core/types";
 import { isLocalSearchReady, searchIssues, searchProjects } from "@multica/core/search-index";
 
@@ -23,6 +24,19 @@ const TITLE_TIER_LIMIT = 8;
 const FULL_SEARCH_DELAY_MS = 300;
 
 /**
+ * Whether a trimmed query is a full identifier in this workspace ("MUL-123").
+ * The server answers those with one indexed read, so they skip the debounce;
+ * a partial one ("MUL-") is among the costliest text searches and keeps it.
+ */
+export function isWorkspaceIdentifier(q: string, prefix: string | undefined): boolean {
+  if (!prefix) return false;
+  const head = `${prefix}-`;
+  if (q.length <= head.length || q.slice(0, head.length).toUpperCase() !== head.toUpperCase()) return false;
+  const digits = q.slice(head.length);
+  return /^\d{1,9}$/.test(digits) && Number(digits) > 0;
+}
+
+/**
  * Issue (and optionally project) search for the palette. An empty query
  * clears the results without a request.
  *
@@ -39,6 +53,7 @@ export function useServerSearch(query: string, options: { projects: boolean }) {
   const abortRef = useRef<AbortController | null>(null);
   const fullSearchRef = useRef<(() => Promise<void>) | null>(null);
   const q = query.trim();
+  const issuePrefix = useCurrentWorkspace()?.issue_prefix;
 
   useEffect(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
@@ -54,10 +69,10 @@ export function useServerSearch(query: string, options: { projects: boolean }) {
     const controller = new AbortController();
     abortRef.current = controller;
     // The debounce spares the server a full ranked search per keystroke; the
-    // local index answers in milliseconds, so it searches on every keystroke.
-    const local = isLocalSearchReady();
+    // local index and a full identifier answer in milliseconds, so they search at once.
+    const immediate = isLocalSearchReady() || isWorkspaceIdentifier(q, issuePrefix);
     let fullDone = false;
-    if (!local) {
+    if (!immediate) {
       api
         .searchIssues({ q, limit: TITLE_TIER_LIMIT, include_closed: true, title_only: true, signal: controller.signal })
         .then((res) => {
@@ -96,8 +111,8 @@ export function useServerSearch(query: string, options: { projects: boolean }) {
       }
     };
     fullSearchRef.current = runFull;
-    debounceRef.current = setTimeout(runFull, local ? 0 : FULL_SEARCH_DELAY_MS);
-  }, [q, withProjects]);
+    debounceRef.current = setTimeout(runFull, immediate ? 0 : FULL_SEARCH_DELAY_MS);
+  }, [q, withProjects, issuePrefix]);
 
   /** Runs the pending full search now instead of after the pause. */
   const searchNow = useCallback(() => void fullSearchRef.current?.(), []);

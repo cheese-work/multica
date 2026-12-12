@@ -40,7 +40,8 @@ func TestIsNotifMutedGroupSplit(t *testing.T) {
 		{"assignments mutes review_requested", map[string]string{"assignments": "muted"}, "review_requested", true},
 		{"agent_activity mutes agent_blocked", map[string]string{"agent_activity": "muted"}, "agent_blocked", true},
 		{"agent_activity mutes task_completed", map[string]string{"agent_activity": "muted"}, "task_completed", true},
-		{"muting comments leaves children_done alone", map[string]string{"comments": "muted"}, "children_done", false},
+		{"muting comments leaves opted-in children_done alone", map[string]string{"comments": "muted", "status_changes": "all"}, "children_done", false},
+		{"children_done defaults to muted", map[string]string{}, "children_done", true},
 		// Always-on types have no group.
 		{"quick_create_done always delivered", map[string]string{"comments": "muted"}, "quick_create_done", false},
 		{"machine_drained always delivered", map[string]string{"agent_activity": "muted", "autopilot": "muted"}, "machine_drained", false},
@@ -81,6 +82,7 @@ func TestEveryInboxTypeIsClassified(t *testing.T) {
 		"quick_create_unconfirmed": true, "machine_drained": true,
 		// Written only by the server, always shown to the person who must act.
 		"project_owner_joined": true, "app_action_requested": true, "app_action_reminder": true, "app_connect_requested": true,
+		"app_tool_calls_quota_exceeded": true, "blockers_done": true,
 	}
 	decisionTypes := map[string]bool{"agent_decision_notice": true, "run_budget": true}
 	// Go-only types: written by the server, absent from the TS union.

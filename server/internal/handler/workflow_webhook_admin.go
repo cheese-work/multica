@@ -97,7 +97,7 @@ func (h *Handler) authorizeWebhookAdmin(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusNotFound, "workflow not found")
 		return db.Member{}, db.IssueWorkflow{}, false
 	}
-	if !canEditIssueWorkflow(member, workflow) {
+	if !h.canEditIssueWorkflow(r, member, workflow) {
 		writeError(w, http.StatusForbidden, "only the workflow owner and workspace admins can manage its webhooks")
 		return db.Member{}, db.IssueWorkflow{}, false
 	}

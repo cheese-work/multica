@@ -305,9 +305,17 @@ const (
 	// service unavailable, bad gateway. Transient — short backoff.
 	ReasonAgentProviderServerError Reason = "agent_error.provider_server_error"
 
+	// ReasonAgentProviderPolicyRefusal identifies a provider safety rejection.
+	ReasonAgentProviderPolicyRefusal Reason = "agent_error.provider_policy_refusal"
+
 	// ReasonAgentProviderNetwork: stream disconnected, dial tcp
 	// failures, DNS failures, i/o timeout. Transient.
 	ReasonAgentProviderNetwork Reason = "agent_error.provider_network"
+
+	// ReasonAgentProviderContentFilter: the provider's content policy blocked
+	// the prompt or response. Not retryable: repeating the same request gets
+	// the same verdict, so it must not ride provider_network's retries.
+	ReasonAgentProviderContentFilter Reason = "agent_error.provider_content_filter"
 
 	// ReasonAgentProcessFailure: agent subprocess exited non-zero,
 	// crashed, or returned an unexpected signal. Runner / backend
@@ -398,6 +406,8 @@ var allReasons = []Reason{
 	ReasonAgentProviderCapacityOrRateLimit,
 	ReasonAgentProviderServerError,
 	ReasonAgentProviderNetwork,
+	ReasonAgentProviderPolicyRefusal,
+	ReasonAgentProviderContentFilter,
 
 	// Agent process side: agent / runner errors.
 	ReasonAgentProcessFailure,

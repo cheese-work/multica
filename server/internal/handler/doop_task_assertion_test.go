@@ -94,7 +94,7 @@ func TestDoopTaskAssertion_ClaimsMatchTaskRow(t *testing.T) {
 			}
 			// Nothing is stored: the assertion is not in the DB.
 			var n int
-			dbfx.QueryRow(t, `SELECT count(*) FROM agent_task_queue WHERE id = $1 AND to_jsonb(agent_task_queue)::text LIKE '%mta1.%'`, taskID).Scan(&n)
+			dbfx.QueryRow(t, `SELECT count(*) FROM agent_task_queue WHERE id = $1 AND to_jsonb(agent_task_queue)::text LIKE '%dta1.%'`, taskID).Scan(&n)
 			if n != 0 {
 				t.Fatal("assertion was stored on the task row")
 			}

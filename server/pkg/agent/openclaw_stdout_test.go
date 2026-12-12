@@ -39,7 +39,8 @@ func writeOpenclawStub(t *testing.T, body string, hangAfter bool) string {
 	bin := filepath.Join(dir, "openclaw")
 	tail := "exit 0"
 	if hangAfter {
-		tail = "sleep 300"
+		stall, _, _ := stalledChild(t)
+		tail = "exec " + stall
 	}
 	script := `#!/bin/sh
 case "$1" in

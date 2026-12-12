@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"slices"
@@ -11,9 +12,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/agentrolescope"
 	"github.com/multica-ai/multica/server/internal/designguard"
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
 	"github.com/multica-ai/multica/server/internal/middleware"
+	"github.com/multica-ai/multica/server/internal/planreview"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/pkg/agent"
 	"github.com/multica-ai/multica/server/pkg/buildinfo"
@@ -256,7 +259,7 @@ func (h *Handler) guardChangesVerdict(ctx context.Context, q *db.Queries, prev d
 	if !validCategories(caller.findings, required) {
 		return errCategoryRequired
 	}
-	prID, _ := runReviewHead(caller.run)
+	prID, head := runReviewHead(caller.run)
 	prior, err := q.ListPriorChangesFindingsForPR(ctx, db.ListPriorChangesFindingsForPRParams{IssueID: prev.ID, PullRequestID: prID})
 	if err != nil {
 		return err
@@ -264,33 +267,124 @@ func (h *Handler) guardChangesVerdict(ctx context.Context, q *db.Queries, prev d
 	if newLateBlocker(caller.findings, prior) {
 		return errNewBlockerLate
 	}
-	earlier, err := q.CountChangesRoundsForPR(ctx, db.CountChangesRoundsForPRParams{IssueID: prev.ID, PullRequestID: prID})
+	earlier, err := q.CountChangesRoundsForReviewContext(ctx, db.CountChangesRoundsForReviewContextParams{IssueID: prev.ID, HasPr: prID != ""})
 	if err != nil {
 		return err
 	}
-	if earlier+1 >= maxChangesRounds && def.Has(statusNeedDecision) {
+	alreadyCounted := false
+	if prID != "" && head != "" {
+		alreadyCounted, err = q.HasChangesRoundForHead(ctx, db.HasChangesRoundForHeadParams{IssueID: prev.ID, HeadSha: head})
+		if err != nil {
+			return err
+		}
+	}
+	limit := h.reviewRoundCap(ctx, q, prev)
+	if alreadyCounted || int(earlier)+1 < limit.rounds {
+		return nil
+	}
+	// A plan at its capped round with no critical finding passes with the
+	// findings as follow-ups; a critical one still stops for a person.
+	if limit.plan && !planreview.Escalates(planFindings(caller.findings)) {
+		if target, ok := passTarget(def, prev.Status); ok {
+			if err := h.guardReviewerIndependence(ctx, q, prev, def, caller); err != nil {
+				return err
+			}
+			params.Status = pgtype.Text{String: target, Valid: true}
+			return nil
+		}
+	}
+	if def.Has(statusNeedDecision) {
 		params.Status = pgtype.Text{String: statusNeedDecision, Valid: true}
 	}
 	return nil
+}
+
+// roundLimit is how many CHANGES rounds an issue gets, and whether it is a plan.
+type roundLimit struct {
+	rounds int
+	plan   bool
+}
+
+// reviewRoundCap is the issue's round cap: the workspace plan_review.max_rounds
+// (default 2) for a plan, design or spec issue (CHE-12321), maxChangesRounds
+// for any other. A read error keeps the general cap.
+func (h *Handler) reviewRoundCap(ctx context.Context, q *db.Queries, issue db.Issue) roundLimit {
+	if (agentrolescope.Config{}).ClassOf(issue.Title, "") != agentrolescope.Plan {
+		return roundLimit{rounds: maxChangesRounds}
+	}
+	ws, err := q.GetWorkspace(ctx, issue.WorkspaceID)
+	if err != nil {
+		return roundLimit{rounds: maxChangesRounds}
+	}
+	return roundLimit{rounds: planreview.FromSettings(ws.Settings).MaxRounds, plan: true}
+}
+
+func planFindings(findings []ReviewFinding) []planreview.Finding {
+	out := make([]planreview.Finding, len(findings))
+	for i, f := range findings {
+		out[i] = planreview.Finding{Severity: f.Severity, Category: f.Category}
+	}
+	return out
+}
+
+// passTarget is the status the step's agent_verdict(PASS) exit leads to.
+func passTarget(def *issueworkflow.Definition, from string) (string, bool) {
+	for _, e := range def.EdgesOf(from) {
+		if g, err := issueworkflow.ParseGuard(e.Guard); err == nil && g.Kind == issueworkflow.GuardAgentVerdict && g.Args[0] == "PASS" {
+			return e.To, true
+		}
+	}
+	return "", false
 }
 
 // guardReviewerIndependence refuses a PASS from a step with a reviewer handler
 // unless the reviewer's run passes designguard A1 to A5 against every author
 // of the issue (CHE-7658 step 14). Authors come from the workflow_role
 // evidence of the issue's tasks, never from the current assignee, so a CHANGES
-// round or a reassignment cannot drop the first author. It runs before the
-// verdict row, so a refusal writes none.
+// round or a reassignment cannot drop the first author. Labs come from the
+// resolver reviewer routing uses (service.ReviewValues: the workspace
+// review_independence setting, else service.LabOf), so a reviewer that routing
+// picked as independent is judged by the same values (CHE-12119). It runs
+// before the verdict row, so a refusal writes none.
 func (h *Handler) guardReviewerIndependence(ctx context.Context, q *db.Queries, prev db.Issue, def *issueworkflow.Definition, caller workflowCaller) error {
 	if step, ok := def.Step(prev.Status); !ok || step.Handler.Type != issueworkflow.HandlerReviewer {
 		return nil
 	}
-	authors, err := service.IssueAuthors(ctx, q, prev.ID, voteLab)
+	ws, err := q.GetWorkspace(ctx, prev.WorkspaceID)
 	if err != nil {
 		return err
 	}
-	tasks := make([]designguard.Task, 0, len(authors)+1)
-	view := designguard.View{ProvenanceComplete: true}
+	values := service.ReviewValuesFromSettings(ws.Settings)
+	authors, err := service.IssueAuthors(ctx, q, prev.ID, values.AgentValue)
+	if err != nil {
+		return err
+	}
+	run := caller.run
+	reviewer := designguard.Reviewer{AgentID: uuidToString(run.AgentID), TaskID: uuidToString(run.ID)}
 	for _, a := range authors {
+		if a.AgentID == reviewer.AgentID {
+			return &reviewIndependenceError{code: designguard.CodeSelfReview}
+		}
+	}
+	prs, err := q.ListIssuePullRequestHeads(ctx, prev.ID)
+	if err != nil {
+		return err
+	}
+	valueAuthors := authors
+	if len(prs) == 0 {
+		active := make([]service.IssueAuthor, 0, len(authors))
+		for _, a := range authors {
+			if a.ActiveRound {
+				active = append(active, a)
+			}
+		}
+		if len(active) > 0 {
+			valueAuthors = active
+		}
+	}
+	tasks := make([]designguard.Task, 0, len(valueAuthors)+1)
+	view := designguard.View{ProvenanceComplete: true}
+	for _, a := range valueAuthors {
 		view.Authors = append(view.Authors, designguard.Author{Kind: "agent", AgentID: a.AgentID, TaskID: a.TaskID})
 		tasks = append(tasks, designguard.Task{ID: a.TaskID, AgentID: a.AgentID, Provider: a.Provider, Model: a.Model})
 	}
@@ -298,8 +392,6 @@ func (h *Handler) guardReviewerIndependence(ctx context.Context, q *db.Queries, 
 		// No agent task authored the issue: a person did.
 		view.Authors = []designguard.Author{{Kind: "user"}}
 	}
-	run := caller.run
-	reviewer := designguard.Reviewer{AgentID: uuidToString(run.AgentID), TaskID: uuidToString(run.ID)}
 	provider := ""
 	if run.RuntimeID.Valid {
 		rt, err := q.GetAgentRuntime(ctx, run.RuntimeID)
@@ -311,7 +403,7 @@ func (h *Handler) guardReviewerIndependence(ctx context.Context, q *db.Queries, 
 	tasks = append(tasks, designguard.Task{ID: reviewer.TaskID, AgentID: reviewer.AgentID, Provider: provider, Model: run.AppliedModel.String})
 	code, err := designguard.CheckIndependence(ctx, view, reviewer, "", designguard.Deps{
 		Tasks: func(context.Context, []string) ([]designguard.Task, error) { return tasks, nil },
-		Lab:   voteLab,
+		Lab:   values.AgentValue,
 	})
 	if err != nil {
 		return err
@@ -322,16 +414,37 @@ func (h *Handler) guardReviewerIndependence(ctx context.Context, q *db.Queries, 
 	return nil
 }
 
+// reviewContextHasPR reports whether the issue's review round count uses its PR
+// context: true when the acting run is pinned to a PR or the issue has a linked
+// PR with a reviewable head, false for issues without a PR.
+func reviewContextHasPR(ctx context.Context, q *db.Queries, issueID pgtype.UUID, run *db.AgentTaskQueue) (bool, error) {
+	if prID, _ := runReviewHead(run); prID != "" {
+		return true, nil
+	}
+	head, err := q.GetIssueReviewHeadSha(ctx, issueID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return head != "", nil
+}
+
 // reviewRoundsCapped sends an agent's entry into agent_review to need_decision
-// once the PR has had maxChangesRounds recorded CHANGES verdicts (CHE-6192).
+// once the issue's review context has had maxChangesRounds recorded CHANGES
+// verdicts (CHE-6192, CHE-11211, CHE-11061).
 func (h *Handler) reviewRoundsCapped(ctx context.Context, q *db.Queries, prev db.Issue, params *db.UpdateIssueParams, def *issueworkflow.Definition, caller workflowCaller) (bool, error) {
 	if !caller.agent || !params.Status.Valid || params.Status.String != statusAgentReview || prev.Status == statusAgentReview ||
 		!def.Has(statusAgentReview) || !def.Has(statusNeedDecision) {
 		return false, nil
 	}
-	prID, _ := runReviewHead(caller.run)
-	rounds, err := q.CountChangesRoundsForPR(ctx, db.CountChangesRoundsForPRParams{IssueID: prev.ID, PullRequestID: prID})
-	if err != nil || rounds < maxChangesRounds {
+	hasPR, err := reviewContextHasPR(ctx, q, prev.ID, caller.run)
+	if err != nil {
+		return false, err
+	}
+	rounds, err := q.CountChangesRoundsForReviewContext(ctx, db.CountChangesRoundsForReviewContextParams{IssueID: prev.ID, HasPr: hasPR})
+	if err != nil || int(rounds) < h.reviewRoundCap(ctx, q, prev).rounds {
 		return false, err
 	}
 	params.Status = pgtype.Text{String: statusNeedDecision, Valid: true}
@@ -342,8 +455,11 @@ func (h *Handler) reviewRoundsCapped(ctx context.Context, q *db.Queries, prev db
 // card opens after the commit (openCappedCard): its locks come before the issue
 // row lock this write already holds.
 func (w *workflowWrite) recordRoundsCapped(ctx context.Context, q *db.Queries, moved db.Issue) error {
-	prID, _ := runReviewHead(w.caller.run)
-	rounds, err := q.CountChangesRoundsForPR(ctx, db.CountChangesRoundsForPRParams{IssueID: moved.ID, PullRequestID: prID})
+	hasPR, err := reviewContextHasPR(ctx, q, moved.ID, w.caller.run)
+	if err != nil {
+		return err
+	}
+	rounds, err := q.CountChangesRoundsForReviewContext(ctx, db.CountChangesRoundsForReviewContextParams{IssueID: moved.ID, HasPr: hasPR})
 	if err != nil {
 		return err
 	}
@@ -372,6 +488,12 @@ func (w *workflowWrite) recordVerdict(ctx context.Context, q *db.Queries, moved 
 		return nil
 	}
 	action := map[string]string{"CHANGES": activityChangesRequested, "PASS": activityPassed}[verdictOf(def, prev.Status, w.pre.Status.String, w.caller.findings)]
+	// A capped plan round that the guard turned into a PASS exit is an effective
+	// PASS: it carries no blocker, and its findings are deferred (CHE-12321).
+	deferred := planFollowUpsConverted(def, prev, w.pre.Status.String, moved.Status, action)
+	if deferred {
+		action = activityPassed
+	}
 	if action == "" || (action == activityPassed && w.handoff != nil && w.handoff.signerMissing != "") {
 		// A PASS the workflow could not route to its signer stands for
 		// nothing: recording it would make this agent the latest signer while
@@ -380,7 +502,11 @@ func (w *workflowWrite) recordVerdict(ctx context.Context, q *db.Queries, moved 
 	}
 	prID, head := runReviewHead(w.caller.run)
 	findings, _ := json.Marshal(w.caller.findings)
-	details, _ := json.Marshal(map[string]string{"findings": string(findings), "pull_request_id": prID, "head_sha": head})
+	record := map[string]string{"findings": string(findings), "pull_request_id": prID, "head_sha": head}
+	if deferred {
+		record["findings"], record["deferred_findings"] = "[]", string(findings)
+	}
+	details, _ := json.Marshal(record)
 	if _, err = q.CreateActivity(ctx, db.CreateActivityParams{
 		ID:          dbid.NewV7(),
 		WorkspaceID: prev.WorkspaceID,
@@ -389,17 +515,51 @@ func (w *workflowWrite) recordVerdict(ctx context.Context, q *db.Queries, moved 
 		ActorID:     w.caller.run.AgentID,
 		Action:      action,
 		Details:     details,
-	}); err != nil || action != activityChangesRequested || moved.Status != statusNeedDecision || w.pre.Status.String == statusNeedDecision {
+	}); err != nil {
 		return err
 	}
+	if deferred {
+		_, err = q.CreateComment(ctx, db.CreateCommentParams{
+			ID: dbid.NewV7(), IssueID: prev.ID, WorkspaceID: prev.WorkspaceID, AuthorType: "system",
+			AuthorID: pgtype.UUID{Valid: true}, Content: planFollowUpChecklist(w.caller.findings), Type: "system",
+		})
+		return err
+	}
+	if action != activityChangesRequested || moved.Status != statusNeedDecision || w.pre.Status.String == statusNeedDecision {
+		return nil
+	}
 	// The guard rewrote this CHANGES verdict to need_decision: it was the
-	// maxChangesRounds-th round of the PR. Record the cap so the count restarts
+	// maxChangesRounds-th distinct reviewed head. Record the cap so the count restarts
 	// and the card opens after the commit.
-	rounds, err := q.CountChangesRoundsForPR(ctx, db.CountChangesRoundsForPRParams{IssueID: prev.ID, PullRequestID: prID})
+	rounds, err := q.CountChangesRoundsForReviewContext(ctx, db.CountChangesRoundsForReviewContextParams{IssueID: prev.ID, HasPr: prID != ""})
 	if err != nil {
 		return err
 	}
 	id, err := recordRoundsCap(ctx, q, moved, w.caller.run.AgentID)
 	w.capped = &roundsCap{rounds: int(rounds), activityID: id}
 	return err
+}
+
+// planFollowUpsConverted reports whether a CHANGES verdict on a plan moved the
+// issue along the step's PASS exit instead of the exit the agent named: the
+// capped round of guardChangesVerdict (CHE-12321).
+func planFollowUpsConverted(def *issueworkflow.Definition, prev db.Issue, requested, moved, action string) bool {
+	return action == activityChangesRequested && moved != requested && moved != statusNeedDecision &&
+		def.VerdictOf(prev.Status, moved) == "PASS" &&
+		(agentrolescope.Config{}).ClassOf(prev.Title, "") == agentrolescope.Plan
+}
+
+// planFollowUpChecklist is the comment that carries a capped plan review's
+// findings to the implementation: one unchecked item per finding.
+func planFollowUpChecklist(findings []ReviewFinding) string {
+	var b strings.Builder
+	b.WriteString("Plan review reached its round cap. These findings are not blockers; check each one during implementation or code review.\n\n")
+	for _, f := range findings {
+		category := ""
+		if f.Category != "" {
+			category = " " + f.Category + ":"
+		}
+		fmt.Fprintf(&b, "- [ ] [%s]%s %s\n", f.Severity, category, strings.Join(strings.Fields(f.Summary), " "))
+	}
+	return b.String()
 }

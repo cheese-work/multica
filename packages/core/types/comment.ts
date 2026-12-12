@@ -43,6 +43,10 @@ export interface Comment extends DecisionCommentFields {
   resolved_at: string | null;
   resolved_by_type: CommentAuthorType | null;
   resolved_by_id: string | null;
+  /** Pinned to the top of the issue (MUL-10636). Older servers omit these. */
+  pinned_at?: string | null;
+  pinned_by_type?: CommentAuthorType | null;
+  pinned_by_id?: string | null;
   source_task_id?: string | null;
   /** Newer comment that superseded this one (CHE-2121); absent on older servers. */
   superseded_by_id?: string | null;

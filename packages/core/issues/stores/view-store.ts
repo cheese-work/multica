@@ -23,6 +23,9 @@ import {
   type IssueRelationFilter,
   type NegatableFilterDimension,
 } from "./filter-tree";
+import { sanitizeIssueDateFilter, type IssueDateFilter } from "./date-filter";
+
+export type { IssueDateField, IssueDateFilter, IssueDatePreset } from "./date-filter";
 
 export {
   DUE_DATE_FILTERS,
@@ -67,7 +70,6 @@ export type SortField =
   | "title"
   | `property:${string}`;
 export type SortDirection = "asc" | "desc";
-export type IssueDateField = "created_at" | "updated_at";
 
 export type TableSystemColumnKey =
   | "title"
@@ -123,12 +125,6 @@ export const DEFAULT_TABLE_COLUMNS: readonly TableColumnConfig[] = [
   { key: "labels", width: 220 },
 ];
 
-export interface IssueDateFilter {
-  field: IssueDateField;
-  from: string;
-  to: string;
-}
-
 export const SWIMLANE_GROUPINGS: SwimlaneGrouping[] = ["parent", "project", "assignee"];
 
 export interface CardProperties {
@@ -172,10 +168,13 @@ export interface FilterSnapshot {
   agentIdleFilter: boolean;
   /** Only issues with an agent result the viewer has not seen yet. */
   unreadFilter: boolean;
+  /** Created/updated date condition, outside advanced mode like the agent
+   *  flags. */
+  dateFilter: IssueDateFilter | null;
 }
 
-/** Filter-bar chip dimensions. Date is excluded: `dateFilter` lives outside
- *  the persisted slice and clears through `setDateFilter(null)`. */
+/** Filter-bar chip dimensions. Date is excluded: its chip clears through
+ *  `setDateFilter`. */
 // `workflow` is a fork dimension: it filters on an issue's own override and
 // is not negatable.
 export type FilterDimension = NegatableFilterDimension | "workflow" | `property:${string}`;
@@ -879,6 +878,7 @@ export const viewStorePersistOptions = (name: string) => ({
     advancedFilter: state.advancedFilter,
     agentIdleFilter: state.agentIdleFilter,
     unreadFilter: state.unreadFilter,
+    dateFilter: state.dateFilter,
     sortBy: state.sortBy,
     sortDirection: state.sortDirection,
     sortDirections: state.sortDirections,
@@ -1042,6 +1042,9 @@ export function mergeViewStatePersisted<T extends IssueViewState>(
     unreadFilter: p.unreadFilter === undefined
       ? current.unreadFilter
       : p.unreadFilter === true,
+    dateFilter: p.dateFilter === undefined
+      ? current.dateFilter
+      : sanitizeIssueDateFilter(p.dateFilter),
     negatedFilters: Array.isArray(p.negatedFilters)
       ? [...new Set(p.negatedFilters.filter((dimension): dimension is NegatableFilterDimension =>
           (NEGATABLE_FILTER_DIMENSIONS as readonly unknown[]).includes(dimension),

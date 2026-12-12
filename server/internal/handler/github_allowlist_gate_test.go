@@ -84,21 +84,21 @@ func TestGitHubGateIntakeWorkerRoutesNoAgentForDisallowedInstallation(t *testing
 func TestGitHubGateReviewProjection(t *testing.T) {
 	for _, tc := range gateCases {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture := newGitHubReviewFixture(t)
+			fixture, _ := newGitHubProjectionFixture(t)
 			bindAccount(t, 2019001, tc.account)
-			body, err := json.Marshal(fixture.payload)
-			if err != nil {
+			delivery := postIntakeForWorker(t, fixture, "-gate-proj-"+strings.ReplaceAll(tc.name, " ", "-"))
+			worker := projectionWorker(fixture)
+			worker.handler = gatePolicy(t, fixture.handler, tc.list)
+			if _, err := worker.runOnce(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			if err := gatePolicy(t, fixture.handler, tc.list).handlePullRequestReviewEvent(context.Background(), body); err != nil {
-				t.Fatal(err)
-			}
-			want := 0
+			wantState, wantComments := "denied", 0
 			if tc.allowed {
-				want = 1
+				wantState, wantComments = "projected", 1
 			}
-			if got := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id=$1 AND agent_id=$2`, fixture.issueID, fixture.author); got != want {
-				t.Fatalf("author runs = %d, want %d", got, want)
+			assertIntakeWorkerState(t, delivery, wantState)
+			if got := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id=$1`, fixture.issueID); got != wantComments {
+				t.Fatalf("projection comments = %d, want %d", got, wantComments)
 			}
 		})
 	}

@@ -174,10 +174,18 @@ func lockRun(ctx context.Context, queries *db.Queries, workspaceID pgtype.UUID, 
 }
 
 // advancesStatus reports whether a same-attempt run event moves the status
-// fields: a higher rank always does, an equal rank only when not older. A
-// stored NULL gh_updated_at counts as the oldest. Completed never regresses.
+// fields: status must not be older, and its rank normally only rises. A
+// stored NULL gh_updated_at counts as the oldest. A newer queued event can
+// start a rerun before GitHub increments the attempt number.
 func advancesStatus(stored db.GithubWorkflowRun, event RunEvent) bool {
+	if stored.GhUpdatedAt.Valid && event.GhUpdatedAt.Before(stored.GhUpdatedAt.Time) {
+		return false
+	}
 	switch {
+	case stored.StatusRank == RankCompleted && event.StatusRank == RankRequested &&
+		(event.Status == "queued" || event.Status == "requested") && event.Conclusion == "" &&
+		stored.GhUpdatedAt.Valid && event.GhUpdatedAt.After(stored.GhUpdatedAt.Time):
+		return true
 	case event.StatusRank > stored.StatusRank:
 		return true
 	case event.StatusRank < stored.StatusRank:

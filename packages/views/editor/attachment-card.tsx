@@ -12,6 +12,7 @@
  */
 
 import type { ReactNode } from "react";
+import { Button } from "@multica/ui/components/ui/button";
 import { cn } from "@multica/ui/lib/utils";
 import { Download, Eye, FileText, Loader2, Trash2 } from "@multica/ui/icons";
 import { useT } from "../i18n";
@@ -50,7 +51,7 @@ function AttachmentCardChrome({
       onMouseDown={(e) => e.stopPropagation()}
     >
       {uploading ? (
-        <Loader2 className="size-4 shrink-0 animate-spin text-muted-foreground" />
+        <Loader2 className="size-4 shrink-0 animate-spin motion-reduce:animate-none text-muted-foreground" />
       ) : (
         <FileText className="size-4 shrink-0 text-muted-foreground" />
       )}
@@ -97,7 +98,7 @@ function AttachmentCardChrome({
               }}
             >
               {downloading ? (
-                <Loader2 className="size-3.5 animate-spin" />
+                <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />
               ) : (
                 <Download className="size-3.5" />
               )}
@@ -248,7 +249,7 @@ export function AttachmentFileCard({
       )}
       <span className="pointer-events-none flex size-10 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
         {uploading ? (
-          <Loader2 className="size-5 animate-spin" />
+          <Loader2 className="size-5 animate-spin motion-reduce:animate-none" />
         ) : (
           <Icon className="size-5" />
         )}
@@ -267,11 +268,28 @@ export function AttachmentFileCard({
         )}
       </span>
       {!uploading && actions && <span className="relative shrink-0">{actions}</span>}
-      {!uploading && (canDownload || onDelete) && (
+      {!uploading && (canPreview || canDownload || onDelete) && (
         <span className={cn(
           "relative flex shrink-0 items-center gap-0.5 transition-opacity group-hover/file-card:opacity-100 group-focus-within/file-card:opacity-100 [@media(hover:none)]:opacity-100",
           downloading ? "opacity-100" : "opacity-0",
         )}>
+          {canPreview && (
+            <DeferredTooltip
+              content={t(($) => $.attachment.preview)}
+              trigger={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="text-muted-foreground"
+                  aria-label={t(($) => $.attachment.preview)}
+                  onClick={onPreview}
+                >
+                  <Eye className="size-4" />
+                </Button>
+              }
+            />
+          )}
           {canDownload && (
             <DeferredTooltip
               content={t(($) => $.image.download)}
@@ -285,7 +303,7 @@ export function AttachmentFileCard({
                   onClick={handleDownload}
                 >
                   {downloading ? (
-                    <Loader2 className="size-4 animate-spin" />
+                    <Loader2 className="size-4 animate-spin motion-reduce:animate-none" />
                   ) : (
                     <Download className="size-4" />
                   )}

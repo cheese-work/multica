@@ -470,3 +470,53 @@ func TestCLIConfig_OpenClawCLITimeout_RoundTrip(t *testing.T) {
 		t.Errorf("BinaryPath should stay empty, got %q", got)
 	}
 }
+
+func TestCLIConfig_RuntimeProfileSandboxModes_RoundTrip(t *testing.T) {
+	tmp := t.TempDir()
+	redirectTestHome(t, tmp)
+
+	original := CLIConfig{
+		ServerURL:   "https://api.multica.ai",
+		WorkspaceID: "ws-123",
+		Token:       "mul_xyz",
+		RuntimeProfileSandboxModes: map[string]string{
+			"prof-claude": "on",
+			"prof-codex":  "audit",
+		},
+	}
+	if err := SaveCLIConfig(original); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadCLIConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.RuntimeProfileSandboxModes) != 2 ||
+		loaded.RuntimeProfileSandboxModes["prof-claude"] != "on" ||
+		loaded.RuntimeProfileSandboxModes["prof-codex"] != "audit" {
+		t.Fatalf("RuntimeProfileSandboxModes = %+v", loaded.RuntimeProfileSandboxModes)
+	}
+	if loaded.WorkspaceID != original.WorkspaceID || loaded.Token != original.Token {
+		t.Fatalf("unrelated fields clobbered: %+v", loaded)
+	}
+}
+
+func TestCLIConfig_RuntimeProfileSandboxModes_OmittedWhenEmpty(t *testing.T) {
+	tmp := t.TempDir()
+	redirectTestHome(t, tmp)
+
+	if err := SaveCLIConfig(CLIConfig{ServerURL: "https://api.multica.ai", Token: "mul_xyz"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(tmp, ".multica", "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := raw["runtime_profile_sandbox_modes"]; ok {
+		t.Fatalf("runtime_profile_sandbox_modes should be omitted when empty: %s", string(data))
+	}
+}

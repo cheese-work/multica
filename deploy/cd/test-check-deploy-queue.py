@@ -78,11 +78,31 @@ class QueueAlarmTest(unittest.TestCase):
                 queue.main()
 
     def test_alarm_independent_of_deploy_capacity(self):
-        workflow = (Path(__file__).parents[2] / ".github/workflows/queue-watch.yml").read_text()
-        self.assertIn("runs-on: ubuntu-24.04", workflow)
-        self.assertNotIn("concurrency:", workflow)
-        self.assertNotIn("actions: write", workflow)
-        self.assertIn("github.event_name != 'pull_request'", workflow)
+        import yaml
+
+        wf_path = Path(__file__).parents[2] / ".github/workflows/cd-freshness-watch.yml"
+        workflow = wf_path.read_text()
+        doc = yaml.safe_load(workflow)
+        on = doc.get("on", doc.get(True))
+        self.assertNotIn("concurrency", doc)
+        self.assertNotIn("workflow_dispatch", on)
+        self.assertEqual(doc.get("permissions"), {})
+        job = doc["jobs"]["cd-queue-alarm"]
+        self.assertEqual(job["runs-on"], "ubuntu-24.04")
+        self.assertEqual(job["timeout-minutes"], 5)
+        self.assertNotIn("needs", job)
+        self.assertEqual(job["permissions"], {"contents": "read", "actions": "read"})
+        self.assertIn("github.event_name != 'pull_request'", str(job["steps"][-1].get("if")))
+
+    def test_late_created_deploy_job_after_long_prep_only_alarms_at_30m(self):
+        now = dt.datetime(2026, 9, 27, 12, tzinfo=dt.timezone.utc)
+        run = {"id": 9, "run_attempt": 1, "created_at": "2026-09-27T10:00:00Z"}
+        young_deploy = {"name": "deploy", "run_attempt": 1, "status": "queued",
+                        "created_at": "2026-09-27T11:31:00Z", "html_url": "https://example.test/job/9"}
+        stalled_deploy = {"name": "deploy", "run_attempt": 1, "status": "queued",
+                          "created_at": "2026-09-27T11:30:00Z", "html_url": "https://example.test/job/9"}
+        self.assertEqual(queue.stalled_runs([young_deploy], now), [])
+        self.assertEqual(queue.stalled_runs([stalled_deploy], now), [stalled_deploy])
 
 
 if __name__ == "__main__":
