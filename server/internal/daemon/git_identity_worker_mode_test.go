@@ -33,7 +33,8 @@ func newModeDaemon(t *testing.T, serverURL string, broker bool, m daemonMode) (*
 	t.Helper()
 	d := newBrokerRefusalTestDaemon(t, serverURL, broker)
 	if !m.worker {
-		return d, d.healthMux(time.Now()), d.cfg.HealthPort
+		h := d.healthMux(time.Now())
+		return d, h, d.cfg.HealthPort
 	}
 	d.cfg.WorkerMode = true
 	d.cfg.TaskListenAddr = "127.0.0.1:0"
@@ -47,7 +48,8 @@ func newModeDaemon(t *testing.T, serverURL string, broker bool, m daemonMode) (*
 	if _, err := fmt.Sscanf(portStr, "%d", &port); err != nil || port == d.cfg.HealthPort {
 		t.Fatalf("task listener port %q must be set and differ from HealthPort %d", portStr, d.cfg.HealthPort)
 	}
-	return d, d.taskMux(time.Now()), port
+	h := d.taskMux(time.Now())
+	return d, h, port
 }
 
 func checkoutVia(t *testing.T, h http.Handler, workDir string) *httptest.ResponseRecorder {
