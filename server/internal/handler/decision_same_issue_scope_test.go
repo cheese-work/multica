@@ -57,3 +57,34 @@ func TestDecisionRequestSameIssueScopeKeyDedup(t *testing.T) {
 		})
 	}
 }
+
+// CHE-12570: a later run of the SAME agent asking the same (human, class,
+// scope_key) replays the open card: no second card and no second "Decision
+// needed" banner, however the prose (and so the ask identity) changed.
+func TestDecisionRequestSameAgentScopeKeyReplays(t *testing.T) {
+	f := newSingleCallFixture(t)
+	dbfx.Exec(t, `UPDATE member SET role = 'owner' WHERE workspace_id = $1 AND user_id = $2`, testWorkspaceID, f.humanID)
+	first := f.body()
+	first["escalation_class"] = "product_direction"
+	first["scope_key"] = "resume-project-artemis"
+	var created map[string]any
+	testutil.Call(t, testHandler.RequestDecision, f.call(first)).Want(http.StatusCreated).JSON(&created)
+	comments, messages, pings := f.counts(t)
+
+	second := f.body()
+	second["escalation_class"] = "product_direction"
+	second["scope_key"] = "resume-project-artemis"
+	second["ask"] = structuredDecisionAsk(f.issueID, f.sourceID, "Resume artemis? (reworded by a later run)")
+	var replay map[string]any
+	testutil.Call(t, testHandler.RequestDecision, f.call(second)).Want(http.StatusOK).JSON(&replay)
+
+	if replay["id"] != created["id"] {
+		t.Fatalf("replay id = %v, want the open card %v", replay["id"], created["id"])
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM decision_request WHERE issue_id = $1`, f.issueID); n != 1 {
+		t.Fatalf("cards = %d, want 1", n)
+	}
+	if c, m, p := f.counts(t); c != comments || m != messages || p != pings {
+		t.Fatalf("counts after replay = (%d, %d, %d), want unchanged (%d, %d, %d): a replay posts no second card or banner", c, m, p, comments, messages, pings)
+	}
+}

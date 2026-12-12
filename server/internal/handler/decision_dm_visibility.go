@@ -64,10 +64,12 @@ func storedDecisionScopeKey(row db.DecisionRequest) string {
 }
 
 // findOpenSameIssueScopeCard returns the open card on this very issue that
-// already asks (from another agent) the same person the same (escalation_class, scope_key), so a
-// different agent's ask replays it instead of opening a duplicate card. Root and
-// child issues alike. The caller holds LockDecisionIssue.
-func findOpenSameIssueScopeCard(ctx context.Context, queries *db.Queries, issue db.Issue, agentID, humanID pgtype.UUID, escalationClass, scopeKey string) (db.DecisionRequest, bool, error) {
+// already asks the same person the same (escalation_class, scope_key), so a
+// later ask replays it instead of opening a duplicate card and a second
+// "Decision needed" banner. The asker does not matter: another agent's ask and
+// a later run of the same agent both replay it, whatever the prose (CHE-12570).
+// Root and child issues alike. The caller holds LockDecisionIssue.
+func findOpenSameIssueScopeCard(ctx context.Context, queries *db.Queries, issue db.Issue, humanID pgtype.UUID, escalationClass, scopeKey string) (db.DecisionRequest, bool, error) {
 	if scopeKey == "" {
 		return db.DecisionRequest{}, false, nil
 	}
@@ -78,7 +80,7 @@ func findOpenSameIssueScopeCard(ctx context.Context, queries *db.Queries, issue 
 		return db.DecisionRequest{}, false, err
 	}
 	for _, open := range openCards {
-		if open.HumanUserID == humanID && open.AskingAgentID != agentID && !open.ProposalFingerprint.Valid && !open.BatchID.Valid && storedDecisionScopeKey(open) == scopeKey {
+		if open.HumanUserID == humanID && !open.ProposalFingerprint.Valid && !open.BatchID.Valid && storedDecisionScopeKey(open) == scopeKey {
 			return open, true, nil
 		}
 	}
