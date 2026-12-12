@@ -602,9 +602,9 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 	}
 	// A kept checkout with local work may sit on a branch the agent picked, not
 	// this task's own (or the server-pinned) branch. Keep the work, grant nothing.
-	// The exception is an earlier run's task branch for the same agent and
-	// issue: a follow-up run continues that work, so it pins that branch.
-	if res.Kept == repocache.KeptLocalWork && !repocache.IsSameIssueTaskBranch(res.BranchName, req.AgentName, t.IssueIdentifier) {
+	// The exception is an earlier run's task branch for the same issue, by any
+	// agent: a follow-up run continues that work, so it pins that branch.
+	if res.Kept == repocache.KeptLocalWork && !repocache.IsSameIssueTaskBranch(res.BranchName, t.IssueIdentifier) {
 		d.logger.Warn("run broker not pinned", "task_id", t.TaskID, "reason", "checkout kept on a branch not owned by this task")
 		return nil
 	}
