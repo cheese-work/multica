@@ -408,7 +408,7 @@ export function BatchActionToolbar({
           .mutateAsync({
             id: i.id,
             ...pending.updates,
-            ...(choice.stopPreviousRuns ? { stop_previous_assignee_runs: true } : {}),
+            stop_previous_assignee_runs: choice.stopPreviousRuns,
             handoff_preview: choice.preview,
           })
           .then(() => [i.id]);

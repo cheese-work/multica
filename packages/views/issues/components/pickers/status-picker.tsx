@@ -223,7 +223,7 @@ export function StatusPicker({
           if (next) {
             onUpdate({
               status: next,
-              ...(stopPreviousRuns ? { stop_previous_assignee_runs: true } : {}),
+              stop_previous_assignee_runs: stopPreviousRuns,
               ...(preview ? { handoff_preview: preview } : {}),
             });
           }

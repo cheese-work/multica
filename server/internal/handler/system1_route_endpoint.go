@@ -42,11 +42,17 @@ type routeIssueRequest struct {
 	// KeepForStep keeps HandoffAssignee for the target step on this issue.
 	// Needs HandoffAssignee. (CHE-5490)
 	KeepForStep bool `json:"keep_for_step,omitempty"`
+	// StopPreviousAssigneeRuns cancels the previous assignee's unfinished runs
+	// when this move changes the assignee. Omitted means true; an explicit
+	// false keeps them. (CHE-12534)
+	StopPreviousAssigneeRuns *bool `json:"stop_previous_assignee_runs,omitempty"`
 }
 
 type routeRunOutcome struct {
 	Started bool   `json:"started"`
 	Refused string `json:"refused,omitempty"`
+	// StoppedRunIDs lists the previous assignee's runs this move cancelled.
+	StoppedRunIDs []string `json:"stopped_run_ids,omitempty"`
 }
 
 // routeRefusal names the enqueue errors that leave the move and its label
@@ -176,6 +182,7 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	if workflowWrite != nil {
 		workflowWrite.entry = entryWrite{actorType: actorType, actorID: actorID, human: actorType == "member" && !isMachineCredentialActor(r)}
+		workflowWrite.stopPrevious = stopPreviousRequested(req.StopPreviousAssigneeRuns)
 	}
 	if ownerGiven || handoff != nil {
 		if status, msg := h.validateAssigneePair(r.Context(), r, workspaceID, params.AssigneeType, params.AssigneeID); status != 0 {
@@ -340,6 +347,18 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	h.advanceSourceTaskWakeupStep(r.Context(), callerRun, prev, updated)
 	h.broadcastCancelledWakeups(r.Context(), prev.WorkspaceID, cancelledWakeups)
+	// The new handler's run is already enqueued. A queued run of the previous
+	// assignee's that is also the new handler's keeps standing for it.
+	if updated.AssigneeType.String == "agent" && workflowWrite != nil {
+		kept := workflowWrite.stopRuns[:0:0]
+		for _, task := range workflowWrite.stopRuns {
+			if task.AgentID != updated.AssigneeID {
+				kept = append(kept, task)
+			}
+		}
+		workflowWrite.stopRuns = kept
+	}
+	outcome.StoppedRunIDs = h.stopPreviousAssigneeRuns(r.Context(), workflowWrite, updated, actorType, actorID)
 	var handoffDetails map[string]string
 	if handoff != nil {
 		reason := noStartReason

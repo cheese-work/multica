@@ -839,6 +839,7 @@ func init() {
 	issueUpdateCmd.Flags().Int("stage", 0, "Stage ordinal (>=1) for this sub-issue; see `issue create --stage`")
 	issueUpdateCmd.Flags().Float64("position", 0, "Ordering position within the board column (lower sorts first); prefer `issue reorder` for relative moves")
 	issueUpdateCmd.Flags().Bool("no-start", false, "Apply the update without starting an agent run, including a workflow step handler's run. A run working this issue that hands it to another agent's workflow step still starts that agent's run.")
+	issueUpdateCmd.Flags().Bool("keep-previous-runs", false, keepPreviousRunsUsage)
 	issueUpdateCmd.Flags().String("duplicate-of", "", "Mark the issue as a duplicate of this original issue (key like MUL-123, or full UUID) and cancel it; --status, if given, must be cancelled, and description/attachment changes must go in a separate update")
 	issueUpdateCmd.Flags().String("output", "json", "Output format: table or json")
 	issueUpdateCmd.Flags().Int64("expected-revision", 0, "Reject the update with a conflict error if the issue's revision on the server no longer matches this value (optimistic concurrency; re-read the issue and retry on conflict)")
@@ -853,6 +854,7 @@ func init() {
 
 	// issue status
 	issueStatusCmd.Flags().Bool("no-start", false, "Change status without starting an agent run, including a workflow step handler's run. A run working this issue that hands it to another agent's workflow step still starts that agent's run.")
+	issueStatusCmd.Flags().Bool("keep-previous-runs", false, keepPreviousRunsUsage)
 	issueStatusCmd.Flags().String("duplicate-of", "", "Mark the issue as a duplicate of this original issue (key like MUL-123, or full UUID); the status must be cancelled")
 	issueStatusCmd.Flags().StringArray("finding", nil, "Review finding as <P0-P3>@<category>[@revision]:<summary>; repeatable. A changes-requested verdict needs at least one P0 or P1; from round 2 a new P0/P1 needs @revision (the revision introduced it)")
 	issueStatusCmd.Flags().String("blocked-on", "", "With status blocked: what the issue waits for (see the forms in --help)")
@@ -875,12 +877,14 @@ func init() {
 	issueRouteCmd.Flags().String("reason", "", "Why this route (1-500 characters, required)")
 	issueRouteCmd.Flags().Float64("confidence", 0, "Confidence in the route, 0 to 1 (required)")
 	issueRouteCmd.Flags().Bool("no-start", false, "Route without starting an agent run, including a workflow step handler's run. A run working this issue that hands it to another agent's workflow step still starts that agent's run.")
+	issueRouteCmd.Flags().Bool("keep-previous-runs", false, keepPreviousRunsUsage)
 	issueRouteCmd.Flags().Int64("expected-revision", 0, "Refuse the route if the issue's revision differs")
 	issueRouteCmd.Flags().String("output", "json", "Output format: table or json")
 	issueAssignCmd.Flags().String("to", "", "Assignee name (member, agent, or squad; fuzzy match)")
 	issueAssignCmd.Flags().String("to-id", "", "Assignee UUID — member, agent, or squad (mutually exclusive with --to)")
 	issueAssignCmd.Flags().Bool("unassign", false, "Remove current assignee")
 	issueAssignCmd.Flags().Bool("no-start", false, "Assign ownership without starting an agent run")
+	issueAssignCmd.Flags().Bool("keep-previous-runs", false, keepPreviousRunsUsage)
 	issueAssignCmd.Flags().String("output", "json", "Output format: table or json")
 
 	// issue comment list
@@ -2677,6 +2681,7 @@ func runIssueUpdate(cmd *cobra.Command, args []string) error {
 	if noStart && len(body) > 0 {
 		body["suppress_run"] = true
 	}
+	applyKeepPreviousRuns(cmd, body)
 
 	if len(body) > 0 {
 		err := client.PutJSON(ctx, "/api/issues/"+issueRef.ID, body, &result)
@@ -2899,6 +2904,8 @@ func runIssueAssign(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	applyKeepPreviousRuns(cmd, body)
+
 	var result map[string]any
 	if err := client.PutJSON(ctx, "/api/issues/"+issueRef.ID, body, &result); err != nil {
 		return fmt.Errorf("assign issue: %w", err)
@@ -3005,6 +3012,7 @@ func runIssueStatus(cmd *cobra.Command, args []string) error {
 	if noStart {
 		body["suppress_run"] = true
 	}
+	applyKeepPreviousRuns(cmd, body)
 	if reason, _ := cmd.Flags().GetString("override-reason"); strings.TrimSpace(reason) != "" {
 		body["entry_gate_override_reason"] = strings.TrimSpace(reason)
 	}
@@ -5368,6 +5376,7 @@ func runIssueRoute(cmd *cobra.Command, args []string) error {
 	if noStart, _ := cmd.Flags().GetBool("no-start"); noStart {
 		body["suppress_run"] = true
 	}
+	applyKeepPreviousRuns(cmd, body)
 	if cmd.Flags().Changed("expected-revision") {
 		rev, _ := cmd.Flags().GetInt64("expected-revision")
 		body["expected_revision"] = rev
@@ -5426,4 +5435,17 @@ func applyIssueBlockerFlags(ctx context.Context, client *cli.APIClient, cmd *cob
 		body[strings.ReplaceAll(flag, "-", "_")] = ids
 	}
 	return nil
+}
+
+// keepPreviousRunsUsage documents --keep-previous-runs on every command that
+// can change an issue's assignee (CHE-12534).
+const keepPreviousRunsUsage = "Keep the previous assignee's active runs when this change takes the issue from them. By default they are stopped; use this only for an intentional parallel handoff."
+
+// applyKeepPreviousRuns sends stop_previous_assignee_runs=false when the caller
+// set --keep-previous-runs. The server stops the previous assignee's runs when
+// the field is omitted.
+func applyKeepPreviousRuns(cmd *cobra.Command, body map[string]any) {
+	if keep, _ := cmd.Flags().GetBool("keep-previous-runs"); keep {
+		body["stop_previous_assignee_runs"] = false
+	}
 }

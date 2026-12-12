@@ -85,9 +85,10 @@ export interface UpdateIssueRequest {
    *  MUL-3375). The assignee/status change still applies. Control field —
    *  strip from optimistic cache patches; never written onto the Issue. */
   suppress_run?: boolean;
-  /** When a status change hands the issue off to a workflow step's handler,
-   *  also stop the active runs of the agent it was taken from (MUL-7420).
-   *  Control field — strip from optimistic cache patches. */
+  /** Whether a write that takes the issue from an agent or squad (a
+   *  reassignment, an unassign, or a workflow handoff) stops that assignee's
+   *  active runs. The server stops them when this is omitted (CHE-12534); send
+   *  `false` to keep them. Control field — strip from optimistic cache patches. */
   stop_previous_assignee_runs?: boolean;
   /** What the handoff confirmation showed: the issue's assignee and the handler
    *  the workflow resolved. The server answers 409 `stale_preview` when

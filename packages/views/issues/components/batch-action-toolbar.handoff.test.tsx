@@ -222,7 +222,8 @@ describe("BatchActionToolbar status change that hands issues off", () => {
     fireEvent.click(screen.getByRole("button", { name: "Move 2 issues" }));
 
     await waitFor(() => expect(updateIssue).toHaveBeenCalledTimes(1));
-    expect(updateIssue.mock.calls[0]![0]).not.toHaveProperty("stop_previous_assignee_runs");
+    // The server stops them when the field is omitted, so the opt-out is explicit.
+    expect(updateIssue.mock.calls[0]![0]).toHaveProperty("stop_previous_assignee_runs", false);
   });
 
   it("writes nothing when the confirmation is cancelled", async () => {
@@ -264,6 +265,7 @@ describe("BatchActionToolbar status change that hands issues off", () => {
     expect(updateIssue).toHaveBeenCalledWith({
       id: "a",
       status: "code_review",
+      stop_previous_assignee_runs: false,
       handoff_preview: {
         previous_assignee_type: "agent",
         previous_assignee_id: "forge",

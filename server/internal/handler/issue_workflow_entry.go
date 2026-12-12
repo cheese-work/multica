@@ -1290,21 +1290,29 @@ func (h *Handler) actorDisplayName(ctx context.Context, wsUUID pgtype.UUID, acto
 	return actorType
 }
 
-// stopPreviousAssigneeRuns cancels the active runs of whoever a handoff took
-// the issue from — an agent's runs, or every run made on a squad's behalf —
-// when the caller asked for it. A handoff back to the same handler keeps its
-// run, and the agent making the handoff keeps its own: that run is the one
-// making this write.
+// stopPreviousRequested reports whether a write stops the previous assignee's
+// runs. Omitted means yes (CHE-12534); only an explicit false keeps them.
+func stopPreviousRequested(requested *bool) bool {
+	return requested == nil || *requested
+}
+
+// stopPreviousAssigneeRuns cancels the active runs of whoever a write took the
+// issue from — an agent's runs, or every run made on a squad's behalf — unless
+// the caller opted out (see stopPreviousRequested). A write that keeps the
+// assignee keeps its run, and the agent making the write keeps its own: that
+// run is the one making this write. It returns the ids of the runs it
+// cancelled.
 //
 // It cancels the runs the write found under the issue lock, not the ones it
 // finds now: a run the previous assignee got after the commit is work the
 // person never saw. Each cancellation is also conditional on the issue not
 // belonging to the previous assignee again, so a request that handed the issue
 // back in between keeps its run.
-func (h *Handler) stopPreviousAssigneeRuns(ctx context.Context, w *workflowWrite, issue db.Issue, actorType, actorID string) {
+func (h *Handler) stopPreviousAssigneeRuns(ctx context.Context, w *workflowWrite, issue db.Issue, actorType, actorID string) []string {
 	if w == nil || len(w.stopRuns) == 0 {
-		return
+		return nil
 	}
+	var cancelled []string
 	actor := service.TaskCancellationActor{Type: actorType}
 	if id, err := parseUUIDString(actorID); err == nil {
 		actor.ID = id
@@ -1314,16 +1322,20 @@ func (h *Handler) stopPreviousAssigneeRuns(ctx context.Context, w *workflowWrite
 		if actorType == "agent" && uuidToString(task.AgentID) == actorID {
 			continue
 		}
-		if _, err := h.TaskService.CancelTaskWithResult(ctx, task.ID, service.CancelTaskOptions{
+		_, err := h.TaskService.CancelTaskWithResult(ctx, task.ID, service.CancelTaskOptions{
 			ClientSupportsDraftRestore: true,
 			CancelledBy:                actor,
 			UserInitiated:              true,
 			UnlessAssignee:             w.stopFrom,
-		}); err != nil {
+		})
+		if err != nil {
 			slog.Warn("workflow: cancel previous run failed",
 				"issue_id", uuidToString(issue.ID), "task_id", uuidToString(task.ID), "error", err)
+			continue
 		}
+		cancelled = append(cancelled, uuidToString(task.ID))
 	}
+	return cancelled
 }
 
 // assigneeActiveRuns lists the unfinished runs of an issue's assignee on it,
