@@ -8663,7 +8663,7 @@ FROM agent_task_queue atq
 JOIN agent a ON a.id = atq.agent_id
 WHERE a.workspace_id = $1
   AND atq.session_resume_reason IS NOT NULL
-  AND atq.created_at > now() - make_interval(hours => $2::int)
+  AND atq.dispatched_at > now() - make_interval(hours => $2::int)
   AND ($3::uuid IS NULL OR atq.agent_id = $3::uuid)
 GROUP BY atq.agent_id, atq.session_resume_reason, COALESCE(atq.session_resume_step_changed, false)
 `

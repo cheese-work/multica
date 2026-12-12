@@ -63,8 +63,10 @@ func TestParseSessionReuseHours(t *testing.T) {
 }
 
 // TestGetSessionReuseStats_DB: several runs with recorded decisions aggregate
-// into hit/miss counts, the step-change split and per-reason counts; runs older
-// than the window, unrecorded runs and other agents stay out.
+// into hit/miss counts, the step-change split and per-reason counts. The 48h
+// window follows the claim (dispatch) time: a run queued earlier but claimed
+// inside the window counts; runs dispatched before it, never-dispatched runs,
+// unrecorded runs and other agents stay out.
 func TestGetSessionReuseStats_DB(t *testing.T) {
 	if testHandler == nil || testPool == nil {
 		t.Skip("database not available")
@@ -86,7 +88,8 @@ func TestGetSessionReuseStats_DB(t *testing.T) {
 	add := func(agent, reason string, stepChanged bool, age string) {
 		cols := testutil.Cols{
 			"runtime_id": runtimeID, "issue_id": issueID, "status": "completed",
-			"created_at": testutil.Raw("now() - interval '" + age + "'"),
+			"created_at":    testutil.Raw("now() - interval '" + age + "'"),
+			"dispatched_at": testutil.Raw("now() - interval '" + age + "'"),
 		}
 		if reason != "" {
 			cols["session_resume_reason"] = reason
@@ -101,18 +104,32 @@ func TestGetSessionReuseStats_DB(t *testing.T) {
 	add(agentID, "no_prior_session", false, "5 hours")
 	add(agentID, "resumed", true, "60 hours") // outside the 48h window
 	add(agentID, "", false, "1 hour")         // decision not recorded
+	// Queued 60 hours ago but claimed 1 hour ago: counts in the 48h window,
+	// because the window follows the claim (dispatch) time, not creation.
+	dbfx.Task(t, agentID, testutil.Cols{
+		"runtime_id": runtimeID, "issue_id": issueID, "status": "completed",
+		"created_at":                  testutil.Raw("now() - interval '60 hours'"),
+		"dispatched_at":               testutil.Raw("now() - interval '1 hour'"),
+		"session_resume_reason":       "resumed",
+		"session_resume_step_changed": true,
+	})
+	// Never dispatched (no claim yet): stays out.
+	dbfx.Task(t, agentID, testutil.Cols{
+		"runtime_id": runtimeID, "issue_id": issueID, "status": "queued",
+		"session_resume_reason": "resumed", "session_resume_step_changed": true,
+	})
 	add(otherAgentID, "resumed", true, "1 hour")
 
 	req := newRequest(http.MethodGet, "/api/session-reuse-stats?agent_id="+agentID, nil)
 	var got SessionReuseStats
 	testutil.Call(t, testHandler.GetSessionReuseStats, req).Want(http.StatusOK).JSON(&got)
-	if got.WindowHours != 48 || got.Total != 5 || got.Reused != 3 || got.Fresh != 2 {
-		t.Fatalf("totals = %+v, want 48h total 5 reused 3 fresh 2", got)
+	if got.WindowHours != 48 || got.Total != 6 || got.Reused != 4 || got.Fresh != 2 {
+		t.Fatalf("totals = %+v, want 48h total 6 reused 4 fresh 2", got)
 	}
-	if got.StepChanged != (SessionReuseSplit{Total: 3, Reused: 2, Fresh: 1}) {
-		t.Fatalf("step_changed = %+v, want total 3 reused 2 fresh 1", got.StepChanged)
+	if got.StepChanged != (SessionReuseSplit{Total: 4, Reused: 3, Fresh: 1}) {
+		t.Fatalf("step_changed = %+v, want total 4 reused 3 fresh 1", got.StepChanged)
 	}
-	if got.Reasons["resumed"] != 3 || got.Reasons["claude_cache_ttl"] != 1 || got.Reasons["no_prior_session"] != 1 {
+	if got.Reasons["resumed"] != 4 || got.Reasons["claude_cache_ttl"] != 1 || got.Reasons["no_prior_session"] != 1 {
 		t.Fatalf("reasons = %v", got.Reasons)
 	}
 }
