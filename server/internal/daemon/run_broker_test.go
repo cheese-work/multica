@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -466,5 +467,114 @@ func TestStartRunBrokerRepinsKeptCheckoutOfSameIssue(t *testing.T) {
 	var got broker.Pin
 	if derr := json.NewDecoder(resp.Body).Decode(&got); derr != nil || got.Ref != "refs/heads/"+earlier {
 		t.Fatalf("pin = (%+v, err=%v), want ref refs/heads/%s", got, derr, earlier)
+	}
+}
+
+// A follow-up run continues another agent's task branch of the same issue, and
+// the pinned broker pushes it in place: a fast-forward and then a
+// --force-with-lease rewrite both reach the remote branch (CHE-12264). The
+// push goes through the real broker and the shim client against a fake GitHub
+// git remote.
+func TestFollowUpRunPushesExistingSameIssueBranchThroughBroker(t *testing.T) {
+	realGit := "/usr/bin/git"
+	if _, err := os.Stat(realGit); err != nil {
+		t.Skip("no /usr/bin/git")
+	}
+	t.Setenv("PATH", filepath.Dir(realGit)+":"+os.Getenv("PATH")) // the fake remote serves git over HTTP with the real git
+	remoteRoot := t.TempDir()
+	remote := gatesuite.NewBareRepo(t, remoteRoot, "o/r")
+	gh := gatesuite.NewGitHub(t, gatesuite.GitHubOptions{Repos: map[string]int64{"o/r": 42}, Remote: remoteRoot})
+	brokerFakeTools(t)
+	root := t.TempDir()
+	run := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(realGit, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@x", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@x")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	remoteTip := func(branch string) string {
+		t.Helper()
+		return run(remote, "rev-parse", "--verify", "refs/heads/"+branch)
+	}
+
+	// The remote holds main and an earlier run's pushed task branch (the open
+	// PR's head), written by a different agent.
+	const earlier = "agent/another-agent/che-12264-8a05271d0ea3"
+	seed := filepath.Join(root, "seed")
+	run(root, "init", "-b", "main", seed)
+	run(seed, "commit", "--allow-empty", "-m", "base")
+	run(seed, "checkout", "-b", earlier)
+	run(seed, "commit", "--allow-empty", "-m", "earlier run")
+	run(seed, "push", remote, "main", earlier)
+
+	// The daemon's repo cache mirrors origin; the run's checkout is the PR branch.
+	bare, work := filepath.Join(root, "cache.git"), filepath.Join(root, "work")
+	run(root, "clone", "--bare", remote, bare)
+	run(bare, "fetch", remote, "+refs/heads/*:refs/remotes/origin/*")
+	run(root, "clone", "--shared", "--no-checkout", bare, work)
+	run(work, "checkout", "-b", earlier, "origin/"+earlier)
+	run(work, "remote", "remove", "origin")
+
+	patterns := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string][]string{"patterns": {"AGENTS.md"}})
+	}))
+	defer patterns.Close()
+
+	rb, err := applyRunBroker(sandbox.ModeOn, true, brokerTestConfig(t, gh), nil, Task{ID: "t3"}, "", map[string]string{}, quietLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rb.Close()
+	// Broker git runs with this process's environment: real git, and the
+	// GitHub URL of the repository served by the fake remote.
+	t.Setenv("PATH", filepath.Dir(realGit))
+	t.Setenv("NO_PROXY", "127.0.0.1") // the fake remote is on loopback; a host proxy must not intercept it
+	t.Setenv("no_proxy", "127.0.0.1")
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'url."+gh.GitURL("o/r")+".insteadOf'='https://github.com/o/r.git'")
+	d := &Daemon{logger: quietLog(), client: NewClient(patterns.URL), repoCache: fixedBare{bare: bare}}
+	task := activeRepoCheckoutTask{TaskID: "t3", Broker: rb, IssueIdentifier: "CHE-12264"}
+	req := repoCheckoutRequest{URL: "https://github.com/o/r.git", WorkspaceID: "w", TaskID: "t3", AgentName: "E5 Engineer"}
+	if err := d.startRunBroker(context.Background(), task, req, &repocache.WorktreeResult{Path: work, BranchName: earlier, Kept: repocache.KeptLocalWork}); err != nil {
+		t.Fatal(err)
+	}
+	if !rb.isPinned() {
+		t.Fatal("a checkout of another agent's branch of the same issue must pin the broker")
+	}
+
+	run(work, "commit", "--allow-empty", "-m", "follow-up work")
+	followUp := run(work, "rev-parse", "HEAD")
+
+	ctx := context.Background()
+	// A plain push fast-forwards the existing PR branch in place.
+	if err := broker.PushWithLease(ctx, rb.Socket, work, "", io.Discard); err != nil {
+		t.Fatalf("push: %v (calls %v)", err, gh.Calls())
+	}
+	if got := remoteTip(earlier); got != followUp {
+		t.Fatalf("remote %s = %s after push, want %s", earlier, got, followUp)
+	}
+
+	// After a rebase-style rewrite, a plain push is refused and --force-with-lease replaces the tip.
+	run(work, "reset", "--hard", "HEAD~1")
+	run(work, "commit", "--allow-empty", "-m", "rewritten follow-up work")
+	rewritten := run(work, "rev-parse", "HEAD")
+	if err := broker.PushWithLease(ctx, rb.Socket, work, "", io.Discard); err == nil {
+		t.Fatal("a non-fast-forward push without a lease must be refused")
+	}
+	if got := remoteTip(earlier); got != followUp {
+		t.Fatalf("remote %s = %s after a refused push, want %s", earlier, got, followUp)
+	}
+	if err := broker.PushWithLease(ctx, rb.Socket, work, followUp, io.Discard); err != nil {
+		t.Fatalf("push --force-with-lease: %v", err)
+	}
+	if got := remoteTip(earlier); got != rewritten {
+		t.Fatalf("remote %s = %s after leased push, want %s", earlier, got, rewritten)
+	}
+	if got, want := run(remote, "rev-parse", "refs/heads/main"), run(seed, "rev-parse", "main"); got != want {
+		t.Fatalf("main moved to %s, want %s", got, want)
 	}
 }
