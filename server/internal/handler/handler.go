@@ -187,6 +187,10 @@ type Config struct {
 	// non-boolean never reaches this struct.
 	LLMDisableThinking      bool
 	ProviderRecoveryBaseURL string
+	// ProviderRecoveryProbeModel and ProviderRecoveryProbeToken enable the
+	// provider-scoped recovery probe (CHE-12421). Both empty keeps the canary.
+	ProviderRecoveryProbeModel string
+	ProviderRecoveryProbeToken string
 	// ServerVersion is the build version of the running API binary (the same
 	// value main.go stamps via -X main.version and reports on /metrics).
 	// Surfaced through /api/config so self-hosted operators can confirm which
@@ -656,7 +660,7 @@ func New(queries *db.Queries, txStarter txStarter, hub *realtime.Hub, bus *event
 	if probeErr != nil {
 		slog.Error("provider recovery probe configuration is invalid", "error", probeErr)
 	} else if probe != nil {
-		taskSvc.ProviderFailureProbe = probe
+		taskSvc.ProviderFailureProbe = probe.WithRecoveryInference(cfg.ProviderRecoveryProbeModel, cfg.ProviderRecoveryProbeToken)
 	}
 	taskSvc.Analytics = analyticsClient
 	taskSvc.SourceContextStorage = store

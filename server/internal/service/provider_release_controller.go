@@ -102,8 +102,8 @@ func releaseProviderGroup(ctx context.Context, q *db.Queries, probe ProviderFail
 	case "closed":
 		return releaseClosed(ctx, q, row, rows, now, unresolved)
 	case "open", "half_open":
-		if probe != nil {
-			return releaseByLightProbe(ctx, q, probe, row)
+		if sp := providerScopedProbe(probe, row.Provider); sp != nil {
+			return releaseByLightProbe(ctx, q, sp, row)
 		}
 		return releaseProbe(ctx, q, row, rows, now)
 	case "draining":
@@ -305,11 +305,11 @@ func releaseProbe(ctx context.Context, q *db.Queries, row db.GetProviderBreakerR
 	return nil
 }
 
-// providerProbeHealthy: the gateway answered with a status the heartbeat
-// monitor also calls healthy (2xx, or 401 for a gateway that wants a token).
+// providerProbeHealthy: the provider answered an authenticated inference
+// request with 2xx. A 401 is not recovery evidence here (unlike the gateway
+// heartbeat): a gateway can refuse before it ever contacts the provider.
 func providerProbeHealthy(e ProviderFailureProbeEvidence, err error) bool {
-	class, _ := classifyProbeResult(e, err)
-	return class == ""
+	return err == nil && e.StatusCode >= 200 && e.StatusCode < 300
 }
 
 // releaseByLightProbe is the CHE-12421 R3: at next_probe_at the breaker goes
@@ -318,7 +318,7 @@ func providerProbeHealthy(e ProviderFailureProbeEvidence, err error) bool {
 // (or closes when nothing is held); a failed one reopens with the doubled
 // cool-off. The probe is bounded by its own 1 s timeout, so the controller
 // lock is held briefly. Both steps commit with the controller transaction.
-func releaseByLightProbe(ctx context.Context, q *db.Queries, probe ProviderFailureProbe, row db.GetProviderBreakerRow) error {
+func releaseByLightProbe(ctx context.Context, q *db.Queries, probe ProviderRecoveryProbe, row db.GetProviderBreakerRow) error {
 	if !row.ProbeDue {
 		return nil
 	}
@@ -345,7 +345,7 @@ func releaseByLightProbe(ctx context.Context, q *db.Queries, probe ProviderFailu
 	if !exists {
 		return errProviderReleaseRaced
 	}
-	evidence, probeErr := probe.Probe(ctx)
+	evidence, probeErr := probe.ProbeProvider(ctx, row.Provider)
 	if providerProbeHealthy(evidence, probeErr) {
 		n, err := q.CloseProviderBreakerOnLightProbe(ctx, db.CloseProviderBreakerOnLightProbeParams{
 			WorkspaceID: row.WorkspaceID, Provider: row.Provider, ExpectedVersion: halfOpen.Version,
@@ -374,7 +374,7 @@ func releaseByLightProbe(ctx context.Context, q *db.Queries, probe ProviderFailu
 	if n != 1 {
 		return errProviderReleaseRaced
 	}
-	slog.Warn("provider breaker reopened after recovery probe failure", "provider", row.Provider, "prev_cool_off_s", row.CoolOffS)
+	slog.Warn("provider breaker reopened after recovery probe failure", "provider", row.Provider, "status", evidence.StatusCode, "prev_cool_off_s", row.CoolOffS)
 	return recordProviderBreakerTransition(ctx, q, row.WorkspaceID, row.Provider, "reopen", "half_open", "open", pgtype.UUID{}, pgtype.UUID{})
 }
 

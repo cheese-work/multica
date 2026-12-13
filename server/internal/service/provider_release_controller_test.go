@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"testing"
 	"time"
@@ -582,7 +583,8 @@ func TestReleaseControllerSoleRecoveryRetryFailureEndsRecovery(t *testing.T) {
 	}
 }
 
-// lightProbe is a ProviderFailureProbe that answers from a script and counts calls.
+// lightProbe is a provider-scoped probe that answers from a script and counts
+// calls. Its plain Probe is the gateway check, which must never decide recovery.
 type lightProbe struct {
 	status int
 	err    error
@@ -590,6 +592,12 @@ type lightProbe struct {
 }
 
 func (p *lightProbe) Probe(context.Context) (ProviderFailureProbeEvidence, error) {
+	return ProviderFailureProbeEvidence{CheckedAt: time.Now().UTC(), StatusCode: http.StatusOK}, nil
+}
+
+func (p *lightProbe) SupportsProvider(string) bool { return true }
+
+func (p *lightProbe) ProbeProvider(context.Context, string) (ProviderFailureProbeEvidence, error) {
 	p.calls++
 	return ProviderFailureProbeEvidence{CheckedAt: time.Now().UTC(), StatusCode: p.status}, p.err
 }
@@ -672,7 +680,7 @@ func TestReleaseControllerLightProbeDrainsWithoutCanary(t *testing.T) {
 // queued (not deferred) tasks it was holding need no controller work.
 func TestReleaseControllerLightProbeClosesWithoutBacklog(t *testing.T) {
 	r := newReleaseRig(t)
-	r.svc.ProviderFailureProbe = &lightProbe{status: 401} // 401: gateway up, token required
+	r.svc.ProviderFailureProbe = &lightProbe{status: 200}
 	r.breaker(t, "open", -time.Second, 300, pgtype.UUID{})
 	r.tick(t, 0)
 	if s := r.breakerState(t); s != "closed" {
@@ -683,7 +691,11 @@ func TestReleaseControllerLightProbeClosesWithoutBacklog(t *testing.T) {
 // A failed probe reopens the breaker and doubles the cool-off, up to the cap.
 func TestReleaseControllerLightProbeFailureReopensDoubled(t *testing.T) {
 	for name, probe := range map[string]*lightProbe{
-		"5xx":     {status: 502},
+		"5xx": {status: 502},
+		// A gateway that refuses before it reaches the provider says nothing
+		// about the provider (CHE-12421 review).
+		"401":     {status: 401},
+		"429":     {status: 429},
 		"network": {err: errors.New("dial tcp: connection refused")},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -727,11 +739,11 @@ func TestProviderBreakerClaimGateProbeBacked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, held, canary, err := providerBreakerClaimGate(context.Background(), db.New(r.pool), agent, true)
+	_, held, canary, err := providerBreakerClaimGate(context.Background(), db.New(r.pool), agent, &lightProbe{status: 200})
 	if err != nil || !held || canary {
 		t.Fatalf("probe-backed gate: held %v canary %v err %v, want held and no canary", held, canary, err)
 	}
-	_, held, canary, err = providerBreakerClaimGate(context.Background(), db.New(r.pool), agent, false)
+	_, held, canary, err = providerBreakerClaimGate(context.Background(), db.New(r.pool), agent, nil)
 	if err != nil || held || !canary {
 		t.Fatalf("unprobed gate: held %v canary %v err %v, want the single-task canary", held, canary, err)
 	}
@@ -749,5 +761,35 @@ func TestReleaseControllerNoProbeKeepsCanaryPath(t *testing.T) {
 	}
 	if _, mode := r.probeRow(t); mode.String != "canary" {
 		t.Fatalf("probe_mode %q, want canary", mode.String)
+	}
+}
+
+// A gateway-only probe (healthy GET /v1/models, no provider-scoped check) is not
+// recovery evidence: a gateway can answer while its upstream is down. The
+// single-task canary stays in force and the claim gate still admits it.
+func TestReleaseControllerGatewayOnlyProbeKeepsCanary(t *testing.T) {
+	r := newReleaseRig(t)
+	gateway := &providerFailureProbeStub{evidence: ProviderFailureProbeEvidence{CheckedAt: time.Now().UTC(), StatusCode: http.StatusOK}}
+	r.svc.ProviderFailureProbe = gateway
+	r.breaker(t, "open", -time.Second, 300, pgtype.UUID{})
+	ids := r.heldRows(t, 2)
+	r.tick(t, 0)
+	if gateway.calls != 0 {
+		t.Fatalf("the gateway probe ran %d times as recovery evidence", gateway.calls)
+	}
+	if s := r.breakerState(t); s != "half_open" {
+		t.Fatalf("state %q, want half_open on a canary", s)
+	}
+	if _, _, canary, _ := r.row(t); !canary.Valid {
+		t.Fatal("no canary bound while only a gateway probe is configured")
+	}
+	r.wantReleased(t, "canary only", ids, 1)
+	agent, err := db.New(r.pool).GetAgent(context.Background(), r.agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.x(t, `UPDATE provider_breaker SET state='open', canary_task_id=NULL, next_probe_at=now() - interval '1 second' WHERE workspace_id=$1 AND provider='openai'`, r.workspaceID)
+	if _, held, canary, err := providerBreakerClaimGate(context.Background(), db.New(r.pool), agent, gateway); err != nil || held || !canary {
+		t.Fatalf("claim gate with a gateway-only probe: held %v canary %v err %v, want the canary", held, canary, err)
 	}
 }

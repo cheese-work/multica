@@ -365,9 +365,9 @@ var errProviderBreakerCanaryTaken = errors.New("provider breaker canary taken")
 // or half_open and not yet due, so the claim must be skipped. canary: the
 // breaker is due, so the claimed task must be bound as its canary
 // (acquireProviderBreakerCanary) in the same transaction. With a recovery
-// probe configured (probeBacked), a due breaker stays held: the release
+// provider-scoped recovery probe, a due breaker stays held: the release
 // controller verifies it with the bounded probe instead of a canary task.
-func providerBreakerClaimGate(ctx context.Context, queries *db.Queries, agent db.Agent, probeBacked bool) (provider string, held, canary bool, err error) {
+func providerBreakerClaimGate(ctx context.Context, queries *db.Queries, agent db.Agent, probe ProviderFailureProbe) (provider string, held, canary bool, err error) {
 	provider, ok := ResolveBreakerProvider(agent.Model.String)
 	if !ok {
 		return "", false, false, nil
@@ -376,7 +376,7 @@ func providerBreakerClaimGate(ctx context.Context, queries *db.Queries, agent db
 	if err != nil || !exists || (row.State != "open" && row.State != "half_open") {
 		return provider, false, false, err
 	}
-	if probeBacked {
+	if providerScopedProbe(probe, provider) != nil {
 		return provider, true, false, nil
 	}
 	return provider, !row.ProbeDue, row.ProbeDue, nil

@@ -420,7 +420,7 @@ For standalone bridge setup and operational limitations, see the [Qoder runtime 
 
 When a provider keeps returning 5xx errors, Multica opens a circuit breaker for that provider in the workspace and holds new runs instead of failing them one by one. An agent on that provider shows a notice with the provider, the time the breaker opened, and the time of the next probe (both in ICT). Trigger the agent again after that time, or ask a workspace admin to reset the breaker.
 
-After the cool-off, the breaker goes half-open and a bounded health probe decides whether it starts draining its held work (then closes) or opens again with a doubled cool-off. When no recovery probe is configured, one probe run (a canary task) decides instead. Every automatic open, half-open, close, and reopen, and every manual reset, is written to an audit log with who, when, and the previous state.
+After the cool-off, the breaker goes half-open and a bounded provider probe decides whether it starts draining its held work (then closes) or opens again with a doubled cool-off. The provider probe is one authenticated 1-token request to the provider through your gateway (`MULTICA_PROVIDER_RECOVERY_BASE_URL`, `MULTICA_PROVIDER_RECOVERY_PROBE_MODEL` and `MULTICA_PROVIDER_PROBE_CREDENTIAL`); only a 2xx answer counts as recovery, and it is available for Anthropic only. When no such probe is configured, one probe run (a canary task) decides instead. Every automatic open, half-open, close, and reopen, and every manual reset, is written to an audit log with who, when, and the previous state.
 
 ```bash
 multica runtime breaker list
