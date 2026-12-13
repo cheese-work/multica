@@ -48,12 +48,6 @@ func (s *taskStatusServer) set(taskID, status string) {
 	s.status[taskID] = status
 }
 
-func (s *taskStatusServer) pollCount(taskID string) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.polls[taskID]
-}
-
 type orphanRecorder struct {
 	mu  sync.Mutex
 	ids []string
@@ -103,7 +97,15 @@ func newOverlapPair(t *testing.T) *overlapPair {
 		}
 	}))
 	t.Cleanup(p.server.Close)
+	p.startSupervisor(t, p.server.URL, p.server.URL)
+	p.claims.failN.Store(0)
+	return p
+}
 
+// startSupervisor starts one supervisor and the old and active generations,
+// each talking to its own server URL.
+func (p *overlapPair) startSupervisor(t *testing.T, oldURL, activeURL string) {
+	t.Helper()
 	var err error
 	p.sup, err = supervisor.New(supervisor.Config{StateDir: t.TempDir(), WorkerBinary: "/bin/true", MaxConcurrentTasks: 8})
 	if err != nil {
@@ -111,13 +113,11 @@ func newOverlapPair(t *testing.T) *overlapPair {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	p.old, p.oldCli = p.startGeneration(t, ctx, "gen-old")
-	p.active, p.activeCli = p.startGeneration(t, ctx, "gen-active")
-	p.claims.failN.Store(0)
-	return p
+	p.old, p.oldCli = p.startGeneration(t, ctx, "gen-old", oldURL)
+	p.active, p.activeCli = p.startGeneration(t, ctx, "gen-active", activeURL)
 }
 
-func (p *overlapPair) startGeneration(t *testing.T, ctx context.Context, gen string) (*Daemon, *supervisor.ServiceClient) {
+func (p *overlapPair) startGeneration(t *testing.T, ctx context.Context, gen, serverURL string) (*Daemon, *supervisor.ServiceClient) {
 	t.Helper()
 	workerSide, supervisorSide, err := supervisor.NewSocketPair()
 	if err != nil {
@@ -133,9 +133,9 @@ func (p *overlapPair) startGeneration(t *testing.T, ctx context.Context, gen str
 		supervisorSide.Close()
 	})
 	d := New(Config{
-		WorkerMode: true, BudgetClient: client, ServerBaseURL: p.server.URL,
-		DaemonID: "overlap-test", MaxConcurrentTasks: 8,
-	}, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		WorkerMode: true, BudgetClient: client, ServerBaseURL: serverURL,
+		DaemonID: "overlap-test", MaxConcurrentTasks: 8, HeartbeatInterval: time.Hour,
+	}, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: overlapLogLevel()})))
 	return d, client
 }
 
@@ -420,4 +420,11 @@ func TestOverlapWebSocketTerminalHintWakesDrainingOwner(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("server cancellation did not reach the draining generation that owns the task")
 	}
+}
+
+func overlapLogLevel() slog.Level {
+	if os.Getenv("OVERLAP_DEBUG") != "" {
+		return slog.LevelDebug
+	}
+	return slog.LevelWarn
 }
