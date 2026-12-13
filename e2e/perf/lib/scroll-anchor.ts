@@ -20,6 +20,7 @@ export interface AnchorSummary {
   max_delta_px: number;
   /** Transitions with no visible row in common: the reader's place was lost outright. */
   lost_frames: number;
+  debug?: Array<Record<string, unknown>>;
 }
 
 export interface AnchorMeterOptions {
@@ -58,8 +59,9 @@ export function createAnchorMeter(page: Page, options: AnchorMeterOptions): Anch
         const w = window as unknown as Page_;
         w.__anchorMeter?.stop();
 
-        const summary: AnchorSummary = { frames: 0, jump_count: 0, max_delta_px: 0, lost_frames: 0 };
+        const summary: AnchorSummary = { frames: 0, jump_count: 0, max_delta_px: 0, lost_frames: 0, debug: [] };
         let previous: Map<string, number> | null = null;
+        let previousScrollTop = root.scrollTop;
         let commanded = 0;
         let running = true;
 
@@ -95,11 +97,13 @@ export function createAnchorMeter(page: Page, options: AnchorMeterOptions): Anch
               // Scrolling by `commanded` moves a row by -commanded; anything else is a jump.
               const moved = current.get(anchor)! - previous.get(anchor)! + commanded;
               const delta = Math.abs(moved);
+              if (delta > threshold || lostFirst) summary.debug?.push({ id: anchor, first, previousTop: previous.get(anchor), currentTop: current.get(anchor), previousScrollTop, currentScrollTop: root.scrollTop, commanded, delta, lostFirst });
               if (delta > threshold || lostFirst) summary.jump_count += 1;
               summary.max_delta_px = Math.max(summary.max_delta_px, delta);
             }
           }
           previous = current;
+          previousScrollTop = root.scrollTop;
           commanded = 0;
           requestAnimationFrame(sample);
         };
@@ -112,6 +116,7 @@ export function createAnchorMeter(page: Page, options: AnchorMeterOptions): Anch
             const step = () => {
               if (left-- <= 0 || !running) return done();
               const before = root.scrollTop;
+              root.dispatchEvent(new WheelEvent("wheel", { deltaY: -px / frames, bubbles: true }));
               root.scrollTop = before + px / frames;
               commanded += root.scrollTop - before;
               requestAnimationFrame(step);

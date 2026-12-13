@@ -137,10 +137,19 @@ export function useTimelineReadingAnchor(
       scrollEl.scrollTop += delta;
     };
 
+    let inputFrame: number | undefined;
     const stopInput = onUserScrollInput(scrollEl, () => {
       state.current.epoch += 1;
       state.current.active = true;
-      capture();
+      // Input precedes the browser's scroll event. Drop the old position now
+      // and capture after this frame's scroll has landed, so a resize callback
+      // cannot undo movement the reader just requested.
+      anchor = null;
+      if (inputFrame !== undefined) cancelAnimationFrame(inputFrame);
+      inputFrame = requestAnimationFrame(() => {
+        inputFrame = undefined;
+        capture();
+      });
     });
     const onScroll = () => {
       if (state.current.active) capture();
@@ -149,6 +158,7 @@ export function useTimelineReadingAnchor(
     sync();
     return () => {
       stopInput();
+      if (inputFrame !== undefined) cancelAnimationFrame(inputFrame);
       scrollEl.removeEventListener("scroll", onScroll);
       observer.disconnect();
     };
