@@ -91,6 +91,12 @@ func agentSteps(ids ...string) *issueworkflow.Definition {
 	return &def
 }
 
+// withExtraStep adds one step with a non-agent handler to def.
+func withExtraStep(def *issueworkflow.Definition, typ string) *issueworkflow.Definition {
+	def.Steps = append(def.Steps, issueworkflow.Step{StatusKey: "extra", Handler: issueworkflow.Handler{Type: typ}})
+	return def
+}
+
 func TestRefOfReadsRetiredAndPaused(t *testing.T) {
 	agents := map[string]Agent{
 		"live": {}, "gone": {Archived: true}, "gone2": {Archived: true}, "pause": {Paused: true}, "hid": {Archived: true, Hidden: true},
@@ -107,6 +113,10 @@ func TestRefOfReadsRetiredAndPaused(t *testing.T) {
 		"a hidden agent counts live": {agentSteps("hid"), WorkflowRef{}},
 		"an unloaded agent is live":  {agentSteps("unknown"), WorkflowRef{}},
 		"no agent handler":           {agentSteps(), WorkflowRef{}},
+		"archived agent and author":  {withExtraStep(agentSteps("gone"), issueworkflow.HandlerAuthor), WorkflowRef{}},
+		"paused agent and reviewer":  {withExtraStep(agentSteps("pause"), issueworkflow.HandlerReviewer), WorkflowRef{}},
+		"archived agent and member":  {withExtraStep(agentSteps("gone"), issueworkflow.HandlerMember), WorkflowRef{}},
+		"archived agent, none step":  {withExtraStep(agentSteps("gone"), issueworkflow.HandlerNone), WorkflowRef{Retired: true}},
 	} {
 		if got := RefOf(tc.def, agents); got != tc.want {
 			t.Errorf("%s: got %+v, want %+v", name, got, tc.want)

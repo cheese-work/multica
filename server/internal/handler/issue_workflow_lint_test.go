@@ -108,3 +108,22 @@ func TestLintIssueWorkflowFlagsRetiredAndPausedSubWorkflow(t *testing.T) {
 		}
 	}
 }
+
+// WF016 must not call a runnable sub-workflow retired (CHE-12607): its only
+// concrete handler agent is archived, but another step hands to the issue's
+// author, who resolves at run time and can run it.
+func TestLintIssueWorkflowKeepsSubWorkflowWithAuthorHandlerLive(t *testing.T) {
+	seedTestCatalog(t)
+	agentID := createHandlerTestAgent(t, "WF016 mixed agent "+workflowTestSuffix(), nil)
+	child := createTestWorkflow(t, "Lint mixed child "+workflowTestSuffix(), "in_progress")
+	setWorkflowHandoff(t, child.ID, "in_progress", handToAgent(agentID, "Build it.")).Want(http.StatusOK)
+	setWorkflowHandoff(t, child.ID, "in_review", map[string]any{
+		"handler": map[string]any{"type": "author"}, "instructions": "Fix the review findings.",
+	}).Want(http.StatusOK)
+	parent := createTestWorkflowSteps(t, "Lint mixed parent "+workflowTestSuffix(), subWorkflowSteps(child.ID, 1))
+
+	dbfx.Exec(t, `UPDATE agent SET archived_at = now(), archived_by = $2 WHERE id = $1`, agentID, testUserID)
+	if got := lintOne(t, parent.ID); lintRule(got, "WF016", "in_progress") {
+		t.Fatalf("a sub-workflow with an author handler raised WF016: %+v", got.Findings)
+	}
+}
