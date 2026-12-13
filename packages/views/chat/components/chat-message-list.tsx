@@ -995,6 +995,11 @@ export function ChatMessageList({
   const firstIndex = renderItems.length > 0 ? firstItemIndex : 0;
   const previousFirstIndex = useRef(firstIndex);
   useLayoutEffect(() => {
+    return () => {
+      if (restoreSettled && !isFollowingRef.current()) captureAnchor();
+    };
+  }, [captureAnchor, firstIndex, restoreSettled]);
+  useLayoutEffect(() => {
     const previous = previousFirstIndex.current;
     previousFirstIndex.current = firstIndex;
     if (firstIndex < previous && restoreSettled && !isFollowingRef.current) holdAnchor();
@@ -1287,7 +1292,7 @@ export function ChatMessageList({
       ref={setScrollContainerRef}
       data-tab-scroll-root
       data-chat-enter-transition={playedTransition ?? undefined}
-      style={fadeStyle}
+      style={{ ...fadeStyle, overflowAnchor: "none" }}
       // The gutter lives on the scroll container, so it applies once to the
       // whole list — rows, header, footer — and the scrollbar still rides the
       // surface edge rather than being inset with the text.

@@ -203,7 +203,6 @@ test("keeps the reading block in place when async hydration replaces its text", 
   const before = await page.evaluate(() => (window as unknown as W).hydrateInlineChip());
   await frames(page, 8);
   const after = await page.evaluate(() => (window as unknown as W).anchorParagraph.getBoundingClientRect().top);
-  console.log(`hydration drift=${after - before}px corrections=${JSON.stringify(await writes(page))}`);
   expect(Math.abs(after - before)).toBeLessThanOrEqual(2);
 });
 

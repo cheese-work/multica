@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nProvider } from "@multica/core/i18n/react";
 import type { ChatMessage } from "@multica/core/types";
@@ -78,6 +78,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
   delete (Range.prototype as { getBoundingClientRect?: unknown }).getBoundingClientRect;
   vi.unstubAllGlobals();
   vi.useRealTimers();
