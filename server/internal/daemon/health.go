@@ -1168,6 +1168,14 @@ func (d *Daemon) repoCheckoutHandler() http.HandlerFunc {
 				// so no credential helper or HTTPS pushurl is wired. A repo the
 				// broker does not know stays unmanaged (host fallback below).
 				if d.brokerKnowsRepo(req.URL) {
+					// CHE-12618: a workspace on the legacy commit_author_app
+					// opt-in still fails closed when the App identity cannot
+					// be resolved, rather than committing as someone else.
+					if d.legacyCommitAuthorAppBot(d.workspaceSettings(req.WorkspaceID)) &&
+						(strings.TrimSpace(activeTask.GitHubBotName) == "" || strings.TrimSpace(activeTask.GitHubBotEmail) == "") {
+						http.Error(w, "commit_author_app: GitHub App commit identity unresolved in the task claim", http.StatusInternalServerError)
+						return
+					}
 					tokenResp = &GitHubRepoTokenResponse{
 						Managed:  true,
 						BotLogin: activeTask.GitHubBotName,

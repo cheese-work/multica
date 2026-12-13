@@ -390,3 +390,28 @@ func stubGitHubOwnership(t *testing.T, serve http.HandlerFunc) {
 	githubAPIBase, githubOAuthBase = srv.URL, srv.URL
 	t.Cleanup(func() { githubAPIBase, githubOAuthBase = oldAPI, oldOAuth })
 }
+
+func TestWorkspaceCommitAuthorAppLegacy(t *testing.T) {
+	cases := map[string]struct {
+		settings json.RawMessage
+		want     bool
+	}{
+		"nil":       {nil, false},
+		"empty":     {json.RawMessage(`{}`), false},
+		"malformed": {json.RawMessage(`{bad`), false},
+		"off":       {json.RawMessage(`{"commit_author_app":false}`), false},
+		"on":        {json.RawMessage(`{"commit_author_app":true}`), true},
+		"non-bool":  {json.RawMessage(`{"commit_author_app":"yes"}`), false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := workspaceCommitAuthorAppLegacy(tc.settings); got != tc.want {
+				t.Fatalf("workspaceCommitAuthorAppLegacy(%s) = %v, want %v", tc.settings, got, tc.want)
+			}
+			// The legacy flag never changes the claim mode itself.
+			if got := workspaceAgentGitIdentityMode(tc.settings); got != AgentGitIdentityModeHost {
+				t.Fatalf("workspaceAgentGitIdentityMode(%s) = %q, want host", tc.settings, got)
+			}
+		})
+	}
+}

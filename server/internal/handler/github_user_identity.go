@@ -66,6 +66,17 @@ func workspaceAgentGitIdentityMode(settings json.RawMessage) string {
 	return AgentGitIdentityModeHost
 }
 
+// workspaceCommitAuthorAppLegacy reports whether the workspace still carries
+// the retired settings.commit_author_app opt-in (CHE-12618). It never changes
+// the claim's mode: the daemon maps it to bot mode only when it holds
+// server-minted tokens, so it needs the bot identity in the claim.
+func workspaceCommitAuthorAppLegacy(settings json.RawMessage) bool {
+	var parsed struct {
+		CommitAuthorApp bool `json:"commit_author_app"`
+	}
+	return len(settings) > 0 && json.Unmarshal(settings, &parsed) == nil && parsed.CommitAuthorApp
+}
+
 func validateAgentGitIdentityModeSetting(incoming map[string]any) error {
 	raw, exists := incoming[agentGitIdentityModeKey]
 	if !exists || raw == nil {

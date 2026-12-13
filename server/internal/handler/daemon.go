@@ -5152,7 +5152,10 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			resp.WorkspaceContext = ws.Context.String
 		}
 		resp.AgentGitIdentityMode = workspaceAgentGitIdentityMode(ws.Settings)
-		if resp.AgentGitIdentityMode == AgentGitIdentityModeBot {
+		// A workspace still on the legacy commit_author_app opt-in maps to bot
+		// mode on a server-token daemon (CHE-12618), which needs the bot
+		// identity even though the claim mode stays "host".
+		if resp.AgentGitIdentityMode == AgentGitIdentityModeBot || workspaceCommitAuthorAppLegacy(ws.Settings) {
 			resp.GitHubBotName, resp.GitHubBotEmail = githubBotIdentity(r.Context())
 		}
 	} else {
