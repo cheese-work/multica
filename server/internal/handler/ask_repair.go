@@ -215,12 +215,15 @@ const (
 // coalesceAskRepair (CHE-11131) decides, for an ask of an earlier run, whether
 // it still needs its own repair run. The person is the event's member, or the
 // one member its source mentions; an ask with no single person proceeds as
-// before. An answered card to the person on the issue, opened within the
-// re-ask window before the ask or any time after, supersedes it, and so does an
-// open card to the person (CHE-12522): the server clears the ask. Another
-// admitted repair run for the same person on the issue holds it: a second run
-// would send a second card. A transaction lock per
-// issue keeps two passes from admitting two asks of one person at once.
+// before. A card that carries this very ask (the run that left it, its intent
+// or its comment; CHE-12522) settles it when it is open or was answered inside
+// the re-ask window: the server clears the ask. A card the person answered on
+// the issue after the ask supersedes it too. A card for another question never
+// settles the ask: an open one holds it, an older answered one lets it
+// proceed, so a genuine ask is never dropped. Another admitted repair run for
+// the same person on the issue holds it: a second run would send a second
+// card. A transaction lock per issue keeps two passes from admitting two asks
+// of one person at once.
 func coalesceAskRepair(ctx context.Context, transaction pgx.Tx, queries *db.Queries, event db.AskGuardEvent) (askRepairCoalesce, error) {
 	person := askRepairPerson(event.MemberID, event.SourceText.String)
 	if !person.Valid {
@@ -229,35 +232,38 @@ func coalesceAskRepair(ctx context.Context, transaction pgx.Tx, queries *db.Quer
 	if _, err := transaction.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('ask-repair:' || $1::text, 0))`, uuidToString(event.IssueID)); err != nil {
 		return askRepairProceed, err
 	}
-	// A card the person answered inside the re-ask window supersedes the ask even
-	// when it opened before the ask: the server would refuse a repair run's
-	// request as a re-ask of that card, so the run could only end in a failure.
-	window := event.CreatedAt
-	window.Time = window.Time.Add(-decisionReaskWindow)
-	card, err := queries.GetAnsweredAskCardSince(ctx, db.GetAnsweredAskCardSinceParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, HumanUserID: person, AskedAt: window})
-	if err == nil {
+	supersede := func(card pgtype.UUID, why string) (askRepairCoalesce, error) {
 		if err := queries.ClearSupersededAskGuardEvent(ctx, db.ClearSupersededAskGuardEventParams{ID: event.ID, WorkspaceID: event.WorkspaceID}); err != nil {
 			return askRepairProceed, err
 		}
-		slog.Info("ask repair superseded by an answered card", "event_id", uuidToString(event.ID), "request_id", uuidToString(card))
+		slog.Info("ask repair superseded by "+why, "event_id", uuidToString(event.ID), "request_id", uuidToString(card))
 		return askRepairSuperseded, nil
+	}
+	// A card of this ask, answered inside the re-ask window or open, supersedes
+	// it even when it opened before the ask: the server would refuse a repair
+	// run's request as a re-ask, so the run could only end in a failure.
+	window := event.CreatedAt
+	window.Time = window.Time.Add(-decisionReaskWindow)
+	for _, status := range []string{"answered", "open"} {
+		card, err := queries.GetRelatedAskCard(ctx, db.GetRelatedAskCardParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, HumanUserID: person,
+			Status: status, Since: window, TaskID: event.TaskID, IntentID: event.IntentID, CommentID: event.CommentID})
+		if err == nil {
+			return supersede(card, "its own "+status+" card")
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return askRepairProceed, err
+		}
+	}
+	card, err := queries.GetAnsweredAskCardSince(ctx, db.GetAnsweredAskCardSinceParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, HumanUserID: person, AskedAt: event.CreatedAt})
+	if err == nil {
+		return supersede(card, "an answered card")
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return askRepairProceed, err
 	}
-	// An open card to the person already carries the question (CHE-12522): the
-	// ask settles now. Holding it left the event for the sweeper to revisit, and
-	// a repair run once the card closed could only be refused as a re-ask.
 	open, err := queries.HasOpenAskCard(ctx, db.HasOpenAskCardParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, HumanUserID: person})
-	if err != nil {
-		return askRepairProceed, err
-	}
-	if open {
-		if err := queries.ClearSupersededAskGuardEvent(ctx, db.ClearSupersededAskGuardEventParams{ID: event.ID, WorkspaceID: event.WorkspaceID}); err != nil {
-			return askRepairProceed, err
-		}
-		slog.Info("ask repair superseded by an open card", "event_id", uuidToString(event.ID))
-		return askRepairSuperseded, nil
+	if err != nil || open {
+		return askRepairHeld, err
 	}
 	admitted, err := queries.ListAdmittedAskRepairRootAsks(ctx, db.ListAdmittedAskRepairRootAsksParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, RootID: event.ID})
 	if err != nil {

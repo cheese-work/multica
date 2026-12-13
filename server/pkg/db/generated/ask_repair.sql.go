@@ -151,6 +151,48 @@ func (q *Queries) GetAskGuardEventInWorkspace(ctx context.Context, arg GetAskGua
 	return i, err
 }
 
+const getRelatedAskCard = `-- name: GetRelatedAskCard :one
+SELECT request.id FROM decision_request request
+JOIN decision_intent intent ON intent.id = request.decision_intent_id AND intent.workspace_id = request.workspace_id
+WHERE request.workspace_id = $1 AND request.issue_id = $2 AND request.human_user_id = $3
+  AND request.authority = 'human' AND request.status = $4::text
+  AND request.created_at > $5
+  AND (intent.task_id = $6 OR intent.id = $7 OR intent.comment_id = $8)
+ORDER BY request.created_at, request.id
+LIMIT 1
+`
+
+type GetRelatedAskCardParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	IssueID     pgtype.UUID        `json:"issue_id"`
+	HumanUserID pgtype.UUID        `json:"human_user_id"`
+	Status      string             `json:"status"`
+	Since       pgtype.Timestamptz `json:"since"`
+	TaskID      pgtype.UUID        `json:"task_id"`
+	IntentID    pgtype.UUID        `json:"intent_id"`
+	CommentID   pgtype.UUID        `json:"comment_id"`
+}
+
+// CHE-12522: a card to the person on the issue that carries this very ask: it
+// came from the run that left the ask, from the ask's intent, or from the
+// comment the ask was refused on. A card on the same issue for another
+// question does not match, so it never settles an ask it did not carry.
+func (q *Queries) GetRelatedAskCard(ctx context.Context, arg GetRelatedAskCardParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, getRelatedAskCard,
+		arg.WorkspaceID,
+		arg.IssueID,
+		arg.HumanUserID,
+		arg.Status,
+		arg.Since,
+		arg.TaskID,
+		arg.IntentID,
+		arg.CommentID,
+	)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const hasOpenAskCard = `-- name: HasOpenAskCard :one
 SELECT EXISTS (
   SELECT 1 FROM decision_request request
