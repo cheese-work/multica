@@ -737,6 +737,52 @@ describe("ChatPage mobile search icon (CHE-5593)", () => {
 describe("ChatPage responsive layout", () => {
   const SELECT_PROMPT = "Pick a conversation, or start a new one with +";
 
+  it("fits an open compact conversation to the visual viewport and resets on close", () => {
+    layout.width = FOLD_INNER_PORTRAIT;
+    seedSession("session-1");
+    const viewport = Object.assign(new EventTarget(), { height: 500, offsetTop: 0, scale: 1 });
+    Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, value: 844 });
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: viewport });
+    const offsetParent = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetParent");
+    const shell = document.createElement("div");
+    vi.spyOn(shell, "getBoundingClientRect").mockReturnValue({ top: 44, bottom: 810 } as DOMRect);
+    Object.defineProperty(HTMLElement.prototype, "offsetParent", { configurable: true, get: () => shell });
+    try {
+      renderPage("session=session-1");
+      const conversation = screen.getByTestId("compact-conversation");
+      expect(conversation.style.bottom).toBe("310px");
+      expect(conversation.style.height).toBe("456px");
+      act(() => { viewport.offsetTop = 44; viewport.dispatchEvent(new Event("scroll")); });
+      expect(conversation.style.bottom).toBe("266px");
+      expect(conversation.style.height).toBe("500px");
+      act(() => { viewport.height = 844; viewport.dispatchEvent(new Event("resize")); });
+      expect(conversation.style.bottom).toBe("");
+      expect(conversation.style.height).toBe("");
+    } finally {
+      Reflect.deleteProperty(window, "visualViewport");
+      Reflect.deleteProperty(document.documentElement, "clientHeight");
+      if (offsetParent) Object.defineProperty(HTMLElement.prototype, "offsetParent", offsetParent);
+    }
+  });
+
+  it("keeps desktop two-pane layout when the visual viewport shrinks", () => {
+    seedSession("session-1");
+    Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, value: 844 });
+    Object.defineProperty(window, "visualViewport", {
+      configurable: true,
+      value: Object.assign(new EventTarget(), { height: 500, offsetTop: 0, scale: 1 }),
+    });
+    try {
+      renderPage("session=session-1");
+      expect(screen.queryByTestId("compact-conversation")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "select-thread" })).toBeInTheDocument();
+      expect(screen.getByText("chat-input")).toBeInTheDocument();
+    } finally {
+      Reflect.deleteProperty(window, "visualViewport");
+      Reflect.deleteProperty(document.documentElement, "clientHeight");
+    }
+  });
+
   it("folds to a single column on a foldable's inner screen held upright", () => {
     // Below the compact breakpoint, with nothing open, the page spends the
     // whole width on the thread list instead of an empty conversation pane.
