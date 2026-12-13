@@ -275,15 +275,36 @@ export function openLink(
 }
 
 /**
- * Origins that serve this Multica deployment. Agents paste links on any of
- * them (decision `card_link` uses the Tailscale host; people use the public
- * one), so a link on one of these is the same destination as on the current
- * origin. The single place to add a host.
+ * Parse a comma- or whitespace-separated list of app URLs into their origins.
+ * Entries that are not an http(s) URL are dropped; duplicates are collapsed.
  */
-export const KNOWN_MULTICA_ORIGINS: readonly string[] = [
-  "https://multica.congvc.dev",
-  "https://congvc-c00.taila6fa8a.ts.net:19443",
-];
+export function parseKnownOrigins(raw?: string | null): string[] {
+  const origins = new Set<string>();
+  for (const entry of (raw ?? "").split(/[\s,]+/)) {
+    if (!entry) continue;
+    try {
+      const url = new URL(entry);
+      if (url.protocol === "http:" || url.protocol === "https:") origins.add(url.origin);
+    } catch {
+      // Not a URL: ignore it rather than break link handling.
+    }
+  }
+  return [...origins];
+}
+
+/**
+ * Extra origins that serve this Multica deployment, beyond the current one.
+ * Agents paste links on any of them (decision `card_link` uses the private
+ * network host; people use the public one), so a link on one of these is the
+ * same destination as on the current origin. Configured per deployment with
+ * `NEXT_PUBLIC_APP_URL` (a comma-separated list); the current origin is always
+ * known and needs no entry. No host is hard-coded here.
+ */
+export function knownMulticaOrigins(): string[] {
+  return parseKnownOrigins(
+    typeof process !== "undefined" ? process.env.NEXT_PUBLIC_APP_URL : undefined,
+  );
+}
 
 /**
  * Rewrite an absolute link on a known Multica origin (or the current one) whose
@@ -294,6 +315,7 @@ export const KNOWN_MULTICA_ORIGINS: readonly string[] = [
 export function rewriteToCurrentOrigin(
   href: string,
   appOrigin?: string | null,
+  knownOrigins: readonly string[] = knownMulticaOrigins(),
 ): string | null {
   let target: URL;
   try {
@@ -303,7 +325,7 @@ export function rewriteToCurrentOrigin(
   }
   if (target.protocol !== "http:" && target.protocol !== "https:") return null;
   if (target.username || target.password) return null;
-  const known = appOrigin ? [...KNOWN_MULTICA_ORIGINS, appOrigin] : KNOWN_MULTICA_ORIGINS;
+  const known = appOrigin ? [...knownOrigins, appOrigin] : knownOrigins;
   const isKnown = known.some((o) => {
     try {
       return new URL(o).origin === target.origin;

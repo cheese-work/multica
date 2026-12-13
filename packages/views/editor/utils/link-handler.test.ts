@@ -9,6 +9,7 @@ import {
   parseWorkspaceEntityLink,
   parseWorkspaceChatLink,
   rewriteToCurrentOrigin,
+  parseKnownOrigins,
   toInternalAppPath,
 } from "./link-handler";
 
@@ -324,20 +325,38 @@ describe("existing reserved-slug workspaces", () => {
 });
 
 describe("known Multica origins (CHE-4832)", () => {
-  const TS = "https://congvc-c00.taila6fa8a.ts.net:19443";
+  const TS = "https://private.example.net:19443";
+  const PUBLIC = "https://app.example.org";
+  const KNOWN = [TS, PUBLIC];
   const S = "01a1bb4b-8f5d-72ed-81a4-f1af9eff03e9";
 
   it("rewrites a known-host route to the current origin, keeping query and hash", () => {
-    expect(rewriteToCurrentOrigin(`${TS}/acme/issues/MUL-1?a=1#c`, APP_ORIGIN)).toBe(
+    expect(rewriteToCurrentOrigin(`${TS}/acme/issues/MUL-1?a=1#c`, APP_ORIGIN, KNOWN)).toBe(
       `${APP_ORIGIN}/acme/issues/MUL-1?a=1#c`,
     );
   });
 
+  it("knows no host unless one is configured, and always knows the current origin", () => {
+    expect(rewriteToCurrentOrigin(`${TS}/acme/issues/MUL-1`, APP_ORIGIN, [])).toBeNull();
+    expect(rewriteToCurrentOrigin(`${APP_ORIGIN}/acme/issues/MUL-1?a=1`, APP_ORIGIN, [])).toBe(
+      `${APP_ORIGIN}/acme/issues/MUL-1?a=1`,
+    );
+  });
+
+  it("parses a configured origin list: commas or spaces, paths dropped, junk ignored", () => {
+    expect(parseKnownOrigins(` ${TS}/some/path, ${PUBLIC} ,not-a-url,ftp://x.example.org,${PUBLIC}`)).toEqual([
+      TS,
+      PUBLIC,
+    ]);
+    expect(parseKnownOrigins("")).toEqual([]);
+    expect(parseKnownOrigins(undefined)).toEqual([]);
+  });
+
   it("rejects lookalike hosts, external hosts, and non-route paths", () => {
-    expect(rewriteToCurrentOrigin(`https://multica.congvc.dev.evil.com/acme/issues/1`, APP_ORIGIN)).toBeNull();
-    expect(rewriteToCurrentOrigin(`https://evil.com/${TS}/acme/issues/1`, APP_ORIGIN)).toBeNull();
-    expect(rewriteToCurrentOrigin(`${TS}/uploads/a.pdf`, APP_ORIGIN)).toBeNull();
-    expect(rewriteToCurrentOrigin(`https://multica.congvc.dev@evil.com/acme/issues/1`, APP_ORIGIN)).toBeNull();
+    expect(rewriteToCurrentOrigin(`${PUBLIC}.evil.com/acme/issues/1`, APP_ORIGIN, KNOWN)).toBeNull();
+    expect(rewriteToCurrentOrigin(`https://evil.com/${TS}/acme/issues/1`, APP_ORIGIN, KNOWN)).toBeNull();
+    expect(rewriteToCurrentOrigin(`${TS}/uploads/a.pdf`, APP_ORIGIN, KNOWN)).toBeNull();
+    expect(rewriteToCurrentOrigin(`https://app.example.org@evil.com/acme/issues/1`, APP_ORIGIN, KNOWN)).toBeNull();
   });
 
   it("parses a DM link with and without message, rejects extras", () => {
@@ -347,7 +366,13 @@ describe("known Multica origins (CHE-4832)", () => {
     expect(parseWorkspaceChatLink(`/acme/chat?session=nope`)).toBeNull();
   });
 
-  it("toInternalAppPath accepts a known host", () => {
-    expect(toInternalAppPath(`${TS}/acme/issues/MUL-1`, APP_ORIGIN)).toBe("/acme/issues/MUL-1");
+  it("toInternalAppPath accepts a host configured in NEXT_PUBLIC_APP_URL, and none otherwise", () => {
+    expect(toInternalAppPath(`${TS}/acme/issues/MUL-1`, APP_ORIGIN)).toBeNull();
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", `${TS}, ${PUBLIC}`);
+    try {
+      expect(toInternalAppPath(`${TS}/acme/issues/MUL-1`, APP_ORIGIN)).toBe("/acme/issues/MUL-1");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

@@ -612,7 +612,7 @@ type UpdateWorkspaceRequest struct {
 
 	// ExpectedBeforeDigest drives two guarded paths: CHE-764's Hermes
 	// exception (hermesExceptionMatchesWorkspaceContext: this exact
-	// workspace, a `context` write, from exactly agent hermesExceptionAgentID)
+	// workspace, a `context` write, from exactly the configured agent)
 	// and CHE-1300's owner-only CAS (governed_instruction_owner_cas.go).
 	// Every other caller is refused when the key is present.
 	ExpectedBeforeDigest string `json:"expected_before_digest"`

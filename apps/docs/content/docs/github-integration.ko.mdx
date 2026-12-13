@@ -232,15 +232,15 @@ multica github stack-autolink set [--repo owner/repo] --mode off|report|link
 에이전트는 혼자서 GitHub 저장소를 만들 수 없습니다. 에이전트가 액션 파일을 준비하면 워크스페이스 소유자가 패스키로 승인합니다. 승인되면 서버가 에이전트에게 보이지 않는 조직 관리자 자격 증명으로 저장소를 만듭니다.
 
 ```bash
-multica github repo-create --org tevo-studio --name we006 \
-  --template tevo-studio/code-android-template --private \
+multica github repo-create --org example-org --name we006 \
+  --template example-org/code-android-template --private \
   --description "WE-006 app" --out repo-create.json
 multica decision request <issue> --action-file repo-create.json
 ```
 
 | 플래그 | 의미 |
 |---|---|
-| `--org` | 조직. `tevo-studio`와 `cheese-work`만 허용됩니다. |
+| `--org` | 조직. `example-org`와 `acme-org`는 예시 이름입니다. 배포에서 승인한 조직으로 바꿔 사용하세요. |
 | `--name` | 저장소 이름. |
 | `--template` | 선택 사항인 `owner/repo` 템플릿. 소유자도 승인된 조직이어야 합니다. GitHub generate API는 ref를 받지 않으므로 템플릿의 기본 브랜치가 사용됩니다. |
 | `--private`, `--visibility` | `private`(기본값), `internal`, `public`. 공개 저장소는 공개 행위이므로 `--class publish`로 요청하세요. |
@@ -254,7 +254,7 @@ multica decision request <issue> --action-file repo-create.json
 자격 증명은 API 서버에만 설정합니다. 각 조직을 그곳에서 저장소를 만들 수 있는 토큰에 연결하는 JSON 객체입니다.
 
 ```dotenv
-MULTICA_GITHUB_REPO_ADMIN_TOKENS={"tevo-studio":"<token>","cheese-work":"<token>"}
+MULTICA_GITHUB_REPO_ADMIN_TOKENS={"example-org":"<token>","acme-org":"<token>"}
 ```
 
 데몬은 이 변수를 모든 에이전트 환경에서 제거하며, 카드, 결과, 로그 어디에도 포함되지 않습니다. 설정하지 않으면 승인된 카드는 `credential_not_configured`로 실패합니다. GitHub App 자체에는 이를 위한 Administration 권한이 필요하지 않습니다.
@@ -305,9 +305,9 @@ App은 이 워크스페이스의 저장소 소유자에 설치되어 있어야 �
 ### 예시: 병합 후 배포 기다리기
 
 1. 병합 커밋 `M`의 검증 실행을 기다립니다.
-   `--until-gh-run cheese-work/multica:cd-qualification.yml@M --until-gh-run-state completed --expires-in 3h --on-timeout wake`
-2. 깨어난 실행이 배포 실행 ID를 찾습니다: `gh run list -R cheese-work/multica --workflow cd-deploy.yml --json databaseId,displayTitle`. 제목에 `M`이 들어 있는 실행을 고릅니다.
-3. 승인 게이트를 기다립니다: `--until-gh-run cheese-work/multica:RUN_ID --until-gh-run-state waiting --expires-in 6h --on-timeout wake`
+   `--until-gh-run acme-org/multica:cd-qualification.yml@M --until-gh-run-state completed --expires-in 3h --on-timeout wake`
+2. 깨어난 실행이 배포 실행 ID를 찾습니다: `gh run list -R acme-org/multica --workflow cd-deploy.yml --json databaseId,displayTitle`. 제목에 `M`이 들어 있는 실행을 고릅니다.
+3. 승인 게이트를 기다립니다: `--until-gh-run acme-org/multica:RUN_ID --until-gh-run-state waiting --expires-in 6h --on-timeout wake`
 4. 승인 후, 같은 규칙과 `--until-gh-run-state completed`로 완료를 기다립니다.
 
 ## 자체 호스팅 설정
