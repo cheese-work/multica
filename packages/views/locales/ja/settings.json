@@ -2199,6 +2199,12 @@
     "description": "紐づいた PR がすべてマージされたときに適用され、今後のマージにのみ影響します。",
     "none": "変更しない"
   },
+  "claude_attribution": {
+    "section_title": "Claude のコミット署名",
+    "label": "コミットと PR から Claude の署名を削除",
+    "description": "Claude エージェントは、コミットに「Co-Authored-By: Claude」を、プルリクエストの説明に Claude の署名行を追加しなくなります。オンにした後に開始する実行に適用されます。認証情報の分離下の実行は Claude Code の既定のままです。オンの間、エージェント独自の --settings 引数はデーモン自身の設定ファイルに置き換わります。",
+    "toast_failed": "設定を保存できませんでした。"
+  },
   "layout": {
     "scope": {
       "account": "アカウント · 全デバイスで同期",

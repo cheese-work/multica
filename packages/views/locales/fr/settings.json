@@ -2217,6 +2217,12 @@
     "description": "S’applique quand toutes les PR liées à une tâche sont fusionnées, pour les fusions à venir uniquement.",
     "none": "Ne pas changer"
   },
+  "claude_attribution": {
+    "section_title": "Signature des commits Claude",
+    "label": "Retirer la signature Claude des commits et des PR",
+    "description": "Les agents Claude cessent d’ajouter « Co-Authored-By: Claude » aux commits et la ligne de signature Claude aux descriptions de pull request. S’applique aux exécutions lancées après l’activation ; celles sous isolation des identifiants gardent le comportement par défaut de Claude Code. Tant que l’option est active, un argument personnalisé --settings d’un agent est remplacé par le fichier de réglages du démon.",
+    "toast_failed": "Impossible d’enregistrer le réglage."
+  },
   "layout": {
     "scope": {
       "account": "Compte · synchronisé",

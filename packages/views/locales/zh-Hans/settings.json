@@ -2199,6 +2199,12 @@
     "description": "关联的 PR 全部合并后生效，只影响之后合并的 PR。",
     "none": "不改变"
   },
+  "claude_attribution": {
+    "section_title": "Claude 提交署名",
+    "label": "从提交和 PR 中移除 Claude 署名",
+    "description": "Claude 智能体不再在提交中添加\"Co-Authored-By: Claude\"，也不再在 PR 描述中添加 Claude 署名行。仅对开启后新启动的运行生效；启用凭据隔离的运行仍保持 Claude Code 默认行为。开启期间，智能体自定义的 --settings 参数会被守护进程自己的设置文件取代。",
+    "toast_failed": "无法保存该设置。"
+  },
   "layout": {
     "scope": {
       "account": "账号 · 所有设备同步",
