@@ -141,10 +141,11 @@ export function useTimelineReadingAnchor(
     const stopInput = onUserScrollInput(scrollEl, () => {
       state.current.epoch += 1;
       state.current.active = true;
-      // Input precedes the browser's scroll event. Drop the old position now
-      // and capture after this frame's scroll has landed, so a resize callback
-      // cannot undo movement the reader just requested.
-      anchor = null;
+      // Input precedes the scroll event. Drop the old position now and capture
+      // after this frame's scroll has landed, so a resize callback cannot undo
+      // movement the reader just requested.
+      if (!anchor) capture();
+      else anchor = null;
       if (inputFrame !== undefined) cancelAnimationFrame(inputFrame);
       inputFrame = requestAnimationFrame(() => {
         inputFrame = undefined;
