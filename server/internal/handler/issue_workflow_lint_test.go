@@ -70,3 +70,41 @@ func TestLintIssueWorkflowUnknownIDIs404(t *testing.T) {
 	req := withURLParam(workflowRequest("GET", "/api/issue-workflows/"+id+"/lint", nil), "id", id)
 	testutil.Call(t, testHandler.LintIssueWorkflow, req).Want(http.StatusNotFound)
 }
+
+// WF016 on the lint route (CHE-12607): a sub-workflow step names a workflow
+// that is live, paused (its only handler agent has scheduling paused) or
+// retired (its only handler agent is archived). The state is read from the
+// database, not assumed.
+func TestLintIssueWorkflowFlagsRetiredAndPausedSubWorkflow(t *testing.T) {
+	seedTestCatalog(t)
+	agentID := createHandlerTestAgent(t, "WF016 child agent "+workflowTestSuffix(), nil)
+	child := createTestWorkflow(t, "Lint child "+workflowTestSuffix(), "in_progress")
+	setWorkflowHandoff(t, child.ID, "in_progress", handToAgent(agentID, "Build it.")).Want(http.StatusOK)
+	parent := createTestWorkflowSteps(t, "Lint parent "+workflowTestSuffix(), subWorkflowSteps(child.ID, 1))
+
+	if got := lintOne(t, parent.ID); lintRule(got, "WF016", "in_progress") {
+		t.Fatalf("a live sub-workflow raised WF016: %+v", got.Findings)
+	}
+
+	dbfx.Exec(t, `UPDATE agent SET scheduling_paused_at = now() WHERE id = $1`, agentID)
+	got := lintOne(t, parent.ID)
+	if !lintRule(got, "WF016", "in_progress") {
+		t.Fatalf("a paused sub-workflow raised no WF016: %+v", got.Findings)
+	}
+	for _, f := range got.Findings {
+		if f.Rule == "WF016" && f.Level != "warning" {
+			t.Errorf("paused sub-workflow level = %s, want warning", f.Level)
+		}
+	}
+
+	dbfx.Exec(t, `UPDATE agent SET scheduling_paused_at = NULL, archived_at = now(), archived_by = $2 WHERE id = $1`, agentID, testUserID)
+	got = lintOne(t, parent.ID)
+	if !lintRule(got, "WF016", "in_progress") {
+		t.Fatalf("a retired sub-workflow raised no WF016: %+v", got.Findings)
+	}
+	for _, f := range got.Findings {
+		if f.Rule == "WF016" && f.Level != "error" {
+			t.Errorf("retired sub-workflow level = %s, want error", f.Level)
+		}
+	}
+}
