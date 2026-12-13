@@ -415,3 +415,29 @@ func TestWorkspaceCommitAuthorAppLegacy(t *testing.T) {
 		})
 	}
 }
+
+func TestClaimGitIdentity(t *testing.T) {
+	t.Setenv("GITHUB_APP_SLUG", "")
+	cases := []struct {
+		name       string
+		settings   json.RawMessage
+		wantMode   string
+		wantBotSet bool
+	}{
+		{"no settings", nil, AgentGitIdentityModeHost, false},
+		{"commit_author_app off", json.RawMessage(`{"commit_author_app":false}`), AgentGitIdentityModeHost, false},
+		{"legacy commit_author_app keeps host mode but carries the bot identity", json.RawMessage(`{"commit_author_app":true}`), AgentGitIdentityModeHost, true},
+		{"explicit bot", json.RawMessage(`{"agent_git_identity_mode":"bot"}`), AgentGitIdentityModeBot, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mode, name, email := claimGitIdentity(context.Background(), tc.settings)
+			if mode != tc.wantMode {
+				t.Fatalf("mode = %q, want %q", mode, tc.wantMode)
+			}
+			if (name != "" && email != "") != tc.wantBotSet || (name == "") != (email == "") {
+				t.Fatalf("bot identity = (%q, %q), want set=%v", name, email, tc.wantBotSet)
+			}
+		})
+	}
+}
