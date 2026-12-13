@@ -75,6 +75,7 @@
     "./issues/undo": "./issues/undo.ts",
     "./issues/timeline-sort": "./issues/timeline-sort.ts",
     "./issues/comment-thread": "./issues/comment-thread.ts",
+    "./issues/timeline-store": "./issues/timeline-store.ts",
     "./issues/comment-deletion": "./issues/comment-deletion.ts",
     "./issues/supersession": "./issues/supersession.ts",
     "./issues/decision-fields": "./issues/decision-fields.ts",

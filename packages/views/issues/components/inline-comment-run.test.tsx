@@ -10,7 +10,8 @@ import type { AgentTask } from "@multica/core/types";
 import type { TaskMessagePayload } from "@multica/core/types/events";
 import { renderWithI18n } from "../../test/i18n";
 import { InlineCommentRun, PlacedInlineCommentRun, REPLY_PENDING_CALL_NOTICE_MS } from "./inline-comment-run";
-import type { CommentRun, DeliveredSteer } from "./comment-runs";
+import type { DeliveredSteer } from "./comment-runs";
+import { ingestTimeline } from "@multica/core/issues/timeline-store";
 
 const dispatchReasonCodeMock = vi.hoisted(() => vi.fn());
 
@@ -42,11 +43,11 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function setup(initialTask: AgentTask, hasReply = false, presentation: "inline" | "header" = "inline", steers?: CommentRun["steers"]) {
+function setup(initialTask: AgentTask, hasReply = false, presentation: "inline" | "header" = "inline") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   const view = (current: AgentTask, reply = hasReply) => <TooltipProvider>
     <QueryClientProvider client={client}>
-      <InlineCommentRun run={{ task: current, commentId: "comment", hasReply: reply, steers }} presentation={presentation} />
+      <InlineCommentRun run={{ task: current, commentId: "comment", hasReply: reply }} presentation={presentation} />
     </QueryClientProvider>
   </TooltipProvider>;
   const rendered = renderWithI18n(view(initialTask));
@@ -82,9 +83,11 @@ describe("InlineCommentRun", () => {
       { task_id: id, issue_id: "issue", seq: 2, type: "tool_result", tool: "exec_command", output: "ok", created_at: "2026-09-07T00:00:06Z" },
       { task_id: id, issue_id: "issue", seq: 3, type: "text", content: "Only touching web now.", created_at: "2026-09-07T00:00:20Z" },
     ]);
-    setup(task(), false, "inline", [{
-      id: "steer", actorType: "member", actorId: "user",
-      content: "Leave desktop alone.", deliveredAt: "2026-09-07T00:00:10Z",
+    const { client } = setup(task());
+    ingestTimeline(client, "issue", [{
+      id: "steer", type: "comment", actor_type: "member", actor_id: "user",
+      content: "Leave desktop alone.", created_at: "2026-09-07T00:00:08Z",
+      supplements: [{ task_id: id, agent_id: "agent", status: "delivered", delivered_at: "2026-09-07T00:00:10Z" }],
     }]);
     await screen.findByText("Only touching web now.");
     fireEvent.click(screen.getByRole("button", { name: /View activity/ }));
@@ -633,9 +636,11 @@ describe("PlacedInlineCommentRun below a published reply", () => {
 
 it.each(["inline", "header"] as const)("passes steering replies to the %s full log", async (presentation) => {
   vi.mocked(api.listTaskMessages).mockResolvedValue(messages);
-  setup(task(), false, presentation, [{
-    id: "reply-1", actorType: "user", actorId: "user-1",
-    content: "Check the boundary case.", deliveredAt: "2026-09-07T00:00:10Z",
+  const { client } = setup(task(), false, presentation);
+  ingestTimeline(client, "issue", [{
+    id: "reply-1", type: "comment", actor_type: "member", actor_id: "user-1",
+    content: "Check the boundary case.", created_at: "2026-09-07T00:00:08Z",
+    supplements: [{ task_id: id, status: "delivered", delivered_at: "2026-09-07T00:00:10Z" }],
   }]);
   fireEvent.click(screen.getByRole("button", { name: "Open full log" }));
   expect(await screen.findByRole("dialog")).toHaveTextContent("Check the boundary case.");

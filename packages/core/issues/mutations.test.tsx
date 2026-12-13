@@ -45,6 +45,7 @@ import type {
   TimelineEntry,
   UpdateIssueRequest,
 } from "../types";
+import { ingestTimeline, readTimeline } from "./timeline-store";
 
 vi.mock("../hooks", () => ({
   useWorkspaceId: () => "ws-1",
@@ -1307,7 +1308,7 @@ describe("comment mutations — owner revision and last activity", () => {
     qc.setQueryData<Issue>(detailKey, issue);
     qc.setQueryData<ListIssuesCache>(lastActivityKey, board);
     qc.setQueryData<ListIssuesCache>(positionKey, board);
-    qc.setQueryData<TimelineEntry[]>(issueKeys.timeline(issueId), [
+    ingestTimeline(qc, issueId, [
       {
         type: "comment",
         id: "comment-1",
@@ -1383,9 +1384,9 @@ describe("comment mutations — owner revision and last activity", () => {
     onTestFinished(() => configStore.getState().setCommentDeleteKeepRepliesSupported(false));
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     seed(qc);
-    const [root] = qc.getQueryData<TimelineEntry[]>(issueKeys.timeline(issueId))!;
+    const [root] = readTimeline(qc, issueId)!;
     const reply: TimelineEntry = { ...root!, id: "comment-2", parent_id: "comment-1", content: "reply" };
-    qc.setQueryData<TimelineEntry[]>(issueKeys.timeline(issueId), [root!, reply]);
+    ingestTimeline(qc, issueId, [root!, reply]);
     let confirm!: () => void;
     const deleteComment = vi.fn(() => new Promise<void>((resolve) => { confirm = resolve; }));
     setApiInstance({ deleteComment } as unknown as ApiClient);
@@ -1398,13 +1399,13 @@ describe("comment mutations — owner revision and last activity", () => {
       pending = result.current.mutateAsync("comment-1");
     });
     await waitFor(() => expect(deleteComment).toHaveBeenCalledWith("comment-1", { keepReplies: true }));
-    expect(qc.getQueryData<TimelineEntry[]>(issueKeys.timeline(issueId))).toEqual([root, reply]);
+    expect(readTimeline(qc, issueId)).toEqual([root, reply]);
 
     await act(async () => {
       confirm();
       await pending;
     });
-    const timeline = qc.getQueryData<TimelineEntry[]>(issueKeys.timeline(issueId))!;
+    const timeline = readTimeline(qc, issueId)!;
     expect(timeline.map((e) => e.id)).toEqual(["comment-1", "comment-2"]);
     expect(timeline[0]).toMatchObject({ content: "" });
     expect(timeline[0]?.deleted_at).toEqual(expect.any(String));
@@ -1417,9 +1418,9 @@ describe("comment mutations — owner revision and last activity", () => {
   it("mirrors a reply-deleting server when the capability is not declared", async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     seed(qc);
-    const [root] = qc.getQueryData<TimelineEntry[]>(issueKeys.timeline(issueId))!;
+    const [root] = readTimeline(qc, issueId)!;
     const reply: TimelineEntry = { ...root!, id: "comment-2", parent_id: "comment-1", content: "reply" };
-    qc.setQueryData<TimelineEntry[]>(issueKeys.timeline(issueId), [root!, reply]);
+    ingestTimeline(qc, issueId, [root!, reply]);
     const deleteComment = vi.fn().mockResolvedValue(undefined);
     setApiInstance({ deleteComment } as unknown as ApiClient);
     const { result } = renderHook(() => useDeleteComment(issueId), {
@@ -1431,14 +1432,14 @@ describe("comment mutations — owner revision and last activity", () => {
     });
 
     expect(deleteComment).toHaveBeenCalledWith("comment-1", { keepReplies: false });
-    expect(qc.getQueryData<TimelineEntry[]>(issueKeys.timeline(issueId))).toEqual([]);
+    expect(readTimeline(qc, issueId)).toEqual([]);
     qc.clear();
   });
 
   it("leaves the timeline untouched when the delete fails", async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     seed(qc);
-    const before = qc.getQueryData<TimelineEntry[]>(issueKeys.timeline(issueId));
+    const before = readTimeline(qc, issueId);
     setApiInstance({
       deleteComment: vi.fn().mockRejectedValue(new Error("nope")),
     } as unknown as ApiClient);
@@ -1450,7 +1451,7 @@ describe("comment mutations — owner revision and last activity", () => {
       await result.current.mutateAsync("comment-1").catch(() => undefined);
     });
 
-    expect(qc.getQueryData<TimelineEntry[]>(issueKeys.timeline(issueId))).toBe(before);
+    expect(readTimeline(qc, issueId)).toEqual(before);
     qc.clear();
   });
 });
@@ -1492,11 +1493,11 @@ describe("useResolveComment", () => {
       makeComment("root2", null, null),
       makeComment("a2", "root2", "2026-01-01T00:05:00Z"),
     ];
-    qc.setQueryData<TimelineEntry[]>(issueKeys.timeline(ISSUE_ID), entries);
+    ingestTimeline(qc, ISSUE_ID, entries);
   }
 
   function resolvedIds(qc: QueryClient): string[] {
-    const cache = qc.getQueryData<TimelineEntry[]>(issueKeys.timeline(ISSUE_ID)) ?? [];
+    const cache = readTimeline(qc, ISSUE_ID) ?? [];
     return cache.filter((e) => e.resolved_at).map((e) => e.id).sort();
   }
 
@@ -1547,7 +1548,7 @@ describe("useResolveComment", () => {
 
   it("unresolve only clears its own row, never siblings", async () => {
     // Legacy state: two resolved comments coexist in one thread.
-    qc.setQueryData<TimelineEntry[]>(issueKeys.timeline(ISSUE_ID), [
+    ingestTimeline(qc, ISSUE_ID, [
       makeComment("root1", null, null),
       makeComment("a1", "root1", "2026-01-01T00:01:00Z"),
       makeComment("b1", "root1", "2026-01-01T00:02:00Z"),
@@ -1610,7 +1611,7 @@ describe("useCreateComment — sibling caches under a shared key prefix", () => 
   });
 
   it("appends the created comment even when non-row table caches are loaded", async () => {
-    qc.setQueryData<TimelineEntry[]>(issueKeys.timeline(ISSUE_ID), []);
+    ingestTimeline(qc, ISSUE_ID, []);
     // Grouped rows are an infinite cache and facets a plain object — both live
     // under the `table-query` prefix next to the row pages, and neither has a
     // `rows` array.
@@ -1634,7 +1635,7 @@ describe("useCreateComment — sibling caches under a shared key prefix", () => 
     });
 
     expect(
-      qc.getQueryData<TimelineEntry[]>(issueKeys.timeline(ISSUE_ID))?.map((e) => e.id),
+      readTimeline(qc, ISSUE_ID)?.map((e) => e.id),
     ).toEqual(["comment-1"]);
   });
 });
@@ -1662,7 +1663,7 @@ describe("comment mutations — 422 invalid_agent_mentions", () => {
 
   it("a rejected edit rolls the optimistic content back", async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    qc.setQueryData<TimelineEntry[]>(issueKeys.timeline(issueId), [entry("before")]);
+    ingestTimeline(qc, issueId, [entry("before")]);
     setApiInstance({ updateComment: vi.fn().mockRejectedValue(rejection()) } as unknown as ApiClient);
     const { result } = renderHook(() => useUpdateComment(issueId), { wrapper: createWrapper(qc) });
 
@@ -1672,13 +1673,13 @@ describe("comment mutations — 422 invalid_agent_mentions", () => {
       ).rejects.toBeInstanceOf(ApiError);
     });
 
-    expect(qc.getQueryData<TimelineEntry[]>(issueKeys.timeline(issueId))?.[0]?.content).toBe("before");
+    expect(readTimeline(qc, issueId)?.[0]?.content).toBe("before");
     qc.clear();
   });
 
   it("a rejected create adds no timeline row", async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    qc.setQueryData<TimelineEntry[]>(issueKeys.timeline(issueId), []);
+    ingestTimeline(qc, issueId, []);
     setApiInstance({ createComment: vi.fn().mockRejectedValue(rejection()) } as unknown as ApiClient);
     const { result } = renderHook(() => useCreateComment(issueId), { wrapper: createWrapper(qc) });
 
@@ -1686,7 +1687,7 @@ describe("comment mutations — 422 invalid_agent_mentions", () => {
       await expect(result.current.mutateAsync({ content: "x" })).rejects.toBeInstanceOf(ApiError);
     });
 
-    expect(qc.getQueryData<TimelineEntry[]>(issueKeys.timeline(issueId))).toEqual([]);
+    expect(readTimeline(qc, issueId)).toEqual([]);
     qc.clear();
   });
 });
@@ -1807,7 +1808,7 @@ describe("useToggleCommentReaction — 0ms optimistic updates & rollback", () =>
     const addReaction = vi.fn(() => addPromise);
     setApiInstance({ addReaction } as unknown as ApiClient);
 
-    qc.setQueryData<TimelineEntry[]>(issueKeys.timeline(ISSUE_ID), [makeCommentEntry()]);
+    ingestTimeline(qc, ISSUE_ID, [makeCommentEntry()]);
     qc.setQueryData<Comment[]>(issueKeys.commentThread(ISSUE_ID, COMMENT_ID), [makeCommentRecord()]);
 
     const { result } = renderHook(() => useToggleCommentReaction(ISSUE_ID), {
@@ -1824,7 +1825,7 @@ describe("useToggleCommentReaction — 0ms optimistic updates & rollback", () =>
     });
 
     // Synchronous 0ms update before server resolves
-    const pendingTimeline = qc.getQueryData<TimelineEntry[]>(issueKeys.timeline(ISSUE_ID));
+    const pendingTimeline = readTimeline(qc, ISSUE_ID);
     expect(pendingTimeline?.[0]?.reactions).toHaveLength(1);
     expect(pendingTimeline?.[0]?.reactions?.[0]).toMatchObject({
       comment_id: COMMENT_ID,
@@ -1850,7 +1851,7 @@ describe("useToggleCommentReaction — 0ms optimistic updates & rollback", () =>
     });
 
     await waitFor(() => {
-      const settledTimeline = qc.getQueryData<TimelineEntry[]>(issueKeys.timeline(ISSUE_ID));
+      const settledTimeline = readTimeline(qc, ISSUE_ID);
       expect(settledTimeline?.[0]?.reactions).toEqual([serverReaction]);
       const settledThread = qc.getQueryData<Comment[]>(issueKeys.commentThread(ISSUE_ID, COMMENT_ID));
       expect(settledThread?.[0]?.reactions).toEqual([serverReaction]);
@@ -1871,7 +1872,7 @@ describe("useToggleCommentReaction — 0ms optimistic updates & rollback", () =>
     const addReaction = vi.fn(() => addPromise);
     setApiInstance({ addReaction } as unknown as ApiClient);
 
-    qc.setQueryData<TimelineEntry[]>(issueKeys.timeline(ISSUE_ID), [
+    ingestTimeline(qc, ISSUE_ID, [
       makeCommentEntry([existingOther]),
     ]);
 
@@ -1889,7 +1890,7 @@ describe("useToggleCommentReaction — 0ms optimistic updates & rollback", () =>
     });
 
     expect(
-      qc.getQueryData<TimelineEntry[]>(issueKeys.timeline(ISSUE_ID))?.[0]?.reactions?.map((r) => r.emoji),
+      readTimeline(qc, ISSUE_ID)?.[0]?.reactions?.map((r) => r.emoji),
     ).toEqual(["🔥", "👍"]);
 
     await act(async () => {
@@ -1899,7 +1900,7 @@ describe("useToggleCommentReaction — 0ms optimistic updates & rollback", () =>
 
     await waitFor(() => {
       expect(
-        qc.getQueryData<TimelineEntry[]>(issueKeys.timeline(ISSUE_ID))?.[0]?.reactions,
+        readTimeline(qc, ISSUE_ID)?.[0]?.reactions,
       ).toEqual([existingOther]);
     });
   });
@@ -1926,7 +1927,7 @@ describe("useToggleCommentReaction — 0ms optimistic updates & rollback", () =>
     const removeReaction = vi.fn(() => removePromise);
     setApiInstance({ removeReaction } as unknown as ApiClient);
 
-    qc.setQueryData<TimelineEntry[]>(issueKeys.timeline(ISSUE_ID), [
+    ingestTimeline(qc, ISSUE_ID, [
       makeCommentEntry([first, second]),
     ]);
 
@@ -1945,7 +1946,7 @@ describe("useToggleCommentReaction — 0ms optimistic updates & rollback", () =>
 
     // Removed synchronously before server responds
     expect(
-      qc.getQueryData<TimelineEntry[]>(issueKeys.timeline(ISSUE_ID))?.[0]?.reactions,
+      readTimeline(qc, ISSUE_ID)?.[0]?.reactions,
     ).toEqual([second]);
 
     await act(async () => {
@@ -1955,7 +1956,7 @@ describe("useToggleCommentReaction — 0ms optimistic updates & rollback", () =>
 
     await waitFor(() => {
       expect(
-        qc.getQueryData<TimelineEntry[]>(issueKeys.timeline(ISSUE_ID))?.[0]?.reactions,
+        readTimeline(qc, ISSUE_ID)?.[0]?.reactions,
       ).toEqual([first, second]);
     });
   });
@@ -2140,7 +2141,7 @@ describe("useCreateComment — optimistic pending comments, steer receipts & unm
         }),
     );
     setApiInstance({ createComment } as unknown as ApiClient);
-    qc.setQueryData<TimelineEntry[]>(issueKeys.timeline(ISSUE_ID), []);
+    ingestTimeline(qc, ISSUE_ID, []);
 
     const { result, unmount } = renderHook(() => useCreateComment(ISSUE_ID), {
       wrapper: createWrapper(qc),
@@ -2177,7 +2178,7 @@ describe("useCreateComment — optimistic pending comments, steer receipts & unm
       updated_at: "2026-08-20T00:00:01Z",
     };
     usePendingCommentsStore.getState().matchIncomingComment(ISSUE_ID, wsComment);
-    qc.setQueryData<TimelineEntry[]>(issueKeys.timeline(ISSUE_ID), [
+    ingestTimeline(qc, ISSUE_ID, [
       {
         type: "comment",
         id: wsComment.id,
@@ -2213,7 +2214,7 @@ describe("useCreateComment — optimistic pending comments, steer receipts & unm
     await waitFor(() =>
       expect(usePendingCommentsStore.getState().byIssue[ISSUE_ID]).toBeUndefined(),
     );
-    const timeline = qc.getQueryData<TimelineEntry[]>(issueKeys.timeline(ISSUE_ID)) ?? [];
+    const timeline = readTimeline(qc, ISSUE_ID) ?? [];
     expect(timeline).toHaveLength(1);
     expect(timeline[0]?.supplements).toHaveLength(1);
     expect(timeline[0]?.supplements?.[0]?.task_id).toBe("task-1");
@@ -2237,7 +2238,7 @@ describe("useCreateComment — optimistic pending comments, steer receipts & unm
         updated_at: "2026-08-20T00:01:00Z",
       });
     setApiInstance({ createComment } as unknown as ApiClient);
-    qc.setQueryData<TimelineEntry[]>(issueKeys.timeline(ISSUE_ID), []);
+    ingestTimeline(qc, ISSUE_ID, []);
 
     const { result } = renderHook(() => useCreateComment(ISSUE_ID), {
       wrapper: createWrapper(qc),
@@ -2267,7 +2268,7 @@ describe("useCreateComment — optimistic pending comments, steer receipts & unm
       expect(usePendingCommentsStore.getState().byIssue[ISSUE_ID]).toBeUndefined(),
     );
     expect(
-      qc.getQueryData<TimelineEntry[]>(issueKeys.timeline(ISSUE_ID))?.map((e) => e.id),
+      readTimeline(qc, ISSUE_ID)?.map((e) => e.id),
     ).toEqual(["comment-retried-1"]);
   });
 });
