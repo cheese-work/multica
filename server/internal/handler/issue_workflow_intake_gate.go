@@ -249,7 +249,7 @@ func loadOutcomeFacts(ctx context.Context, q *db.Queries, issue db.Issue) *issue
 	if merged.IsZero() {
 		var prMerged pgtype.Timestamptz
 		err := q.Conn().QueryRow(ctx, `
-			SELECT max(pr.merged_at)
+			SELECT max(coalesce(pr.merged_at, pr.pr_updated_at))
 			FROM issue_pull_request ipr
 			JOIN github_pull_request pr ON pr.id = ipr.pull_request_id
 			WHERE ipr.issue_id = $1 AND ipr.link_kind = 'closing' AND pr.state = 'merged'`, issue.ID).Scan(&prMerged)

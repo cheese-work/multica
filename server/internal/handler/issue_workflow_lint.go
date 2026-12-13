@@ -132,9 +132,15 @@ func (h *Handler) workflowLintEnv(ctx context.Context, wsUUID pgtype.UUID, rows 
 		return env, nil, err
 	}
 
-	env.Workflows = make(map[string]bool, len(rows))
+	defs := decodeRows(rows)
+	env.Workflows = make(map[string]workflowlint.WorkflowRef, len(rows))
 	for _, row := range rows {
-		env.Workflows[uuidToString(row.ID)] = true
+		id := uuidToString(row.ID)
+		var def *issueworkflow.Definition
+		if d, ok := defs[id]; ok {
+			def = &d
+		}
+		env.Workflows[id] = workflowlint.RefOf(def, env.Agents)
 	}
 
 	// Lint reads only how many projects use each workflow (Usage.Projects), never

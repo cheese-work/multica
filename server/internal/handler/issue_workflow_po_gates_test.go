@@ -115,20 +115,60 @@ func TestRefuseAgentOwnedCommentGivesTheCommand(t *testing.T) {
 	}
 }
 
-// L4 (CHE-12607): moving an issue to todo in a paused project is allowed, with
-// one entry_gate_warning that names the paused project.
+// pausedTodoCase is an issue in a paused project whose workflow has a todo step.
+func pausedTodoCase(t *testing.T, id int64) (c edgeCase, projectID string) {
+	t.Helper()
+	c = newEdgeCase(t, id, intakePOSteps("off"))
+	dbfx.QueryRow(t, `SELECT project_id::text FROM issue WHERE id = $1`, c.issueID).Scan(&projectID)
+	dbfx.Exec(t, `UPDATE project SET status = 'paused' WHERE id = $1`, projectID)
+	return c, projectID
+}
+
+func pausedWarnings(t *testing.T, issueID string) int {
+	t.Helper()
+	return dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'entry_gate_warning' AND details::text LIKE '%project_active%'`, issueID)
+}
+
+// L4 (CHE-12607): a person moving an issue to todo in a paused project is
+// allowed, with one entry_gate_warning that names the paused project. An
+// agent's write is refused by the project write guard before any gate.
 func TestPausedProjectIntakeWarnsOnTodo(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
 	}
-	c := newEdgeCase(t, 12607040, intakePOSteps("off"))
-	var projectID string
-	dbfx.QueryRow(t, `SELECT project_id::text FROM issue WHERE id = $1`, c.issueID).Scan(&projectID)
-	dbfx.Exec(t, `UPDATE project SET status = 'paused' WHERE id = $1`, projectID)
+	c, _ := pausedTodoCase(t, 12607040)
 
-	moveIssue(t, c.issueID, "todo").Want(http.StatusOK)
+	moveIssue(t, c.issueID, "todo").Want(http.StatusForbidden)
+	wantIssueStatus(t, c.issueID, "backlog")
+
+	updateIssueForTest(t, c.issueID, map[string]any{"status": "todo"}).Want(http.StatusOK)
 	wantIssueStatus(t, c.issueID, "todo")
-	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'entry_gate_warning' AND details::text LIKE '%project_active%'`, c.issueID); n != 1 {
+	if n := pausedWarnings(t, c.issueID); n != 1 {
 		t.Fatalf("paused-project warnings = %d, want 1", n)
 	}
+}
+
+// L4 (CHE-12607), create path: a person creating an issue on todo in a paused
+// project gets the same single warning; an active project gets none.
+func TestPausedProjectIntakeWarnsOnCreate(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	c, projectID := pausedTodoCase(t, 12607041)
+	create := func(project string) string {
+		var created struct {
+			ID string `json:"id"`
+		}
+		body := map[string]any{"title": "paused intake " + workflowTestSuffix(), "project_id": project, "status": "todo"}
+		testutil.Call(t, testHandler.CreateIssue, newRequest("POST", "/api/issues?workspace_id="+testWorkspaceID, body)).Want(http.StatusCreated).JSON(&created)
+		return created.ID
+	}
+	if n := pausedWarnings(t, create(projectID)); n != 1 {
+		t.Fatalf("paused-project create warnings = %d, want 1", n)
+	}
+	dbfx.Exec(t, `UPDATE project SET status = 'in_progress' WHERE id = $1`, projectID)
+	if n := pausedWarnings(t, create(projectID)); n != 0 {
+		t.Fatalf("active-project create warnings = %d, want 0", n)
+	}
+	_ = c
 }
