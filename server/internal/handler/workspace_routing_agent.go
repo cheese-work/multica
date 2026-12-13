@@ -445,14 +445,25 @@ func setRoutingJobRaw(stored map[string]json.RawMessage, cfg RoutingAgentConfig)
 	return err
 }
 
-// routerAgentSet returns a predicate for the workspace's configured Router
-// agents: the primary, the fallback and every per-status override
-// (CHE-12075). Nothing is a Router when routing is off or unreadable.
-func routerAgentSet(ctx context.Context, q *db.Queries, ws pgtype.UUID) func(pgtype.UUID) bool {
+// routerAgentSet returns a predicate for the Routers that apply to the workflow
+// with this scope (see routerScope): the primary, the fallback, every
+// status-wide override and the overrides of that workflow's own steps
+// (CHE-12075). An override scoped to another workflow (<workflow_id>:<status>)
+// makes its agent a Router there only, so it never disqualifies that agent as
+// an author elsewhere (CHE-12570). Nothing is a Router when routing is off or
+// unreadable.
+func routerAgentSet(ctx context.Context, q *db.Queries, ws pgtype.UUID, scope string) func(pgtype.UUID) bool {
 	cfg, err := loadRoutingAgent(ctx, q, ws)
 	if err != nil || cfg.AgentID == "" {
 		return func(pgtype.UUID) bool { return false }
 	}
+	ids := routerAgentIDs(cfg, scope)
+	return func(id pgtype.UUID) bool { return ids[id] }
+}
+
+// routerAgentIDs is the Router set of cfg for the workflow with this scope; ""
+// is an issue with no workflow, which only status-wide overrides reach.
+func routerAgentIDs(cfg RoutingAgentConfig, scope string) map[pgtype.UUID]bool {
 	ids := map[pgtype.UUID]bool{}
 	add := func(raw string) {
 		if id, err := util.ParseUUID(raw); err == nil && id.Valid {
@@ -461,8 +472,23 @@ func routerAgentSet(ctx context.Context, q *db.Queries, ws pgtype.UUID) func(pgt
 	}
 	add(cfg.AgentID)
 	add(cfg.FallbackAgentID)
-	for _, raw := range cfg.Overrides {
+	for key, raw := range cfg.Overrides {
+		if workflow, _, scoped := strings.Cut(key, ":"); scoped && (scope == "" || workflow != scope) {
+			continue
+		}
 		add(raw)
 	}
-	return func(id pgtype.UUID) bool { return ids[id] }
+	return ids
+}
+
+// routerScope is the override-key scope of the workflow an issue follows: its
+// own workflow, else its project's ("" when it has none).
+func routerScope(ctx context.Context, q *db.Queries, ws, workflowID, projectID pgtype.UUID) string {
+	var project db.Project
+	if !workflowID.Valid && projectID.Valid {
+		if p, err := q.GetProjectInWorkspace(ctx, db.GetProjectInWorkspaceParams{ID: projectID, WorkspaceID: ws}); err == nil {
+			project = p
+		}
+	}
+	return service.WorkflowScope(ctx, q, workflowID, project)
 }

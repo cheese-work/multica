@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { motion } from "motion/react";
 import {
   AlarmClock,
   Bell,
@@ -16,6 +17,7 @@ import {
   MessagesSquare,
   Mic,
   Palette,
+  Plug,
   Search,
   Server,
   ShieldCheck,
@@ -28,7 +30,7 @@ import {
   Workflow,
   Zap,
 } from "@multica/ui/icons";
-import { prefersReducedMotion } from "@multica/core/appearance";
+import { prefersReducedMotion, useReducedMotion } from "@multica/core/appearance";
 import { useCurrentWorkspace, useWorkspacePaths } from "@multica/core/paths";
 import { useFeatureEnabled } from "@multica/core/config";
 import { useCurrentMember } from "@multica/core/permissions";
@@ -38,6 +40,7 @@ import {
   PROJECT_WORKFLOWS_V1_FLAG,
 } from "@multica/core/feature-flags";
 import { TooltipHint } from "@multica/ui/components/common/tooltip-hint";
+import { UI_EASE_OUT, UI_MOTION_DURATION } from "@multica/ui/lib/motion";
 import { cn } from "@multica/ui/lib/utils";
 import { movedAppsHref, resolveSettingsLocation, settingsHref } from "./settings-navigation";
 import { AppLink, useNavigation } from "../../navigation";
@@ -62,6 +65,7 @@ import { localVoiceAPI } from "../../platform/local-voice";
 import { VoiceInputTab } from "./voice-input-tab";
 import { PluginsTab } from "./plugins-tab";
 import { McpTab } from "./mcp-tab";
+import { MulticaMcpTab } from "./multica-mcp-tab";
 import { BillingTab } from "./billing-tab";
 import { ExportPrivacyTab } from "./export-privacy-tab";
 import {
@@ -138,6 +142,7 @@ const ANCHOR_WAIT_MS = 1500;
 
 export function SettingsPage({ extraDeviceTabs = [] }: SettingsPageProps = {}) {
   const { t } = useT("settings");
+  const reduceMotion = useReducedMotion();
   const workspace = useCurrentWorkspace();
   const workspaceName = workspace?.name ?? t(($) => $.page.workspace_fallback);
   const { role, isLoading: roleLoading } = useCurrentMember(workspace?.id ?? "");
@@ -312,6 +317,12 @@ export function SettingsPage({ extraDeviceTabs = [] }: SettingsPageProps = {}) {
             entry("mcp", t(($) => $.page.tabs.mcp), Server, <McpTab />, {
               adminOnly: true,
             }),
+            entry(
+              "multica-mcp",
+              t(($) => $.page.tabs.multica_mcp),
+              Plug,
+              <MulticaMcpTab />,
+            ),
             ...(pluginsEnabled
               ? [
                   entry("plugins", t(($) => $.page.tabs.plugins), Blocks, <PluginsTab />, {
@@ -667,17 +678,31 @@ export function SettingsPage({ extraDeviceTabs = [] }: SettingsPageProps = {}) {
           </div>
         </PageHeader>
         <SettingsHeaderContext.Provider value={headerSlots}>
+          {/* scrollbar-gutter both-edges: keeps the centered column's width and
+              horizontal centre steady when content toggles between overflowing
+              and fitting (e.g. Storage All vs Cleanable), and keeps it aligned
+              with SETTINGS_HEADER_RAIL on wide windows under classic scrollbars;
+              overlay scrollbars reserve nothing and render unchanged. */}
           <div
             ref={attachContent}
             key={contentKey}
             data-tab-scroll-root={`settings:${contentKey}`}
-            className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain"
+            className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges]"
           >
-            <div className="mx-auto w-full max-w-(--settings-column) px-4 py-6 sm:px-6 md:px-10 md:py-8">
+            <motion.div
+              initial={reduceMotion ? false : { opacity: 0, y: 3 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={
+                reduceMotion
+                  ? { duration: 0 }
+                  : { duration: UI_MOTION_DURATION.fast, ease: UI_EASE_OUT }
+              }
+              className="mx-auto w-full max-w-(--settings-column) px-4 py-6 sm:px-6 md:px-10 md:py-8"
+            >
               {roleLoading && scopeOf(active.value)?.key === "workspace"
                 ? null
                 : active.content}
-            </div>
+            </motion.div>
           </div>
         </SettingsHeaderContext.Provider>
       </div>

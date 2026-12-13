@@ -83,6 +83,8 @@ const LATER_COMMAND = /^\/later(?:\s+([\s\S]*))?$/i;
 interface ChatInputProps {
   /** Comments on agent replies for this DM. They are sent with the next message as quotes. */
   annotationScope?: ChatInputAnnotations;
+  /** A compact pill (for example the wakeup reminder) that shares one row with the comment chip above the composer. */
+  composerStrip?: ReactNode;
   onRename?: (title: string) => Promise<boolean>;
   /**
    * Handles `/later [duration]` (the owner snoozes the DM; nothing is sent to
@@ -262,6 +264,7 @@ const PAGE_CONTEXT_SHORTCUT = {
 
 export function ChatInput({
   annotationScope,
+  composerStrip,
   onSend,
   onRename,
   onLater,
@@ -1008,17 +1011,22 @@ export function ChatInput({
         noAgent && "cursor-not-allowed",
       )}
     >
-      {annotationScope && annotations.length > 0 && (
+      {(composerStrip || (annotationScope && annotations.length > 0)) && (
         <div className={CHAT_COLUMN}>
-          <ChatAnnotationChip
-            draftKey={annotationScope.draftKey}
-            annotations={annotations}
-            disabled={!!disabled || !!noAgent}
-            onEditAnnotation={annotationScope.onEditAnnotation}
-            activeId={annotationScope.activeId}
-            onActiveChange={annotationScope.onActiveChange}
-            onEmpty={() => editorRef.current?.focus()}
-          />
+          <div data-slot="chat-composer-strip" className="mb-1.5 flex min-w-0 flex-nowrap items-center gap-1.5">
+            {composerStrip}
+            {annotationScope && annotations.length > 0 && (
+              <ChatAnnotationChip
+                draftKey={annotationScope.draftKey}
+                annotations={annotations}
+                disabled={!!disabled || !!noAgent}
+                onEditAnnotation={annotationScope.onEditAnnotation}
+                activeId={annotationScope.activeId}
+                onActiveChange={annotationScope.onActiveChange}
+                onEmpty={() => editorRef.current?.focus()}
+              />
+            )}
+          </div>
         </div>
       )}
       <div
@@ -1057,13 +1065,6 @@ export function ChatInput({
           togglePageContext();
         }}
       >
-        {showRunHint && (
-          <p role="status" className={cn("px-3 pt-2 text-caption", willSteer ? "text-brand" : "text-muted-foreground")}>
-            {willSteer
-              ? tIssues(($) => $.comment.recipient_steer)
-              : tIssues(($) => $.comment.recipient_after_run)}
-          </p>
-        )}
         {attachedPage && (
           <div className="flex min-w-0 items-center px-3 pt-2">
             <span
@@ -1203,7 +1204,7 @@ export function ChatInput({
           aria-hidden={voice.showStrip || undefined}
           inert={voice.showStrip}
           className={cn(
-            "absolute bottom-1 right-1.5 flex items-center gap-1 transition-opacity duration-150 motion-reduce:transition-none",
+            "absolute bottom-1 right-1.5 flex max-w-[70%] items-center gap-1 transition-opacity duration-150 motion-reduce:transition-none",
             voice.showStrip && "pointer-events-none opacity-0",
           )}
         >
@@ -1219,6 +1220,20 @@ export function ChatInput({
             >
               <Scan />
             </IconButton>
+          )}
+          {showRunHint && (
+            <span
+              role="status"
+              data-slot="chat-run-hint"
+              className={cn(
+                "min-w-0 truncate px-1 text-caption",
+                willSteer ? "text-brand" : "text-muted-foreground",
+              )}
+            >
+              {willSteer
+                ? tIssues(($) => $.comment.recipient_steer)
+                : tIssues(($) => $.comment.recipient_after_run)}
+            </span>
           )}
           <SubmitButton
             onClick={submit}

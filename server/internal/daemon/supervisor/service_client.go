@@ -27,6 +27,9 @@ type ServiceClient struct {
 	ownInSeq   uint64
 	standalone bool
 
+	signalMu      sync.Mutex
+	signalHandler func(ControlSignal)
+
 	mu      sync.Mutex
 	reqSeq  uint64
 	pending map[string]chan ServiceResponsePayload
@@ -80,11 +83,36 @@ func (c *ServiceClient) Start() {
 				return
 			}
 			c.ownInSeq = env.Seq
-			if env.Type == MsgServiceResponse {
+			switch env.Type {
+			case MsgServiceResponse:
 				_ = c.deliverEnvelope(env)
+			case MsgControlSignal:
+				c.deliverSignal(env)
 			}
 		}
 	}()
+}
+
+// SetSignalHandler installs the callback for control signals the supervisor
+// routes to this generation. The handler runs on the read loop and must not
+// block.
+func (c *ServiceClient) SetSignalHandler(fn func(ControlSignal)) {
+	c.signalMu.Lock()
+	c.signalHandler = fn
+	c.signalMu.Unlock()
+}
+
+func (c *ServiceClient) deliverSignal(env Envelope) {
+	var sig ControlSignal
+	if err := json.Unmarshal(env.Payload, &sig); err != nil || sig.TaskID == "" {
+		return
+	}
+	c.signalMu.Lock()
+	fn := c.signalHandler
+	c.signalMu.Unlock()
+	if fn != nil {
+		fn(sig)
+	}
 }
 
 func (c *ServiceClient) Close() {
@@ -308,4 +336,57 @@ func (c *ServiceClient) ReleaseTask(ctx context.Context, taskID string) error {
 		return decodeServiceError(resp.Error)
 	}
 	return nil
+}
+
+// PublishOwnership tells the supervisor what this generation can vouch for.
+func (c *ServiceClient) PublishOwnership(ctx context.Context, facts OwnershipFacts) error {
+	data, err := json.Marshal(facts)
+	if err != nil {
+		return err
+	}
+	resp, err := c.Call(ctx, ServiceRequestPayload{Op: ServiceOpOwnershipPublish, Data: data})
+	if err != nil {
+		return err
+	}
+	if !resp.OK {
+		return decodeServiceError(resp.Error)
+	}
+	return nil
+}
+
+// OwnershipUnion returns what every other generation holds right now.
+func (c *ServiceClient) OwnershipUnion(ctx context.Context) (OwnershipUnion, error) {
+	resp, err := c.Call(ctx, ServiceRequestPayload{Op: ServiceOpOwnershipUnion})
+	if err != nil {
+		return OwnershipUnion{}, err
+	}
+	if !resp.OK {
+		return OwnershipUnion{}, decodeServiceError(resp.Error)
+	}
+	var u OwnershipUnion
+	if err := json.Unmarshal(resp.Data, &u); err != nil {
+		return OwnershipUnion{}, fmt.Errorf("%w: decode ownership union: %w", ErrInvalidEnvelope, err)
+	}
+	return u, nil
+}
+
+// RouteSignal asks the supervisor to deliver sig to the generation that owns
+// its task.
+func (c *ServiceClient) RouteSignal(ctx context.Context, sig ControlSignal) (RouteResult, error) {
+	data, err := json.Marshal(sig)
+	if err != nil {
+		return RouteResult{}, err
+	}
+	resp, err := c.Call(ctx, ServiceRequestPayload{Op: ServiceOpRouteSignal, Data: data})
+	if err != nil {
+		return RouteResult{}, err
+	}
+	if !resp.OK {
+		return RouteResult{}, decodeServiceError(resp.Error)
+	}
+	var res RouteResult
+	if err := json.Unmarshal(resp.Data, &res); err != nil {
+		return RouteResult{}, fmt.Errorf("%w: decode route result: %w", ErrInvalidEnvelope, err)
+	}
+	return res, nil
 }

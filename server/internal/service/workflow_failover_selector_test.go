@@ -394,7 +394,10 @@ func TestWorkflowFailoverSelector_EveryRejectionAndPrecedenceBranch(t *testing.T
 		aOffline := f.addAgent(t, "offline", rtOffline, "gemini-4-neon-high")
 
 		rtStale := f.addRuntime(t, "rt-stale", "antigravity")
-		_, _ = f.pool.Exec(ctx, `UPDATE agent_runtime SET last_seen_at = now() - interval '5 minutes' WHERE id = $1`, rtStale)
+		// Status is the only liveness input (MUL-10946): an online row with an
+		// old last_seen_at stays eligible, so the stale runtime is one the
+		// sweeper already flipped offline.
+		_, _ = f.pool.Exec(ctx, `UPDATE agent_runtime SET status = 'offline', last_seen_at = now() - interval '5 minutes' WHERE id = $1`, rtStale)
 		aStale := f.addAgent(t, "stale", rtStale, "gemini-4-neon-high")
 
 		rtPaused := f.addRuntime(t, "rt-paused", "antigravity")

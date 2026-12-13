@@ -59,7 +59,7 @@ func TestBackgroundTaskClaimRefusedForForeignRuntime(t *testing.T) {
 	}
 	foreign := dbfx.Runtime(t, "bgt-claim-foreign", testutil.Cols{"workspace_id": wsID})
 	_, err = testHandler.Queries.ClaimAgentTask(context.Background(), db.ClaimAgentTaskParams{
-		AgentID: task.AgentID, RuntimeID: util.MustParseUUID(foreign), PrepareLeaseSecs: 60, RuntimeStaleSecs: 600,
+		AgentID: task.AgentID, RuntimeID: util.MustParseUUID(foreign), PrepareLeaseSecs: 60,
 	})
 	if !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("claim by a foreign runtime = %v, want no rows", err)
@@ -250,13 +250,13 @@ func TestStaleReclaimOfBackgroundTaskNeedsDaemonCapability(t *testing.T) {
 
 	q := testHandler.Queries
 	one, err := q.ReclaimStaleDispatchedTaskForRuntime(context.Background(), db.ReclaimStaleDispatchedTaskForRuntimeParams{
-		RuntimeID: rtID, PrepareLeaseSecs: 60, ClaimRecoverySecs: 30, RuntimeStaleSecs: 600, DeliveryWindowSecs: 7200,
+		RuntimeID: rtID, PrepareLeaseSecs: 60, ClaimRecoverySecs: 30, DeliveryWindowSecs: 7200,
 	})
 	if err != nil || util.UUIDToString(one.ID) != compactID {
 		t.Fatalf("singular reclaim = %v (err %v), want only the compaction task %s", one.ID, err, compactID)
 	}
 	if _, err := q.ReclaimStaleDispatchedTaskForRuntime(context.Background(), db.ReclaimStaleDispatchedTaskForRuntimeParams{
-		RuntimeID: rtID, PrepareLeaseSecs: 60, ClaimRecoverySecs: 0, RuntimeStaleSecs: 600, DeliveryWindowSecs: 7200,
+		RuntimeID: rtID, PrepareLeaseSecs: 60, ClaimRecoverySecs: 0, DeliveryWindowSecs: 7200,
 	}); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("singular reclaim returned the output_only task without the capability (err %v)", err)
 	}
@@ -264,7 +264,7 @@ func TestStaleReclaimOfBackgroundTaskNeedsDaemonCapability(t *testing.T) {
 	dbfx.Exec(t, `UPDATE agent_task_queue SET dispatched_at=now()-interval '1 hour', prepare_lease_expires_at=NULL WHERE id = ANY($1::uuid[])`,
 		[]string{util.UUIDToString(bgTask.ID), compactID})
 	batch, err := q.ReclaimStaleDispatchedTasksForRuntimes(context.Background(), db.ReclaimStaleDispatchedTasksForRuntimesParams{
-		RuntimeIds: []pgtype.UUID{rtID}, ClaimRecoverySecs: 30, RuntimeStaleSecs: 600, MaxTasks: 10, PrepareLeaseSecs: 60, DeliveryWindowSecs: 7200,
+		RuntimeIds: []pgtype.UUID{rtID}, ClaimRecoverySecs: 30, MaxTasks: 10, PrepareLeaseSecs: 60, DeliveryWindowSecs: 7200,
 	})
 	if err != nil || len(batch) != 1 || util.UUIDToString(batch[0].ID) != compactID {
 		t.Fatalf("batch reclaim = %d rows (err %v), want only the compaction task %s", len(batch), err, compactID)
@@ -274,7 +274,7 @@ func TestStaleReclaimOfBackgroundTaskNeedsDaemonCapability(t *testing.T) {
 	dbfx.Exec(t, `UPDATE agent_runtime SET metadata=jsonb_build_object('capabilities', jsonb_build_array($2::text)) WHERE id=$1`, rt, protocol.DaemonCapabilityBackgroundOutputOnlyV1)
 	dbfx.Exec(t, `UPDATE agent_task_queue SET dispatched_at=now()-interval '1 hour', prepare_lease_expires_at=NULL WHERE id=$1`, util.UUIDToString(bgTask.ID))
 	got, err := q.ReclaimStaleDispatchedTaskForRuntime(context.Background(), db.ReclaimStaleDispatchedTaskForRuntimeParams{
-		RuntimeID: rtID, PrepareLeaseSecs: 60, ClaimRecoverySecs: 30, RuntimeStaleSecs: 600, DeliveryWindowSecs: 7200,
+		RuntimeID: rtID, PrepareLeaseSecs: 60, ClaimRecoverySecs: 30, DeliveryWindowSecs: 7200,
 	})
 	if err != nil || got.ID != bgTask.ID {
 		t.Fatalf("capable singular reclaim = %v (err %v), want the output_only task", got.ID, err)

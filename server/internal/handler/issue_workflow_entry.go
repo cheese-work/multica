@@ -65,6 +65,13 @@ type workflowHandoff struct {
 	suppressRun        bool
 }
 
+// redirectedToBlocked is true when a workflow recovery moved the issue into
+// blocked instead of the status the caller asked for. The status is then the
+// workflow's choice, so no waiting-on declaration can be asked of the caller.
+func (h *workflowHandoff) redirectedToBlocked() bool {
+	return h != nil && (h.signerMissing != "" || h.reviewHeadAnswered != nil || h.diversityBlocked != nil || h.allLabsContributed != nil)
+}
+
 // errHandoffAssigneeIsNotPassSigner refuses a handoff_assignee other than the
 // PASS signer on a step that hands to the signer.
 var errHandoffAssigneeIsNotPassSigner = errors.New("handoff_assignee cannot replace the agent that signed the PASS")
@@ -350,7 +357,7 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 			prev.AssigneeType.String == issueworkflow.HandlerAgent {
 			// A Router never stays on an author step (CHE-12075): the resolved
 			// author wins over the kept Router.
-			isRouter := routerAgentSet(ctx, q, prev.WorkspaceID)
+			isRouter := routerAgentSet(ctx, q, prev.WorkspaceID, routerScope(ctx, q, prev.WorkspaceID, prev.WorkflowID, project.ID))
 			if isRouter(prev.AssigneeID) && assigneeID.Valid && !isRouter(assigneeID) {
 				keep = false
 			}
@@ -366,12 +373,13 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 	assignee, overridden, kept := issueworkflow.ResolveStepAssignee(stepHandler, caller.handoffAssignee, sticky)
 	if step.Handler.Type == issueworkflow.HandlerAuthor && caller.handoffAssignee == nil {
 		// The Router never holds an author step such as in_progress (CHE-12075).
-		if routed := issueworkflow.RouterNotImplementer(assignee, stepHandler, routerAgentSet(ctx, q, prev.WorkspaceID)); routed != assignee {
+		isRouter := routerAgentSet(ctx, q, prev.WorkspaceID, routerScope(ctx, q, prev.WorkspaceID, prev.WorkflowID, project.ID))
+		if routed := issueworkflow.RouterNotImplementer(assignee, stepHandler, isRouter); routed != assignee {
 			assignee, overridden, kept = routed, false, false
 		}
 		// No non-Router author resolved: refuse the move (decision f8f71bc6)
 		// instead of leaving the Router as the implementer.
-		if assignee.Type == issueworkflow.HandlerAgent && assignee.ID.Valid && routerAgentSet(ctx, q, prev.WorkspaceID)(assignee.ID) {
+		if assignee.Type == issueworkflow.HandlerAgent && assignee.ID.Valid && isRouter(assignee.ID) {
 			return nil, errRouterHasNoAuthor
 		}
 	}

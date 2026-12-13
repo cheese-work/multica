@@ -331,7 +331,7 @@ func (worker githubIntakeWorker) dispatch(ctx context.Context, queries *db.Queri
 		if err != nil {
 			return nil, err
 		}
-		publication.comment = db.CreateCommentRow(created)
+		publication.comment = notifyCommentRow(created)
 		publication.state, publication.reason = "projected", "gate_g_closed"
 		if halted {
 			publication.reason = "kill_switch"
@@ -390,5 +390,48 @@ func (handler *Handler) publishGitHubIntake(ctx context.Context, publications []
 		if publication.task.ID.Valid {
 			handler.TaskService.PublishTaskEnqueued(ctx, publication.task)
 		}
+	}
+}
+
+// notifyCommentRow carries a notify-only comment into the shape the publication
+// shares with CreateComment. The notify insert does not return the issue touch
+// timestamps CreateComment returns, so those stay unset.
+func notifyCommentRow(r db.CreateGitHubNotifyCommentRow) db.CreateCommentRow {
+	return db.CreateCommentRow{
+		ID:                  r.ID,
+		IssueID:             r.IssueID,
+		AuthorType:          r.AuthorType,
+		AuthorID:            r.AuthorID,
+		Content:             r.Content,
+		Type:                r.Type,
+		CreatedAt:           r.CreatedAt,
+		UpdatedAt:           r.UpdatedAt,
+		ParentID:            r.ParentID,
+		WorkspaceID:         r.WorkspaceID,
+		ResolvedAt:          r.ResolvedAt,
+		ResolvedByType:      r.ResolvedByType,
+		ResolvedByID:        r.ResolvedByID,
+		SourceTaskID:        r.SourceTaskID,
+		QuickActionID:       r.QuickActionID,
+		ViaPluginID:         r.ViaPluginID,
+		Revision:            r.Revision,
+		RecoverySettledAt:   r.RecoverySettledAt,
+		DeletedAt:           r.DeletedAt,
+		SuppressedAgentIds:  r.SuppressedAgentIds,
+		DecisionRequestID:   r.DecisionRequestID,
+		DecisionAnswerID:    r.DecisionAnswerID,
+		DecisionIntentID:    r.DecisionIntentID,
+		DecisionCommentKind: r.DecisionCommentKind,
+		GithubNotifyOnly:    r.GithubNotifyOnly,
+		TaintIds:            r.TaintIds,
+		ExternalRead:        r.ExternalRead,
+		NotifyOnly:          r.NotifyOnly,
+		AskSourceRootID:     r.AskSourceRootID,
+		PinnedAt:            r.PinnedAt,
+		PinnedByType:        r.PinnedByType,
+		PinnedByID:          r.PinnedByID,
+		ActorSource:         r.ActorSource,
+		ActorSourceLabel:    r.ActorSourceLabel,
+		IssueRevision:       r.IssueRevision,
 	}
 }

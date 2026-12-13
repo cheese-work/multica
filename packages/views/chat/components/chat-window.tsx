@@ -482,10 +482,6 @@ export function ChatWindow() {
         <ChatAppRequests sessionId={activeSessionId} />
       </div>
 
-      <CollapsibleSlot slotKey="chat-wakeup-slot" visible={hasActiveWakeup}>
-        <ChatWakeupStrip sessionId={activeSessionId} wakeups={wakeups} visibleWakeupIds={trailingWakeupIds} />
-      </CollapsibleSlot>
-
       <ChatQueue
         tasks={queuedTasks}
         wakeups={wakeups}
@@ -550,6 +546,9 @@ export function ChatWindow() {
         pageContext={pageContext}
         focusRequest={focusRequest}
         annotationScope={annotation.input}
+        composerStrip={hasActiveWakeup ? (
+          <ChatWakeupStrip sessionId={activeSessionId} wakeups={wakeups} visibleWakeupIds={trailingWakeupIds} />
+        ) : null}
       />
       </div>
       </ChatAnnotationContext.Provider>
