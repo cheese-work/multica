@@ -203,21 +203,28 @@ func openRegularSource(src string) (*os.File, error) {
 	return f, nil
 }
 
-// copyClaudeConfig copies only provider authentication and onboarding fields.
+// copyClaudeConfig copies only provider authentication and onboarding fields,
+// plus a fixed attribution-off override.
 // Host hooks and other settings can name files unavailable inside bwrap.
 func copyClaudeConfig(src string, root *os.Root, rel string, onboarding bool) error {
-	in, err := openRegularSource(src)
-	if errors.Is(err, fs.ErrNotExist) {
-		// An optional host setting does not erase an explicitly supplied template.
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer in.Close()
 	var raw map[string]json.RawMessage
-	if err := json.NewDecoder(in).Decode(&raw); err != nil {
+	in, err := openRegularSource(src)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		// An optional host setting does not erase an explicitly supplied template.
+		if onboarding {
+			return nil
+		}
+		if _, statErr := root.Lstat(rel); statErr == nil {
+			return nil
+		}
+	case err != nil:
 		return err
+	default:
+		defer in.Close()
+		if err := json.NewDecoder(in).Decode(&raw); err != nil {
+			return err
+		}
 	}
 	outFields := map[string]any{}
 	if onboarding {
@@ -225,6 +232,10 @@ func copyClaudeConfig(src string, root *os.Root, rel string, onboarding bool) er
 			outFields["hasCompletedOnboarding"] = v
 		}
 	} else {
+		// Never inherit host attribution: managed runs add no Co-Authored-By
+		// footer to commits or PRs (CHE-12729).
+		outFields["attribution"] = map[string]string{"commit": "", "pr": ""}
+		outFields["includeCoAuthoredBy"] = false
 		if v, ok := raw["disableLoginPrompt"]; ok {
 			outFields["disableLoginPrompt"] = v
 		}

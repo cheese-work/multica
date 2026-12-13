@@ -640,3 +640,31 @@ func TestPrepareManagedClaudeHome_MalformedSourceSettingsIsNotAnError(t *testing
 		t.Fatal(err)
 	}
 }
+
+// CHE-12729: the managed settings must switch off the Claude Co-Authored-By
+// commit/PR footer, whatever the personal settings say.
+func TestPrepareManagedClaudeHome_DisablesAttribution(t *testing.T) {
+	src := t.TempDir()
+	writeFile(t, filepath.Join(src, "settings.json"), `{"attribution":{"commit":"Co-Authored-By: Claude","pr":"x"},"includeCoAuthoredBy":true}`)
+	home, err := PrepareManagedClaudeHome(t.TempDir(), src, "b", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings struct {
+		Attribution         map[string]string `json:"attribution"`
+		IncludeCoAuthoredBy *bool             `json:"includeCoAuthoredBy"`
+	}
+	raw, _ := os.ReadFile(filepath.Join(home.ConfigDir, "settings.json"))
+	if err := json.Unmarshal(raw, &settings); err != nil {
+		t.Fatalf("settings.json: %v", err)
+	}
+	if c, ok := settings.Attribution["commit"]; !ok || c != "" {
+		t.Errorf("attribution.commit = %q (present=%v), want empty", c, ok)
+	}
+	if p, ok := settings.Attribution["pr"]; !ok || p != "" {
+		t.Errorf("attribution.pr = %q (present=%v), want empty", p, ok)
+	}
+	if settings.IncludeCoAuthoredBy == nil || *settings.IncludeCoAuthoredBy {
+		t.Errorf("includeCoAuthoredBy must be false, got %s", raw)
+	}
+}

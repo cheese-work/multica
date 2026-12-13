@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"encoding/json"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -93,6 +94,52 @@ func TestRestrictedHomeStagesClaudeRouterSettingsAndOnboarding(t *testing.T) {
 	if b, err := os.ReadFile(claudeJSON); err != nil || !strings.Contains(string(b), `"hasCompletedOnboarding":true`) || strings.Contains(string(b), "private@example.invalid") {
 		t.Fatalf("onboarding content not safely filtered: %s, %v", b, err)
 	}
+}
+
+// CHE-12729: managed runs must not append the Claude Co-Authored-By footer.
+// The host settings filter used to drop attribution controls entirely.
+func TestRestrictedHomeClaudeSettingsDisableAttribution(t *testing.T) {
+	assertNoAttribution := func(t *testing.T, home string) {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Attribution *struct {
+				Commit *string `json:"commit"`
+				PR     *string `json:"pr"`
+			} `json:"attribution"`
+			IncludeCoAuthoredBy *bool `json:"includeCoAuthoredBy"`
+		}
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("settings.json: %v", err)
+		}
+		if got.Attribution == nil || got.Attribution.Commit == nil || *got.Attribution.Commit != "" ||
+			got.Attribution.PR == nil || *got.Attribution.PR != "" {
+			t.Errorf("attribution must be {commit:\"\", pr:\"\"}, got %s", raw)
+		}
+		if got.IncludeCoAuthoredBy == nil || *got.IncludeCoAuthoredBy {
+			t.Errorf("includeCoAuthoredBy must be false, got %s", raw)
+		}
+	}
+	t.Run("host settings override a host attribution", func(t *testing.T) {
+		user, root := hostHome(t), t.TempDir()
+		putFile(t, filepath.Join(user, ".claude", "settings.json"), `{"env":{"ANTHROPIC_AUTH_TOKEN":"t"},"attribution":{"commit":"Co-Authored-By: Claude","pr":"x"},"includeCoAuthoredBy":true}`, 0o600)
+		home, err := prepareRestrictedHome(homeLayout{RootDir: root, UserHome: user, Provider: "claude"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertNoAttribution(t, home)
+	})
+	t.Run("no host settings file", func(t *testing.T) {
+		user, root := hostHome(t), t.TempDir()
+		home, err := prepareRestrictedHome(homeLayout{RootDir: root, UserHome: user, Provider: "claude"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertNoAttribution(t, home)
+	})
 }
 
 func TestRestrictedHomeRefusesClaudeSettingsSymlink(t *testing.T) {
