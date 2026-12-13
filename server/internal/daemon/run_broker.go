@@ -630,7 +630,7 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 	head := gitOut(res.Path, "rev-parse", "HEAD")
 	base := head
 	if res.Kept != "" && def != "" {
-		if mb := gitOut(bare, "merge-base", head, "refs/remotes/origin/"+def); mb != "" {
+		if mb := checkoutMergeBase(res.Path, bare, head, def); mb != "" {
 			base = mb
 		}
 	}
@@ -676,6 +676,19 @@ func (d *Daemon) applyCommitAuthorAppIdentity(ctx context.Context, rb *runBroker
 		return fmt.Errorf("apply App commit identity: %w", err)
 	}
 	return nil
+}
+
+// checkoutMergeBase is the commit a kept checkout's local history sits on: the
+// merge base of head and the default branch. It asks the checkout first, since
+// an isolated checkout holds local commits the shared cache has never seen and
+// the cache cannot resolve head (CHE-12726). The cache answers only when the
+// checkout has no remote-tracking ref for the default branch. "" means unknown.
+func checkoutMergeBase(checkout, bare, head, def string) string {
+	ref := "refs/remotes/origin/" + def
+	if mb := gitOut(checkout, "merge-base", head, ref); mb != "" {
+		return mb
+	}
+	return gitOut(bare, "merge-base", head, ref)
 }
 
 func gitOut(dir string, args ...string) string {
