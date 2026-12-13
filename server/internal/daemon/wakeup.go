@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/multica-ai/multica/server/internal/daemon/supervisor"
 	"github.com/multica-ai/multica/server/pkg/httptransport"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
@@ -428,7 +429,7 @@ func (d *Daemon) readTaskWakeupMessagesForConnection(conn *websocket.Conn, taskW
 				d.logger.Debug("task supplement websocket missing task_id")
 				continue
 			}
-			d.taskSupplementSignals.notify(payload.TaskID)
+			d.dispatchTaskSignal(supervisor.SignalTaskSupplement, payload.TaskID)
 		case protocol.EventDaemonTaskTerminal:
 			var payload protocol.TaskAvailablePayload
 			if err := json.Unmarshal(msg.Payload, &payload); err != nil {
@@ -439,7 +440,7 @@ func (d *Daemon) readTaskWakeupMessagesForConnection(conn *websocket.Conn, taskW
 				d.logger.Debug("task terminal websocket missing task_id")
 				continue
 			}
-			d.taskTerminalSignals.notify(payload.TaskID)
+			d.dispatchTaskSignal(supervisor.SignalTaskTerminal, payload.TaskID)
 		case protocol.EventDaemonRuntimeProfilesChanged:
 			var payload protocol.RuntimeProfilesChangedPayload
 			if err := json.Unmarshal(msg.Payload, &payload); err != nil {

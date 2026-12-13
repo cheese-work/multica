@@ -820,6 +820,10 @@ type Daemon struct {
 	// returned yet. claimRecoveryPending is set when a claim may have committed
 	// tasks whose response the daemon never processed; the next claim then
 	// carries the held list so the server redelivers the rest immediately.
+	// ownershipPublishMu serialises ownership publications to the supervisor so
+	// their sequence numbers reach it in order.
+	ownershipPublishMu   sync.Mutex
+	ownershipSeq         uint64
 	claimRecoveryMu      sync.Mutex
 	heldTasks            map[string]struct{}
 	claimRecoveryPending bool
@@ -1151,6 +1155,7 @@ func New(cfg Config, logger *slog.Logger) *Daemon {
 	d.executionEnvironmentCommand = defaultExecutionEnvironmentCommand
 	d.runner = taskRunnerFunc(d.runTask)
 	d.runUpdateFn = d.runUpdate
+	d.attachOwnershipSignals()
 	return d
 }
 
@@ -2307,7 +2312,7 @@ func (d *Daemon) reregisterWorkspaceAfterRuntimeGone(ctx context.Context, worksp
 	// because its surviving runtime IDs may still be actively executing
 	// tasks for the user (MUL-3332).
 	for _, rid := range newIDs {
-		if err := d.client.RecoverOrphans(ctx, rid); err != nil {
+		if err := d.recoverOrphans(ctx, rid); err != nil {
 			d.logger.Warn("recover-orphans after re-register failed",
 				"runtime_id", rid, "error", err)
 		}
@@ -2517,11 +2522,14 @@ func (d *Daemon) run(ctx context.Context, healthLn net.Listener) error {
 	if err := d.ensureTaskSlotPool(); err != nil {
 		return err
 	}
+	// Peers read an unpublished generation as unknown, so announce this one
+	// before it registers or claims anything.
+	d.publishOwnership(ctx)
 
 	defer d.closeGoSlots()
 	defer func() {
 		if d.warmPool != nil && !d.warmPool.Close() {
-			d.cleanupUnconfirmed.Store(true)
+			d.markCleanupUnconfirmed()
 		}
 	}()
 
@@ -5262,7 +5270,7 @@ func (d *Daemon) syncWorkspacesFromAPI(ctx context.Context, reconcileProfiles bo
 		// at in_progress until the slow heartbeat sweeper or the in-flight
 		// task timeout (2.5h) kicks in.
 		for _, rid := range runtimeIDs {
-			if err := d.client.RecoverOrphans(ctx, rid); err != nil {
+			if err := d.recoverOrphans(ctx, rid); err != nil {
 				d.logger.Warn("recover-orphans failed", "runtime_id", rid, "error", err)
 			}
 		}
@@ -6720,7 +6728,7 @@ func (d *Daemon) pollLoopWithTaskContext(controlCtx, taskCtx context.Context, ta
 				}
 			}
 			if d.warmPool != nil && !d.warmPool.Close() {
-				d.cleanupUnconfirmed.Store(true)
+				d.markCleanupUnconfirmed()
 			}
 			if taskCtx.Err() != nil {
 				return taskCtx.Err()
@@ -12370,7 +12378,7 @@ func (d *Daemon) startUsageFlush(ctx context.Context, taskID string, live *atomi
 func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, prompt string, opts agent.ExecOptions, taskLog *slog.Logger, taskID, codexHome string, msgSeq *atomic.Int32) (finalResult agent.Result, finalTools int32, finalErr error) {
 	defer func() {
 		if finalResult.Status == "cleanup_unconfirmed" {
-			d.cleanupUnconfirmed.Store(true)
+			d.markCleanupUnconfirmed()
 		}
 	}()
 	// A fence stops the run by waiting for this process to exit (run_tracker.go).
