@@ -341,7 +341,8 @@ type Environment struct {
 	// CodexHome is the path to the per-task CODEX_HOME directory (set only for codex provider).
 	CodexHome string
 	// ClaudeSettingsPath is a task-local --settings JSON file that applies
-	// disabled runtime-skill policy without mutating the user's Claude config.
+	// disabled runtime-skill policy and the workspace attribution setting
+	// without mutating the user's Claude config.
 	ClaudeSettingsPath string
 	// OpenclawConfigPath is the path to the per-task synthesized OpenClaw
 	// config (set only for openclaw provider). The daemon exports this as
