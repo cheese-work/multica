@@ -344,6 +344,49 @@ export function parseWorkspaceChatLink(
   return { sessionId, messageId, slug };
 }
 
+export interface GitHubPullRequestRef {
+  owner: string;
+  repo: string;
+  number: number;
+}
+
+const GITHUB_PR_PATH_RE = /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]{0,9})\/?$/;
+
+/**
+ * Parse a GitHub PR URL: `https://github.com/{owner}/{repo}/pull/{n}` and
+ * nothing else (no `/files` tab, query string or fragment, which point at a
+ * view of the PR rather than the PR). `null` for everything else.
+ */
+export function parseGitHubPullRequestLink(
+  href: string | null | undefined,
+): GitHubPullRequestRef | null {
+  if (!href) return null;
+  let url: URL;
+  try {
+    url = new URL(href);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" || url.hostname !== "github.com") return null;
+  if (url.search || url.hash || url.username || url.password || url.port) return null;
+  const m = GITHUB_PR_PATH_RE.exec(url.pathname);
+  if (!m) return null;
+  return { owner: m[1]!, repo: m[2]!, number: Number(m[3]) };
+}
+
+/**
+ * Is `label` a label the PR chip may replace? The URL itself, `PR #N`, or
+ * `#N`. Any other label is authored text and stays a plain link.
+ */
+export function isPullRequestChipLabel(
+  label: string | undefined,
+  href: string,
+  pr: GitHubPullRequestRef,
+): boolean {
+  if (label === undefined) return false;
+  return label === href || label === `PR #${pr.number}` || label === `#${pr.number}`;
+}
+
 /** Check if a href is a mention protocol link (should not be opened as a regular link). */
 export function isMentionHref(href: string | null | undefined): href is string {
   return !!href && href.startsWith("mention://");

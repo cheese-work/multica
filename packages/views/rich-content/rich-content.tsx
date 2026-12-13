@@ -62,6 +62,7 @@ import { CommentMentionCard } from "../issues/components/comment-mention-card";
 import { IssueMentionCard } from "../issues/components/issue-mention-card";
 import { useResolveIssueIdentifier } from "../issues/hooks";
 import { IssueChipLoading } from "../issues/components/issue-chip-loading";
+import { PullRequestMentionCard } from "../issues/components/pull-request-mention-card";
 import { ProjectMentionCard } from "../projects/components/project-mention-card";
 import { DocMentionCard } from "../docs/components/doc-mention-card";
 import { useLinkHover, LinkHoverCard } from "../editor/link-hover-card";
@@ -71,6 +72,8 @@ import {
   parseWorkspaceEntityLink,
   parseWorkspaceCommentLink,
   parseWorkspaceChatLink,
+  parseGitHubPullRequestLink,
+  isPullRequestChipLabel,
   rewriteToCurrentOrigin,
   type WorkspaceEntityRef,
 } from "../editor/utils/link-handler";
@@ -408,6 +411,11 @@ function RichLink({ href: rawHref, children: rawChildren }: { href?: string; chi
         fallback={plainLink}
       />
     );
+  }
+  // A GitHub PR URL, bare or labelled `PR #N` / `#N`, renders as a PR chip.
+  const prRef = href ? parseGitHubPullRequestLink(href) : null;
+  if (href && prRef && isPullRequestChipLabel(childrenToLabel(rawChildren), rawHref ?? href, prRef)) {
+    return <PullRequestMentionCard href={href} pr={prRef} />;
   }
   // A bare in-app entity URL renders as the chip its mention form would.
   const entity = href
