@@ -125,6 +125,7 @@ test("C3 combined: new message during a run-start burst", async ({ page, baseURL
 });
 
 test("D1 issue detail: scroll up through a long comment thread", async ({ page, baseURL }) => {
+  page.on("console", (message) => { if (message.text().startsWith("ANCHOR_JUMP")) console.log(message.text()); });
   const origin = new URL(baseURL ?? "http://localhost:3000").origin;
   const app = await boot(page, baseURL);
   await page.goto(`${origin}/${fx.WORKSPACE_SLUG}/issues/${fx.ISSUE_IDENTIFIER}`, {
