@@ -155,7 +155,7 @@ const PROPS = {
     id: "s1", workspace_id: "ws-1", agent_id: "a1", creator_id: "u1", title: TITLE, status: "active",
     has_unread: false, unread_count: 0, last_message: null, pinned: false, created_at: "", updated_at: "",
     preset_name: "fast", context_tokens: 104_000, context_window: 200_000,
-    effective_runtime: { id: "r1", name: "1.5.30 · Antigravity", host: "congvc-X99", status: "online", provider: "antigravity", overridden: true },
+    effective_runtime: { id: "r1", name: "1.5.30 · Antigravity", host: "build-host", status: "online", provider: "antigravity", overridden: true },
   },
 };
 
@@ -205,7 +205,7 @@ const geometry = (page: Page, title: string) =>
       more: more ? rect(more) : null,
       controls,
       fullDecisions: text("64 decisions need you"),
-      fullRuntime: text("congvc-X99 · 1.5.30 · Antigravity"),
+      fullRuntime: text("build-host · 1.5.30 · Antigravity"),
       fullMeter: text("52% of 200k"),
       agentName: text("Lambda"),
     };
