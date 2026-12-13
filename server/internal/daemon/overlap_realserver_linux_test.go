@@ -83,7 +83,7 @@ func buildServerBinary(t *testing.T) string {
 		serverBinPath = filepath.Join(dir, "server")
 		cmd := exec.Command("go", "build", "-o", serverBinPath, "github.com/multica-ai/multica/server/cmd/server")
 		if out, err := cmd.CombinedOutput(); err != nil {
-			serverBinErr = fmt.Errorf("build server: %v\n%s", err, out)
+			serverBinErr = fmt.Errorf("build server: %w\n%s", err, out)
 		}
 	})
 	if serverBinErr != nil {
@@ -368,15 +368,10 @@ func TestRealServerOverlapLostClaimRecoversOnlyUnheldTask(t *testing.T) {
 	if err != nil || len(oldTasks) != 1 {
 		t.Fatalf("old claim = %v, %v", taskIDs(oldTasks), err)
 	}
-	running := oldTasks[0].ID
 	lost := t1
-	if running == t1 {
+	if oldTasks[0].ID == t1 {
 		lost = t2
-	} else {
-		running = t2
-		lost = t1
 	}
-	_ = running
 	o.own(t, o.old, o.oldCli, oldTasks[0].ID)
 
 	// Active generation claims the other task; the server commits it, the reply is lost.
