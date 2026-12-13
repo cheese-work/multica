@@ -83,6 +83,8 @@ const LATER_COMMAND = /^\/later(?:\s+([\s\S]*))?$/i;
 interface ChatInputProps {
   /** Comments on agent replies for this DM. They are sent with the next message as quotes. */
   annotationScope?: ChatInputAnnotations;
+  /** A compact pill (for example the wakeup reminder) that shares one row with the comment chip above the composer. */
+  composerStrip?: ReactNode;
   onRename?: (title: string) => Promise<boolean>;
   /**
    * Handles `/later [duration]` (the owner snoozes the DM; nothing is sent to
@@ -262,6 +264,7 @@ const PAGE_CONTEXT_SHORTCUT = {
 
 export function ChatInput({
   annotationScope,
+  composerStrip,
   onSend,
   onRename,
   onLater,
@@ -1008,17 +1011,22 @@ export function ChatInput({
         noAgent && "cursor-not-allowed",
       )}
     >
-      {annotationScope && annotations.length > 0 && (
+      {(composerStrip || (annotationScope && annotations.length > 0)) && (
         <div className={CHAT_COLUMN}>
-          <ChatAnnotationChip
-            draftKey={annotationScope.draftKey}
-            annotations={annotations}
-            disabled={!!disabled || !!noAgent}
-            onEditAnnotation={annotationScope.onEditAnnotation}
-            activeId={annotationScope.activeId}
-            onActiveChange={annotationScope.onActiveChange}
-            onEmpty={() => editorRef.current?.focus()}
-          />
+          <div data-slot="chat-composer-strip" className="mb-1.5 flex min-w-0 flex-nowrap items-center gap-1.5">
+            {composerStrip}
+            {annotationScope && annotations.length > 0 && (
+              <ChatAnnotationChip
+                draftKey={annotationScope.draftKey}
+                annotations={annotations}
+                disabled={!!disabled || !!noAgent}
+                onEditAnnotation={annotationScope.onEditAnnotation}
+                activeId={annotationScope.activeId}
+                onActiveChange={annotationScope.onActiveChange}
+                onEmpty={() => editorRef.current?.focus()}
+              />
+            )}
+          </div>
         </div>
       )}
       <div
