@@ -358,16 +358,27 @@ func (f *fakeGitHub) comment(w http.ResponseWriter, r *http.Request, body []byte
 	json.NewEncoder(w).Encode(map[string]any{"id": 1})
 }
 
+// fakePageSize is the most contexts one page of the ready gate's read holds.
+const fakePageSize = 100
+
 // readState answers the ready gate's query for one PR.
-func (f *fakeGitHub) readState(w http.ResponseWriter, id string) {
+func (f *fakeGitHub) readState(w http.ResponseWriter, id, after string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, p := range f.prs {
 		if fmt.Sprintf("PR_node%d", p.Number) != id {
 			continue
 		}
+		// Like GitHub, answer one page of at most fakePageSize contexts; the
+		// cursor is the index of the first context on the next page.
+		start := 0
+		if after != "" {
+			start, _ = strconv.Atoi(after)
+		}
+		end := min(start+fakePageSize, len(p.Checks))
+		pageInfo := map[string]any{"hasNextPage": end < len(p.Checks), "endCursor": strconv.Itoa(end)}
 		var nodes []map[string]any
-		for _, c := range p.Checks {
+		for _, c := range p.Checks[start:end] {
 			n := map[string]any{"isRequired": c.Required}
 			if c.StatusContext {
 				n["__typename"], n["context"], n["state"] = "StatusContext", c.Name, c.State
@@ -382,7 +393,7 @@ func (f *fakeGitHub) readState(w http.ResponseWriter, id string) {
 		}
 		json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"node": map[string]any{"mergeable": mergeable,
 			"commits": map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{
-				"statusCheckRollup": map[string]any{"contexts": map[string]any{"nodes": nodes}}}}}}}}})
+				"statusCheckRollup": map[string]any{"contexts": map[string]any{"pageInfo": pageInfo, "nodes": nodes}}}}}}}}})
 		return
 	}
 	http.Error(w, "no such node", http.StatusNotFound)
@@ -396,7 +407,7 @@ func (f *fakeGitHub) graphql(w http.ResponseWriter, _ *http.Request, body []byte
 	}
 	json.Unmarshal(body, &in)
 	if strings.Contains(in.Query, "statusCheckRollup") {
-		f.readState(w, in.Variables["id"])
+		f.readState(w, in.Variables["id"], in.Variables["after"])
 		return
 	}
 	if !strings.Contains(in.Query, "markPullRequestReadyForReview") {

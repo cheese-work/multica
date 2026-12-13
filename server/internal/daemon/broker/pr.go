@@ -202,16 +202,21 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 
 // readyQuery reads what the ready gate needs in one call: the merge state and
 // the latest commit's check results, each marked required or not for this PR.
-const readyQuery = `query($id: ID!) { node(id: $id) { ... on PullRequest { mergeable commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+const readyQuery = `query($id: ID!, $after: String) { node(id: $id) { ... on PullRequest { mergeable commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes {
   __typename
   ... on CheckRun { name conclusion isRequired(pullRequestId: $id) }
   ... on StatusContext { context state isRequired(pullRequestId: $id) }
 } } } } } } } } }`
 
+// readyMaxPages bounds how many pages of check results the gate reads; past
+// it the gate fails closed rather than pass a PR it has not fully inspected.
+const readyMaxPages = 50
+
 // readyGate refuses to mark a PR ready for review when it is CONFLICTING or a
 // required check has already failed. A pending, missing or non-required check
 // never blocks: checks that run after ready must not hold it back. The gate
 // fails closed when GitHub's answer cannot be read, so the caller retries.
+// It reads every page of check results, so a failure past the first page is seen.
 func (b *Broker) readyGate(ctx context.Context, g grant, nodeID string) (int, error) {
 	var out struct {
 		Data struct {
@@ -222,6 +227,10 @@ func (b *Broker) readyGate(ctx context.Context, g grant, nodeID string) (int, er
 						Commit struct {
 							Rollup *struct {
 								Contexts struct {
+									PageInfo struct {
+										HasNextPage bool   `json:"hasNextPage"`
+										EndCursor   string `json:"endCursor"`
+									} `json:"pageInfo"`
 									Nodes []struct {
 										Type       string `json:"__typename"`
 										Name       string `json:"name"`
@@ -239,31 +248,52 @@ func (b *Broker) readyGate(ctx context.Context, g grant, nodeID string) (int, er
 		} `json:"data"`
 		Errors []struct{ Message string } `json:"errors"`
 	}
-	status, err := b.gh(ctx, g, http.MethodPost, "/graphql", map[string]any{"query": readyQuery, "variables": map[string]string{"id": nodeID}}, &out)
-	if err != nil {
-		return status, err
-	}
-	if len(out.Errors) > 0 || out.Data.Node.Mergeable == "" {
-		return http.StatusBadGateway, notApplied{errors.New("github: the PR's merge and check state could not be read; retry")}
-	}
-	if out.Data.Node.Mergeable == "CONFLICTING" {
-		return http.StatusConflict, notApplied{refuse(codeNotReady, "the PR has merge conflicts (CONFLICTING); rebase or merge the base branch, push, then mark it ready")}
-	}
 	var failed []string
-	for _, c := range out.Data.Node.Commits.Nodes {
-		if c.Commit.Rollup == nil {
-			continue
+	after := ""
+	for page := 0; ; page++ {
+		if page == readyMaxPages {
+			return http.StatusBadGateway, notApplied{errors.New("github: the PR has too many check results to inspect; retry or mark it ready on GitHub")}
 		}
-		for _, n := range c.Commit.Rollup.Contexts.Nodes {
-			if !n.IsRequired {
+		vars := map[string]string{"id": nodeID}
+		if after != "" {
+			vars["after"] = after
+		}
+		out.Data.Node.Commits.Nodes = nil
+		status, err := b.gh(ctx, g, http.MethodPost, "/graphql", map[string]any{"query": readyQuery, "variables": vars}, &out)
+		if err != nil {
+			return status, err
+		}
+		if len(out.Errors) > 0 || out.Data.Node.Mergeable == "" {
+			return http.StatusBadGateway, notApplied{errors.New("github: the PR's merge and check state could not be read; retry")}
+		}
+		if out.Data.Node.Mergeable == "CONFLICTING" {
+			return http.StatusConflict, notApplied{refuse(codeNotReady, "the PR has merge conflicts (CONFLICTING); rebase or merge the base branch, push, then mark it ready")}
+		}
+		more := false
+		for _, c := range out.Data.Node.Commits.Nodes {
+			if c.Commit.Rollup == nil {
 				continue
 			}
-			switch {
-			case n.Type == "CheckRun" && failedConclusion[n.Conclusion]:
-				failed = append(failed, n.Name)
-			case n.Type == "StatusContext" && (n.State == "FAILURE" || n.State == "ERROR"):
-				failed = append(failed, n.Context)
+			for _, n := range c.Commit.Rollup.Contexts.Nodes {
+				if !n.IsRequired {
+					continue
+				}
+				switch {
+				case n.Type == "CheckRun" && failedConclusion[n.Conclusion]:
+					failed = append(failed, n.Name)
+				case n.Type == "StatusContext" && (n.State == "FAILURE" || n.State == "ERROR"):
+					failed = append(failed, n.Context)
+				}
 			}
+			if pi := c.Commit.Rollup.Contexts.PageInfo; pi.HasNextPage {
+				if pi.EndCursor == "" || pi.EndCursor == after {
+					return http.StatusBadGateway, notApplied{errors.New("github: the PR's check results could not be paged; retry")}
+				}
+				after, more = pi.EndCursor, true
+			}
+		}
+		if !more {
+			break
 		}
 	}
 	if len(failed) > 0 {

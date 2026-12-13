@@ -325,6 +325,12 @@ func TestPRCloseRefusals(t *testing.T) {
 func TestPRReadyGate(t *testing.T) {
 	t.Parallel()
 	req := func(c fakeCheck) fakeCheck { c.Required = true; return c }
+	passing := func(n int) (cs []fakeCheck) {
+		for i := range n {
+			cs = append(cs, req(fakeCheck{Name: fmt.Sprintf("ok-%d", i), Conclusion: "SUCCESS"}))
+		}
+		return cs
+	}
 	run := func(conflicting bool, checks ...fakeCheck) (code int, out string, ready bool) {
 		t.Helper()
 		r, f, _ := tokenRig(t, nil)
@@ -338,12 +344,13 @@ func TestPRReadyGate(t *testing.T) {
 		checks      []fakeCheck
 		want        string
 	}{
-		"conflicting":                {true, nil, "CONFLICTING"},
-		"required check failed":      {false, []fakeCheck{req(fakeCheck{Name: "go-test", Conclusion: "FAILURE"})}, "go-test"},
-		"required check timed out":   {false, []fakeCheck{req(fakeCheck{Name: "e2e", Conclusion: "TIMED_OUT"})}, "e2e"},
-		"required status errored":    {false, []fakeCheck{req(fakeCheck{Name: "ci/legacy", State: "ERROR", StatusContext: true})}, "ci/legacy"},
-		"failed among passing":       {false, []fakeCheck{req(fakeCheck{Name: "lint", Conclusion: "SUCCESS"}), req(fakeCheck{Name: "build", Conclusion: "FAILURE"})}, "build"},
-		"conflicting and check fail": {true, []fakeCheck{req(fakeCheck{Name: "x", Conclusion: "FAILURE"})}, "CONFLICTING"},
+		"conflicting":                        {true, nil, "CONFLICTING"},
+		"required check failed":              {false, []fakeCheck{req(fakeCheck{Name: "go-test", Conclusion: "FAILURE"})}, "go-test"},
+		"required check timed out":           {false, []fakeCheck{req(fakeCheck{Name: "e2e", Conclusion: "TIMED_OUT"})}, "e2e"},
+		"required status errored":            {false, []fakeCheck{req(fakeCheck{Name: "ci/legacy", State: "ERROR", StatusContext: true})}, "ci/legacy"},
+		"failed among passing":               {false, []fakeCheck{req(fakeCheck{Name: "lint", Conclusion: "SUCCESS"}), req(fakeCheck{Name: "build", Conclusion: "FAILURE"})}, "build"},
+		"failed check beyond the first page": {false, append(passing(fakePageSize+5), req(fakeCheck{Name: "late-fail", Conclusion: "FAILURE"})), "late-fail"},
+		"conflicting and check fail":         {true, []fakeCheck{req(fakeCheck{Name: "x", Conclusion: "FAILURE"})}, "CONFLICTING"},
 	}
 	for name, c := range refused {
 		t.Run("refuse "+name, func(t *testing.T) {
@@ -354,12 +361,13 @@ func TestPRReadyGate(t *testing.T) {
 		})
 	}
 	allowed := map[string][]fakeCheck{
-		"no checks":                  nil,
-		"pending required check":     {req(fakeCheck{Name: "go-test", Conclusion: ""})},
-		"passing":                    {req(fakeCheck{Name: "go-test", Conclusion: "SUCCESS"})},
-		"failed but not required":    {{Name: "flaky", Conclusion: "FAILURE"}},
-		"pending status context":     {req(fakeCheck{Name: "ci/legacy", State: "PENDING", StatusContext: true})},
-		"cancelled required (rerun)": {req(fakeCheck{Name: "go-test", Conclusion: "CANCELLED"})},
+		"no checks":                   nil,
+		"pending required check":      {req(fakeCheck{Name: "go-test", Conclusion: ""})},
+		"passing":                     {req(fakeCheck{Name: "go-test", Conclusion: "SUCCESS"})},
+		"failed but not required":     {{Name: "flaky", Conclusion: "FAILURE"}},
+		"pending status context":      {req(fakeCheck{Name: "ci/legacy", State: "PENDING", StatusContext: true})},
+		"cancelled required (rerun)":  {req(fakeCheck{Name: "go-test", Conclusion: "CANCELLED"})},
+		"many passing, several pages": passing(2*fakePageSize + 1),
 	}
 	for name, checks := range allowed {
 		t.Run("allow "+name, func(t *testing.T) {
