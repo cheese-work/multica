@@ -215,12 +215,14 @@ const (
 // coalesceAskRepair (CHE-11131) decides, for an ask of an earlier run, whether
 // it still needs its own repair run. The person is the event's member, or the
 // one member its source mentions; an ask with no single person proceeds as
-// before. A card that carries this very ask (the run that left it, its intent
-// or its comment; CHE-12522) settles it when it is open or was answered inside
-// the re-ask window: the server clears the ask. A card the person answered on
-// the issue after the ask supersedes it too. A card for another question never
-// settles the ask: an open one holds it, an older answered one lets it
-// proceed, so a genuine ask is never dropped. Another admitted repair run for
+// before. A card that carries this very ask (its intent or its comment;
+// CHE-12522) settles it when it is open or was answered inside the re-ask
+// window: the server clears the ask. A card for another question never settles
+// the ask, even one the same run opened or one answered later: an open one
+// holds the ask, an answered one lets it proceed, so a genuine ask is never
+// dropped. The one exception is the answered card of a repair run that
+// recovered another ask of the person: repair runs merge a person's stale asks
+// into one card (CHE-11131), so its answer serves the later asks. Another admitted repair run for
 // the same person on the issue holds it: a second run would send a second
 // card. A transaction lock per issue keeps two passes from admitting two asks
 // of one person at once.
@@ -246,7 +248,7 @@ func coalesceAskRepair(ctx context.Context, transaction pgx.Tx, queries *db.Quer
 	window.Time = window.Time.Add(-decisionReaskWindow)
 	for _, status := range []string{"answered", "open"} {
 		card, err := queries.GetRelatedAskCard(ctx, db.GetRelatedAskCardParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, HumanUserID: person,
-			Status: status, Since: window, TaskID: event.TaskID, IntentID: event.IntentID, CommentID: event.CommentID})
+			Status: status, Since: window, IntentID: event.IntentID, CommentID: event.CommentID})
 		if err == nil {
 			return supersede(card, "its own "+status+" card")
 		}
@@ -254,9 +256,13 @@ func coalesceAskRepair(ctx context.Context, transaction pgx.Tx, queries *db.Quer
 			return askRepairProceed, err
 		}
 	}
-	card, err := queries.GetAnsweredAskCardSince(ctx, db.GetAnsweredAskCardSinceParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, HumanUserID: person, AskedAt: event.CreatedAt})
+	// The card of a repair run that recovered another ask of this person, once
+	// answered, serves the later asks: repair runs merge a person's stale asks
+	// into one card (CHE-11131). A plain answered card of another question does
+	// not (CHE-12522).
+	card, err := queries.GetAnsweredRecoveryCardSince(ctx, db.GetAnsweredRecoveryCardSinceParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, HumanUserID: person, AskedAt: event.CreatedAt})
 	if err == nil {
-		return supersede(card, "an answered card")
+		return supersede(card, "an answered recovery card")
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return askRepairProceed, err

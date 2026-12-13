@@ -72,27 +72,30 @@ WHERE root.workspace_id = $1 AND root.state = 'failed'
 ORDER BY root.failed_at DESC
 LIMIT 100;
 
--- name: GetAnsweredAskCardSince :one
--- CHE-11131: a card to the person on the issue, opened after the ask and
--- answered. The person has seen and answered the issue since the ask, so the
--- ask is superseded and needs no repair run.
+-- name: GetAnsweredRecoveryCardSince :one
+-- CHE-11131: a card a repair run opened to recover an ask (an ask guard event
+-- names it as the request that cleared it), for the person on the issue,
+-- opened after this ask and answered. Repair runs merge the stale asks of one
+-- person into one card, so that answer serves the later asks too. A plain
+-- answered card for another question never matches (CHE-12522).
 SELECT request.id FROM decision_request request
 WHERE request.workspace_id = $1 AND request.issue_id = $2 AND request.human_user_id = $3
   AND request.authority = 'human' AND request.status = 'answered' AND request.created_at > sqlc.arg('asked_at')
+  AND EXISTS (SELECT 1 FROM ask_guard_event cleared WHERE cleared.cleared_by_request_id = request.id AND cleared.workspace_id = request.workspace_id)
 ORDER BY request.created_at, request.id
 LIMIT 1;
 
 -- name: GetRelatedAskCard :one
 -- CHE-12522: a card to the person on the issue that carries this very ask: it
--- came from the run that left the ask, from the ask's intent, or from the
--- comment the ask was refused on. A card on the same issue for another
--- question does not match, so it never settles an ask it did not carry.
+-- came from the ask's own intent, or from the comment the ask was refused on.
+-- A card on the same issue for another question, even from the same run, does
+-- not match, so it never settles an ask it did not carry.
 SELECT request.id FROM decision_request request
 JOIN decision_intent intent ON intent.id = request.decision_intent_id AND intent.workspace_id = request.workspace_id
 WHERE request.workspace_id = $1 AND request.issue_id = $2 AND request.human_user_id = $3
   AND request.authority = 'human' AND request.status = sqlc.arg('status')::text
   AND request.created_at > sqlc.arg('since')
-  AND (intent.task_id = sqlc.arg('task_id') OR intent.id = sqlc.narg('intent_id') OR intent.comment_id = sqlc.narg('comment_id'))
+  AND (intent.id = sqlc.narg('intent_id') OR intent.comment_id = sqlc.narg('comment_id'))
 ORDER BY request.created_at, request.id
 LIMIT 1;
 
