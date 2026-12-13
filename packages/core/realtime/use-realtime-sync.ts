@@ -7,7 +7,7 @@ import { weixinKeys } from "../weixin/queries";
 
 import { useEffect, useRef } from "react";
 import { forgetLocalSearchIndex } from "../search-index/instance";
-import { focusManager, hashKey, useQueryClient, type InfiniteData, type QueryClient, type QueryFilters } from "@tanstack/react-query";
+import { focusManager, hashKey, useQueryClient, type QueryClient, type QueryFilters } from "@tanstack/react-query";
 import type { WSClient } from "../api/ws-client";
 import {
   holdSyncCauses,
@@ -111,8 +111,10 @@ import { parseWithFallback } from "../api/schema";
 import { ChatSessionUpdatedPayloadSchema } from "../api/schemas";
 import { connectedAppsKeys } from "../connected-apps/queries";
 import {
+  hasStoredChatMessage,
   patchChatMessageInCaches,
   removeChatMessageFromCaches,
+  storedChatMessages,
   upsertChatMessageToCaches,
   type ChatMessageIds,
 } from "../chat/message-cache";
@@ -178,7 +180,6 @@ import type {
   ChatMessage,
   ChatMessageEventPayload,
   ChatPendingTask,
-  ChatMessagesPage,
   ChatSession,
   ChatSessionCreatedPayload,
   InvitationCreatedPayload,
@@ -280,18 +281,20 @@ function messageCardIssueIds(m: ChatMessage): string[] {
  * of `issueIds`. A DM with no cache has nothing stale; it fetches on first open.
  */
 export function applyIssueRunStarted(qc: QueryClient, issueIds: ReadonlySet<string>) {
-  const hit = (messages: ChatMessage[] | undefined) =>
-    messages?.some((m) => messageCardIssueIds(m).some((id) => issueIds.has(id))) ?? false;
-  const refresh = (
-    all: readonly unknown[],
-    pick: (data: never) => ChatMessage[] | undefined,
-  ) => {
-    for (const [queryKey, data] of qc.getQueriesData({ queryKey: all })) {
-      if (data && hit(pick(data as never))) qc.invalidateQueries({ queryKey, exact: true });
-    }
-  };
-  refresh(chatKeys.messagesAll(), (d: ChatMessage[]) => d);
-  refresh(chatKeys.messagesPageAll(), (d: InfiniteData<ChatMessagesPage>) => d.pages.flatMap((p) => p.messages));
+  // A2 decision (CHE-3236 B1a.2): this stays a refetch. The run-start payload
+  // (`task:running`, `issue:updated`) carries ids only, while a decision card
+  // renders the run's agent name and the budget receipt. It is scoped to the
+  // sessions whose stored rows hold a card for the issue.
+  for (const [queryKey] of qc.getQueriesData({ queryKey: chatKeys.messageIdsAll() })) {
+    const sessionId = queryKey[2];
+    if (typeof sessionId !== "string") continue;
+    const hit = storedChatMessages(qc, sessionId).some((m) =>
+      messageCardIssueIds(m).some((id) => issueIds.has(id)),
+    );
+    if (!hit) continue;
+    qc.invalidateQueries({ queryKey: chatKeys.messages(sessionId), exact: true });
+    qc.invalidateQueries({ queryKey: chatKeys.messagesPage(sessionId), exact: true });
+  }
 }
 
 /**
@@ -2364,9 +2367,8 @@ export function useRealtimeSync(
         if (!lastMessage?.id) continue;
 
         const pageKey = chatKeys.messagesPage(session.id);
-        const page = qc.getQueryData<InfiniteData<ChatMessagesPage>>(pageKey);
         const ids = qc.getQueryData<ChatMessageIds>(chatKeys.messageIds(session.id));
-        if (page && (ids?.unreconciledUpsert || !page.pages.some((item) => item.messages.some((message) => message.id === lastMessage.id)))) {
+        if (qc.getQueryData(pageKey) && (ids?.unreconciledUpsert || !hasStoredChatMessage(qc, session.id, lastMessage.id))) {
           qc.invalidateQueries({ queryKey: pageKey });
         }
 
