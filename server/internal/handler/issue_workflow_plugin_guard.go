@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/dbid"
 	"github.com/multica-ai/multica/server/pkg/plugincontract"
 )
 
@@ -66,12 +68,19 @@ type pluginGateCall struct {
 	// answered is false when the host had nothing to answer with: the
 	// installation or hook is missing. The gate then fails closed.
 	answered bool
+	// The rest is evidence only (CHE-10255); no decision reads it. failed is set
+	// when the host answered from on_error instead of from the plugin.
+	invocationID pgtype.UUID
+	failed       bool
+	failure      string
 }
 
 // pluginGuardState is the pre-transaction part of a status write. A write that
 // has one was prepared: a plugin gate with no call in it is stale at the lock.
 type pluginGuardState struct {
 	calls map[string]pluginGateCall
+	// revision is the issue revision the calls were made for.
+	revision int64
 }
 
 // pluginGuardInputs is everything one plugin gate's verdict depends on, read
@@ -225,6 +234,7 @@ func (w *workflowWrite) prepareGuards(ctx context.Context, h *Handler) error {
 		return nil
 	}
 	w.guard = nil
+	w.evidence = nil
 	to := w.got.Status
 	if w.system || !to.Valid || to.String == w.prev.Status {
 		return nil
@@ -238,6 +248,7 @@ func (w *workflowWrite) prepareGuards(ctx context.Context, h *Handler) error {
 	if err != nil {
 		return err
 	}
+	state.revision = issue.Revision
 	def, _, err := issueworkflow.ForIssue(ctx, h.Queries, issue.WorkspaceID, issue.WorkflowID, w.got.ProjectID)
 	if err != nil || def == nil {
 		return err
@@ -266,8 +277,17 @@ func (w *workflowWrite) prepareGuards(ctx context.Context, h *Handler) error {
 			})
 			if err != nil {
 				slog.Warn("plugin guard call refused", "issue_id", uuidToString(issue.ID), "plugin", gate.Args[0], "hook", gate.Args[1], "error", err)
+				call.failed, call.failure = true, "guard call refused"
 			} else {
 				call.answered = true
+				if result.Called {
+					call.invocationID = result.InvocationID
+				}
+				// The stub of a test leaves Status empty; the host sets it to ok on a
+				// plugin answer and to the failure otherwise.
+				if result.Status != "" && result.Status != "ok" {
+					call.failed, call.failure = true, result.Error
+				}
 				call.verdict = issueworkflow.PluginVerdict{
 					Allow:       result.Decision == service.GuardDecisionAllow,
 					Reason:      result.Reason,
@@ -314,16 +334,22 @@ func (w *workflowWrite) loadPluginFacts(ctx context.Context, h *Handler, q *db.Q
 }
 
 // withPluginGuard runs a status write with its guard calls: the calls, then the
-// write, and once more when the write found the verdicts stale.
-func (h *Handler) withPluginGuard(ctx context.Context, w *workflowWrite, write func() error) error {
+// write, and once more when the write found the verdicts stale. The evidence of
+// the gate evaluation is written after the last write has ended, whatever its
+// outcome.
+func (h *Handler) withPluginGuard(ctx context.Context, w *workflowWrite, write func() error) (err error) {
+	if w != nil {
+		w.attemptID = dbid.NewV7()
+	}
+	defer func() { h.flushGateEvaluations(ctx, w, err) }()
 	for attempt := 0; ; attempt++ {
-		if err := w.prepareGuards(ctx, h); err != nil {
+		if err = w.prepareGuards(ctx, h); err != nil {
 			return err
 		}
 		if h.guardPreparedForTest != nil {
 			h.guardPreparedForTest()
 		}
-		err := write()
+		err = write()
 		if attempt > 0 || !errors.Is(err, errEntryGateStale) {
 			return err
 		}
