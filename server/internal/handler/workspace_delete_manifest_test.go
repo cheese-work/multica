@@ -296,6 +296,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"mcp_oauth_grant":                    workspaceDelete,
 	"mcp_oauth_token":                    workspaceDelete,
 	"mcp_call_log":                       workspaceDelete,
+	"ci_rerun_receipt":                   workspaceDelete, // CHE-12697 workspace and issue FKs ON DELETE CASCADE remove its rows with the workspace.
 	"workspace_mcp_server":               workspaceDelete,
 	"notification_channel_preference":    workspaceDelete,
 	"workspace_object_purge":             workspaceDeleteSettle, // Durable purge intent for the deleted workspace's stored objects.
