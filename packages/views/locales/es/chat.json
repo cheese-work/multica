@@ -84,6 +84,8 @@
   },
   "message_list": {
     "jump_to_latest": "Ir a lo más reciente",
+    "last_read_divider": "Último leído",
+    "jump_to_last_read": "Ir al último leído",
     "new_reply": "Nueva respuesta",
     "show_details": "Mostrar detalles",
     "replied_in": "Respondió en {{elapsed}}",

@@ -2594,8 +2594,13 @@ type ChatSessionResponse struct {
 	Status                 string  `json:"status"`
 	// Only populated by list endpoints — single-session fetches return 0/false/nil.
 	// HasUnread is kept as a convenience (== UnreadCount > 0) for existing consumers.
-	HasUnread   bool             `json:"has_unread"`
-	UnreadCount int              `json:"unread_count"`
+	HasUnread   bool `json:"has_unread"`
+	UnreadCount int  `json:"unread_count"`
+	// LastReadAt is the session's read cursor, at second precision. Clients
+	// use it to find the first unread message when a DM opens, before the
+	// auto mark-read moves the cursor. Archived rows still carry it even though
+	// their unread count is forced to 0.
+	LastReadAt  *string          `json:"last_read_at,omitempty"`
 	LastMessage *ChatLastMessage `json:"last_message"`
 	// Pinned marks a chat the user has stuck to the top of the list. Populated
 	// by list endpoints and by the pin/unpin + single-session responses.
@@ -2868,6 +2873,7 @@ func chatSessionListRowToResponse(s db.ListChatSessionsByCreatorRow) ChatSession
 		Status:                 s.Status,
 		HasUnread:              s.UnreadCount > 0,
 		UnreadCount:            int(s.UnreadCount),
+		LastReadAt:             timestampToPtr(s.LastReadAt),
 		LastMessage:            buildChatLastMessage(s.LastMessageID, s.LastMessageTaskID, s.LastMessageAt, s.LastMessageContent, s.LastMessageRole, s.LastMessageFailureReason, s.LastMessageKind),
 		Pinned:                 s.PinnedAt.Valid,
 		PresetName:             textToPtr(s.PresetName),
@@ -2891,6 +2897,7 @@ func chatSessionToResponse(s db.ChatSession) ChatSessionResponse {
 		ProjectID:              uuidToPtr(s.ProjectID),
 		Title:                  s.Title,
 		Status:                 s.Status,
+		LastReadAt:             timestampToPtr(s.LastReadAt),
 		Pinned:                 s.PinnedAt.Valid,
 		PresetName:             textToPtr(s.PresetName),
 		CreatedAt:              timestampToString(s.CreatedAt),

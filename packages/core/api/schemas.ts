@@ -3323,6 +3323,7 @@ export const ChatSessionSchema: z.ZodType<ChatSession> = z.lazy(() => z.object({
   status: z.enum(["active", "archived"]).catch("active"),
   has_unread: z.boolean().default(false),
   unread_count: z.number().optional(),
+  last_read_at: z.string().nullable().optional().catch(undefined),
   last_message: ChatLastMessageSchema.nullable().optional().catch(undefined),
   pinned: z.boolean().optional(),
   preset_name: z.string().nullable().optional().catch(undefined),

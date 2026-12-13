@@ -158,6 +158,11 @@ export interface ChatSession {
   /** Number of unread assistant messages (after the read cursor). List-only;
    *  optional so older clients / non-list payloads stay valid. */
   unread_count?: number;
+  /** The session's read cursor (second precision): assistant messages created at
+   *  or after it are unread. The auto mark-read moves it as soon as the DM is
+   *  opened, so a viewer that wants to show where reading stopped captures it
+   *  on entry. */
+  last_read_at?: string | null;
   /** Latest message in the session, or null when empty. List-only. */
   last_message?: ChatLastMessage | null;
   /** True when the user has pinned this chat to the top of the list.

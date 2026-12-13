@@ -78,6 +78,8 @@ import { LIVE_END_ROW_ATTR, useStickToBottom } from "./stick-to-bottom";
 import { chatAnchorKey, parseChatAnchor, serializeChatAnchor, type ChatAnchor } from "./chat-anchor";
 import { useBindViewStateWriter, useRestoredViewState } from "../../platform";
 import { JumpToLiveEndButton, useJumpToLiveEnd } from "./jump-to-live-end";
+import { JumpToLastReadButton } from "./jump-to-last-read";
+import { boundaryMayBeOlder, firstUnreadMessageId } from "../lib/last-read";
 import { formatElapsedMs } from "../lib/format";
 import {
   canonicalAnswerText,
@@ -133,6 +135,13 @@ interface ChatMessageListProps {
   continuedIntoSessionId?: string | null;
   /** This session's id, to find the fork children that name it as their source. */
   sessionId?: string | null;
+  /**
+   * The session's read cursor as the DM was opened with unread replies. The
+   * list opens at the first reply after it, marks it with a "last read"
+   * divider and offers a jump back while the divider is out of view. Null: the
+   * DM had no unread replies, so it opens as usual.
+   */
+  entryLastReadAt?: string | null;
   forkedFromSessionId?: string | null;
   /** Last message copied from the source DM; the "Forked from" divider sits below it. */
   forkLastMessageId?: string | null;
@@ -189,6 +198,8 @@ interface ChatMessageListProps {
 const FLASH_MS = 1500;
 /** How long the jump keeps re-aiming while Virtuoso measures rows. */
 const JUMP_AIM_MS = 1000;
+/** Rows above the first unread reply that stay in view, so its divider has room. */
+const LAST_READ_SCROLL_OFFSET = -16;
 /** How long a restored list keeps its saved position as the target while Virtuoso lands it. */
 const RESTORE_SETTLE_MS = 1000;
 /** After touchend, iOS momentum keeps scrolling: no anchor writes for this long. */
@@ -387,6 +398,23 @@ function chatSessionHref(wsPaths: ReturnType<typeof useWorkspacePaths>, sessionI
 // Dimmed divider drawn inside the row of the last copied message. `source`
 // undefined = session list not loaded yet; null = loaded but the source isn't
 // in it (deleted / no access), so there is nothing to link to.
+/** Marks where the reader stopped: the replies below it were unread when the DM opened. */
+function LastReadDivider() {
+  const { t } = useT("chat");
+  return (
+    <div
+      role="separator"
+      aria-label={t(($) => $.message_list.last_read_divider)}
+      data-last-read-divider=""
+      className="mb-3 flex items-center gap-3 text-caption text-brand"
+    >
+      <span aria-hidden="true" className="h-px flex-1 bg-brand/40" />
+      <span aria-hidden="true">{t(($) => $.message_list.last_read_divider)}</span>
+      <span aria-hidden="true" className="h-px flex-1 bg-brand/40" />
+    </div>
+  );
+}
+
 function ForkDivider({
   sourceId,
   source,
@@ -556,6 +584,7 @@ export function ChatMessageList({
   continuedFromSessionId,
   continuedIntoSessionId,
   sessionId,
+  entryLastReadAt = null,
   forkedFromSessionId,
   forkLastMessageId,
   forkMessageCount,
@@ -877,6 +906,35 @@ export function ChatMessageList({
     return items;
   }, [messages, hasLive, pendingTaskId, continuationSummary]);
 
+  // Last-read divider. The first unread reply is only known once the page
+  // holding the cursor has loaded: while the oldest loaded message is already
+  // unread and older pages exist, the divider would sit on the wrong row.
+  const lastReadBoundaryPending = hasOlderMessages && boundaryMayBeOlder(messages, entryLastReadAt);
+  // The reader answered, so the unread block is no longer news. Messages that
+  // arrive after the ones the list opened with are the only ones that count.
+  const openedTailId = useRef<string | null>(null);
+  if (openedTailId.current === null && messages.length > 0) {
+    openedTailId.current = messages[messages.length - 1]!.id;
+  }
+  const answeredSinceOpen = useMemo(() => {
+    const tail = openedTailId.current;
+    const at = tail ? messages.findIndex((m) => m.id === tail) : -1;
+    return at >= 0 && messages.slice(at + 1).some((m) => m.role === "user");
+  }, [messages]);
+  const firstUnreadId = useMemo(
+    () =>
+      answeredSinceOpen || lastReadBoundaryPending
+        ? null
+        : firstUnreadMessageId(
+            renderItems.flatMap((item) => (item.kind === "message" ? [item.message] : [])),
+            entryLastReadAt,
+          ),
+    [answeredSinceOpen, lastReadBoundaryPending, renderItems, entryLastReadAt],
+  );
+  const firstUnreadIndex = firstUnreadId
+    ? renderItems.findIndex((item) => item.kind === "message" && item.message.id === firstUnreadId)
+    : -1;
+
   const jumpToLoadedMessage = useCallback(
     (id: string) => {
       const index = renderItems.findIndex((item) => item.kind === "message" && item.message.id === id);
@@ -992,6 +1050,109 @@ export function ChatMessageList({
   const firstItem = renderItems[0];
   const firstMessageId = firstItem?.kind === "message" ? firstItem.message.id : null;
 
+  // Land on the first unread reply when the DM opens with unread replies. It
+  // scrolls once, after older pages were fetched far enough to hold the cursor;
+  // an explicit jump (a search hit, an annotation) wins over it.
+  const [lastReadLanded, setLastReadLanded] = useState(false);
+  const lastReadSettledRef = useRef(false);
+  const [lastReadAim, setLastReadAim] = useState<{ id: string } | null>(null);
+  const scrollToLastRead = useCallback(() => {
+    if (firstUnreadIndex < 0) return;
+    disengage();
+    virtuosoRef.current?.scrollToIndex({
+      index: firstUnreadIndex,
+      align: "start",
+      offset: LAST_READ_SCROLL_OFFSET,
+      behavior: "auto",
+    });
+  }, [firstUnreadIndex, disengage]);
+  useEffect(() => {
+    if (!entryLastReadAt || lastReadSettledRef.current || !scrollContainerEl) return;
+    if (jumpToMessageId) {
+      lastReadSettledRef.current = true;
+      return;
+    }
+    if (lastReadBoundaryPending) {
+      if (!isFetchingOlderMessages) onLoadOlderMessages?.();
+      return;
+    }
+    // Answered before landing, or no unread reply is left in the history.
+    lastReadSettledRef.current = true;
+    if (!firstUnreadId) return;
+    scrollToLastRead();
+    setJumped(true);
+    setLastReadLanded(true);
+    setLastReadAim({ id: firstUnreadId });
+  }, [entryLastReadAt, scrollContainerEl, jumpToMessageId, lastReadBoundaryPending, isFetchingOlderMessages, onLoadOlderMessages, firstUnreadId, scrollToLastRead]);
+  // Virtuoso moves rows as it measures them: re-aim until the row sits at the
+  // top, for a short window, and give up the moment the reader scrolls.
+  useEffect(() => {
+    if (!lastReadAim || !scrollContainerEl) return;
+    let frame = 0;
+    let cancelled = false;
+    const stop = () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+    };
+    const deadline = performance.now() + JUMP_AIM_MS;
+    const aim = () => {
+      if (cancelled || performance.now() > deadline) return;
+      const row = scrollContainerEl.querySelector(`[data-message-id="${CSS.escape(lastReadAim.id)}"]`);
+      const view = scrollContainerEl.getBoundingClientRect();
+      const rect = row?.getBoundingClientRect();
+      const placed =
+        !!rect && rect.height > 0 && rect.top >= view.top - 2 && (rect.top <= view.top + 120 || rect.bottom <= view.bottom);
+      if (!placed) scrollToLastRead();
+      frame = requestAnimationFrame(aim);
+    };
+    frame = requestAnimationFrame(aim);
+    const events = ["wheel", "touchstart", "keydown"] as const;
+    for (const e of events) scrollContainerEl.addEventListener(e, stop, { passive: true });
+    return () => {
+      stop();
+      for (const e of events) scrollContainerEl.removeEventListener(e, stop);
+    };
+  }, [lastReadAim, scrollContainerEl, scrollToLastRead]);
+  // Where the divider is relative to the viewport. Virtuoso mounts only the
+  // rows near it, so a divider that is not mounted is placed by the visible range.
+  const [lastReadSide, setLastReadSide] = useState<"above" | "below" | null>(null);
+  const visibleRangeRef = useRef<{ startIndex: number } | null>(null);
+  const updateLastReadSide = useCallback(() => {
+    const scroller = scrollRef.current;
+    if (!scroller || firstUnreadIndex < 0) return setLastReadSide(null);
+    const divider = scroller.querySelector("[data-last-read-divider]");
+    if (divider) {
+      const view = scroller.getBoundingClientRect();
+      const rect = divider.getBoundingClientRect();
+      return setLastReadSide(rect.bottom <= view.top ? "above" : rect.top >= view.bottom ? "below" : null);
+    }
+    const range = visibleRangeRef.current;
+    if (!range) return setLastReadSide(null);
+    setLastReadSide(firstIndex + firstUnreadIndex < range.startIndex ? "above" : "below");
+  }, [firstUnreadIndex, firstIndex]);
+  useEffect(() => {
+    updateLastReadSide();
+    if (!scrollContainerEl || firstUnreadIndex < 0) return;
+    let frame = 0;
+    const onScroll = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        updateLastReadSide();
+      });
+    };
+    scrollContainerEl.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      cancelAnimationFrame(frame);
+      scrollContainerEl.removeEventListener("scroll", onScroll);
+    };
+  }, [scrollContainerEl, firstUnreadIndex, updateLastReadSide, renderItems]);
+  const showJumpToLastRead = lastReadLanded && firstUnreadIndex >= 0 && lastReadSide !== null;
+  const jumpToLastRead = useCallback(() => {
+    scrollToLastRead();
+    if (firstUnreadId) setLastReadAim({ id: firstUnreadId });
+  }, [scrollToLastRead, firstUnreadId]);
+
   // Reading-position restore. The saved anchor is read once, at mount: it is the
   // position this list was left at, and the list is remounted per session. It
   // only applies when the reader was NOT at the live end and the anchor message
@@ -1001,7 +1162,7 @@ export function ChatMessageList({
   const bindViewStateWriter = useBindViewStateWriter();
   const savedAtMount = useRef(savedAnchorRaw);
   const resolveRestore = () => {
-    const saved = anchorKey ? parseChatAnchor(savedAtMount.current) : null;
+    const saved = anchorKey && !entryLastReadAt ? parseChatAnchor(savedAtMount.current) : null;
     if (!saved || saved.atLiveEnd) return null;
     const index = renderItems.findIndex(
       (item) => item.kind === "message" && item.message.id === saved.itemId,
@@ -1009,6 +1170,10 @@ export function ChatMessageList({
     return index >= 0 ? { index, itemId: saved.itemId, offsetInItemPx: saved.offsetInItemPx } : null;
   };
   const [restore, setRestore] = useState(resolveRestore);
+  // A DM opened with unread replies starts at the first of them, not at the
+  // newest message or the saved position. Known at mount when its page is loaded;
+  // otherwise the landing effect below scrolls to it once it is.
+  const [unreadStart] = useState(() => (firstUnreadIndex >= 0 ? firstUnreadIndex : null));
   // Messages that load after the first render find Virtuoso already mounted on
   // an empty list: its initial index is spent, so scroll to the anchor once.
   const restoreResolved = useRef(renderItems.length > 0);
@@ -1116,12 +1281,14 @@ export function ChatMessageList({
   );
   const onRangeChanged = useCallback(
     ({ startIndex }: { startIndex: number }) => {
+      visibleRangeRef.current = { startIndex };
+      updateLastReadSide();
       if (!anchorReady || !scrollContainerEl) return;
       const item = renderItems[startIndex - firstIndex];
       if (item?.kind !== "message") return;
       saveAnchor({ itemId: item.message.id, offsetInItemPx: measureOffset(item.message.id), atLiveEnd: atBottomRef.current });
     },
-    [anchorReady, scrollContainerEl, renderItems, firstIndex, saveAnchor, measureOffset],
+    [anchorReady, scrollContainerEl, renderItems, firstIndex, saveAnchor, measureOffset, updateLastReadSide],
   );
   // Scrolling inside a tall reply moves the offset without changing the range
   // endpoints, so Virtuoso reports nothing. Re-measure the recorded item.
@@ -1293,9 +1460,11 @@ export function ChatMessageList({
         // the bottom. `align: "end"` bottom-aligns even a last message taller
         // than the viewport, so switching sessions always shows the latest reply.
         initialTopMostItemIndex={
-          restore
-            ? { index: restore.index, align: "start", offset: restore.offsetInItemPx }
-            : { index: "LAST", align: "end" }
+          unreadStart !== null
+            ? { index: unreadStart, align: "start", offset: LAST_READ_SCROLL_OFFSET }
+            : restore
+              ? { index: restore.index, align: "start", offset: restore.offsetInItemPx }
+              : { index: "LAST", align: "end" }
         }
         rangeChanged={onRangeChanged}
         atBottomStateChange={onAtBottomStateChange}
@@ -1346,6 +1515,7 @@ export function ChatMessageList({
                 </span>
               </div>
             )}
+            {item.kind === "message" && item.message.id === firstUnreadId && <LastReadDivider />}
             <MessageBubble
               item={item}
               isPending={!!pendingTaskId && item.taskId === pendingTaskId}
@@ -1385,6 +1555,13 @@ export function ChatMessageList({
       onJump={jumpToSelfMention}
       positionClassName="absolute bottom-4 right-6 z-20"
     />
+    <div className="pointer-events-none absolute inset-x-0 top-3 z-10 flex justify-center">
+      <AnimatePresence initial={false}>
+        {showJumpToLastRead && lastReadSide && (
+          <JumpToLastReadButton key="jump-to-last-read" direction={lastReadSide} onClick={jumpToLastRead} />
+        )}
+      </AnimatePresence>
+    </div>
     <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center">
       <AnimatePresence initial={false}>
         {jumpToLiveEnd.visible && (
