@@ -50,3 +50,44 @@ func TestDetectBuiltinRuntimes_SandboxOffKeepsUnsupportedProvider(t *testing.T) 
 		}
 	}
 }
+
+// An antigravity runtime that registered while enforcement was off (or before
+// the daemon was restarted with it on) must go offline on the next refresh
+// round, so routing stops handing it tasks that would be refused instantly.
+// The claude runtime beside it stays online, and the reason is visible on
+// /health skipped_agents (CHE-12598).
+func TestRefreshAgentVersions_SandboxOnTakesOnlineUnsupportedRuntimeOffline(t *testing.T) {
+	fx := newBatchFixture(t)
+	d := fx.daemon
+	agents := map[string]AgentEntry{
+		"claude":      {Path: "/fake/claude"},
+		"antigravity": {Path: "/fake/antigravity"},
+	}
+	d.cfg.Agents = agents
+	d.cfg.SandboxMode = sandbox.ModeOff
+	fx.setWorkspaces(WorkspaceInfo{ID: "ws-1", Name: "one"})
+	stubAgentProbe(t, agents)
+	if err := d.syncWorkspacesFromAPI(context.Background(), false); err != nil {
+		t.Fatalf("syncWorkspacesFromAPI: %v", err)
+	}
+	if got := registeredProviders(t, d, "ws-1"); len(got) != 2 || got[0] != "antigravity" || got[1] != "claude" {
+		t.Fatalf("providers before enforcement = %v, want [antigravity claude]", got)
+	}
+
+	d.cfg.SandboxMode = sandbox.ModeOn
+	d.refreshAgentVersions(context.Background())
+
+	if got := registeredProviders(t, d, "ws-1"); len(got) != 1 || got[0] != "claude" {
+		t.Errorf("providers after enforcement on = %v, want [claude]: antigravity must be taken offline", got)
+	}
+	if got := fx.deregisteredCount(); got != 1 {
+		t.Errorf("deregistered %d runtimes, want 1 (antigravity)", got)
+	}
+	reason := d.skippedAgentsSnapshot()["antigravity"]
+	if !strings.Contains(reason, "sandbox") {
+		t.Errorf("skipped_agents reason for antigravity = %q, want a sandbox reason", reason)
+	}
+	if got := d.skippedAgentsSnapshot()["claude"]; got != "" {
+		t.Errorf("claude must stay available, skipped reason = %q", got)
+	}
+}
