@@ -1002,7 +1002,7 @@ export function ChatMessageList({
   useLayoutEffect(() => {
     const previous = previousFirstIndex.current;
     previousFirstIndex.current = firstIndex;
-    if (firstIndex < previous && restoreSettled && !isFollowingRef.current) holdAnchor();
+    if (firstIndex < previous && restoreSettled && !isFollowingRef.current()) holdAnchor();
   }, [firstIndex, holdAnchor, restoreSettled]);
   const tailItem = renderItems[renderItems.length - 1];
   const [atBottom, setAtBottom] = useState(false);
