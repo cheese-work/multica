@@ -35,19 +35,41 @@ func (c autoClose) memberComment(t *testing.T, content string) {
 	testutil.Call(t, testHandler.CreateComment, req).Want(http.StatusCreated)
 }
 
-func (c autoClose) wantWaitingForOutcome(t *testing.T, step string) {
+// wantStillWaiting: the issue stays on its step with one wait row and no
+// auto_closed row. It counts no runs: a member's comment on an issue assigned
+// to an agent starts the normal comment run, which this mechanism does not own.
+func (c autoClose) wantStillWaiting(t *testing.T, step string) {
 	t.Helper()
 	if status, _, _ := issueStatusAndAssignee(t, c.issueID); status != step {
 		t.Fatalf("status = %q, want %s", status, step)
-	}
-	if n := c.acceptorRuns(t); n != 0 {
-		t.Fatalf("acceptor runs = %d, want 0 while the evidence is missing", n)
 	}
 	if n := c.activities(t, "auto_close_pending_outcome"); n != 1 {
 		t.Fatalf("auto_close_pending_outcome rows = %d, want 1", n)
 	}
 	if n := c.activities(t, "auto_closed"); n != 0 {
 		t.Fatalf("auto_closed rows = %d, want 0", n)
+	}
+}
+
+// wantWaitingForOutcome is wantStillWaiting for the entry move itself, which
+// starts no run at all.
+func (c autoClose) wantWaitingForOutcome(t *testing.T, step string) {
+	t.Helper()
+	c.wantStillWaiting(t, step)
+	if n := c.acceptorRuns(t); n != 0 {
+		t.Fatalf("acceptor runs = %d, want 0 while the evidence is missing", n)
+	}
+}
+
+// wantClosedByEvidence: the evidence comment closed the issue through the
+// auto-close path (one auto_closed row), not through a handler run.
+func (c autoClose) wantClosedByEvidence(t *testing.T) {
+	t.Helper()
+	if status, _, _ := issueStatusAndAssignee(t, c.issueID); status != "done" {
+		t.Fatalf("status = %q, want done", status)
+	}
+	if n := c.activities(t, "auto_closed"); n != 1 {
+		t.Fatalf("auto_closed rows = %d, want 1", n)
 	}
 }
 
@@ -58,16 +80,16 @@ func TestOutcomeClose_MergedEntryWaitsWithoutARunThenClosesOnEvidence(t *testing
 	wf := createTestWorkflowSteps(t, "Outcome merged "+workflowTestSuffix(), withOutcomeGate(autoCloseMergedSteps))
 	setProjectWorkflow(t, c.projectID, map[string]any{"workflow_id": wf.ID}).Want(http.StatusOK)
 	setColumnHandoff(t, c.projectID, "merged", handToAgent(c.acceptor, "Close it.")).Want(http.StatusOK)
-	c.seedVerdict(t, "review_passed", "[]", "", "1 hour")
+	c.seedVerdict(t, "review_passed", "[]", autoCloseHead, "1 hour")
 	c.mergedPR(t, autoCloseHead, "main", "main")
 	c.enterMerged(t)
 	c.wantWaitingForOutcome(t, "merged")
 
 	c.memberComment(t, "Looks deployed, checking the numbers.")
-	c.wantWaitingForOutcome(t, "merged")
+	c.wantStillWaiting(t, "merged")
 
 	c.memberComment(t, outcomeEvidence)
-	c.wantClosed(t)
+	c.wantClosedByEvidence(t)
 }
 
 // The pr.merged edge to done and the issue's own watcher: the merge arrives,
@@ -100,7 +122,7 @@ func TestOutcomeClose_PRMergedEdgeWaitsThenClosesOnEvidence(t *testing.T) {
 	}
 
 	c.memberComment(t, outcomeEvidence)
-	c.wantClosed(t)
+	c.wantClosedByEvidence(t)
 }
 
 // Any system edge move into done meets the gate, with or without a wait row.

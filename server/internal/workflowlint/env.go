@@ -54,15 +54,58 @@ type Env struct {
 	// author for. It turns on WF015. Nil skips it; an empty map means the
 	// workspace routes no author.
 	AuthorRoutes map[string]bool
-	// Workflows holds the id of every workflow of the workspace. It turns on
-	// the sub-workflow half of WF016. Nil skips it.
-	Workflows map[string]bool
+	// Workflows holds every workflow of the workspace by id, with the state a
+	// sub-workflow reference depends on. It turns on the sub-workflow half of
+	// WF016. Nil skips it.
+	Workflows map[string]WorkflowRef
 	// AuthorAgents maps each agent capability_routing names as an author to the
 	// issue types it authors, and RouterAgents maps each Router agent to its
 	// role ("primary", "fallback" or "overrides.<key>"). Both turn on WF018;
 	// nil skips it.
 	AuthorAgents map[string][]string
 	RouterAgents map[string]string
+}
+
+// WorkflowRef is what a sub-workflow reference needs to know about the
+// workflow it names. The caller builds it with RefOf.
+type WorkflowRef struct {
+	// Retired: the workflow can never run a step. Its stored steps do not
+	// decode, or every agent that handles one of its steps is archived.
+	Retired bool
+	// Paused: the workflow cannot run a step for now. Every agent that handles
+	// one of its steps is scheduling-paused or archived, and one is only paused.
+	Paused bool
+}
+
+// RefOf reads the state of a workflow from its definition and the agents the
+// caller loaded. A nil def is a workflow whose steps do not decode. Agents the
+// caller may not see (Hidden) and agents it did not load count as live, so a
+// reference is never flagged on facts the caller cannot read.
+func RefOf(def *issueworkflow.Definition, agents map[string]Agent) WorkflowRef {
+	if def == nil {
+		return WorkflowRef{Retired: true}
+	}
+	var handlers, archived, paused int
+	for _, s := range def.Steps {
+		if s.Handler.Type != issueworkflow.HandlerAgent || s.Handler.ID == "" {
+			continue
+		}
+		handlers++
+		a, ok := agents[s.Handler.ID]
+		switch {
+		case ok && !a.Hidden && a.Archived:
+			archived++
+		case ok && !a.Hidden && a.Paused:
+			paused++
+		}
+	}
+	switch {
+	case handlers > 0 && archived == handlers:
+		return WorkflowRef{Retired: true}
+	case handlers > 0 && archived+paused == handlers:
+		return WorkflowRef{Paused: true}
+	}
+	return WorkflowRef{}
 }
 
 // The two JSON files below are the only place that names a qualified runtime
@@ -357,7 +400,9 @@ func (l *linter) lintAuthor(s issueworkflow.Step, env Env) {
 //   - the handler agent's runtime reports daemon_sandbox.isolated=true while
 //     sandbox_compat.json lists its provider as unable to run isolated, so every
 //     run of the step fails at launch;
-//   - a sub-workflow step names a workflow that no longer exists.
+//   - a sub-workflow step names a workflow that no longer exists, is retired
+//     (its steps do not decode or all its agents are archived) or is paused
+//     (all its agents have scheduling paused).
 //
 // Both skip when the caller supplies no facts (nil SandboxIsolated, nil
 // Workflows) or may not see the agent.
@@ -370,8 +415,19 @@ func (l *linter) lintSandboxAndRefs(s issueworkflow.Step, env Env) {
 			}
 		}
 	}
-	if env.Workflows != nil && s.SubWorkflow != nil && !env.Workflows[s.SubWorkflow.WorkflowID] {
+	if env.Workflows == nil || s.SubWorkflow == nil {
+		return
+	}
+	ref, exists := env.Workflows[s.SubWorkflow.WorkflowID]
+	switch {
+	case !exists:
 		l.add("WF016", LevelError, &s, fmt.Sprintf("The sub-workflow of %q names workflow %q, which does not exist.", s.StatusKey, s.SubWorkflow.WorkflowID),
 			"Point the step at a workflow that exists, or remove the sub-workflow.")
+	case ref.Retired:
+		l.add("WF016", LevelError, &s, fmt.Sprintf("The sub-workflow of %q names workflow %q, which is retired: its steps do not decode or every agent handling them is archived.", s.StatusKey, s.SubWorkflow.WorkflowID),
+			"Point the step at a live workflow, or remove the sub-workflow.")
+	case ref.Paused:
+		l.add("WF016", LevelWarning, &s, fmt.Sprintf("The sub-workflow of %q names workflow %q, which is paused: every agent handling its steps has scheduling paused or is archived, so it starts no run.", s.StatusKey, s.SubWorkflow.WorkflowID),
+			"Resume scheduling for its agents, or point the step at another workflow.")
 	}
 }
