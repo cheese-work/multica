@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const DEFAULT_RULES = fileURLToPath(new URL("./public-fork-guard/rules.json", import.meta.url));
 
-const matcher = (rule) => new RegExp(rule.pattern, rule.ignoreCase ? "i" : "");
+const matcher = (rule, prose = false) => new RegExp(prose && rule.prosePattern ? rule.prosePattern : rule.pattern, rule.ignoreCase ? "i" : "");
 
 export function loadRules(path) {
   const rules = JSON.parse(readFileSync(path, "utf8"));
@@ -22,6 +22,7 @@ export function loadRules(path) {
     if (typeof rule.id !== "string" || typeof rule.pattern !== "string" || seen.has(rule.id)) throw new Error(`${path}: each rule needs a unique id and a pattern`);
     seen.add(rule.id);
     matcher(rule);
+    matcher(rule, true);
   }
   return rules;
 }
@@ -52,11 +53,13 @@ export function sanitizeCommitMessage(message, isMerge) {
   return cleaned + rest;
 }
 
-// One hit per (line, rule).
-export function checkText(label, text, rules) {
+// One hit per (line, rule). `prose` is PR title and body text (CHE-12319): a rule with a `prosePattern` uses it there, so a bare
+// build-host word such as the host's name stays allowed in a PR description while an agent lane name (host plus role) is refused.
+// Added code lines and commit messages are never prose.
+export function checkText(label, text, rules, { prose = false } = {}) {
   const hits = [];
   text.split("\n").forEach((line, index) => {
-    for (const rule of rules.names) if (matcher(rule).test(line)) hits.push({ file: label, line: index + 1, id: rule.id });
+    for (const rule of rules.names) if (matcher(rule, prose).test(line)) hits.push({ file: label, line: index + 1, id: rule.id });
   });
   return hits;
 }
@@ -115,14 +118,32 @@ export function run({ base, head, rulesPath = DEFAULT_RULES, title = "", body = 
     const message = sanitizeCommitMessage(rest.join("\u0001"), isMerge);
     hits.push(...checkText(`commit ${String(sha).trim().slice(0, 12)}`, message, rules));
   });
-  if (title) hits.push(...checkText("PR title", title, rules));
-  if (body) hits.push(...checkText("PR body", body, rules));
+  if (title) hits.push(...checkText("PR title", title, rules, { prose: true }));
+  if (body) hits.push(...checkText("PR body", body, rules, { prose: true }));
+  return { hits, fix: rules.fix };
+}
+
+// Title and body only, no git: what `multica git pr create` runs on the author's machine before the PR exists.
+export function runTextOnly({ rulesPath = DEFAULT_RULES, title = "", body = "" }) {
+  const rules = loadRules(rulesPath);
+  const hits = [
+    ...(title ? checkText("PR title", title, rules, { prose: true }) : []),
+    ...(body ? checkText("PR body", body, rules, { prose: true }) : []),
+  ];
   return { hits, fix: rules.fix };
 }
 
 function main(argv) {
   const opt = {};
-  for (let i = 0; i < argv.length; i += 2) opt[argv[i].replace(/^--/, "")] = argv[i + 1];
+  const textOnly = argv.includes("--text-only");
+  const pairs = argv.filter((a) => a !== "--text-only");
+  for (let i = 0; i < pairs.length; i += 2) opt[pairs[i].replace(/^--/, "")] = pairs[i + 1];
+  if (textOnly) {
+    const { hits, fix } = runTextOnly({ rulesPath: opt.rules, title: process.env.PR_TITLE ?? "", body: process.env.PR_BODY ?? "" });
+    for (const h of hits) console.log(`::error file=${h.file}${h.line ? `,line=${h.line}` : ""}::public-fork-guard ${h.id}: ${fix}`);
+    console.log(hits.length ? `public-fork-guard: ${hits.length} violation(s)` : "public-fork-guard: clean");
+    return hits.length ? 1 : 0;
+  }
   if (!opt.base || !opt.head) {
     console.error("usage: public-fork-guard.mjs --base <sha> --head <sha> [--rules <file>]  (PR_TITLE and PR_BODY from the environment)");
     return 2;

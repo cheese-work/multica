@@ -3,6 +3,16 @@ import { api } from "../api";
 import type { IssuePullRequestsResponse } from "../types";
 import { githubKeys } from "./queries";
 
+/** Refreshes GitHub repository IDs from the connected GitHub App (owner/admin). */
+export function useSyncGitHubRepoBindings(wsId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.syncGitHubRepoBindings(wsId),
+    // The server answers with the fresh state, so replace the cache with it.
+    onSuccess: (data) => qc.setQueryData(githubKeys.repoBindings(wsId), data),
+  });
+}
+
 // Each endpoint answers with the issue's fresh PR list and auto-complete
 // decision, so the cache is replaced with the server's answer rather than
 // patched optimistically. A status change the action caused (auto-complete)

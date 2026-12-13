@@ -87,6 +87,13 @@ vi.mock("./pr-merge-status-row", () => ({
   ),
 }));
 
+// The repository ID rows have their own test; here only the wiring matters.
+vi.mock("./github-repo-binding-rows", () => ({
+  GitHubRepoBindingRows: ({ canManage }: { canManage: boolean }) => (
+    <div>{canManage ? "repo ids syncable" : "repo ids read-only"}</div>
+  ),
+}));
+
 import { CodeTab } from "./code-tab";
 
 const TEST_RESOURCES = { en: { common: enCommon, settings: enSettings } };
@@ -450,6 +457,16 @@ describe("CodeTab — pull requests", () => {
     roleRef.current = "member";
     render(<CodeTab />, { wrapper: Wrapper });
     expect(screen.getByText("merge rule read-only")).toBeInTheDocument();
+  });
+
+  it("shows repository ID bindings only once GitHub is connected, with sync for managers", () => {
+    const { unmount } = render(<CodeTab />, { wrapper: Wrapper });
+    expect(screen.queryByText(/repo ids/)).toBeNull();
+    unmount();
+
+    connect();
+    render(<CodeTab />, { wrapper: Wrapper });
+    expect(screen.getByText("repo ids syncable")).toBeInTheDocument();
   });
 
   it("lists self-hosted Git only where the deployment supports it", () => {
