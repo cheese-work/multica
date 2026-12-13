@@ -128,6 +128,55 @@ func TestAuthorHandler_RunCompletionKeepsTheAuthorWhenItShouldNotMove(t *testing
 	}
 }
 
+// The author usually moves the issue to review before its run completes, so by
+// completion the issue sits on the review step and the reviewer holds it. The
+// run still finished the author's work: its agent becomes the sticky author.
+func TestAuthorHandler_RunCompletionAfterMoveToReviewRefreshesTheStickyAuthor(t *testing.T) {
+	c := newAuthorCase(t)
+	c.route(t, c.authorID)
+	setColumnHandoff(t, c.projectID, "in_review", map[string]any{"handler": map[string]any{"type": "reviewer"}}).Want(http.StatusOK)
+	issueID := c.issue(t)
+	updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+	dbfx.Exec(t, `UPDATE issue SET assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, issueID, c.person)
+	taskID := agentActor(t, c.person, issueID, "in_progress")
+	// The run's last act: it hands the issue to review (in_review here), then the run ends.
+	dbfx.Exec(t, `UPDATE issue SET status = 'in_review', assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, issueID, c.reviewer)
+	if status, _, id := issueStatusAndAssignee(t, issueID); status != "in_review" || id == c.person {
+		t.Fatalf("precondition: status %s assignee %s, want in_review held by a reviewer", status, id)
+	}
+
+	completeAuthorRun(t, taskID)
+
+	if typ, id, found := authorOf(t, issueID); !found || typ != "agent" || id != c.person {
+		t.Fatalf("sticky author after the run = (%s, %s, found=%v), want agent %s", typ, id, found, c.person)
+	}
+	// The review round sends the issue back to the author step.
+	updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+	if _, _, id := issueStatusAndAssignee(t, issueID); id != c.person {
+		t.Fatalf("assignee on return = %s, want the author who handed it over %s", id, c.person)
+	}
+}
+
+// A run must not overwrite an author named after the run was queued.
+func TestAuthorHandler_RunCompletionAfterMoveToReviewKeepsANewerAuthor(t *testing.T) {
+	c := newAuthorCase(t)
+	c.route(t, c.authorID)
+	setColumnHandoff(t, c.projectID, "in_review", map[string]any{"handler": map[string]any{"type": "reviewer"}}).Want(http.StatusOK)
+	issueID := c.issue(t)
+	updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+	dbfx.Exec(t, `UPDATE issue SET assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, issueID, c.person)
+	taskID := agentActor(t, c.person, issueID, "in_progress")
+	// Someone reassigns the author while the run is still going.
+	dbfx.Exec(t, `UPDATE issue_step_assignee SET assignee_id = $2, updated_at = now() + interval '1 second' WHERE issue_id = $1 AND status_key = '$author'`, issueID, c.otherAuthor)
+	dbfx.Exec(t, `UPDATE issue SET status = 'in_review', assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, issueID, c.reviewer)
+
+	completeAuthorRun(t, taskID)
+
+	if _, id, found := authorOf(t, issueID); !found || id != c.otherAuthor {
+		t.Fatalf("sticky author = (%s, found=%v), want the newer author kept: %s", id, found, c.otherAuthor)
+	}
+}
+
 // CHE-12408 fix 3: a workflow type with its own workflow (workflow_by_type) and
 // no capability_routing entry never falls into the reviewers of unrelated
 // types; the pick fails closed and names the missing entry.
