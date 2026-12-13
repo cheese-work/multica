@@ -378,17 +378,33 @@ func TestPRReadyGate(t *testing.T) {
 	}
 }
 
-// A gate that cannot finish reading the checks fails closed: 502 and no ready.
+// A gate that cannot finish reading the checks fails closed: 502, no ready, and
+// the refusal comes from the paging guard it is meant to test. Every page the
+// fake serves is valid, so a pass cannot come from a transport error.
 func TestPRReadyGateFailsClosedWhenPagingCannotFinish(t *testing.T) {
 	t.Parallel()
-	for _, pager := range []string{"endless", "stuck", "nocursor"} {
-		t.Run(pager, func(t *testing.T) {
+	for name, c := range map[string]struct {
+		pager string
+		reads int    // reads the gate makes before it refuses
+		want  string // text of the refusal
+	}{
+		"endless pages hit the page limit": {"endless", readyMaxPages, "too many check results"},
+		"repeated cursor":                  {"stuck", 2, "could not be paged"},
+		"missing cursor":                   {"nocursor", 1, "could not be paged"},
+	} {
+		t.Run(name, func(t *testing.T) {
 			r, f, _ := tokenRig(t, nil)
 			p := f.addPR(r.branch, 42)
-			p.Pager = pager
+			p.Pager = c.pager
+			for i := range 3 {
+				p.Checks = append(p.Checks, fakeCheck{Name: fmt.Sprintf("ok-%d", i), Conclusion: "SUCCESS", Required: true})
+			}
 			code, out := r.pr(t, `{"op":"ready","number":1}`)
-			if code != http.StatusBadGateway || p.Ready {
-				t.Fatalf("status %d ready %v (%s), want 502 and no ready", code, p.Ready, out)
+			f.mu.Lock()
+			reads, ready := p.Reads, p.Ready
+			f.mu.Unlock()
+			if code != http.StatusBadGateway || ready || reads != c.reads || !strings.Contains(out, c.want) {
+				t.Fatalf("status %d ready %v reads %d (%s), want 502, no ready, %d reads, %q", code, ready, reads, out, c.reads, c.want)
 			}
 		})
 	}

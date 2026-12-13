@@ -45,6 +45,8 @@ type fakePR struct {
 	// page with a fresh cursor, "stuck" repeats the cursor it was given, and
 	// "nocursor" has a next page but no cursor.
 	Pager string
+	// Reads counts the ready gate's reads of this PR's merge and check state.
+	Reads int
 }
 
 // fakeCheck is one check result: a CheckRun (Conclusion) or a StatusContext (State).
@@ -375,15 +377,17 @@ func (f *fakeGitHub) readState(w http.ResponseWriter, id, after string) {
 		}
 		// Like GitHub, answer one page of at most fakePageSize contexts; the
 		// cursor is the index of the first context on the next page.
+		p.Reads++
 		start := 0
 		if after != "" {
 			start, _ = strconv.Atoi(after)
 		}
+		start = min(start, len(p.Checks))
 		end := min(start+fakePageSize, len(p.Checks))
 		pageInfo := map[string]any{"hasNextPage": end < len(p.Checks), "endCursor": strconv.Itoa(end)}
 		switch p.Pager {
 		case "endless":
-			pageInfo = map[string]any{"hasNextPage": true, "endCursor": strconv.Itoa(start + 1)}
+			pageInfo = map[string]any{"hasNextPage": true, "endCursor": strconv.Itoa(p.Reads)}
 		case "stuck":
 			pageInfo = map[string]any{"hasNextPage": true, "endCursor": "1"}
 		case "nocursor":
