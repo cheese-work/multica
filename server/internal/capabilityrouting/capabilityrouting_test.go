@@ -112,7 +112,7 @@ func TestConfigForFallsBackToTheDefaultEntry(t *testing.T) {
 const capAuthor = "44444444-4444-4444-8444-444444444444"
 
 func TestParseAcceptsCapabilityAuthors(t *testing.T) {
-	raw := `{"default":{"author":"` + authorID + `","reviewers":["` + reviewerID + `"],"capability_authors":{"needs:postgres":"` + capAuthor + `","host:x99":"` + capAuthor + `"}}}`
+	raw := `{"default":{"author":"` + authorID + `","reviewers":["` + reviewerID + `"],"capability_authors":{"needs:postgres":"` + capAuthor + `","host:gpubox":"` + capAuthor + `"}}}`
 	cfg, err := Parse([]byte(raw))
 	if err != nil {
 		t.Fatal(err)
@@ -123,7 +123,7 @@ func TestParseAcceptsCapabilityAuthors(t *testing.T) {
 	if ids := cfg.AgentIDs(); !slicesContains(ids, capAuthor) {
 		t.Fatalf("AgentIDs %v omits the capability author", ids)
 	}
-	if got := FromSettingsFor(t, raw)["default"].CapabilityAuthors["host:x99"]; got != capAuthor {
+	if got := FromSettingsFor(t, raw)["default"].CapabilityAuthors["host:gpubox"]; got != capAuthor {
 		t.Fatalf("lenient reader lost capability_authors: %q", got)
 	}
 }
@@ -136,7 +136,7 @@ func TestParseRefusesBadCapabilityAuthors(t *testing.T) {
 		"key without a known prefix": {base(`{"postgres":"` + capAuthor + `"}`), "needs:"},
 		"uppercase key":              {base(`{"needs:Postgres":"` + capAuthor + `"}`), "lowercase"},
 		"empty capability":           {base(`{"needs:":"` + capAuthor + `"}`), "needs:"},
-		"not a uuid":                 {base(`{"needs:postgres":"x99"}`), "agent id"},
+		"not a uuid":                 {base(`{"needs:postgres":"gpubox"}`), "agent id"},
 		"capability author reviews":  {base(`{"needs:postgres":"` + reviewerID + `"}`), "reviewer"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -149,8 +149,8 @@ func TestParseRefusesBadCapabilityAuthors(t *testing.T) {
 }
 
 func TestNeedsFromLabels(t *testing.T) {
-	got := NeedsFromLabels([]string{"Needs:Docker", "bug", "host:x99", "needs:postgres", "needs:docker", "needs:"})
-	want := []string{"host:x99", "needs:docker", "needs:postgres"}
+	got := NeedsFromLabels([]string{"Needs:Docker", "bug", "host:gpubox", "needs:postgres", "needs:docker", "needs:"})
+	want := []string{"host:gpubox", "needs:docker", "needs:postgres"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("NeedsFromLabels = %v, want %v", got, want)
 	}

@@ -23,7 +23,7 @@ type Entry struct {
 	Author    string   `json:"author"`
 	Reviewers []string `json:"reviewers"`
 	// CapabilityAuthors maps a host-capability label (CHE-12747), such as
-	// "needs:postgres" or "host:x99", to the author agent whose runtime has that
+	// "needs:postgres" or "host:gpubox", to the author agent whose runtime has that
 	// capability. Absent, an issue's labels never change its author.
 	CapabilityAuthors map[string]string `json:"capability_authors,omitempty"`
 }
