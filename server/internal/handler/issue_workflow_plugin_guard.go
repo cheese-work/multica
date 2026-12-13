@@ -343,7 +343,7 @@ func (h *Handler) withPluginGuard(ctx context.Context, w *workflowWrite, write f
 	}
 	defer func() { h.flushGateEvaluations(ctx, w, err) }()
 	for attempt := 0; ; attempt++ {
-		if err = w.prepareGuards(ctx, h); err != nil {
+		if err := w.prepareGuards(ctx, h); err != nil {
 			return err
 		}
 		if h.guardPreparedForTest != nil {
