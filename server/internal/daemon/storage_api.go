@@ -223,12 +223,6 @@ func (d *Daemon) CleanStorage(ctx context.Context, req StorageCleanRequest) (Sto
 		Items:  []StorageCleanItemResult{},
 	}
 
-	if !req.DryRun && req.Mode != "safe_gc" && !d.gcMayRun(ctx, "storage-clean") {
-		resp.Errors = append(resp.Errors, "cleanup suppressed: "+d.gcSuppressionReason(ctx))
-		resp.Skipped = len(req.TargetPaths)
-		return resp, nil
-	}
-
 	switch req.Mode {
 	case "safe_gc":
 		gcReport := d.RunManualGC(ctx, ManualGCOptions{DryRun: req.DryRun})
@@ -303,7 +297,10 @@ func (d *Daemon) CleanStorage(ctx context.Context, req StorageCleanRequest) (Sto
 		if d.trash != nil {
 			trashCount, trashBytes := d.trash.Stats()
 			if !req.DryRun && trashCount > 0 {
-				removed, _ := d.trash.DrainOnce(ctx)
+				var removed int
+				if !d.gcExclusive(ctx, false, "storage-trash", func() { removed, _ = d.trash.DrainOnce(ctx) }) {
+					resp.Errors = append(resp.Errors, "cleanup suppressed: "+d.gcSuppressionReason(ctx))
+				}
 				if removed > 0 {
 					resp.Items = append(resp.Items, StorageCleanItemResult{
 						Path:           d.trash.trashDir(),
@@ -338,7 +335,13 @@ func (d *Daemon) CleanStorage(ctx context.Context, req StorageCleanRequest) (Sto
 					resp.TotalBytesReclaimed += b
 				}
 			} else {
-				c, b := PruneClaudeOrphanSessions(ctx, claudeDir, d.cfg.WorkspacesRoot, d.activeEnvRootsSnapshot(), d.cfg.GCClaudeSessionTTL, DefaultGCClaudeSessionGrace, time.Now(), claudeOrphanSweepMaxPerCycle, d.logger)
+				var c int
+				var b int64
+				if !d.gcExclusive(ctx, false, "storage-claude", func() {
+					c, b = PruneClaudeOrphanSessions(ctx, claudeDir, d.cfg.WorkspacesRoot, d.activeEnvRootsSnapshot(), d.cfg.GCClaudeSessionTTL, DefaultGCClaudeSessionGrace, time.Now(), claudeOrphanSweepMaxPerCycle, d.logger)
+				}) {
+					resp.Errors = append(resp.Errors, "cleanup suppressed: "+d.gcSuppressionReason(ctx))
+				}
 				if c > 0 {
 					resp.Items = append(resp.Items, StorageCleanItemResult{
 						Path:           filepath.Join(claudeDir, "projects"),
@@ -361,7 +364,14 @@ func (d *Daemon) CleanStorage(ctx context.Context, req StorageCleanRequest) (Sto
 	}
 }
 
-func (d *Daemon) cleanSingleTaskPath(ctx context.Context, rawPath, mode string, force, dryRun bool) StorageCleanItemResult {
+func (d *Daemon) cleanSingleTaskPath(ctx context.Context, rawPath, mode string, force, dryRun bool) (res StorageCleanItemResult) {
+	if !d.gcExclusive(ctx, dryRun, "storage-task", func() { res = d.cleanSingleTaskPathLeased(ctx, rawPath, mode, force, dryRun) }) {
+		return StorageCleanItemResult{Path: rawPath, Action: mode, Error: "cleanup suppressed: " + d.gcSuppressionReason(ctx)}
+	}
+	return res
+}
+
+func (d *Daemon) cleanSingleTaskPathLeased(ctx context.Context, rawPath, mode string, force, dryRun bool) StorageCleanItemResult {
 	res := StorageCleanItemResult{Path: rawPath, Action: mode}
 	taskDir, err := validateContainedDir(d.cfg.WorkspacesRoot, rawPath, 2)
 	if err != nil {
@@ -465,7 +475,14 @@ func (d *Daemon) cleanSingleTaskPath(ctx context.Context, rawPath, mode string, 
 	return res
 }
 
-func (d *Daemon) cleanSingleRepoCache(reposRoot, rawPath string, dryRun bool) StorageCleanItemResult {
+func (d *Daemon) cleanSingleRepoCache(reposRoot, rawPath string, dryRun bool) (res StorageCleanItemResult) {
+	if !d.gcExclusive(context.Background(), dryRun, "storage-repo", func() { res = d.cleanSingleRepoCacheLeased(reposRoot, rawPath, dryRun) }) {
+		return StorageCleanItemResult{Path: rawPath, Action: "repo_cache", Error: "cleanup suppressed: " + d.gcSuppressionReason(context.Background())}
+	}
+	return res
+}
+
+func (d *Daemon) cleanSingleRepoCacheLeased(reposRoot, rawPath string, dryRun bool) StorageCleanItemResult {
 	res := StorageCleanItemResult{Path: rawPath, Action: "repo_cache"}
 	repoPath, err := validateContainedDir(reposRoot, rawPath, 2)
 	if err != nil {

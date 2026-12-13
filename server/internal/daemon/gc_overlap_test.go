@@ -44,6 +44,22 @@ func (o *overlapOwnership) RouteSignal(context.Context, supervisor.ControlSignal
 
 func (o *overlapOwnership) SetSignalHandler(func(supervisor.ControlSignal)) {}
 
+// AcquireCleanup grants the lease exactly when the supervisor would: no other
+// generation, complete facts.
+func (o *overlapOwnership) AcquireCleanup(context.Context) (bool, string, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.err != nil {
+		return false, "", o.err
+	}
+	if len(o.union.Generations) > 0 || !o.union.Complete {
+		return false, "overlap", nil
+	}
+	return true, "", nil
+}
+
+func (o *overlapOwnership) ReleaseCleanup(context.Context) error { return nil }
+
 // Destructive GC must not run while another worker generation is open or the
 // supervisor cannot prove the overlap is over, and must resume once it is.
 func TestRunGC_SuppressedDuringGenerationOverlap(t *testing.T) {

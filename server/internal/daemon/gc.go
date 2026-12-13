@@ -128,9 +128,6 @@ func (d *Daemon) runGCWithContext(ctx context.Context, rc *gcRunContext) {
 	}
 	stats := &gcStats{byPattern: map[string]int{}}
 	for _, wsEntry := range entries {
-		if !dryRun && !mayRun("workspace") {
-			return
-		}
 		// Skip every daemon-internal dot directory, not just .repos. A
 		// workspace directory is always a UUID, so a dot-prefixed entry is one
 		// of our own caches. Walking .skill-cache as if it were a workspace
@@ -148,29 +145,27 @@ func (d *Daemon) runGCWithContext(ctx context.Context, rc *gcRunContext) {
 	// If WorkspacesRoot still exceeds the configured soft disk ceiling, apply
 	// tiered LRU eviction before pruning bare repo worktree refs so any
 	// checkouts dropped under quota are pruned in the same cycle.
-	if !dryRun && !mayRun("disk-quota") {
-		return
-	}
 	d.enforceDiskQuota(ctx, root, rc, stats)
 
-	if !dryRun && !mayRun("task-root-index") {
-		return
-	}
 	if !dryRun {
 		// Stable-root records are published before the physical env root so a
 		// re-dispatch cannot choose a different readable path. If preparation never
 		// reaches ClaimEnvRoot, no task directory exists for the normal GC walk to
 		// reclaim. Bound those records separately, but only after the orphan grace
 		// period and an authoritative terminal/not-found task check.
-		rootRecordsRemoved, rootRecordsErr := execenv.PruneTaskRootIndex(root, d.cfg.GCOrphanTTL, time.Now(), func(_ string, taskID string) bool {
-			if ctx.Err() != nil || d.client == nil {
-				return false
-			}
-			status, statusErr := d.client.GetTaskGCCheck(ctx, taskID)
-			if statusErr != nil {
-				return isAccessNotFound(statusErr)
-			}
-			return isAgentTaskTerminal(status.Status)
+		var rootRecordsRemoved int
+		var rootRecordsErr error
+		d.gcExclusive(ctx, false, "task-root-index", func() {
+			rootRecordsRemoved, rootRecordsErr = execenv.PruneTaskRootIndex(root, d.cfg.GCOrphanTTL, time.Now(), func(_ string, taskID string) bool {
+				if ctx.Err() != nil || d.client == nil {
+					return false
+				}
+				status, statusErr := d.client.GetTaskGCCheck(ctx, taskID)
+				if statusErr != nil {
+					return isAccessNotFound(statusErr)
+				}
+				return isAgentTaskTerminal(status.Status)
+			})
 		})
 		if rootRecordsErr != nil {
 			d.logger.Warn("gc: prune task root index failed", "error", rootRecordsErr)
@@ -181,73 +176,69 @@ func (d *Daemon) runGCWithContext(ctx context.Context, rc *gcRunContext) {
 	// Prune stale worktree references from all bare repo caches, then evict the
 	// caches nothing needs anymore. These live outside any workspace directory
 	// and are never reclaimed by the task walk above.
-	if !dryRun && !mayRun("repo-cache") {
-		return
-	}
 	d.pruneRepoWorktreesWithContext(ctx, root, stats, rc)
 
-	if !dryRun && !mayRun("stores") {
-		return
-	}
 	if !dryRun {
-		// Reclaim per-issue Codex session stores idle past their TTL. These live
-		// under the shared ~/.codex home (outside WorkspacesRoot) so resume survives
-		// the task GC, which means they need their own bounded lifecycle (MUL-4424).
-		if storesRemoved, storeBytes := execenv.PruneCodexSessionStores(d.cfg.Profile, d.cfg.GCCodexSessionTTL, time.Now(), d.reserveStoreForDeletion, d.logger); storesRemoved > 0 {
-			stats.storesReclaimed += storesRemoved
-			stats.bytesReclaimed += storeBytes
-		}
-
-		// Same for per-agent Hermes memory stores: they outlive the task by design
-		// (that is what fixes #6638), so a deleted agent's memory needs its own
-		// bounded lifecycle. Retention is much longer than the Codex one — these are
-		// a few markdown files, and reclaiming them is user-visible amnesia.
-		if storesRemoved, storeBytes := execenv.PruneHermesMemoryStores(d.cfg.Profile, d.cfg.GCHermesMemoryTTL, time.Now(), d.reserveStoreForDeletion, d.logger); storesRemoved > 0 {
-			stats.hermesMemoryStoresReclaimed += storesRemoved
-			stats.bytesReclaimed += storeBytes
-		}
-
-		// And per-conversation Hermes session stores, which outlive the task for the
-		// same reason (that is what fixes #6806) but hold transcripts rather than
-		// notes — so they get the shorter, Codex-like retention.
-		if storesRemoved, storeBytes := execenv.PruneHermesSessionStores(d.cfg.Profile, d.cfg.GCHermesSessionTTL, time.Now(), d.reserveStoreForDeletion, d.logger); storesRemoved > 0 {
-			stats.hermesSessionStoresReclaimed += storesRemoved
-			stats.bytesReclaimed += storeBytes
-		}
-
-		// Reclaim orphan Claude project transcript directories whose Multica
-		// task working directory under WorkspacesRoot has already been removed.
-		if claudeDir := resolveDefaultClaudeConfigDir(); claudeDir != "" && d.cfg.GCClaudeSessionTTL > 0 {
-			if claudeRemoved, claudeBytes := PruneClaudeOrphanSessions(
-				ctx,
-				claudeDir,
-				d.cfg.WorkspacesRoot,
-				d.activeEnvRootsSnapshot(),
-				d.cfg.GCClaudeSessionTTL,
-				DefaultGCClaudeSessionGrace,
-				time.Now(),
-				claudeOrphanSweepMaxPerCycle,
-				d.logger,
-			); claudeRemoved > 0 {
-				stats.claudeSessionsReclaimed += claudeRemoved
-				stats.bytesReclaimed += claudeBytes
+		d.gcExclusive(ctx, false, "stores", func() {
+			// Reclaim per-issue Codex session stores idle past their TTL. These live
+			// under the shared ~/.codex home (outside WorkspacesRoot) so resume survives
+			// the task GC, which means they need their own bounded lifecycle (MUL-4424).
+			if storesRemoved, storeBytes := execenv.PruneCodexSessionStores(d.cfg.Profile, d.cfg.GCCodexSessionTTL, time.Now(), d.reserveStoreForDeletion, d.logger); storesRemoved > 0 {
+				stats.storesReclaimed += storesRemoved
+				stats.bytesReclaimed += storeBytes
 			}
-		}
 
-		// Reclaim per-task temp dirs whose owning execution is gone. These are the
-		// agent process's TMPDIR and live under the system temp base, not under
-		// WorkspacesRoot, so the task walk above has never seen them and the only
-		// other thing that removes them is the RemoveAll runTask defers — which
-		// does not run at all when the daemon is killed, and does not succeed when
-		// a file inside is still open (#7364). Unlike every other pruner here this
-		// one asks the kernel, not the clock: it removes a directory only once it
-		// has acquired the .task_lock the owner would still be holding.
-		if base, _, err := taskTempBaseDir(); err == nil {
-			if tempRemoved, tempBytes := execenv.PruneTaskTempDirs(base, d.cfg.GCTaskTempLegacyTTL, time.Now(), d.logger); tempRemoved > 0 {
-				stats.taskTempDirsReclaimed += tempRemoved
-				stats.bytesReclaimed += tempBytes
+			// Same for per-agent Hermes memory stores: they outlive the task by design
+			// (that is what fixes #6638), so a deleted agent's memory needs its own
+			// bounded lifecycle. Retention is much longer than the Codex one — these are
+			// a few markdown files, and reclaiming them is user-visible amnesia.
+			if storesRemoved, storeBytes := execenv.PruneHermesMemoryStores(d.cfg.Profile, d.cfg.GCHermesMemoryTTL, time.Now(), d.reserveStoreForDeletion, d.logger); storesRemoved > 0 {
+				stats.hermesMemoryStoresReclaimed += storesRemoved
+				stats.bytesReclaimed += storeBytes
 			}
-		}
+
+			// And per-conversation Hermes session stores, which outlive the task for the
+			// same reason (that is what fixes #6806) but hold transcripts rather than
+			// notes — so they get the shorter, Codex-like retention.
+			if storesRemoved, storeBytes := execenv.PruneHermesSessionStores(d.cfg.Profile, d.cfg.GCHermesSessionTTL, time.Now(), d.reserveStoreForDeletion, d.logger); storesRemoved > 0 {
+				stats.hermesSessionStoresReclaimed += storesRemoved
+				stats.bytesReclaimed += storeBytes
+			}
+
+			// Reclaim orphan Claude project transcript directories whose Multica
+			// task working directory under WorkspacesRoot has already been removed.
+			if claudeDir := resolveDefaultClaudeConfigDir(); claudeDir != "" && d.cfg.GCClaudeSessionTTL > 0 {
+				if claudeRemoved, claudeBytes := PruneClaudeOrphanSessions(
+					ctx,
+					claudeDir,
+					d.cfg.WorkspacesRoot,
+					d.activeEnvRootsSnapshot(),
+					d.cfg.GCClaudeSessionTTL,
+					DefaultGCClaudeSessionGrace,
+					time.Now(),
+					claudeOrphanSweepMaxPerCycle,
+					d.logger,
+				); claudeRemoved > 0 {
+					stats.claudeSessionsReclaimed += claudeRemoved
+					stats.bytesReclaimed += claudeBytes
+				}
+			}
+
+			// Reclaim per-task temp dirs whose owning execution is gone. These are the
+			// agent process's TMPDIR and live under the system temp base, not under
+			// WorkspacesRoot, so the task walk above has never seen them and the only
+			// other thing that removes them is the RemoveAll runTask defers — which
+			// does not run at all when the daemon is killed, and does not succeed when
+			// a file inside is still open (#7364). Unlike every other pruner here this
+			// one asks the kernel, not the clock: it removes a directory only once it
+			// has acquired the .task_lock the owner would still be holding.
+			if base, _, err := taskTempBaseDir(); err == nil {
+				if tempRemoved, tempBytes := execenv.PruneTaskTempDirs(base, d.cfg.GCTaskTempLegacyTTL, time.Now(), d.logger); tempRemoved > 0 {
+					stats.taskTempDirsReclaimed += tempRemoved
+					stats.bytesReclaimed += tempBytes
+				}
+			}
+		})
 
 		if stats.cleaned > 0 || stats.orphaned > 0 || stats.localDirectoriesRetained > 0 || stats.codexHomesReclaimed > 0 || stats.checkoutsReclaimed > 0 || stats.artifactDirs > 0 || stats.storesReclaimed > 0 || stats.claudeSessionsReclaimed > 0 || stats.hermesMemoryStoresReclaimed > 0 || stats.hermesSessionStoresReclaimed > 0 || stats.repoCachesReclaimed > 0 || stats.taskTempDirsReclaimed > 0 || stats.taskRootIndexEntriesReclaimed > 0 {
 			d.logger.Info("gc: cycle complete",
@@ -429,7 +420,14 @@ func (d *Daemon) applyGCActionWithChatMeta(ctx context.Context, taskDir string, 
 	return d.applyGCActionWithContext(ctx, taskDir, action, stats, checkedMeta, removal, nil)
 }
 
-func (d *Daemon) applyGCActionWithContext(ctx context.Context, taskDir string, action gcAction, stats *gcStats, checkedMeta *execenv.GCMeta, removal gcRemovalDetails, rc *gcRunContext) int {
+func (d *Daemon) applyGCActionWithContext(ctx context.Context, taskDir string, action gcAction, stats *gcStats, checkedMeta *execenv.GCMeta, removal gcRemovalDetails, rc *gcRunContext) (n int) {
+	d.gcExclusive(ctx, rc != nil && rc.dryRun, "task-dir", func() {
+		n = d.applyGCActionLeased(ctx, taskDir, action, stats, checkedMeta, removal, rc)
+	})
+	return n
+}
+
+func (d *Daemon) applyGCActionLeased(ctx context.Context, taskDir string, action gcAction, stats *gcStats, checkedMeta *execenv.GCMeta, removal gcRemovalDetails, rc *gcRunContext) int {
 	if ctx.Err() != nil {
 		stats.skipped++
 		return 0
@@ -2247,7 +2245,7 @@ type repoMaintenanceBackend interface {
 func (d *Daemon) withRepoMaintenance(ctx context.Context, barePath string, fn func(context.Context)) {
 	if cache, ok := d.repoCache.(repoMaintenanceBackend); ok {
 		ran, err := cache.WithRepoMaintenance(ctx, barePath, func(maintenanceCtx context.Context) error {
-			fn(maintenanceCtx)
+			d.gcExclusive(maintenanceCtx, false, "repo-cache", func() { fn(maintenanceCtx) })
 			return nil
 		})
 		if err != nil && ctx.Err() == nil {

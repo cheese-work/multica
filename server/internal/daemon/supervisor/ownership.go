@@ -62,6 +62,10 @@ type RouteResult struct {
 	Error     string `json:"error,omitempty"`
 }
 
+// ErrCleanupInProgress refuses admission of a generation while another one
+// holds the cleanup lease.
+var ErrCleanupInProgress = errors.New("destructive cleanup in progress; generation not admitted")
+
 type generationState struct {
 	deliver   func(ControlSignal) error
 	facts     OwnershipFacts
@@ -74,6 +78,10 @@ type generationState struct {
 type OwnershipRegistry struct {
 	mu   sync.Mutex
 	gens map[string]*generationState
+	// cleanup is the generation holding the cleanup lease, or "". While it is
+	// set no other generation is admitted, so a holder that checked it is alone
+	// stays alone until it releases.
+	cleanup string
 }
 
 func NewOwnershipRegistry() *OwnershipRegistry {
@@ -81,14 +89,20 @@ func NewOwnershipRegistry() *OwnershipRegistry {
 }
 
 // Open registers a connected generation. deliver pushes a signal to it and may
-// be nil for a generation that cannot receive pushes.
-func (r *OwnershipRegistry) Open(genID string, deliver func(ControlSignal) error) {
+// be nil for a generation that cannot receive pushes. It refuses a generation
+// other than the cleanup holder while the lease is held; the caller drops the
+// connection and may retry after the lease is released.
+func (r *OwnershipRegistry) Open(genID string, deliver func(ControlSignal) error) error {
 	if r == nil || genID == "" {
-		return
+		return nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.cleanup != "" && r.cleanup != genID {
+		return ErrCleanupInProgress
+	}
 	r.gens[genID] = &generationState{deliver: deliver}
+	return nil
 }
 
 // Close forgets a generation whose channel is gone.
@@ -99,6 +113,47 @@ func (r *OwnershipRegistry) Close(genID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.gens, genID)
+	if r.cleanup == genID {
+		r.cleanup = ""
+	}
+}
+
+// AcquireCleanup grants genID the right to run destructive cleanup of shared
+// state. It is granted only while genID is the only open generation, every
+// fact needed to prove that is complete, and nobody else holds the lease.
+// Until ReleaseCleanup (or Close) no other generation is admitted, so there is
+// no window between the check and the deletion. The reason explains a refusal.
+func (r *OwnershipRegistry) AcquireCleanup(budget *AdmissionBudget, genID string) (granted bool, reason string) {
+	if r == nil || genID == "" {
+		return false, "ownership registry unavailable"
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.gens[genID]; !ok {
+		return false, "generation is not open"
+	}
+	if r.cleanup != "" && r.cleanup != genID {
+		return false, "another generation holds the cleanup lease"
+	}
+	if u := r.unionLocked(budget, genID); len(u.Generations) > 0 {
+		return false, fmt.Sprintf("%d other worker generation(s) are open", len(u.Generations))
+	} else if !u.Complete {
+		return false, "worker generation ownership is incomplete"
+	}
+	r.cleanup = genID
+	return true, ""
+}
+
+// ReleaseCleanup drops the lease if genID holds it.
+func (r *OwnershipRegistry) ReleaseCleanup(genID string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.cleanup == genID {
+		r.cleanup = ""
+	}
 }
 
 // Publish records the generation's own facts.
@@ -124,12 +179,16 @@ func (r *OwnershipRegistry) Publish(genID string, facts OwnershipFacts) error {
 // while the registry lock is held so a claim cannot settle between the two
 // reads and show the same task as both in flight and absent.
 func (r *OwnershipRegistry) Union(budget *AdmissionBudget, exclude string) OwnershipUnion {
-	u := OwnershipUnion{Complete: true}
 	if r == nil {
 		return OwnershipUnion{}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.unionLocked(budget, exclude)
+}
+
+func (r *OwnershipRegistry) unionLocked(budget *AdmissionBudget, exclude string) OwnershipUnion {
+	u := OwnershipUnion{Complete: true}
 	for id, g := range r.gens {
 		if id == exclude {
 			continue

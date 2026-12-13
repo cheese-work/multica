@@ -117,10 +117,6 @@ func (d *Daemon) RunManualGC(ctx context.Context, opts ManualGCOptions) ManualGC
 }
 
 func (d *Daemon) runArtifactsOnlyGC(ctx context.Context, dryRun bool, report *ManualGCReport) {
-	if !dryRun && !d.gcMayRun(ctx, "artifacts") {
-		report.Errors = append(report.Errors, "cleanup suppressed: "+d.gcSuppressionReason(ctx))
-		return
-	}
 	root := d.cfg.WorkspacesRoot
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -180,7 +176,14 @@ func (d *Daemon) runArtifactsOnlyGC(ctx context.Context, dryRun bool, report *Ma
 			if meta, metaErr := execenv.ReadGCMeta(taskDir); metaErr == nil && meta.LocalDirectory {
 				activeMatcher = managedOnlyMatcher
 			}
-			removed, bytes, perPattern, _, _ := d.sweepTaskArtifactsWithMode(ctx, taskDir, activeMatcher, dryRun)
+			var (
+				removed    int
+				bytes      int64
+				perPattern map[string]int
+			)
+			d.gcExclusive(ctx, dryRun, "artifacts", func() {
+				removed, bytes, perPattern, _, _ = d.sweepTaskArtifactsWithMode(ctx, taskDir, activeMatcher, dryRun)
+			})
 			if release != nil {
 				release()
 			}
@@ -374,7 +377,14 @@ func (d *Daemon) collectQuotaCandidates(ctx context.Context, root string, rc *gc
 	return out
 }
 
-func (d *Daemon) evictQuotaTaskDir(ctx context.Context, taskDir string, rc *gcRunContext, reason string) (int64, bool) {
+func (d *Daemon) evictQuotaTaskDir(ctx context.Context, taskDir string, rc *gcRunContext, reason string) (n int64, ok bool) {
+	d.gcExclusive(ctx, rc != nil && rc.dryRun, "quota-task-dir", func() {
+		n, ok = d.evictQuotaTaskDirLeased(ctx, taskDir, rc, reason)
+	})
+	return n, ok
+}
+
+func (d *Daemon) evictQuotaTaskDirLeased(ctx context.Context, taskDir string, rc *gcRunContext, reason string) (int64, bool) {
 	if ctx.Err() != nil {
 		return 0, false
 	}
@@ -420,7 +430,14 @@ func (d *Daemon) evictQuotaTaskDir(ctx context.Context, taskDir string, rc *gcRu
 	return bytes, true
 }
 
-func (d *Daemon) evictQuotaArtifacts(ctx context.Context, taskDir string, matcher artifactMatcher, rc *gcRunContext, stats *gcStats) int64 {
+func (d *Daemon) evictQuotaArtifacts(ctx context.Context, taskDir string, matcher artifactMatcher, rc *gcRunContext, stats *gcStats) (n int64) {
+	d.gcExclusive(ctx, rc != nil && rc.dryRun, "quota-artifacts", func() {
+		n = d.evictQuotaArtifactsLeased(ctx, taskDir, matcher, rc, stats)
+	})
+	return n
+}
+
+func (d *Daemon) evictQuotaArtifactsLeased(ctx context.Context, taskDir string, matcher artifactMatcher, rc *gcRunContext, stats *gcStats) int64 {
 	if ctx.Err() != nil {
 		return 0
 	}
@@ -471,7 +488,14 @@ func (d *Daemon) evictQuotaArtifacts(ctx context.Context, taskDir string, matche
 	return bytes
 }
 
-func (d *Daemon) evictQuotaCheckouts(ctx context.Context, taskDir string, rc *gcRunContext, stats *gcStats, match func(checkoutGitState) bool, tierLabel string, currentBytes *int64) int64 {
+func (d *Daemon) evictQuotaCheckouts(ctx context.Context, taskDir string, rc *gcRunContext, stats *gcStats, match func(checkoutGitState) bool, tierLabel string, currentBytes *int64) (n int64) {
+	d.gcExclusive(ctx, rc != nil && rc.dryRun, "quota-checkouts", func() {
+		n = d.evictQuotaCheckoutsLeased(ctx, taskDir, rc, stats, match, tierLabel, currentBytes)
+	})
+	return n
+}
+
+func (d *Daemon) evictQuotaCheckoutsLeased(ctx context.Context, taskDir string, rc *gcRunContext, stats *gcStats, match func(checkoutGitState) bool, tierLabel string, currentBytes *int64) int64 {
 	if ctx.Err() != nil || *currentBytes <= rc.maxBytes {
 		return 0
 	}

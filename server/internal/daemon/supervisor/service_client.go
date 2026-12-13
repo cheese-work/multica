@@ -390,3 +390,33 @@ func (c *ServiceClient) RouteSignal(ctx context.Context, sig ControlSignal) (Rou
 	}
 	return res, nil
 }
+
+// AcquireCleanup asks for the exclusive cleanup lease. When granted, this
+// generation is the only one open and no other is admitted until
+// ReleaseCleanup (or its connection closes). A refusal carries the reason.
+func (c *ServiceClient) AcquireCleanup(ctx context.Context) (granted bool, reason string, err error) {
+	resp, err := c.Call(ctx, ServiceRequestPayload{Op: ServiceOpCleanupAcquire})
+	if err != nil {
+		return false, "", err
+	}
+	if !resp.OK {
+		return false, "", decodeServiceError(resp.Error)
+	}
+	var grant CleanupGrant
+	if err := json.Unmarshal(resp.Data, &grant); err != nil {
+		return false, "", fmt.Errorf("%w: decode cleanup grant: %w", ErrInvalidEnvelope, err)
+	}
+	return grant.Granted, grant.Reason, nil
+}
+
+// ReleaseCleanup drops the cleanup lease.
+func (c *ServiceClient) ReleaseCleanup(ctx context.Context) error {
+	resp, err := c.Call(ctx, ServiceRequestPayload{Op: ServiceOpCleanupRelease})
+	if err != nil {
+		return err
+	}
+	if !resp.OK {
+		return decodeServiceError(resp.Error)
+	}
+	return nil
+}

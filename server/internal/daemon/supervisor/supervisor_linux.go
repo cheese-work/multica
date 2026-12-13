@@ -418,7 +418,10 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	inSeq = ackEnv.Seq
 	sess.outSeq = outSeq
 	sess.inSeq = inSeq
-	s.startSessionReader(sess)
+	if err := s.startSessionReader(sess); err != nil {
+		_ = cleanupChild()
+		return err
+	}
 	defer s.releaseGeneration(genID)
 
 	s.mu.Lock()
@@ -515,9 +518,11 @@ func (s *Supervisor) Resume(ctx context.Context) error {
 	}
 }
 
-func (s *Supervisor) startSessionReader(sess *workerSession) {
+func (s *Supervisor) startSessionReader(sess *workerSession) error {
+	if err := s.ownership.Open(sess.genID, s.signalDelivery(sess, s.epochs.Current)); err != nil {
+		return err
+	}
 	sess.readerStarted = true
-	s.ownership.Open(sess.genID, s.signalDelivery(sess, s.epochs.Current))
 	sess.ctrlReplyCh = make(chan Envelope, 4)
 	sess.readErrCh = make(chan struct{})
 	go func() {
@@ -548,6 +553,7 @@ func (s *Supervisor) startSessionReader(sess *workerSession) {
 			sess.ctrlReplyCh <- env
 		}
 	}()
+	return nil
 }
 
 // ServeWorkerBudget serves MsgServiceRequest calls for one worker generation
@@ -555,7 +561,9 @@ func (s *Supervisor) startSessionReader(sess *workerSession) {
 func (s *Supervisor) ServeWorkerBudget(ctx context.Context, genID string, epoch uint64, sock *os.File) error {
 	defer s.releaseGeneration(genID)
 	sess := &workerSession{sock: sock, genID: genID}
-	s.ownership.Open(genID, s.signalDelivery(sess, func() uint64 { return epoch }))
+	if err := s.ownership.Open(genID, s.signalDelivery(sess, func() uint64 { return epoch })); err != nil {
+		return err
+	}
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -597,7 +605,7 @@ func (s *Supervisor) ServeWorkerBudget(ctx context.Context, genID string, epoch 
 }
 
 func (s *Supervisor) releaseGeneration(genID string) {
-	s.ownership.Close(genID)
+	s.ownership.Close(genID) // also drops a cleanup lease the generation held
 	s.budget.ReleaseGeneration(genID)
 	if s.cfg.ServiceGenerationDone != nil {
 		s.cfg.ServiceGenerationDone(genID)
@@ -631,6 +639,16 @@ func (s *Supervisor) handleOwnershipRequest(genID string, req ServiceRequestPayl
 			return resp
 		}
 		resp.Data = data
+	case ServiceOpCleanupAcquire:
+		granted, reason := s.ownership.AcquireCleanup(s.budget, genID)
+		data, err := json.Marshal(CleanupGrant{Granted: granted, Reason: reason})
+		if err != nil {
+			resp.Error = err.Error()
+			return resp
+		}
+		resp.Data = data
+	case ServiceOpCleanupRelease:
+		s.ownership.ReleaseCleanup(genID)
 	case ServiceOpRouteSignal:
 		var sig ControlSignal
 		if err := json.Unmarshal(req.Data, &sig); err != nil || sig.TaskID == "" {
@@ -650,7 +668,7 @@ func (s *Supervisor) handleOwnershipRequest(genID string, req ServiceRequestPayl
 
 func (s *Supervisor) handleServiceRequest(genID string, req ServiceRequestPayload) ServiceResponsePayload {
 	switch req.Op {
-	case ServiceOpOwnershipPublish, ServiceOpOwnershipUnion, ServiceOpRouteSignal:
+	case ServiceOpOwnershipPublish, ServiceOpOwnershipUnion, ServiceOpRouteSignal, ServiceOpCleanupAcquire, ServiceOpCleanupRelease:
 		return s.handleOwnershipRequest(genID, req)
 	}
 	if (req.Op == ServiceOpEnqueueReport || req.Op == ServiceOpEnvironment) && s.cfg.ServiceHandler != nil {

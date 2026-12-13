@@ -935,11 +935,14 @@ type Daemon struct {
 	shutdownAccepted bool
 
 	activeEnvRootsMu    sync.Mutex
-	activeEnvRootsCond  *sync.Cond      // signalled when an in-flight env-root GC mutation finishes
-	activeEnvRoots      map[string]int  // env root guard key -> reference count (handles reuse paths marked twice)
-	deletingEnvRoots    map[string]bool // env roots reserved by GC; new tasks wait until the mutation finishes
-	pendingEnvRootMarks atomic.Int64    // tasks dispatched via poller that have not yet registered their env root in activeEnvRoots
-	gcMu                sync.Mutex      // serializes background GC cycles and manual `daemon gc` runs
+	activeEnvRootsCond  *sync.Cond         // signalled when an in-flight env-root GC mutation finishes
+	activeEnvRoots      map[string]int     // env root guard key -> reference count (handles reuse paths marked twice)
+	deletingEnvRoots    map[string]bool    // env roots reserved by GC; new tasks wait until the mutation finishes
+	pendingEnvRootMarks atomic.Int64       // tasks dispatched via poller that have not yet registered their env root in activeEnvRoots
+	gcMu                sync.Mutex         // serializes background GC cycles and manual `daemon gc` runs
+	gcLeaseMu           sync.Mutex         // guards gcLeaseDepth and the supervisor cleanup lease acquire/release
+	gcLeaseDepth        int                // nested gcExclusive calls holding the cleanup lease
+	gcLeaseHook         func(phase string) // test seam: runs after the cleanup lease is granted, before the operation
 
 	activeStoresMu   sync.Mutex
 	activeStoresCond *sync.Cond      // signalled when an in-flight store deletion finishes, so a blocked markActive can proceed
