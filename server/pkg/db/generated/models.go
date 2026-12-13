@@ -1623,6 +1623,7 @@ type DecisionAnswer struct {
 	StateVersion            int64              `json:"state_version"`
 	HindsightAckedVersion   int64              `json:"hindsight_acked_version"`
 	UndoUntil               pgtype.Timestamptz `json:"undo_until"`
+	JevConfidence           pgtype.Float8      `json:"jev_confidence"`
 }
 
 type DecisionBackingLane struct {

@@ -184,6 +184,7 @@ var privateProjectRoutesNotProbed = map[string]string{
 	"POST /api/issues/{id}/run-budget":                       "removed route always returns 410 before loading the issue; the replacement request route is human-only",
 	"POST /api/issues/{id}/run-budget/top-up":                "removed route always returns 410 before loading the issue; the replacement request route is human-only",
 	"GET /api/decisions/{id}/state":                          "decisions:read owner-PAT-only route; member sessions are denied before project visibility is checked",
+	"POST /api/decisions/{id}/jev-answer":                    "task-token-only route; member sessions are denied before project visibility is checked",
 	"POST /api/decisions/feed/{id}/ack":                      "decisions:feed owner-PAT-only route; member sessions are denied before project visibility is checked",
 }
 
