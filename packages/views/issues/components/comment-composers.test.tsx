@@ -7,6 +7,7 @@ import type { AgentSkillSummary, Attachment } from "@multica/core/types";
 import type { Editor } from "@tiptap/core";
 import { useCommentComposerStore, useCommentDraftStore } from "@multica/core/issues/stores";
 import { issueKeys } from "@multica/core/issues/queries";
+import { ingestTimeline } from "@multica/core/issues/timeline-store";
 import { workspaceKeys } from "@multica/core/workspace/queries";
 import { WorkspaceSlugProvider } from "@multica/core/paths";
 import { renderWithI18n } from "../../test/i18n";
@@ -438,7 +439,7 @@ describe("quick action `/` menu", () => {
         onSubmit={vi.fn().mockResolvedValue(true)}
       />,
     );
-    view.queryClient.setQueryData(issueKeys.timeline("issue-1"), timeline);
+    ingestTimeline(view.queryClient, "issue-1", timeline);
     activateComposer("reply-composer-shell");
     await waitFor(() => {
       expect(view.queryClient.getQueryData(issueKeys.detail("ws-1", "issue-1"))).toBeDefined();
