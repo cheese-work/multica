@@ -2218,6 +2218,12 @@
     "description": "Applies once every PR linked to an issue has merged, and only to merges from now on.",
     "none": "Don’t change"
   },
+  "claude_attribution": {
+    "section_title": "Claude commit attribution",
+    "label": "Remove the Claude footer from commits and PRs",
+    "description": "Claude agents stop adding “Co-Authored-By: Claude” to commits and the Claude attribution line to pull request descriptions. Applies to runs that start after you switch it on; runs under credential isolation keep Claude Code’s default. A per-agent --settings custom argument is replaced by the daemon’s own settings file while this is on.",
+    "toast_failed": "Could not save the setting."
+  },
   "layout": {
     "scope": {
       "account": "Account · synced",

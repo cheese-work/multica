@@ -2170,6 +2170,12 @@
     "description": "關聯的 PR 全部合併後生效，隻影響之後合併的 PR。",
     "none": "不改變"
   },
+  "claude_attribution": {
+    "section_title": "Claude 提交署名",
+    "label": "從提交與 PR 中移除 Claude 署名",
+    "description": "Claude 智慧體不再於提交中加入「Co-Authored-By: Claude」，也不再於 PR 描述中加入 Claude 署名行。僅對開啟後新啟動的執行生效；啟用憑證隔離的執行仍維持 Claude Code 預設行為。開啟期間，智慧體自訂的 --settings 參數會被守護程序自己的設定檔取代。",
+    "toast_failed": "無法儲存此設定。"
+  },
   "layout": {
     "scope": {
       "account": "帳號 · 所有裝置同步",
