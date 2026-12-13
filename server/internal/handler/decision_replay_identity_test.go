@@ -330,15 +330,28 @@ func TestDecisionReaskMixedExcerptLinks(test *testing.T) {
 	testutil.Call(test, testHandler.RequestDecision, fixture.askFor(test, ask, true)).Want(http.StatusOK)
 }
 
-// Dropping a caller quote after an empty-comment link makes a different ask.
-func TestDecisionCallerQuoteOmissionIsADifferentAsk(test *testing.T) {
+// The same agent rewording only the context of an open ask replays the open card:
+// the derived scope_key (decision, subject, topic) is unchanged (CHE-12570).
+func TestDecisionRewordedContextReplaysTheOpenCard(test *testing.T) {
 	fixture := newRequestCoreFixture(test, false)
 	fixture.prepare(test, true)
 	linked := fixture.comment(test, testWorkspaceID, fixture.issueID, "")
 	ask := askWithContext(fixture, "Read "+commentLink("notes", fixture.issueID, linked)+" (“canary”) first.")
 	testutil.Call(test, testHandler.RequestDecision, fixture.askFor(test, ask, true)).Want(http.StatusCreated)
 	ask.ContextELI10 = "Read " + commentLink("notes", fixture.issueID, linked) + " first."
+	testutil.Call(test, testHandler.RequestDecision, fixture.askFor(test, ask, true)).Want(http.StatusOK)
+	fixture.assertCounts(test, 1)
+}
+
+// A genuinely different question (another decision text) has another derived scope_key and opens a new card.
+func TestDecisionDifferentDecisionOpensANewCard(test *testing.T) {
+	fixture := newRequestCoreFixture(test, false)
+	fixture.prepare(test, true)
+	ask := askWithContext(fixture, "Read the notes first.")
 	testutil.Call(test, testHandler.RequestDecision, fixture.askFor(test, ask, true)).Want(http.StatusCreated)
+	ask.Decision += " Or roll back instead?"
+	testutil.Call(test, testHandler.RequestDecision, fixture.askFor(test, ask, true)).Want(http.StatusCreated)
+	fixture.assertCounts(test, 2)
 }
 
 // A caller suffix after a source-comment link on the lane path still counts as a re-ask.
