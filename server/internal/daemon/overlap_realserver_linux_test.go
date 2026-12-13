@@ -26,6 +26,8 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 // These tests run the daemon's overlap logic against the real server binary
@@ -498,4 +500,75 @@ func TestRealServerOverlapCancelHintReachesOwningGeneration(t *testing.T) {
 	if st := o.rs.taskStatus(t, task); st != "cancelled" {
 		t.Fatalf("server status = %q, want cancelled", st)
 	}
+}
+
+// A user steers the old generation's running task. The server pushes the
+// supplement hint over the active generation's WebSocket; it must reach the
+// owner, which then claims the supplement from the real server.
+func TestRealServerOverlapSteerHintReachesOwningGeneration(t *testing.T) {
+	o := newRealOverlap(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	task := o.rs.newQueuedTask(t, "overlap steer task")
+	tasks, _, err := o.old.ClaimTasksWSFirst(ctx, o.rs.daemonID, []string{o.rs.runtimeID}, 1)
+	if err != nil || len(tasks) != 1 || tasks[0].ID != task {
+		t.Fatalf("old claim = %v, %v", taskIDs(tasks), err)
+	}
+	o.own(t, o.old, o.oldCli, task)
+	// The run must be running and have negotiated steering for the server to accept it.
+	if _, err := o.old.client.StartTask(ctx, *tasks[0], protocol.DaemonCapabilityTaskSupplementV1); err != nil {
+		t.Fatalf("start task: %v", err)
+	}
+
+	hint, unsubscribe := o.old.taskSupplementSignals.subscribe(task)
+	defer unsubscribe()
+	activeHint, unsubscribeActive := o.active.taskSupplementSignals.subscribe(task)
+	defer unsubscribeActive()
+	wsErr := make(chan error, 1)
+	go func() {
+		_, err := o.active.runTaskWakeupConnection(ctx, []string{o.rs.runtimeID}, make(chan taskWakeup, 8), make(chan struct{}))
+		wsErr <- err
+	}()
+	time.Sleep(500 * time.Millisecond) // let the WebSocket attach
+
+	const text = "please also update the changelog"
+	var issueID string
+	if err := o.rs.pool.QueryRow(ctx, `SELECT issue_id FROM agent_task_queue WHERE id = $1`, task).Scan(&issueID); err != nil {
+		t.Fatal(err)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if code := o.rs.api(t, "POST", "/api/issues/"+issueID+"/tasks/"+task+"/supplements",
+		map[string]any{"content": text, "client_request_id": uuidForTest(t)}, &created); code/100 != 2 {
+		t.Fatalf("steer task: status %d", code)
+	}
+	select {
+	case <-hint:
+	case err := <-wsErr:
+		t.Fatalf("websocket ended before the hint arrived: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("steering hint did not reach the generation that owns the task")
+	}
+	select {
+	case <-activeHint:
+		t.Fatal("steering hint stayed with the generation that does not own the task")
+	default:
+	}
+	// The owner acts on the hint: the real server hands it the steered message.
+	got, err := o.old.client.ClaimTaskSupplement(ctx, task)
+	if err != nil || got == nil || got.Content != text {
+		t.Fatalf("owner claimed supplement %+v, %v; want content %q", got, err, text)
+	}
+}
+
+func uuidForTest(t *testing.T) string {
+	t.Helper()
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
