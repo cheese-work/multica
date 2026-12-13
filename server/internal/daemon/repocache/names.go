@@ -11,15 +11,23 @@ func TaskBranchName(agentName, issueIdentifier, taskID string) string {
 }
 
 // IsSameIssueTaskBranch reports whether branch is a task branch of the same
-// agent and issue as TaskBranchName(agentName, issueIdentifier, ...): an
-// earlier run's branch, whose checkout a follow-up run may reuse. A task with
-// no issue has no sibling branches.
-func IsSameIssueTaskBranch(branch, agentName, issueIdentifier string) bool {
+// issue as TaskBranchName(<any agent>, issueIdentifier, ...): agent/<agent>/
+// <issue>-<task key>, written by this run's agent or any earlier run's, whose
+// checkout or open PR branch a follow-up run on the issue may continue. The
+// task key holds no "-", so a longer name (another issue whose identifier
+// extends this one) never matches. A task with no issue has no sibling branches.
+func IsSameIssueTaskBranch(branch, issueIdentifier string) bool {
 	if strings.TrimSpace(issueIdentifier) == "" {
 		return false
 	}
-	own := newTaskBranchName(agentName, issueIdentifier, "x")
-	prefix := strings.TrimSuffix(own, "x")
-	key, ok := strings.CutPrefix(branch, prefix)
-	return ok && key != "" && !strings.Contains(key, "/")
+	rest, ok := strings.CutPrefix(branch, "agent/")
+	if !ok {
+		return false
+	}
+	agent, name, ok := strings.Cut(rest, "/")
+	if !ok || agent == "" || strings.Contains(name, "/") {
+		return false
+	}
+	key, ok := strings.CutPrefix(name, sanitizeName(issueIdentifier)+"-")
+	return ok && key != "" && !strings.Contains(key, "-")
 }
