@@ -685,7 +685,17 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 	head := gitOut(res.Path, "rev-parse", "HEAD")
 	base := head
 	if res.Kept != "" && def != "" {
-		if mb := gitOut(bare, "merge-base", head, "refs/remotes/origin/"+def); mb != "" {
+		// The cache may lack HEAD when an earlier run committed work whose push
+		// never landed, so ask the checkout, which holds both sides. A base the
+		// cache does not hold makes every broker push fail ("bad object").
+		defRef := "refs/remotes/origin/" + def
+		mb := gitOut(bare, "merge-base", head, defRef)
+		if mb == "" {
+			if tip := gitOut(bare, "rev-parse", "--verify", defRef+"^{commit}"); tip != "" {
+				mb = gitOut(res.Path, "merge-base", head, tip)
+			}
+		}
+		if mb != "" {
 			base = mb
 		}
 	}
