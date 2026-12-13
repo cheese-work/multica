@@ -15,7 +15,7 @@ const acquireProviderBreakerCanary = `-- name: AcquireProviderBreakerCanary :exe
 UPDATE provider_breaker
 SET state = 'half_open', canary_task_id = $1,
     next_probe_at = now() + make_interval(secs => $2::int),
-    version = version + 1
+    last_probe_at = now(), probe_mode = 'canary', version = version + 1
 WHERE workspace_id = $3 AND provider = $4
   AND state IN ('open', 'half_open')
   AND (next_probe_at IS NULL OR next_probe_at <= now())
@@ -50,10 +50,42 @@ func (q *Queries) AcquireProviderBreakerCanary(ctx context.Context, arg AcquireP
 	return result.RowsAffected(), nil
 }
 
+const beginProviderBreakerLightProbe = `-- name: BeginProviderBreakerLightProbe :execrows
+UPDATE provider_breaker
+SET state = 'half_open', canary_task_id = NULL, opened_at = COALESCE(opened_at, now()),
+    next_probe_at = now() + make_interval(secs => $1::int),
+    last_probe_at = now(), probe_mode = 'probe', version = version + 1
+WHERE workspace_id = $2 AND provider = $3
+  AND state IN ('open', 'half_open') AND version = $4
+`
+
+type BeginProviderBreakerLightProbeParams struct {
+	ProbeDeadlineSeconds int32       `json:"probe_deadline_seconds"`
+	WorkspaceID          pgtype.UUID `json:"workspace_id"`
+	Provider             string      `json:"provider"`
+	ExpectedVersion      int64       `json:"expected_version"`
+}
+
+// A due open (or half_open without a verdict) breaker goes half_open with no
+// canary task while the bounded lightweight probe runs (CHE-12421).
+// next_probe_at moves ahead so no claim treats the breaker as due meanwhile.
+func (q *Queries) BeginProviderBreakerLightProbe(ctx context.Context, arg BeginProviderBreakerLightProbeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, beginProviderBreakerLightProbe,
+		arg.ProbeDeadlineSeconds,
+		arg.WorkspaceID,
+		arg.Provider,
+		arg.ExpectedVersion,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const beginProviderBreakerProbe = `-- name: BeginProviderBreakerProbe :execrows
 UPDATE provider_breaker
 SET state = 'half_open', canary_task_id = $1, opened_at = COALESCE(opened_at, now()),
-    next_probe_at = now(), version = version + 1
+    next_probe_at = now(), last_probe_at = now(), probe_mode = 'canary', version = version + 1
 WHERE workspace_id = $2 AND provider = $3
   AND state IN ('open', 'half_open') AND version = $4
 `
@@ -148,6 +180,44 @@ func (q *Queries) CloseProviderBreakerOnCanary(ctx context.Context, arg ClosePro
 	return result.RowsAffected(), nil
 }
 
+const closeProviderBreakerOnLightProbe = `-- name: CloseProviderBreakerOnLightProbe :execrows
+UPDATE provider_breaker
+SET state = CASE WHEN EXISTS (
+        SELECT 1 FROM agent_task_queue h JOIN agent a ON a.id = h.agent_id
+        WHERE a.workspace_id = provider_breaker.workspace_id AND h.status = 'deferred'
+          AND h.context->'provider_hold'->>'provider' = provider_breaker.provider
+    ) THEN 'draining' ELSE 'closed' END,
+    drain_cutoff_at = now(), canary_task_id = NULL, opened_at = NULL, next_probe_at = NULL,
+    cool_off_s = $1, canary_cool_off_s = $1,
+    next_canary_at = NULL, last_success_at = now(), last_probe_at = now(), probe_mode = 'probe',
+    version = version + 1
+WHERE provider_breaker.workspace_id = $2 AND provider_breaker.provider = $3
+  AND provider_breaker.state = 'half_open' AND provider_breaker.canary_task_id IS NULL
+  AND provider_breaker.version = $4
+`
+
+type CloseProviderBreakerOnLightProbeParams struct {
+	DefaultCoolOffSeconds int32       `json:"default_cool_off_seconds"`
+	WorkspaceID           pgtype.UUID `json:"workspace_id"`
+	Provider              string      `json:"provider"`
+	ExpectedVersion       int64       `json:"expected_version"`
+}
+
+// A healthy probe starts the drain when provider-held rows wait, else closes
+// the breaker; the same exit as CloseProviderBreakerOnCanary.
+func (q *Queries) CloseProviderBreakerOnLightProbe(ctx context.Context, arg CloseProviderBreakerOnLightProbeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, closeProviderBreakerOnLightProbe,
+		arg.DefaultCoolOffSeconds,
+		arg.WorkspaceID,
+		arg.Provider,
+		arg.ExpectedVersion,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const ensureProviderBreaker = `-- name: EnsureProviderBreaker :exec
 INSERT INTO provider_breaker (workspace_id, provider)
 VALUES ($1, $2)
@@ -177,7 +247,7 @@ func (q *Queries) EnsureUnresolvedProviderRelease(ctx context.Context, workspace
 }
 
 const getProviderBreaker = `-- name: GetProviderBreaker :one
-SELECT pb.workspace_id, pb.provider, pb.state, pb.opened_at, pb.next_probe_at, pb.cool_off_s, pb.canary_task_id, pb.trip_evidence, pb.last_5xx_at, pb.last_success_at, pb.version, pb.canary_cool_off_s, pb.next_canary_at, pb.canary_starts, pb.last_release_at, pb.drain_cutoff_at, (
+SELECT pb.workspace_id, pb.provider, pb.state, pb.opened_at, pb.next_probe_at, pb.cool_off_s, pb.canary_task_id, pb.trip_evidence, pb.last_5xx_at, pb.last_success_at, pb.version, pb.canary_cool_off_s, pb.next_canary_at, pb.canary_starts, pb.last_release_at, pb.drain_cutoff_at, pb.last_probe_at, pb.probe_mode, (
     (pb.next_probe_at IS NULL OR pb.next_probe_at <= now())
     AND NOT EXISTS (
         SELECT 1 FROM agent_task_queue t
@@ -208,6 +278,8 @@ type GetProviderBreakerRow struct {
 	CanaryStarts   []pgtype.Timestamptz `json:"canary_starts"`
 	LastReleaseAt  pgtype.Timestamptz   `json:"last_release_at"`
 	DrainCutoffAt  pgtype.Timestamptz   `json:"drain_cutoff_at"`
+	LastProbeAt    pgtype.Timestamptz   `json:"last_probe_at"`
+	ProbeMode      pgtype.Text          `json:"probe_mode"`
 	ProbeDue       bool                 `json:"probe_due"`
 }
 
@@ -238,6 +310,8 @@ func (q *Queries) GetProviderBreaker(ctx context.Context, arg GetProviderBreaker
 		&i.CanaryStarts,
 		&i.LastReleaseAt,
 		&i.DrainCutoffAt,
+		&i.LastProbeAt,
+		&i.ProbeMode,
 		&i.ProbeDue,
 	)
 	return i, err
@@ -291,7 +365,7 @@ func (q *Queries) InsertProviderBreakerAudit(ctx context.Context, arg InsertProv
 }
 
 const listProviderBreakers = `-- name: ListProviderBreakers :many
-SELECT workspace_id, provider, state, opened_at, next_probe_at, cool_off_s, canary_task_id, trip_evidence, last_5xx_at, last_success_at, version, canary_cool_off_s, next_canary_at, canary_starts, last_release_at, drain_cutoff_at FROM provider_breaker WHERE workspace_id = $1 ORDER BY provider
+SELECT workspace_id, provider, state, opened_at, next_probe_at, cool_off_s, canary_task_id, trip_evidence, last_5xx_at, last_success_at, version, canary_cool_off_s, next_canary_at, canary_starts, last_release_at, drain_cutoff_at, last_probe_at, probe_mode FROM provider_breaker WHERE workspace_id = $1 ORDER BY provider
 `
 
 func (q *Queries) ListProviderBreakers(ctx context.Context, workspaceID pgtype.UUID) ([]ProviderBreaker, error) {
@@ -320,6 +394,8 @@ func (q *Queries) ListProviderBreakers(ctx context.Context, workspaceID pgtype.U
 			&i.CanaryStarts,
 			&i.LastReleaseAt,
 			&i.DrainCutoffAt,
+			&i.LastProbeAt,
+			&i.ProbeMode,
 		); err != nil {
 			return nil, err
 		}
@@ -336,7 +412,7 @@ SELECT a.workspace_id, (t.context->'provider_hold'->>'provider')::text AS provid
 FROM agent_task_queue t JOIN agent a ON a.id = t.agent_id
 WHERE t.status = 'deferred' AND t.issue_id IS NOT NULL AND t.context ? 'provider_hold'
 UNION
-SELECT workspace_id, provider FROM provider_breaker WHERE state = 'draining'
+SELECT workspace_id, provider FROM provider_breaker WHERE state IN ('draining', 'open', 'half_open')
 `
 
 type ListProviderHeldGroupsRow struct {
@@ -344,8 +420,9 @@ type ListProviderHeldGroupsRow struct {
 	Provider    string      `json:"provider"`
 }
 
-// Groups with held rows, plus draining breakers: a drain with no rows left must
-// still be visited so it can close.
+// Groups with held rows, plus draining breakers (a drain with no rows left must
+// still be visited so it can close) and open or half_open breakers (the
+// lightweight recovery probe runs even when only queued, not deferred, tasks wait).
 func (q *Queries) ListProviderHeldGroups(ctx context.Context) ([]ListProviderHeldGroupsRow, error) {
 	rows, err := q.db.Query(ctx, listProviderHeldGroups)
 	if err != nil {
@@ -791,6 +868,37 @@ func (q *Queries) ReopenProviderBreaker(ctx context.Context, arg ReopenProviderB
 		arg.WorkspaceID,
 		arg.Provider,
 		arg.TaskID,
+		arg.ExpectedVersion,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const reopenProviderBreakerOnLightProbe = `-- name: ReopenProviderBreakerOnLightProbe :execrows
+UPDATE provider_breaker
+SET state = 'open', canary_task_id = NULL, opened_at = now(),
+    cool_off_s = LEAST(cool_off_s * 2, $1::int),
+    next_probe_at = now() + make_interval(secs => LEAST(cool_off_s * 2, $1::int)),
+    last_probe_at = now(), probe_mode = 'probe', version = version + 1
+WHERE workspace_id = $2 AND provider = $3
+  AND state = 'half_open' AND canary_task_id IS NULL AND version = $4
+`
+
+type ReopenProviderBreakerOnLightProbeParams struct {
+	MaxCoolOffSeconds int32       `json:"max_cool_off_seconds"`
+	WorkspaceID       pgtype.UUID `json:"workspace_id"`
+	Provider          string      `json:"provider"`
+	ExpectedVersion   int64       `json:"expected_version"`
+}
+
+// A failed probe reopens the breaker with the doubled cool-off.
+func (q *Queries) ReopenProviderBreakerOnLightProbe(ctx context.Context, arg ReopenProviderBreakerOnLightProbeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, reopenProviderBreakerOnLightProbe,
+		arg.MaxCoolOffSeconds,
+		arg.WorkspaceID,
+		arg.Provider,
 		arg.ExpectedVersion,
 	)
 	if err != nil {

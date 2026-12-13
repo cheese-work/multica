@@ -258,15 +258,18 @@ func TestGitHubWebhookCIEventAllowlist(t *testing.T) {
 				if tc.bind {
 					seedAllowlistRow(t, installationID, "acme", tc.accountID)
 				}
-				// The refresh worker only fetches for a mirrored PR, so mirror one
-				// (a row from before the policy, or a stale one, must stay inert).
-				if _, err := testHandler.Queries.UpsertGitHubPullRequest(context.Background(), db.UpsertGitHubPullRequestParams{
+				// The refresh worker only fetches for a mirrored PR that something
+				// reads (an issue link), so mirror and link one (a row from before
+				// the policy, or a stale one, must stay inert).
+				pr, err := testHandler.Queries.UpsertGitHubPullRequest(context.Background(), db.UpsertGitHubPullRequestParams{
 					WorkspaceID: parseUUID(testWorkspaceID), InstallationID: installationID,
 					RepoOwner: "acme", RepoName: "widget", PrNumber: 3414, Title: "t", State: "open", HtmlUrl: "https://example.test/pr/3414",
 					PrCreatedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true}, PrUpdatedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
-				}); err != nil {
+				})
+				if err != nil {
 					t.Fatalf("mirror PR: %v", err)
 				}
+				linkPRToNewIssue(t, pr.ID)
 				t.Cleanup(func() {
 					_, _ = testPool.Exec(context.Background(), `DELETE FROM github_pull_request WHERE installation_id = $1`, installationID)
 				})
@@ -335,18 +338,37 @@ func seedMixedBindings(t *testing.T, installationID int64, deniedAccountID *int6
 		t.Fatalf("seed denied binding: %v", err)
 	}
 	for _, ws := range []string{m.allowedWS, m.deniedWS} {
-		if _, err := testHandler.Queries.UpsertGitHubPullRequest(ctx, db.UpsertGitHubPullRequestParams{
+		pr, err := testHandler.Queries.UpsertGitHubPullRequest(ctx, db.UpsertGitHubPullRequestParams{
 			WorkspaceID: parseUUID(ws), InstallationID: installationID, RepoOwner: "acme", RepoName: "widget",
 			PrNumber: 3414, Title: "t", State: "open", HtmlUrl: "https://example.test/pr/3414",
 			PrCreatedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true}, PrUpdatedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
-		}); err != nil {
+		})
+		if err != nil {
 			t.Fatalf("mirror PR: %v", err)
+		}
+		// The allowed workspace reads the snapshot (an issue link), so a CI
+		// event passes the consumer gate; the denied row must still stay untouched.
+		if ws == m.allowedWS {
+			linkPRToNewIssue(t, pr.ID)
 		}
 	}
 	t.Cleanup(func() {
 		_, _ = testPool.Exec(ctx, `DELETE FROM github_pull_request WHERE installation_id = $1`, installationID)
 	})
 	return m
+}
+
+// linkPRToNewIssue links prID to a fresh issue in the test workspace, which
+// makes the PR a snapshot consumer (HasGitHubPRSnapshotConsumer).
+func linkPRToNewIssue(t *testing.T, prID pgtype.UUID) {
+	t.Helper()
+	issueID := mustCreateIssue(t, "PR snapshot consumer", "todo")
+	if _, err := testPool.Exec(context.Background(), `INSERT INTO issue_pull_request (issue_id, pull_request_id) VALUES ($1, $2)`, issueID, prID); err != nil {
+		t.Fatalf("link PR to issue: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM issue_pull_request WHERE pull_request_id = $1`, prID)
+	})
 }
 
 func (m mixedBindings) mergeable(t *testing.T, ws string) string {

@@ -107,6 +107,7 @@ import type {
   ListIssuesResponse,
   ListGitHubInstallationsResponse,
   GitHubRateLimitResponse,
+  GitHubRepoBindingsResponse,
   ListGitHubRepositoriesResponse,
   ListLabelsResponse,
   ListWebhookDeliveriesResponse,
@@ -432,6 +433,29 @@ export const GitHubRateLimitResponseSchema = z.lazy(() => z.object({
     shed: z.number().optional().default(0),
   }).loose()).default([]),
 }).loose());
+
+export const GitHubRepoBindingsResponseSchema = z.lazy(() => z.object({
+  repositories: z.array(z.object({
+    url: z.string(),
+    full_name: z.string().optional().default(""),
+    github_repo_id: z.number().nullable().optional().default(null),
+    bound: z.boolean().optional().default(false),
+    synced_at: z.string().nullable().optional().default(null),
+  }).loose()).default([]),
+  bound_count: z.number().optional().default(0),
+  unbound_count: z.number().optional().default(0),
+  can_manage: z.boolean().optional().default(false),
+  sync_configured: z.boolean().optional().default(false),
+  sync_errors: z.number().optional(),
+}).loose());
+
+export const EMPTY_GITHUB_REPO_BINDINGS_RESPONSE: GitHubRepoBindingsResponse = {
+  repositories: [],
+  bound_count: 0,
+  unbound_count: 0,
+  can_manage: false,
+  sync_configured: false,
+};
 
 export const EMPTY_GITHUB_RATE_LIMIT_RESPONSE: GitHubRateLimitResponse = {
   configured: false,
@@ -1691,6 +1715,8 @@ const TimelineEntrySchema = z.lazy(() => z.object({
   attachments: z.array(AttachmentSchema).optional(),
   source_task_id: z.string().nullable().optional(),
   ...supersessionShape,
+  actor_source: z.string().nullable().optional(),
+  actor_source_label: z.string().nullable().optional(),
   supplements: CommentSupplementReceiptsSchema,
   supplement_task_id: z.string().optional().catch(undefined),
   supplement_status: z.enum(["pending", "delivering", "delivered", "failed"]).optional().catch(undefined),
@@ -1956,6 +1982,8 @@ export const CommentSchema = z.lazy(() => z.object({
   hints: z.array(z.string()).optional().catch(undefined),
   ...supersessionShape,
   ...decisionCommentShape,
+  actor_source: z.string().nullable().optional(),
+  actor_source_label: z.string().nullable().optional(),
   supplements: CommentSupplementReceiptsSchema,
   supplement_task_id: z.string().optional().catch(undefined),
   supplement_status: z.enum(["pending", "delivering", "delivered", "failed"]).optional().catch(undefined),
@@ -2175,6 +2203,14 @@ const IssueBlockerSchema = z.object({
   via: z.string(), closed: z.boolean(),
 });
 
+const IssueAutopilotOriginSchema = z.lazy(() => z.object({
+  autopilot_id: z.string().optional(),
+  autopilot_title: z.string().optional(),
+  trigger_source: z.string().optional(),
+  triggered_at: z.string().optional(),
+  webhook_event: z.string().optional(),
+}).loose());
+
 export const IssueSchema = z.lazy(() => z.object({
   blocked_count: z.number().int().nonnegative().optional().catch(undefined),
   blocked_by: z.array(IssueBlockerSchema).optional().catch(undefined),
@@ -2256,6 +2292,8 @@ export const IssueSchema = z.lazy(() => z.object({
   // Detail-only and potentially large. A malformed additive field must not
   // erase an otherwise usable issue returned by a mixed-version server.
   source_context: IssueSourceContextSchema.optional().catch(undefined),
+  // Detail-only lightweight origin metadata for autopilot-created issues.
+  autopilot_origin: IssueAutopilotOriginSchema.optional().catch(undefined),
 }).loose());
 
 export const ListIssuesResponseSchema = z.lazy(() => z.object({
@@ -3038,6 +3076,12 @@ export const AgentPresetListSchema = z.lazy(() => z.array(
 
 export const PresetCompletionsSchema = z.lazy(() => z.object({
   names: z.array(z.string()).catch([]),
+}).loose());
+
+// `GET /api/tasks/:id/usage`: one run's usage for the transcript dialog. A
+// body that does not parse reads as "no usage recorded", never as an error.
+export const TaskUsageResponseSchema = z.lazy(() => z.object({
+  usage: z.array(TaskUsageSchema).catch([]),
 }).loose());
 
 export const AgentTaskSchema = z.lazy(() => z.object({
@@ -4041,6 +4085,10 @@ export const UserSchema = z.lazy(() => z.object({
   language: z.string().nullable().default(null),
   profile_description: z.string().default(""),
   timezone: z.string().nullable().default(null),
+  github_login: z.string().nullable().optional().catch(undefined),
+  github_noreply_email: z.string().nullable().optional().catch(undefined),
+  git_name: z.string().nullable().optional().catch(undefined),
+  git_email: z.string().nullable().optional().catch(undefined),
   // No default: absence is the "server cannot track" signal. A malformed
   // value degrades to that state instead of discarding the whole user.
   whats_new_seen_version: z.string().nullable().optional().catch(undefined),
@@ -6200,12 +6248,14 @@ export type DelegatedWrites = z.infer<typeof DelegatedWritesSchema>;
 // panel must not tell an admin a breaker is closed when it cannot tell.
 export const ProviderBreakerSchema = z.lazy(() => z.object({
   provider: z.string(),
-  state: z.enum(["closed", "open", "half_open"]).catch("open"),
+  state: z.enum(["closed", "open", "half_open", "draining"]).catch("open"),
   open_reason: z.string().nullish().transform((v) => v ?? ""),
   failure_count: z.number().int().nonnegative().catch(0),
   opened_at: z.string().nullish().transform((v) => v ?? null),
   next_probe_at: z.string().nullish().transform((v) => v ?? null),
   last_success_at: z.string().nullish().transform((v) => v ?? null),
+  last_probe_at: z.string().nullish().transform((v) => v ?? null),
+  probe_mode: z.enum(["probe", "canary", ""]).catch("").nullish().transform((v) => v ?? ""),
   trip_evidence: z.array(z.string()).nullish().transform((v) => v ?? []),
 }));
 // Tool-guard decision counts and rows (CHE-5207). Counts default to zero and
@@ -6447,3 +6497,52 @@ export const WorkspaceListItemSchema = z.lazy(() => z.object({
 export const WorkspacePinnedSchema = z.lazy(() => z.object({
   pinned_at: z.iso.datetime({ offset: true }).nullable().catch(null),
 }));
+
+// Public MCP OAuth 2.1 grant list (consumed by Settings -> Multica MCP on Web & Desktop).
+// Uses loose() and tolerant defaults so future fields never break older desktop clients.
+export const McpOAuthGrantSchema = z.lazy(() => z.object({
+  id: z.string(),
+  client_id: z.string().default(""),
+  client_name: z.string().default(""),
+  workspace_id: z.string().default(""),
+  workspace_name: z.string().default(""),
+  workspace_slug: z.string().default(""),
+  scopes: z.array(z.string()).catch([]).default([]),
+  last_used_at: z.string().nullable().catch(null).default(null),
+  created_at: z.string().default(""),
+}).loose());
+
+export const McpOAuthGrantListSchema = z.lazy(() => z.array(McpOAuthGrantSchema));
+
+export const McpCallLogSchema = z.lazy(() => z.object({
+  id: z.string(),
+  workspace_id: z.string().nullable().optional(),
+  user_id: z.string().default(""),
+  user_name: z.string().optional().catch("").default(""),
+  auth_type: z.string().default("pat"),
+  token_id: z.string().nullable().optional(),
+  grant_id: z.string().nullable().optional(),
+  token_name: z.string().default(""),
+  token_prefix: z.string().default(""),
+  client_name: z.string().default(""),
+  tool_name: z.string().default(""),
+  action_kind: z.enum(["read", "write"]).catch("read"),
+  status: z.enum(["ok", "error", "denied"]).catch("ok"),
+  error_message: z.string().optional(),
+  duration_ms: z.number().int().catch(0).default(0),
+  target_type: z.string().optional(),
+  target_id: z.string().optional(),
+  issue_id: z.string().nullable().optional(),
+  issue_identifier: z.string().optional(),
+  summary: z.string().optional(),
+  idempotency_key: z.string().optional(),
+  created_at: z.string().default(""),
+}).loose());
+
+export const ListMcpCallLogsResponseSchema = z.lazy(() => z.object({
+  logs: z.array(McpCallLogSchema).catch([]).default([]),
+  clients: z.array(z.string()).catch([]).default([]),
+  has_more: z.boolean().catch(false).default(false),
+  next_cursor: z.string().optional(),
+  can_view_workspace: z.boolean().optional().catch(false).default(false),
+}).loose());

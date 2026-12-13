@@ -8,11 +8,13 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/multica-ai/multica/server/internal/cli"
+	"github.com/multica-ai/multica/server/internal/util"
 	"github.com/spf13/cobra"
 )
 
@@ -27,6 +29,16 @@ var repoListCmd = &cobra.Command{
 	Long:  "Lists the repository registry for the current workspace. These are workspace-level repos, separate from project resources.",
 	Args:  cobra.NoArgs,
 	RunE:  runRepoList,
+}
+
+var repoSyncCmd = &cobra.Command{
+	Use:   "sync",
+	Short: "Refresh GitHub repository IDs from the connected GitHub App",
+	Long: "Asks the server to re-read the repositories the workspace's GitHub App installation(s) cover and bind each " +
+		"workspace repository to its numeric GitHub repository ID. Daemons running with the server token source use " +
+		"these IDs for repositories their local broker config does not name. Requires an owner or admin.",
+	Args: cobra.NoArgs,
+	RunE: runRepoSync,
 }
 
 var repoAddCmd = &cobra.Command{
@@ -63,15 +75,21 @@ var repoCheckoutCmd = &cobra.Command{
 }
 
 var (
-	repoCheckoutRef   string
-	repoCheckoutFresh bool
+	repoCheckoutRef         string
+	repoCheckoutFresh       bool
+	repoCheckoutSparsePaths []string
+	repoCheckoutNoSparse    bool
 )
 
 func init() {
 	repoListCmd.Flags().String("output", "table", "Output format: table or json")
 
+	repoSyncCmd.Flags().String("output", "table", "Output format: table or json")
+
 	repoAddCmd.Flags().StringArray("url", nil, "Repository URL to add (may be repeated)")
 	repoAddCmd.Flags().String("description", "", "Optional description; only valid when adding one URL")
+	repoAddCmd.Flags().StringSlice("sparse-paths", nil, "Optional default cone-mode sparse-checkout directories (comma-separated or repeated); only valid for one URL")
+	repoAddCmd.Flags().Bool("clear-sparse-paths", false, "Clear default sparse-checkout directories on an existing repository; only valid for one URL")
 	repoAddCmd.Flags().String("output", "json", "Output format: table or json")
 
 	repoRemoveCmd.Flags().StringArray("url", nil, "Repository URL to remove (may be repeated)")
@@ -79,16 +97,20 @@ func init() {
 
 	repoCheckoutCmd.Flags().StringVar(&repoCheckoutRef, "ref", "", "branch, tag, or commit to check out instead of the remote default branch")
 	repoCheckoutCmd.Flags().BoolVar(&repoCheckoutFresh, "fresh", false, "discard an existing checkout's uncommitted changes and untracked files and start over on a new branch from the latest default branch (or --ref); commits stay on the old branch")
+	repoCheckoutCmd.Flags().StringSliceVar(&repoCheckoutSparsePaths, "sparse-paths", nil, "repository-relative directories to materialize with cone-mode sparse checkout (comma-separated or repeated)")
+	repoCheckoutCmd.Flags().BoolVar(&repoCheckoutNoSparse, "no-sparse", false, "force a full checkout, ignoring any project or workspace default sparse paths")
 
 	repoCmd.AddCommand(repoListCmd)
+	repoCmd.AddCommand(repoSyncCmd)
 	repoCmd.AddCommand(repoAddCmd)
 	repoCmd.AddCommand(repoRemoveCmd)
 	repoCmd.AddCommand(repoCheckoutCmd)
 }
 
 type workspaceRepo struct {
-	URL         string `json:"url"`
-	Description string `json:"description,omitempty"`
+	URL         string   `json:"url"`
+	Description string   `json:"description,omitempty"`
+	SparsePaths []string `json:"sparse_paths,omitempty"`
 }
 
 type repoWorkspaceResponse struct {
@@ -178,19 +200,134 @@ func runRepoList(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
+	entries := repoListEntries(ws.Repos, fetchRepoBindings(ctx, client, workspaceID))
+
 	output, _ := cmd.Flags().GetString("output")
 	if output == "json" {
-		return cli.PrintJSON(os.Stdout, ws.Repos)
+		return cli.PrintJSON(os.Stdout, entries)
 	}
-	if len(ws.Repos) == 0 {
+	if len(entries) == 0 {
 		fmt.Fprintln(os.Stderr, "No repositories found.")
 		return nil
 	}
-	rows := make([][]string, 0, len(ws.Repos))
-	for _, repo := range ws.Repos {
-		rows = append(rows, []string{repo.URL, repo.Description})
+	hasSparse := false
+	for _, entry := range entries {
+		if len(entry.SparsePaths) > 0 {
+			hasSparse = true
+			break
+		}
 	}
-	cli.PrintTable(os.Stdout, []string{"URL", "DESCRIPTION"}, rows)
+	rows := make([][]string, 0, len(entries))
+	headers := []string{"URL", "DESCRIPTION", "GITHUB REPO ID"}
+	if hasSparse {
+		headers = append(headers, "SPARSE PATHS")
+	}
+	for _, entry := range entries {
+		row := []string{entry.URL, entry.Description, repoBindingLabel(entry)}
+		if hasSparse {
+			row = append(row, strings.Join(entry.SparsePaths, ", "))
+		}
+		rows = append(rows, row)
+	}
+	cli.PrintTable(os.Stdout, headers, rows)
+	return nil
+}
+
+// repoBinding is one workspace repository's GitHub repository ID binding as the
+// server reports it.
+type repoBinding struct {
+	URL          string `json:"url"`
+	FullName     string `json:"full_name"`
+	GitHubRepoID *int64 `json:"github_repo_id"`
+	Bound        bool   `json:"bound"`
+}
+
+type repoBindingsResponse struct {
+	Repositories []repoBinding `json:"repositories"`
+	BoundCount   int           `json:"bound_count"`
+	UnboundCount int           `json:"unbound_count"`
+	SyncErrors   int           `json:"sync_errors,omitempty"`
+}
+
+// repoListEntry is a `repo list` row. GitHub repositories carry github_repo_id
+// (null while unbound) and bound; other hosts carry neither.
+type repoListEntry struct {
+	URL          string   `json:"url"`
+	Description  string   `json:"description,omitempty"`
+	SparsePaths  []string `json:"sparse_paths,omitempty"`
+	GitHubRepoID *int64   `json:"github_repo_id,omitempty"`
+	Bound        *bool    `json:"bound,omitempty"`
+	github       bool
+}
+
+func repoBindingLabel(e repoListEntry) string {
+	switch {
+	case !e.github:
+		return "-"
+	case e.GitHubRepoID != nil:
+		return strconv.FormatInt(*e.GitHubRepoID, 10)
+	default:
+		return "unbound"
+	}
+}
+
+// fetchRepoBindings is best-effort: a server without the binding route, or a
+// request that fails, leaves the list without binding fields instead of
+// failing the command.
+func fetchRepoBindings(ctx context.Context, client *cli.APIClient, workspaceID string) map[string]repoBinding {
+	var resp repoBindingsResponse
+	if err := client.GetJSON(ctx, "/api/workspaces/"+workspaceID+"/github/repo-bindings", &resp); err != nil {
+		return nil
+	}
+	byURL := make(map[string]repoBinding, len(resp.Repositories))
+	for _, b := range resp.Repositories {
+		byURL[b.URL] = b
+	}
+	return byURL
+}
+
+func repoListEntries(repos []workspaceRepo, bindings map[string]repoBinding) []repoListEntry {
+	entries := make([]repoListEntry, 0, len(repos))
+	for _, repo := range repos {
+		entry := repoListEntry{URL: repo.URL, Description: repo.Description, SparsePaths: repo.SparsePaths}
+		if b, ok := bindings[repo.URL]; ok {
+			bound := b.Bound && b.GitHubRepoID != nil
+			entry.github, entry.Bound, entry.GitHubRepoID = true, &bound, b.GitHubRepoID
+		}
+		entries = append(entries, entry)
+	}
+	return entries
+}
+
+func runRepoSync(cmd *cobra.Command, _ []string) error {
+	client, workspaceID, err := repoCommandClient(cmd)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := cli.APIContext(context.Background())
+	defer cancel()
+
+	var resp repoBindingsResponse
+	if err := client.PostJSON(ctx, "/api/workspaces/"+workspaceID+"/github/repo-bindings/sync", map[string]any{}, &resp); err != nil {
+		return fmt.Errorf("sync repositories: %w", err)
+	}
+	output, _ := cmd.Flags().GetString("output")
+	if output == "json" {
+		return cli.PrintJSON(os.Stdout, resp)
+	}
+	rows := make([][]string, 0, len(resp.Repositories))
+	for _, b := range resp.Repositories {
+		id := "unbound"
+		if b.GitHubRepoID != nil {
+			id = strconv.FormatInt(*b.GitHubRepoID, 10)
+		}
+		rows = append(rows, []string{b.FullName, id})
+	}
+	cli.PrintTable(os.Stdout, []string{"REPOSITORY", "GITHUB REPO ID"}, rows)
+	fmt.Fprintf(os.Stderr, "%d bound, %d unbound.\n", resp.BoundCount, resp.UnboundCount)
+	if resp.SyncErrors > 0 {
+		fmt.Fprintf(os.Stderr, "%d installation(s) could not be listed; their repositories stay unbound until the next sync.\n", resp.SyncErrors)
+	}
 	return nil
 }
 
@@ -203,6 +340,25 @@ func runRepoAdd(cmd *cobra.Command, args []string) error {
 	descriptionChanged := cmd.Flags().Changed("description")
 	if descriptionChanged && len(urls) > 1 {
 		return fmt.Errorf("--description can only be used when adding one repository URL")
+	}
+	rawSparsePaths, _ := cmd.Flags().GetStringSlice("sparse-paths")
+	sparsePathsChanged := cmd.Flags().Changed("sparse-paths")
+	clearSparsePaths, _ := cmd.Flags().GetBool("clear-sparse-paths")
+	if sparsePathsChanged && clearSparsePaths {
+		return fmt.Errorf("--sparse-paths cannot be combined with --clear-sparse-paths")
+	}
+	if (sparsePathsChanged || clearSparsePaths) && len(urls) > 1 {
+		return fmt.Errorf("--sparse-paths and --clear-sparse-paths can only be used with one repository URL")
+	}
+	var sparsePaths []string
+	if sparsePathsChanged {
+		sparsePaths, err = util.NormalizeSparsePaths(rawSparsePaths)
+		if err != nil {
+			return err
+		}
+		if len(sparsePaths) == 0 {
+			return fmt.Errorf("--sparse-paths requires at least one directory (use --clear-sparse-paths to clear)")
+		}
 	}
 
 	client, workspaceID, err := repoCommandClient(cmd)
@@ -228,8 +384,20 @@ func runRepoAdd(cmd *cobra.Command, args []string) error {
 	repos := append([]workspaceRepo{}, ws.Repos...)
 	for _, u := range urls {
 		if idx, ok := indexByURL[u]; ok {
+			changed := false
 			if descriptionChanged && repos[idx].Description != description {
 				repos[idx].Description = description
+				changed = true
+			}
+			if sparsePathsChanged && !slices.Equal(repos[idx].SparsePaths, sparsePaths) {
+				repos[idx].SparsePaths = sparsePaths
+				changed = true
+			}
+			if clearSparsePaths && len(repos[idx].SparsePaths) > 0 {
+				repos[idx].SparsePaths = nil
+				changed = true
+			}
+			if changed {
 				updated = append(updated, repos[idx])
 			}
 			continue
@@ -237,6 +405,9 @@ func runRepoAdd(cmd *cobra.Command, args []string) error {
 		repo := workspaceRepo{URL: u}
 		if descriptionChanged {
 			repo.Description = description
+		}
+		if sparsePathsChanged {
+			repo.SparsePaths = sparsePaths
 		}
 		indexByURL[u] = len(repos)
 		repos = append(repos, repo)
@@ -346,6 +517,18 @@ func runRepoRemove(cmd *cobra.Command, args []string) error {
 func runRepoCheckout(cmd *cobra.Command, args []string) error {
 	repoURL := args[0]
 
+	sparsePathsChanged := cmd != nil && cmd.Flags().Changed("sparse-paths")
+	if repoCheckoutNoSparse && (len(repoCheckoutSparsePaths) > 0 || sparsePathsChanged) {
+		return fmt.Errorf("--no-sparse cannot be combined with --sparse-paths")
+	}
+	sparsePaths, err := util.NormalizeSparsePaths(repoCheckoutSparsePaths)
+	if err != nil {
+		return err
+	}
+	if sparsePathsChanged && len(sparsePaths) == 0 {
+		return fmt.Errorf("--sparse-paths requires at least one directory (use --no-sparse for a full checkout)")
+	}
+
 	daemonPort := os.Getenv("MULTICA_DAEMON_PORT")
 	if daemonPort == "" {
 		return fmt.Errorf("MULTICA_DAEMON_PORT not set (this command is intended to be run by an agent inside a daemon task)")
@@ -375,6 +558,12 @@ func runRepoCheckout(cmd *cobra.Command, args []string) error {
 		"checkout_mode": strings.TrimSpace(os.Getenv("MULTICA_REPO_CHECKOUT_MODE")),
 		"retry_busy":    true,
 		"fresh":         repoCheckoutFresh,
+	}
+	if len(sparsePaths) > 0 {
+		reqBody["sparse_paths"] = sparsePaths
+	}
+	if repoCheckoutNoSparse {
+		reqBody["no_sparse"] = true
 	}
 
 	data, err := json.Marshal(reqBody)
@@ -433,7 +622,7 @@ func runRepoCheckout(cmd *cobra.Command, args []string) error {
 	}
 
 	fmt.Fprintf(os.Stdout, "%s\n", result.Path)
-	fmt.Fprintln(os.Stderr, repoCheckoutSummary(repoURL, result))
+	fmt.Fprintln(os.Stderr, repoCheckoutSummaryWithOptions(repoURL, result, sparsePaths, repoCheckoutNoSparse))
 
 	return nil
 }
@@ -442,19 +631,44 @@ func runRepoCheckout(cmd *cobra.Command, args []string) error {
 // than MUL-7284 never keep an existing checkout and omit Kept and the counts;
 // older daemons also omit FetchError and only log a failed fetch.
 type repoCheckoutResult struct {
-	Path             string `json:"path"`
-	BranchName       string `json:"branch_name"`
-	Kept             string `json:"kept"`
-	UncommittedFiles int    `json:"uncommitted_files"`
-	UnpushedCommits  int    `json:"unpushed_commits"`
-	FetchError       string `json:"fetch_error"`
+	Path             string   `json:"path"`
+	BranchName       string   `json:"branch_name"`
+	Kept             string   `json:"kept"`
+	UncommittedFiles int      `json:"uncommitted_files"`
+	UnpushedCommits  int      `json:"unpushed_commits"`
+	FetchError       string   `json:"fetch_error"`
+	SparsePaths      []string `json:"sparse_paths,omitempty"`
 }
 
 // repoCheckoutSummary says what the checkout did. A kept checkout has to read
 // differently from a new branch off the default branch, or the agent works on
 // as if the checkout were fresh and loses track of what it holds.
 func repoCheckoutSummary(repoURL string, result repoCheckoutResult) string {
-	return repoCheckoutOutcome(repoURL, result) + repoCheckoutFetchWarning(result)
+	return repoCheckoutSummaryWithOptions(repoURL, result, nil, false)
+}
+
+func repoCheckoutSummaryWithOptions(repoURL string, result repoCheckoutResult, requestedSparse []string, noSparse bool) string {
+	return repoCheckoutOutcome(repoURL, result) +
+		repoCheckoutSparseNotice(result, requestedSparse, noSparse) +
+		repoCheckoutFetchWarning(result)
+}
+
+func repoCheckoutSparseNotice(result repoCheckoutResult, requestedSparse []string, noSparse bool) string {
+	var b strings.Builder
+	if len(result.SparsePaths) > 0 {
+		fmt.Fprintf(&b, "\nSparse checkout (cone mode): materialized directories: %s (plus root files).\n"+
+			"To materialize additional directories on demand, run: git -C %s sparse-checkout add <dir>",
+			strings.Join(result.SparsePaths, ", "), result.Path)
+	}
+	if result.Kept != "" {
+		if noSparse && len(result.SparsePaths) > 0 {
+			b.WriteString("\nNote: --no-sparse was not applied because the existing checkout was kept; re-run with --fresh --no-sparse or run `git sparse-checkout disable` to expand it.")
+		} else if len(requestedSparse) > 0 && !util.SparsePathsEqual(requestedSparse, result.SparsePaths) {
+			fmt.Fprintf(&b, "\nNote: requested --sparse-paths (%s) was not applied because the existing checkout was kept; re-run with --fresh or run `git sparse-checkout add/set` to adjust it.",
+				strings.Join(requestedSparse, ", "))
+		}
+	}
+	return b.String()
 }
 
 func repoCheckoutOutcome(repoURL string, result repoCheckoutResult) string {

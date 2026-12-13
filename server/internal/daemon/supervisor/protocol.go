@@ -38,6 +38,7 @@ const (
 	MsgEnqueueReport   MessageType = "enqueue_report"
 	MsgServiceRequest  MessageType = "service_request"
 	MsgServiceResponse MessageType = "service_response"
+	MsgControlSignal   MessageType = "control_signal"
 	MsgShutdown        MessageType = "shutdown"
 	MsgCleanupAck      MessageType = "cleanup_ack"
 	MsgError           MessageType = "error"
@@ -180,6 +181,12 @@ const (
 	ServiceOpReleaseTask   ServiceOp = "release_task"
 	ServiceOpEnqueueReport ServiceOp = "enqueue_report"
 	ServiceOpEnvironment   ServiceOp = "environment"
+	// ServiceOpOwnershipPublish records the calling generation's OwnershipFacts.
+	ServiceOpOwnershipPublish ServiceOp = "ownership_publish"
+	// ServiceOpOwnershipUnion returns what every other generation holds.
+	ServiceOpOwnershipUnion ServiceOp = "ownership_union"
+	// ServiceOpRouteSignal delivers a ControlSignal to the owner of its task.
+	ServiceOpRouteSignal ServiceOp = "route_signal"
 )
 
 type BudgetTaskSpec struct {

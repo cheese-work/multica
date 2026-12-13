@@ -187,6 +187,10 @@ type Config struct {
 	// non-boolean never reaches this struct.
 	LLMDisableThinking      bool
 	ProviderRecoveryBaseURL string
+	// ProviderRecoveryProbeModel and ProviderRecoveryProbeToken enable the
+	// provider-scoped recovery probe (CHE-12421). Both empty keeps the canary.
+	ProviderRecoveryProbeModel string
+	ProviderRecoveryProbeToken string
 	// ServerVersion is the build version of the running API binary (the same
 	// value main.go stamps via -X main.version and reports on /metrics).
 	// Surfaced through /api/config so self-hosted operators can confirm which
@@ -275,7 +279,10 @@ type Handler struct {
 	// githubAllowlist is the GITHUB_ALLOWED_ACCOUNT_IDS policy (CHE-3418).
 	githubAllowlist         githubAllowlist
 	githubDaemonTokenMinter daemonGitHubTokenMinter
-	githubDaemonTokenNow    func() time.Time
+	// githubInstallationRepoLister overrides how the repo-ID sync lists an
+	// installation's repositories (CHE-12428); nil calls GitHub.
+	githubInstallationRepoLister githubInstallationRepoLister
+	githubDaemonTokenNow         func() time.Time
 	// workflowWriter overrides how workflow deliveries are stored; nil means the
 	// default transaction-per-workspace writer. Tests inject faults through it.
 	workflowWriter workflowWriter
@@ -367,6 +374,10 @@ type Handler struct {
 	// correct delivery scope for a single-node deployment.
 	DaemonPendingWork    DaemonPendingWorkNotifier
 	DaemonTaskSupplement DaemonTaskSupplementNotifier
+	// TaskSupplementClaimGate answers idle supplement polls without a
+	// database read (MUL-10995). Nil (no Redis) sends every poll to the
+	// database.
+	TaskSupplementClaimGate TaskSupplementClaimGate
 	// ModelCatalogCache serves the last known good model list for a runtime so
 	// the picker can render without waiting for a daemon round trip
 	// (stale-while-revalidate, MUL-5444). Nil-safe: every call site treats a nil
@@ -656,7 +667,10 @@ func New(queries *db.Queries, txStarter txStarter, hub *realtime.Hub, bus *event
 	if probeErr != nil {
 		slog.Error("provider recovery probe configuration is invalid", "error", probeErr)
 	} else if probe != nil {
-		taskSvc.ProviderFailureProbe = probe
+		taskSvc.ProviderFailureProbe = probe.WithRecoveryInference(cfg.ProviderRecoveryProbeModel, cfg.ProviderRecoveryProbeToken)
+	}
+	if daemonHub != nil {
+		taskSvc.TerminalWakeup = daemonHub
 	}
 	taskSvc.Analytics = analyticsClient
 	taskSvc.SourceContextStorage = store
@@ -1241,9 +1255,30 @@ func workspaceMemberVia(ctx context.Context, queries *db.Queries, userID, worksp
 	return middleware.CapMachineRole(ctx, queries, member)
 }
 
+// patBoundToOtherWorkspace reports whether r was authenticated by a
+// workspace-bound personal access token whose workspace is not workspaceID
+// (MUL-10994). Such a token acts only in its own workspace, whatever other
+// workspaces its user belongs to. WorkspaceMiddleware enforces this for
+// workspace-scoped routes; handlers that resolve the workspace themselves
+// (daemon, attachment, upload, and plugin routes) must check it here. An
+// unparseable workspaceID counts as a different workspace.
+func patBoundToOtherWorkspace(r *http.Request, workspaceID string) bool {
+	pat, ok := middleware.PersonalAccessTokenFromContext(r.Context())
+	if !ok || pat.WorkspaceID == "" {
+		return false
+	}
+	boundUUID, boundErr := util.ParseUUID(pat.WorkspaceID)
+	wsUUID, wsErr := util.ParseUUID(workspaceID)
+	return boundErr != nil || wsErr != nil || boundUUID != wsUUID
+}
+
 func (h *Handler) requireWorkspaceMember(w http.ResponseWriter, r *http.Request, workspaceID, notFoundMsg string) (db.Member, bool) {
 	if workspaceID == "" {
 		writeError(w, http.StatusBadRequest, "workspace_id is required")
+		return db.Member{}, false
+	}
+	if patBoundToOtherWorkspace(r, workspaceID) {
+		writeError(w, http.StatusNotFound, notFoundMsg)
 		return db.Member{}, false
 	}
 

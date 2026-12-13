@@ -409,18 +409,94 @@ func (manager *Manager) EnqueueCI(installationID int64, owner, repo string, numb
 		manager.warnDenied(installationID)
 		return
 	}
-	if !completed {
-		addr := address{InstallationID: installationID, Owner: owner, Repo: repo, Number: number}
-		manager.mu.Lock()
-		active := manager.active[addr]
-		last, hasLast := manager.lastSuccess[addr]
-		recent := hasLast && manager.now().Sub(last) < ciPendingCooldown
-		manager.mu.Unlock()
-		if active || recent {
-			return
-		}
+	if manager.ciPendingSkip(installationID, owner, repo, number, completed) {
+		return
 	}
 	manager.Enqueue(installationID, owner, repo, number)
+}
+
+// ciPendingSkip reports whether a non-completed CI event can be dropped
+// because the PR is already active or was fetched within ciPendingCooldown.
+func (manager *Manager) ciPendingSkip(installationID int64, owner, repo string, number int32, completed bool) bool {
+	if completed {
+		return false
+	}
+	addr := address{InstallationID: installationID, Owner: owner, Repo: repo, Number: number}
+	manager.mu.Lock()
+	active := manager.active[addr]
+	last, hasLast := manager.lastSuccess[addr]
+	recent := hasLast && manager.now().Sub(last) < ciPendingCooldown
+	manager.mu.Unlock()
+	return active || recent
+}
+
+// EnqueueCIIfConsumed is EnqueueCI behind the EnqueueIfConsumed consumer gate.
+// The in-memory pending-burst cooldown runs first so a burst of queued /
+// in_progress events costs no gate query.
+func (manager *Manager) EnqueueCIIfConsumed(ctx context.Context, installationID int64, owner, repo string, number int32, completed bool) {
+	if !manager.Enabled() {
+		return
+	}
+	if manager.allow != nil && !manager.allow(installationID) {
+		manager.warnDenied(installationID)
+		return
+	}
+	if manager.ciPendingSkip(installationID, owner, repo, number, completed) {
+		return
+	}
+	if !manager.hasConsumer(ctx, installationID, owner, repo, number) {
+		return
+	}
+	manager.Enqueue(installationID, owner, repo, number)
+}
+
+// EnqueueIfConsumed is the gated entry point for event-driven triggers (the
+// pull_request webhook and CI events), which fire for every PR the
+// installation can see. It enqueues only when the snapshot has a consumer: a
+// PR linked to an issue (which renders a snapshot card) or one watched by an
+// active chat "checks finished" wakeup (which matches by address, with no
+// issue link). Refreshing any other PR is pure installation quota spend.
+//
+// Triggers whose candidates are already consumer-scoped (page visit, wakeup
+// saves, the TTL and watch sweeps, checks-watched priority refreshes) keep
+// calling Enqueue / EnqueuePriority directly, so they do not pay for this
+// lookup.
+//
+// The gate reads primary: the pull_request webhook creates auto-links just
+// before calling it. On a gate-query failure the refresh is dropped, not
+// enqueued, so a database hiccup cannot release every unconsumed PR onto the
+// GitHub API; the sweeps re-arm consumed PRs on their next pass.
+func (manager *Manager) EnqueueIfConsumed(ctx context.Context, installationID int64, owner, repo string, number int32) {
+	if !manager.Enabled() {
+		return
+	}
+	if manager.allow != nil && !manager.allow(installationID) {
+		manager.warnDenied(installationID)
+		return
+	}
+	if !manager.hasConsumer(ctx, installationID, owner, repo, number) {
+		return
+	}
+	manager.Enqueue(installationID, owner, repo, number)
+}
+
+// hasConsumer runs the consumer gate query. Any error counts as no consumer.
+func (manager *Manager) hasConsumer(ctx context.Context, installationID int64, owner, repo string, number int32) bool {
+	if manager.queries == nil {
+		return false
+	}
+	consumed, err := manager.queries.HasGitHubPRSnapshotConsumer(ctx, db.HasGitHubPRSnapshotConsumerParams{
+		InstallationID: installationID,
+		RepoOwner:      owner,
+		RepoName:       repo,
+		PrNumber:       number,
+	})
+	if err != nil {
+		slog.Warn("ghsnapshot: consumer gate query failed; dropping snapshot refresh",
+			"installation_id", installationID, "owner", owner, "repo", repo, "number", number, "err", err.Error())
+		return false
+	}
+	return consumed
 }
 
 // MaybeEnqueueOnView is the page-visit trigger: refresh only when the snapshot
