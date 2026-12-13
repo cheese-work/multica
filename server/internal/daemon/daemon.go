@@ -2845,6 +2845,12 @@ const (
 	// live runtime offline over it is a destructive answer to a version
 	// question. It stops a fresh registration and nothing more.
 	builtinProbeIncompatibleProfile
+	// builtinProbeSandboxUnsupported: sandbox enforcement is on and this
+	// provider has no sandboxed launch (only claude and codex do), so every
+	// task routed to it would be refused at run time. Deterministic config, not
+	// an observation of the CLI: no confirmation round is needed, and a live
+	// runtime is demoted so routing skips it instead of crashing each task.
+	builtinProbeSandboxUnsupported
 )
 
 // demotableBuiltinProbeVerdict reports whether a verdict may take a LIVE
@@ -2866,7 +2872,7 @@ const (
 // learned this round.
 func demotableBuiltinProbeVerdict(verdict builtinProbeVerdict) bool {
 	switch verdict {
-	case builtinProbeBelowMinimum, builtinProbeProtocolSkew, builtinProbeNotExecutable, builtinProbeMissingProfile, builtinProbeProfileMigration:
+	case builtinProbeBelowMinimum, builtinProbeProtocolSkew, builtinProbeNotExecutable, builtinProbeMissingProfile, builtinProbeProfileMigration, builtinProbeSandboxUnsupported:
 		return true
 	}
 	return false
@@ -2875,9 +2881,9 @@ func demotableBuiltinProbeVerdict(verdict builtinProbeVerdict) bool {
 // builtinProbeNeedsConfirmation reports whether a demotable verdict must
 // reproduce across two probe rounds (confirmCondemned) before it is acted on.
 //
-// Only builtinProbeBelowMinimum does not: it is a pure function of a version
-// string this round already parsed, so a second look reaches the same
-// conclusion. The other demotable verdicts describe deterministic states but
+// Only builtinProbeBelowMinimum and builtinProbeSandboxUnsupported do not: each
+// is a pure function of data this round already holds (a parsed version, the
+// daemon's sandbox mode), so a second look reaches the same conclusion. The other demotable verdicts describe deterministic states but
 // rest on an observation that is not — an installer overwriting the bin entry in
 // place (the very repair we tell users to run), a DSH upgrade moving the
 // profile under a probe, or a museapp receptionist mid-upgrade answering one
@@ -2885,7 +2891,7 @@ func demotableBuiltinProbeVerdict(verdict builtinProbeVerdict) bool {
 // window later makes those windows impossible to mistake for a verdict, and
 // costs a genuinely broken provider one extra round.
 func builtinProbeNeedsConfirmation(verdict builtinProbeVerdict) bool {
-	return verdict != builtinProbeBelowMinimum
+	return verdict != builtinProbeBelowMinimum && verdict != builtinProbeSandboxUnsupported
 }
 
 const dshProfileMigrationReason = "the multica DSH profile needs manual migration; back up the profile, build a compatible " + dshMulticaRuntimePackage + " bundle from https://github.com/multica-ai/dsh-multica-runtime following its README, install the directory or tarball with dsh plugin, and update dsh.profile.bundles to load " + dshMulticaRuntimePackage + " instead of " + dshLegacyRuntimePackage + "; a dependencies entry alone does not load the runtime"
@@ -2998,6 +3004,12 @@ type builtinProbeResult struct {
 // not installed" apart from "CLI installed but dropped at registration", which
 // was previously only visible in the daemon log (MUL-5439).
 func (d *Daemon) probeBuiltinRuntime(ctx context.Context, name string, entry AgentEntry) builtinProbeResult {
+	// Fail fast: a provider the enforced sandbox cannot launch must never
+	// register, whether or not its CLI is installed (CHE-12598).
+	if reason := d.sandboxUnsupportedProviderReason(name); reason != "" {
+		d.logger.Warn("skip registering runtime: provider unsupported under sandbox enforcement", "name", name)
+		return builtinProbeResult{reason: reason, verdict: builtinProbeSandboxUnsupported}
+	}
 	// museapp has no local binary: version detection runs against the remote
 	// receptionist instead. This must come before any path resolution — an
 	// empty entry.Path is expected here, not a missing CLI.
@@ -11183,17 +11195,11 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		return TaskResult{}, fmt.Errorf("prepare restricted home: %w", err)
 	}
 	defer homeDone()
-	runBrk, err := applyRunBroker(policy.Mode, policy.Isolated, d.cfg.Broker, d.brokerTokenSourceForPolicy(task, policy), task, env.WorkDir, agentEnv, taskLog)
+	runBrk, runProxy, err := d.launchRunBroker(ctx, policy, task, env.WorkDir, agentEnv, restrictedSuccessorLaunch, taskLog)
 	if err != nil {
-		return TaskResult{}, fmt.Errorf("prepare run broker: %w", err)
+		return TaskResult{}, err
 	}
 	defer runBrk.Close()
-	// The elevated run's read proxy sits beside the broker (CHE-2512 B4c). Its
-	// agent turns run under runProxy.Ctx(ctx), which a launch-scope fence stops.
-	runProxy, err := startRunReadProxy(d.client, task, runBrk, agentEnv, restrictedSuccessorLaunch, taskLog)
-	if err != nil {
-		return TaskResult{}, fmt.Errorf("prepare read proxy: %w", err)
-	}
 	defer runProxy.Close()
 	// Front gh and git with the guard shims for every runtime (CHE-5194 T2).
 	// After applyRunBroker, so the guard hands over to the broker shims and
