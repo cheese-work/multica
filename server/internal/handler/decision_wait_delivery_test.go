@@ -726,3 +726,42 @@ func TestDecisionEpisodeDeliverySkipsAnOwnerThePersonCannotInvoke(t *testing.T) 
 		})
 	}
 }
+
+// A bound episode whose only card expired on a Readiness=parked issue closes
+// without a continuation run, across repeated worker passes. An unparked issue
+// still resumes the asker.
+func TestEpisodeExpiredOnParkedIssueStartsNoContinuation(t *testing.T) {
+	for _, parked := range []bool{true, false} {
+		name := "active"
+		if parked {
+			name = "parked"
+		}
+		t.Run(name, func(t *testing.T) {
+			runner := newDeliveryRunner(t)
+			f := newEpisodeFixture(t, false)
+			f.enter(t)
+			if parked {
+				// The fixture already created the Readiness property (its cleanup
+				// removes it); add the parked option to it.
+				var propertyID string
+				dbfx.QueryRow(t, `UPDATE issue_property SET config = '{"options":[{"id":"ready","name":"ready"},{"id":"opt-parked","name":"parked"}]}' WHERE workspace_id = $1 AND LOWER(name) = 'readiness' RETURNING id`, testWorkspaceID).Scan(&propertyID)
+				dbfx.Exec(t, `UPDATE issue SET properties = jsonb_build_object($1::text, 'opt-parked') WHERE id = $2`, propertyID, f.issueID)
+			}
+			f.cancelRequest(t, f.requestID, "expired")
+			for pass := 0; pass < 3; pass++ {
+				decisionPass(t, runner)
+			}
+			closed := f.closedEpisodes(t)
+			if len(closed) != 1 {
+				t.Fatalf("closed episodes = %+v, want one", closed)
+			}
+			wantRuns, wantOutcome := 1, "run_enqueued"
+			if parked {
+				wantRuns, wantOutcome = 0, "skipped_ineligible"
+			}
+			if got := f.continuations(t); got != wantRuns || closed[0].outcome != wantOutcome {
+				t.Fatalf("continuations = %d outcome = %q, want %d and %q", got, closed[0].outcome, wantRuns, wantOutcome)
+			}
+		})
+	}
+}

@@ -62,6 +62,9 @@ type Pin struct {
 	// base (plan 3.5): Base is then Synthetic.Root, and a push is translated
 	// onto the real history before any check or write.
 	Synthetic *Synthetic `json:"-"`
+	// OnRateLimited is told when a refused operation hit a GitHub rate limit and
+	// when it resets. It must return at once; the daemon reports it to the server.
+	OnRateLimited func(resetAt time.Time) `json:"-"`
 }
 
 // Synthetic ties a synthetic root commit to the real commit whose tree it holds.
@@ -350,7 +353,7 @@ func (b *Broker) handlePush(w http.ResponseWriter, r *http.Request) {
 	pin, _ := b.snapshotPin()
 	b.log.Info("broker push", "task", b.task, "repo", pin.Repo, "ref", pin.Ref, "sha", sha, "status", status, "elapsed", time.Since(began), "error", err)
 	if err != nil {
-		http.Error(w, err.Error(), status)
+		writeRefusal(w, err, status, pin.OnRateLimited)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]string{"ref": pin.Ref, "sha": sha})
@@ -484,6 +487,9 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 	if out, err := b.git(ctx, work, auth, args...); err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return expired(sha)
+		}
+		if rl, ok := rateLimitedFromGit(out, time.Now()); ok {
+			return sha, http.StatusTooManyRequests, notApplied{rl}
 		}
 		err = fmt.Errorf("push: %s", b.scrub(pushReason(out)))
 		if strings.Contains(out, "rejected]") { // git names a ref the remote refused

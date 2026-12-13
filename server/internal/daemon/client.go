@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"runtime"
@@ -1069,6 +1070,23 @@ func (c *Client) BrokerPolicy(workspaceID string) func(context.Context) ([]strin
 	}
 }
 
+// GitHubRateLimitReporter returns the broker hook that tells the server a task's
+// run hit a GitHub rate limit that resets at the given time, so the server can
+// wake the issue then (CHE-12263). It returns at once; the report is best-effort
+// and a failure is logged, never fatal to the run.
+func (c *Client) GitHubRateLimitReporter(taskID string, log *slog.Logger) func(time.Time) {
+	return func(resetAt time.Time) {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			body := map[string]string{"reset_at": resetAt.UTC().Format(time.RFC3339)}
+			if err := c.postJSON(ctx, fmt.Sprintf("/api/daemon/tasks/%s/github-rate-limit", taskID), body, nil); err != nil {
+				log.Warn("report github rate limit failed", "task_id", taskID, "error", err)
+			}
+		}()
+	}
+}
+
 // HeartbeatResponse, PendingUpdate, etc. alias the wire types so HTTP and WS
 // heartbeat paths share a single type and a single decoder shape. Aliases
 // (rather than wrappers) keep call sites unchanged.
@@ -1449,6 +1467,45 @@ type WorkspaceReposResponse struct {
 func (c *Client) GetWorkspaceRepos(ctx context.Context, workspaceID string) (*WorkspaceReposResponse, error) {
 	var resp WorkspaceReposResponse
 	if err := c.getJSON(ctx, fmt.Sprintf("/api/daemon/workspaces/%s/repos", workspaceID), &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// GitHubRepoTokenResponse mirrors POST /api/daemon/workspaces/{workspaceId}/github/repo-token.
+type GitHubRepoTokenResponse struct {
+	Managed            bool   `json:"managed"`
+	PermissionsMissing bool   `json:"permissions_missing,omitempty"`
+	Token              string `json:"token,omitempty"`
+	BotLogin           string `json:"bot_login,omitempty"`
+	BotEmail           string `json:"bot_email,omitempty"`
+	Owner              string `json:"owner,omitempty"`
+	Repo               string `json:"repo,omitempty"`
+}
+
+// IssueGitHubRepoToken requests a short-lived single-repository GitHub App
+// installation token for Managed Bot Git identity. Older servers that predate
+// the endpoint return 404/405, which degrades cleanly to Managed=false.
+func (c *Client) IssueGitHubRepoToken(ctx context.Context, workspaceID, repoURL string) (*GitHubRepoTokenResponse, error) {
+	return c.IssueGitHubReposToken(ctx, workspaceID, []string{repoURL})
+}
+
+// IssueGitHubReposToken requests a short-lived GitHub App installation token
+// scoped to one or more repositories sharing the same workspace installation.
+func (c *Client) IssueGitHubReposToken(ctx context.Context, workspaceID string, repoURLs []string) (*GitHubRepoTokenResponse, error) {
+	var resp GitHubRepoTokenResponse
+	body := map[string]any{}
+	if len(repoURLs) == 1 {
+		body["repo_url"] = repoURLs[0]
+	} else {
+		body["repo_urls"] = repoURLs
+	}
+	err := c.postJSON(ctx, fmt.Sprintf("/api/daemon/workspaces/%s/github/repo-token", workspaceID), body, &resp)
+	if err != nil {
+		var reqErr *requestError
+		if errors.As(err, &reqErr) && (reqErr.StatusCode == http.StatusNotFound || reqErr.StatusCode == http.StatusMethodNotAllowed) {
+			return &GitHubRepoTokenResponse{Managed: false}, nil
+		}
 		return nil, err
 	}
 	return &resp, nil

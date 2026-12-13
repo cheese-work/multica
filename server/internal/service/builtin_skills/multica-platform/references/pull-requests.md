@@ -99,5 +99,7 @@ by pushing to the PR. Unlink only when the link is wrong.
   refused, errors) for the last days (default 7). Read these before you decide
   a plugin is noisy or silent.
 - `multica github pr-signers --repo <owner/name> --pr <n> --head <40-char-sha> --issue <issue-id> [--output json]`
-  lists the distinct agents whose trusted PASS verdict stands on `--head` in a
-  comment on `--issue`, plus the PR author and comment-protection status.
+  lists the PR author, comment-protection status, PASS-only `signers`, and
+  `reviewers` facts for `--head` in a comment on `--issue`. Each reviewer fact
+  includes the latest verdict (`PASS`, `CHANGES`, `FAIL`, or `BLOCKED`) and
+  `withdrew_pass`, which is true when a later verdict withdrew an earlier PASS.

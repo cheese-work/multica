@@ -312,6 +312,8 @@ that is running you. If the work seems to need one, report it and stop.
 | `multica daemon logs`, `multica daemon disk-usage` | Read daemon logs and disk use |
 | `multica daemon autostart status`, `multica daemon autostart enable`, `multica daemon autostart disable` | Whether the daemon starts at login |
 | `multica daemon maintenance status`, `multica daemon maintenance acquire`, `multica daemon maintenance release` | Host maintenance lock |
+| `multica daemon gc [--dry-run] [--artifacts-only] [--max-bytes N] [--maintenance-token T]` | Reclaim workspace and repo-cache disk; a real run needs the token from `multica daemon maintenance acquire`, a dry run does not |
+| `multica mcp [--workspace <slug-or-id>] [--token mul_...]` | Local stdio MCP bridge to the server's `/mcp` endpoint (fails when the deployment blocks MCP) |
 | `multica daemon github-token-probe` | Probe daemon-authenticated GitHub token mint and refusal controls (revokes minted probe token immediately) |
 | `multica update`, `multica version` | Update the binary; print the build |
 

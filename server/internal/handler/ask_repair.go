@@ -276,13 +276,15 @@ func askRepairPerson(member pgtype.UUID, source string) pgtype.UUID {
 // why the ask did not reach the person. It carries no source text, so a run for
 // an event whose recipient lost access learns nothing the recipient could not read.
 func askRepairMessage(event db.AskGuardEvent, issue db.Issue) string {
-	person := "<person-user-id>"
+	// Without a named person the request command omits --for: the server asks
+	// the issue's requester, else the workspace owner.
+	person := ""
 	if event.MemberID.Valid {
-		person = uuidToString(event.MemberID)
+		person = " --for " + uuidToString(event.MemberID)
 	}
 	return fmt.Sprintf("Ask recovery: an ask from your earlier run on issue %s did not reach a person (reason: %s). "+
 		"Ask the person now with one decision request, one question in a file: "+
-		"`multica decision request --issue %s --for %s --class <reversible|spend|deploy|publish|irreversible|product_direction> --recovers %s --ask-file <ask.json>`. "+
+		"`multica decision request --issue %s%s --class <reversible|spend|deploy|publish|irreversible|product_direction> --recovers %s --ask-file <ask.json>`. "+
 		"If you make no matching request, the ask counts as failed and the failure stays with you. "+
 		"This message grants no decision, merge or deploy authority.",
 		uuidToString(issue.ID), event.RepairReason.String, uuidToString(issue.ID), person, uuidToString(event.ID))
@@ -359,6 +361,8 @@ func (handler *Handler) failAskRepairRoot(ctx context.Context, queries *db.Queri
 	if err != nil {
 		return err
 	}
+	// The one record of why recovery stopped: a failed root is never retried.
+	slog.Warn("ask recovery failed", "root_id", uuidToString(failed.ID), "issue_id", uuidToString(failed.IssueID), "reason", reason, "detail", askRepairFailureText[reason])
 	name := uuidToString(failed.AgentID)
 	if agent, err := queries.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{WorkspaceID: failed.WorkspaceID, ID: failed.AgentID}); err == nil {
 		name = agent.Name

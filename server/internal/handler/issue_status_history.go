@@ -77,7 +77,9 @@ func statusTriggerFromRequest(r *http.Request, actorType, actorID string) servic
 	}
 	source := r.Header.Get("X-Actor-Source")
 	switch source {
-	case "interactive_jwt", "cli_jwt", "pat", "cloud_pat", "task_token":
+	case "interactive_jwt", "cli_jwt", "pat", "cloud_pat", "task_token", "mcp":
+		// "mcp" is the public MCP gateway (a PAT or OAuth token behind it);
+		// MCPAuth stamps it server-side like Auth stamps "pat".
 		trigger.AuthSource = &source
 	}
 	switch platform := r.Header.Get("X-Client-Platform"); {

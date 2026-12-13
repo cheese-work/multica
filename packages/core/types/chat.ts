@@ -123,6 +123,17 @@ export type ChatStaleLevel = "none" | "fresh" | "yellow" | "red";
 /** The kind of the oldest visible obligation in a DM. */
 export type ChatAttentionSource = "ask" | "later" | "unseen" | "decision";
 
+/** The runtime a chat session currently sends to (CHE-12133). */
+export interface ChatEffectiveRuntime {
+  id: string;
+  name: string;
+  host: string;
+  status: string;
+  provider: string;
+  /** True when the session's own override is in effect rather than the agent's runtime. */
+  overridden: boolean;
+}
+
 export interface ChatSession {
   forked_from_session_id?: string | null;
   /** The last copied message of a fork child; the divider sits below it. */
@@ -155,6 +166,10 @@ export interface ChatSession {
   /** The DM's explicit preset: null = inherit, "base" or a preset name = chosen.
    *  Absent on older servers. */
   preset_name?: string | null;
+  /** Per-session runtime override; null = the agent's own runtime. Absent on older servers. */
+  runtime_override_id?: string | null;
+  /** The runtime sends go to. Absent on older servers. */
+  effective_runtime?: ChatEffectiveRuntime | null;
   /** Present for Chats created by an external Channel. Historical Chats keep
    *  their source even after a newer route generation becomes current. */
   channel_source?: ChatChannelSource;

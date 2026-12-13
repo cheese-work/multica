@@ -98,6 +98,10 @@ vi.mock("./issue-agent-activity-indicator", () => ({
   ),
 }));
 
+vi.mock("./github-rate-limit-indicator", () => ({
+  GitHubRateLimitIndicator: () => null,
+}));
+
 vi.mock("./issue-blockers", () => ({
   IssueBlockedMarker: ({ className }: { className?: string }) => (
     <span data-testid="blocked-marker" className={className} />

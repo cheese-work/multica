@@ -209,7 +209,7 @@ func TestDownloadStreamCancellation(t *testing.T) {
 					}
 				}
 				response := testutil.Call(t, func(w http.ResponseWriter, r *http.Request) {
-					h.proxyAttachmentDownload(w, r, db.Attachment{SizeBytes: 10, Filename: "example.txt"}, "example", false)
+					h.proxyAttachmentDownload(w, r, db.Attachment{SizeBytes: 10, Filename: "example.txt"}, "example", false, false)
 				}, req).Want(status)
 				if !reader.closed {
 					t.Fatal("stream reader was not closed")
