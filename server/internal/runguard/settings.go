@@ -154,23 +154,32 @@ func EffectivePath(settings []byte, groupKey string, legacyPath []string, fallba
 		return "", fmt.Errorf("unknown run_guards key %q", groupKey)
 	}
 	if present {
-		// CHE-12636: the umbrella must never switch on a sub-guard the operator
-		// explicitly turned off. A legacy "off" is sticky; any other legacy
-		// value (or none) still yields to the umbrella.
-		if grouped != Off && explicitLegacyOff(settings, legacyPath) {
-			return Off, nil
+		// CHE-12636: the umbrella may only lower a sub-guard, never raise it.
+		// An operator who set a sub-guard to off or warn, or who left it unset
+		// with a milder default, keeps that; turning the umbrella to block
+		// must not switch on a weekly budget or stop-loss nobody enabled.
+		own, err := LegacyPath(settings, legacyPath, fallback)
+		if err != nil {
+			own = fallback
 		}
-		return grouped, nil
+		if severity(grouped) < severity(own) {
+			return grouped, nil
+		}
+		return own, nil
 	}
 	return LegacyPath(settings, legacyPath, fallback)
 }
 
-// explicitLegacyOff reports whether the historical nested key is present and
-// exactly "off". Absent, malformed or any other value is not an explicit off.
-func explicitLegacyOff(settings []byte, path []string) bool {
-	const unset = Mode("")
-	m, err := LegacyPath(settings, path, unset)
-	return err == nil && m == Off
+// severity orders the modes a guard can take; a higher value refuses more.
+func severity(m Mode) int {
+	switch m {
+	case Off:
+		return 0
+	case Warn:
+		return 1
+	default:
+		return 2
+	}
 }
 
 // Effective chooses a sibling mode when present and otherwise the exact

@@ -25,9 +25,9 @@ func TestRunawayGroupedModeOverridesLegacyReaders(t *testing.T) {
 			budget:   RunBudgetModeWarn,
 		},
 		{
-			name:     "block overrides legacy warn but not explicit off",
+			name:     "block never raises explicit warn or off",
 			settings: `{"run_guard":{"mode":"warn","stop_loss":{"mode":"off"}},"run_budget":{"mode":"off"},"run_guards":{"runaway":"block"}}`,
-			weekly:   WeeklyRunGuardBlock,
+			weekly:   WeeklyRunGuardWarn,
 			stopLoss: WeeklyRunGuardOff,
 			budget:   RunBudgetModeOff,
 		},
@@ -41,10 +41,12 @@ func TestRunawayGroupedModeOverridesLegacyReaders(t *testing.T) {
 			budget:   RunBudgetModeOff,
 		},
 		{
-			name:     "runaway block still applies to unset sub-settings",
+			// Unset sub-settings keep their own defaults: the umbrella must not
+			// raise the stop-loss from its warn default to block.
+			name:     "runaway block does not raise unset sub-settings",
 			settings: `{"run_guards":{"runaway":"block"}}`,
 			weekly:   WeeklyRunGuardBlock,
-			stopLoss: WeeklyRunGuardBlock,
+			stopLoss: WeeklyRunGuardWarn,
 			budget:   RunBudgetModeBlock,
 		},
 		{

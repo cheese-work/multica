@@ -32,6 +32,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/planreview"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/queueorder"
+	"github.com/multica-ai/multica/server/internal/runguard"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -134,6 +135,9 @@ type WorkspaceResponse struct {
 // EffectiveRunGuards is the resolved mode and numeric thresholds of the run
 // guards that can refuse a run.
 type EffectiveRunGuards struct {
+	// RunawayMode is the run_guards.runaway umbrella. It only ever lowers the
+	// three guards below; it never switches one on.
+	RunawayMode        string `json:"runaway_mode"`
 	RunBudgetMode      string `json:"run_budget_mode"`
 	WeeklyRunGuardMode string `json:"weekly_run_guard_mode"`
 	WeeklyMaxRuns      int    `json:"weekly_max_runs"`
@@ -143,7 +147,12 @@ type EffectiveRunGuards struct {
 }
 
 func effectiveRunGuards(settings []byte) EffectiveRunGuards {
+	runaway := string(runguard.Block)
+	if m, err := runguard.Parse(settings); err == nil {
+		runaway = string(m.Runaway)
+	}
 	return EffectiveRunGuards{
+		RunawayMode:        runaway,
 		RunBudgetMode:      service.RunBudgetModeFromSettings(settings),
 		WeeklyRunGuardMode: service.WeeklyRunGuardModeFromSettings(settings),
 		WeeklyMaxRuns:      service.WeeklyRunGuardMaxRuns(),

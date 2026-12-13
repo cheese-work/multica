@@ -9,11 +9,16 @@ func TestEffectiveRunGuardsFollowsPrecedence(t *testing.T) {
 	if got.RunBudgetMode != "off" || got.WeeklyRunGuardMode != "off" || got.StopLossMode != "off" {
 		t.Fatalf("explicit off must stay off under runaway=block, got %+v", got)
 	}
-	got = effectiveRunGuards([]byte(`{"run_guards":{"runaway":"block"}}`))
-	if got.RunBudgetMode != "block" || got.WeeklyRunGuardMode != "block" || got.StopLossMode != "block" {
-		t.Fatalf("unset sub-settings follow runaway=block, got %+v", got)
+	if got.RunawayMode != "block" {
+		t.Fatalf("runaway mode must be reported, got %+v", got)
 	}
-	if got.StopLossRuns <= 0 || got.StopLossTokens <= 0 || got.WeeklyMaxRuns == 0 {
+	// The environment decides the weekly limit; pin it so the test is hermetic.
+	t.Setenv("MULTICA_WEEKLY_RUN_GUARD_MAX_RUNS", "30")
+	got = effectiveRunGuards([]byte(`{"run_guards":{"runaway":"block"}}`))
+	if got.RunBudgetMode != "block" || got.WeeklyRunGuardMode != "block" || got.StopLossMode != "warn" {
+		t.Fatalf("runaway=block must not raise unset sub-settings, got %+v", got)
+	}
+	if got.StopLossRuns <= 0 || got.StopLossTokens <= 0 || got.WeeklyMaxRuns != 30 {
 		t.Fatalf("thresholds must be reported, got %+v", got)
 	}
 }
