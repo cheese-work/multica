@@ -41,6 +41,10 @@ type fakePR struct {
 	Conflicting bool
 	// Checks are the check results the ready gate reads for the PR's head.
 	Checks []fakeCheck
+	// Pager misbehaves the paging of the checks: "endless" always has a next
+	// page with a fresh cursor, "stuck" repeats the cursor it was given, and
+	// "nocursor" has a next page but no cursor.
+	Pager string
 }
 
 // fakeCheck is one check result: a CheckRun (Conclusion) or a StatusContext (State).
@@ -377,6 +381,14 @@ func (f *fakeGitHub) readState(w http.ResponseWriter, id, after string) {
 		}
 		end := min(start+fakePageSize, len(p.Checks))
 		pageInfo := map[string]any{"hasNextPage": end < len(p.Checks), "endCursor": strconv.Itoa(end)}
+		switch p.Pager {
+		case "endless":
+			pageInfo = map[string]any{"hasNextPage": true, "endCursor": strconv.Itoa(start + 1)}
+		case "stuck":
+			pageInfo = map[string]any{"hasNextPage": true, "endCursor": "1"}
+		case "nocursor":
+			pageInfo = map[string]any{"hasNextPage": true, "endCursor": ""}
+		}
 		var nodes []map[string]any
 		for _, c := range p.Checks[start:end] {
 			n := map[string]any{"isRequired": c.Required}

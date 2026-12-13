@@ -377,3 +377,19 @@ func TestPRReadyGate(t *testing.T) {
 		})
 	}
 }
+
+// A gate that cannot finish reading the checks fails closed: 502 and no ready.
+func TestPRReadyGateFailsClosedWhenPagingCannotFinish(t *testing.T) {
+	t.Parallel()
+	for _, pager := range []string{"endless", "stuck", "nocursor"} {
+		t.Run(pager, func(t *testing.T) {
+			r, f, _ := tokenRig(t, nil)
+			p := f.addPR(r.branch, 42)
+			p.Pager = pager
+			code, out := r.pr(t, `{"op":"ready","number":1}`)
+			if code != http.StatusBadGateway || p.Ready {
+				t.Fatalf("status %d ready %v (%s), want 502 and no ready", code, p.Ready, out)
+			}
+		})
+	}
+}
