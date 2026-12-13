@@ -165,6 +165,14 @@ func (h *Handler) flushGateEvaluations(ctx context.Context, w *workflowWrite, wr
 		attempt = dbid.NewV7()
 	}
 	outcome := gateWriteOutcome(writeErr)
+	// A committed move names its own status_changed row, so the compare can tell
+	// which move has evidence and which has none.
+	var statusActivity pgtype.UUID
+	if outcome == gateOutcomeCommitted {
+		if rec := statusRecordFrom(ctx); rec != nil && rec.activity != nil {
+			statusActivity = rec.activity.ID
+		}
+	}
 	flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	for _, row := range ev.rows {
@@ -173,7 +181,7 @@ func (h *Handler) flushGateEvaluations(ctx context.Context, w *workflowWrite, wr
 			FromStatus: ev.from, ToStatus: ev.to,
 			SnapshotRevision: ev.snapshotRevision, LockedRevision: ev.lockedRevision,
 			Gate: row.gate, Kind: row.kind, Mode: row.mode, Verdict: row.verdict, Reason: row.reason,
-			PluginInvocationID: row.invocationID, WriteOutcome: outcome,
+			PluginInvocationID: row.invocationID, StatusActivityID: statusActivity, WriteOutcome: outcome,
 		})
 		if err != nil {
 			slog.Warn("gate evaluation not recorded", "issue_id", uuidToString(ev.issueID), "gate", row.gate, "err", err)

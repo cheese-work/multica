@@ -51,6 +51,7 @@ type GateEvaluationResponse struct {
 	Verdict            string  `json:"verdict"`
 	Reason             string  `json:"reason"`
 	PluginInvocationID *string `json:"plugin_invocation_id"`
+	StatusActivityID   *string `json:"status_activity_id"`
 	WriteOutcome       string  `json:"write_outcome"`
 	CreatedAt          string  `json:"created_at"`
 }
@@ -74,17 +75,20 @@ type GateSideResponse struct {
 // GateAttemptResponse is one attempt of the comparison. A gap has no attempt id
 // and no sides: a committed move left no row.
 type GateAttemptResponse struct {
-	Result       string            `json:"result"`
-	AttemptID    string            `json:"attempt_id,omitempty"`
-	IssueID      string            `json:"issue_id"`
-	FromStatus   string            `json:"from_status"`
-	ToStatus     string            `json:"to_status"`
-	At           string            `json:"at"`
-	WriteOutcome string            `json:"write_outcome,omitempty"`
-	Core         *GateSideResponse `json:"core,omitempty"`
-	Plugin       *GateSideResponse `json:"plugin,omitempty"`
-	Note         string            `json:"note,omitempty"`
-	at           time.Time
+	Result       string `json:"result"`
+	AttemptID    string `json:"attempt_id,omitempty"`
+	IssueID      string `json:"issue_id"`
+	FromStatus   string `json:"from_status"`
+	ToStatus     string `json:"to_status"`
+	At           string `json:"at"`
+	WriteOutcome string `json:"write_outcome,omitempty"`
+	// StatusActivityID is the status_changed row of the move: set on a committed
+	// attempt and on a gap, the key that ties a move to its rows.
+	StatusActivityID string            `json:"status_activity_id,omitempty"`
+	Core             *GateSideResponse `json:"core,omitempty"`
+	Plugin           *GateSideResponse `json:"plugin,omitempty"`
+	Note             string            `json:"note,omitempty"`
+	at               time.Time
 }
 
 // GateCompareResponse is the comparison read.
@@ -110,6 +114,10 @@ func gateEvaluationToResponse(e db.WorkflowGateEvaluation) GateEvaluationRespons
 	if e.PluginInvocationID.Valid {
 		id := uuidToString(e.PluginInvocationID)
 		resp.PluginInvocationID = &id
+	}
+	if e.StatusActivityID.Valid {
+		id := uuidToString(e.StatusActivityID)
+		resp.StatusActivityID = &id
 	}
 	return resp
 }
@@ -162,6 +170,9 @@ func compareGateAttempts(rows []db.WorkflowGateEvaluation, core, plugin string) 
 			AttemptID: uuidToString(p.first.AttemptID), IssueID: uuidToString(p.first.IssueID),
 			FromStatus: p.first.FromStatus, ToStatus: p.first.ToStatus,
 			At: timestampToString(p.first.CreatedAt), WriteOutcome: p.first.WriteOutcome, at: p.first.CreatedAt.Time,
+		}
+		if p.first.StatusActivityID.Valid {
+			attempt.StatusActivityID = uuidToString(p.first.StatusActivityID)
 		}
 		if p.core != nil {
 			attempt.Core = &GateSideResponse{Verdict: p.core.Verdict, Reason: p.core.Reason}
@@ -328,7 +339,7 @@ func (h *Handler) ListWorkflowGateEvaluations(w http.ResponseWriter, r *http.Req
 		}
 		for _, m := range moves {
 			attempts = append(attempts, GateAttemptResponse{
-				Result: compareGap, IssueID: uuidToString(m.IssueID), FromStatus: m.FromStatus, ToStatus: m.ToStatus,
+				Result: compareGap, StatusActivityID: uuidToString(m.ActivityID), IssueID: uuidToString(m.IssueID), FromStatus: m.FromStatus, ToStatus: m.ToStatus,
 				At: timestampToString(m.CreatedAt), WriteOutcome: gateOutcomeCommitted, at: m.CreatedAt.Time,
 				Note: "a committed move into " + m.ToStatus + " has no evaluation row",
 			})

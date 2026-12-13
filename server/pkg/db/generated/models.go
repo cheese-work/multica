@@ -5197,6 +5197,7 @@ type WorkflowGateEvaluation struct {
 	Verdict            string             `json:"verdict"`
 	Reason             string             `json:"reason"`
 	PluginInvocationID pgtype.UUID        `json:"plugin_invocation_id"`
+	StatusActivityID   pgtype.UUID        `json:"status_activity_id"`
 	WriteOutcome       string             `json:"write_outcome"`
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
 }

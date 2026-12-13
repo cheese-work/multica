@@ -5,9 +5,9 @@
 INSERT INTO workflow_gate_evaluation (
     workspace_id, workflow_id, attempt_id, issue_id, from_status, to_status,
     snapshot_revision, locked_revision, gate, kind, mode, verdict, reason,
-    plugin_invocation_id, write_outcome
+    plugin_invocation_id, status_activity_id, write_outcome
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
 );
 
 -- A viewer who cannot see an issue's project does not see its rows.
@@ -28,10 +28,10 @@ DELETE FROM workflow_gate_evaluation WHERE created_at < $1;
 -- Committed moves into one of the given statuses that left no committed
 -- evaluation row beside them, for the issues that follow the workflow: the
 -- issue's own override, else its project's. A platform move (edge, CI, run
--- budget) is never gated and is not listed. The row is written after the move
--- commits, so the match window is a minute either side of the activity.
+-- budget) is never gated and is not listed. A move is matched to its rows by the
+-- id of its own status_changed activity row, never by time.
 -- name: ListUngatedWorkflowMoves :many
-SELECT a.issue_id, a.created_at, (a.details ->> 'from')::text AS from_status, (a.details ->> 'to')::text AS to_status
+SELECT a.id AS activity_id, a.issue_id, a.created_at, (a.details ->> 'from')::text AS from_status, (a.details ->> 'to')::text AS to_status
 FROM activity_log a
 JOIN issue i ON i.id = a.issue_id
 WHERE a.workspace_id = $1
@@ -51,10 +51,7 @@ WHERE a.workspace_id = $1
     SELECT 1 FROM workflow_gate_evaluation e
     WHERE e.workspace_id = $1
       AND e.workflow_id = sqlc.arg(workflow_id)::uuid
-      AND e.issue_id = a.issue_id
-      AND e.to_status = a.details ->> 'to'
-      AND e.write_outcome = 'committed'
-      AND e.created_at BETWEEN a.created_at - interval '1 minute' AND a.created_at + interval '1 minute'
+      AND e.status_activity_id = a.id
   )
 ORDER BY a.created_at, a.id
 LIMIT sqlc.arg(row_limit)::int;

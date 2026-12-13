@@ -16,9 +16,9 @@ const createWorkflowGateEvaluation = `-- name: CreateWorkflowGateEvaluation :exe
 INSERT INTO workflow_gate_evaluation (
     workspace_id, workflow_id, attempt_id, issue_id, from_status, to_status,
     snapshot_revision, locked_revision, gate, kind, mode, verdict, reason,
-    plugin_invocation_id, write_outcome
+    plugin_invocation_id, status_activity_id, write_outcome
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
 )
 `
 
@@ -37,6 +37,7 @@ type CreateWorkflowGateEvaluationParams struct {
 	Verdict            string      `json:"verdict"`
 	Reason             string      `json:"reason"`
 	PluginInvocationID pgtype.UUID `json:"plugin_invocation_id"`
+	StatusActivityID   pgtype.UUID `json:"status_activity_id"`
 	WriteOutcome       string      `json:"write_outcome"`
 }
 
@@ -58,6 +59,7 @@ func (q *Queries) CreateWorkflowGateEvaluation(ctx context.Context, arg CreateWo
 		arg.Verdict,
 		arg.Reason,
 		arg.PluginInvocationID,
+		arg.StatusActivityID,
 		arg.WriteOutcome,
 	)
 	return err
@@ -76,7 +78,7 @@ func (q *Queries) DeleteExpiredWorkflowGateEvaluations(ctx context.Context, crea
 }
 
 const listUngatedWorkflowMoves = `-- name: ListUngatedWorkflowMoves :many
-SELECT a.issue_id, a.created_at, (a.details ->> 'from')::text AS from_status, (a.details ->> 'to')::text AS to_status
+SELECT a.id AS activity_id, a.issue_id, a.created_at, (a.details ->> 'from')::text AS from_status, (a.details ->> 'to')::text AS to_status
 FROM activity_log a
 JOIN issue i ON i.id = a.issue_id
 WHERE a.workspace_id = $1
@@ -96,10 +98,7 @@ WHERE a.workspace_id = $1
     SELECT 1 FROM workflow_gate_evaluation e
     WHERE e.workspace_id = $1
       AND e.workflow_id = $6::uuid
-      AND e.issue_id = a.issue_id
-      AND e.to_status = a.details ->> 'to'
-      AND e.write_outcome = 'committed'
-      AND e.created_at BETWEEN a.created_at - interval '1 minute' AND a.created_at + interval '1 minute'
+      AND e.status_activity_id = a.id
   )
 ORDER BY a.created_at, a.id
 LIMIT $7::int
@@ -116,6 +115,7 @@ type ListUngatedWorkflowMovesParams struct {
 }
 
 type ListUngatedWorkflowMovesRow struct {
+	ActivityID pgtype.UUID        `json:"activity_id"`
 	IssueID    pgtype.UUID        `json:"issue_id"`
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 	FromStatus string             `json:"from_status"`
@@ -125,8 +125,8 @@ type ListUngatedWorkflowMovesRow struct {
 // Committed moves into one of the given statuses that left no committed
 // evaluation row beside them, for the issues that follow the workflow: the
 // issue's own override, else its project's. A platform move (edge, CI, run
-// budget) is never gated and is not listed. The row is written after the move
-// commits, so the match window is a minute either side of the activity.
+// budget) is never gated and is not listed. A move is matched to its rows by the
+// id of its own status_changed activity row, never by time.
 func (q *Queries) ListUngatedWorkflowMoves(ctx context.Context, arg ListUngatedWorkflowMovesParams) ([]ListUngatedWorkflowMovesRow, error) {
 	rows, err := q.db.Query(ctx, listUngatedWorkflowMoves,
 		arg.WorkspaceID,
@@ -145,6 +145,7 @@ func (q *Queries) ListUngatedWorkflowMoves(ctx context.Context, arg ListUngatedW
 	for rows.Next() {
 		var i ListUngatedWorkflowMovesRow
 		if err := rows.Scan(
+			&i.ActivityID,
 			&i.IssueID,
 			&i.CreatedAt,
 			&i.FromStatus,
@@ -161,7 +162,7 @@ func (q *Queries) ListUngatedWorkflowMoves(ctx context.Context, arg ListUngatedW
 }
 
 const listWorkflowGateEvaluations = `-- name: ListWorkflowGateEvaluations :many
-SELECT e.id, e.workspace_id, e.workflow_id, e.attempt_id, e.issue_id, e.from_status, e.to_status, e.snapshot_revision, e.locked_revision, e.gate, e.kind, e.mode, e.verdict, e.reason, e.plugin_invocation_id, e.write_outcome, e.created_at FROM workflow_gate_evaluation e
+SELECT e.id, e.workspace_id, e.workflow_id, e.attempt_id, e.issue_id, e.from_status, e.to_status, e.snapshot_revision, e.locked_revision, e.gate, e.kind, e.mode, e.verdict, e.reason, e.plugin_invocation_id, e.status_activity_id, e.write_outcome, e.created_at FROM workflow_gate_evaluation e
 LEFT JOIN issue i ON i.id = e.issue_id
 WHERE e.workspace_id = $1
   AND e.workflow_id = $2
@@ -214,6 +215,7 @@ func (q *Queries) ListWorkflowGateEvaluations(ctx context.Context, arg ListWorkf
 			&i.Verdict,
 			&i.Reason,
 			&i.PluginInvocationID,
+			&i.StatusActivityID,
 			&i.WriteOutcome,
 			&i.CreatedAt,
 		); err != nil {

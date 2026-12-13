@@ -27,6 +27,11 @@ CREATE TABLE workflow_gate_evaluation (
     verdict TEXT NOT NULL CHECK (verdict IN ('allow', 'deny', 'error', 'stale')),
     reason TEXT NOT NULL DEFAULT '' CHECK (char_length(reason) <= 500),
     plugin_invocation_id UUID,
+    -- The status_changed activity row of the committed move this attempt made.
+    -- NULL for an attempt that did not commit. It ties a move to its own rows,
+    -- so a move with no row is a gap even when another move of the same issue
+    -- into the same step has one.
+    status_activity_id UUID,
     write_outcome TEXT NOT NULL CHECK (write_outcome IN ('committed', 'refused', 'stale', 'error')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );

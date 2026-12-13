@@ -61,7 +61,7 @@ func (f evidenceFixture) childDone(t *testing.T) {
 
 type evidenceRow struct {
 	attempt, gate, kind, mode, verdict, reason, outcome, from, to string
-	invocation                                                    *string
+	invocation, statusActivity                                    *string
 	snapshotRevision, lockedRevision                              int64
 }
 
@@ -69,7 +69,7 @@ func evidenceRows(t *testing.T, issueID string) []evidenceRow {
 	t.Helper()
 	rows, err := testPool.Query(context.Background(), `
 		SELECT attempt_id::text, gate, kind, mode, verdict, reason, write_outcome, from_status, to_status,
-		       plugin_invocation_id::text, snapshot_revision, locked_revision
+		       plugin_invocation_id::text, status_activity_id::text, snapshot_revision, locked_revision
 		FROM workflow_gate_evaluation WHERE issue_id = $1 ORDER BY created_at, id`, issueID)
 	if err != nil {
 		t.Fatalf("read evidence: %v", err)
@@ -78,7 +78,7 @@ func evidenceRows(t *testing.T, issueID string) []evidenceRow {
 	var out []evidenceRow
 	for rows.Next() {
 		var r evidenceRow
-		if err := rows.Scan(&r.attempt, &r.gate, &r.kind, &r.mode, &r.verdict, &r.reason, &r.outcome, &r.from, &r.to, &r.invocation, &r.snapshotRevision, &r.lockedRevision); err != nil {
+		if err := rows.Scan(&r.attempt, &r.gate, &r.kind, &r.mode, &r.verdict, &r.reason, &r.outcome, &r.from, &r.to, &r.invocation, &r.statusActivity, &r.snapshotRevision, &r.lockedRevision); err != nil {
 			t.Fatal(err)
 		}
 		out = append(out, r)
@@ -100,6 +100,11 @@ func wantEvidence(t *testing.T, rows []evidenceRow, core, plugin, outcome string
 	}
 	if p := byKind[gateKindPlugin]; p.gate != pluginGateGuard || p.verdict != plugin || p.outcome != outcome {
 		t.Fatalf("plugin row = %+v, want %s %s %s", p, pluginGateGuard, plugin, outcome)
+	}
+	for _, r := range rows {
+		if (r.statusActivity != nil) != (outcome == gateOutcomeCommitted) {
+			t.Fatalf("row %+v: the status_changed row of the move is named exactly when the write committed", r)
+		}
 	}
 	if rows[0].attempt != rows[1].attempt {
 		t.Fatalf("both gates belong to one attempt, got %s and %s", rows[0].attempt, rows[1].attempt)
@@ -231,6 +236,61 @@ func TestGateEvaluationCommittedMoveWithoutARowIsAGap(t *testing.T) {
 	gap := wantCompare(t, got, compareGap)
 	if gap.IssueID != f.issueID || gap.ToStatus != "in_review" || gap.FromStatus != "in_progress" || gap.AttemptID != "" {
 		t.Fatalf("gap = %+v, want the move of the issue", gap)
+	}
+}
+
+// Two committed moves into the step inside one minute, only one of them with a
+// row: the row belongs to its own move, so the other one is still a gap.
+func TestGateEvaluationGapIsCorrelatedToItsOwnMove(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	f := newEvidenceCase(t, 1025717, "block", "block")
+	f.childDone(t)
+	stubGuard(t, nil)
+	f.move(t).Want(http.StatusOK)
+	putIssue(t, f.issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+	f.move(t).Want(http.StatusOK)
+	var activities []string
+	rows, err := testPool.Query(context.Background(),
+		`SELECT id::text FROM activity_log WHERE issue_id = $1 AND action = 'status_changed' AND details->>'to' = 'in_review' ORDER BY created_at, id`, f.issueID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		activities = append(activities, id)
+	}
+	rows.Close()
+	if len(activities) != 2 {
+		t.Fatalf("status_changed rows into in_review = %v, want 2", activities)
+	}
+	evidence := evidenceRows(t, f.issueID)
+	if len(evidence) != 4 {
+		t.Fatalf("evidence rows = %d, want a pair per move", len(evidence))
+	}
+	for _, r := range evidence {
+		if r.statusActivity == nil || (*r.statusActivity != activities[0] && *r.statusActivity != activities[1]) {
+			t.Fatalf("row %+v is not tied to the status_changed row of its move", r)
+		}
+	}
+	if got := compareGates(t, f.workflowID); got.Summary[compareGap] != 0 || got.Summary[compareMatch] != 2 {
+		t.Fatalf("both moves are recorded: %+v", got)
+	}
+
+	dbfx.Exec(t, `DELETE FROM workflow_gate_evaluation WHERE issue_id = $1 AND status_activity_id = $2`, f.issueID, activities[0])
+
+	got := compareGates(t, f.workflowID)
+	if got.Summary[compareGap] != 1 || got.Summary[compareMatch] != 1 {
+		t.Fatalf("compare = %+v, want the first move a gap and the second a match", got)
+	}
+	for _, a := range got.Attempts {
+		if a.Result == compareGap && a.StatusActivityID != activities[0] {
+			t.Fatalf("gap names %s, want the first move %s", a.StatusActivityID, activities[0])
+		}
 	}
 }
 
@@ -389,7 +449,7 @@ func TestGateEvaluationHoldsNoPayload(t *testing.T) {
 	}
 	sort.Strings(columns)
 	want := []string{"attempt_id", "created_at", "from_status", "gate", "id", "issue_id", "kind", "locked_revision", "mode",
-		"plugin_invocation_id", "reason", "snapshot_revision", "to_status", "verdict", "workflow_id", "workspace_id", "write_outcome"}
+		"plugin_invocation_id", "reason", "snapshot_revision", "status_activity_id", "to_status", "verdict", "workflow_id", "workspace_id", "write_outcome"}
 	if strings.Join(columns, ",") != strings.Join(want, ",") {
 		t.Fatalf("columns = %v, want the allowlist %v", columns, want)
 	}
