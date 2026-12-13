@@ -180,9 +180,11 @@ func TestJevAnswerRefusesEveryInvalidGate(t *testing.T) {
 			mutate: func(r *http.Request) { r.Header.Set("X-Agent-ID", fEmptyUUID()) },
 		},
 		{
-			name:  "not registered",
-			setup: func(t *testing.T, f jevCardFixture) { dbfx.Exec(t, `UPDATE workspace SET settings = settings - 'agent_decisions_jev' WHERE id = $1`, testWorkspaceID) },
-			body:  map[string]any{"option": "Option A", "confidence": 0.8},
+			name: "not registered",
+			setup: func(t *testing.T, f jevCardFixture) {
+				dbfx.Exec(t, `UPDATE workspace SET settings = settings - 'agent_decisions_jev' WHERE id = $1`, testWorkspaceID)
+			},
+			body: map[string]any{"option": "Option A", "confidence": 0.8},
 		},
 		{
 			name:  "mode shadow",
@@ -190,44 +192,60 @@ func TestJevAnswerRefusesEveryInvalidGate(t *testing.T) {
 			body:  map[string]any{"option": "Option A", "confidence": 0.8},
 		},
 		{
-			name:  "setting disabled",
-			setup: func(t *testing.T, f jevCardFixture) { dbfx.Exec(t, `UPDATE workspace SET settings = jsonb_set(settings, '{agent_decisions_enabled}', 'false'::jsonb) WHERE id = $1`, testWorkspaceID) },
-			body:  map[string]any{"option": "Option A", "confidence": 0.8},
+			name: "setting disabled",
+			setup: func(t *testing.T, f jevCardFixture) {
+				dbfx.Exec(t, `UPDATE workspace SET settings = jsonb_set(settings, '{agent_decisions_enabled}', 'false'::jsonb) WHERE id = $1`, testWorkspaceID)
+			},
+			body: map[string]any{"option": "Option A", "confidence": 0.8},
 		},
 		{
-			name:  "setting stopped",
-			setup: func(t *testing.T, f jevCardFixture) { dbfx.Exec(t, `UPDATE workspace SET settings = jsonb_set(settings, '{agent_decisions_stopped}', '{"reason":"excluded","at":"2026-12-10T00:00:00Z"}'::jsonb) WHERE id = $1`, testWorkspaceID) },
-			body:  map[string]any{"option": "Option A", "confidence": 0.8},
+			name: "setting stopped",
+			setup: func(t *testing.T, f jevCardFixture) {
+				dbfx.Exec(t, `UPDATE workspace SET settings = jsonb_set(settings, '{agent_decisions_stopped}', '{"reason":"excluded","at":"2026-12-10T00:00:00Z"}'::jsonb) WHERE id = $1`, testWorkspaceID)
+			},
+			body: map[string]any{"option": "Option A", "confidence": 0.8},
 		},
 		{
-			name:  "class spend",
-			setup: func(t *testing.T, f jevCardFixture) { dbfx.Exec(t, `UPDATE decision_request SET escalation_class = 'spend' WHERE id = $1`, f.decisionID()) },
-			body:  map[string]any{"option": "Option A", "confidence": 0.8},
+			name: "class spend",
+			setup: func(t *testing.T, f jevCardFixture) {
+				dbfx.Exec(t, `UPDATE decision_request SET escalation_class = 'spend' WHERE id = $1`, f.decisionID())
+			},
+			body: map[string]any{"option": "Option A", "confidence": 0.8},
 		},
 		{
-			name:  "class deploy",
-			setup: func(t *testing.T, f jevCardFixture) { dbfx.Exec(t, `UPDATE decision_request SET escalation_class = 'deploy' WHERE id = $1`, f.decisionID()) },
-			body:  map[string]any{"option": "Option A", "confidence": 0.8},
+			name: "class deploy",
+			setup: func(t *testing.T, f jevCardFixture) {
+				dbfx.Exec(t, `UPDATE decision_request SET escalation_class = 'deploy' WHERE id = $1`, f.decisionID())
+			},
+			body: map[string]any{"option": "Option A", "confidence": 0.8},
 		},
 		{
-			name:  "class publish",
-			setup: func(t *testing.T, f jevCardFixture) { dbfx.Exec(t, `UPDATE decision_request SET escalation_class = 'publish' WHERE id = $1`, f.decisionID()) },
-			body:  map[string]any{"option": "Option A", "confidence": 0.8},
+			name: "class publish",
+			setup: func(t *testing.T, f jevCardFixture) {
+				dbfx.Exec(t, `UPDATE decision_request SET escalation_class = 'publish' WHERE id = $1`, f.decisionID())
+			},
+			body: map[string]any{"option": "Option A", "confidence": 0.8},
 		},
 		{
-			name:  "class irreversible",
-			setup: func(t *testing.T, f jevCardFixture) { dbfx.Exec(t, `UPDATE decision_request SET escalation_class = 'irreversible' WHERE id = $1`, f.decisionID()) },
-			body:  map[string]any{"option": "Option A", "confidence": 0.8},
+			name: "class irreversible",
+			setup: func(t *testing.T, f jevCardFixture) {
+				dbfx.Exec(t, `UPDATE decision_request SET escalation_class = 'irreversible' WHERE id = $1`, f.decisionID())
+			},
+			body: map[string]any{"option": "Option A", "confidence": 0.8},
 		},
 		{
-			name:  "class product_direction",
-			setup: func(t *testing.T, f jevCardFixture) { dbfx.Exec(t, `UPDATE decision_request SET escalation_class = 'product_direction' WHERE id = $1`, f.decisionID()) },
-			body:  map[string]any{"option": "Option A", "confidence": 0.8},
+			name: "class product_direction",
+			setup: func(t *testing.T, f jevCardFixture) {
+				dbfx.Exec(t, `UPDATE decision_request SET escalation_class = 'product_direction' WHERE id = $1`, f.decisionID())
+			},
+			body: map[string]any{"option": "Option A", "confidence": 0.8},
 		},
 		{
-			name:  "kind action",
-			setup: func(t *testing.T, f jevCardFixture) { dbfx.Exec(t, `UPDATE decision_request SET kind = 'action' WHERE id = $1`, f.decisionID()) },
-			body:  map[string]any{"option": "Option A", "confidence": 0.8},
+			name: "kind action",
+			setup: func(t *testing.T, f jevCardFixture) {
+				dbfx.Exec(t, `UPDATE decision_request SET kind = 'action' WHERE id = $1`, f.decisionID())
+			},
+			body: map[string]any{"option": "Option A", "confidence": 0.8},
 		},
 		{
 			name: "already answered",

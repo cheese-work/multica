@@ -299,7 +299,6 @@ func TestAgentDecisionMarkdownListsJevCardDecisions(t *testing.T) {
 	}
 }
 
-
 func at(d time.Duration) string { return jevAskedAt.Add(d).Format(time.RFC3339) }
 
 // Budget and API-error attempts are never logged, so the server counts the asks of the window.
