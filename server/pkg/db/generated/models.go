@@ -4185,6 +4185,8 @@ type ProviderBreaker struct {
 	CanaryStarts   []pgtype.Timestamptz `json:"canary_starts"`
 	LastReleaseAt  pgtype.Timestamptz   `json:"last_release_at"`
 	DrainCutoffAt  pgtype.Timestamptz   `json:"drain_cutoff_at"`
+	LastProbeAt    pgtype.Timestamptz   `json:"last_probe_at"`
+	ProbeMode      pgtype.Text          `json:"probe_mode"`
 }
 
 type ProviderBreakerAudit struct {
@@ -5286,6 +5288,14 @@ type WorkspaceConfigSync struct {
 	ID          pgtype.UUID        `json:"id"`
 	Settings    string             `json:"settings"`
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
+type WorkspaceGithubRepo struct {
+	WorkspaceID    pgtype.UUID        `json:"workspace_id"`
+	Slug           string             `json:"slug"`
+	GithubRepoID   int64              `json:"github_repo_id"`
+	InstallationID int64              `json:"installation_id"`
+	SyncedAt       pgtype.Timestamptz `json:"synced_at"`
 }
 
 type WorkspaceInvitation struct {

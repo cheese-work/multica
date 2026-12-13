@@ -1419,6 +1419,17 @@
     "rate_limit_throttled_hint": "已暫停背景讀取，為推送和拉取請求寫入保留餘量。",
     "rate_limit_no_data": "伺服器啟動後尚無 GitHub 呼叫。",
     "rate_limit_callers": "消耗配額的請求：{{callers}}",
+    "repo_ids_label": "倉庫 ID",
+    "repo_ids_summary": "已綁定 {{bound}} · 未綁定 {{unbound}}",
+    "repo_ids_hint": "未綁定的倉庫不在已連接的 GitHub App 安裝範圍內，智慧體無法檢出它們。",
+    "repo_ids_sync": "同步倉庫",
+    "repo_ids_syncing": "正在同步...",
+    "repo_ids_done": "倉庫 ID 已同步",
+    "repo_ids_failed": "同步倉庫失敗",
+    "repo_ids_partial": "部分安裝無法列出；其儲存庫在下次同步前保持未綁定。",
+    "repo_ids_bound": "ID {{id}}",
+    "repo_ids_unbound": "未綁定",
+    "repo_ids_unconfigured": "此伺服器未設定 GitHub App 憑證，無法同步倉庫。",
     "pause": "暫停 GitHub 功能",
     "resume": "恢復 GitHub 功能",
     "add_account": "新增帳號或組織",
@@ -2887,13 +2898,19 @@
       "failures": "失敗次數",
       "opened": "開啟時間",
       "next_probe": "下次探測",
+      "last_probe": "上次探測",
       "last_success": "上次成功",
       "actions": "操作"
     },
     "states": {
       "closed": "關閉",
       "open": "開啟",
-      "half_open": "半開"
+      "half_open": "半開",
+      "draining": "排空中"
+    },
+    "probe_modes": {
+      "probe": "健康探測",
+      "canary": "任務試探"
     },
     "none": "—",
     "reset": "重設",
