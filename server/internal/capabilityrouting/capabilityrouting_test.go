@@ -1,6 +1,7 @@
 package capabilityrouting
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -106,4 +107,96 @@ func TestConfigForFallsBackToTheDefaultEntry(t *testing.T) {
 	if _, ok := (Config{"feat": {Author: "a"}}).For("task"); ok {
 		t.Error("For(task) with no default entry routed")
 	}
+}
+
+const capAuthor = "44444444-4444-4444-8444-444444444444"
+
+func TestParseAcceptsCapabilityAuthors(t *testing.T) {
+	raw := `{"default":{"author":"` + authorID + `","reviewers":["` + reviewerID + `"],"capability_authors":{"needs:postgres":"` + capAuthor + `","host:x99":"` + capAuthor + `"}}}`
+	cfg, err := Parse([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg["default"].CapabilityAuthors["needs:postgres"]; got != capAuthor {
+		t.Fatalf("needs:postgres author = %q", got)
+	}
+	if ids := cfg.AgentIDs(); !slicesContains(ids, capAuthor) {
+		t.Fatalf("AgentIDs %v omits the capability author", ids)
+	}
+	if got := FromSettingsFor(t, raw)["default"].CapabilityAuthors["host:x99"]; got != capAuthor {
+		t.Fatalf("lenient reader lost capability_authors: %q", got)
+	}
+}
+
+func TestParseRefusesBadCapabilityAuthors(t *testing.T) {
+	base := func(caps string) string {
+		return `{"default":{"author":"` + authorID + `","reviewers":["` + reviewerID + `"],"capability_authors":` + caps + `}}`
+	}
+	for name, tc := range map[string]struct{ raw, want string }{
+		"key without a known prefix": {base(`{"postgres":"` + capAuthor + `"}`), "needs:"},
+		"uppercase key":              {base(`{"needs:Postgres":"` + capAuthor + `"}`), "lowercase"},
+		"empty capability":           {base(`{"needs:":"` + capAuthor + `"}`), "needs:"},
+		"not a uuid":                 {base(`{"needs:postgres":"x99"}`), "agent id"},
+		"capability author reviews":  {base(`{"needs:postgres":"` + reviewerID + `"}`), "reviewer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse([]byte(tc.raw))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want mention of %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestNeedsFromLabels(t *testing.T) {
+	got := NeedsFromLabels([]string{"Needs:Docker", "bug", "host:x99", "needs:postgres", "needs:docker", "needs:"})
+	want := []string{"host:x99", "needs:docker", "needs:postgres"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("NeedsFromLabels = %v, want %v", got, want)
+	}
+	if got := NeedsFromLabels([]string{"bug"}); len(got) != 0 {
+		t.Fatalf("no capability labels must give none, got %v", got)
+	}
+}
+
+func TestAuthorForCapabilities(t *testing.T) {
+	e := Entry{Author: authorID, Reviewers: []string{reviewerID}, CapabilityAuthors: map[string]string{
+		"needs:postgres": capAuthor, "needs:docker": capAuthor, "host:other": reviewerTwo,
+	}}
+	if id, err := e.AuthorFor(nil); err != nil || id != authorID {
+		t.Fatalf("no needs: got %q, %v; want the default author (zero-config unchanged)", id, err)
+	}
+	if id, err := e.AuthorFor([]string{"needs:docker", "needs:postgres"}); err != nil || id != capAuthor {
+		t.Fatalf("both mapped to one agent: got %q, %v", id, err)
+	}
+	_, err := e.AuthorFor([]string{"needs:gpu"})
+	if err == nil || !strings.Contains(err.Error(), "no eligible runtime for capability needs:gpu") {
+		t.Fatalf("unmapped capability must fail closed with a reason, got %v", err)
+	}
+	_, err = e.AuthorFor([]string{"needs:postgres", "host:other"})
+	if err == nil || !strings.Contains(err.Error(), "no eligible runtime for capabilities") {
+		t.Fatalf("capabilities split across agents must fail closed, got %v", err)
+	}
+	bare := Entry{Author: authorID, Reviewers: []string{reviewerID}}
+	if _, err := bare.AuthorFor([]string{"needs:postgres"}); err == nil {
+		t.Fatal("an entry with no capability_authors must fail closed when the issue needs one")
+	}
+}
+
+func slicesContains(ids []string, id string) bool {
+	for _, v := range ids {
+		if v == id {
+			return true
+		}
+	}
+	return false
+}
+
+func FromSettingsFor(t *testing.T, raw string) Config {
+	t.Helper()
+	var table map[string]any
+	if err := json.Unmarshal([]byte(raw), &table); err != nil {
+		t.Fatal(err)
+	}
+	return FromSettings(map[string]any{SettingsKey: table})
 }

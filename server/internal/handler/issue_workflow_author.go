@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -21,6 +22,12 @@ import (
 // (else its "default" entry, for an untyped or unlisted title), then nobody. The first resolution is written back as the
 // sticky row, so a later change to the table keeps the author; a person who
 // reassigns the issue while it sits in an author step replaces it.
+
+// errNoEligibleRuntime refuses a move into an author step when the issue's
+// capability labels (needs:<cap>, host:<name>) match no author agent in the
+// capability routing entry: the issue keeps its status instead of going to an
+// incapable host (CHE-12747).
+var errNoEligibleRuntime = errors.New("capability routing")
 
 // workflowSubject is the issue a handler resolves for. ID is invalid for an
 // issue that does not exist yet (a create), which has no sticky author.
@@ -98,7 +105,25 @@ func authorHumans(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID, s
 	if !ok {
 		return issueworkflow.Humans{}, nil
 	}
-	id, err := util.ParseUUID(entry.Author)
+	// A needs:<cap> or host:<name> label restricts the author to a runtime
+	// that has the capability (CHE-12747); an unmet one refuses (fail closed).
+	var needs []string
+	if subject.ID.Valid {
+		labels, err := q.ListLabelsByIssue(ctx, db.ListLabelsByIssueParams{IssueID: subject.ID, WorkspaceID: workspaceID})
+		if err != nil {
+			return issueworkflow.Humans{}, err
+		}
+		names := make([]string, len(labels))
+		for i, l := range labels {
+			names[i] = l.Name
+		}
+		needs = capabilityrouting.NeedsFromLabels(names)
+	}
+	authorID, err := entry.AuthorFor(needs)
+	if err != nil {
+		return issueworkflow.Humans{}, fmt.Errorf("%w: %v", errNoEligibleRuntime, err)
+	}
+	id, err := util.ParseUUID(authorID)
 	if err != nil {
 		return issueworkflow.Humans{}, nil
 	}
