@@ -474,7 +474,12 @@ func evaluateFailoverAlternate(
 	if _, held := findProviderHold(holds, altProvider); held {
 		return reject(RejectionProviderHold)
 	}
-	admit, err := ProviderBreakerAdmit(ctx, q, in.WorkspaceID, altProvider)
+	// The breaker is scoped to the agent's route (CHE-12422); policy holds stay vendor-wide.
+	breakerKey, ok := agentBreakerKey(agent)
+	if !ok {
+		breakerKey = altProvider
+	}
+	admit, err := ProviderBreakerAdmit(ctx, q, in.WorkspaceID, breakerKey)
 	if err != nil {
 		return ev, db.Agent{}, "", false, err
 	}

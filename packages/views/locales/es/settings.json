@@ -2934,6 +2934,7 @@
     "retry": "Retry",
     "columns": {
       "provider": "Provider",
+      "route": "Route",
       "state": "State",
       "reason": "Reason",
       "failures": "Failures",
@@ -2954,6 +2955,7 @@
       "canary": "Tarea canario"
     },
     "none": "—",
+    "default_route": "Default route",
     "reset": "Reset",
     "reset_label": "Reset {{provider}} breaker",
     "reset_title": "Reset the {{provider}} breaker?",

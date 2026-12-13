@@ -2909,6 +2909,7 @@
     "retry": "다시 시도",
     "columns": {
       "provider": "공급자",
+      "route": "경로",
       "state": "상태",
       "reason": "사유",
       "failures": "실패 횟수",
@@ -2929,6 +2930,7 @@
       "canary": "작업 카나리"
     },
     "none": "—",
+    "default_route": "기본 경로",
     "reset": "초기화",
     "reset_label": "{{provider}} 차단기 초기화",
     "reset_title": "{{provider}} 차단기를 초기화할까요?",

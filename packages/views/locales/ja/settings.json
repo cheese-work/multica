@@ -2909,6 +2909,7 @@
     "retry": "再試行",
     "columns": {
       "provider": "プロバイダー",
+      "route": "ルート",
       "state": "状態",
       "reason": "理由",
       "failures": "失敗数",
@@ -2929,6 +2930,7 @@
       "canary": "タスクカナリア"
     },
     "none": "—",
+    "default_route": "デフォルトのルート",
     "reset": "リセット",
     "reset_label": "{{provider}} のブレーカーをリセット",
     "reset_title": "{{provider}} のブレーカーをリセットしますか？",
