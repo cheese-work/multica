@@ -528,6 +528,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		LLMMaxRetries:                  opts.LLMMaxRetries,
 		LLMDisableThinking:             opts.LLMDisableThinking,
 		ProviderRecoveryBaseURL:        strings.TrimSpace(os.Getenv("MULTICA_PROVIDER_RECOVERY_BASE_URL")),
+		ProviderRecoveryProbeModel:     strings.TrimSpace(os.Getenv("MULTICA_PROVIDER_RECOVERY_PROBE_MODEL")),
+		ProviderRecoveryProbeToken:     providerRecoveryProbeToken(),
 		ServerVersion:                  serverVersion,
 		ServerBuild:                    serverBuild,
 		ServerCommit:                   serverCommit,
@@ -3874,4 +3876,17 @@ func loadBrowserClass3Deny() *browserlease.Class3Deny {
 		return nil
 	}
 	return d
+}
+
+// providerRecoveryProbeToken reads the credential for the provider-scoped
+// recovery probe (the same MULTICA_PROVIDER_PROBE_CREDENTIAL[_FILE] the
+// heartbeat monitor uses). An unreadable credential leaves the probe off, so
+// the single-task canary stays in force.
+func providerRecoveryProbeToken() string {
+	token, err := service.LoadProviderProbeCredential(os.Getenv("MULTICA_PROVIDER_PROBE_CREDENTIAL"), os.Getenv("MULTICA_PROVIDER_PROBE_CREDENTIAL_FILE"))
+	if err != nil {
+		slog.Error("provider recovery probe credential is unreadable; keeping the canary", "error", err)
+		return ""
+	}
+	return token
 }
