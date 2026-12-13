@@ -78,7 +78,8 @@ type WorkflowRef struct {
 }
 
 // RefOf reads the state of a workflow from its definition and the agents the
-// caller loaded. A nil def is a workflow whose steps do not decode. Agents the
+// caller loaded. A nil def is a workflow whose steps do not decode. A step with
+// any handler other than a concrete agent keeps the workflow live. Agents the
 // caller may not see (Hidden) and agents it did not load count as live, so a
 // reference is never flagged on facts the caller cannot read.
 func RefOf(def *issueworkflow.Definition, agents map[string]Agent) WorkflowRef {
@@ -87,8 +88,14 @@ func RefOf(def *issueworkflow.Definition, agents map[string]Agent) WorkflowRef {
 	}
 	var handlers, archived, paused int
 	for _, s := range def.Steps {
-		if s.Handler.Type != issueworkflow.HandlerAgent || s.Handler.ID == "" {
+		if s.Handler.Type == "" || s.Handler.Type == issueworkflow.HandlerNone {
 			continue
+		}
+		if s.Handler.Type != issueworkflow.HandlerAgent || s.Handler.ID == "" {
+			// A person, a squad, or a dynamic handler (author, reviewer,
+			// project lead, ...) resolves at run time and can run the
+			// step, so the workflow is neither retired nor paused.
+			return WorkflowRef{}
 		}
 		handlers++
 		a, ok := agents[s.Handler.ID]
