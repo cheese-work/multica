@@ -468,3 +468,75 @@ func TestStartRunBrokerRepinsKeptCheckoutOfSameIssue(t *testing.T) {
 		t.Fatalf("pin = (%+v, err=%v), want ref refs/heads/%s", got, derr, earlier)
 	}
 }
+
+// An isolated checkout holds local commits the shared cache has never seen. The
+// pin base must still be the commit those commits sit on, never the checkout's
+// own HEAD: a bundle that excludes its own tip is empty and `git bundle` refuses
+// to create it (CHE-12726).
+func TestStartRunBrokerBaseIgnoresLocalCommitsAbsentFromCache(t *testing.T) {
+	gh := gatesuite.NewGitHub(t, gatesuite.GitHubOptions{Repos: map[string]int64{"o/r": 42}})
+	realGit := "/usr/bin/git"
+	if _, err := os.Stat(realGit); err != nil {
+		t.Skip("no /usr/bin/git")
+	}
+	brokerFakeTools(t)
+	root := t.TempDir()
+	run := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(realGit, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@x", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@x")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	origin, cache, work := filepath.Join(root, "origin.git"), filepath.Join(root, "cache.git"), filepath.Join(root, "work")
+	run(root, "init", "--bare", "-b", "main", origin)
+	run(root, "clone", origin, work)
+	run(work, "commit", "--allow-empty", "-m", "base")
+	run(work, "push", "origin", "main")
+	mainTip := run(work, "rev-parse", "HEAD")
+	// The cache is a separate bare clone; the checkout's commits never reach it.
+	run(root, "clone", "--bare", origin, cache)
+	run(cache, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+	run(cache, "fetch", "origin")
+	const branch = "agent/e5-engineer/che-12726-aaaaaaaaaaaa"
+	run(work, "checkout", "-b", branch)
+	run(work, "commit", "--allow-empty", "-m", "pushed earlier")
+	run(work, "commit", "--allow-empty", "-m", "local, not pushed")
+	head := run(work, "rev-parse", "HEAD")
+
+	rb, err := applyRunBroker(sandbox.ModeOn, true, brokerTestConfig(t, gh), nil, Task{ID: "t3"}, "", map[string]string{}, quietLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rb.Close()
+	t.Setenv("PATH", filepath.Dir(realGit))
+	d := &Daemon{logger: quietLog(), client: &Client{}, repoCache: fixedBare{bare: cache}}
+	task := activeRepoCheckoutTask{TaskID: "t3", Broker: rb, IssueIdentifier: "CHE-12726"}
+	req := repoCheckoutRequest{URL: "https://github.com/o/r.git", WorkspaceID: "w", TaskID: "t3", AgentName: "E5 Engineer"}
+	_ = d.startRunBroker(context.Background(), task, req, &repocache.WorktreeResult{Path: work, BranchName: branch, Kept: repocache.KeptTaskBranch})
+	if !rb.isPinned() {
+		t.Fatal("broker must be pinned")
+	}
+	hc := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", rb.Socket)
+	}}}
+	resp, err := hc.Get("http://broker/pin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var got broker.Pin
+	if derr := json.NewDecoder(resp.Body).Decode(&got); derr != nil {
+		t.Fatal(derr)
+	}
+	if got.Base == head {
+		t.Fatalf("pin base = local HEAD %s: the bundle would be empty", head)
+	}
+	if got.Base != mainTip {
+		t.Fatalf("pin base = %s, want the default branch tip %s", got.Base, mainTip)
+	}
+}
