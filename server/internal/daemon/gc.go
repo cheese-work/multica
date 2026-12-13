@@ -114,8 +114,23 @@ func (d *Daemon) runGCWithContext(ctx context.Context, rc *gcRunContext) {
 	}
 
 	dryRun := rc != nil && rc.dryRun
+	mayRun := func(phase string) bool {
+		if d.gcMayRun(ctx, phase) {
+			return true
+		}
+		if rc != nil && rc.report != nil && ctx.Err() == nil {
+			rc.report.Errors = append(rc.report.Errors, "cleanup suppressed: "+d.gcSuppressionReason(ctx))
+		}
+		return false
+	}
+	if !dryRun && !mayRun("cycle") {
+		return
+	}
 	stats := &gcStats{byPattern: map[string]int{}}
 	for _, wsEntry := range entries {
+		if !dryRun && !mayRun("workspace") {
+			return
+		}
 		// Skip every daemon-internal dot directory, not just .repos. A
 		// workspace directory is always a UUID, so a dot-prefixed entry is one
 		// of our own caches. Walking .skill-cache as if it were a workspace
@@ -133,8 +148,14 @@ func (d *Daemon) runGCWithContext(ctx context.Context, rc *gcRunContext) {
 	// If WorkspacesRoot still exceeds the configured soft disk ceiling, apply
 	// tiered LRU eviction before pruning bare repo worktree refs so any
 	// checkouts dropped under quota are pruned in the same cycle.
+	if !dryRun && !mayRun("disk-quota") {
+		return
+	}
 	d.enforceDiskQuota(ctx, root, rc, stats)
 
+	if !dryRun && !mayRun("task-root-index") {
+		return
+	}
 	if !dryRun {
 		// Stable-root records are published before the physical env root so a
 		// re-dispatch cannot choose a different readable path. If preparation never
@@ -160,8 +181,14 @@ func (d *Daemon) runGCWithContext(ctx context.Context, rc *gcRunContext) {
 	// Prune stale worktree references from all bare repo caches, then evict the
 	// caches nothing needs anymore. These live outside any workspace directory
 	// and are never reclaimed by the task walk above.
+	if !dryRun && !mayRun("repo-cache") {
+		return
+	}
 	d.pruneRepoWorktreesWithContext(ctx, root, stats, rc)
 
+	if !dryRun && !mayRun("stores") {
+		return
+	}
 	if !dryRun {
 		// Reclaim per-issue Codex session stores idle past their TTL. These live
 		// under the shared ~/.codex home (outside WorkspacesRoot) so resume survives
@@ -1977,7 +2004,8 @@ func (d *Daemon) pruneRepoWorktreesWithContext(ctx context.Context, workspacesRo
 		if ctx.Err() != nil {
 			return
 		}
-		if !wsEntry.IsDir() {
+		// Dot directories are the cache's own (repocache lock files), never a workspace.
+		if !wsEntry.IsDir() || strings.HasPrefix(wsEntry.Name(), ".") {
 			continue
 		}
 		wsRepoDir := filepath.Join(reposRoot, wsEntry.Name())

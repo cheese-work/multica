@@ -223,6 +223,12 @@ func (d *Daemon) CleanStorage(ctx context.Context, req StorageCleanRequest) (Sto
 		Items:  []StorageCleanItemResult{},
 	}
 
+	if !req.DryRun && req.Mode != "safe_gc" && !d.gcMayRun(ctx, "storage-clean") {
+		resp.Errors = append(resp.Errors, "cleanup suppressed: "+d.gcSuppressionReason(ctx))
+		resp.Skipped = len(req.TargetPaths)
+		return resp, nil
+	}
+
 	switch req.Mode {
 	case "safe_gc":
 		gcReport := d.RunManualGC(ctx, ManualGCOptions{DryRun: req.DryRun})

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -98,5 +99,40 @@ func TestRunGC_SuppressedWhileCleanupUnconfirmed(t *testing.T) {
 	d.runGC(context.Background())
 	if _, err := os.Stat(taskDir); err != nil {
 		t.Fatalf("GC removed a task dir while cleanup was unconfirmed: %v", err)
+	}
+}
+
+// Manual storage cleanup is destructive too and follows the same rule.
+func TestCleanStorage_SuppressedDuringGenerationOverlap(t *testing.T) {
+	t.Parallel()
+	d := newGCTestDaemon(t, http.NewServeMux())
+	ownership := &overlapOwnership{union: supervisor.OwnershipUnion{Complete: true, Generations: []string{"gen-old"}}}
+	d.cfg.WorkerMode = true
+	d.cfg.BudgetClient = ownership
+
+	taskDir := createTaskDir(t, d.cfg.WorkspacesRoot, "ws1", "orphan-0a1b2c3d", nil)
+	resp, err := d.CleanStorage(context.Background(), StorageCleanRequest{Mode: "delete", TargetPaths: []string{taskDir}, Force: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Errors) == 0 || resp.TotalItems != 0 {
+		t.Fatalf("cleanup was not refused: %+v", resp)
+	}
+	if _, err := os.Stat(taskDir); err != nil {
+		t.Fatalf("task dir removed during overlap: %v", err)
+	}
+}
+
+// The repo cache's own lock directory is not a workspace and survives repo pruning.
+func TestRunGC_KeepsRepoCacheLockDir(t *testing.T) {
+	t.Parallel()
+	d := newGCTestDaemon(t, http.NewServeMux())
+	lockDir := filepath.Join(d.cfg.WorkspacesRoot, reposDirName, ".locks")
+	if err := os.MkdirAll(lockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d.runGC(context.Background())
+	if _, err := os.Stat(lockDir); err != nil {
+		t.Fatalf("GC removed the repo cache lock dir: %v", err)
 	}
 }

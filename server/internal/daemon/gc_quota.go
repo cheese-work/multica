@@ -117,6 +117,10 @@ func (d *Daemon) RunManualGC(ctx context.Context, opts ManualGCOptions) ManualGC
 }
 
 func (d *Daemon) runArtifactsOnlyGC(ctx context.Context, dryRun bool, report *ManualGCReport) {
+	if !dryRun && !d.gcMayRun(ctx, "artifacts") {
+		report.Errors = append(report.Errors, "cleanup suppressed: "+d.gcSuppressionReason(ctx))
+		return
+	}
 	root := d.cfg.WorkspacesRoot
 	entries, err := os.ReadDir(root)
 	if err != nil {
