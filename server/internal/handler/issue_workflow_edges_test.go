@@ -147,6 +147,25 @@ func TestEdgesClosedUnmergedFallsBackToBlocked(t *testing.T) {
 	if got := c.status(t); got != "blocked" {
 		t.Fatalf("PR closed without merging left the issue at %s, want blocked", got)
 	}
+	// The block names its rule, so nobody has to guess the cause (CHE-12747).
+	if got := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id=$1 AND author_type='system' AND content LIKE '%workflow_edge (closed_unmerged)%'`, c.issueID); got != 1 {
+		t.Fatalf("closed-unmerged block left %d system notices, want 1", got)
+	}
+}
+
+func TestEdgesMoveToNonBlockedStatusPostsNoBlockNotice(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	const installationID int64 = 2152099
+	c := newEdgeCase(t, installationID, mergeEdgeSteps)
+	linkedPRForWakeup(t, c.fx, installationID, 215299, "edge-z")
+	setChildPR(t, c.fx.child.ID, "merged")
+	c.enter(t, "in_progress")
+	tickEdges(t)
+	if got := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id=$1 AND author_type='system' AND content LIKE '%Blocked by the workflow engine%'`, c.issueID); got != 0 {
+		t.Fatalf("a move to in_review posted %d block notices, want 0", got)
+	}
 }
 
 func TestEdgesChildPRCountsUnlessRuleIsOff(t *testing.T) {
