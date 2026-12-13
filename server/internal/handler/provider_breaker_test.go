@@ -229,3 +229,27 @@ func TestListTasksByIssueSurfacesDeferredProviderHold(t *testing.T) {
 		t.Fatalf("deferred run missing hold metadata: %+v", r)
 	}
 }
+
+// CHE-12421: the list shows the draining state and the last probe time and mode.
+func TestListProviderBreakersShowsProbeFields(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	const provider = "probe-fields-test"
+	seedProviderBreaker(t, provider, "draining")
+	dbfx.Exec(t, `UPDATE provider_breaker SET last_probe_at = now(), probe_mode = 'probe' WHERE workspace_id = $1 AND provider = $2`, testWorkspaceID, provider)
+	req := withURLParams(newRequest("GET", "/api/workspaces/"+testWorkspaceID+"/provider-breakers", nil), "id", testWorkspaceID)
+	var out struct {
+		Breakers []providerBreakerResponse `json:"breakers"`
+	}
+	testutil.Call(t, testHandler.ListProviderBreakers, req).Want(http.StatusOK).JSON(&out)
+	for _, b := range out.Breakers {
+		if b.Provider == provider {
+			if b.State != "draining" || b.LastProbeAt == nil || b.ProbeMode != "probe" {
+				t.Fatalf("breaker = %+v, want draining with last_probe_at and probe_mode probe", b)
+			}
+			return
+		}
+	}
+	t.Fatalf("provider %q missing from %+v", provider, out.Breakers)
+}

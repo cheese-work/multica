@@ -19,6 +19,10 @@ interface LabelChipProps {
    * the issue sidebar and future board/list card rows.
    */
   fullName?: boolean;
+  /** Suppress the truncation tooltip, e.g. while the picker popover is open. */
+  tooltipDisabled?: boolean;
+  /** Make a clipped name a tab stop so keyboard users can reveal it. */
+  focusableTooltip?: boolean;
 }
 
 /**
@@ -35,7 +39,7 @@ interface LabelChipProps {
  * loosens (named colors, `url(...)`, etc.) this becomes an injection vector
  * into every rule that uses the variable.
  */
-export function LabelChip({ label, onRemove, className, fullName }: LabelChipProps) {
+export function LabelChip({ label, onRemove, className, fullName, tooltipDisabled, focusableTooltip }: LabelChipProps) {
   const { t } = useT("labels");
   const textColor = labelTextColor(label.color);
   const nameClass = fullName ? "break-all" : "truncate max-w-[12rem]";
@@ -63,7 +67,7 @@ export function LabelChip({ label, onRemove, className, fullName }: LabelChipPro
       // which only opens when the name is actually cut off.
       aria-label={label.name}
     >
-      <TruncatedTooltip content={fullName ? null : label.name}>
+      <TruncatedTooltip content={fullName || tooltipDisabled ? null : label.name} focusable={focusableTooltip}>
         <span className={nameClass}>{label.name}</span>
       </TruncatedTooltip>
       {onRemove && (

@@ -67,11 +67,13 @@ vi.mock("../i18n", () => ({
           close: "Close",
         },
         file_card: { uploading: "Uploading {{filename}}" },
+        upload: { in_progress: "Uploading..." },
       }),
   }),
 }));
 
 vi.mock("../navigation", () => ({
+  useAppOrigin: () => "https://app.example",
   useNavigation: () => ({
     push: vi.fn(),
     replace: vi.fn(),
@@ -95,7 +97,7 @@ vi.mock("@multica/core/paths", async (importOriginal) => {
 
 // Resolver mock — feeds the test-scoped attachments[] into the
 // useAttachmentDownloadResolver hook the component reads.
-const resolverState: { attachments: AttachmentRecord[] } = { attachments: [] };
+const resolverState: { attachments: AttachmentRecord[]; isLoading: boolean } = { attachments: [], isLoading: false };
 function attachmentIdFromTestDownloadURL(url: string): string | undefined {
   const path = /^https?:\/\//i.test(url)
     ? (() => {
@@ -123,6 +125,7 @@ vi.mock("./attachment-download-context", () => ({
         return a.url === url || (id !== undefined && a.id === id);
       }),
     openByUrl: openByUrlMock,
+    isLoading: resolverState.isLoading,
   }),
   AttachmentDownloadProvider: ({ children }: { children: ReactNode }) =>
     <>{children}</>,
@@ -171,6 +174,7 @@ let revokeObjectURLMock: ReturnType<typeof vi.fn>;
 beforeEach(() => {
   vi.clearAllMocks();
   resolverState.attachments = [];
+  resolverState.isLoading = false;
   configStore.setState({ cdnDomain: "", cdnSigned: false });
   // Default to "no proxy override" — site-relative URLs stay as-is, mirroring
   // the web app's same-origin proxy. Tests that simulate Desktop / mobile
@@ -966,6 +970,94 @@ describe("Attachment — html dispatch", () => {
   });
 });
 
+describe("Attachment — URL-referenced text file cards (CHE-12460)", () => {
+  const ID = "01a26533-882a-769c-becb-8b2461c07153";
+  const URL_MD = `/api/attachments/${ID}/download`;
+
+  it("shows Eye for a quoted .md card with no attachment context and opens the modal on /content", async () => {
+    resolverState.attachments = [];
+    getAttachmentTextContentMock.mockResolvedValue({ text: "# hi", truncated: false });
+    renderWithQuery(
+      <Attachment
+        attachment={{ kind: "url", url: URL_MD, filename: "CHE-12442-synthesis-r1.md" }}
+      />,
+    );
+    fireEvent.mouseDown(screen.getByRole("button", { name: "Preview" }));
+    await waitFor(() => expect(getAttachmentTextContentMock).toHaveBeenCalled());
+    expect(getAttachmentTextContentMock.mock.calls[0]?.[0]).toBe(ID);
+  });
+
+  it("keeps the recovered id when a cross-origin URL is re-signed before opening", async () => {
+    resolverState.attachments = [];
+    getAttachmentMock.mockResolvedValue(
+      makeRecord({
+        id: ID,
+        filename: "notes.md",
+        content_type: "text/markdown",
+        download_url: "https://cdn.signed.test/notes.md?Signature=abc",
+      }),
+    );
+    getAttachmentTextContentMock.mockResolvedValue({ text: "# hi", originalContentType: "text/markdown" });
+    renderWithQuery(
+      <Attachment
+        attachment={{
+          kind: "url",
+          url: `https://api.other-origin.test/api/attachments/${ID}/download`,
+          filename: "notes.md",
+        }}
+      />,
+    );
+    fireEvent.mouseDown(await screen.findByRole("button", { name: "Preview" }));
+    await waitFor(() => expect(getAttachmentTextContentMock).toHaveBeenCalled());
+    expect(getAttachmentTextContentMock.mock.calls[0]?.[0]).toBe(ID);
+  });
+
+  it("opens a configured-CDN storage .md card through /content with empty attachments", async () => {
+    const cdnDomain = configStore.getState().cdnDomain;
+    configStore.setState({ cdnDomain: "cdn.example.test" });
+    try {
+      resolverState.attachments = [];
+      getAttachmentTextContentMock.mockResolvedValue({ text: "# hi", originalContentType: "text/markdown" });
+      renderWithQuery(
+        <Attachment
+          attachment={{
+            kind: "url",
+            url: `https://cdn.example.test/workspaces/aaaaaaaa-2222-3333-4444-555555555555/${ID}.md`,
+            filename: "notes.md",
+          }}
+        />,
+      );
+      fireEvent.mouseDown(screen.getByRole("button", { name: "Preview" }));
+      await waitFor(() => expect(getAttachmentTextContentMock).toHaveBeenCalled());
+      expect(getAttachmentTextContentMock.mock.calls[0]?.[0]).toBe(ID);
+    } finally {
+      configStore.setState({ cdnDomain });
+    }
+  });
+
+  it("shows Eye on the standalone card layout", () => {
+    resolverState.attachments = [];
+    renderWithQuery(
+      <Attachment
+        layout="card"
+        attachment={{ kind: "url", url: URL_MD, filename: "notes.md" }}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Preview" })).toBeTruthy();
+  });
+
+  it("keeps Eye hidden for an external non-Multica .md URL", () => {
+    resolverState.attachments = [];
+    renderWithQuery(
+      <Attachment
+        attachment={{ kind: "url", url: "https://example.com/notes.md", filename: "notes.md" }}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Preview" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Download" })).toBeTruthy();
+  });
+});
+
 describe("Attachment — file-card dispatch", () => {
   it("record pdf renders the file-card chrome (filename + Preview/Download)", () => {
     const att = makeRecord({
@@ -1318,6 +1410,7 @@ describe("Attachment — blob URL GC (MUL-7741)", () => {
     await new Promise((r) => setTimeout(r, 20));
     // Pending: neither the old account's blob nor the unauthenticated URL.
     expect(document.querySelector("img")?.getAttribute("src")).toBeNull();
+    expect(document.querySelector("img")?.getAttribute("src")).not.toBe(OBJECT_URL);
     expect(getAttachmentBlobMock).not.toHaveBeenCalled();
     unmountB();
     getAttachmentMock.mockRejectedValue(new Error("forbidden"));
@@ -1327,7 +1420,9 @@ describe("Attachment — blob URL GC (MUL-7741)", () => {
         <Attachment attachment={{ kind: "url", url: markdownUrl, filename: "d.png", forceKind: "image" }} />
       </QueryClientProvider>,
     );
-    await new Promise((r) => setTimeout(r, 20));
+    // The rejected metadata fetch is retried (~3s, CHE-12435) before falling
+    // back to the picked URL.
+    await waitFor(() => expect(document.querySelector("img")?.getAttribute("src")).toBe(markdownUrl), { timeout: 6000 });
     expect(document.querySelector("img")?.getAttribute("src")).not.toBe(OBJECT_URL);
     expect(getAttachmentBlobMock).not.toHaveBeenCalled();
     unmountB2();
@@ -1377,5 +1472,93 @@ describe("image download feedback", () => {
 
     expect(downloadMock.mock.calls).toEqual([["att-1"], ["att-2"]]);
     await act(async () => pending.resolve());
+  });
+});
+
+describe("Attachment — loading flicker guards (MUL-10893)", () => {
+  it("withholds src and visible alt text while useResignedInlineMedia is pending, then renders blob URL", async () => {
+    getBaseUrlMock.mockReturnValue("https://multica-api.copilothub.ai");
+    const id = "11111111-2222-3333-4444-555555555555";
+    const markdownUrl = `https://multica-api.copilothub.ai/api/attachments/${id}/download`;
+    const record = makeRecord({
+      id,
+      filename: "hero.png",
+      url: "https://minio:9000/hero.png",
+      markdown_url: markdownUrl,
+      download_url: "",
+    });
+    resolverState.attachments = [record];
+    const pendingBlob = Promise.withResolvers<Blob>();
+    getAttachmentMock.mockResolvedValue(record);
+    getAttachmentBlobMock.mockReturnValue(pendingBlob.promise);
+
+    renderWithQuery(
+      <Attachment attachment={{ kind: "url", url: markdownUrl, filename: "hero.png", forceKind: "image" }} />,
+    );
+
+    const img = document.querySelector("img")!;
+    const figure = img.closest(".image-figure")!;
+    expect(img.getAttribute("src")).toBeNull();
+    expect(img.getAttribute("alt")).toBe("");
+    expect(img.getAttribute("aria-label")).toBe("hero.png");
+    expect(figure).toHaveAttribute("data-loading");
+
+    await act(async () => {
+      pendingBlob.resolve(new Blob(["png"], { type: "image/png" }));
+    });
+
+    await waitFor(() => expect(img.getAttribute("src")).toBe(OBJECT_URL));
+    expect(img.getAttribute("alt")).toBe("hero.png");
+    expect(img.getAttribute("aria-label")).toBeNull();
+  });
+
+  it("defers managed attachment loads while issue attachments are still loading, without blocking external images", async () => {
+    getBaseUrlMock.mockReturnValue("https://multica-api.copilothub.ai");
+    const id = "22222222-3333-4444-5555-666666666666";
+    const managedUrl = `https://multica-api.copilothub.ai/api/attachments/${id}/download`;
+    const externalUrl = "https://external.example/banner.png";
+    resolverState.isLoading = true;
+    resolverState.attachments = [];
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <Attachment attachment={{ kind: "url", url: managedUrl, filename: "managed.png", forceKind: "image" }} />
+        <Attachment attachment={{ kind: "url", url: externalUrl, filename: "banner.png", forceKind: "image" }} />
+      </QueryClientProvider>,
+    );
+
+    await new Promise((r) => setTimeout(r, 20));
+    const [managedImg, externalImg] = Array.from(document.querySelectorAll("img"));
+    expect(managedImg?.getAttribute("src")).toBeNull();
+    expect(externalImg?.getAttribute("src")).toBe(externalUrl);
+    expect(getAttachmentMock).not.toHaveBeenCalled();
+
+    // Once issueAttachments resolves with signed download_url + dimensions,
+    // managed image switches directly to the record without an N+1 getAttachment call.
+    const record = makeRecord({
+      id,
+      filename: "managed.png",
+      url: "https://cdn.example.test/managed.png",
+      markdown_url: managedUrl,
+      download_url: "https://cdn.example.test/managed.png?Signature=fresh",
+      width: 1200,
+      height: 400,
+    });
+    resolverState.isLoading = false;
+    resolverState.attachments = [record];
+    rerender(
+      <QueryClientProvider client={qc}>
+        <Attachment attachment={{ kind: "url", url: managedUrl, filename: "managed.png", forceKind: "image" }} />
+        <Attachment attachment={{ kind: "url", url: externalUrl, filename: "banner.png", forceKind: "image" }} />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() =>
+      expect(document.querySelectorAll("img")[0]?.getAttribute("src")).toBe(
+        "https://cdn.example.test/managed.png?Signature=fresh",
+      ),
+    );
+    expect(getAttachmentMock).not.toHaveBeenCalled();
   });
 });

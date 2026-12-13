@@ -87,6 +87,13 @@ vi.mock("./pr-merge-status-row", () => ({
   ),
 }));
 
+// The repository ID rows have their own test; here only the wiring matters.
+vi.mock("./github-repo-binding-rows", () => ({
+  GitHubRepoBindingRows: ({ canManage }: { canManage: boolean }) => (
+    <div>{canManage ? "repo ids syncable" : "repo ids read-only"}</div>
+  ),
+}));
+
 import { CodeTab } from "./code-tab";
 
 const TEST_RESOURCES = { en: { common: enCommon, settings: enSettings } };
@@ -452,6 +459,16 @@ describe("CodeTab — pull requests", () => {
     expect(screen.getByText("merge rule read-only")).toBeInTheDocument();
   });
 
+  it("shows repository ID bindings only once GitHub is connected, with sync for managers", () => {
+    const { unmount } = render(<CodeTab />, { wrapper: Wrapper });
+    expect(screen.queryByText(/repo ids/)).toBeNull();
+    unmount();
+
+    connect();
+    render(<CodeTab />, { wrapper: Wrapper });
+    expect(screen.getByText("repo ids syncable")).toBeInTheDocument();
+  });
+
   it("lists self-hosted Git only where the deployment supports it", () => {
     const { unmount } = render(<CodeTab />, { wrapper: Wrapper });
     expect(screen.queryByText("VCS rows")).toBeNull();
@@ -462,5 +479,57 @@ describe("CodeTab — pull requests", () => {
       .setAuthConfig({ allowSignup: true, vcsIntegrationAvailable: true });
     render(<CodeTab />, { wrapper: Wrapper });
     expect(screen.getByText("VCS rows")).toBeInTheDocument();
+  });
+
+  it("defaults existing workspaces to host identity mode and lets admins switch to Managed Bot", async () => {
+    const user = userEvent.setup();
+    installationsRef.current = {
+      installations: [{ id: "inst-1", account_login: "acme", connected_by: "Alice" }],
+      configured: true,
+      can_manage: true,
+    };
+    mockUpdateWorkspace.mockResolvedValueOnce({
+      ...workspaceRef.current,
+      settings: { agent_git_identity_mode: "bot" },
+    });
+
+    render(<CodeTab />, { wrapper: Wrapper });
+
+    const botRadio = screen.getByRole("radio", { name: /Managed Bot identity/i });
+    const hostRadio = screen.getByRole("radio", { name: /Runtime host Git identity/i });
+    expect(hostRadio).toHaveAttribute("aria-checked", "true");
+    expect(botRadio).toHaveAttribute("aria-checked", "false");
+    // Connected legacy workspace sees the one-click upgrade prompt.
+    expect(screen.getByRole("button", { name: /Switch now/i })).toBeInTheDocument();
+
+    await user.click(botRadio);
+    await waitFor(() => {
+      expect(mockUpdateWorkspace).toHaveBeenCalledWith("workspace-1", {
+        settings: { pr_merge_status: "done", agent_git_identity_mode: "bot" },
+      });
+    });
+  });
+
+  it("shows Managed Bot co-author description when bot mode is active", () => {
+    workspaceRef.current = {
+      ...workspaceRef.current,
+      settings: { agent_git_identity_mode: "bot" },
+    };
+    render(<CodeTab />, { wrapper: Wrapper });
+
+    expect(
+      screen.getByRole("radio", { name: /Managed Bot identity/i }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(
+      screen.getByText(/agents author commits and append the human triggerer as Co-authored-by/i),
+    ).toBeInTheDocument();
+  });
+
+  it("disables Agent Git identity mode radios for non-admin members", () => {
+    roleRef.current = "member";
+    render(<CodeTab />, { wrapper: Wrapper });
+
+    expect(screen.getByRole("radio", { name: /Managed Bot identity/i })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: /Runtime host Git identity/i })).toBeDisabled();
   });
 });
