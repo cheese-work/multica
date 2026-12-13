@@ -119,6 +119,9 @@ describe("RichContent bare-key loading box", () => {
     expect(screen.queryByTestId("issue-chip")).toBeNull();
     expect(container.textContent).toContain("see MUL-7 now");
     expect(container.querySelector("a")).toBeNull();
+    expect(container.querySelector("[data-issue-chip-fallback]")?.className).toContain(
+      "w-[min(14rem,100%)]",
+    );
   });
 
   // jsdom has no layout: this checks the label's classes, not painted geometry.

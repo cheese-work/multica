@@ -29,3 +29,20 @@ export function IssueChipLoading({ identifier }: { identifier: string }) {
     </span>
   );
 }
+
+/** Keeps the same inline width when a bare key lookup misses. */
+export function IssueChipFallback({ identifier }: { identifier: string }) {
+  return (
+    <span className="inline align-middle">
+      <span
+        data-issue-chip-fallback=""
+        className={`${ISSUE_CHIP_BOX_CLASS} ${ISSUE_CHIP_STABLE_WIDTH_CLASS}`}
+      >
+        <span aria-hidden className="h-3.5 w-3.5 shrink-0" />
+        <span className="font-medium text-muted-foreground min-w-0 truncate">
+          {identifier}
+        </span>
+      </span>
+    </span>
+  );
+}

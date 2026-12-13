@@ -209,6 +209,7 @@ const ANCHOR_PERSIST_MS = 500;
 // ordinary prop (re-render, not remount).
 
 interface ChatListContext {
+  hasOlderMessages: boolean;
   isFetchingOlderMessages: boolean;
   continuedFromSessionId?: string | null;
   /** Earlier DMs of the continuation chain, oldest first; empty while the session list is unknown. */
@@ -279,11 +280,16 @@ function ChatListHeader({ context }: { context?: ChatListContext }) {
           onQuoteMessage={context.onQuoteMessage}
         />
       )}
-      {context?.isFetchingOlderMessages && (
-        <div className="text-center text-caption text-muted-foreground">
-          {t(($) => $.message_list.loading_older)}
-        </div>
-      )}
+      <div
+        data-older-loading-slot=""
+        className={cn(
+          "flex shrink-0 items-center justify-center text-center text-caption text-muted-foreground",
+          context?.hasOlderMessages ? "h-5" : "h-0",
+        )}
+        aria-live="polite"
+      >
+        {context?.isFetchingOlderMessages ? t(($) => $.message_list.loading_older) : null}
+      </div>
     </div>
   );
 }
@@ -621,6 +627,7 @@ export function ChatMessageList({
     id: string;
     top: number;
     point: Node;
+    ancestors: { element: Element; top: number }[];
     char: Range | undefined;
     pointTop: number;
   } | null>(null);
@@ -649,6 +656,13 @@ export function ChatMessageList({
         id: row.getAttribute("data-message-id")!,
         top: top - viewportTop,
         point,
+        ancestors: (() => {
+          const nodes: { element: Element; top: number }[] = [];
+          for (let parent = point.parentElement; parent && parent !== row; parent = parent.parentElement) {
+            nodes.push({ element: parent, top: parent.getBoundingClientRect().top - viewportTop });
+          }
+          return nodes;
+        })(),
         char,
         pointTop: (char ? char.getBoundingClientRect() : rectOf(point)).top - viewportTop,
       };
@@ -694,16 +708,26 @@ export function ChatMessageList({
     const anchor = readingAnchor.current;
     if (!scroller || !anchor) return;
     if (touchingUntil.current > Date.now()) return captureAnchor();
-    // The content point can be re-rendered away; the row is then the anchor.
+    // The content point can be re-rendered away when an inline chip hydrates.
     const pointBox = pointRect(anchor.point, anchor.char);
-    const row = pointBox
-      ? undefined
-      : scroller.querySelector(`[data-message-id="${CSS.escape(anchor.id)}"]`);
-    if (!pointBox && !row) return;
-    const delta =
-      (pointBox ?? row!.getBoundingClientRect()).top -
-      scroller.getBoundingClientRect().top -
-      (pointBox ? anchor.pointTop : anchor.top);
+    if (!pointBox) {
+      // RichContent can replace the anchored text node while an entity chip
+      // hydrates. Its nearest surviving block keeps the original reading point.
+      const row = scroller.querySelector(`[data-message-id="${CSS.escape(anchor.id)}"]`);
+      if (!row) return;
+      const container = anchor.ancestors.find(({ element }) => element.isConnected && row.contains(element));
+      if (!container) return captureAnchor();
+      const delta =
+        container.element.getBoundingClientRect().top -
+        scroller.getBoundingClientRect().top -
+        container.top;
+      if (Math.abs(delta) < 1) return;
+      if (!correctionGuard.current!.allow(delta)) return captureAnchor();
+      scroller.scrollTop += delta;
+      captureAnchor();
+      return;
+    }
+    const delta = pointBox.top - scroller.getBoundingClientRect().top - anchor.pointTop;
     if (Math.abs(delta) < 1) return;
     if (!correctionGuard.current!.allow(delta)) return captureAnchor();
     scroller.scrollTop += delta;
@@ -969,6 +993,12 @@ export function ChatMessageList({
 
   const firstItemIndex = useChatFirstItemIndex(renderItems.map((item) => item.key));
   const firstIndex = renderItems.length > 0 ? firstItemIndex : 0;
+  const previousFirstIndex = useRef(firstIndex);
+  useLayoutEffect(() => {
+    const previous = previousFirstIndex.current;
+    previousFirstIndex.current = firstIndex;
+    if (firstIndex < previous && restoreSettled && !isFollowingRef.current) holdAnchor();
+  }, [firstIndex, holdAnchor, restoreSettled]);
   const tailItem = renderItems[renderItems.length - 1];
   const [atBottom, setAtBottom] = useState(false);
   const tailRendersCards = tailItem?.kind === "live" || (tailItem?.kind === "message" && tailItem.message.role === "assistant" && !tailItem.message.decision_request && !tailItem.message.decision_requests?.length && !tailItem.message.scheduled_wakeup && !["wakeup", "continuation_summary", "compaction_summary", "compact_notice", "model_change_notice"].includes(tailItem.message.message_kind ?? ""));
@@ -1211,6 +1241,7 @@ export function ChatMessageList({
   }, [messages]);
 
   const listContext: ChatListContext = {
+    hasOlderMessages,
     isFetchingOlderMessages,
     continuedFromSessionId: hasOlderMessages ? null : continuedFromSessionId,
     predecessors,

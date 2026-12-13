@@ -133,7 +133,7 @@ function setup() {
   const text = document.createTextNode("visible text");
   const strong = document.createElement("strong");
   marker.append(text, strong);
-  rows[2]!.append(above, marker);
+  rows[2]!.replaceChildren(above, marker);
   // jsdom has no Range geometry: the text node's box starts at the marker top.
   (Range.prototype as { getBoundingClientRect?: unknown }).getBoundingClientRect = function (this: Range) {
     const top = rowTop(2) + aboveH;
@@ -163,6 +163,20 @@ function setup() {
       for (const cb of callbacks)
         cb([{ target: rows[2]!, borderBoxSize: [{ blockSize: heights[2]! }] }]);
     });
+  const replaceVisibleTextAndGrowAbove = (px: number) => {
+    const chip = document.createElement("span");
+    chip.textContent = "hydrated issue chip";
+    chip.getBoundingClientRect = () =>
+      ({ top: rowTop(2) + aboveH, bottom: rowTop(2) + aboveH + 20, height: 20 }) as DOMRect;
+    act(() => {
+      aboveH += px;
+      heights[2]! += px;
+      text.replaceWith(chip);
+      for (const cb of callbacks)
+        cb([{ target: rows[2]!, borderBoxSize: [{ blockSize: heights[2]! }] }]);
+    });
+    return chip;
+  };
   const markerOffset = () => marker.getBoundingClientRect().top - VIEWPORT_TOP;
   // Rows grow in place; the observers then report every resized row in one batch.
   const grow = (...by: [number, number][]) =>
@@ -178,7 +192,7 @@ function setup() {
   });
   // Distance of m3, the row at the viewport top, from the viewport top.
   const readingOffset = () => rowTop(2) - VIEWPORT_TOP;
-  return { root, grow, growAbove, growText, markerOffset, readingOffset, writes };
+  return { root, grow, growAbove, growText, replaceVisibleTextAndGrowAbove, markerOffset, readingOffset, writes };
 }
 
 // jsdom has no TouchEvent: a plain event carrying the lists the handlers read.
@@ -212,6 +226,14 @@ describe("ChatMessageList holds the reading point as rows resize", () => {
     expect(markerOffset()).toBe(-20);
     growAbove(60);
     expect(markerOffset()).toBe(-20);
+    expect(root.scrollTop).toBe(START + 60);
+  });
+
+  it("keeps the reading point when async hydration replaces its text node", () => {
+    const { root, replaceVisibleTextAndGrowAbove } = setup();
+    const chip = replaceVisibleTextAndGrowAbove(60);
+
+    expect(chip.getBoundingClientRect().top - VIEWPORT_TOP).toBe(-20);
     expect(root.scrollTop).toBe(START + 60);
   });
 

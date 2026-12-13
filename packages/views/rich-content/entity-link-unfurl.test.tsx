@@ -113,6 +113,9 @@ describe("bare entity URLs in readonly content", () => {
     );
 
     expect(getByTestId("project-chip").textContent).toBe(PROJECT_ID);
+    expect(getByTestId("project-chip").closest(".inline-flex")?.className).toContain(
+      "w-[min(18rem,100%)]",
+    );
     expect(
       container.querySelector(`a[href="/acme/projects/${PROJECT_ID}"]`),
     ).not.toBeNull();
@@ -124,6 +127,9 @@ describe("bare entity URLs in readonly content", () => {
     );
 
     expect(getByTestId("issue-chip").textContent).toBe(ISSUE_ID);
+    expect(getByTestId("issue-chip").closest(".inline-flex")?.className).toContain(
+      "w-[min(18rem,100%)]",
+    );
   });
 
   // The identifier form — NOT the UUID one — is what leaves the app:

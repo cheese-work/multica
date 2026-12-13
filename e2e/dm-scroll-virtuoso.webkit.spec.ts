@@ -22,7 +22,7 @@ async function bundle(): Promise<string> {
   await build({
     stdin: {
       contents: `
-        import { createElement } from "react";
+        import { createElement, useState } from "react";
         import { createRoot } from "react-dom/client";
         import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
         import { I18nProvider } from "@multica/core/i18n/react";
@@ -40,12 +40,26 @@ async function bundle(): Promise<string> {
           getViewState: (k) => store.get(k),
           setViewState: (k, v) => (v === undefined ? store.delete(k) : store.set(k, v)),
         };
-        window.mount = () => createRoot(document.getElementById("root")).render(
-          createElement(I18nProvider, { locale: "en", resources: { en: { chat: enChat } } },
+        const older = Array.from({ length: 20 }, (_, i) => ({
+          id: "old" + i, chat_session_id: "s1", role: i % 2 ? "assistant" : "user",
+          content: ("older message " + i + " ").repeat(10), task_id: null,
+          created_at: "2026-10-01T09:00:00Z",
+        }));
+        function Demo() {
+          const [items, setItems] = useState(messages);
+          const [fetching, setFetching] = useState(false);
+          window.prependOlder = () => {
+            setFetching(true);
+            setTimeout(() => { setItems((current) => [...older, ...current]); setFetching(false); }, 150);
+          };
+          return createElement(I18nProvider, { locale: "en", resources: { en: { chat: enChat } } },
             createElement(QueryClientProvider, { client: new QueryClient() },
               createElement(ScrollRestorationProvider, { adapter },
                 createElement("div", { style: { height: 600, display: "flex", flexDirection: "column" } },
-                  createElement(ChatMessageList, { sessionId: "s1", messages, pendingTask: null, availability: undefined }))))));`,
+                  createElement(ChatMessageList, { sessionId: "s1", messages: items, hasOlderMessages: true,
+                    isFetchingOlderMessages: fetching, pendingTask: null, availability: undefined })))));
+        }
+        window.mount = () => createRoot(document.getElementById("root")).render(createElement(Demo));`,
       resolveDir: path.join(root, "packages/views"),
       loader: "tsx",
     },
@@ -82,6 +96,9 @@ type W = Window & {
   mount: () => void;
   writes: number[];
   growAbove: (px: number) => void;
+  hydrateInlineChip: () => number;
+  anchorParagraph: HTMLParagraphElement;
+  prependOlder: () => void;
 };
 
 test.beforeEach(async ({ page }) => {
@@ -126,6 +143,24 @@ test.beforeEach(async ({ page }) => {
     w.growAbove = (px: number) => {
       target.style.minHeight = px ? `${natural + px}px` : "";
     };
+    w.hydrateInlineChip = () => {
+      const row = [...el.querySelectorAll<HTMLElement>("[data-message-id]")]
+        .find((candidate) => candidate.getBoundingClientRect().bottom > top)!;
+      const paragraph = row.querySelector("p");
+      const text = paragraph && [...paragraph.childNodes].find(
+        (node) => node.nodeType === Node.TEXT_NODE && !!node.textContent?.trim(),
+      );
+      if (!paragraph || !text) throw new Error("visible message has no paragraph text to hydrate");
+      const before = paragraph.getBoundingClientRect().top;
+      w.anchorParagraph = paragraph;
+      const spacer = document.createElement("div");
+      spacer.style.height = "60px";
+      paragraph.parentElement!.insertBefore(spacer, paragraph);
+      const chip = document.createElement("span");
+      chip.textContent = "hydrated issue chip";
+      text.replaceWith(chip);
+      return before;
+    };
   });
 });
 
@@ -162,6 +197,37 @@ test("no scrollTop write under the reader's finger", async ({ page }) => {
   });
   await oscillate(page, 8);
   expect(await writes(page)).toEqual([]);
+});
+
+test("keeps the reading block in place when async hydration replaces its text", async ({ page }) => {
+  const before = await page.evaluate(() => (window as unknown as W).hydrateInlineChip());
+  await frames(page, 8);
+  const after = await page.evaluate(() => (window as unknown as W).anchorParagraph.getBoundingClientRect().top);
+  console.log(`hydration drift=${after - before}px corrections=${JSON.stringify(await writes(page))}`);
+  expect(Math.abs(after - before)).toBeLessThanOrEqual(2);
+});
+
+test("keeps the visible message fixed while older same-day messages prepend", async ({ page }) => {
+  const before = await page.evaluate(() => {
+    const el = document.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
+    const top = el.getBoundingClientRect().top;
+    const row = [...el.querySelectorAll<HTMLElement>("[data-message-id]")]
+      .find((candidate) => candidate.getBoundingClientRect().bottom > top)!;
+    const slot = el.querySelector<HTMLElement>("[data-older-loading-slot]")!;
+    (window as unknown as W).anchorParagraph = row.querySelector("p")!;
+    return { id: row.dataset.messageId!, top: row.getBoundingClientRect().top, slotHeight: slot.getBoundingClientRect().height };
+  });
+  await page.evaluate(() => (window as unknown as W).prependOlder());
+  await page.waitForTimeout(250);
+  await frames(page, 8);
+  const after = await page.evaluate((id) => {
+    const el = document.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
+    const row = el.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`)!;
+    const slot = el.querySelector<HTMLElement>("[data-older-loading-slot]")!;
+    return { top: row.getBoundingClientRect().top, slotHeight: slot.getBoundingClientRect().height };
+  }, before.id);
+  expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(2);
+  expect(after.slotHeight).toBe(before.slotHeight);
 });
 
 // The sign-alternating shake (CHE-11028): a row above the reader re-measures every frame, +80 then back.
