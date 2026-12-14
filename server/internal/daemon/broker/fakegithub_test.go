@@ -37,6 +37,22 @@ type fakePR struct {
 	Closed  bool
 	Merged  bool
 	Comment []string
+	// Conflicting makes the ready gate's merge-state read answer CONFLICTING.
+	Conflicting bool
+	// Checks are the check results the ready gate reads for the PR's head.
+	Checks []fakeCheck
+	// Pager misbehaves the paging of the checks: "endless" always has a next
+	// page with a fresh cursor, "stuck" repeats the cursor it was given, and
+	// "nocursor" has a next page but no cursor.
+	Pager string
+	// Reads counts the ready gate's reads of this PR's merge and check state.
+	Reads int
+}
+
+// fakeCheck is one check result: a CheckRun (Conclusion) or a StatusContext (State).
+type fakeCheck struct {
+	Name, Conclusion, State string
+	StatusContext, Required bool
 }
 
 // fakeGitHub stands in for api.github.com and for the git smart-HTTP remote.
@@ -348,13 +364,68 @@ func (f *fakeGitHub) comment(w http.ResponseWriter, r *http.Request, body []byte
 	json.NewEncoder(w).Encode(map[string]any{"id": 1})
 }
 
-// graphql knows one mutation, the only way GitHub marks a draft ready.
+// fakePageSize is the most contexts one page of the ready gate's read holds.
+const fakePageSize = 100
+
+// readState answers the ready gate's query for one PR.
+func (f *fakeGitHub) readState(w http.ResponseWriter, id, after string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.prs {
+		if fmt.Sprintf("PR_node%d", p.Number) != id {
+			continue
+		}
+		// Like GitHub, answer one page of at most fakePageSize contexts; the
+		// cursor is the index of the first context on the next page.
+		p.Reads++
+		start := 0
+		if after != "" {
+			start, _ = strconv.Atoi(after)
+		}
+		start = min(start, len(p.Checks))
+		end := min(start+fakePageSize, len(p.Checks))
+		pageInfo := map[string]any{"hasNextPage": end < len(p.Checks), "endCursor": strconv.Itoa(end)}
+		switch p.Pager {
+		case "endless":
+			pageInfo = map[string]any{"hasNextPage": true, "endCursor": strconv.Itoa(p.Reads)}
+		case "stuck":
+			pageInfo = map[string]any{"hasNextPage": true, "endCursor": "1"}
+		case "nocursor":
+			pageInfo = map[string]any{"hasNextPage": true, "endCursor": ""}
+		}
+		var nodes []map[string]any
+		for _, c := range p.Checks[start:end] {
+			n := map[string]any{"isRequired": c.Required}
+			if c.StatusContext {
+				n["__typename"], n["context"], n["state"] = "StatusContext", c.Name, c.State
+			} else {
+				n["__typename"], n["name"], n["conclusion"] = "CheckRun", c.Name, c.Conclusion
+			}
+			nodes = append(nodes, n)
+		}
+		mergeable := "MERGEABLE"
+		if p.Conflicting {
+			mergeable = "CONFLICTING"
+		}
+		json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"node": map[string]any{"mergeable": mergeable,
+			"commits": map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{
+				"statusCheckRollup": map[string]any{"contexts": map[string]any{"pageInfo": pageInfo, "nodes": nodes}}}}}}}}})
+		return
+	}
+	http.Error(w, "no such node", http.StatusNotFound)
+}
+
+// graphql knows the ready gate's read and one mutation, the only way GitHub marks a draft ready.
 func (f *fakeGitHub) graphql(w http.ResponseWriter, _ *http.Request, body []byte) {
 	var in struct {
 		Query     string
 		Variables map[string]string
 	}
 	json.Unmarshal(body, &in)
+	if strings.Contains(in.Query, "statusCheckRollup") {
+		f.readState(w, in.Variables["id"], in.Variables["after"])
+		return
+	}
 	if !strings.Contains(in.Query, "markPullRequestReadyForReview") {
 		http.Error(w, "unexpected query", http.StatusBadRequest)
 		return
