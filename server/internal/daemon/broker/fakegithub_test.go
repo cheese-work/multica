@@ -415,7 +415,7 @@ func (f *fakeGitHub) readState(w http.ResponseWriter, id, after string) {
 	http.Error(w, "no such node", http.StatusNotFound)
 }
 
-// graphql knows the ready gate's read and one mutation, the only way GitHub marks a draft ready.
+// graphql knows the ready gate's read and two mutations, the only way GitHub marks a PR ready or draft.
 func (f *fakeGitHub) graphql(w http.ResponseWriter, _ *http.Request, body []byte) {
 	var in struct {
 		Query     string
@@ -426,7 +426,10 @@ func (f *fakeGitHub) graphql(w http.ResponseWriter, _ *http.Request, body []byte
 		f.readState(w, in.Variables["id"], in.Variables["after"])
 		return
 	}
-	if !strings.Contains(in.Query, "markPullRequestReadyForReview") {
+	mutation := "markPullRequestReadyForReview"
+	if strings.Contains(in.Query, "convertPullRequestToDraft") {
+		mutation = "convertPullRequestToDraft"
+	} else if !strings.Contains(in.Query, mutation) {
 		http.Error(w, "unexpected query", http.StatusBadRequest)
 		return
 	}
@@ -434,12 +437,16 @@ func (f *fakeGitHub) graphql(w http.ResponseWriter, _ *http.Request, body []byte
 	reply := f.gqlReply
 	for _, p := range f.prs {
 		if fmt.Sprintf("PR_node%d", p.Number) == in.Variables["id"] {
-			p.Ready = true
+			if mutation == "convertPullRequestToDraft" {
+				p.Draft, p.Ready = true, false
+			} else {
+				p.Ready = true
+			}
 		}
 	}
 	f.mu.Unlock()
 	if reply == "" {
-		reply = `{"data":{"markPullRequestReadyForReview":{"pullRequest":{"id":"` + in.Variables["id"] + `"}}}}`
+		reply = `{"data":{"` + mutation + `":{"pullRequest":{"id":"` + in.Variables["id"] + `"}}}}`
 	}
 	w.Write([]byte(reply))
 }
