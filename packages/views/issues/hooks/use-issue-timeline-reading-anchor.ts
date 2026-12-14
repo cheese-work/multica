@@ -42,7 +42,7 @@ export function useTimelineReadingAnchor(
   useEffect(() => {
     if (!scrollEl || !contentEl || typeof ResizeObserver === "undefined") return;
     const guard = createCorrectionGuard();
-    let anchor: { el: Element; row: Element | null; top: number; scrollTop: number } | null = null;
+    let anchor: { el: Element; row: Element | null; top: number; rowTop: number | null; scrollTop: number } | null = null;
     const watched = new Set<Element>();
     const observer = new ResizeObserver(() => hold());
     const watch = (el: Element) => {
@@ -105,7 +105,7 @@ export function useTimelineReadingAnchor(
       )) {
         const rect = el.getBoundingClientRect();
         if (rect.bottom > viewportTop && rect.top < viewportBottom) {
-          anchor = { el, row: null, top: rect.top - viewportTop, scrollTop: scrollEl.scrollTop };
+          anchor = { el, row: null, top: rect.top - viewportTop, rowTop: null, scrollTop: scrollEl.scrollTop };
           sync();
           return;
         }
@@ -121,7 +121,13 @@ export function useTimelineReadingAnchor(
             leaf.getBoundingClientRect().top <= viewportTop
               ? (nextStart(leaf, viewportTop, viewportBottom) ?? leaf)
               : leaf;
-          anchor = { el, row, top: el.getBoundingClientRect().top - viewportTop, scrollTop: scrollEl.scrollTop };
+          anchor = {
+            el,
+            row,
+            top: el.getBoundingClientRect().top - viewportTop,
+            rowTop: row.getBoundingClientRect().top - viewportTop,
+            scrollTop: scrollEl.scrollTop,
+          };
         }
         break;
       }
@@ -130,7 +136,20 @@ export function useTimelineReadingAnchor(
     const hold = () => {
       sync();
       if (!state.current.active || !anchor) return;
-      if (!anchor.el.isConnected) return capture();
+      if (!anchor.el.isConnected) {
+        if (!anchor.row?.isConnected || anchor.rowTop === null) return capture();
+        const rowDelta =
+          anchor.row.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top - anchor.rowTop;
+        if (Math.abs(rowDelta) >= 1 && guard.allow(rowDelta)) scrollEl.scrollTop += rowDelta;
+        anchor = {
+          el: anchor.row,
+          row: anchor.row,
+          top: anchor.rowTop,
+          rowTop: anchor.rowTop,
+          scrollTop: scrollEl.scrollTop,
+        };
+        return;
+      }
       const expectedTop = anchor.top - (scrollEl.scrollTop - anchor.scrollTop);
       const delta = anchor.el.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top - expectedTop;
       if (Math.abs(delta) < 1) return;

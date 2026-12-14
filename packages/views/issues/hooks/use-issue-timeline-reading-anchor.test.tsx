@@ -204,6 +204,17 @@ describe("useTimelineReadingAnchor", () => {
     expect(scroller.scrollTop).toBe(370);
   });
 
+  it("falls back to the stable row when its reading descendant is replaced during a resize", () => {
+    mount();
+    rows[3]!.getBoundingClientRect = () =>
+      ({ top: VIEWPORT_TOP + 1000, bottom: VIEWPORT_TOP + 1100, height: ROW }) as DOMRect;
+    fireEvent.wheel(scroller);
+    blockB.remove();
+    resize(0, 80);
+    expect(scroller.scrollTop).toBe(330);
+    expect(rowTop(2) - VIEWPORT_TOP).toBe(-50);
+  });
+
   it("does nothing before the reader has scrolled (landing and restore own the position)", () => {
     mount();
     resize(0, 80);
