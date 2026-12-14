@@ -1034,14 +1034,14 @@ test("reconcile: an open deploy issue whose target is an ancestor of the live SH
   const out = reconcileSupersededDeployIssues(d);
   assert.equal(d.posted.length, 1);
   assert.equal(d.posted[0].identifier, "CHE-10580");
-  assert.ok(d.posted[0].body.startsWith(`<!-- ${ENV}-deploy-superseded: ${target} -->`));
+  assert.ok(d.posted[0].body.startsWith(`<!-- deploy-superseded env=${ENV} sha=${target} -->`));
   assert.match(d.posted[0].body, /496 commits/);
   assert.deepEqual(out.notified, ["CHE-10580"]);
 });
 
 test("reconcile: an existing marker for the same target makes the re-run post nothing", () => {
   const d = reconcileDeps([deployIssue("CHE-10580")], {
-    comments: () => JSON.stringify([comment(`<!-- ${ENV}-deploy-superseded: ${target} -->\nearlier notice`)]),
+    comments: () => JSON.stringify([comment(`<!-- deploy-superseded env=${ENV} sha=${target} -->\nearlier notice`)]),
   });
   reconcileSupersededDeployIssues(d);
   assert.equal(d.posted.length, 0);
@@ -1049,7 +1049,7 @@ test("reconcile: an existing marker for the same target makes the re-run post no
 
 test("reconcile: a marker for a different target does not suppress the notice", () => {
   const d = reconcileDeps([deployIssue("CHE-10580")], {
-    comments: () => JSON.stringify([comment(`<!-- ${ENV}-deploy-superseded: ${sha("3")} -->`)]),
+    comments: () => JSON.stringify([comment(`<!-- deploy-superseded env=${ENV} sha=${sha("3")} -->`)]),
   });
   reconcileSupersededDeployIssues(d);
   assert.equal(d.posted.length, 1);
@@ -1113,7 +1113,7 @@ test("reconcile (review R1): the C00 deploy target wins over a previous commit; 
   ]);
   const out = reconcileSupersededDeployIssues(d);
   assert.deepEqual(out.notified, ["CHE-21"]);
-  assert.match(d.posted[0].body, new RegExp(`${ENV}-deploy-superseded: ${target}`));
+  assert.match(d.posted[0].body, new RegExp(`env=${ENV} sha=${target}`));
   assert.doesNotMatch(d.posted[0].body, new RegExp(prev));
 });
 
@@ -1131,7 +1131,7 @@ test("reconcile (review R1): the marker names the environment, posts once and is
   const first = reconcileDeps(issues);
   reconcileSupersededDeployIssues(first);
   assert.equal(first.posted.length, 1);
-  assert.ok(first.posted[0].body.startsWith(`<!-- ${ENV}-deploy-superseded: ${target} -->`));
+  assert.ok(first.posted[0].body.startsWith(`<!-- deploy-superseded env=${ENV} sha=${target} -->`));
   const again = reconcileDeps(issues, { comments: () => JSON.stringify([comment(first.posted[0].body)]) });
   reconcileSupersededDeployIssues(again);
   assert.equal(again.posted.length, 0);
@@ -1156,7 +1156,7 @@ test("reconcile (review R2): the shapes of CHE-10580 and CHE-10699 resolve to th
   ]);
   const out = reconcileSupersededDeployIssues(d);
   assert.deepEqual(out.notified.sort(), ["CHE-10580", "CHE-10699"]);
-  for (const n of d.posted) assert.match(n.body, new RegExp(`${ENV}-deploy-superseded: ${target}`));
+  for (const n of d.posted) assert.match(n.body, new RegExp(`env=${ENV} sha=${target}`));
 });
 
 test("reconcile (review R2): two different explicit targets are skipped as ambiguous", () => {
@@ -1175,12 +1175,35 @@ test("reconcile (review R2): an adoption readback never triggers a notice", () =
   assert.equal(d.posted.length, 0);
 });
 
-test("reconcile (review R2): the specified marker and the earlier env= marker both suppress a rerun", () => {
-  for (const content of [`<!-- ${ENV}-deploy-superseded: ${target} -->`, `<!-- deploy-superseded env=${ENV} sha=${target} -->`]) {
-    const d = reconcileDeps([deployIssue("CHE-32")], { comments: () => JSON.stringify([comment(content)]) });
-    reconcileSupersededDeployIssues(d);
-    assert.equal(d.posted.length, 0, content);
+test("reconcile (round 3): the env marker suppresses a rerun for its own target only", () => {
+  const same = reconcileDeps([deployIssue("CHE-32")], { comments: () => JSON.stringify([comment(`<!-- deploy-superseded env=${ENV} sha=${target} -->`)]) });
+  reconcileSupersededDeployIssues(same);
+  assert.equal(same.posted.length, 0);
+  const otherEnv = reconcileDeps([deployIssue("CHE-33")], { comments: () => JSON.stringify([comment(`<!-- deploy-superseded env=staging sha=${target} -->`)]) });
+  reconcileSupersededDeployIssues(otherEnv);
+  assert.equal(otherEnv.posted.length, 1, "another environment's marker does not suppress");
+});
+
+test("reconcile (round 3): a plan that mentions readback keeps its explicit target over a later merge commit", () => {
+  const merge = sha("b");
+  const d = reconcileDeps([
+    deployIssue("CHE-34", { title: "C00 deploy plan", description: `Target commit ${target} then verify readback.\nMerge commit ${merge}` }),
+    deployIssue("CHE-35", { title: "C00 deploy plan and readback", description: `Target commit ${target}.\nMerge commit ${merge}` }),
+  ]);
+  const out = reconcileSupersededDeployIssues(d);
+  assert.deepEqual(out.notified.sort(), ["CHE-34", "CHE-35"]);
+  for (const n of d.posted) {
+    assert.match(n.body, new RegExp(`sha=${target}`));
+    assert.doesNotMatch(n.body, new RegExp(merge));
   }
+});
+
+test("reconcile (round 3): an unclear explicit target is never replaced by a merge commit", () => {
+  const d = reconcileDeps([
+    deployIssue("CHE-36", { title: "C00 deploy plan", description: `C = ${target}\nC = ${sha("6")}\nMerge commit ${sha("b")}` }),
+  ]);
+  reconcileSupersededDeployIssues(d);
+  assert.equal(d.posted.length, 0);
 });
 
 test("reconcile: closed statuses are never read as open", () => {

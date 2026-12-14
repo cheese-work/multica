@@ -585,37 +585,40 @@ const TARGET_LEAD = /(?:\btarget(?:\s+commit)?|\bcommit|\bsha|\bdeploy(?:ing|men
 const HISTORY_WORD = /\b(?:previous|prior|prev|old|older|from|base|before|since|rollback|ancestor|last|was|supersed\w*)\b/i;
 // An explicit target (`C = <sha>`, `target [commit] <sha>`, `deploy candidate <sha>`) beats an incidental commit mention (`merge commit <sha>`).
 const EXPLICIT_LEAD = /(?:\bC|\b[Tt]arget(?:\s+commit)?|\bdeploy\s+candidate)[\s:=`*]*$/;
-// An adoption issue or a readback of one only refers to a deploy that already happened; it is never a deploy plan.
-const ADOPTION_REFERENCE = /\badoption\b|\breadback\b/i;
+// An adoption issue only refers to a deploy that already happened; it is never a deploy plan. A readback step inside a plan is not an adoption.
+const ADOPTION_TITLE = /\badoption\b/i;
+const ADOPTION_NEAR = /\badoption\b/i;
 const DEPLOY_ENV = "c00";
-// The marker format the issue specifies, with the deployment environment as the prefix (composed, so no lane name sits in the public source).
-// The earlier `env=` form is still recognised on read so a notice already posted is never repeated.
-const SUPERSEDED_MARKER = (target) => `<!-- ${DEPLOY_ENV}-deploy-superseded: ${target} -->`;
-const LEGACY_MARKER = (target) => `<!-- deploy-superseded env=${DEPLOY_ENV} sha=${target} -->`;
+// The marker carries the deployment environment as a field, so each environment has its own notice per target (decision of 14 Dec 2026).
+const SUPERSEDED_MARKER = (target) => `<!-- deploy-superseded env=${DEPLOY_ENV} sha=${target} -->`;
 const RECONCILE_MAX_POSTS = 20;
 const RECONCILE_MAX_PAGES = 20;
 
 // The one target commit a C00 deploy issue states (see TARGET_LEAD / EXPLICIT_LEAD / HISTORY_WORD), from the title or the description.
-// An explicit target wins over a commit mention; two different targets at the winning level, no target, an adoption readback, or no
-// C00 deploy scope: null, and the issue is skipped.
+// An explicit target wins over a commit mention. Once an explicit target is seen, an unclear one (two different, or one that is excluded)
+// is never replaced by a merge commit. No target, an adoption issue, or no C00 deploy scope: null, and the issue is skipped.
 export function deployTarget(issue) {
   const title = issue.title ?? "";
   const text = `${title}\n${issue.description ?? ""}`;
-  if (TITLE.test(title) || ADOPTION_REFERENCE.test(title)) return null;
+  if (TITLE.test(title) || ADOPTION_TITLE.test(title)) return null;
   const titleScoped = DEPLOY_SCOPE.test(title);
   const explicit = new Set();
   const incidental = new Set();
+  let sawExplicit = false;
   for (const line of text.split("\n")) {
     // The deploy scope must come from the title or sit on the same line as the SHA; a C00 mention elsewhere does not scope a quoted SHA.
-    if (ADOPTION_REFERENCE.test(line) || (!titleScoped && !DEPLOY_SCOPE.test(line))) continue;
+    if (!titleScoped && !DEPLOY_SCOPE.test(line)) continue;
     for (const match of line.matchAll(FULL_SHA_G)) {
       const before = line.slice(0, match.index);
-      if (HISTORY_WORD.test(before.slice(-40))) continue;
-      if (EXPLICIT_LEAD.test(before)) explicit.add(match[0].toLowerCase());
+      const near = before.slice(-40);
+      const isExplicit = EXPLICIT_LEAD.test(before);
+      if (isExplicit) sawExplicit = true;
+      if (HISTORY_WORD.test(near) || ADOPTION_NEAR.test(near)) continue;
+      if (isExplicit) explicit.add(match[0].toLowerCase());
       else if (TARGET_LEAD.test(before)) incidental.add(match[0].toLowerCase());
     }
   }
-  const winners = explicit.size > 0 ? explicit : incidental;
+  const winners = sawExplicit ? explicit : incidental;
   return winners.size === 1 ? [...winners][0] : null;
 }
 
@@ -633,9 +636,8 @@ export function reconcileSupersededDeployIssues({ live, listOpen, compare, comme
     const rel = relations.get(target);
     if (!["identical", "ahead"].includes(rel?.status) || rel.behind_by !== 0) return;
     const marker = SUPERSEDED_MARKER(target);
-    const markers = [marker, LEGACY_MARKER(target)];
     const list = JSON.parse(comments(issue.identifier));
-    if ((Array.isArray(list) ? list : list.comments ?? []).some((c) => markers.some((m) => String(c.content ?? "").includes(m)))) return;
+    if ((Array.isArray(list) ? list : list.comments ?? []).some((c) => String(c.content ?? "").includes(marker))) return;
     if (posts >= RECONCILE_MAX_POSTS) {
       out.log.push(`post cap ${RECONCILE_MAX_POSTS} reached; ${issue.identifier} waits for the next run`);
       return;
