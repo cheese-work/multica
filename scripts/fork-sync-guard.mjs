@@ -80,19 +80,35 @@ function dispositionSection(body) {
   return level ? lines : null;
 }
 
-// Decision items of a disposition section: one per bullet, table body row or plain line. Blank lines, the table header
-// row and the `---` separator row are scaffolding, and an indented line continues the item above it.
+// Decision items of a disposition section: one per bullet, table body row or plain line. Blank lines, `Ported:` lines, the
+// table header row (with or without outer pipes) and the `---` separator row are scaffolding. A bullet or table row always
+// starts a new item; only an indented plain line continues the item above it.
 function dispositionItems(lines) {
   const items = [];
-  const isRow = (line) => /^\s*\|/.test(line);
   const isSeparator = (line) => /^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line);
   lines.forEach((line, index) => {
-    if (!line.trim() || isSeparator(line) || /^\s*(?:[-*] )?Ported:/.test(line)) return;
-    if (isRow(line) && isSeparator(lines[index + 1] ?? "")) return;
-    if (/^\s{2,}\S/.test(line) && items.length && !isRow(line)) items[items.length - 1] += ` ${line.trim()}`;
+    if (!line.trim() || isSeparator(line) || /^\s*(?:[-*+] )?Ported:/.test(line)) return;
+    if (line.includes("|") && isSeparator(lines[index + 1] ?? "")) return;
+    const starts = /^\s*(?:[-*+]|\d+[.)])\s/.test(line) || line.includes("|");
+    if (!starts && /^\s{2,}\S/.test(line) && items.length) items[items.length - 1] += ` ${line.trim()}`;
     else items.push(line.trim());
   });
   return items;
+}
+
+const FOOTER = /^(?:closes|fixes|resolves|refs?|issue|agent|changelog|requested by)\b/i;
+const PLACEHOLDER = /\b(?:tbd|todo|n\/a|pending|unknown|none|fill in|placeholder)\b/gi;
+
+// Evidence for `None (no new overlaps)`: at least three real words once labels, placeholders, footers and the None phrase are removed.
+function hasEvidence(texts) {
+  const words = texts
+    .filter((text) => !FOOTER.test(text.replace(/^[-*+\s|]+/, "")))
+    .join(" ")
+    .replace(new RegExp(NO_OVERLAPS, "gi"), " ")
+    .replace(/\b(?:evidence|check|result|verified|verification)\s*:/gi, " ")
+    .replace(PLACEHOLDER, " ")
+    .match(/[A-Za-z0-9_]{3,}/g) ?? [];
+  return words.length >= 3;
 }
 
 function pinMatches(pin, upstreamVersion, upstreamSha) {
@@ -128,9 +144,12 @@ function overlapViolations({ changes, body = "", upstreamVersion, upstreamSha, o
   }
   const items = dispositionItems(section);
   if (items.some((item) => NO_OVERLAPS.test(item))) {
-    const evidence = items.join(" ").replace(new RegExp(NO_OVERLAPS, "gi"), "").replace(/[\s\-:.*_|]+/g, " ").trim();
-    if (evidence.length < 10) {
-      violations.push("'None (no new overlaps)' needs verified evidence in the '## Upstream Overlap Disposition' section: the check you ran and its result (for example the search you ran against upstream)");
+    const others = items.filter((item) => !NO_OVERLAPS.test(item));
+    const rows = others.filter((item) => DISPOSITION_DECISION.test(item) || item.includes("|"));
+    if (rows.length) {
+      violations.push(`'None (no new overlaps)' cannot be mixed with overlap rows: ${rows[0].slice(0, 80)}`);
+    } else if (!hasEvidence(items.filter((item) => !FOOTER.test(item)))) {
+      violations.push("'None (no new overlaps)' needs verified evidence in the '## Upstream Overlap Disposition' section: the check you ran and its result (for example the search you ran against upstream); a label, TBD or an issue reference is not evidence");
     }
     return violations;
   }

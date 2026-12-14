@@ -310,6 +310,45 @@ test("None (no new overlaps) needs evidence outside the table header and separat
   assert.deepEqual(checkForkSync({ ...overlapSync, body }).violations, []);
 });
 
+test("None (no new overlaps) needs a real check and result, not a placeholder or a footer (CHE-12177 round 2)", () => {
+  for (const tail of ["Evidence: TBD", "Closes CHE-12177", "Evidence: TBD\nCloses CHE-12177\nAgent: someone", "Check: n/a", "- Result: pending"]) {
+    const result = checkForkSync({ ...overlapSync, body: `## Upstream Overlap Disposition\nNone (no new overlaps)\n${tail}\n` });
+    assert.match(result.violations.join("\n"), /needs verified evidence/, tail);
+  }
+  const real = "## Upstream Overlap Disposition\nNone (no new overlaps)\nEvidence: `git grep -n rename upstream/v0.6.0 -- server/` found no fork-overlapping file.\nCloses CHE-12177\n";
+  assert.deepEqual(checkForkSync({ ...overlapSync, body: real }).violations, []);
+});
+
+test("None (no new overlaps) cannot be mixed with overlap rows", () => {
+  const evidence = "`git grep -n rename upstream/v0.6.0` found nothing in server/.";
+  for (const body of [
+    `## Overlap\n\n| Row | Decision |\n| --- | --- |\n| None (no new overlaps) | ${evidence} |\n| C02 | TBD |\n`,
+    `## Overlap\n\n- None (no new overlaps): ${evidence}\n- C01 Keep fork\n`,
+    `## Overlap\n\nNone (no new overlaps): ${evidence}\n- C02 Adopt upstream\n`,
+  ]) {
+    assert.match(checkForkSync({ ...overlapSync, body }).violations.join("\n"), /cannot be mixed with overlap rows/, body);
+  }
+});
+
+test("a bullet always starts a new item, even when it is indented", () => {
+  for (const body of [
+    "## Upstream Overlap Disposition\n  - C01 Keep fork\n  - C02 TBD\n",
+    "## Upstream Overlap Disposition\n- C01 Keep fork\n  - C02 TBD\n",
+    "## Upstream Overlap Disposition\n1. C01 Keep fork\n  2. C02 TBD\n",
+  ]) {
+    const result = checkForkSync({ ...overlapSync, body });
+    assert.equal(result.violations.length, 1, body);
+    assert.match(result.violations[0], /C02/);
+  }
+});
+
+test("a table without outer pipes has a scaffolding header, not an evidence or decision row", () => {
+  const body = "## Upstream Overlap Disposition\n\nRow | Decision\n--- | ---\nC01 | Keep fork\nC02 | Adopt upstream\n";
+  assert.deepEqual(checkForkSync({ ...overlapSync, body }).violations, []);
+  const none = "## Upstream Overlap Disposition\n\nRow | Decision\n--- | ---\nNone (no new overlaps) | \n";
+  assert.match(checkForkSync({ ...overlapSync, body: none }).violations.join("\n"), /needs verified evidence/);
+});
+
 test("every item needs a decision, so a TBD row cannot hide behind a Keep fork row", () => {
   const body = "## Upstream Overlap Disposition\n\n| Row | Decision |\n| --- | --- |\n| C01 | Keep fork |\n| C02 | TBD |\n";
   const result = checkForkSync({ ...overlapSync, body });
