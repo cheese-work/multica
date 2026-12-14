@@ -131,6 +131,8 @@ func TestGHShimRoutesPRMutationsToBroker(t *testing.T) {
 		{"-R", "other/repo", "pr", "edit", "1", "-b", "x"},
 		{"--repo", "other/repo", "pr", "ready", "1"},
 		{"--repo=other/repo", "pr", "comment", "1", "-b", "x"},
+		{"pr", "merge", "7", "--squash", "--match-head-commit", "0123456789abcdef0123456789abcdef01234567"},
+		{"-R", "o/r", "pr", "merge", "7", "--merge", "--match-head-commit", "0123456789abcdef0123456789abcdef01234567"},
 	} {
 		os.Remove(log)
 		out, err := exec.Command(shim, args...).CombinedOutput()
