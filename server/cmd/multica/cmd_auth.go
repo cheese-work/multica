@@ -61,7 +61,7 @@ var authLogoutCmd = &cobra.Command{
 // the web login never accepts any other host.
 const callbackHostFlag = "callback-host"
 
-const callbackHostFlagHelp = "Loopback host for the browser callback: localhost (default) or 127.0.0.1. The callback never leaves this machine; for a browser on another machine, forward the port with the printed ssh -L hint."
+const callbackHostFlagHelp = "Loopback host for the browser callback: localhost (default) or 127.0.0.1. The callback never leaves this machine; for a browser on another machine, forward the port with the printed ssh -L hint or use --remote."
 
 func init() {
 	authCmd.AddCommand(authStatusCmd)
@@ -123,6 +123,9 @@ func runAuthLogin(cmd *cobra.Command, args []string) error {
 	if err := requireHumanLocalCommand("login"); err != nil {
 		return err
 	}
+	if remoteLoginRequested(cmd) {
+		return runAuthLoginRemote(cmd, os.Stdin)
+	}
 	if cmd.Flags().Changed("token") {
 		tokenFlag, _ := cmd.Flags().GetString("token")
 		// `--token mul_xxx` (space form) is what users actually type — that's
@@ -162,7 +165,7 @@ func isSupportedCallbackHost(host string) bool {
 }
 
 func callbackHostError(host string) error {
-	return fmt.Errorf("cannot use %q as the login callback host: the login JWT is sent to it over plain HTTP, so only localhost or 127.0.0.1 is allowed. If the browser runs on another machine, forward the callback port with `ssh -L <port>:127.0.0.1:<port> <user>@<this-machine>` and keep --callback-host unset (or 127.0.0.1), or sign in with multica login --token", host)
+	return fmt.Errorf("cannot use %q as the login callback host: the login JWT is sent to it over plain HTTP, so only localhost or 127.0.0.1 is allowed. If the browser runs on another machine, forward the callback port with `ssh -L <port>:127.0.0.1:<port> <user>@<this-machine>` and keep --callback-host unset (or 127.0.0.1), or sign in with multica login --remote or multica login --token", host)
 }
 
 func runAuthLoginBrowser(cmd *cobra.Command) error {
@@ -242,7 +245,13 @@ func runAuthLoginBrowser(cmd *cobra.Command) error {
 		return fmt.Errorf("timed out waiting for authentication")
 	}
 
-	// Use the JWT to create a PAT via the existing API.
+	return finishBrowserLogin(cmd, serverURL, appURL, jwtToken)
+}
+
+// finishBrowserLogin trades the session JWT from a browser sign-in (loopback
+// callback or --remote code) for a CLI personal access token, verifies it,
+// and saves it to the selected profile.
+func finishBrowserLogin(cmd *cobra.Command, serverURL, appURL, jwtToken string) error {
 	client := cli.NewAPIClient(serverURL, "", jwtToken)
 
 	ctx, cancel := cli.APIContext(context.Background())
@@ -258,7 +267,7 @@ func runAuthLoginBrowser(cmd *cobra.Command) error {
 	var patResp struct {
 		Token string `json:"token"`
 	}
-	err = client.PostJSON(ctx, "/api/tokens", map[string]any{
+	err := client.PostJSON(ctx, "/api/tokens", map[string]any{
 		"name":            patName,
 		"expires_in_days": expiresInDays,
 	}, &patResp)
@@ -336,10 +345,10 @@ func browserLoginInstructions(loginURL, callbackHost string, port int, remoteSSH
 	var b strings.Builder
 	fmt.Fprintf(&b, "If the browser didn't open, visit:\n  %s\n", loginURL)
 	if remoteSSH && callbackHostIsLoopback(callbackHost) {
-		fmt.Fprintf(&b, "\nRemote SSH session detected. Before opening that URL on your local computer, forward the callback port in another terminal:\n  ssh -L %d:127.0.0.1:%d <user>@<remote-host>\nThen open the URL above in your local browser.\n", port, port)
+		fmt.Fprintf(&b, "\nRemote SSH session detected. Before opening that URL on your local computer, forward the callback port in another terminal:\n  ssh -L %d:127.0.0.1:%d <user>@<remote-host>\nThen open the URL above in your local browser.\nOr press Ctrl+C and run multica login --remote to sign in by pasting a code instead.\n", port, port)
 	}
 	if !callbackHostIsLoopback(callbackHost) {
-		fmt.Fprintf(&b, "\nThe browser will send your login to this machine's LAN address (%s). The web app accepts that only when the server sets ALLOW_PRIVATE_CLI_CALLBACK=true. If the browser says the callback address is not allowed, press Ctrl+C and either run multica login --callback-host 127.0.0.1 through an SSH port forward, or sign in with multica login --token.\n", callbackHost)
+		fmt.Fprintf(&b, "\nThe browser will send your login to this machine's LAN address (%s). The web app accepts that only when the server sets ALLOW_PRIVATE_CLI_CALLBACK=true. If the browser says the callback address is not allowed, press Ctrl+C and either run multica login --callback-host 127.0.0.1 through an SSH port forward, or sign in with multica login --remote or multica login --token.\n", callbackHost)
 	}
 	fmt.Fprintln(&b, "\nWaiting for authentication...")
 	return b.String()

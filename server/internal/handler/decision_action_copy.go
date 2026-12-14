@@ -160,7 +160,7 @@ func rejectedRuntimeOption(provider string, params decisionaction.AgentCopyParam
 // publishes a new storage object, so any other URL is refused.
 func copiedAvatar(source db.Agent, requested *string) (pgtype.Text, error) {
 	if requested == nil || *requested == "" {
-		return pgtype.Text{String: randomAgentEmojiAvatar(), Valid: true}, nil
+		return pgtype.Text{String: suggestRobot(nil), Valid: true}, nil
 	}
 	if !source.AvatarUrl.Valid || source.AvatarUrl.String != *requested {
 		return pgtype.Text{}, actionFailure{Code: "avatar_not_copied", Message: "a copy may only reuse the source agent's avatar"}

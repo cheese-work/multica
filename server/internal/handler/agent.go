@@ -560,6 +560,9 @@ type AgentTaskResponse struct {
 	DocsEnabled        bool                     `json:"docs_enabled,omitempty"`         // always true: this server serves Docs. The daemon writes the `multica doc` and mention://doc lines into the agent brief only when true, so agents of an older server that gated Docs are not pointed at an API that answers 403. Mirror field: internal/daemon/types.go, same JSON name
 	Agent              *TaskAgentData           `json:"agent,omitempty"`
 	ConnectedApps      []ConnectedAppData       `json:"connected_apps,omitempty"` // daemon-claim only: per-run app capabilities mounted through runtime MCP overlays
+	// AppsGatewayToken is minted at claim time only when a connected CLI app
+	// (Provider == "multica_cli") needs a daemon-managed local auth sidecar.
+	AppsGatewayToken   string                   `json:"apps_gateway_token,omitempty"`
 	Repos              []RepoData               `json:"repos,omitempty"`
 	ProjectID          string                   `json:"project_id,omitempty"`          // issue's project, when present
 	ProjectTitle       string                   `json:"project_title,omitempty"`       // for surfacing in agent context
@@ -1960,10 +1963,8 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	// onboarding always lands in this branch. A non-fatal read: if the
 	// list fails we fall through with isFirstAgent=false rather than
 	// blocking creation, since the primary DB operation is the insert.
-	isFirstAgent := false
-	if existing, listErr := h.Queries.ListAgents(r.Context(), wsUUID); listErr == nil {
-		isFirstAgent = len(existing) == 0
-	}
+	existingAvatars, listErr := h.Queries.ListActiveAgentAvatars(r.Context(), wsUUID)
+	isFirstAgent := listErr == nil && len(existingAvatars) == 0
 
 	// A create has no prior token to restore, so if the caller submitted the
 	// public mask sentinel as gateway.token (e.g. replayed a masked GET body)
@@ -2035,7 +2036,7 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	avatarURL, ok := h.newAgentAvatar(w, r, req.AvatarURL)
+	avatarURL, ok := h.newAgentAvatar(w, r, req.AvatarURL, existingAvatars)
 	if !ok {
 		return
 	}
@@ -3704,7 +3705,7 @@ func (h *Handler) ListAgentTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	h.hydrateTaskAttributions(r.Context(), attributionsOf(resp))
 	if includeUsage {
-		if err := h.hydrateAgentTaskUsage(r.Context(), agent.ID, taskIDs, resp); err != nil {
+		if err := h.hydrateAgentTaskUsage(r.Context(), taskIDs, resp); err != nil {
 			if writeQueryCancellation(w, r, err) {
 				return
 			}

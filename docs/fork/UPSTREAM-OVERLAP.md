@@ -2,6 +2,7 @@
 
 Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md) (CHE-11644). Re-check of every ledger row against current upstream `main`.
 
+- Refresh 2026-12-14: upstream `main` `05ffe746a8` (2026-12-14 20:10 ICT, 97 commits after `v0.15.0`; `UPSTREAM_VERSION` stays `0.15.0`, no new tag) merged into fork `main` in CHE-12848 to adopt upstream `#12670` (`route_by_instructions` and `#Step` references, MUL-11131). Delta dispositions: see the v0.15.0 -> main (2026-12-14) table below.
 - Refresh 2026-12-12: Fork `main` `5f80f2873d5508fb1c5a390c38abdbff0e754421` vs upstream tag **`v0.15.0`** (`2e230d5e40549caa4ccafa71fb444274dfaccfbd`; fork `UPSTREAM_VERSION` updated from `0.14.3` to `0.15.0` in CHE-12509). Delta dispositions: see the v0.14.3 -> v0.15.0 table below.
 - Refresh 2026-12-11: Fork `main` `3db26d54b64c035259d1effb9137131babe70b87` (2026-12-11 ICT) vs upstream tag **`v0.14.3`** (`5258ad93a0001852ce81596c5bafcce2adaec56f`; fork `UPSTREAM_VERSION` updated from `0.14.1` to `0.14.3` in CHE-11951).
 - Delta `v0.14.1` (`49e38a0be8`) -> `v0.14.3` (`5258ad93a0`) & owner-approved Keep/Drop dispositions (CHE-11951): `C01`, `C73`, `C35`, `C22`/`O11`, `W01`–`W39`, and 10 zero-collision upstream migrations (`99zzzz44..53`, mapped in `server/cmd/migrate/renumber-map.json` after `origin/main` `99zzzz38..43`). Prior pin (`2026-12-07`, `fb2bfe36f1` vs `4f53a9e1e5`) verified rows `C01`–`X16` against `upstream/main`.
@@ -9,6 +10,16 @@ Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md)
 - **fork-only**: no upstream code covers the behavior. **overlaps**: upstream covers part; the recommendation says what the fork still adds. **upstreamed**: upstream covers all of it. **removed**: retired from fork `main`.
 - **Changed since v0.7.0**: upstream touched the overlapping code after the tag (matters for the reconcile step).
 - Confidence `high` = direct file or symbol hit or a directory absent upstream; `medium` = absence search; `low` = one weak signal.
+
+## v0.15.0 -> upstream main 2026-12-14 Overlap Dispositions (CHE-12848)
+
+| # | Area | Disposition |
+| --- | --- | --- |
+| 1 | `#12670` `route_by_instructions` and `{{status:key}}` step references | Adopt upstream `Step.RouteByInstructions`, `steprefs.go`, brief and status-map rules. Keep the fork `Edges`, `Entry`, `AdvanceOnCIGreen`, `AutoClose`, `SubWorkflow` and `Routing` (`multica issue route`) fields beside it. An `agent_done` edge still wins in `Definition.NextStatus`, so soft routing cannot bypass a guarded exit. |
+| 2 | Hard-gate safety (CHE-12837 finding) | Upstream `NormalizeHandoff` clears `next_status_key` and `back_status_key` when routing is on. The fork refuses a write that sets `route_by_instructions` and also names either status (`routeByInstructionsConflict`, HTTP 400 `invalid_handoff` / `invalid_workflow`, also on the decision-bound write path) so a fixed route is never cleared silently. Regression tests: `issueworkflow/route_by_instructions_hard_gates_test.go`, `handler/issue_workflow_route_hard_gates_test.go`. Loop cap, RGS-1, CHE-584 classes and `intake_hold` live in server code that `#Step` does not touch. |
+| 3 | Migrations | Upstream `814..819` renumbered to `99zzzz83..88` (past the fork's `99zzzz82`) in `server/cmd/migrate/renumber-map.json`; the three index migrations are registered in `concurrentIndexCleanups`. Fork `814..819` stay at their numbers. |
+| 4 | `HasPendingTaskForIssueAndAgent` (`#12644`) | Adopt upstream `HasUnstartedTaskForIssueAndAgent`; keep the fork `HasPendingTaskForIssueAndAgentAtStep` and related queries. |
+| 5 | `issue_snoozed` inbox type (MUL-11141) | Adopt; added to the fork inbox classification test as always-on. |
 
 ## v0.14.3 -> v0.15.0 Overlap Dispositions (CHE-12509, 2026-12-12)
 

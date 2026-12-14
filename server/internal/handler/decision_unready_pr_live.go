@@ -134,7 +134,7 @@ func probeLivePRViaApp(ctx context.Context, pr db.GithubPullRequest) (livePRStat
 	if appJWT == "" {
 		return livePRState{}, errors.New("github app credentials not configured")
 	}
-	token, err := createRepositoryInstallationToken(ctx, appJWT, pr.InstallationID, pr.RepoOwner, pr.RepoName)
+	token, err := createRepositoryInstallationToken(ctx, appJWT, pr.InstallationID, pr.RepoOwner, pr.RepoName, nil)
 	if err != nil {
 		return livePRState{}, fmt.Errorf("create repo installation token: %w", err)
 	}

@@ -125,7 +125,8 @@
     "doc_comment": "New comment on a doc",
     "doc_mentioned": "Mentioned in a doc",
     "blockers_done": "Waiting tasks ended",
-    "machine_drained": "Safe to shut down"
+    "machine_drained": "Safe to shut down",
+    "issue_snoozed": "Snooze reminder"
   },
   "labels": {
     "set_status_to": "Set status to",
@@ -240,7 +241,9 @@
     "failed": "Failed to snooze",
     "unsnooze_failed": "Failed to bring back",
     "view_empty": "Nothing snoozed",
-    "view_empty_description": "Snooze an issue from your inbox and it waits here until it's time to come back."
+    "view_empty_description": "Snooze an issue from your inbox and it waits here until it's time to come back.",
+    "cancel": "Cancel snooze",
+    "toast_cancelled": "Snooze cancelled"
   },
   "auto_archive_prompt": {
     "title": "Archive notifications once you've handled them",

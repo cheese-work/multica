@@ -591,7 +591,7 @@ func (h *Handler) prepareGitHubPRForInReview(ctx context.Context, pr db.ListPull
 	if appJWT == "" {
 		return errors.New("github app credentials not configured")
 	}
-	token, err := createRepositoryInstallationToken(ctx, appJWT, pr.InstallationID, pr.RepoOwner, pr.RepoName)
+	token, err := createRepositoryInstallationToken(ctx, appJWT, pr.InstallationID, pr.RepoOwner, pr.RepoName, nil)
 	if err != nil {
 		return fmt.Errorf("create repo installation token: %w", err)
 	}

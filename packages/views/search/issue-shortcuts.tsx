@@ -34,6 +34,7 @@ type PickerVerb = keyof typeof PICKER_PAGES;
 type IssueVerb =
   | PickerVerb
   | "runIssueQuickAction"
+  | "snoozeInboxItem"
   | "replyToIssue"
   | "copyIssueLink"
   | "copyIssueId";
@@ -41,6 +42,7 @@ type IssueVerb =
 const ISSUE_VERBS: readonly IssueVerb[] = [
   ...(Object.keys(PICKER_PAGES) as PickerVerb[]),
   "runIssueQuickAction",
+  "snoozeInboxItem",
   "replyToIssue",
   "copyIssueLink",
   "copyIssueId",
@@ -59,6 +61,7 @@ const ISSUE_VERBS: readonly IssueVerb[] = [
 export function IssueShortcuts() {
   const { t } = useT("search");
   const { t: tIssues } = useT("issues");
+  const { t: tInbox } = useT("inbox");
   const navigation = useOptionalNavigation();
   const currentWorkspace = useCurrentWorkspace();
   const wsPaths = currentWorkspace?.slug ? appPaths.workspace(currentWorkspace.slug) : null;
@@ -105,6 +108,14 @@ export function IssueShortcuts() {
           else toast.error(tIssues(($) => $.detail.link_copy_failed));
         });
       };
+    }
+    if (verb === "snoozeInboxItem") {
+      if (!single) return null;
+      return () =>
+        openPalettePage({
+          page: { type: "issue-snooze", issue: single },
+          crumbs: [single.identifier, tInbox(($) => $.snooze.action)],
+        });
     }
     if (!canEdit) return null;
     const crumb =
