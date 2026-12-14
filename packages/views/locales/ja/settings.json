@@ -1446,6 +1446,7 @@
     "status_paused": "一時停止中",
     "rate_limit_label": "GitHub API クォータ",
     "rate_limit_remaining": "残り {{remaining}} / {{limit}} リクエスト · {{time}} にリセット",
+    "rate_limit_graphql": "GraphQL: 残り {{remaining}} / {{limit}} リクエスト",
     "rate_limit_throttled": "制限中",
     "rate_limit_throttled_hint": "プッシュやプルリクエストの書き込みに余裕を残すため、バックグラウンドの読み取りを一時停止しています。",
     "rate_limit_no_data": "サーバー起動後に GitHub 呼び出しはありません。",
@@ -2198,6 +2199,12 @@
     "label": "PR マージ後のタスクのステータス",
     "description": "紐づいた PR がすべてマージされたときに適用され、今後のマージにのみ影響します。",
     "none": "変更しない"
+  },
+  "claude_attribution": {
+    "section_title": "Claude のコミット署名",
+    "label": "コミットと PR から Claude の署名を削除",
+    "description": "Claude エージェントは、コミットに「Co-Authored-By: Claude」を、プルリクエストの説明に Claude の署名行を追加しなくなります。オンにした後に開始する実行に適用されます。認証情報の分離下の実行は Claude Code の既定のままです。オンの間、エージェント独自の --settings 引数はデーモン自身の設定ファイルに置き換わります。",
+    "toast_failed": "設定を保存できませんでした。"
   },
   "layout": {
     "scope": {

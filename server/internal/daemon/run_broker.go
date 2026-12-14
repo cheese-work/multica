@@ -72,6 +72,9 @@ func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[st
 		"daemon_sandbox": daemonSandbox,
 	}
 	if err := s.client.postJSONWithToken(ctx, path, s.daemonToken, request, &response); err != nil {
+		if throttled := throttledFromRequestError(err); throttled != nil {
+			return "", time.Time{}, broker.GitIdentity{}, throttled
+		}
 		var reqErr *requestError
 		if errors.As(err, &reqErr) {
 			if up := upstreamFromTokenRefusal(reqErr.Body); up != nil {
@@ -89,6 +92,21 @@ func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[st
 	return response.Token, response.ExpiresAt, broker.GitIdentity{
 		Name: response.BotLogin, Email: response.BotLogin + "@users.noreply.github.com",
 	}, nil
+}
+
+// throttledFromRequestError turns the server's 429 (the shared GitHub quota is
+// below the write-headroom floor) into the broker's throttle error, keeping the
+// Retry-After the server advertised.
+func throttledFromRequestError(err error) *broker.ThrottledError {
+	var reqErr *requestError
+	if !errors.As(err, &reqErr) || reqErr.StatusCode != http.StatusTooManyRequests {
+		return nil
+	}
+	retry, convErr := strconv.Atoi(strings.TrimSpace(reqErr.RetryAfter))
+	if convErr != nil || retry < 0 {
+		retry = 0
+	}
+	return &broker.ThrottledError{RetryAfter: time.Duration(retry) * time.Second, Message: reqErr.Body}
 }
 
 func (s *serverTokenSource) resolveLaunch(repoID int64) (string, protocol.DaemonSandboxState, error) {
@@ -657,9 +675,9 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 	}
 	// A kept checkout with local work may sit on a branch the agent picked, not
 	// this task's own (or the server-pinned) branch. Keep the work, grant nothing.
-	// The exception is an earlier run's task branch for the same agent and
-	// issue: a follow-up run continues that work, so it pins that branch.
-	if res.Kept == repocache.KeptLocalWork && !repocache.IsSameIssueTaskBranch(res.BranchName, req.AgentName, t.IssueIdentifier) {
+	// The exception is an earlier run's task branch for the same issue, by any
+	// agent: a follow-up run continues that work, so it pins that branch.
+	if res.Kept == repocache.KeptLocalWork && !repocache.IsSameIssueTaskBranch(res.BranchName, t.IssueIdentifier) {
 		d.logger.Warn("run broker not pinned", "task_id", t.TaskID, "reason", "checkout kept on a branch not owned by this task")
 		return nil
 	}
@@ -685,13 +703,15 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 	head := gitOut(res.Path, "rev-parse", "HEAD")
 	base := head
 	if res.Kept != "" && def != "" {
-		// Resolve it in the checkout: an isolated checkout holds local commits
-		// the cache lacks, and the cache cannot name an ancestor of them. The
-		// base must be a commit the cache knows, never an unpushed HEAD (a
-		// bundle is built as HEAD ^base; CHE-12591).
-		mb := gitOut(res.Path, "merge-base", head, "refs/remotes/origin/"+def)
+		// The cache may lack HEAD when an earlier run committed work whose push
+		// never landed, so ask the checkout, which holds both sides. A base the
+		// cache does not hold makes every broker push fail ("bad object").
+		defRef := "refs/remotes/origin/" + def
+		mb := gitOut(bare, "merge-base", head, defRef)
 		if mb == "" {
-			mb = gitOut(bare, "merge-base", head, "refs/remotes/origin/"+def)
+			if tip := gitOut(bare, "rev-parse", "--verify", defRef+"^{commit}"); tip != "" {
+				mb = gitOut(res.Path, "merge-base", head, tip)
+			}
 		}
 		if mb != "" {
 			base = mb
@@ -721,6 +741,13 @@ func (d *Daemon) applyCommitAuthorAppIdentity(ctx context.Context, rb *runBroker
 		return nil
 	}
 	if !commitAuthorAppEnabled(d.workspaceSettings(workspaceID)) {
+		return nil
+	}
+	// CHE-12618: commit_author_app maps to broker-routed bot mode, whose
+	// checkout already wrote the bot attribution; re-applying the App identity
+	// would overwrite it. The legacy path stays only as the fallback for
+	// workspaces where bot mode is off (github_enabled=false).
+	if d.workspaceAgentGitIdentityMode(workspaceID) == "bot" {
 		return nil
 	}
 	slug, ok := strings.CutPrefix(repocache.RepoIdentity(repoURL), "github.com/")

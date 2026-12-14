@@ -2842,6 +2842,12 @@ const (
 	// live runtime offline over it is a destructive answer to a version
 	// question. It stops a fresh registration and nothing more.
 	builtinProbeIncompatibleProfile
+	// builtinProbeSandboxUnsupported: sandbox enforcement is on and this
+	// provider has no sandboxed launch (only claude and codex do), so every
+	// task routed to it would be refused at run time. Deterministic config, not
+	// an observation of the CLI: no confirmation round is needed, and a live
+	// runtime is demoted so routing skips it instead of crashing each task.
+	builtinProbeSandboxUnsupported
 )
 
 // demotableBuiltinProbeVerdict reports whether a verdict may take a LIVE
@@ -2863,7 +2869,7 @@ const (
 // learned this round.
 func demotableBuiltinProbeVerdict(verdict builtinProbeVerdict) bool {
 	switch verdict {
-	case builtinProbeBelowMinimum, builtinProbeProtocolSkew, builtinProbeNotExecutable, builtinProbeMissingProfile, builtinProbeProfileMigration:
+	case builtinProbeBelowMinimum, builtinProbeProtocolSkew, builtinProbeNotExecutable, builtinProbeMissingProfile, builtinProbeProfileMigration, builtinProbeSandboxUnsupported:
 		return true
 	}
 	return false
@@ -2872,9 +2878,9 @@ func demotableBuiltinProbeVerdict(verdict builtinProbeVerdict) bool {
 // builtinProbeNeedsConfirmation reports whether a demotable verdict must
 // reproduce across two probe rounds (confirmCondemned) before it is acted on.
 //
-// Only builtinProbeBelowMinimum does not: it is a pure function of a version
-// string this round already parsed, so a second look reaches the same
-// conclusion. The other demotable verdicts describe deterministic states but
+// Only builtinProbeBelowMinimum and builtinProbeSandboxUnsupported do not: each
+// is a pure function of data this round already holds (a parsed version, the
+// daemon's sandbox mode), so a second look reaches the same conclusion. The other demotable verdicts describe deterministic states but
 // rest on an observation that is not — an installer overwriting the bin entry in
 // place (the very repair we tell users to run), a DSH upgrade moving the
 // profile under a probe, or a museapp receptionist mid-upgrade answering one
@@ -2882,7 +2888,7 @@ func demotableBuiltinProbeVerdict(verdict builtinProbeVerdict) bool {
 // window later makes those windows impossible to mistake for a verdict, and
 // costs a genuinely broken provider one extra round.
 func builtinProbeNeedsConfirmation(verdict builtinProbeVerdict) bool {
-	return verdict != builtinProbeBelowMinimum
+	return verdict != builtinProbeBelowMinimum && verdict != builtinProbeSandboxUnsupported
 }
 
 const dshProfileMigrationReason = "the multica DSH profile needs manual migration; back up the profile, build a compatible " + dshMulticaRuntimePackage + " bundle from https://github.com/multica-ai/dsh-multica-runtime following its README, install the directory or tarball with dsh plugin, and update dsh.profile.bundles to load " + dshMulticaRuntimePackage + " instead of " + dshLegacyRuntimePackage + "; a dependencies entry alone does not load the runtime"
@@ -2995,6 +3001,12 @@ type builtinProbeResult struct {
 // not installed" apart from "CLI installed but dropped at registration", which
 // was previously only visible in the daemon log (MUL-5439).
 func (d *Daemon) probeBuiltinRuntime(ctx context.Context, name string, entry AgentEntry) builtinProbeResult {
+	// Fail fast: a provider the enforced sandbox cannot launch must never
+	// register, whether or not its CLI is installed (CHE-12598).
+	if reason := d.sandboxUnsupportedProviderReason(name); reason != "" {
+		d.logger.Warn("skip registering runtime: provider unsupported under sandbox enforcement", "name", name)
+		return builtinProbeResult{reason: reason, verdict: builtinProbeSandboxUnsupported}
+	}
 	// museapp has no local binary: version detection runs against the remote
 	// receptionist instead. This must come before any path resolution — an
 	// empty entry.Path is expected here, not a missing CLI.
@@ -4020,33 +4032,59 @@ func (d *Daemon) workspaceCoAuthoredByEnabled(workspaceID string) bool {
 	return *s.CoAuthoredByEnabled
 }
 
-// botGitIdentityRefusedByBroker reports whether this daemon must refuse
-// upstream Managed Bot Git identity ("bot" mode, MUL-10855). Bot mode hands
-// the agent a raw GitHub App contents:write token (GH_TOKEN and the
-// /repo/git-credential helper), which would bypass the per-run push broker's
-// confinement (S05-S07). Whenever a push broker is configured the daemon keeps
-// host identity plus the broker and refuses bot mode (CHE-12509 D3).
-func (d *Daemon) botGitIdentityRefusedByBroker() bool {
+// claudeStripAttribution reports whether this run's task-local Claude settings
+// must blank Claude Code's commit and PR attribution. The workspace setting
+// `claude_strip_attribution` (default off: Claude Code keeps its own default)
+// turns it on. It applies to the claude provider only, and never to a
+// credential-isolated run: that launch refuses a daemon --settings file, so
+// the run keeps Claude Code's default rather than failing.
+func (d *Daemon) claudeStripAttribution(task Task, provider string) bool {
+	if provider != "claude" || task.RequireCredentialIsolation {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	ws, ok := d.workspaces[task.WorkspaceID]
+	if !ok || len(ws.settings) == 0 {
+		return false
+	}
+	var s struct {
+		ClaudeStripAttribution *bool `json:"claude_strip_attribution"`
+	}
+	if err := json.Unmarshal(ws.settings, &s); err != nil {
+		return false
+	}
+	return s.ClaudeStripAttribution != nil && *s.ClaudeStripAttribution
+}
+
+// botGitIdentityBrokerRouted reports whether upstream Managed Bot Git identity
+// ("bot" mode, MUL-10855) runs through the per-run push broker (S05-S07)
+// instead of handing the agent a raw GitHub App token. With a broker
+// configured the daemon keeps bot attribution (bot author/committer, triggerer
+// co-author trailer, no host signing) but wires no credential helper, no HTTPS
+// pushurl rewrite and no GH_TOKEN: pushes and PR writes go through the broker's
+// task, repository and branch confinement (CHE-12616; supersedes the CHE-12509
+// D3 refusal).
+func (d *Daemon) botGitIdentityBrokerRouted() bool {
 	return d != nil && d.cfg.Broker != nil
 }
 
-// refuseBotGitIdentityMode maps a requested agent Git identity mode to the
-// mode this daemon will honor: "bot" becomes "host" while a push broker is
-// configured; every other value passes through unchanged.
-func (d *Daemon) refuseBotGitIdentityMode(mode string) string {
-	if mode == "bot" && d.botGitIdentityRefusedByBroker() {
-		return "host"
+// brokerKnowsRepo reports whether the broker config has a GitHub repository ID
+// for repoURL, i.e. the repository is connected for brokered pushes.
+func (d *Daemon) brokerKnowsRepo(repoURL string) bool {
+	if !d.botGitIdentityBrokerRouted() {
+		return false
 	}
-	return mode
+	slug, ok := strings.CutPrefix(repocache.RepoIdentity(repoURL), "github.com/")
+	id, known := d.cfg.Broker.RepoIDs[slug]
+	return ok && known && id > 0
 }
 
 // workspaceAgentGitIdentityMode returns "bot" when the workspace opted into
 // Managed Bot Git identity (with GitHub enabled) and "host" otherwise. A
-// configured push broker refuses bot mode (botGitIdentityRefusedByBroker).
+// configured push broker keeps the mode but routes it through the broker
+// (botGitIdentityBrokerRouted).
 func (d *Daemon) workspaceAgentGitIdentityMode(workspaceID string) string {
-	if d.botGitIdentityRefusedByBroker() {
-		return "host"
-	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	ws, ok := d.workspaces[workspaceID]
@@ -4063,10 +4101,18 @@ func (d *Daemon) workspaceAgentGitIdentityMode(workspaceID string) string {
 	if s.GitHubEnabled != nil && !*s.GitHubEnabled {
 		return "host"
 	}
-	if s.AgentGitIdentityMode == "bot" {
+	if s.AgentGitIdentityMode == "bot" || d.legacyCommitAuthorAppBot(ws.settings) {
 		return "bot"
 	}
 	return "host"
+}
+
+// legacyCommitAuthorAppBot reports whether the retired commit_author_app
+// opt-in maps to broker-routed bot mode on this daemon (CHE-12618). Like the
+// legacy path it needs server-minted tokens: local token sources and daemons
+// without a broker keep host identity.
+func (d *Daemon) legacyCommitAuthorAppBot(settings json.RawMessage) bool {
+	return d.cfg.Broker != nil && d.cfg.Broker.TokenSource == "server" && commitAuthorAppEnabled(settings)
 }
 
 // resolveTaskManagedGitHubToken mints a short-lived Bot GH_TOKEN for the agent
@@ -4074,7 +4120,7 @@ func (d *Daemon) workspaceAgentGitIdentityMode(workspaceID string) string {
 // single-repository tasks and multi-repository workspaces sharing one GitHub
 // App installation. Returns (token, botMode).
 func (d *Daemon) resolveTaskManagedGitHubToken(ctx context.Context, task Task) (string, bool) {
-	if d.botGitIdentityRefusedByBroker() {
+	if d.botGitIdentityBrokerRouted() {
 		// The push broker owns GitHub credentials for this run; never mint a
 		// raw Bot token into the agent environment.
 		return "", false
@@ -9897,15 +9943,6 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 			return TaskResult{}, fmt.Errorf("credential execution boundary unavailable: missing authenticated task/owner binding")
 		}
 	}
-	// D3 (CHE-12509): a configured push broker refuses upstream bot Git
-	// identity. Normalize the claim-time mode once so the prompt, the checkout
-	// record and the GH_TOKEN path all see host mode.
-	if refused := d.refuseBotGitIdentityMode(task.AgentGitIdentityMode); refused != task.AgentGitIdentityMode {
-		if taskLog != nil {
-			taskLog.Warn("agent git identity: bot mode refused because a push broker is configured; using host identity")
-		}
-		task.AgentGitIdentityMode = refused
-	}
 	phaseRecorder := taskPhaseRecorderFromContext(ctx)
 	phaseRecorder.Mark(taskPhasePrepareStarted)
 	// Per-run facts for the near-limit warning and timeout checkpoint.
@@ -10443,26 +10480,27 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 			// The canonical path the lock was taken on. Handing Reuse the raw
 			// PriorWorkDir instead would re-resolve it, so the directory we
 			// locked and the directory we use could differ.
-			WorkDir:               priorWorkDir,
-			Provider:              provider,
-			HarnessProfile:        harnessProfile,
-			CodexVersion:          codexVersion,
-			CodexBinaryPath:       codexBinaryPath,
-			ResumeSessionID:       task.PriorSessionID,
-			OpenclawBin:           openclawBin,
-			McpConfig:             effectiveMcpConfig,
-			CursorMcpAuthSource:   cursorMcpAuthSource,
-			CursorMcpAuthStore:    cursorMcpAuthStore,
-			CursorUserDataDir:     cursorUserDataDir,
-			OpenclawGateway:       openclawGateway,
-			HermesSourceHome:      hermesSourceHome,
-			HermesSourceMustExist: hermesSourceMustExist,
-			HermesEnv:             hermesEnv,
-			HermesMemoryStore:     hermesMemoryStore,
-			HermesSessionStore:    hermesSessionStore,
-			ReasonixEnv:           reasonixEnv,
-			CodexCustomArgs:       codexSandboxArgs,
-			Task:                  taskCtx,
+			WorkDir:                priorWorkDir,
+			Provider:               provider,
+			HarnessProfile:         harnessProfile,
+			CodexVersion:           codexVersion,
+			CodexBinaryPath:        codexBinaryPath,
+			ResumeSessionID:        task.PriorSessionID,
+			OpenclawBin:            openclawBin,
+			McpConfig:              effectiveMcpConfig,
+			CursorMcpAuthSource:    cursorMcpAuthSource,
+			CursorMcpAuthStore:     cursorMcpAuthStore,
+			CursorUserDataDir:      cursorUserDataDir,
+			OpenclawGateway:        openclawGateway,
+			HermesSourceHome:       hermesSourceHome,
+			HermesSourceMustExist:  hermesSourceMustExist,
+			HermesEnv:              hermesEnv,
+			HermesMemoryStore:      hermesMemoryStore,
+			HermesSessionStore:     hermesSessionStore,
+			ReasonixEnv:            reasonixEnv,
+			CodexCustomArgs:        codexSandboxArgs,
+			ClaudeStripAttribution: d.claudeStripAttribution(task, provider),
+			Task:                   taskCtx,
 		})
 		if err != nil {
 			return TaskResult{}, asEnvironmentSetupFailure(fmt.Errorf("reuse execution environment: %w", err))
@@ -10498,25 +10536,26 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 			AgentName:       agentName,
 			// This run already holds the claim (envClaim above) and the reset
 			// it implies; preparation must not try to take it again.
-			EnvRootPreclaimed:     true,
-			Provider:              provider,
-			HarnessProfile:        harnessProfile,
-			CodexVersion:          codexVersion,
-			CodexBinaryPath:       codexBinaryPath,
-			OpenclawBin:           openclawBin,
-			McpConfig:             effectiveMcpConfig,
-			CursorMcpAuthSource:   cursorMcpAuthSource,
-			CursorMcpAuthStore:    cursorMcpAuthStore,
-			CursorUserDataDir:     cursorUserDataDir,
-			OpenclawGateway:       openclawGateway,
-			HermesSourceHome:      hermesSourceHome,
-			HermesSourceMustExist: hermesSourceMustExist,
-			HermesEnv:             hermesEnv,
-			HermesMemoryStore:     hermesMemoryStore,
-			HermesSessionStore:    hermesSessionStore,
-			ReasonixEnv:           reasonixEnv,
-			CodexCustomArgs:       codexSandboxArgs,
-			Task:                  taskCtx,
+			EnvRootPreclaimed:      true,
+			Provider:               provider,
+			HarnessProfile:         harnessProfile,
+			CodexVersion:           codexVersion,
+			CodexBinaryPath:        codexBinaryPath,
+			OpenclawBin:            openclawBin,
+			McpConfig:              effectiveMcpConfig,
+			CursorMcpAuthSource:    cursorMcpAuthSource,
+			CursorMcpAuthStore:     cursorMcpAuthStore,
+			CursorUserDataDir:      cursorUserDataDir,
+			OpenclawGateway:        openclawGateway,
+			HermesSourceHome:       hermesSourceHome,
+			HermesSourceMustExist:  hermesSourceMustExist,
+			HermesEnv:              hermesEnv,
+			HermesMemoryStore:      hermesMemoryStore,
+			HermesSessionStore:     hermesSessionStore,
+			ReasonixEnv:            reasonixEnv,
+			CodexCustomArgs:        codexSandboxArgs,
+			ClaudeStripAttribution: d.claudeStripAttribution(task, provider),
+			Task:                   taskCtx,
 		}
 		if localAssignment.UsesWorktree() {
 			if err := prepareCtx.Err(); err != nil {

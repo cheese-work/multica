@@ -124,7 +124,7 @@ func TestRepoCheckoutCommitAuthorAppIdentityMatrix(t *testing.T) {
 		},
 		{
 			name:         "explicit off keeps host identity",
-			settings:     `{"commit_author_app":false}`,
+			settings:     `{"commit_author_app":false,"github_enabled":false}`,
 			tokenSource:  "server",
 			checkoutMode: repoCheckoutModeShared,
 			wantMint:     0,
@@ -133,7 +133,7 @@ func TestRepoCheckoutCommitAuthorAppIdentityMatrix(t *testing.T) {
 		},
 		{
 			name:         "on with local token source changes nothing",
-			settings:     `{"commit_author_app":true}`,
+			settings:     `{"commit_author_app":true,"github_enabled":false}`,
 			tokenSource:  "local",
 			checkoutMode: repoCheckoutModeShared,
 			wantMint:     0,
@@ -142,7 +142,7 @@ func TestRepoCheckoutCommitAuthorAppIdentityMatrix(t *testing.T) {
 		},
 		{
 			name:         "on with server token source sets App author and committer in shared checkout",
-			settings:     `{"commit_author_app":true}`,
+			settings:     `{"commit_author_app":true,"github_enabled":false}`,
 			tokenSource:  "server",
 			checkoutMode: repoCheckoutModeShared,
 			wantMint:     1,
@@ -151,7 +151,7 @@ func TestRepoCheckoutCommitAuthorAppIdentityMatrix(t *testing.T) {
 		},
 		{
 			name:         "on with server token source sets App author and committer in isolated checkout",
-			settings:     `{"commit_author_app":true}`,
+			settings:     `{"commit_author_app":true,"github_enabled":false}`,
 			tokenSource:  "server",
 			checkoutMode: repoCheckoutModeIsolated,
 			wantMint:     1,
@@ -160,7 +160,7 @@ func TestRepoCheckoutCommitAuthorAppIdentityMatrix(t *testing.T) {
 		},
 		{
 			name:        "on with server token source fails closed when token endpoint refuses",
-			settings:    `{"commit_author_app":true}`,
+			settings:    `{"commit_author_app":true,"github_enabled":false}`,
 			tokenSource: "server",
 			refuseMint:  true,
 			wantMint:    1,
@@ -372,7 +372,7 @@ func TestRepoCheckoutCommitAuthorAppRevertsToHostWhenToggledOff(t *testing.T) {
 	t.Setenv("GIT_CONFIG_VALUE_0", repoURL)
 
 	var currentSettings atomic.Value
-	currentSettings.Store(`{"commit_author_app":true}`)
+	currentSettings.Store(`{"commit_author_app":true,"github_enabled":false}`)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/daemon/workspaces/"+workspaceID+"/repos":
@@ -410,7 +410,7 @@ func TestRepoCheckoutCommitAuthorAppRevertsToHostWhenToggledOff(t *testing.T) {
 		if err := os.MkdirAll(modeDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		currentSettings.Store(`{"commit_author_app":true}`)
+		currentSettings.Store(`{"commit_author_app":true,"github_enabled":false}`)
 		runCheckout := func(taskID string) string {
 			task := Task{ID: taskID, WorkspaceID: workspaceID, RemoteMCPDaemonToken: "daemon-tok", Agent: &AgentData{Name: "Test Agent"}}
 			rb, err := applyRunBroker(sandbox.ModeOn, true, brokerCfg, d.brokerTokenSource(task), task, modeDir, map[string]string{}, quietLog())
@@ -442,7 +442,7 @@ func TestRepoCheckoutCommitAuthorAppRevertsToHostWhenToggledOff(t *testing.T) {
 		if wantApp := "multica-test-app[bot]|multica-test-app[bot]@users.noreply.github.com|multica-test-app[bot]|multica-test-app[bot]@users.noreply.github.com"; gotOn != wantApp {
 			t.Fatalf("%s on: identity = %q, want %q", mode, gotOn, wantApp)
 		}
-		currentSettings.Store(`{"commit_author_app":false}`)
+		currentSettings.Store(`{"commit_author_app":false,"github_enabled":false}`)
 		gotOff := runCheckout("task-off-" + mode)
 		if wantHost := "Host User|host@example.com|Host User|host@example.com"; gotOff != wantHost {
 			t.Fatalf("%s toggled off: identity = %q, want %q", mode, gotOff, wantHost)

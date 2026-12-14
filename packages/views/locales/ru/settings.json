@@ -1356,6 +1356,7 @@
     "status_paused": "Приостановлено",
     "rate_limit_label": "Квота GitHub API",
     "rate_limit_remaining": "Осталось {{remaining}} из {{limit}} запросов · сброс в {{time}}",
+    "rate_limit_graphql": "GraphQL: осталось {{remaining}} из {{limit}} запросов",
     "rate_limit_throttled": "Ограничено",
     "rate_limit_throttled_hint": "Фоновое чтение приостановлено, чтобы оставить запас для push и записи в pull request.",
     "rate_limit_no_data": "С запуска сервера вызовов GitHub не было.",
@@ -2113,6 +2114,12 @@
     "label": "После слияния PR переносить задачу в",
     "description": "Применяется, когда слиты все PR, связанные с задачей, — и только к слияниям начиная с этого момента.",
     "none": "Не менять"
+  },
+  "claude_attribution": {
+    "section_title": "Подпись Claude в коммитах",
+    "label": "Убрать подпись Claude из коммитов и PR",
+    "description": "Агенты Claude больше не добавляют «Co-Authored-By: Claude» в коммиты и строку авторства Claude в описания pull request. Действует для запусков, начатых после включения; запуски с изоляцией учётных данных сохраняют поведение Claude Code по умолчанию. Пока параметр включён, пользовательский аргумент --settings агента заменяется собственным файлом настроек демона.",
+    "toast_failed": "Не удалось сохранить настройку."
   },
   "layout": {
     "scope": {

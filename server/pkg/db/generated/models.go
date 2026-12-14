@@ -5183,6 +5183,27 @@ type WeixinLoginSession struct {
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 }
 
+type WorkflowGateEvaluation struct {
+	ID                 pgtype.UUID        `json:"id"`
+	WorkspaceID        pgtype.UUID        `json:"workspace_id"`
+	WorkflowID         pgtype.UUID        `json:"workflow_id"`
+	AttemptID          pgtype.UUID        `json:"attempt_id"`
+	IssueID            pgtype.UUID        `json:"issue_id"`
+	FromStatus         string             `json:"from_status"`
+	ToStatus           string             `json:"to_status"`
+	SnapshotRevision   int64              `json:"snapshot_revision"`
+	LockedRevision     int64              `json:"locked_revision"`
+	Gate               string             `json:"gate"`
+	Kind               string             `json:"kind"`
+	Mode               string             `json:"mode"`
+	Verdict            string             `json:"verdict"`
+	Reason             string             `json:"reason"`
+	PluginInvocationID pgtype.UUID        `json:"plugin_invocation_id"`
+	StatusActivityID   pgtype.UUID        `json:"status_activity_id"`
+	WriteOutcome       string             `json:"write_outcome"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+}
+
 type WorkflowWebhookEndpoint struct {
 	ID                   pgtype.UUID        `json:"id"`
 	WorkspaceID          pgtype.UUID        `json:"workspace_id"`
