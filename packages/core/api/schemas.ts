@@ -3064,6 +3064,26 @@ export const TaskProvenanceSchema = z.lazy(() => z.object({
   preset_name: z.string().catch("default"),
   thinking_level: NullableStringSchema,
   context_cap: NullableStringSchema,
+  session_resume: z.object({
+    reused: z.boolean().catch(false),
+    reason: z.string().catch(""),
+    step_changed: z.boolean().catch(false),
+  }).nullable().optional().catch(null),
+}));
+
+const SessionReuseSplitSchema = z.object({
+  total: z.number().catch(0),
+  reused: z.number().catch(0),
+  fresh: z.number().catch(0),
+});
+
+export const SessionReuseStatsSchema = z.lazy(() => z.object({
+  window_hours: z.number().catch(48),
+  total: z.number().catch(0),
+  reused: z.number().catch(0),
+  fresh: z.number().catch(0),
+  step_changed: SessionReuseSplitSchema.catch({ total: 0, reused: 0, fresh: 0 }),
+  reasons: z.record(z.string(), z.number()).catch({}),
 }));
 
 // Stale reasons are an open set, so `stale` stays a plain string.

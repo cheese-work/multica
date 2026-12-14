@@ -331,6 +331,21 @@ export interface AgentActivityBucket {
   duration_count?: number;
 }
 
+/** Issue-claim session-reuse counts over a trailing window (CHE-12665). A hit is reason `resumed`. */
+export interface SessionReuseSplit {
+  total: number;
+  reused: number;
+  fresh: number;
+}
+
+export interface SessionReuseStats extends SessionReuseSplit {
+  window_hours: number;
+  /** The same split restricted to claims whose workflow step changed since the prior run. */
+  step_changed: SessionReuseSplit;
+  /** Runs per bounded decision reason. */
+  reasons: Record<string, number>;
+}
+
 // 30-day total run count per agent, drives the Agents-list RUNS column.
 export interface AgentRunCount {
   agent_id: string;
@@ -457,6 +472,15 @@ export interface TaskProvenance {
   preset_name: string;
   thinking_level: string | null;
   context_cap: string | null;
+  /** Issue-claim session-reuse decision (CHE-12665); null = unrecorded (older runs, reruns, chat). */
+  session_resume?: TaskSessionResume | null;
+}
+
+/** `reused` is the hit/miss bit; `reason` is `resumed` on a hit, else why the session started fresh. */
+export interface TaskSessionResume {
+  reused: boolean;
+  reason: string;
+  step_changed: boolean;
 }
 
 /** One part of a run's first prompt, as the daemon accounted it (est. tokens = (bytes+3)/4). */

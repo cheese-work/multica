@@ -30,6 +30,7 @@ import { ModelPicker } from "./inspector/model-picker";
 import { RuntimePicker } from "./inspector/runtime-picker";
 import { ThinkingPropRow } from "./inspector/thinking-prop-row";
 import { useExecutionControls } from "./inspector/use-execution-controls";
+import { AgentSessionReuse } from "./agent-session-reuse";
 import { AgentPerformanceSummary, SuccessRate } from "./tabs/activity-tab";
 
 const ACCESS_ICONS = {
@@ -239,6 +240,15 @@ export function AgentPropertiesPanel({
       >
         <div className="py-1">
           <AgentPerformanceSummary agent={agent} />
+        </div>
+      </ObjectPanelSection>
+
+      <ObjectPanelSection
+        title={t(($) => $.tab_body.activity.section_session_reuse)}
+        defaultOpen={false}
+      >
+        <div className="py-1">
+          <AgentSessionReuse agentId={agent.id} />
         </div>
       </ObjectPanelSection>
     </div>

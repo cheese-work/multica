@@ -21,6 +21,19 @@ type TaskProvenance struct {
 	PresetName    string  `json:"preset_name"`    // "default" when the run used no preset
 	ThinkingLevel *string `json:"thinking_level"` // applied level if reported, else claimed
 	ContextCap    *string `json:"context_cap"`    // preset context args, space-joined
+	// SessionResume is the issue-claim session-reuse decision for this run;
+	// null when it was not recorded (older runs, rerun and chat claims).
+	SessionResume *TaskSessionResume `json:"session_resume"`
+}
+
+// TaskSessionResume is one issue-claim session-reuse decision. Reused is the
+// hit/miss bit; Reason is the bounded issueResumeReason* value that explains a
+// miss (for example claude_cache_ttl) and is "resumed" on a hit. StepChanged is
+// true when the prior run was on a different workflow step.
+type TaskSessionResume struct {
+	Reused      bool   `json:"reused"`
+	Reason      string `json:"reason"`
+	StepChanged bool   `json:"step_changed"`
 }
 
 func nonEmptyPtr(s string) *string {
@@ -69,6 +82,13 @@ func buildTaskProvenance(t db.AgentTaskQueue, rt *db.AgentRuntime, ag *db.Agent)
 	p.ContextCap = nonEmptyPtr(strings.Join(args, " "))
 	if t.PresetName.Valid && strings.TrimSpace(t.PresetName.String) != "" {
 		p.PresetName = t.PresetName.String
+	}
+	if r := strings.TrimSpace(t.SessionResumeReason.String); t.SessionResumeReason.Valid && r != "" {
+		p.SessionResume = &TaskSessionResume{
+			Reused:      r == issueResumeReasonResumed,
+			Reason:      r,
+			StepChanged: t.SessionResumeStepChanged.Valid && t.SessionResumeStepChanged.Bool,
+		}
 	}
 	return p
 }

@@ -30,6 +30,23 @@ func TestBuildTaskProvenance(t *testing.T) {
 		}
 	})
 
+	t.Run("session resume decision", func(t *testing.T) {
+		hit := buildTaskProvenance(db.AgentTaskQueue{
+			SessionResumeReason:      provText("resumed"),
+			SessionResumeStepChanged: pgtype.Bool{Bool: true, Valid: true},
+		}, rt, nil)
+		if hit.SessionResume == nil || !hit.SessionResume.Reused || hit.SessionResume.Reason != "resumed" || !hit.SessionResume.StepChanged {
+			t.Fatalf("resumed run must read as a reuse hit on a step change: %s", mustJSON(t, hit))
+		}
+		miss := buildTaskProvenance(db.AgentTaskQueue{SessionResumeReason: provText("claude_cache_ttl")}, rt, nil)
+		if miss.SessionResume == nil || miss.SessionResume.Reused || miss.SessionResume.Reason != "claude_cache_ttl" || miss.SessionResume.StepChanged {
+			t.Fatalf("stale session must read as a reuse miss: %s", mustJSON(t, miss))
+		}
+		if none := buildTaskProvenance(db.AgentTaskQueue{}, rt, nil); none.SessionResume != nil {
+			t.Fatalf("unrecorded decision must stay null: %s", mustJSON(t, none))
+		}
+	})
+
 	t.Run("applied wins over claimed once reported", func(t *testing.T) {
 		task := db.AgentTaskQueue{
 			ClaimedModel: provText("a"), AppliedModel: provText("b"), AppliedReportedAt: pgtype.Timestamptz{Valid: true},
@@ -45,7 +62,7 @@ func TestBuildTaskProvenance(t *testing.T) {
 			p.ThinkingLevel != nil || p.ContextCap != nil {
 			t.Fatalf("legacy provenance must be nulls + default: %s", mustJSON(t, p))
 		}
-		if s := mustJSON(t, p); s != `{"runtime_name":null,"host_name":null,"model":null,"preset_name":"default","thinking_level":null,"context_cap":null}` {
+		if s := mustJSON(t, p); s != `{"runtime_name":null,"host_name":null,"model":null,"preset_name":"default","thinking_level":null,"context_cap":null,"session_resume":null}` {
 			t.Fatalf("wire shape: %s", s)
 		}
 	})
@@ -125,8 +142,8 @@ func TestTaskReadsExposeProvenance(t *testing.T) {
 			for _, r := range rows {
 				got[r.ID] = string(r.Provenance)
 			}
-			wantRich := `{"runtime_name":"prov-box","host_name":"prov-host.local","model":"claude-sonnet-5-5","preset_name":"Deep","thinking_level":"high","context_cap":null}`
-			wantLegacy := `{"runtime_name":"prov-box","host_name":"prov-host.local","model":"current-agent-model","preset_name":"default","thinking_level":null,"context_cap":null}`
+			wantRich := `{"runtime_name":"prov-box","host_name":"prov-host.local","model":"claude-sonnet-5-5","preset_name":"Deep","thinking_level":"high","context_cap":null,"session_resume":null}`
+			wantLegacy := `{"runtime_name":"prov-box","host_name":"prov-host.local","model":"current-agent-model","preset_name":"default","thinking_level":null,"context_cap":null,"session_resume":null}`
 			if got[rich] != wantRich {
 				t.Errorf("rich provenance = %s, want %s", got[rich], wantRich)
 			}

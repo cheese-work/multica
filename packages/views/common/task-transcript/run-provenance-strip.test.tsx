@@ -34,6 +34,26 @@ describe("RunProvenanceStrip", () => {
     expect(screen.getByTestId("run-provenance")).toHaveTextContent(/^preset: default$/);
   });
 
+  it("shows a session reuse hit and a miss with its reason", () => {
+    const { rerender } = renderWithI18n(
+      <RunProvenanceStrip provenance={prov({ session_resume: { reused: true, reason: "resumed", step_changed: true } })} />,
+    );
+    let el = screen.getByTestId("run-provenance");
+    expect(el).toHaveTextContent("preset: Deep · session: reused");
+    expect(el.getAttribute("title")).toContain("Session: reused · step changed");
+    rerender(
+      <RunProvenanceStrip provenance={prov({ session_resume: { reused: false, reason: "claude_cache_ttl", step_changed: false } })} />,
+    );
+    el = screen.getByTestId("run-provenance");
+    expect(el).toHaveTextContent("session: fresh");
+    expect(el.getAttribute("title")).toContain("Session: fresh (claude_cache_ttl)");
+  });
+
+  it("omits the session part when the decision was not recorded", () => {
+    renderWithI18n(<RunProvenanceStrip provenance={prov({ session_resume: null })} />);
+    expect(screen.getByTestId("run-provenance")).not.toHaveTextContent("session:");
+  });
+
   it("renders nothing when the backend omits provenance", () => {
     renderWithI18n(<RunProvenanceStrip />);
     expect(screen.queryByTestId("run-provenance")).toBeNull();
