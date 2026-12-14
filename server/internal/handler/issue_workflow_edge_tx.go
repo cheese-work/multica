@@ -83,6 +83,12 @@ func (h *Handler) moveIssueOnEdgeTxWithRecovery(ctx context.Context, q *db.Queri
 	if err := assertIssueStatusStillActive(ctx, q, issue.WorkspaceID, to); err != nil {
 		return edgeMove{}, err
 	}
+	// Every system path into a step with an outcome_measured block gate meets
+	// it here (CHE-12607): the done edge of pr.merged, agent_done, CI and merge
+	// automation alike.
+	if err := h.guardOutcomeMove(ctx, q, issue, to); err != nil {
+		return edgeMove{}, err
+	}
 	assigneeTouched := false
 	if recovery != nil && recovery.forceAssignee != nil {
 		if params.AssigneeType.String != recovery.forceAssignee.Type || params.AssigneeID != recovery.forceAssignee.ID {
@@ -144,6 +150,7 @@ func (h *Handler) moveIssueOnEdgeTxWithRecovery(ctx context.Context, q *db.Queri
 		closed               *edgeMove
 		closedDetails        string
 		pendingMerge         bool
+		pendingOutcome       bool
 		pendingDetails       string
 		routingSkipReason    string
 		linkedBlockedDetails map[string]string
@@ -159,6 +166,8 @@ func (h *Handler) moveIssueOnEdgeTxWithRecovery(ctx context.Context, q *db.Queri
 			closed, closedDetails, willRun = &inner, d.Predicates, false
 		case closeOutcomePendingMerge:
 			pendingMerge, pendingDetails, willRun = true, d.Predicates, false
+		case closeOutcomePendingOutcome:
+			pendingOutcome, pendingDetails, willRun = true, d.Predicates, false
 		}
 	}
 	if willRun {
@@ -275,6 +284,8 @@ func (h *Handler) moveIssueOnEdgeTxWithRecovery(ctx context.Context, q *db.Queri
 				h.recordReviewActivity(ctx, issue.ID, "system", "", activityAutoClosed, map[string]string{"predicates": closedDetails})
 			case pendingMerge:
 				h.recordReviewActivity(ctx, issue.ID, "system", "", activityAutoClosePending, map[string]string{"predicates": pendingDetails})
+			case pendingOutcome:
+				h.recordPendingOutcome(ctx, updated, pendingDetails)
 			case linkedBlockedDetails != nil:
 				h.recordReviewActivity(ctx, issue.ID, "system", "", activityBlockedEntryLinked, linkedBlockedDetails)
 			}
