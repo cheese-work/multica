@@ -195,6 +195,15 @@ describe("useTimelineReadingAnchor", () => {
     expect(scroller.scrollTop).toBe(480);
   });
 
+  it("holds the reading point when a row resizes after scroll input but before the scroll event", () => {
+    mount();
+    fireEvent.wheel(scroller);
+    scroller.scrollTop += 40;
+    resize(0, 80);
+    expect(rowTop(2) - VIEWPORT_TOP).toBe(-90);
+    expect(scroller.scrollTop).toBe(370);
+  });
+
   it("does nothing before the reader has scrolled (landing and restore own the position)", () => {
     mount();
     resize(0, 80);

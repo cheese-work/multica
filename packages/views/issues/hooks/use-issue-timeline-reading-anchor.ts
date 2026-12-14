@@ -42,7 +42,7 @@ export function useTimelineReadingAnchor(
   useEffect(() => {
     if (!scrollEl || !contentEl || typeof ResizeObserver === "undefined") return;
     const guard = createCorrectionGuard();
-    let anchor: { el: Element; row: Element | null; top: number } | null = null;
+    let anchor: { el: Element; row: Element | null; top: number; scrollTop: number } | null = null;
     const watched = new Set<Element>();
     const observer = new ResizeObserver(() => hold());
     const watch = (el: Element) => {
@@ -105,7 +105,7 @@ export function useTimelineReadingAnchor(
       )) {
         const rect = el.getBoundingClientRect();
         if (rect.bottom > viewportTop && rect.top < viewportBottom) {
-          anchor = { el, row: null, top: rect.top - viewportTop };
+          anchor = { el, row: null, top: rect.top - viewportTop, scrollTop: scrollEl.scrollTop };
           sync();
           return;
         }
@@ -121,7 +121,7 @@ export function useTimelineReadingAnchor(
             leaf.getBoundingClientRect().top <= viewportTop
               ? (nextStart(leaf, viewportTop, viewportBottom) ?? leaf)
               : leaf;
-          anchor = { el, row, top: el.getBoundingClientRect().top - viewportTop };
+          anchor = { el, row, top: el.getBoundingClientRect().top - viewportTop, scrollTop: scrollEl.scrollTop };
         }
         break;
       }
@@ -131,21 +131,22 @@ export function useTimelineReadingAnchor(
       sync();
       if (!state.current.active || !anchor) return;
       if (!anchor.el.isConnected) return capture();
-      const delta = anchor.el.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top - anchor.top;
+      const expectedTop = anchor.top - (scrollEl.scrollTop - anchor.scrollTop);
+      const delta = anchor.el.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top - expectedTop;
       if (Math.abs(delta) < 1) return;
       if (!guard.allow(delta)) return capture();
       scrollEl.scrollTop += delta;
+      anchor = { ...anchor, top: expectedTop, scrollTop: scrollEl.scrollTop };
     };
 
     let inputFrame: number | undefined;
     const stopInput = onUserScrollInput(scrollEl, () => {
       state.current.epoch += 1;
       state.current.active = true;
-      // Input precedes the scroll event. Drop the old position now and capture
-      // after this frame's scroll has landed, so a resize callback cannot undo
-      // movement the reader just requested.
+      // Keep the prior position until scroll or resize supplies the new one.
+      // The anchor's scrollTop lets a resize callback account for movement in
+      // the gap before the scroll event.
       if (!anchor) capture();
-      else anchor = null;
       if (inputFrame !== undefined) cancelAnimationFrame(inputFrame);
       inputFrame = requestAnimationFrame(() => {
         inputFrame = undefined;
