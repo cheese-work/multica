@@ -187,6 +187,10 @@ type Config struct {
 	// non-boolean never reaches this struct.
 	LLMDisableThinking      bool
 	ProviderRecoveryBaseURL string
+	// ProviderRecoveryProbeModel and ProviderRecoveryProbeToken enable the
+	// provider-scoped recovery probe (CHE-12421). Both empty keeps the canary.
+	ProviderRecoveryProbeModel string
+	ProviderRecoveryProbeToken string
 	// ServerVersion is the build version of the running API binary (the same
 	// value main.go stamps via -X main.version and reports on /metrics).
 	// Surfaced through /api/config so self-hosted operators can confirm which
@@ -275,7 +279,11 @@ type Handler struct {
 	// githubAllowlist is the GITHUB_ALLOWED_ACCOUNT_IDS policy (CHE-3418).
 	githubAllowlist         githubAllowlist
 	githubDaemonTokenMinter daemonGitHubTokenMinter
-	githubDaemonTokenNow    func() time.Time
+	githubTokenAdmitter     githubTokenAdmitter
+	// githubInstallationRepoLister overrides how the repo-ID sync lists an
+	// installation's repositories (CHE-12428); nil calls GitHub.
+	githubInstallationRepoLister githubInstallationRepoLister
+	githubDaemonTokenNow         func() time.Time
 	// workflowWriter overrides how workflow deliveries are stored; nil means the
 	// default transaction-per-workspace writer. Tests inject faults through it.
 	workflowWriter workflowWriter
@@ -588,7 +596,11 @@ type Handler struct {
 	// readPRCommits overrides the PR commit read of the review-independence
 	// rule (CHE-9319); nil uses the GitHub App client.
 	readPRCommits func(ctx context.Context, installationID int64, owner, repo string, number int32) ([]reviewindependence.PRCommit, error)
-	cfg           Config
+	// workflowFailoverFinalDecision is the internal seam of the final
+	// failover decision (reviewer exhaustion). Only tests set it: production
+	// keeps committing the baseline identity until attribution is wired.
+	workflowFailoverFinalDecision bool
+	cfg                           Config
 }
 
 // StackAutolinkEnqueuer is the trigger side of ghstack.Dispatcher.
@@ -660,7 +672,7 @@ func New(queries *db.Queries, txStarter txStarter, hub *realtime.Hub, bus *event
 	if probeErr != nil {
 		slog.Error("provider recovery probe configuration is invalid", "error", probeErr)
 	} else if probe != nil {
-		taskSvc.ProviderFailureProbe = probe
+		taskSvc.ProviderFailureProbe = probe.WithRecoveryInference(cfg.ProviderRecoveryProbeModel, cfg.ProviderRecoveryProbeToken)
 	}
 	if daemonHub != nil {
 		taskSvc.TerminalWakeup = daemonHub

@@ -224,7 +224,7 @@ cd ~/.multica/cursor-mcp-auth/<agent-id>/user-login/workdir && CURSOR_DATA_DIR=~
 
 仓库还可以在 `.multica/worktree.toml`（支持 `cow`、`shared` 与可选 `copy_budget`）或 `.worktreeinclude` 中声明已被 `.gitignore` 忽略的依赖目录，使新建 worktree 复用大型依赖而无需每次重装：`cow` 项优先通过写时复制克隆（macOS APFS `clonefile`、Linux Btrfs/XFS `FICLONE`），不可用时回退为有上限的复制（默认 `2 GiB` / `50,000` 项）；`shared` 项创建符号链接（Windows 为目录联接），清理 worktree 前会安全解除链接。仅允许仓库内相对路径且已被忽略的未跟踪路径。
 
-当守护进程启用服务端签发的 GitHub 令牌（`MULTICA_BROKER_CONFIG` 中 `"token_source": "server"` 且服务端设置 `MULTICA_GITHUB_TOKEN_SOURCE=on`）时，缓存的远程克隆、拉取、远端清理以及隔离检出的源站回退操作都必须绑定正在执行的任务，并使用单次操作作用域的只读令牌（`contents:read`、`metadata:read`）进行认证，在 Git 命令完成后立即吊销。服务端模式对**公开与私有仓库均采取故障关闭（fail-closed）策略**：如果仓库缺少 `MULTICA_BROKER_CONFIG` 中 `repo_ids["owner/repo"]` 的正整数映射，或工作区未连接匹配的 GitHub App 安装，操作会在任何匿名 Git 调用、credential helper/PAT/本地私钥回退或缓存更新之前显式失败并报错（例如 `no GitHub repository ID configured for ...` 或 `mint_stage=repo_not_configured`）。已有的有效本地缓存会完整保留（仅本地缓存/陈旧恢复路径不访问网络），而无任务上下文的后台同步会跳过网络操作。要补全缺失的仓库映射，请在 `MULTICA_BROKER_CONFIG` 指向的 JSON 文件的 `repo_ids` 中添加 `"owner/repo": <数字仓库 ID>`，确认工作区在 **设置 → 代码** 中已连接对应的 GitHub App 安装，然后重启守护进程以加载配置。
+当守护进程启用服务端签发的 GitHub 令牌（`MULTICA_BROKER_CONFIG` 中 `"token_source": "server"` 且服务端设置 `MULTICA_GITHUB_TOKEN_SOURCE=on`）时，缓存的远程克隆、拉取、远端清理以及隔离检出的源站回退操作都必须绑定正在执行的任务，并使用单次操作作用域的只读令牌（`contents:read`、`metadata:read`）进行认证，在 Git 命令完成后立即吊销。服务端模式对**公开与私有仓库均采取故障关闭（fail-closed）策略**：如果仓库缺少 `MULTICA_BROKER_CONFIG` 中 `repo_ids["owner/repo"]` 的正整数映射，或工作区未连接匹配的 GitHub App 安装，操作会在任何匿名 Git 调用、credential helper/PAT/本地私钥回退或缓存更新之前显式失败并报错（例如 `no GitHub repository ID configured for ...` 或 `mint_stage=repo_not_configured`）。已有的有效本地缓存会完整保留（仅本地缓存/陈旧恢复路径不访问网络），而无任务上下文的后台同步会跳过网络操作。仓库 ID 先取自 `MULTICA_BROKER_CONFIG` 中可选的本地 `repo_ids["owner/repo"]` 覆盖项，再取自服务端：工作区已连接的 GitHub App 安装会报告每个仓库的 ID，**设置 → 代码 → 仓库 ID**（或 `multica repo sync`）可刷新绑定，因此主机无需逐个仓库配置，`repo_ids` 可省略。两处都未映射的仓库仍会安全失败。
 
 启用沙箱的运行还会从任务启动起以只读、未锁定（unpinned）状态监听 broker 套接字（`MULTICA_BROKER_SOCKET`），并采用基于任务启动属性的权限边界：普通受限运行在检出前即可对已配置仓库执行只读 `gh` 命令；intake 运行严格将 `gh` 读取限制在已验证的固定仓库与 `repo_ids` 的交集内；提权（elevated）运行在检出前后一律以 `HTTP 403` 拒绝所有原始读令牌路由，同时保留受中介的只读代理。变更路由（`/pin`、`/push`、`/pr`、`/base-refresh`）在首次归属本任务的 `multica repo checkout` 原子固定写范围之前均返回 `HTTP 403`。
 
@@ -422,14 +422,14 @@ Qoder Cloud Agents 通过远端会话执行分配的任务。Multica 服务端�
 
 当某个服务商持续返回 5xx 错误时，Multica 会为工作区内的该服务商打开熔断器，并暂缓新的运行，而不是逐个让它们失败。使用该服务商的智能体会显示一条提示，包含服务商、熔断器打开时间和下次探测时间（均为 ICT）。请在该时间之后再次触发智能体，或请工作区管理员重置熔断器。
 
-冷却结束后，由一次探测运行决定熔断器关闭还是再次打开。每次自动 open、half-open、close、reopen 以及每次手动重置，都会写入审计日志，记录操作者、时间和之前的状态。
+冷却结束后，熔断器进入 half-open，由一次有时限的健康探测决定它开始排空已挂起的任务（随后关闭），还是以翻倍的冷却时间再次打开。服务商探测是通过网关向服务商发出的一次带认证的 1 token 请求（`MULTICA_PROVIDER_RECOVERY_BASE_URL`、`MULTICA_PROVIDER_RECOVERY_PROBE_MODEL` 和 `MULTICA_PROVIDER_PROBE_CREDENTIAL`），只有 2xx 响应才算恢复，且仅支持 Anthropic。未配置此类探测时，改由一次探测运行（金丝雀任务）决定。每次自动 open、half-open、close、reopen 以及每次手动重置，都会写入审计日志，记录操作者、时间和之前的状态。
 
 ```bash
 multica runtime breaker list
 multica runtime breaker reset <provider>
 ```
 
-`list` 显示各服务商的状态、失败次数、打开时间和下次探测时间。`reset` 强制关闭熔断器，仅工作区所有者和管理员可用。同样的数据也可通过 API 获取：`GET /api/workspaces/{id}/provider-breakers` 列出熔断器，`POST /api/workspaces/{id}/provider-breakers/{provider}/reset` 重置其中一个。
+`list` 显示各服务商的状态（`closed`、`open`、`half_open`、`draining`）、失败次数、打开时间、下次探测时间，以及上次探测时间和方式（`probe` 或 `canary`）。`reset` 强制关闭熔断器，仅工作区所有者和管理员可用。同样的数据也可通过 API 获取：`GET /api/workspaces/{id}/provider-breakers` 列出熔断器，`POST /api/workspaces/{id}/provider-breakers/{provider}/reset` 重置其中一个。
 
 在网页应用的 **设置 → 服务商熔断器** 中可以查看每个服务商的同样状态。所有者和管理员会看到带确认对话框的 **重置** 按钮；其他成员只能只读查看。
 

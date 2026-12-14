@@ -118,6 +118,7 @@ var routeParamsOutsideProjects = map[string]outsideProjectParam{
 	"quick-actions/{quickActionId}":  {why: "a workspace quick action", value: func(f *privateRouteFixture) string { return f.shared.quickActionID }},
 	"issue-statuses/{id}":            {why: "a workspace issue status"},
 	"issue-workflows/{id}":           {why: "a workspace workflow; the projects using it are filtered out of its payload"},
+	"workflows/{id}":                 {why: "a workspace workflow (alias of issue-workflows/{id}); gate evidence of issues in hidden projects is filtered out"},
 	"wakeup-definitions/{rule}":      {why: "a configuration key; the containing issue, project, or workspace is checked separately", value: func(*privateRouteFixture) string { return "child_done" }},
 	"handoffs/{status}":              {why: "a workflow handoff status key"},
 	"project-folders/{id}":           {why: "a workspace folder of projects"},
