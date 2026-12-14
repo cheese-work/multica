@@ -97,6 +97,11 @@ func runPRRequest(cmd *cobra.Command, sock string, req broker.PRRequest) error {
 	if err := precheckPR(cmd, req); err != nil {
 		return err
 	}
+	if req.Repo == "" {
+		// A run that works in several repositories needs the broker told which
+		// one this checkout is; without an origin it acts on the first pin.
+		req.Repo = broker.OriginSlug(".")
+	}
 	res, err := broker.PR(cmd.Context(), sock, req)
 	if err != nil {
 		return err
