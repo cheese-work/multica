@@ -48,6 +48,38 @@ func failoverNonAuthorActiveTasks(t *testing.T, c thirdLabCase, issueID string) 
 	return dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id <> $2 AND status IN ('queued','dispatched','running')`, issueID, c.anthropicAuthor)
 }
 
+// failoverTaskRows is every task row on the issue in any status, deferred included.
+func failoverTaskRows(t *testing.T, issueID string) map[string]string {
+	t.Helper()
+	rows, err := testPool.Query(context.Background(), `SELECT id::text, agent_id::text FROM agent_task_queue WHERE issue_id = $1`, issueID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var id, agent string
+		if err := rows.Scan(&id, &agent); err != nil {
+			t.Fatal(err)
+		}
+		out[id] = agent
+	}
+	return out
+}
+
+func requireSameTasks(t *testing.T, when, issueID string, want map[string]string) {
+	t.Helper()
+	got := failoverTaskRows(t, issueID)
+	if len(got) != len(want) {
+		t.Fatalf("%s: task rows %v, want exactly the fixture tasks %v", when, got, want)
+	}
+	for id := range want {
+		if _, ok := got[id]; !ok {
+			t.Fatalf("%s: fixture task %s missing from %v", when, id, got)
+		}
+	}
+}
+
 func failoverDecisionActivities(t *testing.T, issueID string) int {
 	t.Helper()
 	return dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND (action = 'workflow_failover' OR details ? 'dispatch_decision_id')`, issueID)
@@ -106,44 +138,72 @@ func TestWorkflowFailoverAcceptanceV1BaselineUnchanged(t *testing.T) {
 	}
 }
 
-// V2: an openai... here the held primary is Anthropic (the author's lab); every
-// automatic author-style status selects the configured Google agent and runtime,
-// and issue, task, activity and role evidence share one decision ID.
-func TestWorkflowFailoverAcceptanceV2AuthorStatusesSelectConfiguredAlternate(t *testing.T) {
-	statuses := []string{"in_progress", "todo", "investigating", "approved", "agent_accepted"}
-	c := newAcceptanceAuthorCase(t, nil)
-	seedProviderBreaker(t, "anthropic", "open")
-	for _, key := range statuses {
-		switch key {
-		case "investigating", "approved":
-			createTestCustomStatus(t, key, "started")
-		case "agent_accepted":
-			createTestCustomStatus(t, key, "done")
+// V2: OpenAI is held. Every automatic status selects the configured Google
+// agent on its pinned runtime: the author handler on in_progress, the routing
+// agent on todo, and static agent handlers on investigating, approved and
+// agent_accepted. Issue, task, activity and role evidence share one decision ID
+// and the decision records the openai -> google provider keys.
+func TestWorkflowFailoverAcceptanceV2AutomaticStatusesSelectConfiguredAlternate(t *testing.T) {
+	c := newFailoverReviewCase(t, true, func(c *thirdLabCase, settings map[string]any) {
+		settings["capability_routing"].(map[string]any)["default"].(map[string]any)["author"] = c.openaiAuthor
+		settings["workflow_failover"].(map[string]any)["routes"] = map[string]any{
+			c.openaiAuthor: []map[string]string{{"agent_id": c.googleAuthor, "runtime_id": agentRuntime(t, c.googleAuthor)}},
 		}
-		setColumnHandoff(t, c.projectID, key, map[string]any{
-			"handler": map[string]any{"type": "author"}, "instructions": "Work " + key,
-		}).Want(http.StatusOK)
+		settings["background_agents"] = map[string]any{"routing": map[string]any{"agent_id": c.openaiAuthor}}
+	})
+	// The routing agent must be visible with a live runtime (CHE-4117).
+	dbfx.Exec(t, `UPDATE agent SET visibility = 'workspace' WHERE id = $1`, c.openaiAuthor)
+	dbfx.Exec(t, `UPDATE agent_runtime SET status = 'online', last_seen_at = now() WHERE id = (SELECT runtime_id FROM agent WHERE id = $1)`, c.openaiAuthor)
+
+	cases := []struct {
+		status, handler string
+	}{
+		{"in_progress", "author"},
+		{"todo", "routing"},
+		{"investigating", "static"},
+		{"approved", "static"},
+		{"agent_accepted", "static"},
 	}
-	for _, key := range statuses {
-		t.Run(key, func(t *testing.T) {
-			from := "backlog"
-			if key == "todo" {
-				from = "in_review"
-			}
-			issueID := dbfx.Issue(t, "fix(router): v2 "+key+" "+workflowTestSuffix(), testutil.Cols{"project_id": c.projectID, "status": from})
-			updateIssueForTest(t, issueID, map[string]any{"status": key}).Want(http.StatusOK)
+	for _, tc := range cases {
+		switch tc.status {
+		case "investigating", "approved":
+			createTestCustomStatus(t, tc.status, "started")
+		case "agent_accepted":
+			createTestCustomStatus(t, tc.status, "done")
+		}
+		switch tc.handler {
+		case "author":
+			setColumnHandoff(t, c.projectID, tc.status, map[string]any{
+				"handler": map[string]any{"type": "author"}, "instructions": "Implement.",
+			}).Want(http.StatusOK)
+		case "routing":
+			// A routing agent replaces the static handler of the column.
+			setColumnHandoff(t, c.projectID, tc.status, handToAgent(c.anthropicAuthor, "Triage.")).Want(http.StatusOK)
+		default:
+			setColumnHandoff(t, c.projectID, tc.status, handToAgent(c.openaiAuthor, "Work "+tc.status)).Want(http.StatusOK)
+		}
+	}
+	seedProviderBreaker(t, "openai", "open")
+
+	for _, tc := range cases {
+		t.Run(tc.status+"/"+tc.handler, func(t *testing.T) {
+			issueID := dbfx.Issue(t, "fix(router): v2 "+tc.status+" "+workflowTestSuffix(), testutil.Cols{"project_id": c.projectID, "status": "backlog"})
+			updateIssueForTest(t, issueID, map[string]any{"status": tc.status}).Want(http.StatusOK)
 
 			status, _, id := issueStatusAndAssignee(t, issueID)
-			if status != key || id != c.googleAuthor {
-				t.Fatalf("got (%s,%s), want (%s,%s)", status, id, key, c.googleAuthor)
+			if status != tc.status || id != c.googleAuthor {
+				t.Fatalf("got (%s,%s), want (%s,%s)", status, id, tc.status, c.googleAuthor)
 			}
 			d, ok := loadDecision(t, issueID)
-			if !ok || d.Reason != "provider_breaker_hold" || d.Step != key || d.Selected != c.googleAuthor || d.Original != c.anthropicAuthor {
-				t.Fatalf("decision = %+v ok=%v, want provider_breaker_hold %s %s -> %s", d, ok, key, c.anthropicAuthor, c.googleAuthor)
+			if !ok || d.Reason != "provider_breaker_hold" || d.Step != tc.status || d.Selected != c.googleAuthor || d.Original != c.openaiAuthor {
+				t.Fatalf("decision = %+v ok=%v, want provider_breaker_hold %s %s -> %s", d, ok, tc.status, c.openaiAuthor, c.googleAuthor)
 			}
-			var selRuntime, taskRuntime string
-			dbfx.QueryRow(t, `SELECT selected_runtime_id::text FROM workflow_dispatch_decision WHERE id = $1`, d.ID).Scan(&selRuntime)
-			dbfx.QueryRow(t, `SELECT runtime_id::text FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2`, issueID, c.googleAuthor).Scan(&taskRuntime)
+			var origProv, selProv, selRuntime, taskRuntime, ctxOrig, ctxSel string
+			dbfx.QueryRow(t, `SELECT original_provider, selected_provider, selected_runtime_id::text FROM workflow_dispatch_decision WHERE id = $1`, d.ID).Scan(&origProv, &selProv, &selRuntime)
+			dbfx.QueryRow(t, `SELECT runtime_id::text, context->'workflow_failover'->>'original_provider', context->'workflow_failover'->>'selected_provider' FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2`, issueID, c.googleAuthor).Scan(&taskRuntime, &ctxOrig, &ctxSel)
+			if origProv != "openai" || selProv != "google" || ctxOrig != "openai" || ctxSel != "google" {
+				t.Fatalf("provider keys decision=(%s,%s) task context=(%s,%s), want openai -> google", origProv, selProv, ctxOrig, ctxSel)
+			}
 			if want := agentRuntime(t, c.googleAuthor); selRuntime != want || taskRuntime != want {
 				t.Fatalf("runtime decision=%s task=%s, want pinned %s", selRuntime, taskRuntime, want)
 			}
@@ -153,8 +213,14 @@ func TestWorkflowFailoverAcceptanceV2AuthorStatusesSelectConfiguredAlternate(t *
 			if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_failover' AND details->>'dispatch_decision_id' = $2`, issueID, d.ID); n != 1 {
 				t.Fatalf("workflow_failover activity = %d, want 1", n)
 			}
-			if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_role' AND details->>'agent_id' = $2 AND details->>'dispatch_decision_id' = $3`, issueID, c.googleAuthor, d.ID); n != 1 {
-				t.Fatalf("workflow_role rows carrying the decision = %d, want 1", n)
+			// Author steps record a role row; routing and static handlers may not.
+			if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_role' AND details->>'agent_id' <> $2`, issueID, c.googleAuthor); n != 0 {
+				t.Fatalf("role rows for an agent other than the selected one = %d, want 0", n)
+			}
+			if tc.handler == "author" {
+				if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_role' AND details->>'agent_id' = $2 AND details->>'dispatch_decision_id' = $3`, issueID, c.googleAuthor, d.ID); n != 1 {
+					t.Fatalf("workflow_role rows carrying the decision = %d, want 1", n)
+				}
 			}
 			if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id <> $2`, issueID, c.googleAuthor); n != 0 {
 				t.Fatalf("tasks on the held primary or others = %d, want 0", n)
@@ -245,8 +311,26 @@ func TestWorkflowFailoverAcceptanceV5BreakerExhaustionAllCallersAndHandlers(t *t
 					t.Fatalf("fixture: held labs already authored %d tasks", n)
 				}
 
+				var callerTask string
 				if caller == "agent" {
-					agentCallerMove(t, c, issueID).Want(http.StatusOK)
+					callerTask = dbfx.Task(t, c.anthropicAuthor, testutil.Cols{
+						"issue_id": issueID, "runtime_id": agentRuntime(t, c.anthropicAuthor), "status": "running", "workflow_step": "in_progress",
+						"originator_user_id": testUserID, "accountable_user_id": testUserID,
+					})
+				}
+				// Every task row (any status, deferred included) belongs to the
+				// author/caller fixtures; none may be added until the explicit retry.
+				fixtureTasks := failoverTaskRows(t, issueID)
+				if len(fixtureTasks) == 0 {
+					t.Fatal("fixture has no author task")
+				}
+				for id, agentID := range fixtureTasks {
+					if agentID != c.anthropicAuthor {
+						t.Fatalf("fixture task %s belongs to %s, want the anthropic author only", id, agentID)
+					}
+				}
+				if caller == "agent" {
+					agentUpdateIssue(t, issueID, c.anthropicAuthor, callerTask, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
 				} else {
 					updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
 				}
@@ -265,20 +349,17 @@ func TestWorkflowFailoverAcceptanceV5BreakerExhaustionAllCallersAndHandlers(t *t
 				if n := failoverTypedActivities(t, issueID); n != 1 {
 					t.Fatalf("typed blocked activity (exact reason %q) = %d, want 1", failoverExhaustedReason, n)
 				}
-				for _, agentID := range []string{c.openaiRev, c.googleRev, c.blockedOwner} {
-					if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status IN ('queued','dispatched','running')`, issueID, agentID); n != 0 {
-						t.Fatalf("active task for %s = %d, want 0 (no reviewer or blocked-handler run)", agentID, n)
-					}
-				}
+				requireSameTasks(t, "after block", issueID, fixtureTasks)
 
 				// Repeat from blocked: same cause, nothing duplicated.
 				updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
 				if n := dbfx.Count(t, `SELECT count(*) FROM workflow_dispatch_decision WHERE issue_id = $1`, issueID); n != 1 {
 					t.Fatalf("decisions after repeat = %d, want 1", n)
 				}
-				if n := failoverTypedActivities(t, issueID); n != 1 || failoverNonAuthorActiveTasks(t, c, issueID) != 0 {
-					t.Fatalf("repeat duplicated evidence: activity=%d tasks=%d", n, failoverNonAuthorActiveTasks(t, c, issueID))
+				if n := failoverTypedActivities(t, issueID); n != 1 {
+					t.Fatalf("repeat duplicated activity: %d", n)
 				}
+				requireSameTasks(t, "after repeat", issueID, fixtureTasks)
 
 				// Reset alone (the real admin route) closes the breakers but resumes nothing.
 				for _, p := range []string{"openai", "google"} {
@@ -287,9 +368,10 @@ func TestWorkflowFailoverAcceptanceV5BreakerExhaustionAllCallersAndHandlers(t *t
 						t.Fatalf("breaker %s after reset = %q, want closed", p, got)
 					}
 				}
-				if status, _, _ := issueStatusAndAssignee(t, issueID); status != "blocked" || failoverNonAuthorActiveTasks(t, c, issueID) != 0 {
-					t.Fatalf("reset alone moved the issue: status=%s tasks=%d", status, failoverNonAuthorActiveTasks(t, c, issueID))
+				if status, _, _ := issueStatusAndAssignee(t, issueID); status != "blocked" {
+					t.Fatalf("reset alone moved the issue to %s", status)
 				}
+				requireSameTasks(t, "after reset alone", issueID, fixtureTasks)
 
 				// Explicit independent retry: one fresh reviewer task, old decision kept.
 				updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
@@ -297,8 +379,19 @@ func TestWorkflowFailoverAcceptanceV5BreakerExhaustionAllCallersAndHandlers(t *t
 				if status != statusAgentReview || typ != "agent" || id != c.openaiRev {
 					t.Fatalf("retry = (%s,%s,%s), want agent_review openai reviewer %s", status, typ, id, c.openaiRev)
 				}
-				if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status IN ('queued','dispatched','running')`, issueID, c.openaiRev); n != 1 {
-					t.Fatalf("fresh reviewer tasks = %d, want 1", n)
+				after := failoverTaskRows(t, issueID)
+				added := 0
+				for id, agentID := range after {
+					if _, old := fixtureTasks[id]; old {
+						continue
+					}
+					added++
+					if agentID != c.openaiRev {
+						t.Fatalf("new task %s is for %s, want the independent reviewer %s", id, agentID, c.openaiRev)
+					}
+				}
+				if added != 1 || len(after) != len(fixtureTasks)+1 {
+					t.Fatalf("retry added %d tasks (total %d, fixture %d), want exactly 1", added, len(after), len(fixtureTasks))
 				}
 				if n := dbfx.Count(t, `SELECT count(*) FROM workflow_dispatch_decision WHERE id = $1 AND selected_agent_id IS NULL AND reason = 'provider_diversity_not_satisfiable'`, d.ID); n != 1 {
 					t.Fatal("the blocked decision was overwritten or removed by the retry")
@@ -308,27 +401,30 @@ func TestWorkflowFailoverAcceptanceV5BreakerExhaustionAllCallersAndHandlers(t *t
 	}
 }
 
-// V6: sticky author A is held; B authors the same candidate; only C can review.
-// A and B author evidence is retained, and a held C blocks rather than letting
-// A's or B's lab review.
+// V6: sticky author A is held; B authors the same candidate and completes; A
+// recovers. Only C can review. A's and B's labs stay excluded even though both
+// are listed as eligible alternatives, so a held C blocks with no reviewer task.
 func TestWorkflowFailoverAcceptanceV6StickyAuthorFailoverThenThirdLabReview(t *testing.T) {
 	for _, thirdHeld := range []bool{false, true} {
 		t.Run(fmt.Sprintf("third lab held=%t", thirdHeld), func(t *testing.T) {
 			c := newAcceptanceAuthorCase(t, func(c *thirdLabCase, settings map[string]any) {
 				settings["capability_routing"].(map[string]any)["default"].(map[string]any)["reviewers"] = []string{c.openaiRev, c.anthropicRev, c.googleRev}
-				settings["workflow_failover"].(map[string]any)["routes"].(map[string]any)[c.openaiRev] =
-					[]map[string]string{{"agent_id": c.googleRev, "runtime_id": agentRuntime(t, c.googleRev)}}
+				// The held C reviewer may fail over to A's or B's lab: both are listed.
+				settings["workflow_failover"].(map[string]any)["routes"].(map[string]any)[c.openaiRev] = []map[string]string{
+					{"agent_id": c.anthropicRev, "runtime_id": agentRuntime(t, c.anthropicRev)},
+					{"agent_id": c.googleRev, "runtime_id": agentRuntime(t, c.googleRev)},
+				}
 			})
-			issueID := todoIssue(t, c, "fix(router): v6 sticky")
+			// A blocked -> in_progress re-entry stays in the same candidate round
+			// (only returns from review or pre-work steps reset it, CHE-11089), so
+			// A's and B's labs are both active authors of the one candidate.
+			issueID := dbfx.Issue(t, "fix(router): v6 sticky "+workflowTestSuffix(), testutil.Cols{"project_id": c.projectID, "status": "blocked"})
 			seedStickyAuthor(t, issueID, c.anthropicAuthor)
 			// A really authored: a completed run plus its role row.
 			dbfx.Task(t, c.anthropicAuthor, testutil.Cols{"issue_id": issueID, "runtime_id": agentRuntime(t, c.anthropicAuthor), "status": "completed", "applied_model": "claude-sonnet-5-5"})
 			dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, action, details) VALUES ($1, $2, 'system', 'workflow_role', jsonb_build_object('role', 'author', 'status', 'in_progress', 'agent_id', $3::text))`,
 				testWorkspaceID, issueID, c.anthropicAuthor)
 			seedProviderBreaker(t, "anthropic", "open")
-			if thirdHeld {
-				seedProviderBreaker(t, "openai", "open")
-			}
 
 			updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
 			if _, _, id := issueStatusAndAssignee(t, issueID); id != c.googleAuthor {
@@ -344,20 +440,24 @@ func TestWorkflowFailoverAcceptanceV6StickyAuthorFailoverThenThirdLabReview(t *t
 					t.Fatalf("workflow_role evidence for author %s missing", authorID)
 				}
 			}
-			// B finishes its run, then the PR goes to review.
-			dbfx.Task(t, c.googleAuthor, testutil.Cols{"issue_id": issueID, "runtime_id": agentRuntime(t, c.googleAuthor), "status": "completed", "applied_model": "gemini-3.1-pro"})
+			// B's actual task completes, A's provider recovers, then the PR goes to review.
+			dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', completed_at = now(), applied_model = 'gemini-3.1-pro' WHERE issue_id = $1 AND agent_id = $2`, issueID, c.googleAuthor)
+			dbfx.Exec(t, `DELETE FROM provider_breaker WHERE workspace_id = $1 AND provider = 'anthropic'`, testWorkspaceID)
+			if thirdHeld {
+				seedProviderBreaker(t, "openai", "open")
+			}
+			fixtureTasks := failoverTaskRows(t, issueID)
 
 			updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
 			status, _, id := issueStatusAndAssignee(t, issueID)
 			if thirdHeld {
 				if status != "blocked" {
-					t.Fatalf("status = %q, want blocked (only the OpenAI lab is independent and it is held)", status)
+					t.Fatalf("status = %q assignee=%s, want blocked (only the OpenAI lab is independent and it is held); anthropicRev=%s googleRev=%s openaiRev=%s", status, id, c.anthropicRev, c.googleRev, c.openaiRev)
 				}
-				for _, bad := range []string{c.anthropicRev, c.googleRev} {
-					if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status IN ('queued','dispatched','running')`, issueID, bad); n != 0 {
-						t.Fatalf("same-lab reviewer %s received a task", bad)
-					}
+				if n := failoverTypedActivities(t, issueID); n != 1 {
+					t.Fatalf("typed blocked activity = %d, want 1", n)
 				}
+				requireSameTasks(t, "after blocked review", issueID, fixtureTasks)
 				return
 			}
 			if status != statusAgentReview || id != c.openaiRev {
@@ -602,5 +702,222 @@ func TestWorkflowFailoverAcceptanceV7System1RouteUsesSameDecision(t *testing.T) 
 	}
 	if got := taskDecisionID(t, issueID, c.googleAuthor); got != d.ID {
 		t.Fatalf("task decision = %q, want %s", got, d.ID)
+	}
+}
+
+// injectInsertFailure makes inserts into table that match when (a SQL boolean
+// over NEW) raise, until the returned drop runs. The condition is always scoped
+// to one fixture issue, so concurrent tests are unaffected.
+func injectInsertFailure(t *testing.T, name, table, when string) (drop func()) {
+	t.Helper()
+	fn := "che11540_inject_" + name
+	dbfx.Exec(t, `CREATE OR REPLACE FUNCTION `+fn+`() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'injected `+name+` failure'; END $$ LANGUAGE plpgsql`)
+	dbfx.Exec(t, `CREATE TRIGGER `+fn+` BEFORE INSERT ON `+table+` FOR EACH ROW WHEN (`+when+`) EXECUTE FUNCTION `+fn+`()`)
+	dropped := false
+	drop = func() {
+		if dropped {
+			return
+		}
+		dropped = true
+		dbfx.Exec(t, `DROP TRIGGER IF EXISTS `+fn+` ON `+table)
+		dbfx.Exec(t, `DROP FUNCTION IF EXISTS `+fn+`()`)
+	}
+	t.Cleanup(drop)
+	return drop
+}
+
+// failoverFixtureWithHistory is an author-failover case whose issue already has
+// sticky author A and A's role row, so rollbacks can prove history is intact.
+func failoverFixtureWithHistory(t *testing.T, title string) (thirdLabCase, string, int) {
+	t.Helper()
+	c := newAcceptanceAuthorCase(t, nil)
+	seedProviderBreaker(t, "anthropic", "open")
+	issueID := todoIssue(t, c, title)
+	seedStickyAuthor(t, issueID, c.anthropicAuthor)
+	dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, action, details) VALUES ($1, $2, 'system', 'workflow_role', jsonb_build_object('role', 'author', 'status', 'in_progress', 'agent_id', $3::text))`,
+		testWorkspaceID, issueID, c.anthropicAuthor)
+	return c, issueID, dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_role'`, issueID)
+}
+
+func requireNoHandoffResidue(t *testing.T, c thirdLabCase, issueID string, rolesBefore int, revBefore int64) {
+	t.Helper()
+	if st, _, id := issueStatusAndAssignee(t, issueID); st != "todo" || id == c.googleAuthor {
+		t.Fatalf("state after rollback = (%s,%s), want unchanged todo", st, id)
+	}
+	if rev := issueRevision(t, issueID); rev != revBefore {
+		t.Fatalf("revision %d -> %d, want rolled back", revBefore, rev)
+	}
+	if _, ok := loadDecision(t, issueID); ok {
+		t.Fatal("decision row survived the rollback")
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1`, issueID); n != 0 {
+		t.Fatalf("tasks after rollback = %d, want 0 (no anonymous alternate task)", n)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_failover'`, issueID); n != 0 {
+		t.Fatalf("workflow_failover activity after rollback = %d, want 0", n)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_role'`, issueID); n != rolesBefore {
+		t.Fatalf("workflow_role rows %d -> %d, author history must be intact", rolesBefore, n)
+	}
+	var sticky string
+	dbfx.QueryRow(t, `SELECT assignee_id::text FROM issue_step_assignee WHERE issue_id = $1 AND status_key = '$author'`, issueID).Scan(&sticky)
+	if sticky != c.anthropicAuthor {
+		t.Fatalf("sticky author after rollback = %s, want original %s", sticky, c.anthropicAuthor)
+	}
+}
+
+func requireOneAttributedRetry(t *testing.T, c thirdLabCase, issueID string, rolesBefore int) {
+	t.Helper()
+	d, ok := loadDecision(t, issueID)
+	if !ok || d.Selected != c.googleAuthor {
+		t.Fatalf("retry decision = %+v ok=%v, want selected %s", d, ok, c.googleAuthor)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM workflow_dispatch_decision WHERE issue_id = $1`, issueID); n != 1 {
+		t.Fatalf("decisions after retry = %d, want 1", n)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1`, issueID); n != 1 {
+		t.Fatalf("tasks after retry = %d, want exactly 1", n)
+	}
+	if got := taskDecisionID(t, issueID, c.googleAuthor); got != d.ID {
+		t.Fatalf("retry task decision = %q, want %s", got, d.ID)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_role'`, issueID); n <= rolesBefore {
+		t.Fatalf("workflow_role rows after retry = %d, want more than %d", n, rolesBefore)
+	}
+}
+
+// V9 (update path): a failure persisting the workflow_failover activity rolls the
+// whole handoff back, and the same move then succeeds with one attributed task.
+func TestWorkflowFailoverAcceptanceV9ActivityInsertFailureRollsBackUpdate(t *testing.T) {
+	c, issueID, rolesBefore := failoverFixtureWithHistory(t, "fix(router): v9 activity "+workflowTestSuffix())
+	revBefore := issueRevision(t, issueID)
+	drop := injectInsertFailure(t, "activity", "activity_log", fmt.Sprintf(`NEW.issue_id = '%s' AND NEW.action = 'workflow_failover'`, issueID))
+	updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusInternalServerError)
+	requireNoHandoffResidue(t, c, issueID, rolesBefore, revBefore)
+	drop()
+	updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+	requireOneAttributedRetry(t, c, issueID, rolesBefore)
+}
+
+// V9 (update path): the run enqueue (task row and its role row, one transaction)
+// runs after the handoff commits. When it fails, no anonymous or partial task
+// and no role row exist, the committed assignment/decision/activity stay
+// queryable, the response reports the failed run, and an explicit re-assignment
+// then produces exactly one task attributed to that same decision. Unlike the
+// activity case, the handoff itself is not rolled back here.
+func TestWorkflowFailoverAcceptanceV9EnqueueFailureOnUpdateLeavesNoPartialRun(t *testing.T) {
+	for _, tc := range []struct{ name, table, when string }{
+		{"role", "activity_log", `NEW.issue_id = '%s' AND NEW.action = 'workflow_role' AND NEW.details->>'dispatch_decision_id' IS NOT NULL`},
+		{"queue", "agent_task_queue", `NEW.issue_id = '%s' AND NEW.context ? 'workflow_failover'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, issueID, rolesBefore := failoverFixtureWithHistory(t, "fix(router): v9 "+tc.name+" "+workflowTestSuffix())
+			drop := injectInsertFailure(t, tc.name, tc.table, fmt.Sprintf(tc.when, issueID))
+			var resp IssueResponse
+			updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK).JSON(&resp)
+
+			if resp.RunOutcome == nil || resp.RunOutcome.Status == "started" {
+				t.Fatalf("run_outcome = %+v, want a reported failed run", resp.RunOutcome)
+			}
+			if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1`, issueID); n != 0 {
+				t.Fatalf("tasks after failed enqueue = %d, want 0 (no anonymous or partial run)", n)
+			}
+			if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_role'`, issueID); n != rolesBefore {
+				t.Fatalf("workflow_role rows %d -> %d, the role row must roll back with its task", rolesBefore, n)
+			}
+			d, ok := loadDecision(t, issueID)
+			if !ok || d.Selected != c.googleAuthor {
+				t.Fatalf("committed decision = %+v ok=%v, want selected %s", d, ok, c.googleAuthor)
+			}
+			if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_failover' AND details->>'dispatch_decision_id' = $2`, issueID, d.ID); n != 1 {
+				t.Fatalf("workflow_failover activity = %d, want 1", n)
+			}
+			drop()
+			updateIssueForTest(t, issueID, map[string]any{"status": "in_progress", "assignee_type": "agent", "assignee_id": c.googleAuthor}).Want(http.StatusOK)
+			requireOneAttributedRetry(t, c, issueID, rolesBefore)
+			if got := taskDecisionID(t, issueID, c.googleAuthor); got != d.ID {
+				t.Fatalf("recovery task decision = %q, want the original decision %s", got, d.ID)
+			}
+		})
+	}
+}
+
+// V9 (workflow-edge path): the move and its run share one transaction, so a role
+// or attributed-queue insert failure rolls the whole move back and a fresh
+// attempt commits one attributed task.
+func TestWorkflowFailoverAcceptanceV9EdgeMoveRollsBackOnRoleOrQueueFailure(t *testing.T) {
+	for _, tc := range []struct{ name, table, when string }{
+		{"role", "activity_log", `NEW.issue_id = '%s' AND NEW.action = 'workflow_role' AND NEW.details->>'dispatch_decision_id' IS NOT NULL`},
+		{"queue", "agent_task_queue", `NEW.issue_id = '%s' AND NEW.context ? 'workflow_failover'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newAcceptanceAuthorCase(t, nil)
+			setColumnHandoff(t, c.projectID, "in_review", map[string]any{
+				"handler": map[string]any{"type": "author"}, "instructions": "Fix review findings.",
+			}).Want(http.StatusOK)
+			seedProviderBreaker(t, "anthropic", "open")
+			ctx := context.Background()
+			issueID := dbfx.Issue(t, "fix(router): v9 edge "+tc.name+" "+workflowTestSuffix(), testutil.Cols{"project_id": c.projectID, "status": "in_progress"})
+			seedStickyAuthor(t, issueID, c.anthropicAuthor)
+			rolesBefore := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_role'`, issueID)
+			revBefore := issueRevision(t, issueID)
+
+			move := func() error {
+				issue, err := testHandler.Queries.GetIssue(ctx, parseUUID(issueID))
+				if err != nil {
+					t.Fatal(err)
+				}
+				tx, err := testHandler.TxStarter.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(ctx)
+				m, err := testHandler.moveIssueOnEdgeTx(ctx, testHandler.Queries.WithTx(tx), issue, "in_review", "ci_green_advance", nil, true, nil)
+				if err != nil {
+					return err
+				}
+				if err := tx.Commit(ctx); err != nil {
+					return err
+				}
+				m.AfterCommit(ctx)
+				return nil
+			}
+			drop := injectInsertFailure(t, "edge"+tc.name, tc.table, fmt.Sprintf(tc.when, issueID))
+			if err := move(); err == nil {
+				t.Fatalf("edge move with a failing %s insert committed", tc.name)
+			}
+			if st, _, id := issueStatusAndAssignee(t, issueID); st != "in_progress" || id == c.googleAuthor {
+				t.Fatalf("state after rollback = (%s,%s), want unchanged in_progress", st, id)
+			}
+			if rev := issueRevision(t, issueID); rev != revBefore {
+				t.Fatalf("revision %d -> %d, want rolled back", revBefore, rev)
+			}
+			if _, ok := loadDecision(t, issueID); ok {
+				t.Fatal("decision row survived the rollback")
+			}
+			if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1`, issueID); n != 0 {
+				t.Fatalf("tasks after rollback = %d, want 0", n)
+			}
+			if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action IN ('workflow_failover','workflow_role') AND created_at > now() - interval '1 hour' AND details->>'agent_id' IS DISTINCT FROM $2`, issueID, c.anthropicAuthor); n != 0 {
+				t.Fatalf("failover/role residue after rollback = %d", n)
+			}
+			if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_role'`, issueID); n != rolesBefore {
+				t.Fatalf("workflow_role rows %d -> %d", rolesBefore, n)
+			}
+			drop()
+			if err := move(); err != nil {
+				t.Fatalf("fresh edge move: %v", err)
+			}
+			d, ok := loadDecision(t, issueID)
+			if !ok || d.Selected != c.googleAuthor || d.Step != "in_review" {
+				t.Fatalf("edge decision = %+v ok=%v, want in_review -> %s", d, ok, c.googleAuthor)
+			}
+			if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1`, issueID); n != 1 {
+				t.Fatalf("tasks after retry = %d, want 1", n)
+			}
+			if got := taskDecisionID(t, issueID, c.googleAuthor); got != d.ID {
+				t.Fatalf("edge task decision = %q, want %s", got, d.ID)
+			}
+		})
 	}
 }
