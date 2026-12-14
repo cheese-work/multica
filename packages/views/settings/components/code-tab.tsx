@@ -49,6 +49,7 @@ import { RepositoriesSection } from "./repositories-section";
 import { useConnectGitHub } from "./use-connect-github";
 import { PRMergeStatusRow } from "./pr-merge-status-row";
 import { GitHubReviewMappings } from "./github-review-mappings";
+import { ClaudeAttributionSection } from "./claude-attribution-section";
 
 type GitHubSettingsKey =
   | "github_enabled"
@@ -394,6 +395,8 @@ export function CodeTab() {
       </SettingsSection>
 
       <RepositoriesSection connection={githubConnection} />
+
+      <ClaudeAttributionSection canManage={isManager} />
 
       <SettingsSection
         title={t(($) => $.code.pr_linking_title)}
