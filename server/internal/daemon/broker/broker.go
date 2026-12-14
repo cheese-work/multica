@@ -100,7 +100,8 @@ type Broker struct {
 	rmu      sync.Mutex
 	receipts []Receipt
 
-	pinMu    sync.RWMutex // guards pinned, pin, extra, Base, Synthetic and baseRepo
+	pinMu    sync.RWMutex // guards pinned, pin, extra, Base, Synthetic, baseRepo and guards
+	guards   MergeGuards
 	pinned   bool
 	pin      Pin            // the run's first owned checkout: the default for requests that name no repository
 	extra    map[string]Pin // further owned checkouts of other repositories, by lower-case owner/repo
@@ -159,6 +160,7 @@ func New(p Pin, socket string, log *slog.Logger) (*Broker, error) {
 			AllowedRepos: allowed,
 		},
 	}
+	cfg.Launch.AgentSegment, _ = agentOfBranch(strings.TrimPrefix(p.Ref, "refs/heads/"))
 	return newBroker(cfg, &p, socket, log)
 }
 
@@ -194,6 +196,7 @@ func newBroker(cfg UnpinnedConfig, initialPin *Pin, socket string, log *slog.Log
 	mux.HandleFunc("GET /pin", b.track(b.handlePin))
 	mux.HandleFunc("POST /push", b.track(b.handlePush))
 	mux.HandleFunc("POST /pr", b.track(b.handlePR))
+	mux.HandleFunc("POST /pr/merge", b.track(b.handleMerge))
 	mux.HandleFunc("POST /readtoken", b.track(b.handleReadToken))
 	mux.HandleFunc("POST /readtoken/refresh", b.track(b.handleReadRefresh))
 	mux.HandleFunc("POST /readtoken/current", b.track(b.handleReadCurrent))
