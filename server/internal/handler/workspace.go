@@ -772,6 +772,7 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusBadRequest, err.Error())
 				return
 			}
+			clearMigratedMarkerOnModeChange(settings)
 			if value, present := settings["run_guards"]; present {
 				raw, err := json.Marshal(value)
 				if err == nil {

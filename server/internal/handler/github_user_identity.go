@@ -76,6 +76,21 @@ func claimGitIdentity(ctx context.Context, settings json.RawMessage) (mode, botN
 	return mode, botName, botEmail
 }
 
+// commitAuthorAppMigratedKey marks a workspace the CHE-12619 migration moved
+// from the retired commit_author_app flag to bot mode. The daemon keeps the
+// retired flag's gate for it (bot only with server-minted tokens), because
+// that flag did nothing on a local-token or brokerless daemon.
+const commitAuthorAppMigratedKey = "commit_author_app_migrated"
+
+// clearMigratedMarkerOnModeChange drops the migration marker when a settings
+// save sets the mode to anything but bot. A later explicit choice of bot is
+// then a deliberate opt-in without the legacy gate.
+func clearMigratedMarkerOnModeChange(incoming map[string]any) {
+	if mode, ok := incoming[agentGitIdentityModeKey].(string); ok && mode != AgentGitIdentityModeBot {
+		delete(incoming, commitAuthorAppMigratedKey)
+	}
+}
+
 func validateAgentGitIdentityModeSetting(incoming map[string]any) error {
 	raw, exists := incoming[agentGitIdentityModeKey]
 	if !exists || raw == nil {

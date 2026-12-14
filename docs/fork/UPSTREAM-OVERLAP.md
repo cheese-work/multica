@@ -332,7 +332,8 @@ Migration `99zzzz83_retire_commit_author_app` moves every workspace with `commit
 | --- | --- | --- |
 | `commit_author_app` absent, `false` or not a boolean | unchanged | unchanged |
 | `true`, mode absent or `host` | mode `bot`, marker set | Managed Bot identity: author `<agent> (Multica)`, committer `<app>[bot]`, triggerer `Co-authored-by` trailer; with a broker, push broker only (no credential helper, `pushurl` or `GH_TOKEN`) |
-| `true` and mode `bot` | unchanged | as above |
+| `true`, moved by the migration, daemon without server-minted tokens (local source or no broker) | mode `bot`, marker set | `host`: the retired flag did nothing here, so the marker keeps that gate. Saving the mode as `host` clears the marker; choosing `bot` again is then a deliberate opt-in |
+| `true` and mode `bot` already set | unchanged, no marker | as the second row, with no daemon gate |
 | `true`, `github_enabled=false` | mode `bot`, marker set | `host` until GitHub is enabled (bot mode is off while GitHub is off) |
 
-Differences from the retired flag: the author is `<agent> (Multica)` instead of the App name, and a daemon without a push broker uses upstream bot mode (App token) where the flag did nothing. Rollback: the down migration sets `host` and clears the marker for the workspaces it moved and keeps the legacy flag, but the flag works again only on a build from before CHE-12619. Fork diff: net 650 lines removed (882 removed, 232 added, counting tests, the migration and this note).
+Difference from the retired flag: the author is `<agent> (Multica)` instead of the App name. Rollback: the down migration sets `host` and clears the marker for the workspaces it moved and keeps the legacy flag, but the flag works again only on a build from before CHE-12619. Fork diff: net 650 lines removed (882 removed, 232 added, counting tests, the migration and this note).

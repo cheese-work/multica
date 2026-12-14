@@ -23,6 +23,37 @@ import (
 // no longer changes the Git identity mode; the SQL migration moves flagged
 // workspaces to agent_git_identity_mode=bot, and only that setting is read.
 
+const migratedSettings = `{"commit_author_app":true,"agent_git_identity_mode":"bot","commit_author_app_migrated":true}`
+
+func TestMigratedClaimDemotedToHostWithoutServerTokens(t *testing.T) {
+	serverBroker := &BrokerConfig{TokenSource: "server"}
+	cases := []struct {
+		name     string
+		broker   *BrokerConfig
+		settings string
+		wantMode string
+		wantBot  bool
+	}{
+		{"migrated, server tokens", serverBroker, migratedSettings, "bot", true},
+		{"migrated, local tokens", &BrokerConfig{TokenSource: "local"}, migratedSettings, "host", false},
+		{"migrated, no broker", nil, migratedSettings, "host", false},
+		{"deliberate bot, no broker", nil, `{"agent_git_identity_mode":"bot"}`, "bot", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d := &Daemon{
+				cfg:        Config{Broker: c.broker},
+				workspaces: map[string]*workspaceState{"ws": newWorkspaceState("ws", nil, "", nil, json.RawMessage(c.settings))},
+			}
+			task := Task{WorkspaceID: "ws", AgentGitIdentityMode: "bot", GitHubBotName: "app[bot]", GitHubBotEmail: "app@example.com"}
+			d.demoteMigratedBotClaim(&task)
+			if task.AgentGitIdentityMode != c.wantMode || (task.GitHubBotName != "") != c.wantBot {
+				t.Fatalf("claim = (%q, %q), want mode %q bot=%v", task.AgentGitIdentityMode, task.GitHubBotName, c.wantMode, c.wantBot)
+			}
+		})
+	}
+}
+
 func TestRetiredCommitAuthorAppFlagIsIgnored(t *testing.T) {
 	serverBroker := &BrokerConfig{TokenSource: "server", RepoIDs: map[string]int64{"o/r": 42}}
 	localBroker := &BrokerConfig{TokenSource: "local", RepoIDs: map[string]int64{"o/r": 42}}
@@ -40,6 +71,12 @@ func TestRetiredCommitAuthorAppFlagIsIgnored(t *testing.T) {
 		{"flag on, local tokens", localBroker, `{"commit_author_app":true}`, "host"},
 		{"flag on, no broker", nil, `{"commit_author_app":true}`, "host"},
 		{"explicit bot without flag", serverBroker, `{"agent_git_identity_mode":"bot"}`, "bot"},
+		// What the SQL migration writes for a flagged workspace.
+		{"migrated, server tokens", serverBroker, migratedSettings, "bot"},
+		{"migrated, local tokens keeps host", localBroker, migratedSettings, "host"},
+		{"migrated, no broker keeps host", nil, migratedSettings, "host"},
+		{"migrated, GitHub disabled", serverBroker, `{"commit_author_app":true,"agent_git_identity_mode":"bot","commit_author_app_migrated":true,"github_enabled":false}`, "host"},
+		{"deliberate bot (marker cleared), local tokens", localBroker, `{"commit_author_app":true,"agent_git_identity_mode":"bot"}`, "bot"},
 		{"explicit bot, GitHub disabled", serverBroker, `{"agent_git_identity_mode":"bot","github_enabled":false}`, "host"},
 		{"malformed settings", serverBroker, `{bad`, "host"},
 	}

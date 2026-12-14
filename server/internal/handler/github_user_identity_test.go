@@ -416,3 +416,23 @@ func TestClaimGitIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestClearMigratedMarkerOnModeChange(t *testing.T) {
+	cases := map[string]struct {
+		in         map[string]any
+		wantMarker bool
+	}{
+		"switch to host drops the marker":        {map[string]any{"agent_git_identity_mode": "host", "commit_author_app_migrated": true}, false},
+		"unrelated save keeps the marker":        {map[string]any{"commit_author_app_migrated": true, "compact_prompt": "x"}, true},
+		"re-sending bot keeps the marker":        {map[string]any{"agent_git_identity_mode": "bot", "commit_author_app_migrated": true}, true},
+		"no marker stays absent after host save": {map[string]any{"agent_git_identity_mode": "host"}, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			clearMigratedMarkerOnModeChange(tc.in)
+			if _, got := tc.in["commit_author_app_migrated"]; got != tc.wantMarker {
+				t.Fatalf("marker present = %v, want %v (%v)", got, tc.wantMarker, tc.in)
+			}
+		})
+	}
+}
