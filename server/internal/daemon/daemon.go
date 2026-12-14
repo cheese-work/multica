@@ -9986,7 +9986,9 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	// Anything else — including no provable env — drops the session AND the
 	// workdir so the run starts fresh; nothing from another scope is inherited.
 	if policy.ScopedResume != nil && (task.PriorSessionID != "" || task.PriorWorkDir != "") {
-		if reason := verifyScopedResumeBinding(policy.ScopedResume, task.PriorWorkDir); reason != "" {
+		earlyProfile, _ := managedHarnessProfile(task.Agent, provider)
+		earlyProbe := scopedResumeProbe{ManagedClaude: earlyProfile == execenv.HarnessProfileManaged && provider == "claude"}
+		if reason := verifyScopedResumeBinding(policy.ScopedResume, task.PriorWorkDir, earlyProbe); reason != "" {
 			if taskLog != nil {
 				taskLog.Warn("dropping prior session: scoped resume binding refused; starting fresh",
 					"provider", provider, "session_id", task.PriorSessionID, "runtime_id", task.RuntimeID, "reason", reason)
@@ -10482,6 +10484,32 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 			// prepare a whole environment — repo checkout included — for a task
 			// nobody is waiting for any more.
 			return TaskResult{}, reuseErr
+		}
+	}
+	// CHE-12814: the early check ran on the path the server sent. Reuse runs in
+	// the canonical root that was just locked, which can be a different env of
+	// the same issue and agent, so prove the binding and the session transcript
+	// again on THAT root. Any doubt starts a fresh environment and session.
+	if reusable && policy.ScopedResume != nil {
+		lateProfile, _ := managedHarnessProfile(task.Agent, provider)
+		lateProbe := scopedResumeProbe{
+			ManagedClaude: lateProfile == execenv.HarnessProfileManaged && provider == "claude",
+			SessionID:     task.PriorSessionID,
+		}
+		if reason := verifyScopedResumeBinding(policy.ScopedResume, priorWorkDir, lateProbe); reason != "" {
+			if taskLog != nil {
+				taskLog.Warn("dropping prior session: scoped resume binding refused on the claimed env; starting fresh",
+					"provider", provider, "session_id", task.PriorSessionID, "runtime_id", task.RuntimeID, "reason", reason)
+			}
+			if priorClaim != nil {
+				priorClaim.Release()
+			}
+			priorClaim, reusable = nil, false
+			if task.PriorSessionID != "" {
+				task.PriorSessionResumeUnavailable = true
+			}
+			task.PriorSessionID = ""
+			task.PriorWorkDir = ""
 		}
 	}
 	if reusable {
