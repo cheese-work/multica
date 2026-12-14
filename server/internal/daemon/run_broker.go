@@ -441,7 +441,7 @@ type runBroker struct {
 
 	mu     sync.Mutex
 	b      *broker.Broker
-	pinned bool
+	pinned map[string]bool // lower-case owner/repo of each owned checkout the broker holds a pin for
 	closed bool
 	fenced bool
 }
@@ -590,24 +590,33 @@ type brokerCheckout struct {
 	Elevation *broker.Elevation
 }
 
-func (rb *runBroker) isPinned() bool {
+// isPinned reports whether the broker already holds a pin for the repository
+// repoURL names. A run that works in several repositories pins each one at its
+// own first owned checkout.
+func (rb *runBroker) isPinned(repoURL string) bool {
 	if rb == nil {
 		return false
 	}
+	slug, _ := strings.CutPrefix(repocache.RepoIdentity(repoURL), "github.com/")
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
-	return rb.pinned
+	return rb.pinned[slug]
 }
 
-// start atomically pins the broker to the run's first owned checkout; later
-// calls change nothing.
+// start atomically pins the broker to the first owned checkout of the
+// repository c names: the run's first checkout becomes the broker's default
+// pin, and a checkout of another repository the launch authority allows adds
+// its own pin. A repeat for a pinned repository changes nothing.
 func (rb *runBroker) start(c brokerCheckout) error {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
-	if rb.closed || rb.pinned || rb.b == nil {
+	if rb.closed || rb.b == nil {
 		return nil
 	}
 	slug, ok := strings.CutPrefix(repocache.RepoIdentity(c.RepoURL), "github.com/")
+	if rb.pinned[slug] {
+		return nil
+	}
 	id, known := rb.cfg.RepoIDs[slug]
 	if !ok || !known {
 		return fmt.Errorf("broker: no GitHub repository ID configured for %s", c.RepoURL)
@@ -622,7 +631,10 @@ func (rb *runBroker) start(c brokerCheckout) error {
 	if source, ok := rb.tokens.Source.(*serverTokenSource); ok && c.LaunchPath != "" {
 		source.setLaunchPathForRepo(id, c.LaunchPath)
 	}
-	rb.pinned = true
+	if rb.pinned == nil {
+		rb.pinned = map[string]bool{}
+	}
+	rb.pinned[slug] = true
 	return nil
 }
 
@@ -710,7 +722,7 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 		t.Broker.Close()
 		return err
 	}
-	if t.Broker.isPinned() {
+	if t.Broker.isPinned(req.URL) {
 		return nil
 	}
 	bare := d.repoCache.BarePath(req.WorkspaceID, req.URL)

@@ -280,7 +280,7 @@ func TestRepoCheckoutCommitAuthorAppIdentityMatrix(t *testing.T) {
 			}
 			if c.wantStatus != http.StatusOK {
 				if c.refuseMint {
-					pinned := rb.isPinned()
+					pinned := rb.isPinned(repoURL)
 					rb.mu.Lock()
 					closed := rb.closed
 					rb.mu.Unlock()

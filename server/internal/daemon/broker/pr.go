@@ -68,6 +68,11 @@ func (b *Broker) handlePR(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	// A request that names a repository acts on that repository's pin when the
+	// run has one; any other name falls to the first pin, whose check refuses it.
+	if p, ok := b.pinForSlug(req.Repo); ok {
+		pin = p
+	}
 	began := time.Now()
 	res, status, err := b.prOp(r.Context(), pin, req)
 	b.log.Info("broker pr", "repo", pin.Repo, "op", req.Op, "number", res.Number, "status", status, "elapsed", time.Since(began), "error", err)
@@ -127,6 +132,7 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.activate(pin)
 	in, _ := json.Marshal(req)
 	op, status, err := b.authorize(parent, inputHash("pr", pin.Repo, pin.Ref, string(in)))
 	if err != nil {

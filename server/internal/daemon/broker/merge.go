@@ -155,6 +155,13 @@ func (b *Broker) mergeOp(parent context.Context, pin Pin, req MergeRequest) (res
 	if err != nil {
 		return res, status, err
 	}
+	// The repository needs an owned checkout of its own: a run that works in
+	// several repositories holds one pin each, and a merge in one is no
+	// reason to touch another.
+	mergePin, ok := b.pinForSlug(slug)
+	if !ok {
+		return res, http.StatusForbidden, refuse(codeWrongRepo, "this run has no owned checkout of %s; run `multica repo checkout` for it first", slug)
+	}
 	if err := guards.RepoAllowed(parent, slug); err != nil {
 		return res, http.StatusForbidden, refuse(codeWrongRepo, "%s: %v", slug, err)
 	}
@@ -166,7 +173,7 @@ func (b *Broker) mergeOp(parent context.Context, pin Pin, req MergeRequest) (res
 		return res, status, err
 	}
 	defer b.revoke(g)
-	deadline := pin.deadline()
+	deadline := mergePin.deadline()
 	ctx, cancel := context.WithTimeout(parent, deadline)
 	defer cancel()
 

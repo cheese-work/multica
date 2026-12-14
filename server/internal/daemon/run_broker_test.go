@@ -212,7 +212,7 @@ func TestRunBrokerFakeAgentGHRefreshAndRevoke(t *testing.T) {
 	if _, err := os.Stat(rb.Socket); err != nil {
 		t.Fatalf("broker must listen in unpinned read-only mode before the first checkout: %v", err)
 	}
-	if rb.isPinned() {
+	if rb.isPinned("https://github.com/o/r.git") {
 		t.Fatal("broker must not be pinned before the first checkout")
 	}
 	hc := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -231,7 +231,7 @@ func TestRunBrokerFakeAgentGHRefreshAndRevoke(t *testing.T) {
 		Policy: func(context.Context) ([]string, error) { return []string{"AGENTS.md"}, nil }}); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	if !rb.isPinned() {
+	if !rb.isPinned("https://github.com/o/r.git") {
 		t.Fatal("broker must be pinned after first owned checkout")
 	}
 
@@ -280,8 +280,57 @@ func TestRunBrokerStartRefusals(t *testing.T) {
 			t.Errorf("%s: start must fail", name)
 		}
 	}
-	if rb.isPinned() {
+	if rb.isPinned("https://github.com/o/r.git") {
 		t.Error("a refused start must leave the broker unpinned")
+	}
+}
+
+// A project with two attached repositories: the run pins each at its own first
+// owned checkout, so a push or PR for the second one is authorized. A repository
+// outside the launch set stays unpinned (CHE-12870).
+func TestRunBrokerPinsEveryAllowedRepository(t *testing.T) {
+	gh := gatesuite.NewGitHub(t, gatesuite.GitHubOptions{Repos: map[string]int64{"o/r": 42, "o/s": 43}})
+	brokerFakeTools(t)
+	cfg := brokerTestConfig(t, gh)
+	cfg.RepoIDs = map[string]int64{"o/r": 42, "o/s": 43}
+	rb, err := applyRunBroker(sandbox.ModeOn, true, cfg, nil, Task{ID: "t1"}, "", map[string]string{}, quietLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rb.Close()
+	c := brokerCheckout{TaskID: "t1", Branch: "agent/x/t1", Base: strings.Repeat("a", 40), Objects: t.TempDir(),
+		Bases: []string{"main"}, Policy: func(context.Context) ([]string, error) { return []string{"x"}, nil }}
+	first, second, outside := "https://github.com/o/r.git", "https://github.com/o/s.git", "https://github.com/o/z.git"
+	for _, url := range []string{first, second} {
+		c.RepoURL = url
+		if err := rb.start(c); err != nil {
+			t.Fatalf("start %s: %v", url, err)
+		}
+		if !rb.isPinned(url) {
+			t.Fatalf("%s must be pinned after its first owned checkout", url)
+		}
+	}
+	c.RepoURL = outside
+	if err := rb.start(c); err == nil || rb.isPinned(outside) {
+		t.Fatalf("a repository outside the launch set must stay unpinned (err=%v)", err)
+	}
+	hc := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", rb.Socket)
+	}}}
+	for slug, want := range map[string]string{"": "42", "o/r": "42", "o/s": "43"} {
+		var pin broker.Pin
+		resp, err := hc.Get("http://broker/pin?slug=" + slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = json.NewDecoder(resp.Body).Decode(&pin)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK || pin.Repo != want {
+			t.Fatalf("GET /pin?slug=%s = %d repo %q (err %v), want repo %s", slug, resp.StatusCode, pin.Repo, err, want)
+		}
+	}
+	if resp, err := hc.Get("http://broker/pin?slug=o/z"); err != nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("GET /pin for an unpinned repository: %v %v, want 403", resp, err)
 	}
 }
 
@@ -329,13 +378,13 @@ func TestStartRunBrokerFromCheckout(t *testing.T) {
 	req := repoCheckoutRequest{URL: "https://github.com/o/r.git", WorkspaceID: "w", TaskID: "t1"}
 
 	_ = d.startRunBroker(context.Background(), task, req, &repocache.WorktreeResult{Path: work, BranchName: ""})
-	if rb.isPinned() {
+	if rb.isPinned("https://github.com/o/r.git") {
 		t.Fatal("a checkout with no branch must not pin the broker")
 	}
 	// A checkout kept for local work on a branch this task does not own must
 	// grant no authority over that branch.
 	_ = d.startRunBroker(context.Background(), task, req, &repocache.WorktreeResult{Path: work, BranchName: "someone/elses", Kept: repocache.KeptLocalWork})
-	if rb.isPinned() {
+	if rb.isPinned("https://github.com/o/r.git") {
 		t.Fatal("a kept foreign branch must not pin the broker")
 	}
 	// Nor may a kept branch of another issue, a default branch or a non-task name.
@@ -343,12 +392,12 @@ func TestStartRunBrokerFromCheckout(t *testing.T) {
 	ownedReq := repoCheckoutRequest{URL: req.URL, WorkspaceID: "w", TaskID: "t1", AgentName: "X"}
 	for _, branch := range []string{"agent/x/che-2-old", "agent/x/che-10-old", "main", "feature/che-1-old", "agent/x/che-1-", "agent/x/che-1-a/b"} {
 		_ = d.startRunBroker(context.Background(), owned, ownedReq, &repocache.WorktreeResult{Path: work, BranchName: branch, Kept: repocache.KeptLocalWork})
-		if rb.isPinned() {
+		if rb.isPinned("https://github.com/o/r.git") {
 			t.Fatalf("kept branch %q must not pin the broker for agent x on CHE-1", branch)
 		}
 	}
 	_ = d.startRunBroker(context.Background(), task, req, &repocache.WorktreeResult{Path: work, BranchName: "agent/x/t1", Kept: repocache.KeptTaskBranch})
-	if !rb.isPinned() {
+	if !rb.isPinned("https://github.com/o/r.git") {
 		t.Fatal("broker must be pinned after an owned checkout")
 	}
 	// A later owned checkout on a second valid repo must not replace the first pin.
@@ -453,7 +502,7 @@ func TestStartRunBrokerRepinsKeptCheckoutOfSameIssue(t *testing.T) {
 	task := activeRepoCheckoutTask{TaskID: "t2", Broker: rb, IssueIdentifier: "CHE-12192"}
 	req := repoCheckoutRequest{URL: "https://github.com/o/r.git", WorkspaceID: "w", TaskID: "t2", AgentName: "E5 Engineer"}
 	_ = d.startRunBroker(context.Background(), task, req, &repocache.WorktreeResult{Path: work, BranchName: earlier, Kept: repocache.KeptLocalWork})
-	if !rb.isPinned() {
+	if !rb.isPinned("https://github.com/o/r.git") {
 		t.Fatal("a kept checkout on an earlier task branch of the same issue must pin the broker")
 	}
 	hc := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -542,7 +591,7 @@ func TestFollowUpRunPushesExistingSameIssueBranchThroughBroker(t *testing.T) {
 	if err := d.startRunBroker(context.Background(), task, req, &repocache.WorktreeResult{Path: work, BranchName: earlier, Kept: repocache.KeptLocalWork}); err != nil {
 		t.Fatal(err)
 	}
-	if !rb.isPinned() {
+	if !rb.isPinned("https://github.com/o/r.git") {
 		t.Fatal("a checkout of another agent's branch of the same issue must pin the broker")
 	}
 
@@ -644,7 +693,7 @@ func TestStartRunBrokerPinsCachedBaseWhenKeptHeadIsUnpushed(t *testing.T) {
 	if err := d.startRunBroker(context.Background(), task, req, &repocache.WorktreeResult{Path: work, BranchName: branch, Kept: repocache.KeptLocalWork}); err != nil {
 		t.Fatal(err)
 	}
-	if !rb.isPinned() {
+	if !rb.isPinned("https://github.com/o/r.git") {
 		t.Fatal("a kept checkout on the same issue's task branch must pin the broker")
 	}
 	hc := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {

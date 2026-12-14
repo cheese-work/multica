@@ -343,3 +343,22 @@ func TestPRMergeNeedsOwnedCheckout(t *testing.T) {
 		t.Fatalf("pinned merge: status %d (%s) merged %v", code, out, p.Merged)
 	}
 }
+
+// A repository the run is allowed to read but has no owned checkout of is not
+// merged in, even though it is in the launch allowlist.
+func TestPRMergeNeedsACheckoutOfThatRepository(t *testing.T) {
+	t.Parallel()
+	r, f, b := unpinnedRig(t, LaunchAuthority{TaskID: "task-1", AgentSegment: "x", AllowedRepos: map[string]int64{"o/r": 42, "o/s": 43}})
+	guards(b, map[int][]string{1: {"agent-y"}})
+	if err := b.Pin(r.pin); err != nil { // pins o/r only
+		t.Fatal(err)
+	}
+	mergeable(f, "agent/y/che-5-abc")
+	code, out := r.merge(t, `{"number":1,"repo":"o/s","match_head":"`+mergeSHA+`","method":"squash"}`)
+	if code != 403 || !strings.Contains(out, "owned checkout") {
+		t.Fatalf("status %d (%s), want 403 naming the missing checkout", code, out)
+	}
+	if len(f.minted) != 0 || len(f.calls) != 0 {
+		t.Fatalf("a merge in an unpinned repository reached GitHub: minted %v calls %v", f.minted, f.calls)
+	}
+}
