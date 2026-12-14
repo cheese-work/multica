@@ -18,7 +18,7 @@ import (
 // and a value that is not the pinned repository or task branch is refused. There is no merge,
 // review or settings operation to ask for. Close ends the PR unmerged.
 type PRRequest struct {
-	Op     string  `json:"op"` // create, edit, ready, comment, close
+	Op     string  `json:"op"` // create, edit, ready, draft, comment, close
 	Number int     `json:"number,omitempty"`
 	Title  *string `json:"title,omitempty"`
 	Body   *string `json:"body,omitempty"`
@@ -102,7 +102,7 @@ func (b *Broker) check(pin Pin, req PRRequest) (int, error) {
 			}
 		}
 		return http.StatusForbidden, fmt.Errorf("base %q is not one of %v", req.Base, pin.Bases)
-	case "edit", "ready", "comment", "close":
+	case "edit", "ready", "draft", "comment", "close":
 		if req.Number <= 0 {
 			return bad("%s needs a PR number", req.Op)
 		}
@@ -111,12 +111,12 @@ func (b *Broker) check(pin Pin, req PRRequest) (int, error) {
 			return bad("edit needs a title or a body")
 		case req.Op == "comment" && (req.Body == nil || *req.Body == ""):
 			return bad("comment needs a body")
-		case req.Op != "edit" && req.Title != nil, (req.Op == "ready" || req.Op == "close") && req.Body != nil:
+		case req.Op != "edit" && req.Title != nil, (req.Op == "ready" || req.Op == "draft" || req.Op == "close") && req.Body != nil:
 			return bad("%s takes no title or body of that kind", req.Op)
 		}
 		return 0, nil
 	}
-	return bad("unknown op %q: only create, edit, ready, comment and close exist", req.Op)
+	return bad("unknown op %q: only create, edit, ready, draft, comment and close exist", req.Op)
 }
 
 func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRResult, status int, err error) {
@@ -131,7 +131,11 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 		return res, status, err
 	}
 	defer func() { b.finish(op, err) }()
-	g, status, err := b.mint(parent, true)
+	perms := map[string]string{"contents": "write", "pull_requests": "write"}
+	if req.Op == "ready" {
+		perms["checks"] = "read" // the ready gate reads the PR's check results
+	}
+	g, status, err := b.mintWith(parent, perms)
 	if err != nil {
 		return res, status, err
 	}
@@ -183,17 +187,23 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 		status, err = b.gh(ctx, g, http.MethodPatch, pulls, map[string]any{"state": "closed"}, nil)
 	case "comment":
 		status, err = b.gh(ctx, g, http.MethodPost, fmt.Sprintf("%s/issues/%d/comments", repo, req.Number), map[string]any{"body": *req.Body}, nil)
-	case "ready": // REST has no endpoint for this; GraphQL does
+	case "ready", "draft": // REST has no endpoint for either; GraphQL does
+		mutation := "markPullRequestReadyForReview"
+		if req.Op == "draft" {
+			mutation = "convertPullRequestToDraft"
+		} else if status, err = b.readyGate(ctx, g, pr.NodeID); err != nil {
+			return res, status, err
+		}
 		var out struct {
 			Data   json.RawMessage            `json:"data"`
 			Errors []struct{ Message string } `json:"errors"`
 		}
 		status, err = b.gh(ctx, g, http.MethodPost, "/graphql", map[string]any{
-			"query":     "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { id } } }",
+			"query":     "mutation($id: ID!) { " + mutation + "(input: {pullRequestId: $id}) { pullRequest { id } } }",
 			"variables": map[string]string{"id": pr.NodeID},
 		}, &out)
 		if err == nil {
-			status, err = http.StatusBadGateway, readyOutcome(out.Data, len(out.Errors) > 0)
+			status, err = http.StatusBadGateway, readyOutcome(mutation, out.Data, len(out.Errors) > 0)
 		}
 	}
 	if err != nil {
@@ -202,21 +212,137 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 	return res, http.StatusOK, nil
 }
 
+// readyQuery reads what the ready gate needs in one call: the merge state and
+// the latest commit's check results, each marked required or not for this PR.
+const readyQuery = `query($id: ID!, $after: String) { node(id: $id) { ... on PullRequest { mergeable commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes {
+  __typename
+  ... on CheckRun { name conclusion isRequired(pullRequestId: $id) }
+  ... on StatusContext { context state isRequired(pullRequestId: $id) }
+} } } } } } } } }`
+
+// readyMaxPages bounds how many pages of check results the gate reads; past
+// it the gate fails closed rather than pass a PR it has not fully inspected.
+const readyMaxPages = 50
+
+// readyGate refuses to mark a PR ready for review when it is CONFLICTING or a
+// required check has already failed. A pending, missing or non-required check
+// never blocks: checks that run after ready must not hold it back. The gate
+// fails closed when GitHub's answer cannot be read, so the caller retries.
+// It reads every page of check results, so a failure past the first page is seen.
+func (b *Broker) readyGate(ctx context.Context, g grant, nodeID string) (int, error) {
+	var out struct {
+		Data struct {
+			Node struct {
+				Mergeable string `json:"mergeable"`
+				Commits   struct {
+					Nodes []struct {
+						Commit struct {
+							Rollup *struct {
+								Contexts struct {
+									PageInfo struct {
+										HasNextPage bool   `json:"hasNextPage"`
+										EndCursor   string `json:"endCursor"`
+									} `json:"pageInfo"`
+									Nodes []struct {
+										Type       string `json:"__typename"`
+										Name       string `json:"name"`
+										Context    string `json:"context"`
+										Conclusion string `json:"conclusion"`
+										State      string `json:"state"`
+										IsRequired bool   `json:"isRequired"`
+									} `json:"nodes"`
+								} `json:"contexts"`
+							} `json:"statusCheckRollup"`
+						} `json:"commit"`
+					} `json:"nodes"`
+				} `json:"commits"`
+			} `json:"node"`
+		} `json:"data"`
+		Errors []struct{ Message string } `json:"errors"`
+	}
+	var failed []string
+	after := ""
+	for page := 0; ; page++ {
+		if page == readyMaxPages {
+			return http.StatusBadGateway, notApplied{errors.New("github: the PR has too many check results to inspect; retry or mark it ready on GitHub")}
+		}
+		vars := map[string]string{"id": nodeID}
+		if after != "" {
+			vars["after"] = after
+		}
+		out.Data.Node.Commits.Nodes = nil
+		status, err := b.gh(ctx, g, http.MethodPost, "/graphql", map[string]any{"query": readyQuery, "variables": vars}, &out)
+		if err != nil {
+			return status, err
+		}
+		if len(out.Errors) > 0 || out.Data.Node.Mergeable == "" {
+			return http.StatusBadGateway, notApplied{errors.New("github: the PR's merge and check state could not be read; retry")}
+		}
+		if out.Data.Node.Mergeable == "CONFLICTING" {
+			return http.StatusConflict, notApplied{refuse(codeNotReady, "the PR has merge conflicts (CONFLICTING); rebase or merge the base branch, push, then mark it ready")}
+		}
+		more := false
+		for _, c := range out.Data.Node.Commits.Nodes {
+			if c.Commit.Rollup == nil {
+				continue
+			}
+			for _, n := range c.Commit.Rollup.Contexts.Nodes {
+				if !n.IsRequired {
+					continue
+				}
+				switch {
+				case n.Type == "CheckRun" && failedConclusion[n.Conclusion]:
+					failed = append(failed, n.Name)
+				case n.Type == "StatusContext" && (n.State == "FAILURE" || n.State == "ERROR"):
+					failed = append(failed, n.Context)
+				}
+			}
+			if pi := c.Commit.Rollup.Contexts.PageInfo; pi.HasNextPage {
+				if pi.EndCursor == "" || pi.EndCursor == after {
+					return http.StatusBadGateway, notApplied{errors.New("github: the PR's check results could not be paged; retry")}
+				}
+				after, more = pi.EndCursor, true
+			}
+		}
+		if !more {
+			break
+		}
+	}
+	if len(failed) > 0 {
+		return http.StatusConflict, notApplied{refuse(codeNotReady, "required checks already failed: %s; fix them, push, then mark the PR ready", strings.Join(failed, ", "))}
+	}
+	return 0, nil
+}
+
+// failedConclusion lists check-run conclusions that are a finished failure.
+var failedConclusion = map[string]bool{"FAILURE": true, "TIMED_OUT": true, "STARTUP_FAILURE": true}
+
 // closableBy reports whether the run may act on pr with op. The PR must be in
 // the pinned repository. A PR on the run's own task branch is always the run's
 // own. Otherwise the PR must be on a task branch of the same issue, whichever
 // agent or run made it: edit and comment take an open, unmerged PR; ready and
-// close take an open, unmerged draft. Merge and review are no broker operation.
+// close take an open, unmerged draft; draft takes an open, unmerged PR that is
+// ready for review. Merge and review are no broker operation.
 func closableBy(pin Pin, op string, pr ghPR) bool {
 	if id, _ := pin.repoID(); pr.Head.Repo.ID != id {
 		return false
 	}
 	branch := strings.TrimPrefix(pin.Ref, "refs/heads/")
+	open := pr.State == "open" && !pr.Merged
 	if pr.Head.Ref == branch {
-		return op != "close" || (pr.Draft && pr.State == "open" && !pr.Merged)
+		switch op {
+		case "close":
+			return pr.Draft && open
+		case "draft":
+			return open
+		}
+		return true
 	}
-	if !sameIssueBranch(branch, pr.Head.Ref) || pr.State != "open" || pr.Merged {
+	if !sameIssueBranch(branch, pr.Head.Ref) || !open {
 		return false
+	}
+	if op == "draft" {
+		return !pr.Draft
 	}
 	return pr.Draft || (op != "close" && op != "ready")
 }
@@ -261,25 +387,24 @@ func tagged(title, ref string) string {
 	return title + " " + guard.TagForBranch(strings.TrimPrefix(ref, "refs/heads/"))
 }
 
-// readyOutcome reads a GraphQL answer to the ready mutation. GraphQL answers 200
+// readyOutcome reads a GraphQL answer to the ready or draft mutation (named by mutation). GraphQL answers 200
 // for every outcome, so only two are definite: the success payload with no
 // error, and an error with no data entry at all, which GraphQL raises before it
 // executes anything. An error next to a data entry, or no payload, may have
 // followed a mutation that ran.
-func readyOutcome(data json.RawMessage, hasErrors bool) error {
-	var d struct {
-		Mark *struct {
-			PullRequest *struct{ ID string } `json:"pullRequest"`
-		} `json:"markPullRequestReadyForReview"`
+func readyOutcome(mutation string, data json.RawMessage, hasErrors bool) error {
+	var d map[string]*struct {
+		PullRequest *struct{ ID string } `json:"pullRequest"`
 	}
 	_ = json.Unmarshal(data, &d)
+	mark := d[mutation]
 	switch {
-	case !hasErrors && d.Mark != nil && d.Mark.PullRequest != nil && d.Mark.PullRequest.ID != "":
+	case !hasErrors && mark != nil && mark.PullRequest != nil && mark.PullRequest.ID != "":
 		return nil
 	case hasErrors && len(data) == 0:
 		return notApplied{errors.New("github: graphql request failed before execution")}
 	}
-	return errors.New("github: graphql answer does not show whether the PR was marked ready")
+	return fmt.Errorf("github: graphql answer does not show whether the PR was updated (%s)", mutation)
 }
 
 // gh makes one authorized call and returns the HTTP status to answer with if

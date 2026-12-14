@@ -376,6 +376,12 @@ func (h *Handler) autoCompleteIssue(ctx context.Context, workspaceID, issueID pg
 			return nil
 		}
 	}
+	// A merge that targets a step with an outcome_measured block gate (done)
+	// leaves the issue where it is until the evidence is recorded (CHE-12607).
+	if err := h.guardOutcomeMove(ctx, qtx, issue, d.Target); err != nil {
+		slog.Info("pr merge: the target step's outcome gate refuses; the issue stays", "issue_id", uuidToString(issue.ID), "target", d.Target, "reason", err.Error())
+		return nil
+	}
 	updated, err := qtx.MoveIssueFromPullRequests(ctx, db.MoveIssueFromPullRequestsParams{
 		ID:             issue.ID,
 		WorkspaceID:    issue.WorkspaceID,
