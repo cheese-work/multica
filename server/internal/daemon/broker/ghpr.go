@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// ParseGHPRArgs turns the arguments of one `gh pr create|edit|ready|comment|close`
+// ParseGHPRArgs turns the arguments of one `gh pr create|edit|ready [--undo]|comment|close`
 // call into the broker request that does the same thing to this run's own PR.
 // args are the gh arguments: ["pr", "edit", "123", "--body-file", "b.md"]. Flags
 // may come before the subcommand (`gh -R o/r pr edit 1`). `-R`/`--repo` (every
@@ -38,7 +38,10 @@ func ParseGHPRArgs(args []string, readFile func(path string) (string, error)) (P
 		valued = map[string]string{"--title": "title", "-t": "title", "--body": "body", "-b": "body", "--body-file": "body-file", "-F": "body-file", "--repo": "repo", "-R": "repo"}
 	case "comment":
 		valued = map[string]string{"--body": "body", "-b": "body", "--body-file": "body-file", "-F": "body-file", "--repo": "repo", "-R": "repo"}
-	case "ready", "close":
+	case "ready":
+		valued = map[string]string{"--repo": "repo", "-R": "repo"}
+		bools = map[string]string{"--undo": "undo"} // gh pr ready --undo converts the PR back to a draft
+	case "close":
 		valued = map[string]string{"--repo": "repo", "-R": "repo"}
 	default:
 		return PRRequest{}, fmt.Errorf("gh pr %s is not a broker PR operation", op)
@@ -86,8 +89,11 @@ func ParseGHPRArgs(args []string, readFile func(path string) (string, error)) (P
 				}
 			}
 			if long, ok := bools[name]; ok && !hasEq {
-				if long == "draft" {
+				switch long {
+				case "draft":
 					req.Draft = true
+				case "undo":
+					req.Op = "draft"
 				}
 				continue
 			}

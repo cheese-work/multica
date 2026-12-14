@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  useInfiniteQuery,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -21,7 +20,6 @@ import {
 } from "@multica/core/agents";
 import {
   chatSessionsOptions,
-  chatMessagesPageOptions,
   pendingChatTaskOptions,
   chatKeys,
   isTaskMessageTaskId,
@@ -36,6 +34,7 @@ import { DRAFT_NEW_SESSION, classifySendFailure, sendWithPendingId, useChatStore
 import { useCommentComposerStore } from "@multica/core/issues/stores/comment-composer-store";
 import { upsertChatMessageToCaches } from "@multica/core/chat/message-cache";
 import { refetchChatSessionsAfterCommit } from "@multica/core/chat/session-list";
+import { useChatMessageRows } from "@multica/core/chat/use-chat-message-rows";
 import {
   enqueuePendingChatTask,
   hideQueuedChatMessages,
@@ -211,22 +210,18 @@ export function useChatController(opts?: { isActive?: boolean }) {
     projectListOptions(wsId),
   );
   const {
-    data: rawMessagePages,
-    isLoading: messagesLoading,
-    isSuccess: messagesFetched,
-    error: messagesError,
-    fetchNextPage: fetchOlderMessages,
-    hasNextPage: hasOlderMessages,
-    isFetchingNextPage: isFetchingOlderMessages,
-  } = useInfiniteQuery({
-    ...chatMessagesPageOptions(activeSessionId ?? ""),
+    query: {
+      isLoading: messagesLoading,
+      isSuccess: messagesFetched,
+      error: messagesError,
+      fetchNextPage: fetchOlderMessages,
+      hasNextPage: hasOlderMessages,
+      isFetchingNextPage: isFetchingOlderMessages,
+    },
+    messages: allMessages,
     // The floating window stays mounted while closed; it must not load a
     // persisted session's transcript nobody is looking at.
-    enabled: !!activeSessionId && isActive,
-  });
-
-  const messagePages = activeSessionId ? rawMessagePages?.pages ?? [] : [];
-  const allMessages = [...messagePages].reverse().flatMap((page) => page.messages);
+  } = useChatMessageRows(activeSessionId ?? "", { enabled: !!activeSessionId && isActive });
 
   const { data: pendingTask, isLoading: pendingTaskLoading } = useQuery(
     pendingChatTaskOptions(activeSessionId ?? ""),

@@ -48,7 +48,13 @@ const EXPIRY_KEYS = ["30", "90", "365", "never"] as const;
 
 export function isMcpOnlyToken(token: Pick<PersonalAccessToken, "scopes">): boolean {
   const scopes = token.scopes;
-  return Array.isArray(scopes) && scopes.length > 0 && !scopes.includes("full");
+  // Only a token whose every scope is an MCP scope is an MCP connection. A
+  // REST-scoped token (issues:read) stays in the Tokens list so it can be revoked.
+  return (
+    Array.isArray(scopes) &&
+    scopes.length > 0 &&
+    scopes.every((scope) => scope === "mcp:read" || scope === "mcp:write")
+  );
 }
 
 interface RevealedToken {

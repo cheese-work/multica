@@ -732,3 +732,38 @@ func TestAutoCompactRearmsAfterASuccessfulCompaction(t *testing.T) {
 		t.Fatalf("%d compaction tasks after a success and a new threshold run, want 2", n)
 	}
 }
+
+// CHE-12790: an Antigravity DM reports its context size for the meter, but agy
+// compacts itself at its own limit, so the server must not queue a compaction
+// or post a notice at 250k/1M (the 200k default would otherwise fire). A
+// runtime the server compacts is the control and queues exactly one.
+func TestAutoCompactSkipsRuntimesThatCompactThemselves(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("database not available")
+	}
+	for _, tc := range []struct {
+		provider  string
+		wantTasks int
+	}{
+		{"antigravity", 0},
+		{"claude", 1},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			dm := newAutoCompactDM(t, `{}`, `{}`)
+			dbfx.Exec(t, `UPDATE agent_runtime SET provider = $1 WHERE id = $2`, tc.provider, dm.runtimeID)
+			taskID := dm.sendRunning(t, "hello")
+			dm.complete(t, taskID, 250_000, 1_000_000)
+
+			if got := len(dm.compactionTasks(t)); got != tc.wantTasks {
+				t.Fatalf("%d compaction tasks for %s, want %d", got, tc.provider, tc.wantTasks)
+			}
+			notices := dm.messages(t, "compact_notice")
+			if tc.wantTasks == 0 && len(notices) != 0 {
+				t.Fatalf("%s posted compaction notices %q, want none", tc.provider, notices)
+			}
+			if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE id = $1 AND context_tokens = 250000 AND context_window = 1000000`, taskID); n != 1 {
+				t.Fatalf("completed run's context usage was not persisted (%d rows)", n)
+			}
+		})
+	}
+}
