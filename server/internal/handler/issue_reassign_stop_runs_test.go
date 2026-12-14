@@ -142,3 +142,26 @@ func TestRouteOwnerChangeStopsPreviousAssigneeRunsByDefault(t *testing.T) {
 		})
 	}
 }
+
+// CHE-12369 / CHE-12534: a queued run that absorbed a person's comment or
+// mention holds the only copy of it, so the default stop keeps it. The running
+// run still goes; stop_previous_assignee_runs=false keeps
+// everything.
+func TestReassignStopKeepsQueuedRunThatAbsorbedAComment(t *testing.T) {
+	for _, writer := range issueWriters {
+		t.Run("default/"+writer.name, func(t *testing.T) {
+			f := newReassignFixture(t, "todo")
+			absorbing := dbfx.Task(t, f.previous, testutil.Cols{"issue_id": f.issueID, "runtime_id": f.runtimeID, "status": "queued"})
+			commentID := dbfx.Comment(t, f.issueID, "mention to keep")
+			dbfx.Exec(t, `UPDATE agent_task_queue SET coalesced_comment_ids = ARRAY[$2::uuid] WHERE id = $1`, absorbing, commentID)
+			next := dbfx.Agent(t, "Reassign next "+workflowTestSuffix(), f.runtimeID)
+			writer.write(t, f.issueID, map[string]any{"assignee_type": "agent", "assignee_id": next}, nil).Want(http.StatusOK)
+			if got := taskStatus(t, f.previousRun); got != "cancelled" {
+				t.Fatalf("running run = %q, want cancelled", got)
+			}
+			if got := taskStatus(t, absorbing); got != "queued" {
+				t.Fatalf("queued run that absorbed a comment = %q, want queued", got)
+			}
+		})
+	}
+}
