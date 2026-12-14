@@ -9982,6 +9982,22 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		task.PriorSessionID = ""
 		task.PriorSessionResumeUnavailable = true
 	}
+	// CHE-12814: a scoped sandbox run resumes only an env its own runtime built.
+	// Anything else — including no provable env — drops the session AND the
+	// workdir so the run starts fresh; nothing from another scope is inherited.
+	if policy.ScopedResume != nil && (task.PriorSessionID != "" || task.PriorWorkDir != "") {
+		if reason := verifyScopedResumeBinding(policy.ScopedResume, task.PriorWorkDir); reason != "" {
+			if taskLog != nil {
+				taskLog.Warn("dropping prior session: scoped resume binding refused; starting fresh",
+					"provider", provider, "session_id", task.PriorSessionID, "runtime_id", task.RuntimeID, "reason", reason)
+			}
+			if task.PriorSessionID != "" {
+				task.PriorSessionResumeUnavailable = true
+			}
+			task.PriorSessionID = ""
+			task.PriorWorkDir = ""
+		}
+	}
 	// CHE-4101: an output_only background task never enters the full pipeline.
 	if task.BackgroundJob != "" {
 		return d.runBackgroundTask(ctx, task, provider, policy, taskLog)
@@ -10537,6 +10553,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 			TaskID:          task.ID,
 			IssueIdentifier: task.IssueIdentifier,
 			AgentName:       agentName,
+			ScopedResume:    policy.ScopedResume,
 			// This run already holds the claim (envClaim above) and the reset
 			// it implies; preparation must not try to take it again.
 			EnvRootPreclaimed:      true,

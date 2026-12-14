@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
+	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
@@ -27,6 +30,12 @@ type resolvedRunSandboxPolicy struct {
 	BrokerSnapshot      protocol.DaemonSandboxState
 	ServerAckedScoped   bool
 	ContainmentConflict bool
+
+	// ScopedResume, when non-nil, means session resume is allowed only after
+	// verifyScopedResumeBinding proves the prior env was built by this same
+	// runtime, profile, sandbox mode and provider (CHE-12814). Nil for runs
+	// that are not under a selected scoped profile.
+	ScopedResume *execenv.ScopedResumeBinding
 }
 
 func effectiveDaemonSandboxMode(mode sandbox.Mode) sandbox.Mode {
@@ -242,14 +251,18 @@ func (d *Daemon) resolveRunSandboxPolicy(ctx context.Context, task Task, provide
 	}
 
 	policy := resolvedRunSandboxPolicy{
-		Mode:               mode,
-		RuntimeID:          task.RuntimeID,
-		WorkspaceID:        task.WorkspaceID,
-		ProfileID:          profileID,
-		SelectedProfile:    selectedProfile,
-		RestrictedEnv:      mode == sandbox.ModeOn,
-		AllowWarmPool:      !(selectedProfile && mode != sandbox.ModeOff),
-		AllowSessionResume: !(selectedProfile && mode != sandbox.ModeOff),
+		Mode:            mode,
+		RuntimeID:       task.RuntimeID,
+		WorkspaceID:     task.WorkspaceID,
+		ProfileID:       profileID,
+		SelectedProfile: selectedProfile,
+		RestrictedEnv:   mode == sandbox.ModeOn,
+		AllowWarmPool:   !(selectedProfile && mode != sandbox.ModeOff),
+		// Resume stays on for scoped runs, but only behind ScopedResume: the
+		// session lives under the prior run's per-run HOME, so it is reachable
+		// only through that env, and only once its binding matches (fail closed).
+		AllowSessionResume: true,
+		ScopedResume:       scopedResumeBindingFor(resolvedRunSandboxPolicy{Mode: mode, SelectedProfile: selectedProfile, RuntimeID: task.RuntimeID, ProfileID: profileID}, provider),
 		Launcher:           d.launcher,
 		ServerAckedScoped:  ws != nil && ws.scopedSandboxAck,
 	}
@@ -325,4 +338,65 @@ func isSandboxPolicyReservedEnvKey(key string) bool {
 		return true
 	}
 	return false
+}
+
+// scopedResumeBindingFor returns the identity a selected scoped-sandbox run
+// stamps on its env and demands from any env it resumes. Runs outside a
+// selected audit/on profile return nil and keep the ordinary resume path.
+func scopedResumeBindingFor(policy resolvedRunSandboxPolicy, provider string) *execenv.ScopedResumeBinding {
+	if !policy.SelectedProfile || policy.Mode == sandbox.ModeOff {
+		return nil
+	}
+	return &execenv.ScopedResumeBinding{
+		RuntimeID: policy.RuntimeID,
+		ProfileID: policy.ProfileID,
+		Mode:      string(policy.Mode),
+		Provider:  provider,
+	}
+}
+
+// verifyScopedResumeBinding decides whether a scoped run may resume the session
+// kept in priorWorkDir's env. It returns "" when resume is allowed, else a short
+// reason; any doubt (missing, unreadable or mismatched state) refuses, so the
+// run starts a fresh session instead of inheriting another scope's state.
+func verifyScopedResumeBinding(want *execenv.ScopedResumeBinding, priorWorkDir string) string {
+	if want == nil {
+		return ""
+	}
+	if priorWorkDir == "" {
+		return "no_prior_env"
+	}
+	root := filepath.Dir(filepath.Clean(priorWorkDir))
+	prov, err := execenv.ReadManagedEnvProvenance(root)
+	if err != nil {
+		return "provenance_unreadable"
+	}
+	got := prov.ScopedResume
+	switch {
+	case got == nil:
+		return "unbound_env"
+	case got.RuntimeID != want.RuntimeID:
+		return "runtime_mismatch"
+	case got.ProfileID != want.ProfileID:
+		return "profile_mismatch"
+	case got.Mode != want.Mode:
+		return "mode_mismatch"
+	case got.Provider != want.Provider:
+		return "provider_mismatch"
+	}
+	if want.Mode != string(sandbox.ModeOn) {
+		return ""
+	}
+	// Under on the session store is the per-run HOME inside the env root.
+	home := filepath.Join(root, "home")
+	info, err := os.Lstat(home)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return "home_invalid"
+	}
+	if want.Provider == "claude" {
+		if store, err := os.Lstat(filepath.Join(home, ".claude", "projects")); err != nil || !store.IsDir() {
+			return "session_store_missing"
+		}
+	}
+	return ""
 }
