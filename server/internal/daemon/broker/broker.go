@@ -100,10 +100,16 @@ type Broker struct {
 	rmu      sync.Mutex
 	receipts []Receipt
 
-	pinMu    sync.RWMutex // guards pinned, pin, Base, Synthetic and baseRepo
+	pinMu    sync.RWMutex // guards pinned, pin, extra, Base, Synthetic and baseRepo
 	pinned   bool
-	pin      Pin
-	baseRepo string // bare repo holding refreshed default-branch tips; "" until the first refresh
+	pin      Pin            // the run's first owned checkout: the default for requests that name no repository
+	extra    map[string]Pin // further owned checkouts of other repositories, by lower-case owner/repo
+	baseRepo string         // bare repo holding refreshed default-branch tips; "" until the first refresh
+
+	// active is the pin the operation in flight runs against. It is set by
+	// activate and read only while b.mu is held, so one operation never sees
+	// another repository's pin.
+	active Pin
 
 	fmu     sync.Mutex // guards fenced, open, changed and the elevOp fields
 	fenced  bool
@@ -222,7 +228,7 @@ func (b *Broker) Pin(p Pin) error {
 	b.pinMu.Lock()
 	defer b.pinMu.Unlock()
 	if b.pinned {
-		return nil
+		return b.addPinLocked(p)
 	}
 	if b.launch.IntakeRun {
 		if !b.launch.IntakeValid || (p.Slug != "" && strings.ToLower(p.Slug) != b.launch.PinnedRepo) {
@@ -239,6 +245,83 @@ func (b *Broker) Pin(p Pin) error {
 	b.pinned = true
 	return nil
 }
+
+// addPinLocked adds the owned checkout of a further repository to a pinned
+// broker. The first pin stays the default and is never replaced. A second pin
+// is accepted only for a plain run (not intake, not elevated) and only for a
+// repository the launch authority allows under the same repository ID, so a
+// repository outside the run's set stays refused. The launch allowlist is the
+// only bound on how many repositories that is. A repeat for a pinned
+// repository changes nothing. The caller holds pinMu.
+func (b *Broker) addPinLocked(p Pin) error {
+	slug := strings.ToLower(p.Slug)
+	if slug == "" || slug == strings.ToLower(b.pin.Slug) {
+		return nil
+	}
+	if _, ok := b.extra[slug]; ok {
+		return nil
+	}
+	if b.launch.IntakeRun {
+		return errors.New("checkout repository does not match intake pin")
+	}
+	if b.launch.Elevated || b.pin.Elevation != nil || p.Elevation != nil {
+		return nil
+	}
+	id, err := p.repoID()
+	if err != nil {
+		return err
+	}
+	if want, ok := b.launch.repoIDForSlug(slug); !ok || want != id {
+		return fmt.Errorf("repository %q is not allowed for this run", p.Slug)
+	}
+	if p.Tokens == nil && b.tokens != nil {
+		p.Tokens = b.tokens
+	}
+	if b.extra == nil {
+		b.extra = map[string]Pin{}
+	}
+	b.extra[slug] = p
+	return nil
+}
+
+// pinForSlug returns the pin of the repository slug names. An empty slug
+// selects the first pin. ok is false when the run has no such pin.
+func (b *Broker) pinForSlug(slug string) (Pin, bool) {
+	b.pinMu.RLock()
+	defer b.pinMu.RUnlock()
+	if !b.pinned {
+		return Pin{}, false
+	}
+	slug = strings.ToLower(slug)
+	if slug == "" || slug == strings.ToLower(b.pin.Slug) {
+		return b.pin, true
+	}
+	p, ok := b.extra[slug]
+	return p, ok
+}
+
+// pinForRepoID is pinForSlug for a numeric repository ID, the form the push
+// request carries. An empty id selects the first pin.
+func (b *Broker) pinForRepoID(id string) (Pin, bool) {
+	b.pinMu.RLock()
+	defer b.pinMu.RUnlock()
+	if !b.pinned {
+		return Pin{}, false
+	}
+	if id == "" || id == b.pin.Repo {
+		return b.pin, true
+	}
+	for _, p := range b.extra {
+		if p.Repo == id {
+			return p, true
+		}
+	}
+	return Pin{}, false
+}
+
+// activate makes pin the one the operation in flight runs against. The caller
+// holds b.mu.
+func (b *Broker) activate(pin Pin) { b.active = pin }
 
 // IsPinned reports whether the broker has been pinned to an owned checkout.
 func (b *Broker) IsPinned() bool {
@@ -338,10 +421,16 @@ func validRef(ref string) bool {
 }
 
 // handlePin tells the in-sandbox client what to bundle.
-func (b *Broker) handlePin(w http.ResponseWriter, _ *http.Request) {
-	pin, pinned := b.snapshotPin()
-	if !pinned {
+// The optional "slug" query names the repository the caller works in; without
+// it the reply is the run's first pin.
+func (b *Broker) handlePin(w http.ResponseWriter, r *http.Request) {
+	if _, pinned := b.snapshotPin(); !pinned {
 		http.Error(w, errUnpinned().Error(), http.StatusForbidden)
+		return
+	}
+	pin, ok := b.pinForSlug(r.URL.Query().Get("slug"))
+	if !ok {
+		http.Error(w, refuse(codeWrongRepo, "repository %q is not pinned for this run", r.URL.Query().Get("slug")).Error(), http.StatusForbidden)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(pin)
@@ -350,7 +439,10 @@ func (b *Broker) handlePin(w http.ResponseWriter, _ *http.Request) {
 func (b *Broker) handlePush(w http.ResponseWriter, r *http.Request) {
 	began := time.Now()
 	sha, status, err := b.push(r)
-	pin, _ := b.snapshotPin()
+	pin, ok := b.pinForRepoID(r.URL.Query().Get("repo"))
+	if !ok {
+		pin, _ = b.snapshotPin()
+	}
 	ref := r.URL.Query().Get("ref")
 	b.log.Info("broker push", "task", b.task, "repo", pin.Repo, "ref", ref, "sha", sha, "status", status, "elapsed", time.Since(began), "error", err)
 	if err != nil {
@@ -370,6 +462,9 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 		return "", http.StatusForbidden, errUnpinned()
 	}
 	q := r.URL.Query()
+	if p, ok := b.pinForRepoID(q.Get("repo")); ok {
+		pin = p
+	}
 	ref := q.Get("ref")
 	sibling := ref != pin.Ref && sameIssueBranch(strings.TrimPrefix(pin.Ref, "refs/heads/"), strings.TrimPrefix(ref, "refs/heads/")) && strings.HasPrefix(ref, "refs/heads/")
 	if ref != pin.Ref && !sibling {
@@ -384,16 +479,17 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.activate(pin)
 	ctx := r.Context()
-	patterns, err := b.pin.Policy(ctx)
+	patterns, err := b.active.Policy(ctx)
 	if err != nil || len(patterns) == 0 {
-		b.log.Error("broker protected-path policy unavailable", "task", b.pin.Task, "error", err)
+		b.log.Error("broker protected-path policy unavailable", "task", b.active.Task, "error", err)
 		return "", http.StatusServiceUnavailable, errors.New("protected-path policy unavailable; push refused")
 	}
 	// The token covers every network step: the default-branch lookup, the
 	// protected-path fetch and the push. The deadline starts once it is live.
 	var auth []string
-	if b.pin.Tokens != nil {
+	if b.active.Tokens != nil {
 		g, status, err := b.mint(ctx, false)
 		if err != nil {
 			return "", status, err
@@ -401,10 +497,10 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 		defer b.revoke(g)
 		auth = basicAuthEnv(g.token)
 	}
-	ctx, cancel := context.WithTimeout(ctx, b.pin.deadline())
+	ctx, cancel := context.WithTimeout(ctx, b.active.deadline())
 	defer cancel()
 	expired := func(sha string) (string, int, error) {
-		return sha, http.StatusGatewayTimeout, fmt.Errorf("push: operation deadline of %v passed", b.pin.deadline())
+		return sha, http.StatusGatewayTimeout, fmt.Errorf("push: operation deadline of %v passed", b.active.deadline())
 	}
 	defRef, err := b.defaultBranch(ctx, auth)
 	if ctx.Err() == context.DeadlineExceeded {
@@ -422,7 +518,7 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 	if sibling {
 		// Another run's branch is continued, never created: a push there must
 		// find the branch already on the remote.
-		if out, err := b.git(ctx, "", auth, "ls-remote", "--exit-code", "--heads", b.pin.RemoteURL, ref); err != nil {
+		if out, err := b.git(ctx, "", auth, "ls-remote", "--exit-code", "--heads", b.active.RemoteURL, ref); err != nil {
 			if rl, ok := rateLimitedFromGit(out, time.Now()); ok {
 				return "", http.StatusTooManyRequests, notApplied{rl}
 			}
@@ -461,7 +557,7 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 		return "", http.StatusBadRequest, errors.New("bundle must hold exactly the task branch")
 	}
 	sha = heads[0].sha
-	if b.pin.Synthetic != nil {
+	if b.active.Synthetic != nil {
 		if status, err := b.seedRoot(ctx, work); err != nil {
 			return "", status, err
 		}
@@ -470,7 +566,7 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 		return "", http.StatusBadRequest, fmt.Errorf("unbundle: %s", b.scrub(firstLine(out)))
 	}
 	var runSHA map[string]string
-	if b.pin.Synthetic != nil {
+	if b.active.Synthetic != nil {
 		if sha, runSHA, status, err = b.translate(ctx, work, sha, filepath.Join(scratch, "msg")); err != nil {
 			return "", status, err
 		}
@@ -492,7 +588,7 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 	if err != nil {
 		return sha, http.StatusInternalServerError, err
 	}
-	op, status, err := b.authorize(ctx, inputHash("push", b.pin.Repo, ref, sha, lease, bundleSum))
+	op, status, err := b.authorize(ctx, inputHash("push", b.active.Repo, ref, sha, lease, bundleSum))
 	if err != nil {
 		return sha, status, err
 	}
@@ -500,9 +596,9 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 	if err := b.write(op); err != nil {
 		return sha, http.StatusForbidden, err
 	}
-	args := []string{"push", b.pin.RemoteURL, sha + ":" + ref}
+	args := []string{"push", b.active.RemoteURL, sha + ":" + ref}
 	if lease != "" {
-		args = []string{"push", "--force-with-lease=" + ref + ":" + lease, b.pin.RemoteURL, sha + ":" + ref}
+		args = []string{"push", "--force-with-lease=" + ref + ":" + lease, b.active.RemoteURL, sha + ":" + ref}
 	}
 	if out, err := b.git(ctx, work, auth, args...); err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
@@ -517,7 +613,7 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 		}
 		return sha, http.StatusConflict, err
 	}
-	b.record(Receipt{Task: b.pin.Task, Repo: b.pin.Repo, Ref: ref, Time: time.Now().UTC(), Forced: lease != "", Commits: commits})
+	b.record(Receipt{Task: b.active.Task, Repo: b.active.Repo, Ref: ref, Time: time.Now().UTC(), Forced: lease != "", Commits: commits})
 	return sha, http.StatusOK, nil
 }
 
@@ -540,11 +636,10 @@ func (b *Broker) mint(ctx context.Context, pr bool) (grant, int, error) {
 }
 
 func (b *Broker) mintWith(ctx context.Context, perms map[string]string) (grant, int, error) {
-	pin, pinned := b.snapshotPin()
-	if !pinned {
+	if _, pinned := b.snapshotPin(); !pinned {
 		return grant{}, http.StatusForbidden, errUnpinned()
 	}
-	id, _ := pin.repoID() // checked in New/Pin
+	id, _ := b.active.repoID() // checked in New/Pin; the caller holds b.mu and has activated the pin
 	return b.mintFor(ctx, id, perms)
 }
 

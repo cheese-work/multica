@@ -282,3 +282,25 @@ func TestRunIssuePullRequestsAutoLinkOutput(t *testing.T) {
 		}
 	})
 }
+
+func TestRunIssuePullRequestsPrintsBlockedAutoComplete(t *testing.T) {
+	t.Chdir(t.TempDir())
+	autoComplete := map[string]any{
+		"issue_disabled": false, "workspace_enabled": true, "state": "all_merged", "target_status": "merged",
+		"blocked_reason": "transition_failed", "blocked_message": "moving the issue failed",
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"pull_requests": []any{}, "auto_complete": autoComplete})
+	}))
+	defer srv.Close()
+	setCLITestServerEnv(t, srv.URL)
+	cmd := newIssuePullRequestsTestCmd()
+	_ = cmd.Flags().Set("output", "table")
+	out, err := captureStdout(t, func() error { return runIssuePullRequests(cmd, []string{prAutoCompleteTestIssueID}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "PR auto-complete BLOCKED (transition_failed): moving the issue failed") {
+		t.Fatalf("blocked auto-complete not surfaced: %q", out)
+	}
+}
