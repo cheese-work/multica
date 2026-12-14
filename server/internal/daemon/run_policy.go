@@ -51,6 +51,16 @@ func isSandboxSupportedProvider(provider string) bool {
 	return provider == "claude" || provider == "codex"
 }
 
+// sandboxUnsupportedProviderReason returns why a built-in provider cannot run
+// under the daemon's sandbox mode, or "" when it can. Only enforcement on
+// refuses a provider (see requireSandboxLaunch); off and audit launch anything.
+func (d *Daemon) sandboxUnsupportedProviderReason(provider string) string {
+	if d.cfg.SandboxMode != sandbox.ModeOn || isSandboxSupportedProvider(provider) {
+		return ""
+	}
+	return fmt.Sprintf("sandbox enforcement is on and supports only claude and codex runs; provider %q cannot launch, so its runtime is not registered", provider)
+}
+
 func requiresEnforcedLauncher(cfg Config) bool {
 	if cfg.SandboxMode == sandbox.ModeOn {
 		return true

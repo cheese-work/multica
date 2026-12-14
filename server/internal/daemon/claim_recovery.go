@@ -1,5 +1,7 @@
 package daemon
 
+import "context"
+
 // Undelivered-claim recovery (GH #12028).
 //
 // A claim can commit tasks server-side whose response never reaches the
@@ -80,6 +82,20 @@ func (d *Daemon) claimRecoveryHeldTaskIDs() (held []string, ok bool) {
 		}
 		for _, item := range pending {
 			seen[item.report.taskID] = struct{}{}
+		}
+	}
+
+	// Another worker generation of this profile holds tasks too. Without a
+	// complete union the server would hand one of them back and it would run
+	// twice, so recovery stays pending instead.
+	if d.ownership() != nil {
+		union, ok := d.ownershipUnion(context.Background())
+		if !ok || !union.Complete {
+			d.logger.Debug("claim recovery: other worker generations not fully known; deferring recovery")
+			return nil, false
+		}
+		for _, id := range union.TaskIDs {
+			seen[id] = struct{}{}
 		}
 	}
 

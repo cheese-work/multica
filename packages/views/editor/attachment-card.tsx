@@ -12,8 +12,10 @@
  */
 
 import type { ReactNode } from "react";
+import { Button } from "@multica/ui/components/ui/button";
 import { cn } from "@multica/ui/lib/utils";
-import { Download, Eye, FileText, Loader2, Trash2 } from "@multica/ui/icons";
+import { Spinner } from "@multica/ui/components/ui/spinner";
+import { Download, Eye, FileText, Trash2 } from "@multica/ui/icons";
 import { useT } from "../i18n";
 import { DeferredTooltip } from "../common/deferred-tooltip";
 import { formatBytes } from "../common/format-bytes";
@@ -46,11 +48,14 @@ function AttachmentCardChrome({
   const { downloading, handleDownload } = useAttachmentDownloadState(onDownload);
   return (
     <div
-      className="flex items-center gap-2 rounded-md border border-border bg-muted/50 px-2.5 py-1 transition-colors hover:bg-muted"
+      className={cn(
+        "relative flex items-center gap-2 rounded-md border border-border bg-muted/50 px-2.5 py-1 transition-colors hover:bg-muted",
+        uploading && "overflow-hidden",
+      )}
       onMouseDown={(e) => e.stopPropagation()}
     >
       {uploading ? (
-        <Loader2 className="size-4 shrink-0 animate-spin motion-reduce:animate-none text-muted-foreground" />
+        <Spinner className="size-4 shrink-0 text-muted-foreground" />
       ) : (
         <FileText className="size-4 shrink-0 text-muted-foreground" />
       )}
@@ -97,7 +102,7 @@ function AttachmentCardChrome({
               }}
             >
               {downloading ? (
-                <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />
+                <Spinner className="size-3.5" />
               ) : (
                 <Download className="size-3.5" />
               )}
@@ -123,6 +128,11 @@ function AttachmentCardChrome({
             </button>
           }
         />
+      )}
+      {uploading && (
+        <span className="upload-progress-bar" aria-hidden="true">
+          <span className="upload-progress-bar-fill" />
+        </span>
       )}
     </div>
   );
@@ -232,7 +242,13 @@ export function AttachmentFileCard({
   const open = canPreview ? onPreview : canDownload ? handleDownload : undefined;
 
   return (
-    <div ref={scopeRef} className="group/file-card relative flex min-w-0 items-center gap-3 rounded-lg border border-border bg-card px-3 py-2.5 transition-colors hover:bg-muted/50">
+    <div
+      ref={scopeRef}
+      className={cn(
+        "group/file-card relative flex min-w-0 items-center gap-3 rounded-lg border border-border bg-card px-3 py-2.5 transition-colors hover:bg-muted/50",
+        uploading && "overflow-hidden",
+      )}
+    >
       {/* The card's click target, under the content so text stays
           selectable-looking but every click lands here; the action buttons
           sit above it. */}
@@ -248,7 +264,7 @@ export function AttachmentFileCard({
       )}
       <span className="pointer-events-none flex size-10 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
         {uploading ? (
-          <Loader2 className="size-5 animate-spin motion-reduce:animate-none" />
+          <Spinner className="size-5" />
         ) : (
           <Icon className="size-5" />
         )}
@@ -267,11 +283,28 @@ export function AttachmentFileCard({
         )}
       </span>
       {!uploading && actions && <span className="relative shrink-0">{actions}</span>}
-      {!uploading && (canDownload || onDelete) && (
+      {!uploading && (canPreview || canDownload || onDelete) && (
         <span className={cn(
           "relative flex shrink-0 items-center gap-0.5 transition-opacity group-hover/file-card:opacity-100 group-focus-within/file-card:opacity-100 [@media(hover:none)]:opacity-100",
           downloading ? "opacity-100" : "opacity-0",
         )}>
+          {canPreview && (
+            <DeferredTooltip
+              content={t(($) => $.attachment.preview)}
+              trigger={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="text-muted-foreground"
+                  aria-label={t(($) => $.attachment.preview)}
+                  onClick={onPreview}
+                >
+                  <Eye className="size-4" />
+                </Button>
+              }
+            />
+          )}
           {canDownload && (
             <DeferredTooltip
               content={t(($) => $.image.download)}
@@ -285,7 +318,7 @@ export function AttachmentFileCard({
                   onClick={handleDownload}
                 >
                   {downloading ? (
-                    <Loader2 className="size-4 animate-spin motion-reduce:animate-none" />
+                    <Spinner className="size-4" />
                   ) : (
                     <Download className="size-4" />
                   )}
@@ -308,6 +341,11 @@ export function AttachmentFileCard({
               }
             />
           )}
+        </span>
+      )}
+      {uploading && (
+        <span className="upload-progress-bar" aria-hidden="true">
+          <span className="upload-progress-bar-fill" />
         </span>
       )}
     </div>

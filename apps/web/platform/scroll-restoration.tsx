@@ -54,6 +54,18 @@ function mementoKey(pathname: string, containerKey: string): string {
   return `${pathname}::${containerKey}`;
 }
 
+/** DM reading anchors (`chat::<sessionId>`) are unique per session, so they are
+ * shared across routes: the full-page Chat and the floating chat resume the same spot. */
+function viewStateKey(pathname: string, entryKey: string): string {
+  return entryKey.startsWith("chat::") ? entryKey : mementoKey(pathname, entryKey);
+}
+
+function writeViewState(pathname: string, entryKey: string, value: string | undefined) {
+  const key = viewStateKey(pathname, entryKey);
+  if (value === undefined) savedViewState.delete(key);
+  else savedViewState.set(key, value);
+}
+
 export function WebScrollRestorationProvider({
   children,
 }: {
@@ -115,14 +127,16 @@ export function WebScrollRestorationProvider({
         suppressedUntil.set(toKey, performance.now() + RESTORE_SUPPRESS_MS);
       },
       getViewState(entryKey) {
-        return savedViewState.get(
-          mementoKey(window.location.pathname, entryKey),
-        );
+        return savedViewState.get(viewStateKey(window.location.pathname, entryKey));
       },
       setViewState(entryKey, value) {
-        const key = mementoKey(window.location.pathname, entryKey);
-        if (value === undefined) savedViewState.delete(key);
-        else savedViewState.set(key, value);
+        writeViewState(window.location.pathname, entryKey, value);
+      },
+      // Pinned to the route current NOW: throttled / unmount-flushed writes
+      // land after Next has already moved window.location to the next route.
+      bindViewStateWriter() {
+        const pathname = window.location.pathname;
+        return (entryKey, value) => writeViewState(pathname, entryKey, value);
       },
     }),
     [],

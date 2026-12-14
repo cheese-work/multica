@@ -171,6 +171,9 @@ func createHeldProviderRetry(ctx context.Context, qtx *db.Queries, tx pgx.Tx, fa
 		if err := signalAdmittedOverdueRun(ctx, db.New(sp), failed.IssueID); err != nil {
 			return err
 		}
+		if err := CopyWorkflowRoleToRetry(ctx, db.New(sp), failed, created); err != nil {
+			return err
+		}
 		if err := db.New(sp).CopyChannelTaskDelivery(ctx, db.CopyChannelTaskDeliveryParams{ChildTaskID: created.ID, ParentTaskID: failed.ID}); err != nil {
 			return fmt.Errorf("copy held retry channel delivery: %w", err)
 		}

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -394,6 +395,68 @@ func TestVCSWebhook_MergeMovesIssueLinkedEarlier(t *testing.T) {
 	testPool.QueryRow(ctx, `SELECT count(*) FROM issue_vcs_pull_request WHERE issue_id = $1`, issue.ID).Scan(&links)
 	if links != 1 {
 		t.Errorf("the merged PR must stay linked, got %d links", links)
+	}
+}
+
+// CHE-12571: closing the last open PR without merging completes the issue when
+// another linked PR merged earlier, and only then. A close with nothing merged
+// leaves the issue alone.
+func TestVCSWebhook_ClosedUnmergedSibling(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		mergeFirst bool
+		want       string
+	}{
+		{"merged sibling then last PR closed", true, "done"},
+		{"only closed PRs", false, "in_progress"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			box := withVCSBox(t)
+			connID := seedVCSConnection(t, ctx, box, "forgejo", "https://forgejo.test")
+			issue := newVCSIssue(t, "Closed unmerged sibling")
+			t.Cleanup(func() { cleanupVCS(ctx, issue.ID) })
+
+			fire := func(number int, action, state string, merged bool, updatedAt string) {
+				raw, _ := json.Marshal(map[string]any{
+					"action": action,
+					"pull_request": map[string]any{
+						"number": number, "html_url": fmt.Sprintf("https://forgejo.test/acme/widget/pulls/%d", number),
+						"title": "Work " + issue.Identifier, "body": "Closes " + issue.Identifier, "state": state, "merged": merged,
+						"created_at": "2026-05-01T00:00:00Z", "updated_at": updatedAt, "merged_at": updatedAt,
+						"head": map[string]any{"ref": fmt.Sprintf("work-%d", number), "sha": fmt.Sprintf("sha%d", number)},
+						"user": map[string]any{"username": "octo"},
+					},
+					"repository": map[string]any{"name": "widget", "owner": map[string]any{"username": "acme"}},
+				})
+				w := httptest.NewRecorder()
+				testHandler.HandleVCSWebhook(w, vcsWebhookReq(connID, map[string]string{
+					"X-Gitea-Event": "pull_request", "X-Gitea-Signature": giteaSig(raw),
+				}, raw))
+				if w.Code != http.StatusAccepted {
+					t.Fatalf("PR %d %s: %d %s", number, action, w.Code, w.Body.String())
+				}
+			}
+			status := func() string {
+				got, _ := testHandler.Queries.GetIssue(ctx, parseUUID(issue.ID))
+				return got.Status
+			}
+
+			fire(1, "opened", "open", false, "2026-05-01T00:00:00Z")
+			fire(2, "opened", "open", false, "2026-05-01T00:00:00Z")
+			if tc.mergeFirst {
+				fire(1, "closed", "closed", true, "2026-05-02T00:00:00Z")
+				if got := status(); got != "in_progress" {
+					t.Fatalf("status = %q while a sibling PR is open, want in_progress", got)
+				}
+			} else {
+				fire(1, "closed", "closed", false, "2026-05-02T00:00:00Z")
+			}
+			fire(2, "closed", "closed", false, "2026-05-03T00:00:00Z")
+			if got := status(); got != tc.want {
+				t.Errorf("status = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
