@@ -351,12 +351,13 @@ func (b *Broker) handlePush(w http.ResponseWriter, r *http.Request) {
 	began := time.Now()
 	sha, status, err := b.push(r)
 	pin, _ := b.snapshotPin()
-	b.log.Info("broker push", "task", b.task, "repo", pin.Repo, "ref", pin.Ref, "sha", sha, "status", status, "elapsed", time.Since(began), "error", err)
+	ref := r.URL.Query().Get("ref")
+	b.log.Info("broker push", "task", b.task, "repo", pin.Repo, "ref", ref, "sha", sha, "status", status, "elapsed", time.Since(began), "error", err)
 	if err != nil {
 		writeRefusal(w, err, status, pin.OnRateLimited)
 		return
 	}
-	_ = json.NewEncoder(w).Encode(map[string]string{"ref": pin.Ref, "sha": sha})
+	_ = json.NewEncoder(w).Encode(map[string]string{"ref": ref, "sha": sha})
 }
 
 // push runs the pin checks, unpacks the bundle in a scratch repository and
@@ -369,8 +370,10 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 		return "", http.StatusForbidden, errUnpinned()
 	}
 	q := r.URL.Query()
-	if q.Get("ref") != pin.Ref {
-		return "", http.StatusForbidden, refuse(codeWrongRef, "ref %q is not this run's task branch %q", q.Get("ref"), pin.Ref)
+	ref := q.Get("ref")
+	sibling := ref != pin.Ref && sameIssueBranch(strings.TrimPrefix(pin.Ref, "refs/heads/"), strings.TrimPrefix(ref, "refs/heads/")) && strings.HasPrefix(ref, "refs/heads/")
+	if ref != pin.Ref && !sibling {
+		return "", http.StatusForbidden, refuse(codeWrongRef, "ref %q is not this run's task branch %q, nor another task branch of the same issue", ref, pin.Ref)
 	}
 	if repo := q.Get("repo"); repo != "" && repo != pin.Repo {
 		return "", http.StatusForbidden, refuse(codeWrongRepo, "repository %q is not this run's repository", repo)
@@ -410,8 +413,25 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 	if err != nil {
 		return "", http.StatusServiceUnavailable, err
 	}
-	if defRef == b.pin.Ref {
+	if defRef == ref {
 		return "", http.StatusForbidden, errors.New("the task branch is the repository default branch")
+	}
+	if sibling && lease != "" {
+		return "", http.StatusForbidden, refuse(codeWrongRef, "ref %q belongs to another run of the issue: it takes fast-forward pushes only, never a forced replace", ref)
+	}
+	if sibling {
+		// Another run's branch is continued, never created: a push there must
+		// find the branch already on the remote.
+		if out, err := b.git(ctx, "", auth, "ls-remote", "--exit-code", "--heads", b.pin.RemoteURL, ref); err != nil {
+			if rl, ok := rateLimitedFromGit(out, time.Now()); ok {
+				return "", http.StatusTooManyRequests, notApplied{rl}
+			}
+			var ee *exec.ExitError
+			if errors.As(err, &ee) && ee.ExitCode() == 2 { // --exit-code: no matching ref
+				return "", http.StatusForbidden, refuse(codeWrongRef, "ref %q is not on the remote: only an existing task branch of the same issue may be continued", ref)
+			}
+			return "", http.StatusServiceUnavailable, fmt.Errorf("branch lookup: %s", b.scrub(firstLine(out)))
+		}
 	}
 	scratch, err := os.MkdirTemp("", "multica-broker-")
 	if err != nil {
@@ -437,7 +457,7 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 	if err != nil {
 		return "", http.StatusBadRequest, err
 	}
-	if len(heads) != 1 || heads[0].ref != b.pin.Ref {
+	if len(heads) != 1 || heads[0].ref != ref {
 		return "", http.StatusBadRequest, errors.New("bundle must hold exactly the task branch")
 	}
 	sha = heads[0].sha
@@ -472,7 +492,7 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 	if err != nil {
 		return sha, http.StatusInternalServerError, err
 	}
-	op, status, err := b.authorize(ctx, inputHash("push", b.pin.Repo, b.pin.Ref, sha, lease, bundleSum))
+	op, status, err := b.authorize(ctx, inputHash("push", b.pin.Repo, ref, sha, lease, bundleSum))
 	if err != nil {
 		return sha, status, err
 	}
@@ -480,9 +500,9 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 	if err := b.write(op); err != nil {
 		return sha, http.StatusForbidden, err
 	}
-	args := []string{"push", b.pin.RemoteURL, sha + ":" + b.pin.Ref}
+	args := []string{"push", b.pin.RemoteURL, sha + ":" + ref}
 	if lease != "" {
-		args = []string{"push", "--force-with-lease=" + b.pin.Ref + ":" + lease, b.pin.RemoteURL, sha + ":" + b.pin.Ref}
+		args = []string{"push", "--force-with-lease=" + ref + ":" + lease, b.pin.RemoteURL, sha + ":" + ref}
 	}
 	if out, err := b.git(ctx, work, auth, args...); err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
@@ -497,7 +517,7 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 		}
 		return sha, http.StatusConflict, err
 	}
-	b.record(Receipt{Task: b.pin.Task, Repo: b.pin.Repo, Ref: b.pin.Ref, Time: time.Now().UTC(), Forced: lease != "", Commits: commits})
+	b.record(Receipt{Task: b.pin.Task, Repo: b.pin.Repo, Ref: ref, Time: time.Now().UTC(), Forced: lease != "", Commits: commits})
 	return sha, http.StatusOK, nil
 }
 
@@ -528,6 +548,30 @@ func (b *Broker) mintWith(ctx context.Context, perms map[string]string) (grant, 
 	return b.mintFor(ctx, id, perms)
 }
 
+// ThrottledError is a token source's refusal because the shared GitHub quota is
+// below the write-headroom floor. RetryAfter is how long the source asked to
+// wait; zero when it gave no time.
+type ThrottledError struct {
+	RetryAfter time.Duration
+	Message    string
+}
+
+func (e *ThrottledError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	return "GitHub quota is below the write-headroom floor; retry later"
+}
+
+// writeMintError answers a failed token mint, passing a throttle's Retry-After on.
+func writeMintError(w http.ResponseWriter, err error, status int) {
+	var throttled *ThrottledError
+	if errors.As(err, &throttled) && throttled.RetryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(throttled.RetryAfter.Seconds()+0.999)))
+	}
+	http.Error(w, err.Error(), status)
+}
+
 func (b *Broker) mintFor(ctx context.Context, repoID int64, perms map[string]string) (grant, int, error) {
 	if b.tokens == nil {
 		return grant{}, http.StatusNotImplemented, errors.New("this run has no GitHub access")
@@ -536,6 +580,10 @@ func (b *Broker) mintFor(ctx context.Context, repoID int64, perms map[string]str
 	defer cancel()
 	g, err := b.tokens.mint(ctx, repoID, perms)
 	if err != nil {
+		var throttled *ThrottledError
+		if errors.As(err, &throttled) {
+			return grant{}, http.StatusTooManyRequests, err
+		}
 		var up *UpstreamError
 		if errors.As(err, &up) {
 			status, err := up.classify()

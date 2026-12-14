@@ -47,14 +47,12 @@ import {
 } from "@multica/core/issues/comment-trigger-outcomes";
 import { useWSEvent, useWSReconnect } from "@multica/core/realtime";
 import { removeCommentSubtree } from "@multica/core/issues/comment-deletion";
-import { MAX_PINNED_COMMENTS } from "@multica/core/issues/pinned-comments";
 import { useCommentDraftStore } from "@multica/core/issues/stores";
 import {
   mergeTimelineWithPendingComments,
   selectPendingComments,
   usePendingCommentsStore,
 } from "@multica/core/issues/stores/pending-comments-store";
-import { errorCode } from "@multica/core/api";
 import { toast } from "sonner";
 import { rejectInvalidAgentMentions, type InvalidMentionRejection } from "../invalid-agent-mentions-copy";
 import { useT } from "../../i18n";
@@ -588,13 +586,11 @@ export function useIssueTimeline(issueId: string, userId?: string, focusCommentI
         await pinCommentAsync({ commentId, pinned });
       } catch (err) {
         toast.error(
-          errorCode(err) === "pinned_comment_limit"
-            ? t(($) => $.comment.pin.limit_reached, { max: MAX_PINNED_COMMENTS })
-            : err instanceof Error && err.message
-              ? err.message
-              : pinned
-                ? t(($) => $.comment.pin.pin_failed)
-                : t(($) => $.comment.pin.unpin_failed),
+          err instanceof Error && err.message
+            ? err.message
+            : pinned
+              ? t(($) => $.comment.pin.pin_failed)
+              : t(($) => $.comment.pin.unpin_failed),
         );
       }
     },

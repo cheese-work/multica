@@ -159,6 +159,17 @@ func (e *Engine) Exec(ctx context.Context, tool string, args []string) (int, err
 		}
 	}
 	e.eff, e.path = e.Policy.Resolve(t), t.Path
+	if tool == "git" {
+		if d, handled := e.gitPushProsePreflight(ctx, args); handled {
+			if d.line != "" {
+				fmt.Fprintln(e.Err, "guard: "+d.line)
+			}
+			e.log(&Plugin{Name: "ste-prose"}, tool, args, d)
+			if d.kind == KindRefused || d.done {
+				return d.code, nil
+			}
+		}
+	}
 	pl := e.match(tool, args)
 	if pl == nil {
 		return e.Runner.Stream(ctx, tool, args...)

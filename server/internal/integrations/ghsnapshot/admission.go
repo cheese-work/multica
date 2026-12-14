@@ -1,14 +1,11 @@
 package ghsnapshot
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
-	"net/http"
 	"strings"
 	"time"
 )
@@ -77,7 +74,9 @@ func (client *Client) CheckReviewRevision(ctx context.Context, installationID in
 	if !client.Enabled() || installationID <= 0 || revision.ObjectID <= 0 || revision.NodeID == "" {
 		return ReviewAdmission{"deferred", "provenance_lookup_failed"}
 	}
-	node, err := client.reviewProvenance(ctx, installationID, revision.NodeID)
+	// A webhook is delivered once, so this lookup must not be shed: a refusal
+	// would leave the revision deferred with nothing to retry it.
+	node, err := client.reviewProvenance(WithEssential(ctx), installationID, revision.NodeID)
 	databaseID, databaseErr := node.DatabaseID.Int64()
 	if err != nil || databaseErr != nil || node.ID != revision.NodeID || databaseID != revision.ObjectID || node.Type != map[string]string{
 		"review": "PullRequestReview", "review_comment": "PullRequestReviewComment", "issue_comment": "IssueComment",
@@ -128,40 +127,14 @@ func (client *Client) reviewProvenance(ctx context.Context, installationID int64
 ... on PullRequestReviewComment { databaseId: fullDatabaseId body lastEditedAt author { __typename ... on User { databaseId } } editor { __typename ... on User { databaseId } } }
 ... on PullRequestReview { databaseId: fullDatabaseId body state lastEditedAt author { __typename ... on User { databaseId } } editor { __typename ... on User { databaseId } } }
 } }`
-	var node reviewProvenance
-	token, err := client.installationToken(ctx, installationID)
-	if err != nil {
-		return node, err
+	var data struct {
+		Node *reviewProvenance `json:"node"`
 	}
-	body, err := json.Marshal(map[string]any{"query": query, "variables": map[string]string{"id": nodeID}})
-	if err != nil {
-		return node, err
+	if err := client.GraphQL(ctx, installationID, "review-provenance", query, map[string]string{"id": nodeID}, &data); err != nil {
+		return reviewProvenance{}, err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(client.apiBase, "/")+"/graphql", bytes.NewReader(body))
-	if err != nil {
-		return node, err
+	if data.Node == nil {
+		return reviewProvenance{}, errors.New("github: invalid provenance response")
 	}
-	request.Header.Set("Authorization", "Bearer "+token)
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Accept", "application/vnd.github+json")
-	response, err := client.httpClient.Do(request)
-	if err != nil {
-		return node, errors.New("github: provenance lookup failed")
-	}
-	defer response.Body.Close()
-	const limit = 1 << 20
-	responseBody, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
-	if err != nil || len(responseBody) > limit || response.StatusCode != http.StatusOK {
-		return node, errors.New("github: provenance response unavailable")
-	}
-	var result struct {
-		Data struct {
-			Node *reviewProvenance `json:"node"`
-		} `json:"data"`
-		Errors []json.RawMessage `json:"errors"`
-	}
-	if json.Unmarshal(responseBody, &result) != nil || len(result.Errors) != 0 || result.Data.Node == nil {
-		return node, errors.New("github: invalid provenance response")
-	}
-	return *result.Data.Node, nil
+	return *data.Node, nil
 }

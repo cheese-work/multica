@@ -174,12 +174,18 @@ entries:
       - packages/views/docs/components/doc-comments-panel.tsx
       - packages/views/docs/components/doc-history-page.tsx
       - packages/views/docs/components/doc-mention-card.tsx
+      - packages/views/docs/components/doc-not-found.tsx
       - packages/views/docs/components/doc-outline.tsx
       - packages/views/docs/components/doc-page.tsx
       - packages/views/docs/components/doc-tree.tsx
+      - packages/views/docs/components/doc-visibility-controls.tsx
       - packages/views/docs/components/docs-home-page.tsx
       - packages/views/docs/components/docs-intro.tsx
       - packages/views/docs/components/move-dialog.tsx
+    state: upstream
+  - screen: upstream-mcp-oauth-consent
+    paths:
+      - apps/web/app/oauth/authorize/page.tsx
     state: upstream
   - screen: upstream-star-prompt
     paths:
