@@ -124,6 +124,44 @@ describe("RichContent bare-key loading box", () => {
     );
   });
 
+  // `UTF-8` and `SHA-256` are prose, not missing issues: no chip chrome.
+  it("leaves a token whose prefix is not the workspace's as plain text", async () => {
+    const { container } = renderWithI18n(
+      <QueryClientProvider client={queryClient}>
+        <NavigationProvider value={navigation}>
+          <RichContent content="Use UTF-8 and SHA-256 over HTTP-2." phase="settled" />
+        </NavigationProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(api.getIssue).not.toHaveBeenCalled();
+    expect(container.querySelector("[data-issue-chip-fallback]")).toBeNull();
+    expect(container.querySelector("[data-issue-chip-loading]")).toBeNull();
+    expect(container.textContent).toContain("Use UTF-8 and SHA-256 over HTTP-2.");
+  });
+
+  // A pasted URL wraps to several lines; the box keeps one line until the lookup settles.
+  it("holds a pasted identifier issue URL in the loading box and keeps the link on a miss", async () => {
+    const url = "https://app.example/acme/issues/MUL-7";
+    const { container } = renderWithI18n(
+      <QueryClientProvider client={queryClient}>
+        <NavigationProvider value={navigation}>
+          <RichContent content={`see ${url} now`} phase="settled" />
+        </NavigationProvider>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(api.getIssue).toHaveBeenCalledTimes(1));
+    expect(container.querySelector("[data-issue-chip-loading]")).not.toBeNull();
+
+    await act(async () => settle(new ApiError("Not found", 404, "Not Found")));
+
+    await waitFor(() =>
+      expect(container.querySelector("[data-issue-chip-loading]")).toBeNull(),
+    );
+    expect(container.querySelector(`a[href="${url}"]`)).not.toBeNull();
+    expect(container.querySelector("[data-issue-chip-fallback]")).toBeNull();
+  });
+
   // jsdom has no layout: this checks the label's classes, not painted geometry.
   it("lets a long zero-padded alias shrink and truncate inside the capped box", async () => {
     const alias = `MUL-${"0".repeat(60)}7`;

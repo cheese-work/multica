@@ -26,6 +26,13 @@ import type { Issue } from "@multica/core/types";
  * retries, or short-circuited), and the issue otherwise. Callers reserve space
  * for `undefined` and render plain text for `null`.
  */
+/** False only when the workspace's prefix is known and the key's prefix differs
+ *  (`UTF-8`, `SHA-256`): such a token is prose, never a missing issue. */
+export function useIdentifierMatchesWorkspacePrefix(identifier: string): boolean {
+  const prefix = useCurrentWorkspace()?.issue_prefix;
+  return !prefix || identifier.toUpperCase().startsWith(`${prefix.toUpperCase()}-`);
+}
+
 export function useResolveIssueIdentifier(identifier: string): Issue | null | undefined {
   const workspace = useCurrentWorkspace();
   const wsId = workspace?.id ?? "";

@@ -715,8 +715,10 @@ export function ChatMessageList({
       // hydrates. Its nearest surviving block keeps the original reading point.
       const row = scroller.querySelector(`[data-message-id="${CSS.escape(anchor.id)}"]`);
       if (!row) return;
-      const container = anchor.ancestors.find(({ element }) => element.isConnected && row.contains(element));
-      if (!container) return captureAnchor();
+      // With no surviving ancestor the row itself is the anchor.
+      const container =
+        anchor.ancestors.find(({ element }) => element.isConnected && row.contains(element)) ??
+        { element: row, top: anchor.top };
       const delta =
         container.element.getBoundingClientRect().top -
         scroller.getBoundingClientRect().top -
@@ -994,11 +996,9 @@ export function ChatMessageList({
   const firstItemIndex = useChatFirstItemIndex(renderItems.map((item) => item.key));
   const firstIndex = renderItems.length > 0 ? firstItemIndex : 0;
   const previousFirstIndex = useRef(firstIndex);
-  useLayoutEffect(() => {
-    return () => {
-      if (restoreSettled && !isFollowingRef.current()) captureAnchor();
-    };
-  }, [captureAnchor, firstIndex, restoreSettled]);
+  // No capture here: React runs layout-effect cleanups after the host DOM has
+  // mutated, so a capture would record the post-prepend geometry. The anchor
+  // from the last scroll/input event is the pre-prepend reading point.
   useLayoutEffect(() => {
     const previous = previousFirstIndex.current;
     previousFirstIndex.current = firstIndex;

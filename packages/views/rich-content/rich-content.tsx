@@ -61,6 +61,8 @@ import { ChatSessionMentionCard } from "../chat/components/chat-session-mention-
 import { CommentMentionCard } from "../issues/components/comment-mention-card";
 import { IssueMentionCard } from "../issues/components/issue-mention-card";
 import { useResolveIssueIdentifier } from "../issues/hooks";
+// Direct path: this one is not part of the hooks barrel.
+import { useIdentifierMatchesWorkspacePrefix } from "../issues/hooks/use-resolve-issue-identifier";
 import { IssueChipFallback, IssueChipLoading } from "../issues/components/issue-chip-loading";
 import { ProjectMentionCard } from "../projects/components/project-mention-card";
 import { DocMentionCard } from "../docs/components/doc-mention-card";
@@ -135,7 +137,7 @@ function useClosedFence(offset: number | undefined): ClosedFence | undefined {
 function IssueMentionLink({
   issueId,
   label,
-  stableWidth = true,
+  stableWidth,
 }: {
   issueId: string;
   label?: string;
@@ -146,6 +148,12 @@ function IssueMentionLink({
       <IssueMentionCard issueId={issueId} fallbackLabel={label} stableWidth={stableWidth} />
     </span>
   );
+}
+
+/** A bare key that missed: a workspace key keeps its chip box, prose (`UTF-8`) is plain text. */
+function MissedIdentifier({ identifier, fallback }: { identifier: string; fallback: ReactNode }) {
+  const prefixMatches = useIdentifierMatchesWorkspacePrefix(identifier);
+  return prefixMatches ? <IssueChipFallback identifier={identifier} /> : <>{fallback}</>;
 }
 
 /**
@@ -169,19 +177,30 @@ function IdentifierIssueMentionLink({
   identifier,
   fallback,
   stableBox = false,
+  boxOnMiss = false,
 }: {
   identifier: string;
   fallback: ReactNode;
   /** Show a chip-sized loading box while the lookup is in flight, and a chip of
-   *  the same width once it resolves. Only the autolink entry sets it; an
-   *  authored URL keeps its anchor and the chip's content width throughout. */
+   *  the same width once it resolves, so the line breaks the same way before
+   *  and after. A miss still returns `fallback`. */
   stableBox?: boolean;
+  /** Keep the chip-sized box on a miss too (autolink only), so a workspace key
+   *  that does not resolve does not reflow the paragraph. A token whose prefix
+   *  is not the workspace's (`UTF-8`) is prose and always returns `fallback`. */
+  boxOnMiss?: boolean;
 }) {
   const issue = useResolveIssueIdentifier(identifier);
   if (issue === undefined && stableBox) {
     return <IssueChipLoading identifier={identifier} />;
   }
-  if (!issue) return stableBox ? <IssueChipFallback identifier={identifier} /> : <>{fallback}</>;
+  if (!issue) {
+    return stableBox && boxOnMiss ? (
+      <MissedIdentifier identifier={identifier} fallback={fallback} />
+    ) : (
+      <>{fallback}</>
+    );
+  }
   return <IssueMentionLink issueId={issue.id} label={identifier} stableWidth={stableBox} />;
 }
 
@@ -212,14 +231,6 @@ function childrenToLabel(children: ReactNode): string | undefined {
   if (typeof children === "string") return children;
   if (Array.isArray(children)) return children.join("");
   return undefined;
-}
-
-function stableInlineEntity(content: ReactNode) {
-  return (
-    <span className="inline-flex w-[min(18rem,100%)] min-w-0 overflow-hidden align-middle">
-      {content}
-    </span>
-  );
 }
 
 /**
@@ -315,27 +326,28 @@ function RichLink({ href: rawHref, children: rawChildren }: { href?: string; chi
   if (isMentionHref(href)) {
     const match = href.match(/^mention:\/\/(member|agent|issue|project|comment|doc|all)\/(.+)$/);
     if (match?.[1] === "comment" && match[2]) {
-      return stableInlineEntity(<CommentMentionCard commentId={match[2]} fallback={children} />);
+      return <CommentMentionCard commentId={match[2]} fallback={children} />;
     }
     if (match?.[1] === "issue" && match[2]) {
       // A bare identifier (from the autolink preprocessor) is carried as the id
       // segment; a real mention carries a UUID. Dispatch on the id shape.
       if (isIssueIdentifier(match[2])) {
-        return stableInlineEntity(
+        return (
           <IdentifierIssueMentionLink
             identifier={match[2]}
             fallback={match[2]}
             stableBox
-          />,
+            boxOnMiss
+          />
         );
       }
-      return stableInlineEntity(<IssueMentionLink issueId={match[2]} label={childrenToLabel(children)} />);
+      return <IssueMentionLink issueId={match[2]} label={childrenToLabel(children)} stableWidth />;
     }
     if (match?.[1] === "project" && match[2]) {
-      return stableInlineEntity(<ProjectMentionLink projectId={match[2]} label={childrenToLabel(children)} />);
+      return <ProjectMentionLink projectId={match[2]} label={childrenToLabel(children)} />;
     }
     if (match?.[1] === "doc" && match[2]) {
-      return stableInlineEntity(<DocMentionLink docId={match[2]} label={childrenToLabel(children)} />);
+      return <DocMentionLink docId={match[2]} label={childrenToLabel(children)} />;
     }
     if (match?.[1] === "member" && match[2]) {
       return <SelfAwareMention memberId={match[2]}>{children}</SelfAwareMention>;
@@ -401,7 +413,7 @@ function RichLink({ href: rawHref, children: rawChildren }: { href?: string; chi
   // bare or labeled; a miss keeps the author's link and label.
   const commentRef = href ? parseWorkspaceCommentLink(href, appOrigin) : null;
   if (commentRef && (commentRef.slug === null || commentRef.slug === slug)) {
-    return stableInlineEntity(<CommentMentionCard commentId={commentRef.commentId} fallback={plainLink} />);
+    return <CommentMentionCard commentId={commentRef.commentId} fallback={plainLink} />;
   }
 
   // A bare in-app DM URL renders as a DM chip; a miss keeps the link.
@@ -409,12 +421,12 @@ function RichLink({ href: rawHref, children: rawChildren }: { href?: string; chi
     ? parseWorkspaceChatLink(href, appOrigin)
     : null;
   if (chatRef && (chatRef.slug === null || chatRef.slug === slug)) {
-    return stableInlineEntity(
+    return (
       <ChatSessionMentionCard
         sessionId={chatRef.sessionId}
         messageId={chatRef.messageId}
         fallback={plainLink}
-      />,
+      />
     );
   }
   // A bare in-app entity URL renders as the chip its mention form would.
@@ -424,17 +436,17 @@ function RichLink({ href: rawHref, children: rawChildren }: { href?: string; chi
   if (entity?.kind === "issue") {
     // `MUL-123` is the shape "Copy link" produces, so it is the shape most
     // pasted issue URLs carry; it needs a lookup, and keeps the link on a miss.
-    return isIssueIdentifier(entity.id) ? stableInlineEntity(
-      <IdentifierIssueMentionLink identifier={entity.id} fallback={plainLink} />,
+    return isIssueIdentifier(entity.id) ? (
+      <IdentifierIssueMentionLink identifier={entity.id} fallback={plainLink} stableBox />
     ) : (
-      stableInlineEntity(<IssueMentionLink issueId={entity.id} />)
+      <IssueMentionLink issueId={entity.id} stableWidth />
     );
   }
   if (entity?.kind === "project") {
-    return stableInlineEntity(<ProjectMentionLink projectId={entity.id} />);
+    return <ProjectMentionLink projectId={entity.id} />;
   }
   if (entity?.kind === "doc") {
-    return stableInlineEntity(<DocMentionLink docId={entity.id} />);
+    return <DocMentionLink docId={entity.id} />;
   }
 
   return plainLink;

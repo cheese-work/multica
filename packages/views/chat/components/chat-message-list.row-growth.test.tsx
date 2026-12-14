@@ -238,6 +238,16 @@ describe("ChatMessageList holds the reading point as rows resize", () => {
     expect(root.scrollTop).toBe(START + 60);
   });
 
+  it("falls back to the row when the whole message subtree was replaced", () => {
+    const { root, grow, readingOffset } = setup();
+    // Every anchored node (text and its ancestors) leaves the DOM; the row stays mounted.
+    const row = [...root.querySelectorAll("[data-message-id]")][2]!;
+    act(() => row.replaceChildren(document.createElement("div")));
+    grow([0, 80]);
+    expect(readingOffset()).toBe(-50);
+    expect(root.scrollTop).toBe(START + 80);
+  });
+
   it("ignores growth of the visible text when a later inline element sits below the viewport", () => {
     const { root, growText, markerOffset } = setup();
     growText(400); // the `<strong>` moves down 400 px; the text the reader reads does not

@@ -79,7 +79,7 @@ async function bundle(): Promise<string> {
 // The bundle drops the app's stylesheet; the list only needs its flex column and scroll box.
 const LAYOUT_CSS = `
   .flex{display:flex}.flex-col{flex-direction:column}.flex-1{flex:1 1 0%}.min-h-0{min-height:0}
-  .relative{position:relative}.overflow-hidden{overflow:hidden}.overflow-y-auto{overflow-y:auto}
+  .relative{position:relative}.h-5{height:1.25rem}.h-0{height:0}.shrink-0{flex-shrink:0}.items-center{align-items:center}.justify-center{justify-content:center}.overflow-hidden{overflow:hidden}.overflow-y-auto{overflow-y:auto}
   [data-tab-scroll-root]{overflow-y:auto}`;
 
 const frames = (page: Page, n: number) =>
@@ -206,28 +206,51 @@ test("keeps the reading block in place when async hydration replaces its text", 
   expect(Math.abs(after - before)).toBeLessThanOrEqual(2);
 });
 
-test("keeps the visible message fixed while older same-day messages prepend", async ({ page }) => {
-  const before = await page.evaluate(() => {
-    const el = document.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
-    const top = el.getBoundingClientRect().top;
-    const row = [...el.querySelectorAll<HTMLElement>("[data-message-id]")]
-      .find((candidate) => candidate.getBoundingClientRect().bottom > top)!;
-    const slot = el.querySelector<HTMLElement>("[data-older-loading-slot]")!;
-    (window as unknown as W).anchorParagraph = row.querySelector("p")!;
-    return { id: row.dataset.messageId!, top: row.getBoundingClientRect().top, slotHeight: slot.getBoundingClientRect().height };
+// The loading slot is reserved while older messages exist, so the fetch toggling changes no height.
+const prependCase = (name: string, toTop: boolean) =>
+  test(name, async ({ page }) => {
+    if (toTop) {
+      await page.evaluate(() => {
+        const el = document.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
+        el.dispatchEvent(new Event("wheel"));
+        el.scrollTop = 0;
+      });
+      await frames(page, 10);
+      await page.waitForSelector('[data-tab-scroll-root] [data-message-id="m0"]');
+    }
+    const before = await page.evaluate(() => {
+      const el = document.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
+      const top = el.getBoundingClientRect().top;
+      const row = [...el.querySelectorAll<HTMLElement>("[data-message-id]")]
+        .find((candidate) => candidate.getBoundingClientRect().bottom > top)!;
+      const slot = el.querySelector<HTMLElement>("[data-older-loading-slot]")!;
+      (window as unknown as W).anchorParagraph = row.querySelector("p")!;
+      return { id: row.dataset.messageId!, top: row.getBoundingClientRect().top, slotHeight: slot.getBoundingClientRect().height };
+    });
+    expect(before.slotHeight).toBe(20);
+    await page.evaluate(() => (window as unknown as W).prependOlder());
+    await frames(page, 3); // inside the 150 ms fetch
+    const during = await page.evaluate(() => {
+      const slot = document.querySelector<HTMLElement>("[data-older-loading-slot]")!;
+      return { height: slot.getBoundingClientRect().height, text: slot.textContent };
+    });
+    expect(during.text).not.toBe("");
+    expect(during.height).toBe(before.slotHeight);
+    await page.waitForTimeout(250);
+    await frames(page, 8);
+    const after = await page.evaluate((id) => {
+      const el = document.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
+      const row = el.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`)!;
+      const slot = el.querySelector<HTMLElement>("[data-older-loading-slot]")!;
+      return { top: row.getBoundingClientRect().top, slotHeight: slot.getBoundingClientRect().height };
+    }, before.id);
+    expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(2);
+    expect(after.slotHeight).toBe(before.slotHeight);
   });
-  await page.evaluate(() => (window as unknown as W).prependOlder());
-  await page.waitForTimeout(250);
-  await frames(page, 8);
-  const after = await page.evaluate((id) => {
-    const el = document.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
-    const row = el.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`)!;
-    const slot = el.querySelector<HTMLElement>("[data-older-loading-slot]")!;
-    return { top: row.getBoundingClientRect().top, slotHeight: slot.getBoundingClientRect().height };
-  }, before.id);
-  expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(2);
-  expect(after.slotHeight).toBe(before.slotHeight);
-});
+
+prependCase("keeps the visible message fixed while older same-day messages prepend", false);
+// m0 carries the day separator; the prepend moves it to the older row (dayStart flips).
+prependCase("keeps the oldest loaded message fixed when the day separator moves", true);
 
 // The sign-alternating shake (CHE-11028): a row above the reader re-measures every frame, +80 then back.
 // Converged = few corrections, at most one sign flip, and the reading point is on the same row afterwards.
