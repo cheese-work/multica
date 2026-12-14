@@ -70,6 +70,7 @@ type fakeGitHub struct {
 	revoked []string
 	calls   []string // "METHOD path" of every authorized API call
 	prs     map[int]*fakePR
+	repoIDs map[string]int64 // owner/repo -> ID of the repository a created PR belongs to; default o/r = 42
 	failMint,
 	failRevoke int // next N mint / DELETE calls answer 500; -1 means always
 	// revokeSeen, when set, is signalled as a DELETE arrives; the DELETE then
@@ -106,10 +107,10 @@ func newFakeGitHub(t testing.TB, remote string) *fakeGitHub {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /app/installations/77/access_tokens", f.handleMint)
 	mux.HandleFunc("DELETE /installation/token", f.handleRevoke)
-	mux.HandleFunc("GET /repos/o/r/pulls/{n}", f.api(f.getPR))
-	mux.HandleFunc("POST /repos/o/r/pulls", f.api(f.createPR))
-	mux.HandleFunc("PATCH /repos/o/r/pulls/{n}", f.api(f.editPR))
-	mux.HandleFunc("POST /repos/o/r/issues/{n}/comments", f.api(f.comment))
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{n}", f.api(f.getPR))
+	mux.HandleFunc("POST /repos/{owner}/{repo}/pulls", f.api(f.createPR))
+	mux.HandleFunc("PATCH /repos/{owner}/{repo}/pulls/{n}", f.api(f.editPR))
+	mux.HandleFunc("POST /repos/{owner}/{repo}/issues/{n}/comments", f.api(f.comment))
 	mux.HandleFunc("POST /graphql", f.api(f.graphql))
 	if remote != "" {
 		exec.Command("git", "-C", remote, "config", "http.receivepack", "true").Run()
@@ -308,7 +309,13 @@ func (f *fakeGitHub) createPR(w http.ResponseWriter, r *http.Request, body []byt
 		Draft                   bool
 	}
 	json.Unmarshal(body, &in)
-	p := f.addPR(in.Head, 42)
+	repoID := int64(42) // o/r, unless the test registered the repository in repoIDs
+	f.mu.Lock()
+	if id, ok := f.repoIDs[r.PathValue("owner")+"/"+r.PathValue("repo")]; ok {
+		repoID = id
+	}
+	f.mu.Unlock()
+	p := f.addPR(in.Head, repoID)
 	f.mu.Lock()
 	p.Title, p.Body, p.Base, p.Draft = in.Title, in.Body, in.Base, in.Draft
 	f.mu.Unlock()
