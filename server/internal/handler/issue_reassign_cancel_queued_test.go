@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -190,5 +191,146 @@ func TestCancelQueuedPriorAssigneeRunsSkipsIssueHandedBack(t *testing.T) {
 	}
 	if len(cancelled) != 0 {
 		t.Fatalf("statement cancelled %d runs of the current owner", len(cancelled))
+	}
+}
+
+// A queued assignment run that absorbed a person's comment (CHE-11109) carries
+// the only copy of that mention: the prior-owner cancel must not drop it.
+func TestCancelQueuedPriorAssigneeRunsKeepsRunThatAbsorbedAComment(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	oldAgent := createHandlerTestAgent(t, "ReassignQueuedAbsorbedOld", []byte("[]"))
+	newAgent := createHandlerTestAgent(t, "ReassignQueuedAbsorbedNew", []byte("[]"))
+	issueID := insertAgentAssignedIssue(t, oldAgent, 92125, "reassign-cancel-queued-absorbed")
+	plain := insertQueuedPriorOwnerTask(t, oldAgent, issueID, "assignment")
+	absorbing := insertQueuedPriorOwnerTask(t, oldAgent, issueID, "assignment")
+
+	var commentID string
+	if err := testPool.QueryRow(context.Background(), `
+		INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content, type)
+		VALUES ($1, $2, 'member', $3, 'only copy of this mention', 'comment') RETURNING id
+	`, issueID, testWorkspaceID, testUserID).Scan(&commentID); err != nil {
+		t.Fatalf("insert comment: %v", err)
+	}
+	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM comment WHERE id = $1`, commentID) })
+	if _, err := testPool.Exec(context.Background(), `UPDATE agent_task_queue SET coalesced_comment_ids = ARRAY[$2::uuid] WHERE id = $1`, absorbing, commentID); err != nil {
+		t.Fatalf("seed absorbed comment: %v", err)
+	}
+
+	reassignIssue(t, issueID, "agent", newAgent)
+
+	if got := taskStatus(t, plain); got != "cancelled" {
+		t.Fatalf("plain queued assignment run = %q, want cancelled", got)
+	}
+	if got := taskStatus(t, absorbing); got != "queued" {
+		t.Fatalf("run that absorbed a comment = %q, want queued", got)
+	}
+}
+
+// Only a status move from inside the previous owner's own run is exempt: the
+// completion settlement (CHE-11873) handles those duplicates. Handing the issue
+// to someone else without a status change is plain reassignment, and the
+// previous owner's queued duplicate is stale.
+func TestIsOwnStepHandoffNeedsAStatusMoveByThePreviousAgent(t *testing.T) {
+	prev := db.Issue{AssigneeType: pgtype.Text{String: "agent", Valid: true}, AssigneeID: parseUUID("11111111-1111-4111-8111-111111111111")}
+	owner := "11111111-1111-4111-8111-111111111111"
+	for _, tc := range []struct {
+		name          string
+		actorType     string
+		actorID       string
+		statusChanged bool
+		want          bool
+	}{
+		{"previous agent moves the step", "agent", owner, true, true},
+		{"previous agent reassigns without a status change", "agent", owner, false, false},
+		{"another agent moves the step", "agent", "22222222-2222-4222-8222-222222222222", true, false},
+		{"a member moves the step", "member", owner, true, false},
+	} {
+		if got := isOwnStepHandoff(tc.actorType, tc.actorID, prev, tc.statusChanged); got != tc.want {
+			t.Errorf("%s: isOwnStepHandoff = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// The previous agent reassigns the issue from inside its own run without a
+// status change: its queued same-step duplicate goes, its running run stays.
+func TestAgentReassignWithoutStatusChangeCancelsItsOwnQueuedDuplicate(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	oldAgent := createHandlerTestAgent(t, "ReassignOwnDupOld", []byte("[]"))
+	newAgent := createHandlerTestAgent(t, "ReassignOwnDupNew", []byte("[]"))
+	issueID := insertAgentAssignedIssue(t, oldAgent, 92126, "reassign-own-duplicate")
+	running := insertRunningIssueTask(t, oldAgent, issueID)
+	duplicate := insertQueuedPriorOwnerTask(t, oldAgent, issueID, "assignment")
+
+	agentUpdateIssue(t, issueID, oldAgent, running, map[string]any{"assignee_type": "agent", "assignee_id": newAgent}).Want(http.StatusOK)
+
+	if got := taskStatus(t, duplicate); got != "cancelled" {
+		t.Fatalf("previous owner's queued duplicate = %q, want cancelled", got)
+	}
+	if got := taskStatus(t, running); got != "running" {
+		t.Fatalf("previous owner's running run = %q, want running", got)
+	}
+}
+
+// The in-transaction path used by the workflow-edge move and RouteIssue: the
+// cancellation commits with the caller's transaction and only cancels the prior
+// owner's queued assignment run; a rollback leaves everything queued.
+func TestCancelQueuedPriorAssigneeRunsInTxCommitAndRollback(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	oldAgent := createHandlerTestAgent(t, "ReassignInTxOld", []byte("[]"))
+	newAgent := createHandlerTestAgent(t, "ReassignInTxNew", []byte("[]"))
+	issueID := insertAgentAssignedIssue(t, oldAgent, 92127, "reassign-in-tx")
+	stale := insertQueuedPriorOwnerTask(t, oldAgent, issueID, "assignment")
+	comment := insertQueuedPriorOwnerTask(t, oldAgent, issueID, "comment")
+	newOwnerQueued := insertQueuedPriorOwnerTask(t, newAgent, issueID, "assignment")
+	if _, err := testPool.Exec(context.Background(), `UPDATE issue SET assignee_id = $2 WHERE id = $1`, issueID, newAgent); err != nil {
+		t.Fatal(err)
+	}
+	issue, err := testHandler.Queries.GetIssue(context.Background(), parseUUID(issueID))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(commit bool) {
+		t.Helper()
+		tx, err := testPool.Begin(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(context.Background())
+		after, err := testHandler.TaskService.CancelQueuedPriorAssigneeRunsInTx(context.Background(), testHandler.Queries.WithTx(tx), issue, "agent", parseUUID(oldAgent))
+		if err != nil {
+			t.Fatalf("CancelQueuedPriorAssigneeRunsInTx: %v", err)
+		}
+		if !commit {
+			return
+		}
+		if err := tx.Commit(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if after != nil {
+			after()
+		}
+	}
+
+	run(false)
+	if got := taskStatus(t, stale); got != "queued" {
+		t.Fatalf("after rollback the prior owner's queued run = %q, want queued", got)
+	}
+
+	run(true)
+	if got := taskStatus(t, stale); got != "cancelled" {
+		t.Fatalf("after commit the prior owner's queued run = %q, want cancelled", got)
+	}
+	if got := taskStatus(t, comment); got != "queued" {
+		t.Fatalf("comment-triggered run = %q, want queued", got)
+	}
+	if got := taskStatus(t, newOwnerQueued); got != "queued" {
+		t.Fatalf("new owner's run = %q, want queued", got)
 	}
 }

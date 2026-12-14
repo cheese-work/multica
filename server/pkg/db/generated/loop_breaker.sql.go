@@ -76,9 +76,10 @@ WHERE a.issue_id = $1::uuid
   AND a.details->>'to' = 'blocked'
   AND a.created_at > GREATEST(
       $2::timestamptz,
-      COALESCE((SELECT max(e.created_at) FROM issue_pr_event e WHERE e.issue_id = a.issue_id AND e.kind = 'head_changed'), '-infinity'::timestamptz)
+      COALESCE((SELECT max(e.created_at) FROM issue_pr_event e WHERE e.issue_id = a.issue_id AND e.kind = 'head_changed'), '-infinity'::timestamptz),
+      COALESCE((SELECT max(ip.linked_at) FROM issue_pull_request ip JOIN github_pull_request p ON p.id = ip.pull_request_id WHERE ip.issue_id = a.issue_id AND COALESCE(p.head_sha, '') <> ''), '-infinity'::timestamptz)
   )
-  AND EXISTS (SELECT 1 FROM issue_pull_request ip WHERE ip.issue_id = a.issue_id)
+  AND EXISTS (SELECT 1 FROM issue_pull_request ip JOIN github_pull_request p ON p.id = ip.pull_request_id WHERE ip.issue_id = a.issue_id AND COALESCE(p.head_sha, '') <> '')
 `
 
 type CountIssueBlockedCyclesSinceParams struct {
@@ -87,9 +88,11 @@ type CountIssueBlockedCyclesSinceParams struct {
 }
 
 // in_progress -> blocked moves of one issue since a cutoff, counted only after
-// the newest PR head change (CHE-12369): a new head resets the count, so a
-// legitimate correction cycle is never part of a ping-pong. An issue with no
-// linked PR has no head to hold unchanged and counts zero.
+// the newest PR head change and the newest link of a PR with a known head
+// (CHE-12369): a new head resets the count, and cycles before the PR was linked
+// never count against it, so a legitimate correction cycle is never part of a
+// ping-pong. An issue with no linked PR head has nothing to hold unchanged and
+// counts zero.
 func (q *Queries) CountIssueBlockedCyclesSince(ctx context.Context, arg CountIssueBlockedCyclesSinceParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countIssueBlockedCyclesSince, arg.IssueID, arg.Since)
 	var column_1 int64

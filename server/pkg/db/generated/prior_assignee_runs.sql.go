@@ -25,6 +25,7 @@ WHERE agent_task_queue.issue_id = $1::uuid
   AND agent_task_queue.status = 'queued'
   AND agent_task_queue.context->>'wakeup_id' IS NULL
   AND (agent_task_queue.trigger_comment_id IS NULL OR agent_task_queue.trigger_kind = 'status_handoff')
+  AND COALESCE(cardinality(agent_task_queue.coalesced_comment_ids), 0) = 0
   AND NOT EXISTS (
     SELECT 1 FROM current_issue c
     WHERE c.assignee_type = 'agent' AND c.assignee_id = $2::uuid

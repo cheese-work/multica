@@ -17,7 +17,8 @@ import (
 
 var cycleCasePR atomic.Int64
 
-// cycleCase is a loop-breaker case whose issue is linked to a PR at one head.
+// cycleCase is a loop-breaker case whose issue was linked to a PR at one known
+// head three hours ago, before any cycle the tests seed.
 func cycleCase(t *testing.T, installationID int64) budgetCase {
 	t.Helper()
 	c := loopCase(t, installationID)
@@ -26,7 +27,7 @@ func cycleCase(t *testing.T, installationID int64) budgetCase {
 		"pr_number": 120000 + cycleCasePR.Add(1), "title": "cycle PR", "state": "open", "html_url": "https://example.test/pr",
 		"pr_created_at": time.Now(), "pr_updated_at": time.Now(), "head_sha": "aaaa1111",
 	})
-	dbfx.InsertNoID(t, "issue_pull_request", testutil.Cols{"issue_id": c.issueID, "pull_request_id": prID},
+	dbfx.InsertNoID(t, "issue_pull_request", testutil.Cols{"issue_id": c.issueID, "pull_request_id": prID, "linked_at": time.Now().Add(-3 * time.Hour)},
 		"issue_id = $1 AND pull_request_id = $2", c.issueID, prID)
 	dbfx.Cleanup(t, `DELETE FROM issue_pr_event WHERE issue_id = $1`, c.issueID)
 	return c
@@ -176,5 +177,32 @@ func TestLoopBreakerCycleLimitCanBeTurnedOff(t *testing.T) {
 	seedBlockedCycles(t, c, 5, 20*time.Minute)
 	if err := c.enqueue(t); err != nil {
 		t.Fatalf("run refused with the cycle limit off: %v", err)
+	}
+}
+
+// Cycles before the PR was linked say nothing about its head: a brand-new link
+// never starts at the limit.
+func TestLoopBreakerCyclesBeforeThePRWasLinkedDoNotCount(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	c := cycleCase(t, 12369009)
+	seedBlockedCycles(t, c, 3, 30*time.Minute)
+	dbfx.Exec(t, `UPDATE issue_pull_request SET linked_at = now() - interval '5 minutes' WHERE issue_id = $1`, c.issueID)
+	if err := c.enqueue(t); err != nil {
+		t.Fatalf("run refused for cycles that predate the PR link: %v", err)
+	}
+}
+
+// A linked PR whose head is not known has no head to hold unchanged.
+func TestLoopBreakerCyclesOnAPRWithoutAKnownHeadDoNotHold(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	c := cycleCase(t, 12369010)
+	seedBlockedCycles(t, c, 3, 20*time.Minute)
+	dbfx.Exec(t, `UPDATE github_pull_request SET head_sha = '' WHERE id IN (SELECT pull_request_id FROM issue_pull_request WHERE issue_id = $1)`, c.issueID)
+	if err := c.enqueue(t); err != nil {
+		t.Fatalf("run refused with no known PR head: %v", err)
 	}
 }
