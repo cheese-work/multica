@@ -193,6 +193,18 @@ func (w *workflowWrite) verify(ctx context.Context, h *Handler, q *db.Queries, l
 		(handoff == nil) != (w.handoff == nil) {
 		return errWorkflowChanged
 	}
+	// The full selection fingerprint (config digest, identities, runtime,
+	// providers, head evidence, health outcome) must reproduce under the locks.
+	if handoff != nil && handoff.failoverState() != w.handoff.failoverState() {
+		return errWorkflowChanged
+	}
+	if handoff != nil {
+		// Persist what the locks observed, not the unlocked read.
+		w.handoff.failover = handoff.failover
+		if w.handoff.diversityBlocked != nil && handoff.diversityBlocked != nil {
+			w.handoff.diversityBlocked.failover = handoff.diversityBlocked.failover
+		}
+	}
 	pre := w.pre
 	park, err := manualParkMove(ctx, q, locked, &pre, w.statusExplicit, w.assigneeTouched, w.caller)
 	if err != nil {
