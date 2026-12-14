@@ -2,6 +2,8 @@ package handler
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 
@@ -82,6 +84,7 @@ func (h *Handler) failoverReviewerFinal(ctx context.Context, q *db.Queries, work
 	case dec.Reason == service.FailoverReasonProviderDiversityNotSatisfiable:
 		refusal := g.refusal(reviewerPoolExhaustedByBreakerReason)
 		refusal.ReasonCode = reasonCodeReviewerPoolExhaustedByBreaker
+		refusal.Fingerprint = failoverFingerprintDigest(dec)
 		return pgtype.UUID{}, refusal, nil
 	}
 	return original, nil, nil
@@ -114,4 +117,15 @@ func (h *Handler) failoverAuthorFinal(ctx context.Context, q *db.Queries, issue 
 		return dec.SelectedAgentID, nil
 	}
 	return original, nil
+}
+
+// failoverFingerprintDigest digests the decision's fingerprint and candidate
+// evidence, without the observation time, for exhaustion idempotence.
+func failoverFingerprintDigest(dec service.FailoverDecision) string {
+	raw, _ := json.Marshal(struct {
+		F service.FailoverSelectionFingerprint
+		C []service.FailoverCandidateEvidence
+	}{dec.Fingerprint, dec.Candidates})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }

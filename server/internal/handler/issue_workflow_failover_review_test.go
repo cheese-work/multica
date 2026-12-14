@@ -535,3 +535,53 @@ func TestWorkflowFailoverReviewerDriftBetweenDecideAndWriteRefused(t *testing.T)
 		t.Fatalf("verify after reviewer breaker drift = %v, want errWorkflowChanged", err)
 	}
 }
+
+func TestWorkflowFailoverStaticAgentHandlerReroutesToHealthyRouteMember(t *testing.T) {
+	c := newFailoverAuthorCase(t)
+	setColumnHandoff(t, c.projectID, "in_progress", handToAgent(c.anthropicAuthor, "Implement.")).Want(http.StatusOK)
+	seedProviderBreaker(t, "anthropic", "open")
+	issueID := todoIssue(t, c, "fix(router): static reroute")
+	updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+	if status, _, id := issueStatusAndAssignee(t, issueID); status != "in_progress" || id != c.googleAuthor {
+		t.Fatalf("got (%s,%s), want in_progress google author %s", status, id, c.googleAuthor)
+	}
+}
+
+func TestWorkflowFailoverReviewerChangedExhaustionRecordsRevisedHistory(t *testing.T) {
+	c := newFailoverReviewCase(t, true, nil)
+	seedProviderBreaker(t, "openai", "open")
+	seedProviderBreaker(t, "google", "open")
+	issueID := c.issue(t, "fix(router): changed exhaustion", c.anthropicAuthor)
+	updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
+	if n := failoverTypedActivities(t, issueID); n != 1 {
+		t.Fatalf("typed activity = %d, want 1", n)
+	}
+	// Unchanged retry: still one row.
+	updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
+	if n := failoverTypedActivities(t, issueID); n != 1 {
+		t.Fatalf("unchanged retry typed activity = %d, want 1", n)
+	}
+	// Changed route evidence while still exhausted: one more distinct row, no task.
+	setWorkspaceSettings(t, mustJSON(t, map[string]any{
+		"capability_routing": map[string]any{
+			"default": map[string]any{"author": c.anthropicAuthor, "reviewers": []string{c.openaiRev, c.googleRev}},
+		},
+		"workflow_failover": map[string]any{
+			"enabled": true,
+			"routes": map[string]any{
+				c.openaiRev:    []map[string]string{{"agent_id": c.googleRev, "runtime_id": agentRuntime(t, c.googleRev)}},
+				c.anthropicRev: []map[string]string{{"agent_id": c.googleRev, "runtime_id": agentRuntime(t, c.googleRev)}},
+			},
+		},
+	}))
+	updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
+	if status, _, _ := issueStatusAndAssignee(t, issueID); status != "blocked" {
+		t.Fatalf("status = %q, want blocked", status)
+	}
+	if n := failoverTypedActivities(t, issueID); n != 2 {
+		t.Fatalf("changed exhaustion typed activity = %d, want 2", n)
+	}
+	if n := failoverActiveTasks(t, issueID); n != 0 {
+		t.Fatalf("active tasks = %d, want 0", n)
+	}
+}

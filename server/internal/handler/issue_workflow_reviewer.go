@@ -53,6 +53,10 @@ type ReviewIndependenceError struct {
 	// refusal is that the table lists no qualified one.
 	ReviewerValue string
 	ReviewerID    string
+	// Fingerprint digests the selector snapshot (route config, breaker state,
+	// candidate evidence) behind a breaker-exhaustion cause, so a changed
+	// exhaustion is told from an unchanged retry.
+	Fingerprint string
 }
 
 func (e *ReviewIndependenceError) Error() string {

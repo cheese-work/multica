@@ -386,7 +386,11 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 		}
 		assignee.ID = final
 	}
-	if step.Handler.Type == issueworkflow.HandlerAuthor && caller.handoffAssignee == nil && assignee.Type == issueworkflow.HandlerAgent {
+	// Every automatic agent handler (author, routing, static) takes the final
+	// decision; reviewer steps already took it above, and a PASS-bound signer
+	// keeps its semantics.
+	if (step.Handler.Type == issueworkflow.HandlerAuthor || guard == nil) && !signerBound &&
+		caller.handoffAssignee == nil && assignee.Type == issueworkflow.HandlerAgent {
 		final, err := h.failoverAuthorFinal(ctx, q, prev, entering, assignee.ID, caller)
 		if err != nil {
 			return nil, err
@@ -517,11 +521,28 @@ func (e *reviewHeadAnsweredError) Error() string {
 func (h *Handler) recoverProviderDiversityBlocked(ctx context.Context, q *db.Queries, prev db.Issue, params *db.UpdateIssueParams, statusExplicit, assigneeTouched, enterOnMove bool, caller workflowCaller, def *issueworkflow.Definition, entering string, cause *ReviewIndependenceError) (*workflowHandoff, error) {
 	if entering != "blocked" && prev.Status == "blocked" && cause != nil && cause.isBreakerExhausted() &&
 		strings.Contains(cause.Reason, reviewGateDiversityNotSatisfiable) {
-		// An unchanged retry of a parked breaker exhaustion stays blocked with
-		// the recorded cause: no handoff, run or second evidence row (r2 F1).
-		// A changed snapshot no longer yields this cause and re-evaluates.
-		params.Status = pgtype.Text{String: prev.Status, Valid: true}
-		return nil, nil
+		prior, perr := q.GetLatestIssueActivityByAction(ctx, db.GetLatestIssueActivityByActionParams{IssueID: prev.ID, Action: "review_provider_diversity_blocked"})
+		if perr != nil && !errors.Is(perr, pgx.ErrNoRows) {
+			return nil, perr
+		}
+		var details map[string]string
+		if perr == nil {
+			_ = json.Unmarshal(prior.Details, &details)
+		}
+		if perr == nil && details["reason_code"] == cause.ReasonCode && details["fingerprint"] == cause.Fingerprint {
+			// An unchanged retry of a parked breaker exhaustion stays blocked with
+			// the recorded cause: no handoff, run or second evidence row (r2 F1).
+			params.Status = pgtype.Text{String: prev.Status, Valid: true}
+			return nil, nil
+		}
+		// A changed exhaustion keeps the issue blocked and records distinct
+		// revised history (AC4), still without any task.
+		blockedStep, ok := def.Step("blocked")
+		if !ok {
+			return nil, cause
+		}
+		params.Status = pgtype.Text{String: "blocked", Valid: true}
+		return &workflowHandoff{def: *def, step: blockedStep, diversityBlocked: cause, suppressRun: true}, nil
 	}
 	if entering == "blocked" || prev.Status == "blocked" || cause == nil || !strings.Contains(cause.Reason, reviewGateDiversityNotSatisfiable) {
 		return nil, cause
@@ -558,6 +579,7 @@ func (w *workflowWrite) recordProviderDiversityBlocked(ctx context.Context, q *d
 		"reason_code":   cause.ReasonCode,
 		"message":       cause.Error(),
 		"attribute":     cause.Attribute,
+		"fingerprint":   cause.Fingerprint,
 		"author_values": strings.Join(cause.AuthorValues, ", "),
 		"from":          w.prev.Status,
 		"to":            moved.Status,
