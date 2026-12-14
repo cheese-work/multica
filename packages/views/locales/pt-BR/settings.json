@@ -1458,6 +1458,7 @@
     "status_paused": "Pausado",
     "rate_limit_label": "Cota da API do GitHub",
     "rate_limit_remaining": "Restam {{remaining}} de {{limit}} requisições · reinicia às {{time}}",
+    "rate_limit_graphql": "GraphQL: restam {{remaining}} de {{limit}} requisições",
     "rate_limit_throttled": "Limitado",
     "rate_limit_throttled_hint": "As leituras em segundo plano estão pausadas para deixar espaço para pushes e gravações de pull requests.",
     "rate_limit_no_data": "Nenhuma chamada ao GitHub desde que o servidor iniciou.",
@@ -2216,6 +2217,12 @@
     "label": "Após mesclar os PRs, mover a tarefa para",
     "description": "Aplica-se depois que todos os PRs vinculados a uma tarefa forem mesclados, e apenas para mesclagens a partir de agora.",
     "none": "Não alterar"
+  },
+  "claude_attribution": {
+    "section_title": "Atribuição de commits do Claude",
+    "label": "Remover a assinatura do Claude de commits e PRs",
+    "description": "Os agentes Claude deixam de adicionar “Co-Authored-By: Claude” aos commits e a linha de atribuição do Claude às descrições de pull request. Vale para execuções iniciadas depois de ativar; execuções com isolamento de credenciais mantêm o padrão do Claude Code. Enquanto estiver ativo, um argumento personalizado --settings de um agente é substituído pelo arquivo de configurações do daemon.",
+    "toast_failed": "Não foi possível salvar a configuração."
   },
   "layout": {
     "scope": {

@@ -1458,6 +1458,7 @@
     "status_paused": "En pause",
     "rate_limit_label": "Quota de l’API GitHub",
     "rate_limit_remaining": "{{remaining}} requêtes restantes sur {{limit}} · réinitialisation à {{time}}",
+    "rate_limit_graphql": "GraphQL : {{remaining}} requêtes restantes sur {{limit}}",
     "rate_limit_throttled": "Limité",
     "rate_limit_throttled_hint": "Les lectures en arrière-plan sont suspendues pour garder de la marge aux pushes et aux écritures de pull requests.",
     "rate_limit_no_data": "Aucun appel GitHub depuis le démarrage du serveur.",
@@ -2216,6 +2217,12 @@
     "label": "Après la fusion des PR, passer la tâche à",
     "description": "S’applique quand toutes les PR liées à une tâche sont fusionnées, pour les fusions à venir uniquement.",
     "none": "Ne pas changer"
+  },
+  "claude_attribution": {
+    "section_title": "Signature des commits Claude",
+    "label": "Retirer la signature Claude des commits et des PR",
+    "description": "Les agents Claude cessent d’ajouter « Co-Authored-By: Claude » aux commits et la ligne de signature Claude aux descriptions de pull request. S’applique aux exécutions lancées après l’activation ; celles sous isolation des identifiants gardent le comportement par défaut de Claude Code. Tant que l’option est active, un argument personnalisé --settings d’un agent est remplacé par le fichier de réglages du démon.",
+    "toast_failed": "Impossible d’enregistrer le réglage."
   },
   "layout": {
     "scope": {

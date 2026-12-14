@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -76,6 +77,7 @@ func validEntryOverrideReason(reason string) (string, bool) {
 func (w *workflowWrite) checkEntry(ctx context.Context, h *Handler, q *db.Queries, locked db.Issue, params db.UpdateIssueParams) error {
 	w.entry.warnComment = ""
 	w.refusedIntake = nil
+	w.evidence = nil
 	if w.system || !params.Status.Valid || params.Status.String == locked.Status {
 		return nil
 	}
@@ -100,9 +102,13 @@ func (w *workflowWrite) checkEntry(ctx context.Context, h *Handler, q *db.Querie
 	facts.HasParent = params.ParentIssueID.Valid
 	w.loadGateFacts(ctx, q, locked, step, &facts)
 	if err := w.loadPluginFacts(ctx, h, q, locked, def, step, params.Status.String, &facts); err != nil {
+		if errors.Is(err, errEntryGateStale) {
+			w.recordGateEvidence(locked, def, step, params.Status.String, nil, true)
+		}
 		return err
 	}
 	failed := issueworkflow.EvaluateEntry(step.Entry, facts)
+	w.recordGateEvidence(locked, def, step, params.Status.String, failed, false)
 	err = w.applyEntry(ctx, q, locked, params.Status.String, failed, facts)
 	if !entryGateOn(step, issueworkflow.GuardIntakeSimple) {
 		return err

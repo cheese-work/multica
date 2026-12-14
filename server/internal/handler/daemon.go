@@ -5157,10 +5157,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		if ws.Context.Valid {
 			resp.WorkspaceContext = ws.Context.String
 		}
-		resp.AgentGitIdentityMode = workspaceAgentGitIdentityMode(ws.Settings)
-		if resp.AgentGitIdentityMode == AgentGitIdentityModeBot {
-			resp.GitHubBotName, resp.GitHubBotEmail = githubBotIdentity(r.Context())
-		}
+		resp.AgentGitIdentityMode, resp.GitHubBotName, resp.GitHubBotEmail = claimGitIdentity(r.Context(), ws.Settings)
 	} else {
 		slog.Warn("task claim: failed to load workspace for context injection",
 			"task_id", uuidToString(task.ID),

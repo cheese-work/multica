@@ -1336,6 +1336,7 @@
     "status_paused": "En pausa",
     "rate_limit_label": "Cuota de la API de GitHub",
     "rate_limit_remaining": "Quedan {{remaining}} de {{limit}} solicitudes · se restablece a las {{time}}",
+    "rate_limit_graphql": "GraphQL: quedan {{remaining}} de {{limit}} solicitudes",
     "rate_limit_throttled": "Limitado",
     "rate_limit_throttled_hint": "Las lecturas en segundo plano están en pausa para dejar margen a los push y a las escrituras de pull requests.",
     "rate_limit_no_data": "Sin llamadas a GitHub desde que arrancó el servidor.",
@@ -2164,6 +2165,12 @@
     "description": "Se aplica cuando todos los PR enlazados a una tarea se hayan fusionado, y solo a fusiones a partir de ahora.",
     "label": "Al fusionarse los PR, mover la tarea a",
     "none": "No cambiar"
+  },
+  "claude_attribution": {
+    "section_title": "Atribución de commits de Claude",
+    "label": "Quitar la firma de Claude de commits y PR",
+    "description": "Los agentes Claude dejan de añadir «Co-Authored-By: Claude» a los commits y la línea de atribución de Claude a las descripciones de pull request. Se aplica a las ejecuciones que empiecen tras activarlo; las que usan aislamiento de credenciales conservan el comportamiento por defecto de Claude Code. Mientras esté activo, un argumento personalizado --settings de un agente se sustituye por el archivo de ajustes del daemon.",
+    "toast_failed": "No se pudo guardar el ajuste."
   },
   "weixin": {
     "section_title": "WeChat",

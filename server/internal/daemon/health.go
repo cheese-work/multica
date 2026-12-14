@@ -367,9 +367,9 @@ type activeRepoCheckoutTask struct {
 	DaemonSandbox      protocol.DaemonSandboxState
 	// Broker, when set, is pinned to the run's first successful checkout.
 	Broker *runBroker
-	// Upstream Managed Bot identity inputs (MUL-10855). The daemon refuses
-	// "bot" mode while a push broker is configured (see
-	// botGitIdentityRefusedByBroker).
+	// Upstream Managed Bot identity inputs (MUL-10855). With a push broker
+	// configured, bot mode keeps attribution but gets no raw token (see
+	// botGitIdentityBrokerRouted).
 	RuntimeOwnerID       string
 	AccountableUserID    string
 	InitiatorID          string
@@ -1155,7 +1155,7 @@ func (d *Daemon) repoCheckoutHandler() http.HandlerFunc {
 
 		var gitIdentity *repocache.GitIdentityConfig
 		effectiveGitMode := d.workspaceAgentGitIdentityMode(req.WorkspaceID)
-		if effectiveGitMode == "host" && activeTask.AgentGitIdentityMode == "bot" && !d.botGitIdentityRefusedByBroker() {
+		if effectiveGitMode == "host" && activeTask.AgentGitIdentityMode == "bot" {
 			// When the workspace settings cache has not refreshed yet, honor the
 			// claim-time mode from the server.
 			d.mu.Lock()
@@ -1166,19 +1166,40 @@ func (d *Daemon) repoCheckoutHandler() http.HandlerFunc {
 				effectiveGitMode = "bot"
 			}
 		}
-		// D3 (CHE-12509): a configured push broker refuses bot mode, so the
-		// checkout never wires the raw-token credential helper.
-		effectiveGitMode = d.refuseBotGitIdentityMode(effectiveGitMode)
-		if effectiveGitMode == "bot" && d.client != nil {
-			tokenResp, tokenErr := d.client.IssueGitHubRepoToken(r.Context(), req.WorkspaceID, req.URL)
-			if tokenErr != nil {
-				d.logger.Warn("repo checkout: failed to resolve managed GitHub App token",
-					"workspace_id", req.WorkspaceID,
-					"task_id", activeTask.TaskID,
-					"error", tokenErr,
-				)
-				http.Error(w, "failed to verify workspace GitHub App repository access: "+tokenErr.Error(), http.StatusBadGateway)
-				return
+		if effectiveGitMode == "bot" && (d.client != nil || d.botGitIdentityBrokerRouted()) {
+			var tokenResp *GitHubRepoTokenResponse
+			if d.botGitIdentityBrokerRouted() {
+				// CHE-12616: the push broker owns credentials. Keep the Managed
+				// Bot attribution but mint no token and leave Owner/Repo empty,
+				// so no credential helper or HTTPS pushurl is wired. A repo the
+				// broker does not know stays unmanaged (host fallback below).
+				if d.brokerKnowsRepo(req.URL) {
+					// CHE-12618: a workspace on the legacy commit_author_app
+					// opt-in still fails closed when the App identity cannot
+					// be resolved, rather than committing as someone else.
+					if d.legacyCommitAuthorAppBot(d.workspaceSettings(req.WorkspaceID)) &&
+						(strings.TrimSpace(activeTask.GitHubBotName) == "" || strings.TrimSpace(activeTask.GitHubBotEmail) == "") {
+						http.Error(w, "commit_author_app: GitHub App commit identity unresolved in the task claim", http.StatusInternalServerError)
+						return
+					}
+					tokenResp = &GitHubRepoTokenResponse{
+						Managed:  true,
+						BotLogin: activeTask.GitHubBotName,
+						BotEmail: activeTask.GitHubBotEmail,
+					}
+				}
+			} else {
+				var tokenErr error
+				tokenResp, tokenErr = d.client.IssueGitHubRepoToken(r.Context(), req.WorkspaceID, req.URL)
+				if tokenErr != nil {
+					d.logger.Warn("repo checkout: failed to resolve managed GitHub App token",
+						"workspace_id", req.WorkspaceID,
+						"task_id", activeTask.TaskID,
+						"error", tokenErr,
+					)
+					http.Error(w, "failed to verify workspace GitHub App repository access: "+tokenErr.Error(), http.StatusBadGateway)
+					return
+				}
 			}
 			if tokenResp != nil && tokenResp.Managed {
 				authorName := strings.TrimSpace(req.AgentName)
@@ -1344,10 +1365,10 @@ func (d *Daemon) gitCredentialHandler() http.HandlerFunc {
 			d.writeRepoCheckoutAuthError(w, authResult)
 			return
 		}
-		// D3 (CHE-12509): the helper returns a raw contents:write token, which
+		// CHE-12616: the helper returns a raw contents:write token, which
 		// would bypass the push broker. Refuse it whenever a broker is
 		// configured, even for a checkout wired before the broker existed.
-		if d.botGitIdentityRefusedByBroker() {
+		if d.botGitIdentityBrokerRouted() {
 			d.logger.Warn("git credential helper refused: push broker configured",
 				"workspace_id", activeTask.WorkspaceID,
 				"task_id", activeTask.TaskID,

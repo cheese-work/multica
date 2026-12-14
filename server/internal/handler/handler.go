@@ -279,6 +279,7 @@ type Handler struct {
 	// githubAllowlist is the GITHUB_ALLOWED_ACCOUNT_IDS policy (CHE-3418).
 	githubAllowlist         githubAllowlist
 	githubDaemonTokenMinter daemonGitHubTokenMinter
+	githubTokenAdmitter     githubTokenAdmitter
 	// githubInstallationRepoLister overrides how the repo-ID sync lists an
 	// installation's repositories (CHE-12428); nil calls GitHub.
 	githubInstallationRepoLister githubInstallationRepoLister
@@ -595,7 +596,11 @@ type Handler struct {
 	// readPRCommits overrides the PR commit read of the review-independence
 	// rule (CHE-9319); nil uses the GitHub App client.
 	readPRCommits func(ctx context.Context, installationID int64, owner, repo string, number int32) ([]reviewindependence.PRCommit, error)
-	cfg           Config
+	// workflowFailoverFinalDecision is the internal seam of the final
+	// failover decision (reviewer exhaustion). Only tests set it: production
+	// keeps committing the baseline identity until attribution is wired.
+	workflowFailoverFinalDecision bool
+	cfg                           Config
 }
 
 // StackAutolinkEnqueuer is the trigger side of ghstack.Dispatcher.
