@@ -51,9 +51,10 @@ socket it fails with "no push broker".
 
 `multica git pr` operates on the run's own pull request through the same
 broker: create (head is always the task branch, base must be one the broker
-allows), edit title or body, mark ready, comment. A PR whose head is not the
-task branch of the task repository is refused. There is no merge and no
-review approval.
+allows), edit title or body, mark ready, comment, close. The PR must be on the
+task branch or on another task branch of the same issue (any agent, any earlier
+run); a PR of another issue or on a non-agent branch is refused. There is no
+merge and no review approval.
 
 `daemon update-schedule` stores one update schedule per machine (cron, time zone,
 window 10 to 30 minutes). Only the machine owner and the workspace owner can
