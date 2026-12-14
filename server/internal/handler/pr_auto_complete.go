@@ -20,6 +20,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/util"
+	"github.com/multica-ai/multica/server/internal/workflowlint"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/dbid"
 	"github.com/multica-ai/multica/server/pkg/protocol"
@@ -86,6 +87,28 @@ type prAutoCompleteDecision struct {
 	// IncludeChildPRs is the issue's workflow flag: the PRs are the issue's and
 	// its children's, and the children's own status is not checked (CHE-5242).
 	IncludeChildPRs bool
+	// BlockedReason and BlockedMessage say why an all_merged decision cannot
+	// move the issue, when the workflow alone already rules it out. Both are
+	// empty when nothing blocks the move (CHE-12800).
+	BlockedReason  string
+	BlockedMessage string
+}
+
+// prAutoCompleteBlockedNoEdge: the issue's workflow has the target step but no
+// edge reaches it.
+const prAutoCompleteBlockedNoEdge = "no_edge_to_target"
+
+// prMergeBlockedBy names why a merge cannot move an issue of def to target,
+// from the workflow alone. A workflow that lists the target but has no edge
+// into it leaves the issue stranded, so the page says so instead of staying
+// silent.
+func prMergeBlockedBy(def *issueworkflow.Definition, target string) (reason, message string) {
+	if def == nil || target == "" || !def.Has(target) || workflowlint.Reaches(*def, target) {
+		return "", ""
+	}
+	return prAutoCompleteBlockedNoEdge, fmt.Sprintf(
+		"Every linked PR is merged, but workflow %q has no edge into %q, so the issue cannot move there. Add an edge to %q or change the workspace PR merge status.",
+		def.Name, target, target)
 }
 
 // prMergeStatusSetting reads the workspace's choice: "none", or the key of the
@@ -231,6 +254,9 @@ func (h *Handler) decidePRAutoComplete(ctx context.Context, ws db.Workspace, iss
 		return d, nil
 	}
 	d.State, d.PRs = classifyDeliveryPRs(prs, include)
+	if d.State == prAutoCompleteAllMerged {
+		d.BlockedReason, d.BlockedMessage = prMergeBlockedBy(def, d.Target)
+	}
 	return d, nil
 }
 
@@ -505,6 +531,11 @@ type prAutoCompleteResponse struct {
 	WorkspaceEnabled bool `json:"workspace_enabled"`
 	// TargetStatus is the status key a merge moves the issue to, or "none".
 	TargetStatus string `json:"target_status"`
+	// BlockedReason is set when state is all_merged but the move cannot happen
+	// (for example no workflow edge into the target); BlockedMessage says it in
+	// words. Absent when nothing blocks the move.
+	BlockedReason  string `json:"blocked_reason,omitempty"`
+	BlockedMessage string `json:"blocked_message,omitempty"`
 }
 
 func prAutoCompleteToResponse(d prAutoCompleteDecision) prAutoCompleteResponse {
@@ -522,6 +553,8 @@ func prAutoCompleteToResponse(d prAutoCompleteDecision) prAutoCompleteResponse {
 		IssueDisabled:    d.IssueDisabled,
 		WorkspaceEnabled: d.Target != "",
 		TargetStatus:     target,
+		BlockedReason:    d.BlockedReason,
+		BlockedMessage:   d.BlockedMessage,
 	}
 }
 

@@ -1220,7 +1220,7 @@ func (h *Handler) UpdateIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errs := unwaivedErrors(lintFindings); len(errs) > 0 {
-			if req.LintOverride == nil {
+			if req.LintOverride == nil || !lintOverridable(errs) {
 				writeLintRefusal(w, errs)
 				return
 			}

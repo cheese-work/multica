@@ -550,6 +550,8 @@ export const PRAutoCompleteSchema = z.lazy(() => z.object({
   issue_disabled: z.boolean().default(false),
   workspace_enabled: z.boolean().default(true),
   target_status: z.string().optional().catch(undefined),
+  blocked_reason: z.string().optional().catch(undefined),
+  blocked_message: z.string().optional().catch(undefined),
 }).loose());
 
 // Whether PRs can reach the workspace at all. Older backends omit it, and a
