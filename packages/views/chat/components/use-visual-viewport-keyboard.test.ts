@@ -134,9 +134,11 @@ describe("useVisualViewportKeyboard", () => {
   describe("iPhone 402 x 874 with the soft keyboard up (CHE-12849)", () => {
     // vv.height 500 after the ~374px keyboard; iOS pans the visual viewport
     // down by the same 374px. The app shell's content box spans the page
-    // below the 62px Dynamic Island strip and above the 34px home indicator.
-    const PAGE = { top: 62, bottom: 840 };
-    const SAFE = { top: 62, bottom: 34 };
+    // below the 62px Dynamic Island strip.
+    // The shell drops its 34px bottom safe-area padding while the keyboard is
+    // up (data-keyboard-open), so the box ends at the page bottom (874).
+    const PAGE = { top: 62, bottom: 874 };
+    const SAFE = { top: 62 };
     let originalGetComputedStyle: typeof window.getComputedStyle;
 
     beforeEach(() => {
@@ -148,7 +150,7 @@ describe("useVisualViewportKeyboard", () => {
       originalGetComputedStyle = window.getComputedStyle;
       vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) =>
         el instanceof HTMLElement && el.hasAttribute("data-safe-area-probe")
-          ? ({ paddingTop: `${SAFE.top}px`, paddingBottom: `${SAFE.bottom}px` } as CSSStyleDeclaration)
+          ? ({ paddingTop: `${SAFE.top}px` } as CSSStyleDeclaration)
           : originalGetComputedStyle(el, pseudo),
       );
     });
@@ -160,11 +162,11 @@ describe("useVisualViewportKeyboard", () => {
     });
 
     /** `shift` is how far the engine moves client rects up from page coords. */
-    function overlayAt(shift: number) {
+    function overlayAt(shift: number, boxBottom = PAGE.bottom) {
       document.documentElement.getBoundingClientRect = () => new DOMRect(0, -shift, 402, 874);
       const parent = document.createElement("div");
       parent.getBoundingClientRect = () =>
-        new DOMRect(0, PAGE.top - shift, 402, PAGE.bottom - PAGE.top);
+        new DOMRect(0, PAGE.top - shift, 402, boxBottom - PAGE.top);
       const overlay = document.createElement("div");
       Object.defineProperty(overlay, "offsetParent", { configurable: true, value: parent });
       return { current: overlay };
@@ -174,14 +176,14 @@ describe("useVisualViewportKeyboard", () => {
       const ref = overlayAt(374);
       const { result } = renderHook(() => useVisualViewportKeyboard(ref));
       act(() => vv.resize({ height: 500, offsetTop: 374, pageTop: 374 }));
-      expect(result.current).toEqual({ occludedBottom: -34, viewportHeight: 438 });
+      expect(result.current).toEqual({ occludedBottom: 0, viewportHeight: 438 });
     });
 
     it("Chromium: client rects are layout-viewport-relative (scrollY 0, no shift)", () => {
       const ref = overlayAt(0);
       const { result } = renderHook(() => useVisualViewportKeyboard(ref));
       act(() => vv.resize({ height: 500, offsetTop: 374 })); // no pageTop: falls back to scrollY + offsetTop
-      expect(result.current).toEqual({ occludedBottom: -34, viewportHeight: 438 });
+      expect(result.current).toEqual({ occludedBottom: 0, viewportHeight: 438 });
     });
 
     it("Chromium scrolled by the pan: rects shift with scrollY", () => {
@@ -189,7 +191,40 @@ describe("useVisualViewportKeyboard", () => {
       const ref = overlayAt(374);
       const { result } = renderHook(() => useVisualViewportKeyboard(ref));
       act(() => vv.resize({ height: 500, offsetTop: 0 }));
-      expect(result.current).toEqual({ occludedBottom: -34, viewportHeight: 438 });
+      expect(result.current).toEqual({ occludedBottom: 0, viewportHeight: 438 });
+    });
+
+    it("never pushes the overlay past an overflow-hidden box (occludedBottom >= 0)", () => {
+      // Before the shell's bottom padding collapses the box still ends at 840.
+      const ref = overlayAt(374, 840);
+      const { result } = renderHook(() => useVisualViewportKeyboard(ref));
+      act(() => vv.resize({ height: 500, offsetTop: 374, pageTop: 374 }));
+      expect(result.current).toEqual({ occludedBottom: 0, viewportHeight: 404 });
+    });
+
+    it("re-measures when the box grows after the shell padding collapses", () => {
+      let notify: () => void = () => {};
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(cb: () => void) {
+            notify = cb;
+          }
+          observe() {}
+          disconnect() {}
+        },
+      );
+      let boxBottom = 840;
+      const ref = overlayAt(374, boxBottom);
+      const parent = ref.current.offsetParent as HTMLElement;
+      parent.getBoundingClientRect = () => new DOMRect(0, PAGE.top - 374, 402, boxBottom - PAGE.top);
+      const { result } = renderHook(() => useVisualViewportKeyboard(ref));
+      act(() => vv.resize({ height: 500, offsetTop: 374, pageTop: 374 }));
+      expect(result.current).toEqual({ occludedBottom: 0, viewportHeight: 404 });
+      boxBottom = 874;
+      act(() => notify());
+      expect(result.current).toEqual({ occludedBottom: 0, viewportHeight: 438 });
+      vi.unstubAllGlobals();
     });
 
     it("never collapses to the 105px strip of the double-pan bug", () => {
@@ -204,7 +239,7 @@ describe("useVisualViewportKeyboard", () => {
       const { result } = renderHook(() => useVisualViewportKeyboard(ref));
       act(() => vv.resize({ height: 500, offsetTop: 0, pageTop: 0 }));
       // visible strip is page y 62..500 (box top is the top edge).
-      expect(result.current).toEqual({ occludedBottom: 340, viewportHeight: 438 });
+      expect(result.current).toEqual({ occludedBottom: 374, viewportHeight: 438 });
     });
 
     it("without an overlay ref, still reserves the top inset once panned", () => {

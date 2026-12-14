@@ -312,6 +312,7 @@ export function ChatWindow() {
   return (
     <motion.div
       data-mc="chat-window"
+      data-keyboard-open={keyboard ? "" : undefined}
       ref={windowRef}
       inert={!isOpen}
       aria-hidden={!isOpen}
