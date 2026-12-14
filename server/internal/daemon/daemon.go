@@ -4067,8 +4067,9 @@ func (d *Daemon) workspaceAgentGitIdentityMode(workspaceID string) string {
 		return "host"
 	}
 	var s struct {
-		GitHubEnabled        *bool  `json:"github_enabled"`
-		AgentGitIdentityMode string `json:"agent_git_identity_mode"`
+		GitHubEnabled           *bool  `json:"github_enabled"`
+		AgentGitIdentityMode    string `json:"agent_git_identity_mode"`
+		CommitAuthorAppMigrated bool   `json:"commit_author_app_migrated"`
 	}
 	if err := json.Unmarshal(ws.settings, &s); err != nil {
 		return "host"
@@ -4076,18 +4077,42 @@ func (d *Daemon) workspaceAgentGitIdentityMode(workspaceID string) string {
 	if s.GitHubEnabled != nil && !*s.GitHubEnabled {
 		return "host"
 	}
-	if s.AgentGitIdentityMode == "bot" || d.legacyCommitAuthorAppBot(ws.settings) {
+	if s.AgentGitIdentityMode == "bot" {
+		// CHE-12619: a workspace moved from the retired commit_author_app flag
+		// keeps that flag's gate. The flag did nothing without server-minted
+		// tokens, so on a local-token or brokerless daemon it stays on host.
+		if s.CommitAuthorAppMigrated && !d.serverTokenBroker() {
+			return "host"
+		}
 		return "bot"
 	}
 	return "host"
 }
 
-// legacyCommitAuthorAppBot reports whether the retired commit_author_app
-// opt-in maps to broker-routed bot mode on this daemon (CHE-12618). Like the
-// legacy path it needs server-minted tokens: local token sources and daemons
-// without a broker keep host identity.
-func (d *Daemon) legacyCommitAuthorAppBot(settings json.RawMessage) bool {
-	return d.cfg.Broker != nil && d.cfg.Broker.TokenSource == "server" && commitAuthorAppEnabled(settings)
+// serverTokenBroker reports whether this daemon holds a push broker with
+// server-minted tokens.
+func (d *Daemon) serverTokenBroker() bool {
+	return d.cfg.Broker != nil && d.cfg.Broker.TokenSource == "server"
+}
+
+// demoteMigratedBotClaim returns the claim to host mode when its workspace is
+// a migrated legacy workspace this daemon cannot run in bot mode, so the
+// prompt and the checkout agree with workspaceAgentGitIdentityMode.
+func (d *Daemon) demoteMigratedBotClaim(task *Task) {
+	if task.AgentGitIdentityMode != "bot" || d.workspaceAgentGitIdentityMode(task.WorkspaceID) != "host" {
+		return
+	}
+	d.mu.Lock()
+	ws := d.workspaces[task.WorkspaceID]
+	var marker struct {
+		Migrated bool `json:"commit_author_app_migrated"`
+	}
+	migrated := ws != nil && len(ws.settings) > 0 && json.Unmarshal(ws.settings, &marker) == nil && marker.Migrated
+	d.mu.Unlock()
+	if migrated {
+		task.AgentGitIdentityMode = "host"
+		task.GitHubBotName, task.GitHubBotEmail = "", ""
+	}
 }
 
 // resolveTaskManagedGitHubToken mints a short-lived Bot GH_TOKEN for the agent
@@ -9939,6 +9964,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if task.WorkspaceID == "" {
 		return TaskResult{}, fmt.Errorf("refusing to spawn agent: task has no workspace_id (task_id=%s)", task.ID)
 	}
+	d.demoteMigratedBotClaim(&task)
 	policy, err := d.resolveRunSandboxPolicy(ctx, task, provider)
 	if err != nil {
 		return TaskResult{}, err
@@ -11531,8 +11557,8 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	checkoutTask.HasSandboxSnapshot = true
 	checkoutTask.DaemonSandbox = policy.BrokerSnapshot
 	// Upstream Managed Bot identity inputs (MUL-10855). task.AgentGitIdentityMode
-	// was already normalized to "host" at runTask entry when a push broker
-	// refuses bot mode.
+	// was already normalized to "host" at runTask entry for a migrated legacy
+	// workspace on a daemon without server-minted tokens (CHE-12619).
 	checkoutTask.RuntimeOwnerID = task.RuntimeOwnerID
 	checkoutTask.AccountableUserID = task.AccountableUserID
 	checkoutTask.InitiatorID = task.InitiatorID

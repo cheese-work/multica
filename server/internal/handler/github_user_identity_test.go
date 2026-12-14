@@ -391,31 +391,6 @@ func stubGitHubOwnership(t *testing.T, serve http.HandlerFunc) {
 	t.Cleanup(func() { githubAPIBase, githubOAuthBase = oldAPI, oldOAuth })
 }
 
-func TestWorkspaceCommitAuthorAppLegacy(t *testing.T) {
-	cases := map[string]struct {
-		settings json.RawMessage
-		want     bool
-	}{
-		"nil":       {nil, false},
-		"empty":     {json.RawMessage(`{}`), false},
-		"malformed": {json.RawMessage(`{bad`), false},
-		"off":       {json.RawMessage(`{"commit_author_app":false}`), false},
-		"on":        {json.RawMessage(`{"commit_author_app":true}`), true},
-		"non-bool":  {json.RawMessage(`{"commit_author_app":"yes"}`), false},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			if got := workspaceCommitAuthorAppLegacy(tc.settings); got != tc.want {
-				t.Fatalf("workspaceCommitAuthorAppLegacy(%s) = %v, want %v", tc.settings, got, tc.want)
-			}
-			// The legacy flag never changes the claim mode itself.
-			if got := workspaceAgentGitIdentityMode(tc.settings); got != AgentGitIdentityModeHost {
-				t.Fatalf("workspaceAgentGitIdentityMode(%s) = %q, want host", tc.settings, got)
-			}
-		})
-	}
-}
-
 func TestClaimGitIdentity(t *testing.T) {
 	t.Setenv("GITHUB_APP_SLUG", "")
 	cases := []struct {
@@ -426,7 +401,7 @@ func TestClaimGitIdentity(t *testing.T) {
 	}{
 		{"no settings", nil, AgentGitIdentityModeHost, false},
 		{"commit_author_app off", json.RawMessage(`{"commit_author_app":false}`), AgentGitIdentityModeHost, false},
-		{"legacy commit_author_app keeps host mode but carries the bot identity", json.RawMessage(`{"commit_author_app":true}`), AgentGitIdentityModeHost, true},
+		{"retired commit_author_app keeps host mode and carries no bot identity", json.RawMessage(`{"commit_author_app":true}`), AgentGitIdentityModeHost, false},
 		{"explicit bot", json.RawMessage(`{"agent_git_identity_mode":"bot"}`), AgentGitIdentityModeBot, true},
 	}
 	for _, tc := range cases {
@@ -437,6 +412,26 @@ func TestClaimGitIdentity(t *testing.T) {
 			}
 			if (name != "" && email != "") != tc.wantBotSet || (name == "") != (email == "") {
 				t.Fatalf("bot identity = (%q, %q), want set=%v", name, email, tc.wantBotSet)
+			}
+		})
+	}
+}
+
+func TestClearMigratedMarkerOnModeChange(t *testing.T) {
+	cases := map[string]struct {
+		in         map[string]any
+		wantMarker bool
+	}{
+		"switch to host drops the marker":        {map[string]any{"agent_git_identity_mode": "host", "commit_author_app_migrated": true}, false},
+		"unrelated save keeps the marker":        {map[string]any{"commit_author_app_migrated": true, "compact_prompt": "x"}, true},
+		"re-sending bot keeps the marker":        {map[string]any{"agent_git_identity_mode": "bot", "commit_author_app_migrated": true}, true},
+		"no marker stays absent after host save": {map[string]any{"agent_git_identity_mode": "host"}, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			clearMigratedMarkerOnModeChange(tc.in)
+			if _, got := tc.in["commit_author_app_migrated"]; got != tc.wantMarker {
+				t.Fatalf("marker present = %v, want %v (%v)", got, tc.wantMarker, tc.in)
 			}
 		})
 	}

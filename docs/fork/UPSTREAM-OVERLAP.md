@@ -322,17 +322,18 @@ Approved dispositions (CHE-11951):
 | X15 | removed | - | no | none | `.plans/` was removed in public-fork cleanup (CHE-9778). |
 | X16 | fork-only | - | no | high | design/dm-attention/approved absent from upstream main |
 
-## `commit_author_app` to broker-routed bot mode (CHE-12618)
+## `commit_author_app` retired (CHE-12618, CHE-12619)
 
-`settings.commit_author_app` is retired in favor of upstream Managed Bot mode, routed through the push broker (CHE-12616). Until the legacy code is removed (CHE-12619) the daemon maps the flag at read time. No stored setting changes, so rollback is one setting flip.
+`settings.commit_author_app` is retired in favor of upstream Managed Bot mode, routed through the push broker (CHE-12616). CHE-12618 mapped the flag at read time; CHE-12619 removed that code, the `PATCH` field, the `--commit-author-app` CLI flag, the SQL writer and the decision-action allow-list entry. The Web GUI never had a surface for the flag: the Git identity picker reads `agent_git_identity_mode` only, so it needs no change.
 
-| Legacy state | Effective mode | Commit identity | Credentials |
-| --- | --- | --- | --- |
-| `commit_author_app` absent or `false` | unchanged (`agent_git_identity_mode`) | unchanged | unchanged |
-| `true`, daemon with server-minted tokens, GitHub enabled | `bot`, broker-routed (also when `agent_git_identity_mode` is `host`) | author `<agent> (Multica)`, committer `<app>[bot]`, triggerer `Co-authored-by` trailer, signing off. The bot name and email come from the task claim, which the server now fills for legacy workspaces | push broker only; no credential helper, `pushurl` or `GH_TOKEN` |
-| `true`, claim without a bot identity | checkout refused (500) | none | none (fails closed, as the legacy mint failure did) |
-| `true`, local token source or no broker | `host` | unchanged (legacy did nothing here) | unchanged |
-| `true`, `github_enabled=false` | `host`, legacy path | App identity minted by the legacy path, as before | unchanged |
-| `true` and `agent_git_identity_mode=bot` | `bot` | bot identity; the legacy path no longer overwrites it | push broker only |
+Migration `99zzzz83_retire_commit_author_app` moves every workspace with `commit_author_app=true` to `agent_git_identity_mode=bot` and marks it with `commit_author_app_migrated=true`. The `commit_author_app` key stays in the stored settings, inert.
 
-Behavior differences to expect: the author is now `<agent> (Multica)` instead of the App name, and a `Co-authored-by` trailer names the triggerer. Rollback: set `commit_author_app=false` (and `agent_git_identity_mode=host`).
+| Stored state before | After the migration | Effective behavior |
+| --- | --- | --- |
+| `commit_author_app` absent, `false` or not a boolean | unchanged | unchanged |
+| `true`, mode absent or `host` | mode `bot`, marker set | Managed Bot identity: author `<agent> (Multica)`, committer `<app>[bot]`, triggerer `Co-authored-by` trailer; with a broker, push broker only (no credential helper, `pushurl` or `GH_TOKEN`) |
+| `true`, moved by the migration, daemon without server-minted tokens (local source or no broker) | mode `bot`, marker set | `host`: the retired flag did nothing here, so the marker keeps that gate. Saving the mode as `host` clears the marker; choosing `bot` again is then a deliberate opt-in |
+| `true` and mode `bot` already set | unchanged, no marker | as the second row, with no daemon gate |
+| `true`, `github_enabled=false` | mode `bot`, marker set | `host` until GitHub is enabled (bot mode is off while GitHub is off) |
+
+Difference from the retired flag: the author is `<agent> (Multica)` instead of the App name. Rollback: the down migration sets `host` and clears the marker for the workspaces it moved and keeps the legacy flag, but the flag works again only on a build from before CHE-12619. Fork diff: net 650 lines removed (882 removed, 232 added, counting tests, the migration and this note).

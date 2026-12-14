@@ -8,12 +8,10 @@ import (
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
-// CHE-12618: the claim built for a task in a workspace still on the legacy
-// commit_author_app opt-in carries the bot identity (and keeps mode "host"),
-// so a server-token daemon can map it to broker-routed bot mode. The test goes
-// through buildClaimedTaskResponse, so removing the claimGitIdentity wiring
-// there makes it fail.
-func TestBuildClaimedTaskResponse_LegacyCommitAuthorAppCarriesBotIdentity(t *testing.T) {
+// CHE-12619: commit_author_app is retired, so a stored flag leaves the claim in
+// host mode with no bot identity. Only agent_git_identity_mode=bot (which the
+// SQL migration sets for flagged workspaces) carries the bot identity.
+func TestBuildClaimedTaskResponse_RetiredCommitAuthorAppCarriesNoBotIdentity(t *testing.T) {
 	if testHandler == nil || testPool == nil {
 		t.Skip("database not available")
 	}
@@ -32,8 +30,9 @@ func TestBuildClaimedTaskResponse_LegacyCommitAuthorAppCarriesBotIdentity(t *tes
 		wantMode string
 		wantBot  bool
 	}{
-		{"legacy on", `{"commit_author_app":true}`, AgentGitIdentityModeHost, true},
-		{"legacy off", `{"commit_author_app":false}`, AgentGitIdentityModeHost, false},
+		{"retired flag on", `{"commit_author_app":true}`, AgentGitIdentityModeHost, false},
+		{"migrated flag plus bot mode", `{"commit_author_app":true,"agent_git_identity_mode":"bot"}`, AgentGitIdentityModeBot, true},
+		{"retired flag off", `{"commit_author_app":false}`, AgentGitIdentityModeHost, false},
 		{"explicit bot", `{"agent_git_identity_mode":"bot"}`, AgentGitIdentityModeBot, true},
 	}
 	for _, tc := range cases {

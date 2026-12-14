@@ -66,27 +66,29 @@ func workspaceAgentGitIdentityMode(settings json.RawMessage) string {
 	return AgentGitIdentityModeHost
 }
 
-// workspaceCommitAuthorAppLegacy reports whether the workspace still carries
-// the retired settings.commit_author_app opt-in (CHE-12618). It never changes
-// the claim's mode: the daemon maps it to bot mode only when it holds
-// server-minted tokens, so it needs the bot identity in the claim.
-func workspaceCommitAuthorAppLegacy(settings json.RawMessage) bool {
-	var parsed struct {
-		CommitAuthorApp bool `json:"commit_author_app"`
-	}
-	return len(settings) > 0 && json.Unmarshal(settings, &parsed) == nil && parsed.CommitAuthorApp
-}
-
-// claimGitIdentity returns the Git identity fields of a task claim. A workspace
-// still on the legacy commit_author_app opt-in keeps claim mode "host" but gets
-// the bot identity, because a server-token daemon maps it to bot mode and needs
-// the identity (CHE-12618).
+// claimGitIdentity returns the Git identity fields of a task claim: the mode
+// and, in bot mode only, the GitHub App bot identity.
 func claimGitIdentity(ctx context.Context, settings json.RawMessage) (mode, botName, botEmail string) {
 	mode = workspaceAgentGitIdentityMode(settings)
-	if mode == AgentGitIdentityModeBot || workspaceCommitAuthorAppLegacy(settings) {
+	if mode == AgentGitIdentityModeBot {
 		botName, botEmail = githubBotIdentity(ctx)
 	}
 	return mode, botName, botEmail
+}
+
+// commitAuthorAppMigratedKey marks a workspace the CHE-12619 migration moved
+// from the retired commit_author_app flag to bot mode. The daemon keeps the
+// retired flag's gate for it (bot only with server-minted tokens), because
+// that flag did nothing on a local-token or brokerless daemon.
+const commitAuthorAppMigratedKey = "commit_author_app_migrated"
+
+// clearMigratedMarkerOnModeChange drops the migration marker when a settings
+// save sets the mode to anything but bot. A later explicit choice of bot is
+// then a deliberate opt-in without the legacy gate.
+func clearMigratedMarkerOnModeChange(incoming map[string]any) {
+	if mode, ok := incoming[agentGitIdentityModeKey].(string); ok && mode != AgentGitIdentityModeBot {
+		delete(incoming, commitAuthorAppMigratedKey)
+	}
 }
 
 func validateAgentGitIdentityModeSetting(incoming map[string]any) error {

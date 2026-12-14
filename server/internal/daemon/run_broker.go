@@ -332,26 +332,6 @@ func (d *Daemon) brokerTokenSourceForPolicy(task Task, policy resolvedRunSandbox
 	}
 }
 
-func commitAuthorAppEnabled(settings json.RawMessage) bool {
-	var workspaceSettings struct {
-		CommitAuthorApp bool `json:"commit_author_app"`
-	}
-	return len(settings) > 0 && json.Unmarshal(settings, &workspaceSettings) == nil && workspaceSettings.CommitAuthorApp
-}
-
-// commitAuthorAppIdentity applies the workspace opt-in only to server-minted
-// identities. Missing, malformed, disabled, or local-source settings preserve
-// the repository's configured Git identity.
-func commitAuthorAppIdentity(settings json.RawMessage, cfg *BrokerConfig, identity broker.GitIdentity) broker.GitIdentity {
-	if cfg == nil || cfg.TokenSource != "server" {
-		return broker.GitIdentity{}
-	}
-	if !commitAuthorAppEnabled(settings) || identity.Name == "" || identity.Email == "" {
-		return broker.GitIdentity{}
-	}
-	return identity
-}
-
 // LoadBrokerConfig reads MULTICA_BROKER_CONFIG. An empty path means no broker.
 func LoadBrokerConfig(path string) (*BrokerConfig, error) {
 	if path == "" {
@@ -667,8 +647,6 @@ func (rb *runBroker) Close() {
 // startRunBroker pins the run's broker to a finished owned checkout. A broker
 // pin failure is logged, not returned: the checkout itself worked, and an
 // unpinned broker has no GitHub push or PR path, which is the safe state.
-// When commit_author_app is enabled with server tokens, resolving or applying
-// the App identity fails closed so commits do not fall back to host identity.
 func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, req repoCheckoutRequest, res *repocache.WorktreeResult) error {
 	if t.Broker == nil || res == nil || res.BranchName == "" {
 		return nil
@@ -690,10 +668,6 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 				source.setLaunchPath(res.Path)
 			}
 		}
-	}
-	if err := d.applyCommitAuthorAppIdentity(ctx, t.Broker, req.WorkspaceID, req.URL, res.Path); err != nil {
-		t.Broker.Close()
-		return err
 	}
 	if t.Broker.isPinned() {
 		return nil
@@ -732,38 +706,6 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 	}); err != nil {
 		d.logger.Warn("run broker not pinned", "task_id", t.TaskID, "error", err)
 		return nil
-	}
-	return nil
-}
-
-func (d *Daemon) applyCommitAuthorAppIdentity(ctx context.Context, rb *runBroker, workspaceID, repoURL, checkoutPath string) error {
-	if rb == nil || rb.cfg == nil || rb.cfg.TokenSource != "server" || rb.tokens == nil {
-		return nil
-	}
-	if !commitAuthorAppEnabled(d.workspaceSettings(workspaceID)) {
-		return nil
-	}
-	// CHE-12618: commit_author_app maps to broker-routed bot mode, whose
-	// checkout already wrote the bot attribution; re-applying the App identity
-	// would overwrite it. The legacy path stays only as the fallback for
-	// workspaces where bot mode is off (github_enabled=false).
-	if d.workspaceAgentGitIdentityMode(workspaceID) == "bot" {
-		return nil
-	}
-	slug, ok := strings.CutPrefix(repocache.RepoIdentity(repoURL), "github.com/")
-	id, known := rb.cfg.RepoIDs[slug]
-	if !ok || !known {
-		return nil
-	}
-	identity, err := rb.tokens.GitIdentity(ctx, id)
-	if err != nil {
-		return fmt.Errorf("resolve App commit identity: %w", err)
-	}
-	if identity.Name == "" || identity.Email == "" {
-		return errors.New("resolve App commit identity: server returned empty identity")
-	}
-	if err := repocache.ApplyCheckoutIdentityContext(ctx, checkoutPath, identity.Name, identity.Email); err != nil {
-		return fmt.Errorf("apply App commit identity: %w", err)
 	}
 	return nil
 }
