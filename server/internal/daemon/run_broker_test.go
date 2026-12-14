@@ -578,3 +578,97 @@ func TestFollowUpRunPushesExistingSameIssueBranchThroughBroker(t *testing.T) {
 		t.Fatalf("main moved to %s, want %s", got, want)
 	}
 }
+
+// A follow-up run can open a kept checkout whose HEAD holds commits only the
+// checkout has: an earlier run committed them but its push never landed, so
+// the repo cache lacks them. The broker's pinned base must still be a commit
+// the cache holds (the merge-base with the default branch). Pinning the
+// unpushed HEAD as the base made every push fail: an empty bundle on the first
+// try, then "receipt: fatal: bad object <base>" once the run added a commit.
+func TestStartRunBrokerPinsCachedBaseWhenKeptHeadIsUnpushed(t *testing.T) {
+	realGit := "/usr/bin/git"
+	if _, err := os.Stat(realGit); err != nil {
+		t.Skip("no /usr/bin/git")
+	}
+	t.Setenv("PATH", filepath.Dir(realGit)+":"+os.Getenv("PATH"))
+	remoteRoot := t.TempDir()
+	remote := gatesuite.NewBareRepo(t, remoteRoot, "o/r")
+	gh := gatesuite.NewGitHub(t, gatesuite.GitHubOptions{Repos: map[string]int64{"o/r": 42}, Remote: remoteRoot})
+	brokerFakeTools(t)
+	root := t.TempDir()
+	run := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(realGit, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@x", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@x")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	const branch = "agent/e5-engineer/che-12747-3925ba382a10"
+	seed := filepath.Join(root, "seed")
+	run(root, "init", "-b", "main", seed)
+	run(seed, "commit", "--allow-empty", "-m", "base")
+	run(seed, "checkout", "-b", branch)
+	run(seed, "commit", "--allow-empty", "-m", "pushed work")
+	run(seed, "push", remote, "main", branch)
+	mainTip := run(seed, "rev-parse", "main")
+
+	// The cache mirrors origin; the checkout then gains a local-only commit.
+	bare, work := filepath.Join(root, "cache.git"), filepath.Join(root, "work")
+	run(root, "clone", "--bare", remote, bare)
+	run(bare, "fetch", remote, "+refs/heads/*:refs/remotes/origin/*")
+	run(root, "clone", "--shared", "--no-checkout", bare, work)
+	run(work, "checkout", "-b", branch, "origin/"+branch)
+	run(work, "remote", "remove", "origin")
+	run(work, "commit", "--allow-empty", "-m", "unpushed work from an earlier run")
+
+	patterns := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string][]string{"patterns": {"AGENTS.md"}})
+	}))
+	defer patterns.Close()
+	rb, err := applyRunBroker(sandbox.ModeOn, true, brokerTestConfig(t, gh), nil, Task{ID: "t4"}, "", map[string]string{}, quietLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rb.Close()
+	t.Setenv("PATH", filepath.Dir(realGit))
+	t.Setenv("NO_PROXY", "127.0.0.1")
+	t.Setenv("no_proxy", "127.0.0.1")
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'url."+gh.GitURL("o/r")+".insteadOf'='https://github.com/o/r.git'")
+	d := &Daemon{logger: quietLog(), client: NewClient(patterns.URL), repoCache: fixedBare{bare: bare}}
+	task := activeRepoCheckoutTask{TaskID: "t4", Broker: rb, IssueIdentifier: "CHE-12747"}
+	req := repoCheckoutRequest{URL: "https://github.com/o/r.git", WorkspaceID: "w", TaskID: "t4", AgentName: "E5 Engineer"}
+	if err := d.startRunBroker(context.Background(), task, req, &repocache.WorktreeResult{Path: work, BranchName: branch, Kept: repocache.KeptLocalWork}); err != nil {
+		t.Fatal(err)
+	}
+	if !rb.isPinned() {
+		t.Fatal("a kept checkout on the same issue's task branch must pin the broker")
+	}
+	hc := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", rb.Socket)
+	}}}
+	resp, err := hc.Get("http://broker/pin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var got broker.Pin
+	if derr := json.NewDecoder(resp.Body).Decode(&got); derr != nil {
+		t.Fatal(derr)
+	}
+	if got.Base != mainTip {
+		t.Fatalf("pinned base = %s, want the default-branch merge-base %s (not the unpushed HEAD)", got.Base, mainTip)
+	}
+
+	run(work, "commit", "--allow-empty", "-m", "new work")
+	head := run(work, "rev-parse", "HEAD")
+	if err := broker.PushWithLease(context.Background(), rb.Socket, work, "", io.Discard); err != nil {
+		t.Fatalf("push: %v (calls %v)", err, gh.Calls())
+	}
+	if tip := run(remote, "rev-parse", "--verify", "refs/heads/"+branch); tip != head {
+		t.Fatalf("remote %s = %s after push, want %s", branch, tip, head)
+	}
+}
