@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/multica-ai/multica/server/internal/reviewindependence"
 	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
@@ -74,8 +76,69 @@ func TestDaemonTaskPRAuthorsRefusals(t *testing.T) {
 	newHead := "abcdefabcd" + signersTestHead[10:]
 	call(mergerTask, f.query("acme/widget", newHead, "")).Want(http.StatusConflict)
 
-	// A task whose issue is not linked to the PR reads nothing.
-	other := newSignersFixture(t, false)
-	otherTask := createHandlerTestTaskForAgentOnIssue(t, merger, other.issueID)
-	call(otherTask, other.query("acme/widget", signersTestHead, "")).Want(http.StatusConflict)
+	// A task whose own issue is not linked to the PR reads nothing, even for a
+	// PR that exists. Only an unlinked issue and its task are seeded here: a second
+	// fixture would repeat the fixed agent names the workspace keeps unique.
+	unlinkedIssue := dbfx.Issue(t, "pr authors unlinked issue")
+	unlinkedTask := createHandlerTestTaskForAgentOnIssue(t, merger, unlinkedIssue)
+	call(unlinkedTask, f.query("acme/widget", signersTestHead, "")).Want(http.StatusConflict)
+}
+
+// With review_independence commit identities configured and stored for the
+// head, the signers' author IDs hold only the PR opener, so a second agent that
+// continued the branch is missing from them. The route adds every work-step
+// writer on top, so the merging run is still refused when it is one of them
+// and the set is complete when it is not.
+func TestDaemonTaskPRAuthorsCommitIdentitiesStillIncludeEveryWriter(t *testing.T) {
+	f := newSignersFixture(t, true)
+	f.pass(t, time.Now().Add(-time.Hour))
+	second := createHandlerTestAgent(t, "pr-authors-ci-second-writer", nil)
+	secondTask := createHandlerTestTaskForAgentOnIssue(t, second, f.issueID)
+	prAuthorsRoleRow(t, f.issueID, secondTask, "agent", "in_progress")
+	merger := createHandlerTestAgent(t, "pr-authors-ci-merger", nil)
+	mergerTask := createHandlerTestTaskForAgentOnIssue(t, merger, f.issueID)
+	prAuthorsRoleRow(t, f.issueID, mergerTask, "agent", "in_review")
+
+	// Commit identities decide the lab set, and the head's commits are stored.
+	dbfx.Exec(t, `UPDATE workspace SET settings = settings || jsonb_build_object('review_independence',
+		jsonb_build_object('attribute','team','rule','reviewer_value_not_in_author_values',
+			'agent_values','{"unused-provider/*":"z"}'::jsonb,
+			'commit_identities','{"vendor-x.example":"x","vendor-y.example":"y"}'::jsonb)) WHERE id = $1`, testWorkspaceID)
+	stored, err := json.Marshal(reviewindependence.NewStoredCommits(signersTestHead, []reviewindependence.PRCommit{
+		{SHA: "1111111111111111", AuthorEmail: "a@vendor-x.example", CommitterEmail: "a@vendor-x.example"},
+		{SHA: "2222222222222222", AuthorEmail: "b@vendor-y.example", CommitterEmail: "b@vendor-y.example"},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbfx.Exec(t, `UPDATE github_pull_request SET commit_identities = $4::jsonb WHERE workspace_id = $1 AND repo_owner = 'acme' AND repo_name = 'widget' AND pr_number = $2 AND head_sha = $3`,
+		testWorkspaceID, f.prNumber, signersTestHead, string(stored))
+
+	// The signers read alone shows the gap this route closes: commit identities
+	// leave only the opener among the author agent IDs.
+	var signers signersTestBody
+	getSigners(t, memberSignersRequest(f.query("acme/widget", signersTestHead, f.issueID))).Want(http.StatusOK).JSON(&signers)
+	if signers.AuthorSource != "commit_identities" || slices.Contains(signers.AuthorAgentIDs, second) {
+		t.Fatalf("signers: source %q ids %v, want commit_identities with the second writer missing", signers.AuthorSource, signers.AuthorAgentIDs)
+	}
+
+	var got daemonPRAuthorsResponse
+	testutil.Call(t, testHandler.GetDaemonTaskPRAuthors, prAuthorsRequest(mergerTask, f.query("acme/widget", signersTestHead, ""))).Want(http.StatusOK).JSON(&got)
+	if got.AuthorSource != "commit_identities" {
+		t.Fatalf("author_source = %q, want commit_identities", got.AuthorSource)
+	}
+	wantIDs := []string{f.author, second}
+	slices.Sort(wantIDs)
+	if !slices.Equal(got.AuthorAgentIDs, wantIDs) {
+		t.Fatalf("author_agent_ids = %v, want exactly the opener and the second writer %v (reviewer %s and merger %s excluded)", got.AuthorAgentIDs, wantIDs, f.reviewer, merger)
+	}
+	if got.MergerAgentID != merger {
+		t.Fatalf("merger_agent_id = %q, want %q", got.MergerAgentID, merger)
+	}
+
+	// The second writer asking to merge finds itself in the set.
+	testutil.Call(t, testHandler.GetDaemonTaskPRAuthors, prAuthorsRequest(secondTask, f.query("acme/widget", signersTestHead, ""))).Want(http.StatusOK).JSON(&got)
+	if got.MergerAgentID != second || !slices.Contains(got.AuthorAgentIDs, second) {
+		t.Fatalf("merger %q, ids %v: the second writer must appear among the authors it would merge", got.MergerAgentID, got.AuthorAgentIDs)
+	}
 }
