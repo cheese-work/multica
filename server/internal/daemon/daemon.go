@@ -849,6 +849,11 @@ type Daemon struct {
 	// queued_update.go. Guarded by queuedUpdateMu.
 	queuedUpdateMu sync.Mutex
 	queuedUpdate   *queuedServerUpdate
+	// updateDrain stops new claims while queuedUpdate waits for the daemon to
+	// idle (CHE-12869). Written under queuedUpdateMu, read lock-free by
+	// tryEnterClaim. updateClock is a test seam; nil means time.Now.
+	updateDrain atomic.Pointer[updateDrain]
+	updateClock func() time.Time
 	// activeTasks is the ownership-safe count of tasks currently in handleTask.
 	// It deliberately includes preparation and local-directory waiters because
 	// restart/update barriers must not kill any claimed task.
@@ -6448,7 +6453,7 @@ func (d *Daemon) reportUpdateResultWithRetry(ctx context.Context, runtimeID, upd
 func (d *Daemon) tryEnterClaim() bool {
 	d.claimMu.Lock()
 	defer d.claimMu.Unlock()
-	if d.pauseClaims || d.heldPauseNow() != nil {
+	if d.pauseClaims || d.heldPauseNow() != nil || d.updateDrainActive() {
 		return false
 	}
 	if d.claimsInFlight == 0 && d.claimSettledCh == nil {
