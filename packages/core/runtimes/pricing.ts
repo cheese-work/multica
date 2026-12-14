@@ -110,6 +110,12 @@ const MODEL_PRICING: Record<string, ModelPricingEntry> = {
   //    cache writes separately: cacheRead generally = 0.1x input, cacheWrite
   //    = 1.25x input (see the header note above). Mirror
   //    server/internal/metrics/pricing.go.
+  // GPT-6.3 Astra: developers.openai.com/api/docs/models/gpt-6.3-astra
+  // (2026-12-14). Standard <=272000 request input tokens, 30-minute writes.
+  // Aggregates lack request/service tiers and TTL. Fast (2x), Batch (half),
+  // long context and 12h writes are unsupported; never use over200k or
+  // cacheWrite1h to represent those tiers. Mirror the backend estimate.
+  "gpt-6.3-astra": { input: 8, output: 40, cacheRead: 0.40, cacheWrite: 10 },
   "gpt-6-astra":        { input: 10,   output: 50,   cacheRead: 1.00,  cacheWrite: 12.50 },
   // GPT-6.2 Sol, GPT-6.1 Sol, and GPT-6.1 Terra cache reads cost 0.05x input.
   // GPT-6 Sol cache reads cost 0.1x input.
