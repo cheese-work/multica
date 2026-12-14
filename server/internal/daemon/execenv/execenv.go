@@ -38,6 +38,9 @@ type ProjectResourceForEnv struct {
 
 // PrepareParams holds all inputs needed to set up an execution environment.
 type PrepareParams struct {
+	// ScopedResume, when set, is stamped into the managed-env provenance so a
+	// later scoped-sandbox run can prove the env belongs to its own runtime.
+	ScopedResume *ScopedResumeBinding
 	// ClaudeStripAttribution makes the task-local Claude settings file blank
 	// Claude Code's commit and PR attribution (workspace setting
 	// claude_strip_attribution). Only the claude provider reads it.
@@ -689,6 +692,7 @@ func Prepare(params PrepareParams, logger *slog.Logger) (*Environment, error) {
 			ChatSessionID: params.Task.ChatSessionID,
 			DocID:         params.Task.DocID,
 			AgentID:       params.Task.AgentID,
+			ScopedResume:  params.ScopedResume,
 		}); err != nil && logger != nil {
 			logger.Warn("execenv: write managed env provenance failed (non-fatal); a follow-up may start a fresh session", "error", err)
 		}
@@ -1326,6 +1330,22 @@ type ManagedEnvProvenance struct {
 	ChatSessionID string `json:"chat_session_id,omitempty"`
 	DocID         string `json:"doc_id,omitempty"`
 	AgentID       string `json:"agent_id"`
+	// ScopedResume records which scoped-sandbox runtime built this env. It is
+	// the proof a later scoped run needs before it may resume the session kept
+	// under this env's per-run HOME (CHE-12814). Nil for envs built outside a
+	// selected scoped profile, which a scoped run therefore never resumes.
+	ScopedResume *ScopedResumeBinding `json:"scoped_resume,omitempty"`
+}
+
+// ScopedResumeBinding is the identity a scoped-sandbox run stamps on the env it
+// prepares. A scoped run resumes a prior session only when every field matches
+// the claiming run, so a session never crosses runtime, profile, sandbox mode
+// or provider boundaries.
+type ScopedResumeBinding struct {
+	RuntimeID string `json:"runtime_id"`
+	ProfileID string `json:"profile_id"`
+	Mode      string `json:"mode"`
+	Provider  string `json:"provider"`
 }
 
 // WriteManagedEnvProvenance persists the reuse-eligibility marker at the env

@@ -279,15 +279,20 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id
 	}
 	d.recordProfileLaunch("prof-on", fakeClaude, "2.1.200", nil)
 
-	// Verify policy freezes AllowWarmPool=false, AllowSessionResume=false, and captures per-runtime BrokerSnapshot (not d.sandboxState!).
+	// Verify policy freezes AllowWarmPool=false, gates session resume behind a runtime binding (CHE-12814), and captures per-runtime BrokerSnapshot (not d.sandboxState!).
 	policy, err := d.resolveRunSandboxPolicy(context.Background(), Task{
 		ID: "t-1", WorkspaceID: "ws-1", RuntimeID: "rt-on",
 	}, "claude")
 	if err != nil {
 		t.Fatalf("resolveRunSandboxPolicy: %v", err)
 	}
-	if policy.AllowWarmPool || policy.AllowSessionResume {
-		t.Fatalf("scoped run must disallow warm pool and session resume: %+v", policy)
+	if policy.AllowWarmPool {
+		t.Fatalf("scoped run must disallow warm pool: %+v", policy)
+	}
+	if !policy.AllowSessionResume || policy.ScopedResume == nil ||
+		policy.ScopedResume.RuntimeID != "rt-on" || policy.ScopedResume.ProfileID != "prof-on" ||
+		policy.ScopedResume.Mode != "on" || policy.ScopedResume.Provider != "claude" {
+		t.Fatalf("scoped run must resume only behind a runtime/profile binding: %+v", policy)
 	}
 	if policy.BrokerSnapshot.Mode != "on" || !policy.BrokerSnapshot.Isolated || policy.BrokerSnapshot.Broker != "ready" {
 		t.Fatalf("BrokerSnapshot = %+v, want on/isolated/ready", policy.BrokerSnapshot)
