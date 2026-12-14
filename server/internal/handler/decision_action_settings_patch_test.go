@@ -220,6 +220,7 @@ func TestSettingsPatchRequestRefusals(test *testing.T) {
 		{"pause switch is not a boolean", http.StatusBadRequest, "invalid_params", map[string]any{"wakeups_paused": "yes"}, nil},
 		{"atomic: one denied key among allowed", http.StatusForbidden, "denylisted", map[string]any{"compact_prompt": "new", "delegated_governed_writes": 1}, nil},
 		{"atomic: one invalid value among valid", http.StatusBadRequest, "invalid_params", map[string]any{"compact_prompt": "new", "github_wake_on_pr_merge": "yes"}, nil},
+		{"claude_strip_attribution is not a boolean", http.StatusBadRequest, "invalid_params", map[string]any{"claude_strip_attribution": "yes"}, nil},
 		{"compact_prompt wrong type", http.StatusBadRequest, "invalid_params", map[string]any{"compact_prompt": 5}, nil},
 		{"mermaid_orientation outside enum", http.StatusBadRequest, "invalid_params", map[string]any{"mermaid_orientation": "sideways"}, nil},
 		{"ask_guard_mode outside the modes", http.StatusBadRequest, "invalid_params", map[string]any{"ask_guard_mode": "bogus"}, nil},
