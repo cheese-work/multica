@@ -4035,33 +4035,34 @@ func (d *Daemon) workspaceCoAuthoredByEnabled(workspaceID string) bool {
 	return *s.CoAuthoredByEnabled
 }
 
-// botGitIdentityRefusedByBroker reports whether this daemon must refuse
-// upstream Managed Bot Git identity ("bot" mode, MUL-10855). Bot mode hands
-// the agent a raw GitHub App contents:write token (GH_TOKEN and the
-// /repo/git-credential helper), which would bypass the per-run push broker's
-// confinement (S05-S07). Whenever a push broker is configured the daemon keeps
-// host identity plus the broker and refuses bot mode (CHE-12509 D3).
-func (d *Daemon) botGitIdentityRefusedByBroker() bool {
+// botGitIdentityBrokerRouted reports whether upstream Managed Bot Git identity
+// ("bot" mode, MUL-10855) runs through the per-run push broker (S05-S07)
+// instead of handing the agent a raw GitHub App token. With a broker
+// configured the daemon keeps bot attribution (bot author/committer, triggerer
+// co-author trailer, no host signing) but wires no credential helper, no HTTPS
+// pushurl rewrite and no GH_TOKEN: pushes and PR writes go through the broker's
+// task, repository and branch confinement (CHE-12616; supersedes the CHE-12509
+// D3 refusal).
+func (d *Daemon) botGitIdentityBrokerRouted() bool {
 	return d != nil && d.cfg.Broker != nil
 }
 
-// refuseBotGitIdentityMode maps a requested agent Git identity mode to the
-// mode this daemon will honor: "bot" becomes "host" while a push broker is
-// configured; every other value passes through unchanged.
-func (d *Daemon) refuseBotGitIdentityMode(mode string) string {
-	if mode == "bot" && d.botGitIdentityRefusedByBroker() {
-		return "host"
+// brokerKnowsRepo reports whether the broker config has a GitHub repository ID
+// for repoURL, i.e. the repository is connected for brokered pushes.
+func (d *Daemon) brokerKnowsRepo(repoURL string) bool {
+	if !d.botGitIdentityBrokerRouted() {
+		return false
 	}
-	return mode
+	slug, ok := strings.CutPrefix(repocache.RepoIdentity(repoURL), "github.com/")
+	id, known := d.cfg.Broker.RepoIDs[slug]
+	return ok && known && id > 0
 }
 
 // workspaceAgentGitIdentityMode returns "bot" when the workspace opted into
 // Managed Bot Git identity (with GitHub enabled) and "host" otherwise. A
-// configured push broker refuses bot mode (botGitIdentityRefusedByBroker).
+// configured push broker keeps the mode but routes it through the broker
+// (botGitIdentityBrokerRouted).
 func (d *Daemon) workspaceAgentGitIdentityMode(workspaceID string) string {
-	if d.botGitIdentityRefusedByBroker() {
-		return "host"
-	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	ws, ok := d.workspaces[workspaceID]
@@ -4078,10 +4079,18 @@ func (d *Daemon) workspaceAgentGitIdentityMode(workspaceID string) string {
 	if s.GitHubEnabled != nil && !*s.GitHubEnabled {
 		return "host"
 	}
-	if s.AgentGitIdentityMode == "bot" {
+	if s.AgentGitIdentityMode == "bot" || d.legacyCommitAuthorAppBot(ws.settings) {
 		return "bot"
 	}
 	return "host"
+}
+
+// legacyCommitAuthorAppBot reports whether the retired commit_author_app
+// opt-in maps to broker-routed bot mode on this daemon (CHE-12618). Like the
+// legacy path it needs server-minted tokens: local token sources and daemons
+// without a broker keep host identity.
+func (d *Daemon) legacyCommitAuthorAppBot(settings json.RawMessage) bool {
+	return d.cfg.Broker != nil && d.cfg.Broker.TokenSource == "server" && commitAuthorAppEnabled(settings)
 }
 
 // resolveTaskManagedGitHubToken mints a short-lived Bot GH_TOKEN for the agent
@@ -4089,7 +4098,7 @@ func (d *Daemon) workspaceAgentGitIdentityMode(workspaceID string) string {
 // single-repository tasks and multi-repository workspaces sharing one GitHub
 // App installation. Returns (token, botMode).
 func (d *Daemon) resolveTaskManagedGitHubToken(ctx context.Context, task Task) (string, bool) {
-	if d.botGitIdentityRefusedByBroker() {
+	if d.botGitIdentityBrokerRouted() {
 		// The push broker owns GitHub credentials for this run; never mint a
 		// raw Bot token into the agent environment.
 		return "", false
@@ -9911,15 +9920,6 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		if task.CredentialExecutionBinding == nil || task.CredentialExecutionBinding.Validate() != nil || task.CredentialExecutionBinding.TaskID != task.ID || task.CredentialExecutionBinding.WorkspaceID != task.WorkspaceID {
 			return TaskResult{}, fmt.Errorf("credential execution boundary unavailable: missing authenticated task/owner binding")
 		}
-	}
-	// D3 (CHE-12509): a configured push broker refuses upstream bot Git
-	// identity. Normalize the claim-time mode once so the prompt, the checkout
-	// record and the GH_TOKEN path all see host mode.
-	if refused := d.refuseBotGitIdentityMode(task.AgentGitIdentityMode); refused != task.AgentGitIdentityMode {
-		if taskLog != nil {
-			taskLog.Warn("agent git identity: bot mode refused because a push broker is configured; using host identity")
-		}
-		task.AgentGitIdentityMode = refused
 	}
 	phaseRecorder := taskPhaseRecorderFromContext(ctx)
 	phaseRecorder.Mark(taskPhasePrepareStarted)

@@ -922,6 +922,9 @@ deleted_workflow_webhook_events AS (
 deleted_workflow_webhook_endpoints AS (
     DELETE FROM workflow_webhook_endpoint WHERE workspace_id = $1
 ),
+deleted_workflow_gate_evaluations AS (
+    DELETE FROM workflow_gate_evaluation WHERE workspace_id = $1
+),
 deleted_github_check_runs AS (
     DELETE FROM github_pull_request_check_run
     WHERE pr_id IN (SELECT id FROM ws_github_prs)
@@ -1115,6 +1118,7 @@ WHERE channel_media_pending_object.workspace_id = $1
 // CHE-755 provenance export audit rows: workspace-owned leaf, no dependents.
 // CHE-2031 inbound workflow webhook guard: workspace-owned leaves with no FK.
 // Nonces carry no workspace_id, so they go through their endpoint.
+// CHE-10255 gate evaluation evidence: workspace-owned, no FK.
 // Keep the two-system cleanup ledger until object storage has been settled.
 // Moving every row out of pending also prevents a concurrent media bind from
 // attaching an object after the workspace teardown commits. The reconciler

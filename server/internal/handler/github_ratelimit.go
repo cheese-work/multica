@@ -21,6 +21,17 @@ type GitHubRateLimitInstallation struct {
 	ResetAt        *time.Time `json:"reset_at"`
 	Floor          int        `json:"floor"`
 	Throttled      bool       `json:"throttled"`
+	// GraphQL is the separate GraphQL bucket; nil until it has been observed.
+	GraphQL *GitHubRateLimitBucket `json:"graphql,omitempty"`
+}
+
+// GitHubRateLimitBucket is one GraphQL quota window of an installation.
+type GitHubRateLimitBucket struct {
+	Remaining int       `json:"remaining"`
+	Limit     int       `json:"limit"`
+	ResetAt   time.Time `json:"reset_at"`
+	Floor     int       `json:"floor"`
+	Throttled bool      `json:"throttled"`
 }
 
 // GitHubRateLimitResponse is GET /api/github/rate-limit.
@@ -58,6 +69,9 @@ func buildGitHubRateLimitResponse(configured, canManage bool, installs []db.Gith
 			reset := s.ResetAt
 			out.Observed, out.Remaining, out.Limit, out.ResetAt = true, s.Remaining, s.Limit, &reset
 			out.Floor, out.Throttled = s.Floor, s.Throttled
+			if g := s.GraphQL; g != nil {
+				out.GraphQL = &GitHubRateLimitBucket{Remaining: g.Remaining, Limit: g.Limit, ResetAt: g.ResetAt, Floor: g.Floor, Throttled: g.Throttled}
+			}
 		}
 		resp.Installations = append(resp.Installations, out)
 	}
