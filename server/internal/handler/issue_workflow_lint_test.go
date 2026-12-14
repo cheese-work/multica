@@ -115,7 +115,7 @@ func TestLintIssueWorkflowFlagsRetiredAndPausedSubWorkflow(t *testing.T) {
 func TestLintIssueWorkflowKeepsSubWorkflowWithAuthorHandlerLive(t *testing.T) {
 	seedTestCatalog(t)
 	agentID := createHandlerTestAgent(t, "WF016 mixed agent "+workflowTestSuffix(), nil)
-	child := createTestWorkflow(t, "Lint mixed child "+workflowTestSuffix(), "in_progress")
+	child := createTestWorkflow(t, "Lint mixed child "+workflowTestSuffix(), "in_progress", "in_review")
 	setWorkflowHandoff(t, child.ID, "in_progress", handToAgent(agentID, "Build it.")).Want(http.StatusOK)
 	setWorkflowHandoff(t, child.ID, "in_review", map[string]any{
 		"handler": map[string]any{"type": "author"}, "instructions": "Fix the review findings.",
