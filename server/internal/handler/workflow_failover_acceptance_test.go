@@ -41,13 +41,6 @@ func failoverContextTasks(t *testing.T, issueID string) int {
 	return dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND context ? 'workflow_failover'`, issueID)
 }
 
-// failoverNonAuthorActiveTasks counts live tasks on any agent but the author, so
-// the caller's own running task (an agent-caller fixture) is not a false positive.
-func failoverNonAuthorActiveTasks(t *testing.T, c thirdLabCase, issueID string) int {
-	t.Helper()
-	return dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id <> $2 AND status IN ('queued','dispatched','running')`, issueID, c.anthropicAuthor)
-}
-
 // failoverTaskRows is every task row on the issue in any status, deferred included.
 func failoverTaskRows(t *testing.T, issueID string) map[string]string {
 	t.Helper()
