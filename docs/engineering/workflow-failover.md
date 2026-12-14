@@ -87,15 +87,56 @@ Other refusals keep their existing behaviour: a missing route or pool, unknown-o
 1. Write the route value to a file and preview both digests. Nothing is written:
 
    ```bash
-   multica config propose workspace.settings --set 'workflow_failover:={"enabled":true,"routes":{...}}' --dry-run
+   multica config propose workspace.settings --set 'workflow_failover:=<json>' --dry-run
    ```
 
-2. Write the action file, then file the decision card:
+2. Write the action file, write an ask file, then file the decision card. The card needs `--issue` (the issue the change is for), `--class` and `--ask-file`; `--action-file` carries the privileged change a person approves. The settings change is reversible (see "Disable or clear it" below), so use class `reversible`.
 
    ```bash
    multica config propose workspace.settings --set 'workflow_failover:=<json>' --out ./action.json
-   multica decision request --action-file ./action.json
+   multica decision request --issue <issue> --class reversible --ask-file ./ask.json --action-file ./action.json
    ```
+
+   `ask.json` is the question the person reads. A minimal one:
+
+   ```json
+   {
+     "context_eli10": "Failover sends automatic workflow work to a backup agent while a provider is paused.",
+     "agent_did": "Wrote the route list and checked every agent and runtime against the live workspace.",
+     "decision": "Turn workflow failover on with the attached routes?",
+     "stakes_if_wrong": "Work could go to an agent that should not take it; clearing the setting undoes this for new handoffs.",
+     "options": [
+       {
+         "label": "Enable",
+         "what_happens": "Failover is on for the listed agents.",
+         "pros": ["Held work moves to a healthy agent"],
+         "cons": ["Alternates run work they would not get today"],
+         "cost_or_time": "One approval; clearing it later takes one more.",
+         "after_choice": "record_only"
+       },
+       {
+         "label": "Keep disabled",
+         "what_happens": "Nothing changes.",
+         "pros": ["No new routing risk"],
+         "cons": ["Held work keeps waiting for the breaker"],
+         "cost_or_time": "None.",
+         "after_choice": "record_only"
+       }
+     ],
+     "recommendation": "Enable, after the local cutover passed.",
+     "recommended_option": "Enable",
+     "default_if_no_reply": "No action until you pick.",
+     "state_claims": [
+       {
+         "claim": "workflow_failover is not set today",
+         "readback_command": "multica workspace get --output json",
+         "observed_at": "2026-01-01T00:00:00+00:00"
+       }
+     ]
+   }
+   ```
+
+   Set `observed_at` to the time you ran the readback; the server refuses a value older than 2 hours. Run `multica decision request --help` for every ask field and the lint rules.
 
 3. A person approves the card. The card is compare-and-swap: it carries the digest of the setting as read, and approval is refused if the stored value changed in between. Agent and runtime IDs are checked again at approval.
 4. Read the stored value back: `multica workspace get --output json` and inspect `settings.workflow_failover`.
