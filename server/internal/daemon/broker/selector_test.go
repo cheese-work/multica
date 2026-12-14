@@ -126,6 +126,7 @@ func TestUnpinnedBrokerRefusesMutationsAndPinBeforeFirstOwnedCheckout(t *testing
 		{http.MethodGet, "/pin", ""},
 		{http.MethodPost, "/push?ref=" + r.pin.Ref + "&repo=42", "junk"},
 		{http.MethodPost, "/pr", `{"op":"comment","number":1,"body":"x"}`},
+		{http.MethodPost, "/pr/merge", `{"number":1,"repo":"o/r","match_head":"0123456789abcdef0123456789abcdef01234567","method":"squash"}`},
 		{http.MethodPost, "/base-refresh", ""},
 	} {
 		req, err := http.NewRequest(tc.method, "http://broker"+tc.path, strings.NewReader(tc.body))
