@@ -31,6 +31,9 @@ type requestError struct {
 	Path       string
 	StatusCode int
 	Body       string
+	// RetryAfter is the response's Retry-After header, kept so a throttle
+	// reaches the caller that has to wait.
+	RetryAfter string
 }
 
 func (e *requestError) Error() string {
@@ -1459,6 +1462,10 @@ type WorkspaceReposResponse struct {
 	// CACerts is the server's extra CA certificates (PEM) for git; see
 	// applyGitCACerts.
 	CACerts string `json:"ca_certs,omitempty"`
+	// GitHubRepoIDs maps lower-case owner/repo to the numeric GitHub repository
+	// ID the server resolved from the workspace's GitHub App installation. The
+	// broker reads it for repositories the host's local repo_ids does not name.
+	GitHubRepoIDs map[string]int64 `json:"github_repo_ids,omitempty"`
 }
 
 func (c *Client) GetWorkspaceRepos(ctx context.Context, workspaceID string) (*WorkspaceReposResponse, error) {
@@ -1781,7 +1788,7 @@ func (c *Client) postJSONWithToken(ctx context.Context, path, token string, reqB
 
 	if resp.StatusCode >= 400 {
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return &requestError{Method: http.MethodPost, Path: path, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(data))}
+		return &requestError{Method: http.MethodPost, Path: path, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(data)), RetryAfter: resp.Header.Get("Retry-After")}
 	}
 	if respBody == nil {
 		io.Copy(io.Discard, resp.Body)

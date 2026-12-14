@@ -1359,6 +1359,12 @@
     "idle_guard_hours_label": "超過（小時）",
     "idle_guard_hours_invalid": "請輸入 1 到 72 的整數。",
     "idle_guard_readonly": "{{mode}}，{{hours}} 小時後",
+    "idle_guard_minutes_label": "超過（分鐘，選填）",
+    "idle_guard_minutes_invalid": "請輸入 30 到 4320 的整數，或留空以使用小時。",
+    "idle_guard_readonly_minutes": "{{mode}}，{{minutes}} 分鐘後",
+    "idle_guard_action_label": "閒置時",
+    "idle_guard_action_move": "移動問題",
+    "idle_guard_action_redispatch": "重新派發一次",
     "scheduling_label": "排程",
     "scheduling_hint": "暫停後，所有代理都不會領取新的執行。執行中的任務會完成，排隊的工作會等待。",
     "scheduling_pause_action": "暫停工作區",
@@ -1415,10 +1421,22 @@
     "status_paused": "已暫停",
     "rate_limit_label": "GitHub API 配額",
     "rate_limit_remaining": "剩餘 {{remaining}} / {{limit}} 次請求 · {{time}} 重設",
+    "rate_limit_graphql": "GraphQL：剩餘 {{remaining}} / {{limit}} 次請求",
     "rate_limit_throttled": "已限流",
     "rate_limit_throttled_hint": "已暫停背景讀取，為推送和拉取請求寫入保留餘量。",
     "rate_limit_no_data": "伺服器啟動後尚無 GitHub 呼叫。",
     "rate_limit_callers": "消耗配額的請求：{{callers}}",
+    "repo_ids_label": "倉庫 ID",
+    "repo_ids_summary": "已綁定 {{bound}} · 未綁定 {{unbound}}",
+    "repo_ids_hint": "未綁定的倉庫不在已連接的 GitHub App 安裝範圍內，智慧體無法檢出它們。",
+    "repo_ids_sync": "同步倉庫",
+    "repo_ids_syncing": "正在同步...",
+    "repo_ids_done": "倉庫 ID 已同步",
+    "repo_ids_failed": "同步倉庫失敗",
+    "repo_ids_partial": "部分安裝無法列出；其儲存庫在下次同步前保持未綁定。",
+    "repo_ids_bound": "ID {{id}}",
+    "repo_ids_unbound": "未綁定",
+    "repo_ids_unconfigured": "此伺服器未設定 GitHub App 憑證，無法同步倉庫。",
     "pause": "暫停 GitHub 功能",
     "resume": "恢復 GitHub 功能",
     "add_account": "新增帳號或組織",
@@ -2158,6 +2176,12 @@
     "description": "關聯的 PR 全部合併後生效，隻影響之後合併的 PR。",
     "none": "不改變"
   },
+  "claude_attribution": {
+    "section_title": "Claude 提交署名",
+    "label": "從提交與 PR 中移除 Claude 署名",
+    "description": "Claude 智慧體不再於提交中加入「Co-Authored-By: Claude」，也不再於 PR 描述中加入 Claude 署名行。僅對開啟後新啟動的執行生效；啟用憑證隔離的執行仍維持 Claude Code 預設行為。開啟期間，智慧體自訂的 --settings 參數會被守護程序自己的設定檔取代。",
+    "toast_failed": "無法儲存此設定。"
+  },
   "layout": {
     "scope": {
       "account": "帳號 · 所有裝置同步",
@@ -2887,13 +2911,19 @@
       "failures": "失敗次數",
       "opened": "開啟時間",
       "next_probe": "下次探測",
+      "last_probe": "上次探測",
       "last_success": "上次成功",
       "actions": "操作"
     },
     "states": {
       "closed": "關閉",
       "open": "開啟",
-      "half_open": "半開"
+      "half_open": "半開",
+      "draining": "排空中"
+    },
+    "probe_modes": {
+      "probe": "健康探測",
+      "canary": "任務試探"
     },
     "none": "—",
     "reset": "重設",

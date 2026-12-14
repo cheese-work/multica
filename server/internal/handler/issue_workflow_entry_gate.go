@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/intakehold"
+	"github.com/multica-ai/multica/server/internal/issuestatus"
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/util"
@@ -76,6 +78,7 @@ func validEntryOverrideReason(reason string) (string, bool) {
 func (w *workflowWrite) checkEntry(ctx context.Context, h *Handler, q *db.Queries, locked db.Issue, params db.UpdateIssueParams) error {
 	w.entry.warnComment = ""
 	w.refusedIntake = nil
+	w.evidence = nil
 	if w.system || !params.Status.Valid || params.Status.String == locked.Status {
 		return nil
 	}
@@ -84,8 +87,19 @@ func (w *workflowWrite) checkEntry(ctx context.Context, h *Handler, q *db.Querie
 		return err
 	}
 	step, ok := def.Step(params.Status.String)
+	// L4 doctor check (CHE-12607): an issue moved to todo in a paused project
+	// starts no run. A pause stops runs, not intake, so this warns.
+	var paused []issueworkflow.EntryFailure
+	if ok && params.Status.String == issuestatus.Todo {
+		if f := h.pausedProjectIntake(ctx, q, locked.WorkspaceID, params.ProjectID); f != nil {
+			paused = append(paused, *f)
+		}
+	}
 	if !ok || len(step.Entry) == 0 {
-		return nil
+		if len(paused) == 0 {
+			return nil
+		}
+		return w.applyEntry(ctx, q, locked, params.Status.String, paused, issueworkflow.Facts{})
 	}
 	edges := make([]issueworkflow.Edge, len(step.Entry))
 	for i, g := range step.Entry {
@@ -100,9 +114,14 @@ func (w *workflowWrite) checkEntry(ctx context.Context, h *Handler, q *db.Querie
 	facts.HasParent = params.ParentIssueID.Valid
 	w.loadGateFacts(ctx, q, locked, step, &facts)
 	if err := w.loadPluginFacts(ctx, h, q, locked, def, step, params.Status.String, &facts); err != nil {
+		if errors.Is(err, errEntryGateStale) {
+			w.recordGateEvidence(locked, def, step, params.Status.String, nil, true)
+		}
 		return err
 	}
 	failed := issueworkflow.EvaluateEntry(step.Entry, facts)
+	w.recordGateEvidence(locked, def, step, params.Status.String, failed, false)
+	failed = append(failed, paused...)
 	err = w.applyEntry(ctx, q, locked, params.Status.String, failed, facts)
 	if !entryGateOn(step, issueworkflow.GuardIntakeSimple) {
 		return err
@@ -113,6 +132,27 @@ func (w *workflowWrite) checkEntry(ctx context.Context, h *Handler, q *db.Querie
 		return err
 	}
 	return w.writeIntakeCall(ctx, q, call)
+}
+
+// guardProjectActive names the paused-project intake warning (CHE-12607, L4).
+const guardProjectActive = "project_active"
+
+// pausedProjectIntake is the warn-mode failure for a write that leaves the
+// issue on todo in a paused project, nil otherwise. A read error is not a
+// finding.
+func (h *Handler) pausedProjectIntake(ctx context.Context, q *db.Queries, workspaceID, projectID pgtype.UUID) *issueworkflow.EntryFailure {
+	if !projectID.Valid {
+		return nil
+	}
+	status, err := q.RequireActiveProject(ctx, db.RequireActiveProjectParams{ProjectID: projectID, WorkspaceID: workspaceID})
+	if err != nil || status != "paused" {
+		return nil
+	}
+	return &issueworkflow.EntryFailure{
+		Guard: guardProjectActive, Mode: issueworkflow.EntryModeWarn, MemberOverride: true,
+		Fact: "the project is paused, so this issue starts no run until the project resumes",
+		Fix:  "resume the project, or move the issue to a project that is active",
+	}
 }
 
 // applyEntry turns failed gates into a refusal, an override or a warning.
@@ -226,8 +266,17 @@ func (h *Handler) postEntryWarning(ctx context.Context, w *workflowWrite, issue 
 // warn gate is recorded once the issue row exists, in the create transaction:
 // the same activity row and first-warning comment as a move into the step.
 func (h *Handler) createEntryGate(workspaceID pgtype.UUID, actorType, actorID string) service.CreateEntryGate {
-	return func(ctx context.Context, q *db.Queries, step issueworkflow.Step, hasParent bool) (service.RecordCreateEntry, error) {
-		if len(step.Entry) == 0 {
+	return func(ctx context.Context, q *db.Queries, step issueworkflow.Step, hasParent bool, title, description string, projectID pgtype.UUID) (service.RecordCreateEntry, error) {
+		// L4 (CHE-12607): an issue created on todo in a paused project starts no
+		// run. A pause stops runs, not intake, so this warns; an agent's write is
+		// already refused by the project write guard.
+		var paused []issueworkflow.EntryFailure
+		if step.StatusKey == issuestatus.Todo {
+			if f := h.pausedProjectIntake(ctx, q, workspaceID, projectID); f != nil {
+				paused = append(paused, *f)
+			}
+		}
+		if len(step.Entry) == 0 && len(paused) == 0 {
 			return nil, nil
 		}
 		edges := make([]issueworkflow.Edge, len(step.Entry))
@@ -238,8 +287,13 @@ func (h *Handler) createEntryGate(workspaceID pgtype.UUID, actorType, actorID st
 		if err != nil {
 			return nil, err
 		}
-		var blocking, warning []issueworkflow.EntryFailure
-		for _, f := range issueworkflow.EvaluateEntry(step.Entry, issueworkflow.Facts{IssueStatuses: statuses, HasParent: hasParent}) {
+		blocking, warning := []issueworkflow.EntryFailure{}, paused
+		facts := issueworkflow.Facts{IssueStatuses: statuses, HasParent: hasParent}
+		if entryGateOn(step, issueworkflow.GuardIntakePO) {
+			// A new issue has no comments yet: the title and the description are its intake.
+			facts.IntakePO = &issueworkflow.POIntakeFacts{Title: title, Lines: issueworkflow.ParsePOLines(description)}
+		}
+		for _, f := range issueworkflow.EvaluateEntry(step.Entry, facts) {
 			if f.Mode == issueworkflow.EntryModeBlock {
 				blocking = append(blocking, f)
 			} else {
