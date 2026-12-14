@@ -593,9 +593,12 @@ const RECONCILE_MAX_PAGES = 20;
 export function deployTarget(issue) {
   const title = issue.title ?? "";
   const text = `${title}\n${issue.description ?? ""}`;
-  if (TITLE.test(title) || !DEPLOY_SCOPE.test(text)) return null;
+  if (TITLE.test(title)) return null;
+  const titleScoped = DEPLOY_SCOPE.test(title);
   const found = new Set();
   for (const line of text.split("\n")) {
+    // The deploy scope must come from the title or sit on the same line as the SHA; a C00 mention elsewhere does not scope a quoted SHA.
+    if (!titleScoped && !DEPLOY_SCOPE.test(line)) continue;
     for (const match of line.matchAll(FULL_SHA_G)) {
       const before = line.slice(0, match.index);
       if (HISTORY_WORD.test(before) || !TARGET_LEAD.test(before)) continue;

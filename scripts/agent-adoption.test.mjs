@@ -1136,6 +1136,15 @@ test("reconcile (review R1): the marker names the environment, posts once and is
   assert.equal(again.posted.length, 0);
 });
 
+test("reconcile (live false positives): a C00 deploy mention elsewhere does not scope a quoted SHA", () => {
+  const d = reconcileDeps([
+    deployIssue("CHE-26", { title: "chore(upstream): v0.13.0 sync", description: `Roll out so that the C00 deploy can run.\nC = \`${target}\` = merge commit of a PR.` }),
+    deployIssue("CHE-27", { title: "feat(action-card): render the card", description: `Later C00 deploy.\nApproved design merge SHA ${target}.` }),
+  ]);
+  reconcileSupersededDeployIssues(d);
+  assert.equal(d.posted.length, 0);
+});
+
 test("reconcile: closed statuses are never read as open", () => {
   const d = reconcileDeps([deployIssue("CHE-6", { status: "done" }), deployIssue("CHE-8", { status: "cancelled" })]);
   reconcileSupersededDeployIssues(d);
