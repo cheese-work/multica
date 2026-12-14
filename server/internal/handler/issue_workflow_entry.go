@@ -63,6 +63,9 @@ type workflowHandoff struct {
 	diversityBlocked   *ReviewIndependenceError
 	allLabsContributed *ReviewIndependenceError
 	suppressRun        bool
+	// failover is the selector decision behind the final assignee, persisted
+	// atomically with the write (CHE-11539).
+	failover *failoverOutcome
 }
 
 // redirectedToBlocked is true when a workflow recovery moved the issue into
@@ -382,6 +385,7 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 	stepHandler := issueworkflow.StepAssignee{Type: assigneeType, ID: assigneeID}
 	assignee, overridden, kept := issueworkflow.ResolveStepAssignee(stepHandler, caller.handoffAssignee, sticky)
 	stickyFinal := sticky != nil && caller.handoffAssignee == nil
+	var authorFailover *service.FailoverDecision
 	if guard != nil && stickyFinal && entering == statusAgentReview && assignee.Type == issueworkflow.HandlerAgent {
 		// A sticky reviewer is the final automatic pick, so the breaker route applies to it too.
 		final, exhausted, err := h.failoverReviewerFinal(ctx, q, prev.WorkspaceID, prev.Title, prev.ParentIssueID, guard, assignee.ID)
@@ -398,11 +402,12 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 	// keeps its semantics.
 	if (step.Handler.Type == issueworkflow.HandlerAuthor || guard == nil) && !signerBound &&
 		caller.handoffAssignee == nil && assignee.Type == issueworkflow.HandlerAgent {
-		final, err := h.failoverAuthorFinal(ctx, q, prev, entering, assignee.ID, caller)
+		final, dec, err := h.failoverAuthorFinal(ctx, q, prev, entering, assignee.ID, caller)
 		if err != nil {
 			return nil, err
 		}
 		assignee.ID = final
+		authorFailover = dec
 	}
 	if step.Handler.Type == issueworkflow.HandlerAuthor && caller.handoffAssignee == nil {
 		// The Router never holds an author step such as in_progress (CHE-12075).
@@ -428,7 +433,17 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 	}
 	params.AssigneeType = pgtype.Text{String: assignee.Type, Valid: true}
 	params.AssigneeID = assignee.ID
-	return &workflowHandoff{def: *def, step: step, project: project, stepHandler: stepHandler, override: overridden, kept: kept}, nil
+	hand := &workflowHandoff{def: *def, step: step, project: project, stepHandler: stepHandler, override: overridden, kept: kept}
+	// The decision that explains the final assignee, never one the final
+	// resolution (explicit override, sticky, router) moved away from.
+	failover := authorFailover
+	if guard != nil && failover == nil {
+		failover = guard.failover
+	}
+	if failover != nil && failover.SelectedAgentID == assignee.ID && assignee.Type == issueworkflow.HandlerAgent {
+		hand.failover = &failoverOutcome{decision: *failover, step: entering}
+	}
+	return hand, nil
 }
 
 // recoverNoPassSigner is the blocked recovery path of a same_as step on
@@ -743,20 +758,52 @@ func (e *createHandoffError) Error() string { return e.message }
 // calls it under the catalog and project locks.
 func (h *Handler) createHandoffResolver(r *http.Request, workspaceID, creatorType string, creatorID, requestedByID, workflowID pgtype.UUID, title string) service.CreateHandoffResolver {
 	wsUUID := parseUUID(workspaceID)
-	return func(ctx context.Context, step issueworkflow.Step, project db.Project) (pgtype.Text, pgtype.UUID, error) {
-		humans, err := h.workflowHumans(ctx, h.Queries, step, project, wsUUID, requestedByID, workflowSubject{Title: title, WorkflowID: workflowID, ProjectID: project.ID})
+	return func(ctx context.Context, q *db.Queries, step issueworkflow.Step, project db.Project) (service.CreateHandoff, error) {
+		humans, err := h.workflowHumans(ctx, q, step, project, wsUUID, requestedByID, workflowSubject{Title: title, WorkflowID: workflowID, ProjectID: project.ID})
 		if err != nil {
-			return pgtype.Text{}, pgtype.UUID{}, err
+			return service.CreateHandoff{}, err
 		}
 		assigneeType, assigneeID, ok := issueworkflow.ResolveHandler(step, project, creatorType, creatorID, humans)
-		if !ok || h.handoffTargetRetired(ctx, h.Queries, wsUUID, assigneeType, assigneeID) {
-			return pgtype.Text{}, pgtype.UUID{}, nil
+		if !ok || h.handoffTargetRetired(ctx, q, wsUUID, assigneeType, assigneeID) {
+			return service.CreateHandoff{}, nil
 		}
 		assignee := pgtype.Text{String: assigneeType, Valid: true}
 		if status, msg := h.validateAssigneePair(ctx, r, workspaceID, assignee, assigneeID); status != 0 {
-			return pgtype.Text{}, pgtype.UUID{}, &createHandoffError{status: status, message: msg}
+			return service.CreateHandoff{}, &createHandoffError{status: status, message: msg}
 		}
-		return assignee, assigneeID, nil
+		out := service.CreateHandoff{AssigneeType: assignee, AssigneeID: assigneeID}
+		if assigneeType != issueworkflow.HandlerAgent {
+			return out, nil
+		}
+		// The final automatic agent goes through the failover selector on the
+		// create transaction's queries, like every update producer.
+		actorType, actorID := h.resolveActor(r, requestUserID(r), workspaceID)
+		dec, err := service.SelectWorkflowFailover(ctx, q, service.FailoverSelectInput{
+			WorkspaceID:      wsUUID,
+			ProjectID:        project.ID,
+			Title:            title,
+			Step:             step.StatusKey,
+			PrimaryAgentID:   assigneeID,
+			AccountableID:    assigneeID,
+			ActorType:        actorType,
+			ActorID:          actorID,
+			OriginatorUserID: h.invokeOriginatorFromRequest(r, actorType, actorID),
+			CanInvoke: func(ctx context.Context, _ *db.Queries, agent db.Agent) (bool, error) {
+				status, _ := h.validateAssigneePair(ctx, r, workspaceID, assignee, agent.ID)
+				return status == 0, nil
+			},
+		})
+		if err != nil {
+			return service.CreateHandoff{}, err
+		}
+		if !service.FailoverDecisionRecordable(dec) {
+			return out, nil
+		}
+		out.Failover = &dec
+		if dec.Rerouted {
+			out.AssigneeID = dec.SelectedAgentID
+		}
+		return out, nil
 	}
 }
 
