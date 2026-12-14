@@ -5183,6 +5183,25 @@ type WeixinLoginSession struct {
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 }
 
+type WorkflowDispatchDecision struct {
+	ID                pgtype.UUID        `json:"id"`
+	WorkspaceID       pgtype.UUID        `json:"workspace_id"`
+	IssueID           pgtype.UUID        `json:"issue_id"`
+	HandoffRevision   int64              `json:"handoff_revision"`
+	OriginalAgentID   pgtype.UUID        `json:"original_agent_id"`
+	SelectedAgentID   pgtype.UUID        `json:"selected_agent_id"`
+	SelectedRuntimeID pgtype.UUID        `json:"selected_runtime_id"`
+	OriginalProvider  string             `json:"original_provider"`
+	SelectedProvider  pgtype.Text        `json:"selected_provider"`
+	Step              string             `json:"step"`
+	Reason            string             `json:"reason"`
+	BreakerState      string             `json:"breaker_state"`
+	ObservedAt        pgtype.Timestamptz `json:"observed_at"`
+	ConfigDigest      string             `json:"config_digest"`
+	CandidateEvidence []byte             `json:"candidate_evidence"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+}
+
 type WorkflowGateEvaluation struct {
 	ID                 pgtype.UUID        `json:"id"`
 	WorkspaceID        pgtype.UUID        `json:"workspace_id"`
