@@ -77,6 +77,17 @@ describe("OpenDecisionsBadge", () => {
     expect(badge).toBeInTheDocument();
   });
 
+  it("shows a count pill on narrow containers while the full sentence stays its accessible name", async () => {
+    listOpen.mockResolvedValue([request("1"), request("2")]);
+    renderBadge();
+    const badge = await screen.findByRole("button", { name: "2 decisions need you" });
+    const pill = within(badge).getByTestId("open-decisions-badge-compact");
+    expect(pill).toHaveTextContent("2");
+    expect(pill).toHaveAttribute("aria-hidden", "true");
+    // The sentence is the wide-container variant of the same chip.
+    expect(within(badge).getByText("2 decisions need you")).toHaveClass("hidden", "@5xl:inline");
+  });
+
   it("opens a list of the decisions, each row linking to its DM message", async () => {
     listOpen.mockResolvedValue([
       request("1", { message_id: "m-1" }),

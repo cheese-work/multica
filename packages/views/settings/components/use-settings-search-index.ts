@@ -471,6 +471,12 @@ export function useSettingsSearchIndex(
         title: t(($) => $.repositories.section_title),
         description: t(($) => $.repositories.description),
       },
+      {
+        tab: "code",
+        anchor: "claude-strip-attribution",
+        title: t(($) => $.claude_attribution.label),
+        description: t(($) => $.claude_attribution.description),
+      },
       { tab: "code", anchor: "pr-linking", title: t(($) => $.code.pr_linking_title) },
       {
         tab: "code",
