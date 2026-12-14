@@ -297,12 +297,34 @@ func prStatusRefs(prs []db.ListIssueLinkedPullRequestStatesRow) []service.Status
 	return refs
 }
 
-// maybeAutoCompleteIssue is autoCompleteIssue for callers with nothing to retry:
-// a failure is logged and dropped.
+// maybeAutoCompleteIssue is autoCompleteIssue for callers that carry no owed
+// row of their own (a child reached a new status; no PR event announces it).
+// It runs through the owed fence: a success settles any row an earlier failure
+// left, and a failure lands on the row (written if absent), so the scheduler
+// retries it and the pull-requests read model shows it, instead of the move
+// being lost with a log line.
 func (h *Handler) maybeAutoCompleteIssue(ctx context.Context, workspaceID, issueID pgtype.UUID, resolver *issuestatus.Resolver) {
-	if err := h.autoCompleteIssue(ctx, workspaceID, issueID, resolver); err != nil {
-		slog.Warn("pr auto-complete failed", "err", err, "issue_id", uuidToString(issueID))
+	err := h.runPRMergeOwed(ctx, workspaceID, issueID, func(ctx context.Context) error {
+		return h.autoCompleteIssue(ctx, workspaceID, issueID, resolver)
+	})
+	if err == nil {
+		return
 	}
+	slog.Warn("pr auto-complete failed", "err", err, "issue_id", uuidToString(issueID))
+	if _, gerr := h.Queries.GetPRMergeOwedGeneration(ctx, issueID); errors.Is(gerr, pgx.ErrNoRows) {
+		h.owePRMergeRetry(ctx, workspaceID, issueID, err)
+	}
+}
+
+// owePRMergeRetry persists a failed attempt that had no owed row: it writes the
+// row and settles that generation with cause, so the row carries the backoff and
+// the error without a second decision.
+func (h *Handler) owePRMergeRetry(ctx context.Context, workspaceID, issueID pgtype.UUID, cause error) {
+	if err := upsertPRMergeOwed(ctx, h.Queries, workspaceID, issueID); err != nil {
+		slog.Warn("pr auto-complete: record owed retry failed", "err", err, "issue_id", uuidToString(issueID))
+		return
+	}
+	_ = h.runPRMergeOwed(ctx, workspaceID, issueID, func(context.Context) error { return cause })
 }
 
 // autoCompleteIssue runs the decision for one issue after a PR event and
@@ -495,22 +517,71 @@ func (h *Handler) fillPRMergeBlock(ctx context.Context, issue db.Issue, d *prAut
 // first wins.
 func (h *Handler) handOffPRMerge(ctx context.Context, issue db.Issue, d prAutoCompleteDecision) error {
 	extra := map[string]any{"pull_requests": prNumberList(d.PRs), "pr_refs": prStatusRefs(d.PRs)}
-	_, _, err := h.tryMoveIssueOnEdgeSettle(ctx, issue, d.Target, "pr_automation", extra, true,
+	moved, _, err := h.tryMoveIssueOnEdgeSettle(ctx, issue, d.Target, "pr_automation", extra, true,
 		func(ctx context.Context, q *db.Queries) (bool, error) {
 			if d.IncludeChildPRs {
 				return prMergeStillReady(ctx, q, issue.ID, true)
 			}
 			return q.IssuePullRequestsAllMerged(ctx, issue.ID)
 		}, h.settlePRMergedReceipts(issue.ID, d.PRs))
-	// A writer that moved the issue first wins, whether the revision or the
-	// workflow re-check under the lock saw it.
-	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, errWorkflowChanged) {
+	// A concurrent writer, seen by the revision or by the workflow re-check
+	// under the lock, may have beaten the move. That writer wins only when it
+	// moved the issue or changed what the decision rests on; a writer that
+	// merely edited the issue (a title, a label) must not cost the merge its
+	// move, so the debt stays and the attempt fails.
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) && !errors.Is(err, errWorkflowChanged) {
+		return fmt.Errorf("status write: %w", err)
+	}
+	if moved {
+		return nil
+	}
+	return h.recheckMissedPRMerge(ctx, issue)
+}
+
+// errPRMergeMoveMissed is what a missed move records on the owed row, so the
+// API, CLI and issue page say why the issue has not moved yet.
+var errPRMergeMoveMissed = errors.New("the issue changed while the merge move was in flight; the move will be retried")
+
+// recheckMissedPRMerge decides what a move that wrote nothing means: nil when
+// the issue moved on, is gone, or no longer qualifies (a PR changed, a child
+// opened); errPRMergeMoveMissed when it still sits where the decision saw it
+// and still qualifies, so the caller keeps the retry.
+func (h *Handler) recheckMissedPRMerge(ctx context.Context, prev db.Issue) error {
+	cur, err := h.Queries.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: prev.ID, WorkspaceID: prev.WorkspaceID})
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("status write: %w", err)
+		return fmt.Errorf("recheck issue: %w", err)
+	}
+	if cur.Status != prev.Status {
+		return nil
+	}
+	ws, err := h.Queries.GetWorkspace(ctx, cur.WorkspaceID)
+	if err != nil {
+		return fmt.Errorf("recheck workspace: %w", err)
+	}
+	d, err := h.decidePRAutoComplete(ctx, ws, cur, nil)
+	if err != nil {
+		return fmt.Errorf("recheck decision: %w", err)
+	}
+	open := 0
+	if d.State == prAutoCompleteAllMerged {
+		if open, err = h.openChildCount(ctx, cur, d.IncludeChildPRs); err != nil {
+			return err
+		}
+	}
+	if prMergeMoveStillOwed(prev, cur, d.State, open) {
+		return errPRMergeMoveMissed
 	}
 	return nil
+}
+
+// prMergeMoveStillOwed reports whether a move that wrote nothing is still
+// owed: the issue is where the decision saw it, every delivery PR is still
+// merged, and no child keeps it open.
+func prMergeMoveStillOwed(prev, cur db.Issue, state string, openChildren int) bool {
+	return cur.Status == prev.Status && state == prAutoCompleteAllMerged && openChildren == 0
 }
 
 // mergedPRInputKey carries the webhook's merged-PR wake input to the handoff,
