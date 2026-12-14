@@ -37,6 +37,12 @@ interface BreadcrumbHeaderProps {
   leaf: ReactNode;
   /** Right-side actions. Wrapped in a `shrink-0` flex row; omit for none. */
   actions?: ReactNode;
+  /**
+   * Extra classes for the actions wrapper. A header that needs its actions on
+   * a second row at compact widths passes `@max-lg:contents` and lets its own
+   * children take part in the header's flex-wrap (see `ChatSessionHeader`).
+   */
+  actionsClassName?: string;
   /** Far-left slot; replaces the mobile sidebar trigger. See `PageHeader`. */
   leading?: ReactNode;
   /**
@@ -82,6 +88,7 @@ export function BreadcrumbHeader({
   segments,
   leaf,
   actions,
+  actionsClassName,
   leading,
   maxVisibleSegments = 3,
   className,
@@ -145,7 +152,7 @@ export function BreadcrumbHeader({
         )}
         {leaf}
       </div>
-      {actions ? <div className="flex items-center gap-1 shrink-0">{actions}</div> : null}
+      {actions ? <div className={cn("flex items-center gap-1 shrink-0", actionsClassName)}>{actions}</div> : null}
     </PageHeader>
   );
 }

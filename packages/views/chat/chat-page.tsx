@@ -62,6 +62,7 @@ import { useSearchStore } from "@multica/core/command-bar";
 import { CollapsibleSlot } from "./components/collapsible-slot";
 import { IssuePeekHost } from "../issues/components/issue-peek";
 import { ChatPeekScope } from "./components/chat-peek-scope";
+import { useVisualViewportKeyboard } from "./components/use-visual-viewport-keyboard";
 
 /**
  * Chat tab — the first-class two-pane surface (thread list on the left,
@@ -104,6 +105,8 @@ export function ChatPage() {
   // can rehydrate the store before this page observes the destination URL.
   const isCurrentChatRoute = pathname === wsPaths.chat();
   const isCompact = useIsCompact();
+  const compactConversationRef = useRef<HTMLDivElement>(null);
+  const keyboard = useVisualViewportKeyboard(compactConversationRef);
 
   const isSurfaceActive = isCurrentChatRoute && getCurrentSlug() === workspaceSlug;
   const c = useChatController({
@@ -741,7 +744,14 @@ export function ChatPage() {
       // An open session carries the way back in its own header; a new chat
       // has no session header yet, so it gets a bar of its own.
       return (
-        <div className="flex flex-1 flex-col min-h-0">
+        <div
+          ref={compactConversationRef}
+          data-testid="compact-conversation"
+          // Opaque while it overlays the shell box: the pause/trial banners above
+          // the page would otherwise show through behind the session header.
+          className={cn("flex flex-1 flex-col min-h-0", keyboard && "absolute inset-x-0 bg-background")}
+          style={keyboard ? { bottom: keyboard.occludedBottom, height: keyboard.viewportHeight } : undefined}
+        >
           {!c.currentSession && (
             <div className="flex h-12 shrink-0 items-center border-b px-2">
               <Button
