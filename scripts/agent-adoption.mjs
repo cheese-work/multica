@@ -21,7 +21,7 @@
 //     and the 7-day window. A PR states `Adoption signal:`, `Adoption base:` and `Adoption target:` in its description (`Adoption old-path:` is optional).
 //   The same run first reconciles superseded deploy issues (CHE-12238): an open issue in the project whose title scopes a C00 deploy and
 //     which states a full target SHA (`commit <sha>`, `target <sha>`, `C <sha>` or a SHA in the title) that C00's verified live revision already contains gets ONE `--notify-only` comment carrying
-//     `<!-- deploy-superseded: <sha> -->` (re-runs find the marker and post nothing; `--dry-run` only prints the plan). It never
+//     `<!-- deploy-superseded env=c00 sha=<sha> -->` (re-runs find the marker and post nothing; `--dry-run` only prints the plan). It never
 //     closes an issue or changes a status, caps at 20 comments per run, and a read error is logged as a warning and skipped.
 //   Applies no instruction; that stays in `multica-cheese-work-instruction-change`.
 import { execFileSync } from "node:child_process";
@@ -574,27 +574,35 @@ export function daily(deps) {
 
 // Notify-only reconcile of open deploy issues whose target commit C00 already runs (or has passed).
 // It never closes, re-statuses or reassigns an issue; it posts one marked comment per (issue, target) and stays silent on any read error.
-const OPEN_STATUSES = ["todo", "in_progress", "in_review", "blocked", "need_decision", "agent_review", "approved", "investigating", "merged"];
+const OPEN_STATUSES = ["backlog", "todo", "in_progress", "in_review", "blocked", "need_decision", "agent_review", "approved", "investigating", "merged"];
 const CLOSED_STATUSES = new Set(["done", "cancelled", "agent_accepted"]);
-const DEPLOY_TITLE = /\bc00\s+deploy|\bdeploy(?:ment)?\s+(?:plan|precondition|target)\b|\bcd-deploy\b|\bdeploy\b.*\bto\s+c00\b/i;
-const FULL_SHA = /\b[0-9a-f]{40}\b/;
-// A target is stated, never guessed: `commit <sha>`, `target <sha>`, `C <sha>` / `C = <sha>`, or a full SHA in the title.
-// Descriptions quote many unrelated SHAs, so a bare SHA there does not count.
-const TARGET_MARKERS = [/\b(?:commit|target(?:\s+commit)?)\s*[:=]?\s*`?([0-9a-f]{40})\b/i, /\bC\s*[:=]?\s*`?([0-9a-f]{40})\b/];
-const SUPERSEDED_MARKER = (target) => `<!-- deploy-superseded: ${target} -->`;
+// An issue is a C00 deploy issue only when its title or description says C00 (or cd-deploy) and deploy together; a plan for another environment is not.
+const DEPLOY_SCOPE = /\bc00\b[^\n]{0,30}\bdeploy|\bdeploy\w*\b[^\n]{0,30}\bc00\b|\bcd-deploy\b/i;
+const FULL_SHA_G = /\b[0-9a-f]{40}\b/gi;
+// A target is stated, never guessed: the full SHA must directly follow a target word (`target commit`, `commit`, `C`, `deploy`, `of`, `C00`, ...).
+// A SHA that follows a history word on its line (previous, from, was, rollback, ...) is a reference, not the target.
+const TARGET_LEAD = /(?:\btarget(?:\s+commit)?|\bcommit|\bsha|\bdeploy(?:ing|ment)?|\bof|\bc00|\bcd-deploy|\bC)[\s:=`]*$/i;
+const HISTORY_WORD = /\b(?:previous|prior|prev|old|older|from|base|before|since|rollback|ancestor|last|was|supersed\w*)\b/i;
+const DEPLOY_ENV = "c00";
+const SUPERSEDED_MARKER = (target) => `<!-- deploy-superseded env=${DEPLOY_ENV} sha=${target} -->`;
 const RECONCILE_MAX_POSTS = 20;
 const RECONCILE_MAX_PAGES = 20;
 
-// The target commit a deploy issue states (see TARGET_MARKERS); a full SHA in the title is the fallback.
+// The one target commit a C00 deploy issue states (see TARGET_LEAD / HISTORY_WORD), from the title or the description.
+// Not a C00 deploy issue, no stated target, or more than one stated target (ambiguous): null, and the issue is skipped.
 export function deployTarget(issue) {
   const title = issue.title ?? "";
-  if (TITLE.test(title) || !DEPLOY_TITLE.test(title)) return null;
   const text = `${title}\n${issue.description ?? ""}`;
-  for (const re of TARGET_MARKERS) {
-    const found = re.exec(text)?.[1];
-    if (found) return found.toLowerCase();
+  if (TITLE.test(title) || !DEPLOY_SCOPE.test(text)) return null;
+  const found = new Set();
+  for (const line of text.split("\n")) {
+    for (const match of line.matchAll(FULL_SHA_G)) {
+      const before = line.slice(0, match.index);
+      if (HISTORY_WORD.test(before) || !TARGET_LEAD.test(before)) continue;
+      found.add(match[0].toLowerCase());
+    }
   }
-  return FULL_SHA.exec(title)?.[0] ?? null;
+  return found.size === 1 ? [...found][0] : null;
 }
 
 // deps: live (full SHA C00 runs), listOpen(status, offset) -> issue list page JSON, compare(target, live) -> {status, ahead_by, behind_by},

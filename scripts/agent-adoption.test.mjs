@@ -1033,14 +1033,14 @@ test("reconcile: an open deploy issue whose target is an ancestor of the live SH
   const out = reconcileSupersededDeployIssues(d);
   assert.equal(d.posted.length, 1);
   assert.equal(d.posted[0].identifier, "CHE-10580");
-  assert.ok(d.posted[0].body.startsWith(`<!-- deploy-superseded: ${target} -->`));
+  assert.ok(d.posted[0].body.startsWith(`<!-- deploy-superseded env=c00 sha=${target} -->`));
   assert.match(d.posted[0].body, /496 commits/);
   assert.deepEqual(out.notified, ["CHE-10580"]);
 });
 
 test("reconcile: an existing marker for the same target makes the re-run post nothing", () => {
   const d = reconcileDeps([deployIssue("CHE-10580")], {
-    comments: () => JSON.stringify([comment(`<!-- deploy-superseded: ${target} -->\nearlier notice`)]),
+    comments: () => JSON.stringify([comment(`<!-- deploy-superseded env=c00 sha=${target} -->\nearlier notice`)]),
   });
   reconcileSupersededDeployIssues(d);
   assert.equal(d.posted.length, 0);
@@ -1048,7 +1048,7 @@ test("reconcile: an existing marker for the same target makes the re-run post no
 
 test("reconcile: a marker for a different target does not suppress the notice", () => {
   const d = reconcileDeps([deployIssue("CHE-10580")], {
-    comments: () => JSON.stringify([comment(`<!-- deploy-superseded: ${sha("3")} -->`)]),
+    comments: () => JSON.stringify([comment(`<!-- deploy-superseded env=c00 sha=${sha("3")} -->`)]),
   });
   reconcileSupersededDeployIssues(d);
   assert.equal(d.posted.length, 1);
@@ -1096,6 +1096,44 @@ test("reconcile: an explicit `commit <sha>` marker in the description names the 
   reconcileSupersededDeployIssues(d);
   assert.equal(d.posted.length, 1);
   assert.match(d.posted[0].body, new RegExp(target));
+});
+
+test("reconcile (review R1): a staging deploy plan is not a C00 deploy and posts nothing", () => {
+  const d = reconcileDeps([deployIssue("CHE-20", { title: `Deploy plan for staging ${target}`, description: "" })]);
+  reconcileSupersededDeployIssues(d);
+  assert.equal(d.posted.length, 0);
+});
+
+test("reconcile (review R1): the C00 deploy target wins over a previous commit; an ambiguous pair is skipped", () => {
+  const prev = sha("b");
+  const d = reconcileDeps([
+    deployIssue("CHE-21", { title: `C00 deploy ${target}`, description: `Previous commit ${prev}` }),
+    deployIssue("CHE-22", { title: "C00 deploy plan", description: `commit ${target}\ncommit ${prev}` }),
+  ]);
+  const out = reconcileSupersededDeployIssues(d);
+  assert.deepEqual(out.notified, ["CHE-21"]);
+  assert.match(d.posted[0].body, new RegExp(`sha=${target}`));
+  assert.doesNotMatch(d.posted[0].body, new RegExp(prev));
+});
+
+test("reconcile (review R1): backlog and a differently titled blocked gate issue are both covered", () => {
+  const d = reconcileDeps([
+    deployIssue("CHE-23", { status: "backlog", title: `C00 deploy ${target}`, description: "" }),
+    deployIssue("CHE-24", { status: "blocked", title: "Release gate", description: `C00 deploy target commit ${target}` }),
+  ]);
+  const out = reconcileSupersededDeployIssues(d);
+  assert.deepEqual(out.notified.sort(), ["CHE-23", "CHE-24"]);
+});
+
+test("reconcile (review R1): the marker names the environment, posts once and is recognised on rerun", () => {
+  const issues = [deployIssue("CHE-25")];
+  const first = reconcileDeps(issues);
+  reconcileSupersededDeployIssues(first);
+  assert.equal(first.posted.length, 1);
+  assert.ok(first.posted[0].body.startsWith(`<!-- deploy-superseded env=c00 sha=${target} -->`));
+  const again = reconcileDeps(issues, { comments: () => JSON.stringify([comment(first.posted[0].body)]) });
+  reconcileSupersededDeployIssues(again);
+  assert.equal(again.posted.length, 0);
 });
 
 test("reconcile: closed statuses are never read as open", () => {
