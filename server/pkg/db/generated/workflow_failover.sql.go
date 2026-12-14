@@ -11,6 +11,144 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const bumpIssueRevisionForDecision = `-- name: BumpIssueRevisionForDecision :one
+UPDATE issue SET revision = revision + 1
+WHERE id = $1 AND workspace_id = $2
+RETURNING revision
+`
+
+type BumpIssueRevisionForDecisionParams struct {
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+// A changed selection snapshot committed without any other issue change (a
+// changed parked exhaustion) takes a new revision, so its decision is distinct
+// history beside the earlier one, never an overwrite.
+func (q *Queries) BumpIssueRevisionForDecision(ctx context.Context, arg BumpIssueRevisionForDecisionParams) (int64, error) {
+	row := q.db.QueryRow(ctx, bumpIssueRevisionForDecision, arg.ID, arg.WorkspaceID)
+	var revision int64
+	err := row.Scan(&revision)
+	return revision, err
+}
+
+const deleteWorkflowDispatchDecisionsForIssue = `-- name: DeleteWorkflowDispatchDecisionsForIssue :exec
+DELETE FROM workflow_dispatch_decision WHERE issue_id = $1 AND workspace_id = $2
+`
+
+type DeleteWorkflowDispatchDecisionsForIssueParams struct {
+	IssueID     pgtype.UUID `json:"issue_id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+func (q *Queries) DeleteWorkflowDispatchDecisionsForIssue(ctx context.Context, arg DeleteWorkflowDispatchDecisionsForIssueParams) error {
+	_, err := q.db.Exec(ctx, deleteWorkflowDispatchDecisionsForIssue, arg.IssueID, arg.WorkspaceID)
+	return err
+}
+
+const getWorkflowDispatchDecision = `-- name: GetWorkflowDispatchDecision :one
+SELECT id, workspace_id, issue_id, handoff_revision, original_agent_id, selected_agent_id, selected_runtime_id, original_provider, selected_provider, step, reason, breaker_state, observed_at, config_digest, candidate_evidence, created_at FROM workflow_dispatch_decision WHERE id = $1 AND workspace_id = $2
+`
+
+type GetWorkflowDispatchDecisionParams struct {
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+func (q *Queries) GetWorkflowDispatchDecision(ctx context.Context, arg GetWorkflowDispatchDecisionParams) (WorkflowDispatchDecision, error) {
+	row := q.db.QueryRow(ctx, getWorkflowDispatchDecision, arg.ID, arg.WorkspaceID)
+	var i WorkflowDispatchDecision
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.IssueID,
+		&i.HandoffRevision,
+		&i.OriginalAgentID,
+		&i.SelectedAgentID,
+		&i.SelectedRuntimeID,
+		&i.OriginalProvider,
+		&i.SelectedProvider,
+		&i.Step,
+		&i.Reason,
+		&i.BreakerState,
+		&i.ObservedAt,
+		&i.ConfigDigest,
+		&i.CandidateEvidence,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getWorkflowDispatchDecisionByRevision = `-- name: GetWorkflowDispatchDecisionByRevision :one
+SELECT id, workspace_id, issue_id, handoff_revision, original_agent_id, selected_agent_id, selected_runtime_id, original_provider, selected_provider, step, reason, breaker_state, observed_at, config_digest, candidate_evidence, created_at FROM workflow_dispatch_decision WHERE issue_id = $1 AND handoff_revision = $2
+`
+
+type GetWorkflowDispatchDecisionByRevisionParams struct {
+	IssueID         pgtype.UUID `json:"issue_id"`
+	HandoffRevision int64       `json:"handoff_revision"`
+}
+
+func (q *Queries) GetWorkflowDispatchDecisionByRevision(ctx context.Context, arg GetWorkflowDispatchDecisionByRevisionParams) (WorkflowDispatchDecision, error) {
+	row := q.db.QueryRow(ctx, getWorkflowDispatchDecisionByRevision, arg.IssueID, arg.HandoffRevision)
+	var i WorkflowDispatchDecision
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.IssueID,
+		&i.HandoffRevision,
+		&i.OriginalAgentID,
+		&i.SelectedAgentID,
+		&i.SelectedRuntimeID,
+		&i.OriginalProvider,
+		&i.SelectedProvider,
+		&i.Step,
+		&i.Reason,
+		&i.BreakerState,
+		&i.ObservedAt,
+		&i.ConfigDigest,
+		&i.CandidateEvidence,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getWorkflowDispatchDecisionForHandoff = `-- name: GetWorkflowDispatchDecisionForHandoff :one
+SELECT id, workspace_id, issue_id, handoff_revision, original_agent_id, selected_agent_id, selected_runtime_id, original_provider, selected_provider, step, reason, breaker_state, observed_at, config_digest, candidate_evidence, created_at FROM workflow_dispatch_decision
+WHERE issue_id = $1 AND handoff_revision = $2 AND selected_agent_id = $3
+`
+
+type GetWorkflowDispatchDecisionForHandoffParams struct {
+	IssueID         pgtype.UUID `json:"issue_id"`
+	HandoffRevision int64       `json:"handoff_revision"`
+	SelectedAgentID pgtype.UUID `json:"selected_agent_id"`
+}
+
+// The decision of one committed handoff revision, only for the identity it
+// selected: a wrong revision or another agent never matches.
+func (q *Queries) GetWorkflowDispatchDecisionForHandoff(ctx context.Context, arg GetWorkflowDispatchDecisionForHandoffParams) (WorkflowDispatchDecision, error) {
+	row := q.db.QueryRow(ctx, getWorkflowDispatchDecisionForHandoff, arg.IssueID, arg.HandoffRevision, arg.SelectedAgentID)
+	var i WorkflowDispatchDecision
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.IssueID,
+		&i.HandoffRevision,
+		&i.OriginalAgentID,
+		&i.SelectedAgentID,
+		&i.SelectedRuntimeID,
+		&i.OriginalProvider,
+		&i.SelectedProvider,
+		&i.Step,
+		&i.Reason,
+		&i.BreakerState,
+		&i.ObservedAt,
+		&i.ConfigDigest,
+		&i.CandidateEvidence,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getWorkflowFailoverDBTime = `-- name: GetWorkflowFailoverDBTime :one
 SELECT now()::timestamptz AS db_now
 `
@@ -20,4 +158,135 @@ func (q *Queries) GetWorkflowFailoverDBTime(ctx context.Context) (pgtype.Timesta
 	var db_now pgtype.Timestamptz
 	err := row.Scan(&db_now)
 	return db_now, err
+}
+
+const insertWorkflowDispatchDecision = `-- name: InsertWorkflowDispatchDecision :one
+
+INSERT INTO workflow_dispatch_decision (
+    workspace_id, issue_id, handoff_revision, original_agent_id, selected_agent_id,
+    selected_runtime_id, original_provider, selected_provider, step, reason,
+    breaker_state, observed_at, config_digest, candidate_evidence
+) VALUES (
+    $1, $2, $3, $4, $5, $6, $7, $14, $8, $9, $10, $11, $12, $13
+)
+RETURNING id, workspace_id, issue_id, handoff_revision, original_agent_id, selected_agent_id, selected_runtime_id, original_provider, selected_provider, step, reason, breaker_state, observed_at, config_digest, candidate_evidence, created_at
+`
+
+type InsertWorkflowDispatchDecisionParams struct {
+	WorkspaceID       pgtype.UUID        `json:"workspace_id"`
+	IssueID           pgtype.UUID        `json:"issue_id"`
+	HandoffRevision   int64              `json:"handoff_revision"`
+	OriginalAgentID   pgtype.UUID        `json:"original_agent_id"`
+	SelectedAgentID   pgtype.UUID        `json:"selected_agent_id"`
+	SelectedRuntimeID pgtype.UUID        `json:"selected_runtime_id"`
+	OriginalProvider  string             `json:"original_provider"`
+	Step              string             `json:"step"`
+	Reason            string             `json:"reason"`
+	BreakerState      string             `json:"breaker_state"`
+	ObservedAt        pgtype.Timestamptz `json:"observed_at"`
+	ConfigDigest      string             `json:"config_digest"`
+	CandidateEvidence []byte             `json:"candidate_evidence"`
+	SelectedProvider  pgtype.Text        `json:"selected_provider"`
+}
+
+// CHE-11539 durable failover decisions. One row per committed handoff revision.
+func (q *Queries) InsertWorkflowDispatchDecision(ctx context.Context, arg InsertWorkflowDispatchDecisionParams) (WorkflowDispatchDecision, error) {
+	row := q.db.QueryRow(ctx, insertWorkflowDispatchDecision,
+		arg.WorkspaceID,
+		arg.IssueID,
+		arg.HandoffRevision,
+		arg.OriginalAgentID,
+		arg.SelectedAgentID,
+		arg.SelectedRuntimeID,
+		arg.OriginalProvider,
+		arg.Step,
+		arg.Reason,
+		arg.BreakerState,
+		arg.ObservedAt,
+		arg.ConfigDigest,
+		arg.CandidateEvidence,
+		arg.SelectedProvider,
+	)
+	var i WorkflowDispatchDecision
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.IssueID,
+		&i.HandoffRevision,
+		&i.OriginalAgentID,
+		&i.SelectedAgentID,
+		&i.SelectedRuntimeID,
+		&i.OriginalProvider,
+		&i.SelectedProvider,
+		&i.Step,
+		&i.Reason,
+		&i.BreakerState,
+		&i.ObservedAt,
+		&i.ConfigDigest,
+		&i.CandidateEvidence,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const listWorkflowDispatchDecisions = `-- name: ListWorkflowDispatchDecisions :many
+SELECT id, workspace_id, issue_id, handoff_revision, original_agent_id, selected_agent_id, selected_runtime_id, original_provider, selected_provider, step, reason, breaker_state, observed_at, config_digest, candidate_evidence, created_at FROM workflow_dispatch_decision
+WHERE workspace_id = $1
+  AND observed_at >= $2::timestamptz
+  AND observed_at < $3::timestamptz
+  AND ($4::text IS NULL OR reason = $4::text)
+ORDER BY observed_at, id
+LIMIT $5::int
+`
+
+type ListWorkflowDispatchDecisionsParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	Since       pgtype.Timestamptz `json:"since"`
+	Until       pgtype.Timestamptz `json:"until"`
+	Reason      pgtype.Text        `json:"reason"`
+	RowLimit    int32              `json:"row_limit"`
+}
+
+// Bounded, workspace-scoped readback for dashboards and retros.
+func (q *Queries) ListWorkflowDispatchDecisions(ctx context.Context, arg ListWorkflowDispatchDecisionsParams) ([]WorkflowDispatchDecision, error) {
+	rows, err := q.db.Query(ctx, listWorkflowDispatchDecisions,
+		arg.WorkspaceID,
+		arg.Since,
+		arg.Until,
+		arg.Reason,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []WorkflowDispatchDecision{}
+	for rows.Next() {
+		var i WorkflowDispatchDecision
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.IssueID,
+			&i.HandoffRevision,
+			&i.OriginalAgentID,
+			&i.SelectedAgentID,
+			&i.SelectedRuntimeID,
+			&i.OriginalProvider,
+			&i.SelectedProvider,
+			&i.Step,
+			&i.Reason,
+			&i.BreakerState,
+			&i.ObservedAt,
+			&i.ConfigDigest,
+			&i.CandidateEvidence,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

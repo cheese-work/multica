@@ -63,6 +63,9 @@ type workflowHandoff struct {
 	diversityBlocked   *ReviewIndependenceError
 	allLabsContributed *ReviewIndependenceError
 	suppressRun        bool
+	// failover is the selector decision behind the final assignee, persisted
+	// atomically with the write (CHE-11539).
+	failover *failoverOutcome
 }
 
 // redirectedToBlocked is true when a workflow recovery moved the issue into
@@ -382,6 +385,7 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 	stepHandler := issueworkflow.StepAssignee{Type: assigneeType, ID: assigneeID}
 	assignee, overridden, kept := issueworkflow.ResolveStepAssignee(stepHandler, caller.handoffAssignee, sticky)
 	stickyFinal := sticky != nil && caller.handoffAssignee == nil
+	var authorFailover *service.FailoverDecision
 	if guard != nil && stickyFinal && entering == statusAgentReview && assignee.Type == issueworkflow.HandlerAgent {
 		// A sticky reviewer is the final automatic pick, so the breaker route applies to it too.
 		final, exhausted, err := h.failoverReviewerFinal(ctx, q, prev.WorkspaceID, prev.Title, prev.ParentIssueID, guard, assignee.ID)
@@ -398,11 +402,12 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 	// keeps its semantics.
 	if (step.Handler.Type == issueworkflow.HandlerAuthor || guard == nil) && !signerBound &&
 		caller.handoffAssignee == nil && assignee.Type == issueworkflow.HandlerAgent {
-		final, err := h.failoverAuthorFinal(ctx, q, prev, entering, assignee.ID, caller)
+		final, dec, err := h.failoverAuthorFinal(ctx, q, prev, entering, assignee.ID, caller)
 		if err != nil {
 			return nil, err
 		}
 		assignee.ID = final
+		authorFailover = dec
 	}
 	if step.Handler.Type == issueworkflow.HandlerAuthor && caller.handoffAssignee == nil {
 		// The Router never holds an author step such as in_progress (CHE-12075).
@@ -428,7 +433,17 @@ func (h *Handler) decideWorkflowHandoff(ctx context.Context, q *db.Queries, prev
 	}
 	params.AssigneeType = pgtype.Text{String: assignee.Type, Valid: true}
 	params.AssigneeID = assignee.ID
-	return &workflowHandoff{def: *def, step: step, project: project, stepHandler: stepHandler, override: overridden, kept: kept}, nil
+	hand := &workflowHandoff{def: *def, step: step, project: project, stepHandler: stepHandler, override: overridden, kept: kept}
+	// The decision that explains the final assignee, never one the final
+	// resolution (explicit override, sticky, router) moved away from.
+	failover := authorFailover
+	if guard != nil && failover == nil {
+		failover = guard.failover
+	}
+	if failover != nil && failover.SelectedAgentID == assignee.ID && assignee.Type == issueworkflow.HandlerAgent {
+		hand.failover = &failoverOutcome{decision: *failover, step: entering}
+	}
+	return hand, nil
 }
 
 // recoverNoPassSigner is the blocked recovery path of a same_as step on

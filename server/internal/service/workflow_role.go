@@ -51,10 +51,15 @@ func RecordWorkflowRole(ctx context.Context, q *db.Queries, issue db.Issue, task
 			role = s.Handler.Type
 		}
 	}
-	details, _ := json.Marshal(map[string]string{
+	roleDetails := map[string]string{
 		"task_id": util.UUIDToString(task.ID), "agent_id": util.UUIDToString(task.AgentID),
 		"role": role, "workflow_id": workflowID, "workflow_version": version, "status": step,
-	})
+	}
+	// The task, the role row and the decision agree on one ID (CHE-11539).
+	if id := FailoverDecisionIDFromTaskContext(task.Context); id != "" {
+		roleDetails["dispatch_decision_id"] = id
+	}
+	details, _ := json.Marshal(roleDetails)
 	if _, err := q.CreateActivity(ctx, db.CreateActivityParams{
 		WorkspaceID: issue.WorkspaceID, IssueID: issue.ID,
 		ActorType: pgtype.Text{String: "agent", Valid: true}, ActorID: task.AgentID,

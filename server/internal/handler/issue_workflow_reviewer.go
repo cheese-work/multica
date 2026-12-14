@@ -57,6 +57,9 @@ type ReviewIndependenceError struct {
 	// candidate evidence) behind a breaker-exhaustion cause, so a changed
 	// exhaustion is told from an unchanged retry.
 	Fingerprint string
+	// failover is the selector decision behind a breaker-exhaustion cause, kept
+	// to persist with the blocked move (CHE-11539).
+	failover *service.FailoverDecision
 }
 
 func (e *ReviewIndependenceError) Error() string {
@@ -93,6 +96,9 @@ type reviewerGuard struct {
 	// issueID and snapshot feed the failover selector's evidence check.
 	issueID  pgtype.UUID
 	snapshot *service.ExternalPREvidenceSnapshot
+	// failover is the last recordable selector decision of this guard's
+	// reviewer picks; nil when the last pick left the baseline untouched.
+	failover *service.FailoverDecision
 }
 
 func (g *reviewerGuard) refusal(reason string) *ReviewIndependenceError {
