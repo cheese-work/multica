@@ -1206,6 +1206,25 @@ test("reconcile (round 3): an unclear explicit target is never replaced by a mer
   assert.equal(d.posted.length, 0);
 });
 
+test("reconcile (round 4): a direct deploy title stays eligible when the description names a previous target", () => {
+  const prev = sha("6");
+  const d = reconcileDeps([
+    deployIssue("CHE-37", { title: `C00 deploy ${target}`, description: `Previous target commit ${prev}` }),
+  ]);
+  const out = reconcileSupersededDeployIssues(d);
+  assert.deepEqual(out.notified, ["CHE-37"]);
+  assert.match(d.posted[0].body, new RegExp(`sha=${target}`));
+  assert.doesNotMatch(d.posted[0].body, new RegExp(prev));
+});
+
+test("reconcile (round 4): a previous target plus only a merge commit is skipped", () => {
+  const d = reconcileDeps([
+    deployIssue("CHE-38", { title: "C00 deploy plan", description: `Previous target commit ${sha("6")}\nMerge commit ${target}` }),
+  ]);
+  reconcileSupersededDeployIssues(d);
+  assert.equal(d.posted.length, 0);
+});
+
 test("reconcile: closed statuses are never read as open", () => {
   const d = reconcileDeps([deployIssue("CHE-6", { status: "done" }), deployIssue("CHE-8", { status: "cancelled" })]);
   reconcileSupersededDeployIssues(d);

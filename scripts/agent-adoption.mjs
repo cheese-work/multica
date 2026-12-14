@@ -588,6 +588,8 @@ const EXPLICIT_LEAD = /(?:\bC|\b[Tt]arget(?:\s+commit)?|\bdeploy\s+candidate)[\s
 // An adoption issue only refers to a deploy that already happened; it is never a deploy plan. A readback step inside a plan is not an adoption.
 const ADOPTION_TITLE = /\badoption\b/i;
 const ADOPTION_NEAR = /\badoption\b/i;
+// A SHA directly after the word deploy (`C00 deploy <sha>`) names the deployment itself, so a previous target elsewhere does not hide it.
+const DIRECT_LEAD = /\bdeploy(?:ing|ment)?[\s:=`]*$/i;
 const DEPLOY_ENV = "c00";
 // The marker carries the deployment environment as a field, so each environment has its own notice per target (decision of 14 Dec 2026).
 const SUPERSEDED_MARKER = (target) => `<!-- deploy-superseded env=${DEPLOY_ENV} sha=${target} -->`;
@@ -596,7 +598,7 @@ const RECONCILE_MAX_PAGES = 20;
 
 // The one target commit a C00 deploy issue states (see TARGET_LEAD / EXPLICIT_LEAD / HISTORY_WORD), from the title or the description.
 // An explicit target wins over a commit mention. Once an explicit target is seen, an unclear one (two different, or one that is excluded)
-// is never replaced by a merge commit. No target, an adoption issue, or no C00 deploy scope: null, and the issue is skipped.
+// is never replaced by a merge commit; a unique direct `deploy <sha>` still counts when only a previous target was explicit. No target, an adoption issue, or no C00 deploy scope: null, and the issue is skipped.
 export function deployTarget(issue) {
   const title = issue.title ?? "";
   const text = `${title}\n${issue.description ?? ""}`;
@@ -604,6 +606,7 @@ export function deployTarget(issue) {
   const titleScoped = DEPLOY_SCOPE.test(title);
   const explicit = new Set();
   const incidental = new Set();
+  const direct = new Set();
   let sawExplicit = false;
   for (const line of text.split("\n")) {
     // The deploy scope must come from the title or sit on the same line as the SHA; a C00 mention elsewhere does not scope a quoted SHA.
@@ -615,10 +618,14 @@ export function deployTarget(issue) {
       if (isExplicit) sawExplicit = true;
       if (HISTORY_WORD.test(near) || ADOPTION_NEAR.test(near)) continue;
       if (isExplicit) explicit.add(match[0].toLowerCase());
-      else if (TARGET_LEAD.test(before)) incidental.add(match[0].toLowerCase());
+      else if (TARGET_LEAD.test(before)) {
+        incidental.add(match[0].toLowerCase());
+        if (DIRECT_LEAD.test(before)) direct.add(match[0].toLowerCase());
+      }
     }
   }
-  const winners = sawExplicit ? explicit : incidental;
+  // After an explicit target was seen only an explicit or a direct `deploy <sha>` one may win; a merge commit never does.
+  const winners = !sawExplicit ? incidental : explicit.size ? explicit : direct;
   return winners.size === 1 ? [...winners][0] : null;
 }
 
