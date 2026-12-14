@@ -18,16 +18,15 @@ import (
 // without a recorded move (a reassignment made before the sticky row existed,
 // a live-executor fallback) still gets it back after a review round.
 //
-// The run finished the author's work in two shapes. Either the issue still
-// sits on the author step the run was bound to and the agent is its assignee,
-// or the run handed the issue on to a review step before it completed (the
-// usual order: the author moves the issue to agent_review, then its run ends)
-// and the assignee is now the reviewer. A run that left the issue on any other
-// step, such as blocked, did not finish the work. In both shapes the agent must
-// not be the Router (CHE-12075), and the write is skipped when the sticky row
-// already names the agent or was set after the run was queued (a newer author
-// the run must not overwrite). It runs after the completion commit and is best
-// effort: a failure is logged, never returned.
+// Only the author's own work refreshes the row: the issue must still sit on the
+// author step the run was bound to, held by the run's agent, which is not the
+// Router (CHE-12075). A run that finishes after the issue moved on (a
+// reviewer's comment run that was bound to the author step) never replaces the
+// author; the move to review records the outgoing author itself, from the
+// verified mover. The write is skipped when the sticky row already names the
+// agent or was set after the run was queued (a newer author the run must not
+// overwrite). It runs after the completion commit and is best effort: a failure
+// is logged, never returned.
 func (s *TaskService) refreshStickyAuthor(ctx context.Context, task db.AgentTaskQueue) {
 	if !task.IssueID.Valid || !task.AgentID.Valid || !task.WorkflowStep.Valid || task.ChatSessionID.Valid {
 		return
@@ -43,12 +42,7 @@ func (s *TaskService) refreshStickyAuthor(ctx context.Context, task db.AgentTask
 	if step, ok := def.Step(task.WorkflowStep.String); !ok || step.Handler.Type != issueworkflow.HandlerAuthor {
 		return
 	}
-	movedOn := issue.Status != task.WorkflowStep.String
-	if movedOn {
-		if cur, ok := def.Step(issue.Status); !ok || cur.Handler.Type != issueworkflow.HandlerReviewer {
-			return
-		}
-	} else if !issue.AssigneeID.Valid || !issue.AssigneeType.Valid ||
+	if issue.Status != task.WorkflowStep.String || !issue.AssigneeID.Valid || !issue.AssigneeType.Valid ||
 		issue.AssigneeType.String != issueworkflow.HandlerAgent || issue.AssigneeID != task.AgentID {
 		return
 	}

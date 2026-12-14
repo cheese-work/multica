@@ -140,6 +140,8 @@ func (w *workflowWrite) recordAuthor(ctx context.Context, q *db.Queries, moved d
 		return nil
 	}
 	switch {
+	case w.handoff != nil && holdsReviewerRule(w.handoff.step):
+		return w.recordOutgoingAuthor(ctx, q, moved)
 	case w.handoff != nil:
 		if w.handoff.step.Handler.Type != issueworkflow.HandlerAuthor {
 			return nil
@@ -159,8 +161,35 @@ func (w *workflowWrite) recordAuthor(ctx context.Context, q *db.Queries, moved d
 	return w.setAuthor(ctx, q, moved)
 }
 
+// recordOutgoingAuthor keeps the author of an issue that an author step hands
+// to a review step (CHE-12408). The agent that holds the issue on the author
+// step and makes the move itself is the author; recording it here lets a later
+// return to the author step reach it, whether or not a sticky row existed. Only
+// that mover is recorded: a run of another agent (a reviewer's comment run)
+// that finishes later never replaces the author. The Router is never recorded.
+func (w *workflowWrite) recordOutgoingAuthor(ctx context.Context, q *db.Queries, moved db.Issue) error {
+	prev := w.prev
+	if !w.caller.agent || w.entry.actorType != issueworkflow.HandlerAgent ||
+		!prev.AssigneeID.Valid || prev.AssigneeType.String != issueworkflow.HandlerAgent ||
+		w.entry.actorID != util.UUIDToString(prev.AssigneeID) {
+		return nil
+	}
+	def, _, err := issueworkflow.ForIssue(ctx, q, moved.WorkspaceID, moved.WorkflowID, moved.ProjectID)
+	if err != nil || def == nil {
+		return err
+	}
+	if step, ok := def.Step(prev.Status); !ok || step.Handler.Type != issueworkflow.HandlerAuthor {
+		return nil
+	}
+	if routerAgentSet(ctx, q, moved.WorkspaceID, routerScope(ctx, q, moved.WorkspaceID, moved.WorkflowID, moved.ProjectID))(prev.AssigneeID) {
+		return nil
+	}
+	author := issueworkflow.StepAssignee{Type: issueworkflow.HandlerAgent, ID: prev.AssigneeID}
+	return issueworkflow.SetStepAssignee(ctx, q, moved.WorkspaceID, moved.ID, issueworkflow.AuthorStepKey, author, w.entry.actorType, prev.AssigneeID)
+}
+
 func (w *workflowWrite) setAuthor(ctx context.Context, q *db.Queries, moved db.Issue) error {
-	if moved.AssigneeType.String == issueworkflow.HandlerAgent && routerAgentSet(ctx, q, moved.WorkspaceID)(moved.AssigneeID) {
+	if moved.AssigneeType.String == issueworkflow.HandlerAgent && routerAgentSet(ctx, q, moved.WorkspaceID, routerScope(ctx, q, moved.WorkspaceID, moved.WorkflowID, moved.ProjectID))(moved.AssigneeID) {
 		return nil
 	}
 	var setBy pgtype.UUID
