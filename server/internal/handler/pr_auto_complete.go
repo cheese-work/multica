@@ -101,16 +101,24 @@ const (
 	// prAutoCompleteBlockedChildren: a child issue is not done or cancelled, and
 	// the workflow does not count child PRs, so the merge waits for the child.
 	prAutoCompleteBlockedChildren = "open_children"
+	// prAutoCompleteBlockedOutcome: the target step's outcome_measured gate
+	// refuses a system move until the outcome evidence is recorded. The merge
+	// owes no retry: the reason clears when the evidence is there.
+	prAutoCompleteBlockedOutcome = "outcome_evidence_missing"
 )
 
 // prMergeBlock names why every-PR-merged has not moved an issue. A recorded
-// failure wins over open children because it is what the last attempt hit.
-func prMergeBlock(target, failure string, openChildren int) (reason, message string) {
+// failure wins over open children because it is what the last attempt hit; an
+// open child comes before the outcome gate because the move is not tried until
+// the children close.
+func prMergeBlock(target, failure string, openChildren int, outcomeRefusal string) (reason, message string) {
 	switch {
 	case failure != "":
 		return prAutoCompleteBlockedFailed, fmt.Sprintf("Every linked PR is merged, but moving the issue to %q failed and will be retried: %s", target, failure)
 	case openChildren > 0:
 		return prAutoCompleteBlockedChildren, fmt.Sprintf("Every linked PR is merged, but %d child issue(s) are not done or cancelled, so the issue stays until they close.", openChildren)
+	case outcomeRefusal != "":
+		return prAutoCompleteBlockedOutcome, fmt.Sprintf("Every linked PR is merged, but the %q step needs outcome evidence first, so the issue stays: %s", target, outcomeRefusal)
 	}
 	return "", ""
 }
@@ -496,7 +504,8 @@ func (h *Handler) openChildCount(ctx context.Context, issue db.Issue, includeChi
 }
 
 // fillPRMergeBlock records on an all_merged decision why the issue has not
-// moved: the failure the owed decision last recorded, else open children.
+// moved: the failure the owed decision last recorded, else open children, else
+// a refusal by the target step's outcome gate.
 func (h *Handler) fillPRMergeBlock(ctx context.Context, issue db.Issue, d *prAutoCompleteDecision) error {
 	failure, err := h.Queries.GetPRMergeOwedLastError(ctx, issue.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -506,7 +515,15 @@ func (h *Handler) fillPRMergeBlock(ctx context.Context, issue db.Issue, d *prAut
 	if err != nil {
 		return err
 	}
-	d.BlockedReason, d.BlockedMessage = prMergeBlock(d.Target, failure, open)
+	// The outcome gate is read only when nothing else explains the wait, and
+	// without a retry: the move is refused in its own transaction and logged.
+	outcome := ""
+	if failure == "" && open == 0 {
+		if f := h.outcomeFailure(ctx, h.Queries, issue, d.Target, false); f != nil {
+			outcome = f.Fact
+		}
+	}
+	d.BlockedReason, d.BlockedMessage = prMergeBlock(d.Target, failure, open, outcome)
 	return nil
 }
 

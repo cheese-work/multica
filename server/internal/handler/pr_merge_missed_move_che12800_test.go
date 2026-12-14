@@ -3,9 +3,11 @@ package handler
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -202,5 +204,53 @@ func TestPRMergeChildClosureFailureIsPersistedAndRetried(t *testing.T) {
 	}
 	if got := prAutoCompleteStateForTest(t, c.parentID); got.BlockedReason != "" {
 		t.Fatalf("one successful move must clear the reason, got %+v", got)
+	}
+}
+
+// A merged PR whose target step (done) carries an outcome_measured block gate
+// and has no handler: the gate refuses the move, the issue stays in_review, and
+// the read model says why without promising a retry. The reason clears when the
+// evidence lands. The gate stays enforced throughout.
+func TestPRMergeOutcomeGateRefusalIsShownAndClears(t *testing.T) {
+	fixtureOwed(t)
+	const installationID int64 = 12800005
+	secret := "che12800-outcome"
+	t.Setenv("GITHUB_WEBHOOK_SECRET", secret)
+	seedTestCatalog(t)
+	steps := []map[string]any{
+		{"status_key": "backlog"}, {"status_key": "todo"}, {"status_key": "in_progress"},
+		{"status_key": "in_review"}, {"status_key": "blocked"}, outcomeDoneStep,
+	}
+	wf := createTestWorkflowSteps(t, "PR outcome gate "+workflowTestSuffix(), steps)
+	projectID := createWorkflowTestProject(t, "PR outcome gate project")
+	setProjectWorkflow(t, projectID, map[string]any{"workflow_id": wf.ID}).Want(http.StatusOK)
+	issue := prAutoCompleteTestIssue(t, "pr outcome gate", installationID)
+	ctx := context.Background()
+	if _, err := testPool.Exec(ctx,
+		`UPDATE issue SET project_id=$2, status='in_review', assignee_type=NULL, assignee_id=NULL WHERE id=$1`, issue.ID, projectID); err != nil {
+		t.Fatal(err)
+	}
+	setWorkspacePRMergeStatusForTest(t, "done")
+
+	firePRWebhook(t, secret, installationID, 51, issue.Identifier+": work", "", "feat/che12800-outcome", "merged")
+
+	if status, _, _ := issueStatusAndAssignee(t, issue.ID); status != "in_review" {
+		t.Fatalf("status = %q, want in_review: the gate must hold without evidence", status)
+	}
+	got := prAutoCompleteStateForTest(t, issue.ID)
+	if got.State != prAutoCompleteAllMerged || got.BlockedReason != prAutoCompleteBlockedOutcome || !strings.Contains(got.BlockedMessage, "outcome") {
+		t.Fatalf("read model = %+v, want all_merged blocked by outcome_evidence_missing", got)
+	}
+	if strings.Contains(got.BlockedMessage, "retried") {
+		t.Fatalf("the message must not promise a retry: %q", got.BlockedMessage)
+	}
+	if found, _ := owedLastError(t, issue.ID); found {
+		t.Fatal("an outcome refusal owes no retry: the owed row must not stay")
+	}
+
+	req := withURLParam(newRequest(http.MethodPost, "/api/issues/"+issue.ID+"/comments", map[string]any{"content": outcomeEvidence}), "id", issue.ID)
+	testutil.Call(t, testHandler.CreateComment, req).Want(http.StatusCreated)
+	if got := prAutoCompleteStateForTest(t, issue.ID); got.BlockedReason == prAutoCompleteBlockedOutcome {
+		t.Fatalf("the reason must clear once the evidence is recorded, got %+v", got)
 	}
 }
