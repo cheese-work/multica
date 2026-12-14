@@ -154,12 +154,13 @@ func TestUnpinnedBrokerRefusesMutationsAndPinBeforeFirstOwnedCheckout(t *testing
 	if err := b.Pin(r.pin); err != nil {
 		t.Fatalf("Pin: %v", err)
 	}
-	// Second Pin does not overwrite the first pin.
+	// A second Pin for a repository outside the launch set is refused and
+	// does not overwrite the first pin.
 	second := r.pin
 	second.Repo = "99"
 	second.Slug = "o/other"
-	if err := b.Pin(second); err != nil {
-		t.Fatalf("second Pin: %v", err)
+	if err := b.Pin(second); err == nil {
+		t.Fatal("second Pin for a repository outside the launch authority was accepted")
 	}
 	r.commits(t, 1)
 	if err := Push(context.Background(), r.socket, r.work, os.Stdout); err != nil {

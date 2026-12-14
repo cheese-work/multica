@@ -115,6 +115,7 @@ func (h *Handler) workflowLintEnv(ctx context.Context, wsUUID pgtype.UUID, rows 
 	}
 	var settings map[string]any
 	_ = json.Unmarshal(ws.Settings, &settings)
+	env.PRMergeStatus = prMergeStatusSetting(ws)
 	env.AuthorRoutes = map[string]bool{}
 	for typ := range capabilityrouting.FromSettings(settings) {
 		env.AuthorRoutes[typ] = true
