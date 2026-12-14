@@ -1033,14 +1033,14 @@ test("reconcile: an open deploy issue whose target is an ancestor of the live SH
   const out = reconcileSupersededDeployIssues(d);
   assert.equal(d.posted.length, 1);
   assert.equal(d.posted[0].identifier, "CHE-10580");
-  assert.ok(d.posted[0].body.startsWith(`<!-- c00-deploy-superseded: ${target} -->`));
+  assert.ok(d.posted[0].body.startsWith(`<!-- deploy-superseded: ${target} -->`));
   assert.match(d.posted[0].body, /496 commits/);
   assert.deepEqual(out.notified, ["CHE-10580"]);
 });
 
 test("reconcile: an existing marker for the same target makes the re-run post nothing", () => {
   const d = reconcileDeps([deployIssue("CHE-10580")], {
-    comments: () => JSON.stringify([comment(`<!-- c00-deploy-superseded: ${target} -->\nearlier notice`)]),
+    comments: () => JSON.stringify([comment(`<!-- deploy-superseded: ${target} -->\nearlier notice`)]),
   });
   reconcileSupersededDeployIssues(d);
   assert.equal(d.posted.length, 0);
@@ -1048,7 +1048,7 @@ test("reconcile: an existing marker for the same target makes the re-run post no
 
 test("reconcile: a marker for a different target does not suppress the notice", () => {
   const d = reconcileDeps([deployIssue("CHE-10580")], {
-    comments: () => JSON.stringify([comment(`<!-- c00-deploy-superseded: ${sha("3")} -->`)]),
+    comments: () => JSON.stringify([comment(`<!-- deploy-superseded: ${sha("3")} -->`)]),
   });
   reconcileSupersededDeployIssues(d);
   assert.equal(d.posted.length, 1);
@@ -1079,7 +1079,7 @@ test("reconcile: non-deploy issues, adoption issues, and issues without a full S
     deployIssue("CHE-4", { title: "deploy plan for C00", description: "abc1234 is short" }),
     deployIssue("CHE-14", { title: "deploy plan: C00 deploy", description: `Quotes an unrelated ${target} with no marker.` }),
     deployIssue("CHE-15", { title: "fix(cd): fence deployment observation ownership", description: `commit ${target}` }),
-    deployIssue("CHE-16", { title: "ops(c00-perf): attribute post-deploy latency", description: `commit ${target}` }),
+    deployIssue("CHE-16", { title: "ops(perf): attribute post-deploy latency", description: `commit ${target}` }),
   ]);
   reconcileSupersededDeployIssues(d);
   assert.equal(d.posted.length, 0);

@@ -21,7 +21,7 @@
 //     and the 7-day window. A PR states `Adoption signal:`, `Adoption base:` and `Adoption target:` in its description (`Adoption old-path:` is optional).
 //   The same run first reconciles superseded deploy issues (CHE-12238): an open issue in the project whose title scopes a C00 deploy and
 //     which states a full target SHA (`commit <sha>`, `target <sha>`, `C <sha>` or a SHA in the title) that C00's verified live revision already contains gets ONE `--notify-only` comment carrying
-//     `<!-- c00-deploy-superseded: <sha> -->` (re-runs find the marker and post nothing; `--dry-run` only prints the plan). It never
+//     `<!-- deploy-superseded: <sha> -->` (re-runs find the marker and post nothing; `--dry-run` only prints the plan). It never
 //     closes an issue or changes a status, caps at 20 comments per run, and a read error is logged as a warning and skipped.
 //   Applies no instruction; that stays in `multica-cheese-work-instruction-change`.
 import { execFileSync } from "node:child_process";
@@ -581,7 +581,7 @@ const FULL_SHA = /\b[0-9a-f]{40}\b/;
 // A target is stated, never guessed: `commit <sha>`, `target <sha>`, `C <sha>` / `C = <sha>`, or a full SHA in the title.
 // Descriptions quote many unrelated SHAs, so a bare SHA there does not count.
 const TARGET_MARKERS = [/\b(?:commit|target(?:\s+commit)?)\s*[:=]?\s*`?([0-9a-f]{40})\b/i, /\bC\s*[:=]?\s*`?([0-9a-f]{40})\b/];
-const SUPERSEDED_MARKER = (target) => `<!-- c00-deploy-superseded: ${target} -->`;
+const SUPERSEDED_MARKER = (target) => `<!-- deploy-superseded: ${target} -->`;
 const RECONCILE_MAX_POSTS = 20;
 const RECONCILE_MAX_PAGES = 20;
 
