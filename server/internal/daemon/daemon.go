@@ -9575,6 +9575,19 @@ func (d *Daemon) lockReusablePriorEnvRoot(ctx context.Context, task Task, localA
 	return claim, workDir, lockedInfo, true, nil
 }
 
+// claudeLaunchCwd is the directory this run starts Claude in, which keys its
+// session transcript. A stable cwd (CostTrialLever or StableCwdAgents) replaces
+// the env workdir, the same decision the launch below makes, including the
+// fallback to the workdir when the mount point cannot be created.
+func (d *Daemon) claudeLaunchCwd(task Task, provider, workDir string) string {
+	_, bwrapErr := exec.LookPath("bwrap")
+	stable, _ := d.cfg.bootPrefixFor(task, provider, bwrapErr == nil)
+	if stable != "" && os.MkdirAll(stable, 0o755) == nil {
+		return stable
+	}
+	return workDir
+}
+
 // envRootBusyRetryInterval is how often the wait below re-tries the lock. The
 // window it is covering is seconds long, so this only has to be small relative
 // to that, not tight.
@@ -9981,6 +9994,24 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		}
 		task.PriorSessionID = ""
 		task.PriorSessionResumeUnavailable = true
+	}
+	// CHE-12814: a scoped sandbox run resumes only an env its own runtime built.
+	// Anything else — including no provable env — drops the session AND the
+	// workdir so the run starts fresh; nothing from another scope is inherited.
+	if policy.ScopedResume != nil && (task.PriorSessionID != "" || task.PriorWorkDir != "") {
+		earlyProfile, _ := managedHarnessProfile(task.Agent, provider)
+		earlyProbe := scopedResumeProbe{ManagedClaude: earlyProfile == execenv.HarnessProfileManaged && provider == "claude"}
+		if reason := verifyScopedResumeBinding(policy.ScopedResume, task.PriorWorkDir, earlyProbe); reason != "" {
+			if taskLog != nil {
+				taskLog.Warn("dropping prior session: scoped resume binding refused; starting fresh",
+					"provider", provider, "session_id", task.PriorSessionID, "runtime_id", task.RuntimeID, "reason", reason)
+			}
+			if task.PriorSessionID != "" {
+				task.PriorSessionResumeUnavailable = true
+			}
+			task.PriorSessionID = ""
+			task.PriorWorkDir = ""
+		}
 	}
 	// CHE-4101: an output_only background task never enters the full pipeline.
 	if task.BackgroundJob != "" {
@@ -10468,6 +10499,33 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 			return TaskResult{}, reuseErr
 		}
 	}
+	// CHE-12814: the early check ran on the path the server sent. Reuse runs in
+	// the canonical root that was just locked, which can be a different env of
+	// the same issue and agent, so prove the binding and the session transcript
+	// again on THAT root. Any doubt starts a fresh environment and session.
+	if reusable && policy.ScopedResume != nil {
+		lateProfile, _ := managedHarnessProfile(task.Agent, provider)
+		lateProbe := scopedResumeProbe{
+			ManagedClaude: lateProfile == execenv.HarnessProfileManaged && provider == "claude",
+			SessionID:     task.PriorSessionID,
+			Cwd:           d.claudeLaunchCwd(task, provider, priorWorkDir),
+		}
+		if reason := verifyScopedResumeBinding(policy.ScopedResume, priorWorkDir, lateProbe); reason != "" {
+			if taskLog != nil {
+				taskLog.Warn("dropping prior session: scoped resume binding refused on the claimed env; starting fresh",
+					"provider", provider, "session_id", task.PriorSessionID, "runtime_id", task.RuntimeID, "reason", reason)
+			}
+			if priorClaim != nil {
+				priorClaim.Release()
+			}
+			priorClaim, reusable = nil, false
+			if task.PriorSessionID != "" {
+				task.PriorSessionResumeUnavailable = true
+			}
+			task.PriorSessionID = ""
+			task.PriorWorkDir = ""
+		}
+	}
 	if reusable {
 		defer priorClaim.Release()
 		// Deterministic seam for the last-window regression: tests swap the
@@ -10537,6 +10595,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 			TaskID:          task.ID,
 			IssueIdentifier: task.IssueIdentifier,
 			AgentName:       agentName,
+			ScopedResume:    policy.ScopedResume,
 			// This run already holds the claim (envClaim above) and the reset
 			// it implies; preparation must not try to take it again.
 			EnvRootPreclaimed:      true,

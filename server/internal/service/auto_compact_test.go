@@ -111,3 +111,13 @@ func TestAutoCompactNotice(t *testing.T) {
 		})
 	}
 }
+
+// CHE-12790: Antigravity reports its context size for the meter, but compacts
+// itself at its own limit; the DM rule must not compact it as well.
+func TestCompactsItself(t *testing.T) {
+	for provider, want := range map[string]bool{"antigravity": true, "claude": false, "codex": false, "": false} {
+		if got := compactsItself(provider); got != want {
+			t.Errorf("compactsItself(%q) = %v, want %v", provider, got, want)
+		}
+	}
+}
