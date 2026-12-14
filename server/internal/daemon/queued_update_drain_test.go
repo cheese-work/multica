@@ -70,7 +70,7 @@ func TestQueuedUpdateDrain_InFlightTasksFinishThenUpdateInstalls(t *testing.T) {
 		installed <- struct{}{}
 		return "", errors.New("stop before restart")
 	}
-	d.finishActiveTask()
+	d.finishTask()
 	select {
 	case <-installed:
 	case <-time.After(2 * time.Second):
@@ -171,7 +171,7 @@ func TestQueuedUpdateDrain_FailedInstallReleasesDrain(t *testing.T) {
 		done <- struct{}{}
 		return "", errors.New("install failed")
 	}
-	d.finishActiveTask()
+	d.finishTask()
 	<-done
 	waitFor(t, func() bool {
 		d.queuedUpdateMu.Lock()
@@ -180,4 +180,37 @@ func TestQueuedUpdateDrain_FailedInstallReleasesDrain(t *testing.T) {
 	}, "failed install dropped")
 	waitFor(t, func() bool { return canClaim(d) }, "claims resume after a failed install")
 	waitFor(t, func() bool { return len(reports()) == 3 }, "install result reported")
+}
+
+// The drain bound loaded from the environment must be the bound that releases
+// claims, not only the compiled default.
+func TestQueuedUpdateDrain_ConfiguredTimeoutFromEnvResumesClaims(t *testing.T) {
+	stageFakeAgent(t)
+	t.Setenv("MULTICA_DAEMON_UPDATE_DRAIN_TIMEOUT", "90s")
+	cfg, err := LoadConfig(Overrides{
+		ServerURL:      "http://localhost:8080",
+		WorkspacesRoot: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.UpdateDrainTimeout != 90*time.Second {
+		t.Fatalf("UpdateDrainTimeout = %v, want 90s", cfg.UpdateDrainTimeout)
+	}
+
+	d, clock, _ := drainTestDaemon(t, nil)
+	d.cfg.UpdateDrainTimeout = cfg.UpdateDrainTimeout
+	d.activeTasks.Store(1)
+	d.handleUpdate(context.Background(), "runtime-1", deferrable("update-1"), time.Now())
+
+	clock.Advance(60 * time.Second)
+	d.handleUpdate(context.Background(), "runtime-1", deferrable("update-1"), time.Now())
+	if canClaim(d) {
+		t.Fatal("claims must stay stopped before the configured bound")
+	}
+	clock.Advance(40 * time.Second)
+	d.handleUpdate(context.Background(), "runtime-1", deferrable("update-1"), time.Now())
+	if !canClaim(d) {
+		t.Fatal("claims must resume at the configured bound, not the 1h default")
+	}
 }
