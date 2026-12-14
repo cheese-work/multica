@@ -31,3 +31,7 @@ func IsSameIssueTaskBranch(branch, issueIdentifier string) bool {
 	key, ok := strings.CutPrefix(name, sanitizeName(issueIdentifier)+"-")
 	return ok && key != "" && !strings.Contains(key, "-")
 }
+
+// AgentBranchSegment is the agent part of the branches TaskBranchName gives
+// that agent's tasks: agent/<segment>/...
+func AgentBranchSegment(agentName string) string { return sanitizeName(agentName) }

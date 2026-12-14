@@ -15,8 +15,8 @@ import (
 
 // PRRequest is one own-PR operation (plan 3.2, broker item 6). The head is
 // always the run's task branch: Repo and Head are only what a `gh` call named,
-// and a value that is not the pinned repository or task branch is refused. There is no merge,
-// review or settings operation to ask for. Close ends the PR unmerged.
+// and a value that is not the pinned repository or task branch is refused. Merge is MergeRequest, a separate
+// operation (merge.go); there is no review or settings operation. Close ends the PR unmerged.
 type PRRequest struct {
 	Op     string  `json:"op"` // create, edit, ready, draft, comment, close
 	Number int     `json:"number,omitempty"`
@@ -41,8 +41,10 @@ type ghPR struct {
 	Draft   bool   `json:"draft"`
 	State   string `json:"state"`
 	Merged  bool   `json:"merged"`
+	Title   string `json:"title"`
 	Head    struct {
 		Ref  string `json:"ref"`
+		SHA  string `json:"sha"`
 		Repo struct {
 			ID int64 `json:"id"`
 		} `json:"repo"`
@@ -328,7 +330,7 @@ var failedConclusion = map[string]bool{"FAILURE": true, "TIMED_OUT": true, "STAR
 // own. Otherwise the PR must be on a task branch of the same issue, whichever
 // agent or run made it: edit and comment take an open, unmerged PR; ready and
 // close take an open, unmerged draft; draft takes an open, unmerged PR that is
-// ready for review. Merge and review are no broker operation.
+// ready for review. Merge is a separate broker operation (mergeOp); review is none.
 func closableBy(pin Pin, op string, pr ghPR) bool {
 	if id, _ := pin.repoID(); pr.Head.Repo.ID != id {
 		return false
