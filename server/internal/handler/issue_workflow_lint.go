@@ -307,18 +307,6 @@ func unwaivedErrors(findings []workflowlint.Finding) []workflowlint.Finding {
 	return out
 }
 
-// lintOverridable reports whether lint_override may save the workflow despite
-// these errors. WF016 (an unreachable pr_merge_status target) never can: the
-// automation would strand every issue that reaches it (CHE-12800).
-func lintOverridable(errs []workflowlint.Finding) bool {
-	for _, f := range errs {
-		if f.Rule == workflowlint.RulePRMergeTargetUnreachable {
-			return false
-		}
-	}
-	return true
-}
-
 // writeLintRefusal answers a save that has unwaived lint errors and no
 // lint_override: 422 with each error and its fix hint.
 func writeLintRefusal(w http.ResponseWriter, errs []workflowlint.Finding) {

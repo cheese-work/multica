@@ -1,61 +1,59 @@
 package handler
 
 import (
+	"context"
+	"errors"
+	"strings"
 	"testing"
-
-	"github.com/multica-ai/multica/server/internal/issueworkflow"
-	"github.com/multica-ai/multica/server/internal/workflowlint"
 )
 
-// CHE-12800: the Sticky Owner Pilot shape: in_review plus a merged step with no
-// edge into it, while the workspace pr_merge_status is merged.
-func stickyOwnerPilotShape(withEdge bool) *issueworkflow.Definition {
-	inReview := issueworkflow.Step{StatusKey: "in_review", Edges: []issueworkflow.Edge{{To: "in_progress", Guard: "agent_verdict(CHANGES)"}}}
-	if withEdge {
-		inReview.Edges = append(inReview.Edges, issueworkflow.Edge{To: "merged", Guard: "pr.merged"})
-	}
-	return &issueworkflow.Definition{Name: "Sticky Owner Pilot", Steps: []issueworkflow.Step{
-		{StatusKey: "in_progress"}, inReview, {StatusKey: "merged"}, {StatusKey: "done"},
-	}}
-}
+// CHE-12800: a fully merged issue that has not moved says why.
 
-func TestPRMergeBlockedBy(t *testing.T) {
-	reason, msg := prMergeBlockedBy(stickyOwnerPilotShape(false), "merged")
-	if reason != prAutoCompleteBlockedNoEdge || msg == "" {
-		t.Fatalf("missing edge: want %q with a message, got %q / %q", prAutoCompleteBlockedNoEdge, reason, msg)
+func TestPRMergeBlock(t *testing.T) {
+	if reason, msg := prMergeBlock("merged", "", 0); reason != "" || msg != "" {
+		t.Fatalf("nothing known: want no block, got %q / %q", reason, msg)
 	}
-	if reason, msg := prMergeBlockedBy(stickyOwnerPilotShape(true), "merged"); reason != "" || msg != "" {
-		t.Fatalf("edge present: want no block, got %q / %q", reason, msg)
+	reason, msg := prMergeBlock("merged", "entry condition refused", 0)
+	if reason != prAutoCompleteBlockedFailed || !strings.Contains(msg, "entry condition refused") || !strings.Contains(msg, "merged") {
+		t.Fatalf("recorded failure: got %q / %q", reason, msg)
 	}
-	if reason, _ := prMergeBlockedBy(nil, "merged"); reason != "" {
-		t.Fatalf("no workflow: want no block, got %q", reason)
+	reason, msg = prMergeBlock("merged", "", 2)
+	if reason != prAutoCompleteBlockedChildren || !strings.Contains(msg, "2 child") {
+		t.Fatalf("open children: got %q / %q", reason, msg)
 	}
-	if reason, _ := prMergeBlockedBy(stickyOwnerPilotShape(false), "ghost"); reason != "" {
-		t.Fatalf("target outside the workflow is not_in_workflow, not blocked: got %q", reason)
+	if reason, _ := prMergeBlock("merged", "boom", 3); reason != prAutoCompleteBlockedFailed {
+		t.Fatalf("a recorded failure wins over open children, got %q", reason)
 	}
 }
 
 func TestPRAutoCompleteResponseCarriesBlockedReason(t *testing.T) {
-	d := prAutoCompleteDecision{State: prAutoCompleteAllMerged, Target: "merged", BlockedReason: prAutoCompleteBlockedNoEdge, BlockedMessage: "no edge"}
+	d := prAutoCompleteDecision{State: prAutoCompleteAllMerged, Target: "merged", BlockedReason: prAutoCompleteBlockedFailed, BlockedMessage: "boom"}
 	resp := prAutoCompleteToResponse(d)
-	if resp.BlockedReason != prAutoCompleteBlockedNoEdge || resp.BlockedMessage != "no edge" {
+	if resp.BlockedReason != prAutoCompleteBlockedFailed || resp.BlockedMessage != "boom" {
 		t.Fatalf("response dropped the block: %+v", resp)
 	}
 }
 
-func TestLintOverridableRefusesPRMergeTarget(t *testing.T) {
-	// Reuse the lint engine on the pilot shape so the rule id stays in step.
-	def := *stickyOwnerPilotShape(false)
-	for i := range def.Steps {
-		def.Steps[i].Handler = issueworkflow.Handler{Type: issueworkflow.HandlerAgent, ID: "a"}
+// The real path: a merged PR, a move that failed and left its owed row with
+// the error. The pull-requests read model must show that error.
+func TestPRAutoComplete_AllMergedShowsRecordedTransitionFailure(t *testing.T) {
+	fixtureOwed(t)
+	secret := "blocked-recorded"
+	t.Setenv("GITHUB_WEBHOOK_SECRET", secret)
+	const inst int64 = 12800001
+	issue := prAutoCompleteTestIssue(t, "blocked auto-complete", inst)
+	firePRWebhook(t, secret, inst, 1, "Closes "+issue.Identifier, "", "fix/blocked", "merged")
+	if _, err := testPool.Exec(context.Background(), `UPDATE issue SET status='in_progress' WHERE id=$1`, issue.ID); err != nil {
+		t.Fatal(err)
 	}
-	def.Steps[2].LintWaive = []issueworkflow.LintWaiver{{Rule: "WF008", Reason: "entered by pr_merge_status"}}
-	errs := unwaivedErrors(lintWithPRMergeStatus(def, "merged"))
-	if len(errs) == 0 || lintOverridable(errs) {
-		t.Fatalf("want an unwaivable WF016 error, got %+v", errs)
+	if got := prAutoCompleteStateForTest(t, issue.ID); got.State != prAutoCompleteAllMerged || got.BlockedReason != "" {
+		t.Fatalf("nothing recorded yet: want all_merged unblocked, got %+v", got)
 	}
-}
-
-func lintWithPRMergeStatus(def issueworkflow.Definition, status string) []workflowlint.Finding {
-	return workflowlint.LintWith(def, workflowlint.Env{PRMergeStatus: status})
+	upsertOwed(t, issue.ID)
+	boom := errors.New("status entry condition refused the move")
+	_ = testHandler.runPRMergeOwed(context.Background(), parseUUID(testWorkspaceID), parseUUID(issue.ID), func(context.Context) error { return boom })
+	got := prAutoCompleteStateForTest(t, issue.ID)
+	if got.State != prAutoCompleteAllMerged || got.BlockedReason != prAutoCompleteBlockedFailed || !strings.Contains(got.BlockedMessage, "entry condition refused") {
+		t.Fatalf("want all_merged blocked by the recorded failure, got %+v", got)
+	}
 }

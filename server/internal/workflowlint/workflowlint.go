@@ -60,10 +60,6 @@ func (l *linter) add(rule string, level Level, s *issueworkflow.Step, message, h
 	l.findings = append(l.findings, f)
 }
 
-// RulePRMergeTargetUnreachable is WF016: the workspace's pr_merge_status names
-// a step of this workflow that no edge reaches. Unlike WF008 it cannot be waived.
-const RulePRMergeTargetUnreachable = "WF016"
-
 // isPRMergeTarget reports whether key is the status the workspace moves an
 // issue to when its PRs merge.
 func (l *linter) isPRMergeTarget(key string) bool {
@@ -102,17 +98,10 @@ func (l *linter) lintStep(s issueworkflow.Step) {
 	switch key {
 	case issuestatus.Backlog, issuestatus.Todo, issuestatus.Blocked:
 	default:
-		switch {
-		case l.reached[key]:
-		case l.isPRMergeTarget(key):
-			// The workspace moves merged PRs' issues to this status. The move needs a
-			// way in, so the finding is an error no step waiver can silence (CHE-12800).
-			l.findings = append(l.findings, Finding{
-				Rule: RulePRMergeTargetUnreachable, Level: LevelError, Workflow: l.def.Name, Step: key,
-				Message: fmt.Sprintf("No edge reaches %q, but the workspace pr_merge_status moves an issue there when its PRs merge, so the issue would stay stuck.", key),
-				Hint:    "Add an edge to it (for example from in_review with guard pr.merged), or change pr_merge_status in workspace settings.",
-			})
-		default:
+		// The workspace PR merge setting enters its target step without an edge,
+		// and the save contract refuses a pr.merged edge to it, so a waiver is
+		// never needed there (CHE-12800).
+		if !l.reached[key] && !l.isPRMergeTarget(key) {
 			l.add("WF008", LevelWarning, &s, fmt.Sprintf("No edge reaches %q.", key),
 				"Add an edge from another status to it, or remove the status.")
 		}
@@ -156,11 +145,6 @@ func reachedStatuses(def issueworkflow.Definition) map[string]bool {
 	}
 	return reached
 }
-
-// Reaches reports whether some edge of def, on timeout too, leads to the
-// status. The merge automation uses it to tell a PR merge target it cannot
-// enter from one it can (CHE-12800).
-func Reaches(def issueworkflow.Definition, key string) bool { return reachedStatuses(def)[key] }
 
 // lintRunBudget is WF014: the budget must cover at least one run per agent step.
 func (l *linter) lintRunBudget() {

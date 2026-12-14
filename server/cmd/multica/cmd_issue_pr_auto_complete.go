@@ -78,7 +78,7 @@ func printIssuePRAutoComplete(autoComplete map[string]any) {
 	fmt.Fprintf(os.Stdout, "PR auto-complete: %s | Workspace: %s | Target: %s | State: %s\n",
 		prAutoCompleteValue(disabled), prAutoCompleteValue(!workspaceEnabled),
 		strVal(autoComplete, "target_status"), strVal(autoComplete, "state"))
-	// An all_merged decision the workflow cannot act on says why, so a stuck
+	// An all_merged decision that has not moved the issue says why, so a stuck
 	// issue is not mistaken for a pending merge (CHE-12800).
 	if reason := strVal(autoComplete, "blocked_reason"); reason != "" {
 		message := strVal(autoComplete, "blocked_message")

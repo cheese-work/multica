@@ -49,7 +49,9 @@ type Env struct {
 	// workspace routes no author.
 	AuthorRoutes map[string]bool
 	// PRMergeStatus is the workspace's pr_merge_status: the status key a merged
-	// PR moves its issue to. It turns on WF016. Empty or "none" skips it.
+	// PR moves its issue to. The setting enters that step, not an edge (the
+	// save contract even refuses a pr.merged edge while it is set), so WF008
+	// does not call the step unreachable. Empty or "none" changes nothing.
 	PRMergeStatus string
 }
 

@@ -20,7 +20,6 @@ import (
 	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/util"
-	"github.com/multica-ai/multica/server/internal/workflowlint"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/dbid"
 	"github.com/multica-ai/multica/server/pkg/protocol"
@@ -87,28 +86,33 @@ type prAutoCompleteDecision struct {
 	// IncludeChildPRs is the issue's workflow flag: the PRs are the issue's and
 	// its children's, and the children's own status is not checked (CHE-5242).
 	IncludeChildPRs bool
-	// BlockedReason and BlockedMessage say why an all_merged decision cannot
-	// move the issue, when the workflow alone already rules it out. Both are
-	// empty when nothing blocks the move (CHE-12800).
+	// BlockedReason and BlockedMessage say why an all_merged decision has not
+	// moved the issue, when a recorded failure or an open child explains it.
+	// Both are empty when nothing is known to block the move (CHE-12800).
 	BlockedReason  string
 	BlockedMessage string
 }
 
-// prAutoCompleteBlockedNoEdge: the issue's workflow has the target step but no
-// edge reaches it.
-const prAutoCompleteBlockedNoEdge = "no_edge_to_target"
+// Reasons an all_merged decision has not moved the issue.
+const (
+	// prAutoCompleteBlockedFailed: the last attempt to move the issue failed
+	// and the owed decision still waits for a retry; the message is its error.
+	prAutoCompleteBlockedFailed = "transition_failed"
+	// prAutoCompleteBlockedChildren: a child issue is not done or cancelled, and
+	// the workflow does not count child PRs, so the merge waits for the child.
+	prAutoCompleteBlockedChildren = "open_children"
+)
 
-// prMergeBlockedBy names why a merge cannot move an issue of def to target,
-// from the workflow alone. A workflow that lists the target but has no edge
-// into it leaves the issue stranded, so the page says so instead of staying
-// silent.
-func prMergeBlockedBy(def *issueworkflow.Definition, target string) (reason, message string) {
-	if def == nil || target == "" || !def.Has(target) || workflowlint.Reaches(*def, target) {
-		return "", ""
+// prMergeBlock names why every-PR-merged has not moved an issue. A recorded
+// failure wins over open children because it is what the last attempt hit.
+func prMergeBlock(target, failure string, openChildren int) (reason, message string) {
+	switch {
+	case failure != "":
+		return prAutoCompleteBlockedFailed, fmt.Sprintf("Every linked PR is merged, but moving the issue to %q failed and will be retried: %s", target, failure)
+	case openChildren > 0:
+		return prAutoCompleteBlockedChildren, fmt.Sprintf("Every linked PR is merged, but %d child issue(s) are not done or cancelled, so the issue stays until they close.", openChildren)
 	}
-	return prAutoCompleteBlockedNoEdge, fmt.Sprintf(
-		"Every linked PR is merged, but workflow %q has no edge into %q, so the issue cannot move there. Add an edge to %q or change the workspace PR merge status.",
-		def.Name, target, target)
+	return "", ""
 }
 
 // prMergeStatusSetting reads the workspace's choice: "none", or the key of the
@@ -255,7 +259,9 @@ func (h *Handler) decidePRAutoComplete(ctx context.Context, ws db.Workspace, iss
 	}
 	d.State, d.PRs = classifyDeliveryPRs(prs, include)
 	if d.State == prAutoCompleteAllMerged {
-		d.BlockedReason, d.BlockedMessage = prMergeBlockedBy(def, d.Target)
+		if err := h.fillPRMergeBlock(ctx, issue, &d); err != nil {
+			return prAutoCompleteDecision{}, err
+		}
 	}
 	return d, nil
 }
@@ -333,21 +339,10 @@ func (h *Handler) autoCompleteIssue(ctx context.Context, workspaceID, issueID pg
 		return nil
 	}
 	// include_child_prs counts the children's PRs instead of their status.
-	children, err := h.Queries.ListChildIssues(ctx, issue.ID)
-	if err != nil {
-		return fmt.Errorf("list children: %w", err)
-	}
-	if len(children) > 0 && !d.IncludeChildPRs {
-		effective := h.childStatusResolver(ctx)
-		for _, child := range children {
-			status, err := effective(child)
-			if err != nil {
-				return fmt.Errorf("child status: %w", err)
-			}
-			if !isTerminalChildStatus(status) {
-				return nil
-			}
-		}
+	if open, err := h.openChildCount(ctx, issue, d.IncludeChildPRs); err != nil {
+		return err
+	} else if open > 0 {
+		return nil
 	}
 
 	if d.Target == statusMerged {
@@ -448,6 +443,45 @@ func (h *Handler) autoCompleteIssue(ctx context.Context, workspaceID, issueID pg
 	return nil
 }
 
+// openChildCount counts the children that keep a merged issue open: those not
+// done or cancelled, unless the workflow counts the children's PRs instead.
+func (h *Handler) openChildCount(ctx context.Context, issue db.Issue, includeChildPRs bool) (int, error) {
+	children, err := h.Queries.ListChildIssues(ctx, issue.ID)
+	if err != nil {
+		return 0, fmt.Errorf("list children: %w", err)
+	}
+	if len(children) == 0 || includeChildPRs {
+		return 0, nil
+	}
+	effective := h.childStatusResolver(ctx)
+	open := 0
+	for _, child := range children {
+		status, err := effective(child)
+		if err != nil {
+			return 0, fmt.Errorf("child status: %w", err)
+		}
+		if !isTerminalChildStatus(status) {
+			open++
+		}
+	}
+	return open, nil
+}
+
+// fillPRMergeBlock records on an all_merged decision why the issue has not
+// moved: the failure the owed decision last recorded, else open children.
+func (h *Handler) fillPRMergeBlock(ctx context.Context, issue db.Issue, d *prAutoCompleteDecision) error {
+	failure, err := h.Queries.GetPRMergeOwedLastError(ctx, issue.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("read recorded failure: %w", err)
+	}
+	open, err := h.openChildCount(ctx, issue, d.IncludeChildPRs)
+	if err != nil {
+		return err
+	}
+	d.BlockedReason, d.BlockedMessage = prMergeBlock(d.Target, failure, open)
+	return nil
+}
+
 // handOffPRMerge moves the issue into the workflow step the merge targets and
 // hands it to that step's handler, with its run, as a pr.merged edge does. The
 // move re-reads the linked PRs in its own transaction, so a PR linked since the
@@ -531,9 +565,9 @@ type prAutoCompleteResponse struct {
 	WorkspaceEnabled bool `json:"workspace_enabled"`
 	// TargetStatus is the status key a merge moves the issue to, or "none".
 	TargetStatus string `json:"target_status"`
-	// BlockedReason is set when state is all_merged but the move cannot happen
-	// (for example no workflow edge into the target); BlockedMessage says it in
-	// words. Absent when nothing blocks the move.
+	// BlockedReason is set when state is all_merged but the issue has not moved:
+	// transition_failed (the retried move recorded an error) or open_children.
+	// BlockedMessage says it in words. Absent when nothing is known to block it.
 	BlockedReason  string `json:"blocked_reason,omitempty"`
 	BlockedMessage string `json:"blocked_message,omitempty"`
 }

@@ -289,60 +289,20 @@ func TestWF015AuthorStepWithoutRouting(t *testing.T) {
 	}
 }
 
-// stickyPilot is the delivery workflow of CHE-12800: it has in_review and a
-// merged step that no edge reaches, while the workspace's pr_merge_status
-// names merged.
-func stickyPilot() issueworkflow.Definition {
+// CHE-12800: the workspace PR merge setting enters its target step without an
+// edge (the save contract refuses a pr.merged edge there), so WF008 must not
+// report that step, and no waiver is needed.
+func TestWF008SkipsPRMergeTarget(t *testing.T) {
 	def := with(step{StatusKey: "merged", Handler: agent, Edges: []edge{{To: "done", Guard: "agent_done"}}})
-	for i := range def.Steps {
-		if def.Steps[i].StatusKey == "merged" {
-			def.Steps[i].LintWaive = []issueworkflow.LintWaiver{{Rule: "WF008", Reason: "Entered by the workspace PR merge setting, not by an edge"}}
+	if fs := Lint(def); !has(fs, "WF008", "merged") {
+		t.Fatalf("no workspace setting: want WF008@merged, got %v", rules(fs))
+	}
+	for _, status := range []string{"", "none", "done"} {
+		if fs := LintWith(def, Env{PRMergeStatus: status}); !has(fs, "WF008", "merged") {
+			t.Fatalf("pr_merge_status %q is not merged: want WF008@merged, got %v", status, rules(fs))
 		}
 	}
-	return def
-}
-
-func TestWF016UnreachablePRMergeTargetFailsClosed(t *testing.T) {
-	env := Env{PRMergeStatus: "merged"}
-	fs := LintWith(stickyPilot(), env)
-	var got *Finding
-	for i := range fs {
-		if fs[i].Rule == "WF016" {
-			got = &fs[i]
-		}
-	}
-	if got == nil || got.Step != "merged" || got.Level != LevelError {
-		t.Fatalf("want WF016 error @merged, got %v", rules(fs))
-	}
-	if got.Waived {
-		t.Fatal("WF016 must not be waivable: the step's WF008 waiver must not silence it")
-	}
-	// The step's own WF008 waiver does not hide the problem either.
-	for _, f := range fs {
-		if f.Rule == "WF008" && f.Step == "merged" {
-			t.Fatalf("WF008 on the PR merge target is replaced by WF016, got %v", rules(fs))
-		}
-	}
-}
-
-func TestWF016QuietWhenReachableOrNotTheTarget(t *testing.T) {
-	reachable := stickyPilot()
-	for i := range reachable.Steps {
-		if reachable.Steps[i].StatusKey == "in_review" {
-			reachable.Steps[i].Edges = append(reachable.Steps[i].Edges, edge{To: "merged", Guard: "pr.merged"})
-		}
-	}
-	if fs := LintWith(reachable, Env{PRMergeStatus: "merged"}); countRule(fs, "WF016") != 0 {
-		t.Fatalf("an edge reaches merged: want no WF016, got %v", rules(fs))
-	}
-	for _, status := range []string{"", "none", "done", "ghost"} {
-		if fs := LintWith(stickyPilot(), Env{PRMergeStatus: status}); countRule(fs, "WF016") != 0 {
-			t.Fatalf("pr_merge_status %q is not the unreachable step: want no WF016, got %v", status, rules(fs))
-		}
-	}
-	// Without a workspace setting the unreachable step stays a waivable WF008.
-	fs := LintWith(stickyPilot(), Env{})
-	if countRule(fs, "WF016") != 0 || !has(fs, "WF008", "merged") {
-		t.Fatalf("no env: want waivable WF008 only, got %v", rules(fs))
+	if fs := LintWith(def, Env{PRMergeStatus: "merged"}); has(fs, "WF008", "merged") {
+		t.Fatalf("merged is the PR merge target: want no WF008, got %v", rules(fs))
 	}
 }

@@ -253,35 +253,3 @@ func TestWorkflowSaveResponseKeepsAgentFindings(t *testing.T) {
 	}
 	t.Fatalf("want the WF005 finding in the save response, got %+v", out.LintFindings)
 }
-
-// CHE-12800: a workflow that lists the workspace's pr_merge_status step but has
-// no edge into it fails closed on save, and lint_override cannot waive it.
-func TestWorkflowSaveRefusesUnreachablePRMergeTarget(t *testing.T) {
-	seedTestCatalog(t)
-	setWorkspacePRMergeStatusForTest(t, "merged")
-	wf := createTestWorkflowSteps(t, "Gate pr merge "+workflowTestSuffix(), cleanSteps())
-	steps := append(cleanSteps(), leadStep("merged"))
-	// A step waiver on WF008 is the CHE-11421 r7 path that hid the stuck issue.
-	steps[len(steps)-1]["lint_waive"] = []map[string]any{{"rule": "WF008", "reason": "entered by pr_merge_status"}}
-
-	for _, body := range []map[string]any{
-		{"steps": steps},
-		{"steps": steps, "lint_override": "try to force it"},
-	} {
-		var out struct {
-			Code     string `json:"code"`
-			Findings []struct {
-				Rule string `json:"rule"`
-				Step string `json:"step"`
-			} `json:"findings"`
-		}
-		saveWorkflow(t, wf.ID, body).Want(http.StatusUnprocessableEntity).JSON(&out)
-		found := false
-		for _, f := range out.Findings {
-			found = found || (f.Rule == "WF016" && f.Step == "merged")
-		}
-		if out.Code != "workflow_lint_errors" || !found {
-			t.Fatalf("want workflow_lint_errors with WF016@merged, got %+v", out)
-		}
-	}
-}
