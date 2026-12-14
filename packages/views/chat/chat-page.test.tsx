@@ -752,12 +752,14 @@ describe("ChatPage responsive layout", () => {
       const conversation = screen.getByTestId("compact-conversation");
       expect(conversation.style.bottom).toBe("310px");
       expect(conversation.style.height).toBe("456px");
+      expect(conversation).toHaveClass("bg-background");
       act(() => { viewport.offsetTop = 44; viewport.dispatchEvent(new Event("scroll")); });
       expect(conversation.style.bottom).toBe("266px");
       expect(conversation.style.height).toBe("500px");
       act(() => { viewport.height = 844; viewport.dispatchEvent(new Event("resize")); });
       expect(conversation.style.bottom).toBe("");
       expect(conversation.style.height).toBe("");
+      expect(conversation).not.toHaveClass("bg-background");
     } finally {
       Reflect.deleteProperty(window, "visualViewport");
       Reflect.deleteProperty(document.documentElement, "clientHeight");

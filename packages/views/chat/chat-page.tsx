@@ -747,7 +747,9 @@ export function ChatPage() {
         <div
           ref={compactConversationRef}
           data-testid="compact-conversation"
-          className={cn("flex flex-1 flex-col min-h-0", keyboard && "absolute inset-x-0")}
+          // Opaque while it overlays the shell box: the pause/trial banners above
+          // the page would otherwise show through behind the session header.
+          className={cn("flex flex-1 flex-col min-h-0", keyboard && "absolute inset-x-0 bg-background")}
           style={keyboard ? { bottom: keyboard.occludedBottom, height: keyboard.viewportHeight } : undefined}
         >
           {!c.currentSession && (
