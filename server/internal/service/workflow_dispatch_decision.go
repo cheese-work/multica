@@ -101,6 +101,11 @@ func PersistWorkflowFailoverDecision(ctx context.Context, q *db.Queries, issue d
 		ConfigDigest:      dec.ConfigDigest,
 		CandidateEvidence: evidence,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		// The guarded insert wrote nothing: a named issue, agent or runtime is
+		// not in this workspace. Never persist an orphaned reference.
+		return WorkflowFailoverRecord{}, errors.New("workflow failover: decision names an identity outside the workspace")
+	}
 	if err != nil {
 		return WorkflowFailoverRecord{}, fmt.Errorf("workflow failover: insert decision: %w", err)
 	}

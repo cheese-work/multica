@@ -152,9 +152,18 @@ INSERT INTO workflow_dispatch_decision (
     workspace_id, issue_id, handoff_revision, original_agent_id, selected_agent_id,
     selected_runtime_id, original_provider, selected_provider, step, reason,
     breaker_state, observed_at, config_digest, candidate_evidence
-) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $14, $8, $9, $10, $11, $12, $13
 )
+SELECT $1::uuid, $2::uuid, $3::bigint,
+       $4::uuid, $5::uuid,
+       $6::uuid, $7::text, $8::text,
+       $9::text, $10::text, $11::text,
+       $12::timestamptz, $13::text, $14::jsonb
+WHERE EXISTS (SELECT 1 FROM issue i WHERE i.id = $2::uuid AND i.workspace_id = $1::uuid)
+  AND EXISTS (SELECT 1 FROM agent a WHERE a.id = $4::uuid AND a.workspace_id = $1::uuid)
+  AND ($5::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM agent a WHERE a.id = $5::uuid AND a.workspace_id = $1::uuid))
+  AND ($6::uuid IS NULL
+       OR EXISTS (SELECT 1 FROM agent_runtime r WHERE r.id = $6::uuid AND r.workspace_id = $1::uuid))
 RETURNING id, workspace_id, issue_id, handoff_revision, original_agent_id, selected_agent_id, selected_runtime_id, original_provider, selected_provider, step, reason, breaker_state, observed_at, config_digest, candidate_evidence, created_at
 `
 
@@ -166,16 +175,19 @@ type InsertWorkflowDispatchDecisionParams struct {
 	SelectedAgentID   pgtype.UUID        `json:"selected_agent_id"`
 	SelectedRuntimeID pgtype.UUID        `json:"selected_runtime_id"`
 	OriginalProvider  string             `json:"original_provider"`
+	SelectedProvider  pgtype.Text        `json:"selected_provider"`
 	Step              string             `json:"step"`
 	Reason            string             `json:"reason"`
 	BreakerState      string             `json:"breaker_state"`
 	ObservedAt        pgtype.Timestamptz `json:"observed_at"`
 	ConfigDigest      string             `json:"config_digest"`
 	CandidateEvidence []byte             `json:"candidate_evidence"`
-	SelectedProvider  pgtype.Text        `json:"selected_provider"`
 }
 
 // CHE-11539 durable failover decisions. One row per committed handoff revision.
+// The row is written only when every identity it names exists in the workspace
+// at write time (the table has no foreign keys by repository policy): an
+// orphaned reference inserts nothing, and the caller's transaction rolls back.
 func (q *Queries) InsertWorkflowDispatchDecision(ctx context.Context, arg InsertWorkflowDispatchDecisionParams) (WorkflowDispatchDecision, error) {
 	row := q.db.QueryRow(ctx, insertWorkflowDispatchDecision,
 		arg.WorkspaceID,
@@ -185,13 +197,13 @@ func (q *Queries) InsertWorkflowDispatchDecision(ctx context.Context, arg Insert
 		arg.SelectedAgentID,
 		arg.SelectedRuntimeID,
 		arg.OriginalProvider,
+		arg.SelectedProvider,
 		arg.Step,
 		arg.Reason,
 		arg.BreakerState,
 		arg.ObservedAt,
 		arg.ConfigDigest,
 		arg.CandidateEvidence,
-		arg.SelectedProvider,
 	)
 	var i WorkflowDispatchDecision
 	err := row.Scan(

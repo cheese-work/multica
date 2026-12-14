@@ -2,7 +2,10 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,6 +14,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 type decisionRow struct {
@@ -456,5 +460,217 @@ func TestWorkflowFailoverDecisionDuplicatePendingTaskKeepsItsAttribution(t *test
 	}
 	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_failover' AND details->>'deduplicated' = 'true' AND details->>'dispatch_decision_id' = $2`, issueID, d.ID); n != 1 {
 		t.Fatalf("activity reporting deduplication = %d, want 1", n)
+	}
+}
+
+// Concurrent identical handoffs on one issue: the issue lock serializes them,
+// so exactly one commits the rerouted handoff, one decision exists for it, and
+// one task is queued for the selected agent carrying that decision. The losers
+// never write a second decision, task or activity, and none fails with a 5xx.
+func TestWorkflowFailoverDecisionConcurrentHandoffsCommitOneAttributedTask(t *testing.T) {
+	c := newFailoverAuthorCase(t)
+	seedProviderBreaker(t, "anthropic", "open")
+	issueID := todoIssue(t, c, "fix(router): decision race")
+
+	const writers = 8
+	codes := make([]int, writers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < writers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			w := httptest.NewRecorder()
+			req := withURLParam(newRequest("PUT", "/api/issues/"+issueID, map[string]any{"status": "in_progress"}), "id", issueID)
+			testHandler.UpdateIssue(w, req)
+			codes[i] = w.Code
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	ok := 0
+	for i, code := range codes {
+		switch {
+		case code == http.StatusOK:
+			ok++
+		case code == http.StatusConflict:
+		default:
+			t.Fatalf("writer %d got %d, want 200 or 409 (never a 5xx)", i, code)
+		}
+	}
+	if ok == 0 {
+		t.Fatalf("no writer committed: %v", codes)
+	}
+	if st, _, id := issueStatusAndAssignee(t, issueID); st != "in_progress" || id != c.googleAuthor {
+		t.Fatalf("state = (%s,%s), want in_progress with %s", st, id, c.googleAuthor)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM workflow_dispatch_decision WHERE issue_id = $1`, issueID); n != 1 {
+		t.Fatalf("decisions = %d, want exactly 1 for the one committed handoff", n)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_failover'`, issueID); n != 1 {
+		t.Fatalf("workflow_failover activity = %d, want 1", n)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1`, issueID); n != 1 {
+		t.Fatalf("tasks = %d, want 1 (no duplicate or alternate task)", n)
+	}
+	d, _ := loadDecision(t, issueID)
+	if got := taskDecisionID(t, issueID, c.googleAuthor); got != d.ID {
+		t.Fatalf("task decision = %q, want %s", got, d.ID)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_role' AND details->>'dispatch_decision_id' = $2`, issueID, d.ID); n != 1 {
+		t.Fatalf("role rows with the decision = %d, want 1", n)
+	}
+}
+
+// Concurrent handoffs of different issues through one route never share or
+// cross-attribute decisions.
+func TestWorkflowFailoverDecisionConcurrentIssuesKeepOwnDecisions(t *testing.T) {
+	c := newFailoverAuthorCase(t)
+	seedProviderBreaker(t, "anthropic", "open")
+	const issues = 6
+	ids := make([]string, issues)
+	for i := range ids {
+		ids[i] = todoIssue(t, c, "fix(router): decision isolation")
+	}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	codes := make([]int, issues)
+	for i := range ids {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			w := httptest.NewRecorder()
+			testHandler.UpdateIssue(w, withURLParam(newRequest("PUT", "/api/issues/"+ids[i], map[string]any{"status": "in_progress"}), "id", ids[i]))
+			codes[i] = w.Code
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	for i, id := range ids {
+		if codes[i] != http.StatusOK {
+			t.Fatalf("issue %d: %d", i, codes[i])
+		}
+		d, ok := loadDecision(t, id)
+		if !ok || taskDecisionID(t, id, c.googleAuthor) != d.ID {
+			t.Fatalf("issue %d decision %+v ok=%v does not match its own task", i, d, ok)
+		}
+	}
+}
+
+// A breaker that closes between the decision and the locked write refuses the
+// whole write: nothing is persisted, and the same move then decides afresh.
+func TestWorkflowFailoverDecisionStaleSelectionRefusedWritesNothing(t *testing.T) {
+	c := newFailoverAuthorCase(t)
+	seedProviderBreaker(t, "anthropic", "open")
+	issueID := todoIssue(t, c, "fix(router): decision stale write")
+	ctx := context.Background()
+	prev, err := testHandler.Queries.GetIssue(ctx, parseUUID(issueID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := db.UpdateIssueParams{
+		ID: prev.ID, ProjectID: prev.ProjectID,
+		Title:         pgtype.Text{String: prev.Title, Valid: true},
+		Description:   prev.Description,
+		Status:        pgtype.Text{String: "in_progress", Valid: true},
+		Priority:      pgtype.Text{String: prev.Priority, Valid: true},
+		AssigneeType:  prev.AssigneeType,
+		AssigneeID:    prev.AssigneeID,
+		DueDate:       prev.DueDate,
+		StartDate:     prev.StartDate,
+		ParentIssueID: prev.ParentIssueID,
+		Position:      pgtype.Float8{Float64: prev.Position, Valid: true},
+	}
+	handoff, wf, err := testHandler.decideIssueWorkflow(ctx, prev, &params, true, false, false, workflowCaller{})
+	if err != nil || handoff == nil || handoff.failover == nil {
+		t.Fatalf("pre-lock decision = %+v err=%v, want a rerouted failover handoff", handoff, err)
+	}
+	dbfx.Exec(t, `DELETE FROM provider_breaker WHERE workspace_id = $1 AND provider = 'anthropic'`, testWorkspaceID)
+	_, _, err = testHandler.updateIssueWithStatusGuard(ctx, prev.WorkspaceID, "in_progress", params, wf, nil, true)
+	if !errors.Is(err, errWorkflowChanged) {
+		t.Fatalf("stale write = %v, want errWorkflowChanged", err)
+	}
+	if st, _, id := issueStatusAndAssignee(t, issueID); st != "todo" || id == c.googleAuthor {
+		t.Fatalf("state after refused write = (%s,%s), want todo untouched", st, id)
+	}
+	if _, ok := loadDecision(t, issueID); ok {
+		t.Fatal("refused stale write left a decision")
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action IN ('workflow_failover','workflow_role','status_changed')`, issueID); n != 0 {
+		t.Fatalf("refused stale write left %d activity rows", n)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1`, issueID); n != 0 {
+		t.Fatalf("refused stale write left %d tasks", n)
+	}
+	// Fresh decision after the breaker closed: baseline author, no decision.
+	updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+	if _, ok := loadDecision(t, issueID); ok {
+		t.Fatal("closed breaker recorded a decision on retry")
+	}
+}
+
+// A stale handoff preview refuses the write and rolls everything back,
+// including the decision.
+func TestWorkflowFailoverDecisionStalePreviewRollsBackDecision(t *testing.T) {
+	c := newFailoverAuthorCase(t)
+	issueID := todoIssue(t, c, "fix(router): decision stale preview")
+	seedProviderBreaker(t, "anthropic", "open")
+	binding := map[string]any{"previous_assignee_type": "", "previous_assignee_id": "", "handler_type": "agent", "handler_id": c.anthropicAuthor}
+	updateIssueForTest(t, issueID, map[string]any{"status": "in_progress", "handoff_preview": binding}).Want(http.StatusConflict)
+	if _, ok := loadDecision(t, issueID); ok {
+		t.Fatal("refused preview left a decision")
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action IN ('workflow_failover','workflow_role')`, issueID); n != 0 {
+		t.Fatalf("refused preview left %d activity rows", n)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1`, issueID); n != 0 {
+		t.Fatalf("refused preview left %d tasks", n)
+	}
+}
+
+// With no foreign keys (repository policy), the guarded insert is what keeps an
+// orphaned reference out: an agent, runtime or issue that is not in the
+// workspace writes nothing and fails the caller's transaction.
+func TestWorkflowFailoverDecisionRejectsOrphanedReferences(t *testing.T) {
+	c := newFailoverAuthorCase(t)
+	issueID := todoIssue(t, c, "fix(router): decision orphan")
+	issue, err := testHandler.Queries.GetIssue(context.Background(), parseUUID(issueID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ghost := parseUUID("00000000-0000-4000-8000-0000000000aa")
+	base := service.FailoverDecision{
+		OriginalAgentID: parseUUID(c.anthropicAuthor), SelectedAgentID: parseUUID(c.googleAuthor),
+		SelectedRuntimeID: parseUUID(agentRuntime(t, c.googleAuthor)),
+		Reason:            service.FailoverReasonProviderBreakerHold, ObservedAt: time.Now(),
+	}
+	cases := map[string]func(d *service.FailoverDecision, i *db.Issue){
+		"original agent":   func(d *service.FailoverDecision, _ *db.Issue) { d.OriginalAgentID = ghost },
+		"selected agent":   func(d *service.FailoverDecision, _ *db.Issue) { d.SelectedAgentID = ghost },
+		"selected runtime": func(d *service.FailoverDecision, _ *db.Issue) { d.SelectedRuntimeID = ghost },
+		"issue":            func(_ *service.FailoverDecision, i *db.Issue) { i.ID = ghost },
+	}
+	for name, mutate := range cases {
+		d, i := base, issue
+		mutate(&d, &i)
+		if _, err := service.PersistWorkflowFailoverDecision(context.Background(), testHandler.Queries, i, d, "in_progress", service.FailoverRefusalEvidence{}, "", pgtype.UUID{}); err == nil {
+			t.Fatalf("%s: orphaned reference was accepted", name)
+		}
+	}
+	if _, ok := loadDecision(t, issueID); ok {
+		t.Fatal("an orphan attempt left a decision row")
+	}
+	if _, err := service.PersistWorkflowFailoverDecision(context.Background(), testHandler.Queries, issue, base, "in_progress", service.FailoverRefusalEvidence{}, "", pgtype.UUID{}); err != nil {
+		t.Fatalf("valid identities rejected: %v", err)
+	}
+	// A different workspace cannot name this workspace's agents.
+	o := issue
+	o.WorkspaceID = parseUUID("00000000-0000-4000-8000-0000000000bb")
+	o.Revision++
+	if _, err := service.PersistWorkflowFailoverDecision(context.Background(), testHandler.Queries, o, base, "in_progress", service.FailoverRefusalEvidence{}, "", pgtype.UUID{}); err == nil {
+		t.Fatal("a decision for another workspace accepted this workspace's identities")
 	}
 }
