@@ -151,11 +151,18 @@ func effectiveRunGuards(settings []byte) EffectiveRunGuards {
 	if m, err := runguard.Parse(settings); err == nil {
 		runaway = string(m.Runaway)
 	}
+	// A weekly limit of zero or less disables the guard whatever the mode says
+	// (WeeklyRunGuardLimit), so report it as off instead of block.
+	weeklyMax := service.WeeklyRunGuardMaxRuns()
+	weeklyMode := service.WeeklyRunGuardModeFromSettings(settings)
+	if weeklyMax <= 0 {
+		weeklyMode = service.WeeklyRunGuardOff
+	}
 	return EffectiveRunGuards{
 		RunawayMode:        runaway,
 		RunBudgetMode:      service.RunBudgetModeFromSettings(settings),
-		WeeklyRunGuardMode: service.WeeklyRunGuardModeFromSettings(settings),
-		WeeklyMaxRuns:      service.WeeklyRunGuardMaxRuns(),
+		WeeklyRunGuardMode: weeklyMode,
+		WeeklyMaxRuns:      weeklyMax,
 		StopLossMode:       service.StopLossModeFromSettings(settings),
 		StopLossRuns:       service.StopLossRuns,
 		StopLossTokens:     service.StopLossTokens,

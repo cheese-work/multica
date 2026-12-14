@@ -21,4 +21,10 @@ func TestEffectiveRunGuardsFollowsPrecedence(t *testing.T) {
 	if got.StopLossRuns <= 0 || got.StopLossTokens <= 0 || got.WeeklyMaxRuns != 30 {
 		t.Fatalf("thresholds must be reported, got %+v", got)
 	}
+	// A zero weekly limit disables the guard; the display must not say block.
+	t.Setenv("MULTICA_WEEKLY_RUN_GUARD_MAX_RUNS", "0")
+	got = effectiveRunGuards([]byte(`{"run_guards":{"runaway":"block"}}`))
+	if got.WeeklyRunGuardMode != "off" || got.WeeklyMaxRuns != 0 {
+		t.Fatalf("a zero weekly limit must report off, got %+v", got)
+	}
 }
