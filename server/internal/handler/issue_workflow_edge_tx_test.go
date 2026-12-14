@@ -340,3 +340,54 @@ func TestTryMoveIssueOnEdgeKeepsTheComposioOverlayOnTheRun(t *testing.T) {
 		t.Fatalf("run overlay %q after %d builds, want the built overlay from 1 build", stored, composio.builds)
 	}
 }
+
+// CHE-12369: the move that hands the issue to a different agent cancels the
+// previous owner's queued assignment run in the same transaction: it goes on
+// commit, stays on rollback, and the new owner's run is untouched.
+func TestMoveIssueOnEdgeTxCancelsPreviousOwnersQueuedRunOnCommitOnly(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	c, handlerID := newHandoffEdgeCase(t, 2853101)
+	prior := createHandlerTestAgent(t, "edge tx prior owner", nil)
+	dbfx.Exec(t, `UPDATE issue SET assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, c.issueID, prior)
+	stale := insertQueuedPriorOwnerTask(t, prior, c.issueID, "assignment")
+	ctx := context.Background()
+
+	move := func(commit bool) edgeMove {
+		t.Helper()
+		issue, err := testHandler.Queries.GetIssue(ctx, parseUUID(c.issueID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx, err := testHandler.TxStarter.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		m, err := testHandler.moveIssueOnEdgeTx(ctx, testHandler.Queries.WithTx(tx), issue, "in_review", "ci_green_advance", nil, true, nil)
+		if err != nil {
+			t.Fatalf("moveIssueOnEdgeTx: %v", err)
+		}
+		if !commit {
+			return m
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		m.AfterCommit(ctx)
+		return m
+	}
+
+	move(false)
+	if got := taskStatus(t, stale); got != "queued" {
+		t.Fatalf("after rollback the previous owner's queued run = %q, want queued", got)
+	}
+	move(true)
+	if got := taskStatus(t, stale); got != "cancelled" {
+		t.Fatalf("after commit the previous owner's queued run = %q, want cancelled", got)
+	}
+	if runs := pendingStepRuns(t, c.issueID, handlerID); len(runs) != 1 {
+		t.Fatalf("new owner's pending runs = %v, want exactly 1", runs)
+	}
+}
