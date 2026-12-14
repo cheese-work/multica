@@ -334,6 +334,33 @@ test("unfinished or placeholder Check and Result values fail", () => {
   assert.match(unfinished.violations[0], /'Result:' field/);
 });
 
+test("each unfinished field fails on its own against a valid counterpart, including 'not yet' phrases (CHE-12177 round 4)", () => {
+  const body = (check, result) => `## Upstream Overlap Disposition\nNone (no new overlaps)\nCheck: ${check}\nResult: ${result}\n`;
+  const goodCheck = "`git grep -n rename upstream/v0.6.0 -- server/`";
+  const goodResult = "no new fork-overlapping file found";
+  for (const bad of ["not yet run", "not yet checked", "not run", "not done", "not yet", "never run", "audit not run", "pending", "TBD"]) {
+    const asCheck = checkForkSync({ ...overlapSync, body: body(bad, goodResult) });
+    assert.match(asCheck.violations.join("\n"), /'Check:' field/, `check: ${bad}`);
+    const asResult = checkForkSync({ ...overlapSync, body: body(goodCheck, bad) });
+    assert.equal(asResult.violations.length, 1, `result: ${bad}`);
+    assert.match(asResult.violations[0], /'Result:' field/, `result: ${bad}`);
+  }
+  assert.match(checkForkSync({ ...overlapSync, body: body(`${goodCheck} not yet run`, goodResult) }).violations.join("\n"), /'Check:' field/, "a command marked not yet run");
+  assert.match(checkForkSync({ ...overlapSync, body: body(goodCheck, "not yet run") }).violations.join("\n"), /'Result:' field/, "a real command with an unfinished result");
+});
+
+test("literal search terms such as pending stay valid in a Check or Result", () => {
+  const body = (check, result) => `## Upstream Overlap Disposition\nNone (no new overlaps)\nCheck: ${check}\nResult: ${result}\n`;
+  for (const [check, result] of [
+    ["git grep -n pending v0.6.0", "no matches"],
+    ["`git grep -n pending upstream/v0.6.0 -- server/`", "no matches"],
+    ["git grep -n 'TBD' upstream/v0.6.0", "found nothing"],
+    ["`git grep -n rename upstream/v0.6.0`", "no matches for `pending` or `TBD` either"],
+  ]) {
+    assert.deepEqual(checkForkSync({ ...overlapSync, body: body(check, result) }).violations, [], `${check} / ${result}`);
+  }
+});
+
 test("None (no new overlaps) needs Check and Result outside the footers", () => {
   for (const tail of ["Closes CHE-12177", "Evidence: TBD\nCloses CHE-12177\nAgent: someone"]) {
     const result = checkForkSync({ ...overlapSync, body: `## Upstream Overlap Disposition\nNone (no new overlaps)\n${tail}\n` });

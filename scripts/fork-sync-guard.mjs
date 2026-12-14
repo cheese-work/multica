@@ -97,8 +97,17 @@ function dispositionItems(lines) {
 }
 
 const FOOTER = /^(?:closes|fixes|resolves|refs?|issue|agent|changelog|requested by)\b/i;
-// A field value that says the audit is unfinished is not a check or a result.
-const UNFINISHED = /\b(?:tbd|todo|to\s+do|n\/a|na|pending|unknown|unfinished|wip|later|skipped|fill\s+in|placeholder|in\s+progress|not\s+(?:run|done|started|checked|verified|available)|never\s+run|no\s+audit)\b/i;
+// A field value that says the audit is unfinished is not a check or a result. Negated phrases ("not yet run") always count;
+// bare status words (pending, TBD) count only outside code spans and quotes, and not in a Check that is a command, so a
+// literal search term such as `git grep -n pending` stays valid.
+const NEGATION = /\bnot\s+(?:yet\s+)?(?:run|done|started|checked|verified|available|completed|finished)\b|\bnot\s+yet\b|\bnever\s+run\b|\bno\s+audit\b/i;
+const STATUS = /\b(?:tbd|todo|to\s+do|n\/a|na|pending|unknown|unfinished|wip|later|skipped|fill\s+in|placeholder|in\s+progress)\b/i;
+const COMMAND = /^\s*(?:`|(?:git|rg|grep|egrep|ag|find|diff|gh|node|jq|ls|cat|sed|awk)\s)/;
+
+function unfinished(value, { command = false } = {}) {
+  const text = value.replace(/`[^`]*`|"[^"]*"|'[^']*'/g, " ");
+  return NEGATION.test(text) || (!(command && COMMAND.test(value)) && STATUS.test(text));
+}
 
 const strip = (item) => item.replace(/^[-*+|\s]+|^\d+[.)]\s+/, "").replace(/[|\s]+$/, "");
 const isOverlapItem = (item) => /^\s*(?:[-*+]|\d+[.)])\s/.test(item) || item.includes("|") || DISPOSITION_DECISION.test(item) || /^[A-Z]\d+\b/.test(strip(item));
@@ -158,10 +167,10 @@ function overlapViolations({ changes, body = "", upstreamVersion, upstreamSha, o
     if (overlap) {
       violations.push(`'None (no new overlaps)' cannot be mixed with overlap items: ${overlap.slice(0, 80)}`);
     }
-    if (!check || UNFINISHED.test(check) || realWords(check) < 2) {
+    if (!check || unfinished(check, { command: true }) || realWords(check) < 2) {
       violations.push("'None (no new overlaps)' needs a 'Check:' field with the search you ran (for example the git grep against the upstream tag); an empty, unfinished or placeholder value does not count");
     }
-    if (!result || UNFINISHED.test(result) || realWords(result) < 1 || result === check) {
+    if (!result || unfinished(result) || realWords(result) < 1 || result === check) {
       violations.push("'None (no new overlaps)' needs a 'Result:' field with the completed outcome of that check; an empty, unfinished or placeholder value does not count");
     }
     return violations;
