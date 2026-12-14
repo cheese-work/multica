@@ -685,7 +685,15 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 	head := gitOut(res.Path, "rev-parse", "HEAD")
 	base := head
 	if res.Kept != "" && def != "" {
-		if mb := gitOut(bare, "merge-base", head, "refs/remotes/origin/"+def); mb != "" {
+		// Resolve it in the checkout: an isolated checkout holds local commits
+		// the cache lacks, and the cache cannot name an ancestor of them. The
+		// base must be a commit the cache knows, never an unpushed HEAD (a
+		// bundle is built as HEAD ^base; CHE-12591).
+		mb := gitOut(res.Path, "merge-base", head, "refs/remotes/origin/"+def)
+		if mb == "" {
+			mb = gitOut(bare, "merge-base", head, "refs/remotes/origin/"+def)
+		}
+		if mb != "" {
 			base = mb
 		}
 	}

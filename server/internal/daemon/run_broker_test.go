@@ -368,6 +368,74 @@ func TestStartRunBrokerFromCheckout(t *testing.T) {
 	_ = d.startRunBroker(context.Background(), activeRepoCheckoutTask{TaskID: "t1"}, req, &repocache.WorktreeResult{Path: work, BranchName: "agent/x/t1"}) // no broker: no-op
 }
 
+// A follow-up run keeps its checkout with an unpushed local commit. The pin's
+// base must be an object the daemon's cache holds (a bundle is built as
+// HEAD ^base), so it must never be the local, unpushed HEAD (CHE-12591).
+func TestStartRunBrokerKeptBranchWithUnpushedCommitPinsKnownBase(t *testing.T) {
+	gh := gatesuite.NewGitHub(t, gatesuite.GitHubOptions{Repos: map[string]int64{"o/r": 42}})
+	realGit := "/usr/bin/git"
+	if _, err := os.Stat(realGit); err != nil {
+		t.Skip("no /usr/bin/git")
+	}
+	brokerFakeTools(t)
+	root := t.TempDir()
+	run := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(realGit, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@x", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@x")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	bare, work := filepath.Join(root, "cache.git"), filepath.Join(root, "work")
+	run(root, "init", "--bare", "-b", "main", bare)
+	run(root, "clone", bare, work)
+	run(work, "commit", "--allow-empty", "-m", "base")
+	run(work, "push", "origin", "main")
+	known := run(work, "rev-parse", "HEAD")
+	run(work, "checkout", "-b", "agent/x/t1")
+	run(work, "commit", "--allow-empty", "-m", "local, never pushed")
+	local := run(work, "rev-parse", "HEAD")
+	if local == known {
+		t.Fatal("test setup: local commit must differ from the known base")
+	}
+
+	rb, err := applyRunBroker(sandbox.ModeOn, true, brokerTestConfig(t, gh), nil, Task{ID: "t1"}, "", map[string]string{}, quietLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rb.Close()
+	t.Setenv("PATH", filepath.Dir(realGit))
+	d := &Daemon{logger: quietLog(), client: &Client{}, repoCache: fixedBare{bare: bare}}
+	task := activeRepoCheckoutTask{TaskID: "t1", Broker: rb}
+	req := repoCheckoutRequest{URL: "https://github.com/o/r.git", WorkspaceID: "w", TaskID: "t1"}
+	_ = d.startRunBroker(context.Background(), task, req, &repocache.WorktreeResult{Path: work, BranchName: "agent/x/t1", Kept: repocache.KeptTaskBranch})
+	if !rb.isPinned() {
+		t.Fatal("broker must be pinned after an owned checkout")
+	}
+	hc := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", rb.Socket)
+	}}}
+	resp, err := hc.Get("http://broker/pin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var got broker.Pin
+	if derr := json.NewDecoder(resp.Body).Decode(&got); derr != nil {
+		t.Fatal(derr)
+	}
+	if got.Base == local {
+		t.Fatalf("pin base = %s is the local unpushed HEAD; the daemon cache lacks it (push fails with bad object)", got.Base)
+	}
+	if got.Base != known {
+		t.Fatalf("pin base = %s, want the last commit the cache knows (%s)", got.Base, known)
+	}
+}
+
 type countingAuthority struct{ n atomic.Int32 }
 
 func (a *countingAuthority) Authorize(context.Context, string, string) (string, error) {
