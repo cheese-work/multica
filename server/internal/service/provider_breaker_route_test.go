@@ -21,13 +21,17 @@ func TestNormalizeBreakerRoute(t *testing.T) {
 		{"  Group-7 ", "group-7"},
 		{"https://Relay.Example.com", "relay.example.com"},
 		{"https://relay.example.com/", "relay.example.com"},
-		{"https://relay.example.com:8443/v1/", "relay.example.com:8443-v1"},
-		{"http://relay.example.com/a/b?key=secret#frag", "relay.example.com-a-b"},
+		{"https://relay.example.com:8443/v1/", "relay.example.com:8443~v1"},
+		{"http://relay.example.com/a/b?key=secret#frag", "relay.example.com~a~b"},
 		// Credentials never reach the key, URL form or bare form.
 		{"https://user:pw@relay.example.com", "relay.example.com"},
 		{"user:pw@relay.example.com", "relay.example.com"},
-		{"weird label/with spaces", "weird-label-with-spaces"},
+		{"weird label/with spaces", "weird-label~with-spaces"},
 		{"@@@", ""},
+		// Path boundaries survive: group/7 and group-7 are different routes.
+		{"https://relay.test/group/7", "relay.test~group~7"},
+		{"https://relay.test/group-7", "relay.test~group-7"},
+		{"https://relay.test//group///7/", "relay.test~group~7"},
 	}
 	for _, tc := range cases {
 		if got := NormalizeBreakerRoute(tc.in); got != tc.want {
@@ -37,6 +41,25 @@ func TestNormalizeBreakerRoute(t *testing.T) {
 	long := NormalizeBreakerRoute("a-very-long-route-" + string(repeatByte('x', 300)))
 	if len(long) > maxBreakerRouteLen {
 		t.Errorf("route length %d exceeds cap %d", len(long), maxBreakerRouteLen)
+	}
+}
+
+// Two routes that differ only after the length cap must not share a key, and
+// path-separated routes must not collide with dash-separated ones.
+func TestNormalizeBreakerRouteKeepsRoutesDistinct(t *testing.T) {
+	prefix := "https://relay.test/" + string(repeatByte('x', 120))
+	a, b := NormalizeBreakerRoute(prefix+"/group/7"), NormalizeBreakerRoute(prefix+"/group/8")
+	if a == b {
+		t.Fatalf("long routes collapsed to one key %q", a)
+	}
+	if len(a) > maxBreakerRouteLen || len(b) > maxBreakerRouteLen {
+		t.Fatalf("key length over cap: %d, %d", len(a), len(b))
+	}
+	if a != NormalizeBreakerRoute(prefix+"/group/7") {
+		t.Fatal("long route key is not stable")
+	}
+	if NormalizeBreakerRoute("https://relay.test/group/7") == NormalizeBreakerRoute("https://relay.test/group-7") {
+		t.Fatal("group/7 and group-7 share a key")
 	}
 }
 
@@ -65,7 +88,7 @@ func TestResolveAgentBreakerKey(t *testing.T) {
 		{"blank route falls back", "claude-sonnet-5", cfg(`{"provider_route":"  "}`), "anthropic", true, "anthropic", ""},
 		{"non-string route falls back", "claude-sonnet-5", cfg(`{"provider_route":7}`), "anthropic", true, "anthropic", ""},
 		{"label route", "claude-sonnet-5", cfg(`{"provider_route":"group-7"}`), "anthropic@group-7", true, "anthropic", "group-7"},
-		{"url route is normalized", "claude-sonnet-5", cfg(`{"provider_route":"https://Relay.Example.com/v1"}`), "anthropic@relay.example.com-v1", true, "anthropic", "relay.example.com-v1"},
+		{"url route is normalized", "claude-sonnet-5", cfg(`{"provider_route":"https://Relay.Example.com/v1"}`), "anthropic@relay.example.com~v1", true, "anthropic", "relay.example.com~v1"},
 		{"openai route", "gpt-6.1-sol", cfg(`{"provider_route":"edge"}`), "openai@edge", true, "openai", "edge"},
 		{"custom endpoint keeps its scope and adds route", "custom:edge-anthropic:claude-sonnet-5", cfg(`{"provider_route":"g1"}`), "custom:edge-anthropic@g1", true, "custom:edge-anthropic", "g1"},
 		{"unknown model never resolves", "unknown-model-xyz", cfg(`{"provider_route":"g1"}`), "", false, "", ""},
@@ -133,13 +156,6 @@ func TestProviderBreakerRouteIsolation(t *testing.T) {
 	routeB := newAgent("route-b-agent", `{"provider_route":"group-9"}`)
 	plain := newAgent("plain-agent", `{}`)
 
-	// Trip only route A.
-	if _, err := r.pool.Exec(ctx, `
-		INSERT INTO provider_breaker (workspace_id, provider, state, opened_at, next_probe_at, cool_off_s)
-		VALUES ($1, 'anthropic@group-7', 'open', now(), now() + interval '1 hour', 300)`, r.workspaceID); err != nil {
-		t.Fatal(err)
-	}
-
 	enqueue := func(agentID pgtype.UUID) db.AgentTaskQueue {
 		t.Helper()
 		issue, err := q.GetIssue(ctx, newIssue(agentID))
@@ -153,6 +169,26 @@ func TestProviderBreakerRouteIsolation(t *testing.T) {
 		return task
 	}
 
+	// Queue route A work while its breaker is closed, then trip only route A.
+	queuedA := enqueue(routeA)
+	if queuedA.Status != "queued" {
+		t.Fatalf("route A task before the trip = %s, want queued", queuedA.Status)
+	}
+	if _, err := r.pool.Exec(ctx, `
+		INSERT INTO provider_breaker (workspace_id, provider, state, opened_at, next_probe_at, cool_off_s)
+		VALUES ($1, 'anthropic@group-7', 'open', now(), now() + interval '1 hour', 300)`, r.workspaceID); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := svc.ClaimTask(ctx, routeA); err != nil || claimed != nil {
+		t.Fatalf("route A claim = %v, %v; want no claim while its breaker is open", claimed, err)
+	}
+	var stillQueued string
+	if err := r.pool.QueryRow(ctx, `SELECT status FROM agent_task_queue WHERE id=$1`, queuedA.ID).Scan(&stillQueued); err != nil || stillQueued != "queued" {
+		t.Fatalf("route A task after refused claim = %q, %v; want still queued", stillQueued, err)
+	}
+
+	// Work that arrives after the trip is held with the route-scoped marker.
+	// (A second pending task for the same agent needs a fresh issue: newIssue does that.)
 	held := enqueue(routeA)
 	var holdCtx struct {
 		ProviderHold *struct {
@@ -252,5 +288,40 @@ func TestProviderBreakerTripIsScopedToRoute(t *testing.T) {
 	}
 	if st, ok := states["anthropic@group-9"]; ok && st != "closed" {
 		t.Fatalf("route B breaker = %q, want untouched", st)
+	}
+}
+
+// Same-route success evidence: only a success on the failed task's own route
+// counts. A later success on a sibling route, or the unscoped key, is not
+// evidence that route A recovered.
+func TestProviderSuccessAfterIsScopedToRoute(t *testing.T) {
+	r := newBreakerRig(t)
+	ctx := context.Background()
+	q := db.New(r.pool)
+	if _, err := r.pool.Exec(ctx, `UPDATE agent SET model='claude-sonnet-5', runtime_config='{"provider_route":"group-7"}'::jsonb WHERE id=$1`, r.agentID); err != nil {
+		t.Fatal(err)
+	}
+	failedAt := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	failed := r.task(t, "failed", "agent_error.provider_server_error", time.Hour)
+
+	setClosed := func(provider string) {
+		t.Helper()
+		if _, err := r.pool.Exec(ctx, `
+			INSERT INTO provider_breaker (workspace_id, provider, state, cool_off_s, last_success_at)
+			VALUES ($1, $2, 'closed', 300, now() - interval '1 minute')
+			ON CONFLICT (workspace_id, provider) DO UPDATE SET state='closed', last_success_at=EXCLUDED.last_success_at`,
+			r.workspaceID, provider); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	setClosed("anthropic@group-9")
+	setClosed("anthropic")
+	if _, ok, err := providerSuccessAfter(ctx, q, failed, failedAt); err != nil || ok {
+		t.Fatalf("success on another route counted as evidence: ok=%v err=%v", ok, err)
+	}
+	setClosed("anthropic@group-7")
+	if _, ok, err := providerSuccessAfter(ctx, q, failed, failedAt); err != nil || !ok {
+		t.Fatalf("same-route success not counted: ok=%v err=%v", ok, err)
 	}
 }

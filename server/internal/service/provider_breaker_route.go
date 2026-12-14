@@ -1,6 +1,8 @@
 package service
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/url"
 	"strings"
@@ -28,7 +30,10 @@ const (
 )
 
 // NormalizeBreakerRoute turns a route label or base URL into a stable key
-// suffix limited to [a-z0-9._:-]. It returns "" when nothing usable remains.
+// suffix limited to [a-z0-9._:~-]. A path boundary becomes "~", so "g/7" and
+// "g-7" stay distinct routes. A value over maxBreakerRouteLen is cut and ends
+// in a short hash of the full value, so two long routes with the same prefix
+// stay distinct. It returns "" when nothing usable remains.
 func NormalizeBreakerRoute(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	if s == "" {
@@ -46,24 +51,30 @@ func NormalizeBreakerRoute(raw string) string {
 		s = s[i+1:]
 	}
 	var b strings.Builder
-	pendingDash := false
+	pendingDash, pendingSlash := false, false
 	for _, r := range s {
 		switch {
 		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '.', r == ':', r == '_':
-			if pendingDash && b.Len() > 0 {
-				b.WriteByte('-')
+			if b.Len() > 0 {
+				if pendingSlash {
+					b.WriteByte('~')
+				} else if pendingDash {
+					b.WriteByte('-')
+				}
 			}
-			pendingDash = false
+			pendingDash, pendingSlash = false, false
 			b.WriteRune(r)
-		case r == '-':
-			pendingDash = b.Len() > 0
-		default:
+		case r == '/':
+			pendingSlash = b.Len() > 0
+		default: // '-' and any other character
 			pendingDash = b.Len() > 0
 		}
 	}
 	out := b.String()
 	if len(out) > maxBreakerRouteLen {
-		out = strings.TrimRight(out[:maxBreakerRouteLen], "-.:")
+		sum := sha256.Sum256([]byte(out))
+		const hashLen = 8
+		out = strings.TrimRight(out[:maxBreakerRouteLen-hashLen-1], "-.:~") + "-" + hex.EncodeToString(sum[:])[:hashLen]
 	}
 	return out
 }

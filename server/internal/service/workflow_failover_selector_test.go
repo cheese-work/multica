@@ -1135,3 +1135,42 @@ func TestWorkflowFailoverSelector_ReviewFailsClosedWithoutReviewerFilterOrPool(t
 		t.Fatalf("IsReview with nil AllowedPool = %+v; want fail-closed role_scope exhaustion", dec)
 	}
 }
+
+// CHE-12422: a failover candidate is judged by its own route key. A tripped
+// route holds only the alternative on that route; a sibling route of the same
+// provider stays admissible.
+func TestWorkflowFailoverSelector_RouteScopedBreaker(t *testing.T) {
+	f := newFailoverFixture(t)
+	ctx := context.Background()
+	q := db.New(f.pool)
+
+	rtOpenAI := f.addRuntime(t, "rt-openai", "codex")
+	rtClaude := f.addRuntime(t, "rt-claude", "claude")
+	primary := f.addAgent(t, "primary-openai", rtOpenAI, "gpt-5.6-sol")
+	routeA := f.addAgent(t, "alt-route-a", rtClaude, "claude-sonnet-5-5")
+	routeB := f.addAgent(t, "alt-route-b", rtClaude, "claude-sonnet-5-5")
+	for id, route := range map[pgtype.UUID]string{routeA: "group-7", routeB: "group-9"} {
+		if _, err := f.pool.Exec(ctx, `UPDATE agent SET runtime_config = jsonb_build_object('provider_route', $2::text) WHERE id = $1`, id, route); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.setFailover(t, true, map[string][]workflowfailover.Alternative{
+		util.UUIDToString(primary): {
+			{AgentID: util.UUIDToString(routeA), RuntimeID: util.UUIDToString(rtClaude)},
+			{AgentID: util.UUIDToString(routeB), RuntimeID: util.UUIDToString(rtClaude)},
+		},
+	})
+	f.setBreaker(t, "openai", "open", "5 minutes")
+	f.setBreaker(t, "anthropic@group-7", "open", "5 minutes")
+
+	dec, err := SelectWorkflowFailover(ctx, q, f.baseInput(primary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !dec.Rerouted || dec.SelectedAgentID != routeB {
+		t.Fatalf("selection = %+v; want route B agent %s", dec, util.UUIDToString(routeB))
+	}
+	if len(dec.Candidates) != 2 || dec.Candidates[0].RejectionCode != RejectionBreakerHold || !dec.Candidates[1].Admitted {
+		t.Fatalf("candidates = %+v; want [route A breaker_hold, route B admitted]", dec.Candidates)
+	}
+}
