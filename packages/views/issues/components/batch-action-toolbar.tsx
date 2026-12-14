@@ -446,6 +446,7 @@ export function BatchActionToolbar({
           mode: "assign",
           assigneeType: updates.assignee_type,
           assigneeId: updates.assignee_id,
+          ...(updates.stop_previous_assignee_runs !== undefined ? { stopPreviousAssigneeRuns: updates.stop_previous_assignee_runs } : {}),
           onApplied: clearSelectionOnApply ? clear : undefined,
         });
         return;

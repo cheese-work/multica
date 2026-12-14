@@ -92,6 +92,22 @@ describe("runConfirmIntent — assign", () => {
     ).not.toBeNull();
   });
 
+  it.each([false, true])("carries an explicit stop choice (%s) of an assign into the dialog", (stop) => {
+    expect(
+      runConfirmIntent(
+        issue({ status: "todo" }),
+        { assignee_type: "agent", assignee_id: "a-2", stop_previous_assignee_runs: stop },
+        CATALOG,
+      ),
+    ).toEqual({
+      issueIds: ["issue-1"],
+      mode: "assign",
+      assigneeType: "agent",
+      assigneeId: "a-2",
+      stopPreviousAssigneeRuns: stop,
+    });
+  });
+
   it("applies directly for a member assignee", () => {
     expect(
       runConfirmIntent(issue({ status: "todo" }), { assignee_type: "member", assignee_id: "u-1" }, CATALOG),

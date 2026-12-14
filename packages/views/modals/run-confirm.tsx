@@ -68,8 +68,8 @@ interface RunConfirmData {
   assigneeId?: string;
   assigneeName?: string;
   issueRevision?: number;
-  /** promote only: a handoff confirmed first. The write this dialog makes
-   *  carries its stop choice and the preview it was confirmed against. */
+  /** A handoff confirmed first, or the assignee picker's cleared stop box. The
+   *  write this dialog makes carries its stop choice and the preview it was confirmed against. */
   stopPreviousAssigneeRuns?: boolean;
   handoffPreview?: HandoffPreviewBinding;
   /** Runs after every write applies; never on dismiss, failure, or a partial batch. */
@@ -142,6 +142,7 @@ export function RunConfirmModal({
       : {
           assignee_type: d.assigneeType ?? null,
           assignee_id: d.assigneeId ?? null,
+          ...(d.stopPreviousAssigneeRuns !== undefined ? { stop_previous_assignee_runs: d.stopPreviousAssigneeRuns } : {}),
         };
     return { ...base, ...extra };
   };

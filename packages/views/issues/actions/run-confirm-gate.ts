@@ -15,6 +15,8 @@ export type RunConfirmIntent =
       mode: "assign";
       assigneeType: "agent" | "squad";
       assigneeId: string;
+      /** The picker's cleared "stop previous run" box, sent on the final write. */
+      stopPreviousAssigneeRuns?: boolean;
     }
   | {
       issueIds: [string];
@@ -91,6 +93,7 @@ export function runConfirmIntent(
       mode: "assign",
       assigneeType: updates.assignee_type,
       assigneeId: updates.assignee_id,
+      ...(updates.stop_previous_assignee_runs !== undefined ? { stopPreviousAssigneeRuns: updates.stop_previous_assignee_runs } : {}),
     };
   }
 
