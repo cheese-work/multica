@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -254,6 +255,8 @@ func TestExecSlotAcquireReleaseUnderConcurrentSpawns(t *testing.T) {
 	}
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
+	var spawned atomic.Int64
+	var firstErr atomic.Value
 	for i := 0; i < 2; i++ {
 		wg.Add(1)
 		go func() {
@@ -263,12 +266,23 @@ func TestExecSlotAcquireReleaseUnderConcurrentSpawns(t *testing.T) {
 				case <-stop:
 					return
 				default:
-					_ = exec.Command("true").Run()
+					if err := exec.Command("true").Run(); err != nil {
+						firstErr.CompareAndSwap(nil, err)
+					} else {
+						spawned.Add(1)
+					}
 				}
 			}
 		}()
 	}
-	defer func() { close(stop); wg.Wait() }()
+	defer func() {
+		close(stop)
+		wg.Wait()
+		// The test only means something if fork/exec really ran.
+		if spawned.Load() == 0 {
+			t.Errorf("no subprocess spawned successfully; first error: %v", firstErr.Load())
+		}
+	}()
 
 	for round := 0; round < 100; round++ {
 		var held []*taskSlotLease
