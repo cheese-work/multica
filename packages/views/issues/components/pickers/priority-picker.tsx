@@ -83,6 +83,7 @@ function PriorityPickerImpl({
       align={align}
       triggerRender={triggerRender}
       tooltip={tooltip}
+      truncationTooltip={customTrigger == null && priority != null ? t(($) => $.priority[priority]) : undefined}
       trigger={
         customTrigger ??
         (priority != null ? (

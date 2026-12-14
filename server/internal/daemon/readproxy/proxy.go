@@ -7,6 +7,8 @@
 package readproxy
 
 import (
+	"strconv"
+
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -14,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/multica-ai/multica/server/internal/daemon/broker"
 	"io"
 	"net"
 	"net/http"
@@ -150,6 +153,12 @@ func (n *object) provenance(c *Check) error {
 // first host: a redirect to another host (log blobs) drops it.
 func (p *Proxy) do(ctx context.Context, method, endpoint string, body io.Reader, contentType string) (*http.Response, error) {
 	tok, err := p.Token(ctx)
+	var throttled *broker.ThrottledError
+	if errors.As(err, &throttled) {
+		// The shared GitHub quota is below the floor: keep the wait so the
+		// caller can answer 429 with Retry-After instead of a generic 502.
+		return nil, throttled
+	}
 	if err != nil || tok == "" {
 		return nil, errors.New("read token unavailable")
 	}
@@ -274,6 +283,20 @@ func (p *Proxy) admit(ctx context.Context, ask func(context.Context) (bool, erro
 	return ok && err == nil && lctx.Err() == nil, err
 }
 
+// writeReadError answers a failed read: 429 with Retry-After when the read
+// token was refused for quota, 502 otherwise.
+func writeReadError(w http.ResponseWriter, err error) {
+	var throttled *broker.ThrottledError
+	if errors.As(err, &throttled) {
+		if throttled.RetryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(int(throttled.RetryAfter.Seconds()+0.999)))
+		}
+		http.Error(w, throttled.Error(), http.StatusTooManyRequests)
+		return
+	}
+	http.Error(w, err.Error(), http.StatusBadGateway)
+}
+
 // Handler serves GET /v1/object?id=<node id>.
 func (p *Proxy) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -285,8 +308,7 @@ func (p *Proxy) Handler() http.Handler {
 		}
 		res, err := p.read(r.Context(), id, askedDowngrade(r))
 		if err != nil {
-			// No upstream bytes in an error.
-			http.Error(w, err.Error(), http.StatusBadGateway)
+			writeReadError(w, err) // no upstream bytes in an error
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

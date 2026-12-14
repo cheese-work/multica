@@ -3,6 +3,16 @@
 This is the feature-level record for the 2026-10-23 upstream reconciliation.
 It describes the fork; it does not authorize implementation, merging or deployment.
 
+## Refresh 2026-12-12 (CHE-12509)
+
+This refresh updates the upstream sync pin from `v0.14.3` to upstream tag `v0.15.0` (`2e230d5e40549caa4ccafa71fb444274dfaccfbd`) against fork `main` `5f80f2873d5508fb1c5a390c38abdbff0e754421` (CHE-12509).
+It describes the fork; it does not authorize a PR, merge or deployment.
+
+- Fork `main` pin: `5f80f2873d5508fb1c5a390c38abdbff0e754421`.
+- Upstream tag pin: `v0.15.0` (`2e230d5e40549caa4ccafa71fb444274dfaccfbd`; merge base `v0.14.3` `5258ad93a0`).
+- Owner-locked dispositions: `D1` merge the upstream MCP gateway and OAuth 2.1 code, keep fork PAT handling, `G28`, `G29`, `C56` and `cloud_pat`, and deny the MCP/OAuth paths at the deploy router; `D2` adopt upstream GC defaults (50 GiB quota, 24h checkout GC, 7d idle chat GC, partial clone) and keep every fork GC safety guard; `D3` adopt upstream `identity.go` (`host` default) and refuse raw-token `bot` mode when a push broker is configured (`S05`–`S07` intact); `D4` union of the 5 conflicted desktop files.
+- Upstream migrations `789..813` shifted to `99zzzz58..82`. Scoped PATs: upstream `mcp:*` scopes union with fork `decisions:*` scopes (new row `G35`). `FX120` retired (see [UPSTREAM-FIXES.md](UPSTREAM-FIXES.md)). See [UPSTREAM-OVERLAP.md](UPSTREAM-OVERLAP.md) and [FORK-MAP.md](FORK-MAP.md).
+
 ## Refresh 2026-12-11 (CHE-11951)
 
 This refresh updates the upstream sync pin from `v0.14.1` to upstream tag `v0.14.3` (`5258ad93a0001852ce81596c5bafcce2adaec56f`) against fork `main` `3db26d54b64c035259d1effb9137131babe70b87` (CHE-11951 / PR #2516).
@@ -379,6 +389,7 @@ corrected pre-sync UI inventory; the historical ledger did not list that UI.
 | G32 Daemon near-limit warning and timeout git/action checkpoint | Observation receipts | #2178 | CHE-9762, CHE-9752 (S1 CHE-9761 is the server side) | fork-only | none | Keep ours. The daemon steers the agent to commit, push and post a checkpoint `MULTICA_AGENT_NEAR_LIMIT_WARNING` before the run cap, and a timed-out run sends `timeout_checkpoint` (repos, last 8 tool calls, warning state) on the fail callback. S2 carries this row. Source: `server/internal/daemon/timeout_checkpoint.go`, `server/internal/daemon/daemon.go`. |
 | G33 Design-card guard, design verdict CLI, external attestation read, and signed task assertions | Design governance | #1700+ | CHE-7064 | fork-only | none | Keep ours. Fork design-gate boundary. Source: `server/internal/designguard/designguard.go`, `server/internal/doopread/doopread.go`, `server/internal/taskassert/taskassert.go`, `server/cmd/multica/cmd_issue_design_verdict.go`. |
 | G34 Workspace audit CLI and governed config propose CLI | Governance CLI | #1700+ | CHE-3476+ | fork-only | hard: G28 `server/cmd/multica/cmd_audit.go:1`, G24 `server/cmd/multica/cmd_config_propose.go:1` | Keep ours. Source: `server/cmd/multica/cmd_audit.go`, `server/cmd/multica/cmd_config_propose.go`. |
+| G35 Scoped personal access tokens (`decisions:*` + upstream `mcp:*`/`full`) | Governance auth | #679+ | CHE-2687, CHE-5058, CHE-12509 | overlaps | hard: `server/internal/auth/pat_scopes.go:1`, `server/internal/middleware/auth.go:1` | Keep union: upstream MUL-10911 adds `mcp:*` scopes and `workspace_id`; fork keeps `scopes NOT NULL` (`server/migrations/813_decision_answer_feed.up.sql`), `decisions:*` route allow-list, no cache for decision tokens, daemon refusal of scoped PATs. Source: `server/internal/auth/pat_scopes.go`, `server/internal/middleware/auth.go`, `server/internal/middleware/pat_scope_union_test.go`. |
 
 ## Daemon and runtime extensions
 
@@ -477,7 +488,7 @@ corrected pre-sync UI inventory; the historical ledger did not list that UI.
 | O31 Merge-queue stall alarm and dequeue report | CI | #850, #867, #976 | CHE-701, CHE-3326, CHE-3351, CHE-3603 | removed (CHE-11344) | none | Retired when merge-queue workflows and `merge_group` triggers were removed; the `cd-queue-alarm` job moved into `.github/workflows/cd-freshness-watch.yml` (`deploy/cd/QUEUE-HEALTH.md`). |
 | O32 CD freshness alarm and evidence-only release-candidate workflow with readiness fault overlay | CD | #992, #1269 | CHE-3634, CHE-4664 | fork-only | none | Keep ours. Fork plumbing; not an upstream proposal. Alarm fires when the oldest main commit not on C00 has missed its deploy slot + 90 minutes (the first slot after its merge); deploys are credited by the main-branch `release-receipt` job that completed last, not by run title. Source: `.github/workflows/cd-freshness-watch.yml`, `.github/workflows/cd-live-revision.yml`, `.github/workflows/cd-evidence.yml`, `deploy/cd/check-deploy-freshness.py`, `deploy/cd/README.md`. |
 | O33 Web-perf specs: streaming and chip resolution R1-R2, chip retention R3-R4, compact-thread reply R5, scroll-anchor stability | Verification | #789, #810, #814, #859 | CHE-2973, CHE-2974, CHE-1935, CHE-2975, CHE-3231 | fork-only | soft: O26 `playwright.perf.config.ts:17` | Keep ours. Fork test plumbing; not a pitch candidate. Source: `playwright.perf.config.ts`, `e2e/perf/fixtures/chip-stability.ts`, `e2e/perf/fixtures/scroll-stability.ts`, `e2e/perf/lib/scroll-anchor.ts`. |
-| O34 PR merge automation: merge main into open PR branches that are behind, batched Tier 2 merge card at 07:30, 12:30 and 20:00 ICT | Delivery scripts | #977, #980 | CHE-3609, CHE-3612 | fork-only | none | Keep ours. Fork ops only. Source: `scripts/pr-main-sync.mjs`, `.github/workflows/pr-main-sync.yml`, `scripts/tier2-merge-card.mjs`. |
+| O34 PR merge automation: merge main into open PR branches that are behind, batched Tier 2 merge card at 07:30, 12:30 and 20:00 ICT; draft PRs are synced only with a signed cross-lab PASS for the exact head | Delivery scripts | #977, #980 | CHE-3609, CHE-3612, CHE-12779 | fork-only | none | Keep ours. Fork ops only. Source: `scripts/pr-main-sync.mjs`, `.github/workflows/pr-main-sync.yml`, `scripts/tier2-merge-card.mjs`, `scripts/security-gate/security_gate.py` (`--exact-head`). |
 | O35 Process check scripts: replay check for brief-shrink PRs, negative authorization checks for the ux-explorer identity | CI checks | #1247, #800 | CHE-4574, CHE-2978 | fork-only | none | Keep ours. Fork ops only. Source: `scripts/brief-replay-check.mjs`, `scripts/brief-replay.sh`, `scripts/ux-explorer-negative-authz.mjs`. |
 | O36 Fork docs served at the instance `/docs` and in-app links pointed to it | Docs hosting | #835 | CHE-2723 | fork-only | none | Keep ours. Fork ops only. Source: `Dockerfile.docs`, `.github/workflows/docs-image.yml`, `packages/views/common/docs-url.ts`, `server/internal/handler/onboarding_shim.go`. |
 

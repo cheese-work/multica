@@ -90,16 +90,21 @@ func TestDecisionRequestReaskLimit(test *testing.T) {
 	// A later run of the same agent asks the same open decision again.
 	dbfx.Exec(test, `UPDATE agent_task_queue SET status = 'completed' WHERE id = $1`, fixture.taskID)
 	fixture.taskID = dbfx.Task(test, fixture.agentID, testutil.Cols{"issue_id": fixture.issueID, "status": "running", "runtime_id": handlerTestRuntimeID(test)})
-	var refusal map[string]any
-	testutil.Call(test, testHandler.RequestDecision, fixture.call(body)).Want(http.StatusConflict).JSON(&refusal)
-	if message, _ := refusal["error"].(string); !strings.Contains(message, "ICT") {
-		test.Fatalf("refusal must name the time of the earlier ask: %v", refusal)
-	}
+	testutil.Call(test, testHandler.RequestDecision, fixture.call(body)).Want(http.StatusOK)
 	if dbfx.Count(test, `SELECT count(*) FROM decision_request WHERE issue_id = $1`, fixture.issueID) != 1 {
-		test.Fatal("refused re-ask left a second request")
+		test.Fatal("a re-ask inside the window opened a second card")
 	}
+	// Inside the window and after it the repeat replays the open card, with no
+	// second card or banner (CHE-12570).
+	comments, messages, pings := fixture.counts(test)
 	dbfx.Exec(test, `UPDATE decision_request SET created_at = now() - interval '25 hours' WHERE issue_id = $1`, fixture.issueID)
-	testutil.Call(test, testHandler.RequestDecision, fixture.call(body)).Want(http.StatusCreated)
+	testutil.Call(test, testHandler.RequestDecision, fixture.call(body)).Want(http.StatusOK)
+	if dbfx.Count(test, `SELECT count(*) FROM decision_request WHERE issue_id = $1`, fixture.issueID) != 1 {
+		test.Fatal("a repeat after the window opened a second card")
+	}
+	if c, m, p := fixture.counts(test); c != comments || m != messages || p != pings {
+		test.Fatalf("counts after replay = (%d, %d, %d), want unchanged (%d, %d, %d)", c, m, p, comments, messages, pings)
+	}
 }
 
 // A re-ask reads the state again, so its observed_at differs. The guard must
@@ -121,13 +126,9 @@ func TestDecisionRequestReaskIgnoresReadAtTime(test *testing.T) {
 	second.Probes = []string{}
 	second.StateClaims = []decisiontx.StateClaim{{Claim: "The change is ready.", ReadbackCommand: "gh pr view 1 --json isDraft", ObservedAt: at(52 * time.Second)}}
 	body["ask"] = second
-	var refusal map[string]any
-	testutil.Call(test, testHandler.RequestDecision, fixture.call(body)).Want(http.StatusConflict).JSON(&refusal)
-	if message, _ := refusal["error"].(string); !strings.Contains(message, "ICT") {
-		test.Fatalf("refusal must name the time of the earlier ask: %v", refusal)
-	}
+	testutil.Call(test, testHandler.RequestDecision, fixture.call(body)).Want(http.StatusOK)
 	if dbfx.Count(test, `SELECT count(*) FROM decision_request WHERE issue_id = $1`, fixture.issueID) != 1 {
-		test.Fatal("refused re-ask left a second request")
+		test.Fatal("a re-ask inside the window opened a second card")
 	}
 }
 
@@ -188,7 +189,7 @@ func TestDecisionLanesRankOlderDiscussedDMBeforeTheLimit(test *testing.T) {
 	}
 }
 
-func TestDecisionReaskWithFreshSourceCommentIsRefused(test *testing.T) {
+func TestDecisionReaskWithFreshSourceCommentReplaysOpenCard(test *testing.T) {
 	fixture := newSingleCallFixture(test)
 	lane := laneNamingIssue(test, fixture.issueID, fixture.agentID, fixture.humanID, "original discussion")
 	body := fixture.body()
@@ -200,5 +201,5 @@ func TestDecisionReaskWithFreshSourceCommentIsRefused(test *testing.T) {
 	fixture.details.SourceCommentID = sourceID
 	body = fixture.body()
 	body["session_id"] = lane
-	testutil.Call(test, testHandler.RequestDecision, fixture.call(body)).Want(http.StatusConflict)
+	testutil.Call(test, testHandler.RequestDecision, fixture.call(body)).Want(http.StatusOK)
 }

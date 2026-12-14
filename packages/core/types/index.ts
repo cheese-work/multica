@@ -1,4 +1,4 @@
-export type { Issue, IssueStatus, BuiltInIssueStatus, IssuePriority, IssueAssigneeType, IssueMetadata, IssueMetadataValue, IssueReaction, SourceContextAttachment, SourceContextAuthor, SourceContextIssueSnapshot, SourceContextCommentSnapshot, SourceContextSnapshot, SourceContextLimitUsage, SourceContextPreview, CommentPreview, SourceContextAuthorState, IssueSourceContext,
+export type { Issue, IssueStatus, BuiltInIssueStatus, IssuePriority, IssueAssigneeType, IssueMetadata, IssueMetadataValue, IssueReaction, SourceContextAttachment, SourceContextAuthor, SourceContextIssueSnapshot, SourceContextCommentSnapshot, SourceContextSnapshot, SourceContextLimitUsage, SourceContextPreview, CommentPreview, SourceContextAuthorState, IssueSourceContext, AutopilotTriggerSource, IssueAutopilotOrigin,
   IssueDuplicateOf,
   IssueBlocker,
   IssueUnread,
@@ -323,9 +323,12 @@ export type {
   PRAutoLinkReason,
   PullRequestLinkSource,
   ListGitHubInstallationsResponse,
+  GitHubRateLimitBucket,
   GitHubRateLimitCaller,
   GitHubRateLimitInstallation,
   GitHubRateLimitResponse,
+  GitHubRepoBinding,
+  GitHubRepoBindingsResponse,
   GitHubRepository,
   ListGitHubRepositoriesResponse,
   GitHubConnectResponse,
@@ -538,7 +541,7 @@ export type { IssueWakeup, IssueWakeupInput, SystemWakeup, WorkspaceSystemWakeup
 
 export type { WorkspaceWakeup, WorkspaceWakeupPage, WorkspaceWakeupFilters, WakeupScope } from "./issue-wakeup";
 
-export type { ProviderBreaker, ProviderBreakerState } from "./provider-breaker";
+export type { ProviderBreaker, ProviderBreakerProbeMode, ProviderBreakerState } from "./provider-breaker";
 export type { GuardDayCounts, GuardDecision, GuardDecisionAction, GuardDecisionFilters, GuardPluginStats, GuardStats } from "./guard";
 
 export type { WeixinInstallation, ListWeixinInstallationsResponse, WeixinLogin } from "./weixin";

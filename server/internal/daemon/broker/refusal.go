@@ -18,6 +18,7 @@ const (
 	codeWrongRepo   = "wrong_repo"            // the repository is not the pinned one
 	codeRateLimited = "github_rate_limited"   // GitHub refused the token request over a rate limit
 	codeForbidden   = "github_forbidden"      // GitHub refused the token request over permissions
+	codeNotReady    = "pr_not_ready"          // the PR is CONFLICTING or a required check already failed
 	codeUpstream    = "github_upstream_error" // GitHub failed the token request another way
 )
 

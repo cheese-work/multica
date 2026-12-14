@@ -28,7 +28,7 @@ func WriteShim(dir, realGit, multica string) (string, error) {
 // gh with only that token, set in gh's environment and never written to disk. With no token gh does not run: it never falls back to an ambient
 // credential.
 //
-// The read token cannot write, so `gh pr create|edit|ready|comment|close` never reach
+// The read token cannot write, so `gh pr create|edit|ready [--undo]|comment|close` never reach
 // real gh: the wrapper runs `multica git pr --gh-args -- ...`, which sends the
 // same operation through the broker's own-PR path (or refuses it with the exact
 // `multica git pr <op>` command to use). Other gh calls are unchanged.
