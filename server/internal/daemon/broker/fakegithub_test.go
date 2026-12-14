@@ -348,14 +348,17 @@ func (f *fakeGitHub) comment(w http.ResponseWriter, r *http.Request, body []byte
 	json.NewEncoder(w).Encode(map[string]any{"id": 1})
 }
 
-// graphql knows one mutation, the only way GitHub marks a draft ready.
+// graphql knows two mutations, the only way GitHub marks a PR ready or draft.
 func (f *fakeGitHub) graphql(w http.ResponseWriter, _ *http.Request, body []byte) {
 	var in struct {
 		Query     string
 		Variables map[string]string
 	}
 	json.Unmarshal(body, &in)
-	if !strings.Contains(in.Query, "markPullRequestReadyForReview") {
+	mutation := "markPullRequestReadyForReview"
+	if strings.Contains(in.Query, "convertPullRequestToDraft") {
+		mutation = "convertPullRequestToDraft"
+	} else if !strings.Contains(in.Query, mutation) {
 		http.Error(w, "unexpected query", http.StatusBadRequest)
 		return
 	}
@@ -363,12 +366,16 @@ func (f *fakeGitHub) graphql(w http.ResponseWriter, _ *http.Request, body []byte
 	reply := f.gqlReply
 	for _, p := range f.prs {
 		if fmt.Sprintf("PR_node%d", p.Number) == in.Variables["id"] {
-			p.Ready = true
+			if mutation == "convertPullRequestToDraft" {
+				p.Draft, p.Ready = true, false
+			} else {
+				p.Ready = true
+			}
 		}
 	}
 	f.mu.Unlock()
 	if reply == "" {
-		reply = `{"data":{"markPullRequestReadyForReview":{"pullRequest":{"id":"` + in.Variables["id"] + `"}}}}`
+		reply = `{"data":{"` + mutation + `":{"pullRequest":{"id":"` + in.Variables["id"] + `"}}}}`
 	}
 	w.Write([]byte(reply))
 }

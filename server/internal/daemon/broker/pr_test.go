@@ -485,3 +485,83 @@ func TestPRRepoHeadRefusalNamesPinned(t *testing.T) {
 		t.Fatalf("upstream touched: minted %v writes %v", f.minted, f.writeCalls())
 	}
 }
+
+// ready --undo: a run that resolves a conflict turns the PR back into a draft.
+// The same-issue scope is the one of ready, mirrored: it takes an open, unmerged
+// PR that is ready for review, whichever agent or run made it.
+func TestPRDraftSameIssueAcrossRuns(t *testing.T) {
+	t.Parallel()
+	for _, head := range []string{"agent/e5/che-1-aaa111", "agent/e6/che-1-ccc333"} {
+		t.Run(head, func(t *testing.T) {
+			r, f := closeRig(t)
+			p := f.addPR(head, 42) // open, ready for review
+			if code, out := r.pr(t, fmt.Sprintf(`{"op":"draft","number":%d}`, p.Number)); code != 200 {
+				t.Fatalf("status %d: %s", code, out)
+			}
+			if !p.Draft || p.Ready {
+				t.Fatalf("PR not converted to draft: %+v", p)
+			}
+			for _, c := range f.writeCalls() {
+				if strings.Contains(c, "merge") {
+					t.Fatalf("called %s", c)
+				}
+			}
+		})
+	}
+}
+
+func TestPRDraftOwnBranch(t *testing.T) {
+	t.Parallel()
+	r, f := closeRig(t)
+	p := f.addPR(closeRef, 42)
+	if code, out := r.pr(t, fmt.Sprintf(`{"op":"draft","number":%d}`, p.Number)); code != 200 {
+		t.Fatalf("status %d: %s", code, out)
+	}
+	if !p.Draft {
+		t.Fatalf("own PR not converted: %+v", p)
+	}
+}
+
+func TestPRDraftRefusals(t *testing.T) {
+	t.Parallel()
+	r, f := closeRig(t)
+	add := func(head string, repo int64, mut func(*fakePR)) int {
+		p := f.addPR(head, repo)
+		if mut != nil {
+			mut(p)
+		}
+		return p.Number
+	}
+	cases := map[string]int{
+		"other issue":              add("agent/e5/che-2-ccc333", 42, nil),
+		"other agent, other issue": add("agent/e6/che-2-ccc333", 42, nil),
+		"non-agent branch":         add("feature/che-1-ccc333", 42, nil),
+		"foreign repo":             add("agent/e5/che-1-aaa111", 99, nil),
+		"same issue already draft": add("agent/e5/che-1-aaa111", 42, func(p *fakePR) { p.Draft = true }),
+		"same issue merged":        add("agent/e5/che-1-aaa111", 42, func(p *fakePR) { p.Merged, p.Closed = true, true }),
+		"same issue closed":        add("agent/e5/che-1-aaa111", 42, func(p *fakePR) { p.Closed = true }),
+		"own branch merged":        add(closeRef, 42, func(p *fakePR) { p.Merged, p.Closed = true, true }),
+		"own branch closed":        add(closeRef, 42, func(p *fakePR) { p.Closed = true }),
+	}
+	for name, n := range cases {
+		t.Run(name, func(t *testing.T) {
+			if code, out := r.pr(t, fmt.Sprintf(`{"op":"draft","number":%d}`, n)); code != 403 {
+				t.Fatalf("status %d (%s), want 403", code, out)
+			}
+		})
+	}
+	for _, body := range []string{
+		`{"op":"draft"}`,
+		`{"op":"draft","number":1,"title":"x"}`,
+		`{"op":"draft","number":1,"body":"x"}`,
+		`{"op":"draft","number":1,"draft":true}`,
+		`{"op":"draft","number":1,"repo":"other/repo"}`,
+	} {
+		if code, out := r.pr(t, body); code != 400 && code != 403 {
+			t.Fatalf("%s: status %d (%s), want 400 or 403", body, code, out)
+		}
+	}
+	if w := f.writeCalls(); len(w) != 0 {
+		t.Fatalf("GitHub was written: %v", w)
+	}
+}

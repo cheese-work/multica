@@ -3,7 +3,8 @@
 // Usage: node scripts/pr-main-sync.mjs --repo owner/name [--base main] [--dry-run] [--pr 12,34]  (--pr limits the run to those PRs)
 // Safety: an issue with an active author run is skipped; every push is pinned to the PR head
 // we read (`expected_head_sha`), so an author commit made in between is never overwritten and
-// the call is rejected instead. A conflict pushes nothing and opens one task for the PR author.
+// the call is rejected instead. A conflict pushes nothing, converts the PR back to draft (CHE-12788: a
+// conflicting PR must not sit ready for review while agents resolve it) and opens one task for the PR author.
 // Needs a token that can push to PR branches (GH_TOKEN = the ci-app-token App token, not the Actions token,
 // or the new head would not start CI).
 import { spawnSync } from "node:child_process";
@@ -62,7 +63,20 @@ export async function syncPrs({ gh, multica, repo, base, only, print = console.l
       const result = await gh.updateBranch(pr.number, pr.head.sha);
       print(`#${pr.number}: ${result}`);
       // A dry run reports the same split without writing: "would-conflict" opens (prints) the task it would create.
+      if (result === "would-conflict") print(`#${pr.number}: would convert to draft`);
+      let draftError;
+      if (result === "conflict") {
+        // Draft first so the PR leaves review before an agent starts on the conflict; a failed conversion
+        // must not stop the task, so the author still hears about the conflict, and the run reports it at the end.
+        try {
+          await gh.convertToDraft(pr);
+          print(`#${pr.number}: converted to draft`);
+        } catch (e) {
+          draftError = new Error(`convert PR #${pr.number} to draft failed: ${e.message}`);
+        }
+      }
       if ((result === "conflict" || result === "would-conflict") && !(await multica.findConflictTask(pr.number))) await multica.createConflictTask(pr, id);
+      if (draftError) throw draftError;
     } catch (e) {
       if (rateLimited(e)) return print(`#${pr.number}: stopped, API rate limit hit; the next main push retries`);
       print(`#${pr.number}: error ${e.message}`);
@@ -104,7 +118,16 @@ export const classifyUpdateError = (err) => {
   if (/expected head sha|head ref/i.test(err)) return "moved";
 };
 
+// GitHub has no REST endpoint to convert a PR to draft; GraphQL does (the same call as `gh pr ready --undo`).
+// Needs the PR's node id, which the open-PR list already carries.
+export const draftMutation = "mutation($id: ID!) { convertPullRequestToDraft(input: {pullRequestId: $id}) { pullRequest { id isDraft } } }";
+
 export const ghFor = (repo, base, dryRun) => ({
+  convertToDraft: async (pr) => {
+    if (dryRun) return;
+    const r = run("gh", ["api", "graphql", "-f", `query=${draftMutation}`, "-f", `id=${pr.node_id}`, "--jq", ".data.convertPullRequestToDraft.pullRequest.isDraft"]);
+    if (!r.ok || r.out.trim() !== "true") throw new Error(`graphql convertPullRequestToDraft failed: ${r.err}`);
+  },
   remaining: async () => Number(must("gh", ["api", "rate_limit", "--jq", ".resources.core.remaining"])),
   openPrs: async () => must("gh", ["api", "--paginate", `repos/${repo}/pulls?state=open&per_page=100`, "--jq", ".[] | @json"]).split("\n").filter(Boolean).map((l) => JSON.parse(l)),
   behindBy: async (sha) => Number(must("gh", ["api", `repos/${repo}/compare/${base}...${sha}`, "--jq", ".behind_by"])),

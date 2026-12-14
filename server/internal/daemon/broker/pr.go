@@ -18,7 +18,7 @@ import (
 // and a value that is not the pinned repository or task branch is refused. There is no merge,
 // review or settings operation to ask for. Close ends the PR unmerged.
 type PRRequest struct {
-	Op     string  `json:"op"` // create, edit, ready, comment, close
+	Op     string  `json:"op"` // create, edit, ready, draft, comment, close
 	Number int     `json:"number,omitempty"`
 	Title  *string `json:"title,omitempty"`
 	Body   *string `json:"body,omitempty"`
@@ -102,7 +102,7 @@ func (b *Broker) check(pin Pin, req PRRequest) (int, error) {
 			}
 		}
 		return http.StatusForbidden, fmt.Errorf("base %q is not one of %v", req.Base, pin.Bases)
-	case "edit", "ready", "comment", "close":
+	case "edit", "ready", "draft", "comment", "close":
 		if req.Number <= 0 {
 			return bad("%s needs a PR number", req.Op)
 		}
@@ -111,12 +111,12 @@ func (b *Broker) check(pin Pin, req PRRequest) (int, error) {
 			return bad("edit needs a title or a body")
 		case req.Op == "comment" && (req.Body == nil || *req.Body == ""):
 			return bad("comment needs a body")
-		case req.Op != "edit" && req.Title != nil, (req.Op == "ready" || req.Op == "close") && req.Body != nil:
+		case req.Op != "edit" && req.Title != nil, (req.Op == "ready" || req.Op == "draft" || req.Op == "close") && req.Body != nil:
 			return bad("%s takes no title or body of that kind", req.Op)
 		}
 		return 0, nil
 	}
-	return bad("unknown op %q: only create, edit, ready, comment and close exist", req.Op)
+	return bad("unknown op %q: only create, edit, ready, draft, comment and close exist", req.Op)
 }
 
 func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRResult, status int, err error) {
@@ -183,17 +183,21 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 		status, err = b.gh(ctx, g, http.MethodPatch, pulls, map[string]any{"state": "closed"}, nil)
 	case "comment":
 		status, err = b.gh(ctx, g, http.MethodPost, fmt.Sprintf("%s/issues/%d/comments", repo, req.Number), map[string]any{"body": *req.Body}, nil)
-	case "ready": // REST has no endpoint for this; GraphQL does
+	case "ready", "draft": // REST has no endpoint for either; GraphQL does
+		mutation := "markPullRequestReadyForReview"
+		if req.Op == "draft" {
+			mutation = "convertPullRequestToDraft"
+		}
 		var out struct {
 			Data   json.RawMessage            `json:"data"`
 			Errors []struct{ Message string } `json:"errors"`
 		}
 		status, err = b.gh(ctx, g, http.MethodPost, "/graphql", map[string]any{
-			"query":     "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { id } } }",
+			"query":     "mutation($id: ID!) { " + mutation + "(input: {pullRequestId: $id}) { pullRequest { id } } }",
 			"variables": map[string]string{"id": pr.NodeID},
 		}, &out)
 		if err == nil {
-			status, err = http.StatusBadGateway, readyOutcome(out.Data, len(out.Errors) > 0)
+			status, err = http.StatusBadGateway, readyOutcome(mutation, out.Data, len(out.Errors) > 0)
 		}
 	}
 	if err != nil {
@@ -206,17 +210,28 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 // the pinned repository. A PR on the run's own task branch is always the run's
 // own. Otherwise the PR must be on a task branch of the same issue, whichever
 // agent or run made it: edit and comment take an open, unmerged PR; ready and
-// close take an open, unmerged draft. Merge and review are no broker operation.
+// close take an open, unmerged draft; draft takes an open, unmerged PR that is
+// ready for review. Merge and review are no broker operation.
 func closableBy(pin Pin, op string, pr ghPR) bool {
 	if id, _ := pin.repoID(); pr.Head.Repo.ID != id {
 		return false
 	}
 	branch := strings.TrimPrefix(pin.Ref, "refs/heads/")
+	open := pr.State == "open" && !pr.Merged
 	if pr.Head.Ref == branch {
-		return op != "close" || (pr.Draft && pr.State == "open" && !pr.Merged)
+		switch op {
+		case "close":
+			return pr.Draft && open
+		case "draft":
+			return open
+		}
+		return true
 	}
-	if !sameIssueBranch(branch, pr.Head.Ref) || pr.State != "open" || pr.Merged {
+	if !sameIssueBranch(branch, pr.Head.Ref) || !open {
 		return false
+	}
+	if op == "draft" {
+		return !pr.Draft
 	}
 	return pr.Draft || (op != "close" && op != "ready")
 }
@@ -261,25 +276,24 @@ func tagged(title, ref string) string {
 	return title + " " + guard.TagForBranch(strings.TrimPrefix(ref, "refs/heads/"))
 }
 
-// readyOutcome reads a GraphQL answer to the ready mutation. GraphQL answers 200
+// readyOutcome reads a GraphQL answer to the ready or draft mutation (named by mutation). GraphQL answers 200
 // for every outcome, so only two are definite: the success payload with no
 // error, and an error with no data entry at all, which GraphQL raises before it
 // executes anything. An error next to a data entry, or no payload, may have
 // followed a mutation that ran.
-func readyOutcome(data json.RawMessage, hasErrors bool) error {
-	var d struct {
-		Mark *struct {
-			PullRequest *struct{ ID string } `json:"pullRequest"`
-		} `json:"markPullRequestReadyForReview"`
+func readyOutcome(mutation string, data json.RawMessage, hasErrors bool) error {
+	var d map[string]*struct {
+		PullRequest *struct{ ID string } `json:"pullRequest"`
 	}
 	_ = json.Unmarshal(data, &d)
+	mark := d[mutation]
 	switch {
-	case !hasErrors && d.Mark != nil && d.Mark.PullRequest != nil && d.Mark.PullRequest.ID != "":
+	case !hasErrors && mark != nil && mark.PullRequest != nil && mark.PullRequest.ID != "":
 		return nil
 	case hasErrors && len(data) == 0:
 		return notApplied{errors.New("github: graphql request failed before execution")}
 	}
-	return errors.New("github: graphql answer does not show whether the PR was marked ready")
+	return fmt.Errorf("github: graphql answer does not show whether the PR was updated (%s)", mutation)
 }
 
 // gh makes one authorized call and returns the HTTP status to answer with if
