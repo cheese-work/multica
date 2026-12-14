@@ -440,7 +440,8 @@ func (h *Handler) writeIssueLocked(ctx context.Context, q *db.Queries, workspace
 		return issue, current, cancelledWakeups, err
 	}
 	// Last: the decision belongs to the revision this write committed.
-	return issue, current, cancelledWakeups, wf.recordFailover(ctx, q, issue)
+	issue, err = wf.recordFailover(ctx, q, issue)
+	return issue, current, cancelledWakeups, err
 }
 
 // updateIssueStoppingWakeups writes params and, when the write moves the issue
@@ -6143,7 +6144,7 @@ func (h *Handler) updateIssueAtomically(ctx context.Context, workspaceID pgtype.
 	if err := wf.recordStepAssignee(ctx, qtx, issue); err != nil {
 		return db.Issue{}, current, false, fmt.Errorf("record step assignee: %w", err)
 	}
-	if err := wf.recordFailover(ctx, qtx, issue); err != nil {
+	if issue, err = wf.recordFailover(ctx, qtx, issue); err != nil {
 		return db.Issue{}, current, false, fmt.Errorf("record failover decision: %w", err)
 	}
 	if issue.DescriptionRevision != current.DescriptionRevision {

@@ -118,6 +118,19 @@ func PersistWorkflowFailoverDecision(ctx context.Context, q *db.Queries, issue d
 		"config_digest":        dec.ConfigDigest,
 		"candidates":           nonNilCandidates(dec.Candidates),
 	}
+	// A pending run that already holds the selected agent's slot keeps its own
+	// attribution (the enqueue coalesces onto it); say so here, under the issue
+	// lock, instead of rewriting that run to look as if this decision made it.
+	if dec.SelectedAgentID.Valid {
+		pending, perr := q.PendingAssignmentTaskForAgent(ctx, db.PendingAssignmentTaskForAgentParams{IssueID: issue.ID, AgentID: dec.SelectedAgentID})
+		switch {
+		case perr == nil:
+			details["deduplicated"] = true
+			details["existing_task_id"] = util.UUIDToString(pending)
+		case !errors.Is(perr, pgx.ErrNoRows):
+			return WorkflowFailoverRecord{}, fmt.Errorf("workflow failover: read pending run: %w", perr)
+		}
+	}
 	if refusal.RefusalCode != "" {
 		details["refusal_code"] = refusal.RefusalCode
 		details["candidate_scope"] = refusal.CandidateScope

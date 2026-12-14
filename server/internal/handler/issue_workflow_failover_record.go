@@ -46,9 +46,9 @@ func (h *workflowHandoff) failoverState() string {
 // activity in the transaction that commits the handoff. It must run after every
 // write that bumps the issue revision: the decision belongs to the revision the
 // handoff commits at. Any error rolls the whole write back.
-func (w *workflowWrite) recordFailover(ctx context.Context, q *db.Queries, moved db.Issue) error {
+func (w *workflowWrite) recordFailover(ctx context.Context, q *db.Queries, moved db.Issue) (db.Issue, error) {
 	if w == nil || w.handoff == nil {
-		return nil
+		return moved, nil
 	}
 	out := w.handoff.failover
 	if cause := w.handoff.diversityBlocked; cause != nil && cause.failover != nil {
@@ -62,23 +62,23 @@ func (w *workflowWrite) recordFailover(ctx context.Context, q *db.Queries, moved
 		}
 	}
 	if out == nil {
-		return nil
+		return moved, nil
 	}
 	// A snapshot that changed while nothing else on the issue did lands on a
 	// revision that already has a decision: it takes a new one, keeping both.
 	if _, err := q.GetWorkflowDispatchDecisionByRevision(ctx, db.GetWorkflowDispatchDecisionByRevisionParams{IssueID: moved.ID, HandoffRevision: moved.Revision}); err == nil {
 		rev, err := q.BumpIssueRevisionForDecision(ctx, db.BumpIssueRevisionForDecisionParams{ID: moved.ID, WorkspaceID: moved.WorkspaceID})
 		if err != nil {
-			return err
+			return moved, err
 		}
 		moved.Revision = rev
 	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return err
+		return moved, err
 	}
 	var actorID pgtype.UUID
 	if id, err := util.ParseUUID(w.entry.actorID); err == nil {
 		actorID = id
 	}
 	_, err := service.PersistWorkflowFailoverDecision(ctx, q, moved, out.decision, out.step, out.refusal, w.entry.actorType, actorID)
-	return err
+	return moved, err
 }

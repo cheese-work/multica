@@ -1,8 +1,16 @@
 package handler
 
 import (
+	"context"
 	"net/http"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/multica-ai/multica/server/internal/service"
+	"github.com/multica-ai/multica/server/internal/testutil"
+	"github.com/multica-ai/multica/server/internal/util"
 )
 
 type decisionRow struct {
@@ -168,5 +176,285 @@ func TestWorkflowFailoverDecisionReviewerRerouteTaskCarriesDecision(t *testing.T
 	dbfx.QueryRow(t, `SELECT context->'workflow_failover'->>'dispatch_decision_id' FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2`, issueID, c.googleRev).Scan(&taskDecision)
 	if taskDecision != d.ID {
 		t.Fatalf("task decision = %q, want %s", taskDecision, d.ID)
+	}
+}
+
+func taskDecisionID(t *testing.T, issueID, agentID string) string {
+	t.Helper()
+	var id *string
+	dbfx.QueryRow(t, `SELECT context->'workflow_failover'->>'dispatch_decision_id' FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 ORDER BY created_at DESC LIMIT 1`, issueID, agentID).Scan(&id)
+	if id == nil {
+		return ""
+	}
+	return *id
+}
+
+// Create resolves the final agent through the selector on its own transaction
+// and commits issue, decision and activity together; the post-commit task reads
+// the committed decision.
+func TestWorkflowFailoverDecisionCreateReroutesAndCommitsDecision(t *testing.T) {
+	c := newFailoverAuthorCase(t)
+	seedProviderBreaker(t, "anthropic", "open")
+	issue := createIssueForTest(t, map[string]any{"title": "fix(router): create reroute " + workflowTestSuffix(), "project_id": c.projectID, "status": "in_progress"})
+	if issue.AssigneeID == nil || *issue.AssigneeID != c.googleAuthor {
+		t.Fatalf("assignee = %v, want rerouted google author %s", issue.AssigneeID, c.googleAuthor)
+	}
+	d, ok := loadDecision(t, issue.ID)
+	if !ok || d.Reason != "provider_breaker_hold" || d.Selected != c.googleAuthor || d.Original != c.anthropicAuthor {
+		t.Fatalf("decision = %+v ok=%v, want provider_breaker_hold %s -> %s", d, ok, c.anthropicAuthor, c.googleAuthor)
+	}
+	if rev := issueRevision(t, issue.ID); d.Revision != rev {
+		t.Fatalf("decision revision %d != committed revision %d", d.Revision, rev)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_failover' AND details->>'dispatch_decision_id' = $2`, issue.ID, d.ID); n != 1 {
+		t.Fatalf("workflow_failover activity = %d, want 1", n)
+	}
+	if got := taskDecisionID(t, issue.ID, c.googleAuthor); got != d.ID {
+		t.Fatalf("task decision = %q, want %s", got, d.ID)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_role' AND details->>'dispatch_decision_id' = $2`, issue.ID, d.ID); n != 1 {
+		t.Fatalf("role rows with decision = %d, want 1", n)
+	}
+}
+
+// A closed breaker on create changes nothing.
+func TestWorkflowFailoverDecisionCreateClosedBreakerBaseline(t *testing.T) {
+	c := newFailoverAuthorCase(t)
+	issue := createIssueForTest(t, map[string]any{"title": "fix(router): create closed " + workflowTestSuffix(), "project_id": c.projectID, "status": "in_progress"})
+	if issue.AssigneeID == nil || *issue.AssigneeID != c.anthropicAuthor {
+		t.Fatalf("assignee = %v, want baseline %s", issue.AssigneeID, c.anthropicAuthor)
+	}
+	if _, ok := loadDecision(t, issue.ID); ok {
+		t.Fatal("closed breaker create recorded a decision")
+	}
+}
+
+// A process interruption between the create commit and the enqueue needs no
+// request-local state: a later enqueue reads the committed decision.
+func TestWorkflowFailoverDecisionSurvivesInterruptionAfterCreateCommit(t *testing.T) {
+	c := newFailoverAuthorCase(t)
+	seedProviderBreaker(t, "anthropic", "open")
+	issue := createIssueForTest(t, map[string]any{"title": "fix(router): create interrupted " + workflowTestSuffix(), "project_id": c.projectID, "status": "in_progress"})
+	d, ok := loadDecision(t, issue.ID)
+	if !ok {
+		t.Fatal("no decision after create commit")
+	}
+	// The process died before the enqueue: no task exists.
+	dbfx.Exec(t, `DELETE FROM agent_task_queue WHERE issue_id = $1`, issue.ID)
+	current, err := testHandler.Queries.GetIssue(context.Background(), parseUUID(issue.ID))
+	if err != nil {
+		t.Fatalf("load issue: %v", err)
+	}
+	if _, err := testHandler.TaskService.EnqueueTaskForIssue(context.Background(), current); err != nil {
+		t.Fatalf("late enqueue: %v", err)
+	}
+	if got := taskDecisionID(t, issue.ID, c.googleAuthor); got != d.ID {
+		t.Fatalf("late task decision = %q, want %s", got, d.ID)
+	}
+}
+
+// A decision is never borrowed by a different revision or agent.
+func TestWorkflowFailoverDecisionNotReusedForWrongRevisionOrAgent(t *testing.T) {
+	c := newFailoverAuthorCase(t)
+	seedProviderBreaker(t, "anthropic", "open")
+	issue := createIssueForTest(t, map[string]any{"title": "fix(router): wrong revision " + workflowTestSuffix(), "project_id": c.projectID, "status": "in_progress"})
+	dbfx.Exec(t, `DELETE FROM agent_task_queue WHERE issue_id = $1`, issue.ID)
+	// Another write moves the issue to a new revision before the enqueue.
+	dbfx.Exec(t, `UPDATE issue SET revision = revision + 1 WHERE id = $1`, issue.ID)
+	current, _ := testHandler.Queries.GetIssue(context.Background(), parseUUID(issue.ID))
+	if _, err := testHandler.TaskService.EnqueueTaskForIssue(context.Background(), current); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	if got := taskDecisionID(t, issue.ID, c.googleAuthor); got != "" {
+		t.Fatalf("task at a later revision borrowed decision %q", got)
+	}
+	// Right revision, different agent: the decision selected google, not openai.
+	dbfx.Exec(t, `DELETE FROM agent_task_queue WHERE issue_id = $1`, issue.ID)
+	dbfx.Exec(t, `UPDATE workflow_dispatch_decision SET handoff_revision = (SELECT revision FROM issue WHERE id = $1) WHERE issue_id = $1`, issue.ID)
+	dbfx.Exec(t, `UPDATE issue SET assignee_id = $2 WHERE id = $1`, issue.ID, c.openaiAuthor)
+	current, _ = testHandler.Queries.GetIssue(context.Background(), parseUUID(issue.ID))
+	if _, err := testHandler.TaskService.EnqueueTaskForIssue(context.Background(), current); err != nil {
+		t.Fatalf("enqueue other agent: %v", err)
+	}
+	if got := taskDecisionID(t, issue.ID, c.openaiAuthor); got != "" {
+		t.Fatalf("task of another agent borrowed decision %q", got)
+	}
+}
+
+// Deferred create (channel media) inserts its inert task with the decision.
+func TestWorkflowFailoverDecisionDeferredCreateCarriesDecision(t *testing.T) {
+	c := newFailoverAuthorCase(t)
+	seedProviderBreaker(t, "anthropic", "open")
+	req := newRequest("POST", "/api/issues?workspace_id="+testWorkspaceID, nil)
+	wsUUID := parseUUID(testWorkspaceID)
+	res, err := testHandler.IssueService.Create(context.Background(), service.IssueCreateParams{
+		WorkspaceID:     wsUUID,
+		HandoffResolver: testHandler.createHandoffResolver(req, testWorkspaceID, "member", parseUUID(testUserID), parseUUID(testUserID), pgtype.UUID{}, "fix(router): deferred"),
+		Title:           "fix(router): deferred " + workflowTestSuffix(),
+		Status:          "in_progress",
+		Priority:        "none",
+		CreatorType:     "member",
+		CreatorID:       parseUUID(testUserID),
+		ProjectID:       parseUUID(c.projectID),
+	}, service.IssueCreateOpts{AssignedAgentRunFireAt: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	issueID := util.UUIDToString(res.Issue.ID)
+	t.Cleanup(func() { dbfx.Exec(t, `DELETE FROM issue WHERE id = $1`, issueID) })
+	d, ok := loadDecision(t, issueID)
+	if !ok || d.Selected != c.googleAuthor {
+		t.Fatalf("decision = %+v ok=%v, want selected %s", d, ok, c.googleAuthor)
+	}
+	var status string
+	dbfx.QueryRow(t, `SELECT status FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2`, issueID, c.googleAuthor).Scan(&status)
+	if status != "deferred" {
+		t.Fatalf("deferred task status = %q", status)
+	}
+	if got := taskDecisionID(t, issueID, c.googleAuthor); got != d.ID {
+		t.Fatalf("deferred task decision = %q, want %s", got, d.ID)
+	}
+	var channelPending bool
+	dbfx.QueryRow(t, `SELECT (context->>'channel_issue_media_pending')::bool FROM agent_task_queue WHERE issue_id = $1`, issueID).Scan(&channelPending)
+	if !channelPending {
+		t.Fatal("deferred task lost channel_issue_media_pending when failover context was merged")
+	}
+}
+
+// The batch path commits the same decision and attribution as a single update.
+func TestWorkflowFailoverDecisionBatchUpdateCommitsDecision(t *testing.T) {
+	c := newFailoverAuthorCase(t)
+	seedProviderBreaker(t, "anthropic", "open")
+	dbfx.Exec(t, `UPDATE agent SET owner_id = $2 WHERE id = $1`, c.googleAuthor, testUserID)
+	issueID := todoIssue(t, c, "fix(router): decision batch")
+	batchMoveInProgress(t, issueID)
+	d, ok := loadDecision(t, issueID)
+	if !ok || d.Selected != c.googleAuthor {
+		t.Fatalf("decision = %+v ok=%v, want selected %s", d, ok, c.googleAuthor)
+	}
+	if got := taskDecisionID(t, issueID, c.googleAuthor); got != d.ID {
+		t.Fatalf("batch task decision = %q, want %s", got, d.ID)
+	}
+}
+
+// The workflow-edge producer writes decision, activity and run in the caller's
+// transaction, and a rollback takes all of them back.
+func TestWorkflowFailoverDecisionEdgeMoveCommitsAndRollsBackAtomically(t *testing.T) {
+	c := newFailoverAuthorCase(t)
+	setColumnHandoff(t, c.projectID, "in_review", handToAgent(c.anthropicAuthor, "Review it.")).Want(http.StatusOK)
+	seedProviderBreaker(t, "anthropic", "open")
+	ctx := context.Background()
+
+	run := func(commit bool) string {
+		issueID := dbfx.Issue(t, "fix(router): decision edge "+workflowTestSuffix(), testutil.Cols{"project_id": c.projectID, "status": "in_progress"})
+		issue, err := testHandler.Queries.GetIssue(ctx, parseUUID(issueID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx, err := testHandler.TxStarter.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		move, err := testHandler.moveIssueOnEdgeTx(ctx, testHandler.Queries.WithTx(tx), issue, "in_review", "ci_green_advance", nil, true, nil)
+		if err != nil {
+			t.Fatalf("moveIssueOnEdgeTx: %v", err)
+		}
+		if commit {
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			move.AfterCommit(ctx)
+		} else if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return issueID
+	}
+
+	rolled := run(false)
+	if _, ok := loadDecision(t, rolled); ok {
+		t.Fatal("a rolled-back edge move left a decision")
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_failover'`, rolled); n != 0 {
+		t.Fatalf("rolled-back activity = %d", n)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1`, rolled); n != 0 {
+		t.Fatalf("rolled-back tasks = %d", n)
+	}
+
+	committed := run(true)
+	d, ok := loadDecision(t, committed)
+	if !ok || d.Selected != c.googleAuthor || d.Step != "in_review" {
+		t.Fatalf("edge decision = %+v ok=%v, want in_review -> %s", d, ok, c.googleAuthor)
+	}
+	if got := taskDecisionID(t, committed, c.googleAuthor); got != d.ID {
+		t.Fatalf("edge task decision = %q, want %s", got, d.ID)
+	}
+}
+
+// A failure while persisting the decision rolls the whole write back: no
+// assignment, no task, no activity, and no anonymous alternate.
+func TestWorkflowFailoverDecisionPersistenceFailureRollsBackWrite(t *testing.T) {
+	c := newFailoverAuthorCase(t)
+	seedProviderBreaker(t, "anthropic", "open")
+	dbfx.Exec(t, `CREATE OR REPLACE FUNCTION workflow_dispatch_decision_inject_failure() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'injected decision failure'; END $$ LANGUAGE plpgsql`)
+	dbfx.Exec(t, `CREATE TRIGGER workflow_dispatch_decision_inject BEFORE INSERT ON workflow_dispatch_decision FOR EACH ROW EXECUTE FUNCTION workflow_dispatch_decision_inject_failure()`)
+	dropped := false
+	drop := func() {
+		if dropped {
+			return
+		}
+		dropped = true
+		dbfx.Exec(t, `DROP TRIGGER IF EXISTS workflow_dispatch_decision_inject ON workflow_dispatch_decision`)
+		dbfx.Exec(t, `DROP FUNCTION IF EXISTS workflow_dispatch_decision_inject_failure()`)
+	}
+	t.Cleanup(drop)
+
+	issueID := todoIssue(t, c, "fix(router): decision rollback")
+	before := issueRevision(t, issueID)
+	updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusInternalServerError)
+	drop()
+	if st, _, id := issueStatusAndAssignee(t, issueID); st != "todo" || id == c.googleAuthor {
+		t.Fatalf("state after failed persist = (%s,%s), want unchanged todo", st, id)
+	}
+	if after := issueRevision(t, issueID); after != before {
+		t.Fatalf("revision %d -> %d, want rolled back", before, after)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1`, issueID); n != 0 {
+		t.Fatalf("tasks = %d, want 0", n)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action IN ('workflow_failover', 'workflow_role')`, issueID); n != 0 {
+		t.Fatalf("failover/role activity = %d, want 0", n)
+	}
+	// The same move succeeds once the failure is gone: nothing was left half done.
+	updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+	if d, ok := loadDecision(t, issueID); !ok || d.Selected != c.googleAuthor {
+		t.Fatalf("retry decision = %+v ok=%v", d, ok)
+	}
+}
+
+// A pending run that already holds the (issue, agent) slot keeps its own
+// attribution: the new decision never overwrites it. The held primary is also
+// the issue's live executor and has no healthy alternate, so the work keeps its
+// assignment (no_healthy_fallback) and the enqueue coalesces onto the old run.
+func TestWorkflowFailoverDecisionDuplicatePendingTaskKeepsItsAttribution(t *testing.T) {
+	c := newFailoverAuthorCase(t)
+	seedProviderBreaker(t, "anthropic", "open")
+	seedProviderBreaker(t, "google", "open")
+	issueID := todoIssue(t, c, "fix(router): decision dedup")
+	dbfx.Task(t, c.anthropicAuthor, testutil.Cols{"issue_id": issueID, "runtime_id": agentRuntime(t, c.anthropicAuthor), "status": "queued"})
+	updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+	d, ok := loadDecision(t, issueID)
+	if !ok || d.Reason != "no_healthy_fallback" || d.Selected != c.anthropicAuthor {
+		t.Fatalf("decision = %+v ok=%v, want no_healthy_fallback keeping %s", d, ok, c.anthropicAuthor)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status IN ('queued','dispatched','running')`, issueID, c.anthropicAuthor); n != 1 {
+		t.Fatalf("pending tasks = %d, want the single pre-existing one", n)
+	}
+	if got := taskDecisionID(t, issueID, c.anthropicAuthor); got != "" {
+		t.Fatalf("pre-existing task was re-attributed to decision %q", got)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_failover' AND details->>'deduplicated' = 'true' AND details->>'dispatch_decision_id' = $2`, issueID, d.ID); n != 1 {
+		t.Fatalf("activity reporting deduplication = %d, want 1", n)
 	}
 }

@@ -32,20 +32,6 @@ func (q *Queries) BumpIssueRevisionForDecision(ctx context.Context, arg BumpIssu
 	return revision, err
 }
 
-const deleteWorkflowDispatchDecisionsForIssue = `-- name: DeleteWorkflowDispatchDecisionsForIssue :exec
-DELETE FROM workflow_dispatch_decision WHERE issue_id = $1 AND workspace_id = $2
-`
-
-type DeleteWorkflowDispatchDecisionsForIssueParams struct {
-	IssueID     pgtype.UUID `json:"issue_id"`
-	WorkspaceID pgtype.UUID `json:"workspace_id"`
-}
-
-func (q *Queries) DeleteWorkflowDispatchDecisionsForIssue(ctx context.Context, arg DeleteWorkflowDispatchDecisionsForIssueParams) error {
-	_, err := q.db.Exec(ctx, deleteWorkflowDispatchDecisionsForIssue, arg.IssueID, arg.WorkspaceID)
-	return err
-}
-
 const getWorkflowDispatchDecision = `-- name: GetWorkflowDispatchDecision :one
 SELECT id, workspace_id, issue_id, handoff_revision, original_agent_id, selected_agent_id, selected_runtime_id, original_provider, selected_provider, step, reason, breaker_state, observed_at, config_digest, candidate_evidence, created_at FROM workflow_dispatch_decision WHERE id = $1 AND workspace_id = $2
 `

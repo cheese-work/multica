@@ -758,20 +758,52 @@ func (e *createHandoffError) Error() string { return e.message }
 // calls it under the catalog and project locks.
 func (h *Handler) createHandoffResolver(r *http.Request, workspaceID, creatorType string, creatorID, requestedByID, workflowID pgtype.UUID, title string) service.CreateHandoffResolver {
 	wsUUID := parseUUID(workspaceID)
-	return func(ctx context.Context, step issueworkflow.Step, project db.Project) (pgtype.Text, pgtype.UUID, error) {
-		humans, err := h.workflowHumans(ctx, h.Queries, step, project, wsUUID, requestedByID, workflowSubject{Title: title, WorkflowID: workflowID, ProjectID: project.ID})
+	return func(ctx context.Context, q *db.Queries, step issueworkflow.Step, project db.Project) (service.CreateHandoff, error) {
+		humans, err := h.workflowHumans(ctx, q, step, project, wsUUID, requestedByID, workflowSubject{Title: title, WorkflowID: workflowID, ProjectID: project.ID})
 		if err != nil {
-			return pgtype.Text{}, pgtype.UUID{}, err
+			return service.CreateHandoff{}, err
 		}
 		assigneeType, assigneeID, ok := issueworkflow.ResolveHandler(step, project, creatorType, creatorID, humans)
-		if !ok || h.handoffTargetRetired(ctx, h.Queries, wsUUID, assigneeType, assigneeID) {
-			return pgtype.Text{}, pgtype.UUID{}, nil
+		if !ok || h.handoffTargetRetired(ctx, q, wsUUID, assigneeType, assigneeID) {
+			return service.CreateHandoff{}, nil
 		}
 		assignee := pgtype.Text{String: assigneeType, Valid: true}
 		if status, msg := h.validateAssigneePair(ctx, r, workspaceID, assignee, assigneeID); status != 0 {
-			return pgtype.Text{}, pgtype.UUID{}, &createHandoffError{status: status, message: msg}
+			return service.CreateHandoff{}, &createHandoffError{status: status, message: msg}
 		}
-		return assignee, assigneeID, nil
+		out := service.CreateHandoff{AssigneeType: assignee, AssigneeID: assigneeID}
+		if assigneeType != issueworkflow.HandlerAgent {
+			return out, nil
+		}
+		// The final automatic agent goes through the failover selector on the
+		// create transaction's queries, like every update producer.
+		actorType, actorID := h.resolveActor(r, requestUserID(r), workspaceID)
+		dec, err := service.SelectWorkflowFailover(ctx, q, service.FailoverSelectInput{
+			WorkspaceID:      wsUUID,
+			ProjectID:        project.ID,
+			Title:            title,
+			Step:             step.StatusKey,
+			PrimaryAgentID:   assigneeID,
+			AccountableID:    assigneeID,
+			ActorType:        actorType,
+			ActorID:          actorID,
+			OriginatorUserID: h.invokeOriginatorFromRequest(r, actorType, actorID),
+			CanInvoke: func(ctx context.Context, _ *db.Queries, agent db.Agent) (bool, error) {
+				status, _ := h.validateAssigneePair(ctx, r, workspaceID, assignee, agent.ID)
+				return status == 0, nil
+			},
+		})
+		if err != nil {
+			return service.CreateHandoff{}, err
+		}
+		if !service.FailoverDecisionRecordable(dec) {
+			return out, nil
+		}
+		out.Failover = &dec
+		if dec.Rerouted {
+			out.AssigneeID = dec.SelectedAgentID
+		}
+		return out, nil
 	}
 }
 

@@ -35,9 +35,6 @@ WHERE workspace_id = $1
 ORDER BY observed_at, id
 LIMIT sqlc.arg(row_limit)::int;
 
--- name: DeleteWorkflowDispatchDecisionsForIssue :exec
-DELETE FROM workflow_dispatch_decision WHERE issue_id = $1 AND workspace_id = $2;
-
 -- A changed selection snapshot committed without any other issue change (a
 -- changed parked exhaustion) takes a new revision, so its decision is distinct
 -- history beside the earlier one, never an overwrite.
