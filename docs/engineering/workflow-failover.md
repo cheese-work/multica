@@ -126,6 +126,8 @@ Other refusals keep their existing behaviour: a missing route or pool, unknown-o
      "recommendation": "Enable, after the local cutover passed.",
      "recommended_option": "Enable",
      "default_if_no_reply": "No action until you pick.",
+     "source_issue_id": "<issue-uuid>",
+     "source_comment_id": "<comment-uuid>",
      "state_claims": [
        {
          "claim": "workflow_failover is not set today",
@@ -136,7 +138,7 @@ Other refusals keep their existing behaviour: a missing route or pool, unknown-o
    }
    ```
 
-   Set `observed_at` to the time you ran the readback; the server refuses a value older than 2 hours. Run `multica decision request --help` for every ask field and the lint rules.
+   Replace `<issue-uuid>` with the UUID of the issue you pass to `--issue`, and `<comment-uuid>` with the UUID of an existing comment on that issue. Both must be UUIDs, not identifiers such as CHE-123. Set `observed_at` to the time you ran the readback; the server refuses a value older than 2 hours. Run `multica decision request --help` for every ask field and the lint rules.
 
 3. A person approves the card. The card is compare-and-swap: it carries the digest of the setting as read, and approval is refused if the stored value changed in between. Agent and runtime IDs are checked again at approval.
 4. Read the stored value back: `multica workspace get --output json` and inspect `settings.workflow_failover`.
