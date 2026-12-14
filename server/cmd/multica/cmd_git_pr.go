@@ -12,14 +12,15 @@ import (
 )
 
 var gitPRCmd = &cobra.Command{
-	Use:   "pr create|edit|ready|comment|close",
+	Use:   "pr create|edit|ready|draft|comment|close",
 	Short: "Operate on this run's own pull request through the daemon's broker",
-	Long: "Creates a PR from the task branch, edits its title or body, marks it ready, comments on it, or closes it unmerged.\n" +
+	Long: "Creates a PR from the task branch, edits its title or body, marks it ready, converts it back to a draft, comments on it, or closes it unmerged.\n" +
 		"Only a PR whose head is this run's task branch, or a task branch of the same issue left by an earlier run\n" +
-		"(any agent), is accepted: edit and comment take an open PR, ready and close an open draft. A PR of another\n" +
+		"(any agent), is accepted: edit and comment take an open PR, ready and close an open draft, draft an open PR that is ready for review\n" +
+		"(what `gh pr ready --undo` does, for a run that resolves a merge conflict). A PR of another\n" +
 		"issue or on a non-agent branch is refused. There is no merge and no review approval.\n" +
 		"The body comes from --body or --body-file (\"-\" reads stdin). The `gh` wrapper in a restricted run maps\n" +
-		"`gh pr create|edit|ready|comment|close` to this command (--gh-args), because its own token is read-only.\n" +
+		"`gh pr create|edit|ready [--undo]|comment|close` to this command (--gh-args), because its own token is read-only.\n" +
 		"Before create or edit it checks the PR text on this machine (Changelog line, the base's .github/agent-rules.yml, the\n" +
 		"public-fork name rule, identity literals) and stops with one fix per problem. The [merge] or [squash] tag is added for you.",
 	Args: cobra.ArbitraryArgs,
@@ -29,7 +30,7 @@ var gitPRCmd = &cobra.Command{
 func init() {
 	gitCmd.AddCommand(gitPRCmd)
 	f := gitPRCmd.Flags()
-	f.Int("number", 0, "PR number (edit, ready, comment, close)")
+	f.Int("number", 0, "PR number (edit, ready, draft, comment, close)")
 	f.String("title", "", "PR title (create, edit)")
 	f.String("body", "", "PR body (create, edit) or comment text (comment)")
 	f.String("base", "", "Base branch (create)")
@@ -54,7 +55,7 @@ func runGitPR(cmd *cobra.Command, args []string) error {
 		return runPRRequest(cmd, sock, req)
 	}
 	if len(args) != 1 {
-		return errors.New("usage: multica git pr create|edit|ready|comment|close [flags]")
+		return errors.New("usage: multica git pr create|edit|ready|draft|comment|close [flags]")
 	}
 	req.Op = args[0]
 	req.Number, _ = f.GetInt("number")

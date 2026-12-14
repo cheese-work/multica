@@ -187,7 +187,18 @@ const (
 	ServiceOpOwnershipUnion ServiceOp = "ownership_union"
 	// ServiceOpRouteSignal delivers a ControlSignal to the owner of its task.
 	ServiceOpRouteSignal ServiceOp = "route_signal"
+	// ServiceOpCleanupAcquire asks for the exclusive cleanup lease; the
+	// response carries a CleanupGrant.
+	ServiceOpCleanupAcquire ServiceOp = "cleanup_acquire"
+	// ServiceOpCleanupRelease drops the cleanup lease.
+	ServiceOpCleanupRelease ServiceOp = "cleanup_release"
 )
+
+// CleanupGrant is the answer to a cleanup lease request.
+type CleanupGrant struct {
+	Granted bool   `json:"granted"`
+	Reason  string `json:"reason,omitempty"`
+}
 
 type BudgetTaskSpec struct {
 	TaskID  string `json:"task_id"`
