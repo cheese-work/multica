@@ -64,7 +64,6 @@ func TestSweepResetPassesGatedTodoStep(t *testing.T) {
 	failedTasks, err := queries.FailStaleTasks(ctx, db.FailStaleTasksParams{
 		DispatchTimeoutSecs:       300.0,
 		RunningTimeoutSecs:        1.0,
-		RuntimeStaleSecs:          staleThresholdSeconds,
 		RuntimeReconnectGraceSecs: defaultRuntimeReconnectGrace.Seconds(),
 	})
 	if err != nil {

@@ -176,8 +176,9 @@ type ExecOptions struct {
 	// selected by Model. Other backends ignore this field.
 	OpenclawModelOverride string
 	// ClaudeSettingsPath is a daemon-owned, task-local settings file passed
-	// through Claude Code's --settings flag. It currently carries restrictive
-	// runtime-skill overrides only; other providers ignore it.
+	// through Claude Code's --settings flag. It carries restrictive
+	// runtime-skill overrides and, when the workspace opts in, blank commit and
+	// PR attribution (claude_strip_attribution); other providers ignore it.
 	ClaudeSettingsPath string
 	// SupplementHookCommand is the argv of the provider's multica hook relay
 	// (the daemon's own binary followed by CursorHookHelperArg or

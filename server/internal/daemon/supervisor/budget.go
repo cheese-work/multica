@@ -3,6 +3,7 @@ package supervisor
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 )
 
@@ -434,4 +435,48 @@ func (b *AdmissionBudget) HandleServiceRequest(genID string, req ServiceRequestP
 		resp.Error = fmt.Sprintf("unknown service op %q", req.Op)
 	}
 	return resp
+}
+
+// ownedByOthers returns the tasks charged to generations other than exclude and
+// the number of their reservations still waiting on a claim response.
+func (b *AdmissionBudget) ownedByOthers(exclude string) (taskIDs []string, claimsInFlight int) {
+	if b == nil {
+		return nil, 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	seen := make(map[string]struct{})
+	for key := range b.tasks {
+		if key.genID == exclude {
+			continue
+		}
+		if _, dup := seen[key.taskID]; !dup {
+			seen[key.taskID] = struct{}{}
+			taskIDs = append(taskIDs, key.taskID)
+		}
+	}
+	for _, r := range b.reservations {
+		if r.genID != exclude {
+			claimsInFlight++
+		}
+	}
+	sort.Strings(taskIDs)
+	return taskIDs, claimsInFlight
+}
+
+// taskOwners returns every generation that holds taskID.
+func (b *AdmissionBudget) taskOwners(taskID string) []string {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var owners []string
+	for key := range b.tasks {
+		if key.taskID == taskID {
+			owners = append(owners, key.genID)
+		}
+	}
+	sort.Strings(owners)
+	return owners
 }

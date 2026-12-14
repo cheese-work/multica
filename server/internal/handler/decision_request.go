@@ -131,8 +131,8 @@ type decisionRequestResult struct {
 	BackingLane bool
 	Warnings    []string
 	Replayed    bool
-	// ServedByOpenCard marks a replay of another agent's open card for the same
-	// scope: --recovers clears its event against that card.
+	// ServedByOpenCard marks a replay of the open (or, for --recovers, the
+	// answered) card of the same scope: --recovers clears its event against it.
 	ServedByOpenCard bool
 	Action           *db.DecisionAction
 	// PingItem is set only when the ping was recorded inside the request
@@ -250,6 +250,16 @@ func (handler *Handler) createDecisionRequestOnce(request *http.Request, issue d
 		if prior, err := findDecisionRequestRetry(request.Context(), handler.Queries, issue, agentID, taskID, input); err != nil || prior.Request.ID.Valid {
 			return prior, err
 		}
+		// No person and no lane: ask the issue's requester, else the workspace owner.
+		if !input.SessionID.Valid {
+			defaulted, err := defaultAskRecipient(request.Context(), handler.Queries, issue)
+			if err != nil {
+				return empty, err
+			}
+			input.HumanUserID = defaulted
+		}
+	}
+	if !input.HumanUserID.Valid {
 		return empty, decisionIntentRefusal{http.StatusForbidden, "decision request requires a named person (for) or an open intent naming the lane's person"}
 	}
 	return finish(func() (decisionRequestResult, error) {
@@ -613,10 +623,10 @@ func (handler *Handler) createDecisionRequestTx(request *http.Request, issue db.
 	if err != nil {
 		return empty, err
 	}
-	// Another agent's open card already asks this person this scope: the window
+	// An open card already asks this person this scope: the window
 	// is spent on that card, as a new request would have spent it.
 	if input.Proposal == nil && input.Batch == nil {
-		open, found, err := findOpenSameIssueScopeCard(ctx, queries, issue, intent.AgentID, session.CreatorID, input.EscalationClass, effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed))
+		open, found, err := findOpenSameIssueScopeCard(ctx, queries, issue, intent.AgentID, session.CreatorID, input.EscalationClass, effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed), input.Recovers.Valid)
 		if err != nil {
 			return empty, err
 		}
@@ -993,7 +1003,7 @@ func (handler *Handler) singleCallDecisionIn(request *http.Request, queries *db.
 	}
 	if input.Proposal == nil && input.Batch == nil {
 		scopeKey := effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed)
-		if open, found, err := findOpenSameIssueScopeCard(ctx, queries, issue, agentID, input.HumanUserID, input.EscalationClass, scopeKey); err != nil || found {
+		if open, found, err := findOpenSameIssueScopeCard(ctx, queries, issue, agentID, input.HumanUserID, input.EscalationClass, scopeKey, input.Recovers.Valid); err != nil || found {
 			return decisionRequestResult{Request: open, Replayed: found, ServedByOpenCard: found}, err
 		}
 	}

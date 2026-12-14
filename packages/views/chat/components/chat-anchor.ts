@@ -12,7 +12,7 @@ export interface ChatAnchor {
   atLiveEnd: boolean;
 }
 
-/** View-state entry key. The route's pathname is added by the platform. */
+/** View-state entry key. Desktop adds the route pathname; web shares it across routes. */
 export const chatAnchorKey = (sessionId: string) => `chat::${sessionId}`;
 
 export function serializeChatAnchor(anchor: ChatAnchor): string {

@@ -412,6 +412,12 @@
       "label": "Preset",
       "inherit": "Inherit",
       "base": "Base"
+    },
+    "runtime": {
+      "label": "Среда выполнения",
+      "override": "переопределено",
+      "offline": "не в сети",
+      "reset": "Сбросить по умолчанию"
     }
   },
   "decision_banner": {

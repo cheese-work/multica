@@ -247,6 +247,17 @@ export interface GitHubRateLimitInstallation {
   /** Write-headroom floor: below it the server stops background reads. */
   floor: number;
   throttled: boolean;
+  /** The separate GraphQL bucket; absent until the server has observed it. */
+  graphql?: GitHubRateLimitBucket;
+}
+
+/** One GraphQL quota window of an installation. */
+export interface GitHubRateLimitBucket {
+  remaining: number;
+  limit: number;
+  reset_at: string;
+  floor: number;
+  throttled: boolean;
 }
 
 /** Server GitHub requests of one API family since the server started. */
@@ -258,6 +269,28 @@ export interface GitHubRateLimitCaller {
   not_modified: number;
   deduped: number;
   shed: number;
+}
+
+/** One workspace GitHub repository and its GitHub repository ID binding (CHE-12428). */
+export interface GitHubRepoBinding {
+  url: string;
+  full_name: string;
+  /** Null while no GitHub App installation reports the repository. */
+  github_repo_id: number | null;
+  bound: boolean;
+  synced_at: string | null;
+}
+
+/** GET /api/workspaces/:id/github/repo-bindings and its sync POST. */
+export interface GitHubRepoBindingsResponse {
+  repositories: GitHubRepoBinding[];
+  bound_count: number;
+  unbound_count: number;
+  can_manage: boolean;
+  /** False when the server has no GitHub App credentials, so sync is unavailable. */
+  sync_configured: boolean;
+  /** Installations the last sync could not list; their repositories stay unbound until the next sync. */
+  sync_errors?: number;
 }
 
 export interface GitHubRateLimitResponse {
