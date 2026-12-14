@@ -163,7 +163,19 @@ func (p IssueCreateParams) keepsNamedAuthor(ctx context.Context, def *issueworkf
 // CreateHandoffResolver resolves, and checks the caller may use, the handler of
 // the workflow step a new issue enters. It returns no assignee when the step
 // resolves to nobody.
-type CreateHandoffResolver func(ctx context.Context, step issueworkflow.Step, project db.Project) (assigneeType pgtype.Text, assigneeID pgtype.UUID, err error)
+//
+// q is the create transaction's queries: the resolution, the failover selector
+// it runs and every read in them see the same locks as the insert (CHE-11539).
+type CreateHandoffResolver func(ctx context.Context, q *db.Queries, step issueworkflow.Step, project db.Project) (CreateHandoff, error)
+
+// CreateHandoff is a resolved create handoff: the handler, and the typed
+// failover decision behind it when the selector rerouted or retained a held
+// handler. Failover is nil when the baseline stands.
+type CreateHandoff struct {
+	AssigneeType pgtype.Text
+	AssigneeID   pgtype.UUID
+	Failover     *FailoverDecision
+}
 
 // CreatePropertyGate refuses a create whose properties the workflow's gates
 // cannot accept. properties is the canonical JSONB bag, keyed by property id.
@@ -635,18 +647,20 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 	// The handler of the step the issue lands on comes from the workflow as it
 	// stands under the locks. An earlier unlocked read can name the former
 	// workflow's handler, or none, after a switch.
+	var createFailover *FailoverDecision
 	if p.HandoffResolver != nil {
 		if !p.AssigneeNamed {
 			p.AssigneeType, p.AssigneeID = pgtype.Text{}, pgtype.UUID{}
 		}
 		if def != nil {
 			if step, ok := def.Step(p.Status); ok && step.HandsOff() && !p.keepsNamedAuthor(ctx, def, step) {
-				assigneeType, assigneeID, err := p.HandoffResolver(ctx, step, workflowProject)
+				handoff, err := p.HandoffResolver(ctx, qtx, step, workflowProject)
 				if err != nil {
 					return IssueCreateResult{}, err
 				}
-				if assigneeID.Valid {
-					p.AssigneeType, p.AssigneeID = assigneeType, assigneeID
+				if handoff.AssigneeID.Valid {
+					p.AssigneeType, p.AssigneeID = handoff.AssigneeType, handoff.AssigneeID
+					createFailover = handoff.Failover
 				}
 			}
 		}
@@ -937,6 +951,18 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 		return IssueCreateResult{}, fmt.Errorf("follow new issue: %w", err)
 	}
 
+	// The durable failover decision commits with the issue, before any task is
+	// prepared: the deferred task below and the post-commit enqueue both read it
+	// by the committed revision and selected identity.
+	if createFailover != nil && FailoverDecisionRecordable(*createFailover) && issue.AssigneeID.Valid && issue.AssigneeID == createFailover.SelectedAgentID {
+		if issue, err = qtx.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: issue.ID, WorkspaceID: p.WorkspaceID}); err != nil {
+			return IssueCreateResult{}, fmt.Errorf("reload issue: %w", err)
+		}
+		if _, err := PersistWorkflowFailoverDecision(ctx, qtx, issue, *createFailover, issue.Status, FailoverRefusalEvidence{}, p.CreatorType, p.CreatorID); err != nil {
+			return IssueCreateResult{}, err
+		}
+	}
+
 	if !opts.AssignedAgentRunFireAt.IsZero() && s.shouldEnqueueAgentTaskWithQueries(ctx, qtx, issue) {
 		// The issue must never become visible without its media-gated assigned
 		// task. Inserting both rows through qtx makes the unique-index winner
@@ -1026,10 +1052,11 @@ func shouldSkipTodoOnCreate(ctx context.Context, qtx *db.Queries, p IssueCreateP
 		if p.HandoffResolver == nil {
 			return false, nil
 		}
-		resolvedType, resolvedID, err = p.HandoffResolver(ctx, inProgressStep, project)
+		handoff, err := p.HandoffResolver(ctx, qtx, inProgressStep, project)
 		if err != nil {
 			return false, err
 		}
+		resolvedType, resolvedID = handoff.AssigneeType, handoff.AssigneeID
 	}
 	hasExpectedAgent := resolvedID.Valid && resolvedType.String == "agent"
 	if p.AssigneeNamed {
