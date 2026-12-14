@@ -93,7 +93,15 @@ func TestTaskReadsExposeClaimedModel(t *testing.T) {
 					t.Errorf("task %s: claimed_model = %#v, want %#v", id, got, wantValue)
 				}
 			}
-			if strings.Contains(string(body), "current-agent-model") {
+			// provenance.model (CHE-12126) deliberately falls back to the agent's
+			// model; only claimed_model must never be synthesized from it.
+			var rows []map[string]any
+			_ = json.Unmarshal(body, &rows)
+			for _, row := range rows {
+				delete(row, "provenance")
+			}
+			stripped, _ := json.Marshal(rows)
+			if strings.Contains(string(stripped), "current-agent-model") {
 				t.Errorf("claimed_model must not be synthesized from the agent's current model: %s", body)
 			}
 		})

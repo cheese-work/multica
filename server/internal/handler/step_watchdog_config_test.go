@@ -347,7 +347,9 @@ func TestStepWatchdogCorrectedCandidatesAndUpgradeParity(t *testing.T) {
 	pausedProjectIssue := seedIssue("in_progress", 5*time.Hour, testutil.Cols{"project_id": pausedProjectID})
 
 	withOpenChild := seedIssue("in_progress", 5*time.Hour)
-	dbfx.Issue(t, "open child", testutil.Cols{"parent_issue_id": withOpenChild, "status": "in_progress"})
+	// CHE-12237: only an open child with a live continuation keeps its parent quiet.
+	liveChild := dbfx.Issue(t, "open child", testutil.Cols{"parent_issue_id": withOpenChild, "status": "in_progress"})
+	dbfx.Task(t, author, testutil.Cols{"issue_id": liveChild, "status": "running", "runtime_id": handlerTestRuntimeID(t)})
 
 	withOpenDecision := seedIssue("in_progress", 5*time.Hour)
 	decisionSession := dbfx.Insert(t, "chat_session", testutil.Cols{"workspace_id": testWorkspaceID, "agent_id": author, "creator_id": testUserID, "title": "sw open decision"})

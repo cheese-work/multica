@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AnimatePresence } from "motion/react";
+import { AnimatePresence, motion, useIsPresent } from "motion/react";
 import { toast } from "sonner";
 import { useQuery } from "@tanstack/react-query";
 import { Virtuoso, type Components, type VirtuosoHandle } from "react-virtuoso";
@@ -31,9 +31,15 @@ import {
   AlertTriangle,
   ArrowUp,
   ArrowUpRight,
+  FileText,
   Pencil,
   RotateCw,
+  Search,
+  Terminal,
+  Wrench,
 } from "@multica/ui/icons";
+import { NumberFlow } from "@multica/ui/components/ui/number-flow";
+import { UI_EASE_IN, UI_EASE_OUT, UI_MOTION_DURATION } from "@multica/ui/lib/motion";
 import { CopyCheckIcon } from "@multica/ui/components/common/copy-check-icon";
 import { TruncatedTooltip } from "@multica/ui/components/common/truncated-tooltip";
 import { useScrollFade } from "@multica/ui/hooks/use-scroll-fade";
@@ -58,11 +64,16 @@ import type {
 } from "@multica/core/types";
 import type { ChatTimelineItem } from "@multica/core/chat";
 import { buildTimeline } from "../../common/task-transcript";
-import { readCommandInput, traceToolArgSummary } from "../../common/task-transcript/trace-event-presenter";
+import {
+  readCommandInput,
+  traceEventSummary,
+  traceToolArgSummary,
+} from "../../common/task-transcript/trace-event-presenter";
 import { OnboardingStarterCards } from "./onboarding-starter-cards";
 import { TaskStatusPill } from "./task-status-pill";
 import { CHAT_COLUMN, CHAT_GUTTER } from "./chat-column";
 import { FOLLOW_EDGE_THRESHOLD } from "../../common/task-transcript/transcript-follow";
+import { createCorrectionGuard, type CorrectionGuard } from "../../common/scroll-guard";
 import { LIVE_END_ROW_ATTR, useStickToBottom } from "./stick-to-bottom";
 import { chatAnchorKey, parseChatAnchor, serializeChatAnchor, type ChatAnchor } from "./chat-anchor";
 import { useBindViewStateWriter, useRestoredViewState } from "../../platform";
@@ -71,6 +82,7 @@ import { formatElapsedMs } from "../lib/format";
 import {
   canonicalAnswerText,
   extractCopyText,
+  liftLatestNarration,
   splitTimeline,
 } from "../lib/copy-text";
 import { stripChatQuickActionsProtocol } from "../lib/quick-actions";
@@ -179,6 +191,8 @@ const FLASH_MS = 1500;
 const JUMP_AIM_MS = 1000;
 /** How long a restored list keeps its saved position as the target while Virtuoso lands it. */
 const RESTORE_SETTLE_MS = 1000;
+/** After touchend, iOS momentum keeps scrolling: no anchor writes for this long. */
+const TOUCH_COAST_MS = 300;
 /** Min gap between persisted scroll-anchor writes; the in-memory anchor stays per-frame (CHE-3234). */
 const ANCHOR_PERSIST_MS = 500;
 
@@ -274,6 +288,48 @@ function ChatListHeader({ context }: { context?: ChatListContext }) {
   );
 }
 
+function AnimatedStatusPillSlot({
+  pendingTask,
+  taskMessages,
+  availability,
+  wakeupAgentId,
+  avatar,
+}: {
+  pendingTask: ChatPendingTask;
+  taskMessages: readonly TaskMessagePayload[];
+  availability: AgentAvailability | undefined;
+  /** Fork: a wakeup-fired task keeps its wakeup reply rail around the pill. */
+  wakeupAgentId?: string;
+  avatar?: boolean;
+}) {
+  const isPresent = useIsPresent();
+  const reduceMotion = useReducedMotion();
+  return (
+    <motion.div
+      inert={!isPresent}
+      initial={reduceMotion ? false : { opacity: 0, y: 4 }}
+      animate={{
+        opacity: 1,
+        y: 0,
+        transition: { duration: reduceMotion ? 0 : UI_MOTION_DURATION.fast, ease: UI_EASE_OUT },
+      }}
+      exit={{
+        opacity: 0,
+        y: reduceMotion ? 0 : 4,
+        transition: { duration: reduceMotion ? 0 : UI_MOTION_DURATION.micro, ease: UI_EASE_IN },
+      }}
+    >
+      <WithWakeupRail agentId={wakeupAgentId} avatar={avatar}>
+        <TaskStatusPill
+          pendingTask={pendingTask}
+          taskMessages={taskMessages}
+          availability={availability}
+        />
+      </WithWakeupRail>
+    </motion.div>
+  );
+}
+
 // The Footer now carries only the status pill — task chrome, not content. The
 // live timeline moved into a real row so it can keep its identity when the
 // task completes (see ChatRenderItem).
@@ -291,15 +347,18 @@ function ChatListFooter({ context }: { context?: ChatListContext }) {
       {context?.showForkHint && (
         <p className="text-caption text-muted-foreground">{t(($) => $.message_list.fork_hint)}</p>
       )}
-      {context?.showStatusPill && context.pendingTask ? (
-        <WithWakeupRail agentId={context.wakeupAgentByTask.get(context.pendingTask.task_id ?? "")} avatar={!context.hasLive}>
-          <TaskStatusPill
+      <AnimatePresence initial={false}>
+        {context?.showStatusPill && context.pendingTask ? (
+          <AnimatedStatusPillSlot
+            key={context.pendingTask.task_id ?? "status-pill"}
             pendingTask={context.pendingTask}
             taskMessages={context.liveTaskMessages ?? []}
             availability={context.availability}
+            wakeupAgentId={context.wakeupAgentByTask.get(context.pendingTask.task_id ?? "")}
+            avatar={!context.hasLive}
           />
-        </WithWakeupRail>
-      ) : null}
+        ) : null}
+      </AnimatePresence>
     </div>
   );
 }
@@ -571,6 +630,9 @@ export function ChatMessageList({
   const restoreUntil = useRef(0);
   const readerMoved = useRef(false);
   const restoreTarget = useRef<{ id: string; top: number } | null>(null);
+  // False until the restore has landed, the reader moved, or RESTORE_SETTLE_MS
+  // passed: the ranges Virtuoso reports before then are not the reader's position.
+  const [restoreSettled, setRestoreSettled] = useState(false);
   const captureAnchor = useCallback(() => {
     const scroller = scrollRef.current;
     if (!scroller) return;
@@ -603,14 +665,35 @@ export function ChatMessageList({
     const row = scroller.querySelector(`[data-message-id="${CSS.escape(target.id)}"]`);
     if (!row) return;
     const top = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-    if (Math.abs(top - target.top) > 2) return;
+    // Virtuoso placed the row against estimated heights above it; measuring
+    // moved it. Settle it onto the saved offset instead of giving up.
+    if (Math.abs(top - target.top) > 2) {
+      if (Date.now() >= restoreUntil.current) return;
+      scroller.scrollTop += top - target.top;
+      // The browser clamps a write past the scroll extent, which is still
+      // growing while rows measure: stay unlanded until a later measurement
+      // or scroll event finds the row on its saved offset.
+      const after = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      if (Math.abs(after - target.top) > 2) return;
+    }
     restoreTarget.current = null;
+    setRestoreSettled(true);
     captureAnchor();
   }, [captureAnchor]);
+  // Two writers on one scroller (CHE-11028): our correction and Virtuoso
+  // re-measuring against it can chase each other, one flip per frame, so
+  // alternating corrections are damped by the shared guard. And on iOS Safari a
+  // `scrollTop` write while the finger is down, or while its momentum runs,
+  // fights the compositor's own offset frame by frame: the reader's gesture
+  // owns the scroller until it has settled.
+  const correctionGuard = useRef<CorrectionGuard | null>(null);
+  correctionGuard.current ??= createCorrectionGuard();
+  const touchingUntil = useRef(0);
   const holdAnchor = useCallback(() => {
     const scroller = scrollRef.current;
     const anchor = readingAnchor.current;
     if (!scroller || !anchor) return;
+    if (touchingUntil.current > Date.now()) return captureAnchor();
     // The content point can be re-rendered away; the row is then the anchor.
     const pointBox = pointRect(anchor.point, anchor.char);
     const row = pointBox
@@ -621,13 +704,16 @@ export function ChatMessageList({
       (pointBox ?? row!.getBoundingClientRect()).top -
       scroller.getBoundingClientRect().top -
       (pointBox ? anchor.pointTop : anchor.top);
-    if (Math.abs(delta) >= 1) scroller.scrollTop += delta;
-  }, []);
+    if (Math.abs(delta) < 1) return;
+    if (!correctionGuard.current!.allow(delta)) return captureAnchor();
+    scroller.scrollTop += delta;
+  }, [captureAnchor]);
   useEffect(() => {
     if (!scrollContainerEl) return;
     const mark = () => {
       readerMoved.current = true;
       restoreTarget.current = null;
+      setRestoreSettled(true);
       captureAnchor();
     };
     const onScroll = () => {
@@ -635,11 +721,25 @@ export function ChatMessageList({
       const restored = restoreUntil.current > 0;
       if (readerMoved.current || (restored && Date.now() >= restoreUntil.current)) captureAnchor();
     };
-    const events = ["wheel", "touchstart", "keydown"] as const;
+    const onTouchStart = () => {
+      touchingUntil.current = Infinity;
+      mark();
+    };
+    const onTouchEnd = (e: Event) => {
+      if ((e as TouchEvent).touches?.length) return;
+      touchingUntil.current = Date.now() + TOUCH_COAST_MS;
+    };
+    const events = ["wheel", "keydown"] as const;
     for (const e of events) scrollContainerEl.addEventListener(e, mark, { passive: true });
+    scrollContainerEl.addEventListener("touchstart", onTouchStart, { passive: true });
+    scrollContainerEl.addEventListener("touchend", onTouchEnd, { passive: true });
+    scrollContainerEl.addEventListener("touchcancel", onTouchEnd, { passive: true });
     scrollContainerEl.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       for (const e of events) scrollContainerEl.removeEventListener(e, mark);
+      scrollContainerEl.removeEventListener("touchstart", onTouchStart);
+      scrollContainerEl.removeEventListener("touchend", onTouchEnd);
+      scrollContainerEl.removeEventListener("touchcancel", onTouchEnd);
       scrollContainerEl.removeEventListener("scroll", onScroll);
     };
   }, [scrollContainerEl, captureAnchor, landRestore]);
@@ -899,15 +999,39 @@ export function ChatMessageList({
   const anchorKey = sessionId ? chatAnchorKey(sessionId) : null;
   const savedAnchorRaw = useRestoredViewState(anchorKey ?? "");
   const bindViewStateWriter = useBindViewStateWriter();
-  const [restore] = useState(() => {
-    const saved = anchorKey ? parseChatAnchor(savedAnchorRaw) : null;
+  const savedAtMount = useRef(savedAnchorRaw);
+  const resolveRestore = () => {
+    const saved = anchorKey ? parseChatAnchor(savedAtMount.current) : null;
     if (!saved || saved.atLiveEnd) return null;
     const index = renderItems.findIndex(
       (item) => item.kind === "message" && item.message.id === saved.itemId,
     );
     return index >= 0 ? { index, itemId: saved.itemId, offsetInItemPx: saved.offsetInItemPx } : null;
-  });
+  };
+  const [restore, setRestore] = useState(resolveRestore);
+  // Messages that load after the first render find Virtuoso already mounted on
+  // an empty list: its initial index is spent, so scroll to the anchor once.
+  const restoreResolved = useRef(renderItems.length > 0);
+  useEffect(() => {
+    if (restoreResolved.current || renderItems.length === 0) return;
+    restoreResolved.current = true;
+    const late = resolveRestore();
+    if (!late) return;
+    setRestore(late);
+    virtuosoRef.current?.scrollToIndex({ index: late.index, align: "start", offset: late.offsetInItemPx });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the list first has rows
+  }, [renderItems.length]);
   const restoring = restore !== null;
+  // A restore that never lands (row not rendered, no measurement) must not
+  // stop the position from being saved for good.
+  useEffect(() => {
+    if (!restoring) return;
+    const timer = setTimeout(() => {
+      restoreTarget.current = null;
+      setRestoreSettled(true);
+    }, RESTORE_SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [restoring]);
   // The restored list is shown where it opened, and must not be pulled to the
   // newest message until the reader scrolls back down to it.
   const disengageRef = useRef(disengage);
@@ -924,7 +1048,7 @@ export function ChatMessageList({
 
   // Until the list has landed, the range Virtuoso reports is not the reader's
   // position (it is on its way to the newest message), so nothing is recorded.
-  const anchorReady = restoring || jumped || hasReachedLiveEnd;
+  const anchorReady = (restoring && restoreSettled) || jumped || hasReachedLiveEnd;
   const atBottomRef = useRef(!restoring);
   const lastAnchorRef = useRef<ChatAnchor | null>(null);
   // The in-memory anchor is current on every call; the persisted copy goes to the
@@ -1852,7 +1976,7 @@ function QuickActions({
               <RotateCw
                 aria-hidden="true"
                 className={
-                  pending || regenerating ? "animate-spin" : undefined
+                  pending || regenerating ? "animate-spin motion-reduce:animate-none" : undefined
                 }
               />
             </TooltipTrigger>
@@ -2196,7 +2320,7 @@ function FailureBubble({
               <CollapsibleTrigger className="mt-0.5 flex items-center gap-1 text-caption text-muted-foreground hover:text-foreground transition-colors">
                 <ChevronRight
                   className={cn(
-                    "size-3 shrink-0 transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
+                    "size-3 shrink-0 transition-transform duration-150 ease-ui-out motion-reduce:transition-none",
                     open && "rotate-90",
                   )}
                 />
@@ -2281,6 +2405,18 @@ function TimelineView({
   }
 
   const { preface, middle, final } = splitTimeline(items);
+  // While a tool is still running there is no trailing answer yet, so the
+  // agent's latest narration is lifted out of the fold and rendered below it
+  // as prose — that is the line the user needs to act on. Earlier narration
+  // stays inside the single fold as history, and once trailing text starts
+  // streaming it is already `final` and shows as the answer. Whitespace-only
+  // trailing text (or text a hidden protocol was stripped from) is not an
+  // answer yet, so it neither ends the lift nor renders an empty answer block.
+  const hasFinalText = final.some((t) => (t.content ?? "").trim().length > 0);
+  const { fold, narration } =
+    isStreaming && !hasFinalText
+      ? liftLatestNarration(middle)
+      : { fold: middle, narration: [] as ChatTimelineItem[] };
 
   return (
     <>
@@ -2294,16 +2430,27 @@ function TimelineView({
           className="leading-relaxed"
         />
       )}
-      {middle.length > 0 && (
+      {fold.length > 0 && (
         <OuterProcessFold
           key="process"
-          items={middle}
+          items={fold}
           isStreaming={!!isStreaming}
           attachments={attachments}
           phase={phase}
         />
       )}
-      {final.length > 0 && (
+      {narration.length > 0 && (
+        <RichContent
+          key={`narration:${narration[0]!.seq}`}
+          content={narration.map((t) => t.content ?? "").join("")}
+          attachments={attachments}
+          density="compact"
+          phase={phase}
+          className="leading-relaxed"
+        />
+      )}
+      {hasFinalText && (
+        // Same element type as the settled answer so the handoff keeps it mounted.
         <AnnotatableAnswer key="answer">
           <RichContent
             content={final.map((t) => t.content ?? "").join("")}
@@ -2315,6 +2462,39 @@ function TimelineView({
         </AnnotatableAnswer>
       )}
     </>
+  );
+}
+
+type ProcessBadgeKind = "thinking" | "terminal" | "search" | "file" | "tool";
+
+function classifyProcessKind(item: ChatTimelineItem): ProcessBadgeKind | null {
+  if (item.type === "thinking") return "thinking";
+  if (item.type !== "tool_use") return null;
+  const name = (item.tool ?? "").toLowerCase();
+  if (/bash|shell|exec|terminal|cmd|run_command/.test(name)) return "terminal";
+  if (/search|grep|find|glob|web|fetch|browse/.test(name)) return "search";
+  if (/read|write|edit|file|patch|view|list_dir/.test(name)) return "file";
+  return "tool";
+}
+
+const PROCESS_BADGE_ICONS: Record<ProcessBadgeKind, typeof Brain> = {
+  thinking: Brain,
+  terminal: Terminal,
+  search: Search,
+  file: FileText,
+  tool: Wrench,
+};
+
+function renderAnimatedStepLabel(text: string, count: number) {
+  const token = String(count);
+  const idx = text.indexOf(token);
+  if (idx === -1) return text;
+  return (
+    <span className="inline-flex items-baseline whitespace-pre">
+      {text.slice(0, idx)}
+      <NumberFlow value={count} format={{ maximumFractionDigits: 0 }} />
+      {text.slice(idx + token.length)}
+    </span>
   );
 }
 
@@ -2332,44 +2512,123 @@ function OuterProcessFold({
   stepCount?: number;
 }) {
   const { t } = useT("chat");
-  // Open while the task streams (so the user watches progress), collapsed once
-  // it settles. This used to fall out of a remount: the live TimelineView was
-  // torn down and the persisted one mounted closed. The row is now stable
-  // across that handoff (MUL-4922) — which is the point, it keeps Mermaid and
-  // HTML blocks alive — so the collapse has to be expressed directly.
-  const [open, setOpen] = useState(!!isStreaming);
+  const { t: tAgents } = useT("agents");
+  // Collapsed by default — while streaming the header already carries the
+  // latest step summary. The user can still open the fold to watch the steps,
+  // and the effect below closes it again once the task settles. The settle
+  // collapse used to fall out of a remount: the live TimelineView was torn
+  // down and the persisted one mounted closed. The row is now stable across
+  // that handoff (MUL-4922) — which is the point, it keeps Mermaid and HTML
+  // blocks alive — so the collapse has to be expressed directly.
+  const [open, setOpen] = useState(false);
   const wasStreaming = useRef(!!isStreaming);
   useEffect(() => {
     if (wasStreaming.current && !isStreaming) setOpen(false);
     wasStreaming.current = !!isStreaming;
   }, [isStreaming]);
   const displayedStepCount = stepCount ?? items.length;
+  const badgeKinds = useMemo(() => {
+    const seen: ProcessBadgeKind[] = [];
+    for (const item of items) {
+      const kind = classifyProcessKind(item);
+      if (kind && !seen.includes(kind)) {
+        seen.push(kind);
+        if (seen.length === 3) break;
+      }
+    }
+    return seen;
+  }, [items]);
+  const stepLabel = t(($) => $.message_list.process_steps, { count: displayedStepCount });
+
+  // Streaming header: the latest step's one-line summary. Tool results are
+  // skipped (an unnamed empty one would otherwise blank the label or flush
+  // the tool's arg summary) and so is text (history or blank narration must
+  // not replace the tool summary either).
+  let latestItem: ChatTimelineItem | undefined;
+  if (isStreaming) {
+    for (let index = items.length - 1; index >= 0; index--) {
+      const item = items[index]!;
+      if (item.type !== "tool_result" && item.type !== "text") {
+        latestItem = item;
+        break;
+      }
+    }
+  }
+  const latestLabel = latestItem?.type === "tool_use" ? latestItem.tool ?? "" : "";
+  const latestSummary = latestItem
+    ? traceEventSummary(latestItem, {
+        morePaths: (path, extraCount) =>
+          tAgents(($) => $.transcript.patch_summary_more, { path, extra: extraCount }),
+      })
+    : "";
+  const tooltip = [latestLabel, latestSummary].filter(Boolean).join(" · ");
 
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
-      <CollapsibleTrigger className="flex items-center gap-1 text-caption text-muted-foreground hover:text-foreground transition-colors">
-        <ChevronRight
-          className={cn(
-            "size-3 shrink-0 transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
-            open && "rotate-90",
+      <TruncatedTooltip content={tooltip}>
+        <CollapsibleTrigger className="flex max-w-full min-w-0 items-center gap-1.5 text-caption text-muted-foreground hover:text-foreground transition-colors">
+          <ChevronRight
+            className={cn(
+              "size-3 shrink-0 transition-[rotate] duration-150 ease-ui-out motion-reduce:transition-none",
+              open && "rotate-90",
+            )}
+          />
+          {badgeKinds.length > 0 && (
+            <span
+              aria-hidden="true"
+              data-slot="process-badges"
+              className="inline-flex shrink-0 items-center -space-x-1"
+            >
+              {badgeKinds.map((kind) => {
+                const Icon = PROCESS_BADGE_ICONS[kind];
+                return (
+                  <span
+                    key={kind}
+                    className="inline-flex size-4 items-center justify-center rounded-full bg-surface text-muted-foreground ring-1 ring-surface-border animate-in fade-in-0 zoom-in-75 duration-150 ease-ui-out motion-reduce:animate-none"
+                  >
+                    <Icon className="size-2.5" />
+                  </span>
+                );
+              })}
+            </span>
           )}
-        />
-        <span>{t(($) => $.message_list.process_steps, { count: displayedStepCount })}</span>
-      </CollapsibleTrigger>
+          <span className="sr-only">{stepLabel}</span>
+          <span aria-hidden="true" className="shrink-0">
+            {renderAnimatedStepLabel(stepLabel, displayedStepCount)}
+          </span>
+          {(latestLabel || latestSummary) && (
+            <span aria-hidden="true" className="shrink-0">
+              ·
+            </span>
+          )}
+          {latestLabel && (
+            <span className="max-w-[60%] shrink-0 truncate">{latestLabel}</span>
+          )}
+          {latestSummary && (
+            <span className="min-w-0 truncate">{latestSummary}</span>
+          )}
+        </CollapsibleTrigger>
+      </TruncatedTooltip>
       <CollapsibleContent>
         <div className="mt-1 rounded-lg border bg-muted/20 p-2 space-y-0.5">
-          {items.map((item) =>
-            item.type === "text" ? (
-              <MiddleTextRow
-                key={item.seq}
-                item={item}
-                attachments={attachments}
-                phase={phase}
-              />
-            ) : (
-              <ItemRow key={item.seq} item={item} />
-            ),
-          )}
+          {items.map((item) => (
+            <div
+              key={item.seq}
+              className={cn(
+                isStreaming && "animate-in fade-in-0 duration-150 ease-ui-out motion-reduce:animate-none",
+              )}
+            >
+              {item.type === "text" ? (
+                <MiddleTextRow
+                  item={item}
+                  attachments={attachments}
+                  phase={phase}
+                />
+              ) : (
+                <ItemRow item={item} />
+              )}
+            </div>
+          ))}
         </div>
       </CollapsibleContent>
     </Collapsible>
@@ -2437,7 +2696,7 @@ function ToolCallRow({ item }: { item: ChatTimelineItem }) {
         <CollapsibleTrigger className="flex w-full items-center gap-1.5 rounded-xs px-1 -mx-1 py-0.5 text-caption hover:bg-accent/30 transition-colors">
           <ChevronRight
             className={cn(
-              "h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
+              "h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-150 ease-ui-out motion-reduce:transition-none",
               open && "rotate-90",
               !hasInput && "invisible",
             )}
@@ -2483,7 +2742,7 @@ function ToolResultRow({ item }: { item: ChatTimelineItem }) {
       <CollapsibleTrigger className="flex w-full items-start gap-1.5 rounded-xs px-1 -mx-1 py-0.5 text-caption hover:bg-accent/30 transition-colors">
         <ChevronRight
           className={cn(
-            "h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none mt-0.5",
+            "h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-150 ease-ui-out motion-reduce:transition-none mt-0.5",
             open && "rotate-90",
           )}
         />

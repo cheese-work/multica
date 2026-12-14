@@ -58,6 +58,7 @@ import {
   type PreviewLocateAction,
   type PreviewSource,
 } from "./attachment-preview-modal";
+import { configStore } from "@multica/core/config";
 import { canOpenPreview, getPreviewKind } from "./utils/preview";
 
 /**
@@ -67,8 +68,11 @@ import { canOpenPreview, getPreviewKind } from "./utils/preview";
 export function collectPreviewSequence(
   blocks: ReadonlyArray<ImageSequenceBlock | null | undefined>,
 ): ImageSequenceItem[] {
-  return collectAttachmentSequence(blocks, ({ contentType, filename, hasRecord }) =>
-    canOpenPreview(getPreviewKind(contentType, filename), hasRecord),
+  return collectAttachmentSequence(
+    blocks,
+    ({ contentType, filename, hasRecord }) =>
+      canOpenPreview(getPreviewKind(contentType, filename), hasRecord),
+    { cdnDomain: configStore.getState().cdnDomain },
   );
 }
 
@@ -139,6 +143,7 @@ function toPreviewSource(item: ImageSequenceItem): PreviewSource {
     kind: "url",
     url: item.url,
     filename: item.filename,
+    attachmentId: item.attachmentId,
     // A body image's `filename` is its markdown caption — prose with no
     // extension to read — so say what it is instead of letting the modal
     // re-derive it (MUL-7518). A file card's name is a real filename.

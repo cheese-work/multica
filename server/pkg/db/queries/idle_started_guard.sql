@@ -20,6 +20,9 @@ WHERE settings -> 'step_watchdog' ->> 'mode' = 'on';
 -- an issue that carries an issue_idle_guard receipt, for re-checking its own episode.
 -- An open decision request under 72 h old on an issue with no park record is a
 -- continuation too: the answer wakes the asker (CHE-6460 D1d).
+-- An open child excludes its parent only while the child has a continuation of
+-- its own (active task, firing wakeup, PENDING PR check or fresh decision
+-- request); a blocked or parked child with none leaves the parent idle (CHE-12237).
 SELECT i.id, i.workspace_id, i.status, clock.idle_since::timestamptz AS idle_since
 FROM issue i
 CROSS JOIN LATERAL (
@@ -59,7 +62,32 @@ WHERE i.workspace_id = sqlc.arg('workspace_id')
     WHERE child.parent_issue_id = i.id AND child.status NOT IN ('done', 'cancelled')
       AND NOT EXISTS (
         SELECT 1 FROM issue_status s
-        WHERE s.workspace_id = child.workspace_id AND s.key = child.status AND s.category IN ('done', 'closed')))
+        WHERE s.workspace_id = child.workspace_id AND s.key = child.status AND s.category IN ('done', 'closed'))
+      AND (
+        EXISTS (
+          SELECT 1 FROM agent_task_queue t
+          WHERE t.issue_id = child.id AND t.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory'))
+        OR EXISTS (
+          SELECT 1 FROM issue_wakeup w
+          WHERE w.issue_id = child.id AND w.enabled AND w.paused_reason IS NULL
+            AND (
+              (w.system_rule IS NULL AND w.kind IN ('at', 'every', 'cron') AND w.next_fire_at IS NOT NULL)
+              OR (w.system_rule IS NULL AND w.kind = 'event' AND w.condition IS NULL
+                  AND (w.filter_actor_type = 'agent'
+                       OR (w.filter_actor_type IS NULL
+                           AND EXISTS (SELECT 1 FROM unnest(w.event_types) e WHERE e NOT LIKE 'comment.%'))))
+              OR (w.system_rule IS NULL AND w.condition ->> 'type' IN ('children_done', 'pull_request', 'github_run', 'other_issue'))
+              OR (w.system_rule LIKE 'pr\_%' AND EXISTS (
+                    SELECT 1 FROM issue_pull_request ip JOIN github_pull_request p ON p.id = ip.pull_request_id
+                    WHERE ip.issue_id = child.id AND p.state IN ('open', 'draft')))
+            ))
+        OR EXISTS (
+          SELECT 1 FROM issue_pull_request ip JOIN github_pull_request p ON p.id = ip.pull_request_id
+          WHERE ip.issue_id = child.id AND p.state IN ('open', 'draft') AND p.checks_rollup_state = 'PENDING')
+        OR EXISTS (
+          SELECT 1 FROM decision_request r
+          WHERE r.issue_id = child.id AND r.status = 'open' AND r.created_at > now() - interval '72 hours'
+            AND NOT EXISTS (SELECT 1 FROM issue_decision_park d WHERE d.issue_id = child.id))))
   AND NOT EXISTS (
     SELECT 1 FROM issue_pull_request ip JOIN github_pull_request p ON p.id = ip.pull_request_id
     WHERE ip.issue_id = i.id AND p.state IN ('open', 'draft') AND p.checks_rollup_state = 'PENDING')
@@ -151,8 +179,7 @@ DELETE FROM issue_idle_guard WHERE workspace_id = $1 AND issue_id = $2;
 -- step_watchdog.mode=on (or read-only shadow comparison). Fixes impossible
 -- task-only event wakeups and blanket pr_% exemptions while preserving
 -- genuine continuations, deferred tasks, explicit human waits, PENDING PR checks,
--- and self/parent delivery stops. ListIdleStartedGuardIssues above stays
--- unchanged for legacy upgrade parity.
+-- and self/parent delivery stops. Open children count only when live (CHE-12237).
 SELECT i.id, i.workspace_id, i.status, clock.idle_since::timestamptz AS idle_since
 FROM issue i
 CROSS JOIN LATERAL (
@@ -226,7 +253,41 @@ WHERE i.workspace_id = sqlc.arg('workspace_id')
     WHERE child.parent_issue_id = i.id AND child.status NOT IN ('done', 'cancelled')
       AND NOT EXISTS (
         SELECT 1 FROM issue_status s
-        WHERE s.workspace_id = child.workspace_id AND s.key = child.status AND s.category IN ('done', 'closed')))
+        WHERE s.workspace_id = child.workspace_id AND s.key = child.status AND s.category IN ('done', 'closed'))
+      AND (
+        EXISTS (
+          SELECT 1 FROM agent_task_queue t
+          WHERE t.issue_id = child.id
+            AND t.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred'))
+        OR EXISTS (
+          SELECT 1 FROM issue_wakeup w
+          WHERE w.issue_id = child.id AND w.enabled AND w.paused_reason IS NULL
+            AND (
+              (w.system_rule IS NULL AND w.kind IN ('at', 'every', 'cron') AND w.next_fire_at IS NOT NULL)
+              OR (w.system_rule IS NULL AND w.kind = 'event' AND w.condition IS NULL
+                  AND (
+                    (w.filter_actor_type IN ('agent', 'member')
+                      AND EXISTS (SELECT 1 FROM unnest(w.event_types) e WHERE e NOT LIKE 'task.%'))
+                    OR (w.filter_actor_type IS NULL
+                      AND EXISTS (SELECT 1 FROM unnest(w.event_types) e WHERE e NOT LIKE 'comment.%' AND e NOT LIKE 'task.%'))
+                    OR ((w.filter_actor_type IS NULL OR w.filter_actor_type = 'agent')
+                      AND EXISTS (SELECT 1 FROM unnest(w.event_types) e WHERE e LIKE 'task.%')
+                      AND EXISTS (
+                        SELECT 1 FROM agent_task_queue t
+                        WHERE t.issue_id = child.id
+                          AND t.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
+                          AND (w.filter_task_id IS NULL OR t.id = w.filter_task_id)
+                      ))
+                  ))
+              OR (w.system_rule IS NULL AND w.condition ->> 'type' IN ('children_done', 'pull_request', 'github_run', 'other_issue'))
+            ))
+        OR EXISTS (
+          SELECT 1 FROM issue_pull_request ip JOIN github_pull_request p ON p.id = ip.pull_request_id
+          WHERE ip.issue_id = child.id AND p.state IN ('open', 'draft') AND p.checks_rollup_state = 'PENDING')
+        OR EXISTS (
+          SELECT 1 FROM decision_request r
+          WHERE r.issue_id = child.id AND r.status = 'open' AND r.created_at > now() - interval '72 hours'
+            AND NOT EXISTS (SELECT 1 FROM issue_decision_park d WHERE d.issue_id = child.id))))
   AND NOT EXISTS (
     SELECT 1 FROM issue_pull_request ip JOIN github_pull_request p ON p.id = ip.pull_request_id
     WHERE ip.issue_id = i.id AND p.state IN ('open', 'draft') AND p.checks_rollup_state = 'PENDING')

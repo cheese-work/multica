@@ -78,8 +78,24 @@ func missingFrom(want, have []string) []string {
 	return out
 }
 
-func hasTag(title string) bool {
+func hasTag(title string) bool { return HasTag(title) }
+
+// HasTag reports whether title already ends in a merge-method tag.
+func HasTag(title string) bool {
 	return strings.HasSuffix(title, " [merge]") || strings.HasSuffix(title, " [squash]")
+}
+
+// TagForBranch picks the merge-method tag from the head branch name alone:
+// [merge] for sync/*, merge/* and upstream/* branches, [squash] otherwise. The
+// gh shim also reads git history (a merge-commit tip); a caller with no
+// checkout, such as the daemon broker, has only the name.
+func TagForBranch(head string) string {
+	for _, p := range []string{"sync/", "merge/", "upstream/"} {
+		if strings.HasPrefix(head, p) {
+			return "[merge]"
+		}
+	}
+	return "[squash]"
 }
 
 // allowed reports whether the plugin may touch flag: its allow_flags, or every
@@ -121,10 +137,8 @@ func (e *Engine) view(ctx context.Context, sel ...string) (*prInfo, error) {
 // branches and for a branch whose tip is a merge commit with its first parent
 // already in the base; [squash] otherwise.
 func (e *Engine) tagFor(ctx context.Context, head, base string) string {
-	for _, p := range []string{"sync/", "merge/", "upstream/"} {
-		if strings.HasPrefix(head, p) {
-			return "[merge]"
-		}
+	if TagForBranch(head) == "[merge]" {
+		return "[merge]"
 	}
 	if out, ok := e.git(ctx, "rev-list", "--parents", "-n", "1", head); ok {
 		if f := strings.Fields(out); len(f) >= 3 {

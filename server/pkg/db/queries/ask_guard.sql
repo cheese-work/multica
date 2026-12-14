@@ -62,6 +62,12 @@ WHERE event.id = $1 AND event.workspace_id = $2 AND event.issue_id = $3
 UPDATE ask_guard_event SET cleared_at = clock_timestamp(), cleared_by_request_id = $2
 WHERE id = $1 AND cleared_at IS NULL;
 
+-- name: ServeAskGuardEventByOpenCard :exec
+-- An open card of the same person, class and scope already serves the event:
+-- clear it without naming a clearing request, which stays free for its own event.
+UPDATE ask_guard_event SET cleared_at = clock_timestamp()
+WHERE id = $1 AND cleared_at IS NULL;
+
 -- name: ListNotifyOnlyClearableAskGuardEvents :many
 -- Open block events with no member that a --notify-only comment from this task
 -- may clear (CHE-7438): the task's own events on the issue, and the root event of

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Bell } from "@multica/ui/icons";
+import { RunProvenanceStrip } from "../../common/task-transcript/run-provenance-strip";
 import { useQuery } from "@tanstack/react-query";
 import { ActorAvatar as ActorAvatarBase } from "@multica/ui/components/common/actor-avatar";
 import { useActorName } from "@multica/core/workspace/hooks";
@@ -102,6 +103,7 @@ function AgentActivityTaskRow({
     : task.created_at;
 
   return (
+    <div className="flex flex-col gap-0.5">
     <div className="flex items-center gap-2 text-caption">
       <ActorAvatarBase
         name={getActorName("agent", task.agent_id)}
@@ -125,6 +127,8 @@ function AgentActivityTaskRow({
           {formatDuration(startedFrom, now)}
         </span>
       </span>
+    </div>
+    <div className="flex min-w-0 pl-7"><RunProvenanceStrip provenance={task.provenance} /></div>
     </div>
   );
 }

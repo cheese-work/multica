@@ -72,6 +72,15 @@ func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[st
 		"daemon_sandbox": daemonSandbox,
 	}
 	if err := s.client.postJSONWithToken(ctx, path, s.daemonToken, request, &response); err != nil {
+		if throttled := throttledFromRequestError(err); throttled != nil {
+			return "", time.Time{}, broker.GitIdentity{}, throttled
+		}
+		var reqErr *requestError
+		if errors.As(err, &reqErr) {
+			if up := upstreamFromTokenRefusal(reqErr.Body); up != nil {
+				err = up
+			}
+		}
 		return "", time.Time{}, broker.GitIdentity{}, fmt.Errorf("server token request: %w", err)
 	}
 	if response.Token == "" || response.ExpiresAt.IsZero() {
@@ -83,6 +92,21 @@ func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[st
 	return response.Token, response.ExpiresAt, broker.GitIdentity{
 		Name: response.BotLogin, Email: response.BotLogin + "@users.noreply.github.com",
 	}, nil
+}
+
+// throttledFromRequestError turns the server's 429 (the shared GitHub quota is
+// below the write-headroom floor) into the broker's throttle error, keeping the
+// Retry-After the server advertised.
+func throttledFromRequestError(err error) *broker.ThrottledError {
+	var reqErr *requestError
+	if !errors.As(err, &reqErr) || reqErr.StatusCode != http.StatusTooManyRequests {
+		return nil
+	}
+	retry, convErr := strconv.Atoi(strings.TrimSpace(reqErr.RetryAfter))
+	if convErr != nil || retry < 0 {
+		retry = 0
+	}
+	return &broker.ThrottledError{RetryAfter: time.Duration(retry) * time.Second, Message: reqErr.Body}
 }
 
 func (s *serverTokenSource) resolveLaunch(repoID int64) (string, protocol.DaemonSandboxState, error) {
@@ -143,6 +167,59 @@ func (s *serverTokenSource) setLaunchPathForRepo(repoID int64, path string) {
 
 var appBotLogin = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\[bot\]$`)
 
+// resolveBrokerConfig returns the broker config a run in the workspace uses.
+// With the server token source, RepoIDs is the server-resolved workspace map
+// (owner/repo to GitHub repository ID, from the connected GitHub App
+// installation) overlaid by the host's local repo_ids, so a local entry
+// still wins. The result is a copy; the daemon's shared config never changes.
+// A server map that cannot be fetched leaves only the local entries, so an
+// unmapped repository still fails closed. Other token sources pass through.
+func (d *Daemon) resolveBrokerConfig(ctx context.Context, workspaceID string) *BrokerConfig {
+	if !d.usesServerTokenSource() {
+		return d.cfg.Broker
+	}
+	merged := make(map[string]int64, len(d.cfg.Broker.RepoIDs))
+	if d.client != nil && workspaceID != "" {
+		resp, err := d.client.GetWorkspaceRepos(ctx, workspaceID)
+		switch {
+		case err != nil:
+			if d.logger != nil {
+				d.logger.Warn("broker: server repo ids unavailable, using local repo_ids only", "workspace_id", workspaceID, "error", err)
+			}
+		default:
+			for slug, id := range resp.GitHubRepoIDs {
+				if id > 0 {
+					merged[strings.ToLower(slug)] = id
+				}
+			}
+		}
+	}
+	for slug, id := range d.cfg.Broker.RepoIDs {
+		merged[slug] = id
+	}
+	cfg := *d.cfg.Broker
+	cfg.RepoIDs = merged
+	return &cfg
+}
+
+// launchRunBroker starts the run's broker and, for an elevated run, the read
+// proxy beside it (CHE-2512 B4c). Both are built from resolveBrokerConfig, so
+// the broker pin, the launch authority and the proxy all see the same
+// owner/repo to repository ID map: the local overrides over the server's map.
+// The caller closes both; each is nil when the run has none.
+func (d *Daemon) launchRunBroker(ctx context.Context, policy resolvedRunSandboxPolicy, task Task, workDir string, agentEnv map[string]string, restricted restrictedLaunch, log *slog.Logger) (*runBroker, *runReadProxy, error) {
+	rb, err := applyRunBroker(policy.Mode, policy.Isolated, d.resolveBrokerConfig(ctx, task.WorkspaceID), d.brokerTokenSourceForPolicy(task, policy), task, workDir, agentEnv, log)
+	if err != nil {
+		return nil, nil, fmt.Errorf("prepare run broker: %w", err)
+	}
+	proxy, err := startRunReadProxy(d.client, task, rb, agentEnv, restricted, log)
+	if err != nil {
+		rb.Close()
+		return nil, nil, fmt.Errorf("prepare read proxy: %w", err)
+	}
+	return rb, proxy, nil
+}
+
 func (d *Daemon) usesServerTokenSource() bool {
 	return d != nil && d.cfg.Broker != nil && d.cfg.Broker.TokenSource == "server"
 }
@@ -196,7 +273,10 @@ func (p *taskRemoteAuthProvider) AuthorizeRemoteRead(ctx context.Context, repoUR
 		return repocache.RemoteAuthGrant{}, fmt.Errorf("%w: server token source is not configured", repocache.ErrRemoteAuthUnavailable)
 	}
 	slug, ok := strings.CutPrefix(repocache.RepoIdentity(repoURL), "github.com/")
-	repoID, known := d.cfg.Broker.RepoIDs[slug]
+	// Local override first, then the server-resolved workspace map. Neither
+	// source naming a positive repo ID fails closed: no anonymous, PAT or local
+	// credential fallback.
+	repoID, known := d.resolveBrokerConfig(ctx, p.activeTask.WorkspaceID).RepoIDs[slug]
 	if !ok || !known || repoID <= 0 {
 		return repocache.RemoteAuthGrant{}, fmt.Errorf("%w: no GitHub repository ID configured for %s", repocache.ErrRemoteAuthUnavailable, redact.Text(repoURL))
 	}
@@ -300,9 +380,8 @@ func LoadBrokerConfig(path string) (*BrokerConfig, error) {
 		if c.KeyFile != "" {
 			return nil, fmt.Errorf("%s: server token source must not set key_file", path)
 		}
-		if len(c.RepoIDs) == 0 {
-			return nil, fmt.Errorf("%s: server token source requires repo_ids", path)
-		}
+		// repo_ids is optional: it is a local override. Repositories it does
+		// not name resolve through the server's GitHub App installation.
 	default:
 		return nil, fmt.Errorf("%s: token_source must be \"local\" or \"server\"", path)
 	}
@@ -490,6 +569,8 @@ type brokerCheckout struct {
 	LaunchPath                             string
 	Bases                                  []string
 	Policy                                 func(context.Context) ([]string, error)
+	// OnRateLimited reports a GitHub rate limit reset to the server (CHE-12263).
+	OnRateLimited func(time.Time)
 	// Elevation, when set, makes the run's pushes and PR operations elevated.
 	Elevation *broker.Elevation
 }
@@ -519,7 +600,7 @@ func (rb *runBroker) start(c brokerCheckout) error {
 	if err := rb.b.Pin(broker.Pin{
 		Repo: strconv.FormatInt(id, 10), Ref: "refs/heads/" + c.Branch, Base: c.Base,
 		RemoteURL: c.RepoURL, Objects: c.Objects, Tokens: rb.tokens, Slug: slug, Bases: c.Bases,
-		Task: c.TaskID, Policy: c.Policy, Elevation: c.Elevation,
+		Task: c.TaskID, Policy: c.Policy, Elevation: c.Elevation, OnRateLimited: c.OnRateLimited,
 	}); err != nil {
 		return err
 	}
@@ -594,7 +675,9 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 	}
 	// A kept checkout with local work may sit on a branch the agent picked, not
 	// this task's own (or the server-pinned) branch. Keep the work, grant nothing.
-	if res.Kept == repocache.KeptLocalWork {
+	// The exception is an earlier run's task branch for the same issue, by any
+	// agent: a follow-up run continues that work, so it pins that branch.
+	if res.Kept == repocache.KeptLocalWork && !repocache.IsSameIssueTaskBranch(res.BranchName, t.IssueIdentifier) {
 		d.logger.Warn("run broker not pinned", "task_id", t.TaskID, "reason", "checkout kept on a branch not owned by this task")
 		return nil
 	}
@@ -620,7 +703,17 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 	head := gitOut(res.Path, "rev-parse", "HEAD")
 	base := head
 	if res.Kept != "" && def != "" {
-		if mb := gitOut(bare, "merge-base", head, "refs/remotes/origin/"+def); mb != "" {
+		// The cache may lack HEAD when an earlier run committed work whose push
+		// never landed, so ask the checkout, which holds both sides. A base the
+		// cache does not hold makes every broker push fail ("bad object").
+		defRef := "refs/remotes/origin/" + def
+		mb := gitOut(bare, "merge-base", head, defRef)
+		if mb == "" {
+			if tip := gitOut(bare, "rev-parse", "--verify", defRef+"^{commit}"); tip != "" {
+				mb = gitOut(res.Path, "merge-base", head, tip)
+			}
+		}
+		if mb != "" {
 			base = mb
 		}
 	}
@@ -635,6 +728,7 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 	if err := t.Broker.start(brokerCheckout{
 		TaskID: t.TaskID, RepoURL: req.URL, Branch: res.BranchName, Base: base,
 		LaunchPath: res.Path, Objects: repocache.ObjectsDir(bare), Bases: bases, Policy: d.client.BrokerPolicy(req.WorkspaceID),
+		OnRateLimited: d.client.GitHubRateLimitReporter(t.TaskID, d.logger),
 	}); err != nil {
 		d.logger.Warn("run broker not pinned", "task_id", t.TaskID, "error", err)
 		return nil
@@ -647,6 +741,13 @@ func (d *Daemon) applyCommitAuthorAppIdentity(ctx context.Context, rb *runBroker
 		return nil
 	}
 	if !commitAuthorAppEnabled(d.workspaceSettings(workspaceID)) {
+		return nil
+	}
+	// CHE-12618: commit_author_app maps to broker-routed bot mode, whose
+	// checkout already wrote the bot attribution; re-applying the App identity
+	// would overwrite it. The legacy path stays only as the fallback for
+	// workspaces where bot mode is off (github_enabled=false).
+	if d.workspaceAgentGitIdentityMode(workspaceID) == "bot" {
 		return nil
 	}
 	slug, ok := strings.CutPrefix(repocache.RepoIdentity(repoURL), "github.com/")
@@ -673,4 +774,51 @@ func gitOut(dir string, args ...string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+var upstreamStatusText = regexp.MustCompile(`upstream_status=(\d+)`)
+var upstreamReasonText = regexp.MustCompile(`upstream_reason=([a-z_]+)`)
+
+// upstreamFromTokenRefusal reads what GitHub said behind a refused server
+// token request: the structured "upstream" object, or for a server that
+// predates it the upstream_status and upstream_reason in the error sentence.
+// It returns nil when the refusal is not from GitHub (disabled source, bad
+// task), so the caller keeps the server's own text.
+func upstreamFromTokenRefusal(body string) *broker.UpstreamError {
+	var parsed struct {
+		Error    string `json:"error"`
+		Upstream *struct {
+			Status  int    `json:"status"`
+			Reason  string `json:"reason"`
+			Message string `json:"message"`
+			Reset   string `json:"reset"`
+		} `json:"upstream"`
+	}
+	_ = json.Unmarshal([]byte(body), &parsed)
+	var status int
+	var reason, message string
+	var reset time.Time
+	switch {
+	case parsed.Upstream != nil && parsed.Upstream.Status > 0:
+		status, reason, message = parsed.Upstream.Status, parsed.Upstream.Reason, parsed.Upstream.Message
+		reset, _ = time.Parse(time.RFC3339, parsed.Upstream.Reset)
+	default:
+		text := parsed.Error
+		if text == "" {
+			text = body
+		}
+		m := upstreamStatusText.FindStringSubmatch(text)
+		if m == nil {
+			return nil
+		}
+		status, _ = strconv.Atoi(m[1])
+		if r := upstreamReasonText.FindStringSubmatch(text); r != nil {
+			reason = r[1]
+		}
+	}
+	up := &broker.UpstreamError{Status: status, Message: message, Reset: reset, Limited: reason == "rate_limit"}
+	if up.Message == "" && reason != "" {
+		up.Message = "reason: " + reason
+	}
+	return up
 }

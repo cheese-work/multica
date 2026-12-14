@@ -159,7 +159,7 @@ func claimNow(t *testing.T, agentID, runtimeID string) *db.AgentTaskQueue {
 		t.Fatal(err)
 	}
 	task, err := db.New(testPool).ClaimAgentTask(ctx(), db.ClaimAgentTaskParams{
-		AgentID: ruleEUUID(t, agentID), RuntimeID: ruleEUUID(t, runtimeID), PrepareLeaseSecs: 30, RuntimeStaleSecs: 3600,
+		AgentID: ruleEUUID(t, agentID), RuntimeID: ruleEUUID(t, runtimeID), PrepareLeaseSecs: 30,
 	})
 	if err != nil {
 		t.Fatalf("claim: %v", err)

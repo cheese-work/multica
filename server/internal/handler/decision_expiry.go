@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/decisiontx"
 	"github.com/multica-ai/multica/server/internal/inbox"
 	"github.com/multica-ai/multica/server/internal/weblink"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -19,6 +20,28 @@ import (
 const decisionExpiryExplanation = "Expired after 7 days. Expiry is not an answer or permission to execute."
 
 const decisionActionExpiryExplanation = "The approval window for this action closed. Expiry is not an answer or permission to execute."
+
+// decisionExpiryContent is the cancel comment of an expired request: the fixed
+// explanation, then the timeout disposition the owner resumes with (CHE-12195).
+// A reversible request that stated default_if_no_reply gets that default; every
+// other request, including the five CHE-584 classes, gets a safe hold. The
+// server records the disposition and wakes the owner; it never executes it.
+func decisionExpiryContent(request db.DecisionRequest, actionPending bool) string {
+	if actionPending {
+		return decisionActionExpiryExplanation + "\n\nTimeout disposition: safe hold. The action was not applied; propose it again if it is still needed."
+	}
+	var ask decisiontx.Ask
+	_ = json.Unmarshal(request.AskJson, &ask)
+	fallback := strings.TrimSpace(ask.DefaultIfNoReply)
+	switch {
+	case request.EscalationClass != "reversible":
+		return decisionExpiryExplanation + "\n\nTimeout disposition: safe hold. This is a " + request.EscalationClass + " ask: no default applies; do not act on it until a person answers."
+	case fallback != "":
+		return decisionExpiryExplanation + "\n\nTimeout disposition: default applied. " + fallback
+	default:
+		return decisionExpiryExplanation + "\n\nTimeout disposition: safe hold. The ask stated no default; do not act on its options, and ask again only if the work is still blocked."
+	}
+}
 
 func (handler *Handler) deliverDecisionExpiryDigest(ctx context.Context, workspaceID, humanID pgtype.UUID) error {
 	transaction, err := handler.TxStarter.Begin(ctx)

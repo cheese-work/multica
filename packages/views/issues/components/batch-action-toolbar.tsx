@@ -57,6 +57,11 @@ import { BatchMenuItems, sharedPropertyValue, useCopyIssueLinks, type BatchEdito
 import { useBatchResultToast } from "./batch-result-toast";
 import { contextPrimitives, dropdownPrimitives } from "../../common/menu-primitives";
 import { useRegisterIssueBatchMenu } from "../actions/issue-actions-context-menu";
+import {
+  captureBatchIssueUndoSnapshot,
+  pushBatchIssueUndo,
+  useOptionalQueryClient,
+} from "../actions/issue-undo";
 import { IssuePickerModal } from "../../modals/issue-picker-modal";
 import { ProjectPicker } from "../../projects/components/project-picker";
 import { useT } from "../../i18n";
@@ -67,7 +72,7 @@ import { useRegisterCommandBarContext } from "../../search/register-context";
 
 export function BatchActionToolbar({
   issues,
-  placement = "fixed-bottom",
+  placement = "absolute",
   clearSelectionOnApply = false,
 }: {
   /**
@@ -78,12 +83,14 @@ export function BatchActionToolbar({
    */
   issues: Issue[];
   /**
-   * "fixed-bottom" — floats at the bottom of the viewport (default; used by
-   * full-screen issue lists).
+   * "absolute" — floats centred at the bottom of the nearest positioned
+   * content container (default; used by IssueSurface so sidebars or split
+   * panes never pull the bar off-centre).
+   * "fixed" — floats centred on the viewport.
    * "inline" — renders in normal flow so callers can place it adjacent to
    * the selected rows (used inside scrollable sections like sub-issues).
    */
-  placement?: "fixed-bottom" | "inline";
+  placement?: "absolute" | "fixed" | "inline";
   /**
    * Drop the selection once a status / priority / assignee change fully
    * applies. Off for full-screen lists, where the selection stays so several
@@ -132,6 +139,7 @@ export function BatchActionToolbar({
     return first && selectedIssues.every((i) => i.project_id === first) ? first : null;
   }, [selectedIssues]);
   const wsId = useWorkspaceId();
+  const qc = useOptionalQueryClient();
   const { canDelete, offersDelete } = useIssueDeletion(wsId);
   // A guest (MUL-9420) edits no issue; its selection only copies links.
   const guest = useIsGuest(wsId);
@@ -270,16 +278,32 @@ export function BatchActionToolbar({
       response,
       ops = {},
       quiet = false,
+      undoSnapshot = null,
     }: {
       response?: BatchUpdateIssuesResponse;
       ops?: { labels?: BatchIssueLabelOps; properties?: BatchIssuePropertyOps };
       quiet?: boolean;
+      undoSnapshot?: ReturnType<typeof captureBatchIssueUndoSnapshot>;
     } = {},
   ): boolean => {
+    const undoLabel = t(($) => $.undo.action);
+    const undoFailed = t(($) => $.undo.failed);
     if (response && (response.results || response.unconfirmed)) {
       const applied = report(response, requested.length, {
         onSelectSkipped: selectOnly,
         successMessage: quiet ? null : undefined,
+        onSuccessToast:
+          qc && undoSnapshot
+            ? (message) =>
+                pushBatchIssueUndo({
+                  qc,
+                  wsId,
+                  snapshot: undoSnapshot,
+                  message,
+                  undoLabel,
+                  undoFailedMessage: undoFailed,
+                })
+            : undefined,
       });
       if (applied && clearSelectionOnApply && !quiet) clear();
       return applied;
@@ -311,9 +335,13 @@ export function BatchActionToolbar({
     ops: { labels?: BatchIssueLabelOps; properties?: BatchIssuePropertyOps } = {},
     { quiet = false, targetIds = ids }: { quiet?: boolean; targetIds?: string[] } = {},
   ): Promise<boolean> => {
+    const undoSnapshot =
+      !ops.labels && !ops.properties
+        ? captureBatchIssueUndoSnapshot(qc, wsId, targetIds, updates, selectedIssues)
+        : null;
     try {
       const response: BatchUpdateIssuesResponse = await applyBatch(targetIds, updates, ops);
-      return reportOutcome(targetIds, response.updated_ids ?? null, response.updated, updates, { response, ops, quiet });
+      return reportOutcome(targetIds, response.updated_ids ?? null, response.updated, updates, { response, ops, quiet, undoSnapshot });
     } catch (err) {
       reportError(err);
       return false;
@@ -515,7 +543,7 @@ export function BatchActionToolbar({
         <CollectionBatchBar
           count={count}
           onClear={clear}
-          placement={placement === "fixed-bottom" ? "fixed" : "inline"}
+          placement={placement}
           label={t(($) => $.batch.selected, { count })}
         >
           <CopyLinksButton issues={selectedIssues} />
@@ -530,7 +558,7 @@ export function BatchActionToolbar({
       <CollectionBatchBar
         count={count}
         onClear={clear}
-        placement={placement === "fixed-bottom" ? "fixed" : "inline"}
+        placement={placement}
         label={t(($) => $.batch.selected, { count })}
       >
         {/* Status */}

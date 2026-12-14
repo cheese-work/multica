@@ -246,6 +246,26 @@ func (handler *Handler) RequestDecision(writer http.ResponseWriter, request *htt
 			return
 		}
 	}
+	if processAskEligible(decisionRequestInput{EscalationClass: input.EscalationClass, Kind: kind}, parsed, input.Action != nil, len(covers)) {
+		agentID, agentErr := util.ParseUUID(request.Header.Get("X-Agent-ID"))
+		taskID, taskErr := util.ParseUUID(request.Header.Get("X-Task-ID"))
+		if agentErr == nil && taskErr == nil {
+			leader, route := handler.resolveProcessRoute(request.Context(), issue, workspace, agentID)
+			switch route {
+			case processRouteRefuse:
+				writeErrorCode(writer, http.StatusUnprocessableEntity, "process_ask_unroutable", processRouteUnavailable)
+				return
+			case processRouteLeader:
+				routed, err := handler.routeProcessAsk(request, issue, leader, agentID, taskID, ask, hints)
+				if err != nil {
+					writeDecisionError(writer, err, "decision request")
+					return
+				}
+				writeJSON(writer, http.StatusOK, routed)
+				return
+			}
+		}
+	}
 	askJSON, err := json.Marshal(parsed)
 	if err != nil {
 		writeError(writer, http.StatusInternalServerError, "failed to encode ask")

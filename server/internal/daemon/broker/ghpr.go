@@ -7,11 +7,14 @@ import (
 	"strings"
 )
 
-// ParseGHPRArgs turns the arguments of one `gh pr create|edit|ready|comment`
+// ParseGHPRArgs turns the arguments of one `gh pr create|edit|ready [--undo]|comment|close`
 // call into the broker request that does the same thing to this run's own PR.
 // args are the gh arguments: ["pr", "edit", "123", "--body-file", "b.md"]. Flags
-// may come before the subcommand (`gh -R o/r pr edit 1`); a flag with no broker
-// equivalent, `-R` included, is refused.
+// may come before the subcommand (`gh -R o/r pr edit 1`). `-R`/`--repo` (every
+// op) and `-H`/`--head` (create) are parsed into PRRequest.Repo and .Head, not
+// trusted: the broker compares them with the run's pinned repository and task
+// branch and refuses a mismatch before any GitHub call. A flag with no broker
+// equivalent is refused.
 //
 // Only flags that map cleanly are accepted. Anything else is refused with a
 // message that names the exact `multica git pr <op>` command, because the `gh`
@@ -29,13 +32,17 @@ func ParseGHPRArgs(args []string, readFile func(path string) (string, error)) (P
 	)
 	switch op {
 	case "create":
-		valued = map[string]string{"--title": "title", "-t": "title", "--body": "body", "-b": "body", "--body-file": "body-file", "-F": "body-file", "--base": "base", "-B": "base"}
+		valued = map[string]string{"--title": "title", "-t": "title", "--body": "body", "-b": "body", "--body-file": "body-file", "-F": "body-file", "--base": "base", "-B": "base", "--head": "head", "-H": "head", "--repo": "repo", "-R": "repo"}
 		bools = map[string]string{"--draft": "draft", "-d": "draft"}
 	case "edit":
-		valued = map[string]string{"--title": "title", "-t": "title", "--body": "body", "-b": "body", "--body-file": "body-file", "-F": "body-file"}
+		valued = map[string]string{"--title": "title", "-t": "title", "--body": "body", "-b": "body", "--body-file": "body-file", "-F": "body-file", "--repo": "repo", "-R": "repo"}
 	case "comment":
-		valued = map[string]string{"--body": "body", "-b": "body", "--body-file": "body-file", "-F": "body-file"}
+		valued = map[string]string{"--body": "body", "-b": "body", "--body-file": "body-file", "-F": "body-file", "--repo": "repo", "-R": "repo"}
 	case "ready":
+		valued = map[string]string{"--repo": "repo", "-R": "repo"}
+		bools = map[string]string{"--undo": "undo"} // gh pr ready --undo converts the PR back to a draft
+	case "close":
+		valued = map[string]string{"--repo": "repo", "-R": "repo"}
 	default:
 		return PRRequest{}, fmt.Errorf("gh pr %s is not a broker PR operation", op)
 	}
@@ -59,6 +66,10 @@ func ParseGHPRArgs(args []string, readFile func(path string) (string, error)) (P
 			bodyFile = val
 		case "base":
 			req.Base = val
+		case "repo":
+			req.Repo = val
+		case "head":
+			req.Head = val
 		}
 	}
 	for i := 0; i < len(args); i++ {
@@ -78,8 +89,11 @@ func ParseGHPRArgs(args []string, readFile func(path string) (string, error)) (P
 				}
 			}
 			if long, ok := bools[name]; ok && !hasEq {
-				if long == "draft" {
+				switch long {
+				case "draft":
 					req.Draft = true
+				case "undo":
+					req.Op = "draft"
 				}
 				continue
 			}

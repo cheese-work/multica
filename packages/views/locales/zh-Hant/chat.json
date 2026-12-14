@@ -56,6 +56,15 @@
       "paused_parked": "Paused / Parked",
       "all": "All"
     },
+    "source": {
+      "label": "決策來源",
+      "human": "人工 / CHE-584",
+      "leader": "已委派給負責人",
+      "empty": "沒有委派給負責人的請求。",
+      "handled_by": "由 {{name}} 處理",
+      "chip_delegated": "已委派給負責人：{{count}}",
+      "load_more": "載入更多"
+    },
     "archive": {
       "button": "Archive stale cards",
       "title": "Archive stale cards?",
@@ -464,6 +473,12 @@
       "label": "預設",
       "inherit": "繼承",
       "base": "基礎"
+    },
+    "runtime": {
+      "label": "執行環境",
+      "override": "已覆寫",
+      "offline": "離線",
+      "reset": "重設為預設"
     }
   },
   "annotations": {

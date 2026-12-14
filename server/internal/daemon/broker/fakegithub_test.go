@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -33,7 +34,25 @@ type fakePR struct {
 	Base    string
 	Draft   bool
 	Ready   bool
+	Closed  bool
+	Merged  bool
 	Comment []string
+	// Conflicting makes the ready gate's merge-state read answer CONFLICTING.
+	Conflicting bool
+	// Checks are the check results the ready gate reads for the PR's head.
+	Checks []fakeCheck
+	// Pager misbehaves the paging of the checks: "endless" always has a next
+	// page with a fresh cursor, "stuck" repeats the cursor it was given, and
+	// "nocursor" has a next page but no cursor.
+	Pager string
+	// Reads counts the ready gate's reads of this PR's merge and check state.
+	Reads int
+}
+
+// fakeCheck is one check result: a CheckRun (Conclusion) or a StatusContext (State).
+type fakeCheck struct {
+	Name, Conclusion, State string
+	StatusContext, Required bool
 }
 
 // fakeGitHub stands in for api.github.com and for the git smart-HTTP remote.
@@ -61,8 +80,20 @@ type fakeGitHub struct {
 	// dropReply makes a comment land and then cut the connection before any
 	// reply; refuse makes it answer 422 without landing.
 	dropReply, refuse bool
+	// mintStatus, when non-zero, makes the next mint answer that status with
+	// mintHeader and mintBody instead of a token.
+	mintStatus int
+	mintHeader map[string]string
+	mintBody   string
 	// gqlReply replaces the GraphQL answer; the mutation still applies.
 	gqlReply string
+	// limit, when set, answers every authorized API call with a GitHub 403.
+	limit *fakeLimit
+}
+
+type fakeLimit struct {
+	reset     time.Time
+	notALimit bool // a permission 403 with no rate-limit signal
 }
 
 func newFakeGitHub(t testing.TB, remote string) *fakeGitHub {
@@ -152,6 +183,17 @@ func (f *fakeGitHub) handleMint(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad app jwt: "+err.Error(), http.StatusUnauthorized)
 		return
 	}
+	f.mu.Lock()
+	status, hdr, body := f.mintStatus, f.mintHeader, f.mintBody
+	f.mu.Unlock()
+	if status != 0 {
+		for k, v := range hdr {
+			w.Header().Set(k, v)
+		}
+		w.WriteHeader(status)
+		io.WriteString(w, body)
+		return
+	}
 	if f.fail(&f.failMint) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 		return
@@ -205,6 +247,17 @@ func (f *fakeGitHub) api(h func(http.ResponseWriter, *http.Request, []byte)) htt
 			http.Error(w, "bad credentials", http.StatusUnauthorized)
 			return
 		}
+		if l := f.limit; l != nil {
+			if l.notALimit {
+				w.Header().Set("X-RateLimit-Remaining", "4000")
+				http.Error(w, `{"message":"Resource not accessible by integration"}`, http.StatusForbidden)
+				return
+			}
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(l.reset.Unix(), 10))
+			http.Error(w, `{"message":"API rate limit exceeded"}`, http.StatusForbidden)
+			return
+		}
 		body, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
 		f.calls = append(f.calls, r.Method+" "+r.URL.Path)
@@ -218,6 +271,9 @@ func (f *fakeGitHub) prJSON(p *fakePR) map[string]any {
 		"number": p.Number, "node_id": fmt.Sprintf("PR_node%d", p.Number),
 		"html_url": fmt.Sprintf("https://github.com/o/r/pull/%d", p.Number),
 		"head":     map[string]any{"ref": p.HeadRef, "repo": map[string]any{"id": p.RepoID}},
+		"draft":    p.Draft,
+		"state":    map[bool]string{true: "closed", false: "open"}[p.Closed || p.Merged],
+		"merged":   p.Merged,
 	}
 }
 
@@ -271,6 +327,8 @@ func (f *fakeGitHub) editPR(w http.ResponseWriter, r *http.Request, body []byte)
 			p.Title, _ = v.(string)
 		case "body":
 			p.Body, _ = v.(string)
+		case "state":
+			p.Closed = v == "closed"
 		default:
 			f.mu.Unlock()
 			http.Error(w, "unexpected field "+k, http.StatusUnprocessableEntity)
@@ -306,14 +364,72 @@ func (f *fakeGitHub) comment(w http.ResponseWriter, r *http.Request, body []byte
 	json.NewEncoder(w).Encode(map[string]any{"id": 1})
 }
 
-// graphql knows one mutation, the only way GitHub marks a draft ready.
+// fakePageSize is the most contexts one page of the ready gate's read holds.
+const fakePageSize = 100
+
+// readState answers the ready gate's query for one PR.
+func (f *fakeGitHub) readState(w http.ResponseWriter, id, after string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.prs {
+		if fmt.Sprintf("PR_node%d", p.Number) != id {
+			continue
+		}
+		// Like GitHub, answer one page of at most fakePageSize contexts; the
+		// cursor is the index of the first context on the next page.
+		p.Reads++
+		start := 0
+		if after != "" {
+			start, _ = strconv.Atoi(after)
+		}
+		start = min(start, len(p.Checks))
+		end := min(start+fakePageSize, len(p.Checks))
+		pageInfo := map[string]any{"hasNextPage": end < len(p.Checks), "endCursor": strconv.Itoa(end)}
+		switch p.Pager {
+		case "endless":
+			pageInfo = map[string]any{"hasNextPage": true, "endCursor": strconv.Itoa(p.Reads)}
+		case "stuck":
+			pageInfo = map[string]any{"hasNextPage": true, "endCursor": "1"}
+		case "nocursor":
+			pageInfo = map[string]any{"hasNextPage": true, "endCursor": ""}
+		}
+		var nodes []map[string]any
+		for _, c := range p.Checks[start:end] {
+			n := map[string]any{"isRequired": c.Required}
+			if c.StatusContext {
+				n["__typename"], n["context"], n["state"] = "StatusContext", c.Name, c.State
+			} else {
+				n["__typename"], n["name"], n["conclusion"] = "CheckRun", c.Name, c.Conclusion
+			}
+			nodes = append(nodes, n)
+		}
+		mergeable := "MERGEABLE"
+		if p.Conflicting {
+			mergeable = "CONFLICTING"
+		}
+		json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"node": map[string]any{"mergeable": mergeable,
+			"commits": map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{
+				"statusCheckRollup": map[string]any{"contexts": map[string]any{"pageInfo": pageInfo, "nodes": nodes}}}}}}}}})
+		return
+	}
+	http.Error(w, "no such node", http.StatusNotFound)
+}
+
+// graphql knows the ready gate's read and two mutations, the only way GitHub marks a PR ready or draft.
 func (f *fakeGitHub) graphql(w http.ResponseWriter, _ *http.Request, body []byte) {
 	var in struct {
 		Query     string
 		Variables map[string]string
 	}
 	json.Unmarshal(body, &in)
-	if !strings.Contains(in.Query, "markPullRequestReadyForReview") {
+	if strings.Contains(in.Query, "statusCheckRollup") {
+		f.readState(w, in.Variables["id"], in.Variables["after"])
+		return
+	}
+	mutation := "markPullRequestReadyForReview"
+	if strings.Contains(in.Query, "convertPullRequestToDraft") {
+		mutation = "convertPullRequestToDraft"
+	} else if !strings.Contains(in.Query, mutation) {
 		http.Error(w, "unexpected query", http.StatusBadRequest)
 		return
 	}
@@ -321,12 +437,16 @@ func (f *fakeGitHub) graphql(w http.ResponseWriter, _ *http.Request, body []byte
 	reply := f.gqlReply
 	for _, p := range f.prs {
 		if fmt.Sprintf("PR_node%d", p.Number) == in.Variables["id"] {
-			p.Ready = true
+			if mutation == "convertPullRequestToDraft" {
+				p.Draft, p.Ready = true, false
+			} else {
+				p.Ready = true
+			}
 		}
 	}
 	f.mu.Unlock()
 	if reply == "" {
-		reply = `{"data":{"markPullRequestReadyForReview":{"pullRequest":{"id":"` + in.Variables["id"] + `"}}}}`
+		reply = `{"data":{"` + mutation + `":{"pullRequest":{"id":"` + in.Variables["id"] + `"}}}}`
 	}
 	w.Write([]byte(reply))
 }

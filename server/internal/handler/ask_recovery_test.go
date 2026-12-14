@@ -156,7 +156,6 @@ func TestAskRecoveryNeedsAccessSourceAndOneMember(t *testing.T) {
 			return u, "please decide"
 		}},
 		{"no stored source", "no_source", func(f intentFixture) (any, any) { return f.humanID, nil }},
-		{"no single member", "member_not_single", func(f intentFixture) (any, any) { return nil, "please decide" }},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -328,5 +327,38 @@ func TestAskRecoveryRealEditOfTheDeliveredComment(t *testing.T) {
 	}
 	if n := dbfx.Count(t, `SELECT count(*) FROM ask_recovery_notice WHERE event_id = $1 AND state = 'delivered'`, added); n != 1 {
 		t.Errorf("recovery notices for the edit that adds a new ask = %d, want 1", n)
+	}
+}
+
+// TestAskRecoveryWithoutMemberGoesToRequesterThenOwner: an event that names no
+// single member is delivered to the issue's requester, else the workspace owner,
+// and is never sent to repair as member_not_single.
+func TestAskRecoveryWithoutMemberGoesToRequesterThenOwner(t *testing.T) {
+	for _, name := range []string{"requester", "owner"} {
+		t.Run(name, func(t *testing.T) {
+			setAskGuardMode(t, "block")
+			fixture := newIntentFixture(t)
+			dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed' WHERE id = $1`, fixture.taskID)
+			var want string
+			if name == "requester" {
+				dbfx.Exec(t, `UPDATE issue SET requested_by_id = $1 WHERE id = $2`, fixture.humanID, fixture.issueID)
+				want = fixture.humanID
+			} else {
+				dbfx.Exec(t, `UPDATE issue SET requested_by_id = NULL, requester_user_id = NULL WHERE id = $1`, fixture.issueID)
+				dbfx.QueryRow(t, `SELECT user_id::text FROM member WHERE workspace_id = $1 AND role = 'owner' ORDER BY created_at ASC, id ASC LIMIT 1`, testWorkspaceID).Scan(&want)
+			}
+			eventID := dbfx.Insert(t, "ask_guard_event", testutil.Cols{"id": uuid.NewString(), "workspace_id": testWorkspaceID, "issue_id": fixture.issueID,
+				"task_id": fixture.taskID, "operation_kind": "comment", "payload_sha256": uuid.NewString(), "mode": "block", "source_text": "please decide"})
+			t.Cleanup(func() {
+				testPool.Exec(context.Background(), `DELETE FROM ask_recovery_notice WHERE event_id = $1`, eventID)
+			})
+			deliverRecoveries(t)
+			if n := dbfx.Count(t, `SELECT count(*) FROM ask_recovery_notice WHERE event_id = $1 AND member_id = $2 AND state = 'delivered'`, eventID, want); n != 1 {
+				t.Fatalf("notices for the default recipient = %d, want 1", n)
+			}
+			if n := dbfx.Count(t, `SELECT count(*) FROM ask_guard_event WHERE id = $1 AND repair_reason IS NULL AND delivered_at IS NOT NULL`, eventID); n != 1 {
+				t.Fatal("event was sent to repair or not delivered")
+			}
+		})
 	}
 }

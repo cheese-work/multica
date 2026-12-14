@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -330,6 +331,10 @@ func newPreMergeDeadlockFixture(t *testing.T, installationID int64) preMergeDead
 
 func (f preMergeDeadlockFixture) openCard(t *testing.T, class, decision string) string {
 	t.Helper()
+	// A merge ask is only legal on a ready PR (CHE-12075): green checks and an
+	// independent review PASS. Draft PRs stay draft so the guard tests keep it.
+	dbfx.Exec(t, `UPDATE github_pull_request SET checks_rollup_state = 'success', review_state = 'approved' WHERE installation_id = $1 AND state = 'open'`, f.installationID)
+	stubLiveReadyPR(t, true, nil)
 	ask := structuredDecisionAsk(f.issueID, f.sourceID, decision)
 	ask.DefaultIfNoReply = "No action until you pick."
 	body := map[string]any{
@@ -491,6 +496,59 @@ func TestIssueDecisionStatusGuardKeepsNonMergeCardsOpenAfterPRMerge(t *testing.T
 					"X-Actor-Source": "task_token", "X-Agent-ID": f.closeoutAgent, "X-Task-ID": closeoutTask,
 				}).Want(http.StatusConflict)
 			}
+		})
+	}
+}
+
+// stubLiveReadyPR replaces the guard's GitHub read and PASS check for a test.
+func stubLiveReadyPR(t *testing.T, pass bool, mutate func(*livePRState)) {
+	t.Helper()
+	prevProbe, prevPass := testHandler.livePRProbe, testHandler.livePRPass
+	testHandler.livePRProbe = func(_ context.Context, pr db.GithubPullRequest) (livePRState, error) {
+		live := livePRState{State: "open", HeadSHA: pr.HeadSha, ChecksOK: true}
+		if mutate != nil {
+			mutate(&live)
+		}
+		return live, nil
+	}
+	testHandler.livePRPass = func(context.Context, db.Issue, db.GithubPullRequest, string) bool { return pass }
+	t.Cleanup(func() { testHandler.livePRProbe, testHandler.livePRPass = prevProbe, prevPass })
+}
+
+func TestRequestDecisionRefusesMergeAskOnUnreadyLinkedPR(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate string
+		live   func(*livePRState)
+		pass   bool
+		probe  func(context.Context, db.GithubPullRequest) (livePRState, error)
+		want   int
+	}{
+		{name: "draft PR refused", mutate: `state = 'draft'`, pass: true, want: http.StatusUnprocessableEntity},
+		{name: "failing checks refused", mutate: `checks_rollup_state = 'failure', review_state = 'approved'`, pass: true, want: http.StatusUnprocessableEntity},
+		{name: "no review PASS in snapshot refused", mutate: `checks_rollup_state = 'success', review_state = ''`, pass: true, want: http.StatusUnprocessableEntity},
+		{name: "live draft refused though snapshot ready", mutate: `checks_rollup_state = 'success', review_state = 'approved'`, live: func(l *livePRState) { l.Draft = true }, pass: true, want: http.StatusUnprocessableEntity},
+		{name: "live head moved refused", mutate: `head_sha = 'abc123', checks_rollup_state = 'success', review_state = 'approved'`, live: func(l *livePRState) { l.HeadSHA = "deadbeef" }, pass: true, want: http.StatusUnprocessableEntity},
+		{name: "live checks red refused", mutate: `checks_rollup_state = 'success', review_state = 'approved'`, live: func(l *livePRState) { l.ChecksOK, l.Checks = false, "ci is failure" }, pass: true, want: http.StatusUnprocessableEntity},
+		{name: "no independent PASS on exact head refused", mutate: `checks_rollup_state = 'success', review_state = 'approved'`, pass: false, want: http.StatusUnprocessableEntity},
+		{name: "unreadable GitHub fails closed", mutate: `checks_rollup_state = 'success', review_state = 'approved'`, pass: true, probe: func(context.Context, db.GithubPullRequest) (livePRState, error) {
+			return livePRState{}, errors.New("boom")
+		}, want: http.StatusUnprocessableEntity},
+		{name: "ready PR accepted", mutate: `checks_rollup_state = 'success', review_state = 'approved'`, pass: true, want: http.StatusCreated},
+	}
+	for index, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPreMergeDeadlockFixture(t, int64(91126500+index))
+			firePRWebhook(t, f.secret, f.installationID, 77, f.identifier+": slice", "Closes "+f.identifier, "feat/slice", "opened")
+			dbfx.Exec(t, `UPDATE github_pull_request SET `+tc.mutate+` WHERE installation_id = $1 AND pr_number = 77`, f.installationID)
+			stubLiveReadyPR(t, tc.pass, tc.live)
+			if tc.probe != nil {
+				testHandler.livePRProbe = tc.probe
+			}
+			ask := structuredDecisionAsk(f.issueID, f.sourceID, "Do you accept PR #77 for merge into main?")
+			ask.DefaultIfNoReply = "No action until you pick."
+			body := map[string]any{"issue_id": f.issueID, "for": f.humanID, "ask": ask, "footer": "Next owner: none", "escalation_class": "product_direction"}
+			testutil.Call(t, testHandler.RequestDecision, f.call(body)).Want(tc.want)
 		})
 	}
 }

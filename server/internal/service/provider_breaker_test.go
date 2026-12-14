@@ -15,27 +15,107 @@ import (
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
+// shouldTrip runs the production rule with the production constants.
+func shouldTrip(failures, successes []time.Time, now time.Time) bool {
+	return providerBreakerShouldTrip(failures, successes, now, defaultProviderBreakerTripRule)
+}
+
+// spread returns n timestamps every step apart, the last one at now.
+func spread(now time.Time, n int, step time.Duration) []time.Time {
+	out := make([]time.Time, n)
+	for i := range out {
+		out[i] = now.Add(-time.Duration(n-1-i) * step)
+	}
+	return out
+}
+
 func TestProviderBreakerTripThresholdAndWindow(t *testing.T) {
 	now := time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)
 	failures := []time.Time{now.Add(-4 * time.Minute), now.Add(-2 * time.Minute), now.Add(-time.Minute)}
 
-	if providerBreakerShouldTrip(failures[:2], now, 3, 5*time.Minute, 5*time.Second) {
+	if shouldTrip(failures[:2], nil, now) {
 		t.Fatal("N-1 failures must not trip the breaker")
 	}
-	if !providerBreakerShouldTrip(failures, now, 3, 5*time.Minute, 5*time.Second) {
+	if !shouldTrip(failures, nil, now) {
 		t.Fatal("N failures within the window must trip the breaker")
 	}
-	if providerBreakerShouldTrip([]time.Time{now.Add(-6 * time.Minute), now.Add(-time.Minute), now}, now, 3, 5*time.Minute, 5*time.Second) {
+	if shouldTrip([]time.Time{now.Add(-6 * time.Minute), now.Add(-time.Minute), now}, nil, now) {
 		t.Fatal("a failure outside the window must not count")
 	}
-	if !providerBreakerShouldTrip([]time.Time{now.Add(-time.Minute), now.Add(-30 * time.Second), now.Add(time.Second)}, now, 3, 5*time.Minute, 5*time.Second) {
+	if !shouldTrip([]time.Time{now.Add(-time.Minute), now.Add(-30 * time.Second), now.Add(time.Second)}, nil, now) {
 		t.Fatal("database timestamps slightly ahead of the application clock must count")
 	}
-	if providerBreakerShouldTrip([]time.Time{now.Add(-3 * time.Second), now.Add(-2 * time.Second), now.Add(-time.Second)}, now, 3, 5*time.Minute, 5*time.Second) {
+	if shouldTrip([]time.Time{now.Add(-3 * time.Second), now.Add(-2 * time.Second), now.Add(-time.Second)}, nil, now) {
 		t.Fatal("failures within one burst must count as a single signal")
 	}
-	if !providerBreakerShouldTrip([]time.Time{now.Add(-time.Minute), now.Add(-time.Minute + time.Second), now.Add(-30 * time.Second), now.Add(-time.Second)}, now, 3, 5*time.Minute, 5*time.Second) {
+	if !shouldTrip([]time.Time{now.Add(-100 * time.Second), now.Add(-99 * time.Second), now.Add(-50 * time.Second), now.Add(-time.Second)}, nil, now) {
 		t.Fatal("a burst plus two later distinct failures must trip")
+	}
+}
+
+// CHE-12420: a ~15s provider blip fails three concurrent tasks as their CLI
+// retries land 5-15s apart. That is one signal, not three.
+func TestProviderBreakerSingleTransientBlipDoesNotTrip(t *testing.T) {
+	now := time.Date(2026, 12, 11, 8, 0, 15, 0, time.UTC)
+	blip := []time.Time{now.Add(-15 * time.Second), now.Add(-9 * time.Second), now}
+	if shouldTrip(blip, nil, now) {
+		t.Fatal("one 15s blip across 3 concurrent tasks must not trip")
+	}
+	// Healthy traffic around the blip changes nothing.
+	if shouldTrip(blip, spread(now.Add(-time.Second), 8, 6*time.Second), now) {
+		t.Fatal("a blip amid healthy completions must not trip")
+	}
+}
+
+// CHE-12420: replay of a sustained outage: 14 failures, 0 successes.
+func TestProviderBreakerSustainedOutageReplayTrips(t *testing.T) {
+	now := time.Date(2026, 12, 11, 8, 3, 0, 0, time.UTC) // 15:03 ICT
+	failures := spread(now, 14, 13*time.Second)          // 14 failures over ~3 minutes
+	if !shouldTrip(failures, nil, now) {
+		t.Fatal("14/14 failures with no success must trip")
+	}
+	// The breaker trips promptly: one minute in, the third distinct signal.
+	oneMinute := now.Add(-2 * time.Minute)
+	if !shouldTrip(spread(oneMinute, 7, 10*time.Second), nil, oneMinute) {
+		t.Fatal("the third distinct signal of a total outage must trip")
+	}
+	// A stale success from before the outage does not hide it.
+	if !shouldTrip(failures, []time.Time{now.Add(-4*time.Minute - 30*time.Second)}, now) {
+		t.Fatal("a success older than the failure run must not suppress a total-outage trip")
+	}
+}
+
+// CHE-12420: three scattered 502s amid 30 healthy completions are a <10% error rate.
+func TestProviderBreakerScatteredFailuresAmidSuccessesDoNotTrip(t *testing.T) {
+	now := time.Date(2026, 12, 11, 8, 5, 0, 0, time.UTC)
+	successes := spread(now.Add(-time.Second), 30, 9*time.Second) // ~4.5 minutes of traffic
+	failures := []time.Time{now.Add(-200 * time.Second), now.Add(-100 * time.Second), now.Add(-5 * time.Second)}
+	if shouldTrip(failures, successes, now) {
+		t.Fatal("3 failures amid 30 successes in 5m must not trip")
+	}
+}
+
+func TestProviderBreakerSustainedFailureRatioTrips(t *testing.T) {
+	now := time.Date(2026, 12, 11, 8, 5, 0, 0, time.UTC)
+	rule := defaultProviderBreakerTripRule
+	// 5 failures + 5 successes in 60s: exactly 10 outcomes at exactly 50%.
+	failures := spread(now, 5, 10*time.Second)
+	successes := spread(now.Add(-5*time.Second), 5, 10*time.Second)
+	if !providerBreakerShouldTrip(failures, successes, now, rule) {
+		t.Fatal("50% failures across 10 outcomes in 60s must trip")
+	}
+	// One more success drops the ratio to 5/11, below 50%.
+	if providerBreakerShouldTrip(failures, append(successes, now.Add(-time.Second)), now, rule) {
+		t.Fatal("under 50% failures must not trip")
+	}
+	// 9 outcomes are too few to judge a ratio.
+	if providerBreakerShouldTrip(failures[:4], successes, now, rule) {
+		t.Fatal("fewer than 10 outcomes must not trip on ratio")
+	}
+	// Outcomes older than the ratio window do not count toward it.
+	old := spread(now.Add(-2*time.Minute), 5, 10*time.Second)
+	if providerBreakerShouldTrip(append(old, now), spread(now.Add(-2*time.Minute), 5, 10*time.Second), now, rule) {
+		t.Fatal("outcomes outside the 60s ratio window must not trip")
 	}
 }
 

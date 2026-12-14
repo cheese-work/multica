@@ -1,10 +1,11 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError } from "@multica/core/api/client";
 import { SchemaValidationError } from "@multica/core/api/schema";
 import { renderWithI18n } from "../../test/i18n";
+import { IssuePeekActionsContext, type IssuePeekActions } from "../surface/peek-context";
 import { IssueHoverCard } from "./issue-hover-card";
 
 vi.mock("@tanstack/react-query", () => ({
@@ -625,6 +626,41 @@ describe("IssueHoverCard", () => {
     expect(refetch).toHaveBeenCalledTimes(1);
   });
 
+  it("offers no Preview action outside a peek host", async () => {
+    await openCard();
+
+    expect(screen.queryByRole("button", { name: "Preview" })).not.toBeInTheDocument();
+  });
+
+  function renderInPeekHost() {
+    const peek: IssuePeekActions = {
+      open: vi.fn(),
+      toggle: vi.fn(),
+      close: vi.fn(),
+      publishColumns: vi.fn(),
+    };
+    renderWithI18n(
+      <IssuePeekActionsContext.Provider value={peek}>
+        <IssueHoverCard issueId="issue-1" delay={0}>
+          <span>MUL-3405</span>
+        </IssueHoverCard>
+      </IssuePeekActionsContext.Provider>,
+    );
+    return peek;
+  }
+
+  it("opens the side peek from Preview, growing out of the card, and closes itself", async () => {
+    const user = userEvent.setup();
+    const peek = renderInPeekHost();
+    await user.hover(screen.getByText("MUL-3405"));
+
+    await user.click(await screen.findByRole("button", { name: "Preview" }));
+
+    expect(peek.open).toHaveBeenCalledWith("issue-1", {
+      origin: expect.objectContaining({ width: expect.any(Number), height: expect.any(Number) }),
+    });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Preview" })).not.toBeInTheDocument());
+  });
   it("replaces the skeleton with the not-found state when the query settles with no issue", async () => {
     mockQueries({ phase: "success", issue: undefined });
 

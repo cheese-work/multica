@@ -252,7 +252,7 @@ function ResumeButton({ machine, wsId }: { machine: BannerMachine; wsId: string 
         })
       }
     >
-      {resume.isPending && <Loader2 aria-hidden="true" className="size-3 animate-spin" />}
+      {resume.isPending && <Loader2 aria-hidden="true" className="size-3 animate-spin motion-reduce:animate-none" />}
       {t(($) => $.machine_pause.resume)}
     </Button>
   );

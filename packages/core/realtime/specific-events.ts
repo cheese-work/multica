@@ -5,7 +5,7 @@ export const specificEvents = new Set([
   "workspace:updated",
   "issue:updated", "issue:created", "issue:deleted", "issue_attachments:changed", "issue_labels:changed", "issue_unread:changed", "issue_metadata:changed", "issue_properties:changed", "property:created", "property:updated", "inbox:new",
   "comment:created", "comment:updated", "comment:deleted",
-  "comment:resolved", "comment:unresolved", "decision_answer:updated",
+  "comment:resolved", "comment:unresolved", "decision_answer:updated", "decision_delegation:created",
   "activity:created",
   "reaction:added", "reaction:removed",
   "issue_reaction:added", "issue_reaction:removed",
