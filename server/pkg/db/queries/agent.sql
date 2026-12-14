@@ -483,6 +483,12 @@ SELECT
         WHEN sqlc.narg(workflow_handoff_revision)::bigint IS NOT NULL
         THEN jsonb_build_object('workflow_handoff_revision', sqlc.narg(workflow_handoff_revision)::bigint)
         ELSE '{}'::jsonb
+    END || CASE
+        -- Additive, versioned failover provenance (CHE-11539): merged beside
+        -- the keys above, never replacing them.
+        WHEN sqlc.narg(workflow_failover)::jsonb IS NOT NULL
+        THEN jsonb_build_object('workflow_failover', sqlc.narg(workflow_failover)::jsonb)
+        ELSE '{}'::jsonb
     END, '{}'::jsonb),
     sqlc.narg(originator_user_id),
     sqlc.narg(accountable_user_id),
@@ -570,7 +576,11 @@ SELECT
     jsonb_strip_nulls(jsonb_build_object(
         'head_sha', NULLIF(COALESCE(sqlc.narg('head_sha')::text, ''), ''),
         'channel_issue_media_pending', TRUE
-    )) || COALESCE((SELECT context FROM provider_hold), '{}'::jsonb),
+    )) || COALESCE((SELECT context FROM provider_hold), '{}'::jsonb) || CASE
+        WHEN sqlc.narg(workflow_failover)::jsonb IS NOT NULL
+        THEN jsonb_build_object('workflow_failover', sqlc.narg(workflow_failover)::jsonb)
+        ELSE '{}'::jsonb
+    END,
     sqlc.narg(originator_user_id),
     sqlc.narg(accountable_user_id),
     sqlc.narg(runtime_mcp_overlay),

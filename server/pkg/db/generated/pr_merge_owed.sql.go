@@ -52,6 +52,20 @@ func (q *Queries) GetPRMergeOwedGeneration(ctx context.Context, issueID pgtype.U
 	return i, err
 }
 
+const getPRMergeOwedLastError = `-- name: GetPRMergeOwedLastError :one
+SELECT COALESCE(last_error, '')::text AS last_error FROM issue_wakeup
+WHERE issue_id = $1::uuid AND system_rule = 'pr_merge_owed'
+`
+
+// The failure the last attempt of an unsettled owed decision recorded, for the
+// issue page. No row, or no failure recorded, reads as no rows or "".
+func (q *Queries) GetPRMergeOwedLastError(ctx context.Context, issueID pgtype.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, getPRMergeOwedLastError, issueID)
+	var last_error string
+	err := row.Scan(&last_error)
+	return last_error, err
+}
+
 const reschedulePRMergeOwedGeneration = `-- name: ReschedulePRMergeOwedGeneration :execrows
 UPDATE issue_wakeup
 SET next_fire_at = $1::timestamptz,

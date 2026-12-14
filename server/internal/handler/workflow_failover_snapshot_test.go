@@ -91,7 +91,7 @@ func TestWorkflowFailover_ExternalSnapshotNoNetworkUnderLockAndRefusesHeadChange
 	}
 }
 
-func TestWorkflowFailover_ProductionAssignmentRemainsOnBaseline(t *testing.T) {
+func TestWorkflowFailover_ProductionAssignmentFollowsDecision(t *testing.T) {
 	seedTestCatalog(t)
 	rtOpenAI := dbfx.Runtime(t, "rt-openai-"+workflowTestSuffix(), testutil.Cols{"provider": "codex"})
 	primary := dbfx.Agent(t, "primary-"+workflowTestSuffix(), rtOpenAI, testutil.Cols{"model": "gpt-5.6-sol", "visibility": "workspace"})
@@ -129,7 +129,13 @@ func TestWorkflowFailover_ProductionAssignmentRemainsOnBaseline(t *testing.T) {
 	updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
 
 	status, typ, id := issueStatusAndAssignee(t, issueID)
-	if status != "in_progress" || typ != "agent" || id != primary {
-		t.Fatalf("production assignment = (%q, %q, %q), want baseline (in_progress, agent, %s) until Step 5", status, typ, id, primary)
+	// Step 5 wires the decision into the production write: a held primary with
+	// a healthy configured alternate commits the alternate, with its decision.
+	if status != "in_progress" || typ != "agent" || id != alt {
+		t.Fatalf("production assignment = (%q, %q, %q), want the configured alternate (in_progress, agent, %s)", status, typ, id, alt)
+	}
+	d, ok := loadDecision(t, issueID)
+	if !ok || d.Selected != alt || d.Original != primary || d.Reason != "provider_breaker_hold" {
+		t.Fatalf("decision = %+v ok=%v, want %s -> %s provider_breaker_hold", d, ok, primary, alt)
 	}
 }

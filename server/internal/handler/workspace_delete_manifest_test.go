@@ -383,6 +383,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"account_deletion":                   workspaceDeleteKeep, // Account-scoped deletion audit, not workspace-owned.
 	"verification_code_lockout":          workspaceDeleteKeep,
 	"webhook_delivery":                   workspaceDelete,
+	"workflow_dispatch_decision":         workspaceDelete, // CHE-11539 failover decisions; no FK.
 	"workflow_gate_evaluation":           workspaceDelete, // CHE-10255 gate evidence; no FK.
 	"workflow_webhook_endpoint":          workspaceDelete, // CHE-2031 inbound webhook guard; no FK.
 	"workflow_webhook_event":             workspaceDelete, // CHE-2031

@@ -4681,21 +4681,21 @@ func (q *Queries) CreateAgentBuilder(ctx context.Context, arg CreateAgentBuilder
 
 const createAgentTask = `-- name: CreateAgentTask :one
 WITH enqueue_agent AS MATERIALIZED (
-    SELECT a.id, COALESCE(a.runtime_id, $32::uuid) AS runtime_id
+    SELECT a.id, COALESCE(a.runtime_id, $33::uuid) AS runtime_id
     FROM agent a
     WHERE a.id = $1
-      AND lock_task_owner_rows(a.id, $2, COALESCE(a.runtime_id, $32::uuid))
+      AND lock_task_owner_rows(a.id, $2, COALESCE(a.runtime_id, $33::uuid))
     FOR KEY SHARE OF a
 ), provider_hold AS MATERIALIZED (
     -- Same disposition as ProviderBreakerAdmit, evaluated in the INSERT's
     -- snapshot. A due probe remains eligible for M3a's atomic canary election.
     SELECT jsonb_build_object('provider_hold', jsonb_build_object(
         'provider', pb.provider, 'since', now(),
-        'max_hold_until', now() + make_interval(secs => COALESCE($33::int, 21600))
+        'max_hold_until', now() + make_interval(secs => COALESCE($34::int, 21600))
     )) AS context
     FROM provider_breaker pb
     JOIN agent a ON a.workspace_id = pb.workspace_id AND a.id = $1
-    WHERE $2::uuid IS NOT NULL AND pb.provider = $34::text
+    WHERE $2::uuid IS NOT NULL AND pb.provider = $35::text
       AND (pb.state = 'draining' OR (pb.state IN ('open', 'half_open') AND (
           pb.next_probe_at > now() OR EXISTS (
               SELECT 1 FROM agent_task_queue canary WHERE canary.id = pb.canary_task_id
@@ -4704,10 +4704,10 @@ WITH enqueue_agent AS MATERIALIZED (
       )))
 ), review_claim AS (
     INSERT INTO issue_review_admission (workspace_id, issue_id, head_sha, agent_id)
-    SELECT i.workspace_id, i.id, $35::text, $1
+    SELECT i.workspace_id, i.id, $36::text, $1
     FROM issue i
     WHERE i.id = $2
-      AND COALESCE($35::text, '') <> ''
+      AND COALESCE($36::text, '') <> ''
       AND EXISTS (SELECT 1 FROM enqueue_agent)
     ON CONFLICT (issue_id, head_sha) DO NOTHING
     RETURNING issue_id
@@ -4745,8 +4745,13 @@ SELECT
         WHEN $15::bigint IS NOT NULL
         THEN jsonb_build_object('workflow_handoff_revision', $15::bigint)
         ELSE '{}'::jsonb
+    END || CASE
+        -- Additive, versioned failover provenance (CHE-11539): merged beside
+        -- the keys above, never replacing them.
+        WHEN $16::jsonb IS NOT NULL
+        THEN jsonb_build_object('workflow_failover', $16::jsonb)
+        ELSE '{}'::jsonb
     END, '{}'::jsonb),
-    $16,
     $17,
     $18,
     $19,
@@ -4756,15 +4761,16 @@ SELECT
     $23,
     $24,
     $25,
+    $26,
     -- The issue's status as this task is queued: the workflow step it works on (MUL-7420).
-    COALESCE($26::text, (SELECT i.status FROM issue i WHERE i.id = $2)),
+    COALESCE($27::text, (SELECT i.status FROM issue i WHERE i.id = $2)),
     -- The PR whose head the review is stamped with, so a later head can find
     -- and supersede this run (CHE-2307). A replacement passes the exact PR
     -- (pull_request_id): rebuilding it from the head would pick the newest of
     -- two PRs that share one. Otherwise only a run queued while the issue is in
     -- a review step is bound: an author's run is queued at another step, and its
     -- step advancing to in_review later does not make it a review.
-    COALESCE($27::uuid, (SELECT pr.id FROM github_pull_request pr
+    COALESCE($28::uuid, (SELECT pr.id FROM github_pull_request pr
        JOIN issue_pull_request ipr ON ipr.pull_request_id = pr.id
       WHERE ipr.issue_id = $2
         AND (SELECT i.status FROM issue i WHERE i.id = $2) IN ('in_review', 'agent_review')
@@ -4773,12 +4779,12 @@ SELECT
       ORDER BY pr.pr_updated_at DESC LIMIT 1)),
     -- The assigning task's taint (migration 831): the trigger unions in every
     -- other source, but only the request knows which task is acting.
-    COALESCE($28::text[], '{}'),
-    $29,
+    COALESCE($29::text[], '{}'),
+    $30,
     $3,
-    COALESCE($30::uuid, gen_random_uuid())
+    COALESCE($31::uuid, gen_random_uuid())
 FROM enqueue_agent
-WHERE (NOT COALESCE($31::boolean, FALSE) OR EXISTS (SELECT 1 FROM review_claim))
+WHERE (NOT COALESCE($32::boolean, FALSE) OR EXISTS (SELECT 1 FROM review_claim))
 RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, completed_at, result, error, created_at, context, runtime_id, session_id, work_dir, trigger_comment_id, chat_session_id, autopilot_run_id, attempt, max_attempts, parent_task_id, failure_reason, trigger_summary, force_fresh_session, is_leader_task, wait_reason, initiator_user_id, handoff_note, prepare_lease_expires_at, squad_id, runtime_mcp_overlay, escalation_for_task_id, fire_at, originator_user_id, runtime_connected_apps, coalesced_comment_ids, delivered_comment_ids, chat_input_task_id, chat_finalize_deferred_at, originator_source, delegated_from_task_id, retry_of_task_id, rerun_of_task_id, rule_version_id, trigger_evidence_kind, trigger_evidence_ref_id, accountable_user_id, session_rollout_missing, retired_session_id, quick_actions_disabled, regenerate_quick_actions_for, branch_name, durable_work_dir, channel_context_revision, comment_thread_id, cancelled_by_type, cancelled_by_id, cancelled_by_name, issue_snapshot, context_tokens, context_window, task_kind, compact_reason, compact_trigger_tokens, workflow_step, claimed_model, chat_compaction_epoch, preset_name, preset_source, preset_skips, claimed_thinking_level, claimed_service_tier, claimed_context_args, cancel_acked_at, stop_unconfirmed_at, pull_request_id, replacement_released_at, stop_hold_issue_wide, taint_ids, applied_model, applied_thinking_level, applied_service_tier, applied_context_args, applied_reported_at, external_read, purpose, cancel_ack_reason, source_chat_session_id, trigger_kind, handoff_dispatch_id, first_dispatched_at, usage_squad_id, doc_id, doc_thread_id, doc_comment_id, transcript_purged_at, transcript_purged_by, eligible_at
 `
 
@@ -4798,6 +4804,7 @@ type CreateAgentTaskParams struct {
 	HeadSha                 pgtype.Text        `json:"head_sha"`
 	FreshRerun              pgtype.Bool        `json:"fresh_rerun"`
 	WorkflowHandoffRevision pgtype.Int8        `json:"workflow_handoff_revision"`
+	WorkflowFailover        []byte             `json:"workflow_failover"`
 	OriginatorUserID        pgtype.UUID        `json:"originator_user_id"`
 	AccountableUserID       pgtype.UUID        `json:"accountable_user_id"`
 	RuntimeMcpOverlay       []byte             `json:"runtime_mcp_overlay"`
@@ -4867,6 +4874,7 @@ func (q *Queries) CreateAgentTask(ctx context.Context, arg CreateAgentTaskParams
 		arg.HeadSha,
 		arg.FreshRerun,
 		arg.WorkflowHandoffRevision,
+		arg.WorkflowFailover,
 		arg.OriginatorUserID,
 		arg.AccountableUserID,
 		arg.RuntimeMcpOverlay,
@@ -5153,21 +5161,21 @@ func (q *Queries) CreateBackgroundTask(ctx context.Context, arg CreateBackground
 
 const createDeferredChannelIssueTask = `-- name: CreateDeferredChannelIssueTask :one
 WITH enqueue_agent AS MATERIALIZED (
-    SELECT a.id, COALESCE(a.runtime_id, $25::uuid) AS runtime_id
+    SELECT a.id, COALESCE(a.runtime_id, $26::uuid) AS runtime_id
     FROM agent a
     WHERE a.id = $1
-      AND lock_task_owner_rows(a.id, $2, COALESCE(a.runtime_id, $25::uuid))
+      AND lock_task_owner_rows(a.id, $2, COALESCE(a.runtime_id, $26::uuid))
     FOR KEY SHARE OF a
 ), provider_hold AS MATERIALIZED (
     -- Same disposition as ProviderBreakerAdmit, evaluated in the INSERT's
     -- snapshot. A due probe remains eligible for M3a's atomic canary election.
     SELECT jsonb_build_object('provider_hold', jsonb_build_object(
         'provider', pb.provider, 'since', now(),
-        'max_hold_until', now() + make_interval(secs => COALESCE($26::int, 21600))
+        'max_hold_until', now() + make_interval(secs => COALESCE($27::int, 21600))
     )) AS context
     FROM provider_breaker pb
     JOIN agent a ON a.workspace_id = pb.workspace_id AND a.id = $1
-    WHERE $2::uuid IS NOT NULL AND pb.provider = $27::text
+    WHERE $2::uuid IS NOT NULL AND pb.provider = $28::text
       AND (pb.state = 'draining' OR (pb.state IN ('open', 'half_open') AND (
           pb.next_probe_at > now() OR EXISTS (
               SELECT 1 FROM agent_task_queue canary WHERE canary.id = pb.canary_task_id
@@ -5195,8 +5203,11 @@ SELECT
     jsonb_strip_nulls(jsonb_build_object(
         'head_sha', NULLIF(COALESCE($12::text, ''), ''),
         'channel_issue_media_pending', TRUE
-    )) || COALESCE((SELECT context FROM provider_hold), '{}'::jsonb),
-    $13,
+    )) || COALESCE((SELECT context FROM provider_hold), '{}'::jsonb) || CASE
+        WHEN $13::jsonb IS NOT NULL
+        THEN jsonb_build_object('workflow_failover', $13::jsonb)
+        ELSE '{}'::jsonb
+    END,
     $14,
     $15,
     $16,
@@ -5207,9 +5218,10 @@ SELECT
     $21,
     $22,
     $23,
+    $24,
     -- The issue's status as this task is queued: the workflow step it works on (MUL-7420).
     (SELECT i.status FROM issue i WHERE i.id = $2),
-    COALESCE($24::uuid, gen_random_uuid())
+    COALESCE($25::uuid, gen_random_uuid())
 FROM enqueue_agent
 RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, completed_at, result, error, created_at, context, runtime_id, session_id, work_dir, trigger_comment_id, chat_session_id, autopilot_run_id, attempt, max_attempts, parent_task_id, failure_reason, trigger_summary, force_fresh_session, is_leader_task, wait_reason, initiator_user_id, handoff_note, prepare_lease_expires_at, squad_id, runtime_mcp_overlay, escalation_for_task_id, fire_at, originator_user_id, runtime_connected_apps, coalesced_comment_ids, delivered_comment_ids, chat_input_task_id, chat_finalize_deferred_at, originator_source, delegated_from_task_id, retry_of_task_id, rerun_of_task_id, rule_version_id, trigger_evidence_kind, trigger_evidence_ref_id, accountable_user_id, session_rollout_missing, retired_session_id, quick_actions_disabled, regenerate_quick_actions_for, branch_name, durable_work_dir, channel_context_revision, comment_thread_id, cancelled_by_type, cancelled_by_id, cancelled_by_name, issue_snapshot, context_tokens, context_window, task_kind, compact_reason, compact_trigger_tokens, workflow_step, claimed_model, chat_compaction_epoch, preset_name, preset_source, preset_skips, claimed_thinking_level, claimed_service_tier, claimed_context_args, cancel_acked_at, stop_unconfirmed_at, pull_request_id, replacement_released_at, stop_hold_issue_wide, taint_ids, applied_model, applied_thinking_level, applied_service_tier, applied_context_args, applied_reported_at, external_read, purpose, cancel_ack_reason, source_chat_session_id, trigger_kind, handoff_dispatch_id, first_dispatched_at, usage_squad_id, doc_id, doc_thread_id, doc_comment_id, transcript_purged_at, transcript_purged_by, eligible_at
 `
@@ -5227,6 +5239,7 @@ type CreateDeferredChannelIssueTaskParams struct {
 	SquadID              pgtype.UUID        `json:"squad_id"`
 	UsageSquadID         pgtype.UUID        `json:"usage_squad_id"`
 	HeadSha              pgtype.Text        `json:"head_sha"`
+	WorkflowFailover     []byte             `json:"workflow_failover"`
 	OriginatorUserID     pgtype.UUID        `json:"originator_user_id"`
 	AccountableUserID    pgtype.UUID        `json:"accountable_user_id"`
 	RuntimeMcpOverlay    []byte             `json:"runtime_mcp_overlay"`
@@ -5265,6 +5278,7 @@ func (q *Queries) CreateDeferredChannelIssueTask(ctx context.Context, arg Create
 		arg.SquadID,
 		arg.UsageSquadID,
 		arg.HeadSha,
+		arg.WorkflowFailover,
 		arg.OriginatorUserID,
 		arg.AccountableUserID,
 		arg.RuntimeMcpOverlay,
