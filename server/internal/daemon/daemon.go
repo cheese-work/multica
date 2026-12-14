@@ -4035,6 +4035,31 @@ func (d *Daemon) workspaceCoAuthoredByEnabled(workspaceID string) bool {
 	return *s.CoAuthoredByEnabled
 }
 
+// claudeStripAttribution reports whether this run's task-local Claude settings
+// must blank Claude Code's commit and PR attribution. The workspace setting
+// `claude_strip_attribution` (default off: Claude Code keeps its own default)
+// turns it on. It applies to the claude provider only, and never to a
+// credential-isolated run: that launch refuses a daemon --settings file, so
+// the run keeps Claude Code's default rather than failing.
+func (d *Daemon) claudeStripAttribution(task Task, provider string) bool {
+	if provider != "claude" || task.RequireCredentialIsolation {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	ws, ok := d.workspaces[task.WorkspaceID]
+	if !ok || len(ws.settings) == 0 {
+		return false
+	}
+	var s struct {
+		ClaudeStripAttribution *bool `json:"claude_strip_attribution"`
+	}
+	if err := json.Unmarshal(ws.settings, &s); err != nil {
+		return false
+	}
+	return s.ClaudeStripAttribution != nil && *s.ClaudeStripAttribution
+}
+
 // botGitIdentityBrokerRouted reports whether upstream Managed Bot Git identity
 // ("bot" mode, MUL-10855) runs through the per-run push broker (S05-S07)
 // instead of handing the agent a raw GitHub App token. With a broker
@@ -10458,26 +10483,27 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 			// The canonical path the lock was taken on. Handing Reuse the raw
 			// PriorWorkDir instead would re-resolve it, so the directory we
 			// locked and the directory we use could differ.
-			WorkDir:               priorWorkDir,
-			Provider:              provider,
-			HarnessProfile:        harnessProfile,
-			CodexVersion:          codexVersion,
-			CodexBinaryPath:       codexBinaryPath,
-			ResumeSessionID:       task.PriorSessionID,
-			OpenclawBin:           openclawBin,
-			McpConfig:             effectiveMcpConfig,
-			CursorMcpAuthSource:   cursorMcpAuthSource,
-			CursorMcpAuthStore:    cursorMcpAuthStore,
-			CursorUserDataDir:     cursorUserDataDir,
-			OpenclawGateway:       openclawGateway,
-			HermesSourceHome:      hermesSourceHome,
-			HermesSourceMustExist: hermesSourceMustExist,
-			HermesEnv:             hermesEnv,
-			HermesMemoryStore:     hermesMemoryStore,
-			HermesSessionStore:    hermesSessionStore,
-			ReasonixEnv:           reasonixEnv,
-			CodexCustomArgs:       codexSandboxArgs,
-			Task:                  taskCtx,
+			WorkDir:                priorWorkDir,
+			Provider:               provider,
+			HarnessProfile:         harnessProfile,
+			CodexVersion:           codexVersion,
+			CodexBinaryPath:        codexBinaryPath,
+			ResumeSessionID:        task.PriorSessionID,
+			OpenclawBin:            openclawBin,
+			McpConfig:              effectiveMcpConfig,
+			CursorMcpAuthSource:    cursorMcpAuthSource,
+			CursorMcpAuthStore:     cursorMcpAuthStore,
+			CursorUserDataDir:      cursorUserDataDir,
+			OpenclawGateway:        openclawGateway,
+			HermesSourceHome:       hermesSourceHome,
+			HermesSourceMustExist:  hermesSourceMustExist,
+			HermesEnv:              hermesEnv,
+			HermesMemoryStore:      hermesMemoryStore,
+			HermesSessionStore:     hermesSessionStore,
+			ReasonixEnv:            reasonixEnv,
+			CodexCustomArgs:        codexSandboxArgs,
+			ClaudeStripAttribution: d.claudeStripAttribution(task, provider),
+			Task:                   taskCtx,
 		})
 		if err != nil {
 			return TaskResult{}, asEnvironmentSetupFailure(fmt.Errorf("reuse execution environment: %w", err))
@@ -10513,25 +10539,26 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 			AgentName:       agentName,
 			// This run already holds the claim (envClaim above) and the reset
 			// it implies; preparation must not try to take it again.
-			EnvRootPreclaimed:     true,
-			Provider:              provider,
-			HarnessProfile:        harnessProfile,
-			CodexVersion:          codexVersion,
-			CodexBinaryPath:       codexBinaryPath,
-			OpenclawBin:           openclawBin,
-			McpConfig:             effectiveMcpConfig,
-			CursorMcpAuthSource:   cursorMcpAuthSource,
-			CursorMcpAuthStore:    cursorMcpAuthStore,
-			CursorUserDataDir:     cursorUserDataDir,
-			OpenclawGateway:       openclawGateway,
-			HermesSourceHome:      hermesSourceHome,
-			HermesSourceMustExist: hermesSourceMustExist,
-			HermesEnv:             hermesEnv,
-			HermesMemoryStore:     hermesMemoryStore,
-			HermesSessionStore:    hermesSessionStore,
-			ReasonixEnv:           reasonixEnv,
-			CodexCustomArgs:       codexSandboxArgs,
-			Task:                  taskCtx,
+			EnvRootPreclaimed:      true,
+			Provider:               provider,
+			HarnessProfile:         harnessProfile,
+			CodexVersion:           codexVersion,
+			CodexBinaryPath:        codexBinaryPath,
+			OpenclawBin:            openclawBin,
+			McpConfig:              effectiveMcpConfig,
+			CursorMcpAuthSource:    cursorMcpAuthSource,
+			CursorMcpAuthStore:     cursorMcpAuthStore,
+			CursorUserDataDir:      cursorUserDataDir,
+			OpenclawGateway:        openclawGateway,
+			HermesSourceHome:       hermesSourceHome,
+			HermesSourceMustExist:  hermesSourceMustExist,
+			HermesEnv:              hermesEnv,
+			HermesMemoryStore:      hermesMemoryStore,
+			HermesSessionStore:     hermesSessionStore,
+			ReasonixEnv:            reasonixEnv,
+			CodexCustomArgs:        codexSandboxArgs,
+			ClaudeStripAttribution: d.claudeStripAttribution(task, provider),
+			Task:                   taskCtx,
 		}
 		if localAssignment.UsesWorktree() {
 			if err := prepareCtx.Err(); err != nil {

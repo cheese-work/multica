@@ -2218,6 +2218,12 @@
     "description": "Aplica-se depois que todos os PRs vinculados a uma tarefa forem mesclados, e apenas para mesclagens a partir de agora.",
     "none": "Não alterar"
   },
+  "claude_attribution": {
+    "section_title": "Atribuição de commits do Claude",
+    "label": "Remover a assinatura do Claude de commits e PRs",
+    "description": "Os agentes Claude deixam de adicionar “Co-Authored-By: Claude” aos commits e a linha de atribuição do Claude às descrições de pull request. Vale para execuções iniciadas depois de ativar; execuções com isolamento de credenciais mantêm o padrão do Claude Code. Enquanto estiver ativo, um argumento personalizado --settings de um agente é substituído pelo arquivo de configurações do daemon.",
+    "toast_failed": "Não foi possível salvar a configuração."
+  },
   "layout": {
     "scope": {
       "account": "Conta · sincronizado",

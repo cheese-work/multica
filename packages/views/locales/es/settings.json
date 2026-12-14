@@ -2166,6 +2166,12 @@
     "label": "Al fusionarse los PR, mover la tarea a",
     "none": "No cambiar"
   },
+  "claude_attribution": {
+    "section_title": "Atribución de commits de Claude",
+    "label": "Quitar la firma de Claude de commits y PR",
+    "description": "Los agentes Claude dejan de añadir «Co-Authored-By: Claude» a los commits y la línea de atribución de Claude a las descripciones de pull request. Se aplica a las ejecuciones que empiecen tras activarlo; las que usan aislamiento de credenciales conservan el comportamiento por defecto de Claude Code. Mientras esté activo, un argumento personalizado --settings de un agente se sustituye por el archivo de ajustes del daemon.",
+    "toast_failed": "No se pudo guardar el ajuste."
+  },
   "weixin": {
     "section_title": "WeChat",
     "page_description": "Mensajes privados con la cuenta que escanea el código QR de conexión.",
