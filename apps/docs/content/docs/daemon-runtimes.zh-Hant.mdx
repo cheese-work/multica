@@ -411,6 +411,34 @@ Qoder Cloud Agents 透過遠端會話執行分配的任務。Multica 服務端�
 
 獨立橋接程序的配置與限制見 [Qoder runtime README](https://github.com/multica-ai/multica/blob/main/server/cmd/qoder-runtime/README.md)。
 
+## 工作流程故障轉移 [#workflow-failover]
+
+服務商的斷路器暫扣其執行期間，工作流程仍可能把工作分配給該服務商上的 AI 代理，這些工作會等到斷路器關閉。工作流程故障轉移是工作區的選用設定 `workflow_failover`，把工作流程的自動分配改派給已設定的健康 AI 代理。預設關閉。設定缺失、已關閉、格式錯誤，或沒有該 AI 代理的路由時，分配不變。
+
+只有工作流程自動分配 AI 代理時才生效（作者步驟，含固定作者；路由 AI 代理；靜態 AI 代理處理人；`agent_review`），並且只在原 AI 代理的服務商斷路器暫扣執行時生效。它從不改派明確指定的分配、人、小隊、綁定到已簽署 PASS 的 AI 代理的步驟，或已經開始的執行。它不呼叫服務商，也不由模型決定，只是分配時的一次資料庫檢查。領取執行時的斷路器檢查仍然適用於每次執行。
+
+```json
+{
+  "enabled": true,
+  "routes": {
+    "<original-agent-id>": [
+      { "agent_id": "<alternate-agent-id>", "runtime_id": "<alternate-runtime-id>" }
+    ]
+  }
+}
+```
+
+- 路由是某個原 AI 代理的有序清單：第一個符合條件的備選勝出，因此把偏好的服務商放在最前。健康的原 AI 代理保留其工作。一條路由最多 16 個備選，整個設定最多 128 條路由，備選自己的路由不會被跟隨。
+- 每個備選都固定它必須執行的執行時，並且必須仍綁定到該執行時。不同類別的主機請使用不同的路由。
+- 備選必須屬於該工作區，未封存、未暫停，執行時在線上，沒有服務商暫扣，符合該工作的角色與存取範圍，並且所在服務商的斷路器允許執行。
+- 服務商取決於模型的來源，而不是承載它的執行時：任何執行時上的 Claude 模型都屬於 Anthropic。身分未知的模型從不被視為健康或獨立。
+- 對 `agent_review`，備選還必須在已設定的審查者清單中，並且既有的獨立性規則仍會排除作者及作者所屬的實驗室。若所有獨立審查者都被暫扣，任務會進入 `blocked`，原因是 `review-gate: provider diversity not satisfiable: reviewer pool exhausted by breaker`，且不會啟動審查執行。工作流程需要有 `blocked` 步驟。斷路器關閉後不會自動恢復：關閉後請把任務重新移到 `agent_review`。
+- 非審查的被暫扣工作若沒有合格的備選，會像以前一樣留在原 AI 代理處等待。
+
+`workflow_failover` 只能透過由人核准的 `workspace.settings.patch` 決策修改。可以用 `multica config propose workspace.settings --set 'workflow_failover:=<json>' --dry-run` 預覽。核准採用 compare-and-swap，提議之後已儲存的值若有變化則會被拒絕。一般的設定儲存會保留已儲存的值。
+
+每個結果都會記錄：任務上的 `workflow_failover` 活動（用 `multica issue timeline <issue> --action workflow_failover --output json` 讀取）和一筆持久的決策紀錄，由該決策建立的執行在上下文中帶有相同的決策 ID。不啟動執行的分配只記錄決策，不建立執行。
+
 ## 執行時離線的排查
 
 按以下順序檢查：

@@ -412,6 +412,34 @@ Esta primeira versão suporta execuções de tarefas, chat, líderes de squad, c
 
 Para configuração de ponte standalone e limitações operacionais, veja o [README do runtime Qoder](https://github.com/multica-ai/multica/blob/main/server/cmd/qoder-runtime/README.md).
 
+## Failover de workflow [#workflow-failover]
+
+Enquanto o disjuntor de um provedor retém suas execuções, um workflow ainda pode atribuir trabalho a um agente desse provedor, e esse trabalho espera pelo disjuntor. O failover de workflow é uma configuração opcional do workspace, `workflow_failover`, que entrega as atribuições automáticas do workflow a um agente saudável configurado. Vem desativado por padrão. Se a configuração estiver ausente, desativada, malformada ou sem rota para o agente, a atribuição não muda.
+
+Ele só se aplica quando um workflow atribui um agente automaticamente (etapa de autor, incluindo um autor fixo, agente de roteamento, manipulador de agente estático e `agent_review`), e apenas enquanto o disjuntor do provedor do agente original retém execuções. Nunca redireciona uma atribuição explícita, uma pessoa, um squad, uma etapa presa ao agente que assinou um PASS, nem uma execução já iniciada. Não chama o provedor e nenhum modelo decide: é uma verificação no banco de dados no momento da atribuição. A barreira do disjuntor na hora de pegar a execução continua valendo para toda execução.
+
+```json
+{
+  "enabled": true,
+  "routes": {
+    "<original-agent-id>": [
+      { "agent_id": "<alternate-agent-id>", "runtime_id": "<alternate-runtime-id>" }
+    ]
+  }
+}
+```
+
+- Uma rota é uma lista ordenada para um agente original: vence a primeira alternativa elegível, então coloque primeiro o provedor preferido. Um agente original saudável mantém o trabalho. Uma rota tem no máximo 16 alternativas, a configuração no máximo 128 rotas, e a rota de uma alternativa nunca é seguida.
+- Cada alternativa fixa o runtime em que deve rodar e precisa continuar vinculada a ele. Use rotas separadas para classes de host diferentes.
+- Uma alternativa precisa estar no workspace, não arquivada nem pausada, com runtime online, sem retenção de provedor, com papel e acesso permitidos para o trabalho e em um provedor cujo disjuntor admite execuções.
+- O provedor é a origem do modelo, não o runtime que o transporta: um modelo Claude em qualquer runtime é Anthropic. Um modelo de identidade desconhecida nunca é tratado como saudável nem como independente.
+- Em `agent_review`, a alternativa também precisa estar em uma lista de revisores configurada, e as regras de independência de sempre continuam excluindo o autor e o laboratório do autor. Se todos os revisores independentes estiverem retidos, a tarefa vai para `blocked` com o motivo `review-gate: provider diversity not satisfiable: reviewer pool exhausted by breaker` e nenhuma execução de revisão começa. O workflow precisa de uma etapa `blocked`. Fechar o disjuntor não retoma a tarefa: mova-a de novo para `agent_review` depois que o disjuntor fechar.
+- Trabalho retido que não seja revisão e não tenha alternativa elegível fica com o seu agente e espera, como antes.
+
+`workflow_failover` só muda por uma decisão `workspace.settings.patch` que uma pessoa aprova. Veja a prévia com `multica config propose workspace.settings --set 'workflow_failover:=<json>' --dry-run`. A aprovação é compare-and-swap: é recusada se o valor armazenado mudou desde a proposta. Um salvamento genérico das configurações mantém o valor armazenado.
+
+Cada resultado é registrado: uma atividade `workflow_failover` na tarefa (leia com `multica issue timeline <issue> --action workflow_failover --output json`) e uma linha de decisão durável; uma execução criada a partir da decisão leva o mesmo ID de decisão no contexto. Uma atribuição feita sem iniciar execução registra a decisão e não cria execução.
+
 ## Solucionando um runtime offline
 
 Verifique nesta ordem:

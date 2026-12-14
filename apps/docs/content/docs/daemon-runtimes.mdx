@@ -436,6 +436,34 @@ multica runtime breaker reset <provider>
 
 In the web app, **Settings → Provider breakers** shows the same state for every provider. Owners and admins see a **Reset** button behind a confirm dialog; other members see the state read-only.
 
+## Workflow failover [#workflow-failover]
+
+While a provider's circuit breaker holds its runs, a workflow can still assign work to an agent on that provider, and the work waits for the breaker. Workflow failover is an opt-in workspace setting, `workflow_failover`, that hands automatic workflow assignments to a configured healthy agent instead. It is off by default. With the setting missing, disabled, malformed or without a route for the agent, assignment is unchanged.
+
+It applies only when a workflow assigns an agent automatically (an author step including a sticky author, a routing agent, a static agent handler, and `agent_review`), and only while the original agent's provider breaker is held. It never reroutes an explicit assignment, a person, a squad, a step bound to the agent that signed a PASS, or a run that already started. It makes no provider call and no model decides; it is a database check when the workflow assigns. The claim-time breaker gate still applies to every run.
+
+```json
+{
+  "enabled": true,
+  "routes": {
+    "<original-agent-id>": [
+      { "agent_id": "<alternate-agent-id>", "runtime_id": "<alternate-runtime-id>" }
+    ]
+  }
+}
+```
+
+- A route is an ordered list for one original agent: the first eligible alternate wins, so list your preferred provider first. A healthy original agent keeps its work. A route holds at most 16 alternates, the setting at most 128 routes, and an alternate's own route is never followed.
+- Each alternate pins the runtime it must run on and must still be bound to it. Use separate routes for different host classes.
+- An alternate must be in the workspace, not archived or paused, on an online runtime, free of provider holds, role-scoped and access-permitted for the work, and on a provider whose breaker admits runs.
+- The provider is the model's origin, not the runtime that carries it: a Claude model on any runtime is Anthropic. A model with an unknown identity is never treated as healthy or independent.
+- For `agent_review`, an alternate must also be in a configured reviewer list, and the usual independence rules still exclude the author and the author's lab. If every independent reviewer is held, the issue moves to `blocked` with the reason `review-gate: provider diversity not satisfiable: reviewer pool exhausted by breaker` and no reviewer run starts. The workflow needs a `blocked` step. Closing the breaker does not resume it: move the issue to `agent_review` again after the breaker is closed.
+- Held non-review work with no eligible alternate stays with its agent and waits, as before.
+
+`workflow_failover` changes only through a `workspace.settings.patch` decision that a person approves. Preview it with `multica config propose workspace.settings --set 'workflow_failover:=<json>' --dry-run`. The approval is compare-and-swap, so it is refused if the stored value changed since the proposal. A generic settings save keeps the stored value.
+
+Each outcome is recorded: a `workflow_failover` activity on the issue (read it with `multica issue timeline <issue> --action workflow_failover --output json`) and a durable decision row, and a run created from the decision carries the same decision ID in its context. An assignment made without starting a run records the decision and creates no run.
+
 ## Troubleshooting an offline runtime
 
 Check in this order:
