@@ -203,7 +203,7 @@ func TestCancelQueuedPriorAssigneeRunsKeepsRunThatAbsorbedAComment(t *testing.T)
 	oldAgent := createHandlerTestAgent(t, "ReassignQueuedAbsorbedOld", []byte("[]"))
 	newAgent := createHandlerTestAgent(t, "ReassignQueuedAbsorbedNew", []byte("[]"))
 	issueID := insertAgentAssignedIssue(t, oldAgent, 92125, "reassign-cancel-queued-absorbed")
-	plain := insertQueuedPriorOwnerTask(t, oldAgent, issueID, "assignment")
+	// One pending assignment run per (issue, agent): the absorbing run is the only one.
 	absorbing := insertQueuedPriorOwnerTask(t, oldAgent, issueID, "assignment")
 
 	var commentID string
@@ -220,9 +220,6 @@ func TestCancelQueuedPriorAssigneeRunsKeepsRunThatAbsorbedAComment(t *testing.T)
 
 	reassignIssue(t, issueID, "agent", newAgent)
 
-	if got := taskStatus(t, plain); got != "cancelled" {
-		t.Fatalf("plain queued assignment run = %q, want cancelled", got)
-	}
 	if got := taskStatus(t, absorbing); got != "queued" {
 		t.Fatalf("run that absorbed a comment = %q, want queued", got)
 	}
