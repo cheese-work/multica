@@ -98,15 +98,22 @@ function dispositionItems(lines) {
 
 const FOOTER = /^(?:closes|fixes|resolves|refs?|issue|agent|changelog|requested by)\b/i;
 // A field value that says the audit is unfinished is not a check or a result. Negated phrases ("not yet run") always count;
-// bare status words (pending, TBD) count only outside code spans and quotes, and not in a Check that is a command, so a
+// bare status words (pending, TBD) count outside code spans and quotes, and in a value that is only a status, but not in a Check that is a bare command, so a
 // literal search term such as `git grep -n pending` stays valid.
 const NEGATION = /\bnot\s+(?:yet\s+)?(?:run|done|started|checked|verified|available|completed|finished)\b|\bnot\s+yet\b|\bnever\s+run\b|\bno\s+audit\b/i;
 const STATUS = /\b(?:tbd|todo|to\s+do|n\/a|na|pending|unknown|unfinished|wip|later|skipped|fill\s+in|placeholder|in\s+progress)\b/i;
-const COMMAND = /^\s*(?:`|(?:git|rg|grep|egrep|ag|find|diff|gh|node|jq|ls|cat|sed|awk)\s)/;
 
+const WHOLE_STATUS = new RegExp(`^(?:${STATUS.source}|${NEGATION.source})$`, "i");
+
+// A value that is only a status (even in backticks, quotes or bold) is unfinished. Otherwise a status outside code spans and
+// quotes is unfinished too; a Check that is a bare command is exempt, so its arguments stay literal search terms.
 function unfinished(value, { command = false } = {}) {
-  const text = value.replace(/`[^`]*`|"[^"]*"|'[^']*'/g, " ");
-  return NEGATION.test(text) || (!(command && COMMAND.test(value)) && STATUS.test(text));
+  const plain = value.replace(/[`"'*_~]/g, "").replace(/[\s.,;:!()[\]-]+/g, " ").trim();
+  if (WHOLE_STATUS.test(plain)) return true;
+  const outside = value.replace(/`[^`]*`|"[^"]*"|'[^']*'/g, " ");
+  if (NEGATION.test(outside)) return true;
+  if (command && /^\s*(?:git|rg|grep|egrep|ag|find|diff|gh|node|jq|ls|cat|sed|awk)\s/.test(value)) return false;
+  return STATUS.test(outside);
 }
 
 const strip = (item) => item.replace(/^[-*+|\s]+|^\d+[.)]\s+/, "").replace(/[|\s]+$/, "");

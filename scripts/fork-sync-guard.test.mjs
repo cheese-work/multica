@@ -349,6 +349,23 @@ test("each unfinished field fails on its own against a valid counterpart, includ
   assert.match(checkForkSync({ ...overlapSync, body: body(goodCheck, "not yet run") }).violations.join("\n"), /'Result:' field/, "a real command with an unfinished result");
 });
 
+test("markdown-wrapped placeholders and a status after a backticked command fail (CHE-12177 round 5)", () => {
+  const body = (check, result) => `## Overlap\nNone (no new overlaps)\nCheck: ${check}\nResult: ${result}\n`;
+  const goodCheck = "git grep -n rename v0.6.0";
+  const goodResult = "no matches";
+  for (const bad of ["`pending`", "`TBD`", "`not run`", "`not yet run`", "**pending**", "_TBD_", '"pending"', "'n/a'", "**`pending`**", "`todo`."]) {
+    const asResult = checkForkSync({ ...overlapSync, body: body(goodCheck, bad) });
+    assert.equal(asResult.violations.length, 1, `result: ${bad}`);
+    assert.match(asResult.violations[0], /'Result:' field/, `result: ${bad}`);
+    assert.match(checkForkSync({ ...overlapSync, body: body(bad, goodResult) }).violations.join("\n"), /'Check:' field/, `check: ${bad}`);
+  }
+  for (const bad of ["`git grep -n rename v0.6.0` pending", "`git grep -n rename v0.6.0`, TBD", "`git grep -n rename v0.6.0` not run"]) {
+    assert.match(checkForkSync({ ...overlapSync, body: body(bad, goodResult) }).violations.join("\n"), /'Check:' field/, bad);
+  }
+  assert.match(checkForkSync({ ...overlapSync, body: body("`git grep -n rename v0.6.0`", "`git grep` found nothing, pending") }).violations.join("\n"), /'Result:' field/);
+  assert.deepEqual(checkForkSync({ ...overlapSync, body: body("`git grep -n pending v0.6.0`", "no matches for `TBD`") }).violations, []);
+});
+
 test("literal search terms such as pending stay valid in a Check or Result", () => {
   const body = (check, result) => `## Upstream Overlap Disposition\nNone (no new overlaps)\nCheck: ${check}\nResult: ${result}\n`;
   for (const [check, result] of [
