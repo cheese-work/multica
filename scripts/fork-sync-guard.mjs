@@ -41,6 +41,7 @@ function* bodyLines(body) {
       fence = open[1];
       continue;
     }
+    if (/^ {0,3}>/.test(line)) continue;
     yield line;
   }
 }
@@ -57,11 +58,13 @@ function portedPaths(body, headFiles) {
 
 export const OVERLAP_LEDGER = "docs/fork/UPSTREAM-OVERLAP.md";
 
-const DISPOSITION_HEADING = /^ {0,3}(#{2,4})\s+upstream\s+overlap(?:\s+disposition)?\s*#*\s*$/i;
+const DISPOSITION_HEADING = /^ {0,3}(#{2,4})\s+(?:upstream\s+)?overlap(?:\s+(?:disposition|decisions?|table))?\s*#*\s*$/i;
 const DISPOSITION_DECISION = /\b(?:keep\s+fork|adopt\s+upstream|coexist)\b/i;
+const COEXIST = /\bcoexist\b/i;
+const FOLLOW_UP = /\b[A-Z][A-Z0-9]*-\d+\b|https?:\/\/|(?<![\w&])#\d+\b/;
 const NO_OVERLAPS = /none\s*\(no new overlaps\)/i;
 
-// The text of the PR body's `## Upstream Overlap Disposition` section (or `## Upstream Overlap`), or null.
+// The text of the PR body's `## Upstream Overlap Disposition` section (or `## Overlap`, `## Upstream Overlap`), or null.
 function dispositionSection(body) {
   let level = 0;
   const lines = [];
@@ -74,10 +77,31 @@ function dispositionSection(body) {
       if (match) level = match[1].length;
     }
   }
-  return level ? lines.join("\n") : null;
+  return level ? lines : null;
 }
 
-function overlapViolations({ changes, body = "", upstreamVersion, overlap }) {
+// Decision items of a disposition section: one per bullet, table body row or plain line. Blank lines, the table header
+// row and the `---` separator row are scaffolding, and an indented line continues the item above it.
+function dispositionItems(lines) {
+  const items = [];
+  const isRow = (line) => /^\s*\|/.test(line);
+  const isSeparator = (line) => /^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line);
+  lines.forEach((line, index) => {
+    if (!line.trim() || isSeparator(line) || /^\s*(?:[-*] )?Ported:/.test(line)) return;
+    if (isRow(line) && isSeparator(lines[index + 1] ?? "")) return;
+    if (/^\s{2,}\S/.test(line) && items.length && !isRow(line)) items[items.length - 1] += ` ${line.trim()}`;
+    else items.push(line.trim());
+  });
+  return items;
+}
+
+function pinMatches(pin, upstreamVersion, upstreamSha) {
+  const version = upstreamVersion.replaceAll(".", "\\.");
+  if (new RegExp(`(?<![\\w.])v?${version}(?!\\.?\\d)`).test(pin)) return true;
+  return Boolean(upstreamSha) && (pin.match(/\b[0-9a-f]{10,40}\b/g) ?? []).some((sha) => upstreamSha.startsWith(sha));
+}
+
+function overlapViolations({ changes, body = "", upstreamVersion, upstreamSha, overlap }) {
   const violations = [];
   const touched = changes.some((change) => change.path === OVERLAP_LEDGER && !change.status.startsWith("D"));
   if (!touched) {
@@ -86,21 +110,38 @@ function overlapViolations({ changes, body = "", upstreamVersion, overlap }) {
   if (touched && !upstreamVersion) {
     violations.push("UPSTREAM_VERSION is missing at the PR head: cannot check the overlap ledger pin");
   } else if (touched) {
-    const pin = (overlap ?? "").split(/^## /m)[0];
-    const version = upstreamVersion.replaceAll(".", "\\.");
-    if (!new RegExp(`(?<![\\w.])v?${version}(?!\\.?\\d)`).test(pin)) {
-      violations.push(`${OVERLAP_LEDGER} top pin does not reference the target UPSTREAM_VERSION ${upstreamVersion}: name v${upstreamVersion} in the intro above the first "##" heading`);
+    // Only the newest refresh counts: the first bullet of the intro above the first "##" heading. An older refresh or a
+    // later TODO naming the target version does not pin it.
+    const intro = (overlap ?? "").split(/^## /m)[0].split("\n");
+    const first = intro.findIndex((line) => /^\s*[-*]\s/.test(line));
+    const rest = first === -1 ? [] : intro.slice(first + 1);
+    const end = rest.findIndex((line) => /^\s*[-*]\s|^\s*$/.test(line));
+    const bullet = first === -1 ? "" : [intro[first], ...(end === -1 ? rest : rest.slice(0, end))].join("\n");
+    if (!pinMatches(bullet, upstreamVersion, upstreamSha)) {
+      violations.push(`${OVERLAP_LEDGER} newest refresh (the first bullet above the first "##" heading) does not reference the target UPSTREAM_VERSION ${upstreamVersion}: name v${upstreamVersion} or the upstream tag commit SHA in that bullet`);
     }
   }
   const section = dispositionSection(body ?? "");
   if (section === null) {
     violations.push("PR body has no '## Upstream Overlap Disposition' section: list each overlap decision (Keep fork / Adopt upstream / Coexist with follow-up) or write 'None (no new overlaps)' with evidence");
-  } else if (!DISPOSITION_DECISION.test(section)) {
-    const evidence = section.replace(NO_OVERLAPS, "").replace(/[\s\-:.*_|]+/g, " ").trim();
-    if (!NO_OVERLAPS.test(section)) {
-      violations.push("'## Upstream Overlap Disposition' lists no decision: use Keep fork / Adopt upstream / Coexist with follow-up per overlap, or 'None (no new overlaps)' with evidence");
-    } else if (evidence.length < 10) {
-      violations.push("'None (no new overlaps)' needs verified evidence in the '## Upstream Overlap Disposition' section (for example the search you ran against upstream)");
+    return violations;
+  }
+  const items = dispositionItems(section);
+  if (items.some((item) => NO_OVERLAPS.test(item))) {
+    const evidence = items.join(" ").replace(new RegExp(NO_OVERLAPS, "gi"), "").replace(/[\s\-:.*_|]+/g, " ").trim();
+    if (evidence.length < 10) {
+      violations.push("'None (no new overlaps)' needs verified evidence in the '## Upstream Overlap Disposition' section: the check you ran and its result (for example the search you ran against upstream)");
+    }
+    return violations;
+  }
+  if (items.length === 0) {
+    violations.push("'## Upstream Overlap Disposition' lists no decision: use Keep fork / Adopt upstream / Coexist with follow-up per overlap, or 'None (no new overlaps)' with evidence");
+  }
+  for (const item of items) {
+    if (!DISPOSITION_DECISION.test(item)) {
+      violations.push(`Upstream Overlap Disposition item has no decision (Keep fork / Adopt upstream / Coexist with follow-up): ${item.slice(0, 80)}`);
+    } else if (COEXIST.test(item) && !FOLLOW_UP.test(item)) {
+      violations.push(`Upstream Overlap Disposition item says Coexist without a follow-up issue or link: ${item.slice(0, 80)}`);
     }
   }
   return violations;
@@ -124,6 +165,23 @@ export function checkForkSync(input) {
 }
 
 const UPSTREAM_URL = "https://github.com/multica-ai/multica.git";
+
+// The commit of the target upstream tag, or null when the tag cannot be resolved: then only the version pins the ledger.
+function upstreamCommit(git, version, upstreamUrl) {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) return null;
+  const tag = `refs/tags/v${version}`;
+  const resolve = () => git("rev-parse", "--verify", `${tag}^{commit}`).trim();
+  try {
+    return resolve();
+  } catch {
+    try {
+      git("fetch", "--no-tags", upstreamUrl, `${tag}:${tag}`);
+      return resolve();
+    } catch {
+      return null;
+    }
+  }
+}
 
 export function collectForkSync(pullRequest, cwd = process.cwd(), upstreamUrl = UPSTREAM_URL) {
   const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
@@ -161,9 +219,11 @@ export function collectForkSync(pullRequest, cwd = process.cwd(), upstreamUrl = 
       throw new Error(`Could not fetch upstream tag v${version} from ${upstreamUrl}: ${error.stderr?.trim() || error.message}`);
     }
   }
+  const upstreamVersion = show(head, "UPSTREAM_VERSION")?.trim() ?? "";
   return {
     ...input,
-    upstreamVersion: show(head, "UPSTREAM_VERSION")?.trim() ?? "",
+    upstreamVersion,
+    upstreamSha: upstreamCommit(git, upstreamVersion, upstreamUrl),
     overlap: show(head, OVERLAP_LEDGER),
     ledger: git("show", `${base}:docs/fork/FORK-FEATURES.md`),
     forkTests: git("diff", "--no-renames", "--name-only", "--diff-filter=AM", "-z", upstream, base).split("\0")
