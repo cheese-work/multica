@@ -183,3 +183,85 @@ func prNumber(s string) (int, error) {
 	}
 	return n, nil
 }
+
+// IsGHPRMerge reports whether args are a `gh pr merge` call, so the caller
+// routes it to ParseGHMergeArgs instead of ParseGHPRArgs.
+func IsGHPRMerge(args []string) bool {
+	op, _, ok := splitGHPR(args)
+	return ok && op == "merge"
+}
+
+// ParseGHMergeArgs turns one `gh pr merge <number> --match-head-commit <sha>
+// [--squash|--merge] [-R owner/repo]` call into a broker merge request. Only
+// those flags are accepted: the broker never takes an admin bypass, auto-merge,
+// a rebase or a branch deletion, and a call with no --match-head-commit is
+// refused because the merge must land exactly the head that was reviewed.
+func ParseGHMergeArgs(args []string, _ func(path string) (string, error)) (MergeRequest, error) {
+	op, args, ok := splitGHPR(args)
+	if !ok || op != "merge" {
+		return MergeRequest{}, errors.New("not a gh pr merge command")
+	}
+	const hint = "use `multica git pr merge <number> --match-head-commit <sha> [--squash|--merge]`"
+	var (
+		req MergeRequest
+		pos []string
+	)
+	method := func(m string) error {
+		if req.Method != "" && req.Method != m {
+			return errors.New("gh pr merge: --squash and --merge are mutually exclusive")
+		}
+		req.Method = m
+		return nil
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		name, val, hasEq := a, "", false
+		if strings.HasPrefix(a, "--") {
+			name, val, hasEq = strings.Cut(a, "=")
+		}
+		switch {
+		case a == "--":
+			pos = append(pos, args[i+1:]...)
+			i = len(args)
+		case (name == "--squash" || name == "-s" || name == "--merge" || name == "-m") && hasEq:
+			return MergeRequest{}, fmt.Errorf("gh pr merge: %s takes no value in a restricted run; pass it bare; %s", name, hint)
+		case name == "--squash" || name == "-s":
+			if err := method("squash"); err != nil {
+				return MergeRequest{}, err
+			}
+		case name == "--merge" || name == "-m":
+			if err := method("merge"); err != nil {
+				return MergeRequest{}, err
+			}
+		case name == "--match-head-commit" || name == "-R" || name == "--repo":
+			if !hasEq {
+				if i+1 >= len(args) {
+					return MergeRequest{}, fmt.Errorf("gh pr merge: flag %s requires a value", name)
+				}
+				i++
+				val = args[i]
+			}
+			if name == "--match-head-commit" {
+				req.MatchHead = val
+			} else {
+				req.Repo = val
+			}
+		case strings.HasPrefix(a, "-") && len(a) > 1:
+			return MergeRequest{}, fmt.Errorf("gh pr merge: flag %s is not supported in a restricted run, whose gh token is read-only; %s", name, hint)
+		default:
+			pos = append(pos, a)
+		}
+	}
+	if req.MatchHead == "" {
+		return MergeRequest{}, errors.New("gh pr merge needs --match-head-commit <full head sha> in a restricted run; " + hint)
+	}
+	if len(pos) != 1 {
+		return MergeRequest{}, fmt.Errorf("gh pr merge needs the PR number (a branch or URL cannot be used in a restricted run); %s", hint)
+	}
+	n, err := prNumber(pos[0])
+	if err != nil {
+		return MergeRequest{}, fmt.Errorf("gh pr merge: %w; %s", err, hint)
+	}
+	req.Number = n
+	return req, nil
+}

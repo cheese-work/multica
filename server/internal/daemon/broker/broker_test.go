@@ -64,6 +64,7 @@ type rig struct {
 	pin                               Pin
 	socket                            string
 	gen                               int
+	b                                 *Broker // set by tokenRig
 }
 
 func newRig(t testing.TB) *rig {
