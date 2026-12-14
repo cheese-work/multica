@@ -97,19 +97,26 @@ function dispositionItems(lines) {
 }
 
 const FOOTER = /^(?:closes|fixes|resolves|refs?|issue|agent|changelog|requested by)\b/i;
-const PLACEHOLDER = /\b(?:tbd|todo|n\/a|pending|unknown|none|fill in|placeholder)\b/gi;
+// A field value that says the audit is unfinished is not a check or a result.
+const UNFINISHED = /\b(?:tbd|todo|to\s+do|n\/a|na|pending|unknown|unfinished|wip|later|skipped|fill\s+in|placeholder|in\s+progress|not\s+(?:run|done|started|checked|verified|available)|never\s+run|no\s+audit)\b/i;
 
-// Evidence for `None (no new overlaps)`: at least three real words once labels, placeholders, footers and the None phrase are removed.
-function hasEvidence(texts) {
-  const words = texts
-    .filter((text) => !FOOTER.test(text.replace(/^[-*+\s|]+/, "")))
-    .join(" ")
-    .replace(new RegExp(NO_OVERLAPS, "gi"), " ")
-    .replace(/\b(?:evidence|check|result|verified|verification)\s*:/gi, " ")
-    .replace(PLACEHOLDER, " ")
-    .match(/[A-Za-z0-9_]{3,}/g) ?? [];
-  return words.length >= 3;
+const strip = (item) => item.replace(/^[-*+|\s]+|^\d+[.)]\s+/, "").replace(/[|\s]+$/, "");
+const isOverlapItem = (item) => /^\s*(?:[-*+]|\d+[.)])\s/.test(item) || item.includes("|") || DISPOSITION_DECISION.test(item) || /^[A-Z]\d+\b/.test(strip(item));
+
+// The `Check:` and `Result:` fields of a `None (no new overlaps)` claim (CHE-12177 decision: separate fields). A field is a
+// line (bullet or table row) that starts with its label, or a label inside the None line. Returns the two values, or null.
+function noneFields(items) {
+  const fields = {};
+  for (const item of items) {
+    for (const segment of strip(item).split(/\s+(?=(?:check|result)\s*[:|])/i)) {
+      const field = /^(check|result)\s*[:|]\s*(.*)$/is.exec(segment);
+      if (field) fields[field[1].toLowerCase()] ??= field[2].replace(/[|\s]+$/, "");
+    }
+  }
+  return fields;
 }
+
+const realWords = (text) => (text.match(/[A-Za-z0-9_]{2,}/g) ?? []).length;
 
 function pinMatches(pin, upstreamVersion, upstreamSha) {
   const version = upstreamVersion.replaceAll(".", "\\.");
@@ -144,12 +151,18 @@ function overlapViolations({ changes, body = "", upstreamVersion, upstreamSha, o
   }
   const items = dispositionItems(section);
   if (items.some((item) => NO_OVERLAPS.test(item))) {
-    const others = items.filter((item) => !NO_OVERLAPS.test(item));
-    const rows = others.filter((item) => DISPOSITION_DECISION.test(item) || item.includes("|"));
-    if (rows.length) {
-      violations.push(`'None (no new overlaps)' cannot be mixed with overlap rows: ${rows[0].slice(0, 80)}`);
-    } else if (!hasEvidence(items.filter((item) => !FOOTER.test(item)))) {
-      violations.push("'None (no new overlaps)' needs verified evidence in the '## Upstream Overlap Disposition' section: the check you ran and its result (for example the search you ran against upstream); a label, TBD or an issue reference is not evidence");
+    const fieldItem = (item) => /^(?:check|result)\s*[:|]/i.test(strip(item));
+    const others = items.filter((item) => !NO_OVERLAPS.test(item) && !fieldItem(item) && !FOOTER.test(strip(item)));
+    const overlap = others.find(isOverlapItem);
+    const { check, result } = noneFields(items);
+    if (overlap) {
+      violations.push(`'None (no new overlaps)' cannot be mixed with overlap items: ${overlap.slice(0, 80)}`);
+    }
+    if (!check || UNFINISHED.test(check) || realWords(check) < 2) {
+      violations.push("'None (no new overlaps)' needs a 'Check:' field with the search you ran (for example the git grep against the upstream tag); an empty, unfinished or placeholder value does not count");
+    }
+    if (!result || UNFINISHED.test(result) || realWords(result) < 1 || result === check) {
+      violations.push("'None (no new overlaps)' needs a 'Result:' field with the completed outcome of that check; an empty, unfinished or placeholder value does not count");
     }
     return violations;
   }

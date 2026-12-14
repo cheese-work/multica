@@ -290,55 +290,64 @@ test("a decision that is only quoted does not satisfy the disposition", () => {
   assert.match(result.violations.join("\n"), /lists no decision/);
 });
 
-test("a disposition section needs a decision per overlap or an evidenced None", () => {
+const checked = "Check: `git grep -n rename upstream/v0.6.0 -- server/`";
+const resulted = "Result: no new fork-overlapping file found";
+
+test("a disposition section needs a decision per overlap or a None with Check and Result", () => {
   const empty = checkForkSync({ ...overlapSync, body: "## Upstream Overlap Disposition\n\n## Verification\nKeep fork in verification only\n" });
   assert.match(empty.violations.join("\n"), /lists no decision/);
   const bare = checkForkSync({ ...overlapSync, body: "## Upstream Overlap Disposition\nNone (no new overlaps)\n" });
-  assert.match(bare.violations.join("\n"), /needs verified evidence/);
+  assert.equal(bare.violations.length, 2);
+  assert.match(bare.violations.join("\n"), /'Check:' field/);
+  assert.match(bare.violations.join("\n"), /'Result:' field/);
   const dashOnly = checkForkSync({ ...overlapSync, body: "## Upstream Overlap Disposition\nNone (no new overlaps) - \n" });
-  assert.match(dashOnly.violations.join("\n"), /needs verified evidence/);
+  assert.equal(dashOnly.violations.length, 2);
 });
 
-test("None (no new overlaps) needs evidence outside the table header and separator", () => {
-  for (const body of [
-    "## Overlap\n\n| Row | Decision |\n| --- | --- |\n| None (no new overlaps) | |\n",
-    "## Upstream Overlap Disposition\n\n| Row | Decision |\n| --- | --- |\nNone (no new overlaps)\n",
+test("None (no new overlaps) needs separate Check and Result fields (CHE-12177 decision)", () => {
+  const body = (...lines) => `## Upstream Overlap Disposition\nNone (no new overlaps)\n${lines.join("\n")}\n`;
+  const onlyCheck = checkForkSync({ ...overlapSync, body: body(checked) });
+  assert.match(onlyCheck.violations.join("\n"), /'Result:' field/);
+  assert.doesNotMatch(onlyCheck.violations.join("\n"), /'Check:' field/);
+  const onlyResult = checkForkSync({ ...overlapSync, body: body(resulted) });
+  assert.match(onlyResult.violations.join("\n"), /'Check:' field/);
+  assert.doesNotMatch(onlyResult.violations.join("\n"), /'Result:' field/);
+  assert.match(checkForkSync({ ...overlapSync, body: body("Evidence: `git grep -n rename upstream/v0.6.0` found nothing in server/") }).violations.join("\n"), /'Check:' field/);
+  assert.deepEqual(checkForkSync({ ...overlapSync, body: body(checked, resulted) }).violations, []);
+  assert.deepEqual(checkForkSync({ ...overlapSync, body: body(`- ${checked}`, `- ${resulted}`) }).violations, []);
+  assert.deepEqual(checkForkSync({ ...overlapSync, body: body(`${checked} ${resulted}`) }).violations, [], "both fields on one line");
+  assert.deepEqual(checkForkSync({ ...overlapSync, body: `## Upstream Overlap Disposition\nNone (no new overlaps). ${checked} ${resulted}\n` }).violations, [], "fields inside the None line");
+  const table = `## Overlap\n\n| Field | Value |\n| --- | --- |\n| None (no new overlaps) | |\n| Check | \`git grep -n rename upstream/v0.6.0\` |\n| Result | no new fork-overlapping file found |\n`;
+  assert.deepEqual(checkForkSync({ ...overlapSync, body: table }).violations, []);
+});
+
+test("unfinished or placeholder Check and Result values fail", () => {
+  for (const [check, result] of [
+    [checked, "pending"], [checked, "audit not run"], [checked, "TBD"], [checked, "n/a"], [checked, "Result: in progress"], [checked, "not verified yet"],
+    ["TBD", resulted], ["Check: audit not run", resulted], ["Check: pending", resulted], ["Check: grep", resulted],
   ]) {
-    assert.match(checkForkSync({ ...overlapSync, body }).violations.join("\n"), /needs verified evidence/, body);
+    const body = `## Upstream Overlap Disposition\nNone (no new overlaps)\n${check.startsWith("Check") ? check : `Check: ${check}`}\n${result.startsWith("Result") ? result : `Result: ${result}`}\n`;
+    assert.ok(checkForkSync({ ...overlapSync, body }).violations.length >= 1, `${check} / ${result}`);
   }
-  const body = "## Upstream Overlap Disposition\n\n| Check | Result |\n| --- | --- |\n| None (no new overlaps) | `git grep -n rename upstream/v0.6.0` found nothing |\n";
-  assert.deepEqual(checkForkSync({ ...overlapSync, body }).violations, []);
+  const unfinished = checkForkSync({ ...overlapSync, body: `## Upstream Overlap Disposition\nNone (no new overlaps)\n${checked}\nResult: pending\n` });
+  assert.equal(unfinished.violations.length, 1);
+  assert.match(unfinished.violations[0], /'Result:' field/);
 });
 
-test("None (no new overlaps) needs a real check and result, not a placeholder or a footer (CHE-12177 round 2)", () => {
-  for (const tail of ["Evidence: TBD", "Closes CHE-12177", "Evidence: TBD\nCloses CHE-12177\nAgent: someone", "Check: n/a", "- Result: pending"]) {
+test("None (no new overlaps) needs Check and Result outside the footers", () => {
+  for (const tail of ["Closes CHE-12177", "Evidence: TBD\nCloses CHE-12177\nAgent: someone"]) {
     const result = checkForkSync({ ...overlapSync, body: `## Upstream Overlap Disposition\nNone (no new overlaps)\n${tail}\n` });
-    assert.match(result.violations.join("\n"), /needs verified evidence/, tail);
+    assert.match(result.violations.join("\n"), /'Check:' field/, tail);
   }
-  const real = "## Upstream Overlap Disposition\nNone (no new overlaps)\nEvidence: `git grep -n rename upstream/v0.6.0 -- server/` found no fork-overlapping file.\nCloses CHE-12177\n";
+  const real = `## Upstream Overlap Disposition\nNone (no new overlaps)\n${checked}\n${resulted}\nCloses CHE-12177\n`;
   assert.deepEqual(checkForkSync({ ...overlapSync, body: real }).violations, []);
 });
 
-test("None (no new overlaps) cannot be mixed with overlap rows", () => {
-  const evidence = "`git grep -n rename upstream/v0.6.0` found nothing in server/.";
-  for (const body of [
-    `## Overlap\n\n| Row | Decision |\n| --- | --- |\n| None (no new overlaps) | ${evidence} |\n| C02 | TBD |\n`,
-    `## Overlap\n\n- None (no new overlaps): ${evidence}\n- C01 Keep fork\n`,
-    `## Overlap\n\nNone (no new overlaps): ${evidence}\n- C02 Adopt upstream\n`,
-  ]) {
-    assert.match(checkForkSync({ ...overlapSync, body }).violations.join("\n"), /cannot be mixed with overlap rows/, body);
-  }
-});
-
-test("a bullet always starts a new item, even when it is indented", () => {
-  for (const body of [
-    "## Upstream Overlap Disposition\n  - C01 Keep fork\n  - C02 TBD\n",
-    "## Upstream Overlap Disposition\n- C01 Keep fork\n  - C02 TBD\n",
-    "## Upstream Overlap Disposition\n1. C01 Keep fork\n  2. C02 TBD\n",
-  ]) {
-    const result = checkForkSync({ ...overlapSync, body });
-    assert.equal(result.violations.length, 1, body);
-    assert.match(result.violations[0], /C02/);
+test("None (no new overlaps) rejects any overlap item, including undecided bullets (CHE-12177 round 3)", () => {
+  for (const extra of ["- C02 TBD", "- C01 Keep fork", "  - C02 TBD", "| C02 | TBD |", "C02 TBD", "1. W23", "Adopt upstream: C14"]) {
+    const result = checkForkSync({ ...overlapSync, body: `## Overlap\n\nNone (no new overlaps)\n${checked}\n${resulted}\n${extra}\n` });
+    assert.equal(result.violations.length, 1, extra);
+    assert.match(result.violations[0], /cannot be mixed with overlap items/, extra);
   }
 });
 
@@ -346,7 +355,7 @@ test("a table without outer pipes has a scaffolding header, not an evidence or d
   const body = "## Upstream Overlap Disposition\n\nRow | Decision\n--- | ---\nC01 | Keep fork\nC02 | Adopt upstream\n";
   assert.deepEqual(checkForkSync({ ...overlapSync, body }).violations, []);
   const none = "## Upstream Overlap Disposition\n\nRow | Decision\n--- | ---\nNone (no new overlaps) | \n";
-  assert.match(checkForkSync({ ...overlapSync, body: none }).violations.join("\n"), /needs verified evidence/);
+  assert.match(checkForkSync({ ...overlapSync, body: none }).violations.join("\n"), /'Check:' field/);
 });
 
 test("every item needs a decision, so a TBD row cannot hide behind a Keep fork row", () => {
@@ -371,7 +380,7 @@ test("each decision keyword, an alternate Overlap heading or table and an eviden
   }
   const table = "## Overlap\n\n| Row | Decision |\n| :-- | --- |\n| C01 | Keep fork |\n| C02 | Adopt upstream |\n| W23 | Coexist, follow-up CHE-9 |\n";
   assert.deepEqual(checkForkSync({ ...overlapSync, body: table }).violations, []);
-  const none = "### Upstream Overlap\nNone (no new overlaps): `git grep -n rename upstream/v0.6.0 -- server/` found no new fork-overlapping files.\n";
+  const none = `### Upstream Overlap\nNone (no new overlaps)\n${checked}\n${resulted}\n`;
   assert.deepEqual(checkForkSync({ ...overlapSync, body: none }).violations, []);
 });
 

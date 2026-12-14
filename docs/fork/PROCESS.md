@@ -29,7 +29,7 @@ Refresh the ledger at each trigger, in the same PR as the change when possible.
 
 A stale result files that one refresh issue for the dev team. The refresh PR moves the pin.
 
-CI enforces the sync row (CHE-12177): `scripts/fork-sync-guard.mjs` fails an upstream sync PR unless `docs/fork/UPSTREAM-OVERLAP.md` changed in the PR, the newest refresh (the first bullet of its intro above the first `##` heading) names the target `UPSTREAM_VERSION` or the commit SHA of that upstream tag, and the PR body has an `## Upstream Overlap Disposition` (or `## Overlap`) section. Every item in the section carries a decision (Keep fork, Adopt upstream, Coexist with a follow-up issue or link), or the section says `None (no new overlaps)` with the evidence. Run it offline: `node --test scripts/fork-sync-guard.test.mjs`.
+CI enforces the sync row (CHE-12177): `scripts/fork-sync-guard.mjs` fails an upstream sync PR unless `docs/fork/UPSTREAM-OVERLAP.md` changed in the PR, the newest refresh (the first bullet of its intro above the first `##` heading) names the target `UPSTREAM_VERSION` or the commit SHA of that upstream tag, and the PR body has an `## Upstream Overlap Disposition` (or `## Overlap`) section. Every item in the section carries a decision (Keep fork, Adopt upstream, Coexist with a follow-up issue or link), or the section says `None (no new overlaps)` followed by separate `Check:` (the search you ran) and `Result:` (its completed outcome) fields, with no overlap items beside it. An empty, `TBD`, `pending` or `not run` value fails. Run it offline: `node --test scripts/fork-sync-guard.test.mjs`.
 
 ## Upstream candidate steps (CHE-4843)
 
