@@ -465,18 +465,10 @@ func routerAgentSet(ctx context.Context, q *db.Queries, ws pgtype.UUID, scope st
 // is an issue with no workflow, which only status-wide overrides reach.
 func routerAgentIDs(cfg RoutingAgentConfig, scope string) map[pgtype.UUID]bool {
 	ids := map[pgtype.UUID]bool{}
-	add := func(raw string) {
+	for _, raw := range cfg.RouterAgentIDs(scope) {
 		if id, err := util.ParseUUID(raw); err == nil && id.Valid {
 			ids[id] = true
 		}
-	}
-	add(cfg.AgentID)
-	add(cfg.FallbackAgentID)
-	for key, raw := range cfg.Overrides {
-		if workflow, _, scoped := strings.Cut(key, ":"); scoped && (scope == "" || workflow != scope) {
-			continue
-		}
-		add(raw)
 	}
 	return ids
 }
@@ -484,11 +476,5 @@ func routerAgentIDs(cfg RoutingAgentConfig, scope string) map[pgtype.UUID]bool {
 // routerScope is the override-key scope of the workflow an issue follows: its
 // own workflow, else its project's ("" when it has none).
 func routerScope(ctx context.Context, q *db.Queries, ws, workflowID, projectID pgtype.UUID) string {
-	var project db.Project
-	if !workflowID.Valid && projectID.Valid {
-		if p, err := q.GetProjectInWorkspace(ctx, db.GetProjectInWorkspaceParams{ID: projectID, WorkspaceID: ws}); err == nil {
-			project = p
-		}
-	}
-	return service.WorkflowScope(ctx, q, workflowID, project)
+	return service.IssueWorkflowScope(ctx, q, ws, workflowID, projectID)
 }

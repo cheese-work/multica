@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -52,7 +53,10 @@ func (s *TaskService) refreshStickyAuthor(ctx context.Context, task db.AgentTask
 	}
 	var settings map[string]any
 	_ = json.Unmarshal(ws.Settings, &settings)
-	if isRoutingAgent(RoutingAgentFromSettings(settings), util.UUIDToString(task.AgentID)) {
+	// Only a Router of this issue's workflow is excluded: an override scoped to
+	// another workflow does not disqualify an author here (CHE-12570).
+	scope := IssueWorkflowScope(ctx, s.Queries, issue.WorkspaceID, issue.WorkflowID, issue.ProjectID)
+	if slices.Contains(RoutingAgentFromSettings(settings).RouterAgentIDs(scope), util.UUIDToString(task.AgentID)) {
 		return
 	}
 	sticky, err := s.Queries.GetIssueStepAssignee(ctx, db.GetIssueStepAssigneeParams{
@@ -73,21 +77,4 @@ func (s *TaskService) refreshStickyAuthor(ctx context.Context, task db.AgentTask
 		slog.Warn("complete task: refresh sticky author failed",
 			"task_id", util.UUIDToString(task.ID), "issue_id", util.UUIDToString(issue.ID), "error", err)
 	}
-}
-
-// isRoutingAgent reports whether agentID is the configured Router: the primary,
-// the fallback or an override.
-func isRoutingAgent(cfg RoutingAgentConfig, agentID string) bool {
-	if cfg.AgentID == "" {
-		return false
-	}
-	if agentID == cfg.AgentID || agentID == cfg.FallbackAgentID {
-		return true
-	}
-	for _, id := range cfg.Overrides {
-		if id == agentID {
-			return true
-		}
-	}
-	return false
 }

@@ -108,6 +108,48 @@ func TestAuthorHandler_RunCompletionRefreshesTheStickyAuthor(t *testing.T) {
 	}
 }
 
+// CHE-12570 on completion: an override scoped to another workflow does not make
+// the finishing author a Router here, so its run still refreshes the author. An
+// override for this workflow's own step, or a status-wide one, still excludes it.
+func TestAuthorHandler_RunCompletionScopesTheRouterExclusion(t *testing.T) {
+	for name, tc := range map[string]struct {
+		overrideKey func(workflowID string) string
+		refreshed   bool
+	}{
+		"other workflow": {func(string) string { return "11111111-2222-4333-8444-555555555555:need_decision" }, true},
+		"this workflow":  {func(wf string) string { return wf + ":need_decision" }, false},
+		"status-wide":    {func(string) string { return "need_decision" }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newAuthorCase(t)
+			c.route(t, c.authorID)
+			c.setRouter(t, c.otherAuthor)
+			issueID := c.issue(t)
+			updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+			dbfx.Exec(t, `UPDATE workspace SET settings = jsonb_set(settings, '{background_agents,routing,overrides}', jsonb_build_object($2::text, $3::text)) WHERE id = $1`,
+				testWorkspaceID, tc.overrideKey(projectWorkflowID(t, c.projectID)), c.person)
+			dbfx.Exec(t, `UPDATE issue SET assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, issueID, c.person)
+
+			completeAuthorRun(t, agentActor(t, c.person, issueID, "in_progress"))
+
+			want := c.authorID
+			if tc.refreshed {
+				want = c.person
+			}
+			if _, id, found := authorOf(t, issueID); !found || id != want {
+				t.Fatalf("sticky author = (%s, found=%v), want %s", id, found, want)
+			}
+			if tc.refreshed {
+				updateIssueForTest(t, issueID, map[string]any{"status": "todo"}).Want(http.StatusOK)
+				updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+				if _, _, id := issueStatusAndAssignee(t, issueID); id != c.person {
+					t.Fatalf("assignee on return = %s, want the author who finished %s", id, c.person)
+				}
+			}
+		})
+	}
+}
+
 func TestAuthorHandler_RunCompletionKeepsTheAuthorWhenItShouldNotMove(t *testing.T) {
 	for name, tc := range map[string]struct {
 		router   bool   // the finishing agent is the Router
