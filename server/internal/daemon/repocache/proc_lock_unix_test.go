@@ -112,3 +112,26 @@ func TestRepoLockKeyIsRelativeToCacheRoot(t *testing.T) {
 		t.Fatal("different repos share a lock key")
 	}
 }
+
+// A lock file that cannot be used is a fault, not an idle repo: maintenance
+// reports the error instead of silently skipping, and takes nothing.
+func TestWithRepoMaintenanceReportsUnusableLockFile(t *testing.T) {
+	root := t.TempDir()
+	// A regular file where the lock directory must be.
+	if err := os.WriteFile(filepath.Join(root, procLockDirName), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cache := New(root, testLogger())
+	bare := filepath.Join(root, "ws", "repo.git")
+	ran, err := cache.WithRepoMaintenance(context.Background(), bare, func(context.Context) error {
+		t.Error("maintenance ran without the repo lock")
+		return nil
+	})
+	if ran || err == nil {
+		t.Fatalf("ran=%v err=%v, want a reported lock failure", ran, err)
+	}
+	// Nothing stayed locked: a foreground caller is not blocked in-process.
+	if lock := cache.lockForRepo(bare); lock.held {
+		t.Fatal("failed maintenance attempt left the repo marked held")
+	}
+}

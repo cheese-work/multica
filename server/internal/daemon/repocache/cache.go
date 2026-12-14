@@ -352,24 +352,31 @@ func (l *repoLock) acquireProc(ctx context.Context, wait bool) (*procLock, error
 	return acquireProcLock(ctx, l.procRoot, l.procPath, wait)
 }
 
-func (l *repoLock) tryLockMaintenance(parent context.Context) (context.Context, bool) {
+// tryLockMaintenance takes the lock for maintenance only when the repo is idle.
+// A repo that is busy here or in another generation reports (nil, false, nil).
+// An unusable lock file is a fault, not idleness, and is returned as an error
+// so the caller can log it.
+func (l *repoLock) tryLockMaintenance(parent context.Context) (context.Context, bool, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if parent.Err() != nil || l.held || l.foregroundWaiters > 0 || l.sharedBorrowers > 0 {
-		return nil, false
+		return nil, false, nil
 	}
 	// Maintenance never waits for another generation: an owned repo is simply
 	// not idle.
 	proc, err := l.acquireProc(parent, false)
+	if errors.Is(err, errProcLockBusy) {
+		return nil, false, nil
+	}
 	if err != nil {
-		return nil, false
+		return nil, false, err
 	}
 	ctx, cancel := context.WithCancelCause(parent)
 	l.proc = proc
 	l.held = true
 	l.maintenance = true
 	l.maintenanceCancel = cancel
-	return ctx, true
+	return ctx, true, nil
 }
 
 func (l *repoLock) acquireSharedBorrower() {
@@ -730,7 +737,10 @@ func (c *Cache) WithRepoLockContext(ctx context.Context, barePath string, fn fun
 // because foreground work already owned or was waiting for the repository.
 func (c *Cache) WithRepoMaintenance(ctx context.Context, barePath string, fn func(context.Context) error) (ran bool, err error) {
 	repoLock := c.lockForRepo(barePath)
-	maintenanceCtx, ok := repoLock.tryLockMaintenance(ctx)
+	maintenanceCtx, ok, err := repoLock.tryLockMaintenance(ctx)
+	if err != nil {
+		return false, err
+	}
 	if !ok {
 		return false, nil
 	}
