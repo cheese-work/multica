@@ -23,7 +23,8 @@ var gitPRCmd = &cobra.Command{
 		"issue or on a non-agent branch is refused. There is no review approval.\n" +
 		"`merge <number> --match-head-commit <sha> [--squash|--merge] [--repo owner/repo]` is the one operation on another agent's PR:\n" +
 		"the broker merges it (or queues it when the base enforces a merge queue) only while its head is exactly <sha>, it is open and\n" +
-		"ready for review, and its task branch was not written by this run's agent. Without --squash or --merge the PR title's tag decides.\n" +
+		"ready for review, the server's record shows this run's agent did not write or continue it, and the repository passes the workspace\n" +
+		"repository allowlist. It needs an owned checkout. Without --squash or --merge the PR title's tag decides.\n" +
 		"The body comes from --body or --body-file (\"-\" reads stdin). The `gh` wrapper in a restricted run maps\n" +
 		"`gh pr create|edit|ready [--undo]|comment|close` to this command (--gh-args), because its own token is read-only.\n" +
 		"Before create or edit it checks the PR text on this machine (Changelog line, the base's .github/agent-rules.yml, the\n" +

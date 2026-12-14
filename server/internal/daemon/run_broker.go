@@ -23,6 +23,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/daemon/broker"
 	"github.com/multica-ai/multica/server/internal/daemon/repocache"
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
+	"github.com/multica-ai/multica/server/internal/guard"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 	"github.com/multica-ai/multica/server/pkg/redact"
 )
@@ -211,6 +212,12 @@ func (d *Daemon) launchRunBroker(ctx context.Context, policy resolvedRunSandboxP
 	rb, err := applyRunBroker(policy.Mode, policy.Isolated, d.resolveBrokerConfig(ctx, task.WorkspaceID), d.brokerTokenSourceForPolicy(task, policy), task, workDir, agentEnv, log)
 	if err != nil {
 		return nil, nil, fmt.Errorf("prepare run broker: %w", err)
+	}
+	if rb != nil && rb.b != nil {
+		rb.b.SetMergeGuards(broker.MergeGuards{
+			Authors:     d.client.BrokerPRAuthors(task.ID),
+			RepoAllowed: d.workspaceRepoAllowed(task.WorkspaceID),
+		})
 	}
 	proxy, err := startRunReadProxy(d.client, task, rb, agentEnv, restricted, log)
 	if err != nil {
@@ -829,4 +836,51 @@ func upstreamFromTokenRefusal(body string) *broker.UpstreamError {
 		up.Message = "reason: " + reason
 	}
 	return up
+}
+
+// workspaceRepoAllowed returns the check a merge makes against the workspace
+// guard policy's repository_allowlist. It reads the settings on every call so
+// an admin edit applies at once. A policy that cannot be read or parsed refuses
+// the repository: an unknown boundary is never "no boundary".
+func (d *Daemon) workspaceRepoAllowed(workspaceID string) func(repo string) error {
+	return func(repo string) error {
+		return repoAllowedBySettings(d.workspaceSettings(workspaceID), repo)
+	}
+}
+
+func repoAllowedBySettings(settings []byte, repo string) error {
+	if len(settings) == 0 {
+		return nil
+	}
+	var stored struct {
+		GuardPolicy json.RawMessage `json:"guard_policy"`
+	}
+	if err := json.Unmarshal(settings, &stored); err != nil {
+		return errors.New("repository allowlist: unreadable workspace settings")
+	}
+	if len(stored.GuardPolicy) == 0 || string(stored.GuardPolicy) == "null" {
+		return nil
+	}
+	policy, err := guard.ParsePolicy(stored.GuardPolicy)
+	if err != nil {
+		return errors.New("repository allowlist: invalid workspace policy")
+	}
+	return policy.CheckRepository(repo)
+}
+
+// BrokerPRAuthors returns the broker's merge guard that reads who wrote a PR's
+// head, from the server, for taskID. The server answers only for a PR linked to
+// the task's own issue.
+func (c *Client) BrokerPRAuthors(taskID string) func(ctx context.Context, repo string, number int, head string) (broker.PRAuthors, error) {
+	return func(ctx context.Context, repo string, number int, head string) (broker.PRAuthors, error) {
+		q := url.Values{"repo": {repo}, "pr": {strconv.Itoa(number)}, "head": {head}}
+		var resp struct {
+			MergerAgentID  string   `json:"merger_agent_id"`
+			AuthorAgentIDs []string `json:"author_agent_ids"`
+		}
+		if err := c.getJSON(ctx, fmt.Sprintf("/api/daemon/tasks/%s/pr-authors?%s", url.PathEscape(taskID), q.Encode()), &resp); err != nil {
+			return broker.PRAuthors{}, err
+		}
+		return broker.PRAuthors{MergerAgentID: resp.MergerAgentID, AuthorAgentIDs: resp.AuthorAgentIDs}, nil
+	}
 }

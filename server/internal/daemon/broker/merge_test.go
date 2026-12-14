@@ -3,9 +3,11 @@ package broker
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -27,6 +29,26 @@ func (r *rig) merge(t testing.TB, body string) (int, string) {
 	return resp.StatusCode, buf.String()
 }
 
+// guards installs the merge guards the daemon would: the merging run is
+// agent-x, authors maps a PR number to its recorded author agents, and
+// denied repos fail the workspace allowlist.
+func guards(b *Broker, authors map[int][]string, denied ...string) {
+	b.SetMergeGuards(MergeGuards{
+		Authors: func(_ context.Context, repo string, number int, head string) (PRAuthors, error) {
+			if a, ok := authors[number]; ok {
+				return PRAuthors{MergerAgentID: "agent-x", AuthorAgentIDs: a}, nil
+			}
+			return PRAuthors{}, errors.New("no such PR record")
+		},
+		RepoAllowed: func(repo string) error {
+			if slices.Contains(denied, repo) {
+				return errors.New("not approved by the workspace repository allowlist")
+			}
+			return nil
+		},
+	})
+}
+
 // mergeable adds an open, ready PR from another agent's task branch.
 func mergeable(f *fakeGitHub, head string) *fakePR {
 	p := f.addPR(head, 42)
@@ -39,6 +61,7 @@ func mergeable(f *fakeGitHub, head string) *fakePR {
 func TestPRMergeNonAuthorSquash(t *testing.T) {
 	t.Parallel()
 	r, f, _ := tokenRig(t, nil)
+	guards(r.b, map[int][]string{1: {"agent-y"}})
 	p := mergeable(f, "agent/y/che-5-abc")
 	code, body := r.merge(t, `{"number":1,"match_head":"`+mergeSHA+`","method":"squash"}`)
 	if code != 200 {
@@ -59,6 +82,7 @@ func TestPRMergeNonAuthorSquash(t *testing.T) {
 func TestPRMergeMethodFromTitleTagOrFlag(t *testing.T) {
 	t.Parallel()
 	r, f, _ := tokenRig(t, nil)
+	guards(r.b, map[int][]string{1: {"agent-y"}, 2: {"agent-y"}, 3: {"agent-y"}})
 	p := mergeable(f, "agent/y/che-5-abc")
 	// no method: the PR title's [squash] tag decides
 	if code, body := r.merge(t, `{"number":1,"match_head":"`+mergeSHA+`"}`); code != 200 || p.MergeMethod != "squash" {
@@ -83,16 +107,19 @@ func TestPRMergeMethodFromTitleTagOrFlag(t *testing.T) {
 func TestPRMergeRefusals(t *testing.T) {
 	t.Parallel()
 	r, f, _ := tokenRig(t, nil)
+	guards(r.b, map[int][]string{1: {"agent-y"}, 2: {"agent-y"}, 3: {"agent-y"}, 4: {"agent-y"}, 5: {"agent-y"}, 6: {"agent-y", "agent-x"}, 7: {}})
 	other := "0000000000000000000000000000000000000000"
 	mergeable(f, "agent/y/che-5-abc") // 1: fine
 	draft := mergeable(f, "agent/y/che-6-abc")
 	closed := mergeable(f, "agent/y/che-7-abc")
 	merged := mergeable(f, "agent/y/che-8-abc")
-	mergeable(f, "agent/x/che-9-abc") // 5: this run's own agent
-	mergeable(f, "contrib/feature")   // 6: not an agent branch
+	mergeable(f, "agent/x/che-9-abc")  // 5: this run's own agent's branch
+	mergeable(f, "agent/y/che-10-abc") // 6: another agent's branch this run's agent continued
+	mergeable(f, "agent/y/che-11-abc") // 7: no recorded author
 	f.mu.Lock()
 	draft.Draft, closed.Closed, merged.Merged = true, true, true
 	f.mu.Unlock()
+	sha := `"match_head":"` + mergeSHA + `","method":"squash"`
 	cases := map[string]struct {
 		body string
 		code int
@@ -104,13 +131,14 @@ func TestPRMergeRefusals(t *testing.T) {
 		"rebase":              {`{"number":1,"match_head":"` + mergeSHA + `","method":"rebase"}`, 400},
 		"unknown field":       {`{"number":1,"match_head":"` + mergeSHA + `","admin":true}`, 400},
 		"head moved":          {`{"number":1,"match_head":"` + other + `","method":"squash"}`, 409},
-		"draft":               {`{"number":2,"match_head":"` + mergeSHA + `","method":"squash"}`, 409},
-		"closed":              {`{"number":3,"match_head":"` + mergeSHA + `","method":"squash"}`, 409},
-		"already merged":      {`{"number":4,"match_head":"` + mergeSHA + `","method":"squash"}`, 409},
-		"self merge":          {`{"number":5,"match_head":"` + mergeSHA + `","method":"squash"}`, 403},
-		"not an agent branch": {`{"number":6,"match_head":"` + mergeSHA + `","method":"squash"}`, 403},
-		"repo not allowed":    {`{"number":1,"repo":"other/repo","match_head":"` + mergeSHA + `","method":"squash"}`, 403},
-		"no such PR":          {`{"number":99,"match_head":"` + mergeSHA + `","method":"squash"}`, 502},
+		"draft":               {`{"number":2,` + sha + `}`, 409},
+		"closed":              {`{"number":3,` + sha + `}`, 409},
+		"already merged":      {`{"number":4,` + sha + `}`, 409},
+		"own agent branch":    {`{"number":5,` + sha + `}`, 403},
+		"continued by merger": {`{"number":6,` + sha + `}`, 403},
+		"no recorded author":  {`{"number":7,` + sha + `}`, 403},
+		"repo not configured": {`{"number":1,"repo":"other/repo",` + sha + `}`, 403},
+		"no such PR":          {`{"number":99,` + sha + `}`, 502},
 	}
 	for name, c := range cases {
 		code, body := r.merge(t, c.body)
@@ -119,13 +147,13 @@ func TestPRMergeRefusals(t *testing.T) {
 		}
 	}
 	for n, p := range f.prs {
-		if n != 3 && n != 4 && p.Merged && n != 0 {
+		if p.Merged && n != 4 {
 			t.Errorf("PR %d was merged by a refused call", n)
 		}
 	}
 	for _, c := range f.writeCalls() {
-		if strings.HasPrefix(c, "PUT ") {
-			t.Errorf("a refused call reached GitHub's merge: %v", f.writeCalls())
+		if strings.HasPrefix(c, "PUT ") || strings.Contains(c, "graphql") {
+			t.Errorf("a refused call reached GitHub's merge or queue: %v", f.writeCalls())
 		}
 	}
 	if !reflect.DeepEqual(f.revoked, f.minted) || f.liveCount() != 0 {
@@ -133,9 +161,93 @@ func TestPRMergeRefusals(t *testing.T) {
 	}
 }
 
+// A continued branch is refused on both merge paths, before the queue is asked.
+func TestPRMergeContinuedBranchRefusedDirectAndQueued(t *testing.T) {
+	t.Parallel()
+	r, f, _ := tokenRig(t, nil)
+	guards(r.b, map[int][]string{1: {"agent-y", "agent-x"}, 2: {"agent-y", "agent-x"}})
+	mergeable(f, "agent/y/che-5-abc")
+	q := mergeable(f, "agent/y/che-6-abc")
+	f.mu.Lock()
+	q.Queue = true
+	f.mu.Unlock()
+	for _, n := range []string{"1", "2"} {
+		if code, body := r.merge(t, `{"number":`+n+`,"match_head":"`+mergeSHA+`","method":"squash"}`); code != 403 {
+			t.Fatalf("PR %s: status %d (%s), want 403", n, code, body)
+		}
+	}
+	for _, c := range f.writeCalls() {
+		t.Errorf("a refused merge wrote to GitHub: %s", c)
+	}
+}
+
+func TestPRMergeAuthorLookupFailureRefuses(t *testing.T) {
+	t.Parallel()
+	r, f, _ := tokenRig(t, nil)
+	mergeable(f, "agent/y/che-5-abc")
+	r.b.SetMergeGuards(MergeGuards{
+		Authors: func(context.Context, string, int, string) (PRAuthors, error) {
+			return PRAuthors{}, errors.New("server down")
+		},
+		RepoAllowed: func(string) error { return nil },
+	})
+	if code, body := r.merge(t, `{"number":1,"match_head":"`+mergeSHA+`","method":"squash"}`); code != 502 || f.prs[1].Merged {
+		t.Fatalf("status %d (%s) merged %v, want 502 and not merged", code, body, f.prs[1].Merged)
+	}
+	// Merger identity unknown to the server: refused too.
+	r.b.SetMergeGuards(MergeGuards{
+		Authors: func(context.Context, string, int, string) (PRAuthors, error) {
+			return PRAuthors{AuthorAgentIDs: []string{"agent-y"}}, nil
+		},
+		RepoAllowed: func(string) error { return nil },
+	})
+	if code, _ := r.merge(t, `{"number":1,"match_head":"`+mergeSHA+`","method":"squash"}`); code != 403 || f.prs[1].Merged {
+		t.Fatalf("unknown merger: status %d merged %v", code, f.prs[1].Merged)
+	}
+}
+
+// A repository the workspace allowlist excludes is refused with no GitHub call at all.
+func TestPRMergeRepositoryPolicyRefuses(t *testing.T) {
+	t.Parallel()
+	r, f, _ := tokenRig(t, nil)
+	guards(r.b, map[int][]string{1: {"agent-y"}}, "o/r")
+	mergeable(f, "agent/y/che-5-abc")
+	for _, body := range []string{
+		`{"number":1,"match_head":"` + mergeSHA + `","method":"squash"}`,
+		`{"number":1,"repo":"o/r","match_head":"` + mergeSHA + `","method":"merge"}`,
+	} {
+		if code, out := r.merge(t, body); code != 403 || !strings.Contains(out, "allowlist") {
+			t.Fatalf("status %d (%s), want 403 naming the allowlist", code, out)
+		}
+	}
+	if len(f.minted) != 0 || len(f.calls) != 0 {
+		t.Fatalf("policy refusal made GitHub calls: minted %v calls %v", f.minted, f.calls)
+	}
+}
+
+func TestPRMergeWithoutGuardsRefuses(t *testing.T) {
+	t.Parallel()
+	r, f, _ := tokenRig(t, nil)
+	mergeable(f, "agent/y/che-5-abc")
+	if code, _ := r.merge(t, `{"number":1,"match_head":"`+mergeSHA+`","method":"squash"}`); code != 403 || len(f.minted) != 0 {
+		t.Fatalf("status %d minted %v, want 403 and no token", code, f.minted)
+	}
+}
+
+func TestPRMergeAllowsNonAgentBranchWithRecordedAuthor(t *testing.T) {
+	t.Parallel()
+	r, f, _ := tokenRig(t, nil)
+	guards(r.b, map[int][]string{1: {"agent-y"}})
+	p := mergeable(f, "contrib/feature")
+	if code, body := r.merge(t, `{"number":1,"match_head":"`+mergeSHA+`","method":"squash"}`); code != 200 || !p.Merged {
+		t.Fatalf("status %d (%s) merged %v", code, body, p.Merged)
+	}
+}
+
 func TestPRMergeQueueEnqueuesWithExpectedHead(t *testing.T) {
 	t.Parallel()
 	r, f, _ := tokenRig(t, nil)
+	guards(r.b, map[int][]string{1: {"agent-y"}})
 	p := mergeable(f, "agent/y/che-5-abc")
 	f.mu.Lock()
 	p.Queue = true
@@ -161,6 +273,7 @@ func TestPRMergeNeedsGitHubAccessAndPin(t *testing.T) {
 func TestPRMergeClient(t *testing.T) {
 	t.Parallel()
 	r, f, _ := tokenRig(t, nil)
+	guards(r.b, map[int][]string{1: {"agent-y"}})
 	p := mergeable(f, "agent/y/che-5-abc")
 	res, err := Merge(context.Background(), r.socket, MergeRequest{Number: 1, MatchHead: mergeSHA, Method: "merge"})
 	if err != nil || res.Number != 1 || res.Method != "merge" || !p.Merged {
@@ -187,7 +300,10 @@ func TestParseGHPRMerge(t *testing.T) {
 		}
 	}
 	bad := []string{
-		"pr merge 7 --squash",                                 // no head match
+		"pr merge 7 --squash", // no head match
+		"pr merge 7 --squash=false --match-head-commit " + mergeSHA,
+		"pr merge 7 --merge=false --match-head-commit " + mergeSHA,
+		"pr merge 7 --squash=true --match-head-commit " + mergeSHA,
 		"pr merge --squash --match-head-commit " + mergeSHA,   // no number
 		"pr merge 7 --admin --match-head-commit " + mergeSHA,  // admin bypass
 		"pr merge 7 --auto --match-head-commit " + mergeSHA,   // auto-merge

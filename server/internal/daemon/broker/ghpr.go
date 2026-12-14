@@ -223,6 +223,8 @@ func ParseGHMergeArgs(args []string, _ func(path string) (string, error)) (Merge
 		case a == "--":
 			pos = append(pos, args[i+1:]...)
 			i = len(args)
+		case (name == "--squash" || name == "-s" || name == "--merge" || name == "-m") && hasEq:
+			return MergeRequest{}, fmt.Errorf("gh pr merge: %s takes no value in a restricted run; pass it bare; %s", name, hint)
 		case name == "--squash" || name == "-s":
 			if err := method("squash"); err != nil {
 				return MergeRequest{}, err

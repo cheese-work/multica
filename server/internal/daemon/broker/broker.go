@@ -100,7 +100,8 @@ type Broker struct {
 	rmu      sync.Mutex
 	receipts []Receipt
 
-	pinMu    sync.RWMutex // guards pinned, pin, Base, Synthetic and baseRepo
+	pinMu    sync.RWMutex // guards pinned, pin, Base, Synthetic, baseRepo and guards
+	guards   MergeGuards
 	pinned   bool
 	pin      Pin
 	baseRepo string // bare repo holding refreshed default-branch tips; "" until the first refresh

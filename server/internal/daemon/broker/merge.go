@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -29,6 +30,39 @@ type MergeResult struct {
 	URL    string `json:"url"`
 	Method string `json:"method"`
 	Queued bool   `json:"queued,omitempty"`
+}
+
+// PRAuthors is what the server records about who wrote a PR's head, read for
+// the merging run's task: the merging run's own agent and the agents recorded
+// as authors (the PR author and the work-step contributors).
+type PRAuthors struct {
+	MergerAgentID  string
+	AuthorAgentIDs []string
+}
+
+// MergeGuards are the server-held facts a merge needs. Both are required: a
+// broker without them refuses every merge, because a merge with no authorship
+// source or no repository policy would rest on the branch name alone.
+type MergeGuards struct {
+	// Authors reads the recorded authors of the exact PR head for this run's
+	// task. An error, or no recorded author, refuses the merge.
+	Authors func(ctx context.Context, repo string, number int, head string) (PRAuthors, error)
+	// RepoAllowed applies the workspace repository allowlist to owner/repo.
+	RepoAllowed func(repo string) error
+}
+
+// SetMergeGuards installs the guards a merge checks. The daemon calls it once
+// after the broker starts.
+func (b *Broker) SetMergeGuards(g MergeGuards) {
+	b.pinMu.Lock()
+	b.guards = g
+	b.pinMu.Unlock()
+}
+
+func (b *Broker) mergeGuards() MergeGuards {
+	b.pinMu.RLock()
+	defer b.pinMu.RUnlock()
+	return b.guards
 }
 
 const codeMergeRefused = "merge_refused" // the PR is not in a state the broker may merge
@@ -105,20 +139,22 @@ func (b *Broker) mergeOp(parent context.Context, pin Pin, req MergeRequest) (res
 	if pin.Elevation != nil {
 		return res, http.StatusForbidden, errors.New("an elevated run does not merge through the broker")
 	}
-	pinned := pin.Repo != ""
-	var pinnedID int64
-	if pinned {
-		pinnedID, _ = pin.repoID()
+	if pin.Repo == "" {
+		return res, http.StatusForbidden, errUnpinned()
 	}
+	guards := b.mergeGuards()
+	if guards.Authors == nil || guards.RepoAllowed == nil {
+		return res, http.StatusForbidden, refuse(codeMergeRefused, "this run has no authorship or repository policy source, so it cannot merge")
+	}
+	pinnedID, _ := pin.repoID()
 	// The repository must be one the run is allowed to act on, whether the
 	// caller named it or the pin or the launch default supplies it.
-	slug, repoID, status, err := resolveReadTarget(ReadTokenRequest{Repo: req.Repo}, b.launch, pinned, strings.ToLower(pin.Slug), pinnedID)
+	slug, repoID, status, err := resolveReadTarget(ReadTokenRequest{Repo: req.Repo}, b.launch, true, strings.ToLower(pin.Slug), pinnedID)
 	if err != nil {
 		return res, status, err
 	}
-	merger := b.mergerAgent(pin)
-	if merger == "" {
-		return res, http.StatusForbidden, refuse(codeMergeRefused, "the broker cannot tell which agent this run is, so it cannot prove the PR was written by another agent")
+	if err := guards.RepoAllowed(slug); err != nil {
+		return res, http.StatusForbidden, refuse(codeWrongRepo, "%s: %v", slug, err)
 	}
 
 	b.mu.Lock()
@@ -150,12 +186,21 @@ func (b *Broker) mergeOp(parent context.Context, pin Pin, req MergeRequest) (res
 	case !strings.EqualFold(pr.Head.SHA, req.MatchHead):
 		return refused(http.StatusConflict, "PR #%d head is %s, not the %s you reviewed; review the new head first", pr.Number, pr.Head.SHA, req.MatchHead)
 	}
-	author, ok := agentOfBranch(pr.Head.Ref)
+	// The server's record of who wrote this head decides; the branch name only
+	// adds a second way to refuse. Unknown authorship refuses.
+	authors, err := guards.Authors(ctx, slug, req.Number, strings.ToLower(req.MatchHead))
 	switch {
-	case !ok:
-		return refused(http.StatusForbidden, "PR #%d head %q is not an agent task branch, so the broker cannot prove another agent wrote it; merge it on GitHub", pr.Number, pr.Head.Ref)
-	case author == merger:
-		return refused(http.StatusForbidden, "PR #%d was written by this run's agent (%s); another agent must merge it", pr.Number, author)
+	case err != nil:
+		return res, http.StatusBadGateway, notApplied{fmt.Errorf("the PR's recorded authors could not be read: %w", err)}
+	case authors.MergerAgentID == "":
+		return refused(http.StatusForbidden, "the server does not say which agent this run is, so it cannot prove the PR was written by another agent")
+	case len(authors.AuthorAgentIDs) == 0:
+		return refused(http.StatusForbidden, "PR #%d has no recorded author agent for this head, so the broker cannot prove another agent wrote it", pr.Number)
+	case slices.Contains(authors.AuthorAgentIDs, authors.MergerAgentID):
+		return refused(http.StatusForbidden, "PR #%d was written or continued by this run's agent; another agent must merge it", pr.Number)
+	}
+	if a, ok := agentOfBranch(pr.Head.Ref); ok && a == b.mergerAgent(pin) {
+		return refused(http.StatusForbidden, "PR #%d head branch %q is this run's agent's own branch; another agent must merge it", pr.Number, pr.Head.Ref)
 	}
 	method := req.Method
 	if method == "" {
