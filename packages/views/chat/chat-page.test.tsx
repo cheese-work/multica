@@ -753,6 +753,7 @@ describe("ChatPage responsive layout", () => {
       expect(conversation.style.bottom).toBe("310px");
       expect(conversation.style.height).toBe("456px");
       expect(conversation).toHaveClass("bg-background");
+      expect(conversation).toHaveAttribute("data-keyboard-open");
       act(() => { viewport.offsetTop = 44; viewport.dispatchEvent(new Event("scroll")); });
       expect(conversation.style.bottom).toBe("266px");
       expect(conversation.style.height).toBe("500px");
@@ -760,6 +761,7 @@ describe("ChatPage responsive layout", () => {
       expect(conversation.style.bottom).toBe("");
       expect(conversation.style.height).toBe("");
       expect(conversation).not.toHaveClass("bg-background");
+      expect(conversation).not.toHaveAttribute("data-keyboard-open");
     } finally {
       Reflect.deleteProperty(window, "visualViewport");
       Reflect.deleteProperty(document.documentElement, "clientHeight");

@@ -227,6 +227,24 @@ describe("useVisualViewportKeyboard", () => {
       vi.unstubAllGlobals();
     });
 
+    it.each([
+      // pageTop, expected top of the overlay below the unsafe strip
+      [0, 62],
+      [31, 93],
+      [62, 124],
+      [374, 436],
+    ])("keeps the header below the unsafe strip at pageTop %i", (pageTop, top) => {
+      const ref = overlayAt(pageTop);
+      const { result } = renderHook(() => useVisualViewportKeyboard(ref));
+      act(() => vv.resize({ height: 500, offsetTop: pageTop, pageTop }));
+      // Visible bottom is the box bottom (874) clamped by vv bottom.
+      const bottom = Math.min(874, pageTop + 500);
+      expect(result.current).toEqual({
+        occludedBottom: 874 - bottom,
+        viewportHeight: bottom - top,
+      });
+    });
+
     it("never collapses to the 105px strip of the double-pan bug", () => {
       const ref = overlayAt(374);
       const { result } = renderHook(() => useVisualViewportKeyboard(ref));

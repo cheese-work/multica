@@ -105,10 +105,11 @@ export function useVisualViewportKeyboard(
         const vvTop = typeof vv.pageTop === "number" ? vv.pageTop : window.scrollY + vv.offsetTop;
         const vvBottom = vvTop + vv.height;
         const safeTop = readSafeAreaTop();
-        // Once the browser has panned the page past the box's top edge, the
-        // status bar / Dynamic Island sits over the page's top safe-area
-        // strip, which has scrolled out of view with the rest of the page.
-        const visibleTop = vvTop > boxTop ? vvTop + safeTop : boxTop;
+        // The status bar / Dynamic Island covers the top safe-area strip of
+        // whatever part of the page is currently visible. The strip travels
+        // with the visual viewport, so the overlay must start `safeTop`
+        // below the visible top whenever that lands below the box's top.
+        const visibleTop = Math.max(boxTop, vvTop + safeTop);
         // Never extend past the box: an overlay pushed beyond it is clipped
         // by the card's overflow-hidden. The shell drops its bottom
         // safe-area padding while the keyboard is up (data-keyboard-open on
