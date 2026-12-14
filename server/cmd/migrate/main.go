@@ -213,6 +213,7 @@ var concurrentIndexCleanups = map[string]string{
 	"9999975_plugin_guard_metadata_key_installation_index": "idx_plugin_guard_metadata_key_installation",
 	"9999976_plugin_guard_metadata_key_declared_index":     "idx_plugin_guard_metadata_key_declared",
 	"9999978_issue_wakeup_receipt_started_legacy_pr_idx":   "idx_issue_wakeup_receipt_started_legacy_pr",
+	"9999981_workflow_gate_evaluation_workflow_index":      "idx_workflow_gate_evaluation_workflow_created",
 	"99zzzz27_decision_request_live_intent_idx":            "idx_decision_request_live_intent",
 	"99zzzz28_issue_wakeup_receipt_dirty_mergeability_idx": "idx_issue_wakeup_receipt_started_dirty_mergeability",
 	"910_ask_guard_event_intent_target_index":              "idx_ask_guard_event_intent_target",

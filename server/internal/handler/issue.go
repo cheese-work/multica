@@ -8060,6 +8060,7 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			issue, labelsChanged, propertiesChanged = written.issue, written.labelsChanged, written.propertiesChanged
 			batchAddedLabels, batchRemovedLabels, batchPropertyChanges = written.addedLabels, written.removedLabels, written.propertyChanges
 		}
+		h.flushGateEvaluations(writeCtx, workflowWrite, err)
 		if err != nil {
 			releaseMove()
 			if message, ok := issueBlockerConflict(err); ok {

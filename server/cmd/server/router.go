@@ -2882,8 +2882,11 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Post("/webhooks", h.CreateWorkflowWebhook)
 					r.Post("/webhooks/{endpointId}/rotate", h.RotateWorkflowWebhook)
 					r.Post("/webhooks/{endpointId}/disable", h.DisableWorkflowWebhook)
+					r.Get("/gate-evaluations", h.ListWorkflowGateEvaluations)
 				})
 			})
+			// The same read under the name CHE-9779 gave it.
+			r.Get("/api/workflows/{id}/gate-evaluations", h.ListWorkflowGateEvaluations)
 
 			// Commercial (server/ee) workspace routes; none in an open-source build.
 			extension.MountWorkspaceRoutes(r, h)

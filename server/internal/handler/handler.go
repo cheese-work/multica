@@ -279,6 +279,7 @@ type Handler struct {
 	// githubAllowlist is the GITHUB_ALLOWED_ACCOUNT_IDS policy (CHE-3418).
 	githubAllowlist         githubAllowlist
 	githubDaemonTokenMinter daemonGitHubTokenMinter
+	githubTokenAdmitter     githubTokenAdmitter
 	// githubInstallationRepoLister overrides how the repo-ID sync lists an
 	// installation's repositories (CHE-12428); nil calls GitHub.
 	githubInstallationRepoLister githubInstallationRepoLister
