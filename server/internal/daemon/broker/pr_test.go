@@ -440,6 +440,94 @@ func TestPRSameIssueStateGuards(t *testing.T) {
 	}
 }
 
+func TestPRReadyGate(t *testing.T) {
+	t.Parallel()
+	req := func(c fakeCheck) fakeCheck { c.Required = true; return c }
+	passing := func(n int) (cs []fakeCheck) {
+		for i := range n {
+			cs = append(cs, req(fakeCheck{Name: fmt.Sprintf("ok-%d", i), Conclusion: "SUCCESS"}))
+		}
+		return cs
+	}
+	run := func(conflicting bool, checks ...fakeCheck) (code int, out string, ready bool) {
+		t.Helper()
+		r, f, _ := tokenRig(t, nil)
+		p := f.addPR(r.branch, 42)
+		p.Conflicting, p.Checks = conflicting, checks
+		code, out = r.pr(t, `{"op":"ready","number":1}`)
+		return code, out, p.Ready
+	}
+	refused := map[string]struct {
+		conflicting bool
+		checks      []fakeCheck
+		want        string
+	}{
+		"conflicting":                        {true, nil, "CONFLICTING"},
+		"required check failed":              {false, []fakeCheck{req(fakeCheck{Name: "go-test", Conclusion: "FAILURE"})}, "go-test"},
+		"required check timed out":           {false, []fakeCheck{req(fakeCheck{Name: "e2e", Conclusion: "TIMED_OUT"})}, "e2e"},
+		"required status errored":            {false, []fakeCheck{req(fakeCheck{Name: "ci/legacy", State: "ERROR", StatusContext: true})}, "ci/legacy"},
+		"failed among passing":               {false, []fakeCheck{req(fakeCheck{Name: "lint", Conclusion: "SUCCESS"}), req(fakeCheck{Name: "build", Conclusion: "FAILURE"})}, "build"},
+		"failed check beyond the first page": {false, append(passing(fakePageSize+5), req(fakeCheck{Name: "late-fail", Conclusion: "FAILURE"})), "late-fail"},
+		"conflicting and check fail":         {true, []fakeCheck{req(fakeCheck{Name: "x", Conclusion: "FAILURE"})}, "CONFLICTING"},
+	}
+	for name, c := range refused {
+		t.Run("refuse "+name, func(t *testing.T) {
+			code, out, ready := run(c.conflicting, c.checks...)
+			if code != http.StatusConflict || !strings.Contains(out, "pr_not_ready") || !strings.Contains(out, c.want) || ready {
+				t.Fatalf("status %d ready %v (%s), want 409 pr_not_ready naming %q and no ready", code, ready, out, c.want)
+			}
+		})
+	}
+	allowed := map[string][]fakeCheck{
+		"no checks":                   nil,
+		"pending required check":      {req(fakeCheck{Name: "go-test", Conclusion: ""})},
+		"passing":                     {req(fakeCheck{Name: "go-test", Conclusion: "SUCCESS"})},
+		"failed but not required":     {{Name: "flaky", Conclusion: "FAILURE"}},
+		"pending status context":      {req(fakeCheck{Name: "ci/legacy", State: "PENDING", StatusContext: true})},
+		"cancelled required (rerun)":  {req(fakeCheck{Name: "go-test", Conclusion: "CANCELLED"})},
+		"many passing, several pages": passing(2*fakePageSize + 1),
+	}
+	for name, checks := range allowed {
+		t.Run("allow "+name, func(t *testing.T) {
+			if code, out, ready := run(false, checks...); code != 200 || !ready {
+				t.Fatalf("status %d ready %v (%s), want 200 and ready", code, ready, out)
+			}
+		})
+	}
+}
+
+// A gate that cannot finish reading the checks fails closed: 502, no ready, and
+// the refusal comes from the paging guard it is meant to test. Every page the
+// fake serves is valid, so a pass cannot come from a transport error.
+func TestPRReadyGateFailsClosedWhenPagingCannotFinish(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		pager string
+		reads int    // reads the gate makes before it refuses
+		want  string // text of the refusal
+	}{
+		"endless pages hit the page limit": {"endless", readyMaxPages, "too many check results"},
+		"repeated cursor":                  {"stuck", 2, "could not be paged"},
+		"missing cursor":                   {"nocursor", 1, "could not be paged"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, f, _ := tokenRig(t, nil)
+			p := f.addPR(r.branch, 42)
+			p.Pager = c.pager
+			for i := range 3 {
+				p.Checks = append(p.Checks, fakeCheck{Name: fmt.Sprintf("ok-%d", i), Conclusion: "SUCCESS", Required: true})
+			}
+			code, out := r.pr(t, `{"op":"ready","number":1}`)
+			f.mu.Lock()
+			reads, ready := p.Reads, p.Ready
+			f.mu.Unlock()
+			if code != http.StatusBadGateway || ready || reads != c.reads || !strings.Contains(out, c.want) {
+				t.Fatalf("status %d ready %v reads %d (%s), want 502, no ready, %d reads, %q", code, ready, reads, out, c.reads, c.want)
+			}
+		})
+	}
+}
+
 // gh --repo/-R and --head/-H that name the pinned repository and task branch
 // (any case for the repository, with or without refs/heads/) go through; the
 // refused cases above never mint a token.
