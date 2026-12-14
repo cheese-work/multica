@@ -743,6 +743,13 @@ func (d *Daemon) applyCommitAuthorAppIdentity(ctx context.Context, rb *runBroker
 	if !commitAuthorAppEnabled(d.workspaceSettings(workspaceID)) {
 		return nil
 	}
+	// CHE-12618: commit_author_app maps to broker-routed bot mode, whose
+	// checkout already wrote the bot attribution; re-applying the App identity
+	// would overwrite it. The legacy path stays only as the fallback for
+	// workspaces where bot mode is off (github_enabled=false).
+	if d.workspaceAgentGitIdentityMode(workspaceID) == "bot" {
+		return nil
+	}
 	slug, ok := strings.CutPrefix(repocache.RepoIdentity(repoURL), "github.com/")
 	id, known := rb.cfg.RepoIDs[slug]
 	if !ok || !known {
