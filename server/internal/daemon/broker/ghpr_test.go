@@ -34,6 +34,19 @@ func TestParseGHPRArgs(t *testing.T) {
 		{"ready", []string{"pr", "ready", "3"}, PRRequest{Op: "ready", Number: 3}},
 		{"comment", []string{"pr", "comment", "3", "--body", "hi"}, PRRequest{Op: "comment", Number: 3, Body: strp("hi")}},
 		{"create", []string{"pr", "create", "-t", "T", "-B", "main", "--draft", "-F", "body.md"}, PRRequest{Op: "create", Title: strp("T"), Base: "main", Draft: true, Body: strp("from file\n")}},
+		// --repo/-R and --head/-H are parsed, not trusted: the broker checks
+		// them against the pinned repository and task branch.
+		{"create repo head", []string{"pr", "create", "--draft", "--repo", "o/r", "--head", "agent/x/y", "--base", "main", "--title", "T", "--body-file", "body.md"}, PRRequest{Op: "create", Title: strp("T"), Base: "main", Draft: true, Body: strp("from file\n"), Repo: "o/r", Head: "agent/x/y"}},
+		{"create -R -H", []string{"pr", "create", "-R", "O/R", "-H", "refs/heads/b", "-B", "main", "-t", "T"}, PRRequest{Op: "create", Title: strp("T"), Base: "main", Repo: "O/R", Head: "refs/heads/b"}},
+		{"create --repo= --head=", []string{"pr", "create", "--repo=o/r", "--head=b", "-B", "main", "-t", "T"}, PRRequest{Op: "create", Title: strp("T"), Base: "main", Repo: "o/r", Head: "b"}},
+		{"edit -R after op", []string{"pr", "edit", "-R", "o/r", "4", "-b", "x"}, PRRequest{Op: "edit", Number: 4, Body: strp("x"), Repo: "o/r"}},
+		{"edit -R before pr", []string{"-R", "o/r", "pr", "edit", "4", "-b", "x"}, PRRequest{Op: "edit", Number: 4, Body: strp("x"), Repo: "o/r"}},
+		{"edit -R between pr and op", []string{"pr", "-R", "o/r", "edit", "4", "-b", "x"}, PRRequest{Op: "edit", Number: 4, Body: strp("x"), Repo: "o/r"}},
+		{"ready --repo trailing", []string{"pr", "ready", "3", "--repo", "o/r"}, PRRequest{Op: "ready", Number: 3, Repo: "o/r"}},
+		{"ready --repo= first", []string{"--repo=o/r", "pr", "ready", "3"}, PRRequest{Op: "ready", Number: 3, Repo: "o/r"}},
+		{"comment -R", []string{"pr", "comment", "3", "-R", "o/r", "-b", "hi"}, PRRequest{Op: "comment", Number: 3, Body: strp("hi"), Repo: "o/r"}},
+		{"close -R", []string{"pr", "close", "1", "-R", "o/r"}, PRRequest{Op: "close", Number: 1, Repo: "o/r"}},
+		{"close -Ro/r", []string{"pr", "close", "1", "-Ro/r"}, PRRequest{Op: "close", Number: 1, Repo: "o/r"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -55,17 +68,18 @@ func TestParseGHPRArgsRefusals(t *testing.T) {
 		"edit no number":       {[]string{"pr", "edit", "--body", "x"}, "multica git pr edit"},
 		"edit foreign url":     {[]string{"pr", "edit", "https://github.com/other/repo/pull/12", "-b", "x"}, "not a PR number"},
 		"edit same-repo url":   {[]string{"pr", "edit", "https://github.com/o/r/pull/12", "-b", "x"}, "not a PR number"},
-		"global -R before pr":  {[]string{"-R", "other/repo", "pr", "edit", "1", "-b", "x"}, "multica git pr edit"},
-		"-R between pr and op": {[]string{"pr", "-R", "other/repo", "edit", "1", "-b", "x"}, "multica git pr edit"},
-		"global --repo=":       {[]string{"--repo=other/repo", "pr", "edit", "1", "-b", "x"}, "multica git pr edit"},
+		"hostname flag":        {[]string{"--hostname", "ghe.example", "pr", "edit", "1", "-b", "x"}, "multica git pr edit"},
+		"edit head":            {[]string{"pr", "edit", "1", "--head", "x", "-b", "x"}, "multica git pr edit"},
+		"ready head":           {[]string{"pr", "ready", "1", "-H", "x"}, "multica git pr ready"},
+		"create merge":         {[]string{"pr", "create", "-t", "T", "-B", "main", "--reviewer", "x"}, "multica git pr create"},
+		"create assignee":      {[]string{"pr", "create", "-t", "T", "-B", "main", "--assignee", "x"}, "multica git pr create"},
+		"repo needs value":     {[]string{"pr", "close", "1", "-R"}, "requires a value"},
 		"edit branch":          {[]string{"pr", "edit", "my-branch", "--body", "x"}, "not a PR number"},
 		"edit add-label":       {[]string{"pr", "edit", "1", "--add-label", "x"}, "multica git pr edit"},
 		"edit base":            {[]string{"pr", "edit", "1", "--base", "x"}, "multica git pr edit"},
-		"edit repo flag":       {[]string{"pr", "edit", "1", "-R", "o/r", "-b", "x"}, "multica git pr edit"},
 		"body and body-file":   {[]string{"pr", "edit", "1", "-b", "x", "-F", "f"}, "mutually exclusive"},
 		"missing flag value":   {[]string{"pr", "edit", "1", "--title"}, "requires a value"},
 		"create no base":       {[]string{"pr", "create", "-t", "T"}, "multica git pr create"},
-		"create head":          {[]string{"pr", "create", "-t", "T", "-B", "main", "--head", "x"}, "multica git pr create"},
 		"create fill":          {[]string{"pr", "create", "--fill", "-B", "main"}, "multica git pr create"},
 		"ready undo":           {[]string{"pr", "ready", "1", "--undo"}, "multica git pr ready"},
 		"comment edit-last":    {[]string{"pr", "comment", "1", "--edit-last", "-b", "x"}, "multica git pr comment"},
@@ -75,7 +89,6 @@ func TestParseGHPRArgsRefusals(t *testing.T) {
 		"close comment":        {[]string{"pr", "close", "1", "--comment", "x"}, "multica git pr close"},
 		"close delete-branch":  {[]string{"pr", "close", "1", "--delete-branch"}, "multica git pr close"},
 		"close -d":             {[]string{"pr", "close", "1", "-d"}, "multica git pr close"},
-		"close -R":             {[]string{"pr", "close", "1", "-R", "other/repo"}, "multica git pr close"},
 		"merge is not handled": {[]string{"pr", "merge", "1"}, "not a broker PR operation"},
 	}
 	for name, c := range cases {

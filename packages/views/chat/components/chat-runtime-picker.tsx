@@ -42,14 +42,23 @@ function RuntimePill({ session }: { session: ChatSession }) {
     <DropdownMenu>
       <DropdownMenuTrigger
         aria-label={t(($) => $.header.runtime.label)}
-        className="inline-flex max-w-48 items-center gap-1.5 rounded-md border px-2 py-1 text-caption text-muted-foreground hover:bg-accent"
+        title={label}
+        className="relative inline-flex max-w-48 items-center gap-1.5 rounded-md border px-2 py-1 text-caption text-muted-foreground hover:bg-accent"
       >
         <Server className="h-3.5 w-3.5 shrink-0" />
-        <span className="truncate">{label}</span>
+        {/* Narrow containers keep the 1-tap switcher as an icon; the label is its tooltip. */}
+        <span className="hidden truncate @4xl:inline">{label}</span>
         {overridden ? (
-          <Badge variant="secondary" className="px-1 py-0 text-[10px]">
-            {t(($) => $.header.runtime.override)}
-          </Badge>
+          <>
+            <span
+              aria-hidden="true"
+              data-testid="runtime-override-dot"
+              className="absolute -right-0.5 -top-0.5 size-1.5 rounded-full bg-brand @4xl:hidden"
+            />
+            <Badge variant="secondary" className="hidden px-1 py-0 text-[10px] @4xl:inline-flex">
+              {t(($) => $.header.runtime.override)}
+            </Badge>
+          </>
         ) : null}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">

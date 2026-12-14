@@ -46,6 +46,7 @@
     "./workspace/harness-profile": "./workspace/harness-profile.ts",
     "./workspace/plan-review": "./workspace/plan-review.ts",
     "./workspace/mermaid-orientation": "./workspace/mermaid-orientation.ts",
+    "./workspace/claude-attribution": "./workspace/claude-attribution.ts",
     "./issue-statuses": "./issue-statuses/index.ts",
     "./issue-statuses/queries": "./issue-statuses/queries.ts",
     "./issue-statuses/hooks": "./issue-statuses/hooks.ts",

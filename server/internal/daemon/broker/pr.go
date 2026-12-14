@@ -13,8 +13,9 @@ import (
 	"github.com/multica-ai/multica/server/internal/guard"
 )
 
-// PRRequest is one own-PR operation (plan 3.2, broker item 6). There is no
-// head field: the head is always the run's task branch. There is no merge,
+// PRRequest is one own-PR operation (plan 3.2, broker item 6). The head is
+// always the run's task branch: Repo and Head are only what a `gh` call named,
+// and a value that is not the pinned repository or task branch is refused. There is no merge,
 // review or settings operation to ask for. Close ends the PR unmerged.
 type PRRequest struct {
 	Op     string  `json:"op"` // create, edit, ready, comment, close
@@ -23,6 +24,8 @@ type PRRequest struct {
 	Body   *string `json:"body,omitempty"`
 	Base   string  `json:"base,omitempty"` // create only
 	Draft  bool    `json:"draft,omitempty"`
+	Repo   string  `json:"repo,omitempty"` // owner/repo named by gh -R; must be the pinned slug
+	Head   string  `json:"head,omitempty"` // create only; must be the pinned task branch
 }
 
 // PRResult names the PR an operation touched.
@@ -76,8 +79,14 @@ func (b *Broker) handlePR(w http.ResponseWriter, r *http.Request) {
 // check refuses what the broker will never do, before any token exists.
 func (b *Broker) check(pin Pin, req PRRequest) (int, error) {
 	bad := func(format string, a ...any) (int, error) { return http.StatusBadRequest, fmt.Errorf(format, a...) }
-	if req.Op != "create" && (req.Base != "" || req.Draft) {
-		return bad("base and draft apply to create only")
+	if req.Op != "create" && (req.Base != "" || req.Draft || req.Head != "") {
+		return bad("base, head and draft apply to create only")
+	}
+	if req.Repo != "" && !strings.EqualFold(req.Repo, pin.Slug) {
+		return http.StatusForbidden, fmt.Errorf("repository %q is not this run's repository %q: the broker acts only on %s; drop --repo/-R or pass it as %s", req.Repo, pin.Slug, pin.Slug, pin.Slug)
+	}
+	if branch := strings.TrimPrefix(pin.Ref, "refs/heads/"); req.Head != "" && strings.TrimPrefix(req.Head, "refs/heads/") != branch {
+		return http.StatusForbidden, fmt.Errorf("head %q is not this run's task branch %q: the broker always opens the PR from %s; drop --head/-H or pass it as %s", req.Head, branch, branch, branch)
 	}
 	switch req.Op {
 	case "create":
@@ -146,15 +155,15 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 		return PRResult{pr.Number, pr.HTMLURL}, http.StatusOK, nil
 	}
 
-	// Anything but create must prove the PR is this run's own: its head is the
-	// task branch of the task repository. Close alone also reaches an open
-	// draft of the same issue, left by an earlier run on a sibling branch.
+	// Anything but create must prove the PR belongs to this run's issue: its head
+	// is the task branch of the task repository, or a task branch of the same
+	// issue left by an earlier run.
 	pulls := fmt.Sprintf("%s/pulls/%d", repo, req.Number)
 	if status, err = b.gh(ctx, g, http.MethodGet, pulls, nil, &pr); err != nil {
 		return res, status, err
 	}
 	if !closableBy(pin, req.Op, pr) {
-		return res, http.StatusForbidden, errors.New("that PR is not this run's own")
+		return res, http.StatusForbidden, errors.New("that PR is not this run's own or another run's PR of the same issue")
 	}
 	res = PRResult{pr.Number, pr.HTMLURL}
 	if err := b.write(op); err != nil {
@@ -194,32 +203,52 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 }
 
 // closableBy reports whether the run may act on pr with op. The PR must be in
-// the pinned repository. Other operations need the task branch. A close takes
-// only an open, unmerged draft, on the task branch or on a sibling task branch
-// of the same agent and issue.
+// the pinned repository. A PR on the run's own task branch is always the run's
+// own. Otherwise the PR must be on a task branch of the same issue, whichever
+// agent or run made it: edit and comment take an open, unmerged PR; ready and
+// close take an open, unmerged draft. Merge and review are no broker operation.
 func closableBy(pin Pin, op string, pr ghPR) bool {
 	if id, _ := pin.repoID(); pr.Head.Repo.ID != id {
 		return false
 	}
 	branch := strings.TrimPrefix(pin.Ref, "refs/heads/")
-	if op != "close" {
-		return pr.Head.Ref == branch
+	if pr.Head.Ref == branch {
+		return op != "close" || (pr.Draft && pr.State == "open" && !pr.Merged)
 	}
-	return pr.Draft && pr.State == "open" && !pr.Merged && (pr.Head.Ref == branch || sameIssueBranch(branch, pr.Head.Ref))
-}
-
-// sameIssueBranch reports whether other is a task branch of the same agent and
-// issue as branch. Task branches are agent/<agent>/<issue>-<task key>; the
-// task key holds no "-", so everything up to the last "-" names the issue.
-func sameIssueBranch(branch, other string) bool {
-	slash := strings.LastIndex(branch, "/")
-	dash := strings.LastIndex(branch, "-")
-	if dash < slash || !strings.HasPrefix(branch, "agent/") {
+	if !sameIssueBranch(branch, pr.Head.Ref) || pr.State != "open" || pr.Merged {
 		return false
 	}
-	prefix := branch[:dash+1]
-	key, ok := strings.CutPrefix(other, prefix)
-	return ok && key != "" && !strings.ContainsAny(key, "/-")
+	return pr.Draft || (op != "close" && op != "ready")
+}
+
+// issueOfBranch returns the issue part of a task branch. Task branches are
+// agent/<agent>/<issue>-<task key>; the task key holds no "-", so everything
+// between the agent and the last "-" names the issue.
+func issueOfBranch(branch string) (issue string, ok bool) {
+	rest, ok := strings.CutPrefix(branch, "agent/")
+	if !ok {
+		return "", false
+	}
+	agent, task, ok := strings.Cut(rest, "/")
+	if !ok || agent == "" || strings.Contains(task, "/") {
+		return "", false
+	}
+	dash := strings.LastIndex(task, "-")
+	if dash <= 0 || dash == len(task)-1 {
+		return "", false
+	}
+	return task[:dash], true
+}
+
+// sameIssueBranch reports whether other is a task branch of the same issue as
+// branch, made by any agent.
+func sameIssueBranch(branch, other string) bool {
+	issue, ok := issueOfBranch(branch)
+	if !ok {
+		return false
+	}
+	o, ok := issueOfBranch(other)
+	return ok && o == issue
 }
 
 // tagged adds the merge-method tag the gh guard shim adds, which a PR made

@@ -2492,12 +2492,14 @@ describe("ChatInput keyboard height cap", () => {
     setViewport(400);
     renderInput();
     expect(screen.getByTestId("chat-composer").style.maxHeight).toBe("160px");
+    expect(screen.getByTestId("chat-composer")).toHaveClass("pb-1", "md:pb-3");
   });
 
   it("leaves the CSS cap alone when the keyboard is closed", () => {
     setViewport(800);
     renderInput();
     expect(screen.getByTestId("chat-composer").style.maxHeight).toBe("");
+    expect(screen.getByTestId("chat-composer")).toHaveClass("pb-[max(0px,calc(4px-env(safe-area-inset-bottom)))]", "md:pb-3");
   });
 });
 
