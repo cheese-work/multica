@@ -130,7 +130,7 @@ func (p *taskSlotPool) TryAcquire(ctx context.Context) (*taskSlotLease, error) {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
-		_ = f.Close()
+		closeFlockFile(f)
 		p.broadcastRelease()
 		return nil, err
 	}
@@ -264,7 +264,7 @@ func (s *taskSlotLease) release() {
 	s.mu.Unlock()
 
 	if f != nil {
-		_ = f.Close()
+		closeFlockFile(f)
 		pool.broadcastRelease()
 	} else if pool != nil && !pool.isFlock() {
 		pool.slots <- idx

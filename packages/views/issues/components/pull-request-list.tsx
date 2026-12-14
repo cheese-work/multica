@@ -323,6 +323,13 @@ function AutoCompleteLine({
       break;
     }
     case "all_merged":
+      if (autoComplete.blocked_reason) {
+        // Every PR merged yet the issue cannot move: say why, so a stuck issue is
+        // not read as a pending merge (CHE-12800).
+        icon = <TriangleAlert className="text-warning" />;
+        body = autoComplete.blocked_message || autoComplete.blocked_reason;
+        break;
+      }
       icon = <CheckCircle2 className="text-muted-foreground" />;
       body = withTarget(t(($) => $.pr_automation.all_merged_to, { status: STATUS_SLOT }));
       break;

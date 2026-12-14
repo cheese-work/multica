@@ -183,6 +183,7 @@ func TestCheckProtectedFetchRateLimitIsTyped(t *testing.T) {
 	b := r.start(t)
 	work := filepath.Join(t.TempDir(), "work.git")
 	git(t, filepath.Dir(work), "init", "--bare", work)
+	b.activate(r.pin) // a push does this under b.mu before any check
 	status, err := b.checkProtected(context.Background(), work, "refs/heads/main", r.base, nil, nil)
 	var rl *RateLimitedError
 	if !errors.As(err, &rl) || status != http.StatusTooManyRequests {

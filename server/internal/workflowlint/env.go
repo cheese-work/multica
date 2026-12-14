@@ -54,6 +54,11 @@ type Env struct {
 	// author for. It turns on WF015. Nil skips it; an empty map means the
 	// workspace routes no author.
 	AuthorRoutes map[string]bool
+	// PRMergeStatus is the workspace's pr_merge_status: the status key a merged
+	// PR moves its issue to. The setting enters that step, not an edge (the
+	// save contract even refuses a pr.merged edge while it is set), so WF008
+	// does not call the step unreachable. Empty or "none" changes nothing.
+	PRMergeStatus string
 	// Workflows holds every workflow of the workspace by id, with the state a
 	// sub-workflow reference depends on. It turns on the sub-workflow half of
 	// WF016. Nil skips it.
@@ -290,7 +295,7 @@ func (m labMap) of(a Agent) (string, bool) {
 
 // LintWith is Lint plus the agent, runtime and usage rules (WF004-006, 009, 010, 012, 013, 015-018).
 func LintWith(def issueworkflow.Definition, env Env) []Finding {
-	l := linter{def: def, reached: reachedStatuses(def)}
+	l := linter{def: def, env: env, reached: reachedStatuses(def)}
 	for _, s := range def.Steps {
 		l.lintStep(s)
 		l.lintHandler(s, env)
