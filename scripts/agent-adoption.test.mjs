@@ -1003,6 +1003,7 @@ test("CHE-11713: withAdoptionLock serializes or skips a concurrent run holding t
 
 // Superseded C00 deploy issues (notify-only reconcile).
 const sha = (c) => c.repeat(40);
+const ENV = "c00";
 const target = sha("1");
 const live = sha("2");
 const deployIssue = (identifier, over = {}) => ({
@@ -1033,14 +1034,14 @@ test("reconcile: an open deploy issue whose target is an ancestor of the live SH
   const out = reconcileSupersededDeployIssues(d);
   assert.equal(d.posted.length, 1);
   assert.equal(d.posted[0].identifier, "CHE-10580");
-  assert.ok(d.posted[0].body.startsWith(`<!-- deploy-superseded env=c00 sha=${target} -->`));
+  assert.ok(d.posted[0].body.startsWith(`<!-- ${ENV}-deploy-superseded: ${target} -->`));
   assert.match(d.posted[0].body, /496 commits/);
   assert.deepEqual(out.notified, ["CHE-10580"]);
 });
 
 test("reconcile: an existing marker for the same target makes the re-run post nothing", () => {
   const d = reconcileDeps([deployIssue("CHE-10580")], {
-    comments: () => JSON.stringify([comment(`<!-- deploy-superseded env=c00 sha=${target} -->\nearlier notice`)]),
+    comments: () => JSON.stringify([comment(`<!-- ${ENV}-deploy-superseded: ${target} -->\nearlier notice`)]),
   });
   reconcileSupersededDeployIssues(d);
   assert.equal(d.posted.length, 0);
@@ -1048,7 +1049,7 @@ test("reconcile: an existing marker for the same target makes the re-run post no
 
 test("reconcile: a marker for a different target does not suppress the notice", () => {
   const d = reconcileDeps([deployIssue("CHE-10580")], {
-    comments: () => JSON.stringify([comment(`<!-- deploy-superseded env=c00 sha=${sha("3")} -->`)]),
+    comments: () => JSON.stringify([comment(`<!-- ${ENV}-deploy-superseded: ${sha("3")} -->`)]),
   });
   reconcileSupersededDeployIssues(d);
   assert.equal(d.posted.length, 1);
@@ -1130,7 +1131,7 @@ test("reconcile (review R1): the marker names the environment, posts once and is
   const first = reconcileDeps(issues);
   reconcileSupersededDeployIssues(first);
   assert.equal(first.posted.length, 1);
-  assert.ok(first.posted[0].body.startsWith(`<!-- deploy-superseded env=c00 sha=${target} -->`));
+  assert.ok(first.posted[0].body.startsWith(`<!-- ${ENV}-deploy-superseded: ${target} -->`));
   const again = reconcileDeps(issues, { comments: () => JSON.stringify([comment(first.posted[0].body)]) });
   reconcileSupersededDeployIssues(again);
   assert.equal(again.posted.length, 0);
@@ -1143,6 +1144,43 @@ test("reconcile (live false positives): a C00 deploy mention elsewhere does not 
   ]);
   reconcileSupersededDeployIssues(d);
   assert.equal(d.posted.length, 0);
+});
+
+test("reconcile (review R2): the shapes of CHE-10580 and CHE-10699 resolve to the explicit C, not the merge-history commit", () => {
+  const merge = sha("7");
+  const d = reconcileDeps([
+    deployIssue("CHE-10580", { status: "blocked", title: "plan(upstream): v0.13.0 C00 deploy plan and cd-deploy re-enable card",
+      description: `Receipt on M: P3-F1 fixed by PR #2253, merge commit \`${merge}\`.\nKeep kPx pending actual C rerun. Keep C ${target} unless authorized.` }),
+    deployIssue("CHE-10699", { status: "in_progress", title: "chore(upstream): kPx revalidation on commit K for the v0.13.0 C00 deploy",
+      description: `PR #2253 merged at merge commit \`${merge}\`.\n- **K = \`${sha("5")}\`** (merge commit of PR #2254).\n- **C = \`${target}\`** (deploy candidate, merge commit of PR #2269).` }),
+  ]);
+  const out = reconcileSupersededDeployIssues(d);
+  assert.deepEqual(out.notified.sort(), ["CHE-10580", "CHE-10699"]);
+  for (const n of d.posted) assert.match(n.body, new RegExp(`${ENV}-deploy-superseded: ${target}`));
+});
+
+test("reconcile (review R2): two different explicit targets are skipped as ambiguous", () => {
+  const d = reconcileDeps([deployIssue("CHE-30", { title: "C00 deploy plan", description: `C = ${target}\nC = ${sha("6")}` })]);
+  reconcileSupersededDeployIssues(d);
+  assert.equal(d.posted.length, 0);
+});
+
+test("reconcile (review R2): an adoption readback never triggers a notice", () => {
+  const d = reconcileDeps([
+    deployIssue("CHE-12724", { status: "backlog", title: "CLI/daemon readback on C00: CHE-12338",
+      description: `Read back the CLI for parent CHE-12338 (adoption of C00 deploy \`${target}\`).` }),
+    deployIssue("CHE-31", { title: "C00 deploy plan", description: `Adoption of C00 deploy \`${sha("6")}\` already done.` }),
+  ]);
+  reconcileSupersededDeployIssues(d);
+  assert.equal(d.posted.length, 0);
+});
+
+test("reconcile (review R2): the specified marker and the earlier env= marker both suppress a rerun", () => {
+  for (const content of [`<!-- ${ENV}-deploy-superseded: ${target} -->`, `<!-- deploy-superseded env=${ENV} sha=${target} -->`]) {
+    const d = reconcileDeps([deployIssue("CHE-32")], { comments: () => JSON.stringify([comment(content)]) });
+    reconcileSupersededDeployIssues(d);
+    assert.equal(d.posted.length, 0, content);
+  }
 });
 
 test("reconcile: closed statuses are never read as open", () => {
