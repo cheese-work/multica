@@ -116,7 +116,7 @@ func (m *goSlotManager) closeRunLocked(run *goSlotRun) {
 			lease.timer = nil
 		}
 		if lease.file != nil {
-			_ = lease.file.Close()
+			closeFlockFile(lease.file)
 			lease.file = nil
 		}
 		delete(m.leases, id)
@@ -141,7 +141,7 @@ func (m *goSlotManager) Close() {
 			lease.timer = nil
 		}
 		if lease.file != nil {
-			_ = lease.file.Close()
+			closeFlockFile(lease.file)
 			lease.file = nil
 		}
 		delete(m.leases, id)
@@ -167,7 +167,7 @@ func (m *goSlotManager) Acquire(run *goSlotRun) (leaseID string, slot int, expir
 
 	var idBytes [16]byte
 	if _, err := rand.Read(idBytes[:]); err != nil {
-		_ = lockFile.Close()
+		closeFlockFile(lockFile)
 		return "", -1, time.Time{}, errGoSlotUnavailable
 	}
 	leaseID = hex.EncodeToString(idBytes[:])
@@ -175,7 +175,7 @@ func (m *goSlotManager) Acquire(run *goSlotRun) (leaseID string, slot int, expir
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed || run.closed {
-		_ = lockFile.Close()
+		closeFlockFile(lockFile)
 		return "", -1, time.Time{}, errGoSlotUnavailable
 	}
 	expiresAt = m.now().UTC().Add(ttl)
@@ -208,7 +208,7 @@ func (m *goSlotManager) expire(leaseID string) {
 	lease.state = goSlotLeaseExpired
 	lease.timer = nil
 	if lease.file != nil {
-		_ = lease.file.Close()
+		closeFlockFile(lease.file)
 		lease.file = nil
 	}
 }
@@ -237,7 +237,7 @@ func (m *goSlotManager) Heartbeat(run *goSlotRun, leaseID string) (time.Time, er
 			lease.timer = nil
 		}
 		if lease.file != nil {
-			_ = lease.file.Close()
+			closeFlockFile(lease.file)
 			lease.file = nil
 		}
 		return time.Time{}, errGoSlotExpired
@@ -265,7 +265,7 @@ func (m *goSlotManager) Release(run *goSlotRun, leaseID string) error {
 			lease.timer = nil
 		}
 		if lease.file != nil {
-			_ = lease.file.Close()
+			closeFlockFile(lease.file)
 			lease.file = nil
 		}
 		lease.state = goSlotLeaseReleased
