@@ -99,6 +99,10 @@ type reviewerGuard struct {
 	// failover is the last recordable selector decision of this guard's
 	// reviewer picks; nil when the last pick left the baseline untouched.
 	failover *service.FailoverDecision
+	// admit, when set, narrows the reviewers a pick may return to those it
+	// accepts. Only continuation recovery sets it, to drop reviewers that are
+	// unhealthy or just failed; every other caller leaves it nil.
+	admit func(ctx context.Context, agent db.Agent) bool
 }
 
 func (g *reviewerGuard) refusal(reason string) *ReviewIndependenceError {
@@ -292,6 +296,9 @@ func (h *Handler) pickReviewerBaseline(ctx context.Context, q *db.Queries, works
 			if _, scoped := roleScope.Scope(candidate); scoped && !roleScope.Allows(candidate, resolveReviewClass()) {
 				return pgtype.UUID{}, false
 			}
+		}
+		if g.admit != nil && !g.admit(ctx, agent) {
+			return pgtype.UUID{}, false
 		}
 		refused := g.check(ctx, q, agent)
 		if refused == nil {

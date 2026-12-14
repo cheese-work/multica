@@ -1027,6 +1027,13 @@ func (h *Handler) recoverIdleFinding(ctx context.Context, finding correctedStepW
 	if t := recoveryTargetFromIssue(issue); t != nil {
 		plan.Target = *t
 	}
-	_, err = h.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, issue, plan)
+	routed, skip, err := h.planRecoveryRoute(ctx, issue, plan, time.Now())
+	if err != nil {
+		return err
+	}
+	if skip {
+		return nil
+	}
+	_, err = h.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, issue, routed)
 	return err
 }
