@@ -33,7 +33,7 @@ func (e *ReviewIndependenceError) isBreakerExhausted() bool {
 // breaker. A nil refusal with the original ID means baseline semantics. Behind
 // the internal seam.
 func (h *Handler) failoverReviewerFinal(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID, title string, parentID pgtype.UUID, g *reviewerGuard, original pgtype.UUID) (pgtype.UUID, *ReviewIndependenceError, error) {
-	if !h.workflowFailoverFinalDecision || !original.Valid || !g.issueID.Valid {
+	if !original.Valid || !g.issueID.Valid {
 		return original, nil, nil
 	}
 	ws, err := q.GetWorkspace(ctx, workspaceID)
@@ -78,6 +78,11 @@ func (h *Handler) failoverReviewerFinal(ctx context.Context, q *db.Queries, work
 	case err != nil:
 		return original, nil, err
 	}
+	g.failover = nil
+	if service.FailoverDecisionRecordable(dec) {
+		kept := dec
+		g.failover = &kept
+	}
 	switch {
 	case dec.Rerouted:
 		return dec.SelectedAgentID, nil, nil
@@ -85,6 +90,8 @@ func (h *Handler) failoverReviewerFinal(ctx context.Context, q *db.Queries, work
 		refusal := g.refusal(reviewerPoolExhaustedByBreakerReason)
 		refusal.ReasonCode = reasonCodeReviewerPoolExhaustedByBreaker
 		refusal.Fingerprint = failoverFingerprintDigest(dec)
+		kept := dec
+		refusal.failover = &kept
 		return pgtype.UUID{}, refusal, nil
 	}
 	return original, nil, nil
@@ -93,9 +100,9 @@ func (h *Handler) failoverReviewerFinal(ctx context.Context, q *db.Queries, work
 // failoverAuthorFinal applies the workflow_failover route of the final
 // automatic author through the shared selector (CHE-11538). Without a healthy
 // route member the original stays, as in baseline. Behind the internal seam.
-func (h *Handler) failoverAuthorFinal(ctx context.Context, q *db.Queries, issue db.Issue, step string, original pgtype.UUID, caller workflowCaller) (pgtype.UUID, error) {
-	if !h.workflowFailoverFinalDecision || !original.Valid {
-		return original, nil
+func (h *Handler) failoverAuthorFinal(ctx context.Context, q *db.Queries, issue db.Issue, step string, original pgtype.UUID, caller workflowCaller) (pgtype.UUID, *service.FailoverDecision, error) {
+	if !original.Valid {
+		return original, nil, nil
 	}
 	dec, err := service.SelectWorkflowFailover(ctx, q, service.FailoverSelectInput{
 		WorkspaceID:      issue.WorkspaceID,
@@ -111,12 +118,16 @@ func (h *Handler) failoverAuthorFinal(ctx context.Context, q *db.Queries, issue 
 		OriginatorUserID: caller.originator,
 	})
 	if err != nil {
-		return original, err
+		return original, nil, err
+	}
+	var recorded *service.FailoverDecision
+	if service.FailoverDecisionRecordable(dec) {
+		recorded = &dec
 	}
 	if dec.Rerouted {
-		return dec.SelectedAgentID, nil
+		return dec.SelectedAgentID, recorded, nil
 	}
-	return original, nil
+	return original, recorded, nil
 }
 
 // failoverFingerprintDigest digests the decision's fingerprint and candidate

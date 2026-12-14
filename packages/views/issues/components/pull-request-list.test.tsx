@@ -552,6 +552,17 @@ describe("PullRequestList auto-complete", () => {
     expect(await screen.findByTestId("pr-auto-complete-line")).toHaveTextContent("Moves to Done when #19 merges");
   });
 
+  it("explains why a fully merged issue cannot move to its target", async () => {
+    mockPRs = [makePR({ id: "a", number: 12, state: "merged" })];
+    mockAutoComplete = decision("all_merged", ["a"], {
+      target_status: "merged",
+      blocked_reason: "no_edge_to_target",
+      blocked_message: "Every linked PR is merged, but the workflow has no edge into merged.",
+    });
+    renderList();
+    expect(await screen.findByTestId("pr-auto-complete-line")).toHaveTextContent("has no edge into merged");
+  });
+
   it("says what merging a lone PR does on the PR's own row", async () => {
     mockPRs = [makePR({ id: "b", number: 19 })];
     mockAutoComplete = decision("waiting", ["b"], { target_status: "in_review" });

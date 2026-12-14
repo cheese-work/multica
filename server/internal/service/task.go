@@ -1985,8 +1985,18 @@ func (s *TaskService) prepareIssueTaskWithQueriesAndOverlay(ctx context.Context,
 	}
 	attrSource, attrDelegatedFrom, attrEvidenceKind, attrEvidenceRef := attributionCreateParams(attr)
 	inheritedSquadID := s.resolveInheritedSquadID(ctx, issue, issue.AssigneeID, pgtype.UUID{}, attrDelegatedFrom)
+	// Failover provenance (CHE-11539): only an assignment or status handoff run
+	// can belong to the handoff's decision, and only at the revision and for the
+	// identity the decision selected.
+	var failoverCtx []byte
+	if !triggerCommentID.Valid || triggerKind.String == TriggerKindStatusHandoff {
+		if failoverCtx, err = failoverContextForHandoff(ctx, queries, issue, issue.AssigneeID); err != nil {
+			return db.CreateAgentTaskParams{}, attribution.Result{}, err
+		}
+	}
 	return db.CreateAgentTaskParams{
 		ID:                   dbid.NewV7(),
+		WorkflowFailover:     failoverCtx,
 		AgentID:              issue.AssigneeID,
 		RuntimeID:            agent.RuntimeID,
 		IssueID:              issue.ID,
@@ -2066,6 +2076,7 @@ func (s *TaskService) insertPreparedIssueTask(ctx context.Context, queries *db.Q
 			RerunOfTaskID:        createParams.RerunOfTaskID,
 			TriggerEvidenceKind:  createParams.TriggerEvidenceKind,
 			TriggerEvidenceRefID: createParams.TriggerEvidenceRefID,
+			WorkflowFailover:     createParams.WorkflowFailover,
 			FireAt:               fireAt,
 		})
 		if err == nil {
@@ -6904,6 +6915,7 @@ func (s *TaskService) CompleteTaskWithRunContext(ctx context.Context, taskID pgt
 	s.publishRequeuedChatTasks(ctx, queuedChat)
 	slog.Info("task completed", "task_id", util.UUIDToString(task.ID), "issue_id", util.UUIDToString(task.IssueID))
 	s.captureTaskCompleted(ctx, task)
+	s.refreshStickyAuthor(ctx, task)
 	for _, cancelled := range superseded {
 		slog.Info("task cancelled: superseded by completed step",
 			"task_id", util.UUIDToString(cancelled.ID),

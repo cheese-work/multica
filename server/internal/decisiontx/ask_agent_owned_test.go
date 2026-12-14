@@ -2,6 +2,7 @@ package decisiontx
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -46,6 +47,60 @@ var agentOwnedActions = []struct{ name, text string }{
 	{"two destinations in one clause", "Merge PR #7 into the default branch, then into develop."},
 	{"mark dotted branch ready", "Mark release/1.2 ready"},
 	{"rerun on dotted branch", "Re-run the checks on release/1.2"},
+	// Draft-PR rule (CHE-12607): a draft PR push or update, a PR open or reopen, and the
+	// broker's own CI rerun command are agent-owned.
+	{"push a draft PR", "Push the review fixes to the draft PR"},
+	{"update a draft PR", "Update draft PR #2661"},
+	{"authorize a draft PR update", "Authorize draft PR update on #2661"},
+	{"force-push a draft pull request", "Force-push the draft pull request"},
+	{"draft PR needs an update", "The draft PR needs an update"},
+	{"reopen a PR", "Reopen PR #7"},
+	{"open a new PR", "Open a new PR for the fix"},
+	{"create a draft PR", "Create a draft PR from the branch"},
+	{"gh pr create", "Run `gh pr create --draft`"},
+	{"multica git ci rerun", "Run `multica git ci rerun`"},
+}
+
+// Each agent-owned step names the exact broker command that replaces it.
+func TestAgentOwnedCommand(test *testing.T) {
+	for text, want := range map[string]string{
+		"Re-run the failed checks":       "multica git ci rerun [--pr <number>]",
+		"Run `gh run rerun 123`":         "multica git ci rerun [--pr <number>]",
+		"Push the fixes to the draft PR": "multica git push, then multica git pr edit --number <number> if the title or body changes",
+		"Authorize draft PR update":      "multica git push, then multica git pr edit --number <number> if the title or body changes",
+		"Open a new PR":                  "multica git pr create --draft",
+		"Reopen PR #7":                   "multica git pr create --draft",
+		"Mark the PR ready":              "multica git pr ready --number <number>",
+		"Retarget PR #7 to develop":      "multica git pr edit --number <number> --base <branch>",
+		"Close PR #7":                    "multica git pr close --number <number>",
+		"Rebase the branch":              "",
+		"Open the dashboard":             "",
+	} {
+		if got := AgentOwnedCommand(text); got != want {
+			test.Errorf("AgentOwnedCommand(%q) = %q, want %q", text, got, want)
+		}
+	}
+	if got := agentOwnedProblem("Re-run the failed checks"); !strings.HasSuffix(got, "run: multica git ci rerun [--pr <number>]") {
+		test.Errorf("problem = %q", got)
+	}
+	if got := agentOwnedProblem("Rebase the branch"); got != agentOwnedMessage {
+		test.Errorf("problem without a command = %q", got)
+	}
+}
+
+// Steps that only look alike stay askable.
+func TestAgentOwnedKeepsHumanStepsNearDraftPRs(test *testing.T) {
+	for _, text := range []string{
+		"Review draft PR #7 and reply with your findings",
+		"Open the PR in the browser",
+		"I pushed the draft PR",
+		"Open the dashboard",
+		"Approve the production deploy",
+	} {
+		if agentOwnedStep.MatchString(text) {
+			test.Errorf("%q must not be agent-owned", text)
+		}
+	}
 }
 
 func TestHumanStepsRefuseAgentOwnedActions(test *testing.T) {
@@ -58,7 +113,7 @@ func TestHumanStepsRefuseAgentOwnedActions(test *testing.T) {
 				step["command"] = "echo MULTICA_SERVER_URL"
 				step[field] = tc.text + " MULTICA_SERVER_URL"
 				_, err := decodeMap(ask)
-				if got := errString(err); got != "ask.human_steps[0]."+field+" is an agent-owned step; do it yourself and ask a human only for spend, production deploy or release, public publication, an irreversible action or an open product choice" {
+				if got := errString(err); !strings.HasPrefix(got, "ask.human_steps[0]."+field+" "+agentOwnedMessage) {
 					test.Fatalf("error = %q", got)
 				}
 			})
@@ -73,7 +128,7 @@ func TestActionStepsRefuseAgentOwnedActions(test *testing.T) {
 			ask["steps"] = []any{"Open the dashboard.", tc.text}
 			raw, _ := json.Marshal(ask)
 			_, err := DecodeAskKind(raw, KindAction)
-			if got := errString(err); got != "ask.steps[1] is an agent-owned step; do it yourself and ask a human only for spend, production deploy or release, public publication, an irreversible action or an open product choice" {
+			if got := errString(err); !strings.HasPrefix(got, "ask.steps[1] "+agentOwnedMessage) {
 				test.Fatalf("error = %q", got)
 			}
 		})

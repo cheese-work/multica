@@ -776,7 +776,11 @@ export interface UpdateMemberRequest {
 }
 
 // Personal Access Tokens
-export type PersonalAccessTokenScope = "full" | "mcp:read" | "mcp:write";
+export type PersonalAccessTokenScope =
+  | "full"
+  | "mcp:read"
+  | "mcp:write"
+  | "issues:read";
 
 export interface PersonalAccessToken {
   id: string;

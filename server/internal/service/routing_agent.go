@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -81,6 +82,18 @@ func WorkflowScope(ctx context.Context, q issueworkflow.Querier, issueWorkflowID
 	return util.UUIDToString(def.ID)
 }
 
+// IssueWorkflowScope is the override-key scope of the workflow an issue
+// follows: its own workflow, else its project's ("" when it has none).
+func IssueWorkflowScope(ctx context.Context, q *db.Queries, ws, workflowID, projectID pgtype.UUID) string {
+	var project db.Project
+	if !workflowID.Valid && projectID.Valid {
+		if p, err := q.GetProjectInWorkspace(ctx, db.GetProjectInWorkspaceParams{ID: projectID, WorkspaceID: ws}); err == nil {
+			project = p
+		}
+	}
+	return WorkflowScope(ctx, q, workflowID, project)
+}
+
 // OverrideKey is the Overrides key for one step of one workflow.
 func OverrideKey(workflowScope, status string) string { return workflowScope + ":" + status }
 
@@ -104,6 +117,29 @@ func (c RoutingAgentConfig) AgentFor(workflowScope, status string) string {
 		return c.AgentID
 	}
 	return ""
+}
+
+// RouterAgentIDs lists the agents that are Routers in the workflow with this
+// scope (see WorkflowScope): the primary, the fallback, every status-wide
+// override and the overrides of that workflow's own steps (CHE-12075). An
+// override scoped to another workflow (<workflow_id>:<status>) makes its agent
+// a Router there only (CHE-12570); "" is an issue with no workflow, which only
+// status-wide overrides reach. Nothing is a Router when routing is off.
+func (c RoutingAgentConfig) RouterAgentIDs(scope string) []string {
+	if c.AgentID == "" {
+		return nil
+	}
+	ids := []string{c.AgentID}
+	if c.FallbackAgentID != "" {
+		ids = append(ids, c.FallbackAgentID)
+	}
+	for key, raw := range c.Overrides {
+		if workflow, _, scoped := strings.Cut(key, ":"); scoped && (scope == "" || workflow != scope) {
+			continue
+		}
+		ids = append(ids, raw)
+	}
+	return ids
 }
 
 // FailoverFor is the fallback to run when failed, the configured agent for the

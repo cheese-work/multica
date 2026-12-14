@@ -596,11 +596,7 @@ type Handler struct {
 	// readPRCommits overrides the PR commit read of the review-independence
 	// rule (CHE-9319); nil uses the GitHub App client.
 	readPRCommits func(ctx context.Context, installationID int64, owner, repo string, number int32) ([]reviewindependence.PRCommit, error)
-	// workflowFailoverFinalDecision is the internal seam of the final
-	// failover decision (reviewer exhaustion). Only tests set it: production
-	// keeps committing the baseline identity until attribution is wired.
-	workflowFailoverFinalDecision bool
-	cfg                           Config
+	cfg           Config
 }
 
 // StackAutolinkEnqueuer is the trigger side of ghstack.Dispatcher.
@@ -768,6 +764,7 @@ func New(queries *db.Queries, txStarter txStarter, hub *realtime.Hub, bus *event
 	service.SetOnRunBudgetExhausted(h.onRunBudgetExhausted)
 	service.SetOnReviewRunSkipped(h.onReviewRunSkipped)
 	service.SetOnLoopBreakerTripped(h.onLoopBreakerTripped)
+	service.SetOnPingPongTripped(h.onPingPongTripped)
 	service.SetOnWeeklyRunGuardTripped(h.onWeeklyRunGuardTripped)
 	service.SetOnRunBudgetEvent(h.onRunBudgetEvent)
 

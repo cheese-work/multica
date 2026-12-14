@@ -105,7 +105,28 @@ func addsMemberMention(oldContent, newContent string) bool {
 	return false
 }
 
+// refuseAgentOwnedComment is the shared agent-owned check (CHE-12607) for a
+// comment or edit that reaches a person. A task-bound agent run that hands a
+// person a step it owns (a CI rerun, a draft PR push or update, a PR open or
+// reopen, mark ready, retarget) gets a 422 with the exact `multica git ...`
+// command, before any ask event is stored: nothing is sent to a person. A chat
+// lane or a call with no task is left to the ask guard, as in S2.
+func refuseAgentOwnedComment(w http.ResponseWriter, task *db.AgentTaskQueue, content string) bool {
+	if task == nil || task.ChatSessionID.Valid {
+		return false
+	}
+	problem, refused := decisiontx.AgentOwnedAsk(content)
+	if !refused {
+		return false
+	}
+	writeError(w, http.StatusUnprocessableEntity, "this comment "+problem)
+	return true
+}
+
 func (h *Handler) askGuardMemberMention(w http.ResponseWriter, r *http.Request, issue db.Issue, task *db.AgentTaskQueue, commentID pgtype.UUID, kind, content, fix string) bool {
+	if refuseAgentOwnedComment(w, task, content) {
+		return false
+	}
 	op := askguard.Op{IssueID: issue.ID, Kind: kind, Payload: []byte(content), Source: content, CommentID: commentID}
 	if members := askguard.MentionedMembers(content); len(members) == 1 {
 		op.MemberID = parseUUID(members[0])

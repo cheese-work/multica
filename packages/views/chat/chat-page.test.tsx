@@ -133,12 +133,14 @@ vi.mock("./components/chat-session-header", () => ({
     leading,
     session,
     onArchive,
+    autoCompactThresholdTokens,
   }: {
     leading?: React.ReactNode;
     session: { id: string; agent_id: string };
     onArchive?: (s: { id: string; agent_id: string }) => void;
+    autoCompactThresholdTokens?: number | null;
   }) => (
-    <div>
+    <div data-threshold={String(autoCompactThresholdTokens)}>
       chat-session-header
       {leading}
       {onArchive && (
@@ -222,6 +224,7 @@ vi.mock("@multica/core/platform", async (importOriginal) => ({
   getCurrentSlug: () => platformWorkspace.slug,
 }));
 
+const mockRuntimes = vi.hoisted(() => ({ current: [] as unknown[] }));
 const availableAgentsRef = vi.hoisted(() => ({ current: [] as Agent[] }));
 const agentsSettledRef = vi.hoisted(() => ({ current: true }));
 const interactiveLoginRequiredRef = vi.hoisted(() => ({ current: false }));
@@ -314,6 +317,7 @@ vi.mock("./components/use-chat-controller", async () => {
 });
 
 import { ChatPage } from "./chat-page";
+import { runtimeKeys } from "@multica/core/runtimes/queries";
 
 const agent: Agent = {
   id: "agent-1",
@@ -357,7 +361,8 @@ function renderPage(search: string, { strict = false } = {}) {
   // out of re-rendering, which would make the rerender-based tests vacuous.
   // ChatPage reads the client-only quick-actions pending marker via useQuery,
   // so the page needs a QueryClient like it has in the real app shell.
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  qc.setQueryData(runtimeKeys.list("ws-1"), mockRuntimes.current);
   const makeUi = () => {
     const page = (
       <QueryClientProvider client={qc}>
@@ -410,6 +415,7 @@ beforeEach(() => {
   mockArchiveOutcome.current = { moved: false };
   mockHasMessages.current = false;
   mockCurrentSession.current = null;
+  mockRuntimes.current = [];
 });
 
 describe("ChatPage URL synchronization", () => {
@@ -1619,5 +1625,33 @@ describe("ChatPage archive and session transitions", () => {
     rerender({ search: "" });
     expect(mockSetActiveSession).toHaveBeenCalledWith(null);
     expect(screen.getByRole("button", { name: "select-thread" })).toBeInTheDocument();
+  });
+});
+
+// CHE-12790: an Antigravity DM compacts inside agy at its own limit, so the page
+// must not pass the server's 200k threshold to the header.
+describe("ChatPage auto-compact threshold for Antigravity (CHE-12790)", () => {
+  const dm = { id: "session-1", agent_id: "agent-1", context_tokens: 250_000, context_window: 1_000_000 };
+
+  it("passes the server threshold for a runtime the server compacts", () => {
+    mockRuntimes.current = [{ id: "runtime-1", provider: "claude" }];
+    mockCurrentSession.current = dm as never;
+    renderPage("session=session-1");
+
+    expect(screen.getByText(/chat-session-header/).closest("[data-threshold]")).toHaveAttribute(
+      "data-threshold",
+      "200000",
+    );
+  });
+
+  it("passes no threshold for an Antigravity runtime", () => {
+    mockRuntimes.current = [{ id: "runtime-1", provider: "antigravity" }];
+    mockCurrentSession.current = dm as never;
+    renderPage("session=session-1");
+
+    expect(screen.getByText(/chat-session-header/).closest("[data-threshold]")).toHaveAttribute(
+      "data-threshold",
+      "null",
+    );
   });
 });
