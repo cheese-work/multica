@@ -26,6 +26,21 @@ export interface VisualViewportKeyboard {
  */
 const KEYBOARD_MIN_PX = 100;
 
+/** Resolves env(safe-area-inset-top/bottom) to px (0 where unsupported). */
+function readSafeAreaInsets(): { top: number; bottom: number } {
+  const probe = document.createElement("div");
+  probe.setAttribute("data-safe-area-probe", "");
+  probe.style.cssText =
+    "position:fixed;visibility:hidden;pointer-events:none;" +
+    "padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)";
+  document.body.appendChild(probe);
+  const style = window.getComputedStyle(probe);
+  const top = parseFloat(style.paddingTop) || 0;
+  const bottom = parseFloat(style.paddingBottom) || 0;
+  probe.remove();
+  return { top, bottom };
+}
+
 /**
  * Reports visual-viewport geometry while the soft keyboard is open, null
  * otherwise (desktop, keyboard closed, pinch-zoomed, or no API).
@@ -62,14 +77,37 @@ export function useVisualViewportKeyboard(
       const keyboardHeight = layoutHeight - vv.height;
       let next: VisualViewportKeyboard | null = null;
       if (!zoomed && keyboardHeight >= KEYBOARD_MIN_PX) {
-        const box = overlayRef?.current?.offsetParent?.getBoundingClientRect() ?? {
-          top: 0,
-          bottom: layoutHeight,
-        };
-        const visibleTop = Math.max(vv.offsetTop, box.top);
-        const visibleBottom = Math.min(vv.offsetTop + vv.height, box.bottom);
+        // Work in the document ("page") frame. getBoundingClientRect() is
+        // relative to a different viewport per engine (WebKit reports it
+        // against the visual viewport, already shifted by the keyboard pan),
+        // so mixing it with vv.offsetTop double-subtracts the pan and
+        // collapses the panel. Rebasing both rects on the document's own
+        // rect, and the visual viewport on its page offset, is invariant.
+        const docTop = document.documentElement.getBoundingClientRect().top;
+        const offsetParent = overlayRef?.current?.offsetParent;
+        let boxTop: number;
+        let boxBottom: number;
+        if (offsetParent) {
+          const rect = offsetParent.getBoundingClientRect();
+          boxTop = rect.top - docTop;
+          boxBottom = rect.bottom - docTop;
+        } else {
+          boxTop = window.scrollY;
+          boxBottom = window.scrollY + layoutHeight;
+        }
+        const vvTop = typeof vv.pageTop === "number" ? vv.pageTop : window.scrollY + vv.offsetTop;
+        const vvBottom = vvTop + vv.height;
+        const inset = readSafeAreaInsets();
+        // Once the browser has panned the page past the box's top edge, the
+        // status bar / Dynamic Island sits over the page's top safe-area
+        // strip, which has scrolled out of view with the rest of the page.
+        const visibleTop = vvTop > boxTop ? vvTop + inset.top : boxTop;
+        // The keyboard replaces the home-indicator strip, so the box's bottom
+        // safe-area padding is dead space while it is up: let the overlay
+        // reach the visible bottom through it.
+        const visibleBottom = Math.min(vvBottom, boxBottom + inset.bottom);
         next = {
-          occludedBottom: Math.max(0, Math.round(box.bottom - visibleBottom)),
+          occludedBottom: Math.round(boxBottom - visibleBottom),
           viewportHeight: Math.max(0, Math.round(visibleBottom - visibleTop)),
         };
       }

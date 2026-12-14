@@ -93,7 +93,7 @@ export function DashboardLayout({
             lifts the body's side insets (apps/web/app/globals.css). */}
         <SidebarProvider
           data-app-shell=""
-          className="h-dvh bg-page-canvas pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] [--sidebar-wrapper-fill:var(--page-canvas)] md:bg-app-shell md:[--sidebar-wrapper-fill:var(--app-shell)]"
+          className="h-dvh min-h-0 overflow-hidden bg-page-canvas pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] [--sidebar-wrapper-fill:var(--page-canvas)] md:bg-app-shell md:[--sidebar-wrapper-fill:var(--app-shell)]"
         >
           <AppShellProvider>
             <ShellRouteDataPrefetch>
