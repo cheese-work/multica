@@ -1,0 +1,205 @@
+package broker
+
+import (
+	"bytes"
+	"context"
+	"net"
+	"net/http"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+const mergeSHA = "0123456789abcdef0123456789abcdef01234567"
+
+func (r *rig) merge(t testing.TB, body string) (int, string) {
+	t.Helper()
+	c := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", r.socket)
+	}}}
+	resp, err := c.Post("http://broker/pr/merge", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var buf bytes.Buffer
+	buf.ReadFrom(resp.Body)
+	return resp.StatusCode, buf.String()
+}
+
+// mergeable adds an open, ready PR from another agent's task branch.
+func mergeable(f *fakeGitHub, head string) *fakePR {
+	p := f.addPR(head, 42)
+	f.mu.Lock()
+	p.HeadSHA, p.Title = mergeSHA, "feat: thing [squash]"
+	f.mu.Unlock()
+	return p
+}
+
+func TestPRMergeNonAuthorSquash(t *testing.T) {
+	t.Parallel()
+	r, f, _ := tokenRig(t, nil)
+	p := mergeable(f, "agent/y/che-5-abc")
+	code, body := r.merge(t, `{"number":1,"match_head":"`+mergeSHA+`","method":"squash"}`)
+	if code != 200 {
+		t.Fatalf("status %d: %s", code, body)
+	}
+	if !p.Merged || p.MergeMethod != "squash" {
+		t.Fatalf("PR %+v, want merged by squash", p)
+	}
+	want := mintReq{RepositoryIDs: []int64{42}, Permissions: map[string]string{"contents": "write", "pull_requests": "write"}}
+	if len(f.mints) != 1 || !reflect.DeepEqual(f.mints[0], want) {
+		t.Fatalf("mint %+v, want %+v", f.mints, want)
+	}
+	if !reflect.DeepEqual(f.revoked, f.minted) || f.liveCount() != 0 {
+		t.Fatalf("minted %v revoked %v", f.minted, f.revoked)
+	}
+}
+
+func TestPRMergeMethodFromTitleTagOrFlag(t *testing.T) {
+	t.Parallel()
+	r, f, _ := tokenRig(t, nil)
+	p := mergeable(f, "agent/y/che-5-abc")
+	// no method: the PR title's [squash] tag decides
+	if code, body := r.merge(t, `{"number":1,"match_head":"`+mergeSHA+`"}`); code != 200 || p.MergeMethod != "squash" {
+		t.Fatalf("status %d %s method %q", code, body, p.MergeMethod)
+	}
+	q := mergeable(f, "agent/y/che-6-abc")
+	f.mu.Lock()
+	q.Title = "sync [merge]"
+	f.mu.Unlock()
+	if code, body := r.merge(t, `{"number":2,"match_head":"`+mergeSHA+`"}`); code != 200 || q.MergeMethod != "merge" {
+		t.Fatalf("status %d %s method %q", code, body, q.MergeMethod)
+	}
+	n := mergeable(f, "agent/y/che-7-abc")
+	f.mu.Lock()
+	n.Title = "no tag"
+	f.mu.Unlock()
+	if code, _ := r.merge(t, `{"number":3,"match_head":"`+mergeSHA+`"}`); code != 400 || n.Merged {
+		t.Fatalf("untagged title with no method: status %d merged %v, want 400 and not merged", code, n.Merged)
+	}
+}
+
+func TestPRMergeRefusals(t *testing.T) {
+	t.Parallel()
+	r, f, _ := tokenRig(t, nil)
+	other := "0000000000000000000000000000000000000000"
+	mergeable(f, "agent/y/che-5-abc") // 1: fine
+	draft := mergeable(f, "agent/y/che-6-abc")
+	closed := mergeable(f, "agent/y/che-7-abc")
+	merged := mergeable(f, "agent/y/che-8-abc")
+	mergeable(f, "agent/x/che-9-abc") // 5: this run's own agent
+	mergeable(f, "contrib/feature")   // 6: not an agent branch
+	f.mu.Lock()
+	draft.Draft, closed.Closed, merged.Merged = true, true, true
+	f.mu.Unlock()
+	cases := map[string]struct {
+		body string
+		code int
+	}{
+		"no match head":       {`{"number":1}`, 400},
+		"short match head":    {`{"number":1,"match_head":"0123456"}`, 400},
+		"non hex match head":  {`{"number":1,"match_head":"zzzz456789abcdef0123456789abcdef01234567"}`, 400},
+		"no number":           {`{"match_head":"` + mergeSHA + `"}`, 400},
+		"rebase":              {`{"number":1,"match_head":"` + mergeSHA + `","method":"rebase"}`, 400},
+		"unknown field":       {`{"number":1,"match_head":"` + mergeSHA + `","admin":true}`, 400},
+		"head moved":          {`{"number":1,"match_head":"` + other + `","method":"squash"}`, 409},
+		"draft":               {`{"number":2,"match_head":"` + mergeSHA + `","method":"squash"}`, 409},
+		"closed":              {`{"number":3,"match_head":"` + mergeSHA + `","method":"squash"}`, 409},
+		"already merged":      {`{"number":4,"match_head":"` + mergeSHA + `","method":"squash"}`, 409},
+		"self merge":          {`{"number":5,"match_head":"` + mergeSHA + `","method":"squash"}`, 403},
+		"not an agent branch": {`{"number":6,"match_head":"` + mergeSHA + `","method":"squash"}`, 403},
+		"repo not allowed":    {`{"number":1,"repo":"other/repo","match_head":"` + mergeSHA + `","method":"squash"}`, 403},
+		"no such PR":          {`{"number":99,"match_head":"` + mergeSHA + `","method":"squash"}`, 502},
+	}
+	for name, c := range cases {
+		code, body := r.merge(t, c.body)
+		if code != c.code {
+			t.Errorf("%s: status %d (%s), want %d", name, code, body, c.code)
+		}
+	}
+	for n, p := range f.prs {
+		if n != 3 && n != 4 && p.Merged && n != 0 {
+			t.Errorf("PR %d was merged by a refused call", n)
+		}
+	}
+	for _, c := range f.writeCalls() {
+		if strings.HasPrefix(c, "PUT ") {
+			t.Errorf("a refused call reached GitHub's merge: %v", f.writeCalls())
+		}
+	}
+	if !reflect.DeepEqual(f.revoked, f.minted) || f.liveCount() != 0 {
+		t.Fatalf("minted %v revoked %v", f.minted, f.revoked)
+	}
+}
+
+func TestPRMergeQueueEnqueuesWithExpectedHead(t *testing.T) {
+	t.Parallel()
+	r, f, _ := tokenRig(t, nil)
+	p := mergeable(f, "agent/y/che-5-abc")
+	f.mu.Lock()
+	p.Queue = true
+	f.mu.Unlock()
+	code, body := r.merge(t, `{"number":1,"match_head":"`+mergeSHA+`","method":"squash"}`)
+	if code != 200 || !p.Enqueued || p.Merged {
+		t.Fatalf("status %d %s: enqueued %v merged %v, want enqueued only", code, body, p.Enqueued, p.Merged)
+	}
+	if !strings.Contains(body, `"queued":true`) {
+		t.Fatalf("body %s lacks queued:true", body)
+	}
+}
+
+func TestPRMergeNeedsGitHubAccessAndPin(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.start(t) // no tokens
+	if code, _ := r.merge(t, `{"number":1,"match_head":"`+mergeSHA+`","method":"squash"}`); code != 501 {
+		t.Fatalf("status %d, want 501", code)
+	}
+}
+
+func TestPRMergeClient(t *testing.T) {
+	t.Parallel()
+	r, f, _ := tokenRig(t, nil)
+	p := mergeable(f, "agent/y/che-5-abc")
+	res, err := Merge(context.Background(), r.socket, MergeRequest{Number: 1, MatchHead: mergeSHA, Method: "merge"})
+	if err != nil || res.Number != 1 || res.Method != "merge" || !p.Merged {
+		t.Fatalf("Merge = (%+v, %v), PR %+v", res, err, p)
+	}
+	if _, err := Merge(context.Background(), r.socket, MergeRequest{Number: 1, MatchHead: mergeSHA}); err == nil {
+		t.Fatal("merging a merged PR succeeded")
+	}
+}
+
+func TestParseGHPRMerge(t *testing.T) {
+	t.Parallel()
+	read := func(string) (string, error) { return "", nil }
+	ok := map[string]MergeRequest{
+		"pr merge 7 --squash --match-head-commit " + mergeSHA:           {Number: 7, MatchHead: mergeSHA, Method: "squash"},
+		"-R o/r pr merge #7 --merge --match-head-commit=" + mergeSHA:    {Number: 7, Repo: "o/r", MatchHead: mergeSHA, Method: "merge"},
+		"pr merge 7 --match-head-commit " + mergeSHA:                    {Number: 7, MatchHead: mergeSHA},
+		"pr merge 7 -s --match-head-commit " + mergeSHA + " --repo o/r": {Number: 7, Repo: "o/r", MatchHead: mergeSHA, Method: "squash"},
+	}
+	for line, want := range ok {
+		got, err := ParseGHMergeArgs(strings.Fields(line), read)
+		if err != nil || got != want {
+			t.Errorf("%q = (%+v, %v), want %+v", line, got, err, want)
+		}
+	}
+	bad := []string{
+		"pr merge 7 --squash",                                 // no head match
+		"pr merge --squash --match-head-commit " + mergeSHA,   // no number
+		"pr merge 7 --admin --match-head-commit " + mergeSHA,  // admin bypass
+		"pr merge 7 --auto --match-head-commit " + mergeSHA,   // auto-merge
+		"pr merge 7 --rebase --match-head-commit " + mergeSHA, // rebase
+		"pr merge 7 --squash --merge --match-head-commit " + mergeSHA,
+		"pr merge 7 --delete-branch --match-head-commit " + mergeSHA,
+		"pr merge https://github.com/o/r/pull/7 --squash --match-head-commit " + mergeSHA,
+		"pr view 7",
+	}
+	for _, line := range bad {
+		if got, err := ParseGHMergeArgs(strings.Fields(line), read); err == nil {
+			t.Errorf("%q accepted as %+v", line, got)
+		}
+	}
+}

@@ -283,3 +283,31 @@ func CurrentReadTokenRequest(ctx context.Context, socket string, req ReadTokenRe
 	t, err := readToken(ctx, socket, "/readtoken/current", "", req)
 	return t.Token, err
 }
+
+// Merge asks the broker to merge one open PR of another agent.
+func Merge(ctx context.Context, socket string, req MergeRequest) (MergeResult, error) {
+	var res MergeResult
+	body, err := json.Marshal(req)
+	if err != nil {
+		return res, err
+	}
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://broker/pr/merge", bytes.NewReader(body))
+	if err != nil {
+		return res, err
+	}
+	hreq.Header.Set("Content-Type", "application/json")
+	resp, err := unixClient(socket).Do(hreq)
+	if err != nil {
+		return res, fmt.Errorf("broker unreachable: %w", err)
+	}
+	defer resp.Body.Close()
+	if rl, ok := rateLimitedResponse(resp); ok {
+		return res, rl
+	}
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return res, fmt.Errorf("pr merge refused (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	err = json.NewDecoder(resp.Body).Decode(&res)
+	return res, err
+}

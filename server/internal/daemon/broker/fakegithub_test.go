@@ -47,6 +47,16 @@ type fakePR struct {
 	Pager string
 	// Reads counts the ready gate's reads of this PR's merge and check state.
 	Reads int
+	// HeadSHA is the PR's head commit; the merge calls compare it with the
+	// sha they were given, as GitHub does.
+	HeadSHA string
+	// Queue makes the base branch enforce a merge queue: the REST merge is
+	// refused and only enqueuePullRequest works.
+	Queue bool
+	// MergeMethod is the merge_method of the REST merge that landed; Enqueued
+	// is set by a merge-queue enqueue.
+	MergeMethod string
+	Enqueued    bool
 }
 
 // fakeCheck is one check result: a CheckRun (Conclusion) or a StatusContext (State).
@@ -109,6 +119,7 @@ func newFakeGitHub(t testing.TB, remote string) *fakeGitHub {
 	mux.HandleFunc("GET /repos/o/r/pulls/{n}", f.api(f.getPR))
 	mux.HandleFunc("POST /repos/o/r/pulls", f.api(f.createPR))
 	mux.HandleFunc("PATCH /repos/o/r/pulls/{n}", f.api(f.editPR))
+	mux.HandleFunc("PUT /repos/o/r/pulls/{n}/merge", f.api(f.mergePR))
 	mux.HandleFunc("POST /repos/o/r/issues/{n}/comments", f.api(f.comment))
 	mux.HandleFunc("POST /graphql", f.api(f.graphql))
 	if remote != "" {
@@ -270,7 +281,9 @@ func (f *fakeGitHub) prJSON(p *fakePR) map[string]any {
 	return map[string]any{
 		"number": p.Number, "node_id": fmt.Sprintf("PR_node%d", p.Number),
 		"html_url": fmt.Sprintf("https://github.com/o/r/pull/%d", p.Number),
-		"head":     map[string]any{"ref": p.HeadRef, "repo": map[string]any{"id": p.RepoID}},
+		"head":     map[string]any{"ref": p.HeadRef, "sha": p.HeadSHA, "repo": map[string]any{"id": p.RepoID}},
+		"base":     map[string]any{"ref": p.Base},
+		"title":    p.Title,
 		"draft":    p.Draft,
 		"state":    map[bool]string{true: "closed", false: "open"}[p.Closed || p.Merged],
 		"merged":   p.Merged,
@@ -300,6 +313,29 @@ func (f *fakeGitHub) getPR(w http.ResponseWriter, r *http.Request, _ []byte) {
 		return
 	}
 	json.NewEncoder(w).Encode(f.prJSON(p))
+}
+
+// mergePR is the REST merge: sha must be the head, a merge queue refuses it.
+func (f *fakeGitHub) mergePR(w http.ResponseWriter, r *http.Request, body []byte) {
+	var in struct {
+		SHA         string `json:"sha"`
+		MergeMethod string `json:"merge_method"`
+	}
+	json.Unmarshal(body, &in)
+	p := f.pr(r)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case p == nil:
+		http.NotFound(w, r)
+	case p.Queue:
+		http.Error(w, `{"message":"Changes must be made through the merge queue"}`, http.StatusMethodNotAllowed)
+	case in.SHA != p.HeadSHA:
+		http.Error(w, `{"message":"Head branch was modified. Review and try the merge again."}`, http.StatusConflict)
+	default:
+		p.Merged, p.MergeMethod = true, in.MergeMethod
+		json.NewEncoder(w).Encode(map[string]any{"merged": true, "sha": "merge1"})
+	}
 }
 
 func (f *fakeGitHub) createPR(w http.ResponseWriter, r *http.Request, body []byte) {
@@ -424,6 +460,40 @@ func (f *fakeGitHub) graphql(w http.ResponseWriter, _ *http.Request, body []byte
 	json.Unmarshal(body, &in)
 	if strings.Contains(in.Query, "statusCheckRollup") {
 		f.readState(w, in.Variables["id"], in.Variables["after"])
+		return
+	}
+	if strings.Contains(in.Query, "mergeQueue {") {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, p := range f.prs {
+			if fmt.Sprintf("PR_node%d", p.Number) == in.Variables["id"] {
+				var q any
+				if p.Queue {
+					q = map[string]any{"id": "MQ1"}
+				}
+				json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"node": map[string]any{"mergeQueue": q}}})
+				return
+			}
+		}
+		http.Error(w, "no such node", http.StatusNotFound)
+		return
+	}
+	if strings.Contains(in.Query, "enqueuePullRequest") {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, p := range f.prs {
+			if fmt.Sprintf("PR_node%d", p.Number) != in.Variables["id"] {
+				continue
+			}
+			if in.Variables["oid"] != p.HeadSHA {
+				w.Write([]byte(`{"errors":[{"message":"Head branch was modified"}]}`))
+				return
+			}
+			p.Enqueued = true
+			w.Write([]byte(`{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"MQE1"}}}}`))
+			return
+		}
+		http.Error(w, "no such node", http.StatusNotFound)
 		return
 	}
 	mutation := "markPullRequestReadyForReview"

@@ -440,6 +440,14 @@ type runBroker struct {
 }
 
 func launchAuthorityForTask(task Task, cfg *BrokerConfig) broker.LaunchAuthority {
+	la := launchAuthorityForTaskRepos(task, cfg)
+	if task.Agent != nil && strings.TrimSpace(task.Agent.Name) != "" {
+		la.AgentSegment = repocache.AgentBranchSegment(task.Agent.Name)
+	}
+	return la
+}
+
+func launchAuthorityForTaskRepos(task Task, cfg *BrokerConfig) broker.LaunchAuthority {
 	if task.EffectiveProfile() == "elevated" {
 		return broker.LaunchAuthority{
 			TaskID:   task.ID,
