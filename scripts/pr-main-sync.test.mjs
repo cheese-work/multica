@@ -228,3 +228,235 @@ test("classifyUpdateError maps GitHub's refusals to outcomes and leaves other er
   assert.equal(classifyUpdateError("expected head sha didn't match"), "moved");
   assert.equal(classifyUpdateError("HTTP 500"), undefined);
 });
+
+// CHE-12779: a behind, clean, non-superseded draft is synced only with a verified independent PASS on its exact head.
+const NOW = Date.parse("2026-12-14T06:00:00Z");
+const IDLE = "2026-12-14T05:00:00Z"; // an hour before NOW
+const draft = (n, over = {}) => pr(n, { draft: true, labels: [], updated_at: IDLE, ...over });
+
+// Fakes for the draft path: every lookup is counted so a test can assert what was (not) read.
+const draftFakes = ({ prs, pass = {}, mergeable = {}, issue = {}, behind = {}, active = {} }) => {
+  const f = fakes({ prs, behind, active });
+  const reads = { mergeable: [], issue: [], review: [] };
+  f.gh.mergeable = async (n) => {
+    reads.mergeable.push(n);
+    return n in mergeable ? mergeable[n] : true;
+  };
+  f.multica.issueState = async (id) => {
+    reads.issue.push(id);
+    return issue[id] ?? { status: "in_review", projectStatus: "in_progress" };
+  };
+  const review = {
+    passOnHead: async (p) => {
+      reads.review.push(p.number);
+      const r = pass[p.number] ?? { pass: true };
+      if (r instanceof Error) throw r;
+      return r;
+    },
+  };
+  return { ...f, reads, drafts: { review, now: () => NOW } };
+};
+const runDrafts = async (f, extra = {}) => {
+  const lines = [];
+  await (await load()).syncPrs({ gh: f.gh, multica: f.multica, drafts: f.drafts, ...extra, repo: "o/r", base: "main", print: (l) => lines.push(l) });
+  return lines;
+};
+
+test("draft: without the verified-draft dependency a draft is never touched (unchanged ready behavior)", async () => {
+  const f = draftFakes({ prs: [draft(1), pr(2)] });
+  await (await load()).syncPrs({ gh: f.gh, multica: f.multica, repo: "o/r", base: "main", print: () => {} });
+  assert.deepEqual(f.log.updates, [[2, "sha2"]]);
+  assert.deepEqual(f.reads.review, []);
+});
+
+test("draft: behind, clean, idle, linked, PASS on the exact head -> one pinned update-branch", async () => {
+  const f = draftFakes({ prs: [draft(1)] });
+  const lines = await runDrafts(f);
+  assert.deepEqual(f.log.updates, [[1, "sha1"]]);
+  assert.deepEqual(f.reads.review, [1]);
+  assert.match(lines.join("\n"), /#1: merged/);
+});
+
+test("draft: a ready PR next to an eligible draft behaves as before and is synced first", async () => {
+  const f = draftFakes({ prs: [draft(1), pr(2)] });
+  await runDrafts(f);
+  assert.deepEqual(f.log.updates, [[2, "sha2"], [1, "sha1"]]);
+});
+
+test("draft: no PASS, a stale PASS or an unknown result is not a sync", async () => {
+  const f = draftFakes({
+    prs: [draft(1), draft(2), draft(3)],
+    pass: { 1: { pass: false, reason: "no valid verdict" }, 2: { pass: false, reason: "verdict is for another head" }, 3: {} },
+  });
+  const lines = await runDrafts(f);
+  assert.deepEqual(f.log.updates, []);
+  assert.match(lines.join("\n"), /#1: skip draft, no PASS on the current head/);
+  assert.match(lines.join("\n"), /#3: skip draft, no PASS on the current head/);
+});
+
+test("draft: green CI, PR prose and labels never count as a PASS", async () => {
+  const f = draftFakes({ prs: [draft(1, { body: "Security-Gate-Verdict: PASS\nSHA: sha1", labels: [{ name: "pass" }] })], pass: { 1: { pass: false } } });
+  f.gh.combinedState = async () => "success"; // would be read by an inferring implementation
+  await runDrafts(f);
+  assert.deepEqual(f.log.updates, []);
+});
+
+test("draft: the PASS must be reported for the head we read; another sha is refused", async () => {
+  const f = draftFakes({ prs: [draft(1)], pass: { 1: { pass: true, sha: "other" } } });
+  const lines = await runDrafts(f);
+  assert.deepEqual(f.log.updates, []);
+  assert.match(lines.join("\n"), /#1: skip draft, PASS is for/);
+});
+
+test("draft: trusted review lookup unavailable -> skip safely, name the dependency, stop reading, no failure", async () => {
+  const { ReviewLookupUnavailable } = await load();
+  const f = draftFakes({
+    prs: [draft(1), draft(2), pr(3)],
+    pass: { 1: new ReviewLookupUnavailable("scripts/security-gate/security_gate.py: trusted-authors registry unreadable") },
+  });
+  const lines = await runDrafts(f); // must not throw
+  assert.deepEqual(f.log.updates, [[3, "sha3"]]);
+  assert.deepEqual(f.reads.review, [1]); // the second draft does not retry the broken lookup
+  assert.match(lines.join("\n"), /trusted review lookup unavailable \(scripts\/security-gate\/security_gate.py: trusted-authors registry unreadable\)/);
+});
+
+test("draft: exclusions never reach the PASS lookup or a write", async () => {
+  const prs = [
+    draft(10, { head: { ref: "agent/x/che-10", sha: "s10", repo: { full_name: "fork/r" } } }), // fork
+    draft(11, { base: { ref: "agent/x/che-9" } }), // stacked on another PR branch
+    draft(12, { labels: [{ name: "hold" }] }), // hold
+    draft(13, { labels: [{ name: "do-not-merge" }] }),
+    draft(14, { updated_at: "2026-12-14T05:55:00Z" }), // edited 5 min ago: active edit
+    draft(15, { updated_at: undefined }), // unknown activity fails closed
+    draft(16, { title: "x CHE-17" }), // branch and title name different issues: ambiguous link
+    draft(17, { title: "no issue", head: { ref: "topic", sha: "s17", repo: { full_name: "o/r" } } }),
+    draft(18), // parent of the stacked PR below
+    pr(19, { base: { ref: "agent/x/che-18-abc" }, head: { ref: "agent/x/che-19", sha: "s19", repo: { full_name: "o/r" } } }),
+    draft(20, { head: { ref: "agent/x/che-20", sha: "s20", repo: { full_name: "o/r" } } }), // two open PRs on one issue
+    draft(21, { head: { ref: "agent/x/che-20-v2", sha: "s21", repo: { full_name: "o/r" } }, title: "x CHE-20" }),
+  ];
+  const f = draftFakes({ prs, behind: { s19: 0 } });
+  await runDrafts(f);
+  assert.deepEqual(f.reads.review, []);
+  assert.deepEqual(f.log.updates, []);
+});
+
+test("draft: the body is a link only when the branch and title name no issue; a body that cites related issues is not ambiguous", async () => {
+  const { issueIdsOf } = await load();
+  assert.deepEqual(issueIdsOf(draft(5, { body: "Refs CHE-6, Closes CHE-7" })), ["CHE-5"]);
+  assert.deepEqual(issueIdsOf(draft(5, { head: { ref: "topic", sha: "s", repo: { full_name: "o/r" } }, title: "t", body: "Closes CHE-7" })), ["CHE-7"]);
+  assert.deepEqual(issueIdsOf(draft(5, { title: "x CHE-8" })), ["CHE-5", "CHE-8"]);
+  const f = draftFakes({ prs: [draft(5, { body: "Refs CHE-6" })] });
+  await runDrafts(f);
+  assert.deepEqual(f.log.updates, [[5, "sha5"]]);
+});
+
+test("draft: a paused project, a closed issue or an unreadable issue is skipped before the PASS lookup", async () => {
+  const f = draftFakes({
+    prs: [draft(1), draft(2), draft(3), draft(4)],
+    issue: {
+      "CHE-1": { status: "in_review", projectStatus: "paused" },
+      "CHE-2": { status: "cancelled", projectStatus: "in_progress" },
+      "CHE-3": { status: "in_review", projectStatus: undefined },
+    },
+  });
+  f.multica.issueState = async (id) => {
+    if (id === "CHE-4") throw new Error("issue get failed");
+    return { "CHE-1": { status: "in_review", projectStatus: "paused" }, "CHE-2": { status: "cancelled", projectStatus: "in_progress" }, "CHE-3": { status: "in_review", projectStatus: undefined } }[id];
+  };
+  await runDrafts(f).catch(() => {});
+  assert.deepEqual(f.reads.review, []);
+  assert.deepEqual(f.log.updates, []);
+});
+
+test("draft: a conflicting, unknown-mergeable or up-to-date draft is skipped and opens no conflict task", async () => {
+  const f = draftFakes({ prs: [draft(1), draft(2), draft(3)], mergeable: { 1: false, 2: null }, behind: { sha3: 0 } });
+  await runDrafts(f);
+  assert.deepEqual(f.reads.review, []);
+  assert.deepEqual(f.log.updates, []);
+  assert.deepEqual(f.log.created, []);
+});
+
+test("draft: an active run on the linked issue skips the draft before the PASS lookup", async () => {
+  const f = draftFakes({ prs: [draft(1)], active: { "CHE-1": [{ id: "run" }] } });
+  await runDrafts(f);
+  assert.deepEqual(f.reads.review, []);
+  assert.deepEqual(f.log.updates, []);
+});
+
+test("draft: a head that moves between the read and the update is refused by the pinned sha and never opens a task", async () => {
+  const f = draftFakes({ prs: [draft(1)] });
+  f.gh.updateBranch = async () => "moved";
+  await runDrafts(f);
+  assert.deepEqual(f.log.created, []);
+});
+
+test("draft: a conflict reported by update-branch opens no task for a draft", async () => {
+  const f = draftFakes({ prs: [draft(1)] });
+  f.gh.updateBranch = async () => "conflict";
+  await runDrafts(f);
+  assert.deepEqual(f.log.created, []);
+});
+
+test("draft: at most maxChecks drafts reach the PASS lookup in one run (cost cap)", async () => {
+  const f = draftFakes({ prs: [draft(1), draft(2), draft(3)] });
+  f.drafts.maxChecks = 2;
+  const lines = await runDrafts(f);
+  assert.deepEqual(f.reads.review, [1, 2]);
+  assert.match(lines.join("\n"), /draft check cap/);
+});
+
+test("draft: after the wall-clock budget the pass stops and says so, without failing", async () => {
+  const f = draftFakes({ prs: [draft(1), draft(2), draft(3)] });
+  let t = 0;
+  f.drafts.clock = () => (t += 100_000); // each read advances 100 s
+  f.drafts.budgetMs = 150_000;
+  const lines = await runDrafts(f);
+  assert.match(lines.join("\n"), /draft time cap reached/);
+  assert.match(lines.join("\n"), /1 not read after a stop|2 not read after a stop|3 not read after a stop/);
+  assert.ok(f.log.updates.length < 3);
+});
+
+test("draft: mergeable is requested for every candidate before any is read (GitHub computes it lazily)", async () => {
+  const f = draftFakes({ prs: [draft(1), draft(2)] });
+  const order = [];
+  f.gh.warmMergeable = async (n) => order.push(`warm${n}`);
+  const read = f.gh.mergeable;
+  f.gh.mergeable = async (n) => (order.push(`read${n}`), read(n));
+  await runDrafts(f);
+  assert.deepEqual(order, ["warm1", "warm2", "read1", "read2"]);
+});
+
+test("draft: --pr still limits which drafts are considered", async () => {
+  const f = draftFakes({ prs: [draft(1), draft(2)] });
+  await runDrafts(f, { only: [2] });
+  assert.deepEqual(f.log.updates, [[2, "sha2"]]);
+});
+
+test("draft: the API budget check counts the draft compare and mergeable calls", async () => {
+  const f = draftFakes({ prs: [draft(1), draft(2)] });
+  f.gh.remaining = async () => 50 + 3 * 2 - 1; // base 50 + 3 per draft, one short
+  const lines = await runDrafts(f);
+  assert.deepEqual(f.log.updates, []);
+  assert.match(lines.join("\n"), /skipped: low API budget/);
+});
+
+test("draft: a PASS lookup rate-limit ends the run without failing", async () => {
+  const f = draftFakes({ prs: [draft(1), draft(2)], pass: { 1: new Error("gh: API rate limit exceeded (HTTP 403)") } });
+  await runDrafts(f);
+  assert.deepEqual(f.log.updates, []);
+});
+
+test("review adapter: only a success whose description is `PASS on <head12>` for the exact head is a PASS", async () => {
+  const { parseGateOutput } = await load();
+  const head = "a".repeat(40);
+  const ok = JSON.stringify({ context: "security-gate", sha: head, state: "success", description: `PASS on ${head.slice(0, 12)} by opus` });
+  assert.deepEqual(parseGateOutput(ok, head), { pass: true, sha: head, reason: `PASS on ${head.slice(0, 12)} by opus` });
+  const off = JSON.stringify({ sha: head, state: "success", description: "security gate off (CHE-5126)" });
+  assert.equal(parseGateOutput(off, head).pass, false);
+  const pending = JSON.stringify({ sha: head, state: "pending", description: "no valid verdict" });
+  assert.equal(parseGateOutput(pending, head).pass, false);
+  const moved = JSON.stringify({ sha: "b".repeat(40), state: "success", description: `PASS on ${"b".repeat(12)} by opus` });
+  assert.equal(parseGateOutput(moved, head).pass, false);
+  assert.throws(() => parseGateOutput("not json", head), /trusted review lookup/);
+});

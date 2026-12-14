@@ -1,9 +1,13 @@
 // Keeps open PR branches current with `main`: when a PR is behind, merge `main` into it with
 // GitHub's update-branch (a merge commit, no rebase, no force-push).
-// Usage: node scripts/pr-main-sync.mjs --repo owner/name [--base main] [--dry-run] [--pr 12,34]  (--pr limits the run to those PRs)
+// Usage: node scripts/pr-main-sync.mjs --repo owner/name [--base main] [--dry-run] [--pr 12,34] [--verified-drafts]  (--pr limits the run to those PRs)
 // Safety: an issue with an active author run is skipped; every push is pinned to the PR head
 // we read (`expected_head_sha`), so an author commit made in between is never overwritten and
 // the call is rejected instead. A conflict pushes nothing and opens one task for the PR author.
+// Draft PRs (CHE-12779): skipped, except with --verified-drafts. Then a draft is synced only when it is behind, merges cleanly, is idle,
+// links one issue, is not part of a stack, is not on a paused project, has no active run or hold, and a trusted
+// lookup (scripts/security-gate/security_gate.py --exact-head, read-only) finds a signed cross-lab PASS for its exact head.
+// Green CI, labels and PR prose never count. A draft's conflict opens no task. If the lookup is unavailable the drafts are skipped.
 // Needs a token that can push to PR branches (GH_TOKEN = the ci-app-token App token, not the Actions token,
 // or the new head would not start CI).
 import { spawnSync } from "node:child_process";
@@ -26,16 +30,49 @@ export const taskOwner = (author, agents, issue) => {
   return owner;
 };
 
+// The issue identifiers the PR is linked to: the branch and title name it; the body is read only when they name none,
+// because a body often cites related issues (Refs, Closes). Two different identifiers make the link ambiguous.
+export const issueIdsOf = (pr) => {
+  const ids = (texts) => [...new Set(texts.flatMap((s) => [...(s ?? "").matchAll(/\bche-(\d+)/gi)].map((m) => `CHE-${m[1]}`)))];
+  const own = ids([pr.head.ref, pr.title]);
+  return own.length ? own : ids([pr.body]);
+};
+
+// The trusted review lookup could not run (missing checkout, script error, bad output). Drafts are then skipped, not failed.
+export class ReviewLookupUnavailable extends Error {}
+
+// security_gate.py prints one JSON line. A PASS is `success` for this exact head with the gate's own `PASS on <head12>` text:
+// the workflow's `security gate off` status is also `success` and must never read as a PASS.
+export const parseGateOutput = (out, head) => {
+  let v;
+  try {
+    v = JSON.parse(out.trim().split("\n").pop());
+  } catch {
+    throw new ReviewLookupUnavailable("trusted review lookup returned unreadable output");
+  }
+  const reason = String(v?.description ?? "");
+  return { pass: v?.state === "success" && v.sha === head && reason.startsWith(`PASS on ${head.slice(0, 12)}`), sha: v?.sha, reason };
+};
+
+const HOLD_LABEL = /hold|do[- ]?not|paused|wip|blocked|supersed|stack/i;
+const CLOSED_ISSUE = new Set(["done", "cancelled", "agent_accepted", "merged", "blocked", "need_decision", "backlog"]);
+const PAUSED_PROJECT = new Set(["paused", "cancelled", "archived"]);
+const QUIET_MS = 15 * 60 * 1000; // a draft touched more recently than this may be under active edit
+const DRAFT_CHECKS = 5; // PASS lookups per run: each reads comments and a diff
+const DRAFT_BUDGET_MS = 4 * 60 * 1000; // wall clock for the draft pass: about 5 s of CLI calls per linked issue, and the job has 10 min
+
 // The App installation shares one API budget (CHE-4242): a run costs about one compare call per ready PR.
 const rateLimited = (e) => /rate limit/i.test(e.message);
 
-export async function syncPrs({ gh, multica, repo, base, only, print = console.log }) {
+export async function syncPrs({ gh, multica, repo, base, only, print = console.log, drafts }) {
   const failures = [];
-  let prs;
+  let all, prs;
   try {
-    prs = (await gh.openPrs()).filter((p) => !only || only.includes(p.number));
+    all = await gh.openPrs();
+    prs = all.filter((p) => !only || only.includes(p.number));
     if (gh.remaining) {
-      const need = prs.filter((p) => !p.draft).length * 2 + 50;
+      // Drafts cost up to three calls each (CHE-12779): compare, a mergeable warm-up and a mergeable read.
+      const need = prs.filter((p) => !p.draft).length * 2 + (drafts ? prs.filter((p) => p.draft).length * 3 : 0) + 50;
       const left = await gh.remaining();
       if (left < need) return print(`skipped: low API budget (${left} left, need ${need})`);
     }
@@ -69,7 +106,125 @@ export async function syncPrs({ gh, multica, repo, base, only, print = console.l
       failures.push(e);
     }
   }
+  if (drafts && (await syncDrafts({ gh, multica, repo, base, prs, all, drafts, print, failures })) === "stop") return;
   if (failures.length) throw failures[0];
+}
+
+// CHE-12779: the narrow draft exception. Cheapest checks first; the PASS lookup is last and capped. Never opens a conflict task.
+// Pass 1 filters on what the list already says plus one compare call. GitHub computes `mergeable` lazily and a main push voids it,
+// so pass 1 also asks for it (warm) and pass 2 reads it after the other drafts were warmed, not 6 s per draft in a row.
+async function syncDrafts({ gh, multica, repo, base, prs, all, drafts, print, failures }) {
+  const now = drafts.now?.() ?? Date.now();
+  const maxChecks = drafts.maxChecks ?? DRAFT_CHECKS;
+  const quietMs = drafts.quietMs ?? QUIET_MS;
+  const clock = drafts.clock ?? Date.now;
+  const startedAt = clock();
+  const overBudget = () => clock() - startedAt > (drafts.budgetMs ?? DRAFT_BUDGET_MS);
+  const parents = new Set(all.map((p) => p.base.ref)); // a branch some other open PR is based on: a stack parent
+  const perIssue = new Map();
+  for (const p of all) for (const id of issueIdsOf(p)) perIssue.set(id, (perIssue.get(id) ?? 0) + 1);
+  const list = prs.filter((p) => p.draft);
+  const tally = { synced: 0, skipped: 0, unchecked: 0 };
+  const skip = (n, why) => {
+    tally.skipped++;
+    print(`#${n}: skip draft, ${why}`);
+  };
+  const stopped = (e, n) => {
+    if (!rateLimited(e)) return false;
+    print(`#${n}: stopped, API rate limit hit; the next main push retries`);
+    return true;
+  };
+  const candidates = [];
+  for (const [i, pr] of list.entries()) {
+    if (overBudget()) {
+      print("draft time cap reached; the next main push continues");
+      tally.unchecked = list.length - i;
+      break;
+    }
+    try {
+      if (pr.base.ref !== base || pr.head.repo?.full_name !== repo) continue;
+      const labels = (pr.labels ?? []).map((l) => l.name ?? l);
+      const touched = Date.parse(pr.updated_at);
+      const ids = issueIdsOf(pr);
+      const why = labels.some((l) => HOLD_LABEL.test(l)) ? "hold label"
+        : Number.isNaN(touched) ? "activity time unknown"
+        : now - touched < quietMs ? "edited recently, may be under active edit"
+        : ids.length !== 1 ? (ids.length ? `ambiguous issue links (${ids.join(", ")})` : "no linked issue")
+        : perIssue.get(ids[0]) > 1 ? `another open PR links ${ids[0]} (superseded or ambiguous)`
+        : parents.has(pr.head.ref) ? "stack parent: another open PR is based on this branch"
+        : undefined;
+      if (why) {
+        skip(pr.number, why);
+        continue;
+      }
+      if (!(await gh.behindBy(pr.head.sha))) continue;
+      candidates.push({ pr, id: ids[0] });
+    } catch (e) {
+      if (stopped(e, pr.number)) return "stop";
+      skip(pr.number, `error ${e.message}`);
+    }
+  }
+  try {
+    for (const { pr } of candidates) await gh.warmMergeable?.(pr.number);
+  } catch (e) {
+    if (stopped(e, "-")) return "stop";
+  }
+  let checks = 0;
+  for (const [i, { pr, id }] of candidates.entries()) {
+    if (overBudget()) {
+      print("draft time cap reached; the next main push continues");
+      tally.unchecked += candidates.length - i;
+      break;
+    }
+    try {
+      if ((await gh.mergeable(pr.number)) !== true) {
+        skip(pr.number, "not known to merge cleanly");
+        continue;
+      }
+      const state = await multica.issueState(id);
+      if (!state || CLOSED_ISSUE.has(state.status) || !state.projectStatus || PAUSED_PROJECT.has(state.projectStatus)) {
+        skip(pr.number, `${id} is ${state?.status ?? "unreadable"}, project ${state?.projectStatus ?? "unreadable"}`);
+        continue;
+      }
+      if ((await multica.activeRuns(id)).length) {
+        skip(pr.number, `active run on ${id}`);
+        continue;
+      }
+      if (checks >= maxChecks) {
+        print(`draft check cap reached (${maxChecks}); the next main push continues`);
+        tally.unchecked += candidates.length - i;
+        break;
+      }
+      checks++;
+      let review;
+      try {
+        review = await drafts.review.passOnHead(pr);
+      } catch (e) {
+        if (!(e instanceof ReviewLookupUnavailable)) throw e;
+        print(`#${pr.number}: skip draft, trusted review lookup unavailable (${e.message}); remaining drafts not checked`);
+        tally.skipped++;
+        tally.unchecked += candidates.length - i - 1;
+        break;
+      }
+      if (review?.sha && review.sha !== pr.head.sha) {
+        skip(pr.number, `PASS is for ${review.sha.slice(0, 12)}, head is ${pr.head.sha.slice(0, 12)}`);
+        continue;
+      }
+      if (review?.pass !== true) {
+        skip(pr.number, `no PASS on the current head (${review?.reason ?? "unknown"})`);
+        continue;
+      }
+      const result = await gh.updateBranch(pr.number, pr.head.sha);
+      print(`#${pr.number}: ${result} (draft, ${review.reason})`);
+      if (result === "merged" || result === "would-merge") tally.synced++;
+    } catch (e) {
+      if (stopped(e, pr.number)) return "stop";
+      // A failed read skips the draft; only a failed write is a sync defect.
+      if (/update-branch/.test(e.message)) failures.push(e);
+      skip(pr.number, `error ${e.message}`);
+    }
+  }
+  print(`drafts: ${list.length} open, ${candidates.length} behind and linked once, ${tally.synced} synced, ${tally.skipped} skipped, ${checks} PASS lookups, ${tally.unchecked} not read after a stop`);
 }
 
 const run = (cmd, args, input) => {
@@ -104,23 +259,24 @@ export const classifyUpdateError = (err) => {
   if (/expected head sha|head ref/i.test(err)) return "moved";
 };
 
+// First read starts GitHub's computation and returns null: retry a few times, 2 s apart. Still null: unknown.
+const readMergeable = (repo, number, retries = 3) => {
+  for (let i = 0; ; i++) {
+    const v = must("gh", ["api", `repos/${repo}/pulls/${number}`, "--jq", ".mergeable"]).trim();
+    if (v !== "null") return v === "true";
+    if (i >= retries) return null;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
+  }
+};
+
 export const ghFor = (repo, base, dryRun) => ({
   remaining: async () => Number(must("gh", ["api", "rate_limit", "--jq", ".resources.core.remaining"])),
   openPrs: async () => must("gh", ["api", "--paginate", `repos/${repo}/pulls?state=open&per_page=100`, "--jq", ".[] | @json"]).split("\n").filter(Boolean).map((l) => JSON.parse(l)),
+  warmMergeable: async (number) => void must("gh", ["api", `repos/${repo}/pulls/${number}`, "--jq", ".mergeable"]),
+  mergeable: async (number) => readMergeable(repo, number, 1),
   behindBy: async (sha) => Number(must("gh", ["api", `repos/${repo}/compare/${base}...${sha}`, "--jq", ".behind_by"])),
   updateBranch: async (number, expectedHeadSha) => {
-    if (dryRun) {
-      // First read starts the computation and returns null: retry a few times, 2 s apart.
-      for (let i = 0; ; i++) {
-        const v = must("gh", ["api", `repos/${repo}/pulls/${number}`, "--jq", ".mergeable"]).trim();
-        try {
-          return mergeOutcome(v === "null" ? null : v === "true");
-        } catch (e) {
-          if (i >= 3) throw e;
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
-        }
-      }
-    }
+    if (dryRun) return mergeOutcome(readMergeable(repo, number));
     const r = run("gh", ["api", "-X", "PUT", `repos/${repo}/pulls/${number}/update-branch`, "-f", `expected_head_sha=${expectedHeadSha}`]);
     if (r.ok) return "merged";
     const outcome = classifyUpdateError(r.err);
@@ -129,8 +285,18 @@ export const ghFor = (repo, base, dryRun) => ({
   },
 });
 
-export const multicaCli = (repo, dryRun) => ({
+export const multicaCli = (repo, dryRun, projects = new Map()) => ({
   activeRuns: async (id) => JSON.parse(must("multica", ["issue", "runs", id, "--active", "--output", "json"])),
+  // The issue's status and its project's status; "none" for an issue with no project. An unreadable one throws.
+  issueState: async (id) => {
+    const issue = JSON.parse(must("multica", ["issue", "get", id, "--output", "json"]));
+    if (!issue.project_id) return { status: issue.status, projectStatus: "none" };
+    if (!projects.has(issue.project_id)) {
+      const project = JSON.parse(must("multica", ["project", "get", issue.project_id, "--output", "json"]));
+      projects.set(issue.project_id, project.archived_at ? "archived" : project.status);
+    }
+    return { status: issue.status, projectStatus: projects.get(issue.project_id) };
+  },
   // Closed tasks do not count: search hides done and cancelled issues by default.
   findConflictTask: async (n) =>
     JSON.parse(must("multica", ["issue", "search", taskTitle(n), "--output", "json"])).issues.find((i) => i.title === taskTitle(n)),
@@ -145,6 +311,24 @@ export const multicaCli = (repo, dryRun) => ({
   },
 });
 
+// Trusted review lookup (CHE-12779): the security gate's own read-only evaluator, in exact-head mode, run from this checkout of
+// the default branch. It reads the PR's comments, keeps only verdicts signed by registered workspace bots, applies the
+// cross-lab signer rules (RGS-1) and the secret scan, and prints one JSON line; nothing is posted. Needs `python3`, `gh`
+// and `git` on PATH and a checkout with full history (the PR diff needs the merge base).
+const lastLine = (t) => t.trim().split("\n").pop().slice(0, 200); // a traceback's last line names the cause
+export const gateReview = (repo, base) => ({
+  passOnHead: async (pr) => {
+    const pull = JSON.parse(must("gh", ["api", `repos/${repo}/pulls/${pr.number}`]));
+    if (pull.head.sha !== pr.head.sha) return { pass: false, sha: pull.head.sha, reason: "head moved since the list was read" };
+    const fetched = run("git", ["fetch", "--no-tags", "--quiet", "origin", pull.base.sha, `+refs/pull/${pr.number}/head`]);
+    if (!fetched.ok) throw new ReviewLookupUnavailable(`git fetch of PR #${pr.number} failed: ${lastLine(fetched.err)}`);
+    const r = run("python3", ["scripts/security-gate/security_gate.py", "--repo", ".", "--github", repo, "--pr", String(pr.number),
+      "--default-branch", base, "--exact-head"]);
+    if (!r.ok) throw new ReviewLookupUnavailable(`scripts/security-gate/security_gate.py failed: ${lastLine(r.err)}`);
+    return parseGateOutput(r.out, pr.head.sha);
+  },
+});
+
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const arg = (k, d) => (process.argv.includes(k) ? process.argv[process.argv.indexOf(k) + 1] : d);
   const repo = arg("--repo");
@@ -152,5 +336,6 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const dryRun = process.argv.includes("--dry-run");
   const only = arg("--pr")?.split(",").map(Number);
   requireMultica();
-  await syncPrs({ gh: ghFor(repo, base, dryRun), multica: multicaCli(repo, dryRun), repo, base, only });
+  const drafts = process.argv.includes("--verified-drafts") ? { review: gateReview(repo, base) } : undefined;
+  await syncPrs({ gh: ghFor(repo, base, dryRun), multica: multicaCli(repo, dryRun), repo, base, only, drafts });
 }
