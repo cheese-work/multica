@@ -29,9 +29,14 @@ func cleanRuntimeSkillKey(key string) (string, bool) {
 	return filepath.ToSlash(cleaned), true
 }
 
-func prepareClaudeSkillSettings(envRoot string, disabled []RuntimeSkillRefForEnv, workspaceSkills []SkillContextForEnv) (string, error) {
+// prepareClaudeSkillSettings writes the task-local Claude --settings file and
+// returns its path, or "" after removing a stale file when nothing needs
+// enforcing. stripAttribution (the workspace claude_strip_attribution setting)
+// adds empty commit and PR attribution and turns off the legacy co-author
+// trailer, so Claude Code stops adding its own "Co-Authored-By: Claude" footer.
+func prepareClaudeSkillSettings(envRoot string, disabled []RuntimeSkillRefForEnv, workspaceSkills []SkillContextForEnv, stripAttribution bool) (string, error) {
 	path := filepath.Join(envRoot, claudeRuntimeSkillSettingsFile)
-	if len(disabled) == 0 {
+	if len(disabled) == 0 && !stripAttribution {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return "", err
 		}
@@ -71,17 +76,20 @@ func prepareClaudeSkillSettings(envRoot string, disabled []RuntimeSkillRefForEnv
 		addDeny("Skill(" + invocationName + ")")
 		addDeny("Skill(" + invocationName + " *)")
 	}
-	if len(overrides) == 0 && len(deny) == 0 {
+	if len(overrides) == 0 && len(deny) == 0 && !stripAttribution {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return "", err
 		}
 		return "", nil
 	}
-	payload := map[string]any{
-		"skillOverrides": overrides,
-		"permissions": map[string]any{
-			"deny": deny,
-		},
+	payload := map[string]any{}
+	if len(overrides) > 0 || len(deny) > 0 {
+		payload["skillOverrides"] = overrides
+		payload["permissions"] = map[string]any{"deny": deny}
+	}
+	if stripAttribution {
+		payload["attribution"] = map[string]any{"commit": "", "pr": ""}
+		payload["includeCoAuthoredBy"] = false
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {

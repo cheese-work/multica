@@ -42,12 +42,14 @@ import {
 } from "./settings-layout";
 import { GitHubMark } from "./github-mark";
 import { GitHubRateLimitRows } from "./github-rate-limit-rows";
+import { GitHubRepoBindingRows } from "./github-repo-binding-rows";
 import { VCSConnectionRows } from "./code-vcs";
 import { HostMark, HostStatus } from "./code-host";
 import { RepositoriesSection } from "./repositories-section";
 import { useConnectGitHub } from "./use-connect-github";
 import { PRMergeStatusRow } from "./pr-merge-status-row";
 import { GitHubReviewMappings } from "./github-review-mappings";
+import { ClaudeAttributionSection } from "./claude-attribution-section";
 
 type GitHubSettingsKey =
   | "github_enabled"
@@ -279,6 +281,7 @@ export function CodeTab() {
             </SettingsRow>
           ))}
           {connected ? <GitHubRateLimitRows /> : null}
+          {connected ? <GitHubRepoBindingRows canManage={canManageGitHub} /> : null}
           {vcsAvailable ? <VCSConnectionRows /> : null}
         </SettingsCard>
       </SettingsSection>
@@ -392,6 +395,8 @@ export function CodeTab() {
       </SettingsSection>
 
       <RepositoriesSection connection={githubConnection} />
+
+      <ClaudeAttributionSection canManage={isManager} />
 
       <SettingsSection
         title={t(($) => $.code.pr_linking_title)}

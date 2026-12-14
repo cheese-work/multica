@@ -152,17 +152,36 @@ func unparkIssueAfterDecision(ctx context.Context, queries *db.Queries, issue db
 			// eligible author and hand the step to it; when none resolves the
 			// move is refused visibly and the issue keeps its routing status.
 			humans, herr := authorHumans(ctx, queries, issue.WorkspaceID, subjectOf(issue))
-			if herr == nil && humans.AuthorID.Valid && !routerAgentSet(ctx, queries, issue.WorkspaceID)(humans.AuthorID) {
+			if herr == nil && humans.AuthorID.Valid && !routerAgentSet(ctx, queries, issue.WorkspaceID, routerScope(ctx, queries, issue.WorkspaceID, issue.WorkflowID, issue.ProjectID))(humans.AuthorID) {
 				engineer = humans.AuthorID
 			} else {
+				// Every card is answered and the resume is refused: the issue must not
+				// sit in the waiting status with nothing left to wait for (CHE-12570).
+				// It lands in blocked, with the refusal on record, when its workflow
+				// lists that status; otherwise it keeps its status.
+				landing := issue.Status
+				if landing != issuestatus.Blocked {
+					if available, aerr := statusAvailableToIssue(ctx, queries, issue, issuestatus.Blocked); aerr != nil {
+						return previous, nil, aerr
+					} else if available {
+						landing = issuestatus.Blocked
+					}
+				}
+				content := "Decision answered, but the resume to `" + target + "` is refused: the routing agent cannot implement and no author resolves for this step. "
+				if landing != issue.Status {
+					content += "The issue moves to `" + landing + "` so it does not wait on a decision nobody can act on. "
+				} else {
+					content += "The issue stays in `" + issue.Status + "`. "
+				}
+				content += "Configure an author in capability routing or name one, then move the issue."
 				if _, cerr := queries.CreateComment(ctx, db.CreateCommentParams{
 					ID: dbid.NewV7(), IssueID: issue.ID, WorkspaceID: issue.WorkspaceID,
 					AuthorType: "system", AuthorID: pgtype.UUID{Valid: true}, Type: "system",
-					Content: "Decision answered, but the resume to `" + target + "` is refused: the routing agent cannot implement and no author resolves for this step. The issue stays in `" + issue.Status + "`. Configure an author in capability routing or name one, then move the issue.",
+					Content: content,
 				}); cerr != nil {
 					return previous, nil, cerr
 				}
-				target = issue.Status
+				target = landing
 			}
 		}
 		if engineer.Valid {
@@ -235,7 +254,7 @@ func (handler *Handler) publishDecisionStatusChange(ctx context.Context, previou
 // routerHoldsAuthorStep reports whether moving the issue to target would leave
 // the workspace's Router as assignee of a non-routing (author) step.
 func routerHoldsAuthorStep(ctx context.Context, queries *db.Queries, issue db.Issue, target string) bool {
-	if !routerAgentSet(ctx, queries, issue.WorkspaceID)(issue.AssigneeID) {
+	if !routerAgentSet(ctx, queries, issue.WorkspaceID, routerScope(ctx, queries, issue.WorkspaceID, issue.WorkflowID, issue.ProjectID))(issue.AssigneeID) {
 		return false
 	}
 	cfg, err := loadRoutingAgent(ctx, queries, issue.WorkspaceID)
