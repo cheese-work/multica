@@ -746,6 +746,9 @@ deleted_runtime_recovery_wakes AS (
 deleted_github_rate_limit_resumes AS (
     DELETE FROM github_rate_limit_resume WHERE workspace_id = $1
 ),
+deleted_workspace_github_repos AS (
+    DELETE FROM workspace_github_repo WHERE workspace_id = $1
+),
 deleted_issue_checkpoints AS (
     DELETE FROM issue_checkpoint WHERE workspace_id = $1
 ),
@@ -918,6 +921,9 @@ deleted_workflow_webhook_events AS (
 ),
 deleted_workflow_webhook_endpoints AS (
     DELETE FROM workflow_webhook_endpoint WHERE workspace_id = $1
+),
+deleted_workflow_gate_evaluations AS (
+    DELETE FROM workflow_gate_evaluation WHERE workspace_id = $1
 ),
 deleted_github_check_runs AS (
     DELETE FROM github_pull_request_check_run
@@ -1094,6 +1100,7 @@ WHERE channel_media_pending_object.workspace_id = $1
 // CHE-2514 issue taint and its clear audit: workspace-owned leaves, no FK.
 // CHE-12141 runtime-recovery wake claims: workspace-owned leaf, no FK.
 // CHE-12263 GitHub rate-limit resume rows: workspace-owned leaf, no FK.
+// CHE-12428 GitHub repository ID bindings: workspace-owned leaf, no FK.
 // CHE-1862 vote-gate ledger: workspace-owned, a leaf with no dependents.
 // CHE-3490 single-use PASS receipts: workspace-owned leaf, no dependents.
 // CHE-1918 run-gate shadow ledger: workspace-owned, a leaf with no dependents
@@ -1111,6 +1118,7 @@ WHERE channel_media_pending_object.workspace_id = $1
 // CHE-755 provenance export audit rows: workspace-owned leaf, no dependents.
 // CHE-2031 inbound workflow webhook guard: workspace-owned leaves with no FK.
 // Nonces carry no workspace_id, so they go through their endpoint.
+// CHE-10255 gate evaluation evidence: workspace-owned, no FK.
 // Keep the two-system cleanup ledger until object storage has been settled.
 // Moving every row out of pending also prevents a concurrent media bind from
 // attaching an object after the workspace teardown commits. The reconciler

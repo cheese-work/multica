@@ -531,8 +531,9 @@ def revoke_queue(github: str, number: int, default_branch: str, run_url: str) ->
 
 
 def gate_pr(repo: str, github: str, number: int, default_branch: str, trusted: set[int],
-            humans: set[int], baseline: list[str] | None = None) -> tuple[str, str, str]:
-    """`baseline` None = no semgrep scan."""
+            humans: set[int], baseline: list[str] | None = None, exact_head: bool = False) -> tuple[str, str, str]:
+    """`baseline` None = no semgrep scan. `exact_head` (CHE-12779): count only a verdict that names this exact head;
+    a Diff-Digest carry-over to a later head with the same PR diff does not apply."""
     pull = json.loads(_gh(f"repos/{github}/pulls/{number}"))
     head, base = pull["head"]["sha"], pull["base"]["sha"]
     # no --slurp: the X99 gh (2.45) lacks it; --jq emits one compact object per line across pages
@@ -554,7 +555,7 @@ def gate_pr(repo: str, github: str, number: int, default_branch: str, trusted: s
                 return head, "pending", _out("pending", f"semgrep did not run: {e}")[1]
     state, desc = evaluate({"head_sha": head, "head_ref": pull["head"]["ref"], "base_ref": pull["base"]["ref"],
                             "default_branch": default_branch, "author_id": pull["user"]["id"],
-                            "repo": github, "number": number}, comments, trusted, diff, humans, semgrep, digest, paths)
+                            "repo": github, "number": number}, comments, trusted, diff, humans, semgrep, None if exact_head else digest, paths)
     return head, state, desc
 
 
@@ -568,7 +569,7 @@ def _fingerprint(github: str, number: int) -> tuple:
 
 
 def _evaluate(a: argparse.Namespace, trusted: set[int], humans: set[int], baseline: list[str] | None) -> tuple[str, str, str]:
-    head, state, desc = gate_pr(a.repo, a.github, a.pr, a.default_branch, trusted, humans, baseline)
+    head, state, desc = gate_pr(a.repo, a.github, a.pr, a.default_branch, trusted, humans, baseline, exact_head=a.exact_head)
     # The API also lists PRs that merely contain the commit (descendants, forks) with a different head. Their
     # head objects may not be fetched, so they are filtered here, before any diff is read.
     rows = [json.loads(l) for l in _gh(f"repos/{a.github}/commits/{head}/pulls", "--jq",
@@ -576,7 +577,7 @@ def _evaluate(a: argparse.Namespace, trusted: set[int], humans: set[int], baseli
     results = [(state, desc)]
     for n in sorted({r["number"] for r in rows if r["head"] == head} - {a.pr}):
         try:
-            h, st, d = gate_pr(a.repo, a.github, n, a.default_branch, trusted, humans, baseline)
+            h, st, d = gate_pr(a.repo, a.github, n, a.default_branch, trusted, humans, baseline, exact_head=a.exact_head)
         except Exception as e:  # an unreadable sibling must block, never skip the status write
             h, st, d = head, "failure", f"cannot evaluate: {type(e).__name__}"
         if h == head:
@@ -598,6 +599,8 @@ def main() -> int:
                     help="print the PR's head and diff digest as JSON, for any lane that records a PASS (CHE-3610)")
     ap.add_argument("--waiver-record", metavar="FILE",
                     help="with --print-digest: check a human waiver record (file, or - for stdin) against the PR; exit 3 if it does not apply")
+    ap.add_argument("--exact-head", action="store_true",
+                    help="count only a verdict that names the PR's exact head SHA, never a Diff-Digest carry-over (CHE-12779)")
     ap.add_argument("--post", action="store_true", help="write the commit status (default: print only)")
     ap.add_argument("--revoke-only", action="store_true",
                     help="only flip the merge-queue heads that carry the PR to failure, without reading a verdict (sweep retry)")

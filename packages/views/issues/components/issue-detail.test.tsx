@@ -6640,6 +6640,90 @@ describe("IssueDetail (shared)", () => {
     document.body.innerHTML = "";
   });
 
+  // CHE-12459: a guest's locked rows wrap the value in an `inert` div, which
+  // swallows pointer and focus events, so the truncation tooltip lives on a
+  // non-inert wrapper around it.
+  describe("guest sidebar truncation tooltips (CHE-12459)", () => {
+    const parent: Issue = {
+      ...mockIssue, id: "parent-issue", identifier: "TES-7", number: 7,
+      title: "A very long parent issue title", parent_issue_id: null,
+    };
+
+    async function hover(el: Element) {
+      vi.useFakeTimers();
+      try {
+        fireEvent.pointerEnter(el, { pointerType: "mouse" });
+        await act(async () => { vi.advanceTimersByTime(550); });
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+
+    function clip(el: HTMLElement, truncated: boolean) {
+      el.style.overflowX = "hidden";
+      Object.defineProperties(el, {
+        scrollWidth: { configurable: true, value: truncated ? 320 : 50 },
+        clientWidth: { configurable: true, value: 100 },
+      });
+    }
+
+    function renderGuest() {
+      mockApiObj.listMembers.mockResolvedValue([
+        { user_id: "user-1", name: "Test User", email: "test@test.com", role: "guest" },
+      ]);
+      mockApiObj.listProjects.mockResolvedValue({
+        projects: [{ id: "project-1", title: "A very long project title", icon: null }],
+      });
+      mockApiObj.getIssue.mockImplementation((id: string) =>
+        Promise.resolve(id === "parent-issue" ? parent : { ...mockIssue, parent_issue_id: "parent-issue", project_id: "project-1" }),
+      );
+      renderIssueDetail();
+    }
+
+    const lockedWrapper = (text: string) => {
+      const inner = screen.getAllByText(text).map((el) => el.closest("[inert]")).find(Boolean);
+      expect(inner).toBeTruthy();
+      return inner!.parentElement!;
+    };
+
+    // The project picker is mocked above and renders "Project"; the tooltip
+    // text comes from the project list, not from the trigger.
+    it.each([
+      ["priority", "High", "High"],
+      ["project", "Project", "A very long project title"],
+    ])("reveals the clipped %s value of a locked row", async (_name, text, expected) => {
+      renderGuest();
+      await screen.findByText("High");
+      await waitFor(() => expect(mockApiObj.listProjects).toHaveBeenCalled());
+      await act(async () => {});
+      const wrapper = lockedWrapper(text);
+      clip(wrapper.querySelector<HTMLElement>("[inert]")!, true);
+      await hover(wrapper);
+      expect(document.querySelector("[data-slot=tooltip-content]")).toHaveTextContent(expected);
+    });
+
+    it("shows no tooltip when the locked value fits", async () => {
+      renderGuest();
+      await screen.findByText("High");
+      const wrapper = lockedWrapper("High");
+      clip(wrapper.querySelector<HTMLElement>("[inert]")!, false);
+      await hover(wrapper);
+      expect(document.querySelector("[data-slot=tooltip-content]")).toBeNull();
+    });
+
+    it("reveals the clipped parent issue title", async () => {
+      renderGuest();
+      await screen.findByText("High");
+      const link = (await screen.findAllByRole("link")).find(
+        (a) => a.textContent === "TES-7A very long parent issue title" && a.classList.contains("py-2"),
+      )!;
+      expect(link).toBeTruthy();
+      clip(link.querySelector<HTMLElement>("span.truncate")!, true);
+      await hover(link);
+      expect(document.querySelector("[data-slot=tooltip-content]")).toHaveTextContent("A very long parent issue title");
+    });
+  });
+
   it("keeps the initial assignment block before a later mention and its run (MUL-7632)", async () => {
     const assignment: AgentTask = {
       id: "initial-assignment", agent_id: "agent-1", runtime_id: "rt-1", issue_id: "issue-1",

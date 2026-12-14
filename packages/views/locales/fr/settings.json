@@ -1461,10 +1461,22 @@
     "status_paused": "En pause",
     "rate_limit_label": "Quota de l’API GitHub",
     "rate_limit_remaining": "{{remaining}} requêtes restantes sur {{limit}} · réinitialisation à {{time}}",
+    "rate_limit_graphql": "GraphQL : {{remaining}} requêtes restantes sur {{limit}}",
     "rate_limit_throttled": "Limité",
     "rate_limit_throttled_hint": "Les lectures en arrière-plan sont suspendues pour garder de la marge aux pushes et aux écritures de pull requests.",
     "rate_limit_no_data": "Aucun appel GitHub depuis le démarrage du serveur.",
     "rate_limit_callers": "Requêtes ayant consommé du quota : {{callers}}",
+    "repo_ids_label": "ID de dépôt",
+    "repo_ids_summary": "{{bound}} liés · {{unbound}} non liés",
+    "repo_ids_hint": "Les dépôts non liés ne sont couverts par aucune installation connectée de la GitHub App ; les agents ne peuvent pas les extraire.",
+    "repo_ids_sync": "Synchroniser les dépôts",
+    "repo_ids_syncing": "Synchronisation...",
+    "repo_ids_done": "ID de dépôt synchronisés",
+    "repo_ids_failed": "Échec de la synchronisation des dépôts",
+    "repo_ids_partial": "Certaines installations n’ont pas pu être listées ; leurs dépôts restent non liés jusqu’à la prochaine synchronisation.",
+    "repo_ids_bound": "ID {{id}}",
+    "repo_ids_unbound": "Non lié",
+    "repo_ids_unconfigured": "Les identifiants de la GitHub App ne sont pas configurés sur ce serveur ; les dépôts ne peuvent pas être synchronisés.",
     "pause": "Mettre en pause les fonctionnalités GitHub",
     "resume": "Reprendre les fonctionnalités GitHub",
     "add_account": "Ajouter un compte ou une organisation",
@@ -2209,6 +2221,12 @@
     "description": "S’applique quand toutes les PR liées à une tâche sont fusionnées, pour les fusions à venir uniquement.",
     "none": "Ne pas changer"
   },
+  "claude_attribution": {
+    "section_title": "Signature des commits Claude",
+    "label": "Retirer la signature Claude des commits et des PR",
+    "description": "Les agents Claude cessent d’ajouter « Co-Authored-By: Claude » aux commits et la ligne de signature Claude aux descriptions de pull request. S’applique aux exécutions lancées après l’activation ; celles sous isolation des identifiants gardent le comportement par défaut de Claude Code. Tant que l’option est active, un argument personnalisé --settings d’un agent est remplacé par le fichier de réglages du démon.",
+    "toast_failed": "Impossible d’enregistrer le réglage."
+  },
   "layout": {
     "scope": {
       "account": "Compte · synchronisé",
@@ -2915,13 +2933,19 @@
       "failures": "Échecs",
       "opened": "Ouvert",
       "next_probe": "Prochaine sonde",
+      "last_probe": "Dernière sonde",
       "last_success": "Dernier succès",
       "actions": "Actions"
     },
     "states": {
       "closed": "Fermé",
       "open": "Ouvert",
-      "half_open": "Semi-ouvert"
+      "half_open": "Semi-ouvert",
+      "draining": "Vidange"
+    },
+    "probe_modes": {
+      "probe": "Sonde de santé",
+      "canary": "Tâche canari"
     },
     "none": "—",
     "reset": "Réinitialiser",
