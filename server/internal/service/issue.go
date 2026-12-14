@@ -135,7 +135,7 @@ type IssueCreateParams struct {
 	// names who does the work, so resolving another author would only queue a
 	// run for an agent that must hand the issue back. Other handlers still
 	// replace a named assignee.
-	KeepNamedAuthor func(ctx context.Context, assigneeType pgtype.Text, assigneeID pgtype.UUID) bool
+	KeepNamedAuthor func(ctx context.Context, assigneeType pgtype.Text, assigneeID pgtype.UUID, workflowScope string) bool
 	// EntryGate, when set, checks the entry gates of the step the issue lands
 	// on, under the same locks. Platform spawns leave it nil and are not gated.
 	EntryGate CreateEntryGate
@@ -155,9 +155,9 @@ type IssueCreateParams struct {
 // keepsNamedAuthor reports whether the agent the caller named stays on an issue
 // created into an author step. Only the author step defers to the caller; the
 // issue then records the named agent as its author like any first assignee.
-func (p IssueCreateParams) keepsNamedAuthor(ctx context.Context, step issueworkflow.Step) bool {
+func (p IssueCreateParams) keepsNamedAuthor(ctx context.Context, def *issueworkflow.Definition, step issueworkflow.Step) bool {
 	return p.AssigneeNamed && p.KeepNamedAuthor != nil && step.Handler.Type == issueworkflow.HandlerAuthor &&
-		p.AssigneeType.String == "agent" && p.KeepNamedAuthor(ctx, p.AssigneeType, p.AssigneeID)
+		p.AssigneeType.String == "agent" && p.KeepNamedAuthor(ctx, p.AssigneeType, p.AssigneeID, util.UUIDToString(def.ID))
 }
 
 // CreateHandoffResolver resolves, and checks the caller may use, the handler of
@@ -640,7 +640,7 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 			p.AssigneeType, p.AssigneeID = pgtype.Text{}, pgtype.UUID{}
 		}
 		if def != nil {
-			if step, ok := def.Step(p.Status); ok && step.HandsOff() && !p.keepsNamedAuthor(ctx, step) {
+			if step, ok := def.Step(p.Status); ok && step.HandsOff() && !p.keepsNamedAuthor(ctx, def, step) {
 				assigneeType, assigneeID, err := p.HandoffResolver(ctx, step, workflowProject)
 				if err != nil {
 					return IssueCreateResult{}, err

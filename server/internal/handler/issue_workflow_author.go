@@ -171,12 +171,12 @@ func (w *workflowWrite) setAuthor(ctx context.Context, q *db.Queries, moved db.I
 // (CHE-12527): an agent the creator named takes an author step unless it is
 // retired or is the Router, which never implements (CHE-12075). The gates on
 // who may be assigned have already run on the named assignee.
-func (h *Handler) namedAuthorEligible(workspaceID pgtype.UUID) func(context.Context, pgtype.Text, pgtype.UUID) bool {
-	return func(ctx context.Context, assigneeType pgtype.Text, assigneeID pgtype.UUID) bool {
+func (h *Handler) namedAuthorEligible(workspaceID pgtype.UUID) func(context.Context, pgtype.Text, pgtype.UUID, string) bool {
+	return func(ctx context.Context, assigneeType pgtype.Text, assigneeID pgtype.UUID, workflowScope string) bool {
 		if assigneeType.String != issueworkflow.HandlerAgent || !assigneeID.Valid ||
 			h.handoffTargetRetired(ctx, h.Queries, workspaceID, assigneeType.String, assigneeID) {
 			return false
 		}
-		return !routerAgentSet(ctx, h.Queries, workspaceID)(assigneeID)
+		return !routerAgentSet(ctx, h.Queries, workspaceID, workflowScope)(assigneeID)
 	}
 }
