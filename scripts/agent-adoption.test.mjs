@@ -1113,7 +1113,7 @@ test("reconcile (review R1): the C00 deploy target wins over a previous commit; 
   ]);
   const out = reconcileSupersededDeployIssues(d);
   assert.deepEqual(out.notified, ["CHE-21"]);
-  assert.match(d.posted[0].body, new RegExp(`sha=${target}`));
+  assert.match(d.posted[0].body, new RegExp(`${ENV}-deploy-superseded: ${target}`));
   assert.doesNotMatch(d.posted[0].body, new RegExp(prev));
 });
 
