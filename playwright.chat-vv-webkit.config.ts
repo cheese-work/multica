@@ -9,7 +9,7 @@ import { defineConfig, devices } from "@playwright/test";
  */
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: /chat-visual-viewport\.webkit\.spec\.ts/,
+  testMatch: /chat-visual-viewport(-shell)?\.webkit\.spec\.ts/,
   timeout: 60000,
   workers: 1,
   retries: 0,
