@@ -108,13 +108,40 @@ test("a dry run reports the conflict and converts nothing", async () => {
   assert.deepEqual(f.log.created, [[2, "CHE-2"]]);
 });
 
-test("if the draft conversion fails the conflict task is still opened and the run reports the failure", async () => {
+test("if the draft conversion keeps failing no conflict task is opened, and the run reports the failure", async () => {
   const f = fakes({ prs: [pr(2)], update: { 2: "conflict" } });
+  let tries = 0;
   f.gh.convertToDraft = async () => {
+    tries++;
     throw new Error("graphql down");
   };
-  await assert.rejects(run(f), /graphql down/);
-  assert.deepEqual(f.log.created, [[2, "CHE-2"]]);
+  await assert.rejects(run(f), /convert PR #2 to draft failed after 3 tries: graphql down/);
+  assert.equal(tries, 3);
+  assert.deepEqual(f.log.created, []);
+});
+
+test("a transient draft-conversion failure is retried, and the task is opened only after it succeeds", async () => {
+  const f = fakes({ prs: [pr(2)], update: { 2: "conflict" } });
+  let tries = 0;
+  f.gh.convertToDraft = async (p) => {
+    if (++tries < 3) throw new Error("502");
+    f.log.order.push(`draft ${p.number}`);
+  };
+  await run(f);
+  assert.equal(tries, 3);
+  assert.deepEqual(f.log.order, ["draft 2", "task 2"]);
+});
+
+test("a rate-limited draft conversion is not retried and opens no task", async () => {
+  const f = fakes({ prs: [pr(2)], update: { 2: "conflict" } });
+  let tries = 0;
+  f.gh.convertToDraft = async () => {
+    tries++;
+    throw new Error("API rate limit exceeded");
+  };
+  await run(f);
+  assert.equal(tries, 1);
+  assert.deepEqual(f.log.created, []);
 });
 
 test("a conflict with an existing task for that PR does not create a second task", async () => {

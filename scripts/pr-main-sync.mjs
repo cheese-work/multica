@@ -65,6 +65,19 @@ const DRAFT_BUDGET_MS = 4 * 60 * 1000; // wall clock for the draft pass: about 5
 // The App installation shares one API budget (CHE-4242): a run costs about one compare call per ready PR.
 const rateLimited = (e) => /rate limit/i.test(e.message);
 
+// Converts a PR to draft; a transient GitHub error gets two more tries. Throws the last error, naming the PR.
+const DRAFT_TRIES = 3;
+const convertToDraft = async (gh, pr, print) => {
+  for (let i = 1; ; i++) {
+    try {
+      return await gh.convertToDraft(pr);
+    } catch (e) {
+      if (rateLimited(e) || i >= DRAFT_TRIES) throw new Error(`convert PR #${pr.number} to draft failed after ${i} ${i === 1 ? "try" : "tries"}: ${e.message}`);
+      print(`#${pr.number}: convert to draft failed (${e.message}), retrying`);
+    }
+  }
+};
+
 export async function syncPrs({ gh, multica, repo, base, only, print = console.log, drafts }) {
   const failures = [];
   let all, prs;
@@ -101,19 +114,14 @@ export async function syncPrs({ gh, multica, repo, base, only, print = console.l
       print(`#${pr.number}: ${result}`);
       // A dry run reports the same split without writing: "would-conflict" opens (prints) the task it would create.
       if (result === "would-conflict") print(`#${pr.number}: would convert to draft`);
-      let draftError;
       if (result === "conflict") {
-        // Draft first so the PR leaves review before an agent starts on the conflict; a failed conversion
-        // must not stop the task, so the author still hears about the conflict, and the run reports it at the end.
-        try {
-          await gh.convertToDraft(pr);
-          print(`#${pr.number}: converted to draft`);
-        } catch (e) {
-          draftError = new Error(`convert PR #${pr.number} to draft failed: ${e.message}`);
-        }
+        // Draft first, and no task unless it worked: agents must never start resolving a PR that is still ready
+        // for review. A failure is retried, then reported (the job goes red); the PR stays ready and conflicting, so
+        // the next main push tries again.
+        await convertToDraft(gh, pr, print);
+        print(`#${pr.number}: converted to draft`);
       }
       if ((result === "conflict" || result === "would-conflict") && !(await multica.findConflictTask(pr.number))) await multica.createConflictTask(pr, id);
-      if (draftError) throw draftError;
     } catch (e) {
       if (rateLimited(e)) return print(`#${pr.number}: stopped, API rate limit hit; the next main push retries`);
       print(`#${pr.number}: error ${e.message}`);
