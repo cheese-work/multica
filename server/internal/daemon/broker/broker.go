@@ -246,14 +246,12 @@ func (b *Broker) Pin(p Pin) error {
 	return nil
 }
 
-// maxExtraPins bounds how many further repositories one run may pin.
-const maxExtraPins = 8
-
 // addPinLocked adds the owned checkout of a further repository to a pinned
 // broker. The first pin stays the default and is never replaced. A second pin
 // is accepted only for a plain run (not intake, not elevated) and only for a
 // repository the launch authority allows under the same repository ID, so a
-// repository outside the run's set stays refused. A repeat for a pinned
+// repository outside the run's set stays refused. The launch allowlist is the
+// only bound on how many repositories that is. A repeat for a pinned
 // repository changes nothing. The caller holds pinMu.
 func (b *Broker) addPinLocked(p Pin) error {
 	slug := strings.ToLower(p.Slug)
@@ -275,9 +273,6 @@ func (b *Broker) addPinLocked(p Pin) error {
 	}
 	if want, ok := b.launch.repoIDForSlug(slug); !ok || want != id {
 		return fmt.Errorf("repository %q is not allowed for this run", p.Slug)
-	}
-	if len(b.extra) >= maxExtraPins {
-		return errors.New("this run already holds the most repository pins it may")
 	}
 	if p.Tokens == nil && b.tokens != nil {
 		p.Tokens = b.tokens

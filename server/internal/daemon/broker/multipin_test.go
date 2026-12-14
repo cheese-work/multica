@@ -2,9 +2,11 @@ package broker
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -115,13 +117,17 @@ func TestPinRepeatKeepsFirstPin(t *testing.T) {
 	}
 }
 
-// A PR operation that names a second pinned repository mints its token for that
-// repository, never the first pin's; an unpinned repository mints nothing.
-func TestPRActsOnTheNamedPinnedRepository(t *testing.T) {
+// PR create and edit act on the pin of the repository the request names: the
+// token is minted for that repository, the PR opens from that pin's branch, and
+// the other repository sees no write.
+func TestPRCreateAndEditActOnTheNamedPinnedRepository(t *testing.T) {
 	t.Parallel()
 	a := newRig(t)
 	f := newFakeGitHub(t, a.remote)
+	f.repoIDs = map[string]int64{"o/r": 42, "o/b": 43}
 	b := newRig(t)
+	b.branch = "agent/x/task-1-b"
+	b.pin.Ref = "refs/heads/" + b.branch
 	for slug, r := range map[string]*rig{"o/r": a, "o/b": b} {
 		r.pin.RemoteURL = f.srv.URL + "/git/remote.git"
 		r.pin.Tokens = f.tokens()
@@ -135,22 +141,83 @@ func TestPRActsOnTheNamedPinnedRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { br.Close() })
-	if err := br.Pin(a.pin); err != nil {
-		t.Fatal(err)
+	for _, r := range []*rig{a, b} {
+		if err := br.Pin(r.pin); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := br.Pin(b.pin); err != nil {
-		t.Fatal(err)
+
+	mustPR := func(body string) {
+		t.Helper()
+		if code, out := a.pr(t, body); code != 200 {
+			t.Fatalf("%s: status %d: %s", body, code, out)
+		}
 	}
-	// o/b has no routes in the fake GitHub, so the call itself fails; the token
-	// minted before it shows which repository the broker acted on.
-	a.pr(t, `{"op":"comment","number":1,"body":"x","repo":"o/b"}`)
-	if len(f.mints) != 1 || !reflect.DeepEqual(f.mints[0].RepositoryIDs, []int64{43}) {
-		t.Fatalf("mints %+v, want one token for repository 43", f.mints)
+	mustPR(`{"op":"create","title":"B","base":"main","repo":"o/b"}`) // PR 1, repository B
+	mustPR(`{"op":"create","title":"A","base":"main"}`)              // PR 2, no repo: the first pin
+	if p := f.prs[1]; p == nil || p.HeadRef != b.branch || p.RepoID != 43 {
+		t.Fatalf("PR 1 = %+v, want head %s in repository 43", p, b.branch)
 	}
-	if code, body := a.pr(t, `{"op":"comment","number":1,"body":"x","repo":"o/c"}`); code != 403 {
-		t.Fatalf("unpinned repository: status %d (%s), want 403", code, body)
+	if p := f.prs[2]; p == nil || p.HeadRef != a.branch || p.RepoID != 42 {
+		t.Fatalf("PR 2 = %+v, want head %s in repository 42", p, a.branch)
 	}
-	if len(f.mints) != 1 {
-		t.Fatalf("a refused request minted a token: %+v", f.mints)
+	mustPR(`{"op":"edit","number":1,"title":"B2","repo":"o/b"}`)
+	if got := f.prs[1].Title; got != "B2 [squash]" {
+		t.Fatalf("PR 1 title %q after edit", got)
+	}
+	if got := f.prs[2].Title; got != "A [squash]" {
+		t.Fatalf("PR 2 title %q, edit of B touched A", got)
+	}
+	// B's pin cannot reach A's PR, and an unpinned repository is refused outright.
+	if code, out := a.pr(t, `{"op":"edit","number":2,"title":"x","repo":"o/b"}`); code != 403 {
+		t.Fatalf("edit of A's PR through B's pin: status %d (%s), want 403", code, out)
+	}
+	if code, out := a.pr(t, `{"op":"comment","number":1,"body":"x","repo":"o/c"}`); code != 403 {
+		t.Fatalf("unpinned repository: status %d (%s), want 403", code, out)
+	}
+	var wantMints []int64
+	for _, m := range f.mints {
+		wantMints = append(wantMints, m.RepositoryIDs...)
+	}
+	if !reflect.DeepEqual(wantMints, []int64{43, 42, 43, 43}) {
+		t.Fatalf("tokens minted for repositories %v, want [43 42 43 43] (create B, create A, edit B, the refused edit's read)", wantMints)
+	}
+	var onB, onA int
+	for _, c := range f.writeCalls() {
+		switch {
+		case strings.Contains(c, "/repos/o/b/"):
+			onB++
+		case strings.Contains(c, "/repos/o/r/"):
+			onA++
+		}
+	}
+	if onB != 2 || onA != 1 {
+		t.Fatalf("writes on B = %d, on A = %d, want 2 and 1: %v", onB, onA, f.writeCalls())
+	}
+	if f.liveCount() != 0 {
+		t.Fatalf("%d tokens left live", f.liveCount())
+	}
+}
+
+// The launch allowlist is the only bound: ten allowed repositories all pin.
+func TestPinAcceptsEveryAllowedRepository(t *testing.T) {
+	t.Parallel()
+	allowed := map[string]int64{}
+	repos := map[string]string{}
+	for i := 0; i < 10; i++ {
+		slug := fmt.Sprintf("o/r%02d", i)
+		allowed[slug] = int64(100 + i)
+		repos[slug] = strconv.Itoa(100 + i)
+	}
+	b, rigs := multiRig(t, allowed, repos)
+	for slug, r := range rigs {
+		if err := b.Pin(r.pin); err != nil {
+			t.Fatalf("pin %s: %v", slug, err)
+		}
+	}
+	for slug, r := range rigs {
+		if p, ok := b.pinForSlug(slug); !ok || p.Repo != r.pin.Repo {
+			t.Fatalf("pin for %s = %+v, %v", slug, p, ok)
+		}
 	}
 }
