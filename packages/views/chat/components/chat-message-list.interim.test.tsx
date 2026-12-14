@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nProvider } from "@multica/core/i18n/react";
 import { chatKeys } from "@multica/core/chat/queries";
@@ -34,6 +34,7 @@ const TASK_ID = "6af44cbe-80ab-4dfe-b07d-bd3cfd588f4d";
 const SESSION_ID = "22222222-2222-4222-8222-222222222222";
 const NOTE_A = "Synthetic note A: checking the fixtures.";
 const NOTE_B = "Synthetic note B: running the suite.";
+const NOTE_C = "Synthetic note C: reading the output.";
 
 // Same layout as the server's chatInterimMessageID: the block's start seq
 // leads the id and the version nibble is 8.
@@ -163,6 +164,36 @@ describe("ChatMessageList persisted interim rows vs the task timeline", () => {
     expect(count(NOTE_B)).toBe(1);
     expect(count("All done.")).toBe(1);
 
+  });
+
+  it("renders each note once after a reconnect replay and keeps tool details", async () => {
+    const qc = client(TIMELINE);
+    const persisted = [user("go"), interim(0, NOTE_A), interim(3, NOTE_B)];
+    const { rerender } = render(view(qc, persisted, true));
+    await screen.findByText("4 steps");
+
+    // Reconnect: the task messages are refetched as fresh objects with the
+    // same seqs, and the chat history is replaced by a fresh array, with a
+    // note sealed while the socket was down.
+    act(() => {
+      qc.setQueryData(chatKeys.taskMessages(TASK_ID), [
+        ...TIMELINE.map((m) => ({ ...m })),
+        tm(6, "text", { content: NOTE_C }),
+        tm(7, "tool_use", { tool: "Bash", input: { command: "date" } }),
+      ]);
+    });
+    rerender(view(qc, [...persisted.map((m) => ({ ...m })), interim(6, NOTE_C)], true));
+    await screen.findByText("5 steps");
+    expect(count(NOTE_A)).toBe(1);
+    expect(count(NOTE_B)).toBe(1);
+    expect(count(NOTE_C)).toBe(1);
+
+    // Tool details stay in the fold and are not touched by the filter.
+    act(() => {
+      screen.getByText("5 steps").click();
+    });
+    expect(count("Bash result: ok")).toBe(2);
+    expect(count(NOTE_A) + count(NOTE_B) + count(NOTE_C)).toBe(3);
   });
 
   it("renders each note once on a fresh mount of the settled turn (reload)", () => {
