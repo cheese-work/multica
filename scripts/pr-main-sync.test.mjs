@@ -15,13 +15,17 @@ const pr = (n, over = {}) => ({
 
 // Fake gh + multica; records every write so a test can assert "no push" / "one task".
 const fakes = ({ prs, behind = {}, update = {}, active = {}, tasks = [] }) => {
-  const log = { updates: [], created: [], runsChecked: [] };
+  const log = { updates: [], created: [], runsChecked: [], drafted: [], order: [] };
   const gh = {
     openPrs: async () => prs,
     behindBy: async (sha) => behind[sha] ?? 1,
     updateBranch: async (number, expectedHeadSha) => {
       log.updates.push([number, expectedHeadSha]);
       return update[number] ?? "merged";
+    },
+    convertToDraft: async (p) => {
+      log.drafted.push(p.number);
+      log.order.push(`draft ${p.number}`);
     },
   };
   const multica = {
@@ -30,7 +34,10 @@ const fakes = ({ prs, behind = {}, update = {}, active = {}, tasks = [] }) => {
       return active[id] ?? [];
     },
     findConflictTask: async (number) => tasks.find((t) => t.pr === number),
-    createConflictTask: async (p, id) => log.created.push([p.number, id]),
+    createConflictTask: async (p, id) => {
+      log.created.push([p.number, id]);
+      log.order.push(`task ${p.number}`);
+    },
   };
   return { gh, multica, log };
 };
@@ -54,6 +61,87 @@ test("a conflicting PR gets one author task and no further push", async () => {
   const f = fakes({ prs: [pr(2)], update: { 2: "conflict" } });
   await run(f);
   assert.deepEqual(f.log.created, [[2, "CHE-2"]]);
+});
+
+test("a conflicting non-draft PR is converted to draft before its conflict task is opened", async () => {
+  const f = fakes({ prs: [pr(2)], update: { 2: "conflict" } });
+  await run(f);
+  assert.deepEqual(f.log.drafted, [2]);
+  assert.deepEqual(f.log.order, ["draft 2", "task 2"]);
+});
+
+test("a conflict that already has a task still converts the PR to draft, and opens no second task", async () => {
+  const f = fakes({ prs: [pr(2)], update: { 2: "conflict" }, tasks: [{ pr: 2 }] });
+  await run(f);
+  assert.deepEqual(f.log.drafted, [2]);
+  assert.deepEqual(f.log.created, []);
+});
+
+test("an already-draft PR is not converted and is not touched at all", async () => {
+  const f = fakes({ prs: [pr(2, { draft: true })], update: { 2: "conflict" } });
+  await run(f);
+  assert.deepEqual(f.log.drafted, []);
+  assert.deepEqual(f.log.updates, []);
+  assert.deepEqual(f.log.created, []);
+});
+
+test("an external fork PR is never converted to draft", async () => {
+  const f = fakes({
+    prs: [pr(5, { head: { ref: "agent/x/che-5", sha: "s5", repo: { full_name: "fork/r" } } })],
+    update: { 5: "conflict" },
+  });
+  await run(f);
+  assert.deepEqual(f.log.drafted, []);
+  assert.deepEqual(f.log.created, []);
+});
+
+test("a clean merge, a moved head and a stacked PR are not converted to draft", async () => {
+  const f = fakes({ prs: [pr(1), pr(2), pr(3)], update: { 2: "moved", 3: "stacked" } });
+  await run(f);
+  assert.deepEqual(f.log.drafted, []);
+});
+
+test("a dry run reports the conflict and converts nothing", async () => {
+  const f = fakes({ prs: [pr(2)], update: { 2: "would-conflict" } });
+  await run(f);
+  assert.deepEqual(f.log.drafted, []);
+  assert.deepEqual(f.log.created, [[2, "CHE-2"]]);
+});
+
+test("if the draft conversion keeps failing no conflict task is opened, and the run reports the failure", async () => {
+  const f = fakes({ prs: [pr(2)], update: { 2: "conflict" } });
+  let tries = 0;
+  f.gh.convertToDraft = async () => {
+    tries++;
+    throw new Error("graphql down");
+  };
+  await assert.rejects(run(f), /convert PR #2 to draft failed after 3 tries: graphql down/);
+  assert.equal(tries, 3);
+  assert.deepEqual(f.log.created, []);
+});
+
+test("a transient draft-conversion failure is retried, and the task is opened only after it succeeds", async () => {
+  const f = fakes({ prs: [pr(2)], update: { 2: "conflict" } });
+  let tries = 0;
+  f.gh.convertToDraft = async (p) => {
+    if (++tries < 3) throw new Error("502");
+    f.log.order.push(`draft ${p.number}`);
+  };
+  await run(f);
+  assert.equal(tries, 3);
+  assert.deepEqual(f.log.order, ["draft 2", "task 2"]);
+});
+
+test("a rate-limited draft conversion is not retried and opens no task", async () => {
+  const f = fakes({ prs: [pr(2)], update: { 2: "conflict" } });
+  let tries = 0;
+  f.gh.convertToDraft = async () => {
+    tries++;
+    throw new Error("API rate limit exceeded");
+  };
+  await run(f);
+  assert.equal(tries, 1);
+  assert.deepEqual(f.log.created, []);
 });
 
 test("a conflict with an existing task for that PR does not create a second task", async () => {
@@ -227,6 +315,11 @@ test("classifyUpdateError maps GitHub's refusals to outcomes and leaves other er
   assert.equal(classifyUpdateError("merge conflict between base and head"), "conflict");
   assert.equal(classifyUpdateError("expected head sha didn't match"), "moved");
   assert.equal(classifyUpdateError("HTTP 500"), undefined);
+});
+
+test("the draft mutation is GitHub's convertPullRequestToDraft", async () => {
+  const { draftMutation } = await load();
+  assert.match(draftMutation, /convertPullRequestToDraft\(input: \{pullRequestId: \$id\}\)/);
 });
 
 // CHE-12779: a behind, clean, non-superseded draft is synced only with a verified independent PASS on its exact head.
